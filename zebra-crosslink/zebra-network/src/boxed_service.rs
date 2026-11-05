@@ -1,7 +1,7 @@
 //! A cloneable, `Send + Sync`, type-erased [`Service`].
 //!
 //! This is tower 0.5's `BoxCloneSyncService`, which tower 0.4 lacks. Its `BoxCloneService`
-//! is not `Sync`, and the RPC server holds its services across threads.
+//! is not `Sync`, and the peer set and RPC server hold their services across threads.
 
 use std::{
     fmt,
