@@ -4887,6 +4887,8 @@ fn spawn_instances(rt: &tokio::runtime::Runtime, i: usize) -> Vec<Arc<std::sync:
 
 pub use shielded_transport_pigeon::{stp, native_sockets};
 pub mod transport;
+/// Deterministic bounded-memory weighted consensus reference core.
+pub mod d28;
 pub mod helpers;
 
 use helpers::*;
