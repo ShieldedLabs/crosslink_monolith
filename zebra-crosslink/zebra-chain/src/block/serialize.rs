@@ -96,12 +96,7 @@ impl ZcashSerialize for Header {
     fn zcash_serialize<W: io::Write>(&self, mut writer: W) -> Result<(), io::Error> {
         self.zcash_serialize_without_fat_pointer(&mut writer)?;
 
-        let logical_version = if self.version & 0xffff_0000 != 0 {
-            self.version.reverse_bits()
-        } else {
-            self.version
-        };
-        if logical_version >= 5 {
+        if self.logical_version() >= 5 {
             self.fat_pointer_to_bft_block.zcash_serialize(&mut writer)?;
         }
         // if logical_version >= 6 {

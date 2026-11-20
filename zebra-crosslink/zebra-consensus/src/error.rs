@@ -705,6 +705,9 @@ pub enum BlockError {
         zebra_chain::parameters::Network,
     ),
 
+    #[error("block {0:?} {1:?} has header version {2}, which its height does not allow")]
+    VersionNotAllowedAtHeight(zebra_chain::block::Height, zebra_chain::block::Hash, u32),
+
     #[error("transaction has wrong consensus branch id for block network upgrade")]
     WrongTransactionConsensusBranchId,
 
@@ -765,6 +768,7 @@ impl BlockError {
             | InvalidDifficulty(_, _)
             | TargetDifficultyLimit(_, _, _, _, _)
             | DifficultyFilter(_, _, _, _)
+            | VersionNotAllowedAtHeight(_, _, _)
             | NoTransactions
             | BadMerkleRoot { .. }
             | WrongTransactionConsensusBranchId

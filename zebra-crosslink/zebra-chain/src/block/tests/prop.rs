@@ -132,7 +132,7 @@ proptest! {
         if version == 4 {
             prop_assert_eq!(bytes.len(), prefix.len());
         }
-        if bytes.len() == prefix.len() {
+        if bytes.len() == prefix.len() || header.hash_omits_fat_pointer() {
             prop_assert_eq!(header.hash(), header.hash_without_fat_pointer());
         } else {
             prop_assert_ne!(header.hash(), header.hash_without_fat_pointer());
@@ -144,6 +144,66 @@ proptest! {
             header.hash()
         };
         prop_assert_eq!(header.proof_of_work_hash(&network, Height(height)), expected);
+    }
+
+    /// From version 7 the block hash leaves out the fat pointer, so a swapped pointer keeps the
+    /// hash. Below version 7 the swap changes it, and the wallet's hash agrees in both cases.
+    #[test]
+    fn block_hash_omits_the_fat_pointer_from_version_7(
+        header in any::<Header>(),
+        version in 5u32..0x1_0000,
+        pointer in any_fat_pointer(),
+        other_pointer in any_fat_pointer(),
+    ) {
+        let _init_guard = zebra_test::init();
+
+        let mut header = header;
+        header.version = version;
+        header.fat_pointer_to_bft_block = pointer;
+        let mut swapped = header.clone();
+        swapped.fat_pointer_to_bft_block = other_pointer;
+
+        prop_assert_eq!(header.hash_omits_fat_pointer(), version >= 7);
+        if version >= 7 {
+            prop_assert_eq!(header.hash(), header.hash_without_fat_pointer());
+            prop_assert_eq!(header.hash(), swapped.hash());
+        } else if header.fat_pointer_to_bft_block != swapped.fat_pointer_to_bft_block {
+            prop_assert_ne!(header.hash(), swapped.hash());
+        }
+
+        let bytes = header.zcash_serialize_to_vec()?;
+        let wallet_header = zcash_primitives::block::BlockHeader::read(&bytes[..])
+            .expect("the wallet reads a header the node wrote");
+        prop_assert_eq!(wallet_header.hash().0, header.hash().0);
+    }
+
+    /// A version is allowed at a height when its hash omits the fat pointer from
+    /// FeaturenetUpgrade4 and covers it before. Templates use version 7 from the upgrade.
+    #[test]
+    fn header_version_follows_featurenet_upgrade_4(
+        header in any::<Header>(),
+        version in 4u32..0x1_0000,
+        height in 0u32..20,
+    ) {
+        let _init_guard = zebra_test::init();
+
+        let network = Network::new_regtest(RegtestParameters::from(ConfiguredActivationHeights {
+            nu5: Some(1),
+            featurenet_upgrade_4: Some(10),
+            ..Default::default()
+        }));
+        let mut header = header;
+        header.version = version;
+        let upgraded = height >= 10;
+
+        prop_assert_eq!(
+            header.version_is_valid_for_height(&network, Height(height)),
+            (version >= 7) == upgraded
+        );
+        prop_assert_eq!(
+            Header::version_for_height(&network, Height(height)),
+            if upgraded { 7 } else { 6 }
+        );
     }
 }
 

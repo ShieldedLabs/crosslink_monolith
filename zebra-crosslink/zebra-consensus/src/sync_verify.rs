@@ -115,6 +115,9 @@ pub fn block_check_header(
             .map_err(VerifyBlockError::from)?;
     }
 
+    check::version_is_valid(header, network, &alleged_height, &hash)
+        .map_err(VerifyBlockError::from)?;
+
     check::time_is_valid_at(header, now, &alleged_height, &hash).map_err(VerifyBlockError::Time)?;
 
     check::fat_pointer_fits_active_roster(header, network, &hash).map_err(VerifyBlockError::from)?;

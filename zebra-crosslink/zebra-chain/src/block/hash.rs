@@ -87,6 +87,10 @@ impl From<[u8; 32]> for Hash {
 
 impl<'a> From<&'a Header> for Hash {
     fn from(block_header: &'a Header) -> Self {
+        // From version 7 the hash leaves out the fat pointer, which the commitment binds (#417).
+        if block_header.hash_omits_fat_pointer() {
+            return block_header.hash_without_fat_pointer();
+        }
         let mut hash_writer = sha256d::Writer::default();
         block_header
             .zcash_serialize(&mut hash_writer)

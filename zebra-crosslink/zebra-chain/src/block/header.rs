@@ -169,6 +169,39 @@ impl Header {
         Hash::from(self)
     }
 
+    /// The version as serialization reads it: bit-reversed if any of its upper 16 bits is set.
+    pub fn logical_version(&self) -> u32 {
+        if self.version & 0xffff_0000 != 0 {
+            self.version.reverse_bits()
+        } else {
+            self.version
+        }
+    }
+
+    /// Whether the block hash leaves out the fat pointer, as it does from version 7 (#417).
+    /// One proof of work then has one block hash, whatever pointer is served with it.
+    pub fn hash_omits_fat_pointer(&self) -> bool {
+        self.logical_version() >= HASH_OMITS_FAT_POINTER_BLOCK_VERSION
+    }
+
+    /// The version a block template uses at `height`: 7 from FeaturenetUpgrade4, 6 before it.
+    pub fn version_for_height(network: &Network, height: Height) -> u32 {
+        use zcash_protocol::consensus::{NetworkUpgrade, Parameters};
+        if network.is_nu_active(NetworkUpgrade::FeaturenetUpgrade4, height.0.into()) {
+            HASH_OMITS_FAT_POINTER_BLOCK_VERSION
+        } else {
+            ZCASH_BLOCK_VERSION + 2
+        }
+    }
+
+    /// Whether this header's version is allowed at `height`. From FeaturenetUpgrade4 the hash
+    /// must omit the fat pointer, and before it the hash must cover it.
+    pub fn version_is_valid_for_height(&self, network: &Network, height: Height) -> bool {
+        use zcash_protocol::consensus::{NetworkUpgrade, Parameters};
+        let upgraded = network.is_nu_active(NetworkUpgrade::FeaturenetUpgrade4, height.0.into());
+        self.hash_omits_fat_pointer() == upgraded
+    }
+
     /// `sha256d` over the header without its fat pointer: the hash a standard Equihash miner
     /// computes, since its firmware knows nothing past the solution.
     pub fn hash_without_fat_pointer(&self) -> Hash {
@@ -257,6 +290,10 @@ pub const FAT_POINTER_MAX_SERIALIZED_SIZE: usize = (76 - 32) + 2 + 128;
 /// The consensus rules do not force the block version to be this value but just equal or greater than it.
 /// However, it is suggested that submitted block versions to be of this exact value.
 pub const ZCASH_BLOCK_VERSION: u32 = 4;
+
+/// The first block version whose block hash leaves out the fat pointer (#417).
+pub const HASH_OMITS_FAT_POINTER_BLOCK_VERSION: u32 =
+    zcash_primitives::block::BLOCK_VERSION_HASH_OMITS_FAT_POINTER;
 
 impl TrustedPreallocate for CountedHeader {
     /// Cap `CountedHeader` preallocation at the existing protocol-level

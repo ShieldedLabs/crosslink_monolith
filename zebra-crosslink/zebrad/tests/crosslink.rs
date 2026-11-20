@@ -607,6 +607,54 @@ fn crosslink_fat_pointer_changed_after_the_commitment_is_accepted_without_featur
     test_bytes(tf.write_to_bytes());
 }
 
+/// From FeaturenetUpgrade4 a block's hash leaves out its fat pointer (#417), so a copy with a
+/// swapped pointer has the honest block's hash. The copy is still refused, and the honest block
+/// commits when another peer serves it.
+#[test]
+fn crosslink_fat_pointer_changed_after_the_commitment_keeps_the_block_hash_from_featurenet_upgrade_4() {
+    use zebra_chain::parameters::testnet::ConfiguredActivationHeights;
+    const EARLY_COMMITMENT_REFUSAL: &str = "commitment: InvalidBlockCommitment(InvalidChainHistoryBlockTxAuthCommitment";
+
+    set_test_name(function_name!());
+    let params = HARNESS_PARAMETERS;
+    // One block above FeaturenetUpgrade2, so the BFT blocks carry headers of both versions.
+    let activation = FAT_POINTER_BINDING_UPGRADE + 1;
+    let node_config = node_config_with_activation_heights(ConfiguredActivationHeights {
+        featurenet_upgrade_2: Some(FAT_POINTER_BINDING_UPGRADE),
+        featurenet_upgrade_4: Some(activation),
+        ..Default::default()
+    });
+    let network = test_network(&params, &node_config);
+    assert_eq!(
+        NetworkUpgrade::FeaturenetUpgrade4.activation_height(&network),
+        Some(zebra_chain::block::Height(activation)),
+    );
+    let mut tf = TF::new_with_node_config(&params, &node_config);
+    let (honest, copies) = fat_pointer_binding_scene(&mut tf, network);
+
+    assert_eq!(honest.header.version, 7);
+    for copy in &copies {
+        assert_ne!(copy.header.fat_pointer_to_bft_block, honest.header.fat_pointer_to_bft_block);
+        assert_eq!(copy.hash(), honest.hash());
+        tf.push_instr_recv_pow(copy, 0, SHOULD_FAIL);
+        tf.push_instr_expect_rejection_reason(EARLY_COMMITMENT_REFUSAL, 0);
+        tf.push_instr_expect_pow_chain_length(7 + BONDED_SHIFT, 0);
+    }
+    tf.push_instr_recv_pow(&honest, 1, 0);
+    tf.push_instr_expect_pow_chain_length(8 + BONDED_SHIFT, 0);
+    tf.push_instr_expect_pow_tip(&honest.hash(), 0);
+
+    // The node now holds a block with this hash, so a copy changes nothing.
+    for copy in &copies {
+        tf.push_instr_load_pow(copy, ANY_OUTCOME);
+        tf.push_instr_expect_pow_chain_length(8 + BONDED_SHIFT, 0);
+        tf.push_instr_expect_pow_tip(&honest.hash(), 0);
+    }
+    tf.push_instr_expect_node_alive(0);
+
+    test_bytes(tf.write_to_bytes());
+}
+
 /// Below FeaturenetUpgrade2 a block's hash is what it was before the pointer was bound:
 /// the regtest genesis, and the ten blocks of finality diagram scene 1, the last four of which
 /// cite BFT blocks. The hashes were recorded from the scene as the node loaded it before the
@@ -2056,7 +2104,7 @@ impl BlockGen {
 
         Arc::new(Block {
             header: Arc::new(BlockHeader {
-                version: 6,
+                version: BlockHeader::version_for_height(network, height),
                 previous_block_hash,
                 merkle_root,
                 commitment_bytes: HexDebug(commitment_bytes),

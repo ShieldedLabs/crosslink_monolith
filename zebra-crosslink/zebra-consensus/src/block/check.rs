@@ -145,6 +145,25 @@ pub fn difficulty_is_valid(
     Ok(())
 }
 
+/// Returns `Ok(())` if the header's version is the kind `height` allows. From FeaturenetUpgrade4
+/// the block hash must omit the fat pointer (version 7 and up), and before it must cover it.
+pub fn version_is_valid(
+    header: &Header,
+    network: &Network,
+    height: &Height,
+    hash: &Hash,
+) -> Result<(), BlockError> {
+    if !header.version_is_valid_for_height(network, *height) {
+        Err(BlockError::VersionNotAllowedAtHeight(
+            *height,
+            *hash,
+            header.version,
+        ))?;
+    }
+
+    Ok(())
+}
+
 /// Returns `Ok(())` if the `EquihashSolution` is valid for `header`
 pub fn equihash_solution_is_valid(header: &Header) -> Result<(), equihash::Error> {
     // # Consensus
