@@ -1,0 +1,132 @@
+//! Known-answer tests for the JSON the Crosslink RPCs return. Wallets, the GUI and test kits
+//! parse these strings, so each was recorded from the code as it stands, and a change to any of
+//! them, however it is made, fails here first.
+
+use zcash_primitives::bft::{
+    Blake3Hash, ConflictingQuorum, FatPointerSignature, FatPointerToBftBlock, FinalizerAddress,
+    FinalizerRecencyStatus, PubKeyID, ScanBond, TFLRecencyStatus, TMSig,
+};
+use zcash_primitives::transaction::{RosterMember, StakeTxId};
+use zebra_chain::amount::Amount;
+use zebra_state::crosslink::TFLBlockFinality;
+
+use crate::methods::{types::zec::Zec, GetBondInfoResponse, TFLStakerZec};
+
+/// A 2-signer pointer with fixed placeholder signatures; JSON does not check them.
+fn kat_fat_pointer() -> FatPointerToBftBlock {
+    FatPointerToBftBlock::from_parts(
+        Blake3Hash([0x5a; 32]),
+        9,
+        2,
+        &[
+            FatPointerSignature { pub_key: PubKeyID(std::array::from_fn(|i| i as u8)), vote_signature: [0xaa; 64] },
+            FatPointerSignature { pub_key: PubKeyID([0x02; 32]), vote_signature: [0xbb; 64] },
+        ],
+    )
+}
+
+/// `getbondinfo` for each status code the state sends: 0 active, 1 unbonding, 2 withdrawn,
+/// 3 burned. Callers branch on the number.
+#[test]
+fn kat_json_get_bond_info() {
+    let json = |status| serde_json::to_string(&GetBondInfoResponse::new(1_000_000_000, status, 1234)).unwrap();
+    assert_eq!(json(0), r#"{"amount":1000000000,"status":0,"last_action_height":1234}"#);
+    assert_eq!(json(1), r#"{"amount":1000000000,"status":1,"last_action_height":1234}"#);
+    assert_eq!(json(2), r#"{"amount":1000000000,"status":2,"last_action_height":1234}"#);
+    assert_eq!(json(3), r#"{"amount":1000000000,"status":3,"last_action_height":1234}"#);
+}
+
+/// `get_tfl_roster_zec`: a two-element array of the key in hex (byte order as stored) and the
+/// stake as a ZEC float.
+#[test]
+fn kat_json_tfl_staker_zec() {
+    let staker = TFLStakerZec(std::array::from_fn(|i| i as u8), Zec::from(Amount::try_from(1_000_000_000u64).unwrap()));
+    assert_eq!(serde_json::to_string(&staker).unwrap(), r#"["000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",10.0]"#);
+}
+
+/// `get_tfl_roster_zats` and `get_tfl_roster_with_addresses`: one member without and one with a
+/// finalizer address, whose JSON form is the `zfinv1` string.
+#[test]
+fn kat_json_roster_members() {
+    let roster = vec![
+        RosterMember {
+            pub_key: std::array::from_fn(|i| i as u8),
+            voting_power: 1_000_000_000,
+            txids: vec![StakeTxId { txid: std::array::from_fn(|i| 0x20 + i as u8), zats: 1_000_000_000 }],
+            finalizer_address: None,
+        },
+        RosterMember {
+            pub_key: [0x2d; 32],
+            voting_power: 500_000_000,
+            txids: Vec::new(),
+            finalizer_address: Some(FinalizerAddress { pub_key: PubKeyID([0x2d; 32]), sig: TMSig([0x3c; 64]) }),
+        },
+    ];
+    assert_eq!(serde_json::to_string(&roster).unwrap(), r#"[{"pub_key":"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f","voting_power":1000000000,"txids":[{"txid":"202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f","zats":1000000000}],"finalizer_address":null},{"pub_key":"2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d","voting_power":500000000,"txids":[],"finalizer_address":"zfinv1LS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS08PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8"}]"#);
+}
+
+/// `get_tfl_fat_pointer_to_bft_chain_tip`, null and 2-signer: the template as a byte array and
+/// each signer's key as a reversed-hex string.
+#[test]
+fn kat_json_fat_pointer() {
+    assert_eq!(serde_json::to_string(&FatPointerToBftBlock::null()).unwrap(), r#"{"vote_for_block_without_finalizer_public_key":[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],"signatures":[]}"#);
+    assert_eq!(serde_json::to_string(&kat_fat_pointer()).unwrap(), r#"{"vote_for_block_without_finalizer_public_key":[90,90,90,90,90,90,90,90,90,90,90,90,90,90,90,90,90,90,90,90,90,90,90,90,90,90,90,90,90,90,90,90,9,0,0,0,0,0,0,0,2,0,0,128],"signatures":[{"pub_key":"1f1e1d1c1b1a191817161514131211100f0e0d0c0b0a09080706050403020100","vote_signature":[170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170]},{"pub_key":"0202020202020202020202020202020202020202020202020202020202020202","vote_signature":[187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187]}]}"#);
+}
+
+/// `get_tfl_block_finality_from_hash` and `get_tfl_tx_finality_from_hash`: the variant name as a
+/// string.
+#[test]
+fn kat_json_tfl_block_finality() {
+    let json = |finality| serde_json::to_string(&finality).unwrap();
+    assert_eq!(json(TFLBlockFinality::NotYetFinalized), r#""NotYetFinalized""#);
+    assert_eq!(json(TFLBlockFinality::Finalized), r#""Finalized""#);
+    assert_eq!(json(TFLBlockFinality::CantBeFinalized), r#""CantBeFinalized""#);
+}
+
+/// `get_tfl_recency_status` with one finalizer, which is keyed by its reversed-hex public key,
+/// and one conflicting quorum.
+#[test]
+fn kat_json_tfl_recency_status() {
+    let status = TFLRecencyStatus {
+        now_utc: 1_700_000_000,
+        my_height: 42,
+        my_round: 1,
+        my_step: 2,
+        my_locked_round: -1,
+        my_valid_round: 0,
+        finalizer_statuses: vec![(
+            PubKeyID([0x01; 32]),
+            FinalizerRecencyStatus {
+                no_yes_votes_in_my_height: [[1, 2], [3, 4]],
+                highest_round_vote: 1,
+                last_seen_new_info_utc: 1_699_999_999,
+                last_direct_connection_utc: Some(1_699_999_998),
+            },
+        )],
+        parked_decision_height: Some(41),
+        bft_restores: 1,
+        tenderlink_held: false,
+        conflicting_quorums: 1,
+        conflicts: vec![ConflictingQuorum {
+            height: 9,
+            stored: [0x22; 32],
+            other: [0x33; 32],
+            seen_as: "a fetched decision is for".to_string(),
+            other_signers: vec![PubKeyID([0x44; 32])],
+        }],
+    };
+    assert_eq!(serde_json::to_string(&status).unwrap(), r#"{"now_utc":1700000000,"my_height":42,"my_round":1,"my_step":2,"my_locked_round":-1,"my_valid_round":0,"finalizer_statuses":[["0101010101010101010101010101010101010101010101010101010101010101",{"no_yes_votes_in_my_height":[[1,2],[3,4]],"highest_round_vote":1,"last_seen_new_info_utc":1699999999,"last_direct_connection_utc":1699999998}]],"parked_decision_height":41,"bft_restores":1,"tenderlink_held":false,"conflicting_quorums":1,"conflicts":[{"height":9,"stored":[34,34,34,34,34,34,34,34,34,34,34,34,34,34,34,34,34,34,34,34,34,34,34,34,34,34,34,34,34,34,34,34],"other":[51,51,51,51,51,51,51,51,51,51,51,51,51,51,51,51,51,51,51,51,51,51,51,51,51,51,51,51,51,51,51,51],"seen_as":"a fetched decision is for","other_signers":["4444444444444444444444444444444444444444444444444444444444444444"]}]}"#);
+}
+
+/// The bond object each `wallet_staking_positions` entry is built from (before it adds
+/// `latest_val`): keys and txid as reversed-hex strings.
+#[test]
+fn kat_json_scan_bond() {
+    let bond = ScanBond {
+        pk: PubKeyID(std::array::from_fn(|i| i as u8)),
+        initial_val: 1_000_000_000,
+        create_height: 1234,
+        create_txid: PubKeyID([0x77; 32]),
+    };
+    assert_eq!(serde_json::to_string(&bond).unwrap(), r#"{"pk":"1f1e1d1c1b1a191817161514131211100f0e0d0c0b0a09080706050403020100","initial_val":1000000000,"create_height":1234,"create_txid":"7777777777777777777777777777777777777777777777777777777777777777"}"#);
+}

@@ -2242,3 +2242,5 @@ pub mod testing {
         }
     }
 }
+
+#[cfg(test)] #[path = "staking_kat_tests.rs"] mod staking_kat_tests;

@@ -7737,3 +7737,4 @@ mod tests {
         }
     }
 }
+#[cfg(test)] mod kat_tests;

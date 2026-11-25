@@ -1710,3 +1710,5 @@ mod tests {
         assert!(!prevotes.validate_signatures(&[0; 32]));
     }
 }
+
+#[cfg(test)] #[path = "bft_kat_tests.rs"] mod kat_tests;

@@ -25,6 +25,8 @@ use tenderlink::{dbg_panic, dbg_verify};
 mod checkpoint;
 pub mod bft;
 pub mod bft_sync;
+#[cfg(test)]
+mod kat_tests;
 pub mod tx_relay;
 mod tx_relay_bridge;
 mod tx_relay_state;
