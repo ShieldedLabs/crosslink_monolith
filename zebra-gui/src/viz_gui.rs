@@ -499,6 +499,11 @@ pub struct VizState {
     pub bc_tip_roster: Vec<wallet::WalletRosterMember>,
     /// Public keys that signed the fat pointer the PoW tip block carries.
     pub bc_tip_signers: Vec<Hash32>,
+
+    /// The PoW and PoS height strips' frames, as the last layout placed them.
+    pub height_strip_frames: [Option<(f32, f32, f32, f32)>; 2],
+    pub map_origin_y: f32,
+    pub map_screen_unit: f32,
 }
 
 impl VizState {
@@ -779,6 +784,9 @@ pub fn viz_gui_init(fake_data: bool, same_every_run: bool) -> VizState {
         pos_tip_signers: Vec::new(),
         bc_tip_roster: Vec::new(),
         bc_tip_signers: Vec::new(),
+        height_strip_frames: [None; 2],
+        map_origin_y: 0.0,
+        map_screen_unit: 1.0,
     };
 
     if fake_data {
@@ -1351,41 +1359,35 @@ fn effective_vertical_wheel_for_scrub(input_ctx: &InputCtx) -> f32 {
     input_ctx.scroll_delta.1 as f32 + input_ctx.wheel_delta.1 as f32 * crate::ui::WHEEL_LINE
 }
 
-#[derive(Clone, Copy)]
-enum MinimapLane {
-    Pow,
-    Pos,
+pub const MINIMAP_POW: usize = 0;
+pub const MINIMAP_POS: usize = 1;
+
+/// The frame's margin, its title's height, its tick labels' height, and the bands above and
+/// below the strip that hold the title and the legend.
+fn minimap_metrics(s: f32) -> (f32, f32, f32, f32, f32) {
+    let outer_pad = 4.0 * s;
+    let title_h = (12.0 * s).max(9.0);
+    let tick_h = (10.0 * s).ceil();
+    let title_band = title_h + 6.0 * s;
+    let legend_h = 2.0 * tick_h + 6.0 * s;
+    (outer_pad, title_h, tick_h, title_band, legend_h)
 }
 
-fn minimap_screen_rect(draw_ctx: &DrawCtx, ui: &ui::Context, lane: MinimapLane) -> (f32, f32, f32, f32) {
-    let w = draw_ctx.window_width as f32;
-    let h = draw_ctx.window_height as f32;
-    let ds = ui.dpi_scale;
-    let gx = 10.0 * ds;
-    let strip = 46.0 * ds;
-    let (x0, x1) = match lane {
-        MinimapLane::Pow => {
-            let x0 = ui.left_pane_px + gx;
-            (x0, x0 + strip)
-        }
-        MinimapLane::Pos => {
-            let x1 = w - ui.right_pane_px - gx;
-            (x1 - strip, x1)
-        }
-    };
-    let y0 = 50.0 * ds;
+fn minimap_strip_rect(frame: (f32, f32, f32, f32), s: f32) -> (f32, f32, f32, f32) {
+    let (ox0, oy0, ox1, oy1) = frame;
+    let (outer_pad, _, _, title_band, legend_h) = minimap_metrics(s);
+    let y0 = oy0 + outer_pad + title_band;
     // In a window too short to hold the strip its bottom would lie above its top, and a clamp
     // between the two panics.
-    let y1 = (h - 86.0 * ds).max(y0);
-    (x0, y0, x1, y1)
+    let y1 = (oy1 - outer_pad - legend_h).max(y0);
+    (ox0 + outer_pad, y0, ox1 - outer_pad, y1)
 }
 
-fn minimap_interaction_rect(mm_rect: (f32, f32, f32, f32), ui: &ui::Context) -> (f32, f32, f32, f32) {
+fn minimap_interaction_rect(mm_rect: (f32, f32, f32, f32), s: f32) -> (f32, f32, f32, f32) {
     let (x0, y0, x1, y1) = mm_rect;
-    let ds = ui.dpi_scale;
-    let px = 8.0 * ds;
-    let py_top = 46.0 * ds;
-    let py_bot = 26.0 * ds;
+    let px = 8.0 * s;
+    let py_top = 46.0 * s;
+    let py_bot = 26.0 * s;
     (x0 - px, y0 - py_top, x1 + px, y1 + py_bot)
 }
 
@@ -1477,15 +1479,26 @@ fn chain_minimap_hf_to_y(hf: f32, h_min: u64, h_max: u64, y_top: f32, y_bot: f32
     y_top + (1.0 - t) * (y_bot - y_top)
 }
 
+/// Draws a height strip into the frame the layout gave it, so it moves with the panes in the
+/// same frame. The block map's camera is the one this frame drew it with.
+pub(crate) fn draw_minimap(viz_state: &VizState, s: f32, draw_ctx: &mut DrawCtx, lane: usize, frame: (f32, f32, f32, f32)) {
+    let (origin_y, screen_unit) = (viz_state.map_origin_y, viz_state.map_screen_unit);
+    if lane == MINIMAP_POW {
+        draw_chain_minimap_overlay(viz_state, s, draw_ctx, origin_y, screen_unit, frame);
+    } else {
+        draw_pos_minimap_overlay(viz_state, s, draw_ctx, origin_y, screen_unit, frame);
+    }
+}
+
 fn draw_chain_minimap_overlay(
     viz_state: &VizState,
-    ui: &ui::Context,
+    ds: f32,
     draw_ctx: &mut DrawCtx,
     origin_y: f32,
     screen_unit: f32,
-    mm_rect: (f32, f32, f32, f32),
+    frame: (f32, f32, f32, f32),
 ) {
-    let (mx0, my0, mx1, my1) = mm_rect;
+    let (mx0, my0, mx1, my1) = minimap_strip_rect(frame, ds);
     if my1 <= my0 + 8.0 || mx1 <= mx0 + 4.0 {
         return;
     }
@@ -1493,19 +1506,11 @@ fn draw_chain_minimap_overlay(
     if viz_state.on_screen_bcs.is_empty() && viz_state.bc_tip_height == 0 {
         return;
     }
-    let ds = ui.dpi_scale;
     let track_l = mx0 + 3.5 * ds;
     let track_r = mx1 - 2.0 * ds;
     let xc = (track_l + track_r) * 0.5;
-    let title_h = (12.0 * ds).max(9.0);
-    let tick_h = (10.0 * ds).ceil();
-    let outer_pad = 4.0 * ds;
-    let title_band = title_h + 6.0 * ds;
-    let legend_h = 2.0 * tick_h + 6.0 * ds;
-    let ox0 = mx0 - outer_pad;
-    let oy0 = my0 - outer_pad - title_band;
-    let ox1 = mx1 + outer_pad;
-    let oy1 = my1 + outer_pad + legend_h;
+    let (outer_pad, title_h, tick_h, _, _) = minimap_metrics(ds);
+    let (ox0, oy0, ox1, oy1) = frame;
 
     let frame_outer = 0xe01f2528_u32;
     let frame_mid = blend_u32(0xff131618, 0xff4e7b73, 48);
@@ -1610,13 +1615,13 @@ fn draw_chain_minimap_overlay(
 
 fn draw_pos_minimap_overlay(
     viz_state: &VizState,
-    ui: &ui::Context,
+    ds: f32,
     draw_ctx: &mut DrawCtx,
     origin_y: f32,
     screen_unit: f32,
-    mm_rect: (f32, f32, f32, f32),
+    frame: (f32, f32, f32, f32),
 ) {
-    let (mx0, my0, mx1, my1) = mm_rect;
+    let (mx0, my0, mx1, my1) = minimap_strip_rect(frame, ds);
     if my1 <= my0 + 8.0 || mx1 <= mx0 + 4.0 {
         return;
     }
@@ -1624,19 +1629,11 @@ fn draw_pos_minimap_overlay(
     if viz_state.on_screen_bfts.is_empty() && viz_state.bft_tip_height == 0 {
         return;
     }
-    let ds = ui.dpi_scale;
     let track_l = mx0 + 3.5 * ds;
     let track_r = mx1 - 2.0 * ds;
     let xc = (track_l + track_r) * 0.5;
-    let title_h = (12.0 * ds).max(9.0);
-    let tick_h = (10.0 * ds).ceil();
-    let outer_pad = 4.0 * ds;
-    let title_band = title_h + 6.0 * ds;
-    let legend_h = 2.0 * tick_h + 6.0 * ds;
-    let ox0 = mx0 - outer_pad;
-    let oy0 = my0 - outer_pad - title_band;
-    let ox1 = mx1 + outer_pad;
-    let oy1 = my1 + outer_pad + legend_h;
+    let (outer_pad, title_h, tick_h, _, _) = minimap_metrics(ds);
+    let (ox0, oy0, ox1, oy1) = frame;
 
     let frame_outer = 0xe01f2528_u32;
     let frame_mid = blend_u32(0xff131618, 0xffa24545, 56);
@@ -1726,20 +1723,20 @@ fn draw_pos_minimap_overlay(
 
 pub(crate) fn viz_gui_draw_the_stuff_for_the_things(viz_state: &mut VizState, ui: &mut ui::Context, draw_ctx: &mut DrawCtx, dt: f32, input_ctx: &InputCtx) {
     ui.suppress_scroll_for_clay = false;
-    let mm_rect = minimap_screen_rect(draw_ctx, ui, MinimapLane::Pow);
-    let (_, mm_y0, _, mm_y1) = mm_rect;
-    let hit_rect = minimap_interaction_rect(mm_rect, ui);
-    let (hit_x0, hit_y0, hit_x1, hit_y1) = hit_rect;
-    let pos_mm_rect = minimap_screen_rect(draw_ctx, ui, MinimapLane::Pos);
-    let (_, pos_mm_y0, _, pos_mm_y1) = pos_mm_rect;
-    let pos_hit_rect = minimap_interaction_rect(pos_mm_rect, ui);
-    let (pos_hit_x0, pos_hit_y0, pos_hit_x1, pos_hit_y1) = pos_hit_rect;
+    // The strips are hit and scrubbed where the last layout put them, as every widget is.
+    let s = ui.scale;
     let mx_scr = input_ctx.mouse_pos().0.clamp(0, draw_ctx.window_width) as f32;
     let my_scr = input_ctx.mouse_pos().1.clamp(0, draw_ctx.window_height) as f32;
-    let inside_pow_minimap =
-        mx_scr >= hit_x0 && mx_scr <= hit_x1 && my_scr >= hit_y0 && my_scr <= hit_y1;
-    let inside_pos_minimap =
-        mx_scr >= pos_hit_x0 && mx_scr <= pos_hit_x1 && my_scr >= pos_hit_y0 && my_scr <= pos_hit_y1;
+    let strip = |lane: usize| viz_state.height_strip_frames[lane].map(|f| minimap_strip_rect(f, s));
+    let inside = |strip: Option<(f32, f32, f32, f32)>| strip.is_some_and(|r| {
+        let (x0, y0, x1, y1) = minimap_interaction_rect(r, s);
+        mx_scr >= x0 && mx_scr <= x1 && my_scr >= y0 && my_scr <= y1
+    });
+    let (pow_strip, pos_strip) = (strip(MINIMAP_POW), strip(MINIMAP_POS));
+    let (_, mm_y0, _, mm_y1) = pow_strip.unwrap_or_default();
+    let (_, pos_mm_y0, _, pos_mm_y1) = pos_strip.unwrap_or_default();
+    let inside_pow_minimap = inside(pow_strip);
+    let inside_pos_minimap = inside(pos_strip);
     let inside_any_minimap = inside_pow_minimap || inside_pos_minimap;
 
     if !ui.capture {
@@ -2353,8 +2350,8 @@ pub(crate) fn viz_gui_draw_the_stuff_for_the_things(viz_state: &mut VizState, ui
         }
     }
 
-    draw_chain_minimap_overlay(viz_state, ui, draw_ctx, origin_y, screen_unit, mm_rect);
-    draw_pos_minimap_overlay(viz_state, ui, draw_ctx, origin_y, screen_unit, pos_mm_rect);
+    viz_state.map_origin_y = origin_y;
+    viz_state.map_screen_unit = screen_unit;
 
     if viz_state.last_frame_hovered_hash != hovered_block {
         viz_state.last_frame_hovered_hash = hovered_block;

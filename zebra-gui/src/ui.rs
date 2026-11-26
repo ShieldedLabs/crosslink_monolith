@@ -231,7 +231,7 @@ pub fn dbg_ui(ui: &mut Context, is_rendering: bool) -> bool {
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, PartialOrd, Default, Hash, Ord, Eq)] pub enum Direction { #[default] LeftToRight, TopToBottom }
-#[derive(Debug, Copy, Clone, PartialEq, PartialOrd, Default)]                pub enum Floating  { #[default] None, Parent, Root(f32, f32), Below(f32) }
+#[derive(Debug, Copy, Clone, PartialEq, PartialOrd, Default)]                pub enum Floating  { #[default] None, Parent, Root(f32, f32), Below(f32), Corner(AlignX, f32) }
 #[derive(Debug, Copy, Clone, PartialEq, PartialOrd, Default)]                pub enum ClipMode  { #[default] None, ClipX, ClipY, Clip, Scroll(f32), ScrollBoth(f32, f32) }
 #[derive(Debug, Copy, Clone, PartialEq, PartialOrd, Default, Hash, Ord, Eq)] pub struct Align   { x: AlignX, y: AlignY }
 #[derive(Debug, Copy, Clone, PartialEq, PartialOrd, Default, Hash, Ord, Eq)] pub enum AlignX    { #[default] Left, Right, Center }
@@ -466,6 +466,7 @@ pub const Clay_ElementDeclaration_ZERO: clay::Clay_ElementDeclaration = clay::Cl
                 _                   => clay::Clay_Vector2 { x: 0.0, y: 0.0 },
             }
         };
+        decl.floating.zIndex = 1;
         match item.floating {
             Floating::Parent => {
                 decl.floating.attachTo = clay::Clay_FloatingAttachToElement_CLAY_ATTACH_TO_PARENT;
@@ -494,6 +495,21 @@ pub const Clay_ElementDeclaration_ZERO: clay::Clay_ElementDeclaration = clay::Cl
                     element: clay::Clay_FloatingAttachPointType_CLAY_ATTACH_POINT_LEFT_TOP,
                     parent:  clay::Clay_FloatingAttachPointType_CLAY_ATTACH_POINT_LEFT_TOP,
                 };
+                decl.floating.pointerCaptureMode = clay::Clay_PointerCaptureMode_CLAY_POINTER_CAPTURE_MODE_PASSTHROUGH;
+            },
+            Floating::Corner(side, dx) => {
+                // Hangs from its parent's top left or top right corner, moved dx across, over
+                // what is beneath and taking no room in the layout. It alone stays on the lowest
+                // floating layer, under every dialog, dropdown and tooltip.
+                let corner = if side == AlignX::Right {
+                    clay::Clay_FloatingAttachPointType_CLAY_ATTACH_POINT_RIGHT_TOP
+                } else {
+                    clay::Clay_FloatingAttachPointType_CLAY_ATTACH_POINT_LEFT_TOP
+                };
+                decl.floating.attachTo = clay::Clay_FloatingAttachToElement_CLAY_ATTACH_TO_PARENT;
+                decl.floating.zIndex = 0;
+                decl.floating.offset.x = dx;
+                decl.floating.attachPoints = clay::Clay_FloatingAttachPoints { element: corner, parent: corner };
                 decl.floating.pointerCaptureMode = clay::Clay_PointerCaptureMode_CLAY_POINTER_CAPTURE_MODE_PASSTHROUGH;
             },
             _ => {},
@@ -4554,6 +4570,23 @@ pub fn run_ui(ui: &mut Context, wallet_state: Arc<Mutex<WalletState>>, data: &mu
             height: grow!(),
             ..Decl
         }) {
+            // The PoW and PoS height strips hang from the block map's sides, laid out with the
+            // panes so they follow a divider in the same frame. The block map draws them from
+            // their render commands below.
+            for (strip_id, side, dx) in [(Id::CHAIN_MINIMAP_POW, AlignX::Left, -ui.scale(6.0)), (Id::CHAIN_MINIMAP_POS, AlignX::Right, ui.scale(6.0))] {
+                if let _ = elem().decl(Decl {
+                    floating: Floating::Corner(side, dx),
+                    width: fixed!(ui.scale(54.0)),
+                    height: grow!(),
+                    padding: (0.0, 0.0, ui.scale(16.0), ui.scale(44.0)),
+                    ..Decl
+                }) {
+                    // Capped at the window, as the block map is, for when what the panes hold
+                    // stretches the layout past the window's bottom.
+                    let max_h = (window_h - ui.scale(84.0)).max(0.0);
+                    let _ = elem().decl(Decl { id: strip_id, width: grow!(), height: grow!(0.0, max_h), ..Decl });
+                }
+            }
             if let _elem = elem().decl(Decl {
                 id: id("Readability Box"),
                 direction: LeftToRight,
@@ -5438,6 +5471,18 @@ pub fn run_ui(ui: &mut Context, wallet_state: Arc<Mutex<WalletState>>, data: &mu
             if command.id == tooltip_id.id {
                 ui.tooltip_w = command.bounding_box.width  as f32;
                 ui.tooltip_h = command.bounding_box.height as f32;
+            }
+
+            if command.id == Id::CHAIN_MINIMAP_POW.id || command.id == Id::CHAIN_MINIMAP_POS.id {
+                let lane = if command.id == Id::CHAIN_MINIMAP_POW.id { crate::viz_gui::MINIMAP_POW } else { crate::viz_gui::MINIMAP_POS };
+                let b = command.bounding_box;
+                let frame = (b.x, b.y, b.x + b.width, b.y + b.height);
+                viz.height_strip_frames[lane] = Some(frame);
+                if is_rendering {
+                    let s = ui.scale;
+                    crate::viz_gui::draw_minimap(viz, s, ui.draw_mut(), lane, frame);
+                }
+                continue;
             }
 
             if !is_rendering {
