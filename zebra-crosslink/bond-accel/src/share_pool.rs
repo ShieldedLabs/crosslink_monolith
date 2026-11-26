@@ -89,6 +89,7 @@ pub struct SharePool {
     conversions: u64,
     /// The most bits the share count and the pool total have needed.
     max_bits: (u32, u32),
+    writes: u64,
 }
 
 impl SharePool {
@@ -104,6 +105,7 @@ impl SharePool {
         };
         assert!(banks_fit, "{:?} banks cannot implement {:?}", opts.banks, policy.bank_earns);
         assert!(!opts.commission_in_shares || opts.banks != BankRep::Zats, "commission in shares needs banks that hold shares");
+        assert!(policy.idle_bank_counts || opts.banks != BankRep::Zats, "banks as zats are not split into roster and idle");
         let (v_shares, v_zats) = if opts.virtual_offset { (1u128 << opts.share_bits, 1) } else { (0, 0) };
         SharePool {
             policy,
@@ -122,6 +124,7 @@ impl SharePool {
             wide: 0,
             conversions: 0,
             max_bits: (0, 0),
+            writes: 0,
         }
     }
 
@@ -191,6 +194,7 @@ impl SharePool {
     }
 
     fn update_fin(&mut self, f: FinId, change: impl FnOnce(&mut Fin)) {
+        self.writes += 1;
         let entry = self.fins.entry(f).or_default();
         let before = entry.line();
         change(entry);
@@ -212,7 +216,8 @@ impl SharePool {
 
     fn stake_of(&self, f: FinId) -> u64 {
         let fin = self.fins.get(&f).copied().unwrap_or_default();
-        u64::try_from(self.worth_ro(fin.line())).expect("a stake is within MAX_MONEY") + fin.bank_zats
+        let idle = if self.policy.idle_bank_counts { fin.bank_zats } else { 0 };
+        u64::try_from(self.worth_ro(fin.line())).expect("a stake is within MAX_MONEY") + idle
     }
 
     fn compute_roster(&mut self) -> Vec<FinId> {
@@ -224,8 +229,13 @@ impl SharePool {
             }
             BankRep::RosterShares => {
                 // Anyone outside the top `n` lines without an idle bank ranks below all of them.
+                // When idle banks do not count, nobody does: the lines are the whole ranking.
                 let mut candidates: BTreeSet<FinId> = self.rank_index.iter().rev().take(n).map(|&(_, f)| f).collect();
-                candidates.extend(self.idle.iter().copied());
+                if self.policy.idle_bank_counts {
+                    candidates.extend(self.idle.iter().copied());
+                } else {
+                    let () = ASSUME_IDLE_BANK_EXCLUDED_FROM_STAKE;
+                }
                 self.work += candidates.len() as u64;
                 rank(candidates.into_iter().map(|f| (f, self.stake_of(f))).collect(), n)
             }
@@ -334,12 +344,14 @@ impl Model for SharePool {
     fn create(&mut self, bond: BondId, amount: u64, finalizer: FinId) {
         let () = ASSUME_BOND_PRINCIPAL_FIXED_BETWEEN_ACTIONS;
         let shares = self.mint(amount);
+        self.writes += 2;
         self.bonds.insert(bond, (shares, finalizer));
         self.update_fin(finalizer, |x| x.bond_shares += shares);
     }
 
     fn retarget(&mut self, bond: BondId, to: FinId) {
         let (shares, from) = self.bonds[&bond];
+        self.writes += 1;
         self.bonds.insert(bond, (shares, to));
         self.update_fin(from, |x| x.bond_shares -= shares);
         self.update_fin(to, |x| x.bond_shares += shares);
@@ -348,6 +360,7 @@ impl Model for SharePool {
     fn unbond(&mut self, bond: BondId) -> u64 {
         let () = ASSUME_VALUE_FIXED_AT_UNBOND;
         let (shares, f) = self.bonds.remove(&bond).expect("the workload unbonds only active bonds");
+        self.writes += 2;
         self.update_fin(f, |x| x.bond_shares -= shares);
         self.settle(shares)
     }
@@ -372,11 +385,12 @@ impl Model for SharePool {
         let bp = pos_total - fp;
 
         let roster = self.compute_roster();
-        self.convert_banks(&roster);
+        // Commission weights are the stakes the roster was ranked by, before any bank converts.
         let weights: Vec<(FinId, u128)> = roster
             .iter()
             .map(|&f| (f, if self.policy.commission == Commission::RosterByStake { self.stake_of(f) as u128 } else { 1 }))
             .collect();
+        self.convert_banks(&roster);
 
         // Bond pool: the pool earns as one holder, beside any banks that earn as plain zats.
         let outside: Vec<FinId> = match (self.opts.banks, self.policy.bank_earns) {
@@ -410,6 +424,7 @@ impl Model for SharePool {
         }
 
         self.pay_commission(fp, &weights);
+        self.writes += 1;
         self.note_bits();
     }
 
@@ -444,6 +459,10 @@ impl Model for SharePool {
 
     fn wide_ops(&self) -> u64 {
         self.wide
+    }
+
+    fn writes(&self) -> u64 {
+        self.writes
     }
 
     fn counters(&self) -> String {

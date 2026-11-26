@@ -39,6 +39,12 @@ pub const ASSUME_ROUNDING_AT_SETTLEMENT: () = ();
 /// ordered index serves the roster and its vacancies.
 pub const ASSUME_BANK_IS_VIRTUAL_BOND: () = ();
 
+/// Assumption (candidate design change): an idle bank, one whose finalizer was not on the
+/// previous block's roster, does not count toward that finalizer's stake. It keeps its value and
+/// can be converted into a bond. Ranking is then pure shares, so the sorted index is the whole
+/// ranking and a finalizer cycled off the roster costs nothing per block.
+pub const ASSUME_IDLE_BANK_EXCLUDED_FROM_STAKE: () = ();
+
 /// Assumption: the active roster has at most N members, a small fixed constant, so per-block
 /// commission work is O(N). Total finalizers are not capped.
 pub const ASSUME_ROSTER_BOUNDED: () = ();
@@ -71,6 +77,7 @@ pub const NAMES: &[&str] = &[
     "ASSUME_REWARDS_COMPOUND_INTO_STAKE",
     "ASSUME_ROUNDING_AT_SETTLEMENT",
     "ASSUME_BANK_IS_VIRTUAL_BOND",
+    "ASSUME_IDLE_BANK_EXCLUDED_FROM_STAKE",
     "ASSUME_ROSTER_BOUNDED",
     "ASSUME_VALUE_FIXED_AT_UNBOND",
     "ASSUME_SLASH_BURNS_WHOLE_BONDS",

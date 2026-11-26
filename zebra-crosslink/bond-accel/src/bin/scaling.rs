@@ -37,12 +37,20 @@ fn models() -> Vec<(&'static str, Box<dyn Fn() -> Box<dyn Model>>)> {
                     as Box<dyn Model>
             }),
         ),
+        (
+            "share pool, idle banks uncounted",
+            Box::new(|| {
+                let p = Policy { idle_bank_counts: false, ..Policy::FU1 };
+                Box::new(SharePool::new(p, Options { commission_in_shares: true, ..Options::new(40, Dust::Burn, BankRep::RosterShares) })) as Box<dyn Model>
+            }),
+        ),
         ("index q64", Box::new(|| Box::new(Index::new(Policy::FU1, Dust::Burn, 64)) as Box<dyn Model>)),
         ("hybrid (legacy rule)", Box::new(|| Box::new(Hybrid::new(Policy::LEGACY, Dust::Burn, 40)) as Box<dyn Model>)),
     ]
 }
 
 struct Timing {
+    writes_per_block: f64,
     pay_ns: f64,
     action_ns: f64,
     work_per_block: f64,
@@ -63,6 +71,7 @@ fn run(model: &mut dyn Model, bonds: u32, finalizers: u32, seed: u64) -> Timing 
         model.pay(ILLUSTRATIVE_POS_TOTAL);
     }
     let work_before = model.pay_work();
+    let writes_before = model.writes();
     let (mut pay, mut act, mut actions) = (0.0f64, 0.0f64, 0u64);
     const BLOCKS: u32 = 200;
     for _ in 0..BLOCKS {
@@ -90,6 +99,7 @@ fn run(model: &mut dyn Model, bonds: u32, finalizers: u32, seed: u64) -> Timing 
         pay_ns: pay * 1e9 / BLOCKS as f64,
         action_ns: act * 1e9 / actions as f64,
         work_per_block: (model.pay_work() - work_before) as f64 / BLOCKS as f64,
+        writes_per_block: (model.writes() - writes_before) as f64 / BLOCKS as f64,
         setup_ms,
     }
 }
@@ -102,17 +112,18 @@ fn main() {
         .filter(|&b| b <= max_bonds)
         .flat_map(|b| [40u32, 1_000, 100_000].into_iter().filter(move |&f| f <= b).map(move |f| (b, f)))
         .collect();
-    println!("| model | bonds | finalizers | pay µs/block | µs/action | work/block | setup ms |");
-    println!("|---|---|---|---|---|---|---|");
+    println!("| model | bonds | finalizers | pay µs/block | µs/action | work/block | writes/block (20 actions) | setup ms |");
+    println!("|---|---|---|---|---|---|---|---|");
     for (name, make) in models() {
         for &(b, f) in &grid {
             let mut m = make();
             let t = run(m.as_mut(), b, f, 7);
             println!(
-                "| {name} | {b} | {f} | {:.1} | {:.2} | {:.0} | {:.0} |",
+                "| {name} | {b} | {f} | {:.1} | {:.2} | {:.0} | {:.0} | {:.0} |",
                 t.pay_ns / 1e3,
                 t.action_ns / 1e3,
                 t.work_per_block,
+                t.writes_per_block,
                 t.setup_ms
             );
         }

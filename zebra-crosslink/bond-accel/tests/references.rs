@@ -16,6 +16,7 @@ fn fast_reference_matches_brute_force() {
         Policy { commission: Commission::RosterEqual, ..Policy::FU1 },
         Policy { rate_cap: Some((1, 100_000)), ..Policy::FU1 },
         Policy { min_stake: Some(100_000_000), ..Policy::FU1 },
+        Policy { idle_bank_counts: false, ..Policy::FU1 },
     ];
     for spec in Spec::presets(0.1) {
         let blocks = spec.generate();

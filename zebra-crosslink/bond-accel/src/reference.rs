@@ -56,6 +56,7 @@ pub struct Reference {
     policy: Policy,
     bonds: BTreeMap<BondId, (BigUint, FinId)>,
     banks: BTreeMap<FinId, BigUint>,
+    last_roster: BTreeSet<FinId>,
 }
 
 fn fixed(zats: u64) -> BigUint {
@@ -64,7 +65,7 @@ fn fixed(zats: u64) -> BigUint {
 
 impl Reference {
     pub fn new(policy: Policy) -> Self {
-        Reference { policy, bonds: BTreeMap::new(), banks: BTreeMap::new() }
+        Reference { policy, bonds: BTreeMap::new(), banks: BTreeMap::new(), last_roster: BTreeSet::new() }
     }
 
     pub fn create(&mut self, bond: BondId, amount: u64, finalizer: FinId) {
@@ -104,7 +105,7 @@ impl Reference {
             *stakes.entry(*f).or_default() += amount;
         }
         for (f, bank) in &self.banks {
-            if !bank.is_zero() {
+            if !bank.is_zero() && (self.policy.idle_bank_counts || self.last_roster.contains(f)) {
                 *stakes.entry(*f).or_default() += bank;
             }
         }
@@ -127,6 +128,7 @@ impl Reference {
         let stakes = self.stake_map();
         let roster = self.roster();
         let in_roster: BTreeSet<FinId> = roster.iter().copied().collect();
+        self.last_roster = in_roster.clone();
         let total_fixed = fixed(pos_total);
         let (earner_pool, finalizer_pool) = match self.policy.commission {
             Commission::PerBondToRosterTarget => (total_fixed, BigUint::zero()),

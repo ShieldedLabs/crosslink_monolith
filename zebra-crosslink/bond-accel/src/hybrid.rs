@@ -50,6 +50,7 @@ pub struct Hybrid {
     work: u64,
     wide: u64,
     conversions: u64,
+    writes: u64,
 }
 
 impl Hybrid {
@@ -58,6 +59,7 @@ impl Hybrid {
         assert!(policy.commission == Commission::PerBondToRosterTarget, "the hybrid is for the per-bond commission rule");
         assert!(policy.bank_earns == BankEarns::RosterOnly, "the hybrid holds roster banks in G and idles the rest");
         assert!(share_bits <= 76, "zats << share_bits must fit u128");
+        assert!(policy.idle_bank_counts, "the hybrid counts idle banks toward stake");
         Hybrid {
             policy,
             dust,
@@ -73,6 +75,7 @@ impl Hybrid {
             work: 0,
             wide: 0,
             conversions: 0,
+            writes: 0,
         }
     }
 
@@ -125,6 +128,7 @@ impl Hybrid {
     }
 
     fn reindex(&mut self, f: FinId, before: Fin) {
+        self.writes += 1;
         let after = self.fins.get(&f).copied().unwrap_or_default();
         if !before.on_roster {
             self.off_index.remove(&(before.g, f));
@@ -238,6 +242,7 @@ impl Model for Hybrid {
     fn create(&mut self, bond: BondId, amount: u64, finalizer: FinId) {
         let () = ASSUME_BOND_PRINCIPAL_FIXED_BETWEEN_ACTIONS;
         let shares = self.mint_into(finalizer, amount);
+        self.writes += 2;
         self.bonds.insert(bond, (shares, finalizer));
     }
 
@@ -245,12 +250,14 @@ impl Model for Hybrid {
         let (shares, from) = self.bonds[&bond];
         let value = self.settle_from(from, shares);
         let minted = self.mint_into(to, value);
+        self.writes += 2;
         self.bonds.insert(bond, (minted, to));
     }
 
     fn unbond(&mut self, bond: BondId) -> u64 {
         let () = ASSUME_VALUE_FIXED_AT_UNBOND;
         let (shares, f) = self.bonds.remove(&bond).expect("the workload unbonds only active bonds");
+        self.writes += 2;
         self.settle_from(f, shares)
     }
 
@@ -278,6 +285,7 @@ impl Model for Hybrid {
             self.burned += payable as u128;
             return;
         }
+        self.writes += 1;
         let g_share = mul_div(self.tg, payable as u128, earning, &mut self.wide);
         let shares: Vec<(FinId, u128)> = roster.iter().map(|&f| (f, mul_div(self.fins[&f].t, payable as u128, earning, &mut self.wide))).collect();
         let dust = payable as u128 - g_share - shares.iter().map(|&(_, x)| x).sum::<u128>();
@@ -330,6 +338,10 @@ impl Model for Hybrid {
 
     fn wide_ops(&self) -> u64 {
         self.wide
+    }
+
+    fn writes(&self) -> u64 {
+        self.writes
     }
 
     fn counters(&self) -> String {

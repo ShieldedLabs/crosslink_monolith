@@ -53,13 +53,20 @@ fn models(policy: Policy, set: &str) -> Vec<Box<dyn Model>> {
             }
         }
     }
+    if set == "cycler" && !per_bond {
+        m.push(Box::new(Eager::new(policy, Dust::ToBiggest)));
+        let banks = if always { BankRep::Shares } else { BankRep::RosterShares };
+        m.push(Box::new(SharePool::new(policy, Options { commission_in_shares: true, ..Options::new(40, Dust::Burn, banks) })));
+        if policy.idle_bank_counts && !always {
+            m.push(Box::new(SharePool::new(policy, Options::new(40, Dust::Burn, BankRep::Zats))));
+        }
+    }
     if set == "long" && !per_bond {
         let banks = if always { BankRep::Shares } else { BankRep::RosterShares };
         m.push(Box::new(Eager::new(policy, Dust::ToBiggest)));
-        for bits in [24, 40, 64] {
+        for bits in [24, 40, 48, 56, 64] {
             m.push(Box::new(SharePool::new(policy, Options { commission_in_shares: true, ..Options::new(bits, Dust::Burn, banks) })));
         }
-        m.push(Box::new(SharePool::new(policy, Options { commission_in_shares: true, ..Options::new(40, Dust::ToPool, banks) })));
         if !always {
             m.push(Box::new(Index::new(policy, Dust::Burn, 64)));
         }
@@ -92,6 +99,7 @@ fn policies(which: &str) -> Vec<Policy> {
         ("fu1-cap", Policy { rate_cap: cap, ..Policy::FU1 }),
         ("always-cap", Policy { rate_cap: cap, ..always }),
         ("fu1-min", Policy { min_stake: Some(100_000_000), ..Policy::FU1 }),
+        ("fu1-idle-uncounted", Policy { idle_bank_counts: false, ..Policy::FU1 }),
     ];
     all.into_iter().filter(|(n, _)| which == "all" || which.split(',').any(|w| w == *n)).map(|(_, p)| p).collect()
 }
