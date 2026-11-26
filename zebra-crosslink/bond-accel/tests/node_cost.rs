@@ -1,0 +1,57 @@
+//! Times the node's own payout, `zebra_state::update_bonds_with_pos_issuance`, at growing bond
+//! counts: the in-memory part of today's per-block cost. The node also writes every paid bond
+//! to its database when the block is finalized; that is not timed here. Ignored by default:
+//! `cargo test -p bond-accel --profile release-iter --test node_cost -- --ignored --nocapture`.
+
+use std::collections::HashMap;
+use std::time::Instant;
+
+use rand::{Rng, SeedableRng};
+use rand_chacha::ChaCha20Rng;
+use zebra_chain::amount::{Amount, NonNegative};
+use zebra_chain::block::Height;
+use zebra_chain::parameters::testnet::{ConfiguredActivationHeights, RegtestParameters};
+use zebra_chain::parameters::Network;
+use zebra_state::{BondKey, BondStatusInChain, DelegationBond, TransactionLocation};
+
+fn key(tag: u8, id: u32) -> [u8; 32] {
+    let mut k = [0u8; 32];
+    k[0] = tag;
+    k[1..5].copy_from_slice(&id.to_be_bytes());
+    k
+}
+
+#[test]
+#[ignore]
+fn node_payout_cost() {
+    let network = Network::new_regtest(RegtestParameters {
+        activation_heights: ConfiguredActivationHeights { featurenet_upgrade_1: Some(1), ..Default::default() },
+        crosslink: Some(zcash_primitives::bft::PROTOTYPE_PARAMETERS),
+        ..Default::default()
+    });
+    println!("| bonds | finalizers | node payout µs/block |");
+    println!("|---|---|---|");
+    for (bonds, finalizers) in [(10_000u32, 1_000u32), (100_000, 1_000), (1_000_000, 1_000), (1_000_000, 100_000)] {
+        let mut rng = ChaCha20Rng::seed_from_u64(7);
+        let mut map: HashMap<BondKey, (DelegationBond, BondStatusInChain)> = HashMap::with_capacity(bonds as usize);
+        for b in 0..bonds {
+            let bond = DelegationBond {
+                amount: Amount::<NonNegative>::try_from(10u64.pow(rng.gen_range(6..=11))).expect("valid amount"),
+                target_finalizer: key(2, rng.gen_range(0..finalizers)),
+                created_at: TransactionLocation::from_usize(Height(1), 0),
+                version: None,
+            };
+            map.insert(key(1, b), (bond, BondStatusInChain::Active));
+        }
+        let mut banks: HashMap<[u8; 32], u64> = HashMap::new();
+        for h in 1..6 {
+            zebra_state::update_bonds_with_pos_issuance(&network, Height(h), 20_833_333, &mut map, &mut banks);
+        }
+        const BLOCKS: u32 = 20;
+        let t = Instant::now();
+        for h in 6..6 + BLOCKS {
+            zebra_state::update_bonds_with_pos_issuance(&network, Height(h), 20_833_333, &mut map, &mut banks);
+        }
+        println!("| {bonds} | {finalizers} | {:.0} |", t.elapsed().as_secs_f64() * 1e6 / BLOCKS as f64);
+    }
+}
