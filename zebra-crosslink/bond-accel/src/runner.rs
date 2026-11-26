@@ -1,0 +1,188 @@
+//! Runs models over a workload beside the reference and measures them.
+//!
+//! The reference runs once per workload and policy, recording the exact value of every bond as
+//! it leaves (unbond or burn), every bond and bank at the end, and the roster at checkpoints.
+//! Each model then replays the same blocks and is compared against that record.
+
+use std::collections::BTreeMap;
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::time::Instant;
+
+use crate::model::{BondId, FinId, Model};
+use crate::policy::Policy;
+use crate::reference::{Exact, Reference};
+use crate::workload::{Action, Block};
+
+pub struct Trace {
+    /// Exact value of each bond as it left, in action order.
+    removals: Vec<Exact>,
+    end_values: BTreeMap<BondId, Exact>,
+    end_banks: BTreeMap<FinId, Exact>,
+    /// Roster and exact stakes after every `check_every`-th block.
+    rosters: Vec<(Vec<FinId>, BTreeMap<FinId, f64>)>,
+    check_every: u32,
+}
+
+pub fn trace(policy: Policy, blocks: &[Block], check_every: u32) -> Trace {
+    let mut r = Reference::new(policy);
+    let mut removals = Vec::new();
+    let mut rosters = Vec::new();
+    for (h, block) in blocks.iter().enumerate() {
+        for a in &block.actions {
+            match *a {
+                Action::Create { bond, amount, finalizer } => r.create(bond, amount, finalizer),
+                Action::Retarget { bond, to } => r.retarget(bond, to),
+                Action::Unbond { bond } | Action::Burn { bond } => removals.push(r.remove(bond)),
+            }
+        }
+        r.pay(block.pos_total);
+        if (h as u32 + 1) % check_every == 0 {
+            rosters.push((r.roster(), r.stakes()));
+        }
+    }
+    let end_values = r.bond_ids().into_iter().map(|b| (b, r.value(b))).collect();
+    let end_banks = r.finalizer_ids().into_iter().map(|f| (f, r.bank(f))).collect();
+    Trace { removals, end_values, end_banks, rosters, check_every }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct ErrStats {
+    pub n: u64,
+    /// Largest overpayment against the reference, zats (0 if none).
+    pub max_over: f64,
+    /// Largest underpayment, zats, as a positive number (0 if none).
+    pub max_under: f64,
+    pub sum_abs: f64,
+    /// Sum of signed error: what the model paid in total beyond the reference.
+    pub sum: f64,
+}
+
+impl ErrStats {
+    fn add(&mut self, e: f64) {
+        self.n += 1;
+        self.max_over = self.max_over.max(e);
+        self.max_under = self.max_under.max(-e);
+        self.sum_abs += e.abs();
+        self.sum += e;
+    }
+
+    pub fn mean_abs(&self) -> f64 {
+        if self.n == 0 {
+            0.0
+        } else {
+            self.sum_abs / self.n as f64
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Report {
+    pub model: String,
+    pub bonds: ErrStats,
+    pub banks: ErrStats,
+    /// Bonds the reference paid at least one zat of reward and the model paid none.
+    pub starved: u64,
+    /// Checkpoints where `held + burned + paid_out != principal_in + issued`.
+    pub conservation_breaks: u64,
+    /// Checkpoints where the values the model reports sum to more than it holds.
+    pub overdrawn: u64,
+    /// Checkpoints where the model's roster differs from the reference's at all.
+    pub roster_mismatches: u64,
+    /// Checkpoints where the model seats a finalizer the reference ranks more than one zat
+    /// below one it left out: a difference that is not a near-tie.
+    pub roster_material: u64,
+    pub checkpoints: u64,
+    pub burned: u128,
+    pub pay_work_per_block: f64,
+    pub wide_ops: u64,
+    pub millis: f64,
+    pub failure: Option<String>,
+}
+
+pub fn run(model: &mut dyn Model, blocks: &[Block], trace: &Trace, roster_n: usize) -> Report {
+    let mut report = Report { model: model.name(), ..Report::default() };
+    let outcome = catch_unwind(AssertUnwindSafe(|| run_inner(model, blocks, trace, roster_n, &mut report)));
+    if let Err(panic) = outcome {
+        let msg = panic.downcast_ref::<String>().cloned().or_else(|| panic.downcast_ref::<&str>().map(|s| s.to_string()));
+        report.failure = Some(msg.unwrap_or_else(|| "panicked".into()));
+    }
+    report
+}
+
+fn run_inner(model: &mut dyn Model, blocks: &[Block], trace: &Trace, roster_n: usize, report: &mut Report) {
+    let mut principal: BTreeMap<BondId, u64> = BTreeMap::new();
+    let (mut principal_in, mut issued, mut paid_out) = (0u128, 0u128, 0u128);
+    let mut removal = 0usize;
+    let mut elapsed = 0.0f64;
+    let starved = |principal: u64, model: u64, exact: &Exact| exact.whole >= principal + 1 && model == principal;
+
+    for (h, block) in blocks.iter().enumerate() {
+        let t = Instant::now();
+        let mut removed: Vec<(BondId, u64, bool)> = Vec::new();
+        for a in &block.actions {
+            match *a {
+                Action::Create { bond, amount, finalizer } => {
+                    model.create(bond, amount, finalizer);
+                    principal.insert(bond, amount);
+                    principal_in += amount as u128;
+                }
+                Action::Retarget { bond, to } => model.retarget(bond, to),
+                Action::Unbond { bond } => removed.push((bond, model.unbond(bond), false)),
+                Action::Burn { bond } => removed.push((bond, model.burn(bond), true)),
+            }
+        }
+        model.pay(block.pos_total);
+        elapsed += t.elapsed().as_secs_f64();
+        issued += block.pos_total as u128;
+
+        for (bond, value, burned) in removed {
+            let exact = &trace.removals[removal];
+            removal += 1;
+            report.bonds.add(exact.error_of(value));
+            let p = principal.remove(&bond).expect("removed bonds were created");
+            report.starved += u64::from(starved(p, value, exact));
+            if !burned {
+                paid_out += value as u128;
+            }
+        }
+
+        if (h as u32 + 1) % trace.check_every == 0 {
+            let k = (h as u32 + 1) / trace.check_every - 1;
+            report.checkpoints += 1;
+            let ledger = model.ledger();
+            if ledger.held + ledger.burned + paid_out != principal_in + issued {
+                report.conservation_breaks += 1;
+            }
+            let mut finalizers: std::collections::BTreeSet<FinId> = model.stakes().into_iter().map(|(f, _)| f).collect();
+            finalizers.extend(trace.end_banks.keys().copied());
+            let values: u128 = principal.keys().map(|&b| model.value(b) as u128).sum::<u128>()
+                + finalizers.into_iter().map(|f| model.bank(f) as u128).sum::<u128>();
+            if values > ledger.held {
+                report.overdrawn += 1;
+            }
+            let (ref_roster, ref_stakes) = &trace.rosters[k as usize];
+            let roster = model.roster(roster_n);
+            if &roster != ref_roster {
+                report.roster_mismatches += 1;
+                let floor = ref_roster.iter().map(|f| ref_stakes[f]).fold(f64::INFINITY, f64::min);
+                if roster.iter().any(|f| !ref_roster.contains(f) && ref_stakes.get(f).copied().unwrap_or(0.0) < floor - 1.0) {
+                    report.roster_material += 1;
+                }
+            }
+        }
+    }
+
+    for (&bond, exact) in &trace.end_values {
+        let value = model.value(bond);
+        report.bonds.add(exact.error_of(value));
+        report.starved += u64::from(starved(principal[&bond], value, exact));
+    }
+    for (&f, exact) in &trace.end_banks {
+        report.banks.add(exact.error_of(model.bank(f)));
+    }
+    report.burned = model.ledger().burned;
+    report.pay_work_per_block = model.pay_work() as f64 / blocks.len() as f64;
+    report.wide_ops = model.wide_ops();
+    report.failure = model.failure();
+    report.millis = elapsed * 1e3;
+}

@@ -1,0 +1,19 @@
+[package]
+name = "bond-accel"
+version = "0.0.0"
+description = "Models for surveying acceleration structures for bond rewards and finalizer voting power (#172). Not consensus code: nothing in the node depends on it."
+publish = false
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+num-bigint = "0.4"
+num-integer = { workspace = true }
+num-traits = "0.2"
+rand = { workspace = true }
+rand_chacha = { workspace = true }
+
+[dev-dependencies]
+zebra-state = { path = "../zebra-state" }
+zebra-chain = { path = "../zebra-chain" }
+zcash_primitives = { workspace = true }

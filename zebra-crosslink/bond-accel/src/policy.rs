@@ -1,0 +1,76 @@
+//! Payout policies: the rules a model must implement, independent of how it stores state.
+//!
+//! The PoS total per block is an input (see `ASSUME_POS_TOTAL_INDEPENDENT_OF_BONDS`); a policy
+//! says how it is divided. [`Dust`] is not part of the policy: it is how a model disposes of
+//! what integer division leaves over, and models differ in which they can do.
+
+/// One part in this goes to finalizers, as `FINALIZER_COMMISSION_DIVISOR` in zebra-state.
+pub const COMMISSION_DIVISOR: u64 = 10;
+
+/// How the finalizers' part is taken and divided.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Commission {
+    /// From FeaturenetUpgrade1: `floor(R / 10)` is the finalizer pool, divided over the roster by
+    /// stake (bonds plus bank); the rest is the bond pool.
+    RosterByStake,
+    /// The design overview: the finalizer pool divided equally over the roster.
+    RosterEqual,
+    /// Before FeaturenetUpgrade1: each earner's share is of the whole `R`, and a tenth of a
+    /// bond's share goes to its finalizer's bank when that finalizer is on the roster. The rate
+    /// a bond earns then depends on its finalizer's roster membership.
+    PerBondToRosterTarget,
+}
+
+/// Which banks earn from the bond pool, as virtual bonds on their finalizer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum BankEarns {
+    /// Current rule: only the non-empty banks of roster finalizers.
+    RosterOnly,
+    /// Every bank, on the roster or not (`ASSUME_BANK_IS_VIRTUAL_BOND`).
+    Always,
+    /// No bank earns; banks only collect commission.
+    Never,
+}
+
+/// What a model does with the zats integer division leaves over.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Dust {
+    /// Current rule: to the biggest earner (bonds before banks, then the smallest key); the
+    /// finalizer pool's to the top of the roster.
+    ToBiggest,
+    /// Burned.
+    Burn,
+    /// One zat each to the largest fractional remainders (Hamilton), ties to the smallest key.
+    LargestRemainder,
+    /// Left in the pool it came from, so it accrues to that pool's holders (share pools only).
+    ToPool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Policy {
+    /// The active roster's size, `active_roster_max_n`.
+    pub roster_n: usize,
+    pub commission: Commission,
+    pub bank_earns: BankEarns,
+}
+
+impl Policy {
+    /// The rule from FeaturenetUpgrade1 on.
+    pub const FU1: Policy = Policy { roster_n: 12, commission: Commission::RosterByStake, bank_earns: BankEarns::RosterOnly };
+    /// The rule before FeaturenetUpgrade1.
+    pub const LEGACY: Policy = Policy { roster_n: 12, commission: Commission::PerBondToRosterTarget, bank_earns: BankEarns::RosterOnly };
+
+    pub fn label(&self) -> String {
+        let c = match self.commission {
+            Commission::RosterByStake => "roster-by-stake",
+            Commission::RosterEqual => "roster-equal",
+            Commission::PerBondToRosterTarget => "per-bond",
+        };
+        let b = match self.bank_earns {
+            BankEarns::RosterOnly => "banks-roster",
+            BankEarns::Always => "banks-always",
+            BankEarns::Never => "banks-never",
+        };
+        format!("{c}/{b}/N{}", self.roster_n)
+    }
+}
