@@ -43,11 +43,14 @@ pub struct Options {
     /// A virtual holder of `2^share_bits` shares backed by one virtual zat (OpenZeppelin's
     /// offset). It takes its share of every reward, which stays in the pool unowned.
     pub virtual_offset: bool,
+    /// Fractional bits in the pool total. With them, a settlement removes its exact value, pays
+    /// the floor and burns the fraction, instead of leaving it to the remaining holders.
+    pub total_frac_bits: u32,
 }
 
 impl Options {
     pub fn new(share_bits: u32, dust: Dust, banks: BankRep) -> Self {
-        Options { share_bits, dust, banks, commission_in_shares: false, virtual_offset: false }
+        Options { share_bits, dust, banks, commission_in_shares: false, virtual_offset: false, total_frac_bits: 0 }
     }
 }
 
@@ -71,7 +74,10 @@ impl Fin {
 pub struct SharePool {
     policy: Policy,
     opts: Options,
+    /// The pool total in zats scaled by `2^total_frac_bits`.
     total: u128,
+    /// Fractions of zats burned by settlements, in the same scale.
+    burned_frac: u128,
     shares: u128,
     /// Virtual shares and zats in the price (zero without `virtual_offset`).
     v_shares: u128,
@@ -111,6 +117,7 @@ impl SharePool {
             policy,
             opts,
             total: 0,
+            burned_frac: 0,
             shares: 0,
             v_shares,
             v_zats,
@@ -139,8 +146,16 @@ impl SharePool {
         Self::new(policy, Options::new(share_bits, dust, banks))
     }
 
+    fn fb(&self) -> u32 {
+        self.opts.total_frac_bits
+    }
+
+    fn total_zats(&self) -> u128 {
+        self.total >> self.fb()
+    }
+
     fn price_parts(&self) -> (u128, u128) {
-        (self.total + self.v_zats, self.shares + self.v_shares)
+        (self.total + (self.v_zats << self.fb()), self.shares + self.v_shares)
     }
 
     fn worth_with(&self, shares: u128, wide: &mut u64) -> u128 {
@@ -160,7 +175,7 @@ impl SharePool {
     }
 
     fn worth_ro(&self, shares: u128) -> u128 {
-        self.worth_with(shares, &mut 0)
+        self.worth_with(shares, &mut 0) >> self.fb()
     }
 
     /// Adds `zats` to the pool and returns the shares minted for them, rounded down so the pool
@@ -173,9 +188,9 @@ impl SharePool {
             (zats as u128) << self.opts.share_bits
         } else {
             assert!(t > 0, "a pool with shares holds value: settling floors, so the last holder alone empties it");
-            mul_div(zats as u128, s, t, &mut self.wide)
+            mul_div((zats as u128) << self.opts.total_frac_bits, s, t, &mut self.wide)
         };
-        self.total += zats as u128;
+        self.total += (zats as u128) << self.opts.total_frac_bits;
         self.shares += minted;
         self.note_bits();
         minted
@@ -183,14 +198,16 @@ impl SharePool {
 
     /// Removes `shares` and returns their value, now out of the pool.
     fn settle(&mut self, shares: u128) -> u64 {
-        let value = self.worth(shares).min(self.total);
-        self.total -= value;
+        let exact = self.worth(shares).min(self.total);
+        self.total -= exact;
         self.shares -= shares;
+        let mask = (1u128 << self.fb()) - 1;
+        self.burned_frac += exact & mask;
         if self.shares == 0 && self.total > 0 && !self.opts.virtual_offset {
-            self.burned += self.total;
+            self.burned_frac += self.total;
             self.total = 0;
         }
-        u64::try_from(value).expect("a bond's value is within MAX_MONEY")
+        u64::try_from(exact >> self.fb()).expect("a bond's value is within MAX_MONEY")
     }
 
     fn update_fin(&mut self, f: FinId, change: impl FnOnce(&mut Fin)) {
@@ -301,11 +318,11 @@ impl SharePool {
             let mut minted_total = 0u128;
             for &(f, w) in weights {
                 self.work += 1;
-                let minted = self.mul2_div2(w, fp as u128, s, wtotal, t);
+                let minted = self.mul2_div2(w, (fp as u128) << self.opts.total_frac_bits, s, wtotal, t);
                 minted_total += minted;
                 self.update_fin(f, |x| x.bank_shares += minted);
             }
-            self.total += fp as u128;
+            self.total += (fp as u128) << self.opts.total_frac_bits;
             self.shares += minted_total;
             return;
         }
@@ -338,7 +355,8 @@ impl Model for SharePool {
         };
         let cis = if self.opts.commission_in_shares { "/commission-shares" } else { "" };
         let v = if self.opts.virtual_offset { "/virtual" } else { "" };
-        format!("share-pool/k{}/{:?}{banks}{cis}{v}", self.opts.share_bits, self.opts.dust)
+        let f = if self.fb() > 0 { format!("/T-frac{}", self.fb()) } else { String::new() };
+        format!("share-pool/k{}/{:?}{banks}{cis}{v}{f}", self.opts.share_bits, self.opts.dust)
     }
 
     fn create(&mut self, bond: BondId, amount: u64, finalizer: FinId) {
@@ -397,7 +415,7 @@ impl Model for SharePool {
             (BankRep::Zats, BankEarns::RosterOnly) => roster.iter().copied().filter(|f| self.fins.get(f).is_some_and(|x| x.bank_zats != 0)).collect(),
             _ => Vec::new(),
         };
-        let earning: u128 = self.total + outside.iter().map(|f| self.fins[f].bank_zats as u128).sum::<u128>();
+        let earning: u128 = self.total_zats() + outside.iter().map(|f| self.fins[f].bank_zats as u128).sum::<u128>();
         self.work += 1 + outside.len() as u64;
         let payable = self.policy.payable(bp, earning);
         self.burned += (bp - payable) as u128;
@@ -412,12 +430,12 @@ impl Model for SharePool {
                 self.update_fin(*f, |x| x.bank_zats += reward);
                 paid += reward;
             }
-            let to_pool = mul_div(self.total, payable as u128, earning, &mut self.wide) as u64;
-            self.total += to_pool as u128;
+            let to_pool = mul_div(self.total_zats(), payable as u128, earning, &mut self.wide) as u64;
+            self.total += (to_pool as u128) << self.opts.total_frac_bits;
             paid += to_pool;
             let dust = payable - paid;
             if self.opts.dust == Dust::ToPool && self.shares > 0 {
-                self.total += dust as u128;
+                self.total += (dust as u128) << self.opts.total_frac_bits;
             } else {
                 self.burned += dust as u128;
             }
@@ -450,7 +468,10 @@ impl Model for SharePool {
     }
 
     fn ledger(&self) -> Ledger {
-        Ledger { held: self.total + self.fins.values().map(|x| x.bank_zats as u128).sum::<u128>(), burned: self.burned }
+        // Burned fractions and the total's own fraction always sum to whole zats.
+        let mask = (1u128 << self.fb()) - 1;
+        let burned = self.burned + ((self.burned_frac + (self.total & mask)) >> self.fb());
+        Ledger { held: self.total_zats() + self.fins.values().map(|x| x.bank_zats as u128).sum::<u128>(), burned }
     }
 
     fn pay_work(&self) -> u64 {

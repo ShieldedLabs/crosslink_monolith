@@ -61,6 +61,15 @@ fn models(policy: Policy, set: &str) -> Vec<Box<dyn Model>> {
             m.push(Box::new(SharePool::new(policy, Options::new(40, Dust::Burn, BankRep::Zats))));
         }
     }
+    if set == "frac" && !per_bond {
+        let banks = if always { BankRep::Shares } else { BankRep::RosterShares };
+        for frac in [0, 16, 32] {
+            m.push(Box::new(SharePool::new(
+                policy,
+                Options { commission_in_shares: true, total_frac_bits: frac, ..Options::new(40, Dust::Burn, banks) },
+            )));
+        }
+    }
     if set == "long" && !per_bond {
         let banks = if always { BankRep::Shares } else { BankRep::RosterShares };
         m.push(Box::new(Eager::new(policy, Dust::ToBiggest)));
