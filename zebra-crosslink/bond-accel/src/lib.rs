@@ -12,6 +12,8 @@
 
 pub mod assumptions;
 pub mod eager;
+pub mod fast_reference;
+pub mod hybrid;
 pub mod index;
 pub mod model;
 pub mod policy;

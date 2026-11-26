@@ -2,42 +2,98 @@
 //! table per (workload, policy).
 //!
 //! `cargo run -p bond-accel --profile release-iter --bin survey -- [--scale F] [--only NAME]
-//! [--policy fu1|banks-always|equal|legacy|all] [--check-every N]`
+//! [--policy NAME[,NAME]|all] [--set base|banks|protect|all] [--check-every N]`
 
 use bond_accel::eager::Eager;
+use bond_accel::fast_reference::FastReference;
+use bond_accel::hybrid::Hybrid;
 use bond_accel::index::Index;
 use bond_accel::runner::{self, Report};
-use bond_accel::share_pool::SharePool;
+use bond_accel::share_pool::{BankRep, Options, SharePool};
 use bond_accel::workload::Spec;
 use bond_accel::{BankEarns, Commission, Dust, Model, Policy};
 
-fn models(policy: Policy) -> Vec<Box<dyn Model>> {
-    let mut m: Vec<Box<dyn Model>> = vec![
-        Box::new(Eager::new(policy, Dust::ToBiggest)),
-        Box::new(Eager::new(policy, Dust::Burn)),
-        Box::new(Eager::new(policy, Dust::LargestRemainder)),
-    ];
-    if policy.commission != Commission::PerBondToRosterTarget {
-        for (bits, dust) in [(0, Dust::ToPool), (24, Dust::ToPool), (24, Dust::Burn), (64, Dust::ToPool)] {
-            m.push(Box::new(SharePool::new(policy, dust, bits)));
-        }
-        if policy.bank_earns != BankEarns::Always {
-            for (bits, dust) in [(32, Dust::ToPool), (64, Dust::ToPool), (64, Dust::Burn)] {
-                m.push(Box::new(Index::new(policy, dust, bits)));
+fn models(policy: Policy, set: &str) -> Vec<Box<dyn Model>> {
+    let per_bond = policy.commission == Commission::PerBondToRosterTarget;
+    let always = policy.bank_earns == BankEarns::Always;
+    let mut m: Vec<Box<dyn Model>> = Vec::new();
+    if matches!(set, "base" | "all") {
+        m.push(Box::new(Eager::new(policy, Dust::ToBiggest)));
+        m.push(Box::new(Eager::new(policy, Dust::Burn)));
+        m.push(Box::new(Eager::new(policy, Dust::LargestRemainder)));
+        if !per_bond {
+            for (bits, dust) in [(0, Dust::ToPool), (24, Dust::ToPool), (24, Dust::Burn), (64, Dust::ToPool)] {
+                m.push(Box::new(SharePool::new_simple(policy, dust, bits)));
             }
+            if !always {
+                for (bits, dust) in [(32, Dust::ToPool), (64, Dust::ToPool), (64, Dust::Burn)] {
+                    m.push(Box::new(Index::new(policy, dust, bits)));
+                }
+            }
+        }
+    }
+    if matches!(set, "base" | "hybrid" | "all") && per_bond {
+        if set == "hybrid" {
+            m.push(Box::new(Eager::new(policy, Dust::ToBiggest)));
+            m.push(Box::new(Eager::new(policy, Dust::Burn)));
+        }
+        for (bits, dust) in [(24, Dust::Burn), (40, Dust::Burn), (40, Dust::ToPool)] {
+            m.push(Box::new(Hybrid::new(policy, dust, bits)));
+        }
+    }
+    if matches!(set, "banks" | "all") && !per_bond {
+        m.push(Box::new(Eager::new(policy, Dust::ToBiggest)));
+        let reps: &[BankRep] = if always { &[BankRep::Shares] } else { &[BankRep::Zats, BankRep::RosterShares] };
+        for &banks in reps {
+            for dust in [Dust::ToPool, Dust::Burn] {
+                m.push(Box::new(SharePool::new(policy, Options::new(24, dust, banks))));
+                if banks != BankRep::Zats {
+                    m.push(Box::new(SharePool::new(policy, Options { commission_in_shares: true, ..Options::new(24, dust, banks) })));
+                }
+            }
+        }
+    }
+    if set == "long" && !per_bond {
+        let banks = if always { BankRep::Shares } else { BankRep::RosterShares };
+        m.push(Box::new(Eager::new(policy, Dust::ToBiggest)));
+        for bits in [24, 40, 64] {
+            m.push(Box::new(SharePool::new(policy, Options { commission_in_shares: true, ..Options::new(bits, Dust::Burn, banks) })));
+        }
+        m.push(Box::new(SharePool::new(policy, Options { commission_in_shares: true, ..Options::new(40, Dust::ToPool, banks) })));
+        if !always {
+            m.push(Box::new(Index::new(policy, Dust::Burn, 64)));
+        }
+    }
+    if matches!(set, "protect" | "all") && !per_bond {
+        m.push(Box::new(Eager::new(policy, Dust::Burn)));
+        let banks = if always { BankRep::Shares } else { BankRep::RosterShares };
+        for bits in [0, 24, 40, 64] {
+            m.push(Box::new(SharePool::new(policy, Options { commission_in_shares: true, ..Options::new(bits, Dust::Burn, banks) })));
+        }
+        for bits in [0, 24] {
+            m.push(Box::new(SharePool::new(
+                policy,
+                Options { commission_in_shares: true, virtual_offset: true, ..Options::new(bits, Dust::Burn, banks) },
+            )));
         }
     }
     m
 }
 
 fn policies(which: &str) -> Vec<Policy> {
+    let always = Policy { bank_earns: BankEarns::Always, ..Policy::FU1 };
+    // About 1e-5 per block: far above any realistic staking rate, far below a lone dust bond's.
+    let cap = Some((1, 100_000));
     let all = [
         ("fu1", Policy::FU1),
-        ("banks-always", Policy { bank_earns: BankEarns::Always, ..Policy::FU1 }),
+        ("banks-always", always),
         ("equal", Policy { commission: Commission::RosterEqual, ..Policy::FU1 }),
         ("legacy", Policy::LEGACY),
+        ("fu1-cap", Policy { rate_cap: cap, ..Policy::FU1 }),
+        ("always-cap", Policy { rate_cap: cap, ..always }),
+        ("fu1-min", Policy { min_stake: Some(100_000_000), ..Policy::FU1 }),
     ];
-    all.into_iter().filter(|(n, _)| which == "all" || which == *n).map(|(_, p)| p).collect()
+    all.into_iter().filter(|(n, _)| which == "all" || which.split(',').any(|w| w == *n)).map(|(_, p)| p).collect()
 }
 
 fn row(r: &Report) -> String {
@@ -46,7 +102,10 @@ fn row(r: &Report) -> String {
             return format!("| {} | ABORTED: {} |||||||||||", r.model, f.replace('|', "/"));
         }
     }
-    let flag = r.failure.as_ref().map_or(String::new(), |f| format!(" ⚠ {}", f.replace('|', "/")));
+    let mut flag = r.failure.as_ref().map_or(String::new(), |f| format!(" ⚠ {}", f.replace('|', "/")));
+    if !r.counters.is_empty() {
+        flag += &format!(" ({})", r.counters);
+    }
     format!(
         "| {}{} | {:.2} | {:.2} | {:.3} | {:+.0} | {} | {:.2} | {} | {} | {}/{}/{} | {} | {:.0} | {} | {:.1} |",
         r.model,
@@ -74,21 +133,33 @@ fn main() {
     let arg = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
     let scale: f64 = arg("--scale").map_or(1.0, |s| s.parse().expect("--scale takes a number"));
     let only = arg("--only");
-    let which = arg("--policy").unwrap_or_else(|| "all".into());
+    let which = arg("--policy").unwrap_or_else(|| "fu1,banks-always,equal,legacy".into());
     let check_every: u32 = arg("--check-every").map_or(50, |s| s.parse().expect("--check-every takes a number"));
+    let set = arg("--set").unwrap_or_else(|| "base".into());
 
-    for spec in Spec::presets(scale) {
-        if only.as_deref().is_some_and(|o| o != spec.name) {
+    let long: Option<u32> = arg("--long").map(|s| s.parse().expect("--long takes a block count"));
+    let specs = match long {
+        Some(blocks) => Spec::long_presets(blocks),
+        None => Spec::presets(scale),
+    };
+    let set = if long.is_some() { "long".to_string() } else { set };
+    let check_every = long.map_or(check_every, |b| (b / 20).max(1));
+    for spec in specs {
+        if only.as_deref().is_some_and(|o| !o.split(',').any(|o| o == spec.name)) {
             continue;
         }
         let blocks = spec.generate();
         let actions: usize = blocks.iter().map(|b| b.actions.len()).sum();
         for policy in policies(&which) {
-            let trace = runner::trace(policy, &blocks, check_every);
+            let trace = if long.is_some() {
+                runner::trace_with(&mut FastReference::new(policy), &blocks, check_every)
+            } else {
+                runner::trace(policy, &blocks, check_every)
+            };
             println!("\n### {} — {} ({} blocks, {} actions)\n", spec.name, policy.label(), blocks.len(), actions);
             println!("| model | max over | max under | mean abs | Σ err | starved | bank err | cons. breaks | overdrawn | roster material/raw/checks | burned | work/blk | wide | ms |");
             println!("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|");
-            for mut m in models(policy) {
+            for mut m in models(policy, &set) {
                 println!("{}", row(&runner::run(m.as_mut(), &blocks, &trace, policy.roster_n)));
             }
         }

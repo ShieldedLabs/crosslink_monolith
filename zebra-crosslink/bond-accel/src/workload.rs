@@ -50,6 +50,8 @@ pub struct Spec {
     /// One 1-zat bond alone for this many blocks, then `initial_bonds` and normal activity: the
     /// first-depositor case, where the price per share has run far ahead before others join.
     pub lone_first: Option<u32>,
+    /// The first this-many bonds created retarget to a new finalizer in every block.
+    pub hoppers: u32,
 }
 
 /// About one block's PoS share at 25 s spacing after the second halving: 3.125 ZEC per 75 s,
@@ -76,6 +78,7 @@ impl Spec {
             gate_burn: 0.0,
             staking_days: None,
             lone_first: None,
+            hoppers: 0,
         }
     }
 
@@ -89,6 +92,7 @@ impl Spec {
             Spec { blocks: len(2_000), lone_first: Some(len(200)), ..Spec::base("lone-dust-first") },
             Spec { blocks: len(2_000), creates_per_block: 3.0, unbonds_per_block: 3.0, ..Spec::base("churn") },
             Spec { blocks: len(2_000), retargets_per_block: 20.0, ..Spec::base("retarget-storm") },
+            Spec { blocks: len(2_000), hoppers: 30, ..Spec::base("hoppers") },
             Spec { blocks: len(2_000), finalizers: 300, zipf: 0.0, ..Spec::base("finalizer-per-bond") },
             Spec { blocks: len(2_000), slash_every: Some(len(400)), ..Spec::base("slashes") },
             Spec { blocks: len(2_000), lump_every: Some(len(100)), ..Spec::base("lump-payouts") },
@@ -101,6 +105,18 @@ impl Spec {
                 unbonds_per_block: 0.01,
                 ..Spec::base("drain-to-empty")
             },
+        ]
+    }
+
+    /// Long runs, `blocks` each, with slow activity so the bond count stays modest.
+    pub fn long_presets(blocks: u32) -> Vec<Spec> {
+        let slow = Spec { blocks, creates_per_block: 0.002, unbonds_per_block: 0.002, retargets_per_block: 0.01, ..Spec::base("") };
+        vec![
+            // Total stake around 10^15 zats: a per-block rate near 2e-8, as on a busy mainnet.
+            Spec { name: "long-mainnet-stake", denom_exp: (10, 13), ..slow.clone() },
+            // Total stake around 10^13 zats: a rate near 3e-6, so the price grows by orders of magnitude.
+            Spec { name: "long-small-stake", ..slow.clone() },
+            Spec { name: "long-lone-start", lone_first: Some(2_000), denom_exp: (10, 13), ..slow },
         ]
     }
 
@@ -151,6 +167,13 @@ impl Spec {
                     let to = pick_finalizer(&mut rng);
                     active[i].1 = to;
                     actions.push(Action::Retarget { bond: active[i].0, to });
+                }
+                for i in 0..active.len() {
+                    if active[i].0 < self.hoppers {
+                        let to = pick_finalizer(&mut rng);
+                        active[i].1 = to;
+                        actions.push(Action::Retarget { bond: active[i].0, to });
+                    }
                 }
                 let unbonds = if staking_day { count(&mut rng, self.unbonds_per_block) } else { 0 };
                 for _ in 0..unbonds {
