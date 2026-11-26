@@ -56,13 +56,32 @@ pub struct Policy {
     pub roster_n: usize,
     pub commission: Commission,
     pub bank_earns: BankEarns,
+    /// The bond pool pays at most `earning * num / den` in a block; the rest is burned. A cap on
+    /// the per-block rate, so a tiny stake alone cannot earn an unbounded rate.
+    pub rate_cap: Option<(u64, u64)>,
+    /// Below this much earning stake the bond pool is burned instead of paid.
+    pub min_stake: Option<u64>,
 }
 
 impl Policy {
     /// The rule from FeaturenetUpgrade1 on.
-    pub const FU1: Policy = Policy { roster_n: 12, commission: Commission::RosterByStake, bank_earns: BankEarns::RosterOnly };
+    pub const FU1: Policy =
+        Policy { roster_n: 12, commission: Commission::RosterByStake, bank_earns: BankEarns::RosterOnly, rate_cap: None, min_stake: None };
     /// The rule before FeaturenetUpgrade1.
-    pub const LEGACY: Policy = Policy { roster_n: 12, commission: Commission::PerBondToRosterTarget, bank_earns: BankEarns::RosterOnly };
+    pub const LEGACY: Policy =
+        Policy { roster_n: 12, commission: Commission::PerBondToRosterTarget, bank_earns: BankEarns::RosterOnly, rate_cap: None, min_stake: None };
+
+    /// How much of `pool` the earners are paid when `earning` zats earn; the rest is burned.
+    pub fn payable(&self, pool: u64, earning: u128) -> u64 {
+        if self.min_stake.is_some_and(|m| earning < m as u128) {
+            return 0;
+        }
+        match self.rate_cap {
+            // At most `pool`, so it fits u64.
+            Some((num, den)) => (pool as u128).min(earning * num as u128 / den as u128) as u64,
+            None => pool,
+        }
+    }
 
     pub fn label(&self) -> String {
         let c = match self.commission {
@@ -75,6 +94,13 @@ impl Policy {
             BankEarns::Always => "banks-always",
             BankEarns::Never => "banks-never",
         };
-        format!("{c}/{b}/N{}", self.roster_n)
+        let mut label = format!("{c}/{b}/N{}", self.roster_n);
+        if let Some((num, den)) = self.rate_cap {
+            label += &format!("/cap{num}:{den}");
+        }
+        if let Some(m) = self.min_stake {
+            label += &format!("/min{m}");
+        }
+        label
     }
 }

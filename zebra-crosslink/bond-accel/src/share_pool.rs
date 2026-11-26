@@ -3,154 +3,352 @@
 //! rounded once, when it is read. Shares start at `2^share_bits` per zat so a new bond loses
 //! less than one share's worth when the price has risen.
 //!
-//! Banks hold shares in the same pool under [`BankEarns::Always`]. A finalizer's stake is then
-//! its shares times one global price, so ranking by shares is ranking by stake: the roster is
-//! kept in an ordered index updated at staking actions and commission credits, never re-sorted
-//! per block. Under the other bank rules banks are plain zats beside the pool, and the roster is
-//! re-ranked by scanning every finalizer each block (counted in `pay_work`).
+//! Banks are always virtual bonds on their finalizer (they count toward its stake); what
+//! differs is how they are held, [`BankRep`]:
+//!
+//! * [`BankRep::Zats`]: plain zats beside the pool, credited explicitly every block. Off-roster
+//!   stakes are `shares * price + bank`, so the roster is found by scanning every finalizer.
+//! * [`BankRep::Shares`]: every bank holds pool shares and earns (`ASSUME_BANK_IS_VIRTUAL_BOND`).
+//!   Every stake is shares times one price, so an ordered index of shares gives the roster.
+//! * [`BankRep::RosterShares`]: the current rule exactly. A roster finalizer's bank holds shares;
+//!   when the finalizer leaves the roster its bank is settled to idle zats, and minted back
+//!   into shares when it returns. Only finalizers with idle banks can rank differently from
+//!   their shares, so the roster is the top of the shares index plus a scan of those.
 
 use std::collections::{BTreeMap, BTreeSet};
+
+use num_bigint::BigUint;
+use num_traits::ToPrimitive;
 
 use crate::assumptions::*;
 use crate::model::{rank, BondId, FinId, Ledger, Model};
 use crate::policy::{BankEarns, Commission, Dust, Policy, COMMISSION_DIVISOR};
 use crate::wide::mul_div;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BankRep {
+    Zats,
+    Shares,
+    RosterShares,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Options {
+    pub share_bits: u32,
+    pub dust: Dust,
+    pub banks: BankRep,
+    /// Mint commission straight into bank shares, `floor(w * fp * S / (W * T))`, with no
+    /// whole-zat floor first; the whole finalizer pool enters the pool total.
+    pub commission_in_shares: bool,
+    /// A virtual holder of `2^share_bits` shares backed by one virtual zat (OpenZeppelin's
+    /// offset). It takes its share of every reward, which stays in the pool unowned.
+    pub virtual_offset: bool,
+}
+
+impl Options {
+    pub fn new(share_bits: u32, dust: Dust, banks: BankRep) -> Self {
+        Options { share_bits, dust, banks, commission_in_shares: false, virtual_offset: false }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct Fin {
+    bond_shares: u128,
+    bank_shares: u128,
+    bank_zats: u64,
+}
+
+impl Fin {
+    fn line(&self) -> u128 {
+        self.bond_shares + self.bank_shares
+    }
+    fn is_empty(&self) -> bool {
+        self.bond_shares == 0 && self.bank_shares == 0 && self.bank_zats == 0
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct SharePool {
     policy: Policy,
-    dust: Dust,
-    share_bits: u32,
+    opts: Options,
     total: u128,
     shares: u128,
+    /// Virtual shares and zats in the price (zero without `virtual_offset`).
+    v_shares: u128,
+    v_zats: u128,
     bonds: BTreeMap<BondId, (u128, FinId)>,
-    /// Per finalizer: shares of the bonds aimed at it, and of its bank (`Always` only).
-    fin_shares: BTreeMap<FinId, (u128, u128)>,
-    /// Banks outside the pool (`RosterOnly`, `Never`).
-    bank_zats: BTreeMap<FinId, u64>,
-    /// `(bond shares + bank shares, finalizer)`, kept only under `Always`.
+    fins: BTreeMap<FinId, Fin>,
+    /// `(bond shares + bank shares, finalizer)` for every finalizer with any.
     rank_index: BTreeSet<(u128, FinId)>,
+    /// Finalizers holding a bank as zats.
+    idle: BTreeSet<FinId>,
+    roster: Vec<FinId>,
     burned: u128,
     work: u64,
     wide: u64,
+    conversions: u64,
+    /// The most bits the share count and the pool total have needed.
+    max_bits: (u32, u32),
 }
 
 impl SharePool {
-    pub fn new(policy: Policy, dust: Dust, share_bits: u32) -> Self {
-        assert!(matches!(dust, Dust::ToPool | Dust::Burn), "a share pool keeps dust in the pool or burns it");
+    pub fn new(policy: Policy, opts: Options) -> Self {
+        assert!(matches!(opts.dust, Dust::ToPool | Dust::Burn), "a share pool keeps dust in the pool or burns it");
         assert!(policy.commission != Commission::PerBondToRosterTarget, "one global pool needs one rate for every bond");
         let () = ASSUME_VALUES_WITHIN_MAX_MONEY;
-        assert!(share_bits <= 76, "zats << share_bits must fit u128 for amounts up to MAX_MONEY (< 2^51)");
+        assert!(opts.share_bits <= 76, "zats << share_bits must fit u128 for amounts up to MAX_MONEY (< 2^51)");
+        let banks_fit = match opts.banks {
+            BankRep::Zats => policy.bank_earns != BankEarns::Always,
+            BankRep::Shares => policy.bank_earns == BankEarns::Always,
+            BankRep::RosterShares => policy.bank_earns == BankEarns::RosterOnly,
+        };
+        assert!(banks_fit, "{:?} banks cannot implement {:?}", opts.banks, policy.bank_earns);
+        assert!(!opts.commission_in_shares || opts.banks != BankRep::Zats, "commission in shares needs banks that hold shares");
+        let (v_shares, v_zats) = if opts.virtual_offset { (1u128 << opts.share_bits, 1) } else { (0, 0) };
         SharePool {
             policy,
-            dust,
-            share_bits,
+            opts,
             total: 0,
             shares: 0,
+            v_shares,
+            v_zats,
             bonds: BTreeMap::new(),
-            fin_shares: BTreeMap::new(),
-            bank_zats: BTreeMap::new(),
+            fins: BTreeMap::new(),
             rank_index: BTreeSet::new(),
+            idle: BTreeSet::new(),
+            roster: Vec::new(),
             burned: 0,
             work: 0,
             wide: 0,
+            conversions: 0,
+            max_bits: (0, 0),
         }
     }
 
-    fn indexed(&self) -> bool {
-        self.policy.bank_earns == BankEarns::Always
+    fn note_bits(&mut self) {
+        let bits = |x: u128| 128 - x.leading_zeros();
+        self.max_bits.0 = self.max_bits.0.max(bits(self.shares));
+        self.max_bits.1 = self.max_bits.1.max(bits(self.total));
+    }
+
+    pub fn new_simple(policy: Policy, dust: Dust, share_bits: u32) -> Self {
+        let banks = if policy.bank_earns == BankEarns::Always { BankRep::Shares } else { BankRep::Zats };
+        Self::new(policy, Options::new(share_bits, dust, banks))
+    }
+
+    fn price_parts(&self) -> (u128, u128) {
+        (self.total + self.v_zats, self.shares + self.v_shares)
+    }
+
+    fn worth_with(&self, shares: u128, wide: &mut u64) -> u128 {
+        let (t, s) = self.price_parts();
+        if s == 0 {
+            0
+        } else {
+            mul_div(shares, t, s, wide)
+        }
     }
 
     fn worth(&mut self, shares: u128) -> u128 {
-        if self.shares == 0 {
-            0
-        } else {
-            mul_div(shares, self.total, self.shares, &mut self.wide)
-        }
+        let mut wide = self.wide;
+        let w = self.worth_with(shares, &mut wide);
+        self.wide = wide;
+        w
     }
 
     fn worth_ro(&self, shares: u128) -> u128 {
-        if self.shares == 0 {
-            0
-        } else {
-            mul_div(shares, self.total, self.shares, &mut 0)
-        }
+        self.worth_with(shares, &mut 0)
     }
 
     /// Adds `zats` to the pool and returns the shares minted for them, rounded down so the pool
     /// never owes more than it holds.
     fn mint(&mut self, zats: u64) -> u128 {
-        let minted = if self.shares == 0 {
+        let (t, s) = self.price_parts();
+        let minted = if s == 0 {
             // A remnant with no holder left is nobody's; it was burned when the last share left.
             debug_assert_eq!(self.total, 0);
-            (zats as u128) << self.share_bits
+            (zats as u128) << self.opts.share_bits
         } else {
-            assert!(self.total > 0, "a pool with shares holds value: settling floors, so the last holder alone empties it");
-            mul_div(zats as u128, self.shares, self.total, &mut self.wide)
+            assert!(t > 0, "a pool with shares holds value: settling floors, so the last holder alone empties it");
+            mul_div(zats as u128, s, t, &mut self.wide)
         };
         self.total += zats as u128;
         self.shares += minted;
+        self.note_bits();
         minted
     }
 
     /// Removes `shares` and returns their value, now out of the pool.
     fn settle(&mut self, shares: u128) -> u64 {
-        let value = self.worth(shares);
+        let value = self.worth(shares).min(self.total);
         self.total -= value;
         self.shares -= shares;
-        if self.shares == 0 && self.total > 0 {
+        if self.shares == 0 && self.total > 0 && !self.opts.virtual_offset {
             self.burned += self.total;
             self.total = 0;
         }
         u64::try_from(value).expect("a bond's value is within MAX_MONEY")
     }
 
-    fn reindex(&mut self, f: FinId, change: impl FnOnce(&mut (u128, u128))) {
-        let entry = self.fin_shares.entry(f).or_insert((0, 0));
-        let before = entry.0 + entry.1;
+    fn update_fin(&mut self, f: FinId, change: impl FnOnce(&mut Fin)) {
+        let entry = self.fins.entry(f).or_default();
+        let before = entry.line();
         change(entry);
-        let after = entry.0 + entry.1;
-        if *entry == (0, 0) {
-            self.fin_shares.remove(&f);
+        let after = entry.line();
+        let (idle, empty) = (entry.bank_zats > 0, entry.is_empty());
+        if empty {
+            self.fins.remove(&f);
         }
-        if self.indexed() {
-            self.rank_index.remove(&(before, f));
-            if after > 0 {
-                self.rank_index.insert((after, f));
-            }
+        self.rank_index.remove(&(before, f));
+        if after > 0 {
+            self.rank_index.insert((after, f));
+        }
+        if idle {
+            self.idle.insert(f);
+        } else {
+            self.idle.remove(&f);
         }
     }
 
     fn stake_of(&self, f: FinId) -> u64 {
-        let (b, k) = self.fin_shares.get(&f).copied().unwrap_or((0, 0));
-        let pooled = u64::try_from(self.worth_ro(b + k)).expect("a stake is within MAX_MONEY");
-        pooled + self.bank_zats.get(&f).copied().unwrap_or(0)
+        let fin = self.fins.get(&f).copied().unwrap_or_default();
+        u64::try_from(self.worth_ro(fin.line())).expect("a stake is within MAX_MONEY") + fin.bank_zats
+    }
+
+    fn compute_roster(&mut self) -> Vec<FinId> {
+        let n = self.policy.roster_n;
+        match self.opts.banks {
+            BankRep::Shares => {
+                self.work += n as u64;
+                self.rank_index.iter().rev().take(n).map(|&(_, f)| f).collect()
+            }
+            BankRep::RosterShares => {
+                // Anyone outside the top `n` lines without an idle bank ranks below all of them.
+                let mut candidates: BTreeSet<FinId> = self.rank_index.iter().rev().take(n).map(|&(_, f)| f).collect();
+                candidates.extend(self.idle.iter().copied());
+                self.work += candidates.len() as u64;
+                rank(candidates.into_iter().map(|f| (f, self.stake_of(f))).collect(), n)
+            }
+            BankRep::Zats => {
+                let finalizers: Vec<FinId> = self.fins.keys().copied().collect();
+                self.work += finalizers.len() as u64;
+                rank(finalizers.into_iter().map(|f| (f, self.stake_of(f))).collect(), n)
+            }
+        }
+    }
+
+    /// Under `RosterShares`, settles the banks of finalizers that left the roster to idle zats
+    /// and mints the idle banks of those that joined.
+    fn convert_banks(&mut self, roster: &[FinId]) {
+        if self.opts.banks != BankRep::RosterShares {
+            return;
+        }
+        let old: Vec<FinId> = std::mem::take(&mut self.roster);
+        for f in old.iter().filter(|f| !roster.contains(f)) {
+            let bank_shares = self.fins.get(f).map_or(0, |x| x.bank_shares);
+            if bank_shares > 0 {
+                self.conversions += 1;
+                let zats = self.settle(bank_shares);
+                self.update_fin(*f, |x| {
+                    x.bank_shares = 0;
+                    x.bank_zats += zats;
+                });
+            }
+        }
+        for f in roster.iter().filter(|f| !old.contains(f)) {
+            let zats = self.fins.get(f).map_or(0, |x| x.bank_zats);
+            if zats > 0 {
+                self.conversions += 1;
+                let minted = self.mint(zats);
+                self.update_fin(*f, |x| {
+                    x.bank_zats = 0;
+                    x.bank_shares += minted;
+                });
+            }
+        }
+        self.roster = roster.to_vec();
+    }
+
+    /// `floor(a * b * c / (d * e))`, wide when the products overflow u128.
+    fn mul2_div2(&mut self, a: u128, b: u128, c: u128, d: u128, e: u128) -> u128 {
+        if let (Some(num), Some(den)) = (a.checked_mul(b).and_then(|x| x.checked_mul(c)), d.checked_mul(e)) {
+            return num / den;
+        }
+        self.wide += 1;
+        let r = BigUint::from(a) * BigUint::from(b) * BigUint::from(c) / (BigUint::from(d) * BigUint::from(e));
+        r.to_u128().expect("minted commission shares are fewer than the pool's shares")
+    }
+
+    fn pay_commission(&mut self, fp: u64, weights: &[(FinId, u128)]) {
+        let wtotal: u128 = weights.iter().map(|&(_, w)| w).sum();
+        if wtotal == 0 {
+            self.burned += fp as u128;
+            return;
+        }
+        let (t, s) = self.price_parts();
+        if self.opts.commission_in_shares && s > 0 {
+            // Every roster bank holds shares here, so the whole pool goes in at the current price.
+            let mut minted_total = 0u128;
+            for &(f, w) in weights {
+                self.work += 1;
+                let minted = self.mul2_div2(w, fp as u128, s, wtotal, t);
+                minted_total += minted;
+                self.update_fin(f, |x| x.bank_shares += minted);
+            }
+            self.total += fp as u128;
+            self.shares += minted_total;
+            return;
+        }
+        let mut credits: Vec<(FinId, u64)> =
+            weights.iter().map(|&(f, w)| (f, mul_div(w, fp as u128, wtotal, &mut self.wide) as u64)).collect();
+        let dust = fp - credits.iter().map(|&(_, c)| c).sum::<u64>();
+        if self.opts.dust == Dust::ToPool {
+            credits[0].1 += dust;
+        } else {
+            self.burned += dust as u128;
+        }
+        for (f, c) in credits {
+            self.work += 1;
+            if self.opts.banks == BankRep::Zats {
+                self.update_fin(f, |x| x.bank_zats += c);
+            } else {
+                let minted = self.mint(c);
+                self.update_fin(f, |x| x.bank_shares += minted);
+            }
+        }
     }
 }
 
 impl Model for SharePool {
     fn name(&self) -> String {
-        format!("share-pool/k{}/{:?}", self.share_bits, self.dust)
+        let banks = match self.opts.banks {
+            BankRep::Zats => "",
+            BankRep::Shares => "/bank-shares",
+            BankRep::RosterShares => "/roster-bank-shares",
+        };
+        let cis = if self.opts.commission_in_shares { "/commission-shares" } else { "" };
+        let v = if self.opts.virtual_offset { "/virtual" } else { "" };
+        format!("share-pool/k{}/{:?}{banks}{cis}{v}", self.opts.share_bits, self.opts.dust)
     }
 
     fn create(&mut self, bond: BondId, amount: u64, finalizer: FinId) {
         let () = ASSUME_BOND_PRINCIPAL_FIXED_BETWEEN_ACTIONS;
         let shares = self.mint(amount);
         self.bonds.insert(bond, (shares, finalizer));
-        self.reindex(finalizer, |e| e.0 += shares);
+        self.update_fin(finalizer, |x| x.bond_shares += shares);
     }
 
     fn retarget(&mut self, bond: BondId, to: FinId) {
         let (shares, from) = self.bonds[&bond];
         self.bonds.insert(bond, (shares, to));
-        self.reindex(from, |e| e.0 -= shares);
-        self.reindex(to, |e| e.0 += shares);
+        self.update_fin(from, |x| x.bond_shares -= shares);
+        self.update_fin(to, |x| x.bond_shares += shares);
     }
 
     fn unbond(&mut self, bond: BondId) -> u64 {
         let () = ASSUME_VALUE_FIXED_AT_UNBOND;
         let (shares, f) = self.bonds.remove(&bond).expect("the workload unbonds only active bonds");
-        self.reindex(f, |e| e.0 -= shares);
+        self.update_fin(f, |x| x.bond_shares -= shares);
         self.settle(shares)
     }
 
@@ -167,76 +365,52 @@ impl Model for SharePool {
         let () = ASSUME_REWARDS_COMPOUND_INTO_STAKE;
         let () = ASSUME_ROUNDING_AT_SETTLEMENT;
         let () = ASSUME_ROSTER_BOUNDED;
+        if self.opts.banks == BankRep::Shares {
+            let () = ASSUME_BANK_IS_VIRTUAL_BOND;
+        }
         let fp = pos_total / COMMISSION_DIVISOR;
         let bp = pos_total - fp;
 
-        let roster: Vec<FinId> = if self.indexed() {
-            let () = ASSUME_BANK_IS_VIRTUAL_BOND;
-            self.work += self.policy.roster_n as u64;
-            self.rank_index.iter().rev().take(self.policy.roster_n).map(|&(_, f)| f).collect()
-        } else {
-            let mut finalizers: BTreeSet<FinId> = self.fin_shares.keys().copied().collect();
-            finalizers.extend(self.bank_zats.iter().filter(|(_, &b)| b != 0).map(|(&f, _)| f));
-            self.work += finalizers.len() as u64;
-            rank(finalizers.into_iter().map(|f| (f, self.stake_of(f))).collect(), self.policy.roster_n)
-        };
+        let roster = self.compute_roster();
+        self.convert_banks(&roster);
         let weights: Vec<(FinId, u128)> = roster
             .iter()
             .map(|&f| (f, if self.policy.commission == Commission::RosterByStake { self.stake_of(f) as u128 } else { 1 }))
             .collect();
 
-        // Bond pool: the pool earns as one holder, beside any banks that earn outside it.
-        let outside: Vec<FinId> = match self.policy.bank_earns {
-            BankEarns::RosterOnly => roster.iter().copied().filter(|f| self.bank_zats.get(f).copied().unwrap_or(0) != 0).collect(),
-            BankEarns::Always | BankEarns::Never => Vec::new(),
+        // Bond pool: the pool earns as one holder, beside any banks that earn as plain zats.
+        let outside: Vec<FinId> = match (self.opts.banks, self.policy.bank_earns) {
+            (BankRep::Zats, BankEarns::RosterOnly) => roster.iter().copied().filter(|f| self.fins.get(f).is_some_and(|x| x.bank_zats != 0)).collect(),
+            _ => Vec::new(),
         };
-        let earning: u128 = self.total + outside.iter().map(|f| self.bank_zats[f] as u128).sum::<u128>();
+        let earning: u128 = self.total + outside.iter().map(|f| self.fins[f].bank_zats as u128).sum::<u128>();
         self.work += 1 + outside.len() as u64;
+        let payable = self.policy.payable(bp, earning);
+        self.burned += (bp - payable) as u128;
         if earning == 0 {
-            self.burned += bp as u128;
+            self.burned += payable as u128;
         } else {
             let mut paid = 0u64;
             for f in &outside {
-                let bank = self.bank_zats[f];
-                // At most `bp`, so it fits u64.
-                let reward = mul_div(bank as u128, bp as u128, earning, &mut self.wide) as u64;
-                *self.bank_zats.get_mut(f).expect("outside banks exist") += reward;
+                let bank = self.fins[f].bank_zats;
+                // At most `payable`, so it fits u64.
+                let reward = mul_div(bank as u128, payable as u128, earning, &mut self.wide) as u64;
+                self.update_fin(*f, |x| x.bank_zats += reward);
                 paid += reward;
             }
-            let to_pool = mul_div(self.total, bp as u128, earning, &mut self.wide) as u64;
+            let to_pool = mul_div(self.total, payable as u128, earning, &mut self.wide) as u64;
             self.total += to_pool as u128;
             paid += to_pool;
-            let dust = bp - paid;
-            if self.dust == Dust::ToPool && self.shares > 0 {
+            let dust = payable - paid;
+            if self.opts.dust == Dust::ToPool && self.shares > 0 {
                 self.total += dust as u128;
             } else {
                 self.burned += dust as u128;
             }
         }
 
-        // Finalizer pool: credited to banks, as new shares under `Always`.
-        let wtotal: u128 = weights.iter().map(|&(_, w)| w).sum();
-        if wtotal == 0 {
-            self.burned += fp as u128;
-        } else {
-            let mut credits: Vec<(FinId, u64)> =
-                weights.iter().map(|&(f, w)| (f, mul_div(w, fp as u128, wtotal, &mut self.wide) as u64)).collect();
-            let dust = fp - credits.iter().map(|&(_, c)| c).sum::<u64>();
-            if self.dust == Dust::ToPool {
-                credits[0].1 += dust;
-            } else {
-                self.burned += dust as u128;
-            }
-            for (f, c) in credits {
-                self.work += 1;
-                if self.indexed() {
-                    let minted = self.mint(c);
-                    self.reindex(f, |e| e.1 += minted);
-                } else {
-                    *self.bank_zats.entry(f).or_insert(0) += c;
-                }
-            }
-        }
+        self.pay_commission(fp, &weights);
+        self.note_bits();
     }
 
     fn value(&self, bond: BondId) -> u64 {
@@ -244,18 +418,16 @@ impl Model for SharePool {
     }
 
     fn bank(&self, finalizer: FinId) -> u64 {
-        let pooled = self.fin_shares.get(&finalizer).map(|&(_, k)| self.worth_ro(k)).unwrap_or(0);
-        u64::try_from(pooled).expect("a bank is within MAX_MONEY") + self.bank_zats.get(&finalizer).copied().unwrap_or(0)
+        let fin = self.fins.get(&finalizer).copied().unwrap_or_default();
+        u64::try_from(self.worth_ro(fin.bank_shares)).expect("a bank is within MAX_MONEY") + fin.bank_zats
     }
 
     fn stakes(&self) -> Vec<(FinId, u64)> {
-        let mut finalizers: BTreeSet<FinId> = self.fin_shares.keys().copied().collect();
-        finalizers.extend(self.bank_zats.iter().filter(|(_, &b)| b != 0).map(|(&f, _)| f));
-        finalizers.into_iter().map(|f| (f, self.stake_of(f))).collect()
+        self.fins.keys().map(|&f| (f, self.stake_of(f))).collect()
     }
 
     fn roster(&self, n: usize) -> Vec<FinId> {
-        if self.indexed() {
+        if self.opts.banks == BankRep::Shares {
             self.rank_index.iter().rev().take(n).map(|&(_, f)| f).collect()
         } else {
             rank(self.stakes(), n)
@@ -263,7 +435,7 @@ impl Model for SharePool {
     }
 
     fn ledger(&self) -> Ledger {
-        Ledger { held: self.total + self.bank_zats.values().map(|&b| b as u128).sum::<u128>(), burned: self.burned }
+        Ledger { held: self.total + self.fins.values().map(|x| x.bank_zats as u128).sum::<u128>(), burned: self.burned }
     }
 
     fn pay_work(&self) -> u64 {
@@ -272,5 +444,13 @@ impl Model for SharePool {
 
     fn wide_ops(&self) -> u64 {
         self.wide
+    }
+
+    fn counters(&self) -> String {
+        let bits = format!("S≤2^{} T≤2^{}", self.max_bits.0, self.max_bits.1);
+        match self.opts.banks {
+            BankRep::RosterShares => format!("{bits}, conversions {}, idle banks {}", self.conversions, self.idle.len()),
+            _ => bits,
+        }
     }
 }

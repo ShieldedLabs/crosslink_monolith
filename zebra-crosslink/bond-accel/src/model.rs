@@ -46,6 +46,10 @@ pub trait Model {
     fn failure(&self) -> Option<String> {
         None
     }
+    /// Model-specific counters worth showing beside its results.
+    fn counters(&self) -> String {
+        String::new()
+    }
 
     /// The active roster: the top `n` by stake, ties to the larger key, as the node ranks it.
     fn roster(&self, n: usize) -> Vec<FinId> {

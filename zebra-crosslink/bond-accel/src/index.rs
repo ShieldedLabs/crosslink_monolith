@@ -169,6 +169,9 @@ impl Model for Index {
         };
         let earning: u128 = self.total + outside.iter().map(|f| self.banks[f] as u128).sum::<u128>();
         self.work += 1 + outside.len() as u64;
+        let payable = self.policy.payable(bp, earning);
+        self.burned += (bp - payable) as u128;
+        let bp = payable;
         if earning == 0 {
             self.burned += bp as u128;
         } else {

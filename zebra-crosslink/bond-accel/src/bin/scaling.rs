@@ -1,0 +1,120 @@
+//! How each model's cost grows with bonds and finalizers. No reference: this times the models.
+//!
+//! For each (bonds B, finalizers F), B bonds of 10^6..10^11 zats are spread uniformly over F
+//! finalizers; 20 warm-up blocks let banks form; then 200 timed blocks each pay the PoS total
+//! and apply 5 creates, 5 unbonds and 10 retargets.
+//!
+//! `cargo run -p bond-accel --profile release-iter --bin scaling -- [--max-bonds N]`
+
+use std::time::Instant;
+
+use bond_accel::eager::Eager;
+use bond_accel::hybrid::Hybrid;
+use bond_accel::index::Index;
+use bond_accel::share_pool::{BankRep, Options, SharePool};
+use bond_accel::workload::ILLUSTRATIVE_POS_TOTAL;
+use bond_accel::{BankEarns, Dust, Model, Policy};
+use rand::{Rng, SeedableRng};
+use rand_chacha::ChaCha20Rng;
+
+fn models() -> Vec<(&'static str, Box<dyn Fn() -> Box<dyn Model>>)> {
+    let always = Policy { bank_earns: BankEarns::Always, ..Policy::FU1 };
+    vec![
+        ("eager (today, FU1)", Box::new(|| Box::new(Eager::new(Policy::FU1, Dust::ToBiggest)) as Box<dyn Model>)),
+        ("eager (legacy)", Box::new(|| Box::new(Eager::new(Policy::LEGACY, Dust::ToBiggest)) as Box<dyn Model>)),
+        ("share pool, banks as zats, scan", Box::new(|| Box::new(SharePool::new(Policy::FU1, Options::new(40, Dust::Burn, BankRep::Zats))) as Box<dyn Model>)),
+        (
+            "share pool, current rule (roster banks as shares)",
+            Box::new(|| {
+                Box::new(SharePool::new(Policy::FU1, Options { commission_in_shares: true, ..Options::new(40, Dust::Burn, BankRep::RosterShares) }))
+                    as Box<dyn Model>
+            }),
+        ),
+        (
+            "share pool, all banks earn (ordered index)",
+            Box::new(move || {
+                Box::new(SharePool::new(always, Options { commission_in_shares: true, ..Options::new(40, Dust::Burn, BankRep::Shares) }))
+                    as Box<dyn Model>
+            }),
+        ),
+        ("index q64", Box::new(|| Box::new(Index::new(Policy::FU1, Dust::Burn, 64)) as Box<dyn Model>)),
+        ("hybrid (legacy rule)", Box::new(|| Box::new(Hybrid::new(Policy::LEGACY, Dust::Burn, 40)) as Box<dyn Model>)),
+    ]
+}
+
+struct Timing {
+    pay_ns: f64,
+    action_ns: f64,
+    work_per_block: f64,
+    setup_ms: f64,
+}
+
+fn run(model: &mut dyn Model, bonds: u32, finalizers: u32, seed: u64) -> Timing {
+    let mut rng = ChaCha20Rng::seed_from_u64(seed);
+    let mut active: Vec<u32> = Vec::with_capacity(bonds as usize);
+    let t = Instant::now();
+    for b in 0..bonds {
+        model.create(b, 10u64.pow(rng.gen_range(6..=11)), rng.gen_range(0..finalizers));
+        active.push(b);
+    }
+    let setup_ms = t.elapsed().as_secs_f64() * 1e3;
+    let mut next = bonds;
+    for _ in 0..20 {
+        model.pay(ILLUSTRATIVE_POS_TOTAL);
+    }
+    let work_before = model.pay_work();
+    let (mut pay, mut act, mut actions) = (0.0f64, 0.0f64, 0u64);
+    const BLOCKS: u32 = 200;
+    for _ in 0..BLOCKS {
+        let t = Instant::now();
+        for _ in 0..5 {
+            model.create(next, 10u64.pow(rng.gen_range(6..=11)), rng.gen_range(0..finalizers));
+            active.push(next);
+            next += 1;
+        }
+        for _ in 0..5 {
+            let i = rng.gen_range(0..active.len());
+            model.unbond(active.swap_remove(i));
+        }
+        for _ in 0..10 {
+            let i = rng.gen_range(0..active.len());
+            model.retarget(active[i], rng.gen_range(0..finalizers));
+        }
+        act += t.elapsed().as_secs_f64();
+        actions += 20;
+        let t = Instant::now();
+        model.pay(ILLUSTRATIVE_POS_TOTAL);
+        pay += t.elapsed().as_secs_f64();
+    }
+    Timing {
+        pay_ns: pay * 1e9 / BLOCKS as f64,
+        action_ns: act * 1e9 / actions as f64,
+        work_per_block: (model.pay_work() - work_before) as f64 / BLOCKS as f64,
+        setup_ms,
+    }
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    let max_bonds: u32 = args.iter().position(|a| a == "--max-bonds").and_then(|i| args.get(i + 1)).map_or(1_000_000, |s| s.parse().expect("a number"));
+    let grid: Vec<(u32, u32)> = [1_000u32, 10_000, 100_000, 1_000_000]
+        .into_iter()
+        .filter(|&b| b <= max_bonds)
+        .flat_map(|b| [40u32, 1_000, 100_000].into_iter().filter(move |&f| f <= b).map(move |f| (b, f)))
+        .collect();
+    println!("| model | bonds | finalizers | pay µs/block | µs/action | work/block | setup ms |");
+    println!("|---|---|---|---|---|---|---|");
+    for (name, make) in models() {
+        for &(b, f) in &grid {
+            let mut m = make();
+            let t = run(m.as_mut(), b, f, 7);
+            println!(
+                "| {name} | {b} | {f} | {:.1} | {:.2} | {:.0} | {:.0} |",
+                t.pay_ns / 1e3,
+                t.action_ns / 1e3,
+                t.work_per_block,
+                t.setup_ms
+            );
+        }
+    }
+}

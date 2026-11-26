@@ -22,7 +22,7 @@ pub struct Exact {
 }
 
 impl Exact {
-    fn of(v: &BigUint) -> Exact {
+    pub(crate) fn of(v: &BigUint) -> Exact {
         let whole = (v >> FRAC_BITS).to_u64().expect("reference values are within MAX_MONEY");
         let low: BigUint = v - (BigUint::from(whole) << FRAC_BITS);
         // The top 53 fractional bits are all an f64 can hold.
@@ -34,6 +34,21 @@ impl Exact {
     pub fn error_of(&self, model: u64) -> f64 {
         (model as i128 - self.whole as i128) as f64 - self.frac
     }
+}
+
+/// What the runner needs from an ideal: the same actions as a model, with exact answers.
+pub trait Ideal {
+    fn create(&mut self, bond: BondId, amount: u64, finalizer: FinId);
+    fn retarget(&mut self, bond: BondId, to: FinId);
+    /// Removes the bond (unbond or burn) and returns its exact value.
+    fn remove(&mut self, bond: BondId) -> Exact;
+    fn pay(&mut self, pos_total: u64);
+    fn value(&self, bond: BondId) -> Exact;
+    fn bank(&self, finalizer: FinId) -> Exact;
+    fn bond_ids(&self) -> Vec<BondId>;
+    fn finalizer_ids(&self) -> Vec<FinId>;
+    fn stakes(&self) -> BTreeMap<FinId, f64>;
+    fn roster(&self) -> Vec<FinId>;
 }
 
 #[derive(Clone, Debug)]
@@ -116,7 +131,9 @@ impl Reference {
         let (earner_pool, finalizer_pool) = match self.policy.commission {
             Commission::PerBondToRosterTarget => (total_fixed, BigUint::zero()),
             Commission::RosterByStake | Commission::RosterEqual => {
-                let fp = &total_fixed / COMMISSION_DIVISOR;
+                // The policy's own split, `floor(R / 10)` as the node does it: one rounding per
+                // block, part of the rule rather than of any structure, so the ideal applies it too.
+                let fp = fixed(pos_total / COMMISSION_DIVISOR);
                 (&total_fixed - &fp, fp)
             }
         };
@@ -132,6 +149,14 @@ impl Reference {
         let earning_banks: Vec<FinId> = self.banks.iter().filter(|(f, b)| bank_earns(f, b)).map(|(f, _)| *f).collect();
         let total: BigUint = self.bonds.values().map(|(a, _)| a).sum::<BigUint>() + earning_banks.iter().map(|f| &self.banks[f]).sum::<BigUint>();
 
+        let earner_pool = {
+            let min_ok = self.policy.min_stake.map_or(true, |m| total >= fixed(m));
+            match (min_ok, self.policy.rate_cap) {
+                (false, _) => BigUint::zero(),
+                (true, Some((num, den))) => earner_pool.min(&total * num / den),
+                (true, None) => earner_pool,
+            }
+        };
         if !total.is_zero() {
             let mut commissions: Vec<(FinId, BigUint)> = Vec::new();
             for (amount, f) in self.bonds.values_mut() {
@@ -166,5 +191,38 @@ impl Reference {
                 }
             }
         }
+    }
+}
+
+impl Ideal for Reference {
+    fn create(&mut self, bond: BondId, amount: u64, finalizer: FinId) {
+        Reference::create(self, bond, amount, finalizer)
+    }
+    fn retarget(&mut self, bond: BondId, to: FinId) {
+        Reference::retarget(self, bond, to)
+    }
+    fn remove(&mut self, bond: BondId) -> Exact {
+        Reference::remove(self, bond)
+    }
+    fn pay(&mut self, pos_total: u64) {
+        Reference::pay(self, pos_total)
+    }
+    fn value(&self, bond: BondId) -> Exact {
+        Reference::value(self, bond)
+    }
+    fn bank(&self, finalizer: FinId) -> Exact {
+        Reference::bank(self, finalizer)
+    }
+    fn bond_ids(&self) -> Vec<BondId> {
+        Reference::bond_ids(self)
+    }
+    fn finalizer_ids(&self) -> Vec<FinId> {
+        Reference::finalizer_ids(self)
+    }
+    fn stakes(&self) -> BTreeMap<FinId, f64> {
+        Reference::stakes(self)
+    }
+    fn roster(&self) -> Vec<FinId> {
+        Reference::roster(self)
     }
 }

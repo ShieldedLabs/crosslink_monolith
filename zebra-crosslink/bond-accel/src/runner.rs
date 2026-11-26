@@ -10,7 +10,7 @@ use std::time::Instant;
 
 use crate::model::{BondId, FinId, Model};
 use crate::policy::Policy;
-use crate::reference::{Exact, Reference};
+use crate::reference::{Exact, Ideal, Reference};
 use crate::workload::{Action, Block};
 
 pub struct Trace {
@@ -24,7 +24,12 @@ pub struct Trace {
 }
 
 pub fn trace(policy: Policy, blocks: &[Block], check_every: u32) -> Trace {
-    let mut r = Reference::new(policy);
+    trace_with(&mut Reference::new(policy), blocks, check_every)
+}
+
+/// As [`trace`], with any ideal: the brute-force [`Reference`] or the faster
+/// [`crate::fast_reference::FastReference`].
+pub fn trace_with(r: &mut dyn Ideal, blocks: &[Block], check_every: u32) -> Trace {
     let mut removals = Vec::new();
     let mut rosters = Vec::new();
     for (h, block) in blocks.iter().enumerate() {
@@ -97,6 +102,7 @@ pub struct Report {
     pub wide_ops: u64,
     pub millis: f64,
     pub failure: Option<String>,
+    pub counters: String,
 }
 
 pub fn run(model: &mut dyn Model, blocks: &[Block], trace: &Trace, roster_n: usize) -> Report {
@@ -184,5 +190,26 @@ fn run_inner(model: &mut dyn Model, blocks: &[Block], trace: &Trace, roster_n: u
     report.pay_work_per_block = model.pay_work() as f64 / blocks.len() as f64;
     report.wide_ops = model.wide_ops();
     report.failure = model.failure();
+    report.counters = model.counters();
     report.millis = elapsed * 1e3;
+}
+
+/// The largest difference between two traces of the same blocks, in zats, over every removal,
+/// every final bond and bank, and the number of checkpoints whose rosters differ.
+pub fn compare(a: &Trace, b: &Trace) -> (f64, u64) {
+    let diff = |x: &Exact, y: &Exact| ((x.whole as i128 - y.whole as i128) as f64 + (x.frac - y.frac)).abs();
+    let mut worst = 0.0f64;
+    assert_eq!(a.removals.len(), b.removals.len(), "the traces cover the same blocks");
+    for (x, y) in a.removals.iter().zip(&b.removals) {
+        worst = worst.max(diff(x, y));
+    }
+    for (k, x) in &a.end_values {
+        worst = worst.max(diff(x, &b.end_values[k]));
+    }
+    for (k, x) in &a.end_banks {
+        let zero = Exact { whole: 0, frac: 0.0 };
+        worst = worst.max(diff(x, b.end_banks.get(k).unwrap_or(&zero)));
+    }
+    let rosters = a.rosters.iter().zip(&b.rosters).filter(|(x, y)| x.0 != y.0).count() as u64;
+    (worst, rosters)
 }

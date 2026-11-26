@@ -125,7 +125,9 @@ impl Model for Eager {
         } else {
             // Largest amount; ties to bonds before banks, then the smaller key.
             let biggest = (0..earners.len()).max_by_key(|&i| (earners[i].1, std::cmp::Reverse(earners[i].0))).expect("earners is not empty");
-            let rewards = self.split(earner_pool, &earners, biggest);
+            let payable = self.policy.payable(earner_pool, total);
+            self.burned += (earner_pool - payable) as u128;
+            let rewards = self.split(payable, &earners, biggest);
             for (&(earner, _), &reward) in earners.iter().zip(&rewards) {
                 match earner {
                     Earner::Bond(b) => {
