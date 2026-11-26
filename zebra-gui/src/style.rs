@@ -46,6 +46,23 @@ pub const HISTORY_ROW_H: f32 = 64.0;
 pub const SCROLLBAR_W: f32 = 20.0;
 /// One finalizer in the roster.
 pub const ROSTER_ROW_H: f32 = 36.0;
+/// One dot of a size grip, and the gap between its dots.
+pub const GRIP_DOT: f32 = 2.0;
+/// A size grip's dots at rest, and under the pointer or dragged.
+pub const GRIP: (u8, u8, u8, u8) = (0x60, 0x60, 0x60, 0xff);
+pub const GRIP_LIT: (u8, u8, u8, u8) = (0x78, 0x78, 0x78, 0xff);
+
+// The block inspector, in unscaled pixels.
+/// Its size until its grip is dragged, at most 45% of the window's width and 60% of its height.
+pub const INSPECTOR_W: f32 = 480.0;
+pub const INSPECTOR_H: f32 = 420.0;
+/// The least its grip makes it.
+pub const INSPECTOR_MIN_W: f32 = 240.0;
+pub const INSPECTOR_MIN_H: f32 = 160.0;
+/// How far right of and below its block it opens.
+pub const INSPECTOR_OFFSET: f32 = 16.0;
+/// The least it keeps from the window's sides.
+pub const INSPECTOR_EDGE: f32 = 8.0;
 
 // Pane widths, in unscaled pixels. Each side pane has the width its content needs, not a
 // share of the window; the block map between them takes what is left, and gives up room

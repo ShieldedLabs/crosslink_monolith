@@ -419,6 +419,7 @@ The tools find what is broken. These they cannot find; check them by reading you
 | `scripts/resize.gui` | | The window from `mainline` down to `minspec`, each pane's divider dragged at `minspec`, and the zoom swept from 1 to its least and on to its most. |
 | `scripts/explore.gui` | | Everything on the main screen pressed, at `mainline`. |
 | `scripts/explore_minspec.gui` | | The same at `minspec`. |
+| `scripts/inspector.gui` | | The block inspector, opened and resized by its grip, also where a short window holds it up. |
 | `scripts/bench.gui` | | What `bench` times. |
 
 Layout is by `clay` (`../clay-rs`); the window, input and pixels are by `softer_gui`, a
@@ -448,8 +449,6 @@ Found with these tools and not yet fixed. Each is a good first task.
   (`edge`): the panes' margin. Reaching the side needs their hit areas to run past the pane.
 - **A dropped transaction's row is drawn at 2.3:1** against its background (`contrast`), on
   purpose to show it is gone; a clearer form would pass the lint.
-- **The block inspector's resize handle resizes nothing.** A drag on it pans the block map
-  behind it.
 - **Buttons disagree about the pointer.** 14 call sites of `button_ex` ask for the hand
   pointer; every plain `Context::button` asks for none. Pick one rule.
 - **Two block hash labels are drawn on top of each other** in the block map (`overlap`).

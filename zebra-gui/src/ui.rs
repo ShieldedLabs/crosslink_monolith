@@ -234,7 +234,7 @@ pub fn dbg_ui(ui: &mut Context, is_rendering: bool) -> bool {
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, PartialOrd, Default, Hash, Ord, Eq)] pub enum Direction { #[default] LeftToRight, TopToBottom }
-#[derive(Debug, Copy, Clone, PartialEq, PartialOrd, Default)]                pub enum Floating  { #[default] None, Parent, Root(f32, f32), Below(f32) }
+#[derive(Debug, Copy, Clone, PartialEq, PartialOrd, Default)]                pub enum Floating  { #[default] None, Parent, Corner, Root(f32, f32), Below(f32) }
 #[derive(Debug, Copy, Clone, PartialEq, PartialOrd, Default)]                pub enum ClipMode  { #[default] None, ClipX, ClipY, Clip, Scroll(f32), ScrollBoth(f32, f32) }
 #[derive(Debug, Copy, Clone, PartialEq, PartialOrd, Default, Hash, Ord, Eq)] pub struct Align   { x: AlignX, y: AlignY }
 #[derive(Debug, Copy, Clone, PartialEq, PartialOrd, Default, Hash, Ord, Eq)] pub enum AlignX    { #[default] Left, Right, Center }
@@ -489,6 +489,15 @@ pub const Clay_ElementDeclaration_ZERO: clay::Clay_ElementDeclaration = clay::Cl
                 decl.floating.offset.y = gap;
                 decl.floating.attachPoints = clay::Clay_FloatingAttachPoints {
                     element: clay::Clay_FloatingAttachPointType_CLAY_ATTACH_POINT_RIGHT_TOP,
+                    parent:  clay::Clay_FloatingAttachPointType_CLAY_ATTACH_POINT_RIGHT_BOTTOM,
+                };
+            },
+            Floating::Corner => {
+                // Sits in its parent's bottom right corner: a resize grip.
+                decl.floating.attachTo = clay::Clay_FloatingAttachToElement_CLAY_ATTACH_TO_PARENT;
+                decl.floating.clipTo = clay::Clay_FloatingClipToElement_CLAY_CLIP_TO_ATTACHED_PARENT;
+                decl.floating.attachPoints = clay::Clay_FloatingAttachPoints {
+                    element: clay::Clay_FloatingAttachPointType_CLAY_ATTACH_POINT_RIGHT_BOTTOM,
                     parent:  clay::Clay_FloatingAttachPointType_CLAY_ATTACH_POINT_RIGHT_BOTTOM,
                 };
             },
@@ -1735,7 +1744,7 @@ pub fn finalizer_ratio_bar(ui: &mut Context, data: &mut UiData, bft_status: &wal
 
 fn edit_stake_openable(ui: &mut Context, data: &mut UiData, id: Id, activated: bool, open_by_default: bool) -> bool {
     if !data.edit_stake_openables.contains(&id.id) { data.edit_stake_openables.push(id.id); }
-    edit_stake_openable(ui, data, id, activated, open_by_default)
+    ui.openable(data, id, activated, open_by_default)
 }
 
 pub fn ui_left_pane(ui: &mut Context,
@@ -5106,16 +5115,46 @@ pub fn run_ui(ui: &mut Context, wallet_state: Arc<Mutex<WalletState>>, data: &mu
             ui.capture = true;
         }
 
-        let inspector_w = ui.scale(480.0).min(ui.draw().window_width as f32 * 0.45);
-        let inspector_h = ui.scale(420.0).min(ui.draw().window_height as f32 * 0.6);
+        let window_w = ui.draw().window_width as f32;
+        let window_h = ui.draw().window_height as f32;
+        let edge = ui.scale(INSPECTOR_EDGE);
+        let (mut inspector_w, mut inspector_h) = if ui.block_inspector_size.0 > 0.0 {
+            (ui.scale(ui.block_inspector_size.0).min(window_w - 2.0 * edge), ui.scale(ui.block_inspector_size.1).min(window_h - 2.0 * edge))
+        } else {
+            (ui.scale(INSPECTOR_W).min(window_w * 0.45), ui.scale(INSPECTOR_H).min(window_h * 0.6))
+        };
+        // The clamp to the window pushes the inspector up and left of its block, and would let
+        // it slide back as it is made smaller. So from the press of its grip on, it keeps the
+        // place it had from that block.
+        let (block_x, block_y) = (viz.inspecting_block_screen_x, viz.inspecting_block_screen_y);
+        let (offset_x, offset_y) = match ui.block_inspector_offset {
+            Some((hash, x, y)) if hash == viz.inspecting_block_hash => (ui.scale(x), ui.scale(y)),
+            _ => ui.scale(INSPECTOR_OFFSET).dup2(),
+        };
+        let inspector_x = (block_x + offset_x).min(window_w - inspector_w - edge).max(edge).round();
+        let inspector_y = (block_y + offset_y).min(window_h - inspector_h - edge).max(edge).round();
+
+        // The size stays within what fits right of and below where the inspector is now, so
+        // that the clamp to the window never moves it while it is being resized.
+        if ui.mouse_pressed_id == resize_id && ui.input().mouse_held(BTN_LEFT) {
+            let (mx, my) = ui.input().mouse_pos();
+            let (min_w, min_h) = (ui.scale(INSPECTOR_MIN_W), ui.scale(INSPECTOR_MIN_H));
+            inspector_w = (mx as f32 + ui.block_inspector_grab.0 - inspector_x).clamp(min_w, (window_w - edge - inspector_x).max(min_w));
+            inspector_h = (my as f32 + ui.block_inspector_grab.1 - inspector_y).clamp(min_h, (window_h - edge - inspector_y).max(min_h));
+            ui.block_inspector_size = (inspector_w / ui.scale, inspector_h / ui.scale);
+        }
 
         let resize_hover = ui.hovered_raw(resize_id);
         ui.log_target(resize_id, true, true, "Block Inspector Resize");
         if resize_hover || ui.mouse_pressed_id == resize_id {
             ui.cursor = CursorIcon::NwseResize;
+            ui.capture = true;
         }
         if resize_hover && ui.input().mouse_pressed(BTN_LEFT) {
             ui.mouse_pressed_id = resize_id;
+            let (mx, my) = ui.input().mouse_pos();
+            ui.block_inspector_grab = (inspector_x + inspector_w - mx as f32, inspector_y + inspector_h - my as f32);
+            ui.block_inspector_offset = Some((viz.inspecting_block_hash, (inspector_x - block_x) / ui.scale, (inspector_y - block_y) / ui.scale));
         }
 
         let border_colour = { let mut col = PANE_COL.hsva(); col.2 = 0x22; col.rgba() };
@@ -5125,10 +5164,7 @@ pub fn run_ui(ui: &mut Context, wallet_state: Arc<Mutex<WalletState>>, data: &mu
             radius: (ui.scale(8.0)).dup4(),
             width:  fixed!(inspector_w),
             height: fixed!(inspector_h),
-            floating: Floating::Root(
-                (viz.inspecting_block_screen_x + ui.scale(16.0)).min(ui.draw().window_width as f32 - inspector_w - ui.scale(8.0)),
-                (viz.inspecting_block_screen_y + ui.scale(16.0)).min(ui.draw().window_height as f32 - inspector_h - ui.scale(8.0))
-            ),
+            floating: Floating::Root(inspector_x, inspector_y),
             direction: TopToBottom,
             ..Decl
         }) {
@@ -5378,25 +5414,34 @@ pub fn run_ui(ui: &mut Context, wallet_state: Arc<Mutex<WalletState>>, data: &mu
                         let _ = elem().decl(Decl { width: fixed!(scrollbar_thin), height: grow!(), ..Decl });
                     }
                 } else {
-                    let _ = elem().decl(Decl { height: fixed!(scrollbar_edge_pad), ..Decl });
+                    // As tall as the horizontal scroll bar, so the grip has its corner either way.
+                    let _ = elem().decl(Decl { height: fixed!(scrollbar_thin), ..Decl });
                 }
             }
 
-            let resize_s = ui.scale(12.0);
-            let resize_col = if resize_hover || ui.mouse_pressed_id == resize_id {
-                (0x60, 0x60, 0x60, 0xff)
-            } else {
-                (0x00, 0x00, 0x00, 0x00)
-            };
+            // The grip is the corner where the two scroll bars end, marked as a window's size
+            // grip is, by a triangle of dots in line with the scroll bars' handles.
+            let dot_col = if resize_hover || ui.mouse_pressed_id == resize_id { GRIP_LIT } else { GRIP };
+            let dot = ui.scale(GRIP_DOT);
             if let _ = elem().decl(Decl {
                 id: resize_id,
-                colour: resize_col,
-                radius: (ui.scale(8.0)).dup4(),
-                width: fixed!(resize_s),
-                height: fixed!(resize_s),
-                floating: Floating::Parent,
+                width: fixed!(scrollbar_thin),
+                height: fixed!(scrollbar_thin),
+                padding: (0.0, scrollbar_edge_pad, 0.0, scrollbar_edge_pad),
+                child_gap: dot,
+                direction: TopToBottom,
+                align: BottomRight,
+                floating: Floating::Corner,
                 ..Decl
-            }) {}
+            }) {
+                for n in 1..=3 {
+                    if let _ = elem().decl(Decl { child_gap: dot, direction: LeftToRight, ..Decl }) {
+                        for _ in 0..n {
+                            let _ = elem().decl(Decl { colour: dot_col, width: fixed!(dot), height: fixed!(dot), ..Decl });
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -5729,6 +5774,13 @@ pub struct Context {
     pub global_audio_volume: f32,
     /// What the volume was before the last mute, for unmuting back to it.
     pub unmuted_audio_volume: f32,
+    /// The block inspector's size at zoom 1 once its grip was dragged; zero before then.
+    pub block_inspector_size: (f32, f32),
+    /// The block inspector's place from its block at zoom 1, kept from the press of its grip
+    /// on that block.
+    pub block_inspector_offset: Option<(Hash32, f32, f32)>,
+    /// How far the block inspector's bottom right corner was from the pointer that pressed its grip.
+    pub block_inspector_grab: (f32, f32),
 
     pub cursor: CursorIcon,
     pub prev_cursor: CursorIcon,
