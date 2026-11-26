@@ -72,6 +72,12 @@ click "<e831>"
 expect "40%"
 click "Network Info"
 
+# The faucet's button says it is waiting once pressed, not only that it is disabled.
+click "Receive cTAZ"
+expect "Receiving..."
+hover "Receiving..."
+expect "until a block holds it"
+
 # Esc closes the Jump dialog even with its text field pressed and typed into.
 down ctrl
 key j

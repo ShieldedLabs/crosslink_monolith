@@ -4321,27 +4321,36 @@ pub fn ui_right_pane(ui: &mut Context,
 
         let miner_shielded_spendable_funds = wallet_state.lock().unwrap().miner_shielded_spendable_funds;
         let can = miner_shielded_spendable_funds > (ONE_cTAZ * 501 / 100);
-        let enabled = can && !wallet_state.lock().unwrap().waiting_for_faucet;
+        let waiting = wallet_state.lock().unwrap().waiting_for_faucet;
+        let enabled = can && !waiting;
 
-        let label = "Receive cTAZ";
-        let id = id(label);
+        // "Receiving..." is the history's word for a receive not yet in a block, where this one
+        // shows too. The button keeps the wider label's width, so it does not move under the
+        // pointer that pressed it.
+        let (idle_label, busy_label) = ("Receive cTAZ", "Receiving...");
+        let label = if waiting { busy_label } else { idle_label };
+        let text_h = ui.scale(TEXT_BODY);
+        let label_w = ui.draw_mut().measure_text_line(FontKind::Normal, text_h, idle_label)
+            .max(ui.draw_mut().measure_text_line(FontKind::Normal, text_h, busy_label));
+        let id = id(idle_label);
         let (clicked, colour, text_colour) = ui.button_ex(false, BUTTON_GREY, id, enabled, CursorIcon::Pointer);
         if let _ = elem().decl(Decl {
             id,
             colour,
-            padding: (ui.scale(16.0), ui.scale(16.0), 0.0, 0.0),
             radius: ui.scale(BUTTON_H / 2.0).dup4(),
             align: Center,
-            width: fit!(),
+            width: fixed!(label_w.ceil() + 2.0 * ui.scale(16.0)),
             height: fixed!(ui.scale(BUTTON_H)),
             ..Decl
         }) {
-            ui.text(label, TextDecl { h: ui.scale(TEXT_BODY), wrap: Wrap::None, colour: text_colour, align: AlignX::Center, ..TextDecl });
+            ui.text(label, TextDecl { h: text_h, wrap: Wrap::None, colour: text_colour, align: AlignX::Center, ..TextDecl });
         }
         if clicked {
             wallet_state.lock().unwrap().request_from_faucet();
         }
-        if !can && ui.hovered(id) {
+        if waiting && ui.hovered(id) {
+            set_tooltip_text!(data, "The faucet is sending you cTAZ. Your history lists it as Receiving... until a block holds it.");
+        } else if !can && ui.hovered(id) {
             set_tooltip_text!(data, "The faucet is mining more funds.");
         }
     }

@@ -455,6 +455,4 @@ Found with these tools and not yet fixed. Each is a good first task.
 - **Two block hash labels are drawn on top of each other** in the block map (`overlap`).
 - **At `minspec`, the open "Network Info" panel covers "Jump To Height..."**: it drops
   down over the block map, and in a 640 px window reaches the block map's buttons.
-- **"Receive cTAZ" turns grey when pressed and stays so**, with nothing on screen saying
-  why.
 - 321 of 9,700 lines of code are a second copy of another run of 8 or more lines (`dup`).
