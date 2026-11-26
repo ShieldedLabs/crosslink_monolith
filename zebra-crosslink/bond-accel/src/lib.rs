@@ -20,6 +20,7 @@ pub mod policy;
 pub mod reference;
 pub mod runner;
 pub mod share_pool;
+pub mod slash_index;
 pub mod wide;
 pub mod workload;
 

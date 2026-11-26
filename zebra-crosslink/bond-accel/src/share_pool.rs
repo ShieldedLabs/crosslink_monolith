@@ -54,7 +54,7 @@ impl Options {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Fin {
     bond_shares: u128,
     bank_shares: u128,
@@ -69,6 +69,30 @@ impl Fin {
         self.bond_shares == 0 && self.bank_shares == 0 && self.bank_zats == 0
     }
 }
+
+/// One undo record: an entry's value before the block changed it.
+#[derive(Clone, Debug)]
+enum Undo {
+    Bond(BondId, Option<(u128, FinId)>),
+    Fin(FinId, Option<Fin>),
+}
+
+/// What undoing one block needs: the pool scalars and roster at its start, and the old value of
+/// every entry it changed, in order.
+#[derive(Clone, Debug)]
+struct BlockUndo {
+    total: u128,
+    burned_frac: u128,
+    shares: u128,
+    burned: u128,
+    roster: Vec<FinId>,
+    entries: Vec<Undo>,
+}
+
+/// Bytes an undo record would take on disk or in memory: a key plus the old value.
+const UNDO_BOND_BYTES: usize = 4 + 1 + 16 + 4;
+const UNDO_FIN_BYTES: usize = 4 + 1 + 16 + 16 + 8;
+const UNDO_BLOCK_BYTES: usize = 16 * 4 + 4 * 12;
 
 #[derive(Clone, Debug)]
 pub struct SharePool {
@@ -96,6 +120,8 @@ pub struct SharePool {
     /// The most bits the share count and the pool total have needed.
     max_bits: (u32, u32),
     writes: u64,
+    /// Undo records per block, newest last; `None` when journaling is off.
+    journal: Option<std::collections::VecDeque<BlockUndo>>,
 }
 
 impl SharePool {
@@ -132,6 +158,7 @@ impl SharePool {
             conversions: 0,
             max_bits: (0, 0),
             writes: 0,
+            journal: None,
         }
     }
 
@@ -210,8 +237,112 @@ impl SharePool {
         u64::try_from(exact >> self.fb()).expect("a bond's value is within MAX_MONEY")
     }
 
+    fn log(&mut self, undo: impl FnOnce(&Self) -> Undo) {
+        if self.journal.as_ref().is_some_and(|j| !j.is_empty()) {
+            let record = undo(self);
+            self.journal.as_mut().and_then(|j| j.back_mut()).expect("checked").entries.push(record);
+        }
+    }
+
+    fn log_bond(&mut self, bond: BondId) {
+        self.log(|me| Undo::Bond(bond, me.bonds.get(&bond).copied()));
+    }
+
+    /// Sets finalizer `f` to `fin` (or removes it), keeping the rank index and idle set in step.
+    fn set_fin(&mut self, f: FinId, fin: Option<Fin>) {
+        let before = self.fins.get(&f).map_or(0, |x| x.line());
+        self.rank_index.remove(&(before, f));
+        match fin.filter(|x| !x.is_empty()) {
+            Some(x) => {
+                self.fins.insert(f, x);
+                if x.line() > 0 {
+                    self.rank_index.insert((x.line(), f));
+                }
+                if x.bank_zats > 0 {
+                    self.idle.insert(f);
+                } else {
+                    self.idle.remove(&f);
+                }
+            }
+            None => {
+                self.fins.remove(&f);
+                self.idle.remove(&f);
+            }
+        }
+    }
+
+    /// Turns on undo journaling, keeping at most `depth` blocks.
+    pub fn enable_journal(&mut self) {
+        self.journal = Some(std::collections::VecDeque::new());
+    }
+
+    /// Starts a block's undo record. Call before the block's actions.
+    pub fn begin_block(&mut self, depth: usize) {
+        let record = BlockUndo {
+            total: self.total,
+            burned_frac: self.burned_frac,
+            shares: self.shares,
+            burned: self.burned,
+            roster: self.roster.clone(),
+            entries: Vec::new(),
+        };
+        let journal = self.journal.as_mut().expect("journaling is on");
+        journal.push_back(record);
+        while journal.len() > depth {
+            // The oldest block is final now; its record is no longer needed.
+            journal.pop_front();
+        }
+    }
+
+    /// Reverts the newest block, actions and payout alike.
+    pub fn undo_block(&mut self) {
+        let record = self.journal.as_mut().and_then(|j| j.pop_back()).expect("a block to undo was recorded");
+        for undo in record.entries.into_iter().rev() {
+            match undo {
+                Undo::Bond(b, Some(old)) => {
+                    self.bonds.insert(b, old);
+                }
+                Undo::Bond(b, None) => {
+                    self.bonds.remove(&b);
+                }
+                Undo::Fin(f, old) => self.set_fin(f, old),
+            }
+        }
+        self.total = record.total;
+        self.burned_frac = record.burned_frac;
+        self.shares = record.shares;
+        self.burned = record.burned;
+        self.roster = record.roster;
+    }
+
+    /// Bytes the journal holds now, at the sizes in `UNDO_*_BYTES`.
+    pub fn journal_bytes(&self) -> usize {
+        self.journal.as_ref().map_or(0, |j| {
+            j.iter()
+                .map(|b| {
+                    UNDO_BLOCK_BYTES
+                        + b.entries.iter().map(|e| if matches!(e, Undo::Bond(..)) { UNDO_BOND_BYTES } else { UNDO_FIN_BYTES }).sum::<usize>()
+                })
+                .sum()
+        })
+    }
+
+    /// Consensus state equality, ignoring counters and the journal.
+    pub fn same_state(&self, other: &SharePool) -> bool {
+        self.total == other.total
+            && self.burned_frac == other.burned_frac
+            && self.shares == other.shares
+            && self.burned == other.burned
+            && self.bonds == other.bonds
+            && self.fins == other.fins
+            && self.rank_index == other.rank_index
+            && self.idle == other.idle
+            && self.roster == other.roster
+    }
+
     fn update_fin(&mut self, f: FinId, change: impl FnOnce(&mut Fin)) {
         self.writes += 1;
+        self.log(|me| Undo::Fin(f, me.fins.get(&f).copied()));
         let entry = self.fins.entry(f).or_default();
         let before = entry.line();
         change(entry);
@@ -363,6 +494,7 @@ impl Model for SharePool {
         let () = ASSUME_BOND_PRINCIPAL_FIXED_BETWEEN_ACTIONS;
         let shares = self.mint(amount);
         self.writes += 2;
+        self.log_bond(bond);
         self.bonds.insert(bond, (shares, finalizer));
         self.update_fin(finalizer, |x| x.bond_shares += shares);
     }
@@ -370,6 +502,7 @@ impl Model for SharePool {
     fn retarget(&mut self, bond: BondId, to: FinId) {
         let (shares, from) = self.bonds[&bond];
         self.writes += 1;
+        self.log_bond(bond);
         self.bonds.insert(bond, (shares, to));
         self.update_fin(from, |x| x.bond_shares -= shares);
         self.update_fin(to, |x| x.bond_shares += shares);
@@ -377,6 +510,7 @@ impl Model for SharePool {
 
     fn unbond(&mut self, bond: BondId) -> u64 {
         let () = ASSUME_VALUE_FIXED_AT_UNBOND;
+        self.log_bond(bond);
         let (shares, f) = self.bonds.remove(&bond).expect("the workload unbonds only active bonds");
         self.writes += 2;
         self.update_fin(f, |x| x.bond_shares -= shares);
