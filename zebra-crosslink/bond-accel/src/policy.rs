@@ -21,12 +21,16 @@ pub enum Commission {
     PerBondToRosterTarget,
 }
 
-/// Which banks earn from the bond pool, as virtual bonds on their finalizer.
+/// Which banks earn from the bond pool. In every case a non-empty bank counts toward its
+/// finalizer's stake for ranking: the node already treats a bank as a virtual bond
+/// (`zebra-state/src/service.rs`), and these differ only in which banks earn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum BankEarns {
-    /// Current rule: only the non-empty banks of roster finalizers.
+    /// Current rule: only the non-empty banks of roster finalizers, which keeps per-block bank
+    /// work bounded by the roster when banks are paid eagerly.
     RosterOnly,
-    /// Every bank, on the roster or not (`ASSUME_BANK_IS_VIRTUAL_BOND`).
+    /// Off-roster banks earn too (`ASSUME_BANK_IS_VIRTUAL_BOND`), which costs nothing per block
+    /// once banks are shares in the pool.
     Always,
     /// No bank earns; banks only collect commission.
     Never,

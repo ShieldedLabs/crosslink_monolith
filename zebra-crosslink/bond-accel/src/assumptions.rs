@@ -32,9 +32,11 @@ pub const ASSUME_REWARDS_COMPOUND_INTO_STAKE: () = ();
 /// no longer go to the biggest staker.
 pub const ASSUME_ROUNDING_AT_SETTLEMENT: () = ();
 
-/// Assumption (design change): a bank holds shares in the bond pool and earns at the bond rate
-/// on the roster or off it; commission is credited as new bank shares. Makes rank by shares
-/// equal rank by stake, so an ordered index replaces per-block re-ranking.
+/// Assumption (small design change): every non-empty bank earns at the bond rate, off the
+/// roster as well as on it, held as pool shares with commission minted as new shares. The node
+/// already counts every bank toward stake and pays roster banks at the bond rate; this adds
+/// off-roster banks. Makes rank by shares equal rank by stake for every finalizer, so one
+/// ordered index serves the roster and its vacancies.
 pub const ASSUME_BANK_IS_VIRTUAL_BOND: () = ();
 
 /// Assumption: the active roster has at most N members, a small fixed constant, so per-block
