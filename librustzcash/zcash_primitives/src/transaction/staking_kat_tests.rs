@@ -7,10 +7,10 @@ use crate::bft::sign_finalizer_reward_conversion;
 use ed25519_zebra::SigningKey;
 use std::{string::String, vec::Vec};
 
-const BOND_KEY: [u8; 32] = [0x11; 32];
+const BOND_KEY: BondKey = BondKey([0x11; 32]);
 const BOND_SIG: [u8; 64] = [0x13; 64];
-const BOND_SALT: [u8; 32] = [0x12; 32];
-const SPENDS: [u8; 32] = [0x14; 32];
+const BOND_SALT: BondSalt = BondSalt([0x12; 32]);
+const SPENDS: BondTxid = BondTxid([0x14; 32]);
 const AMOUNT: u64 = 1_000_000;
 const REWARD: u64 = 123_456_789;
 
@@ -35,7 +35,7 @@ fn actions() -> [StakingAction; 8] {
             unique_pubkey: BOND_KEY,
             signature: BOND_SIG,
             bond_salt: BOND_SALT,
-            this_finalizer: a.pub_key.0,
+            this_finalizer: a.pub_key,
             amount_zats: REWARD,
             finalizer_signature: sign_finalizer_reward_conversion(&key_a, &BOND_KEY, REWARD),
         },

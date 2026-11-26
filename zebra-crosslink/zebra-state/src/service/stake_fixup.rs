@@ -187,13 +187,13 @@ pub fn fixup_aggregated_stakes(
         for (bond, status) in replay.delegation_bonds.values() {
             if *status == BondStatusInChain::Active {
                 let amount: u64 = bond.amount.into();
-                *stakes_by_finalizer.entry(bond.target_finalizer).or_insert(0) += amount;
+                *stakes_by_finalizer.entry(bond.target_finalizer.0).or_insert(0) += amount;
             }
         }
         // Each bank is a virtual bond on its own finalizer.
         for (finalizer, bank) in &replay.finalizer_rewards {
             if *bank != 0 {
-                *stakes_by_finalizer.entry(*finalizer).or_insert(0) += bank;
+                *stakes_by_finalizer.entry(finalizer.0).or_insert(0) += bank;
             }
         }
         let mut computed: Vec<([u8; 32], u64)> = stakes_by_finalizer.into_iter().collect();

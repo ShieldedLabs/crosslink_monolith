@@ -10,6 +10,7 @@ use std::{array::TryFromSliceError, convert::Infallible};
 use chrono::{DateTime, Utc};
 use thiserror::Error;
 
+use zcash_primitives::bft::{BondKey, PubKeyID};
 use zcash_protocol::value::BalanceError;
 use zebra_chain::{
     amount, block, ironwood, orchard,
@@ -297,7 +298,8 @@ pub enum TransactionError {
     )]
     #[non_exhaustive]
     StakingActionDelayNotMet {
-        bond_key: [u8; 32],
+        #[cfg_attr(any(test, feature = "proptest-impl"), proptest(strategy = "proptest::strategy::Strategy::prop_map(proptest::prelude::any::<[u8; 32]>(), BondKey)"))]
+        bond_key: BondKey,
         last_action_height: block::Height,
         current_height: block::Height,
         required_delay: u32,
@@ -310,24 +312,35 @@ pub enum TransactionError {
     )]
     #[non_exhaustive]
     StakingWithdrawalNotFinalized {
-        bond_key: [u8; 32],
+        #[cfg_attr(any(test, feature = "proptest-impl"), proptest(strategy = "proptest::strategy::Strategy::prop_map(proptest::prelude::any::<[u8; 32]>(), BondKey)"))]
+        bond_key: BondKey,
         unbonded_at: block::Height,
         finalized_height: Option<block::Height>,
         required_height: block::Height,
     },
 
     #[error("staking action on non-existent bond: {bond_key:?}")]
-    StakingActionBondNotFound { bond_key: [u8; 32] },
+    StakingActionBondNotFound {
+        #[cfg_attr(any(test, feature = "proptest-impl"), proptest(strategy = "proptest::strategy::Strategy::prop_map(proptest::prelude::any::<[u8; 32]>(), BondKey)"))]
+        bond_key: BondKey,
+    },
 
     #[error("staking action does not apply to bond {bond_key:?}: {reason}")]
-    StakingActionBondStateInvalid { bond_key: [u8; 32], reason: String },
+    StakingActionBondStateInvalid {
+        #[cfg_attr(any(test, feature = "proptest-impl"), proptest(strategy = "proptest::strategy::Strategy::prop_map(proptest::prelude::any::<[u8; 32]>(), BondKey)"))]
+        bond_key: BondKey,
+        reason: String,
+    },
 
     #[error(
         "staking action target finalizer address is not a valid capability: the embedded \
-         signature does not verify, or the key is small order, for pub key {pub_key:?}"
+         signature does not verify, or the key is small order, for pub key {pub_key}"
     )]
     #[non_exhaustive]
-    StakingActionInvalidFinalizerAddress { pub_key: [u8; 32] },
+    StakingActionInvalidFinalizerAddress {
+        #[cfg_attr(any(test, feature = "proptest-impl"), proptest(strategy = "proptest::strategy::Strategy::prop_map(proptest::prelude::any::<[u8; 32]>(), PubKeyID)"))]
+        pub_key: PubKeyID,
+    },
 
     #[error(
         "staking action outside staking window: block {block_height} is not within the staking window \
@@ -353,10 +366,16 @@ pub enum TransactionError {
     CoinbaseHasStakingAction,
 
     #[error("staking action bond key is not usable as a bond key (undecodable or small order): {bond_key:?}")]
-    StakingActionBondKeyInvalid { bond_key: [u8; 32] },
+    StakingActionBondKeyInvalid {
+        #[cfg_attr(any(test, feature = "proptest-impl"), proptest(strategy = "proptest::strategy::Strategy::prop_map(proptest::prelude::any::<[u8; 32]>(), BondKey)"))]
+        bond_key: BondKey,
+    },
 
     #[error("staking action signature does not verify against bond key {bond_key:?}")]
-    StakingActionSignatureInvalid { bond_key: [u8; 32] },
+    StakingActionSignatureInvalid {
+        #[cfg_attr(any(test, feature = "proptest-impl"), proptest(strategy = "proptest::strategy::Strategy::prop_map(proptest::prelude::any::<[u8; 32]>(), BondKey)"))]
+        bond_key: BondKey,
+    },
 
     #[error("staking action amount {amount_zats} is above MAX_MONEY")]
     StakingActionAmountInvalid { amount_zats: u64 },
@@ -364,8 +383,11 @@ pub enum TransactionError {
     #[error("staking action amount {amount_zats} is not a power of 10 zats")]
     StakingActionAmountNotPowerOf10 { amount_zats: u64 },
 
-    #[error("finalizer reward conversion is not authorized by finalizer {finalizer:?}: bad key or signature")]
-    StakingActionFinalizerAuthorizationInvalid { finalizer: [u8; 32] },
+    #[error("finalizer reward conversion is not authorized by finalizer {finalizer}: bad key or signature")]
+    StakingActionFinalizerAuthorizationInvalid {
+        #[cfg_attr(any(test, feature = "proptest-impl"), proptest(strategy = "proptest::strategy::Strategy::prop_map(proptest::prelude::any::<[u8; 32]>(), PubKeyID)"))]
+        finalizer: PubKeyID,
+    },
 }
 
 impl From<ValidateContextError> for TransactionError {

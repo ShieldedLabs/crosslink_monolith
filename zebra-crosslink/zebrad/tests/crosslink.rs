@@ -3119,7 +3119,7 @@ fn crosslink_mempool_and_staking_state_instructions() {
     tf.push_instr_expect_pool_totals(0, 0, TEST_STAKE_IGNORED, 0);
     tf.push_instr_expect_finalizer_bank(target_pub_key, 0, 0);
     let bond = staking_tx_create_bond_funded(gen.next_upgrade(), b"funded-bond", target, 100_000_000, &key, input);
-    let bond_key = bond.staking_action().expect("a staking transaction").bond_key();
+    let bond_key = bond.staking_action().expect("a staking transaction").bond_key().0;
     tf.push_instr_expect_bond(bond_key, TF_BOND_ABSENT, TEST_STAKE_IGNORED, 0);
     tf.push_instr_load_pow(&gen.next_block_with_txs(&miner, &[bond]), 0);
     tf.push_instr_expect_bond(bond_key, TF_BOND_ACTIVE, TEST_STAKE_IGNORED, 0);
@@ -3466,7 +3466,7 @@ fn staking_tx_create_bond(
     signed_staking_tx(upgrade, bond_seed, 0, |unique_pubkey, signature| StakingAction::CreateNewDelegationBond {
         amount_zats,
         unique_pubkey,
-        bond_salt: [0; 32],
+        bond_salt: zcash_primitives::bft::BondSalt([0; 32]),
         target_finalizer,
         signature,
     })
@@ -3480,7 +3480,7 @@ fn signed_staking_tx(
     upgrade: NetworkUpgrade,
     bond_seed: &[u8],
     expiry_height: u32,
-    action: impl Fn([u8; 32], [u8; 64]) -> zcash_primitives::transaction::StakingAction,
+    action: impl Fn(zcash_primitives::bft::BondKey, [u8; 64]) -> zcash_primitives::transaction::StakingAction,
 ) -> Arc<Transaction> {
     signed_tx(upgrade, None, &[], Vec::new(), Some((bond_seed, &action)), expiry_height)
 }
@@ -3552,7 +3552,7 @@ fn signed_tx(
     key: Option<&TestKey>,
     inputs: &[(zebra_chain::transparent::OutPoint, zebra_chain::transparent::Output)],
     outputs: Vec<zebra_chain::transparent::Output>,
-    staking: Option<(&[u8], &dyn Fn([u8; 32], [u8; 64]) -> zcash_primitives::transaction::StakingAction)>,
+    staking: Option<(&[u8], &dyn Fn(zcash_primitives::bft::BondKey, [u8; 64]) -> zcash_primitives::transaction::StakingAction)>,
     expiry_height: u32,
 ) -> Arc<Transaction> {
     use zebra_chain::transaction::HashType;
@@ -3570,7 +3570,7 @@ fn signed_tx(
             .collect();
         let staking_action = staking.map(|(bond_seed, action)| {
             let bond_pub_key = zebra_crosslink::rng_private_public_key_from_address(bond_seed).1;
-            action(bond_pub_key.0, staking_signature)
+            action(zcash_primitives::bft::BondKey(bond_pub_key.0), staking_signature)
         });
         Arc::new(Transaction::VCrosslink {
             network_upgrade,
@@ -3668,7 +3668,7 @@ fn staking_tx_create_bond_funded(
     let create = move |unique_pubkey, signature| StakingAction::CreateNewDelegationBond {
         amount_zats,
         unique_pubkey,
-        bond_salt: [0; 32],
+        bond_salt: zcash_primitives::bft::BondSalt([0; 32]),
         target_finalizer,
         signature,
     };
@@ -4586,8 +4586,8 @@ fn coinbase_creating_bond(
         ironwood_shielded_data: None,
         staking_action: Some(StakingAction::CreateNewDelegationBond {
             amount_zats,
-            unique_pubkey: bond_pub_key.0,
-            bond_salt: [0; 32],
+            unique_pubkey: zcash_primitives::bft::BondKey(bond_pub_key.0),
+            bond_salt: zcash_primitives::bft::BondSalt([0; 32]),
             target_finalizer,
             signature,
         }),
@@ -4879,7 +4879,7 @@ fn withdrawal_finality_scene(finalized_before_withdrawal: bool, upgrade_4: bool)
     let unbond = signed_staking_tx(gen.next_upgrade(), BOND, 0, |unique_pubkey, signature| StakingAction::BeginDelegationUnbonding {
         unique_pubkey,
         signature,
-        spends: Some(create.hash().0),
+        spends: Some(zcash_primitives::bft::BondTxid::from(create.hash())),
     });
     let block = gen.next_block_with_txs(&miner, &[unbond.clone()]);
     load(&mut tf, &mut blocks, block);
@@ -4889,7 +4889,7 @@ fn withdrawal_finality_scene(finalized_before_withdrawal: bool, upgrade_4: bool)
         amount_zats: withdrawn,
         unique_pubkey,
         signature,
-        spends: Some(unbond.hash().0),
+        spends: Some(zcash_primitives::bft::BondTxid::from(unbond.hash())),
     });
 
     mine_until(&mut gen, &mut tf, &mut blocks, first_try - 1);
@@ -5204,7 +5204,7 @@ fn crosslink_payout_changes_rule_at_featurenet_upgrade_1() {
             &key,
             input,
         );
-        model.bonds.push((bond.staking_action().expect("a staking transaction").bond_key(), amount, finalizer.pub_key.0));
+        model.bonds.push((bond.staking_action().expect("a staking transaction").bond_key().0, amount, finalizer.pub_key.0));
         bonds.push(bond);
     }
     assert_eq!(gen.next_upgrade(), NetworkUpgrade::Nu6_3, "the bond block is before the upgrade");

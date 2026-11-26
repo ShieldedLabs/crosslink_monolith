@@ -505,7 +505,7 @@ async fn total_issuance_from_key(
     // The certificate carried by the previously scanned block, to tell whether the next one
     // advances it. `None` until the first block of the range, whose parent is outside it.
     // let mut prev_fat_pointer: Option<FatPointerToBftBlock> = None; // variable reward disabled
-    let mut utxos_per_ufvk = vec![HashSet::<(PubKeyID, u32)>::new(); ufvks.len()]; // NOTE: hashsets here are grow-only
+    let mut utxos_per_ufvk = vec![HashSet::<(zcash_primitives::transaction::TxId, u32)>::new(); ufvks.len()]; // NOTE: hashsets here are grow-only
     let mut t_spend_per_ufvk = vec![false; ufvks.len()];
 
     let mut scan_infos = Vec::<ScanInfo>::with_capacity(ufvks.len());
@@ -670,7 +670,7 @@ async fn total_issuance_from_key(
         let mut bonds_value = 0;
         let mut kept_bonds = Vec::with_capacity(scan_info.bonds.len());
         for bond in std::mem::take(&mut scan_info.bonds) {
-            let Some((bond_state, status)) = staking.delegation_bonds.get(&bond.pk.0) else {
+            let Some((bond_state, status)) = staking.delegation_bonds.get(&bond.pk) else {
                 return Err(format!("couldn't find bond {:?}", bond));
             };
             let initial_val: u64 = bond.initial_val;
@@ -1038,7 +1038,7 @@ mod wallet_rpc_tests {
         if kind == 0 {
             let mut bond_key = [0u8; 32];
             bond_key[..8].copy_from_slice(&id.to_le_bytes());
-            TFLServiceRequest::WalletStakingAction(StakingActionRequest::BeginDelegationUnbonding { bond_key: PubKeyID(bond_key) })
+            TFLServiceRequest::WalletStakingAction(StakingActionRequest::BeginDelegationUnbonding { bond_key: zcash_primitives::bft::BondKey(bond_key) })
         } else {
             TFLServiceRequest::WalletBasicSend(id, "utest1notparsedhere".to_string())
         }

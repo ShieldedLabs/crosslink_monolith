@@ -1338,7 +1338,7 @@ impl<C: Borrow<rusqlite::Connection>, P: consensus::Parameters, CL, R> WalletRea
 
     fn get_bond_create_action(
         &self,
-        bond_key: [u8; 32],
+        bond_key: zcash_primitives::bft::BondKey,
     ) -> Result<Option<zcash_primitives::transaction::StakingAction>, Self::Error> {
         wallet::get_bond_create_action(self.conn.borrow(), &self.params, bond_key)
     }
@@ -3981,7 +3981,7 @@ mod tests {
     /// its create action, which it finds by scanning the stored raw transactions.
     #[test]
     fn get_bond_create_action_finds_a_stored_create() {
-        use zcash_primitives::bft::{FinalizerAddress, PubKeyID, TMSig};
+        use zcash_primitives::bft::{BondKey, BondSalt, FinalizerAddress, PubKeyID, TMSig};
         use zcash_primitives::transaction::{
             Authorized, StakingAction, TransactionData, TxVersion,
         };
@@ -3995,8 +3995,8 @@ mod tests {
 
         let create = StakingAction::CreateNewDelegationBond {
             amount_zats: 100_000,
-            unique_pubkey: [0xab; 32],
-            bond_salt: [0x5a; 32],
+            unique_pubkey: BondKey([0xab; 32]),
+            bond_salt: BondSalt([0x5a; 32]),
             target_finalizer: FinalizerAddress {
                 pub_key: PubKeyID([0xf0; 32]),
                 sig: TMSig([0u8; 64]),
@@ -4036,11 +4036,11 @@ mod tests {
             nu7: None,
         };
 
-        let found = crate::wallet::get_bond_create_action(st.wallet().conn(), &nu6_3_from_genesis, [0xab; 32])
+        let found = crate::wallet::get_bond_create_action(st.wallet().conn(), &nu6_3_from_genesis, BondKey([0xab; 32]))
             .unwrap();
         assert_eq!(found, Some(create));
 
-        let other = crate::wallet::get_bond_create_action(st.wallet().conn(), &nu6_3_from_genesis, [0xac; 32])
+        let other = crate::wallet::get_bond_create_action(st.wallet().conn(), &nu6_3_from_genesis, BondKey([0xac; 32]))
             .unwrap();
         assert_eq!(other, None);
     }

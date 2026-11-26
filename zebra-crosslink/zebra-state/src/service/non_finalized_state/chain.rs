@@ -35,6 +35,8 @@ use zebra_chain::{
     work::difficulty::PartialCumulativeWork,
 };
 
+use zcash_primitives::bft::{BondTxid, PubKeyID};
+
 use crate::{
     request::Treestate,
     service::{
@@ -160,11 +162,11 @@ pub struct ChainInner {
 
     /// Finalizer reward banks: unconverted commission per finalizer key, seeded from
     /// the finalized state and updated by issuance and Convert actions in this chain.
-    pub(crate) finalizer_rewards: HashMap<[u8; 32], u64>,
+    pub(crate) finalizer_rewards: HashMap<PubKeyID, u64>,
 
     /// Commission credited to each finalizer at each block height, the bank-side
     /// twin of `bond_rewards`, for exact reverting.
-    pub(crate) finalizer_commissions: Vec<Vec<([u8; 32], u64)>>,
+    pub(crate) finalizer_commissions: Vec<Vec<(PubKeyID, u64)>>,
 
     /// The validator set as of each block in this chain, indexed the same way, from the same
     /// aggregation the finalized path uses. A roster read at a block this chain holds but the
@@ -174,12 +176,12 @@ pub struct ChainInner {
     /// Pre-block target finalizers for bonds that were retargeted at each block height.
     /// Indexed by block position in the chain (0 = first non-finalized block).
     /// Stores the target finalizer BEFORE the retarget, so we can restore it on revert.
-    pub(crate) bond_retargets: Vec<HashMap<disk_format::BondKey, [u8; 32]>>,
+    pub(crate) bond_retargets: Vec<HashMap<disk_format::BondKey, PubKeyID>>,
 
-    /// Pre-block versions of bonds whose version an action spent at each block height.
+    /// Pre-block txids of bonds an action spent at each block height.
     /// Indexed by block position in the chain (0 = first non-finalized block).
-    /// Stores the stored version BEFORE the block's first spend, so we can restore it on revert.
-    pub(crate) bond_versions: Vec<HashMap<disk_format::BondKey, Option<[u8; 32]>>>,
+    /// Stores the stored bond txid BEFORE the block's first spend, so we can restore it on revert.
+    pub(crate) bond_txids: Vec<HashMap<disk_format::BondKey, Option<BondTxid>>>,
 
     /// Pre-burn (key, status) per bond burned at each block height, to restore on revert.
     /// Indexed by block position in the chain (0 = first non-finalized block).
@@ -338,7 +340,7 @@ impl Chain {
         history_tree: Arc<HistoryTree>,
         finalized_tip_chain_value_pools: ValueBalance<NonNegative>,
         finalized_bonds: impl IntoIterator<Item = (disk_format::BondKey, disk_format::DelegationBond, disk_format::BondStatus)>,
-        finalized_finalizer_rewards: impl IntoIterator<Item = ([u8; 32], u64)>,
+        finalized_finalizer_rewards: impl IntoIterator<Item = (PubKeyID, u64)>,
     ) -> Self {
         // Passing the trees in a named struct (rather than four adjacent positional arguments, two
         // of them the same `Arc<orchard::tree::NoteCommitmentTree>` type) makes an orchard/ironwood
@@ -376,7 +378,7 @@ impl Chain {
             finalizer_commissions: Vec::new(),
             aggregated_stakes: Vec::new(),
             bond_retargets: Vec::new(),
-            bond_versions: Vec::new(),
+            bond_txids: Vec::new(),
             bond_burns: Vec::new(),
             sprout_anchors: MultiSet::new(),
             sprout_anchors_by_height: Default::default(),
@@ -475,7 +477,7 @@ impl Chain {
     /// and returns it with its associated treestate, bond rewards, finalizer commissions,
     /// burned bonds, and unbonding amounts for that block.
     #[instrument(level = "debug", skip(self))]
-    pub(crate) fn pop_root(&mut self) -> (ContextuallyVerifiedBlock, Treestate, Vec<([u8; 32], u64)>, Vec<([u8; 32], u64)>, Vec<[u8; 32]>, Vec<([u8; 32], u64)>) {
+    pub(crate) fn pop_root(&mut self) -> (ContextuallyVerifiedBlock, Treestate, Vec<(BondKey, u64)>, Vec<(PubKeyID, u64)>, Vec<BondKey>, Vec<(BondKey, u64)>) {
         // Obtain the lowest height.
         let block_height = self.non_finalized_root_height();
 
@@ -522,12 +524,12 @@ impl Chain {
         if !self.bond_retargets.is_empty() {
             self.bond_retargets.remove(0);
         }
-        if !self.bond_versions.is_empty() {
-            self.bond_versions.remove(0);
+        if !self.bond_txids.is_empty() {
+            self.bond_txids.remove(0);
         }
 
         // Extract burned bond keys BEFORE revert_chain_with discards them (the burn is now permanent on finalization)
-        let bond_burns: Vec<[u8; 32]> = if !self.bond_burns.is_empty() {
+        let bond_burns: Vec<BondKey> = if !self.bond_burns.is_empty() {
             self.bond_burns.remove(0).into_iter().map(|(bond_key, _prev_status)| bond_key).collect()
         } else {
             Vec::new()
@@ -536,7 +538,7 @@ impl Chain {
         // Extract full bond amounts for bonds that will be unbonded in this block
         // (needed for finalized state pool accounting)
         use zcash_primitives::transaction::StakingActionKind;
-        let mut unbonding_amounts: Vec<([u8; 32], u64)> = Vec::new();
+        let mut unbonding_amounts: Vec<(BondKey, u64)> = Vec::new();
         for tx in block.block.transactions.iter() {
             if let Some(staking_action) = tx.staking_action() {
                 if staking_action.kind() == StakingActionKind::BeginDelegationUnbonding {
@@ -1929,14 +1931,14 @@ impl Chain {
         _transaction_hash: &transaction::Hash,
         transaction_location: disk_format::TransactionLocation,
     ) -> Result<(), ValidateContextError> {
-        let ChainInner { chain_value_pools, delegation_bonds, bond_retargets, bond_versions, finalizer_rewards, .. } = &mut self.inner;
+        let ChainInner { chain_value_pools, delegation_bonds, bond_retargets, bond_txids, finalizer_rewards, .. } = &mut self.inner;
         if staking_action.spends().is_some() {
             if let Some((bond, _status)) = delegation_bonds.get(&staking_action.bond_key()) {
-                bond_versions
+                bond_txids
                     .last_mut()
-                    .expect("bond_versions should have been initialized for this block")
+                    .expect("bond_txids should have been initialized for this block")
                     .entry(staking_action.bond_key())
-                    .or_insert(bond.version);
+                    .or_insert(bond.bond_txid);
             }
         }
         crate::service::update_chain_tip_with_delegation_bond(
@@ -2063,7 +2065,7 @@ impl Chain {
 
         // Initialize empty retargets map for this block (will be populated if any retargets occur)
         self.bond_retargets.push(HashMap::new());
-        self.bond_versions.push(HashMap::new());
+        self.bond_txids.push(HashMap::new());
         self.bond_burns.push(Vec::new());
 
         // for each transaction in block
@@ -2250,8 +2252,8 @@ impl Chain {
             self.delegation_bonds
                 .values()
                 .filter(|(_, status)| matches!(status, BondStatusInChain::Active))
-                .map(|(bond, _)| (bond.target_finalizer, u64::from(bond.amount))),
-            self.finalizer_rewards.iter().map(|(finalizer, bank)| (*finalizer, *bank)),
+                .map(|(bond, _)| (bond.target_finalizer.0, u64::from(bond.amount))),
+            self.finalizer_rewards.iter().map(|(finalizer, bank)| (finalizer.0, *bank)),
         );
         self.aggregated_stakes.push(stakes);
         Ok(())
@@ -2261,10 +2263,10 @@ impl Chain {
     // block `activation - 1` plus a read of the `slash_window` blocks, each block
     // from this chain or the finalized db. See `slash_burn_set` for why those two
     // sources are complete.
-    pub fn slash_window_burns(&self, db: &crate::service::finalized_state::ZebraDb, finalizers: &[[u8; 32]], activation: Height) -> BTreeSet<BondKey> {
+    pub fn slash_window_burns(&self, db: &crate::service::finalized_state::ZebraDb, finalizers: &[PubKeyID], activation: Height) -> BTreeSet<BondKey> {
         use crate::service::finalized_state::slashing::{slash_burn_set, slash_window};
 
-        let slashed_finalizers: std::collections::BTreeSet<[u8; 32]> = finalizers.iter().copied().collect();
+        let slashed_finalizers: std::collections::BTreeSet<PubKeyID> = finalizers.iter().copied().collect();
         let slash_analysis_window = self.network().crosslink_parameters().staking.slash_analysis_window();
         let window_blocks = slash_window(activation, slash_analysis_window).map(|height| {
             self.block(crate::HashOrHeight::Height(height)).map(|cvb| cvb.block.clone())
@@ -2277,7 +2279,7 @@ impl Chain {
 
     // Burns before the activation block is pushed, and returns the pre-burn statuses for
     // `record_slash_burns` to file under that block once it is pushed.
-    pub(crate) fn apply_slash_burns(&mut self, db: &crate::service::finalized_state::ZebraDb, finalizers: &[[u8; 32]], activation: Height) -> Vec<(BondKey, BondStatusInChain)> {
+    pub(crate) fn apply_slash_burns(&mut self, db: &crate::service::finalized_state::ZebraDb, finalizers: &[PubKeyID], activation: Height) -> Vec<(BondKey, BondStatusInChain)> {
         let burn_set = self.slash_window_burns(db, finalizers, activation);
         crate::service::burn_delegation_bonds(&mut self.inner.delegation_bonds, &burn_set)
     }
@@ -2391,12 +2393,12 @@ impl UpdateWith<ContextuallyVerifiedBlock> for Chain {
                 bond.target_finalizer = old_target;
             }
 
-            // Revert bond versions - restore the stored version from before the block's spends
-            let versions = self.bond_versions.pop().expect("versions must exist for tip block");
-            for (bond_key, old_version) in versions {
+            // Revert bond txids - restore the stored bond txid from before the block's spends
+            let bond_txids = self.bond_txids.pop().expect("bond txids must exist for tip block");
+            for (bond_key, old_bond_txid) in bond_txids {
                 let (bond, _status) = self.delegation_bonds.get_mut(&bond_key)
-                    .expect("bond must exist if its version was spent");
-                bond.version = old_version;
+                    .expect("bond must exist if its txid was spent");
+                bond.bond_txid = old_bond_txid;
             }
 
             // Revert slash burns - restore each bond's pre-burn status
@@ -3188,9 +3190,9 @@ mod bond_status_tests {
 
     #[test]
     fn reverting_bond_actions_restores_their_locations() {
-        let key = [1; 32];
+        let key = BondKey([1; 32]);
         let loc = |height| disk_format::TransactionLocation::from_usize(Height(height), 1);
-        let bond = disk_format::DelegationBond::new(Amount::try_from(1000u64).unwrap(), [7; 32], loc(100));
+        let bond = disk_format::DelegationBond::new(Amount::try_from(1000u64).unwrap(), PubKeyID([7; 32]), loc(100));
         let mut pools = ValueBalance::<NonNegative>::zero();
         pools.set_staking_bonded_amount(bond.amount);
         let mut chain = Chain::new(

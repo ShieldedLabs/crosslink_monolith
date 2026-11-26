@@ -520,7 +520,7 @@ pub async fn service_viz_requests(
             let staking_unbonded_pool_balance = value_balance.staking_unbonded_amount().zatoshis();
             let finalizer_banks: Vec<([u8; 32], u64)> =
                 if let Ok(StateReadResponse::FinalizerRewardBalances(banks)) = (call.read_state)(StateReadRequest::FinalizerRewardBalances).await {
-                    banks
+                    banks.into_iter().map(|(finalizer, bank)| (finalizer.0, bank)).collect()
                 } else {
                     Vec::new()
                 };
@@ -1003,7 +1003,7 @@ pub async fn service_viz_requests(
                             response.block_inspection = pow_inspection(bc.as_ref());
                         } else {
                             let internal = zebra_state::new_network::bft::bft_chain().read().unwrap();
-                            if let Some(b) = zebra_state::new_network::bft::decided_block_by_hash(&internal, want.as_bytes()) {
+                            if let Some(b) = zebra_state::new_network::bft::decided_block_by_hash(&internal, zcash_primitives::bft::Blake3Hash(want.as_bytes())) {
                                 response.what_block_it_is = want;
                                 response.block_inspection = bft_inspection(&b);
                             }

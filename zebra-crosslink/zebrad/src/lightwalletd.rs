@@ -1214,7 +1214,7 @@ fn spawn_server(
                                                     match c
                                                         .read_state
                                                         .clone()
-                                                        .oneshot(ReadRequest::BondInfo(key))
+                                                        .oneshot(ReadRequest::BondInfo(zebra_state::BondKey(key)))
                                                         .await
                                                         .map_err(internal)?
                                                     {
@@ -1223,7 +1223,7 @@ fn spawn_server(
                                                                 amount: u64::from(info.amount),
                                                                 status: info.status as u32,
                                                                 last_action_height: info.last_action_height.0,
-                                                                version: info.version.to_vec(),
+                                                                version: info.bond_txid.0.to_vec(),
                                                             })]
                                                             .into(),
                                                         )),

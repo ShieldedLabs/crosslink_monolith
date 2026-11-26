@@ -8,7 +8,7 @@
 
 use std::{collections::HashMap, fmt, str::FromStr, sync::Arc};
 
-use zcash_primitives::bft::{BftBlock, FatPointerToBftBlock, SlashForkConfig, TMSig};
+use zcash_primitives::bft::{BftBlock, Blake3Hash, FatPointerToBftBlock, SlashForkConfig, TMSig};
 use zebra_chain::block::{self, Block, Height};
 
 use crate::service::finalized_state::zebra_db::bft::StoredDecision;
@@ -197,8 +197,7 @@ impl ChainPrefix {
                             &block
                                 .header
                                 .fat_pointer_to_bft_block
-                                .points_at_block_hash()
-                                .0,
+                                .points_at_block_hash(),
                         )
                     })
                     .max()
@@ -237,8 +236,7 @@ impl ChainPrefix {
                 &block
                     .header
                     .fat_pointer_to_bft_block
-                    .points_at_block_hash()
-                    .0,
+                    .points_at_block_hash(),
             ) {
                 while next <= cited && next < kept {
                     items.push(ChainPrefixItem::Bft(self.decisions[next].clone()));
@@ -260,38 +258,38 @@ impl ChainPrefix {
         items
     }
 
-    fn pow_heights(&self) -> HashMap<[u8; 32], usize> {
+    fn pow_heights(&self) -> HashMap<block::Hash, usize> {
         self.blocks
             .iter()
             .enumerate()
-            .map(|(height, block)| (block.hash().0, height))
+            .map(|(height, block)| (block.hash(), height))
             .collect()
     }
 
-    fn decision_index(&self) -> HashMap<[u8; 32], usize> {
+    fn decision_index(&self) -> HashMap<Blake3Hash, usize> {
         self.decisions
             .iter()
             .enumerate()
-            .map(|(i, decision)| (decision.block.blake3_hash().0, i))
+            .map(|(i, decision)| (decision.block.blake3_hash(), i))
             .collect()
     }
 }
 
 /// The height in the prefix of the newest PoW header `block` carries, if it is there.
-fn top_header_height(heights: &HashMap<[u8; 32], usize>, block: &BftBlock) -> Option<usize> {
+fn top_header_height(heights: &HashMap<block::Hash, usize>, block: &BftBlock) -> Option<usize> {
     let top = block.headers.last()?;
     heights
-        .get(&zcash_primitives::block::BlockHash::from_header_data(top).0)
+        .get(&block::Hash(zcash_primitives::block::BlockHash::from_header_data(top).0))
         .copied()
 }
 
 /// The height in the prefix of the block `block` finalizes, if it is there.
-fn snapshot_height(heights: &HashMap<[u8; 32], usize>, block: &BftBlock) -> Option<usize> {
+fn snapshot_height(heights: &HashMap<block::Hash, usize>, block: &BftBlock) -> Option<usize> {
     // A decided block always carries headers; `snapshot_block_hash` panics on one that does not.
     if block.headers.is_empty() {
         return None;
     }
-    heights.get(&block.snapshot_block_hash().0).copied()
+    heights.get(&block::Hash(block.snapshot_block_hash().0)).copied()
 }
 
 impl crate::ReadStateService {

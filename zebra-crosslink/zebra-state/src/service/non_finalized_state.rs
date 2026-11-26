@@ -524,14 +524,14 @@ impl NonFinalizedState {
         // commit_new_chain) burns too.
         let slash_burns = match self.slashfork_schedule.rule_active_at(height.0 as u64) {
             Some(rule) if rule.pow_activation_height == height.0 as u64 => {
-                let finalizers: Vec<[u8; 32]> = rule.terminated_finalizers.iter().map(|f| f.0).collect();
-                let burns = Arc::make_mut(&mut new_chain).apply_slash_burns(finalized_state, &finalizers, height);
+                let finalizers = &rule.terminated_finalizers;
+                let burns = Arc::make_mut(&mut new_chain).apply_slash_burns(finalized_state, finalizers, height);
                 tracing::info!(
                     "slashfork slash burns at height {}: burned {} bond(s) for {} terminated finalizer(s): {:?}",
                     height.0,
                     burns.len(),
                     finalizers.len(),
-                    burns.iter().map(|(bond_key, _)| hex::encode(bond_key)).collect::<Vec<_>>(),
+                    burns.iter().map(|(bond_key, _)| hex::encode(bond_key.0)).collect::<Vec<_>>(),
                 );
                 burns
             }

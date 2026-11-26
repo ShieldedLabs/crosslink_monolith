@@ -252,8 +252,8 @@ pub fn decided_block(chain: &BftChain, height: usize) -> Option<Cow<'_, BftBlock
 }
 
 /// The decided block with this hash, held or stored.
-pub fn decided_block_by_hash(chain: &BftChain, hash: [u8; 32]) -> Option<Cow<'_, BftBlock>> {
-    decided_block(chain, *chain.hash_to_height.get(&Blake3Hash(hash))? as usize)
+pub fn decided_block_by_hash(chain: &BftChain, hash: Blake3Hash) -> Option<Cow<'_, BftBlock>> {
+    decided_block(chain, *chain.hash_to_height.get(&hash)? as usize)
 }
 
 /// The decided blocks of `count` heights from `from` on, held or stored: for a reader that walks
@@ -313,7 +313,7 @@ fn needs_pow_block(hash: Hash) -> (TMStatus, TMStatusReason) {
         return (TMStatus::Indeterminate, TMStatusReason::None);
     }
     note_missing_pow_block(&mut MISSING_POW_BLOCKS.lock().unwrap(), hash, super::clock());
-    (TMStatus::Indeterminate, TMStatusReason::NeedsBlock { hash: hash.0 })
+    (TMStatus::Indeterminate, TMStatusReason::NeedsBlock { hash: zcash_primitives::block::BlockHash(hash.0) })
 }
 
 /// Ask for `hash` as of `now`, evicting the least recently asked-for other hash past the cap.
@@ -508,8 +508,8 @@ fn note_decided_missing_pow_blocks(bft_state: &TMState) {
             continue;
         }
         let threshold = tenderlink::decision_threshold(total_stake, round.strict_quorum);
-        if round.counts.yes_precommits >= threshold && MISSING_POW_BLOCKS.lock().unwrap().contains_key(&Hash(hash)) {
-            DECIDED_MISSING_POW_BLOCKS.lock().unwrap().insert(Hash(hash));
+        if round.counts.yes_precommits >= threshold && MISSING_POW_BLOCKS.lock().unwrap().contains_key(&Hash(hash.0)) {
+            DECIDED_MISSING_POW_BLOCKS.lock().unwrap().insert(Hash(hash.0));
         }
     }
 }
@@ -2747,7 +2747,7 @@ impl BftRunner {
                             // The proposal holds a decision's worth of precommits, so the block it
                             // needs is on the decided chain: fetched whatever height a peer alleges,
                             // and BFT is dropped if it turns out to conflict with a committed block.
-                            DECIDED_MISSING_POW_BLOCKS.lock().unwrap().insert(Hash(*hash));
+                            DECIDED_MISSING_POW_BLOCKS.lock().unwrap().insert(Hash(hash.0));
                         }
                         publish_parked_decision_height(Some(height));
                         self.parked_decision = Some(ParkedDecision {

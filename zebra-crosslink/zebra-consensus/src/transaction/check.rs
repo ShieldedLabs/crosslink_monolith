@@ -950,7 +950,7 @@ pub fn staking_action_signature(
     };
     let bond_key = action.unique_pubkey();
 
-    let Ok(verification_key) = VerificationKey::try_from(bond_key) else {
+    let Ok(verification_key) = VerificationKey::try_from(bond_key.0) else {
         return Err(TransactionError::StakingActionBondKeyInvalid { bond_key });
     };
 

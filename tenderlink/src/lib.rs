@@ -452,7 +452,7 @@ pub enum TMStatus {
 pub enum TMStatusReason {
     #[default] None,
     NeedsBlock {
-        hash: [u8; 32]
+        hash: zcash_primitives::block::BlockHash
     },
 }
 
@@ -4486,9 +4486,6 @@ fn print_packet_tag_recv(header: PacketHeader) {
 // N.B. with ranges like this, we either want to be half-exclusive & not allow type::MAX values, or use a special value for empty (e.g. hi < lo)
 type ProposalRng = [u32; 2]; // [lo, hi)
 type VoteRng     = [u16; 2];
-#[derive(Debug, Default, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct BlockHash(pub [u8; 32]);
-impl BlockHash { const NIL: Self = Self([0; 32]); }
 const STATUS_PROPOSAL_RNGS_N: usize = 1;
 const STATUS_VOTE_RNGS_N: usize = 1; // ALT: split prevote/precommit numbers
 #[derive(Debug, Default, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]

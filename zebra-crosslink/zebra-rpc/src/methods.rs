@@ -1764,7 +1764,7 @@ where
                 None::<()>,
             ))?;
 
-        let request = zebra_state::ReadRequest::BondInfo(bond_key_bytes);
+        let request = zebra_state::ReadRequest::BondInfo(zcash_primitives::bft::BondKey(bond_key_bytes));
         let response = self
             .read_state
             .clone()
@@ -1802,7 +1802,7 @@ where
         let response = self
             .read_state
             .clone()
-            .oneshot(zebra_state::ReadRequest::FinalizerRewardBalance(finalizer))
+            .oneshot(zebra_state::ReadRequest::FinalizerRewardBalance(zcash_primitives::bft::PubKeyID(finalizer)))
             .await
             .map_misc_error()?;
 

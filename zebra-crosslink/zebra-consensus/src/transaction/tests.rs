@@ -506,8 +506,8 @@ async fn mempool_rejects_oversized_staking_amount() {
         ironwood_shielded_data: None,
         staking_action: Some(StakingAction::CreateNewDelegationBond {
             amount_zats: zebra_chain::amount::MAX_MONEY as u64 + 1,
-            unique_pubkey: finalizer_key_from_seed(b"bond").1 .0,
-            bond_salt: [0; 32],
+            unique_pubkey: zcash_primitives::bft::BondKey(finalizer_key_from_seed(b"bond").1 .0),
+            bond_salt: zcash_primitives::bft::BondSalt([0; 32]),
             target_finalizer: FinalizerAddress::create(&finalizer_key_from_seed(b"target").0),
             signature: [0; 64],
         }),
@@ -4796,7 +4796,7 @@ mod staking_signature {
     use std::sync::Arc;
 
     use zcash_primitives::ed25519_zebra::{Signature, SigningKey, VerificationKey, VerificationKeyBytes};
-    use zcash_primitives::bft::{FinalizerAddress, PubKeyID, TMSig};
+    use zcash_primitives::bft::{BondKey, BondSalt, BondTxid, FinalizerAddress, PubKeyID, TMSig};
     use zcash_primitives::transaction::StakingAction;
     use zebra_chain::{
         block,
@@ -4808,7 +4808,7 @@ mod staking_signature {
 
     const NU: NetworkUpgrade = NetworkUpgrade::Nu6_3;
     const FINALIZER: [u8; 32] = [0xf0; 32];
-    const SALT: [u8; 32] = [0x5a; 32];
+    const SALT: BondSalt = BondSalt([0x5a; 32]);
     const AMOUNT: u64 = 100_000;
 
     fn tx_with(staking_action: Option<StakingAction>) -> Transaction {
@@ -4837,7 +4837,7 @@ mod staking_signature {
     /// wallet derives one is zcash_keys business, the check only cares that they match.
     fn create_action(seed: [u8; 32]) -> (StakingAction, SigningKey) {
         let signing_key = SigningKey::from(seed);
-        let unique_pubkey = <[u8; 32]>::from(VerificationKeyBytes::from(&signing_key));
+        let unique_pubkey = BondKey(<[u8; 32]>::from(VerificationKeyBytes::from(&signing_key)));
 
         let action = StakingAction::CreateNewDelegationBond {
             amount_zats: AMOUNT,
@@ -4949,17 +4949,17 @@ mod staking_signature {
 
         use crate::transaction::check_staking_action_bond_state;
 
-        const KEY: [u8; 32] = [1; 32];
+        const KEY: BondKey = BondKey([1; 32]);
         const LAST_ACTION: u32 = 1000;
-        const TARGET: [u8; 32] = [7; 32];
-        const OTHER: [u8; 32] = [8; 32];
+        const TARGET: PubKeyID = PubKeyID([7; 32]);
+        const OTHER: PubKeyID = PubKeyID([8; 32]);
         let bond = |status| {
             Some(BondInfoResponse {
                 amount: Amount::try_from(500u64).unwrap(),
                 status,
                 last_action_height: Height(LAST_ACTION),
                 target_finalizer: TARGET,
-                version: KEY,
+                bond_txid: BondTxid(KEY.0),
                 chain_finalized_height: None,
             })
         };
@@ -5015,9 +5015,9 @@ mod staking_signature {
         assert!(convert(500, 500, bond(0)).is_err());
     }
 
-    /// Sweeps every combination of upgrade state, spent version and bond: the mempool admits an
+    /// Sweeps every combination of upgrade state, spent bond txid and bond: the mempool admits an
     /// action on a bond only in the form the upgrade asks for, and from FeaturenetUpgrade3 only
-    /// when it spends the bond's current version, so a replayed or stale action stays out.
+    /// when it spends the bond's current txid, so a replayed or stale action stays out.
     #[test]
     fn mempool_staking_action_spends_rules() {
         use zebra_chain::amount::Amount;
@@ -5025,31 +5025,31 @@ mod staking_signature {
 
         use crate::transaction::check_staking_action_spends;
 
-        const KEY: [u8; 32] = [1; 32];
-        let versions = [KEY, [2; 32], [3; 32]];
+        const KEY: BondKey = BondKey([1; 32]);
+        let bond_txids = [BondTxid(KEY.0), BondTxid([2; 32]), BondTxid([3; 32])];
 
-        for version in versions {
+        for bond_txid in bond_txids {
             let info = BondInfoResponse {
                 amount: Amount::try_from(500u64).unwrap(),
                 status: 0,
                 last_action_height: zebra_chain::block::Height(0),
-                target_finalizer: [7; 32],
-                version,
+                target_finalizer: PubKeyID([7; 32]),
+                bond_txid,
                 chain_finalized_height: None,
             };
             for bond_info in [None, Some(&info)] {
-                for spends in std::iter::once(None).chain(versions.map(Some)) {
-                    for spends_versions in [false, true] {
-                        let accepted = check_staking_action_spends(KEY, spends, spends_versions, bond_info).is_ok();
-                        let expected = match (spends_versions, spends) {
+                for spends in std::iter::once(None).chain(bond_txids.map(Some)) {
+                    for spends_bond_txids in [false, true] {
+                        let accepted = check_staking_action_spends(KEY, spends, spends_bond_txids, bond_info).is_ok();
+                        let expected = match (spends_bond_txids, spends) {
                             (false, spends) => spends.is_none(),
                             (true, None) => false,
-                            (true, Some(spends)) => bond_info.is_none_or(|info| info.version == spends),
+                            (true, Some(spends)) => bond_info.is_none_or(|info| info.bond_txid == spends),
                         };
                         assert_eq!(
                             accepted, expected,
-                            "spends_versions {spends_versions}, spends {spends:?}, bond version {:?}",
-                            bond_info.map(|info| info.version)
+                            "spends_bond_txids {spends_bond_txids}, spends {spends:?}, bond txid {:?}",
+                            bond_info.map(|info| info.bond_txid)
                         );
                     }
                 }
@@ -5071,7 +5071,7 @@ mod staking_signature {
                 amount_zats, bond_salt, target_finalizer, signature, ..
             } = action else { unreachable!("create_action builds a create") };
             let action = StakingAction::CreateNewDelegationBond {
-                amount_zats, unique_pubkey: key, bond_salt, target_finalizer, signature,
+                amount_zats, unique_pubkey: BondKey(key), bond_salt, target_finalizer, signature,
             };
             let tx = tx_with(Some(action));
 
@@ -5109,7 +5109,7 @@ mod staking_signature {
             target_finalizer: FinalizerAddress { pub_key: PubKeyID(identity), sig: TMSig(forged) },
         }));
         let converted_by_anyone = tx_with(Some(StakingAction::ConvertFinalizerRewardToDelegationBond {
-            unique_pubkey, signature, bond_salt, this_finalizer: identity, amount_zats, finalizer_signature: forged,
+            unique_pubkey, signature, bond_salt, this_finalizer: PubKeyID(identity), amount_zats, finalizer_signature: forged,
         }));
 
         let before = block::Height(activation.0 - 1);
@@ -5118,11 +5118,11 @@ mod staking_signature {
         }
         assert!(matches!(
             crate::transaction::check_staking_target_capability(&to_small_order, activation, &network),
-            Err(TransactionError::StakingActionInvalidFinalizerAddress { pub_key }) if pub_key == identity
+            Err(TransactionError::StakingActionInvalidFinalizerAddress { pub_key }) if pub_key == PubKeyID(identity)
         ));
         assert!(matches!(
             crate::transaction::check_staking_target_capability(&converted_by_anyone, activation, &network),
-            Err(TransactionError::StakingActionFinalizerAuthorizationInvalid { finalizer }) if finalizer == identity
+            Err(TransactionError::StakingActionFinalizerAuthorizationInvalid { finalizer }) if finalizer == PubKeyID(identity)
         ));
     }
 

@@ -1195,7 +1195,7 @@ fn zip_0233() {
 #[cfg(test)]
 mod staking_action {
     use super::TestUnauthorized;
-    use crate::bft::{FinalizerAddress, PubKeyID, TMSig};
+    use crate::bft::{BondKey, BondSalt, FinalizerAddress, PubKeyID, TMSig};
     use crate::transaction::{
         sighash::{signature_hash, SignableInput},
         txid::{to_txid, BlockTxCommitmentDigester, TxIdDigester},
@@ -1204,14 +1204,14 @@ mod staking_action {
     use alloc::vec::Vec;
     use zcash_protocol::consensus::{BlockHeight, BranchId};
 
-    const PUBKEY: [u8; 32] = [0xab; 32];
+    const PUBKEY: BondKey = BondKey([0xab; 32]);
     const SALT: [u8; 32] = [0x5a; 32];
 
     fn create_action(bond_salt: [u8; 32]) -> StakingAction {
         StakingAction::CreateNewDelegationBond {
             amount_zats: 100_000,
             unique_pubkey: PUBKEY,
-            bond_salt,
+            bond_salt: BondSalt(bond_salt),
             target_finalizer: FinalizerAddress {
                 pub_key: PubKeyID([0xf0; 32]),
                 sig: TMSig([0u8; 64]),

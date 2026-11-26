@@ -824,6 +824,60 @@ impl<'de> serde::Deserialize<'de> for PubKeyID {
     }
 }
 
+fn parse_hex32(s: &str, rev: bool) -> Result<[u8; 32], hex::FromHexError> {
+    let mut buf = [0u8; 32];
+    hex::decode_to_slice(s, &mut buf)?;
+    if rev { buf.reverse(); }
+    Ok(buf)
+}
+fn serialize_hex32<S: serde::Serializer>(bytes: &[u8; 32], rev: bool, serializer: S) -> Result<S::Ok, S::Error> {
+    let mut bytes = *bytes;
+    if rev { bytes.reverse(); }
+    let mut buf = [0u8; 64];
+    hex::encode_to_slice(bytes, &mut buf).map_err(serde::ser::Error::custom)?;
+    std::str::from_utf8(&buf).expect("encoding should be ASCII-only").serialize(serializer)
+}
+fn deserialize_hex32<'de, D: serde::Deserializer<'de>>(deserializer: D, rev: bool) -> Result<[u8; 32], D::Error> {
+    let s = std::borrow::Cow::<'de, str>::deserialize(deserializer)?;
+    if s.len() != 64 {
+        return Err(serde::de::Error::invalid_length(s.len(), &"32 bytes => 64 hex characters"));
+    }
+    parse_hex32(&s, rev).map_err(serde::de::Error::custom)
+}
+
+/// Implements Display, FromStr, Debug and serde for a 32-byte newtype as a 64-char hex string:
+/// byte-reversed when `rev`, as a txid or [PubKeyID] is shown, else in stored order.
+macro_rules! hex32_newtype_impls {
+    ($t:ident, $rev:expr) => {
+        impl std::fmt::Display for $t { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { if $rev { fmt_byte_str_rev(f, &self.0) } else { fmt_byte_str(f, &self.0) } } }
+        impl std::fmt::Debug   for $t { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { write!(f, concat!(stringify!($t), "({})"), self) } }
+        impl std::str::FromStr for $t { type Err = hex::FromHexError; fn from_str(s: &str) -> Result<Self, Self::Err> { parse_hex32(s, $rev).map(Self) } }
+        impl serde::Serialize for $t { fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> { serialize_hex32(&self.0, $rev, serializer) } }
+        impl<'de> serde::Deserialize<'de> for $t { fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> { deserialize_hex32(deserializer, $rev).map(Self) } }
+    };
+}
+
+/// A delegation bond's unique public key: the key that signs every action on the bond, and the
+/// bond's identity in state. Not a finalizer key and not a txid. Shown byte-reversed, as
+/// [PubKeyID] is, so a bond key reads the same wherever an RPC or the GUI shows one.
+#[derive(Default, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct BondKey(pub [u8; 32]);
+hex32_newtype_impls!(BondKey, true);
+
+/// The random salt in a bond's terms, which separates two bonds one account creates on the same
+/// terms. Random bytes with no display convention, so shown in stored order.
+#[derive(Default, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct BondSalt(pub [u8; 32]);
+hex32_newtype_impls!(BondSalt, false);
+
+/// The txid currently holding a bond: that of the last action that spent the bond, or of the
+/// transaction that created it when no action has. Shown byte-reversed, as txids are.
+#[derive(Default, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct BondTxid(pub [u8; 32]);
+hex32_newtype_impls!(BondTxid, true);
+impl From<zcash_protocol::TxId> for BondTxid { fn from(txid: zcash_protocol::TxId) -> Self { Self(*txid.as_ref()) } }
+impl From<BondTxid> for zcash_protocol::TxId { fn from(bond_txid: BondTxid) -> Self { zcash_protocol::TxId::from_bytes(bond_txid.0) } }
+
 
 #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct TMSig(pub [u8; 64]);
@@ -994,29 +1048,29 @@ pub const FINALIZER_REWARD_CONVERSION_MSG: &[u8] = b"Zcash Crosslink Finalizer R
 /// conversion without ever seeing the transaction. Single-use follows from the bond
 /// key: consensus rejects a second bond under the same key, so the same
 /// authorization cannot fund two bonds.
-pub fn finalizer_reward_conversion_msg(bond_key: &[u8; 32], amount_zats: u64) -> [u8; FINALIZER_REWARD_CONVERSION_MSG_LEN] {
+pub fn finalizer_reward_conversion_msg(bond_key: &BondKey, amount_zats: u64) -> [u8; FINALIZER_REWARD_CONVERSION_MSG_LEN] {
     let mut msg = [0u8; FINALIZER_REWARD_CONVERSION_MSG_LEN];
     let n = FINALIZER_REWARD_CONVERSION_MSG.len();
     msg[..n].copy_from_slice(FINALIZER_REWARD_CONVERSION_MSG);
-    msg[n..n + 32].copy_from_slice(bond_key);
+    msg[n..n + 32].copy_from_slice(&bond_key.0);
     msg[n + 32..].copy_from_slice(&amount_zats.to_le_bytes());
     msg
 }
 pub const FINALIZER_REWARD_CONVERSION_MSG_LEN: usize = 46 + 32 + 8;
 const _: () = assert!(FINALIZER_REWARD_CONVERSION_MSG.len() == 46);
 
-pub fn sign_finalizer_reward_conversion(finalizer_key: &SigningKey, bond_key: &[u8; 32], amount_zats: u64) -> [u8; 64] {
+pub fn sign_finalizer_reward_conversion(finalizer_key: &SigningKey, bond_key: &BondKey, amount_zats: u64) -> [u8; 64] {
     finalizer_key.sign(&finalizer_reward_conversion_msg(bond_key, amount_zats)).to_bytes()
 }
 
-pub fn verify_finalizer_reward_conversion(finalizer: PubKeyID, bond_key: &[u8; 32], amount_zats: u64, sig: &[u8; 64]) -> bool {
+pub fn verify_finalizer_reward_conversion(finalizer: PubKeyID, bond_key: &BondKey, amount_zats: u64, sig: &[u8; 64]) -> bool {
     TMSig(*sig).verify(finalizer, &finalizer_reward_conversion_msg(bond_key, amount_zats)).is_ok()
 }
 
 /// [verify_finalizer_reward_conversion] as consensus applies it at `height`: from
 /// FeaturenetUpgrade3 a finalizer key that is small order authorizes nothing, since anyone can
 /// make its signature.
-pub fn verify_finalizer_reward_conversion_at<P: zcash_protocol::consensus::Parameters>(params: &P, height: u32, finalizer: PubKeyID, bond_key: &[u8; 32], amount_zats: u64, sig: &[u8; 64]) -> bool {
+pub fn verify_finalizer_reward_conversion_at<P: zcash_protocol::consensus::Parameters>(params: &P, height: u32, finalizer: PubKeyID, bond_key: &BondKey, amount_zats: u64, sig: &[u8; 64]) -> bool {
     verify_finalizer_reward_conversion(finalizer, bond_key, amount_zats, sig)
         && !(small_order_finalizer_keys_refused_at(params, height) && finalizer.is_small_order())
 }
@@ -1465,7 +1519,7 @@ pub struct TFLRecencyStatus {
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct ScanBond {
-    pub pk: PubKeyID, // typed for serialization
+    pub pk: BondKey,
     pub initial_val: u64,
     pub create_height: u32,
     pub create_txid: PubKeyID, // typed for serialization

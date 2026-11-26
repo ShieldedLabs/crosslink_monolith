@@ -115,7 +115,7 @@ pub enum Response {
     FinalizerRewardBalance(u64),
 
     /// Response to [`Request::FinalizerRewardBalances`]: (finalizer, zatoshis), non-zero banks only.
-    FinalizerRewardBalances(Vec<([u8; 32], u64)>),
+    FinalizerRewardBalances(Vec<(zcash_primitives::bft::PubKeyID, u64)>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -644,7 +644,7 @@ pub enum ReadResponse {
     FinalizerRewardBalance(u64),
 
     /// Response to [`ReadRequest::FinalizerRewardBalances`]: (finalizer, zatoshis), non-zero banks only.
-    FinalizerRewardBalances(Vec<([u8; 32], u64)>),
+    FinalizerRewardBalances(Vec<(zcash_primitives::bft::PubKeyID, u64)>),
 
     /// Response to [`ReadRequest::InvalidStakingActions`]: the indices of the actions the block
     /// would be rejected for, in increasing order.
@@ -682,10 +682,10 @@ pub struct BondInfoResponse {
     /// The block height of the last staking action on this bond.
     pub last_action_height: block::Height,
     /// The finalizer the bond's stake currently points at.
-    pub target_finalizer: [u8; 32],
-    /// The version an action on this bond must spend from FeaturenetUpgrade3: the txid of the
+    pub target_finalizer: zcash_primitives::bft::PubKeyID,
+    /// The bond txid an action on this bond must spend from FeaturenetUpgrade3: the txid of the
     /// last action that spent the bond, or of the transaction that created it if none has.
-    pub version: [u8; 32],
+    pub bond_txid: zcash_primitives::bft::BondTxid,
     /// For an unbonding bond, the finalized height of the chain the answer was read from, which
     /// a withdrawal must be far enough below from FeaturenetUpgrade3. `None` while that chain
     /// finalizes nothing, and for a bond in any other status.

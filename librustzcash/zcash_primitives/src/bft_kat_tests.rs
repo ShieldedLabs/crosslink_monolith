@@ -194,7 +194,7 @@ fn kat_hash_keys() {
 // authorization already handed out.
 #[test]
 fn kat_finalizer_reward_conversion() {
-    const BOND_KEY: [u8; 32] = [5; 32];
+    const BOND_KEY: BondKey = BondKey([5; 32]);
     const AMOUNT: u64 = 123_456_789;
     let (key, pub_key) = finalizer_key_from_bytes(SIGNER_SEED);
     assert_eq!(hex::encode(finalizer_reward_conversion_msg(&BOND_KEY, AMOUNT)), "5a636173682043726f73736c696e6b2046696e616c697a65722052657761726420436f6e76657273696f6e207631050505050505050505050505050505050505050505050505050505050505050515cd5b0700000000");
@@ -214,7 +214,7 @@ fn kat_bft_json() {
     assert_eq!(json(&VALUE), r#"[2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2]"#);
     assert_eq!(json(&slashfork(5)), r#"{"pow_activation_height":20736,"bft_certificate_height":5,"terminated_finalizers":["0303030303030303030303030303030303030303030303030303030303030303","0404040404040404040404040404040404040404040404040404040404040404"]}"#);
     assert_eq!(json(&signed_fat_pointer(&NIL_NAMESPACE)), r#"{"vote_for_block_without_finalizer_public_key":[2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,8,7,6,5,4,3,2,1,5,0,0,128],"signatures":[{"pub_key":"2cd2461469ea1e42927bbebeae764795f9c52e137b50f5be0a529ce2636c4aea","vote_signature":[130,116,202,95,184,144,80,56,73,202,38,92,58,133,219,63,34,118,14,206,181,32,140,91,167,39,176,250,203,91,56,112,148,238,188,131,5,130,42,188,242,101,44,20,42,0,13,235,92,32,196,235,6,1,229,22,163,104,117,30,42,87,78,8]},{"pub_key":"ca937dd16b417e99c88d211632a9fc692fbd3d5f4b6aba517c451a6d2cf69813","vote_signature":[106,156,209,109,226,63,44,109,112,85,239,32,28,223,55,201,189,148,5,97,102,10,71,100,45,10,106,233,185,240,13,99,156,11,98,180,183,13,161,132,65,45,6,75,66,219,228,98,205,64,159,67,17,70,134,179,125,213,121,138,168,240,159,14]}]}"#);
-    assert_eq!(json(&ScanBond { pk: PubKeyID(ascending), initial_val: 1_000_000, create_height: 20_736, create_txid: PubKeyID([0xcc; 32]) }), r#"{"pk":"201f1e1d1c1b1a191817161514131211100f0e0d0c0b0a090807060504030201","initial_val":1000000,"create_height":20736,"create_txid":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"}"#);
+    assert_eq!(json(&ScanBond { pk: BondKey(ascending), initial_val: 1_000_000, create_height: 20_736, create_txid: PubKeyID([0xcc; 32]) }), r#"{"pk":"201f1e1d1c1b1a191817161514131211100f0e0d0c0b0a090807060504030201","initial_val":1000000,"create_height":20736,"create_txid":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"}"#);
 }
 
 fn json<T: Serialize>(value: &T) -> String {

@@ -114,11 +114,11 @@ fn main() {
             WalletRosterMember{ pub_key: [0x99u8; 32], voting_power: 100_000_000, txids: vec![], finalizer_address: None },
         ];
         let dummy_bond = |pk_byte: u8, finalizer_byte: u8| (wallet::ScanBond {
-            pk: wallet::PubKeyID([pk_byte; 32]),
+            pk: wallet::bft::BondKey([pk_byte; 32]),
             initial_val: 100_000_000,
             create_height: 0,
             create_txid: wallet::PubKeyID([0; 32]),
-        }, [finalizer_byte; 32], 100_000_000u64);
+        }, wallet::PubKeyID([finalizer_byte; 32]), 100_000_000u64);
         wallet_state.lock().unwrap().stake_positions_bonded = vec![
             dummy_bond(0x1, 0xAA),
             dummy_bond(0x2, 0xBB),

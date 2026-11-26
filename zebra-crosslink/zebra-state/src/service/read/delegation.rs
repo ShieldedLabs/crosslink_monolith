@@ -5,7 +5,7 @@ use std::{
     sync::Arc,
 };
 
-use zcash_primitives::{bft::FinalizerAddress, transaction::StakingAction};
+use zcash_primitives::{bft::{FinalizerAddress, PubKeyID}, transaction::StakingAction};
 
 use crate::service::{
     finalized_state::{
@@ -168,7 +168,7 @@ fn finalizer_addresses_in_chains<'a>(
 ) -> Vec<Option<FinalizerAddress>> {
     let mut addresses: Vec<Option<FinalizerAddress>> = keys
         .iter()
-        .map(|key| finalized_state.finalizer_address(key))
+        .map(|key| finalized_state.finalizer_address(&PubKeyID(*key)))
         .collect();
 
     let mut missing: HashSet<[u8; 32]> = keys
@@ -338,7 +338,7 @@ mod finalizer_address_tests {
 
     fn retarget(from_finalizer: FinalizerAddress, to_finalizer: FinalizerAddress) -> StakingAction {
         StakingAction::RetargetDelegationBond {
-            unique_pubkey: [1; 32],
+            unique_pubkey: zcash_primitives::bft::BondKey([1; 32]),
             signature: [0; 64],
             from_finalizer,
             to_finalizer,

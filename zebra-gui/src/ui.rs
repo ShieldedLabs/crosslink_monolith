@@ -74,7 +74,7 @@ pub fn bank_balance(banks: &[([u8; 32], u64)], pk: &[u8; 32]) -> u64 {
 
 /// The mined withdrawal of the bond keyed `bond_key`, matched by key over the whole list so the
 /// answer does not depend on where the asking row sits or how far the history is scrolled.
-pub fn claim_for_bond(txs: &[wallet::WalletTx], bond_key: [u8; 32]) -> Option<(WalletTxPart, BlockHeight)> {
+pub fn claim_for_bond(txs: &[wallet::WalletTx], bond_key: wallet::bft::BondKey) -> Option<(WalletTxPart, BlockHeight)> {
     for tx in txs {
         if !(tx.is_on_bc() && tx.h.is_in_block()) {
             continue;
@@ -1794,8 +1794,8 @@ pub fn ui_left_pane(ui: &mut Context,
     // deterministic, so the first source that verifies wins: this wallet's stake
     // txs, then the BFT roster, then the PoW-tip roster.
     let mut finalizer_addresses: HashMap<[u8; 32], wallet::bft::FinalizerAddress> = HashMap::new();
-    let mut staked_roster_unbonded: Vec<([u8; 32] /* bond key */, [u8; 32] /* target finalizer */, u64 /* current estimated */)>;
-    let mut staked_roster_bonded: Vec<([u8; 32] /* bond key */, [u8; 32] /* target finalizer */, u64 /* current estimated */)>;
+    let mut staked_roster_unbonded: Vec<(wallet::bft::BondKey, [u8; 32] /* target finalizer */, u64 /* current estimated */)>;
+    let mut staked_roster_bonded: Vec<(wallet::bft::BondKey, [u8; 32] /* target finalizer */, u64 /* current estimated */)>;
     let mut bonded_finalizers = Vec::<WalletRosterMember>::new();
     let (mut total_bonded, mut total_unbonded) = (0, 0);
     {
@@ -1818,8 +1818,8 @@ pub fn ui_left_pane(ui: &mut Context,
                 if let Some(address) = member.finalizer_address { address_candidates.push(address); }
             }
             // withdrawable bonds are no longer targeted at a finalizer; keep the tuple shape with a nil key
-            staked_roster_unbonded = lock.stake_positions_unbonded.iter().map(|(bond, latest_zats)| (bond.pk.0, [0u8; 32], *latest_zats)).collect();
-            staked_roster_bonded = lock.stake_positions_bonded.iter().map(|(bond, finalizer, latest_zats)| (bond.pk.0, *finalizer, *latest_zats)).collect();
+            staked_roster_unbonded = lock.stake_positions_unbonded.iter().map(|(bond, latest_zats)| (bond.pk, [0u8; 32], *latest_zats)).collect();
+            staked_roster_bonded = lock.stake_positions_bonded.iter().map(|(bond, finalizer, latest_zats)| (bond.pk, finalizer.0, *latest_zats)).collect();
         }
         for member in &viz.bc_tip_roster {
             if let Some(address) = member.finalizer_address { address_candidates.push(address); }
@@ -2806,7 +2806,7 @@ pub fn ui_left_pane(ui: &mut Context,
                                                     let amount_w = ui.draw_mut().measure_text_line(Mono, h, "0000.000 cTAZ");
                                                     ui.left_pane_px - ui.scale(236.0) - amount_w
                                                 };
-                                                let key = fit_text(ui, &display_str(&chunkify(&bond_key)), Mono, ui.scale(TEXT_BODY), key_w);
+                                                let key = fit_text(ui, &display_str(&chunkify(&bond_key.0)), Mono, ui.scale(TEXT_BODY), key_w);
                                                 ui.text(frame_strf!(data, "{}", key), TextDecl { font: Mono, h: ui.scale(TEXT_BODY), wrap: Wrap::None, align: AlignX::Left, ..TextDecl });
                                             }
 
@@ -3087,7 +3087,7 @@ pub fn ui_left_pane(ui: &mut Context,
                                                     let amount_w = ui.draw_mut().measure_text_line(Mono, h, "0000.000 cTAZ");
                                                     ui.left_pane_px - ui.scale(236.0) - amount_w
                                                 };
-                                                let key = fit_text(ui, &display_str(&chunkify(&bond_key)), Mono, ui.scale(TEXT_BODY), key_w);
+                                                let key = fit_text(ui, &display_str(&chunkify(&bond_key.0)), Mono, ui.scale(TEXT_BODY), key_w);
                                                 ui.text(frame_strf!(data, "{}", key), TextDecl { font: Mono, h: ui.scale(TEXT_BODY), wrap: Wrap::None, align: AlignX::Left, ..TextDecl });
                                             }
 
@@ -3593,12 +3593,12 @@ pub fn ui_left_pane(ui: &mut Context,
                                         // NOTE: this assumes that objects maintain bond keys after retargeting
                                         if let Some(staking_action) = tx.staking_action {
                                             let sent_stake = (tx_kind == WalletTxKind::Stake || tx_kind == WalletTxKind::Retarget || tx_kind == WalletTxKind::ConvertReward);
-                                            let target_name = shown_finalizer(&finalizer_addresses, &staking_action.target_finalizer_pk(), staking_action.target_finalizer_address());
+                                            let target_name = shown_finalizer(&finalizer_addresses, &staking_action.target_finalizer_pk().0, staking_action.target_finalizer_address());
 
                                             if sent_stake {
                                                 for bond in &staked_roster_bonded {
                                                     if bond.0 == staking_action.bond_key() {
-                                                        break 'get_label if bond.1 != staking_action.target_finalizer_pk() {
+                                                        break 'get_label if bond.1 != staking_action.target_finalizer_pk().0 {
                                                             frame_strf!(data, "{} @ {} to {} (moved to {}), now {} cTAZ", label, tx_h.0, target_name, shown_finalizer(&finalizer_addresses, &bond.1, None), str_from_ctaz(bond.2))
                                                         } else {
                                                             frame_strf!(data, "{} @ {} to {}, now {} cTAZ", label, tx_h.0, target_name, str_from_ctaz(bond.2))
@@ -5746,7 +5746,7 @@ pub struct Context {
     pub dummy_2: Id,
 
     pub modal: Modal,
-    pub retarget_modal_bond_key: [u8; 32],
+    pub retarget_modal_bond_key: wallet::bft::BondKey,
 
     pub tx_loading_animation_timer: f32,
 }
@@ -5864,8 +5864,8 @@ mod claim_lookup_tests {
     fn claim_for_bond_matches_the_bond_key() {
         let (key, _) = wallet::bft::finalizer_key_from_seed(b"gui-claim-lookup");
         let f = wallet::bft::FinalizerAddress::create(&key);
-        let (a, b) = ([0xaa; 32], [0xbb; 32]);
-        let stake    = |k, amount_zats, h| tx(StakingAction::CreateNewDelegationBond { amount_zats, unique_pubkey: k, bond_salt: [0; 32], target_finalizer: f, signature: [0; 64] }, h);
+        let (a, b) = (wallet::bft::BondKey([0xaa; 32]), wallet::bft::BondKey([0xbb; 32]));
+        let stake    = |k, amount_zats, h| tx(StakingAction::CreateNewDelegationBond { amount_zats, unique_pubkey: k, bond_salt: wallet::bft::BondSalt([0; 32]), target_finalizer: f, signature: [0; 64] }, h);
         let unstake  = |k, h| tx(StakingAction::BeginDelegationUnbonding { unique_pubkey: k, signature: [0; 64], spends: None }, h);
         let withdraw = |k, amount_zats, h| tx(StakingAction::WithdrawDelegationBond { amount_zats, unique_pubkey: k, signature: [0; 64], spends: None }, h);
 

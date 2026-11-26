@@ -2216,7 +2216,7 @@ pub(crate) async fn handle_instr(
         TestInstr::ExpectBond(key, status, amount) => {
             let answer = tokio::time::timeout(
                 NODE_ANSWER_WAIT,
-                (internal_handle.call.state)(StateRequest::BondInfo(key)),
+                (internal_handle.call.state)(StateRequest::BondInfo(zebra_state::BondKey(key))),
             )
             .await;
             let (holds, message) = match answer {
@@ -2231,7 +2231,7 @@ pub(crate) async fn handle_instr(
                             info.status,
                             u64::from(info.amount),
                             info.last_action_height.0,
-                            PubKeyID(info.target_finalizer),
+                            info.target_finalizer,
                         ),
                         None => "no such bond".to_string(),
                     };
@@ -2250,7 +2250,7 @@ pub(crate) async fn handle_instr(
         TestInstr::ExpectFinalizerBank(pub_key, amount) => {
             let answer = tokio::time::timeout(
                 NODE_ANSWER_WAIT,
-                (internal_handle.call.state)(StateRequest::FinalizerRewardBalance(pub_key)),
+                (internal_handle.call.state)(StateRequest::FinalizerRewardBalance(PubKeyID(pub_key))),
             )
             .await;
             let finalizer = PubKeyID(pub_key);
@@ -2533,8 +2533,8 @@ async fn staking_replay_matches(internal_handle: &TFLServiceHandle) -> (bool, St
             BondStatusInChain::Withdrawn { .. } => 2,
             BondStatusInChain::Burned => 3,
         };
-        let replayed_version = bond.current_version(|created_at| {
-            blocks[created_at.height.0 as usize].transactions[created_at.index.as_usize()].hash().0
+        let replayed_bond_txid = bond.current_bond_txid(|created_at| {
+            zcash_primitives::bft::BondTxid::from(blocks[created_at.height.0 as usize].transactions[created_at.index.as_usize()].hash())
         });
         let answer = tokio::time::timeout(NODE_ANSWER_WAIT, (internal_handle.call.state)(StateRequest::BondInfo(*key))).await;
         match answer {
@@ -2542,21 +2542,21 @@ async fn staking_replay_matches(internal_handle: &TFLServiceHandle) -> (bool, St
                 if info.amount != bond.amount
                     || info.status != replayed_status
                     || info.target_finalizer != bond.target_finalizer
-                    || info.version != replayed_version
+                    || info.bond_txid != replayed_bond_txid
                 {
                     differences.push(format!(
-                        "bond {}: replay has amount {} status {replayed_status} version {}, node has amount {} status {} version {}",
-                        hex32(key),
+                        "bond {}: replay has amount {} status {replayed_status} bond txid {}, node has amount {} status {} bond txid {}",
+                        hex32(&key.0),
                         u64::from(bond.amount),
-                        hex32(&replayed_version),
+                        hex32(&replayed_bond_txid.0),
                         u64::from(info.amount),
                         info.status,
-                        hex32(&info.version)
+                        hex32(&info.bond_txid.0)
                     ));
                 }
             }
-            Ok(Ok(StateResponse::BondInfo(None))) => differences.push(format!("bond {}: in the replay, not in the node", hex32(key))),
-            other => return (false, format!("staking replay: no verdict, bond {} answered {other:?}", hex32(key))),
+            Ok(Ok(StateResponse::BondInfo(None))) => differences.push(format!("bond {}: in the replay, not in the node", hex32(&key.0))),
+            other => return (false, format!("staking replay: no verdict, bond {} answered {other:?}", hex32(&key.0))),
         }
     }
 
@@ -2564,13 +2564,13 @@ async fn staking_replay_matches(internal_handle: &TFLServiceHandle) -> (bool, St
         Ok(Ok(StateResponse::FinalizerRewardBalances(banks))) => banks,
         other => return (false, format!("staking replay: no verdict, the banks request answered {other:?}")),
     };
-    let replayed_banks: std::collections::BTreeMap<[u8; 32], u64> =
+    let replayed_banks: std::collections::BTreeMap<PubKeyID, u64> =
         replay.finalizer_rewards.iter().filter(|(_, bank)| **bank != 0).map(|(finalizer, bank)| (*finalizer, *bank)).collect();
-    let node_banks: std::collections::BTreeMap<[u8; 32], u64> = node_banks.into_iter().filter(|(_, bank)| *bank != 0).collect();
+    let node_banks: std::collections::BTreeMap<PubKeyID, u64> = node_banks.into_iter().filter(|(_, bank)| *bank != 0).collect();
     for finalizer in replayed_banks.keys().chain(node_banks.keys()).collect::<std::collections::BTreeSet<_>>() {
         let (replayed, node) = (replayed_banks.get(finalizer), node_banks.get(finalizer));
         if replayed != node {
-            differences.push(format!("bank of {}: replay has {replayed:?}, node has {node:?}", PubKeyID(*finalizer)));
+            differences.push(format!("bank of {}: replay has {replayed:?}, node has {node:?}", finalizer));
         }
     }
 

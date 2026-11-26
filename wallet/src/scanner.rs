@@ -143,7 +143,7 @@ pub fn parse_tx(tx_bytes: &[u8], height: u32) -> Result<(Transaction, [u8; 32]),
 /// Returns (new_info, contains_my_t_spend).
 pub fn scan_tx_transparent<'a>(
     info: &mut ScanInfo,
-    utxos: &mut HashSet<(PubKeyID, u32)>,
+    utxos: &mut HashSet<(TxId, u32)>,
     ctx: &ScanCtx,
     height: u32,
     is_coinbase: bool,
@@ -155,7 +155,7 @@ pub fn scan_tx_transparent<'a>(
 
     let mut contains_my_t_spend = false;
     for (prev_txid, n) in inputs {
-        if utxos.contains(&(PubKeyID(prev_txid), n)) {
+        if utxos.contains(&(TxId::from_bytes(prev_txid), n)) {
             contains_my_t_spend = true;
         }
     }
@@ -167,7 +167,7 @@ pub fn scan_tx_transparent<'a>(
         let p2pkh = script == ctx.p2pkh_script.as_slice();
         if p2pkh || script == ctx.p2sh_script.as_slice() {
             coinbase_to_us |= is_coinbase && p2pkh;
-            let outpoint = (PubKeyID(txid()), out_i as u32);
+            let outpoint = (TxId::from_bytes(txid()), out_i as u32);
             if ! utxos.insert(outpoint) {
                 return Err(format!("multiple receipts of the same UTXO: {:?}", outpoint));
             }
@@ -230,7 +230,7 @@ pub fn scan_tx_staking(info: &mut ScanInfo, tx: &Transaction, txid: [u8; 32], co
     }
 
     info.bonds.push(ScanBond {
-        pk: PubKeyID(unique_pubkey),
+        pk: unique_pubkey,
         initial_val: amount_zats,
         create_txid: PubKeyID(txid),
         create_height: height,

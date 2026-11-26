@@ -3,8 +3,8 @@
 //! any change to these bytes needs a database format upgrade, and fails here first.
 
 use zcash_primitives::bft::{
-    BftBlock, Blake3Hash, FatPointerSignature, FatPointerToBftBlock, FinalizerAddress, PubKeyID,
-    SlashForkConfig, TMSig,
+    BftBlock, Blake3Hash, BondTxid, FatPointerSignature, FatPointerToBftBlock, FinalizerAddress,
+    PubKeyID, SlashForkConfig, TMSig,
 };
 use zcash_primitives::block::{BlockHash, BlockHeaderData as BcBlockHeader};
 use zebra_chain::{
@@ -127,22 +127,22 @@ fn kat_fin_marker() {
 /// A bond key is the 32-byte unique pubkey, verbatim.
 #[test]
 fn kat_bond_key() {
-    let key: BondKey = std::array::from_fn(|i| i as u8);
+    let key = BondKey(std::array::from_fn(|i| i as u8));
     assert_disk_kat(key, "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f");
 }
 
-/// A bond: amount u64 BE, target finalizer, creation location; then its version only once an
-/// action has spent it, so records from before versions existed read back unchanged.
+/// A bond: amount u64 BE, target finalizer, creation location; then its txid only once an
+/// action has spent it, so records from before bond txids existed read back unchanged.
 #[test]
 fn kat_delegation_bond() {
     let bond = DelegationBond {
         amount: Amount::try_from(0x0102_0304_0506u64).unwrap(),
-        target_finalizer: [0x11; 32],
+        target_finalizer: PubKeyID([0x11; 32]),
         created_at: kat_location(),
-        version: None,
+        bond_txid: None,
     };
     assert_disk_kat(bond, "000001020304050611111111111111111111111111111111111111111111111111111111111111110102030405");
-    assert_disk_kat(DelegationBond { version: Some([6; 32]), ..bond }, "0000010203040506111111111111111111111111111111111111111111111111111111111111111101020304050606060606060606060606060606060606060606060606060606060606060606");
+    assert_disk_kat(DelegationBond { bond_txid: Some(BondTxid([6; 32])), ..bond }, "0000010203040506111111111111111111111111111111111111111111111111111111111111111101020304050606060606060606060606060606060606060606060606060606060606060606");
 }
 
 /// Each bond status: tags 0 to 3, and the location for unbonding and withdrawn.

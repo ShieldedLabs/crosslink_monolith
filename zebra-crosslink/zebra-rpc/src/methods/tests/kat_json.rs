@@ -123,7 +123,7 @@ fn kat_json_tfl_recency_status() {
 #[test]
 fn kat_json_scan_bond() {
     let bond = ScanBond {
-        pk: PubKeyID(std::array::from_fn(|i| i as u8)),
+        pk: zcash_primitives::bft::BondKey(std::array::from_fn(|i| i as u8)),
         initial_val: 1_000_000_000,
         create_height: 1234,
         create_txid: PubKeyID([0x77; 32]),
