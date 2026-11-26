@@ -126,7 +126,7 @@ mod tests {
     };
 
     use super::slash_burn_set;
-    use zcash_primitives::bft::PubKeyID;
+    use zcash_primitives::bft::{BondSignature, PubKeyID};
     use crate::service::{
         burn_delegation_bonds,
         finalized_state::disk_format::{BondKey, BondStatus, DelegationBond, TransactionLocation},
@@ -177,7 +177,7 @@ mod tests {
             &mut bonds,
             &mut vec![HashMap::new()],
             &mut HashMap::new(),
-            &StakingAction::BeginDelegationUnbonding { unique_pubkey: key, signature: [0; 64], spends: None },
+            &StakingAction::BeginDelegationUnbonding { unique_pubkey: key, signature: BondSignature::NIL, spends: None },
             &transaction::Hash([0; 32]),
             loc(INSIDE),
         )

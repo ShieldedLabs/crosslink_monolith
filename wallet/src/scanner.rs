@@ -1,5 +1,5 @@
 use crate::*;
-use crate::bft::{ ScanInfo, ScanBond, PubKeyID };
+use crate::bft::{ ScanInfo, ScanBond };
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
@@ -232,7 +232,7 @@ pub fn scan_tx_staking(info: &mut ScanInfo, tx: &Transaction, txid: [u8; 32], co
     info.bonds.push(ScanBond {
         pk: unique_pubkey,
         initial_val: amount_zats,
-        create_txid: PubKeyID(txid),
+        create_txid: TxId::from_bytes(txid),
         create_height: height,
     });
     true

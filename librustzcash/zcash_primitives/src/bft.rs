@@ -651,9 +651,21 @@ const _: () = assert!(
 /// minting resumes only once certificates are both fresh and arriving.
 pub const FINALITY_LIVENESS_ALLOWANCE: u64 = 3;
 
-/// A BLAKE3 hash.
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Copy, Hash, Serialize, Deserialize)]
+/// A BLAKE3 hash. Its JSON is the hex string its Display prints, in stored order; the 32-number
+/// array it was serialized as before still parses.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Copy, Hash)]
 pub struct Blake3Hash(pub [u8; 32]);
+
+impl serde::Serialize for Blake3Hash {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serialize_hex32(&self.0, false, serializer)
+    }
+}
+impl<'de> serde::Deserialize<'de> for Blake3Hash {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserialize_hex32_or_array(deserializer, false).map(Self)
+    }
+}
 
 impl std::fmt::Display for Blake3Hash {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
@@ -844,6 +856,86 @@ fn deserialize_hex32<'de, D: serde::Deserializer<'de>>(deserializer: D, rev: boo
     }
     parse_hex32(&s, rev).map_err(serde::de::Error::custom)
 }
+/// [deserialize_hex32], also accepting the 32-number array a value was serialized as before it
+/// was a hex string, so JSON written before then still reads.
+fn deserialize_hex32_or_array<'de, D: serde::Deserializer<'de>>(deserializer: D, rev: bool) -> Result<[u8; 32], D::Error> {
+    struct Hex32OrArray { rev: bool }
+    impl<'de> serde::de::Visitor<'de> for Hex32OrArray {
+        type Value = [u8; 32];
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(f, "a 64-character hex string or an array of 32 bytes")
+        }
+        fn visit_str<E: serde::de::Error>(self, s: &str) -> Result<Self::Value, E> {
+            if s.len() != 64 {
+                return Err(E::invalid_length(s.len(), &"32 bytes => 64 hex characters"));
+            }
+            parse_hex32(s, self.rev).map_err(E::custom)
+        }
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+            let mut bytes = [0u8; 32];
+            for (i, byte) in bytes.iter_mut().enumerate() {
+                *byte = seq.next_element()?.ok_or_else(|| serde::de::Error::invalid_length(i, &self))?;
+            }
+            if seq.next_element::<serde::de::IgnoredAny>()?.is_some() {
+                return Err(serde::de::Error::invalid_length(33, &self));
+            }
+            Ok(bytes)
+        }
+    }
+    deserializer.deserialize_any(Hex32OrArray { rev })
+}
+
+/// Field serde, for `#[serde(with = "...")]`, for fields whose JSON is not their type's own:
+/// a typed field whose JSON predates its type, or bytes with no type to give them one.
+pub mod serde_as {
+    use super::{deserialize_hex32, deserialize_hex32_or_array, serialize_hex32, PubKeyID};
+    use zcash_protocol::TxId;
+
+    /// 32 bytes with no type of their own, such as a hash, as 64-char hex in stored order. Also
+    /// reads the 32-number array such a field was serialized as before.
+    pub mod bytes32_stored_hex {
+        use super::*;
+        pub fn serialize<S: serde::Serializer>(bytes: &[u8; 32], serializer: S) -> Result<S::Ok, S::Error> {
+            serialize_hex32(bytes, false, serializer)
+        }
+        pub fn deserialize<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<[u8; 32], D::Error> {
+            deserialize_hex32_or_array(deserializer, false)
+        }
+    }
+
+    /// A [PubKeyID] as 64-char hex in stored order, not byte-reversed as its own serde writes it.
+    pub mod pub_key_id_stored_hex {
+        use super::*;
+        pub fn serialize<S: serde::Serializer>(key: &PubKeyID, serializer: S) -> Result<S::Ok, S::Error> {
+            serialize_hex32(&key.0, false, serializer)
+        }
+        pub fn deserialize<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<PubKeyID, D::Error> {
+            deserialize_hex32(deserializer, false).map(PubKeyID)
+        }
+    }
+
+    /// A [TxId] as 64-char hex in stored order, not byte-reversed as its Display writes it.
+    pub mod txid_stored_hex {
+        use super::*;
+        pub fn serialize<S: serde::Serializer>(txid: &TxId, serializer: S) -> Result<S::Ok, S::Error> {
+            serialize_hex32(txid.as_ref(), false, serializer)
+        }
+        pub fn deserialize<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<TxId, D::Error> {
+            deserialize_hex32(deserializer, false).map(TxId::from_bytes)
+        }
+    }
+
+    /// A [TxId] as 64-char hex, byte-reversed as its Display writes it.
+    pub mod txid_reversed_hex {
+        use super::*;
+        pub fn serialize<S: serde::Serializer>(txid: &TxId, serializer: S) -> Result<S::Ok, S::Error> {
+            serialize_hex32(txid.as_ref(), true, serializer)
+        }
+        pub fn deserialize<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<TxId, D::Error> {
+            deserialize_hex32(deserializer, true).map(TxId::from_bytes)
+        }
+    }
+}
 
 /// Implements Display, FromStr, Debug and serde for a 32-byte newtype as a 64-char hex string:
 /// byte-reversed when `rev`, as a txid or [PubKeyID] is shown, else in stored order.
@@ -906,6 +998,16 @@ impl TMSig {
     }
 }
 impl std::fmt::Debug for TMSig { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { fmt_prefixed_byte_str(f, "Sig{", &self.0[..2])?; write!(f, "}}") } }
+
+/// A staking action's bond signature: the [BondKey]'s ed25519 signature over the transaction's
+/// shielded sighash. Not a finalizer's [TMSig], which signs votes, addresses and reward
+/// conversions under a [PubKeyID].
+#[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct BondSignature(pub [u8; 64]);
+impl BondSignature {
+    pub const NIL: Self = Self([0; 64]);
+}
+impl std::fmt::Debug for BondSignature { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { write!(f, "BondSignature(")?; fmt_byte_str(f, &self.0)?; write!(f, ")") } }
 
 /// The fixed message every finalizer address signs.
 pub const FINALIZER_ADDRESS_MSG: &[u8] = b"Zcash Crosslink Finalizer Address v1";
@@ -1059,18 +1161,18 @@ pub fn finalizer_reward_conversion_msg(bond_key: &BondKey, amount_zats: u64) -> 
 pub const FINALIZER_REWARD_CONVERSION_MSG_LEN: usize = 46 + 32 + 8;
 const _: () = assert!(FINALIZER_REWARD_CONVERSION_MSG.len() == 46);
 
-pub fn sign_finalizer_reward_conversion(finalizer_key: &SigningKey, bond_key: &BondKey, amount_zats: u64) -> [u8; 64] {
-    finalizer_key.sign(&finalizer_reward_conversion_msg(bond_key, amount_zats)).to_bytes()
+pub fn sign_finalizer_reward_conversion(finalizer_key: &SigningKey, bond_key: &BondKey, amount_zats: u64) -> TMSig {
+    TMSig(finalizer_key.sign(&finalizer_reward_conversion_msg(bond_key, amount_zats)).to_bytes())
 }
 
-pub fn verify_finalizer_reward_conversion(finalizer: PubKeyID, bond_key: &BondKey, amount_zats: u64, sig: &[u8; 64]) -> bool {
-    TMSig(*sig).verify(finalizer, &finalizer_reward_conversion_msg(bond_key, amount_zats)).is_ok()
+pub fn verify_finalizer_reward_conversion(finalizer: PubKeyID, bond_key: &BondKey, amount_zats: u64, sig: &TMSig) -> bool {
+    sig.verify(finalizer, &finalizer_reward_conversion_msg(bond_key, amount_zats)).is_ok()
 }
 
 /// [verify_finalizer_reward_conversion] as consensus applies it at `height`: from
 /// FeaturenetUpgrade3 a finalizer key that is small order authorizes nothing, since anyone can
 /// make its signature.
-pub fn verify_finalizer_reward_conversion_at<P: zcash_protocol::consensus::Parameters>(params: &P, height: u32, finalizer: PubKeyID, bond_key: &BondKey, amount_zats: u64, sig: &[u8; 64]) -> bool {
+pub fn verify_finalizer_reward_conversion_at<P: zcash_protocol::consensus::Parameters>(params: &P, height: u32, finalizer: PubKeyID, bond_key: &BondKey, amount_zats: u64, sig: &TMSig) -> bool {
     verify_finalizer_reward_conversion(finalizer, bond_key, amount_zats, sig)
         && !(small_order_finalizer_keys_refused_at(params, height) && finalizer.is_small_order())
 }
@@ -1522,7 +1624,9 @@ pub struct ScanBond {
     pub pk: BondKey,
     pub initial_val: u64,
     pub create_height: u32,
-    pub create_txid: PubKeyID, // typed for serialization
+    /// Byte-reversed hex in JSON, as a txid is shown.
+    #[serde(with = "serde_as::txid_reversed_hex")]
+    pub create_txid: zcash_protocol::TxId,
 }
 
 /// What `wallet_basic_send` can draw on right now, and where to send it.
@@ -1762,6 +1866,20 @@ mod tests {
         let prevotes = signed_fat_pointer(false);
         assert_eq!(prevotes.inflate().len(), 3);
         assert!(!prevotes.validate_signatures(&[0; 32]));
+    }
+
+    /// A Blake3Hash's JSON is hex now, and the byte array it was before still reads.
+    #[test]
+    fn blake3_hash_json_reads_hex_and_the_old_byte_array() {
+        let hash = Blake3Hash(std::array::from_fn(|i| i as u8));
+        let hex = serde_json::to_string(&hash).unwrap();
+        assert_eq!(hex, r#""000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f""#);
+        let array = serde_json::to_string(&hash.0).unwrap();
+        assert_eq!(serde_json::from_str::<Blake3Hash>(&hex).unwrap(), hash);
+        assert_eq!(serde_json::from_str::<Blake3Hash>(&array).unwrap(), hash);
+        for bad in [r#""0001""#, "[0,1]", &format!("[{}]", ["7"; 33].join(",")), "[256]", "1"] {
+            assert!(serde_json::from_str::<Blake3Hash>(bad).is_err(), "{bad} should not parse");
+        }
     }
 }
 

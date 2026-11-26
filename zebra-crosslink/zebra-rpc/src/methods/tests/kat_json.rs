@@ -6,7 +6,7 @@ use zcash_primitives::bft::{
     Blake3Hash, ConflictingQuorum, FatPointerSignature, FatPointerToBftBlock, FinalizerAddress,
     FinalizerRecencyStatus, PubKeyID, ScanBond, TFLRecencyStatus, TMSig,
 };
-use zcash_primitives::transaction::{RosterMember, StakeTxId};
+use zcash_primitives::transaction::{RosterMember, StakeTxId, TxId};
 use zebra_chain::amount::Amount;
 use zebra_state::crosslink::TFLBlockFinality;
 
@@ -40,7 +40,7 @@ fn kat_json_get_bond_info() {
 /// stake as a ZEC float.
 #[test]
 fn kat_json_tfl_staker_zec() {
-    let staker = TFLStakerZec(std::array::from_fn(|i| i as u8), Zec::from(Amount::try_from(1_000_000_000u64).unwrap()));
+    let staker = TFLStakerZec(PubKeyID(std::array::from_fn(|i| i as u8)), Zec::from(Amount::try_from(1_000_000_000u64).unwrap()));
     assert_eq!(serde_json::to_string(&staker).unwrap(), r#"["000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",10.0]"#);
 }
 
@@ -50,13 +50,13 @@ fn kat_json_tfl_staker_zec() {
 fn kat_json_roster_members() {
     let roster = vec![
         RosterMember {
-            pub_key: std::array::from_fn(|i| i as u8),
+            pub_key: PubKeyID(std::array::from_fn(|i| i as u8)),
             voting_power: 1_000_000_000,
-            txids: vec![StakeTxId { txid: std::array::from_fn(|i| 0x20 + i as u8), zats: 1_000_000_000 }],
+            txids: vec![StakeTxId { txid: TxId::from_bytes(std::array::from_fn(|i| 0x20 + i as u8)), zats: 1_000_000_000 }],
             finalizer_address: None,
         },
         RosterMember {
-            pub_key: [0x2d; 32],
+            pub_key: PubKeyID([0x2d; 32]),
             voting_power: 500_000_000,
             txids: Vec::new(),
             finalizer_address: Some(FinalizerAddress { pub_key: PubKeyID([0x2d; 32]), sig: TMSig([0x3c; 64]) }),
@@ -126,7 +126,7 @@ fn kat_json_scan_bond() {
         pk: zcash_primitives::bft::BondKey(std::array::from_fn(|i| i as u8)),
         initial_val: 1_000_000_000,
         create_height: 1234,
-        create_txid: PubKeyID([0x77; 32]),
+        create_txid: TxId::from_bytes([0x77; 32]),
     };
     assert_eq!(serde_json::to_string(&bond).unwrap(), r#"{"pk":"1f1e1d1c1b1a191817161514131211100f0e0d0c0b0a09080706050403020100","initial_val":1000000000,"create_height":1234,"create_txid":"7777777777777777777777777777777777777777777777777777777777777777"}"#);
 }

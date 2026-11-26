@@ -1195,7 +1195,7 @@ fn zip_0233() {
 #[cfg(test)]
 mod staking_action {
     use super::TestUnauthorized;
-    use crate::bft::{BondKey, BondSalt, FinalizerAddress, PubKeyID, TMSig};
+    use crate::bft::{BondKey, BondSalt, BondSignature, FinalizerAddress, PubKeyID, TMSig};
     use crate::transaction::{
         sighash::{signature_hash, SignableInput},
         txid::{to_txid, BlockTxCommitmentDigester, TxIdDigester},
@@ -1216,7 +1216,7 @@ mod staking_action {
                 pub_key: PubKeyID([0xf0; 32]),
                 sig: TMSig([0u8; 64]),
             },
-            signature: [0u8; 64],
+            signature: BondSignature::NIL,
         }
     }
 
@@ -1273,7 +1273,7 @@ mod staking_action {
     fn signature_is_outside_the_txid_but_inside_the_block_commitment() {
         let unsigned = create_action(SALT);
         let mut signed = unsigned;
-        signed.set_signature([0x5c; 64]);
+        signed.set_signature(BondSignature([0x5c; 64]));
 
         assert_eq!(crosslink_digest(&unsigned), crosslink_digest(&signed));
         assert_ne!(

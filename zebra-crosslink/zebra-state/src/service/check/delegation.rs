@@ -663,7 +663,7 @@ mod tests {
         },
         Config,
     };
-    use zcash_primitives::bft::BondSalt;
+    use zcash_primitives::bft::{BondSalt, BondSignature, TMSig};
 
     const KEY: BondKey = BondKey([1; 32]);
     const CREATED: u32 = 100;
@@ -754,7 +754,7 @@ mod tests {
         let finalized_state = finalized_state();
         let db = &finalized_state.db;
         let retarget_of = |key, from: FinalizerAddress, to: FinalizerAddress, spends| StakingAction::RetargetDelegationBond {
-            unique_pubkey: key, signature: [0; 64], from_finalizer: from, to_finalizer: to, spends,
+            unique_pubkey: key, signature: BondSignature::NIL, from_finalizer: from, to_finalizer: to, spends,
         };
         let retarget = |from, to, spends| retarget_of(KEY, from, to, spends);
 
@@ -771,7 +771,7 @@ mod tests {
 
         // A bond created earlier in the block starts at the create's txid, not at its key.
         let create = StakingAction::CreateNewDelegationBond {
-            amount_zats: 1000, unique_pubkey: NEW_KEY, bond_salt: BondSalt([0; 32]), target_finalizer: a, signature: [0; 64],
+            amount_zats: 1000, unique_pubkey: NEW_KEY, bond_salt: BondSalt([0; 32]), target_finalizer: a, signature: BondSignature::NIL,
         };
         assert_eq!(invalid_in_order(&[create, retarget_of(NEW_KEY, a, b, Some(BondTxid(NEW_KEY.0)))], at, &chain, db), vec![1]);
         assert_eq!(invalid_in_order(&[create, retarget_of(NEW_KEY, a, b, Some(BondTxid::from(tx_hash(0))))], at, &chain, db), Vec::<usize>::new());
@@ -857,7 +857,7 @@ mod tests {
 
         let finalized_state = finalized_state();
         let chain = chain_with(BondStatus::Active);
-        let unbond = |key| StakingAction::BeginDelegationUnbonding { unique_pubkey: key, signature: [0; 64], spends: None };
+        let unbond = |key| StakingAction::BeginDelegationUnbonding { unique_pubkey: key, signature: BondSignature::NIL, spends: None };
         let height = Height(CREATED + STAKING_ACTION_DELAY);
 
         // An unknown bond, then a valid unbond, then the same bond unbonding a second time.
@@ -890,8 +890,8 @@ mod tests {
         let finalized_state = finalized_state();
         let height = Height(CREATED + STAKING_ACTION_DELAY);
 
-        let retarget = StakingAction::RetargetDelegationBond { unique_pubkey: KEY, signature: [0; 64], from_finalizer: from, to_finalizer: to, spends: None };
-        let unbond = StakingAction::BeginDelegationUnbonding { unique_pubkey: KEY, signature: [0; 64], spends: None };
+        let retarget = StakingAction::RetargetDelegationBond { unique_pubkey: KEY, signature: BondSignature::NIL, from_finalizer: from, to_finalizer: to, spends: None };
+        let unbond = StakingAction::BeginDelegationUnbonding { unique_pubkey: KEY, signature: BondSignature::NIL, spends: None };
 
         assert_eq!(invalid_in_order(&[retarget], height, &chain, &finalized_state.db), Vec::<usize>::new());
         assert_eq!(invalid_in_order(&[unbond, retarget], height, &chain, &finalized_state.db), vec![1]);
@@ -924,7 +924,7 @@ mod tests {
         );
         let target_finalizer = FinalizerAddress::create(&finalizer_key_from_seed(b"target").0);
         let create = |amount_zats| StakingAction::CreateNewDelegationBond {
-            amount_zats, unique_pubkey: BondKey([2; 32]), bond_salt: BondSalt([0; 32]), target_finalizer, signature: [0; 64],
+            amount_zats, unique_pubkey: BondKey([2; 32]), bond_salt: BondSalt([0; 32]), target_finalizer, signature: BondSignature::NIL,
         };
         let invalid_at = |height, amount_zats| {
             invalid_in_order(&[create(amount_zats)], Height(height), &chain, &finalized_state.db)
@@ -936,8 +936,8 @@ mod tests {
 
         // Only a new bond is restricted: a conversion takes whatever the bank holds.
         let convert = StakingAction::ConvertFinalizerRewardToDelegationBond {
-            unique_pubkey: BondKey([3; 32]), signature: [0; 64], bond_salt: BondSalt([0; 32]), this_finalizer: PubKeyID([4; 32]),
-            amount_zats: 1500, finalizer_signature: [0; 64],
+            unique_pubkey: BondKey([3; 32]), signature: BondSignature::NIL, bond_salt: BondSalt([0; 32]), this_finalizer: PubKeyID([4; 32]),
+            amount_zats: 1500, finalizer_signature: TMSig::NIL,
         };
         assert!(convert.amount_is_valid_at(&network, ACTIVATION));
     }
@@ -949,7 +949,7 @@ mod tests {
     #[test]
     fn a_small_order_finalizer_key_is_refused_from_featurenet_upgrade_3() {
         use zcash_primitives::{
-            bft::{finalizer_key_from_seed, sign_finalizer_reward_conversion, verify_finalizer_reward_conversion_at, FinalizerAddress, PubKeyID, TMSig},
+            bft::{finalizer_key_from_seed, sign_finalizer_reward_conversion, verify_finalizer_reward_conversion_at, FinalizerAddress, PubKeyID},
             transaction::StakingAction,
         };
         use zcash_protocol::consensus::{NetworkUpgrade, Parameters};
@@ -976,7 +976,7 @@ mod tests {
         for (height, refused) in [(activation - 1, false), (activation, true)] {
             assert_eq!(small_order.verify_at(&network, height), !refused, "height {height}");
             assert!(honest.verify_at(&network, height), "height {height}");
-            assert_eq!(verify_finalizer_reward_conversion_at(&network, height, PubKeyID(identity), &BondKey([9; 32]), 1, &forged), !refused, "height {height}");
+            assert_eq!(verify_finalizer_reward_conversion_at(&network, height, PubKeyID(identity), &BondKey([9; 32]), 1, &TMSig(forged)), !refused, "height {height}");
             let signed = sign_finalizer_reward_conversion(&finalizer_key, &BondKey([9; 32]), 1);
             assert!(verify_finalizer_reward_conversion_at(&network, height, honest.pub_key, &BondKey([9; 32]), 1, &signed), "height {height}");
         }
@@ -992,7 +992,7 @@ mod tests {
             std::iter::empty(),
         );
         let create = |target_finalizer| StakingAction::CreateNewDelegationBond {
-            amount_zats: 1000, unique_pubkey: BondKey([2; 32]), bond_salt: BondSalt([0; 32]), target_finalizer, signature: [0; 64],
+            amount_zats: 1000, unique_pubkey: BondKey([2; 32]), bond_salt: BondSalt([0; 32]), target_finalizer, signature: BondSignature::NIL,
         };
         let invalid_at = |height, target| invalid_in_order(&[create(target)], Height(height), &chain, &finalized_state.db);
         assert_eq!(invalid_at(activation - 1, small_order), Vec::<usize>::new());
@@ -1011,7 +1011,7 @@ mod tests {
         let finalized_state = finalized_state();
         let height = Height(unbonded + STAKING_ACTION_DELAY);
 
-        let withdraw = StakingAction::WithdrawDelegationBond { amount_zats: 1000, unique_pubkey: KEY, signature: [0; 64], spends: None };
+        let withdraw = StakingAction::WithdrawDelegationBond { amount_zats: 1000, unique_pubkey: KEY, signature: BondSignature::NIL, spends: None };
         assert_eq!(invalid_in_order(&[withdraw, withdraw], height, &chain, &finalized_state.db), vec![1]);
     }
 }

@@ -14,6 +14,7 @@ use zebra_chain::{
     block::{self, Height},
     parameters::Network,
 };
+use zcash_primitives::bft::PubKeyID;
 
 use crate::{
     constants::{state_database_format_version_in_code, STATE_DATABASE_KIND},
@@ -183,20 +184,20 @@ pub fn fixup_aggregated_stakes(
             }
         }
 
-        let mut stakes_by_finalizer: HashMap<[u8; 32], u64> = HashMap::new();
+        let mut stakes_by_finalizer: HashMap<PubKeyID, u64> = HashMap::new();
         for (bond, status) in replay.delegation_bonds.values() {
             if *status == BondStatusInChain::Active {
                 let amount: u64 = bond.amount.into();
-                *stakes_by_finalizer.entry(bond.target_finalizer.0).or_insert(0) += amount;
+                *stakes_by_finalizer.entry(bond.target_finalizer).or_insert(0) += amount;
             }
         }
         // Each bank is a virtual bond on its own finalizer.
         for (finalizer, bank) in &replay.finalizer_rewards {
             if *bank != 0 {
-                *stakes_by_finalizer.entry(finalizer.0).or_insert(0) += bank;
+                *stakes_by_finalizer.entry(*finalizer).or_insert(0) += bank;
             }
         }
-        let mut computed: Vec<([u8; 32], u64)> = stakes_by_finalizer.into_iter().collect();
+        let mut computed: Vec<(PubKeyID, u64)> = stakes_by_finalizer.into_iter().collect();
         computed.sort();
 
         match db.aggregated_stakes(&hash) {
@@ -267,13 +268,13 @@ pub fn fixup_aggregated_stakes(
     Ok(())
 }
 
-fn format_stakes(stakes: &[([u8; 32], u64)]) -> String {
+fn format_stakes(stakes: &[(PubKeyID, u64)]) -> String {
     if stakes.is_empty() {
         return "(empty)".to_string();
     }
     let entries: Vec<String> = stakes
         .iter()
-        .map(|(finalizer, stake)| format!("{}:{stake}", hex::encode(finalizer)))
+        .map(|(finalizer, stake)| format!("{}:{stake}", hex::encode(finalizer.0)))
         .collect();
     format!("[{}]", entries.join(", "))
 }

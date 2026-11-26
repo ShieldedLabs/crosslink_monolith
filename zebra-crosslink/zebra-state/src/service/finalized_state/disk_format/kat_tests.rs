@@ -160,7 +160,7 @@ fn kat_bond_status() {
 #[test]
 fn kat_aggregated_stakes() {
     assert_disk_kat(AggregatedStakes(Vec::new()), "00000000");
-    assert_disk_kat(AggregatedStakes(vec![([0x22; 32], 0x0102_0304_0506)]), "0000000122222222222222222222222222222222222222222222222222222222222222220000010203040506");
+    assert_disk_kat(AggregatedStakes(vec![(PubKeyID([0x22; 32]), 0x0102_0304_0506)]), "0000000122222222222222222222222222222222222222222222222222222222222222220000010203040506");
 }
 
 /// A finalizer address is its 96-byte wire form: public key, then its signature over the

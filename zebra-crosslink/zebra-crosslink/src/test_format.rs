@@ -118,7 +118,7 @@ pub fn bft_value_id(value: &[u8]) -> [u8; 32] {
 pub fn bft_proposer(members: &[([u8; 32], u64)], active_roster_max_n: usize, height: u64, round: u32) -> Option<[u8; 32]> {
     let members: Vec<zcash_primitives::transaction::RosterMember> = members
         .iter()
-        .map(|&(pub_key, voting_power)| zcash_primitives::transaction::RosterMember { pub_key, voting_power, ..Default::default() })
+        .map(|&(pub_key, voting_power)| zcash_primitives::transaction::RosterMember { pub_key: PubKeyID(pub_key), voting_power, ..Default::default() })
         .collect();
     let roster = zebra_state::new_network::bft::tenderlink_roster_from_internal(&members, &Default::default());
     let proposer_i = tenderlink::proposer_index(&HashKeys::default(), &roster, active_roster_max_n, height, round)?;
@@ -2353,7 +2353,7 @@ pub(crate) async fn handle_instr(
                 .unwrap()
                 .roster
                 .iter()
-                .find(|x| PubKeyID(x.pub_key) == key)
+                .find(|x| x.pub_key == key)
                 .cloned();
 
             if let Some(finalizer) = finalizer {
@@ -2404,7 +2404,7 @@ pub(crate) async fn handle_instr(
                 .write()
                 .unwrap()
                 .roster
-                .push(RosterMember { pub_key, voting_power: stake, txids: Vec::new(), finalizer_address: None });
+                .push(RosterMember { pub_key: PubKeyID(pub_key), voting_power: stake, txids: Vec::new(), finalizer_address: None });
         }
     }
 }
@@ -2939,6 +2939,8 @@ pub struct NodeVote {
     is_precommit: bool,
     height: u64,
     round: u32,
+    /// Tenderlink's value id, nil as zeros. Hex in `carry.json`; a byte array still reads.
+    #[serde(with = "zcash_primitives::bft::serde_as::bytes32_stored_hex")]
     value_id: [u8; 32],
 }
 
@@ -3644,7 +3646,7 @@ pub struct LifeCarry {
     /// The instruction the next life starts at.
     pub next_instr: usize,
     failed: Vec<(usize, String)>,
-    block_slots: Vec<(u64, [u8; 32])>,
+    block_slots: Vec<(u64, ZebBlockHash)>,
     supplied_time: i64,
     instant_advanced_nanos: Option<u64>,
     /// The height from which the driver drops the non-finalized backup's blocks before the next
@@ -3689,7 +3691,7 @@ async fn restart(instr_i: usize, abort: bool, lose_from: Option<u32>) {
         restarts: read_life_carry(&dir).restarts + 1,
         next_instr: instr_i + 1,
         failed: TEST_FAILED_INSTR_IDXS.lock().unwrap().clone(),
-        block_slots: TEST_BLOCK_SLOTS.lock().unwrap().iter().map(|(slot, hash)| (*slot, hash.0)).collect(),
+        block_slots: TEST_BLOCK_SLOTS.lock().unwrap().clone(),
         supplied_time: zebra_debug_time::supplied_time(),
         // u128 nanoseconds to u64: the supplied clock is kept in u64 nanoseconds.
         instant_advanced_nanos: zebra_debug_time::instant_advanced().map(|by| by.as_nanos() as u64),
@@ -3719,7 +3721,7 @@ fn resume_life() {
     }
     *TEST_FAILED_INSTR_IDXS.lock().unwrap() = carry.failed;
     *TEST_NODE_VOTES.lock().unwrap() = carry.node_votes;
-    *TEST_BLOCK_SLOTS.lock().unwrap() = carry.block_slots.into_iter().map(|(slot, hash)| (slot, ZebBlockHash(hash))).collect();
+    *TEST_BLOCK_SLOTS.lock().unwrap() = carry.block_slots;
     if carry.supplied_time != 0 {
         zebra_debug_time::supply_time(carry.supplied_time);
     }
@@ -3815,6 +3817,18 @@ mod tests {
         assert_eq!(conflicting_vote(&earlier, &vote(false, 5, 0, 1)), None, "the same vote");
         assert_eq!(conflicting_vote(&earlier, &vote(false, 5, 1, 2)), None, "another round");
         assert_eq!(conflicting_vote(&earlier, &vote(false, 6, 0, 2)), None, "another height");
+    }
+
+    /// A node vote's value id is hex in `carry.json`, and a carry written with the byte array
+    /// it was before still reads, so a life is not handed an empty carry.
+    #[test]
+    fn a_node_vote_reads_its_value_id_as_hex_or_the_old_byte_array() {
+        let vote = NodeVote { is_precommit: true, height: 5, round: 1, value_id: std::array::from_fn(|i| i as u8) };
+        let json = serde_json::to_string(&vote).unwrap();
+        assert_eq!(json, r#"{"is_precommit":true,"height":5,"round":1,"value_id":"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"}"#);
+        let old = format!(r#"{{"is_precommit":true,"height":5,"round":1,"value_id":{}}}"#, serde_json::to_string(&vote.value_id).unwrap());
+        assert_eq!(serde_json::from_str::<NodeVote>(&json).unwrap(), vote);
+        assert_eq!(serde_json::from_str::<NodeVote>(&old).unwrap(), vote);
     }
 
     /// The signature count is the block's chunk count or nothing, whatever the file says: a

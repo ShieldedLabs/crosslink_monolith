@@ -3480,7 +3480,7 @@ fn signed_staking_tx(
     upgrade: NetworkUpgrade,
     bond_seed: &[u8],
     expiry_height: u32,
-    action: impl Fn(zcash_primitives::bft::BondKey, [u8; 64]) -> zcash_primitives::transaction::StakingAction,
+    action: impl Fn(zcash_primitives::bft::BondKey, zcash_primitives::bft::BondSignature) -> zcash_primitives::transaction::StakingAction,
 ) -> Arc<Transaction> {
     signed_tx(upgrade, None, &[], Vec::new(), Some((bond_seed, &action)), expiry_height)
 }
@@ -3552,13 +3552,13 @@ fn signed_tx(
     key: Option<&TestKey>,
     inputs: &[(zebra_chain::transparent::OutPoint, zebra_chain::transparent::Output)],
     outputs: Vec<zebra_chain::transparent::Output>,
-    staking: Option<(&[u8], &dyn Fn(zcash_primitives::bft::BondKey, [u8; 64]) -> zcash_primitives::transaction::StakingAction)>,
+    staking: Option<(&[u8], &dyn Fn(zcash_primitives::bft::BondKey, zcash_primitives::bft::BondSignature) -> zcash_primitives::transaction::StakingAction)>,
     expiry_height: u32,
 ) -> Arc<Transaction> {
     use zebra_chain::transaction::HashType;
 
     let network_upgrade = upgrade;
-    let build = |unlock_scripts: &[zebra_chain::transparent::Script], staking_signature: [u8; 64]| {
+    let build = |unlock_scripts: &[zebra_chain::transparent::Script], staking_signature: zcash_primitives::bft::BondSignature| {
         let inputs = inputs
             .iter()
             .zip(unlock_scripts)
@@ -3593,12 +3593,12 @@ fn signed_tx(
     let staking_signature = match staking {
         Some((bond_seed, _)) => {
             let bond_signing_key = zebra_crosslink::rng_private_public_key_from_address(bond_seed).0;
-            let sighash = build(&blank_scripts, [0; 64])
+            let sighash = build(&blank_scripts, zcash_primitives::bft::BondSignature::NIL)
                 .sighash(network_upgrade, HashType::ALL, previous_outputs.clone(), None)
                 .expect("a VCrosslink transaction has a sighash");
-            bond_signing_key.sign(sighash.as_ref()).into()
+            zcash_primitives::bft::BondSignature(<[u8; 64]>::from(bond_signing_key.sign(sighash.as_ref())))
         }
-        None => [0; 64],
+        None => zcash_primitives::bft::BondSignature::NIL,
     };
 
     let unsigned = build(&blank_scripts, staking_signature);
@@ -4575,7 +4575,7 @@ fn coinbase_creating_bond(
     use zcash_primitives::transaction::StakingAction;
 
     let (bond_signing_key, bond_pub_key) = zebra_crosslink::rng_private_public_key_from_address(bond_seed);
-    let build = |signature: [u8; 64]| Transaction::VCrosslink {
+    let build = |signature: zcash_primitives::bft::BondSignature| Transaction::VCrosslink {
         network_upgrade: upgrade,
         lock_time: LockTime::unlocked(),
         expiry_height: coinbase.expiry_height().expect("a coinbase expires at its own height"),
@@ -4593,10 +4593,10 @@ fn coinbase_creating_bond(
         }),
     };
 
-    let sighash = build([0; 64])
+    let sighash = build(zcash_primitives::bft::BondSignature::NIL)
         .sighash(upgrade, HashType::ALL, Arc::new(Vec::new()), None)
         .expect("a VCrosslink transaction has a sighash");
-    build(bond_signing_key.sign(sighash.as_ref()).into())
+    build(zcash_primitives::bft::BondSignature(<[u8; 64]>::from(bond_signing_key.sign(sighash.as_ref()))))
 }
 
 /// A coinbase that creates a bond, with its outputs still paying the full subsidy, is rejected.
@@ -6387,7 +6387,7 @@ fn twelve_seats_scene(tf: &mut TF, network: Network, node_proposes: &[((u64, u32
 fn bft_roster_order(members: &[([u8; 32], u64)]) -> Vec<[u8; 32]> {
     let members: Vec<zcash_primitives::transaction::RosterMember> = members
         .iter()
-        .map(|&(pub_key, voting_power)| zcash_primitives::transaction::RosterMember { pub_key, voting_power, ..Default::default() })
+        .map(|&(pub_key, voting_power)| zcash_primitives::transaction::RosterMember { pub_key: zcash_primitives::bft::PubKeyID(pub_key), voting_power, ..Default::default() })
         .collect();
     zebra_state::new_network::bft::tenderlink_roster_from_internal(&members, &Default::default())
         .into_iter()

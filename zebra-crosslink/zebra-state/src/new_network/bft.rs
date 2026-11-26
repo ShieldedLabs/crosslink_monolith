@@ -921,7 +921,7 @@ pub fn tenderlink_roster_from_internal(
     let mut ret: Vec<SortedRosterMember> = vals
         .iter()
         .map(|v| SortedRosterMember {
-            pub_key: PubKeyID(v.pub_key),
+            pub_key: v.pub_key,
             stake: v.voting_power,
             cumulative_stake: 0,
         })
@@ -3414,7 +3414,7 @@ mod tests {
             zebra_chain::parameters::testnet::ConfiguredActivationHeights { featurenet_upgrade_2: Some(50), ..Default::default() },
         ));
         let slashforks: &[SlashForkConfig] = &[];
-        let member = |k: u8, stake: u64| RosterMember { pub_key: [k; 32], voting_power: stake, txids: Vec::new(), finalizer_address: None };
+        let member = |k: u8, stake: u64| RosterMember { pub_key: PubKeyID([k; 32]), voting_power: stake, txids: Vec::new(), finalizer_address: None };
         let final_at = |height: u32| Some((Height(height), Hash([height as u8; 32])));
         let steps = vec![
             (vec![member(1, 10), member(2, 20)], final_at(40)),
@@ -3518,7 +3518,7 @@ mod tests {
         let stakes: Vec<RosterMember> = keys
             .iter()
             .map(|key| RosterMember {
-                pub_key: ed25519_zebra::VerificationKeyBytes::from(key).into(),
+                pub_key: PubKeyID(<[u8; 32]>::from(ed25519_zebra::VerificationKeyBytes::from(key))),
                 voting_power: 10,
                 ..Default::default()
             })
@@ -3659,7 +3659,7 @@ mod tests {
         let keys: Vec<ed25519_zebra::SigningKey> = (0..12).map(|i| ed25519_zebra::SigningKey::from([i + 1; 32])).collect();
         let stakes: Vec<RosterMember> = keys
             .iter()
-            .map(|key| RosterMember { pub_key: ed25519_zebra::VerificationKeyBytes::from(key).into(), voting_power: 1, ..Default::default() })
+            .map(|key| RosterMember { pub_key: PubKeyID(<[u8; 32]>::from(ed25519_zebra::VerificationKeyBytes::from(key))), voting_power: 1, ..Default::default() })
             .collect();
         let roster = tenderlink_roster_from_internal(&stakes, &HashSet::new());
         let keys: Vec<ed25519_zebra::SigningKey> = roster

@@ -191,7 +191,7 @@ impl ZebraDb {
     }
 
     /// Returns the aggregated stakes snapshot for a finalized block hash, if available.
-    pub fn aggregated_stakes(&self, hash: &block::Hash) -> Option<Vec<([u8; 32], u64)>> {
+    pub fn aggregated_stakes(&self, hash: &block::Hash) -> Option<Vec<(PubKeyID, u64)>> {
         self.aggregated_stakes_by_hash_cf()
             .zs_get(hash)
             .map(|a| a.0)
@@ -208,10 +208,10 @@ impl ZebraDb {
 /// it carries along its own branch. Both add up here, so a roster read answers the same on
 /// either side of the finalized tip (FINALITY.md §8.1).
 pub(crate) fn aggregate_stakes(
-    active_bonds: impl IntoIterator<Item = ([u8; 32], u64)>,
-    banks: impl IntoIterator<Item = ([u8; 32], u64)>,
-) -> Vec<([u8; 32], u64)> {
-    let mut stakes_by_finalizer: HashMap<[u8; 32], u64> = HashMap::new();
+    active_bonds: impl IntoIterator<Item = (PubKeyID, u64)>,
+    banks: impl IntoIterator<Item = (PubKeyID, u64)>,
+) -> Vec<(PubKeyID, u64)> {
+    let mut stakes_by_finalizer: HashMap<PubKeyID, u64> = HashMap::new();
     for (finalizer, amount) in active_bonds {
         *stakes_by_finalizer.entry(finalizer).or_insert(0) += amount;
     }
@@ -413,8 +413,8 @@ impl DiskWriteBatch {
         hash: block::Hash,
         overlay: &BondBatchOverlay,
     ) {
-        let mut active_bonds: Vec<([u8; 32], u64)> = Vec::new();
-        let mut banks: Vec<([u8; 32], u64)> = Vec::new();
+        let mut active_bonds: Vec<(PubKeyID, u64)> = Vec::new();
+        let mut banks: Vec<(PubKeyID, u64)> = Vec::new();
 
         let mut unseen: HashSet<BondKey> = overlay
             .bonds
@@ -429,7 +429,7 @@ impl DiskWriteBatch {
             if status.is_active() {
                 let bond = overlay.bonds.get(&key).unwrap_or(&bond);
                 let amount: u64 = bond.amount.into();
-                active_bonds.push((bond.target_finalizer.0, amount));
+                active_bonds.push((bond.target_finalizer, amount));
             }
         }
 
@@ -456,17 +456,17 @@ impl DiskWriteBatch {
                 continue;
             };
             let amount: u64 = bond.amount.into();
-            active_bonds.push((bond.target_finalizer.0, amount));
+            active_bonds.push((bond.target_finalizer, amount));
         }
 
         for (finalizer, bank) in db.all_finalizer_rewards() {
             let bank = overlay.banks.get(&finalizer).copied().unwrap_or(bank);
-            banks.push((finalizer.0, bank));
+            banks.push((finalizer, bank));
         }
         for (finalizer, bank) in &overlay.banks {
             // banks first credited in this block have no db row yet
             if !db.finalizer_reward_by_key_cf().zs_contains(finalizer) {
-                banks.push((finalizer.0, *bank));
+                banks.push((*finalizer, *bank));
             }
         }
 
@@ -612,7 +612,7 @@ impl DiskWriteBatch {
 #[cfg(test)]
 mod finalizer_address_tests {
     use zcash_primitives::{
-        bft::{finalizer_key_from_seed, BondKey, BondSalt, FinalizerAddress, TMSig},
+        bft::{finalizer_key_from_seed, BondKey, BondSalt, BondSignature, FinalizerAddress, TMSig},
         transaction::StakingAction,
     };
     use zebra_chain::parameters::Network;
@@ -637,14 +637,14 @@ mod finalizer_address_tests {
             unique_pubkey: BondKey([1; 32]),
             bond_salt: BondSalt([2; 32]),
             target_finalizer,
-            signature: [0; 64],
+            signature: BondSignature::NIL,
         }
     }
 
     fn retarget(from_finalizer: FinalizerAddress, to_finalizer: FinalizerAddress) -> StakingAction {
         StakingAction::RetargetDelegationBond {
             unique_pubkey: BondKey([1; 32]),
-            signature: [0; 64],
+            signature: BondSignature::NIL,
             from_finalizer,
             to_finalizer,
             spends: None,
@@ -707,14 +707,14 @@ mod finalizer_address_tests {
         batch.prepare_finalizer_addresses_batch(
             db,
             &[
-                StakingAction::BeginDelegationUnbonding { unique_pubkey: BondKey([1; 32]), signature: [0; 64], spends: None },
+                StakingAction::BeginDelegationUnbonding { unique_pubkey: BondKey([1; 32]), signature: BondSignature::NIL, spends: None },
                 StakingAction::ConvertFinalizerRewardToDelegationBond {
                     this_finalizer: address(b"raw").pub_key,
                     amount_zats: 1,
                     unique_pubkey: BondKey([3; 32]),
                     bond_salt: BondSalt([4; 32]),
-                    finalizer_signature: [0; 64],
-                    signature: [0; 64],
+                    finalizer_signature: TMSig::NIL,
+                    signature: BondSignature::NIL,
                 },
             ],
         );

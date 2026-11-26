@@ -3981,7 +3981,7 @@ mod tests {
     /// its create action, which it finds by scanning the stored raw transactions.
     #[test]
     fn get_bond_create_action_finds_a_stored_create() {
-        use zcash_primitives::bft::{BondKey, BondSalt, FinalizerAddress, PubKeyID, TMSig};
+        use zcash_primitives::bft::{BondKey, BondSalt, BondSignature, FinalizerAddress, PubKeyID, TMSig};
         use zcash_primitives::transaction::{
             Authorized, StakingAction, TransactionData, TxVersion,
         };
@@ -4001,7 +4001,7 @@ mod tests {
                 pub_key: PubKeyID([0xf0; 32]),
                 sig: TMSig([0u8; 64]),
             },
-            signature: [0u8; 64],
+            signature: BondSignature::NIL,
         };
         let tx = TransactionData::<Authorized>::from_parts(
             TxVersion::VCrosslink,

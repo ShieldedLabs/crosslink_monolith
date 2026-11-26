@@ -14,7 +14,7 @@ pub mod txid;
 pub mod tests;
 
 use crate::encoding::{ReadBytesExt, WriteBytesExt};
-use crate::bft::{BondKey, BondSalt, BondTxid, FinalizerAddress, PubKeyID};
+use crate::bft::{BondKey, BondSalt, BondSignature, BondTxid, FinalizerAddress, PubKeyID, TMSig};
 use blake2b_simd::Hash as Blake2bHash;
 use core::convert::TryFrom;
 use core::fmt::Debug;
@@ -1432,13 +1432,14 @@ impl TryFrom<u8> for StakingActionKind {
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 pub struct StakeTxId {
-    #[serde(with = "hex")]
-    pub txid: [u8;32],
+    /// Hex in stored order in JSON, not byte-reversed as a txid is usually shown.
+    #[serde(with = "crate::bft::serde_as::txid_stored_hex")]
+    pub txid: TxId,
     pub zats: u64, // accumulated, not initial
 }
 impl StakeTxId {
     pub fn write_to<W: Write>(&self, w: &mut W) -> io::Result<()> {
-        w.write_all(&self.txid)?;
+        w.write_all(self.txid.as_ref())?;
         w.write_all(&self.zats.to_le_bytes())?;
         Ok(())
     }
@@ -1451,33 +1452,34 @@ impl StakeTxId {
         r.read_exact(&mut zats_bytes)?;
         let zats = u64::from_le_bytes(zats_bytes);
 
-        Ok(Self { txid, zats })
+        Ok(Self { txid: TxId::from_bytes(txid), zats })
     }
 
     pub fn write_to_vec(&self, data: &mut std::vec::Vec<u8>) {
-        data.write_all(&self.txid).unwrap();
+        data.write_all(self.txid.as_ref()).unwrap();
         data.write_all(&self.zats.to_le_bytes()).unwrap();
     }
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 pub struct RosterMember {
-    #[serde(with = "hex")]
-    pub pub_key: [u8; 32],
+    /// Hex in stored order in JSON, not byte-reversed as a [PubKeyID] usually is.
+    #[serde(with = "crate::bft::serde_as::pub_key_id_stored_hex")]
+    pub pub_key: PubKeyID,
     pub voting_power: u64,
     pub txids: std::vec::Vec<StakeTxId>,
     pub finalizer_address: Option<FinalizerAddress>,
 }
 impl RosterMember {
     pub fn write_to_vec(&self, data: &mut std::vec::Vec<u8>) {
-        data.write_all(&self.pub_key).unwrap();
+        data.write_all(&self.pub_key.0).unwrap();
         data.write_all(&self.voting_power.to_le_bytes()).unwrap();
         data.write_all(&(self.txids.len() as u64).to_le_bytes()).unwrap();
         for txid in &self.txids {
             txid.write_to_vec(data);
         }
         // One tagged signature per member; the public key is already in this record.
-        match self.finalizer_address.filter(|address| address.pub_key.0 == self.pub_key && address.verify()) {
+        match self.finalizer_address.filter(|address| address.pub_key == self.pub_key && address.verify()) {
             Some(address) => {
                 data.push(1);
                 data.extend_from_slice(&address.sig.0);
@@ -1489,6 +1491,7 @@ impl RosterMember {
     pub fn read_from<R: Read>(r: &mut R) -> io::Result<Self> {
         let mut pub_key = [0u8; 32];
         r.read_exact(&mut pub_key)?;
+        let pub_key = PubKeyID(pub_key);
         let voting_power = r.read_u64_le()?;
         let txids_len = r.read_u64_le()?;
         let mut txids = std::vec::Vec::new();
@@ -1502,7 +1505,7 @@ impl RosterMember {
             1 => {
                 let mut sig = [0u8; 64];
                 r.read_exact(&mut sig)?;
-                let address = FinalizerAddress { pub_key: PubKeyID(pub_key), sig: crate::bft::TMSig(sig) };
+                let address = FinalizerAddress { pub_key, sig: crate::bft::TMSig(sig) };
                 address.verify().then_some(address)
             }
             _ => return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid roster address tag")),
@@ -1521,7 +1524,7 @@ mod roster_codec_tests {
         let (key, pk) = crate::bft::finalizer_key_from_seed(b"roster-codec");
         let address = FinalizerAddress::create(&key);
         assert_eq!(address.pub_key, pk);
-        let member = RosterMember { pub_key: pk.0, voting_power: 7, txids: vec![StakeTxId { txid: [3; 32], zats: 7 }], finalizer_address: Some(address) };
+        let member = RosterMember { pub_key: pk, voting_power: 7, txids: vec![StakeTxId { txid: TxId::from_bytes([3; 32]), zats: 7 }], finalizer_address: Some(address) };
         let mut bytes = Vec::new();
         member.write_to_vec(&mut bytes);
         assert_eq!(bytes[32 + 8 + 8 + 32 + 8], 1);
@@ -1610,23 +1613,18 @@ fn write_spends<W: Write>(mut writer: W, spends: &Option<BondTxid>) -> io::Resul
     }
 }
 
-/// [StakingAction]'s JSON carries each 32-byte field as a plain byte array, as it did before the
-/// fields were typed.
+/// [StakingAction]'s JSON carries each 64-byte signature as a plain byte array, as it did before
+/// the signatures were typed.
 mod staking_action_json {
-    use super::{BondKey, BondSalt, BondTxid, PubKeyID};
-    use serde::{Serialize, Serializer};
+    use crate::bft::{BondSignature, TMSig};
+    use serde::Serializer;
 
-    pub(super) trait Bytes32 { fn bytes32(&self) -> &[u8; 32]; }
-    impl Bytes32 for BondKey { fn bytes32(&self) -> &[u8; 32] { &self.0 } }
-    impl Bytes32 for BondSalt { fn bytes32(&self) -> &[u8; 32] { &self.0 } }
-    impl Bytes32 for BondTxid { fn bytes32(&self) -> &[u8; 32] { &self.0 } }
-    impl Bytes32 for PubKeyID { fn bytes32(&self) -> &[u8; 32] { &self.0 } }
+    pub(super) trait Bytes64 { fn bytes64(&self) -> &[u8; 64]; }
+    impl Bytes64 for BondSignature { fn bytes64(&self) -> &[u8; 64] { &self.0 } }
+    impl Bytes64 for TMSig { fn bytes64(&self) -> &[u8; 64] { &self.0 } }
 
-    pub(super) fn array<T: Bytes32, S: Serializer>(value: &T, serializer: S) -> Result<S::Ok, S::Error> {
-        value.bytes32().serialize(serializer)
-    }
-    pub(super) fn option_array<T: Bytes32, S: Serializer>(value: &Option<T>, serializer: S) -> Result<S::Ok, S::Error> {
-        value.as_ref().map(Bytes32::bytes32).serialize(serializer)
+    pub(super) fn array64<T: Bytes64, S: Serializer>(value: &T, serializer: S) -> Result<S::Ok, S::Error> {
+        serde_big_array::BigArray::serialize(value.bytes64(), serializer)
     }
 }
 
@@ -1636,38 +1634,34 @@ mod staking_action_json {
 // the wire format carries its 96 bytes and consensus rejects the action unless
 // the embedded signature verifies, so nobody can stake to a key that no
 // finalizer ever minted an address for.
+//
+// In JSON each key, salt and txid is its type's hex string, and each signature a byte array.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize)]
 pub enum StakingAction {
     CreateNewDelegationBond {
         amount_zats: u64,
-        #[serde(serialize_with = "staking_action_json::array")]
         unique_pubkey: BondKey,
         /// Distinguishes two bonds this account creates on identical terms, which would
         /// otherwise derive one key and be rejected as a duplicate. Carried here so a wallet
         /// restored from seed can rederive the key from the chain alone.
-        #[serde(serialize_with = "staking_action_json::array")]
         bond_salt: BondSalt,
         target_finalizer: FinalizerAddress,
-        #[serde(with = "serde_big_array::BigArray")]
-        signature: [u8; 64],
+        #[serde(serialize_with = "staking_action_json::array64")]
+        signature: BondSignature,
     },
     BeginDelegationUnbonding {
-        #[serde(serialize_with = "staking_action_json::array")]
         unique_pubkey: BondKey,
-        #[serde(with = "serde_big_array::BigArray")]
-        signature: [u8; 64],
+        #[serde(serialize_with = "staking_action_json::array64")]
+        signature: BondSignature,
         /// See [StakingAction::spends].
-        #[serde(serialize_with = "staking_action_json::option_array")]
         spends: Option<BondTxid>,
     },
     WithdrawDelegationBond {
         amount_zats: u64,
-        #[serde(serialize_with = "staking_action_json::array")]
         unique_pubkey: BondKey,
-        #[serde(with = "serde_big_array::BigArray")]
-        signature: [u8; 64],
+        #[serde(serialize_with = "staking_action_json::array64")]
+        signature: BondSignature,
         /// See [StakingAction::spends].
-        #[serde(serialize_with = "staking_action_json::option_array")]
         spends: Option<BondTxid>,
     },
     // Retarget names both endpoints, and consensus validates `from_finalizer`
@@ -1675,14 +1669,12 @@ pub enum StakingAction {
     // current target of every bond can be derived by replaying transactions
     // forward *or* backward — a revert needs no state lookup.
     RetargetDelegationBond {
-        #[serde(serialize_with = "staking_action_json::array")]
         unique_pubkey: BondKey,
-        #[serde(with = "serde_big_array::BigArray")]
-        signature: [u8; 64],
+        #[serde(serialize_with = "staking_action_json::array64")]
+        signature: BondSignature,
         from_finalizer: FinalizerAddress,
         to_finalizer: FinalizerAddress,
         /// See [StakingAction::spends].
-        #[serde(serialize_with = "staking_action_json::option_array")]
         spends: Option<BondTxid>,
     },
     // Moves `amount_zats` out of `this_finalizer`'s reward bank into a brand new
@@ -1694,18 +1686,15 @@ pub enum StakingAction {
     // The bond key is single-use (a duplicate bond is rejected), so the
     // authorization cannot be replayed into a second bond.
     ConvertFinalizerRewardToDelegationBond {
-        #[serde(serialize_with = "staking_action_json::array")]
         unique_pubkey: BondKey,
-        #[serde(with = "serde_big_array::BigArray")]
-        signature: [u8; 64],
+        #[serde(serialize_with = "staking_action_json::array64")]
+        signature: BondSignature,
         /// Same role as in Create: lets a wallet rederive the bond key from the chain.
-        #[serde(serialize_with = "staking_action_json::array")]
         bond_salt: BondSalt,
-        #[serde(serialize_with = "staking_action_json::array")]
         this_finalizer: PubKeyID,
         amount_zats: u64,
-        #[serde(with = "serde_big_array::BigArray")]
-        finalizer_signature: [u8; 64],
+        #[serde(serialize_with = "staking_action_json::array64")]
+        finalizer_signature: TMSig,
     },
 }
 
@@ -1786,7 +1775,7 @@ impl StakingAction {
     }
 
     /// The bond signature, over the transaction's shielded sighash.
-    pub fn signature(&self) -> [u8; 64] {
+    pub fn signature(&self) -> BondSignature {
         match self {
             StakingAction::CreateNewDelegationBond { signature, .. }
             | StakingAction::BeginDelegationUnbonding { signature, .. }
@@ -1797,7 +1786,7 @@ impl StakingAction {
     }
 
     /// Sets the bond signature.
-    pub fn set_signature(&mut self, sig: [u8; 64]) {
+    pub fn set_signature(&mut self, sig: BondSignature) {
         match self {
             StakingAction::CreateNewDelegationBond { signature, .. }
             | StakingAction::BeginDelegationUnbonding { signature, .. }
@@ -1817,7 +1806,7 @@ impl StakingAction {
     /// not the sighash, so it stays inside the txid and remains tamper-evident.
     pub fn unsigned(&self) -> Self {
         let mut unsigned = *self;
-        unsigned.set_signature([0u8; 64]);
+        unsigned.set_signature(BondSignature::NIL);
         unsigned
     }
 
@@ -1921,36 +1910,36 @@ impl StakingAction {
         match self {
             StakingAction::CreateNewDelegationBond { amount_zats, unique_pubkey, bond_salt, target_finalizer, signature } => {
                 writer.write_all(&unique_pubkey.0)?;
-                writer.write_all(signature)?;
+                writer.write_all(&signature.0)?;
                 writer.write_all(&bond_salt.0)?;
                 target_finalizer.write(&mut writer)?;
                 writer.write_u64_le(*amount_zats)
             }
             StakingAction::BeginDelegationUnbonding { unique_pubkey, signature, spends } => {
                 writer.write_all(&unique_pubkey.0)?;
-                writer.write_all(signature)?;
+                writer.write_all(&signature.0)?;
                 write_spends(&mut writer, spends)
             }
             StakingAction::WithdrawDelegationBond { amount_zats, unique_pubkey, signature, spends } => {
                 writer.write_all(&unique_pubkey.0)?;
-                writer.write_all(signature)?;
+                writer.write_all(&signature.0)?;
                 writer.write_u64_le(*amount_zats)?;
                 write_spends(&mut writer, spends)
             }
             StakingAction::RetargetDelegationBond { unique_pubkey, signature, from_finalizer, to_finalizer, spends } => {
                 writer.write_all(&unique_pubkey.0)?;
-                writer.write_all(signature)?;
+                writer.write_all(&signature.0)?;
                 from_finalizer.write(&mut writer)?;
                 to_finalizer.write(&mut writer)?;
                 write_spends(&mut writer, spends)
             }
             StakingAction::ConvertFinalizerRewardToDelegationBond { unique_pubkey, signature, bond_salt, this_finalizer, amount_zats, finalizer_signature } => {
                 writer.write_all(&unique_pubkey.0)?;
-                writer.write_all(signature)?;
+                writer.write_all(&signature.0)?;
                 writer.write_all(&bond_salt.0)?;
                 writer.write_all(&this_finalizer.0)?;
                 writer.write_u64_le(*amount_zats)?;
-                writer.write_all(finalizer_signature)
+                writer.write_all(&finalizer_signature.0)
             }
         }
     }
@@ -2002,7 +1991,7 @@ impl StakingAction {
         let mut b64_0 = [0u8; 64];
         reader.read_exact(&mut b32_0)?; // unique pubkey
         reader.read_exact(&mut b64_0)?; // signature
-        let b32_0 = BondKey(b32_0);
+        let (b32_0, b64_0) = (BondKey(b32_0), BondSignature(b64_0));
 
         match kind {
             StakingActionKind::CreateNewDelegationBond => {
@@ -2044,7 +2033,7 @@ impl StakingAction {
                 let amount_zats = reader.read_u64_le()?;
                 reader.read_exact(&mut finalizer_signature)?;
                 Ok(Some(StakingAction::ConvertFinalizerRewardToDelegationBond {
-                    unique_pubkey: b32_0, signature: b64_0, bond_salt: BondSalt(bond_salt), this_finalizer: PubKeyID(this_finalizer), amount_zats, finalizer_signature,
+                    unique_pubkey: b32_0, signature: b64_0, bond_salt: BondSalt(bond_salt), this_finalizer: PubKeyID(this_finalizer), amount_zats, finalizer_signature: TMSig(finalizer_signature),
                 }))
             }
             StakingActionKind::Null => unreachable!("tag 0 returned above"),
@@ -2083,7 +2072,7 @@ impl std::fmt::Display for StakingAction {
             StakingAction::CreateNewDelegationBond { amount_zats, unique_pubkey, bond_salt, target_finalizer, signature } => {
                 fmter.field("kind", &"CreateNewDelegationBond");
                 fmt_le_bytes(fmter, "unique_public_key", &unique_pubkey.0);
-                fmt_le_bytes(fmter, "signature", signature);
+                fmt_le_bytes(fmter, "signature", &signature.0);
                 fmt_le_bytes(fmter, "bond_salt", &bond_salt.0);
                 fmter.field("target_finalizer", &target_finalizer.encode());
                 fmter.field("amount_zats", amount_zats);
@@ -2091,20 +2080,20 @@ impl std::fmt::Display for StakingAction {
             StakingAction::BeginDelegationUnbonding { unique_pubkey, signature, spends } => {
                 fmter.field("kind", &"BeginDelegationUnbonding");
                 fmt_le_bytes(fmter, "unique_public_key", &unique_pubkey.0);
-                fmt_le_bytes(fmter, "signature", signature);
+                fmt_le_bytes(fmter, "signature", &signature.0);
                 if let Some(spends) = spends { fmt_le_bytes(fmter, "spends", &spends.0); }
             }
             StakingAction::WithdrawDelegationBond { amount_zats, unique_pubkey, signature, spends } => {
                 fmter.field("kind", &"WithdrawDelegationBond");
                 fmt_le_bytes(fmter, "unique_public_key", &unique_pubkey.0);
-                fmt_le_bytes(fmter, "signature", signature);
+                fmt_le_bytes(fmter, "signature", &signature.0);
                 fmter.field("amount_zats", amount_zats);
                 if let Some(spends) = spends { fmt_le_bytes(fmter, "spends", &spends.0); }
             }
             StakingAction::RetargetDelegationBond { unique_pubkey, signature, from_finalizer, to_finalizer, spends } => {
                 fmter.field("kind", &"RetargetDelegationBond");
                 fmt_le_bytes(fmter, "unique_public_key", &unique_pubkey.0);
-                fmt_le_bytes(fmter, "signature", signature);
+                fmt_le_bytes(fmter, "signature", &signature.0);
                 fmter.field("from_finalizer", &from_finalizer.encode());
                 fmter.field("to_finalizer", &to_finalizer.encode());
                 if let Some(spends) = spends { fmt_le_bytes(fmter, "spends", &spends.0); }
@@ -2112,11 +2101,11 @@ impl std::fmt::Display for StakingAction {
             StakingAction::ConvertFinalizerRewardToDelegationBond { unique_pubkey, signature, bond_salt, this_finalizer, amount_zats, finalizer_signature } => {
                 fmter.field("kind", &"ConvertFinalizerRewardToDelegationBond");
                 fmt_le_bytes(fmter, "unique_public_key", &unique_pubkey.0);
-                fmt_le_bytes(fmter, "signature", signature);
+                fmt_le_bytes(fmter, "signature", &signature.0);
                 fmt_le_bytes(fmter, "bond_salt", &bond_salt.0);
                 fmt_le_bytes(fmter, "this_finalizer", &this_finalizer.0);
                 fmter.field("amount_zats", amount_zats);
-                fmt_le_bytes(fmter, "finalizer_signature", finalizer_signature);
+                fmt_le_bytes(fmter, "finalizer_signature", &finalizer_signature.0);
             }
         }
         fmter.finish()

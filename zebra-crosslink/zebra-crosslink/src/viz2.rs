@@ -518,9 +518,9 @@ pub async fn service_viz_requests(
             let ironwood_pool_balance = value_balance.ironwood_amount().zatoshis();
             let staking_bonded_pool_balance = value_balance.staking_bonded_amount().zatoshis();
             let staking_unbonded_pool_balance = value_balance.staking_unbonded_amount().zatoshis();
-            let finalizer_banks: Vec<([u8; 32], u64)> =
+            let finalizer_banks: Vec<(PubKeyID, u64)> =
                 if let Ok(StateReadResponse::FinalizerRewardBalances(banks)) = (call.read_state)(StateReadRequest::FinalizerRewardBalances).await {
-                    banks.into_iter().map(|(finalizer, bank)| (finalizer.0, bank)).collect()
+                    banks
                 } else {
                     Vec::new()
                 };
@@ -777,7 +777,7 @@ pub async fn service_viz_requests(
                                     finalizer_address: member.finalizer_address,
                                 })
                                 .collect();
-                            bc_tip_signers = signers.into_iter().map(Hash32::from_bytes).collect();
+                            bc_tip_signers = signers.into_iter().map(|signer| Hash32::from_bytes(signer.0)).collect();
                             bc_tip_roster_hash = Some(tip_height_hash.1);
                         }
                     }

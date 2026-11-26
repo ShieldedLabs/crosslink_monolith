@@ -61,13 +61,13 @@ use zcash_primitives::transaction::fees::{
 use zcash_primitives::transaction::sighash::{signature_hash, SignableInput};
 use zcash_primitives::transaction::txid::TxIdDigester;
 use zcash_primitives::transaction::{Authorized, Transaction, TransactionData, TxVersion, Unauthorized};
-pub use zcash_primitives::transaction::{RosterMember, StakingAction, StakingActionKind, StakingActionRequest, StakeTxId};
+pub use zcash_primitives::transaction::{RosterMember, StakingAction, StakingActionKind, StakingActionRequest, StakeTxId, TxId};
 pub use zcash_primitives::transaction::{STAKING_DAY_WINDOW, STAKING_PERIOD};
 use zcash_proofs::prover::LocalTxProver;
 use zcash_protocol::consensus::{BlockHeight as LRZBlockHeight, BranchId, MAX_BLOCK_REORG_HEIGHT};
 use zcash_protocol::memo::MemoBytes;
 use zcash_protocol::value::{ZatBalance, Zatoshis};
-use zcash_protocol::{PoolType, ShieldedProtocol, TxId};
+use zcash_protocol::{PoolType, ShieldedProtocol};
 use zcash_primitives::transaction::builder::BundlePadding;
 use zcash_primitives::ed25519_zebra::SigningKey;
 use zcash_keys::keys::BondSpendingKey;
@@ -1186,7 +1186,7 @@ impl WalletTx {
 // @note(judah): needed so the visualizer doesn't take a dependency on zcash_primitives
 #[derive(Default, Debug, Clone, PartialEq, Eq)]
 pub struct WalletRosterMember {
-    pub pub_key: [u8; 32],
+    pub pub_key: PubKeyID,
     pub voting_power: u64,
     pub txids: std::vec::Vec<StakeTxId>,
     pub finalizer_address: Option<bft::FinalizerAddress>,
@@ -1197,7 +1197,7 @@ fn decode_roster_bytes(bytes: &[u8]) -> std::io::Result<Vec<RosterMember>> {
     let mut roster = Vec::new();
     while reader.position() < bytes.len() as u64 {
         let mut member = RosterMember::read_from(&mut reader)?;
-        member.finalizer_address = member.finalizer_address.filter(|address| address.pub_key.0 == member.pub_key && address.verify());
+        member.finalizer_address = member.finalizer_address.filter(|address| address.pub_key == member.pub_key && address.verify());
         roster.push(member);
     }
     Ok(roster)
@@ -2514,7 +2514,7 @@ impl ManualWallet {
             src_pools: &[TxPool::Ironwood(orchard_tree), TxPool::Transparent],
             staking_action: Some(StakingAction::ConvertFinalizerRewardToDelegationBond {
                 unique_pubkey,
-                signature: [0u8; 64],
+                signature: bft::BondSignature::NIL,
                 bond_salt,
                 this_finalizer: finalizer,
                 amount_zats,
@@ -2564,7 +2564,7 @@ impl ManualWallet {
                     unique_pubkey,
                     bond_salt,
                     target_finalizer,
-                    signature: [0u8; 64]
+                    signature: bft::BondSignature::NIL
                 }),
                 staking_signing_key: Some(signing_key),
             };
@@ -2586,7 +2586,7 @@ impl ManualWallet {
             src_pools: &[TxPool::Ironwood(orchard_tree), TxPool::Transparent],
             staking_action: Some(StakingAction::BeginDelegationUnbonding {
                 unique_pubkey: bond_key,
-                signature: [0u8; 64],
+                signature: bft::BondSignature::NIL,
                 spends: self.bond_spends(&network, bond_key),
             }),
             staking_signing_key: Some(signing_key),
@@ -2667,7 +2667,7 @@ impl ManualWallet {
             src_pools: &[TxPool::Ironwood(orchard_tree), TxPool::Transparent],
             staking_action: Some(StakingAction::RetargetDelegationBond {
                 unique_pubkey: bond_key,
-                signature: [0u8; 64],
+                signature: bft::BondSignature::NIL,
                 from_finalizer,
                 to_finalizer: new_target,
                 spends: self.bond_spends(&network, bond_key),
@@ -2711,7 +2711,7 @@ impl ManualWallet {
                 staking_action: Some(StakingAction::WithdrawDelegationBond {
                     amount_zats,
                     unique_pubkey: bond_key,
-                    signature: [0u8; 64],
+                    signature: bft::BondSignature::NIL,
                     spends: self.bond_spends(&network, bond_key),
                 }),
                 staking_signing_key: Some(signing_key),
@@ -5207,7 +5207,7 @@ pub async fn wallet_main(wallet_state: Arc<Mutex<WalletState>>) {
                         pk: action.unique_pubkey(),
                         initial_val: amount_zats,
                         create_height: tx.h.0,
-                        create_txid: PubKeyID(<[u8; 32]>::from(tx.txid)),
+                        create_txid: tx.txid,
                     }, target_finalizer, amount_zats));
                 }
             }
@@ -5230,7 +5230,7 @@ pub async fn wallet_main(wallet_state: Arc<Mutex<WalletState>>) {
                                 pk: unique_pubkey,
                                 initial_val: u64::MAX,
                                 create_height: 0,
-                                create_txid: PubKeyID::NIL,
+                                create_txid: TxId::NULL,
                             }, u64::MAX));
                         }
                     }

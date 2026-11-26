@@ -1167,7 +1167,7 @@ impl Service<ReadRequest> for ReadStateService {
             ReadRequest::CrosslinkRosterWithAddresses => {
                 let roster = crate::new_network::bft::bft_chain().read().unwrap().roster.clone();
                 let non_finalized_state = state.latest_non_finalized_state();
-                let keys: Vec<[u8; 32]> = roster.iter().map(|member| member.pub_key).collect();
+                let keys: Vec<PubKeyID> = roster.iter().map(|member| member.pub_key).collect();
                 let addresses =
                     read::delegation::finalizer_addresses(&non_finalized_state, &state.db, &keys);
 

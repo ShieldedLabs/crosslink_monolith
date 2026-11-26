@@ -509,7 +509,7 @@ async fn mempool_rejects_oversized_staking_amount() {
             unique_pubkey: zcash_primitives::bft::BondKey(finalizer_key_from_seed(b"bond").1 .0),
             bond_salt: zcash_primitives::bft::BondSalt([0; 32]),
             target_finalizer: FinalizerAddress::create(&finalizer_key_from_seed(b"target").0),
-            signature: [0; 64],
+            signature: zcash_primitives::bft::BondSignature::NIL,
         }),
     };
 
@@ -4796,7 +4796,7 @@ mod staking_signature {
     use std::sync::Arc;
 
     use zcash_primitives::ed25519_zebra::{Signature, SigningKey, VerificationKey, VerificationKeyBytes};
-    use zcash_primitives::bft::{BondKey, BondSalt, BondTxid, FinalizerAddress, PubKeyID, TMSig};
+    use zcash_primitives::bft::{BondKey, BondSalt, BondSignature, BondTxid, FinalizerAddress, PubKeyID, TMSig};
     use zcash_primitives::transaction::StakingAction;
     use zebra_chain::{
         block,
@@ -4847,7 +4847,7 @@ mod staking_signature {
                 pub_key: PubKeyID(FINALIZER),
                 sig: TMSig([0u8; 64]),
             },
-            signature: [0u8; 64],
+            signature: BondSignature::NIL,
         };
 
         (action, signing_key)
@@ -4855,7 +4855,7 @@ mod staking_signature {
 
     fn signed_with(mut action: StakingAction, key: &SigningKey) -> Transaction {
         let unsigned = tx_with(Some(action));
-        action.set_signature(key.sign(&sighash(&unsigned)).to_bytes());
+        action.set_signature(BondSignature(key.sign(&sighash(&unsigned)).to_bytes()));
         tx_with(Some(action))
     }
 
@@ -4919,8 +4919,8 @@ mod staking_signature {
         let unique_pubkey = create.unique_pubkey();
         let actions = [
             create,
-            StakingAction::BeginDelegationUnbonding { unique_pubkey, signature: [0; 64], spends: None },
-            StakingAction::WithdrawDelegationBond { amount_zats: AMOUNT, unique_pubkey, signature: [0; 64], spends: None },
+            StakingAction::BeginDelegationUnbonding { unique_pubkey, signature: BondSignature::NIL, spends: None },
+            StakingAction::WithdrawDelegationBond { amount_zats: AMOUNT, unique_pubkey, signature: BondSignature::NIL, spends: None },
         ];
 
         for action in actions {
@@ -5109,7 +5109,7 @@ mod staking_signature {
             target_finalizer: FinalizerAddress { pub_key: PubKeyID(identity), sig: TMSig(forged) },
         }));
         let converted_by_anyone = tx_with(Some(StakingAction::ConvertFinalizerRewardToDelegationBond {
-            unique_pubkey, signature, bond_salt, this_finalizer: PubKeyID(identity), amount_zats, finalizer_signature: forged,
+            unique_pubkey, signature, bond_salt, this_finalizer: PubKeyID(identity), amount_zats, finalizer_signature: TMSig(forged),
         }));
 
         let before = block::Height(activation.0 - 1);

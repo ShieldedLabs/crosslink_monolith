@@ -816,7 +816,7 @@ impl NonFinalizedState {
     ///
     /// A roster read for a block above the finalized tip answers from here; below it, from the
     /// database. The two agree because both aggregate the same way (FINALITY.md §8.1).
-    pub fn aggregated_stakes_at(&self, hash: block::Hash) -> Option<Vec<([u8; 32], u64)>> {
+    pub fn aggregated_stakes_at(&self, hash: block::Hash) -> Option<Vec<(zcash_primitives::bft::PubKeyID, u64)>> {
         self.chain_set
             .iter()
             .rev()

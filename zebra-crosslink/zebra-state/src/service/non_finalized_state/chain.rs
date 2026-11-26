@@ -171,7 +171,7 @@ pub struct ChainInner {
     /// The validator set as of each block in this chain, indexed the same way, from the same
     /// aggregation the finalized path uses. A roster read at a block this chain holds but the
     /// finalized state does not answers from here (FINALITY.md §8.1).
-    pub(crate) aggregated_stakes: Vec<Vec<([u8; 32], u64)>>,
+    pub(crate) aggregated_stakes: Vec<Vec<(PubKeyID, u64)>>,
 
     /// Pre-block target finalizers for bonds that were retargeted at each block height.
     /// Indexed by block position in the chain (0 = first non-finalized block).
@@ -680,7 +680,7 @@ impl Chain {
     /// The validator set as of `hash`, if this chain holds that block.
     ///
     /// The per-block vector is indexed from this chain's root, the same way `bond_rewards` is.
-    pub fn aggregated_stakes_at(&self, hash: block::Hash) -> Option<Vec<([u8; 32], u64)>> {
+    pub fn aggregated_stakes_at(&self, hash: block::Hash) -> Option<Vec<(PubKeyID, u64)>> {
         let height = self.height_by_hash(hash)?;
         let root_height = *self.blocks.keys().next()?;
         let index = height.0.checked_sub(root_height.0)? as usize;
@@ -2252,8 +2252,8 @@ impl Chain {
             self.delegation_bonds
                 .values()
                 .filter(|(_, status)| matches!(status, BondStatusInChain::Active))
-                .map(|(bond, _)| (bond.target_finalizer.0, u64::from(bond.amount))),
-            self.finalizer_rewards.iter().map(|(finalizer, bank)| (finalizer.0, *bank)),
+                .map(|(bond, _)| (bond.target_finalizer, u64::from(bond.amount))),
+            self.finalizer_rewards.iter().map(|(finalizer, bank)| (*finalizer, *bank)),
         );
         self.aggregated_stakes.push(stakes);
         Ok(())
@@ -3187,6 +3187,7 @@ mod bond_status_tests {
     use zcash_primitives::transaction::StakingAction;
 
     use super::*;
+    use zcash_primitives::bft::BondSignature;
 
     #[test]
     fn reverting_bond_actions_restores_their_locations() {
@@ -3205,8 +3206,8 @@ mod bond_status_tests {
             std::iter::empty(),
         );
 
-        let unbond = StakingAction::BeginDelegationUnbonding { unique_pubkey: key, signature: [0; 64], spends: None };
-        let withdraw = StakingAction::WithdrawDelegationBond { amount_zats: 1000, unique_pubkey: key, signature: [0; 64], spends: None };
+        let unbond = StakingAction::BeginDelegationUnbonding { unique_pubkey: key, signature: BondSignature::NIL, spends: None };
+        let withdraw = StakingAction::WithdrawDelegationBond { amount_zats: 1000, unique_pubkey: key, signature: BondSignature::NIL, spends: None };
         let hash = transaction::Hash([0; 32]);
 
         chain.update_chain_tip_with_delegation_bond(&unbond, &hash, loc(200)).unwrap();

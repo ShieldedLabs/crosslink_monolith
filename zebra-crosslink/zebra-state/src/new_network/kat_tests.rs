@@ -172,7 +172,7 @@ fn kat_namespace_pair_for_valid_round_recovery() {
 #[test]
 fn kat_tenderlink_roster_order() {
     let member = |key: u8, stake: u64| RosterMember {
-        pub_key: [key; 32],
+        pub_key: PubKeyID([key; 32]),
         voting_power: stake,
         ..Default::default()
     };

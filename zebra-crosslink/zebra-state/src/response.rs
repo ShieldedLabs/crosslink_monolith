@@ -436,7 +436,7 @@ pub enum ReadResponse {
 
     /// Response to [`ReadRequest::CrosslinkAggregatedStakes`]: the aggregated stake per
     /// finalizer at a block, or `None` for a block the finalized state does not hold.
-    CrosslinkAggregatedStakes(Option<Vec<([u8; 32], u64)>>),
+    CrosslinkAggregatedStakes(Option<Vec<(zcash_primitives::bft::PubKeyID, u64)>>),
 
     /// Response to [`ReadRequest::CrosslinkFatPointerToBftChainTip`].
     CrosslinkFatPointerToBftChainTip(zcash_primitives::bft::FatPointerToBftBlock),
@@ -463,7 +463,7 @@ pub enum ReadResponse {
         /// Finalizers with non-zero stake at the PoW tip, address filled in when known.
         roster: Vec<zcash_primitives::transaction::RosterMember>,
         /// Public keys of the signatures on the PoW tip's fat pointer, in block order.
-        signers: Vec<[u8; 32]>,
+        signers: Vec<zcash_primitives::bft::PubKeyID>,
     },
 
     /// Response to [`ReadRequest::CrosslinkRecencyStatus`].

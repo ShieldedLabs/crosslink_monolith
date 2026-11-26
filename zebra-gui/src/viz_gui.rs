@@ -169,7 +169,7 @@ pub struct ResponseFromZebra {
     pub staking_bonded_pool_balance: i64,
     pub staking_unbonded_pool_balance: i64,
     /// Every finalizer's unconverted commission, (finalizer key, zatoshis), sorted by key.
-    pub finalizer_banks: Vec<([u8; 32], u64)>,
+    pub finalizer_banks: Vec<(wallet::PubKeyID, u64)>,
 
     pub peer_strings: Vec<String>,
 
@@ -462,7 +462,7 @@ pub struct VizState {
     pub bft_recency_status: wallet::TFLRecencyStatus,
     /// 32-byte ids of terminated finalizers (the rolling blacklist), used by the
     /// right-hand pane to move them to the bottom with a cancel (X) icon.
-    pub terminated_finalizer_ids: std::collections::HashSet<[u8; 32]>,
+    pub terminated_finalizer_ids: std::collections::HashSet<wallet::PubKeyID>,
 
     pub time_since_last_animation: std::time::Instant,
 
@@ -489,7 +489,7 @@ pub struct VizState {
     pub ironwood_pool_balance: i64,
     pub staking_bonded_pool_balance: i64,
     pub staking_unbonded_pool_balance: i64,
-    pub finalizer_banks: Vec<([u8; 32], u64)>,
+    pub finalizer_banks: Vec<(wallet::PubKeyID, u64)>,
 
     pub peer_strings: Vec<String>,
     pub pow_peer_count: usize,
@@ -905,8 +905,8 @@ pub fn viz_gui_anything_happened_at_all(viz_state: &mut VizState) -> bool {
         anything_happened |= viz_state.bft_recency_status != message.bft_recency;
         viz_state.bft_recency_status = message.bft_recency;
 
-        let new_terminated: std::collections::HashSet<[u8; 32]> =
-            message.blacklisted_finalizers.iter().map(|h| h.as_bytes()).collect();
+        let new_terminated: std::collections::HashSet<wallet::PubKeyID> =
+            message.blacklisted_finalizers.iter().map(|h| wallet::PubKeyID(h.as_bytes())).collect();
         anything_happened |= viz_state.terminated_finalizer_ids != new_terminated;
         viz_state.terminated_finalizer_ids = new_terminated;
 

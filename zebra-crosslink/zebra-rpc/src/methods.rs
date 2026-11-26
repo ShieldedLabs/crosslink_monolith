@@ -60,7 +60,7 @@ use tracing::Instrument;
 use zcash_address::{unified::Encoding, TryFromAddress};
 use zcash_protocol::consensus::{self, Parameters};
 use zcash_primitives::transaction::{RosterMember, StakingActionRequest};
-use zcash_primitives::bft::{FatPointerToBftBlock, ScanInfo};
+use zcash_primitives::bft::{FatPointerToBftBlock, PubKeyID, ScanInfo};
 
 use zebra_chain::{
     amount::{Amount, NegativeAllowed, NonNegative},
@@ -6245,4 +6245,8 @@ pub enum AddNodeCommand {
 pub struct GetTxOutResponse(Option<types::transaction::OutputObject>);
 /// A finalizer's 32-byte public key and the ZEC it currently has staked.
 #[derive(Clone, serde::Serialize)]
-pub struct TFLStakerZec(#[serde(with = "hex")] [u8; 32], Zec<NonNegative>);
+pub struct TFLStakerZec(
+    /// Hex in stored order, not byte-reversed as a [PubKeyID] usually is.
+    #[serde(with = "zcash_primitives::bft::serde_as::pub_key_id_stored_hex")] PubKeyID,
+    Zec<NonNegative>,
+);
