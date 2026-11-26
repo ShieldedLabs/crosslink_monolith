@@ -71,7 +71,8 @@ impl FastReference {
 
     fn stake(&self, f: FinId) -> BigUint {
         let fin = self.fins.get(&f).cloned().unwrap_or_default();
-        self.worth(&(&fin.bond_shares + &fin.bank_shares)) + fin.idle
+        let idle = if self.policy.idle_bank_counts { fin.idle } else { BigUint::zero() };
+        self.worth(&(&fin.bond_shares + &fin.bank_shares)) + idle
     }
 
     fn earns(&self, f: FinId, in_roster: bool) -> bool {
@@ -127,16 +128,16 @@ impl Ideal for FastReference {
 
     fn pay(&mut self, pos_total: u64) {
         let roster = self.roster();
+        // Commission weights are the stakes the roster was ranked by, before any bank converts.
+        let weights: Vec<(FinId, BigUint)> = roster
+            .iter()
+            .map(|&f| (f, if self.policy.commission == Commission::RosterByStake { self.stake(f) } else { BigUint::from(1u8) }))
+            .collect();
         self.convert(&roster);
         let total = fixed(pos_total);
         // The policy's own split, `floor(R / 10)`, as in the brute-force reference.
         let fp = fixed(pos_total / COMMISSION_DIVISOR);
         let bp = &total - &fp;
-
-        let weights: Vec<(FinId, BigUint)> = roster
-            .iter()
-            .map(|&f| (f, if self.policy.commission == Commission::RosterByStake { self.stake(f) } else { BigUint::from(1u8) }))
-            .collect();
 
         // Every earner is in the pool, so the pool's value is the earning stake.
         let min_ok = self.policy.min_stake.map_or(true, |m| self.e >= fixed(m));

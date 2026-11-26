@@ -46,6 +46,11 @@ pub trait Model {
     fn failure(&self) -> Option<String> {
         None
     }
+    /// State entries written so far (a bond, a finalizer, a pool scalar), by payouts and actions:
+    /// what an undo log for reorgs would have to record.
+    fn writes(&self) -> u64 {
+        0
+    }
     /// Model-specific counters worth showing beside its results.
     fn counters(&self) -> String {
         String::new()

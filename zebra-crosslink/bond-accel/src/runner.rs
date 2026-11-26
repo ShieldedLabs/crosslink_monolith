@@ -178,12 +178,19 @@ fn run_inner(model: &mut dyn Model, blocks: &[Block], trace: &Trace, roster_n: u
         }
     }
 
+    let debug = std::env::var_os("BOND_ACCEL_DEBUG").is_some();
     for (&bond, exact) in &trace.end_values {
         let value = model.value(bond);
+        if debug && exact.error_of(value).abs() > 50.0 {
+            eprintln!("{}: bond {bond} principal {} exact {} model {value}", report.model, principal[&bond], exact.whole);
+        }
         report.bonds.add(exact.error_of(value));
         report.starved += u64::from(starved(principal[&bond], value, exact));
     }
     for (&f, exact) in &trace.end_banks {
+        if debug && exact.error_of(model.bank(f)).abs() > 50.0 {
+            eprintln!("{}: bank {f} exact {} model {}", report.model, exact.whole, model.bank(f));
+        }
         report.banks.add(exact.error_of(model.bank(f)));
     }
     report.burned = model.ledger().burned;

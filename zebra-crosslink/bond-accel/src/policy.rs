@@ -61,15 +61,19 @@ pub struct Policy {
     pub rate_cap: Option<(u64, u64)>,
     /// Below this much earning stake the bond pool is burned instead of paid.
     pub min_stake: Option<u64>,
+    /// Whether a bank counts toward its finalizer's stake when the finalizer was not on the
+    /// previous block's roster (an idle bank). True today; false is a candidate rule change that
+    /// keeps the ranking pure shares. The bank still exists and can be converted into a bond.
+    pub idle_bank_counts: bool,
 }
 
 impl Policy {
     /// The rule from FeaturenetUpgrade1 on.
     pub const FU1: Policy =
-        Policy { roster_n: 12, commission: Commission::RosterByStake, bank_earns: BankEarns::RosterOnly, rate_cap: None, min_stake: None };
+        Policy { roster_n: 12, commission: Commission::RosterByStake, bank_earns: BankEarns::RosterOnly, rate_cap: None, min_stake: None, idle_bank_counts: true };
     /// The rule before FeaturenetUpgrade1.
     pub const LEGACY: Policy =
-        Policy { roster_n: 12, commission: Commission::PerBondToRosterTarget, bank_earns: BankEarns::RosterOnly, rate_cap: None, min_stake: None };
+        Policy { roster_n: 12, commission: Commission::PerBondToRosterTarget, bank_earns: BankEarns::RosterOnly, rate_cap: None, min_stake: None, idle_bank_counts: true };
 
     /// How much of `pool` the earners are paid when `earning` zats earn; the rest is burned.
     pub fn payable(&self, pool: u64, earning: u128) -> u64 {
@@ -100,6 +104,9 @@ impl Policy {
         }
         if let Some(m) = self.min_stake {
             label += &format!("/min{m}");
+        }
+        if !self.idle_bank_counts {
+            label += "/idle-banks-uncounted";
         }
         label
     }

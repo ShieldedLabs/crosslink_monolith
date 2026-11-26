@@ -26,12 +26,14 @@ pub struct Eager {
     ever_created: u64,
     burned: u128,
     work: u64,
+    last_roster: BTreeSet<FinId>,
+    writes: u64,
 }
 
 impl Eager {
     pub fn new(policy: Policy, dust: Dust) -> Self {
         assert!(dust != Dust::ToPool, "an eager model has no pool to leave dust in");
-        Eager { policy, dust, bonds: BTreeMap::new(), banks: BTreeMap::new(), ever_created: 0, burned: 0, work: 0 }
+        Eager { policy, dust, bonds: BTreeMap::new(), banks: BTreeMap::new(), ever_created: 0, burned: 0, work: 0, last_roster: BTreeSet::new(), writes: 0 }
     }
 
     fn stake_map(&self) -> BTreeMap<FinId, u64> {
@@ -40,7 +42,7 @@ impl Eager {
             *stakes.entry(f).or_insert(0) += amount;
         }
         for (&f, &bank) in &self.banks {
-            if bank != 0 {
+            if bank != 0 && (self.policy.idle_bank_counts || self.last_roster.contains(&f)) {
                 *stakes.entry(f).or_insert(0) += bank;
             }
         }
@@ -76,15 +78,18 @@ impl Model for Eager {
     }
 
     fn create(&mut self, bond: BondId, amount: u64, finalizer: FinId) {
+        self.writes += 1;
         self.bonds.insert(bond, (amount, finalizer));
         self.ever_created += 1;
     }
 
     fn retarget(&mut self, bond: BondId, to: FinId) {
+        self.writes += 1;
         self.bonds.get_mut(&bond).expect("the workload retargets only active bonds").1 = to;
     }
 
     fn unbond(&mut self, bond: BondId) -> u64 {
+        self.writes += 1;
         self.bonds.remove(&bond).expect("the workload unbonds only active bonds").0
     }
 
@@ -99,6 +104,7 @@ impl Model for Eager {
         self.work += self.ever_created + self.banks.len() as u64 + stakes.len() as u64;
         let roster = rank(stakes.iter().map(|(&f, &s)| (f, s)).collect(), self.policy.roster_n);
         let in_roster: BTreeSet<FinId> = roster.iter().copied().collect();
+        self.last_roster = in_roster.clone();
 
         let (earner_pool, finalizer_pool) = match self.policy.commission {
             Commission::PerBondToRosterTarget => (pos_total, 0),
@@ -128,6 +134,7 @@ impl Model for Eager {
             let payable = self.policy.payable(earner_pool, total);
             self.burned += (earner_pool - payable) as u128;
             let rewards = self.split(payable, &earners, biggest);
+            self.writes += rewards.iter().filter(|&&r| r > 0).count() as u64;
             for (&(earner, _), &reward) in earners.iter().zip(&rewards) {
                 match earner {
                     Earner::Bond(b) => {
@@ -158,6 +165,7 @@ impl Model for Eager {
             } else {
                 // The roster is sorted biggest first, so the node's remainder goes to index 0.
                 let rewards = self.split(finalizer_pool, &weights, 0);
+                self.writes += weights.len() as u64;
                 for (&(f, _), &reward) in weights.iter().zip(&rewards) {
                     *self.banks.entry(f).or_insert(0) += reward;
                 }
@@ -184,5 +192,9 @@ impl Model for Eager {
 
     fn pay_work(&self) -> u64 {
         self.work
+    }
+
+    fn writes(&self) -> u64 {
+        self.writes
     }
 }

@@ -44,6 +44,7 @@ impl Index {
         assert!(matches!(dust, Dust::ToPool | Dust::Burn), "an index keeps dust in its total or burns it");
         assert!(policy.commission != Commission::PerBondToRosterTarget, "one index needs one rate for every bond");
         assert!(policy.bank_earns != BankEarns::Always, "this model keeps banks outside the index");
+        assert!(policy.idle_bank_counts, "this model counts every bank toward stake");
         assert!(frac_bits < 120, "the index starts at 2^frac_bits and must have room to grow in u128");
         Index {
             policy,

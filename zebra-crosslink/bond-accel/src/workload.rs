@@ -52,6 +52,9 @@ pub struct Spec {
     pub lone_first: Option<u32>,
     /// The first this-many bonds created retarget to a new finalizer in every block.
     pub hoppers: u32,
+    /// One bond of this many zats that retargets to a brand-new finalizer every block: each
+    /// one it lands on joins the roster for a block, gets commission, and leaves an idle bank.
+    pub cycler: Option<u64>,
 }
 
 /// About one block's PoS share at 25 s spacing after the second halving: 3.125 ZEC per 75 s,
@@ -79,6 +82,7 @@ impl Spec {
             staking_days: None,
             lone_first: None,
             hoppers: 0,
+            cycler: None,
         }
     }
 
@@ -93,6 +97,7 @@ impl Spec {
             Spec { blocks: len(2_000), creates_per_block: 3.0, unbonds_per_block: 3.0, ..Spec::base("churn") },
             Spec { blocks: len(2_000), retargets_per_block: 20.0, ..Spec::base("retarget-storm") },
             Spec { blocks: len(2_000), hoppers: 30, ..Spec::base("hoppers") },
+            Spec { blocks: len(2_000), cycler: Some(10_000_000_000_000), ..Spec::base("roster-cycler") },
             Spec { blocks: len(2_000), finalizers: 300, zipf: 0.0, ..Spec::base("finalizer-per-bond") },
             Spec { blocks: len(2_000), slash_every: Some(len(400)), ..Spec::base("slashes") },
             Spec { blocks: len(2_000), lump_every: Some(len(100)), ..Spec::base("lump-payouts") },
@@ -173,6 +178,15 @@ impl Spec {
                         let to = pick_finalizer(&mut rng);
                         active[i].1 = to;
                         actions.push(Action::Retarget { bond: active[i].0, to });
+                    }
+                }
+                if let Some(amount) = self.cycler {
+                    // The cycler is bond id u32::MAX; finalizer ids above `finalizers` are fresh.
+                    let to = self.finalizers + h;
+                    if h == 1 {
+                        actions.push(Action::Create { bond: u32::MAX, amount, finalizer: to });
+                    } else {
+                        actions.push(Action::Retarget { bond: u32::MAX, to });
                     }
                 }
                 let unbonds = if staking_day { count(&mut rng, self.unbonds_per_block) } else { 0 };
