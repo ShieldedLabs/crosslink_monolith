@@ -849,7 +849,7 @@ pub fn viz_gui_init(fake_data: bool, same_every_run: bool) -> VizState {
         let bc_6  = make_bc(seq, bc_5,  bft3,    5, /*bc*/true, /*final*/false);
         let bc_7  = make_bc(seq, bc_6,  bft3,    5, /*bc*/true, /*final*/false);
         let bc_8  = make_bc(seq, bc_7,  bft3,    5, /*bc*/true, /*final*/false);
-        let bc_8  = make_bc(seq, bc_7,  bft3,    5, /*bc*/true, /*final*/false);
+        let bc_8a = make_bc(seq, bc_7,  bft3,    5, /*bc*/false, /*final*/false);
     }
 
     viz_state

@@ -448,7 +448,6 @@ Found with these tools and not yet fixed. Each is a good first task.
   purpose to show it is gone; a clearer form would pass the lint.
 - **Buttons disagree about the pointer.** 14 call sites of `button_ex` ask for the hand
   pointer; every plain `Context::button` asks for none. Pick one rule.
-- **Two block hash labels are drawn on top of each other** in the block map (`overlap`).
 - **At `minspec`, the open "Network Info" panel covers "Jump To Height..."**: it drops
   down over the block map, and in a 640 px window reaches the block map's buttons.
 - 321 of 9,700 lines of code are a second copy of another run of 8 or more lines (`dup`).
