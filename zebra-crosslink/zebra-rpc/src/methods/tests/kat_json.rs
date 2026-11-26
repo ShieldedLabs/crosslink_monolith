@@ -109,13 +109,13 @@ fn kat_json_tfl_recency_status() {
         conflicting_quorums: 1,
         conflicts: vec![ConflictingQuorum {
             height: BftHeight64(9),
-            stored: [0x22; 32],
-            other: [0x33; 32],
+            stored: Blake3Hash([0x22; 32]),
+            other: Blake3Hash([0x33; 32]),
             seen_as: "a fetched decision is for".to_string(),
             other_signers: vec![PubKeyID([0x44; 32])],
         }],
     };
-    assert_eq!(serde_json::to_string(&status).unwrap(), r#"{"now_utc":1700000000,"my_height":42,"my_round":1,"my_step":2,"my_locked_round":-1,"my_valid_round":0,"finalizer_statuses":[["0101010101010101010101010101010101010101010101010101010101010101",{"no_yes_votes_in_my_height":[[1,2],[3,4]],"highest_round_vote":1,"last_seen_new_info_utc":1699999999,"last_direct_connection_utc":1699999998}]],"parked_decision_height":41,"bft_restores":1,"tenderlink_held":false,"conflicting_quorums":1,"conflicts":[{"height":9,"stored":[34,34,34,34,34,34,34,34,34,34,34,34,34,34,34,34,34,34,34,34,34,34,34,34,34,34,34,34,34,34,34,34],"other":[51,51,51,51,51,51,51,51,51,51,51,51,51,51,51,51,51,51,51,51,51,51,51,51,51,51,51,51,51,51,51,51],"seen_as":"a fetched decision is for","other_signers":["4444444444444444444444444444444444444444444444444444444444444444"]}]}"#);
+    assert_eq!(serde_json::to_string(&status).unwrap(), r#"{"now_utc":1700000000,"my_height":42,"my_round":1,"my_step":2,"my_locked_round":-1,"my_valid_round":0,"finalizer_statuses":[["0101010101010101010101010101010101010101010101010101010101010101",{"no_yes_votes_in_my_height":[[1,2],[3,4]],"highest_round_vote":1,"last_seen_new_info_utc":1699999999,"last_direct_connection_utc":1699999998}]],"parked_decision_height":41,"bft_restores":1,"tenderlink_held":false,"conflicting_quorums":1,"conflicts":[{"height":9,"stored":"2222222222222222222222222222222222222222222222222222222222222222","other":"3333333333333333333333333333333333333333333333333333333333333333","seen_as":"a fetched decision is for","other_signers":["4444444444444444444444444444444444444444444444444444444444444444"]}]}"#);
 }
 
 /// The bond object each `wallet_staking_positions` entry is built from (before it adds

@@ -349,7 +349,7 @@ pub(super) fn missing_pow_blocks(read_state: &ReadState) -> Vec<Hash> {
                 tracing::error!(
                     "crosslink: CONFLICTING BFT QUORUM at height {} is still known: this node stored block {}, \
                      and {} block {}. Report this with both block hashes.",
-                    conflict.height, Blake3Hash(conflict.stored), conflict.seen_as, Blake3Hash(conflict.other),
+                    conflict.height, conflict.stored, conflict.seen_as, conflict.other,
                 );
             }
         }
@@ -1780,7 +1780,7 @@ const CONFLICTING_QUORUMS_REMEMBERED: usize = 16;
 fn report_conflicting_quorum(height: BftHeight64, stored: Blake3Hash, certificate: &FatPointerToBftBlock, how: &str) {
     let other = certificate.points_at_block_hash();
     let mut reported = CONFLICTING_QUORUMS_REPORTED.lock().unwrap();
-    if reported.iter().any(|(conflict, _)| (conflict.height, conflict.other) == (height, other.0)) {
+    if reported.iter().any(|(conflict, _)| (conflict.height, conflict.other) == (height, other)) {
         return;
     }
     if reported.len() == CONFLICTING_QUORUMS_REMEMBERED {
@@ -1788,8 +1788,8 @@ fn report_conflicting_quorum(height: BftHeight64, stored: Blake3Hash, certificat
     }
     let conflict = ConflictingQuorum {
         height,
-        stored: stored.0,
-        other: other.0,
+        stored,
+        other,
         seen_as: how.to_string(),
         other_signers: certificate.signatures.iter().map(|signature| signature.pub_key).collect(),
     };
@@ -1799,7 +1799,7 @@ fn report_conflicting_quorum(height: BftHeight64, stored: Blake3Hash, certificat
     // The evidence outlives a restart. A write that fails loses only the evidence: the conflict
     // is still reported, here and in the status.
     if let (Some(db), Ok(db_height)) = (BFT_DB.read().unwrap().as_ref(), BftHeight::try_from(height)) {
-        if let Err(err) = db.write_bft_conflicting_certificate(db_height, other.0, certificate) {
+        if let Err(err) = db.write_bft_conflicting_certificate(db_height, other, certificate) {
             tracing::error!("crosslink: could not store the certificate of the conflicting BFT quorum at height {height}: {err}");
         }
     }
@@ -1933,7 +1933,7 @@ impl BftRunner {
                 }
                 let conflict = ConflictingQuorum {
                     height: BftHeight64::from(height),
-                    stored: stored.0,
+                    stored,
                     other,
                     seen_as: "a certificate kept before this start is for".to_string(),
                     other_signers: certificate.signatures.iter().map(|signature| signature.pub_key).collect(),
@@ -1981,7 +1981,7 @@ impl BftRunner {
             return DecidedCheck::Invalid { why: format!("the fat pointer for BFT height {height} names another block") };
         }
         // Reported already: its certificate was found valid then, so it need not be verified again.
-        if CONFLICTING_QUORUMS_REPORTED.lock().unwrap().iter().any(|(conflict, _)| (conflict.height, conflict.other) == (height, block_hash.0)) {
+        if CONFLICTING_QUORUMS_REPORTED.lock().unwrap().iter().any(|(conflict, _)| (conflict.height, conflict.other) == (height, block_hash)) {
             return DecidedCheck::Conflict;
         }
         let Some(voting) = chain.voting_rosters.get(height.index()).cloned() else {

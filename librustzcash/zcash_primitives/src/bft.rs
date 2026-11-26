@@ -1642,13 +1642,13 @@ pub struct FinalizerRecencyStatus {
 /// A quorum certificate for a block other than the one this node decided at that height: at
 /// least a third of that height's stake signed both. The node keeps the other certificate as
 /// evidence.
-#[derive(Default, Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ConflictingQuorum {
     pub height: BftHeight64,
     /// The block this node decided at `height`.
-    pub stored: [u8; 32],
+    pub stored: Blake3Hash,
     /// The other block.
-    pub other: [u8; 32],
+    pub other: Blake3Hash,
     /// Where this node saw the other certificate.
     pub seen_as: alloc::string::String,
     /// Who signed the other block's certificate.
