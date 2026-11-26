@@ -455,8 +455,6 @@ Found with these tools and not yet fixed. Each is a good first task.
 - **Two block hash labels are drawn on top of each other** in the block map (`overlap`).
 - **At `minspec`, the open "Network Info" panel covers "Jump To Height..."**: it drops
   down over the block map, and in a 640 px window reaches the block map's buttons.
-- **Esc does not close "Jump To Height..." once its text field was pressed.** Its close
-  button does.
 - **A bond's row in "Edit Stake" stays expanded** when the dialog is closed and opened
   again.
 - **"Receive cTAZ" turns grey when pressed and stays so**, with nothing on screen saying

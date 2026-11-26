@@ -1945,8 +1945,9 @@ pub fn ui_left_pane(ui: &mut Context,
                         let id = id("Close This Modal");
 
                         let (clicked, colour, _) = ui.button_ex(false, BUTTON_GREY, id, true, CursorIcon::Default);
-                        if clicked || (ui.input().key_pressed(KEY_ESC) && !ui.nav_enable) {
+                        if clicked || ui.input().key_pressed(KEY_ESC) {
                             ui.modal = Modal::None;
+                            ui.nav_enable = false;
                         }
 
                         // Click background to exit -- the code could be placed farther outside but it is here so it can be gated by `closeable`

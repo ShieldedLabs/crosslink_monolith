@@ -61,3 +61,13 @@ expect_not "40%"
 click "<e831>"
 expect "40%"
 click "Network Info"
+
+# Esc closes the Jump dialog even with its text field pressed and typed into.
+down ctrl
+key j
+up ctrl
+click "Enter PoW height..."
+type 31415
+expect "31415"
+key esc
+expect_not "31415"
