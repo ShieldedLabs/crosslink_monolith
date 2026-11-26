@@ -19,6 +19,16 @@ shot modal_stake
 key esc
 click "Edit Stake"
 shot modal_edit_stake
+# A bond expanded in "Edit Stake" is collapsed again the next time it opens, and a list
+# scrolled down is back at its top. At minspec the list scrolls.
+click "Unknown (raw…"
+expect "Finalizer address unknown"
+move 190 400
+wheel -10
+key esc
+click "Edit Stake"
+expect_not "Finalizer address unknown"
+expect "Staked Bonds"
 key esc
 click "User"
 shot modal_user

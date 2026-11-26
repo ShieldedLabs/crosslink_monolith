@@ -52,6 +52,9 @@ pub struct UiData {
     pub scroll_containers: HashMap<u32, ScrollContainerState>,
 
     pub openables: HashMap<u32, OpenableState>,
+    /// The rows "Edit Stake" expanded or collapsed, put back as they were when it closes, as
+    /// its scroll is.
+    pub edit_stake_openables: Vec<u32>,
 
     pub tooltip_text: String,
     pub tooltip_wrap: Wrap,
@@ -630,6 +633,7 @@ impl HSVA_RGBA for (u8, u8, u8, u8) {
 }
 
 const DEFAULT_AUDIO_VOLUME: f32 = 0.4;
+const EDIT_STAKE_SCROLL: &str = "Edit Stake Scroll Container";
 
 impl Context {
     pub fn new() -> Context { Context { scale: 1f32, zoom: 1f32, dpi_scale: 1f32, global_audio_volume: DEFAULT_AUDIO_VOLUME, left_pane_width: LEFT_PANE_W, right_pane_width: RIGHT_PANE_W, ..Default::default() } }
@@ -1729,6 +1733,11 @@ pub fn finalizer_ratio_bar(ui: &mut Context, data: &mut UiData, bft_status: &wal
     }
 }
 
+fn edit_stake_openable(ui: &mut Context, data: &mut UiData, id: Id, activated: bool, open_by_default: bool) -> bool {
+    if !data.edit_stake_openables.contains(&id.id) { data.edit_stake_openables.push(id.id); }
+    edit_stake_openable(ui, data, id, activated, open_by_default)
+}
+
 pub fn ui_left_pane(ui: &mut Context,
                 wallet_state: Arc<Mutex<WalletState>>,
                 data: &mut UiData,
@@ -1777,6 +1786,12 @@ pub fn ui_left_pane(ui: &mut Context,
     // You can't operate on the miner, so you can't open any modals. // @Todo: maybe you can open Receive?
     if *tab_id == tab_id_miner_wallet {
         ui.modal = Modal::None;
+    }
+    if ui.modal != Modal::Unstake && ui.modal != Modal::Retarget {
+        for open_id in data.edit_stake_openables.drain(..) {
+            data.openables.remove(&open_id);
+        }
+        data.scroll_containers.remove(&id(EDIT_STAKE_SCROLL).id);
     }
     const deemph_mul: f32 = 0.6;
     let grey: (u8, u8, u8, u8) = WHITE.mul(deemph_mul);
@@ -2683,7 +2698,7 @@ pub fn ui_left_pane(ui: &mut Context,
 
                     let can = is_staking_day;
 
-                    let (id, mut clip, mut scroll, content_h, viewport_h, max) = ui.scroll_container(data, id("Edit Stake Scroll Container"), 48.0);
+                    let (id, mut clip, mut scroll, content_h, viewport_h, max) = ui.scroll_container(data, id(EDIT_STAKE_SCROLL), 48.0);
                     if (staked_roster_unbonded.len() + staked_roster_bonded.len()) == 0 {
                         clip = ClipMode::None;
                         *scroll = 0.0;
@@ -2740,7 +2755,7 @@ pub fn ui_left_pane(ui: &mut Context,
                                     ui.text(frame_strf!(data, "{} cTAZ", str_from_ctaz(total_unbonded)), TextDecl { font: Mono, colour, h: ui.scale(TEXT_BODY), align: AlignX::Right, ..TextDecl });
                                 }
 
-                                if ui.openable(data, id, activated, true) {
+                                if edit_stake_openable(ui, data, id, activated, true) {
                                     for &(bond_key, finalizer, initial) in &staked_roster_unbonded {
                                         let index: u32 = {
                                             use std::hash::{Hash, Hasher};
@@ -2888,7 +2903,7 @@ pub fn ui_left_pane(ui: &mut Context,
                                 finalizer_ratio_bar(ui, data, bft_status, &bonded_finalizers, total_bonded, height, seconds_since_connected, &filters, ui::id("Left Pane Ratio Bar"), true);
 
 
-                                if ui.openable(data, id, activated, true) {
+                                if edit_stake_openable(ui, data, id, activated, true) {
                                     let mut prev_finalizer:   Option<[u8; 32]> = None;
                                     let mut open_finalizer:   bool = false;
                                     for (bond_i, &(bond_key, finalizer, initial)) in staked_roster_bonded.iter().enumerate() {
@@ -3008,7 +3023,7 @@ pub fn ui_left_pane(ui: &mut Context,
                                             if is_hovered {
                                                 data.hovered_finalizer_pk = finalizer;
                                             }
-                                            open_finalizer = ui.openable(data, id, activated, false);
+                                            open_finalizer = edit_stake_openable(ui, data, id, activated, false);
                                         }
 
                                         if !open_finalizer {
