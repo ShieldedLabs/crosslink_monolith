@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use zcash_primitives::bft::{finalizer_key_from_seed, FinalizerAddress, PubKeyID};
+use zcash_primitives::bft::{finalizer_key_from_seed, BftHeight64, FinalizerAddress, PubKeyID};
 use zebra_chain::parameters::{SlashForkConfig, SlashForkSchedule};
 use zebrad::config::ZebradConfig;
 
@@ -59,12 +59,12 @@ fn slashfork_address_and_legacy_key_are_consensus_equivalent() {
             assert_eq!(
                 zebra_state::new_network::bft::namespace_for_bft_height(
                     signed_schedule.rules(),
-                    height,
+                    BftHeight64(height),
                     strict_quorum,
                 ),
                 zebra_state::new_network::bft::namespace_for_bft_height(
                     legacy_schedule.rules(),
-                    height,
+                    BftHeight64(height),
                     strict_quorum,
                 ),
             );

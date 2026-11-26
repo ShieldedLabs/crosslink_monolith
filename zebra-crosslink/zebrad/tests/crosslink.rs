@@ -6,6 +6,7 @@ use chrono::{DateTime, Utc};
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use zcash_keys::address::Address;
+use zcash_primitives::bft::{BftHeight, BftHeight64, BlockHeight64};
 use zebra_chain::{
     block::{
         merkle, Block, BftBlock, BftBlockAndFatPointerToIt, ChainHistoryBlockTxAuthCommitmentHash,
@@ -826,8 +827,8 @@ fn crosslink_kat_signed_featurenet_upgrade_2_scene() {
     let params = HARNESS_PARAMETERS;
     let rule = SlashForkConfig {
         // Config parsing wants the activation to start a staking day.
-        pow_activation_height: 2 * u64::from(zcash_primitives::transaction::STAKING_PERIOD),
-        bft_certificate_height: 2,
+        pow_activation_height: BlockHeight64(2 * u64::from(zcash_primitives::transaction::STAKING_PERIOD)),
+        bft_certificate_height: BftHeight64(2),
         terminated_finalizers: vec![PubKeyID([0x5a; 32])],
     };
     let node_config = format!(
@@ -857,7 +858,7 @@ fn crosslink_kat_signed_featurenet_upgrade_2_scene() {
     let seed = synthetic_finalizer_seed(SUPPLIED_FINALIZER);
     let signing_key = zebra_crosslink::rng_private_public_key_from_address(seed.as_bytes()).0;
     let decide = |block: BftBlock, namespace: &[u8; 32]| {
-        let height = u64::from(block.height);
+        let height = BftHeight64::from(block.height).0;
         let fat_ptr = signed_fat_pointer(&block, height, 0, &[seed.as_bytes()], namespace);
         let sigs = bft_proposal_sigs(&signing_key, &block, 0, -1, namespace);
         (BftBlockAndFatPointerToItWrap(BftBlockAndFatPointerToIt { block, fat_ptr }), sigs)
@@ -866,11 +867,11 @@ fn crosslink_kat_signed_featurenet_upgrade_2_scene() {
     // The genesis is decided by construction: an empty certificate at round 0, no proposal.
     let bft0 = {
         let block = bft_proposal(&params, 0, FatPointerToBftBlock::null(), 0, &pow[1..4]);
-        BftBlockAndFatPointerToItWrap(BftBlockAndFatPointerToIt::from_parts(block, 0, 0, &[]))
+        BftBlockAndFatPointerToItWrap(BftBlockAndFatPointerToIt::from_parts(block, BftHeight64(0), 0, &[]))
     };
-    let namespace_1 = namespace_for_bft_height(std::slice::from_ref(&rule), 1, true);
+    let namespace_1 = namespace_for_bft_height(std::slice::from_ref(&rule), BftHeight64(1), true);
     let (bft1, sigs1) = decide(bft_proposal(&params, 1, bft0.0.fat_ptr.clone(), 0, &pow[2..5]), &namespace_1);
-    let namespace_2 = namespace_for_bft_height(std::slice::from_ref(&rule), 2, true);
+    let namespace_2 = namespace_for_bft_height(std::slice::from_ref(&rule), BftHeight64(2), true);
     let (bft2, sigs2) = {
         let mut block = bft_proposal(&params, 2, bft1.0.fat_ptr.clone(), 0, &pow[3..6]);
         block.do_not_include_until_bc_height = rule.pow_activation_height;
@@ -1576,18 +1577,18 @@ fn pos_from_headers(
 ) -> BftBlockAndFatPointerToItWrap {
     let block = BftBlock {
         version: 1,
-        height: bft_height,
+        height: BftHeight(bft_height),
         previous_block_fat_ptr: parent_fat_ptr,
         headers: pow_blocks
             .iter()
             .map(|b| zebra_crosslink::bc_hdr_to_lrz(b.header.as_ref()))
             .collect(),
         slashforks: Vec::new(),
-        do_not_include_until_bc_height: 0,
+        do_not_include_until_bc_height: BlockHeight64(0),
     };
     BftBlockAndFatPointerToItWrap(BftBlockAndFatPointerToIt::from_parts(
         block,
-        bft_height.into(),
+        BftHeight64::from(BftHeight(bft_height)),
         1,
         &[],
     ))
@@ -1739,7 +1740,7 @@ fn crosslink_reject_pos_block_that_raises_do_not_include_without_a_slashfork() {
     let with_do_not_include = |do_not_include: u64| {
         let mut block = create_pos_and_ptr_to_finalize_pow_at_round(*pos_h, fat_ptr.clone(), &pow[5..8], 1, &[]).0.block;
         block.version = LATEST;
-        block.do_not_include_until_bc_height = do_not_include;
+        block.do_not_include_until_bc_height = BlockHeight64(do_not_include);
         let seed = synthetic_finalizer_seed(SUPPLIED_FINALIZER);
         let fat_ptr = signed_fat_pointer(&block, u64::from(*pos_h), 1, &[seed.as_bytes()], &[0; 32]);
         BftBlockAndFatPointerToItWrap(BftBlockAndFatPointerToIt { block, fat_ptr })
@@ -1780,8 +1781,8 @@ fn configured_slashfork_scene(configured: bool) {
     let terminated = PubKeyID([0x5a; 32]);
     let rule = SlashForkConfig {
         // Config parsing wants the activation to start a staking day.
-        pow_activation_height: 2 * u64::from(zcash_primitives::transaction::STAKING_PERIOD),
-        bft_certificate_height: 1,
+        pow_activation_height: BlockHeight64(2 * u64::from(zcash_primitives::transaction::STAKING_PERIOD)),
+        bft_certificate_height: BftHeight64(1),
         terminated_finalizers: vec![terminated],
     };
     let mut tf = if configured {
@@ -1808,8 +1809,8 @@ fn configured_slashfork_scene(configured: bool) {
         let height = u64::from(*pos_h);
         let mut block = create_pos_and_ptr_to_finalize_pow_at_round(*pos_h, fat_ptr.clone(), &pow[5..8], 1, &[]).0.block;
         block.version = LATEST;
-        block.do_not_include_until_bc_height = slashforks.last().map_or(0, |rule| rule.pow_activation_height);
-        let namespace = namespace_for_bft_height(&slashforks, height, false);
+        block.do_not_include_until_bc_height = slashforks.last().map_or(BlockHeight64(0), |rule| rule.pow_activation_height);
+        let namespace = namespace_for_bft_height(&slashforks, BftHeight64(height), false);
         block.slashforks = slashforks;
         let seed = synthetic_finalizer_seed(SUPPLIED_FINALIZER);
         let fat_ptr = signed_fat_pointer(&block, height, 1, &[seed.as_bytes()], &namespace);
@@ -2193,8 +2194,8 @@ fn pos_on_a_snapshot_nobody_holds(tail: &[Arc<Block>], snapshot: [u8; 32], bits:
         }
         headers[i].prev_block = if i == 0 { BcBlockHash(snapshot) } else { BcBlockHash::from_header_data(&headers[i - 1]) };
     }
-    let block = BftBlock::new(&HARNESS_PARAMETERS, 2, 0, FatPointerToBftBlock::null(), headers, Vec::new(), 0).expect("sigma linked headers");
-    BftBlockAndFatPointerToItWrap(BftBlockAndFatPointerToIt::from_parts(block, 0, 0, &[]))
+    let block = BftBlock::new(&HARNESS_PARAMETERS, 2, BftHeight(0), FatPointerToBftBlock::null(), headers, Vec::new(), BlockHeight64(0)).expect("sigma linked headers");
+    BftBlockAndFatPointerToItWrap(BftBlockAndFatPointerToIt::from_parts(block, BftHeight64(0), 0, &[]))
 }
 
 /// Proposals naming snapshots that do not exist cannot stall PoW sync. Each one this node
@@ -3808,11 +3809,11 @@ fn create_pos_and_ptr_to_finalize_pow_at_round(
     let block = BftBlock::new(
         &HARNESS_PARAMETERS,
         1,
-        bft_height,
+        BftHeight(bft_height),
         parent_fat_ptr,
         hdrs,
         Vec::new(),
-        0,
+        BlockHeight64(0),
     )
     .expect("valid PoS block");
 
@@ -3822,7 +3823,7 @@ fn create_pos_and_ptr_to_finalize_pow_at_round(
         vote_signature: [0xbcu8; 64],
     };
 
-    BftBlockAndFatPointerToItWrap(BftBlockAndFatPointerToIt::from_parts(block, bft_height.into(), round, sigs))
+    BftBlockAndFatPointerToItWrap(BftBlockAndFatPointerToIt::from_parts(block, BftHeight64::from(BftHeight(bft_height)), round, sigs))
 }
 
 /// `next_pos_at_round` at round 1; see `create_pos_and_ptr_to_finalize_pow`.
@@ -3864,7 +3865,7 @@ fn bft_proposal(
     tail: &[Arc<Block>],
 ) -> BftBlock {
     let headers = tail.iter().map(|b| zebra_crosslink::bc_hdr_to_lrz(b.header.as_ref())).collect();
-    BftBlock::new(params, 2, bft_height, parent, headers, Vec::new(), parent_do_not_include).expect("a proposal over sigma linked headers")
+    BftBlock::new(params, 2, BftHeight(bft_height), parent, headers, Vec::new(), BlockHeight64(parent_do_not_include)).expect("a proposal over sigma linked headers")
 }
 
 /// The bytes a proposer sends for `block`: what tenderlink carries as the proposal value.
@@ -3883,7 +3884,7 @@ fn signed_fat_pointer(
     finalizer_seeds: &[&[u8]],
     vote_namespace: &[u8; 32],
 ) -> FatPointerToBftBlock {
-    let unsigned = FatPointerToBftBlock::from_parts(block.blake3_hash(), height, round, &[]);
+    let unsigned = FatPointerToBftBlock::from_parts(block.blake3_hash(), BftHeight64(height), round, &[]);
     certificate_over(unsigned.vote_for_block_without_finalizer_public_key, finalizer_seeds, vote_namespace)
 }
 
@@ -4833,7 +4834,7 @@ fn withdrawal_finality_scene(finalized_before_withdrawal: bool, upgrade_4: bool)
             0 => Vec::new(),
             bft_height => {
                 let strict = zebra_state::new_network::bft::strict_quorum_at(&network, previous_snapshot.map(zebra_chain::block::Height));
-                let namespace = zebra_state::new_network::bft::namespace_for_bft_height(&[], bft_height.into(), strict);
+                let namespace = zebra_state::new_network::bft::namespace_for_bft_height(&[], BftHeight64::from(BftHeight(bft_height)), strict);
                 let seed = synthetic_finalizer_seed(SUPPLIED_FINALIZER);
                 bft.0.fat_ptr = signed_fat_pointer(&bft.0.block, bft_height.into(), 0, &[seed.as_bytes()], &namespace);
                 bft_proposal_sigs(&signing_key, &bft.0.block, 0, -1, &namespace)
@@ -5392,7 +5393,7 @@ impl BftRoundsScene {
 
     /// A valid height-1 proposal, on the genesis, finalizing `snapshot`.
     fn height_1_proposal(&self, snapshot: u32) -> BftBlock {
-        let parent = FatPointerToBftBlock::from_parts(self.genesis().blake3_hash(), 0, 0, &[]);
+        let parent = FatPointerToBftBlock::from_parts(self.genesis().blake3_hash(), BftHeight64(0), 0, &[]);
         bft_proposal(&BFT_ROUNDS_PARAMETERS, 1, parent, 0, &self.tail_above(snapshot))
     }
 }
@@ -5519,7 +5520,7 @@ fn scene_certificate(scene: &BftRoundsScene, block: &BftBlock, height: u64) -> F
 }
 
 fn bft_rounds_decisions(scene: &BftRoundsScene, first_snapshot: u32, n: u64) -> Vec<SceneDecision> {
-    let mut parent = FatPointerToBftBlock::from_parts(scene.genesis().blake3_hash(), 0, 0, &[]);
+    let mut parent = FatPointerToBftBlock::from_parts(scene.genesis().blake3_hash(), BftHeight64(0), 0, &[]);
     let mut decided = Vec::new();
     for height in 1..=n {
         let snapshot = first_snapshot + u32::try_from(height - 1).expect("a small height");
@@ -5872,7 +5873,7 @@ fn decision_at_a_decided_height_scene(test_name: &'static str, sent: AtDecidedHe
     let other = bft_proposal(&BFT_ROUNDS_PARAMETERS, 2, decided[0].2.clone(), 0, &scene.tail_above(30));
     let (block, fat_ptr) = match sent {
         AtDecidedHeight::Conflicting => (other.clone(), scene_certificate(&scene, &other, 2)),
-        AtDecidedHeight::Unsigned => (other.clone(), FatPointerToBftBlock::from_parts(other.blake3_hash(), 2, 0, &[])),
+        AtDecidedHeight::Unsigned => (other.clone(), FatPointerToBftBlock::from_parts(other.blake3_hash(), BftHeight64(2), 0, &[])),
         AtDecidedHeight::Same => (decided[1].1.clone(), decided[1].2.clone()),
     };
     if as_import {
@@ -5942,7 +5943,7 @@ fn fetched_decision_on_a_made_up_snapshot_scene(test_name: &'static str, bad_pee
     let mut tf = TF::new(&BFT_ROUNDS_PARAMETERS);
     let mut scene = bft_rounds_scene(&mut tf, &[false]);
     tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
-    let genesis = FatPointerToBftBlock::from_parts(scene.genesis().blake3_hash(), 0, 0, &[]);
+    let genesis = FatPointerToBftBlock::from_parts(scene.genesis().blake3_hash(), BftHeight64(0), 0, &[]);
     let sigma = BFT_ROUNDS_PARAMETERS.bc_confirmation_depth_sigma;
     let miner = scene.miner.clone();
     let mut made_up_gen = scene.gen.clone();
@@ -5959,7 +5960,7 @@ fn fetched_decision_on_a_made_up_snapshot_scene(test_name: &'static str, bad_pee
         let other = Address::Transparent(zcash_transparent::address::TransparentAddress::PublicKeyHash([9u8; 20]));
         let made_up: Vec<Arc<Block>> = (0..1 + sigma).map(|_| made_up_gen.next_block(&other)).collect();
         let bogus = bft_proposal(&BFT_ROUNDS_PARAMETERS, 1, genesis, 0, &made_up[1..]);
-        let bogus_fat_ptr = FatPointerToBftBlock::from_parts(bogus.blake3_hash(), 1, 0, &[]);
+        let bogus_fat_ptr = FatPointerToBftBlock::from_parts(bogus.blake3_hash(), BftHeight64(1), 0, &[]);
         tf.push_instr_recv_stp_packet(&bft_sync::bft_status_packet(3), BAD, 0);
         tf.push_instr_recv_stp_packet(&decision_packet(&bogus, &bogus_fat_ptr), BAD, 0);
         tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
@@ -6000,7 +6001,7 @@ fn crosslink_load_pos_with_an_unknown_snapshot_is_refused_not_parked() {
     // A snapshot and its sigma headers above the node's tip, never loaded.
     let (miner, gen) = (scene.miner.clone(), &mut scene.gen);
     let unheld: Vec<Arc<Block>> = (0..1 + BFT_ROUNDS_PARAMETERS.bc_confirmation_depth_sigma).map(|_| gen.next_block(&miner)).collect();
-    let genesis = FatPointerToBftBlock::from_parts(scene.genesis().blake3_hash(), 0, 0, &[]);
+    let genesis = FatPointerToBftBlock::from_parts(scene.genesis().blake3_hash(), BftHeight64(0), 0, &[]);
     let block = bft_proposal(&BFT_ROUNDS_PARAMETERS, 1, genesis, 0, &unheld[1..]);
     let fat_ptr = scene_certificate(&scene, &block, 1);
     push_scene_decision(&mut tf, &(1, block, fat_ptr, Vec::new()), SHOULD_FAIL);
@@ -6032,7 +6033,7 @@ fn crosslink_bft_engine_holding_a_conflicting_quorum_takes_the_stored_decision_a
     // Four blocks above the node's tip, never loaded: A's snapshot and its sigma headers.
     let (miner, gen) = (scene.miner.clone(), &mut scene.gen);
     let unheld: Vec<Arc<Block>> = (0..1 + BFT_ROUNDS_PARAMETERS.bc_confirmation_depth_sigma).map(|_| gen.next_block(&miner)).collect();
-    let genesis = FatPointerToBftBlock::from_parts(scene.genesis().blake3_hash(), 0, 0, &[]);
+    let genesis = FatPointerToBftBlock::from_parts(scene.genesis().blake3_hash(), BftHeight64(0), 0, &[]);
     let value_a = bft_proposal_value(&bft_proposal(&BFT_ROUNDS_PARAMETERS, 1, genesis, 0, &unheld[1..]));
     let id_a = bft_value_id(&value_a);
     let decided_b = bft_rounds_decisions(&scene, 20, 1);
@@ -6155,7 +6156,7 @@ fn crosslink_bft_decision_whose_snapshot_was_dropped_is_parked_not_aborted() {
     for block in &side {
         tf.push_instr_load_pow(block, 0);
     }
-    let parent = FatPointerToBftBlock::from_parts(scene.genesis().blake3_hash(), 0, 0, &[]);
+    let parent = FatPointerToBftBlock::from_parts(scene.genesis().blake3_hash(), BftHeight64(0), 0, &[]);
     let value = bft_proposal_value(&bft_proposal(&BFT_ROUNDS_PARAMETERS, 1, parent, 0, &side[1..4]));
     let id = bft_value_id(&value);
 
@@ -6426,7 +6427,7 @@ impl TwelveSeats {
 
     /// A valid height-1 proposal, on the genesis, finalizing `snapshot`.
     fn height_1_proposal(&self, snapshot: u32) -> BftBlock {
-        let parent = FatPointerToBftBlock::from_parts(self.genesis().blake3_hash(), 0, 0, &[]);
+        let parent = FatPointerToBftBlock::from_parts(self.genesis().blake3_hash(), BftHeight64(0), 0, &[]);
         bft_proposal(&TWELVE_SEATS_PARAMETERS, 1, parent, 0, &self.tail_above(snapshot))
     }
 
@@ -6539,7 +6540,7 @@ fn fat_pointer_certificates_across_featurenet_upgrade_2(upgrade: Option<u32>) {
 
     // Height 1's roster is the stake at height 20, at or above the upgrade when it is scheduled.
     let strict = upgrade.is_some();
-    let namespace = zebra_state::new_network::bft::namespace_for_bft_height(&[], 1, strict);
+    let namespace = zebra_state::new_network::bft::namespace_for_bft_height(&[], BftHeight64(1), strict);
     let seeds = scene.seeds(11);
     let seeds: Vec<&[u8]> = seeds.iter().map(|seed| seed.as_bytes()).collect();
     let template = |height: u64, round_bits: u32| -> [u8; 44] {
@@ -6600,7 +6601,7 @@ fn fat_pointer_certificates_across_featurenet_upgrade_2(upgrade: Option<u32>) {
     // A height-2 proposal citing height 1 by hash, with forged signatures or with a certificate.
     let height_2 = |previous: FatPointerToBftBlock| {
         let block = bft_proposal(&TWELVE_SEATS_PARAMETERS, 2, previous, 0, &scene.tail_above(60));
-        BftBlockAndFatPointerToItWrap(BftBlockAndFatPointerToIt::from_parts(block, 2, 0, &[]))
+        BftBlockAndFatPointerToItWrap(BftBlockAndFatPointerToIt::from_parts(block, BftHeight64(2), 0, &[]))
     };
     tf.push_instr_check_pos(&height_2(forged), if strict { SHOULD_FAIL } else { 0 });
     tf.push_instr_check_pos(&height_2(honest), 0);
@@ -6656,7 +6657,7 @@ fn fat_pointer_binding_on_a_roster_across_featurenet_upgrade_2(upgrade: Option<u
 
     // Height 1's roster is the stake at height 20, at or above the upgrade when it is scheduled.
     let strict = upgrade.is_some();
-    let namespace = zebra_state::new_network::bft::namespace_for_bft_height(&[], 1, strict);
+    let namespace = zebra_state::new_network::bft::namespace_for_bft_height(&[], BftHeight64(1), strict);
     let seeds = scene.seeds(10);
     let seeds: Vec<&[u8]> = seeds.iter().map(|seed| seed.as_bytes()).collect();
     let honest = signed_fat_pointer(&block_1, 1, 0, &seeds[..9], &namespace);
@@ -6890,7 +6891,7 @@ fn crosslink_load_pos_refuses_a_genesis_that_is_not_the_chains() {
         .map(|h| pow.iter().find(|b| b.coinbase_height().map(|bh| bh.0) == Some(h)).expect("loaded").clone())
         .collect();
     let fake = bft_proposal(&BFT_ROUNDS_PARAMETERS, 0, FatPointerToBftBlock::null(), 0, &tail);
-    let fat_ptr = FatPointerToBftBlock::from_parts(fake.blake3_hash(), 0, 0, &[]);
+    let fat_ptr = FatPointerToBftBlock::from_parts(fake.blake3_hash(), BftHeight64(0), 0, &[]);
     let data = BftBlockAndFatPointerToItWrap(BftBlockAndFatPointerToIt { block: fake, fat_ptr });
 
     tf.push_instr_load_pos_signed(&data, &[], -1, SHOULD_FAIL);
@@ -6971,7 +6972,7 @@ fn next_signed_pos(cur_bft_height: &mut u32, cur_fat_ptr: &mut FatPointerToBftBl
 /// names with no valid round. The genesis is not proposed, so it carries none.
 fn push_decided_pos(tf: &mut TF, bft: &BftBlockAndFatPointerToItWrap, flags: u32) {
     let sigs = match bft.0.block.height {
-        0 => Vec::new(),
+        BftHeight(0) => Vec::new(),
         _ => {
             let round = u32::try_from(bft.0.fat_ptr.get_vote_template().round).expect("a decided round is not negative");
             let signing_key = zebra_crosslink::rng_private_public_key_from_address(synthetic_finalizer_seed(SUPPLIED_FINALIZER).as_bytes()).0;

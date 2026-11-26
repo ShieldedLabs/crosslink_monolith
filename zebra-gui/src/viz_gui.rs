@@ -4,6 +4,7 @@ use std::{collections::HashMap, hash::Hash, sync::Mutex};
 
 use chrono::{DateTime, Utc};
 use wallet::BlockHeight;
+use wallet::bft::{BftHeight, BftHeight64, BlockHeight64};
 // use twox_hash::XxHash3_64;
 use crate::{keys::*, BTN_LEFT, BTN_MIDDLE, BTN_RIGHT};
 
@@ -72,18 +73,18 @@ pub struct PowBlockInspection {
 pub struct BftBlockInspection {
     pub hash: Hash32,
     pub version: u32,
-    pub height: u32,
+    pub height: BftHeight,
     pub previous_hash: Hash32,
     pub finalization_candidate_height: u32,
-    pub do_not_include_until_bc_height: u64,
+    pub do_not_include_until_bc_height: BlockHeight64,
     pub slashforks: Vec<SlashForkInspection>,
     pub pow_headers: Vec<BftPowHeaderInspection>,
 }
 
 #[derive(Clone, Debug)]
 pub struct SlashForkInspection {
-    pub pow_activation_height: u64,
-    pub bft_certificate_height: u64,
+    pub pow_activation_height: BlockHeight64,
+    pub bft_certificate_height: BftHeight64,
     pub terminated_finalizers: Vec<Hash32>,
 }
 
@@ -132,7 +133,7 @@ impl BlockInspection {
                 s.push_str(&format!("  Version: {}\n", bft.version));
                 s.push_str(&format!("  Height: {}\n", bft.height));
                 s.push_str(&format!("  Previous: {}\n", bft.previous_hash));
-                if bft.do_not_include_until_bc_height > 0 {
+                if bft.do_not_include_until_bc_height > BlockHeight64(0) {
                     s.push_str(&format!("  Do not include until BC height: {}\n", bft.do_not_include_until_bc_height));
                 }
                 for hf in &bft.slashforks {

@@ -1250,9 +1250,9 @@ struct BftFuzz {
 fn bft_fuzz_block(parent: &FatPointerToBftBlock, height: u32, headers: &[Arc<Block>], version: u32, do_not_include: u64) -> BftBlockAndFatPointerToItWrap {
     let mut block = create_pos_and_ptr_to_finalize_pow_at_round(height, parent.clone(), headers, 1, &[]).0.block;
     block.version = version;
-    block.do_not_include_until_bc_height = do_not_include;
+    block.do_not_include_until_bc_height = BlockHeight64(do_not_include);
     if height == 0 {
-        return BftBlockAndFatPointerToItWrap(BftBlockAndFatPointerToIt::from_parts(block, 0, 1, &[]));
+        return BftBlockAndFatPointerToItWrap(BftBlockAndFatPointerToIt::from_parts(block, BftHeight64(0), 1, &[]));
     }
     let seed = synthetic_finalizer_seed(SUPPLIED_FINALIZER);
     let fat_ptr = signed_fat_pointer(&block, u64::from(height), 1, &[seed.as_bytes()], &[0; 32]);
@@ -1514,15 +1514,15 @@ impl EngineFuzz {
         let mut noise = Choices::from_seed(noise_seed, 4096);
         let roster_n = self.scene.member_pub_keys.len();
         let mut packet = match c.below(5) {
-            0 => status_packet_needing_everything(self.height, self.round, roster_n),
+            0 => status_packet_needing_everything(BftHeight64(self.height), self.round, roster_n),
             1 => {
                 let value_id = if c.below(2) == 0 { ValueId::NIL } else { ValueId(std::array::from_fn(|_| noise.byte())) };
-                vote_packet(&key, c.below(roster_n) as u16, c.below(2) == 0, self.height, self.round, value_id, &[0; 32])
+                vote_packet(&key, c.below(roster_n) as u16, c.below(2) == 0, BftHeight64(self.height), self.round, value_id, &[0; 32])
             }
             2 => {
                 let value: Vec<u8> = (0..1 + c.below(3000)).map(|_| noise.byte()).collect();
                 let value_id = ValueId(bft_value_id(&value));
-                let mut chunks = proposal_chunk_packets(&key, &value, value_id, self.height, self.round, -1, &[0; 32], roster_n);
+                let mut chunks = proposal_chunk_packets(&key, &value, value_id, BftHeight64(self.height), self.round, -1, &[0; 32], roster_n);
                 chunks.swap_remove(c.below(chunks.len()))
             }
             3 => id_hello_packet(&key, &[0x5f; 64]),
@@ -2182,7 +2182,7 @@ fn generate_engine(c: &mut Choices) -> Vec<u8> {
     let zcash_primitives::bft::BftBootstrap::FromChain { roster_height, .. } = BFT_ROUNDS_PARAMETERS.bootstrap else {
         unreachable!("the BFT rounds scenes bootstrap from the chain")
     };
-    let parent = FatPointerToBftBlock::from_parts(scene.genesis().blake3_hash(), 0, 0, &[]);
+    let parent = FatPointerToBftBlock::from_parts(scene.genesis().blake3_hash(), BftHeight64(0), 0, &[]);
     // The scene loads only best-chain blocks, so they are the chain from genesis + 1 on.
     let bytes = tf.write_to_bytes();
     let mut main: Vec<Option<Arc<Block>>> = vec![None];

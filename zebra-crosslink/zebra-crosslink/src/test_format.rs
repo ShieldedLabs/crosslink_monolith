@@ -97,7 +97,7 @@ pub const TF_BFT_ANY_STEP: u64 = 0xff;
 pub fn bft_proposal_sigs(signing_key: &ed25519_zebra::SigningKey, block: &BftBlock, round: u32, valid_round: i64, vote_namespace: &[u8; 32]) -> Vec<TMSig> {
     let value = block.zcash_serialize_to_vec().expect("a BFT block serializes");
     let value_id = tenderlink::ValueId(block.blake3_hash().0);
-    tenderlink::proposal_chunk_sigs(signing_key, &value, value_id, u64::from(block.height), round, valid_round, vote_namespace)
+    tenderlink::proposal_chunk_sigs(signing_key, &value, value_id, BftHeight64::from(block.height), round, valid_round, vote_namespace)
 }
 /// The node's own finalizer identity seed, unless a test's node config names one.
 pub const TEST_NODE_FINALIZER_SEED: &str = "crosslink test node finalizer";
@@ -121,7 +121,7 @@ pub fn bft_proposer(members: &[([u8; 32], u64)], active_roster_max_n: usize, hei
         .map(|&(pub_key, voting_power)| zcash_primitives::transaction::RosterMember { pub_key: PubKeyID(pub_key), voting_power, ..Default::default() })
         .collect();
     let roster = zebra_state::new_network::bft::tenderlink_roster_from_internal(&members, &Default::default());
-    let proposer_i = tenderlink::proposer_index(&HashKeys::default(), &roster, active_roster_max_n, height, round)?;
+    let proposer_i = tenderlink::proposer_index(&HashKeys::default(), &roster, active_roster_max_n, BftHeight64(height), round)?;
     Some(roster[proposer_i].pub_key.0)
 }
 
@@ -1846,7 +1846,7 @@ pub(crate) async fn handle_instr(
                 if bits & TF_BFT_WRONG_NAMESPACE != 0 {
                     namespace[0] ^= 1;
                 }
-                Ok(tenderlink::vote_packet(&key, roster_i as u16, is_precommit, height, round, value_id, &namespace))
+                Ok(tenderlink::vote_packet(&key, roster_i as u16, is_precommit, BftHeight64(height), round, value_id, &namespace))
             });
             match packet {
                 Err(err) => test_check_outcome(false, false, &format!("BFT_RECV_VOTE: {err}")),
@@ -1876,7 +1876,7 @@ pub(crate) async fn handle_instr(
                     let value_id = tenderlink::value_id_of(&view.hash_keys, &value);
                     TEST_BFT_DELIVERED.lock().unwrap().push(((height, round), value_id));
                     let packets: Vec<Vec<u8>> = tenderlink::proposal_chunk_packets(
-                        &key, &value, value_id, height, round, valid_round, &view.vote_namespace, view.roster.len(),
+                        &key, &value, value_id, BftHeight64(height), round, valid_round, &view.vote_namespace, view.roster.len(),
                     )
                     .into_iter()
                     .enumerate()
@@ -1931,7 +1931,7 @@ pub(crate) async fn handle_instr(
                     tenderlink::TMStep::Prevote => 1,
                     tenderlink::TMStep::Precommit => 2,
                 };
-                let holds = view.height == height && view.round == round && (step == TF_BFT_ANY_STEP || step == actual_step);
+                let holds = view.height == BftHeight64(height) && view.round == round && (step == TF_BFT_ANY_STEP || step == actual_step);
                 test_check(flags, holds, &format!(
                     "BFT step: expected {height}.{round} step {step}, the engine is at {}.{} {:?}",
                     view.height, view.round, view.step,
@@ -1950,13 +1950,13 @@ pub(crate) async fn handle_instr(
                     let sent = TEST_BFT_SENT.lock().unwrap().iter().any(|sent| match *sent {
                         tenderlink::SentConsensus::Vote { is_precommit, height: h, round: r, value_id, roster_i } => {
                             kind == u64::from(is_precommit)
-                                && (h, r) == (height, round)
+                                && (h, r) == (BftHeight64(height), round)
                                 && value_id == wanted
                                 && node_i == Some(usize::from(roster_i))
                         }
                         tenderlink::SentConsensus::ProposalChunk { height: h, round: r, proposal_id, .. } => {
                             kind == 2
-                                && (h, r) == (height, round)
+                                && (h, r) == (BftHeight64(height), round)
                                 && (value_id.is_none() || proposal_id == wanted)
                                 && node_proposes
                         }
@@ -2624,7 +2624,7 @@ fn node_roster_index(internal_handle: &TFLServiceHandle, view: &tenderlink::Engi
 }
 
 fn view_proposer(view: &tenderlink::EngineView, height: u64, round: u32) -> Option<usize> {
-    tenderlink::proposer_index(&view.hash_keys, &view.roster, view.active_roster_max_n, height, round)
+    tenderlink::proposer_index(&view.hash_keys, &view.roster, view.active_roster_max_n, BftHeight64(height), round)
 }
 
 /// The last engine view the harness saw at each height. A round's proposer, and a finalizer's
@@ -2634,10 +2634,10 @@ static TEST_BFT_HEIGHT_VIEWS: Mutex<Vec<tenderlink::EngineView>> = Mutex::new(Ve
 /// The engine view for `height`: `view` when it is at that height, otherwise the last one the
 /// harness saw there.
 fn view_at_height(view: &tenderlink::EngineView, height: u64) -> Option<tenderlink::EngineView> {
-    if view.height == height {
+    if view.height == BftHeight64(height) {
         return Some(view.clone());
     }
-    TEST_BFT_HEIGHT_VIEWS.lock().unwrap().iter().find(|seen| seen.height == height).cloned()
+    TEST_BFT_HEIGHT_VIEWS.lock().unwrap().iter().find(|seen| seen.height == BftHeight64(height)).cloned()
 }
 
 /// Whether the node was the proposer of `height` and `round`.
@@ -2655,7 +2655,7 @@ fn node_proposal_id(internal_handle: &TFLServiceHandle, view: &tenderlink::Engin
         return None;
     }
     TEST_BFT_SENT.lock().unwrap().iter().find_map(|sent| match *sent {
-        tenderlink::SentConsensus::ProposalChunk { height: h, round: r, proposal_id, .. } if (h, r) == (height, round) => Some(proposal_id),
+        tenderlink::SentConsensus::ProposalChunk { height: h, round: r, proposal_id, .. } if (h, r) == (BftHeight64(height), round) => Some(proposal_id),
         _ => None,
     })
 }
@@ -2937,7 +2937,7 @@ fn record_bft_sent() {
 #[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
 pub struct NodeVote {
     is_precommit: bool,
-    height: u64,
+    height: BftHeight64,
     round: u32,
     /// Tenderlink's value id, nil as zeros. Hex in `carry.json`; a byte array still reads.
     #[serde(with = "zcash_primitives::bft::serde_as::bytes32_stored_hex")]
@@ -3811,19 +3811,19 @@ mod tests {
     #[test]
     fn a_node_vote_conflicts_only_at_its_own_step_for_another_value() {
         let vote = |is_precommit, height, round, value: u8| NodeVote { is_precommit, height, round, value_id: [value; 32] };
-        let earlier = [vote(false, 5, 0, 1), vote(true, 5, 0, 1)];
-        assert_eq!(conflicting_vote(&earlier, &vote(false, 5, 0, 2)), Some(earlier[0]));
-        assert_eq!(conflicting_vote(&earlier, &vote(true, 5, 0, 0)), Some(earlier[1]), "nil after a value");
-        assert_eq!(conflicting_vote(&earlier, &vote(false, 5, 0, 1)), None, "the same vote");
-        assert_eq!(conflicting_vote(&earlier, &vote(false, 5, 1, 2)), None, "another round");
-        assert_eq!(conflicting_vote(&earlier, &vote(false, 6, 0, 2)), None, "another height");
+        let earlier = [vote(false, BftHeight64(5), 0, 1), vote(true, BftHeight64(5), 0, 1)];
+        assert_eq!(conflicting_vote(&earlier, &vote(false, BftHeight64(5), 0, 2)), Some(earlier[0]));
+        assert_eq!(conflicting_vote(&earlier, &vote(true, BftHeight64(5), 0, 0)), Some(earlier[1]), "nil after a value");
+        assert_eq!(conflicting_vote(&earlier, &vote(false, BftHeight64(5), 0, 1)), None, "the same vote");
+        assert_eq!(conflicting_vote(&earlier, &vote(false, BftHeight64(5), 1, 2)), None, "another round");
+        assert_eq!(conflicting_vote(&earlier, &vote(false, BftHeight64(6), 0, 2)), None, "another height");
     }
 
     /// A node vote's value id is hex in `carry.json`, and a carry written with the byte array
     /// it was before still reads, so a life is not handed an empty carry.
     #[test]
     fn a_node_vote_reads_its_value_id_as_hex_or_the_old_byte_array() {
-        let vote = NodeVote { is_precommit: true, height: 5, round: 1, value_id: std::array::from_fn(|i| i as u8) };
+        let vote = NodeVote { is_precommit: true, height: BftHeight64(5), round: 1, value_id: std::array::from_fn(|i| i as u8) };
         let json = serde_json::to_string(&vote).unwrap();
         assert_eq!(json, r#"{"is_precommit":true,"height":5,"round":1,"value_id":"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"}"#);
         let old = format!(r#"{{"is_precommit":true,"height":5,"round":1,"value_id":{}}}"#, serde_json::to_string(&vote.value_id).unwrap());
@@ -3837,11 +3837,11 @@ mod tests {
     fn load_pos_takes_no_signatures_or_one_per_chunk() {
         let block = BftBlock {
             version: 0,
-            height: 1,
+            height: BftHeight(1),
             previous_block_fat_ptr: FatPointerToBftBlock::null(),
             headers: Vec::new(),
             slashforks: Vec::new(),
-            do_not_include_until_bc_height: 0,
+            do_not_include_until_bc_height: BlockHeight64(0),
         };
         let chunks_n = tenderlink::proposal_chunks_n(block.zcash_serialize_to_vec().unwrap().len());
         let data = BftBlockAndFatPointerToItWrap(BftBlockAndFatPointerToIt { block, fat_ptr: FatPointerToBftBlock::null() });

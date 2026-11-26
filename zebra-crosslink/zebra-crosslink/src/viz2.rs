@@ -7,6 +7,7 @@ use zebra_chain::value_balance::ValueBalance;
 use std::cmp::max;
 
 use crate::*;
+use wallet::bft::{BftHeight64, BlockHeight64};
 
 /// Run the node with the visualizer window when there is a display for one, and as a plain CLI
 /// node when there is not.
@@ -277,14 +278,14 @@ impl VizScene {
             if let Some(hdr) = b.headers.first() {
                 pointed_at_by.insert(
                     Hash32::from_bytes(BlockHash::from_header_data(hdr).0),
-                    b.height as u64,
+                    BftHeight64::from(b.height).0,
                 );
             }
         }
 
         let slashfork_activation_heights: HashSet<u64> = bft
             .iter()
-            .flat_map(|b| b.slashforks.iter().map(|hf| hf.pow_activation_height))
+            .flat_map(|b| b.slashforks.iter().map(|hf| hf.pow_activation_height.0))
             .collect();
 
         let mut bc_blocks: Vec<zebra_gui::BcBlock> = Vec::new();
@@ -316,7 +317,7 @@ impl VizScene {
         let slashfork_bft_heights: HashSet<u64> = bft
             .iter()
             .filter(|b| !b.slashforks.is_empty())
-            .map(|b| b.height as u64)
+            .map(|b| BftHeight64::from(b.height).0)
             .collect();
         let mut bft_blocks: Vec<zebra_gui::BftBlock> = Vec::new();
         let mut bft_by_hash: HashMap<Hash32, wallet::bft::BftBlock> = HashMap::new();
@@ -330,7 +331,7 @@ impl VizScene {
             bft_blocks.push(zebra_gui::BftBlock {
                 this_hash,
                 parent_hash: Hash32::from_bytes(b.previous_block_hash().0),
-                this_height: b.height as u64,
+                this_height: BftHeight64::from(b.height).0,
                 points_at_bc_block: candidate_hash,
                 points_at_bc_height: height_of.get(&candidate_hash).copied().unwrap_or(0),
                 // Every carried header is a confirmation now: the snapshot is the parent of
@@ -347,14 +348,14 @@ impl VizScene {
                         ),
                     })
                     .collect(),
-                next_block_is_slashfork: slashfork_bft_heights.contains(&(b.height as u64 + 1)),
+                next_block_is_slashfork: slashfork_bft_heights.contains(&BftHeight64::from(b.height).next().0),
             });
         }
 
         VizScene {
             bc_tip_height: best_tip.and_then(|h| height_of.get(&h).copied()).unwrap_or(0),
             bc_finalized_tip_height,
-            bft_tip_height: bft.iter().map(|b| b.height as u64).max().unwrap_or(0),
+            bft_tip_height: bft.iter().map(|b| BftHeight64::from(b.height).0).max().unwrap_or(0),
             bc_blocks,
             bft_blocks,
             instr_strings,
@@ -793,8 +794,8 @@ pub async fn service_viz_requests(
                         // a pure function of the slashfork schedule at the current working height (the
                         // next block to decide) and the current finalized BC height. Identical source
                         // means the viz display and the actual consensus roster always agree.
-                        let working_bft_height = internal.blocks.len() as u64;
-                        let finalized_bc_height = internal.bft_final_snapshot().map(|(h, _)| h.0 as u64).unwrap_or(0);
+                        let working_bft_height = BftHeight64::from_index(internal.blocks.len());
+                        let finalized_bc_height = internal.bft_final_snapshot().map_or(BlockHeight64(0), |(h, _)| BlockHeight64::from(h));
                         response.blacklisted_finalizers = zebra_state::new_network::bft::terminated_finalizers_at(
                             &tfl_handle.config.slashforks, working_bft_height, finalized_bc_height,
                         )
@@ -867,7 +868,7 @@ pub async fn service_viz_requests(
                             // Flag this block when it sits at a slashfork's PoW activation height.
                             // Many forks may share that height; each is flagged independently.
                             is_slashfork_activation: tfl_handle.config.slashforks.iter()
-                                .any(|hf| hf.pow_activation_height == height.0 as u64),
+                                .any(|hf| hf.pow_activation_height == BlockHeight64::from(*height)),
                         });
                     };
 
@@ -902,7 +903,7 @@ pub async fn service_viz_requests(
                             for (_, _, bc) in list.iter() {
                                 let ptr = bc.header.fat_pointer_to_bft_block.points_at_block_hash();
                                 if let Some(&h) = bft_hash_to_height.get(&ptr) {
-                                    let h = h as usize;
+                                    let h = h.index();
                                     extent = Some(match extent {
                                         None => (h, h),
                                         Some((lo, hi)) => (lo.min(h), hi.max(h)),
@@ -985,7 +986,7 @@ pub async fn service_viz_requests(
                             // the next block): flag this block when a slashfork activates at the next
                             // BFT height, so the GUI can warn before the slashfork block exists.
                             next_block_is_slashfork: tfl_handle.config.slashforks.iter()
-                                .any(|hf| hf.bft_certificate_height == i as u64 + 1),
+                                .any(|hf| hf.bft_certificate_height == BftHeight64::from_index(i).next()),
                         });
 
                         // TODO: compute the finalized tip height!

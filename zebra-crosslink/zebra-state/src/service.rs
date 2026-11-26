@@ -820,8 +820,8 @@ impl ReadStateService {
         };
 
         let activating_rule = slashfork_schedule
-            .rule_active_at(height.0 as u64)
-            .filter(|rule| rule.pow_activation_height == height.0 as u64);
+            .rule_active_at(zcash_primitives::bft::BlockHeight64::from(height))
+            .filter(|rule| rule.pow_activation_height == zcash_primitives::bft::BlockHeight64::from(height));
         if let Some(rule) = activating_rule {
             // A block at any other height isn't the next one on this chain, so its window
             // blocks aren't all in it; its burns wait for the chain to reach it.

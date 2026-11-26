@@ -8,7 +8,7 @@
 
 use std::{collections::HashMap, fmt, str::FromStr, sync::Arc};
 
-use zcash_primitives::bft::{BftBlock, Blake3Hash, FatPointerToBftBlock, SlashForkConfig, TMSig};
+use zcash_primitives::bft::{BftBlock, BftHeight64, Blake3Hash, FatPointerToBftBlock, SlashForkConfig, TMSig};
 use zebra_chain::block::{self, Block, Height};
 
 use crate::service::finalized_state::zebra_db::bft::StoredDecision;
@@ -107,7 +107,7 @@ impl BftDecision {
         if self.proposal_sigs.len() != tenderlink::proposal_chunks_n(value.len()) {
             return None;
         }
-        let height = u64::from(self.block.height);
+        let height = BftHeight64::from(self.block.height);
         let value_id = tenderlink::ValueId(self.fat_pointer.points_at_block_hash().0);
         let namespaces =
             [false, true].map(|strict| namespace_for_bft_height(slashforks, height, strict));
@@ -345,24 +345,24 @@ impl crate::ReadStateService {
 mod tests {
     use super::*;
     use zcash_primitives::bft::{
-        finalizer_key_from_seed, BftBlockAndFatPointerToIt, FatPointerSignature,
+        finalizer_key_from_seed, BftBlockAndFatPointerToIt, BftHeight, BlockHeight64, FatPointerSignature,
     };
 
     /// A decision at BFT height 3, decided in `round`, its certificate signed by `signer`.
     fn decision_signed_by(signer: zcash_primitives::bft::PubKeyID, round: u32) -> BftDecision {
         let block = BftBlock {
             version: 1,
-            height: 3,
+            height: BftHeight(3),
             previous_block_fat_ptr: FatPointerToBftBlock::null(),
             headers: Vec::new(),
             slashforks: Vec::new(),
-            do_not_include_until_bc_height: 0,
+            do_not_include_until_bc_height: BlockHeight64(0),
         };
         let signature = FatPointerSignature {
             pub_key: signer,
             vote_signature: [0; 64],
         };
-        let decided = BftBlockAndFatPointerToIt::from_parts(block, 3, round, &[signature]);
+        let decided = BftBlockAndFatPointerToIt::from_parts(block, BftHeight64(3), round, &[signature]);
         BftDecision {
             block: decided.block,
             fat_pointer: decided.fat_ptr,
@@ -384,7 +384,7 @@ mod tests {
             key,
             &value,
             value_id,
-            3,
+            BftHeight64(3),
             round,
             valid_round,
             namespace,
@@ -399,7 +399,7 @@ mod tests {
 
         // Re-proposed in round 2 from a value locked in round 1, under either namespace.
         for strict in [false, true] {
-            let namespace = namespace_for_bft_height(&[], 3, strict);
+            let namespace = namespace_for_bft_height(&[], BftHeight64(3), strict);
             let mut decision = decision_signed_by(pub_key, 2);
             sign(&mut decision, &key, 2, 1, &namespace);
             assert_eq!(
@@ -424,7 +424,7 @@ mod tests {
             &key,
             2,
             1,
-            &namespace_for_bft_height(&[], 3, false),
+            &namespace_for_bft_height(&[], BftHeight64(3), false),
         );
         assert_eq!(decision.recover_valid_round(&[]), None);
 
@@ -435,7 +435,7 @@ mod tests {
             &other_key,
             0,
             -1,
-            &namespace_for_bft_height(&[], 3, false),
+            &namespace_for_bft_height(&[], BftHeight64(3), false),
         );
         assert_eq!(decision.recover_valid_round(&[]), Some(-1));
         decision.proposal_sigs.clear();

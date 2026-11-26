@@ -3,7 +3,7 @@
 //! them, however it is made, fails here first.
 
 use zcash_primitives::bft::{
-    Blake3Hash, ConflictingQuorum, FatPointerSignature, FatPointerToBftBlock, FinalizerAddress,
+    BftHeight64, Blake3Hash, ConflictingQuorum, FatPointerSignature, FatPointerToBftBlock, FinalizerAddress,
     FinalizerRecencyStatus, PubKeyID, ScanBond, TFLRecencyStatus, TMSig,
 };
 use zcash_primitives::transaction::{RosterMember, StakeTxId, TxId};
@@ -16,7 +16,7 @@ use crate::methods::{types::zec::Zec, GetBondInfoResponse, TFLStakerZec};
 fn kat_fat_pointer() -> FatPointerToBftBlock {
     FatPointerToBftBlock::from_parts(
         Blake3Hash([0x5a; 32]),
-        9,
+        BftHeight64(9),
         2,
         &[
             FatPointerSignature { pub_key: PubKeyID(std::array::from_fn(|i| i as u8)), vote_signature: [0xaa; 64] },
@@ -89,7 +89,7 @@ fn kat_json_tfl_block_finality() {
 fn kat_json_tfl_recency_status() {
     let status = TFLRecencyStatus {
         now_utc: 1_700_000_000,
-        my_height: 42,
+        my_height: BftHeight64(42),
         my_round: 1,
         my_step: 2,
         my_locked_round: -1,
@@ -103,12 +103,12 @@ fn kat_json_tfl_recency_status() {
                 last_direct_connection_utc: Some(1_699_999_998),
             },
         )],
-        parked_decision_height: Some(41),
+        parked_decision_height: Some(BftHeight64(41)),
         bft_restores: 1,
         tenderlink_held: false,
         conflicting_quorums: 1,
         conflicts: vec![ConflictingQuorum {
-            height: 9,
+            height: BftHeight64(9),
             stored: [0x22; 32],
             other: [0x33; 32],
             seen_as: "a fetched decision is for".to_string(),

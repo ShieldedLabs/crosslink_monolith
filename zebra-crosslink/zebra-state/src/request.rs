@@ -8,7 +8,7 @@ use std::{
 };
 
 use tower::{BoxError, Service, ServiceExt};
-use zcash_primitives::bft::{BondKey, PubKeyID};
+use zcash_primitives::bft::{BlockHeight64, BondKey, PubKeyID};
 use zebra_chain::{
     amount::{DeferredPoolBalanceChange, NegativeAllowed},
     block::{self, Block, HeightDiff},
@@ -1531,7 +1531,7 @@ pub enum ReadRequest {
     /// best tip: the newest decided bft-block the height may cite under the sigma-confirmation
     /// rule and `do_not_include_until_bc_height`, whose snapshot lies on the best chain; else
     /// the parent.s own pointer (honest context selection, FINALITY.md §3.4).
-    CrosslinkFatPointerToBftChainTip(u64),
+    CrosslinkFatPointerToBftChainTip(BlockHeight64),
 
     /// The best chain from genesis to this height (the best tip if `None`), with the decided BFT
     /// chain, for writing out as a chain prefix. Reads every block in the range, so it is for

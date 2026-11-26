@@ -60,7 +60,7 @@ use tracing::Instrument;
 use zcash_address::{unified::Encoding, TryFromAddress};
 use zcash_protocol::consensus::{self, Parameters};
 use zcash_primitives::transaction::{RosterMember, StakingActionRequest};
-use zcash_primitives::bft::{FatPointerToBftBlock, PubKeyID, ScanInfo};
+use zcash_primitives::bft::{BlockHeight64, FatPointerToBftBlock, PubKeyID, ScanInfo};
 
 use zebra_chain::{
     amount::{Amount, NegativeAllowed, NonNegative},
@@ -2255,7 +2255,7 @@ where
         let ret = self
             .read_state
             .clone()
-            .oneshot(ReadRequest::CrosslinkFatPointerToBftChainTip(u64::MAX))
+            .oneshot(ReadRequest::CrosslinkFatPointerToBftChainTip(BlockHeight64(u64::MAX)))
             .await;
         if let Ok(ReadResponse::CrosslinkFatPointerToBftChainTip(fat_pointer)) = ret {
             Some(fat_pointer)
@@ -3745,7 +3745,7 @@ where
                             .read_state
                             .clone()
                             .oneshot(ReadRequest::CrosslinkFatPointerToBftChainTip(
-                                next_height.0 as u64,
+                                BlockHeight64::from(next_height),
                             ))
                             .await;
                         match ret {
@@ -3838,7 +3838,7 @@ where
             let ret = self
                 .read_state
                 .clone()
-                .oneshot(ReadRequest::CrosslinkFatPointerToBftChainTip(height.0 as u64))
+                .oneshot(ReadRequest::CrosslinkFatPointerToBftChainTip(BlockHeight64::from(height)))
                 .await;
             match ret {
                 Ok(ReadResponse::CrosslinkFatPointerToBftChainTip(fp)) => fp,

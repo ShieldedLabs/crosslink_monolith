@@ -74,8 +74,8 @@ impl StakingReplay {
             .iter()
             .filter(|rule| !rule.terminated_finalizers.is_empty())
             .map(|rule| {
-                let activation = u32::try_from(rule.pow_activation_height).expect("activation heights fit a block height");
-                (Height(activation), rule.terminated_finalizers.iter().copied().collect())
+                let activation = Height::try_from(rule.pow_activation_height).expect("activation heights fit a block height");
+                (activation, rule.terminated_finalizers.iter().copied().collect())
             })
             .collect();
         Self { delegation_bonds: HashMap::new(), finalizer_rewards: HashMap::new(), slash_rules, slash_analysis_window }

@@ -15,6 +15,78 @@ use crate::block::{ BlockHeaderData as BcBlockHeader, BlockHeader as BcBlockHead
 //     ReadZcashExt, SerializationError, ZcashDeserialize, ZcashSerialize,
 // };
 
+/// Debug and Display for a height newtype, as its plain number, so logs and test output that
+/// printed the bare integer read the same.
+macro_rules! height_newtype_fmt {
+    ($t:ident) => {
+        impl std::fmt::Display for $t { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { std::fmt::Display::fmt(&self.0, f) } }
+        impl std::fmt::Debug   for $t { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { std::fmt::Debug::fmt(&self.0, f) } }
+    };
+}
+
+/// A 0-based BFT height as a [BftBlock] and the decided-chain database hold it: u32, the width
+/// `BftBlock`'s serialized height (u32 LE, 1-based in v1 blocks) and the database key (u32
+/// big-endian) have always had. Where a BFT height is carried as u64 it is a [BftHeight64].
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct BftHeight(pub u32);
+height_newtype_fmt!(BftHeight);
+
+impl BftHeight {
+    /// This height `n` heights lower, or 0.
+    pub const fn saturating_sub(self, n: u32) -> Self { Self(self.0.saturating_sub(n)) }
+}
+
+/// A 0-based BFT height carried as u64: in votes and the fat pointer's vote template (signed as
+/// u64 LE), throughout tenderlink (packets, WAL records and signed proposal chunks, u64 LE), and
+/// in slashfork rules. The same height as a [BftHeight], at the width these encodings use.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct BftHeight64(pub u64);
+height_newtype_fmt!(BftHeight64);
+
+impl BftHeight64 {
+    /// The height whose 0-based index is `i` in a per-height list (decided blocks, voting
+    /// rosters). usize to u64 is lossless on every supported target.
+    pub const fn from_index(i: usize) -> Self { Self(i as u64) }
+    /// This height as a 0-based index into a per-height list. u64 to usize is lossless on every
+    /// supported (64-bit) target.
+    pub const fn index(self) -> usize { self.0 as usize }
+    /// The next height.
+    pub const fn next(self) -> Self { Self(self.0 + 1) }
+    /// The next height, or `None` past `u64::MAX`.
+    pub const fn checked_next(self) -> Option<Self> { match self.0.checked_add(1) { Some(h) => Some(Self(h)), None => None } }
+    /// This height `n` heights lower, or 0.
+    pub const fn saturating_sub(self, n: u64) -> Self { Self(self.0.saturating_sub(n)) }
+    /// This height `n` heights lower, or `None` below 0.
+    pub const fn checked_sub(self, n: u64) -> Option<Self> { match self.0.checked_sub(n) { Some(h) => Some(Self(h)), None => None } }
+}
+
+impl From<BftHeight> for BftHeight64 {
+    fn from(height: BftHeight) -> Self { Self(u64::from(height.0)) }
+}
+impl TryFrom<BftHeight64> for BftHeight {
+    type Error = std::num::TryFromIntError;
+    fn try_from(height: BftHeight64) -> Result<Self, Self::Error> { u32::try_from(height.0).map(Self) }
+}
+
+/// A PoW (best-chain) block height carried as u64: in slashfork rules and [BftBlock]'s
+/// `do_not_include_until_bc_height` (both u64 LE in the hashed block bytes), and in the BFT code
+/// that compares PoW heights against them. The same height as a [BlockHeight](zcash_protocol::consensus::BlockHeight),
+/// at the width these encodings use.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct BlockHeight64(pub u64);
+height_newtype_fmt!(BlockHeight64);
+
+impl From<zcash_protocol::consensus::BlockHeight> for BlockHeight64 {
+    fn from(height: zcash_protocol::consensus::BlockHeight) -> Self { Self(u64::from(u32::from(height))) }
+}
+impl TryFrom<BlockHeight64> for zcash_protocol::consensus::BlockHeight {
+    type Error = std::num::TryFromIntError;
+    fn try_from(height: BlockHeight64) -> Result<Self, Self::Error> { u32::try_from(height.0).map(Self::from_u32) }
+}
+
 /// A single user-led slashfork rule.
 ///
 /// This is the canonical per-rule type, shared by node config (in `zebra-chain`,
@@ -32,10 +104,10 @@ use crate::block::{ BlockHeaderData as BcBlockHeader, BlockHeader as BcBlockHead
 pub struct SlashForkConfig {
     /// The PoW block height at which this slashfork activates.
     #[serde(deserialize_with = "deserialize_staking_aligned")]
-    pub pow_activation_height: u64,
+    pub pow_activation_height: BlockHeight64,
     /// The BFT certificate height at which this slashfork activates, or
     /// [`SlashForkConfig::NEVER`] for a PoW-only slashfork.
-    pub bft_certificate_height: u64,
+    pub bft_certificate_height: BftHeight64,
     /// Finalizers terminated by this slashfork; must list at least one. Config
     /// accepts legacy 64-character hex keys or verified 134-character `zfinv1`
     /// addresses. Only the public keys are retained and serialized, and the
@@ -48,10 +120,10 @@ impl SlashForkConfig {
     /// A `bft_certificate_height` of `NEVER` indicates that this is a PoW-only slashfork. A BFT
     /// height of 2 ** 64 - 1 will never occur even if the BFT block time is 1 second, since that is
     /// 584.9 billion years.
-    pub const NEVER: u64 = u64::MAX;
+    pub const NEVER: BftHeight64 = BftHeight64(u64::MAX);
 }
 
-fn deserialize_staking_aligned<'de, D>(d: D) -> Result<u64, D::Error> where D: serde::Deserializer<'de> {
+fn deserialize_staking_aligned<'de, D>(d: D) -> Result<BlockHeight64, D::Error> where D: serde::Deserializer<'de> {
     let n = u64::deserialize(d)?; // @Todo: should be u32
     let period = crate::transaction::STAKING_PERIOD as u64; // @Todo: u32
     if n == 0 {
@@ -61,7 +133,7 @@ fn deserialize_staking_aligned<'de, D>(d: D) -> Result<u64, D::Error> where D: s
         return Err(serde::de::Error::custom(format!("`pow_activation_height` must be a multiple of the staking period ({period}); got {n} (nearest valid: {} or {})",
                                                     n / period * period, (n / period + 1) * period)));
     }
-    Ok(n)
+    Ok(BlockHeight64(n))
 }
 
 fn deserialize_unique_finalizers<'de, D>(d: D) -> Result<Vec<PubKeyID>, D::Error> where D: serde::Deserializer<'de> {
@@ -103,8 +175,8 @@ impl SlashForkConfig {
 
     #[allow(clippy::unwrap_in_result)]
     pub fn zcash_serialize<W: std::io::Write>(&self, mut writer: W) -> Result<(), std::io::Error> {
-        writer.write_u64::<LittleEndian>(self.pow_activation_height)?;
-        writer.write_u64::<LittleEndian>(self.bft_certificate_height)?;
+        writer.write_u64::<LittleEndian>(self.pow_activation_height.0)?;
+        writer.write_u64::<LittleEndian>(self.bft_certificate_height.0)?;
         writer.write_u32::<LittleEndian>(self.terminated_finalizers.len().try_into().unwrap())?;
         for finalizer in &self.terminated_finalizers {
             writer.write_all(&finalizer.0)?;
@@ -113,8 +185,8 @@ impl SlashForkConfig {
     }
 
     pub fn zcash_deserialize<R: std::io::Read>(mut reader: R) -> Result<Self, std::io::Error> {
-        let pow_activation_height = reader.read_u64::<LittleEndian>()?;
-        let bft_certificate_height = reader.read_u64::<LittleEndian>()?;
+        let pow_activation_height = BlockHeight64(reader.read_u64::<LittleEndian>()?);
+        let bft_certificate_height = BftHeight64(reader.read_u64::<LittleEndian>()?);
         let count = reader.read_u32::<LittleEndian>()?;
         if count > Self::MAX_TERMINATED_FINALIZERS {
             return Err(std::io::Error::new(
@@ -177,7 +249,7 @@ pub struct BftBlock {
     pub version: u32,
     /// The Height of this BFT Payload
     // @Zooko: possibly not unique, may be bug-prone, maybe remove...
-    pub height: u32,
+    pub height: BftHeight,
     /// Hash of the previous BFT Block.
     pub previous_block_fat_ptr: FatPointerToBftBlock,
     /// The PoW Headers
@@ -200,7 +272,7 @@ pub struct BftBlock {
     /// Serialized only in `version >= 2` blocks. For earlier versions this must
     /// be `0`: it is not serialized and so not covered by the block hash or
     /// finalizer signatures.
-    pub do_not_include_until_bc_height: u64,
+    pub do_not_include_until_bc_height: BlockHeight64,
 }
 
 impl BftBlock {
@@ -213,7 +285,7 @@ impl BftBlock {
         // version < 2 so the bytes — and therefore the block hash and finalizer
         // signatures — are byte-for-byte identical to legacy v1 blocks. v2+
         // serializes the corrected 0-based height directly.
-        let serialized_height = if self.version < 2 { self.height + 1 } else { self.height };
+        let serialized_height = if self.version < 2 { self.height.0 + 1 } else { self.height.0 };
         writer.write_u32::<LittleEndian>(serialized_height)?;
         let _ = self.previous_block_fat_ptr.zcash_serialize(&mut writer);
         // The former `finalization_candidate_height` field was always 0 and has been
@@ -232,10 +304,10 @@ impl BftBlock {
             for slashfork in &self.slashforks {
                 slashfork.zcash_serialize(&mut writer)?;
             }
-            writer.write_u64::<LittleEndian>(self.do_not_include_until_bc_height)?;
+            writer.write_u64::<LittleEndian>(self.do_not_include_until_bc_height.0)?;
         } else {
             assert!(self.slashforks.is_empty());
-            assert!(self.do_not_include_until_bc_height == 0);
+            assert!(self.do_not_include_until_bc_height == BlockHeight64(0));
         }
         Ok(())
     }
@@ -249,14 +321,14 @@ impl BftBlock {
         // guard rejects a stored 0 (impossible for a real v1 block, where the
         // serialized height is >= 1) rather than wrapping.
         let raw_height = reader.read_u32::<LittleEndian>()?;
-        let height = if version < 2 {
+        let height = BftHeight(if version < 2 {
             raw_height.checked_sub(1).ok_or_else(|| std::io::Error::new(
                 std::io::ErrorKind::Other,
                 "v1 BFT block has a zero serialized height, which cannot be normalized",
             ))?
         } else {
             raw_height
-        };
+        });
         let previous_block_fat_ptr = FatPointerToBftBlock::zcash_deserialize(&mut reader)?;
         // Consume and discard the former `finalization_candidate_height` slot (always 0);
         // see zcash_serialize. The wire format is unchanged.
@@ -284,10 +356,10 @@ impl BftBlock {
             for _ in 0..slashfork_count {
                 slashforks.push(SlashForkConfig::zcash_deserialize(&mut reader)?);
             }
-            let do_not_include_until_bc_height = reader.read_u64::<LittleEndian>()?;
+            let do_not_include_until_bc_height = BlockHeight64(reader.read_u64::<LittleEndian>()?);
             (slashforks, do_not_include_until_bc_height)
         } else {
-            (Vec::new(), 0)
+            (Vec::new(), BlockHeight64(0))
         };
 
         Ok(BftBlock {
@@ -332,18 +404,18 @@ impl BftBlock {
     pub fn new(
         params: &ZcashCrosslinkParameters,
         version: u32,
-        height: u32,
+        height: BftHeight,
         previous_block_fat_ptr: FatPointerToBftBlock,
         headers: Vec<BcBlockHeader>,
         slashforks: Vec<SlashForkConfig>,
-        do_not_include_until_bc_height: u64,
+        do_not_include_until_bc_height: BlockHeight64,
     ) -> Result<Self, InvalidBftBlock> {
         let expected = params.bc_confirmation_depth_sigma;
         let actual = headers.len() as u64;
         if actual != expected {
             return Err(InvalidBftBlock::IncorrectConfirmationDepth { expected, actual });
         }
-        assert!(version >= 2 || (slashforks.is_empty() && do_not_include_until_bc_height == 0));
+        assert!(version >= 2 || (slashforks.is_empty() && do_not_include_until_bc_height == BlockHeight64(0)));
         Ok(BftBlock {
             version,
             height,
@@ -732,7 +804,7 @@ impl BftBlockAndFatPointerToIt {
 
 
     /// Generate a bundle of the block hash and signatures affirming its validity
-    pub fn from_parts(block: BftBlock, height: u64, round: u32, signatures: &[FatPointerSignature]) -> Self {
+    pub fn from_parts(block: BftBlock, height: BftHeight64, round: u32, signatures: &[FatPointerSignature]) -> Self {
         let hash = block.blake3_hash();
         Self {
             block,
@@ -1386,10 +1458,10 @@ impl FatPointerToBftBlock {
         Some(pointer)
     }
 
-    pub fn from_parts(bft_block_hash: Blake3Hash, height: u64, round: u32, signatures: &[FatPointerSignature]) -> Self {
+    pub fn from_parts(bft_block_hash: Blake3Hash, height: BftHeight64, round: u32, signatures: &[FatPointerSignature]) -> Self {
         let mut vote_for_block_without_finalizer_public_key = [0_u8; 76 - 32]; // 76-32 = 44
         vote_for_block_without_finalizer_public_key[..32].copy_from_slice(&bft_block_hash.0);
-        vote_for_block_without_finalizer_public_key[32..40].copy_from_slice(&height.to_le_bytes());
+        vote_for_block_without_finalizer_public_key[32..40].copy_from_slice(&height.0.to_le_bytes());
         vote_for_block_without_finalizer_public_key[40..44].copy_from_slice(&(round | 0x80000000).to_le_bytes());
         Self {
             vote_for_block_without_finalizer_public_key,
@@ -1507,7 +1579,7 @@ impl FatPointerToBftBlock {
 pub struct Vote {
     pub validator_address: PubKeyID,
     pub value: Blake3Hash,
-    pub height: u64,
+    pub height: BftHeight64,
     pub typ: bool, // true is commit
     pub round: i32,
 }
@@ -1529,7 +1601,7 @@ impl Vote {
         let mut buf = [0_u8; 76];
         buf[0..32].copy_from_slice(self.validator_address.0.as_ref());
         buf[32..64].copy_from_slice(&self.value.0);
-        buf[64..72].copy_from_slice(&self.height.to_le_bytes());
+        buf[64..72].copy_from_slice(&self.height.0.to_le_bytes());
 
         let mut merged_round_val: u32 = (self.round & 0x7fff_ffff) as u32;
         if self.typ {
@@ -1541,7 +1613,7 @@ impl Vote {
 
     pub fn from_bytes(bytes: &[u8; 76]) -> Vote {
         let value_hash_bytes = bytes[32..64].try_into().unwrap();
-        let height = u64::from_le_bytes(bytes[64..72].try_into().unwrap());
+        let height = BftHeight64(u64::from_le_bytes(bytes[64..72].try_into().unwrap()));
 
         let merged_round_val = u32::from_le_bytes(bytes[72..76].try_into().unwrap());
 
@@ -1572,7 +1644,7 @@ pub struct FinalizerRecencyStatus {
 /// evidence.
 #[derive(Default, Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ConflictingQuorum {
-    pub height: u64,
+    pub height: BftHeight64,
     /// The block this node decided at `height`.
     pub stored: [u8; 32],
     /// The other block.
@@ -1587,7 +1659,7 @@ pub struct ConflictingQuorum {
 pub struct TFLRecencyStatus {
     /// reference point for other absolute times
     pub now_utc: i64,
-    pub my_height: u64,
+    pub my_height: BftHeight64,
     pub my_round: u32,
     pub my_step: u8, // propose, prevote, precommit
     pub my_locked_round: i64,
@@ -1599,7 +1671,7 @@ pub struct TFLRecencyStatus {
     /// roster comes from is back: that block was dropped from the non-finalized state after this
     /// node validated the proposal.
     #[serde(default)]
-    pub parked_decision_height: Option<u64>,
+    pub parked_decision_height: Option<BftHeight64>,
     /// How many times this node has run its restore of the decided BFT chain since it started:
     /// once at every start, an empty store included, so 1 in every life. More would mean it
     /// rebuilt the chain while running.
@@ -1840,7 +1912,7 @@ mod tests {
         let template = Vote {
             validator_address: PubKeyID([0; 32]),
             value: Blake3Hash([5; 32]),
-            height: 7,
+            height: BftHeight64(7),
             typ,
             round: 2,
         };
@@ -1857,10 +1929,24 @@ mod tests {
         fat_pointer
     }
 
+    /// The height newtypes print and serialize as their bare number, and narrow only when the
+    /// value fits.
+    #[test]
+    fn height_newtypes_print_as_numbers_and_narrow_checked() {
+        assert_eq!(format!("{} {:?} {:>4}", BftHeight64(42), BftHeight64(42), BftHeight(7)), "42 42    7");
+        assert_eq!(serde_json::to_string(&(BftHeight(1), BftHeight64(2), BlockHeight64(3))).unwrap(), "[1,2,3]");
+        let max32 = BftHeight64(u64::from(u32::MAX));
+        assert_eq!(BftHeight::try_from(max32).map(BftHeight64::from), Ok(max32));
+        assert!(BftHeight::try_from(max32.next()).is_err());
+        let block_max = BlockHeight64(u64::from(u32::MAX));
+        assert_eq!(zcash_protocol::consensus::BlockHeight::try_from(block_max).map(BlockHeight64::from), Ok(block_max));
+        assert!(zcash_protocol::consensus::BlockHeight::try_from(BlockHeight64(u64::from(u32::MAX) + 1)).is_err());
+    }
+
     #[test]
     fn prevotes_do_not_certify_a_block() {
         let precommits = signed_fat_pointer(true);
-        assert_eq!(precommits, FatPointerToBftBlock::from_parts(Blake3Hash([5; 32]), 7, 2, &precommits.signatures));
+        assert_eq!(precommits, FatPointerToBftBlock::from_parts(Blake3Hash([5; 32]), BftHeight64(7), 2, &precommits.signatures));
         assert!(precommits.validate_signatures(&[0; 32]));
 
         let prevotes = signed_fat_pointer(false);

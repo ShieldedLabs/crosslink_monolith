@@ -2944,8 +2944,8 @@ pub fn sync(
                 continue;
             }
             // Heights past u32 cannot be stored, so nothing is there to send.
-            let Ok(from_u32) = u32::try_from(from) else { continue };
-            let decisions = block_writer.finalized_state.db.bft_decisions(from_u32, count.into(), bft_sync::DECISIONS_MESSAGE_BUDGET);
+            let Ok(from_height) = zcash_primitives::bft::BftHeight::try_from(zcash_primitives::bft::BftHeight64(from)) else { continue };
+            let decisions = block_writer.finalized_state.db.bft_decisions(from_height, count.into(), bft_sync::DECISIONS_MESSAGE_BUDGET);
             if decisions.is_empty() {
                 continue;
             }

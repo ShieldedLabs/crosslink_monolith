@@ -5,7 +5,7 @@
 use std::collections::HashSet;
 
 use zcash_primitives::bft::{
-    BftBlock, Blake3Hash, FatPointerSignature, FatPointerToBftBlock, PubKeyID, SlashForkConfig,
+    BftBlock, BftHeight, BftHeight64, Blake3Hash, BlockHeight64, FatPointerSignature, FatPointerToBftBlock, PubKeyID, SlashForkConfig,
     TMSig,
 };
 use zcash_primitives::block::{BlockHash, BlockHeaderData as BcBlockHeader};
@@ -21,8 +21,8 @@ use super::bft_sync::{
 /// so a change to the period does not move this KAT) and BFT height 5, terminating `[3; 32]`.
 fn kat_slashfork() -> SlashForkConfig {
     SlashForkConfig {
-        pow_activation_height: 20_736,
-        bft_certificate_height: 5,
+        pow_activation_height: BlockHeight64(20_736),
+        bft_certificate_height: BftHeight64(5),
         terminated_finalizers: vec![PubKeyID([3; 32])],
     }
 }
@@ -31,7 +31,7 @@ fn kat_slashfork() -> SlashForkConfig {
 /// deterministic keys `[7; 32]` and `[8; 32]` over the vote bytes (public key, then the 44-byte
 /// template).
 fn kat_fat_pointer() -> FatPointerToBftBlock {
-    let template = FatPointerToBftBlock::from_parts(Blake3Hash([0x5a; 32]), 9, 2, &[]);
+    let template = FatPointerToBftBlock::from_parts(Blake3Hash([0x5a; 32]), BftHeight64(9), 2, &[]);
     let signatures: Vec<FatPointerSignature> = [[7u8; 32], [8u8; 32]]
         .into_iter()
         .map(|seed| {
@@ -45,7 +45,7 @@ fn kat_fat_pointer() -> FatPointerToBftBlock {
             }
         })
         .collect();
-    FatPointerToBftBlock::from_parts(Blake3Hash([0x5a; 32]), 9, 2, &signatures)
+    FatPointerToBftBlock::from_parts(Blake3Hash([0x5a; 32]), BftHeight64(9), 2, &signatures)
 }
 
 /// A version 2 BFT block at height 10 citing [`kat_fat_pointer`], with one fixed PoW header and
@@ -53,7 +53,7 @@ fn kat_fat_pointer() -> FatPointerToBftBlock {
 fn kat_block() -> BftBlock {
     BftBlock {
         version: 2,
-        height: 10,
+        height: BftHeight(10),
         previous_block_fat_ptr: kat_fat_pointer(),
         headers: vec![BcBlockHeader {
             version: 4,
@@ -67,7 +67,7 @@ fn kat_block() -> BftBlock {
             fat_pointer_to_bft_block: FatPointerToBftBlock::null(),
         }],
         slashforks: vec![kat_slashfork()],
-        do_not_include_until_bc_height: 1234,
+        do_not_include_until_bc_height: BlockHeight64(1234),
     }
 }
 
@@ -84,21 +84,21 @@ fn kat_slashfork_serialization() {
 /// the slashfork's certificate height is reached.
 #[test]
 fn kat_namespace_one_rule_lenient() {
-    assert_eq!(hex::encode(namespace_for_bft_height(&[kat_slashfork()], 5, false)), "ce18c1c67a30df1d98d3110e8e48e1ab9e67dd77e99fc65289c01b0997d2bc21");
+    assert_eq!(hex::encode(namespace_for_bft_height(&[kat_slashfork()], BftHeight64(5), false)), "ce18c1c67a30df1d98d3110e8e48e1ab9e67dd77e99fc65289c01b0997d2bc21");
 }
 
 /// (b) One slashfork in effect, strict quorum: the slashfork bytes then FeaturenetUpgrade2's
 /// branch ID.
 #[test]
 fn kat_namespace_one_rule_strict() {
-    assert_eq!(hex::encode(namespace_for_bft_height(&[kat_slashfork()], 5, true)), "55021f0f72eb4165cb5606a88662025472087dbef91ac8bb1b5cae60b7b15a89");
+    assert_eq!(hex::encode(namespace_for_bft_height(&[kat_slashfork()], BftHeight64(5), true)), "55021f0f72eb4165cb5606a88662025472087dbef91ac8bb1b5cae60b7b15a89");
 }
 
 /// (c) No slashforks, strict quorum: the namespace of every FeaturenetUpgrade2 height without a
 /// slashfork, which is the branch ID alone.
 #[test]
 fn kat_namespace_no_rules_strict() {
-    assert_eq!(hex::encode(namespace_for_bft_height(&[], 5, true)), "9932d22c5895e73c1b19160ea0a0836fe967c8d7004342cb15cc501625a150a5");
+    assert_eq!(hex::encode(namespace_for_bft_height(&[], BftHeight64(5), true)), "9932d22c5895e73c1b19160ea0a0836fe967c8d7004342cb15cc501625a150a5");
 }
 
 /// (d) No slashforks, lenient quorum: nil, which tenderlink signs with no suffix, so the
@@ -106,7 +106,7 @@ fn kat_namespace_no_rules_strict() {
 #[test]
 fn kat_namespace_no_rules_lenient_is_nil() {
     assert_eq!(
-        hex::encode(namespace_for_bft_height(&[], 5, false)),
+        hex::encode(namespace_for_bft_height(&[], BftHeight64(5), false)),
         "0000000000000000000000000000000000000000000000000000000000000000"
     );
 }
@@ -116,17 +116,17 @@ fn kat_namespace_no_rules_lenient_is_nil() {
 #[test]
 fn kat_namespace_never_rule_is_excluded() {
     let never = SlashForkConfig {
-        pow_activation_height: 41_472,
+        pow_activation_height: BlockHeight64(41_472),
         bft_certificate_height: SlashForkConfig::NEVER,
         terminated_finalizers: vec![PubKeyID([4; 32])],
     };
     assert_eq!(
-        hex::encode(namespace_for_bft_height(&[never.clone()], 1_000_000, false)),
+        hex::encode(namespace_for_bft_height(&[never.clone()], BftHeight64(1_000_000), false)),
         "0000000000000000000000000000000000000000000000000000000000000000"
     );
     assert_eq!(
-        namespace_for_bft_height(&[kat_slashfork(), never], 1_000_000, false),
-        namespace_for_bft_height(&[kat_slashfork()], 5, false)
+        namespace_for_bft_height(&[kat_slashfork(), never], BftHeight64(1_000_000), false),
+        namespace_for_bft_height(&[kat_slashfork()], BftHeight64(5), false)
     );
 }
 
@@ -135,12 +135,12 @@ fn kat_namespace_never_rule_is_excluded() {
 #[test]
 fn kat_namespace_below_certificate_height() {
     assert_eq!(
-        hex::encode(namespace_for_bft_height(&[kat_slashfork()], 4, false)),
+        hex::encode(namespace_for_bft_height(&[kat_slashfork()], BftHeight64(4), false)),
         "0000000000000000000000000000000000000000000000000000000000000000"
     );
     assert_eq!(
-        namespace_for_bft_height(&[kat_slashfork()], 4, true),
-        namespace_for_bft_height(&[], 4, true)
+        namespace_for_bft_height(&[kat_slashfork()], BftHeight64(4), true),
+        namespace_for_bft_height(&[], BftHeight64(4), true)
     );
 }
 
@@ -149,12 +149,12 @@ fn kat_namespace_below_certificate_height() {
 #[test]
 fn kat_namespace_pair_for_valid_round_recovery() {
     let slashforks = [kat_slashfork()];
-    let namespaces = [false, true].map(|strict| namespace_for_bft_height(&slashforks, 5, strict));
+    let namespaces = [false, true].map(|strict| namespace_for_bft_height(&slashforks, BftHeight64(5), strict));
     assert_eq!(
         namespaces,
         [
-            namespace_for_bft_height(&slashforks, 5, false),
-            namespace_for_bft_height(&slashforks, 5, true),
+            namespace_for_bft_height(&slashforks, BftHeight64(5), false),
+            namespace_for_bft_height(&slashforks, BftHeight64(5), true),
         ]
     );
     assert_eq!(
@@ -228,7 +228,7 @@ fn kat_bft_decisions_packet_empty() {
 #[test]
 fn kat_bft_decisions_packet_one() {
     let block = kat_block();
-    let fat_pointer = FatPointerToBftBlock::from_parts(block.blake3_hash(), 10, 0, &[]);
+    let fat_pointer = FatPointerToBftBlock::from_parts(block.blake3_hash(), BftHeight64(10), 0, &[]);
     let sigs = [TMSig([0x33; 64])];
     let packet = bft_decisions_packet([(10, &block, &fat_pointer, &sigs[..])]);
     assert_eq!(hex::encode(&packet), "4201000a00000000000000f9010000020000000a0000005a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a0900000000000000020000800200ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c7e4c80648642b87cd2faf835db28626eaff5047b574d416e1fb22bd19b9297bb7a8ee764fa4fba0963dcf162ffa3904204919d1189f89d319cbc4c1d34bd160b1398f62c6d1a457c51ba6a4b5f3dbd2f69fca93216218dc8997e416bd17d93cac1b5eb59f37051761888666f417028fa560553dee2c63a36a18eaab28d7e6d132659483bf5b4976108dadfdacaa92ad1cbb772d0d684b70db192171884e6bd0400000000010000000400000001010101010101010101010101010101010101010101010101010101010101010202020202020202020202020202020202020202020202020202020202020202030303030303030303030303030303030303030303030303030303030303030300105e5fffff071f040404040404040404040404040404040404040404040404040404040404040403050505000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000100510000000000000500000000000000010000000303030303030303030303030303030303030303030303030303030303030303d2040000000000002e000000292e0b2c18577fb55707adc89ae2d5f7aa0cdaf1c6f99361a0a7d7b05540e31e0a00000000000000000000800000010033333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333");

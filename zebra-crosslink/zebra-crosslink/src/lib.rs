@@ -287,7 +287,7 @@ async fn block_pays_pos_issuance(
         let cited = chain
             .hash_to_height
             .get(&fat_pointer.points_at_block_hash())
-            .and_then(|&h| zebra_state::new_network::bft::decided_block(&chain, h as usize));
+            .and_then(|&h| zebra_state::new_network::bft::decided_block(&chain, h.index()));
         match cited {
             Some(cited) if !cited.headers.is_empty() => ZebBlockHash(cited.snapshot_block_hash().0),
             _ => {

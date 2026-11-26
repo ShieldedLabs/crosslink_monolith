@@ -8,7 +8,7 @@ use std::string::String;
 
 const PK: PubKeyID = PubKeyID([1; 32]);
 const VALUE: Blake3Hash = Blake3Hash([2; 32]);
-const HEIGHT: u64 = 0x0102_0304_0506_0708;
+const HEIGHT: BftHeight64 = BftHeight64(0x0102_0304_0506_0708);
 const ROUND: i32 = 5;
 const NIL_NAMESPACE: [u8; 32] = [0; 32];
 const NAMESPACE: [u8; 32] = [9; 32];
@@ -37,9 +37,9 @@ fn signed_fat_pointer(namespace: &[u8; 32]) -> FatPointerToBftBlock {
     FatPointerToBftBlock::from_parts(VALUE, HEIGHT, ROUND as u32, &signatures)
 }
 
-fn slashfork(bft_certificate_height: u64) -> SlashForkConfig {
+fn slashfork(bft_certificate_height: BftHeight64) -> SlashForkConfig {
     SlashForkConfig {
-        pow_activation_height: 2 * crate::transaction::STAKING_PERIOD as u64,
+        pow_activation_height: BlockHeight64(2 * crate::transaction::STAKING_PERIOD as u64),
         bft_certificate_height,
         terminated_finalizers: vec![PubKeyID([3; 32]), PubKeyID([4; 32])],
     }
@@ -63,11 +63,11 @@ fn block(version: u32) -> BftBlock {
     let v2 = version >= 2;
     BftBlock {
         version,
-        height: 41,
+        height: BftHeight(41),
         previous_block_fat_ptr: signed_fat_pointer(&NIL_NAMESPACE),
         headers: vec![header(0x10, FatPointerToBftBlock::null()), header(0x20, signed_fat_pointer(&NIL_NAMESPACE))],
-        slashforks: if v2 { vec![slashfork(5)] } else { vec![] },
-        do_not_include_until_bc_height: if v2 { 0x1122_3344_5566_7788 } else { 0 },
+        slashforks: if v2 { vec![slashfork(BftHeight64(5))] } else { vec![] },
+        do_not_include_until_bc_height: BlockHeight64(if v2 { 0x1122_3344_5566_7788 } else { 0 }),
     }
 }
 
@@ -118,7 +118,7 @@ fn kat_vote_signatures() {
 #[test]
 fn kat_slashfork_bytes() {
     for (rule, expected) in [
-        (slashfork(5), "005100000000000005000000000000000200000003030303030303030303030303030303030303030303030303030303030303030404040404040404040404040404040404040404040404040404040404040404"),
+        (slashfork(BftHeight64(5)), "005100000000000005000000000000000200000003030303030303030303030303030303030303030303030303030303030303030404040404040404040404040404040404040404040404040404040404040404"),
         (slashfork(SlashForkConfig::NEVER), "0051000000000000ffffffffffffffff0200000003030303030303030303030303030303030303030303030303030303030303030404040404040404040404040404040404040404040404040404040404040404"),
     ] {
         let mut bytes = Vec::new();
@@ -212,7 +212,7 @@ fn kat_bft_json() {
     }
     assert_eq!(json(&PubKeyID(ascending)), r#""201f1e1d1c1b1a191817161514131211100f0e0d0c0b0a090807060504030201""#);
     assert_eq!(json(&VALUE), r#""0202020202020202020202020202020202020202020202020202020202020202""#);
-    assert_eq!(json(&slashfork(5)), r#"{"pow_activation_height":20736,"bft_certificate_height":5,"terminated_finalizers":["0303030303030303030303030303030303030303030303030303030303030303","0404040404040404040404040404040404040404040404040404040404040404"]}"#);
+    assert_eq!(json(&slashfork(BftHeight64(5))), r#"{"pow_activation_height":20736,"bft_certificate_height":5,"terminated_finalizers":["0303030303030303030303030303030303030303030303030303030303030303","0404040404040404040404040404040404040404040404040404040404040404"]}"#);
     assert_eq!(json(&signed_fat_pointer(&NIL_NAMESPACE)), r#"{"vote_for_block_without_finalizer_public_key":[2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,8,7,6,5,4,3,2,1,5,0,0,128],"signatures":[{"pub_key":"2cd2461469ea1e42927bbebeae764795f9c52e137b50f5be0a529ce2636c4aea","vote_signature":[130,116,202,95,184,144,80,56,73,202,38,92,58,133,219,63,34,118,14,206,181,32,140,91,167,39,176,250,203,91,56,112,148,238,188,131,5,130,42,188,242,101,44,20,42,0,13,235,92,32,196,235,6,1,229,22,163,104,117,30,42,87,78,8]},{"pub_key":"ca937dd16b417e99c88d211632a9fc692fbd3d5f4b6aba517c451a6d2cf69813","vote_signature":[106,156,209,109,226,63,44,109,112,85,239,32,28,223,55,201,189,148,5,97,102,10,71,100,45,10,106,233,185,240,13,99,156,11,98,180,183,13,161,132,65,45,6,75,66,219,228,98,205,64,159,67,17,70,134,179,125,213,121,138,168,240,159,14]}]}"#);
     assert_eq!(json(&ScanBond { pk: BondKey(ascending), initial_val: 1_000_000, create_height: 20_736, create_txid: zcash_protocol::TxId::from_bytes([0xcc; 32]) }), r#"{"pk":"201f1e1d1c1b1a191817161514131211100f0e0d0c0b0a090807060504030201","initial_val":1000000,"create_height":20736,"create_txid":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"}"#);
 }

@@ -14,7 +14,7 @@ use zebra_chain::{
     block::{self, Height},
     parameters::Network,
 };
-use zcash_primitives::bft::PubKeyID;
+use zcash_primitives::bft::{BlockHeight64, PubKeyID};
 
 use crate::{
     constants::{state_database_format_version_in_code, STATE_DATABASE_KIND},
@@ -116,7 +116,7 @@ pub fn fixup_aggregated_stakes(
         .iter()
         .filter(|rule| {
             !rule.terminated_finalizers.is_empty()
-                && rule.pow_activation_height <= u64::from(tip_height.0)
+                && rule.pow_activation_height <= BlockHeight64::from(tip_height)
         })
         .map(|rule| rule.pow_activation_height.to_string())
         .collect();

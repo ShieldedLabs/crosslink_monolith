@@ -177,6 +177,7 @@ pub fn read_bft_decisions(body: &[u8]) -> Option<Vec<WireDecision>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use zcash_primitives::bft::{BftHeight, BlockHeight64};
     use zcash_primitives::block::{BlockHash, BlockHeaderData as BcBlockHeader};
 
     /// A decision with no proposal signatures, or (`signed`) one per chunk of its block.
@@ -195,11 +196,11 @@ mod tests {
         let block = BftBlock {
             version: 2,
             // Heights fit u32 in these tests.
-            height: height as u32,
+            height: BftHeight(height as u32),
             previous_block_fat_ptr: FatPointerToBftBlock::null(),
             headers: vec![header; 4],
             slashforks: Vec::new(),
-            do_not_include_until_bc_height: 0,
+            do_not_include_until_bc_height: BlockHeight64(0),
         };
         let sigs = if signed { chunks_n(&block) } else { 0 };
         WireDecision {
@@ -309,7 +310,7 @@ mod tests {
 
     use proptest::prelude::*;
     use proptest::sample::Index;
-    use zcash_primitives::bft::{FatPointerSignature, PubKeyID, SlashForkConfig};
+    use zcash_primitives::bft::{BftHeight64, FatPointerSignature, PubKeyID, SlashForkConfig};
 
     fn bytes<const N: usize>() -> impl Strategy<Value = [u8; N]> {
         proptest::collection::vec(any::<u8>(), N).prop_map(|v| v.try_into().expect("N bytes"))
@@ -340,13 +341,13 @@ mod tests {
 
     fn any_slashfork() -> impl Strategy<Value = SlashForkConfig> {
         (any::<u64>(), any::<u64>(), proptest::collection::vec(bytes::<32>().prop_map(PubKeyID), 0..3))
-            .prop_map(|(pow_activation_height, bft_certificate_height, terminated_finalizers)| SlashForkConfig { pow_activation_height, bft_certificate_height, terminated_finalizers })
+            .prop_map(|(pow_activation_height, bft_certificate_height, terminated_finalizers)| SlashForkConfig { pow_activation_height: BlockHeight64(pow_activation_height), bft_certificate_height: BftHeight64(bft_certificate_height), terminated_finalizers })
     }
 
     /// A version 2 block (what this node proposes) with 1..`max_headers` headers.
     fn any_block(max_headers: usize) -> impl Strategy<Value = BftBlock> {
         (any::<u32>(), any_fat_pointer(), proptest::collection::vec(any_header(), 1..max_headers), proptest::collection::vec(any_slashfork(), 0..3), any::<u64>()).prop_map(
-            |(height, previous_block_fat_ptr, headers, slashforks, do_not_include_until_bc_height)| BftBlock { version: 2, height, previous_block_fat_ptr, headers, slashforks, do_not_include_until_bc_height },
+            |(height, previous_block_fat_ptr, headers, slashforks, do_not_include_until_bc_height)| BftBlock { version: 2, height: BftHeight(height), previous_block_fat_ptr, headers, slashforks, do_not_include_until_bc_height: BlockHeight64(do_not_include_until_bc_height) },
         )
     }
 

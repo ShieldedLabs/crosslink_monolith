@@ -112,6 +112,21 @@ impl From<Height> for BlockHeight {
     }
 }
 
+impl From<Height> for zcash_primitives::bft::BlockHeight64 {
+    fn from(height: Height) -> Self {
+        Self(u64::from(height.0))
+    }
+}
+
+impl TryFrom<zcash_primitives::bft::BlockHeight64> for Height {
+    type Error = core::num::TryFromIntError;
+
+    /// Checks only that the height fits a `u32`, as `TryFrom<i64>` does: not [`Height::MAX`].
+    fn try_from(height: zcash_primitives::bft::BlockHeight64) -> Result<Self, Self::Error> {
+        u32::try_from(height.0).map(Height)
+    }
+}
+
 impl TryFrom<BlockHeight> for Height {
     type Error = &'static str;
 

@@ -10,6 +10,7 @@ use std::{
 };
 
 use tokio::sync::watch;
+use zcash_primitives::bft::BlockHeight64;
 use zebra_chain::{
     block::{self, Block},
     parameters::Network,
@@ -131,7 +132,7 @@ impl NonFinalizedState {
         let period = u64::from(network.crosslink_parameters().staking.period);
         for rule in slashfork_schedule.rules() {
             assert!(
-                rule.terminated_finalizers.is_empty() || rule.pow_activation_height % period == 0,
+                rule.terminated_finalizers.is_empty() || rule.pow_activation_height.0 % period == 0,
                 "the slashing slashfork at height {} does not start a staking day on this network (staking period {period})",
                 rule.pow_activation_height,
             );
@@ -522,8 +523,8 @@ impl NonFinalizedState {
         // them may withdraw, unbond or retarget a burned bond. This lives here, not in
         // commit_block, so that a block starting a new chain (parent == finalized tip, via
         // commit_new_chain) burns too.
-        let slash_burns = match self.slashfork_schedule.rule_active_at(height.0 as u64) {
-            Some(rule) if rule.pow_activation_height == height.0 as u64 => {
+        let slash_burns = match self.slashfork_schedule.rule_active_at(BlockHeight64::from(height)) {
+            Some(rule) if rule.pow_activation_height == BlockHeight64::from(height) => {
                 let finalizers = &rule.terminated_finalizers;
                 let burns = Arc::make_mut(&mut new_chain).apply_slash_burns(finalized_state, finalizers, height);
                 tracing::info!(

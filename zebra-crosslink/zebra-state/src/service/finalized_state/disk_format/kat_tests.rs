@@ -3,7 +3,7 @@
 //! any change to these bytes needs a database format upgrade, and fails here first.
 
 use zcash_primitives::bft::{
-    BftBlock, Blake3Hash, BondTxid, FatPointerSignature, FatPointerToBftBlock, FinalizerAddress,
+    BftBlock, BftHeight64, Blake3Hash, BlockHeight64, BondTxid, FatPointerSignature, FatPointerToBftBlock, FinalizerAddress,
     PubKeyID, SlashForkConfig, TMSig,
 };
 use zcash_primitives::block::{BlockHash, BlockHeaderData as BcBlockHeader};
@@ -34,7 +34,7 @@ where
 /// deterministic keys `[7; 32]` and `[8; 32]` over the vote bytes (public key, then the 44-byte
 /// template).
 fn kat_fat_pointer() -> FatPointerToBftBlock {
-    let template = FatPointerToBftBlock::from_parts(Blake3Hash([0x5a; 32]), 9, 2, &[]);
+    let template = FatPointerToBftBlock::from_parts(Blake3Hash([0x5a; 32]), BftHeight64(9), 2, &[]);
     let signatures: Vec<FatPointerSignature> = [[7u8; 32], [8u8; 32]]
         .into_iter()
         .map(|seed| {
@@ -48,7 +48,7 @@ fn kat_fat_pointer() -> FatPointerToBftBlock {
             }
         })
         .collect();
-    FatPointerToBftBlock::from_parts(Blake3Hash([0x5a; 32]), 9, 2, &signatures)
+    FatPointerToBftBlock::from_parts(Blake3Hash([0x5a; 32]), BftHeight64(9), 2, &signatures)
 }
 
 /// A version 2 BFT block at height 10 citing [`kat_fat_pointer`], with one fixed PoW header and
@@ -56,7 +56,7 @@ fn kat_fat_pointer() -> FatPointerToBftBlock {
 fn kat_block() -> BftBlock {
     BftBlock {
         version: 2,
-        height: 10,
+        height: BftHeight(10),
         previous_block_fat_ptr: kat_fat_pointer(),
         headers: vec![BcBlockHeader {
             version: 4,
@@ -70,11 +70,11 @@ fn kat_block() -> BftBlock {
             fat_pointer_to_bft_block: FatPointerToBftBlock::null(),
         }],
         slashforks: vec![SlashForkConfig {
-            pow_activation_height: 20_736,
-            bft_certificate_height: 5,
+            pow_activation_height: BlockHeight64(20_736),
+            bft_certificate_height: BftHeight64(5),
             terminated_finalizers: vec![PubKeyID([3; 32])],
         }],
-        do_not_include_until_bc_height: 1234,
+        do_not_include_until_bc_height: BlockHeight64(1234),
     }
 }
 

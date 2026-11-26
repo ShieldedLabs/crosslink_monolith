@@ -6,7 +6,7 @@
 use super::*;
 use zcash_primitives::bft::{Blake3Hash, Vote};
 
-const KAT_HEIGHT: u64 = 0x0102_0304_0506_0708;
+const KAT_HEIGHT: BftHeight64 = BftHeight64(0x0102_0304_0506_0708);
 const KAT_NAMESPACE: [u8; 32] = [9; 32];
 
 fn kat_key() -> SigningKey { SigningKey::from([7u8; 32]) }
@@ -126,8 +126,8 @@ fn kat_proposer() {
     let mut chosen = Vec::new();
     for (roster, cap) in [(&distinct, 100), (&tied, 100), (&distinct, 3), (&tied, 3)] {
         for (h, r) in heights_rounds {
-            let i = proposer_index(&hash_keys, roster, cap, h, r).unwrap();
-            assert_eq!(TMState::proposer_from_height_round(&hash_keys, roster, cap, h, r), (Some(i), roster[i].pub_key));
+            let i = proposer_index(&hash_keys, roster, cap, BftHeight64(h), r).unwrap();
+            assert_eq!(TMState::proposer_from_height_round(&hash_keys, roster, cap, BftHeight64(h), r), (Some(i), roster[i].pub_key));
             chosen.push(i as u8);
         }
     }
