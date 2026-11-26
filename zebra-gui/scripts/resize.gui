@@ -19,3 +19,10 @@ drag left_pane_narrower "Left Pane Divider" -300 0
 drag left_pane_wider "Left Pane Divider" 600 0
 drag right_pane_wider "Right Pane Divider" -330 0
 drag right_pane_narrower "Right Pane Divider" 600 0
+
+# The interface's zoom a press of Ctrl+minus or Ctrl+equal at a time, from 1 to its least and
+# from there to its most, in the window the GUI is designed for.
+size mainline
+uizoom_sweep zoom_out min
+uizoom_sweep zoom_in max
+uizoom reset

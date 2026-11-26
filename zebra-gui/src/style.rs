@@ -1,5 +1,8 @@
 pub const WHITE: (u8, u8, u8, u8) = (0xff, 0xff, 0xff, 0xff);
 pub const BLACK: (u8, u8, u8, u8) = (0x00, 0x00, 0x00, 0xff);
+/// What an open dialog dims the page behind it with. Lint holds that nothing but the dialog
+/// draws over it.
+pub const SHADE: (u8, u8, u8, u8) = (0x00, 0x00, 0x00, 0xc0);
 
 pub const RED:      (u8, u8, u8, u8) = (0xdc, 0x4c, 0x4f, 0xff);
 pub const RED_DARK: (u8, u8, u8, u8) = (0x9a, 0x2d, 0x37, 0xff);

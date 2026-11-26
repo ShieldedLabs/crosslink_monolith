@@ -1324,7 +1324,7 @@ pub fn main_thread_run_program(mut gui: Window, wallet_state: Arc<Mutex<wallet::
     
     let mut gui_clay = clay_layout::Clay::new((1280., 720.).into());
     let mut ui   = ui::Context::new();
-    if matches!(gui, Window::Script(_)) { ui.targets = Some(Vec::new()); }
+    if matches!(gui, Window::Script(_)) { ui.targets = Some(Vec::new()); ui.boxes = Some(Vec::new()); }
     let mut data = ui::UiData::default();
 
     ui.clay = &mut gui_clay;
@@ -1598,6 +1598,7 @@ pub fn main_thread_run_program(mut gui: Window, wallet_state: Arc<Mutex<wallet::
                         ui.draw  = &draw_ctx;
                         ui.dpi_scale = dpi_scale as f32;
                         ui.delta = dt as f32;
+                        ui::take_zoom_keys(&mut ui);
                         ui.scale = ui.zoom * ui.dpi_scale;
                         ui::resolve_pane_widths(&mut ui);
 
@@ -1607,6 +1608,7 @@ pub fn main_thread_run_program(mut gui: Window, wallet_state: Arc<Mutex<wallet::
                                viz_gui_draw_the_stuff_for_the_things(&mut viz_state, &mut ui, &mut draw_ctx, dt as f32, &input_ctx);
                         //}
                         //////////////////////////////////
+                        let interface_from = *draw_ctx.draw_command_count;
                         {
                             let should_quit = ui_update(&mut ui, &mut data, &mut viz_state, wallet_state.clone());
                             if should_quit {
@@ -2282,11 +2284,14 @@ pub fn main_thread_run_program(mut gui: Window, wallet_state: Arc<Mutex<wallet::
 
                         if let Window::Script(s) = &mut gui {
                             let commands = std::slice::from_raw_parts(draw_ctx.draw_command_buffer, *draw_ctx.draw_command_count);
-                            s.frame_done(draw_ctx.text_log.borrow_mut().as_mut().unwrap(), commands, ui.targets.as_deref().unwrap_or(&[]), script::FrameReport {
+                            s.frame_done(draw_ctx.text_log.borrow_mut().as_mut().unwrap(), commands, ui.targets.as_deref().unwrap_or(&[]), ui.boxes.as_deref().unwrap_or(&[]), script::FrameReport {
                                 single_us: prev_frame_time_single_threaded_us,
                                 total_us: prev_frame_time_total_us,
                                 draw_commands: *draw_ctx.draw_command_count,
                                 cursor: ui.cursor,
+                                zoom: ui.zoom,
+                                ui_scale: ui.scale,
+                                interface_from,
                             });
                         }
 

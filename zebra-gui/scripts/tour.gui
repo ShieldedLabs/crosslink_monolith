@@ -44,3 +44,13 @@ expect "Rate:"
 # The top two lines are live frame timings, which differ every run.
 shot debug_overlay 0 32 8192 8192
 key f3
+
+# The Jump dialog over the panel that drops down over the block map, which its shade has to
+# cover.
+click "Network Info"
+down ctrl
+key j
+up ctrl
+shot modal_jump_over_network_info
+key esc
+click "Network Info"

@@ -4,7 +4,7 @@
 //! decoding, layout and rasterisation all run exactly as they do on screen. What comes out is
 //! PNG screenshots, the text each frame drew, and frame timings. GUI_DEV.md is the manual.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Mutex;
@@ -52,6 +52,18 @@ pub struct LoggedTarget {
     pub grip: String,
 }
 
+/// A rectangle or a clip the interface's layout drew, by its element's id. The id is the same
+/// at every scale, so `scales` follows each element from one scale to another by it.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct LoggedBox {
+    pub id: u32,
+    pub b: [f32; 4],
+    /// The tooltip's box, which sits a distance from the pointer.
+    pub tooltip: bool,
+    /// Whether its width and its height take whatever room the layout leaves.
+    pub grows: [bool; 2],
+}
+
 /// A text a person can see, with its whole box and the part of it inside its clip.
 struct Seen<'a> { t: &'a LoggedText, full: [i32; 4], vis: [i32; 4] }
 
@@ -73,6 +85,12 @@ pub struct FrameReport {
     pub total_us: usize,
     pub draw_commands: usize,
     pub cursor: CursorIcon,
+    /// The interface's zoom, and the scale it was drawn at: the zoom times the display's.
+    pub zoom: f32,
+    pub ui_scale: f32,
+    /// The first draw command of the interface. Those before it are the block map's, which
+    /// the interface's zoom leaves as it is.
+    pub interface_from: usize,
 }
 
 struct Bench {
@@ -97,11 +115,16 @@ struct Watch {
     spots: Vec<Option<(i32, i32)>>,
 }
 
-/// `resize` or `drag` in progress. The window's size, or the pointer with its button held,
-/// moves a step at a time, and every step is drawn twice with nothing changed in between: the
-/// first frame is what a person sees mid-drag, the second is what that size comes to rest at.
+/// What a sweep moves a step at a time.
+#[derive(Clone, Copy, PartialEq)]
+enum Sweeping { Window, Pointer, Zoom }
+
+/// `resize`, `drag` or `uizoom_sweep` in progress. The window's size, the pointer with its
+/// button held, or the interface's zoom moves a step at a time, and every step is drawn twice
+/// with nothing changed in between: the first frame is what a person sees mid-drag or as the
+/// key goes down, the second is what that step comes to rest at.
 struct Reflow {
-    window: bool,
+    what: Sweeping,
     from: (i32, i32),
     to: (i32, i32),
     count: usize,
@@ -114,9 +137,9 @@ struct Reflow {
     steps: Vec<Step>,
 }
 
-/// One step of a `resize` or `drag`, as its second frame showed it.
+/// One step of a sweep, as its second frame showed it.
 struct Step {
-    /// The window's size, or where the pointer was.
+    /// The window's size, where the pointer was, or the zoom in thousandths.
     at: (i32, i32),
     texts: Vec<Shown>,
     shown: usize,
@@ -348,6 +371,81 @@ struct Explore {
     used: Vec<String>,
 }
 
+/// Something `scales` follows from one drawing of a screen to another: what makes it the same
+/// thing in both, the words a report calls it by, and its box. The key of an interface text
+/// starts with `T`, of a block map text with `W`, and of a box the layout drew with `B`.
+/// `grows` says which of a box's sides take whatever room the layout leaves.
+#[derive(Debug, Clone, PartialEq, Default)]
+struct Drawn { key: String, name: String, b: [f32; 4], grows: [bool; 2] }
+
+/// A screen as `scales` holds one scale to another: the scale it was drawn at, its window and
+/// pointer, what the interface drew, every interface text inside the window shown or not, its
+/// lint, and a small picture of it.
+#[derive(Default)]
+struct Take {
+    ui_scale: f32,
+    zoom: f32,
+    display: f32,
+    size: (usize, usize),
+    mouse: (i32, i32),
+    drawn: Vec<Drawn>,
+    all: Vec<Drawn>,
+    faults: Vec<Fault>,
+    cell: (Vec<u8>, usize, usize),
+    /// What this take has off scale or covered, in its own pixels, to mark on its picture.
+    marks: Vec<[f32; 4]>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum ScalesStage {
+    /// Frames are drawn until the screen is still, then it is taken.
+    Settle,
+    /// The zoom keys of the next cell have been pressed and drawn: its window can be sized.
+    Zoomed,
+    /// The zoom keys of the cell's twin have been pressed and drawn: its display's scale can
+    /// be set to make up the rest of the cell's scale.
+    TwinZoomed,
+}
+
+/// `scales` in progress: the screen as it was, then the same screen at each other scale in
+/// turn, in a window as many times the size, so it has the same room at every one. Each
+/// cell has a twin: the same scale made of the zoom and the display's scale another way.
+struct Scales {
+    name: String,
+    /// Each scale to draw: the interface's zoom in steps from 1, and the display's scale.
+    cells: Vec<(i32, f32)>,
+    /// The next cell to draw.
+    next: usize,
+    stage: ScalesStage,
+    wait: Stillness,
+    /// The window, display scale, zoom in steps and pointer to put back at the end.
+    home: ((usize, usize), f32, i32, (i32, i32)),
+    first: Option<Take>,
+    /// Each cell drawn, and its twin.
+    takes: Vec<(Take, Option<Take>)>,
+    /// Whether the screen being drawn is the last cell's twin.
+    twin: bool,
+    /// The cells left out, and why.
+    skipped: Vec<String>,
+    restless: usize,
+}
+
+/// Frames drawn so far waiting for the screen to be still, as `scales` and `pinned` wait.
+#[derive(Default)]
+struct Stillness { still: usize, frames: usize, prev: Vec<u32>, drawn: u64 }
+
+/// `pinned` in progress: the pointer is put on the block map, and what the block map's pass
+/// drew is taken before and after the block map is moved, then it is moved back.
+struct Pinned {
+    name: String,
+    /// What the screen being waited for is: 0 as it was, 1 moved, 2 moved back.
+    stage: u8,
+    wait: Stillness,
+    mouse: (i32, i32),
+    before: Vec<Drawn>,
+    after: Vec<Drawn>,
+}
+
 fn rng_next(state: &mut u64) -> u64 {
     *state ^= *state << 13;
     *state ^= *state >> 7;
@@ -398,6 +496,9 @@ pub struct ScriptWindow {
     sweep: Option<Sweep>,
     reflow: Option<Reflow>,
     explore: Option<Explore>,
+    boxes: Vec<LoggedBox>,
+    scales: Option<Scales>,
+    pinned: Option<Pinned>,
 }
 
 fn fail(msg: &str) {
@@ -460,6 +561,22 @@ fn split_args(s: &str) -> Vec<String> {
 const MAINLINE: (usize, usize) = (1920, 1000);
 const MINSPEC: (usize, usize) = (1280, 640);
 
+/// More presses of a zoom key than there are steps between the interface's least zoom and
+/// its most, so pressing this many reaches either end from anywhere.
+const ZOOM_TO_END: i32 = 12;
+
+/// A change of the interface's zoom as `uizoom` takes it: whether Ctrl+0 comes first, and
+/// how many steps in (more than 0) or out (less than 0) to press after it. `min` and `max`
+/// press until the interface refuses to go further.
+fn zoom_arg(arg: &str) -> Option<(bool, i32)> {
+    match arg {
+        "reset" => Some((true, 0)),
+        "min" => Some((false, -ZOOM_TO_END)),
+        "max" => Some((false, ZOOM_TO_END)),
+        _ => arg.trim_start_matches('+').parse::<i32>().ok().filter(|n| n.abs() <= 64).map(|n| (false, n)),
+    }
+}
+
 /// A window size among a command's arguments, from argument `at`: `mainline`, `minspec`, or a
 /// width and a height. Also gives where the arguments after it start.
 fn size_arg(args: &[String], at: usize) -> Option<(usize, usize, usize)> {
@@ -513,7 +630,7 @@ impl ScriptWindow {
             texts: Vec::new(),
             rects: Vec::new(),
             clips: Vec::new(),
-            report: FrameReport { single_us: 0, total_us: 0, draw_commands: 0, cursor: CursorIcon::Default },
+            report: FrameReport { single_us: 0, total_us: 0, draw_commands: 0, cursor: CursorIcon::Default, zoom: 1.0, ui_scale: 0.0, interface_from: 0 },
             bench: None,
             watch: None,
             lint_lines: Vec::new(),
@@ -523,6 +640,9 @@ impl ScriptWindow {
             sweep: None,
             reflow: None,
             explore: None,
+            boxes: Vec::new(),
+            scales: None,
+            pinned: None,
         };
         w.resize(MAINLINE.0, MAINLINE.1);
         report_crashes();
@@ -546,11 +666,13 @@ impl ScriptWindow {
     }
 
     /// The frame loop calls this once per drawn frame, handing over the text that frame drew.
-    pub(crate) fn frame_done(&mut self, texts: &mut Vec<LoggedText>, commands: &[crate::DrawCommand], targets: &[LoggedTarget], report: FrameReport) {
+    pub(crate) fn frame_done(&mut self, texts: &mut Vec<LoggedText>, commands: &[crate::DrawCommand], targets: &[LoggedTarget], boxes: &[LoggedBox], report: FrameReport) {
         std::mem::swap(&mut self.texts, texts);
         texts.clear();
         self.targets.clear();
         self.targets.extend_from_slice(targets);
+        self.boxes.clear();
+        self.boxes.extend_from_slice(boxes);
         let window = [0, 0, self.width as i32, self.height as i32];
         let mut clip = window;
         self.rects.clear();
@@ -650,6 +772,40 @@ impl ScriptWindow {
         self.fresh = false;
     }
 
+    /// The scale the last frame drew the interface at: the display's times the interface's
+    /// zoom. Sizes the lint holds a screen to are this many times their size at scale 1.
+    fn ui_scale(&self) -> f32 {
+        if self.report.ui_scale > 0.0 { self.report.ui_scale } else { self.scale }
+    }
+
+    /// Presses Ctrl and a zoom key `steps` times, Ctrl+equal for a step in and Ctrl+minus for
+    /// a step out, after Ctrl+0 if `reset`. Each press is drawn before the next, since two in
+    /// one frame count once. What the interface refuses, past its least or most, it ignores.
+    fn push_zoom_keys(&mut self, reset: bool, steps: i32) {
+        const CTRL: u32 = 29;
+        let key = if steps < 0 { 12 } else { 13 };
+        self.push_button(CTRL, true);
+        for code in std::iter::repeat_n(11, reset as usize).chain(std::iter::repeat_n(key, steps.unsigned_abs() as usize)) {
+            self.push_button(code, true);
+            self.push_render();
+            self.push_button(code, false);
+            self.push_render();
+        }
+        self.push_button(CTRL, false);
+        self.push_render();
+    }
+
+    /// A pan on a touch surface, in pixels at scale 1.
+    fn push_scroll(&mut self, dx: f64, dy: f64) {
+        self.push_axes(&[AxisDiff { axis: AXIS_SCROLL_H, delta: (-dx * 256.0) as i32 },
+                         AxisDiff { axis: AXIS_SCROLL_V, delta: (-dy * 256.0) as i32 }]);
+    }
+
+    /// The interface's zoom as a number of steps from 1.
+    fn zoom_steps(&self) -> i32 {
+        (self.report.zoom.max(0.01).ln() / crate::ui::ZOOM_STEP.ln()).round() as i32
+    }
+
     /// True once a drawn frame reflects every input so far. Otherwise asks for one and returns
     /// false, and the caller's command runs again after it.
     fn need_fresh(&mut self) -> bool {
@@ -728,12 +884,12 @@ impl ScriptWindow {
                 self.push_axes(&[AxisDiff { axis: AXIS_WHEEL_V, delta: (-dy * WHEEL_CLICK as f64) as i32 },
                                  AxisDiff { axis: AXIS_WHEEL_H, delta: (-dx * WHEEL_CLICK as f64) as i32 }]);
             }
-            "scroll" => {
-                let (dx, dy) = (num(0).unwrap_or(0.0), num(1).unwrap_or(0.0));
-                self.push_axes(&[AxisDiff { axis: AXIS_SCROLL_H, delta: (-dx * 256.0) as i32 },
-                                 AxisDiff { axis: AXIS_SCROLL_V, delta: (-dy * 256.0) as i32 }]);
-            }
+            "scroll" => self.push_scroll(num(0).unwrap_or(0.0), num(1).unwrap_or(0.0)),
             "zoom" => self.push_axes(&[AxisDiff { axis: AXIS_ZOOM, delta: (num(0).unwrap_or(0.0) * 65536.0) as i32 }]),
+            "uizoom" => match zoom_arg(args.first().map(|a| a.as_str()).unwrap_or("")) {
+                Some((reset, steps)) => self.push_zoom_keys(reset, steps),
+                None => fail(&format!("line {}: uizoom <steps in or out, as 2 or -3>, or uizoom min, max or reset", self.pc + 1)),
+            },
 
             "click" | "hover" => {
                 let (x, y) = if let (Some(x), Some(y)) = (num(0), num(1)) { (x as i32, y as i32) } else {
@@ -972,15 +1128,28 @@ impl ScriptWindow {
                     }
                 }
             }
-            "resize" | "drag" => {
-                let window = cmd == "resize";
+            "resize" | "drag" | "uizoom_sweep" => {
+                let what = match cmd { "resize" => Sweeping::Window, "drag" => Sweeping::Pointer, _ => Sweeping::Zoom };
+                let zoom_key = |r: &Reflow| if r.to.0 < r.from.0 { 12 } else { 13 };
                 if self.reflow.is_none() {
                     if !self.need_fresh() { return false; }
-                    let usage = if window { "resize <name> <width> <height> [steps], or resize <name> minspec [steps]" } else { "drag <name> <\"grip\" or \"text\", or x y> <dx> <dy> [steps]" };
-                    let (from, to, count) = if window {
+                    let usage = match what {
+                        Sweeping::Window => "resize <name> <width> <height> [steps], or resize <name> minspec [steps]",
+                        Sweeping::Pointer => "drag <name> <\"grip\" or \"text\", or x y> <dx> <dy> [steps]",
+                        Sweeping::Zoom => "uizoom_sweep <name> <min, max, or steps in or out, as 3 or -2>",
+                    };
+                    let (from, to, count) = if what == Sweeping::Window {
                         match size_arg(&args, 1) {
                             Some((w, h, next)) => ((self.width as i32, self.height as i32), (w as i32, h as i32), num(next)),
                             None => { fail(&format!("line {}: {}", self.pc + 1, usage)); return true; }
+                        }
+                    } else if what == Sweeping::Zoom {
+                        match zoom_arg(args.get(1).map(|a| a.as_str()).unwrap_or("")) {
+                            Some((false, steps)) if steps != 0 && args.len() == 2 => {
+                                let at = self.zoom_steps();
+                                ((at, 0), (at + steps, 0), Some(steps.unsigned_abs() as f64))
+                            }
+                            _ => { fail(&format!("line {}: {}", self.pc + 1, usage)); return true; }
                         }
                     } else {
                         let by_point = args.len() >= 5 && num(1).is_some() && num(2).is_some();
@@ -1000,10 +1169,10 @@ impl ScriptWindow {
                             _ => { fail(&format!("line {}: {}", self.pc + 1, usage)); return true; }
                         }
                     };
-                    let widest = if window { from.0.max(to.0) as usize } else { self.width };
-                    self.reflow = Some(Reflow { window, from, to, count: count.unwrap_or(24.0).clamp(1.0, 120.0) as usize, shrink: widest.div_ceil(400).max(1),
+                    let widest = if what == Sweeping::Window { from.0.max(to.0) as usize } else { self.width };
+                    self.reflow = Some(Reflow { what, from, to, count: count.unwrap_or(24.0).clamp(1.0, 120.0) as usize, shrink: widest.div_ceil(400).max(1),
                         phase: 0, first: Vec::new(), first_us: 0, steps: Vec::new() });
-                    if !window {
+                    if what == Sweeping::Pointer {
                         // The hover has to be drawn before the press, as for `click`.
                         self.push_move(from.0, from.1);
                         self.push_render();
@@ -1018,40 +1187,57 @@ impl ScriptWindow {
                     r.first = once(&self.shown_texts());
                     r.first_us = self.report.total_us;
                     r.phase = 2;
+                    // The zoom acts as its key goes down, so letting go changes nothing.
+                    if what == Sweeping::Zoom { self.push_button(zoom_key(&r), false); self.push_button(29, false); }
                     self.reflow = Some(r);
                     self.renders_without_frame = 0;
                     self.push_render();
                     return false;
                 }
+                let mut refused = false;
                 if r.phase == 2 {
                     let seen = self.shown_texts();
                     let texts = once(&seen);
                     let faults = self.faults();
-                    let cell = if film_steps(r.count).contains(&r.steps.len()) { self.small([0, 0, self.width, self.height], r.shrink) } else { (Vec::new(), 0, 0) };
-                    r.steps.push(Step {
-                        at: if window { (self.width as i32, self.height as i32) } else { self.mouse },
-                        trailing: moved_far(&r.first, &texts, (0, 0)),
-                        shown: seen.len(), texts, faults, us: r.first_us, cell,
-                    });
+                    let keep = what == Sweeping::Zoom || film_steps(r.count).contains(&r.steps.len());
+                    let cell = if keep { self.small([0, 0, self.width, self.height], r.shrink) } else { (Vec::new(), 0, 0) };
+                    let at = match what {
+                        Sweeping::Window => (self.width as i32, self.height as i32),
+                        Sweeping::Pointer => self.mouse,
+                        Sweeping::Zoom => ((self.report.zoom * 1000.0).round() as i32, 0),
+                    };
+                    // A press the interface refused, at its least or most zoom, ends the sweep.
+                    refused = what == Sweeping::Zoom && r.steps.last().is_some_and(|s| s.at == at);
+                    if !refused {
+                        r.steps.push(Step { at, trailing: moved_far(&r.first, &texts, (0, 0)), shown: seen.len(), texts, faults, us: r.first_us, cell });
+                    }
                 }
-                if r.steps.len() <= r.count {
+                if !refused && r.steps.len() <= r.count {
                     let (i, n) = (r.steps.len() as i32, r.count as i32);
                     let at = (r.from.0 + (r.to.0 - r.from.0) * i / n, r.from.1 + (r.to.1 - r.from.1) * i / n);
-                    if window { self.resize(at.0.max(1) as usize, at.1.max(1) as usize); } else { self.push_move(at.0, at.1); }
+                    match what {
+                        Sweeping::Window => self.resize(at.0.max(1) as usize, at.1.max(1) as usize),
+                        Sweeping::Pointer => self.push_move(at.0, at.1),
+                        // The first step is the zoom as it was, as the others' first are.
+                        Sweeping::Zoom => if i > 0 { self.push_button(29, true); self.push_button(zoom_key(&r), true); },
+                    }
                     r.phase = 1;
                     self.reflow = Some(r);
                     self.renders_without_frame = 0;
                     self.push_render();
                     return false;
                 }
-                if !window {
+                if what == Sweeping::Pointer {
                     self.push_button(BTN_LEFT, false);
                     self.push_render();
                 }
+                if what == Sweeping::Zoom { r.count = r.steps.len() - 1; }
                 self.fresh = false;
                 self.reflow_report(cmd, &args[0], &r);
             }
             "explore" => if self.explore_step(&args).is_none() { return false; },
+            "scales" => if !self.scales_step(&args) { return false; },
+            "pinned" => if !self.pinned_step(&args) { return false; },
             "bench" | "bench_idle" => {
                 let b = self.bench.get_or_insert_with(|| Bench { left: num(0).unwrap_or(120.0) as usize, full: cmd == "bench", samples: Vec::new() });
                 if b.left > 0 {
@@ -1146,9 +1332,13 @@ impl ScriptWindow {
     /// Says what a finished `resize` or `drag` found, and keeps its film and its findings.
     fn reflow_report(&mut self, cmd: &str, name: &str, r: &Reflow) {
         // The faults a change of size can cause. A text too faint or too small is so at any size.
-        const BROUGHT: [&str; 6] = ["clipped", "outside", "overflow", "overlap", "margin", "target"];
+        const BROUGHT: [&str; 7] = ["clipped", "outside", "layer", "overflow", "overlap", "margin", "target"];
         let n = r.steps.len();
-        let place = |i: usize| { let at = r.steps[i].at; if r.window { format!("{}x{}", at.0, at.1) } else { format!("{},{}", at.0, at.1) } };
+        let place = |i: usize| {
+            let at = r.steps[i].at;
+            match r.what { Sweeping::Window => format!("{}x{}", at.0, at.1), Sweeping::Pointer => format!("{},{}", at.0, at.1), Sweeping::Zoom => format!("zoom {:.2}", at.0 as f32 / 1000.0) }
+        };
+        let noun = match r.what { Sweeping::Window => "window", Sweeping::Pointer => "pointer", Sweeping::Zoom => "interface's" };
         let texts = |n: usize| if n == 1 { "1 text".to_string() } else { format!("{} texts", n) };
         let list = format!("{}.txt", name);
         let mut all: Vec<String> = Vec::new();
@@ -1169,7 +1359,7 @@ impl ScriptWindow {
             brought.push((s, f));
         }
         let held = |i: usize| spans.iter().filter(|s| per_step[i].iter().any(|f| f.0 == s.key)).count();
-        println!("{} {}: {} {} -> {} in {} steps; faults the change brings, at each step: {}", cmd, name, if r.window { "window" } else { "pointer" },
+        println!("{} {}: {} {} -> {} in {} steps; faults the change brings, at each step: {}", cmd, name, noun,
             place(0), place(n - 1), n - 1, (0..n).take(61).map(|i| held(i).to_string()).collect::<Vec<_>>().join(" "));
         let mut kinds: Vec<&str> = Vec::new();
         for (_, f) in &brought { if !kinds.contains(&f.kind) { kinds.push(f.kind); } }
@@ -1181,15 +1371,16 @@ impl ScriptWindow {
                 cmd, kind, place(first.0.first), short(&first.1.text), texts(of.len()), short(&worst.1.text), place(worst.0.worst), worst.1.detail);
         }
 
-        // Nothing has cause to move further than the side or the pointer that pushed it.
-        let slack = (2.0 * self.scale.max(0.25)).round() as i32;
+        // Nothing has cause to move further than the side or the pointer that pushed it. A
+        // zoom moves everything, and `scales` is what holds it to where it should go.
+        let slack = (2.0 * self.ui_scale().max(0.25)).round() as i32;
         let mut jumps: Vec<(usize, usize, String)> = Vec::new();
-        for i in 1..n {
+        for i in (1..n).filter(|_| r.what != Sweeping::Zoom) {
             let (a, b) = (r.steps[i - 1].at, r.steps[i].at);
             let (count, most) = moved_far(&r.steps[i - 1].texts, &r.steps[i].texts, ((b.0 - a.0).abs() + slack, (b.1 - a.1).abs() + slack));
             let Some((text, d)) = most else { continue };
             jumps.push((count, i, format!("{} jump  from {} to {}: {} moved further than the {} did, most of all {:?} by {},{} px",
-                cmd, place(i - 1), place(i), texts(count), if r.window { "window's side" } else { "pointer" }, short(&text), d.0, d.1)));
+                cmd, place(i - 1), place(i), texts(count), if r.what == Sweeping::Window { "window's side" } else { "pointer" }, short(&text), d.0, d.1)));
         }
         all.extend(jumps.iter().map(|j| j.2.clone()));
         let mut biggest = jumps.clone();
@@ -1247,7 +1438,318 @@ impl ScriptWindow {
         }
         self.keep_shot(name, &rgb, sw, sh);
         println!("{} {}.png: the {} at {}, left to right then down, each 1/{} size, a box round each fault the change brings",
-            cmd, name, if r.window { "window" } else { "pointer" }, picks.iter().map(|&i| place(i)).collect::<Vec<_>>().join(" "), r.shrink);
+            cmd, name, noun, picks.iter().map(|&i| place(i)).collect::<Vec<_>>().join(" "), r.shrink);
+    }
+
+    /// One turn of `scales`: reads the frame the last turn asked for, and asks for the next.
+    /// True once every cell is drawn, the screen is put back as it was, and the report is out.
+    fn scales_step(&mut self, args: &[String]) -> bool {
+        if self.scales.is_none() {
+            if !self.need_fresh() { return false; }
+            let mut cells = Vec::new();
+            for pair in args.get(1..).unwrap_or(&[]).chunks(2) {
+                let zoom = zoom_arg(&pair[0]).filter(|z| !z.0).map(|z| z.1);
+                let display = pair.get(1).and_then(|d| d.parse::<f32>().ok()).filter(|d| (0.25..=4.0).contains(d));
+                match (zoom, display) {
+                    (Some(z), Some(d)) => cells.push((z, d)),
+                    _ => { fail(&format!("line {}: scales <name> [<zoom: min, max or steps> <display scale>]...", self.pc + 1)); return true; }
+                }
+            }
+            if cells.is_empty() { cells = SCALE_CELLS.to_vec(); }
+            let name = args.first().cloned().unwrap_or_else(|| "scales".to_string());
+            self.scales = Some(Scales { name, cells, next: 0, stage: ScalesStage::Settle, wait: Stillness::default(),
+                home: ((self.width, self.height), self.scale, self.zoom_steps(), self.mouse), first: None, takes: Vec::new(), twin: false, skipped: Vec::new(), restless: 0 });
+            self.push_render();
+            return false;
+        }
+        let mut sc = self.scales.take().unwrap();
+        match sc.stage {
+            ScalesStage::Zoomed => {
+                let first = sc.first.as_ref().unwrap();
+                let r = self.ui_scale() / first.ui_scale;
+                let size = ((first.size.0 as f32 * r).round() as usize, (first.size.1 as f32 * r).round() as usize);
+                // The script window's pixels are a square of a power of two on a side.
+                if size.0.max(size.1) > 4096 || size.0.min(size.1) < 1 {
+                    sc.skipped.push(format!("zoom {:.2} on a display at scale {} would need a {}x{} window, too large to draw here", self.report.zoom, self.scale, size.0, size.1));
+                    return self.scales_next(sc);
+                }
+                self.resize(size.0, size.1);
+                let m = first.mouse;
+                self.push_move((m.0 as f32 * r).round() as i32, (m.1 as f32 * r).round() as i32);
+                sc.twin = false;
+                self.scales_settle(sc);
+                false
+            }
+            ScalesStage::TwinZoomed => {
+                // The display's scale is whole 65536ths, so a twin's scale can be a hair from
+                // its cell's. Whatever differs by that rounds the same.
+                let cell = &sc.takes.last().unwrap().0;
+                if (self.ui_scale() - cell.ui_scale).abs() > 1e-4 * cell.ui_scale {
+                    sc.skipped.push(format!("the twin of {}: its scale came to {}, not {}", scale_at(cell), self.ui_scale(), cell.ui_scale));
+                    return self.scales_next(sc);
+                }
+                sc.twin = true;
+                self.scales_settle(sc);
+                false
+            }
+            ScalesStage::Settle => {
+                let Some(rested) = self.wait_still(&mut sc.wait, true) else { self.scales = Some(sc); return false; };
+                if !rested { sc.restless += 1; }
+                let take = self.take();
+                if sc.first.is_none() {
+                    sc.first = Some(take);
+                } else if sc.twin {
+                    sc.takes.last_mut().unwrap().1 = Some(take);
+                } else if take.zoom != 1.0 {
+                    // The cell's twin: its scale, all of it the display's, in its window with
+                    // the pointer where it is.
+                    self.scale = take.ui_scale;
+                    sc.takes.push((take, None));
+                    self.push_zoom_keys(true, 0);
+                    sc.stage = ScalesStage::TwinZoomed;
+                    self.renders_without_frame = 0;
+                    self.scales = Some(sc);
+                    return false;
+                } else {
+                    sc.takes.push((take, None));
+                }
+                self.scales_next(sc)
+            }
+        }
+    }
+
+    /// Draws frames until the screen is still, for `scales` to take it.
+    fn scales_settle(&mut self, mut sc: Scales) {
+        (sc.stage, sc.wait) = (ScalesStage::Settle, Stillness::default());
+        self.renders_without_frame = 0;
+        self.push_render();
+        self.scales = Some(sc);
+    }
+
+    /// Waits a frame for the screen to be still: three frames alike in a row, or 120 frames
+    /// whatever they show. Asks for the next frame and gives `None` until then, and then
+    /// whether the screen came to rest. With `interface` it waits for the interface alone:
+    /// after the display's scale changes the block map takes a second to settle, which is
+    /// fifty frames as large as the window to draw.
+    fn wait_still(&mut self, s: &mut Stillness, interface: bool) -> Option<bool> {
+        let same = if interface {
+            let drawn = self.interface_drawn();
+            let same = s.frames > 0 && drawn == s.drawn;
+            s.drawn = drawn;
+            same
+        } else {
+            self.same_pixels(&mut s.prev)
+        };
+        s.still = if same { s.still + 1 } else { 0 };
+        s.frames += 1;
+        if s.still >= 3 { return Some(true); }
+        if s.frames >= 120 { return Some(false); }
+        self.renders_without_frame = 0;
+        self.push_render();
+        None
+    }
+
+    /// One turn of `pinned`, as `scales_step` is of `scales`.
+    fn pinned_step(&mut self, args: &[String]) -> bool {
+        const PAN: (f64, f64) = PINNED_PAN;
+        let Some(mut p) = self.pinned.take() else {
+            if !self.need_fresh() { return false; }
+            let name = args.first().cloned().unwrap_or_else(|| "pinned".to_string());
+            let mouse = self.mouse;
+            self.push_move(self.width as i32 / 2, self.height as i32 / 2);
+            self.push_render();
+            self.pinned = Some(Pinned { name, stage: 0, wait: Stillness::default(), mouse, before: Vec::new(), after: Vec::new() });
+            return false;
+        };
+        if self.wait_still(&mut p.wait, false).is_none() { self.pinned = Some(p); return false; }
+        match p.stage {
+            0 => { p.before = self.world_drawn(); self.push_scroll(PAN.0, PAN.1); }
+            1 => { p.after = self.world_drawn(); self.push_scroll(-PAN.0, -PAN.1); }
+            _ => {
+                self.pinned_report(&p);
+                self.push_move(p.mouse.0, p.mouse.1);
+                self.push_render();
+                self.fresh = false;
+                return true;
+            }
+        }
+        (p.stage, p.wait) = (p.stage + 1, Stillness::default());
+        self.renders_without_frame = 0;
+        self.push_render();
+        self.pinned = Some(p);
+        false
+    }
+
+    /// What the block map's pass drew inside the window: its texts, and its rectangles but
+    /// those that fill the window.
+    fn world_drawn(&self) -> Vec<Drawn> {
+        let from = self.report.interface_from;
+        let window = [0, 0, self.width as i32, self.height as i32];
+        let texts = self.texts.iter().filter(|t| t.at < from && t.w > 0)
+            .map(|t| ([t.x, t.y, t.x + t.w as i32, t.y + t.h as i32], format!("W{}", t.text), t.text.clone()));
+        let rects = self.rects.iter().filter(|r| r.at < from && r.b != window)
+            .map(|r| (r.b, format!("R{:08x}", r.color), format!("rectangle {:08x}", r.color)));
+        texts.chain(rects).filter(|d| area(cut(d.0, window)) > 0).map(|(b, key, name)| Drawn { key, name, b: b.map(|v| v as f32), grows: [false; 2] }).collect()
+    }
+
+    /// Says what a finished `pinned` found, with a picture of it as `<name>_pinned.png`. What the
+    /// block map's pass drew that stayed put as the block map moved fails the run.
+    fn pinned_report(&mut self, p: &Pinned) {
+        let (moved, stayed) = pinned_findings(&p.before, &p.after, (PINNED_PAN.0 as f32, PINNED_PAN.1 as f32));
+        let Some(moved) = moved else {
+            fail(&format!("pinned {}: the block map did not move under the pointer at the window's middle, so nothing was checked", p.name));
+            return;
+        };
+        let found: Vec<Finding> = stayed.iter().map(|&i| {
+            let d = &p.before[i];
+            let b = d.b.map(|v| v as i32);
+            Finding { kind: "pinned", b, text: d.name.clone(), detail: format!("{}x{} at {},{} stays put as the block map moves {},{} px: it is drawn by the block map's pass, and belongs in the layout", b[2] - b[0], b[3] - b[1], b[0], b[1], moved.0, moved.1) }
+        }).collect();
+        let image = format!("{}_pinned.png", p.name);
+        println!("pinned {}: the block map moved {},{} px, and {} of the {} things its pass drew stayed put -> {}",
+            p.name, moved.0, moved.1, found.len(), p.before.len(), self.out_dir.join(&image).display());
+        if !found.is_empty() { fail(&format!("pinned {}: {} things drawn with the block map stay put as it moves; see the lines after this", p.name, found.len())); }
+        for (n, f) in found.iter().enumerate() {
+            if n < 6 { println!("pinned {}: {} {}", p.name, quoted(&f.text), f.detail); }
+            self.lint_lines.push(lint_line(&p.name, f.kind, &f.text, f.b, &f.detail));
+        }
+        if found.len() > 6 { println!("pinned {}: ... and {} more", p.name, found.len() - 6); }
+        let png = self.lint_image(&found);
+        self.write_file(&image, &png);
+    }
+
+    /// Presses the way to `scales`' next cell, or puts the screen back and reports once none
+    /// is left.
+    fn scales_next(&mut self, mut sc: Scales) -> bool {
+        self.renders_without_frame = 0;
+        if sc.next < sc.cells.len() {
+            let (zoom, display) = sc.cells[sc.next];
+            sc.next += 1;
+            self.scale = display;
+            self.push_zoom_keys(true, zoom);
+            sc.stage = ScalesStage::Zoomed;
+            self.scales = Some(sc);
+            return false;
+        }
+        let ((w, h), display, zoom, mouse) = sc.home;
+        self.scale = display;
+        self.push_zoom_keys(true, zoom);
+        self.resize(w, h);
+        self.push_move(mouse.0, mouse.1);
+        self.push_render();
+        self.fresh = false;
+        self.scales_report(sc);
+        true
+    }
+
+    /// The screen as `scales` holds one scale to another.
+    fn take(&self) -> Take {
+        let from = self.report.interface_from;
+        let (w, h) = (self.width, self.height);
+        let shown = self.shown_texts();
+        let text = |t: &LoggedText| Drawn {
+            key: if t.at < from { text_key(&t.text).replacen('T', "W", 1) } else { text_key(&t.text) },
+            name: t.text.clone(),
+            b: [t.x as f32, t.y as f32, (t.x + t.w as i32) as f32, (t.y + t.h as i32) as f32],
+            grows: [false; 2],
+        };
+        let mut drawn: Vec<Drawn> = shown.iter().map(|s| text(s.t)).collect();
+        let mut seen: HashMap<u32, usize> = HashMap::new();
+        let mut logged: HashSet<(u32, [u32; 4])> = HashSet::new();
+        for b in &self.boxes {
+            // An element that clips what is in it logs its box twice, once drawn and once as
+            // the clip.
+            if !logged.insert((b.id, b.b.map(f32::to_bits))) { continue; }
+            let n = seen.entry(b.id).or_default();
+            let at = b.b.map(|v| v.round() as i32);
+            let key = if b.tooltip { TOOLTIP_KEY.to_string() } else { format!("B{:08x}.{}", b.id, n) };
+            drawn.push(Drawn { key, name: format!("box of {}", quoted(&label_among(&shown, at))), b: b.b, grows: b.grows });
+            *n += 1;
+        }
+        let window = [0, 0, w as i32, h as i32];
+        let all = self.texts.iter().filter(|t| t.at >= from && t.w > 0 && area(cut([t.x, t.y, t.x + t.w as i32, t.y + t.h as i32], window)) > 0).map(text).collect();
+        Take { ui_scale: self.ui_scale(), zoom: self.report.zoom, display: self.scale, size: (w, h), mouse: self.mouse,
+            drawn, all, faults: self.faults(), cell: self.small([0, 0, w, h], w.div_ceil(480).max(1)), marks: Vec::new() }
+    }
+
+    /// Says what a finished `scales` found, and keeps the whole of it as `<name>.txt` and its
+    /// pictures as `<name>.png`. What is drawn other than its scale makes it fails the run.
+    fn scales_report(&mut self, mut sc: Scales) {
+        let Some(first) = sc.first.take() else { return };
+        let mut all: Vec<String> = Vec::new();
+        let mut summary: Vec<String> = Vec::new();
+        for (take, twin) in &mut sc.takes {
+            let found = scale_findings(&first, take, twin.as_ref());
+            let cell = format!("{}_{}", sc.name, slug(&scale_at(take)));
+            let new_faults: Vec<&Fault> = take.faults.iter().filter(|f| !first.faults.iter().any(|g| g.key == f.key)).collect();
+            let count = |kind: &str| found.iter().filter(|f| f.kind == kind).count();
+            let twinned = match twin {
+                Some(t) => format!("{} split from {}", count("split"), scale_at(t)),
+                None => "no twin at zoom 1".to_string(),
+            };
+            let line = format!("scales {} {} ({}x{}): {}, {} unscaled; {} gone, {} covered, {} only here; {} lint faults new at this scale",
+                sc.name, scale_at(take), take.size.0, take.size.1, twinned, count("unscaled"), count("gone"), count("covered"), count("only here"), new_faults.len());
+            println!("{}", line);
+            all.push(line);
+            summary.push(format!("{} {}", scale_at(take), found.len() + new_faults.len()));
+            let wrong = found.iter().filter(|f| f.wrong()).count();
+            if wrong > 0 {
+                fail(&format!("scales {} {}: {} things drawn other than the scale makes them; see the lines after this", sc.name, scale_at(take), wrong));
+            }
+            // What is wrong comes first, then what only looks out of place.
+            let mut shown = 0;
+            for f in found.iter().filter(|f| f.wrong()).chain(found.iter().filter(|f| !f.wrong())) {
+                let called = if f.name.starts_with("box of ") { f.name.clone() } else { quoted(&f.name) };
+                let line = format!("scales {:<9} {}: {} {}", f.kind, scale_at(take), called, f.detail);
+                if shown < 6 { println!("{}", line); }
+                shown += 1;
+                all.push(line);
+                // What rounding can do is noted here and in the image, and is no fault for `check`.
+                if f.wrong() { self.lint_lines.push(lint_line(&cell, f.kind, &f.name, f.b.map(|v| v.round() as i32), &f.detail)); }
+                take.marks.push(f.b);
+                if f.kind == "split" && let Some(t) = twin.as_mut() { t.marks.push(f.b); }
+            }
+            if shown > 6 { println!("scales {} {}: ... and {} more", sc.name, scale_at(take), shown - 6); }
+            for f in &new_faults {
+                let line = format!("scales lint      {}: {} {} {}", scale_at(take), f.kind, quoted(&f.text), f.detail);
+                all.push(line);
+                self.lint_lines.push(lint_line(&cell, f.kind, &f.text, f.b, &f.detail));
+            }
+        }
+        for s in &sc.skipped { let line = format!("scales {}: left out {}", sc.name, s); println!("{}", line); all.push(line); }
+        if sc.restless > 0 { println!("scales {}: the interface was still changing after 120 frames at {} of its scales", sc.name, sc.restless); }
+
+        // Every take side by side, each about 480 px wide, a box round what is wrong at it. A
+        // twin is shown only where it differs from its cell.
+        let mut cells: Vec<&Take> = vec![&first];
+        for (take, twin) in &sc.takes {
+            cells.push(take);
+            if let Some(t) = twin && !t.marks.is_empty() { cells.push(t); }
+        }
+        let (cw, ch) = cells.iter().fold((1, 1), |m, t| (m.0.max(t.cell.1), m.1.max(t.cell.2)));
+        let cols = cells.len().clamp(1, 4);
+        let (sw, sh) = (cols * (cw + 4) - 4, cells.len().div_ceil(cols) * (ch + 4) - 4);
+        let mut rgb = vec![90u8; sw * sh * 3];
+        for (slot, t) in cells.iter().enumerate() {
+            let (mut px, w, h) = t.cell.clone();
+            let f = t.size.0.div_ceil(480).max(1) as f32;
+            for m in &t.marks { outline(&mut px, w, h, [(m[0] / f) as i32 - 1, (m[1] / f) as i32 - 1, (m[2] / f) as i32 + 1, (m[3] / f) as i32 + 1], [255, 0, 255]); }
+            let (ox, oy) = ((slot % cols) * (cw + 4), (slot / cols) * (ch + 4));
+            for y in 0..h {
+                let d = ((oy + y) * sw + ox) * 3;
+                rgb[d..d + w * 3].copy_from_slice(&px[y * w * 3..(y + 1) * w * 3]);
+            }
+        }
+        self.keep_shot(&sc.name, &rgb, sw, sh);
+        let file = format!("{}.txt", sc.name);
+        let twins = sc.takes.iter().filter(|t| t.1.is_some()).count();
+        let line = format!("scales {}: {}x{} at {} held to {} other scales and {} twins, each in a window that gives it the same room; findings at each: {} -> {}; pictures, left to right then down, {}",
+            sc.name, first.size.0, first.size.1, scale_at(&first), sc.takes.len(), twins, summary.join(", "),
+            self.out_dir.join(&file).display(), self.out_dir.join(format!("{}.png", sc.name)).display());
+        println!("{}", line);
+        all.insert(0, line);
+        all.push(String::new());
+        self.write_file(&file, all.join("\n").as_bytes());
     }
 
     /// The screen as `explore` tells one from another. Lint is the dear part of it, so a
@@ -1366,7 +1868,7 @@ impl ScriptWindow {
     /// style that the screen before it did not have. The rest is on record where that screen
     /// was shot, so a fault of the page is not counted again for each thing that opens on it.
     fn keep_look(&mut self, name: &str, path: String, was: &Look, now: &Look) -> Row {
-        const WORST_FIRST: [&str; 9] = ["outside", "clipped", "overlap", "overflow", "target", "margin", "edge", "contrast", "tiny"];
+        const WORST_FIRST: [&str; 10] = ["outside", "layer", "clipped", "overlap", "overflow", "target", "margin", "edge", "contrast", "tiny"];
         let (mut words, _) = describe_change(&was.shown, &now.shown, &Known::default());
         if words.is_empty() { words = "the same texts, drawn otherwise".to_string(); }
         let mut brought: Vec<&Fault> = now.faults.iter().filter(|f| !was.faults.iter().any(|g| g.key == f.key)).collect();
@@ -1817,6 +2319,16 @@ impl ScriptWindow {
     }
 
     /// Whether the window shows what `prev` holds. If not, `prev` is made to hold it.
+    /// What the interface drew this frame, where and in what colour, as one number.
+    fn interface_drawn(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        let from = self.report.interface_from;
+        for t in self.texts.iter().filter(|t| t.at >= from) { (t.x, t.y, t.w, t.h, t.color, &t.text).hash(&mut h); }
+        for r in self.rects.iter().filter(|r| r.at >= from) { (r.b, r.color, r.radius).hash(&mut h); }
+        h.finish()
+    }
+
     fn same_pixels(&self, prev: &mut Vec<u32>) -> bool {
         let rows = |row: usize| (&self.pixels[row * self.side..row * self.side + self.width], row * self.width);
         let same = prev.len() == self.width * self.height
@@ -1980,11 +2492,13 @@ impl ScriptWindow {
     fn lint(&self) -> Vec<Finding> {
         let seen = self.shown_texts();
 
-        let scale = self.scale.max(0.25) as f64;
-        let margin = (4.0 * scale).round() as i32;
+        // The block map keeps its size as the interface zooms.
+        let (scale, world) = (self.ui_scale().max(0.25) as f64, self.scale.max(0.25) as f64);
         let mut out = Vec::new();
         for s in &seen {
             let t = s.t;
+            let scale = if t.at < self.report.interface_from { world } else { scale };
+            let margin = (4.0 * scale).round() as i32;
             let mut add = |kind: &'static str, detail: String| out.push(Finding { kind, b: s.vis, text: t.text.clone(), detail });
             let (cut_l, cut_r) = (s.vis[0] - s.full[0], s.full[2] - s.vis[2]);
             if cut_l > 1 || cut_r > 1 {
@@ -2011,7 +2525,8 @@ impl ScriptWindow {
                 let ratio = contrast(ink, bg);
                 if ratio < 3.0 { add("contrast", format!("{:.1}:1, {:06x} on {:06x}", ratio, ink, bg)); }
             }
-            if (t.h as f64) < 10.0 * scale { add("tiny", format!("{} px tall", t.h)); }
+            // A text's height is its size times the scale, rounded down to whole pixels.
+            if (t.h as f64) < (10.0 * scale).floor() { add("tiny", format!("{} px tall", t.h)); }
         }
 
         let (wide, high) = (self.width as i32, self.height as i32);
@@ -2049,6 +2564,44 @@ impl ScriptWindow {
                 out.push(Finding { kind: "overlap", b: o, text: a.t.text.clone(), detail: format!("on top of {:?}", short(&b.t.text)) });
             }
         }
+        out.extend(self.layer_faults());
+        out
+    }
+
+    /// A dialog dims the page behind it with a shade, and nothing may draw over the shade but
+    /// the dialog, and the tooltip of what the pointer is on in the dialog. The shade is a box
+    /// the interface draws in `SHADE`, and the dialog the first box drawn after it that lies
+    /// inside it. Of what is wrongly drawn over it, the outermost box is the fault.
+    fn layer_faults(&self) -> Vec<Finding> {
+        // The layout sets the lowest bit of every box's alpha.
+        let (r, g, b, a) = crate::style::SHADE;
+        let shade = |c: u32| c | 0x0100_0000 == u32::from_be_bytes([a | 1, r, g, b]);
+        let tip = self.boxes.iter().find(|b| b.tooltip).map(|b| b.b.map(|v| v.round() as i32));
+        let mouse = [self.mouse.0, self.mouse.1];
+        let mut out = Vec::new();
+        for (i, sh) in self.rects.iter().enumerate() {
+            if sh.at < self.report.interface_from || !shade(sh.color) { continue; }
+            let Some(dialog) = self.rects[i + 1..].iter().find(|r| inside(r.b, sh.b)) else { continue };
+            let mut over: Vec<&LoggedRect> = Vec::new();
+            for r in self.rects[i + 1..].iter().filter(|r| r.at > dialog.at) {
+                if r.color >> 24 < 0x20 || area(cut(r.b, sh.b)) == 0 || inside(r.b, dialog.b) || over.iter().any(|o| inside(r.b, o.b)) { continue; }
+                if tip.is_some_and(|t| inside(r.b, t)) { continue; }
+                over.push(r);
+            }
+            let hint = tip.filter(|t| holds(sh.b, mouse) && !holds(dialog.b, mouse) && area(cut(*t, sh.b)) > 0);
+            if over.is_empty() && hint.is_none() { continue; }
+            // The dialog is called by its own texts, drawn after its box and before anything
+            // else is, whatever now covers them.
+            let end = over.first().map_or(usize::MAX, |o| o.at);
+            let own: Vec<Seen<'_>> = self.texts_under(0x100).into_iter().filter(|s| s.t.at > dialog.at && s.t.at < end).collect();
+            let named = short(&label_among(&own, dialog.b));
+            for r in over {
+                out.push(Finding { kind: "layer", b: r.b, text: self.label_of(r.b), detail: format!("drawn over the shade of the dialog {:?}, outside the dialog", named) });
+            }
+            if let Some(t) = hint {
+                out.push(Finding { kind: "layer", b: t, text: self.label_of(t), detail: format!("a tooltip, with the pointer on the shade of the dialog {:?}: what the shade covers still answers the pointer", named) });
+            }
+        }
         out
     }
 
@@ -2083,7 +2636,7 @@ fn lint_line(name: &str, kind: &str, text: &str, b: [i32; 4], detail: &str) -> S
 }
 
 fn lint_colour(kind: &str) -> [u8; 3] {
-    match kind { "clipped" => [255, 40, 40], "outside" => [255, 255, 255], "overlap" => [255, 0, 255], "overflow" => [255, 140, 0], "margin" => [255, 230, 0], "contrast" => [0, 220, 255], "target" => [90, 255, 90], "edge" => [110, 150, 255], _ => [150, 150, 150] }
+    match kind { "clipped" => [255, 40, 40], "outside" => [255, 255, 255], "overlap" => [255, 0, 255], "overflow" => [255, 140, 0], "margin" => [255, 230, 0], "contrast" => [0, 220, 255], "target" => [90, 255, 90], "edge" => [110, 150, 255], "layer" => [255, 120, 200], _ => [150, 150, 150] }
 }
 
 /// Draws the one-pixel outline of a box, its far edges included, on an RGB image.
@@ -2653,6 +3206,192 @@ fn moved_far(a: &[Shown], b: &[Shown], allow: (i32, i32)) -> (usize, Option<(Str
         }
     }
     (n, most.map(|m| (m.1, m.2)))
+}
+
+/// The scales `scales` holds a screen to when given none, each as the interface's zoom in
+/// steps and the display's scale: the least and the most zoom, the display scales people run
+/// it at, and the least zoom on the sharpest display.
+const SCALE_CELLS: [(i32, f32); 6] = [(-ZOOM_TO_END, 1.0), (ZOOM_TO_END, 1.0), (0, 1.25), (0, 1.5), (0, 2.0), (-ZOOM_TO_END, 2.0)];
+
+/// What `scales` found wrong at one of its scales: its kind, what it is, its box in that
+/// scale's own pixels, and what is wrong with it.
+#[derive(Debug, Clone)]
+struct Scaled { kind: &'static str, name: String, b: [f32; 4], detail: String }
+
+impl Scaled {
+    /// A thing drawn other than its scale makes it, against what only looks out of place.
+    fn wrong(&self) -> bool { self.kind == "split" || self.kind == "unscaled" }
+}
+
+/// The key `scales` gives the tooltip's box.
+const TOOLTIP_KEY: &str = "Btooltip";
+
+fn scale_at(t: &Take) -> String {
+    let display = format!("{:.3}", t.display);
+    format!("zoom {:.2} display {}", t.zoom, display.trim_end_matches('0').trim_end_matches('.'))
+}
+
+/// Holds the screen `take` drew to the same screen drawn first, at `r` times its scale in a
+/// window as many times the size, and to `twin`, drawn at the same scale as `take` with all
+/// of it the display's.
+///
+/// Rounding to whole pixels at each level of the layout adds up down a long column, so no
+/// thing is where `r` times its first box puts it. Two kinds of fault are certain all the
+/// same, and only those are `wrong`. The interface's scale is its zoom times the display's
+/// scale, and nothing in it may depend on which of the two makes up how much of that: the
+/// twin draws the same pixels, or something follows one of them alone (`split`). And a thing
+/// of the same size in pixels at both scales, where `r` should make it a fifth and four or
+/// more pixels bigger or smaller, follows neither (`unscaled`). Less than a fifth is lost to
+/// rounding: a text's size rounds down to whole pixels, and then each of its letters' widths
+/// rounds up, so a box that fits a text can keep its width from one scale to one a tenth
+/// bigger. Texts the first screen shows and this one
+/// does not, or the other way about, and lint new at this scale, are what the room each
+/// rounding leaves can do, and are only noted.
+fn scale_findings(first: &Take, take: &Take, twin: Option<&Take>) -> Vec<Scaled> {
+    let boxed = |d: &Drawn| {
+        let b = d.b.map(|v| v.round() as i32);
+        if d.key.starts_with('B') { format!("{}x{} at {},{}", b[2] - b[0], b[3] - b[1], b[0], b[1]) } else { format!("{} px tall at {},{}", b[3] - b[1], b[0], b[1]) }
+    };
+    let mut out = Vec::new();
+
+    if let Some(tw) = twin {
+        let a: Vec<Drawn> = take.drawn.iter().filter(|d| !d.key.starts_with('W')).cloned().collect();
+        // The tooltip keeps a distance from the pointer that follows the display's scale, as
+        // the pointer's own size does. What is in it is held to the scale like the rest.
+        let find = |v: &[Drawn]| v.iter().find(|d| d.key == TOOLTIP_KEY).map(|d| d.b);
+        let shift = find(&a).zip(find(&tw.drawn)).map(|(p, q)| (q, [q[0] - p[0], q[1] - p[1]]));
+        let b: Vec<Drawn> = tw.drawn.iter().filter(|d| !d.key.starts_with('W')).map(|d| match shift {
+            Some((q, s)) if d.b[0] >= q[0] - 0.5 && d.b[1] >= q[1] - 0.5 && d.b[2] <= q[2] + 0.5 && d.b[3] <= q[3] + 0.5 =>
+                Drawn { b: [d.b[0] - s[0], d.b[1] - s[1], d.b[2] - s[0], d.b[3] - s[1]], ..d.clone() },
+            _ => d.clone(),
+        }).collect();
+        let (pairs, only_a, only_b) = pair_scaled(&a, &b, 1.0);
+        let same = format!("{}, the same scale", scale_at(tw));
+        // One thing sized by the zoom or the display's scale alone moves and resizes much else
+        // around it. What is its cause is as many times bigger or smaller here as the zoom or
+        // the display's scale is, and goes first.
+        let (zoomed, displayed) = (take.zoom / tw.zoom, take.display / tw.display);
+        let mut split: Vec<(u8, Scaled)> = Vec::new();
+        for (i, j, off) in pairs {
+            if off <= 1.0 { continue; }
+            let (p, q) = (a[i].b, b[j].b);
+            let sides: Vec<usize> = (0..2).filter(|&k| !(k == 0 && !a[i].key.starts_with('B')) && ((p[k + 2] - p[k]) - (q[k + 2] - q[k])).abs() > 1.0).collect();
+            let follows = |ratio: f32| !sides.is_empty() && sides.iter().all(|&k| {
+                let (here, there) = (p[k + 2] - p[k], q[k + 2] - q[k]);
+                (here - there * ratio).abs() <= 1.5 + 0.03 * here
+            });
+            let (rank, why) = if sides.is_empty() { (2, "moved: something before it follows the zoom or the display's scale alone") }
+                else if follows(displayed) { (0, "its size follows the display's scale alone") }
+                else if follows(zoomed) { (0, "its size follows the zoom alone") }
+                else { (1, "resized: something in it or beside it follows the zoom or the display's scale alone") };
+            split.push((rank, Scaled { kind: "split", name: a[i].name.clone(), b: p, detail: format!("{} here and {} at {}: {}", boxed(&a[i]), boxed(&b[j]), same, why) }));
+        }
+        for i in only_a { split.push((1, Scaled { kind: "split", name: a[i].name.clone(), b: a[i].b, detail: format!("{} here, and not drawn at {}", boxed(&a[i]), same) })); }
+        for j in only_b { split.push((1, Scaled { kind: "split", name: b[j].name.clone(), b: b[j].b, detail: format!("{} at {}, and not drawn here", boxed(&b[j]), same) })); }
+        split.sort_by_key(|s| s.0);
+        out.extend(split.into_iter().map(|s| s.1));
+    }
+
+    // The block map keeps its size as the interface zooms, and only the display's scale
+    // scales it.
+    let r = take.ui_scale / first.ui_scale;
+    let world = (take.zoom - first.zoom).abs() < 1e-3;
+    let kept = |v: &[Drawn]| -> Vec<Drawn> { v.iter().filter(|d| world || !d.key.starts_with('W')).cloned().collect() };
+    let (a, b) = (kept(&first.drawn), kept(&take.drawn));
+    let (pairs, only_a, only_b) = pair_scaled(&a, &b, r);
+    if (r - 1.0).abs() >= 0.2 {
+        for &(i, j, _) in &pairs {
+            let text = !a[i].key.starts_with('B');
+            for (k, side) in [(0, "wide"), (1, "tall")] {
+                if (text && k == 0) || a[i].grows[k] || b[j].grows[k] { continue; }
+                let (was, is) = (a[i].b[k + 2] - a[i].b[k], b[j].b[k + 2] - b[j].b[k]);
+                if (is - was).abs() > 1.0 || (r - 1.0).abs() * was < 4.0 { continue; }
+                out.push(Scaled { kind: "unscaled", name: b[j].name.clone(), b: b[j].b,
+                    detail: format!("{:.0} px {} here and at {}, where the scale makes it {:.0}: it follows neither the zoom nor the display's scale", is, side, scale_at(first), was * r) });
+                break;
+            }
+        }
+    }
+    let shown = |v: &[Drawn], key: &str| v.iter().filter(|d| d.key == key).count();
+    for i in only_a.into_iter().filter(|&i| a[i].key.starts_with('T')) {
+        let kind = if shown(&take.all, &a[i].key) > shown(&b, &a[i].key) { "covered" } else { "gone" };
+        let detail = if kind == "covered" { "is drawn here, under something or cut off" } else { "is not drawn here" };
+        out.push(Scaled { kind, name: a[i].name.clone(), b: a[i].b.map(|v| v * r), detail: format!("shown at {}, {}", scale_at(first), detail) });
+    }
+    for j in only_b.into_iter().filter(|&j| b[j].key.starts_with('T')) {
+        out.push(Scaled { kind: "only here", name: b[j].name.clone(), b: b[j].b, detail: format!("not shown at {}", scale_at(first)) });
+    }
+    out
+}
+
+/// How far `pinned` pans the block map, in pixels.
+const PINNED_PAN: (f64, f64) = (23.0, 37.0);
+
+/// How far the block map moved between `before` and `after`, panned `pan` pixels: the shift
+/// most things of a key made of those the pan can make, either way and with the sideways
+/// part or without it, unless none made one. And which things of `before`, by index, are in
+/// `after` at the same place all the same.
+fn pinned_findings(before: &[Drawn], after: &[Drawn], pan: (f32, f32)) -> (Option<(i32, i32)>, Vec<usize>) {
+    let mut shifts: HashMap<(i32, i32), usize> = HashMap::new();
+    let mut by_key: HashMap<&str, Vec<&Drawn>> = HashMap::new();
+    for b in after { by_key.entry(&b.key).or_default().push(b); }
+    for a in before {
+        for b in by_key.get(a.key.as_str()).into_iter().flatten() {
+            let (dx, dy) = (b.b[0] - a.b[0], b.b[1] - a.b[1]);
+            if (dy.abs() - pan.1).abs() > 1.5 || ((dx.abs() - pan.0).abs() > 1.5 && dx != 0.0) { continue; }
+            *shifts.entry((dx.round() as i32, dy.round() as i32)).or_default() += 1;
+        }
+    }
+    let moved = shifts.into_iter().max_by_key(|&(s, n)| (n, s)).map(|s| s.0);
+    let stayed = before.iter().enumerate()
+        .filter(|(_, a)| by_key.get(a.key.as_str()).is_some_and(|bs| bs.iter().any(|b| b.b == a.b)))
+        .map(|(i, _)| i).collect();
+    (moved, stayed)
+}
+
+/// What makes a text the same text at another scale: the text with each number in it taken
+/// out, and of a text cut short with `…`, its first three letters, since how much of it fits
+/// differs with the scale.
+fn text_key(s: &str) -> String {
+    match s.strip_suffix('…') {
+        Some(cut) => format!("T{}…", no_numbers(&cut.chars().take(3).collect::<String>())),
+        None => format!("T{}", no_numbers(s)),
+    }
+}
+
+/// How far `b` lies from where `a` is at `r` times its scale: the most any side is off. A
+/// text's right side is left out: its width is the sum of its glyphs' widths, each rounded up
+/// to a whole pixel at its size, so it is not `r` times its width at another size.
+fn off_by(a: &Drawn, b: &Drawn, r: f32) -> f32 {
+    let text = !a.key.starts_with('B');
+    (0..4).filter(|&k| !(text && k == 2)).map(|k| (b.b[k] - a.b[k] * r).abs()).fold(0.0, f32::max)
+}
+
+/// Pairs each thing one screen drew with the thing of its key that the same screen drew at
+/// `r` times the scale, the one nearest to where `r` puts it. Gives the pairs, each with how
+/// far off it is, and what only the first or only the second has, all in order.
+fn pair_scaled(a: &[Drawn], b: &[Drawn], r: f32) -> (Vec<(usize, usize, f32)>, Vec<usize>, Vec<usize>) {
+    let mut by_key: HashMap<&str, (Vec<usize>, Vec<usize>)> = HashMap::new();
+    for (i, d) in a.iter().enumerate() { by_key.entry(&d.key).or_default().0.push(i); }
+    for (j, d) in b.iter().enumerate() { by_key.entry(&d.key).or_default().1.push(j); }
+    let (mut pairs, mut only_a, mut only_b) = (Vec::new(), Vec::new(), Vec::new());
+    for (is, js) in by_key.values() {
+        let mut all: Vec<(f32, usize, usize)> = is.iter().flat_map(|&i| js.iter().map(move |&j| (off_by(&a[i], &b[j], r), i, j))).collect();
+        all.sort_by(|p, q| p.0.total_cmp(&q.0).then(p.1.cmp(&q.1)).then(p.2.cmp(&q.2)));
+        let (mut used_a, mut used_b) = (Vec::new(), Vec::new());
+        for (off, i, j) in all {
+            if used_a.contains(&i) || used_b.contains(&j) { continue; }
+            used_a.push(i);
+            used_b.push(j);
+            pairs.push((i, j, off));
+        }
+        only_a.extend(is.iter().filter(|i| !used_a.contains(i)));
+        only_b.extend(js.iter().filter(|j| !used_b.contains(j)));
+    }
+    pairs.sort_by_key(|p| p.0);
+    only_a.sort();
+    only_b.sort();
+    (pairs, only_a, only_b)
 }
 
 /// How bad a finding is, to pick the step a fault was worst at: the number its message leads
@@ -3232,6 +3971,63 @@ mod tests {
     }
 
     #[test]
+    fn fuzz_layer() {
+        let seed = seed();
+        println!("fuzz_layer FUZZ_SEED={}", seed);
+        let mut g = Rng(seed);
+        let mut w = ScriptWindow::open("", "").unwrap();
+        w.resize(512, 512);
+        let mut seen = 0;
+        for round in 0..3000 {
+            // A page, a shade over some of it or all of it with a dialog in it, and boxes drawn
+            // after the dialog: in it, over the shade outside it, beside the shade, too faint to
+            // see, or inside another box. Some see-through dark boxes are not the shade's colour,
+            // as a dialog's own panels are not, and shade nothing.
+            let rect = |g: &mut Rng, within: [i32; 4]| {
+                let (w, h) = (within[2] - within[0], within[3] - within[1]);
+                let (x0, y0) = (within[0] + g.n(w as u64 / 2 + 1) as i32, within[1] + g.n(h as u64 / 2 + 1) as i32);
+                [x0, y0, x0 + 1 + g.n((within[2] - x0) as u64) as i32, y0 + 1 + g.n((within[3] - y0) as u64) as i32]
+            };
+            // The tooltip has a band of its own along the bottom, so no box lies inside it.
+            let (page, band) = ([0, 0, 512, 460], [0, 470, 512, 512]);
+            let sh = if g.n(2) == 0 { [0, 0, 512, 512] } else { rect(&mut g, [0, 0, 400, 400]) };
+            let dark = g.n(5) != 0;
+            let (sr, sg, sb, sa) = crate::style::SHADE;
+            let colour = if dark { u32::from_be_bytes([sa | g.n(2) as u8, sr, sg, sb]) } else { [0x99151515, 0xcd1c1c1c, 0x40000000, 0xc1000001, 0xff000000][g.n(5) as usize] };
+            let dialog = [sh[0] + (sh[2] - sh[0]) / 4, sh[1] + (sh[3] - sh[1]) / 4, sh[2] - (sh[2] - sh[0]) / 4, sh[3] - (sh[3] - sh[1]) / 4];
+            if area(dialog) == 0 { continue; }
+            w.rects = vec![LoggedRect { b: page, color: 0xff202020, at: 0, radius: 0 }];
+            for _ in 0..g.n(4) { let b = rect(&mut g, page); w.rects.push(LoggedRect { b, color: 0xff303030, at: 1, radius: 0 }); }
+            w.rects.push(LoggedRect { b: sh, color: colour, at: 2, radius: 0 });
+            w.rects.push(LoggedRect { b: dialog, color: 0xff1e1e1e, at: 3, radius: 0 });
+            let mut want = 0;
+            let mut over: Vec<[i32; 4]> = Vec::new();
+            for at in 4..4 + g.n(12) as usize {
+                let (b, faint) = match g.n(5) {
+                    0 => (rect(&mut g, dialog), false),
+                    1 => (rect(&mut g, page), true),
+                    2 if !over.is_empty() => { let o = over[g.n(over.len() as u64) as usize]; (rect(&mut g, o), false) }
+                    _ => (rect(&mut g, page), false),
+                };
+                w.rects.push(LoggedRect { b, color: if faint { 0x10ffffff } else { 0xff505050 }, at, radius: 0 });
+                if dark && !faint && area(cut(b, sh)) > 0 && !inside(b, dialog) && !over.iter().any(|o| inside(b, *o)) { over.push(b); want += 1; }
+            }
+            // A tooltip somewhere, and the pointer in the dialog, on the shade beside it, or off
+            // the shade.
+            let tip = (g.n(2) == 0).then(|| rect(&mut g, band));
+            w.boxes = tip.map(|t| LoggedBox { id: 7, b: t.map(|v| v as f32), tooltip: true, grows: [false; 2] }).into_iter().collect();
+            if let Some(t) = tip { w.rects.push(LoggedRect { b: t, color: 0xff404040, at: 99, radius: 0 }); }
+            w.mouse = (g.n(512) as i32, g.n(512) as i32);
+            let m = [w.mouse.0, w.mouse.1];
+            if let Some(t) = tip && dark && holds(sh, m) && !holds(dialog, m) && area(cut(t, sh)) > 0 { want += 1; }
+            let got = w.lint().iter().filter(|f| f.kind == "layer").count();
+            assert_eq!(got, want, "round {}: shade {:?} {:08x} dialog {:?} tip {:?} mouse {:?} rects {:?}", round, sh, colour, dialog, tip, w.mouse, w.rects.iter().map(|r| r.b).collect::<Vec<_>>());
+            seen += want;
+        }
+        assert!(seen > 300, "too few planted: {}", seen);
+    }
+
+    #[test]
     fn fuzz_png_roundtrip() {
         let seed = seed();
         println!("fuzz_png_roundtrip FUZZ_SEED={}", seed);
@@ -3505,7 +4301,7 @@ mod tests {
                     radius_tl: 0, radius_tr: 0, radius_bl: 0, radius_br: 0, color: p.color });
             }
             let targets: Vec<LoggedTarget> = press.iter().map(|(place, b, _)| LoggedTarget { b: *b, enabled: self.at(place).is_none_or(|t| t.kind != Kind::Off), pointer: false, grip: String::new() }).collect();
-            w.frame_done(&mut texts, &commands, &targets, FrameReport { single_us: 0, total_us: 0, draw_commands: commands.len(), cursor: CursorIcon::Default });
+            w.frame_done(&mut texts, &commands, &targets, &[], FrameReport { single_us: 0, total_us: 0, draw_commands: commands.len(), cursor: CursorIcon::Default, zoom: 1.0, ui_scale: 0.0, interface_from: 0 });
         }
 
         fn close(&mut self) {
@@ -3731,5 +4527,227 @@ mod tests {
             assert!(in_window(&model) == in_window(&home), "round {}: the window is not left as it was found", round);
         }
         let _ = std::fs::remove_dir_all(&out);
+    }
+
+    struct Rng(u64);
+    impl Rng {
+        fn n(&mut self, n: u64) -> u64 { rng_next(&mut self.0) % n.max(1) }
+        fn f(&mut self, lo: f32, hi: f32) -> f32 { lo + (hi - lo) * self.n(1_000_001) as f32 / 1e6 }
+    }
+
+    fn at(x: f32, y: f32, w: f32, h: f32) -> [f32; 4] { [x, y, x + w, y + h] }
+
+    #[test]
+    fn fuzz_scales() {
+        let seed = seed();
+        println!("fuzz_scales FUZZ_SEED={}", seed);
+        let mut g = Rng(seed);
+        let (mut unscaled_seen, mut causes_seen, mut twins_seen) = (0, 0, 0);
+        for round in 0..600 {
+            // A screen drawn first: boxes, interface texts of a few kinds, some of them alike,
+            // texts cut short, block map texts and a tooltip. Texts of a kind are one size.
+            let (z0, d0) = (if g.n(3) == 0 { g.f(0.6, 1.5) } else { 1.0 }, g.f(0.5, 2.0));
+            let mut first = Take { ui_scale: z0 * d0, zoom: z0, display: d0, ..Default::default() };
+            for i in 0..3 + g.n(40) {
+                let b = at(g.f(0.0, 1500.0), g.f(0.0, 900.0), g.f(0.0, 400.0), g.f(0.0, 300.0));
+                first.drawn.push(Drawn { key: format!("B{:08x}.0", i), name: format!("box {}", i), b, grows: [g.n(5) == 0, g.n(5) == 0] });
+            }
+            let kinds = 1 + g.n(6);
+            let tall: Vec<f32> = (0..=kinds).map(|_| g.n(30) as f32 + 6.0).collect();
+            for _ in 0..g.n(40) {
+                let k = g.n(kinds + 1);
+                let text = if k == kinds { format!("Unknown (raw pk: {}…", "a".repeat(3 + g.n(20) as usize)) } else { format!("text {} {}", g.n(1000), (b'a' + k as u8) as char) };
+                first.drawn.push(Drawn { key: text_key(&text), name: text, b: at(g.f(0.0, 1500.0), g.f(0.0, 900.0), 50.0, tall[k as usize]), ..Default::default() });
+            }
+            let worlds = g.n(6);
+            for i in 0..worlds {
+                first.drawn.push(Drawn { key: format!("Wworld {}", (b'a' + i as u8) as char), name: format!("world {}", i), b: at(g.f(0.0, 1500.0), g.f(0.0, 900.0), 40.0, g.n(20) as f32 + 8.0), ..Default::default() });
+            }
+            first.drawn.push(Drawn { key: TOOLTIP_KEY.into(), name: "tooltip".into(), b: at(5000.0, 5000.0, 200.0, 40.0), ..Default::default() });
+            first.drawn.push(Drawn { key: text_key("tip words"), name: "tip words".into(), b: at(5010.0, 5010.0, 100.0, 14.0), ..Default::default() });
+            first.all = first.drawn.iter().filter(|d| d.key.starts_with('T')).cloned().collect();
+
+            // The same screen at `r` times the scale, rounded as layout rounds and moved about
+            // as rounding adds up, with faults planted in it.
+            let r = g.f(0.4, 2.5);
+            let z1 = match g.n(3) { 0 => z0, 1 => 1.0, _ => g.f(0.5, 1.8) };
+            let mut cell = Take { ui_scale: first.ui_scale * r, zoom: z1, display: first.ui_scale * r / z1, ..Default::default() };
+            let world = (z1 - z0).abs() < 1e-3;
+            // The ratio as `scale_findings` works it out, rounding and all.
+            let re = cell.ui_scale / first.ui_scale;
+            let gate = (re - 1.0).abs() >= 0.2;
+            let drift = g.f(0.0, 0.05);
+            let (mut want_unscaled, mut want_gone, mut want_covered, mut want_only) = (0, 0, 0, 0);
+            for d in &first.drawn {
+                let (w, h) = (d.b[2] - d.b[0], d.b[3] - d.b[1]);
+                // The tooltip keeps what is in it inside it.
+                let drift = if d.key == TOOLTIP_KEY || d.name == "tip words" { 0.0 } else { drift };
+                let (x, y) = (d.b[0] * r * (1.0 + g.f(-drift, drift)), d.b[1] * r * (1.0 + g.f(-drift, drift)));
+                let keep = d.key != TOOLTIP_KEY && !d.key.starts_with('T') && g.n(8) == 0;
+                let (w, h) = match (keep, d.key.starts_with('B')) {
+                    (true, _) => (w, h),
+                    (false, true) => (((w * r).round() + g.n(3) as f32 - 1.0).max(0.0), ((h * r).round() + g.n(3) as f32 - 1.0).max(0.0)),
+                    (false, false) => (w * r, (h * r).floor()),
+                };
+                if keep && gate {
+                    let side = |v: f32| (re - 1.0).abs() * v >= 4.0;
+                    if (d.key.starts_with('B') && ((side(d.b[2] - d.b[0]) && !d.grows[0]) || (side(d.b[3] - d.b[1]) && !d.grows[1]))) || (d.key.starts_with('W') && world && side(h)) { want_unscaled += 1; }
+                }
+                let name = if d.name.ends_with('…') { format!("Unknown (raw pk: {}…", "a".repeat(3 + g.n(20) as usize)) } else { d.name.clone() };
+                if d.key.starts_with('T') { assert_eq!(text_key(&name), d.key); }
+                cell.drawn.push(Drawn { key: d.key.clone(), name, b: at(x, y, w, h), grows: d.grows });
+            }
+            cell.all = cell.drawn.iter().filter(|d| d.key.starts_with('T')).cloned().collect();
+            // Texts taken away, each kind of them all gone or all covered, and texts added.
+            let mut keys: Vec<String> = cell.drawn.iter().filter(|d| d.key.starts_with('T') && d.name != "tip words").map(|d| d.key.clone()).collect();
+            keys.sort();
+            keys.dedup();
+            for key in keys {
+                let n = g.n(4);
+                if n == 0 || g.n(2) == 0 { continue; }
+                let covered = g.n(2) == 0;
+                for _ in 0..n {
+                    let Some(i) = cell.drawn.iter().position(|d| d.key == key) else { break };
+                    cell.drawn.remove(i);
+                    if covered { want_covered += 1; } else {
+                        let j = cell.all.iter().position(|d| d.key == key).unwrap();
+                        cell.all.remove(j);
+                        want_gone += 1;
+                    }
+                }
+            }
+            for i in 0..g.n(3) {
+                let added = Drawn { key: format!("Tadded {}", (b'a' + i as u8) as char), name: format!("added {}", i), b: at(g.f(0.0, 1500.0), g.f(0.0, 900.0), 30.0, 12.0), ..Default::default() };
+                cell.drawn.push(added.clone());
+                cell.all.push(added);
+                want_only += 1;
+            }
+
+            // The twin: the same scale with all of it the display's. What differs from the cell
+            // is planted, but the tooltip, which keeps its own distance from the pointer.
+            let mut want_split = 0;
+            let mut want_cause: Vec<(String, &str)> = Vec::new();
+            let twin = (z1 != 1.0).then(|| {
+                let mut tw = Take { ui_scale: cell.ui_scale, zoom: 1.0, display: cell.ui_scale, drawn: cell.drawn.clone(), ..Default::default() };
+                let (tx, ty) = (g.f(-30.0, 30.0).round(), g.f(-30.0, 30.0).round());
+                for d in tw.drawn.iter_mut().filter(|d| d.key == TOOLTIP_KEY || d.name == "tip words") {
+                    d.b = [d.b[0] + tx, d.b[1] + ty, d.b[2] + tx, d.b[3] + ty];
+                }
+                let boxes: Vec<usize> = (0..tw.drawn.len()).filter(|&i| tw.drawn[i].key.starts_with("B0")).collect();
+                let mut taken = Vec::new();
+                for &i in &boxes {
+                    if g.n(6) != 0 { continue; }
+                    let d = &mut tw.drawn[i];
+                    let (w, h) = (d.b[2] - d.b[0], d.b[3] - d.b[1]);
+                    let big = (z1 - 1.0).abs() >= 0.1 && w.min(h) >= 20.0;
+                    match g.n(4) {
+                        // A size that follows the display's scale alone, or the zoom alone.
+                        0 | 1 if big => {
+                            let (f, why) = if g.n(2) == 0 { (z1, "display's scale alone") } else { (1.0 / z1, "zoom alone") };
+                            d.b = at(d.b[0], d.b[1], w * f, h * f);
+                            want_cause.push((d.name.clone(), why));
+                        }
+                        2 => { let (dx, dy) = (g.f(2.0, 40.0), g.f(2.0, 40.0)); d.b = [d.b[0] + dx, d.b[1] + dy, d.b[2] + dx, d.b[3] + dy]; }
+                        3 => { taken.push(i); }
+                        _ => continue,
+                    }
+                    want_split += 1;
+                }
+                for i in taken.into_iter().rev() { tw.drawn.remove(i); }
+                for i in 0..g.n(3) {
+                    tw.drawn.push(Drawn { key: format!("Bextra.{}", i), name: format!("extra {}", i), b: at(g.f(0.0, 1500.0), g.f(0.0, 900.0), 30.0, 30.0), ..Default::default() });
+                    want_split += 1;
+                }
+                tw
+            });
+
+            let found = scale_findings(&first, &cell, twin.as_ref());
+            let count = |kind: &str| found.iter().filter(|f| f.kind == kind).count();
+            let all: Vec<String> = found.iter().map(|f| format!("{} {} {}", f.kind, f.name, f.detail)).collect();
+            let ctx = format!("round {} r {} zooms {} {}: {:#?}", round, r, z0, z1, all);
+            assert_eq!(count("unscaled"), want_unscaled, "unscaled, {}", ctx);
+            assert_eq!(count("split"), want_split, "split, {}", ctx);
+            assert_eq!(count("gone"), want_gone, "gone, {}", ctx);
+            assert_eq!(count("covered"), want_covered, "covered, {}", ctx);
+            assert_eq!(count("only here"), want_only, "only here, {}", ctx);
+            for (name, why) in &want_cause {
+                assert!(found.iter().any(|f| f.kind == "split" && &f.name == name && f.detail.ends_with(&format!("its size follows the {}", why))), "cause {} {}, {}", name, why, ctx);
+            }
+            // The causes come before what they move and resize.
+            let split: Vec<&Scaled> = found.iter().filter(|f| f.kind == "split").collect();
+            assert!(split.windows(2).all(|p| p[0].detail.contains("its size follows") || !p[1].detail.contains("its size follows")), "order, {}", ctx);
+            assert!(found.iter().all(|f| !f.name.contains("tip")), "tooltip, {}", ctx);
+            unscaled_seen += want_unscaled;
+            causes_seen += want_cause.len();
+            twins_seen += twin.is_some() as usize;
+        }
+        assert!(unscaled_seen > 50 && causes_seen > 50 && twins_seen > 100, "too little planted: {} {} {}", unscaled_seen, causes_seen, twins_seen);
+    }
+
+    #[test]
+    fn fuzz_pinned() {
+        let seed = seed();
+        println!("fuzz_pinned FUZZ_SEED={}", seed);
+        let mut g = Rng(seed);
+        let pan = (PINNED_PAN.0 as f32, PINNED_PAN.1 as f32);
+        for round in 0..2000 {
+            // What the block map's pass drew: things of a key each, and some keys drawn twice
+            // far apart. Some stay put, the rest move with the block map, unless it does not
+            // move; some leave the window as it moves and others come into it.
+            let mut before = Vec::new();
+            for i in 0..1 + g.n(60) {
+                let key = format!("{}{}", if g.n(2) == 0 { 'W' } else { 'R' }, i);
+                let copies = if g.n(6) == 0 { 2 } else { 1 };
+                for c in 0..copies {
+                    before.push(Drawn { key: key.clone(), name: key.clone(), b: at(g.f(0.0, 400.0) + c as f32 * 1000.0, g.f(0.0, 400.0) + c as f32 * 600.0, g.f(1.0, 300.0), g.f(1.0, 100.0)), ..Default::default() });
+                }
+            }
+            let moves = g.n(5) != 0;
+            let shift = (if g.n(3) == 0 { 0.0 } else if g.n(2) == 0 { pan.0 } else { -pan.0 }, if g.n(2) == 0 { pan.1 } else { -pan.1 });
+            let mut after = Vec::new();
+            let (mut want_stayed, mut movers) = (Vec::new(), 0);
+            for (i, d) in before.iter().enumerate() {
+                match g.n(6) {
+                    0 => { want_stayed.push(i); after.push(d.clone()); }
+                    1 => {}
+                    _ if !moves => { want_stayed.push(i); after.push(d.clone()); }
+                    _ => { movers += 1; after.push(Drawn { b: [d.b[0] + shift.0, d.b[1] + shift.1, d.b[2] + shift.0, d.b[3] + shift.1], ..d.clone() }); }
+                }
+            }
+            for i in 0..g.n(4) { after.push(Drawn { key: format!("Wnew{}", i), name: "new".into(), b: at(g.f(0.0, 400.0), g.f(0.0, 400.0), 30.0, 10.0), ..Default::default() }); }
+            let (moved, stayed) = pinned_findings(&before, &after, pan);
+            let want_moved = (movers > 0).then_some((shift.0 as i32, shift.1 as i32));
+            assert_eq!(moved, want_moved, "round {}", round);
+            assert_eq!(stayed, want_stayed, "round {}", round);
+        }
+    }
+
+    #[test]
+    fn fuzz_zoom_args_and_text_keys() {
+        let seed = seed();
+        println!("fuzz_zoom_args_and_text_keys FUZZ_SEED={}", seed);
+        let mut g = Rng(seed);
+        assert_eq!(zoom_arg("reset"), Some((true, 0)));
+        assert_eq!(zoom_arg("min"), Some((false, -ZOOM_TO_END)));
+        assert_eq!(zoom_arg("max"), Some((false, ZOOM_TO_END)));
+        for _ in 0..5000 {
+            let n = g.n(200) as i32 - 100;
+            let want = (n.abs() <= 64).then_some((false, n));
+            assert_eq!(zoom_arg(&n.to_string()), want, "{}", n);
+            if n >= 0 { assert_eq!(zoom_arg(&format!("+{}", n)), want, "+{}", n); }
+            let junk: String = (0..g.n(6)).map(|_| b"az+-. 0"[g.n(7) as usize] as char).collect();
+            if junk.trim_start_matches('+').parse::<i32>().is_err() && !["reset", "min", "max"].contains(&junk.as_str()) { assert_eq!(zoom_arg(&junk), None, "{:?}", junk); }
+
+            // A text cut short at any length past its third letter is the same text, and so is
+            // a text with other numbers in it.
+            let word = |g: &mut Rng, n: u64| -> String { (0..n).map(|_| b"ab 7(:"[g.n(6) as usize] as char).collect() };
+            let stem = word(&mut g, 3);
+            let (m, n) = (g.n(20), g.n(20));
+            let (a, b) = (format!("{}{}…", stem, word(&mut g, m)), format!("{}{}…", stem, word(&mut g, n)));
+            assert_eq!(text_key(&a), text_key(&b), "{:?} {:?}", a, b);
+            let (p, q) = (format!("{} {}", stem, g.n(100_000)), format!("{} {}", stem, g.n(100_000)));
+            assert_eq!(text_key(&p), text_key(&q), "{:?} {:?}", p, q);
+            assert_ne!(text_key(&a), text_key(&p), "{:?} {:?}", a, p);
+        }
     }
 }

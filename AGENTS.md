@@ -135,6 +135,11 @@ bash zebra-gui/gui.sh run '<commands>'   Try one thing, e.g. 'click "Send"; shot
   1280x720 display at scale 1. The windows those leave room for are what the tools call
   `mainline` (1920x1000, where every scripted run starts) and `minspec` (1280x640). `check`
   runs every screen at both. Choose text sizes at scale 1.
+- The interface zooms from 0.55 to 1.6 with Ctrl+minus and Ctrl+equal, on top of the
+  display's scale, and every screen has to stay whole at each pair. Size everything in the
+  interface with `ui.scale`, and draw it in the layout, never in the block map's pass.
+  `check` holds the main screen to this with `scales` and `pinned`; run `scales` on a screen,
+  pane or dialog you add or change, and say in the report which scales you looked at.
 - Check how a screen takes a change of size with `resize` (the window) and
   `drag` (a pane's divider). Each moves a step at a time, as a hand does, and
   says from what size text is cut off or overlaps, what jumps, and what
@@ -158,7 +163,7 @@ bash zebra-gui/gui.sh run '<commands>'   Try one thing, e.g. 'click "Send"; shot
 - Use no worktree for GUI work. `check` compares with the last commit's screens,
   which `gui.sh` records by itself under `base`: never record `base` yourself
   after editing. `gui.sh snap <label>` keeps any other state to compare with.
-- `gui.sh` takes 5 to 30 seconds. Start it in the background when you have
+- `gui.sh` takes 5 to 40 seconds. Start it in the background when you have
   reading to do meanwhile.
 - The scripted run has no real window. What only a real window shows (the
   pointer's shape on screen, the title bar, the clipboard, how it feels) is

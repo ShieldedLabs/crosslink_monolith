@@ -30,8 +30,8 @@ and a 1280x720 display at scale 1 to stay whole on. A title bar and a task bar t
 80 px of a display's height, so the two windows to check are 1920x1000 and 1280x640. The
 tools call them `mainline` and `minspec`; `MAINLINE` and `MINSPEC` in `src/script.rs` set
 them, and nothing else has to change if the targets do. A run starts at `mainline`, so a
-`shot` shows what most people see. `check` runs every screen at both sizes, and sweeps the
-window from one to the other.
+`shot` shows what most people see. `check` runs every screen at both sizes, sweeps the
+window from one to the other, and holds the main screen at every zoom and display scale.
 
 ```text
 snap now: 34 screenshots in .../target/gui/now, 0 scripts failed
@@ -79,9 +79,9 @@ Output goes to `zebra-gui/target/gui/run/`. Read the PNG a command names; crop w
 | --- | --- | --- |
 | `build` after an edit | 16 to 30 s | 5 s of compiling; the rest is the machine's build lock. |
 | `build` from nothing | 8 min | Happens when the target directory was cleaned. |
-| `run` | under 1 s | Plus a build if a source file changed, and 18 s to record `base` the first time after a commit. An `explore` of the main screen is 10 s. |
-| `snap <label>` | 18 s | Every script, side by side, into `target/gui/<label>/<script>/`. |
-| `check` | 25 s | `snap now`, random input, `diff base now`. |
+| `run` | under 1 s | Plus a build if a source file changed, and 28 s to record `base` the first time after a commit. An `explore` of the main screen is 10 s. |
+| `snap <label>` | 28 s | Every script, side by side, into `target/gui/<label>/<script>/`. |
+| `check` | 35 s | `snap now`, random input, `diff base now`. |
 | `lint` | 5 s | Every finding on every screenshot, one line each. |
 | `style` | 5 s | Every text size, colour and corner radius the screens use, with counts. |
 | `bench` | 10 s | Frame timings; takes the build lock so nothing else skews it. |
@@ -100,7 +100,8 @@ gives the same pixels every time.
 | Command | Meaning |
 | --- | --- |
 | `size <w> <h>`, `size mainline`, `size minspec` | Window size in pixels. `mainline` is 1920x1000 and `minspec` 1280x640. |
-| `scale <factor>` | Display scale (1, 1.25, 2). A run starts at `mainline` and scale 1. |
+| `scale <factor>` | The display's scale (1, 1.25, 2), as the operating system sets it. A run starts at `mainline`, scale 1 and zoom 1. |
+| `uizoom <n>`, `uizoom min`, `uizoom max`, `uizoom reset` | The interface's zoom, as a person sets it: Ctrl+equal pressed n times, Ctrl+minus for a negative n, either one to the end of the range, or Ctrl+0. It runs from 0.55 to 1.6 and leaves the block map as it is. |
 | `include <file>` | The lines of another script beside this one. |
 | `frame [n]` | Draw n frames. |
 | `move <x> <y>` | Move the pointer. |
@@ -108,7 +109,7 @@ gives the same pixels every time.
 | `hover "text"`, `hover <x> <y>` | Move there and draw a frame. |
 | `down <key>`, `up <key>`, `key <key>` | `a`..`z`, `0`..`9`, `esc`, `enter`, `tab`, `ctrl`, `shift`, `f1`.., `left`.., `mouse`, `mouseright`. |
 | `type some text` | Text input. |
-| `wheel <dy> [dx]`, `scroll <dx> <dy>`, `zoom <d>` | Mouse wheel clicks; touchpad pixels; pinch. |
+| `wheel <dy> [dx]`, `scroll <dx> <dy>`, `zoom <d>` | Mouse wheel clicks; touchpad pixels; pinch. A pinch zooms the block map, not the interface: that is `uizoom`. |
 | `expect "text"`, `expect_not "text"` | Fail unless the text is, or is not, on screen. |
 | `expect_cursor <shape>` | Fail unless the widget under the pointer asks for that shape (`default`, `pointer`, `ewresize`). |
 | `find "text"`, `dump [file]` | Print matching texts, or all: `x y height colour text`. |
@@ -122,6 +123,9 @@ gives the same pixels every time.
 | `track "text" [frames]` | Where the text is in each frame. |
 | `resize <name> <w> <h> [steps]`, `resize <name> minspec [steps]` | Move the window's side to that size a step at a time, as a hand dragging it does, and say what breaks on the way. |
 | `drag <name> "grip" <dx> <dy> [steps]` | The same for a pane: press the grip, or a text, or `<x> <y>`, and move the pointer that far a step at a time. |
+| `uizoom_sweep <name> <n>`, `uizoom_sweep <name> min`, `... max` | The same for the interface's zoom, a press of Ctrl+minus or Ctrl+equal at a time. |
+| `scales <name> [<zoom> <display>]...` | Draw the screen at other zooms and display scales, each in a window that gives it the same room, and fail on anything drawn other than the scale makes it. A zoom is `min`, `max` or presses, as for `uizoom`. With none given, the six cells `check` uses. Run it at zoom 1. |
+| `pinned <name>` | Pan the block map and fail on anything its pass drew that stayed put. Leaves the block map no longer following the tip. |
 | `explore <name> [depth] [most]` | Press everything on the screen that can be pressed, and whatever each press brings up, `depth` levels in (2), undoing each press before the next. Say what each one opened, moved and broke, and what undoes it. |
 | `bench [frames]`, `bench_idle [frames]` | Time full redraws; time frames where nothing changed. |
 | `monkey [steps] [seed]` | Random input. Writes its commands to `monkey.gui` as it goes. |
@@ -147,6 +151,10 @@ A script whose first lines include `# scene empty` runs on the empty wallet.
 | `overlap` | Two texts drawn on top of each other. |
 | `target` | Something to press that is under 24 px (times scale) wide or tall. |
 | `edge` | Something to press that stops 1 to 12 px short of the window's left or right side. In a maximized window those are the screen's sides, where the pointer stops, so a target that reaches one cannot be overshot. The top and bottom are not checked: a title bar and a task bar lie beyond them. |
+| `layer` | Something drawn over an open dialog's shade (`SHADE` in `style.rs`) outside the dialog, or a tooltip while the pointer is on the shade: the page behind the dialog shows through it, or still answers the pointer. |
+
+"Times scale" is the interface's scale, its zoom times the display's scale. Text in the block
+map, which does not zoom with the interface, is held to the display's scale alone.
 
 The mock screens have many findings as they stand; `check` reports only new ones. Lint does
 not see: thin margins above and below text, misalignment, uneven spacing, or anything about
@@ -203,6 +211,60 @@ resize narrower.png: the window at 1920x1000 1840x1000 ... 1280x1000, left to ri
 
 What a real window does while its border is dragged (whether the last frame is stretched, or
 a strip is left unpainted) is the operating system's and softer_gui's, and no script sees it.
+
+**Zoom and display scale.** The interface's scale is its zoom, which Ctrl+minus and
+Ctrl+equal set from 0.55 to 1.6, times the display's scale, from 1 to 2. Every screen has to
+stay whole at every pair. The block map takes the display's scale alone: it keeps its size
+as the interface zooms, and a pinch zooms it.
+
+```text
+bash zebra-gui/gui.sh run 'settle 300; scales main'
+bash zebra-gui/gui.sh run 'settle 300; click "Network Info"; scales network_info min 1 0 1.5'
+bash zebra-gui/gui.sh run 'settle 300; uizoom_sweep out min'
+```
+
+```text
+scales main zoom 0.55 display 1 (1065x555): 31 split from zoom 1.00 display 0.555, 2 unscaled; 0 gone, 0 covered, 3 only here; 11 lint faults new at this scale
+FAIL scales main zoom 0.55 display 1: 33 things drawn other than the scale makes them; see the lines after this
+scales split     zoom 0.55 display 1: box of "PoS" 54x531 at 795,12 here and 30x531 at 819,12 at zoom 1.00 display 0.555, the same scale: its size follows the display's scale alone
+scales split     zoom 0.55 display 1: box of "MINING" 502x68 at 287,12 here and 550x68 at 263,12 at zoom 1.00 display 0.555, the same scale: resized: something in it or beside it follows the zoom or the display's scale alone
+scales main zoom 1.00 display 1.5 (2880x1500): no twin at zoom 1, 0 unscaled; 0 gone, 0 covered, 0 only here; 0 lint faults new at this scale
+```
+
+- Each cell draws the screen in a window as many times the size as its scale is of the
+  first, so the layout has the same room, and holds every box to the first screen's.
+- **`split`** fails the run. The interface may depend on its scale, never on how the zoom
+  and the display's scale make it up. At each zoom but 1, `scales` also draws a twin: zoom
+  1, at the display's scale that gives the same scale, in the same window, the pointer in
+  the same place. Whatever lies over a pixel from where the twin has it follows one of the
+  two alone. `its size follows the zoom alone`, or `the display's scale alone`, is the
+  cause and comes first; `resized` and `moved` are what it pushed about. Above, a strip
+  sized by `ui.dpi_scale` squeezed the block map beside it.
+- **`unscaled`** fails the run too: a box the same size in pixels at two scales a fifth or
+  more apart, as a size written without `ui.scale`. A side that takes whatever room the
+  layout leaves (`grow!`) is not held to it.
+- **`gone`, `covered`, `only here`** and **lint new at this scale** are noted and do not
+  fail. Rounding to whole pixels makes room for one more row of a list at one scale than at
+  another, and brings a text a pixel nearer the side of its box. Look at the image for them.
+- **The image** `<name>.png` is the first screen, each cell, and the twin of each cell that
+  has a fault, all at one size, each fault boxed. `<name>.txt` holds every line. A cell is
+  taken once the interface is still. The block map takes a second more to settle after the
+  display's scale changes, so in the image it can be caught moving.
+- Start from zoom 1. A cell whose window would be over 4096 px is left out, and the last
+  line says so.
+
+`scales` sees what the layout (Clay) places. The block map's pass draws by hand before the
+layout, and anything of the interface drawn in that pass is out of its sight. The PoW and
+PoS strips once were, and at zoom 0.55 the Network Info card covered one. `pinned <name>`
+pans the block map by 23,37 px and fails on whatever that pass drew that stayed where it
+was: move such a thing into the layout. After it the block map no longer follows the tip.
+
+`uizoom_sweep` steps the zoom a press at a time, as `resize` steps the window, and reads the
+same way.
+
+Every size and distance in the interface is `ui.scale(n)`. `ui.dpi_scale` is for the block
+map, for input, and for distances from the pointer, as the tooltip's, and for nothing else.
+Interface drawing goes in the layout, never in the block map's pass.
 
 **Pressing things.** A screenshot is of a screen at rest, and this GUI does not stay at
 rest: a menu drops down, a row of the history expands, a filter opens a panel, and each
@@ -330,6 +392,9 @@ The tools find what is broken. These they cannot find; check them by reading you
 - Does it hold at `minspec`, and at `scale 1.25` and `scale 2`? `scripts/minspec.gui` and
   `scripts/sizes.gui` show.
 - Does it hold while the window or its pane is made smaller? `resize` and `drag` show.
+- Does it hold at every zoom and display scale? `scales` shows; run it on a screen, pane or
+  dialog you add or change. The report says `Scales checked:` and the zooms and display
+  scales you looked at.
 - Does it hold with what is on the page open: each menu, each expanded row, all of them at
   once? Does everything you added close again? `explore` shows.
 - Does anything depend on frame count where it should depend on time?
@@ -340,17 +405,18 @@ The tools find what is broken. These they cannot find; check them by reading you
 
 | File | Lines | Holds |
 | --- | --- | --- |
-| `src/ui.rs` | 5,800 | Every screen and widget. `run_ui` is the whole frame's layout. |
+| `src/ui.rs` | 5,900 | Every screen and widget. `run_ui` is the whole frame's layout. |
 | `src/lib.rs` | 2,800 | The frame loop, input, the rasteriser and its worker threads. |
 | `src/viz_gui.rs` | 2,450 | The block map, and the messages to and from the node. |
-| `src/script.rs` | 3,800 | The scripted window, lint, design, motion and resize checks, `explore`, PNG, crash reports. |
+| `src/script.rs` | 4,700 | The scripted window, lint, design, motion, resize and scale checks, `explore`, PNG, crash reports. |
 | `src/style.rs` | 70 | Named colours, text sizes, control sizes and pane widths. Spaces and times belong here too. |
 | `src/main.rs` | 140 | The standalone program and its mock wallet data. |
 | `scripts/tour.gui` | | Every screen and dialog, at `mainline`. |
 | `scripts/minspec.gui` | | The same tour at `minspec`. |
-| `scripts/sizes.gui` | | The main screen at `minspec`, at `mainline` and on three sharper displays. |
+| `scripts/sizes.gui` | | The main screen at `minspec`, at `mainline`, on three sharper displays, and at the least and most zoom. |
+| `scripts/scales.gui` | | `scales` on the main screen, with Network Info open, in the Send dialog and at `minspec`; `pinned` on the main screen and with Network Info open. |
 | `scripts/motion.gui` | | Start-up, scrolling, a dialog, the block map. |
-| `scripts/resize.gui` | | The window from `mainline` down to `minspec`, and each pane's divider dragged at `minspec`. |
+| `scripts/resize.gui` | | The window from `mainline` down to `minspec`, each pane's divider dragged at `minspec`, and the zoom swept from 1 to its least and on to its most. |
 | `scripts/explore.gui` | | Everything on the main screen pressed, at `mainline`. |
 | `scripts/explore_minspec.gui` | | The same at `minspec`. |
 | `scripts/bench.gui` | | What `bench` times. |
@@ -369,8 +435,15 @@ Found with these tools and not yet fixed. Each is a good first task.
 - **Nothing stops the window shrinking below `minspec`.** softer_gui has no least window
   size; below it the block map gives up its room first and then the panes clip.
 - **Block-map text shows in the gap under the left pane** at 1280x1000 and narrower
-  (`outside` in `resize narrower`). The block map pans, so it is not lost, but text of a
-  block hidden behind a pane should not show at all.
+  (`outside` in `resize narrower`), and at zoom 1.6 (`uizoom_sweep zoom_in`). The block map
+  pans, so it is not lost, but text of a block hidden behind a pane should not show at all.
+- **The Network Info card draws over the "Jump To Height" dialog's shade**, and over the
+  dialog's right side (`layer` on `tour/modal_jump_over_network_info`): the card floats on
+  a layer declared after the dialog's. Its tooltip shows with the pointer on the shade.
+- **At `minspec`, an expanded bond in "Edit Stake" pushes the list past the dialog's
+  bottom edge**, onto its shade (`layer` in `explore_minspec`).
+- **"PoW" and "PoS" atop the height strips come 2 px from the strips' sides** at some zooms
+  from 0.70 to 1.42 (`margin` in `uizoom_sweep`).
 - **Controls at the side panes' outer edges stop 12 px short of the window's sides**
   (`edge`): the panes' margin. Reaching the side needs their hit areas to run past the pane.
 - **A dropped transaction's row is drawn at 2.3:1** against its background (`contrast`), on

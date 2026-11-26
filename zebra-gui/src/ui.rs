@@ -377,6 +377,9 @@ pub fn id_index(label: &str, index: u32) -> Id {
     }
 }
 
+pub const GROWS_WIDE: usize = 1;
+pub const GROWS_TALL: usize = 2;
+
 #[derive(Default)] pub struct Element { decl: Decl }
 pub fn elem() -> Element { elem_bgn(); Element::default() }
 impl Drop for Element { fn drop(&mut self) { elem_end(); } }
@@ -500,6 +503,9 @@ pub const Clay_ElementDeclaration_ZERO: clay::Clay_ElementDeclaration = clay::Cl
         }
         decl.layout.sizing.width  = clay::Clay_SizingAxis::from(sizing(item.width));
         decl.layout.sizing.height = clay::Clay_SizingAxis::from(sizing(item.height));
+        // Which sides take whatever room the layout leaves, which is no size the scale sets.
+        // The scripted runs read it back from the render command (`GROWS_WIDE`).
+        decl.userData = (matches!(item.width, Sizing::Grow(..)) as usize * GROWS_WIDE | matches!(item.height, Sizing::Grow(..)) as usize * GROWS_TALL) as *mut std::ffi::c_void;
         decl.layout.padding = clay::Clay_Padding::from(clay::Clay_Padding {
             left:   item.padding.0 as u16,
             right:  item.padding.1 as u16,
@@ -1868,7 +1874,7 @@ pub fn ui_left_pane(ui: &mut Context,
         padding,
         radius: (radius.0, 0.0, radius.2, 0.0),
         floating: modal_container_floating,
-        colour: (0, 0, 0, 0xC0),
+        colour: crate::style::SHADE,
         direction: modal_container_direction,
         align: Center,
         width:  modal_container_width,
@@ -4331,6 +4337,39 @@ fn animated_loading_icon(ui: &Context) -> &str {
     [ICON_DOT, ICON_DOT_2, ICON_DOT_3][timer % 3]
 }
 
+/// How much one press of Ctrl+equal zooms the interface in.
+pub const ZOOM_STEP: f32 = 1.0 + 1.0 / 8.0;
+
+/// Ctrl+equal and Ctrl+minus step the interface's zoom, and Ctrl+0 puts it back. The frame
+/// loop calls this before it works out `scale`, so that everything the frame of the press
+/// lays out and draws, the panes' widths included, is at the new zoom.
+pub fn take_zoom_keys(ui: &mut Context) {
+    const MIN_ZOOM: f32 = 0.5;
+    const MAX_ZOOM: f32 = 1.75; // @Todo: @PreventOverflowOnZoom
+
+    if ui.input().key_held(KEY_LEFTCTRL) || ui.input().key_held(KEY_RIGHTCTRL) {
+        if ui.input().key_pressed(KEY_EQUAL) {
+            let new_zoom = ui.zoom * ZOOM_STEP;
+            if new_zoom <= MAX_ZOOM {
+                ui.zoom = new_zoom;
+            }
+        }
+        if ui.input().key_pressed(KEY_MINUS) {
+            let new_zoom = ui.zoom / ZOOM_STEP;
+            if new_zoom >= MIN_ZOOM {
+                ui.zoom = new_zoom;
+            }
+        }
+        if ui.input().key_pressed(KEY_0) {
+            ui.zoom = 1.0f32;
+        }
+    }
+    // Reset instead of clamp, so the zoom never leaves the grid of its steps.
+    if !(MIN_ZOOM..=MAX_ZOOM).contains(&ui.zoom) {
+        ui.zoom = 1.0f32;
+    }
+}
+
 /// Moves a held divider's pane and sets `left_pane_px` and `right_pane_px` for this frame.
 /// The block map is drawn before the layout and reads these too, so this runs before both;
 /// running it twice in a frame gives the same widths.
@@ -4377,38 +4416,9 @@ pub fn run_ui(ui: &mut Context, wallet_state: Arc<Mutex<WalletState>>, data: &mu
 
     let mut result = false;
 
-    const MIN_ZOOM: f32 = 0.5;
-    const MAX_ZOOM: f32 = 1.75; // @Todo: @PreventOverflowOnZoom
-
-    if ui.input().key_held(KEY_LEFTCTRL) || ui.input().key_held(KEY_RIGHTCTRL) {
-
-
-        if ui.input().key_pressed(KEY_EQUAL) {
-            let new_zoom = ui.zoom * (1.0f32 + 1.0f32 / 8f32);
-            if new_zoom <= MAX_ZOOM {
-                ui.zoom = new_zoom;
-            }
-        }
-        if ui.input().key_pressed(KEY_MINUS) {
-            let new_zoom = ui.zoom / (1.0f32 + 1.0f32 / 8f32);
-            if new_zoom >= MIN_ZOOM {
-                ui.zoom = new_zoom;
-            }
-        }
-        if ui.input().key_pressed(KEY_0) {
-            ui.zoom = 1.0f32;
-        }
-    }
-    if ui.zoom < MIN_ZOOM {
-        ui.zoom = 1.0f32; // reset instead of clamp to prevent user from shifting "off-grid" of the exponential steps
-    }
-    if ui.zoom > MAX_ZOOM {
-        ui.zoom = 1.0f32; // reset instead of clamp to prevent user from shifting "off-grid" of the exponential steps
-    }
-    ui.scale = ui.zoom * ui.dpi_scale;
-
     ui.cursor = CursorIcon::Default;
     if let Some(log) = ui.targets.as_mut() { log.clear(); }
+    if let Some(log) = ui.boxes.as_mut() { log.clear(); }
 
     let shift_held = (ui.input().key_held(KEY_LEFTSHIFT)   || ui.input().key_held(KEY_RIGHTSHIFT));
     let ctrl_held  = (ui.input().key_held(KEY_LEFTCTRL) || ui.input().key_held(KEY_RIGHTCTRL));
@@ -5462,6 +5472,12 @@ pub fn run_ui(ui: &mut Context, wallet_state: Arc<Mutex<WalletState>>, data: &mu
             let x2 = (command.bounding_box.x + command.bounding_box.width)  as isize;
             let y2 = (command.bounding_box.y + command.bounding_box.height) as isize;
 
+            if is_rendering && let Some(log) = ui.boxes.as_mut() && matches!(command.config, Rectangle(_) | ScissorStart()) {
+                let b = command.bounding_box;
+                log.push(crate::script::LoggedBox { id: command.id, b: [b.x, b.y, b.x + b.width, b.y + b.height], tooltip: command.id == tooltip_id.id,
+                    grows: [command.user_data & GROWS_WIDE != 0, command.user_data & GROWS_TALL != 0] });
+            }
+
             if command.id == tooltip_id.id {
                 ui.tooltip_w = command.bounding_box.width  as f32;
                 ui.tooltip_h = command.bounding_box.height as f32;
@@ -5684,6 +5700,8 @@ pub struct Context {
     pub prev_cursor: CursorIcon,
     /// What this frame lets the pointer press. Only a scripted run keeps it, for its checks.
     pub targets: Option<Vec<crate::script::LoggedTarget>>,
+    /// The boxes this frame's layout drew. Only a scripted run keeps them, for `scales`.
+    pub boxes: Option<Vec<crate::script::LoggedBox>>,
 
     pub debug: bool,
     pub frame_graph: bool,
