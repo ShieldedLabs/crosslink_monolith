@@ -231,7 +231,7 @@ pub fn dbg_ui(ui: &mut Context, is_rendering: bool) -> bool {
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, PartialOrd, Default, Hash, Ord, Eq)] pub enum Direction { #[default] LeftToRight, TopToBottom }
-#[derive(Debug, Copy, Clone, PartialEq, PartialOrd, Default)]                pub enum Floating  { #[default] None, Parent, Root(f32, f32), Below(f32), Corner(AlignX, f32) }
+#[derive(Debug, Copy, Clone, PartialEq, PartialOrd, Default)]                pub enum Floating  { #[default] None, Parent, Root(f32, f32), Below(f32) }
 #[derive(Debug, Copy, Clone, PartialEq, PartialOrd, Default)]                pub enum ClipMode  { #[default] None, ClipX, ClipY, Clip, Scroll(f32), ScrollBoth(f32, f32) }
 #[derive(Debug, Copy, Clone, PartialEq, PartialOrd, Default, Hash, Ord, Eq)] pub struct Align   { x: AlignX, y: AlignY }
 #[derive(Debug, Copy, Clone, PartialEq, PartialOrd, Default, Hash, Ord, Eq)] pub enum AlignX    { #[default] Left, Right, Center }
@@ -466,7 +466,6 @@ pub const Clay_ElementDeclaration_ZERO: clay::Clay_ElementDeclaration = clay::Cl
                 _                   => clay::Clay_Vector2 { x: 0.0, y: 0.0 },
             }
         };
-        decl.floating.zIndex = 1;
         match item.floating {
             Floating::Parent => {
                 decl.floating.attachTo = clay::Clay_FloatingAttachToElement_CLAY_ATTACH_TO_PARENT;
@@ -495,21 +494,6 @@ pub const Clay_ElementDeclaration_ZERO: clay::Clay_ElementDeclaration = clay::Cl
                     element: clay::Clay_FloatingAttachPointType_CLAY_ATTACH_POINT_LEFT_TOP,
                     parent:  clay::Clay_FloatingAttachPointType_CLAY_ATTACH_POINT_LEFT_TOP,
                 };
-                decl.floating.pointerCaptureMode = clay::Clay_PointerCaptureMode_CLAY_POINTER_CAPTURE_MODE_PASSTHROUGH;
-            },
-            Floating::Corner(side, dx) => {
-                // Hangs from its parent's top left or top right corner, moved dx across, over
-                // what is beneath and taking no room in the layout. It alone stays on the lowest
-                // floating layer, under every dialog, dropdown and tooltip.
-                let corner = if side == AlignX::Right {
-                    clay::Clay_FloatingAttachPointType_CLAY_ATTACH_POINT_RIGHT_TOP
-                } else {
-                    clay::Clay_FloatingAttachPointType_CLAY_ATTACH_POINT_LEFT_TOP
-                };
-                decl.floating.attachTo = clay::Clay_FloatingAttachToElement_CLAY_ATTACH_TO_PARENT;
-                decl.floating.zIndex = 0;
-                decl.floating.offset.x = dx;
-                decl.floating.attachPoints = clay::Clay_FloatingAttachPoints { element: corner, parent: corner };
                 decl.floating.pointerCaptureMode = clay::Clay_PointerCaptureMode_CLAY_POINTER_CAPTURE_MODE_PASSTHROUGH;
             },
             _ => {},
@@ -4562,450 +4546,460 @@ pub fn run_ui(ui: &mut Context, wallet_state: Arc<Mutex<WalletState>>, data: &mu
             });
         }
 
+        // The PoW and PoS height strips are the columns at the block map's sides, and what the
+        // block map holds goes in the column between them. The render walk below draws each strip
+        // into the box its element gets.
+        let height_strip = |ui: &Context, strip_id: Id| {
+            if let _ = elem().decl(Decl {
+                width: fixed!(ui.scale(HEIGHT_STRIP_W)),
+                height: grow!(),
+                padding: (0.0, 0.0, ui.scale(4.0), ui.scale(32.0)),
+                ..Decl
+            }) {
+                // Capped at the window, as the block map is, for when what the panes hold
+                // stretches the layout past the window's bottom.
+                let max_h = (window_h - ui.scale(84.0)).max(0.0);
+                let _ = elem().decl(Decl { id: strip_id, width: grow!(), height: grow!(0.0, max_h), ..Decl });
+            }
+        };
         if let _elem = elem().decl(Decl {
             id: id("Central Gap"),
-            radius, padding, child_gap,
-            direction: TopToBottom,
+            padding: (0.0, 0.0, padding.2, padding.3), child_gap,
+            direction: LeftToRight,
             width: grow!(),
             height: grow!(),
             ..Decl
         }) {
-            // The PoW and PoS height strips hang from the block map's sides, laid out with the
-            // panes so they follow a divider in the same frame. The block map draws them from
-            // their render commands below.
-            for (strip_id, side, dx) in [(Id::CHAIN_MINIMAP_POW, AlignX::Left, -ui.scale(6.0)), (Id::CHAIN_MINIMAP_POS, AlignX::Right, ui.scale(6.0))] {
-                if let _ = elem().decl(Decl {
-                    floating: Floating::Corner(side, dx),
-                    width: fixed!(ui.scale(54.0)),
-                    height: grow!(),
-                    padding: (0.0, 0.0, ui.scale(16.0), ui.scale(44.0)),
-                    ..Decl
-                }) {
-                    // Capped at the window, as the block map is, for when what the panes hold
-                    // stretches the layout past the window's bottom.
-                    let max_h = (window_h - ui.scale(84.0)).max(0.0);
-                    let _ = elem().decl(Decl { id: strip_id, width: grow!(), height: grow!(0.0, max_h), ..Decl });
-                }
-            }
-            if let _elem = elem().decl(Decl {
-                id: id("Readability Box"),
-                direction: LeftToRight,
-                align: Top,
+            height_strip(ui, Id::CHAIN_MINIMAP_POW);
+            if let _ = elem().decl(Decl {
+                id: id("Block Map Column"),
+                child_gap,
+                direction: TopToBottom,
                 width: grow!(),
-                height: fit!(),
+                height: grow!(),
                 ..Decl
             }) {
-                let _ = elem().decl(Decl { width: grow!(), ..Decl });
-
-                if let _ = elem().decl(Decl {
-                    width: fit!(),
-                    align: TopRight,
-                    padding: (0.0, ui.scale(48.0), 0.0, 0.0),
-                    direction: TopToBottom,
-                    child_gap: child_gap * 0.5,
+                if let _elem = elem().decl(Decl {
+                    id: id("Readability Box"),
+                    direction: LeftToRight,
+                    align: Top,
+                    width: grow!(),
+                    height: fit!(),
                     ..Decl
                 }) {
-                    let (wallets_sync_h, wallets_tip_h) = {
-                        let state = wallet_state.lock().unwrap();
-                        (state.wallets_sync_h, state.wallets_tip_h)
-                    };
-                    let pos_peer_count = viz.peer_strings.len();
-                    let pow_peer_count = viz.pow_peer_count;
-                    let behind = wallets_tip_h.saturating_sub(wallets_sync_h);
-                    let sync_pct = if wallets_tip_h > 0 {
-                        100.0 * (wallets_sync_h as f64 / wallets_tip_h as f64)
-                    } else {
-                        0.0
-                    };
-                    // let (health_label, health_colour, summary) = if peer_count == 0 {
-                    //     ("Disconnected", (0xbf, 0x36, 0x39, 0xff), "No peers connected.")
-                    // } else if wallets_tip_h > 0 && behind > 3 {
-                    //     ("Syncing", (0xa8, 0x72, 0x13, 0xff), "Connected and catching up.")
-                    // } else {
-                    //     ("Healthy", (0x2d, 0x8a, 0x57, 0xff), "Connected and near chain tip.")
-                    // };
-
-
-
-                    let combo_id = id("Network Health Combo");
-                    // Closed, the card is as wide as its controls need. Open, it widens to the details
-                    // it drops down, and both keep that width while the window resizes until the room
-                    // between the height strips is narrower. Each row fills the width from one left edge.
-                    let base = BUTTON_GREY.mul(0.85);
-                    let (net_activated, colour, _) = ui.button_ex(true, base, combo_id, true, CursorIcon::Pointer);
-                    let net_open = ui.openable(data, combo_id, net_activated, false);
-                    let card_w = ui.scale(296.0).min(window_w - ui.left_pane_px - ui.right_pane_px - ui.scale(172.0)).max(ui.scale(260.0));
-                    // Opaque: `mul` also scales alpha, and the block map's text showed through.
-                    let card_col = { let c = BUTTON_GREY.mul(0.90); (c.0, c.1, c.2, 0xff) };
+                    let _ = elem().decl(Decl { width: grow!(), ..Decl });
 
                     if let _ = elem().decl(Decl {
-                        colour: card_col,
-                        radius: ui.scale(16.0).dup4(),
-                        padding: ui.scale(10.0).dup4(),
+                        width: fit!(),
+                        align: TopRight,
                         direction: TopToBottom,
-                        align: TopLeft,
-                        child_gap: ui.scale(2.0),
-                        width: fixed!(if net_open { card_w } else { ui.scale(240.0) }),
-                        height: fit!(),
+                        child_gap: child_gap * 0.5,
                         ..Decl
                     }) {
-                        let mining_id = id("MINING");
-                        let mut actively_mining = *wallet::GUI_ENABLE_MINE.lock().unwrap();
-                        ui.checkbox_pill(mining_id, &mut actively_mining, "MINING", grow!());
-                        *wallet::GUI_ENABLE_MINE.lock().unwrap() = actively_mining;
+                        let (wallets_sync_h, wallets_tip_h) = {
+                            let state = wallet_state.lock().unwrap();
+                            (state.wallets_sync_h, state.wallets_tip_h)
+                        };
+                        let pos_peer_count = viz.peer_strings.len();
+                        let pow_peer_count = viz.pow_peer_count;
+                        let behind = wallets_tip_h.saturating_sub(wallets_sync_h);
+                        let sync_pct = if wallets_tip_h > 0 {
+                            100.0 * (wallets_sync_h as f64 / wallets_tip_h as f64)
+                        } else {
+                            0.0
+                        };
+                        // let (health_label, health_colour, summary) = if peer_count == 0 {
+                        //     ("Disconnected", (0xbf, 0x36, 0x39, 0xff), "No peers connected.")
+                        // } else if wallets_tip_h > 0 && behind > 3 {
+                        //     ("Syncing", (0xa8, 0x72, 0x13, 0xff), "Connected and catching up.")
+                        // } else {
+                        //     ("Healthy", (0x2d, 0x8a, 0x57, 0xff), "Connected and near chain tip.")
+                        // };
+
+
+
+                        let combo_id = id("Network Health Combo");
+                        // Closed, the card is as wide as its controls need. Open, it widens to the details
+                        // it drops down, and both keep that width while the window resizes until the room
+                        // between the height strips is narrower. Each row fills the width from one left edge.
+                        let base = BUTTON_GREY.mul(0.85);
+                        let (net_activated, colour, _) = ui.button_ex(true, base, combo_id, true, CursorIcon::Pointer);
+                        let net_open = ui.openable(data, combo_id, net_activated, false);
+                        let between_strips = window_w - ui.left_pane_px - ui.right_pane_px - 4.0 * child_gap - 2.0 * ui.scale(HEIGHT_STRIP_W);
+                        let card_w = ui.scale(296.0).min(between_strips).max(ui.scale(260.0));
+                        // Opaque: `mul` also scales alpha, and the block map's text showed through.
+                        let card_col = { let c = BUTTON_GREY.mul(0.90); (c.0, c.1, c.2, 0xff) };
 
                         if let _ = elem().decl(Decl {
-                            child_gap: ui.scale(8.0),
-                            direction: LeftToRight,
-                            align: Left,
-                            width: grow!(),
-                            height: fixed!(ui.scale(36.0)),
-                            ..Decl
-                        }) {
-                            ui.nav_skip = true; // @Hack.
-                            let mute_id = id("Mute Toggle");
-                            let (clicked, colour, _) = ui.button_ex(true, BUTTON_GREY.mul(0.9), mute_id, true, CursorIcon::Pointer);
-                            let icon = if ui.global_audio_volume > 0.01 { ICON_VOLUME_HIGH } else { ICON_VOLUME_OFF_1 };
-                            if let _ = elem().decl(Decl {
-                                id: mute_id,
-                                colour,
-                                radius: ui.scale(16.0).dup4(),
-                                padding: (ui.scale(8.0), ui.scale(10.0), ui.scale(8.0), ui.scale(10.0)),
-                                child_gap,
-                                align: Left,
-                                direction: TopToBottom,
-                                width: fit!(),
-                                height: fit!(),
-                                ..Decl
-                            }) {
-                                ui.text(icon, TextDecl { font: Icons, colour: WHITE.mul(0.95), h: ui.scale(TEXT_BODY), align: AlignX::Left, ..TextDecl });
-                            }
-                            if clicked {
-                                if ui.global_audio_volume > 0.01 { ui.global_audio_volume = 0.0 } else { ui.global_audio_volume = 1.0 };
-                            }
-                            ui.nav_skip = false; // @Hack.
-                            ui.global_audio_volume = ui.slider(id("Volume Slider"), ui.global_audio_volume, true, grow!());
-                            let volume_pct = (ui.global_audio_volume * 100.0).round() as u32;
-                            if let _ = elem().decl(Decl {
-                                width: fixed!(ui.scale(42.0)),
-                                height: fit!(),
-                                padding: (0.0, ui.scale(10.0), 0.0, 0.0),
-                                ..Decl
-                            }) {
-                                ui.text(frame_strf!(data, "{}%", volume_pct), TextDecl { font: Mono, h: ui.scale(TEXT_BODY), align: AlignX::Right, colour: WHITE.mul(0.8), ..TextDecl });
-                            }
-                        }
-
-                        if let _ = elem().decl(Decl {
-                            id: combo_id,
-                            colour,
-                            radius: ui.scale(18.0).dup4(),
-                            child_gap: ui.scale(8.0),
+                            colour: card_col,
+                            radius: ui.scale(16.0).dup4(),
                             padding: ui.scale(10.0).dup4(),
-                            direction: LeftToRight,
-                            align: Left,
-                            width: grow!(),
-                            height: fixed!(ui.scale(36.0)),
+                            direction: TopToBottom,
+                            align: TopLeft,
+                            child_gap: ui.scale(2.0),
+                            width: fixed!(if net_open { card_w } else { ui.scale(240.0) }),
+                            height: fit!(),
                             ..Decl
                         }) {
-                            ui.text("Network Info", TextDecl { h: ui.scale(TEXT_BODY), colour: WHITE.mul(0.75), align: AlignX::Left, ..TextDecl });
-                            let _ = elem().decl(Decl { width: grow!(), ..Decl });
-                            ui.text(if net_open { ICON_UP_OPEN_1 } else { ICON_DOWN_OPEN }, TextDecl { font: Icons, h: ui.scale(TEXT_SMALL), colour: WHITE.mul(0.6), align: AlignX::Center, ..TextDecl });
-                        }
-                        if ui.hovered(combo_id) {
-                            if net_open { set_tooltip_text!(data, "Click to collapse"); } else { set_tooltip_text!(data, "Click to expand"); }
-                        }
+                            let mining_id = id("MINING");
+                            let mut actively_mining = *wallet::GUI_ENABLE_MINE.lock().unwrap();
+                            ui.checkbox_pill(mining_id, &mut actively_mining, "MINING", grow!());
+                            *wallet::GUI_ENABLE_MINE.lock().unwrap() = actively_mining;
 
-                        if net_open {
                             if let _ = elem().decl(Decl {
-                                colour: card_col,
-                                radius: ui.scale(16.0).dup4(),
-                                padding: (ui.scale(12.0), ui.scale(16.0), ui.scale(12.0), ui.scale(16.0)),
-                                child_gap: ui.scale(10.0),
-                                direction: TopToBottom,
-                                width: fixed!(card_w),
-                                height: fit!(),
-                                align: TopRight,
-                                floating: Floating::Below(ui.scale(6.0)),
+                                child_gap: ui.scale(8.0),
+                                direction: LeftToRight,
+                                align: Left,
+                                width: grow!(),
+                                height: fixed!(ui.scale(36.0)),
                                 ..Decl
                             }) {
-                                let row = |ui: &mut Context, data: &mut UiData, label: &str, value: &str| {
-                                    if let _ = elem().decl(Decl {
-                                        direction: LeftToRight,
+                                ui.nav_skip = true; // @Hack.
+                                let mute_id = id("Mute Toggle");
+                                let (clicked, colour, _) = ui.button_ex(true, BUTTON_GREY.mul(0.9), mute_id, true, CursorIcon::Pointer);
+                                let icon = if ui.global_audio_volume > 0.01 { ICON_VOLUME_HIGH } else { ICON_VOLUME_OFF_1 };
+                                if let _ = elem().decl(Decl {
+                                    id: mute_id,
+                                    colour,
+                                    radius: ui.scale(16.0).dup4(),
+                                    padding: (ui.scale(8.0), ui.scale(10.0), ui.scale(8.0), ui.scale(10.0)),
+                                    child_gap,
+                                    align: Left,
+                                    direction: TopToBottom,
+                                    width: fit!(),
+                                    height: fit!(),
+                                    ..Decl
+                                }) {
+                                    ui.text(icon, TextDecl { font: Icons, colour: WHITE.mul(0.95), h: ui.scale(TEXT_BODY), align: AlignX::Left, ..TextDecl });
+                                }
+                                if clicked {
+                                    if ui.global_audio_volume > 0.01 { ui.global_audio_volume = 0.0 } else { ui.global_audio_volume = 1.0 };
+                                }
+                                ui.nav_skip = false; // @Hack.
+                                ui.global_audio_volume = ui.slider(id("Volume Slider"), ui.global_audio_volume, true, grow!());
+                                let volume_pct = (ui.global_audio_volume * 100.0).round() as u32;
+                                if let _ = elem().decl(Decl {
+                                    width: fixed!(ui.scale(42.0)),
+                                    height: fit!(),
+                                    padding: (0.0, ui.scale(10.0), 0.0, 0.0),
+                                    ..Decl
+                                }) {
+                                    ui.text(frame_strf!(data, "{}%", volume_pct), TextDecl { font: Mono, h: ui.scale(TEXT_BODY), align: AlignX::Right, colour: WHITE.mul(0.8), ..TextDecl });
+                                }
+                            }
+
+                            if let _ = elem().decl(Decl {
+                                id: combo_id,
+                                colour,
+                                radius: ui.scale(18.0).dup4(),
+                                child_gap: ui.scale(8.0),
+                                padding: ui.scale(10.0).dup4(),
+                                direction: LeftToRight,
+                                align: Left,
+                                width: grow!(),
+                                height: fixed!(ui.scale(36.0)),
+                                ..Decl
+                            }) {
+                                ui.text("Network Info", TextDecl { h: ui.scale(TEXT_BODY), colour: WHITE.mul(0.75), align: AlignX::Left, ..TextDecl });
+                                let _ = elem().decl(Decl { width: grow!(), ..Decl });
+                                ui.text(if net_open { ICON_UP_OPEN_1 } else { ICON_DOWN_OPEN }, TextDecl { font: Icons, h: ui.scale(TEXT_SMALL), colour: WHITE.mul(0.6), align: AlignX::Center, ..TextDecl });
+                            }
+                            if ui.hovered(combo_id) {
+                                if net_open { set_tooltip_text!(data, "Click to collapse"); } else { set_tooltip_text!(data, "Click to expand"); }
+                            }
+
+                            if net_open {
+                                if let _ = elem().decl(Decl {
+                                    colour: card_col,
+                                    radius: ui.scale(16.0).dup4(),
+                                    padding: (ui.scale(12.0), ui.scale(16.0), ui.scale(12.0), ui.scale(16.0)),
+                                    child_gap: ui.scale(10.0),
+                                    direction: TopToBottom,
+                                    width: fixed!(card_w),
+                                    height: fit!(),
+                                    align: TopRight,
+                                    floating: Floating::Below(ui.scale(6.0)),
+                                    ..Decl
+                                }) {
+                                    let row = |ui: &mut Context, data: &mut UiData, label: &str, value: &str| {
+                                        if let _ = elem().decl(Decl {
+                                            direction: LeftToRight,
+                                            width: grow!(),
+                                            height: fit!(),
+                                            ..Decl
+                                        }) {
+                                            ui.text(label, TextDecl { h: ui.scale(TEXT_BODY), colour: WHITE.mul(0.78), align: AlignX::Left, ..TextDecl });
+                                            let _ = elem().decl(Decl { width: grow!(), ..Decl });
+                                            ui.text(frame_strf!(data, "{}", value), TextDecl { font: Mono, h: ui.scale(TEXT_BODY), align: AlignX::Right, ..TextDecl });
+                                        }
+                                    };
+
+                                    let group_decl = Decl {
+                                        colour: BUTTON_GREY.mul(0.72),
+                                        radius: ui.scale(12.0).dup4(),
+                                        padding: (ui.scale(10.0), ui.scale(12.0), ui.scale(10.0), ui.scale(12.0)),
+                                        child_gap: ui.scale(6.0),
+                                        direction: TopToBottom,
                                         width: grow!(),
                                         height: fit!(),
                                         ..Decl
-                                    }) {
-                                        ui.text(label, TextDecl { h: ui.scale(TEXT_BODY), colour: WHITE.mul(0.78), align: AlignX::Left, ..TextDecl });
-                                        let _ = elem().decl(Decl { width: grow!(), ..Decl });
-                                        ui.text(frame_strf!(data, "{}", value), TextDecl { font: Mono, h: ui.scale(TEXT_BODY), align: AlignX::Right, ..TextDecl });
-                                    }
-                                };
-
-                                let group_decl = Decl {
-                                    colour: BUTTON_GREY.mul(0.72),
-                                    radius: ui.scale(12.0).dup4(),
-                                    padding: (ui.scale(10.0), ui.scale(12.0), ui.scale(10.0), ui.scale(12.0)),
-                                    child_gap: ui.scale(6.0),
-                                    direction: TopToBottom,
-                                    width: grow!(),
-                                    height: fit!(),
-                                    ..Decl
-                                };
-                                let hdr_text_decl = TextDecl { h: ui.scale(TEXT_BODY), colour: WHITE.mul(0.70), align: AlignX::Left, ..TextDecl };
-
-                                if let _ = elem().decl(group_decl) {
-                                    ui.text("Network", hdr_text_decl);
-                                    row(ui, data, "PoS Height", &format!("{}", viz.bft_tip_height));
-                                    row(ui, data, "PoW Height", &format!("{}", viz.bc_tip_height));
-                                    row(ui, data, "PoW Finalized", &format!("{}", viz.bc_finalized_tip_height));
-                                    row(ui, data, "BFT Peers", &format!("{}", pos_peer_count));
-                                    row(ui, data, "PoW Peers", &format!("{}", pow_peer_count));
-                                }
-
-                                if let _ = elem().decl(group_decl) {
-                                    ui.text("Wallet", hdr_text_decl);
-                                    row(ui, data, "Wallet Sync", &format!("{}/{} ({:.1}%)", wallets_sync_h, wallets_tip_h, sync_pct));
-                                    row(ui, data, "Blocks Behind Known PoW", &format!("{}", behind));
-                                }
-
-                                if let _ = elem().decl(group_decl) {
-                                    ui.text("Pool Balances", hdr_text_decl);
-                                    row(ui, data, "Ironwood", &format!("{}", viz.ironwood_pool_balance));
-                                    row(ui, data, "Staking Bonded", &format!("{}", viz.staking_bonded_pool_balance));
-                                    row(ui, data, "Staking Unbonded", &format!("{}", viz.staking_unbonded_pool_balance));
-                                }
-
-                                if let _ = elem().decl(group_decl) {
-                                    ui.text(frame_strf!(data, "Mempool ({})", viz.mempool_tx_strings.len()), hdr_text_decl);
-                                    let mono_text_decl = TextDecl { font: Mono, h: ui.scale(TEXT_SMALL), colour: WHITE.mul(0.85), wrap: Wrap::None, align: AlignX::Left, ..TextDecl };
-                                    for tx_str in viz.mempool_tx_strings.iter().take(16) {
-                                        ui.text(frame_strf!(data, "{}", tx_str), mono_text_decl);
-                                    }
-                                    if viz.mempool_tx_strings.len() > 16 {
-                                        ui.text(frame_strf!(data, "... and {} more", viz.mempool_tx_strings.len() - 16), hdr_text_decl);
-                                    }
-                                }
-
-                                if ui.debug {
-                                    let pause_id = id("Pause Incoming Blocks");
-                                    ui.checkbox_pill(pause_id, &mut viz.pause_incoming, "Pause Incoming Blocks", grow!());
-                                    if ui.hovered(pause_id) {
-                                        set_tooltip_text!(data, "Freeze the chain display so it can be inspected while the node keeps syncing.");
-                                    }
-                                }
-
-                                if ui.debug {
-                                    let bft_pause_id = id("Pause BFT Proposals");
-                                    ui.checkbox_pill(bft_pause_id, &mut viz.bft_paused, "Pause BFT Proposals", grow!());
-                                    if ui.hovered(bft_pause_id) {
-                                        set_tooltip_text!(data, "Stop this node from proposing new BFT blocks.");
-                                    }
-                                }
-
-                                if ui.debug && let _ = elem().decl(group_decl) {
-                                    ui.text("Test Format", hdr_text_decl);
-
-                                    let path_tb_id = ui::id("Test Format Path Textbox");
-                                    let path_str = ui.textbox(
-                                        data,
-                                        path_tb_id,
-                                        "blocks.zeccltf",
-                                        TextDecl { font: Mono, h: ui.scale(TEXT_BODY), colour: WHITE, align: AlignX::Left, ..TextDecl },
-                                    );
-                                    let path = if path_str.trim().is_empty() { "blocks.zeccltf".to_string() } else { path_str.trim().to_string() };
-
-                                    let tf_button = |ui: &mut Context, label: &str| -> bool {
-                                        let button_id = id(label);
-                                        let (clicked, colour, text_colour) = ui.button_ex(true, BUTTON_GREY, button_id, true, CursorIcon::Default);
-                                        let radius = ui.scale(16.0);
-                                        if ui.hovered(button_id) { ui.capture = true; }
-                                        if let _ = elem().decl(Decl {
-                                            id: button_id,
-                                            colour,
-                                            radius: radius.dup4(),
-                                            align: Center,
-                                            width:  fit!(ui.scale(150.0)),
-                                            height: fit!(radius * 2.0),
-                                            ..Decl
-                                        }) {
-                                            ui.text(label, TextDecl { h: ui.scale(TEXT_BODY), colour: text_colour, align: AlignX::Center, ..TextDecl });
-                                        }
-                                        clicked
                                     };
+                                    let hdr_text_decl = TextDecl { h: ui.scale(TEXT_BODY), colour: WHITE.mul(0.70), align: AlignX::Left, ..TextDecl };
 
-                                    if let _ = elem().decl(Decl { direction: LeftToRight, child_gap: ui.scale(8.0), width: grow!(), height: fit!(), ..Decl }) {
-                                        if tf_button(ui, "Load into zebra") {
-                                            viz.load_instrs_path_pending = path.clone();
+                                    if let _ = elem().decl(group_decl) {
+                                        ui.text("Network", hdr_text_decl);
+                                        row(ui, data, "PoS Height", &format!("{}", viz.bft_tip_height));
+                                        row(ui, data, "PoW Height", &format!("{}", viz.bc_tip_height));
+                                        row(ui, data, "PoW Finalized", &format!("{}", viz.bc_finalized_tip_height));
+                                        row(ui, data, "BFT Peers", &format!("{}", pos_peer_count));
+                                        row(ui, data, "PoW Peers", &format!("{}", pow_peer_count));
+                                    }
+
+                                    if let _ = elem().decl(group_decl) {
+                                        ui.text("Wallet", hdr_text_decl);
+                                        row(ui, data, "Wallet Sync", &format!("{}/{} ({:.1}%)", wallets_sync_h, wallets_tip_h, sync_pct));
+                                        row(ui, data, "Blocks Behind Known PoW", &format!("{}", behind));
+                                    }
+
+                                    if let _ = elem().decl(group_decl) {
+                                        ui.text("Pool Balances", hdr_text_decl);
+                                        row(ui, data, "Ironwood", &format!("{}", viz.ironwood_pool_balance));
+                                        row(ui, data, "Staking Bonded", &format!("{}", viz.staking_bonded_pool_balance));
+                                        row(ui, data, "Staking Unbonded", &format!("{}", viz.staking_unbonded_pool_balance));
+                                    }
+
+                                    if let _ = elem().decl(group_decl) {
+                                        ui.text(frame_strf!(data, "Mempool ({})", viz.mempool_tx_strings.len()), hdr_text_decl);
+                                        let mono_text_decl = TextDecl { font: Mono, h: ui.scale(TEXT_SMALL), colour: WHITE.mul(0.85), wrap: Wrap::None, align: AlignX::Left, ..TextDecl };
+                                        for tx_str in viz.mempool_tx_strings.iter().take(16) {
+                                            ui.text(frame_strf!(data, "{}", tx_str), mono_text_decl);
                                         }
-                                        if tf_button(ui, "Serialize chains") {
-                                            viz.serialize_instrs_path_pending = path.clone();
+                                        if viz.mempool_tx_strings.len() > 16 {
+                                            ui.text(frame_strf!(data, "... and {} more", viz.mempool_tx_strings.len() - 16), hdr_text_decl);
                                         }
                                     }
 
-                                    // Viewing draws the file's blocks directly, without the node
-                                    // accepting them, so states this node rejects by policy -- a best
-                                    // chain forking below the finalized block, most of all -- can still
-                                    // be looked at.
-                                    if let _ = elem().decl(Decl { direction: LeftToRight, child_gap: ui.scale(8.0), width: grow!(), height: fit!(), ..Decl }) {
-                                        if tf_button(ui, "View (no consensus)") {
-                                            viz.view_instrs_path_pending = path.clone();
-                                        }
-                                        if viz.view_mode && tf_button(ui, "Back to live chain") {
-                                            viz.view_exit_pending = true;
+                                    if ui.debug {
+                                        let pause_id = id("Pause Incoming Blocks");
+                                        ui.checkbox_pill(pause_id, &mut viz.pause_incoming, "Pause Incoming Blocks", grow!());
+                                        if ui.hovered(pause_id) {
+                                            set_tooltip_text!(data, "Freeze the chain display so it can be inspected while the node keeps syncing.");
                                         }
                                     }
 
-                                    if viz.view_mode {
-                                        ui.text("Viewing a file: these blocks are drawn from it, not accepted by this node.",
-                                                TextDecl { h: ui.scale(TEXT_SMALL), colour: (244u8, 196u8, 94u8, 255u8), align: AlignX::Left, ..TextDecl });
-                                    }
-
-                                    if viz.instr_strings.len() > 0 {
-                                        ui.text(frame_strf!(data, "{}/{} done, {} failed",
-                                            viz.instr_done_n.min(viz.instr_strings.len()), viz.instr_strings.len(), viz.instr_failed.len()), hdr_text_decl);
-                                        let done_colour   = (100u8, 220u8, 120u8, 255u8);
-                                        let failed_colour = (235u8,  90u8,  90u8, 255u8);
-                                        let todo_colour   = WHITE.mul(0.5);
-                                        let first = viz.instr_done_n.saturating_sub(12).min(viz.instr_strings.len().saturating_sub(16));
-                                        for (i, instr_str) in viz.instr_strings.iter().enumerate().skip(first).take(16) {
-                                            let colour = if viz.instr_failed.iter().any(|(failed_i, _)| *failed_i == i) { failed_colour }
-                                                         else if i < viz.instr_done_n { done_colour }
-                                                         else { todo_colour };
-                                            ui.text(frame_strf!(data, "{}", instr_str), TextDecl { font: Mono, h: ui.scale(TEXT_SMALL), colour, wrap: Wrap::None, align: AlignX::Left, ..TextDecl });
-                                        }
-                                        for (_, failed_msg) in viz.instr_failed.iter().take(4) {
-                                            ui.text(frame_strf!(data, "{}", failed_msg), TextDecl { font: Mono, h: ui.scale(TEXT_SMALL), colour: failed_colour, wrap: Wrap::None, align: AlignX::Left, ..TextDecl });
+                                    if ui.debug {
+                                        let bft_pause_id = id("Pause BFT Proposals");
+                                        ui.checkbox_pill(bft_pause_id, &mut viz.bft_paused, "Pause BFT Proposals", grow!());
+                                        if ui.hovered(bft_pause_id) {
+                                            set_tooltip_text!(data, "Stop this node from proposing new BFT blocks.");
                                         }
                                     }
-                                }
 
-                                let decl = TextDecl { h: ui.scale(TEXT_BODY), align: AlignX::Center, ..TextDecl };
-                                if ui.viz_op != InteractiveVizOp::None {
-                                    ui.text(frame_strf!(data, "Visualizing op: {:?}", ui.viz_op), decl);
-                                }
-                                if ui.debug {
-                                    for peer in &viz.peer_strings {
-                                        ui.text(peer, decl);
+                                    if ui.debug && let _ = elem().decl(group_decl) {
+                                        ui.text("Test Format", hdr_text_decl);
+
+                                        let path_tb_id = ui::id("Test Format Path Textbox");
+                                        let path_str = ui.textbox(
+                                            data,
+                                            path_tb_id,
+                                            "blocks.zeccltf",
+                                            TextDecl { font: Mono, h: ui.scale(TEXT_BODY), colour: WHITE, align: AlignX::Left, ..TextDecl },
+                                        );
+                                        let path = if path_str.trim().is_empty() { "blocks.zeccltf".to_string() } else { path_str.trim().to_string() };
+
+                                        let tf_button = |ui: &mut Context, label: &str| -> bool {
+                                            let button_id = id(label);
+                                            let (clicked, colour, text_colour) = ui.button_ex(true, BUTTON_GREY, button_id, true, CursorIcon::Default);
+                                            let radius = ui.scale(16.0);
+                                            if ui.hovered(button_id) { ui.capture = true; }
+                                            if let _ = elem().decl(Decl {
+                                                id: button_id,
+                                                colour,
+                                                radius: radius.dup4(),
+                                                align: Center,
+                                                width:  fit!(ui.scale(150.0)),
+                                                height: fit!(radius * 2.0),
+                                                ..Decl
+                                            }) {
+                                                ui.text(label, TextDecl { h: ui.scale(TEXT_BODY), colour: text_colour, align: AlignX::Center, ..TextDecl });
+                                            }
+                                            clicked
+                                        };
+
+                                        if let _ = elem().decl(Decl { direction: LeftToRight, child_gap: ui.scale(8.0), width: grow!(), height: fit!(), ..Decl }) {
+                                            if tf_button(ui, "Load into zebra") {
+                                                viz.load_instrs_path_pending = path.clone();
+                                            }
+                                            if tf_button(ui, "Serialize chains") {
+                                                viz.serialize_instrs_path_pending = path.clone();
+                                            }
+                                        }
+
+                                        // Viewing draws the file's blocks directly, without the node
+                                        // accepting them, so states this node rejects by policy -- a best
+                                        // chain forking below the finalized block, most of all -- can still
+                                        // be looked at.
+                                        if let _ = elem().decl(Decl { direction: LeftToRight, child_gap: ui.scale(8.0), width: grow!(), height: fit!(), ..Decl }) {
+                                            if tf_button(ui, "View (no consensus)") {
+                                                viz.view_instrs_path_pending = path.clone();
+                                            }
+                                            if viz.view_mode && tf_button(ui, "Back to live chain") {
+                                                viz.view_exit_pending = true;
+                                            }
+                                        }
+
+                                        if viz.view_mode {
+                                            ui.text("Viewing a file: these blocks are drawn from it, not accepted by this node.",
+                                                    TextDecl { h: ui.scale(TEXT_SMALL), colour: (244u8, 196u8, 94u8, 255u8), align: AlignX::Left, ..TextDecl });
+                                        }
+
+                                        if viz.instr_strings.len() > 0 {
+                                            ui.text(frame_strf!(data, "{}/{} done, {} failed",
+                                                viz.instr_done_n.min(viz.instr_strings.len()), viz.instr_strings.len(), viz.instr_failed.len()), hdr_text_decl);
+                                            let done_colour   = (100u8, 220u8, 120u8, 255u8);
+                                            let failed_colour = (235u8,  90u8,  90u8, 255u8);
+                                            let todo_colour   = WHITE.mul(0.5);
+                                            let first = viz.instr_done_n.saturating_sub(12).min(viz.instr_strings.len().saturating_sub(16));
+                                            for (i, instr_str) in viz.instr_strings.iter().enumerate().skip(first).take(16) {
+                                                let colour = if viz.instr_failed.iter().any(|(failed_i, _)| *failed_i == i) { failed_colour }
+                                                             else if i < viz.instr_done_n { done_colour }
+                                                             else { todo_colour };
+                                                ui.text(frame_strf!(data, "{}", instr_str), TextDecl { font: Mono, h: ui.scale(TEXT_SMALL), colour, wrap: Wrap::None, align: AlignX::Left, ..TextDecl });
+                                            }
+                                            for (_, failed_msg) in viz.instr_failed.iter().take(4) {
+                                                ui.text(frame_strf!(data, "{}", failed_msg), TextDecl { font: Mono, h: ui.scale(TEXT_SMALL), colour: failed_colour, wrap: Wrap::None, align: AlignX::Left, ..TextDecl });
+                                            }
+                                        }
+                                    }
+
+                                    let decl = TextDecl { h: ui.scale(TEXT_BODY), align: AlignX::Center, ..TextDecl };
+                                    if ui.viz_op != InteractiveVizOp::None {
+                                        ui.text(frame_strf!(data, "Visualizing op: {:?}", ui.viz_op), decl);
+                                    }
+                                    if ui.debug {
+                                        for peer in &viz.peer_strings {
+                                            ui.text(peer, decl);
+                                        }
                                     }
                                 }
                             }
                         }
                     }
                 }
-            }
 
-            // spacer
-            if let _ = elem().decl(Decl { height: grow!(), ..Decl }) {}
+                // spacer
+                if let _ = elem().decl(Decl { height: grow!(), ..Decl }) {}
 
-            // "Jump To Height..." button, and the reset/follow-tip pill
-            if let _ = elem().decl(Decl { direction: TopToBottom, align: Bottom, width: grow!(), child_gap, ..Decl }) {
-                {
-                    let label = "Jump To Height...";
-                    let id = id(label);
-                    let (clicked, colour, text_colour) = ui.button_ex(true, BUTTON_GREY, id, true, CursorIcon::Default);
-                    let radius = ui.scale(BUTTON_H / 2.0);
+                // "Jump To Height..." button, and the reset/follow-tip pill
+                if let _ = elem().decl(Decl { direction: TopToBottom, align: Bottom, width: grow!(), child_gap, ..Decl }) {
+                    {
+                        let label = "Jump To Height...";
+                        let id = id(label);
+                        let (clicked, colour, text_colour) = ui.button_ex(true, BUTTON_GREY, id, true, CursorIcon::Default);
+                        let radius = ui.scale(BUTTON_H / 2.0);
 
-                    if ui.hovered(id) {
-                        ui.capture = true;
-                    }
+                        if ui.hovered(id) {
+                            ui.capture = true;
+                        }
 
-                    if let _ = elem().decl(Decl {
-                        id,
-                        colour,
-                        padding: (padding.0, padding.1, 0.0, 0.0),
-                        radius: radius.dup4(),
-                        align: Center,
-                        width:  fit!(ui.scale(128.0)),
-                        height: fixed!(radius * 2.0),
-                        ..Decl
-                    }) {
-                        let button_text_h = ui.scale(TEXT_BODY);
-                        ui.text(label, TextDecl { h: button_text_h, colour: text_colour, align: AlignX::Center, ..TextDecl });
-                    }
-
-                    if clicked {
-                        ui.modal = Modal::Jump;
-                    }
-                }
-
-                {
-                    let reset_label = "Reset View";
-                    let reset_id  = id(reset_label);
-                    let follow_id = id("Follow Tip");
-
-                    let reset_enabled = !viz.follow_tip && (viz.camera_x != 0.0 || viz.camera_y != viz.bc_tip_y || viz.zoom != 0.0);
-
-                    let (reset_clicked, reset_colour, reset_text_colour) = ui.button_ex(
-                        true, BUTTON_GREY, reset_id, reset_enabled, CursorIcon::Default);
-                    let (follow_clicked, follow_colour, follow_text_colour) = ui.button_ex(
-                        true, BUTTON_GREY.mul(if viz.follow_tip { 1.0 } else { 0.8 }), follow_id, true, CursorIcon::Default);
-
-                    if ui.hovered(reset_id) || ui.hovered(follow_id) {
-                        ui.capture = true;
-                    }
-
-                    let radius   = ui.scale(BUTTON_H / 2.0);
-                    let seam     = ui.scale(2.0);
-                    let follow_w = radius * 2.0;
-
-                    // One pill split off-centre: the wide left half resets the camera, the square
-                    // right half locks it to the tip. The container's own colour is visible only as
-                    // the seam between the two halves. The rounded-rectangle rasterizer mirrors corners
-                    // left-to-right, so each half names the corners opposite the ones it rounds.
-                    if let _ = elem().decl(Decl {
-                        colour: BUTTON_GREY.mul(0.45),
-                        child_gap: seam,
-                        radius: radius.dup4(),
-                        direction: LeftToRight,
-                        align: Center,
-                        width:  fit!(ui.scale(128.0)),
-                        height: fixed!(radius * 2.0),
-                        ..Decl
-                    }) {
                         if let _ = elem().decl(Decl {
-                            id: reset_id,
-                            colour: reset_colour,
+                            id,
+                            colour,
                             padding: (padding.0, padding.1, 0.0, 0.0),
-                            radius: (0.0, radius, 0.0, radius),
+                            radius: radius.dup4(),
                             align: Center,
-                            width:  grow!(),
-                            height: grow!(),
+                            width:  fit!(ui.scale(128.0)),
+                            height: fixed!(radius * 2.0),
                             ..Decl
                         }) {
                             let button_text_h = ui.scale(TEXT_BODY);
-                            ui.text(reset_label, TextDecl { h: button_text_h, colour: reset_text_colour, align: AlignX::Center, ..TextDecl });
+                            ui.text(label, TextDecl { h: button_text_h, colour: text_colour, align: AlignX::Center, ..TextDecl });
                         }
 
+                        if clicked {
+                            ui.modal = Modal::Jump;
+                        }
+                    }
+
+                    {
+                        let reset_label = "Reset View";
+                        let reset_id  = id(reset_label);
+                        let follow_id = id("Follow Tip");
+
+                        let reset_enabled = !viz.follow_tip && (viz.camera_x != 0.0 || viz.camera_y != viz.bc_tip_y || viz.zoom != 0.0);
+
+                        let (reset_clicked, reset_colour, reset_text_colour) = ui.button_ex(
+                            true, BUTTON_GREY, reset_id, reset_enabled, CursorIcon::Default);
+                        let (follow_clicked, follow_colour, follow_text_colour) = ui.button_ex(
+                            true, BUTTON_GREY.mul(if viz.follow_tip { 1.0 } else { 0.8 }), follow_id, true, CursorIcon::Default);
+
+                        if ui.hovered(reset_id) || ui.hovered(follow_id) {
+                            ui.capture = true;
+                        }
+
+                        let radius   = ui.scale(BUTTON_H / 2.0);
+                        let seam     = ui.scale(2.0);
+                        let follow_w = radius * 2.0;
+
+                        // One pill split off-centre: the wide left half resets the camera, the square
+                        // right half locks it to the tip. The container's own colour is visible only as
+                        // the seam between the two halves. The rounded-rectangle rasterizer mirrors corners
+                        // left-to-right, so each half names the corners opposite the ones it rounds.
                         if let _ = elem().decl(Decl {
-                            id: follow_id,
-                            colour: follow_colour,
-                            radius: (radius, 0.0, radius, 0.0),
+                            colour: BUTTON_GREY.mul(0.45),
+                            child_gap: seam,
+                            radius: radius.dup4(),
+                            direction: LeftToRight,
                             align: Center,
-                            width:  fixed!(follow_w),
-                            height: grow!(),
+                            width:  fit!(ui.scale(128.0)),
+                            height: fixed!(radius * 2.0),
                             ..Decl
                         }) {
-                            if ui.hovered(follow_id) {
-                                set_tooltip_text!(data, "{}", if viz.follow_tip { "Following the chain tip" } else { "Not following the chain tip" });
+                            if let _ = elem().decl(Decl {
+                                id: reset_id,
+                                colour: reset_colour,
+                                padding: (padding.0, padding.1, 0.0, 0.0),
+                                radius: (0.0, radius, 0.0, radius),
+                                align: Center,
+                                width:  grow!(),
+                                height: grow!(),
+                                ..Decl
+                            }) {
+                                let button_text_h = ui.scale(TEXT_BODY);
+                                ui.text(reset_label, TextDecl { h: button_text_h, colour: reset_text_colour, align: AlignX::Center, ..TextDecl });
                             }
 
-                            let icon = if viz.follow_tip { ICON_LOCK_1 } else { ICON_LOCK_OPEN_1 };
-                            ui.text(icon, TextDecl { font: Icons, h: ui.scale(TEXT_BODY), colour: follow_text_colour, align: AlignX::Center, ..TextDecl });
+                            if let _ = elem().decl(Decl {
+                                id: follow_id,
+                                colour: follow_colour,
+                                radius: (radius, 0.0, radius, 0.0),
+                                align: Center,
+                                width:  fixed!(follow_w),
+                                height: grow!(),
+                                ..Decl
+                            }) {
+                                if ui.hovered(follow_id) {
+                                    set_tooltip_text!(data, "{}", if viz.follow_tip { "Following the chain tip" } else { "Not following the chain tip" });
+                                }
+
+                                let icon = if viz.follow_tip { ICON_LOCK_1 } else { ICON_LOCK_OPEN_1 };
+                                ui.text(icon, TextDecl { font: Icons, h: ui.scale(TEXT_BODY), colour: follow_text_colour, align: AlignX::Center, ..TextDecl });
+                            }
                         }
-                    }
 
-                    if reset_clicked {
-                        viz.camera_x = 0.0;
-                        viz.camera_y = viz.bc_tip_y;
-                        viz.zoom = 0.0;
-                    }
+                        if reset_clicked {
+                            viz.camera_x = 0.0;
+                            viz.camera_y = viz.bc_tip_y;
+                            viz.zoom = 0.0;
+                        }
 
-                    if follow_clicked {
-                        viz.follow_tip = !viz.follow_tip;
+                        if follow_clicked {
+                            viz.follow_tip = !viz.follow_tip;
+                        }
                     }
                 }
             }
+            height_strip(ui, Id::CHAIN_MINIMAP_POS);
         }
 
         if let _ = elem().decl(Decl {
