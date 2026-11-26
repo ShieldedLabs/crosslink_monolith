@@ -574,6 +574,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "bond-accel"
+version = "0.0.0"
+dependencies = [
+ "num-bigint",
+ "num-integer",
+ "num-traits",
+ "rand 0.8.7",
+ "rand_chacha 0.3.1",
+ "zcash_primitives",
+ "zebra-chain",
+ "zebra-state",
+]
+
+[[package]]
 name = "bounded-vec"
 version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
