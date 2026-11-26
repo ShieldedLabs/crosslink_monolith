@@ -5574,6 +5574,12 @@ pub fn run_ui(ui: &mut Context, wallet_state: Arc<Mutex<WalletState>>, data: &mu
 
         let mut nav_bbox: Option<(isize, isize, isize, isize)> = None;
 
+        // Clay nests clips, and the draw context holds only one. So each clip is cut to the
+        // one it is inside, and its end puts that one back, where clearing would leave the
+        // rest of the outer element drawn unclipped.
+        let mut clips = [(0isize, 0isize, 0isize, 0isize); 32];
+        let mut clip_n = 0;
+
         for mut command in render_commands {
             if let Some(scroll_container_state) = data.scroll_containers.get_mut(&command.id) {
                 // @HackBecauseClayRefusesToBoundTheHeightOfTheScrollContainerAgainstOurExplicitRequestForNoKnownReasonButOnlyInProductionAndNotInTheTestingGuiBuild
@@ -5683,10 +5689,26 @@ pub fn run_ui(ui: &mut Context, wallet_state: Arc<Mutex<WalletState>>, data: &mu
                     ui.draw().text_line(font_kind, x1 as f32, y1 as f32, config.font_size as f32, config.text, colour);
                 }
                 ScissorStart() => {
+                    let (x1, y1, x2, y2) = if clip_n > 0 {
+                        let (ox1, oy1, ox2, oy2) = clips[clip_n - 1];
+                        let (x1, y1) = (x1.max(ox1), y1.max(oy1));
+                        (x1, y1, x2.min(ox2).max(x1), y2.min(oy2).max(y1))
+                    } else {
+                        (x1, y1, x2, y2)
+                    };
+                    assert!(clip_n < clips.len(), "Clips nested deeper than {}.", clips.len());
+                    clips[clip_n] = (x1, y1, x2, y2);
+                    clip_n += 1;
                     ui.draw().set_scissor(x1, y1, x2, y2);
                 }
                 ScissorEnd() => {
-                    ui.draw().clear_scissor();
+                    clip_n = clip_n.saturating_sub(1);
+                    if clip_n > 0 {
+                        let (x1, y1, x2, y2) = clips[clip_n - 1];
+                        ui.draw().set_scissor(x1, y1, x2, y2);
+                    } else {
+                        ui.draw().clear_scissor();
+                    }
                 }
                 misc => { todo!("Unsupported clay render command: {:?}", misc) }
             }

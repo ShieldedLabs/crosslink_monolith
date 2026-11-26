@@ -438,8 +438,6 @@ Found with these tools and not yet fixed. Each is a good first task.
 - **Block-map text shows in the gap under the left pane** at 1280x1000 and narrower
   (`outside` in `resize narrower`), and at zoom 1.6 (`uizoom_sweep zoom_in`). The block map
   pans, so it is not lost, but text of a block hidden behind a pane should not show at all.
-- **At `minspec`, an expanded bond in "Edit Stake" pushes the list past the dialog's
-  bottom edge**, onto its shade (`layer` in `explore_minspec`).
 - **"PoW" and "PoS" atop the height strips come 2 px from the strips' sides** at some zooms
   from 0.70 to 1.42 (`margin` in `uizoom_sweep`).
 - **Controls at the side panes' outer edges stop 12 px short of the window's sides**
