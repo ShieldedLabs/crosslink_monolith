@@ -53,4 +53,11 @@ key j
 up ctrl
 shot modal_jump_over_network_info
 key esc
+
+# Unmuting brings back the volume from before the mute, here the starting 40%.
+expect "40%"
+click "<e832>"
+expect_not "40%"
+click "<e831>"
+expect "40%"
 click "Network Info"

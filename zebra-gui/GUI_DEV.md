@@ -459,7 +459,6 @@ Found with these tools and not yet fixed. Each is a good first task.
   button does.
 - **A bond's row in "Edit Stake" stays expanded** when the dialog is closed and opened
   again.
-- **Unmuting sets the volume to 100%**, not to what it was before the mute.
 - **"Receive cTAZ" turns grey when pressed and stays so**, with nothing on screen saying
   why.
 - 321 of 9,700 lines of code are a second copy of another run of 8 or more lines (`dup`).

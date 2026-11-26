@@ -629,8 +629,10 @@ impl HSVA_RGBA for (u8, u8, u8, u8) {
     #[inline(always)] fn rgba(self) -> Self { hsva_to_rgba(self.0, self.1, self.2, self.3) }
 }
 
+const DEFAULT_AUDIO_VOLUME: f32 = 0.4;
+
 impl Context {
-    pub fn new() -> Context { Context { scale: 1f32, zoom: 1f32, dpi_scale: 1f32, global_audio_volume: 0.4, left_pane_width: LEFT_PANE_W, right_pane_width: RIGHT_PANE_W, ..Default::default() } }
+    pub fn new() -> Context { Context { scale: 1f32, zoom: 1f32, dpi_scale: 1f32, global_audio_volume: DEFAULT_AUDIO_VOLUME, left_pane_width: LEFT_PANE_W, right_pane_width: RIGHT_PANE_W, ..Default::default() } }
     pub fn draw(&self)  -> &DrawCtx  { unsafe { &*self.draw     } }
     pub fn draw_mut(&mut self) -> &mut DrawCtx { unsafe { &mut *(self.draw as *mut DrawCtx) } }
     pub fn input(&self) -> &InputCtx { unsafe { &*self.input    } }
@@ -4683,7 +4685,12 @@ pub fn run_ui(ui: &mut Context, wallet_state: Arc<Mutex<WalletState>>, data: &mu
                                     ui.text(icon, TextDecl { font: Icons, colour: WHITE.mul(0.95), h: ui.scale(TEXT_BODY), align: AlignX::Left, ..TextDecl });
                                 }
                                 if clicked {
-                                    if ui.global_audio_volume > 0.01 { ui.global_audio_volume = 0.0 } else { ui.global_audio_volume = 1.0 };
+                                    if ui.global_audio_volume > 0.01 {
+                                        ui.unmuted_audio_volume = ui.global_audio_volume;
+                                        ui.global_audio_volume = 0.0;
+                                    } else {
+                                        ui.global_audio_volume = if ui.unmuted_audio_volume > 0.01 { ui.unmuted_audio_volume } else { DEFAULT_AUDIO_VOLUME };
+                                    }
                                 }
                                 ui.nav_skip = false; // @Hack.
                                 ui.global_audio_volume = ui.slider(id("Volume Slider"), ui.global_audio_volume, true, grow!());
@@ -5695,6 +5702,8 @@ pub struct Context {
     pub clay:  *mut   Clay,
 
     pub global_audio_volume: f32,
+    /// What the volume was before the last mute, for unmuting back to it.
+    pub unmuted_audio_volume: f32,
 
     pub cursor: CursorIcon,
     pub prev_cursor: CursorIcon,
