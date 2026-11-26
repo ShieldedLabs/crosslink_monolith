@@ -234,7 +234,7 @@ pub fn dbg_ui(ui: &mut Context, is_rendering: bool) -> bool {
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, PartialOrd, Default, Hash, Ord, Eq)] pub enum Direction { #[default] LeftToRight, TopToBottom }
-#[derive(Debug, Copy, Clone, PartialEq, PartialOrd, Default)]                pub enum Floating  { #[default] None, Parent, Corner, Root(f32, f32), Below(f32) }
+#[derive(Debug, Copy, Clone, PartialEq, PartialOrd, Default)]                pub enum Floating  { #[default] None, Parent, Corner, Root(f32, f32), Below(f32), Modal, ModalCentre, Tooltip(f32, f32) }
 #[derive(Debug, Copy, Clone, PartialEq, PartialOrd, Default)]                pub enum ClipMode  { #[default] None, ClipX, ClipY, Clip, Scroll(f32), ScrollBoth(f32, f32) }
 #[derive(Debug, Copy, Clone, PartialEq, PartialOrd, Default, Hash, Ord, Eq)] pub struct Align   { x: AlignX, y: AlignY }
 #[derive(Debug, Copy, Clone, PartialEq, PartialOrd, Default, Hash, Ord, Eq)] pub enum AlignX    { #[default] Left, Right, Center }
@@ -509,6 +509,29 @@ pub const Clay_ElementDeclaration_ZERO: clay::Clay_ElementDeclaration = clay::Cl
                     element: clay::Clay_FloatingAttachPointType_CLAY_ATTACH_POINT_LEFT_TOP,
                     parent:  clay::Clay_FloatingAttachPointType_CLAY_ATTACH_POINT_LEFT_TOP,
                 };
+                decl.floating.pointerCaptureMode = clay::Clay_PointerCaptureMode_CLAY_POINTER_CAPTURE_MODE_PASSTHROUGH;
+            },
+            // A modal's shade covers the whole window above every other floating element, the
+            // Network Info card's drop-down among them, and keeps the pointer from what it covers.
+            // Only a tooltip goes above it.
+            Floating::Modal => {
+                decl.floating.attachTo = clay::Clay_FloatingAttachToElement_CLAY_ATTACH_TO_ROOT;
+                decl.floating.zIndex = 1;
+                decl.floating.pointerCaptureMode = clay::Clay_PointerCaptureMode_CLAY_POINTER_CAPTURE_MODE_CAPTURE;
+            },
+            Floating::ModalCentre => {
+                decl.floating.attachTo = clay::Clay_FloatingAttachToElement_CLAY_ATTACH_TO_PARENT;
+                decl.floating.zIndex = 1;
+                decl.floating.attachPoints = clay::Clay_FloatingAttachPoints {
+                    element: clay::Clay_FloatingAttachPointType_CLAY_ATTACH_POINT_CENTER_CENTER,
+                    parent:  clay::Clay_FloatingAttachPointType_CLAY_ATTACH_POINT_CENTER_CENTER,
+                };
+            },
+            Floating::Tooltip(x, y) => {
+                decl.floating.attachTo = clay::Clay_FloatingAttachToElement_CLAY_ATTACH_TO_ROOT;
+                decl.floating.offset.x = x;
+                decl.floating.offset.y = y;
+                decl.floating.zIndex = 2;
                 decl.floating.pointerCaptureMode = clay::Clay_PointerCaptureMode_CLAY_POINTER_CAPTURE_MODE_PASSTHROUGH;
             },
             _ => {},
@@ -1880,7 +1903,7 @@ pub fn ui_left_pane(ui: &mut Context,
     }
     let modal_container_direction = if ui.modal == Modal::Jump { TopToBottom } else { LeftToRight };
     let modal_container_floating = if ui.modal == Modal::Jump {
-        Floating::Root(0.0, 0.0)
+        Floating::Modal
     } else {
         Floating::Parent
     };
@@ -1921,7 +1944,7 @@ pub fn ui_left_pane(ui: &mut Context,
         }
 
         let modal_align = if ui.modal == Modal::Jump { Center } else { Top };
-        let modal_floating = if ui.modal == Modal::Jump { Floating::Parent } else { Floating::None };
+        let modal_floating = if ui.modal == Modal::Jump { Floating::ModalCentre } else { Floating::None };
         let modal_width = if ui.modal == Modal::Jump {
             fit!(ui.scale(520.0))
         } else {
@@ -5467,7 +5490,7 @@ pub fn run_ui(ui: &mut Context, wallet_state: Arc<Mutex<WalletState>>, data: &mu
             child_gap, padding, radius,
             width:  fit!(0.0, max_w),
             height: fit!(),
-            floating: Floating::Root(tooltip_pos.0, tooltip_pos.1),
+            floating: Floating::Tooltip(tooltip_pos.0, tooltip_pos.1),
             ..Decl
         }) {
             let h    = ui.scale(TEXT_BODY);

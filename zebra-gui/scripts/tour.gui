@@ -62,6 +62,8 @@ down ctrl
 key j
 up ctrl
 shot modal_jump_over_network_info
+hover "Pool Balances"
+expect_not "Click to collapse"
 key esc
 
 # Unmuting brings back the volume from before the mute, here the starting 40%.
