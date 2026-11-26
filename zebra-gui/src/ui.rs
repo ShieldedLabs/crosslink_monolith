@@ -665,6 +665,7 @@ impl HSVA_RGBA for (u8, u8, u8, u8) {
 }
 
 const DEFAULT_AUDIO_VOLUME: f32 = 0.4;
+const JUMP_INPUT: &str = "Goto Height Input";
 const EDIT_STAKE_SCROLL: &str = "Edit Stake Scroll Container";
 
 impl Context {
@@ -919,8 +920,20 @@ impl Context {
             self.nav_enable = true;
         }
 
+        // While a press is held, the frame loop gives the focus to what was pressed, so a
+        // request from a control that acts on press waits for the release.
+        let focus_now = self.mouse_pressed_id == Id::default() && self.focus_request.is_some_and(|label| ui::id(label).id == id.id);
+        if focus_now {
+            self.focus_request = None;
+            self.nav_id = id.id;
+            self.nav_enable = true;
+        }
+
         let text = {
             let mut textbox_state = &mut data.textboxes.entry(id.id).or_default();
+            if focus_now {
+                textbox_state.selection = (textbox_state.text_buf.len(), 0);
+            }
 
             textbox_state.h = text_decl.h;
             textbox_state.font = text_decl.font;
@@ -2104,9 +2117,12 @@ pub fn ui_left_pane(ui: &mut Context,
                             if pos_clicked {
                                 data.jump_target_pos = true;
                             }
+                            if pow_clicked || pos_clicked {
+                                ui.focus_request = Some(JUMP_INPUT);
+                            }
                         }
 
-                        let jump_input_id = id("Goto Height Input");
+                        let jump_input_id = id(JUMP_INPUT);
                         let jump_text = ui.textbox(
                             data,
                             jump_input_id,
@@ -4483,6 +4499,7 @@ pub fn run_ui(ui: &mut Context, wallet_state: Arc<Mutex<WalletState>>, data: &mu
     let ctrl_held  = (ui.input().key_held(KEY_LEFTCTRL) || ui.input().key_held(KEY_RIGHTCTRL));
     if ctrl_held && ui.input().key_pressed(KEY_J) {
         ui.modal = Modal::Jump;
+        ui.focus_request = Some(JUMP_INPUT);
     }
 
     ui.capture = false;
@@ -4992,6 +5009,7 @@ pub fn run_ui(ui: &mut Context, wallet_state: Arc<Mutex<WalletState>>, data: &mu
 
                         if clicked {
                             ui.modal = Modal::Jump;
+                            ui.focus_request = Some(JUMP_INPUT);
                         }
                     }
 
@@ -5704,7 +5722,8 @@ pub fn run_ui(ui: &mut Context, wallet_state: Arc<Mutex<WalletState>>, data: &mu
 
                 if textbox_state.selection.1 == textbox_state.selection.0 {
                     let x1    = head_x;
-                    let color = 0xc0ffffff;
+                    let (r, g, b, a) = CARET;
+                    let color = (a as u32) << 24 | (r as u32) << 16 | (g as u32) << 8 | b as u32;
                     let t     = (ui.scale * 1.0).ceil() as isize;
 
                     ui.draw().rectangle((x1-t) as f32, (y1-t) as f32, (x1+t) as f32, (y2+t) as f32, color);
@@ -5797,6 +5816,9 @@ pub struct Context {
     pub global_audio_volume: f32,
     /// What the volume was before the last mute, for unmuting back to it.
     pub unmuted_audio_volume: f32,
+    /// The label of the text field to take the keyboard's focus the next time it is drawn.
+    /// A label, not an id: ids come from Clay, which is not ready outside the layout.
+    pub focus_request: Option<&'static str>,
     /// The block inspector's size at zoom 1 once its grip was dragged; zero before then.
     pub block_inspector_size: (f32, f32),
     /// The block inspector's place from its block at zoom 1, kept from the press of its grip
