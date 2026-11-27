@@ -43,6 +43,7 @@ pub struct FastReference {
 impl FastReference {
     pub fn new(policy: Policy) -> Self {
         assert!(policy.commission != Commission::PerBondToRosterTarget, "the legacy rule's rate depends on the bond's finalizer");
+        assert!(policy.compound_period.is_none(), "the fast reference compounds every block");
         let () = ASSUME_UNIFORM_RATE_ACROSS_BONDS;
         FastReference { policy, e: BigUint::zero(), s: BigUint::zero(), bonds: BTreeMap::new(), fins: BTreeMap::new(), roster: Vec::new() }
     }

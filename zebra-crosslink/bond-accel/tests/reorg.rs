@@ -32,6 +32,7 @@ fn undo_restores_every_block_exactly() {
     let configs = [
         (Policy::FU1, Options { commission_in_shares: true, ..Options::new(40, Dust::Burn, BankRep::RosterShares) }),
         (Policy::FU1, Options { commission_in_shares: true, total_frac_bits: 32, ..Options::new(40, Dust::Burn, BankRep::RosterShares) }),
+        (Policy::FU1, Options { commission_in_shares: true, kinetic_idle: true, ..Options::new(40, Dust::Burn, BankRep::RosterShares) }),
         (
             Policy { bank_earns: BankEarns::Always, ..Policy::FU1 },
             Options { commission_in_shares: true, ..Options::new(40, Dust::Burn, BankRep::Shares) },

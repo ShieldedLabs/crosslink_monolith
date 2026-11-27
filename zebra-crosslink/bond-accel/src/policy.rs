@@ -65,15 +65,19 @@ pub struct Policy {
     /// previous block's roster (an idle bank). True today; false is a candidate rule change that
     /// keeps the ranking pure shares. The bank still exists and can be converted into a bond.
     pub idle_bank_counts: bool,
+    /// Compound once per this many blocks instead of every block. Within a period a bond's
+    /// rewards accrue to a pending balance that earns nothing; at the period's end they join its
+    /// principal. Every bond earns for exactly the blocks it was present (time-weighted).
+    pub compound_period: Option<u32>,
 }
 
 impl Policy {
     /// The rule from FeaturenetUpgrade1 on.
     pub const FU1: Policy =
-        Policy { roster_n: 12, commission: Commission::RosterByStake, bank_earns: BankEarns::RosterOnly, rate_cap: None, min_stake: None, idle_bank_counts: true };
+        Policy { roster_n: 12, commission: Commission::RosterByStake, bank_earns: BankEarns::RosterOnly, rate_cap: None, min_stake: None, idle_bank_counts: true, compound_period: None };
     /// The rule before FeaturenetUpgrade1.
     pub const LEGACY: Policy =
-        Policy { roster_n: 12, commission: Commission::PerBondToRosterTarget, bank_earns: BankEarns::RosterOnly, rate_cap: None, min_stake: None, idle_bank_counts: true };
+        Policy { roster_n: 12, commission: Commission::PerBondToRosterTarget, bank_earns: BankEarns::RosterOnly, rate_cap: None, min_stake: None, idle_bank_counts: true, compound_period: None };
 
     /// How much of `pool` the earners are paid when `earning` zats earn; the rest is burned.
     pub fn payable(&self, pool: u64, earning: u128) -> u64 {
@@ -107,6 +111,9 @@ impl Policy {
         }
         if !self.idle_bank_counts {
             label += "/idle-banks-uncounted";
+        }
+        if let Some(p) = self.compound_period {
+            label += &format!("/compound-every-{p}");
         }
         label
     }

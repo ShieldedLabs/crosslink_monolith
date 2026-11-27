@@ -12,9 +12,11 @@
 
 pub mod assumptions;
 pub mod eager;
+pub mod f1;
 pub mod fast_reference;
 pub mod hybrid;
 pub mod index;
+pub mod kinetic;
 pub mod model;
 pub mod policy;
 pub mod reference;

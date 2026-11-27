@@ -220,3 +220,23 @@ pub fn compare(a: &Trace, b: &Trace) -> (f64, u64) {
     let rosters = a.rosters.iter().zip(&b.rosters).filter(|(x, y)| x.0 != y.0).count() as u64;
     (worst, rosters)
 }
+
+/// As [`compare`], relative: the largest `|a - b| / max(b, 1 zat)` over every removal and every
+/// final bond, and the bond value it occurred at.
+pub fn compare_relative(a: &Trace, b: &Trace) -> (f64, f64) {
+    let value = |x: &Exact| x.whole as f64 + x.frac;
+    let mut worst = (0.0f64, 0.0f64);
+    let mut consider = |x: &Exact, y: &Exact| {
+        let r = (value(x) - value(y)).abs() / value(y).max(1.0);
+        if r > worst.0 {
+            worst = (r, value(y));
+        }
+    };
+    for (x, y) in a.removals.iter().zip(&b.removals) {
+        consider(x, y);
+    }
+    for (k, x) in &a.end_values {
+        consider(x, &b.end_values[k]);
+    }
+    worst
+}
