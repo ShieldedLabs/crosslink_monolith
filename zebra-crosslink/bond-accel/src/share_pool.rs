@@ -46,11 +46,14 @@ pub struct Options {
     /// Fractional bits in the pool total. With them, a settlement removes its exact value, pays
     /// the floor and burns the fraction, instead of leaving it to the remaining holders.
     pub total_frac_bits: u32,
+    /// Under today's rule (`RosterShares` with idle banks counting), find idle finalizers that
+    /// can reach the roster with a kinetic tournament instead of scanning every idle bank.
+    pub kinetic_idle: bool,
 }
 
 impl Options {
     pub fn new(share_bits: u32, dust: Dust, banks: BankRep) -> Self {
-        Options { share_bits, dust, banks, commission_in_shares: false, virtual_offset: false, total_frac_bits: 0 }
+        Options { share_bits, dust, banks, commission_in_shares: false, virtual_offset: false, total_frac_bits: 0, kinetic_idle: false }
     }
 }
 
@@ -120,6 +123,8 @@ pub struct SharePool {
     /// The most bits the share count and the pool total have needed.
     max_bits: (u32, u32),
     writes: u64,
+    /// Idle finalizers' stake lines, under `kinetic_idle`.
+    kinetic: crate::kinetic::Kinetic,
     /// Undo records per block, newest last; `None` when journaling is off.
     journal: Option<std::collections::VecDeque<BlockUndo>>,
 }
@@ -128,6 +133,7 @@ impl SharePool {
     pub fn new(policy: Policy, opts: Options) -> Self {
         assert!(matches!(opts.dust, Dust::ToPool | Dust::Burn), "a share pool keeps dust in the pool or burns it");
         assert!(policy.commission != Commission::PerBondToRosterTarget, "one global pool needs one rate for every bond");
+        assert!(policy.compound_period.is_none(), "a share pool compounds every block");
         let () = ASSUME_VALUES_WITHIN_MAX_MONEY;
         assert!(opts.share_bits <= 76, "zats << share_bits must fit u128 for amounts up to MAX_MONEY (< 2^51)");
         let banks_fit = match opts.banks {
@@ -159,6 +165,7 @@ impl SharePool {
             max_bits: (0, 0),
             writes: 0,
             journal: None,
+            kinetic: crate::kinetic::Kinetic::new(),
         }
     }
 
@@ -269,6 +276,7 @@ impl SharePool {
                 self.idle.remove(&f);
             }
         }
+        self.sync_kinetic(f);
     }
 
     /// Turns on undo journaling, keeping at most `depth` blocks.
@@ -360,6 +368,17 @@ impl SharePool {
         } else {
             self.idle.remove(&f);
         }
+        self.sync_kinetic(f);
+    }
+
+    fn sync_kinetic(&mut self, f: FinId) {
+        if !self.opts.kinetic_idle {
+            return;
+        }
+        match self.fins.get(&f).copied().filter(|x| x.bank_zats > 0) {
+            Some(x) => self.kinetic.upsert(f, x.line(), (x.bank_zats as u128) << self.opts.total_frac_bits),
+            None => self.kinetic.remove(f),
+        }
     }
 
     fn stake_of(&self, f: FinId) -> u64 {
@@ -379,7 +398,17 @@ impl SharePool {
                 // Anyone outside the top `n` lines without an idle bank ranks below all of them.
                 // When idle banks do not count, nobody does: the lines are the whole ranking.
                 let mut candidates: BTreeSet<FinId> = self.rank_index.iter().rev().take(n).map(|&(_, f)| f).collect();
-                if self.policy.idle_bank_counts {
+                if self.policy.idle_bank_counts && self.opts.kinetic_idle {
+                    // Only idle finalizers at or above the N-th of these can displace one.
+                    let top: Vec<FinId> = candidates.iter().copied().collect();
+                    let theta = if top.len() < n { 0 } else { top.iter().map(|&f| self.stake_of(f)).min().unwrap_or(0) };
+                    let (t, sh) = self.price_parts();
+                    self.kinetic.set_price(t, sh);
+                    let before = self.kinetic.work;
+                    let extra = self.kinetic.at_least((theta as u128) << self.opts.total_frac_bits, &top);
+                    self.work += self.kinetic.work - before;
+                    candidates.extend(extra);
+                } else if self.policy.idle_bank_counts {
                     candidates.extend(self.idle.iter().copied());
                 } else {
                     let () = ASSUME_IDLE_BANK_EXCLUDED_FROM_STAKE;
@@ -487,6 +516,7 @@ impl Model for SharePool {
         let cis = if self.opts.commission_in_shares { "/commission-shares" } else { "" };
         let v = if self.opts.virtual_offset { "/virtual" } else { "" };
         let f = if self.fb() > 0 { format!("/T-frac{}", self.fb()) } else { String::new() };
+        let f = if self.opts.kinetic_idle { f + "/kinetic" } else { f };
         format!("share-pool/k{}/{:?}{banks}{cis}{v}{f}", self.opts.share_bits, self.opts.dust)
     }
 

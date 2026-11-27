@@ -33,6 +33,7 @@ pub struct Eager {
 impl Eager {
     pub fn new(policy: Policy, dust: Dust) -> Self {
         assert!(dust != Dust::ToPool, "an eager model has no pool to leave dust in");
+        assert!(policy.compound_period.is_none(), "the eager model compounds every block");
         Eager { policy, dust, bonds: BTreeMap::new(), banks: BTreeMap::new(), ever_created: 0, burned: 0, work: 0, last_roster: BTreeSet::new(), writes: 0 }
     }
 

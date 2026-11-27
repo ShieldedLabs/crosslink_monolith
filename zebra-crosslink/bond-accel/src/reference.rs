@@ -57,6 +57,10 @@ pub struct Reference {
     bonds: BTreeMap<BondId, (BigUint, FinId)>,
     banks: BTreeMap<FinId, BigUint>,
     last_roster: BTreeSet<FinId>,
+    /// Rewards not yet compounded (`compound_period` only).
+    pending: BTreeMap<BondId, BigUint>,
+    bank_pending: BTreeMap<FinId, BigUint>,
+    height: u64,
 }
 
 fn fixed(zats: u64) -> BigUint {
@@ -65,7 +69,7 @@ fn fixed(zats: u64) -> BigUint {
 
 impl Reference {
     pub fn new(policy: Policy) -> Self {
-        Reference { policy, bonds: BTreeMap::new(), banks: BTreeMap::new(), last_roster: BTreeSet::new() }
+        Reference { policy, bonds: BTreeMap::new(), banks: BTreeMap::new(), last_roster: BTreeSet::new(), pending: BTreeMap::new(), bank_pending: BTreeMap::new(), height: 0 }
     }
 
     pub fn create(&mut self, bond: BondId, amount: u64, finalizer: FinId) {
@@ -78,15 +82,17 @@ impl Reference {
 
     /// Removes the bond (unbond or burn) and returns its exact value.
     pub fn remove(&mut self, bond: BondId) -> Exact {
-        Exact::of(&self.bonds.remove(&bond).expect("the workload removes only active bonds").0)
+        let principal = self.bonds.remove(&bond).expect("the workload removes only active bonds").0;
+        Exact::of(&(principal + self.pending.remove(&bond).unwrap_or_default()))
     }
 
     pub fn value(&self, bond: BondId) -> Exact {
-        Exact::of(&self.bonds[&bond].0)
+        Exact::of(&(&self.bonds[&bond].0 + self.pending.get(&bond).cloned().unwrap_or_default()))
     }
 
     pub fn bank(&self, finalizer: FinId) -> Exact {
-        self.banks.get(&finalizer).map(Exact::of).unwrap_or(Exact { whole: 0, frac: 0.0 })
+        let bank = self.banks.get(&finalizer).cloned().unwrap_or_default() + self.bank_pending.get(&finalizer).cloned().unwrap_or_default();
+        Exact::of(&bank)
     }
 
     pub fn bond_ids(&self) -> Vec<BondId> {
@@ -96,17 +102,24 @@ impl Reference {
     pub fn finalizer_ids(&self) -> Vec<FinId> {
         let mut ids: BTreeSet<FinId> = self.bonds.values().map(|(_, f)| *f).collect();
         ids.extend(self.banks.keys().copied());
+        ids.extend(self.bank_pending.keys().copied());
         ids.into_iter().collect()
     }
 
     fn stake_map(&self) -> BTreeMap<FinId, BigUint> {
         let mut stakes: BTreeMap<FinId, BigUint> = BTreeMap::new();
-        for (amount, f) in self.bonds.values() {
-            *stakes.entry(*f).or_default() += amount;
+        for (b, (amount, f)) in &self.bonds {
+            *stakes.entry(*f).or_default() += amount + self.pending.get(b).cloned().unwrap_or_default();
         }
         for (f, bank) in &self.banks {
+            let bank = bank + self.bank_pending.get(f).cloned().unwrap_or_default();
             if !bank.is_zero() && (self.policy.idle_bank_counts || self.last_roster.contains(f)) {
                 *stakes.entry(*f).or_default() += bank;
+            }
+        }
+        for (f, p) in &self.bank_pending {
+            if !self.banks.contains_key(f) && !p.is_zero() && (self.policy.idle_bank_counts || self.last_roster.contains(f)) {
+                *stakes.entry(*f).or_default() += p;
             }
         }
         stakes
@@ -159,25 +172,38 @@ impl Reference {
                 (true, None) => earner_pool,
             }
         };
+        let periodic = self.policy.compound_period.is_some();
         if !total.is_zero() {
             let mut commissions: Vec<(FinId, BigUint)> = Vec::new();
-            for (amount, f) in self.bonds.values_mut() {
+            for (b, (amount, f)) in self.bonds.iter_mut() {
                 let reward = &*amount * &earner_pool / &total;
-                if self.policy.commission == Commission::PerBondToRosterTarget && in_roster.contains(f) {
+                let kept = if self.policy.commission == Commission::PerBondToRosterTarget && in_roster.contains(f) {
                     let commission = &reward / COMMISSION_DIVISOR;
-                    *amount += &reward - &commission;
-                    commissions.push((*f, commission));
+                    commissions.push((*f, commission.clone()));
+                    reward - commission
                 } else {
-                    *amount += reward;
+                    reward
+                };
+                if periodic {
+                    *self.pending.entry(*b).or_default() += kept;
+                } else {
+                    *amount += kept;
                 }
             }
             for f in &earning_banks {
-                let bank = self.banks.get_mut(f).expect("earning banks exist");
-                let reward = &*bank * &earner_pool / &total;
-                *bank += reward;
+                let reward = &self.banks[f] * &earner_pool / &total;
+                if periodic {
+                    *self.bank_pending.entry(*f).or_default() += reward;
+                } else {
+                    *self.banks.get_mut(f).expect("earning banks exist") += reward;
+                }
             }
             for (f, c) in commissions {
-                *self.banks.entry(f).or_default() += c;
+                if periodic {
+                    *self.bank_pending.entry(f).or_default() += c;
+                } else {
+                    *self.banks.entry(f).or_default() += c;
+                }
             }
         }
 
@@ -189,7 +215,24 @@ impl Reference {
             let wtotal: BigUint = weights.iter().map(|(_, w)| w).sum();
             if !wtotal.is_zero() {
                 for (f, w) in weights {
-                    *self.banks.entry(f).or_default() += w * &finalizer_pool / &wtotal;
+                    let c = w * &finalizer_pool / &wtotal;
+                    if periodic {
+                        *self.bank_pending.entry(f).or_default() += c;
+                    } else {
+                        *self.banks.entry(f).or_default() += c;
+                    }
+                }
+            }
+        }
+
+        self.height += 1;
+        if let Some(period) = self.policy.compound_period {
+            if self.height % period as u64 == 0 {
+                for (b, p) in std::mem::take(&mut self.pending) {
+                    self.bonds.get_mut(&b).expect("pending belongs to an active bond").0 += p;
+                }
+                for (f, p) in std::mem::take(&mut self.bank_pending) {
+                    *self.banks.entry(f).or_default() += p;
                 }
             }
         }

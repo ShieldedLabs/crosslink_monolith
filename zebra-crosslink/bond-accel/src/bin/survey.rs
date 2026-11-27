@@ -5,6 +5,7 @@
 //! [--policy NAME[,NAME]|all] [--set base|banks|protect|all] [--check-every N]`
 
 use bond_accel::eager::Eager;
+use bond_accel::f1::F1;
 use bond_accel::fast_reference::FastReference;
 use bond_accel::hybrid::Hybrid;
 use bond_accel::index::Index;
@@ -70,6 +71,17 @@ fn models(policy: Policy, set: &str) -> Vec<Box<dyn Model>> {
             )));
         }
     }
+    if set == "kinetic" && !per_bond && policy.bank_earns == BankEarns::RosterOnly {
+        for kinetic in [false, true] {
+            m.push(Box::new(SharePool::new(
+                policy,
+                Options { commission_in_shares: true, kinetic_idle: kinetic, ..Options::new(40, Dust::Burn, BankRep::RosterShares) },
+            )));
+        }
+    }
+    if set == "period" && !per_bond && policy.compound_period.is_some() {
+        m.push(Box::new(F1::new(policy)));
+    }
     if set == "long" && !per_bond {
         let banks = if always { BankRep::Shares } else { BankRep::RosterShares };
         m.push(Box::new(Eager::new(policy, Dust::ToBiggest)));
@@ -115,6 +127,8 @@ fn policies(which: &str) -> Vec<Policy> {
         ("always-cap", Policy { rate_cap: cap, ..always }),
         ("fu1-min", Policy { min_stake: Some(100_000_000), ..Policy::FU1 }),
         ("fu1-idle-uncounted", Policy { idle_bank_counts: false, ..Policy::FU1 }),
+        ("always-period100", Policy { compound_period: Some(100), ..always }),
+        ("always-period10", Policy { compound_period: Some(10), ..always }),
     ];
     all.into_iter().filter(|(n, _)| which == "all" || which.split(',').any(|w| w == *n)).map(|(_, p)| p).collect()
 }
