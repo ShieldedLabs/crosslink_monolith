@@ -444,7 +444,7 @@ impl<'a> From<&'a BftBlock> for Blake3Hash {
         let mut hasher = HashKeys::default().value_id.hasher();
         block
             .zcash_serialize(&mut hasher)
-            .expect("Sha256dWriter is infallible");
+            .expect("a BLAKE3 hasher accepts every write, so serializing into it cannot fail");
         Self(hasher.finalize().into())
     }
 }
