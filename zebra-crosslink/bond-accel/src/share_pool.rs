@@ -474,7 +474,9 @@ impl SharePool {
         }
     }
 
-    /// Reverts the newest block, actions and payout alike.
+    /// Reverts the newest block, actions and payout alike. Call only between blocks, after a
+    /// block's `pay`: the history layer counts whole blocks, and undoing a block whose payout has
+    /// not happened would truncate the wrong records.
     pub fn undo_block(&mut self) {
         let record = self.journal.as_mut().and_then(|j| j.pop_back()).expect("a block to undo was recorded");
         self.undoing = true;
