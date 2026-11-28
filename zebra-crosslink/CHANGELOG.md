@@ -43,6 +43,8 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 
 ### Fixed
 
+- `get_total_issuance` no longer prints viewing keys or wallet-specific scan results to stdout.
+  RPC responses are unchanged.
 - Crosslink refuses a tenderlink decision whose certificate signatures fail verification
   instead of crashing the node. The failed certificate and local verification context are
   logged, and BFT can resume when a valid decision arrives from peers. Recovery uses the

@@ -1513,7 +1513,7 @@ pub type WalletStakingPositions = (
     Vec<(ScanBond, u64)>,                                       // withdrawable
 );
 
-#[derive(Clone, Default, Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct ScanInfo {
     pub ufvk: std::string::String,
     pub coinbases_c: usize,
@@ -1538,6 +1538,24 @@ pub struct ScanInfo {
     pub max_height_seen: u32,
     /// `coinbases_value + bonds_value`; burned bonds are not included.
     pub total_value: u64,
+}
+
+impl Debug for ScanInfo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Omits the viewing key to prevent leaks.
+        f.debug_struct("ScanInfo")
+            .field("coinbases_c", &self.coinbases_c)
+            .field("coinbases_value", &self.coinbases_value)
+            .field("coinbase_max_height", &self.coinbase_max_height)
+            .field("bonds", &self.bonds)
+            .field("bonds_value", &self.bonds_value)
+            .field("burned_bonds", &self.burned_bonds)
+            .field("burned_bonds_initial_value", &self.burned_bonds_initial_value)
+            .field("burned_bonds_value", &self.burned_bonds_value)
+            .field("max_height_seen", &self.max_height_seen)
+            .field("total_value", &self.total_value)
+            .finish_non_exhaustive()
+    }
 }
 
 #[cfg(test)]
