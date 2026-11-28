@@ -226,6 +226,20 @@ impl Kinetic {
         }
     }
 
+    /// Re-expresses every line in shares `2^bits` times smaller (the pool multiplied every
+    /// share count by `2^bits`). Call it at the price just before the rescale. Slopes and the
+    /// share count scale by `2^bits` and crossing prices by `2^-bits`, so every certificate stays
+    /// valid in the same order: O(lines + certificates), nothing recomputed.
+    pub fn rescale(&mut self, bits: u32) {
+        let shift = |x: u128| x.checked_shl(bits).filter(|y| y >> bits == x).expect("shares are at most the pool's, which fit u128 after the rescale");
+        self.sh = shift(self.sh);
+        for line in self.lines.iter_mut().flatten() {
+            line.s = shift(line.s);
+        }
+        let events = std::mem::take(&mut self.events);
+        self.events = events.into_iter().map(|Reverse((p, strict, i, v))| Reverse((Price { num: p.num, den: p.den << bits }, strict, i, v))).collect();
+    }
+
     /// Every finalizer whose value at the current price is at least `stake` zats (compared
     /// exactly as `s·T + b·S ≥ stake·S`), highest first, skipping those in `skip`.
     pub fn at_least(&mut self, stake: u128, skip: &[FinId]) -> Vec<FinId> {

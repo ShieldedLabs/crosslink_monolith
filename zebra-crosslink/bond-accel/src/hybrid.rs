@@ -11,26 +11,59 @@
 //! A bond reads through two floors: its share of its finalizer's pool, and (off the roster)
 //! the pool's share of `G`. A retarget settles from one pool and mints into another, so a bond
 //! hopping every block pays up to about a zat per hop; rounding never favours the hopper.
+//!
+//! With [`Hybrid::with_rescale`], `G` and every pool keep their share's worth in a band, as the
+//! share pool does with `rescale_bits` (see [`crate::units`]): `G` rescales when a block's reward
+//! raises its price, a pool just before a mint into it, both lazily, so a rescale is O(1). A
+//! pool whose holders are worth nothing (its value floored to zero while it still has shares) is
+//! reset in O(1) by a generation number: its older bonds read as holding nothing, which is what
+//! they were worth.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::assumptions::*;
 use crate::model::{rank, BondId, FinId, Ledger, Model};
 use crate::policy::{Absence, BankEarns, Commission, Dust, Participation, Policy, COMMISSION_DIVISOR};
+use crate::units::{up, Count};
 use crate::wide::mul_div;
 
 #[derive(Clone, Copy, Debug, Default)]
 struct Fin {
-    /// Bond shares in this finalizer's pool.
+    /// Bond shares in this finalizer's pool, in unit `s_unit`.
     s: u128,
+    /// The unit exponent of this pool's share counts; its bonds' counts are in this or older.
+    s_unit: u64,
+    /// Bumped when the pool is reset with shares outstanding; older bonds hold nothing.
+    generation: u64,
+    /// The unit exponent of `G` that `g` and `bank_g` are written in.
+    g_unit: u64,
     /// The pool's value while on the roster, in zats scaled by `2^pool_frac_bits`.
     t: u128,
     /// The pool's value as `G` shares, while off the roster.
     g: u128,
     on_roster: bool,
-    /// The bank: `G` shares while on the roster, idle zats while off.
+    /// The bank: `G` shares while on the roster, idle while off: zats scaled by
+    /// `2^pool_frac_bits`, so a bank leaving the roster settles exactly and rejoins with it.
     bank_g: u128,
-    bank_idle: u64,
+    bank_idle: u128,
+}
+
+impl Fin {
+    fn in_g_unit(self, to: u64) -> Fin {
+        Fin { g: up(self.g, self.g_unit, to), bank_g: up(self.bank_g, self.g_unit, to), g_unit: to, ..self }
+    }
+    fn off_key(&self) -> Count {
+        Count { shares: self.g, unit: self.g_unit }
+    }
+}
+
+/// A bond: shares of its finalizer's pool, in that pool's unit `unit` and generation.
+#[derive(Clone, Copy, Debug)]
+struct Bond {
+    shares: u128,
+    unit: u64,
+    generation: u64,
+    fin: FinId,
 }
 
 #[derive(Clone, Debug)]
@@ -40,10 +73,12 @@ pub struct Hybrid {
     share_bits: u32,
     tg: u128,
     sg: u128,
+    /// The unit exponent `sg` is written in.
+    ug: u64,
     fins: BTreeMap<FinId, Fin>,
-    bonds: BTreeMap<BondId, (u128, FinId)>,
+    bonds: BTreeMap<BondId, Bond>,
     /// `(G shares of the pool, finalizer)` for finalizers off the roster.
-    off_index: BTreeSet<(u128, FinId)>,
+    off_index: BTreeSet<(Count, FinId)>,
     idle: BTreeSet<FinId>,
     roster: Vec<FinId>,
     burned: u128,
@@ -55,6 +90,10 @@ pub struct Hybrid {
     /// Fractional bits in roster pools' values; sub-zat fractions leaving a pool are burned.
     pool_frac_bits: u32,
     burned_frac: u128,
+    /// Δ for `G` and every pool (0: no rescaling).
+    rescale_bits: u32,
+    rescales: u64,
+    resets: u64,
 }
 
 impl Hybrid {
@@ -62,7 +101,9 @@ impl Hybrid {
         assert!(matches!(dust, Dust::ToPool | Dust::Burn), "pools keep dust or burn it");
         assert!(policy.compound_period.is_none(), "the hybrid compounds every block");
         assert!(policy.bank_earns == BankEarns::RosterOnly, "the hybrid holds roster banks in G and idles the rest");
-        assert!(share_bits <= 76, "zats << share_bits must fit u128");
+        // Headroom: values up to 16 × MAX_MONEY (< 2^55) keep `zats << share_bits` and every
+        // share count (at most a pool's value in zats times 2^share_bits) inside u128.
+        assert!(share_bits <= 72, "zats << share_bits must fit u128 for amounts up to 16 × MAX_MONEY (< 2^55)");
         assert!(policy.idle_bank_counts, "the hybrid counts idle banks toward stake");
         Hybrid {
             policy,
@@ -70,6 +111,7 @@ impl Hybrid {
             share_bits,
             tg: 0,
             sg: 0,
+            ug: 0,
             fins: BTreeMap::new(),
             bonds: BTreeMap::new(),
             off_index: BTreeSet::new(),
@@ -83,6 +125,58 @@ impl Hybrid {
             absence: Absence::default(),
             pool_frac_bits: 0,
             burned_frac: 0,
+            rescale_bits: 0,
+            rescales: 0,
+            resets: 0,
+        }
+    }
+
+    /// Keeps a share of `G` or of any pool worth at most `2^(bits − share_bits)` zats.
+    pub fn with_rescale(mut self, bits: u32) -> Self {
+        assert!(bits <= self.share_bits, "a share then stays worth at most one zat");
+        self.rescale_bits = bits;
+        self
+    }
+
+    /// `(Δ, shift)` with `count << shift` the least power-of-2^Δ multiple of `count` that keeps
+    /// a share of a pool worth `value` (scaled) within the band, or `None` if it already is.
+    fn rescale_shift(&self, count: u128, value: u128) -> Option<u32> {
+        let d = self.rescale_bits;
+        if d == 0 || count == 0 {
+            return None;
+        }
+        // A share is worth more than 2^(Δ − k) zats exactly when count < V · 2^(k − Δ), V in
+        // zats. The bound is below 2^127: V < 2^55 and k − Δ ≤ 72; after shifting, count is
+        // below V · 2^k < 2^127.
+        let floor = (value >> self.pf()) << (self.share_bits - d);
+        let mut bits = 0;
+        while count << bits < floor {
+            bits += d;
+        }
+        (bits > 0).then_some(bits)
+    }
+
+    /// Rescales `G` if a block's reward lifted a share's worth out of the band. Only `pay`
+    /// raises `G`'s price, and it calls this before any mint, with no finalizer copy held.
+    fn rescale_g(&mut self) {
+        if let Some(bits) = self.rescale_shift(self.sg, self.tg) {
+            self.sg <<= bits;
+            self.ug += bits as u64;
+            self.rescales += 1;
+        }
+    }
+
+    /// Finalizer `f` with its `G` counts in the current unit.
+    fn fin(&self, f: FinId) -> Fin {
+        self.fins.get(&f).copied().unwrap_or_default().in_g_unit(self.ug)
+    }
+
+    /// A bond's shares in its pool's current unit, or 0 if the pool was reset since.
+    fn bond_shares(&self, bond: &Bond, fin: &Fin) -> u128 {
+        if bond.generation != fin.generation {
+            0
+        } else {
+            up(bond.shares, bond.unit, fin.s_unit)
         }
     }
 
@@ -150,8 +244,8 @@ impl Hybrid {
     }
 
     fn stake_of(&self, f: FinId) -> u64 {
-        let fin = self.fins.get(&f).copied().unwrap_or_default();
-        let bank = if fin.on_roster { self.worth_g(fin.bank_g, &mut 0) } else { (fin.bank_idle as u128) << self.pf() };
+        let fin = self.fin(f);
+        let bank = if fin.on_roster { self.worth_g(fin.bank_g, &mut 0) } else { fin.bank_idle };
         u64::try_from((self.pool_value(&fin) + bank) >> self.pf()).expect("a stake is within MAX_MONEY")
     }
 
@@ -159,10 +253,10 @@ impl Hybrid {
         self.writes += 1;
         let after = self.fins.get(&f).copied().unwrap_or_default();
         if !before.on_roster {
-            self.off_index.remove(&(before.g, f));
+            self.off_index.remove(&(before.off_key(), f));
         }
         if !after.on_roster && after.g > 0 {
-            self.off_index.insert((after.g, f));
+            self.off_index.insert((after.off_key(), f));
         }
         if after.bank_idle > 0 {
             self.idle.insert(f);
@@ -171,17 +265,24 @@ impl Hybrid {
         }
     }
 
-    /// Adds `zats` to finalizer `f`'s pool and returns the pool shares minted for them.
-    fn mint_into(&mut self, f: FinId, zats: u64) -> u128 {
+    /// Adds `zats` to finalizer `f`'s pool and returns the bond holding them.
+    fn mint_into(&mut self, f: FinId, zats: u64) -> Bond {
         self.mint_into_scaled(f, (zats as u128) << self.pf())
     }
 
     /// As `mint_into`, for a value already scaled by `2^pool_frac_bits`.
-    fn mint_into_scaled(&mut self, f: FinId, value_in: u128) -> u128 {
-        let before = self.fins.get(&f).copied().unwrap_or_default();
-        let value = self.pool_value(&before);
+    fn mint_into_scaled(&mut self, f: FinId, value_in: u128) -> Bond {
+        let before = self.fin(f);
         let mut fin = before;
-        if fin.s == 0 && value > 0 {
+        // Shares with nothing behind them (a value that floored to zero) cannot price a mint:
+        // their holders were worth under one scaled unit, so reset the pool around them.
+        let backing = if fin.on_roster { fin.t } else { fin.g };
+        if fin.s > 0 && backing == 0 {
+            fin.s = 0;
+            fin.generation += 1;
+            self.resets += 1;
+        }
+        if fin.s == 0 && backing > 0 {
             // A remnant with no holder left is nobody's.
             if fin.on_roster {
                 self.burned_frac += fin.t;
@@ -192,21 +293,37 @@ impl Hybrid {
                 fin.g = 0;
             }
         }
-        let minted = if fin.s == 0 { mul_div(value_in, 1 << self.share_bits, 1 << self.pf(), &mut self.wide).max(1) } else { mul_div(value_in, fin.s, value, &mut self.wide) };
-        fin.s += minted;
-        if fin.on_roster {
-            fin.t += value_in;
-        } else {
-            fin.g += self.mint_g(value_in);
+        if let Some(bits) = self.rescale_shift(fin.s, self.pool_value(&fin)) {
+            fin.s <<= bits;
+            fin.s_unit += bits as u64;
+            self.rescales += 1;
         }
+        let first = |me: &mut Self| mul_div(value_in, 1 << me.share_bits, 1 << me.pf(), &mut me.wide).max(1);
+        let minted = if fin.on_roster {
+            let minted = if fin.s == 0 { first(self) } else { mul_div(value_in, fin.s, fin.t, &mut self.wide) };
+            fin.t += value_in;
+            minted
+        } else {
+            // In G shares, exactly the pool's own unit of account.
+            let g_in = self.mint_g(value_in);
+            let minted = if fin.s == 0 { first(self) } else { mul_div(g_in, fin.s, fin.g, &mut self.wide) };
+            fin.g += g_in;
+            minted
+        };
+        fin.s += minted;
         self.fins.insert(f, fin);
         self.reindex(f, before);
-        minted
+        Bond { shares: minted, unit: fin.s_unit, generation: fin.generation, fin: f }
     }
 
-    /// Removes `shares` from finalizer `f`'s pool and returns their value, scaled.
-    fn settle_from(&mut self, f: FinId, shares: u128) -> u128 {
-        let before = self.fins[&f];
+    /// Removes a bond from its finalizer's pool and returns its value, scaled.
+    fn settle_from(&mut self, bond: &Bond) -> u128 {
+        let f = bond.fin;
+        let before = self.fin(f);
+        let shares = self.bond_shares(bond, &before);
+        if shares == 0 {
+            return 0;
+        }
         let mut fin = before;
         let value = if fin.on_roster {
             let exact = mul_div(shares, fin.t, fin.s, &mut self.wide);
@@ -247,7 +364,7 @@ impl Hybrid {
         for &(f, w) in weights {
             let c = mul_div(w, fp_scaled, wtotal, &mut self.wide);
             paid += c;
-            let before = self.fins[&f];
+            let before = self.fin(f);
             let mut fin = before;
             fin.bank_g += self.mint_g(c);
             self.fins.insert(f, fin);
@@ -268,7 +385,7 @@ impl Hybrid {
     fn set_roster(&mut self, roster: &[FinId]) {
         let old = std::mem::take(&mut self.roster);
         for &f in old.iter().filter(|f| !roster.contains(f)) {
-            let Some(before) = self.fins.get(&f).copied() else { continue };
+            let Some(before) = self.fins.get(&f).map(|x| x.in_g_unit(self.ug)) else { continue };
             self.conversions += 1;
             let mut fin = before;
             fin.on_roster = false;
@@ -276,21 +393,21 @@ impl Hybrid {
             fin.t = 0;
             if fin.bank_g > 0 {
                 let bank = self.settle_g(fin.bank_g);
-                fin.bank_idle += self.pay_out(bank);
+                fin.bank_idle += bank;
                 fin.bank_g = 0;
             }
             self.fins.insert(f, fin);
             self.reindex(f, before);
         }
         for &f in roster.iter().filter(|f| !old.contains(f)) {
-            let before = self.fins.get(&f).copied().unwrap_or_default();
+            let before = self.fin(f);
             self.conversions += 1;
             let mut fin = before;
             fin.t = if fin.g > 0 { self.settle_g(fin.g) } else { 0 };
             fin.g = 0;
             fin.on_roster = true;
             if fin.bank_idle > 0 {
-                fin.bank_g += self.mint_g((fin.bank_idle as u128) << self.pf());
+                fin.bank_g += self.mint_g(fin.bank_idle);
                 fin.bank_idle = 0;
             }
             self.fins.insert(f, fin);
@@ -303,29 +420,30 @@ impl Hybrid {
 impl Model for Hybrid {
     fn name(&self) -> String {
         let f = if self.pf() > 0 { format!("/pool-frac{}", self.pf()) } else { String::new() };
+        let f = if self.rescale_bits > 0 { format!("{f}/rescale{}", self.rescale_bits) } else { f };
         format!("hybrid/k{}/{:?}{f}", self.share_bits, self.dust)
     }
 
     fn create(&mut self, bond: BondId, amount: u64, finalizer: FinId) {
         let () = ASSUME_BOND_PRINCIPAL_FIXED_BETWEEN_ACTIONS;
-        let shares = self.mint_into(finalizer, amount);
+        let held = self.mint_into(finalizer, amount);
         self.writes += 2;
-        self.bonds.insert(bond, (shares, finalizer));
+        self.bonds.insert(bond, held);
     }
 
     fn retarget(&mut self, bond: BondId, to: FinId) {
-        let (shares, from) = self.bonds[&bond];
-        let value = self.settle_from(from, shares);
-        let minted = self.mint_into_scaled(to, value);
+        let held = self.bonds[&bond];
+        let value = self.settle_from(&held);
+        let moved = self.mint_into_scaled(to, value);
         self.writes += 2;
-        self.bonds.insert(bond, (minted, to));
+        self.bonds.insert(bond, moved);
     }
 
     fn unbond(&mut self, bond: BondId) -> u64 {
         let () = ASSUME_VALUE_FIXED_AT_UNBOND;
-        let (shares, f) = self.bonds.remove(&bond).expect("the workload unbonds only active bonds");
+        let held = self.bonds.remove(&bond).expect("the workload unbonds only active bonds");
         self.writes += 2;
-        let value = self.settle_from(f, shares);
+        let value = self.settle_from(&held);
         self.pay_out(value)
     }
 
@@ -383,6 +501,8 @@ impl Model for Hybrid {
         } else {
             self.burned_frac += dust;
         }
+        // The only place G's price rises; no finalizer copy is held across it.
+        self.rescale_g();
         for (f, share) in shares {
             let missed = self.policy.participation != Participation::Ignored && self.absence.absent(f);
             if missed && self.policy.participation == Participation::ForfeitNonSigners {
@@ -391,7 +511,7 @@ impl Model for Hybrid {
                 continue;
             }
             let commission = if missed || !per_bond { 0 } else { share / COMMISSION_DIVISOR as u128 };
-            let before = self.fins[&f];
+            let before = self.fin(f);
             let mut fin = before;
             fin.t += share - commission;
             fin.bank_g += self.mint_g(commission);
@@ -402,8 +522,12 @@ impl Model for Hybrid {
     }
 
     fn value(&self, bond: BondId) -> u64 {
-        let (shares, f) = self.bonds[&bond];
-        let fin = self.fins[&f];
+        let held = self.bonds[&bond];
+        let fin = self.fin(held.fin);
+        let shares = self.bond_shares(&held, &fin);
+        if shares == 0 {
+            return 0;
+        }
         let value = if fin.on_roster {
             mul_div(shares, fin.t, fin.s, &mut 0)
         } else {
@@ -413,8 +537,8 @@ impl Model for Hybrid {
     }
 
     fn bank(&self, finalizer: FinId) -> u64 {
-        let fin = self.fins.get(&finalizer).copied().unwrap_or_default();
-        u64::try_from(self.worth_g(fin.bank_g, &mut 0) >> self.pf()).expect("a bank is within MAX_MONEY") + fin.bank_idle
+        let fin = self.fin(finalizer);
+        u64::try_from((self.worth_g(fin.bank_g, &mut 0) + fin.bank_idle) >> self.pf()).expect("a bank is within MAX_MONEY")
     }
 
     fn stakes(&self) -> Vec<(FinId, u64)> {
@@ -422,10 +546,10 @@ impl Model for Hybrid {
     }
 
     fn ledger(&self) -> Ledger {
-        // Burned fractions and the pools' own fractions always sum to whole zats.
-        let scaled: u128 = self.tg + self.fins.values().filter(|x| x.on_roster).map(|x| x.t).sum::<u128>();
-        let idle: u128 = self.fins.values().map(|x| x.bank_idle as u128).sum();
-        Ledger { held: (scaled >> self.pf()) + idle, burned: self.burned + ((self.burned_frac + (scaled & self.mask())) >> self.pf()) }
+        // Burned fractions and the held fractions (pools' and idle banks') always sum to whole
+        // zats.
+        let scaled: u128 = self.tg + self.fins.values().map(|x| if x.on_roster { x.t } else { 0 } + x.bank_idle).sum::<u128>();
+        Ledger { held: scaled >> self.pf(), burned: self.burned + ((self.burned_frac + (scaled & self.mask())) >> self.pf()) }
     }
 
     fn pay_work(&self) -> u64 {
@@ -445,6 +569,11 @@ impl Model for Hybrid {
     }
 
     fn counters(&self) -> String {
-        format!("conversions {}, idle banks {}", self.conversions, self.idle.len())
+        let base = format!("conversions {}, idle banks {}", self.conversions, self.idle.len());
+        if self.rescale_bits > 0 {
+            format!("{base}, rescales {}, resets {}", self.rescales, self.resets)
+        } else {
+            base
+        }
     }
 }

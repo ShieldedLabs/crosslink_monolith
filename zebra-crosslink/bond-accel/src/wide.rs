@@ -6,14 +6,18 @@ use num_traits::ToPrimitive;
 
 /// `floor(a * b / c)`. Takes the wide path, and counts it, only when `a * b` overflows u128.
 pub fn mul_div(a: u128, b: u128, c: u128, wide_ops: &mut u64) -> u128 {
+    checked_mul_div(a, b, c, wide_ops)
+        .expect("a result above u128 means a pool holds more than u128 zats or shares, which the model's bounds rule out")
+}
+
+/// `floor(a * b / c)`, or `None` if it does not fit u128.
+pub fn checked_mul_div(a: u128, b: u128, c: u128, wide_ops: &mut u64) -> Option<u128> {
     assert!(c != 0, "callers divide by a pool's non-zero total or share count");
     match a.checked_mul(b) {
-        Some(p) => p / c,
+        Some(p) => Some(p / c),
         None => {
             *wide_ops += 1;
-            (BigUint::from(a) * BigUint::from(b) / BigUint::from(c))
-                .to_u128()
-                .expect("a result above u128 means a pool holds more than u128 zats or shares, which the model's bounds rule out")
+            (BigUint::from(a) * BigUint::from(b) / BigUint::from(c)).to_u128()
         }
     }
 }

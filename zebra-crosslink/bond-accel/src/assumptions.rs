@@ -60,8 +60,9 @@ pub const ASSUME_SLASH_BURNS_WHOLE_BONDS: () = ();
 /// Assumption: non-finalized depth is at most `MAX_BLOCK_REORG_HEIGHT` (1000). Bounds undo logs.
 pub const ASSUME_REORG_DEPTH_BOUNDED: () = ();
 
-/// Assumption: every pool total and bond value is at most MAX_MONEY (2.1e15 < 2^51 zats).
-/// Bounds the bits shares and products need.
+/// Assumption: every pool total, bond value and reward total (a block's, a period's, all time's)
+/// is at most MAX_MONEY (2.1e15 < 2^51 zats), since no more is ever issued. Bounds the bits
+/// shares, accumulators and products need; the models size them for 16 × MAX_MONEY (< 2^55).
 pub const ASSUME_VALUES_WITHIN_MAX_MONEY: () = ();
 
 /// Assumption: no age multipliers or denomination-dependent rates; a bond's size scales its
