@@ -78,6 +78,7 @@ fn models(policy: Policy, set: &str) -> Vec<Box<dyn Model>> {
         m.push(Box::new(Eager::new(policy, Dust::Burn)));
         if per_bond || (forfeit && !always) {
             m.push(Box::new(Hybrid::new(policy, Dust::Burn, 40)));
+            m.push(Box::new(Hybrid::new(policy, Dust::Burn, 40).with_pool_frac(32)));
         }
         if !per_bond && !forfeit {
             let banks = if always { BankRep::Shares } else { BankRep::RosterShares };
