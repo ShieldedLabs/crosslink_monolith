@@ -544,7 +544,7 @@ async fn total_issuance_from_key(
         PROF.fetch_ns.fetch_add(t_fetch.elapsed().as_nanos() as u64, Relaxed);
         PROF.blocks.fetch_add(1, Relaxed);
         if height % 1000 == 0 {
-            println!("scanning height {height}");
+            tracing::debug!(height, "scanning issuance");
         }
         let block = match res {
             Ok(StateReadResponse::Block(Some(block))) => block,
@@ -566,7 +566,7 @@ async fn total_issuance_from_key(
                 }
             }
             if let Some(slash) = timed(&PROF.replay_ns, || staking.apply_slash_burns(ZebBlockHeight(height), window_blocks)) {
-                println!("applied slashfork slash burns at height {height}: {} bond(s) burned for {} terminated finalizer(s)", slash.burned.len(), slash.finalizers.len());
+                tracing::debug!(height, burned_bonds = slash.burned.len(), terminated_finalizers = slash.finalizers.len(), "replayed slashfork burns during issuance scan");
             }
         }
 
@@ -590,11 +590,8 @@ async fn total_issuance_from_key(
                 let scan_info = &mut scan_infos[ufvk_i];
                 let utxos = &mut utxos_per_ufvk[ufvk_i];
                 match timed(&PROF.transparent_ns, || wallet::scanner::scan_tx_transparent(scan_info, utxos, scan_ctx, height, is_coinbase, inputs, outputs, &mut txid)) {
-                    Ok((new_info, contains_my_t_spend)) => {
+                    Ok((_, contains_my_t_spend)) => {
                         t_spend_per_ufvk[ufvk_i] = contains_my_t_spend;
-                        if new_info {
-                            println!("scan info at {height}: {scan_info:?}");
-                        }
                     }
                     Err(err) => return Err(format!("failed to scan tx {tx_i} at height {height}: {err}")),
                 }
@@ -633,9 +630,7 @@ async fn total_issuance_from_key(
             if let Some((tx_lrz, txid_lrz)) = &parsed {
                 for (ufvk_i, scan_ctx) in scan_ctxs.iter().enumerate() {
                     let scan_info = &mut scan_infos[ufvk_i];
-                    if wallet::scanner::scan_tx_staking(scan_info, tx_lrz, *txid_lrz, t_spend_per_ufvk[ufvk_i], height, scan_ctx) {
-                        println!("scan info at {height}: {scan_info:?}");
-                    }
+                    wallet::scanner::scan_tx_staking(scan_info, tx_lrz, *txid_lrz, t_spend_per_ufvk[ufvk_i], height, scan_ctx);
                 }
             }
         }
@@ -682,7 +677,6 @@ async fn total_issuance_from_key(
             let final_val = u64::from(bond_state.amount);
             let issuance_gained = final_val - initial_val;
             let burned = *status == zebra_state::BondStatusInChain::Burned;
-            println!("bond {:?}: initial value = {}; final value = {}; gained {}; burned {}", bond, initial_val, final_val, issuance_gained, burned);
             if burned {
                 scan_info.burned_bonds_initial_value += initial_val;
                 scan_info.burned_bonds_value += issuance_gained;
@@ -696,9 +690,9 @@ async fn total_issuance_from_key(
         scan_info.bonds = kept_bonds;
         scan_info.bonds_value = bonds_value;
         scan_info.total_value = scan_info.coinbases_value + scan_info.bonds_value;
-        println!("final scan info: {scan_info:?}");
     }
 
+    tracing::debug!(elapsed = ?t_wall.elapsed(), "finished issuance scan");
     PROF.report(t_wall.elapsed());
     Ok(scan_infos)
 }

@@ -11,6 +11,7 @@ workspace.
 ## [Unreleased]
 
 ### Fixed
+- `bft::ScanInfo` omits the viewing key from debug output without changing serialization.
 - `bft::SlashForkConfig` config parsing now also accepts verified 134-character
   `zfinv1` finalizer addresses. Legacy 64-character hex keys remain supported;
   serialized rules and BFT blocks still contain only public keys.
