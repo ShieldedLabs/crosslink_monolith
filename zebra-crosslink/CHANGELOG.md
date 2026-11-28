@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 
 ### Breaking Changes
 
+- Crosslink wallet/default-finalizer seeds now live outside the chain cache. Existing nodes
+  must stop and run `zebrad migrate-seed` with their usual configuration. Custom state
+  directories require an absolute `crosslink.seed_file`; `import-chain` requires an unused
+  `--seed-file` for its new node. See [seed migration](SEED_MIGRATION.md) before upgrading or
+  downgrading. Seed bytes and key derivation are unchanged (#294, #400).
+- APE builds on Windows refuse seed operations rather than rely on Unix mode bits
+  that do not enforce Windows ACLs. Use a native Windows build for the protected seed store.
 - Updated zebrad's mempool transaction downloader for zebra-consensus's transaction-verifier API
   split: the removed `transaction::Request::Mempool`/`transaction::Response::Mempool` enum
   variants are replaced by dedicated `transaction::MempoolRequest`/`transaction::MempoolResponse`
@@ -43,6 +50,9 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 
 ### Fixed
 
+- Seed read errors no longer trigger identity replacement. Seed creation is exclusive and
+  publishes only a complete, flushed file with restrictive permissions; explicit migration
+  verifies its destination before removing the legacy copy (#294, #400).
 - `get_total_issuance` no longer prints viewing keys or wallet-specific scan results to stdout.
   RPC responses are unchanged.
 - Crosslink refuses a tenderlink decision whose certificate signatures fail verification

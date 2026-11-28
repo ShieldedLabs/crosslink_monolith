@@ -11,6 +11,11 @@ use zebra_rpc::config::mining::{default_miner_address, MinerAddressType};
 
 use crate::components::With;
 
+/// Namespace shared by the chain cache and the default durable seed location.
+// A build uses the same chain name for both locations.
+// pub(crate) const CHAIN_DIRECTORY: &str = "crosslink_nightly_20261102"; // @Nightly
+pub(crate) const CHAIN_DIRECTORY: &str = "crosslink_featurenet_20260929_staking3d"; // @Featurenet
+
 /// Centralized, case-insensitive suffix-based deny-list to ban setting config fields with
 /// environment variables if those config field names end with any of these suffixes.
 const DENY_CONFIG_KEY_SUFFIX_LIST: [&str; 5] = [
@@ -251,8 +256,7 @@ impl ZebradConfig {
         // @Nightly line or every @Featurenet line.
         config.state
             .cache_dir
-            // .push("crosslink_nightly_20261102"); // @Nightly
-            .push("crosslink_featurenet_20260929_staking3d"); // @Featurenet
+            .push(CHAIN_DIRECTORY);
 
         config.resolve_slashforks();
 
