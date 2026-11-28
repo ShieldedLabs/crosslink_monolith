@@ -27,17 +27,19 @@ fn paid_roster_is_the_integer_stake_ranking() {
     }
 }
 
-/// F1's accumulator overflows u128 within a period when a tiny stake earns a full reward; the
-/// model must report it rather than wrap.
+/// F1's accumulator overflowed u128 within a period when a tiny stake earned a full reward (at
+/// 96 fractional bits, in about 228 blocks). With 72 it is bounded by the period's reward, so a
+/// lone 1-zat earner runs a whole period without failure (`tests/torture.rs` runs it to the
+/// money supply, and past it).
 #[test]
-fn f1_reports_accumulator_overflow() {
+fn f1_lone_dust_earner_does_not_overflow() {
     let policy = Policy { bank_earns: BankEarns::Always, compound_period: Some(10_368), ..Policy::FU1 };
     let mut m = F1::new(policy);
     m.create(0, 1, 0);
-    for _ in 0..300 {
+    for _ in 0..10_368 {
         m.pay(ILLUSTRATIVE_POS_TOTAL);
     }
-    assert!(m.failure().is_some(), "300 blocks of a lone 1-zat earner overflow ρ at 96 fractional bits");
+    assert_eq!(m.failure(), None, "a period of a lone 1-zat earner stays within ρ's bound");
 }
 
 /// The kinetic tournament's certificate heap stays proportional to the tree, however many

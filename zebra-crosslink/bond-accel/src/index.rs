@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::assumptions::*;
 use crate::model::{rank, BondId, FinId, Ledger, Model};
 use crate::policy::{BankEarns, Commission, Dust, Policy, COMMISSION_DIVISOR};
-use crate::wide::mul_div;
+use crate::wide::{checked_mul_div, mul_div};
 
 pub const WEIGHT_HEADROOM: u32 = 48;
 
@@ -192,7 +192,17 @@ impl Model for Index {
                 self.burned += dust as u128;
             }
             if self.total > 0 {
-                self.index += mul_div(self.index, to_bonds as u128, self.total, &mut self.wide);
+                // The index is the reciprocal of a share price and has no rescaling: it grows by
+                // (1 + reward / total) a block without bound while stake stays tiny. Report the
+                // overflow rather than wrap; the share pool's `rescale_bits` is the fix.
+                let grown = checked_mul_div(self.index, to_bonds as u128, self.total, &mut self.wide).and_then(|g| self.index.checked_add(g));
+                match grown {
+                    Some(index) => self.index = index,
+                    None => {
+                        self.index = u128::MAX;
+                        self.fail("the index overflowed u128".to_string());
+                    }
+                }
                 self.total += to_bonds as u128;
             }
         }

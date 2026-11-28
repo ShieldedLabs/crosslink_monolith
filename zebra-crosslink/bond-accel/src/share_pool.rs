@@ -14,6 +14,13 @@
 //!   when the finalizer leaves the roster its bank is settled to idle zats, and minted back
 //!   into shares when it returns. Only finalizers with idle banks can rank differently from
 //!   their shares, so the roster is the top of the shares index plus a scan of those.
+//!
+//! With `rescale_bits = Δ > 0` the price stays in a band whatever happens. Once one share is
+//! worth more than `2^(Δ − share_bits)` zats, every share count is multiplied by `2^Δ`; a new
+//! mint or a settlement then never loses more than that, however far the price has risen. The
+//! multiplication is lazy: the pool keeps a unit exponent `E`, each bond and finalizer the `E`
+//! its count was written in, and a count is shifted up to the current `E` when it is next read.
+//! A rescale is O(1), plus O(idle) for the kinetic tournament if it is on.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -23,6 +30,7 @@ use num_traits::ToPrimitive;
 use crate::assumptions::*;
 use crate::model::{rank, BondId, FinId, Ledger, Model};
 use crate::policy::{Absence, BankEarns, Commission, Dust, Participation, Policy, COMMISSION_DIVISOR};
+use crate::units::{up, Count as Line};
 use crate::wide::mul_div;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,11 +57,14 @@ pub struct Options {
     /// Under today's rule (`RosterShares` with idle banks counting), find idle finalizers that
     /// can reach the roster with a kinetic tournament instead of scanning every idle bank.
     pub kinetic_idle: bool,
+    /// Δ: multiply every share count by `2^Δ` once a share is worth more than
+    /// `2^(Δ − share_bits)` zats (0 turns rescaling off).
+    pub rescale_bits: u32,
 }
 
 impl Options {
     pub fn new(share_bits: u32, dust: Dust, banks: BankRep) -> Self {
-        Options { share_bits, dust, banks, commission_in_shares: false, virtual_offset: false, total_frac_bits: 0, kinetic_idle: false }
+        Options { share_bits, dust, banks, commission_in_shares: false, virtual_offset: false, total_frac_bits: 0, kinetic_idle: false, rescale_bits: 0 }
     }
 }
 
@@ -62,6 +73,11 @@ struct Fin {
     bond_shares: u128,
     bank_shares: u128,
     bank_zats: u64,
+    /// An idle bank's fraction of a zat, scaled by `2^total_frac_bits`: a bank leaving the
+    /// roster settles exactly, so it rejoins with what it had.
+    bank_frac: u128,
+    /// The unit exponent the share counts are written in.
+    unit: u64,
 }
 
 impl Fin {
@@ -69,8 +85,27 @@ impl Fin {
         self.bond_shares + self.bank_shares
     }
     fn is_empty(&self) -> bool {
-        self.bond_shares == 0 && self.bank_shares == 0 && self.bank_zats == 0
+        self.bond_shares == 0 && self.bank_shares == 0 && self.bank_zats == 0 && self.bank_frac == 0
     }
+    /// The idle bank, scaled by `2^fb`.
+    fn idle(&self, fb: u32) -> u128 {
+        ((self.bank_zats as u128) << fb) + self.bank_frac
+    }
+    /// The same finalizer with its counts in unit `to`.
+    fn in_unit(self, to: u64) -> Fin {
+        Fin { bond_shares: up(self.bond_shares, self.unit, to), bank_shares: up(self.bank_shares, self.unit, to), unit: to, ..self }
+    }
+    fn key(&self) -> Line {
+        Line { shares: self.line(), unit: self.unit }
+    }
+}
+
+/// A bond: its shares, the unit they are written in, and its finalizer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Bond {
+    shares: u128,
+    unit: u64,
+    fin: FinId,
 }
 
 /// The pool after one block's payout: what every historical query at that height reads.
@@ -78,6 +113,7 @@ impl Fin {
 struct BlockState {
     total: u128,
     shares: u128,
+    unit: u64,
     burned: u128,
     burned_frac: u128,
     /// The roster that block was paid with.
@@ -90,7 +126,7 @@ struct BlockState {
 #[derive(Clone, Debug, Default)]
 pub struct History {
     blocks: Vec<BlockState>,
-    bond_log: BTreeMap<BondId, Vec<(u32, Option<(u128, FinId)>)>>,
+    bond_log: BTreeMap<BondId, Vec<(u32, Option<Bond>)>>,
     fin_log: BTreeMap<FinId, Vec<(u32, Option<Fin>)>>,
     /// Keys each block touched, so undoing a block truncates exactly its records.
     touched: Vec<(Vec<BondId>, Vec<FinId>)>,
@@ -109,7 +145,7 @@ fn at<T: Copy>(log: Option<&Vec<(u32, Option<T>)>>, h: u32) -> Option<T> {
 /// One undo record: an entry's value before the block changed it.
 #[derive(Clone, Debug)]
 enum Undo {
-    Bond(BondId, Option<(u128, FinId)>),
+    Bond(BondId, Option<Bond>),
     Fin(FinId, Option<Fin>),
 }
 
@@ -120,15 +156,16 @@ struct BlockUndo {
     total: u128,
     burned_frac: u128,
     shares: u128,
+    unit: u64,
     burned: u128,
     roster: Vec<FinId>,
     entries: Vec<Undo>,
 }
 
 /// Bytes an undo record would take on disk or in memory: a key plus the old value.
-const UNDO_BOND_BYTES: usize = 4 + 1 + 16 + 4;
-const UNDO_FIN_BYTES: usize = 4 + 1 + 16 + 16 + 8;
-const UNDO_BLOCK_BYTES: usize = 16 * 4 + 4 * 12;
+const UNDO_BOND_BYTES: usize = 4 + 1 + 16 + 8 + 4;
+const UNDO_FIN_BYTES: usize = 4 + 1 + 16 + 16 + 8 + 16 + 8;
+const UNDO_BLOCK_BYTES: usize = 16 * 4 + 8 + 4 * 12;
 
 #[derive(Clone, Debug)]
 pub struct SharePool {
@@ -139,13 +176,16 @@ pub struct SharePool {
     /// Fractions of zats burned by settlements, in the same scale.
     burned_frac: u128,
     shares: u128,
+    /// The unit exponent `shares` is written in: rescales so far times `rescale_bits`.
+    unit: u64,
+    rescales: u64,
     /// Virtual shares and zats in the price (zero without `virtual_offset`).
     v_shares: u128,
     v_zats: u128,
-    bonds: BTreeMap<BondId, (u128, FinId)>,
+    bonds: BTreeMap<BondId, Bond>,
     fins: BTreeMap<FinId, Fin>,
     /// `(bond shares + bank shares, finalizer)` for every finalizer with any.
-    rank_index: BTreeSet<(u128, FinId)>,
+    rank_index: BTreeSet<(Line, FinId)>,
     /// Finalizers holding a bank as zats.
     idle: BTreeSet<FinId>,
     roster: Vec<FinId>,
@@ -175,7 +215,11 @@ impl SharePool {
         assert!(policy.compound_period.is_none(), "a share pool compounds every block");
         assert!(policy.participation != Participation::ForfeitNonSigners, "one global pool needs one rate for every bond");
         let () = ASSUME_VALUES_WITHIN_MAX_MONEY;
-        assert!(opts.share_bits <= 76, "zats << share_bits must fit u128 for amounts up to MAX_MONEY (< 2^51)");
+        // Headroom: values up to 16 × MAX_MONEY (< 2^55) keep `zats << share_bits` and the share
+        // count (at most the total in zats times 2^share_bits) inside u128.
+        assert!(opts.share_bits <= 72, "zats << share_bits must fit u128 for amounts up to 16 × MAX_MONEY (< 2^55)");
+        assert!(opts.rescale_bits <= opts.share_bits, "a rescale keeps a share worth at most 2^(Δ - share_bits) <= 1 zat");
+        assert!(opts.rescale_bits == 0 || !opts.virtual_offset, "a virtual holder would need rescaling too");
         assert!(opts.total_frac_bits <= 40, "a total of up to 2^51 zats with 40 fractional bits stays well inside u128");
         let banks_fit = match opts.banks {
             BankRep::Zats => policy.bank_earns != BankEarns::Always,
@@ -192,6 +236,8 @@ impl SharePool {
             total: 0,
             burned_frac: 0,
             shares: 0,
+            unit: 0,
+            rescales: 0,
             v_shares,
             v_zats,
             bonds: BTreeMap::new(),
@@ -261,33 +307,92 @@ impl SharePool {
     /// Adds `zats` to the pool and returns the shares minted for them, rounded down so the pool
     /// never owes more than it holds.
     fn mint(&mut self, zats: u64) -> u128 {
+        self.mint_scaled((zats as u128) << self.fb())
+    }
+
+    /// As `mint`, for a value scaled by `2^total_frac_bits`.
+    fn mint_scaled(&mut self, value: u128) -> u128 {
         let (t, s) = self.price_parts();
         let minted = if s == 0 {
             // A remnant with no holder left is nobody's; it was burned when the last share left.
             debug_assert_eq!(self.total, 0);
-            (zats as u128) << self.opts.share_bits
+            // `2^share_bits` shares a zat, proportionally below one.
+            mul_div(value, 1 << self.opts.share_bits, 1 << self.fb(), &mut self.wide)
         } else {
             assert!(t > 0, "a pool with shares holds value: settling floors, so the last holder alone empties it");
-            mul_div((zats as u128) << self.opts.total_frac_bits, s, t, &mut self.wide)
+            mul_div(value, s, t, &mut self.wide)
         };
-        self.total += (zats as u128) << self.opts.total_frac_bits;
+        self.total += value;
         self.shares += minted;
         self.note_bits();
         minted
     }
 
-    /// Removes `shares` and returns their value, now out of the pool.
-    fn settle(&mut self, shares: u128) -> u64 {
+    /// Removes `shares` and returns their exact value, scaled, now out of the pool.
+    fn settle_scaled(&mut self, shares: u128) -> u128 {
         let exact = self.worth(shares).min(self.total);
         self.total -= exact;
         self.shares -= shares;
-        let mask = (1u128 << self.fb()) - 1;
-        self.burned_frac += exact & mask;
         if self.shares == 0 && self.total > 0 && !self.opts.virtual_offset {
             self.burned_frac += self.total;
             self.total = 0;
         }
+        exact
+    }
+
+    /// Removes `shares` and pays their value in whole zats, burning the fraction.
+    fn settle(&mut self, shares: u128) -> u64 {
+        let exact = self.settle_scaled(shares);
+        let mask = (1u128 << self.fb()) - 1;
+        self.burned_frac += exact & mask;
         u64::try_from(exact >> self.fb()).expect("a bond's value is within MAX_MONEY")
+    }
+
+    /// `(held, burned)` from the pool scalars and the banks. The fractions held (the total's and
+    /// idle banks') and the fractions burned always sum to whole zats, since only whole zats
+    /// enter; the whole zats among the held fractions are held, the rest burned.
+    fn ledger_of(&self, total: u128, burned: u128, burned_frac: u128, banks: &[Fin]) -> Ledger {
+        let (fb, mask) = (self.fb(), (1u128 << self.fb()) - 1);
+        let held_frac = (total & mask) + banks.iter().map(|x| x.bank_frac).sum::<u128>();
+        let held = (total >> fb) + banks.iter().map(|x| x.bank_zats as u128).sum::<u128>() + (held_frac >> fb);
+        Ledger { held, burned: burned + ((burned_frac + (held_frac & mask)) >> fb) }
+    }
+
+    /// Keeps a share worth at most `2^(Δ − share_bits)` zats: once it is worth more, multiplies
+    /// every share count by `2^Δ` (or a power of it), lazily, by raising the unit exponent.
+    fn rescale_if_needed(&mut self) {
+        let d = self.opts.rescale_bits;
+        if d == 0 || self.shares == 0 {
+            return;
+        }
+        // A share is worth more than 2^(Δ − k) zats exactly when S < T · 2^(k − Δ). The bound
+        // is below 2^127: T < 2^55 zats and k − Δ ≤ 72.
+        let floor = self.total_zats() << (self.opts.share_bits - d);
+        if self.shares >= floor {
+            return;
+        }
+        let mut bits = 0u32;
+        // After the loop S < floor · 2^Δ ≤ T · 2^k < 2^127.
+        while self.shares << bits < floor {
+            bits += d;
+        }
+        if self.opts.kinetic_idle {
+            let (t, sh) = self.price_parts();
+            self.kinetic.set_price(t, sh);
+            self.kinetic.rescale(bits);
+        }
+        self.shares <<= bits;
+        self.unit += bits as u64;
+        self.rescales += 1;
+        self.note_bits();
+    }
+
+    fn bond_now(&self, bond: BondId) -> Option<Bond> {
+        self.bonds.get(&bond).map(|b| Bond { shares: up(b.shares, b.unit, self.unit), unit: self.unit, ..*b })
+    }
+
+    fn fin_now(&self, f: FinId) -> Fin {
+        self.fins.get(&f).copied().unwrap_or(Fin { unit: self.unit, ..Fin::default() }).in_unit(self.unit)
     }
 
     fn log(&mut self, undo: impl FnOnce(&Self) -> Undo) {
@@ -345,47 +450,56 @@ impl SharePool {
         self.history.as_ref()?.blocks.get(h as usize)
     }
 
-    fn worth_at(&self, shares: u128, b: &BlockState) -> u128 {
+    /// The worth in zats after block `b` of `shares` written in unit `unit`.
+    fn worth_at(&self, shares: u128, unit: u64, b: &BlockState) -> u128 {
+        self.worth_scaled_at(shares, unit, b) >> self.fb()
+    }
+
+    /// As `worth_at`, scaled by `2^total_frac_bits`.
+    fn worth_scaled_at(&self, shares: u128, unit: u64, b: &BlockState) -> u128 {
         let (t, s) = (b.total + (self.v_zats << self.fb()), b.shares + self.v_shares);
         if s == 0 {
             0
         } else {
-            mul_div(shares, t, s, &mut 0) >> self.fb()
+            mul_div(up(shares, unit, b.unit), t, s, &mut 0)
         }
+    }
+
+    /// A finalizer's state after block `h` (empty if it held nothing then).
+    fn fin_at(&self, f: FinId, h: u32) -> Option<Fin> {
+        let b = self.block_state(h)?;
+        Some(at(self.history.as_ref()?.fin_log.get(&f), h).unwrap_or(Fin { unit: b.unit, ..Fin::default() }))
     }
 
     /// A bond's value after block `h`, if it was active then.
     pub fn value_at(&self, bond: BondId, h: u32) -> Option<u64> {
         let b = self.block_state(h)?;
-        let (shares, _) = at(self.history.as_ref()?.bond_log.get(&bond), h)?;
-        Some(u64::try_from(self.worth_at(shares, b)).expect("a bond's value is within MAX_MONEY"))
+        let x = at(self.history.as_ref()?.bond_log.get(&bond), h)?;
+        Some(u64::try_from(self.worth_at(x.shares, x.unit, b)).expect("a bond's value is within MAX_MONEY"))
     }
 
     /// A bond's finalizer after block `h`, if it was active then.
     pub fn target_at(&self, bond: BondId, h: u32) -> Option<FinId> {
-        at(self.history.as_ref()?.bond_log.get(&bond), h).map(|(_, f)| f)
+        at(self.history.as_ref()?.bond_log.get(&bond), h).map(|x| x.fin)
     }
 
     /// A finalizer's bank after block `h`.
     pub fn bank_at(&self, f: FinId, h: u32) -> Option<u64> {
-        let b = self.block_state(h)?;
-        let fin = at(self.history.as_ref()?.fin_log.get(&f), h).unwrap_or_default();
-        Some(u64::try_from(self.worth_at(fin.bank_shares, b)).expect("a bank is within MAX_MONEY") + fin.bank_zats)
+        let (b, fin) = (self.block_state(h)?, self.fin_at(f, h)?);
+        Some(u64::try_from((self.worth_scaled_at(fin.bank_shares, fin.unit, b) + fin.idle(self.fb())) >> self.fb()).expect("a bank is within MAX_MONEY"))
     }
 
     /// A finalizer's stake (voting power) after block `h`, as `stake_of` computed it then.
     pub fn stake_at(&self, f: FinId, h: u32) -> Option<u64> {
-        let b = self.block_state(h)?;
-        let fin = at(self.history.as_ref()?.fin_log.get(&f), h).unwrap_or_default();
-        let idle = if self.policy.idle_bank_counts { fin.bank_zats } else { 0 };
-        Some(u64::try_from(self.worth_at(fin.line(), b)).expect("a stake is within MAX_MONEY") + idle)
+        let (b, fin) = (self.block_state(h)?, self.fin_at(f, h)?);
+        let idle = if self.policy.idle_bank_counts { fin.idle(self.fb()) } else { 0 };
+        Some(u64::try_from((self.worth_scaled_at(fin.line(), fin.unit, b) + idle) >> self.fb()).expect("a stake is within MAX_MONEY"))
     }
 
     /// The bond-shares part of a finalizer's stake after block `h`: `floor(Σ shares × price)`.
     pub fn bond_stake_at(&self, f: FinId, h: u32) -> Option<u64> {
-        let b = self.block_state(h)?;
-        let fin = at(self.history.as_ref()?.fin_log.get(&f), h).unwrap_or_default();
-        Some(u64::try_from(self.worth_at(fin.bond_shares, b)).expect("a stake is within MAX_MONEY"))
+        let (b, fin) = (self.block_state(h)?, self.fin_at(f, h)?);
+        Some(u64::try_from(self.worth_at(fin.bond_shares, fin.unit, b)).expect("a stake is within MAX_MONEY"))
     }
 
     /// The roster block `h` was paid with.
@@ -397,9 +511,8 @@ impl SharePool {
     pub fn ledger_at(&self, h: u32) -> Option<Ledger> {
         let b = self.block_state(h)?;
         let hist = self.history.as_ref()?;
-        let mask = (1u128 << self.fb()) - 1;
-        let banks: u128 = hist.fin_log.keys().filter_map(|&f| at(hist.fin_log.get(&f), h)).map(|x| x.bank_zats as u128).sum();
-        Some(Ledger { held: (b.total >> self.fb()) + banks, burned: b.burned + ((b.burned_frac + (b.total & mask)) >> self.fb()) })
+        let banks: Vec<Fin> = hist.fin_log.keys().filter_map(|&f| at(hist.fin_log.get(&f), h)).collect();
+        Some(self.ledger_of(b.total, b.burned, b.burned_frac, &banks))
     }
 
     /// Every bond active after block `h` (a scan, for tests and explorers).
@@ -420,23 +533,24 @@ impl SharePool {
     /// Bytes the history holds: per block the scalars and roster, per change a key and state.
     pub fn history_bytes(&self) -> usize {
         self.history.as_ref().map_or(0, |h| {
-            h.blocks.iter().map(|b| 16 * 4 + 4 * b.roster.len()).sum::<usize>()
-                + h.bond_log.values().map(|l| l.len() * (4 + 4 + 16 + 4)).sum::<usize>()
-                + h.fin_log.values().map(|l| l.len() * (4 + 4 + 16 + 16 + 8)).sum::<usize>()
+            h.blocks.iter().map(|b| 16 * 4 + 8 + 4 * b.roster.len()).sum::<usize>()
+                + h.bond_log.values().map(|l| l.len() * (4 + 4 + 16 + 8 + 4)).sum::<usize>()
+                + h.fin_log.values().map(|l| l.len() * (4 + 4 + 16 + 16 + 8 + 16 + 8)).sum::<usize>()
         })
     }
 
     /// Sets finalizer `f` to `fin` (or removes it), keeping the rank index and idle set in step.
     fn set_fin(&mut self, f: FinId, fin: Option<Fin>) {
-        let before = self.fins.get(&f).map_or(0, |x| x.line());
-        self.rank_index.remove(&(before, f));
+        if let Some(before) = self.fins.get(&f) {
+            self.rank_index.remove(&(before.key(), f));
+        }
         match fin.filter(|x| !x.is_empty()) {
             Some(x) => {
                 self.fins.insert(f, x);
                 if x.line() > 0 {
-                    self.rank_index.insert((x.line(), f));
+                    self.rank_index.insert((x.key(), f));
                 }
-                if x.bank_zats > 0 {
+                if x.idle(self.opts.total_frac_bits) > 0 {
                     self.idle.insert(f);
                 } else {
                     self.idle.remove(&f);
@@ -462,6 +576,7 @@ impl SharePool {
             total: self.total,
             burned_frac: self.burned_frac,
             shares: self.shares,
+            unit: self.unit,
             burned: self.burned,
             roster: self.roster.clone(),
             entries: Vec::new(),
@@ -480,6 +595,9 @@ impl SharePool {
     pub fn undo_block(&mut self) {
         let record = self.journal.as_mut().and_then(|j| j.pop_back()).expect("a block to undo was recorded");
         self.undoing = true;
+        // Every count this block did not write is in a unit no later than the block's first.
+        let rescaled = record.unit != self.unit;
+        self.unit = record.unit;
         for undo in record.entries.into_iter().rev() {
             match undo {
                 Undo::Bond(b, Some(old)) => {
@@ -496,6 +614,13 @@ impl SharePool {
         self.shares = record.shares;
         self.burned = record.burned;
         self.roster = record.roster;
+        if rescaled && self.opts.kinetic_idle {
+            // The tournament's untouched lines are in the undone unit: rebuild it in this one.
+            self.kinetic = crate::kinetic::Kinetic::new();
+            for f in self.idle.clone() {
+                self.sync_kinetic(f);
+            }
+        }
         self.undoing = false;
         // History: drop the undone block's records (and the open, empty record after it).
         self.blocks_done -= 1;
@@ -543,6 +668,7 @@ impl SharePool {
         self.total == other.total
             && self.burned_frac == other.burned_frac
             && self.shares == other.shares
+            && self.unit == other.unit
             && self.burned == other.burned
             && self.bonds == other.bonds
             && self.fins == other.fins
@@ -554,16 +680,18 @@ impl SharePool {
     fn update_fin(&mut self, f: FinId, change: impl FnOnce(&mut Fin)) {
         self.writes += 1;
         self.log(|me| Undo::Fin(f, me.fins.get(&f).copied()));
-        let entry = self.fins.entry(f).or_default();
-        let before = entry.line();
+        let unit = self.unit;
+        let entry = self.fins.entry(f).or_insert(Fin { unit, ..Fin::default() });
+        let before = entry.key();
+        *entry = entry.in_unit(unit);
         change(entry);
-        let after = entry.line();
-        let (idle, empty) = (entry.bank_zats > 0, entry.is_empty());
+        let after = entry.key();
+        let (idle, empty) = (entry.idle(self.opts.total_frac_bits) > 0, entry.is_empty());
         if empty {
             self.fins.remove(&f);
         }
         self.rank_index.remove(&(before, f));
-        if after > 0 {
+        if after.shares > 0 {
             self.rank_index.insert((after, f));
         }
         if idle {
@@ -579,16 +707,18 @@ impl SharePool {
         if !self.opts.kinetic_idle {
             return;
         }
-        match self.fins.get(&f).copied().filter(|x| x.bank_zats > 0) {
-            Some(x) => self.kinetic.upsert(f, x.line(), (x.bank_zats as u128) << self.opts.total_frac_bits),
+        let fb = self.opts.total_frac_bits;
+        match self.fins.get(&f).copied().filter(|x| x.idle(fb) > 0) {
+            Some(x) => self.kinetic.upsert(f, x.in_unit(self.unit).line(), x.idle(fb)),
             None => self.kinetic.remove(f),
         }
     }
 
     fn stake_of(&self, f: FinId) -> u64 {
-        let fin = self.fins.get(&f).copied().unwrap_or_default();
-        let idle = if self.policy.idle_bank_counts { fin.bank_zats } else { 0 };
-        u64::try_from(self.worth_ro(fin.line())).expect("a stake is within MAX_MONEY") + idle
+        let fin = self.fin_now(f);
+        // The integer stake is the floor of the exact one, bonds and bank together.
+        let idle = if self.policy.idle_bank_counts { fin.idle(self.fb()) } else { 0 };
+        u64::try_from((self.worth_with(fin.line(), &mut 0) + idle) >> self.fb()).expect("a stake is within MAX_MONEY")
     }
 
     fn compute_roster(&mut self) -> Vec<FinId> {
@@ -612,7 +742,8 @@ impl SharePool {
                     let need = BigUint::from(theta) << self.opts.total_frac_bits;
                     let need = (need * BigUint::from(sh) + BigUint::from(t) - 1u32) / BigUint::from(t);
                     if let Some(lmin) = need.to_u128() {
-                        let more: Vec<FinId> = self.rank_index.range((lmin, 0)..).map(|&(_, f)| f).collect();
+                        let from = Line { shares: lmin, unit: self.unit };
+                        let more: Vec<FinId> = self.rank_index.range((from, 0)..).map(|&(_, f)| f).collect();
                         candidates.extend(more);
                     }
                 } else if theta == 0 {
@@ -649,23 +780,28 @@ impl SharePool {
         }
         let old: Vec<FinId> = std::mem::take(&mut self.roster);
         for f in old.iter().filter(|f| !roster.contains(f)) {
-            let bank_shares = self.fins.get(f).map_or(0, |x| x.bank_shares);
+            let bank_shares = self.fin_now(*f).bank_shares;
             if bank_shares > 0 {
                 self.conversions += 1;
-                let zats = self.settle(bank_shares);
+                // Exactly, so the bank rejoins with what it had.
+                let exact = self.settle_scaled(bank_shares);
+                let fb = self.fb();
                 self.update_fin(*f, |x| {
                     x.bank_shares = 0;
-                    x.bank_zats += zats;
+                    let idle = x.idle(fb) + exact;
+                    x.bank_zats = u64::try_from(idle >> fb).expect("a bank is within MAX_MONEY");
+                    x.bank_frac = idle & ((1u128 << fb) - 1);
                 });
             }
         }
         for f in roster.iter().filter(|f| !old.contains(f)) {
-            let zats = self.fins.get(f).map_or(0, |x| x.bank_zats);
-            if zats > 0 {
+            let idle = self.fins.get(f).map_or(0, |x| x.idle(self.fb()));
+            if idle > 0 {
                 self.conversions += 1;
-                let minted = self.mint(zats);
+                let minted = self.mint_scaled(idle);
                 self.update_fin(*f, |x| {
                     x.bank_zats = 0;
+                    x.bank_frac = 0;
                     x.bank_shares += minted;
                 });
             }
@@ -734,6 +870,7 @@ impl Model for SharePool {
         let v = if self.opts.virtual_offset { "/virtual" } else { "" };
         let f = if self.fb() > 0 { format!("/T-frac{}", self.fb()) } else { String::new() };
         let f = if self.opts.kinetic_idle { f + "/kinetic" } else { f };
+        let f = if self.opts.rescale_bits > 0 { format!("{f}/rescale{}", self.opts.rescale_bits) } else { f };
         format!("share-pool/k{}/{:?}{banks}{cis}{v}{f}", self.opts.share_bits, self.opts.dust)
     }
 
@@ -742,16 +879,16 @@ impl Model for SharePool {
         let shares = self.mint(amount);
         self.writes += 2;
         self.log_bond(bond);
-        self.bonds.insert(bond, (shares, finalizer));
+        self.bonds.insert(bond, Bond { shares, unit: self.unit, fin: finalizer });
         self.record_bond(bond);
         self.update_fin(finalizer, |x| x.bond_shares += shares);
     }
 
     fn retarget(&mut self, bond: BondId, to: FinId) {
-        let (shares, from) = self.bonds[&bond];
+        let Bond { shares, unit, fin: from } = self.bond_now(bond).expect("the workload retargets only active bonds");
         self.writes += 1;
         self.log_bond(bond);
-        self.bonds.insert(bond, (shares, to));
+        self.bonds.insert(bond, Bond { shares, unit, fin: to });
         self.record_bond(bond);
         self.update_fin(from, |x| x.bond_shares -= shares);
         self.update_fin(to, |x| x.bond_shares += shares);
@@ -760,7 +897,8 @@ impl Model for SharePool {
     fn unbond(&mut self, bond: BondId) -> u64 {
         let () = ASSUME_VALUE_FIXED_AT_UNBOND;
         self.log_bond(bond);
-        let (shares, f) = self.bonds.remove(&bond).expect("the workload unbonds only active bonds");
+        let Bond { shares, fin: f, .. } = self.bond_now(bond).expect("the workload unbonds only active bonds");
+        self.bonds.remove(&bond);
         self.record_bond(bond);
         self.writes += 2;
         self.update_fin(f, |x| x.bond_shares -= shares);
@@ -827,8 +965,11 @@ impl Model for SharePool {
                 self.burned += dust as u128;
             }
         }
+        // Before commission mints at the new price.
+        self.rescale_if_needed();
 
         self.pay_commission(fp, &weights);
+        self.rescale_if_needed();
         self.writes += 1;
         self.note_bits();
         self.paid_roster = roster;
@@ -836,6 +977,7 @@ impl Model for SharePool {
             h.blocks.push(BlockState {
                 total: self.total,
                 shares: self.shares,
+                unit: self.unit,
                 burned: self.burned,
                 burned_frac: self.burned_frac,
                 roster: self.paid_roster.clone(),
@@ -846,12 +988,12 @@ impl Model for SharePool {
     }
 
     fn value(&self, bond: BondId) -> u64 {
-        u64::try_from(self.worth_ro(self.bonds[&bond].0)).expect("a bond's value is within MAX_MONEY")
+        u64::try_from(self.worth_ro(self.bond_now(bond).expect("an active bond").shares)).expect("a bond's value is within MAX_MONEY")
     }
 
     fn bank(&self, finalizer: FinId) -> u64 {
-        let fin = self.fins.get(&finalizer).copied().unwrap_or_default();
-        u64::try_from(self.worth_ro(fin.bank_shares)).expect("a bank is within MAX_MONEY") + fin.bank_zats
+        let fin = self.fin_now(finalizer);
+        u64::try_from((self.worth_with(fin.bank_shares, &mut 0) + fin.idle(self.fb())) >> self.fb()).expect("a bank is within MAX_MONEY")
     }
 
     fn stakes(&self) -> Vec<(FinId, u64)> {
@@ -867,10 +1009,8 @@ impl Model for SharePool {
     }
 
     fn ledger(&self) -> Ledger {
-        // Burned fractions and the total's own fraction always sum to whole zats.
-        let mask = (1u128 << self.fb()) - 1;
-        let burned = self.burned + ((self.burned_frac + (self.total & mask)) >> self.fb());
-        Ledger { held: self.total_zats() + self.fins.values().map(|x| x.bank_zats as u128).sum::<u128>(), burned }
+        let banks: Vec<Fin> = self.fins.values().copied().collect();
+        self.ledger_of(self.total, self.burned, self.burned_frac, &banks)
     }
 
     fn pay_work(&self) -> u64 {
@@ -891,6 +1031,7 @@ impl Model for SharePool {
 
     fn counters(&self) -> String {
         let bits = format!("S≤2^{} T≤2^{}", self.max_bits.0, self.max_bits.1);
+        let bits = if self.opts.rescale_bits > 0 { format!("{bits}, rescales {} (E = {})", self.rescales, self.unit) } else { bits };
         match self.opts.banks {
             BankRep::RosterShares => format!("{bits}, conversions {}, idle banks {}", self.conversions, self.idle.len()),
             _ => bits,

@@ -24,7 +24,14 @@ use crate::model::{rank, BondId, FinId, Ledger, Model};
 use crate::policy::{Absence, BankEarns, Commission, Participation, Policy, COMMISSION_DIVISOR};
 use crate::wide::mul_div;
 
-pub const FRAC: u32 = 96;
+/// ρ is reset every period and rises by `payable / earning ≤ payable` a block (earning is at
+/// least one zat), so it never exceeds a period's total reward, which is at most every zat ever
+/// issued. With 72 fractional bits, ρ < 2^127 even for 16 × MAX_MONEY (< 2^55) in one period:
+/// no number of blocks can overflow it. Each block's step floors at most 2^-72 zats per zat of
+/// principal, under 2^-8 zats a period for a bond of 16 × MAX_MONEY over 10 × 10,368 blocks.
+pub const FRAC: u32 = 72;
+/// The largest reward per period ρ is sized for (16 × MAX_MONEY, rounded up to a power of 2).
+pub const PERIOD_REWARD_BOUND: u128 = 1 << (127 - FRAC);
 
 #[derive(Clone, Debug, Default)]
 struct Fin {
@@ -203,18 +210,19 @@ impl Model for F1 {
         if self.earning == 0 {
             self.burned += payable as u128;
         } else {
-            // ρ needs Σ_period (payable / earning) < 2^(128 − FRAC) = 2^32 zats per zat of
-            // principal: a lone 1-zat earner at about 1.9e7 zats a block overflows in about
-            // 228 blocks. Saturate and report rather than wrap.
-            let step = mul_div((payable as u128) << FRAC, 1, self.earning, &mut self.wide);
-            match self.rho.checked_add(step) {
+            // ρ stays below 2^127 while the period's reward stays within PERIOD_REWARD_BOUND,
+            // whatever the stake. Past it (an issuance the protocol cannot produce), saturate
+            // and report rather than wrap.
+            let () = ASSUME_VALUES_WITHIN_MAX_MONEY;
+            self.period_pot += payable as u128;
+            let step = (self.period_pot <= PERIOD_REWARD_BOUND).then(|| mul_div((payable as u128) << FRAC, 1, self.earning, &mut self.wide));
+            match step.and_then(|step| self.rho.checked_add(step)) {
                 Some(rho) => self.rho = rho,
                 None => {
                     self.rho = u128::MAX;
-                    self.failure.get_or_insert_with(|| "the accumulator ρ overflowed u128 within a period".to_string());
+                    self.failure.get_or_insert_with(|| format!("a period paid {} zats, over the {PERIOD_REWARD_BOUND} ρ is sized for", self.period_pot));
                 }
             }
-            self.period_pot += payable as u128;
         }
 
         let absence = self.absence;

@@ -126,6 +126,12 @@ fn models(policy: Policy, set: &str) -> Vec<Box<dyn Model>> {
                 Options { commission_in_shares: true, total_frac_bits: 32, ..Options::new(bits, Dust::Burn, banks) },
             )));
         }
+        for (bits, rescale) in [(24, 8), (40, 8)] {
+            m.push(Box::new(SharePool::new(
+                policy,
+                Options { commission_in_shares: true, total_frac_bits: 32, rescale_bits: rescale, ..Options::new(bits, Dust::Burn, banks) },
+            )));
+        }
         if !always {
             m.push(Box::new(Index::new(policy, Dust::Burn, 64)));
         }

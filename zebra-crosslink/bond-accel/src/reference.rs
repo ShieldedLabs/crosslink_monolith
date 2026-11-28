@@ -65,6 +65,9 @@ pub struct Reference {
     bank_pending: BTreeMap<FinId, BigUint>,
     height: u64,
     absence: Absence,
+    /// Rank, weight and cap by stakes floored to whole zats, as the node does (it has only
+    /// integer stakes), instead of by exact stakes.
+    integer_stakes: bool,
 }
 
 fn fixed(zats: u64) -> BigUint {
@@ -73,7 +76,15 @@ fn fixed(zats: u64) -> BigUint {
 
 impl Reference {
     pub fn new(policy: Policy) -> Self {
-        Reference { policy, bonds: BTreeMap::new(), banks: BTreeMap::new(), last_roster: BTreeSet::new(), pending: BTreeMap::new(), bank_pending: BTreeMap::new(), height: 0, absence: Absence::default() }
+        Reference { policy, bonds: BTreeMap::new(), banks: BTreeMap::new(), last_roster: BTreeSet::new(), pending: BTreeMap::new(), bank_pending: BTreeMap::new(), height: 0, absence: Absence::default(), integer_stakes: false }
+    }
+
+    /// Ranks and weights finalizers by integer stakes, and applies a rate cap or minimum stake to
+    /// the whole-zat earning stake with a whole-zat cap: the rule as integer code states it, so a
+    /// comparison with a model that does the same measures only the model's arithmetic.
+    pub fn with_integer_stakes(mut self) -> Self {
+        self.integer_stakes = true;
+        self
     }
 
     pub fn create(&mut self, bond: BondId, amount: u64, finalizer: FinId) {
@@ -126,6 +137,11 @@ impl Reference {
                 *stakes.entry(*f).or_default() += p;
             }
         }
+        if self.integer_stakes {
+            for s in stakes.values_mut() {
+                *s = (&*s >> FRAC_BITS) << FRAC_BITS;
+            }
+        }
         stakes
     }
 
@@ -174,9 +190,10 @@ impl Reference {
 
         let earner_pool = {
             let min_ok = self.policy.min_stake.map_or(true, |m| total >= fixed(m));
+            let whole = |x: BigUint| if self.integer_stakes { (x >> FRAC_BITS) << FRAC_BITS } else { x };
             match (min_ok, self.policy.rate_cap) {
                 (false, _) => BigUint::zero(),
-                (true, Some((num, den))) => earner_pool.min(&total * num / den),
+                (true, Some((num, den))) => earner_pool.min(whole(whole(total.clone()) * num / den)),
                 (true, None) => earner_pool,
             }
         };

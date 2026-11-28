@@ -103,6 +103,8 @@ pub struct Report {
     pub wide_ops: u64,
     pub millis: f64,
     pub failure: Option<String>,
+    /// The model panicked (its message is in `failure`), as opposed to reporting a failure.
+    pub panicked: bool,
     pub counters: String,
 }
 
@@ -112,6 +114,7 @@ pub fn run(model: &mut dyn Model, blocks: &[Block], trace: &Trace, roster_n: usi
     if let Err(panic) = outcome {
         let msg = panic.downcast_ref::<String>().cloned().or_else(|| panic.downcast_ref::<&str>().map(|s| s.to_string()));
         report.failure = Some(msg.unwrap_or_else(|| "panicked".into()));
+        report.panicked = true;
     }
     report
 }
