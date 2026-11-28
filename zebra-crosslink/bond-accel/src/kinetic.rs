@@ -93,6 +93,11 @@ impl Kinetic {
         self.slot_of.len()
     }
 
+    /// Certificates waiting in the event heap, live or superseded.
+    pub fn pending_events(&self) -> usize {
+        self.events.len()
+    }
+
     /// Recomputes node `i` from its children at the current price, with a fresh certificate.
     fn pull(&mut self, i: usize) {
         self.work += 1;
@@ -112,6 +117,12 @@ impl Kinetic {
                     // At the crossing itself the values are equal and the larger key wins.
                     let strict = w.1.f > lo.f;
                     self.events.push(Reverse((fail, strict, i, self.version[i])));
+                    // Certificates superseded by a later recompute stay in the heap until reached;
+                    // drop them once they outnumber the live nodes, so the heap stays O(nodes).
+                    if self.events.len() > 4 * self.winner.len() + 64 {
+                        let version = &self.version;
+                        self.events.retain(|Reverse((_, _, node, v))| version[*node] == *v);
+                    }
                 }
                 w.0
             }

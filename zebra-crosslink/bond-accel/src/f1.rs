@@ -56,6 +56,7 @@ pub struct F1 {
     wide: u64,
     writes: u64,
     absence: Absence,
+    failure: Option<String>,
 }
 
 impl F1 {
@@ -79,6 +80,7 @@ impl F1 {
             wide: 0,
             writes: 0,
             absence: Absence::default(),
+            failure: None,
         }
     }
 
@@ -201,7 +203,17 @@ impl Model for F1 {
         if self.earning == 0 {
             self.burned += payable as u128;
         } else {
-            self.rho += mul_div((payable as u128) << FRAC, 1, self.earning, &mut self.wide);
+            // ρ needs Σ_period (payable / earning) < 2^(128 − FRAC) = 2^32 zats per zat of
+            // principal: a lone 1-zat earner at about 1.9e7 zats a block overflows in about
+            // 228 blocks. Saturate and report rather than wrap.
+            let step = mul_div((payable as u128) << FRAC, 1, self.earning, &mut self.wide);
+            match self.rho.checked_add(step) {
+                Some(rho) => self.rho = rho,
+                None => {
+                    self.rho = u128::MAX;
+                    self.failure.get_or_insert_with(|| "the accumulator ρ overflowed u128 within a period".to_string());
+                }
+            }
             self.period_pot += payable as u128;
         }
 
@@ -265,5 +277,9 @@ impl Model for F1 {
 
     fn set_absence(&mut self, absence: Absence) {
         self.absence = absence;
+    }
+
+    fn failure(&self) -> Option<String> {
+        self.failure.clone()
     }
 }

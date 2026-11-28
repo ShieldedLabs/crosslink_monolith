@@ -176,6 +176,7 @@ impl SharePool {
         assert!(policy.participation != Participation::ForfeitNonSigners, "one global pool needs one rate for every bond");
         let () = ASSUME_VALUES_WITHIN_MAX_MONEY;
         assert!(opts.share_bits <= 76, "zats << share_bits must fit u128 for amounts up to MAX_MONEY (< 2^51)");
+        assert!(opts.total_frac_bits <= 40, "a total of up to 2^51 zats with 40 fractional bits stays well inside u128");
         let banks_fit = match opts.banks {
             BankRep::Zats => policy.bank_earns != BankEarns::Always,
             BankRep::Shares => policy.bank_earns == BankEarns::Always,
@@ -596,14 +597,27 @@ impl SharePool {
                 self.rank_index.iter().rev().take(n).map(|&(_, f)| f).collect()
             }
             BankRep::RosterShares => {
-                // Anyone outside the top `n` lines without an idle bank ranks below all of them.
-                // When idle banks do not count, nobody does: the lines are the whole ranking.
+                // The roster ranks integer stakes, ties to the larger key. Start from the top `n`
+                // lines; θ is the N-th integer stake among them. Anyone else in the top `n` has a
+                // stake of at least θ: either a line whose floored worth reaches θ (a range of the
+                // index, which catches ties a line order alone would miss) or an idle bank.
                 let mut candidates: BTreeSet<FinId> = self.rank_index.iter().rev().take(n).map(|&(_, f)| f).collect();
+                let top: Vec<FinId> = candidates.iter().copied().collect();
+                let theta = if top.len() < n { 0 } else { top.iter().map(|&f| self.stake_of(f)).min().unwrap_or(0) };
+                let (t, sh) = self.price_parts();
+                if theta > 0 && t > 0 {
+                    // ⌊line · t / sh⌋ >> fb ≥ θ  ⇔  line ≥ ⌈θ · 2^fb · sh / t⌉.
+                    let need = BigUint::from(theta) << self.opts.total_frac_bits;
+                    let need = (need * BigUint::from(sh) + BigUint::from(t) - 1u32) / BigUint::from(t);
+                    if let Some(lmin) = need.to_u128() {
+                        let more: Vec<FinId> = self.rank_index.range((lmin, 0)..).map(|&(_, f)| f).collect();
+                        candidates.extend(more);
+                    }
+                } else if theta == 0 {
+                    candidates.extend(self.rank_index.iter().map(|&(_, f)| f));
+                }
                 if self.policy.idle_bank_counts && self.opts.kinetic_idle {
-                    // Only idle finalizers at or above the N-th of these can displace one.
-                    let top: Vec<FinId> = candidates.iter().copied().collect();
-                    let theta = if top.len() < n { 0 } else { top.iter().map(|&f| self.stake_of(f)).min().unwrap_or(0) };
-                    let (t, sh) = self.price_parts();
+                    // Only idle finalizers at or above the N-th stake can displace one.
                     self.kinetic.set_price(t, sh);
                     let before = self.kinetic.work;
                     let extra = self.kinetic.at_least((theta as u128) << self.opts.total_frac_bits, &top);
