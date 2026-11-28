@@ -116,7 +116,8 @@ impl Hybrid {
         let minted = if self.sg == 0 {
             self.burned_frac += self.tg;
             self.tg = 0;
-            (value >> self.pf()) << self.share_bits
+            // Proportional even below one zat, so a sub-zat value is not orphaned.
+            mul_div(value, 1 << self.share_bits, 1 << self.pf(), &mut self.wide)
         } else {
             mul_div(value, self.sg, self.tg, &mut self.wide)
         };
@@ -191,7 +192,7 @@ impl Hybrid {
                 fin.g = 0;
             }
         }
-        let minted = if fin.s == 0 { (value_in >> self.pf()).max(1) << self.share_bits } else { mul_div(value_in, fin.s, value, &mut self.wide) };
+        let minted = if fin.s == 0 { mul_div(value_in, 1 << self.share_bits, 1 << self.pf(), &mut self.wide).max(1) } else { mul_div(value_in, fin.s, value, &mut self.wide) };
         fin.s += minted;
         if fin.on_roster {
             fin.t += value_in;
