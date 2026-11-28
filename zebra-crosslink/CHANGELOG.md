@@ -43,6 +43,12 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 
 ### Fixed
 
+- Crosslink's serialized PoW block response cache now defaults to a 32 MiB payload limit,
+  configurable with `network_serialized_block_cache_bytes` in `[state]`. Second-chance
+  eviction favours reused blocks over one-off requests. Zero disables caching; blocks larger
+  than the budget are still served without retention. Metadata and response buffers are extra;
+  this limit does not rate-limit requests or database work
+  ([#291](https://github.com/ShieldedLabs/crosslink_monolith/issues/291)).
 - `get_total_issuance` no longer prints viewing keys or wallet-specific scan results to stdout.
   RPC responses are unchanged.
 - Crosslink refuses a tenderlink decision whose certificate signatures fail verification
