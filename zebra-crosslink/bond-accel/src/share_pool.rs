@@ -22,7 +22,7 @@ use num_traits::ToPrimitive;
 
 use crate::assumptions::*;
 use crate::model::{rank, BondId, FinId, Ledger, Model};
-use crate::policy::{BankEarns, Commission, Dust, Policy, COMMISSION_DIVISOR};
+use crate::policy::{Absence, BankEarns, Commission, Dust, Participation, Policy, COMMISSION_DIVISOR};
 use crate::wide::mul_div;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -70,6 +70,39 @@ impl Fin {
     }
     fn is_empty(&self) -> bool {
         self.bond_shares == 0 && self.bank_shares == 0 && self.bank_zats == 0
+    }
+}
+
+/// The pool after one block's payout: what every historical query at that height reads.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct BlockState {
+    total: u128,
+    shares: u128,
+    burned: u128,
+    burned_frac: u128,
+    /// The roster that block was paid with.
+    roster: Vec<FinId>,
+}
+
+/// Per-height history: one `BlockState` per block, plus each bond's and finalizer's state at
+/// every block that changed it. Every query is a `&self` function of a height, so no query can
+/// change what another returns, whatever the order, batching or timing.
+#[derive(Clone, Debug, Default)]
+pub struct History {
+    blocks: Vec<BlockState>,
+    bond_log: BTreeMap<BondId, Vec<(u32, Option<(u128, FinId)>)>>,
+    fin_log: BTreeMap<FinId, Vec<(u32, Option<Fin>)>>,
+    /// Keys each block touched, so undoing a block truncates exactly its records.
+    touched: Vec<(Vec<BondId>, Vec<FinId>)>,
+}
+
+fn at<T: Copy>(log: Option<&Vec<(u32, Option<T>)>>, h: u32) -> Option<T> {
+    let log = log?;
+    let i = log.partition_point(|&(tag, _)| tag <= h);
+    if i == 0 {
+        None
+    } else {
+        log[i - 1].1
     }
 }
 
@@ -123,6 +156,12 @@ pub struct SharePool {
     /// The most bits the share count and the pool total have needed.
     max_bits: (u32, u32),
     writes: u64,
+    absence: Absence,
+    history: Option<History>,
+    /// Blocks paid so far; changes made during block `n` are tagged `n`.
+    blocks_done: u32,
+    undoing: bool,
+    paid_roster: Vec<FinId>,
     /// Idle finalizers' stake lines, under `kinetic_idle`.
     kinetic: crate::kinetic::Kinetic,
     /// Undo records per block, newest last; `None` when journaling is off.
@@ -134,6 +173,7 @@ impl SharePool {
         assert!(matches!(opts.dust, Dust::ToPool | Dust::Burn), "a share pool keeps dust in the pool or burns it");
         assert!(policy.commission != Commission::PerBondToRosterTarget, "one global pool needs one rate for every bond");
         assert!(policy.compound_period.is_none(), "a share pool compounds every block");
+        assert!(policy.participation != Participation::ForfeitNonSigners, "one global pool needs one rate for every bond");
         let () = ASSUME_VALUES_WITHIN_MAX_MONEY;
         assert!(opts.share_bits <= 76, "zats << share_bits must fit u128 for amounts up to MAX_MONEY (< 2^51)");
         let banks_fit = match opts.banks {
@@ -166,6 +206,11 @@ impl SharePool {
             writes: 0,
             journal: None,
             kinetic: crate::kinetic::Kinetic::new(),
+            absence: Absence::default(),
+            history: None,
+            blocks_done: 0,
+            undoing: false,
+            paid_roster: Vec::new(),
         }
     }
 
@@ -255,6 +300,131 @@ impl SharePool {
         self.log(|me| Undo::Bond(bond, me.bonds.get(&bond).copied()));
     }
 
+    /// Records a bond's state after a change, for historical queries.
+    fn record_bond(&mut self, bond: BondId) {
+        if self.undoing {
+            return;
+        }
+        let (tag, now) = (self.blocks_done, self.bonds.get(&bond).copied());
+        if let Some(h) = self.history.as_mut() {
+            let log = h.bond_log.entry(bond).or_default();
+            match log.last_mut() {
+                Some(last) if last.0 == tag => last.1 = now,
+                _ => {
+                    log.push((tag, now));
+                    h.touched.last_mut().expect("a block is open").0.push(bond);
+                }
+            }
+        }
+    }
+
+    fn record_fin(&mut self, f: FinId) {
+        if self.undoing {
+            return;
+        }
+        let (tag, now) = (self.blocks_done, self.fins.get(&f).copied());
+        if let Some(h) = self.history.as_mut() {
+            let log = h.fin_log.entry(f).or_default();
+            match log.last_mut() {
+                Some(last) if last.0 == tag => last.1 = now,
+                _ => {
+                    log.push((tag, now));
+                    h.touched.last_mut().expect("a block is open").1.push(f);
+                }
+            }
+        }
+    }
+
+    /// Turns on per-height history. Call before the first block.
+    pub fn enable_history(&mut self) {
+        self.history = Some(History { touched: vec![(Vec::new(), Vec::new())], ..History::default() });
+    }
+
+    fn block_state(&self, h: u32) -> Option<&BlockState> {
+        self.history.as_ref()?.blocks.get(h as usize)
+    }
+
+    fn worth_at(&self, shares: u128, b: &BlockState) -> u128 {
+        let (t, s) = (b.total + (self.v_zats << self.fb()), b.shares + self.v_shares);
+        if s == 0 {
+            0
+        } else {
+            mul_div(shares, t, s, &mut 0) >> self.fb()
+        }
+    }
+
+    /// A bond's value after block `h`, if it was active then.
+    pub fn value_at(&self, bond: BondId, h: u32) -> Option<u64> {
+        let b = self.block_state(h)?;
+        let (shares, _) = at(self.history.as_ref()?.bond_log.get(&bond), h)?;
+        Some(u64::try_from(self.worth_at(shares, b)).expect("a bond's value is within MAX_MONEY"))
+    }
+
+    /// A bond's finalizer after block `h`, if it was active then.
+    pub fn target_at(&self, bond: BondId, h: u32) -> Option<FinId> {
+        at(self.history.as_ref()?.bond_log.get(&bond), h).map(|(_, f)| f)
+    }
+
+    /// A finalizer's bank after block `h`.
+    pub fn bank_at(&self, f: FinId, h: u32) -> Option<u64> {
+        let b = self.block_state(h)?;
+        let fin = at(self.history.as_ref()?.fin_log.get(&f), h).unwrap_or_default();
+        Some(u64::try_from(self.worth_at(fin.bank_shares, b)).expect("a bank is within MAX_MONEY") + fin.bank_zats)
+    }
+
+    /// A finalizer's stake (voting power) after block `h`, as `stake_of` computed it then.
+    pub fn stake_at(&self, f: FinId, h: u32) -> Option<u64> {
+        let b = self.block_state(h)?;
+        let fin = at(self.history.as_ref()?.fin_log.get(&f), h).unwrap_or_default();
+        let idle = if self.policy.idle_bank_counts { fin.bank_zats } else { 0 };
+        Some(u64::try_from(self.worth_at(fin.line(), b)).expect("a stake is within MAX_MONEY") + idle)
+    }
+
+    /// The bond-shares part of a finalizer's stake after block `h`: `floor(Σ shares × price)`.
+    pub fn bond_stake_at(&self, f: FinId, h: u32) -> Option<u64> {
+        let b = self.block_state(h)?;
+        let fin = at(self.history.as_ref()?.fin_log.get(&f), h).unwrap_or_default();
+        Some(u64::try_from(self.worth_at(fin.bond_shares, b)).expect("a stake is within MAX_MONEY"))
+    }
+
+    /// The roster block `h` was paid with.
+    pub fn roster_at(&self, h: u32) -> Option<Vec<FinId>> {
+        self.block_state(h).map(|b| b.roster.clone())
+    }
+
+    /// `(held, burned)` after block `h`, as `ledger()` reported it then.
+    pub fn ledger_at(&self, h: u32) -> Option<Ledger> {
+        let b = self.block_state(h)?;
+        let hist = self.history.as_ref()?;
+        let mask = (1u128 << self.fb()) - 1;
+        let banks: u128 = hist.fin_log.keys().filter_map(|&f| at(hist.fin_log.get(&f), h)).map(|x| x.bank_zats as u128).sum();
+        Some(Ledger { held: (b.total >> self.fb()) + banks, burned: b.burned + ((b.burned_frac + (b.total & mask)) >> self.fb()) })
+    }
+
+    /// Every bond active after block `h` (a scan, for tests and explorers).
+    pub fn bonds_at(&self, h: u32) -> Vec<BondId> {
+        let Some(hist) = self.history.as_ref() else { return Vec::new() };
+        hist.bond_log.keys().copied().filter(|&b| at(hist.bond_log.get(&b), h).is_some()).collect()
+    }
+
+    pub fn blocks_recorded(&self) -> u32 {
+        self.history.as_ref().map_or(0, |h| h.blocks.len() as u32)
+    }
+
+    /// The roster the last block was paid with.
+    pub fn paid_roster(&self) -> Vec<FinId> {
+        self.paid_roster.clone()
+    }
+
+    /// Bytes the history holds: per block the scalars and roster, per change a key and state.
+    pub fn history_bytes(&self) -> usize {
+        self.history.as_ref().map_or(0, |h| {
+            h.blocks.iter().map(|b| 16 * 4 + 4 * b.roster.len()).sum::<usize>()
+                + h.bond_log.values().map(|l| l.len() * (4 + 4 + 16 + 4)).sum::<usize>()
+                + h.fin_log.values().map(|l| l.len() * (4 + 4 + 16 + 16 + 8)).sum::<usize>()
+        })
+    }
+
     /// Sets finalizer `f` to `fin` (or removes it), keeping the rank index and idle set in step.
     fn set_fin(&mut self, f: FinId, fin: Option<Fin>) {
         let before = self.fins.get(&f).map_or(0, |x| x.line());
@@ -277,6 +447,7 @@ impl SharePool {
             }
         }
         self.sync_kinetic(f);
+        self.record_fin(f);
     }
 
     /// Turns on undo journaling, keeping at most `depth` blocks.
@@ -305,6 +476,7 @@ impl SharePool {
     /// Reverts the newest block, actions and payout alike.
     pub fn undo_block(&mut self) {
         let record = self.journal.as_mut().and_then(|j| j.pop_back()).expect("a block to undo was recorded");
+        self.undoing = true;
         for undo in record.entries.into_iter().rev() {
             match undo {
                 Undo::Bond(b, Some(old)) => {
@@ -321,6 +493,34 @@ impl SharePool {
         self.shares = record.shares;
         self.burned = record.burned;
         self.roster = record.roster;
+        self.undoing = false;
+        // History: drop the undone block's records (and the open, empty record after it).
+        self.blocks_done -= 1;
+        let tag = self.blocks_done;
+        if let Some(h) = self.history.as_mut() {
+            h.touched.pop();
+            let (bonds, fins) = h.touched.pop().expect("the undone block was recorded");
+            for b in bonds {
+                let log = h.bond_log.get_mut(&b).expect("touched bonds are logged");
+                if log.last().is_some_and(|&(t, _)| t == tag) {
+                    log.pop();
+                }
+                if log.is_empty() {
+                    h.bond_log.remove(&b);
+                }
+            }
+            for f in fins {
+                let log = h.fin_log.get_mut(&f).expect("touched finalizers are logged");
+                if log.last().is_some_and(|&(t, _)| t == tag) {
+                    log.pop();
+                }
+                if log.is_empty() {
+                    h.fin_log.remove(&f);
+                }
+            }
+            h.blocks.pop();
+            h.touched.push((Vec::new(), Vec::new()));
+        }
     }
 
     /// Bytes the journal holds now, at the sizes in `UNDO_*_BYTES`.
@@ -369,6 +569,7 @@ impl SharePool {
             self.idle.remove(&f);
         }
         self.sync_kinetic(f);
+        self.record_fin(f);
     }
 
     fn sync_kinetic(&mut self, f: FinId) {
@@ -526,6 +727,7 @@ impl Model for SharePool {
         self.writes += 2;
         self.log_bond(bond);
         self.bonds.insert(bond, (shares, finalizer));
+        self.record_bond(bond);
         self.update_fin(finalizer, |x| x.bond_shares += shares);
     }
 
@@ -534,6 +736,7 @@ impl Model for SharePool {
         self.writes += 1;
         self.log_bond(bond);
         self.bonds.insert(bond, (shares, to));
+        self.record_bond(bond);
         self.update_fin(from, |x| x.bond_shares -= shares);
         self.update_fin(to, |x| x.bond_shares += shares);
     }
@@ -542,6 +745,7 @@ impl Model for SharePool {
         let () = ASSUME_VALUE_FIXED_AT_UNBOND;
         self.log_bond(bond);
         let (shares, f) = self.bonds.remove(&bond).expect("the workload unbonds only active bonds");
+        self.record_bond(bond);
         self.writes += 2;
         self.update_fin(f, |x| x.bond_shares -= shares);
         self.settle(shares)
@@ -568,8 +772,11 @@ impl Model for SharePool {
 
         let roster = self.compute_roster();
         // Commission weights are the stakes the roster was ranked by, before any bank converts.
+        let absence = self.absence;
+        let signed = |f: &FinId| self.policy.participation == Participation::Ignored || !absence.absent(*f);
         let weights: Vec<(FinId, u128)> = roster
             .iter()
+            .filter(|f| signed(f))
             .map(|&f| (f, if self.policy.commission == Commission::RosterByStake { self.stake_of(f) as u128 } else { 1 }))
             .collect();
         self.convert_banks(&roster);
@@ -608,6 +815,18 @@ impl Model for SharePool {
         self.pay_commission(fp, &weights);
         self.writes += 1;
         self.note_bits();
+        self.paid_roster = roster;
+        if let Some(h) = self.history.as_mut() {
+            h.blocks.push(BlockState {
+                total: self.total,
+                shares: self.shares,
+                burned: self.burned,
+                burned_frac: self.burned_frac,
+                roster: self.paid_roster.clone(),
+            });
+            h.touched.push((Vec::new(), Vec::new()));
+        }
+        self.blocks_done += 1;
     }
 
     fn value(&self, bond: BondId) -> u64 {
@@ -648,6 +867,10 @@ impl Model for SharePool {
 
     fn writes(&self) -> u64 {
         self.writes
+    }
+
+    fn set_absence(&mut self, absence: Absence) {
+        self.absence = absence;
     }
 
     fn counters(&self) -> String {

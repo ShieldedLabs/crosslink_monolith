@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::assumptions::*;
 use crate::model::{rank, BondId, FinId, Ledger, Model};
-use crate::policy::{BankEarns, Commission, Dust, Policy, COMMISSION_DIVISOR};
+use crate::policy::{Absence, BankEarns, Commission, Dust, Participation, Policy, COMMISSION_DIVISOR};
 use crate::wide::mul_div;
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -51,12 +51,13 @@ pub struct Hybrid {
     wide: u64,
     conversions: u64,
     writes: u64,
+    absence: Absence,
 }
 
 impl Hybrid {
     pub fn new(policy: Policy, dust: Dust, share_bits: u32) -> Self {
         assert!(matches!(dust, Dust::ToPool | Dust::Burn), "pools keep dust or burn it");
-        assert!(policy.commission == Commission::PerBondToRosterTarget, "the hybrid is for the per-bond commission rule");
+        assert!(policy.compound_period.is_none(), "the hybrid compounds every block");
         assert!(policy.bank_earns == BankEarns::RosterOnly, "the hybrid holds roster banks in G and idles the rest");
         assert!(share_bits <= 76, "zats << share_bits must fit u128");
         assert!(policy.idle_bank_counts, "the hybrid counts idle banks toward stake");
@@ -76,6 +77,7 @@ impl Hybrid {
             wide: 0,
             conversions: 0,
             writes: 0,
+            absence: Absence::default(),
         }
     }
 
@@ -191,6 +193,30 @@ impl Hybrid {
         u64::try_from(value).expect("a bond's value is within MAX_MONEY")
     }
 
+    /// Divides `fp` over `weights` (signing roster finalizers), minted into their banks as `G`
+    /// shares; dust is burned.
+    fn pay_finalizer_pool(&mut self, fp: u64, weights: &[(FinId, u128)]) {
+        if fp == 0 {
+            return;
+        }
+        let wtotal: u128 = weights.iter().map(|&(_, w)| w).sum();
+        if wtotal == 0 {
+            self.burned += fp as u128;
+            return;
+        }
+        let mut paid = 0u128;
+        for &(f, w) in weights {
+            let c = mul_div(w, fp as u128, wtotal, &mut self.wide);
+            paid += c;
+            let before = self.fins[&f];
+            let mut fin = before;
+            fin.bank_g += self.mint_g(c);
+            self.fins.insert(f, fin);
+            self.reindex(f, before);
+        }
+        self.burned += fp as u128 - paid;
+    }
+
     fn compute_roster(&mut self) -> Vec<FinId> {
         let n = self.policy.roster_n;
         let mut candidates: BTreeSet<FinId> = self.roster.iter().copied().collect();
@@ -276,6 +302,22 @@ impl Model for Hybrid {
         let roster = self.compute_roster();
         self.set_roster(&roster);
 
+        // FU1-style rules split the finalizer pool off the top, weighted by the ranked stakes.
+        let per_bond = self.policy.commission == Commission::PerBondToRosterTarget;
+        let fp = if per_bond { 0 } else { pos_total / COMMISSION_DIVISOR };
+        let absence = self.absence;
+        let missed = |f: &FinId| self.policy.participation != Participation::Ignored && absence.absent(*f);
+        let weights: Vec<(FinId, u128)> = if per_bond {
+            Vec::new()
+        } else {
+            roster
+                .iter()
+                .filter(|f| !missed(f))
+                .map(|&f| (f, if self.policy.commission == Commission::RosterByStake { self.stake_of(f) as u128 } else { 1 }))
+                .collect()
+        };
+        let pos_total = pos_total - fp;
+
         // Earning stake: G (off-roster pools and roster banks) plus the roster pools.
         let earning: u128 = self.tg + roster.iter().map(|f| self.fins[f].t).sum::<u128>();
         let payable = self.policy.payable(pos_total, earning);
@@ -283,6 +325,7 @@ impl Model for Hybrid {
         self.work += 1 + roster.len() as u64;
         if earning == 0 {
             self.burned += payable as u128;
+            self.pay_finalizer_pool(fp, &weights);
             return;
         }
         self.writes += 1;
@@ -296,7 +339,13 @@ impl Model for Hybrid {
             self.burned += dust;
         }
         for (f, share) in shares {
-            let commission = share / COMMISSION_DIVISOR as u128;
+            let missed = self.policy.participation != Participation::Ignored && self.absence.absent(f);
+            if missed && self.policy.participation == Participation::ForfeitNonSigners {
+                // This pool's bonds earn nothing this block: one write, no scan of its bonds.
+                self.burned += share;
+                continue;
+            }
+            let commission = if missed || !per_bond { 0 } else { share / COMMISSION_DIVISOR as u128 };
             let before = self.fins[&f];
             let mut fin = before;
             fin.t += share - commission;
@@ -304,6 +353,7 @@ impl Model for Hybrid {
             self.fins.insert(f, fin);
             self.reindex(f, before);
         }
+        self.pay_finalizer_pool(fp, &weights);
     }
 
     fn value(&self, bond: BondId) -> u64 {
@@ -342,6 +392,10 @@ impl Model for Hybrid {
 
     fn writes(&self) -> u64 {
         self.writes
+    }
+
+    fn set_absence(&mut self, absence: Absence) {
+        self.absence = absence;
     }
 
     fn counters(&self) -> String {

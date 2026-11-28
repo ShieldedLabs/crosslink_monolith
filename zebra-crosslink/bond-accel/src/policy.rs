@@ -50,6 +50,43 @@ pub enum Dust {
     ToPool,
 }
 
+/// What a roster finalizer missing a block's signature changes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Participation {
+    /// Nothing: today's rule.
+    Ignored,
+    /// The finalizer pool is shared only among roster finalizers that signed.
+    CommissionToSigners,
+    /// As `CommissionToSigners`, and bonds aimed at a roster finalizer that did not sign earn
+    /// nothing that block (their share is burned). Their rate then depends on their finalizer.
+    ForfeitNonSigners,
+}
+
+/// Which finalizers missed a block: a deterministic hash of (seed, height, finalizer) below a
+/// threshold, so every model and reference sees the same absences.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct Absence {
+    pub seed: u64,
+    pub height: u32,
+    /// Probability of absence, per million.
+    pub per_million: u32,
+}
+
+impl Absence {
+    pub fn absent(&self, f: u32) -> bool {
+        if self.per_million == 0 {
+            return false;
+        }
+        // SplitMix64 over the three inputs.
+        let mut x = self.seed ^ ((self.height as u64) << 32) ^ f as u64;
+        x = x.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        x ^= x >> 31;
+        (x % 1_000_000) < self.per_million as u64
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Policy {
     /// The active roster's size, `active_roster_max_n`.
@@ -69,15 +106,16 @@ pub struct Policy {
     /// rewards accrue to a pending balance that earns nothing; at the period's end they join its
     /// principal. Every bond earns for exactly the blocks it was present (time-weighted).
     pub compound_period: Option<u32>,
+    pub participation: Participation,
 }
 
 impl Policy {
     /// The rule from FeaturenetUpgrade1 on.
     pub const FU1: Policy =
-        Policy { roster_n: 12, commission: Commission::RosterByStake, bank_earns: BankEarns::RosterOnly, rate_cap: None, min_stake: None, idle_bank_counts: true, compound_period: None };
+        Policy { roster_n: 12, commission: Commission::RosterByStake, bank_earns: BankEarns::RosterOnly, rate_cap: None, min_stake: None, idle_bank_counts: true, compound_period: None, participation: Participation::Ignored };
     /// The rule before FeaturenetUpgrade1.
     pub const LEGACY: Policy =
-        Policy { roster_n: 12, commission: Commission::PerBondToRosterTarget, bank_earns: BankEarns::RosterOnly, rate_cap: None, min_stake: None, idle_bank_counts: true, compound_period: None };
+        Policy { roster_n: 12, commission: Commission::PerBondToRosterTarget, bank_earns: BankEarns::RosterOnly, rate_cap: None, min_stake: None, idle_bank_counts: true, compound_period: None, participation: Participation::Ignored };
 
     /// How much of `pool` the earners are paid when `earning` zats earn; the rest is burned.
     pub fn payable(&self, pool: u64, earning: u128) -> u64 {
@@ -114,6 +152,11 @@ impl Policy {
         }
         if let Some(p) = self.compound_period {
             label += &format!("/compound-every-{p}");
+        }
+        match self.participation {
+            Participation::Ignored => {}
+            Participation::CommissionToSigners => label += "/commission-to-signers",
+            Participation::ForfeitNonSigners => label += "/forfeit-non-signers",
         }
         label
     }

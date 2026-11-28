@@ -40,6 +40,7 @@ pub fn trace_with(r: &mut dyn Ideal, blocks: &[Block], check_every: u32) -> Trac
                 Action::Unbond { bond } | Action::Burn { bond } => removals.push(r.remove(bond)),
             }
         }
+        r.set_absence(block.absence);
         r.pay(block.pos_total);
         if (h as u32 + 1) % check_every == 0 {
             rosters.push((r.roster(), r.stakes()));
@@ -137,6 +138,7 @@ fn run_inner(model: &mut dyn Model, blocks: &[Block], trace: &Trace, roster_n: u
                 Action::Burn { bond } => removed.push((bond, model.burn(bond), true)),
             }
         }
+        model.set_absence(block.absence);
         model.pay(block.pos_total);
         elapsed += t.elapsed().as_secs_f64();
         issued += block.pos_total as u128;

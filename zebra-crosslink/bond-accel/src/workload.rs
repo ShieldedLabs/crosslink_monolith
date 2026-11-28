@@ -22,6 +22,8 @@ pub struct Block {
     pub pos_total: u64,
     /// Zats this block's PoS share burned before reaching any model (a payout gate).
     pub gated: u64,
+    /// Which roster finalizers missed this block.
+    pub absence: crate::policy::Absence,
 }
 
 #[derive(Clone, Debug)]
@@ -55,6 +57,25 @@ pub struct Spec {
     /// One bond of this many zats that retargets to a brand-new finalizer every block: each
     /// one it lands on joins the roster for a block, gets commission, and leaves an idle bank.
     pub cycler: Option<u64>,
+    /// How the PoS total varies from block to block (independent of any bond).
+    pub pos_pattern: PosPattern,
+    /// Each roster finalizer misses each block with this probability, per million.
+    pub absent_per_million: u32,
+}
+
+/// Per-block variation of the PoS total. Drawn from its own random stream, so presets with a
+/// constant total generate exactly the blocks they did before patterns existed.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PosPattern {
+    Constant,
+    /// Uniform in [0, 2) times the base: fee noise.
+    Noise,
+    /// 1% of blocks pay 100 times the base (fee spikes), the rest the base.
+    Spikes,
+    /// The base halves at each quarter of the run.
+    Halvings,
+    /// 90% of blocks pay nothing, the rest ten times the base (gated payouts that bunch up).
+    Sparse,
 }
 
 /// About one block's PoS share at 25 s spacing after the second halving: 3.125 ZEC per 75 s,
@@ -83,6 +104,8 @@ impl Spec {
             lone_first: None,
             hoppers: 0,
             cycler: None,
+            pos_pattern: PosPattern::Constant,
+            absent_per_million: 0,
         }
     }
 
@@ -98,6 +121,13 @@ impl Spec {
             Spec { blocks: len(2_000), retargets_per_block: 20.0, ..Spec::base("retarget-storm") },
             Spec { blocks: len(2_000), hoppers: 30, ..Spec::base("hoppers") },
             Spec { blocks: len(2_000), cycler: Some(10_000_000_000_000), ..Spec::base("roster-cycler") },
+            Spec { blocks: len(2_000), pos_pattern: PosPattern::Noise, ..Spec::base("pos-noise") },
+            Spec { blocks: len(2_000), pos_pattern: PosPattern::Spikes, ..Spec::base("pos-spikes") },
+            Spec { blocks: len(2_000), pos_pattern: PosPattern::Halvings, ..Spec::base("pos-halvings") },
+            Spec { blocks: len(2_000), pos_pattern: PosPattern::Sparse, ..Spec::base("pos-sparse") },
+            Spec { blocks: len(2_000), pos_pattern: PosPattern::Spikes, denom_exp: (0, 13), ..Spec::base("pos-spikes-whale-dust") },
+            Spec { blocks: len(2_000), absent_per_million: 200_000, ..Spec::base("absences") },
+            Spec { blocks: len(2_000), absent_per_million: 200_000, finalizers: 300, zipf: 0.0, ..Spec::base("absences-flat") },
             Spec { blocks: len(2_000), finalizers: 300, zipf: 0.0, ..Spec::base("finalizer-per-bond") },
             Spec { blocks: len(2_000), slash_every: Some(len(400)), ..Spec::base("slashes") },
             Spec { blocks: len(2_000), lump_every: Some(len(100)), ..Spec::base("lump-payouts") },
@@ -144,6 +174,7 @@ impl Spec {
         let mut active: Vec<(BondId, FinId)> = Vec::new();
         let mut next_bond: BondId = 0;
         let mut pending_lump = 0u64;
+        let mut pos_rng = ChaCha20Rng::seed_from_u64(self.seed ^ 0x9e37_79b9_7f4a_7c15);
         let mut blocks = Vec::with_capacity(self.blocks as usize);
         for h in 0..self.blocks {
             let mut actions = Vec::new();
@@ -207,19 +238,39 @@ impl Spec {
                     });
                 }
             }
+            let base = match self.pos_pattern {
+                PosPattern::Constant => self.pos_total,
+                PosPattern::Noise => (self.pos_total as f64 * pos_rng.gen_range(0.0..2.0)) as u64,
+                PosPattern::Spikes => {
+                    if pos_rng.gen::<f64>() < 0.01 {
+                        self.pos_total * 100
+                    } else {
+                        self.pos_total
+                    }
+                }
+                PosPattern::Halvings => self.pos_total >> (4 * h / self.blocks.max(1)),
+                PosPattern::Sparse => {
+                    if pos_rng.gen::<f64>() < 0.1 {
+                        self.pos_total * 10
+                    } else {
+                        0
+                    }
+                }
+            };
             let (pos_total, gated) = if rng.gen::<f64>() < self.gate_burn {
-                (0, self.pos_total)
+                (0, base)
             } else if let Some(n) = self.lump_every {
-                pending_lump += self.pos_total;
+                pending_lump += base;
                 if (h + 1) % n == 0 {
                     (std::mem::take(&mut pending_lump), 0)
                 } else {
                     (0, 0)
                 }
             } else {
-                (self.pos_total, 0)
+                (base, 0)
             };
-            blocks.push(Block { actions, pos_total, gated });
+            let absence = crate::policy::Absence { seed: self.seed, height: h, per_million: self.absent_per_million };
+            blocks.push(Block { actions, pos_total, gated, absence });
         }
         blocks
     }

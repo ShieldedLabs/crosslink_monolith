@@ -21,7 +21,7 @@ use num_traits::{ToPrimitive, Zero};
 
 use crate::assumptions::*;
 use crate::model::{rank, BondId, FinId, Ledger, Model};
-use crate::policy::{BankEarns, Commission, Policy, COMMISSION_DIVISOR};
+use crate::policy::{Absence, BankEarns, Commission, Participation, Policy, COMMISSION_DIVISOR};
 use crate::wide::mul_div;
 
 pub const FRAC: u32 = 96;
@@ -55,6 +55,7 @@ pub struct F1 {
     work: u64,
     wide: u64,
     writes: u64,
+    absence: Absence,
 }
 
 impl F1 {
@@ -62,6 +63,7 @@ impl F1 {
         let period = policy.compound_period.expect("the F1 model compounds once per period");
         assert!(policy.bank_earns == BankEarns::Always, "this model treats every bank as an earning virtual bond");
         assert!(policy.commission != Commission::PerBondToRosterTarget, "one accumulator needs one rate");
+        assert!(policy.participation != Participation::ForfeitNonSigners, "one accumulator needs one rate");
         F1 {
             policy,
             period,
@@ -76,6 +78,7 @@ impl F1 {
             work: 0,
             wide: 0,
             writes: 0,
+            absence: Absence::default(),
         }
     }
 
@@ -202,8 +205,11 @@ impl Model for F1 {
             self.period_pot += payable as u128;
         }
 
+        let absence = self.absence;
+        let signed = |f: &FinId| self.policy.participation == Participation::Ignored || !absence.absent(*f);
         let weights: Vec<(FinId, u128)> = roster
             .iter()
+            .filter(|f| signed(f))
             .map(|f| (*f, if self.policy.commission == Commission::RosterByStake { stakes[f] as u128 } else { 1 }))
             .collect();
         let wtotal: u128 = weights.iter().map(|&(_, w)| w).sum();
@@ -255,5 +261,9 @@ impl Model for F1 {
 
     fn writes(&self) -> u64 {
         self.writes
+    }
+
+    fn set_absence(&mut self, absence: Absence) {
+        self.absence = absence;
     }
 }
