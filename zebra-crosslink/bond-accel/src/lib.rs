@@ -27,4 +27,4 @@ pub mod wide;
 pub mod workload;
 
 pub use model::{BondId, FinId, Model};
-pub use policy::{BankEarns, Commission, Dust, Policy};
+pub use policy::{Absence, BankEarns, Commission, Dust, Participation, Policy};

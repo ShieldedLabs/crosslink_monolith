@@ -18,7 +18,7 @@ fn lumped(blocks: &[Block], period: u32) -> Vec<Block> {
         .map(|(h, b)| {
             pot += b.pos_total;
             let pos_total = if (h as u32 + 1) % period == 0 { std::mem::take(&mut pot) } else { 0 };
-            Block { actions: b.actions.clone(), pos_total, gated: b.gated }
+            Block { actions: b.actions.clone(), pos_total, gated: b.gated, absence: b.absence }
         })
         .collect()
 }

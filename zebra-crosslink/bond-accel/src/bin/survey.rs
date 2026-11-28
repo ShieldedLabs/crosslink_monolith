@@ -12,7 +12,7 @@ use bond_accel::index::Index;
 use bond_accel::runner::{self, Report};
 use bond_accel::share_pool::{BankRep, Options, SharePool};
 use bond_accel::workload::Spec;
-use bond_accel::{BankEarns, Commission, Dust, Model, Policy};
+use bond_accel::{BankEarns, Commission, Dust, Model, Participation, Policy};
 
 fn models(policy: Policy, set: &str) -> Vec<Box<dyn Model>> {
     let per_bond = policy.commission == Commission::PerBondToRosterTarget;
@@ -69,6 +69,37 @@ fn models(policy: Policy, set: &str) -> Vec<Box<dyn Model>> {
                 policy,
                 Options { commission_in_shares: true, total_frac_bits: frac, ..Options::new(40, Dust::Burn, banks) },
             )));
+        }
+    }
+    if set == "participation" {
+        let cis = |o: Options| Options { commission_in_shares: true, ..o };
+        let forfeit = policy.participation == Participation::ForfeitNonSigners;
+        m.push(Box::new(Eager::new(policy, Dust::ToBiggest)));
+        m.push(Box::new(Eager::new(policy, Dust::Burn)));
+        if per_bond || (forfeit && !always) {
+            m.push(Box::new(Hybrid::new(policy, Dust::Burn, 40)));
+        }
+        if !per_bond && !forfeit {
+            let banks = if always { BankRep::Shares } else { BankRep::RosterShares };
+            m.push(Box::new(SharePool::new(policy, Options { kinetic_idle: !always, ..cis(Options::new(40, Dust::Burn, banks)) })));
+        }
+    }
+    if set == "variable" {
+        let cis = |o: Options| Options { commission_in_shares: true, ..o };
+        if policy.compound_period.is_some() {
+            m.push(Box::new(F1::new(policy)));
+        } else if per_bond {
+            m.push(Box::new(Eager::new(policy, Dust::ToBiggest)));
+            m.push(Box::new(Hybrid::new(policy, Dust::Burn, 40)));
+        } else if always {
+            m.push(Box::new(Eager::new(policy, Dust::ToBiggest)));
+            m.push(Box::new(SharePool::new(policy, cis(Options::new(40, Dust::Burn, BankRep::Shares)))));
+            m.push(Box::new(SharePool::new(policy, Options { total_frac_bits: 32, ..cis(Options::new(64, Dust::Burn, BankRep::Shares)) })));
+        } else {
+            m.push(Box::new(Eager::new(policy, Dust::ToBiggest)));
+            m.push(Box::new(SharePool::new(policy, Options { kinetic_idle: true, ..cis(Options::new(40, Dust::Burn, BankRep::RosterShares)) })));
+            m.push(Box::new(SharePool::new(policy, Options { kinetic_idle: true, total_frac_bits: 32, ..cis(Options::new(64, Dust::Burn, BankRep::RosterShares)) })));
+            m.push(Box::new(Index::new(policy, Dust::Burn, 64)));
         }
     }
     if set == "kinetic" && !per_bond && policy.bank_earns == BankEarns::RosterOnly {
@@ -128,6 +159,11 @@ fn policies(which: &str) -> Vec<Policy> {
         ("fu1-min", Policy { min_stake: Some(100_000_000), ..Policy::FU1 }),
         ("fu1-idle-uncounted", Policy { idle_bank_counts: false, ..Policy::FU1 }),
         ("always-period100", Policy { compound_period: Some(100), ..always }),
+        ("fu1-signers", Policy { participation: Participation::CommissionToSigners, ..Policy::FU1 }),
+        ("always-signers", Policy { participation: Participation::CommissionToSigners, ..always }),
+        ("fu1-forfeit", Policy { participation: Participation::ForfeitNonSigners, ..Policy::FU1 }),
+        ("legacy-signers", Policy { participation: Participation::CommissionToSigners, ..Policy::LEGACY }),
+        ("legacy-forfeit", Policy { participation: Participation::ForfeitNonSigners, ..Policy::LEGACY }),
         ("always-period10", Policy { compound_period: Some(10), ..always }),
     ];
     all.into_iter().filter(|(n, _)| which == "all" || which.split(',').any(|w| w == *n)).map(|(_, p)| p).collect()

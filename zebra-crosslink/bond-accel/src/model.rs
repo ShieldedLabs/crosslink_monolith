@@ -26,6 +26,11 @@ pub trait Model {
     fn burn(&mut self, bond: BondId) -> u64;
     /// Pays one block's PoS total.
     fn pay(&mut self, pos_total: u64);
+    /// Which roster finalizers missed the next block's signature. Models that do not implement
+    /// a participation rule ignore it.
+    fn set_absence(&mut self, absence: crate::policy::Absence) {
+        let _ = absence;
+    }
 
     /// An active bond's value now.
     fn value(&self, bond: BondId) -> u64;

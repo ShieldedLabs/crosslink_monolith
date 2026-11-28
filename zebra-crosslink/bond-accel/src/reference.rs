@@ -10,7 +10,7 @@ use num_bigint::BigUint;
 use num_traits::{ToPrimitive, Zero};
 
 use crate::model::{BondId, FinId};
-use crate::policy::{BankEarns, Commission, Policy, COMMISSION_DIVISOR};
+use crate::policy::{Absence, BankEarns, Commission, Participation, Policy, COMMISSION_DIVISOR};
 
 pub const FRAC_BITS: u32 = 192;
 
@@ -43,6 +43,9 @@ pub trait Ideal {
     /// Removes the bond (unbond or burn) and returns its exact value.
     fn remove(&mut self, bond: BondId) -> Exact;
     fn pay(&mut self, pos_total: u64);
+    fn set_absence(&mut self, absence: crate::policy::Absence) {
+        let _ = absence;
+    }
     fn value(&self, bond: BondId) -> Exact;
     fn bank(&self, finalizer: FinId) -> Exact;
     fn bond_ids(&self) -> Vec<BondId>;
@@ -61,6 +64,7 @@ pub struct Reference {
     pending: BTreeMap<BondId, BigUint>,
     bank_pending: BTreeMap<FinId, BigUint>,
     height: u64,
+    absence: Absence,
 }
 
 fn fixed(zats: u64) -> BigUint {
@@ -69,7 +73,7 @@ fn fixed(zats: u64) -> BigUint {
 
 impl Reference {
     pub fn new(policy: Policy) -> Self {
-        Reference { policy, bonds: BTreeMap::new(), banks: BTreeMap::new(), last_roster: BTreeSet::new(), pending: BTreeMap::new(), bank_pending: BTreeMap::new(), height: 0 }
+        Reference { policy, bonds: BTreeMap::new(), banks: BTreeMap::new(), last_roster: BTreeSet::new(), pending: BTreeMap::new(), bank_pending: BTreeMap::new(), height: 0, absence: Absence::default() }
     }
 
     pub fn create(&mut self, bond: BondId, amount: u64, finalizer: FinId) {
@@ -142,6 +146,10 @@ impl Reference {
         let roster = self.roster();
         let in_roster: BTreeSet<FinId> = roster.iter().copied().collect();
         self.last_roster = in_roster.clone();
+        let absence = self.absence;
+        let participation = self.policy.participation;
+        let missed = move |f: &FinId| participation != Participation::Ignored && in_roster.contains(f) && absence.absent(*f);
+        let in_roster: BTreeSet<FinId> = roster.iter().copied().collect();
         let total_fixed = fixed(pos_total);
         let (earner_pool, finalizer_pool) = match self.policy.commission {
             Commission::PerBondToRosterTarget => (total_fixed, BigUint::zero()),
@@ -177,7 +185,10 @@ impl Reference {
             let mut commissions: Vec<(FinId, BigUint)> = Vec::new();
             for (b, (amount, f)) in self.bonds.iter_mut() {
                 let reward = &*amount * &earner_pool / &total;
-                let kept = if self.policy.commission == Commission::PerBondToRosterTarget && in_roster.contains(f) {
+                if participation == Participation::ForfeitNonSigners && missed(f) {
+                    continue;
+                }
+                let kept = if self.policy.commission == Commission::PerBondToRosterTarget && in_roster.contains(f) && !missed(f) {
                     let commission = &reward / COMMISSION_DIVISOR;
                     commissions.push((*f, commission.clone()));
                     reward - commission
@@ -210,6 +221,7 @@ impl Reference {
         if self.policy.commission != Commission::PerBondToRosterTarget {
             let weights: Vec<(FinId, BigUint)> = roster
                 .iter()
+                .filter(|f| !missed(f))
                 .map(|f| (*f, if self.policy.commission == Commission::RosterByStake { stakes[f].clone() } else { BigUint::from(1u8) }))
                 .collect();
             let wtotal: BigUint = weights.iter().map(|(_, w)| w).sum();
@@ -251,6 +263,9 @@ impl Ideal for Reference {
     }
     fn pay(&mut self, pos_total: u64) {
         Reference::pay(self, pos_total)
+    }
+    fn set_absence(&mut self, absence: Absence) {
+        self.absence = absence;
     }
     fn value(&self, bond: BondId) -> Exact {
         Reference::value(self, bond)

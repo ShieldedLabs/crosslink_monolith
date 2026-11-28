@@ -15,7 +15,7 @@ use num_traits::Zero;
 
 use crate::assumptions::*;
 use crate::model::{BondId, FinId};
-use crate::policy::{BankEarns, Commission, Policy, COMMISSION_DIVISOR};
+use crate::policy::{Absence, BankEarns, Commission, Participation, Policy, COMMISSION_DIVISOR};
 use crate::reference::{Exact, Ideal, FRAC_BITS};
 
 fn fixed(zats: u64) -> BigUint {
@@ -38,14 +38,16 @@ pub struct FastReference {
     bonds: BTreeMap<BondId, (BigUint, FinId)>,
     fins: BTreeMap<FinId, Fin>,
     roster: Vec<FinId>,
+    absence: Absence,
 }
 
 impl FastReference {
     pub fn new(policy: Policy) -> Self {
         assert!(policy.commission != Commission::PerBondToRosterTarget, "the legacy rule's rate depends on the bond's finalizer");
         assert!(policy.compound_period.is_none(), "the fast reference compounds every block");
+        assert!(policy.participation != Participation::ForfeitNonSigners, "forfeiting makes a bond's rate depend on its finalizer");
         let () = ASSUME_UNIFORM_RATE_ACROSS_BONDS;
-        FastReference { policy, e: BigUint::zero(), s: BigUint::zero(), bonds: BTreeMap::new(), fins: BTreeMap::new(), roster: Vec::new() }
+        FastReference { policy, e: BigUint::zero(), s: BigUint::zero(), bonds: BTreeMap::new(), fins: BTreeMap::new(), roster: Vec::new(), absence: Absence::default() }
     }
 
     fn worth(&self, shares: &BigUint) -> BigUint {
@@ -130,8 +132,10 @@ impl Ideal for FastReference {
     fn pay(&mut self, pos_total: u64) {
         let roster = self.roster();
         // Commission weights are the stakes the roster was ranked by, before any bank converts.
+        let signed = |f: &FinId| self.policy.participation == Participation::Ignored || !self.absence.absent(*f);
         let weights: Vec<(FinId, BigUint)> = roster
             .iter()
+            .filter(|f| signed(f))
             .map(|&f| (f, if self.policy.commission == Commission::RosterByStake { self.stake(f) } else { BigUint::from(1u8) }))
             .collect();
         self.convert(&roster);
@@ -163,6 +167,10 @@ impl Ideal for FastReference {
                 }
             }
         }
+    }
+
+    fn set_absence(&mut self, absence: Absence) {
+        self.absence = absence;
     }
 
     fn value(&self, bond: BondId) -> Exact {

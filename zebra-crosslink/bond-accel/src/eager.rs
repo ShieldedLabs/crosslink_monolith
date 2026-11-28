@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::model::{rank, BondId, FinId, Ledger, Model};
-use crate::policy::{BankEarns, Commission, Dust, Policy, COMMISSION_DIVISOR};
+use crate::policy::{Absence, BankEarns, Commission, Dust, Participation, Policy, COMMISSION_DIVISOR};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Earner {
@@ -28,13 +28,14 @@ pub struct Eager {
     work: u64,
     last_roster: BTreeSet<FinId>,
     writes: u64,
+    absence: Absence,
 }
 
 impl Eager {
     pub fn new(policy: Policy, dust: Dust) -> Self {
         assert!(dust != Dust::ToPool, "an eager model has no pool to leave dust in");
         assert!(policy.compound_period.is_none(), "the eager model compounds every block");
-        Eager { policy, dust, bonds: BTreeMap::new(), banks: BTreeMap::new(), ever_created: 0, burned: 0, work: 0, last_roster: BTreeSet::new(), writes: 0 }
+        Eager { policy, dust, bonds: BTreeMap::new(), banks: BTreeMap::new(), ever_created: 0, burned: 0, work: 0, last_roster: BTreeSet::new(), writes: 0, absence: Absence::default() }
     }
 
     fn stake_map(&self) -> BTreeMap<FinId, u64> {
@@ -106,6 +107,11 @@ impl Model for Eager {
         let roster = rank(stakes.iter().map(|(&f, &s)| (f, s)).collect(), self.policy.roster_n);
         let in_roster: BTreeSet<FinId> = roster.iter().copied().collect();
         self.last_roster = in_roster.clone();
+        let absence = self.absence;
+        let participation = self.policy.participation;
+        let roster_set = in_roster.clone();
+        let missed = move |f: &FinId| participation != Participation::Ignored && roster_set.contains(f) && absence.absent(*f);
+        let forfeits = |f: &FinId| participation == Participation::ForfeitNonSigners && missed(f);
 
         let (earner_pool, finalizer_pool) = match self.policy.commission {
             Commission::PerBondToRosterTarget => (pos_total, 0),
@@ -139,9 +145,13 @@ impl Model for Eager {
             for (&(earner, _), &reward) in earners.iter().zip(&rewards) {
                 match earner {
                     Earner::Bond(b) => {
-                        let (amount, f) = self.bonds.get_mut(&b).expect("earners lists active bonds");
-                        let f = *f;
-                        let commission = if self.policy.commission == Commission::PerBondToRosterTarget && in_roster.contains(&f) {
+                        let f = self.bonds[&b].1;
+                        if forfeits(&f) {
+                            self.burned += reward as u128;
+                            continue;
+                        }
+                        let (amount, _) = self.bonds.get_mut(&b).expect("earners lists active bonds");
+                        let commission = if self.policy.commission == Commission::PerBondToRosterTarget && in_roster.contains(&f) && !missed(&f) {
                             reward / COMMISSION_DIVISOR
                         } else {
                             0
@@ -159,6 +169,7 @@ impl Model for Eager {
         if self.policy.commission != Commission::PerBondToRosterTarget {
             let weights: Vec<(FinId, u64)> = roster
                 .iter()
+                .filter(|f| !missed(f))
                 .map(|f| (*f, if self.policy.commission == Commission::RosterByStake { stakes[f] } else { 1 }))
                 .collect();
             if weights.iter().all(|&(_, w)| w == 0) {
@@ -197,5 +208,9 @@ impl Model for Eager {
 
     fn writes(&self) -> u64 {
         self.writes
+    }
+
+    fn set_absence(&mut self, absence: Absence) {
+        self.absence = absence;
     }
 }
