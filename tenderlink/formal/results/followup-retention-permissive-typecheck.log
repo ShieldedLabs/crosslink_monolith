@@ -1,0 +1,6 @@
+2026-11-29T18:44:53Z
+TYPECHECK retention_permissive.qnt
+TYPECHECK retention_permissive_tests.qnt
+TYPECHECK retention_permissive_continuations.qnt
+PASS all three one-sided-retention Quint files
+2026-11-29T18:45:05Z

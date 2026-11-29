@@ -1,0 +1,15 @@
+'RetentionPermissiveOracle.erase_valid_iff' depends on axioms: [propext]
+'RetentionPermissiveOracle.erase_idempotent' does not depend on any axioms
+'RetentionPermissiveOracle.erasure_satisfies_strong_oracle' depends on axioms: [propext]
+'RetentionPermissiveOracle.two_sided_is_included' does not depend on any axioms
+'RetentionPermissiveOracle.strong_verdict_unchanged' depends on axioms: [propext]
+'RetentionPermissiveOracle.callback_guard_preserved' does not depend on any axioms
+'RetentionPermissiveOracle.eraseBody_identity' does not depend on any axioms
+'RetentionPermissiveOracle.body_valid_guard_preserved' depends on axioms: [propext]
+'RetentionPermissiveOracle.callback_update_commutes' does not depend on any axioms
+'RetentionPermissiveOracle.resolve_commutes' depends on axioms: [propext, Quot.sound]
+'RetentionPermissiveOracle.metadata_unchanged' does not depend on any axioms
+'RetentionPermissiveOracle.publication_fence_preserved' does not depend on any axioms
+'RetentionPermissiveOracle.false_negative_is_genuinely_added' depends on axioms: [propext]
+'RetentionPermissiveOracle.invalid_body_cannot_get_valid' depends on axioms: [propext]
+'RetentionPermissiveOracle.repaired_valid_is_not_erased' does not depend on any axioms

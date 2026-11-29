@@ -81,6 +81,16 @@ not guaranteed. Old formal proof inputs/results are unchanged and keep their
 original scope. Failed compilation, suite failures and timeout output are retained,
 not counted as passes.
 
+### Additional verification after host remediation
+
+The additive [one-sided retained-body model](RETENTION_PERMISSIVE.md) now allows
+false `Invalid` results while keeping sound `Valid`, all publication guards and
+the original physical bounds. Its **25 deterministic Quint cases**, **10,000
+sampled traces**, **1,000 actual-prefix continuations**, six transform self-tests
+and **15 local Lean oracle/erasure results** pass. The original retained-state
+model and its historical results remain unchanged. This extension does **not**
+claim complete combined induction, full transition simulation or Rust refinement.
+
 ## Extended investigation — completed checks
 
 | Evidence | Result and exact claim boundary |

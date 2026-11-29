@@ -1,0 +1,10 @@
+2026-11-29T18:41:19Z
+Two actual-prefix continuations,500 samples each,100 additional transitions,seed292931
+
+  retention_permissive_continuations
+    ok publishedDecisionContinuationTest passed 500 test(s)
+    ok falseInvalidCallbackContinuationTest passed 500 test(s)
+
+  2 passing (10385ms)
+EXITCODE 0
+2026-11-29T18:41:34Z

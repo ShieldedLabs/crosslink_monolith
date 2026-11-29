@@ -1,0 +1,35 @@
+2026-11-29T18:46:05Z
+Issue428 additive one-sided retained-body verification
+Baseline 7864220dc101683fea8203b50399764fe64e9058
+v25.8.1
+Python 3.14.3
+0.35.0
+Lean (version 4.19.0, x86_64-unknown-linux-gnu, commit 6caaee842e94, Release)
+92c3d35b5bfaa5e0fea413a775d504cf46cd95e1345df61c2274f76779e7e023  /var/tmp/d28-unbounded-20261129/tenderlink/formal/results/unbounded-toolchain/lean-4.19.0-linux/bin/lean
+e9ddf0b63e9275b8684fb5b3a12f1f3e960851610260853ece9ffdea6c0857c0  /home/sam/.quint/rust-evaluator-v0.8.0/quint_evaluator
+ee3a5f1340e8833a28662fc1596150cef2f2c892411554fe1a8add4d9106018c  retention.qnt
+281ed7d3b678befb1030c1ba5544760ab3392663db7fe53bc82e68b851d1b1ce  retention_permissive.qnt
+7883c4da79328b4d52a15c4d9bf45ec4de529e58d2aa4594cf50b3c46f645b90  retention_permissive_prepare.py
+1c75213de444f1a28b4982bde6e66f7eeba239063c83c352f98e354d227e3f0a  retention_permissive_prepare_test.py
+b10b41fdd819137e1b318205552706999d610ad3314ea12f88b17606119254f9  retention_permissive_tests.qnt
+9883e5d14346d073d1c729d17993645d8fc18b874709ab5fe2afee94c094fd66  retention_permissive_continuations.qnt
+0b80fb954b43937fb681fc9e352ccfc6c073579b3199a768c333be75f6f49851  retention_permissive_oracle.lean
+
+Current transform recheck after disabling Python bytecode output
+source_sha256=ee3a5f1340e8833a28662fc1596150cef2f2c892411554fe1a8add4d9106018c
+model_sha256=281ed7d3b678befb1030c1ba5544760ab3392663db7fe53bc82e68b851d1b1ce
+PASS: exact generated model; only oracle expression and module names changed
+......
+----------------------------------------------------------------------
+Ran 6 tests in 0.002s
+
+OK
+
+Exact completed commands (all from tenderlink/formal)
+npm run test:retention-permissive
+for f in retention_permissive.qnt retention_permissive_tests.qnt retention_permissive_continuations.qnt; do ./node_modules/.bin/quint typecheck "$f"; done
+flock -s -w120 /home/sam/.cache/serenum_release/memory-perf.lock timeout -k15s 600s env NODE_OPTIONS=--max-old-space-size=512 ./node_modules/.bin/quint run retention_permissive.qnt --main retention_permissive_ok --invariant safety --max-samples 10000 --max-steps 150 --n-threads 2 --seed 292930 --verbosity 1
+flock -s -w120 /home/sam/.cache/serenum_release/memory-perf.lock timeout -k15s 600s env NODE_OPTIONS=--max-old-space-size=512 ./node_modules/.bin/quint test retention_permissive_continuations.qnt --main retention_permissive_continuations --match '(publishedDecision|falseInvalidCallback)ContinuationTest$' --max-samples 500 --seed 292931 --verbosity 1
+flock -s -w120 /home/sam/.cache/serenum_release/memory-perf.lock timeout -k5s 60s /var/tmp/d28-unbounded-20261129/tenderlink/formal/results/unbounded-toolchain/lean-4.19.0-linux/bin/lean --trust=0 retention_permissive_oracle.lean
+All completed successfully; raw logs retain the actual test/proof output. Node/Rust evaluator/Lean correctness, model adequacy and hardware remain trusted. No original protocol model or production Rust was changed; no network/deployment was exercised. Sampling and local Lean lemmas are not combined induction or full transition simulation.
+2026-11-29T18:46:06Z
