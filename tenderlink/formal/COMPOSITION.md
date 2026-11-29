@@ -2,8 +2,12 @@
 
 ## Result and scope
 
-**Conditional composition is supported; end-to-end host refinement is not proved.**
-The new `composition.qnt` checks two heights, three possible contexts, and
+**Conditional arbitrary-height composition is now a Lean theorem; end-to-end
+host refinement is not proved.** `composition_unbounded.lean` derives authorized
+context uniqueness by induction on `Nat` height and instantiates its local
+agreement premise with `D28.weighted_agreement` from `unbounded_protocol.lean`.
+It does not assume unique context per height or global agreement. The separate
+`composition.qnt` checks two heights, three possible contexts, and
 completely disjoint adjacent rosters. Prefix-authenticated adoption preserves
 certificate agreement without any adjacent-roster overlap. Removing that
 adoption premise permits an abstract fork even though each roster separately
@@ -140,11 +144,97 @@ a concrete bounded-storage obligation, not a universal minimal BFT axiom.
 Start with an agreed authenticated genesis/checkpoint prefix. Its deterministic
 state/configuration rule gives one interpretation for height h. Apply the
 fixed-height agreement theorem to that interpretation. The decided bytes and
-therefore the deterministic successor configuration agree. Repeat. For valid
-CHAIN extension, add sound parent/application validation at each step. Neither
-induction needs adjacent-roster overlap; both need the authorization/state
-function to be genuinely unique. This prose induction is not mechanically
-linked to Rust by the small composition model.
+therefore the deterministic successor configuration agree. Repeat. This height
+induction is now machine-checked in `composition_unbounded.lean` (details below).
+For valid CHAIN extension, additionally require sound parent/application
+validation at each step. Neither claim needs adjacent-roster overlap. The Lean
+proof is an abstract composition theorem, not a Rust/host refinement.
+
+## Unbounded Lean composition theorem
+
+`composition_unbounded.lean` imports the independently checked weighted protocol
+layer `unbounded_protocol.lean`. The imported sources were read and rebuilt into
+private outputs in this worktree; the author's sources and `.olean` files were
+not modified. Lean **4.19.0**, core/Std only, checked both composition files.
+`results/composition-unbounded-check.log` records full successful elaboration and
+`#print axioms` output; `results/composition-unbounded-source.sha256` pins the
+sources, and `results/composition-unbounded-toolchain.sha256` pins the executable.
+Existing finite-model logs were preserved. No `sorry`, `admit`, SMT oracle, or
+custom axiom is used. The generic theorems report `[propext]`; weighted theorems
+and nonvacuity witnesses report `[propext, Classical.choice, Quot.sound]`.
+These are Lean's standard foundational axioms, not protocol safety assumptions.
+
+### Exact definitions and contracts
+
+* `System Context Value` contains a common `initial : Context`, a common pure
+  `successor : Nat → Context → Value → Context`, and a `certificate` predicate.
+  `Context` denotes the **entire interpretation**: authenticated parent/application
+  state, roster/weights, namespace and semantic IDs. It is not merely height or
+  a configuration hash. `Value` must name exact canonical data without collisions.
+* `System.Authorized 0 c` has only the common-checkpoint constructor. At height
+  `h+1`, its only constructor requires `Authorized h c`, an actual
+  `certificate h c v`, and the exact child context `successor h c v`.
+  Thus parent certification and deterministic state/configuration reconstruction
+  are premises, not inferred host properties. There is no uniqueness/agreement
+  test inside this constructor. Skipping a height requires the full certified
+  prefix as ghost evidence; no receipt-order or message-arrival axiom is used.
+* `Accepted h c v := Authorized h c ∧ certificate h c v`. The theorem concerns
+  evidence accepted under this authority, not arbitrary peer claims or unrelated
+  initial checkpoints. Authentication and semantic scope are represented by the
+  evidence/history contract; Lean does not implement cryptography here.
+* The general local premise is certificate agreement **within one authorized
+  context**. `System.context_unique` proves uniqueness of authorized contexts by
+  induction on height: predecessor contexts agree by induction, their certified
+  values agree locally, and the pure successor function returns equal child
+  contexts. `System.agreement` then proves agreement of all accepted values at
+  every natural height. No assumption of global agreement or adjacent-roster
+  overlap appears in either theorem.
+* `weightedSystem` specializes certificates to
+  `∃ r, (history h c).decision (network h c).toQuorums r v`. Every authorized
+  `(h,c)` must have **one common cumulative authenticated ghost history**
+  reachable under the abstract D28 protocol. All compared correct authorities'
+  votes/evidence belong to that history. Independent alternative reachable
+  executions MUST NOT be conflated: each might decide a different value.
+  Reachability is a local-protocol premise, not a Rust refinement result.
+* `weighted_local_agreement` discharges the local premise by directly applying
+  `D28.weighted_agreement`. `Composition.weighted_agreement` proves arbitrary
+  height agreement for these certificates. Each finite weighted `Network` carries
+  `3 * faulty_mass ≤ total_mass`; strict quorum is `2*W < 3*signer_mass`.
+  Honest intersection is proved in the imported layer, not assumed as agreement.
+  Rosters and weights may change freely between heights, without overlap.
+* `weightedBehaviorSystem` alternatively permits `∃ i r, decision` from different
+  positions of **one common local trace**. `weighted_behavior_agreement` uses
+  imported `D28.execution_agreement` on weighted quorums, with explicit initial
+  state and `Step` at every position for each authorized context. This covers
+  cross-time retained certificates, without comparing independent executions or
+  imposing fairness. Every finite trace position is reachable.
+* `System.predecessor` exposes the exact certified predecessor of each authorized
+  noninitial context. `System.parent_binding` additionally takes a semantic
+  `parent : Context → Option (Context × Value)` and the contract
+  `parent (successor h c v) = some (c,v)`. It derives binding to both exact parent
+  state and certified value. Sound application validation of child bodies is
+  STILL a separate premise, not an implication of certificate agreement.
+
+### Nonvacuity, not progress
+
+`composition_unbounded_tests.lean` builds an actual local history using correct
+PV followed by polka-backed PC, and proves it reachable. At height `h` its
+positive-weight roster is the singleton physical key `[h]`; every pair of distinct
+heights has disjoint rosters (`disjoint_rosters`). The whole certified value
+sequence is the context, and prepending the certified value is the deterministic
+successor, with an explicit exact parent projection. `all_heights_accepted`
+constructs accepted evidence at **every Nat height**, not just heights 0/1.
+`model_agreement` applies the linked weighted theorem to this nonempty model;
+`three_heights` also checks a concrete three-height/parent-binding instance.
+This is existence of compatible finite local executions and arbitrary certified
+prefix lengths, not a scheduler, eventual-delivery or liveness theorem.
+
+The remaining host boundaries are unchanged: missing aggregate versus known
+empty stake, immutable same-height parent, durable authority, authentication,
+retired-key trust, application validity and deterministic reconstruction must be
+established by a separate implementation/refinement argument. In particular,
+`successor` being a function does not prove that the Rust host computes it from
+its database, nor that two reconstructed databases contain identical parent state.
 
 ## Source map: who actually enforces each boundary
 
@@ -208,8 +298,37 @@ host boundary, not a production Rust change in this review.
 
 ## Reproduction
 
-Run from repository root. All proof requests below must be SERIAL on the same
-assigned endpoint. No new heavy run is needed to read the retained results.
+Run from repository root. The Lean files need the separately authored
+`unbounded.lean` and `unbounded_protocol.lean` imports. In the isolated review,
+those sources lived at `/var/tmp/d28-unbounded-20261129/tenderlink/formal`; the
+retained source manifest pins those exact paths plus this worktree's sources.
+After integration they can instead be read from the same `formal` directory.
+The following light elaborations create only temporary outputs in this worktree:
+
+```sh
+F="$PWD/tenderlink/formal"
+A="${D28_LEAN_IMPORTS:-/var/tmp/d28-unbounded-20261129/tenderlink/formal}"
+L="$A/results/unbounded-toolchain/lean-4.19.0-linux/bin/lean"
+B=$(mktemp -d "$F/results/composition-unbounded-build.XXXXXX")
+export LEAN_PATH="$B"
+"$L" --root="$A" -o "$B/unbounded.olean" "$A/unbounded.lean" &&
+"$L" --root="$A" -o "$B/unbounded_protocol.olean" "$A/unbounded_protocol.lean" &&
+"$L" --root="$F" -o "$B/composition_unbounded.olean" "$F/composition_unbounded.lean" &&
+"$L" --root="$F" "$F/composition_unbounded_tests.lean"
+# Remove ONLY these generated outputs, even after a failed elaboration:
+rm -f "$B/unbounded.olean" "$B/unbounded_protocol.olean" "$B/composition_unbounded.olean"
+rmdir "$B"
+sha256sum -c tenderlink/formal/results/composition-unbounded-source.sha256
+sha256sum -c tenderlink/formal/results/composition-unbounded-toolchain.sha256
+```
+
+One initial source-rebuild invocation failed because the external source was not
+under Lean's default package root; `--root` corrected it. That invocation's output
+is retained separately in `composition-unbounded-import-root-failed.log` and is
+not counted as a pass. The subsequent complete source rebuild and composition
+tests passed. The historical finite-model commands follow. All Quint proof
+requests below must be SERIAL on the same assigned endpoint. No new heavy run
+is needed to read their retained results.
 
 ```sh
 Q=/home/sam/dev/crosslink_monolith/tenderlink/formal/node_modules/.bin/quint
@@ -237,6 +356,7 @@ sha256sum -c tenderlink/formal/results/composition-source.sha256
 ```
 
 No full Rust suite, whole-node execution, live network, physical persistence test,
-application-ledger proof, migration/repair proof, parameterized multi-height
-machine proof, or retired-key security proof was performed by this composition
-review. These remain separate obligations, not failed proof checks.
+application-ledger proof, migration/repair proof, Rust/host refinement, or retired-
+key security proof was performed by this composition review. These remain
+separate obligations, not failed proof checks. The abstract parameterized
+multi-height theorem above does not discharge them.
