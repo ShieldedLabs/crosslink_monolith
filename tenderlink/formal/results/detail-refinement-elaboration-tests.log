@@ -1,0 +1,8 @@
+PASS exact output digest, raw preservation, identical rerun
+PASS refused weight: expected exactly one frozen definition: 'detailRefinement_d_WEIGHTS ==\n  SetAsFun({ <<0, 3>>, <<1, 3>>, <<2, 1>>, <<3, 1>> })'
+PASS refused site-count: expected six cardinality sites, found 5
+PASS refused fullStep: expected exactly one frozen definition: 'step == capture /\\ detailRefinement_d_fullStep'
+PASS refused interval: finite-header-round audit requires the exact reviewed raw module
+PASS refused unreviewed-extra-guard: finite-header-round audit requires the exact reviewed raw module
+PASS changed artifact preserved and overwrite refused
+All elaboration self-tests passed; temporary fixtures removed
