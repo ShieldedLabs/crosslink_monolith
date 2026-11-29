@@ -1,0 +1,15 @@
+2026-11-29T18:44:58Z
+4088312 4088311 3728192 java --sun-misc-unsafe-memory-access=allow -Xmx3g -XX:ActiveProcessorCount=2 -XX:+UseG1GC -XX:G1PeriodicGCInterval=600000 -XX:+G1PeriodicGCInvokesConcurrent -Djava.io.tmpdir=/var/tmp/SANYQX9AWxTMcc -jar /home/sam/.quint/apalache-dist-0.62.4/apalache/bin/../lib/apalache.jar --out-dir=tenderlink/formal/results/followup-detail-pvready-full-v2/diagnostics --run-dir=tenderlink/formal/results/followup-detail-pvready-full-v2/raw check --init=optimizedInit --next=DRPVReady --inv=DRFullPost --length=1 --no-deadlock --smt-encoding=oopsla19 tenderlink/formal/results/followup-detail-membership/detail_refinement_optimized.tla
+               total        used        free      shared  buff/cache   available
+Mem:            37Gi        11Gi       5,7Gi       778Mi        20Gi        25Gi
+Swap:           63Gi       4,8Gi        59Gi
+2026-11-29T18:53:44Z
+4097839 4097838 2277808 java --sun-misc-unsafe-memory-access=allow -Xmx3g -XX:ActiveProcessorCount=2 -XX:+UseG1GC -XX:G1PeriodicGCInterval=600000 -XX:+G1PeriodicGCInvokesConcurrent -Djava.io.tmpdir=/var/tmp/SANYO3HprhkQyA -jar /home/sam/.quint/apalache-dist-0.62.4/apalache/bin/../lib/apalache.jar --out-dir=tenderlink/formal/results/followup-detail-local-full/diagnostics --run-dir=tenderlink/formal/results/followup-detail-local-full/raw check --init=optimizedInit --next=DRLocal --inv=DRFullPost --length=1 --no-deadlock --smt-encoding=oopsla19 tenderlink/formal/results/followup-detail-groups-pointwise/detail_refinement_optimized.tla
+               total        used        free      shared  buff/cache   available
+Mem:            37Gi       9,0Gi       9,8Gi       874Mi        19Gi        27Gi
+Swap:           63Gi       5,3Gi        58Gi
+2026-11-29T18:58:56Z
+4097839 4097838 4807408 java --sun-misc-unsafe-memory-access=allow -Xmx3g -XX:ActiveProcessorCount=2 -XX:+UseG1GC -XX:G1PeriodicGCInterval=600000 -XX:+G1PeriodicGCInvokesConcurrent -Djava.io.tmpdir=/var/tmp/SANYO3HprhkQyA -jar /home/sam/.quint/apalache-dist-0.62.4/apalache/bin/../lib/apalache.jar --out-dir=tenderlink/formal/results/followup-detail-local-full/diagnostics --run-dir=tenderlink/formal/results/followup-detail-local-full/raw check --init=optimizedInit --next=DRLocal --inv=DRFullPost --length=1 --no-deadlock --smt-encoding=oopsla19 tenderlink/formal/results/followup-detail-groups-pointwise/detail_refinement_optimized.tla
+               total        used        free      shared  buff/cache   available
+Mem:            37Gi        12Gi       7,3Gi       926Mi        18Gi        24Gi
+Swap:           63Gi       5,4Gi        58Gi

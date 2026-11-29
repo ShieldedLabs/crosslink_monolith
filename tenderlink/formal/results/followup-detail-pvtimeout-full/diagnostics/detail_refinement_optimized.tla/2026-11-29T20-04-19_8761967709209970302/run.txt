@@ -1,0 +1,1 @@
+ check --out-dir=tenderlink/formal/results/followup-detail-pvtimeout-full/diagnostics --run-dir=tenderlink/formal/results/followup-detail-pvtimeout-full/raw --init=optimizedInit --next=DRPVTimeout --inv=DRFullPost --length=1 --no-deadlock --smt-encoding=oopsla19 tenderlink/formal/results/followup-detail-constructive/detail_refinement_optimized.tla

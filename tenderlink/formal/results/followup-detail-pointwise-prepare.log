@@ -1,0 +1,10 @@
+Traceback (most recent call last):
+  File "/var/tmp/crosslink-428-followup-20261129-detail/tenderlink/formal/detail_refinement_pointwise_prepare.py", line 73, in <module>
+    main()
+    ~~~~^^
+  File "/var/tmp/crosslink-428-followup-20261129-detail/tenderlink/formal/detail_refinement_pointwise_prepare.py", line 57, in main
+    output = pointwise(raw)
+  File "/var/tmp/crosslink-428-followup-20261129-detail/tenderlink/formal/detail_refinement_pointwise_prepare.py", line 38, in pointwise
+    suffix = pold[pold.index("      round |->"): ]
+                  ~~~~~~~~~~^^^^^^^^^^^^^^^^^^^
+ValueError: substring not found

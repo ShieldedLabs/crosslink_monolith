@@ -1,0 +1,76 @@
+2026-11-29T18:33:08Z
+COMMAND: flock -s -w120 /home/sam/.cache/serenum_release/memory-perf.lock timeout -k 10s 420s /home/sam/.quint/apalache-dist-0.62.4/apalache/bin/apalache-mc --out-dir=tenderlink/formal/results/followup-detail-decomposed-v2/pvready --run-dir=tenderlink/formal/results/followup-detail-decomposed-v2/pvready-raw check --init=optimizedInit --next=DRPVReady --inv=DRProjectionPost --length=1 tenderlink/formal/results/followup-detail-decomposed-v2/detail_refinement_optimized.tla
+JVM_ARGS=-Xmx3g -XX:ActiveProcessorCount=2
+JAVA_HOME=/usr/lib/jvm/java-25-openjdk
+TMPDIR=/var/tmp
+# Usage statistics is OFF. We care about your privacy.
+# If you want to help our project, consider enabling statistics with config --enable-stats=true.
+
+Output directory: /var/tmp/crosslink-428-followup-20261129-detail/tenderlink/formal/results/followup-detail-decomposed-v2/pvready/detail_refinement_optimized.tla/2026-11-29T19-33-08_13930251212774488799
+# APALACHE version: 0.62.4 | build: 7954daf                       I@19:33:08.694
+Tuning:                                                           I@19:33:08.705
+PASS #0: SanyParser                                               I@19:33:08.982
+PASS #1: TypeCheckerSnowcat                                       I@19:33:09.907
+ > Running Snowcat .::.                                           I@19:33:09.907
+ > Your types are purrfect!                                       I@19:33:18.656
+ > All expressions are typed                                      I@19:33:18.657
+PASS #2: ConfigurationPass                                        I@19:33:18.658
+  > Set the initialization predicate to optimizedInit             I@19:33:18.670
+  > Set the transition predicate to DRPVReady                     I@19:33:18.672
+  > Set an invariant to DRProjectionPost                          I@19:33:18.674
+PASS #3: DesugarerPass                                            I@19:33:18.691
+  > Desugaring...                                                 I@19:33:18.691
+PASS #4: InlinePass                                               I@19:33:18.738
+Leaving only relevant operators: CInitPrimed, DRPVReady, DRProjectionPost, optimizedInit, optimizedInitPrimed I@19:33:18.739
+PASS #5: TemporalPass                                             I@19:33:19.574
+  > Rewriting temporal operators...                               I@19:33:19.574
+  > No temporal property specified, nothing to encode             I@19:33:19.574
+PASS #6: InlinePass                                               I@19:33:19.575
+Leaving only relevant operators: CInitPrimed, DRPVReady, DRProjectionPost, optimizedInit, optimizedInitPrimed I@19:33:19.575
+PASS #7: PrimingPass                                              I@19:33:19.606
+  > Introducing optimizedInitPrimed for optimizedInit'            I@19:33:19.610
+PASS #8: VCGen                                                    I@19:33:19.865
+  > Producing verification conditions from the invariant DRProjectionPost I@19:33:19.866
+  > VCGen produced 1 verification condition(s)                    I@19:33:19.877
+PASS #9: PreprocessingPass                                        I@19:33:19.886
+  > Before preprocessing: unique renaming                         I@19:33:19.886
+ > Applying standard transformations:                             I@19:33:19.899
+  > PrimePropagation                                              I@19:33:19.900
+  > Desugarer                                                     I@19:33:19.913
+  > UniqueRenamer                                                 I@19:33:20.040
+  > Normalizer                                                    I@19:33:20.096
+  > SetMembershipSimplifier                                       I@19:33:20.131
+  > Keramelizer                                                   I@19:33:20.165
+  > After preprocessing: UniqueRenamer                            I@19:33:20.220
+PASS #10: TransitionFinderPass                                    I@19:33:20.306
+  > Found 1 initializing transitions                              I@19:33:20.395
+  > Found 1 transitions                                           I@19:33:20.404
+  > No constant initializer                                       I@19:33:20.406
+  > Applying unique renaming                                      I@19:33:20.408
+PASS #11: OptimizationPass                                        I@19:33:20.456
+ > Applying optimizations:                                        I@19:33:20.464
+  > ConstSimplifier                                               I@19:33:20.466
+  > ExprOptimizer                                                 I@19:33:20.528
+  > SetMembershipSimplifier                                       I@19:33:20.557
+  > ConstSimplifier                                               I@19:33:20.572
+PASS #12: AnalysisPass                                            I@19:33:20.626
+ > Marking skolemizable existentials and sets to be expanded...   I@19:33:20.630
+  > Skolemization                                                 I@19:33:20.631
+  > Expansion                                                     I@19:33:20.637
+  > Remove unused let-in defs                                     I@19:33:20.657
+ > Running analyzers...                                           I@19:33:20.677
+  > Introduced expression grades                                  I@19:33:20.686
+PASS #13: BoundedChecker                                          I@19:33:20.686
+State 0: Checking 1 state invariants                              I@19:36:18.655
+State 0: state invariant 0 holds.                                 I@19:36:18.789
+Step 0: picking a transition out of 1 transition(s)               I@19:36:19.442
+State 1: Checking 1 state invariants                              I@19:36:26.499
+State 1: state invariant 0 holds.                                 I@19:37:11.260
+Step 1: picking a transition out of 1 transition(s)               I@19:37:11.958
+The outcome is: NoError                                           I@19:37:15.995
+Checker reports no error up to computation length 1               I@19:37:15.996
+It took me 0 days  0 hours  4 min  7 sec                          I@19:37:15.997
+Total time: 247.298 sec                                           I@19:37:15.997
+EXITCODE: OK
+SHELL_EXIT=0
+2026-11-29T18:37:16Z
