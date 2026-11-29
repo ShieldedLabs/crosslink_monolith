@@ -1,0 +1,30 @@
+tenderlink/formal/durable_review.lean:91:4: error: unsolved goals
+case right
+V : Type u
+h r : Nat
+k : Kind
+v : Option V
+hf :
+  Reachable (Witness.atFrontier h r) ∧
+    (Witness.atFrontier h r).work.pos = { h := h, r := r } ∧
+      (Witness.atFrontier h r).work = (Witness.atFrontier h r).durable ∧
+        (∀ (k : Kind), (Witness.atFrontier h r).work.intent k = none) ∧ (Witness.atFrontier h r).work.lock = none
+p : State V := prepare (Witness.atFrontier h r) k v
+hp : Reachable p
+intent : (checkpoint p).work.intent k = some v
+signedState : State V := materialize (checkpoint p) k v
+hs : Reachable signedState
+a : Record V := { pos := { h := h, r := r }, kind := k, val := v }
+pos : (checkpoint p).work.pos = { h := h, r := r }
+⊢ a.kind = k ∨ (checkpoint p).work.own a.kind = true
+tenderlink/formal/durable_review.lean:111:59: error: expected type must not contain free variables
+  (Witness.signedOnce x).work.pos.r < 7
+Use the '+revert' option to automatically cleanup and revert free variables.
+'D28.Durability.Review.ready_iff_slots' does not depend on any axioms
+'D28.Durability.Review.empty_slots_allow_jump' does not depend on any axioms
+'D28.Durability.Review.path_histories' does not depend on any axioms
+'D28.Durability.Review.publication_vs_future_signature' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Durability.Review.published_future_lock' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Durability.Review.arbitrary_publication' depends on axioms: [propext, sorryAx, Quot.sound]
+'D28.Durability.Review.signed_volatile_retirement_rollback' depends on axioms: [propext, sorryAx]
+'D28.Durability.Review.unfenced_expression_unreachable' depends on axioms: [propext, Classical.choice, Quot.sound]
