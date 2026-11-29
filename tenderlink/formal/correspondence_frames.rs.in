@@ -1,0 +1,270 @@
+// Exact Rust receive-index/jump/merge slices; abstract signatures only.
+#![allow(dead_code)]
+type Round = u64;
+type Id = u8;
+type Result<T> = std::result::Result<T, ()>;
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum VoteKind { Enter, Prevote, Precommit }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct VoteContent { height: u64, round: Round, kind: VoteKind, id: Option<Id>, signer: u32 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Vote { content: VoteContent, authenticated: bool }
+impl Vote {
+    fn verify(&self, c: &Config) -> bool {
+        self.authenticated && (self.content.signer as usize) < c.members.len()
+            && (self.content.kind != VoteKind::Enter || self.content.id.is_none())
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CertKind {
+    Polka { round: Round, id: Id }, Decision { round: Round, id: Id },
+    Timeout { round: Round }, Jump { round: Round }, Row { round: Round, kind: VoteKind },
+}
+#[derive(Clone, Copy)]
+@VOTES_ENUM@
+@VOTES_IMPL@
+#[derive(Clone, Copy)]
+struct Group<'a> { kind: CertKind, votes: Votes<'a> }
+#[derive(Clone, Copy)]
+struct Frame<'a> { outer: Option<&'a Vote>, groups: &'a [Group<'a>] }
+#[derive(Clone, Copy)]
+enum Selection<'a> { Frame(Frame<'a>) }
+#[derive(Clone, Copy)]
+struct Member { weight: u64 }
+#[derive(Clone)]
+struct Config { total: u64, members: Vec<Member> }
+impl Config { @QUORUM@ @WITNESS@ }
+#[derive(Clone)]
+struct Descriptor { height: u64, round: Round }
+trait Sink {}
+struct Noop;
+impl Sink for Noop {}
+struct Engine {
+    config: Config, descriptor: Descriptor, me: usize,
+    pv: Vec<Option<Vote>>, pc: Vec<Option<Vote>>, own: [Option<Vote>; 3],
+    rx_positions: Vec<(usize, usize)>, rx_weights: Vec<u64>, selected: Vec<Option<usize>>,
+    outer_ok: bool, group_ok: Vec<bool>, staged: Vec<Vote>,
+}
+impl Engine {
+    fn c(&self) -> &Config { &self.config }
+    fn d(&self) -> &Descriptor { &self.descriptor }
+    fn own_current(&self, k: VoteKind) -> Option<&Vote> {
+        self.own[k as usize].as_ref().filter(|v| v.content.round == self.d().round)
+    }
+    fn stage_selected(&mut self, kind: CertKind, source: Selection<'_>) -> Result<CertKind> {
+        let Selection::Frame(f) = source;
+        self.staged = self.selected.iter().flatten().map(|i| *self.accepted_vote(f, *i).unwrap()).collect();
+        Ok(kind)
+    }
+    fn start(&mut self, r: Round, _: Option<CertKind>, _: bool, _: &mut impl Sink) -> Result<()> {
+        self.descriptor.round = r;
+        self.pv.fill(None);
+        self.pc.fill(None);
+        Ok(())
+    }
+    fn merge(&mut self, f: Frame<'_>) {
+        @ROW_MERGE@
+    }
+    @GROUP_VALID@
+    @ACCEPTED_VOTE@
+    @CLEAR_RX@
+    @INDEX_FRAME@
+    @RX_WEIGHT@
+    @INDEX_TIMEOUT@
+    @TIMEOUT_VOTE@
+    @TIMEOUT_WEIGHT@
+    @JUMP@
+}
+fn vote(signer: usize, round: Round, kind: VoteKind, id: Option<Id>) -> Vote {
+    Vote { content: VoteContent { height: 7, round, kind, id, signer: signer as u32 }, authenticated: true }
+}
+fn independent_group(c: &Config, g: Group<'_>) -> bool {
+    let vs: Vec<_> = g.votes.iter().collect();
+    if vs.is_empty() || vs.len() > c.members.len() { return false; }
+    let mut seen = vec![false; c.members.len()];
+    let mut weight = 0;
+    for v in vs {
+        let x = v.content;
+        if x.height != 7 || !v.verify(c) || seen[x.signer as usize] { return false; }
+        seen[x.signer as usize] = true;
+        let shape = match g.kind {
+            CertKind::Polka { round, id } => (x.round, x.kind, x.id) == (round, VoteKind::Prevote, Some(id)),
+            CertKind::Decision { round, id } => (x.round, x.kind, x.id) == (round, VoteKind::Precommit, Some(id)),
+            CertKind::Timeout { round } => x.round == round && x.kind == VoteKind::Precommit,
+            CertKind::Jump { round } => x.round >= round,
+            CertKind::Row { round, kind } => kind != VoteKind::Enter && x.round == round && x.kind == kind,
+        };
+        if !shape { return false; }
+        weight += c.members[x.signer as usize].weight;
+    }
+    match g.kind {
+        CertKind::Polka { .. } | CertKind::Decision { .. } | CertKind::Timeout { .. } => 3 * weight > 2 * c.total,
+        CertKind::Jump { .. } => 3 * weight > c.total,
+        CertKind::Row { .. } => true,
+    }
+}
+fn flatten(c: &Config, f: Frame<'_>) -> Vec<Vote> {
+    let mut out = Vec::new();
+    if let Some(v) = f.outer.filter(|v| v.content.height == 7 && v.verify(c)) { out.push(*v); }
+    for g in f.groups {
+        if independent_group(c, *g) { out.extend(g.votes.iter().copied()); }
+    }
+    out
+}
+// Set-based specification corresponding to d28.qnt tupleSigners and jumpRound.
+fn tuple_weight(c: &Config, accepted: &[Vote], v: VoteContent) -> u64 {
+    (0..c.members.len()).filter(|s| accepted.iter().any(|x|
+        x.content.signer as usize == *s && (x.content.round, x.content.kind, x.content.id) == (v.round, v.kind, v.id)))
+        .map(|s| c.members[s].weight).sum()
+}
+fn check_case(weights: [u64; 4], signed: bool, packet: &[Vote], shape: usize) -> (bool, bool) {
+    let c = Config { total: weights.iter().sum(), members: weights.iter().map(|w| Member { weight: *w }).collect() };
+    // Shape 0: outer + one ROW; shape 1: two ROWs with a sparse suffix;
+    // shape 2: outer + complete POLKA; shape 3: two mixed-round JUMP groups.
+    let outer = if shape == 0 || shape == 2 { packet.first() } else { None };
+    let begin = usize::from(outer.is_some());
+    let rest = &packet[begin..];
+    let split = if shape == 0 || shape == 2 { rest.len() } else { rest.len() / 2 };
+    if split > 4 || rest.len() - split > 4 { return (false, false); }
+    let a = &rest[..split];
+    let b = &rest[split..];
+    let mut sparse = [None; 4];
+    for (i, v) in b.iter().enumerate() { sparse[3 - i] = Some(*v); }
+    let row = CertKind::Row { round: 1, kind: VoteKind::Prevote };
+    let ga = match shape { 2 => CertKind::Polka { round: 1, id: 1 }, 3 => CertKind::Jump { round: 1 }, _ => row };
+    let gb = if shape == 3 { CertKind::Jump { round: 2 } } else { row };
+    let groups = [Group { kind: ga, votes: Votes::Dense(a) }, Group { kind: gb, votes: Votes::Rows(&sparse) }];
+    let f = Frame { outer, groups: &groups };
+    assert!(usize::from(outer.is_some()) + groups.iter().map(|g| g.votes.len()).sum::<usize>() <= 5);
+    let own = vote(0, 1, VoteKind::Prevote, None);
+    let mut e = Engine {
+        config: c.clone(), descriptor: Descriptor { height: 7, round: 1 }, me: 0,
+        pv: vec![Some(vote(0, 1, VoteKind::Prevote, None)), Some(vote(1, 1, VoteKind::Prevote, Some(2))), None, None],
+        pc: vec![None; 4], own: [None; 3], rx_positions: Vec::new(), rx_weights: Vec::new(),
+        selected: vec![None; 4], outer_ok: false, group_ok: vec![false; 5], staged: Vec::new(),
+    };
+    if signed { e.own[1] = Some(own); }
+    let expected = flatten(&c, f);
+    e.index_frame(f);
+    let actual: Vec<_> = (0..e.rx_positions.len()).filter_map(|i| e.accepted_vote(f, i).copied()).collect();
+    assert_eq!(actual, expected);
+    for i in 0..e.rx_positions.len() {
+        if let Some(v) = e.accepted_vote(f, i).copied() {
+            assert_eq!(e.rx_weight(f, i), tuple_weight(&c, &expected, v.content));
+        }
+    }
+    let target = (2..=3).filter(|cut| {
+        let w: u64 = (1..4).filter(|s| expected.iter().any(|v| v.content.signer as usize == *s && v.content.round >= *cut))
+            .map(|s| weights[s]).sum();
+        3 * w > c.total
+    }).max().unwrap_or(1);
+    let mut pv = if target > 1 { vec![None; 4] } else { e.pv.clone() };
+    let mut pc = if target > 1 { vec![None; 4] } else { e.pc.clone() };
+    for v in &expected {
+        let x = v.content;
+        if x.round != target || x.kind == VoteKind::Enter || (x.signer == 0 && signed && target == 1 && x.kind == VoteKind::Prevote) { continue; }
+        let row = if x.kind == VoteKind::Prevote { &mut pv } else { &mut pc };
+        let old = row[x.signer as usize];
+        if old.is_none_or(|o| o.content == x) || 3 * tuple_weight(&c, &expected, x) > 2 * c.total {
+            row[x.signer as usize] = Some(*v);
+        }
+    }
+    e.jump(f, &mut Noop).unwrap();
+    e.merge(f);
+    assert_eq!(e.d().round, target);
+    assert_eq!(e.pv, pv);
+    assert_eq!(e.pc, pc);
+    for (kind, row) in [(VoteKind::Prevote, &e.pv), (VoteKind::Precommit, &e.pc)] {
+        for (signer, v) in row.iter().enumerate() {
+            if let Some(v) = v {
+                assert_eq!(v.content.round, target);
+                assert_eq!(v.content.kind, kind);
+                assert_eq!(v.content.signer as usize, signer);
+            }
+        }
+    }
+    let rejected_group = groups.iter().any(|g| !g.votes.is_empty() && !independent_group(&c, *g));
+    let jumped = target > 1;
+    e.clear_rx();
+    assert!(e.rx_positions.is_empty() && e.rx_weights.is_empty());
+    (rejected_group, jumped)
+}
+// This tests the timeout evidence selector, NOT receive_inner's drive/timeout
+// interleaving. In particular it does not close d28.qnt's missing RX-union step.
+fn timeout_matches(e: &mut Engine, f: Frame<'_>, accepted: &[Vote]) {
+    e.index_timeout(f);
+    let expected: Vec<_> = (0..4).map(|signer| e.pc[signer].or_else(|| accepted.iter()
+        .find(|v| v.content.signer as usize == signer && v.content.round == e.d().round
+            && v.content.kind == VoteKind::Precommit).copied())).collect();
+    for (signer, v) in expected.iter().enumerate() {
+        assert_eq!(e.timeout_vote(f, signer), *v);
+        if let Some(v) = v {
+            assert_eq!(v.content.signer as usize, signer);
+            assert_eq!(v.content.round, e.d().round);
+            assert_eq!(v.content.kind, VoteKind::Precommit);
+        }
+    }
+    let weight: u64 = (0..4).filter(|s| expected[*s].is_some())
+        .map(|s| e.c().members[s].weight).sum();
+    assert_eq!(e.timeout_weight(f), weight);
+    assert!(weight <= e.c().total);
+}
+fn check_timeout_selection() -> usize {
+    let mut cases = 0;
+    for round in 0..=2 { for retained in 0..16 { for layout in 0..81 { for auth in 0..16 {
+        let mut code = layout;
+        let mut vs = [vote(1, 0, VoteKind::Precommit, Some(1)), vote(1, 0, VoteKind::Precommit, None),
+            vote(2, 0, VoteKind::Precommit, Some(2)), vote(3, 0, VoteKind::Precommit, None)];
+        for (i, v) in vs.iter_mut().enumerate() {
+            v.content.round = code % 3;
+            code /= 3;
+            v.authenticated = auth & (1 << i) != 0;
+        }
+        let groups: Vec<_> = (1..4).map(|i| Group {
+            kind: CertKind::Row { round: vs[i].content.round, kind: VoteKind::Precommit },
+            votes: Votes::Dense(&vs[i..i + 1]),
+        }).collect();
+        let f = Frame { outer: Some(&vs[0]), groups: &groups };
+        let c = Config { total: 8, members: [3, 3, 1, 1].into_iter().map(|weight| Member { weight }).collect() };
+        let mut e = Engine {
+            config: c.clone(), descriptor: Descriptor { height: 7, round }, me: 0,
+            pv: vec![None; 4],
+            pc: (0..4).map(|s| (retained & (1 << s) != 0)
+                .then_some(vote(s, round, VoteKind::Precommit, Some(2)))).collect(),
+            own: [None; 3], rx_positions: Vec::new(), rx_weights: Vec::new(),
+            selected: vec![None; 4], outer_ok: false, group_ok: vec![false; 5], staged: Vec::new(),
+        };
+        e.index_frame(f);
+        timeout_matches(&mut e, f, &flatten(&c, f));
+        e.clear_rx();
+        timeout_matches(&mut e, f, &[]);
+        cases += 1;
+    } } } }
+    cases
+}
+pub fn main() {
+    let alphabet = [
+        vote(0, 1, VoteKind::Prevote, Some(1)), vote(0, 1, VoteKind::Prevote, Some(2)),
+        vote(1, 1, VoteKind::Prevote, Some(1)), vote(2, 1, VoteKind::Prevote, Some(1)),
+        vote(3, 1, VoteKind::Prevote, Some(1)), vote(3, 2, VoteKind::Precommit, None),
+        vote(2, 3, VoteKind::Enter, None),
+        Vote { authenticated: false, ..vote(1, 1, VoteKind::Prevote, Some(1)) },
+    ];
+    let mut cases = 0;
+    let mut rejected = 0;
+    let mut jumped = 0;
+    for length in 0..=5 { for code in 0..8usize.pow(length) {
+        let mut code = code;
+        let packet: Vec<_> = (0..length).map(|_| { let v = alphabet[code % 8]; code /= 8; v }).collect();
+        for weights in [[1, 1, 1, 1], [3, 3, 1, 1], [1, 1, 1, 7]] { for signed in [false, true] { for shape in 0..4 {
+            let (r, j) = check_case(weights, signed, &packet, shape);
+            rejected += usize::from(r);
+            jumped += usize::from(j);
+            cases += 1;
+        } } }
+    } }
+    assert!(rejected > 0 && jumped > 0);
+    println!("frame_cases={cases} with_rejected_groups={rejected} with_jump={jumped}");
+    println!("timeout_selector_cases={}", check_timeout_selection());
+    println!("PASS: actual indexing, tuple support, jump-before-merge, protected own row, current-row isolation and timeout evidence selection");
+}

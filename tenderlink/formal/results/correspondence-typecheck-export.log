@@ -1,0 +1,260 @@
+
+ Error [QNT101]: Conflicting definitions found for name 'header' in module 'correspondenceMonitor'
+
+  at /var/tmp/d28-correspondence-20261129/tenderlink/formal/correspondence.qnt:90:10
+  90:   action header(p, h, formA, status) = all { capture, detail::deliverHeader(p, h, formA, status) }
+               ^^^^^^
+
+
+ Error [QNT101]: Conflicting definitions found for name 'header' in module 'correspondenceMonitor'
+
+  at /var/tmp/d28-correspondence-20261129/tenderlink/formal/d28.qnt:50:12
+  50:   pure def header(r: int, v: int, vr: int): Header = { round: r, value: v, vr: vr, salt: 0 }
+                 ^^^^^^
+
+
+ Error [QNT101]: Conflicting definitions found for name 'init' in module 'correspondenceMonitor'
+
+  at /var/tmp/d28-correspondence-20261129/tenderlink/formal/correspondence.qnt:82:10
+  82:   action init = all {
+               ^^^^
+
+
+ Error [QNT101]: Conflicting definitions found for name 'init' in module 'correspondenceMonitor'
+
+  at /var/tmp/d28-correspondence-20261129/tenderlink/formal/d28.qnt:83:10
+  83:   action init = all {
+               ^^^^
+
+
+ Error [QNT101]: Conflicting definitions found for name 'publish' in module 'correspondenceMonitor'
+
+  at /var/tmp/d28-correspondence-20261129/tenderlink/formal/correspondence.qnt:89:10
+  89:   action publish(p, v) = all { capture, detail::publish(p, v) }
+               ^^^^^^^
+
+
+ Error [QNT101]: Conflicting definitions found for name 'publish' in module 'correspondenceMonitor'
+
+  at /var/tmp/d28-correspondence-20261129/tenderlink/formal/d28.qnt:172:10
+  172:   action publish(p, v) = {
+                ^^^^^^^
+
+
+ Error [QNT101]: Conflicting definitions found for name 'polka' in module 'correspondenceMonitor'
+
+  at /var/tmp/d28-correspondence-20261129/tenderlink/formal/correspondence.qnt:93:10
+  93:   action polka(p) = all { capture, detail::polka(p) }
+               ^^^^^
+
+
+ Error [QNT101]: Conflicting definitions found for name 'polka' in module 'correspondenceMonitor'
+
+  at /var/tmp/d28-correspondence-20261129/tenderlink/formal/d28.qnt:198:10
+  198:   action polka(p) = {
+                ^^^^^
+
+
+ Error [QNT101]: Conflicting definitions found for name 'nilPC' in module 'correspondenceMonitor'
+
+  at /var/tmp/d28-correspondence-20261129/tenderlink/formal/correspondence.qnt:92:10
+  92:   action nilPC(p) = all { capture, detail::nilPC(p) }
+               ^^^^^
+
+
+ Error [QNT101]: Conflicting definitions found for name 'nilPC' in module 'correspondenceMonitor'
+
+  at /var/tmp/d28-correspondence-20261129/tenderlink/formal/d28.qnt:215:10
+  215:   action nilPC(p) = {
+                ^^^^^
+
+
+ Error [QNT101]: Conflicting definitions found for name 'validatePending' in module 'correspondenceMonitor'
+
+  at /var/tmp/d28-correspondence-20261129/tenderlink/formal/correspondence.qnt:99:10
+  99:   action validatePending(p, status) = all { capture, detail::validatePending(p, status) }
+               ^^^^^^^^^^^^^^^
+
+
+ Error [QNT101]: Conflicting definitions found for name 'validatePending' in module 'correspondenceMonitor'
+
+  at /var/tmp/d28-correspondence-20261129/tenderlink/formal/d28.qnt:259:10
+  259:   action validatePending(p, status) = {
+                ^^^^^^^^^^^^^^^
+
+
+ Error [QNT101]: Conflicting definitions found for name 'decide' in module 'correspondenceMonitor'
+
+  at /var/tmp/d28-correspondence-20261129/tenderlink/formal/correspondence.qnt:96:10
+  96:   action decide(p) = all { capture, detail::decide(p) }
+               ^^^^^^
+
+
+ Error [QNT101]: Conflicting definitions found for name 'decide' in module 'correspondenceMonitor'
+
+  at /var/tmp/d28-correspondence-20261129/tenderlink/formal/d28.qnt:269:10
+  269:   action decide(p) = {
+                ^^^^^^
+
+
+ Error [QNT101]: Conflicting definitions found for name 'recover' in module 'correspondenceMonitor'
+
+  at /var/tmp/d28-correspondence-20261129/tenderlink/formal/correspondence.qnt:98:10
+  98:   action recover(p) = all { capture, detail::recover(p) }
+               ^^^^^^^
+
+
+ Error [QNT101]: Conflicting definitions found for name 'recover' in module 'correspondenceMonitor'
+
+  at /var/tmp/d28-correspondence-20261129/tenderlink/formal/d28.qnt:279:10
+  279:   action recover(p) = {
+                ^^^^^^^
+
+
+ Error [QNT101]: Conflicting definitions found for name 'step' in module 'correspondenceMonitor'
+
+  at /var/tmp/d28-correspondence-20261129/tenderlink/formal/correspondence.qnt:87:10
+  87:   action step = all { capture, detail::fullStep }
+               ^^^^
+
+
+ Error [QNT101]: Conflicting definitions found for name 'step' in module 'correspondenceMonitor'
+
+  at /var/tmp/d28-correspondence-20261129/tenderlink/formal/d28.qnt:292:10
+  292:   action step = {
+                ^^^^
+
+
+ Error [QNT404]: Name 'detail::header' not found
+
+  at /var/tmp/d28-correspondence-20261129/tenderlink/formal/correspondence.qnt:108:21
+  108:     .then(header(1, detail::header(0, 1, -1), false, 1))
+                           ^^^^^^^^^^^^^^^^^^^^^^^^
+
+
+ Error [QNT404]: Name 'detail::header' not found
+
+  at /var/tmp/d28-correspondence-20261129/tenderlink/formal/correspondence.qnt:109:21
+  109:     .then(header(2, detail::header(0, 1, -1), false, 1))
+                           ^^^^^^^^^^^^^^^^^^^^^^^^
+
+
+ Error [QNT404]: Name 'detail::prevote' not found
+
+  at /var/tmp/d28-correspondence-20261129/tenderlink/formal/correspondence.qnt:114:22
+  114:     .then(cert(0, 0, detail::prevote, 1)).then(polka(0)).then(check(checked))
+                            ^^^^^^^^^^^^^^^
+
+
+ Error [QNT404]: Name 'detail::prevote' not found
+
+  at /var/tmp/d28-correspondence-20261129/tenderlink/formal/correspondence.qnt:115:22
+  115:     .then(cert(1, 0, detail::prevote, 1)).then(polka(1)).then(check(checked))
+                            ^^^^^^^^^^^^^^^
+
+
+ Error [QNT404]: Name 'detail::prevote' not found
+
+  at /var/tmp/d28-correspondence-20261129/tenderlink/formal/correspondence.qnt:116:22
+  116:     .then(cert(2, 0, detail::prevote, 1)).then(polka(2)).then(check(checked))
+                            ^^^^^^^^^^^^^^^
+
+
+ Error [QNT404]: Name 'detail::precommit' not found
+
+  at /var/tmp/d28-correspondence-20261129/tenderlink/formal/correspondence.qnt:119:22
+  119:     .then(cert(2, 0, detail::precommit, 1)).then(enterNext(2)).then(check(checked))
+                            ^^^^^^^^^^^^^^^^^
+
+
+ Error [QNT404]: Name 'detail::header' not found
+
+  at /var/tmp/d28-correspondence-20261129/tenderlink/formal/correspondence.qnt:121:25
+  121:     .then(receiveDEC(2, detail::header(0, 1, -1), 0)).then(check(checked))
+                               ^^^^^^^^^^^^^^^^^^^^^^^^
+
+
+ Error [QNT404]: Name 'detail::nodes' not found
+
+  at /var/tmp/d28-correspondence-20261129/tenderlink/formal/correspondence.qnt:123:17
+  123:     .then(check(detail::nodes.get(2).decision == 1 and detail::nodes.get(2).round == 1))
+                       ^^^^^^^^^^^^^
+
+
+ Error [QNT404]: Name 'detail::nodes' not found
+
+  at /var/tmp/d28-correspondence-20261129/tenderlink/formal/correspondence.qnt:123:56
+  123:     .then(check(detail::nodes.get(2).decision == 1 and detail::nodes.get(2).round == 1))
+                                                              ^^^^^^^^^^^^^
+
+
+ Error [QNT404]: Name 'detail::prevote' not found
+
+  at /var/tmp/d28-correspondence-20261129/tenderlink/formal/correspondence.qnt:127:22
+  127:     .then(cert(0, 0, detail::prevote, 1)).then(polka(0)).then(check(checked))
+                            ^^^^^^^^^^^^^^^
+
+
+ Error [QNT404]: Name 'detail::nodes' not found
+
+  at /var/tmp/d28-correspondence-20261129/tenderlink/formal/correspondence.qnt:128:17
+  128:     .then(check(detail::nodes.get(0).lockRound == -1 and detail::nodes.get(0).validRound == 0))
+                       ^^^^^^^^^^^^^
+
+
+ Error [QNT404]: Name 'detail::nodes' not found
+
+  at /var/tmp/d28-correspondence-20261129/tenderlink/formal/correspondence.qnt:128:58
+  128:     .then(check(detail::nodes.get(0).lockRound == -1 and detail::nodes.get(0).validRound == 0))
+                                                                ^^^^^^^^^^^^^
+
+
+ Error [QNT404]: Name 'detail::precommit' not found
+
+  at /var/tmp/d28-correspondence-20261129/tenderlink/formal/correspondence.qnt:131:22
+  131:     .then(cert(0, 0, detail::precommit, 1)).then(enterNext(0)).then(check(checked))
+                            ^^^^^^^^^^^^^^^^^
+
+
+ Error [QNT404]: Name 'detail::nodes' not found
+
+  at /var/tmp/d28-correspondence-20261129/tenderlink/formal/correspondence.qnt:133:17
+  133:     .then(check(detail::nodes.get(0).lockValue == 1 and detail::nodes.get(0).lockRound == 0))
+                       ^^^^^^^^^^^^^
+
+
+ Error [QNT404]: Name 'detail::nodes' not found
+
+  at /var/tmp/d28-correspondence-20261129/tenderlink/formal/correspondence.qnt:133:57
+  133:     .then(check(detail::nodes.get(0).lockValue == 1 and detail::nodes.get(0).lockRound == 0))
+                                                               ^^^^^^^^^^^^^
+
+
+ Error [QNT404]: Name 'detail::initialNode' not found
+
+  at /var/tmp/d28-correspondence-20261129/tenderlink/formal/correspondence.qnt:138:23
+  138:     val locked = { ...detail::initialNode, round: 2, lockRound: 0, lockValue: 1 }
+                             ^^^^^^^^^^^^^^^^^^^
+
+
+ Error [QNT404]: Name 'detail::allFaultyVotes' not found
+
+  at /var/tmp/d28-correspondence-20261129/tenderlink/formal/correspondence.qnt:139:32
+  139:     not(kernelAllowsPV(locked, detail::allFaultyVotes, 2)) and
+                                      ^^^^^^^^^^^^^^^^^^^^^^
+
+
+ Error [QNT404]: Name 'detail::allFaultyVotes' not found
+
+  at /var/tmp/d28-correspondence-20261129/tenderlink/formal/correspondence.qnt:140:30
+  140:       kernelAllowsPV(locked, detail::allFaultyVotes, detail::nil)
+                                    ^^^^^^^^^^^^^^^^^^^^^^
+
+
+ Error [QNT404]: Name 'detail::nil' not found
+
+  at /var/tmp/d28-correspondence-20261129/tenderlink/formal/correspondence.qnt:140:54
+  140:       kernelAllowsPV(locked, detail::allFaultyVotes, detail::nil)
+                                                            ^^^^^^^^^^^
+
+error: parsing failed
