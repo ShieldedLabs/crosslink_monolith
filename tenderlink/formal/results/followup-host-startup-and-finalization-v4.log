@@ -1,0 +1,21 @@
+$ CARGO_BUILD_JOBS=2 CARGO_TARGET_DIR=/home/sam/dev/crosslink_monolith/zebra-crosslink/target TMPDIR=<worktree>/tenderlink/formal/results/followup-host-tmp flock -s -w120 /home/sam/.cache/serenum_release/memory-perf.lock timeout 600 cargo test --offline --locked -p zebra-state --lib host_integration_ -- --test-threads=1
+   Compiling zebra-state v12.0.1 (/var/tmp/crosslink-428-followup-20261129-host/zebra-crosslink/zebra-state)
+error[E0277]: the trait bound `HexDebug<[u8; 32]>: std::convert::From<zebra_chain::sapling::tree::Root>` is not satisfied
+    --> zebra-state/src/new_network/bft.rs:4024:112
+     |
+4024 |                     header.commitment_bytes = zebra_chain::sapling::tree::NoteCommitmentTree::default().root().into();
+     |                                                                                                                ^^^^ the trait `std::convert::From<zebra_chain::sapling::tree::Root>` is not implemented for `HexDebug<[u8; 32]>`
+     |
+help: the trait `From<zebra_chain::sapling::tree::Root>` is not implemented for `HexDebug<[u8; 32]>`
+      but trait `From<[u8; 32]>` is implemented for it
+    --> zebra-chain/src/fmt.rs:193:1
+     |
+ 193 | impl<T: AsRef<[u8]>> From<T> for HexDebug<T> {
+     | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+     = help: for that trait implementation, expected `[u8; 32]`, found `zebra_chain::sapling::tree::Root`
+     = note: required for `zebra_chain::sapling::tree::Root` to implement `Into<HexDebug<[u8; 32]>>`
+
+For more information about this error, try `rustc --explain E0277`.
+error: could not compile `zebra-state` (lib test) due to 1 previous error
+
+EXIT=101
