@@ -1,0 +1,8 @@
+
+  retention_combined_candidate_controls
+    ok missingOutputImageLinkTest passed 1 test(s)
+    ok missingIntentBirthBoundTest passed 1 test(s)
+
+  2 passing (270ms)
+
+EXIT=0
