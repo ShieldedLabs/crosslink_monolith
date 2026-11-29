@@ -1,0 +1,23 @@
+2026-11-29T19:04:08Z
+f075dffc140b1243ffffb484707af3ff50efbf7e
+42b9f8109555688f0341acba6533466a3d2f0c5a0d488bc6a32fbb52577bb8af  tenderlink/formal/results/followup-detail-parent/runner.sh
+Independent parent executions: whole invariant/projection/decision postconditions, unchanged reviewed artifacts; two sequential standalone checkers, no shared server
+POLKA_PARENT_EXIT=0
+Total time: 203.199 sec                                           I@20:07:32.560
+EXITCODE: OK
+CHILD_MAX_RSS_KIB=5138560
+CHILD_WALL_SECONDS=204.14593089703703
++ rc=0
++ set +x
+SHELL_EXIT=0
+2026-11-29T19:07:32Z
+PVREADY_PARENT_EXIT=0
+Total time: 289.852 sec                                           I@20:12:23.348
+EXITCODE: OK
+CHILD_MAX_RSS_KIB=7442064
+CHILD_WALL_SECONDS=290.7761288390029
++ rc=0
++ set +x
+SHELL_EXIT=0
+2026-11-29T19:12:23Z
+2026-11-29T19:12:23Z
