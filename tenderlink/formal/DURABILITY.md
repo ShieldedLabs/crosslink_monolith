@@ -94,8 +94,10 @@ the own-record barrier. Retired emitted records stay in the hostile environment'
 
 `MAX_H = 1`, `MAX_R = 1` (heights 0..1, rounds 0..1), two kinds; values `0..NV`
 with nil = 0. `durability_ok` uses `NV = 2`, `durability_ok_nv1` uses `NV = 1`.
-Unbounded heights/rounds, multiple signers and arbitrary value domains are not
-covered.
+These Quint checks alone do not cover unbounded heights/rounds, multiple
+signers or arbitrary value domains. The independent Lean result below removes
+the height/round/value enumeration bounds for the one-signer operational
+current-image abstraction; it does not change these finite results.
 
 ## Negative controls (toy bugs, in the model only)
 
@@ -237,6 +239,29 @@ flock -s -w 120 /home/sam/.cache/serenum_release/memory-perf.lock \
   --server-endpoint localhost:8913
 ```
 
+## Independent unbounded-domain current-image theorem
+
+**PASS** in Lean 4.19.0: [`durability_unbounded.lean`](durability_unbounded.lean)
+proves the one-signer operational current-image protocol for arbitrary natural
+heights/rounds, arbitrary value type, and arbitrary execution lengths (including
+every finite prefix of an infinite execution). Both actual images still contain
+only two current intent/own slots and one lock; history is ghost-only. The
+explicit rules include prepare/checkpoint/sign/publish cuts, last-image crash
+recovery, the operational retirement fence, and arbitrary strictly monotone
+round/height jumps. The proof derives authorization/signature/publication
+no-equivocation, actual-signature inclusion in authority, working/durable lock
+origin and coverage, monotone durable frontier, and no revival of durably retired
+keys. The durable lock may precede actual signature production.
+
+Two fresh trust-level-zero, two-worker compiles exited zero; theorem axiom
+reports contain only standard Lean axioms, no custom axioms or proof holes.
+Symbolic witnesses include crash/re-signing, nil and competing-value relock,
+retirement/forgetting, publication, and actual signatures at every natural
+frontier. Scope, operational differences from Quint, commands, logs and pins are
+in [DURABILITY_UNBOUNDED.md](DURABILITY_UNBOUNDED.md). This independent result does
+not complete the timed-out larger Apalache induction or unfinished TLC graph,
+and does not prove Rust/storage/cryptographic or whole-agreement refinement.
+
 ## Limits (read before citing)
 
 * Not a refinement proof of `AtomicBlockStore`, `DurableStore`, RocksDB,
@@ -244,6 +269,8 @@ flock -s -w 120 /home/sam/.cache/serenum_release/memory-perf.lock \
 * No transport, STP, gossip, quorum, or agreement claims.
 * Hand-written correspondence to the Rust code; not extracted or checked
   against it.
-* Finite bounds above; TLC results are exhaustive only for those bounds.
-  `quint test` runs are deterministic witness tests, not proofs; no
-  simulation result is claimed as verification.
+* Quint/TLC/Apalache results retain their stated finite bounds; TLC is exhaustive
+  only for its completed domain. The independent Lean theorem removes domain
+  enumeration only for its explicit one-signer abstraction. `quint test` runs
+  are deterministic witnesses, not proofs; no simulation result is claimed as
+  verification.
