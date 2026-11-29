@@ -1,0 +1,48 @@
+2026-11-29T18:42:04Z
+
+> tenderlink-d28-formal@0.1.0 test:retention-permissive
+> python3 retention_permissive_prepare.py && python3 retention_permissive_prepare_test.py && quint test retention_permissive_tests.qnt --main retention_permissive_tests --max-samples 1 --seed 1 --verbosity 1 && quint test retention_permissive_tests.qnt --main retention_original_negative_controls --max-samples 1 --seed 1 --verbosity 1
+
+source_sha256=ee3a5f1340e8833a28662fc1596150cef2f2c892411554fe1a8add4d9106018c
+model_sha256=281ed7d3b678befb1030c1ba5544760ab3392663db7fe53bc82e68b851d1b1ce
+PASS: exact generated model; only oracle expression and module names changed
+......
+----------------------------------------------------------------------
+Ran 6 tests in 0.002s
+
+OK
+
+  retention_permissive_tests
+    ok oneSidedOracleTableTest passed 1 test(s)
+    ok falseInvalidSlotAdmittedTest passed 1 test(s)
+    ok falseInvalidSlotCannotPinVCTest passed 1 test(s)
+    ok falseInvalidSlotRevalidatedBeforeLockTest passed 1 test(s)
+    ok falseInvalidPendingAdmittedTest passed 1 test(s)
+    ok falseInvalidPendingCannotDecideTest passed 1 test(s)
+    ok falseInvalidPendingPersistsAcrossCrashTest passed 1 test(s)
+    ok freshValidRepairsPendingAndPublishesTest passed 1 test(s)
+    ok falseInvalidCallbackAdmittedTest passed 1 test(s)
+    ok contradictoryCallbackRemainsRejectedTest passed 1 test(s)
+    ok freshValidAfterNegativeCallbackTest passed 1 test(s)
+    ok oldRoundNegativePendingRevalidatesTest passed 1 test(s)
+    ok freshInvalidDoesNotPoisonValidVCTest passed 1 test(s)
+    ok negativeExactAliasPreservesValidatedBodyTest passed 1 test(s)
+    ok freshValidResolvesDistinctHeadersSameIDTest passed 1 test(s)
+    ok negativeVerdictOnOtherIDDoesNotResolveTest passed 1 test(s)
+    ok actualInvalidNeverGetsValidTest passed 1 test(s)
+    ok actualInvalidPendingCannotDecideTest passed 1 test(s)
+    ok negativeCallbackDoesNotBypassGenerationTest passed 1 test(s)
+    ok negativeCallbackDoesNotBypassHeightTest passed 1 test(s)
+    ok falseNegativeDoesNotBypassPublicationFenceTest passed 1 test(s)
+    ok falseNegativeDoesNotConsumeAnExtraBodyTest passed 1 test(s)
+
+  22 passing (2848ms)
+
+  retention_original_negative_controls
+    ok originalExcludesFalseInvalidInstallTest passed 1 test(s)
+    ok originalExcludesFalseInvalidPendingTest passed 1 test(s)
+    ok originalExcludesFalseInvalidCallbackTest passed 1 test(s)
+
+  3 passing (442ms)
+EXITCODE 0
+2026-11-29T18:42:18Z

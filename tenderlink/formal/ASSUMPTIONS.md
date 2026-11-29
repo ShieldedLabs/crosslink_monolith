@@ -206,7 +206,10 @@ restriction that `Invalid` also be correct; their historical results retain that
 scope rather than silently becoming false-negative coverage. The additive
 [PERMISSIVE_VALIDITY.md](PERMISSIVE_VALIDITY.md) wrapper exercises false negatives
 and additional same-ID resolution without changing the original voting/locking
-actions; its tests and simulations are not a whole-Rust refinement proof.
+actions. The additive [retained-body extension](RETENTION_PERMISSIVE.md) relaxes
+the original retention oracle too, preserving all other actions and adding
+local Lean erasure lemmas. These tests, simulations and local lemmas are not a
+complete transition simulation, combined induction or whole-Rust refinement proof.
 
 The separate [VALIDITY.md](VALIDITY.md) Lean wrapper derives judgment provenance
 from a valid-only nonnil-PC rule and embeds in the original agreement kernel.
