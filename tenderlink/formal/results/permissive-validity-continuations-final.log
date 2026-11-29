@@ -1,0 +1,16 @@
+2026-11-29T15:39:18Z
+Concrete replayed decision + two locks prefix; 200 seeded continuations/config, 100 unfiltered fullStep transitions each, check stutter/assert after every boundary. MaxRound=4. Explicit helper exports share prefix state.
+CONTINUATIONS_TYPECHECK_PASS
+
+  permissiveContinuationsEqual
+    ok permissiveContinuationsEqual::permissiveValidityContinuationCases::certifiedRandomContinuationTest passed 200 test(s)
+
+  1 passing (47039ms)
+
+  permissiveContinuationsWeighted
+    ok permissiveContinuationsWeighted::permissiveValidityContinuationCases::certifiedRandomContinuationTest passed 200 test(s)
+
+  1 passing (45764ms)
+CONTINUATIONS_PASS
+EXIT=0
+2026-11-29T15:41:05Z
