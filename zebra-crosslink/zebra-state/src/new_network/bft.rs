@@ -429,7 +429,7 @@ pub(super) fn decided_missing_pow_block_needs_parent(hash: Hash, parent: Hash) {
 ///
 /// Following Π_bft's decision would take a reorganization below the committed tip, which one
 /// finalized database cannot do. The node stays on its own chain as proof of work with `fin`
-/// frozen, and only a resync brings it back (FINALITY.md §4.3).
+/// frozen. Chain recovery must preserve signer authority; resync alone cannot replace it.
 static DROPPED_BFT: LazyLock<Mutex<Option<(String, std::time::Instant)>>> =
     LazyLock::new(|| Mutex::new(None));
 
@@ -466,18 +466,27 @@ pub(crate) fn drop_bft(reason: String, decided: (Height, Hash), db: &ZebraDb) {
     stop_bft(reason, db.path());
 }
 
+fn bft_stop_message(reason: &str, db_path: &std::path::Path) -> String {
+    format!(
+        "crosslink: BFT is stopped on this node. {reason} Following that decision needs a \
+         reorganization deeper than {} blocks. The node keeps running as proof of work, without \
+         finality. Preserve {} and its signer authority; deleting the database and resyncing does \
+         not recover unpublished signing choices. Recovery with the same key requires the exact \
+         latest signer authority for its vote scope. If that authority is lost, never resume the \
+         same key in an overlapping vote scope, for that scope's lifetime. Coordinate permanent \
+         retirement; signing again requires a distinct key admitted by the protocol or a provably \
+         disjoint signing domain.",
+        crate::constants::MAX_BLOCK_REORG_HEIGHT, db_path.display(),
+    )
+}
+
 /// Stop BFT on this node, with `reason` in the standing report.
 fn stop_bft(reason: String, db_path: &std::path::Path) {
     let mut dropped = DROPPED_BFT.lock().unwrap();
     if dropped.is_some() {
         return;
     }
-    let message = format!(
-        "crosslink: BFT is stopped on this node. {reason} Following that decision needs a \
-         reorganization deeper than {} blocks. The node keeps running as proof of work, without \
-         finality. Delete {} and resync to rejoin BFT.",
-        crate::constants::MAX_BLOCK_REORG_HEIGHT, db_path.display(),
-    );
+    let message = bft_stop_message(&reason, db_path);
     tracing::error!("{message}");
     *dropped = Some((message, std::time::Instant::now()));
     metrics::gauge!("state.crosslink.bft_dropped").set(1.0);
@@ -654,6 +663,28 @@ pub struct BftLaunch {
     /// base protocol. Filled in by `new_network::sync`; `None` gives tenderlink a transport of
     /// its own, keyed by `public_address` as before.
     pub network: Option<BftNetwork>,
+}
+
+/// Disposable state is not signing authority, even for a key outside today's roster.
+/// Remove the launch before restore/bootstrap so no later roster can enable signing.
+fn launch_with_persistent_authority(
+    launch: Option<BftLaunch>,
+    config: &crate::config::Config,
+) -> Option<BftLaunch> {
+    if config.ephemeral {
+        if launch.is_some() {
+            tracing::warn!(
+                "BFT engine, bootstrap and restoration disabled: ephemeral state cannot preserve \
+                 signer authority across restarts. This is not BFT observer mode; persistent state \
+                 is required to participate on BFT networks. Use a persistent database with \
+                 preserved signer authority; an existing finalizer seed alone does not recover \
+                 lost signing choices."
+            );
+        }
+        None
+    } else {
+        launch
+    }
 }
 
 pub struct BftNetwork {
@@ -1536,8 +1567,8 @@ pub(super) struct BftRunner {
     pub(super) spawn_deferred: bool,
     /// This node held tenderlink WAL records when it started: what it signed at every height it
     /// may pass while catching up is in them, so tenderlink starts at once, never held back.
-    /// Without them (a new node, one that never signed, or one whose state was wiped while its
-    /// key was kept) it is held back while catching up.
+    /// Without them it is held back while catching up. This delay cannot recover lost signing
+    /// choices: a previously used key must retain its exact latest authority before signing.
     has_wal: bool,
     /// The height `restore` stopped at, below stored rows it could not take in because this
     /// state lacked a snapshot: `feed_stored` takes them in, one by one, as they become the next
@@ -1997,7 +2028,7 @@ impl BftRunner {
             network: read_state.network().clone(),
             params: read_state.network().crosslink_parameters(),
             slashforks: config.slashfork_schedule.clone(),
-            launch,
+            launch: launch_with_persistent_authority(launch, config),
             pending_bootstrap: None,
             parked_decision: None,
             next_diagnostic: std::time::Instant::now(),
@@ -3536,6 +3567,60 @@ fn recency_status_from(bft_state: &TMState, bft_key_address_map: &BftAddressMap)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Neutral fixture only: these tests never open storage, connect, or sign a vote.
+    fn test_bft_launch() -> BftLaunch {
+        BftLaunch {
+            signing_key: ed25519_zebra::SigningKey::from([19; 32]),
+            public_address: "127.0.0.1:0".to_owned(),
+            peer_addresses: Vec::new(),
+            network: None,
+        }
+    }
+
+    #[test]
+    fn d28_ephemeral_authority_refuses_launch() {
+        // Refuse before any roster check, including a presently non-voting key that could
+        // enter a future roster. Catch-up and a persistent seed do not recover local choices.
+        let config = crate::config::Config::ephemeral();
+        assert!(launch_with_persistent_authority(Some(test_bft_launch()), &config).is_none());
+    }
+
+    #[test]
+    fn d28_persistent_authority_preserves_launch() {
+        let config = crate::config::Config::default();
+        assert!(!config.ephemeral);
+        let launch = test_bft_launch();
+        let public_key = ed25519_zebra::VerificationKeyBytes::from(&launch.signing_key);
+        let launch = launch_with_persistent_authority(Some(launch), &config)
+            .expect("persistent authority leaves the launch available");
+        assert_eq!(ed25519_zebra::VerificationKeyBytes::from(&launch.signing_key), public_key);
+        assert_eq!(launch.public_address, "127.0.0.1:0");
+        assert!(launch.peer_addresses.is_empty());
+        assert!(launch.network.is_none());
+    }
+
+    #[test]
+    fn d28_storage_policy_never_creates_a_launch() {
+        for config in [crate::config::Config::default(), crate::config::Config::ephemeral()] {
+            assert!(launch_with_persistent_authority(None, &config).is_none());
+        }
+    }
+
+    #[test]
+    fn bft_recovery_diagnostic_preserves_signer_authority() {
+        let message = bft_stop_message("test conflict", std::path::Path::new("test-state"));
+        assert!(message.contains("test conflict"));
+        assert!(message.contains("Preserve test-state and its signer authority"));
+        assert!(message.contains("exact latest signer authority for its vote scope"));
+        assert!(message.contains("never resume the same key in an overlapping vote scope"));
+        assert!(message.contains("for that scope's lifetime"));
+        assert!(message.contains("Coordinate permanent retirement"));
+        assert!(message.contains("distinct key admitted by the protocol"));
+        assert!(message.contains("provably disjoint signing domain"));
+        assert!(!message.contains("Delete test-state"));
+        assert!(!message.contains("resync to rejoin BFT"));
+    }
 
     #[test]
     fn d28_export_passes_unchanged_host_certificate_rules() {
