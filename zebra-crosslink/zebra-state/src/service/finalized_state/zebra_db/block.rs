@@ -583,6 +583,17 @@ impl ZebraDb {
 
         // Track batch commit latency for observability
         let batch_start = std::time::Instant::now();
+        if let Some(durable) = &self.durable {
+            // Validation and batch preparation succeeded. Record the irreversible boundary
+            // first: a crash may leave the cache behind it, never the safety record behind
+            // an acknowledged cache commit. Recovery pins and downloads this exact block.
+            self.check_durable_finality(finalized.height, finalized.hash)?;
+            if let Err(error) = durable.write_cache_floor(super::super::disk_format::fin::FinMarker {
+                height: finalized.height, hash: finalized.hash,
+            }) {
+                panic!("cannot persist durable cache floor: {error}");
+            }
+        }
         if let Err(error) = self.db.write(batch) {
             panic!("unexpected rocksdb error while writing block: {error}");
         }

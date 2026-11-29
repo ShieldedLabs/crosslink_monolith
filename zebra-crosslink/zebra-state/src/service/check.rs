@@ -472,6 +472,7 @@ pub(crate) fn initial_contextual_validity(
     non_finalized_state: &NonFinalizedState,
     semantically_verified: &SemanticallyVerifiedBlock,
 ) -> Result<(), ValidateContextError> {
+    finalized_state.check_durable_finality(semantically_verified.height, semantically_verified.hash)?;
     let relevant_chain = any_ancestor_blocks(
         non_finalized_state,
         finalized_state,

@@ -503,8 +503,9 @@ impl TFInstr {
             Some(TestInstr::RecvTxStp { tx, peer }) => str += &format!("{} via STP peer {peer}", tx.hash()),
             Some(TestInstr::ClockStepDuring { millis, ticks }) => str += &format!("{millis} ms after {ticks} tick(s)"),
             Some(TestInstr::MempoolLag { tips }) => str += &format!("{tips} tip(s)"),
-            Some(TestInstr::Restart { abort, lose_from }) => {
+            Some(TestInstr::Restart { abort, lose_from, clear_cache }) => {
                 str += if abort { "abort" } else { "exit" };
+                if clear_cache { str += ", deleting chain cache"; }
                 if let Some(height) = lose_from {
                     str += &format!(", losing non-finalized blocks from {height}");
                 }
@@ -590,6 +591,9 @@ impl StpClaim {
 
 /// EXPECT_BFT_RESTORES's `val[1]` when it does not look at whether tenderlink is held.
 pub const TF_BFT_HELD_ANY: u64 = 2;
+
+/// RESTART's mode bit: delete only the disposable chain cache between lives.
+pub const TF_RESTART_CLEAR_CACHE: u64 = 2;
 
 /// SUBMIT_TX's doorways, in `val[1]`.
 pub const TF_TX_LOCAL: u64 = 0;
@@ -1015,6 +1019,10 @@ impl TF {
     /// `abort`: the node aborts, as a crash does, rather than exiting once the sync loop settles.
     pub fn push_instr_restart(&mut self, abort: bool) {
         self.push_instr_ex(TFInstr::RESTART, 0, &[0; 0], [u64::from(abort), 0])
+    }
+
+    pub fn push_instr_restart_without_cache(&mut self, abort: bool) {
+        self.push_instr_ex(TFInstr::RESTART, 0, &[], [u64::from(abort) | TF_RESTART_CLEAR_CACHE, 0])
     }
 
     /// As `push_instr_restart`, losing the non-finalized blocks at `lose_from` and above.
@@ -1597,8 +1605,9 @@ pub(crate) fn tf_read_instr(bytes: &[u8], instr: &TFInstr) -> Option<TestInstr> 
             },
         }),
         TFInstr::RESTART => match instr.val[0] {
-            0 | 1 => Some(TestInstr::Restart {
-                abort: instr.val[0] == 1,
+            0..=3 => Some(TestInstr::Restart {
+                abort: instr.val[0] & 1 != 0,
+                clear_cache: instr.val[0] & TF_RESTART_CLEAR_CACHE != 0,
                 lose_from: (instr.val[1] != 0).then(|| u32::try_from(instr.val[1]).ok()).flatten(),
             }),
             _ => None,
@@ -1661,7 +1670,7 @@ pub(crate) enum TestInstr {
     ExpectBftConflicts { count: u64 },
     ClockStepDuring { millis: u64, ticks: u64 },
     MempoolLag { tips: u64 },
-    Restart { abort: bool, lose_from: Option<u32> },
+    Restart { abort: bool, lose_from: Option<u32>, clear_cache: bool },
     ExpectBftRestores { restores: u32, held: Option<bool> },
     RosterForceInclude([u8; 32], u64),   // public address
     ExpectRosterIncludes([u8; 32], u64), // public address
@@ -3498,9 +3507,9 @@ pub async fn read_instrs(internal_handle: TFLServiceHandle, bytes: &[u8], instrs
                 );
             }
         }
-        if let Some(TestInstr::Restart { abort, lose_from }) = parsed {
+        if let Some(TestInstr::Restart { abort, lose_from, clear_cache }) = parsed {
             futures::future::join_all(racing.drain(..)).await;
-            restart(instr_i, abort, lose_from).await;
+            restart(instr_i, abort, lose_from, clear_cache).await;
             continue;
         }
         if options.race {
@@ -3650,6 +3659,9 @@ pub struct LifeCarry {
     /// The height from which the driver drops the non-finalized backup's blocks before the next
     /// life starts.
     pub lose_from: Option<u32>,
+    /// Delete only this test node's chain cache before starting its next life.
+    #[serde(default)]
+    pub clear_cache: bool,
     /// The node's own votes so far, which those it sends after the restart must not conflict with.
     #[serde(default)]
     node_votes: Vec<NodeVote>,
@@ -3675,7 +3687,7 @@ static TEST_LIFE_START: std::sync::atomic::AtomicUsize = std::sync::atomic::Atom
 
 /// Ends this life at the RESTART at `instr_i`: hands the next one what it needs and exits or
 /// aborts. Outside a restarting test there is no next life, which is a failure of the file's.
-async fn restart(instr_i: usize, abort: bool, lose_from: Option<u32>) {
+async fn restart(instr_i: usize, abort: bool, lose_from: Option<u32>, clear_cache: bool) {
     let Some(dir) = test_life_dir() else {
         test_check_outcome(false, false, "RESTART: this test does not run as lives (test_start runs a file with a RESTART that way)");
         *TEST_INSTR_C.lock().unwrap() = instr_i + 1;
@@ -3694,6 +3706,7 @@ async fn restart(instr_i: usize, abort: bool, lose_from: Option<u32>) {
         // u128 nanoseconds to u64: the supplied clock is kept in u64 nanoseconds.
         instant_advanced_nanos: zebra_debug_time::instant_advanced().map(|by| by.as_nanos() as u64),
         lose_from,
+        clear_cache,
         node_votes: TEST_NODE_VOTES.lock().unwrap().clone(),
     };
     let bytes = serde_json::to_vec(&carry).expect("the carry serializes");

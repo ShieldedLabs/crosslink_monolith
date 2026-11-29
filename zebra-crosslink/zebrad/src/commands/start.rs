@@ -311,6 +311,9 @@ impl StartCmd {
         // handle keeps this identity locked until the node has finished shutting down.
         let seed = crate::seed::load(&config)?;
         let global_seed = seed.bytes;
+        zebra_state::durable::prepare(&config.state, &config.network.network,
+            crate::seed::identity(&config, &global_seed), false, seed.created)
+            .map_err(|err| eyre!("{err}"))?;
         *wallet::GLOBAL_SEED.lock().unwrap() = Some(global_seed);
 
         // Keep the GUI wallet on this runtime as well: an independent wallet
@@ -1312,6 +1315,7 @@ impl config::Override<ZebradConfig> for StartCmd {
             }
         }
 
+        crate::seed::validate_zcashd(&config).map_err(|err| std::io::Error::other(err.to_string()))?;
         Ok(config)
     }
 }
@@ -1562,6 +1566,8 @@ mod tests {
         config.zcashd_compat.manage_zcashd = true;
         config.zcashd_compat.zcashd_source = zcashd_compat::ConfigZcashdBinarySource::Embedded;
         config.zcashd_compat.zcashd_path = None;
+        let temp = tempfile::tempdir().expect("temporary zcashd data directory");
+        config.zcashd_compat.zcashd_datadir = Some(temp.path().join("zcashd"));
 
         cmd.override_config(config)
             .expect("embedded source should be validated at runtime, not override-time");

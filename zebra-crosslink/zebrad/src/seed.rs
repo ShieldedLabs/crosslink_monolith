@@ -23,7 +23,88 @@ mod tests;
 /// Keep the seed locked for the lifetime of the running node.
 pub(crate) struct Seed {
     pub(crate) bytes: [u8; SEED_LEN],
+    pub(crate) created: bool,
     _file: File,
+}
+
+/// Resolve durable storage once for all commands, including read-only state utilities.
+pub(crate) fn configure(config: &mut ZebradConfig) -> Result<()> {
+    let data = data_path(config)?;
+    if !data.is_absolute() {
+        bail!("state.data_dir must be absolute");
+    }
+    let mut check = config.clone();
+    check.crosslink.seed_file = Some(data.join(FILE_NAME));
+    path(&check)?;
+    let data_normalized = normalized(&data)?;
+    let cache_normalized = normalized(&config.state.cache_dir)?;
+    #[cfg(unix)]
+    let nested = cache_normalized.starts_with(&data_normalized);
+    #[cfg(windows)]
+    let nested = windows::is_within(&cache_normalized, &data_normalized);
+    if nested {
+        bail!("state.cache_dir and state.data_dir must be disjoint, not nested");
+    }
+    config.state.data_dir = Some(data);
+    path(config)?;
+    Ok(())
+}
+
+fn data_path(config: &ZebradConfig) -> Result<PathBuf> {
+    if let Some(path) = &config.state.data_dir {
+        return Ok(path.clone());
+    }
+    // Preserve explicit seed paths from the seed-only release: their parent becomes the
+    // default durable root. An explicit data_dir can instead keep the seed elsewhere.
+    if let Some(path) = &config.crosslink.seed_file {
+        return path
+            .parent()
+            .map(Path::to_path_buf)
+            .ok_or_else(|| eyre!("seed has no parent"));
+    }
+    let default_cache = zebra_chain::common::default_cache_dir().join(CHAIN_DIRECTORY);
+    if normalized(&config.state.cache_dir)? != normalized(&default_cache)? {
+        bail!("custom state.cache_dir requires an absolute state.data_dir (or crosslink.seed_file); give each node its own durable directory");
+    }
+    Ok(dirs::data_local_dir()
+        .ok_or_else(|| eyre!("set state.data_dir explicitly"))?
+        .join("crosslink")
+        .join(CHAIN_DIRECTORY))
+}
+
+/// A non-secret binding for the wallet, configured finalizer identity, and network.
+pub(crate) fn identity(config: &ZebradConfig, bytes: &[u8; SEED_LEN]) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    hash.update(b"Crosslink durable identity v1");
+    hash.update(bytes);
+    hash.update(config.network.network.genesis_hash().0);
+    hash.update(CHAIN_DIRECTORY.as_bytes());
+    if let Some(explicit) = &config.crosslink.explicit_bft_key_seed {
+        hash.update([1]);
+        hash.update(explicit.as_bytes());
+    } else {
+        hash.update([0]);
+    }
+    hash.finalize().into()
+}
+
+/// Do not let the optional zcashd wallet live in a directory advertised as disposable.
+pub(crate) fn validate_zcashd(config: &ZebradConfig) -> Result<()> {
+    if config.zcashd_compat.enabled && config.zcashd_compat.manage_zcashd {
+        let dir = crate::components::zcashd_compat::effective_zcashd_datadir(
+            &config.zcashd_compat,
+            &config.state.cache_dir,
+        );
+        let dir = crate::components::zcashd_compat::resolve_zcashd_datadir_path(
+            &dir,
+            &config.zcashd_compat.zcashd_extra_args,
+        );
+        let mut check = config.clone();
+        check.crosslink.seed_file = Some(dir.join("wallet.dat"));
+        path(&check).wrap_err("zcashd data must be outside the chain cache; set zcashd_compat.zcashd_datadir and move it manually while stopped")?;
+    }
+    Ok(())
 }
 
 /// The final location, independent of the chain database's location and version.
@@ -32,19 +113,7 @@ pub(crate) fn path(config: &ZebradConfig) -> Result<PathBuf> {
     check_cosmo_host()?;
     let seed = match &config.crosslink.seed_file {
         Some(path) => path.clone(),
-        None => {
-            let default_cache = zebra_chain::common::default_cache_dir().join(CHAIN_DIRECTORY);
-            if normalized(&config.state.cache_dir)? != normalized(&default_cache)? {
-                bail!("custom state.cache_dir requires an absolute crosslink.seed_file outside the chain cache; give each node its own seed file");
-            }
-            dirs::data_local_dir()
-                .ok_or_else(|| {
-                    eyre!("no local data directory; set crosslink.seed_file explicitly")
-                })?
-                .join("crosslink")
-                .join(CHAIN_DIRECTORY)
-                .join(FILE_NAME)
-        }
+        None => data_path(config)?.join(FILE_NAME),
     };
     if !seed.is_absolute() {
         bail!(
@@ -120,33 +189,6 @@ fn normalized(path: &Path) -> io::Result<PathBuf> {
 
 pub(crate) fn legacy_path(config: &ZebradConfig) -> PathBuf {
     config.state.cache_dir.join(FILE_NAME)
-}
-
-/// Copy a stopped node's existing durable identity to a new import's seed file.
-/// This never initializes the source or overwrites the destination.
-pub(crate) fn copy_for_import(config: &ZebradConfig, destination: &Path) -> Result<()> {
-    if config.state.state_database_in_use(&config.network.network) {
-        bail!("stop the configured node before copying its identity");
-    }
-    let source = path(config)?;
-    match fs::symlink_metadata(legacy_path(config)) {
-        Ok(_) => bail!("run migrate-seed for the configured node before copying its identity"),
-        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
-        Err(err) => return Err(err).wrap_err("cannot inspect the configured legacy seed"),
-    }
-    let (file, bytes) = read(&source)?.ok_or_else(|| {
-        eyre!(
-            "no durable seed at {}; run migrate-seed for a legacy node first",
-            source.display()
-        )
-    })?;
-    file.try_lock().wrap_err("configured seed is in use")?;
-    write_new(destination, &bytes).wrap_err_with(|| {
-        format!(
-            "cannot copy seed to {}; destination must be unused",
-            destination.display()
-        )
-    })
 }
 
 /// Read exactly one raw seed, refusing symlinks, special files and trailing bytes.
@@ -280,7 +322,7 @@ pub(crate) fn load(config: &ZebradConfig) -> Result<Seed> {
     let path = path(config)?;
     let legacy = legacy_path(config);
     match fs::symlink_metadata(&legacy) {
-        Ok(_) => bail!("seed migration required: {} -> {}. Stop the old node, back up its seed, then run `zebrad migrate-seed` with the same --config and environment. No seed was changed", legacy.display(), path.display()),
+        Ok(_) => bail!("seed migration required: {} -> {}. Stop the old node, back up its state, then run `zebrad migrate-data` with the same --config and environment. No seed was changed", legacy.display(), path.display()),
         Err(err) if err.kind() == io::ErrorKind::NotFound => {}
         Err(err) => return Err(err).wrap_err_with(|| format!("cannot inspect legacy seed {}", legacy.display())),
     }
@@ -290,9 +332,15 @@ pub(crate) fn load(config: &ZebradConfig) -> Result<Seed> {
             path.display()
         )
     })?;
+    let created = existing.is_none();
     let (file, bytes) = match existing {
         Some(seed) => seed,
         None => {
+            if let Some(data) = &config.state.data_dir {
+                if data.join("consensus").exists() {
+                    bail!("seed is missing but durable consensus data exists; restore the original seed");
+                }
+            }
             match fs::read_dir(&config.state.cache_dir) {
                 Ok(mut entries) => {
                     if entries.next().transpose()?.is_some() {
@@ -327,7 +375,11 @@ pub(crate) fn load(config: &ZebradConfig) -> Result<Seed> {
             path.display()
         )
     })?;
-    Ok(Seed { bytes, _file: file })
+    Ok(Seed {
+        bytes,
+        created,
+        _file: file,
+    })
 }
 
 /// Explicitly migrate the legacy seed. Interrupted copies can be retried; differing files

@@ -84,6 +84,9 @@ pub struct ZebraDb {
 
     /// The inner low-level database wrapper for the RocksDB database.
     db: DiskDb,
+
+    /// Safety-critical records, independent of cache schema versions and cache deletion.
+    durable: Option<DiskDb>,
 }
 
 impl ZebraDb {
@@ -175,11 +178,31 @@ impl ZebraDb {
             read_only,
         )?;
 
+        let durable = if let Some(durable_config) = crate::durable::config(config) {
+            let path = crate::durable::path(config, network).expect("configured data_dir");
+            if !path.join("CURRENT").is_file() {
+                return Err(StateInitError::Durable("store is missing; restore data_dir or run migrate-data".into()));
+            }
+            crate::durable::check_columns(&path).map_err(|error| StateInitError::Durable(error.to_string()))?;
+            let durable = DiskDb::new(
+                &durable_config,
+                crate::durable::KIND,
+                &Version::new(crate::durable::VERSION, 0, 0),
+                network,
+                crate::durable::COLUMNS.iter().map(|name| (*name).to_owned()),
+                read_only,
+            )?;
+            disk_db.bind_durable(&durable, read_only)?;
+            Some(durable)
+        } else {
+            None
+        };
         let mut db = ZebraDb {
             config: Arc::new(config.clone()),
             debug_skip_format_upgrades,
             format_change_handle: None,
             db: disk_db,
+            durable,
         };
 
         let zero_location_utxos =
@@ -196,6 +219,11 @@ impl ZebraDb {
         db.spawn_format_change(format_change);
 
         Ok(db)
+    }
+
+    /// Safety records use the durable store; legacy library fixtures use their single database.
+    fn consensus_db(&self) -> &DiskDb {
+        self.durable.as_ref().unwrap_or(&self.db)
     }
 
     /// Launch any required format changes or format checks, and store their thread handle.
@@ -303,6 +331,9 @@ impl ZebraDb {
 
     /// When called with a secondary DB instance, tries to catch up with the primary DB instance
     pub fn try_catch_up_with_primary(&self) -> Result<(), rocksdb::Error> {
+        if let Some(durable) = &self.durable {
+            durable.try_catch_up_with_primary()?;
+        }
         self.db.try_catch_up_with_primary()
     }
 

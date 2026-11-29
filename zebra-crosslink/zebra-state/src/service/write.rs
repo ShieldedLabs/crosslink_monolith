@@ -263,6 +263,19 @@ impl WriteBlockWorkerTask {
     /// commit: a decision names a snapshot that may sit on a chain this node is not following,
     /// and only the chain the node actually selected can move its own finalized marker.
     fn crosslink_update_fin(&mut self) {
+        // Re-establish the physical fork-choice floor as soon as a rebuilt cache reaches the
+        // durable anchor. Merely retaining the marker would leave a reorg window below it.
+        if let Some((height, hash)) = self.finalized_state.db.recovery_anchor() {
+            if self.non_finalized_state.best_chain().and_then(|chain| chain.hash_by_height(height)) == Some(hash)
+                && self.finalized_state.db.hash(height).is_none()
+            {
+                if let Err(err) = self.handle_crosslink_finalize(hash) {
+                    tracing::error!("cannot restore durable finality floor: {err}");
+                    return;
+                }
+                crate::new_network::fin::load(&self.finalized_state.db);
+            }
+        }
         let sigma = self
             .finalized_state
             .network()
@@ -459,5 +472,3 @@ impl WriteBlockWorkerTask {
         result
     }
 }
-
-

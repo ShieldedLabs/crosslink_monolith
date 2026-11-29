@@ -116,7 +116,6 @@ fn node_holds_an_exclusive_seed_lock() {
     let config = config(root.path());
     let first = load(&config).unwrap();
     assert!(load(&config).is_err());
-    assert!(copy_for_import(&config, &root.path().join("import/seed")).is_err());
     let bytes = first.bytes;
     drop(first);
     assert_eq!(load(&config).unwrap().bytes, bytes);
@@ -204,22 +203,47 @@ fn creation_is_owner_only_and_symlinks_are_refused() {
 }
 
 #[test]
-fn import_copies_only_an_existing_seed_to_an_unused_path() {
+fn durable_paths_are_disjoint_and_missing_seeds_do_not_reset_consensus() {
     let root = tempfile::tempdir().unwrap();
-    let config = config(root.path());
-    let destination = root.path().join("import/seed");
-    assert!(copy_for_import(&config, &destination).is_err());
+    let mut config = config(root.path());
+    configure(&mut config).unwrap();
+    assert_eq!(config.state.data_dir, Some(root.path().join("identity")));
+    // A config from the seed-only release must resolve its durable root through normal
+    // application config loading, not only when this module is called directly.
+    let config_file = root.path().join("node.toml");
+    fs::write(
+        &config_file,
+        format!(
+            "[state]\ncache_dir = {:?}\n[crosslink]\nseed_file = {:?}\n",
+            root.path().join("cache"),
+            root.path().join("identity/secret.seed"),
+        ),
+    )
+    .unwrap();
+    let loaded =
+        ZebradConfig::load_with_env(Some(config_file), "CROSSLINK_STORAGE_CONFIG_TEST").unwrap();
+    assert_eq!(loaded.state.data_dir, config.state.data_dir);
+    fs::create_dir_all(root.path().join("identity/consensus")).unwrap();
+    assert!(load(&config).is_err());
     assert!(!path(&config).unwrap().exists());
-    let bytes = load(&config).unwrap().bytes;
-    copy_for_import(&config, &destination).unwrap();
-    assert_eq!(fs::read(&destination).unwrap(), bytes);
-    assert!(copy_for_import(&config, &destination).is_err());
-    assert_eq!(fs::read(destination).unwrap(), bytes);
-    legacy(&config, &bytes);
-    let another = root.path().join("another-import/seed");
-    assert!(copy_for_import(&config, &another).is_err());
-    assert!(
-        !another.exists(),
-        "finish an interrupted migration before copying the identity"
-    );
+    config.state.data_dir = Some(root.path().join("cache/private"));
+    assert!(configure(&mut config).is_err());
+    config.state.data_dir = Some(root.path().to_owned());
+    assert!(configure(&mut config).is_err());
+}
+
+#[test]
+fn zcashd_wallet_must_not_be_nested_in_chain_cache() {
+    let root = tempfile::tempdir().unwrap();
+    let mut config = config(root.path());
+    config.zcashd_compat.enabled = true;
+    config.zcashd_compat.manage_zcashd = true;
+    assert!(validate_zcashd(&config).is_err());
+    config.zcashd_compat.zcashd_datadir = Some(root.path().join("zcashd-data"));
+    assert!(validate_zcashd(&config).is_ok());
+    config.zcashd_compat.zcashd_extra_args = vec![format!(
+        "-datadir={}",
+        root.path().join("cache/hidden-wallet").display()
+    )];
+    assert!(validate_zcashd(&config).is_err());
 }

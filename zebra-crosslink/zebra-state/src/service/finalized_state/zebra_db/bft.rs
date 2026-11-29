@@ -63,32 +63,32 @@ pub struct StoredDecision {
 
 impl ZebraDb {
     fn bft_block_by_height_cf(&self) -> BftBlockByHeightCf<'_> {
-        BftBlockByHeightCf::new(&self.db, BFT_BLOCK_BY_HEIGHT)
+        BftBlockByHeightCf::new(self.consensus_db(), BFT_BLOCK_BY_HEIGHT)
             .expect("column family was created when database was created")
     }
 
     fn bft_fat_pointer_by_height_cf(&self) -> BftFatPointerByHeightCf<'_> {
-        BftFatPointerByHeightCf::new(&self.db, BFT_FAT_POINTER_BY_HEIGHT)
+        BftFatPointerByHeightCf::new(self.consensus_db(), BFT_FAT_POINTER_BY_HEIGHT)
             .expect("column family was created when database was created")
     }
 
     fn bft_proposal_sigs_by_height_cf(&self) -> BftProposalSigsByHeightCf<'_> {
-        BftProposalSigsByHeightCf::new(&self.db, BFT_PROPOSAL_SIGS_BY_HEIGHT)
+        BftProposalSigsByHeightCf::new(self.consensus_db(), BFT_PROPOSAL_SIGS_BY_HEIGHT)
             .expect("column family was created when database was created")
     }
 
     fn crosslink_bft_dropped_cf(&self) -> CrosslinkBftDroppedCf<'_> {
-        CrosslinkBftDroppedCf::new(&self.db, CROSSLINK_BFT_DROPPED)
+        CrosslinkBftDroppedCf::new(self.consensus_db(), CROSSLINK_BFT_DROPPED)
             .expect("column family was created when database was created")
     }
 
     fn tenderlink_wal_by_height_cf(&self) -> TenderlinkWalByHeightCf<'_> {
-        TenderlinkWalByHeightCf::new(&self.db, TENDERLINK_WAL_BY_HEIGHT)
+        TenderlinkWalByHeightCf::new(self.consensus_db(), TENDERLINK_WAL_BY_HEIGHT)
             .expect("column family was created when database was created")
     }
 
     fn bft_conflicting_certificates_cf(&self) -> BftConflictingCertificatesCf<'_> {
-        BftConflictingCertificatesCf::new(&self.db, BFT_CONFLICTING_CERTIFICATES)
+        BftConflictingCertificatesCf::new(self.consensus_db(), BFT_CONFLICTING_CERTIFICATES)
             .expect("column family was created when database was created")
     }
 
@@ -100,7 +100,7 @@ impl ZebraDb {
             .bft_conflicting_certificates_cf()
             .with_batch_for_writing(&mut batch)
             .zs_insert(&BftConflictKey { height, other }, &StoredFatPointer(fat_pointer.clone()));
-        self.db.write(batch)
+        self.consensus_db().write_synced(batch)
     }
 
     /// Every conflicting certificate this node keeps, by height then block.
@@ -124,7 +124,12 @@ impl ZebraDb {
     /// Store this node's tenderlink WAL record for `height`, replacing the one stored before, and
     /// drop the records more than [`TENDERLINK_WAL_HEIGHTS_KEPT`] heights below it. Synced to
     /// disk before it returns: tenderlink sends what it signed only once it holds this.
-    pub fn write_tenderlink_wal(&self, height: u32, record: Vec<u8>) -> Result<(), rocksdb::Error> {
+    pub fn write_tenderlink_wal(&self, height: u32, record: Vec<u8>) -> Result<(), crate::BoxError> {
+        // The newest WAL row is never pruned. It is also the signing high-water mark:
+        // a cache rebuild must not revisit an older height whose vote history was pruned.
+        if self.durable.is_some() && self.signing_height().is_some_and(|last| height < last) {
+            return Err("refusing signing below the durable signing height".into());
+        }
         let keep_from = BftHeight(height.saturating_sub(TENDERLINK_WAL_HEIGHTS_KEPT));
         let cf = self.tenderlink_wal_by_height_cf();
         // Only when there is a row to drop: a range delete leaves a tombstone, and one per vote
@@ -136,7 +141,23 @@ impl ZebraDb {
         if has_old_rows {
             let _ = writer.zs_delete_range(&BftHeight(0), &keep_from);
         }
-        self.db.write_synced(batch)
+        self.consensus_db().write_synced(batch).map_err(Into::into)
+    }
+
+    /// Highest height this identity has signed. The row key remains usable even when the WAL
+    /// payload cannot be decoded; that height then remains blocked by tenderlink's decoder.
+    pub fn signing_height(&self) -> Option<u32> {
+        self.tenderlink_wal_by_height_cf().zs_last_key_value().map(|(height, _)| height.0)
+    }
+
+    /// Start voting only after all accepted decisions are restored and the last signed height
+    /// can be resumed with its WAL. Peers claiming to be caught up do not satisfy this gate.
+    pub fn signing_history_ready(&self, next_height: u64) -> bool {
+        self.durable.is_none() || (
+            self.signing_height().is_none_or(|height| next_height >= u64::from(height))
+            && self.bft_block_by_height_cf().zs_last_key_value()
+                .is_none_or(|(height, _)| next_height > u64::from(height.0))
+        )
     }
 
     /// The decided BFT chain, ascending from height 0. Stops at the first gap: a crash before
@@ -219,7 +240,18 @@ impl ZebraDb {
         block: &BftBlock,
         fat_pointer: &FatPointerToBftBlock,
         proposal_sigs: &[TMSig],
-    ) -> Result<(), rocksdb::Error> {
+    ) -> Result<(), crate::BoxError> {
+        if self.durable.is_some() {
+            if let Some(accepted) = self.bft_decision(height) {
+                // A new certificate for the same block is valid, but it must not replace this
+                // node's accepted history. A different block must never overwrite it.
+                return if accepted.block.blake3_hash() == block.blake3_hash() {
+                    Ok(())
+                } else {
+                    Err("conflict with durable BFT decision".into())
+                };
+            }
+        }
         let height = BftHeight(height);
         let mut batch = DiskWriteBatch::new();
         // zs_insert writes into the batch and returns it; the batch is committed below.
@@ -232,12 +264,11 @@ impl ZebraDb {
         let _ = self.bft_proposal_sigs_by_height_cf()
             .with_batch_for_writing(&mut batch)
             .zs_insert(&height, &ProposalSignatures(proposal_sigs.to_vec()));
-        self.db.write(batch)
+        self.consensus_db().write_synced(batch).map_err(Into::into)
     }
 
     /// The decided-chain block this node could not follow when it dropped BFT, or `None` on a
-    /// database that never dropped it. Once written it is never cleared: only a resync rejoins
-    /// BFT (FINALITY.md §4.3).
+    /// database that never dropped it. Normal startup and cache reconstruction never clear it.
     pub fn crosslink_bft_dropped(&self) -> Option<(Height, block::Hash)> {
         self.crosslink_bft_dropped_cf().zs_get(&FinKey).map(|m| (m.height, m.hash))
     }
@@ -254,7 +285,7 @@ impl ZebraDb {
         let _ = self.crosslink_bft_dropped_cf()
             .with_batch_for_writing(&mut batch)
             .zs_insert(&FinKey, &FinMarker { height, hash });
-        self.db.write(batch)
+        self.consensus_db().write_synced(batch)
     }
 }
 

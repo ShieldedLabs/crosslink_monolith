@@ -17,6 +17,7 @@ use crate::service::finalized_state::ZebraDb;
 use crate::service::non_finalized_state::{Chain, NonFinalizedState};
 
 static FIN: RwLock<Option<(Height, Hash)>> = RwLock::new(None);
+static ANCHOR_RECOVERED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Published beside the chain-tip channels, and read through the state service rather than
 /// imported (FINALITY.md §7.2). A watch rather than a broadcast: `fin` is monotone, so a
@@ -36,9 +37,11 @@ pub fn fin_change_rx() -> tokio::sync::watch::Receiver<Option<(Height, Hash)>> {
 
 /// Load the stored `fin` into the cache at startup.
 pub(crate) fn load(db: &ZebraDb) {
-    if let Some((height, hash)) = db.crosslink_fin() {
-        *FIN.write().unwrap() = Some((height, hash));
-        FIN_CHANGE.send_replace(Some((height, hash)));
+    let stored = db.crosslink_fin();
+    ANCHOR_RECOVERED.store(stored.is_some_and(|(height, hash)| db.hash(height) == Some(hash)), std::sync::atomic::Ordering::Relaxed);
+    *FIN.write().unwrap() = stored;
+    FIN_CHANGE.send_replace(stored);
+    if let Some((height, hash)) = stored {
         tracing::info!("crosslink fin: restored at height {} ({})", height.0, hash);
     }
 }
@@ -66,6 +69,7 @@ pub(crate) fn advance(db: &ZebraDb, height: Height, hash: Hash) {
     }
 
     *FIN.write().unwrap() = Some((height, hash));
+    ANCHOR_RECOVERED.store(true, std::sync::atomic::Ordering::Relaxed);
     FIN_CHANGE.send_replace(Some((height, hash)));
 }
 
@@ -104,7 +108,7 @@ pub(crate) fn finality_at_height(height: Height) -> crate::crosslink::TFLBlockFi
     use crate::crosslink::TFLBlockFinality::*;
 
     match fin() {
-        Some((fin_height, _)) if height <= fin_height => Finalized,
+        Some((fin_height, _)) if height <= fin_height && ANCHOR_RECOVERED.load(std::sync::atomic::Ordering::Relaxed) => Finalized,
         _ => NotYetFinalized,
     }
 }

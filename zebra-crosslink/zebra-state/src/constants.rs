@@ -69,6 +69,8 @@ const DATABASE_FORMAT_VERSION: u64 = 31;
 /// - breaking changes with compatibility code in all supported Zebra versions.
 ///
 /// Version history:
+/// - 31.7.0: Binds the chain cache to a separately migrated durable consensus store using
+///   `crosslink_storage_metadata`. Durable records have their own schema version.
 /// - 31.6.0: Adds the `bft_conflicting_certificates` column family: the certificate of each
 ///   conflicting BFT quorum this node has seen (a block other than the one it decided at that
 ///   height, with a valid certificate), by height and block, kept as evidence. Created empty when
@@ -103,7 +105,7 @@ const DATABASE_FORMAT_VERSION: u64 = 31;
 ///   the current width). New CFs are created and the wider records are read in place when the
 ///   database is opened, so this is a major bump that is restorable from the previous major
 ///   database format version (no resync, no data migration).
-const DATABASE_FORMAT_MINOR_VERSION: u64 = 6;
+const DATABASE_FORMAT_MINOR_VERSION: u64 = 7;
 
 /// The database format patch version, incremented each time the on-disk database format has a
 /// significant format compatibility fix.

@@ -17,8 +17,8 @@ use crate::{commands::StartCmd, config::ZebradConfig, prelude::APPLICATION};
 /// admission paths, so the state comes out as a node following that chain would have built it.
 /// The node keeps running afterwards.
 ///
-/// An import requires an unused `--seed-file` outside the chain cache. Its wallet and default
-/// finalizer key are new unless `--keep-identity` copies the configured node's seed instead.
+/// A new node requires an unused --data-dir (or --seed-file). --keep-identity reuses the
+/// configured node's complete durable store, including its signing history, without copying it.
 /// Transport identity remains controlled by `state.network_identity_seed_string`.
 #[derive(Command, Debug, Default, Parser)]
 pub struct ImportChainCmd {
@@ -35,9 +35,13 @@ pub struct ImportChainCmd {
     )]
     cache_dir: Option<PathBuf>,
 
-    /// Durable seed path for the imported node, outside both state directories.
-    #[clap(long, help = "unused absolute seed path outside the chain cache; required for this separate node")]
-    seed_file: PathBuf,
+    /// Seed path for a fresh identity; its parent defaults to the new data directory.
+    #[clap(long, required_unless_present_any = ["keep_identity", "data_dir"], conflicts_with = "keep_identity")]
+    seed_file: Option<PathBuf>,
+
+    /// Empty durable directory for a fresh identity, outside both chain caches.
+    #[clap(long, conflicts_with = "keep_identity")]
+    data_dir: Option<PathBuf>,
 
     /// Skip the PoW blocks' proof, signature and script checks.
     #[clap(
@@ -59,10 +63,8 @@ pub struct ImportChainCmd {
     /// Run as the configured node.
     #[clap(
         long,
-        help = "copy the configured node's durable seed to --seed-file, preserving its wallet \
-                and finalizer identity. Stop the configured node first and never run both \
-                finalizers at once. Migrate a legacy seed before importing \
-                [default: generate a fresh seed for the imported node]"
+        help = "reuse the configured node's complete data_dir and seed, including signing history. \
+                Stop and migrate that node first. Do not copy only its seed into another data_dir"
     )]
     keep_identity: bool,
 
@@ -79,12 +81,6 @@ pub struct ImportChainCmd {
 static CONFIGURED_NODE: OnceLock<ZebradConfig> = OnceLock::new();
 
 impl ImportChainCmd {
-    /// Copies the configured node's durable seed into `target`, or says why it cannot.
-    fn keep_identity(&self, target: &Path) -> Result<(), String> {
-        let configured = CONFIGURED_NODE.get().expect("override_config runs before run");
-        crate::seed::copy_for_import(configured, target).map_err(|err| format!("{err:#}"))
-    }
-
     /// The state directory the import builds, given the configured one.
     fn target(&self, configured: &Path) -> PathBuf {
         self.cache_dir.clone().unwrap_or_else(|| {
@@ -115,9 +111,20 @@ impl Runnable for ImportChainCmd {
             eprintln!("import-chain: {err:#}");
             std::process::exit(2);
         }
-        if !matches!(std::fs::symlink_metadata(&seed), Err(err) if err.kind() == std::io::ErrorKind::NotFound) {
+        if !self.keep_identity && !matches!(std::fs::symlink_metadata(&seed), Err(err) if err.kind() == std::io::ErrorKind::NotFound) {
             eprintln!("import-chain: seed destination {} must be absent and accessible", seed.display());
             std::process::exit(2);
+        }
+        if !self.keep_identity {
+            let data = config.state.data_dir.as_ref().expect("data directory resolved");
+            let unused = match std::fs::read_dir(data) {
+                Ok(mut entries) => entries.next().is_none(),
+                Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+            };
+            if !unused {
+                eprintln!("import-chain: a fresh identity requires an empty, accessible data directory");
+                std::process::exit(2);
+            }
         }
         let occupied =
             std::fs::read_dir(&target).map_or(false, |mut entries| entries.next().is_some());
@@ -131,11 +138,20 @@ impl Runnable for ImportChainCmd {
             std::process::exit(2);
         }
         if self.keep_identity {
-            if let Err(why) = self.keep_identity(&seed) {
-                eprintln!("import-chain: --keep-identity: {why}.");
+            let source = CONFIGURED_NODE.get().expect("configured node recorded");
+            let migrated = zebra_state::durable::path(&source.state, &source.network.network)
+                .is_some_and(|path| path.join("CURRENT").is_file());
+            let no_legacy_seed = matches!(std::fs::symlink_metadata(crate::seed::legacy_path(source)),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound);
+            if !migrated || !seed.is_file() || !no_legacy_seed {
+                eprintln!("import-chain: --keep-identity requires an existing, migrated durable identity; run migrate-data with the original configuration first");
                 std::process::exit(2);
             }
-            tracing::info!("import-chain: running as the configured node, with its secret.seed");
+            if source.state.state_database_in_use(&source.network.network) {
+                eprintln!("import-chain: stop the configured node before reusing its durable store");
+                std::process::exit(2);
+            }
+            tracing::info!("import-chain: reusing the configured node's durable identity and signing history");
         }
         tracing::info!("import-chain: building a new state at {}", target.display());
 
@@ -154,10 +170,12 @@ impl config::Override<ZebradConfig> for ImportChainCmd {
         let mut config = StartCmd::default().override_config(config)?;
         let _ = CONFIGURED_NODE.set(config.clone());
         config.state.cache_dir = self.target(&config.state.cache_dir);
-        config.crosslink.seed_file = Some(self.seed_file.clone());
         if !self.keep_identity {
+            config.state.data_dir = self.data_dir.clone().or_else(|| self.seed_file.as_ref().and_then(|path| path.parent().map(Path::to_path_buf)));
+            config.crosslink.seed_file = self.seed_file.clone();
             config.crosslink.explicit_bft_key_seed = None;
         }
+        crate::seed::configure(&mut config).map_err(|err| std::io::Error::other(err.to_string()))?;
         // A cookie written where the configured node keeps its own would lock out that node's
         // RPC clients.
         config.rpc.cookie_dir = config.state.cache_dir.clone();

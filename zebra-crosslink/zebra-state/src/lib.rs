@@ -20,6 +20,8 @@ extern crate tracing;
 
 // TODO: only export the Config struct and a few other important methods
 pub mod config;
+/// Durable identity-bound consensus storage and explicit migration.
+pub mod durable;
 // Most constants are exported by default
 pub mod constants;
 

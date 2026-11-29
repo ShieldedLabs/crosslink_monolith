@@ -51,6 +51,10 @@ pub type BoxError = Box<dyn std::error::Error + Send + Sync + 'static>;
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum StateInitError {
+    /// Durable consensus storage must be restored or explicitly migrated before startup.
+    #[error("cannot open durable consensus state: {0}")]
+    Durable(String),
+
     /// A read-only state was requested, but the configured cache directory is
     /// missing or unreadable.
     ///
@@ -194,6 +198,9 @@ impl From<ValidateContextError> for CommitCheckpointVerifiedError {
 #[non_exhaustive]
 #[allow(missing_docs)]
 pub enum ValidateContextError {
+
+    #[error("block {actual} at {height:?} conflicts with durable finality anchor {expected}")]
+    DurableFinality { height: block::Height, expected: block::Hash, actual: block::Hash },
 
     #[error("block parent not found in any chain, or not enough blocks in chain")]
     #[non_exhaustive]

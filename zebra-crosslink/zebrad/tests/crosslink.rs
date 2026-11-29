@@ -91,6 +91,7 @@ pub fn test_start() {
                 tempfile::Builder::new().prefix("crosslink-test-identity-").tempdir().unwrap().keep()
             });
             base.crosslink.seed_file = Some(seed_root.join("identity/secret.seed"));
+            base.state.data_dir = Some(seed_root.join("identity"));
             base.state.cache_dir = seed_root.join("state");
             if let Some(dir) = zebra_crosslink::test_format::test_life_dir() {
                 // A restarting test's lives share one state, and the node keeps one identity, as
@@ -182,6 +183,9 @@ fn run_lives() -> ! {
         }
         let carry = read_life_carry(&dir);
         if carry.restarts > restarts {
+            if carry.clear_cache {
+                std::fs::remove_dir_all(dir.join("state")).expect("remove only the test node's cache");
+            }
             if let Some(height) = carry.lose_from {
                 lose_backed_up_blocks(&dir.join("state"), height);
             }
@@ -5580,10 +5584,11 @@ fn crosslink_bft_own_candidate_with_a_bad_signature_is_refused_without_a_crash()
 /// the round's timeouts, where a node that had forgotten its votes would prevote nil at 1.0. The
 /// harness fails the test if the node sends two different votes for one height, round and step,
 /// across the restart as well as within a life.
-fn finalizer_restarting_mid_round_scene(test_name: &'static str, restart: bool) {
+fn finalizer_restarting_mid_round_scene(test_name: &'static str, restart: bool, clear_cache: bool) {
     set_test_name(test_name);
     let mut tf = TF::new(&BFT_ROUNDS_PARAMETERS);
     let scene = bft_rounds_scene(&mut tf, &[false]);
+    let replay: Vec<_> = tf.instrs.iter().filter(|instr| instr.kind == TFInstr::LOAD_POW).cloned().collect();
     let proposer = u16::try_from(scene.proposer(1, 0)).expect("the node does not propose 1.0");
     let decided = bft_rounds_decisions(&scene, 20, 1);
     let value = bft_proposal_value(&decided[0].1);
@@ -5599,11 +5604,21 @@ fn finalizer_restarting_mid_round_scene(test_name: &'static str, restart: bool) 
     tf.push_instr_expect_bft_step(1, 0, Some(TMStep::Precommit), 0);
 
     if restart {
-        tf.push_instr_restart(true);
+        if clear_cache {
+            tf.push_instr_restart_without_cache(true);
+            tf.push_instr_expect_bft_restores(1, Some(true), 0);
+            tf.instrs.extend(replay);
+            tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+        } else {
+            tf.push_instr_restart(true);
+        }
         tf.push_instr_expect_bft_restores(1, Some(false), 0);
     }
     for _ in 0..40 {
         tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+    }
+    if restart {
+        tf.push_instr_expect_bft_sent(1, 1, 0, Some(&id), 0);
     }
     tf.push_instr_expect_bft_dropped(false, None, 0);
     tf.push_instr_expect_node_alive(0);
@@ -5613,12 +5628,48 @@ fn finalizer_restarting_mid_round_scene(test_name: &'static str, restart: bool) 
 
 #[test]
 fn crosslink_bft_finalizer_restarting_mid_round_votes_nothing_else_at_that_round() {
-    finalizer_restarting_mid_round_scene(function_name!(), true);
+    finalizer_restarting_mid_round_scene(function_name!(), true, false);
 }
 
 #[test]
 fn crosslink_bft_finalizer_restarting_mid_round_votes_nothing_else_at_that_round_control() {
-    finalizer_restarting_mid_round_scene(function_name!(), false);
+    finalizer_restarting_mid_round_scene(function_name!(), false, false);
+}
+
+/// The same precommit survives total cache deletion. Voting waits for local replay, then
+/// resumes automatically; the harness compares every vote with those sent before the crash.
+#[test]
+fn crosslink_bft_cache_deletion_preserves_votes_and_resumes_after_replay() {
+    finalizer_restarting_mid_round_scene(function_name!(), true, true);
+}
+
+/// BFT decisions are not reconstructed from new certificates: the durable accepted history
+/// returns once its PoW snapshots are replayed, and the previously published fin remains fixed.
+#[test]
+fn crosslink_cache_deletion_preserves_decisions_and_finality() {
+    set_test_name(function_name!());
+    let mut tf = TF::new(&BFT_ROUNDS_PARAMETERS);
+    let mut scene = bft_rounds_scene(&mut tf, &[false]);
+    tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+    let decisions = bft_rounds_decisions(&scene, 20, 3);
+    for decision in &decisions {
+        push_scene_decision(&mut tf, decision, 0);
+    }
+    scene.gen.next_block(&scene.miner);
+    let citing = point_tip_at_bft(&mut scene.gen, &decisions[2].2);
+    tf.push_instr_load_pow(&citing, 0);
+    let finalized = BlockHash(decisions[2].1.snapshot_block_hash().0);
+    tf.push_instr_expect_finalized_tip(Some(&finalized), 0);
+    let replay: Vec<_> = tf.instrs.iter().filter(|instr| instr.kind == TFInstr::LOAD_POW).cloned().collect();
+    tf.push_instr_restart_without_cache(true);
+    tf.push_instr_expect_finalized_tip(Some(&finalized), 0);
+    tf.instrs.extend(replay);
+    tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+    tf.push_instr_expect_pos_chain_length(4, 0);
+    tf.push_instr_expect_finalized_tip(Some(&finalized), 0);
+    tf.push_instr_expect_bft_dropped(false, None, 0);
+    tf.push_instr_expect_node_alive(0);
+    test_bytes(tf.write_to_bytes());
 }
 
 /// A finalizer that restarts starts tenderlink at once when it holds WAL records: whatever it

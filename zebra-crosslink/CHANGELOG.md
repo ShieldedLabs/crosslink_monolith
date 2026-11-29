@@ -10,9 +10,14 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 ### Breaking Changes
 
 - The Crosslink wallet/default-finalizer seed file location has been changed to
-  `<application directory>/crosslink/<chain>/secret.seed`. Existing users should
-  use `zebrad migrate-seed` to move their seed file before they start the node.
-  Seed file contents and key derivation algorithms are unchanged.
+  `<application directory>/crosslink/<chain>/secret.seed`. `state.data_dir` now also
+  holds accepted BFT history, signing records, conflict evidence and local finality
+  commitments. Existing users must stop the node and run `zebrad migrate-data`;
+  the chain database stays in place. Seed contents and key derivation are unchanged.
+  See [storage and recovery](STORAGE.md) before upgrading or deleting a cache.
+- `import-chain --keep-identity` reuses the complete configured durable store rather
+  than copying only the seed. Fresh imports accept an unused `--data-dir` or
+  `--seed-file`. Managed zcashd data directories nested in the chain cache are refused.
 - APE builds on Windows refuse seed operations rather than rely on Unix mode bits
   that do not enforce Windows ACLs. Use a native Windows build for the protected seed store.
 - Updated zebrad's mempool transaction downloader for zebra-consensus's transaction-verifier API

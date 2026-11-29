@@ -429,7 +429,8 @@ pub(super) fn decided_missing_pow_block_needs_parent(hash: Hash, parent: Hash) {
 ///
 /// Following Π_bft's decision would take a reorganization below the committed tip, which one
 /// finalized database cannot do. The node stays on its own chain as proof of work with `fin`
-/// frozen, and only a resync brings it back (FINALITY.md §4.3).
+/// frozen. Durable stores preserve this stop across cache rebuilds; rejoining requires explicit
+/// operator recovery rather than deleting signing history (see STORAGE.md).
 static DROPPED_BFT: LazyLock<Mutex<Option<(String, std::time::Instant)>>> =
     LazyLock::new(|| Mutex::new(None));
 
@@ -475,7 +476,8 @@ fn stop_bft(reason: String, db_path: &std::path::Path) {
     let message = format!(
         "crosslink: BFT is stopped on this node. {reason} Following that decision needs a \
          reorganization deeper than {} blocks. The node keeps running as proof of work, without \
-         finality. Delete {} and resync to rejoin BFT.",
+         new finality. Cache deletion does not reset durable BFT state. Preserve data_dir and \
+         signing history; explicit operator recovery is required (see STORAGE.md). Cache: {}.",
         crate::constants::MAX_BLOCK_REORG_HEIGHT, db_path.display(),
     );
     tracing::error!("{message}");
@@ -2054,12 +2056,12 @@ impl BftRunner {
     pub(super) fn tick(&mut self, read_state: &ReadState, block_writer: &mut WriteBlockWorkerTask) {
         // Tenderlink is not running but decisions are stored: held back while catching up, or the
         // genesis (or more) arrived from peers or an import before bootstrap could decide it, so
-        // bootstrap never starts it. Start it from everything stored once not catching up. Only
-        // on chain-bootstrapped networks: where BFT is supplied, tenderlink starts at
-        // construction, and starting it here would race later imports.
+        // bootstrap never starts it. Retry recovery-held launches on either kind of network.
+        // A normal supplied-genesis launch still starts at construction, not here, so it does
+        // not race later imports.
         if self.launch.is_some()
-            && !self.fetches_genesis()
-            && !self.catching_up
+            && (!self.fetches_genesis() || self.spawn_deferred)
+            && (!self.catching_up || self.has_wal)
             && self.pending_bootstrap.is_none()
             && decided_len() > 0
         {
@@ -2988,6 +2990,8 @@ impl BftRunner {
         self.feed_stored(read_state, block_writer);
         let decided_n = decided_len();
         if self.stored_from.is_some() {
+            self.spawn_deferred = true;
+            publish_tenderlink_held(true);
             // A decision's row is written before its snapshot is durable: the snapshot can still
             // be only in the non-finalized state, which a crash, a lost backup or a disabled one
             // does not bring back. The decision is still final; it is taken in once PoW sync has
@@ -3184,8 +3188,19 @@ impl BftRunner {
             self.launch = None;
             return;
         }
-        // A node with a WAL is never held back: at every height it passes on the way to the tip,
-        // the WAL holds whatever it signed there.
+        let ready = BFT_DB.read().unwrap().as_ref().is_some_and(|db| {
+            db.signing_history_ready(height_after(&ingest))
+                && db.recovery_anchor().is_none_or(|(height, hash)| db.hash(height) == Some(hash))
+        });
+        if !ready {
+            if !self.spawn_deferred {
+                tracing::warn!("holding voting until durable BFT history, signing height, and finality anchor are restored");
+            }
+            self.spawn_deferred = true;
+            publish_tenderlink_held(true);
+            return;
+        }
+        // A retained WAL can bypass the peer-recency delay, never the durable recovery gate.
         if self.catching_up && !self.has_wal {
             if !self.spawn_deferred {
                 tracing::info!("holding tenderlink back until the decided BFT chain is caught up with peers");

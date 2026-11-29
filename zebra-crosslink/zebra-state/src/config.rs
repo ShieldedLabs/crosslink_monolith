@@ -63,17 +63,13 @@ pub struct Config {
     ///
     /// If you change this directory, you might also want to change `network.cache_dir`.
     ///
-    /// This cache stores permanent blockchain state that can be replicated from
-    /// the network, including the best chain, blocks, the UTXO set, and other indexes.
-    /// Any state that can be rolled back is only stored in memory.
+    /// After `zebrad migrate-data`, this stores downloadable blocks, derived indexes and
+    /// non-finalized block backups. Identity, accepted BFT history, signing records and local
+    /// finality commitments live in `data_dir`. Stop the node before deleting its cache; voting
+    /// waits until replay has restored the durable history and fork-choice checkpoint.
     ///
-    /// Crosslink stores its wallet/default-finalizer seed separately (`crosslink.seed_file`).
-    /// Older releases stored `secret.seed` here: back it up and run `zebrad migrate-seed`
-    /// before deleting a legacy cache. Chain data cannot recover lost private keys.
-    ///
-    /// This directory also contains the finalizer's BFT signing history. Preserving the seed
-    /// alone does not make deleting that history safe: an active finalizer must preserve its
-    /// signing state before resuming voting. Deleting chain data also requires a re-sync.
+    /// Older releases stored non-recoverable state here. Never delete an unmigrated cache.
+    /// Explicit exports and optional downloaded binaries remain here; save exports you need.
     ///
     /// The default directory is platform dependent, based on
     /// [`dirs::cache_dir()`](https://docs.rs/dirs/3.0.1/dirs/fn.cache_dir.html):
@@ -101,9 +97,13 @@ pub struct Config {
     /// When Zebra's state format changes, it creates a new state subdirectory for that version,
     /// and re-syncs from genesis.
     ///
-    /// Old state versions are automatically deleted at startup. You can also manually delete old
-    /// state versions.
+    /// Old cache versions can be cleaned up at startup. The durable store has its own schema
+    /// version and is never included in cache cleanup.
     pub cache_dir: PathBuf,
+
+    /// Durable Crosslink identity and consensus data, outside the disposable chain cache.
+    /// Zebrad resolves the per-user default; library-only ephemeral states may leave it unset.
+    pub data_dir: Option<PathBuf>,
 
     /// Whether to use an ephemeral database.
     ///
@@ -354,6 +354,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             cache_dir: default_cache_dir(),
+            data_dir: None,
             ephemeral: false,
             should_backup_non_finalized_state: true,
             delete_old_database: true,

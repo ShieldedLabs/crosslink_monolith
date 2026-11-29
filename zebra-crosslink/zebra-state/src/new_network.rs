@@ -2532,7 +2532,12 @@ pub fn sync(
 
 
     // Lite checkpoint: enforced at the commit-queue push, and stays armed forever.
-    let checkpoint = Checkpoint::from_config(&config.network_checkpoint_for(&read_state.network()));
+    let configured_checkpoint = Checkpoint::from_config(&config.network_checkpoint_for(read_state.network()));
+    // Prefer peers that can supply this node's remembered finality anchor during recovery.
+    // The configured checkpoint is still enforced independently below.
+    let checkpoint = block_writer.finalized_state.db.recovery_anchor()
+        .map(|(height, hash)| Checkpoint { height: height.0, hash })
+        .or(configured_checkpoint);
     // while false we need to filter out peers who do not have the checkpoint
     let mut checkpoint_committed_locally = match &checkpoint {
         None => true,
@@ -4220,6 +4225,10 @@ pub fn sync(
                 // Lite checkpoint: never commit a conflicting block at the pinned height. Just
                 // drop the block, not the peer — they served what we asked for, and peers on the
                 // wrong fork still share all their pre-fork blocks with us.
+                if configured_checkpoint.is_some_and(|cp| cp.rejects(height.0, hash)) {
+                    drop_block!(hash, "block conflicts with configured checkpoint");
+                    continue 'process_packets;
+                }
                 if let Some(cp) = &checkpoint {
                     if cp.rejects(height.0, hash) {
                         drop_block!(hash, "block {hash} @ {} conflicts with checkpoint {} @ {}; dropping block", height.0, cp.hash, cp.height);
@@ -5533,4 +5542,3 @@ mod tests {
 //         println!("{}", hex::encode(buf));
     }
 }
-

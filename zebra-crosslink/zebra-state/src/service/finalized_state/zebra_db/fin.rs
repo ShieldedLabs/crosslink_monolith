@@ -16,8 +16,28 @@ pub const CROSSLINK_FIN: &str = "crosslink_fin";
 pub type CrosslinkFinCf<'cf> = TypedColumnFamily<'cf, FinKey, FinMarker>;
 
 impl ZebraDb {
+    /// The strongest remembered local fork-choice floor, including database depth commits.
+    pub fn recovery_anchor(&self) -> Option<(Height, block::Hash)> {
+        self.durable.as_ref().and_then(|db| db.cache_floor())
+            .map(|marker| (marker.height, marker.hash))
+            .into_iter().chain(self.crosslink_fin())
+            .max_by_key(|(height, _)| *height)
+    }
+
+    /// Enforced even on trusted imports/checkpoint commits during cache reconstruction.
+    pub fn check_durable_finality(&self, height: Height, hash: block::Hash) -> Result<(), crate::ValidateContextError> {
+        if self.durable.is_some() {
+            for (anchor_height, expected) in self.recovery_anchor().into_iter().chain(self.crosslink_fin()) {
+                if height == anchor_height && hash != expected {
+                    return Err(crate::ValidateContextError::DurableFinality { height, expected, actual: hash });
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn crosslink_fin_cf(&self) -> CrosslinkFinCf<'_> {
-        CrosslinkFinCf::new(&self.db, CROSSLINK_FIN)
+        CrosslinkFinCf::new(self.consensus_db(), CROSSLINK_FIN)
             .expect("column family was created when database was created")
     }
 
@@ -38,6 +58,6 @@ impl ZebraDb {
         let _ = self.crosslink_fin_cf()
             .with_batch_for_writing(&mut batch)
             .zs_insert(&FinKey, &FinMarker { height, hash });
-        self.db.write(batch)
+        self.consensus_db().write_synced(batch)
     }
 }

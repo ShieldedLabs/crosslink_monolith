@@ -964,7 +964,7 @@ impl DiskDb {
 
     /// Build a vector of current column families on the disk and optionally any new column families.
     /// Returns an iterable collection of all column families.
-    fn construct_column_families(
+    pub(crate) fn construct_column_families(
         db_options: Options,
         path: &Path,
         column_families_in_code: impl IntoIterator<Item = String>,
@@ -1074,7 +1074,11 @@ impl DiskDb {
 
         match db_result {
             Ok(db) => {
-                info!("Opened Zebra state cache at {}", path.display());
+                if db_kind == crate::durable::KIND {
+                    info!("Opened Crosslink durable consensus data at {}", path.display());
+                } else {
+                    info!("Opened Zebra state cache at {}", path.display());
+                }
 
                 let db = DiskDb {
                     db_kind: db_kind.to_string(),
@@ -1161,6 +1165,53 @@ impl DiskDb {
         let mut options = rocksdb::WriteOptions::default();
         options.set_sync(true);
         self.db.write_opt(batch.batch, &options)
+    }
+
+    /// Bind a disposable cache to the exact durable store generation, not just the same key.
+    /// This cannot detect rolling both stores back to an old backup of the same generation.
+    pub(crate) fn bind_durable(&self, durable: &DiskDb, read_only: bool) -> Result<(), StateInitError> {
+        use crate::durable::{MANIFEST, META};
+        let failed = |error: rocksdb::Error| StateInitError::Durable(error.to_string());
+        let durable_cf = durable.cf_handle(META).expect("durable metadata column opened");
+        let manifest = durable.db.get_cf(&durable_cf, MANIFEST).map_err(failed)?
+            .filter(|value| value.len() == 68 && &value[..4] == b"CLD1")
+            .ok_or_else(|| StateInitError::Durable("missing or incomplete manifest; run migrate-data".into()))?;
+        let cache_cf = self.cf_handle(META).expect("cache metadata column opened");
+        match self.db.get_cf(&cache_cf, MANIFEST).map_err(failed)? {
+            Some(value) if value == manifest => Ok(()),
+            Some(_) => Err(StateInitError::Durable("cache belongs to another data_dir".into())),
+            None => {
+                let cf = self.cf_handle("hash_by_height").expect("chain column opened");
+                if read_only || self.db.iterator_cf(&cf, rocksdb::IteratorMode::Start).next().is_some() {
+                    return Err(StateInitError::Durable("existing cache is not migrated; run migrate-data".into()));
+                }
+                let mut batch = rocksdb::WriteBatch::default();
+                batch.put_cf(&cache_cf, MANIFEST, manifest);
+                batch.put_cf(&cache_cf, crate::durable::RETIRED, [1]);
+                let mut options = rocksdb::WriteOptions::default();
+                options.set_sync(true);
+                self.db.write_opt(batch, &options).map_err(failed)
+            }
+        }
+    }
+
+    /// The cache's irreversible commit boundary, kept independently of cache files.
+    /// A missing column or I/O failure is fatal, not an absent checkpoint.
+    #[allow(clippy::unwrap_in_result)]
+    pub(crate) fn cache_floor(&self) -> Option<super::disk_format::fin::FinMarker> {
+        let cf = self.cf_handle(crate::durable::META).expect("durable metadata column opened");
+        self.db.get_cf(&cf, crate::durable::CACHE_FLOOR).expect("read durable cache floor")
+            .map(super::disk_format::fin::FinMarker::from_bytes)
+    }
+
+    pub(crate) fn write_cache_floor(&self, marker: super::disk_format::fin::FinMarker) -> Result<(), rocksdb::Error> {
+        if self.cache_floor().is_some_and(|old| old.height >= marker.height) {
+            return Ok(());
+        }
+        let cf = self.cf_handle(crate::durable::META).expect("durable metadata column opened");
+        let mut options = rocksdb::WriteOptions::default();
+        options.set_sync(true);
+        self.db.put_cf_opt(&cf, crate::durable::CACHE_FLOOR, marker.as_bytes(), &options)
     }
 
     // Private methods

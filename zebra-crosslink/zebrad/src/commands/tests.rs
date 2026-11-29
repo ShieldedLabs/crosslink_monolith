@@ -16,6 +16,9 @@ fn args_with_subcommand_pass_through() {
         (true, false, false, vec!["zebrad", "--help"]),
         (false, true, false, vec!["zebrad", "start"]),
         (false, false, false, vec!["zebrad", "migrate-seed"]),
+        (false, false, false, vec!["zebrad", "migrate-data"]),
+        (false, false, false, vec!["zebrad", "import-chain", "blocks.zeccltf", "--keep-identity"]),
+        (false, false, false, vec!["zebrad", "import-chain", "blocks.zeccltf", "--data-dir", "/private/node"]),
         (
             false,
             false,

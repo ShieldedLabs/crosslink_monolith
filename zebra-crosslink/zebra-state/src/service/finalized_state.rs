@@ -72,6 +72,7 @@ pub use disk_format::upgrade::restorable_db_versions;
 ///
 /// Existing column families that aren't listed here are preserved when the database is opened.
 pub const STATE_COLUMN_FAMILIES_IN_CODE: &[&str] = &[
+    crate::durable::META,
     // Blocks
     "hash_by_height",
     "height_by_hash",
@@ -366,6 +367,7 @@ impl FinalizedState {
             FinalizableBlock::Checkpoint {
                 checkpoint_verified,
             } => {
+                self.db.check_durable_finality(checkpoint_verified.height, checkpoint_verified.hash)?;
                 // Checkpoint-verified blocks don't have an associated treestate, so we retrieve the
                 // treestate of the finalized tip from the database and update it for the block
                 // being committed, assuming the retrieved treestate is the parent block's

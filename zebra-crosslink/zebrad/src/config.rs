@@ -258,6 +258,9 @@ impl ZebradConfig {
             .cache_dir
             .push(CHAIN_DIRECTORY);
 
+        crate::seed::configure(&mut config)
+            .map_err(|err| config::ConfigError::Message(err.to_string()))?;
+
         config.resolve_slashforks();
 
         // Install the debug clock before anything reads it. Every command loads its
