@@ -1,0 +1,18 @@
++ git diff --exit-code HEAD -- tenderlink/formal/README.md tenderlink/formal/ASSUMPTIONS.md tenderlink/formal/package.json tenderlink/formal/results/SHA256SUMS tenderlink/formal/composition_unbounded.lean tenderlink/formal/composition_unbounded_tests.lean tenderlink/formal/COMPOSITION.md
++ cmp tenderlink/formal/results/validity-final-private/unbounded.lean /home/sam/dev/crosslink_monolith/tenderlink/formal/unbounded.lean
++ cmp tenderlink/formal/results/validity-final-private/unbounded_protocol.lean /home/sam/dev/crosslink_monolith/tenderlink/formal/unbounded_protocol.lean
++ grep -n -E '(^|[[:space:]])(axiom|sorry|admit)([[:space:]]|$)|native_decide|unsafe' tenderlink/formal/validity_unbounded.lean
++ grep -n -E 'sorryAx|error:|warning:' tenderlink/formal/results/validity-final-check.log
++ grep -F VALIDITY_FRESH_TRUST_ZERO_PASS tenderlink/formal/results/validity-final-check.log
++ printf 'VALIDITY_FRESH_TRUST_ZERO_PASS\n'
+VALIDITY_FRESH_TRUST_ZERO_PASS
++ sed s#tenderlink/formal/unbounded#tenderlink/formal/results/validity-final-private/unbounded# tenderlink/formal/results/validity-source.sha256
++ sha256sum -c -
+tenderlink/formal/validity_unbounded.lean: OK
+tenderlink/formal/VALIDITY.md: OK
+tenderlink/formal/results/validity-final-private/unbounded.lean: OK
+tenderlink/formal/results/validity-final-private/unbounded_protocol.lean: OK
++ sha256sum -c tenderlink/formal/results/validity-toolchain.sha256
+/var/tmp/d28-unbounded-20261129/tenderlink/formal/results/unbounded-toolchain/lean-4.19.0-linux/bin/lean: OK
++ printf 'VALIDITY_SOURCE_AND_AXIOM_AUDIT_PASS\n'
+VALIDITY_SOURCE_AND_AXIOM_AUDIT_PASS
