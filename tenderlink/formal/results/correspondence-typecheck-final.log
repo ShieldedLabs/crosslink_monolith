@@ -1,0 +1,10 @@
+
+ Error [QNT000]: Couldn't unify rec and oper
+Trying to unify { round: int, value: int, vr: int, salt: int } and (int, int, int) => { round: int, value: int, vr: int, salt: int }
+
+
+  at /var/tmp/d28-correspondence-20261129/tenderlink/formal/correspondence.qnt:100:12
+  100:   pure def makeHeader(r, v, vr): detail::Header = detail::header(r, v, vr)
+                  ^^^^^^^^^^
+
+error: typechecking failed
