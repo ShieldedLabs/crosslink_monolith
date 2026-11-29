@@ -1,0 +1,7 @@
+'D28RxTimeout.merged_call_union_disabled' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28RxTimeout.mergeOne_mono' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28RxTimeout.mergeOne_covers' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28RxTimeout.mergeAll_mono' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28RxTimeout.mergeAll_covers' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28RxTimeout.invariant_trace' depends on axioms: [propext, Quot.sound]
+'D28RxTimeout.post_drive_union_disabled' depends on axioms: [propext, Quot.sound]
