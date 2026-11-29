@@ -54,9 +54,12 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 
 ### Fixed
 
-- Seed read errors no longer trigger identity replacement. Seed creation is exclusive and
-  publishes only a complete, flushed file with restrictive permissions; explicit migration
-  verifies its destination before removing the legacy copy (#294, #400).
+- Seed file read errors no longer trigger identity replacement. Seed creation is
+  exclusive and publishes only a complete, flushed file with restrictive
+  permissions. Introduces an explicit migration process (#294, #400).
+- Crosslink's serialized PoW block response cache is now limited to 32 MiB by
+  default. This prevents unbounded memory growth. The cache uses second-chance
+  eviction to favour reused blocks over one-off requests (#291).
 - `get_total_issuance` no longer prints viewing keys or wallet-specific scan results to stdout.
   RPC responses are unchanged.
 - Crosslink refuses a tenderlink decision whose certificate signatures fail verification
