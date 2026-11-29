@@ -1,0 +1,82 @@
+2026-11-29T18:52:33Z
+JVM_ARGS=-Xmx3g -XX:ActiveProcessorCount=2
+JAVA_HOME=/usr/lib/jvm/java-25-openjdk
+TMPDIR=/var/tmp
+2336d5b770aa7e33104a2aebf7535710405685ae663c9dacf3f7aa57d42d5921  tenderlink/formal/results/followup-detail-groups-pointwise/detail_refinement_optimized.tla
+f8d4643705369d0642d9345a479e7cc8b7929710dc966e7f9a374bf03e526fe4  /home/sam/.quint/apalache-dist-0.62.4/apalache/bin/apalache-mc
+05ebec5a2c1b484e90623721eba15e2b05ed010fee1b6fc5d97b3d3f78c7b4d9  /usr/lib/jvm/java-25-openjdk/bin/java
++ flock -s -w120 /home/sam/.cache/serenum_release/memory-perf.lock python3 -c $'\nimport resource, subprocess, sys, time\nstart = time.monotonic()\nresult = subprocess.run(sys.argv[1:], check=False)\nusage = resource.getrusage(resource.RUSAGE_CHILDREN)\nprint("CHILD_MAX_RSS_KIB=" + str(usage.ru_maxrss), flush=True)\nprint("CHILD_WALL_SECONDS=" + str(time.monotonic() - start), flush=True)\nsys.exit(result.returncode)\n' timeout -k10s 590s /home/sam/.quint/apalache-dist-0.62.4/apalache/bin/apalache-mc --out-dir=tenderlink/formal/results/followup-detail-local-full/diagnostics --run-dir=tenderlink/formal/results/followup-detail-local-full/raw check --init=optimizedInit --next=DRLocal --inv=DRFullPost --length=1 --no-deadlock --smt-encoding=oopsla19 tenderlink/formal/results/followup-detail-groups-pointwise/detail_refinement_optimized.tla
+# Usage statistics is OFF. We care about your privacy.
+# If you want to help our project, consider enabling statistics with config --enable-stats=true.
+
+Output directory: /var/tmp/crosslink-428-followup-20261129-detail/tenderlink/formal/results/followup-detail-local-full/diagnostics/detail_refinement_optimized.tla/2026-11-29T19-52-34_11875943452695762717
+# APALACHE version: 0.62.4 | build: 7954daf                       I@19:52:34.575
+Tuning:                                                           I@19:52:34.587
+PASS #0: SanyParser                                               I@19:52:34.942
+PASS #1: TypeCheckerSnowcat                                       I@19:52:36.125
+ > Running Snowcat .::.                                           I@19:52:36.126
+ > Your types are purrfect!                                       I@19:52:48.706
+ > All expressions are typed                                      I@19:52:48.706
+PASS #2: ConfigurationPass                                        I@19:52:48.707
+  > Set the initialization predicate to optimizedInit             I@19:52:48.715
+  > Set the transition predicate to DRLocal                       I@19:52:48.717
+  > Set an invariant to DRFullPost                                I@19:52:48.718
+PASS #3: DesugarerPass                                            I@19:52:48.731
+  > Desugaring...                                                 I@19:52:48.731
+PASS #4: InlinePass                                               I@19:52:48.770
+Leaving only relevant operators: CInitPrimed, DRFullPost, DRLocal, optimizedInit, optimizedInitPrimed I@19:52:48.771
+PASS #5: TemporalPass                                             I@19:52:49.700
+  > Rewriting temporal operators...                               I@19:52:49.700
+  > No temporal property specified, nothing to encode             I@19:52:49.700
+PASS #6: InlinePass                                               I@19:52:49.701
+Leaving only relevant operators: CInitPrimed, DRFullPost, DRLocal, optimizedInit, optimizedInitPrimed I@19:52:49.701
+PASS #7: PrimingPass                                              I@19:52:49.748
+  > Introducing optimizedInitPrimed for optimizedInit'            I@19:52:49.751
+PASS #8: VCGen                                                    I@19:52:50.025
+  > Producing verification conditions from the invariant DRFullPost I@19:52:50.026
+  > VCGen produced 1 verification condition(s)                    I@19:52:50.039
+PASS #9: PreprocessingPass                                        I@19:52:50.051
+  > Before preprocessing: unique renaming                         I@19:52:50.051
+ > Applying standard transformations:                             I@19:52:50.061
+  > PrimePropagation                                              I@19:52:50.062
+  > Desugarer                                                     I@19:52:50.079
+  > UniqueRenamer                                                 I@19:52:50.126
+  > Normalizer                                                    I@19:52:50.216
+  > SetMembershipSimplifier                                       I@19:52:50.258
+  > Keramelizer                                                   I@19:52:50.293
+  > After preprocessing: UniqueRenamer                            I@19:52:50.360
+PASS #10: TransitionFinderPass                                    I@19:52:50.478
+  > Found 1 initializing transitions                              I@19:52:50.577
+  > Found 8 transitions                                           I@19:52:50.595
+  > No constant initializer                                       I@19:52:50.596
+  > Applying unique renaming                                      I@19:52:50.598
+PASS #11: OptimizationPass                                        I@19:52:50.668
+ > Applying optimizations:                                        I@19:52:50.674
+  > ConstSimplifier                                               I@19:52:50.675
+  > ExprOptimizer                                                 I@19:52:50.773
+  > SetMembershipSimplifier                                       I@19:52:50.827
+  > ConstSimplifier                                               I@19:52:50.858
+PASS #12: AnalysisPass                                            I@19:52:50.960
+ > Marking skolemizable existentials and sets to be expanded...   I@19:52:50.964
+  > Skolemization                                                 I@19:52:50.965
+  > Expansion                                                     I@19:52:50.971
+  > Remove unused let-in defs                                     I@19:52:51.003
+ > Running analyzers...                                           I@19:52:51.035
+  > Introduced expression grades                                  I@19:52:51.049
+PASS #13: BoundedChecker                                          I@19:52:51.050
+State 0: Checking 1 state invariants                              I@19:52:59.483
+State 0: state invariant 0 holds.                                 I@19:52:59.493
+Step 0: picking a transition out of 1 transition(s)               I@19:52:59.521
+State 1: Checking 1 state invariants                              I@19:53:01.726
+State 1: state invariant 0 holds.                                 I@19:55:49.860
+State 1: Checking 1 state invariants                              I@19:55:53.728
+State 1: state invariant 0 holds.                                 I@19:58:16.956
+State 1: Checking 1 state invariants                              I@19:58:20.109
+State 1: state invariant 0 holds.                                 I@20:01:07.464
+State 1: Checking 1 state invariants                              I@20:01:11.609
+CHILD_MAX_RSS_KIB=5385388
+CHILD_WALL_SECONDS=590.16441119503
++ rc=124
++ set +x
+SHELL_EXIT=124
+2026-11-29T19:02:24Z

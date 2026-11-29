@@ -1,0 +1,18 @@
+2026-11-29T18:36:23Z
+7864220dc101683fea8203b50399764fe64e9058
+proof/428-followup-detail
+SOURCE AND TOOL HASHES
+96f4e350f24043a05be36482df8516caad7b5de5a87578be63f65eeb920b02b3  tenderlink/formal/d28.qnt
+31821363784013d835bf449e16fa5c0649a0b6e68fe353c3ff8fbc7b2ad40450  tenderlink/formal/detail_refinement.qnt
+abaf186fdca531cf39d58c0a28f8d898577e733b9a9bad9e9867c0b7833de9bb  tenderlink/formal/detail_refinement_optimized.qnt
+5ca90e300db680e5e61baef3464c7de6cb81f3f8ee33b08f9fb2eaf46170f883  tenderlink/formal/detail_refinement_compact_prepare.py
+a4bd426a55b7bff9c63a6392f56ac0720207720c68a6d5421b0a669c368ed006  tenderlink/formal/kernel.qnt
+e941c7f139ca454160fadc10715750d5d9ef1f46e888d24be6d4d2d7c75e14c7  tenderlink/formal/results/detail-refinement-compact/detail_refinement_optimized.tla
+e5223915507b65cc5f1638bd037ede60f8a4fc1644aff46355779f9b05df9262  /home/sam/.quint/apalache-dist-0.62.4/apalache/lib/apalache.jar
+05ebec5a2c1b484e90623721eba15e2b05ed010fee1b6fc5d97b3d3f78c7b4d9  /usr/lib/jvm/java-25-openjdk/bin/java
+062e506763bb48c3673bd51ae18737ad90149ecef151a4f93ccbb47206806861  tenderlink/formal/node_modules/@informalsystems/quint/package.json
+4e8e20625162401e2934d8c7e8789a53c057fb578a8f0f47d2883a5e44b4d009  tenderlink/formal/node_modules/@informalsystems/quint/dist/src/cli.js
+openjdk 25.0.2 2026-01-20
+OpenJDK Runtime Environment (build 25.0.2)
+OpenJDK 64-Bit Server VM (build 25.0.2, mixed mode, sharing)
+0.35.0

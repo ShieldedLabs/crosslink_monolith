@@ -1,0 +1,12 @@
+{
+  "boundary": "Construction-domain tautologies are justified mathematically and with finite factor tests, not a compiler-certified whole-state equivalence theorem.",
+  "change": "Replace initializer invAt(ns,ss,hs) with its complete structural conjunct except signOnce; append exact remainder as DRStructuralCore",
+  "input_sha256": "e941c7f139ca454160fadc10715750d5d9ef1f46e888d24be6d4d2d7c75e14c7",
+  "inverse": "Same original candidate-state column extraction and compact signed-history inverse. No candidate-admissible state is lost or added.",
+  "membership_sha256": "afb9a9b33587f3af89c723931b0d09ce70eda384951d7d4a2ea8670094f3a35d",
+  "output_sha256": "1c5dc4c813d21257f07e0421b9996b3d0f226d1bdffe148aa7a1fab5001402cf",
+  "preparer_sha256": "9d356417431ec57aaeef16b9a9980bd8f3f7fcfd324a7301b2733dc8bb14eebc",
+  "signOnce_discharge": "Each correct (signer,round,PV/PC) slot has one independent -1/0/1/2 choice; -1 is omitted. Correct ENTER and faulty records are disjoint from these slots.",
+  "typing_discharge": "All scalar/header/row/ENTRY choices have exactly typedAt domains. ss fixes all faulty records plus typed correct ENTER and correct PV/PC slot choices. hs ranges over headerUniverse; allFaultyHeaders is empty because leaders 0 and 1 are correct.",
+  "unchanged": "Original typedAt, structuralAt, invAt, inv, proof and all operation definitions/postconditions; every nonredundant initializer structural constraint"
+}

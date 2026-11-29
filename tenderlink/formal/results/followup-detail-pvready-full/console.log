@@ -1,0 +1,13 @@
+2026-11-29T18:42:15Z
+JVM_ARGS=-Xmx3g -XX:ActiveProcessorCount=2
+JAVA_HOME=/usr/lib/jvm/java-25-openjdk
+TMPDIR=/var/tmp
+afb9a9b33587f3af89c723931b0d09ce70eda384951d7d4a2ea8670094f3a35d  tenderlink/formal/results/followup-detail-membership/detail_refinement_optimized.tla
+f8d4643705369d0642d9345a479e7cc8b7929710dc966e7f9a374bf03e526fe4  /home/sam/.quint/apalache-dist-0.62.4/apalache/bin/apalache-mc
+05ebec5a2c1b484e90623721eba15e2b05ed010fee1b6fc5d97b3d3f78c7b4d9  /usr/lib/jvm/java-25-openjdk/bin/java
++ flock -s -w120 /home/sam/.cache/serenum_release/memory-perf.lock /usr/bin/time -v timeout -k10s 420s /home/sam/.quint/apalache-dist-0.62.4/apalache/bin/apalache-mc --out-dir=tenderlink/formal/results/followup-detail-pvready-full/diagnostics --run-dir=tenderlink/formal/results/followup-detail-pvready-full/raw check --init=optimizedInit --next=DRPVReady --inv=DRFullPost --length=1 --no-deadlock --smt-encoding=oopsla19 tenderlink/formal/results/followup-detail-membership/detail_refinement_optimized.tla
+flock: failed to execute /usr/bin/time: No such file or directory
++ rc=69
++ set +x
+SHELL_EXIT=69
+2026-11-29T18:42:15Z

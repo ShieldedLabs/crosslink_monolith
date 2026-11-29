@@ -1,0 +1,27 @@
+{
+  "bounds": "unchanged: correct {0,1}, faulty {2,3}, rounds {0,1}, both nonnil values {1,2}",
+  "cert_domain": "ss subseteq voteUniverse; tupleSigners exactly {p in {0,1,2,3}: vote(p,r,k,v) in ss}; total 8, weights 3/3/1/1, strict 3*mass>16",
+  "decomposed_sha256": "aa256e179ba8b2b33152112dc60d2e725c3e66b2cd6ca7f51a58ebca641eda79",
+  "entry_inverse": "entries = ({0} X entry0) union ({1} X entry1); recover each by its first component",
+  "input_sha256": "e941c7f139ca454160fadc10715750d5d9ef1f46e888d24be6d4d2d7c75e14c7",
+  "output_sha256": "afb9a9b33587f3af89c723931b0d09ce70eda384951d7d4a2ea8670094f3a35d",
+  "preparer_sha256": "c2eb4f3da0938da0f1bdcf82a42bc603b59acc53904bca0683aa808d1b8e446f",
+  "rewrites": [
+    {
+      "count": 1,
+      "new": "cert(ss_177, r_177, k_177, v_177) ==\n  3 * ((IF detailRefinement_d_vote(0, r_177, k_177, v_177) \\in ss_177 THEN 3 ELSE 0)\n     + (IF detailRefinement_d_vote(1, r_177, k_177, v_177) \\in ss_177 THEN 3 ELSE 0)\n     + (IF detailRefinement_d_vote(2, r_177, k_177, v_177) \\in ss_177 THEN 1 ELSE 0)\n     + (IF detailRefinement_d_vote(3, r_177, k_177, v_177) \\in ss_177 THEN 1 ELSE 0)) > 16",
+      "old": "cert(ss_177, r_177, k_177, v_177) ==\n  detailRefinement_d_quorum((detailRefinement_d_tupleSigners(ss_177, r_177, k_177,\n  v_177)))"
+    },
+    {
+      "count": 1,
+      "new": "\\E __drEntry0 \\in SUBSET voteUniverse:\n                                      \\E __drEntry1 \\in SUBSET voteUniverse:",
+      "old": "\\E entries \\in SUBSET (correct\n                                        \\X voteUniverse):"
+    },
+    {
+      "count": 1,
+      "new": "entry |-> IF p_1045 = 0 THEN __drEntry0 ELSE __drEntry1",
+      "old": "entry |->\n                                                      {\n                                                        (x_1041[2]):\n                                                          x_1041 \\in\n                                                            {\n                                                              x_1035 \\in entries:\n                                                                x_1035[1]\n                                                                  = p_1045\n                                                            }\n                                                      }"
+    }
+  ],
+  "unchanged": "all original operation guards, fullStep, kernelNext, project, postconditions; all other arbitraryInit choices/constraints"
+}

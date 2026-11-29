@@ -1,0 +1,5 @@
+PASS exact inverse replacement; original action guards and all other bytes unchanged
+PASS 384 certificate membership cases, including nil/both nonnil IDs and strict threshold controls
+PASS 224 elementwise ENTRY inverse cases plus empty/full histories; complete-domain argument is in report
+PASS changed finite-domain input refusal
+OUTPUT_SHA256=afb9a9b33587f3af89c723931b0d09ce70eda384951d7d4a2ea8670094f3a35d
