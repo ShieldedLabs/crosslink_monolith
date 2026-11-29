@@ -89,5 +89,33 @@
         "leader_exit": 143
       }
     ]
+  },
+  "direct-full-output-part": {
+    "outcome": "TIMEOUT",
+    "start": "2026-11-29T19:13:48.756030+00:00",
+    "end": "2026-11-29T19:18:53.251759+00:00",
+    "peak_owned_rss_kib": 2177364,
+    "samples": 151,
+    "state1_checks_held": 10,
+    "state1_check_unfinished": 11,
+    "terminal_NoError": false,
+    "cleanup": [
+      {
+        "group": 4122689,
+        "signals": [
+          "SIGTERM"
+        ],
+        "remaining_live": [],
+        "leader_exit": -15
+      },
+      {
+        "group": 4122617,
+        "signals": [
+          "SIGTERM"
+        ],
+        "remaining_live": [],
+        "leader_exit": 143
+      }
+    ]
   }
 }
