@@ -1,0 +1,1 @@
+ server --out-dir=tenderlink/formal/results/retention-monitor-small-diagnostics --port=8922

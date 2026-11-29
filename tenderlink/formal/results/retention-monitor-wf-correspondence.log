@@ -1,0 +1,5 @@
+READ-ONLY SOURCE-CORRESPONDENCE CHECK; not an SMT obligation or induction certificate
+PASS retention_combined_leaf.qnt : wf(x,clock) body is text-identical to original wellFormed(x) after free birth -> clock, comments/whitespace removed
+PASS retention_combined_small.qnt : wf(x,clock) body is text-identical to original wellFormed(x) after free birth -> clock, comments/whitespace removed
+Normalized shared function-body SHA256: cebe896bcdab4fcdb938133e34e8179471237f67b43153f674aed7048cbf2498
+Function body comparison does not check initializer coverage, closure, or the remaining projection formula.
