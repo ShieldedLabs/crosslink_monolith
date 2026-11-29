@@ -1,0 +1,32 @@
+D28 independent host review; source-only checks, not runtime tests.
+UTC 2026-11-29T14:40:49Z
+worktree /var/tmp/d28-host-challenge-20261129
+branch verify/d28-host-challenge
+review base e148a84909b5275b343b2880f9d061b48070697f
+production baseline e1ccfcd53507d9a4cfec60eea120335f06fe2b9b
+production baseline diff exit=0
+Manual guard/control-flow review: write publication/pruning, COW chain ownership, read lookup, admission/revalidation, strict tail difficulty/linearity, fat-pointer inclusion, sync dispatch, ephemeral DB/key startup, signer-store load, key namespace/API boundaries.
+No Rust build, nodes, databases, keys, transport runs, formal engines, or exploit reproductions run.
+One rg lookup was unavailable; repeated using grep. Wrong watch_receiver path corrected to service/watch_receiver.rs.
+zebra-crosslink/zebra-state/src/service/write.rs: OK
+zebra-crosslink/zebra-state/src/service/non_finalized_state.rs: OK
+zebra-crosslink/zebra-state/src/service/non_finalized_state/chain.rs: OK
+zebra-crosslink/zebra-state/src/service/watch_receiver.rs: OK
+zebra-crosslink/zebra-state/src/service.rs: OK
+zebra-crosslink/zebra-state/src/service/read/find.rs: OK
+zebra-crosslink/zebra-state/src/new_network.rs: OK
+zebra-crosslink/zebra-state/src/new_network/fin.rs: OK
+zebra-crosslink/zebra-state/src/new_network/bft.rs: OK
+zebra-crosslink/zebra-state/src/config.rs: OK
+zebra-crosslink/zebra-state/src/service/finalized_state/disk_db.rs: OK
+zebra-crosslink/zebra-state/src/service/finalized_state/zebra_db/bft.rs: OK
+zebra-crosslink/zebrad/src/commands/start.rs: OK
+zebra-crosslink/zebrad/src/config.rs: OK
+tenderlink/src/d28.rs: OK
+tenderlink/src/d28/runtime.rs: OK
+tenderlink/src/d28/atomic.rs: OK
+tenderlink/src/d28/chain.rs: OK
+tenderlink/src/lib.rs: OK
+zebra-crosslink/zebra-state/src/service/finalized_state.rs: OK
+zebra-crosslink/zebra-state/src/service/finalized_state/zebra_db/delegation.rs: OK
+Staged documentation whitespace check: PASS.
