@@ -1,0 +1,142 @@
+2026-11-29T19:19:05Z
+Focused new npm commands; deterministic examples/encoding controls, not SMT induction
+
+> tenderlink-d28-formal@0.1.0 test:detail-followup
+> PYTHONDONTWRITEBYTECODE=1 python3 detail_refinement_decompose_test.py && PYTHONDONTWRITEBYTECODE=1 python3 detail_refinement_membership_test.py && PYTHONDONTWRITEBYTECODE=1 python3 detail_refinement_constructive_test.py && PYTHONDONTWRITEBYTECODE=1 python3 detail_refinement_pointwise_test.py && quint test detail_refinement_encoding_tests.qnt --main detail_refinement_encoding_tests --backend typescript --max-samples 1 --seed 1 --verbosity 1
+
+PASS original prefix byte-identical; exactly one final terminator, additions inside module
+PASS 18 action wrappers, capture and unconditional didStep, no safety/postcondition guards
+PASS source alternative inventory and changed action/initializer/postcondition input rejection
+PASS idempotency and changed-output refusal; temporary fixtures removed
+OUTPUT_SHA256=aa256e179ba8b2b33152112dc60d2e725c3e66b2cd6ca7f51a58ebca641eda79
+PASS exact inverse replacement; original action guards and all other bytes unchanged
+PASS 384 certificate membership cases, including nil/both nonnil IDs and strict threshold controls
+PASS 224 elementwise ENTRY inverse cases plus empty/full histories; complete-domain argument is in report
+PASS changed finite-domain input refusal
+OUTPUT_SHA256=afb9a9b33587f3af89c723931b0d09ce70eda384951d7d4a2ea8670094f3a35d
+PASS exact remainder of structuralAt; only initializer tautologies removed; all original definitions byte-identical
+PASS all 65536 correct vote maps imply typed/signOnce histories; ENTER factor disjoint
+PASS fixed-round leader/domain premise for empty allFaultyHeaders; no reachability assumption
+PASS refused changed round bound
+PASS refused changed faulty leader
+PASS refused changed own vote domain
+PASS refused changed signOnce generator
+PASS refused changed initializer constraint
+PASS refused changed original step
+PASS refused changed full postcondition
+OUTPUT_SHA256=1c5dc4c813d21257f07e0421b9996b3d0f226d1bdffe148aa7a1fab5001402cf
+PASS exact inverse edits and byte-identical copied reference predicates; all actions/kernelNext unchanged
+PASS 64 signOnce membership cases, including 32 equivocation-rejection controls
+PASS each of 56 history atoms plus empty/full histories, both projected vote kinds
+PASS outside-domain control is excluded by original typing
+PASS disjoint exact 8/4/6 grouping covers every original alternative, including arbitraryFrame
+OUTPUT_SHA256=5efeee02e5d34e10450f4cee4565c80e28ff4f30ffce05fa8cdd620744c9b1dc
+
+  detail_refinement_encoding_tests
+    ok oldDecisionAfterRecoveryTest passed 1 test(s)
+    ok nilRetainsLockTest passed 1 test(s)
+    ok lateVCWithoutLockTest passed 1 test(s)
+    ok otherValueDecisionTest passed 1 test(s)
+    ok certificateEncodingTest passed 1 test(s)
+    ok entryEncodingTest passed 1 test(s)
+    ok pointwiseSignOnceTest passed 1 test(s)
+    ok pointwiseProjectionTest passed 1 test(s)
+    ok constructorDomainTest passed 1 test(s)
+    ok twoValueQuorumControlTest passed 1 test(s)
+
+  10 passing (684ms)
+
+> tenderlink-d28-formal@0.1.0 test:retention-followup
+> python3 retention_combined_direct_prepare.py --check && PYTHONDONTWRITEBYTECODE=1 python3 retention_combined_direct_prepare_test.py && PYTHONDONTWRITEBYTECODE=1 python3 retention_combined_followup_run_test.py && for kind in full small; do for main in retention_combined_direct_${kind}_tests retention_combined_direct_${kind}_candidate_controls; do quint test retention_combined_direct_${kind}_tests.qnt --main "$main" --backend typescript --max-samples 1 --seed 1 --verbosity 1 || exit; done; quint test retention_combined_direct_encoding_tests.qnt --main retention_combined_direct_${kind}_encoding_tests --backend typescript --max-samples 1 --seed 1 --verbosity 1 || exit; done && quint test retention_combined_direct_split.qnt --main retention_combined_direct_split_small --backend typescript --max-samples 1 --seed 1 --verbosity 1 && quint test retention_combined_direct_conjunct.qnt --main retention_combined_direct_conjunct_full --backend typescript --max-samples 1 --seed 1 --verbosity 1
+
+retention_combined_direct_full.qnt: 381 lines; matches
+retention_combined_direct_small.qnt: 382 lines; matches
+test_candidate_unchanged_except_exact_membership_factorization (__main__.DirectEncoding.test_candidate_unchanged_except_exact_membership_factorization) ... ok
+test_conjunct_phase_is_unconditional_and_exact (__main__.DirectEncoding.test_conjunct_phase_is_unconditional_and_exact) ... ok
+test_hash_pins_fail_closed (__main__.DirectEncoding.test_hash_pins_fail_closed) ... ok
+test_regeneration_and_independent_scalar_coverage (__main__.DirectEncoding.test_regeneration_and_independent_scalar_coverage) ... full: 190 independent scalar fields; exact domains/one reconstruction use each
+small: 190 independent scalar fields; exact domains/one reconstruction use each
+ok
+test_semantic_filter_is_exact_remaining_conjunction (__main__.DirectEncoding.test_semantic_filter_is_exact_remaining_conjunction) ... ok
+test_six_part_decomposition_has_exact_candidate_conjuncts (__main__.DirectEncoding.test_six_part_decomposition_has_exact_candidate_conjuncts) ... ok
+test_wf_is_frozen_wellformed (__main__.DirectEncoding.test_wf_is_frozen_wellformed) ... ok
+
+----------------------------------------------------------------------
+Ran 7 tests in 0.972s
+
+OK
+test_descendant_outlives_successful_launcher (__main__.OwnedCleanup.test_descendant_outlives_successful_launcher) ... ok
+test_duplicated_admission_survives_context_and_releases_after_cleanup (__main__.OwnedCleanup.test_duplicated_admission_survives_context_and_releases_after_cleanup) ... ok
+test_live_launcher (__main__.OwnedCleanup.test_live_launcher) ... ok
+test_sigterm_cleans_private_neutral_server_and_client (__main__.OwnedCleanup.test_sigterm_cleans_private_neutral_server_and_client) ... ok
+test_term_resistant_group_is_boundedly_killed (__main__.OwnedCleanup.test_term_resistant_group_is_boundedly_killed) ... ok
+
+----------------------------------------------------------------------
+Ran 5 tests in 11.627s
+
+OK
+
+  retention_combined_direct_full_tests
+    ok allThreeBodyRolesTest passed 1 test(s)
+    ok oldPendingCallbackAfterRoundAndCrashTest passed 1 test(s)
+    ok reusedExactHeaderGetsNewLifetimeTest passed 1 test(s)
+    ok delayedOldCallbackRejectedTest passed 1 test(s)
+    ok pcPublicationThenCompetingCurrentSlotTest passed 1 test(s)
+    ok stagedIntentCheckpointCrashCompletionTest passed 1 test(s)
+
+  6 passing (105ms)
+
+  retention_combined_direct_full_candidate_controls
+    ok missingOutputImageLinkTest passed 1 test(s)
+    ok missingIntentBirthBoundTest passed 1 test(s)
+
+  2 passing (65ms)
+
+  retention_combined_direct_full_encoding_tests
+    ok tagFactorizationTest passed 1 test(s)
+    ok outputFactorizationTest passed 1 test(s)
+    ok domainCardinalityTest passed 1 test(s)
+    ok semanticFilterAgreesAtRealInitTest passed 1 test(s)
+    ok unusedPayloadsRemainIndependentTest passed 1 test(s)
+
+  5 passing (2672ms)
+
+  retention_combined_direct_small_tests
+    ok allThreeBodyRolesTest passed 1 test(s)
+    ok oldPendingCallbackAfterRoundAndCrashTest passed 1 test(s)
+    ok reusedExactHeaderGetsNewLifetimeTest passed 1 test(s)
+    ok delayedOldCallbackRejectedTest passed 1 test(s)
+    ok pcPublicationThenCompetingCurrentSlotTest passed 1 test(s)
+    ok stagedIntentCheckpointCrashCompletionTest passed 1 test(s)
+
+  6 passing (103ms)
+
+  retention_combined_direct_small_candidate_controls
+    ok missingOutputImageLinkTest passed 1 test(s)
+    ok missingIntentBirthBoundTest passed 1 test(s)
+
+  2 passing (62ms)
+
+  retention_combined_direct_small_encoding_tests
+    ok tagFactorizationTest passed 1 test(s)
+    ok outputFactorizationTest passed 1 test(s)
+    ok domainCardinalityTest passed 1 test(s)
+    ok semanticFilterAgreesAtRealInitTest passed 1 test(s)
+
+  4 passing (773ms)
+
+  retention_combined_direct_split_small
+    ok phaseStartsFalseTest passed 1 test(s)
+    ok decompositionStepSetsPhaseTest passed 1 test(s)
+    ok brokenPhaseDetectedTest passed 1 test(s)
+
+  3 passing (71ms)
+
+  retention_combined_direct_conjunct_full
+    ok decompositionAtRealInitTest passed 1 test(s)
+    ok unchangedStepKeepsDecompositionIdentityTest passed 1 test(s)
+    ok phaseRejectsBadSuccessorTest passed 1 test(s)
+
+  3 passing (65ms)
+NEW_SCRIPTS_EXIT=0
+2026-11-29T19:20:58Z

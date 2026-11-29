@@ -1,0 +1,5 @@
+Independent parent proofs PASS: Polka and PVReady whole invariant/projection/decision postconditions.
+Each raw log has enabled arbitrary initialization, enabled selected transition, completed State 1 invariant, terminal NoError and shell exit zero.
+Copied inputs match independently reviewed artifact hashes exactly. Same full finite domain and typed-helper restriction apply; this is not another unique theorem, whole-step induction or Rust refinement.
+Polka: 203.199s, maximum child RSS 5138560KiB. PVReady: 289.852s, maximum child RSS 7442064KiB.
+Standalone sequential checkers, no shared server; exact environment/commands/tool hashes are in each console.log.

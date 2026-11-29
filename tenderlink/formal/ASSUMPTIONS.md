@@ -252,9 +252,16 @@ In particular:
 
 The complete invariant-preservation obligations for the original detailed model
 and the combined retained-state model remain **unproved**, even at their selected
-finite bounds. Successful initialization and deterministic controls do not imply
-closure under every modeled step. Their exact outcomes and unchanged-action
-boundaries are in [DETAIL_REFINEMENT.md](DETAIL_REFINEMENT.md) and
+finite bounds. The additional checks prove the detailed model's four voting
+actions preserve its full candidate/correspondence/decision postcondition, and
+prove the retained-state candidate implies original safety and preserves its
+callback monitor through every action. These are meaningful partial obligations:
+neither establishes closure of the complete candidate under every modeled step.
+Their exact bounds, two-sided-oracle qualifications, complete-domain construction
+arguments and unchanged-action boundaries are in the
+[detailed follow-up](detail_refinement_followup.md) and
+[retention follow-up](RETENTION_FOLLOWUP.md). Historical obligations and results
+remain in [DETAIL_REFINEMENT.md](DETAIL_REFINEMENT.md) and
 [RETENTION_COMBINED.md](RETENTION_COMBINED.md).
 
 The other detailed boundaries are in [CORRESPONDENCE.md](CORRESPONDENCE.md),
