@@ -1,0 +1,13 @@
+2026-11-29T19:05:00Z
+Retry the exact failed unchanged transport test, serial; original failure was EADDRINUSE on a temporary socket, not a consensus assertion. No listener was stopped and no source/config was changed.
+COMMAND: cargo test --offline --locked --manifest-path tenderlink/Cargo.toml --lib transport::tests::connect_intents_stay_bounded_across_timeouts_with_the_control_ring_full -- --exact --test-threads=1
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.38s
+     Running unittests src/lib.rs (tenderlink/target/debug/deps/tenderlink-b46aad8397eeed13)
+
+running 1 test
+test transport::tests::connect_intents_stay_bounded_across_timeouts_with_the_control_ring_full ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 231 filtered out; finished in 0.11s
+
+FOCUSED_RETRY_EXIT=0
+2026-11-29T19:05:01Z

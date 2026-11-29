@@ -1,0 +1,30 @@
+Tenderlink follow-up regression: failed invocation and recovery accounting
+
+The first complete default-feature invocation, with two test threads and only the
+existing tests::single_rt exclusion, exited 101. Its library target reported
+228 passed, one failed, two ignored, one filtered; later targets were not run.
+The failure was transport::tests::connect_intents_stay_bounded_across_timeouts_with_the_control_ring_full:
+  bind([::]:51820) failed: Address already in use (os error 98)
+  Failed to bind socket, try again.
+The full raw output is followup-tenderlink-parent.log. This invocation is NOT a pass.
+
+At 2026-11-29T19:05Z, read-only `ss -lunp 'sport = :51820'` inspection showed an
+existing IPv4 wildcard UDP listener owned by fastcord (and an inheriting shell).
+No listener/process was stopped. Source inspection found the unchanged test's
+free_port helper probes [::1]:0 and releases that socket before the transport
+binds a dual-stack wildcard address. A free IPv6-loopback probe does not establish
+that the eventual wildcard bind is available. The listener observation is later
+than the failed bind; it does not prove the exact ownership at failure time.
+
+The exact failed test was then rerun alone with --exact --test-threads=1 and
+passed once (0.11 seconds), healthy exit zero. See followup-tenderlink-port-retry.log.
+No source, system setting, service or test exclusion was changed for this retry.
+It is a focused retry, not a replacement for the failed full-suite receipt.
+
+The new complete serial invocation in followup-tenderlink-serial-parent.log
+finished with TENDERLINK_SERIAL_EXIT=0 at 2026-11-29T19:28:23Z. All 20 default-feature
+library/integration/doc-test targets completed: 389 passed, zero failed, eight
+existing ignored tests and the same single excluded legacy demo. This pass count
+uses that invocation alone, not the failed run or focused retry. The original
+failure remains retained. Nothing in these ordinary transport regression tests
+is a proof about STP.
