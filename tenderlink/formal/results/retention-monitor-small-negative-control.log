@@ -1,0 +1,250 @@
+START_UTC=2026-11-29T16:11:40Z
+CONTROL ONLY: callbackOK=false test initializer, outside Inv; expect invariant violation at State1, not a model safety counterexample.
+COMMAND: flock -s -w120 /home/sam/.cache/serenum_release/memory-perf.lock timeout -k10s 590s quint verify tenderlink/formal/retention_combined_monitor.qnt --main retention_combined_monitor_small --init brokenMonitorInit --step monitorStep --invariant monitorProof --max-steps 1 --server-endpoint localhost:8922 --verbosity 2
+An example execution:
+
+[State 0]
+{
+  didStep: false,
+  retention_combined_monitor_small::retention_combined_small::birth: 0,
+  retention_combined_monitor_small::retention_combined_small::callbackOK: false,
+  retention_combined_monitor_small::retention_combined_small::dur:
+    {
+      bodies:
+        Map(
+          0 ->
+            {
+              birth: 0,
+              gen: 0,
+              hdr: { h: -1, r: -1, salt: 0, v: 0 },
+              status: 0
+            },
+          1 ->
+            {
+              birth: 0,
+              gen: 0,
+              hdr: { h: -1, r: -1, salt: 0, v: 0 },
+              status: 0
+            },
+          2 ->
+            {
+              birth: 0,
+              gen: 0,
+              hdr: { h: -1, r: -1, salt: 0, v: 0 },
+              status: 0
+            }
+        ),
+      certs:
+        Map(
+          0 -> { h: -1, kind: -1, r: -1, salt: 0, v: 0 },
+          1 -> { h: -1, kind: -1, r: -1, salt: 0, v: 0 },
+          2 -> { h: -1, kind: -1, r: -1, salt: 0, v: 0 },
+          3 -> { h: -1, kind: -1, r: -1, salt: 0, v: 0 }
+        ),
+      crefs:
+        Map(
+          0 -> { digest: { h: -1, kind: -1, r: -1, salt: 0, v: 0 }, i: -1 },
+          1 -> { digest: { h: -1, kind: -1, r: -1, salt: 0, v: 0 }, i: -1 },
+          2 -> { digest: { h: -1, kind: -1, r: -1, salt: 0, v: 0 }, i: -1 }
+        ),
+      decided: 0,
+      h: 0,
+      intent: { birth: 0, gen: 0, hdr: { h: -1, r: -1, salt: 0, v: 0 }, i: -1 },
+      lr: -1,
+      lv: 0,
+      nextGen: 1,
+      pc: 0,
+      r: 0,
+      refs:
+        Map(
+          0 ->
+            { birth: 0, gen: 0, hdr: { h: -1, r: -1, salt: 0, v: 0 }, i: -1 },
+          1 ->
+            { birth: 0, gen: 0, hdr: { h: -1, r: -1, salt: 0, v: 0 }, i: -1 },
+          2 -> { birth: 0, gen: 0, hdr: { h: -1, r: -1, salt: 0, v: 0 }, i: -1 }
+        ),
+      vr: -1
+    },
+  retention_combined_monitor_small::retention_combined_small::outputs: Set(),
+  retention_combined_monitor_small::retention_combined_small::tags: Set(),
+  retention_combined_monitor_small::retention_combined_small::vol:
+    {
+      bodies:
+        Map(
+          0 ->
+            {
+              birth: 0,
+              gen: 0,
+              hdr: { h: -1, r: -1, salt: 0, v: 0 },
+              status: 0
+            },
+          1 ->
+            {
+              birth: 0,
+              gen: 0,
+              hdr: { h: -1, r: -1, salt: 0, v: 0 },
+              status: 0
+            },
+          2 ->
+            {
+              birth: 0,
+              gen: 0,
+              hdr: { h: -1, r: -1, salt: 0, v: 0 },
+              status: 0
+            }
+        ),
+      certs:
+        Map(
+          0 -> { h: -1, kind: -1, r: -1, salt: 0, v: 0 },
+          1 -> { h: -1, kind: -1, r: -1, salt: 0, v: 0 },
+          2 -> { h: -1, kind: -1, r: -1, salt: 0, v: 0 },
+          3 -> { h: -1, kind: -1, r: -1, salt: 0, v: 0 }
+        ),
+      crefs:
+        Map(
+          0 -> { digest: { h: -1, kind: -1, r: -1, salt: 0, v: 0 }, i: -1 },
+          1 -> { digest: { h: -1, kind: -1, r: -1, salt: 0, v: 0 }, i: -1 },
+          2 -> { digest: { h: -1, kind: -1, r: -1, salt: 0, v: 0 }, i: -1 }
+        ),
+      decided: 0,
+      h: 0,
+      intent: { birth: 0, gen: 0, hdr: { h: -1, r: -1, salt: 0, v: 0 }, i: -1 },
+      lr: -1,
+      lv: 0,
+      nextGen: 1,
+      pc: 0,
+      r: 0,
+      refs:
+        Map(
+          0 ->
+            { birth: 0, gen: 0, hdr: { h: -1, r: -1, salt: 0, v: 0 }, i: -1 },
+          1 ->
+            { birth: 0, gen: 0, hdr: { h: -1, r: -1, salt: 0, v: 0 }, i: -1 },
+          2 -> { birth: 0, gen: 0, hdr: { h: -1, r: -1, salt: 0, v: 0 }, i: -1 }
+        ),
+      vr: -1
+    }
+}
+
+[State 1]
+{
+  didStep: true,
+  retention_combined_monitor_small::retention_combined_small::birth: 1,
+  retention_combined_monitor_small::retention_combined_small::callbackOK: false,
+  retention_combined_monitor_small::retention_combined_small::dur:
+    {
+      bodies:
+        Map(
+          0 ->
+            {
+              birth: 0,
+              gen: 0,
+              hdr: { h: -1, r: -1, salt: 0, v: 0 },
+              status: 0
+            },
+          1 ->
+            {
+              birth: 0,
+              gen: 0,
+              hdr: { h: -1, r: -1, salt: 0, v: 0 },
+              status: 0
+            },
+          2 ->
+            {
+              birth: 0,
+              gen: 0,
+              hdr: { h: -1, r: -1, salt: 0, v: 0 },
+              status: 0
+            }
+        ),
+      certs:
+        Map(
+          0 -> { h: -1, kind: -1, r: -1, salt: 0, v: 0 },
+          1 -> { h: -1, kind: -1, r: -1, salt: 0, v: 0 },
+          2 -> { h: -1, kind: -1, r: -1, salt: 0, v: 0 },
+          3 -> { h: -1, kind: -1, r: -1, salt: 0, v: 0 }
+        ),
+      crefs:
+        Map(
+          0 -> { digest: { h: -1, kind: -1, r: -1, salt: 0, v: 0 }, i: -1 },
+          1 -> { digest: { h: -1, kind: -1, r: -1, salt: 0, v: 0 }, i: -1 },
+          2 -> { digest: { h: -1, kind: -1, r: -1, salt: 0, v: 0 }, i: -1 }
+        ),
+      decided: 0,
+      h: 0,
+      intent: { birth: 0, gen: 0, hdr: { h: -1, r: -1, salt: 0, v: 0 }, i: -1 },
+      lr: -1,
+      lv: 0,
+      nextGen: 1,
+      pc: 0,
+      r: 0,
+      refs:
+        Map(
+          0 ->
+            { birth: 0, gen: 0, hdr: { h: -1, r: -1, salt: 0, v: 0 }, i: -1 },
+          1 ->
+            { birth: 0, gen: 0, hdr: { h: -1, r: -1, salt: 0, v: 0 }, i: -1 },
+          2 -> { birth: 0, gen: 0, hdr: { h: -1, r: -1, salt: 0, v: 0 }, i: -1 }
+        ),
+      vr: -1
+    },
+  retention_combined_monitor_small::retention_combined_small::outputs: Set(),
+  retention_combined_monitor_small::retention_combined_small::tags: Set(),
+  retention_combined_monitor_small::retention_combined_small::vol:
+    {
+      bodies:
+        Map(
+          0 ->
+            { birth: 1, gen: 1, hdr: { h: 0, r: 0, salt: 1, v: 1 }, status: 1 },
+          1 ->
+            {
+              birth: 0,
+              gen: 0,
+              hdr: { h: -1, r: -1, salt: 0, v: 0 },
+              status: 0
+            },
+          2 ->
+            {
+              birth: 0,
+              gen: 0,
+              hdr: { h: -1, r: -1, salt: 0, v: 0 },
+              status: 0
+            }
+        ),
+      certs:
+        Map(
+          0 -> { h: -1, kind: -1, r: -1, salt: 0, v: 0 },
+          1 -> { h: -1, kind: -1, r: -1, salt: 0, v: 0 },
+          2 -> { h: -1, kind: -1, r: -1, salt: 0, v: 0 },
+          3 -> { h: -1, kind: -1, r: -1, salt: 0, v: 0 }
+        ),
+      crefs:
+        Map(
+          0 -> { digest: { h: -1, kind: -1, r: -1, salt: 0, v: 0 }, i: -1 },
+          1 -> { digest: { h: -1, kind: -1, r: -1, salt: 0, v: 0 }, i: -1 },
+          2 -> { digest: { h: -1, kind: -1, r: -1, salt: 0, v: 0 }, i: -1 }
+        ),
+      decided: 0,
+      h: 0,
+      intent: { birth: 0, gen: 0, hdr: { h: -1, r: -1, salt: 0, v: 0 }, i: -1 },
+      lr: -1,
+      lv: 0,
+      nextGen: 2,
+      pc: 0,
+      r: 0,
+      refs:
+        Map(
+          0 -> { birth: 1, gen: 1, hdr: { h: 0, r: 0, salt: 1, v: 1 }, i: 0 },
+          1 ->
+            { birth: 0, gen: 0, hdr: { h: -1, r: -1, salt: 0, v: 0 }, i: -1 },
+          2 -> { birth: 0, gen: 0, hdr: { h: -1, r: -1, salt: 0, v: 0 }, i: -1 }
+        ),
+      vr: -1
+    }
+}
+
+[violation] Found an issue (26236ms).
+  ❌ monitorProof
+error: found a counterexample
+EXIT=1
+END_UTC=2026-11-29T16:12:15Z

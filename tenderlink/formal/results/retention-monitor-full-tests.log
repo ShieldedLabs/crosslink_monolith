@@ -1,0 +1,7 @@
+
+  retention_combined_monitor_full
+    ok phaseStartsFalseTest passed 1 test(s)
+    ok originalStepSetsPhaseTest passed 1 test(s)
+    ok badSuccessorDetectedTest passed 1 test(s)
+
+  3 passing (307ms)

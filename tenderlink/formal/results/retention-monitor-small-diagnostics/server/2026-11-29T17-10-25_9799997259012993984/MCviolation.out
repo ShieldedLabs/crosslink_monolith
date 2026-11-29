@@ -1,0 +1,303 @@
+@!@!@STARTMSG 2262:0 @!@!@
+Created by Apalache on Sun Nov 29 17:12:15 CET 2026
+@!@!@ENDMSG 2262 @!@!@
+@!@!@STARTMSG 2110:1 @!@!@
+Invariant is violated.
+@!@!@ENDMSG 2110 @!@!@
+@!@!@STARTMSG 2121:1 @!@!@
+The behavior up to this point is:
+@!@!@ENDMSG 2121 @!@!@
+@!@!@STARTMSG 2217:4 @!@!@
+1: <Initial predicate>
+/\ didStep = FALSE
+/\ retention_combined_monitor_small::retention_combined_small::birth = 0
+/\ retention_combined_monitor_small::retention_combined_small::callbackOK = FALSE
+/\ retention_combined_monitor_small::retention_combined_small::dur = [bodies |->
+    SetAsFun({ <<
+        0, [birth |-> 0,
+          gen |-> 0,
+          hdr |-> [h |-> -1, r |-> -1, salt |-> 0, v |-> 0],
+          status |-> 0]
+      >>,
+      <<
+        1, [birth |-> 0,
+          gen |-> 0,
+          hdr |-> [h |-> -1, r |-> -1, salt |-> 0, v |-> 0],
+          status |-> 0]
+      >>,
+      <<
+        2, [birth |-> 0,
+          gen |-> 0,
+          hdr |-> [h |-> -1, r |-> -1, salt |-> 0, v |-> 0],
+          status |-> 0]
+      >> }),
+  certs |->
+    SetAsFun({ <<0, [h |-> -1, kind |-> -1, r |-> -1, salt |-> 0, v |-> 0]>>,
+      <<1, [h |-> -1, kind |-> -1, r |-> -1, salt |-> 0, v |-> 0]>>,
+      <<2, [h |-> -1, kind |-> -1, r |-> -1, salt |-> 0, v |-> 0]>>,
+      <<3, [h |-> -1, kind |-> -1, r |-> -1, salt |-> 0, v |-> 0]>> }),
+  crefs |->
+    SetAsFun({ <<
+        0, [digest |-> [h |-> -1, kind |-> -1, r |-> -1, salt |-> 0, v |-> 0],
+          i |-> -1]
+      >>,
+      <<
+        1, [digest |-> [h |-> -1, kind |-> -1, r |-> -1, salt |-> 0, v |-> 0],
+          i |-> -1]
+      >>,
+      <<
+        2, [digest |-> [h |-> -1, kind |-> -1, r |-> -1, salt |-> 0, v |-> 0],
+          i |-> -1]
+      >> }),
+  decided |-> 0,
+  h |-> 0,
+  intent |->
+    [birth |-> 0,
+      gen |-> 0,
+      hdr |-> [h |-> -1, r |-> -1, salt |-> 0, v |-> 0],
+      i |-> -1],
+  lr |-> -1,
+  lv |-> 0,
+  nextGen |-> 1,
+  pc |-> 0,
+  r |-> 0,
+  refs |->
+    SetAsFun({ <<
+        0, [birth |-> 0,
+          gen |-> 0,
+          hdr |-> [h |-> -1, r |-> -1, salt |-> 0, v |-> 0],
+          i |-> -1]
+      >>,
+      <<
+        1, [birth |-> 0,
+          gen |-> 0,
+          hdr |-> [h |-> -1, r |-> -1, salt |-> 0, v |-> 0],
+          i |-> -1]
+      >>,
+      <<
+        2, [birth |-> 0,
+          gen |-> 0,
+          hdr |-> [h |-> -1, r |-> -1, salt |-> 0, v |-> 0],
+          i |-> -1]
+      >> }),
+  vr |-> -1]
+/\ retention_combined_monitor_small::retention_combined_small::outputs = {}
+/\ retention_combined_monitor_small::retention_combined_small::tags = {}
+/\ retention_combined_monitor_small::retention_combined_small::vol = [bodies |->
+    SetAsFun({ <<
+        0, [birth |-> 0,
+          gen |-> 0,
+          hdr |-> [h |-> -1, r |-> -1, salt |-> 0, v |-> 0],
+          status |-> 0]
+      >>,
+      <<
+        1, [birth |-> 0,
+          gen |-> 0,
+          hdr |-> [h |-> -1, r |-> -1, salt |-> 0, v |-> 0],
+          status |-> 0]
+      >>,
+      <<
+        2, [birth |-> 0,
+          gen |-> 0,
+          hdr |-> [h |-> -1, r |-> -1, salt |-> 0, v |-> 0],
+          status |-> 0]
+      >> }),
+  certs |->
+    SetAsFun({ <<0, [h |-> -1, kind |-> -1, r |-> -1, salt |-> 0, v |-> 0]>>,
+      <<1, [h |-> -1, kind |-> -1, r |-> -1, salt |-> 0, v |-> 0]>>,
+      <<2, [h |-> -1, kind |-> -1, r |-> -1, salt |-> 0, v |-> 0]>>,
+      <<3, [h |-> -1, kind |-> -1, r |-> -1, salt |-> 0, v |-> 0]>> }),
+  crefs |->
+    SetAsFun({ <<
+        0, [digest |-> [h |-> -1, kind |-> -1, r |-> -1, salt |-> 0, v |-> 0],
+          i |-> -1]
+      >>,
+      <<
+        1, [digest |-> [h |-> -1, kind |-> -1, r |-> -1, salt |-> 0, v |-> 0],
+          i |-> -1]
+      >>,
+      <<
+        2, [digest |-> [h |-> -1, kind |-> -1, r |-> -1, salt |-> 0, v |-> 0],
+          i |-> -1]
+      >> }),
+  decided |-> 0,
+  h |-> 0,
+  intent |->
+    [birth |-> 0,
+      gen |-> 0,
+      hdr |-> [h |-> -1, r |-> -1, salt |-> 0, v |-> 0],
+      i |-> -1],
+  lr |-> -1,
+  lv |-> 0,
+  nextGen |-> 1,
+  pc |-> 0,
+  r |-> 0,
+  refs |->
+    SetAsFun({ <<
+        0, [birth |-> 0,
+          gen |-> 0,
+          hdr |-> [h |-> -1, r |-> -1, salt |-> 0, v |-> 0],
+          i |-> -1]
+      >>,
+      <<
+        1, [birth |-> 0,
+          gen |-> 0,
+          hdr |-> [h |-> -1, r |-> -1, salt |-> 0, v |-> 0],
+          i |-> -1]
+      >>,
+      <<
+        2, [birth |-> 0,
+          gen |-> 0,
+          hdr |-> [h |-> -1, r |-> -1, salt |-> 0, v |-> 0],
+          i |-> -1]
+      >> }),
+  vr |-> -1]
+
+@!@!@ENDMSG 2217 @!@!@
+@!@!@STARTMSG 2217:4 @!@!@
+2: <Next>
+/\ didStep = TRUE
+/\ retention_combined_monitor_small::retention_combined_small::birth = 1
+/\ retention_combined_monitor_small::retention_combined_small::callbackOK = FALSE
+/\ retention_combined_monitor_small::retention_combined_small::dur = [bodies |->
+    SetAsFun({ <<
+        0, [birth |-> 0,
+          gen |-> 0,
+          hdr |-> [h |-> -1, r |-> -1, salt |-> 0, v |-> 0],
+          status |-> 0]
+      >>,
+      <<
+        1, [birth |-> 0,
+          gen |-> 0,
+          hdr |-> [h |-> -1, r |-> -1, salt |-> 0, v |-> 0],
+          status |-> 0]
+      >>,
+      <<
+        2, [birth |-> 0,
+          gen |-> 0,
+          hdr |-> [h |-> -1, r |-> -1, salt |-> 0, v |-> 0],
+          status |-> 0]
+      >> }),
+  certs |->
+    SetAsFun({ <<0, [h |-> -1, kind |-> -1, r |-> -1, salt |-> 0, v |-> 0]>>,
+      <<1, [h |-> -1, kind |-> -1, r |-> -1, salt |-> 0, v |-> 0]>>,
+      <<2, [h |-> -1, kind |-> -1, r |-> -1, salt |-> 0, v |-> 0]>>,
+      <<3, [h |-> -1, kind |-> -1, r |-> -1, salt |-> 0, v |-> 0]>> }),
+  crefs |->
+    SetAsFun({ <<
+        0, [digest |-> [h |-> -1, kind |-> -1, r |-> -1, salt |-> 0, v |-> 0],
+          i |-> -1]
+      >>,
+      <<
+        1, [digest |-> [h |-> -1, kind |-> -1, r |-> -1, salt |-> 0, v |-> 0],
+          i |-> -1]
+      >>,
+      <<
+        2, [digest |-> [h |-> -1, kind |-> -1, r |-> -1, salt |-> 0, v |-> 0],
+          i |-> -1]
+      >> }),
+  decided |-> 0,
+  h |-> 0,
+  intent |->
+    [birth |-> 0,
+      gen |-> 0,
+      hdr |-> [h |-> -1, r |-> -1, salt |-> 0, v |-> 0],
+      i |-> -1],
+  lr |-> -1,
+  lv |-> 0,
+  nextGen |-> 1,
+  pc |-> 0,
+  r |-> 0,
+  refs |->
+    SetAsFun({ <<
+        0, [birth |-> 0,
+          gen |-> 0,
+          hdr |-> [h |-> -1, r |-> -1, salt |-> 0, v |-> 0],
+          i |-> -1]
+      >>,
+      <<
+        1, [birth |-> 0,
+          gen |-> 0,
+          hdr |-> [h |-> -1, r |-> -1, salt |-> 0, v |-> 0],
+          i |-> -1]
+      >>,
+      <<
+        2, [birth |-> 0,
+          gen |-> 0,
+          hdr |-> [h |-> -1, r |-> -1, salt |-> 0, v |-> 0],
+          i |-> -1]
+      >> }),
+  vr |-> -1]
+/\ retention_combined_monitor_small::retention_combined_small::outputs = {}
+/\ retention_combined_monitor_small::retention_combined_small::tags = {}
+/\ retention_combined_monitor_small::retention_combined_small::vol = [bodies |->
+    SetAsFun({ <<
+        0, [birth |-> 1,
+          gen |-> 1,
+          hdr |-> [h |-> 0, r |-> 0, salt |-> 1, v |-> 1],
+          status |-> 1]
+      >>,
+      <<
+        1, [birth |-> 0,
+          gen |-> 0,
+          hdr |-> [h |-> -1, r |-> -1, salt |-> 0, v |-> 0],
+          status |-> 0]
+      >>,
+      <<
+        2, [birth |-> 0,
+          gen |-> 0,
+          hdr |-> [h |-> -1, r |-> -1, salt |-> 0, v |-> 0],
+          status |-> 0]
+      >> }),
+  certs |->
+    SetAsFun({ <<0, [h |-> -1, kind |-> -1, r |-> -1, salt |-> 0, v |-> 0]>>,
+      <<1, [h |-> -1, kind |-> -1, r |-> -1, salt |-> 0, v |-> 0]>>,
+      <<2, [h |-> -1, kind |-> -1, r |-> -1, salt |-> 0, v |-> 0]>>,
+      <<3, [h |-> -1, kind |-> -1, r |-> -1, salt |-> 0, v |-> 0]>> }),
+  crefs |->
+    SetAsFun({ <<
+        0, [digest |-> [h |-> -1, kind |-> -1, r |-> -1, salt |-> 0, v |-> 0],
+          i |-> -1]
+      >>,
+      <<
+        1, [digest |-> [h |-> -1, kind |-> -1, r |-> -1, salt |-> 0, v |-> 0],
+          i |-> -1]
+      >>,
+      <<
+        2, [digest |-> [h |-> -1, kind |-> -1, r |-> -1, salt |-> 0, v |-> 0],
+          i |-> -1]
+      >> }),
+  decided |-> 0,
+  h |-> 0,
+  intent |->
+    [birth |-> 0,
+      gen |-> 0,
+      hdr |-> [h |-> -1, r |-> -1, salt |-> 0, v |-> 0],
+      i |-> -1],
+  lr |-> -1,
+  lv |-> 0,
+  nextGen |-> 2,
+  pc |-> 0,
+  r |-> 0,
+  refs |->
+    SetAsFun({ <<
+        0, [birth |-> 1,
+          gen |-> 1,
+          hdr |-> [h |-> 0, r |-> 0, salt |-> 1, v |-> 1],
+          i |-> 0]
+      >>,
+      <<
+        1, [birth |-> 0,
+          gen |-> 0,
+          hdr |-> [h |-> -1, r |-> -1, salt |-> 0, v |-> 0],
+          i |-> -1]
+      >>,
+      <<
+        2, [birth |-> 0,
+          gen |-> 0,
+          hdr |-> [h |-> -1, r |-> -1, salt |-> 0, v |-> 0],
+          i |-> -1]
+      >> }),
+  vr |-> -1]
+
+@!@!@ENDMSG 2217 @!@!@

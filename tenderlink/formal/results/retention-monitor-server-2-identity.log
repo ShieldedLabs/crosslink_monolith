@@ -1,0 +1,4 @@
+UTC=2026-11-29T16:10:40Z
+State  Recv-Q Send-Q Local Address:Port Peer Address:PortProcess                            
+LISTEN 0      4096               *:8922            *:*    users:(("java",pid=3973810,fd=15))
+3973810 java --sun-misc-unsafe-memory-access=allow -Xmx3g -XX:ActiveProcessorCount=2 -XX:+UseG1GC -XX:G1PeriodicGCInterval=600000 -XX:+G1PeriodicGCInvokesConcurrent -Djava.io.tmpdir=/var/tmp/SANYUEhtHADmX8 -jar /home/sam/.quint/apalache-dist-0.62.4/apalache/bin/../lib/apalache.jar --out-dir=tenderlink/formal/results/retention-monitor-small-diagnostics server --port=8922
