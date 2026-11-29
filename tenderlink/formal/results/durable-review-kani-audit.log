@@ -1,0 +1,29 @@
+JSON_SHA256 23c9d2a2841cfb858313cb7e5763faf6db832582185b7205e6515aadf5f7857c
+SUMMARY {"duration_ms": 309789, "executed": 6, "failed": 0, "status": "completed", "successful": 6, "total_harnesses": 6}
+
+HARNESS checkpoint_and_finish_error_classification
+STATUS_COUNTS {'Success': 254}
+CATEGORY_COUNTS {'array_bounds': 2, 'assertion': 8, 'pointer_dereference': 233, 'safety_check': 6, 'unreachable': 5}
+SOURCE_ASSERTION Success 322 descriptor index out of bounds: the length is less than or equal to the given index
+SOURCE_ASSERTION Success 429 checkpoint_and_finish_error_classification assertion failed: r == if !was_active { Err(Error::Inactive) } else if failed
+{ Err(Error::Storage) } else { Ok(()) }
+SOURCE_ASSERTION Success 430 checkpoint_and_finish_error_classification assertion failed: e.active == (was_active && !failed)
+SOURCE_ASSERTION Success 431 checkpoint_and_finish_error_classification assertion failed: a.tries.get() == 0
+SOURCE_ASSERTION Success 437 checkpoint_and_finish_error_classification assertion failed: e.finish(result) == result
+SOURCE_ASSERTION Success 438 checkpoint_and_finish_error_classification assertion failed: e.active ==
+(before &&
+!matches!(result, Err(Error::Storage | Error::Corrupt | Error::Exhausted)))
+SOURCE_ASSERTION Success 331 engine index out of bounds: the length is less than or equal to the given index
+SOURCE_ASSERTION Success 88 Audit::event attempt to add with overflow
+
+HARNESS failure_retires_and_blocks_continuation
+STATUS_COUNTS {'Success': 833}
+CATEGORY_COUNTS {'array_bounds': 7, 'assertion': 29, 'pointer_dereference': 753, 'precondition': 2, 'safety_check': 18, 'unreachable': 23, 'unsupported_construct': 1}
+Traceback (most recent call last):
+  File "/var/tmp/d28-proof-review-20261129/tenderlink/formal/results/durable-review-audit.py", line 66, in <module>
+    main()
+    ~~~~^^
+  File "/var/tmp/d28-proof-review-20261129/tenderlink/formal/results/durable-review-audit.py", line 41, in main
+    assert len(checks) == EXPECTED[name], (name, len(checks))
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: ('failure_retires_and_blocks_continuation', 833)
