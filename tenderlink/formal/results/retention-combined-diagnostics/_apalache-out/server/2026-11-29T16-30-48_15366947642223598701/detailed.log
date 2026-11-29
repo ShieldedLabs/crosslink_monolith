@@ -1,0 +1,79 @@
+2026-11-29T16:30:48,684 [main] INFO  a.f.a.t.Tool$ - # APALACHE version: 0.62.4 | build: 7954daf
+2026-11-29T16:30:48,693 [main] INFO  a.f.a.t.t.o.ServerCmd - Starting checker server on port 8922...
+2026-11-29T16:30:52,345 [zio-default-async-1] INFO  a.f.a.i.p.PassChainExecutor - PASS #0: SanyParser
+2026-11-29T16:30:54,447 [zio-default-async-1] DEBUG a.f.a.i.p.PassChainExecutor - PASS #0: SanyParser [OK]
+2026-11-29T16:30:54,448 [zio-default-async-1] INFO  a.f.a.i.p.PassChainExecutor - PASS #1: TypeCheckerSnowcat
+2026-11-29T16:30:54,449 [zio-default-async-1] INFO  a.f.a.t.p.t.EtcTypeCheckerPassImpl -  > Running Snowcat .::.
+2026-11-29T16:31:20,920 [zio-default-async-1] INFO  a.f.a.t.p.t.EtcTypeCheckerPassImpl -  > Your types are purrfect!
+2026-11-29T16:31:20,921 [zio-default-async-1] INFO  a.f.a.t.p.t.EtcTypeCheckerPassImpl -  > All expressions are typed
+2026-11-29T16:31:20,921 [zio-default-async-1] DEBUG a.f.a.i.p.PassChainExecutor - PASS #1: TypeCheckerSnowcat [OK]
+2026-11-29T16:31:20,922 [zio-default-async-1] INFO  a.f.a.i.p.PassChainExecutor - PASS #2: ConfigurationPass
+2026-11-29T16:31:20,930 [zio-default-async-1] INFO  a.f.a.t.p.p.ConfigurationPassImpl -   > Set the initialization predicate to q::init
+2026-11-29T16:31:20,931 [zio-default-async-1] INFO  a.f.a.t.p.p.ConfigurationPassImpl -   > Set the transition predicate to q::step
+2026-11-29T16:31:20,933 [zio-default-async-1] INFO  a.f.a.t.p.p.ConfigurationPassImpl -   > Set an invariant to q::inv
+2026-11-29T16:31:20,949 [zio-default-async-1] DEBUG a.f.a.i.p.PassChainExecutor - PASS #2: ConfigurationPass [OK]
+2026-11-29T16:31:20,949 [zio-default-async-1] INFO  a.f.a.i.p.PassChainExecutor - PASS #3: DesugarerPass
+2026-11-29T16:31:20,950 [zio-default-async-1] INFO  a.f.a.t.p.p.DesugarerPassImpl -   > Desugaring...
+2026-11-29T16:31:20,983 [zio-default-async-1] DEBUG a.f.a.i.p.PassChainExecutor - PASS #3: DesugarerPass [OK]
+2026-11-29T16:31:20,983 [zio-default-async-1] INFO  a.f.a.i.p.PassChainExecutor - PASS #4: InlinePass
+2026-11-29T16:31:20,985 [zio-default-async-1] INFO  a.f.a.t.p.p.InlinePassImpl - Leaving only relevant operators: CInitPrimed, q::init, q::initPrimed, q::inv, q::step
+2026-11-29T16:31:21,249 [zio-default-async-1] DEBUG a.f.a.i.p.PassChainExecutor - PASS #4: InlinePass [OK]
+2026-11-29T16:31:21,249 [zio-default-async-1] INFO  a.f.a.i.p.PassChainExecutor - PASS #5: TemporalPass
+2026-11-29T16:31:21,249 [zio-default-async-1] INFO  a.f.a.t.p.p.TemporalPassImpl -   > Rewriting temporal operators...
+2026-11-29T16:31:21,250 [zio-default-async-1] INFO  a.f.a.t.p.p.TemporalPassImpl -   > No temporal property specified, nothing to encode
+2026-11-29T16:31:21,250 [zio-default-async-1] DEBUG a.f.a.i.p.PassChainExecutor - PASS #5: TemporalPass [OK]
+2026-11-29T16:31:21,250 [zio-default-async-1] INFO  a.f.a.i.p.PassChainExecutor - PASS #6: InlinePass
+2026-11-29T16:31:21,250 [zio-default-async-1] INFO  a.f.a.t.p.p.InlinePassImpl - Leaving only relevant operators: CInitPrimed, q::init, q::initPrimed, q::inv, q::step
+2026-11-29T16:31:21,300 [zio-default-async-1] DEBUG a.f.a.i.p.PassChainExecutor - PASS #6: InlinePass [OK]
+2026-11-29T16:31:21,300 [zio-default-async-1] INFO  a.f.a.i.p.PassChainExecutor - PASS #7: PrimingPass
+2026-11-29T16:31:21,302 [zio-default-async-1] INFO  a.f.a.t.p.a.PrimingPassImpl -   > Introducing q::initPrimed for q::init'
+2026-11-29T16:31:21,304 [zio-default-async-1] DEBUG a.f.a.i.p.PassChainExecutor - PASS #7: PrimingPass [OK]
+2026-11-29T16:31:21,304 [zio-default-async-1] INFO  a.f.a.i.p.PassChainExecutor - PASS #8: VCGen
+2026-11-29T16:31:21,305 [zio-default-async-1] INFO  a.f.a.t.b.p.VCGenPassImpl -   > Producing verification conditions from the invariant q::inv
+2026-11-29T16:31:21,315 [zio-default-async-1] INFO  a.f.a.t.b.VCGenerator -   > VCGen produced 1 verification condition(s)
+2026-11-29T16:31:21,324 [zio-default-async-1] DEBUG a.f.a.i.p.PassChainExecutor - PASS #8: VCGen [OK]
+2026-11-29T16:31:21,324 [zio-default-async-1] INFO  a.f.a.i.p.PassChainExecutor - PASS #9: PreprocessingPass
+2026-11-29T16:31:21,324 [zio-default-async-1] INFO  a.f.a.t.p.p.PreproPassImpl -   > Before preprocessing: unique renaming
+2026-11-29T16:31:21,331 [zio-default-async-1] INFO  a.f.a.t.p.p.PreproPassImpl -  > Applying standard transformations:
+2026-11-29T16:31:21,332 [zio-default-async-1] INFO  a.f.a.t.p.p.PreproPassImpl -   > PrimePropagation
+2026-11-29T16:31:21,344 [zio-default-async-1] INFO  a.f.a.t.p.p.PreproPassImpl -   > Desugarer
+2026-11-29T16:31:21,365 [zio-default-async-1] INFO  a.f.a.t.p.p.PreproPassImpl -   > UniqueRenamer
+2026-11-29T16:31:21,450 [zio-default-async-1] INFO  a.f.a.t.p.p.PreproPassImpl -   > Normalizer
+2026-11-29T16:31:21,495 [zio-default-async-1] INFO  a.f.a.t.p.p.PreproPassImpl -   > SetMembershipSimplifier
+2026-11-29T16:31:21,531 [zio-default-async-1] INFO  a.f.a.t.p.p.PreproPassImpl -   > Keramelizer
+2026-11-29T16:31:21,579 [zio-default-async-1] INFO  a.f.a.t.p.p.PreproPassImpl -   > After preprocessing: UniqueRenamer
+2026-11-29T16:31:21,672 [zio-default-async-1] DEBUG a.f.a.i.p.PassChainExecutor - PASS #9: PreprocessingPass [OK]
+2026-11-29T16:31:21,672 [zio-default-async-1] INFO  a.f.a.i.p.PassChainExecutor - PASS #10: TransitionFinderPass
+2026-11-29T16:31:21,687 [zio-default-async-1] INFO  a.f.a.t.p.a.TransitionPassImpl -   > Found 1 initializing transitions
+2026-11-29T16:31:21,713 [zio-default-async-1] INFO  a.f.a.t.p.a.TransitionPassImpl -   > Found 19 transitions
+2026-11-29T16:31:21,714 [zio-default-async-1] INFO  a.f.a.t.p.a.TransitionPassImpl -   > No constant initializer
+2026-11-29T16:31:21,715 [zio-default-async-1] INFO  a.f.a.t.p.a.TransitionPassImpl -   > Applying unique renaming
+2026-11-29T16:31:21,777 [zio-default-async-1] DEBUG a.f.a.i.p.PassChainExecutor - PASS #10: TransitionFinderPass [OK]
+2026-11-29T16:31:21,778 [zio-default-async-1] INFO  a.f.a.i.p.PassChainExecutor - PASS #11: OptimizationPass
+2026-11-29T16:31:21,784 [zio-default-async-1] INFO  a.f.a.t.p.p.OptPassImpl -  > Applying optimizations:
+2026-11-29T16:31:21,785 [zio-default-async-1] INFO  a.f.a.t.p.p.OptPassImpl -   > ConstSimplifier
+2026-11-29T16:31:21,889 [zio-default-async-1] INFO  a.f.a.t.p.p.OptPassImpl -   > ExprOptimizer
+2026-11-29T16:31:21,947 [zio-default-async-1] INFO  a.f.a.t.p.p.OptPassImpl -   > SetMembershipSimplifier
+2026-11-29T16:31:21,963 [zio-default-async-1] INFO  a.f.a.t.p.p.OptPassImpl -   > ConstSimplifier
+2026-11-29T16:31:22,063 [zio-default-async-1] DEBUG a.f.a.i.p.PassChainExecutor - PASS #11: OptimizationPass [OK]
+2026-11-29T16:31:22,063 [zio-default-async-1] INFO  a.f.a.i.p.PassChainExecutor - PASS #12: AnalysisPass
+2026-11-29T16:31:22,066 [zio-default-async-1] INFO  a.f.a.t.b.p.AnalysisPassImpl -  > Marking skolemizable existentials and sets to be expanded...
+2026-11-29T16:31:22,067 [zio-default-async-1] INFO  a.f.a.t.b.p.AnalysisPassImpl -   > Skolemization
+2026-11-29T16:31:22,072 [zio-default-async-1] INFO  a.f.a.t.b.p.AnalysisPassImpl -   > Expansion
+2026-11-29T16:31:22,106 [zio-default-async-1] INFO  a.f.a.t.b.p.AnalysisPassImpl -   > Remove unused let-in defs
+2026-11-29T16:31:22,126 [zio-default-async-1] INFO  a.f.a.t.b.p.AnalysisPassImpl -  > Running analyzers...
+2026-11-29T16:31:22,143 [zio-default-async-1] INFO  a.f.a.t.b.p.AnalysisPassImpl -   > Introduced expression grades
+2026-11-29T16:31:22,144 [zio-default-async-1] DEBUG a.f.a.i.p.PassChainExecutor - PASS #12: AnalysisPass [OK]
+2026-11-29T16:31:22,144 [zio-default-async-1] INFO  a.f.a.i.p.PassChainExecutor - PASS #13: BoundedChecker
+2026-11-29T16:31:22,211 [zio-default-async-1] DEBUG a.f.a.t.b.s.Z3SolverContext - Creating Z3 solver context 0
+2026-11-29T16:31:22,593 [zio-default-async-1] DEBUG a.f.a.t.b.t.TransitionExecutorImpl - Step #0, transition #0
+2026-11-29T16:31:22,594 [zio-default-async-1] DEBUG a.f.a.t.b.t.TransitionExecutorImpl - Translating to SMT
+2026-11-29T16:31:22,711 [zio-default-async-1] DEBUG a.f.a.t.b.SeqModelChecker - Step 0: Transition #0. Is it enabled?
+2026-11-29T16:31:22,716 [zio-default-async-1] DEBUG a.f.a.t.b.SeqModelChecker - Step 0: Transition #0 is enabled
+2026-11-29T16:31:22,716 [zio-default-async-1] INFO  a.f.a.t.b.SeqModelChecker - State 0: Checking 1 state invariants
+2026-11-29T16:31:22,722 [zio-default-async-1] DEBUG a.f.a.t.b.SeqModelChecker - State 0: Checking state invariant 0
+2026-11-29T16:31:27,873 [zio-default-async-1] INFO  a.f.a.t.b.SeqModelChecker - State 0: state invariant 0 holds.
+2026-11-29T16:31:27,913 [zio-default-async-1] INFO  a.f.a.t.b.t.TransitionExecutorImpl - Step 0: picking a transition out of 1 transition(s)
+2026-11-29T16:31:27,916 [zio-default-async-1] DEBUG a.f.a.t.b.s.Z3SolverContext - Disposing Z3 solver context 0
+2026-11-29T16:31:27,945 [zio-default-async-1] INFO  a.f.a.t.b.p.BoundedCheckerPassImpl - The outcome is: NoError
+2026-11-29T16:31:27,945 [zio-default-async-1] DEBUG a.f.a.i.p.PassChainExecutor - PASS #13: BoundedChecker [OK]

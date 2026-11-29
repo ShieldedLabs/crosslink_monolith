@@ -1,0 +1,26 @@
+UTC=2026-11-29T15:21:29Z
+18b7e86d3e1d8b2174ac393018485d51864042be
+0.35.0
+openjdk version "25.0.2" 2026-01-20
+OpenJDK Runtime Environment (build 25.0.2)
+OpenJDK 64-Bit Server VM (build 25.0.2, mixed mode, sharing)
+
+Launch cap for corrected runs: JVM_ARGS=-Xmx3g -XX:ActiveProcessorCount=2
+ee3a5f1340e8833a28662fc1596150cef2f2c892411554fe1a8add4d9106018c  tenderlink/formal/retention.qnt
+36629145744b13a9d1eaa848c8921533d5a3df486a0d4fa0cbdcb764b0fe4294  tenderlink/formal/results/retention-combined-initial-source.qnt
+c8fd03964290102a45994f73b695875811c2e186a969504c6ffb873c1e112b29  tenderlink/formal/retention_combined.qnt
+515f4849463db980cb7f7c5bec37416c804fb9952ae762f9c80ab64a49f41f01  tenderlink/formal/retention_combined_tests.qnt
+3943130 3942969 java --sun-misc-unsafe-memory-access=allow -Xmx3g -XX:ActiveProcessorCount=2 -XX:+UseG1GC -XX:G1PeriodicGCInterval=600000 -XX:+G1PeriodicGCInvokesConcurrent -Djava.io.tmpdir=/var/tmp/SANYLvvaFnDwqW -jar /home/sam/.quint/apalache-dist-0.62.4/apalache/bin/../lib/apalache.jar server --port=8922
+3e3c2af4c7171e24457e64cce204efa54a744e4f67133f6fb6623bb19165d0a6  tenderlink/formal/retention_combined.qnt
+515f4849463db980cb7f7c5bec37416c804fb9952ae762f9c80ab64a49f41f01  tenderlink/formal/retention_combined_tests.qnt
+
+FROZEN_SCALAR_AND_SMALL_SOURCES
+3e3c2af4c7171e24457e64cce204efa54a744e4f67133f6fb6623bb19165d0a6  tenderlink/formal/retention_combined.qnt
+9b1d382786a47a477373878d57737018ba8747c2c02748022681a657eaa38530  tenderlink/formal/retention_combined_tests.qnt
+fb8136024243e6ba70cb60730488340deab2230bab8e580b7ac22fcc1cda152a  tenderlink/formal/retention_combined_leaf.qnt
+58da3c95a0369a300ff638010b6cafc58b2f3026290fbf2432e7992b4f13bd41  tenderlink/formal/retention_combined_leaf_tests.qnt
+9105ebbf03a562c35674027db0e74faff5a4aa909a5d9ef152295f6c555a2eee  tenderlink/formal/retention_combined_small.qnt
+99870720df8e273823b9abc4b3250ea5f9b5667d9deb5917cbab9ea935e4bd0b  tenderlink/formal/retention_combined_small_tests.qnt
+
+FINAL_UTC=2026-11-29T15:54:45Z
+Frozen tracked originals: exit=0
