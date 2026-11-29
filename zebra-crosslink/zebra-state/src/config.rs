@@ -63,17 +63,23 @@ pub struct Config {
     ///
     /// If you change this directory, you might also want to change `network.cache_dir`.
     ///
-    /// This cache stores permanent blockchain state that can be replicated from
-    /// the network, including the best chain, blocks, the UTXO set, and other indexes.
-    /// Any state that can be rolled back is only stored in memory.
+    /// This directory stores blockchain state that can be replicated from the network,
+    /// including the best chain, blocks, the UTXO set, and other indexes. Crosslink also stores
+    /// safety-critical BFT signer authority in the state database: even without a private key,
+    /// that history is not disposable cache and cannot be reconstructed by chain resync.
     ///
     /// Crosslink stores its wallet/default-finalizer seed separately (`seed_file`).
     /// Older releases stored `secret.seed` here: back it up and run `zebrad migrate-seed`
     /// before deleting a legacy cache. Chain data cannot recover lost private keys.
     ///
-    /// This directory also contains the finalizer's BFT signing history. Preserving the seed
-    /// alone does not make deleting that history safe: an active finalizer must preserve its
-    /// signing state before resuming voting. Deleting chain data also requires a re-sync.
+    /// Never delete, roll back or replace signer authority and then resume the same key in an
+    /// overlapping vote scope. Recovery or migration requires its exact latest authority. If
+    /// that authority is lost, coordinate permanent retirement for that scope's lifetime;
+    /// signing again requires a distinct key admitted by the protocol or a provably disjoint
+    /// signing domain. Retaining a finalizer seed alone is not sufficient.
+    ///
+    /// A node that has never signed BFT can delete its cached state and re-sync from genesis
+    /// on the next launch, at a cost to readiness and network usage.
     ///
     /// The default directory is platform dependent, based on
     /// [`dirs::cache_dir()`](https://docs.rs/dirs/3.0.1/dirs/fn.cache_dir.html):
@@ -99,10 +105,10 @@ pub struct Config {
     /// underneath the `cache_dir` path, where `N` is the state format version.
     ///
     /// When Zebra's state format changes, it creates a new state subdirectory for that version,
-    /// and re-syncs from genesis.
-    ///
-    /// Old state versions are automatically deleted at startup. You can also manually delete old
-    /// state versions.
+    /// and re-syncs from genesis. Old state versions are automatically deleted at startup.
+    /// BFT operators must preserve/migrate the exact latest signer authority before changing
+    /// state formats; re-sync is not signer recovery. Manual deletion of old state versions is
+    /// subject to the same signer-authority preservation requirement.
     pub cache_dir: PathBuf,
 
     /// Whether to use an ephemeral database.
@@ -111,7 +117,12 @@ pub struct Config {
     /// They are deleted when Zebra exits successfully.
     /// (If Zebra panics or crashes, the ephemeral database won't be deleted.)
     ///
-    /// Set to `false` by default. If this is set to `true`, [`cache_dir`] is ignored.
+    /// Set to `false` by default. If this is set to `true`, [`cache_dir`] is ignored for the
+    /// state database, but the node's finalizer identity can still persist in that directory or
+    /// in an explicitly configured seed. The BFT engine, bootstrap and restoration are disabled
+    /// in ephemeral mode, even if the key is not currently in the voting roster: disposable state
+    /// cannot preserve signer authority across restarts. This is not BFT observer mode;
+    /// persistent state is required to participate on BFT networks.
     ///
     /// Ephemeral directories are created in the [`std::env::temp_dir()`].
     /// Zebra names each directory after the state version and network, for example: `zebra-state-v21-mainnet-XnyGnE`.
