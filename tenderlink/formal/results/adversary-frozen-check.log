@@ -1,0 +1,18 @@
++ date -u
+2026-11-29T15:21:38+00:00
++ git rev-parse HEAD
+27b87571b1e5a1bbd97c0500a6b04528f0ddd56b
++ git diff --exit-code HEAD -- .
++ status=0
++ echo PREEXISTING_TRACKED_BYTES_UNCHANGED_EXIT=0
+PREEXISTING_TRACKED_BYTES_UNCHANGED_EXIT=0
++ sha256sum tenderlink/formal/unbounded.lean tenderlink/formal/unbounded_local_refinement.lean tenderlink/formal/unbounded_local_refinement_tests.lean tenderlink/formal/unbounded_protocol.lean tenderlink/formal/unbounded_refinement.lean tenderlink/formal/unbounded_refinement_tests.lean tenderlink/formal/unbounded_tests.lean tenderlink/formal/UNBOUNDED.md
+bcbb9710e7159b8c8748ec58ec4a915fbd6d808875e60571cc53a25fe9fcea0c  tenderlink/formal/unbounded.lean
+ed063b85b748796c3f20ccef406db458aca9bcd1687ff04861377050c701cdb6  tenderlink/formal/unbounded_local_refinement.lean
+54f71fd72f9eb74a57c9f84ae10f203e1b98d1eef99f191e6bf1da915660ab56  tenderlink/formal/unbounded_local_refinement_tests.lean
+2af2dd7895c20b42d8bfdfaed78e9661033ac781dd67ea5ab09aa7db5d409dd7  tenderlink/formal/unbounded_protocol.lean
+4e077b0fd069ab7b843d75a4922dd2e712ec3a8d370c36370e1de811bd6ee838  tenderlink/formal/unbounded_refinement.lean
+9add66f29c0abff1eb35053f22004f935818d313857f7ee40b4e9484a8e14967  tenderlink/formal/unbounded_refinement_tests.lean
+f648ef6e448b0c899499662e26fdf373017d4ad922c1ef88674938af28460aa6  tenderlink/formal/unbounded_tests.lean
+1b0be976101ff2341a33e3c939fc2dd62c93025d9cf8b9146b81f6915209c439  tenderlink/formal/UNBOUNDED.md
++ exit 0

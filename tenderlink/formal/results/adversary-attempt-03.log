@@ -1,0 +1,29 @@
++ date -u
+2026-11-29T15:17:54+00:00
++ sha256sum tenderlink/formal/adversary_refinement.lean
+55eb9f70af8318b63996bf0bf1d18c6317eca2f3843be9a2940dcd59e072b21a  tenderlink/formal/adversary_refinement.lean
++ flock -s -w 120 /home/sam/.cache/serenum_release/memory-perf.lock timeout 600 sh -ec 'ulimit -v 4194304; "$L" -t0 -j2 --root="$PWD/tenderlink/formal" -o "$B/adversary_refinement.olean" "$PWD/tenderlink/formal/adversary_refinement.lean"'
+'D28.Adversary.overwrite_frame' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Adversary.overwrite_outside' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Adversary.arbitrary_outsider_step' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Adversary.Tests.arbitrary_round_with_outsider_updates' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Adversary.pv_subset' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Adversary.pc_subset' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Adversary.polka_lift' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Adversary.decision_lift' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Adversary.frame_stutters' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Adversary.initial_projects' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Adversary.local_projects' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Adversary.step_projects' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Adversary.reachable_projects' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Adversary.certificate_agreement' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Adversary.Path.reachable' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Adversary.Path.completed_pc_mono' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Adversary.finite_time_agreement' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Adversary.behavior_reachable' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Adversary.execution_agreement' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Adversary.weighted_execution_agreement' depends on axioms: [propext, Classical.choice, Quot.sound]
++ status=0
++ echo ADVERSARY_ATTEMPT_03_EXIT=0
+ADVERSARY_ATTEMPT_03_EXIT=0
++ exit 0
