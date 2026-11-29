@@ -1021,9 +1021,7 @@ pub fn verify_finalizer_reward_conversion_at<P: zcash_protocol::consensus::Param
         && !(small_order_finalizer_keys_refused_at(params, height) && finalizer.is_small_order())
 }
 
-/// The finalizer key for a 256-bit secret, normally the node's `secret.seed`: the secret through
-/// BLAKE2b-256, personalized so the key is unrelated to anything else derived from the same
-/// secret.
+/// Generates a finalizer key from 8 x 32 = 256 bits of entropy.
 pub fn finalizer_key_from_node_secret(secret: &[u8; 32]) -> (SigningKey, PubKeyID) {
     let hash = blake2b_simd::Params::new().hash_length(32).personal(b"Crosslink_FinKey").hash(secret);
     let private_key = SigningKey::from(<[u8; 32]>::try_from(hash.as_bytes()).expect("hash_length is 32"));
