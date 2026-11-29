@@ -101,15 +101,15 @@ fn check_cancelled(
 
 #[cfg(test)]
 mod tests {
-    use zcash_primitives::bft::{finalizer_key_from_seed, FinalizerAddress, TMSig};
+    use zcash_primitives::bft::{finalizer_key_from_node_secret, FinalizerAddress, TMSig};
     use zebra_chain::parameters::Network;
 
     use crate::{service::finalized_state::FinalizedState, Config};
 
     use super::*;
 
-    fn address(seed: &[u8]) -> FinalizerAddress {
-        let (key, _) = finalizer_key_from_seed(seed);
+    fn address(secret: u8) -> FinalizerAddress {
+        let (key, _) = finalizer_key_from_node_secret(&[secret; 32]);
         FinalizerAddress::create(&key)
     }
 
@@ -128,7 +128,7 @@ mod tests {
         )
         .expect("opening an ephemeral database should succeed");
         let db = &state.db;
-        let (a, b) = (address(b"a"), address(b"b"));
+        let (a, b) = (address(1), address(2));
         let insert = |key: [u8; 32], address: FinalizerAddress| {
             db.finalizer_address_by_key_cf()
                 .new_batch_for_writing()

@@ -1518,7 +1518,7 @@ mod roster_codec_tests {
 
     #[test]
     fn tagged_addresses_round_trip_and_invalid_signatures_are_downgraded() {
-        let (key, pk) = crate::bft::finalizer_key_from_seed(b"roster-codec");
+        let (key, pk) = crate::bft::finalizer_key_from_node_secret(&[1; 32]);
         let address = FinalizerAddress::create(&key);
         assert_eq!(address.pub_key, pk);
         let member = RosterMember { pub_key: pk.0, voting_power: 7, txids: vec![StakeTxId { txid: [3; 32], zats: 7 }], finalizer_address: Some(address) };
@@ -2099,10 +2099,9 @@ pub enum StakingActionRequest {
     RetargetDelegationBond{ bond_key: PubKeyID, target_finalizer: FinalizerAddress },
     BeginDelegationUnbonding{ bond_key: PubKeyID  },
     WithdrawDelegationBond{ bond_key: PubKeyID  },
-    /// `finalizer_key_seed` is the finalizer's `explicit_bft_key_seed` config string; the
-    /// wallet derives the finalizer signing key from it exactly as the node does
-    /// ([bft::finalizer_key_from_seed]) to mint the conversion authorization itself.
-    ConvertFinalizerRewardToDelegationBond{ amount_zats: u64, finalizer_key_seed: std::string::String },
+    /// Converts the reward bank of the node's own finalizer; the wallet signs the conversion
+    /// authorization with the node's finalizer key.
+    ConvertFinalizerRewardToDelegationBond{ amount_zats: u64 },
 }
 
 #[cfg(any(test, feature = "test-dependencies"))]

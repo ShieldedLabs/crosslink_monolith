@@ -303,7 +303,7 @@ mod finalizer_address_tests {
     use std::collections::HashSet;
 
     use zcash_primitives::{
-        bft::{finalizer_key_from_seed, FinalizerAddress, TMSig},
+        bft::{finalizer_key_from_node_secret, FinalizerAddress, TMSig},
         transaction::StakingAction,
     };
     use zebra_chain::parameters::Network;
@@ -331,8 +331,8 @@ mod finalizer_address_tests {
 
     use super::{finalizer_addresses, finalizer_addresses_in_chains, first_verified_addresses};
 
-    fn address(seed: &[u8]) -> FinalizerAddress {
-        let (key, _) = finalizer_key_from_seed(seed);
+    fn address(secret: u8) -> FinalizerAddress {
+        let (key, _) = finalizer_key_from_node_secret(&[secret; 32]);
         FinalizerAddress::create(&key)
     }
 
@@ -348,7 +348,7 @@ mod finalizer_address_tests {
 
     #[test]
     fn first_verified_addresses_resolves_only_missing_keys_with_valid_signatures() {
-        let (a, b, c) = (address(b"a"), address(b"b"), address(b"c"));
+        let (a, b, c) = (address(1), address(2), address(3));
         let forged_a = FinalizerAddress { sig: TMSig([9; 64]), ..a };
         let mut missing = HashSet::from([a.pub_key.0, b.pub_key.0]);
 
@@ -373,7 +373,7 @@ mod finalizer_address_tests {
             false,
         )
         .expect("opening an ephemeral database should succeed");
-        let (a, b) = (address(b"a"), address(b"b"));
+        let (a, b) = (address(1), address(2));
 
         let mut batch = DiskWriteBatch::new();
         batch.prepare_finalizer_addresses_batch(&state.db, &[retarget(a, a)]);
@@ -430,7 +430,7 @@ mod finalizer_address_tests {
             false,
         )
         .expect("opening an ephemeral database should succeed");
-        let (a, b, c) = (address(b"a"), address(b"b"), address(b"c"));
+        let (a, b, c) = (address(1), address(2), address(3));
 
         // `a` is finalized; `b` only appears in the best chain, `c` only in a side chain.
         let mut batch = DiskWriteBatch::new();

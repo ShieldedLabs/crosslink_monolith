@@ -10,6 +10,9 @@ workspace.
 
 ## [Unreleased]
 
+### Added
+- `bft::finalizer_key_from_node_secret`
+
 ### Fixed
 - `bft::ScanInfo` omits the viewing key from debug output without changing serialization.
 - `bft::SlashForkConfig` config parsing now also accepts verified 134-character

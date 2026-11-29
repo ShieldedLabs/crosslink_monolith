@@ -612,7 +612,7 @@ impl DiskWriteBatch {
 #[cfg(test)]
 mod finalizer_address_tests {
     use zcash_primitives::{
-        bft::{finalizer_key_from_seed, FinalizerAddress, TMSig},
+        bft::{finalizer_key_from_node_secret, FinalizerAddress, TMSig},
         transaction::StakingAction,
     };
     use zebra_chain::parameters::Network;
@@ -622,8 +622,8 @@ mod finalizer_address_tests {
         Config,
     };
 
-    fn address(seed: &[u8]) -> FinalizerAddress {
-        let (key, _) = finalizer_key_from_seed(seed);
+    fn address(secret: u8) -> FinalizerAddress {
+        let (key, _) = finalizer_key_from_node_secret(&[secret; 32]);
         FinalizerAddress::create(&key)
     }
 
@@ -663,7 +663,7 @@ mod finalizer_address_tests {
 
     #[test]
     fn finalizer_address_round_trips_through_disk_format() {
-        let a = address(b"disk");
+        let a = address(4);
         let bytes = a.as_bytes();
         assert_eq!(&bytes[..32], &a.pub_key.0);
         assert_eq!(&bytes[32..], &a.sig.0);
@@ -674,7 +674,7 @@ mod finalizer_address_tests {
     fn committed_create_and_retarget_addresses_are_indexed_once_verified() {
         let state = finalized_state();
         let db = &state.db;
-        let (a, b, c) = (address(b"a"), address(b"b"), address(b"c"));
+        let (a, b, c) = (address(1), address(2), address(3));
 
         // A forged address ahead of the real one must not claim the key or block it.
         let mut batch = DiskWriteBatch::new();
@@ -709,7 +709,7 @@ mod finalizer_address_tests {
             &[
                 StakingAction::BeginDelegationUnbonding { unique_pubkey: [1; 32], signature: [0; 64], spends: None },
                 StakingAction::ConvertFinalizerRewardToDelegationBond {
-                    this_finalizer: address(b"raw").pub_key.0,
+                    this_finalizer: address(5).pub_key.0,
                     amount_zats: 1,
                     unique_pubkey: [3; 32],
                     bond_salt: [4; 32],

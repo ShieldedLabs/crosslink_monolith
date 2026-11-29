@@ -721,7 +721,7 @@ mod tests {
     /// started. Before the upgrade the spending form is refused and the old one accepted.
     #[test]
     fn bond_actions_spend_the_bond_version_from_featurenet_upgrade_3() {
-        use zcash_primitives::{bft::{finalizer_key_from_seed, FinalizerAddress}, transaction::StakingAction};
+        use zcash_primitives::{bft::{finalizer_key_from_node_secret, FinalizerAddress}, transaction::StakingAction};
         use zebra_chain::parameters::testnet::{ConfiguredActivationHeights, RegtestParameters};
 
         const ACTIVATION: u32 = CREATED + 50;
@@ -730,8 +730,8 @@ mod tests {
             featurenet_upgrade_3: Some(ACTIVATION),
             ..Default::default()
         }));
-        let a = FinalizerAddress::create(&finalizer_key_from_seed(b"a").0);
-        let b = FinalizerAddress::create(&finalizer_key_from_seed(b"b").0);
+        let a = FinalizerAddress::create(&finalizer_key_from_node_secret(&[1; 32]).0);
+        let b = FinalizerAddress::create(&finalizer_key_from_node_secret(&[2; 32]).0);
         // Spent once already, so its version is known without the transaction that created it,
         // which this test's chain doesn't hold.
         let spent = tx_hash(9).0;
@@ -870,10 +870,10 @@ mod tests {
     /// unbonds earlier in the block, because an unbonding bond keeps its target.
     #[test]
     fn retarget_after_unbonding_in_the_same_block_is_rejected() {
-        use zcash_primitives::{bft::{finalizer_key_from_seed, FinalizerAddress}, transaction::StakingAction};
+        use zcash_primitives::{bft::{finalizer_key_from_node_secret, FinalizerAddress}, transaction::StakingAction};
 
-        let from = FinalizerAddress::create(&finalizer_key_from_seed(b"from").0);
-        let to = FinalizerAddress::create(&finalizer_key_from_seed(b"to").0);
+        let from = FinalizerAddress::create(&finalizer_key_from_node_secret(&[1; 32]).0);
+        let to = FinalizerAddress::create(&finalizer_key_from_node_secret(&[2; 32]).0);
         let bond = DelegationBond::new(Amount::try_from(1000u64).unwrap(), from.pub_key.0, loc(CREATED));
         let chain = Chain::new(
             &Network::Mainnet,
@@ -898,7 +898,7 @@ mod tests {
     #[test]
     fn new_bond_amount_must_be_a_power_of_10_once_active() {
         use zcash_primitives::{
-            bft::{finalizer_key_from_seed, FinalizerAddress},
+            bft::{finalizer_key_from_node_secret, FinalizerAddress},
             transaction::{is_power_of_10, StakingAction},
         };
         use zcash_protocol::consensus::{NetworkUpgrade, Parameters};
@@ -919,7 +919,7 @@ mod tests {
             [(KEY, bond(), BondStatus::Active)],
             std::iter::empty(),
         );
-        let target_finalizer = FinalizerAddress::create(&finalizer_key_from_seed(b"target").0);
+        let target_finalizer = FinalizerAddress::create(&finalizer_key_from_node_secret(&[1; 32]).0);
         let create = |amount_zats| StakingAction::CreateNewDelegationBond {
             amount_zats, unique_pubkey: [2; 32], bond_salt: [0; 32], target_finalizer, signature: [0; 64],
         };
@@ -946,7 +946,7 @@ mod tests {
     #[test]
     fn a_small_order_finalizer_key_is_refused_from_featurenet_upgrade_3() {
         use zcash_primitives::{
-            bft::{finalizer_key_from_seed, sign_finalizer_reward_conversion, verify_finalizer_reward_conversion_at, FinalizerAddress, PubKeyID, TMSig},
+            bft::{finalizer_key_from_node_secret, sign_finalizer_reward_conversion, verify_finalizer_reward_conversion_at, FinalizerAddress, PubKeyID, TMSig},
             transaction::StakingAction,
         };
         use zcash_protocol::consensus::{NetworkUpgrade, Parameters};
@@ -966,7 +966,7 @@ mod tests {
         let small_order = FinalizerAddress { pub_key: PubKeyID(identity), sig: TMSig(forged) };
         assert!(small_order.verify());
         assert!(small_order.pub_key.is_small_order());
-        let (finalizer_key, _) = finalizer_key_from_seed(b"target");
+        let (finalizer_key, _) = finalizer_key_from_node_secret(&[1; 32]);
         let honest = FinalizerAddress::create(&finalizer_key);
         assert!(!honest.pub_key.is_small_order());
 

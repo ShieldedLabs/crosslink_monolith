@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 
 ### Breaking Changes
 
+- The finalizer key is now derived from all 256 bits of `secret.seed`, so every finalizer gets a
+  new key and address; merge only for a new Nightly or Featurenet chain. The
+  `crosslink.explicit_bft_key_seed` config option is replaced by `crosslink.explicit_bft_key_secret`,
+  a 32-byte secret in hex, and the `ConvertFinalizerRewardToDelegationBond` staking request drops
+  `finalizer_key_seed` and converts the node's own finalizer reward.
 - Updated zebrad's mempool transaction downloader for zebra-consensus's transaction-verifier API
   split: the removed `transaction::Request::Mempool`/`transaction::Response::Mempool` enum
   variants are replaced by dedicated `transaction::MempoolRequest`/`transaction::MempoolResponse`
