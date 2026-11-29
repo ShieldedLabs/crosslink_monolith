@@ -3974,6 +3974,466 @@ mod tests {
         assert!(Arc::ptr_eq(chain.tip.as_ref().unwrap(), &tip));
     }
 
+    // The live host uses process-global state. Each boundary test runs in its own test
+    // process, so it neither needs to weaken production ownership nor races other tests.
+    fn isolated_host_test(name: &str, test: impl FnOnce()) {
+        if std::env::var("ZEBRA_BFT_HOST_TEST").as_deref() == Ok(name) {
+            test();
+            return;
+        }
+        // Also own the config's unused temporary path reservations and crash residues.
+        let directory = tempfile::Builder::new().prefix("zebra-host-boundary-").tempdir().unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &format!("new_network::bft::tests::{name}"), "--nocapture", "--test-threads=1"])
+            .env("ZEBRA_BFT_HOST_TEST", name)
+            .env("TMPDIR", directory.path())
+            .output().expect("isolated host test starts");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success() && stdout.contains("1 passed; 0 failed;"),
+            "isolated host test did not execute and pass exactly once:\n{}\n{}",
+            stdout, String::from_utf8_lossy(&output.stderr));
+    }
+
+    struct HostFixture {
+        runner: BftRunner,
+        writer: WriteBlockWorkerTask,
+        read: ReadState,
+        latest_tip: crate::service::chain_tip::LatestChainTip,
+        runtime: tokio::runtime::Runtime,
+    }
+
+    impl HostFixture {
+        fn new(finalized_height: u32) -> Self {
+            Self::with_bootstrap(finalized_height, BftBootstrap::Supplied)
+        }
+
+        fn with_bootstrap(finalized_height: u32, bootstrap: BftBootstrap) -> Self {
+            use crate::service::{chain_tip::ChainTipSender, non_finalized_state::NonFinalizedState};
+            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            let config = crate::Config::ephemeral();
+            let network = host_network(bootstrap);
+            let state = crate::service::finalized_state::FinalizedState::new(&config, &network,
+                #[cfg(feature = "elasticsearch")] false).unwrap();
+            let non_finalized = NonFinalizedState::new(&network, Default::default());
+            let (sender, receiver) = tokio::sync::watch::channel(non_finalized.clone());
+            let read = ReadState::new(&state, None, crate::service::watch_receiver::WatchReceiver::new(receiver));
+            let (chain_tip, latest_tip, _) = ChainTipSender::new(None, &network);
+            let mut writer = WriteBlockWorkerTask::new(state, non_finalized, chain_tip, sender, None, None);
+            for height in 0..=finalized_height {
+                writer.commit_checkpoint_verified(host_pow_block(height).into()).unwrap();
+            }
+            let runner = BftRunner::new(None, &config, &read, &mut writer, runtime.handle().clone());
+            Self { runner, writer, read, latest_tip, runtime }
+        }
+
+        fn aggregate(&self, height: u32, stakes: Option<Vec<([u8; 32], u64)>>) {
+            use crate::service::finalized_state::disk_format::AggregatedStakes;
+            let hash = host_pow_block(height).hash();
+            let cf = self.writer.finalized_state.db.aggregated_stakes_by_hash_cf();
+            match stakes {
+                Some(stakes) => cf.new_batch_for_writing().zs_insert(&hash, &AggregatedStakes(stakes)).write_batch(),
+                None => cf.new_batch_for_writing().zs_delete(&hash).write_batch(),
+            }.unwrap();
+        }
+
+        fn block(&self, height: u32, snapshot: u32) -> BftBlock {
+            let sigma = u32::try_from(self.runner.params.bc_confirmation_depth_sigma).unwrap();
+            BftBlock::new(&self.runner.params, BFT_BLOCK_VERSION_LATEST, height,
+                BFT_CHAIN.read().unwrap().fat_pointer_to_tip(),
+                (snapshot + 1..=snapshot + sigma).map(|h| bc_hdr_to_lrz(&host_pow_block(h).header)).collect(),
+                Vec::new(), 0).unwrap()
+        }
+
+        fn decision(&self, height: u32, snapshot: u32) -> (BftBlock, FatPointerToBftBlock, Vec<TMSig>) {
+            let block = self.block(height, snapshot);
+            let mut pointer = FatPointerToBftBlock::from_parts(block.blake3_hash(), u64::from(height), 0, &[]);
+            let mut proposal_sigs = Vec::new();
+            if height > 0 {
+                let voting = self.runner.next_voting_roster(&BFT_CHAIN.read().unwrap());
+                let key = test_bft_launch().signing_key;
+                pointer = certificate(pointer.vote_for_block_without_finalizer_public_key, &[key.clone()], &[0], &voting.vote_namespace);
+                proposal_sigs = tenderlink::proposal_chunk_sigs(&key, &block.zcash_serialize_to_vec().unwrap(),
+                    ValueId(block.blake3_hash().0), u64::from(height), 0, -1, &voting.vote_namespace);
+                assert!(certificate_is_valid(&pointer, u64::from(height), &voting));
+            }
+            (block, pointer, proposal_sigs)
+        }
+
+        fn store(&mut self, source: Source, decision: &(BftBlock, FatPointerToBftBlock, Vec<TMSig>)) -> Result<Stored, Refusal> {
+            self.runner.store_decision(source, &decision.0, &decision.1, &decision.2, None, &self.read, &mut self.writer)
+        }
+
+        fn genesis(&mut self) {
+            self.aggregate(0, Some(host_stakes(10)));
+            let genesis = self.decision(0, 0);
+            assert!(matches!(self.store(Source::Tenderlink, &genesis), Ok(Stored::Decided)));
+        }
+    }
+
+    impl Drop for HostFixture {
+        fn drop(&mut self) {
+            // The global handle would otherwise retain this temporary database to process exit.
+            assert!(TENDERLINK_TASK.lock().unwrap().is_none(), "fixtures never launch an engine");
+            *BFT_DB.write().unwrap() = None;
+            *BFT_CHAIN.write().unwrap() = BftChain::new();
+            DECIDED_TIP.send_replace(None);
+            publish_parked_decision_height(None);
+            DECIDED_MISSING_POW_BLOCKS.lock().unwrap().clear();
+        }
+    }
+
+    // Ordinary local test-network blocks, not a PoW/ledger verification fixture. The
+    // explicit network API disables PoW, as in the existing test-format harness; v5
+    // headers carry the Crosslink null pointer and hash identically in both libraries.
+    fn host_pow_block(height: u32) -> Arc<zebra_chain::block::Block> {
+        static BLOCKS: LazyLock<Vec<Arc<zebra_chain::block::Block>>> = LazyLock::new(|| {
+            use crate::tests::FakeChainHelper;
+            let mut blocks: Vec<Arc<zebra_chain::block::Block>> = Vec::new();
+            for height in 0..=crate::constants::MAX_BLOCK_REORG_HEIGHT + 6 {
+                let mut block = if height <= 10 {
+                    Arc::<zebra_chain::block::Block>::zcash_deserialize(zebra_test::vectors::MAINNET_BLOCKS[&height]).unwrap()
+                } else {
+                    blocks.last().unwrap().make_fake_child()
+                };
+                let block_data = Arc::make_mut(&mut block);
+                if height > 0 {
+                    // The nonfinalized writer accepts Sapling-or-later transactions.
+                    // Retain the fixture coinbase data, but encode it for this network.
+                    for tx in &mut block_data.transactions {
+                        if let zebra_chain::transaction::Transaction::V1 { inputs, outputs, lock_time } = tx.as_ref() {
+                            *tx = Arc::new(zebra_chain::transaction::Transaction::V4 {
+                                inputs: inputs.clone(), outputs: outputs.clone(), lock_time: *lock_time,
+                                expiry_height: Height(0), joinsplit_data: None, sapling_shielded_data: None,
+                            });
+                        }
+                    }
+                }
+                let root = block_data.transactions.iter().map(|tx| tx.hash()).collect();
+                let header = Arc::make_mut(&mut block_data.header);
+                if height > 0 {
+                    header.commitment_bytes = <[u8; 32]>::from(
+                        zebra_chain::sapling::tree::NoteCommitmentTree::default().root()).into();
+                }
+                header.merkle_root = root;
+                header.version = 5;
+                if let Some(parent) = blocks.last() {
+                    header.previous_block_hash = parent.hash();
+                    header.time = parent.header.time + chrono::Duration::seconds(150);
+                }
+                blocks.push(block);
+            }
+            blocks
+        });
+        BLOCKS[usize::try_from(height).unwrap()].clone()
+    }
+
+    fn host_network(bootstrap: BftBootstrap) -> Network {
+        use zebra_chain::parameters::testnet::{ConfiguredActivationHeights, ConfiguredCheckpoints, Parameters};
+        let last = crate::constants::MAX_BLOCK_REORG_HEIGHT + 6;
+        Parameters::build()
+            .with_network_name("HostBoundaryTest").unwrap()
+            .with_genesis_hash(host_pow_block(0).hash()).unwrap()
+            .with_activation_heights(ConfiguredActivationHeights {
+                sapling: Some(1), canopy: Some(last + 1), ..Default::default()
+            }).unwrap()
+            .with_funding_streams(Vec::new())
+            .with_disable_pow(true)
+            .with_crosslink_parameters(ZcashCrosslinkParameters { bootstrap, ..zcash_primitives::bft::PROTOTYPE_PARAMETERS }).unwrap()
+            .with_checkpoints(ConfiguredCheckpoints::HeightsAndHashes(vec![
+                (Height(0), host_pow_block(0).hash()), (Height(last), host_pow_block(last).hash())
+            ])).unwrap()
+            .to_network().unwrap()
+    }
+
+    fn host_stakes(weight: u64) -> Vec<([u8; 32], u64)> {
+        vec![(ed25519_zebra::VerificationKeyBytes::from(&test_bft_launch().signing_key).into(), weight)]
+    }
+
+    #[test]
+    fn host_integration_sources_wait_for_aggregate_and_retry() {
+        isolated_host_test("host_integration_sources_wait_for_aggregate_and_retry", || {
+            let _init = zebra_test::init();
+            for source in [Source::Fetched, Source::Imported { valid_round: -1, require_certificate: true },
+                Source::Imported { valid_round: -1, require_certificate: false }, Source::Tenderlink, Source::Stored] {
+                let mut fixture = HostFixture::new(1);
+                fixture.genesis();
+                let decision = fixture.decision(1, 1);
+                assert_eq!(fixture.runner.validate(&BFT_CHAIN.read().unwrap(), &fixture.read, &decision.0).0, TMStatus::Pass);
+                fixture.aggregate(1, None);
+                if source == Source::Stored {
+                    fixture.writer.finalized_state.db.write_bft_decision(1, &decision.0, &decision.1, &decision.2).unwrap();
+                    fixture.runner.stored_from = Some(1);
+                }
+                let previous = BFT_CHAIN.read().unwrap().tip.clone().unwrap();
+                let before_rows = fixture.writer.finalized_state.db.d28_test_sequence_number();
+                if source == Source::Stored {
+                    assert_eq!(fixture.runner.feed_stored(&fixture.read, &mut fixture.writer), 0);
+                    assert_eq!(fixture.runner.stored_from, Some(1));
+                } else {
+                    match fixture.store(source, &decision) {
+                        Ok(Stored::Parked) => assert_eq!(source, Source::Tenderlink),
+                        Err(refusal) => {
+                            assert_ne!(source, Source::Tenderlink);
+                            assert!(matches!(refusal.kind, RefusalKind::NotYet));
+                            assert!(refusal.why.contains("no available stake aggregate"));
+                        }
+                        _ => panic!("{source:?} did not wait for its aggregate"),
+                    }
+                }
+                assert_eq!(fixture.writer.finalized_state.db.d28_test_sequence_number(), before_rows);
+                {
+                    let chain = BFT_CHAIN.read().unwrap();
+                    assert_eq!(chain.blocks.len(), 1);
+                    assert_eq!(chain.voting_rosters.len(), 1);
+                    assert_eq!(chain.hash_to_height.len(), 1);
+                    assert!(Arc::ptr_eq(chain.tip.as_ref().unwrap(), &previous));
+                    assert_eq!(chain.roster[0].voting_power, 10);
+                    assert_eq!(chain.tip.as_ref().unwrap().next_roster[0].stake, 10);
+                }
+                assert!(Arc::ptr_eq(DECIDED_TIP.borrow().as_ref().unwrap(), &previous));
+                assert_eq!(fixture.runner.parked_decision.is_some(), source == Source::Tenderlink);
+                assert!(!DECIDED_MISSING_POW_BLOCKS.lock().unwrap().contains(&host_pow_block(1).hash()),
+                    "a held block with missing aggregate is not repaired by fetching that block");
+
+                fixture.aggregate(1, Some(host_stakes(23)));
+                if source == Source::Tenderlink {
+                    fixture.runner.tick(&fixture.read, &mut fixture.writer);
+                    assert!(fixture.runner.parked_decision.is_none());
+                    assert_eq!(*PARKED_DECISION_HEIGHT.lock().unwrap(), None);
+                } else if source == Source::Stored {
+                    assert_eq!(fixture.runner.feed_stored(&fixture.read, &mut fixture.writer), 1);
+                    assert_eq!(fixture.runner.stored_from, None);
+                } else {
+                    assert!(matches!(fixture.store(source, &decision), Ok(Stored::Decided)));
+                }
+                assert_eq!(decided_len(), 2);
+                assert_eq!(BFT_CHAIN.read().unwrap().tip.as_ref().unwrap().next_roster[0].stake, 23);
+                assert_eq!(DECIDED_TIP.borrow().as_ref().unwrap().height, 1);
+                assert!(fixture.writer.finalized_state.db.bft_decision(1).is_some());
+                if source == Source::Tenderlink {
+                    fixture.runner.tick(&fixture.read, &mut fixture.writer);
+                } else if source == Source::Stored {
+                    assert_eq!(fixture.runner.feed_stored(&fixture.read, &mut fixture.writer), 0);
+                } else if source == Source::Fetched {
+                    // Fetched duplicates are normally screened by the sync loop before
+                    // this boundary; direct dispatch must still refuse a second append.
+                    let Err(refusal) = fixture.store(source, &decision) else { panic!("duplicate fetched decision admitted"); };
+                    assert!(matches!(refusal.kind, RefusalKind::NotYet));
+                    assert_eq!(refusal.why, "BFT height 1 is not the next height to decide");
+                } else {
+                    assert!(matches!(fixture.store(source, &decision), Ok(Stored::AlreadyDecided)));
+                }
+                assert_eq!(decided_len(), 2, "retry must not append twice");
+                let path = fixture.writer.finalized_state.db.path().to_path_buf();
+                drop(fixture);
+                assert!(!path.exists(), "temporary database was removed");
+            }
+        });
+    }
+
+    #[test]
+    fn host_integration_known_empty_keeps_ghost_roster() {
+        isolated_host_test("host_integration_known_empty_keeps_ghost_roster", || {
+            let _init = zebra_test::init();
+            for source in [Source::Fetched, Source::Imported { valid_round: -1, require_certificate: true },
+                Source::Imported { valid_round: -1, require_certificate: false }, Source::Tenderlink, Source::Stored] {
+                let mut fixture = HostFixture::new(1);
+                fixture.genesis();
+                fixture.aggregate(1, Some(Vec::new()));
+                let decision = fixture.decision(1, 1);
+                if source == Source::Stored {
+                    fixture.writer.finalized_state.db.write_bft_decision(1, &decision.0, &decision.1, &decision.2).unwrap();
+                    fixture.runner.stored_from = Some(1);
+                    assert_eq!(fixture.runner.feed_stored(&fixture.read, &mut fixture.writer), 1);
+                    assert_eq!(fixture.runner.stored_from, None);
+                } else {
+                    assert!(matches!(fixture.store(source, &decision), Ok(Stored::Decided)));
+                }
+                let chain = BFT_CHAIN.read().unwrap();
+                assert_eq!(chain.blocks.len(), 2);
+                let tip = chain.tip.as_ref().unwrap();
+                assert_eq!(tip.final_snapshot, Some((Height(1), host_pow_block(1).hash())));
+                assert_eq!(chain.roster[0].voting_power, 10);
+                assert_eq!(tip.next_roster[0].stake, 10);
+                assert_eq!(DECIDED_TIP.borrow().as_ref().unwrap().block_hash, decision.0.blake3_hash());
+            }
+        });
+    }
+
+    fn host_bootstrap() -> BftBootstrap {
+        BftBootstrap::FromChain {
+            staking_height: 0,
+            roster_height: 1,
+            activation_height: crate::constants::MAX_BLOCK_REORG_HEIGHT + 2,
+        }
+    }
+
+    #[test]
+    fn host_integration_constructor_ephemeral_cannot_restore_or_bootstrap() {
+        isolated_host_test("host_integration_constructor_ephemeral_cannot_restore_or_bootstrap", || {
+            let _init = zebra_test::init();
+            for has_signer_state in [false, true] {
+                let mut fixture = HostFixture::with_bootstrap(host_bootstrap().activation_height().unwrap(), host_bootstrap());
+                fixture.aggregate(1, Some(host_stakes(10)));
+                let (genesis, pointer) = fixture.runner.build_bootstrap_genesis(&fixture.read).unwrap();
+                fixture.writer.finalized_state.db.write_bft_decision(0, &genesis, &pointer, &[]).unwrap();
+                if has_signer_state {
+                    d28_test_v2_image(&fixture.writer.finalized_state.db,
+                        tenderlink::d28::durable::Limits { max_members: 4, max_body: 128 });
+                }
+                let before = fixture.writer.finalized_state.db.d28_test_parts();
+                let before_rows = fixture.writer.finalized_state.db.d28_test_sequence_number();
+                let restores = BFT_RESTORES.load(std::sync::atomic::Ordering::Relaxed);
+                fixture.runner = BftRunner::new(Some(test_bft_launch()), &crate::Config::ephemeral(),
+                    &fixture.read, &mut fixture.writer, fixture.runtime.handle().clone());
+                assert_eq!(fixture.runner.has_wal, has_signer_state);
+                assert!(fixture.runner.launch.is_none());
+                assert_eq!(BFT_RESTORES.load(std::sync::atomic::Ordering::Relaxed), restores);
+                assert_eq!(decided_len(), 0, "even a complete stored prefix is not restored in ephemeral mode");
+                for _ in 0..2 {
+                    fixture.runner.tick(&fixture.read, &mut fixture.writer);
+                    assert!(fixture.runner.launch.is_none());
+                    assert!(fixture.runner.pending_bootstrap.is_none());
+                    assert!(fixture.runner.parked_decision.is_none());
+                    assert_eq!(fixture.runner.stored_from, None);
+                    assert!(!BFT_CHAIN.read().unwrap().is_activated);
+                    assert_eq!(decided_len(), 0, "ready bootstrap cannot re-create a launch");
+                    assert!(DECIDED_TIP.borrow().is_none());
+                }
+                assert_eq!(fixture.writer.finalized_state.db.d28_test_sequence_number(), before_rows);
+                assert_eq!(fixture.writer.finalized_state.db.d28_test_parts(), before);
+
+                // Positive policy control: changing only admission to persistent allows the
+                // actual constructor to restore. Storage remains an owned temporary fixture;
+                // network=None prevents any engine or transport from starting in this test.
+                fixture.runner = BftRunner::new(Some(test_bft_launch()), &crate::Config::default(),
+                    &fixture.read, &mut fixture.writer, fixture.runtime.handle().clone());
+                assert_eq!(BFT_RESTORES.load(std::sync::atomic::Ordering::Relaxed), restores + 1);
+                assert_eq!(decided_len(), 1);
+                assert_eq!(DECIDED_TIP.borrow().as_ref().unwrap().block_hash, genesis.blake3_hash());
+                assert!(!BFT_CHAIN.read().unwrap().is_activated);
+                assert_eq!(fixture.writer.finalized_state.db.d28_test_parts(), before);
+            }
+        });
+    }
+
+    #[test]
+    fn host_integration_bootstrap_parks_until_aggregate_arrives() {
+        isolated_host_test("host_integration_bootstrap_parks_until_aggregate_arrives", || {
+            let _init = zebra_test::init();
+            let mut fixture = HostFixture::with_bootstrap(host_bootstrap().activation_height().unwrap(), host_bootstrap());
+            fixture.aggregate(1, None);
+            fixture.runner = BftRunner::new(Some(test_bft_launch()), &crate::Config::default(),
+                &fixture.read, &mut fixture.writer, fixture.runtime.handle().clone());
+            assert!(fixture.runner.build_bootstrap_genesis(&fixture.read).is_some());
+            let before_rows = fixture.writer.finalized_state.db.d28_test_sequence_number();
+            for _ in 0..2 {
+                fixture.runner.tick(&fixture.read, &mut fixture.writer);
+                assert_eq!(decided_len(), 0);
+                assert!(DECIDED_TIP.borrow().is_none());
+                assert!(fixture.runner.pending_bootstrap.is_some());
+                assert!(fixture.runner.parked_decision.is_some());
+                assert_eq!(*PARKED_DECISION_HEIGHT.lock().unwrap(), Some(0));
+                assert!(fixture.writer.finalized_state.db.bft_decision(0).is_none());
+                assert_eq!(fixture.writer.finalized_state.db.d28_test_sequence_number(), before_rows);
+            }
+            fixture.aggregate(1, Some(host_stakes(37)));
+            fixture.runner.tick(&fixture.read, &mut fixture.writer);
+            assert_eq!(decided_len(), 1);
+            assert!(fixture.runner.parked_decision.is_none());
+            assert_eq!(*PARKED_DECISION_HEIGHT.lock().unwrap(), None);
+            let tip = DECIDED_TIP.borrow().clone().unwrap();
+            assert_eq!(tip.next_roster[0].stake, 37);
+            assert_eq!(tip.final_snapshot, Some((Height(1), host_pow_block(1).hash())));
+            assert!(fixture.writer.finalized_state.db.bft_decision(0).is_some());
+            fixture.runner.tick(&fixture.read, &mut fixture.writer);
+            assert_eq!(decided_len(), 1);
+            assert!(fixture.runner.pending_bootstrap.is_none());
+            assert!(!BFT_CHAIN.read().unwrap().is_activated);
+        });
+    }
+
+    #[test]
+    fn host_integration_nonfinalized_snapshot_survives_real_finalization() {
+        isolated_host_test("host_integration_nonfinalized_snapshot_survives_real_finalization", || {
+            use zebra_chain::chain_tip::ChainTip;
+            let _init = zebra_test::init();
+            let mut fixture = HostFixture::new(0);
+            fixture.genesis();
+            let snapshot = host_pow_block(1).hash();
+            fixture.writer.handle_commit(host_pow_block(1).into()).unwrap();
+            assert_eq!(fixture.read.best_tip(), Some((Height(1), snapshot)));
+            assert_eq!(fixture.writer.finalized_state.db.height(snapshot), None);
+            assert!(fixture.writer.finalized_state.db.aggregated_stakes(&snapshot).is_none());
+            let held = snapshot_roster(&fixture.writer, snapshot).unwrap_or_else(|r| panic!("{}", r.why));
+            assert_eq!(held.final_snapshot, (Height(1), snapshot));
+            assert!(held.stakes.is_empty(), "normal nonfinalized commit computed a known-empty aggregate");
+            let decision = fixture.decision(1, 1);
+            assert!(matches!(fixture.store(Source::Fetched, &decision), Ok(Stored::Decided)));
+            assert_eq!(BFT_CHAIN.read().unwrap().tip.as_ref().unwrap().next_roster[0].stake, 10);
+
+            // Exercise the real prune/commit/publish call site, not the channel helper.
+            assert_eq!(fixture.writer.handle_crosslink_finalize(snapshot).unwrap(), snapshot);
+            assert!(fixture.writer.non_finalized_state.is_chain_set_empty());
+            assert!(fixture.read.with_non_finalized_state(|state| state.is_chain_set_empty()));
+            assert_eq!(fixture.read.best_tip(), Some((Height(1), snapshot)));
+            assert_eq!(fixture.latest_tip.best_tip_height(), Some(Height(1)));
+            assert_eq!(fixture.latest_tip.best_tip_hash(), Some(snapshot));
+            let finalized = snapshot_roster(&fixture.writer, snapshot).unwrap_or_else(|r| panic!("{}", r.why));
+            assert_eq!(finalized.final_snapshot, held.final_snapshot);
+            assert!(finalized.stakes.is_empty());
+            assert_eq!(fixture.writer.finalized_state.db.height(snapshot), Some(Height(1)));
+            let decision = fixture.decision(2, 1);
+            assert!(matches!(fixture.store(Source::Fetched, &decision), Ok(Stored::Decided)));
+            assert_eq!(DECIDED_TIP.borrow().as_ref().unwrap().height, 2);
+        });
+    }
+
+    #[test]
+    fn host_integration_stale_read_cannot_supply_writer_aggregate() {
+        isolated_host_test("host_integration_stale_read_cannot_supply_writer_aggregate", || {
+            let _init = zebra_test::init();
+            let mut fixture = HostFixture::new(0);
+            fixture.genesis();
+            let snapshot = host_pow_block(1).hash();
+            fixture.writer.handle_commit(host_pow_block(1).into()).unwrap();
+            // Freeze an ordinary ReadState at the pre-finalization generation. Its
+            // cached chain remains real and complete, but no longer owns this snapshot.
+            let (_frozen_sender, receiver) = tokio::sync::watch::channel(fixture.writer.non_finalized_state.clone());
+            let stale = ReadState::new(&fixture.writer.finalized_state, None,
+                crate::service::watch_receiver::WatchReceiver::new(receiver));
+            assert_eq!(fixture.writer.handle_crosslink_finalize(snapshot).unwrap(), snapshot);
+            assert!(fixture.read.with_non_finalized_state(|state| state.is_chain_set_empty()));
+            assert!(!stale.with_non_finalized_state(|state| state.is_chain_set_empty()));
+            assert_eq!(stale.with_non_finalized_state(|state| state.aggregated_stakes_at(snapshot)), Some(Vec::new()));
+
+            // Simulate one unavailable aggregate row in this owned temporary DB. The
+            // stale read cache must not fill in a missing fact from the writer's view.
+            fixture.aggregate(1, None);
+            let decision = fixture.decision(1, 1);
+            assert_eq!(fixture.runner.validate(&BFT_CHAIN.read().unwrap(), &stale, &decision.0).0, TMStatus::Pass);
+            let previous = BFT_CHAIN.read().unwrap().tip.clone().unwrap();
+            let before_rows = fixture.writer.finalized_state.db.d28_test_sequence_number();
+            let Err(refusal) = fixture.runner.store_decision(Source::Fetched, &decision.0, &decision.1,
+                &decision.2, None, &stale, &mut fixture.writer) else { panic!("stale read supplied a missing writer aggregate"); };
+            assert!(matches!(refusal.kind, RefusalKind::NotYet));
+            assert!(refusal.why.contains("no available stake aggregate"));
+            assert_eq!(decided_len(), 1);
+            assert!(Arc::ptr_eq(BFT_CHAIN.read().unwrap().tip.as_ref().unwrap(), &previous));
+            assert!(Arc::ptr_eq(DECIDED_TIP.borrow().as_ref().unwrap(), &previous));
+            assert_eq!(fixture.writer.finalized_state.db.d28_test_sequence_number(), before_rows);
+            assert!(fixture.writer.finalized_state.db.bft_decision(1).is_none());
+
+            fixture.aggregate(1, Some(Vec::new()));
+            assert!(matches!(fixture.runner.store_decision(Source::Fetched, &decision.0, &decision.1,
+                &decision.2, None, &stale, &mut fixture.writer), Ok(Stored::Decided)));
+            assert_eq!(decided_len(), 2);
+            let chain = BFT_CHAIN.read().unwrap();
+            assert_eq!(chain.tip.as_ref().unwrap().final_snapshot, Some((Height(1), snapshot)));
+            assert_eq!(chain.tip.as_ref().unwrap().next_roster[0].stake, 10);
+        });
+    }
+
     fn d28_test_config(max_body: usize, domain: u8) -> tenderlink::d28::Config {
         use tenderlink::d28::{Config, Member, Timeouts};
         Config::new(

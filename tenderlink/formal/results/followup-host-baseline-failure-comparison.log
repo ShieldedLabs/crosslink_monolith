@@ -1,0 +1,40 @@
+Full-suite failure-name comparison against retained pre-fix evidence.
+Baseline: 0ddcf67ab35fcf1aae03de4a4be4e9fedb00a686
+$ grep ^test ...FAILED host-state-baseline-failures.log | sort
+test service::check::tests::nullifier::reject_block_containing_sapling_tx_already_in_non_finalized_chain ... FAILED
+test service::finalized_state::tests::prop::all_upgrades_and_wrong_commitments_with_fake_activation_heights ... FAILED
+test service::finalized_state::zebra_db::block::tests::vectors::test_block_db_round_trip ... FAILED
+test service::read::difficulty::tests::eager_window_stays_standard_difficulty_and_is_not_future_dated ... FAILED
+test service::read::difficulty::tests::past_the_threshold_switches_to_minimum_difficulty ... FAILED
+test service::read::difficulty::tests::threshold_is_inclusive_for_standard_difficulty ... FAILED
+test service::read::find::tests::vectors::test_block_locator_heights ... FAILED
+Current: baseline7864220 plus test-only follow-up
+$ grep ^test ...FAILED followup-host-final-state-suite.log | sort
+test service::check::tests::nullifier::reject_block_containing_sapling_tx_already_in_non_finalized_chain ... FAILED
+test service::finalized_state::tests::prop::all_upgrades_and_wrong_commitments_with_fake_activation_heights ... FAILED
+test service::finalized_state::zebra_db::block::tests::vectors::test_block_db_round_trip ... FAILED
+test service::read::difficulty::tests::eager_window_stays_standard_difficulty_and_is_not_future_dated ... FAILED
+test service::read::difficulty::tests::past_the_threshold_switches_to_minimum_difficulty ... FAILED
+test service::read::difficulty::tests::threshold_is_inclusive_for_standard_difficulty ... FAILED
+test service::read::find::tests::vectors::test_block_locator_heights ... FAILED
+$ bash -c 'diff -u <(grep "^test .* \.\.\. FAILED$" tenderlink/formal/results/host-state-baseline-failures.log | sort) <(grep "^test .* \.\.\. FAILED$" tenderlink/formal/results/followup-host-final-state-suite.log | sort)'
+
+FAILURE_NAMES_DIFF_EXIT=0
+$ sha256sum tenderlink/formal/results/host-state-baseline-failures.log
+500c26a90b8a1c6d9ef959959c9e7ebd35c19c016b8b83cbfe1b88a569c13269  tenderlink/formal/results/host-state-baseline-failures.log
+Baseline failure messages:
+71:Message:  [36mTest failed: assertion failed: `(left == right)` 
+151:Message:  [36mcalled `Result::unwrap()` on an `Err` value: Io(Error { kind: UnexpectedEof, message: "failed to fill whole buffer" })[39m
+160:Message:  [36massertion `left == right` failed
+171:Message:  [36massertion `left == right` failed
+182:Message:  [36massertion `left == right` failed
+193:Message:  [36massertion `left == right` failed: locators must end with the specified final height
+205:Message:  [36mTest failed: assertion failed: `(left == right)` 
+Current failure messages:
+363:Message:  [36mTest failed: assertion failed: `(left == right)` 
+416:Message:  [36mTest failed: assertion failed: `(left == right)` 
+533:Message:  [36mcalled `Result::unwrap()` on an `Err` value: Io(Error { kind: UnexpectedEof, message: "failed to fill whole buffer" })[39m
+599:Message:  [36massertion `left == right` failed
+651:Message:  [36massertion `left == right` failed
+703:Message:  [36massertion `left == right` failed
+755:Message:  [36massertion `left == right` failed: locators must end with the specified final height

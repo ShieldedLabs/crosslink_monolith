@@ -1,0 +1,133 @@
+Issue #428: defensive host-boundary integration verification
+Baseline: 7864220dc101683fea8203b50399764fe64e9058
+Worktree: /var/tmp/crosslink-428-followup-20261129-host
+Conversation: 20261129-193029.935517
+
+SCOPE AND SOURCE CLASSIFICATION
+The source change is 460 inserted lines inside the existing cfg(test) module of
+zebra-crosslink/zebra-state/src/new_network/bft.rs. No runtime code, protocol rule,
+PoW fallback, dropped-mode replay behavior, production check, dependency or manifest
+was changed. followup-host-final-source-pins.log records baseline/current hashes,
+the single test-module diff hunk and identical runtime-prefix hashes. Full write.rs,
+config.rs, Cargo.lock and tenderlink/src are unchanged against the baseline.
+Source-only staged diff --check passes. Full staged diff --check reports trailing
+spaces emitted by Rust/color-eyre in the retained raw failed-test traces; those
+raw bytes are intentionally preserved, not represented as whitespace-clean prose.
+
+OBSERVED EXECUTION
+- followup-host-six-boundaries.log: 6 new tests passed, 0 failed (threads=1).
+- followup-host-final-bft-tests.log: 34 BFT tests passed, 0 failed (threads=2),
+  including 28 existing tests and these 6 new tests. The exact command, directory,
+  resource admission and exit code are retained in that log.
+- followup-host-final-state-suite.log: full zebra-state library suite completed in
+  153.98s, with 283 passed, 7 failed, 16 ignored (306 total, exit 101). All six new
+  tests and the existing write-publication test passed. This is NOT a green full
+  suite. followup-host-baseline-failure-comparison.log confirms that the seven
+  failing test names exactly match the retained pre-fix 0ddcf67ab baseline run;
+  that baseline run was not repeated in this follow-up. The unchanged failures
+  are outside this host integration patch; they were not changed or suppressed.
+  The current nullifier proptest seed is retained as followup-host-state-nullifier-
+  seed.txt, outside the active source-tree regression directory.
+- followup-host-cleanup.log: all owned temporary test DBs/reservations removed after
+  the full suite drained. No new scratch/active proptest seed remains. The existing
+  untracked formal/node_modules link was left alone. No heavy job remains.
+
+NEW REAL CONTROL-FLOW COVERAGE
+1. host_integration_sources_wait_for_aggregate_and_retry
+   Calls real store_decision for Fetched, Imported with both certificate settings,
+   and Tenderlink; Stored uses real feed_stored. The candidate is a valid next
+   local decision whose block validation passes and whose ordinary certificate and
+   proposal signatures are produced by the existing single-member test key helper.
+   With a held snapshot and an unavailable aggregate row, every source must wait:
+   no tip/next-roster/publication/chain-index change and no RocksDB sequence change.
+   Tenderlink parks; Stored keeps the stored cursor. Restoring the aggregate to
+   weight 23 (rather than the prior ghost weight 10) permits exactly one adoption.
+   Retry runs through tick or feed_stored as appropriate. Imported duplicates are
+   AlreadyDecided. Direct Fetched duplicate dispatch is exactly NotYet / "BFT
+   height 1 is not the next height to decide"; normal sync screens those earlier.
+   A held block with no aggregate is not added to the missing-PoW-block fetch set.
+2. host_integration_known_empty_keeps_ghost_roster
+   The same five source cases accept an explicitly present empty aggregate and
+   preserve the established weight-10 ghost roster. Stored uses feed_stored.
+   Empty and absent are not conflated.
+3. host_integration_constructor_ephemeral_cannot_restore_or_bootstrap
+   Invokes the actual BftRunner::new with a configured test signer, a complete
+   stored genesis, a ready FromChain bootstrap, and both absent/present valid D28
+   authority-image fixtures. Ephemeral admission removes launch before restoration;
+   restore counter, stored prefix, decided publication and DB contents remain
+   unchanged over repeated ticks. A persistent-config positive control invokes
+   real restoration and publishes the stored genesis. This is an admission-policy
+   control on the same temporary storage, not a physical persistence test.
+4. host_integration_bootstrap_parks_until_aggregate_arrives
+   The real constructor/tick/bootstrap path builds genesis but parks when its
+   writer-held roster snapshot has no aggregate. Repeated tick cannot append or
+   write. Supplying the weight-37 aggregate causes tick to store and publish the
+   genesis; a further tick completes pending-bootstrap handling without duplication.
+5. host_integration_nonfinalized_snapshot_survives_real_finalization
+   Calls real handle_commit on an ordinary local fixture block. The computed
+   nonfinalized aggregate is known empty while the finalized DB has neither height
+   nor aggregate for that block. snapshot_roster and store_decision resolve this
+   live writer-chain branch. Real handle_crosslink_finalize then commits/prunes it;
+   both writer and published ReadState nonfinalized sets are empty, the latest tip
+   remains correct, the finalized height and aggregate are present, and a later
+   decision resolves the finalized-DB branch. This tests the actual publication
+   call site, not only a standalone channel helper.
+6. host_integration_stale_read_cannot_supply_writer_aggregate
+   Freezes a real ReadState at the pre-finalization generation, then performs real
+   finalization. The fresh read is empty but the frozen read still holds the real
+   nonfinalized aggregate. Removing just the owned DB aggregate row leaves block
+   validation at Pass; actual store_decision still refuses with NotYet, keeping
+   tip/publication/storage unchanged. Restoring Some(empty) permits admission even
+   with the same frozen read. The cached read cannot supply writer authority.
+
+FIXTURE AND EVIDENCE LIMITS
+- Each boundary test runs in its own current-test-binary child because the host
+  uses process-global BFT state. Parent checks exit success AND a positive
+  "1 passed; 0 failed;" receipt: a misspelled --exact filter cannot pass vacuously.
+  The outer TempDir owns child DBs, config path reservations and panic residues.
+  Test cleanup releases global DB handles; no engine/network task is started.
+- Storage is newly owned temporary RocksDB, never production state. Nonempty
+  aggregates are deliberately supplied local test rows, not ledger-derived stake.
+  The empty nonfinalized aggregate does run normal writer aggregation/finalization.
+- Block fixtures use an explicit no-PoW local test-network API, linked version-5
+  headers with null Crosslink pointers, and Sapling-compatible V4 coinbase data.
+  They enter existing checkpoint-verified / semantically-verified state APIs.
+  These are host-boundary data/control tests, NOT a complete semantic verifier,
+  PoW/staking replay proof, deployed occurrence, fork or signature-abuse exercise.
+- network=None is deliberate even in the persistent-config positive control: the
+  actual constructor restoration executes, but no signer engine or transport is
+  launched. No physical crash/restart, storage-device durability, multi-process key
+  ownership or real-network lifecycle claim follows.
+- Real Crosslink finalization/pruning/publication is executed on a linear chain.
+  Separate depth-reorg-limit pruning, competing-chain selection, nonempty live-chain
+  staking aggregates and full production startup/network loops remain unexecuted
+  here. The tests are not a Rust refinement proof or a universal schedule argument.
+- Existing trusted-prefix authenticity, aggregate correctness, sole writer, exact
+  acknowledged nonrollbackable authority, key/scope exclusivity and coordinated
+  legacy/D28 handoff assumptions still apply. Ephemeral admission disables BFT;
+  it is not a full observer implementation. Dropped historical replay is unchanged.
+
+INDEPENDENT SOURCE REVIEW (NOT A SECOND EXECUTION)
+Session 4605 reviewed frozen bft.rs SHA-256
+ ea7812cd12a1f7bcd6e23c47398634fb9848f2152da816257a91f459ab8c5f59
+and diff SHA-256
+ 80d4e9adcd29ad1f5a79e4d211a5c973cb9d4663f6f35639e94607de02bbcadb.
+It independently confirmed the unchanged runtime prefix, write.rs and config.rs,
+reviewed the six boundaries and actual gates, and found no consequential test/gate
+flaw. That reviewer ran no heavy tests and made no edits in this worktree.
+
+RETAINED FIXTURE-DEVELOPMENT FAILURES
+All raw local development logs are retained rather than rewritten as successful:
+- initial-tests: WatchReceiver construction / deserialize API compilation errors.
+- local-fixture-tests: temporary helper variable-name compilation error.
+- source-matrix-tests: old v4 header encoding was unsuitable for the Crosslink
+  version-5 header reader (UnexpectedEof); fixture headers corrected.
+- source-matrix-corrected: local network lacked mandatory Canopy checkpoint setup;
+  fixture activation/checkpoint configuration corrected.
+- startup-and-finalization: 4/5 passed; nonfinalized writer rejected the V1 fixture
+  transaction version. Fixture now supplies Sapling V4 transactions instead.
+- startup-and-finalization-v4: explicit Sapling root conversion compilation error;
+  fixed through [u8;32] before HexDebug conversion.
+- source-matrix-checkpoints, startup-and-finalization-v4-root, six-boundaries and
+  final-bft-tests retain subsequent successful execution receipts.
+No production check was removed or weakened to make any fixture pass.

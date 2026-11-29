@@ -1,0 +1,58 @@
+$ CARGO_BUILD_JOBS=2 CARGO_TARGET_DIR=/home/sam/dev/crosslink_monolith/zebra-crosslink/target TMPDIR=<worktree>/tenderlink/formal/results/followup-host-tmp flock -s -w120 /home/sam/.cache/serenum_release/memory-perf.lock timeout 600 cargo test --offline --locked -p zebra-state --lib host_integration_ -- --test-threads=1
+   Compiling zcash_protocol v0.10.4 (/var/tmp/crosslink-428-followup-20261129-host/librustzcash/components/zcash_protocol)
+   Compiling f4jumble v0.1.1 (/var/tmp/crosslink-428-followup-20261129-host/librustzcash/components/f4jumble)
+   Compiling equihash v0.3.0 (/var/tmp/crosslink-428-followup-20261129-host/librustzcash/components/equihash)
+   Compiling zcash_address v0.13.0 (/var/tmp/crosslink-428-followup-20261129-host/librustzcash/components/zcash_address)
+   Compiling zcash_transparent v0.10.0 (/var/tmp/crosslink-428-followup-20261129-host/librustzcash/zcash_transparent)
+   Compiling zebra-debug-time v0.1.0 (/var/tmp/crosslink-428-followup-20261129-host/zebra-crosslink/zebra-debug-time)
+   Compiling zcash_encoding v0.5.0 (/var/tmp/crosslink-428-followup-20261129-host/librustzcash/components/zcash_encoding)
+   Compiling zebra-test v4.0.0 (/var/tmp/crosslink-428-followup-20261129-host/zebra-crosslink/zebra-test)
+   Compiling zcash_primitives v0.30.0 (/var/tmp/crosslink-428-followup-20261129-host/librustzcash/zcash_primitives)
+   Compiling zcash_history v0.6.0 (/var/tmp/crosslink-428-followup-20261129-host/librustzcash/zcash_history)
+   Compiling zebra-chain v11.3.0 (/var/tmp/crosslink-428-followup-20261129-host/zebra-crosslink/zebra-chain)
+   Compiling tenderlink v0.1.0 (/var/tmp/crosslink-428-followup-20261129-host/tenderlink)
+   Compiling zcash_keys v0.16.1 (/var/tmp/crosslink-428-followup-20261129-host/librustzcash/zcash_keys)
+   Compiling zebra-node-services v9.1.2 (/var/tmp/crosslink-428-followup-20261129-host/zebra-crosslink/zebra-node-services)
+   Compiling zebra-state v12.0.1 (/var/tmp/crosslink-428-followup-20261129-host/zebra-crosslink/zebra-state)
+error[E0277]: the trait bound `WatchReceiver<NonFinalizedState>: From<Receiver<NonFinalizedState>>` is not satisfied
+    --> zebra-state/src/new_network/bft.rs:3919:62
+     |
+3919 |             let read = ReadState::new(&state, None, receiver.into());
+     |                                                              ^^^^ unsatisfied trait bound
+     |
+help: the trait `std::convert::From<tokio::sync::watch::Receiver<non_finalized_state::NonFinalizedState>>` is not implemented for `WatchReceiver<non_finalized_state::NonFinalizedState>`
+    --> zebra-state/src/service/watch_receiver.rs:25:1
+     |
+  25 | pub struct WatchReceiver<T> {
+     | ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+     = note: required for `tokio::sync::watch::Receiver<non_finalized_state::NonFinalizedState>` to implement `Into<WatchReceiver<non_finalized_state::NonFinalizedState>>`
+     = note: the full name for the type has been written to '/home/sam/dev/crosslink_monolith/zebra-crosslink/target/debug/deps/zebra_state-2a6856bff32d9ab9.long-type-16779256906648485940.txt'
+     = note: consider using `--verbose` to print the full type name to the console
+
+error[E0599]: no method named `zcash_deserialize` found for reference `&'static [u8]` in the current scope
+    --> zebra-state/src/new_network/bft.rs:3989:54
+     |
+3989 |         zebra_test::vectors::MAINNET_BLOCKS[&height].zcash_deserialize().unwrap()
+     |                                                      ^^^^^^^^^^^^^^^^^ this is an associated function, not a method
+     |
+     = note: found the following associated functions; to be used as methods, functions must have a `self` parameter
+note: the candidate is defined in the trait `zebra_chain::serialization::ZcashDeserialize`
+    --> zebra-chain/src/serialization/zcash_deserialize.rs:26:5
+     |
+  26 |     fn zcash_deserialize<R: io::Read>(reader: R) -> Result<Self, SerializationError>;
+     |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+help: use associated function syntax instead
+     |
+3989 -         zebra_test::vectors::MAINNET_BLOCKS[&height].zcash_deserialize().unwrap()
+3989 +         [u8]::zcash_deserialize().unwrap()
+     |
+help: there is a method `zcash_deserialize_into` with a similar name
+     |
+3989 |         zebra_test::vectors::MAINNET_BLOCKS[&height].zcash_deserialize_into().unwrap()
+     |                                                                       +++++
+
+Some errors have detailed explanations: E0277, E0599.
+For more information about an error, try `rustc --explain E0277`.
+error: could not compile `zebra-state` (lib test) due to 2 previous errors
+
+EXIT=101

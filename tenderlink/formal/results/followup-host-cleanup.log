@@ -1,0 +1,19 @@
++ test '!' -e tenderlink/formal/results/followup-host-state-nullifier-seed.txt
++ mv zebra-crosslink/zebra-state/proptest-regressions/service/check/tests/nullifier.txt tenderlink/formal/results/followup-host-state-nullifier-seed.txt
++ rmdir zebra-crosslink/zebra-state/proptest-regressions/service/check/tests zebra-crosslink/zebra-state/proptest-regressions/service/check
+rmdir: failed to remove 'zebra-crosslink/zebra-state/proptest-regressions/service/check/tests': Directory not empty
+rmdir: failed to remove 'zebra-crosslink/zebra-state/proptest-regressions/service/check': Directory not empty
++ du -sh tenderlink/formal/results/followup-host-tmp
+4,0M	tenderlink/formal/results/followup-host-tmp
++ rm -r -- tenderlink/formal/results/followup-host-tmp
++ test '!' -e tenderlink/formal/results/followup-host-tmp
++ code=0
++ set +x
+
+OWNED_TEST_FIXTURES_REMOVED_EXIT=0
+
+The rmdir refusals above are benign: that source directory already contains
+tracked prop.txt and utxo.txt, which were preserved. A subsequent exact-path
+`git status --short -- zebra-crosslink/zebra-state/proptest-regressions/service/check/tests`
+returned no changes. Only the newly generated nullifier.txt was moved to evidence.
+The owned followup-host-tmp tree was removed successfully after all jobs drained.
