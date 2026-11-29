@@ -1,0 +1,2 @@
+'D28.Authorization.Tests.speculative_crash_rolls_back' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Authorization.Tests.committed_lock_before_signature' depends on axioms: [propext, Classical.choice, Quot.sound]
