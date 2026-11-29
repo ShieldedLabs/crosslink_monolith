@@ -1,9 +1,10 @@
 # D28 safety verification above transport
 
 This directory checks the bounded Tenderlink D28 implementation introduced on
-`bounded_tenderlink`, against source baseline
-`e1ccfcd53` (before these formal-only additions). It does **not** model or prove
-STP. No production consensus or transport code is changed here.
+`bounded_tenderlink`. The original formal investigation used production baseline
+`e1ccfcd53` and was integrated at `0ddcf67ab`. The follow-up below changes host
+state admission and startup policy, **not** the consensus voting rules or STP.
+No transport proof is attempted.
 
 **The protocol abstractions have substantially stronger safety proofs now, but
 the current node is not certified “totally safe.”** Quint is used for finite
@@ -15,22 +16,70 @@ backend, host, or cryptography refinement proof.
 **Start with [ASSUMPTIONS.md](ASSUMPTIONS.md)** for the exact safety claims,
 minimal structural premises, operational requirements, and remaining duties.
 [HOST_AUDIT.md](HOST_AUDIT.md) and the independent
-[HOST_REVIEW.md](HOST_REVIEW.md) document two consequential host-side findings:
+[HOST_REVIEW.md](HOST_REVIEW.md) preserve the **pre-fix baseline findings**, with
+line references and source hashes for that baseline. Neither audit demonstrated
+a complete consensus fork or conflicting signatures.
 
-1. **Snapshot/stake views can disagree after pruning.** Published read state can
-   still know a removed side-chain snapshot, while stake lookup uses newer writer
-   state. Missing stakes are treated as empty and can select the previous roster.
-   The source-level precondition failure is established; its wrong-roster effect
-   is conditional on admitting the corresponding valid certified decision. A
-   complete network fork has **not** been demonstrated.
-2. **An active signer can use ephemeral authority storage while retaining its
-   identity.** Startup does not force that key into observer mode. Related recovery
-   guidance can discard the signer store while retaining the key. These violate a
-   universal durable-authority premise; no conflicting signatures were generated.
+## Host remediation — issue #428
 
-The formal-only changes do **not** repair these findings. Default persistent
-storage is not implicated merely by the ephemeral-setting finding. Global
-physical-key/signing-scope ownership remains an explicit operational contract.
+Tracking: [Build and test bounded Tendermint](https://github.com/ShieldedLabs/crosslink_monolith/issues/428).
+
+1. **Coherent snapshot/roster adoption** (`e7df7d615`, integrated with the startup
+   fix at `9946996e4`). `service/write.rs` publishes chain state after depth/BFT
+   finalization finishes pruning, including when no nonfinalized chain remains.
+   `snapshot_roster` in `new_network/bft.rs` resolves the exact snapshot height and
+   its aggregate from one held writer chain or the finalized database. Every live,
+   bootstrap, imported and ordinary stored decision must obtain both before
+   mutating the chain or publishing a successor roster. Missing state parks or
+   refuses the decision; only positively known-empty stake uses ghost carry-forward.
+   Permanently dropped BFT retains its separate, stop-gated historical replay for
+   PoW references. That fallback is not verified reconstruction of absent historical
+   weights and cannot authorize resumed signing or a new BFT successor.
+2. **Persistent signing authority** (`bc390faae`). `BftRunner::new` unconditionally
+   suppresses the BFT launch for `state.ephemeral=true`, before restoration or
+   bootstrap, even if the key is not currently a validator. This disables BFT;
+   it is **not observer mode**, and persistent state is required to participate
+   on BFT networks. Recovery diagnostics and cache-directory documentation no
+   longer recommend discarding signing authority and resuming with the same key.
+
+**Residual operational axiom:** a correct signer preserves its complete latest
+acknowledged authority without rollback and has one effective owner per physical
+key and overlapping vote scope. Chain resync and an old backup do not recover
+unpublished signing choices. After authority loss, the key must not resume in
+an overlapping scope; use safely recovered authority or a protocol-authorized
+replacement identity/provably disjoint domain. Persistent configuration does not
+enforce this against arbitrary operator actions, copied keys or unsafe migrations.
+An identity violating this contract counts toward faulty weight for the affected
+history, even if the violation is accidental. See `ASSUMPTIONS.md` §§3.D–E.
+
+These changes address the two findings; they do not turn the earlier conditional
+proofs into a whole-node safety certificate. Correct staking computation, physical
+storage, exclusive key ownership and full Rust correspondence remain obligations.
+
+### Remediation verification
+
+Tested production: `3aa3c7e89` (includes the correction of a test-only import found
+by the initial compilation). The exact evidence ledger and commands are in
+[`results/host-remediation-validation.log`](results/host-remediation-validation.log).
+
+| Check | Observed result |
+|---|---|
+| Focused host checks | **28 BFT tests + 1 publication test passed**, including all eight new cases. Initial baseline had 21 BFT tests; the persistent-authority patch had 25. |
+| Quint regression | **28 distinct files typechecked; 195 deterministic cases passed**, plus elaboration/generator self-tests. Protocol model inputs are unchanged. |
+| Node build check | **`cargo check --locked -p zebrad` passed** with existing warnings. No production node was launched. |
+| Tenderlink regression | **389 passed, zero failed**, eight existing ignored and the documented legacy `tests::single_rt` demo excluded. The first command timed out after eight completed targets; every remaining target was rerun to completion, with partial target output excluded from the count. |
+| Broad Zebra-state library suite | **Not a clean suite:** 277 passed, **7 failed**, 16 ignored. All seven failing tests also failed when rerun at the unchanged `0ddcf67ab` baseline. They remain unresolved; later Cargo test targets were not reached. |
+| Independent source review | No blocking production-semantic defect found. `results/host-fixes-review.log` records its scope and residual assumptions. |
+
+The new fixtures test missing/empty lookup behavior, local application boundaries,
+startup filtering, recovery wording and empty-state publication. They do **not**
+execute complete `store_decision` source dispatch, parking/retry, pruning integration,
+or a network fork. Every-source gating and real call-site ordering additionally
+have source-review evidence, not a mechanized host-refinement proof. A missing
+aggregate may safely stall BFT until correct state is restored; availability is
+not guaranteed. Old formal proof inputs/results are unchanged and keep their
+original scope. Failed compilation, suite failures and timeout output are retained,
+not counted as passes.
 
 ## Extended investigation — completed checks
 
@@ -85,6 +134,11 @@ bounds; they are not silently upgraded into proofs of the full implementation.
 Raw output is retained in [`results/`](results/): induction obligations, graph
 counters, and test names. From this directory, `sha256sum -c
 results/EXTENDED_SHA256SUMS` checks the integrated current sources and rerun logs.
+The follow-up integrity manifest includes changed host sources and new regression
+logs; it is not a claim that historical proofs ran on those changed host bytes.
+The pre-fix host source manifests and audits remain unchanged and refer to the
+production files at `0ddcf67ab` (the original `e1ccfcd53` production baseline).
+Their hashes must be checked against that checkout, not the remediated host files.
 The original `results/SHA256SUMS` remains a historical pin for commit `8e27c651f`:
 `durability.qnt` now has additional induction predicates/tests, and `package.json`
 has expanded commands. The original durability initializer, actions and safety

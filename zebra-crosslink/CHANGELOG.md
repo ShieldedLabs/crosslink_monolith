@@ -43,6 +43,12 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 
 ### Fixed
 
+- Crosslink BFT now resolves snapshot height and stakes coherently after pruning,
+  refusing unavailable state rather than guessing the next roster. It also refuses
+  ephemeral signing storage and no longer recommends deleting signing history to
+  recover. Ephemeral mode disables BFT rather than providing a non-signing observer;
+  BFT participation requires persistent state
+  ([#428](https://github.com/ShieldedLabs/crosslink_monolith/issues/428)).
 - Crosslink node shutdown now stops new work, drains in-flight database writes, and
   joins node, wallet, lightwallet server, and GUI workers before exiting. Ctrl-C and
   window close share this path in native and APE builds.
