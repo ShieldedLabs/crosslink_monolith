@@ -1,0 +1,21 @@
++ tenderlink/formal/node_modules/.bin/quint typecheck tenderlink/formal/retention_combined_direct_encoding_tests.qnt
++ for kind in full small
++ tenderlink/formal/node_modules/.bin/quint test tenderlink/formal/retention_combined_direct_encoding_tests.qnt --main retention_combined_direct_full_encoding_tests --backend typescript --max-samples 1 --seed 1 --verbosity 2
+
+  retention_combined_direct_full_encoding_tests
+    ok tagFactorizationTest passed 1 test(s)
+    ok outputFactorizationTest passed 1 test(s)
+    ok domainCardinalityTest passed 1 test(s)
+    ok semanticFilterAgreesAtRealInitTest passed 1 test(s)
+
+  4 passing (3978ms)
++ for kind in full small
++ tenderlink/formal/node_modules/.bin/quint test tenderlink/formal/retention_combined_direct_encoding_tests.qnt --main retention_combined_direct_small_encoding_tests --backend typescript --max-samples 1 --seed 1 --verbosity 2
+
+  retention_combined_direct_small_encoding_tests
+    ok tagFactorizationTest passed 1 test(s)
+    ok outputFactorizationTest passed 1 test(s)
+    ok domainCardinalityTest passed 1 test(s)
+    ok semanticFilterAgreesAtRealInitTest passed 1 test(s)
+
+  4 passing (881ms)

@@ -1,0 +1,59 @@
++ python3 tenderlink/formal/retention_combined_direct_prepare.py --check
+retention_combined_direct_full.qnt: 372 lines; matches
+retention_combined_direct_small.qnt: 373 lines; matches
++ for kind in full small
++ tenderlink/formal/node_modules/.bin/quint typecheck tenderlink/formal/retention_combined_direct_full_tests.qnt
++ tenderlink/formal/node_modules/.bin/quint test tenderlink/formal/retention_combined_direct_full_tests.qnt --main retention_combined_direct_full_tests --max-samples 1 --seed 1 --verbosity 2
+
+  retention_combined_direct_full_tests
+    1) allThreeBodyRolesTest failed after 0 test(s)
+    2) oldPendingCallbackAfterRoundAndCrashTest failed after 0 test(s)
+    3) reusedExactHeaderGetsNewLifetimeTest failed after 0 test(s)
+    4) delayedOldCallbackRejectedTest failed after 0 test(s)
+    5) pcPublicationThenCompetingCurrentSlotTest failed after 0 test(s)
+    6) stagedIntentCheckpointCrashCompletionTest failed after 0 test(s)
+
+  6 failed
+
+  1) allThreeBodyRolesTest:
+      error: [QNT516] Rust evaluator exited with code 1
+      Error: recursion limit exceeded at line 1 column 853060
+      Location:
+          src/main.rs:379:9
+    Use --seed=0x1 --match=allThreeBodyRolesTest to repeat.
+  2) oldPendingCallbackAfterRoundAndCrashTest:
+      error: [QNT516] Rust evaluator exited with code 1
+      Error: recursion limit exceeded at line 1 column 853816
+      Location:
+          src/main.rs:379:9
+    Use --seed=0x1 --match=oldPendingCallbackAfterRoundAndCrashTest to repeat.
+  3) reusedExactHeaderGetsNewLifetimeTest:
+      error: [QNT516] Rust evaluator exited with code 1
+      Error: recursion limit exceeded at line 1 column 853043
+      Location:
+          src/main.rs:379:9
+    Use --seed=0x1 --match=reusedExactHeaderGetsNewLifetimeTest to repeat.
+  4) delayedOldCallbackRejectedTest:
+      error: [QNT516] Rust evaluator exited with code 1
+      Error: recursion limit exceeded at line 1 column 851874
+      Location:
+          src/main.rs:379:9
+    Use --seed=0x1 --match=delayedOldCallbackRejectedTest to repeat.
+  5) pcPublicationThenCompetingCurrentSlotTest:
+      error: [QNT516] Rust evaluator exited with code 1
+      Error: recursion limit exceeded at line 1 column 853698
+      Location:
+          src/main.rs:379:9
+    Use --seed=0x1 --match=pcPublicationThenCompetingCurrentSlotTest to repeat.
+  6) stagedIntentCheckpointCrashCompletionTest:
+      error: [QNT516] Rust evaluator exited with code 1
+      Error: recursion limit exceeded at line 1 column 853753
+      Location:
+          src/main.rs:379:9
+    Use --seed=0x1 --match=stagedIntentCheckpointCrashCompletionTest to repeat.
+
+
+  Use --verbosity=3 to show executions.
+  Further debug with: quint test --verbosity=3 tenderlink/formal/retention_combined_direct_full_tests.qnt
+error: Tests failed
++ exit

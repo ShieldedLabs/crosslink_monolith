@@ -1,0 +1,14 @@
+retention_combined_direct_full.qnt: 381 lines; matches
+retention_combined_direct_small.qnt: 382 lines; matches
+test_candidate_unchanged_except_exact_membership_factorization (__main__.DirectEncoding.test_candidate_unchanged_except_exact_membership_factorization) ... ok
+test_hash_pins_fail_closed (__main__.DirectEncoding.test_hash_pins_fail_closed) ... ok
+test_regeneration_and_independent_scalar_coverage (__main__.DirectEncoding.test_regeneration_and_independent_scalar_coverage) ... full: 190 independent scalar fields; exact domains/one reconstruction use each
+small: 190 independent scalar fields; exact domains/one reconstruction use each
+ok
+test_semantic_filter_is_exact_remaining_conjunction (__main__.DirectEncoding.test_semantic_filter_is_exact_remaining_conjunction) ... ok
+test_wf_is_frozen_wellformed (__main__.DirectEncoding.test_wf_is_frozen_wellformed) ... ok
+
+----------------------------------------------------------------------
+Ran 5 tests in 0.986s
+
+OK

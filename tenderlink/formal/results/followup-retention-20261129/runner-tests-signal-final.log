@@ -1,0 +1,10 @@
+test_descendant_outlives_successful_launcher (__main__.OwnedCleanup.test_descendant_outlives_successful_launcher) ... ok
+test_duplicated_admission_survives_context_and_releases_after_cleanup (__main__.OwnedCleanup.test_duplicated_admission_survives_context_and_releases_after_cleanup) ... ok
+test_live_launcher (__main__.OwnedCleanup.test_live_launcher) ... ok
+test_sigterm_cleans_private_neutral_server_and_client (__main__.OwnedCleanup.test_sigterm_cleans_private_neutral_server_and_client) ... ok
+test_term_resistant_group_is_boundedly_killed (__main__.OwnedCleanup.test_term_resistant_group_is_boundedly_killed) ... ok
+
+----------------------------------------------------------------------
+Ran 5 tests in 11.804s
+
+OK

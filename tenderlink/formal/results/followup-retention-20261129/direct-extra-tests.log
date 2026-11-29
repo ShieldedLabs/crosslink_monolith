@@ -1,0 +1,16 @@
++ tenderlink/formal/node_modules/.bin/quint typecheck tenderlink/formal/retention_combined_direct_encoding_tests.qnt
++ tenderlink/formal/node_modules/.bin/quint test tenderlink/formal/retention_combined_direct_encoding_tests.qnt --main retention_combined_direct_full_encoding_tests --match unusedPayloadsRemainIndependentTest --backend typescript --max-samples 1 --seed 1 --verbosity 2
+
+  retention_combined_direct_full_encoding_tests
+    ok unusedPayloadsRemainIndependentTest passed 1 test(s)
+
+  1 passing (36ms)
++ tenderlink/formal/node_modules/.bin/quint typecheck tenderlink/formal/retention_combined_direct_split.qnt
++ tenderlink/formal/node_modules/.bin/quint test tenderlink/formal/retention_combined_direct_split.qnt --main retention_combined_direct_split_small --backend typescript --max-samples 1 --seed 1 --verbosity 2
+
+  retention_combined_direct_split_small
+    ok phaseStartsFalseTest passed 1 test(s)
+    ok decompositionStepSetsPhaseTest passed 1 test(s)
+    ok brokenPhaseDetectedTest passed 1 test(s)
+
+  3 passing (50ms)
