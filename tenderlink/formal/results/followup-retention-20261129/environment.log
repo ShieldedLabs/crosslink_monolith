@@ -1,0 +1,23 @@
+UTC 2026-11-29T18:40:52+00:00
+
+NODE
+v25.8.1
+
+QUINT
+0.35.0
+
+JAVA
+openjdk version "25.0.2" 2026-01-20
+OpenJDK Runtime Environment (build 25.0.2)
+OpenJDK 64-Bit Server VM (build 25.0.2, mixed mode, sharing)
+
+OWNED SOURCE HASHES
+ee3a5f1340e8833a28662fc1596150cef2f2c892411554fe1a8add4d9106018c  tenderlink/formal/retention.qnt
+fb8136024243e6ba70cb60730488340deab2230bab8e580b7ac22fcc1cda152a  tenderlink/formal/retention_combined_leaf.qnt
+9105ebbf03a562c35674027db0e74faff5a4aa909a5d9ef152295f6c555a2eee  tenderlink/formal/retention_combined_small.qnt
+71a80734b60d1aa7626b89cbc85cdea1c5f370d7c660ded2ef52be668f282151  tenderlink/formal/retention_combined_monitor.qnt
+
+BASELINE
+7864220dc101683fea8203b50399764fe64e9058
+
+DIRECT SCOPE DIFF

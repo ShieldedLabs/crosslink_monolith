@@ -1,0 +1,127 @@
++ python3 -O tenderlink/formal/retention_combined_direct_prepare.py --check
+retention_combined_direct_full.qnt: 381 lines; matches
+retention_combined_direct_small.qnt: 382 lines; matches
++ PYTHONDONTWRITEBYTECODE=1
++ python3 tenderlink/formal/retention_combined_direct_prepare_test.py
+test_candidate_unchanged_except_exact_membership_factorization (__main__.DirectEncoding.test_candidate_unchanged_except_exact_membership_factorization) ... ok
+test_hash_pins_fail_closed (__main__.DirectEncoding.test_hash_pins_fail_closed) ... ok
+test_regeneration_and_independent_scalar_coverage (__main__.DirectEncoding.test_regeneration_and_independent_scalar_coverage) ... full: 190 independent scalar fields; exact domains/one reconstruction use each
+small: 190 independent scalar fields; exact domains/one reconstruction use each
+ok
+test_semantic_filter_is_exact_remaining_conjunction (__main__.DirectEncoding.test_semantic_filter_is_exact_remaining_conjunction) ... ok
+test_six_part_decomposition_has_exact_candidate_conjuncts (__main__.DirectEncoding.test_six_part_decomposition_has_exact_candidate_conjuncts) ... ok
+test_wf_is_frozen_wellformed (__main__.DirectEncoding.test_wf_is_frozen_wellformed) ... ok
+
+----------------------------------------------------------------------
+Ran 6 tests in 1.018s
+
+OK
++ PYTHONDONTWRITEBYTECODE=1
++ python3 tenderlink/formal/retention_combined_followup_run_test.py
+test_descendant_outlives_successful_launcher (__main__.OwnedCleanup.test_descendant_outlives_successful_launcher) ... ok
+test_duplicated_admission_survives_context_and_releases_after_cleanup (__main__.OwnedCleanup.test_duplicated_admission_survives_context_and_releases_after_cleanup) ... ok
+test_live_launcher (__main__.OwnedCleanup.test_live_launcher) ... ok
+test_sigterm_cleans_private_neutral_server_and_client (__main__.OwnedCleanup.test_sigterm_cleans_private_neutral_server_and_client) ... ok
+test_term_resistant_group_is_boundedly_killed (__main__.OwnedCleanup.test_term_resistant_group_is_boundedly_killed) ... ok
+
+----------------------------------------------------------------------
+Ran 5 tests in 11.555s
+
+OK
++ for model in retention_combined_direct_full retention_combined_direct_small retention_combined_direct_full_tests retention_combined_direct_small_tests retention_combined_direct_encoding_tests retention_combined_direct_split retention_combined_direct_conjunct
++ tenderlink/formal/node_modules/.bin/quint typecheck tenderlink/formal/retention_combined_direct_full.qnt
++ for model in retention_combined_direct_full retention_combined_direct_small retention_combined_direct_full_tests retention_combined_direct_small_tests retention_combined_direct_encoding_tests retention_combined_direct_split retention_combined_direct_conjunct
++ tenderlink/formal/node_modules/.bin/quint typecheck tenderlink/formal/retention_combined_direct_small.qnt
++ for model in retention_combined_direct_full retention_combined_direct_small retention_combined_direct_full_tests retention_combined_direct_small_tests retention_combined_direct_encoding_tests retention_combined_direct_split retention_combined_direct_conjunct
++ tenderlink/formal/node_modules/.bin/quint typecheck tenderlink/formal/retention_combined_direct_full_tests.qnt
++ for model in retention_combined_direct_full retention_combined_direct_small retention_combined_direct_full_tests retention_combined_direct_small_tests retention_combined_direct_encoding_tests retention_combined_direct_split retention_combined_direct_conjunct
++ tenderlink/formal/node_modules/.bin/quint typecheck tenderlink/formal/retention_combined_direct_small_tests.qnt
++ for model in retention_combined_direct_full retention_combined_direct_small retention_combined_direct_full_tests retention_combined_direct_small_tests retention_combined_direct_encoding_tests retention_combined_direct_split retention_combined_direct_conjunct
++ tenderlink/formal/node_modules/.bin/quint typecheck tenderlink/formal/retention_combined_direct_encoding_tests.qnt
++ for model in retention_combined_direct_full retention_combined_direct_small retention_combined_direct_full_tests retention_combined_direct_small_tests retention_combined_direct_encoding_tests retention_combined_direct_split retention_combined_direct_conjunct
++ tenderlink/formal/node_modules/.bin/quint typecheck tenderlink/formal/retention_combined_direct_split.qnt
++ for model in retention_combined_direct_full retention_combined_direct_small retention_combined_direct_full_tests retention_combined_direct_small_tests retention_combined_direct_encoding_tests retention_combined_direct_split retention_combined_direct_conjunct
++ tenderlink/formal/node_modules/.bin/quint typecheck tenderlink/formal/retention_combined_direct_conjunct.qnt
++ for kind in full small
++ for main in retention_combined_direct_${kind}_tests retention_combined_direct_${kind}_candidate_controls
++ tenderlink/formal/node_modules/.bin/quint test tenderlink/formal/retention_combined_direct_full_tests.qnt --main retention_combined_direct_full_tests --backend typescript --max-samples 1 --seed 1 --verbosity 2
+
+  retention_combined_direct_full_tests
+    ok allThreeBodyRolesTest passed 1 test(s)
+    ok oldPendingCallbackAfterRoundAndCrashTest passed 1 test(s)
+    ok reusedExactHeaderGetsNewLifetimeTest passed 1 test(s)
+    ok delayedOldCallbackRejectedTest passed 1 test(s)
+    ok pcPublicationThenCompetingCurrentSlotTest passed 1 test(s)
+    ok stagedIntentCheckpointCrashCompletionTest passed 1 test(s)
+
+  6 passing (132ms)
++ for main in retention_combined_direct_${kind}_tests retention_combined_direct_${kind}_candidate_controls
++ tenderlink/formal/node_modules/.bin/quint test tenderlink/formal/retention_combined_direct_full_tests.qnt --main retention_combined_direct_full_candidate_controls --backend typescript --max-samples 1 --seed 1 --verbosity 2
+
+  retention_combined_direct_full_candidate_controls
+    ok missingOutputImageLinkTest passed 1 test(s)
+    ok missingIntentBirthBoundTest passed 1 test(s)
+
+  2 passing (93ms)
++ tenderlink/formal/node_modules/.bin/quint test tenderlink/formal/retention_combined_direct_encoding_tests.qnt --main retention_combined_direct_full_encoding_tests --backend typescript --max-samples 1 --seed 1 --verbosity 2
+
+  retention_combined_direct_full_encoding_tests
+    ok tagFactorizationTest passed 1 test(s)
+    ok outputFactorizationTest passed 1 test(s)
+    ok domainCardinalityTest passed 1 test(s)
+    ok semanticFilterAgreesAtRealInitTest passed 1 test(s)
+    ok unusedPayloadsRemainIndependentTest passed 1 test(s)
+
+  5 passing (2726ms)
++ for kind in full small
++ for main in retention_combined_direct_${kind}_tests retention_combined_direct_${kind}_candidate_controls
++ tenderlink/formal/node_modules/.bin/quint test tenderlink/formal/retention_combined_direct_small_tests.qnt --main retention_combined_direct_small_tests --backend typescript --max-samples 1 --seed 1 --verbosity 2
+
+  retention_combined_direct_small_tests
+    ok allThreeBodyRolesTest passed 1 test(s)
+    ok oldPendingCallbackAfterRoundAndCrashTest passed 1 test(s)
+    ok reusedExactHeaderGetsNewLifetimeTest passed 1 test(s)
+    ok delayedOldCallbackRejectedTest passed 1 test(s)
+    ok pcPublicationThenCompetingCurrentSlotTest passed 1 test(s)
+    ok stagedIntentCheckpointCrashCompletionTest passed 1 test(s)
+
+  6 passing (148ms)
++ for main in retention_combined_direct_${kind}_tests retention_combined_direct_${kind}_candidate_controls
++ tenderlink/formal/node_modules/.bin/quint test tenderlink/formal/retention_combined_direct_small_tests.qnt --main retention_combined_direct_small_candidate_controls --backend typescript --max-samples 1 --seed 1 --verbosity 2
+
+  retention_combined_direct_small_candidate_controls
+    ok missingOutputImageLinkTest passed 1 test(s)
+    ok missingIntentBirthBoundTest passed 1 test(s)
+
+  2 passing (62ms)
++ tenderlink/formal/node_modules/.bin/quint test tenderlink/formal/retention_combined_direct_encoding_tests.qnt --main retention_combined_direct_small_encoding_tests --backend typescript --max-samples 1 --seed 1 --verbosity 2
+
+  retention_combined_direct_small_encoding_tests
+    ok tagFactorizationTest passed 1 test(s)
+    ok outputFactorizationTest passed 1 test(s)
+    ok domainCardinalityTest passed 1 test(s)
+    ok semanticFilterAgreesAtRealInitTest passed 1 test(s)
+
+  4 passing (864ms)
++ for pair in split:small conjunct:full
++ file=split
++ kind=small
++ tenderlink/formal/node_modules/.bin/quint test tenderlink/formal/retention_combined_direct_split.qnt --main retention_combined_direct_split_small --backend typescript --max-samples 1 --seed 1 --verbosity 2
+
+  retention_combined_direct_split_small
+    ok phaseStartsFalseTest passed 1 test(s)
+    ok decompositionStepSetsPhaseTest passed 1 test(s)
+    ok brokenPhaseDetectedTest passed 1 test(s)
+
+  3 passing (62ms)
++ for pair in split:small conjunct:full
++ file=conjunct
++ kind=full
++ tenderlink/formal/node_modules/.bin/quint test tenderlink/formal/retention_combined_direct_conjunct.qnt --main retention_combined_direct_conjunct_full --backend typescript --max-samples 1 --seed 1 --verbosity 2
+
+  retention_combined_direct_conjunct_full
+    ok decompositionAtRealInitTest passed 1 test(s)
+    ok unchangedStepKeepsDecompositionIdentityTest passed 1 test(s)
+    ok phaseRejectsBadSuccessorTest passed 1 test(s)
+
+  3 passing (60ms)
