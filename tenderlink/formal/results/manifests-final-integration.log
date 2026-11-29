@@ -1,0 +1,564 @@
+2026-11-29T16:32:10.275772+00:00
+
+MANIFEST tenderlink/formal/results/SHA256SUMS
+OK HISTORICAL 8e27c651f d28.qnt
+OK HISTORICAL 8e27c651f d28_tests.qnt
+OK HISTORICAL 8e27c651f boundary_tests.qnt
+OK HISTORICAL 8e27c651f kernel.qnt
+OK HISTORICAL 8e27c651f durability.qnt
+OK HISTORICAL 8e27c651f quorums.qnt
+OK HISTORICAL 8e27c651f package.json
+OK HISTORICAL 8e27c651f package-lock.json
+OK HISTORICAL 8e27c651f tlc.json
+OK HISTORICAL 8e27c651f ../src/d28.rs
+OK HISTORICAL 8e27c651f ../src/d28/core.rs
+OK HISTORICAL 8e27c651f ../src/d28/recovery.rs
+OK HISTORICAL 8e27c651f ../src/d28/durable.rs
+OK HISTORICAL 8e27c651f ../src/d28/runtime.rs
+OK HISTORICAL 8e27c651f ../src/d28/chain.rs
+OK HISTORICAL 8e27c651f ../D28-PROOF.md
+MANIFEST_PASS entries=16
+
+MANIFEST tenderlink/formal/results/adversary-pins.sha256
+OK CURRENT tenderlink/formal/unbounded.lean
+OK CURRENT tenderlink/formal/unbounded_local_refinement.lean
+OK CURRENT tenderlink/formal/unbounded_local_refinement_tests.lean
+OK CURRENT tenderlink/formal/unbounded_protocol.lean
+OK CURRENT tenderlink/formal/unbounded_refinement.lean
+OK CURRENT tenderlink/formal/unbounded_refinement_tests.lean
+OK CURRENT tenderlink/formal/unbounded_tests.lean
+OK CURRENT tenderlink/formal/UNBOUNDED.md
+OK CURRENT tenderlink/formal/adversary_refinement.lean
+OK CURRENT tenderlink/formal/ADVERSARY_MODEL.md
+OK CURRENT tenderlink/formal/results/adversary-attempt-01.log
+OK CURRENT tenderlink/formal/results/adversary-attempt-02.log
+OK CURRENT tenderlink/formal/results/adversary-attempt-03.log
+OK CURRENT tenderlink/formal/results/adversary-attempt-04.log
+OK CURRENT tenderlink/formal/results/adversary-final-check.log
+OK CURRENT tenderlink/formal/results/adversary-frozen-check.log
+OK ORIGINAL_TOOL_CHECKOUT tenderlink/formal/results/unbounded-toolchain/lean-4.19.0-linux/bin/lean
+MANIFEST_PASS entries=17
+
+MANIFEST tenderlink/formal/results/boundary-review-sha256.txt
+OK CURRENT tenderlink/formal/BOUNDARY_REVIEW.md
+OK CURRENT tenderlink/formal/boundary_review.lean
+OK CURRENT tenderlink/formal/boundary_review_prepare.py
+OK CURRENT tenderlink/formal/results/boundary-review-extraction.log
+OK CURRENT tenderlink/formal/results/boundary-review-kani.log
+OK CURRENT tenderlink/formal/results/boundary-review-kani.json
+OK CURRENT tenderlink/formal/results/boundary-review-kani-audit.log
+OK CURRENT tenderlink/formal/results/boundary-review-lean.log
+OK CURRENT tenderlink/formal/results/boundary-review-lean-retry.log
+OK CURRENT tenderlink/formal/results/boundary-review-verification.log
+MANIFEST_PASS entries=10
+
+MANIFEST tenderlink/formal/results/composition-source.sha256
+OK CURRENT tenderlink/formal/composition.qnt
+OK CURRENT tenderlink/src/d28.rs
+OK CURRENT tenderlink/src/d28/core.rs
+OK CURRENT tenderlink/src/d28/runtime.rs
+OK CURRENT tenderlink/src/d28/chain.rs
+OK CURRENT zebra-crosslink/zebra-state/src/new_network/bft.rs
+OK CURRENT zebra-crosslink/zebra-state/src/service/non_finalized_state.rs
+OK CURRENT zebra-crosslink/zebra-state/src/service/non_finalized_state/chain.rs
+OK CURRENT zebra-crosslink/zebra-state/src/service/finalized_state/zebra_db/block.rs
+OK CURRENT zebra-crosslink/zebra-state/src/service/finalized_state/zebra_db/delegation.rs
+MANIFEST_PASS entries=10
+
+MANIFEST tenderlink/formal/results/composition-unbounded-source.sha256
+OK CURRENT /var/tmp/d28-unbounded-20261129/tenderlink/formal/unbounded.lean
+OK CURRENT /var/tmp/d28-unbounded-20261129/tenderlink/formal/unbounded_protocol.lean
+OK CURRENT tenderlink/formal/composition_unbounded.lean
+OK CURRENT tenderlink/formal/composition_unbounded_tests.lean
+OK CURRENT tenderlink/formal/COMPOSITION.md
+MANIFEST_PASS entries=5
+
+MANIFEST tenderlink/formal/results/composition-unbounded-toolchain.sha256
+OK CURRENT /var/tmp/d28-unbounded-20261129/tenderlink/formal/results/unbounded-toolchain/lean-4.19.0-linux/bin/lean
+MANIFEST_PASS entries=1
+
+MANIFEST tenderlink/formal/results/detail-refinement-pins.sha256
+OK CURRENT tenderlink/formal/DETAIL_REFINEMENT.md
+OK CURRENT tenderlink/formal/correspondence.qnt
+OK CURRENT tenderlink/formal/d28.qnt
+OK CURRENT tenderlink/formal/detail_refinement.qnt
+OK CURRENT tenderlink/formal/detail_refinement_compact_prepare.py
+OK CURRENT tenderlink/formal/detail_refinement_compact_test.py
+OK CURRENT tenderlink/formal/detail_refinement_optimized.qnt
+OK CURRENT tenderlink/formal/detail_refinement_optimized_prepare.py
+OK CURRENT tenderlink/formal/detail_refinement_prepare.py
+OK CURRENT tenderlink/formal/detail_refinement_prepare_test.py
+OK CURRENT tenderlink/formal/detail_refinement_tests.qnt
+OK CURRENT tenderlink/formal/kernel.qnt
+OK CURRENT tenderlink/formal/results/detail-refinement-active-ownership.log
+OK CURRENT tenderlink/formal/results/detail-refinement-base-folded.log
+OK CURRENT tenderlink/formal/results/detail-refinement-base-mapby.log
+OK CURRENT tenderlink/formal/results/detail-refinement-base-v2.log
+OK CURRENT tenderlink/formal/results/detail-refinement-base.log
+OK CURRENT tenderlink/formal/results/detail-refinement-commands.log
+OK CURRENT tenderlink/formal/results/detail-refinement-compact/detail_refinement_optimized.tla
+OK CURRENT tenderlink/formal/results/detail-refinement-compact-elaboration.json
+OK CURRENT tenderlink/formal/results/detail-refinement-compact-prepare.log
+OK CURRENT tenderlink/formal/results/detail-refinement-compact-preservation-detailed.log
+OK CURRENT tenderlink/formal/results/detail-refinement-compact-preservation.log
+OK CURRENT tenderlink/formal/results/detail-refinement-compact-tests.log
+OK CURRENT tenderlink/formal/results/detail-refinement-compact-typecheck.log
+OK CURRENT tenderlink/formal/results/detail-refinement-compile-note.log
+OK CURRENT tenderlink/formal/results/detail-refinement-compile.log
+OK CURRENT tenderlink/formal/results/detail-refinement-elaboration-tests.log
+OK CURRENT tenderlink/formal/results/detail-refinement-elaboration-v2.json
+OK CURRENT tenderlink/formal/results/detail-refinement-elaboration.json
+OK CURRENT tenderlink/formal/results/detail-refinement-environment.log
+OK CURRENT tenderlink/formal/results/detail-refinement-folded/detailRefinement.tla
+OK CURRENT tenderlink/formal/results/detail-refinement-folded-v2/detailRefinement.tla
+OK CURRENT tenderlink/formal/results/detail-refinement-followup-commands.log
+OK CURRENT tenderlink/formal/results/detail-refinement-followup-elaboration-tests.log
+OK CURRENT tenderlink/formal/results/detail-refinement-followup-inherited-pins.log
+OK CURRENT tenderlink/formal/results/detail-refinement-followup-ownership.log
+OK CURRENT tenderlink/formal/results/detail-refinement-followup-tests.log
+OK CURRENT tenderlink/formal/results/detail-refinement-optimized-compile.log
+OK CURRENT tenderlink/formal/results/detail-refinement-optimized-elaboration.json
+OK CURRENT tenderlink/formal/results/detail-refinement-optimized-folded/detail_refinement_optimized.tla
+OK CURRENT tenderlink/formal/results/detail-refinement-optimized-prepare.log
+OK CURRENT tenderlink/formal/results/detail-refinement-optimized-preservation-detailed.log
+OK CURRENT tenderlink/formal/results/detail-refinement-optimized-preservation.log
+OK CURRENT tenderlink/formal/results/detail-refinement-optimized-raw/detail_refinement_optimized.tla
+OK CURRENT tenderlink/formal/results/detail-refinement-prepare-v2.log
+OK CURRENT tenderlink/formal/results/detail-refinement-prepare.log
+OK CURRENT tenderlink/formal/results/detail-refinement-preservation-detailed.log
+OK CURRENT tenderlink/formal/results/detail-refinement-preservation.log
+OK CURRENT tenderlink/formal/results/detail-refinement-projection.log
+OK CURRENT tenderlink/formal/results/detail-refinement-raw/detailRefinement.tla
+OK CURRENT tenderlink/formal/results/detail-refinement-relation-tests.log
+OK CURRENT tenderlink/formal/results/detail-refinement-source.log
+OK CURRENT tenderlink/formal/results/detail-refinement-tests.log
+MANIFEST_PASS entries=54
+
+MANIFEST tenderlink/formal/results/durability-unbounded-pins.sha256
+OK CURRENT tenderlink/formal/durability_unbounded.lean
+OK CURRENT tenderlink/formal/DURABILITY_UNBOUNDED.md
+OK CURRENT tenderlink/formal/DURABILITY.md
+OK CURRENT tenderlink/formal/results/durability-unbounded-check1.log
+OK CURRENT tenderlink/formal/results/durability-unbounded-check2.log
+OK CURRENT tenderlink/formal/durability.qnt
+OK CURRENT tenderlink/formal/durability2.qnt
+OK CURRENT tenderlink/formal/durability2-authority.qnt
+MANIFEST_PASS entries=8
+
+MANIFEST tenderlink/formal/results/durability2-pins.sha256
+OK CURRENT tenderlink/formal/durability.qnt
+OK CURRENT tenderlink/formal/durability2.qnt
+OK CURRENT tenderlink/formal/durability2-authority.qnt
+OK HISTORICAL 2cb741a73 tenderlink/formal/DURABILITY.md
+OK CURRENT tenderlink/formal/durability2-audit.md
+OK CURRENT tenderlink/D28-PROOF.md
+OK CURRENT tenderlink/src/d28.rs
+OK CURRENT tenderlink/src/d28/atomic.rs
+OK CURRENT tenderlink/src/d28/core.rs
+OK CURRENT tenderlink/src/d28/recovery.rs
+OK CURRENT tenderlink/src/d28/durable.rs
+OK CURRENT tenderlink/src/d28/runtime.rs
+OK CURRENT tenderlink/src/d28/gossip.rs
+OK CURRENT zebra-crosslink/zebra-state/src/new_network/bft.rs
+OK CURRENT zebra-crosslink/zebra-state/src/service/finalized_state/zebra_db/bft.rs
+OK CURRENT zebra-crosslink/zebra-state/src/service/finalized_state/disk_db.rs
+OK CURRENT tenderlink/formal/results/durability2-induction-v3.log
+OK CURRENT tenderlink/formal/results/durability2-authority-induction.log
+OK CURRENT tenderlink/formal/results/durability2-tests.log
+OK CURRENT tenderlink/formal/results/durability2-tests-h2r2-v2.log
+OK CURRENT tenderlink/formal/results/durability2-authority-tests-v4.log
+MANIFEST_PASS entries=21
+
+MANIFEST tenderlink/formal/results/durable-review-sha256.txt
+OK CURRENT tenderlink/formal/DURABLE_REVIEW.md
+OK CURRENT tenderlink/formal/durable_review.lean
+OK CURRENT tenderlink/formal/results/durable-review-audit.py
+OK CURRENT tenderlink/formal/results/durable-review-prepare.py
+OK CURRENT tenderlink/formal/results/durable-review-verify.sh
+OK CURRENT tenderlink/formal/results/durable-review-extraction.log
+OK CURRENT tenderlink/formal/results/durable-review-fixture-retry1.log
+OK CURRENT tenderlink/formal/results/durable-review-fixture-retry2.log
+OK CURRENT tenderlink/formal/results/durable-review-fixture-retry3.log
+OK CURRENT tenderlink/formal/results/durable-review-kani-audit-complete.log
+OK CURRENT tenderlink/formal/results/durable-review-kani-audit-final.log
+OK CURRENT tenderlink/formal/results/durable-review-kani-audit.log
+OK CURRENT tenderlink/formal/results/durable-review-kani-audit-verified.log
+OK CURRENT tenderlink/formal/results/durable-review-kani.log
+OK CURRENT tenderlink/formal/results/durable-review-lean-initial.log
+OK CURRENT tenderlink/formal/results/durable-review-verification-final.log
+OK CURRENT tenderlink/formal/results/durable-review-verification.log
+OK CURRENT tenderlink/formal/results/durable-review-input-pins.json
+OK CURRENT tenderlink/formal/results/durable-review-kani.json
+MANIFEST_PASS entries=19
+
+MANIFEST tenderlink/formal/results/evidence-audit-source.sha256
+OK CURRENT tenderlink/src/d28.rs
+OK CURRENT tenderlink/src/d28/core.rs
+OK CURRENT tenderlink/src/d28/recovery.rs
+OK CURRENT tenderlink/src/d28/checked_body.rs
+OK CURRENT tenderlink/src/d28/chain.rs
+OK CURRENT tenderlink/src/d28/wire.rs
+OK CURRENT tenderlink/src/d28/gossip.rs
+OK CURRENT tenderlink/src/d28/runtime.rs
+OK CURRENT tenderlink/src/d28/runtime/payload.rs
+OK CURRENT tenderlink/src/lib.rs
+OK CURRENT librustzcash/zcash_primitives/src/bft.rs
+OK CURRENT librustzcash/zcash_primitives/src/transaction/mod.rs
+OK CURRENT librustzcash/components/zcash_protocol/src/consensus.rs
+OK CURRENT zebra-crosslink/zebra-consensus/src/transaction.rs
+OK CURRENT zebra-crosslink/zebra-state/src/service/check/delegation.rs
+OK CURRENT zebra-crosslink/zebra-state/src/service/non_finalized_state/chain.rs
+OK CURRENT zebra-crosslink/zebra-state/src/service/finalized_state/zebra_db/delegation.rs
+OK CURRENT zebra-crosslink/zebra-state/src/new_network/bft.rs
+OK CURRENT zebra-crosslink/zebra-chain/src/parameters/network_upgrade.rs
+OK CURRENT zebra-crosslink/zebra-chain/src/parameters/network/testnet.rs
+OK CURRENT tenderlink/formal/d28.qnt
+OK CURRENT tenderlink/formal/correspondence.qnt
+OK CURRENT tenderlink/formal/correspondence_check.py
+OK CURRENT tenderlink/formal/correspondence_guards.rs.in
+OK CURRENT tenderlink/formal/correspondence_frames.py
+OK CURRENT tenderlink/formal/correspondence_frames.rs.in
+OK CURRENT tenderlink/formal/evidence_audit.lean
+MANIFEST_PASS entries=27
+
+MANIFEST tenderlink/formal/results/host-audit-source.sha256
+OK CURRENT tenderlink/formal/HOST_AUDIT.md
+OK CURRENT tenderlink/src/d28.rs
+OK CURRENT tenderlink/src/d28/atomic.rs
+OK CURRENT tenderlink/src/d28/chain.rs
+OK CURRENT tenderlink/src/d28/core.rs
+OK CURRENT tenderlink/src/d28/recovery.rs
+OK CURRENT tenderlink/src/d28/runtime.rs
+OK CURRENT tenderlink/src/lib.rs
+OK CURRENT wallet/src/lib.rs
+OK CURRENT librustzcash/zcash_primitives/src/bft.rs
+OK CURRENT zebra-crosslink/zebrad/src/commands/start.rs
+OK CURRENT zebra-crosslink/zebra-crosslink/src/lib.rs
+OK CURRENT zebra-crosslink/zebra-state/src/config.rs
+OK CURRENT zebra-crosslink/zebra-state/src/constants.rs
+OK CURRENT zebra-crosslink/zebra-state/src/service.rs
+OK CURRENT zebra-crosslink/zebra-state/src/service/write.rs
+OK CURRENT zebra-crosslink/zebra-state/src/service/read/find.rs
+OK CURRENT zebra-crosslink/zebra-state/src/service/non_finalized_state.rs
+OK CURRENT zebra-crosslink/zebra-state/src/service/non_finalized_state/chain.rs
+OK CURRENT zebra-crosslink/zebra-state/src/service/non_finalized_state/backup.rs
+OK CURRENT zebra-crosslink/zebra-state/src/service/finalized_state.rs
+OK CURRENT zebra-crosslink/zebra-state/src/service/finalized_state/zebra_db.rs
+OK CURRENT zebra-crosslink/zebra-state/src/service/finalized_state/disk_db.rs
+OK CURRENT zebra-crosslink/zebra-state/src/service/finalized_state/zebra_db/block.rs
+OK CURRENT zebra-crosslink/zebra-state/src/service/finalized_state/zebra_db/delegation.rs
+OK CURRENT zebra-crosslink/zebra-state/src/service/finalized_state/zebra_db/bft.rs
+OK CURRENT zebra-crosslink/zebra-state/src/service/finalized_state/disk_format/upgrade.rs
+OK CURRENT zebra-crosslink/zebra-state/src/service/stake_fixup.rs
+OK CURRENT zebra-crosslink/zebra-state/src/new_network.rs
+OK CURRENT zebra-crosslink/zebra-state/src/new_network/bft.rs
+OK CURRENT zebra-crosslink/zebra-state/src/new_network/fin.rs
+MANIFEST_PASS entries=31
+
+MANIFEST tenderlink/formal/results/host-review-source.sha256
+OK CURRENT zebra-crosslink/zebra-state/src/service/write.rs
+OK CURRENT zebra-crosslink/zebra-state/src/service/non_finalized_state.rs
+OK CURRENT zebra-crosslink/zebra-state/src/service/non_finalized_state/chain.rs
+OK CURRENT zebra-crosslink/zebra-state/src/service/watch_receiver.rs
+OK CURRENT zebra-crosslink/zebra-state/src/service.rs
+OK CURRENT zebra-crosslink/zebra-state/src/service/read/find.rs
+OK CURRENT zebra-crosslink/zebra-state/src/new_network.rs
+OK CURRENT zebra-crosslink/zebra-state/src/new_network/fin.rs
+OK CURRENT zebra-crosslink/zebra-state/src/new_network/bft.rs
+OK CURRENT zebra-crosslink/zebra-state/src/config.rs
+OK CURRENT zebra-crosslink/zebra-state/src/service/finalized_state/disk_db.rs
+OK CURRENT zebra-crosslink/zebra-state/src/service/finalized_state/zebra_db/bft.rs
+OK CURRENT zebra-crosslink/zebrad/src/commands/start.rs
+OK CURRENT zebra-crosslink/zebrad/src/config.rs
+OK CURRENT tenderlink/src/d28.rs
+OK CURRENT tenderlink/src/d28/runtime.rs
+OK CURRENT tenderlink/src/d28/atomic.rs
+OK CURRENT tenderlink/src/d28/chain.rs
+OK CURRENT tenderlink/src/lib.rs
+OK CURRENT zebra-crosslink/zebra-state/src/service/finalized_state.rs
+OK CURRENT zebra-crosslink/zebra-state/src/service/finalized_state/zebra_db/delegation.rs
+MANIFEST_PASS entries=21
+
+MANIFEST tenderlink/formal/results/permissive-validity-SHA256SUMS
+OK CURRENT tenderlink/formal/permissive_validity_continuations.qnt
+OK CURRENT tenderlink/formal/permissive_validity.qnt
+OK CURRENT tenderlink/formal/permissive_validity_tests.qnt
+OK CURRENT tenderlink/formal/PERMISSIVE_VALIDITY.md
+OK CURRENT tenderlink/formal/results/permissive-validity-continuations-final.log
+OK CURRENT tenderlink/formal/results/permissive-validity-continuations.log
+OK CURRENT tenderlink/formal/results/permissive-validity-final-check.log
+OK CURRENT tenderlink/formal/results/permissive-validity-probe.log
+OK CURRENT tenderlink/formal/results/permissive-validity-regression-final.log
+OK CURRENT tenderlink/formal/results/permissive-validity-review.log
+OK CURRENT tenderlink/formal/results/permissive-validity-sampling-equal-detailed.log
+OK CURRENT tenderlink/formal/results/permissive-validity-sampling-equal.log
+OK CURRENT tenderlink/formal/results/permissive-validity-sampling-weighted.log
+OK CURRENT tenderlink/formal/results/permissive-validity-static-check.log
+OK CURRENT tenderlink/formal/results/permissive-validity-tests-complete.log
+OK CURRENT tenderlink/formal/results/permissive-validity-tests-final.log
+OK CURRENT tenderlink/formal/results/permissive-validity-tests.log
+OK CURRENT tenderlink/formal/results/permissive-validity-toolchain.log
+OK CURRENT tenderlink/formal/results/permissive-validity-typecheck-final.log
+OK CURRENT tenderlink/formal/results/permissive-validity-typecheck.log
+OK CURRENT tenderlink/formal/results/permissive-validity-source.sha256
+MANIFEST_PASS entries=21
+
+MANIFEST tenderlink/formal/results/permissive-validity-source.sha256
+OK CURRENT tenderlink/formal/d28.qnt
+OK CURRENT tenderlink/formal/correspondence.qnt
+OK CURRENT tenderlink/src/d28/core.rs
+MANIFEST_PASS entries=3
+
+MANIFEST tenderlink/formal/results/public-api-audit-SHA256SUMS
+OK CURRENT tenderlink/src/d28.rs
+OK CURRENT tenderlink/src/d28/core.rs
+OK CURRENT tenderlink/src/d28/recovery.rs
+OK CURRENT tenderlink/src/d28/gossip.rs
+OK CURRENT tenderlink/src/d28/runtime.rs
+OK CURRENT tenderlink/src/d28/durable.rs
+OK CURRENT tenderlink/src/d28/atomic.rs
+OK CURRENT tenderlink/src/d28/chain.rs
+OK CURRENT tenderlink/src/d28/runtime/payload.rs
+OK CURRENT tenderlink/formal/PUBLIC_API_AUDIT.md
+OK CURRENT tenderlink/formal/public_api_audit.py
+OK CURRENT tenderlink/formal/results/public-api-audit-inventory.json
+OK CURRENT tenderlink/formal/results/public-api-audit-check.log
+MANIFEST_PASS entries=13
+
+MANIFEST tenderlink/formal/results/retention-combined-sha256.txt
+OK CURRENT tenderlink/formal/results/retention-combined-base-final-const-error.log
+OK CURRENT tenderlink/formal/results/retention-combined-base-final.log
+OK CURRENT tenderlink/formal/results/retention-combined-base-initial.log
+OK CURRENT tenderlink/formal/results/retention-combined-base.log
+OK CURRENT tenderlink/formal/results/retention-combined-candidate-controls-const-error.log
+OK CURRENT tenderlink/formal/results/retention-combined-candidate-controls-final.log
+OK CURRENT tenderlink/formal/results/retention-combined-candidate-controls-import-error.log
+OK CURRENT tenderlink/formal/results/retention-combined-candidate-controls.log
+OK CURRENT tenderlink/formal/results/retention-combined-diagnostics/_apalache-out/server/2026-11-29T16-29-22_6024176382267252982/detailed.log
+OK CURRENT tenderlink/formal/results/retention-combined-diagnostics/_apalache-out/server/2026-11-29T16-29-22_6024176382267252982/log0.smt
+OK CURRENT tenderlink/formal/results/retention-combined-diagnostics/_apalache-out/server/2026-11-29T16-29-22_6024176382267252982/run.txt
+OK CURRENT tenderlink/formal/results/retention-combined-diagnostics/_apalache-out/server/2026-11-29T16-30-48_15366947642223598701/detailed.log
+OK CURRENT tenderlink/formal/results/retention-combined-diagnostics/_apalache-out/server/2026-11-29T16-30-48_15366947642223598701/log0.smt
+OK CURRENT tenderlink/formal/results/retention-combined-diagnostics/_apalache-out/server/2026-11-29T16-30-48_15366947642223598701/run.txt
+OK CURRENT tenderlink/formal/results/retention-combined-diagnostics/_apalache-out/server/2026-11-29T16-32-06_8936939896471453483/detailed.log
+OK CURRENT tenderlink/formal/results/retention-combined-diagnostics/_apalache-out/server/2026-11-29T16-32-06_8936939896471453483/log0.smt
+OK CURRENT tenderlink/formal/results/retention-combined-diagnostics/_apalache-out/server/2026-11-29T16-32-06_8936939896471453483/run.txt
+OK CURRENT tenderlink/formal/results/retention-combined-diagnostics/_apalache-out/server/2026-11-29T16-42-30_1408759763753239364/detailed.log
+OK CURRENT tenderlink/formal/results/retention-combined-diagnostics/_apalache-out/server/2026-11-29T16-42-30_1408759763753239364/log0.smt
+OK CURRENT tenderlink/formal/results/retention-combined-diagnostics/_apalache-out/server/2026-11-29T16-42-30_1408759763753239364/run.txt
+OK CURRENT tenderlink/formal/results/retention-combined-diagnostics/_apalache-out/server/2026-11-29T16-45-47_10763668320237379523/detailed.log
+OK CURRENT tenderlink/formal/results/retention-combined-diagnostics/_apalache-out/server/2026-11-29T16-45-47_10763668320237379523/log0.smt
+OK CURRENT tenderlink/formal/results/retention-combined-diagnostics/_apalache-out/server/2026-11-29T16-45-47_10763668320237379523/run.txt
+OK CURRENT tenderlink/formal/results/retention-combined-diagnostics/_apalache-out/server/2026-11-29T16-46-41_12824647925702204722/detailed.log
+OK CURRENT tenderlink/formal/results/retention-combined-diagnostics/_apalache-out/server/2026-11-29T16-46-41_12824647925702204722/log0.smt
+OK CURRENT tenderlink/formal/results/retention-combined-diagnostics/_apalache-out/server/2026-11-29T16-46-41_12824647925702204722/run.txt
+OK CURRENT tenderlink/formal/results/retention-combined-diagnostics/server/2026-11-29T16-13-23_10793187409306347875/detailed.log
+OK CURRENT tenderlink/formal/results/retention-combined-diagnostics/server/2026-11-29T16-13-23_10793187409306347875/log0.smt
+OK CURRENT tenderlink/formal/results/retention-combined-diagnostics/server/2026-11-29T16-13-23_10793187409306347875/run.txt
+OK CURRENT tenderlink/formal/results/retention-combined-diagnostics/server/2026-11-29T16-14-05_18101862756829459553/detailed.log
+OK CURRENT tenderlink/formal/results/retention-combined-diagnostics/server/2026-11-29T16-14-05_18101862756829459553/log0.smt
+OK CURRENT tenderlink/formal/results/retention-combined-diagnostics/server/2026-11-29T16-14-05_18101862756829459553/run.txt
+OK CURRENT tenderlink/formal/results/retention-combined-diagnostics/server/2026-11-29T16-14-48_6936943650438705500/detailed.log
+OK CURRENT tenderlink/formal/results/retention-combined-diagnostics/server/2026-11-29T16-14-48_6936943650438705500/log0.smt
+OK CURRENT tenderlink/formal/results/retention-combined-diagnostics/server/2026-11-29T16-14-48_6936943650438705500/run.txt
+OK CURRENT tenderlink/formal/results/retention-combined-environment.log
+OK CURRENT tenderlink/formal/results/retention-combined-initial-source.qnt
+OK CURRENT tenderlink/formal/results/retention-combined-leaf-base.log
+OK CURRENT tenderlink/formal/results/retention-combined-leaf-controls.log
+OK CURRENT tenderlink/formal/results/retention-combined-leaf-preservation.log
+OK CURRENT tenderlink/formal/results/retention-combined-leaf-typecheck.log
+OK CURRENT tenderlink/formal/results/retention-combined-leaf-witnesses.log
+OK CURRENT tenderlink/formal/results/retention-combined-preservation-final.log
+OK CURRENT tenderlink/formal/results/retention-combined-preservation-initial.log
+OK CURRENT tenderlink/formal/results/retention-combined-preservation.log
+OK CURRENT tenderlink/formal/results/retention-combined-projection-final.log
+OK CURRENT tenderlink/formal/results/retention-combined-small-controls.log
+OK CURRENT tenderlink/formal/results/retention-combined-small-typecheck.log
+OK CURRENT tenderlink/formal/results/retention-combined-small-witnesses.log
+OK CURRENT tenderlink/formal/results/retention-combined-tests-typecheck-final.log
+OK CURRENT tenderlink/formal/results/retention-combined-tests-typecheck.log
+OK CURRENT tenderlink/formal/results/retention-combined-typecheck-final.log
+OK CURRENT tenderlink/formal/results/retention-combined-typecheck.log
+OK CURRENT tenderlink/formal/results/retention-combined-witnesses-final.log
+OK CURRENT tenderlink/formal/results/retention-combined-witnesses-import-error.log
+OK CURRENT tenderlink/formal/results/retention-combined-witnesses.log
+OK CURRENT tenderlink/formal/retention_combined_leaf.qnt
+OK CURRENT tenderlink/formal/retention_combined_leaf_tests.qnt
+OK CURRENT tenderlink/formal/RETENTION_COMBINED.md
+OK CURRENT tenderlink/formal/retention_combined.qnt
+OK CURRENT tenderlink/formal/retention_combined_small.qnt
+OK CURRENT tenderlink/formal/retention_combined_small_tests.qnt
+OK CURRENT tenderlink/formal/retention_combined_tests.qnt
+OK CURRENT tenderlink/formal/retention.qnt
+MANIFEST_PASS entries=64
+
+MANIFEST tenderlink/formal/results/retention-monitor-sha256.txt
+OK CURRENT tenderlink/formal/retention.qnt
+OK CURRENT tenderlink/formal/retention_combined_leaf.qnt
+OK CURRENT tenderlink/formal/retention_combined_small.qnt
+OK CURRENT tenderlink/formal/retention_combined_monitor.qnt
+OK CURRENT tenderlink/formal/RETENTION_MONITOR.md
+OK CURRENT tenderlink/formal/results/retention-monitor-environment.log
+OK CURRENT tenderlink/formal/results/retention-monitor-final-checks.log
+OK CURRENT tenderlink/formal/results/retention-monitor-full-closure.log
+OK CURRENT tenderlink/formal/results/retention-monitor-full-existing-tests.log
+OK CURRENT tenderlink/formal/results/retention-monitor-full-tests.log
+OK CURRENT tenderlink/formal/results/retention-monitor-precommit.log
+OK CURRENT tenderlink/formal/results/retention-monitor-server-1.log
+OK CURRENT tenderlink/formal/results/retention-monitor-server-1-stop.log
+OK CURRENT tenderlink/formal/results/retention-monitor-server-2-identity.log
+OK CURRENT tenderlink/formal/results/retention-monitor-server-2.log
+OK CURRENT tenderlink/formal/results/retention-monitor-server-2-stop.log
+OK CURRENT tenderlink/formal/results/retention-monitor-small-base.log
+OK CURRENT tenderlink/formal/results/retention-monitor-small-closure.log
+OK CURRENT tenderlink/formal/results/retention-monitor-small-existing-tests.log
+OK CURRENT tenderlink/formal/results/retention-monitor-small-negative-control.log
+OK CURRENT tenderlink/formal/results/retention-monitor-small-tests.log
+OK CURRENT tenderlink/formal/results/retention-monitor-typecheck.log
+OK CURRENT tenderlink/formal/results/retention-monitor-wf-correspondence.log
+OK CURRENT tenderlink/formal/results/retention-monitor-diagnostics/server/2026-11-29T16-59-34_15640894187876539056/detailed.log
+OK CURRENT tenderlink/formal/results/retention-monitor-diagnostics/server/2026-11-29T16-59-34_15640894187876539056/log0.smt
+OK CURRENT tenderlink/formal/results/retention-monitor-diagnostics/server/2026-11-29T16-59-34_15640894187876539056/run.txt
+OK CURRENT tenderlink/formal/results/retention-monitor-small-diagnostics/server/2026-11-29T17-10-25_9799997259012993984/detailed.log
+OK CURRENT tenderlink/formal/results/retention-monitor-small-diagnostics/server/2026-11-29T17-10-25_9799997259012993984/log0.smt
+OK CURRENT tenderlink/formal/results/retention-monitor-small-diagnostics/server/2026-11-29T17-10-25_9799997259012993984/log1.smt
+OK CURRENT tenderlink/formal/results/retention-monitor-small-diagnostics/server/2026-11-29T17-10-25_9799997259012993984/log2.smt
+OK CURRENT tenderlink/formal/results/retention-monitor-small-diagnostics/server/2026-11-29T17-10-25_9799997259012993984/MCviolation1.out
+OK CURRENT tenderlink/formal/results/retention-monitor-small-diagnostics/server/2026-11-29T17-10-25_9799997259012993984/MCviolation.out
+OK CURRENT tenderlink/formal/results/retention-monitor-small-diagnostics/server/2026-11-29T17-10-25_9799997259012993984/run.txt
+OK CURRENT tenderlink/formal/results/retention-monitor-small-diagnostics/server/2026-11-29T17-10-25_9799997259012993984/violation1.itf.json
+OK CURRENT tenderlink/formal/results/retention-monitor-small-diagnostics/server/2026-11-29T17-10-25_9799997259012993984/violation1.json
+OK CURRENT tenderlink/formal/results/retention-monitor-small-diagnostics/server/2026-11-29T17-10-25_9799997259012993984/violation1.tla
+OK CURRENT tenderlink/formal/results/retention-monitor-small-diagnostics/server/2026-11-29T17-10-25_9799997259012993984/violation.itf.json
+OK CURRENT tenderlink/formal/results/retention-monitor-small-diagnostics/server/2026-11-29T17-10-25_9799997259012993984/violation.json
+OK CURRENT tenderlink/formal/results/retention-monitor-small-diagnostics/server/2026-11-29T17-10-25_9799997259012993984/violation.tla
+MANIFEST_PASS entries=39
+
+MANIFEST tenderlink/formal/results/retention-sha256.txt
+OK CURRENT retention.qnt
+OK CURRENT retention_tests.qnt
+OK CURRENT retention_pool.qnt
+OK CURRENT retention_callbacks.qnt
+OK CURRENT retention_run.sh
+OK HISTORICAL 92e573491 RETENTION.md
+OK CURRENT results/retention-body-induction.log
+OK CURRENT results/retention-callback-induction.log
+OK CURRENT results/retention-cert-induction.log
+OK CURRENT results/retention-environment.log
+OK CURRENT results/retention-induction-initial.log
+OK CURRENT results/retention-induction.log
+OK CURRENT results/retention-sampling-initial.log
+OK CURRENT results/retention-sampling.log
+OK CURRENT results/retention-tests-initial.log
+OK CURRENT results/retention-tests.log
+OK CURRENT results/retention-tests-typecheck.log
+OK CURRENT results/retention-typecheck.log
+OK CURRENT ../src/d28.rs
+OK CURRENT ../src/d28/core.rs
+OK CURRENT ../src/d28/recovery.rs
+OK CURRENT ../src/d28/durable.rs
+OK CURRENT ../src/d28/runtime.rs
+OK CURRENT ../D28-PROOF.md
+MANIFEST_PASS entries=24
+
+MANIFEST tenderlink/formal/results/retention-unbounded-sha256.txt
+OK CURRENT retention_unbounded_pool.lean
+OK CURRENT retention_unbounded_callbacks.lean
+OK CURRENT RETENTION.md
+OK CURRENT results/retention-unbounded-pool.log
+OK CURRENT results/retention-unbounded-callbacks.log
+OK CURRENT results/retention-unbounded-environment.log
+OK CURRENT results/retention-unbounded-toolchain-sha256.txt
+OK CURRENT results/retention-sha256.txt
+MANIFEST_PASS entries=8
+
+MANIFEST tenderlink/formal/results/retention-unbounded-toolchain-sha256.txt
+OK CURRENT /var/tmp/d28-unbounded-20261129/tenderlink/formal/results/unbounded-toolchain/lean-4.19.0-linux/bin/lean
+OK CURRENT /var/tmp/d28-unbounded-20261129/tenderlink/formal/results/unbounded-toolchain/lean-4.19.0-linux/lib/lean/libleanshared.so
+OK CURRENT /var/tmp/d28-unbounded-20261129/tenderlink/formal/results/unbounded-toolchain/lean-4.19.0-linux/lib/lean/libleanshared_1.so
+OK CURRENT /var/tmp/d28-unbounded-20261129/tenderlink/formal/results/unbounded-toolchain/lean-4.19.0-linux/lib/lean/Init.olean
+OK CURRENT /var/tmp/d28-unbounded-20261129/tenderlink/formal/results/unbounded-toolchain/lean-4.19.0-linux/lib/lean/Std.olean
+MANIFEST_PASS entries=5
+
+MANIFEST tenderlink/formal/results/rx-timeout-pins.sha256
+OK CURRENT tenderlink/src/d28.rs
+OK CURRENT tenderlink/src/d28/core.rs
+OK CURRENT tenderlink/src/d28/recovery.rs
+OK CURRENT tenderlink/formal/correspondence_check.py
+OK CURRENT tenderlink/formal/rx_timeout_check.py
+OK CURRENT tenderlink/formal/rx_timeout.rs.in
+OK CURRENT tenderlink/formal/rx_timeout.lean
+OK CURRENT tenderlink/formal/RX_TIMEOUT.md
+OK CURRENT tenderlink/formal/results/rx-timeout-check-complete.log
+OK CURRENT tenderlink/formal/results/rx-timeout-lean-integrated.log
+OK CURRENT tenderlink/formal/results/rx-timeout-development.log
+OK CURRENT tenderlink/formal/results/rx-timeout-provenance.log
+MANIFEST_PASS entries=12
+
+MANIFEST tenderlink/formal/results/signing-order-SHA256SUMS
+OK CURRENT tenderlink/formal/signing_order.py
+OK CURRENT tenderlink/formal/signing_order.rs.in
+OK CURRENT tenderlink/formal/SIGNING_ORDER.md
+OK CURRENT tenderlink/formal/results/signing-order-generated.rs
+OK CURRENT tenderlink/formal/results/signing-order-extraction.json
+OK CURRENT tenderlink/formal/results/signing-order-extraction-tests.log
+OK CURRENT tenderlink/formal/results/signing-order-initial.log
+OK CURRENT tenderlink/formal/results/signing-order-reachability-detail.log
+OK CURRENT tenderlink/formal/results/signing-order-failures-detail.log
+OK CURRENT tenderlink/formal/results/machine-arithmetic-tool-provenance.json
+OK CURRENT tenderlink/src/d28.rs
+MANIFEST_PASS entries=11
+
+MANIFEST tenderlink/formal/results/storage-layout-SHA256SUMS
+OK CURRENT tenderlink/formal/STORAGE_LAYOUT.md
+OK CURRENT tenderlink/formal/storage_layout.py
+OK CURRENT tenderlink/formal/storage_layout.rs.in
+OK CURRENT tenderlink/formal/results/storage-layout-extraction-tests.log
+OK CURRENT tenderlink/formal/results/storage-layout-flush-fixed-layout.log
+OK CURRENT tenderlink/formal/results/storage-layout-flush-initial.log
+OK CURRENT tenderlink/formal/results/storage-layout-flush-no-allocation.log
+OK CURRENT tenderlink/formal/results/storage-layout-proofs-box-metrics.log
+OK CURRENT tenderlink/formal/results/storage-layout-proofs-core.log
+OK CURRENT tenderlink/formal/results/storage-layout-proofs-initial.log
+OK CURRENT tenderlink/formal/results/storage-layout-proofs.log
+OK CURRENT tenderlink/formal/results/storage-layout-semantic-assertions.log
+OK CURRENT tenderlink/formal/results/storage-layout-tool-environment.log
+OK CURRENT tenderlink/formal/results/storage-layout-extraction.json
+OK CURRENT tenderlink/formal/results/storage-layout-generated.rs
+OK CURRENT tenderlink/src/d28/durable.rs
+OK CURRENT tenderlink/src/d28.rs
+OK CURRENT tenderlink/formal/results/machine-arithmetic-tool-provenance.json
+MANIFEST_PASS entries=18
+
+MANIFEST tenderlink/formal/results/validity-evidence.sha256
+OK CURRENT tenderlink/formal/results/validity-audit.log
+OK CURRENT tenderlink/formal/results/validity-elaboration-failed.log
+OK CURRENT tenderlink/formal/results/validity-final-check.log
+OK CURRENT tenderlink/formal/results/validity-first-check.log
+OK CURRENT tenderlink/formal/results/validity-focused-check.log
+OK CURRENT tenderlink/formal/results/validity-positive-check.log
+MANIFEST_PASS entries=6
+
+MANIFEST tenderlink/formal/results/validity-source.sha256
+OK CURRENT tenderlink/formal/validity_unbounded.lean
+OK CURRENT tenderlink/formal/VALIDITY.md
+OK CURRENT tenderlink/formal/unbounded.lean
+OK CURRENT tenderlink/formal/unbounded_protocol.lean
+MANIFEST_PASS entries=4
+
+MANIFEST tenderlink/formal/results/validity-toolchain.sha256
+OK CURRENT /var/tmp/d28-unbounded-20261129/tenderlink/formal/results/unbounded-toolchain/lean-4.19.0-linux/bin/lean
+MANIFEST_PASS entries=1
+
+MANIFEST tenderlink/formal/results/weighted-arithmetic-sha256.txt
+OK CURRENT weighted_arithmetic.qnt
+OK CURRENT WEIGHTED_ARITHMETIC.md
+OK CURRENT results/weighted-arithmetic-unbounded.log
+OK CURRENT results/weighted-arithmetic-withoutFaultControl.log
+OK CURRENT results/weighted-arithmetic-strictAvailabilityControl.log
+OK CURRENT results/weighted-arithmetic-unboundedDomainControl.log
+OK CURRENT results/weighted-arithmetic-tests.log
+MANIFEST_PASS entries=7
+
+FINAL_SCOPED_MANIFEST_INTEGRATION_PASS {'manifests': 28, 'entries': 476, 'historical': 18, 'original_tool_path': 1}
+EXTENDED_SHA256SUMS intentionally checked separately after final integration outputs are closed.

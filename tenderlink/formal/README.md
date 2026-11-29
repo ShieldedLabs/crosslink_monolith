@@ -5,16 +5,72 @@ This directory checks the bounded Tenderlink D28 implementation introduced on
 `e1ccfcd53` (before these formal-only additions). It does **not** model or prove
 STP. No production consensus or transport code is changed here.
 
-**The claim is conditional safety of explicit abstractions, not “total safety”
-of the Rust node.** Exhaustive finite-state checks and induction are different
-from random simulation, and none is a machine-checked Rust refinement proof.
-The kernel has full safety induction for two- and three-round instances, plus
-complete two-round state graphs; see [KERNEL.md](KERNEL.md) for exact domains/results.
-The durability model has exhaustive results for its smaller domain only; see
-[DURABILITY.md](DURABILITY.md). The commands below reproduce the checks rather
-than asking a reader to trust a prose verdict.
+**The protocol abstractions have substantially stronger safety proofs now, but
+the current node is not certified “totally safe.”** Quint is used for finite
+models, induction, exhaustive checking, deterministic witnesses, and simulation;
+Lean removes important round/value/roster/height bounds; Kani checks selected
+unchanged Rust slices at production integer widths. None is a whole-node Rust,
+backend, host, or cryptography refinement proof.
 
-## Observed results — 2026-11-29
+**Start with [ASSUMPTIONS.md](ASSUMPTIONS.md)** for the exact safety claims,
+minimal structural premises, operational requirements, and remaining duties.
+[HOST_AUDIT.md](HOST_AUDIT.md) and the independent
+[HOST_REVIEW.md](HOST_REVIEW.md) document two consequential host-side findings:
+
+1. **Snapshot/stake views can disagree after pruning.** Published read state can
+   still know a removed side-chain snapshot, while stake lookup uses newer writer
+   state. Missing stakes are treated as empty and can select the previous roster.
+   The source-level precondition failure is established; its wrong-roster effect
+   is conditional on admitting the corresponding valid certified decision. A
+   complete network fork has **not** been demonstrated.
+2. **An active signer can use ephemeral authority storage while retaining its
+   identity.** Startup does not force that key into observer mode. Related recovery
+   guidance can discard the signer store while retaining the key. These violate a
+   universal durable-authority premise; no conflicting signatures were generated.
+
+The formal-only changes do **not** repair these findings. Default persistent
+storage is not implicated merely by the ephemeral-setting finding. Global
+physical-key/signing-scope ownership remains an explicit operational contract.
+
+## Extended investigation — completed checks
+
+| Evidence | Result and exact claim boundary |
+|---|---|
+| Lean fixed-height agreement | **PASS** for arbitrary natural rounds, arbitrary values and finite weighted rosters; weighted honest intersection is proved from finite sums. Includes certificates observed at different times in one execution. [UNBOUNDED.md](UNBOUNDED.md) |
+| Lean adversary-model coverage | **PASS** exact simulation from arbitrary outsider updates/deleted evidence to the all-votes completion, with explicit cumulative compromised-key classification. The cumulative fault bound is still required; a simultaneous-only fault bound is insufficient. [ADVERSARY_MODEL.md](ADVERSARY_MODEL.md) |
+| Lean authorization and chain composition | **PASS** for node-local batched authorization barriers and arbitrary-height prefix-authenticated deterministic configuration changes. Actual-signature composition corollaries independently checked. The concrete Rust-to-legal-continuation mapping remains open. [COMPOSITION.md](COMPOSITION.md), [PROOF_REVIEW.md](PROOF_REVIEW.md) |
+| Lean external validity | **PASS** for a separate valid-only-PC wrapper with sound application judgments. Embedding preserves agreement; a checked abstract control shows agreement can hold while a body is invalid if judgments are unsound. Host judgment correctness remains unproved. [VALIDITY.md](VALIDITY.md) |
+| Quint durable-authority induction | **PASS** with **two competing nonnil values**, two heights, two rounds, two vote kinds; base/preservation/implication for the broad model and the separately fenced authorization wrapper. The larger three-height/three-round attempt timed out and is not a pass. [DURABILITY.md](DURABILITY.md) |
+| Lean bounded-current-image durability | **PASS** with arbitrary natural heights/rounds, direct monotone jumps, arbitrary value type and execution length. Derives authorization/signature/publication non-equivocation and durable lock origin/coverage from operational rules; physical storage and full Rust refinement remain outside the proof. [DURABILITY_UNBOUNDED.md](DURABILITY_UNBOUNDED.md) |
+| Quint/Lean retention and callback lifetime | **PASS** finite pool/callback inductions; Lean generic pool preservation and unbounded-height/generation callback identity, including all exported tags and overlapping retained acquisitions. Logical pool lemmas are not a whole-node memory bound. [RETENTION.md](RETENTION.md) |
+| Combined retained-state induction | **NOT PROVED.** Full/reduced real-initialization checks and deterministic witnesses/monitor controls pass. Full and reduced preservation attempts timed out or were interrupted; even the reduced monitor completed only one of 19 compiled transition alternatives. Implication-to-original-safety remains unchecked. Artificial monitor failures start outside the candidate and are not protocol counterexamples. [RETENTION_COMBINED.md](RETENTION_COMBINED.md), [RETENTION_MONITOR.md](RETENTION_MONITOR.md) |
+| Unbounded weighted arithmetic | **PASS** in Quint/SMT and independently from finite sums in Lean. Honest quorum intersection, not strict honest-quorum availability, is the safety premise. [WEIGHTED_ARITHMETIC.md](WEIGHTED_ARITHMETIC.md) |
+| Production-width Rust slices | **13/13 Kani harnesses PASS**, independently rerun, with default overflow/memory/unwinding checks. Four extraction-integrity tests pass. Some structures are bounded to four members; crypto/provenance/storage shims are explicit. [MACHINE_ARITHMETIC.md](MACHINE_ARITHMETIC.md) |
+| Source-extracted guard/frame comparisons | **PASS** for the documented finite domains, plus four Quint transition-monitor tests and 1,000 sampled model traces. This is not full Rust refinement. [CORRESPONDENCE.md](CORRESPONDENCE.md) |
+| Original detailed-model induction | **NOT PROVED.** Real-initialization and 12 deterministic witness/relation tests pass; complete preservation did not finish. The explicit arbitrary-state generator and frozen TLA elaborations are retained, with no correspondence predicate added as an action guard. This does not cover the permissive-validity extension or all Rust executions. [DETAIL_REFINEMENT.md](DETAIL_REFINEMENT.md) |
+| Evidence/provenance bridge | **10 general Lean lemmas PASS** for authenticated row replacement/pruning, distinct-signer historical certificates, exact-header justification and the PV guard bridge. Source premises are audited, not globally proved. The audit also isolates legacy-key admission and detailed-model coverage qualifications. [EVIDENCE_AUDIT.md](EVIDENCE_AUDIT.md) |
+| Permissive validity extension | **52 deterministic cases, 2,000 sampled traces and 2,400 replayed-decision-prefix continuations PASS**. False Invalid and additional same-ID Valid propagation preserve original safety/transition assertions in these runs. The unconditioned samples reached no decisions; every continuation replays a real abstract decision first. The original 400 are in [PERMISSIVE_VALIDITY.md](PERMISSIVE_VALIDITY.md); another 1,000 per configuration use seeds 292911/292912 and 100 subsequent transitions (`results/continuations-extra-equal.log`, `results/continuations-extra-weighted.log`). Tests/sampling, not induction or Rust refinement. |
+| Post-drive RX-timeout bridge | **PASS** for an unbounded metadata proof and composed finite checks of unchanged Rust merge/drive/timeout control. Own-column occupancy, row alignment and complete Rust execution correspondence remain explicit duties. [RX_TIMEOUT.md](RX_TIMEOUT.md) |
+| Storage layout and flush control | **7/7 Kani harnesses PASS**: all-x86_64-`usize` image-size/region arithmetic, cache and poison predicates; optional flush-control checks use a fixed valid `(1,1)` layout and explicit codec/backend mocks. The all-limits flush attempt timed out. [STORAGE_LAYOUT.md](STORAGE_LAYOUT.md) |
+| Source-extracted signing order | **6/6 Kani harnesses PASS**, independently rerun, plus three extraction tests. New signer invocations follow a full fence and use the exact durable intent; terminal-error continuations stop within the explicit public-call adapter. Backend, recovery provenance and actual caller composition remain separate duties. [SIGNING_ORDER.md](SIGNING_ORDER.md) |
+| Public-call source audit | **24 public Engine entrypoints** inventoried; ordinary terminal-error, monotone-round, synchronous retirement-fence and prior-PV-before-PC paths reviewed. Textual drift checks pass, but this is not a mechanized control-flow proof. [PUBLIC_API_AUDIT.md](PUBLIC_API_AUDIT.md) |
+| Final integrated Quint suite | **28 files typecheck; 195 deterministic case executions PASS** across the named configurations/encodings, including reachable decisions and deliberately broken abstract-rule/monitor controls. Elaboration and compact-generator self-tests also pass. These tests are not exhaustive model checking. `results/quint-final-integration.log`; exact counts and current-input checks in `results/final-counts-integration.log`. The earlier 101-case integration log is preserved separately. |
+| Independent proof review | Fresh Lean trust-0 builds and standard-axiom audits pass, including eight additional durable-history/publication witnesses and corollaries; no critical theorem hole found. All 42 signing-order assertion sites (66 harness instances) succeed. A further independent read-only Kani/RX scope review found no consequential overclaim or vacuity defect; it preserves the stub/structural boundaries and qualifies a minor check-count ordering ambiguity (`results/slice-proof-independent-review.log`). The concrete refinement obligation remains explicit. [PROOF_REVIEW.md](PROOF_REVIEW.md), [BOUNDARY_REVIEW.md](BOUNDARY_REVIEW.md), [DURABLE_REVIEW.md](DURABLE_REVIEW.md) |
+| Final Lean/Rust integration | **19 Lean modules PASS** with only the standard printed axiom closure; **389 Rust tests PASS, zero failures**, across 20 library/integration/doc-test targets. Eight existing ignored tests and the one excluded nonterminating legacy demo remain explicit. `results/lean-final-integration.log`, `results/rust-final-integration.log`, `results/rust-final-collection.log`. |
+
+Integration reruns are retained as `results/*integration*.log`. The final complete
+finite-graph rerun independently reproduced **4,132 + 439,704 agreement states** and
+**3,622,266 one-nonnil-value durability states**, with all queues empty; the scoped
+weighted-arithmetic check passed too (`results/finite-final-integration.log`). These
+are reruns of the original domains, not additional unique states or a two-value
+exhaustive durability result. TLC's fingerprint qualifications remain in the raw
+log. The owned checker processes were stopped and their port released.
+
+Completed, failed, timed-out, and historical runs are distinguished in the
+individual reports. The earlier results below remain evidence at their stated
+bounds; they are not silently upgraded into proofs of the full implementation.
+
+## Initial verification results — 2026-11-29
 
 | Check | Result and exact scope |
 |---|---|
@@ -27,7 +83,24 @@ than asking a reader to trust a prose verdict.
 | Rust default-feature regression suite | **PASS**, 389 tests; 8 existing ignored tests remain ignored, and the pre-existing nonterminating `tests::single_rt` demo is explicitly excluded. No production source or test modifications. |
 
 Raw output is retained in [`results/`](results/): induction obligations, graph
-counters, and test names. `sha256sum -c results/SHA256SUMS` checks model/source pins.
+counters, and test names. From this directory, `sha256sum -c
+results/EXTENDED_SHA256SUMS` checks the integrated current sources and rerun logs.
+The original `results/SHA256SUMS` remains a historical pin for commit `8e27c651f`:
+`durability.qnt` now has additional induction predicates/tests, and `package.json`
+has expanded commands. The original durability initializer, actions and safety
+predicate (lines 1–177) remain byte-identical; old results retain their old scope.
+Two later package manifests also intentionally pin historical report text:
+`retention-sha256.txt` pins `RETENTION.md` at `92e573491`, and
+`durability2-pins.sha256` pins `DURABILITY.md` at `2cb741a73`. Their current
+non-report entries and those historical report hashes were independently checked
+in `results/historical-pins-integration.log`; raw manifests were not rewritten.
+`adversary-pins.sha256` additionally names a worktree-local Lean executable and was
+checked from that toolchain's original checkout, recorded in
+`results/adversary-manifest-integration.log`. Initial direct manifest-check failures
+are retained rather than hidden. The final reconciliation verified **28 scoped
+manifests / 476 entries**, distinguishing the historical bytes and original tool
+path (`results/manifests-final-integration.log`). The current integrated manifest
+is the one to check in this checkout.
 The tools used were Quint **0.35.0**, Apalache **0.62.4** (including TLC), Rust
 evaluator **0.8.0**, Node **25.8.1**, and OpenJDK **25.0.2**. TLC uses state
 fingerprints; its reported collision estimates are in the logs. Tool correctness
@@ -53,39 +126,40 @@ sufficient deterministic termination assumption: useful proposal messages can
 keep disappearing while unrelated messages arrive. No liveness theorem or
 probabilistic delivery claim is made by these checks.
 
-## Other essential assumptions
+## Assumptions versus implementation duties
 
-1. **One authorized configuration per height.** Participants agree on actual
-   public keys, their positive integer weights, height, and signing namespace.
-   Byzantine weight is strictly less than one third of that total, not fewer
-   than one third of the participant count. The abstraction uses fixed faults;
-   it does not model adaptive key corruption or retired-key compromise.
-2. **Authentication and collision resistance.** Correct signatures cannot be
-   forged; a symbolic value ID cannot name two different bodies. Cryptographic
-   implementations, raw packet parsers, and signature validation are not proved
-   by declaring symbolic records. Selected Rust tests check that boundary.
-3. **Sound application validity.** A `Valid` verdict implies a valid value for
-   the agreed parent/application state. The detailed model has unknown, valid,
-   and invalid bodies. Its fixed validity predicate is an abstraction of the
-   host callback, not a proof of ledger validation.
-4. **Durable authority.** Recovery restores the last atomically committed whole
-   authority, not an earlier signed state or a mixture of configurations. Locks
-   and semantic signing choices cannot be rolled back. Signature *bytes* may
-   differ when re-signing the same semantic content.
-5. **No integer wraparound.** Round exhaustion stops progress. Rust checks
-   `3*total` on configuration construction and uses checked round/time arithmetic;
-   Quint integers themselves do not establish machine-integer safety.
+The categorized contract is in [ASSUMPTIONS.md](ASSUMPTIONS.md). In brief:
 
-These premises are weaker than reliable transport but stronger than “we can
-send messages.” Removing them changes the theorem, not just the test setup.
+- Agreement uses **honest quorum intersection**, one authenticated interpretation
+  of the height, and authentic semantically bound evidence. The conventional
+  strictly-below-one-third faulty-stake contract is sufficient, not the smallest
+  arithmetic condition for safety under a strict quorum. Historical evidence
+  requires a lifetime/cumulative key-history bound, not just a snapshot fault bound.
+- Crash-safe implementation additionally needs atomic, persistent, nonrollbackable
+  authority and one effective owner of each overlapping physical key/signing scope.
+- External validity additionally needs sound validation of the exact body against
+  the authorized parent; the agreement theorem alone does not establish validity.
+- Write-before-sign, legal lock transitions, valid-only signing, publication fences,
+  correct context reconstruction and fail-closed integer exhaustion are **duties to
+  prove about the implementation**, not outcomes to disguise as external axioms.
+
+These requirements are independent of transport reliability. Removing them changes
+the theorem, not merely the test setup.
 
 ## Models and what they establish
 
 | File | Scope | Deliberate boundary |
 |---|---|---|
 | `kernel.qnt` | Strict weighted quorums, actual signature provenance, signing once, arbitrary increasing rounds, nil, locking, older-polka justification, any-round decision-certificate agreement | Evidence can be used immediately once signed; no storage, proposers, or transport mechanics. This permissive abstraction includes more voting schedules than D28. |
-| `d28.qnt` | One current PV/PC column per signer, protected own columns, per-frame supported replacement, greatest-cut jump before merge, no future-vote accumulation, proposal slot/exact header identity, form A versus B, late VC, pending/old-round DEC, validity and completed-transition recovery | VC is value/round metadata, not a physical proposal/region allocator; timers may expire nondeterministically; raw verified groups are flattened at the admission boundary. |
-| `durability.qnt` | Separate volatile/durable images, intent/checkpoint/sign/publish cuts, crash, round/height retirement, precommit lock publication | Atomic image replacement is assumed, not proved. One generic vote kind plus PC; no proposal-body staging or quorum proof. |
+| `d28.qnt` | One current PV/PC column per signer, protected own columns, per-frame supported replacement, greatest-cut jump before merge, no future-vote accumulation, proposal slot/exact header identity, form A versus B, late VC, pending/old-round DEC, validity and completed-transition recovery | VC is metadata, not a physical allocator; groups are flattened. The original oracle requires both Valid and Invalid judgments to be correct and omits some same-ID validity propagation; historical results retain these restrictions. |
+| `permissive_validity*.qnt` | Additive false-negative and fresh-copy validity actions, unchanged safety/correspondence checks, reachable decision witnesses and seeded continuations | Corrected coverage for selected omissions, not exhaustive or inductive verification; physical aliasing, VC identity and tagged storage remain abstract. |
+| `durability.qnt`, `durability2*.qnt` | Separate volatile/durable images, intent/checkpoint/sign/publish cuts, crash, round/height retirement, precommit lock publication; two-value induction and separately fenced irreversible authority | Atomic image replacement is assumed, not proved. One generic vote kind plus PC; no proposal-body staging or quorum proof. |
+| `composition.qnt`, `correspondence.qnt` | Finite context-adoption skeleton and an unfiltered transition monitor on the detailed protocol model | The composition skeleton does not replace multi-round locking; monitor results are tests/sampling, not a complete refinement proof. |
+| `retention*.qnt` | Pool/reference and callback-lifetime lemmas plus combined retained-state model | Modular inductions are distinct from the combined model's sampling; neither proves physical storage or the whole allocator. |
+| `weighted_arithmetic.qnt` | Universal integer-mass quorum arithmetic, including strict versus non-strict fault boundaries | Mathematical sums, not Rust machine accumulators. |
+| `unbounded*.lean`, `composition_unbounded*.lean` | General weighted agreement, authorization/signature separation, node-local barriers, and authenticated cross-height composition | Explicit protocol/host interface; actual Rust-to-legal-continuation bridge remains open. |
+| `adversary_refinement.lean` | Exact completion simulation for arbitrary outsider changes, cross-time certificates and cumulative excluded-key classification | Real key-history classification, cumulative fault bounds and Rust event correspondence remain premises. |
+| `durability_unbounded.lean`, `retention_unbounded*.lean`, `validity_unbounded.lean` | General-domain signing-image, retained-reference, callback and external-validity theorems | Separate abstractions with their own premises, not automatically one combined whole-node theorem. |
 | `quorums.qnt` | WA1–WA5 arithmetic for every four-member weight assignment in `1..3`, every faulty set, and every pair of signer sets satisfying the fault premise | Finite arithmetic check; the general algebra below is not inferred from finite enumeration. |
 | `d28_tests.qnt`, `boundary_tests.qnt` | Reachable decisions, old DEC after crash/advance, retained pending validation, late VC without relock, exact form-A authorization, form-B handling, packet jumps, duplicates, nil, Byzantine proposer/invalid body, opaque signature identities | Deterministic tests show behaviors are reachable and specific rules distinguish inputs; they are not proofs over all schedules. |
 
@@ -149,8 +223,9 @@ strictly greater than `2W/3`.
   all decision certificates agree, including old certificates delivered late.
 
 This is the general conditional mathematical argument, following D28's source
-proof. Its unbounded quantifiers are **not** certified merely by the finite
-instances in this directory.
+proof. Its unbounded quantifiers are **not** certified by the finite instances;
+the separate checked Lean construction in [UNBOUNDED.md](UNBOUNDED.md) establishes
+that general abstract result.
 
 ## Correspondence to the Rust implementation
 
@@ -198,8 +273,8 @@ obligations, not a newly demonstrated implementation exploit.
 
 ## Run locally
 
-Requirements: Node >=18, Java >=21 for the pinned Apalache release, network
-access for the first pinned tool download. No testnet or deployed peers/devices
+Requirements: Node >=18, Python 3 for the elaboration self-tests, Java >=21 for
+the pinned Apalache release, and network access for the first pinned tool download. No testnet or deployed peers/devices
 are contacted. Some Rust regression tests use localhost STP; this is not an STP
 proof. Quint's evaluator and Apalache are cached under the user's tool cache.
 No global npm installation or system JVM change is necessary.
@@ -213,6 +288,10 @@ export PATH="$JAVA_HOME/bin:$PATH"
 export TMPDIR=/var/tmp  # /tmp was full on this host
 
 npm test                    # typechecking + positive/negative-control tests
+npm run test:continuations  # original 400 prefix continuations, NOT proof
+# Additional 2,000 prefix continuations (100 transitions after each real decision):
+./node_modules/.bin/quint test permissive_validity_continuations.qnt --main permissiveContinuationsEqual --match 'certifiedRandomContinuationTest$' --max-samples 1000 --seed 292911 --verbosity 1
+./node_modules/.bin/quint test permissive_validity_continuations.qnt --main permissiveContinuationsWeighted --match 'certifiedRandomContinuationTest$' --max-samples 1000 --seed 292912 --verbosity 1
 npm run verify:finite       # complete finite graphs + weighted arithmetic
 npm run verify:inductive    # three-round base/preservation/implication obligations
 npm run simulate            # seeded retained-evidence sampling, NOT proof
@@ -222,10 +301,12 @@ The finite graph checks use `tlc.json` (two workers, 3 GiB heap). They check all
 reachable states in their finite domains, not a depth-limited prefix. Apalache
 induction still has **finite round/value/roster domains** despite proving all
 execution lengths within them. Tool failure, timeout, or an unfinished graph is
-never a pass. The two-nonnil-value durability graph was not completed; only the
-nil/one-nonnil graph is reported exhaustive. That graph exercises nil/nonnil
-choice conflicts, but not relocking between two different nonnil values; the
-latter has a deterministic reachability test only. See [DURABILITY.md](DURABILITY.md).
+never a pass. The historical two-nonnil-value durability **state graph** was not
+completed; only the nil/one-nonnil graph is reported exhaustive. The extended
+investigation independently completed **induction with two competing nonnil
+values** at two heights/two rounds. The larger three-height/three-round induction
+attempt timed out. These are different result classes; see
+[DURABILITY.md](DURABILITY.md).
 
 Negative controls deliberately weaken **toy model** rules: forget the lock,
 sign before persistence, restore an old signing image, or split lock publication

@@ -1,0 +1,83 @@
+2026-11-29T15:45:35Z
+d8d729633748b187031dc5f83f151e2dc5947c1988bbf1389557d876159d0250  permissive_validity.qnt
+8107352b298c13291624b6b537b94e65c4f3be66faf0d9115fc20d1ae34cbc31  permissive_validity_tests.qnt
+e284d77e3e6bf995168a7c23a89f1db6e8d27a88ab9c7f754c540f7fd2df5144  permissive_validity_continuations.qnt
+
+> tenderlink-d28-formal@0.1.0 test:validity
+> quint test permissive_validity_tests.qnt --main permissiveValidityTests --max-samples 1 --seed 1 --verbosity 1 && quint test permissive_validity_tests.qnt --main permissiveValidityWeightedTests --max-samples 1 --seed 1 --verbosity 1
+
+
+  permissiveValidityTests
+    ok permissiveValidityTests::permissiveValidityCases::falseInvalidInitialReceiptVotesNilTest passed 1 test(s)
+    ok permissiveValidityTests::permissiveValidityCases::falseInvalidSlotCallbackVotesNilTest passed 1 test(s)
+    ok permissiveValidityTests::permissiveValidityCases::determinateSlotCallbackCannotOverrideTest passed 1 test(s)
+    ok permissiveValidityTests::permissiveValidityCases::determinateValidSlotCallbackCannotInvalidateTest passed 1 test(s)
+    ok permissiveValidityTests::permissiveValidityCases::exactDifferentHeaderUpgradesWithoutAdoptionTest passed 1 test(s)
+    ok permissiveValidityTests::permissiveValidityCases::futureHeaderUpgradesWithoutAdoptionTest passed 1 test(s)
+    ok permissiveValidityTests::permissiveValidityCases::futureHeaderDoesNotInventFormATest passed 1 test(s)
+    ok permissiveValidityTests::permissiveValidityCases::noCertificateDECIsDisabledTest passed 1 test(s)
+    ok permissiveValidityTests::permissiveValidityCases::falseInvalidPendingReceiptBlocksDecisionTest passed 1 test(s)
+    ok permissiveValidityTests::permissiveValidityCases::falseInvalidPendingCallbackBlocksDecisionTest passed 1 test(s)
+    ok permissiveValidityTests::permissiveValidityCases::determinatePendingCallbackCannotOverrideTest passed 1 test(s)
+    ok permissiveValidityTests::permissiveValidityCases::falseInvalidPendingThenSeparateValidCopyDecidesTest passed 1 test(s)
+    ok permissiveValidityTests::permissiveValidityCases::invalidPendingReceiptThenSeparateValidCopyDecidesTest passed 1 test(s)
+    ok permissiveValidityTests::permissiveValidityCases::existingPendingDECResolvesSlotWithoutAdoptingHeaderTest passed 1 test(s)
+    ok permissiveValidityTests::permissiveValidityCases::exactRetainedSlotInstallDoesNotDowngradeTest passed 1 test(s)
+    ok permissiveValidityTests::permissiveValidityCases::pendingValidCallbackResolvesInvalidSlotTest passed 1 test(s)
+    ok permissiveValidityTests::permissiveValidityCases::slotValidCallbackResolvesInvalidPendingTest passed 1 test(s)
+    ok permissiveValidityTests::permissiveValidityCases::falseInvalidRetainsLockThroughNilAndRecoveryTest passed 1 test(s)
+    ok permissiveValidityTests::permissiveValidityCases::oldHeaderUpgradesCurrentSlotWithoutAdoptionTest passed 1 test(s)
+    ok permissiveValidityTests::permissiveValidityCases::unrelatedValidBodyDoesNotResolveTest passed 1 test(s)
+    ok permissiveValidityTests::permissiveValidityCases::objectivelyInvalidBodyCannotReceiveValidTest passed 1 test(s)
+    ok permissiveValidityTests::permissiveValidityCases::objectivelyInvalidBodyCannotCallbackValidTest passed 1 test(s)
+    ok permissiveValidityTests::permissiveValidityCases::objectivelyInvalidBodyVotesNilAndCannotDecideTest passed 1 test(s)
+    ok permissiveValidityTests::permissiveValidityCases::futureAuthenticatedFormAResolvesButDoesNotAuthorizeSlotTest passed 1 test(s)
+    ok permissiveValidityTests::permissiveValidityCases::exactDECInstallValidCopyResolvesInvalidSlotTest passed 1 test(s)
+    ok permissiveValidityTests::permissiveValidityCases::falseInvalidAfterValidCannotDowngradeTest passed 1 test(s)
+
+  26 passing (4017ms)
+
+  permissiveValidityWeightedTests
+    ok permissiveValidityWeightedTests::permissiveValidityCases::falseInvalidInitialReceiptVotesNilTest passed 1 test(s)
+    ok permissiveValidityWeightedTests::permissiveValidityCases::falseInvalidSlotCallbackVotesNilTest passed 1 test(s)
+    ok permissiveValidityWeightedTests::permissiveValidityCases::determinateSlotCallbackCannotOverrideTest passed 1 test(s)
+    ok permissiveValidityWeightedTests::permissiveValidityCases::determinateValidSlotCallbackCannotInvalidateTest passed 1 test(s)
+    ok permissiveValidityWeightedTests::permissiveValidityCases::exactDifferentHeaderUpgradesWithoutAdoptionTest passed 1 test(s)
+    ok permissiveValidityWeightedTests::permissiveValidityCases::futureHeaderUpgradesWithoutAdoptionTest passed 1 test(s)
+    ok permissiveValidityWeightedTests::permissiveValidityCases::futureHeaderDoesNotInventFormATest passed 1 test(s)
+    ok permissiveValidityWeightedTests::permissiveValidityCases::noCertificateDECIsDisabledTest passed 1 test(s)
+    ok permissiveValidityWeightedTests::permissiveValidityCases::falseInvalidPendingReceiptBlocksDecisionTest passed 1 test(s)
+    ok permissiveValidityWeightedTests::permissiveValidityCases::falseInvalidPendingCallbackBlocksDecisionTest passed 1 test(s)
+    ok permissiveValidityWeightedTests::permissiveValidityCases::determinatePendingCallbackCannotOverrideTest passed 1 test(s)
+    ok permissiveValidityWeightedTests::permissiveValidityCases::falseInvalidPendingThenSeparateValidCopyDecidesTest passed 1 test(s)
+    ok permissiveValidityWeightedTests::permissiveValidityCases::invalidPendingReceiptThenSeparateValidCopyDecidesTest passed 1 test(s)
+    ok permissiveValidityWeightedTests::permissiveValidityCases::existingPendingDECResolvesSlotWithoutAdoptingHeaderTest passed 1 test(s)
+    ok permissiveValidityWeightedTests::permissiveValidityCases::exactRetainedSlotInstallDoesNotDowngradeTest passed 1 test(s)
+    ok permissiveValidityWeightedTests::permissiveValidityCases::pendingValidCallbackResolvesInvalidSlotTest passed 1 test(s)
+    ok permissiveValidityWeightedTests::permissiveValidityCases::slotValidCallbackResolvesInvalidPendingTest passed 1 test(s)
+    ok permissiveValidityWeightedTests::permissiveValidityCases::falseInvalidRetainsLockThroughNilAndRecoveryTest passed 1 test(s)
+    ok permissiveValidityWeightedTests::permissiveValidityCases::oldHeaderUpgradesCurrentSlotWithoutAdoptionTest passed 1 test(s)
+    ok permissiveValidityWeightedTests::permissiveValidityCases::unrelatedValidBodyDoesNotResolveTest passed 1 test(s)
+    ok permissiveValidityWeightedTests::permissiveValidityCases::objectivelyInvalidBodyCannotReceiveValidTest passed 1 test(s)
+    ok permissiveValidityWeightedTests::permissiveValidityCases::objectivelyInvalidBodyCannotCallbackValidTest passed 1 test(s)
+    ok permissiveValidityWeightedTests::permissiveValidityCases::objectivelyInvalidBodyVotesNilAndCannotDecideTest passed 1 test(s)
+    ok permissiveValidityWeightedTests::permissiveValidityCases::futureAuthenticatedFormAResolvesButDoesNotAuthorizeSlotTest passed 1 test(s)
+    ok permissiveValidityWeightedTests::permissiveValidityCases::exactDECInstallValidCopyResolvesInvalidSlotTest passed 1 test(s)
+    ok permissiveValidityWeightedTests::permissiveValidityCases::falseInvalidAfterValidCannotDowngradeTest passed 1 test(s)
+
+  26 passing (4799ms)
+
+> tenderlink-d28-formal@0.1.0 test:continuations
+> quint test permissive_validity_continuations.qnt --main permissiveContinuationsEqual --match 'certifiedRandomContinuationTest$' --max-samples 200 --seed 292901 --verbosity 1 && quint test permissive_validity_continuations.qnt --main permissiveContinuationsWeighted --match 'certifiedRandomContinuationTest$' --max-samples 200 --seed 292902 --verbosity 1
+
+
+  permissiveContinuationsEqual
+    ok permissiveContinuationsEqual::permissiveValidityContinuationCases::certifiedRandomContinuationTest passed 200 test(s)
+
+  1 passing (42839ms)
+
+  permissiveContinuationsWeighted
+    ok permissiveContinuationsWeighted::permissiveValidityContinuationCases::certifiedRandomContinuationTest passed 200 test(s)
+
+  1 passing (44727ms)
+PERMISSIVE_VALIDITY_INTEGRATION_PASS

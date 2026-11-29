@@ -1,0 +1,28 @@
+2026-11-29T16:13:04Z
+
+MANIFEST results/retention-sha256.txt
+retention.qnt: OK
+retention_tests.qnt: OK
+retention_pool.qnt: OK
+retention_callbacks.qnt: OK
+retention_run.sh: OK
+RETENTION.md: FAILED
+results/retention-body-induction.log: OK
+results/retention-callback-induction.log: OK
+results/retention-cert-induction.log: OK
+results/retention-environment.log: OK
+results/retention-induction-initial.log: OK
+results/retention-induction.log: OK
+results/retention-sampling-initial.log: OK
+results/retention-sampling.log: OK
+results/retention-tests-initial.log: OK
+results/retention-tests.log: OK
+results/retention-tests-typecheck.log: OK
+results/retention-typecheck.log: OK
+../src/d28.rs: OK
+../src/d28/core.rs: OK
+../src/d28/recovery.rs: OK
+../src/d28/durable.rs: OK
+../src/d28/runtime.rs: OK
+../D28-PROOF.md: OK
+sha256sum: WARNING: 1 computed checksum did NOT match
