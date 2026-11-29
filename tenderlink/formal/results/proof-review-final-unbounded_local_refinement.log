@@ -1,0 +1,6 @@
+'D28.Authorization.Local.OwnedStep.kernel' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Authorization.Local.Path.reachable' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Authorization.Local.barrier_frame' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Authorization.Local.invariant_step' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Authorization.Local.invariant' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Authorization.Local.published_agreement' depends on axioms: [propext, Classical.choice, Quot.sound]
