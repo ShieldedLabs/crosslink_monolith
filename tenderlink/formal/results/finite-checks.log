@@ -1,0 +1,247 @@
+
+> tenderlink-d28-formal@0.1.0 verify:finite
+> quint verify kernel.qnt --main kernel --backend tlc --invariant safety --tlc-config tlc.json --server-endpoint localhost:8894 && quint verify kernel.qnt --main uniformKernel --backend tlc --invariant safety --tlc-config tlc.json --server-endpoint localhost:8894 && quint verify durability.qnt --main durability_ok_nv1 --backend tlc --invariant Safety --tlc-config tlc.json --server-endpoint localhost:8894 && quint verify quorums.qnt --invariant weightedIntersection --max-steps 0 --server-endpoint localhost:8894
+
+[TLC] Compiling to TLA+ (via Apalache)...
+# Usage statistics is OFF. We care about your privacy.
+# If you want to help our project, consider enabling statistics with config --enable-stats=true.
+
+Output directory: /home/sam/dev/crosslink_monolith/tenderlink/formal/_apalache-out/server/2026-11-29T14-00-41_12016739634094025224
+# APALACHE version: 0.62.4 | build: 7954daf                       I@14:00:41.578
+Starting checker server on port 8894...                           I@14:00:41.584
+The Apalache server is running on port 8894. Press Ctrl-C to stop.
+Nov 29, 2026 2:00:44 PM com.google.protobuf.GeneratedMessage warnPre22Gencode
+WARNING: Vulnerable protobuf generated type in use: io.grpc.reflection.v1alpha.ServerReflectionRequest
+As of 2022/09/29 (release 21.7) makeExtensionsImmutable should not be called from protobuf gencode. If you are seeing this message, your gencode is vulnerable to a denial of service attack. You should regenerate your code using protobuf 25.6 or later. Use the latest version that meets your needs. However, if you understand the risks and wish to continue with vulnerable gencode, you can set the system property `-Dcom.google.protobuf.use_unsafe_pre22_gencode` on the command line to silence this warning. You also can set `-Dcom.google.protobuf.error_on_unsafe_pre22_gencode` to throw an error instead. See security vulnerability: https://github.com/protocolbuffers/protobuf/security/advisories/GHSA-h4h5-3hr4-j3g2
+PASS #0: SanyParser                                               I@14:00:44.750
+[TLC] Running TLC model checker...
+
+TLC2 Version 2026.11.29.130046
+Warning: Please run the Java VM, which executes TLC with a throughput optimized garbage collector, by passing the "-XX:+UseParallelGC" property.
+(Use the -nowarning option to disable this warning.)
+Running breadth-first search Model-Checking with fp 129 and seed 1853924664377393384 with 2 workers on 12 cores with 3072MB heap and 64MB offheap memory [pid: 3785105] (Linux 6.18.39-1-MANJARO amd64, Arch Linux 25.0.2 64bit, MSBDiskFPSet, DiskStateQueue).
+Parsing file /var/tmp/quint-tlc-Z00V1e/kernel.tla
+Parsing file /var/tmp/quint-tlc-Z00V1e/tlc-4410072441030147540/Integers.tla (jar:file:/home/sam/.quint/apalache-dist-0.62.4/apalache/lib/apalache.jar!/tla2sany/StandardModules/Integers.tla)
+Parsing file /var/tmp/quint-tlc-Z00V1e/tlc-4410072441030147540/Sequences.tla (jar:file:/home/sam/.quint/apalache-dist-0.62.4/apalache/lib/apalache.jar!/tla2sany/StandardModules/Sequences.tla)
+Parsing file /var/tmp/quint-tlc-Z00V1e/tlc-4410072441030147540/FiniteSets.tla (jar:file:/home/sam/.quint/apalache-dist-0.62.4/apalache/lib/apalache.jar!/tla2sany/StandardModules/FiniteSets.tla)
+Parsing file /var/tmp/quint-tlc-Z00V1e/tlc-4410072441030147540/TLC.tla (jar:file:/home/sam/.quint/apalache-dist-0.62.4/apalache/lib/apalache.jar!/tla2sany/StandardModules/TLC.tla)
+Parsing file /var/tmp/quint-tlc-Z00V1e/tlc-4410072441030147540/Apalache.tla (jar:file:/home/sam/.quint/apalache-dist-0.62.4/apalache/lib/apalache.jar!/tla2sany/StandardModules/Apalache.tla)
+Parsing file /var/tmp/quint-tlc-Z00V1e/tlc-4410072441030147540/Variants.tla (jar:file:/home/sam/.quint/apalache-dist-0.62.4/apalache/lib/apalache.jar!/tla2sany/StandardModules/Variants.tla)
+Parsing file /var/tmp/quint-tlc-Z00V1e/tlc-4410072441030147540/_TLCTrace.tla (jar:file:/home/sam/.quint/apalache-dist-0.62.4/apalache/lib/apalache.jar!/tla2sany/StandardModules/_TLCTrace.tla)
+Parsing file /var/tmp/quint-tlc-Z00V1e/tlc-4410072441030147540/Naturals.tla (jar:file:/home/sam/.quint/apalache-dist-0.62.4/apalache/lib/apalache.jar!/tla2sany/StandardModules/Naturals.tla)
+Parsing file /var/tmp/quint-tlc-Z00V1e/tlc-4410072441030147540/TLCExt.tla (jar:file:/home/sam/.quint/apalache-dist-0.62.4/apalache/lib/apalache.jar!/tla2sany/StandardModules/TLCExt.tla)
+Semantic processing of module Naturals
+Semantic processing of module Integers
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module Apalache
+Semantic processing of module Variants
+Semantic processing of module TLCExt
+Semantic processing of module _TLCTrace
+Semantic processing of module kernel
+Linting of module Apalache
+Linting of module Variants
+Linting of module TLCExt
+Linting of module _TLCTrace
+Linting of module kernel
+Starting... (2026-11-29 14:00:46)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-11-29 14:00:46.
+Model checking completed. No error has been found.
+  Estimates of the probability that TLC did not check all reachable states
+  because two distinct states had the same fingerprint:
+  calculated (optimistic):  val = 2.3E-12
+14529 states generated, 4132 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 11.
+The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 8 and the 95th percentile is 3).
+Finished in 01s at (2026-11-29 14:00:47)
+
+[ok] No violation found (1954ms).
+[TLC] Compiling to TLA+ (via Apalache)...
+# Usage statistics is OFF. We care about your privacy.
+# If you want to help our project, consider enabling statistics with config --enable-stats=true.
+
+Output directory: /home/sam/dev/crosslink_monolith/tenderlink/formal/_apalache-out/server/2026-11-29T14-00-50_834943981436543331
+# APALACHE version: 0.62.4 | build: 7954daf                       I@14:00:50.397
+Starting checker server on port 8894...                           I@14:00:50.402
+The Apalache server is running on port 8894. Press Ctrl-C to stop.
+Nov 29, 2026 2:00:52 PM com.google.protobuf.GeneratedMessage warnPre22Gencode
+WARNING: Vulnerable protobuf generated type in use: io.grpc.reflection.v1alpha.ServerReflectionRequest
+As of 2022/09/29 (release 21.7) makeExtensionsImmutable should not be called from protobuf gencode. If you are seeing this message, your gencode is vulnerable to a denial of service attack. You should regenerate your code using protobuf 25.6 or later. Use the latest version that meets your needs. However, if you understand the risks and wish to continue with vulnerable gencode, you can set the system property `-Dcom.google.protobuf.use_unsafe_pre22_gencode` on the command line to silence this warning. You also can set `-Dcom.google.protobuf.error_on_unsafe_pre22_gencode` to throw an error instead. See security vulnerability: https://github.com/protocolbuffers/protobuf/security/advisories/GHSA-h4h5-3hr4-j3g2
+PASS #0: SanyParser                                               I@14:00:53.488
+[TLC] Running TLC model checker...
+
+TLC2 Version 2026.11.29.130054
+Warning: Please run the Java VM, which executes TLC with a throughput optimized garbage collector, by passing the "-XX:+UseParallelGC" property.
+(Use the -nowarning option to disable this warning.)
+Running breadth-first search Model-Checking with fp 111 and seed -1563215337474209170 with 2 workers on 12 cores with 3072MB heap and 64MB offheap memory [pid: 3785319] (Linux 6.18.39-1-MANJARO amd64, Arch Linux 25.0.2 64bit, MSBDiskFPSet, DiskStateQueue).
+Parsing file /var/tmp/quint-tlc-RNQw0s/uniformKernel.tla
+Parsing file /var/tmp/quint-tlc-RNQw0s/tlc-3992931109586598833/Integers.tla (jar:file:/home/sam/.quint/apalache-dist-0.62.4/apalache/lib/apalache.jar!/tla2sany/StandardModules/Integers.tla)
+Parsing file /var/tmp/quint-tlc-RNQw0s/tlc-3992931109586598833/Sequences.tla (jar:file:/home/sam/.quint/apalache-dist-0.62.4/apalache/lib/apalache.jar!/tla2sany/StandardModules/Sequences.tla)
+Parsing file /var/tmp/quint-tlc-RNQw0s/tlc-3992931109586598833/FiniteSets.tla (jar:file:/home/sam/.quint/apalache-dist-0.62.4/apalache/lib/apalache.jar!/tla2sany/StandardModules/FiniteSets.tla)
+Parsing file /var/tmp/quint-tlc-RNQw0s/tlc-3992931109586598833/TLC.tla (jar:file:/home/sam/.quint/apalache-dist-0.62.4/apalache/lib/apalache.jar!/tla2sany/StandardModules/TLC.tla)
+Parsing file /var/tmp/quint-tlc-RNQw0s/tlc-3992931109586598833/Apalache.tla (jar:file:/home/sam/.quint/apalache-dist-0.62.4/apalache/lib/apalache.jar!/tla2sany/StandardModules/Apalache.tla)
+Parsing file /var/tmp/quint-tlc-RNQw0s/tlc-3992931109586598833/Variants.tla (jar:file:/home/sam/.quint/apalache-dist-0.62.4/apalache/lib/apalache.jar!/tla2sany/StandardModules/Variants.tla)
+Parsing file /var/tmp/quint-tlc-RNQw0s/tlc-3992931109586598833/_TLCTrace.tla (jar:file:/home/sam/.quint/apalache-dist-0.62.4/apalache/lib/apalache.jar!/tla2sany/StandardModules/_TLCTrace.tla)
+Parsing file /var/tmp/quint-tlc-RNQw0s/tlc-3992931109586598833/Naturals.tla (jar:file:/home/sam/.quint/apalache-dist-0.62.4/apalache/lib/apalache.jar!/tla2sany/StandardModules/Naturals.tla)
+Parsing file /var/tmp/quint-tlc-RNQw0s/tlc-3992931109586598833/TLCExt.tla (jar:file:/home/sam/.quint/apalache-dist-0.62.4/apalache/lib/apalache.jar!/tla2sany/StandardModules/TLCExt.tla)
+Semantic processing of module Naturals
+Semantic processing of module Integers
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module Apalache
+Semantic processing of module Variants
+Semantic processing of module TLCExt
+Semantic processing of module _TLCTrace
+Semantic processing of module uniformKernel
+Linting of module Apalache
+Linting of module Variants
+Linting of module TLCExt
+Linting of module _TLCTrace
+Linting of module uniformKernel
+Starting... (2026-11-29 14:00:54)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-11-29 14:00:55.
+Progress(9) at 2026-11-29 14:00:58: 77 508 states generated (77 508 s/min), 19 685 distinct states found (19 685 ds/min), 11 813 states left on queue.
+Progress(15) at 2026-11-29 14:01:58: 1 807 156 states generated (1 729 648 s/min), 396 009 distinct states found (376 324 ds/min), 63 278 states left on queue.
+Model checking completed. No error has been found.
+  Estimates of the probability that TLC did not check all reachable states
+  because two distinct states had the same fingerprint:
+  calculated (optimistic):  val = 3.9E-8
+  based on the actual fingerprints:  val = 2.2E-9
+2059657 states generated, 439704 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 16.
+The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 12 and the 95th percentile is 3).
+Finished in 01min 13s at (2026-11-29 14:02:08)
+
+[ok] No violation found (74101ms).
+[TLC] Compiling to TLA+ (via Apalache)...
+# Usage statistics is OFF. We care about your privacy.
+# If you want to help our project, consider enabling statistics with config --enable-stats=true.
+
+Output directory: /home/sam/dev/crosslink_monolith/tenderlink/formal/_apalache-out/server/2026-11-29T14-02-11_14110219335111370087
+# APALACHE version: 0.62.4 | build: 7954daf                       I@14:02:11.530
+Starting checker server on port 8894...                           I@14:02:11.540
+The Apalache server is running on port 8894. Press Ctrl-C to stop.
+Nov 29, 2026 2:02:13 PM com.google.protobuf.GeneratedMessage warnPre22Gencode
+WARNING: Vulnerable protobuf generated type in use: io.grpc.reflection.v1alpha.ServerReflectionRequest
+As of 2022/09/29 (release 21.7) makeExtensionsImmutable should not be called from protobuf gencode. If you are seeing this message, your gencode is vulnerable to a denial of service attack. You should regenerate your code using protobuf 25.6 or later. Use the latest version that meets your needs. However, if you understand the risks and wish to continue with vulnerable gencode, you can set the system property `-Dcom.google.protobuf.use_unsafe_pre22_gencode` on the command line to silence this warning. You also can set `-Dcom.google.protobuf.error_on_unsafe_pre22_gencode` to throw an error instead. See security vulnerability: https://github.com/protocolbuffers/protobuf/security/advisories/GHSA-h4h5-3hr4-j3g2
+PASS #0: SanyParser                                               I@14:02:14.696
+[TLC] Running TLC model checker...
+
+TLC2 Version 2026.11.29.130216
+Warning: Please run the Java VM, which executes TLC with a throughput optimized garbage collector, by passing the "-XX:+UseParallelGC" property.
+(Use the -nowarning option to disable this warning.)
+Running breadth-first search Model-Checking with fp 103 and seed -1011655535453187840 with 2 workers on 12 cores with 3072MB heap and 64MB offheap memory [pid: 3786808] (Linux 6.18.39-1-MANJARO amd64, Arch Linux 25.0.2 64bit, MSBDiskFPSet, DiskStateQueue).
+Parsing file /var/tmp/quint-tlc-fc68yz/durability_ok_nv1.tla
+Parsing file /var/tmp/quint-tlc-fc68yz/tlc-5824403840855197397/Integers.tla (jar:file:/home/sam/.quint/apalache-dist-0.62.4/apalache/lib/apalache.jar!/tla2sany/StandardModules/Integers.tla)
+Parsing file /var/tmp/quint-tlc-fc68yz/tlc-5824403840855197397/Sequences.tla (jar:file:/home/sam/.quint/apalache-dist-0.62.4/apalache/lib/apalache.jar!/tla2sany/StandardModules/Sequences.tla)
+Parsing file /var/tmp/quint-tlc-fc68yz/tlc-5824403840855197397/FiniteSets.tla (jar:file:/home/sam/.quint/apalache-dist-0.62.4/apalache/lib/apalache.jar!/tla2sany/StandardModules/FiniteSets.tla)
+Parsing file /var/tmp/quint-tlc-fc68yz/tlc-5824403840855197397/TLC.tla (jar:file:/home/sam/.quint/apalache-dist-0.62.4/apalache/lib/apalache.jar!/tla2sany/StandardModules/TLC.tla)
+Parsing file /var/tmp/quint-tlc-fc68yz/tlc-5824403840855197397/Apalache.tla (jar:file:/home/sam/.quint/apalache-dist-0.62.4/apalache/lib/apalache.jar!/tla2sany/StandardModules/Apalache.tla)
+Parsing file /var/tmp/quint-tlc-fc68yz/tlc-5824403840855197397/Variants.tla (jar:file:/home/sam/.quint/apalache-dist-0.62.4/apalache/lib/apalache.jar!/tla2sany/StandardModules/Variants.tla)
+Parsing file /var/tmp/quint-tlc-fc68yz/tlc-5824403840855197397/_TLCTrace.tla (jar:file:/home/sam/.quint/apalache-dist-0.62.4/apalache/lib/apalache.jar!/tla2sany/StandardModules/_TLCTrace.tla)
+Parsing file /var/tmp/quint-tlc-fc68yz/tlc-5824403840855197397/Naturals.tla (jar:file:/home/sam/.quint/apalache-dist-0.62.4/apalache/lib/apalache.jar!/tla2sany/StandardModules/Naturals.tla)
+Parsing file /var/tmp/quint-tlc-fc68yz/tlc-5824403840855197397/TLCExt.tla (jar:file:/home/sam/.quint/apalache-dist-0.62.4/apalache/lib/apalache.jar!/tla2sany/StandardModules/TLCExt.tla)
+Semantic processing of module Naturals
+Semantic processing of module Integers
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module Apalache
+Semantic processing of module Variants
+Semantic processing of module TLCExt
+Semantic processing of module _TLCTrace
+Semantic processing of module durability_ok_nv1
+Linting of module Apalache
+Linting of module Variants
+Linting of module TLCExt
+Linting of module _TLCTrace
+Linting of module durability_ok_nv1
+Starting... (2026-11-29 14:02:16)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-11-29 14:02:17.
+Progress(17) at 2026-11-29 14:02:20: 488 802 states generated (488 802 s/min), 168 110 distinct states found (168 110 ds/min), 55 684 states left on queue.
+Progress(28) at 2026-11-29 14:03:20: 9 180 583 states generated (8 691 781 s/min), 2 657 365 distinct states found (2 489 255 ds/min), 326 894 states left on queue.
+Model checking completed. No error has been found.
+  Estimates of the probability that TLC did not check all reachable states
+  because two distinct states had the same fingerprint:
+  calculated (optimistic):  val = 2.1E-6
+  based on the actual fingerprints:  val = 2.1E-7
+14447746 states generated, 3622266 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 36.
+The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 6 and the 95th percentile is 3).
+Finished in 01min 38s at (2026-11-29 14:03:55)
+
+[ok] No violation found (98822ms).
+# Usage statistics is OFF. We care about your privacy.
+# If you want to help our project, consider enabling statistics with config --enable-stats=true.
+
+Output directory: /home/sam/dev/crosslink_monolith/tenderlink/formal/_apalache-out/server/2026-11-29T14-03-56_2609715861857238422
+# APALACHE version: 0.62.4 | build: 7954daf                       I@14:03:56.644
+Starting checker server on port 8894...                           I@14:03:56.650
+The Apalache server is running on port 8894. Press Ctrl-C to stop.
+Nov 29, 2026 2:03:59 PM com.google.protobuf.GeneratedMessage warnPre22Gencode
+WARNING: Vulnerable protobuf generated type in use: io.grpc.reflection.v1alpha.ServerReflectionRequest
+As of 2022/09/29 (release 21.7) makeExtensionsImmutable should not be called from protobuf gencode. If you are seeing this message, your gencode is vulnerable to a denial of service attack. You should regenerate your code using protobuf 25.6 or later. Use the latest version that meets your needs. However, if you understand the risks and wish to continue with vulnerable gencode, you can set the system property `-Dcom.google.protobuf.use_unsafe_pre22_gencode` on the command line to silence this warning. You also can set `-Dcom.google.protobuf.error_on_unsafe_pre22_gencode` to throw an error instead. See security vulnerability: https://github.com/protocolbuffers/protobuf/security/advisories/GHSA-h4h5-3hr4-j3g2
+PASS #0: SanyParser                                               I@14:03:59.971
+PASS #1: TypeCheckerSnowcat                                       I@14:04:00.734
+ > Running Snowcat .::.                                           I@14:04:00.734
+ > Your types are purrfect!                                       I@14:04:01.149
+ > All expressions are typed                                      I@14:04:01.150
+PASS #2: ConfigurationPass                                        I@14:04:01.151
+  > Set the initialization predicate to q::init                   I@14:04:01.155
+  > Set the transition predicate to q::step                       I@14:04:01.156
+  > Set an invariant to q::inv                                    I@14:04:01.157
+PASS #3: DesugarerPass                                            I@14:04:01.164
+  > Desugaring...                                                 I@14:04:01.164
+PASS #4: InlinePass                                               I@14:04:01.179
+Leaving only relevant operators: CInitPrimed, q::init, q::initPrimed, q::inv, q::step I@14:04:01.180
+PASS #5: TemporalPass                                             I@14:04:01.259
+  > Rewriting temporal operators...                               I@14:04:01.259
+  > No temporal property specified, nothing to encode             I@14:04:01.259
+PASS #6: InlinePass                                               I@14:04:01.259
+Leaving only relevant operators: CInitPrimed, q::init, q::initPrimed, q::inv, q::step I@14:04:01.260
+PASS #7: PrimingPass                                              I@14:04:01.276
+  > Introducing q::initPrimed for q::init'                        I@14:04:01.280
+PASS #8: VCGen                                                    I@14:04:01.283
+  > Producing verification conditions from the invariant q::inv   I@14:04:01.284
+  > VCGen produced 1 verification condition(s)                    I@14:04:01.296
+PASS #9: PreprocessingPass                                        I@14:04:01.304
+  > Before preprocessing: unique renaming                         I@14:04:01.304
+ > Applying standard transformations:                             I@14:04:01.315
+  > PrimePropagation                                              I@14:04:01.316
+  > Desugarer                                                     I@14:04:01.323
+  > UniqueRenamer                                                 I@14:04:01.330
+  > Normalizer                                                    I@14:04:01.365
+  > SetMembershipSimplifier                                       I@14:04:01.373
+  > Keramelizer                                                   I@14:04:01.383
+  > After preprocessing: UniqueRenamer                            I@14:04:01.396
+PASS #10: TransitionFinderPass                                    I@14:04:01.419
+  > Found 1 initializing transitions                              I@14:04:01.449
+  > Found 1 transitions                                           I@14:04:01.449
+  > No constant initializer                                       I@14:04:01.450
+  > Applying unique renaming                                      I@14:04:01.452
+PASS #11: OptimizationPass                                        I@14:04:01.463
+ > Applying optimizations:                                        I@14:04:01.471
+  > ConstSimplifier                                               I@14:04:01.472
+  > ExprOptimizer                                                 I@14:04:01.485
+  > SetMembershipSimplifier                                       I@14:04:01.497
+  > ConstSimplifier                                               I@14:04:01.504
+PASS #12: AnalysisPass                                            I@14:04:01.517
+ > Marking skolemizable existentials and sets to be expanded...   I@14:04:01.521
+  > Skolemization                                                 I@14:04:01.522
+  > Expansion                                                     I@14:04:01.523
+  > Remove unused let-in defs                                     I@14:04:01.529
+ > Running analyzers...                                           I@14:04:01.537
+  > Introduced expression grades                                  I@14:04:01.544
+PASS #13: BoundedChecker                                          I@14:04:01.544
+State 0: Checking 1 state invariants                              I@14:04:02.057
+State 0: state invariant 0 holds.                                 I@14:04:03.101
+Step 0: picking a transition out of 1 transition(s)               I@14:04:03.110
+The outcome is: NoError                                           I@14:04:03.116
+[ok] No violation found (7161ms).
+You may increase --max-steps.
+Use --verbosity to produce more (or less) output.

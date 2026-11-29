@@ -15,7 +15,7 @@ module durability {
   const MAX_H: int
   const MAX_R: int
   const NV: int
-  // Negative-control switches (toy bugs). Both false = the D28 discipline.
+  // Negative-control switches (toy bugs). All false = the D28 discipline.
   const SKIP_WRITE_BEFORE_SIGN: bool   // sign from the volatile intent only
   const ALLOW_ROLLBACK: bool           // crash may restore an older image
   const SPLIT_LOCK_WRITE: bool         // precommit intent and lock not atomic

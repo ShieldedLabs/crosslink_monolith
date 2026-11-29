@@ -1,0 +1,5 @@
+node_modules/
+_quint-eval-cache/
+.apalache/
+_apalache-out/
+.tmp/

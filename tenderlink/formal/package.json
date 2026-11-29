@@ -1,0 +1,16 @@
+{
+  "name": "tenderlink-d28-formal",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Local safety verification of the bounded D28 consensus abstraction above transport",
+  "scripts": {
+    "typecheck": "quint typecheck d28.qnt && quint typecheck d28_tests.qnt && quint typecheck boundary_tests.qnt && quint typecheck kernel.qnt && quint typecheck durability.qnt && quint typecheck quorums.qnt",
+    "test": "npm run typecheck && quint test d28_tests.qnt --main d28_tests --max-samples 1 --seed 1 --verbosity 1 && quint test d28_tests.qnt --main heavy_tests --max-samples 1 --seed 1 --verbosity 1 && quint test boundary_tests.qnt --max-samples 1 --seed 1 --verbosity 1 && quint test quorums.qnt --max-samples 1 --seed 1 --verbosity 1 && quint test kernel.qnt --main kernel --max-samples 1 --seed 1 --verbosity 1 && quint test kernel.qnt --main justifiedKernel --max-samples 1 --seed 1 --verbosity 1 && quint test kernel.qnt --main brokenLockKernel --max-samples 1 --seed 1 --verbosity 1 && quint test durability.qnt --main durability_ok --max-samples 1 --seed 1 --verbosity 1 && quint test durability.qnt --main durability_nowbs --max-samples 1 --seed 1 --verbosity 1 && quint test durability.qnt --main durability_rollback --max-samples 1 --seed 1 --verbosity 1 && quint test durability.qnt --main durability_splitlock --max-samples 1 --seed 1 --verbosity 1",
+    "verify:inductive": "quint verify kernel.qnt --main justifiedKernel --inductive-invariant fullInductive --invariant agreement --server-endpoint localhost:8893",
+    "verify:finite": "quint verify kernel.qnt --main kernel --backend tlc --invariant safety --tlc-config tlc.json --server-endpoint localhost:8894 && quint verify kernel.qnt --main uniformKernel --backend tlc --invariant safety --tlc-config tlc.json --server-endpoint localhost:8894 && quint verify durability.qnt --main durability_ok_nv1 --backend tlc --invariant Safety --tlc-config tlc.json --server-endpoint localhost:8894 && quint verify quorums.qnt --invariant weightedIntersection --max-steps 0 --server-endpoint localhost:8894",
+    "simulate": "quint run d28.qnt --main equal4 --step fullStep --invariant safety --max-samples 1000 --max-steps 150 --n-threads 2 --seed 2801 --verbosity 1 && quint run d28.qnt --main weighted4 --step fullStep --invariant safety --max-samples 1000 --max-steps 150 --n-threads 2 --seed 2802 --verbosity 1 && quint run d28.qnt --main boundary4 --step fullStep --invariant safety --max-samples 3000 --max-steps 150 --n-threads 2 --seed 2803 --verbosity 1 && quint run d28.qnt --main heavy4 --step fullStep --invariant safety --max-samples 500 --max-steps 150 --n-threads 2 --seed 2804 --verbosity 1 && quint run d28.qnt --main alone --step fullStep --invariant safety --max-samples 500 --max-steps 150 --n-threads 2 --seed 2805 --verbosity 1"
+  },
+  "devDependencies": {
+    "@informalsystems/quint": "0.35.0"
+  }
+}

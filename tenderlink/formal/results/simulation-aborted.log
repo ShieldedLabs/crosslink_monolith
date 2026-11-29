@@ -1,0 +1,10 @@
+
+> tenderlink-d28-formal@0.1.0 simulate
+> quint run d28.qnt --main equal4 --step fullStep --invariant safety --max-samples 1000 --max-steps 150 --n-threads 2 --seed 2801 --verbosity 1 && quint run d28.qnt --main weighted4 --step fullStep --invariant safety --max-samples 1000 --max-steps 150 --n-threads 2 --seed 2802 --verbosity 1 && quint run d28.qnt --main boundary4 --step fullStep --invariant safety --max-samples 3000 --max-steps 150 --n-threads 2 --seed 2803 --verbosity 1 && quint run d28.qnt --main heavy4 --step fullStep --invariant safety --max-samples 500 --max-steps 150 --n-threads 2 --seed 2804 --verbosity 1 && quint run d28.qnt --main alone --step fullStep --invariant safety --max-samples 500 --max-steps 150 --n-threads 2 --seed 2805 --verbosity 1
+
+[ok] No violation found (120359ms at 8 traces/second).
+Use --seed=0x2c21b5 --backend=rust to reproduce.
+[ok] No violation found (112412ms at 9 traces/second).
+Use --seed=0x2c21b5 --backend=rust to reproduce.
+[ok] No violation found (276283ms at 11 traces/second).
+Use --seed=0x84b5c3 --backend=rust to reproduce.
