@@ -1,0 +1,199 @@
+{
+  "extraction": [
+    {
+      "source": "tenderlink/src/d28.rs",
+      "marker": "pub fn quorum(",
+      "line": 223,
+      "lines": 3,
+      "sha256": "7726aae156aad7e1fe944604ad20e939d2e768d8aa9f758d9468d866939d6c68"
+    },
+    {
+      "source": "tenderlink/src/d28.rs",
+      "marker": "pub fn witness(",
+      "line": 226,
+      "lines": 3,
+      "sha256": "3ff17bd356d96fc8f59314a40a5f3343d1036d0c0d4a7cc35480fe085ad8b2ac"
+    },
+    {
+      "source": "tenderlink/src/d28.rs",
+      "marker": "fn check_round(",
+      "line": 195,
+      "lines": 7,
+      "sha256": "283acfbdd84dfcdf25171a1ddfb2fc2de20698e8903aaa998867a090989fdea5"
+    },
+    {
+      "source": "tenderlink/src/d28.rs",
+      "marker": "fn valid_id(",
+      "line": 202,
+      "lines": 3,
+      "sha256": "6ef2f0f9e290a66fcb98eb2414af0a7720af8487afc05309fe8ea8f611ed863c"
+    },
+    {
+      "source": "tenderlink/src/d28.rs",
+      "marker": "fn build(",
+      "line": 116,
+      "lines": 63,
+      "sha256": "df671919e623be3ec6e87617ad20c7444fec9fc654b931236a923e558d20c81f"
+    },
+    {
+      "source": "tenderlink/src/d28.rs",
+      "marker": "pub enum Status {",
+      "line": 415,
+      "lines": 5,
+      "sha256": "92f679673360c1a820c6ed1d8b3f374598a9c60c24d85f730482e4531a73b287"
+    },
+    {
+      "source": "tenderlink/src/d28.rs",
+      "marker": "pub enum Step {",
+      "line": 505,
+      "lines": 7,
+      "sha256": "d8bfa6dfd7baf60c0c93796ff0e489aa8c754c69c216b70f271c6b72a9c46864"
+    },
+    {
+      "source": "tenderlink/src/d28/core.rs",
+      "marker": "let choice = self.d().slot.and_then(|s|",
+      "line": 644,
+      "lines": 19,
+      "sha256": "b2854e555d3508646d0c8869d79822a4295fad3ccf490ac4c389dc604d7a5e0d"
+    },
+    {
+      "source": "tenderlink/src/d28/core.rs",
+      "marker": "if matches!(step, Step::Prevote | Step::Precommit)",
+      "line": 672,
+      "lines": 45,
+      "sha256": "378205bb20fc8ee94d00d9182aa8657065ae46b78889d31f001d1921d5b61000"
+    },
+    {
+      "source": "tenderlink/src/d28.rs",
+      "snippet": "p.valid_round.is_none_or(|r| r < p.round)",
+      "occurrences": 1,
+      "line": 392,
+      "sha256": "e392e51c7386eeb466c5717bab577a87a4bb181282d23737609b289065eeb64a"
+    },
+    {
+      "source": "tenderlink/src/d28.rs",
+      "marker": "pub struct Member {",
+      "line": 46,
+      "lines": 4,
+      "sha256": "91e8f924e75b50e7547e817b0b6e2612af1e9c6e7e4cdce99a256737b7069298"
+    },
+    {
+      "source": "tenderlink/src/d28.rs",
+      "marker": "pub struct Timeouts {",
+      "line": 51,
+      "lines": 8,
+      "sha256": "a62a89fd42e1bb2151b3096481e2964a55eca049a539caaaf0b874b21c2f643b"
+    },
+    {
+      "source": "tenderlink/src/d28.rs",
+      "marker": "fn at(self, kind: usize, r: Round)",
+      "line": 60,
+      "lines": 9,
+      "sha256": "9df2e47db65949d74340121a16ac53dd8f2407f02e8f717d8556430f057bb4b9"
+    },
+    {
+      "source": "tenderlink/src/d28.rs",
+      "marker": "pub enum VoteKind {",
+      "line": 235,
+      "lines": 5,
+      "sha256": "51bc63214cc25721901ee77084863128b977b607476d639f9da54b5ad52a2f5c"
+    },
+    {
+      "source": "tenderlink/src/d28.rs",
+      "marker": "pub struct VoteContent {",
+      "line": 246,
+      "lines": 7,
+      "sha256": "484139c1724abd399ad9fdc3c94a41c354dd5a07c3296965b82ed219f7d94c92"
+    },
+    {
+      "source": "tenderlink/src/d28/chain.rs",
+      "marker": "pub(super) fn vote_bytes(",
+      "line": 17,
+      "lines": 19,
+      "sha256": "8072d892ec72d555dbf1645ae4b2692b56120a7e20fee49374a6ed8174ae91a0"
+    },
+    {
+      "source": "librustzcash/zcash_primitives/src/bft.rs",
+      "marker": "pub fn to_bytes(&self) -> [u8; 76]",
+      "line": 1372,
+      "lines": 13,
+      "sha256": "c7096685feaffcaea534b8d35360715c51e7d6e23def57c5d6ba30e77d69abd8"
+    },
+    {
+      "source": "librustzcash/zcash_primitives/src/bft.rs",
+      "marker": "pub fn from_bytes(bytes: &[u8; 76]) -> Vote",
+      "line": 1386,
+      "lines": 17,
+      "sha256": "88fa59c442c95ba4c9fe47b1899609a790f48178ea4d3200f4790223f6fa351d"
+    },
+    {
+      "source": "tenderlink/src/d28.rs",
+      "marker": "pub enum CertKind {",
+      "line": 421,
+      "lines": 7,
+      "sha256": "24981a9e78c8720a87e682b38635583f6c6d7ce94e23da301f1db916603b0393"
+    },
+    {
+      "source": "tenderlink/src/d28.rs",
+      "marker": "pub enum Votes<'a> {",
+      "line": 429,
+      "lines": 4,
+      "sha256": "9b3572c23c0d886b69d8eb8de89499760f92b04210b6344cd1cdb3fe60f8b533"
+    },
+    {
+      "source": "tenderlink/src/d28.rs",
+      "marker": "impl<'a> Votes<'a> {",
+      "line": 433,
+      "lines": 24,
+      "sha256": "2f1a0617f50116cfed02c136180f851f9e68bba1b51d0f225e09bfc1c1fb3080"
+    },
+    {
+      "source": "tenderlink/src/d28.rs",
+      "marker": "pub struct Group<'a> {",
+      "line": 458,
+      "lines": 4,
+      "sha256": "81c0f68294e5a138d139660a0af3ef879f5aea361eb39fa703fbeb10cd200dea"
+    },
+    {
+      "source": "tenderlink/src/d28/core.rs",
+      "marker": "fn group_valid_with_outer(",
+      "line": 9,
+      "lines": 40,
+      "sha256": "579afb103b7cb2cec74b57f9bb1790bfae7e963a876e4b1afab5006929c04ce7"
+    },
+    {
+      "source": "tenderlink/src/d28/chain.rs",
+      "snippet": "pub const MAX_ROUND: Round = 0x7fff_ffff;",
+      "occurrences": 1,
+      "line": 15,
+      "sha256": "4a97231070a261b46592f37b50a20e8f7d7cb510deb0dfbffe52be77ef89b250"
+    },
+    {
+      "source": "tenderlink/src/d28/core.rs",
+      "snippet": "r.checked_add(1).ok_or(Error::Exhausted)?",
+      "occurrences": 2,
+      "line": 380,
+      "sha256": "050c4a24c0595b009f45b4ff4bdad1effbd2b6d34773bb2f5a0c538958961ba7"
+    },
+    {
+      "source": "tenderlink/src/d28/core.rs",
+      "snippet": "d.next_generation = d.next_generation.checked_add(1).ok_or(Error::Exhausted)?;",
+      "occurrences": 1,
+      "line": 472,
+      "sha256": "b08598d2663e10330883e6659f78681e0230366fb3535b36edcc207444000216"
+    }
+  ],
+  "constructor_prefix_sha256": "a5506b5b095ee6c0a133f300ec87e225cd7a511dc65d29fdc3573f4505a1a601",
+  "template_sha256": {
+    "machine_arithmetic_harness.rs": "667cb2e7c1e1b50e664e29031dfb32a01cfa707c26b581fba1557dc3403ff60d",
+    "machine_arithmetic_guards.rs": "a73b87085457dae68f07290aa5a52332b602e9f24fbfd6f1b11d6325009aacad"
+  },
+  "source_sha256": {
+    "tenderlink/src/d28.rs": "6f4327316b86f5080aa06d1d97b037a99550f527995abb8b834f632145cc276c",
+    "tenderlink/src/d28/chain.rs": "8454022c053fb8a4bef1972a655ce487206ab891ec5c0a2a9a61a364125977f2",
+    "librustzcash/zcash_primitives/src/bft.rs": "ab315924a641a2bd8455fd542c52c8fc4cc2567db11b47848bbe678526d05bae",
+    "tenderlink/src/d28/core.rs": "74ff512da6e706038f0edf568d6db76523612d4e50ea21e772f7fd68f1cd75e8"
+  },
+  "generated_sha256": "a203f4ce5e694853d682196c0f813f4657acd203096d63508a371854f38c8b5a",
+  "glue": "machine_arithmetic_harness.rs; constructor truncated after checks; key validation overapproximated"
+}
