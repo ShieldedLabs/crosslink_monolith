@@ -32,6 +32,14 @@ is changed.
   It does not prove preservation of the remaining candidate clauses. The
   phase-masked State0 check is not counted as preservation evidence. Both owned
   groups were cleaned and leaders reaped (`direct-full-callback-part/`).
+* **Direct full output-part preservation TIMEOUT / PARTIAL**, 300s client
+  budget, 19:13:48–19:18:53Z. Raw VCGen1, one initializer and all19 transitions
+  were accepted; ten State1 invariant checks held and the eleventh was unfinished.
+  There is no terminal `NoError` and no completed output-component theorem.
+  Cleanup reaped both leaders and left no live group members
+  (`direct-full-output-part/`). The batch shell alone was paused between the
+  completed callback query and this query for a coordinator's memory-lock hold;
+  no active query or proof predicate was paused/changed. No timing claim is made.
 * **Direct small all-action closure TIMEOUT / PARTIAL**, 900s client budget,
   18:35:19–18:50:24Z, not a completed proof. One arbitrary initializer, all19
   transition alternatives and one VC were accepted. The phase-masked State0
@@ -42,7 +50,10 @@ is changed.
   (`direct-small-closure/`).
 
 A timeout, resource stop, interrupted query or unchecked obligation is not a
-pass. Further completed conjunct/projection outcomes are listed separately.
+pass. Full candidate preservation remains open: finite shape, reference coherence,
+tag-image consistency, output/image/intent coherence, and working/durable order
+have no complete conjunct-preservation receipt. Completing callback preservation
+alone does not establish induction or reachable-state callback safety.
 
 The small instance has height `{0}`, rounds `0..1`, generations `1..3`, ghost
 birth clock `0..3`, all three body positions, all four certificate regions,
@@ -202,7 +213,12 @@ race while reporting no live group members; the final runner waits explicitly
 and treats an unreaped leader as cleanup failure. These are runner checks, not
 model proof obligations. Metadata's client-zero `PASS` label is not
 alone a certificate: raw VCGen, invariant checks and terminal `NoError` must
-independently support each result counted above.
+independently support each result counted above. The final independent cleanup
+audit (`final-cleanup-audit.json`, 19:19:53Z) finds every recorded owned
+server/client PID and batch shell absent, no live owned process-group members,
+and no listener on dedicated port8942. Maximum sampled owned RSS across all
+sampled runs was 2,808,096 KiB; the first historical-small projection was not
+RSS-sampled. The output-part timeout peaked at 2,177,364 KiB over151 samples.
 
 The first historical-small projection used the same capped environment and
 port8942 with a 590-second client budget and an explicitly owned server, before
@@ -211,8 +227,8 @@ Its exact command/environment/tool/source hashes are retained in
 `historical-small-projection-command.json`; total owned RSS was not sampled for
 that first run. Subsequent runs use the reusable runner and retain RSS samples.
 
-The complete final rerun (`final-validation-after-phase.log`) passes all seven
-file typechecks, all31 Quint fixtures, six generator tests and five cleanup tests.
+The complete final rerun (`final-validation-complete.log`) passes all seven
+file typechecks, all31 Quint fixtures, seven generator tests and five cleanup tests.
 The scoped deterministic/encoding suite can be reproduced with:
 
 ```sh
