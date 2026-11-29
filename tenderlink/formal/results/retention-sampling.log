@@ -1,0 +1,4 @@
+[ok] No violation found (125284ms at 80 traces/second).
+Use --seed=0x19b16f7 --backend=rust to reproduce.
+
+EXIT=0
