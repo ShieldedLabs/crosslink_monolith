@@ -1,0 +1,6 @@
+{
+  "utc": "2026-11-29T19:25:49.482897+00:00",
+  "worktree": "/var/tmp/crosslink-428-followup-20261129-detail",
+  "owned_apalache_jvms": [],
+  "note": "Owned means this worktree cwd plus Java/apalache.jar; no other worktree processes were touched."
+}
