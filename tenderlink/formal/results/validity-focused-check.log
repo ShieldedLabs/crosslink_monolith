@@ -1,0 +1,20 @@
++ ulimit -v 4194304
++ lean=/var/tmp/d28-unbounded-20261129/tenderlink/formal/results/unbounded-toolchain/lean-4.19.0-linux/bin/lean
++ root=/var/tmp/d28-composition-20261129/tenderlink/formal/results/validity-private
++ export LEAN_PATH=/var/tmp/d28-composition-20261129/tenderlink/formal/results/validity-private
++ LEAN_PATH=/var/tmp/d28-composition-20261129/tenderlink/formal/results/validity-private
++ date -u +%FT%TZ
+2026-11-29T14:58:06Z
++ /var/tmp/d28-unbounded-20261129/tenderlink/formal/results/unbounded-toolchain/lean-4.19.0-linux/bin/lean -t0 -j2 --root=/var/tmp/d28-composition-20261129/tenderlink/formal -o /var/tmp/d28-composition-20261129/tenderlink/formal/results/validity-private/validity_unbounded.olean /var/tmp/d28-composition-20261129/tenderlink/formal/validity_unbounded.lean
+'D28.Validity.CheckedStep.kernelStep' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Validity.CheckedReachable.kernelReachable' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Validity.provenance_step' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Validity.pc_provenance' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Validity.sound_pc_valid' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Validity.certificate_valid_of_sound_witness' does not depend on any axioms
+'D28.Validity.certificate_valid' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Validity.weighted_certificate_valid' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Validity.checked_agreement' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Validity.behavior_reachable' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Validity.Tests.arbitrary_round_valid_certificate' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Validity.Tests.agreement_without_validity' depends on axioms: [propext, Classical.choice, Quot.sound]
