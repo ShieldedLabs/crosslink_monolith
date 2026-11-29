@@ -1,6 +1,7 @@
 use std::path::Path;
 
-use zcash_primitives::bft::{finalizer_key_from_seed, FinalizerAddress, PubKeyID};
+use zcash_primitives::bft::{FinalizerAddress, PubKeyID};
+use zebra_crosslink::test_format::test_finalizer_key;
 use zebra_chain::parameters::{SlashForkConfig, SlashForkSchedule};
 use zebrad::config::ZebradConfig;
 
@@ -9,7 +10,7 @@ const ACTIVATION_HEIGHT: u64 = 20_736;
 const CERTIFICATE_HEIGHT: u64 = 10;
 
 fn address(seed: &[u8]) -> FinalizerAddress {
-    FinalizerAddress::create(&finalizer_key_from_seed(seed).0)
+    FinalizerAddress::create(&test_finalizer_key(seed).0)
 }
 
 fn parse_rule(entries: &[&str]) -> Result<SlashForkConfig, toml::de::Error> {

@@ -76,14 +76,15 @@ pub fn test_start() {
                 base.crosslink.slashforks = file.crosslink.slashforks;
                 base.crosslink.disable_shipped_slashforks = file.crosslink.disable_shipped_slashforks;
                 base.state.network_checkpoint = file.state.network_checkpoint;
-                base.crosslink.explicit_bft_key_seed = file.crosslink.explicit_bft_key_seed;
+                base.crosslink.explicit_bft_key_secret = file.crosslink.explicit_bft_key_secret;
             }
             // As ZebradConfig::load does, which this config skips.
             base.resolve_slashforks();
             // A finalizer identity the test knows, so a scenario can bond to the node and the BFT
             // instructions can find it on the roster.
-            if base.crosslink.explicit_bft_key_seed.is_none() {
-                base.crosslink.explicit_bft_key_seed = Some(zebra_crosslink::test_format::TEST_NODE_FINALIZER_SEED.to_string());
+            if base.crosslink.explicit_bft_key_secret.is_none() {
+                let secret = zebra_crosslink::test_format::test_finalizer_secret(zebra_crosslink::test_format::TEST_NODE_FINALIZER_SEED.as_bytes());
+                base.crosslink.explicit_bft_key_secret = Some(hex::encode(secret));
             }
             base.state.ephemeral = true;
             if let Some(dir) = zebra_crosslink::test_format::test_life_dir() {
@@ -1667,7 +1668,7 @@ fn configured_slashfork_scene(configured: bool) {
         block.slashforks = slashforks;
         let seed = synthetic_finalizer_seed(SUPPLIED_FINALIZER);
         let fat_ptr = signed_fat_pointer(&block, height, 1, &[seed.as_bytes()], &namespace);
-        let signing_key = zebra_crosslink::rng_private_public_key_from_address(seed.as_bytes()).0;
+        let signing_key = zebra_crosslink::test_format::test_finalizer_key(seed.as_bytes()).0;
         let sigs = bft_proposal_sigs(&signing_key, &block, 1, -1, &namespace);
         (BftBlockAndFatPointerToItWrap(BftBlockAndFatPointerToIt { block, fat_ptr }), sigs)
     };
@@ -2966,7 +2967,7 @@ fn crosslink_mempool_and_staking_state_instructions() {
     // before any bond the staking pools and the target's bank are empty; a funded bond makes
     // the bonded pool non-empty. The amounts after it depend on the issuance rules, which pay a
     // new bond in its own block, so this checks only that the pool moved.
-    let target_key = zebra_crosslink::rng_private_public_key_from_address(b"staking-target").0;
+    let target_key = zebra_crosslink::test_format::test_finalizer_key(b"staking-target").0;
     let target = zcash_primitives::bft::FinalizerAddress::create(&target_key);
     let target_pub_key = target.pub_key.0;
     let input = mature(&mut gen, &mut tf);
@@ -3423,7 +3424,7 @@ fn signed_tx(
             })
             .collect();
         let staking_action = staking.map(|(bond_seed, action)| {
-            let bond_pub_key = zebra_crosslink::rng_private_public_key_from_address(bond_seed).1;
+            let bond_pub_key = zebra_crosslink::test_format::test_finalizer_key(bond_seed).1;
             action(bond_pub_key.0, staking_signature)
         });
         Arc::new(Transaction::VCrosslink {
@@ -3446,7 +3447,7 @@ fn signed_tx(
     // sighash.rs), so signing what the unsigned transaction hashes to leaves that hash unchanged.
     let staking_signature = match staking {
         Some((bond_seed, _)) => {
-            let bond_signing_key = zebra_crosslink::rng_private_public_key_from_address(bond_seed).0;
+            let bond_signing_key = zebra_crosslink::test_format::test_finalizer_key(bond_seed).0;
             let sighash = build(&blank_scripts, [0; 64])
                 .sighash(network_upgrade, HashType::ALL, previous_outputs.clone(), None)
                 .expect("a VCrosslink transaction has a sighash");
@@ -3593,7 +3594,7 @@ fn crosslink_pow_block_with_staking_tx() {
 
     // A validly-minted finalizer target (its embedded signature must verify in consensus).
     let target = zcash_primitives::bft::FinalizerAddress::create(
-        &zebra_crosslink::rng_private_public_key_from_address(b"staking-target").0,
+        &zebra_crosslink::test_format::test_finalizer_key(b"staking-target").0,
     );
 
     // height 2 is the first height whose commitment is the ZIP-244 hashBlockCommitments
@@ -3749,7 +3750,7 @@ fn certificate_over(template: [u8; 44], finalizer_seeds: &[&[u8]], vote_namespac
     let signatures: Vec<FatPointerSignature> = finalizer_seeds
         .iter()
         .map(|seed| {
-            let (key, pub_key) = zebra_crosslink::rng_private_public_key_from_address(seed);
+            let (key, pub_key) = zebra_crosslink::test_format::test_finalizer_key(seed);
             let mut signed = pub_key.0.to_vec();
             signed.extend_from_slice(&template);
             if *vote_namespace != [0; 32] {
@@ -3850,7 +3851,7 @@ fn crosslink_add_newcomer_to_roster_via_pow() {
     set_test_name(function_name!());
     let mut tf = TF::new(&HARNESS_PARAMETERS);
 
-    // let (_, prv_key, pub_key) = rng_private_public_key_from_address(&[0]);
+    // let (_, prv_key, pub_key) = test_finalizer_key(&[0]);
 
     // tf.push_instr_roster_force_include(pub_key, 42000, 0);
     // tf.push_instr_expect_roster_includes(pub_key, 42000, SHOULD_FAIL);
@@ -3859,7 +3860,7 @@ fn crosslink_add_newcomer_to_roster_via_pow() {
     let miner_addr = Address::decode(&network, "t27eWDgjFYJGVXmzrXeVjnb5J3uXDM9xH9v").unwrap();
 
     let (prv_key, pub_key) =
-        zebra_crosslink::rng_private_public_key_from_address("some_pub_key".as_bytes());
+        zebra_crosslink::test_format::test_finalizer_key("some_pub_key".as_bytes());
     // The roster is keyed on the finalizer address's pub_key (target_finalizer_pk), which is
     // pub_key here, so EXPECT_ROSTER_INCLUDES(pub_key) below matches.
     let target = zcash_primitives::bft::FinalizerAddress::create(&prv_key);
@@ -4401,7 +4402,7 @@ fn crosslink_reject_pow_block_with_oversized_staking_amount() {
     tf.push_instr_load_pow(&gen.tip, 0);
 
     let target = zcash_primitives::bft::FinalizerAddress::create(
-        &zebra_crosslink::rng_private_public_key_from_address(b"staking-target").0,
+        &zebra_crosslink::test_format::test_finalizer_key(b"staking-target").0,
     );
     let oversized = zebra_chain::amount::MAX_MONEY as u64 + 1;
     let block = gen.next_block_with_txs(
@@ -4428,7 +4429,7 @@ fn coinbase_creating_bond(
     use zebra_chain::transaction::HashType;
     use zcash_primitives::transaction::StakingAction;
 
-    let (bond_signing_key, bond_pub_key) = zebra_crosslink::rng_private_public_key_from_address(bond_seed);
+    let (bond_signing_key, bond_pub_key) = zebra_crosslink::test_format::test_finalizer_key(bond_seed);
     let build = |signature: [u8; 64]| Transaction::VCrosslink {
         network_upgrade: upgrade,
         lock_time: LockTime::unlocked(),
@@ -4468,7 +4469,7 @@ fn crosslink_reject_pow_block_with_staking_action_in_coinbase() {
     tf.push_instr_load_pow(&gen.tip, 0);
 
     let target = zcash_primitives::bft::FinalizerAddress::create(
-        &zebra_crosslink::rng_private_public_key_from_address(b"staking-target").0,
+        &zebra_crosslink::test_format::test_finalizer_key(b"staking-target").0,
     );
     const BOND_ZATS: u64 = 1_000_000_000_000;
     let upgrade = gen.next_upgrade();
@@ -4504,7 +4505,7 @@ fn crosslink_reject_action_on_a_bond_after_it_unbonds_or_withdraws_in_the_block(
     let network = regtest_network(&params);
     let miner_addr = Address::decode(&network, "t27eWDgjFYJGVXmzrXeVjnb5J3uXDM9xH9v").unwrap();
     let finalizer = |seed: &[u8]| {
-        zcash_primitives::bft::FinalizerAddress::create(&zebra_crosslink::rng_private_public_key_from_address(seed).0)
+        zcash_primitives::bft::FinalizerAddress::create(&zebra_crosslink::test_format::test_finalizer_key(seed).0)
     };
     let (target, other) = (finalizer(b"finalizer-a"), finalizer(b"finalizer-b"));
 
@@ -4670,7 +4671,7 @@ fn withdrawal_finality_scene(finalized_before_withdrawal: bool, upgrade_4: bool)
         gen.next_block_with_txs(&miner, txs);
         point_tip_at_bft(gen, fat_ptr)
     };
-    let signing_key = zebra_crosslink::rng_private_public_key_from_address(synthetic_finalizer_seed(SUPPLIED_FINALIZER).as_bytes()).0;
+    let signing_key = zebra_crosslink::test_format::test_finalizer_key(synthetic_finalizer_seed(SUPPLIED_FINALIZER).as_bytes()).0;
     let target = zcash_primitives::bft::FinalizerAddress::create(&signing_key);
 
     // Decides the next BFT block, finalizing `snapshot`: it carries the sigma blocks above it.
@@ -4702,11 +4703,11 @@ fn withdrawal_finality_scene(finalized_before_withdrawal: bool, upgrade_4: bool)
     // A bond earns from the block that creates it to the one before it unbonds, and withdraws
     // exactly what it then holds. `bonded_start` bonded the supplied finalizer at BONDED_SHIFT.
     const BONDED: u64 = 10_000_000;
-    let bond_key = zebra_crosslink::rng_private_public_key_from_address(BOND).1 .0;
+    let bond_key = zebra_crosslink::test_format::test_finalizer_key(BOND).1 .0;
     let withdrawn = {
         let upgrade_1 = NetworkUpgrade::FeaturenetUpgrade1.activation_height(&network).map(|height| height.0);
         let mut model = PayoutModel {
-            bonds: vec![(zebra_crosslink::rng_private_public_key_from_address(b"supplied-bond").1 .0, SUPPLIED_STAKE, target.pub_key.0)],
+            bonds: vec![(zebra_crosslink::test_format::test_finalizer_key(b"supplied-bond").1 .0, SUPPLIED_STAKE, target.pub_key.0)],
             banks: Default::default(),
             active_roster_max_n: params.active_roster_max_n,
         };
@@ -4827,7 +4828,7 @@ fn crosslink_spend_matured_coinbase_with_a_fee() {
         tf.push_instr_load_pow(&gen.next_block(&miner), 0);
     }
     let target = zcash_primitives::bft::FinalizerAddress::create(
-        &zebra_crosslink::rng_private_public_key_from_address(b"staking-target").0,
+        &zebra_crosslink::test_format::test_finalizer_key(b"staking-target").0,
     );
     let bond_seed = b"funded-bond";
     let bond = staking_tx_create_bond_funded(
@@ -4846,7 +4847,7 @@ fn crosslink_spend_matured_coinbase_with_a_fee() {
     tf.push_instr_expect_mempool_absent(&bond, 0);
     // Stakers are paid every block, so the bond's amount moves on from the one bonded; the block
     // being accepted is what shows the value balanced.
-    let bond_key = zebra_crosslink::rng_private_public_key_from_address(bond_seed).1 .0;
+    let bond_key = zebra_crosslink::test_format::test_finalizer_key(bond_seed).1 .0;
     tf.push_instr_expect_bond(bond_key, TF_BOND_ACTIVE, TEST_STAKE_IGNORED, 0);
 
     test_bytes(tf.write_to_bytes());
@@ -5047,7 +5048,7 @@ fn crosslink_payout_changes_rule_at_featurenet_upgrade_1() {
     let mut bonds = Vec::new();
     for (index, input) in inputs.into_iter().enumerate() {
         let finalizer = zcash_primitives::bft::FinalizerAddress::create(
-            &zebra_crosslink::rng_private_public_key_from_address(format!("payout-finalizer-{index}").as_bytes()).0,
+            &zebra_crosslink::test_format::test_finalizer_key(format!("payout-finalizer-{index}").as_bytes()).0,
         );
         let amount = if index + 1 == FINALIZERS { 10_000_000 } else { 100_000_000 };
         let bond = staking_tx_create_bond_funded(
@@ -5102,7 +5103,7 @@ fn crosslink_new_bonds_must_be_a_power_of_10_from_featurenet_upgrade_1() {
         tf.push_instr_load_pow(&gen.next_block(&miner), 0);
     }
     let target = zcash_primitives::bft::FinalizerAddress::create(
-        &zebra_crosslink::rng_private_public_key_from_address(b"power-of-10-target").0,
+        &zebra_crosslink::test_format::test_finalizer_key(b"power-of-10-target").0,
     );
     let mut bond = |gen: &BlockGen, seed: &[u8], amount: u64| {
         staking_tx_create_bond_funded(gen.next_upgrade(), seed, target, amount, &key, inputs.next().expect("three inputs matured"))
@@ -5151,7 +5152,7 @@ fn bft_rounds_scene_loading_to(tf: &mut TF, node_proposes: &[bool], last_loaded:
     let mut gen = BlockGen::init_at_genesis_plus_1(network, BlockGen::REGTEST_GENESIS_HASH, &miner);
     tf.push_instr_load_pow(&gen.tip, 0);
 
-    let node = zebra_crosslink::rng_private_public_key_from_address(TEST_NODE_FINALIZER_SEED.as_bytes());
+    let node = zebra_crosslink::test_format::test_finalizer_key(TEST_NODE_FINALIZER_SEED.as_bytes());
     // Within the indices the harness connects by itself.
     let n = SYNTHETIC_FINALIZERS_MAX_N;
     let pub_keys: Vec<[u8; 32]> = (0..n).map(|k| synthetic_finalizer_pub_key(k.into())).collect();
@@ -5169,7 +5170,7 @@ fn bft_rounds_scene_loading_to(tf: &mut TF, node_proposes: &[bool], last_loaded:
         .expect("some stakes and three synthetic finalizers put the proposer where asked");
 
     let members = std::iter::once((node.0, node_stake)).chain(finalizers.iter().map(|&k| {
-        (zebra_crosslink::rng_private_public_key_from_address(synthetic_finalizer_seed(k.into()).as_bytes()).0, STAKE)
+        (zebra_crosslink::test_format::test_finalizer_key(synthetic_finalizer_seed(k.into()).as_bytes()).0, STAKE)
     }));
     let inputs = matured_coinbases(tf, &mut gen, &key, 4);
     let bonds: Vec<Arc<Transaction>> = inputs
@@ -5383,7 +5384,7 @@ fn bft_rounds_decisions(scene: &BftRoundsScene, first_snapshot: u32, n: u64) -> 
             TF_BFT_THE_NODE => TEST_NODE_FINALIZER_SEED.to_string(),
             k => synthetic_finalizer_seed(k),
         };
-        let proposer_key = zebra_crosslink::rng_private_public_key_from_address(proposer_seed.as_bytes()).0;
+        let proposer_key = zebra_crosslink::test_format::test_finalizer_key(proposer_seed.as_bytes()).0;
         let sigs = bft_proposal_sigs(&proposer_key, &block, 0, -1, &[0; 32]);
         parent = fat_ptr.clone();
         decided.push((height, block, fat_ptr, sigs));
@@ -6181,7 +6182,7 @@ fn twelve_seats_scene(tf: &mut TF, network: Network, node_proposes: &[((u64, u32
     let mut gen = BlockGen::init_at_genesis_plus_1(network, BlockGen::REGTEST_GENESIS_HASH, &miner);
     tf.push_instr_load_pow(&gen.tip, 0);
 
-    let node = zebra_crosslink::rng_private_public_key_from_address(TEST_NODE_FINALIZER_SEED.as_bytes());
+    let node = zebra_crosslink::test_format::test_finalizer_key(TEST_NODE_FINALIZER_SEED.as_bytes());
     let members_with = |finalizers: &[u16]| -> Vec<([u8; 32], u64)> {
         std::iter::once((node.1 .0, SEAT_STAKE))
             .chain(finalizers.iter().map(|&k| (synthetic_finalizer_pub_key(k.into()), SEAT_STAKE)))
@@ -6212,7 +6213,7 @@ fn twelve_seats_scene(tf: &mut TF, network: Network, node_proposes: &[((u64, u32
     finalizers.sort_by_key(|&k| roster_order.iter().position(|pub_key| *pub_key == synthetic_finalizer_pub_key(k.into())));
 
     let signing_keys = std::iter::once(node.0).chain(finalizers.iter().map(|&k| {
-        zebra_crosslink::rng_private_public_key_from_address(synthetic_finalizer_seed(k.into()).as_bytes()).0
+        zebra_crosslink::test_format::test_finalizer_key(synthetic_finalizer_seed(k.into()).as_bytes()).0
     }));
     let inputs = matured_coinbases(tf, &mut gen, &key, 12);
     let bonds: Vec<Arc<Transaction>> = inputs
@@ -6616,7 +6617,7 @@ fn signed_decision_scene(signer: Option<SignerOf>, signed_valid_round: i64, vali
                 SignerOf::Proposer => proposer,
                 SignerOf::Another => scene.finalizers.iter().map(|&k| u64::from(k)).find(|&k| k != proposer).unwrap(),
             };
-            let key = zebra_crosslink::rng_private_public_key_from_address(synthetic_finalizer_seed(k).as_bytes()).0;
+            let key = zebra_crosslink::test_format::test_finalizer_key(synthetic_finalizer_seed(k).as_bytes()).0;
             bft_proposal_sigs(&key, &block, 0, signed_valid_round, &[0; 32])
         }
     };
@@ -6684,7 +6685,7 @@ fn crosslink_load_pos_refuses_a_certificate_with_a_bad_signature() {
     let seeds: Vec<&[u8]> = seeds.iter().map(|seed| seed.as_bytes()).collect();
     let mut fat_ptr = signed_fat_pointer(&block, 1, 0, &seeds, &[0; 32]);
     fat_ptr.signatures[0].vote_signature[0] ^= 1;
-    let key = zebra_crosslink::rng_private_public_key_from_address(synthetic_finalizer_seed(proposer).as_bytes()).0;
+    let key = zebra_crosslink::test_format::test_finalizer_key(synthetic_finalizer_seed(proposer).as_bytes()).0;
     let sigs = bft_proposal_sigs(&key, &block, 0, -1, &[0; 32]);
 
     let data = BftBlockAndFatPointerToItWrap(BftBlockAndFatPointerToIt { block, fat_ptr });
@@ -6708,7 +6709,7 @@ fn crosslink_load_pos_of_an_already_decided_height_is_refused_as_decided() {
     let seeds: Vec<String> = scene.finalizers.iter().map(|&k| synthetic_finalizer_seed(k.into())).collect();
     let seeds: Vec<&[u8]> = seeds.iter().map(|seed| seed.as_bytes()).collect();
     let fat_ptr = signed_fat_pointer(&block, 1, 0, &seeds, &[0; 32]);
-    let key = zebra_crosslink::rng_private_public_key_from_address(synthetic_finalizer_seed(proposer).as_bytes()).0;
+    let key = zebra_crosslink::test_format::test_finalizer_key(synthetic_finalizer_seed(proposer).as_bytes()).0;
     let sigs = bft_proposal_sigs(&key, &block, 0, -1, &[0; 32]);
     let data = BftBlockAndFatPointerToItWrap(BftBlockAndFatPointerToIt { block, fat_ptr });
 
@@ -6785,7 +6786,7 @@ fn bonded_start(tf: &mut TF, network: Network) -> BlockGen {
     let mut gen = BlockGen::init_at_genesis_plus_1(network, BlockGen::REGTEST_GENESIS_HASH, &miner);
     tf.push_instr_load_pow(&gen.tip, 0);
     let [input] = <[_; 1]>::try_from(matured_coinbases(tf, &mut gen, &key, 1)).expect("one matured coinbase");
-    let signing_key = zebra_crosslink::rng_private_public_key_from_address(synthetic_finalizer_seed(SUPPLIED_FINALIZER).as_bytes()).0;
+    let signing_key = zebra_crosslink::test_format::test_finalizer_key(synthetic_finalizer_seed(SUPPLIED_FINALIZER).as_bytes()).0;
     let finalizer = zcash_primitives::bft::FinalizerAddress::create(&signing_key);
     let bond = staking_tx_create_bond_funded(gen.next_upgrade(), b"supplied-bond", finalizer, SUPPLIED_STAKE, &key, input);
     tf.push_instr_load_pow(&gen.next_block_with_txs(&miner, &[bond]), 0);
@@ -6828,7 +6829,7 @@ fn push_decided_pos(tf: &mut TF, bft: &BftBlockAndFatPointerToItWrap, flags: u32
         0 => Vec::new(),
         _ => {
             let round = u32::try_from(bft.0.fat_ptr.get_vote_template().round).expect("a decided round is not negative");
-            let signing_key = zebra_crosslink::rng_private_public_key_from_address(synthetic_finalizer_seed(SUPPLIED_FINALIZER).as_bytes()).0;
+            let signing_key = zebra_crosslink::test_format::test_finalizer_key(synthetic_finalizer_seed(SUPPLIED_FINALIZER).as_bytes()).0;
             bft_proposal_sigs(&signing_key, &bft.0.block, round, -1, &[0; 32])
         }
     };

@@ -481,7 +481,7 @@ fn v5_transaction_with_no_outputs_fails_verification() {
 #[tokio::test]
 async fn mempool_rejects_oversized_staking_amount() {
     use zcash_primitives::{
-        bft::{finalizer_key_from_seed, FinalizerAddress},
+        bft::{finalizer_key_from_node_secret, FinalizerAddress},
         transaction::StakingAction,
     };
 
@@ -506,9 +506,9 @@ async fn mempool_rejects_oversized_staking_amount() {
         ironwood_shielded_data: None,
         staking_action: Some(StakingAction::CreateNewDelegationBond {
             amount_zats: zebra_chain::amount::MAX_MONEY as u64 + 1,
-            unique_pubkey: finalizer_key_from_seed(b"bond").1 .0,
+            unique_pubkey: finalizer_key_from_node_secret(&[2; 32]).1 .0,
             bond_salt: [0; 32],
-            target_finalizer: FinalizerAddress::create(&finalizer_key_from_seed(b"target").0),
+            target_finalizer: FinalizerAddress::create(&finalizer_key_from_node_secret(&[1; 32]).0),
             signature: [0; 64],
         }),
     };

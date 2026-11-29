@@ -347,7 +347,7 @@ impl crate::ReadStateService {
 mod tests {
     use super::*;
     use zcash_primitives::bft::{
-        finalizer_key_from_seed, BftBlockAndFatPointerToIt, FatPointerSignature,
+        finalizer_key_from_node_secret, BftBlockAndFatPointerToIt, FatPointerSignature,
     };
 
     /// A decision at BFT height 3, decided in `round`, its certificate signed by `signer`.
@@ -396,8 +396,8 @@ mod tests {
     #[test]
     fn the_valid_round_is_read_back_from_the_proposal_signatures() {
         use crate::new_network::bft::namespace_for_bft_height;
-        let (key, pub_key) = finalizer_key_from_seed(b"chain prefix proposer");
-        let (other_key, other_pub_key) = finalizer_key_from_seed(b"chain prefix bystander");
+        let (key, pub_key) = finalizer_key_from_node_secret(&[1; 32]);
+        let (other_key, other_pub_key) = finalizer_key_from_node_secret(&[2; 32]);
 
         // Re-proposed in round 2 from a value locked in round 1, under either namespace.
         for strict in [false, true] {
