@@ -1,0 +1,48 @@
+PASS exact output digest, raw preservation, identical rerun
+PASS refused weight: expected exactly one frozen definition: 'detailRefinement_d_WEIGHTS ==\n  SetAsFun({ <<0, 3>>, <<1, 3>>, <<2, 1>>, <<3, 1>> })'
+PASS refused site-count: expected six cardinality sites, found 5
+PASS refused fullStep: expected exactly one frozen definition: 'step == capture /\\ detailRefinement_d_fullStep'
+PASS refused interval: finite-header-round audit requires the exact reviewed raw module
+PASS refused unreviewed-extra-guard: finite-header-round audit requires the exact reviewed raw module
+PASS changed artifact preserved and overwrite refused
+All elaboration self-tests passed; temporary fixtures removed
+{
+  "boundary": "fixed-instance TLA translation/elaboration and relational kernel transcription remain explicit trust boundaries",
+  "folded_sha256": "c3c6369f06fcbeca8a8bcc8cf39595949a797d38a12da652085d3e20bcf8b8a3",
+  "monitor": "init sets didStep=false; EVERY original fullStep sets didStep=true; postcondition is then EXACTLY proof",
+  "premises": [
+    "four fixed distinct member keys",
+    "both header helper callers pass only r in {0,1}"
+  ],
+  "raw_sha256": "8f8d8fc3e36c73e75be8cab4482b0261c6477f983236ef83b5356865a089a1a2",
+  "replacements": [
+    {
+      "count": 4,
+      "from": "Cardinality((detailRefinement_d_members))",
+      "raw_lines": [
+        417,
+        1471,
+        1636,
+        1642
+      ],
+      "to": "4"
+    },
+    {
+      "count": 1,
+      "from": "(-1 .. detailRefinement_d_r_2488 - 1)",
+      "raw_lines": [
+        393
+      ],
+      "to": "{ __detail_vr \\in { -1, 0 }: __detail_vr < detailRefinement_d_r_2488 }"
+    }
+  ],
+  "source_sha256": {
+    "correspondence.qnt": "88df5f23940cb95a12baed528ff3832130805d89991e61affaeb85b4e54d22b7",
+    "d28.qnt": "96f4e350f24043a05be36482df8516caad7b5de5a87578be63f65eeb920b02b3",
+    "detail_refinement.qnt": "31821363784013d835bf449e16fa5c0649a0b6e68fe353c3ff8fbc7b2ad40450",
+    "detail_refinement_optimized.qnt": "abaf186fdca531cf39d58c0a28f8d898577e733b9a9bad9e9867c0b7833de9bb",
+    "detail_refinement_optimized_prepare.py": "f47dab4fe373b69613da098b4d07841e82349e9eab742730a648e497add39172",
+    "detail_refinement_prepare.py": "7a52932d808f607d5a267adcb6e0030c440d775410888da4a0fbda59bf1ecb1b",
+    "kernel.qnt": "a4bd426a55b7bff9c63a6392f56ac0720207720c68a6d5421b0a669c368ed006"
+  }
+}

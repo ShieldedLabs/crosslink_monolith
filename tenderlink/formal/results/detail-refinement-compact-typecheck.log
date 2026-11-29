@@ -1,0 +1,17 @@
+# Usage statistics is OFF. We care about your privacy.
+# If you want to help our project, consider enabling statistics with config --enable-stats=true.
+
+Output directory: /var/tmp/d28-detail-refinement-20261129/_apalache-out/detail_refinement_optimized.tla/2026-11-29T17-11-28_9776336979276809621
+# APALACHE version: 0.62.4 | build: 7954daf                       I@17:11:28.591
+Type checking tenderlink/formal/results/detail-refinement-compact/detail_refinement_optimized.tla I@17:11:28.597
+PASS #0: SanyParser                                               I@17:11:28.784
+PASS #1: TypeCheckerSnowcat                                       I@17:11:29.476
+ > Running Snowcat .::.                                           I@17:11:29.477
+ > Your types are purrfect!                                       I@17:11:35.093
+ > All expressions are typed                                      I@17:11:35.094
+Type checker [OK]                                                 I@17:11:35.095
+It took me 0 days  0 hours  0 min  6 sec                          I@17:11:35.096
+Total time: 6.500 sec                                             I@17:11:35.096
+EXITCODE: OK
+
+SHELL_EXIT=0

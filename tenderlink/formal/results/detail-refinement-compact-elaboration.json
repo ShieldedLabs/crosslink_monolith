@@ -1,0 +1,17 @@
+{
+  "boundary": "generator equivalence is an explicit mathematical inverse argument, not a mechanically certified compiler transformation",
+  "domain": "fixed allFaultyVotes (28 records), arbitrary correct ENTER subset (4 cells), correct PV/PC map (8 slots, each -1/0/1/2)",
+  "input_sha256": "c3c6369f06fcbeca8a8bcc8cf39595949a797d38a12da652085d3e20bcf8b8a3",
+  "inverse": "extract correct ENTER pairs; each correct PV/PC slot is absent or its unique signed value by structuralAt signOnce; typedAt fixes the remaining faulty records and excludes all other records",
+  "output_sha256": "e941c7f139ca454160fadc10715750d5d9ef1f46e888d24be6d4d2d7c75e14c7",
+  "preparer_sha256": "5ca90e300db680e5e61baef3464c7de6cb81f3f8ee33b08f9fb2eaf46170f883",
+  "replacements": [
+    {
+      "count": 1,
+      "from": "\\E ss \\in SUBSET voteUniverse:",
+      "input_line": 1531,
+      "to": "\\E __drEnter \\in SUBSET (correct \\X rounds):\n                                          \\E __drChoices \\in [(correct \\X rounds \\X {1, 2}) -> rowValues]:\n                                            LET (* @type: (() => Set({ kind: Int, round: Int, signer: Int, value: Int })); *)\n                                            ss == detailRefinement_d_allFaultyVotes\n                                              \\union {detailRefinement_d_vote(e[1], e[2], 0, 0): e \\in __drEnter}\n                                              \\union {detailRefinement_d_vote(t[1], t[2], t[3], __drChoices[t]):\n                                                t \\in {u \\in (correct \\X rounds \\X {1, 2}): __drChoices[u] # -1}}\n                                            IN"
+    }
+  ],
+  "unchanged": "every byte outside this one arbitraryInit binder; all invAt/fullStep/proof definitions"
+}
