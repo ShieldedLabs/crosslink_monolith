@@ -1,0 +1,249 @@
+
+up to date in 420ms
+
+> tenderlink-d28-formal@0.1.0 test
+> npm run test:core && npm run test:boundaries
+
+
+> tenderlink-d28-formal@0.1.0 test:core
+> npm run typecheck && quint test d28_tests.qnt --main d28_tests --max-samples 1 --seed 1 --verbosity 1 && quint test d28_tests.qnt --main heavy_tests --max-samples 1 --seed 1 --verbosity 1 && quint test boundary_tests.qnt --max-samples 1 --seed 1 --verbosity 1 && quint test quorums.qnt --max-samples 1 --seed 1 --verbosity 1 && quint test kernel.qnt --main kernel --max-samples 1 --seed 1 --verbosity 1 && quint test kernel.qnt --main justifiedKernel --max-samples 1 --seed 1 --verbosity 1 && quint test kernel.qnt --main brokenLockKernel --max-samples 1 --seed 1 --verbosity 1 && quint test durability.qnt --main durability_ok --max-samples 1 --seed 1 --verbosity 1 && quint test durability.qnt --main durability_nowbs --max-samples 1 --seed 1 --verbosity 1 && quint test durability.qnt --main durability_rollback --max-samples 1 --seed 1 --verbosity 1 && quint test durability.qnt --main durability_splitlock --max-samples 1 --seed 1 --verbosity 1
+
+
+> tenderlink-d28-formal@0.1.0 typecheck
+> quint typecheck d28.qnt && quint typecheck d28_tests.qnt && quint typecheck boundary_tests.qnt && quint typecheck kernel.qnt && quint typecheck durability.qnt && quint typecheck quorums.qnt && quint typecheck durability2.qnt && quint typecheck durability2-authority.qnt && quint typecheck composition.qnt && quint typecheck correspondence.qnt && quint typecheck weighted_arithmetic.qnt && quint typecheck retention.qnt && quint typecheck retention_tests.qnt && quint typecheck retention_pool.qnt && quint typecheck retention_callbacks.qnt
+
+
+  d28_tests
+    ok allDecideTest passed 1 test(s)
+    ok decidedFrameIsDisabledTest passed 1 test(s)
+    ok oldDecisionAfterAdvanceAndCrashTest passed 1 test(s)
+    ok latePolkaAfterNilPrecommitTest passed 1 test(s)
+    ok pendingDoesNotDecideUntilValidTest passed 1 test(s)
+    ok sameFrameJumpThenMergeTest passed 1 test(s)
+    ok futureFragmentsDoNotAccumulateTest passed 1 test(s)
+    ok equivocationReplacementRequiresSamePacketSupportTest passed 1 test(s)
+    ok duplicateSignerIsNotAQuorumTest passed 1 test(s)
+    ok crashKeepsOwnColumnsAndLockTest passed 1 test(s)
+    ok nilDoesNotUnlockTest passed 1 test(s)
+    ok formAAuthorizationSurvivesNewerVCAndCrashTest passed 1 test(s)
+    ok formBCanLockAfterNilPrevoteWithoutOldJustificationTest passed 1 test(s)
+    ok formBDoesNotJustifyOlderRoundTest passed 1 test(s)
+    ok weightedCutAndOwnExclusionTest passed 1 test(s)
+    ok mixedValuePrecommitsAreNotADecisionTest passed 1 test(s)
+    ok supportedReplacementNegativeControlTest passed 1 test(s)
+
+  17 passing (1635ms)
+
+  heavy_tests
+    ok loneCorrectHeavySignerDecidesTest passed 1 test(s)
+
+  1 passing (105ms)
+
+  boundary_tests
+    ok byzantineProposerViewsReachableTest passed 1 test(s)
+    ok exactThresholdsTest passed 1 test(s)
+    ok byzantineProposalCanStillDecideTest passed 1 test(s)
+    ok signatureByteIdentityIsNotSemanticIdentityTest passed 1 test(s)
+    ok invalidBodyNeverGetsHonestNonnilVoteTest passed 1 test(s)
+
+  5 passing (325ms)
+
+  quorums
+    ok strictThresholdTest passed 1 test(s)
+    ok inclusiveThresholdDistinguishedTest passed 1 test(s)
+
+  2 passing (24ms)
+
+  kernel
+    ok decisionReachableTest passed 1 test(s)
+    ok otherDecisionReachableTest passed 1 test(s)
+    ok laterDecisionReachableTest passed 1 test(s)
+    ok nilRetainsLockTest passed 1 test(s)
+    ok lockedConflictRejectedTest passed 1 test(s)
+
+  5 passing (170ms)
+
+  justifiedKernel
+    ok olderJustificationReachableTest passed 1 test(s)
+    ok currentPolkaIsNotOlderJustificationTest passed 1 test(s)
+
+  2 passing (84ms)
+
+  brokenLockKernel
+    ok brokenLockDetectedTest passed 1 test(s)
+
+  1 passing (44ms)
+
+  durability_ok
+    ok resignAfterCrashTest passed 1 test(s)
+    ok noSignBeforeCheckpointTest passed 1 test(s)
+    ok forgetUnsignedIntentTest passed 1 test(s)
+    ok noRollbackTest passed 1 test(s)
+    ok noLateLockTest passed 1 test(s)
+    ok noRevivalTest passed 1 test(s)
+    ok competingRelockTest passed 1 test(s)
+    ok nilPreservesLockTest passed 1 test(s)
+    ok committedChoiceCannotChangeTest passed 1 test(s)
+    ok publishBeforeOwnCheckpointTest passed 1 test(s)
+    ok retiredRoundReplayTest passed 1 test(s)
+    ok retiredHeightReplayTest passed 1 test(s)
+
+  12 passing (556ms)
+
+  durability_nowbs
+    ok equivocationTest passed 1 test(s)
+
+  1 passing (52ms)
+
+  durability_rollback
+    ok rollbackTest passed 1 test(s)
+
+  1 passing (52ms)
+
+  durability_splitlock
+    ok lockLossTest passed 1 test(s)
+
+  1 passing (50ms)
+
+> tenderlink-d28-formal@0.1.0 test:boundaries
+> quint test durability2.qnt --main durability2 --max-samples 1 --seed 1 --verbosity 1 && quint test durability2-authority.qnt --main durability2_authority --max-samples 1 --seed 1 --verbosity 1 && quint test composition.qnt --main composition --max-samples 1 --seed 1 --verbosity 1 && quint test composition.qnt --main compositionUntrusted --max-samples 1 --seed 1 --verbosity 1 && quint test composition.qnt --main compositionUnsound --max-samples 1 --seed 1 --verbosity 1 && quint test composition.qnt --main compositionWeights --max-samples 1 --seed 1 --verbosity 1 && quint test correspondence.qnt --main correspondence --max-samples 1 --seed 1 --verbosity 1 && quint test weighted_arithmetic.qnt --main weighted_arithmetic --max-samples 1 --seed 1 --verbosity 1 && sh retention_run.sh test
+
+
+  durability2
+    ok threeRoundRecoveryTest passed 1 test(s)
+    ok preparedRetirementOverapproxTest passed 1 test(s)
+
+  2 passing (207ms)
+
+  durability2_authority
+    ok lockBeforeSignatureTest passed 1 test(s)
+    ok signatureSubsetTest passed 1 test(s)
+    ok preparedCrashStuttersTest passed 1 test(s)
+    ok pendingIntentMustFenceTest passed 1 test(s)
+    ok boundedRetirementKeepsAuthorityTest passed 1 test(s)
+    ok unfencedLockOriginCounterexampleTest passed 1 test(s)
+
+  6 passing (388ms)
+
+  composition
+    ok disjointRosterCompositionTest passed 1 test(s)
+    ok eitherParentReachableTest passed 1 test(s)
+
+  2 passing (47ms)
+
+  compositionUntrusted
+    ok unauthorizedForkDetectedTest passed 1 test(s)
+
+  1 passing (28ms)
+
+  compositionUnsound
+    ok invalidDecisionWithoutDisagreementTest passed 1 test(s)
+
+  1 passing (29ms)
+
+  compositionWeights
+    ok sameKeysDifferentWeightsTest passed 1 test(s)
+
+  1 passing (25ms)
+
+  correspondence
+    ok decisionAndOldDECAfterRoundAndRecoveryTest passed 1 test(s)
+    ok nilPrecommitThenLateVCRefinesStutterTest passed 1 test(s)
+    ok nilRetainsLockTest passed 1 test(s)
+    ok missingJustificationIsDetectedTest passed 1 test(s)
+
+  4 passing (365ms)
+
+  weighted_arithmetic
+    ok oneThirdSafetyButNotAvailabilityTest passed 1 test(s)
+    ok integralGranularitySafetyTest passed 1 test(s)
+    ok absentFaultBoundControlTest passed 1 test(s)
+
+  3 passing (42ms)
+TYPECHECK retention
+TYPECHECK retention_tests
+TYPECHECK retention_pool
+TYPECHECK retention_callbacks
+TEST retention_tests --main retention_tests
+
+  retention_tests
+    ok reusedBodySameHeaderNewLifetimeTest passed 1 test(s)
+    ok staleGenerationRejectedTest passed 1 test(s)
+    ok validCallbackResolvesExactLifetimeTest passed 1 test(s)
+    ok exactHeaderSaltCannotAliasTest passed 1 test(s)
+    ok freshCopyCannotMakeInvalidBodyValidTest passed 1 test(s)
+    ok invalidPendingDoesNotDecideTest passed 1 test(s)
+    ok pendingUnknownDoesNotDecideTest passed 1 test(s)
+    ok pendingOldRoundSurvivesAdvanceCrashTest passed 1 test(s)
+    ok sameIDFreshCopyResolvesPendingWithoutReplacingHeaderTest passed 1 test(s)
+    ok exactAliasSharesOneBodyTest passed 1 test(s)
+    ok vcRetainedWithoutSlotTest passed 1 test(s)
+    ok onlyVCNotCallbackTargetTest passed 1 test(s)
+    ok threeDistinctBodiesFillPoolTest passed 1 test(s)
+    ok bodyExhaustionFailsClosedTest passed 1 test(s)
+    ok fourthRegionAlwaysScratchTest passed 1 test(s)
+    ok callbackCannotChangeDeterminateLatchTest passed 1 test(s)
+    ok publishedGenerationNotRolledBackByCrashTest passed 1 test(s)
+    ok publicationFenceDisallowsUncommittedTagTest passed 1 test(s)
+    ok heightResetCannotAcceptOldTagTest passed 1 test(s)
+    ok proposalIntentReservesBodyTest passed 1 test(s)
+    ok lateVCDoesNotRelockTest passed 1 test(s)
+    ok publishedPCSurvivesSlotReuseTest passed 1 test(s)
+    ok cannotReissuePCFromReusedSlotTest passed 1 test(s)
+    ok decisionStaysPinnedAcrossSlotReplacementTest passed 1 test(s)
+
+  24 passing (2056ms)
+TEST retention_tests --main retention_generation_control
+
+  retention_generation_control
+    ok removingGenerationExposesToyABA_Test passed 1 test(s)
+
+  1 passing (100ms)
+TEST retention_tests --main retention_fence_control
+
+  retention_fence_control
+    ok removingPublicationFenceExposesToyABA_Test passed 1 test(s)
+
+  1 passing (104ms)
+TEST retention_pool --main retention_body_pool
+
+  retention_body_pool
+    ok arbitraryReusePreservesPinnedTest passed 1 test(s)
+
+  1 passing (26ms)
+TEST retention_pool --main retention_cert_pool
+
+  retention_cert_pool
+    ok threeRolesLeaveFourthRegionTest passed 1 test(s)
+
+  1 passing (23ms)
+TEST retention_pool --main retention_unreserved_control
+
+  retention_unreserved_control
+    ok losingIntentReservationBreaksSnapshotTest passed 1 test(s)
+
+  1 passing (25ms)
+TEST retention_callbacks --main retention_callback_ok
+
+  retention_callback_ok
+    ok sameLifetimeAfterCrashTest passed 1 test(s)
+
+  1 passing (32ms)
+TEST retention_callbacks --main retention_callback_generation_control
+
+  retention_callback_generation_control
+    ok missingGenerationDetectedTest passed 1 test(s)
+
+  1 passing (32ms)
+TEST retention_callbacks --main retention_callback_height_control
+
+  retention_callback_height_control
+    ok missingHeightDetectedTest passed 1 test(s)
+
+  1 passing (37ms)
+TEST retention_callbacks --main retention_callback_fence_control
+
+  retention_callback_fence_control
+    ok missingFenceDetectedTest passed 1 test(s)
+
+  1 passing (36ms)

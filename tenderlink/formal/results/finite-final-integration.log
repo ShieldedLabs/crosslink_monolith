@@ -1,0 +1,158 @@
+2026-11-29T16:35:17Z
+a4bd426a55b7bff9c63a6392f56ac0720207720c68a6d5421b0a669c368ed006  kernel.qnt
+ce57cd8b08c6be48f4933baee71602558b87e04d6e4e7bab6219787210de8205  durability.qnt
+9e676ddcd195d6beee1ae8d79e565fa864375835626c7335c6b0423e40c13c73  quorums.qnt
+3720e309160b67f2f059ddd3b060f966238c8e36b5a97b55d6093e78972164f5  tlc.json
+Fresh complete finite graphs, original exact bounds; two TLC workers / 3 GiB heap. No new claim of unbounded domains or whole-node refinement.
+[TLC] Compiling to TLA+ (via Apalache)...
+[TLC] Running TLC model checker...
+
+Picked up JAVA_TOOL_OPTIONS: -XX:ActiveProcessorCount=2
+TLC2 Version 2026.11.29.163520
+Warning: Please run the Java VM, which executes TLC with a throughput optimized garbage collector, by passing the "-XX:+UseParallelGC" property.
+(Use the -nowarning option to disable this warning.)
+Running breadth-first search Model-Checking with fp 94 and seed 2817460532877267322 with 2 workers on 2 cores with 3072MB heap and 64MB offheap memory [pid: 3996402] (Linux 6.18.39-1-MANJARO amd64, Arch Linux 25.0.2 64bit, MSBDiskFPSet, DiskStateQueue).
+Parsing file /var/tmp/quint-tlc-iW3U6w/kernel.tla
+Parsing file /var/tmp/quint-tlc-iW3U6w/tlc-14849790511496627860/Integers.tla (jar:file:/home/sam/.quint/apalache-dist-0.62.4/apalache/lib/apalache.jar!/tla2sany/StandardModules/Integers.tla)
+Parsing file /var/tmp/quint-tlc-iW3U6w/tlc-14849790511496627860/Sequences.tla (jar:file:/home/sam/.quint/apalache-dist-0.62.4/apalache/lib/apalache.jar!/tla2sany/StandardModules/Sequences.tla)
+Parsing file /var/tmp/quint-tlc-iW3U6w/tlc-14849790511496627860/FiniteSets.tla (jar:file:/home/sam/.quint/apalache-dist-0.62.4/apalache/lib/apalache.jar!/tla2sany/StandardModules/FiniteSets.tla)
+Parsing file /var/tmp/quint-tlc-iW3U6w/tlc-14849790511496627860/TLC.tla (jar:file:/home/sam/.quint/apalache-dist-0.62.4/apalache/lib/apalache.jar!/tla2sany/StandardModules/TLC.tla)
+Parsing file /var/tmp/quint-tlc-iW3U6w/tlc-14849790511496627860/Apalache.tla (jar:file:/home/sam/.quint/apalache-dist-0.62.4/apalache/lib/apalache.jar!/tla2sany/StandardModules/Apalache.tla)
+Parsing file /var/tmp/quint-tlc-iW3U6w/tlc-14849790511496627860/Variants.tla (jar:file:/home/sam/.quint/apalache-dist-0.62.4/apalache/lib/apalache.jar!/tla2sany/StandardModules/Variants.tla)
+Parsing file /var/tmp/quint-tlc-iW3U6w/tlc-14849790511496627860/_TLCTrace.tla (jar:file:/home/sam/.quint/apalache-dist-0.62.4/apalache/lib/apalache.jar!/tla2sany/StandardModules/_TLCTrace.tla)
+Parsing file /var/tmp/quint-tlc-iW3U6w/tlc-14849790511496627860/Naturals.tla (jar:file:/home/sam/.quint/apalache-dist-0.62.4/apalache/lib/apalache.jar!/tla2sany/StandardModules/Naturals.tla)
+Parsing file /var/tmp/quint-tlc-iW3U6w/tlc-14849790511496627860/TLCExt.tla (jar:file:/home/sam/.quint/apalache-dist-0.62.4/apalache/lib/apalache.jar!/tla2sany/StandardModules/TLCExt.tla)
+Semantic processing of module Naturals
+Semantic processing of module Integers
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module Apalache
+Semantic processing of module Variants
+Semantic processing of module TLCExt
+Semantic processing of module _TLCTrace
+Semantic processing of module kernel
+Linting of module Apalache
+Linting of module Variants
+Linting of module TLCExt
+Linting of module _TLCTrace
+Linting of module kernel
+Starting... (2026-11-29 17:35:20)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-11-29 17:35:20.
+Model checking completed. No error has been found.
+  Estimates of the probability that TLC did not check all reachable states
+  because two distinct states had the same fingerprint:
+  calculated (optimistic):  val = 2.3E-12
+14529 states generated, 4132 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 11.
+The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 8 and the 95th percentile is 3).
+Finished in 01s at (2026-11-29 17:35:21)
+
+[ok] No violation found (1788ms).
+[TLC] Compiling to TLA+ (via Apalache)...
+[TLC] Running TLC model checker...
+
+Picked up JAVA_TOOL_OPTIONS: -XX:ActiveProcessorCount=2
+TLC2 Version 2026.11.29.163524
+Warning: Please run the Java VM, which executes TLC with a throughput optimized garbage collector, by passing the "-XX:+UseParallelGC" property.
+(Use the -nowarning option to disable this warning.)
+Running breadth-first search Model-Checking with fp 124 and seed -2651905463466569276 with 2 workers on 2 cores with 3072MB heap and 64MB offheap memory [pid: 3996476] (Linux 6.18.39-1-MANJARO amd64, Arch Linux 25.0.2 64bit, MSBDiskFPSet, DiskStateQueue).
+Parsing file /var/tmp/quint-tlc-AQdRSt/uniformKernel.tla
+Parsing file /var/tmp/quint-tlc-AQdRSt/tlc-4482863164675476026/Integers.tla (jar:file:/home/sam/.quint/apalache-dist-0.62.4/apalache/lib/apalache.jar!/tla2sany/StandardModules/Integers.tla)
+Parsing file /var/tmp/quint-tlc-AQdRSt/tlc-4482863164675476026/Sequences.tla (jar:file:/home/sam/.quint/apalache-dist-0.62.4/apalache/lib/apalache.jar!/tla2sany/StandardModules/Sequences.tla)
+Parsing file /var/tmp/quint-tlc-AQdRSt/tlc-4482863164675476026/FiniteSets.tla (jar:file:/home/sam/.quint/apalache-dist-0.62.4/apalache/lib/apalache.jar!/tla2sany/StandardModules/FiniteSets.tla)
+Parsing file /var/tmp/quint-tlc-AQdRSt/tlc-4482863164675476026/TLC.tla (jar:file:/home/sam/.quint/apalache-dist-0.62.4/apalache/lib/apalache.jar!/tla2sany/StandardModules/TLC.tla)
+Parsing file /var/tmp/quint-tlc-AQdRSt/tlc-4482863164675476026/Apalache.tla (jar:file:/home/sam/.quint/apalache-dist-0.62.4/apalache/lib/apalache.jar!/tla2sany/StandardModules/Apalache.tla)
+Parsing file /var/tmp/quint-tlc-AQdRSt/tlc-4482863164675476026/Variants.tla (jar:file:/home/sam/.quint/apalache-dist-0.62.4/apalache/lib/apalache.jar!/tla2sany/StandardModules/Variants.tla)
+Parsing file /var/tmp/quint-tlc-AQdRSt/tlc-4482863164675476026/_TLCTrace.tla (jar:file:/home/sam/.quint/apalache-dist-0.62.4/apalache/lib/apalache.jar!/tla2sany/StandardModules/_TLCTrace.tla)
+Parsing file /var/tmp/quint-tlc-AQdRSt/tlc-4482863164675476026/Naturals.tla (jar:file:/home/sam/.quint/apalache-dist-0.62.4/apalache/lib/apalache.jar!/tla2sany/StandardModules/Naturals.tla)
+Parsing file /var/tmp/quint-tlc-AQdRSt/tlc-4482863164675476026/TLCExt.tla (jar:file:/home/sam/.quint/apalache-dist-0.62.4/apalache/lib/apalache.jar!/tla2sany/StandardModules/TLCExt.tla)
+Semantic processing of module Naturals
+Semantic processing of module Integers
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module Apalache
+Semantic processing of module Variants
+Semantic processing of module TLCExt
+Semantic processing of module _TLCTrace
+Semantic processing of module uniformKernel
+Linting of module Apalache
+Linting of module Variants
+Linting of module TLCExt
+Linting of module _TLCTrace
+Linting of module uniformKernel
+Starting... (2026-11-29 17:35:24)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-11-29 17:35:24.
+Progress(9) at 2026-11-29 17:35:27: 88 844 states generated (88 844 s/min), 22 364 distinct states found (22 364 ds/min), 13 238 states left on queue.
+Model checking completed. No error has been found.
+  Estimates of the probability that TLC did not check all reachable states
+  because two distinct states had the same fingerprint:
+  calculated (optimistic):  val = 3.9E-8
+  based on the actual fingerprints:  val = 6.6E-9
+2059657 states generated, 439704 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 16.
+The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 12 and the 95th percentile is 3).
+Finished in 58s at (2026-11-29 17:36:22)
+
+[ok] No violation found (58325ms).
+[TLC] Compiling to TLA+ (via Apalache)...
+[TLC] Running TLC model checker...
+
+Picked up JAVA_TOOL_OPTIONS: -XX:ActiveProcessorCount=2
+TLC2 Version 2026.11.29.163624
+Warning: Please run the Java VM, which executes TLC with a throughput optimized garbage collector, by passing the "-XX:+UseParallelGC" property.
+(Use the -nowarning option to disable this warning.)
+Running breadth-first search Model-Checking with fp 29 and seed -5263569159864067413 with 2 workers on 2 cores with 3072MB heap and 64MB offheap memory [pid: 3997037] (Linux 6.18.39-1-MANJARO amd64, Arch Linux 25.0.2 64bit, MSBDiskFPSet, DiskStateQueue).
+Parsing file /var/tmp/quint-tlc-MbCLQX/durability_ok_nv1.tla
+Parsing file /var/tmp/quint-tlc-MbCLQX/tlc-13904348517271530808/Integers.tla (jar:file:/home/sam/.quint/apalache-dist-0.62.4/apalache/lib/apalache.jar!/tla2sany/StandardModules/Integers.tla)
+Parsing file /var/tmp/quint-tlc-MbCLQX/tlc-13904348517271530808/Sequences.tla (jar:file:/home/sam/.quint/apalache-dist-0.62.4/apalache/lib/apalache.jar!/tla2sany/StandardModules/Sequences.tla)
+Parsing file /var/tmp/quint-tlc-MbCLQX/tlc-13904348517271530808/FiniteSets.tla (jar:file:/home/sam/.quint/apalache-dist-0.62.4/apalache/lib/apalache.jar!/tla2sany/StandardModules/FiniteSets.tla)
+Parsing file /var/tmp/quint-tlc-MbCLQX/tlc-13904348517271530808/TLC.tla (jar:file:/home/sam/.quint/apalache-dist-0.62.4/apalache/lib/apalache.jar!/tla2sany/StandardModules/TLC.tla)
+Parsing file /var/tmp/quint-tlc-MbCLQX/tlc-13904348517271530808/Apalache.tla (jar:file:/home/sam/.quint/apalache-dist-0.62.4/apalache/lib/apalache.jar!/tla2sany/StandardModules/Apalache.tla)
+Parsing file /var/tmp/quint-tlc-MbCLQX/tlc-13904348517271530808/Variants.tla (jar:file:/home/sam/.quint/apalache-dist-0.62.4/apalache/lib/apalache.jar!/tla2sany/StandardModules/Variants.tla)
+Parsing file /var/tmp/quint-tlc-MbCLQX/tlc-13904348517271530808/_TLCTrace.tla (jar:file:/home/sam/.quint/apalache-dist-0.62.4/apalache/lib/apalache.jar!/tla2sany/StandardModules/_TLCTrace.tla)
+Parsing file /var/tmp/quint-tlc-MbCLQX/tlc-13904348517271530808/Naturals.tla (jar:file:/home/sam/.quint/apalache-dist-0.62.4/apalache/lib/apalache.jar!/tla2sany/StandardModules/Naturals.tla)
+Parsing file /var/tmp/quint-tlc-MbCLQX/tlc-13904348517271530808/TLCExt.tla (jar:file:/home/sam/.quint/apalache-dist-0.62.4/apalache/lib/apalache.jar!/tla2sany/StandardModules/TLCExt.tla)
+Semantic processing of module Naturals
+Semantic processing of module Integers
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module Apalache
+Semantic processing of module Variants
+Semantic processing of module TLCExt
+Semantic processing of module _TLCTrace
+Semantic processing of module durability_ok_nv1
+Linting of module Apalache
+Linting of module Variants
+Linting of module TLCExt
+Linting of module _TLCTrace
+Linting of module durability_ok_nv1
+Starting... (2026-11-29 17:36:25)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-11-29 17:36:25.
+Progress(18) at 2026-11-29 17:36:28: 570 306 states generated (570 306 s/min), 195 691 distinct states found (195 691 ds/min), 63 762 states left on queue.
+Progress(30) at 2026-11-29 17:37:28: 11 711 083 states generated (11 140 777 s/min), 3 202 294 distinct states found (3 006 603 ds/min), 236 371 states left on queue.
+Model checking completed. No error has been found.
+  Estimates of the probability that TLC did not check all reachable states
+  because two distinct states had the same fingerprint:
+  calculated (optimistic):  val = 2.1E-6
+  based on the actual fingerprints:  val = 7.5E-7
+14447746 states generated, 3622266 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 36.
+The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 6 and the 95th percentile is 3).
+Finished in 01min 17s at (2026-11-29 17:37:42)
+
+[ok] No violation found (77996ms).
+[ok] No violation found (1727ms).
+You may increase --max-steps.
+Use --verbosity to produce more (or less) output.
+FINITE_FINAL_INTEGRATION_PASS
+2026-11-29T16:37:45Z
+OWNED_SERVER_PID=3996283
+    PID    PPID COMMAND
+3996283 3996280 java --sun-misc-unsafe-memory-access=allow -Xmx3g -XX:ActiveProcessorCount=2 -XX:+UseG1GC -XX:G1PeriodicGCInterval=600000 -XX:+G1PeriodicGCInvokesConcurrent -Djava.io.tmpdir=/var/tmp/SANYSKlwstm4kk -jar /home/sam/.quint/apalache-dist-0.62.4/apalache/bin/../lib/apalache.jar --out-dir=.apalache/finite-final server --port=8927
+COMMAND_EXIT=0

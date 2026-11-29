@@ -1,0 +1,6 @@
+2026-11-29T16:33:07.260947+00:00
+QUINT_FINAL_VERIFIED distinct_typechecked_files=28 deterministic_case_executions=195 named_test_invocations=40
+QUINT_FINAL_INPUT_HASHES_STILL_MATCH
+LEAN_FINAL_VERIFIED modules=19 current_source_hashes_match printed_axiom_closures=156 axioms=['Classical.choice', 'Quot.sound', 'propext']
+RUST_FINAL_VERIFIED passed=389 failed=0 ignored=8 filtered_demo=1 targets=20 current_source_hashes_match
+FINAL_COUNTS_AND_TEST_INPUTS_PASS

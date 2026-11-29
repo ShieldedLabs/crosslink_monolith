@@ -1,0 +1,23 @@
+Independent read-only semantic review by Sol
+Conversation: 20261129-171733.674007
+Reviewed main snapshot: b3c028e4b (parent README/ASSUMPTIONS edits were in progress)
+No files changed, builds/provers run, peers contacted, or implementation attacks reproduced by the reviewer.
+
+Result: No consequential overclaim or vacuity defect found in the reviewed Kani/RX scope. Assumptions, bounded structures, stubs and invocation flags match the package-level qualifications. This is not evidence of whole-engine safety.
+
+Boundaries:
+- Arithmetic/guards: Boolean polka facts are interface premises, not verified certificate objects (machine_arithmetic_guards.rs:90-106,142-159). Group checks use four members, current PV Row, populated Rows and in-range signers (machine_arithmetic_harness.rs:273-308). The subset arithmetic premise does not prove global signer/column bookkeeping (:138-148).
+- Storage: flush control fixes limits to (1,1); all-limits arithmetic is separate (storage_layout.rs.in:197-225). Encoder/backend implementations are mocks, with no physical image, codec or durability theorem (:20-57). These limits are disclosed in STORAGE_LAYOUT.md:61-90.
+- Signing: full-image persistence is supplied by the mock successful flush; signer-order/content obligations are assertions, not assumptions (signing_order.rs.in:64-78,106-127). Terminal continuation uses an explicit adapter (:166-177), not a proved whole public-caller graph. Initial OWN provenance, actual lock/evidence validity, recovery and cryptography remain outside.
+- RX timeout: finite checks substitute successful metadata storage/materialization/supply behavior (rx_timeout.rs.in:96-131); jump is outside the chosen merge cut. The complete Rust-execution-to-metadata-relation connection remains unclosed (RX_TIMEOUT.md:68-75). This is not Kani verification or a Rust refinement theorem.
+
+Evidence review:
+- Kani drivers contain no checking-category-disabling flags: machine_arithmetic.py:127-133, storage_layout.py:158-172, signing_order.py:110-116.
+- Retained logs report 13/13, 7/7, 6/6 completed harness passes.
+- Arithmetic retained status audit has 49 reachable successful assertion sites and 8 successful explicit unwind properties (results/boundary-review-kani-audit.log:162-165).
+- Storage semantic audit reports 55 assertions, zero non-SUCCESS (results/storage-layout-semantic-assertions.log:221).
+- RX retained fixture totals agree with the loops and documentation (results/rx-timeout-check-complete.log:43-46).
+
+Low-severity report bookkeeping qualification: SIGNING_ORDER.md:140-141 lists check counts in execution scheduling order, not the harness-table order. The exact retained-log mapping is materialize=746, immutable vote=862, terminal continuation=833, checkpoint/finish=254, reachable success/replay=770, failure-stage witness=832. Total 4297 and 6/6 PASS are correct; no proof result changes.
+
+Parent independently read the driver invocation sites, Boolean polka assumptions, mock full-image flush and guarded adapter, and results/signing-order-initial.log:48-97. These support the qualifications above. The parent had separately rerun the proof packages; this review is not counted as another proof execution.

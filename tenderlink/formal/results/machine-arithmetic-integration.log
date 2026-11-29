@@ -1,0 +1,143 @@
+Extracted /home/sam/dev/crosslink_monolith/tenderlink/formal/.tmp/machine-integration/machine-arithmetic-generated.rs
+Command: /var/tmp/d28-rust-arithmetic-20261129/tenderlink/formal/results/machine-arithmetic-toolchain/kani-0.68.0/bin/kani-driver /home/sam/dev/crosslink_monolith/tenderlink/formal/.tmp/machine-integration/machine-arithmetic-generated.rs --output-format terse -j 2 -Z unstable-options --harness-timeout 240s
+Kani Rust Verifier 0.68.0 (standalone)
+CBMC 6.11.0
+warning: unnecessary parentheses around block return value
+   --> /home/sam/dev/crosslink_monolith/tenderlink/formal/.tmp/machine-integration/machine-arithmetic-generated.rs:574:33
+    |
+574 | ...                   (self.d().locked_round.is_none_or(|lr| lr <= vr)
+    |                       ^
+575 | ...                       || self.d().locked_id == Some(p.id))
+    |                                                              ^
+    |
+    = note: `#[warn(unused_parens)]` (part of `#[warn(unused)]`) on by default
+help: remove these parentheses
+    |
+574 ~                                 self.d().locked_round.is_none_or(|lr| lr <= vr)
+575 ~                                     || self.d().locked_id == Some(p.id)
+    |
+
+warning: use of an unstable feature
+ --> <crate attribute>:1:12
+  |
+1 | #![feature(register_tool)]
+  |            ^^^^^^^^^^^^^
+  |
+  = note: requested on the command line with `--force-warn unstable-features`
+
+warning: Found the following unsupported constructs:
+             - caller_location (1)
+             - foreign function (2)
+         
+         Verification will fail if one or more of these constructs is reachable.
+         See https://model-checking.github.io/kani/rust-feature-support.html for more details.
+
+warning: 3 warnings emitted
+
+Thread 0: Checking harness vote_guard_boundary::pc_emission_implies_current_polka_and_lock_all_u64...
+Thread 1: Checking harness chain_admitted_vote_exact_fields...
+Thread 1: 
+VERIFICATION RESULT:
+ ** 0 of 309 failed (5 unreachable)
+
+VERIFICATION:- SUCCESSFUL
+Verification Time: 1.8576521s
+
+Thread 1: Checking harness chain_round_kind_injective...
+Thread 1: 
+VERIFICATION RESULT:
+ ** 0 of 95 failed (4 unreachable)
+
+VERIFICATION:- SUCCESSFUL
+Verification Time: 0.51058894s
+
+Thread 1: Checking harness chain_codec_roundtrip_all_bits...
+Thread 1: 
+VERIFICATION RESULT:
+ ** 0 of 153 failed (4 unreachable)
+
+VERIFICATION:- SUCCESSFUL
+Verification Time: 1.0288888s
+
+Thread 1: Checking harness round_guard_all_u64...
+Thread 1: 
+VERIFICATION RESULT:
+ ** 0 of 141 failed (2 unreachable)
+
+VERIFICATION:- SUCCESSFUL
+Verification Time: 0.16299632s
+
+Thread 1: Checking harness unique_subset_inductive_step_all_u64...
+Thread 1: 
+VERIFICATION RESULT:
+ ** 0 of 7 failed
+
+VERIFICATION:- SUCCESSFUL
+Verification Time: 0.09644602s
+
+Thread 1: Checking harness constructor_four_members_all_u64...
+Thread 1: 
+VERIFICATION RESULT:
+ ** 0 of 542 failed (5 unreachable)
+
+VERIFICATION:- SUCCESSFUL
+Verification Time: 3.8331294s
+
+Thread 1: Checking harness quorum_and_witness_all_u64...
+Thread 1: 
+VERIFICATION RESULT:
+ ** 0 of 158 failed (2 unreachable)
+
+VERIFICATION:- SUCCESSFUL
+Verification Time: 0.52207816s
+
+Thread 1: Checking harness timeout_all_u64...
+Thread 0: 
+VERIFICATION RESULT:
+ ** 0 of 578 failed (2 unreachable)
+
+VERIFICATION:- SUCCESSFUL
+Verification Time: 32.86469s
+
+Thread 0: Checking harness vote_guard_boundary::pv_choice_implies_kernel_may_pv_all_u64...
+Thread 0: 
+VERIFICATION RESULT:
+ ** 0 of 304 failed (2 unreachable)
+
+VERIFICATION:- SUCCESSFUL
+Verification Time: 2.0217285s
+
+Thread 0: Checking harness group_duplicate_guard_no_weight_wrap_four_members...
+Thread 1: 
+VERIFICATION RESULT:
+ ** 0 of 17 failed
+
+VERIFICATION:- SUCCESSFUL
+Verification Time: 26.169838s
+
+Thread 1: Checking harness checked_round_generation_step_all_u64...
+Thread 1: 
+VERIFICATION RESULT:
+ ** 0 of 201 failed (2 unreachable)
+
+VERIFICATION:- SUCCESSFUL
+Verification Time: 0.4225184s
+
+Thread 1: Checking harness chain_nil_distinct_from_every_admitted_nonnil...
+Thread 1: 
+VERIFICATION RESULT:
+ ** 0 of 253 failed (5 unreachable)
+
+VERIFICATION:- SUCCESSFUL
+Verification Time: 1.6944665s
+
+Thread 0: 
+VERIFICATION RESULT:
+ ** 0 of 1310 failed (16 unreachable)
+
+VERIFICATION:- SUCCESSFUL
+Verification Time: 79.035774s
+
+Manual Harness Summary:
+Complete - 13 successfully verified harnesses, 0 failures, 13 total.
+EXACT_REGENERATION_PASS
