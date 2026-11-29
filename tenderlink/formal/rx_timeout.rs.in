@@ -1,0 +1,301 @@
+// Noncryptographic, in-memory shims. Only @-marked blocks are source-extracted.
+#![allow(dead_code, private_interfaces)]
+type Round = u64;
+type Id = u8;
+type RegionRef = CertKind;
+type Result<T> = std::result::Result<T, Error>;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Error { Exhausted, Corrupt }
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum VoteKind { Enter, Prevote, Precommit }
+impl VoteKind { fn index(self) -> usize { self as usize } }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct VoteContent { height: u64, round: Round, kind: VoteKind, id: Option<Id>, signer: u32 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Vote { content: VoteContent, authenticated: bool }
+impl Vote {
+    fn verify(&self, c: &Config) -> bool {
+        self.authenticated && (self.content.signer as usize) < c.members.len()
+            && (self.content.kind != VoteKind::Enter || self.content.id.is_none())
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CertKind {
+    Polka { round: Round, id: Id }, Decision { round: Round, id: Id },
+    Timeout { round: Round }, Jump { round: Round }, Row { round: Round, kind: VoteKind },
+}
+#[derive(Clone, Copy)]
+@VOTES_ENUM@
+@VOTES_IMPL@
+#[derive(Clone, Copy)]
+struct Group<'a> { kind: CertKind, votes: Votes<'a> }
+#[derive(Clone, Copy)]
+struct Frame<'a> { outer: Option<&'a Vote>, groups: &'a [Group<'a>] }
+#[derive(Clone, Copy)]
+enum Selection<'a> { Pv(Option<Id>), Pc(Option<Option<Id>>), Timeout(Frame<'a>) }
+#[derive(Clone, Copy)]
+struct Member { weight: u64 }
+#[derive(Clone)]
+struct Config { total: u64, members: Vec<Member>, timeouts: Timeouts, proposer: usize }
+impl Config {
+    @QUORUM@
+    fn witness(&self, w: u64) -> bool { w * 3 > self.total }
+    fn check_round(&self, r: Round) -> Result<()> { self.timeouts.at(0, r).map(|_| ()) }
+    fn proposer(&self, _: u64, _: Round) -> usize { self.proposer }
+}
+#[derive(Clone, Copy)]
+struct Timeouts { propose: u64, prevote: u64, precommit: u64, inc_propose: u64, inc_prevote: u64, inc_precommit: u64 }
+impl Timeouts { @AT@ }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Step { PreRound, Propose, Prevote, Precommit, Decided }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Status { Indeterminate, Invalid, Valid }
+#[derive(Clone, Copy)]
+struct Timer { active: bool, remaining: u64, height: u64, round: Round }
+impl Timer { fn off(height: u64, round: Round) -> Self { Self { active: false, remaining: 0, height, round } } }
+#[derive(Clone, Copy)]
+struct SlotRef { index: usize }
+#[derive(Clone, Copy)]
+struct Certified { proposal: SlotRef, certificate: CertKind }
+#[derive(Clone, Copy)]
+struct ProposalTag { height: u64, round: Round }
+#[derive(Clone, Copy)]
+struct ProposalContent { id: Id, valid_round: Option<Round> }
+#[derive(Clone, Copy)]
+struct Header { content: ProposalContent }
+#[derive(Clone, Copy)]
+struct Proposal { header: Header }
+#[derive(Clone)]
+struct Descriptor {
+    height: u64, round: Round, step: Step, timers: [Timer; 4], height_remaining: u64,
+    slot: Option<SlotRef>, statuses: [Status; 3], pending: Option<Certified>, vc: Option<Certified>,
+    locked_round: Option<Round>, locked_id: Option<Id>, valid_round: Option<Round>, justified: bool,
+    intents: [Option<VoteContent>; 3], proposal_intent: Option<()>, proposal_published: bool,
+    entry: Option<CertKind>,
+}
+trait Sink {}
+struct Noop;
+impl Sink for Noop {}
+#[derive(Clone, Copy)]
+enum Target { All }
+#[derive(Clone)]
+struct Engine {
+    config: Config, descriptor: Descriptor, me: usize,
+    pv: Vec<Option<Vote>>, pc: Vec<Option<Vote>>, own: [Option<Vote>; 3],
+    rx_positions: Vec<(usize, usize)>, rx_weights: Vec<u64>, selected: Vec<Option<usize>>,
+    outer_ok: bool, group_ok: Vec<bool>, replied: Vec<bool>, acquiring: bool,
+    proposals: [Proposal; 3], rx_timeout_stages: usize, supplies: usize,
+}
+impl Engine {
+    fn c(&self) -> &Config { &self.config }
+    fn d(&self) -> &Descriptor { &self.descriptor }
+    fn own_current(&self, k: VoteKind) -> Option<&Vote> {
+        self.own[k.index()].as_ref().filter(|v| v.content.round == self.d().round && v.content.height == self.d().height)
+    }
+    fn proposal(&self, s: SlotRef) -> Proposal { self.proposals[s.index] }
+    // These shims do not advance time or mutate rows. Successful write semantics.
+    fn commit(&mut self, d: Descriptor) -> Result<()> { self.descriptor = d; Ok(()) }
+    fn request_proposal(&mut self, _: &mut impl Sink) -> Result<()> { Ok(()) }
+    fn emit_vote(&mut self, _: VoteKind, _: Target, _: &mut impl Sink) -> Result<()> { Ok(()) }
+    fn decide_output(&mut self, _: &mut impl Sink) -> Result<()> { Ok(()) }
+    fn stage_selected(&mut self, k: CertKind, selection: Selection<'_>) -> Result<CertKind> {
+        if matches!(selection, Selection::Timeout(_)) { self.rx_timeout_stages += 1; }
+        Ok(k)
+    }
+    // Models successful materialization only, not crypto/durable authority. Existing
+    // current OWN with different intent is an error, as in production materialize.
+    fn materialize(&mut self, k: VoteKind) -> Result<()> {
+        if self.me == usize::MAX { return Ok(()); }
+        if let Some(content) = self.d().intents[k.index()] {
+            if self.own_current(k).is_some_and(|v| v.content != content) { return Err(Error::Corrupt); }
+            let v = Vote { content, authenticated: true };
+            self.own[k.index()] = Some(v);
+            self.insert_own(v);
+        }
+        Ok(())
+    }
+    // Source supply_inner/complete_proposal install a Valid same-VC proposal and
+    // recurse into drive, preserving current rows and timers. This shim is that
+    // successful metadata outcome, not byte-storage/signature implementation.
+    fn supply_inner(&mut self, tag: ProposalTag, _: &[u8], _: Status, sink: &mut impl Sink) -> Result<()> {
+        assert_eq!(tag.round, self.d().round);
+        self.supplies += 1;
+        let vc = self.d().vc.unwrap();
+        self.proposals[2] = Proposal { header: Header { content: ProposalContent {
+            id: self.proposal(vc.proposal).header.content.id, valid_round: self.d().valid_round,
+        } } };
+        let mut d = self.d().clone();
+        d.slot = Some(SlotRef { index: 2 }); d.statuses[2] = Status::Valid;
+        d.justified = true; d.proposal_intent = Some(()); self.commit(d)?;
+        self.drive(sink)
+    }
+    fn merge(&mut self, f: Frame<'_>) { @ROW_MERGE@ }
+    fn post_timeout(&mut self, f: Frame<'_>, sink: &mut impl Sink) -> Result<()> {
+        @POST_TIMEOUT@
+        Ok(())
+    }
+    @GROUP_VALID@
+    @ACCEPTED_VOTE@
+    @CLEAR_RX@
+    @INDEX_FRAME@
+    @RX_WEIGHT@
+    @INDEX_TIMEOUT@
+    @TIMEOUT_VOTE@
+    @TIMEOUT_WEIGHT@
+    @ROW_WEIGHT@
+    @INSERT_OWN@
+    @VOTE@
+    @CLEAR_VOLATILE@
+    @ARM@
+    @EXPIRED@
+    @START@
+    @DRIVE@
+}
+fn vote(s: usize, r: Round, k: VoteKind, id: Option<Id>) -> Vote {
+    Vote { content: VoteContent { height: 7, round: r, kind: k, id, signer: s as u32 }, authenticated: true }
+}
+fn engine(weights: [u64; 4], r: Round) -> Engine {
+    Engine {
+        config: Config { total: weights.iter().sum(), members: weights.into_iter().map(|weight| Member { weight }).collect(),
+            timeouts: Timeouts { propose: 0, prevote: 0, precommit: 0, inc_propose: 3, inc_prevote: 1, inc_precommit: 2 }, proposer: 0 },
+        descriptor: Descriptor { height: 7, round: r, step: Step::Propose, timers: [Timer::off(7, r); 4], height_remaining: 0,
+            slot: None, statuses: [Status::Indeterminate; 3], pending: None, vc: None,
+            locked_round: None, locked_id: None, valid_round: None, justified: false,
+            intents: [None; 3], proposal_intent: None, proposal_published: false, entry: None },
+        me: 0, pv: vec![None; 4], pc: vec![None; 4], own: [None; 3],
+        rx_positions: Vec::new(), rx_weights: Vec::new(), selected: vec![None; 4], outer_ok: false, group_ok: vec![false; 5],
+        replied: vec![false; 4], acquiring: false,
+        proposals: [Proposal { header: Header { content: ProposalContent { id: 1, valid_round: None } } }; 3],
+        rx_timeout_stages: 0, supplies: 0,
+    }
+}
+fn assert_coverage(e: &Engine, f: Frame<'_>) {
+    for p in 0..e.rx_positions.len() {
+        if let Some(v) = e.accepted_vote(f, p) {
+            if v.content.round == e.d().round && v.content.kind == VoteKind::Precommit {
+                assert!(e.pc[v.content.signer as usize].is_some(), "accepted current PC lost occupancy");
+            }
+        }
+    }
+}
+fn assert_row_alignment(e: &Engine) {
+    for (s, v) in e.pc.iter().enumerate() { if let Some(v) = v {
+        assert_eq!(v.content.signer as usize, s); assert_eq!(v.content.round, e.d().round);
+        assert_eq!(v.content.kind, VoteKind::Precommit);
+    } }
+}
+fn check_merge() -> usize {
+    let mut cases = 0;
+    for weights in [[1,1,1,1], [3,3,1,1], [1,1,1,7]] { for r in 0u64..3 { for mask in 0..16 {
+        for protected in [false, true] { for alias in [false, true] { for code in 0..6usize.pow(4) {
+            if protected && mask & 1 == 0 { continue; } // explicit current OWN -> occupied own-PC premise
+            let mut c = code;
+            let mut vs = Vec::new();
+            for s in 0..4 {
+                let option = c % 6; c /= 6;
+                if option == 0 { continue; }
+                let signer = if alias && s == 1 { 0 } else { s };
+                let round = match option { 3 => r + 1, 4 => r.saturating_sub(1), _ => r };
+                let mut v = vote(signer, round, VoteKind::Precommit, if option == 1 { None } else { Some(1) });
+                v.authenticated = option != 5; vs.push(v);
+            }
+            let groups: Vec<_> = vs.iter().map(|v| Group { kind: CertKind::Row { round: v.content.round, kind: VoteKind::Precommit }, votes: Votes::Dense(std::slice::from_ref(v)) }).collect();
+            let f = Frame { outer: None, groups: &groups };
+            let mut e = engine(weights, r);
+            for s in 0..4 { if mask & (1 << s) != 0 { e.pc[s] = Some(vote(s, r, VoteKind::Precommit, Some(2))); } }
+            if protected { e.own[2] = e.pc[0]; }
+            e.index_frame(f); e.merge(f); assert_coverage(&e, f); assert_row_alignment(&e);
+            e.index_timeout(f);
+            assert_eq!(e.timeout_weight(f), e.row_weight(VoteKind::Precommit, None));
+            // Compose actual merge, actual drive/start/arm, and actual post-drive
+            // continuation, with both fresh and already-expired PC timers.
+            for mode in 0..3 {
+                let mut run = e.clone();
+                run.descriptor.timers[3] = Timer { active: mode != 0, remaining: u64::from(mode == 2), height: 7, round: r };
+                if r == 0 && mode == 0 { run.descriptor.step = Step::PreRound; }
+                run.drive(&mut Noop).unwrap();
+                let after = run.d().round;
+                run.post_timeout(f, &mut Noop).unwrap();
+                assert_eq!(run.rx_timeout_stages, 0, "post-drive RX timeout body reached");
+                assert_eq!(after, run.d().round);
+            }
+            cases += 1;
+        } } }
+    } } }
+    cases
+}
+fn check_drive() -> (usize, usize, usize, usize) {
+    let mut cases = 0; let mut changed = 0; let mut expired_exits = 0; let mut supplies = 0;
+    for weights in [[1,1,1,1], [3,3,1,1], [1,1,1,7]] { for r in 0..3 { for pv in 0..16 { for pc in 0..16 {
+        for shape in 0..3 { for slot in 0..8 { for step in [Step::PreRound, Step::Propose, Step::Prevote, Step::Precommit, Step::Decided] {
+            for timer in 0..4 { for observer in [false, true] {
+                let mut e = engine(weights, r); e.me = if observer { usize::MAX } else { 0 }; e.descriptor.step = step;
+                // The sole reachable PreRound current round is zero.
+                if step == Step::PreRound && r != 0 { continue; }
+                for s in 0..4 {
+                    let id = match shape { 0 => None, 1 => Some(1), _ => if s % 2 == 0 { Some(1) } else { Some(2) } };
+                    if pv & (1 << s) != 0 { e.pv[s] = Some(vote(s,r,VoteKind::Prevote,id)); }
+                    if pc & (1 << s) != 0 { e.pc[s] = Some(vote(s,r,VoteKind::Precommit,id)); }
+                }
+                if slot != 0 {
+                    e.descriptor.slot = Some(SlotRef { index: 0 });
+                    e.descriptor.statuses[0] = match slot % 3 { 0 => Status::Indeterminate, 1 => Status::Invalid, _ => Status::Valid };
+                    if slot >= 4 { e.proposals[0].header.content.valid_round = r.checked_sub(1); e.descriptor.justified = slot % 2 == 0; }
+                    if slot == 7 { e.descriptor.vc = Some(Certified { proposal: SlotRef { index: 0 }, certificate: CertKind::Polka { round: r.saturating_sub(1), id: 1 } }); e.descriptor.valid_round = r.checked_sub(1); }
+                }
+                e.descriptor.height_remaining = if timer == 0 { 1 } else { 0 };
+                e.descriptor.timers[3] = Timer { active: timer >= 2, remaining: u64::from(timer == 3), height: 7, round: r };
+                if timer == 1 { e.descriptor.timers[0] = Timer { active: true, remaining: 0, height: 7, round: r }; }
+                let old = e.pc.clone();
+                e.drive(&mut Noop).unwrap();
+                assert_row_alignment(&e);
+                if !matches!(e.d().step, Step::PreRound | Step::Decided) {
+                    assert!(!(e.expired(3) && e.c().quorum(e.row_weight(VoteKind::Precommit,None))), "drive exited at enabled row timeout");
+                    if e.d().round == r {
+                        for s in 0..4 { assert!(old[s].is_none() || e.pc[s].is_some()); }
+                    } else {
+                        assert!(e.d().round > r); assert!(!e.expired(3), "new positive round expired without elapse"); changed += 1;
+                    }
+                    if e.expired(3) { expired_exits += 1; }
+                }
+                supplies += e.supplies; cases += 1;
+            } }
+        } } }
+    } } } }
+    (cases, changed, expired_exits, supplies)
+}
+fn negative_control() {
+    // Not reachable: deliberately break OWN -> occupied PC, exposing why it is a premise.
+    let v = vote(0,1,VoteKind::Precommit,None);
+    let f = Frame { outer: Some(&v), groups: &[] };
+    let mut e = engine([1,1,1,1],1); e.own[2] = Some(v);
+    e.index_frame(f); e.merge(f); e.index_timeout(f);
+    assert!(e.pc[0].is_none()); assert_eq!(e.timeout_weight(f),1);
+    assert_eq!(e.row_weight(VoteKind::Precommit,None),0);
+}
+fn check_duration_boundaries() -> usize {
+    let domain = [0, 1, 2, u32::MAX as u64, u64::MAX / 3, u64::MAX - 1, u64::MAX];
+    let mut count = 0;
+    for base in domain { for inc in domain { for r in domain {
+        let t = Timeouts { propose: 0, prevote: 0, precommit: base, inc_propose: 3, inc_prevote: 1, inc_precommit: inc };
+        let exact = base as u128 + inc as u128 * r as u128;
+        match t.at(3, r) {
+            Ok(duration) => {
+                assert_eq!(duration as u128, exact);
+                if inc > 0 && r > 0 { assert!(duration > 0); }
+            }
+            Err(Error::Exhausted) => assert!(exact > u64::MAX as u128),
+            Err(_) => panic!("unexpected error"),
+        }
+        count += 1;
+    } } }
+    count
+}
+pub fn main() {
+    let merges = check_merge();
+    println!("merge_coverage_cases={merges} merge_drive_post_timeout_compositions={} PASS", merges * 3);
+    println!("duration_boundary_cases={} PASS", check_duration_boundaries());
+    let (n,c,e,s) = check_drive();
+    println!("drive_cases={n} round_advanced_nonterminal={c} expired_nonterminal_exits={e} recursive_supply_calls={s} PASS");
+    negative_control(); println!("missing_OWN_occupancy_negative_control=PASS (unreachable fixture, not a source witness)");
+}
