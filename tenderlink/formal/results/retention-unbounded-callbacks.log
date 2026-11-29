@@ -1,0 +1,18 @@
+'RetentionCallbacks.reachable_inv' depends on axioms: [propext, Classical.choice, Quot.sound]
+'RetentionCallbacks.fresh_rejects_old_exports' depends on axioms: [propext, Classical.choice, Quot.sound]
+'RetentionCallbacks.export_history_monotone' does not depend on any axioms
+'RetentionCallbacks.overlap_reachable' depends on axioms: [propext]
+'RetentionCallbacks.overlap_accepts_old' depends on axioms: [propext]
+'RetentionCallbacks.missing_fence_control' depends on axioms: [propext]
+'RetentionCallbacks.missing_fence_unreachable' depends on axioms: [propext, Classical.choice, Quot.sound]
+'RetentionCallbacks.callback_same_acquisition' depends on axioms: [propext, Classical.choice, Quot.sound]
+'RetentionCallbacks.callback_same_birth' depends on axioms: [propext, Classical.choice, Quot.sound]
+'RetentionCallbacks.fresh_birth_after_all_exports' depends on axioms: [propext, Classical.choice, Quot.sound]
+'RetentionCallbacks.afterCrash_reachable' depends on axioms: [propext, Quot.sound]
+'RetentionCallbacks.afterCrash_accepts' depends on axioms: [propext]
+'RetentionCallbacks.reused_reachable' depends on axioms: [propext, Quot.sound]
+'RetentionCallbacks.reused_rejects' depends on axioms: [propext]
+'RetentionCallbacks.higher_reachable' depends on axioms: [propext]
+'RetentionCallbacks.higher_rejects' depends on axioms: [propext]
+'RetentionCallbacks.unpublishedReused_reachable' does not depend on any axioms
+'RetentionCallbacks.unpublished_rollback' depends on axioms: [propext]

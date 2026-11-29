@@ -1,4 +1,4 @@
-# D28 bounded physical retention and callback lifetime checks
+# D28 physical retention and callback lifetime checks
 
 This is a defensive, local abstraction audit of baseline `e1ccfcd53`. It changes
 no Rust, wire protocol, deployed system, or production test. It supplements—not
@@ -146,14 +146,17 @@ export QUINT=/home/sam/dev/crosslink_monolith/tenderlink/formal/node_modules/.bi
 sh retention_run.sh test
 sh retention_run.sh prove
 sh retention_run.sh sample
-sha256sum -c results/retention-sha256.txt
+grep -v '  RETENTION.md$' results/retention-sha256.txt | sha256sum -c -
 ```
 
 `prove` and `sample` use the shared admission lock, bounded 600-second commands,
 at most two workers/processors, and at most a 4 GiB Java heap. Reproduction logs
 should be redirected to new files if preserving this exact evidence set. The
-manifest pins the models, runner, this report, primary raw outputs, and actual
-reviewed Rust source; it does not modify the directory's shared `SHA256SUMS`.
+original manifest remains unchanged: its `RETENTION.md` entry pins the historical
+report at commit `92e5734912246276d018d977c8251afad3a29277`, before the Lean
+follow-up below. All other entries still check the current files. The new
+`retention-unbounded-sha256.txt` pins this updated report; neither manifest changes
+the directory's shared `SHA256SUMS`.
 
 The first attempt to induct the larger combined record model passed its initial
 state obligations but failed before preservation: Apalache reported `vol is used
@@ -162,6 +165,76 @@ finite generator for the nested Image record. This is a tool/model-encoding
 failure, not a counterexample and not a proof. Its log is retained as
 `results/retention-induction-initial.log`. The small typed lemmas above avoid
 that encoding problem rather than pretending the combined model was proved.
+
+## Unbounded core-only Lean follow-up
+
+Observed **PASS** with Lean **4.19.0**, commit `6caaee842e94`, `import Std` only.
+There is no Mathlib, SMT oracle, `sorry`, `admit`, user axiom, or native-decision
+oracle. `#print axioms` for the main results and witnesses reports at most Lean's
+standard `propext`, `Classical.choice`, and `Quot.sound`. Elaboration checks kernel
+proof terms; the Lean toolchain itself remains trusted. Sources contain no
+execution-depth, symbolic-content, height, generation, or acquisition-count limit.
+
+| File / theorem | Conditional claim |
+|---|---|
+| `retention_unbounded_pool.lean`, `reachable_safe` | For arbitrary `Pos`, `Role`, and `Content` types and every finite execution length, all active references and the optional unpublished intent equal their attached expected contents in **both** working and saved images. `Content` may itself be any complete body/header/certificate record. Free-position write, exact stored-content attach/alias, drop, reserve, finish, whole-image checkpoint, crash, and stutter preserve this property. |
+| Same file, `certificate_spare` | Exactly four positions and three roles leave at least one free position when no intent is reserved, for arbitrary contents and histories, including aliased roles. This is not an unconditional spare-body claim. |
+| `retention_unbounded_callbacks.lean`, `callback_same_acquisition` / `callback_same_birth` | For every reachable state and **every previously exported tag**, retained acquisition + matching current height/generation/header imply the very same acquisition, including its never-restored ghost birth ID. Heights/generations/clock are unbounded `Nat`; headers have arbitrary type and may repeat exactly. |
+| Same file, `fresh_rejects_old_exports` | A fresh allocation cannot accept any earlier exported tag as its identity, even when its header is identical. It follows from allocation, checkpoint/export, reset, and crash transitions—not an assumed unique-tag or no-ABA premise. |
+
+The callback abstraction is stronger in resource cardinality than the finite
+one-reference lemma: it keeps an arbitrary list of retained acquisitions/aliases
+and an unbounded list of **all** exported tags. Allocation prepends a fresh
+acquisition while older ones may remain; retirement/sharing may select any records
+already retained, in any order and with duplicates. Thus no sampled-tag reduction
+is needed. These lists and birth clock are proof ghosts, not proposed unbounded
+implementation storage. Exact physical placement/role admission is deliberately
+forgotten and belongs to the pool lemma/manual source correspondence.
+
+The inductive predicate derives two facts from the operational rules: retained
+generations at one height identify one acquisition, and each exported tag leaves
+a watermark in both images. At its height, `nextGen` stays strictly above that
+tag's generation. Higher INIT may reset it to 1 only at a strictly larger height.
+Checkpoint copies the full work image; crash restores the latest saved image but
+not the ghost birth clock or exported history. Export requires work/saved equality
+(the publication fence). Unpublished allocations and even unpublished height
+changes may roll back; the **exported** watermark cannot. No rule is guarded by
+the desired uniqueness/no-ABA conclusion. `Matches` projects callback identity;
+actual status checks/updates only restrict admission or stutter on these fields.
+
+Nonvacuity is kernel-checked as reachable traces plus evaluated conclusions:
+reserved intent and active reference survive checkpoint/write-elsewhere/crash;
+an old exported callback is accepted for its original acquisition after crash;
+the identical header reacquired at the same height is rejected by generation;
+reset/reacquisition with generation 1 is rejected by height; and an old acquisition
+can remain callback-eligible alongside a newer acquisition with the same header.
+Another reachable trace reuses generation 1 after an **unpublished** crash but
+has a fresh birth ID and no exported tag. The pure missing-fence negative control
+matches an old tag to a different acquisition; it is separately proved
+**unreachable** under the fenced transition relation. This is an abstract control,
+not a real-system reproduction.
+
+Reproduce from `tenderlink/formal`, without emitting `.olean` files:
+
+```sh
+LEAN=/var/tmp/d28-unbounded-20261129/tenderlink/formal/results/unbounded-toolchain/lean-4.19.0-linux/bin/lean
+"$LEAN" retention_unbounded_pool.lean
+"$LEAN" retention_unbounded_callbacks.lean
+sha256sum -c results/retention-unbounded-sha256.txt
+```
+
+Raw successful elaboration/axiom output is in
+`results/retention-unbounded-pool.log` and
+`results/retention-unbounded-callbacks.log`; commands, toolchain hashes, original
+report hash, and unchanged finite-artifact verification are retained in
+`results/retention-unbounded-environment.log`. No binary/cache is committed.
+These resource lemmas do **not** prove actual signature provenance, verified
+certificate admission, exact byte/hash identity binding, Rust refinement, parser
+correctness, backend atomic replacement/nonrollback, or machine-u64 no-wrap.
+Public `Engine::body_tag` still does not flush; the integrated `HostWork` fence
+remains essential. Failed writes still require engine/storage poison and recovery,
+not an ordinary successful transition in these models. No production change or
+new Rust-suite run is claimed.
 
 ## Trusted boundary and remaining gaps
 
@@ -178,7 +251,9 @@ that encoding problem rather than pretending the combined model was proved.
   Fixed slots can cause safe exhaustion or starvation. No STP, Merkle/chunk
   transport, CPU/admission bound, byte/RSS, host cancellation-safety, adaptive
   corruption, or whole-node ownership proof is established.
-* Arithmetic in models is mathematical integer arithmetic with explicit finite
-  limits; implementation checked exhaustion/no-wrap is an audited premise, not
-  verified machine arithmetic. Finite-instance induction covers arbitrarily
-  long executions **within those domains**, not arbitrary parameter sizes.
+* The Quint models use mathematical integers with explicit finite limits;
+  their induction covers arbitrarily long executions **within those domains**.
+  The Lean resource/callback lemmas above remove symbolic-content and counter
+  bounds for those abstractions, not for the combined Quint protocol model.
+  Implementation checked exhaustion/no-wrap remains a separate machine-arithmetic
+  obligation, not a consequence of using unbounded `Nat`.
