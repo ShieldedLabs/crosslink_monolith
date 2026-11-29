@@ -1,0 +1,87 @@
+TYPECHECK retention
+TYPECHECK retention_tests
+TYPECHECK retention_pool
+TYPECHECK retention_callbacks
+TEST retention_tests --main retention_tests
+
+  retention_tests
+    ok reusedBodySameHeaderNewLifetimeTest passed 1 test(s)
+    ok staleGenerationRejectedTest passed 1 test(s)
+    ok validCallbackResolvesExactLifetimeTest passed 1 test(s)
+    ok exactHeaderSaltCannotAliasTest passed 1 test(s)
+    ok freshCopyCannotMakeInvalidBodyValidTest passed 1 test(s)
+    ok invalidPendingDoesNotDecideTest passed 1 test(s)
+    ok pendingUnknownDoesNotDecideTest passed 1 test(s)
+    ok pendingOldRoundSurvivesAdvanceCrashTest passed 1 test(s)
+    ok sameIDFreshCopyResolvesPendingWithoutReplacingHeaderTest passed 1 test(s)
+    ok exactAliasSharesOneBodyTest passed 1 test(s)
+    ok vcRetainedWithoutSlotTest passed 1 test(s)
+    ok onlyVCNotCallbackTargetTest passed 1 test(s)
+    ok threeDistinctBodiesFillPoolTest passed 1 test(s)
+    ok bodyExhaustionFailsClosedTest passed 1 test(s)
+    ok fourthRegionAlwaysScratchTest passed 1 test(s)
+    ok callbackCannotChangeDeterminateLatchTest passed 1 test(s)
+    ok publishedGenerationNotRolledBackByCrashTest passed 1 test(s)
+    ok publicationFenceDisallowsUncommittedTagTest passed 1 test(s)
+    ok heightResetCannotAcceptOldTagTest passed 1 test(s)
+    ok proposalIntentReservesBodyTest passed 1 test(s)
+    ok lateVCDoesNotRelockTest passed 1 test(s)
+    ok publishedPCSurvivesSlotReuseTest passed 1 test(s)
+    ok cannotReissuePCFromReusedSlotTest passed 1 test(s)
+    ok decisionStaysPinnedAcrossSlotReplacementTest passed 1 test(s)
+
+  24 passing (2223ms)
+TEST retention_tests --main retention_generation_control
+
+  retention_generation_control
+    ok removingGenerationExposesToyABA_Test passed 1 test(s)
+
+  1 passing (120ms)
+TEST retention_tests --main retention_fence_control
+
+  retention_fence_control
+    ok removingPublicationFenceExposesToyABA_Test passed 1 test(s)
+
+  1 passing (108ms)
+TEST retention_pool --main retention_body_pool
+
+  retention_body_pool
+    ok arbitraryReusePreservesPinnedTest passed 1 test(s)
+
+  1 passing (27ms)
+TEST retention_pool --main retention_cert_pool
+
+  retention_cert_pool
+    ok threeRolesLeaveFourthRegionTest passed 1 test(s)
+
+  1 passing (26ms)
+TEST retention_pool --main retention_unreserved_control
+
+  retention_unreserved_control
+    ok losingIntentReservationBreaksSnapshotTest passed 1 test(s)
+
+  1 passing (27ms)
+TEST retention_callbacks --main retention_callback_ok
+
+  retention_callback_ok
+    ok sameLifetimeAfterCrashTest passed 1 test(s)
+
+  1 passing (42ms)
+TEST retention_callbacks --main retention_callback_generation_control
+
+  retention_callback_generation_control
+    ok missingGenerationDetectedTest passed 1 test(s)
+
+  1 passing (33ms)
+TEST retention_callbacks --main retention_callback_height_control
+
+  retention_callback_height_control
+    ok missingHeightDetectedTest passed 1 test(s)
+
+  1 passing (39ms)
+TEST retention_callbacks --main retention_callback_fence_control
+
+  retention_callback_fence_control
+    ok missingFenceDetectedTest passed 1 test(s)
+
+  1 passing (34ms)
