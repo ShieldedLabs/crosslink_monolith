@@ -73,10 +73,10 @@ parameterized theorem for arbitrary rosters or rounds.
 signer's history. `escapeHistory` records that a later conflicting PV after
 an earlier nonnil PC requires an intervening conflicting polka (either its
 older justification or the provenance of a changed lock). `fullInductive`
-adds those strengthening assertions to `safety`. **Apalache proved both its
-base and preservation obligations for both two-round instances**, including
-agreement and the lock barrier. This establishes all reachable executions
-inside those finite domains; it is not an unbounded-round SMT proof.
+adds those strengthening assertions to `safety`. **Apalache proved base and
+preservation for both two-round instances and three-round `justifiedKernel`**,
+including agreement and the lock barrier; the latter also passed implication
+of `agreement`. These finite-domain inductions are not unbounded-round SMT proofs.
 
 The general mathematical argument is separate from finite checking:
 
@@ -103,7 +103,7 @@ or that this kernel mechanically refines every Rust/storage/transport step.
 ## Observed checks
 
 Tool: installed Quint **0.35.0**, Apalache **0.62.4**, TLC supplied by that
-installation. No package installation or lockfile changes were made.
+installation. `package.json` and `package-lock.json` pin the Quint installation.
 
 | Check | Domain | Observed result |
 |---|---|---|
@@ -112,6 +112,7 @@ installation. No package installation or lockfile changes were made.
 | Apalache `--inductive-invariant localInductive`, `kernel` | same weighted two-round domain | Initial condition and step preservation pass (26.8 seconds) |
 | Apalache `--inductive-invariant fullInductive`, `kernel` | same weighted two-round domain | **Full safety induction passes**, base + step (72.5 seconds) |
 | Apalache `--inductive-invariant fullInductive`, `uniformKernel` | same equal-weight two-round domain | **Full safety induction passes**, base + step (96.0 seconds), isolated server port 8892 |
+| Apalache `--inductive-invariant fullInductive --invariant agreement`, `justifiedKernel` | weights `[1,1,1,1]`, Byzantine `{3}`, **three** rounds `{0,1,2}` | **Full safety induction passes**, base + preservation + implication (86.9 seconds), isolated server port 8893; no complete three-round TLC graph claimed |
 | TLC `fullInductive`, `kernel` | same weighted two-round domain | Complete graph again: **4,132 distinct**, **14,529 generated**, depth **11**, queue **0**; no violation |
 | Seeded simulation `safety`, `uniformKernel` | same equal-weight two-round domain | 2,000 traces, 40 transitions each; no violation; **sampling, not exhaustive** |
 | Deterministic positive tests, `kernel` | weighted two-round domain | 5 tests pass: either ID can decide; a later-round decision can occur; nil PC retains an earlier lock; an unjustified conflicting PV is rejected |
@@ -152,6 +153,9 @@ export TMPDIR=/var/tmp
 "$Q" verify tenderlink/formal/kernel.qnt --main uniformKernel \
   --inductive-invariant fullInductive --max-steps 1 \
   --server-endpoint localhost:8892
+"$Q" verify tenderlink/formal/kernel.qnt --main justifiedKernel \
+  --inductive-invariant fullInductive --invariant agreement \
+  --server-endpoint localhost:8893
 
 # Exhaustive finite reachability; max-steps is not a TLC cutoff.
 for MAIN in kernel uniformKernel; do
