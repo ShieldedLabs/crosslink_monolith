@@ -38,7 +38,9 @@ transport layer**, not STP, execution of Rust, or a simulation of live nodes.
   The `agreement` assertion compares all such certificates, a stronger claim
   than checking only decisions that an observer happened to receive.
 - Crash/restart is abstracted as stuttering, conditional on durable monotone
-  round, lock, and semantic signing-once state. This model does not establish
+  round, lock, and semantic signing-once state. Re-signing may change signature
+  bytes, but must preserve the chosen semantic vote content; byte-deterministic
+  signatures are neither required nor modeled. This model does not establish
   that storage implements that condition.
 
 The source boundary is the weighted fixed-height proof in
