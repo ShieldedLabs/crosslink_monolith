@@ -1,0 +1,102 @@
+JSON_SHA256 23c9d2a2841cfb858313cb7e5763faf6db832582185b7205e6515aadf5f7857c
+SUMMARY {"duration_ms": 309789, "executed": 6, "failed": 0, "status": "completed", "successful": 6, "total_harnesses": 6}
+
+HARNESS checkpoint_and_finish_error_classification
+STATUS_COUNTS {'Success': 254}
+CATEGORY_COUNTS {'array_bounds': 2, 'assertion': 8, 'pointer_dereference': 233, 'safety_check': 6, 'unreachable': 5}
+EXPLICIT_SOURCE_ASSERTION Success 429 checkpoint_and_finish_error_classification assertion failed: r == if !was_active { Err(Error::Inactive) } else if failed
+{ Err(Error::Storage) } else { Ok(()) }
+EXPLICIT_SOURCE_ASSERTION Success 430 checkpoint_and_finish_error_classification assertion failed: e.active == (was_active && !failed)
+EXPLICIT_SOURCE_ASSERTION Success 431 checkpoint_and_finish_error_classification assertion failed: a.tries.get() == 0
+EXPLICIT_SOURCE_ASSERTION Success 437 checkpoint_and_finish_error_classification assertion failed: e.finish(result) == result
+EXPLICIT_SOURCE_ASSERTION Success 438 checkpoint_and_finish_error_classification assertion failed: e.active ==
+(before &&
+!matches!(result, Err(Error::Storage | Error::Corrupt | Error::Exhausted)))
+
+HARNESS failure_retires_and_blocks_continuation
+STATUS_COUNTS {'Success': 833}
+CATEGORY_COUNTS {'array_bounds': 7, 'assertion': 29, 'pointer_dereference': 753, 'precondition': 2, 'safety_check': 18, 'unreachable': 23, 'unsupported_construct': 1}
+EXPLICIT_SOURCE_ASSERTION Success 96 Vote::try_sign "successful full fence after every staged write"
+EXPLICIT_SOURCE_ASSERTION Success 97 Vote::try_sign "full fence precedes invocation"
+EXPLICIT_SOURCE_ASSERTION Success 98 Vote::try_sign "complete mock descriptor image durable before signing"
+EXPLICIT_SOURCE_ASSERTION Success 100 Vote::try_sign "sign exact durable intent"
+EXPLICIT_SOURCE_ASSERTION Success 101 Vote::try_sign "current height and round"
+EXPLICIT_SOURCE_ASSERTION Success 102 Vote::try_sign "own validator only"
+EXPLICIT_SOURCE_ASSERTION Success 409 failure_retires_and_blocks_continuation "terminal error deactivates, without assuming error outcome"
+EXPLICIT_SOURCE_ASSERTION Success 412 failure_retires_and_blocks_continuation assertion failed: next == Err(Error::Inactive)
+EXPLICIT_SOURCE_ASSERTION Success 413 failure_retires_and_blocks_continuation assertion failed: a.tries.get() == tries && a.signatures.get() == sigs
+EXPLICIT_SOURCE_ASSERTION Success 414 failure_retires_and_blocks_continuation assertion failed: a.durable.get() == durable
+EXPLICIT_SOURCE_ASSERTION Success 417 failure_retires_and_blocks_continuation assertion failed: a.tries.get() == 1 && a.signatures.get() == 0
+
+HARNESS materialize_arbitrary_intent_own_and_failures
+STATUS_COUNTS {'Success': 746}
+CATEGORY_COUNTS {'array_bounds': 6, 'assertion': 32, 'pointer_dereference': 664, 'precondition': 2, 'safety_check': 18, 'unreachable': 23, 'unsupported_construct': 1}
+EXPLICIT_SOURCE_ASSERTION Success 350 materialize_arbitrary_intent_own_and_failures "materialize does not replace semantic intent or lock"
+EXPLICIT_SOURCE_ASSERTION Success 351 materialize_arbitrary_intent_own_and_failures "observer never invokes signer"
+EXPLICIT_SOURCE_ASSERTION Success 353 materialize_arbitrary_intent_own_and_failures assertion failed: r == Err(Error::Corrupt) && !e.active && a.tries.get() == 0
+EXPLICIT_SOURCE_ASSERTION Success 357 materialize_arbitrary_intent_own_and_failures "current OWN is replay or rejection, never resigning"
+EXPLICIT_SOURCE_ASSERTION Success 360 materialize_arbitrary_intent_own_and_failures "mismatching current OWN rejected"
+EXPLICIT_SOURCE_ASSERTION Success 364 materialize_arbitrary_intent_own_and_failures assertion failed: a.signatures.get() <= a.tries.get() && a.tries.get() <= 1
+EXPLICIT_SOURCE_ASSERTION Success 365 materialize_arbitrary_intent_own_and_failures assertion failed: a.signed.get() == d.intents[k.index()]
+EXPLICIT_SOURCE_ASSERTION Success 368 materialize_arbitrary_intent_own_and_failures assertion failed: r == Err(Error::Storage) && !e.active
+EXPLICIT_SOURCE_ASSERTION Success 96 Vote::try_sign "successful full fence after every staged write"
+EXPLICIT_SOURCE_ASSERTION Success 97 Vote::try_sign "full fence precedes invocation"
+EXPLICIT_SOURCE_ASSERTION Success 98 Vote::try_sign "complete mock descriptor image durable before signing"
+EXPLICIT_SOURCE_ASSERTION Success 100 Vote::try_sign "sign exact durable intent"
+EXPLICIT_SOURCE_ASSERTION Success 101 Vote::try_sign "current height and round"
+EXPLICIT_SOURCE_ASSERTION Success 102 Vote::try_sign "own validator only"
+
+HARNESS reachable_failures_old_or_new_durable_image
+STATUS_COUNTS {'Success': 831, 'Unreachable': 1}
+CATEGORY_COUNTS {'array_bounds': 8, 'assertion': 31, 'pointer_dereference': 751, 'precondition': 2, 'safety_check': 18, 'unreachable': 21, 'unsupported_construct': 1}
+EXPLICIT_SOURCE_ASSERTION Success 96 Vote::try_sign "successful full fence after every staged write"
+EXPLICIT_SOURCE_ASSERTION Success 97 Vote::try_sign "full fence precedes invocation"
+EXPLICIT_SOURCE_ASSERTION Success 98 Vote::try_sign "complete mock descriptor image durable before signing"
+EXPLICIT_SOURCE_ASSERTION Success 100 Vote::try_sign "sign exact durable intent"
+EXPLICIT_SOURCE_ASSERTION Success 101 Vote::try_sign "current height and round"
+EXPLICIT_SOURCE_ASSERTION Success 102 Vote::try_sign "own validator only"
+EXPLICIT_SOURCE_ASSERTION Success 466 reachable_failures_old_or_new_durable_image assertion failed: r == if which == 2 { Err(Error::Invalid) } else { Err(Error::Storage) }
+EXPLICIT_SOURCE_ASSERTION Success 467 reachable_failures_old_or_new_durable_image assertion failed: a.tries.get() == if which < 2 { 0 } else { 1 }
+EXPLICIT_SOURCE_ASSERTION Success 468 reachable_failures_old_or_new_durable_image assertion failed: a.signatures.get() == if which < 3 { 0 } else { 1 }
+EXPLICIT_SOURCE_ASSERTION Success 469 reachable_failures_old_or_new_durable_image assertion failed: e.active == (which == 2)
+EXPLICIT_SOURCE_ASSERTION Success 470 reachable_failures_old_or_new_durable_image assertion failed: e.store.d.lock == d.lock
+EXPLICIT_SOURCE_ASSERTION Success 477 reachable_failures_old_or_new_durable_image "both uncertain durability outcomes exercised"
+NON_SUCCESS {"category": "assertion", "description": "attempt to add with overflow", "function": "Engine::<'_>::emit_vote::<NoSink>", "id": 69, "location": {"column": "52", "file": "/var/tmp/d28-proof-review-20261129/tenderlink/formal/results/durable-review-work/tenderlink/formal/results/signing-order-generated.rs", "line": "292"}, "status": "Unreachable"}
+
+HARNESS reachable_new_signature_and_preexisting_replay
+STATUS_COUNTS {'Success': 769, 'Unreachable': 1}
+CATEGORY_COUNTS {'array_bounds': 7, 'assertion': 28, 'pointer_dereference': 692, 'precondition': 2, 'safety_check': 18, 'unreachable': 22, 'unsupported_construct': 1}
+EXPLICIT_SOURCE_ASSERTION Success 449 reachable_new_signature_and_preexisting_replay assertion failed: e.guarded_vote(k, id).is_ok()
+EXPLICIT_SOURCE_ASSERTION Success 450 reachable_new_signature_and_preexisting_replay assertion failed: a.tries.get() == 1 && a.signatures.get() == 1 && a.publications.get() == 1
+EXPLICIT_SOURCE_ASSERTION Success 451 reachable_new_signature_and_preexisting_replay assertion failed: e.guarded_materialize(k).is_ok()
+EXPLICIT_SOURCE_ASSERTION Success 452 reachable_new_signature_and_preexisting_replay assertion failed: a.tries.get() == 1 && a.signatures.get() == 1 && a.inserts.get() == 2
+EXPLICIT_SOURCE_ASSERTION Success 96 Vote::try_sign "successful full fence after every staged write"
+EXPLICIT_SOURCE_ASSERTION Success 97 Vote::try_sign "full fence precedes invocation"
+EXPLICIT_SOURCE_ASSERTION Success 98 Vote::try_sign "complete mock descriptor image durable before signing"
+EXPLICIT_SOURCE_ASSERTION Success 100 Vote::try_sign "sign exact durable intent"
+EXPLICIT_SOURCE_ASSERTION Success 101 Vote::try_sign "current height and round"
+EXPLICIT_SOURCE_ASSERTION Success 102 Vote::try_sign "own validator only"
+NON_SUCCESS {"category": "assertion", "description": "index out of bounds: the length is less than or equal to the given index", "function": "Store::<'_>::write_own", "id": 64, "location": {"column": "17", "file": "/var/tmp/d28-proof-review-20261129/tenderlink/formal/results/durable-review-work/tenderlink/formal/results/signing-order-generated.rs", "line": "161"}, "status": "Unreachable"}
+
+HARNESS vote_immutable_existing_intent_and_nil_lock
+STATUS_COUNTS {'Success': 862}
+CATEGORY_COUNTS {'array_bounds': 8, 'assertion': 35, 'pointer_dereference': 773, 'precondition': 2, 'safety_check': 18, 'unreachable': 25, 'unsupported_construct': 1}
+EXPLICIT_SOURCE_ASSERTION Success 96 Vote::try_sign "successful full fence after every staged write"
+EXPLICIT_SOURCE_ASSERTION Success 97 Vote::try_sign "full fence precedes invocation"
+EXPLICIT_SOURCE_ASSERTION Success 98 Vote::try_sign "complete mock descriptor image durable before signing"
+EXPLICIT_SOURCE_ASSERTION Success 100 Vote::try_sign "sign exact durable intent"
+EXPLICIT_SOURCE_ASSERTION Success 101 Vote::try_sign "current height and round"
+EXPLICIT_SOURCE_ASSERTION Success 102 Vote::try_sign "own validator only"
+EXPLICIT_SOURCE_ASSERTION Success 380 vote_immutable_existing_intent_and_nil_lock "vote including nil PC cannot acquire or change a lock"
+EXPLICIT_SOURCE_ASSERTION Success 381 vote_immutable_existing_intent_and_nil_lock assertion failed: e.store.d.height == d.height && e.store.d.round == d.round
+EXPLICIT_SOURCE_ASSERTION Success 384 vote_immutable_existing_intent_and_nil_lock "existing intent cannot be replaced"
+EXPLICIT_SOURCE_ASSERTION Success 385 vote_immutable_existing_intent_and_nil_lock assertion failed: r == if old.id == id { Ok(()) } else { Err(Error::Corrupt) }
+EXPLICIT_SOURCE_ASSERTION Success 388 vote_immutable_existing_intent_and_nil_lock assertion failed: a.tries.get() == 0
+EXPLICIT_SOURCE_ASSERTION Success 391 vote_immutable_existing_intent_and_nil_lock assertion failed: i.id == id && i.height == d.height && i.round == d.round && i.kind == k
+EXPLICIT_SOURCE_ASSERTION Success 393 vote_immutable_existing_intent_and_nil_lock assertion failed: a.signatures.get() <= a.tries.get() && a.tries.get() <= 1
+EXPLICIT_SOURCE_ASSERTION Success 395 vote_immutable_existing_intent_and_nil_lock assertion failed: a.tries.get() == 1 && a.signatures.get() == 1
+
+TOTAL_STATUS_COUNTS {'Success': 4295, 'Unreachable': 2}
+SOURCE_ASSERTION_INSTANCES 66
+EXPLICIT_UNWIND_INSTANCES 0
+ALL_PROPERTY_AUDIT_PASS

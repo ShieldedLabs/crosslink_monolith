@@ -1,0 +1,71 @@
+2026-11-29T15:06:18Z
+Lean (version 4.19.0, x86_64-unknown-linux-gnu, commit 6caaee842e94, Release)
+92c3d35b5bfaa5e0fea413a775d504cf46cd95e1345df61c2274f76779e7e023  /var/tmp/d28-unbounded-20261129/tenderlink/formal/results/unbounded-toolchain/lean-4.19.0-linux/bin/lean
+2ab605c74c78f9ba4431a7b5305a4b28a9071d8a826f223eb14fe5530f78e14d  /var/tmp/d28-unbounded-20261129/tenderlink/formal/results/unbounded-toolchain/lean-4.19.0-linux/lib/lean/libleanshared.so
+7d3771da25b893da62564bf8198487ff28f01af5cbd410be88d493a4921b2bb1  /var/tmp/d28-unbounded-20261129/tenderlink/formal/results/unbounded-toolchain/lean-4.19.0-linux/lib/lean/Std.olean
+f14f6c9ea0d9eb2a6fe7bdad84a6610657db3d006805708c1a62ac72b676e944  /var/tmp/d28-unbounded-20261129/tenderlink/formal/results/unbounded-toolchain/lean-4.19.0-linux/lib/lean/Init.olean
+7b09317fc9d21262dbfbb6f014dc40c2809b55e6cbb4f7587211a57ec91f7221  /var/tmp/d28-unbounded-20261129/tenderlink/formal/results/unbounded-toolchain/lean-4.19.0-linux/lib/lean/Lean.olean
+7075ce78d5e68b8246c269c456d382785334131953f4855790b2694b4170dd19  /var/tmp/d28-proof-review-20261129/tenderlink/formal/results/durable-review-work/lean-final/durability_unbounded.lean
+9504968fc0dad309b146406febded3684329d8b63ca60023881f2fdd705c89a9  tenderlink/formal/durable_review.lean
+NO_PROOF_BYPASS_TOKEN_FOUND
++ /var/tmp/d28-unbounded-20261129/tenderlink/formal/results/unbounded-toolchain/lean-4.19.0-linux/bin/lean -t0 -j2 --root=/var/tmp/d28-proof-review-20261129/tenderlink/formal/results/durable-review-work/lean-final -o /var/tmp/d28-proof-review-20261129/tenderlink/formal/results/durable-review-work/lean-final/durability_unbounded.olean /var/tmp/d28-proof-review-20261129/tenderlink/formal/results/durable-review-work/lean-final/durability_unbounded.lean
+'D28.Durability.initial_invariant' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Durability.invariant_step' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Durability.reachable_invariant' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Durability.reachable_safety' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Durability.execution_safety' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Durability.Witness.pending_not_ready' does not depend on any axioms
+'D28.Durability.Witness.unfenced_loses_origin' does not depend on any axioms
+'D28.Durability.step_history_monotone' does not depend on any axioms
+'D28.Durability.Path.durable_monotone' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Durability.retired_never_current' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Durability.checkpoint_no_recreation' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Durability.Witness.prepared_crash' depends on axioms: [propext]
+'D28.Durability.Witness.lock_before_signature' depends on axioms: [propext]
+'D28.Durability.Witness.resign_same' depends on axioms: [propext, Quot.sound]
+'D28.Durability.Witness.nil_and_relock' depends on axioms: [propext]
+'D28.Durability.Witness.retirement_forgets' depends on axioms: [propext]
+'D28.Durability.Witness.publication' depends on axioms: [propext]
+'D28.Durability.Witness.arbitrary_frontier' depends on axioms: [propext, Quot.sound]
+'D28.Durability.Witness.arbitrary_signature' depends on axioms: [propext, Quot.sound]
++ /var/tmp/d28-unbounded-20261129/tenderlink/formal/results/unbounded-toolchain/lean-4.19.0-linux/bin/lean -t0 -j2 tenderlink/formal/durable_review.lean
+tenderlink/formal/durable_review.lean:28:6: error: tactic 'rewrite' failed, did not find instance of the pattern in the target expression
+  s.work.intent ?k
+V : Type u
+s : State V
+r : Nat
+empty : ∀ (k : Kind), s.work.intent k = none
+inc : s.work.pos.r < r
+a : Record V
+cur : Current s.work a
+⊢ Current s.durable a
+tenderlink/formal/durable_review.lean:90:4: error: unsolved goals
+case right
+V : Type u
+h r : Nat
+k : Kind
+v : Option V
+hf :
+  Reachable (Witness.atFrontier h r) ∧
+    (Witness.atFrontier h r).work.pos = { h := h, r := r } ∧
+      (Witness.atFrontier h r).work = (Witness.atFrontier h r).durable ∧
+        (∀ (k : Kind), (Witness.atFrontier h r).work.intent k = none) ∧ (Witness.atFrontier h r).work.lock = none
+p : State V := prepare (Witness.atFrontier h r) k v
+hp : Reachable p
+intent : (checkpoint p).work.intent k = some v
+signedState : State V := materialize (checkpoint p) k v
+hs : Reachable signedState
+a : Record V := { pos := { h := h, r := r }, kind := k, val := v }
+pos : (checkpoint p).work.pos = { h := h, r := r }
+⊢ a.kind = k ∨ (checkpoint p).work.own a.kind = true
+tenderlink/formal/durable_review.lean:110:59: error: expected type must not contain free variables
+  (Witness.signedOnce x).work.pos.r < 7
+Use the '+revert' option to automatically cleanup and revert free variables.
+'D28.Durability.Review.ready_iff_slots' does not depend on any axioms
+'D28.Durability.Review.empty_slots_allow_jump' depends on axioms: [sorryAx]
+'D28.Durability.Review.path_histories' does not depend on any axioms
+'D28.Durability.Review.publication_vs_future_signature' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Durability.Review.published_future_lock' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Durability.Review.arbitrary_publication' depends on axioms: [propext, sorryAx, Quot.sound]
+'D28.Durability.Review.signed_volatile_retirement_rollback' depends on axioms: [propext, sorryAx]
+'D28.Durability.Review.unfenced_expression_unreachable' depends on axioms: [propext, Classical.choice, Quot.sound]
