@@ -1,0 +1,15 @@
+
+ Error [QNT200]: pure def operators may not interact with state variables, but operator `ownMatches` reads variables 'signed'. Use def instead.
+
+  at /var/tmp/d28-durability2-20261129/tenderlink/formal/durability.qnt:196:12
+  196:   pure def ownMatches(i: Image): bool =
+                  ^^^^^^^^^^
+
+
+ Error [QNT200]: pure def operators may not interact with state variables, but operator `locksCover` reads variables 'signed'. Use def instead.
+
+  at /var/tmp/d28-durability2-20261129/tenderlink/formal/durability.qnt:202:12
+  202:   pure def locksCover(i: Image): bool = signed.forall(s =>
+                  ^^^^^^^^^^
+
+error: typechecking failed

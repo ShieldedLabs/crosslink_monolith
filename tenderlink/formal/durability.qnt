@@ -176,17 +176,47 @@ module durability {
     and PublishedDurablyAuthorized and LockPreserved and NoRevival
     and DurableNotAhead
 
-  // Inductive strengthening (for apalache --inductive-invariant).
-  val TypeOK =
-    vol.h.in(0.to(MAX_H)) and vol.r.in(0.to(MAX_R)) and
-    dur.h.in(0.to(MAX_H)) and dur.r.in(0.to(MAX_R))
+  // Inductive strengthening, independent of the transition guards. Ghosts are
+  // not executable history: they constrain the arbitrary induction pre-state.
+  // A current own set has at most one record per kind. Enumerate that compact
+  // image domain, not the powerset of every historical signature for each image.
+  pure val SigDomain = tuples(0.to(MAX_H), 0.to(MAX_R), KINDS, 0.to(NV))
+    .map(t => { h: t._1, r: t._2, k: t._3, v: t._4 })
+  pure val ImageDomain = tuples(0.to(MAX_H), 0.to(MAX_R), (-1).to(NV),
+    (-1).to(NV), (-1).to(MAX_R), (-1).to(NV), Set(false, true), Set(false, true))
+    .map(t => {
+      h: t._1, r: t._2, intent: Map(0 -> t._3, 1 -> t._4), lr: t._5, lv: t._6,
+      own: (if (t._7) Set({ h: t._1, r: t._2, k: 0, v: t._3 }) else Set())
+        .union(if (t._8) Set({ h: t._1, r: t._2, k: 1, v: t._4 }) else Set()),
+    })
+  pure def sigTyped(s: Sig): bool =
+    s.h.in(0.to(MAX_H)) and s.r.in(0.to(MAX_R)) and s.k.in(KINDS) and s.v.in(0.to(NV))
+  pure def imageTyped(i: Image): bool =
+    i.h.in(0.to(MAX_H)) and i.r.in(0.to(MAX_R)) and
+    i.intent.keys() == KINDS and
+    KINDS.forall(k => i.intent.get(k).in((-1).to(NV))) and
+    ((i.lr == -1 and i.lv == -1) or
+      (i.lr >= 0 and i.lr <= i.r and i.lv.in(1.to(NV)))) and
+    i.own.forall(s => sigTyped(s))
+  val TypeOK = vol.in(ImageDomain) and dur.in(ImageDomain) and
+    prev.in(Set(Fresh)) and signed.in(SigDomain.powerset()) and published.in(SigDomain.powerset()) and
+    imageTyped(vol) and imageTyped(dur)
   val VolExtendsDur =
     // whatever the volatile image holds for the durable (h, r) is consistent
     (vol.h == dur.h and vol.r == dur.r) implies
       KINDS.forall(k => dur.intent.get(k) != -1 implies vol.intent.get(k) == dur.intent.get(k))
-  val OwnMatchesIntent =
-    vol.own.forall(s => s.h == vol.h and s.r == vol.r and vol.intent.get(s.k) == s.v)
-    and dur.own.forall(s => s.h == dur.h and s.r == dur.r and dur.intent.get(s.k) == s.v)
+  def ownMatches(i: Image): bool =
+    i.own.subseteq(signed) and i.own.forall(s =>
+      s.h == i.h and s.r == i.r and i.intent.get(s.k) == s.v)
+  val OwnMatchesIntent = ownMatches(vol) and ownMatches(dur)
+  pure def intentLocks(i: Image): bool = i.intent.get(1) > 0 implies
+    (i.lr == i.r and i.lv == i.intent.get(1))
+  def locksCover(i: Image): bool = signed.forall(s =>
+    (s.k == 1 and s.v > 0 and s.h == i.h) implies
+      (i.lr >= s.r and (i.lr == s.r implies i.lv == s.v)))
+  val WorkingAuthority = signed.forall(s => authorizedBy(vol, s)) and locksCover(vol)
+  val Inductive = TypeOK and Safety and VolExtendsDur and OwnMatchesIntent
+    and intentLocks(vol) and intentLocks(dur) and WorkingAuthority
 
   // Observations for deterministic reachability tests.
   val ObsResignAfterCrash = signed.exists(s => s.h == 1 and s.r == 1 and s.k == 1 and s.v > 0)
@@ -234,6 +264,45 @@ module durability_ok {
   run noRevivalTest =
     init.then(NextRound).then(Checkpoint).then(Crash)
       .expect(vol.r == 1 and dur.r == 1)
+
+  // Both competing nonnil values really reach the signer; later rounds may
+  // relock, but nil PC retains the earlier nonnil lock across checkpoint/crash.
+  run competingRelockTest =
+    init.then(SetIntent(1, 1)).then(Checkpoint).then(Sign(1))
+      .then(NextRound).then(SetIntent(1, 2)).then(Checkpoint).then(Sign(1))
+      .then(Checkpoint).then(Crash)
+      .expect(signed.contains({ h: 0, r: 0, k: 1, v: 1 }) and
+        signed.contains({ h: 0, r: 1, k: 1, v: 2 }) and
+        dur.lr == 1 and dur.lv == 2 and Inductive)
+  run nilPreservesLockTest =
+    init.then(SetIntent(1, 2)).then(Checkpoint).then(Sign(1))
+      .then(NextRound).then(SetIntent(1, 0)).then(Checkpoint).then(Sign(1))
+      .then(Checkpoint).then(Crash)
+      .expect(dur.lr == 0 and dur.lv == 2 and Inductive)
+  // A committed intent survives even before any signature; an alternative
+  // semantic choice at that key is disabled after recovery.
+  run committedChoiceCannotChangeTest =
+    init.then(SetIntent(0, 1)).then(Checkpoint).then(Crash)
+      .then(SetIntent(0, 2)).fail()
+  run publishBeforeOwnCheckpointTest =
+    init.then(SetIntent(0, 1)).then(Checkpoint).then(Sign(0))
+      .then(Publish({ h: 0, r: 0, k: 0, v: 1 })).fail()
+  // The hostile environment retains old output, but Publish only accepts an
+  // own record of the current image, never that retired record.
+  run retiredRoundReplayTest =
+    init.then(SetIntent(0, 1)).then(Checkpoint).then(Sign(0)).then(Checkpoint)
+      .then(Publish({ h: 0, r: 0, k: 0, v: 1 }))
+      .then(NextRound).then(Checkpoint).then(Crash)
+      .then(SetIntent(0, 2)).then(Checkpoint).then(Sign(0))
+      .expect(published.contains({ h: 0, r: 0, k: 0, v: 1 }) and Inductive)
+      .then(Publish({ h: 0, r: 0, k: 0, v: 1 })).fail()
+  run retiredHeightReplayTest =
+    init.then(SetIntent(1, 1)).then(Checkpoint).then(Sign(1)).then(Checkpoint)
+      .then(Publish({ h: 0, r: 0, k: 1, v: 1 }))
+      .then(NextHeight).then(Checkpoint).then(Crash)
+      .then(SetIntent(1, 2)).then(Checkpoint).then(Sign(1))
+      .expect(dur.h == 1 and signed.size() == 2 and Inductive)
+      .then(Publish({ h: 0, r: 0, k: 1, v: 1 })).fail()
 }
 
 // Negative control 1: signing from a volatile intent is detected.
