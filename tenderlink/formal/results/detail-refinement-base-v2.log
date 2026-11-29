@@ -1,0 +1,66 @@
+# Usage statistics is OFF. We care about your privacy.
+# If you want to help our project, consider enabling statistics with config --enable-stats=true.
+
+Output directory: /var/tmp/d28-detail-refinement-20261129/_apalache-out/detailRefinement.tla/2026-11-29T16-37-49_11254525852816407225
+# APALACHE version: 0.62.4 | build: 7954daf                       I@16:37:49.218
+Tuning:                                                           I@16:37:49.230
+PASS #0: SanyParser                                               I@16:37:49.523
+PASS #1: TypeCheckerSnowcat                                       I@16:37:50.422
+ > Running Snowcat .::.                                           I@16:37:50.422
+ > Your types are purrfect!                                       I@16:37:57.566
+ > All expressions are typed                                      I@16:37:57.566
+PASS #2: ConfigurationPass                                        I@16:37:57.567
+  > Set the initialization predicate to init                      I@16:37:57.574
+  > Set the transition predicate to idle                          I@16:37:57.575
+  > Set an invariant to baseProofAtom                             I@16:37:57.576
+PASS #3: DesugarerPass                                            I@16:37:57.586
+  > Desugaring...                                                 I@16:37:57.586
+PASS #4: InlinePass                                               I@16:37:57.613
+Leaving only relevant operators: CInitPrimed, baseProofAtom, idle, init, initPrimed I@16:37:57.614
+PASS #5: TemporalPass                                             I@16:37:58.208
+  > Rewriting temporal operators...                               I@16:37:58.208
+  > No temporal property specified, nothing to encode             I@16:37:58.208
+PASS #6: InlinePass                                               I@16:37:58.209
+Leaving only relevant operators: CInitPrimed, baseProofAtom, idle, init, initPrimed I@16:37:58.209
+PASS #7: PrimingPass                                              I@16:37:58.234
+  > Introducing initPrimed for init'                              I@16:37:58.237
+PASS #8: VCGen                                                    I@16:37:58.442
+  > Producing verification conditions from the invariant baseProofAtom I@16:37:58.442
+  > VCGen produced 1 verification condition(s)                    I@16:37:58.453
+PASS #9: PreprocessingPass                                        I@16:37:58.462
+  > Before preprocessing: unique renaming                         I@16:37:58.462
+ > Applying standard transformations:                             I@16:37:58.470
+  > PrimePropagation                                              I@16:37:58.471
+  > Desugarer                                                     I@16:37:58.481
+  > UniqueRenamer                                                 I@16:37:58.497
+  > Normalizer                                                    I@16:37:58.554
+  > SetMembershipSimplifier                                       I@16:37:58.580
+  > Keramelizer                                                   I@16:37:58.599
+  > After preprocessing: UniqueRenamer                            I@16:37:58.638
+PASS #10: TransitionFinderPass                                    I@16:37:58.706
+  > Found 1 initializing transitions                              I@16:37:58.764
+  > Found 1 transitions                                           I@16:37:58.765
+  > No constant initializer                                       I@16:37:58.766
+  > Applying unique renaming                                      I@16:37:58.767
+PASS #11: OptimizationPass                                        I@16:37:58.838
+ > Applying optimizations:                                        I@16:37:58.844
+  > ConstSimplifier                                               I@16:37:58.844
+  > ExprOptimizer                                                 I@16:37:58.896
+  > SetMembershipSimplifier                                       I@16:37:58.920
+  > ConstSimplifier                                               I@16:37:58.936
+PASS #12: AnalysisPass                                            I@16:37:58.991
+ > Marking skolemizable existentials and sets to be expanded...   I@16:37:58.994
+  > Skolemization                                                 I@16:37:58.994
+  > Expansion                                                     I@16:37:58.995
+  > Remove unused let-in defs                                     I@16:37:59.011
+ > Running analyzers...                                           I@16:37:59.021
+  > Introduced expression grades                                  I@16:37:59.028
+PASS #13: BoundedChecker                                          I@16:37:59.029
+State 0: Checking 1 state invariants                              I@16:38:01.375
+State 0: state invariant 0 holds.                                 I@16:38:38.857
+Step 0: picking a transition out of 1 transition(s)               I@16:38:39.318
+The outcome is: NoError                                           I@16:38:39.439
+Checker reports no error up to computation length 0               I@16:38:39.440
+It took me 0 days  0 hours  0 min 50 sec                          I@16:38:39.440
+Total time: 50.217 sec                                            I@16:38:39.440
+EXITCODE: OK

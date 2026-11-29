@@ -1,0 +1,29 @@
+{
+  "boundary": "TLA translation and this syntactic mathematical identity are trusted, not a checked compiler-correctness theorem",
+  "folded_sha256": "35990f7a11bfe7a9f7d2504acb53d6419cb57b54ba59a6512e35d80f4a2509cc",
+  "premise": "DOMAIN [0|->3,1|->3,2|->1,3|->1] = {0,1,2,3}",
+  "raw_sha256": "60e918a38b271be504d1ea44456af710a7aa4a5655bcdca762d62879d62fe654",
+  "replacement": {
+    "count": 6,
+    "from": "Cardinality((detailRefinement_d_members))",
+    "raw_lines": [
+      500,
+      684,
+      686,
+      1609,
+      1772,
+      1778
+    ],
+    "to": "4"
+  },
+  "source_sha256": {
+    "correspondence.qnt": "88df5f23940cb95a12baed528ff3832130805d89991e61affaeb85b4e54d22b7",
+    "d28.qnt": "96f4e350f24043a05be36482df8516caad7b5de5a87578be63f65eeb920b02b3",
+    "detail_refinement.qnt": "31821363784013d835bf449e16fa5c0649a0b6e68fe353c3ff8fbc7b2ad40450",
+    "detail_refinement_prepare.py": "6432a41c2f57a33de42d705424357ca6b15514aef5348e5701fcd4f825f44553",
+    "kernel.qnt": "a4bd426a55b7bff9c63a6392f56ac0720207720c68a6d5421b0a669c368ed006"
+  },
+  "transformation": "fixed four-member cardinality constant folding only"
+}
+RAW /var/tmp/d28-detail-refinement-20261129/tenderlink/formal/results/detail-refinement-raw/detailRefinement.tla
+FOLDED /var/tmp/d28-detail-refinement-20261129/tenderlink/formal/results/detail-refinement-folded/detailRefinement.tla

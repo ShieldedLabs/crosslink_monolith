@@ -1,0 +1,68 @@
+# Usage statistics is OFF. We care about your privacy.
+# If you want to help our project, consider enabling statistics with config --enable-stats=true.
+
+Output directory: /var/tmp/d28-detail-refinement-20261129/_apalache-out/detailRefinement.tla/2026-11-29T16-49-31_17700669438311400194
+# APALACHE version: 0.62.4 | build: 7954daf                       I@16:49:31.948
+Tuning:                                                           I@16:49:31.958
+PASS #0: SanyParser                                               I@16:49:32.240
+PASS #1: TypeCheckerSnowcat                                       I@16:49:33.091
+ > Running Snowcat .::.                                           I@16:49:33.091
+ > Your types are purrfect!                                       I@16:49:39.778
+ > All expressions are typed                                      I@16:49:39.778
+PASS #2: ConfigurationPass                                        I@16:49:39.779
+  > Set the initialization predicate to arbitraryInit             I@16:49:39.787
+  > Set the transition predicate to step                          I@16:49:39.788
+  > Set an invariant to projection                                I@16:49:39.789
+PASS #3: DesugarerPass                                            I@16:49:39.801
+  > Desugaring...                                                 I@16:49:39.801
+PASS #4: InlinePass                                               I@16:49:39.836
+Leaving only relevant operators: CInitPrimed, arbitraryInit, arbitraryInitPrimed, projection, step I@16:49:39.838
+PASS #5: TemporalPass                                             I@16:49:40.352
+  > Rewriting temporal operators...                               I@16:49:40.352
+  > No temporal property specified, nothing to encode             I@16:49:40.353
+PASS #6: InlinePass                                               I@16:49:40.353
+Leaving only relevant operators: CInitPrimed, arbitraryInit, arbitraryInitPrimed, projection, step I@16:49:40.353
+PASS #7: PrimingPass                                              I@16:49:40.461
+  > Introducing arbitraryInitPrimed for arbitraryInit'            I@16:49:40.464
+PASS #8: VCGen                                                    I@16:49:40.731
+  > Producing verification conditions from the invariant projection I@16:49:40.732
+  > VCGen produced 1 verification condition(s)                    I@16:49:40.742
+PASS #9: PreprocessingPass                                        I@16:49:40.748
+  > Before preprocessing: unique renaming                         I@16:49:40.748
+ > Applying standard transformations:                             I@16:49:40.756
+  > PrimePropagation                                              I@16:49:40.757
+  > Desugarer                                                     I@16:49:40.773
+  > UniqueRenamer                                                 I@16:49:40.835
+  > Normalizer                                                    I@16:49:40.938
+  > SetMembershipSimplifier                                       I@16:49:40.986
+  > Keramelizer                                                   I@16:49:41.026
+  > After preprocessing: UniqueRenamer                            I@16:49:41.104
+PASS #10: TransitionFinderPass                                    I@16:49:41.225
+  > Found 1 initializing transitions                              I@16:49:41.288
+  > Found 18 transitions                                          I@16:49:41.323
+  > No constant initializer                                       I@16:49:41.324
+  > Applying unique renaming                                      I@16:49:41.326
+PASS #11: OptimizationPass                                        I@16:49:41.417
+ > Applying optimizations:                                        I@16:49:41.423
+  > ConstSimplifier                                               I@16:49:41.423
+  > ExprOptimizer                                                 I@16:49:41.566
+  > SetMembershipSimplifier                                       I@16:49:41.635
+  > ConstSimplifier                                               I@16:49:41.658
+PASS #12: AnalysisPass                                            I@16:49:41.789
+ > Marking skolemizable existentials and sets to be expanded...   I@16:49:41.791
+  > Skolemization                                                 I@16:49:41.792
+  > Expansion                                                     I@16:49:41.832
+  > Remove unused let-in defs                                     I@16:49:41.862
+ > Running analyzers...                                           I@16:49:41.880
+  > Introduced expression grades                                  I@16:49:41.887
+PASS #13: BoundedChecker                                          I@16:49:41.887
+State 0: Checking 1 state invariants                              I@16:52:18.218
+State 0: state invariant 0 holds.                                 I@16:53:06.794
+Step 0: picking a transition out of 1 transition(s)               I@16:53:07.439
+State 1: Checking 1 state invariants                              I@16:53:14.572
+State 1: state invariant 0 holds.                                 I@16:54:05.256
+State 1: Checking 1 state invariants                              I@16:54:12.858
+State 1: state invariant 0 holds.                                 I@16:55:12.174
+State 1: Checking 1 state invariants                              I@16:55:16.610
+
+CANCELLED_INCOMPLETE: projection query stopped for parent-requested didStep full-preservation optimization. State0 and two State1 checks passed; remaining alternatives unchecked. job_cancel stopped its shell but left timeout/Java children; explicitly sent TERM to owned PIDs3959698 and3959699. No completed one-step lemma is claimed.

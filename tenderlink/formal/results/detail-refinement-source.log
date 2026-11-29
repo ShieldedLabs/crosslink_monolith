@@ -1,0 +1,6 @@
+UTC 2026-11-29T15:24:42Z
+5905f47eef6e4610f0247c3a2636df5384d0b003
+96f4e350f24043a05be36482df8516caad7b5de5a87578be63f65eeb920b02b3  tenderlink/formal/d28.qnt
+a4bd426a55b7bff9c63a6392f56ac0720207720c68a6d5421b0a669c368ed006  tenderlink/formal/kernel.qnt
+88df5f23940cb95a12baed528ff3832130805d89991e61affaeb85b4e54d22b7  tenderlink/formal/correspondence.qnt
+Finite: N4 weights[3,3,1,1] faulty{2,3} rounds{0,1} values{nil,1,2}; original fullStep
