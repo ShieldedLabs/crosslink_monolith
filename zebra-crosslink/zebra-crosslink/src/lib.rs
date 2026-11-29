@@ -185,9 +185,7 @@ pub mod config {
         /// Development only, due for removal: derive the finalizer key from this string instead
         /// of `secret.seed`.
         pub explicit_bft_key_seed: Option<String>,
-        /// Absolute path to this node's 32-byte wallet/default-finalizer seed, outside its
-        /// chain cache. Required for custom state directories and additional node instances.
-        /// Unset: the per-user local data directory, under `crosslink/<chain>/secret.seed`.
+        /// Absolute path to this node's 32-byte wallet/default-finalizer seed.
         pub seed_file: Option<std::path::PathBuf>,
         /// Ignored (a warning is logged if set). BFT runs over the node's own connections, on its
         /// key and port, seeded from `state.network_initial_peers`. Kept so older configs load.
