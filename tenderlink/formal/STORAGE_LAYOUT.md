@@ -6,19 +6,31 @@ security, or end-to-end signing theorem. It copies complete unchanged methods
 from production into a small standalone Kani input. No production source, shared
 Cargo manifest, database, key, node, peer or network service is changed or used.
 
-**Final result: PASS, 7/7 harnesses, zero failures, 1,852 checks**, in a coherent
-62-second run with default checking categories enabled. All 55 user-written
+**Current follow-up: PASS, 7/7 harnesses, zero failures, 1,868 checks.** The
+combined layout/control proof now covers **every x86_64 `usize` limit pair**, not
+just `(1,1)`: arbitrary admissible limits are accepted and invalid attempts are
+separately classified. All **58** explicit semantic assertion sites are SUCCESS;
+all five driver/extraction self-tests pass. The coherent 306-second run and audit
+are in `results/followup-storage-final/`; see [follow-up details](#follow-up-arbitrary-limits-flush-control)
+for exact quantifiers, nonvacuity, source composition, and unchanged mock premises.
+
+**Historical baseline: PASS, 7/7 harnesses, zero failures, 1,852 checks**, in a
+coherent 62-second run with default checking categories enabled. All 55 baseline
 semantic assertions are SUCCESS; four unreachable checks are confined to a
-standard-library panic-formatting helper. The four extraction self-tests pass.
-The exact final evidence is `results/storage-layout-proofs.log` and the generated
-source/hash manifest below; intermediate runs are explicitly separated.
+standard-library panic-formatting helper. Its four extraction self-tests pass.
+The exact baseline evidence is `results/storage-layout-proofs.log` and the
+historical generated source/hash manifest below; follow-up evidence is kept
+separately under `results/followup-storage-*`, never written over these pins.
 
 ## Source correspondence
 
-Run `python3 tenderlink/formal/storage_layout.py` from the repository root.
-`results/storage-layout-generated.rs` is the exact retained generated program;
-`results/storage-layout-extraction.json` pins the driver, template, full source
-files, and each copied block's SHA-256 and source line range.
+Run `python3 tenderlink/formal/storage_layout.py` from the repository root. The
+current default output directory is `results/followup-storage`; `--out DIR`
+selects an explicit private evidence directory. Each output retains
+`storage-layout-generated.rs` and `storage-layout-extraction.json`, pinning the
+driver, template, full source files, copied block SHA-256s, and source line ranges.
+The original `results/storage-layout-generated.rs` and extraction manifest remain
+historical baseline evidence, not outputs of the current template.
 
 The copied blocks are:
 
@@ -38,13 +50,14 @@ substituted implementations of the subject. The widest mathematical expression
 fits comfortably in `u128` for every x86_64 `usize` input. Each arithmetic harness
 also asserts that `usize::BITS == 64`; this is not a portable 32-bit result.
 
-Four extraction self-tests check exact body/line copying and hashes, deterministic
-generation, missing/duplicate/unbalanced source markers, and missing/duplicate/
-unexpanded template tokens. The reviewed brace-balanced extractor is trusted;
+Five self-tests check exact body/line copying against actual source bytes and
+hashes, deterministic generation, missing/duplicate/unbalanced source markers,
+missing/duplicate/unexpanded template tokens, and the exact default-check/serial
+Kani command for both regular and terse output. The reviewed brace-balanced extractor is trusted;
 it is not a general Rust lexer. Kani 0.68.0, its Rust translation, CBMC 6.11.0,
 the official Rust toolchain/standard library, and the extraction/glue are trusted.
 
-## Domains and obligations
+## Historical baseline domains and obligations
 
 The format's **fixed four physical regions and three body slots are actual
 storage-format constants**, not sampled node/roster arrays. No image-sized buffer
@@ -97,27 +110,30 @@ Use the existing official Kani/toolchain and provenance pinned by
 ```sh
 python3 tenderlink/formal/storage_layout.py --self-test
 TC=/var/tmp/d28-rust-arithmetic-20261129/tenderlink/formal/results/machine-arithmetic-toolchain
-PRIVATE="$PWD/tenderlink/formal/results/storage-layout-private"
+OUT="$PWD/tenderlink/formal/results/followup-storage-reproduce"
+PRIVATE="$OUT/private"
 mkdir -p "$PRIVATE/tmp" "$PRIVATE/cargo"
 export RUSTUP_HOME="$TC/rustup" CARGO_HOME="$PRIVATE/cargo" TMPDIR="$PRIVATE/tmp"
 export LD_LIBRARY_PATH="$TC/rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib"
 export PATH="$TC/kani-0.68.0/bin:$PATH"
-ulimit -v 4194304
-timeout 600 flock -s -w 120 /home/sam/.cache/serenum_release/memory-perf.lock \
-  python3 tenderlink/formal/storage_layout.py \
-  --kani "$TC/kani-0.68.0/bin/kani-driver"
+ulimit -v 6291456
+timeout 1100 flock -s -w 120 /home/sam/.cache/serenum_release/memory-perf.lock \
+  python3 tenderlink/formal/storage_layout.py --out "$OUT" \
+  --kani "$TC/kani-0.68.0/bin/kani-driver" --harness-timeout 900
 ```
 
-The default regular output retains every check and uses one proof worker; terse
-output uses at most two. Each harness has a 240-second timeout. The outer command
-is capped at 600 seconds and each process at 4 GiB virtual memory. The driver
+Both regular and terse output use one proof worker. The driver's default remains
+240 seconds per harness; `--harness-timeout` accepts 1..1200 seconds. This command
+uses 900 seconds per harness, an 1100-second outer deadline, and a 6 GiB virtual
+memory cap inherited by every child. No shared toolchain or Cargo target is
+modified; only the existing official toolchain is read. The driver
 copies the retained generated source byte-for-byte into a private build directory,
 checks its hash, and invokes Kani there so compiler objects do not enter evidence
 paths. Use `--harness NAME` to select one exact harness. No checking category is
 disabled: memory safety, overflow, assertion reachability and unwinding all remain
 enabled. Unwinding assertions must pass; an incomplete/timeout result is not PASS.
 
-## Observed core results
+## Historical core results
 
 The initial coherent core run completed **5/5 harnesses, zero failures** in 38
 seconds under the resource cap. Its complete regular output is retained in
@@ -159,7 +175,7 @@ The complete intermediate seven-harness run with boxed metrics is retained as
 `storage-layout-proofs-box-metrics.log`; it is development evidence, not the pin
 for the final generated program.
 
-## Final coherent run and integrity pins
+## Historical final coherent run and integrity pins
 
 `results/storage-layout-proofs.log` records **7/7 PASS, zero failures**, 62-second
 outer runtime. Per-harness checks (including every default checking category):
@@ -203,3 +219,119 @@ and installed verifier binary hashes are in
 `results/storage-layout-tool-environment.log`. The result closes the explicit
 layout/guard/control obligations above, not actual codec/backend durability,
 whole-store cache invalidation, recovery provenance or whole-engine safety.
+
+## Follow-up: arbitrary-limits flush control
+
+The fixed `(1,1)` restriction above describes **only the historical baseline**.
+`flush_control_and_snapshot_all_usize` now supplies **both limit fields as
+arbitrary x86_64 `usize` values**, without an admissibility assumption. All flags,
+old/new cache lengths, canonical/dirty states, encoder/backend optional errors
+(including all seven variants), full versus publication-only operation, and
+presence/absence of inert metrics remain independently symbolic.
+
+The general control harness uses the unchanged pure `image_regions` as a modular
+oracle, instead of duplicating widened arithmetic in the large control formula.
+`image_regions_exact_all_usize` separately checks that **same function** against
+independent widened mathematical arithmetic for every input, including rejection.
+The source's actual `flush` still executes its own actual `image_regions` call;
+there is no stub, assumed contract, replaced method, or accepted-result assumption.
+The combined arithmetic/control result, not the control harness alone, establishes
+exact physical range endpoints and admissibility. The extraction manifest and
+`results/followup-storage-final/source-correspondence.log` check identical `Limits`,
+`image_size`, `image_regions`, all three constants, and all other copied blocks
+against the baseline, plus unchanged full production files. Every harness in the
+follow-up suite uses one byte-identical generated Rust input and one private copy.
+
+Write `V` for the mathematical layout predicate in the table, and `A` for
+`!initial_poison && initial_dirty && (!publication_only || initial_publication)`.
+The combined theorem derives:
+
+* encode count is exactly `A && V`; backend invocation count is exactly
+  `A && V && encoder_succeeded`;
+* returned `Storage` and final poison are exactly initial poison or
+  `A && (!V || encoder_error || backend_error)`; **invalid attempted limits**
+  return `Config` from layout, map to `Storage`, poison the store, and invoke
+  neither encoder nor backend; invalid limits on a no-work path are not falsely
+  classified as an attempted failure;
+* dirty/publication-dirty flags are cleared only after successful replacement;
+* every replacement includes metadata followed by exactly those body regions
+  selected by **pre-encode** canonical/dirt/length state, in physical order, with
+  exact bounded count and no extra ranges;
+* poisoned or already-clean continuation does no encode or replacement. A
+  publication-only no-op may legitimately leave unpublished progress dirty.
+
+The success/failure witness also replaces fixed bounds with a constructive
+all-admissible domain: a symbolic `u32` member count maps zero to one; an arbitrary
+`usize` body bound is kept precisely when it lies in
+`1..=floor((isize::MAX-4096-556*members)/3)`, otherwise it maps to one. Every
+admissible pair is represented identically by raw inputs equal to that pair.
+No acceptance or result is assumed: admissibility and successful/failing source
+outcomes are assertions. The only `assume` remains the finite three-stage fault
+selector. The independent boundary witness additionally reaches maximal accepted
+and first rejected body bounds for every nonzero `u32` member count.
+
+An intermediate monolithic widened-oracle run is retained in
+`results/followup-storage-naive/`. Its outer shell was cancelled after exceeding
+the previous 240-second budget, but cancellation did **not** stop every child:
+the descendant later emitted a successful 672-check CBMC result (476.962 seconds).
+This cancelled command has no healthy outer exit receipt and is **not counted**
+as the final coherent/serial PASS. Its exact driver/template/generated bytes and
+complete available raw output are retained. That descendant overlapped the
+modular development run, so serial admission is **not** claimed for this
+intermediate interval. A later scoped process audit found no old descendants;
+the final coherent suite started after the monolithic descendant had finished.
+The modular control run in `results/followup-storage-expanded/control.log` passes
+**672 checks, zero failures** (CBMC 222.396 seconds); its sole unreachable check is
+the same standard-library panic-formatting helper, not a semantic assertion. No
+checking category was disabled and no resource failure was promoted to success.
+These are functional proof runs, not protected performance measurements.
+
+The encoder/backend remain the explicit mocks described above. These stronger
+layout/control results still do **not** establish actual codec correctness,
+physical durability, atomic replacement, recovery provenance, all production
+cache invalidation sites, or whole-engine signing safety.
+
+### Follow-up coherent results and integrity pins
+
+`results/followup-storage-final/proofs.log` records **7/7 PASS, zero failures**,
+with a healthy outer `exit=0` receipt. This single 306-second run reproves the
+independent arithmetic oracle, control, and constructive nonvacuity harnesses
+against exactly the same generated program:
+
+| Harness | Checks | Unreachable |
+|---|---:|---:|
+| `reachable_flush_success_and_each_failure` | 629 | 1 |
+| `flush_control_and_snapshot_all_usize` | 672 | 1 |
+| `poison_monotone_and_error_mapping` | 228 | 1 |
+| `body_cache_predicate_all_usize` | 15 | 0 |
+| `reachable_layout_boundaries` | 141 | 0 |
+| `image_regions_exact_all_usize` | 129 | 1 |
+| `image_size_exact_all_usize` | 54 | 0 |
+| **Total** | **1,868** | **4** |
+
+`assertion-audit.log` checks all 1,868 statuses (1,864 SUCCESS, four UNREACHABLE),
+all seven completed summaries, and the healthy outer receipt. All **58 explicit
+template assertion sites**, including all success/failure/boundary witnesses,
+match raw log descriptions **as a multiset** and are SUCCESS; none is unreachable.
+Every unreachable check is exactly the same standard-library
+`std::fmt::Arguments::from_str` shift-overflow helper already described for the
+baseline. The first audit parser rejected 12 location-less compiler memory checks;
+`assertion-audit-initial.log` preserves that diagnostic. The corrected audit
+includes those checks, all SUCCESS, rather than dropping them from totals.
+
+`self-tests.log` records all five self-tests passing; `process-audit.log` verifies
+that no Kani, CBMC, compiler, goto-tool, solver or Python-driver descendant for
+this worktree remained after completion. `tool-environment.log` pins the observed
+Kani 0.68.0, CBMC 6.11.0, Rust nightly and actual binary hashes; no toolchain or
+shared target was modified. The standard default checker categories remain on,
+with unwind 5 for the fixed four-region/three-body loops and successful unwinding
+assertions. There are no new semantic assumptions or newly disabled checks.
+
+Generated program SHA-256:
+`3e55c5c25d344ca6c70d5c63040996a7b9c440a3061c15a608c7ea2931c62ff0`.
+The full source-file hashes and all thirteen extracted block hashes remain the
+baseline values, verified in `source-correspondence.log`.
+`results/followup-storage-final/SHA256SUMS` pins current driver/template/report,
+new raw evidence, generated sources and manifests, unchanged production files,
+and reused official-toolchain provenance. The historical manifests and proof logs
+were not rewritten to imply that the old proof already covered these harnesses.

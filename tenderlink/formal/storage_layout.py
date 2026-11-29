@@ -98,6 +98,17 @@ def generate(out):
     return generated
 
 
+def kani_command(kani, proof_input, output_format, harness, timeout):
+    command = [str(kani.resolve()), str(proof_input), "--output-format", output_format,
+               "-Z", "unstable-options", "--harness-timeout", f"{timeout}s"]
+    # Serial even for terse output: each solver may use the full memory cap.
+    if output_format == "terse":
+        command += ["-j", "1"]
+    if harness:
+        command += ["--harness", harness, "--exact"]
+    return command
+
+
 class ExtractionTests(unittest.TestCase):
     def test_exact_balanced_block_and_line(self):
         text = "prefix\nfn foo() { if true { 1; } }\nsuffix"
@@ -119,6 +130,8 @@ class ExtractionTests(unittest.TestCase):
         for name, (source_name, marker) in BLOCKS.items():
             code, line = block(sources[source_name], marker)
             self.assertIn(code, rendered)
+            self.assertIn(code.encode(), SOURCES[source_name].read_bytes(),
+                          "copied body must also match the actual source bytes")
             record = next(r for r in records if r["name"] == name)
             self.assertEqual(record["sha256"], digest(code.encode()))
             self.assertEqual(record["line"], line)
@@ -141,14 +154,25 @@ class ExtractionTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 render(sources, bad)
 
+    def test_driver_serial_defaults_and_exact_harness(self):
+        kani, proof = Path("kani-driver"), Path("generated.rs")
+        base = [str(kani.resolve()), str(proof), "--output-format", "regular",
+                "-Z", "unstable-options", "--harness-timeout", "240s"]
+        self.assertEqual(kani_command(kani, proof, "regular", None, 240), base)
+        self.assertEqual(kani_command(kani, proof, "terse", "exact_name", 900),
+                         base[:3] + ["terse"] + base[4:7] + ["900s", "-j", "1",
+                         "--harness", "exact_name", "--exact"])
+
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--out", type=Path, default=HERE / "results")
+    p.add_argument("--out", type=Path, default=HERE / "results" / "followup-storage")
     p.add_argument("--kani", type=Path)
     p.add_argument("--harness")
     p.add_argument("--self-test", action="store_true")
     p.add_argument("--output-format", choices=("regular", "terse"), default="regular")
+    p.add_argument("--harness-timeout", type=int, choices=range(1, 1201), default=240,
+                   metavar="SECONDS", help="per-harness deadline, 1..1200 (default 240)")
     args = p.parse_args()
     if args.self_test:
         return not unittest.TextTestRunner(verbosity=2).run(
@@ -162,12 +186,8 @@ def main():
         proof_input = build / generated.name
         proof_input.write_bytes(generated.read_bytes())
         assert digest(proof_input.read_bytes()) == digest(generated.read_bytes())
-        command = [str(args.kani.resolve()), str(proof_input), "--output-format", args.output_format,
-                   "-Z", "unstable-options", "--harness-timeout", "240s"]
-        if args.output_format == "terse":
-            command += ["-j", "2"]
-        if args.harness:
-            command += ["--harness", args.harness, "--exact"]
+        command = kani_command(args.kani, proof_input, args.output_format,
+                               args.harness, args.harness_timeout)
         print("Command: " + " ".join(command), flush=True)
         return subprocess.call(command, env=os.environ.copy())
     return 0

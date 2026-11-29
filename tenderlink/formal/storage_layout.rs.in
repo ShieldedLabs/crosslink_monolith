@@ -80,6 +80,17 @@ fn empty_store() -> DurableStore {
 fn any_limits() -> Limits {
     Limits { max_members: kani::any(), max_body: kani::any() }
 }
+// Constructive, assumption-free admitted domain: every valid pair is represented
+// identically by some raw member/body inputs; inadmissible raw values map to 1.
+fn any_admissible_limits() -> Limits {
+    let raw_members: u32 = kani::any();
+    let members = if raw_members == 0 { 1 } else { raw_members as usize };
+    let metadata = 4096usize + members * 556usize;
+    let largest_body = (isize::MAX as usize - metadata) / 3;
+    let raw_body: usize = kani::any();
+    let body = if raw_body != 0 && raw_body <= largest_body { raw_body } else { 1 };
+    Limits { max_members: members, max_body: body }
+}
 // Independent mathematical specification. Constants here are intentionally literal
 // format values; the subject above uses the actual extracted production constants.
 fn expected_size(limits: Limits) -> u128 {
@@ -194,11 +205,10 @@ fn poison_monotone_and_error_mapping() {
 
 #[kani::proof]
 #[kani::unwind(5)]
-fn flush_control_and_snapshot_fixed_layout() {
-    // Layout arithmetic over every usize input is proved separately above.
-    // This extra control theorem fixes valid deployment bounds to (1, 1), while
-    // all flags, failures and cache/body lengths remain independently symbolic.
+fn flush_control_and_snapshot_all_usize() {
+    assert!(usize::BITS == 64, "flush proof target is production x86_64 usize");
     let mut store = empty_store();
+    store.limits = any_limits();
     store.poisoned = kani::any();
     store.dirty = kani::any();
     store.publication_dirty = kani::any();
@@ -219,7 +229,12 @@ fn flush_control_and_snapshot_fixed_layout() {
     let initial_publication = store.publication_dirty;
     let publication_only: bool = kani::any();
     let attempt = !initial_poison && initial_dirty && (!publication_only || initial_publication);
-    let valid = expected_accepts(store.limits);
+    // Modular oracle: image_regions_exact_all_usize independently proves this
+    // unchanged pure source function against the widened mathematical spec.
+    // Reusing its result avoids re-solving 128-bit arithmetic inside the much
+    // larger control/array-selection formula. This is not a stub or assumption.
+    let expected_layout = image_regions(store.limits);
+    let valid = expected_layout.is_ok();
     let encode_called = attempt && valid;
     let backend_called = encode_called && store.memory.encode_error.is_none();
     let failed_attempt = attempt && (!valid || store.memory.encode_error.is_some() || store.backend.error.is_some());
@@ -233,7 +248,7 @@ fn flush_control_and_snapshot_fixed_layout() {
     assert!(store.dirty == (initial_dirty && !completed), "dirty cleared only on successful replacement");
     assert!(store.publication_dirty == (initial_publication && !completed), "publication dirt cleared only on successful replacement");
     if backend_called {
-        let layout = image_regions(store.limits).unwrap();
+        let layout = expected_layout.unwrap();
         assert!(store.backend.regions[0].start == layout[0].start && store.backend.regions[0].end == layout[0].end,
             "metadata selected on every replacement");
         let mut count = 1usize;
@@ -262,7 +277,10 @@ fn flush_control_and_snapshot_fixed_layout() {
 #[kani::proof]
 #[kani::unwind(5)]
 fn reachable_flush_success_and_each_failure() {
+    assert!(usize::BITS == 64, "flush witness target is production x86_64 usize");
     let mut store = empty_store();
+    store.limits = any_admissible_limits();
+    assert!(expected_accepts(store.limits), "constructed arbitrary deployment is admissible without assumptions");
     store.dirty = true;
     store.publication_dirty = true;
     let stage: u8 = kani::any();
