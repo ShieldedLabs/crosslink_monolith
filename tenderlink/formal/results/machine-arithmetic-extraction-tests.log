@@ -1,0 +1,9 @@
+test_generated_methods_are_exact_source (__main__.ExtractionIntegrity.test_generated_methods_are_exact_source) ... ok
+test_manifest_pins_generated_and_all_sources (__main__.ExtractionIntegrity.test_manifest_pins_generated_and_all_sources) ... ok
+test_missing_and_duplicate_markers_rejected (__main__.ExtractionIntegrity.test_missing_and_duplicate_markers_rejected) ... ok
+test_nested_brace_block (__main__.ExtractionIntegrity.test_nested_brace_block) ... ok
+
+----------------------------------------------------------------------
+Ran 4 tests in 0.011s
+
+OK
