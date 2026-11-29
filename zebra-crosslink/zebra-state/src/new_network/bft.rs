@@ -1706,9 +1706,9 @@ fn apply_decision(
         // branch above replaces it wholesale. Carrying over is implicit: `roster` is deliberately
         // NOT written here.
         //
-        // A torn stake cache presents identically, so this is still logged loudly. If the roster
-        // never recovers once new bonds exist, that is the case to suspect, and
-        // `zebrad --fixup-db-stake` remains the repair path.
+        // A present but incorrect empty aggregate can still indicate a torn stake cache.
+        // Missing aggregates are refused before reaching here (except dropped historical replay).
+        // `zebrad --fixup-db-stake` remains the offline repair path.
         if chain.roster.iter().any(|val| val.voting_power > 1) {
             tracing::warn!(
                 "No aggregated stakes for BFT height {} (snapshot {:?}); carrying the previous \
@@ -1760,19 +1760,38 @@ fn links_to_tip(chain: &BftChain, block: &BftBlock) -> bool {
     block.previous_block_fat_ptr.points_at_block_hash() == chain.tip_block_hash()
 }
 
-/// The stakes at `snapshot`, as the roster of the height after a decision that finalizes it is
-/// built from (FINALITY.md §7): from the non-finalized state that holds them, or from the
-/// finalized database once `fin` or the depth commit has moved them there. Empty when neither
-/// has them.
-fn stakes_at(block_writer: &WriteBlockWorkerTask, snapshot: Hash) -> Vec<RosterMember> {
-    block_writer
-        .non_finalized_state
-        .aggregated_stakes_at(snapshot)
-        .or_else(|| block_writer.finalized_state.db.aggregated_stakes(&snapshot))
-        .unwrap_or_default()
-        .into_iter()
-        .map(|s| RosterMember { pub_key: s.0, voting_power: s.1, txids: Vec::new(), finalizer_address: None })
-        .collect()
+/// The exact snapshot and its available aggregate, resolved together from the live writer.
+/// Empty stakes are a known zero-stake snapshot, never a missing aggregate.
+struct SnapshotRoster {
+    final_snapshot: (Height, Hash),
+    stakes: Vec<RosterMember>,
+}
+
+fn snapshot_height(block_writer: &WriteBlockWorkerTask, snapshot: Hash) -> Option<Height> {
+    block_writer.non_finalized_state.any_height_by_hash(snapshot)
+        .or_else(|| block_writer.finalized_state.db.height(snapshot))
+}
+
+/// Resolve both facts from the same held chain, or from the finalized database. Only the sync
+/// thread writes either, so the result stays coherent through decision application. A cached
+/// `ReadState` advertising the hash is not sufficient authority for constructing a next roster.
+fn snapshot_roster(block_writer: &WriteBlockWorkerTask, snapshot: Hash) -> Result<SnapshotRoster, Refusal> {
+    let (height, stakes) = if let Some(chain) = block_writer.non_finalized_state
+        .find_chain(|chain| chain.contains_block_hash(snapshot))
+    {
+        (chain.height_by_hash(snapshot), chain.aggregated_stakes_at(snapshot))
+    } else {
+        let db = &block_writer.finalized_state.db;
+        (db.height(snapshot), db.aggregated_stakes(&snapshot))
+    };
+    let height = height.ok_or_else(|| Refusal::not_yet(format!("snapshot {snapshot} is not held by the writer")))?;
+    let stakes = stakes.ok_or_else(|| Refusal::not_yet(format!("snapshot {snapshot} has no available stake aggregate")))?;
+    Ok(SnapshotRoster {
+        final_snapshot: (height, snapshot),
+        stakes: stakes.into_iter()
+            .map(|s| RosterMember { pub_key: s.0, voting_power: s.1, txids: Vec::new(), finalizer_address: None })
+            .collect(),
+    })
 }
 
 /// The rounds tenderlink starts with: those that decided the newest
@@ -2684,6 +2703,20 @@ impl BftRunner {
         (TMStatus::Pass, TMStatusReason::None)
     }
 
+    /// Keep a final decision pending without changing the chain or publishing a next roster.
+    fn park_decision(&mut self, decision: ParkedDecision, reason: &str) -> Stored {
+        let height = u64::from(decision.block.height);
+        let block_hash = decision.block.blake3_hash();
+        if *PARKED_DECISION_HEIGHT.lock().unwrap() == Some(height) {
+            tracing::debug!("decided BFT block {block_hash} at height {height} is still parked: {reason}");
+        } else {
+            tracing::warn!("parking decided BFT block {block_hash} at height {height}: {reason}");
+        }
+        publish_parked_decision_height(Some(height));
+        self.parked_decision = Some(decision);
+        Stored::Parked
+    }
+
     /// Every decision this node stores comes through here: tenderlink's own, one fetched from a
     /// peer, one supplied from outside, or one it stored before it restarted. Its source sets
     /// which checks it gets and how some outcomes are answered (`Admission`); they run as one
@@ -2704,7 +2737,7 @@ impl BftRunner {
         read_state: &ReadState,
         block_writer: &mut WriteBlockWorkerTask,
     ) -> Result<Stored, Refusal> {
-        let admitted: Result<(Blake3Hash, Arc<VotingRoster>, Vec<TMSig>), Refusal> = 'admit: {
+        let admitted: Result<(Blake3Hash, Arc<VotingRoster>, Vec<TMSig>, SnapshotRoster), Refusal> = 'admit: {
             if bft_is_dropped() {
                 break 'admit Err(Refusal::not_yet("BFT is dropped on this node".to_string()));
             }
@@ -2838,7 +2871,7 @@ impl BftRunner {
             // decision waiting in the fetch window from being verified again on every PoW commit.
             if does(CHECK_SNAPSHOT_HELD) {
                 let snapshot = Hash(block.snapshot_block_hash().0);
-                if read_state.known_block(snapshot).is_none() {
+                if snapshot_height(block_writer, snapshot).is_none() {
                     if does(MARK_MISSING_SNAPSHOT) {
                         // On the decided chain: fetched whatever height a peer alleges, and never expired.
                         DECIDED_MISSING_POW_BLOCKS.lock().unwrap().insert(snapshot);
@@ -2869,27 +2902,19 @@ impl BftRunner {
                     // back. Recording it now with the last roster would guess the next height's
                     // validator set, which is the stake at a snapshot this node does not hold.
                     TMStatus::Indeterminate if does(PARK_UNSETTLED) => {
-                        // Its height is published while it is parked, so a retry says so quietly.
-                        if *PARKED_DECISION_HEIGHT.lock().unwrap() == Some(height) {
-                            tracing::debug!("decided BFT block {} at height {} is still parked: {reason:?}", block_hash, block.height);
-                        } else {
-                            tracing::warn!("parking decided BFT block {} at height {}: {reason:?}", block_hash, block.height);
-                        }
                         if let TMStatusReason::NeedsBlock { hash } = &reason {
                             // The proposal holds a decision's worth of precommits, so the block it
                             // needs is on the decided chain: fetched whatever height a peer alleges,
                             // and BFT is dropped if it turns out to conflict with a committed block.
                             DECIDED_MISSING_POW_BLOCKS.lock().unwrap().insert(Hash(*hash));
                         }
-                        publish_parked_decision_height(Some(height));
-                        self.parked_decision = Some(ParkedDecision {
+                        return Ok(self.park_decision(ParkedDecision {
                             source,
                             block: block.clone(),
                             fat_pointer: fat_pointer.clone(),
                             proposal_sigs: proposal_sigs.to_vec(),
                             reply,
-                        });
-                        return Ok(Stored::Parked);
+                        }, &format!("{reason:?}")));
                     }
                     // A fetched decision waits in the fetch window; an import is answered at once.
                     TMStatus::Indeterminate => {
@@ -2928,6 +2953,26 @@ impl BftRunner {
                     "the fat pointer for BFT height {height} carries a signature that does not verify",
                 )));
             }
+            // Mandatory for every authoritative source, including bootstrap and stored replay:
+            // block-rule success from a read view cannot substitute for the writer's aggregate.
+            let snapshot_hash = Hash(block.snapshot_block_hash().0);
+            let snapshot = match snapshot_roster(block_writer, snapshot_hash) {
+                Ok(snapshot) => snapshot,
+                Err(refusal) => {
+                    if snapshot_height(block_writer, snapshot_hash).is_none()
+                        && (does(MARK_MISSING_SNAPSHOT) || does(PARK_UNSETTLED))
+                    {
+                        DECIDED_MISSING_POW_BLOCKS.lock().unwrap().insert(snapshot_hash);
+                    }
+                    if does(PARK_UNSETTLED) {
+                        return Ok(self.park_decision(ParkedDecision {
+                            source, block: block.clone(), fat_pointer: fat_pointer.clone(),
+                            proposal_sigs: proposal_sigs.to_vec(), reply,
+                        }, &refusal.why));
+                    }
+                    break 'admit Err(refusal);
+                }
+            };
             // A supplied decision against the roster, as a real network has one. The genesis
             // decision is not proposed, so it has no proposal signatures, as the bootstrap decides
             // it; but the stake at its snapshot is the next height's roster, so it must have some,
@@ -2940,10 +2985,10 @@ impl BftRunner {
                         "{} proposal signatures on the genesis decision, which is not proposed", proposal_sigs.len(),
                     )));
                 }
-                let snapshot = Hash(block.snapshot_block_hash().0);
-                if stakes_at(block_writer, snapshot).is_empty() {
+                if snapshot.stakes.is_empty() {
                     break 'admit Err(Refusal::refused(format!(
-                        "the BFT genesis finalizes {snapshot}, where nothing is bonded, so BFT would have no roster",
+                        "the BFT genesis finalizes {}, where nothing is bonded, so BFT would have no roster",
+                        snapshot.final_snapshot.1,
                     )));
                 }
             } else if does(CHECK_PROPOSAL_ROSTER) {
@@ -2985,9 +3030,9 @@ impl BftRunner {
             } else {
                 proposal_sigs.to_vec()
             };
-            Ok((block_hash, voting, proposal_sigs))
+            Ok((block_hash, voting, proposal_sigs, snapshot))
         };
-        let (block_hash, voted, proposal_sigs) = match admitted {
+        let (block_hash, voted, proposal_sigs, snapshot) = match admitted {
             Ok(admitted) => admitted,
             Err(refusal) => {
                 if let Some(reply) = reply {
@@ -2997,25 +3042,15 @@ impl BftRunner {
             }
         };
 
-        // The `snapshot`: the parent of the deepest carried header, i.e. the block being
-        // finalized. See `BftBlock::snapshot_block_hash`. The stakes the next height votes with
-        // are the stake there (FINALITY.md §7), from the non-finalized state that holds it, or
-        // from the finalized database once `fin` or the depth commit has moved it there. Both are
-        // read before the chain lock, so the decision becomes visible in one step.
-        let new_final_hash = Hash(block.snapshot_block_hash().0);
-        let new_final_height = read_state
-            .known_block(new_final_hash)
-            .expect("the block rules passed, and they require the snapshot to be known")
-            .height;
-        let stakes = stakes_at(block_writer, new_final_hash);
-        // Read before the lock, still true under it; so is what was checked above.
+        // The writer supplied both the exact snapshot height and its aggregate before any
+        // chain mutation. Read before the lock, still true under it; so are the checks above.
         let () = ASSUME_SYNC_THREAD_SOLE_WRITER;
 
         let tip = {
             let mut chain = BFT_CHAIN.write().unwrap();
             apply_decision(
                 &mut chain, &self.network, self.slashforks.rules(), block.clone(), block_hash, fat_pointer.clone(),
-                voted, stakes, Some((new_final_height, new_final_hash)),
+                voted, snapshot.stakes, Some(snapshot.final_snapshot),
             )
         };
         if source == Source::Stored {
@@ -3090,7 +3125,6 @@ impl BftRunner {
         let db = &block_writer.finalized_state.db;
         // Dropping BFT is permanent for a database (FINALITY.md §4.3).
         if let Some((dropped_height, dropped_hash)) = db.crosslink_bft_dropped() {
-            self.load_dropped_chain(read_state, block_writer);
             stop_bft(
                 format!(
                     "It was dropped before this node last stopped: following Π_bft needed block \
@@ -3099,6 +3133,7 @@ impl BftRunner {
                 ),
                 block_writer.finalized_state.db.path(),
             );
+            self.load_dropped_chain(block_writer);
             return;
         }
 
@@ -3118,8 +3153,8 @@ impl BftRunner {
                 .map(|decision| Hash(decision.block.snapshot_block_hash().0));
             if let Some(snapshot) = snapshot {
                 tracing::warn!(
-                    "crosslink restore: BFT height {decided_n} finalizes {snapshot}, which this state does not hold; \
-                     resuming BFT at that height",
+                    "crosslink restore: BFT height {decided_n} finalizes {snapshot}, whose snapshot or stake aggregate \
+                     is unavailable; waiting to reconstruct that height",
                 );
             }
         }
@@ -3134,7 +3169,8 @@ impl BftRunner {
     /// Loads a chain whose BFT was dropped before this node last stopped: nothing is decided from
     /// it, but bc-blocks cite it, so it is loaded whole, checking only that each decision links to
     /// the one before. A snapshot this state no longer holds keeps the last one known.
-    fn load_dropped_chain(&mut self, read_state: &ReadState, block_writer: &WriteBlockWorkerTask) {
+    fn load_dropped_chain(&mut self, block_writer: &WriteBlockWorkerTask) {
+        assert!(bft_is_dropped(), "historical fallback requires BFT to be permanently stopped");
         let slashforks = Arc::clone(&self.slashforks);
         let slashforks = slashforks.rules();
         let db = &block_writer.finalized_state.db;
@@ -3145,8 +3181,13 @@ impl BftRunner {
                 break;
             }
             let snapshot = Hash(block.snapshot_block_hash().0);
-            let final_snapshot = read_state.known_block(snapshot).map(|known| (known.height, snapshot));
-            let stakes = stakes_at(block_writer, snapshot);
+            // Historical-reference fallback ONLY: PoW blocks still cite this dropped chain.
+            // BFT is stopped before replay; these carried rosters cannot authorize new decisions
+            // or restart signing. Live/bootstrap/ordinary stored decisions must resolve both facts.
+            let (final_snapshot, stakes) = match snapshot_roster(block_writer, snapshot) {
+                Ok(held) => (Some(held.final_snapshot), held.stakes),
+                Err(_) => (snapshot_height(block_writer, snapshot).map(|height| (height, snapshot)), Vec::new()),
+            };
             // Voted on by the roster the chain holds for its height, as when it was decided.
             let voted = next_voting(&chain, &self.network, slashforks);
             let block_hash = block.blake3_hash();
@@ -3770,6 +3811,79 @@ mod tests {
             #[cfg(feature = "elasticsearch")]
             false,
         ).expect("an ephemeral database opens")
+    }
+
+    /// Isolated lookup rows only: no network, votes, or full decision history is exercised.
+    fn snapshot_test_writer(height: Option<Height>, stakes: Option<Vec<([u8; 32], u64)>>) -> WriteBlockWorkerTask {
+        use crate::service::{ChainTipSender, finalized_state::TypedColumnFamily, non_finalized_state::NonFinalizedState};
+        use crate::service::finalized_state::disk_format::AggregatedStakes;
+
+        let state = d28_test_state();
+        if let Some(height) = height {
+            TypedColumnFamily::<Hash, Height>::new(state.db.db(), "height_by_hash").unwrap()
+                .new_batch_for_writing().zs_insert(&hash(1), &height).write_batch().unwrap();
+        }
+        if let Some(stakes) = stakes {
+            state.db.aggregated_stakes_by_hash_cf().new_batch_for_writing()
+                .zs_insert(&hash(1), &AggregatedStakes(stakes)).write_batch().unwrap();
+        }
+        let non_finalized = NonFinalizedState::new(&Network::Mainnet, Default::default());
+        let (sender, _) = tokio::sync::watch::channel(non_finalized.clone());
+        let (chain_tip, _, _) = ChainTipSender::new(None, &Network::Mainnet);
+        WriteBlockWorkerTask::new(state, non_finalized, chain_tip, sender, None, None)
+    }
+
+    /// The authoritative application boundary: resolve before mutating any part of the chain.
+    fn apply_snapshot_fixture(chain: &mut BftChain, writer: &WriteBlockWorkerTask) -> Result<Arc<DecidedTip>, Refusal> {
+        let snapshot = snapshot_roster(writer, hash(1))?;
+        let mut block = test_block(2);
+        block.height = u32::try_from(chain.blocks.len()).unwrap();
+        block.previous_block_fat_ptr = chain.fat_pointer_to_tip();
+        let block_hash = block.blake3_hash();
+        let pointer = FatPointerToBftBlock::from_parts(block_hash, u64::from(block.height), 0, &[]);
+        let voted = next_voting(chain, &Network::Mainnet, &[]);
+        Ok(apply_decision(chain, &Network::Mainnet, &[], block, block_hash, pointer, voted,
+            snapshot.stakes, Some(snapshot.final_snapshot)))
+    }
+
+    #[test]
+    fn snapshot_roster_refuses_missing_aggregate_without_changing_chain() {
+        let _init_guard = zebra_test::init();
+        let writer = snapshot_test_writer(Some(Height(10)), None);
+        assert_eq!(snapshot_height(&writer, hash(1)), Some(Height(10)));
+        let mut chain = BftChain::new();
+        chain.roster = vec![RosterMember { pub_key: [9; 32], voting_power: 10, ..Default::default() }];
+        let refusal = apply_snapshot_fixture(&mut chain, &writer).err().expect("an absent aggregate is unavailable, not empty");
+        assert!(matches!(refusal.kind, RefusalKind::NotYet));
+        assert!(refusal.why.contains("no available stake aggregate"));
+        assert!(chain.blocks.is_empty() && chain.voting_rosters.is_empty() && chain.hash_to_height.is_empty());
+        assert!(chain.tip.is_none());
+        assert_eq!((chain.roster[0].pub_key, chain.roster[0].voting_power), ([9; 32], 10));
+    }
+
+    #[test]
+    fn snapshot_roster_refuses_aggregate_without_exact_height() {
+        let _init_guard = zebra_test::init();
+        let writer = snapshot_test_writer(None, Some(Vec::new()));
+        assert!(writer.finalized_state.db.aggregated_stakes(&hash(1)).unwrap().is_empty());
+        let refusal = snapshot_roster(&writer, hash(1)).err().expect("an aggregate alone is not a held snapshot");
+        assert!(matches!(refusal.kind, RefusalKind::NotYet));
+        assert!(refusal.why.contains("not held by the writer"));
+    }
+
+    #[test]
+    fn snapshot_roster_accepts_known_empty_and_carries_ghost_roster() {
+        let _init_guard = zebra_test::init();
+        let writer = snapshot_test_writer(Some(Height(10)), Some(Vec::new()));
+        let mut chain = BftChain::new();
+        chain.roster = vec![RosterMember { pub_key: [9; 32], voting_power: 10, ..Default::default() }];
+        let tip = apply_snapshot_fixture(&mut chain, &writer).unwrap_or_else(|refusal| panic!("{}", refusal.why));
+        assert_eq!(chain.blocks.len(), 1);
+        assert_eq!(tip.final_snapshot, Some((Height(10), hash(1))));
+        assert_eq!((chain.roster[0].pub_key, chain.roster[0].voting_power), ([9; 32], 10));
+        assert_eq!(tip.next_roster.len(), 1);
+        assert_eq!((tip.next_roster[0].pub_key.0, tip.next_roster[0].stake), ([9; 32], 10));
+        assert!(Arc::ptr_eq(chain.tip.as_ref().unwrap(), &tip));
     }
 
     fn d28_test_config(max_body: usize, domain: u8) -> tenderlink::d28::Config {
