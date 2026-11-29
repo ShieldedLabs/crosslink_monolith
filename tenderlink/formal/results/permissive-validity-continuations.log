@@ -1,0 +1,77 @@
+2026-11-29T15:38:28Z
+Concrete replayed decision + two locks prefix; 200 seeded continuations/config, 100 unfiltered fullStep transitions each, check stutter/assert after every boundary. MaxRound=4.
+
+ Error [QNT404]: Name 'check' not found
+
+  at /var/tmp/d28-permissive-validity-20261129/tenderlink/formal/permissive_validity_continuations.qnt:10:11
+  10:     .then(check(checked and nodes.get(1).lockRound == 0 and nodes.get(1).lockValue == 1 and
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  11:       nodes.get(2).lockRound == 0 and nodes.get(2).lockValue == 1 and nodes.get(3).decision == 1))
+      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+
+ Error [QNT404]: Name 'checked' not found
+
+  at /var/tmp/d28-permissive-validity-20261129/tenderlink/formal/permissive_validity_continuations.qnt:10:17
+  10:     .then(check(checked and nodes.get(1).lockRound == 0 and nodes.get(1).lockValue == 1 and
+                      ^^^^^^^
+
+
+ Error [QNT404]: Name 'nodes' not found
+
+  at /var/tmp/d28-permissive-validity-20261129/tenderlink/formal/permissive_validity_continuations.qnt:10:29
+  10:     .then(check(checked and nodes.get(1).lockRound == 0 and nodes.get(1).lockValue == 1 and
+                                  ^^^^^
+
+
+ Error [QNT404]: Name 'nodes' not found
+
+  at /var/tmp/d28-permissive-validity-20261129/tenderlink/formal/permissive_validity_continuations.qnt:10:61
+  10:     .then(check(checked and nodes.get(1).lockRound == 0 and nodes.get(1).lockValue == 1 and
+                                                                  ^^^^^
+
+
+ Error [QNT404]: Name 'nodes' not found
+
+  at /var/tmp/d28-permissive-validity-20261129/tenderlink/formal/permissive_validity_continuations.qnt:11:7
+  11:       nodes.get(2).lockRound == 0 and nodes.get(2).lockValue == 1 and nodes.get(3).decision == 1))
+            ^^^^^
+
+
+ Error [QNT404]: Name 'nodes' not found
+
+  at /var/tmp/d28-permissive-validity-20261129/tenderlink/formal/permissive_validity_continuations.qnt:11:39
+  11:       nodes.get(2).lockRound == 0 and nodes.get(2).lockValue == 1 and nodes.get(3).decision == 1))
+                                            ^^^^^
+
+
+ Error [QNT404]: Name 'nodes' not found
+
+  at /var/tmp/d28-permissive-validity-20261129/tenderlink/formal/permissive_validity_continuations.qnt:11:71
+  11:       nodes.get(2).lockRound == 0 and nodes.get(2).lockValue == 1 and nodes.get(3).decision == 1))
+                                                                            ^^^^^
+
+
+ Error [QNT404]: Name 'step' not found
+
+  at /var/tmp/d28-permissive-validity-20261129/tenderlink/formal/permissive_validity_continuations.qnt:15:25
+  15:     .then(100.reps(_ => step.then(check(checked))))
+                              ^^^^
+
+
+ Error [QNT404]: Name 'check' not found
+
+  at /var/tmp/d28-permissive-validity-20261129/tenderlink/formal/permissive_validity_continuations.qnt:15:35
+  15:     .then(100.reps(_ => step.then(check(checked))))
+                                        ^^^^^^^^^^^^^^
+
+
+ Error [QNT404]: Name 'checked' not found
+
+  at /var/tmp/d28-permissive-validity-20261129/tenderlink/formal/permissive_validity_continuations.qnt:15:41
+  15:     .then(100.reps(_ => step.then(check(checked))))
+                                              ^^^^^^^
+
+error: parsing failed
+EXIT=1
+2026-11-29T15:38:30Z

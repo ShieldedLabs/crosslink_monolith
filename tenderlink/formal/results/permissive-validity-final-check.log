@@ -1,0 +1,21 @@
+2026-11-29T15:37:09Z
+tenderlink/formal/d28.qnt: OK
+tenderlink/formal/correspondence.qnt: OK
+tenderlink/src/d28/core.rs: OK
+PASS: unchanged correspondence monitor predicate text
+PASS: two file typechecks; 26 equal + 26 weighted deterministic cases
+PASS: equal: 1000 sampled traces, exactly150 transitions, no checked invariant violation; falseNegative=652, revalidatedSlot=634, decision=0
+PASS: weighted: 1000 sampled traces, exactly150 transitions, no checked invariant violation; falseNegative=628, revalidatedSlot=617, decision=0
+COVERAGE WARNING: no random decision; actual decisions covered by deterministic tests
+COUNTING: equal verbosity-1 and verbosity-2 same-seed runs counted once; total reported sampling=2000 traces / 300000 transitions
+PASS: existing tracked files unchanged before staging new owned files
+
+POST-CONTINUATION FINAL REGRESSION
+2026-11-29T15:43:04Z
+tenderlink/formal/d28.qnt: OK
+tenderlink/formal/correspondence.qnt: OK
+tenderlink/src/d28/core.rs: OK
+PASS: latest three-file typecheck; unchanged monitor predicates; 52 deterministic regression cases
+PASS: 400 separately counted seeded continuations; concrete decision/two-lock prefix replayed each time; 100 unfiltered fullStep transitions and post-boundary invariant assertions per continuation
+COUNTING: 2000 unconditioned traces / 300000 transitions; separately400 continuations /40000 post-prefix transitions; assertion stutters and prefix transitions not included in those protocol-step totals
+PASS: all existing tracked files unchanged before staging owned additions

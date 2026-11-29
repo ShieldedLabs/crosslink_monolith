@@ -1,0 +1,7 @@
+equal [1,1,1,1], Faulty={0}, MaxRound=3, seed=292801, max-samples=1000, max-steps=150, checked=safety AND correspondence, n-threads=1
+2026-11-29T15:28:55Z
+Warning: --witnesses is deprecated. Declare observation definitions in the spec, or use --observation to stop at the first trace that reaches one.
+[warning] No violation found, but no trace reached someDecision (125983ms at 8 traces/second).
+Use --seed=0x2990de --backend=rust to reproduce.
+EXIT=0
+2026-11-29T15:31:06Z
