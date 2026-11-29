@@ -1,0 +1,2 @@
+Quint --out unexpectedly stored 23003144-byte JSON compiler state rather than TLA; stdout is retained verbatim in detail-refinement-compile.log and detail-refinement-raw/detailRefinement.tla.
+Discarded intermediate JSON SHA256 3e540da333be3b7e20c218cc4cf57771eb44993e1b0d2a8b50b9ffb899254646

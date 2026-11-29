@@ -1,0 +1,62 @@
+# Usage statistics is OFF. We care about your privacy.
+# If you want to help our project, consider enabling statistics with config --enable-stats=true.
+
+Output directory: /var/tmp/d28-detail-refinement-20261129/_apalache-out/detailRefinement.tla/2026-11-29T16-35-19_11463047286920022710
+# APALACHE version: 0.62.4 | build: 7954daf                       I@16:35:19.512
+Tuning:                                                           I@16:35:19.524
+PASS #0: SanyParser                                               I@16:35:19.826
+PASS #1: TypeCheckerSnowcat                                       I@16:35:21.517
+ > Running Snowcat .::.                                           I@16:35:21.517
+ > Your types are purrfect!                                       I@16:35:28.905
+ > All expressions are typed                                      I@16:35:28.905
+PASS #2: ConfigurationPass                                        I@16:35:28.906
+  > Set the initialization predicate to init                      I@16:35:28.912
+  > Set the transition predicate to idle                          I@16:35:28.913
+  > Set an invariant to baseProofAtom                             I@16:35:28.914
+PASS #3: DesugarerPass                                            I@16:35:28.925
+  > Desugaring...                                                 I@16:35:28.925
+PASS #4: InlinePass                                               I@16:35:28.955
+Leaving only relevant operators: CInitPrimed, baseProofAtom, idle, init, initPrimed I@16:35:28.956
+PASS #5: TemporalPass                                             I@16:35:29.478
+  > Rewriting temporal operators...                               I@16:35:29.478
+  > No temporal property specified, nothing to encode             I@16:35:29.478
+PASS #6: InlinePass                                               I@16:35:29.478
+Leaving only relevant operators: CInitPrimed, baseProofAtom, idle, init, initPrimed I@16:35:29.478
+PASS #7: PrimingPass                                              I@16:35:29.503
+  > Introducing initPrimed for init'                              I@16:35:29.506
+PASS #8: VCGen                                                    I@16:35:29.720
+  > Producing verification conditions from the invariant baseProofAtom I@16:35:29.721
+  > VCGen produced 1 verification condition(s)                    I@16:35:29.734
+PASS #9: PreprocessingPass                                        I@16:35:29.744
+  > Before preprocessing: unique renaming                         I@16:35:29.744
+ > Applying standard transformations:                             I@16:35:29.752
+  > PrimePropagation                                              I@16:35:29.753
+  > Desugarer                                                     I@16:35:29.761
+  > UniqueRenamer                                                 I@16:35:29.779
+  > Normalizer                                                    I@16:35:29.850
+  > SetMembershipSimplifier                                       I@16:35:29.913
+  > Keramelizer                                                   I@16:35:29.934
+  > After preprocessing: UniqueRenamer                            I@16:35:29.981
+PASS #10: TransitionFinderPass                                    I@16:35:30.054
+  > Found 1 initializing transitions                              I@16:35:30.118
+  > Found 1 transitions                                           I@16:35:30.119
+  > No constant initializer                                       I@16:35:30.120
+  > Applying unique renaming                                      I@16:35:30.122
+PASS #11: OptimizationPass                                        I@16:35:30.162
+ > Applying optimizations:                                        I@16:35:30.168
+  > ConstSimplifier                                               I@16:35:30.169
+  > ExprOptimizer                                                 I@16:35:30.231
+  > SetMembershipSimplifier                                       I@16:35:30.257
+  > ConstSimplifier                                               I@16:35:30.268
+PASS #12: AnalysisPass                                            I@16:35:30.324
+ > Marking skolemizable existentials and sets to be expanded...   I@16:35:30.327
+  > Skolemization                                                 I@16:35:30.328
+  > Expansion                                                     I@16:35:30.329
+  > Remove unused let-in defs                                     I@16:35:30.345
+ > Running analyzers...                                           I@16:35:30.355
+  > Introduced expression grades                                  I@16:35:30.363
+PASS #13: BoundedChecker                                          I@16:35:30.364
+<unknown>: Input error (see the manual): Expected a constant integer range in [ .. ], found -1..$C$14 - 1. This is a known issue: [https://apalache-mc.org/docs/apalache/known-issues.html] E@16:35:31.712
+It took me 0 days  0 hours  0 min 12 sec                          I@16:35:31.713
+Total time: 12.196 sec                                            I@16:35:31.713
+EXITCODE: ERROR (255)
