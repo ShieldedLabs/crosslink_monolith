@@ -1,0 +1,186 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.11s
+     Running tests/d28_guided.rs (tenderlink/target/debug/deps/d28_guided-9a97d3254de268e4)
+
+running 10 tests
+test future_bare_votes_are_not_banked_and_laggard_needs_complete_entry ... ok
+test absent_proposer_weighted_cohort_and_late_node_targeted_dec ... ok
+test guided_periodic_bare_and_status_recover_all_lost_initial_outputs ... ok
+test guided_release_benchmark ... ignored, release benchmark: cargo test --release --test d28_guided -- --ignored --nocapture
+test held_body_missing_justification_is_a_real_gap_and_loss_is_not_ack ... ok
+test lower_round_gets_current_self_carrying_quorum_not_predecessor_timeout ... ok
+test many_rounds_keep_only_fixed_roles_and_replay_current_votes ... ok
+test restart_and_roster_replacement_preserve_guided_routing ... ok
+test status_generation_reordering_and_peer_churn_stay_bounded ... ok
+test guided_healthy_and_compact_decisions_agree_without_periodic_bulk has been running for over 60 seconds
+test guided_healthy_and_compact_decisions_agree_without_periodic_bulk ... ok
+
+test result: ok. 9 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 82.73s
+
+     Running tests/d28_merkle.rs (tenderlink/target/debug/deps/d28_merkle-c4e5915bd6db15b7)
+
+running 19 tests
+test bitmap_exact_length_zero_padding_and_bounded_operations ... ok
+test exact_boundaries_and_non_power_of_two_leaf_sizes ... ok
+test four_profile_leaf_sizes_have_exact_metadata_bounds ... ok
+test holder_attestation_binds_every_manifest_and_bft_context_field ... ok
+test invalid_sizes_and_extreme_indexes_fail_before_allocation ... ok
+test odd_leaf_tree_uses_canonical_padding_not_duplication ... ok
+test partial_cache_failures_are_atomic_and_known_siblings_are_not_available_data ... ok
+test partial_receivers_relay_before_full_body_without_per_leaf_proof_ownership ... ok
+test proposer_attestation_binds_every_manifest_and_bft_context_field ... ok
+test proposer_attestation_cannot_be_replaced_by_legacy_holder_signature ... ok
+test proposer_attestation_message_has_pinned_field_order_and_encoding ... ok
+test proposer_attestation_rejects_malformed_geometry_before_key_or_signature_checks ... ok
+test short_long_reordered_duplicate_and_corrupt_siblings_are_rejected ... ok
+test single_leaf_partial_tree_has_zero_length_proof_and_retains_no_body_copy ... ok
+test ten_mib_default_geometry_and_all_proofs ... ok
+test valid_root_and_attestations_do_not_replace_existing_keyed_chain_id ... ok
+test verified_inventory_rejects_cross_manifest_and_failed_leaf_without_mutation ... ok
+test wrong_root_index_data_length_and_geometry_are_rejected ... ok
+test deterministic_randomized_proofs_and_partial_cache_consistency ... ok
+
+test result: ok. 19 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 17.75s
+
+     Running tests/d28_metrics.rs (tenderlink/target/debug/deps/d28_metrics-fbe0abe88f465323)
+
+running 1 test
+test real_stp_runtime_metrics_are_shared_monotonic_and_count_encoded_app_bytes ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.42s
+
+     Running tests/d28_perf.rs (tenderlink/target/debug/deps/d28_perf-20299437b560d4a7)
+
+running 2 tests
+test d28_receive_perf ... ignored
+test perf_fixtures_exercise_target_paths ... ok
+
+test result: ok. 1 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 1.66s
+
+     Running tests/d28_public.rs (tenderlink/target/debug/deps/d28_public-1206e77e9d201c57)
+
+running 16 tests
+test complete_quorum_repairs_conflicting_cached_rows ... ok
+test absent_initial_proposer_is_skipped_and_later_adopts_the_retained_decision ... ok
+test deterministic_mixed_evidence_trace ... ok
+test fresh_valid_decision_resolves_exact_indeterminate_slot_before_start ... ok
+test future_fragments_do_not_accumulate_but_one_package_jumps ... ok
+test malformed_group_does_not_discard_valid_outer_vote ... ok
+test mixed_round_jump_chooses_the_greatest_weighted_cut ... ok
+test old_round_fresh_valid_copy_resolves_pending_without_another_dec_packet ... ok
+test review_regression_new_height_honors_smaller_retransmission_period ... ok
+test review_regression_no_proposal_reply_after_decision ... ok
+test roster_publication_crash_prefixes_recover_old_or_new_configuration ... ok
+test roster_removal_disables_signing_but_preserves_decision_adoption ... ok
+test strict_thresholds_and_configuration_bound_signatures ... ok
+test valid_round_proposal_waits_for_exact_form_a ... ok
+test weighted_nodes_decide_with_loss_duplicates_and_reordering ... ok
+test continuing_control_delivery_does_not_replace_proposal_service ... ok
+
+test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 24.94s
+
+     Running tests/d28_receiver.rs (tenderlink/target/debug/deps/d28_receiver-411fada696f497c6)
+
+running 8 tests
+test cancelled_transmit_ownership_blocks_refill_across_fresh_generation ... ok
+test cancelled_receive_ownership_survives_reconnect_and_late_evidence_is_admissible ... ok
+test latest_request_snapshot_serves_current_polka_without_asserting_body_validity ... ok
+test many_holders_send_only_to_fixed_receiver_nominations ... ok
+test complete_evidence_still_needs_core_validation_and_external_validity ... ok
+test older_closed_origin_cannot_reopen_a_newer_already_offered_request ... ok
+test receiver_heartbeats_keep_origin_and_deadline_with_backwards_clock ... ok
+test responder_heartbeats_use_latest_status_without_reset_or_duplicate_offer ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.28s
+
+     Running tests/d28_receiver_model.rs (tenderlink/target/debug/deps/d28_receiver_model-5cd823177f456e0a)
+
+running 5 tests
+test scarce_honest_source_is_attempted_despite_constant_stronger_hints_and_heartbeats ... ok
+test cloned_budgets_share_one_bound_across_concurrent_owners ... ok
+test seeded_admission_model_counts_owned_frames_not_logical_requests ... ok
+test seeded_receiver_schedules_preserve_capacity_freshness_and_token_origins ... ok
+test seeded_responder_model_retains_terminal_tokens_and_physical_ownership ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+
+     Running tests/d28_receiver_sim.rs (tenderlink/target/debug/deps/d28_receiver_sim-a221df8a45814c9c)
+
+running 9 tests
+test lane_schedule_is_reproducible_and_unrelated_traffic_cannot_shift_loss ... ok
+test paired_delayed_owned_responses_saturate_without_releasing_on_timeout ... ok
+test paired_late_same_session_responses_are_valid_even_after_request_expiry ... ok
+test paired_healthy_guided_modes_decide_with_identical_transport ... ok
+test paired_loss_duplication_and_reordering_are_reproducible ... ok
+test paired_unavailable_first_source_fails_over_without_bulk_broadcast ... ok
+test paired_star_catchup_reduces_duplicate_offers_not_a_general_dominance_claim ... ok
+test signed_decision_fixture_is_admitted_by_the_real_core ... ok
+test paired_weighted_cohort_decides_then_late_proposer_catches_up ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 58.10s
+
+     Running tests/d28_runtime.rs (tenderlink/target/debug/deps/d28_runtime-bad21dc1412a129b)
+
+running 15 tests
+test completed_acquisition_rechecks_host_tip_before_any_old_height_proposal_or_vote ... ok
+test completed_decision_is_published_before_host_acknowledgment_retires_height ... ok
+test acquired_body_must_be_canonical_and_match_requested_height_before_validation ... ok
+test empty_roster_observer_does_not_initialize_signing_state ... ok
+test durable_height_ahead_of_host_does_not_recover_or_write_until_caught_up ... ok
+test passive_fullnode_follows_host_and_resumes_after_roster_readdition ... ok
+test pending_acquisition_does_not_stop_online_timers_or_access ... ok
+test restored_configuration_mismatch_refuses_before_any_write ... ok
+test slow_durable_writes_yield_to_runtime_and_shared_transport_between_elapsed_slices ... ignored, production-sized runtime timing: run with --release
+test three_of_four_real_localhost_finalizers_default_host_constants ... ignored, production-sized runtime timing: run with --release
+test three_of_four_real_localhost_finalizers_default_host_constants_with_base ... ignored, production-sized runtime timing: run with --release
+test four_real_localhost_finalizers_decide_while_host_pushes_are_pending ... ok
+test unavailable_proposal_retries_and_decision_is_redelivered_after_restart ... ok
+test unrepresentable_chain_height_is_refused_without_signing ... ok
+test three_of_four_real_localhost_finalizers_each_absent_identity ... ok
+
+test result: ok. 12 passed; 0 failed; 3 ignored; 0 measured; 0 filtered out; finished in 8.75s
+
+     Running tests/d28_sparse.rs (tenderlink/target/debug/deps/d28_sparse-dd96f0027c0ff7d7)
+
+running 12 tests
+test buffered_countdowns_and_old_vote_replays_do_not_rewrite_until_checkpoint ... ok
+test buffered_mode_batches_physical_replacements_without_changing_fixed_format ... ok
+test checkpoint_failure_with_only_progress_poison_before_any_later_output ... ok
+test buffered_barriers_preserve_complete_signing_lock_and_decision_state ... ok
+test height_configuration_and_roster_shrink_are_atomic_even_without_output ... ok
+test progress_descriptor_cannot_smuggle_authority_or_publication_changes ... ok
+test received_complete_body_is_durable_but_partial_peer_rows_are_not ... ok
+test every_buffered_replace_failure_poison_and_recovery_never_equivocate ... ok
+test reproposal_copies_complete_retained_body_before_new_header_intent ... ok
+test serve_flushes_staged_publication_and_fails_closed_before_callback ... ok
+test staged_body_and_certificate_rows_are_discarded_without_a_barrier ... ok
+test recovered_lock_rejects_unproved_conflicting_proposal_in_later_round ... ok
+
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 18.27s
+
+     Running tests/d28_wire.rs (tenderlink/target/debug/deps/d28_wire-caf1182974806b51)
+
+running 14 tests
+test all_truncations_and_trailing_bytes_are_rejected_before_allocation ... ok
+test bare_votes_empty_frames_and_empty_groups_remain_structural ... ok
+test decoding_checks_total_size_and_each_independent_budget ... ok
+test dense_decode_backing_is_linear_and_does_not_copy_large_body ... ok
+test all_messages_votes_and_certificates_roundtrip_without_semantic_rewriting ... ok
+test encoding_admits_all_bounds_before_any_allocation ... ok
+test limit_and_count_overflow_fail_without_allocation ... ok
+test malformed_last_group_is_rejected_before_allocating_valid_prefix_metadata ... ok
+test maximum_package_and_outer_position_budget_roundtrip ... ok
+test deterministic_malformed_corpus_is_nonpanicking_and_accepted_bytes_are_canonical ... ok
+test sparse_local_rows_become_dense_and_keep_vote_order ... ok
+test status_roundtrips_exact_hash_steps_flags_and_optional_zero_values ... ok
+test tags_options_booleans_and_unused_certificate_payloads_are_canonical ... ok
+test signatures_survive_but_duplicate_signers_and_bad_signatures_remain_core_checks ... ok
+
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.17s
+
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.10s
+   Doc-tests tenderlink
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

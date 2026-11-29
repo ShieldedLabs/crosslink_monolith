@@ -20,6 +20,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Crosslink BFT resolves each active successor roster from the writer's exact
+  snapshot height and available aggregate, and publishes state after pruning.
+  Missing aggregates no longer mean zero stake. Startup also requires persistent
+  signer authority, including for a key not yet in the voting roster; recovery and
+  cache documentation prohibit discarding signing history and reusing the key
+  ([#428](https://github.com/ShieldedLabs/crosslink_monolith/issues/428)).
 - `init_read_only()` now returns `StateInitError::ReadOnlyEphemeralConflict` for a config with
   `ephemeral = true`, even when the configured `cache_dir` is missing or unreadable. Previously the
   cache directory was checked first, so this configuration error surfaced as

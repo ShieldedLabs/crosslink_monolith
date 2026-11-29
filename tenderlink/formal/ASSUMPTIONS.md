@@ -2,9 +2,11 @@
 
 **There is no unconditional total-safety certificate for this Rust node.** The
 formal results prove explicitly defined abstractions. Selected unchanged Rust
-slices are checked separately. Two source-level host problems prevent treating
-all of those abstractions' premises as universally enforced by the current node;
-see [HOST_AUDIT.md](HOST_AUDIT.md). Neither finding is a reproduced consensus fork.
+slices are checked separately. The two baseline host findings in
+[HOST_AUDIT.md](HOST_AUDIT.md) are addressed by the host safeguards documented in
+[README.md](README.md#host-remediation--issue-428), with explicit residual operator
+requirements below. Neither finding was a reproduced consensus fork, and the
+fixes do not establish whole-node Rust correspondence.
 
 This document separates **external requirements**, **properties the algorithm
 must establish**, and **trust in the verification tools**. Calling every missing
@@ -85,9 +87,15 @@ using the certified data. Different cache availability or local timing must not
 change its answer. Adjacent validator rosters need not overlap.
 
 Parent-bound validity and configuration reconstruction remain host obligations.
-The stale-read/live-stake mismatch in `HOST_AUDIT.md` is specifically a failure to
-establish the reconstruction precondition, not a failure of quorum intersection
-arithmetic. See [COMPOSITION.md](COMPOSITION.md).
+For active BFT adoption, unavailable snapshot or aggregate state must cause waiting
+or refusal before publishing a successor context. It must never be interpreted as
+zero stake. The protocol's previous-roster carry-forward applies only to positively
+established empty stake state, not a failed lookup. A readable but incorrect stored
+aggregate still violates the deterministic reconstruction contract; distinguishing
+missing from empty does not prove the staking calculation or database contents.
+The stale-read/live-stake mismatch in the baseline `HOST_AUDIT.md` is a failure to
+establish this precondition, not a failure of quorum intersection arithmetic.
+See [COMPOSITION.md](COMPOSITION.md).
 
 ### C. Authentic evidence and stable semantic identity
 
@@ -140,8 +148,24 @@ Unkeyed checksums and a generation counter stored inside the same image cannot
 detect restoring an older, otherwise valid whole image. Filesystem/device sync
 semantics, malicious storage modification, backups and operator restore policy are
 not proved by the models. Ephemeral active signing and recovery that discards the
-signing store while retaining its key violate this requirement; current startup
-and recovery guidance do not universally prevent them.
+signing store while retaining its key violate this requirement. The host now
+suppresses BFT launch with ephemeral storage and warns against destructive signer
+recovery. It does not detect every rollback or loss of an entire persistent store.
+
+**Operational axiom for a correct signer:** throughout the lifetime of an accepted
+signing scope, its physical key is used only through the latest acknowledged
+signing authority. Restart, resync, database repair, backup restoration, migration,
+and switching binaries must not reset that authority or roll it back. An old
+backup and a synced chain do not reconstruct unpublished signing choices. If the
+latest authority is lost or cannot be established, the key must not resume signing
+in an overlapping scope. Recover the complete latest authority, or use a
+protocol-authorized replacement identity or a provably disjoint signing domain;
+simply changing the database path, port, or process is not a new domain.
+
+A node that violates this contract, accidentally or deliberately, is outside the
+correct-signer set for the affected history; its weight must be included in the
+fault budget. This is an explicit limit of the guarantee, **not** a claim that
+storage loss cannot occur or that operator instructions mechanically prevent it.
 
 ### E. One effective authority for a physical signing key and scope
 
@@ -214,8 +238,9 @@ In particular:
   alone cannot replace it.
 - Prove the supplied backend and runtime implement the atomic/fail-stop/publication
   contracts, rather than relying only on source inspection and simulated disks.
-- Establish host-authorized context reconstruction and sound external validation;
-  the two ranked host findings are not fixed by the formal-only changes.
+- Establish host-authorized context reconstruction and sound external validation.
+  The follow-up host guards address the two ranked findings, but their local tests
+  and source review are not a proof of every host execution or staking replay.
 - Cover all machine counters, arithmetic, encodings and container invariants.
   Kani checks production-width selected slices, but some harnesses use four members
   and explicit provenance shims. Arbitrary-roster whole-engine refinement is open.
