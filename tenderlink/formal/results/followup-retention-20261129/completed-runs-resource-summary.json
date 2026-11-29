@@ -1,0 +1,93 @@
+{
+  "direct-small-closure": {
+    "outcome": "TIMEOUT",
+    "start": "2026-11-29T18:35:19.801581+00:00",
+    "end": "2026-11-29T18:50:24.456002+00:00",
+    "peak_owned_rss_kib": 2117352,
+    "samples": 450,
+    "processes_after": {
+      "server_pid": {
+        "pid": 4082017,
+        "state": "absent"
+      },
+      "client_pid": {
+        "pid": 4082078,
+        "state": "absent"
+      }
+    }
+  },
+  "direct-full-base": {
+    "outcome": "PASS",
+    "start": "2026-11-29T18:51:13.116823+00:00",
+    "end": "2026-11-29T18:52:26.632955+00:00",
+    "peak_owned_rss_kib": 1476004,
+    "samples": 35,
+    "processes_after": {
+      "server_pid": {
+        "pid": 4095777,
+        "state": "absent"
+      },
+      "client_pid": {
+        "pid": 4095845,
+        "state": "absent"
+      }
+    }
+  },
+  "direct-small-base": {
+    "outcome": "PASS",
+    "start": "2026-11-29T18:52:26.725753+00:00",
+    "end": "2026-11-29T18:53:45.757441+00:00",
+    "peak_owned_rss_kib": 1422496,
+    "samples": 38,
+    "processes_after": {
+      "server_pid": {
+        "pid": 4097686,
+        "state": "absent"
+      },
+      "client_pid": {
+        "pid": 4097770,
+        "state": "absent"
+      }
+    }
+  },
+  "direct-full-projection": {
+    "outcome": "PASS",
+    "start": "2026-11-29T18:53:45.856942+00:00",
+    "end": "2026-11-29T19:04:03.198287+00:00",
+    "peak_owned_rss_kib": 2808096,
+    "samples": 306,
+    "processes_after": {
+      "server_pid": {
+        "pid": 4099480,
+        "state": "absent"
+      },
+      "client_pid": {
+        "pid": 4099540,
+        "state": "absent"
+      }
+    }
+  },
+  "direct-full-callback-part": {
+    "outcome": "PASS",
+    "start": "2026-11-29T19:06:14.072289+00:00",
+    "end": "2026-11-29T19:10:56.280231+00:00",
+    "peak_owned_rss_kib": 2208480,
+    "samples": 139,
+    "cleanup": [
+      {
+        "group": 4116066,
+        "signals": [],
+        "remaining_live": [],
+        "leader_exit": 0
+      },
+      {
+        "group": 4116015,
+        "signals": [
+          "SIGTERM"
+        ],
+        "remaining_live": [],
+        "leader_exit": 143
+      }
+    ]
+  }
+}

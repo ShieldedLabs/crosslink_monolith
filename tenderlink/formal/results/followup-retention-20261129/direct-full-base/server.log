@@ -1,0 +1,67 @@
+Picked up JAVA_TOOL_OPTIONS: -XX:ActiveProcessorCount=2
+# Usage statistics is OFF. We care about your privacy.
+# If you want to help our project, consider enabling statistics with config --enable-stats=true.
+
+Output directory: /var/tmp/crosslink-428-followup-20261129-retention/tenderlink/formal/results/followup-retention-20261129/direct-full-base/diagnostics/server/2026-11-29T19-51-14_16882753760870218004
+# APALACHE version: 0.62.4 | build: 7954daf                       I@19:51:14.208
+Starting checker server on port 8942...                           I@19:51:14.214
+The Apalache server is running on port 8942. Press Ctrl-C to stop.
+Nov 29, 2026 7:51:30 PM com.google.protobuf.GeneratedMessage warnPre22Gencode
+WARNING: Vulnerable protobuf generated type in use: io.grpc.reflection.v1alpha.ServerReflectionRequest
+As of 2022/09/29 (release 21.7) makeExtensionsImmutable should not be called from protobuf gencode. If you are seeing this message, your gencode is vulnerable to a denial of service attack. You should regenerate your code using protobuf 25.6 or later. Use the latest version that meets your needs. However, if you understand the risks and wish to continue with vulnerable gencode, you can set the system property `-Dcom.google.protobuf.use_unsafe_pre22_gencode` on the command line to silence this warning. You also can set `-Dcom.google.protobuf.error_on_unsafe_pre22_gencode` to throw an error instead. See security vulnerability: https://github.com/protocolbuffers/protobuf/security/advisories/GHSA-h4h5-3hr4-j3g2
+PASS #0: SanyParser                                               I@19:51:32.023
+PASS #1: TypeCheckerSnowcat                                       I@19:51:35.131
+ > Running Snowcat .::.                                           I@19:51:35.132
+ > Your types are purrfect!                                       I@19:52:21.943
+ > All expressions are typed                                      I@19:52:21.943
+PASS #2: ConfigurationPass                                        I@19:52:21.945
+  > Set the initialization predicate to q::init                   I@19:52:21.953
+  > Set the transition predicate to q::step                       I@19:52:21.954
+  > Set an invariant to q::inv                                    I@19:52:21.956
+PASS #3: DesugarerPass                                            I@19:52:21.969
+  > Desugaring...                                                 I@19:52:21.969
+PASS #4: InlinePass                                               I@19:52:22.064
+Leaving only relevant operators: CInitPrimed, q::init, q::initPrimed, q::inv, q::step I@19:52:22.065
+PASS #5: TemporalPass                                             I@19:52:22.467
+  > Rewriting temporal operators...                               I@19:52:22.467
+  > No temporal property specified, nothing to encode             I@19:52:22.467
+PASS #6: InlinePass                                               I@19:52:22.467
+Leaving only relevant operators: CInitPrimed, q::init, q::initPrimed, q::inv, q::step I@19:52:22.467
+PASS #7: PrimingPass                                              I@19:52:22.489
+  > Introducing q::initPrimed for q::init'                        I@19:52:22.492
+PASS #8: VCGen                                                    I@19:52:22.494
+  > Producing verification conditions from the invariant q::inv   I@19:52:22.495
+  > VCGen produced 1 verification condition(s)                    I@19:52:22.507
+PASS #9: PreprocessingPass                                        I@19:52:22.518
+  > Before preprocessing: unique renaming                         I@19:52:22.518
+ > Applying standard transformations:                             I@19:52:22.527
+  > PrimePropagation                                              I@19:52:22.528
+  > Desugarer                                                     I@19:52:22.539
+  > UniqueRenamer                                                 I@19:52:22.553
+  > Normalizer                                                    I@19:52:22.592
+  > SetMembershipSimplifier                                       I@19:52:22.626
+  > Keramelizer                                                   I@19:52:22.648
+  > After preprocessing: UniqueRenamer                            I@19:52:22.689
+PASS #10: TransitionFinderPass                                    I@19:52:22.745
+  > Found 1 initializing transitions                              I@19:52:22.762
+  > Found 1 transitions                                           I@19:52:22.763
+  > No constant initializer                                       I@19:52:22.764
+  > Applying unique renaming                                      I@19:52:22.766
+PASS #11: OptimizationPass                                        I@19:52:22.791
+ > Applying optimizations:                                        I@19:52:22.796
+  > ConstSimplifier                                               I@19:52:22.797
+  > ExprOptimizer                                                 I@19:52:22.869
+  > SetMembershipSimplifier                                       I@19:52:22.906
+  > ConstSimplifier                                               I@19:52:22.918
+PASS #12: AnalysisPass                                            I@19:52:22.997
+ > Marking skolemizable existentials and sets to be expanded...   I@19:52:23.000
+  > Skolemization                                                 I@19:52:23.001
+  > Expansion                                                     I@19:52:23.002
+  > Remove unused let-in defs                                     I@19:52:23.024
+ > Running analyzers...                                           I@19:52:23.035
+  > Introduced expression grades                                  I@19:52:23.044
+PASS #13: BoundedChecker                                          I@19:52:23.044
+State 0: Checking 1 state invariants                              I@19:52:23.468
+State 0: state invariant 0 holds.                                 I@19:52:24.789
+Step 0: picking a transition out of 1 transition(s)               I@19:52:24.799
+The outcome is: NoError                                           I@19:52:24.811
