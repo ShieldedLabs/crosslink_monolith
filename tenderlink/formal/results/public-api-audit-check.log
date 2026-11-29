@@ -1,0 +1,21 @@
+D28 public API audit — neutral source-only checks; no engine traces, Rust build, keys, DB, nodes, or network.
+UTC 2026-11-29T15:03:28Z
+
+Branch and checkout:
+verify/d28-public-api
+929fe5a570b50b58bd366606bb891e09653f1460
+
+Production source unchanged against authorized baseline e1ccfcd53:
+
+Bounded Engine implementation search (includes test/bench source, no execution):
+tenderlink/src/d28.rs:903:impl<S: Storage> Engine<S> {
+tenderlink/src/d28/core.rs:2:impl<S: Storage> Engine<S> {
+tenderlink/src/d28/gossip.rs:107:impl<S: Storage> Engine<S> {
+tenderlink/src/d28/recovery.rs:2:impl<S: Storage> Engine<S> {
+
+Inventory/drift check:
+static inventory and textual drift assertions, NOT a control-flow proof
+checks: PASS
+public methods: 24
+public names: body_tag, boot, checkpoint, elapse, emission, gap_for, init, into_storage, is_active, local_index, precommits, prevotes, proposal_tag, publication_checkpoint, receive, recover, recover_with_emission, serve, set_emission, status, storage, supply_proposal, validity, view
+sensitive callers: {"complete_proposal": ["recover_inner", "supply_inner"], "drive": ["elapse_coalesced_inner", "elapse_inner", "init_inner", "receive_inner", "recover_inner", "supply_inner", "validity_inner"], "materialize": ["drive", "recover_inner", "start", "vote"], "start": ["drive", "elapse_coalesced_inner", "elapse_inner", "init_inner", "jump", "receive_inner"], "vote": ["drive"]}
