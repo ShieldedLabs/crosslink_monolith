@@ -3815,7 +3815,7 @@ mod tests {
 
     /// Isolated lookup rows only: no network, votes, or full decision history is exercised.
     fn snapshot_test_writer(height: Option<Height>, stakes: Option<Vec<([u8; 32], u64)>>) -> WriteBlockWorkerTask {
-        use crate::service::{ChainTipSender, finalized_state::TypedColumnFamily, non_finalized_state::NonFinalizedState};
+        use crate::service::{chain_tip::ChainTipSender, finalized_state::TypedColumnFamily, non_finalized_state::NonFinalizedState};
         use crate::service::finalized_state::disk_format::AggregatedStakes;
 
         let state = d28_test_state();
