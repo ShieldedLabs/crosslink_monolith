@@ -1,0 +1,165 @@
+JSON_SHA256 3b5ee5facce22a8ed917dccedb9aff8958ddc7b90acfa18f914f8972ef26b8c6
+SUMMARY {"duration_ms": 135560, "executed": 13, "failed": 0, "status": "completed", "successful": 13, "total_harnesses": 13}
+
+HARNESS chain_admitted_vote_exact_fields
+STATUS_COUNTS {'Success': 304, 'Unreachable': 5}
+CATEGORY_COUNTS {'arithmetic_overflow': 4, 'assertion': 29, 'pointer': 2, 'pointer_dereference': 199, 'precondition': 2, 'precondition_instance': 9, 'safety_check': 29, 'unreachable': 31, 'unsupported_construct': 4}
+UNREACHABLE core::num::<impl usize>::abs_diff attempt to subtract with overflow
+UNREACHABLE core::num::<impl usize>::abs_diff attempt to subtract with overflow
+UNREACHABLE std::ptr::const_ptr::<impl *const ()>::is_aligned_to attempt to subtract with overflow
+UNREACHABLE std::alloc::Layout::max_size_for_alignment attempt to add with overflow
+UNREACHABLE std::fmt::Arguments::<'_>::from_str attempt to shift left with overflow
+USER_ASSERTION Success 392 assertion failed: result.is_ok() == round <= 0x7fff_ffff && id != Some([0; 32])
+USER_ASSERTION Success 395 assertion failed: decoded.height == height
+USER_ASSERTION Success 396 assertion failed: decoded.round as u64 == round
+USER_ASSERTION Success 397 assertion failed: decoded.typ == is_pc
+USER_ASSERTION Success 398 assertion failed: decoded.value.0 == id.unwrap_or([0; 32])
+USER_ASSERTION Success 399 assertion failed: decoded.validator_address.0 == [7; 32]
+
+HARNESS chain_codec_roundtrip_all_bits
+STATUS_COUNTS {'Success': 149, 'Unreachable': 4}
+CATEGORY_COUNTS {'arithmetic_overflow': 2, 'assertion': 13, 'pointer': 2, 'pointer_dereference': 96, 'precondition': 2, 'precondition_instance': 3, 'safety_check': 19, 'unreachable': 13, 'unsupported_construct': 3}
+UNREACHABLE std::ptr::const_ptr::<impl *const ()>::is_aligned_to attempt to subtract with overflow
+UNREACHABLE std::fmt::Arguments::<'_>::from_str attempt to shift left with overflow
+UNREACHABLE core::num::<impl usize>::abs_diff attempt to subtract with overflow
+UNREACHABLE core::num::<impl usize>::abs_diff attempt to subtract with overflow
+USER_ASSERTION Success 364 assertion failed: Vote::from_bytes(&v.to_bytes()) == v
+
+HARNESS chain_nil_distinct_from_every_admitted_nonnil
+STATUS_COUNTS {'Success': 248, 'Unreachable': 5}
+CATEGORY_COUNTS {'arithmetic_overflow': 4, 'assertion': 25, 'pointer': 2, 'pointer_dereference': 169, 'precondition': 2, 'precondition_instance': 9, 'safety_check': 18, 'unreachable': 20, 'unsupported_construct': 4}
+UNREACHABLE std::ptr::const_ptr::<impl *const ()>::is_aligned_to attempt to subtract with overflow
+UNREACHABLE std::fmt::Arguments::<'_>::from_str attempt to shift left with overflow
+UNREACHABLE core::num::<impl usize>::abs_diff attempt to subtract with overflow
+UNREACHABLE core::num::<impl usize>::abs_diff attempt to subtract with overflow
+UNREACHABLE std::alloc::Layout::max_size_for_alignment attempt to add with overflow
+USER_ASSERTION Success 415 assertion failed: chain::vote_bytes(&c, nil).unwrap() != chain::vote_bytes(&c, nonnil).unwrap()
+USER_ASSERTION Success 416 assertion failed: !c.valid_id([0; 32])
+
+HARNESS chain_round_kind_injective
+STATUS_COUNTS {'Success': 91, 'Unreachable': 4}
+CATEGORY_COUNTS {'arithmetic_overflow': 2, 'assertion': 12, 'pointer': 2, 'pointer_dereference': 60, 'precondition': 2, 'precondition_instance': 3, 'safety_check': 8, 'unreachable': 3, 'unsupported_construct': 3}
+UNREACHABLE core::num::<impl usize>::abs_diff attempt to subtract with overflow
+UNREACHABLE core::num::<impl usize>::abs_diff attempt to subtract with overflow
+UNREACHABLE std::ptr::const_ptr::<impl *const ()>::is_aligned_to attempt to subtract with overflow
+UNREACHABLE std::fmt::Arguments::<'_>::from_str attempt to shift left with overflow
+USER_ASSERTION Success 378 assertion failed: va.to_bytes() == vb.to_bytes() == a == b && ka == kb
+
+HARNESS checked_round_generation_step_all_u64
+STATUS_COUNTS {'Success': 199, 'Unreachable': 2}
+CATEGORY_COUNTS {'arithmetic_overflow': 3, 'assertion': 21, 'pointer_dereference': 141, 'precondition_instance': 6, 'safety_check': 8, 'unreachable': 19, 'unsupported_construct': 3}
+USER_ASSERTION Success 435 assertion failed: generation.is_err() == current == u64::MAX
+USER_ASSERTION Success 437 assertion failed: Some(d.next_generation) == next.ok()
+USER_ASSERTION Success 439 assertion failed: d.next_generation == current
+USER_ASSERTION Success 441 assertion failed: next.is_err() == current == u64::MAX
+USER_ASSERTION Success 443 assertion failed: next > current
+USER_ASSERTION Success 444 assertion failed: next as u128 == current as u128 + 1
+USER_ASSERTION Success 448 assertion failed: c.check_round(next.unwrap()).is_err()
+UNREACHABLE std::fmt::Arguments::<'_>::from_str attempt to shift left with overflow
+UNREACHABLE std::alloc::Layout::max_size_for_alignment attempt to add with overflow
+
+HARNESS constructor_four_members_all_u64
+STATUS_COUNTS {'Success': 537, 'Unreachable': 5}
+CATEGORY_COUNTS {'arithmetic_overflow': 14, 'array_bounds': 2, 'assertion': 43, 'assume': 2, 'division-by-zero': 2, 'pointer': 5, 'pointer_dereference': 377, 'precondition': 2, 'precondition_instance': 19, 'safety_check': 33, 'unreachable': 38, 'unsupported_construct': 4, 'unwind': 1}
+UNREACHABLE std::ptr::const_ptr::<impl *const ()>::is_aligned_to attempt to subtract with overflow
+UNREACHABLE std::fmt::Arguments::<'_>::from_str attempt to shift left with overflow
+UNREACHABLE core::num::<impl usize>::abs_diff attempt to subtract with overflow
+UNREACHABLE core::num::<impl usize>::abs_diff attempt to subtract with overflow
+UNREACHABLE std::alloc::Global::grow_impl_runtime attempt to subtract with overflow
+USER_ASSERTION Success 322 assertion failed: result.is_ok() == acceptable
+USER_ASSERTION Success 324 assertion failed: c.total as u128 == wide
+USER_ASSERTION Success 325 assertion failed: c.total <= u64::MAX / 3
+UNWIND Success 25 unwinding assertion loop 0
+
+HARNESS group_duplicate_guard_no_weight_wrap_four_members
+STATUS_COUNTS {'Success': 1294, 'Unreachable': 16}
+CATEGORY_COUNTS {'arithmetic_overflow': 27, 'array_bounds': 7, 'assertion': 71, 'assume': 2, 'division-by-zero': 8, 'pointer': 5, 'pointer_dereference': 1008, 'precondition': 2, 'precondition_instance': 19, 'safety_check': 82, 'unreachable': 69, 'unsupported_construct': 4, 'unwind': 6}
+USER_ASSERTION Success 502 assertion failed: actual == unique_and_valid
+UNREACHABLE std::ptr::const_ptr::<impl *const ()>::is_aligned_to attempt to subtract with overflow
+UNREACHABLE std::fmt::Arguments::<'_>::from_str attempt to shift left with overflow
+UNREACHABLE kani::rustc_intrinsics::ptr_offset_from::<group_boundary::Vote> attempt to calculate the remainder with a divisor of zero
+UNREACHABLE kani::rustc_intrinsics::ptr_offset_from::<group_boundary::Vote> attempt to calculate the remainder with overflow
+UNREACHABLE kani::rustc_intrinsics::ptr_offset_from::<group_boundary::Vote> attempt to divide by zero
+UNREACHABLE kani::rustc_intrinsics::ptr_offset_from::<group_boundary::Vote> attempt to divide with overflow
+UNREACHABLE Config::quorum attempt to multiply with overflow
+UNREACHABLE Config::quorum attempt to multiply with overflow
+UNREACHABLE kani::rustc_intrinsics::ptr_offset_from::<u32> attempt to calculate the remainder with a divisor of zero
+UNREACHABLE kani::rustc_intrinsics::ptr_offset_from::<u32> attempt to calculate the remainder with overflow
+UNREACHABLE kani::rustc_intrinsics::ptr_offset_from::<u32> attempt to divide by zero
+UNREACHABLE kani::rustc_intrinsics::ptr_offset_from::<u32> attempt to divide with overflow
+UNREACHABLE Config::witness attempt to multiply with overflow
+UNREACHABLE std::alloc::Global::grow_impl_runtime attempt to subtract with overflow
+UNREACHABLE core::num::<impl usize>::abs_diff attempt to subtract with overflow
+UNREACHABLE core::num::<impl usize>::abs_diff attempt to subtract with overflow
+UNWIND Success 493 unwinding assertion loop 2
+UNWIND Success 491 unwinding assertion loop 3
+UNWIND Success 360 unwinding assertion loop 0
+UNWIND Success 2489 unwinding assertion loop 0
+UNWIND Success 242 unwinding assertion loop 0
+UNWIND Success 2489 unwinding assertion loop 0
+
+HARNESS quorum_and_witness_all_u64
+STATUS_COUNTS {'Success': 156, 'Unreachable': 2}
+CATEGORY_COUNTS {'arithmetic_overflow': 2, 'assertion': 22, 'pointer_dereference': 109, 'precondition_instance': 6, 'safety_check': 8, 'unreachable': 8, 'unsupported_construct': 3}
+UNREACHABLE std::alloc::Layout::max_size_for_alignment attempt to add with overflow
+UNREACHABLE std::fmt::Arguments::<'_>::from_str attempt to shift left with overflow
+USER_ASSERTION Success 299 assertion failed: c.quorum(w) == w <= total && 3u128 * w as u128 > 2u128 * total as u128
+USER_ASSERTION Success 300 assertion failed: c.witness(w) == w <= total && 3u128 * w as u128 > total as u128
+USER_ASSERTION Success 302 assertion failed: !c.quorum(w)
+USER_ASSERTION Success 303 assertion failed: !c.witness(w)
+
+HARNESS round_guard_all_u64
+STATUS_COUNTS {'Success': 139, 'Unreachable': 2}
+CATEGORY_COUNTS {'arithmetic_overflow': 2, 'assertion': 15, 'pointer_dereference': 98, 'precondition_instance': 6, 'safety_check': 8, 'unreachable': 9, 'unsupported_construct': 3}
+UNREACHABLE std::alloc::Layout::max_size_for_alignment attempt to add with overflow
+USER_ASSERTION Success 350 assertion failed: c.check_round(round).is_ok() == !crosslink || round <= 0x7fff_ffff
+USER_ASSERTION Success 352 assertion failed: i32::try_from(round).is_ok()
+USER_ASSERTION Success 353 assertion failed: round <= i32::MAX as u64
+UNREACHABLE std::fmt::Arguments::<'_>::from_str attempt to shift left with overflow
+
+HARNESS timeout_all_u64
+STATUS_COUNTS {'Success': 17}
+CATEGORY_COUNTS {'arithmetic_overflow': 1, 'assertion': 4, 'pointer_dereference': 6, 'unreachable': 6}
+USER_ASSERTION Success 461 assertion failed: result.is_ok() == wide <= u64::MAX as u128
+USER_ASSERTION Success 462 assertion failed: value as u128 == wide
+
+HARNESS unique_subset_inductive_step_all_u64
+STATUS_COUNTS {'Success': 7}
+CATEGORY_COUNTS {'arithmetic_overflow': 1, 'assertion': 6}
+USER_ASSERTION Success 341 assertion failed: weight <= total
+USER_ASSERTION Success 342 assertion failed: weight as u128 == accumulated as u128 + next as u128
+
+HARNESS vote_guard_boundary::pc_emission_implies_current_polka_and_lock_all_u64
+STATUS_COUNTS {'Success': 576, 'Unreachable': 2}
+CATEGORY_COUNTS {'arithmetic_overflow': 3, 'array_bounds': 66, 'assertion': 97, 'pointer_dereference': 374, 'precondition_instance': 6, 'safety_check': 8, 'unreachable': 20, 'unsupported_construct': 3, 'unwind': 1}
+UNREACHABLE std::fmt::Arguments::<'_>::from_str attempt to shift left with overflow
+USER_ASSERTION Success 727 assertion failed: original_step == Step::Prevote
+USER_ASSERTION Success 728 assertion failed: !observer
+USER_ASSERTION Success 729 assertion failed: v.kind == VoteKind::Precommit
+USER_ASSERTION Success 730 assertion failed: v.round == e.d().round
+USER_ASSERTION Success 731 assertion failed: same_optional_id(v.id, Some(e.header.content.id))
+USER_ASSERTION Success 732 assertion failed: e.d().statuses[0] == Status::Valid
+USER_ASSERTION Success 733 assertion failed: current_polka
+USER_ASSERTION Success 734 assertion failed: e.d().locked_round == Some(v.round)
+USER_ASSERTION Success 735 assertion failed: same_optional_id(e.d().locked_id, v.id)
+USER_ASSERTION Success 736 assertion failed: e.d().valid_round == Some(v.round)
+USER_ASSERTION Success 739 assertion failed: e.emitted.is_none()
+USER_ASSERTION Success 740 assertion failed: e.d().locked_round == original_lock_round
+USER_ASSERTION Success 741 assertion failed: same_optional_id(e.d().locked_id, original_lock_id)
+UNREACHABLE std::alloc::Layout::max_size_for_alignment attempt to add with overflow
+UNWIND Success 0 unwinding assertion loop 0
+
+HARNESS vote_guard_boundary::pv_choice_implies_kernel_may_pv_all_u64
+STATUS_COUNTS {'Success': 302, 'Unreachable': 2}
+CATEGORY_COUNTS {'arithmetic_overflow': 2, 'array_bounds': 1, 'assertion': 18, 'pointer_dereference': 248, 'precondition': 2, 'precondition_instance': 6, 'safety_check': 8, 'unreachable': 16, 'unsupported_construct': 3}
+USER_ASSERTION Success 672 assertion failed: chosen == p.id
+USER_ASSERTION Success 673 assertion failed: e.d().slot.is_some()
+USER_ASSERTION Success 674 assertion failed: e.d().statuses[0] == Status::Valid
+USER_ASSERTION Success 682 assertion failed: kernel_may_pv
+UNREACHABLE std::alloc::Layout::max_size_for_alignment attempt to add with overflow
+UNREACHABLE std::fmt::Arguments::<'_>::from_str attempt to shift left with overflow
+
+TOTAL_CHECK_STATUS {'Success': 4019, 'Unreachable': 49}
+USER_ASSERTIONS_REACHABLE_AND_SUCCESS 49
+EXPLICIT_UNWIND_ASSERTIONS_SUCCESS 8
+KANI_JSON_AUDIT_PASS

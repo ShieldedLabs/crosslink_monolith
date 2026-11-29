@@ -1,0 +1,65 @@
+UTC 2026-11-29T14:50:42Z
+Review baseline 3299b3949e28a5267b70e06ed5318df62fd7eb75
+RESOURCE: outer timeout 600s; flock -s -w 120 /home/sam/.cache/serenum_release/memory-perf.lock; ulimit -v 4194304; Lean -j2, Kani previously -j1, no overlapping proof jobs
+LEAN_PATH=/var/tmp/d28-proof-review-20261129/.boundary-review-work/lean-final
+ALL_AUTHOR_INPUT_PINS_UNCHANGED 18
+NO_PROOF_BYPASS_TOKEN retention_unbounded_pool.lean
+NO_PROOF_BYPASS_TOKEN retention_unbounded_callbacks.lean
++ /var/tmp/d28-unbounded-20261129/tenderlink/formal/results/unbounded-toolchain/lean-4.19.0-linux/bin/lean --version
+Lean (version 4.19.0, x86_64-unknown-linux-gnu, commit 6caaee842e94, Release)
++ sha256sum /var/tmp/d28-unbounded-20261129/tenderlink/formal/results/unbounded-toolchain/lean-4.19.0-linux/bin/lean /var/tmp/d28-unbounded-20261129/tenderlink/formal/results/unbounded-toolchain/lean-4.19.0-linux/lib/lean/libleanshared.so /var/tmp/d28-unbounded-20261129/tenderlink/formal/results/unbounded-toolchain/lean-4.19.0-linux/lib/lean/Init.olean /var/tmp/d28-unbounded-20261129/tenderlink/formal/results/unbounded-toolchain/lean-4.19.0-linux/lib/lean/Std.olean
+92c3d35b5bfaa5e0fea413a775d504cf46cd95e1345df61c2274f76779e7e023  /var/tmp/d28-unbounded-20261129/tenderlink/formal/results/unbounded-toolchain/lean-4.19.0-linux/bin/lean
+2ab605c74c78f9ba4431a7b5305a4b28a9071d8a826f223eb14fe5530f78e14d  /var/tmp/d28-unbounded-20261129/tenderlink/formal/results/unbounded-toolchain/lean-4.19.0-linux/lib/lean/libleanshared.so
+f14f6c9ea0d9eb2a6fe7bdad84a6610657db3d006805708c1a62ac72b676e944  /var/tmp/d28-unbounded-20261129/tenderlink/formal/results/unbounded-toolchain/lean-4.19.0-linux/lib/lean/Init.olean
+7d3771da25b893da62564bf8198487ff28f01af5cbd410be88d493a4921b2bb1  /var/tmp/d28-unbounded-20261129/tenderlink/formal/results/unbounded-toolchain/lean-4.19.0-linux/lib/lean/Std.olean
++ sha256sum /var/tmp/d28-proof-review-20261129/.boundary-review-work/lean-final/retention_unbounded_pool.lean /var/tmp/d28-proof-review-20261129/.boundary-review-work/lean-final/retention_unbounded_callbacks.lean tenderlink/formal/boundary_review.lean
+ee77a0277797040931524875ed4d35847c03515891ed082041429217031640a4  /var/tmp/d28-proof-review-20261129/.boundary-review-work/lean-final/retention_unbounded_pool.lean
+f6ab91d5fe0057b63145dbb64d257c3733a1be3dcb5793fadcf2c4a063c8a111  /var/tmp/d28-proof-review-20261129/.boundary-review-work/lean-final/retention_unbounded_callbacks.lean
+ac1f21c649d23d5897aeeddfb6ef029e1c3de1a890cc61794ede4af2e086c5ef  tenderlink/formal/boundary_review.lean
++ /var/tmp/d28-unbounded-20261129/tenderlink/formal/results/unbounded-toolchain/lean-4.19.0-linux/bin/lean -t0 -j2 --root=/var/tmp/d28-proof-review-20261129/.boundary-review-work/lean-final -o /var/tmp/d28-proof-review-20261129/.boundary-review-work/lean-final/retention_unbounded_pool.olean /var/tmp/d28-proof-review-20261129/.boundary-review-work/lean-final/retention_unbounded_pool.lean
+'RetentionPool.reachable_safe' depends on axioms: [propext, Classical.choice, Quot.sound]
+'RetentionPool.write_preserves' depends on axioms: [propext, Classical.choice, Quot.sound]
+'RetentionPool.certificate_spare' depends on axioms: [propext, Classical.choice, Quot.sound]
+'RetentionPool.write_saved' depends on axioms: [propext, Classical.choice, Quot.sound]
+'RetentionPool.witness_reachable' depends on axioms: [propext, Classical.choice, Quot.sound]
+'RetentionPool.witness_contents' depends on axioms: [propext, Classical.choice, Quot.sound]
++ /var/tmp/d28-unbounded-20261129/tenderlink/formal/results/unbounded-toolchain/lean-4.19.0-linux/bin/lean -t0 -j2 --root=/var/tmp/d28-proof-review-20261129/.boundary-review-work/lean-final -o /var/tmp/d28-proof-review-20261129/.boundary-review-work/lean-final/retention_unbounded_callbacks.olean /var/tmp/d28-proof-review-20261129/.boundary-review-work/lean-final/retention_unbounded_callbacks.lean
+'RetentionCallbacks.reachable_inv' depends on axioms: [propext, Classical.choice, Quot.sound]
+'RetentionCallbacks.fresh_rejects_old_exports' depends on axioms: [propext, Classical.choice, Quot.sound]
+'RetentionCallbacks.export_history_monotone' does not depend on any axioms
+'RetentionCallbacks.overlap_reachable' depends on axioms: [propext]
+'RetentionCallbacks.overlap_accepts_old' depends on axioms: [propext]
+'RetentionCallbacks.missing_fence_control' depends on axioms: [propext]
+'RetentionCallbacks.missing_fence_unreachable' depends on axioms: [propext, Classical.choice, Quot.sound]
+'RetentionCallbacks.callback_same_acquisition' depends on axioms: [propext, Classical.choice, Quot.sound]
+'RetentionCallbacks.callback_same_birth' depends on axioms: [propext, Classical.choice, Quot.sound]
+'RetentionCallbacks.fresh_birth_after_all_exports' depends on axioms: [propext, Classical.choice, Quot.sound]
+'RetentionCallbacks.afterCrash_reachable' depends on axioms: [propext, Quot.sound]
+'RetentionCallbacks.afterCrash_accepts' depends on axioms: [propext]
+'RetentionCallbacks.reused_reachable' depends on axioms: [propext, Quot.sound]
+'RetentionCallbacks.reused_rejects' depends on axioms: [propext]
+'RetentionCallbacks.higher_reachable' depends on axioms: [propext]
+'RetentionCallbacks.higher_rejects' depends on axioms: [propext]
+'RetentionCallbacks.unpublishedReused_reachable' does not depend on any axioms
+'RetentionCallbacks.unpublished_rollback' depends on axioms: [propext]
++ /var/tmp/d28-unbounded-20261129/tenderlink/formal/results/unbounded-toolchain/lean-4.19.0-linux/bin/lean -t0 -j2 tenderlink/formal/boundary_review.lean
+'BoundaryReview.Callback.all_future_exported_watermarks' depends on axioms: [propext, Classical.choice, Quot.sound]
+'BoundaryReview.Callback.all_future_matches_same_birth' depends on axioms: [propext, Classical.choice, Quot.sound]
+'BoundaryReview.Callback.heightRollback_reachable' depends on axioms: [propext]
+'BoundaryReview.Callback.heightRollback_accepts_original' depends on axioms: [propext]
+'BoundaryReview.Callback.aliases_reachable' depends on axioms: [propext]
+'BoundaryReview.Callback.aliases_accept_original' depends on axioms: [propext]
+'BoundaryReview.Pool.fullWithIntent_coherent' depends on axioms: [propext]
+'BoundaryReview.Pool.fullWithIntent_no_spare' depends on axioms: [propext, Quot.sound]
++ printf 'INDEPENDENT_LEAN_TRUST0_COMPLETE_PASS\n'
+INDEPENDENT_LEAN_TRUST0_COMPLETE_PASS
+
+SOURCE CORRESPONDENCE PIN CHECK
+COMMAND git diff --exit-code e1ccfcd53 -- tenderlink/src/d28.rs tenderlink/src/d28/core.rs tenderlink/src/d28/chain.rs tenderlink/src/d28/runtime.rs tenderlink/src/d28/durable.rs librustzcash/zcash_primitives/src/bft.rs
+6f4327316b86f5080aa06d1d97b037a99550f527995abb8b834f632145cc276c  tenderlink/src/d28.rs
+74ff512da6e706038f0edf568d6db76523612d4e50ea21e772f7fd68f1cd75e8  tenderlink/src/d28/core.rs
+8454022c053fb8a4bef1972a655ce487206ab891ec5c0a2a9a61a364125977f2  tenderlink/src/d28/chain.rs
+c71920ee580776ec3ae38cb69b75e1e65147eceb8d2ed1ba5bbdfd2900ca14f9  tenderlink/src/d28/runtime.rs
+ddb69c8fc64914668d4fa89dcf9ee1cbcf5b62911ec93bf2e89b8e8ed8d70aa3  tenderlink/src/d28/durable.rs
+ab315924a641a2bd8455fd542c52c8fc4cc2567db11b47848bbe678526d05bae  librustzcash/zcash_primitives/src/bft.rs
+SOURCE_BASELINE_MATCH_PASS

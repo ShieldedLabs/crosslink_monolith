@@ -1,0 +1,45 @@
++ /var/tmp/d28-unbounded-20261129/tenderlink/formal/results/unbounded-toolchain/lean-4.19.0-linux/bin/lean --version
+Lean (version 4.19.0, x86_64-unknown-linux-gnu, commit 6caaee842e94, Release)
++ sha256sum /var/tmp/d28-unbounded-20261129/tenderlink/formal/results/unbounded-toolchain/lean-4.19.0-linux/bin/lean /var/tmp/d28-proof-review-20261129/.boundary-review-work/lean/retention_unbounded_pool.lean /var/tmp/d28-proof-review-20261129/.boundary-review-work/lean/retention_unbounded_callbacks.lean
+92c3d35b5bfaa5e0fea413a775d504cf46cd95e1345df61c2274f76779e7e023  /var/tmp/d28-unbounded-20261129/tenderlink/formal/results/unbounded-toolchain/lean-4.19.0-linux/bin/lean
+ee77a0277797040931524875ed4d35847c03515891ed082041429217031640a4  /var/tmp/d28-proof-review-20261129/.boundary-review-work/lean/retention_unbounded_pool.lean
+f6ab91d5fe0057b63145dbb64d257c3733a1be3dcb5793fadcf2c4a063c8a111  /var/tmp/d28-proof-review-20261129/.boundary-review-work/lean/retention_unbounded_callbacks.lean
++ /var/tmp/d28-unbounded-20261129/tenderlink/formal/results/unbounded-toolchain/lean-4.19.0-linux/bin/lean -t0 -j2 --root=/var/tmp/d28-proof-review-20261129/.boundary-review-work/lean -o /var/tmp/d28-proof-review-20261129/.boundary-review-work/lean/retention_unbounded_pool.olean /var/tmp/d28-proof-review-20261129/.boundary-review-work/lean/retention_unbounded_pool.lean
+'RetentionPool.reachable_safe' depends on axioms: [propext, Classical.choice, Quot.sound]
+'RetentionPool.write_preserves' depends on axioms: [propext, Classical.choice, Quot.sound]
+'RetentionPool.certificate_spare' depends on axioms: [propext, Classical.choice, Quot.sound]
+'RetentionPool.write_saved' depends on axioms: [propext, Classical.choice, Quot.sound]
+'RetentionPool.witness_reachable' depends on axioms: [propext, Classical.choice, Quot.sound]
+'RetentionPool.witness_contents' depends on axioms: [propext, Classical.choice, Quot.sound]
++ /var/tmp/d28-unbounded-20261129/tenderlink/formal/results/unbounded-toolchain/lean-4.19.0-linux/bin/lean -t0 -j2 --root=/var/tmp/d28-proof-review-20261129/.boundary-review-work/lean -o /var/tmp/d28-proof-review-20261129/.boundary-review-work/lean/retention_unbounded_callbacks.olean /var/tmp/d28-proof-review-20261129/.boundary-review-work/lean/retention_unbounded_callbacks.lean
+'RetentionCallbacks.reachable_inv' depends on axioms: [propext, Classical.choice, Quot.sound]
+'RetentionCallbacks.fresh_rejects_old_exports' depends on axioms: [propext, Classical.choice, Quot.sound]
+'RetentionCallbacks.export_history_monotone' does not depend on any axioms
+'RetentionCallbacks.overlap_reachable' depends on axioms: [propext]
+'RetentionCallbacks.overlap_accepts_old' depends on axioms: [propext]
+'RetentionCallbacks.missing_fence_control' depends on axioms: [propext]
+'RetentionCallbacks.missing_fence_unreachable' depends on axioms: [propext, Classical.choice, Quot.sound]
+'RetentionCallbacks.callback_same_acquisition' depends on axioms: [propext, Classical.choice, Quot.sound]
+'RetentionCallbacks.callback_same_birth' depends on axioms: [propext, Classical.choice, Quot.sound]
+'RetentionCallbacks.fresh_birth_after_all_exports' depends on axioms: [propext, Classical.choice, Quot.sound]
+'RetentionCallbacks.afterCrash_reachable' depends on axioms: [propext, Quot.sound]
+'RetentionCallbacks.afterCrash_accepts' depends on axioms: [propext]
+'RetentionCallbacks.reused_reachable' depends on axioms: [propext, Quot.sound]
+'RetentionCallbacks.reused_rejects' depends on axioms: [propext]
+'RetentionCallbacks.higher_reachable' depends on axioms: [propext]
+'RetentionCallbacks.higher_rejects' depends on axioms: [propext]
+'RetentionCallbacks.unpublishedReused_reachable' does not depend on any axioms
+'RetentionCallbacks.unpublished_rollback' depends on axioms: [propext]
++ /var/tmp/d28-unbounded-20261129/tenderlink/formal/results/unbounded-toolchain/lean-4.19.0-linux/bin/lean -t0 -j2 tenderlink/formal/boundary_review.lean
+tenderlink/formal/boundary_review.lean:54:60: error: expected type must not contain free variables
+  (published header).work.height < 9
+Use the '+revert' option to automatically cleanup and revert free variables.
+tenderlink/formal/boundary_review.lean:105:41: error: simp made no progress
+'BoundaryReview.Callback.all_future_exported_watermarks' depends on axioms: [propext, Classical.choice, Quot.sound]
+'BoundaryReview.Callback.all_future_matches_same_birth' depends on axioms: [propext, Classical.choice, Quot.sound]
+'BoundaryReview.Callback.heightRollback_reachable' depends on axioms: [propext, sorryAx]
+'BoundaryReview.Callback.heightRollback_accepts_original' depends on axioms: [propext]
+'BoundaryReview.Callback.aliases_reachable' depends on axioms: [propext]
+'BoundaryReview.Callback.aliases_accept_original' depends on axioms: [propext]
+'BoundaryReview.Pool.fullWithIntent_coherent' depends on axioms: [propext]
+'BoundaryReview.Pool.fullWithIntent_no_spare' depends on axioms: [propext, sorryAx]
