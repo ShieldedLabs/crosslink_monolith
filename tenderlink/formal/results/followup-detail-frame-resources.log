@@ -1,0 +1,9 @@
+2026-11-29T19:19:14.927739+00:00
+OWNED_JVM_PID=4124881
+java --sun-misc-unsafe-memory-access=allow -Xmx3g -XX:ActiveProcessorCount=2 -XX:+UseG1GC -XX:G1PeriodicGCInterval=600000 -XX:+G1PeriodicGCInvokesConcurrent -Djava.io.tmpdir=/var/tmp/SANYZ6HyeiN6Vw -jar /home/sam/.quint/apalache-dist-0.62.4/apalache/bin/../lib/apalache.jar --out-dir=tenderlink/formal/results/followup-detail-frame-full/diagnostics --run-dir=tenderlink/formal/results/followup-detail-frame-full/raw check --init=optimizedInit --next=DRFrame --inv=DRFullPost --length=1 --no-deadlock --smt-encoding=oopsla19 tenderlink/formal/results/followup-detail-groups-pointwise/detail_refinement_optimized.tla
+VmHWM:	 3772836 kB
+VmRSS:	 3529816 kB
+Threads:	19
+MemTotal:       38843620 kB
+MemAvailable:   28437056 kB
+SwapFree:       61205940 kB
