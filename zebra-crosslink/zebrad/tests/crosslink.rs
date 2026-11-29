@@ -86,6 +86,12 @@ pub fn test_start() {
                 base.crosslink.explicit_bft_key_seed = Some(zebra_crosslink::test_format::TEST_NODE_FINALIZER_SEED.to_string());
             }
             base.state.ephemeral = true;
+            // Never read or create the operator's real wallet seed from a test node.
+            let seed_root = zebra_crosslink::test_format::test_life_dir().unwrap_or_else(|| {
+                tempfile::Builder::new().prefix("crosslink-test-identity-").tempdir().unwrap().keep()
+            });
+            base.crosslink.seed_file = Some(seed_root.join("identity/secret.seed"));
+            base.state.cache_dir = seed_root.join("state");
             if let Some(dir) = zebra_crosslink::test_format::test_life_dir() {
                 // A restarting test's lives share one state, and the node keeps one identity, as
                 // across a restart.

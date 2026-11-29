@@ -8453,6 +8453,7 @@ dependencies = [
  "tracing-test",
  "vergen-git2",
  "wallet",
+ "windows-sys 0.61.2",
  "zcash_address",
  "zcash_client_backend",
  "zcash_keys",

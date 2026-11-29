@@ -307,6 +307,11 @@ impl StartCmd {
     async fn start(&self) -> Result<(), Report> {
 
         let config = APPLICATION.config();
+        // Resolve migration/errors before starting the wallet, network or database. The
+        // handle keeps this identity locked until the node has finished shutting down.
+        let seed = crate::seed::load(&config)?;
+        let global_seed = seed.bytes;
+        *wallet::GLOBAL_SEED.lock().unwrap() = Some(global_seed);
 
         // Keep the GUI wallet on this runtime as well: an independent wallet
         // must not keep calling services on a runtime already being torn down.
@@ -322,33 +327,6 @@ impl StartCmd {
 
         let is_regtest = config.network.network.is_regtest();
 
-
-        // workshop-specific key seed
-        let global_seed = loop {
-            use std::{fs::File, io::Read, io::Write};
-            use rand::Rng;
-
-            let mut key_path = config.state.cache_dir.clone();
-            let _ = std::fs::create_dir_all(key_path.clone());
-
-            key_path.push("secret.seed");
-            let mut seed = [0u8; 32];
-            println!("getting key seed from {:?}", key_path);
-            if let Ok(mut f) = File::open(key_path.clone()) {
-                match f.read_exact(&mut seed) {
-                    Ok(()) => break seed,
-                    Err(err) => warn!("couldn't read seed at {key_path:?} ({err:?}); creating a new one"),
-                }
-            }
-
-            // all else failed, create/replace file from scratch
-            seed = rand::thread_rng().gen();
-            let mut f = File::create(key_path).expect("couldn't create seed file; add one manually");
-            f.write(&seed).expect("couldn't write to seed file; add one manually");
-
-            break seed;
-        };
-        *wallet::GLOBAL_SEED.lock().unwrap() = Some(global_seed);
 
         let config = if is_regtest {
             fn add_to_port(mut addr: std::net::SocketAddr, addend: u16) -> std::net::SocketAddr {

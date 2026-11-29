@@ -308,6 +308,9 @@ derive-new.workspace = true
 [target.'cfg(cosmo)'.dependencies]
 cosmo-compat = "9"
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Threading"] }
+
 [build-dependencies]
 vergen-git2 = { workspace = true, features = ["cargo", "rustc"] }
 # Only fetched, compiled or run when -F ape is on.

@@ -185,6 +185,8 @@ pub mod config {
         /// Development only, due for removal: derive the finalizer key from this string instead
         /// of `secret.seed`.
         pub explicit_bft_key_seed: Option<String>,
+        /// Absolute path to this node's 32-byte wallet/default-finalizer seed.
+        pub seed_file: Option<std::path::PathBuf>,
         /// Ignored (a warning is logged if set). BFT runs over the node's own connections, on its
         /// key and port, seeded from `state.network_initial_peers`. Kept so older configs load.
         pub bft_peers: Vec<String>,
@@ -223,6 +225,7 @@ pub mod config {
                 public_address: None,
                 bft_peers: Vec::new(),
                 explicit_bft_key_seed: None,
+                seed_file: None,
                 disable_the_headless_wallet: false,
                 public_lightwallet_server: false,
                 lightwallet_server_listen_addr: None,
