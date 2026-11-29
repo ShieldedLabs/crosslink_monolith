@@ -3558,7 +3558,8 @@ fn stuff_from_seed_phrase<P: Parameters>(params: P, phrase: &str) -> (
     let mnemonic = bip39::Mnemonic::parse(phrase).unwrap();
     let bip39_passphrase = ""; // optional
     let seed64 = mnemonic.to_seed(bip39_passphrase);
-    let seed = SecretVec::new(seed64[..32].to_vec());
+    // ZIP 32 takes the whole 64-byte BIP 39 seed, as zingo-lib and other Zcash wallets do (#401).
+    let seed = SecretVec::new(seed64.to_vec());
     let seed_fp = zip32::fingerprint::SeedFingerprint::from_seed(seed.expose_secret()).unwrap();
     let account_id = zip32::AccountId::try_from(0).unwrap();
 
@@ -6997,6 +6998,15 @@ mod tests {
         let claimed = attacker.txs.iter().find(|tx| tx.txid == claim_tx.transaction().txid()).unwrap();
         assert_eq!(claimed.staking_action, claim_tx.transaction().staking_action());
         assert!(claimed.staking_action.is_some());
+    }
+
+    #[test]
+    fn seed_phrase_keys_follow_zip32_on_the_full_bip39_seed() {
+        // Expected address is BIP 44 m/44'/1'/0'/0/0 of the full 64-byte seed, computed outside this crate.
+        let (_seed, usk) = stuff_from_seed_phrase(TEST_NETWORK,
+            "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about");
+        let t_addr = p2pkh_from_ufvk(&usk.to_unified_full_viewing_key(), 0).unwrap();
+        assert_eq!(t_addr.encode(&TEST_NETWORK), "tmF1xjfhsSzhy55dmhorzTnKjtHhZmPKzts");
     }
 
 }
