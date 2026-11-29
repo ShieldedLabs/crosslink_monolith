@@ -1,0 +1,8 @@
+
+  correspondence
+    ok decisionAndOldDECAfterRoundAndRecoveryTest passed 1 test(s)
+    ok nilPrecommitThenLateVCRefinesStutterTest passed 1 test(s)
+    ok nilRetainsLockTest passed 1 test(s)
+    ok missingJustificationIsDetectedTest passed 1 test(s)
+
+  4 passing (351ms)
