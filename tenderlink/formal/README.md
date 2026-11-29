@@ -71,7 +71,7 @@ by the initial compilation). The exact evidence ledger and commands are in
 | Broad Zebra-state library suite | **Not a clean suite:** 277 passed, **7 failed**, 16 ignored. All seven failing tests also failed when rerun at the unchanged `0ddcf67ab` baseline. They remain unresolved; later Cargo test targets were not reached. |
 | Independent source review | No blocking production-semantic defect found. `results/host-fixes-review.log` records its scope and residual assumptions. |
 
-The new fixtures test missing/empty lookup behavior, local application boundaries,
+Those initial fixtures test missing/empty lookup behavior, local application boundaries,
 startup filtering, recovery wording and empty-state publication. They do **not**
 execute complete `store_decision` source dispatch, parking/retry, pruning integration,
 or a network fork. Every-source gating and real call-site ordering additionally
@@ -90,6 +90,39 @@ sampled traces**, **1,000 actual-prefix continuations**, six transform self-test
 and **15 local Lean oracle/erasure results** pass. The original retained-state
 model and its historical results remain unchanged. This extension does **not**
 claim complete combined induction, full transition simulation or Rust refinement.
+
+The storage follow-up removes the former fixed `(1,1)` layout restriction from
+source-extracted flush control. **All seven Kani harnesses pass at arbitrary
+x86_64 `usize` limits**, with invalid attempted layouts explicitly classified.
+The independent parent rerun uses byte-identical generated input and confirms all
+**58 semantic assertion sites** succeed (1,868 total checker properties; four
+unreachable standard-library panic-formatting checks, no unreachable semantic
+assertion). Actual codec/backend correctness and physical durability remain
+outside this result. See [STORAGE_LAYOUT.md](STORAGE_LAYOUT.md) and
+`results/followup-storage-parent{,-audit}.log`.
+
+**Six additional Rust tests now execute real host control paths**, rather than
+only the initial helper-level fixtures: source dispatch/parking/retry and
+known-empty behavior, actual constructor admission and restoration policy,
+bootstrap retry, nonfinalized snapshot resolution, real Crosslink finalization/
+pruning/publication, and stale-read refusal after pruning. They pass in both the
+worker run and the independent merged-checkout **34-test BFT regression**.
+The broader state-library suite is still **not green: 283 passed, 7 failed,
+16 ignored**. Its seven failure names exactly match retained pre-fix baseline
+evidence; that baseline was not rerun in this follow-up.
+See `results/followup-host-review.log` and `results/followup-host-parent.log`.
+These fixtures use owned temporary databases, a no-PoW test network, supplied
+preverified blocks and synthetic nonempty stake rows. They start no signer engine
+or transport and do not prove physical crash recovery, full startup, nonempty
+staking replay, competing-chain/depth-limit pruning or whole-host refinement.
+
+A fresh isolated **20-module Lean rebuild with `--trust=0` passes**, including the
+new retained-body oracle lemmas. All 163 printed dependency closures contain only
+Lean's standard `propext`, `Classical.choice` and `Quot.sound` axioms; current
+source hashes match every checked module. This audits the stated printed theorem
+closures, not an enlarged Rust/host theorem. Evidence:
+`results/followup-lean-parent{,-audit}.log`. Independent read-only encoding and
+host reviews are recorded in `results/followup-independent-reviews.log`.
 
 ## Extended investigation — completed checks
 
@@ -110,7 +143,7 @@ claim complete combined induction, full transition simulation or Rust refinement
 | Evidence/provenance bridge | **10 general Lean lemmas PASS** for authenticated row replacement/pruning, distinct-signer historical certificates, exact-header justification and the PV guard bridge. Source premises are audited, not globally proved. The audit also isolates legacy-key admission and detailed-model coverage qualifications. [EVIDENCE_AUDIT.md](EVIDENCE_AUDIT.md) |
 | Permissive validity extension | **52 deterministic cases, 2,000 sampled traces and 2,400 replayed-decision-prefix continuations PASS**. False Invalid and additional same-ID Valid propagation preserve original safety/transition assertions in these runs. The unconditioned samples reached no decisions; every continuation replays a real abstract decision first. The original 400 are in [PERMISSIVE_VALIDITY.md](PERMISSIVE_VALIDITY.md); another 1,000 per configuration use seeds 292911/292912 and 100 subsequent transitions (`results/continuations-extra-equal.log`, `results/continuations-extra-weighted.log`). Tests/sampling, not induction or Rust refinement. |
 | Post-drive RX-timeout bridge | **PASS** for an unbounded metadata proof and composed finite checks of unchanged Rust merge/drive/timeout control. Own-column occupancy, row alignment and complete Rust execution correspondence remain explicit duties. [RX_TIMEOUT.md](RX_TIMEOUT.md) |
-| Storage layout and flush control | **7/7 Kani harnesses PASS**: all-x86_64-`usize` image-size/region arithmetic, cache and poison predicates; optional flush-control checks use a fixed valid `(1,1)` layout and explicit codec/backend mocks. The all-limits flush attempt timed out. [STORAGE_LAYOUT.md](STORAGE_LAYOUT.md) |
+| Storage layout and flush control | **7/7 Kani harnesses PASS**: all-x86_64-`usize` image-size/region arithmetic, cache/poison predicates and now **arbitrary-limit flush control**, including invalid attempted layouts. The coherent follow-up checks 1,868 assertions with all 58 explicit semantic sites successful. An all-admissible constructive success/failure witness replaces the fixed-layout witness. Exact extracted source is shared with the separately proved arithmetic oracle; codec/backend mocks and physical-durability boundaries remain. Historical fixed-layout results and incomplete attempts are preserved. [STORAGE_LAYOUT.md](STORAGE_LAYOUT.md) |
 | Source-extracted signing order | **6/6 Kani harnesses PASS**, independently rerun, plus three extraction tests. New signer invocations follow a full fence and use the exact durable intent; terminal-error continuations stop within the explicit public-call adapter. Backend, recovery provenance and actual caller composition remain separate duties. [SIGNING_ORDER.md](SIGNING_ORDER.md) |
 | Public-call source audit | **24 public Engine entrypoints** inventoried; ordinary terminal-error, monotone-round, synchronous retirement-fence and prior-PV-before-PC paths reviewed. Textual drift checks pass, but this is not a mechanized control-flow proof. [PUBLIC_API_AUDIT.md](PUBLIC_API_AUDIT.md) |
 | Final integrated Quint suite | **28 files typecheck; 195 deterministic case executions PASS** across the named configurations/encodings, including reachable decisions and deliberately broken abstract-rule/monitor controls. Elaboration and compact-generator self-tests also pass. These tests are not exhaustive model checking. `results/quint-final-integration.log`; exact counts and current-input checks in `results/final-counts-integration.log`. The earlier 101-case integration log is preserved separately. |
@@ -158,6 +191,11 @@ Two later package manifests also intentionally pin historical report text:
 `durability2-pins.sha256` pins `DURABILITY.md` at `2cb741a73`. Their current
 non-report entries and those historical report hashes were independently checked
 in `results/historical-pins-integration.log`; raw manifests were not rewritten.
+The original `storage-layout-SHA256SUMS` pins its historical driver, template and
+report at `7864220dc`; the stronger follow-up has a separate
+`results/followup-storage-final/SHA256SUMS` with repository-root paths. Historical
+storage inputs/logs remain byte-identical, rather than being overwritten by the
+new arbitrary-limits proof.
 `adversary-pins.sha256` additionally names a worktree-local Lean executable and was
 checked from that toolchain's original checkout, recorded in
 `results/adversary-manifest-integration.log`. Initial direct manifest-check failures
