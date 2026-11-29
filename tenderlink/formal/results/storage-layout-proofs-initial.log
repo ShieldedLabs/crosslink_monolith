@@ -1,0 +1,8 @@
+Extracted /var/tmp/d28-storage-layout-20261129/tenderlink/formal/results/storage-layout-generated.rs
+Command: /var/tmp/d28-rust-arithmetic-20261129/tenderlink/formal/results/machine-arithmetic-toolchain/kani-0.68.0/bin/kani-driver /var/tmp/d28-storage-layout-20261129/tenderlink/formal/results/storage-layout-generated.rs --output-format regular -j 2 -Z unstable-options --harness-timeout 240s
+error: Conflicting options: --jobs requires `--output-format=terse`
+
+Usage: kani [OPTIONS] [INPUT]
+       kani <COMMAND>
+
+For more information, try '--help'.
