@@ -1,0 +1,25 @@
+2026-11-29T18:32:11Z
+COMMAND: flock -s -w120 /home/sam/.cache/serenum_release/memory-perf.lock timeout -k 10s 420s /home/sam/.quint/apalache-dist-0.62.4/apalache/bin/apalache-mc --out-dir=tenderlink/formal/results/followup-detail-decomposed/pvready --run-dir=tenderlink/formal/results/followup-detail-decomposed/pvready-raw check --init=optimizedInit --next=DRPVReady --inv=DRProjectionPost --length=1 tenderlink/formal/results/followup-detail-decomposed/detail_refinement_optimized.tla
+JVM_ARGS=-Xmx3g -XX:ActiveProcessorCount=2
+JAVA_HOME=/usr/lib/jvm/java-25-openjdk
+TMPDIR=/var/tmp
+# Usage statistics is OFF. We care about your privacy.
+# If you want to help our project, consider enabling statistics with config --enable-stats=true.
+
+Output directory: /var/tmp/crosslink-428-followup-20261129-detail/tenderlink/formal/results/followup-detail-decomposed/pvready/detail_refinement_optimized.tla/2026-11-29T19-32-11_12087692251383385464
+# APALACHE version: 0.62.4 | build: 7954daf                       I@19:32:11.718
+Tuning:                                                           I@19:32:11.736
+PASS #0: SanyParser                                               I@19:32:12.081
+PASS #1: TypeCheckerSnowcat                                       I@19:32:13.132
+ > Running Snowcat .::.                                           I@19:32:13.132
+ > Your types are purrfect!                                       I@19:32:21.686
+ > All expressions are typed                                      I@19:32:21.687
+PASS #2: ConfigurationPass                                        I@19:32:21.689
+  > Set the initialization predicate to optimizedInit             I@19:32:21.697
+  > Set the transition predicate to DRPVReady                     I@19:32:21.699
+Configuration error (see the manual): Operator DRPVReady not found (used as the transition predicate) E@19:32:21.704
+It took me 0 days  0 hours  0 min  9 sec                          I@19:32:21.704
+Total time: 9.981 sec                                             I@19:32:21.705
+EXITCODE: ERROR (255)
+SHELL_EXIT=255
+2026-11-29T18:32:21Z

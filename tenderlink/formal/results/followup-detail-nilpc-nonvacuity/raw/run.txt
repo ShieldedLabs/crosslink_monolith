@@ -1,0 +1,1 @@
+ check --out-dir=tenderlink/formal/results/followup-detail-nilpc-nonvacuity/diagnostics --run-dir=tenderlink/formal/results/followup-detail-nilpc-nonvacuity/raw --init=optimizedInit --next=DRNilPC --inv=DRNeverStep --length=1 --no-deadlock --smt-encoding=oopsla19 tenderlink/formal/results/followup-detail-constructive/detail_refinement_optimized.tla

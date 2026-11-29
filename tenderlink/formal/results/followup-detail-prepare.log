@@ -1,0 +1,36 @@
+{
+  "actions": {
+    "Certificate": "\\E p \\in correct: \\E r \\in rounds: \\E k \\in {1, 2}: \\E v \\in values: detailRefinement_d_deliverCertificate(p, r, k, v)",
+    "Decide": "\\E p \\in correct: detailRefinement_d_decide(p)",
+    "Decision": "\\E p \\in correct: \\E h \\in detailRefinement_d_headers: \\E s \\in {0, 1, 2}: detailRefinement_d_receiveDecision(p, h, s)",
+    "Frame": "detailRefinement_d_arbitraryFrame",
+    "Header": "\\E p \\in correct: \\E h \\in detailRefinement_d_headers: \\E a \\in {FALSE, TRUE}: \\E s \\in {0, 1, 2}: detailRefinement_d_deliverHeader(p, h, a, s)",
+    "NilPC": "\\E p \\in correct: detailRefinement_d_nilPC(p)",
+    "PVReady": "\\E p \\in correct: detailRefinement_d_castPV(p, FALSE)",
+    "PVTimeout": "\\E p \\in correct: detailRefinement_d_castPV(p, TRUE)",
+    "PinRow": "\\E p \\in correct: detailRefinement_d_pinRow(p)",
+    "Polka": "\\E p \\in correct: detailRefinement_d_polka(p)",
+    "Publish": "\\E p \\in correct: \\E v \\in values: detailRefinement_d_publish(p, v)",
+    "Recover": "\\E p \\in correct: detailRefinement_d_recover(p)",
+    "Row": "\\E p \\in correct: \\E q \\in correct: \\E k \\in {1, 2}: detailRefinement_d_receiveVotes(p, detailRefinement_d_toList(detailRefinement_d_rowVotes(detailRefinement_d_nodes[q], k)))",
+    "Stutter": "detailRefinement_d_stutter",
+    "TimeoutRound": "\\E p \\in correct: detailRefinement_d_timeoutRound(p)",
+    "Validate": "\\E p \\in correct: \\E s \\in {0, 1, 2}: detailRefinement_d_validate(p, s)",
+    "ValidatePending": "\\E p \\in correct: \\E s \\in {0, 1, 2}: detailRefinement_d_validatePending(p, s)",
+    "Vote": "\\E p \\in correct: \\E x \\in detailRefinement_d_signed: detailRefinement_d_receiveVotes(p, <<x>>)"
+  },
+  "boundary": "Action distribution and generated-TLA compiler/elaboration correctness are explicit trust boundaries; individual passes do not imply unchecked actions/conjuncts",
+  "input_sha256": "e941c7f139ca454160fadc10715750d5d9ef1f46e888d24be6d4d2d7c75e14c7",
+  "output_sha256": "1e56dc79e440cbb387d9b5d401b360b93211847d7e32cdecbd50503208209a70",
+  "postconditions": {
+    "Decisions": "decisions",
+    "Full": "proof",
+    "Projection": "projection",
+    "Structure": "structuralAt(detailRefinement_d_nodes, detailRefinement_d_signed, detailRefinement_d_headers)",
+    "Typing": "typedAt(detailRefinement_d_nodes, detailRefinement_d_signed, detailRefinement_d_headers)"
+  },
+  "preparer_sha256": "065c0c368e3bfde359f31872fbe570203e068ed8cfa5cc04eb4008e735227031",
+  "scope": "4 members, weights [3,3,1,1], faulty {2,3}, correct {0,1}, rounds {0,1}, nonnil values {1,2}; original arbitrary invariant initializer",
+  "source": "results/detail-refinement-compact/detail_refinement_optimized.tla",
+  "unchanged": "Every input byte except final module terminator; additions only"
+}
