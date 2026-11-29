@@ -1,0 +1,66 @@
+START_UTC=2026-11-29T16:12:24Z
+# Usage statistics is OFF. We care about your privacy.
+# If you want to help our project, consider enabling statistics with config --enable-stats=true.
+
+Output directory: /var/tmp/d28-detail-refinement-20261129/_apalache-out/detail_refinement_optimized.tla/2026-11-29T17-12-24_5078961531683198046
+# APALACHE version: 0.62.4 | build: 7954daf                       I@17:12:24.803
+Tuning:                                                           I@17:12:24.813
+PASS #0: SanyParser                                               I@17:12:25.061
+PASS #1: TypeCheckerSnowcat                                       I@17:12:25.784
+ > Running Snowcat .::.                                           I@17:12:25.784
+ > Your types are purrfect!                                       I@17:12:31.521
+ > All expressions are typed                                      I@17:12:31.521
+PASS #2: ConfigurationPass                                        I@17:12:31.522
+  > Set the initialization predicate to optimizedInit             I@17:12:31.527
+  > Set the transition predicate to optimizedStep                 I@17:12:31.528
+  > Set an invariant to optimizedProof                            I@17:12:31.528
+PASS #3: DesugarerPass                                            I@17:12:31.536
+  > Desugaring...                                                 I@17:12:31.537
+PASS #4: InlinePass                                               I@17:12:31.561
+Leaving only relevant operators: CInitPrimed, optimizedInit, optimizedInitPrimed, optimizedProof, optimizedStep I@17:12:31.562
+PASS #5: TemporalPass                                             I@17:12:32.031
+  > Rewriting temporal operators...                               I@17:12:32.031
+  > No temporal property specified, nothing to encode             I@17:12:32.031
+PASS #6: InlinePass                                               I@17:12:32.032
+Leaving only relevant operators: CInitPrimed, optimizedInit, optimizedInitPrimed, optimizedProof, optimizedStep I@17:12:32.032
+PASS #7: PrimingPass                                              I@17:12:32.165
+  > Introducing optimizedInitPrimed for optimizedInit'            I@17:12:32.167
+PASS #8: VCGen                                                    I@17:12:32.394
+  > Producing verification conditions from the invariant optimizedProof I@17:12:32.394
+  > VCGen produced 1 verification condition(s)                    I@17:12:32.405
+PASS #9: PreprocessingPass                                        I@17:12:32.412
+  > Before preprocessing: unique renaming                         I@17:12:32.413
+ > Applying standard transformations:                             I@17:12:32.420
+  > PrimePropagation                                              I@17:12:32.420
+  > Desugarer                                                     I@17:12:32.438
+  > UniqueRenamer                                                 I@17:12:32.499
+  > Normalizer                                                    I@17:12:32.616
+  > SetMembershipSimplifier                                       I@17:12:32.658
+  > Keramelizer                                                   I@17:12:32.705
+  > After preprocessing: UniqueRenamer                            I@17:12:32.791
+PASS #10: TransitionFinderPass                                    I@17:12:32.922
+  > Found 1 initializing transitions                              I@17:12:32.979
+  > Found 18 transitions                                          I@17:12:33.011
+  > No constant initializer                                       I@17:12:33.012
+  > Applying unique renaming                                      I@17:12:33.014
+PASS #11: OptimizationPass                                        I@17:12:33.119
+ > Applying optimizations:                                        I@17:12:33.124
+  > ConstSimplifier                                               I@17:12:33.125
+  > ExprOptimizer                                                 I@17:12:33.295
+  > SetMembershipSimplifier                                       I@17:12:33.372
+  > ConstSimplifier                                               I@17:12:33.397
+PASS #12: AnalysisPass                                            I@17:12:33.534
+ > Marking skolemizable existentials and sets to be expanded...   I@17:12:33.536
+  > Skolemization                                                 I@17:12:33.537
+  > Expansion                                                     I@17:12:33.543
+  > Remove unused let-in defs                                     I@17:12:33.570
+ > Running analyzers...                                           I@17:12:33.590
+  > Introduced expression grades                                  I@17:12:33.597
+PASS #13: BoundedChecker                                          I@17:12:33.597
+State 0: Checking 1 state invariants                              I@17:14:55.285
+State 0: state invariant 0 holds.                                 I@17:14:55.319
+Step 0: picking a transition out of 1 transition(s)               I@17:14:55.689
+State 1: Checking 1 state invariants                              I@17:14:57.240
+
+SHELL_EXIT=124
+END_UTC=2026-11-29T16:22:17Z

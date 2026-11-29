@@ -1,0 +1,36 @@
+Follow-up inherited-process observations (UTC; Apalache logs use local UTC+1):
+2026-11-29T16:06:50Z: timeout3965960, Java3965961 live, elapsed07:53;
+  timeout PPID1, process group3965960. Original shell3965957/flock3965959 absent.
+  This is the already reported nested-process cleanup defect, not a new reproduction.
+Cross-session job_read25314 returned "no job25314"; no terminal job status available here.
+2026-11-29T16:10:32Z: all four inherited PIDs absent; no stop signal sent by this follow-up.
+Log ends during first State1 invariant check, after trivial didStep State0 passed.
+No checker completion, counterexample, SHELL_EXIT, or observed exit status is present.
+Outcome: TERMINATED/INCOMPLETE. The configured590s timeout is consistent with
+observed lifetime, but exit124 is NOT asserted without an observed shell status.
+Raw log: detail-refinement-optimized-preservation.log (now immutable evidence).
+Detailed log copied byte-for-byte from its reported Apalache output directory to
+  detail-refinement-optimized-preservation-detailed.log.
+Input retained unchanged: c3c6369f06fcbeca8a8bcc8cf39595949a797d38a12da652085d3e20bcf8b8a3.
+
+Follow-up compact query job25386:
+Observed2026-11-29T16:12:58Z, elapsed00:34:
+  shell3975193, flock3975195, timeout3975196, Java3975197;
+  timeout/Java process group3975196. Direct TLA; no server launched.
+Harness timeout750s exceeds120s admission +590s proof +10s kill grace.
+Only these inherited/follow-up process identities are owned here.
+Retention-final server8922 and any other session's processes are not owned or touched.
+
+COMPLETED2026-11-29T16:22:17Z: compact query shell recorded SHELL_EXIT=124;
+configured590s proof timeout; harness reported593s including termination overhead.
+One initializing transition,18 next alternatives,one VC recognized. Trivial
+State0 passed. First enabled State1 transition#0 reached invariant checking,
+but no State1 check completed. No checker success or counterexample.
+2026-11-29T16:23:12Z: ps -p3965957,3965959,3965960,3965961,3975193,3975195,3975196,3975197
+returned only its header: all inherited and follow-up owned processes absent.
+No cancellation or explicit stop signal was needed by this follow-up.
+Raw and detailed compact logs retained under results/detail-refinement-compact-preservation*.log.
+No further solver variant or long proof was started after this bounded attempt.
+Both retained detailed logs were byte-compared against their originals before
+removing the generated _apalache-out scratch. No checker scratch directory or
+test fixture remains. The worktree itself is retained for the parent to merge.
