@@ -3501,7 +3501,7 @@ pub fn sync(
                         // TODO: there may be a neater way to achieve the same thing
                         let HeightAndHashOr0 { height: block::Height(height), hash_or_0 } = peer.block_downloads.slots[dl_i].height_hash;
                         if hash_or_0 != block::Hash([0;32]) && read_state.known_block(hash_or_0).is_some() {
-                            tracing::warn!("Don't need to re-request: block @ {height}, {hash_or_0} was already committed!");
+                            tracing::debug!("Don't need to re-request: block @ {height}, {hash_or_0} was already committed!");
                             peer.block_downloads.remove(dl_i);
                             continue 'downloads;
                         }
@@ -3995,8 +3995,11 @@ pub fn sync(
                 // is told what became of it.
                 macro_rules! drop_block {
                     ($hash:expr, $($arg:tt)*) => {{
+                        drop_block!(tracing::Level::WARN; $hash, $($arg)*);
+                    }};
+                    ($level:expr; $hash:expr, $($arg:tt)*) => {{
                         let hash = $hash;
-                        warning!($($arg)*);
+                        tracing::event!($level, "NewNet: Peer {:?}: {}", connection_address, format_args!($($arg)*));
                         let outcome = if let Some(known) = known_outcome(&read_state, hash) {
                             known
                         } else if blocks_to_commit.iter().any(|(queued, _)| *queued == hash) {
@@ -4079,13 +4082,13 @@ pub fn sync(
 
                 if !is_unproven_checkpoint_probe {
                     if blocks_to_commit.iter().any(|(queued_hash, _)| *queued_hash == alleged_hash) {
-                        drop_block!(alleged_hash, "Block was already queued to commit!: {alleged_hash}");
+                        drop_block!(tracing::Level::DEBUG; alleged_hash, "Block was already queued to commit!: {alleged_hash}");
                         peer.block_downloads.remove(dl_i);
                         continue 'process_packets;
                     }
 
                     if read_state.known_block(alleged_hash).is_some() {
-                        drop_block!(alleged_hash, "Block was already committed!: {alleged_hash}");
+                        drop_block!(tracing::Level::DEBUG; alleged_hash, "Block was already committed!: {alleged_hash}");
                         peer.block_downloads.remove(dl_i);
                         continue 'process_packets;
                     }
@@ -4224,7 +4227,7 @@ pub fn sync(
                         // re-run the dup checks skipped for probes; don't queue the block twice
                         if blocks_to_commit.iter().any(|(queued_hash, _)| *queued_hash == hash)
                             || read_state.known_block(hash).is_some() {
-                            drop_block!(hash, "Checkpoint block {hash} is already queued or committed");
+                            drop_block!(tracing::Level::DEBUG; hash, "Checkpoint block {hash} is already queued or committed");
                             continue 'process_packets;
                         }
                     }
