@@ -36,16 +36,16 @@ fn kat_json_get_bond_info() {
     assert_eq!(json(3), r#"{"amount":1000000000,"status":3,"last_action_height":1234}"#);
 }
 
-/// `get_tfl_roster_zec`: a two-element array of the key in hex (byte order as stored) and the
-/// stake as a ZEC float.
+/// `get_tfl_roster_zec`: a two-element array of the key in reversed hex, as every RPC shows a key,
+/// and the stake as a ZEC float.
 #[test]
 fn kat_json_tfl_staker_zec() {
     let staker = TFLStakerZec(PubKeyID(std::array::from_fn(|i| i as u8)), Zec::from(Amount::try_from(1_000_000_000u64).unwrap()));
-    assert_eq!(serde_json::to_string(&staker).unwrap(), r#"["000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",10.0]"#);
+    assert_eq!(serde_json::to_string(&staker).unwrap(), r#"["1f1e1d1c1b1a191817161514131211100f0e0d0c0b0a09080706050403020100",10.0]"#);
 }
 
 /// `get_tfl_roster_zats` and `get_tfl_roster_with_addresses`: one member without and one with a
-/// finalizer address, whose JSON form is the `zfinv1` string.
+/// finalizer address, whose JSON form is the `zfinv1` string. Keys and txids are reversed hex.
 #[test]
 fn kat_json_roster_members() {
     let roster = vec![
@@ -62,7 +62,7 @@ fn kat_json_roster_members() {
             finalizer_address: Some(FinalizerAddress { pub_key: PubKeyID([0x2d; 32]), sig: TMSig([0x3c; 64]) }),
         },
     ];
-    assert_eq!(serde_json::to_string(&roster).unwrap(), r#"[{"pub_key":"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f","voting_power":1000000000,"txids":[{"txid":"202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f","zats":1000000000}],"finalizer_address":null},{"pub_key":"2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d","voting_power":500000000,"txids":[],"finalizer_address":"zfinv1LS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS08PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8"}]"#);
+    assert_eq!(serde_json::to_string(&roster).unwrap(), r#"[{"pub_key":"1f1e1d1c1b1a191817161514131211100f0e0d0c0b0a09080706050403020100","voting_power":1000000000,"txids":[{"txid":"3f3e3d3c3b3a393837363534333231302f2e2d2c2b2a29282726252423222120","zats":1000000000}],"finalizer_address":null},{"pub_key":"2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d","voting_power":500000000,"txids":[],"finalizer_address":"zfinv1LS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS08PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8"}]"#);
 }
 
 /// `get_tfl_fat_pointer_to_bft_chain_tip`, null and 2-signer: the template as a byte array and

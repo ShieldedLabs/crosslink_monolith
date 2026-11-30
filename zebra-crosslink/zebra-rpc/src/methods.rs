@@ -285,7 +285,8 @@ pub trait Rpc {
     ///
     /// # Parameters
     ///
-    /// - `bond_key`: (string, required) The 32-byte bond key as a hex string.
+    /// - `bond_key`: (string, required) The 32-byte bond key as 64 hex characters, byte-reversed
+    ///   as every RPC prints a key: the `pk` that `wallet_staking_positions` lists.
     ///
     /// # Returns
     ///
@@ -299,7 +300,9 @@ pub trait Rpc {
     ///
     /// # Parameters
     ///
-    /// - `finalizer`: (string, required) The finalizer's 32-byte public key as hex.
+    /// - `finalizer`: (string, required) The finalizer's 32-byte public key as 64 hex characters,
+    ///   byte-reversed as every RPC prints a key: a roster member's `pub_key`, or a key
+    ///   `wallet_staking_positions` groups bonds by.
     #[method(name = "getfinalizerrewardbalance")]
     async fn get_finalizer_reward_balance(&self, finalizer: String) -> Result<u64>;
 
@@ -1751,20 +1754,9 @@ where
     }
 
     async fn get_bond_info(&self, bond_key: String) -> Result<Option<GetBondInfoResponse>> {
-        let bond_key_bytes: [u8; 32] = Vec::from_hex(&bond_key)
-            .map_err(|_| ErrorObject::owned(
-                ErrorCode::InvalidParams.code(),
-                "invalid hex string for bond_key",
-                None::<()>,
-            ))?
-            .try_into()
-            .map_err(|_| ErrorObject::owned(
-                ErrorCode::InvalidParams.code(),
-                "bond_key must be exactly 32 bytes",
-                None::<()>,
-            ))?;
+        let bond_key: zcash_primitives::bft::BondKey = parse_reversed_hex_key(&bond_key, "bond_key")?;
 
-        let request = zebra_state::ReadRequest::BondInfo(zcash_primitives::bft::BondKey(bond_key_bytes));
+        let request = zebra_state::ReadRequest::BondInfo(bond_key);
         let response = self
             .read_state
             .clone()
@@ -1786,23 +1778,12 @@ where
     }
 
     async fn get_finalizer_reward_balance(&self, finalizer: String) -> Result<u64> {
-        let finalizer: [u8; 32] = Vec::from_hex(&finalizer)
-            .map_err(|_| ErrorObject::owned(
-                ErrorCode::InvalidParams.code(),
-                "invalid hex string for finalizer",
-                None::<()>,
-            ))?
-            .try_into()
-            .map_err(|_| ErrorObject::owned(
-                ErrorCode::InvalidParams.code(),
-                "finalizer must be exactly 32 bytes",
-                None::<()>,
-            ))?;
+        let finalizer: PubKeyID = parse_reversed_hex_key(&finalizer, "finalizer")?;
 
         let response = self
             .read_state
             .clone()
-            .oneshot(zebra_state::ReadRequest::FinalizerRewardBalance(zcash_primitives::bft::PubKeyID(finalizer)))
+            .oneshot(zebra_state::ReadRequest::FinalizerRewardBalance(finalizer))
             .await
             .map_misc_error()?;
 
@@ -6001,6 +5982,23 @@ fn build_height_range(
     Ok(start..=end)
 }
 
+/// Parses a 32-byte key parameter named `param` from the byte-reversed hex every RPC prints keys
+/// in (`wallet_staking_positions`' `pk` and the finalizers it groups by, a roster's `pub_key`),
+/// so any key an RPC prints can be passed back. A malformed key is an invalid-params error.
+fn parse_reversed_hex_key<K: std::str::FromStr<Err = hex::FromHexError>>(key: &str, param: &str) -> Result<K> {
+    K::from_str(key).map_err(|err| {
+        let problem = match err {
+            hex::FromHexError::InvalidStringLength => format!("{param} must be exactly 32 bytes"),
+            _ => format!("invalid hex string for {param}"),
+        };
+        ErrorObject::owned(
+            ErrorCode::InvalidParams.code(),
+            format!("{problem}: expected 64 hex characters, byte-reversed as wallet_staking_positions prints keys"),
+            None::<()>,
+        )
+    })
+}
+
 /// Given a potentially negative index, find the corresponding `Height`.
 ///
 /// This function is used to parse the integer index argument of `get_block_hash`.
@@ -6243,10 +6241,10 @@ pub enum AddNodeCommand {
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(transparent)]
 pub struct GetTxOutResponse(Option<types::transaction::OutputObject>);
-/// A finalizer's 32-byte public key and the ZEC it currently has staked.
+/// A finalizer's 32-byte public key, in reversed hex as every RPC shows a [PubKeyID], and the
+/// ZEC it currently has staked.
 #[derive(Clone, serde::Serialize)]
 pub struct TFLStakerZec(
-    /// Hex in stored order, not byte-reversed as a [PubKeyID] usually is.
-    #[serde(with = "zcash_primitives::bft::serde_as::pub_key_id_stored_hex")] PubKeyID,
+    PubKeyID,
     Zec<NonNegative>,
 );

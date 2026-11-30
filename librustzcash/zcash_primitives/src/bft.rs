@@ -873,6 +873,8 @@ pub fn small_order_finalizer_keys_refused_at<P: zcash_protocol::consensus::Param
     params.is_nu_active(zcash_protocol::consensus::NetworkUpgrade::FeaturenetUpgrade3, zcash_protocol::consensus::BlockHeight::from_u32(height))
 }
 impl std::fmt::Display for PubKeyID { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { fmt_byte_str_rev(f, &self.0) } }
+/// Reads the byte-reversed hex that [PubKeyID]'s Display and serde write.
+impl std::str::FromStr for PubKeyID { type Err = hex::FromHexError; fn from_str(s: &str) -> Result<Self, Self::Err> { parse_hex32(s, true).map(Self) } }
 impl std::fmt::Debug   for PubKeyID { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { fmt_prefixed_byte_str_rev(f, "Pub{", &self.0[..2])?; write!(f, "}}") } }
 
 impl serde::Serialize for PubKeyID {
@@ -960,7 +962,7 @@ fn deserialize_hex32_or_array<'de, D: serde::Deserializer<'de>>(deserializer: D,
 /// Field serde, for `#[serde(with = "...")]`, for fields whose JSON is not their type's own:
 /// a typed field whose JSON predates its type, or bytes with no type to give them one.
 pub mod serde_as {
-    use super::{deserialize_hex32, deserialize_hex32_or_array, serialize_hex32, PubKeyID};
+    use super::{deserialize_hex32, deserialize_hex32_or_array, serialize_hex32};
     use zcash_protocol::TxId;
 
     /// 32 bytes with no type of their own, such as a hash, as 64-char hex in stored order. Also
@@ -972,28 +974,6 @@ pub mod serde_as {
         }
         pub fn deserialize<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<[u8; 32], D::Error> {
             deserialize_hex32_or_array(deserializer, false)
-        }
-    }
-
-    /// A [PubKeyID] as 64-char hex in stored order, not byte-reversed as its own serde writes it.
-    pub mod pub_key_id_stored_hex {
-        use super::*;
-        pub fn serialize<S: serde::Serializer>(key: &PubKeyID, serializer: S) -> Result<S::Ok, S::Error> {
-            serialize_hex32(&key.0, false, serializer)
-        }
-        pub fn deserialize<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<PubKeyID, D::Error> {
-            deserialize_hex32(deserializer, false).map(PubKeyID)
-        }
-    }
-
-    /// A [TxId] as 64-char hex in stored order, not byte-reversed as its Display writes it.
-    pub mod txid_stored_hex {
-        use super::*;
-        pub fn serialize<S: serde::Serializer>(txid: &TxId, serializer: S) -> Result<S::Ok, S::Error> {
-            serialize_hex32(txid.as_ref(), false, serializer)
-        }
-        pub fn deserialize<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<TxId, D::Error> {
-            deserialize_hex32(deserializer, false).map(TxId::from_bytes)
         }
     }
 

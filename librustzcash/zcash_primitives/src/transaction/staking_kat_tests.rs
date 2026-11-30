@@ -156,9 +156,9 @@ fn kat_staking_json() {
     let (_, address) = finalizer(7);
     let member = |txids, finalizer_address| RosterMember { pub_key: address.pub_key, voting_power: AMOUNT, txids, finalizer_address };
     let stake = StakeTxId { txid: TxId::from_bytes([0x15; 32]), zats: AMOUNT };
-    assert_eq!(json(&member(vec![], None)), r#"{"pub_key":"ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c","voting_power":1000000,"txids":[],"finalizer_address":null}"#);
-    assert_eq!(json(&member(vec![stake.clone()], None)), r#"{"pub_key":"ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c","voting_power":1000000,"txids":[{"txid":"1515151515151515151515151515151515151515151515151515151515151515","zats":1000000}],"finalizer_address":null}"#);
-    assert_eq!(json(&member(vec![stake.clone()], Some(address))), r#"{"pub_key":"ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c","voting_power":1000000,"txids":[{"txid":"1515151515151515151515151515151515151515151515151515151515151515","zats":1000000}],"finalizer_address":"zfinv16kpsY-KcUgq-9VB7Ey7F-ZVHdq6-vnuSQh7qaRRG0iwkyDuC-JGxAoE3Tq4Zp53-Jy6_BfgJXz4KpZfaiFybQntE1BiMcTEJ8ZG_eoLJlaYOK9MT1-hwmbQ4hzsl7QoL"}"#);
+    assert_eq!(json(&member(vec![], None)), r#"{"pub_key":"2cd2461469ea1e42927bbebeae764795f9c52e137b50f5be0a529ce2636c4aea","voting_power":1000000,"txids":[],"finalizer_address":null}"#);
+    assert_eq!(json(&member(vec![stake.clone()], None)), r#"{"pub_key":"2cd2461469ea1e42927bbebeae764795f9c52e137b50f5be0a529ce2636c4aea","voting_power":1000000,"txids":[{"txid":"1515151515151515151515151515151515151515151515151515151515151515","zats":1000000}],"finalizer_address":null}"#);
+    assert_eq!(json(&member(vec![stake.clone()], Some(address))), r#"{"pub_key":"2cd2461469ea1e42927bbebeae764795f9c52e137b50f5be0a529ce2636c4aea","voting_power":1000000,"txids":[{"txid":"1515151515151515151515151515151515151515151515151515151515151515","zats":1000000}],"finalizer_address":"zfinv16kpsY-KcUgq-9VB7Ey7F-ZVHdq6-vnuSQh7qaRRG0iwkyDuC-JGxAoE3Tq4Zp53-Jy6_BfgJXz4KpZfaiFybQntE1BiMcTEJ8ZG_eoLJlaYOK9MT1-hwmbQ4hzsl7QoL"}"#);
 }
 
 // The roster record codec, which persists rosters across restarts.

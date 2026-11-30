@@ -1432,8 +1432,8 @@ impl TryFrom<u8> for StakingActionKind {
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 pub struct StakeTxId {
-    /// Hex in stored order in JSON, not byte-reversed as a txid is usually shown.
-    #[serde(with = "crate::bft::serde_as::txid_stored_hex")]
+    /// Byte-reversed hex in JSON, as a txid is shown.
+    #[serde(with = "crate::bft::serde_as::txid_reversed_hex")]
     pub txid: TxId,
     pub zats: u64, // accumulated, not initial
 }
@@ -1463,8 +1463,8 @@ impl StakeTxId {
 
 #[derive(Debug, Default, Clone, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 pub struct RosterMember {
-    /// Hex in stored order in JSON, not byte-reversed as a [PubKeyID] usually is.
-    #[serde(with = "crate::bft::serde_as::pub_key_id_stored_hex")]
+    /// Byte-reversed hex in JSON, as every RPC shows a [PubKeyID]. The binary record below keeps
+    /// the stored order.
     pub pub_key: PubKeyID,
     pub voting_power: u64,
     pub txids: std::vec::Vec<StakeTxId>,

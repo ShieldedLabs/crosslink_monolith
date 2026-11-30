@@ -3683,3 +3683,83 @@ async fn rpc_getblocksubsidy_major_grants_metadata_across_nu6_boundary() {
         );
     }
 }
+
+/// `getbondinfo` and `getfinalizerrewardbalance` take a key as every RPC prints one: the `pk`
+/// `wallet_staking_positions` lists (a `BondKey`'s Display and serde) and the finalizer keys it
+/// groups by (a `PubKeyID`'s), byte-reversed. Each must ask the state for the key's own bytes,
+/// not their reverse, and refuse malformed hex without asking.
+#[tokio::test(flavor = "multi_thread")]
+async fn rpc_bond_and_reward_queries_take_keys_as_rpcs_print_them() {
+    use zcash_primitives::bft::{BondKey, ScanBond};
+
+    let _init_guard = zebra_test::init();
+
+    let mut mempool: MockService<_, _, _, BoxError> = MockService::build().for_unit_tests();
+    let state: MockService<_, _, _, BoxError> = MockService::build().for_unit_tests();
+    let mut read_state: MockService<_, _, _, BoxError> = MockService::build().for_unit_tests();
+    let tfl_service: MockService<_, _, _, BoxError> = MockService::build().for_unit_tests();
+
+    let (_tx, rx) = tokio::sync::watch::channel(None);
+    let (rpc, _) = RpcImpl::new(
+        Mainnet,
+        Default::default(),
+        Default::default(),
+        "0.0.1",
+        "RPC test",
+        Buffer::new(mempool.clone(), 1),
+        Buffer::new(tfl_service.clone(), 1),
+        Buffer::new(state, 1),
+        Buffer::new(read_state.clone(), 1),
+        MockService::build().for_unit_tests(),
+        MockSyncStatus::default(),
+        NoChainTip,
+        MockAddressBookPeers::default(),
+        rx,
+        None,
+    );
+
+    // Ascending bytes, so a reversal anywhere shows.
+    let bond_key = BondKey(std::array::from_fn(|i| i as u8));
+    let finalizer = PubKeyID(std::array::from_fn(|i| 0x40 + i as u8));
+
+    // The strings a caller copies: a position's `pk`, and the key its positions are grouped by.
+    let position = ScanBond { pk: bond_key, initial_val: 1, create_height: 1, create_txid: zcash_primitives::transaction::TxId::from_bytes([0; 32]) };
+    let printed_bond_key = serde_json::to_value(&position).unwrap()["pk"].as_str().unwrap().to_string();
+    assert_eq!(printed_bond_key, bond_key.to_string());
+    assert_eq!(printed_bond_key, "1f1e1d1c1b1a191817161514131211100f0e0d0c0b0a09080706050403020100");
+    let printed_finalizer = serde_json::to_value(finalizer).unwrap().as_str().unwrap().to_string();
+    assert_eq!(printed_finalizer, finalizer.to_string());
+
+    let bond_info = tokio::spawn({
+        let rpc = rpc.clone();
+        async move { rpc.get_bond_info(printed_bond_key).await }
+    });
+    read_state
+        .expect_request(zebra_state::ReadRequest::BondInfo(bond_key))
+        .await
+        .respond(zebra_state::ReadResponse::BondInfo(None));
+    assert_eq!(bond_info.await.unwrap().unwrap(), None);
+
+    let balance = tokio::spawn({
+        let rpc = rpc.clone();
+        async move { rpc.get_finalizer_reward_balance(printed_finalizer).await }
+    });
+    read_state
+        .expect_request(zebra_state::ReadRequest::FinalizerRewardBalance(finalizer))
+        .await
+        .respond(zebra_state::ReadResponse::FinalizerRewardBalance(42));
+    assert_eq!(balance.await.unwrap().unwrap(), 42);
+
+    // Malformed keys are invalid parameters, and reach no state: odd length, too short,
+    // not hex, too long.
+    let (not_hex, too_long) = ("0g".repeat(32), "00".repeat(33));
+    for bad in ["0", "00", not_hex.as_str(), too_long.as_str()] {
+        let error = rpc.get_bond_info(bad.to_string()).await.unwrap_err();
+        assert_eq!(error.code(), ErrorCode::InvalidParams.code(), "{bad:?}: {error:?}");
+        let error = rpc.get_finalizer_reward_balance(bad.to_string()).await.unwrap_err();
+        assert_eq!(error.code(), ErrorCode::InvalidParams.code(), "{bad:?}: {error:?}");
+    }
+
+    mempool.expect_no_requests().await;
+    read_state.expect_no_requests().await;
+}
