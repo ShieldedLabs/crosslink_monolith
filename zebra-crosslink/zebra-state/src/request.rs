@@ -1646,6 +1646,14 @@ pub enum ReadRequest {
     /// Returns [`ReadResponse::FinalizerRewardBalances`].
     FinalizerRewardBalances,
 
+    /// The verified finalizer address the chain has revealed for each public key, in the order
+    /// given: `None` for a key no committed staking action (finalized, or in a retained
+    /// non-finalized block) has carried an address for. A raw public key is never converted into
+    /// an address.
+    ///
+    /// Returns [`ReadResponse::FinalizerAddresses`].
+    FinalizerAddresses(Vec<PubKeyID>),
+
     /// Applies the staking actions in order, as a block at `height` on the best chain would, and
     /// names the ones that block would be rejected for.
     ///
@@ -1756,6 +1764,7 @@ impl ReadRequest {
             ReadRequest::BondInfoForBlock { .. } => "bond_info_for_block",
             ReadRequest::FinalizerRewardBalance(_) => "finalizer_reward_balance",
             ReadRequest::FinalizerRewardBalances => "finalizer_reward_balances",
+            ReadRequest::FinalizerAddresses(_) => "finalizer_addresses",
             ReadRequest::InvalidStakingActions { .. } => "invalid_staking_actions",
             ReadRequest::SidechainForks => "sidechain_forks",
             ReadRequest::BlockSequence { .. } => "block_sequence",

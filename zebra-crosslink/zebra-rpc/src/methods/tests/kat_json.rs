@@ -10,7 +10,7 @@ use zcash_primitives::transaction::{RosterMember, StakeTxId, TxId};
 use zebra_chain::amount::Amount;
 use zebra_state::crosslink::TFLBlockFinality;
 
-use crate::methods::{types::zec::Zec, GetBondInfoResponse, TFLStakerZec};
+use crate::methods::{types::zec::Zec, GetBondInfoResponse, TFLRecencyStatusResponse, TFLStakerZec};
 
 /// A 2-signer pointer with fixed placeholder signatures; JSON does not check them.
 fn kat_fat_pointer() -> FatPointerToBftBlock {
@@ -84,7 +84,8 @@ fn kat_json_tfl_block_finality() {
 }
 
 /// `get_tfl_recency_status` with one finalizer, which is keyed by its reversed-hex public key,
-/// and one conflicting quorum.
+/// and one conflicting quorum. `finalizer_addresses`, last, maps that key to its `zfinv1` address
+/// or to null; every other field is the snapshot's own.
 #[test]
 fn kat_json_tfl_recency_status() {
     let status = TFLRecencyStatus {
@@ -115,7 +116,15 @@ fn kat_json_tfl_recency_status() {
             other_signers: vec![PubKeyID([0x44; 32])],
         }],
     };
-    assert_eq!(serde_json::to_string(&status).unwrap(), r#"{"now_utc":1700000000,"my_height":42,"my_round":1,"my_step":2,"my_locked_round":-1,"my_valid_round":0,"finalizer_statuses":[["0101010101010101010101010101010101010101010101010101010101010101",{"no_yes_votes_in_my_height":[[1,2],[3,4]],"highest_round_vote":1,"last_seen_new_info_utc":1699999999,"last_direct_connection_utc":1699999998}]],"parked_decision_height":41,"bft_restores":1,"tenderlink_held":false,"conflicting_quorums":1,"conflicts":[{"height":9,"stored":"2222222222222222222222222222222222222222222222222222222222222222","other":"3333333333333333333333333333333333333333333333333333333333333333","seen_as":"a fetched decision is for","other_signers":["4444444444444444444444444444444444444444444444444444444444444444"]}]}"#);
+    let address = FinalizerAddress { pub_key: PubKeyID([0x01; 32]), sig: TMSig([0x3c; 64]) };
+    let response = |address| TFLRecencyStatusResponse {
+        status: status.clone(),
+        finalizer_addresses: [(PubKeyID([0x01; 32]), address)].into_iter().collect(),
+    };
+    assert_eq!(serde_json::to_string(&response(Some(address))).unwrap(), r#"{"now_utc":1700000000,"my_height":42,"my_round":1,"my_step":2,"my_locked_round":-1,"my_valid_round":0,"finalizer_statuses":[["0101010101010101010101010101010101010101010101010101010101010101",{"no_yes_votes_in_my_height":[[1,2],[3,4]],"highest_round_vote":1,"last_seen_new_info_utc":1699999999,"last_direct_connection_utc":1699999998}]],"parked_decision_height":41,"bft_restores":1,"tenderlink_held":false,"conflicting_quorums":1,"conflicts":[{"height":9,"stored":"2222222222222222222222222222222222222222222222222222222222222222","other":"3333333333333333333333333333333333333333333333333333333333333333","seen_as":"a fetched decision is for","other_signers":["4444444444444444444444444444444444444444444444444444444444444444"]}],"finalizer_addresses":{"0101010101010101010101010101010101010101010101010101010101010101":"zfinv1AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8"}}"#);
+    // An address the chain has not revealed is null.
+    let unrevealed = serde_json::to_value(response(None)).unwrap();
+    assert_eq!(unrevealed["finalizer_addresses"], serde_json::json!({ "0101010101010101010101010101010101010101010101010101010101010101": null }));
 }
 
 /// `wallet_staking_action` and `wallet_basic_send`: JSON objects, the txid byte-reversed as txids

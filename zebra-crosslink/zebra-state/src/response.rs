@@ -646,6 +646,10 @@ pub enum ReadResponse {
     /// Response to [`ReadRequest::FinalizerRewardBalances`]: (finalizer, zatoshis), non-zero banks only.
     FinalizerRewardBalances(Vec<(zcash_primitives::bft::PubKeyID, u64)>),
 
+    /// Response to [`ReadRequest::FinalizerAddresses`]: one entry per requested key, in request
+    /// order, `None` where the chain has not revealed the key's address.
+    FinalizerAddresses(Vec<Option<zcash_primitives::bft::FinalizerAddress>>),
+
     /// Response to [`ReadRequest::InvalidStakingActions`]: the indices of the actions the block
     /// would be rejected for, in increasing order.
     InvalidStakingActions(Vec<usize>),
@@ -818,6 +822,7 @@ impl TryFrom<ReadResponse> for Response {
             | ReadResponse::TipBlockSize(_)
             | ReadResponse::SidechainForks(_)
             | ReadResponse::InvalidStakingActions(_)
+            | ReadResponse::FinalizerAddresses(_)
             | ReadResponse::BlockSequence(_) => {
                 Err("there is no corresponding Response for this ReadResponse")
             }

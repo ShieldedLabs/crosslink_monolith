@@ -1670,6 +1670,17 @@ impl Service<ReadRequest> for ReadStateService {
                 Ok(ReadResponse::FinalizerRewardBalances(banks))
             }
 
+            // Snapshot first: the helper then reads the database, and a block committed between
+            // the two would otherwise be in neither (see `read::delegation::finalizer_addresses`).
+            ReadRequest::FinalizerAddresses(keys) => {
+                let non_finalized_state = state.latest_non_finalized_state();
+                Ok(ReadResponse::FinalizerAddresses(read::delegation::finalizer_addresses(
+                    &non_finalized_state,
+                    &state.db,
+                    &keys,
+                )))
+            }
+
             ReadRequest::InvalidStakingActions { height, staking_actions } => {
                 // A block's bond rules read its parent chain, which also carries every bond and
                 // reward bank the finalized state has.

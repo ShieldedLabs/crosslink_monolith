@@ -61,6 +61,18 @@ and this project adheres to [Semantic Versioning](https://semver.org).
   (`get_tfl_roster_zats`, `get_tfl_roster_with_addresses`, `get_tfl_roster_zec`) print
   finalizer keys and stake txids byte-reversed too, so every key an RPC prints can be passed back
   ([#309](https://github.com/ShieldedLabs/crosslink_monolith/issues/309)).
+- RPCs name finalizers by their verified `zfinv1` address, the form `target_finalizer` takes, so
+  a delegator can stake to or retarget at a finalizer the RPCs list. `get_tfl_roster_zats` fills
+  each member's `finalizer_address` (it was always null), as `get_tfl_roster_with_addresses`,
+  now the same RPC kept for existing callers, does; it is null only for a key no staking action
+  on chain has revealed an address for. `wallet_staking_positions` and `get_tfl_recency_status`
+  add a `finalizer_addresses` object mapping each finalizer key they list to its address or
+  null; their other fields are unchanged. `getfinalizerrewardbalance` takes a `zfinv1` address,
+  refused as an invalid parameter unless it verifies as a stake target does at the tip height.
+  Raw finalizer keys stay beside the addresses and are still accepted, but are deprecated, as is
+  `get_tfl_roster_zec` in favour of `get_tfl_roster_zats`. Signer keys in fat pointers and
+  conflicting-quorum evidence stay raw keys
+  ([#310](https://github.com/ShieldedLabs/crosslink_monolith/issues/310)).
 - Crosslink's serialized PoW block response cache now defaults to a 32 MiB payload limit,
   configurable with `network_serialized_block_cache_bytes` in `[state]`. Second-chance
   eviction favours reused blocks over one-off requests. Zero disables caching; blocks larger
