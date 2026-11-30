@@ -72,31 +72,23 @@ pub struct BftDecision {
 }
 
 impl From<StoredDecision> for BftDecision {
-    /// The database does not store the valid round, so this is -1 until
-    /// [`BftDecision::recover_valid_round`] finds the one the signatures were made in.
     fn from(stored: StoredDecision) -> Self {
         BftDecision {
             block: stored.block,
             fat_pointer: stored.fat_pointer,
             proposal_sigs: stored.proposal_sigs,
-            valid_round: -1,
+            valid_round: stored.valid_round.unwrap_or(-1),
         }
     }
 }
 
 impl BftDecision {
     /// The valid round the proposal signatures were made in, read back from the signatures.
-    ///
-    /// The database keeps the signatures but not the valid round they cover, and a decision
-    /// loaded with the wrong one is refused. The signatures settle it: they verify under only the
-    /// proposer's key, the height's vote namespace and the round they were sent in. The proposer is
-    /// almost always among the certificate's signers, the namespace is one of the two this height
-    /// can have (with or without FeaturenetUpgrade2's strict quorum), and a valid round is below
-    /// the decided round, so the search is small, and at round 0 there is nothing to search.
-    ///
-    /// `None` when no combination verifies, which leaves a decision whose proposer did not sign the
-    /// certificate, decided after round 0, unresolved.
     pub fn recover_valid_round(&self, slashforks: &[SlashForkConfig]) -> Option<i64> {
+        self.round_signed_by(slashforks, self.fat_pointer.signatures.iter().map(|sig| sig.pub_key))
+    }
+
+    fn round_signed_by(&self, slashforks: &[SlashForkConfig], keys: impl Iterator<Item = zcash_primitives::bft::PubKeyID> + Clone) -> Option<i64> {
         use crate::new_network::bft::namespace_for_bft_height;
 
         let round = self.fat_pointer.get_vote_template().round;
@@ -109,15 +101,20 @@ impl BftDecision {
         }
         let height = u64::from(self.block.height);
         let value_id = tenderlink::ValueId(self.fat_pointer.points_at_block_hash().0);
-        let namespaces =
-            [false, true].map(|strict| namespace_for_bft_height(slashforks, height, strict));
+        let mut namespaces = [false, true].map(|strict| namespace_for_bft_height(slashforks, height, strict)).to_vec();
+        for strict in [false, true] {
+            let legacy = namespace_for_bft_height(&[], height, strict);
+            if !namespaces.contains(&legacy) {
+                namespaces.push(legacy);
+            }
+        }
         // A non-negative i32 round fits u32.
         let round_u32 = round as u32;
         (-1..i64::from(round)).find(|&valid_round| {
             namespaces.iter().any(|namespace| {
-                self.fat_pointer.signatures.iter().any(|signer| {
+                keys.clone().any(|key| {
                     tenderlink::first_bad_proposal_chunk_sig(
-                        signer.pub_key,
+                        key,
                         &value,
                         value_id,
                         height,
@@ -321,24 +318,30 @@ impl crate::ReadStateService {
             blocks.push(block);
         }
         let slashforks = non_finalized.slashfork_schedule.rules();
-        let decisions = self
-            .db
-            .bft_chain()
-            .into_iter()
-            .map(|stored| {
-                let mut decision = BftDecision::from(stored);
-                match decision.recover_valid_round(slashforks) {
+        let mut decisions: Vec<BftDecision> = Vec::new();
+        for stored in self.db.bft_chain() {
+            let needs_round = stored.valid_round.is_none();
+            let mut decision = BftDecision::from(stored);
+            if needs_round {
+                let round = decision.recover_valid_round(slashforks).or_else(|| {
+                    let stakes = decisions.iter().rev().find_map(|parent| {
+                        let snapshot = block::Hash(parent.block.snapshot_block_hash().0);
+                        non_finalized.aggregated_stakes_at(snapshot)
+                            .or_else(|| self.db.aggregated_stakes(&snapshot))
+                            .filter(|stakes| !stakes.is_empty())
+                    })?;
+                    decision.round_signed_by(slashforks, stakes.iter().map(|(key, _)| zcash_primitives::bft::PubKeyID(*key)))
+                });
+                match round {
                     Some(valid_round) => decision.valid_round = valid_round,
-                    None => tracing::warn!(
-                        "chain prefix: BFT height {}'s proposal signatures verify under no valid round \
-                         with any certificate signer as proposer; writing -1, which a node loading the \
-                         file will refuse if it is wrong",
-                        decision.block.height,
-                    ),
+                    None => {
+                        tracing::warn!(height = decision.block.height, "exporting only the certificate: could not recover the signed proposal round");
+                        decision.proposal_sigs.clear();
+                    }
                 }
-                decision
-            })
-            .collect();
+            }
+            decisions.push(decision);
+        }
         ChainPrefix::new(blocks, decisions)
     }
 }
@@ -404,6 +407,12 @@ mod tests {
             let namespace = namespace_for_bft_height(&[], 3, strict);
             let mut decision = decision_signed_by(pub_key, 2);
             sign(&mut decision, &key, 2, 1, &namespace);
+            let historical_schedule = [SlashForkConfig {
+                pow_activation_height: 0,
+                bft_certificate_height: 3,
+                terminated_finalizers: vec![other_pub_key],
+            }];
+            assert_eq!(decision.recover_valid_round(&historical_schedule), Some(1));
             assert_eq!(
                 decision.recover_valid_round(&[]),
                 Some(1),
@@ -429,6 +438,7 @@ mod tests {
             &namespace_for_bft_height(&[], 3, false),
         );
         assert_eq!(decision.recover_valid_round(&[]), None);
+        assert_eq!(decision.round_signed_by(&[], [other_pub_key, pub_key].into_iter()), Some(1));
 
         // Round 0 has no earlier round to have locked a value in, and no proposer means no search.
         let mut decision = decision_signed_by(pub_key, 0);

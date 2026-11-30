@@ -644,6 +644,7 @@ pub fn val_from_finality(val: Option<TFLBlockFinality>) -> [u64; 2] {
 /// How [`read_instrs`] runs a file.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ReadOptions {
+    pub importing_prefix: bool,
     /// The instructions before this index submit their PoW blocks through
     /// [`zebra_state::new_network::submit_trusted_block_to_new_network`]: the blocks' proofs,
     /// signatures and scripts are not checked. 0 trusts none. Set only for a chain prefix the
@@ -659,7 +660,7 @@ pub struct ReadOptions {
 
 impl ReadOptions {
     /// Every check runs.
-    pub const UNTRUSTED: ReadOptions = ReadOptions { trusted_before: 0, race: false };
+    pub const UNTRUSTED: ReadOptions = ReadOptions { trusted_before: 0, race: false, importing_prefix: false };
 }
 
 /// The file magic this build writes. Version 1 always writes the staking calendar in SET_PARAMS
@@ -1673,7 +1674,7 @@ pub(crate) async fn handle_instr(
     instr: TestInstr,
     flags: u32,
     instr_i: usize,
-    trusted: bool,
+    options: ReadOptions,
 ) {
     let is_bft = matches!(
         instr,
@@ -1715,7 +1716,7 @@ pub(crate) async fn handle_instr(
 
             // Through new_network's ingest queue, the doorway submitblock uses, so blocks take
             // the production admission path rather than a parallel one.
-            let outcome = if trusted {
+            let outcome = if instr_i < options.trusted_before {
                 zebra_state::new_network::submit_trusted_block_to_new_network(Arc::new(block), NODE_ANSWER_WAIT).await
             } else {
                 zebra_state::new_network::submit_block_to_new_network(Arc::new(block), NODE_ANSWER_WAIT).await
@@ -2038,7 +2039,7 @@ pub(crate) async fn handle_instr(
             let expect_accepted = flags & SHOULD_DEFER == 0 && !expect_rejected;
             let answer = tokio::time::timeout(
                 NODE_ANSWER_WAIT,
-                zebra_state::new_network::bft::force_feed_bft_block(Arc::new(block), fat_ptr, proposal_sigs, valid_round),
+                zebra_state::new_network::bft::force_feed_bft_block(Arc::new(block), fat_ptr, proposal_sigs, valid_round, options.importing_prefix),
             )
             .await;
             match answer {
@@ -3523,8 +3524,7 @@ pub async fn read_instrs(internal_handle: TFLServiceHandle, bytes: &[u8], instrs
                 }
                 if is_delivery {
                     racing_peers.extend(peer);
-                    let trusted = instr_i < options.trusted_before;
-                    racing.push(Box::pin(handle_instr(handle, bytes, instr, ANY_OUTCOME, instr_i, trusted)));
+                    racing.push(Box::pin(handle_instr(handle, bytes, instr, ANY_OUTCOME, instr_i, options)));
                     *TEST_INSTR_C.lock().unwrap() = instr_i + 1;
                     continue;
                 }
@@ -3573,7 +3573,7 @@ pub async fn read_instrs(internal_handle: TFLServiceHandle, bytes: &[u8], instrs
                 instr,
                 instrs[instr_i].flags,
                 instr_i,
-                instr_i < options.trusted_before,
+                options,
             );
             let step = TEST_CLOCK_STEP_DURING_NEXT.lock().unwrap().take();
             match step {

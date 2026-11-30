@@ -70,7 +70,8 @@ const TX_STATUS_CONTROL_HEADROOM: u64 = 32 << 10;
 const PROTOCOL_VERSION: u16 = 1;
 /// Speaks Crosslink's extensions to the base protocol (types 0x40..=0x7F).
 const CAPABILITY_CROSSLINK: u64 = 1 << 0;
-const OUR_CAPABILITIES: u64 = CAPABILITY_CROSSLINK;
+const CAPABILITY_BFT_VALID_ROUND: u64 = 1 << 1;
+const OUR_CAPABILITIES: u64 = CAPABILITY_CROSSLINK | CAPABILITY_BFT_VALID_ROUND;
 
 fn hello_packet() -> Vec<u8> {
     let mut out = vec![PACKET_TYPE_HELLO];
@@ -2947,8 +2948,10 @@ pub fn sync(
             if decisions.is_empty() {
                 continue;
             }
-            let packet = bft_sync::bft_decisions_packet(decisions.iter().enumerate().map(|(i, d)| {
-                (from + i as u64, &d.block, &d.fat_pointer, d.proposal_sigs.as_slice())
+            let with_round = peer.capabilities & CAPABILITY_BFT_VALID_ROUND != 0;
+            let packet = bft_sync::bft_decisions_with_rounds(decisions.iter().enumerate().map(|(i, d)| {
+                let valid_round = if with_round { d.valid_round.unwrap_or(-1) } else { -1 };
+                (from + i as u64, &d.block, &d.fat_pointer, d.proposal_sigs.as_slice(), valid_round)
             }));
             *reserved_send_bytes.entry(connection_key).or_insert(0) += packet.len() as u64;
             bulk_packets_to_send.push((connection_key, packet));

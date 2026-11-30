@@ -43,6 +43,9 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 
 ### Fixed
 
+- Chain prefixes retain the signed proposal round for re-proposed Crosslink BFT blocks. Older
+  decisions missing proposal signatures can be imported if their quorum certificate verifies
+  ([#421](https://github.com/ShieldedLabs/crosslink_monolith/issues/421)).
 - Crosslink's serialized PoW block response cache now defaults to a 32 MiB payload limit,
   configurable with `network_serialized_block_cache_bytes` in `[state]`. Second-chance
   eviction favours reused blocks over one-off requests. Zero disables caching; blocks larger

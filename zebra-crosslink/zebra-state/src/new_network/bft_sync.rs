@@ -31,6 +31,7 @@ pub struct WireDecision {
     pub block: BftBlock,
     pub fat_pointer: FatPointerToBftBlock,
     pub proposal_sigs: Vec<TMSig>,
+    pub valid_round: i64,
 }
 
 pub fn bft_status_packet(decided_len: u64) -> Vec<u8> {
@@ -49,9 +50,15 @@ pub fn bft_req_packet(from: u64, count: u16) -> Vec<u8> {
 /// Encode consecutive decisions, stopping before the one that would pass the byte budget (the
 /// first is always included, so a large decision still travels alone).
 pub fn bft_decisions_packet<'a>(decisions: impl IntoIterator<Item = (u64, &'a BftBlock, &'a FatPointerToBftBlock, &'a [TMSig])>) -> Vec<u8> {
+    bft_decisions_with_rounds(decisions.into_iter().map(|(h, b, fp, sigs)| (h, b, fp, sigs, -1)))
+}
+
+const HAS_VALID_ROUND: u16 = 1 << 15;
+
+pub(super) fn bft_decisions_with_rounds<'a>(decisions: impl IntoIterator<Item = (u64, &'a BftBlock, &'a FatPointerToBftBlock, &'a [TMSig], i64)>) -> Vec<u8> {
     let mut out = vec![PACKET_TYPE_BFT_DECISIONS, 0, 0];
     let mut n: u16 = 0;
-    for (height, block, fat_pointer, proposal_sigs) in decisions {
+    for (height, block, fat_pointer, proposal_sigs, valid_round) in decisions {
         if n == MAX_DECISIONS_PER_MESSAGE {
             break;
         }
@@ -67,7 +74,13 @@ pub fn bft_decisions_packet<'a>(decisions: impl IntoIterator<Item = (u64, &'a Bf
             item.extend_from_slice(bytes);
         }
         // At most one signature per proposal chunk, which a 1 MiB proposal keeps far below u16::MAX.
-        item.extend_from_slice(&(proposal_sigs.len() as u16).to_le_bytes());
+        let sig_count = u16::try_from(proposal_sigs.len()).expect("proposal chunk count fits in u16");
+        if valid_round >= 0 {
+            item.extend_from_slice(&(sig_count | HAS_VALID_ROUND).to_le_bytes());
+            item.extend_from_slice(&valid_round.to_le_bytes());
+        } else {
+            item.extend_from_slice(&sig_count.to_le_bytes());
+        }
         for sig in proposal_sigs {
             item.extend_from_slice(&sig.0);
         }
@@ -154,6 +167,8 @@ pub fn read_bft_decisions(body: &[u8]) -> Option<Vec<WireDecision>> {
             return None;
         }
         let sigs_n = r.u16()?;
+        let valid_round = if sigs_n & HAS_VALID_ROUND != 0 { i64::try_from(r.u64()?).ok()? } else { -1 };
+        let sigs_n = sigs_n & !HAS_VALID_ROUND;
         // A decision carries no proposal signatures (genesis, or ones that would not verify
         // fresh), or one per chunk of its block, as tenderlink signs proposals.
         if sigs_n != 0 && usize::from(sigs_n) != block_len.div_ceil(tenderlink::PROPOSAL_CHUNK_DATA_SIZE) {
@@ -169,7 +184,7 @@ pub fn read_bft_decisions(body: &[u8]) -> Option<Vec<WireDecision>> {
                 return None;
             }
         }
-        decisions.push(WireDecision { height, block, fat_pointer, proposal_sigs });
+        decisions.push(WireDecision { height, block, fat_pointer, proposal_sigs, valid_round });
     }
     r.0.is_empty().then_some(decisions)
 }
@@ -206,6 +221,7 @@ mod tests {
             height,
             block,
             fat_pointer: FatPointerToBftBlock::null(),
+            valid_round: -1,
             proposal_sigs: (0..sigs).map(|i| TMSig([i as u8; 64])).collect(),
         }
     }
@@ -215,7 +231,7 @@ mod tests {
     }
 
     fn encode(decisions: &[WireDecision]) -> Vec<u8> {
-        bft_decisions_packet(decisions.iter().map(|d| (d.height, &d.block, &d.fat_pointer, d.proposal_sigs.as_slice())))
+        bft_decisions_with_rounds(decisions.iter().map(|d| (d.height, &d.block, &d.fat_pointer, d.proposal_sigs.as_slice(), d.valid_round)))
     }
 
     #[test]
@@ -228,7 +244,7 @@ mod tests {
         assert_eq!(req[0], PACKET_TYPE_BFT_REQ);
         assert_eq!(read_bft_req(&req[1..]), Some((70, MAX_DECISIONS_PER_MESSAGE)));
 
-        let decisions = vec![decision(5, true), decision(6, false), decision(7, true)];
+        let decisions = vec![decision(5, true), decision(6, false), WireDecision { valid_round: 1, ..decision(7, true) }];
         let packet = encode(&decisions);
         assert_eq!(packet[0], PACKET_TYPE_BFT_DECISIONS);
         assert_eq!(read_bft_decisions(&packet[1..]), Some(decisions));
@@ -364,7 +380,7 @@ mod tests {
                 .enumerate()
                 .map(|(i, (block, fat_pointer, signed, sig_seed))| {
                     let sigs = if signed { chunks_n(&block) } else { 0 };
-                    WireDecision { height: from + i as u64, block, fat_pointer, proposal_sigs: (0..sigs).map(|j| TMSig([sig_seed.wrapping_add(j as u8); 64])).collect() }
+                    WireDecision { height: from + i as u64, block, fat_pointer, valid_round: -1, proposal_sigs: (0..sigs).map(|j| TMSig([sig_seed.wrapping_add(j as u8); 64])).collect() }
                 })
                 .collect()
         })

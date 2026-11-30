@@ -65,13 +65,13 @@ That rule puts BFT genesis on a chain-bootstrapped network ahead of the activati
 which a live node derives it. A node importing the file therefore stores the file's genesis
 before it would derive the same block itself, and the two cannot race.
 
-The database stores each decision's proposal signatures but not the valid round they were made
-in, which is part of what they sign. The exporter reads it back from the signatures. It tries the
-certificate's signers as the proposer, under the one or two vote namespaces the height can have,
-for each round below the decided round, and keeps the valid round that verifies. At round 0
-there is nothing to try. If nothing verifies, the decision is written with -1 and the export
-logs a warning; a node loading it refuses it if -1 is wrong. That can only happen when the
-proposer of a decision made after round 0 did not sign its certificate.
+Database format 32 stores the proposal's signed valid round with its signatures. Nodes that
+advertise support for valid rounds also receive them when fetching decisions. Format 31 databases
+can be reused without resyncing. For old rows without a round, the exporter tries the certificate
+signers, then the finalizers bonded at the voting snapshot, under the configured and historical
+no-slashfork signing domains. If it cannot recover the round, it warns and exports the decision
+without proposal signatures. The importer must then verify a quorum certificate under its own
+rules for that height.
 
 ## Importing
 
@@ -138,10 +138,9 @@ the node's own rules for their heights.
 
 - **Only the canonical chain.** The database holds one best chain, so side branches, arrival
   order and timing are not in the file. Append them as scenario instructions when they matter.
-- **A rebuilt node does not keep valid rounds.** The file carries them and loading checks them,
-  but the database has no place for them, so a restart rebuilds every decided round with -1. A
-  restarted node re-serves the chunks of a re-proposed value with signatures that do not match.
-  This holds for any node, not just an imported one (see `TF_PROPOSAL_SIGS.md`).
+- **Missing proposal signatures cannot be recreated.** For a non-genesis decision exported without
+  them, import requires a quorum certificate from the voting roster even before the strict-quorum
+  upgrade. The node can follow the decision but cannot serve the missing signed chunks.
 - **`supported` and `N` can include BFT blocks no PoW block in the prefix cites.** A node
   importing them holds decisions that the PoW chain has not yet acknowledged. That is the
   intent, but it is a different state from a node stopped at height `H` under `cited`.

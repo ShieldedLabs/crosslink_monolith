@@ -4330,7 +4330,7 @@ fn chain_prefix_of_scene_2_loads(cutoff: zebra_state::BftCutoff, trusted: bool) 
     tf.push_instr_expect_pow_block_finality(&p5, Some(TFLBlockFinality::NotYetFinalized), 0);
 
     let trusted_before = if trusted { tf.instrs.len() } else { 0 };
-    *zebra_crosslink::TEST_READ_OPTIONS.lock().unwrap() = zebra_crosslink::test_format::ReadOptions { trusted_before, race: false };
+    *zebra_crosslink::TEST_READ_OPTIONS.lock().unwrap() = zebra_crosslink::test_format::ReadOptions { trusted_before, importing_prefix: true, race: false };
     test_bytes(tf.write_to_bytes());
 }
 
@@ -6666,6 +6666,26 @@ fn crosslink_load_pos_refuses_a_decision_with_no_signatures() {
     set_test_name(function_name!());
     let mut tf = signed_decision_scene(None, -1, -1, SHOULD_FAIL);
     tf.push_instr_expect_rejection_reason("0 proposal signatures", 0);
+    test_bytes(tf.write_to_bytes());
+}
+
+#[test]
+fn crosslink_chain_prefix_imports_a_certified_decision_without_proposal_signatures() {
+    set_test_name(function_name!());
+    let mut tf = TF::new(&BFT_ROUNDS_PARAMETERS);
+    let scene = bft_rounds_scene(&mut tf, &[false]);
+    tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+    let block = scene.height_1_proposal(20);
+    let fat_ptr = scene_certificate(&scene, &block, 1);
+    let certified = BftBlockAndFatPointerToItWrap(BftBlockAndFatPointerToIt { block, fat_ptr });
+    let mut insufficient = BftBlockAndFatPointerToItWrap(certified.0.clone());
+    insufficient.0.fat_ptr.signatures.truncate(1);
+    tf.push_instr_load_pos(&insufficient, SHOULD_FAIL);
+    tf.push_instr_expect_rejection_reason("not a valid certificate", 0);
+    tf.push_instr_expect_pos_chain_length(1, 0);
+    tf.push_instr_load_pos(&certified, 0);
+    tf.push_instr_expect_pos_chain_length(2, 0);
+    zebra_crosslink::TEST_READ_OPTIONS.lock().unwrap().importing_prefix = true;
     test_bytes(tf.write_to_bytes());
 }
 
