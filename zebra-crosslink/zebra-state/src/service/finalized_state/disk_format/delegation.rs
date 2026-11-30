@@ -107,6 +107,17 @@ pub enum BondStatus {
 }
 
 impl BondStatus {
+    /// The status as the number the RPC, the lightwalletd protocol and the test format carry it
+    /// as: 0 = Active, 1 = Unbonding, 2 = Withdrawn, 3 = Burned.
+    pub fn code(&self) -> u8 {
+        match self {
+            BondStatus::Active => 0,
+            BondStatus::Unbonding { .. } => 1,
+            BondStatus::Withdrawn { .. } => 2,
+            BondStatus::Burned => 3,
+        }
+    }
+
     /// Returns true if this bond is active
     pub fn is_active(&self) -> bool {
         matches!(self, BondStatus::Active)

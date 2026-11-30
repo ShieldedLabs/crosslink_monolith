@@ -30,14 +30,7 @@ pub fn delegation_bond(
         use crate::service::non_finalized_state::BondStatusInChain;
 
         if let Some((bond, status)) = chain.delegation_bonds.get(bond_key) {
-            // Convert BondStatusInChain to BondStatus
-            let finalized_status = match status {
-                BondStatusInChain::Active => BondStatus::Active,
-                BondStatusInChain::Unbonding { unbonded_at } => BondStatus::Unbonding { unbonded_at: *unbonded_at },
-                BondStatusInChain::Withdrawn { withdrawn_at, .. } => BondStatus::Withdrawn { withdrawn_at: *withdrawn_at },
-                BondStatusInChain::Burned => BondStatus::Burned,
-            };
-            return Some((*bond, finalized_status));
+            return Some((*bond, BondStatus::from(*status)));
         }
     }
 

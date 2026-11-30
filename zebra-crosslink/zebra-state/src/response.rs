@@ -677,8 +677,9 @@ pub struct SidechainFork {
 pub struct BondInfoResponse {
     /// The current bond amount in zatoshis.
     pub amount: Amount<NonNegative>,
-    /// The bond status: 0 = Active, 1 = Unbonding, 2 = Withdrawn.
-    pub status: u8,
+    /// The bond's status. [`BondStatus::code`](crate::BondStatus::code) gives the number the RPC and
+    /// lightwalletd carry.
+    pub status: crate::BondStatus,
     /// The block height of the last staking action on this bond.
     pub last_action_height: block::Height,
     /// The finalizer the bond's stake currently points at.

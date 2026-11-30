@@ -1776,7 +1776,7 @@ where
             zebra_state::ReadResponse::BondInfo(Some(info)) => {
                 Ok(Some(GetBondInfoResponse {
                     amount: u64::from(info.amount),
-                    status: info.status,
+                    status: info.status.code(),
                     last_action_height: info.last_action_height.0,
                 }))
             }
@@ -5084,7 +5084,7 @@ pub struct GetBondInfoResponse {
     /// The bond amount in zatoshis.
     #[getter(copy)]
     amount: u64,
-    /// The bond status: 0 = Active, 1 = Unbonding, 2 = Withdrawn.
+    /// The bond status: 0 = Active, 1 = Unbonding, 2 = Withdrawn, 3 = Burned.
     #[getter(copy)]
     status: u8,
     /// The block height of the last staking action on this bond.

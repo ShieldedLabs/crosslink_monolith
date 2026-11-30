@@ -882,9 +882,6 @@ fn check_staking_action_bond_state(
 ) -> Result<(), TransactionError> {
     use zcash_primitives::transaction::StakingActionKind;
 
-    // Status codes are those of `zs::BondInfoResponse`.
-    const ACTIVE: u8 = 0;
-    const UNBONDING: u8 = 1;
     let invalid = |reason: &str| Err(TransactionError::StakingActionBondStateInvalid { bond_key, reason: reason.to_string() });
 
     match (kind, bond_info) {
@@ -904,13 +901,13 @@ fn check_staking_action_bond_state(
         }
         (_, None) => Err(TransactionError::StakingActionBondNotFound { bond_key }),
         (StakingActionKind::BeginDelegationUnbonding, Some(info)) => {
-            if info.status != ACTIVE {
+            if !matches!(info.status, zs::BondStatus::Active) {
                 return invalid("the bond is not active");
             }
             check_staking_action_delay(bond_key, height, info.last_action_height, staking.action_delay)
         }
         (StakingActionKind::WithdrawDelegationBond, Some(info)) => {
-            if info.status != UNBONDING {
+            if !matches!(info.status, zs::BondStatus::Unbonding { .. }) {
                 return invalid("the bond is not unbonding");
             }
             if u64::from(info.amount) != amount_zats {
@@ -924,7 +921,7 @@ fn check_staking_action_bond_state(
             Ok(())
         }
         (StakingActionKind::RetargetDelegationBond, Some(info)) => {
-            if info.status != ACTIVE {
+            if !matches!(info.status, zs::BondStatus::Active) {
                 return invalid("the bond is not active");
             }
             if from_finalizer != Some(info.target_finalizer) {

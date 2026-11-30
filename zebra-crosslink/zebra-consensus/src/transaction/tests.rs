@@ -4953,6 +4953,12 @@ mod staking_signature {
         const LAST_ACTION: u32 = 1000;
         const TARGET: PubKeyID = PubKeyID([7; 32]);
         const OTHER: PubKeyID = PubKeyID([8; 32]);
+        use zebra_state::{BondStatus, TransactionLocation};
+        let at_last_action = TransactionLocation::from_index(Height(LAST_ACTION), 0);
+        let active = BondStatus::Active;
+        let unbonding = BondStatus::Unbonding { unbonded_at: at_last_action };
+        let withdrawn = BondStatus::Withdrawn { withdrawn_at: at_last_action };
+        let burned = BondStatus::Burned;
         let bond = |status| {
             Some(BondInfoResponse {
                 amount: Amount::try_from(500u64).unwrap(),
@@ -4974,18 +4980,18 @@ mod staking_signature {
         };
 
         assert!(check(CreateNewDelegationBond, 500, None, ready).is_ok());
-        assert!(check(CreateNewDelegationBond, 500, bond(0), ready).is_err());
+        assert!(check(CreateNewDelegationBond, 500, bond(active), ready).is_err());
 
         assert!(check(BeginDelegationUnbonding, 0, None, ready).is_err());
-        assert!(check(BeginDelegationUnbonding, 0, bond(0), ready).is_ok());
-        assert!(check(BeginDelegationUnbonding, 0, bond(0), early).is_err());
-        assert!(check(BeginDelegationUnbonding, 0, bond(1), ready).is_err());
+        assert!(check(BeginDelegationUnbonding, 0, bond(active), ready).is_ok());
+        assert!(check(BeginDelegationUnbonding, 0, bond(active), early).is_err());
+        assert!(check(BeginDelegationUnbonding, 0, bond(unbonding), ready).is_err());
 
-        assert!(check(WithdrawDelegationBond, 500, bond(1), ready).is_ok());
-        assert!(check(WithdrawDelegationBond, 500, bond(1), early).is_err());
-        assert!(check(WithdrawDelegationBond, 499, bond(1), ready).is_err());
-        assert!(check(WithdrawDelegationBond, 500, bond(0), ready).is_err());
-        assert!(check(WithdrawDelegationBond, 500, bond(2), ready).is_err());
+        assert!(check(WithdrawDelegationBond, 500, bond(unbonding), ready).is_ok());
+        assert!(check(WithdrawDelegationBond, 500, bond(unbonding), early).is_err());
+        assert!(check(WithdrawDelegationBond, 499, bond(unbonding), ready).is_err());
+        assert!(check(WithdrawDelegationBond, 500, bond(active), ready).is_err());
+        assert!(check(WithdrawDelegationBond, 500, bond(withdrawn), ready).is_err());
 
         // Under a withdrawal finality rule (from FeaturenetUpgrade4, once one is selected), a
         // withdrawal also needs the chain to have finalized the height the rule requires, and is
@@ -4993,7 +4999,7 @@ mod staking_signature {
         use zcash_primitives::bft::WithdrawalFinality::*;
         for rule in [PastUnbonding, PeriodsPastUnbonding(1), NextStakingPeriod] {
             let finalized = |finalized_height| {
-                let info = bond(1).map(|info| BondInfoResponse { chain_finalized_height: finalized_height, ..info });
+                let info = bond(unbonding).map(|info| BondInfoResponse { chain_finalized_height: finalized_height, ..info });
                 check_staking_action_bond_state(WithdrawDelegationBond, KEY, 500, None, 0, info, ready, STAKING, Some(rule))
             };
             let required = STAKING.withdrawal_required_finalized(rule, LAST_ACTION);
@@ -5003,16 +5009,16 @@ mod staking_signature {
         }
 
         // A retarget must name the bond's current target, as block validation requires.
-        assert!(retarget(Some(TARGET), bond(0), early).is_ok());
-        assert!(retarget(Some(OTHER), bond(0), ready).is_err());
-        assert!(retarget(None, bond(0), ready).is_err());
-        assert!(retarget(Some(TARGET), bond(3), ready).is_err());
+        assert!(retarget(Some(TARGET), bond(active), early).is_ok());
+        assert!(retarget(Some(OTHER), bond(active), ready).is_err());
+        assert!(retarget(None, bond(active), ready).is_err());
+        assert!(retarget(Some(TARGET), bond(burned), ready).is_err());
 
         // A conversion must be covered by the finalizer's reward bank, and create a fresh bond.
         assert!(convert(500, 500, None).is_ok());
         assert!(convert(501, 500, None).is_err());
         assert!(convert(0, 500, None).is_err());
-        assert!(convert(500, 500, bond(0)).is_err());
+        assert!(convert(500, 500, bond(active)).is_err());
     }
 
     /// Sweeps every combination of upgrade state, spent bond txid and bond: the mempool admits an
@@ -5031,7 +5037,7 @@ mod staking_signature {
         for bond_txid in bond_txids {
             let info = BondInfoResponse {
                 amount: Amount::try_from(500u64).unwrap(),
-                status: 0,
+                status: zebra_state::BondStatus::Active,
                 last_action_height: zebra_chain::block::Height(0),
                 target_finalizer: PubKeyID([7; 32]),
                 bond_txid,

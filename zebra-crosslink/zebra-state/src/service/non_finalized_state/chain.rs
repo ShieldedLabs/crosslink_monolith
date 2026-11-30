@@ -118,6 +118,19 @@ pub enum BondStatusInChain {
     Burned,
 }
 
+/// The status as the finalized state stores it, which keeps no unbonding location for a
+/// withdrawn bond.
+impl From<BondStatusInChain> for disk_format::BondStatus {
+    fn from(status: BondStatusInChain) -> Self {
+        match status {
+            BondStatusInChain::Active => disk_format::BondStatus::Active,
+            BondStatusInChain::Unbonding { unbonded_at } => disk_format::BondStatus::Unbonding { unbonded_at },
+            BondStatusInChain::Withdrawn { withdrawn_at, .. } => disk_format::BondStatus::Withdrawn { withdrawn_at },
+            BondStatusInChain::Burned => disk_format::BondStatus::Burned,
+        }
+    }
+}
+
 /// The internal state of [`Chain`].
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct ChainInner {

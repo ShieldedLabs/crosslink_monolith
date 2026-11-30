@@ -2071,12 +2071,7 @@ fn bond_info_response(
     BondInfoResponse {
         bond_txid: check::delegation::bond_txid(&bond, chain, finalized_state),
         amount: bond.amount,
-        status: match status {
-            BondStatus::Active => 0,
-            BondStatus::Unbonding { .. } => 1,
-            BondStatus::Withdrawn { .. } => 2,
-            BondStatus::Burned => 3,
-        },
+        status,
         last_action_height: match status {
             BondStatus::Active | BondStatus::Burned => bond.created_at.height,
             BondStatus::Unbonding { unbonded_at } => unbonded_at.height,

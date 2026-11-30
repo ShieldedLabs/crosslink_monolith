@@ -2221,14 +2221,14 @@ pub(crate) async fn handle_instr(
             .await;
             let (holds, message) = match answer {
                 Ok(Ok(StateResponse::BondInfo(info))) => {
-                    let actual_status = info.as_ref().map_or(TF_BOND_ABSENT, |info| u64::from(info.status));
+                    let actual_status = info.as_ref().map_or(TF_BOND_ABSENT, |info| u64::from(info.status.code()));
                     let actual_amount = info.as_ref().map(|info| u64::from(info.amount));
                     let status_holds = status == TEST_STAKE_IGNORED || status == actual_status;
                     let amount_holds = amount == TEST_STAKE_IGNORED || actual_amount == Some(amount);
                     let actual = match &info {
                         Some(info) => format!(
                             "status {} amount {} (last action at {}, target {})",
-                            info.status,
+                            info.status.code(),
                             u64::from(info.amount),
                             info.last_action_height.0,
                             info.target_finalizer,
@@ -2527,12 +2527,7 @@ async fn staking_replay_matches(internal_handle: &TFLServiceHandle) -> (bool, St
 
     let mut differences = Vec::new();
     for (key, (bond, status)) in &replay.delegation_bonds {
-        let replayed_status: u8 = match status {
-            BondStatusInChain::Active => 0,
-            BondStatusInChain::Unbonding { .. } => 1,
-            BondStatusInChain::Withdrawn { .. } => 2,
-            BondStatusInChain::Burned => 3,
-        };
+        let replayed_status = zebra_state::BondStatus::from(*status).code();
         let replayed_bond_txid = bond.current_bond_txid(|created_at| {
             zcash_primitives::bft::BondTxid::from(blocks[created_at.height.0 as usize].transactions[created_at.index.as_usize()].hash())
         });
@@ -2540,7 +2535,7 @@ async fn staking_replay_matches(internal_handle: &TFLServiceHandle) -> (bool, St
         match answer {
             Ok(Ok(StateResponse::BondInfo(Some(info)))) => {
                 if info.amount != bond.amount
-                    || info.status != replayed_status
+                    || info.status.code() != replayed_status
                     || info.target_finalizer != bond.target_finalizer
                     || info.bond_txid != replayed_bond_txid
                 {
@@ -2550,7 +2545,7 @@ async fn staking_replay_matches(internal_handle: &TFLServiceHandle) -> (bool, St
                         u64::from(bond.amount),
                         hex32(&replayed_bond_txid.0),
                         u64::from(info.amount),
-                        info.status,
+                        info.status.code(),
                         hex32(&info.bond_txid.0)
                     ));
                 }

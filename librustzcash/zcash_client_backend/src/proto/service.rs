@@ -213,7 +213,7 @@ pub struct BondInfoResponse {
     /// Bond amount in zatoshis
     #[prost(uint64, tag = "1")]
     pub amount: u64,
-    /// 0 = Active, 1 = Unbonding, 2 = Withdrawn
+    /// 0 = Active, 1 = Unbonding, 2 = Withdrawn, 3 = Burned
     #[prost(uint32, tag = "2")]
     pub status: u32,
     /// Block height of last staking action on this bond
