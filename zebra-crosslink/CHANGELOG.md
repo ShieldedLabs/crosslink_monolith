@@ -35,6 +35,10 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 
 ### Changed
 
+- `wallet_staking_action` returns a JSON object, `{"txid", "kind", "bond_key"}`, and
+  `wallet_basic_send` returns `{"txid"}`, in place of strings that were not valid JSON. Txids
+  and bond keys are byte-reversed hex, as `wallet_staking_positions` shows them
+  ([#312](https://github.com/ShieldedLabs/crosslink_monolith/issues/312)).
 - Chain synchronization now downloads a peer's only unknown block hash from a short
   `FindBlocks` response, allowing nodes near the chain tip to continue advancing
   ([#11165](https://github.com/ZcashFoundation/zebra/pull/11165)).

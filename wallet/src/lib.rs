@@ -50,7 +50,7 @@ use zcash_note_encryption::{try_compact_note_decryption, try_note_decryption, tr
 pub use zcash_primitives::bft;
 pub use zcash_primitives::block::BlockHeader;
 pub use bft::{FinalizerRecencyStatus, TFLRecencyStatus, PubKeyID, ScanBond};
-use bft::{BondKey, BondSalt, BondTxid};
+use bft::{BondKey, BondSalt, BondTxid, WalletSendReply, WalletStakingActionReply};
 use zcash_primitives::transaction::builder::{self, BuildConfig, Builder as TxBuilder, BuildResult as TxBuildResult};
 use zcash_transparent::bundle::TxOut;
 use zcash_primitives::transaction::fees::{
@@ -121,10 +121,10 @@ pub static FAUCET_REQUEST: Mutex<Option<FaucetRequestClosure>> = Mutex::new(None
 pub static USER_UFVK_STRING: Mutex<Option<String>> = Mutex::new(None);
 pub static GUI_ENABLE_MINE: Mutex<bool> = Mutex::new(true);
 
-pub static STAKING_STAGE: Mutex<Option<(StakingActionRequest, tokio::sync::oneshot::Sender<Result<String, String>>)>> = Mutex::new(None);
+pub static STAKING_STAGE: Mutex<Option<(StakingActionRequest, tokio::sync::oneshot::Sender<Result<WalletStakingActionReply, String>>)>> = Mutex::new(None);
 
 /// Staged basic send requested over RPC: (value in zatoshis, unified address string, result channel).
-pub static BASIC_SEND_STAGE: Mutex<Option<(u64, String, tokio::sync::oneshot::Sender<Result<String, String>>)>> = Mutex::new(None);
+pub static BASIC_SEND_STAGE: Mutex<Option<(u64, String, tokio::sync::oneshot::Sender<Result<WalletSendReply, String>>)>> = Mutex::new(None);
 
 /// Explicit, user-approved RPC consolidation. Returns the submitted transaction id.
 pub static MERGE_NOTES_STAGE: Mutex<Option<tokio::sync::oneshot::Sender<Result<String, String>>>> = Mutex::new(None);
@@ -148,12 +148,12 @@ fn take_ready_staged_merge_notes(merge_in_progress: bool, awaiting_confirmations
 
 /// Takes the staged RPC staking request for the wallet to build, unless its caller has gone (an RPC
 /// client that timed out): nobody would be told about it, and the caller may well have sent it again.
-pub fn take_staged_staking_action() -> Option<(StakingActionRequest, tokio::sync::oneshot::Sender<Result<String, String>>)> {
+pub fn take_staged_staking_action() -> Option<(StakingActionRequest, tokio::sync::oneshot::Sender<Result<WalletStakingActionReply, String>>)> {
     STAKING_STAGE.lock().unwrap().take().filter(|(_, sender)| !sender.is_closed())
 }
 
 /// Takes the staged RPC send for the wallet to build, unless its caller has gone, as with staking.
-pub fn take_staged_basic_send() -> Option<(u64, String, tokio::sync::oneshot::Sender<Result<String, String>>)> {
+pub fn take_staged_basic_send() -> Option<(u64, String, tokio::sync::oneshot::Sender<Result<WalletSendReply, String>>)> {
     BASIC_SEND_STAGE.lock().unwrap().take().filter(|(_, _, sender)| !sender.is_closed())
 }
 
@@ -4225,8 +4225,8 @@ pub async fn wallet_main(wallet_state: Arc<Mutex<WalletState>>) {
     let mut merge_sender: Option<tokio::sync::oneshot::Sender<Result<String, String>>> = None;
     let mut merge_txid: Option<TxId> = None;
 
-    let mut rpc_stake: Option<(ProposedTx, tokio::sync::oneshot::Sender<Result<String, String>>)> = None;
-    let mut rpc_send:  Option<(ProposedTx, tokio::sync::oneshot::Sender<Result<String, String>>)> = None;
+    let mut rpc_stake: Option<(ProposedTx, tokio::sync::oneshot::Sender<Result<WalletStakingActionReply, String>>)> = None;
+    let mut rpc_send:  Option<(ProposedTx, tokio::sync::oneshot::Sender<Result<WalletSendReply, String>>)> = None;
 
     let mut wallet_state_push_time = Instant::now();
 
@@ -5790,12 +5790,14 @@ pub async fn wallet_main(wallet_state: Arc<Mutex<WalletState>>) {
                         rpc_stake = None;
                     }
                     BlockHeight::SENT => {
-                        let res = if let Some(staking_action) = tx_progress.staking_action {
-                            format!("{{ \"txid\": {}, \"staking_action\": {} }}", tx_progress.txid, staking_action)
-                        } else {
-                            format!("{{ \"txid\": {} }}", tx_progress.txid)
+                        // Every staking request builds a transaction that carries its action. If one
+                        // somehow doesn't, it was still sent: answer with its txid, not a failure a
+                        // caller might retry.
+                        let reply = match &tx_progress.staking_action {
+                            Some(staking_action) => WalletStakingActionReply::new(tx_progress.txid, staking_action),
+                            None => WalletStakingActionReply::without_action(tx_progress.txid),
                         };
-                        sender.send(Ok(res));
+                        sender.send(Ok(reply));
                         rpc_stake = None;
                     }
 
@@ -5813,7 +5815,7 @@ pub async fn wallet_main(wallet_state: Arc<Mutex<WalletState>>) {
                         let _ = sender.send(Err(format!("Send transaction failed: {:?}", tx_progress.status)));
                     }
                     BlockHeight::SENT => {
-                        let _ = sender.send(Ok(format!("{{ \"txid\": {} }}", tx_progress.txid)));
+                        let _ = sender.send(Ok(WalletSendReply { txid: tx_progress.txid }));
                     }
 
                     _ => {

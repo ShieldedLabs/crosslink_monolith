@@ -118,6 +118,42 @@ fn kat_json_tfl_recency_status() {
     assert_eq!(serde_json::to_string(&status).unwrap(), r#"{"now_utc":1700000000,"my_height":42,"my_round":1,"my_step":2,"my_locked_round":-1,"my_valid_round":0,"finalizer_statuses":[["0101010101010101010101010101010101010101010101010101010101010101",{"no_yes_votes_in_my_height":[[1,2],[3,4]],"highest_round_vote":1,"last_seen_new_info_utc":1699999999,"last_direct_connection_utc":1699999998}]],"parked_decision_height":41,"bft_restores":1,"tenderlink_held":false,"conflicting_quorums":1,"conflicts":[{"height":9,"stored":"2222222222222222222222222222222222222222222222222222222222222222","other":"3333333333333333333333333333333333333333333333333333333333333333","seen_as":"a fetched decision is for","other_signers":["4444444444444444444444444444444444444444444444444444444444444444"]}]}"#);
 }
 
+/// `wallet_staking_action` and `wallet_basic_send`: JSON objects, the txid byte-reversed as txids
+/// are shown, the kind by name, and the bond key as `wallet_staking_positions` shows its `pk`.
+#[test]
+fn kat_json_wallet_replies() {
+    use zcash_primitives::bft::{BondKey, BondSignature, WalletSendReply, WalletStakingActionReply};
+    use zcash_primitives::transaction::StakingAction;
+
+    let txid = TxId::from_bytes(std::array::from_fn(|i| 0x20 + i as u8));
+    let bond_key = BondKey(std::array::from_fn(|i| i as u8));
+    let unbond = StakingAction::BeginDelegationUnbonding { unique_pubkey: bond_key, signature: BondSignature::NIL, spends: None };
+    assert_eq!(serde_json::to_string(&WalletStakingActionReply::new(txid, &unbond)).unwrap(), r#"{"txid":"3f3e3d3c3b3a393837363534333231302f2e2d2c2b2a29282726252423222120","kind":"BeginDelegationUnbonding","bond_key":"1f1e1d1c1b1a191817161514131211100f0e0d0c0b0a09080706050403020100"}"#);
+    assert_eq!(serde_json::to_string(&WalletSendReply { txid }).unwrap(), r#"{"txid":"3f3e3d3c3b3a393837363534333231302f2e2d2c2b2a29282726252423222120"}"#);
+
+    // The bond key reads back as the key `wallet_staking_positions` would list.
+    let reply = serde_json::to_value(WalletStakingActionReply::new(txid, &unbond)).unwrap();
+    let position = serde_json::to_value(ScanBond { pk: bond_key, initial_val: 1, create_height: 1, create_txid: txid }).unwrap();
+    assert_eq!(reply["bond_key"], position["pk"]);
+    assert_eq!(reply["txid"], position["create_txid"]);
+
+    // Every kind the wallet can send, by name.
+    use zcash_primitives::transaction::StakingActionKind::*;
+    for (kind, name) in [
+        (CreateNewDelegationBond, "CreateNewDelegationBond"),
+        (BeginDelegationUnbonding, "BeginDelegationUnbonding"),
+        (WithdrawDelegationBond, "WithdrawDelegationBond"),
+        (RetargetDelegationBond, "RetargetDelegationBond"),
+        (ConvertFinalizerRewardToDelegationBond, "ConvertFinalizerRewardToDelegationBond"),
+    ] {
+        let reply = WalletStakingActionReply { txid, kind: Some(kind), bond_key: Some(bond_key) };
+        assert_eq!(serde_json::to_value(reply).unwrap()["kind"], name);
+    }
+    // A sent transaction that somehow carries no action still answers with its txid alone.
+    let txid_only = serde_json::to_value(WalletStakingActionReply::without_action(txid)).unwrap();
+    assert_eq!(txid_only, serde_json::json!({ "txid": serde_json::to_value(WalletSendReply { txid }).unwrap()["txid"] }));
+}
+
 /// The bond object each `wallet_staking_positions` entry is built from (before it adds
 /// `latest_val`): keys and txid as reversed-hex strings.
 #[test]

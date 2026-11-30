@@ -1714,6 +1714,43 @@ pub struct WalletSpendableFunds {
     pub tip_height: u32,
 }
 
+/// What `wallet_basic_send` answers once the wallet has sent the transaction.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct WalletSendReply {
+    /// Byte-reversed hex in JSON, as a txid is shown.
+    #[serde(with = "serde_as::txid_reversed_hex")]
+    pub txid: zcash_protocol::TxId,
+}
+
+/// What `wallet_staking_action` answers once the wallet has sent the action's transaction: the
+/// bond key is what the next action on the bond names.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct WalletStakingActionReply {
+    /// Byte-reversed hex in JSON, as a txid is shown.
+    #[serde(with = "serde_as::txid_reversed_hex")]
+    pub txid: zcash_protocol::TxId,
+    /// The action's kind by name, such as `CreateNewDelegationBond`. Absent only if the sent
+    /// transaction somehow carries no action; it was still sent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<crate::transaction::StakingActionKind>,
+    /// The bond the action created or acted on, as `wallet_staking_positions` shows it as `pk`.
+    /// Absent exactly when `kind` is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bond_key: Option<BondKey>,
+}
+impl WalletStakingActionReply {
+    /// The reply for `action`, sent in the transaction `txid`.
+    pub fn new(txid: zcash_protocol::TxId, action: &crate::transaction::StakingAction) -> Self {
+        Self { txid, kind: Some(action.kind()), bond_key: Some(action.bond_key()) }
+    }
+
+    /// The reply for a sent transaction that carries no staking action: only its txid. Not
+    /// reported as a failure, since the transaction was sent and a retry could act twice.
+    pub fn without_action(txid: zcash_protocol::TxId) -> Self {
+        Self { txid, kind: None, bond_key: None }
+    }
+}
+
 /// Wallet staking positions. The u64 paired with each bond is its last-observed on-chain
 /// value in zats, incl. accumulated rewards (initial_val until refreshed).
 /// Withdrawable bonds are no longer targeted at a finalizer, so they are a flat list.

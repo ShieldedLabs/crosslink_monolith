@@ -97,7 +97,7 @@ use zebra_state::{
     AnyTx, HashOrHeight, OutputLocation, ReadRequest, ReadResponse, ReadState as ReadStateService,
     State as StateService, TransactionLocation,
 };
-use zebra_state::crosslink::{TFLBlockFinality, TFLServiceRequest, TFLServiceResponse};
+use zebra_state::crosslink::{TFLBlockFinality, TFLServiceRequest, TFLServiceResponse, WalletSendReply, WalletStakingActionReply};
 
 use crate::{
     client::TransactionTemplate,
@@ -620,9 +620,13 @@ pub trait Rpc {
     #[method(name = "get_wallet_ufvk")]
     async fn get_wallet_ufvk(&self) -> Option<String>;
 
-    /// Send a staking action from the given wallet
+    /// Send a staking action from the given wallet. Blocks until the transaction is built and
+    /// submitted, then returns an object:
+    /// `{"txid": "<hex>", "kind": "<action kind, e.g. CreateNewDelegationBond>", "bond_key": "<hex>"}`.
+    /// The txid is byte-reversed hex, as txids are shown, and `bond_key` is the bond's key in the
+    /// form `wallet_staking_positions` shows as `pk` and the next action on the bond takes.
     #[method(name = "wallet_staking_action")]
-    async fn wallet_staking_action(&self, staking_action: StakingActionParam) -> Result<String>;
+    async fn wallet_staking_action(&self, staking_action: StakingActionParam) -> Result<WalletStakingActionReply>;
 
     /// Get all staking positions for the wallet: active bonds grouped by target
     /// finalizer, withdrawable bonds as a flat list
@@ -645,7 +649,8 @@ pub trait Rpc {
     #[method(name = "wallet_spendable_funds")]
     async fn wallet_spendable_funds(&self) -> Result<serde_json::Value>;
 
-    /// Send `value_zats` zatoshis from the wallet to a unified address, returning the txid.
+    /// Send `value_zats` zatoshis from the wallet to a unified address, returning
+    /// `{"txid": "<hex>"}` with the txid byte-reversed, as txids are shown.
     ///
     /// Unlike the GUI's send buttons the value is not quantized; it is an exact zatoshi amount.
     /// Blocks until the transaction is built and submitted.
@@ -657,7 +662,7 @@ pub trait Rpc {
     /// http://127.0.0.1:8232
     /// ```
     #[method(name = "wallet_basic_send")]
-    async fn wallet_basic_send(&self, value_zats: u64, dst_address: String) -> Result<String>;
+    async fn wallet_basic_send(&self, value_zats: u64, dst_address: String) -> Result<WalletSendReply>;
 
     /// Explicitly merge up to 20 eligible shielded notes into one note owned by this wallet.
     /// Pays a network fee and returns the submitted transaction id. The merged note needs
@@ -2447,7 +2452,7 @@ where
         }
     }
 
-    async fn wallet_staking_action(&self, staking_action: StakingActionParam) -> Result<String> {
+    async fn wallet_staking_action(&self, staking_action: StakingActionParam) -> Result<WalletStakingActionReply> {
         let res = self
             .tfl_service
             .clone()
@@ -2540,7 +2545,7 @@ where
         }
     }
 
-    async fn wallet_basic_send(&self, value_zats: u64, dst_address: String) -> Result<String> {
+    async fn wallet_basic_send(&self, value_zats: u64, dst_address: String) -> Result<WalletSendReply> {
         let res = self
             .tfl_service
             .clone()

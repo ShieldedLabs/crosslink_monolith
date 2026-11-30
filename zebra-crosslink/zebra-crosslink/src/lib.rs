@@ -1045,21 +1045,47 @@ mod wallet_rpc_tests {
         }
     }
 
-    fn wallet_take(kind: usize) -> Option<(u64, tokio::sync::oneshot::Sender<Result<String, String>>)> {
+    // The txid the wallet answers request `id` with, so each answer can be traced to its request.
+    fn txid_for(id: u64) -> zcash_primitives::transaction::TxId {
+        let mut txid = [0u8; 32];
+        txid[..8].copy_from_slice(&id.to_le_bytes());
+        zcash_primitives::transaction::TxId::from_bytes(txid)
+    }
+
+    // The request's id and what answers its caller, as the wallet loop answers it: a stake with
+    // the action's reply, a send with the txid's.
+    type WalletAnswerer = Box<dyn FnOnce(u64) + Send>;
+    fn wallet_take(kind: usize) -> Option<(u64, WalletAnswerer)> {
         if kind == 0 {
             wallet::take_staged_staking_action().map(|(request, sender)| match request {
-                StakingActionRequest::BeginDelegationUnbonding { bond_key } => (u64::from_le_bytes(bond_key.0[..8].try_into().unwrap()), sender),
+                StakingActionRequest::BeginDelegationUnbonding { bond_key } => {
+                    let answer: WalletAnswerer = Box::new(move |id| {
+                        let _ = sender.send(Ok(zebra_state::crosslink::WalletStakingActionReply {
+                            txid: txid_for(id),
+                            kind: Some(zcash_primitives::transaction::StakingActionKind::BeginDelegationUnbonding),
+                            bond_key: Some(bond_key),
+                        }));
+                    });
+                    (u64::from_le_bytes(bond_key.0[..8].try_into().unwrap()), answer)
+                }
                 other => panic!("the wallet took a request no caller made: {other:?}"),
             })
         } else {
-            wallet::take_staged_basic_send().map(|(value_zats, _, sender)| (value_zats, sender))
+            wallet::take_staged_basic_send().map(|(value_zats, _, sender)| {
+                let answer: WalletAnswerer = Box::new(move |id| {
+                    let _ = sender.send(Ok(zebra_state::crosslink::WalletSendReply { txid: txid_for(id) }));
+                });
+                (value_zats, answer)
+            })
         }
     }
 
-    // What the RPC answered, if it has: Ok(the wallet's answer) or Err(the refusal).
-    fn wallet_answer(kind: usize, answer: Answer) -> Result<Result<String, String>, String> {
+    // What the RPC answered, if it has: Ok(the txid the wallet answered with, or its error) or
+    // Err(the refusal).
+    fn wallet_answer(kind: usize, answer: Answer) -> Result<Result<zcash_primitives::transaction::TxId, String>, String> {
         match (kind, answer) {
-            (0, Ok(TFLServiceResponse::WalletStakingAction(result))) | (1, Ok(TFLServiceResponse::WalletBasicSend(result))) => Ok(result),
+            (0, Ok(TFLServiceResponse::WalletStakingAction(result))) => Ok(result.map(|reply| reply.txid)),
+            (1, Ok(TFLServiceResponse::WalletBasicSend(result))) => Ok(result.map(|reply| reply.txid)),
             (_, Err(TFLServiceError::Misc(msg))) => Err(msg),
             (kind, other) => panic!("kind {kind} got {other:?}"),
         }
@@ -1124,7 +1150,7 @@ mod wallet_rpc_tests {
             let mut callers: Vec<(usize, u64, Caller, tokio::task::JoinHandle<Answer>)> = Vec::new();
             let mut staged: [Option<u64>; 2] = [None, None];
             let mut stage_holds_a_gone_caller = [false; 2];
-            let mut taken: Vec<(usize, u64, tokio::sync::oneshot::Sender<Result<String, String>>)> = Vec::new();
+            let mut taken: Vec<(usize, u64, WalletAnswerer)> = Vec::new();
             let mut log = Vec::new();
 
             for _ in 0..rng.gen_range(1..60) {
@@ -1184,16 +1210,16 @@ mod wallet_rpc_tests {
                         }
                     }
                     8..=9 if !taken.is_empty() => {
-                        let (kind, id, sender) = taken.swap_remove(rng.gen_range(0..taken.len()));
+                        let (kind, id, answer) = taken.swap_remove(rng.gen_range(0..taken.len()));
                         log.push(format!("wallet answers #{id}"));
-                        let _ = sender.send(Ok(format!("txid {id}")));
+                        answer(id);
                         settle().await;
                         let case = format!("seed {seed} case {case_i}: {log:?}");
                         let caller = callers.iter_mut().find(|c| c.1 == id).unwrap();
                         if caller.2 == Caller::TakenByWallet {
                             assert!(caller.3.is_finished(), "{case}: the caller did not get the wallet's answer");
                             let answer = wallet_answer(kind, (&mut caller.3).await.unwrap()).expect(&case);
-                            assert_eq!(answer, Ok(format!("txid {id}")), "{case}");
+                            assert_eq!(answer, Ok(txid_for(id)), "{case}");
                             if staged[kind].is_some() { answered_late += 1; }
                             caller.2 = Caller::Done;
                             answered += 1;

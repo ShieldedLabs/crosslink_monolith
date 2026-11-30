@@ -10,6 +10,10 @@ workspace.
 
 ## [Unreleased]
 
+### Added
+- `bft::WalletSendReply` and `bft::WalletStakingActionReply`, the JSON objects the
+  `wallet_basic_send` and `wallet_staking_action` RPCs return.
+
 ### Fixed
 - `bft::ScanInfo` omits the viewing key from debug output without changing serialization.
 - `bft::SlashForkConfig` config parsing now also accepts verified 134-character
