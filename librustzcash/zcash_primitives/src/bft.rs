@@ -287,7 +287,7 @@ impl BftBlock {
         // serializes the corrected 0-based height directly.
         let serialized_height = if self.version < 2 { self.height.0 + 1 } else { self.height.0 };
         writer.write_u32::<LittleEndian>(serialized_height)?;
-        let _ = self.previous_block_fat_ptr.zcash_serialize(&mut writer);
+        self.previous_block_fat_ptr.zcash_serialize(&mut writer)?;
         // The former `finalization_candidate_height` field was always 0 and has been
         // removed. Keep its 4-byte slot, written as zero, so v1 block bytes — and thus
         // hashes and finalizer signatures — are byte-for-byte identical to before.
