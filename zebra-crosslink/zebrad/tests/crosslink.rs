@@ -84,7 +84,7 @@ pub fn test_start() {
             // A finalizer identity the test knows, so a scenario can bond to the node and the BFT
             // instructions can find it on the roster.
             if base.crosslink.explicit_bft_key_seed.is_none() {
-                base.crosslink.explicit_bft_key_seed = Some(zebra_crosslink::test_format::TEST_NODE_FINALIZER_SEED.to_string());
+                base.crosslink.explicit_bft_key_seed = Some(zebra_state::RedactedString::from(zebra_crosslink::test_format::TEST_NODE_FINALIZER_SEED));
             }
             base.state.ephemeral = true;
             if let Some(dir) = zebra_crosslink::test_format::test_life_dir() {

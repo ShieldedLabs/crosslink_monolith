@@ -2619,7 +2619,7 @@ fn roster_index(roster: &[tenderlink::SortedRosterMember], key: &ed25519_zebra::
 }
 
 fn node_roster_index(internal_handle: &TFLServiceHandle, view: &tenderlink::EngineView) -> Option<usize> {
-    let seed = internal_handle.config.explicit_bft_key_seed.as_deref().unwrap_or(TEST_NODE_FINALIZER_SEED);
+    let seed = internal_handle.config.explicit_bft_key_seed.as_ref().map_or(TEST_NODE_FINALIZER_SEED, zebra_state::RedactedString::as_str);
     roster_index(&view.roster, &finalizer_key_from_seed(seed.as_bytes()).0)
 }
 
@@ -3769,7 +3769,7 @@ pub(crate) async fn instr_reader(internal_handle: TFLServiceHandle) {
 
     *TEST_INSTRS.lock().unwrap() = tf.instrs.clone();
     *TEST_NODE_BFT_SEED.lock().unwrap() =
-        Some(internal_handle.config.explicit_bft_key_seed.clone().unwrap_or_else(|| TEST_NODE_FINALIZER_SEED.to_string()));
+        Some(internal_handle.config.explicit_bft_key_seed.as_ref().map_or(TEST_NODE_FINALIZER_SEED, zebra_state::RedactedString::as_str).to_string());
     resume_life();
 
     let params = internal_handle.params;

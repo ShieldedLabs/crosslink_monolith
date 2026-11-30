@@ -183,8 +183,9 @@ pub mod config {
         /// internally, or the public IP address if using externally.
         pub public_address: Option<String>,
         /// Development only, due for removal: derive the finalizer key from this string instead
-        /// of `secret.seed`.
-        pub explicit_bft_key_seed: Option<String>,
+        /// of `secret.seed`. It is the finalizer's signing secret, so it is redacted from `Debug`
+        /// output, which logs print the whole config with.
+        pub explicit_bft_key_seed: Option<zebra_state::RedactedString>,
         /// Ignored (a warning is logged if set). BFT runs over the node's own connections, on its
         /// key and port, seeded from `state.network_initial_peers`. Kept so older configs load.
         pub bft_peers: Vec<String>,
