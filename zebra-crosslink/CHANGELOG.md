@@ -43,6 +43,9 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 
 ### Fixed
 
+- Routine duplicate-block drops and cancellation of redundant block requests now log at DEBUG
+  rather than WARN, so they no longer overwrite `getinfo.errors`. Block handling is unchanged
+  ([#447](https://github.com/ShieldedLabs/crosslink_monolith/issues/447)).
 - Crosslink's serialized PoW block response cache now defaults to a 32 MiB payload limit,
   configurable with `network_serialized_block_cache_bytes` in `[state]`. Second-chance
   eviction favours reused blocks over one-off requests. Zero disables caching; blocks larger
