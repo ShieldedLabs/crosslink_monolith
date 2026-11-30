@@ -6335,16 +6335,15 @@ mod tests {
     }
 
     /// Random wallets salted with dust: notes worth 1 zat, exactly the marginal fee, just above
-    /// it, and ordinary amounts, with duplicates. Selection runs the way `send_zats_no_insert`
-    /// spends Ironwood notes, under the ZIP-317 fee for a payment plus change.
+    /// it, and ordinary amounts, with duplicates. `spend_order` keeps every note worth more than
+    /// the marginal fee, largest first.
     #[test]
     fn spend_order_resists_dust() {
         use rand_chacha::ChaCha20Rng;
         let fee_unit = zip317::MARGINAL_FEE.into_u64();
-        let fee = |spends: usize| fee_unit * spends.max(2) as u64;
-        let mut rng = ChaCha20Rng::seed_from_u64(290);
-        let mut hit_cap = 0;
-        let mut paid = 0;
+        let seed: u64 = std::env::var("WALLET_FUZZ_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or_else(|| thread_rng().gen());
+        println!("spend_order_resists_dust seed {seed} (rerun with WALLET_FUZZ_SEED={seed})");
+        let mut rng = ChaCha20Rng::seed_from_u64(seed);
         for _ in 0..20_000 {
             let n = rng.gen_range(0..400);
             let values: Vec<u64> = (0..n).map(|_| match rng.gen_range(0..6) {
@@ -6364,36 +6363,111 @@ mod tests {
             eligible.sort();
             assert_eq!(sorted, eligible);
             assert!(order.windows(2).all(|w| values[w[0]] >= values[w[1]]));
+            assert!(order.windows(2).all(|w| values[w[0]] > values[w[1]] || w[0] < w[1]), "ties keep wallet order");
+        }
+        assert!(MAX_IRONWOOD_SPENDS * 3_156 < 100_000 - 10_000);
+    }
 
-            let top: Vec<u64> = order.iter().map(|&i| values[i]).collect();
-            let best = |k: usize| top[..k].iter().sum::<u64>();
-            let max_k = top.len().min(MAX_IRONWOOD_SPENDS);
-            let target = match rng.gen_range(0..3) {
-                0 if max_k > 0 => best(rng.gen_range(1..=max_k)),
-                1 => best(top.len()),
-                _ => rng.gen_range(0..2_000_000_000),
+    /// Random wallets through the real Ironwood send path (`send_zats_no_insert`): notes of random
+    /// value salted with dust, some too new to spend, some with no known tree position, some
+    /// reserved by an earlier preparation, and a random amount, often at the edge of what the
+    /// wallet can pay. The send succeeds exactly when the quote says it can. A send spends the
+    /// eligible notes in `spend_order`, as few as cover the amount and the builder's own fee, at
+    /// most `MAX_IRONWOOD_SPENDS`; a refused one reserves nothing, and no choice of notes would
+    /// have paid it.
+    #[tokio::test]
+    async fn ironwood_send_spends_the_fewest_largest_eligible_notes() {
+        use rand_chacha::ChaCha20Rng;
+        let fee_unit = zip317::MARGINAL_FEE.into_u64();
+        let seed: u64 = std::env::var("WALLET_FUZZ_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or_else(|| thread_rng().gen());
+        println!("ironwood_send_spends_the_fewest_largest_eligible_notes seed {seed} (rerun with WALLET_FUZZ_SEED={seed})");
+        let mut rng = ChaCha20Rng::seed_from_u64(seed);
+        let mut client = CompactTxStreamerClient::new(Endpoint::from_static("http://127.0.0.1:1").connect_lazy());
+        let (mut paid, mut refused, mut hit_cap, mut passed_over, mut exact) = (0, 0, 0, 0, 0);
+        for _ in 0..100 {
+            let n = match rng.gen_range(0..4) { 0 => rng.gen_range(0..4), 1 => rng.gen_range(50..70), _ => rng.gen_range(0..45) };
+            let values: Vec<u64> = (0..n).map(|_| match rng.gen_range(0..6) {
+                0 => 1,
+                1 => fee_unit,
+                2 => fee_unit + rng.gen_range(1..100),
+                3 => rng.gen_range(fee_unit + 1..10 * fee_unit),
+                _ => rng.gen_range(1..1_000_000_000),
+            }).collect();
+            let (mut wallet, usk, tree, addr) = funding_fixture(&values);
+            // receive_note keeps one note per nullifier, in the order received.
+            assert_eq!(wallet.accounts[0].unspent_orchard_notes.len(), n);
+            for i in 0..n {
+                let note = &mut wallet.accounts[0].unspent_orchard_notes[i];
+                match rng.gen_range(0..12) {
+                    0 => note.recv_h = BlockHeight(rng.gen_range(99..=100)),
+                    1 => note.recv_h = BlockHeight::MEMPOOL,
+                    2 => note.position = unknown_tree_position(),
+                    3 => { let nf = note.nf; wallet.reserved_orchard_nfs.push(nf); }
+                    _ => {}
+                }
+            }
+            let eligible = wallet.ironwood_values();
+            for (i, note) in wallet.accounts[0].unspent_orchard_notes.iter().enumerate() {
+                let spendable = note.recv_h.confirmations(wallet.confirmations_tip()) >= SPENDABLE_CONFIRMATIONS
+                    && note.position != unknown_tree_position() && !wallet.reserved_orchard_nfs.contains(&note.nf);
+                assert_eq!(eligible[i], if spendable { values[i] } else { 0 });
+                passed_over += (!spendable && values[i] > fee_unit) as usize;
+            }
+
+            let order = spend_order(&eligible);
+            let best = |k: usize| order[..k].iter().map(|&i| eligible[i]).sum::<u64>();
+            let max_k = order.len().min(MAX_IRONWOOD_SPENDS);
+            let fee = |k: usize| ironwood_fee(k, 2, false);
+            let amount = match rng.gen_range(0..4) {
+                0 if max_k > 0 => {
+                    let k = rng.gen_range(1..=max_k);
+                    (best(k).saturating_sub(fee(k)) as i64 + rng.gen_range(-2..=2)).max(1) as u64
+                }
+                1 => best(max_k).saturating_sub(fee(max_k)).max(1),
+                2 => rng.gen_range(1..=fee_unit * 3),
+                _ => rng.gen_range(1..4_000_000_000),
             };
 
-            let mut spent = 0;
-            let mut total = 0;
-            for &i in &order {
-                if spent >= MAX_IRONWOOD_SPENDS { break; }
-                spent += 1;
-                total += values[i];
-                if total >= target + fee(spent) { break; }
-            }
-
-            assert!(spent <= MAX_IRONWOOD_SPENDS);
-            assert!(spent * 3_156 < 100_000 - 10_000);
-            if total >= target + fee(spent) {
-                paid += 1;
-            } else {
+            let quote = wallet.funding(amount, false);
+            let reserved_before = wallet.reserved_orchard_nfs.clone();
+            let mut tx = ProposedTx::EMPTY;
+            let result = wallet.send_ironwood_to_ironwood_zats(TEST_NETWORK, &mut tx, &mut client, &usk, amount, &tree, addr, MemoBytes::empty());
+            let what = format!("seed {seed}: {n} notes, amount {amount}, eligible {:?}", order.iter().map(|&i| eligible[i]).collect::<Vec<_>>());
+            assert_eq!(result.is_ok(), quote.can_fund, "{what}: {result:?} {quote:?}");
+            let Ok(()) = result else {
+                assert_eq!(wallet.reserved_orchard_nfs, reserved_before, "{what}: a refused send reserved notes");
                 // Fee depends only on the input count, so the largest k notes are the best k.
-                assert!((1..=max_k).all(|k| best(k) < target + fee(k)));
-                hit_cap += (spent == MAX_IRONWOOD_SPENDS) as usize;
-            }
+                assert!((1..=max_k).all(|k| best(k) < amount + fee(k)), "{what}: refused a payable send");
+                refused += 1;
+                hit_cap += (order.len() > MAX_IRONWOOD_SPENDS) as usize;
+                continue;
+            };
+
+            let prep = tx.prep.as_ref().unwrap();
+            let notes = &wallet.accounts[0].unspent_orchard_notes;
+            let spent: Vec<usize> = prep.o_inputs.iter()
+                .map(|spend| notes.iter().position(|note| note.nf == spend.note.nf).expect("spends a wallet note"))
+                .collect();
+            let k = spent.len();
+            assert!(k >= 1 && k <= MAX_IRONWOOD_SPENDS, "{what}: {k} inputs");
+            assert_eq!(spent[..], order[..k], "{what}: not the largest eligible notes in order");
+            let actual_fee = prepared_ironwood_builder_fee(prep);
+            assert_eq!(actual_fee, prep.fee_required().unwrap().into_u64(), "{what}");
+            assert_eq!(actual_fee, quote.fee_zats, "{what}: the quote priced a different fee");
+            assert!(best(k) >= amount + actual_fee, "{what}: underfunded");
+            assert!(k == 1 || best(k - 1) < amount + fee(k - 1), "{what}: one input fewer would have paid");
+            let output_total: u64 = prep.o_outputs.iter().map(|output| output.zats.into_u64()).sum();
+            assert_eq!(best(k), output_total + actual_fee, "{what}: inputs, outputs and fee do not balance");
+            assert_eq!(prep.o_outputs[0].zats.into_u64(), amount);
+            for &i in &spent { assert!(wallet.reserved_orchard_nfs.contains(&notes[i].nf), "{what}: an input is not reserved"); }
+            assert_eq!(wallet.reserved_orchard_nfs.len(), reserved_before.len() + k);
+            paid += 1;
+            hit_cap += (k == MAX_IRONWOOD_SPENDS) as usize;
+            exact += (prep.o_outputs.len() == 1) as usize;
         }
-        assert!(paid > 1_000 && hit_cap > 1_000, "paid {paid}, hit the cap {hit_cap}");
+        println!("paid {paid}, refused {refused}, hit the cap {hit_cap}, passed over {passed_over}, exact {exact}");
+        assert!(paid > 20 && refused > 8 && hit_cap > 3 && passed_over > 200 && exact > 3,
+            "paid {paid}, refused {refused}, hit the cap {hit_cap}, passed over {passed_over}, exact {exact}");
     }
     #[test]
     fn funding_planner_prices_cap_fees_and_does_not_confuse_total_balance() {

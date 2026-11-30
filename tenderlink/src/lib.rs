@@ -3786,17 +3786,7 @@ pub async fn entry_point(my_root_private_key: SigningKey,
                             return true; // keep forever if None. // @Todo: @Incomplete?
                         };
 
-                        if peer_attestation.expiry + 120 <= now {
-                            return false; // prune
-                        }
-                        if peer_attestation.issued >= peer_attestation.expiry {
-                            return false; // prune
-                        }
-                        if peer_attestation.issued + 60 > peer_attestation.expiry {
-                            return false; // prune
-                        }
-
-                        return true; // keep
+                        judge_attestation_time(peer_attestation.issued, peer_attestation.expiry, now, 120) == AttestationTime::Live
                     });
                 }
                 bft_address_map.by_key.retain(|bft_pk, map| map.len() > 0);
@@ -4066,21 +4056,18 @@ pub async fn entry_point(my_root_private_key: SigningKey,
                     // @Todo: prune attesters to only BFT PKs on a current or imminently upcoming roster
 
                     let now: u64 = chrono::Utc::now().timestamp().try_into().expect("should fit in a u64");
-                    // Expiry is judged by our clock, and senders keep gossiping an attestation
-                    // until 120 s past its expiry, so a stale one is ignored, never a fault.
-                    if peer_attestation.expiry <= now {
-                        if PRINT_PROTOCOL { println!("{ctx_str} {ANSI_YLW}PROTOCOL{ANSI_RST}: Ignoring expired peer attestation. Current time is {now}, expiry is {}.", peer_attestation.expiry); }
-                        continue;
-                    }
-                    if peer_attestation.issued >= peer_attestation.expiry {
-                        if PRINT_PROTOCOL { println!("{ctx_str} {ANSI_RED}PROTOCOL{ANSI_RST}: Peer sent invalid peer attestation: Issued after expired. Issued at {}, expiry is {}.", peer_attestation.issued, peer_attestation.expiry); }
-                        connection_keys_to_disconnect.push(connection_key);
-                        continue;
-                    }
-                    if peer_attestation.issued + 60 > peer_attestation.expiry {
-                        if PRINT_PROTOCOL { println!("{ctx_str} {ANSI_RED}PROTOCOL{ANSI_RST}: Peer sent invalid peer attestation: Expires less than 60 seconds after issued. Issued at {}, expiry is {}.", peer_attestation.issued, peer_attestation.expiry); }
-                        connection_keys_to_disconnect.push(connection_key);
-                        continue;
+                    // Senders keep gossiping an attestation until 120 s past its expiry.
+                    match judge_attestation_time(peer_attestation.issued, peer_attestation.expiry, now, 0) {
+                        AttestationTime::Live => {}
+                        AttestationTime::Stale => {
+                            if PRINT_PROTOCOL { println!("{ctx_str} {ANSI_YLW}PROTOCOL{ANSI_RST}: Ignoring expired peer attestation. Current time is {now}, expiry is {}.", peer_attestation.expiry); }
+                            continue;
+                        }
+                        AttestationTime::Malformed => {
+                            if PRINT_PROTOCOL { println!("{ctx_str} {ANSI_RED}PROTOCOL{ANSI_RST}: Peer sent invalid peer attestation: Expires less than 60 seconds after issued. Issued at {}, expiry is {}.", peer_attestation.issued, peer_attestation.expiry); }
+                            connection_keys_to_disconnect.push(connection_key);
+                            continue;
+                        }
                     }
 
                     let keyed_hash_of_one_party_signed_attestation = {
@@ -4260,20 +4247,17 @@ pub async fn entry_point(my_root_private_key: SigningKey,
                     continue;
                 }
                 let now: u64 = chrono::Utc::now().timestamp().try_into().expect("should fit in a u64");
-                // Judged by our clock, which may be skewed: ignore the attestation, keep the peer.
-                if attestation.expiry <= now {
-                    if PRINT_PROTOCOL { println!("{ctx_str} {ANSI_YLW}PROTOCOL{ANSI_RST}: Ignoring ID attestation that has already expired by our clock"); }
-                    continue;
-                }
-                if attestation.issued >= attestation.expiry {
-                    if PRINT_PROTOCOL { println!("{ctx_str} {ANSI_RED}PROTOCOL{ANSI_RST}: Peer failed ID attestation: Issued after expired"); }
-                    connection_keys_to_disconnect.push(connection_key);
-                    continue;
-                }
-                if attestation.issued + 60 > attestation.expiry {
-                    if PRINT_PROTOCOL { println!("{ctx_str} {ANSI_RED}PROTOCOL{ANSI_RST}: Peer failed ID attestation: Expires less than 60 seconds after issued"); }
-                    connection_keys_to_disconnect.push(connection_key);
-                    continue;
+                match judge_attestation_time(attestation.issued, attestation.expiry, now, 0) {
+                    AttestationTime::Live => {}
+                    AttestationTime::Stale => {
+                        if PRINT_PROTOCOL { println!("{ctx_str} {ANSI_YLW}PROTOCOL{ANSI_RST}: Ignoring ID attestation that has already expired by our clock"); }
+                        continue;
+                    }
+                    AttestationTime::Malformed => {
+                        if PRINT_PROTOCOL { println!("{ctx_str} {ANSI_RED}PROTOCOL{ANSI_RST}: Peer failed ID attestation: Expires less than 60 seconds after issued"); }
+                        connection_keys_to_disconnect.push(connection_key);
+                        continue;
+                    }
                 }
                 let keyed_hash_of_one_party_signed_attestation = {
                     // @Duplicate
@@ -4684,6 +4668,25 @@ impl SliceRead for PacketIdAttestation {
             expiry: SliceRead::read_from(buf)?,
             sig:    SliceRead::read_from(buf)?,
         })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AttestationTime { Live, Stale, Malformed }
+
+/// Judges an attestation's `issued` and `expiry` (Unix seconds, as its attester signed them) at
+/// `now` by our clock, which may be skewed from the attester's. An attestation is stale from
+/// `grace` seconds past its expiry: ignored, never its sender's fault (#272). One that lives less
+/// than 60 s is malformed, since no honest attester signs one. Both timestamps come off the wire,
+/// so the sums are checked: an overflowing `issued + 60` is malformed, an overflowing
+/// `expiry + grace` is not stale.
+pub fn judge_attestation_time(issued: u64, expiry: u64, now: u64, grace: u64) -> AttestationTime {
+    if expiry.checked_add(grace).is_some_and(|end| end <= now) {
+        AttestationTime::Stale
+    } else if issued.checked_add(60).is_none_or(|earliest| earliest > expiry) {
+        AttestationTime::Malformed
+    } else {
+        AttestationTime::Live
     }
 }
 
@@ -6743,6 +6746,48 @@ mod tests {
 
     fn gossip_fuzz_cases() -> u64 {
         std::env::var("CROSSLINK_FUZZ_CASES").map_or(8, |cases| cases.parse().expect("CROSSLINK_FUZZ_CASES is a number"))
+    }
+
+    /// Attestation times judged against exact arithmetic, with timestamps from the wire: honest
+    /// ones read by a receiver whose clock is days off the attester's, hostile ones near 0 and
+    /// u64::MAX, and every one at the boundaries. Nothing panics, no clock skew makes an honest
+    /// attestation malformed (#272), and the gossip prune's grace never makes a live one stale.
+    #[test]
+    fn attestation_time_never_faults_an_honest_attester() {
+        const DAY: u64 = 24 * 60 * 60;
+        let mut rng = SimRng::seed_from_u64(gossip_fuzz_seed());
+        let model = |issued: u64, expiry: u64, now: u64, grace: u64| {
+            let (issued, expiry, now, grace) = (issued as u128, expiry as u128, now as u128, grace as u128);
+            if expiry + grace <= now { AttestationTime::Stale }
+            else if issued + 60 > expiry { AttestationTime::Malformed }
+            else { AttestationTime::Live }
+        };
+        let near = |rng: &mut SimRng, x: u64| x.saturating_add(rng.random_range(0..200)).saturating_sub(rng.random_range(0..200));
+        let mut seen = [0usize; 3];
+        for _ in 0..gossip_fuzz_cases() * 50_000 {
+            let anchor = [0, u64::MAX, rng.random_range(1_600_000_000..2_200_000_000), rng.random()][rng.random_range(0..4)];
+            let grace = [0, 120, rng.random(), u64::MAX][rng.random_range(0..4)];
+            let honest = rng.random_bool(0.5);
+            let (issued, expiry, now) = if honest {
+                // The attester's clock signs it; the receiver's is up to three days either way.
+                let issued = rng.random_range(1_600_000_000..2_200_000_000);
+                let expiry = issued + [DAY, 60, rng.random_range(60..=7 * DAY)][rng.random_range(0..3)];
+                let skew = rng.random_range(-3 * DAY as i64..=3 * DAY as i64);
+                let age = rng.random_range(0..=expiry - issued + 240);
+                (issued, expiry, (issued + age).saturating_add_signed(skew))
+            } else {
+                let pick = |rng: &mut SimRng| { let x = if rng.random_bool(0.5) { anchor } else { rng.random() }; near(rng, x) };
+                (near(&mut rng, anchor), pick(&mut rng), pick(&mut rng))
+            };
+            let judged = judge_attestation_time(issued, expiry, now, grace);
+            assert_eq!(judged, model(issued, expiry, now, grace), "issued {issued}, expiry {expiry}, now {now}, grace {grace}");
+            if honest { assert_ne!(judged, AttestationTime::Malformed, "issued {issued}, expiry {expiry}, now {now}"); }
+            if judge_attestation_time(issued, expiry, now, 0) == AttestationTime::Live {
+                assert_eq!(judged, AttestationTime::Live, "grace {grace} turned a live attestation");
+            }
+            seen[judged as usize] += 1;
+        }
+        assert!(seen.iter().all(|&n| n > 1_000), "live, stale, malformed: {seen:?}");
     }
 
     fn random_vote_bits(rng: &mut SimRng, n: usize, p: f64) -> VoteBits {

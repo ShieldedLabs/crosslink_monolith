@@ -1372,7 +1372,11 @@ mod tests {
     #[test]
     fn fuzz_lightwallet_server_reaches_other_hosts_only_when_public() {
         let addrs = ["[::1]", "127.0.0.1", "127.3.4.5", "[::]", "0.0.0.0", "192.0.2.7", "[2001:db8::7]"];
-        let mut seed: u64 = 0x2545_f491_4f6c_dd1d;
+        let mut seed: u64 = std::env::var("CROSSLINK_FUZZ_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or_else(|| {
+            use std::hash::{BuildHasher, Hasher};
+            std::collections::hash_map::RandomState::new().build_hasher().finish()
+        }) | 1;
+        eprintln!("CROSSLINK_FUZZ_SEED={seed}");
         let mut next = move || {
             seed ^= seed << 13;
             seed ^= seed >> 7;
