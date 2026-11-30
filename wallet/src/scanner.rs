@@ -195,7 +195,7 @@ pub fn scan_tx_staking(info: &mut ScanInfo, tx: &Transaction, txid: [u8; 32], co
     let Some((_target, amount_zats, _salt)) = staking_action.bond_terms() else { return false };
     let unique_pubkey = staking_action.unique_pubkey();
     if contains_my_t_spend {
-        println!("found staking action paid for by our transparent: {:?}", unique_pubkey);
+        println!("found staking action paid for by our transparent: {}", unique_pubkey);
     }
     let mut is_my_staking_action = contains_my_t_spend;
 
@@ -215,7 +215,7 @@ pub fn scan_tx_staking(info: &mut ScanInfo, tx: &Transaction, txid: [u8; 32], co
                             action.cv_net(),
                             &action.encrypted_note().out_ciphertext
                         ) {
-                            println!("found staking action paid for by our orchard: {:?}", unique_pubkey);
+                            println!("found staking action paid for by our orchard: {}", unique_pubkey);
                             return true;
                         }
                     }

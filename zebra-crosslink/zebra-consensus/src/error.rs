@@ -292,7 +292,7 @@ pub enum TransactionError {
     #[error("unexpected error")]
     Other(String),
     #[error(
-        "staking action delay not met: bond {bond_key:?} last action at height {}, \
+        "staking action delay not met: bond {bond_key} last action at height {}, \
          current height {}, required delay is {required_delay} blocks",
         .last_action_height.0, .current_height.0
     )]
@@ -306,7 +306,7 @@ pub enum TransactionError {
     },
 
     #[error(
-        "withdrawal waits for finality: bond {bond_key:?} unbonded at height {}, the chain has \
+        "withdrawal waits for finality: bond {bond_key} unbonded at height {}, the chain has \
          finalized {:?}, and must finalize {}",
         .unbonded_at.0, .finalized_height.map(|height| height.0), .required_height.0
     )]
@@ -319,13 +319,13 @@ pub enum TransactionError {
         required_height: block::Height,
     },
 
-    #[error("staking action on non-existent bond: {bond_key:?}")]
+    #[error("staking action on non-existent bond: {bond_key}")]
     StakingActionBondNotFound {
         #[cfg_attr(any(test, feature = "proptest-impl"), proptest(strategy = "proptest::strategy::Strategy::prop_map(proptest::prelude::any::<[u8; 32]>(), BondKey)"))]
         bond_key: BondKey,
     },
 
-    #[error("staking action does not apply to bond {bond_key:?}: {reason}")]
+    #[error("staking action does not apply to bond {bond_key}: {reason}")]
     StakingActionBondStateInvalid {
         #[cfg_attr(any(test, feature = "proptest-impl"), proptest(strategy = "proptest::strategy::Strategy::prop_map(proptest::prelude::any::<[u8; 32]>(), BondKey)"))]
         bond_key: BondKey,
@@ -365,13 +365,13 @@ pub enum TransactionError {
     #[error("coinbase transaction MUST NOT have a staking action")]
     CoinbaseHasStakingAction,
 
-    #[error("staking action bond key is not usable as a bond key (undecodable or small order): {bond_key:?}")]
+    #[error("staking action bond key is not usable as a bond key (undecodable or small order): {bond_key}")]
     StakingActionBondKeyInvalid {
         #[cfg_attr(any(test, feature = "proptest-impl"), proptest(strategy = "proptest::strategy::Strategy::prop_map(proptest::prelude::any::<[u8; 32]>(), BondKey)"))]
         bond_key: BondKey,
     },
 
-    #[error("staking action signature does not verify against bond key {bond_key:?}")]
+    #[error("staking action signature does not verify against bond key {bond_key}")]
     StakingActionSignatureInvalid {
         #[cfg_attr(any(test, feature = "proptest-impl"), proptest(strategy = "proptest::strategy::Strategy::prop_map(proptest::prelude::any::<[u8; 32]>(), BondKey)"))]
         bond_key: BondKey,

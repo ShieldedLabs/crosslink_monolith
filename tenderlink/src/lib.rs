@@ -3520,12 +3520,7 @@ pub async fn entry_point(my_root_private_key: SigningKey,
     };
 
     let my_root_public_bft_key = VerificationKeyBytes::from(&my_root_private_key);
-    {
-        let key : &[u8; 32] = &my_root_public_bft_key.into();
-        print!("My root public key is \"");
-        for i in 0..key.len() { print!("{:02x}", key[i]); }
-        println!("\"");
-    }
+    println!("My root public key is \"{}\"", PubKeyID(<[u8; 32]>::from(my_root_public_bft_key)));
 
     let my_stp_keypair = my_stp_keypair.unwrap_or(new_keypair_from_connect_magic1(CRYPTO_MAGIC).unwrap());
 

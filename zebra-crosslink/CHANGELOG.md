@@ -39,6 +39,12 @@ and this project adheres to [Semantic Versioning](https://semver.org).
   `wallet_basic_send` returns `{"txid"}`, in place of strings that were not valid JSON. Txids
   and bond keys are byte-reversed hex, as `wallet_staking_positions` shows them
   ([#312](https://github.com/ShieldedLabs/crosslink_monolith/issues/312)).
+- Logs, error messages and the tenderlink "My root public key is" banner print finalizer keys,
+  bond keys and bond txids byte-reversed, as RPCs show them, in place of stored-order hex or
+  decimal byte lists; a key printed truncated (`Pub{…}`) is now the start of its full form.
+  Staking-action log lines print bond salts and signatures in stored order, no longer reversed.
+  BFT block hashes stay in stored order. Searches of older logs for a key need the other order
+  ([#203](https://github.com/ShieldedLabs/crosslink_monolith/issues/203)).
 - Chain synchronization now downloads a peer's only unknown block hash from a short
   `FindBlocks` response, allowing nodes near the chain tip to continue advancing
   ([#11165](https://github.com/ZcashFoundation/zebra/pull/11165)).

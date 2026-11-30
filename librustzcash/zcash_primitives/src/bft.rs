@@ -833,9 +833,11 @@ pub fn fmt_byte_str(f: &mut std::fmt::Formatter<'_>, bytes: &[u8]) -> std::fmt::
     Ok(())
 }
 
+/// Writes `bytes` as hex in reverse order. With a precision `n`, writes the first `n` bytes of
+/// that reversed order (the last `n` stored bytes), so a truncated form is a prefix of the full one.
 pub fn fmt_byte_str_rev(f: &mut std::fmt::Formatter<'_>, bytes: &[u8]) -> std::fmt::Result {
     let n = usize::min(bytes.len(), f.precision().unwrap_or(bytes.len()));
-    for i in 0..n { write!(f, "{:02x}", bytes[n-(i+1)])?; }
+    for b in bytes.iter().rev().take(n) { write!(f, "{:02x}", b)?; }
     Ok(())
 }
 
@@ -875,7 +877,8 @@ pub fn small_order_finalizer_keys_refused_at<P: zcash_protocol::consensus::Param
 impl std::fmt::Display for PubKeyID { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { fmt_byte_str_rev(f, &self.0) } }
 /// Reads the byte-reversed hex that [PubKeyID]'s Display and serde write.
 impl std::str::FromStr for PubKeyID { type Err = hex::FromHexError; fn from_str(s: &str) -> Result<Self, Self::Err> { parse_hex32(s, true).map(Self) } }
-impl std::fmt::Debug   for PubKeyID { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { fmt_prefixed_byte_str_rev(f, "Pub{", &self.0[..2])?; write!(f, "}}") } }
+/// The first 2 bytes of the Display form (the last 2 stored bytes), so it is a prefix of Display.
+impl std::fmt::Debug   for PubKeyID { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { fmt_prefixed_byte_str_rev(f, "Pub{", &self.0[30..])?; write!(f, "}}") } }
 
 impl serde::Serialize for PubKeyID {
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
@@ -1050,6 +1053,8 @@ impl TMSig {
     }
 }
 impl std::fmt::Debug for TMSig { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { fmt_prefixed_byte_str(f, "Sig{", &self.0[..2])?; write!(f, "}}") } }
+/// Hex in stored order: a signature is never shown byte-reversed.
+impl std::fmt::Display for TMSig { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { fmt_byte_str(f, &self.0) } }
 
 /// A staking action's bond signature: the [BondKey]'s ed25519 signature over the transaction's
 /// shielded sighash. Not a finalizer's [TMSig], which signs votes, addresses and reward
@@ -1060,6 +1065,8 @@ impl BondSignature {
     pub const NIL: Self = Self([0; 64]);
 }
 impl std::fmt::Debug for BondSignature { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { write!(f, "BondSignature(")?; fmt_byte_str(f, &self.0)?; write!(f, ")") } }
+/// Hex in stored order: a signature is never shown byte-reversed.
+impl std::fmt::Display for BondSignature { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { fmt_byte_str(f, &self.0) } }
 
 /// The fixed message every finalizer address signs.
 pub const FINALIZER_ADDRESS_MSG: &[u8] = b"Zcash Crosslink Finalizer Address v1";
@@ -1399,10 +1406,7 @@ impl std::fmt::Display for FatPointerToBftBlock {
         }
         write!(f, " signatures:[")?;
         for (i, s) in self.signatures.iter().enumerate() {
-            write!(f, "{{pk:")?;
-            for b in s.pub_key.0 {
-                write!(f, "{:02x}", b)?;
-            }
+            write!(f, "{{pk:{}", s.pub_key)?;
             write!(f, " sig:")?;
             for b in s.vote_signature {
                 write!(f, "{:02x}", b)?;
@@ -1808,6 +1812,41 @@ impl Debug for ScanInfo {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A key, bond key or txid shown truncated reads as the start of its full form.
+    #[test]
+    fn truncated_reversed_display_is_a_prefix_of_the_full_display() {
+        let mut bytes = [0u8; 32];
+        for (i, b) in bytes.iter_mut().enumerate() { *b = i as u8; }
+        let key = PubKeyID(bytes);
+        let full = format!("{}", key);
+        assert_eq!(full, "1f1e1d1c1b1a191817161514131211100f0e0d0c0b0a09080706050403020100");
+        for n in [0, 1, 4, 31, 32, 40] {
+            let short = format!("{:.*}", n, key);
+            assert_eq!(short.len(), 2 * usize::min(n, 32));
+            assert!(full.starts_with(&short), "{:.*} = {short} is not a prefix of {full}", n, key);
+        }
+        assert_eq!(format!("{:?}", key), "Pub{1f1e}");
+        assert!(full.starts_with(&format!("{:?}", key)["Pub{".len().."Pub{1f1e".len()]));
+        let bond_key = BondKey(bytes);
+        assert!(format!("{}", bond_key).starts_with(&format!("{:.4}", bond_key)));
+        let bond_txid = BondTxid(bytes);
+        assert!(format!("{}", bond_txid).starts_with(&format!("{:.4}", bond_txid)));
+    }
+
+    /// Signatures print in stored order; signer keys in a fat pointer print as [PubKeyID] does.
+    #[test]
+    fn fat_pointer_display_shows_signer_keys_as_pub_key_id_and_signatures_in_stored_order() {
+        let pointer = signed_fat_pointer(true);
+        let shown = format!("{}", pointer);
+        for s in &pointer.signatures {
+            assert!(shown.contains(&format!("{{pk:{} sig:{}}}", s.pub_key, TMSig(s.vote_signature))));
+        }
+        assert_eq!(format!("{}", TMSig([0xab; 64])), "ab".repeat(64));
+        let mut sig = [0u8; 64];
+        sig[0] = 1;
+        assert!(format!("{}", BondSignature(sig)).starts_with("0100"));
+    }
 
     #[test]
     fn fat_pointer_try_from_bytes_roundtrips() {

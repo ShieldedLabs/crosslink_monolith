@@ -2156,7 +2156,7 @@ impl ManualWallet {
                 let bond_key = &unique_pubkey; // TODO is this always true?
                 // TODO: check it hasn't already been unbonded
                 let Some(bond_tx) = self.txs.iter().find(|t| t.staking_action.filter(|s| s.kind() == StakingActionKind::BeginDelegationUnbonding).map(|s| s.bond_key()).unwrap_or_default() == *bond_key) else {
-                    println!("Could not find bond {:?} that was ready to claim.", bond_key);
+                    println!("Could not find bond {} that was ready to claim.", bond_key);
                     return Err("Could not find the unbonding action for this bond; it is not ready to claim.".to_string());
                 };
 
@@ -2484,9 +2484,9 @@ impl ManualWallet {
             if action.unique_pubkey() != bond_key {
                 continue;
             }
-            return bond_sk.recover_signing_key(&target_finalizer.0, amount_zats, &bond_salt.0, bond_key.0).ok_or_else(|| format!("Signing key for bond {bond_key:?} could not be recovered."));
+            return bond_sk.recover_signing_key(&target_finalizer.0, amount_zats, &bond_salt.0, bond_key.0).ok_or_else(|| format!("Signing key for bond {bond_key} could not be recovered."));
         }
-        Err(format!("Could not find the create action for bond {bond_key:?}; this wallet does not have its signing key."))
+        Err(format!("Could not find the create action for bond {bond_key}; this wallet does not have its signing key."))
     }
 
     /// Moves `amount_zats` of a finalizer's earned commission into a new bond we own,
@@ -2660,7 +2660,7 @@ impl ManualWallet {
         }
         let signing_key = self.bond_signing_key(bond_key, src_usk.bond())?;
         let Some(from_finalizer) = self.current_bond_target_address(bond_key) else {
-            return Err(format!("No mined create/retarget found for bond {bond_key:?}."));
+            return Err(format!("No mined create/retarget found for bond {bond_key}."));
         };
         let account = &self.accounts[0];
         let opts = &TxOptions{
@@ -2698,7 +2698,7 @@ impl ManualWallet {
                     info.amount
                 }
                 Err(e) => {
-                    return Err(format!("Could not query bond {bond_key:?}: {e}"));
+                    return Err(format!("Could not query bond {bond_key}: {e}"));
                 }
             };
             self.seen_bond_values.insert(bond_key, amount_zats);

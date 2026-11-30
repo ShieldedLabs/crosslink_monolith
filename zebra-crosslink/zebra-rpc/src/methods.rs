@@ -310,11 +310,13 @@ pub trait Rpc {
     ///
     /// # Parameters
     ///
-    /// - `bond_key`: (string, required) The 32-byte bond key as a hex string.
+    /// - `bond_key`: (object, required) `{"address": string}`: the transparent or unified address
+    ///   the faucet should pay. Not a bond key, despite the parameter's name, which stays for
+    ///   callers that pass parameters by name.
     ///
     /// # Returns
     ///
-    /// Bond information including amount and status, or null if the bond doesn't exist.
+    /// `{"amount": number}`: the zatoshis sent to the address.
     #[method(name = "requestfaucetdonation")]
     async fn request_faucet_donation(&self, bond_key: FaucetRequest) -> Result<FaucetResponse>;
 

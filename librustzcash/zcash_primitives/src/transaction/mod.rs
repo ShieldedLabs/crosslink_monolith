@@ -2054,58 +2054,53 @@ impl StakingAction {
 }
 impl std::fmt::Display for StakingAction {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        /// A field shown quoted by its type's Display: keys and txids byte-reversed, salts and
+        /// signatures in stored order.
+        struct Shown<'a>(&'a dyn std::fmt::Display);
+        impl std::fmt::Debug for Shown<'_> {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { write!(f, "\"{}\"", self.0) }
+        }
+
         let fmter = &mut f.debug_struct("StakingAction");
-
-        let fmt_le_bytes = |fmter: &mut std::fmt::DebugStruct<'_, '_>, name, bytes: &[u8]| { // max length 64 bytes
-            let le_bytes = &mut[0u8; 64][..bytes.len()];
-            le_bytes.copy_from_slice(bytes);
-            le_bytes.reverse();
-
-            let buf = &mut[0u8; 128][..2*bytes.len()];
-            hex::encode_to_slice(&le_bytes, buf).expect("buffer large enough to print hex");
-            let le_str = std::str::from_utf8(buf).expect("encoding should be ASCII-only");
-
-            fmter.field(name, &le_str);
-        };
 
         match self {
             StakingAction::CreateNewDelegationBond { amount_zats, unique_pubkey, bond_salt, target_finalizer, signature } => {
                 fmter.field("kind", &"CreateNewDelegationBond");
-                fmt_le_bytes(fmter, "unique_public_key", &unique_pubkey.0);
-                fmt_le_bytes(fmter, "signature", &signature.0);
-                fmt_le_bytes(fmter, "bond_salt", &bond_salt.0);
+                fmter.field("unique_public_key", &Shown(unique_pubkey));
+                fmter.field("signature", &Shown(signature));
+                fmter.field("bond_salt", &Shown(bond_salt));
                 fmter.field("target_finalizer", &target_finalizer.encode());
                 fmter.field("amount_zats", amount_zats);
             }
             StakingAction::BeginDelegationUnbonding { unique_pubkey, signature, spends } => {
                 fmter.field("kind", &"BeginDelegationUnbonding");
-                fmt_le_bytes(fmter, "unique_public_key", &unique_pubkey.0);
-                fmt_le_bytes(fmter, "signature", &signature.0);
-                if let Some(spends) = spends { fmt_le_bytes(fmter, "spends", &spends.0); }
+                fmter.field("unique_public_key", &Shown(unique_pubkey));
+                fmter.field("signature", &Shown(signature));
+                if let Some(spends) = spends { fmter.field("spends", &Shown(spends)); }
             }
             StakingAction::WithdrawDelegationBond { amount_zats, unique_pubkey, signature, spends } => {
                 fmter.field("kind", &"WithdrawDelegationBond");
-                fmt_le_bytes(fmter, "unique_public_key", &unique_pubkey.0);
-                fmt_le_bytes(fmter, "signature", &signature.0);
+                fmter.field("unique_public_key", &Shown(unique_pubkey));
+                fmter.field("signature", &Shown(signature));
                 fmter.field("amount_zats", amount_zats);
-                if let Some(spends) = spends { fmt_le_bytes(fmter, "spends", &spends.0); }
+                if let Some(spends) = spends { fmter.field("spends", &Shown(spends)); }
             }
             StakingAction::RetargetDelegationBond { unique_pubkey, signature, from_finalizer, to_finalizer, spends } => {
                 fmter.field("kind", &"RetargetDelegationBond");
-                fmt_le_bytes(fmter, "unique_public_key", &unique_pubkey.0);
-                fmt_le_bytes(fmter, "signature", &signature.0);
+                fmter.field("unique_public_key", &Shown(unique_pubkey));
+                fmter.field("signature", &Shown(signature));
                 fmter.field("from_finalizer", &from_finalizer.encode());
                 fmter.field("to_finalizer", &to_finalizer.encode());
-                if let Some(spends) = spends { fmt_le_bytes(fmter, "spends", &spends.0); }
+                if let Some(spends) = spends { fmter.field("spends", &Shown(spends)); }
             }
             StakingAction::ConvertFinalizerRewardToDelegationBond { unique_pubkey, signature, bond_salt, this_finalizer, amount_zats, finalizer_signature } => {
                 fmter.field("kind", &"ConvertFinalizerRewardToDelegationBond");
-                fmt_le_bytes(fmter, "unique_public_key", &unique_pubkey.0);
-                fmt_le_bytes(fmter, "signature", &signature.0);
-                fmt_le_bytes(fmter, "bond_salt", &bond_salt.0);
-                fmt_le_bytes(fmter, "this_finalizer", &this_finalizer.0);
+                fmter.field("unique_public_key", &Shown(unique_pubkey));
+                fmter.field("signature", &Shown(signature));
+                fmter.field("bond_salt", &Shown(bond_salt));
+                fmter.field("this_finalizer", &Shown(this_finalizer));
                 fmter.field("amount_zats", amount_zats);
-                fmt_le_bytes(fmter, "finalizer_signature", &finalizer_signature.0);
+                fmter.field("finalizer_signature", &Shown(finalizer_signature));
             }
         }
         fmter.finish()

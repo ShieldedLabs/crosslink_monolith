@@ -2802,7 +2802,7 @@ impl BftRunner {
                         %block_hash,
                         vote_namespace = %hex::encode(voting.vote_namespace),
                         strict_quorum = voting.strict_quorum,
-                        roster = ?voting.roster.iter().map(|member| (hex::encode(member.pub_key.0), member.stake)).collect::<Vec<_>>(),
+                        roster = ?voting.roster.iter().map(|member| (member.pub_key.to_string(), member.stake)).collect::<Vec<_>>(),
                         certificate = %hex::encode(fat_pointer.to_bytes()),
                         "crosslink: this node's tenderlink decision has invalid certificate signatures. \
                          It is not stored; tenderlink waits until that height is decided from peers.",

@@ -354,7 +354,7 @@ impl DiskWriteBatch {
                 if staking_action.spends().is_some() {
                     let mut bond = overlay.bonds.get(&bond_key).cloned()
                         .or_else(|| db.delegation_bond(&bond_key))
-                        .ok_or_else(|| format!("bond {:?} not found for a spent bond txid", bond_key))?;
+                        .ok_or_else(|| format!("bond {} not found for a spent bond txid", bond_key))?;
                     bond.bond_txid = Some(BondTxid::from(transaction.hash()));
                     overlay.bonds.insert(bond_key, bond);
                     let delegation_bond_by_key_cf = db.db.cf_handle(DELEGATION_BOND_BY_KEY).unwrap();
@@ -519,10 +519,10 @@ impl DiskWriteBatch {
         // Verify bond exists and is active
         let current_status = zebra_db
             .bond_status(&bond_key)
-            .ok_or_else(|| format!("bond {:?} not found", bond_key))?;
+            .ok_or_else(|| format!("bond {} not found", bond_key))?;
 
         if !current_status.is_active() {
-            return Err(format!("bond {:?} is not active", bond_key).into());
+            return Err(format!("bond {} is not active", bond_key).into());
         }
 
         // Update status to unbonding
@@ -555,10 +555,10 @@ impl DiskWriteBatch {
         // Verify bond exists and is unbonding
         let current_status = zebra_db
             .bond_status(&bond_key)
-            .ok_or_else(|| format!("bond {:?} not found", bond_key))?;
+            .ok_or_else(|| format!("bond {} not found", bond_key))?;
 
         if !current_status.is_unbonding() {
-            return Err(format!("bond {:?} is not unbonding", bond_key).into());
+            return Err(format!("bond {} is not unbonding", bond_key).into());
         }
 
         // Update status to withdrawn
@@ -593,7 +593,7 @@ impl DiskWriteBatch {
         let bond_opt = overlay.bonds.get(&bond_key).cloned()
             .or_else(|| zebra_db.delegation_bond(&bond_key));
 
-        let mut bond = bond_opt.ok_or_else(|| format!("bond {:?} not found for retarget", bond_key))?;
+        let mut bond = bond_opt.ok_or_else(|| format!("bond {} not found for retarget", bond_key))?;
 
         // Update only target_finalizer (not created_at or amount)
         bond.target_finalizer = new_target;

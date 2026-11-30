@@ -532,7 +532,7 @@ impl NonFinalizedState {
                     height.0,
                     burns.len(),
                     finalizers.len(),
-                    burns.iter().map(|(bond_key, _)| hex::encode(bond_key.0)).collect::<Vec<_>>(),
+                    burns.iter().map(|(bond_key, _)| bond_key.to_string()).collect::<Vec<_>>(),
                 );
                 burns
             }

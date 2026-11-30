@@ -2094,8 +2094,8 @@ pub fn burn_delegation_bonds(delegation_bonds: &mut HashMap<BondKey, (Delegation
             // accepts, so a withdrawn one means the window or the staking delays changed
             // without it.
             if matches!(status, non_finalized_state::BondStatusInChain::Withdrawn { .. }) {
-                tracing::error!("burning a withdrawn bond: {}", hex::encode(bond_key.0));
-                debug_assert!(false, "burning a withdrawn bond: {}", hex::encode(bond_key.0));
+                tracing::error!("burning a withdrawn bond: {}", bond_key);
+                debug_assert!(false, "burning a withdrawn bond: {}", bond_key);
             }
             reverts.push((*bond_key, *status));
             *status = non_finalized_state::BondStatusInChain::Burned;

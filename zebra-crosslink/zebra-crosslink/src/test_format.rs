@@ -432,7 +432,7 @@ impl TFInstr {
             | Some(TestInstr::ExpectMempoolAbsent(tx))
             | Some(TestInstr::ExpectMempoolRejected(tx)) => str += &tx.hash().to_string(),
             Some(TestInstr::ExpectBond(key, status, amount)) => {
-                str += &format!("{} status {status} amount {amount}", hex32(&key))
+                str += &format!("{} status {status} amount {amount}", BondKey(key))
             }
             Some(TestInstr::ExpectFinalizerBank(pub_key, amount)) => {
                 str += &format!("{} => {amount}", PubKeyID(pub_key))
@@ -470,7 +470,7 @@ impl TFInstr {
                     } else if bits & TF_BFT_FOR_NODE_PROPOSAL != 0 {
                         "the node's proposal".to_string()
                     } else {
-                        value_id.map_or("nil".to_string(), |v| hex32(&v))
+                        value_id.map_or("nil".to_string(), |v| stored_hex32(&v))
                     },
                     if bits & TF_BFT_WRONG_NAMESPACE != 0 { ", wrong namespace" } else { "" },
                 )
@@ -478,14 +478,14 @@ impl TFInstr {
             Some(TestInstr::BftRecvProposal { finalizer, height, round, valid_round, chunk_mask, value }) => {
                 str += &format!(
                     "{} by finalizer {finalizer} at {height}.{round}, valid round {valid_round}, chunks {}",
-                    hex32(&bft_value_id(&value)),
+                    stored_hex32(&bft_value_id(&value)),
                     if chunk_mask == 0 { "all".to_string() } else { format!("{chunk_mask:#x}") },
                 )
             }
             Some(TestInstr::AdvanceTime { millis }) => str += &format!("{millis} ms"),
             Some(TestInstr::ExpectBftStep { height, round, step }) => str += &format!("{height}.{round} step {step}"),
             Some(TestInstr::ExpectBftSent { kind, height, round, value_id }) => {
-                str += &format!("kind {kind} at {height}.{round} for {}", value_id.map_or("none".to_string(), |v| hex32(&v)))
+                str += &format!("kind {kind} at {height}.{round} for {}", value_id.map_or("none".to_string(), |v| stored_hex32(&v)))
             }
             Some(TestInstr::ExpectBftProposer { finalizer, height, round }) => {
                 str += &format!("finalizer {finalizer} at {height}.{round}")
@@ -1964,7 +1964,7 @@ pub(crate) async fn handle_instr(
                     test_check(flags, sent, &format!(
                         "BFT sent: the node {} kind {kind} at {height}.{round} for {}",
                         if sent { "sent" } else { "has not sent" },
-                        value_id.map_or("none".to_string(), |v| hex32(&v)),
+                        value_id.map_or("none".to_string(), |v| stored_hex32(&v)),
                     ));
                 }
             }
@@ -2237,12 +2237,12 @@ pub(crate) async fn handle_instr(
                     };
                     (
                         status_holds && amount_holds,
-                        format!("bond {}: expected status {} amount {}, actually {actual}", hex32(&key), stake_expectation(status), stake_expectation(amount)),
+                        format!("bond {}: expected status {} amount {}, actually {actual}", BondKey(key), stake_expectation(status), stake_expectation(amount)),
                     )
                 }
-                Ok(Ok(other)) => (false, format!("bond {}: the bond request answered {other:?}", hex32(&key))),
-                Ok(Err(err)) => (false, format!("bond {}: the bond request failed: {err}", hex32(&key))),
-                Err(_) => (false, format!("bond {}: no answer within {NODE_ANSWER_WAIT:?}", hex32(&key))),
+                Ok(Ok(other)) => (false, format!("bond {}: the bond request answered {other:?}", BondKey(key))),
+                Ok(Err(err)) => (false, format!("bond {}: the bond request failed: {err}", BondKey(key))),
+                Err(_) => (false, format!("bond {}: no answer within {NODE_ANSWER_WAIT:?}", BondKey(key))),
             };
             test_check(flags, holds, &message);
         }
@@ -2369,7 +2369,7 @@ pub(crate) async fn handle_instr(
                 test_check(
                     flags,
                     false,
-                    &format!("Finalizer found: {:?}", key),
+                    &format!("Finalizer found: {}", key),
                 );
             }
         }
@@ -2461,7 +2461,9 @@ async fn node_alive(internal_handle: &TFLServiceHandle) -> (bool, String) {
     }
 }
 
-fn hex32(bytes: &[u8; 32]) -> String {
+/// 32 bytes as hex in stored order: the form for BFT value ids and block hashes, as
+/// [Blake3Hash] shows them. Keys and txids go through their types' Display instead.
+fn stored_hex32(bytes: &[u8; 32]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
@@ -2541,17 +2543,17 @@ async fn staking_replay_matches(internal_handle: &TFLServiceHandle) -> (bool, St
                 {
                     differences.push(format!(
                         "bond {}: replay has amount {} status {replayed_status} bond txid {}, node has amount {} status {} bond txid {}",
-                        hex32(&key.0),
+                        key,
                         u64::from(bond.amount),
-                        hex32(&replayed_bond_txid.0),
+                        replayed_bond_txid,
                         u64::from(info.amount),
                         info.status.code(),
-                        hex32(&info.bond_txid.0)
+                        info.bond_txid
                     ));
                 }
             }
-            Ok(Ok(StateResponse::BondInfo(None))) => differences.push(format!("bond {}: in the replay, not in the node", hex32(&key.0))),
-            other => return (false, format!("staking replay: no verdict, bond {} answered {other:?}", hex32(&key.0))),
+            Ok(Ok(StateResponse::BondInfo(None))) => differences.push(format!("bond {}: in the replay, not in the node", key)),
+            other => return (false, format!("staking replay: no verdict, bond {} answered {other:?}", key)),
         }
     }
 
@@ -2981,8 +2983,8 @@ fn note_node_vote(vote: NodeVote, roster_i: u16) {
             "BFT equivocation: the node sent a {step} at {}.{} for {}, having sent one there for {}",
             vote.height,
             vote.round,
-            hex32(&vote.value_id),
-            hex32(&earlier.value_id),
+            stored_hex32(&vote.value_id),
+            stored_hex32(&earlier.value_id),
         );
         error!("{message}");
         let instr_i = *TEST_INSTR_C.lock().unwrap();

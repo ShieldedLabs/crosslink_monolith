@@ -274,7 +274,7 @@ fn format_stakes(stakes: &[(PubKeyID, u64)]) -> String {
     }
     let entries: Vec<String> = stakes
         .iter()
-        .map(|(finalizer, stake)| format!("{}:{stake}", hex::encode(finalizer.0)))
+        .map(|(finalizer, stake)| format!("{finalizer}:{stake}"))
         .collect();
     format!("[{}]", entries.join(", "))
 }

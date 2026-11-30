@@ -1257,6 +1257,30 @@ mod staking_action {
         assert_eq!(read, action);
     }
 
+    /// Each field prints as its type does: the bond key byte-reversed, the salt and the
+    /// signature in stored order.
+    #[test]
+    fn display_shows_each_field_as_its_type_does() {
+        let mut key = [0u8; 32];
+        key[0] = 0x01;
+        let mut salt = [0u8; 32];
+        salt[0] = 0x02;
+        let mut signature = [0u8; 64];
+        signature[0] = 0x03;
+        let action = StakingAction::CreateNewDelegationBond {
+            amount_zats: 100_000,
+            unique_pubkey: BondKey(key),
+            bond_salt: BondSalt(salt),
+            target_finalizer: FinalizerAddress { pub_key: PubKeyID([0xf0; 32]), sig: TMSig([0u8; 64]) },
+            signature: BondSignature(signature),
+        };
+        let shown = alloc::format!("{}", action);
+        assert!(shown.contains(&alloc::format!("unique_public_key: \"{}\"", BondKey(key))), "{shown}");
+        assert!(shown.contains(&alloc::format!("{}01\"", "00".repeat(31))), "{shown}");
+        assert!(shown.contains(&alloc::format!("bond_salt: \"02{}\"", "00".repeat(31))), "{shown}");
+        assert!(shown.contains(&alloc::format!("signature: \"03{}\"", "00".repeat(63))), "{shown}");
+    }
+
     /// A scrambled salt costs the owner the bond, which is why it must stay inside the txid
     /// digest: covered by the txid, no third party can reach it.
     #[test]

@@ -76,14 +76,14 @@ impl DiskFormatUpgrade for Upgrade {
 
             if address.pub_key != key {
                 return Ok(Err(format!(
-                    "finalizer address for key {:02x?} is keyed under the wrong public key",
-                    key.0
+                    "finalizer address for key {} is keyed under the wrong public key",
+                    key
                 )));
             }
             if !address.verify() {
                 return Ok(Err(format!(
-                    "finalizer address for key {:02x?} does not verify",
-                    key.0
+                    "finalizer address for key {} does not verify",
+                    key
                 )));
             }
         }
