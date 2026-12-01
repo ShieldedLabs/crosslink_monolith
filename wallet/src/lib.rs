@@ -6418,7 +6418,8 @@ mod tests {
             let best = |k: usize| order[..k].iter().map(|&i| eligible[i]).sum::<u64>();
             let max_k = order.len().min(MAX_IRONWOOD_SPENDS);
             let fee = |k: usize| ironwood_fee(k, 2, false);
-            let amount = match rng.gen_range(0..4) {
+            let needs_the_cap = order.len() > MAX_IRONWOOD_SPENDS && rng.gen_bool(0.5);
+            let amount = match if needs_the_cap { 1 } else { rng.gen_range(0..4) } {
                 0 if max_k > 0 => {
                     let k = rng.gen_range(1..=max_k);
                     (best(k).saturating_sub(fee(k)) as i64 + rng.gen_range(-2..=2)).max(1) as u64
