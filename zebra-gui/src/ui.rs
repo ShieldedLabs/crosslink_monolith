@@ -866,10 +866,10 @@ impl Context {
     }
 
     pub fn textbox(&mut self, data: &mut UiData, id: Id, hint: &str, text_decl: TextDecl) -> String {
-        self.textbox_inner(data, id, hint, text_decl, false)
+        self.textbox_inner(data, id, hint, text_decl, 1)
     }
 
-    fn textbox_inner(&mut self, data: &mut UiData, id: Id, hint: &str, text_decl: TextDecl, private: bool) -> String {
+    fn textbox_inner(&mut self, data: &mut UiData, id: Id, hint: &str, text_decl: TextDecl, lines: usize) -> String {
         let child_gap = self.scale(12.0); // @Duplicate :TextBox
         let padding   = child_gap.dup4(); // @Duplicate :TextBox
         let radius    = child_gap.dup4(); // @Duplicate :TextBox
@@ -886,7 +886,7 @@ impl Context {
 
             textbox_state.h = text_decl.h;
             textbox_state.font = text_decl.font;
-            textbox_state.private = private;
+            textbox_state.lines = lines;
 
             if self.nav_id == id.id {
                 let mut moved = false;
@@ -919,7 +919,7 @@ impl Context {
 
                 let has_selection = (textbox_state.selection.1 != textbox_state.selection.0);
 
-                let select_all = (ctrl && self.input().key_pressed(KEY_A)) || (activated && !private);
+                let select_all = (ctrl && self.input().key_pressed(KEY_A)) || activated;
                 let copy       = (ctrl && self.input().key_pressed(KEY_C));
                 let cut        = (ctrl && self.input().key_pressed(KEY_X)) || (shift && self.input().key_pressed(KEY_DELETE));
 
@@ -947,7 +947,7 @@ impl Context {
                 min = min.min(textbox_state.text_buf.len());
                 max = max.min(textbox_state.text_buf.len());
 
-                if should_copy && !private {
+                if should_copy {
                     // Send text at selection to clipboard
                     let slice = &textbox_state.text_buf[min..max];
 
@@ -983,28 +983,27 @@ impl Context {
             text
         };
 
-        let str = if private {
-            data.frame_str(&"•".repeat(text.chars().count().min(32)))
-        } else {
-            frame_strf!(data, "{} ", text)
-        };
+        let str = frame_strf!(data, "{} ", text);
 
         if let _ = elem().decl(Decl {
             id,
             padding, child_gap, radius,
             width: grow!(),
-            height: fit!(),
-            clip: ClipX,
+            height: Sizing::Fit(text_decl.h * lines as f32 + padding.1 + padding.3, f32::MAX),
+            clip: if lines > 1 { ClipMode::None } else { ClipX },
             colour,
             ..Decl
         }) {
 
             let use_hint  = text.len() <= 0;
             let str       = if use_hint { hint } else { str };
+            // Clay emits one text command per wrapped line, borrowing a slice of this string.
+            let text_start = str.as_ptr() as usize;
             let colour    = if use_hint { let mut hsva = text_colour.hsva(); hsva.2 /= 2; hsva.rgba() } else { text_colour };
             let text_decl = TextDecl { colour, ..text_decl };
 
             self.text(&str, text_decl);
+            data.textboxes.get_mut(&id.id).unwrap().text_start = text_start;
         }
 
         text
@@ -1288,7 +1287,8 @@ impl<A: Mul, B: Mul, C: Mul, D: Mul> Mul for (A, B, C, D) { #[inline(always)] fn
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct TextboxState {
     pub text_buf: Vec<char>,
-    pub private: bool,
+    pub lines: usize,
+    pub text_start: usize,
     pub selection: (usize, usize),
     pub bbox: (isize, isize, isize, isize),
     pub h: f32,
@@ -4518,7 +4518,7 @@ pub fn run_ui(ui: &mut Context, wallet_state: Arc<Mutex<WalletState>>, data: &mu
                 ui.text("Or, restore a wallet with its 24-word English seed phrase.", TextDecl { h: ui.scale(TEXT_BODY), ..TextDecl });
                 data.seed_field = Some(input.id);
                 if !data.textboxes.contains_key(&input.id) { ui.nav_id = input.id; ui.nav_enable = true; }
-                let phrase = ui.textbox_inner(data, input, "Type or paste your seed phrase", TextDecl { h: ui.scale(TEXT_BODY), ..TextDecl }, true);
+                let phrase = ui.textbox_inner(data, input, "Type or paste your seed phrase", TextDecl { h: ui.scale(TEXT_BODY), ..TextDecl }, SEED_PHRASE_LINES);
                 let entropy = wallet::entropy_from_phrase(&phrase);
                 let words = phrase.split_whitespace().count();
                 let status = match entropy {
@@ -5565,6 +5565,33 @@ pub fn run_ui(ui: &mut Context, wallet_state: Arc<Mutex<WalletState>>, data: &mu
                     // ui.draw().text_line(font_kind, x1 as f32, y1 as f32, config.font_size as f32, text, colour);
 
                     ui.draw().text_line(font_kind, x1 as f32, y1 as f32, config.font_size as f32, config.text, colour);
+
+                    if let Some(field) = data.textboxes.get(&ui.nav_id).filter(|field| field.lines > 1) {
+                        let offset = (config.text.as_ptr() as usize).checked_sub(field.text_start);
+                        if let Some(offset) = offset.filter(|offset| *offset <= field.text_buf.iter().map(|c| c.len_utf8()).sum()) {
+                            let start = field.text_buf.iter().scan(0, |bytes, c| { *bytes += c.len_utf8(); Some(*bytes) }).take_while(|bytes| *bytes <= offset).count();
+                            let end = start + config.text.chars().count();
+                            let (head, tail) = field.selection;
+                            let left = head.min(tail).max(start);
+                            let right = head.max(tail).min(end);
+                            let caret = head == tail && head >= start && head <= end;
+                            if caret || left < right {
+                                let x_at = |ui: &mut Context, index: usize| {
+                                    let prefix: String = config.text.chars().take(index - start).collect();
+                                    x1 as f32 + ui.draw_mut().measure_text_line(field.font, field.h, &prefix)
+                                };
+                                if caret {
+                                    let x = x_at(ui, head);
+                                    let t = ui.scale.ceil();
+                                    ui.draw().rectangle(x - t, y1 as f32, x + t, y2 as f32, 0xc0ffffff);
+                                } else {
+                                    let left_x = x_at(ui, left);
+                                    let right_x = x_at(ui, right);
+                                    ui.draw().rectangle(left_x, y1 as f32, right_x, y2 as f32, TEXT_SELECTION);
+                                }
+                            }
+                        }
+                    }
                 }
                 ScissorStart() => {
                     ui.draw().set_scissor(x1, y1, x2, y2);
@@ -5577,6 +5604,7 @@ pub fn run_ui(ui: &mut Context, wallet_state: Arc<Mutex<WalletState>>, data: &mu
 
             if let Some(textbox_state) = data.textboxes.get_mut(&command.id) && ui.nav_id == command.id {
                 textbox_state.bbox = bbox;
+                if textbox_state.lines > 1 { continue; }
 
                 let h = textbox_state.h;
 
@@ -5584,7 +5612,7 @@ pub fn run_ui(ui: &mut Context, wallet_state: Arc<Mutex<WalletState>>, data: &mu
 
                 let prefix = |n: usize| {
                     let n = n.min(textbox_state.text_buf.len());
-                    if textbox_state.private { "•".repeat(n.min(32)) } else { textbox_state.text_buf[..n].iter().collect() }
+                    textbox_state.text_buf[..n].iter().collect::<String>()
                 };
                 let head_str = prefix(textbox_state.selection.0);
                 let tail_str = prefix(textbox_state.selection.1);

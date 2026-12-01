@@ -1395,7 +1395,7 @@ pub fn main_thread_run_program(mut gui: Window, wallet_state: Arc<Mutex<wallet::
                     // selection itself is still ours to fetch.
                     CP_PASTE => {
                         if let Some(text) = input_ctx.get_from_clipboard() {
-                            if data.textboxes.get(&ui.nav_id).is_some_and(|field| field.private) {
+                            if data.textboxes.get(&ui.nav_id).is_some_and(|field| field.lines > 1) {
                                 input_ctx.inflight_text_input.extend(text.split_whitespace().collect::<Vec<_>>().join(" ").chars());
                             } else {
                                 input_ctx.inflight_text_input.extend(text.chars().filter(|c| *c >= ' ' && *c != '\u{7f}'));

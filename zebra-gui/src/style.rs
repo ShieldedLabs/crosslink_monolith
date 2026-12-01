@@ -13,6 +13,9 @@ pub const BLUE_DARK: (u8, u8, u8, u8) = (0x2d, 0x4e, 0x9a, 0xff);
 pub const GOLD:      (u8, u8, u8, u8) = (0xff, 0xaf, 0x0e, 0xff);
 pub const GOLD_DARK: (u8, u8, u8, u8) = (0x8a, 0x62, 0x12, 0xff);
 
+/// Translucent selection over editable wrapped text, keeping the selected words readable.
+pub const TEXT_SELECTION: u32 = 0x404c69dc;
+
 // Text sizes, in unscaled pixels, chosen at scale 1 on a 1080p display. Five, each a clear
 // step from the next; a text that matters less is smaller or dimmer, never both a pixel off.
 /// Captions, units, hashes, fees, memos, axis labels: what is read second.
@@ -31,6 +34,8 @@ pub const ICON_ACTION: f32 = 20.0;
 pub const ICON_EMPTY: f32 = 40.0;
 
 // Control sizes, in unscaled pixels.
+/// Reserved lines in seed entry: all 24 English BIP39 words stay visible without scrolling.
+pub const SEED_PHRASE_LINES: usize = 4;
 /// The height of a button with a text label.
 pub const BUTTON_H: f32 = 32.0;
 /// The diameter of a round action button under the balance.
