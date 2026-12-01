@@ -8,7 +8,7 @@ use bond_accel::eager::Eager;
 use bond_accel::workload::{Action, Spec};
 use bond_accel::{Dust, FinId, Model, Policy};
 use zebra_chain::amount::{Amount, NonNegative};
-use zebra_chain::block::Height;
+use zebra_chain::block::{Height, PubKeyID};
 use zebra_chain::parameters::testnet::{ConfiguredActivationHeights, RegtestParameters};
 use zebra_chain::parameters::{Network, NetworkUpgrade};
 use zebra_state::{BondKey, BondStatusInChain, DelegationBond, TransactionLocation};
@@ -22,10 +22,10 @@ fn key(tag: u8, id: u32) -> [u8; 32] {
     k
 }
 fn bond_key(id: u32) -> BondKey {
-    key(1, id)
+    BondKey(key(1, id))
 }
-fn fin_key(id: FinId) -> [u8; 32] {
-    key(2, id)
+fn fin_key(id: FinId) -> PubKeyID {
+    PubKeyID(key(2, id))
 }
 
 fn network(featurenet_upgrade_1: u32) -> Network {
@@ -42,7 +42,7 @@ fn check(spec: &Spec, policy: Policy, network: &Network, first_height: u32) {
     assert_eq!(network.crosslink_parameters().active_roster_max_n, policy.roster_n, "the model ranks the roster the network does");
     let mut model = Eager::new(policy, Dust::ToBiggest);
     let mut bonds: HashMap<BondKey, (DelegationBond, BondStatusInChain)> = HashMap::new();
-    let mut banks: HashMap<[u8; 32], u64> = HashMap::new();
+    let mut banks: HashMap<PubKeyID, u64> = HashMap::new();
     for (i, block) in spec.generate().iter().enumerate() {
         let height = Height(first_height + i as u32);
         for a in &block.actions {
@@ -53,7 +53,7 @@ fn check(spec: &Spec, policy: Policy, network: &Network, first_height: u32) {
                         amount: Amount::<NonNegative>::try_from(amount).expect("workload amounts are valid"),
                         target_finalizer: fin_key(finalizer),
                         created_at: TransactionLocation::from_usize(height, 0),
-                        version: None,
+                        bond_txid: None,
                     };
                     bonds.insert(bond_key(bond), (created, BondStatusInChain::Active));
                 }
@@ -72,11 +72,11 @@ fn check(spec: &Spec, policy: Policy, network: &Network, first_height: u32) {
         zebra_state::update_bonds_with_pos_issuance(network, height, block.pos_total, &mut bonds, &mut banks);
 
         for (k, (bond, _)) in &bonds {
-            let id = u32::from_be_bytes(k[1..5].try_into().expect("4 bytes"));
+            let id = u32::from_be_bytes(k.0[1..5].try_into().expect("4 bytes"));
             assert_eq!(model.value(id), bond.amount.zatoshis() as u64, "{}: bond {id} at block {i}", spec.name);
         }
         for (k, &bank) in &banks {
-            let id = u32::from_be_bytes(k[1..5].try_into().expect("4 bytes"));
+            let id = u32::from_be_bytes(k.0[1..5].try_into().expect("4 bytes"));
             assert_eq!(model.bank(id), bank, "{}: bank {id} at block {i}", spec.name);
         }
     }
