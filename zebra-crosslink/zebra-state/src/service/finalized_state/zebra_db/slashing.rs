@@ -23,6 +23,7 @@
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
+use zcash_primitives::bft::PubKeyID;
 use zebra_chain::block::{Block, Height};
 
 use crate::service::{
@@ -72,7 +73,7 @@ fn slash_window_heights(activation: Height, slash_analysis_window: u32) -> std::
 pub fn slash_burn_set(
     bonds: &HashMap<BondKey, (DelegationBond, BondStatusInChain)>,
     window_blocks: impl IntoIterator<Item = Arc<Block>>,
-    slashed: &BTreeSet<[u8; 32]>,
+    slashed: &BTreeSet<PubKeyID>,
     activation: Height,
     slash_analysis_window: u32,
 ) -> BTreeSet<BondKey> {
@@ -100,7 +101,7 @@ pub fn slash_burn_set(
             if let Some(StakingAction::RetargetDelegationBond { unique_pubkey, from_finalizer, .. }) =
                 tx.staking_action()
             {
-                if slashed.contains(&from_finalizer.pub_key.0) {
+                if slashed.contains(&from_finalizer.pub_key) {
                     burned.insert(*unique_pubkey);
                 }
             }
@@ -125,6 +126,7 @@ mod tests {
     };
 
     use super::slash_burn_set;
+    use zcash_primitives::bft::{BondSignature, PubKeyID};
     use crate::service::{
         burn_delegation_bonds,
         finalized_state::disk_format::{BondKey, BondStatus, DelegationBond, TransactionLocation},
@@ -140,15 +142,15 @@ mod tests {
     const INSIDE: u32 = 6 * PERIOD;
     const BEFORE: u32 = 5 * PERIOD;
     const EARLIER: u32 = 4 * PERIOD + 10;
-    const SLASHED: [u8; 32] = [7; 32];
-    const OTHER: [u8; 32] = [8; 32];
+    const SLASHED: PubKeyID = PubKeyID([7; 32]);
+    const OTHER: PubKeyID = PubKeyID([8; 32]);
     const BOND_ZATS: u64 = 1000;
 
     fn loc(height: u32) -> TransactionLocation {
         TransactionLocation::from_usize(Height(height), 1)
     }
 
-    fn bond(target: [u8; 32], created: u32) -> DelegationBond {
+    fn bond(target: PubKeyID, created: u32) -> DelegationBond {
         DelegationBond::new(Amount::try_from(BOND_ZATS).unwrap(), target, loc(created))
     }
 
@@ -165,7 +167,7 @@ mod tests {
     }
     #[test]
     fn bond_created_before_window_and_unbonded_inside_it_is_burned() {
-        let key = [1; 32];
+        let key = BondKey([1; 32]);
         let mut bonds = HashMap::from([(key, (bond(SLASHED, 100), BondStatusInChain::Active))]);
         let mut pools = ValueBalance::<NonNegative>::zero();
         pools.set_staking_bonded_amount(Amount::try_from(BOND_ZATS).unwrap());
@@ -175,7 +177,7 @@ mod tests {
             &mut bonds,
             &mut vec![HashMap::new()],
             &mut HashMap::new(),
-            &StakingAction::BeginDelegationUnbonding { unique_pubkey: key, signature: [0; 64], spends: None },
+            &StakingAction::BeginDelegationUnbonding { unique_pubkey: key, signature: BondSignature::NIL, spends: None },
             &transaction::Hash([0; 32]),
             loc(INSIDE),
         )
@@ -194,7 +196,7 @@ mod tests {
 
     #[test]
     fn bond_loaded_from_finalized_state_unbonded_inside_window_is_burned() {
-        let key = [1; 32];
+        let key = BondKey([1; 32]);
         let chain = Chain::new(
             &Network::Mainnet,
             Height(INSIDE + 50),
@@ -210,14 +212,14 @@ mod tests {
 
     #[test]
     fn burn_set_covers_exactly_the_bonds_on_the_slashed_finalizer_in_window() {
-        let active = [1; 32];
-        let unbonded_just_inside = [2; 32];
-        let unbonded_at_window_start = [3; 32];
-        let unbonded_before_window = [4; 32];
-        let active_elsewhere = [5; 32];
-        let unbonding_elsewhere = [6; 32];
-        let withdrawn_before_window = [10; 32];
-        let burned_already = [9; 32];
+        let active = BondKey([1; 32]);
+        let unbonded_just_inside = BondKey([2; 32]);
+        let unbonded_at_window_start = BondKey([3; 32]);
+        let unbonded_before_window = BondKey([4; 32]);
+        let active_elsewhere = BondKey([5; 32]);
+        let unbonding_elsewhere = BondKey([6; 32]);
+        let withdrawn_before_window = BondKey([10; 32]);
+        let burned_already = BondKey([9; 32]);
 
         let bonds = HashMap::from([
             (active, (bond(SLASHED, 100), BondStatusInChain::Active)),

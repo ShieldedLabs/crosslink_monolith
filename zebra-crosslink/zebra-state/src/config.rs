@@ -190,6 +190,12 @@ pub struct Config {
     /// non-finalizers cannot vote, and can stall BFT if the rest are short of a quorum.
     pub network_connect_only: bool,
 
+    /// Maximum serialized PoW block payload bytes retained for peer responses (default 32 MiB).
+    /// Reused blocks receive a second chance before eviction. Metadata, spare allocation
+    /// capacity, and outgoing response buffers are not counted. Zero disables this cache;
+    /// blocks larger than the budget are still served, without being cached.
+    pub network_serialized_block_cache_bytes: usize,
+
     /// Lite checkpoint: the synced chain must contain `hash` at `height`
     /// see `new_network/checkpoint.rs`
     /// defaults to the featurenet's [`featurenet_checkpoint`], which applies only on the
@@ -368,6 +374,7 @@ impl Default for Config {
             network_local_port: 0,
             network_initial_peers: Vec::new(),
             network_connect_only: false,
+            network_serialized_block_cache_bytes: 32 * 1024 * 1024,
             network_checkpoint: Some(featurenet_checkpoint()),
             slashfork_schedule: Default::default(),
         }

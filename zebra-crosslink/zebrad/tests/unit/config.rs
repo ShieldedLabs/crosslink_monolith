@@ -1014,3 +1014,16 @@ proptest! {
         prop_assert_eq!(config.rpc.enable_cookie_auth, env_value.or(file_value).unwrap_or(true));
     }
 }
+
+/// The finalizer's seed is its signing secret: it loads from the config file as written, but a
+/// config printed with `Debug` (as `copy-state` logs it) doesn't show it.
+#[test]
+fn finalizer_seed_loads_but_is_redacted_from_debug() {
+    const SEED: &str = "finalizer seed that must not reach a log";
+    let config: ZebradConfig = toml::from_str(&format!("[crosslink]\nexplicit_bft_key_seed = \"{SEED}\"\n"))
+        .expect("a config with a finalizer seed parses");
+    let seed = config.crosslink.explicit_bft_key_seed.as_ref().expect("the seed is kept");
+    assert_eq!(seed.as_str(), SEED);
+    assert!(!format!("{config:?}").contains(SEED), "Debug output shows the finalizer seed");
+    assert!(toml::to_string(&config).expect("the config serializes").contains(SEED), "the seed doesn't round-trip");
+}

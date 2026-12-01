@@ -304,13 +304,58 @@ impl StartCmd {
         false
     }
 
+    async fn startup_seed(dir: &Path, gui: Option<&Arc<std::sync::Mutex<wallet::WalletState>>>) -> Result<[u8; 32], Report> {
+        use std::{fs, io::{ErrorKind, Write}};
+        let path = dir.join("secret.seed");
+        match fs::read(&path) {
+            Ok(bytes) => return bytes.try_into().map_err(|_| eyre!("{} must contain exactly 32 bytes; leaving it unchanged", path.display())),
+            Err(e) if e.kind() == ErrorKind::NotFound => {},
+            Err(e) => return Err(eyre!("Cannot read {}: {e}", path.display())),
+        }
+
+        let mut error = String::new();
+        loop {
+            let entropy = if let Some(gui) = gui {
+                let mut rx = gui.lock().unwrap().request_seed(std::mem::take(&mut error));
+                rx.recv().await.ok_or_else(|| eyre!("Wallet setup cancelled"))?
+            } else {
+                wallet::generate_wallet_entropy()
+            };
+
+            let save = || -> std::io::Result<()> {
+                fs::create_dir_all(dir)?;
+                let mut file = tempfile::NamedTempFile::new_in(dir)?;
+                file.write_all(&entropy)?;
+                file.as_file().sync_all()?;
+                file.persist_noclobber(&path)?;
+                Ok(())
+            };
+            match save() {
+                Ok(()) => {
+                    if let Some(gui) = gui { gui.lock().unwrap().seed_setup = wallet::SeedSetup::Inactive; }
+                    return Ok(entropy);
+                }
+                Err(e) if gui.is_some() && e.kind() != ErrorKind::AlreadyExists => {
+                    error = format!("Could not save secret.seed: {e}");
+                }
+                Err(e) => return Err(eyre!("Cannot create {}: {e}", path.display())),
+            }
+        }
+    }
+
     async fn start(&self) -> Result<(), Report> {
 
         let config = APPLICATION.config();
 
         // Keep the GUI wallet on this runtime as well: an independent wallet
         // must not keep calling services on a runtime already being torn down.
-        let wallet_task_handle = if let Some(wallet_state) = zebra_crosslink::viz2::gui_wallet_state() {
+        let gui = zebra_crosslink::viz2::gui_wallet_state();
+        let global_seed = tokio::select! {
+            _ = zebra_chain::shutdown::shutdown_requested() => return Ok(()),
+            result = Self::startup_seed(&config.state.cache_dir, gui.as_ref()) => result?,
+        };
+        *wallet::GLOBAL_SEED.lock().unwrap() = Some(global_seed);
+        let wallet_task_handle = if let Some(wallet_state) = gui {
             Some(tokio::spawn(zebra_crosslink::wallet::wallet_main(wallet_state)))
         } else if !config.crosslink.disable_the_headless_wallet {
             let wallet_state = Arc::new(std::sync::Mutex::new(wallet::WalletState::new()));
@@ -322,33 +367,6 @@ impl StartCmd {
 
         let is_regtest = config.network.network.is_regtest();
 
-
-        // workshop-specific key seed
-        let global_seed = loop {
-            use std::{fs::File, io::Read, io::Write};
-            use rand::Rng;
-
-            let mut key_path = config.state.cache_dir.clone();
-            let _ = std::fs::create_dir_all(key_path.clone());
-
-            key_path.push("secret.seed");
-            let mut seed = [0u8; 32];
-            println!("getting key seed from {:?}", key_path);
-            if let Ok(mut f) = File::open(key_path.clone()) {
-                match f.read_exact(&mut seed) {
-                    Ok(()) => break seed,
-                    Err(err) => warn!("couldn't read seed at {key_path:?} ({err:?}); creating a new one"),
-                }
-            }
-
-            // all else failed, create/replace file from scratch
-            seed = rand::thread_rng().gen();
-            let mut f = File::create(key_path).expect("couldn't create seed file; add one manually");
-            f.write(&seed).expect("couldn't write to seed file; add one manually");
-
-            break seed;
-        };
-        *wallet::GLOBAL_SEED.lock().unwrap() = Some(global_seed);
 
         let config = if is_regtest {
             fn add_to_port(mut addr: std::net::SocketAddr, addend: u16) -> std::net::SocketAddr {
@@ -683,7 +701,7 @@ impl StartCmd {
             // @Todo: On the next featurenet's new chain, derive the default identity with
             // `finalizer_key_from_node_secret(&global_seed)` (#254). Doing it on a live chain
             // moves every default-identity finalizer to a new address.
-            let bft_key_seed = config.crosslink.explicit_bft_key_seed.clone().unwrap_or_else(|| format!("Crosslink default finalizer identity seed {:?}", global_seed));
+            let bft_key_seed = config.crosslink.explicit_bft_key_seed.as_ref().map(|seed| seed.as_str().to_string()).unwrap_or_else(|| format!("Crosslink default finalizer identity seed {:?}", global_seed));
             let (bft_signing_key, bft_public_key) = wallet::bft::finalizer_key_from_seed(bft_key_seed.as_bytes());
             *wallet::TENDERLINK_PUBLIC_KEY.lock().unwrap() = bft_public_key;
             let finalizer_address = wallet::bft::FinalizerAddress::create(&bft_signing_key);
@@ -1346,6 +1364,45 @@ mod tests {
     use super::StartCmd;
     use crate::components::zcashd_compat;
     use crate::config::ZebradConfig;
+
+    #[tokio::test]
+    async fn first_launch_persists_only_the_selected_entropy() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("secret.seed");
+        let gui = std::sync::Arc::new(std::sync::Mutex::new(wallet::WalletState::new()));
+        let start = StartCmd::startup_seed(dir.path(), Some(&gui));
+        tokio::pin!(start);
+        assert!(futures::poll!(&mut start).is_pending());
+        assert!(!path.exists());
+        let selected = std::array::from_fn(|i| i as u8);
+        if let wallet::SeedSetup::Waiting { reply, .. } = &gui.lock().unwrap().seed_setup {
+            reply.try_send(selected).unwrap();
+        } else { panic!("first startup must wait for setup"); }
+        assert_eq!(start.await.unwrap(), selected);
+        assert_eq!(std::fs::read(&path).unwrap(), selected);
+        assert_eq!(StartCmd::startup_seed(dir.path(), Some(&gui)).await.unwrap(), selected);
+        assert!(matches!(gui.lock().unwrap().seed_setup, wallet::SeedSetup::Inactive));
+        std::fs::write(&path, [42; 16]).unwrap();
+        assert!(StartCmd::startup_seed(dir.path(), None).await.is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), [42; 16]);
+    }
+
+    #[tokio::test]
+    async fn first_launch_never_overwrites_another_wallet() {
+        let dir = tempfile::tempdir().unwrap();
+        let gui = std::sync::Arc::new(std::sync::Mutex::new(wallet::WalletState::new()));
+        let restore = StartCmd::startup_seed(dir.path(), Some(&gui));
+        tokio::pin!(restore);
+        assert!(futures::poll!(&mut restore).is_pending());
+        let generated = StartCmd::startup_seed(dir.path(), None).await.unwrap();
+        if let wallet::SeedSetup::Waiting { reply, .. } = &gui.lock().unwrap().seed_setup {
+            reply.try_send([7; 32]).unwrap();
+        } else { panic!("first startup must wait for setup"); }
+        assert!(restore.await.is_err());
+        assert_eq!(std::fs::read(dir.path().join("secret.seed")).unwrap(), generated);
+        let phrase = wallet::phrase_from_entropy(&generated).to_string();
+        assert_eq!(wallet::entropy_from_phrase(&phrase), Ok(generated));
+    }
 
     /// lightwallet_server serves loopback on the P2P port + 10001 and + 10000 by default,
     /// every interface with `public_lightwallet_server`, and what the options say otherwise.

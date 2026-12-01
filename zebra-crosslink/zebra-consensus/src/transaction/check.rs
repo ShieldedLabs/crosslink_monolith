@@ -950,7 +950,7 @@ pub fn staking_action_signature(
     };
     let bond_key = action.unique_pubkey();
 
-    let Ok(verification_key) = VerificationKey::try_from(bond_key) else {
+    let Ok(verification_key) = VerificationKey::try_from(bond_key.0) else {
         return Err(TransactionError::StakingActionBondKeyInvalid { bond_key });
     };
 
@@ -964,7 +964,7 @@ pub fn staking_action_signature(
         return Err(TransactionError::StakingActionBondKeyInvalid { bond_key });
     }
 
-    let signature = Signature::from(action.signature());
+    let signature = Signature::from(action.signature().0);
     if verification_key.verify(&signature, sighash.as_ref()).is_err() {
         return Err(TransactionError::StakingActionSignatureInvalid { bond_key });
     }

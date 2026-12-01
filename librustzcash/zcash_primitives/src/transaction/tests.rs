@@ -1195,7 +1195,7 @@ fn zip_0233() {
 #[cfg(test)]
 mod staking_action {
     use super::TestUnauthorized;
-    use crate::bft::{FinalizerAddress, PubKeyID, TMSig};
+    use crate::bft::{BondKey, BondSalt, BondSignature, FinalizerAddress, PubKeyID, TMSig};
     use crate::transaction::{
         sighash::{signature_hash, SignableInput},
         txid::{to_txid, BlockTxCommitmentDigester, TxIdDigester},
@@ -1204,19 +1204,19 @@ mod staking_action {
     use alloc::vec::Vec;
     use zcash_protocol::consensus::{BlockHeight, BranchId};
 
-    const PUBKEY: [u8; 32] = [0xab; 32];
+    const PUBKEY: BondKey = BondKey([0xab; 32]);
     const SALT: [u8; 32] = [0x5a; 32];
 
     fn create_action(bond_salt: [u8; 32]) -> StakingAction {
         StakingAction::CreateNewDelegationBond {
             amount_zats: 100_000,
             unique_pubkey: PUBKEY,
-            bond_salt,
+            bond_salt: BondSalt(bond_salt),
             target_finalizer: FinalizerAddress {
                 pub_key: PubKeyID([0xf0; 32]),
                 sig: TMSig([0u8; 64]),
             },
-            signature: [0u8; 64],
+            signature: BondSignature::NIL,
         }
     }
 
@@ -1257,6 +1257,30 @@ mod staking_action {
         assert_eq!(read, action);
     }
 
+    /// Each field prints as its type does: the bond key byte-reversed, the salt and the
+    /// signature in stored order.
+    #[test]
+    fn display_shows_each_field_as_its_type_does() {
+        let mut key = [0u8; 32];
+        key[0] = 0x01;
+        let mut salt = [0u8; 32];
+        salt[0] = 0x02;
+        let mut signature = [0u8; 64];
+        signature[0] = 0x03;
+        let action = StakingAction::CreateNewDelegationBond {
+            amount_zats: 100_000,
+            unique_pubkey: BondKey(key),
+            bond_salt: BondSalt(salt),
+            target_finalizer: FinalizerAddress { pub_key: PubKeyID([0xf0; 32]), sig: TMSig([0u8; 64]) },
+            signature: BondSignature(signature),
+        };
+        let shown = alloc::format!("{}", action);
+        assert!(shown.contains(&alloc::format!("unique_public_key: \"{}\"", BondKey(key))), "{shown}");
+        assert!(shown.contains(&alloc::format!("{}01\"", "00".repeat(31))), "{shown}");
+        assert!(shown.contains(&alloc::format!("bond_salt: \"02{}\"", "00".repeat(31))), "{shown}");
+        assert!(shown.contains(&alloc::format!("signature: \"03{}\"", "00".repeat(63))), "{shown}");
+    }
+
     /// A scrambled salt costs the owner the bond, which is why it must stay inside the txid
     /// digest: covered by the txid, no third party can reach it.
     #[test]
@@ -1273,7 +1297,7 @@ mod staking_action {
     fn signature_is_outside_the_txid_but_inside_the_block_commitment() {
         let unsigned = create_action(SALT);
         let mut signed = unsigned;
-        signed.set_signature([0x5c; 64]);
+        signed.set_signature(BondSignature([0x5c; 64]));
 
         assert_eq!(crosslink_digest(&unsigned), crosslink_digest(&signed));
         assert_ne!(

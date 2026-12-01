@@ -25,11 +25,15 @@ use tenderlink::{dbg_panic, dbg_verify};
 mod checkpoint;
 pub mod bft;
 pub mod bft_sync;
+#[cfg(test)]
+mod kat_tests;
 pub mod tx_relay;
 mod tx_relay_bridge;
 mod tx_relay_state;
 pub mod fin;
+mod serialized_blocks;
 use checkpoint::Checkpoint;
+use serialized_blocks::SerializedBlocks;
 
 // ---------------------------------------------------------------------------
 // NewNet packet types // @Todo: share common messages/code with Tenderlink
@@ -2501,7 +2505,7 @@ pub fn sync(
 
     let mut blocks_to_commit:  Vec<(Hash, std::sync::Arc<Block>)>     = Vec::new();
     let mut blocks_to_send:    Vec<(ConnectionKey, Hash, u32, usize)> = Vec::new();
-    let mut serialized_blocks: HashMap<Hash, Vec<u8>>             = HashMap::new(); // @Todo: cap max memory storage size for this map.
+    let mut serialized_blocks = SerializedBlocks::new(config.network_serialized_block_cache_bytes);
 
     use rand::Rng;
     let local_addresses_secret: u64 = rand::thread_rng().gen();
@@ -2876,7 +2880,7 @@ pub fn sync(
             let Ok(offset_u32) = u32::try_from(*offset) else { continue };
 
             let reserved = reserved_send_bytes.get(connection_key).copied().unwrap_or(0);
-            let needed = match serialized_blocks.get(&hash) {
+            let needed = match serialized_blocks.peek(&hash) {
                 Some(serialized) => (serialized.len().saturating_sub(*offset) + BLOCK_RESPONSE_MAX_MESSAGE - BLOCK_RESPONSE_MAX_PAYLOAD) as u64,
                 None => BLOCK_RESPONSE_MAX_MESSAGE as u64, // unknown until serialized: assume the max
             };
@@ -2890,21 +2894,12 @@ pub fn sync(
                 ResponseAdmission::RecordFull | ResponseAdmission::NoBudget => { deferred_block_responses += 1; continue; }
             }
 
-            if !serialized_blocks.contains_key(&hash) {
-                match read_state.block_from_any_chain(hash.into()) {
-                    Some(block) => {
-                        let serialized = dbg_verify(block.zcash_serialize_to_vec().ok()).unwrap();
-                        assert!(serialized.len() as u64 <= zebra_chain::block::MAX_BLOCK_BYTES, "Internal block is too big! {} B", serialized.len());
-                        serialized_blocks.insert(hash, serialized);
-                    }
-                    None => {
-                        // tracing::warn!("NewNet: Couldn't get block for hash {hash}!");
-                        continue;
-                    }
-                }
-            }
-
-            let serialized_block = &serialized_blocks[&hash];
+            let Some(serialized_block) = serialized_blocks.get_or_insert_with(hash, || {
+                let block = read_state.block_from_any_chain(hash.into())?;
+                let serialized = dbg_verify(block.zcash_serialize_to_vec().ok()).unwrap();
+                assert!(serialized.len() as u64 <= zebra_chain::block::MAX_BLOCK_BYTES, "Internal block is too big! {} B", serialized.len());
+                Some(serialized)
+            }) else { continue };
 
             if *offset >= serialized_block.len() {
                 if TRACE { tracing::info!("Ignoring out-of-range block offset request: {offset} >= {}", serialized_block.len()); }
@@ -2922,7 +2917,7 @@ pub fn sync(
             }
             *reserved_send_bytes.entry(*connection_key).or_insert(0) += exact;
             peer.queued_block_responses.record(hash, offset_u32);
-            let packets = block_chunk_packets(serialized_block, *height, hash, *offset);
+            let packets = block_chunk_packets(&serialized_block, *height, hash, *offset);
             debug_assert_eq!(packets.iter().map(|p| p.len() as u64).sum::<u64>(), exact);
             for packet in packets {
                 bulk_packets_to_send.push((*connection_key, packet));
@@ -2949,8 +2944,8 @@ pub fn sync(
                 continue;
             }
             // Heights past u32 cannot be stored, so nothing is there to send.
-            let Ok(from_u32) = u32::try_from(from) else { continue };
-            let decisions = block_writer.finalized_state.db.bft_decisions(from_u32, count.into(), bft_sync::DECISIONS_MESSAGE_BUDGET);
+            let Ok(from_height) = zcash_primitives::bft::BftHeight::try_from(zcash_primitives::bft::BftHeight64(from)) else { continue };
+            let decisions = block_writer.finalized_state.db.bft_decisions(from_height, count.into(), bft_sync::DECISIONS_MESSAGE_BUDGET);
             if decisions.is_empty() {
                 continue;
             }
@@ -3508,7 +3503,7 @@ pub fn sync(
                         // TODO: there may be a neater way to achieve the same thing
                         let HeightAndHashOr0 { height: block::Height(height), hash_or_0 } = peer.block_downloads.slots[dl_i].height_hash;
                         if hash_or_0 != block::Hash([0;32]) && read_state.known_block(hash_or_0).is_some() {
-                            tracing::warn!("Don't need to re-request: block @ {height}, {hash_or_0} was already committed!");
+                            tracing::debug!("Don't need to re-request: block @ {height}, {hash_or_0} was already committed!");
                             peer.block_downloads.remove(dl_i);
                             continue 'downloads;
                         }
@@ -4002,8 +3997,11 @@ pub fn sync(
                 // is told what became of it.
                 macro_rules! drop_block {
                     ($hash:expr, $($arg:tt)*) => {{
+                        drop_block!(tracing::Level::WARN; $hash, $($arg)*);
+                    }};
+                    ($level:expr; $hash:expr, $($arg:tt)*) => {{
                         let hash = $hash;
-                        warning!($($arg)*);
+                        tracing::event!($level, "NewNet: Peer {:?}: {}", connection_address, format_args!($($arg)*));
                         let outcome = if let Some(known) = known_outcome(&read_state, hash) {
                             known
                         } else if blocks_to_commit.iter().any(|(queued, _)| *queued == hash) {
@@ -4086,13 +4084,13 @@ pub fn sync(
 
                 if !is_unproven_checkpoint_probe {
                     if blocks_to_commit.iter().any(|(queued_hash, _)| *queued_hash == alleged_hash) {
-                        drop_block!(alleged_hash, "Block was already queued to commit!: {alleged_hash}");
+                        drop_block!(tracing::Level::DEBUG; alleged_hash, "Block was already queued to commit!: {alleged_hash}");
                         peer.block_downloads.remove(dl_i);
                         continue 'process_packets;
                     }
 
                     if read_state.known_block(alleged_hash).is_some() {
-                        drop_block!(alleged_hash, "Block was already committed!: {alleged_hash}");
+                        drop_block!(tracing::Level::DEBUG; alleged_hash, "Block was already committed!: {alleged_hash}");
                         peer.block_downloads.remove(dl_i);
                         continue 'process_packets;
                     }
@@ -4231,7 +4229,7 @@ pub fn sync(
                         // re-run the dup checks skipped for probes; don't queue the block twice
                         if blocks_to_commit.iter().any(|(queued_hash, _)| *queued_hash == hash)
                             || read_state.known_block(hash).is_some() {
-                            drop_block!(hash, "Checkpoint block {hash} is already queued or committed");
+                            drop_block!(tracing::Level::DEBUG; hash, "Checkpoint block {hash} is already queued or committed");
                             continue 'process_packets;
                         }
                     }
@@ -5051,21 +5049,32 @@ mod tests {
     fn max_size_block_is_answered_in_one_bounded_message() {
         let block: Vec<u8> = (0..BLOCK_RESPONSE_MAX_PAYLOAD).map(|i| (i * 7) as u8).collect();
         let hash = Hash([9; 32]);
-        let packets = block_chunk_packets(&block, 5, hash, 0);
-        assert_eq!(packets.len(), 1);
-        assert!(packets[0].len() <= BLOCK_RESPONSE_MAX_MESSAGE);
-        let (hdr, payload) = parse_chunk(&packets[0]);
-        assert_eq!((hdr.offset, hdr.size, hdr.height_hash.height.0), (0, block.len() as u32, 5));
-        let mut r = BlockReassembly::default();
-        assert_eq!(r.insert(hdr.offset as usize, payload, true), (true, true));
-        assert_eq!(r.buf, block);
+        // Disabled, too small, and exactly enough: each still serves the full block and suffix.
+        for budget in [0, block.len() - 1, block.len()] {
+            let mut cache = SerializedBlocks::new(budget);
+            for _ in 0..2 {
+                let serialized = cache.get_or_insert_with(hash, || Some(block.clone())).unwrap();
+                let packets = block_chunk_packets(&serialized, 5, hash, 0);
+                assert_eq!(packets.len(), 1);
+                assert!(packets[0].len() <= BLOCK_RESPONSE_MAX_MESSAGE);
+                let (hdr, payload) = parse_chunk(&packets[0]);
+                assert_eq!((hdr.offset, hdr.size, hdr.height_hash.height.0), (0, block.len() as u32, 5));
+                assert_eq!(hdr.height_hash.hash_or_0, hash);
+                let mut r = BlockReassembly::default();
+                assert_eq!(r.insert(hdr.offset as usize, payload, true), (true, true));
+                assert_eq!(r.buf, block);
 
-        // A request that resumes from a prefix gets exactly the remainder, again in one message.
-        let packets = block_chunk_packets(&block, 5, hash, 1000);
-        assert_eq!(packets.len(), 1);
-        let (hdr, payload) = parse_chunk(&packets[0]);
-        assert_eq!(hdr.offset, 1000);
-        assert_eq!(payload, &block[1000..]);
+                let packets = block_chunk_packets(&serialized, 5, hash, 1000);
+                assert_eq!(packets.len(), 1);
+                let (hdr, payload) = parse_chunk(&packets[0]);
+                assert_eq!(hdr.offset, 1000);
+                assert_eq!(payload, &block[1000..]);
+
+                // Force eviction when caching is enabled, then request the original block again.
+                cache.get_or_insert_with(Hash([10; 32]), || Some(vec![0; block.len()])).unwrap();
+                assert!(cache.peek(&hash).is_none());
+            }
+        }
     }
 
     #[test]
@@ -5533,4 +5542,3 @@ mod tests {
 //         println!("{}", hex::encode(buf));
     }
 }
-

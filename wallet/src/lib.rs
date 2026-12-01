@@ -50,6 +50,7 @@ use zcash_note_encryption::{try_compact_note_decryption, try_note_decryption, tr
 pub use zcash_primitives::bft;
 pub use zcash_primitives::block::BlockHeader;
 pub use bft::{FinalizerRecencyStatus, TFLRecencyStatus, PubKeyID, ScanBond};
+use bft::{BondKey, BondSalt, BondTxid, WalletSendReply, WalletStakingActionReply};
 use zcash_primitives::transaction::builder::{self, BuildConfig, Builder as TxBuilder, BuildResult as TxBuildResult};
 use zcash_transparent::bundle::TxOut;
 use zcash_primitives::transaction::fees::{
@@ -60,13 +61,13 @@ use zcash_primitives::transaction::fees::{
 use zcash_primitives::transaction::sighash::{signature_hash, SignableInput};
 use zcash_primitives::transaction::txid::TxIdDigester;
 use zcash_primitives::transaction::{Authorized, Transaction, TransactionData, TxVersion, Unauthorized};
-pub use zcash_primitives::transaction::{RosterMember, StakingAction, StakingActionKind, StakingActionRequest, StakeTxId};
+pub use zcash_primitives::transaction::{RosterMember, StakingAction, StakingActionKind, StakingActionRequest, StakeTxId, TxId};
 pub use zcash_primitives::transaction::{STAKING_DAY_WINDOW, STAKING_PERIOD};
 use zcash_proofs::prover::LocalTxProver;
 use zcash_protocol::consensus::{BlockHeight as LRZBlockHeight, BranchId, MAX_BLOCK_REORG_HEIGHT};
 use zcash_protocol::memo::MemoBytes;
 use zcash_protocol::value::{ZatBalance, Zatoshis};
-use zcash_protocol::{PoolType, ShieldedProtocol, TxId};
+use zcash_protocol::{PoolType, ShieldedProtocol};
 use zcash_primitives::transaction::builder::BundlePadding;
 use zcash_primitives::ed25519_zebra::SigningKey;
 use zcash_keys::keys::BondSpendingKey;
@@ -120,10 +121,10 @@ pub static FAUCET_REQUEST: Mutex<Option<FaucetRequestClosure>> = Mutex::new(None
 pub static USER_UFVK_STRING: Mutex<Option<String>> = Mutex::new(None);
 pub static GUI_ENABLE_MINE: Mutex<bool> = Mutex::new(true);
 
-pub static STAKING_STAGE: Mutex<Option<(StakingActionRequest, tokio::sync::oneshot::Sender<Result<String, String>>)>> = Mutex::new(None);
+pub static STAKING_STAGE: Mutex<Option<(StakingActionRequest, tokio::sync::oneshot::Sender<Result<WalletStakingActionReply, String>>)>> = Mutex::new(None);
 
 /// Staged basic send requested over RPC: (value in zatoshis, unified address string, result channel).
-pub static BASIC_SEND_STAGE: Mutex<Option<(u64, String, tokio::sync::oneshot::Sender<Result<String, String>>)>> = Mutex::new(None);
+pub static BASIC_SEND_STAGE: Mutex<Option<(u64, String, tokio::sync::oneshot::Sender<Result<WalletSendReply, String>>)>> = Mutex::new(None);
 
 /// Explicit, user-approved RPC consolidation. Returns the submitted transaction id.
 pub static MERGE_NOTES_STAGE: Mutex<Option<tokio::sync::oneshot::Sender<Result<String, String>>>> = Mutex::new(None);
@@ -147,12 +148,12 @@ fn take_ready_staged_merge_notes(merge_in_progress: bool, awaiting_confirmations
 
 /// Takes the staged RPC staking request for the wallet to build, unless its caller has gone (an RPC
 /// client that timed out): nobody would be told about it, and the caller may well have sent it again.
-pub fn take_staged_staking_action() -> Option<(StakingActionRequest, tokio::sync::oneshot::Sender<Result<String, String>>)> {
+pub fn take_staged_staking_action() -> Option<(StakingActionRequest, tokio::sync::oneshot::Sender<Result<WalletStakingActionReply, String>>)> {
     STAKING_STAGE.lock().unwrap().take().filter(|(_, sender)| !sender.is_closed())
 }
 
 /// Takes the staged RPC send for the wallet to build, unless its caller has gone, as with staking.
-pub fn take_staged_basic_send() -> Option<(u64, String, tokio::sync::oneshot::Sender<Result<String, String>>)> {
+pub fn take_staged_basic_send() -> Option<(u64, String, tokio::sync::oneshot::Sender<Result<WalletSendReply, String>>)> {
     BASIC_SEND_STAGE.lock().unwrap().take().filter(|(_, _, sender)| !sender.is_closed())
 }
 
@@ -723,9 +724,9 @@ enum WalletAction {
     TestStakeAction,
     MergeNotes,
     StakeToFinalizer(Zatoshis, bft::FinalizerAddress),
-    UnstakeFromFinalizer(TxId),
-    RetargetBond(TxId, bft::FinalizerAddress),
-    ClaimBond(TxId),
+    UnstakeFromFinalizer(BondKey),
+    RetargetBond(BondKey, bft::FinalizerAddress),
+    ClaimBond(BondKey),
     SendToAddress(UnifiedAddress, Zatoshis),
     /// Convert this node's own finalizer commission into a bond.
     ConvertFinalizerReward(Zatoshis),
@@ -1185,7 +1186,7 @@ impl WalletTx {
 // @note(judah): needed so the visualizer doesn't take a dependency on zcash_primitives
 #[derive(Default, Debug, Clone, PartialEq, Eq)]
 pub struct WalletRosterMember {
-    pub pub_key: [u8; 32],
+    pub pub_key: PubKeyID,
     pub voting_power: u64,
     pub txids: std::vec::Vec<StakeTxId>,
     pub finalizer_address: Option<bft::FinalizerAddress>,
@@ -1196,7 +1197,7 @@ fn decode_roster_bytes(bytes: &[u8]) -> std::io::Result<Vec<RosterMember>> {
     let mut roster = Vec::new();
     while reader.position() < bytes.len() as u64 {
         let mut member = RosterMember::read_from(&mut reader)?;
-        member.finalizer_address = member.finalizer_address.filter(|address| address.pub_key.0 == member.pub_key && address.verify());
+        member.finalizer_address = member.finalizer_address.filter(|address| address.pub_key == member.pub_key && address.verify());
         roster.push(member);
     }
     Ok(roster)
@@ -1221,7 +1222,15 @@ impl Default for FinalizerFilters {
 }
 
 #[derive(Default, Debug, Clone)]
+pub enum SeedSetup {
+    #[default] Inactive,
+    Waiting { reply: tokio::sync::mpsc::Sender<[u8; 32]>, error: String },
+    Saving,
+}
+
+#[derive(Default, Debug, Clone)]
 pub struct WalletState {
+    pub seed_setup: SeedSetup,
     pub wallet_is_init: bool,
     pub miner_seen_h: u32,
     pub miner_unshielded_funds: u64,
@@ -1268,13 +1277,19 @@ pub struct WalletState {
 
     pub actions_in_flight: VecDeque<WalletAction>,
 
-    pub stake_positions_bonded: Vec<(ScanBond, [u8; 32] /* target finalizer */, u64 /* latest zats */)>,
+    pub stake_positions_bonded: Vec<(ScanBond, PubKeyID /* target finalizer */, u64 /* latest zats */)>,
     pub stake_positions_unbonded: Vec<(ScanBond, u64 /* latest zats */)>, // withdrawable; no longer finalizer-targeted
 
     pub filters: FinalizerFilters,
 }
 
 impl WalletState {
+    pub fn request_seed(&mut self, error: String) -> tokio::sync::mpsc::Receiver<[u8; 32]> {
+        let (tx, rx) = tokio::sync::mpsc::channel(1);
+        self.seed_setup = SeedSetup::Waiting { reply: tx, error };
+        rx
+    }
+
     pub fn new() -> Self {
         WalletState {
             ..Default::default()
@@ -1333,12 +1348,11 @@ impl WalletState {
         self.actions_in_flight.push_back(WalletAction::StakeToFinalizer(amount, target_finalizer));
     }
 
-    pub fn unstake_from_finalizer(&mut self, txid: [u8; 32]) {
-        let txid = TxId::from_bytes(txid);
-        if self.actions_in_flight.iter().filter(|a| match a { WalletAction::UnstakeFromFinalizer(id) if id.eq(&txid) => true, _ => false }).count() != 0 {
+    pub fn unstake_from_finalizer(&mut self, bond_key: BondKey) {
+        if self.actions_in_flight.iter().filter(|a| match a { WalletAction::UnstakeFromFinalizer(id) if id.eq(&bond_key) => true, _ => false }).count() != 0 {
             return;
         }
-        self.actions_in_flight.push_back(WalletAction::UnstakeFromFinalizer(txid));
+        self.actions_in_flight.push_back(WalletAction::UnstakeFromFinalizer(bond_key));
     }
 
     /// Queue a conversion of `amount` zats of this node's finalizer commission into a new
@@ -1352,20 +1366,18 @@ impl WalletState {
         self.actions_in_flight.push_back(WalletAction::ConvertFinalizerReward(Zatoshis::from_u64(amount).expect("Invalid amount given to convert_finalizer_reward")));
     }
 
-    pub fn retarget_bond(&mut self, txid: [u8; 32], new_target: bft::FinalizerAddress) {
-        let txid = TxId::from_bytes(txid);
-        if self.actions_in_flight.iter().filter(|a| match a { WalletAction::RetargetBond(id, _to) if id.eq(&txid) => true, _ => false }).count() != 0 {
+    pub fn retarget_bond(&mut self, bond_key: BondKey, new_target: bft::FinalizerAddress) {
+        if self.actions_in_flight.iter().filter(|a| match a { WalletAction::RetargetBond(id, _to) if id.eq(&bond_key) => true, _ => false }).count() != 0 {
             return;
         }
-        self.actions_in_flight.push_back(WalletAction::RetargetBond(txid, new_target));
+        self.actions_in_flight.push_back(WalletAction::RetargetBond(bond_key, new_target));
     }
 
-    pub fn claim_bond(&mut self, txid: [u8; 32]) {
-        let txid = TxId::from_bytes(txid);
-        if self.actions_in_flight.iter().filter(|a| match a { WalletAction::ClaimBond(id) if id.eq(&txid) => true, _ => false }).count() != 0 {
+    pub fn claim_bond(&mut self, bond_key: BondKey) {
+        if self.actions_in_flight.iter().filter(|a| match a { WalletAction::ClaimBond(id) if id.eq(&bond_key) => true, _ => false }).count() != 0 {
             return;
         }
-        self.actions_in_flight.push_back(WalletAction::ClaimBond(txid));
+        self.actions_in_flight.push_back(WalletAction::ClaimBond(bond_key));
     }
 
     /// `address` comes from `decode_send_address`, so the wallet loop only has to build the spend.
@@ -1799,11 +1811,11 @@ pub struct ManualWallet {
     // - best-chain block confirmed by N
     // - finalized block
 
-    pub seen_bond_values: HashMap<[u8; 32], u64>,
-    /// The bond versions the node last reported, so an action spends the right version even
+    pub seen_bond_values: HashMap<BondKey, u64>,
+    /// The bond txids the node last reported, so an action spends the right bond txid even
     /// when another wallet holding the bond's key acted on it.
-    pub seen_bond_versions: HashMap<[u8; 32], [u8; 32]>,
-    pub care_about_bonds: Vec<[u8; 32]>,
+    pub seen_bond_txids: HashMap<BondKey, BondTxid>,
+    pub care_about_bonds: Vec<BondKey>,
     pub sent_txs: HashMap<TxId, SentTx>,
     /// Includes preparations not yet proved; refreshed from live proposals every wallet round.
     pub reserved_orchard_nfs: Vec<orchard::note::Nullifier>,
@@ -2144,7 +2156,7 @@ impl ManualWallet {
                 let bond_key = &unique_pubkey; // TODO is this always true?
                 // TODO: check it hasn't already been unbonded
                 let Some(bond_tx) = self.txs.iter().find(|t| t.staking_action.filter(|s| s.kind() == StakingActionKind::BeginDelegationUnbonding).map(|s| s.bond_key()).unwrap_or_default() == *bond_key) else {
-                    println!("Could not find bond {:?} that was ready to claim.", bond_key);
+                    println!("Could not find bond {} that was ready to claim.", bond_key);
                     return Err("Could not find the unbonding action for this bond; it is not ready to claim.".to_string());
                 };
 
@@ -2465,16 +2477,16 @@ impl ManualWallet {
 
     /// The signing key for one of our bonds, recovered from the action that created it
     /// (Create or Convert) in our history.
-    fn bond_signing_key(&self, bond_key: [u8; 32], bond_sk: &BondSpendingKey) -> Result<SigningKey, String> {
+    fn bond_signing_key(&self, bond_key: BondKey, bond_sk: &BondSpendingKey) -> Result<SigningKey, String> {
         for wallet_tx in &self.txs {
             let Some(action) = wallet_tx.staking_action else { continue; };
             let Some((target_finalizer, amount_zats, bond_salt)) = action.bond_terms() else { continue; };
             if action.unique_pubkey() != bond_key {
                 continue;
             }
-            return bond_sk.recover_signing_key(&target_finalizer, amount_zats, &bond_salt, bond_key).ok_or_else(|| format!("Signing key for bond {bond_key:?} could not be recovered."));
+            return bond_sk.recover_signing_key(&target_finalizer.0, amount_zats, &bond_salt.0, bond_key.0).ok_or_else(|| format!("Signing key for bond {bond_key} could not be recovered."));
         }
-        Err(format!("Could not find the create action for bond {bond_key:?}; this wallet does not have its signing key."))
+        Err(format!("Could not find the create action for bond {bond_key}; this wallet does not have its signing key."))
     }
 
     /// Moves `amount_zats` of a finalizer's earned commission into a new bond we own,
@@ -2491,20 +2503,20 @@ impl ManualWallet {
         use rand::RngCore;
         let finalizer = bft::PubKeyID(<[u8; 32]>::from(zcash_primitives::ed25519_zebra::VerificationKeyBytes::from(finalizer_key)));
 
-        let mut bond_salt = [0u8; 32];
-        rand::rngs::OsRng.fill_bytes(&mut bond_salt);
-        let signing_key = src_usk.bond().derive_signing_key(&finalizer.0, amount_zats, &bond_salt);
-        let unique_pubkey = <[u8; 32]>::from(
-            zcash_primitives::ed25519_zebra::VerificationKeyBytes::from(&signing_key));
+        let mut bond_salt = BondSalt([0u8; 32]);
+        rand::rngs::OsRng.fill_bytes(&mut bond_salt.0);
+        let signing_key = src_usk.bond().derive_signing_key(&finalizer.0, amount_zats, &bond_salt.0);
+        let unique_pubkey = BondKey(<[u8; 32]>::from(
+            zcash_primitives::ed25519_zebra::VerificationKeyBytes::from(&signing_key)));
         let finalizer_signature = bft::sign_finalizer_reward_conversion(finalizer_key, &unique_pubkey, amount_zats);
 
         let opts = &TxOptions{
             src_pools: &[TxPool::Ironwood(orchard_tree), TxPool::Transparent],
             staking_action: Some(StakingAction::ConvertFinalizerRewardToDelegationBond {
                 unique_pubkey,
-                signature: [0u8; 64],
+                signature: bft::BondSignature::NIL,
                 bond_salt,
-                this_finalizer: finalizer.0,
+                this_finalizer: finalizer,
                 amount_zats,
                 finalizer_signature,
             }),
@@ -2537,13 +2549,13 @@ impl ManualWallet {
         let keys = PreparedKeys::from_ufvk_all(&account.ufvk);
         if let Some(ovk) = keys.orchard_ovk {
             use rand::RngCore;
-            let mut bond_salt = [0u8; 32];
-            rand::rngs::OsRng.fill_bytes(&mut bond_salt);
+            let mut bond_salt = BondSalt([0u8; 32]);
+            rand::rngs::OsRng.fill_bytes(&mut bond_salt.0);
 
             let signing_key = src_usk.bond().derive_signing_key(
-                &target_finalizer.pub_key.0, exact_amount_to_send, &bond_salt);
-            let unique_pubkey = <[u8; 32]>::from(
-                zcash_primitives::ed25519_zebra::VerificationKeyBytes::from(&signing_key));
+                &target_finalizer.pub_key.0, exact_amount_to_send, &bond_salt.0);
+            let unique_pubkey = BondKey(<[u8; 32]>::from(
+                zcash_primitives::ed25519_zebra::VerificationKeyBytes::from(&signing_key)));
 
             let opts = &TxOptions{
                 src_pools: &[TxPool::Ironwood(orchard_tree)],
@@ -2552,7 +2564,7 @@ impl ManualWallet {
                     unique_pubkey,
                     bond_salt,
                     target_finalizer,
-                    signature: [0u8; 64]
+                    signature: bft::BondSignature::NIL
                 }),
                 staking_signing_key: Some(signing_key),
             };
@@ -2564,7 +2576,7 @@ impl ManualWallet {
 
     pub fn begin_unbonding_using_ironwood<P: Parameters>(
         &mut self, network: P, tx: &mut ProposedTx, client: &mut CompactTxStreamerClient<Channel>,
-        src_usk: &UnifiedSpendingKey, orchard_tree: &OrchardShardTree, bond_key: [u8; 32],
+        src_usk: &UnifiedSpendingKey, orchard_tree: &OrchardShardTree, bond_key: BondKey,
     ) -> Result<(), String>
     {
         let tz = Timer::scope("begin_unbonding_using_ironwood");
@@ -2574,7 +2586,7 @@ impl ManualWallet {
             src_pools: &[TxPool::Ironwood(orchard_tree), TxPool::Transparent],
             staking_action: Some(StakingAction::BeginDelegationUnbonding {
                 unique_pubkey: bond_key,
-                signature: [0u8; 64],
+                signature: bft::BondSignature::NIL,
                 spends: self.bond_spends(&network, bond_key),
             }),
             staking_signing_key: Some(signing_key),
@@ -2586,7 +2598,7 @@ impl ManualWallet {
     /// wallet's own mined transactions (the latest Create/Retarget for the bond
     /// carries the address). Consensus validates a retarget's `from` against the
     /// bond's actual target, so this must reflect the chain, not local intent.
-    pub fn current_bond_target_address(&self, bond_key: [u8; 32]) -> Option<bft::FinalizerAddress> {
+    pub fn current_bond_target_address(&self, bond_key: BondKey) -> Option<bft::FinalizerAddress> {
         let mut target = None;
         for tx in &self.txs {
             if !(tx.is_on_bc() && tx.h.is_in_block()) { continue; }
@@ -2601,14 +2613,14 @@ impl ManualWallet {
         target
     }
 
-    /// The bond version this wallet's next action on `bond_key` must spend, or `None` before
-    /// FeaturenetUpgrade3, when actions carry none. The version starts as the txid of the
+    /// The bond txid this wallet's next action on `bond_key` must spend, or `None` before
+    /// FeaturenetUpgrade3, when actions carry none. The bond txid starts as the txid of the
     /// transaction that created the bond, and each mined action that spends it moves it to that
-    /// action's txid. The search starts from the version the node last reported, which covers
+    /// action's txid. The search starts from the bond txid the node last reported, which covers
     /// actions other wallets mined, or else from this wallet's own mined create, and follows
     /// this wallet's own mined actions from there, which covers ones the node reported before.
     /// It is `None` too when the wallet knows neither starting point.
-    pub fn bond_spends<P: Parameters>(&self, network: &P, bond_key: [u8; 32]) -> Option<[u8; 32]> {
+    pub fn bond_spends<P: Parameters>(&self, network: &P, bond_key: BondKey) -> Option<BondTxid> {
         let next_h = LRZBlockHeight::from_u32(self.chain_tip_h.0 + 1);
         if !network.is_nu_active(zcash_protocol::consensus::NetworkUpgrade::FeaturenetUpgrade3, next_h) {
             return None;
@@ -2618,25 +2630,25 @@ impl ManualWallet {
                 .iter()
                 .filter(|tx| tx.is_on_bc() && tx.h.is_in_block())
                 .find(|tx| tx.staking_action.as_ref().is_some_and(|action| action.bond_key() == bond_key && !action.acts_on_existing_bond()))
-                .map(|tx| *tx.txid.as_ref())
+                .map(|tx| BondTxid::from(tx.txid))
         };
-        let mut version = self.seen_bond_versions.get(&bond_key).copied().or_else(own_create)?;
+        let mut bond_txid = self.seen_bond_txids.get(&bond_key).copied().or_else(own_create)?;
         'follow: loop {
             for tx in &self.txs {
                 if !(tx.is_on_bc() && tx.h.is_in_block()) { continue; }
                 let Some(action) = tx.staking_action.as_ref() else { continue };
-                if action.bond_key() == bond_key && action.spends() == Some(version) {
-                    version = *tx.txid.as_ref();
+                if action.bond_key() == bond_key && action.spends() == Some(bond_txid) {
+                    bond_txid = BondTxid::from(tx.txid);
                     continue 'follow;
                 }
             }
-            return Some(version);
+            return Some(bond_txid);
         }
     }
 
     pub fn retarget_bond_using_ironwood<P: Parameters>(
         &mut self, network: P, tx: &mut ProposedTx, client: &mut CompactTxStreamerClient<Channel>,
-        src_usk: &UnifiedSpendingKey, orchard_tree: &OrchardShardTree, bond_key: [u8; 32], new_target: bft::FinalizerAddress,
+        src_usk: &UnifiedSpendingKey, orchard_tree: &OrchardShardTree, bond_key: BondKey, new_target: bft::FinalizerAddress,
     ) -> Result<(), String>
     {
         let tz = Timer::scope("begin_unbonding_using_ironwood");
@@ -2648,14 +2660,14 @@ impl ManualWallet {
         }
         let signing_key = self.bond_signing_key(bond_key, src_usk.bond())?;
         let Some(from_finalizer) = self.current_bond_target_address(bond_key) else {
-            return Err(format!("No mined create/retarget found for bond {bond_key:?}."));
+            return Err(format!("No mined create/retarget found for bond {bond_key}."));
         };
         let account = &self.accounts[0];
         let opts = &TxOptions{
             src_pools: &[TxPool::Ironwood(orchard_tree), TxPool::Transparent],
             staking_action: Some(StakingAction::RetargetDelegationBond {
                 unique_pubkey: bond_key,
-                signature: [0u8; 64],
+                signature: bft::BondSignature::NIL,
                 from_finalizer,
                 to_finalizer: new_target,
                 spends: self.bond_spends(&network, bond_key),
@@ -2667,7 +2679,7 @@ impl ManualWallet {
 
     pub async fn claim_bond_using_ironwood<P: Parameters>(
         &mut self, network: P, tx: &mut ProposedTx, client: &mut CompactTxStreamerClient<Channel>,
-        src_usk: &UnifiedSpendingKey, orchard_tree: &OrchardShardTree, bond_key: [u8; 32],
+        src_usk: &UnifiedSpendingKey, orchard_tree: &OrchardShardTree, bond_key: BondKey,
     ) -> Result<(), String>
     {
         let tz = Timer::scope("claim_bond_using_ironwood");
@@ -2677,16 +2689,16 @@ impl ManualWallet {
         let (_t_addr, _p2sh, ua) = addrs_from_account(account, 0).unwrap(); // @Hack
         // the payout arrives as change, which needs an ovk and our own Ironwood address
         if let (Some(_ovk), Some(&_dst)) = (keys.orchard_ovk, ua.orchard()) {
-            let amount_zats = match lightwallet_rpc(client.get_bond_info(zcash_client_backend::proto::service::BondInfoRequest { bond_key: bond_key.to_vec(), })).await {
+            let amount_zats = match lightwallet_rpc(client.get_bond_info(zcash_client_backend::proto::service::BondInfoRequest { bond_key: bond_key.0.to_vec(), })).await {
                 Ok(response) => {
                     let info = response.into_inner();
-                    if let Ok(version) = <[u8; 32]>::try_from(info.version.as_slice()) {
-                        self.seen_bond_versions.insert(bond_key, version);
+                    if let Ok(bond_txid) = <[u8; 32]>::try_from(info.version.as_slice()) {
+                        self.seen_bond_txids.insert(bond_key, BondTxid(bond_txid));
                     }
                     info.amount
                 }
                 Err(e) => {
-                    return Err(format!("Could not query bond {bond_key:?}: {e}"));
+                    return Err(format!("Could not query bond {bond_key}: {e}"));
                 }
             };
             self.seen_bond_values.insert(bond_key, amount_zats);
@@ -2699,7 +2711,7 @@ impl ManualWallet {
                 staking_action: Some(StakingAction::WithdrawDelegationBond {
                     amount_zats,
                     unique_pubkey: bond_key,
-                    signature: [0u8; 64],
+                    signature: bft::BondSignature::NIL,
                     spends: self.bond_spends(&network, bond_key),
                 }),
                 staking_signing_key: Some(signing_key),
@@ -3474,6 +3486,35 @@ fn user_view_of_faucet_tx(tx: &WalletTx) -> WalletTx {
     }
 }
 
+pub fn phrase_from_entropy(entropy: &[u8; 32]) -> bip39::Mnemonic {
+    bip39::Mnemonic::from_entropy_in(bip39::Language::English, entropy).expect("256 bits is valid BIP39 entropy")
+}
+
+pub fn entropy_from_phrase(phrase: &str) -> Result<[u8; 32], &'static str> {
+    if phrase.split_whitespace().count() != 24 {
+        return Err("Enter exactly 24 English words.");
+    }
+    let mnemonic = bip39::Mnemonic::parse_in_normalized(bip39::Language::English, phrase)
+        .map_err(|_| "Invalid seed phase entered.")?;
+    Ok(mnemonic.to_entropy().try_into().expect("24 words encode 32 bytes"))
+}
+
+pub fn generate_wallet_entropy() -> [u8; 32] {
+    let phrase = phrase_from_entropy(&rand::random());
+    entropy_from_phrase(&phrase.to_string()).expect("generated a valid 24-word phrase")
+}
+
+#[test]
+fn wallet_phrase_recovers_exact_entropy() {
+    let zero_phrase = format!("{}art", "abandon ".repeat(23));
+    assert_eq!(entropy_from_phrase(&zero_phrase), Ok([0; 32]));
+    assert_eq!(phrase_from_entropy(&[0; 32]).to_string(), zero_phrase);
+    let bytes = std::array::from_fn(|i| i as u8);
+    assert_eq!(entropy_from_phrase(&phrase_from_entropy(&bytes).to_string()), Ok(bytes));
+    assert!(entropy_from_phrase(&"abandon ".repeat(24)).is_err());
+    assert!(entropy_from_phrase(&format!("{}about", "abandon ".repeat(11))).is_err());
+}
+
 fn stuff_from_seed_phrase<P: Parameters>(params: P, phrase: &str) -> (
     SecretVec<u8>,
     UnifiedSpendingKey,
@@ -3497,7 +3538,7 @@ fn stuff_from_seed_phrase<P: Parameters>(params: P, phrase: &str) -> (
 }
 
 pub fn default_p2pkh_from_entropy<P: Parameters>(params: P, entropy: &[u8; 32]) -> Option<TransparentAddress> {
-    let mnemonic = bip39::Mnemonic::from_entropy_in(bip39::Language::English, entropy).unwrap();
+    let mnemonic = phrase_from_entropy(entropy);
     let phrase = mnemonic.words().map(|s| s.to_string()).collect::<Vec<String>>().join(" ");
     let (_seed, usk) = stuff_from_seed_phrase(&params, &phrase);
     let ufvk = usk.to_unified_full_viewing_key();
@@ -3637,7 +3678,7 @@ pub async fn wallet_main(wallet_state: Arc<Mutex<WalletState>>) {
             txs: Vec::new(),
             tx_h_map: HashMap::new(),
             seen_bond_values: HashMap::new(),
-            seen_bond_versions: HashMap::new(),
+            seen_bond_txids: HashMap::new(),
             care_about_bonds: Vec::new(),
             sent_txs: HashMap::new(), reserved_orchard_nfs: Vec::new(),
         };
@@ -3993,7 +4034,7 @@ pub async fn wallet_main(wallet_state: Arc<Mutex<WalletState>>) {
         // roundtrip seed through mnemonic phrase
         // NOTE: the mnemonic is just an encoding of the *entropy*, & the seed is derived from
         // that. The seed cannot be converted back to the mnemonic
-        let mnemonic = bip39::Mnemonic::from_entropy_in(bip39::Language::English, &global_seed).unwrap();
+        let mnemonic = phrase_from_entropy(&global_seed);
         // {
         //     let mnemonic_entropy = mnemonic.to_entropy_array();
         //     let entropy = &mnemonic_entropy.0[..mnemonic_entropy.1];
@@ -4184,8 +4225,8 @@ pub async fn wallet_main(wallet_state: Arc<Mutex<WalletState>>) {
     let mut merge_sender: Option<tokio::sync::oneshot::Sender<Result<String, String>>> = None;
     let mut merge_txid: Option<TxId> = None;
 
-    let mut rpc_stake: Option<(ProposedTx, tokio::sync::oneshot::Sender<Result<String, String>>)> = None;
-    let mut rpc_send:  Option<(ProposedTx, tokio::sync::oneshot::Sender<Result<String, String>>)> = None;
+    let mut rpc_stake: Option<(ProposedTx, tokio::sync::oneshot::Sender<Result<WalletStakingActionReply, String>>)> = None;
+    let mut rpc_send:  Option<(ProposedTx, tokio::sync::oneshot::Sender<Result<WalletSendReply, String>>)> = None;
 
     let mut wallet_state_push_time = Instant::now();
 
@@ -5151,7 +5192,7 @@ pub async fn wallet_main(wallet_state: Arc<Mutex<WalletState>>) {
             let user_txs = user_wallet.txs.clone();
             let miner_txs = miner_wallet.txs.clone();
 
-            let mut stake_positions_bonded: Vec<(ScanBond, [u8; 32], u64)> = Vec::new();
+            let mut stake_positions_bonded: Vec<(ScanBond, PubKeyID, u64)> = Vec::new();
             let mut stake_positions_unbonded: Vec<(ScanBond, u64)> = Vec::new();
             // Two passes, creates first: txs are sorted by (height, discovery), so an
             // unbond can be iterated before its same-height create; a single pass then
@@ -5163,10 +5204,10 @@ pub async fn wallet_main(wallet_state: Arc<Mutex<WalletState>>) {
                 let Some(action) = tx.staking_action.as_ref() else { continue; };
                 if let Some((target_finalizer, amount_zats, _salt)) = action.bond_terms() {
                     stake_positions_bonded.push((ScanBond {
-                        pk: PubKeyID(action.unique_pubkey()),
+                        pk: action.unique_pubkey(),
                         initial_val: amount_zats,
                         create_height: tx.h.0,
-                        create_txid: PubKeyID(<[u8; 32]>::from(tx.txid)),
+                        create_txid: tx.txid,
                     }, target_finalizer, amount_zats));
                 }
             }
@@ -5174,27 +5215,27 @@ pub async fn wallet_main(wallet_state: Arc<Mutex<WalletState>>) {
                 if !(tx.is_on_bc() && tx.h.is_in_block()) { continue; }
                 match tx.staking_action.as_ref() {
                     Some(&StakingAction::RetargetDelegationBond { unique_pubkey, to_finalizer, .. }) => {
-                        if let Some((_bond, finalizer, _latest_zats)) = stake_positions_bonded.iter_mut().find(|(bond, _, _)| bond.pk.0 == unique_pubkey) {
-                            *finalizer = to_finalizer.pub_key.0;
+                        if let Some((_bond, finalizer, _latest_zats)) = stake_positions_bonded.iter_mut().find(|(bond, _, _)| bond.pk == unique_pubkey) {
+                            *finalizer = to_finalizer.pub_key;
                         }
                     }
                     Some(&StakingAction::BeginDelegationUnbonding { unique_pubkey, .. }) => {
-                        if let Some(existing_i) = stake_positions_bonded.iter().position(|(bond, _, _)| bond.pk.0 == unique_pubkey) {
+                        if let Some(existing_i) = stake_positions_bonded.iter().position(|(bond, _, _)| bond.pk == unique_pubkey) {
                             let (bond, _finalizer, latest) = stake_positions_bonded.remove(existing_i);
                             stake_positions_unbonded.push((bond, latest));
                         } else {
                             // unbonding whose create-bond tx we haven't seen: value unknown,
                             // marked with u64::MAX until seen_bond_values can correct it
                             stake_positions_unbonded.push((ScanBond {
-                                pk: PubKeyID(unique_pubkey),
+                                pk: unique_pubkey,
                                 initial_val: u64::MAX,
                                 create_height: 0,
-                                create_txid: PubKeyID::NIL,
+                                create_txid: TxId::NULL,
                             }, u64::MAX));
                         }
                     }
                     Some(&StakingAction::WithdrawDelegationBond { unique_pubkey, .. }) => {
-                        if let Some(existing_i) = stake_positions_unbonded.iter().position(|(bond, _)| bond.pk.0 == unique_pubkey) {
+                        if let Some(existing_i) = stake_positions_unbonded.iter().position(|(bond, _)| bond.pk == unique_pubkey) {
                             stake_positions_unbonded.remove(existing_i);
                         }
                     }
@@ -5204,13 +5245,13 @@ pub async fn wallet_main(wallet_state: Arc<Mutex<WalletState>>) {
             let mut user_staked_funds = 0;
             let mut user_withdrawable_funds = 0;
             for (bond, _finalizer, latest_zats) in &mut stake_positions_bonded {
-                if let Some(zats) = user_wallet.seen_bond_values.get(&bond.pk.0) {
+                if let Some(zats) = user_wallet.seen_bond_values.get(&bond.pk) {
                     *latest_zats = *zats;
                 }
                 user_staked_funds += *latest_zats;
             }
             for (bond, latest_zats) in &mut stake_positions_unbonded {
-                if let Some(zats) = user_wallet.seen_bond_values.get(&bond.pk.0) {
+                if let Some(zats) = user_wallet.seen_bond_values.get(&bond.pk) {
                     *latest_zats = *zats;
                 }
                 // u64::MAX is the not-yet-known placeholder from above; adding it would
@@ -5219,14 +5260,14 @@ pub async fn wallet_main(wallet_state: Arc<Mutex<WalletState>>) {
                     user_withdrawable_funds += *latest_zats;
                 }
             }
-            user_wallet.care_about_bonds = stake_positions_bonded.iter().map(|(bond, _, _)| bond.pk.0).chain(stake_positions_unbonded.iter().map(|(bond, _)| bond.pk.0)).collect();
+            user_wallet.care_about_bonds = stake_positions_bonded.iter().map(|(bond, _, _)| bond.pk).chain(stake_positions_unbonded.iter().map(|(bond, _)| bond.pk)).collect();
 
             // Publish the latest positions snapshot for the wallet_staking_positions RPC:
             // active bonds grouped by target finalizer, withdrawable bonds as a flat list.
             {
                 let mut active: BTreeMap<PubKeyID, Vec<(ScanBond, u64)>> = BTreeMap::new();
                 for (bond, finalizer, latest) in &stake_positions_bonded {
-                    active.entry(PubKeyID(*finalizer)).or_default().push((bond.clone(), *latest));
+                    active.entry(*finalizer).or_default().push((bond.clone(), *latest));
                 }
                 let withdrawable = stake_positions_unbonded.iter()
                     // don't serialize placeholders: latest still unknown, or initial never
@@ -5372,12 +5413,12 @@ pub async fn wallet_main(wallet_state: Arc<Mutex<WalletState>>) {
 
             // also inspect bonds
             for bond_key in &user_wallet.care_about_bonds {
-                match lightwallet_rpc(client.get_bond_info(zcash_client_backend::proto::service::BondInfoRequest { bond_key: bond_key.to_vec(), })).await {
+                match lightwallet_rpc(client.get_bond_info(zcash_client_backend::proto::service::BondInfoRequest { bond_key: bond_key.0.to_vec(), })).await {
                     Ok(response) => {
                         let info = response.into_inner();
                         user_wallet.seen_bond_values.insert(*bond_key, info.amount);
-                        if let Ok(version) = <[u8; 32]>::try_from(info.version.as_slice()) {
-                            user_wallet.seen_bond_versions.insert(*bond_key, version);
+                        if let Ok(bond_txid) = <[u8; 32]>::try_from(info.version.as_slice()) {
+                            user_wallet.seen_bond_txids.insert(*bond_key, BondTxid(bond_txid));
                         }
                     }
                     Err(e) => {
@@ -5421,11 +5462,11 @@ pub async fn wallet_main(wallet_state: Arc<Mutex<WalletState>>) {
                     StakingActionRequest::CreateNewDelegationBond{ amount_zats, target_finalizer } =>
                         user_wallet.stake_ironwood_to_finalizer(network, &mut tx, &mut client, &user_usk, amount_zats, &orchard_tree, target_finalizer),
                     StakingActionRequest::RetargetDelegationBond{ bond_key, target_finalizer } =>
-                        user_wallet.retarget_bond_using_ironwood(network, &mut tx, &mut client, &user_usk, &orchard_tree, bond_key.0, target_finalizer),
+                        user_wallet.retarget_bond_using_ironwood(network, &mut tx, &mut client, &user_usk, &orchard_tree, bond_key, target_finalizer),
                     StakingActionRequest::BeginDelegationUnbonding{ bond_key } =>
-                        user_wallet.begin_unbonding_using_ironwood(network, &mut tx, &mut client, &user_usk, &orchard_tree, bond_key.0),
+                        user_wallet.begin_unbonding_using_ironwood(network, &mut tx, &mut client, &user_usk, &orchard_tree, bond_key),
                     StakingActionRequest::WithdrawDelegationBond{ bond_key  } =>
-                        user_wallet.claim_bond_using_ironwood(network, &mut tx, &mut client, &user_usk, &orchard_tree, bond_key.0).await,
+                        user_wallet.claim_bond_using_ironwood(network, &mut tx, &mut client, &user_usk, &orchard_tree, bond_key).await,
                     StakingActionRequest::ConvertFinalizerRewardToDelegationBond{ amount_zats, finalizer_key_seed } => {
                         let (finalizer_key, _) = bft::finalizer_key_from_seed(finalizer_key_seed.as_bytes());
                         user_wallet.convert_finalizer_reward_using_ironwood(network, &mut tx, &mut client, &user_usk, &orchard_tree, amount_zats, &finalizer_key)
@@ -5560,15 +5601,15 @@ pub async fn wallet_main(wallet_state: Arc<Mutex<WalletState>>) {
                     }
                 }
 
-                &WalletAction::UnstakeFromFinalizer(txid) => {
-                    let ok = gui_build_result(user_wallet.begin_unbonding_using_ironwood(network, &mut proposed_stake, &mut client, &user_usk, &orchard_tree, *txid.as_ref()), &wallet_state, true);
+                &WalletAction::UnstakeFromFinalizer(bond_key) => {
+                    let ok = gui_build_result(user_wallet.begin_unbonding_using_ironwood(network, &mut proposed_stake, &mut client, &user_usk, &orchard_tree, bond_key), &wallet_state, true);
                     just_init_new_tx |= ok;
                     if DUMP_ACTIONS { println!("Try unstake: {ok:?}"); }
                     ok
                 }
 
-                &WalletAction::RetargetBond(txid, new_target) => {
-                    let ok = gui_build_result(user_wallet.retarget_bond_using_ironwood(network, &mut proposed_stake, &mut client, &user_usk, &orchard_tree, *txid.as_ref(), new_target), &wallet_state, true);
+                &WalletAction::RetargetBond(bond_key, new_target) => {
+                    let ok = gui_build_result(user_wallet.retarget_bond_using_ironwood(network, &mut proposed_stake, &mut client, &user_usk, &orchard_tree, bond_key, new_target), &wallet_state, true);
                     just_init_new_tx |= ok;
                     if DUMP_ACTIONS { println!("Try retarget: {ok:?}"); }
                     ok
@@ -5585,8 +5626,8 @@ pub async fn wallet_main(wallet_state: Arc<Mutex<WalletState>>) {
                     ok
                 }
 
-                &WalletAction::ClaimBond(txid) => {
-                    let ok = gui_build_result(user_wallet.claim_bond_using_ironwood(network, &mut proposed_stake, &mut client, &user_usk, &orchard_tree, *txid.as_ref()).await, &wallet_state, true);
+                &WalletAction::ClaimBond(bond_key) => {
+                    let ok = gui_build_result(user_wallet.claim_bond_using_ironwood(network, &mut proposed_stake, &mut client, &user_usk, &orchard_tree, bond_key).await, &wallet_state, true);
                     just_init_new_tx |= ok;
                     if DUMP_ACTIONS { println!("Try withdraw stake: {ok:?}"); }
                     ok
@@ -5749,12 +5790,14 @@ pub async fn wallet_main(wallet_state: Arc<Mutex<WalletState>>) {
                         rpc_stake = None;
                     }
                     BlockHeight::SENT => {
-                        let res = if let Some(staking_action) = tx_progress.staking_action {
-                            format!("{{ \"txid\": {}, \"staking_action\": {} }}", tx_progress.txid, staking_action)
-                        } else {
-                            format!("{{ \"txid\": {} }}", tx_progress.txid)
+                        // Every staking request builds a transaction that carries its action. If one
+                        // somehow doesn't, it was still sent: answer with its txid, not a failure a
+                        // caller might retry.
+                        let reply = match &tx_progress.staking_action {
+                            Some(staking_action) => WalletStakingActionReply::new(tx_progress.txid, staking_action),
+                            None => WalletStakingActionReply::without_action(tx_progress.txid),
                         };
-                        sender.send(Ok(res));
+                        sender.send(Ok(reply));
                         rpc_stake = None;
                     }
 
@@ -5772,7 +5815,7 @@ pub async fn wallet_main(wallet_state: Arc<Mutex<WalletState>>) {
                         let _ = sender.send(Err(format!("Send transaction failed: {:?}", tx_progress.status)));
                     }
                     BlockHeight::SENT => {
-                        let _ = sender.send(Ok(format!("{{ \"txid\": {} }}", tx_progress.txid)));
+                        let _ = sender.send(Ok(WalletSendReply { txid: tx_progress.txid }));
                     }
 
                     _ => {
@@ -6193,7 +6236,7 @@ mod tests {
         let wallet = ManualWallet {
             name: "note-position-test", accounts: vec![account], strms: vec![],
             chain_tip_h: BlockHeight(100), sync_h: BlockHeight(100), branch_mismatch: None,
-            txs: vec![], tx_h_map: HashMap::new(), seen_bond_values: HashMap::new(), seen_bond_versions: HashMap::new(), care_about_bonds: vec![],
+            txs: vec![], tx_h_map: HashMap::new(), seen_bond_values: HashMap::new(), seen_bond_txids: HashMap::new(), care_about_bonds: vec![],
             sent_txs: HashMap::new(), reserved_orchard_nfs: Vec::new(),
         };
         (wallet, keys, note, recipient)
@@ -6737,7 +6780,7 @@ mod tests {
         let (key, _) = bft::finalizer_key_from_seed(b"missing-bond");
         let target = bft::FinalizerAddress::create(&key);
         let mut tx = ProposedTx::EMPTY;
-        let key = [9; 32];
+        let key = BondKey([9; 32]);
         assert!(wallet.begin_unbonding_using_ironwood(TEST_NETWORK, &mut tx, &mut client, &usk, &tree, key).unwrap_err().contains("create action for bond"));
         assert!(wallet.retarget_bond_using_ironwood(TEST_NETWORK, &mut tx, &mut client, &usk, &tree, key, target).unwrap_err().contains("create action for bond"));
         assert!(wallet.claim_bond_using_ironwood(TEST_NETWORK, &mut tx, &mut client, &usk, &tree, key).await.unwrap_err().contains("create action for bond"));

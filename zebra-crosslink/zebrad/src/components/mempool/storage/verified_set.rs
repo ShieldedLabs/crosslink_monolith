@@ -74,12 +74,12 @@ pub struct VerifiedSet {
     /// The keys of the bonds acted on by staking actions. The mempool holds at most one staking
     /// action per bond, so a block template never carries two actions that the bond's state
     /// can't both allow.
-    bond_keys: HashSet<[u8; 32]>,
+    bond_keys: HashSet<zebra_state::BondKey>,
 
     /// The finalizers whose reward banks are drawn on by conversions. Each conversion creates a
     /// fresh bond, so `bond_keys` doesn't stop two of them: each can fit the bank on its own while
     /// both together exceed it, and a template carrying both is then rejected.
-    converting_finalizers: HashSet<[u8; 32]>,
+    converting_finalizers: HashSet<zebra_chain::block::PubKeyID>,
 }
 
 impl Drop for VerifiedSet {

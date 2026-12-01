@@ -19,7 +19,7 @@
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
-use zcash_primitives::transaction::StakingAction;
+use zcash_primitives::{bft::PubKeyID, transaction::StakingAction};
 use zebra_chain::{
     amount::{Amount, NonNegative, MAX_MONEY},
     block::{Block, Height},
@@ -49,9 +49,9 @@ pub struct StakingReplay {
     /// Every bond ever created, with its current amount and status.
     pub delegation_bonds: HashMap<BondKey, (DelegationBond, BondStatusInChain)>,
     /// Each finalizer's commission bank, a virtual bond on that finalizer.
-    pub finalizer_rewards: HashMap<[u8; 32], u64>,
+    pub finalizer_rewards: HashMap<PubKeyID, u64>,
     /// `(activation, terminated finalizers)` for every slashfork rule that slashes.
-    slash_rules: Vec<(Height, BTreeSet<[u8; 32]>)>,
+    slash_rules: Vec<(Height, BTreeSet<PubKeyID>)>,
     /// The network's slash analysis window, in blocks.
     slash_analysis_window: u32,
 }
@@ -60,7 +60,7 @@ pub struct StakingReplay {
 #[derive(Clone, Debug, Default)]
 pub struct SlashBurns {
     /// The finalizers the slashfork terminated.
-    pub finalizers: BTreeSet<[u8; 32]>,
+    pub finalizers: BTreeSet<PubKeyID>,
     /// The bonds burned for delegating to one of them inside the slash window.
     pub burned: BTreeSet<BondKey>,
 }
@@ -74,8 +74,8 @@ impl StakingReplay {
             .iter()
             .filter(|rule| !rule.terminated_finalizers.is_empty())
             .map(|rule| {
-                let activation = u32::try_from(rule.pow_activation_height).expect("activation heights fit a block height");
-                (Height(activation), rule.terminated_finalizers.iter().map(|finalizer| finalizer.0).collect())
+                let activation = Height::try_from(rule.pow_activation_height).expect("activation heights fit a block height");
+                (activation, rule.terminated_finalizers.iter().copied().collect())
             })
             .collect();
         Self { delegation_bonds: HashMap::new(), finalizer_rewards: HashMap::new(), slash_rules, slash_analysis_window }

@@ -1,6 +1,6 @@
 //! Decided BFT chain database access and write methods.
 
-use zcash_primitives::bft::{BftBlock, FatPointerToBftBlock, TMSig};
+use zcash_primitives::bft::{BftBlock, BftHeight64, Blake3Hash, FatPointerToBftBlock, TMSig};
 
 use zebra_chain::block::{self, Height};
 
@@ -93,46 +93,46 @@ impl ZebraDb {
     }
 
     /// Keeps the certificate of a conflicting quorum at `height` for block `other`.
-    pub fn write_bft_conflicting_certificate(&self, height: u32, other: [u8; 32], fat_pointer: &FatPointerToBftBlock) -> Result<(), rocksdb::Error> {
+    pub fn write_bft_conflicting_certificate(&self, height: BftHeight, other: Blake3Hash, fat_pointer: &FatPointerToBftBlock) -> Result<(), rocksdb::Error> {
         let mut batch = DiskWriteBatch::new();
         // zs_insert writes into the batch and returns it; the batch is committed below.
         let _ = self
             .bft_conflicting_certificates_cf()
             .with_batch_for_writing(&mut batch)
-            .zs_insert(&BftConflictKey { height, other }, &StoredFatPointer(fat_pointer.clone()));
+            .zs_insert(&BftConflictKey { height: height.0, other: other.0 }, &StoredFatPointer(fat_pointer.clone()));
         self.db.write(batch)
     }
 
     /// Every conflicting certificate this node keeps, by height then block.
-    pub fn bft_conflicting_certificates(&self) -> Vec<(u32, [u8; 32], FatPointerToBftBlock)> {
+    pub fn bft_conflicting_certificates(&self) -> Vec<(BftHeight, Blake3Hash, FatPointerToBftBlock)> {
         self.bft_conflicting_certificates_cf()
             .zs_items_in_range_ordered(..)
             .into_iter()
-            .map(|(key, fat_pointer)| (key.height, key.other, fat_pointer.0))
+            .map(|(key, fat_pointer)| (BftHeight(key.height), Blake3Hash(key.other), fat_pointer.0))
             .collect()
     }
 
     /// This node's tenderlink WAL records from BFT height `from` up, ascending.
-    pub fn tenderlink_wal(&self, from: u32) -> Vec<(u32, Vec<u8>)> {
+    pub fn tenderlink_wal(&self, from: BftHeight) -> Vec<(BftHeight, Vec<u8>)> {
         self.tenderlink_wal_by_height_cf()
-            .zs_items_in_range_ordered(BftHeight(from)..)
+            .zs_items_in_range_ordered(from..)
             .into_iter()
-            .map(|(height, record)| (height.0, record.0))
+            .map(|(height, record)| (height, record.0))
             .collect()
     }
 
     /// Store this node's tenderlink WAL record for `height`, replacing the one stored before, and
     /// drop the records more than [`TENDERLINK_WAL_HEIGHTS_KEPT`] heights below it. Synced to
     /// disk before it returns: tenderlink sends what it signed only once it holds this.
-    pub fn write_tenderlink_wal(&self, height: u32, record: Vec<u8>) -> Result<(), rocksdb::Error> {
-        let keep_from = BftHeight(height.saturating_sub(TENDERLINK_WAL_HEIGHTS_KEPT));
+    pub fn write_tenderlink_wal(&self, height: BftHeight, record: Vec<u8>) -> Result<(), rocksdb::Error> {
+        let keep_from = height.saturating_sub(TENDERLINK_WAL_HEIGHTS_KEPT);
         let cf = self.tenderlink_wal_by_height_cf();
         // Only when there is a row to drop: a range delete leaves a tombstone, and one per vote
         // would pile up faster than compaction clears them.
         let has_old_rows = cf.zs_first_key_value().is_some_and(|(first, _)| first < keep_from);
         let mut batch = DiskWriteBatch::new();
         // zs_insert and zs_delete_range write into the batch and return it; it is committed below.
-        let writer = cf.with_batch_for_writing(&mut batch).zs_insert(&BftHeight(height), &TenderlinkWalRecord(record));
+        let writer = cf.with_batch_for_writing(&mut batch).zs_insert(&height, &TenderlinkWalRecord(record));
         if has_old_rows {
             let _ = writer.zs_delete_range(&BftHeight(0), &keep_from);
         }
@@ -151,7 +151,7 @@ impl ZebraDb {
 
         let mut chain = Vec::with_capacity(blocks.len());
         for (i, (height, block)) in blocks.into_iter().enumerate() {
-            if height.0 as usize != i {
+            if BftHeight64::from(height) != BftHeight64::from_index(i) {
                 break;
             }
             let Some(fat_pointer) = fat_pointers.get(&height) else { break; };
@@ -167,8 +167,7 @@ impl ZebraDb {
     /// The decided height `height`, or `None` if its block or fat pointer is missing. Read alone,
     /// so a caller walking the chain holds one decision at a time rather than all of them (see
     /// [`Self::bft_chain`], which reads every row at once).
-    pub fn bft_decision(&self, height: u32) -> Option<StoredDecision> {
-        let height = BftHeight(height);
+    pub fn bft_decision(&self, height: BftHeight) -> Option<StoredDecision> {
         let block = self.bft_block_by_height_cf().zs_get(&height)?;
         let fat_pointer = self.bft_fat_pointer_by_height_cf().zs_get(&height)?;
         let proposal_sigs = self.bft_proposal_sigs_by_height_cf().zs_get(&height).map(|s| s.0).unwrap_or_default();
@@ -179,7 +178,7 @@ impl ZebraDb {
     /// [`Self::bft_chain`]: what a peer catching up asks for. Read one height at a time, and no
     /// further once the decisions read reach `byte_budget` (the last one may cross it), so a
     /// request costs what its answer can carry, not `count` reads.
-    pub fn bft_decisions(&self, from: u32, count: u32, byte_budget: usize) -> Vec<StoredDecision> {
+    pub fn bft_decisions(&self, from: BftHeight, count: u32, byte_budget: usize) -> Vec<StoredDecision> {
         /// Counts the bytes a serializer writes, without keeping them.
         struct ByteCount(usize);
         impl std::io::Write for ByteCount {
@@ -196,7 +195,7 @@ impl ZebraDb {
             (self.bft_block_by_height_cf(), self.bft_fat_pointer_by_height_cf(), self.bft_proposal_sigs_by_height_cf());
         let mut decisions = Vec::new();
         let mut bytes = 0usize;
-        for height in (from..from.saturating_add(count)).map(BftHeight) {
+        for height in (from.0..from.0.saturating_add(count)).map(BftHeight) {
             if bytes >= byte_budget {
                 break;
             }
@@ -215,12 +214,11 @@ impl ZebraDb {
     /// at the block's snapshot on every load (FINALITY.md §8.1).
     pub fn write_bft_decision(
         &self,
-        height: u32,
+        height: BftHeight,
         block: &BftBlock,
         fat_pointer: &FatPointerToBftBlock,
         proposal_sigs: &[TMSig],
     ) -> Result<(), rocksdb::Error> {
-        let height = BftHeight(height);
         let mut batch = DiskWriteBatch::new();
         // zs_insert writes into the batch and returns it; the batch is committed below.
         let _ = self.bft_block_by_height_cf()
@@ -266,7 +264,7 @@ mod tests {
     use rand_chacha::ChaCha20Rng;
     use zebra_chain::parameters::Network;
 
-    use super::TENDERLINK_WAL_HEIGHTS_KEPT;
+    use super::{BftHeight, TENDERLINK_WAL_HEIGHTS_KEPT};
     use crate::{service::finalized_state::FinalizedState, Config};
 
     /// Tenderlink's WAL records read back as last written, from any height up, and a record is
@@ -312,7 +310,7 @@ mod tests {
                 };
                 let mut record = vec![0u8; rng.gen_range(0..2048)];
                 rng.fill_bytes(&mut record);
-                db.write_tenderlink_wal(height, record.clone()).expect("the write succeeds");
+                db.write_tenderlink_wal(BftHeight(height), record.clone()).expect("the write succeeds");
 
                 let keep_from = height.saturating_sub(TENDERLINK_WAL_HEIGHTS_KEPT);
                 let before = model.len();
@@ -325,8 +323,8 @@ mod tests {
                     1 => *model.keys().next().unwrap(),
                     _ => rng.gen_range(keep_from..=height),
                 };
-                let expected: Vec<(u32, Vec<u8>)> = model.range(from..).map(|(&h, r)| (h, r.clone())).collect();
-                assert_eq!(db.tenderlink_wal(from), expected, "seed {seed} case {case} step {step}: height {height}, from {from}");
+                let expected: Vec<(BftHeight, Vec<u8>)> = model.range(from..).map(|(&h, r)| (BftHeight(h), r.clone())).collect();
+                assert_eq!(db.tenderlink_wal(BftHeight(from)), expected, "seed {seed} case {case} step {step}: height {height}, from {from}");
             }
             eprintln!("case {case}: {} rows kept, {dropped} dropped, {lowered} writes lower than the last", model.len());
             total_dropped += dropped;

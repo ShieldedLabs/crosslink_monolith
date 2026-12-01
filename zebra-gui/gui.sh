@@ -98,6 +98,7 @@ snap() {
         name="$(basename "$script" .gui)"
         [ "$name" = bench ] && continue
         scene=default; grep -q '^# scene empty' "$script" && scene=empty
+        grep -q '^# scene setup' "$script" && scene=setup
         dir="$gui_out/$1/$name"
         mkdir -p "$dir"
         ( run_script "$scene" "$dir" "$script" > "$dir/log.txt" 2>&1; echo $? > "$dir/exit" ) &

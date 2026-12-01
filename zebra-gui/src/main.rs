@@ -24,12 +24,14 @@ fn main() {
     }
     let pace = args.iter().position(|a| a == "--pace").and_then(|i| args.get(i + 1)).and_then(|s| s.parse::<f64>().ok());
     let scene = args.iter().position(|a| a == "--scene").and_then(|i| args.get(i + 1)).map(|s| s.as_str()).unwrap_or("default");
-    if scene != "default" && scene != "empty" {
-        eprintln!("unknown scene {:?}: expected default or empty", scene);
+    if !matches!(scene, "default" | "empty" | "setup") {
+        eprintln!("unknown scene {:?}: expected default, empty or setup", scene);
         std::process::exit(2);
     }
 
     let wallet_state: Arc<Mutex<wallet::WalletState>> = Arc::<Mutex::<wallet::WalletState>>::new(Mutex::<wallet::WalletState>::new(wallet::WalletState::new()));
+    // The preview consumes no disk state, including after either setup action.
+    let preview_request = (scene == "setup").then(|| std::cell::RefCell::new(wallet_state.lock().unwrap().request_seed(String::new())));
     if scene == "default" {
         let mut txs = vec![
             WalletTx::with_fake_data(WalletTxKind::Send, 100_000_000, 0, false, false, "Hello, world!", 0),
@@ -94,29 +96,29 @@ fn main() {
         }
         wallet_state.lock().unwrap().miner_txs = pending;
         wallet_state.lock().unwrap().roster = vec![
-            WalletRosterMember{ pub_key: [0xAAu8; 32], voting_power: 25540_000_000, txids: vec![], finalizer_address: None },
-            WalletRosterMember{ pub_key: [0xBBu8; 32], voting_power: 111000_000_000, txids: vec![], finalizer_address: None },
-            WalletRosterMember{ pub_key: [0xCCu8; 32], voting_power: 250_000_000, txids: vec![], finalizer_address: None },
-            WalletRosterMember{ pub_key: [0xDDu8; 32], voting_power: 100_000_000, txids: vec![], finalizer_address: None },
-            WalletRosterMember{ pub_key: [0xEEu8; 32], voting_power: 250_000_000, txids: vec![], finalizer_address: None },
-            WalletRosterMember{ pub_key: [0xFFu8; 32], voting_power: 100_000_000, txids: vec![], finalizer_address: None },
-            WalletRosterMember{ pub_key: [0x01u8; 32], voting_power: 250_000_000, txids: vec![], finalizer_address: None },
-            WalletRosterMember{ pub_key: [0x11u8; 32], voting_power: 100_000_000, txids: vec![], finalizer_address: None },
-            WalletRosterMember{ pub_key: [0x22u8; 32], voting_power: 250_000_000, txids: vec![], finalizer_address: None },
-            WalletRosterMember{ pub_key: [0x33u8; 32], voting_power: 100_000_000, txids: vec![], finalizer_address: None },
-            WalletRosterMember{ pub_key: [0x44u8; 32], voting_power: 250_000_000, txids: vec![], finalizer_address: None },
-            WalletRosterMember{ pub_key: [0x55u8; 32], voting_power: 100_000_000, txids: vec![], finalizer_address: None },
-            WalletRosterMember{ pub_key: [0x66u8; 32], voting_power: 250_000_000, txids: vec![], finalizer_address: None },
-            WalletRosterMember{ pub_key: [0x77u8; 32], voting_power: 100_000_000, txids: vec![], finalizer_address: None },
-            WalletRosterMember{ pub_key: [0x88u8; 32], voting_power: 250_000_000, txids: vec![], finalizer_address: None },
-            WalletRosterMember{ pub_key: [0x99u8; 32], voting_power: 100_000_000, txids: vec![], finalizer_address: None },
+            WalletRosterMember{ pub_key: wallet::PubKeyID([0xAAu8; 32]), voting_power: 25540_000_000, txids: vec![], finalizer_address: None },
+            WalletRosterMember{ pub_key: wallet::PubKeyID([0xBBu8; 32]), voting_power: 111000_000_000, txids: vec![], finalizer_address: None },
+            WalletRosterMember{ pub_key: wallet::PubKeyID([0xCCu8; 32]), voting_power: 250_000_000, txids: vec![], finalizer_address: None },
+            WalletRosterMember{ pub_key: wallet::PubKeyID([0xDDu8; 32]), voting_power: 100_000_000, txids: vec![], finalizer_address: None },
+            WalletRosterMember{ pub_key: wallet::PubKeyID([0xEEu8; 32]), voting_power: 250_000_000, txids: vec![], finalizer_address: None },
+            WalletRosterMember{ pub_key: wallet::PubKeyID([0xFFu8; 32]), voting_power: 100_000_000, txids: vec![], finalizer_address: None },
+            WalletRosterMember{ pub_key: wallet::PubKeyID([0x01u8; 32]), voting_power: 250_000_000, txids: vec![], finalizer_address: None },
+            WalletRosterMember{ pub_key: wallet::PubKeyID([0x11u8; 32]), voting_power: 100_000_000, txids: vec![], finalizer_address: None },
+            WalletRosterMember{ pub_key: wallet::PubKeyID([0x22u8; 32]), voting_power: 250_000_000, txids: vec![], finalizer_address: None },
+            WalletRosterMember{ pub_key: wallet::PubKeyID([0x33u8; 32]), voting_power: 100_000_000, txids: vec![], finalizer_address: None },
+            WalletRosterMember{ pub_key: wallet::PubKeyID([0x44u8; 32]), voting_power: 250_000_000, txids: vec![], finalizer_address: None },
+            WalletRosterMember{ pub_key: wallet::PubKeyID([0x55u8; 32]), voting_power: 100_000_000, txids: vec![], finalizer_address: None },
+            WalletRosterMember{ pub_key: wallet::PubKeyID([0x66u8; 32]), voting_power: 250_000_000, txids: vec![], finalizer_address: None },
+            WalletRosterMember{ pub_key: wallet::PubKeyID([0x77u8; 32]), voting_power: 100_000_000, txids: vec![], finalizer_address: None },
+            WalletRosterMember{ pub_key: wallet::PubKeyID([0x88u8; 32]), voting_power: 250_000_000, txids: vec![], finalizer_address: None },
+            WalletRosterMember{ pub_key: wallet::PubKeyID([0x99u8; 32]), voting_power: 100_000_000, txids: vec![], finalizer_address: None },
         ];
         let dummy_bond = |pk_byte: u8, finalizer_byte: u8| (wallet::ScanBond {
-            pk: wallet::PubKeyID([pk_byte; 32]),
+            pk: wallet::bft::BondKey([pk_byte; 32]),
             initial_val: 100_000_000,
             create_height: 0,
-            create_txid: wallet::PubKeyID([0; 32]),
-        }, [finalizer_byte; 32], 100_000_000u64);
+            create_txid: wallet::TxId::from_bytes([0; 32]),
+        }, wallet::PubKeyID([finalizer_byte; 32]), 100_000_000u64);
         wallet_state.lock().unwrap().stake_positions_bonded = vec![
             dummy_bond(0x1, 0xAA),
             dummy_bond(0x2, 0xBB),
@@ -131,7 +133,14 @@ fn main() {
     };
     let started = std::time::Instant::now();
     if pace.is_some() { zebra_gui::script::pace_start(); }
-    zebra_gui::main_thread_run_program(window, wallet_state, scene == "default", move || pace.is_some_and(|s| started.elapsed().as_secs_f64() >= s));
+    zebra_gui::main_thread_run_program(window, wallet_state.clone(), scene == "default", move || {
+        if let Some(rx) = &preview_request && let Ok(bytes) = rx.borrow_mut().try_recv() {
+            let mut state = wallet_state.lock().unwrap();
+            state.user_seed_mnemonic = wallet::phrase_from_entropy(&bytes).to_string();
+            state.seed_setup = wallet::SeedSetup::Inactive;
+        }
+        pace.is_some_and(|s| started.elapsed().as_secs_f64() >= s)
+    });
     if pace.is_some() { zebra_gui::script::pace_report(); }
     std::process::exit((zebra_gui::script::FAILURES.load(std::sync::atomic::Ordering::Relaxed) != 0) as i32);
 }

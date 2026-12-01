@@ -33,7 +33,7 @@
 
 use std::{
     cmp,
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     fmt,
     ops::RangeInclusive,
     sync::Arc,
@@ -60,7 +60,7 @@ use tracing::Instrument;
 use zcash_address::{unified::Encoding, TryFromAddress};
 use zcash_protocol::consensus::{self, Parameters};
 use zcash_primitives::transaction::{RosterMember, StakingActionRequest};
-use zcash_primitives::bft::{FatPointerToBftBlock, ScanInfo};
+use zcash_primitives::bft::{BlockHeight64, FatPointerToBftBlock, FinalizerAddress, PubKeyID, ScanInfo};
 
 use zebra_chain::{
     amount::{Amount, NegativeAllowed, NonNegative},
@@ -97,7 +97,7 @@ use zebra_state::{
     AnyTx, HashOrHeight, OutputLocation, ReadRequest, ReadResponse, ReadState as ReadStateService,
     State as StateService, TransactionLocation,
 };
-use zebra_state::crosslink::{TFLBlockFinality, TFLServiceRequest, TFLServiceResponse};
+use zebra_state::crosslink::{TFLBlockFinality, TFLServiceRequest, TFLServiceResponse, WalletSendReply, WalletStakingActionReply};
 
 use crate::{
     client::TransactionTemplate,
@@ -164,7 +164,8 @@ pub(super) const PARAM_VALUE_ZATS_DESC: &str =
 pub(super) const PARAM_DST_ADDRESS_DESC: &str =
     "The unified address to send to; it must have an Ironwood receiver.";
 pub(super) const PARAM_BOND_KEY_DESC: &str = "The 32-byte delegation bond key, hex-encoded.";
-pub(super) const PARAM_FINALIZER_DESC: &str = "The finalizer's 32-byte public key, hex-encoded.";
+pub(super) const PARAM_FINALIZER_DESC: &str =
+    "The finalizer's zfinv1 address; its 32-byte public key in byte-reversed hex is deprecated.";
 pub(super) const PARAM_HASH_DESC: &str = "The block or transaction hash, hex-encoded.";
 pub(super) const PARAM_UFVK_STRS_DESC: &str =
     "Unified full viewing keys to scan, as encoded strings.";
@@ -285,7 +286,8 @@ pub trait Rpc {
     ///
     /// # Parameters
     ///
-    /// - `bond_key`: (string, required) The 32-byte bond key as a hex string.
+    /// - `bond_key`: (string, required) The 32-byte bond key as 64 hex characters, byte-reversed
+    ///   as every RPC prints a key: the `pk` that `wallet_staking_positions` lists.
     ///
     /// # Returns
     ///
@@ -299,7 +301,15 @@ pub trait Rpc {
     ///
     /// # Parameters
     ///
-    /// - `finalizer`: (string, required) The finalizer's 32-byte public key as hex.
+    /// - `finalizer`: (string, required) The finalizer's `zfinv1` address, as a roster member's
+    ///   `finalizer_address` or `wallet_staking_positions`' `finalizer_addresses` show it. The
+    ///   address must verify as consensus checks a stake target at the node's tip height: its
+    ///   signature must match its key, and from FeaturenetUpgrade3 its key must not be one anyone
+    ///   can sign for. An address that does not decode or verify is an invalid parameter.
+    ///
+    ///   Deprecated, to be removed: the finalizer's 32-byte public key as 64 hex characters,
+    ///   byte-reversed as every RPC prints a key (a roster member's `pub_key`, or a key
+    ///   `wallet_staking_positions` groups bonds by).
     #[method(name = "getfinalizerrewardbalance")]
     async fn get_finalizer_reward_balance(&self, finalizer: String) -> Result<u64>;
 
@@ -307,11 +317,13 @@ pub trait Rpc {
     ///
     /// # Parameters
     ///
-    /// - `bond_key`: (string, required) The 32-byte bond key as a hex string.
+    /// - `bond_key`: (object, required) `{"address": string}`: the transparent or unified address
+    ///   the faucet should pay. Not a bond key, despite the parameter's name, which stays for
+    ///   callers that pass parameters by name.
     ///
     /// # Returns
     ///
-    /// Bond information including amount and status, or null if the bond doesn't exist.
+    /// `{"amount": number}`: the zatoshis sent to the address.
     #[method(name = "requestfaucetdonation")]
     async fn request_faucet_donation(&self, bond_key: FaucetRequest) -> Result<FaucetResponse>;
 
@@ -382,6 +394,10 @@ pub trait Rpc {
 
     /// Get the roster with stake presented as decimal/precise floating point ZEC
     ///
+    /// Deprecated, to be removed: use `get_tfl_roster_zats`, which names each finalizer by its
+    /// `zfinv1` address as well as its key. Each member here is a two-element array of the
+    /// finalizer's public key, byte-reversed hex, and its stake in ZEC.
+    ///
     /// zcashd reference: none
     /// method: post
     /// tags: tfl
@@ -396,7 +412,14 @@ pub trait Rpc {
     #[method(name = "get_tfl_roster_zec")]
     async fn get_tfl_roster_zec(&self) -> Option<Vec<TFLStakerZec>>;
 
-    /// Get the roster with stake presented as an integer number of zatoshis
+    /// Get the roster with stake presented as an integer number of zatoshis, each member with
+    /// its verified `zfinv1` finalizer address when the chain has revealed one.
+    ///
+    /// Each member is `{"pub_key", "voting_power", "txids", "finalizer_address"}`.
+    /// `finalizer_address` is the address to stake to and to name the finalizer by in other RPCs;
+    /// it is null only for a key no staking action on chain has carried an address for.
+    /// `pub_key` is the finalizer's raw public key in byte-reversed hex, kept beside the address
+    /// for existing callers and to be deprecated.
     ///
     /// zcashd reference: none
     /// method: post
@@ -414,8 +437,8 @@ pub trait Rpc {
 
     /// BFT roster with each member's verified finalizer address, when the chain has revealed one.
     ///
-    /// Same stake data as `get_tfl_roster_zats`. `finalizer_address` is the `zfinv1` string
-    /// instead of null. Keys the chain has not revealed stay null.
+    /// The same answer as `get_tfl_roster_zats`, which now fills `finalizer_address` too; kept
+    /// for existing callers.
     #[method(name = "get_tfl_roster_with_addresses")]
     async fn get_tfl_roster_with_addresses(&self) -> Option<Vec<RosterMember>>;
 
@@ -599,6 +622,11 @@ pub trait Rpc {
 
     /// Get metrics from which we can determine finalizer liveness
     ///
+    /// `finalizer_statuses` pairs each finalizer's raw public key, byte-reversed hex, with its
+    /// status. `finalizer_addresses` maps each of those keys to the finalizer's verified `zfinv1`
+    /// address, or to null where the chain has not revealed one. The raw keys are to be
+    /// deprecated in favour of the addresses.
+    ///
     /// zcashd reference: none
     /// method: ?
     /// tags: tfl
@@ -611,18 +639,30 @@ pub trait Rpc {
     /// ```
     /// *(The `address:port` matches the value in `zebrad.toml > [rpc] > listen_addr`)*
     #[method(name = "get_tfl_recency_status")]
-    async fn get_tfl_recency_status(&self) -> Option<zebra_state::crosslink::TFLRecencyStatus>;
+    async fn get_tfl_recency_status(&self) -> Option<TFLRecencyStatusResponse>;
 
     /// Get the UFVK for the attached wallet
     #[method(name = "get_wallet_ufvk")]
     async fn get_wallet_ufvk(&self) -> Option<String>;
 
-    /// Send a staking action from the given wallet
+    /// Send a staking action from the given wallet. Blocks until the transaction is built and
+    /// submitted, then returns an object:
+    /// `{"txid": "<hex>", "kind": "<action kind, e.g. CreateNewDelegationBond>", "bond_key": "<hex>"}`.
+    /// The txid is byte-reversed hex, as txids are shown, and `bond_key` is the bond's key in the
+    /// form `wallet_staking_positions` shows as `pk` and the next action on the bond takes.
     #[method(name = "wallet_staking_action")]
-    async fn wallet_staking_action(&self, staking_action: StakingActionParam) -> Result<String>;
+    async fn wallet_staking_action(&self, staking_action: StakingActionParam) -> Result<WalletStakingActionReply>;
 
     /// Get all staking positions for the wallet: active bonds grouped by target
-    /// finalizer, withdrawable bonds as a flat list
+    /// finalizer, withdrawable bonds as a flat list.
+    ///
+    /// Returns `{"active": {"<finalizer key>": [position, ...]}, "finalizer_addresses":
+    /// {"<finalizer key>": "zfinv1..." | null}, "withdrawable": [position, ...]}`. `active` is
+    /// keyed by each target finalizer's raw public key, byte-reversed hex (to be deprecated);
+    /// `finalizer_addresses` maps each of those keys to the finalizer's verified `zfinv1` address,
+    /// the form staking actions take, or to null where the chain has not revealed one. Each
+    /// position is a bond (`pk`, `initial_val`, `create_height`, `create_txid`) with its
+    /// `latest_val`.
     #[method(name = "wallet_staking_positions")]
     async fn wallet_staking_positions(&self) -> Result<serde_json::Value>;
 
@@ -642,7 +682,8 @@ pub trait Rpc {
     #[method(name = "wallet_spendable_funds")]
     async fn wallet_spendable_funds(&self) -> Result<serde_json::Value>;
 
-    /// Send `value_zats` zatoshis from the wallet to a unified address, returning the txid.
+    /// Send `value_zats` zatoshis from the wallet to a unified address, returning
+    /// `{"txid": "<hex>"}` with the txid byte-reversed, as txids are shown.
     ///
     /// Unlike the GUI's send buttons the value is not quantized; it is an exact zatoshi amount.
     /// Blocks until the transaction is built and submitted.
@@ -654,7 +695,7 @@ pub trait Rpc {
     /// http://127.0.0.1:8232
     /// ```
     #[method(name = "wallet_basic_send")]
-    async fn wallet_basic_send(&self, value_zats: u64, dst_address: String) -> Result<String>;
+    async fn wallet_basic_send(&self, value_zats: u64, dst_address: String) -> Result<WalletSendReply>;
 
     /// Explicitly merge up to 20 eligible shielded notes into one note owned by this wallet.
     /// Pays a network fee and returns the submitted transaction id. The merged note needs
@@ -1470,6 +1511,55 @@ where
             }
         }
     }
+
+    /// The verified finalizer address the chain has revealed for each key, `None` for a key it
+    /// has not. Makes no state request when there are no keys.
+    async fn finalizer_address_map(
+        &self,
+        keys: Vec<PubKeyID>,
+    ) -> Result<BTreeMap<PubKeyID, Option<FinalizerAddress>>> {
+        if keys.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        let response = self
+            .read_state
+            .clone()
+            .oneshot(ReadRequest::FinalizerAddresses(keys.clone()))
+            .await
+            .map_misc_error()?;
+        match response {
+            ReadResponse::FinalizerAddresses(addresses) => Ok(keys.into_iter().zip(addresses).collect()),
+            _ => unreachable!("unmatched response to a FinalizerAddresses request: {response:?}"),
+        }
+    }
+
+    /// Reads an RPC parameter that names a finalizer: its `zfinv1` address, or (deprecated) its
+    /// public key in byte-reversed hex. An address must verify as consensus checks a stake target
+    /// at the tip height (height 0 before there is a tip): its signature matches its key, and from
+    /// FeaturenetUpgrade3 its key is not small order. Anything else is an invalid parameter.
+    fn parse_finalizer_param(&self, finalizer: &str, param: &str) -> Result<PubKeyID> {
+        if !finalizer.starts_with("zfin") {
+            return parse_reversed_hex_key(finalizer, param);
+        }
+        let invalid = |problem: String| ErrorObject::owned(ErrorCode::InvalidParams.code(), problem, None::<()>);
+
+        let address = FinalizerAddress::decode(finalizer).ok_or_else(|| {
+            invalid(format!("invalid finalizer address for {param}: expected zfinv1 followed by 128 base64url characters"))
+        })?;
+        if !address.verify() {
+            return Err(invalid(format!(
+                "finalizer address for {param} does not verify: its signature is not its key's"
+            )));
+        }
+        // Checked as consensus checks a staking target: at the next block's height.
+        let next_height = self.latest_chain_tip.best_tip_height().map_or(0, |height| height.0.saturating_add(1));
+        if !address.verify_at(&self.network, next_height) {
+            return Err(invalid(format!(
+                "finalizer address for {param} is refused at height {next_height}: its key is one anyone can sign for"
+            )));
+        }
+        Ok(address.pub_key)
+    }
 }
 
 #[async_trait]
@@ -1751,20 +1841,9 @@ where
     }
 
     async fn get_bond_info(&self, bond_key: String) -> Result<Option<GetBondInfoResponse>> {
-        let bond_key_bytes: [u8; 32] = Vec::from_hex(&bond_key)
-            .map_err(|_| ErrorObject::owned(
-                ErrorCode::InvalidParams.code(),
-                "invalid hex string for bond_key",
-                None::<()>,
-            ))?
-            .try_into()
-            .map_err(|_| ErrorObject::owned(
-                ErrorCode::InvalidParams.code(),
-                "bond_key must be exactly 32 bytes",
-                None::<()>,
-            ))?;
+        let bond_key: zcash_primitives::bft::BondKey = parse_reversed_hex_key(&bond_key, "bond_key")?;
 
-        let request = zebra_state::ReadRequest::BondInfo(bond_key_bytes);
+        let request = zebra_state::ReadRequest::BondInfo(bond_key);
         let response = self
             .read_state
             .clone()
@@ -1776,7 +1855,7 @@ where
             zebra_state::ReadResponse::BondInfo(Some(info)) => {
                 Ok(Some(GetBondInfoResponse {
                     amount: u64::from(info.amount),
-                    status: info.status,
+                    status: info.status.code(),
                     last_action_height: info.last_action_height.0,
                 }))
             }
@@ -1786,18 +1865,7 @@ where
     }
 
     async fn get_finalizer_reward_balance(&self, finalizer: String) -> Result<u64> {
-        let finalizer: [u8; 32] = Vec::from_hex(&finalizer)
-            .map_err(|_| ErrorObject::owned(
-                ErrorCode::InvalidParams.code(),
-                "invalid hex string for finalizer",
-                None::<()>,
-            ))?
-            .try_into()
-            .map_err(|_| ErrorObject::owned(
-                ErrorCode::InvalidParams.code(),
-                "finalizer must be exactly 32 bytes",
-                None::<()>,
-            ))?;
+        let finalizer = self.parse_finalizer_param(&finalizer, "finalizer")?;
 
         let response = self
             .read_state
@@ -2194,7 +2262,7 @@ where
         }
     }
 
-    // TODO: remove
+    // TODO: remove (deprecated in favour of get_tfl_roster_zats)
     async fn get_tfl_roster_zec(&self) -> Option<Vec<TFLStakerZec>> {
         let ret = self
             .read_state
@@ -2216,21 +2284,8 @@ where
         }
     }
 
+    // Also answers `get_tfl_roster_with_addresses`, kept for existing callers.
     async fn get_tfl_roster_zats(&self) -> Option<Vec<RosterMember>> {
-        let ret = self
-            .read_state
-            .clone()
-            .oneshot(ReadRequest::CrosslinkRoster)
-            .await;
-        if let Ok(ReadResponse::CrosslinkRoster(roster)) = ret {
-            Some(roster)
-        } else {
-            tracing::error!(?ret, "Bad tfl service return.");
-            None
-        }
-    }
-
-    async fn get_tfl_roster_with_addresses(&self) -> Option<Vec<RosterMember>> {
         let ret = self
             .read_state
             .clone()
@@ -2251,11 +2306,15 @@ where
         }
     }
 
+    async fn get_tfl_roster_with_addresses(&self) -> Option<Vec<RosterMember>> {
+        self.get_tfl_roster_zats().await
+    }
+
     async fn get_tfl_fat_pointer_to_bft_chain_tip(&self) -> Option<FatPointerToBftBlock> {
         let ret = self
             .read_state
             .clone()
-            .oneshot(ReadRequest::CrosslinkFatPointerToBftChainTip(u64::MAX))
+            .oneshot(ReadRequest::CrosslinkFatPointerToBftChainTip(BlockHeight64(u64::MAX)))
             .await;
         if let Ok(ReadResponse::CrosslinkFatPointerToBftChainTip(fat_pointer)) = ret {
             Some(fat_pointer)
@@ -2433,7 +2492,7 @@ where
         }
     }
 
-    async fn get_tfl_recency_status(&self) -> Option<zebra_state::crosslink::TFLRecencyStatus> {
+    async fn get_tfl_recency_status(&self) -> Option<TFLRecencyStatusResponse> {
         let res = self
             .read_state
             .clone()
@@ -2441,7 +2500,14 @@ where
             .await;
         match res {
             Ok(ReadResponse::CrosslinkRecencyStatus(status)) => {
-                Some(status)
+                let keys = status.finalizer_statuses.iter().map(|(key, _)| *key).collect();
+                match self.finalizer_address_map(keys).await {
+                    Ok(finalizer_addresses) => Some(TFLRecencyStatusResponse { status, finalizer_addresses }),
+                    Err(err) => {
+                        tracing::error!(?err, "finalizer address lookup failed");
+                        None
+                    }
+                }
             }
             Err(err) => {
                 tracing::error!("{err:?}");
@@ -2466,7 +2532,7 @@ where
         }
     }
 
-    async fn wallet_staking_action(&self, staking_action: StakingActionParam) -> Result<String> {
+    async fn wallet_staking_action(&self, staking_action: StakingActionParam) -> Result<WalletStakingActionReply> {
         let res = self
             .tfl_service
             .clone()
@@ -2512,12 +2578,14 @@ where
                     val
                 };
 
-                let active: serde_json::Map<String, serde_json::Value> = active.iter()
+                let active_json: serde_json::Map<String, serde_json::Value> = active.iter()
                     .map(|(finalizer, positions)| (finalizer.to_string(), positions.iter().map(position).collect()))
                     .collect();
+                let finalizer_addresses = self.finalizer_address_map(active.keys().copied().collect()).await?;
 
                 Ok(serde_json::json!({
-                    "active": active,
+                    "active": active_json,
+                    "finalizer_addresses": finalizer_addresses,
                     "withdrawable": withdrawable.iter().map(position).collect::<Vec<_>>(),
                 }))
             }
@@ -2559,7 +2627,7 @@ where
         }
     }
 
-    async fn wallet_basic_send(&self, value_zats: u64, dst_address: String) -> Result<String> {
+    async fn wallet_basic_send(&self, value_zats: u64, dst_address: String) -> Result<WalletSendReply> {
         let res = self
             .tfl_service
             .clone()
@@ -3745,7 +3813,7 @@ where
                             .read_state
                             .clone()
                             .oneshot(ReadRequest::CrosslinkFatPointerToBftChainTip(
-                                next_height.0 as u64,
+                                BlockHeight64::from(next_height),
                             ))
                             .await;
                         match ret {
@@ -3838,7 +3906,7 @@ where
             let ret = self
                 .read_state
                 .clone()
-                .oneshot(ReadRequest::CrosslinkFatPointerToBftChainTip(height.0 as u64))
+                .oneshot(ReadRequest::CrosslinkFatPointerToBftChainTip(BlockHeight64::from(height)))
                 .await;
             match ret {
                 Ok(ReadResponse::CrosslinkFatPointerToBftChainTip(fp)) => fp,
@@ -5084,7 +5152,7 @@ pub struct GetBondInfoResponse {
     /// The bond amount in zatoshis.
     #[getter(copy)]
     amount: u64,
-    /// The bond status: 0 = Active, 1 = Unbonding, 2 = Withdrawn.
+    /// The bond status: 0 = Active, 1 = Unbonding, 2 = Withdrawn, 3 = Burned.
     #[getter(copy)]
     status: u8,
     /// The block height of the last staking action on this bond.
@@ -6001,6 +6069,23 @@ fn build_height_range(
     Ok(start..=end)
 }
 
+/// Parses a 32-byte key parameter named `param` from the byte-reversed hex every RPC prints keys
+/// in (`wallet_staking_positions`' `pk` and the finalizers it groups by, a roster's `pub_key`),
+/// so any key an RPC prints can be passed back. A malformed key is an invalid-params error.
+fn parse_reversed_hex_key<K: std::str::FromStr<Err = hex::FromHexError>>(key: &str, param: &str) -> Result<K> {
+    K::from_str(key).map_err(|err| {
+        let problem = match err {
+            hex::FromHexError::InvalidStringLength => format!("{param} must be exactly 32 bytes"),
+            _ => format!("invalid hex string for {param}"),
+        };
+        ErrorObject::owned(
+            ErrorCode::InvalidParams.code(),
+            format!("{problem}: expected 64 hex characters, byte-reversed as wallet_staking_positions prints keys"),
+            None::<()>,
+        )
+    })
+}
+
 /// Given a potentially negative index, find the corresponding `Height`.
 ///
 /// This function is used to parse the integer index argument of `get_block_hash`.
@@ -6243,6 +6328,22 @@ pub enum AddNodeCommand {
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(transparent)]
 pub struct GetTxOutResponse(Option<types::transaction::OutputObject>);
-/// A finalizer's 32-byte public key and the ZEC it currently has staked.
+/// `get_tfl_recency_status`: Tenderlink's latest round-state snapshot, with the verified finalizer
+/// address of each finalizer it lists.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct TFLRecencyStatusResponse {
+    /// The snapshot, its fields at the top level of the JSON object as before.
+    #[serde(flatten)]
+    pub status: zebra_state::crosslink::TFLRecencyStatus,
+    /// Each key in `status.finalizer_statuses` (byte-reversed hex in JSON) to its `zfinv1`
+    /// address, or null where the chain has not revealed one.
+    pub finalizer_addresses: BTreeMap<PubKeyID, Option<FinalizerAddress>>,
+}
+
+/// A finalizer's 32-byte public key, in reversed hex as every RPC shows a [PubKeyID], and the
+/// ZEC it currently has staked.
 #[derive(Clone, serde::Serialize)]
-pub struct TFLStakerZec(#[serde(with = "hex")] [u8; 32], Zec<NonNegative>);
+pub struct TFLStakerZec(
+    PubKeyID,
+    Zec<NonNegative>,
+);

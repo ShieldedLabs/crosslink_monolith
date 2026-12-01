@@ -35,6 +35,16 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 
 ### Changed
 
+- `wallet_staking_action` returns a JSON object, `{"txid", "kind", "bond_key"}`, and
+  `wallet_basic_send` returns `{"txid"}`, in place of strings that were not valid JSON. Txids
+  and bond keys are byte-reversed hex, as `wallet_staking_positions` shows them
+  ([#312](https://github.com/ShieldedLabs/crosslink_monolith/issues/312)).
+- Logs, error messages and the tenderlink "My root public key is" banner print finalizer keys,
+  bond keys and bond txids byte-reversed, as RPCs show them, in place of stored-order hex or
+  decimal byte lists; a key printed truncated (`Pub{…}`) is now the start of its full form.
+  Staking-action log lines print bond salts and signatures in stored order, no longer reversed.
+  BFT block hashes stay in stored order. Searches of older logs for a key need the other order
+  ([#203](https://github.com/ShieldedLabs/crosslink_monolith/issues/203)).
 - Chain synchronization now downloads a peer's only unknown block hash from a short
   `FindBlocks` response, allowing nodes near the chain tip to continue advancing
   ([#11165](https://github.com/ZcashFoundation/zebra/pull/11165)).
@@ -43,6 +53,39 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 
 ### Fixed
 
+- Routine duplicate-block drops and cancellation of redundant block requests now log at DEBUG
+  rather than WARN, so they no longer overwrite `getinfo.errors`. Block handling is unchanged
+  ([#447](https://github.com/ShieldedLabs/crosslink_monolith/issues/447)).
+- `getbondinfo` and `getfinalizerrewardbalance` take keys byte-reversed, as
+  `wallet_staking_positions` prints them, so a printed `pk` finds its bond. The roster RPCs
+  (`get_tfl_roster_zats`, `get_tfl_roster_with_addresses`, `get_tfl_roster_zec`) print
+  finalizer keys and stake txids byte-reversed too, so every key an RPC prints can be passed back
+  ([#309](https://github.com/ShieldedLabs/crosslink_monolith/issues/309)).
+- RPCs name finalizers by their verified `zfinv1` address, the form `target_finalizer` takes, so
+  a delegator can stake to or retarget at a finalizer the RPCs list. `get_tfl_roster_zats` fills
+  each member's `finalizer_address` (it was always null), as `get_tfl_roster_with_addresses`,
+  now the same RPC kept for existing callers, does; it is null only for a key no staking action
+  on chain has revealed an address for. `wallet_staking_positions` and `get_tfl_recency_status`
+  add a `finalizer_addresses` object mapping each finalizer key they list to its address or
+  null; their other fields are unchanged. `getfinalizerrewardbalance` takes a `zfinv1` address,
+  refused as an invalid parameter unless it verifies as a stake target does at the tip height.
+  Raw finalizer keys stay beside the addresses and are still accepted, but are deprecated, as is
+  `get_tfl_roster_zec` in favour of `get_tfl_roster_zats`. Signer keys in fat pointers and
+  conflicting-quorum evidence stay raw keys
+  ([#310](https://github.com/ShieldedLabs/crosslink_monolith/issues/310)).
+- Crosslink's serialized PoW block response cache now defaults to a 32 MiB payload limit,
+  configurable with `network_serialized_block_cache_bytes` in `[state]`. Second-chance
+  eviction favours reused blocks over one-off requests. Zero disables caching; blocks larger
+  than the budget are still served without retention. Metadata and response buffers are extra;
+  this limit does not rate-limit requests or database work
+  ([#291](https://github.com/ShieldedLabs/crosslink_monolith/issues/291)).
+- `get_total_issuance` no longer prints viewing keys or wallet-specific scan results to stdout.
+  RPC responses are unchanged.
+- Crosslink refuses a tenderlink decision whose certificate signatures fail verification
+  instead of crashing the node. The failed certificate and local verification context are
+  logged, and BFT can resume when a valid decision arrives from peers. Recovery uses the
+  accepted certificate rather than retaining rejected signatures for the same block
+  ([#441](https://github.com/ShieldedLabs/crosslink_monolith/issues/441)).
 - Crosslink node shutdown now stops new work, drains in-flight database writes, and
   joins node, wallet, lightwallet server, and GUI workers before exiting. Ctrl-C and
   window close share this path in native and APE builds.

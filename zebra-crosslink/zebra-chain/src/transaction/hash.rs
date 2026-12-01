@@ -114,6 +114,18 @@ impl From<&Hash> for [u8; 32] {
     }
 }
 
+impl From<Hash> for zcash_primitives::bft::BondTxid {
+    fn from(hash: Hash) -> Self {
+        Self(hash.0)
+    }
+}
+
+impl From<zcash_primitives::bft::BondTxid> for Hash {
+    fn from(bond_txid: zcash_primitives::bft::BondTxid) -> Self {
+        Self(bond_txid.0)
+    }
+}
+
 impl BytesInDisplayOrder<true> for Hash {
     fn bytes_in_serialized_order(&self) -> [u8; 32] {
         self.0

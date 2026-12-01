@@ -1395,7 +1395,11 @@ pub fn main_thread_run_program(mut gui: Window, wallet_state: Arc<Mutex<wallet::
                     // selection itself is still ours to fetch.
                     CP_PASTE => {
                         if let Some(text) = input_ctx.get_from_clipboard() {
-                            input_ctx.inflight_text_input.extend(text.chars().filter(|c| *c >= ' ' && *c != '\u{7f}'));
+                            if data.textboxes.get(&ui.nav_id).is_some_and(|field| field.lines > 1) {
+                                input_ctx.inflight_text_input.extend(text.split_whitespace().collect::<Vec<_>>().join(" ").chars());
+                            } else {
+                                input_ctx.inflight_text_input.extend(text.chars().filter(|c| *c >= ' ' && *c != '\u{7f}'));
+                            }
                         }
                     }
                     CP_COPY | CP_CUT => {}   // the widgets act on their own selection
@@ -1507,6 +1511,8 @@ pub fn main_thread_run_program(mut gui: Window, wallet_state: Arc<Mutex<wallet::
 
                         // TODO: Poll Business for spontanious events. E.g. animations are still playing. Or, we recieved new blocks to display et cetera.
                         is_anything_happening_at_all_in_any_way |= viz_gui_anything_happened_at_all(&mut viz_state);
+                        let seed_setup = std::mem::discriminant(&wallet_state.lock().unwrap().seed_setup);
+                        is_anything_happening_at_all_in_any_way |= Some(seed_setup) != data.rendered_seed_setup;
 
                         if is_anything_happening_at_all_in_any_way == false ||
                            ev.width == 0 || ev.height == 0 { // Nothing to render.

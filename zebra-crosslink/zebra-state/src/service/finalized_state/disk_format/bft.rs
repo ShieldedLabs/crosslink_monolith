@@ -11,8 +11,7 @@ use crate::service::finalized_state::disk_format::{FromDisk, IntoDisk};
 
 /// A BFT height, used as the key of every BFT column family. Big-endian so a range scan walks
 /// the chain in order.
-#[derive(Copy, Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
-pub struct BftHeight(pub u32);
+pub use zcash_primitives::bft::BftHeight;
 
 impl IntoDisk for BftHeight {
     type Bytes = [u8; 4];

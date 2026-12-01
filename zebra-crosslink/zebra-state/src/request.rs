@@ -8,6 +8,7 @@ use std::{
 };
 
 use tower::{BoxError, Service, ServiceExt};
+use zcash_primitives::bft::{BlockHeight64, BondKey, PubKeyID};
 use zebra_chain::{
     amount::{DeferredPoolBalanceChange, NegativeAllowed},
     block::{self, Block, HeightDiff},
@@ -380,13 +381,13 @@ pub enum FinalizableBlock {
         contextually_verified: ContextuallyVerifiedBlock,
         treestate: Treestate,
         /// Bond rewards accumulated for this block: (bond_key, reward_amount)
-        bond_rewards: Vec<([u8; 32], u64)>,
+        bond_rewards: Vec<(BondKey, u64)>,
         /// Finalizer commissions accumulated for this block: (finalizer, commission)
-        finalizer_rewards: Vec<([u8; 32], u64)>,
+        finalizer_rewards: Vec<(PubKeyID, u64)>,
         /// Bonds burned by finalizer slashing in this block: bond_key
-        bond_burns: Vec<[u8; 32]>,
+        bond_burns: Vec<BondKey>,
         /// Bond amounts for bonds being unbonded in this block: (bond_key, full_amount_with_rewards)
-        unbonding_amounts: Vec<([u8; 32], u64)>,
+        unbonding_amounts: Vec<(BondKey, u64)>,
     },
 }
 
@@ -412,13 +413,13 @@ pub struct FinalizedBlock {
     /// This block's deferred pool value balance change.
     pub(super) deferred_pool_balance_change: DeferredPoolBalanceChange,
     /// Bond rewards accumulated for this block: (bond_key, reward_amount)
-    pub(super) bond_rewards: Vec<([u8; 32], u64)>,
+    pub(super) bond_rewards: Vec<(BondKey, u64)>,
     /// Finalizer commissions accumulated for this block: (finalizer, commission)
-    pub(super) finalizer_rewards: Vec<([u8; 32], u64)>,
+    pub(super) finalizer_rewards: Vec<(PubKeyID, u64)>,
     /// Bonds burned by finalizer slashing in this block: bond_key
-    pub(super) bond_burns: Vec<[u8; 32]>,
+    pub(super) bond_burns: Vec<BondKey>,
     /// Bond amounts for bonds being unbonded in this block: (bond_key, full_amount_with_rewards)
-    pub(super) unbonding_amounts: Vec<([u8; 32], u64)>,
+    pub(super) unbonding_amounts: Vec<(BondKey, u64)>,
 }
 
 impl FinalizedBlock {
@@ -448,10 +449,10 @@ impl FinalizedBlock {
         block: ContextuallyVerifiedBlock,
         treestate: Treestate,
         deferred_pool_balance_change: DeferredPoolBalanceChange,
-        bond_rewards: Vec<([u8; 32], u64)>,
-        finalizer_rewards: Vec<([u8; 32], u64)>,
-        bond_burns: Vec<[u8; 32]>,
-        unbonding_amounts: Vec<([u8; 32], u64)>,
+        bond_rewards: Vec<(BondKey, u64)>,
+        finalizer_rewards: Vec<(PubKeyID, u64)>,
+        bond_burns: Vec<BondKey>,
+        unbonding_amounts: Vec<(BondKey, u64)>,
     ) -> Self {
         Self::from_semantically_verified(
             SemanticallyVerifiedBlock::from(block),
@@ -469,10 +470,10 @@ impl FinalizedBlock {
         block: SemanticallyVerifiedBlock,
         treestate: Treestate,
         deferred_pool_balance_change: DeferredPoolBalanceChange,
-        bond_rewards: Vec<([u8; 32], u64)>,
-        finalizer_rewards: Vec<([u8; 32], u64)>,
-        bond_burns: Vec<[u8; 32]>,
-        unbonding_amounts: Vec<([u8; 32], u64)>,
+        bond_rewards: Vec<(BondKey, u64)>,
+        finalizer_rewards: Vec<(PubKeyID, u64)>,
+        bond_burns: Vec<BondKey>,
+        unbonding_amounts: Vec<(BondKey, u64)>,
     ) -> Self {
         Self {
             block: block.block,
@@ -492,7 +493,7 @@ impl FinalizedBlock {
 
 impl FinalizableBlock {
     /// Create a new [`FinalizableBlock`] given a [`ContextuallyVerifiedBlock`], treestate, bond rewards, and unbonding amounts.
-    pub fn new(contextually_verified: ContextuallyVerifiedBlock, treestate: Treestate, bond_rewards: Vec<([u8; 32], u64)>, finalizer_rewards: Vec<([u8; 32], u64)>, bond_burns: Vec<[u8; 32]>, unbonding_amounts: Vec<([u8; 32], u64)>) -> Self {
+    pub fn new(contextually_verified: ContextuallyVerifiedBlock, treestate: Treestate, bond_rewards: Vec<(BondKey, u64)>, finalizer_rewards: Vec<(PubKeyID, u64)>, bond_burns: Vec<BondKey>, unbonding_amounts: Vec<(BondKey, u64)>) -> Self {
         Self::Contextual {
             contextually_verified,
             treestate,
@@ -1057,7 +1058,7 @@ pub enum Request {
     ///
     /// * [`Response::BondInfo(Some(...))`](Response::BondInfo) if the bond exists;
     /// * [`Response::BondInfo(None)`](Response::BondInfo) otherwise.
-    BondInfo([u8; 32]),
+    BondInfo(BondKey),
 
     /// Looks up a delegation bond as a block at `height` on the best chain would see it. That
     /// differs from [`Request::BondInfo`] only at a slashfork's activation height, whose slash
@@ -1066,7 +1067,7 @@ pub enum Request {
     /// Returns [`Response::BondInfo`], like [`Request::BondInfo`].
     BondInfoForBlock {
         /// The bond's key.
-        bond_key: [u8; 32],
+        bond_key: BondKey,
         /// The height of the block.
         height: block::Height,
     },
@@ -1074,7 +1075,7 @@ pub enum Request {
     /// Looks up a finalizer's unconverted reward-bank balance by its public key.
     ///
     /// Returns [`Response::FinalizerRewardBalance`], zero for an unknown finalizer.
-    FinalizerRewardBalance([u8; 32]),
+    FinalizerRewardBalance(PubKeyID),
 
     /// Every finalizer reward bank with a non-zero balance.
     ///
@@ -1530,7 +1531,7 @@ pub enum ReadRequest {
     /// best tip: the newest decided bft-block the height may cite under the sigma-confirmation
     /// rule and `do_not_include_until_bc_height`, whose snapshot lies on the best chain; else
     /// the parent.s own pointer (honest context selection, FINALITY.md §3.4).
-    CrosslinkFatPointerToBftChainTip(u64),
+    CrosslinkFatPointerToBftChainTip(BlockHeight64),
 
     /// The best chain from genesis to this height (the best tip if `None`), with the decided BFT
     /// chain, for writing out as a chain prefix. Reads every block in the range, so it is for
@@ -1621,7 +1622,7 @@ pub enum ReadRequest {
     ///
     /// * [`ReadResponse::BondInfo(Some(...))`](ReadResponse::BondInfo) if the bond exists;
     /// * [`ReadResponse::BondInfo(None)`](ReadResponse::BondInfo) otherwise.
-    BondInfo([u8; 32]),
+    BondInfo(BondKey),
 
     /// Looks up a delegation bond as a block at `height` on the best chain would see it. That
     /// differs from [`ReadRequest::BondInfo`] only at a slashfork's activation height, whose slash
@@ -1630,7 +1631,7 @@ pub enum ReadRequest {
     /// Returns [`ReadResponse::BondInfo`], like [`ReadRequest::BondInfo`].
     BondInfoForBlock {
         /// The bond's key.
-        bond_key: [u8; 32],
+        bond_key: BondKey,
         /// The height of the block.
         height: block::Height,
     },
@@ -1638,12 +1639,20 @@ pub enum ReadRequest {
     /// Looks up a finalizer's unconverted reward-bank balance by its public key.
     ///
     /// Returns [`ReadResponse::FinalizerRewardBalance`], zero for an unknown finalizer.
-    FinalizerRewardBalance([u8; 32]),
+    FinalizerRewardBalance(PubKeyID),
 
     /// Every finalizer reward bank with a non-zero balance.
     ///
     /// Returns [`ReadResponse::FinalizerRewardBalances`].
     FinalizerRewardBalances,
+
+    /// The verified finalizer address the chain has revealed for each public key, in the order
+    /// given: `None` for a key no committed staking action (finalized, or in a retained
+    /// non-finalized block) has carried an address for. A raw public key is never converted into
+    /// an address.
+    ///
+    /// Returns [`ReadResponse::FinalizerAddresses`].
+    FinalizerAddresses(Vec<PubKeyID>),
 
     /// Applies the staking actions in order, as a block at `height` on the best chain would, and
     /// names the ones that block would be rejected for.
@@ -1755,6 +1764,7 @@ impl ReadRequest {
             ReadRequest::BondInfoForBlock { .. } => "bond_info_for_block",
             ReadRequest::FinalizerRewardBalance(_) => "finalizer_reward_balance",
             ReadRequest::FinalizerRewardBalances => "finalizer_reward_balances",
+            ReadRequest::FinalizerAddresses(_) => "finalizer_addresses",
             ReadRequest::InvalidStakingActions { .. } => "invalid_staking_actions",
             ReadRequest::SidechainForks => "sidechain_forks",
             ReadRequest::BlockSequence { .. } => "block_sequence",

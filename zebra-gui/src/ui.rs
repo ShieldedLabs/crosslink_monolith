@@ -18,7 +18,7 @@ use std::collections::HashMap;
 use std::cell::RefCell;
 //use clay::*; // @Temporary
 use FontKind::Normal;
-use wallet::{ BlockHeight, SPENDABLE_CONFIRMATIONS, TxParts, TxStatus, WalletState, WalletTxKind, WalletTxPart, WalletRosterMember, FinalizerFilters, FinalizerRecencyStatus, str_from_ctaz };
+use wallet::{ BlockHeight, SPENDABLE_CONFIRMATIONS, TxParts, TxStatus, WalletState, WalletTxKind, WalletTxPart, WalletRosterMember, FinalizerFilters, FinalizerRecencyStatus, PubKeyID, str_from_ctaz };
 
 use super::*;
 
@@ -34,6 +34,8 @@ pub fn magic<'a, 'b, T>(mut_ref: &'a mut T) -> &'b mut T {
 #[derive(Debug, Default)]
 pub struct UiData {
     pub per_frame_strs: Vec<String>,
+    seed_field: Option<u32>,
+    pub rendered_seed_setup: Option<std::mem::Discriminant<wallet::SeedSetup>>,
 
     pub send_address:  String,
     // wallet::decode_send_address of the pasted address, cached so it doesn't rerun every frame
@@ -61,21 +63,21 @@ pub struct UiData {
     pub tooltip_font: FontKind,
     pub jump_target_pos: bool,
 
-    pub hovered_finalizer_pk: [u8; 32],
+    pub hovered_finalizer_pk: PubKeyID,
 
     /// Every finalizer's unconverted commission (key, zats), copied from the viz state each frame.
-    pub finalizer_banks: Vec<([u8; 32], u64)>,
+    pub finalizer_banks: Vec<(PubKeyID, u64)>,
     /// Text of the amount box in the Convert Commission modal, in cTAZ.
     pub convert_amount: String,
 }
 
-pub fn bank_balance(banks: &[([u8; 32], u64)], pk: &[u8; 32]) -> u64 {
+pub fn bank_balance(banks: &[(PubKeyID, u64)], pk: &PubKeyID) -> u64 {
     banks.iter().find(|(k, _)| k == pk).map_or(0, |(_, v)| *v)
 }
 
 /// The mined withdrawal of the bond keyed `bond_key`, matched by key over the whole list so the
 /// answer does not depend on where the asking row sits or how far the history is scrolled.
-pub fn claim_for_bond(txs: &[wallet::WalletTx], bond_key: [u8; 32]) -> Option<(WalletTxPart, BlockHeight)> {
+pub fn claim_for_bond(txs: &[wallet::WalletTx], bond_key: wallet::bft::BondKey) -> Option<(WalletTxPart, BlockHeight)> {
     for tx in txs {
         if !(tx.is_on_bc() && tx.h.is_in_block()) {
             continue;
@@ -909,6 +911,10 @@ impl Context {
     }
 
     pub fn textbox(&mut self, data: &mut UiData, id: Id, hint: &str, text_decl: TextDecl) -> String {
+        self.textbox_inner(data, id, hint, text_decl, 1)
+    }
+
+    fn textbox_inner(&mut self, data: &mut UiData, id: Id, hint: &str, text_decl: TextDecl, lines: usize) -> String {
         let child_gap = self.scale(12.0); // @Duplicate :TextBox
         let padding   = child_gap.dup4(); // @Duplicate :TextBox
         let radius    = child_gap.dup4(); // @Duplicate :TextBox
@@ -937,6 +943,7 @@ impl Context {
 
             textbox_state.h = text_decl.h;
             textbox_state.font = text_decl.font;
+            textbox_state.lines = lines;
 
             if self.nav_id == id.id {
                 let mut moved = false;
@@ -1033,24 +1040,27 @@ impl Context {
             text
         };
 
-        let str = frame_strf!(data, "{} ", text); // space character to force empty strings to have a height in clay
+        let str = frame_strf!(data, "{} ", text);
 
         if let _ = elem().decl(Decl {
             id,
             padding, child_gap, radius,
             width: grow!(),
-            height: fit!(),
-            clip: ClipX,
+            height: Sizing::Fit(text_decl.h * lines as f32 + padding.1 + padding.3, f32::MAX),
+            clip: if lines > 1 { ClipMode::None } else { ClipX },
             colour,
             ..Decl
         }) {
 
             let use_hint  = text.len() <= 0;
             let str       = if use_hint { hint } else { str };
+            // Clay emits one text command per wrapped line, borrowing a slice of this string.
+            let text_start = str.as_ptr() as usize;
             let colour    = if use_hint { let mut hsva = text_colour.hsva(); hsva.2 /= 2; hsva.rgba() } else { text_colour };
             let text_decl = TextDecl { colour, ..text_decl };
 
             self.text(&str, text_decl);
+            data.textboxes.get_mut(&id.id).unwrap().text_start = text_start;
         }
 
         text
@@ -1334,6 +1344,8 @@ impl<A: Mul, B: Mul, C: Mul, D: Mul> Mul for (A, B, C, D) { #[inline(always)] fn
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct TextboxState {
     pub text_buf: Vec<char>,
+    pub lines: usize,
+    pub text_start: usize,
     pub selection: (usize, usize),
     pub bbox: (isize, isize, isize, isize),
     pub h: f32,
@@ -1523,7 +1535,7 @@ fn colour_from_hash(hash: &[u8; 32], is_online:bool) -> (u8, u8, u8, u8) {
 }
 
 fn roster_member_identity(member: &WalletRosterMember) -> (&'static str, String, String, String) {
-    if let Some(address) = member.finalizer_address.filter(|address| address.pub_key.0 == member.pub_key && address.verify()) {
+    if let Some(address) = member.finalizer_address.filter(|address| address.pub_key == member.pub_key && address.verify()) {
         let full = address.encode();
         let prefix = "zfinv1";
         let unique = &full["zfinv1".len()..];
@@ -1531,14 +1543,14 @@ fn roster_member_identity(member: &WalletRosterMember) -> (&'static str, String,
         let tooltip = format!("Finalizer address {full}");
         (prefix, label, full, tooltip)
     } else {
-        let pk = wallet::bft::PubKeyID(member.pub_key).to_string();
+        let pk = member.pub_key.to_string();
         let label = format!("Unknown (raw pk: {pk})");
         let tooltip = format!("Finalizer address unknown (raw pk: {pk})");
         ("", label, pk, tooltip)
     }
 }
 
-fn finalizer_identity(pub_key: [u8; 32], address: Option<wallet::bft::FinalizerAddress>) -> (&'static str, String, String, String) {
+fn finalizer_identity(pub_key: PubKeyID, address: Option<wallet::bft::FinalizerAddress>) -> (&'static str, String, String, String) {
     roster_member_identity(&WalletRosterMember {
         pub_key,
         voting_power: 0,
@@ -1548,24 +1560,24 @@ fn finalizer_identity(pub_key: [u8; 32], address: Option<wallet::bft::FinalizerA
 }
 
 /// The roster row as one string: `zfinv1` plus the truncated unique part, or the unknown label.
-fn finalizer_identity_inline(pub_key: &[u8; 32], address: Option<wallet::bft::FinalizerAddress>) -> String {
+fn finalizer_identity_inline(pub_key: &PubKeyID, address: Option<wallet::bft::FinalizerAddress>) -> String {
     let (prefix, label, _, _) = finalizer_identity(*pub_key, address);
     if prefix.is_empty() { label } else { format!("{prefix}{label}") }
 }
 
 fn shown_finalizer(
-    addresses: &HashMap<[u8; 32], wallet::bft::FinalizerAddress>,
-    pk: &[u8; 32],
+    addresses: &HashMap<PubKeyID, wallet::bft::FinalizerAddress>,
+    pk: &PubKeyID,
     address: Option<wallet::bft::FinalizerAddress>,
 ) -> String {
     finalizer_identity_inline(pk, address.or_else(|| addresses.get(pk).copied()))
 }
 
-fn remember_finalizer_address(map: &mut HashMap<[u8; 32], wallet::bft::FinalizerAddress>, address: Option<wallet::bft::FinalizerAddress>) {
+fn remember_finalizer_address(map: &mut HashMap<PubKeyID, wallet::bft::FinalizerAddress>, address: Option<wallet::bft::FinalizerAddress>) {
     let Some(address) = address else { return };
-    if map.contains_key(&address.pub_key.0) { return; }
+    if map.contains_key(&address.pub_key) { return; }
     if address.verify() {
-        map.insert(address.pub_key.0, address);
+        map.insert(address.pub_key, address);
     }
 }
 
@@ -1577,8 +1589,8 @@ fn ui_roster_identity_text(ui: &Context, data: &mut UiData, prefix: &str, label:
     ui.text(frame_strf!(data, "{}", label), TextDecl { font: Mono, colour, h: label_h, wrap: Wrap::None, align: AlignX::Left, ..TextDecl });
 }
 
-fn get_finalizer_status(bft_status: &wallet::TFLRecencyStatus, pub_key: [u8;32]) -> Option<&FinalizerRecencyStatus> {
-    bft_status.finalizer_statuses.iter().find(|(pk,_)| pk.0 == pub_key).map(|st| &st.1)
+fn get_finalizer_status(bft_status: &wallet::TFLRecencyStatus, pub_key: PubKeyID) -> Option<&FinalizerRecencyStatus> {
+    bft_status.finalizer_statuses.iter().find(|(pk,_)| *pk == pub_key).map(|st| &st.1)
 }
 
 fn finalizer_is_online_ex(f: &FinalizerRecencyStatus, bft_status: &wallet::TFLRecencyStatus, filters: &FinalizerFilters) -> bool {
@@ -1606,10 +1618,10 @@ fn finalizer_is_online_ex(f: &FinalizerRecencyStatus, bft_status: &wallet::TFLRe
     ok
 }
 
-fn finalizer_is_online(pub_key: [u8;32], bft_status: &wallet::TFLRecencyStatus, filters: &FinalizerFilters) -> bool {
+fn finalizer_is_online(pub_key: PubKeyID, bft_status: &wallet::TFLRecencyStatus, filters: &FinalizerFilters) -> bool {
     let mut ok:bool = true;
     let Some(f) = get_finalizer_status(bft_status, pub_key) else {
-        // println!("Didn't find finalizer in list: {}", wallet::bft::PubKeyID(pub_key));
+        // println!("Didn't find finalizer in list: {}", pub_key);
         return false;
     };
 
@@ -1651,7 +1663,7 @@ pub fn finalizer_ratio_bar(ui: &mut Context, data: &mut UiData, bft_status: &wal
 
             let final_decl = Decl {
                 colour: if is_real_finalizers {
-                    colour_from_hash(&finalizer.pub_key, is_online)
+                    colour_from_hash(&finalizer.pub_key.0, is_online)
                 } else {
                     // ALT: (0xff, 0xaf, 0x0e, 0xff)
                     [(160, 64, 128, 0xff), (5, 64, 32, 0xff)][i].rgba() // [online, offline]
@@ -1849,9 +1861,9 @@ pub fn ui_left_pane(ui: &mut Context,
     // Verified zfinv1 capabilities for names in this pane. A key's address is
     // deterministic, so the first source that verifies wins: this wallet's stake
     // txs, then the BFT roster, then the PoW-tip roster.
-    let mut finalizer_addresses: HashMap<[u8; 32], wallet::bft::FinalizerAddress> = HashMap::new();
-    let mut staked_roster_unbonded: Vec<([u8; 32] /* bond key */, [u8; 32] /* target finalizer */, u64 /* current estimated */)>;
-    let mut staked_roster_bonded: Vec<([u8; 32] /* bond key */, [u8; 32] /* target finalizer */, u64 /* current estimated */)>;
+    let mut finalizer_addresses: HashMap<PubKeyID, wallet::bft::FinalizerAddress> = HashMap::new();
+    let mut staked_roster_unbonded: Vec<(wallet::bft::BondKey, PubKeyID /* target finalizer */, u64 /* current estimated */)>;
+    let mut staked_roster_bonded: Vec<(wallet::bft::BondKey, PubKeyID /* target finalizer */, u64 /* current estimated */)>;
     let mut bonded_finalizers = Vec::<WalletRosterMember>::new();
     let (mut total_bonded, mut total_unbonded) = (0, 0);
     {
@@ -1874,8 +1886,8 @@ pub fn ui_left_pane(ui: &mut Context,
                 if let Some(address) = member.finalizer_address { address_candidates.push(address); }
             }
             // withdrawable bonds are no longer targeted at a finalizer; keep the tuple shape with a nil key
-            staked_roster_unbonded = lock.stake_positions_unbonded.iter().map(|(bond, latest_zats)| (bond.pk.0, [0u8; 32], *latest_zats)).collect();
-            staked_roster_bonded = lock.stake_positions_bonded.iter().map(|(bond, finalizer, latest_zats)| (bond.pk.0, *finalizer, *latest_zats)).collect();
+            staked_roster_unbonded = lock.stake_positions_unbonded.iter().map(|(bond, latest_zats)| (bond.pk, PubKeyID::NIL, *latest_zats)).collect();
+            staked_roster_bonded = lock.stake_positions_bonded.iter().map(|(bond, finalizer, latest_zats)| (bond.pk, *finalizer, *latest_zats)).collect();
         }
         for member in &viz.bc_tip_roster {
             if let Some(address) = member.finalizer_address { address_candidates.push(address); }
@@ -1895,7 +1907,7 @@ pub fn ui_left_pane(ui: &mut Context,
             }
         }
 
-        let mut prev_finalizer: Option<[u8; 32]> = None;
+        let mut prev_finalizer: Option<PubKeyID> = None;
         for i in 0..staked_roster_bonded.len() {
             let &(bond_key, finalizer, position) = &staked_roster_bonded[i];
 
@@ -2437,7 +2449,7 @@ pub fn ui_left_pane(ui: &mut Context,
                 Modal::ConvertRewards => {
                     title_bar(ui, true, "Convert Commission", id("Convert Rewards Title Bar"));
 
-                    let my_pk = wallet::TENDERLINK_PUBLIC_KEY.lock().unwrap().0;
+                    let my_pk = *wallet::TENDERLINK_PUBLIC_KEY.lock().unwrap();
                     let available = bank_balance(&data.finalizer_banks, &my_pk);
 
                     ui.text(frame_strf!(data, "Available: {} cTAZ", str_from_ctaz(available)), TextDecl { font: Mono, h: ui.scale(TEXT_BODY), colour: WHITE, align: AlignX::Center, ..TextDecl });
@@ -2866,7 +2878,7 @@ pub fn ui_left_pane(ui: &mut Context,
                                                     let amount_w = ui.draw_mut().measure_text_line(Mono, h, "0000.000 cTAZ");
                                                     ui.left_pane_px - ui.scale(236.0) - amount_w
                                                 };
-                                                let key = fit_text(ui, &display_str(&chunkify(&bond_key)), Mono, ui.scale(TEXT_BODY), key_w);
+                                                let key = fit_text(ui, &display_str(&chunkify(&bond_key.0)), Mono, ui.scale(TEXT_BODY), key_w);
                                                 ui.text(frame_strf!(data, "{}", key), TextDecl { font: Mono, h: ui.scale(TEXT_BODY), wrap: Wrap::None, align: AlignX::Left, ..TextDecl });
                                             }
 
@@ -2952,7 +2964,7 @@ pub fn ui_left_pane(ui: &mut Context,
 
 
                                 if edit_stake_openable(ui, data, id, activated, true) {
-                                    let mut prev_finalizer:   Option<[u8; 32]> = None;
+                                    let mut prev_finalizer:   Option<PubKeyID> = None;
                                     let mut open_finalizer:   bool = false;
                                     for (bond_i, &(bond_key, finalizer, initial)) in staked_roster_bonded.iter().enumerate() {
                                         let index: u32 = {
@@ -2986,7 +2998,7 @@ pub fn ui_left_pane(ui: &mut Context,
 
                                             let mut is_hovered = data.hovered_finalizer_pk == finalizer;
                                             // Id stays on the raw key so the open state doesn't reset when an address arrives.
-                                            let id_label = frame_strf!(data, "{}", display_str(&chunkify(&finalizer)));
+                                            let id_label = frame_strf!(data, "{}", display_str(&chunkify(&finalizer.0)));
                                             let id = id_index(id_label, index);
                                             let header_hovered = ui.hovered(id);
                                             is_hovered |= header_hovered;
@@ -3043,7 +3055,7 @@ pub fn ui_left_pane(ui: &mut Context,
                                                     (WHITE.mul(0.5), ICON_ATTENTION_1)
                                                 };
 
-                                                ui_colour_chip(ui, chip_h, colour_from_hash(&finalizer, is_online), is_hovered, chip_icon, chip_icon_colour);
+                                                ui_colour_chip(ui, chip_h, colour_from_hash(&finalizer.0, is_online), is_hovered, chip_icon, chip_icon_colour);
 
                                                 if let _ = elem().decl(Decl {
                                                     id: id_index("Edit Stake Finalizer Name", index),
@@ -3147,7 +3159,7 @@ pub fn ui_left_pane(ui: &mut Context,
                                                     let amount_w = ui.draw_mut().measure_text_line(Mono, h, "0000.000 cTAZ");
                                                     ui.left_pane_px - ui.scale(236.0) - amount_w
                                                 };
-                                                let key = fit_text(ui, &display_str(&chunkify(&bond_key)), Mono, ui.scale(TEXT_BODY), key_w);
+                                                let key = fit_text(ui, &display_str(&chunkify(&bond_key.0)), Mono, ui.scale(TEXT_BODY), key_w);
                                                 ui.text(frame_strf!(data, "{}", key), TextDecl { font: Mono, h: ui.scale(TEXT_BODY), wrap: Wrap::None, align: AlignX::Left, ..TextDecl });
                                             }
 
@@ -4012,7 +4024,7 @@ pub fn ui_right_pane(ui: &mut Context,
 
             // Our own commission bank -> a bond on ourselves. Allowed at any height,
             // not just on Staking Day, so it is never gated on `is_staking_day`.
-            let my_bank = bank_balance(&data.finalizer_banks, &wallet::TENDERLINK_PUBLIC_KEY.lock().unwrap().0);
+            let my_bank = bank_balance(&data.finalizer_banks, &wallet::TENDERLINK_PUBLIC_KEY.lock().unwrap());
             let pill = |ui: &mut Context, id: Id, label: &str, open: Option<bool>| -> bool {
                 let (clicked, colour, text_colour) = ui.button_ex(true, BUTTON_GREY, id, true, CursorIcon::Pointer);
                 if let _ = elem().decl(Decl {
@@ -4141,13 +4153,13 @@ pub fn ui_right_pane(ui: &mut Context,
 
         let online_offline_roster_members = [
         WalletRosterMember{
-            pub_key:[0xAA;32],
+            pub_key:PubKeyID([0xAA;32]),
             voting_power:online_stake,
             txids:Vec::new(),
             finalizer_address: None,
         },
         WalletRosterMember{
-            pub_key:[0xBB;32],
+            pub_key:PubKeyID([0xBB;32]),
             voting_power:offline_stake,
             txids:Vec::new(),
             finalizer_address: None,
@@ -4173,7 +4185,7 @@ pub fn ui_right_pane(ui: &mut Context,
                 ui.text(frame_strf!(data, "{} sig{} for {}", n, if n == 1 { "" } else { "s" }, signer_noun), TextDecl { h: ui.scale(TEXT_BODY), colour: WHITE.mul(0.7), wrap: Wrap::None, align: AlignX::Left, ..TextDecl });
                 for signer in tip_signers.iter().take(32) {
                     let pk = signer.as_bytes();
-                    ui_colour_chip(ui, ui.scale(16.0), colour_from_hash(&pk, true), data.hovered_finalizer_pk == pk, "", WHITE);
+                    ui_colour_chip(ui, ui.scale(16.0), colour_from_hash(&pk, true), data.hovered_finalizer_pk.0 == pk, "", WHITE);
                 }
             }
             if ui.hovered(sig_row_id) {
@@ -4272,7 +4284,7 @@ pub fn ui_right_pane(ui: &mut Context,
                         // finalizer colour token
                         let info_h = ui.scale(TEXT_BODY);
                         let chip_h = ui.scale(24.0);
-                        ui_colour_chip(ui, chip_h, colour_from_hash(&member.pub_key, is_online), data.hovered_finalizer_pk == member.pub_key, icon, text_colour);
+                        ui_colour_chip(ui, chip_h, colour_from_hash(&member.pub_key.0, is_online), data.hovered_finalizer_pk == member.pub_key, icon, text_colour);
 
                         // info
                         // The row's width less its copy icon, colour chip, gaps and padding.
@@ -4574,7 +4586,51 @@ pub fn run_ui(ui: &mut Context, wallet_state: Arc<Mutex<WalletState>>, data: &mu
 
     // c.set_debug_mode(true);
 
-    if let _ = elem().decl(Decl {
+    let setup = wallet_state.lock().unwrap().seed_setup.clone();
+    if is_rendering { data.rendered_seed_setup = Some(std::mem::discriminant(&setup)); }
+    if !matches!(setup, wallet::SeedSetup::Inactive) {
+        ui.modal = Modal::None;
+        ui.nav_skip = false;
+        ui.capture = true;
+        if let _ = elem().decl(Decl { width: grow!(), height: grow!(), colour: PANE_COL, align: Center, padding, ..Decl }) {
+            if let _ = elem().decl(Decl { width: grow!(0.0, ui.scale(560.0)), height: fit!(), colour: MODAL_COL, radius, padding: ui.scale(24.0).dup4(), child_gap, direction: TopToBottom, ..Decl }) {
+                ui.text("Set up your wallet", TextDecl { h: ui.scale(TEXT_HEADING), ..TextDecl });
+                let input = id("Private seed phrase");
+                let waiting = matches!(setup, wallet::SeedSetup::Waiting { .. });
+                let empty = data.textboxes.get(&input.id).is_none_or(|field| field.text_buf.iter().all(|c| c.is_whitespace()));
+                let generate = modal_action_button(ui, padding, child_gap, "Generate new wallet", false, waiting && empty);
+                let _ = elem().decl(Decl { width: grow!(), height: fixed!(ui.scale(1.0)), colour: BUTTON_GREY, ..Decl });
+
+                ui.text("Or, restore a wallet with its 24-word English seed phrase.", TextDecl { h: ui.scale(TEXT_BODY), ..TextDecl });
+                data.seed_field = Some(input.id);
+                if !data.textboxes.contains_key(&input.id) { ui.nav_id = input.id; ui.nav_enable = true; }
+                let phrase = ui.textbox_inner(data, input, "Type or paste your seed phrase", TextDecl { h: ui.scale(TEXT_BODY), ..TextDecl }, SEED_PHRASE_LINES);
+                let entropy = wallet::entropy_from_phrase(&phrase);
+                let words = phrase.split_whitespace().count();
+                let status = match entropy {
+                    Err(error) if words >= 24 => error,
+                    _ => frame_strf!(data, "{words} of 24 words"),
+                };
+                let restore = {
+                    let mut actions = elem();
+                    actions.decl(Decl { width: grow!(), height: fit!(), direction: TopToBottom, align: Right, child_gap, ..Decl });
+                    ui.text(status, TextDecl { h: ui.scale(TEXT_BODY), align: AlignX::Right, ..TextDecl });
+                    modal_action_button(ui, padding, child_gap, "Restore wallet", false, waiting && entropy.is_ok())
+                        || (ui.nav_id == input.id && ui.input().key_pressed(KEY_ENTER))
+                };
+                let chosen = if generate && words == 0 { Some(wallet::generate_wallet_entropy()) } else if restore { entropy.ok() } else { None };
+                if let wallet::SeedSetup::Waiting { reply, error } = setup {
+                    if !error.is_empty() { ui.text(data.frame_str(&error), TextDecl { h: ui.scale(TEXT_BODY), ..TextDecl }); }
+                    if let Some(bytes) = chosen {
+                        let mut state = wallet_state.lock().unwrap();
+                        if reply.try_send(bytes).is_ok() { state.seed_setup = wallet::SeedSetup::Saving; }
+                    }
+                } else {
+                    ui.text("Saving wallet…", TextDecl { h: ui.scale(TEXT_BODY), ..TextDecl });
+                }
+            }
+        }
+    } else if let _ = elem().decl(Decl {
         id: id("Main"),
         padding: (0.0, 0.0, padding.2, padding.3), child_gap,
         width: grow!(),
@@ -4582,6 +4638,7 @@ pub fn run_ui(ui: &mut Context, wallet_state: Arc<Mutex<WalletState>>, data: &mu
         ..Decl
     }) {
 
+        if let Some(field) = data.seed_field.take() { data.textboxes.remove(&field); }
         let pane_pct_left  = fixed!(ui.left_pane_px);
         let pane_pct_right = fixed!(ui.right_pane_px);
 
@@ -5687,6 +5744,33 @@ pub fn run_ui(ui: &mut Context, wallet_state: Arc<Mutex<WalletState>>, data: &mu
                     // ui.draw().text_line(font_kind, x1 as f32, y1 as f32, config.font_size as f32, text, colour);
 
                     ui.draw().text_line(font_kind, x1 as f32, y1 as f32, config.font_size as f32, config.text, colour);
+
+                    if let Some(field) = data.textboxes.get(&ui.nav_id).filter(|field| field.lines > 1) {
+                        let offset = (config.text.as_ptr() as usize).checked_sub(field.text_start);
+                        if let Some(offset) = offset.filter(|offset| *offset <= field.text_buf.iter().map(|c| c.len_utf8()).sum()) {
+                            let start = field.text_buf.iter().scan(0, |bytes, c| { *bytes += c.len_utf8(); Some(*bytes) }).take_while(|bytes| *bytes <= offset).count();
+                            let end = start + config.text.chars().count();
+                            let (head, tail) = field.selection;
+                            let left = head.min(tail).max(start);
+                            let right = head.max(tail).min(end);
+                            let caret = head == tail && head >= start && head <= end;
+                            if caret || left < right {
+                                let x_at = |ui: &mut Context, index: usize| {
+                                    let prefix: String = config.text.chars().take(index - start).collect();
+                                    x1 as f32 + ui.draw_mut().measure_text_line(field.font, field.h, &prefix)
+                                };
+                                if caret {
+                                    let x = x_at(ui, head);
+                                    let t = ui.scale.ceil();
+                                    ui.draw().rectangle(x - t, y1 as f32, x + t, y2 as f32, 0xc0ffffff);
+                                } else {
+                                    let left_x = x_at(ui, left);
+                                    let right_x = x_at(ui, right);
+                                    ui.draw().rectangle(left_x, y1 as f32, right_x, y2 as f32, TEXT_SELECTION);
+                                }
+                            }
+                        }
+                    }
                 }
                 ScissorStart() => {
                     let (x1, y1, x2, y2) = if clip_n > 0 {
@@ -5715,23 +5799,18 @@ pub fn run_ui(ui: &mut Context, wallet_state: Arc<Mutex<WalletState>>, data: &mu
 
             if let Some(textbox_state) = data.textboxes.get_mut(&command.id) && ui.nav_id == command.id {
                 textbox_state.bbox = bbox;
+                if textbox_state.lines > 1 { continue; }
 
                 let h = textbox_state.h;
 
                 let padding = ui.scale(12.0); // @Duplicate :TextBox
 
-                let head_str = {
-                    let n = textbox_state.selection.0.min(textbox_state.text_buf.len());
-                    let mut s = String::with_capacity(n * 4);
-                    s.extend(textbox_state.text_buf[..n].iter().copied());
-                    s
+                let prefix = |n: usize| {
+                    let n = n.min(textbox_state.text_buf.len());
+                    textbox_state.text_buf[..n].iter().collect::<String>()
                 };
-                let tail_str = {
-                    let n = textbox_state.selection.1.min(textbox_state.text_buf.len());
-                    let mut s = String::with_capacity(n * 4);
-                    s.extend(textbox_state.text_buf[..n].iter().copied());
-                    s
-                };
+                let head_str = prefix(textbox_state.selection.0);
+                let tail_str = prefix(textbox_state.selection.1);
 
                 let head_xoff = ui.draw_mut().measure_text_line(textbox_state.font, h, &head_str);
                 let tail_xoff = ui.draw_mut().measure_text_line(textbox_state.font, h, &tail_str);
@@ -5811,7 +5890,7 @@ pub fn ui_update(ui: &mut Context, data: &mut UiData, viz: &mut VizState, wallet
         ui.tx_loading_animation_timer = 0.0;
     }
 
-    data.hovered_finalizer_pk = [0xff;32];
+    data.hovered_finalizer_pk = PubKeyID([0xff;32]);
 
     let dummy_input = InputCtx {
         this_mouse_pos: ui.input().this_mouse_pos,
@@ -5905,7 +5984,7 @@ pub struct Context {
     pub dummy_2: Id,
 
     pub modal: Modal,
-    pub retarget_modal_bond_key: [u8; 32],
+    pub retarget_modal_bond_key: wallet::bft::BondKey,
 
     pub tx_loading_animation_timer: f32,
 }
@@ -5921,7 +6000,7 @@ mod roster_identity_tests {
     fn roster_labels_and_copy_values_distinguish_verified_and_unknown_addresses() {
         let (key, pk) = wallet::bft::finalizer_key_from_seed(b"gui-roster-identity");
         let address = wallet::bft::FinalizerAddress::create(&key);
-        let mut member = WalletRosterMember { pub_key: pk.0, voting_power: 1, txids: Vec::new(), finalizer_address: Some(address) };
+        let mut member = WalletRosterMember { pub_key: pk, voting_power: 1, txids: Vec::new(), finalizer_address: Some(address) };
         let (prefix, label, copy, tooltip) = roster_member_identity(&member);
         assert_eq!(prefix, "zfinv1");
         assert!(!label.contains('[') && !label.contains(']'));
@@ -6023,10 +6102,10 @@ mod claim_lookup_tests {
     fn claim_for_bond_matches_the_bond_key() {
         let (key, _) = wallet::bft::finalizer_key_from_seed(b"gui-claim-lookup");
         let f = wallet::bft::FinalizerAddress::create(&key);
-        let (a, b) = ([0xaa; 32], [0xbb; 32]);
-        let stake    = |k, amount_zats, h| tx(StakingAction::CreateNewDelegationBond { amount_zats, unique_pubkey: k, bond_salt: [0; 32], target_finalizer: f, signature: [0; 64] }, h);
-        let unstake  = |k, h| tx(StakingAction::BeginDelegationUnbonding { unique_pubkey: k, signature: [0; 64], spends: None }, h);
-        let withdraw = |k, amount_zats, h| tx(StakingAction::WithdrawDelegationBond { amount_zats, unique_pubkey: k, signature: [0; 64], spends: None }, h);
+        let (a, b) = (wallet::bft::BondKey([0xaa; 32]), wallet::bft::BondKey([0xbb; 32]));
+        let stake    = |k, amount_zats, h| tx(StakingAction::CreateNewDelegationBond { amount_zats, unique_pubkey: k, bond_salt: wallet::bft::BondSalt([0; 32]), target_finalizer: f, signature: wallet::bft::BondSignature::NIL }, h);
+        let unstake  = |k, h| tx(StakingAction::BeginDelegationUnbonding { unique_pubkey: k, signature: wallet::bft::BondSignature::NIL, spends: None }, h);
+        let withdraw = |k, amount_zats, h| tx(StakingAction::WithdrawDelegationBond { amount_zats, unique_pubkey: k, signature: wallet::bft::BondSignature::NIL, spends: None }, h);
 
         // Newest first, as the history shows it: bond A's whole life, then bond B's.
         let mut txs = vec![

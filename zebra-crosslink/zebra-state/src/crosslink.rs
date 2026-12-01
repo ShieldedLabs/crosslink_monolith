@@ -4,7 +4,7 @@ use std::fmt;
 
 use zebra_chain::block::Height as BlockHeight;
 
-pub use zcash_primitives::bft::{FinalizerRecencyStatus, TFLRecencyStatus, ScanBond, ScanInfo, WalletSpendableFunds, WalletStakingPositions};
+pub use zcash_primitives::bft::{FinalizerRecencyStatus, TFLRecencyStatus, ScanBond, ScanInfo, WalletSendReply, WalletSpendableFunds, WalletStakingActionReply, WalletStakingPositions};
 use zcash_primitives::transaction::StakingActionRequest;
 
 /// The finality status of a block
@@ -67,13 +67,13 @@ pub enum TFLServiceResponse {
     /// Get UFVK for wallet
     WalletUfvk(Option<String>),
     /// Send staking action from wallet
-    WalletStakingAction(Result<String, String>),
+    WalletStakingAction(Result<WalletStakingActionReply, String>),
     /// Query wallet staking positions grouped by finalizer
     WalletStakingPositions(WalletStakingPositions),
     /// Query what the wallet can spend now; `None` until the wallet's first sync pass completes
     WalletSpendableFunds(Option<WalletSpendableFunds>),
     /// Send a basic shielded value transfer from the wallet
-    WalletBasicSend(Result<String, String>),
+    WalletBasicSend(Result<WalletSendReply, String>),
     /// Transaction id of a submitted consolidation, or why it could not be built/submitted.
     WalletMergeNotes(Result<String, String>),
     /// What was written for [`TFLServiceRequest::ExportChainPrefix`], or why nothing was
