@@ -9,7 +9,7 @@ use std::time::Instant;
 use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha20Rng;
 use zebra_chain::amount::{Amount, NonNegative};
-use zebra_chain::block::Height;
+use zebra_chain::block::{Height, PubKeyID};
 use zebra_chain::parameters::testnet::{ConfiguredActivationHeights, RegtestParameters};
 use zebra_chain::parameters::Network;
 use zebra_state::{BondKey, BondStatusInChain, DelegationBond, TransactionLocation};
@@ -37,13 +37,13 @@ fn node_payout_cost() {
         for b in 0..bonds {
             let bond = DelegationBond {
                 amount: Amount::<NonNegative>::try_from(10u64.pow(rng.gen_range(6..=11))).expect("valid amount"),
-                target_finalizer: key(2, rng.gen_range(0..finalizers)),
+                target_finalizer: PubKeyID(key(2, rng.gen_range(0..finalizers))),
                 created_at: TransactionLocation::from_usize(Height(1), 0),
-                version: None,
+                bond_txid: None,
             };
-            map.insert(key(1, b), (bond, BondStatusInChain::Active));
+            map.insert(BondKey(key(1, b)), (bond, BondStatusInChain::Active));
         }
-        let mut banks: HashMap<[u8; 32], u64> = HashMap::new();
+        let mut banks: HashMap<PubKeyID, u64> = HashMap::new();
         for h in 1..6 {
             zebra_state::update_bonds_with_pos_issuance(&network, Height(h), 20_833_333, &mut map, &mut banks);
         }
