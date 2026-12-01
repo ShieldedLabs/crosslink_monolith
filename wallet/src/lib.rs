@@ -1221,7 +1221,15 @@ impl Default for FinalizerFilters {
 }
 
 #[derive(Default, Debug, Clone)]
+pub enum SeedSetup {
+    #[default] Inactive,
+    Waiting { reply: tokio::sync::mpsc::Sender<[u8; 32]>, error: String },
+    Saving,
+}
+
+#[derive(Default, Debug, Clone)]
 pub struct WalletState {
+    pub seed_setup: SeedSetup,
     pub wallet_is_init: bool,
     pub miner_seen_h: u32,
     pub miner_unshielded_funds: u64,
@@ -1275,6 +1283,12 @@ pub struct WalletState {
 }
 
 impl WalletState {
+    pub fn request_seed(&mut self, error: String) -> tokio::sync::mpsc::Receiver<[u8; 32]> {
+        let (tx, rx) = tokio::sync::mpsc::channel(1);
+        self.seed_setup = SeedSetup::Waiting { reply: tx, error };
+        rx
+    }
+
     pub fn new() -> Self {
         WalletState {
             ..Default::default()
@@ -3474,6 +3488,35 @@ fn user_view_of_faucet_tx(tx: &WalletTx) -> WalletTx {
     }
 }
 
+pub fn phrase_from_entropy(entropy: &[u8; 32]) -> bip39::Mnemonic {
+    bip39::Mnemonic::from_entropy_in(bip39::Language::English, entropy).expect("256 bits is valid BIP39 entropy")
+}
+
+pub fn entropy_from_phrase(phrase: &str) -> Result<[u8; 32], &'static str> {
+    if phrase.split_whitespace().count() != 24 {
+        return Err("Enter exactly 24 English words.");
+    }
+    let mnemonic = bip39::Mnemonic::parse_in_normalized(bip39::Language::English, phrase)
+        .map_err(|_| "Invalid seed phase entered.")?;
+    Ok(mnemonic.to_entropy().try_into().expect("24 words encode 32 bytes"))
+}
+
+pub fn generate_wallet_entropy() -> [u8; 32] {
+    let phrase = phrase_from_entropy(&rand::random());
+    entropy_from_phrase(&phrase.to_string()).expect("generated a valid 24-word phrase")
+}
+
+#[test]
+fn wallet_phrase_recovers_exact_entropy() {
+    let zero_phrase = format!("{}art", "abandon ".repeat(23));
+    assert_eq!(entropy_from_phrase(&zero_phrase), Ok([0; 32]));
+    assert_eq!(phrase_from_entropy(&[0; 32]).to_string(), zero_phrase);
+    let bytes = std::array::from_fn(|i| i as u8);
+    assert_eq!(entropy_from_phrase(&phrase_from_entropy(&bytes).to_string()), Ok(bytes));
+    assert!(entropy_from_phrase(&"abandon ".repeat(24)).is_err());
+    assert!(entropy_from_phrase(&format!("{}about", "abandon ".repeat(11))).is_err());
+}
+
 fn stuff_from_seed_phrase<P: Parameters>(params: P, phrase: &str) -> (
     SecretVec<u8>,
     UnifiedSpendingKey,
@@ -3497,7 +3540,7 @@ fn stuff_from_seed_phrase<P: Parameters>(params: P, phrase: &str) -> (
 }
 
 pub fn default_p2pkh_from_entropy<P: Parameters>(params: P, entropy: &[u8; 32]) -> Option<TransparentAddress> {
-    let mnemonic = bip39::Mnemonic::from_entropy_in(bip39::Language::English, entropy).unwrap();
+    let mnemonic = phrase_from_entropy(entropy);
     let phrase = mnemonic.words().map(|s| s.to_string()).collect::<Vec<String>>().join(" ");
     let (_seed, usk) = stuff_from_seed_phrase(&params, &phrase);
     let ufvk = usk.to_unified_full_viewing_key();
@@ -3993,7 +4036,7 @@ pub async fn wallet_main(wallet_state: Arc<Mutex<WalletState>>) {
         // roundtrip seed through mnemonic phrase
         // NOTE: the mnemonic is just an encoding of the *entropy*, & the seed is derived from
         // that. The seed cannot be converted back to the mnemonic
-        let mnemonic = bip39::Mnemonic::from_entropy_in(bip39::Language::English, &global_seed).unwrap();
+        let mnemonic = phrase_from_entropy(&global_seed);
         // {
         //     let mnemonic_entropy = mnemonic.to_entropy_array();
         //     let entropy = &mnemonic_entropy.0[..mnemonic_entropy.1];

@@ -24,12 +24,14 @@ fn main() {
     }
     let pace = args.iter().position(|a| a == "--pace").and_then(|i| args.get(i + 1)).and_then(|s| s.parse::<f64>().ok());
     let scene = args.iter().position(|a| a == "--scene").and_then(|i| args.get(i + 1)).map(|s| s.as_str()).unwrap_or("default");
-    if scene != "default" && scene != "empty" {
-        eprintln!("unknown scene {:?}: expected default or empty", scene);
+    if !matches!(scene, "default" | "empty" | "setup") {
+        eprintln!("unknown scene {:?}: expected default, empty or setup", scene);
         std::process::exit(2);
     }
 
     let wallet_state: Arc<Mutex<wallet::WalletState>> = Arc::<Mutex::<wallet::WalletState>>::new(Mutex::<wallet::WalletState>::new(wallet::WalletState::new()));
+    // The preview consumes no disk state, including after either setup action.
+    let preview_request = (scene == "setup").then(|| std::cell::RefCell::new(wallet_state.lock().unwrap().request_seed(String::new())));
     if scene == "default" {
         let mut txs = vec![
             WalletTx::with_fake_data(WalletTxKind::Send, 100_000_000, 0, false, false, "Hello, world!", 0),
@@ -131,7 +133,14 @@ fn main() {
     };
     let started = std::time::Instant::now();
     if pace.is_some() { zebra_gui::script::pace_start(); }
-    zebra_gui::main_thread_run_program(window, wallet_state, scene == "default", move || pace.is_some_and(|s| started.elapsed().as_secs_f64() >= s));
+    zebra_gui::main_thread_run_program(window, wallet_state.clone(), scene == "default", move || {
+        if let Some(rx) = &preview_request && let Ok(bytes) = rx.borrow_mut().try_recv() {
+            let mut state = wallet_state.lock().unwrap();
+            state.user_seed_mnemonic = wallet::phrase_from_entropy(&bytes).to_string();
+            state.seed_setup = wallet::SeedSetup::Inactive;
+        }
+        pace.is_some_and(|s| started.elapsed().as_secs_f64() >= s)
+    });
     if pace.is_some() { zebra_gui::script::pace_report(); }
     std::process::exit((zebra_gui::script::FAILURES.load(std::sync::atomic::Ordering::Relaxed) != 0) as i32);
 }
