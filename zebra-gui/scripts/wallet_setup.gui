@@ -6,7 +6,7 @@ shot setup
 size minspec
 shot setup_small
 type abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon
-expect "Check the words and their order."
+expect "Invalid seed phase entered."
 key enter
 expect "Set up your wallet"
 shot invalid

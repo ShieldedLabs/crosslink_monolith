@@ -3497,7 +3497,7 @@ pub fn entropy_from_phrase(phrase: &str) -> Result<[u8; 32], &'static str> {
         return Err("Enter exactly 24 English words.");
     }
     let mnemonic = bip39::Mnemonic::parse_in_normalized(bip39::Language::English, phrase)
-        .map_err(|_| "Check the words and their order.")?;
+        .map_err(|_| "Invalid seed phase entered.")?;
     Ok(mnemonic.to_entropy().try_into().expect("24 words encode 32 bytes"))
 }
 
