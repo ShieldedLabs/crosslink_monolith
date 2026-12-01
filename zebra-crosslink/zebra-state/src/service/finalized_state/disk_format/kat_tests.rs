@@ -13,7 +13,7 @@ use zebra_chain::{
 };
 
 use super::{
-    bft::{BftHeight, ProposalSignatures, StoredBftBlock, StoredFatPointer, TenderlinkWalRecord},
+    bft::{BftConflictKey, BftHeight, ProposalSignatures, StoredBftBlock, StoredFatPointer, TenderlinkWalRecord},
     fin::{FinKey, FinMarker},
     AggregatedStakes, BondKey, BondStatus, DelegationBond, FromDisk, IntoDisk,
     TransactionLocation,
@@ -88,6 +88,16 @@ fn kat_location() -> TransactionLocation {
 #[test]
 fn kat_bft_height_key() {
     assert_disk_kat(BftHeight(0x0102_0304), "01020304");
+}
+
+/// A kept conflicting certificate's key is the BFT height big-endian, then the other block's
+/// hash: 36 bytes, so a range scan walks conflicts by height. Stored keys outlive a restart.
+#[test]
+fn kat_bft_conflict_key() {
+    assert_disk_kat(
+        BftConflictKey { height: 0x0102_0304, other: [0x5a; 32] },
+        "010203045a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+    );
 }
 
 /// A stored BFT block is its network serialization, whose bytes are also its hash preimage.
