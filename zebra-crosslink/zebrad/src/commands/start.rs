@@ -346,6 +346,11 @@ impl StartCmd {
     async fn start(&self) -> Result<(), Report> {
 
         let config = APPLICATION.config();
+        // Resolve migration/errors before starting the wallet, network or database. The
+        // handle keeps this identity locked until the node has finished shutting down.
+        let seed = crate::seed::load(&config)?;
+        let global_seed = seed.bytes;
+        *wallet::GLOBAL_SEED.lock().unwrap() = Some(global_seed);
 
         // Keep the GUI wallet on this runtime as well: an independent wallet
         // must not keep calling services on a runtime already being torn down.

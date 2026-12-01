@@ -154,6 +154,7 @@ pub mod fuzz;
 /// The bundled lightwalletd process Zebra can launch alongside the node.
 pub mod lightwalletd;
 pub mod prelude;
+pub(crate) mod seed;
 
 #[cfg(feature = "sentry")]
 pub(crate) mod sentry;

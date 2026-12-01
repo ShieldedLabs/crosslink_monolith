@@ -67,11 +67,13 @@ pub struct Config {
     /// the network, including the best chain, blocks, the UTXO set, and other indexes.
     /// Any state that can be rolled back is only stored in memory.
     ///
-    /// The `zebra-state` cache does *not* include any private data, such as wallet data.
+    /// Crosslink stores its wallet/default-finalizer seed separately (`crosslink.seed_file`).
+    /// Older releases stored `secret.seed` here: back it up and run `zebrad migrate-seed`
+    /// before deleting a legacy cache. Chain data cannot recover lost private keys.
     ///
-    /// You can delete the entire cached state directory, but it will impact your node's
-    /// readiness and network usage. If you do, Zebra will re-sync from genesis the next
-    /// time it is launched.
+    /// This directory also contains the finalizer's BFT signing history. Preserving the seed
+    /// alone does not make deleting that history safe: an active finalizer must preserve its
+    /// signing state before resuming voting. Deleting chain data also requires a re-sync.
     ///
     /// The default directory is platform dependent, based on
     /// [`dirs::cache_dir()`](https://docs.rs/dirs/3.0.1/dirs/fn.cache_dir.html):
