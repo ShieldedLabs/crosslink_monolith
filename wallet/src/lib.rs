@@ -6383,9 +6383,9 @@ mod tests {
         println!("ironwood_send_spends_the_fewest_largest_eligible_notes seed {seed} (rerun with WALLET_FUZZ_SEED={seed})");
         let mut rng = ChaCha20Rng::seed_from_u64(seed);
         let mut client = CompactTxStreamerClient::new(Endpoint::from_static("http://127.0.0.1:1").connect_lazy());
-        let (mut paid, mut refused, mut hit_cap, mut passed_over, mut exact) = (0, 0, 0, 0, 0);
-        for _ in 0..100 {
-            let n = match rng.gen_range(0..4) { 0 => rng.gen_range(0..4), 1 => rng.gen_range(50..70), _ => rng.gen_range(0..45) };
+        let (mut paid, mut refused, mut hit_cap, mut beyond_cap, mut passed_over, mut exact) = (0, 0, 0, 0, 0, 0);
+        for case in 0..100 {
+            let n = match case % 4 { 0 => rng.gen_range(0..4), 1 => rng.gen_range(60..80), _ => rng.gen_range(0..45) };
             let values: Vec<u64> = (0..n).map(|_| match rng.gen_range(0..6) {
                 0 => 1,
                 1 => fee_unit,
@@ -6418,14 +6418,24 @@ mod tests {
             let best = |k: usize| order[..k].iter().map(|&i| eligible[i]).sum::<u64>();
             let max_k = order.len().min(MAX_IRONWOOD_SPENDS);
             let fee = |k: usize| ironwood_fee(k, 2, false);
-            let needs_the_cap = order.len() > MAX_IRONWOOD_SPENDS && rng.gen_bool(0.5);
-            let amount = match if needs_the_cap { 1 } else { rng.gen_range(0..4) } {
+            // A third of the large wallets need exactly the cap, a third need more inputs than it allows.
+            let mode = match case % 12 {
+                1 if order.len() > MAX_IRONWOOD_SPENDS => 1,
+                5 if order.len() > MAX_IRONWOOD_SPENDS => 4,
+                _ => rng.gen_range(0..4),
+            };
+            let amount = match mode {
                 0 if max_k > 0 => {
                     let k = rng.gen_range(1..=max_k);
                     (best(k).saturating_sub(fee(k)) as i64 + rng.gen_range(-2..=2)).max(1) as u64
                 }
                 1 => best(max_k).saturating_sub(fee(max_k)).max(1),
                 2 => rng.gen_range(1..=fee_unit * 3),
+                4 => {
+                    // Every note past the cap is worth more than its marginal fee, so this needs all k.
+                    let k = rng.gen_range(MAX_IRONWOOD_SPENDS + 1..=order.len());
+                    best(k) - fee(k)
+                }
                 _ => rng.gen_range(1..4_000_000_000),
             };
 
@@ -6441,6 +6451,7 @@ mod tests {
                 assert!((1..=max_k).all(|k| best(k) < amount + fee(k)), "{what}: refused a payable send");
                 refused += 1;
                 hit_cap += (order.len() > MAX_IRONWOOD_SPENDS) as usize;
+                beyond_cap += (best(order.len()) >= amount + fee(order.len())) as usize;
                 continue;
             };
 
@@ -6466,9 +6477,9 @@ mod tests {
             hit_cap += (k == MAX_IRONWOOD_SPENDS) as usize;
             exact += (prep.o_outputs.len() == 1) as usize;
         }
-        println!("paid {paid}, refused {refused}, hit the cap {hit_cap}, passed over {passed_over}, exact {exact}");
-        assert!(paid > 20 && refused > 8 && hit_cap > 3 && passed_over > 200 && exact > 3,
-            "paid {paid}, refused {refused}, hit the cap {hit_cap}, passed over {passed_over}, exact {exact}");
+        let counts = format!("paid {paid}, refused {refused}, hit the cap {hit_cap}, beyond the cap {beyond_cap}, passed over {passed_over}, exact {exact}");
+        println!("{counts}");
+        assert!(paid > 20 && refused > 8 && hit_cap > 3 && beyond_cap > 3 && passed_over > 200 && exact > 3, "{counts}");
     }
     #[test]
     fn funding_planner_prices_cap_fees_and_does_not_confuse_total_balance() {
