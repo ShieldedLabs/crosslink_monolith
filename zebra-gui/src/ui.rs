@@ -4522,7 +4522,7 @@ pub fn run_ui(ui: &mut Context, wallet_state: Arc<Mutex<WalletState>>, data: &mu
                 let entropy = wallet::entropy_from_phrase(&phrase);
                 let words = phrase.split_whitespace().count();
                 let status = match entropy {
-                    Err(error) if words >= 24 => frame_strf!(data, "{words} words. {error}"),
+                    Err(error) if words >= 24 => error,
                     _ => frame_strf!(data, "{words} of 24 words"),
                 };
                 let restore = {
