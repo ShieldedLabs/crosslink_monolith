@@ -68,7 +68,7 @@ To try one thing, give `run` commands in place of a script file, separated by `;
 bash zebra-gui/gui.sh run 'click "Send"; shot send; lint send'
 bash zebra-gui/gui.sh run 'find Wallet'                          Text on screen, with positions.
 bash zebra-gui/gui.sh run --scene empty 'shot first_run'         A wallet with nothing in it.
-bash zebra-gui/gui.sh window --scene setup                       First-launch setup without a node or seed file.
+bash zebra-gui/gui.sh window --scene setup                       First-launch setup without a seed file.
 ```
 
 Output goes to `zebra-gui/target/gui/run/`. Read the PNG a command names; crop with
