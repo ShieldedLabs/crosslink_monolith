@@ -34,6 +34,8 @@ pub fn magic<'a, 'b, T>(mut_ref: &'a mut T) -> &'b mut T {
 #[derive(Debug, Default)]
 pub struct UiData {
     pub per_frame_strs: Vec<String>,
+    seed_field: Option<u32>,
+    pub rendered_seed_setup: Option<std::mem::Discriminant<wallet::SeedSetup>>,
 
     pub send_address:  String,
     // wallet::decode_send_address of the pasted address, cached so it doesn't rerun every frame
@@ -864,6 +866,10 @@ impl Context {
     }
 
     pub fn textbox(&mut self, data: &mut UiData, id: Id, hint: &str, text_decl: TextDecl) -> String {
+        self.textbox_inner(data, id, hint, text_decl, false)
+    }
+
+    fn textbox_inner(&mut self, data: &mut UiData, id: Id, hint: &str, text_decl: TextDecl, private: bool) -> String {
         let child_gap = self.scale(12.0); // @Duplicate :TextBox
         let padding   = child_gap.dup4(); // @Duplicate :TextBox
         let radius    = child_gap.dup4(); // @Duplicate :TextBox
@@ -880,6 +886,7 @@ impl Context {
 
             textbox_state.h = text_decl.h;
             textbox_state.font = text_decl.font;
+            textbox_state.private = private;
 
             if self.nav_id == id.id {
                 let mut moved = false;
@@ -912,7 +919,7 @@ impl Context {
 
                 let has_selection = (textbox_state.selection.1 != textbox_state.selection.0);
 
-                let select_all = (ctrl && self.input().key_pressed(KEY_A)) || activated;
+                let select_all = (ctrl && self.input().key_pressed(KEY_A)) || (activated && !private);
                 let copy       = (ctrl && self.input().key_pressed(KEY_C));
                 let cut        = (ctrl && self.input().key_pressed(KEY_X)) || (shift && self.input().key_pressed(KEY_DELETE));
 
@@ -940,7 +947,7 @@ impl Context {
                 min = min.min(textbox_state.text_buf.len());
                 max = max.min(textbox_state.text_buf.len());
 
-                if should_copy {
+                if should_copy && !private {
                     // Send text at selection to clipboard
                     let slice = &textbox_state.text_buf[min..max];
 
@@ -976,7 +983,11 @@ impl Context {
             text
         };
 
-        let str = frame_strf!(data, "{} ", text); // space character to force empty strings to have a height in clay
+        let str = if private {
+            data.frame_str(&"•".repeat(text.chars().count().min(32)))
+        } else {
+            frame_strf!(data, "{} ", text)
+        };
 
         if let _ = elem().decl(Decl {
             id,
@@ -1277,6 +1288,7 @@ impl<A: Mul, B: Mul, C: Mul, D: Mul> Mul for (A, B, C, D) { #[inline(always)] fn
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct TextboxState {
     pub text_buf: Vec<char>,
+    pub private: bool,
     pub selection: (usize, usize),
     pub bbox: (isize, isize, isize, isize),
     pub h: f32,
@@ -4488,7 +4500,51 @@ pub fn run_ui(ui: &mut Context, wallet_state: Arc<Mutex<WalletState>>, data: &mu
 
     // c.set_debug_mode(true);
 
-    if let _ = elem().decl(Decl {
+    let setup = wallet_state.lock().unwrap().seed_setup.clone();
+    if is_rendering { data.rendered_seed_setup = Some(std::mem::discriminant(&setup)); }
+    if !matches!(setup, wallet::SeedSetup::Inactive) {
+        ui.modal = Modal::None;
+        ui.nav_skip = false;
+        ui.capture = true;
+        if let _ = elem().decl(Decl { width: grow!(), height: grow!(), colour: PANE_COL, align: Center, padding, ..Decl }) {
+            if let _ = elem().decl(Decl { width: grow!(0.0, ui.scale(560.0)), height: fit!(), colour: MODAL_COL, radius, padding: ui.scale(24.0).dup4(), child_gap, direction: TopToBottom, ..Decl }) {
+                ui.text("Set up your wallet", TextDecl { h: ui.scale(TEXT_HEADING), ..TextDecl });
+                let input = id("Private seed phrase");
+                let waiting = matches!(setup, wallet::SeedSetup::Waiting { .. });
+                let empty = data.textboxes.get(&input.id).is_none_or(|field| field.text_buf.iter().all(|c| c.is_whitespace()));
+                let generate = modal_action_button(ui, padding, child_gap, "Generate new wallet", false, waiting && empty);
+                let _ = elem().decl(Decl { width: grow!(), height: fixed!(ui.scale(1.0)), colour: BUTTON_GREY, ..Decl });
+
+                ui.text("Or, restore a wallet with its 24-word English seed phrase.", TextDecl { h: ui.scale(TEXT_BODY), ..TextDecl });
+                data.seed_field = Some(input.id);
+                if !data.textboxes.contains_key(&input.id) { ui.nav_id = input.id; ui.nav_enable = true; }
+                let phrase = ui.textbox_inner(data, input, "Type or paste your seed phrase", TextDecl { h: ui.scale(TEXT_BODY), ..TextDecl }, true);
+                let entropy = wallet::entropy_from_phrase(&phrase);
+                let words = phrase.split_whitespace().count();
+                let status = match entropy {
+                    Err(error) if words >= 24 => frame_strf!(data, "{words} words. {error}"),
+                    _ => frame_strf!(data, "{words} of 24 words"),
+                };
+                let restore = {
+                    let mut actions = elem();
+                    actions.decl(Decl { width: grow!(), height: fit!(), direction: TopToBottom, align: Right, child_gap, ..Decl });
+                    ui.text(status, TextDecl { h: ui.scale(TEXT_BODY), align: AlignX::Right, ..TextDecl });
+                    modal_action_button(ui, padding, child_gap, "Restore wallet", false, waiting && entropy.is_ok())
+                        || (ui.nav_id == input.id && ui.input().key_pressed(KEY_ENTER))
+                };
+                let chosen = if generate && words == 0 { Some(wallet::generate_wallet_entropy()) } else if restore { entropy.ok() } else { None };
+                if let wallet::SeedSetup::Waiting { reply, error } = setup {
+                    if !error.is_empty() { ui.text(data.frame_str(&error), TextDecl { h: ui.scale(TEXT_BODY), ..TextDecl }); }
+                    if let Some(bytes) = chosen {
+                        let mut state = wallet_state.lock().unwrap();
+                        if reply.try_send(bytes).is_ok() { state.seed_setup = wallet::SeedSetup::Saving; }
+                    }
+                } else {
+                    ui.text("Saving wallet…", TextDecl { h: ui.scale(TEXT_BODY), ..TextDecl });
+                }
+            }
+        }
+    } else if let _ = elem().decl(Decl {
         id: id("Main"),
         padding: (0.0, 0.0, padding.2, padding.3), child_gap,
         width: grow!(),
@@ -4496,6 +4552,7 @@ pub fn run_ui(ui: &mut Context, wallet_state: Arc<Mutex<WalletState>>, data: &mu
         ..Decl
     }) {
 
+        if let Some(field) = data.seed_field.take() { data.textboxes.remove(&field); }
         let pane_pct_left  = fixed!(ui.left_pane_px);
         let pane_pct_right = fixed!(ui.right_pane_px);
 
@@ -5525,18 +5582,12 @@ pub fn run_ui(ui: &mut Context, wallet_state: Arc<Mutex<WalletState>>, data: &mu
 
                 let padding = ui.scale(12.0); // @Duplicate :TextBox
 
-                let head_str = {
-                    let n = textbox_state.selection.0.min(textbox_state.text_buf.len());
-                    let mut s = String::with_capacity(n * 4);
-                    s.extend(textbox_state.text_buf[..n].iter().copied());
-                    s
+                let prefix = |n: usize| {
+                    let n = n.min(textbox_state.text_buf.len());
+                    if textbox_state.private { "•".repeat(n.min(32)) } else { textbox_state.text_buf[..n].iter().collect() }
                 };
-                let tail_str = {
-                    let n = textbox_state.selection.1.min(textbox_state.text_buf.len());
-                    let mut s = String::with_capacity(n * 4);
-                    s.extend(textbox_state.text_buf[..n].iter().copied());
-                    s
-                };
+                let head_str = prefix(textbox_state.selection.0);
+                let tail_str = prefix(textbox_state.selection.1);
 
                 let head_xoff = ui.draw_mut().measure_text_line(textbox_state.font, h, &head_str);
                 let tail_xoff = ui.draw_mut().measure_text_line(textbox_state.font, h, &tail_str);
