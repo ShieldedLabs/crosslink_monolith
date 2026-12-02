@@ -5,6 +5,35 @@ expect_not "Your Wallet"
 shot setup
 size minspec
 shot setup_small
+# Text of 16 and 32 bytes whose 8-byte halves match once shared a hash in Clay's measure cache.
+type abandon abandon abandon abandon
+key backspace
+key backspace
+key backspace
+key backspace
+key backspace
+key backspace
+key backspace
+key backspace
+key backspace
+key backspace
+key backspace
+key backspace
+key backspace
+key backspace
+key backspace
+key backspace
+key backspace
+find abandon
+down ctrl
+key a
+up ctrl
+type abandon abandon abandon abandon
+expect "abandon abandon abandon abandon"
+down ctrl
+key a
+up ctrl
+key backspace
 type mushroom mushroom mushroom mushroom mushroom mushroom mushroom mushroom mushroom mushroom mushroom mushroom mushroom mushroom mushroom mushroom mushroom mushroom mushroom mushroom mushroom mushroom mushroom mushroom
 expect "Invalid seed phase entered."
 shot long_phrase
