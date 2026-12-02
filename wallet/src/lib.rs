@@ -58,6 +58,7 @@ use zcash_primitives::transaction::fees::{
     FeeRule,
     zip317,
 };
+use zcash_primitives::transaction::fees::transparent::InputSize;
 use zcash_primitives::transaction::sighash::{signature_hash, SignableInput};
 use zcash_primitives::transaction::txid::TxIdDigester;
 use zcash_primitives::transaction::{Authorized, Transaction, TransactionData, TxVersion, Unauthorized};
@@ -236,23 +237,35 @@ fn merge_tx_label(id: TxId) -> String {
     format!("{}..{}", &full[..8], &full[full.len() - 8..])
 }
 
-/// The notes a transaction spends, as indices into `values` (0 for a note it may not spend): in
-/// `spend_order` and at most MAX_IRONWOOD_SPENDS, stopping at the first n of them that, with the
-/// `held` it has from elsewhere, pay `target` and `fee(n)`. True if they pay it; if not, these are
-/// the most it may spend. The builder spends exactly these notes, and `ironwood_funding` previews
-/// it by asking the same of the same values. None if a fee can't be calculated.
-fn pick_ironwood_spends(values: &[u64], held: u64, target: u64, fee: impl Fn(usize) -> Option<u64>) -> Option<(Vec<usize>, bool)> {
-    let mut picked = Vec::new();
+/// The coins and notes a transaction spends from `pools`, given in its order of preference as each
+/// one's values (0 for one it may not spend) and the most inputs it may take from that pool. It
+/// takes each pool's in `spend_order` before the next pool's, and stops at the first inputs that,
+/// with the `held` it has from elsewhere, pay `target` and `fee(counts)`, the fee for that many
+/// inputs from each pool. Returns the indices picked from each pool, and true if they pay it; if
+/// not, they are the most it may spend. The builder spends exactly these, and `ironwood_funding`
+/// previews it by asking the same of the same values. None if a fee can't be calculated.
+fn pick_spends(pools: &[(&[u64], usize)], held: u64, target: u64, fee: impl Fn(&[usize]) -> Option<u64>) -> Option<(Vec<Vec<usize>>, bool)> {
+    let mut picked = vec![Vec::new(); pools.len()];
     let mut total = held;
-    for i in spend_order(values) {
-        if picked.len() >= MAX_IRONWOOD_SPENDS { break; }
-        picked.push(i);
-        total += values[i];
-        if target.checked_add(fee(picked.len())?).is_some_and(|needed| total >= needed) {
-            return Some((picked, true));
+    for (pool, &(values, cap)) in pools.iter().enumerate() {
+        for i in spend_order(values) {
+            if picked[pool].len() >= cap { break; }
+            picked[pool].push(i);
+            total += values[i];
+            let counts: Vec<usize> = picked.iter().map(Vec::len).collect();
+            if target.checked_add(fee(&counts)?).is_some_and(|needed| total >= needed) {
+                return Some((picked, true));
+            }
         }
     }
     Some((picked, false))
+}
+
+/// The most inputs one transaction may take from one pool of `values`, as `pick_spends` takes them.
+fn most_spends(values: &[u64], cap: usize) -> Vec<usize> {
+    // u64::MAX plus any fee overflows, so no total pays it.
+    let (mut picked, _) = pick_spends(&[(values, cap)], 0, u64::MAX, |_| Some(1)).expect("constant fee");
+    picked.remove(0)
 }
 
 /// Why `ironwood_funding` can't fund a transaction, in the words the wallet shows.
@@ -276,13 +289,12 @@ impl std::fmt::Display for Unfunded {
 /// The fee `send_zats_no_insert` prices for an Ironwood-only send of one output (a merge is one)
 /// or a stake, which has none, before change, with `spends` notes.
 fn ironwood_fee(spends: usize, staking: bool) -> u64 {
-    zip317_fee(&[], &[], spends, usize::from(!staking), staking).expect("bounded Ironwood fee").into_u64()
+    zip317_fee(std::iter::empty(), &[], spends, usize::from(!staking), staking).expect("bounded Ironwood fee").into_u64()
 }
 
 /// The most one transaction can send, or stake when `staking`, from `values` after its fee.
 fn max_ironwood_amount(values: &[u64], staking: bool) -> u64 {
-    // No amount pays an unreachable target, so this picks the most notes it may spend.
-    let (picked, _) = pick_ironwood_spends(values, 0, u64::MAX, |n| Some(ironwood_fee(n, staking))).expect("bounded Ironwood fee");
+    let picked = most_spends(values, MAX_IRONWOOD_SPENDS);
     picked.iter().map(|&i| values[i]).sum::<u64>().saturating_sub(ironwood_fee(picked.len(), staking))
 }
 
@@ -291,17 +303,18 @@ fn max_ironwood_amount(values: &[u64], staking: bool) -> u64 {
 /// or why it can't be funded.
 pub fn ironwood_funding(values: &[u64], amount: u64, staking: bool) -> Result<u64, Unfunded> {
     if amount == 0 { return Err(Unfunded::NoAmount); }
-    let fee = |n| Some(ironwood_fee(n, staking));
-    let (picked, paid) = pick_ironwood_spends(values, 0, amount, fee).expect("bounded Ironwood fee");
+    let fee = |counts: &[usize]| Some(ironwood_fee(counts[0], staking));
+    let (picked, paid) = pick_spends(&[(values, MAX_IRONWOOD_SPENDS)], 0, amount, fee).expect("bounded Ironwood fee");
+    let picked = &picked[0];
     if paid { return Ok(ironwood_fee(picked.len(), staking)); }
     let max_amount = max_ironwood_amount(values, staking);
     // Unpaid, so `picked` is the most notes it may spend. A merge spends them into one note and
     // burns its own fee; suggest it only when that would fund this.
     let mut merged = values.to_vec();
-    for &i in &picked { merged[i] = 0; }
+    for &i in picked { merged[i] = 0; }
     if merged.iter().any(|&value| value > 0) {
         merged.push(picked.iter().map(|&i| values[i]).sum::<u64>().saturating_sub(ironwood_fee(picked.len(), false)));
-        if pick_ironwood_spends(&merged, 0, amount, fee).is_some_and(|(_, paid)| paid) {
+        if pick_spends(&[(&merged, MAX_IRONWOOD_SPENDS)], 0, amount, fee).is_some_and(|(_, paid)| paid) {
             return Err(Unfunded::NeedsMerge { max_amount });
         }
     }
@@ -335,9 +348,9 @@ pub const USER_SHIELD_MIN_ZATS: u64 = 10_000_000;
 /// The amount a shield of coins worth `values` should send: everything the transaction can spend,
 /// less a fee allowance, so no coin is left behind. None while that is below `USER_SHIELD_MIN_ZATS`.
 pub fn user_shield_zats(values: &[u64]) -> Option<u64> {
-    let order = spend_order(values);
-    let n = order.len().min(MAX_TRANSPARENT_SPENDS);
-    let total: u64 = order[..n].iter().map(|&i| values[i]).sum();
+    let picked = most_spends(values, MAX_TRANSPARENT_SPENDS);
+    let n = picked.len();
+    let total: u64 = picked.iter().map(|&i| values[i]).sum();
     // ZIP-317 charges n + 2 marginal fees here: one per input and two for the Ironwood actions.
     // Two more spare the shield from failing if that count is off; the excess comes back as change.
     let fee_allowance = zip317::MARGINAL_FEE.into_u64() * (n as u64 + 4);
@@ -537,17 +550,17 @@ struct BuildPrep {
 }
 impl BuildPrep {
     fn fee_required(&self) -> Result<Zatoshis, builder::FeeError<zip317::FeeError>> {
-        zip317_fee(&self.t_inputs, &self.t_outputs, self.o_inputs.len(), self.o_outputs.len(), self.staking_action.is_some())
+        // NOTE: we can impl these ourselves
+        use zcash_primitives::transaction::fees::transparent::InputView;
+        zip317_fee(self.t_inputs.iter().map(|input| input.serialized_size()), &self.t_outputs, self.o_inputs.len(), self.o_outputs.len(), self.staking_action.is_some())
     }
 }
 
 /// The ZIP-317 fee for a transaction of these parts, whether prepared (`BuildPrep::fee_required`),
-/// being picked (`pick_ironwood_spends`) or previewed (`ironwood_fee`).
+/// being picked (`pick_spends`) or previewed (`ironwood_fee`).
 fn zip317_fee(
-    t_inputs: &[TransparentInputInfo], t_outputs: &[ProposedTransparentOutput], o_spends: usize, o_outputs: usize, staking: bool,
+    t_inputs: impl IntoIterator<Item = InputSize>, t_outputs: &[ProposedTransparentOutput], o_spends: usize, o_outputs: usize, staking: bool,
 ) -> Result<Zatoshis, builder::FeeError<zip317::FeeError>> {
-    // NOTE: we can impl these ourselves
-    use zcash_primitives::transaction::fees::transparent::{InputView, OutputView, InputSize};
     let orchard_actions = orchard::builder::BundleType::DEFAULT.num_actions(
         // Match TxBuilder::add_ironwood_*: Ironwood pairs spends and outputs.
         orchard::bundle::BundleVersion::ironwood_v3().default_flags(),
@@ -558,7 +571,7 @@ fn zip317_fee(
     zip317::FeeRule::standard().fee_required(
         &TEST_NETWORK,
         LRZBlockHeight::from_u32(0), // ZIP 317 does not depend on the height
-        t_inputs.iter().map(|input| input.serialized_size()),
+        t_inputs,
         // @P2SH
         // self.t_inputs.iter().map(|input| match input.kind() {
         //     TransparentInputKind::P2pkh{ pubkey } => {
@@ -2250,39 +2263,43 @@ impl ManualWallet {
 
         let target_send = t.sent_zats.into_u64() + s.sent_zats.into_u64() + b.sent_zats.into_u64();
         let mut total_spend = b.spent_zats.into_u64(); // TODO: maybe treat as WalletTxPart (but t actions are slightly distinct from spends...)
-        'src_pool: for pool in opts.src_pools {
+        // Every pool's spendable values, in the order the options prefer them. A pool with no
+        // spending key spends nothing.
+        let t_values = spendable_utxo_values(&account.utxos, &self.t_spends_in_flight(), BlockHeight(block_h));
+        let o_values = if keys.orchard_fvk.is_some() { self.ironwood_values() } else { Vec::new() };
+        let pools: Vec<(&[u64], usize)> = opts.src_pools.iter().map(|pool| match pool {
+            TxPool::Transparent => (&t_values[..], MAX_TRANSPARENT_SPENDS),
+            TxPool::Ironwood(_) => (&o_values[..], MAX_IRONWOOD_SPENDS),
+        }).collect();
+        let fee = |counts: &[usize]| {
+            let (mut t_inputs, mut o_inputs) = (0, 0);
+            for (pool, &n) in opts.src_pools.iter().zip(counts) {
+                match pool { TxPool::Transparent => t_inputs += n, TxPool::Ironwood(_) => o_inputs += n }
+            }
+            // `spendable_utxo_values` passes over every coin but P2PKH ones.
+            zip317_fee(std::iter::repeat(InputSize::STANDARD_P2PKH).take(t_inputs), &prep.t_outputs, o_inputs, prep.o_outputs.len(), prep.staking_action.is_some())
+                .ok().map(|fee| fee.into_u64())
+        };
+        let (picked, _) = pick_spends(&pools, total_spend, target_send, fee)
+            .ok_or_else(|| "Could not calculate transaction fee.".to_string())?;
+
+        // A failure below fails the whole build, not just this input, so the build spends exactly
+        // what `pick_spends` picked, as the funding preview expects.
+        for (pool, picked) in opts.src_pools.iter().zip(picked) {
             match pool {
                 TxPool::Transparent => {
                     let t_pubkey = t_pubkey.expect("checked above");
-                    let values = spendable_utxo_values(&account.utxos, &self.t_spends_in_flight(), BlockHeight(block_h));
-                    for i in spend_order(&values) {
-                        if txb.transparent_inputs().len() >= MAX_TRANSPARENT_SPENDS { break; }
+                    for i in picked {
                         let utxo = &account.utxos[i];
-                        let res = match utxo.t_addr {
-                            TransparentAddress::PublicKeyHash(_) => {
-                                TransparentInputInfo::from_parts(
-                                    utxo.id.clone(),
-                                    utxo.txout(),
-                                    SpendInfo::P2pkh { pubkey: t_pubkey },
-                                )
-                                .map(|input| txb.add_transparent_input(input))
-                            }
-                            TransparentAddress::ScriptHash(_) => {
-                                continue;
-                                // @P2SH
-                                // use zcash_script::op;
-
-                                // let script_bytes = p2sh_from_p2pkh(&TransparentAddress::from_pubkey(&t_pubkey)).1;
-                                // match zcash_script::script::Code(script_bytes.to_vec()).to_component() {
-                                //     Ok(redeem_script) => txb.add_transparent_p2sh_input(redeem_script, utxo.id.clone(), utxo.txout()),
-                                //     Err(err) => Err(zcash_transparent::builder::Error::UnsupportedScript),
-                                // }
-                            }
-                        };
-
+                        // @P2SH: `spendable_utxo_values` passes over P2SH coins, so this is P2PKH.
+                        let res = TransparentInputInfo::from_parts(
+                            utxo.id.clone(),
+                            utxo.txout(),
+                            SpendInfo::P2pkh { pubkey: t_pubkey },
+                        )
+                        .map(|input| txb.add_transparent_input(input));
                         if let Err(err) = res {
-                            println!("tx build: transparent/UTXO spend failed: {err:?}, {:?}", utxo.t_addr);
-                            continue;
+                            return Err(format!("tx build: transparent/UTXO spend failed: {err:?}, {:?}", utxo.t_addr));
                         }
                         t.spent(utxo.value, true).ok_or_else(|| "Transaction value exceeds the monetary range.".to_string())?;
                         if DUMP_TX_BUILD { println!("  added transparent spend: {}", utxo.value.into_u64()); }
@@ -2290,58 +2307,48 @@ impl ManualWallet {
                         prep.t_inputs = txb.transparent_inputs().to_vec(); // ALT: do something *not* bad
 
                         total_spend += utxo.value.into_u64();
-                        if (total_spend >= target_send + calc_fee::<P>(&txb, &prep).ok_or_else(|| "Could not calculate transaction fee.".to_string())?) {
-                            break 'src_pool;
-                        }
                     }
                 }
 
                 TxPool::Ironwood(tree) => {
-                    if let Some(fvk) = &keys.orchard_fvk {
-                        // determine the anchor height
-                        // TODO: max this with tip_h - 10 or so
-                        // let mut max_note_h = BlockHeight(0);
-                        // let s_spend_z_check = 0;
-                        // for note in &account.unspent_orchard_notes {
-                        //     max_note_h = max_note_h.max(note.recv_h);
-                        //     s_spend_z_check += note.note.value().inner();
-                        //     if ((t_spend_z + s_spend_z_check) >= min_spend) {
-                        //         break;
-                        //     }
-                        // }
+                    let Some(fvk) = &keys.orchard_fvk else { continue; };
+                    // determine the anchor height
+                    // TODO: max this with tip_h - 10 or so
+                    // let mut max_note_h = BlockHeight(0);
+                    // let s_spend_z_check = 0;
+                    // for note in &account.unspent_orchard_notes {
+                    //     max_note_h = max_note_h.max(note.recv_h);
+                    //     s_spend_z_check += note.note.value().inner();
+                    //     if ((t_spend_z + s_spend_z_check) >= min_spend) {
+                    //         break;
+                    //     }
+                    // }
 
-                        let fee = |n| zip317_fee(&prep.t_inputs, &prep.t_outputs, n, prep.o_outputs.len(), prep.staking_action.is_some()).ok().map(|fee| fee.into_u64());
-                        let (picked, paid) = pick_ironwood_spends(&self.ironwood_values(), total_spend, target_send, fee)
-                            .ok_or_else(|| "Could not calculate transaction fee.".to_string())?;
-                        // A failure below fails the whole build, not just this note, so the build
-                        // spends exactly the notes the funding preview picked.
-                        for i in picked {
-                            let note = account.unspent_orchard_notes[i];
-                            let witness = match tree.witness_at_checkpoint_id(note.position, &orchard_anchor_h) {
-                                // NOTE: presumably can fail from too-recent note
-                                Ok(Some(witness)) => witness,
-                                Ok(None) => {
-                                    return Err(format!("tx build: no orchard checkpoint exists at {orchard_anchor_h:?}"));
-                                }
-                                Err(err) => {
-                                    return Err(format!("tx build: orchard witness error: {err:?}"));
-                                }
-                            };
-                            let merkle_path = orchard::tree::MerklePath::from(witness);
-                            if let Err(err) = txb.add_ironwood_spend::<zip317::FeeError>(fvk.clone(), note.note, merkle_path.clone()) {
-                                return Err(format!("tx build: orchard note spend failed: {err:?}"));
+                    for i in picked {
+                        let note = account.unspent_orchard_notes[i];
+                        let witness = match tree.witness_at_checkpoint_id(note.position, &orchard_anchor_h) {
+                            // NOTE: presumably can fail from too-recent note
+                            Ok(Some(witness)) => witness,
+                            Ok(None) => {
+                                return Err(format!("tx build: no orchard checkpoint exists at {orchard_anchor_h:?}"));
                             }
-                            let note_val = note.note.value().inner();
-
-                            s.spent(to_zats_or_dump_err("tx build orchard note", note_val).ok_or_else(|| "Amount is outside the monetary range.".to_string())?, true).ok_or_else(|| "Transaction value exceeds the monetary range.".to_string())?;
-                            if DUMP_TX_BUILD { println!("  added orchard spend: {}", note_val); }
-
-                            prep.o_inputs.push(ProposedOrchardSpend{ fvk: fvk.clone(), note, witness_merkle_path: merkle_path });
-
-
-                            total_spend   += note_val;
+                            Err(err) => {
+                                return Err(format!("tx build: orchard witness error: {err:?}"));
+                            }
+                        };
+                        let merkle_path = orchard::tree::MerklePath::from(witness);
+                        if let Err(err) = txb.add_ironwood_spend::<zip317::FeeError>(fvk.clone(), note.note, merkle_path.clone()) {
+                            return Err(format!("tx build: orchard note spend failed: {err:?}"));
                         }
-                        if paid { break 'src_pool; }
+                        let note_val = note.note.value().inner();
+
+                        s.spent(to_zats_or_dump_err("tx build orchard note", note_val).ok_or_else(|| "Amount is outside the monetary range.".to_string())?, true).ok_or_else(|| "Transaction value exceeds the monetary range.".to_string())?;
+                        if DUMP_TX_BUILD { println!("  added orchard spend: {}", note_val); }
+
+                        prep.o_inputs.push(ProposedOrchardSpend{ fvk: fvk.clone(), note, witness_merkle_path: merkle_path });
+
+
+                        total_spend   += note_val;
                     }
                 }
             }
@@ -2453,10 +2460,10 @@ impl ManualWallet {
         src_usk: &UnifiedSpendingKey, tree: &OrchardShardTree,
     ) -> Result<(), String> {
         let values = self.ironwood_values();
-        let order = spend_order(&values);
-        let count = order.len().min(MAX_IRONWOOD_SPENDS);
+        let picked = most_spends(&values, MAX_IRONWOOD_SPENDS);
+        let count = picked.len();
         if count < 2 { return Err("Merge requires at least two eligible confirmed notes.".to_string()); }
-        let total: u64 = order[..count].iter().map(|&i| values[i]).sum();
+        let total: u64 = picked.iter().map(|&i| values[i]).sum();
         let fee = ironwood_fee(count, false);
         let amount = total.checked_sub(fee).filter(|&amount| amount > zip317::MARGINAL_FEE.into_u64())
             .ok_or_else(|| "Merge output would be dust after paying the fee.".to_string())?;
@@ -6657,6 +6664,41 @@ mod tests {
         let mut send2 = ProposedTx::EMPTY;
         assert!(wallet.send_ironwood_to_ironwood_zats(TEST_NETWORK, &mut send2, &mut client, &usk, 100_000_000, &tree, addr, MemoBytes::empty()).is_ok());
         assert!(send2.prep.as_ref().unwrap().o_inputs.iter().all(|other| prep.o_inputs.iter().all(|first| first.note.nf != other.note.nf)));
+    }
+
+    /// A shield through the real transparent send path: it spends the fewest largest P2PKH coins
+    /// that pay it, at most `MAX_TRANSPARENT_SPENDS`, passes over a P2SH coin worth more than any,
+    /// and its inputs pay its outputs and the ZIP-317 fee exactly.
+    #[tokio::test]
+    async fn shield_spends_the_fewest_largest_p2pkh_coins() {
+        let fee_unit = zip317::MARGINAL_FEE.into_u64();
+        // A P2PKH input and the two Ironwood actions each cost a marginal fee.
+        let fee = |k: usize| fee_unit * (k as u64 + 2);
+        let coins = MAX_TRANSPARENT_SPENDS + 5;
+        let values: Vec<u64> = (0..coins as u64).map(|i| 1_000_000 + i * 10_000).collect();
+        let mut largest: Vec<usize> = (0..coins).collect();
+        largest.sort_by(|&a, &b| values[b].cmp(&values[a]));
+        let best = |k: usize| largest[..k].iter().map(|&i| values[i]).sum::<u64>();
+        let all = user_shield_zats(&values).unwrap();
+        for (zats, k) in [(all, MAX_TRANSPARENT_SPENDS), (best(3) - fee(3), 3)] {
+            let (mut wallet, usk, tree, _) = funding_fixture(&[]);
+            let (t_addr, p2sh, _) = addrs_from_account(&wallet.accounts[0], 0).unwrap();
+            let utxo = |i: usize, value: u64, t_addr| Txo { recv_h: BlockHeight(10), spent_h: BlockHeight(0),
+                id: OutPoint::new([i as u8 + 1; 32], i as u32), value: Zatoshis::from_u64(value).unwrap(), t_addr, is_coinbase: false };
+            wallet.accounts[0].utxos = values.iter().enumerate().map(|(i, &value)| utxo(i, value, t_addr)).collect();
+            wallet.accounts[0].utxos.push(utxo(coins, 1_000_000_000, p2sh));
+            let mut client = CompactTxStreamerClient::new(Endpoint::from_static("http://127.0.0.1:1").connect_lazy());
+            let mut tx = ProposedTx::EMPTY;
+            wallet.shield_transparent_zats(TEST_NETWORK, &mut tx, &mut client, &usk, zats, &tree, MemoBytes::empty()).unwrap();
+            let prep = tx.prep.as_ref().unwrap();
+            let spent: Vec<OutPoint> = prep.t_inputs.iter().map(|input| input.outpoint().clone()).collect();
+            let expected: Vec<OutPoint> = largest[..k].iter().map(|&i| wallet.accounts[0].utxos[i].id.clone()).collect();
+            assert_eq!(spent, expected, "shielding {zats}");
+            assert!(best(k) >= zats + fee(k) && (k == 1 || best(k - 1) < zats + fee(k - 1)), "shielding {zats}");
+            assert_eq!(prep.fee_required().unwrap().into_u64(), fee(k));
+            let output_total: u64 = prep.o_outputs.iter().map(|output| output.zats.into_u64()).sum();
+            assert_eq!(best(k), output_total + fee(k));
+        }
     }
 
     #[tokio::test]
