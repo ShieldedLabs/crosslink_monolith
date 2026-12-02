@@ -132,6 +132,16 @@ jobs:
             echo '### Findings'
             grep -aE '^fuzz (seed|guided)-[^ ]+: .*(Fail|Hang)\(' fuzz.log || echo 'none in the campaign log (the suite or the build failed)'
           } >> "$GITHUB_STEP_SUMMARY"
+          # Each finding's input, base64, in the log too: the artifact cannot always be downloaded
+          # (the account's artifact egress has run out), and the log can. Replay one with
+          # base64 -d > input.zeccltf, then CROSSLINK_FUZZ_FILE=input.zeccltf crosslink_fuzz_one.
+          for input in target/cov/x86_64-unknown-linux-gnu/tmp/crosslink-fuzz/*.zeccltf; do
+            [ -e "$input" ] || continue
+            echo "::group::finding input $(basename "$input") ($(wc -c < "$input") bytes, base64)"
+            base64 -w0 "$input"
+            echo
+            echo "::endgroup::"
+          done
 
       - name: Upload findings
         if: failure()
