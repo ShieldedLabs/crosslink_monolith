@@ -7883,6 +7883,7 @@ dependencies = [
  "document-features",
  "hex",
  "memuse",
+ "serde",
  "zcash_encoding 0.4.0",
 ]
 

@@ -3816,7 +3816,7 @@ async fn rpc_getfinalizerrewardbalance_takes_a_verified_finalizer_address() {
     let mut forged = [0u8; 64];
     forged[0] = 1;
     let small_order = FinalizerAddress { pub_key: PubKeyID(identity), sig: TMSig(forged) };
-    assert!(small_order.verify() && small_order.pub_key.is_small_order());
+    assert!(small_order.verify() && zcash_primitives::bft::PubKeyIDExt::is_small_order(&small_order.pub_key));
 
     let balance_of = {
         let (rpc, read_state) = (rpc.clone(), read_state.clone());

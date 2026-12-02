@@ -867,141 +867,33 @@ TOTAL: 76 B
 A signed vote will be this same layout followed by the 64 byte ed25519 signature of the previous 76 bytes.
 */
 
-pub fn fmt_byte_str(f: &mut std::fmt::Formatter<'_>, bytes: &[u8]) -> std::fmt::Result {
-    let n = usize::min(bytes.len(), f.precision().unwrap_or(bytes.len()));
-    for i in 0..n { write!(f, "{:02x}", bytes[i])?; }
-    Ok(())
-}
+pub use zcash_protocol::bft::{
+    fmt_byte_str, fmt_byte_str_rev, fmt_prefixed_byte_str, fmt_prefixed_byte_str_rev, BondKey, BondSalt, PubKeyID,
+};
+use zcash_protocol::bft::{deserialize_hex32, deserialize_hex32_or_array, serialize_hex32};
 
-/// Writes `bytes` as hex in reverse order. With a precision `n`, writes the first `n` bytes of
-/// that reversed order (the last `n` stored bytes), so a truncated form is a prefix of the full one.
-pub fn fmt_byte_str_rev(f: &mut std::fmt::Formatter<'_>, bytes: &[u8]) -> std::fmt::Result {
-    let n = usize::min(bytes.len(), f.precision().unwrap_or(bytes.len()));
-    for b in bytes.iter().rev().take(n) { write!(f, "{:02x}", b)?; }
-    Ok(())
-}
-
-pub fn fmt_prefixed_byte_str(f: &mut std::fmt::Formatter<'_>, pre: &str, bytes: &[u8]) -> std::fmt::Result {
-    write!(f, "{}", pre)?;
-    fmt_byte_str(f, bytes)
-}
-
-pub fn fmt_prefixed_byte_str_rev(f: &mut std::fmt::Formatter<'_>, pre: &str, bytes: &[u8]) -> std::fmt::Result {
-    write!(f, "{}", pre)?;
-    fmt_byte_str_rev(f, bytes)
-}
-
-
-/// equivalent to [ed25519_zebra::VerificationKeyBytes]
-#[derive(Default, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct PubKeyID(pub [u8; 32]);
-impl PubKeyID {
-    pub const NIL: Self = Self([0; 32]);
-
+/// What needs ed25519 to say about a [PubKeyID], which `zcash_protocol` defines without it.
+pub trait PubKeyIDExt {
     /// Whether anyone can sign for this key. ed25519-zebra verifies as ZIP 215 does, which
     /// accepts small-order keys, and under such a key the all-zero signature verifies over every
     /// message. That property is the test, as consensus tests bond keys
     /// (`staking_action_signature`). A key that does not decode is not one: nothing verifies
     /// under it.
-    pub fn is_small_order(&self) -> bool {
+    fn is_small_order(&self) -> bool;
+}
+
+impl PubKeyIDExt for PubKeyID {
+    fn is_small_order(&self) -> bool {
         TMSig::NIL.verify(*self, FINALIZER_ADDRESS_MSG).is_ok()
     }
 }
 
 /// Whether consensus at `height` refuses a finalizer key anyone can sign for
-/// ([PubKeyID::is_small_order]) as a stake target or a reward-conversion authorizer: from
+/// ([PubKeyIDExt::is_small_order]) as a stake target or a reward-conversion authorizer: from
 /// FeaturenetUpgrade3 on. Before it such a key passed like any other.
 pub fn small_order_finalizer_keys_refused_at<P: zcash_protocol::consensus::Parameters>(params: &P, height: u32) -> bool {
     params.is_nu_active(zcash_protocol::consensus::NetworkUpgrade::FeaturenetUpgrade3, zcash_protocol::consensus::BlockHeight::from_u32(height))
 }
-impl std::fmt::Display for PubKeyID { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { fmt_byte_str_rev(f, &self.0) } }
-/// Reads the byte-reversed hex that [PubKeyID]'s Display and serde write.
-impl std::str::FromStr for PubKeyID { type Err = hex::FromHexError; fn from_str(s: &str) -> Result<Self, Self::Err> { parse_hex32(s, true).map(Self) } }
-/// The first 2 bytes of the Display form (the last 2 stored bytes), so it is a prefix of Display.
-impl std::fmt::Debug   for PubKeyID { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { fmt_prefixed_byte_str_rev(f, "Pub{", &self.0[30..])?; write!(f, "}}") } }
-
-impl serde::Serialize for PubKeyID {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where S: serde::Serializer,
-    {
-        let mut le_bytes = self.0;
-        le_bytes.reverse();
-
-        let mut buf = [0u8; 64];
-        hex::encode_to_slice(&le_bytes, &mut buf).map_err(serde::ser::Error::custom)?;
-        let le_str = std::str::from_utf8(&buf).expect("encoding should be ASCII-only");
-        le_str.serialize(serializer)
-    }
-}
-
-impl<'de> serde::Deserialize<'de> for PubKeyID {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        let le_str = std::borrow::Cow::<'de, str>::deserialize(deserializer)?;
-        let le_str: &str = le_str.as_ref();
-        if le_str.len() != 64 {
-            return Err(serde::de::Error::invalid_length(le_str.len(), &"32 bytes => 64 hex characters"));
-        }
-
-        let mut buf = [0u8; 32];
-        hex::decode_to_slice(le_str, &mut buf).map_err(serde::de::Error::custom)?;
-        buf.reverse();
-
-        Ok(PubKeyID(buf))
-    }
-}
-
-fn parse_hex32(s: &str, rev: bool) -> Result<[u8; 32], hex::FromHexError> {
-    let mut buf = [0u8; 32];
-    hex::decode_to_slice(s, &mut buf)?;
-    if rev { buf.reverse(); }
-    Ok(buf)
-}
-fn serialize_hex32<S: serde::Serializer>(bytes: &[u8; 32], rev: bool, serializer: S) -> Result<S::Ok, S::Error> {
-    let mut bytes = *bytes;
-    if rev { bytes.reverse(); }
-    let mut buf = [0u8; 64];
-    hex::encode_to_slice(bytes, &mut buf).map_err(serde::ser::Error::custom)?;
-    std::str::from_utf8(&buf).expect("encoding should be ASCII-only").serialize(serializer)
-}
-fn deserialize_hex32<'de, D: serde::Deserializer<'de>>(deserializer: D, rev: bool) -> Result<[u8; 32], D::Error> {
-    let s = std::borrow::Cow::<'de, str>::deserialize(deserializer)?;
-    if s.len() != 64 {
-        return Err(serde::de::Error::invalid_length(s.len(), &"32 bytes => 64 hex characters"));
-    }
-    parse_hex32(&s, rev).map_err(serde::de::Error::custom)
-}
-/// [deserialize_hex32], also accepting the 32-number array a value was serialized as before it
-/// was a hex string, so JSON written before then still reads.
-fn deserialize_hex32_or_array<'de, D: serde::Deserializer<'de>>(deserializer: D, rev: bool) -> Result<[u8; 32], D::Error> {
-    struct Hex32OrArray { rev: bool }
-    impl<'de> serde::de::Visitor<'de> for Hex32OrArray {
-        type Value = [u8; 32];
-        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            write!(f, "a 64-character hex string or an array of 32 bytes")
-        }
-        fn visit_str<E: serde::de::Error>(self, s: &str) -> Result<Self::Value, E> {
-            if s.len() != 64 {
-                return Err(E::invalid_length(s.len(), &"32 bytes => 64 hex characters"));
-            }
-            parse_hex32(s, self.rev).map_err(E::custom)
-        }
-        fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-            let mut bytes = [0u8; 32];
-            for (i, byte) in bytes.iter_mut().enumerate() {
-                *byte = seq.next_element()?.ok_or_else(|| serde::de::Error::invalid_length(i, &self))?;
-            }
-            if seq.next_element::<serde::de::IgnoredAny>()?.is_some() {
-                return Err(serde::de::Error::invalid_length(33, &self));
-            }
-            Ok(bytes)
-        }
-    }
-    deserializer.deserialize_any(Hex32OrArray { rev })
-}
-
 /// Field serde, for `#[serde(with = "...")]`, for fields whose JSON is not their type's own:
 /// a typed field whose JSON predates its type, or bytes with no type to give them one.
 pub mod serde_as {
@@ -1057,30 +949,6 @@ pub mod serde_as {
     }
 }
 
-/// Implements Display, FromStr, Debug and serde for a 32-byte newtype as a 64-char hex string:
-/// byte-reversed when `rev`, as a txid or [PubKeyID] is shown, else in stored order.
-macro_rules! hex32_newtype_impls {
-    ($t:ident, $rev:expr) => {
-        impl std::fmt::Display for $t { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { if $rev { fmt_byte_str_rev(f, &self.0) } else { fmt_byte_str(f, &self.0) } } }
-        impl std::fmt::Debug   for $t { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { write!(f, concat!(stringify!($t), "({})"), self) } }
-        impl std::str::FromStr for $t { type Err = hex::FromHexError; fn from_str(s: &str) -> Result<Self, Self::Err> { parse_hex32(s, $rev).map(Self) } }
-        impl serde::Serialize for $t { fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> { serialize_hex32(&self.0, $rev, serializer) } }
-        impl<'de> serde::Deserialize<'de> for $t { fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> { deserialize_hex32(deserializer, $rev).map(Self) } }
-    };
-}
-
-/// A delegation bond's unique public key: the key that signs every action on the bond, and the
-/// bond's identity in state. Not a finalizer key and not a txid. Shown byte-reversed, as
-/// [PubKeyID] is, so a bond key reads the same wherever an RPC or the GUI shows one.
-#[derive(Default, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct BondKey(pub [u8; 32]);
-hex32_newtype_impls!(BondKey, true);
-
-/// The random salt in a bond's terms, which separates two bonds one account creates on the same
-/// terms. Random bytes with no display convention, so shown in stored order.
-#[derive(Default, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct BondSalt(pub [u8; 32]);
-hex32_newtype_impls!(BondSalt, false);
 
 
 

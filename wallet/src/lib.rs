@@ -50,7 +50,7 @@ use zcash_note_encryption::{try_compact_note_decryption, try_note_decryption, tr
 pub use zcash_primitives::bft;
 pub use zcash_primitives::block::{BlockHash, BlockHeader};
 pub use bft::{FinalizerRecencyStatus, TFLRecencyStatus, PubKeyID, ScanBond};
-use bft::{BondKey, BondSalt, WalletSendReply, WalletStakingActionReply};
+use bft::{BondKey, BondSalt, PubKeyIDExt, WalletSendReply, WalletStakingActionReply};
 use zcash_primitives::transaction::builder::{self, BuildConfig, Builder as TxBuilder, BuildResult as TxBuildResult};
 use zcash_transparent::bundle::TxOut;
 use zcash_primitives::transaction::fees::{
@@ -2467,7 +2467,7 @@ impl ManualWallet {
             if action.unique_pubkey() != bond_key {
                 continue;
             }
-            return bond_sk.recover_signing_key(&target_finalizer.0, amount_zats, &bond_salt.0, bond_key.0).ok_or_else(|| format!("Signing key for bond {bond_key} could not be recovered."));
+            return bond_sk.recover_signing_key(&target_finalizer, amount_zats, &bond_salt, bond_key).ok_or_else(|| format!("Signing key for bond {bond_key} could not be recovered."));
         }
         Err(format!("Could not find the create action for bond {bond_key}; this wallet does not have its signing key."))
     }
@@ -2488,7 +2488,7 @@ impl ManualWallet {
 
         let mut bond_salt = BondSalt([0u8; 32]);
         rand::rngs::OsRng.fill_bytes(&mut bond_salt.0);
-        let signing_key = src_usk.bond().derive_signing_key(&finalizer.0, amount_zats, &bond_salt.0);
+        let signing_key = src_usk.bond().derive_signing_key(&finalizer, amount_zats, &bond_salt);
         let unique_pubkey = BondKey(<[u8; 32]>::from(
             zcash_primitives::ed25519_zebra::VerificationKeyBytes::from(&signing_key)));
         let finalizer_signature = bft::sign_finalizer_reward_conversion(finalizer_key, &unique_pubkey, amount_zats);
@@ -2536,7 +2536,7 @@ impl ManualWallet {
             rand::rngs::OsRng.fill_bytes(&mut bond_salt.0);
 
             let signing_key = src_usk.bond().derive_signing_key(
-                &target_finalizer.pub_key.0, exact_amount_to_send, &bond_salt.0);
+                &target_finalizer.pub_key, exact_amount_to_send, &bond_salt);
             let unique_pubkey = BondKey(<[u8; 32]>::from(
                 zcash_primitives::ed25519_zebra::VerificationKeyBytes::from(&signing_key)));
 

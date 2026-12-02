@@ -650,6 +650,7 @@ fn validate_bond_for_retarget(
 mod tests {
     use std::collections::HashMap;
 
+    use zcash_primitives::bft::PubKeyIDExt;
     use zcash_primitives::transaction::STAKING_ACTION_DELAY;
     use zebra_chain::{
         amount::Amount, block::Height, parallel::tree::NoteCommitmentTrees, parameters::Network,

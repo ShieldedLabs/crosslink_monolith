@@ -2673,10 +2673,10 @@ where
                 return Err(Error::BondSigningKeyNotDerivable);
             };
             let recovered = spending_keys.usk.bond().recover_signing_key(
-                &target_finalizer.0,
+                &target_finalizer,
                 amount_zats,
-                &bond_salt.0,
-                action.unique_pubkey().0,
+                &bond_salt,
+                action.unique_pubkey(),
             );
             let Some(signing_key) = recovered else {
                 return Err(Error::BondSigningKeyNotDerivable);
