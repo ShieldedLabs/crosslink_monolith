@@ -88,6 +88,17 @@ pub fn test_start() {
                 base.crosslink.explicit_bft_key_seed = Some(zebra_state::RedactedString::from(zebra_crosslink::test_format::TEST_NODE_FINALIZER_SEED));
             }
             base.state.ephemeral = true;
+            // lightwallet_server's ports default to the P2P port + 10001 and + 10000, the same in
+            // every test, so tests running side by side (the fuzzer runs 16) answered each other's
+            // readiness probes, and one that exited partway through an answer cut another's short.
+            // Each test takes two free ports instead, held together so they differ.
+            let free = (std::net::TcpListener::bind("[::1]:0"), std::net::TcpListener::bind("[::1]:0"));
+            if let (Ok(grpc), Ok(ready)) = free {
+                if let (Ok(grpc), Ok(ready)) = (grpc.local_addr(), ready.local_addr()) {
+                    base.crosslink.lightwallet_server_listen_addr = Some(grpc);
+                    base.crosslink.lightwallet_server_ready_port = Some(ready.port());
+                }
+            }
             // Never read or create the operator's real wallet seed from a test node.
             let seed_root = zebra_crosslink::test_format::test_life_dir().unwrap_or_else(|| {
                 tempfile::Builder::new().prefix("crosslink-test-identity-").tempdir().unwrap().keep()
