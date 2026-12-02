@@ -11,11 +11,32 @@ impl Runnable for MigrateSeedCmd {
     fn run(&self) {
         let config = APPLICATION.config();
         match crate::seed::migrate(&config) {
-            Ok(path) => eprintln!(
-                "Chain data at {}.\nSeed file available at {}. Please back it up securely.",
-                config.state.cache_dir.display(),
-                path.display(),
-            ),
+            Ok(done) => {
+                let cache = config.state.cache_dir.display();
+                let seed = done.seed.display();
+                let old = crate::seed::old_cache_path(&config);
+                match (&done.cache_from, &old) {
+                    (Some(from), _) => eprintln!("Renamed chain data {} -> {cache}.", from.display()),
+                    (None, Some(old)) => eprintln!(
+                        "Found no chain data at {} to rename. Chain data is at {cache}.",
+                        old.display()
+                    ),
+                    (None, None) => eprintln!("Chain data is at {cache}."),
+                }
+                match &done.seed_from {
+                    Some(from) => eprintln!(
+                        "Moved seed {} -> {seed}. Please back it up securely.",
+                        from.display()
+                    ),
+                    None => eprintln!(
+                        "Found no seed at {} to move. Your seed is already at {seed}.",
+                        crate::seed::earliest_legacy_path(&config).display()
+                    ),
+                }
+                if done.cache_from.is_none() && done.seed_from.is_none() {
+                    eprintln!("Nothing was changed.");
+                }
+            }
             Err(error) => {
                 eprintln!("migrate-seed failed: {error:#}");
                 std::process::exit(1);

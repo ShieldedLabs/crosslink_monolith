@@ -34,17 +34,20 @@ fn migration_preserves_identity_and_survives_deleting_only_the_cache() {
     let bytes = std::array::from_fn::<_, SEED_LEN, _>(|i| u8::try_from(i).unwrap());
     legacy(&config, &bytes);
     fs::write(config.state.cache_dir.join("chain-data"), b"keep me").unwrap();
-    let destination = migrate(&config).unwrap();
+    let first = migrate(&config).unwrap();
+    assert_eq!(first.seed_from, Some(legacy_path(&config)), "the first run reports the move");
+    let destination = first.seed;
     assert_eq!(fs::read(&destination).unwrap(), bytes);
     assert!(!legacy_path(&config).exists());
     assert_eq!(
         fs::read(config.state.cache_dir.join("chain-data")).unwrap(),
         b"keep me"
     );
-    assert_eq!(
-        migrate(&config).unwrap(),
-        destination,
-        "migration is retryable"
+    let again = migrate(&config).unwrap();
+    assert_eq!(again.seed, destination, "migration is retryable");
+    assert!(
+        again.seed_from.is_none() && again.cache_from.is_none(),
+        "a second run reports that nothing moved"
     );
     fs::remove_dir_all(&config.state.cache_dir).unwrap();
     assert_eq!(load(&config).unwrap().bytes, bytes);
@@ -325,9 +328,19 @@ fn renaming_the_cache_keeps_every_seed_and_all_chain_data() {
                     let chains = contents_named(&before, "chain-data");
                     let fresh = before.iter().all(|(_, c)| c.is_none());
                     assert_eq!(is_new(&config).unwrap(), fresh, "{case}, {step}: is_new");
+                    let old_relative = Path::new("cache").join(old_name);
+                    let old_held = before.iter().any(|(p, _)| p.starts_with(&old_relative) && *p != old_relative);
+                    let legacy_held = before.iter().any(|(p, _)| {
+                        *p == old_relative.join(FILE_NAME)
+                            || *p == Path::new("cache").join(CHAIN_DIRECTORY).join(FILE_NAME)
+                    });
+                    let mut report = None;
                     let result = match step {
                         "start" | "start again" => load(&config).map(|seed| Some(seed.bytes)),
-                        _ => migrate(&config).map(|_| None),
+                        _ => migrate(&config).map(|done| {
+                            report = Some(done);
+                            None
+                        }),
                     };
                     let after = snapshot(root.path());
                     let still = contents_named(&after, FILE_NAME);
@@ -355,6 +368,16 @@ fn renaming_the_cache_keeps_every_seed_and_all_chain_data() {
                             migrated = true;
                             assert!(old_cache(&config).unwrap().is_none(), "{case}, {step}");
                             assert!(!legacy_path(&config).exists(), "{case}, {step}");
+                            let done = report.as_ref().unwrap();
+                            assert_eq!(done.seed, destination, "{case}, {step}");
+                            assert_eq!(done.cache_from.is_some(), old_held, "{case}, {step}: reports the rename it did");
+                            assert_eq!(done.seed_from.is_some(), legacy_held, "{case}, {step}: reports the seed it moved");
+                            if let Some(from) = &done.seed_from {
+                                assert!(
+                                    before.iter().any(|(p, _)| root.path().join(p) == *from),
+                                    "{case}, {step}: reports where the seed was"
+                                );
+                            }
                         }
                     }
                     if step == "start again" && migrated {
