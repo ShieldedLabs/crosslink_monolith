@@ -74,13 +74,16 @@ join with "and".
 `ZebradConfig::load_with_env` in `zebra-crosslink/zebrad/src/config.rs` appends
 the chain's directory name, such as `crosslink_nightly_20261102`, to the state
 cache directory. To start a new chain, change only the date in that name, to
-the day the chain starts, as well as either `nightly` or `featurenet`. Never
-append anything else to it: no suffix naming a parameter, a feature or a reason.
+the day the chain launches to its users, as well as either `nightly` or
+`featurenet`. Never append anything else to it: no suffix naming a parameter,
+a feature or a reason.
 
 Changing the name starts a new chain, and the old chain's state stays behind
-under the old name. The featurenet's `crosslink_featurenet_20260929_staking3d`
-predates this rule; keep it as it is, since renaming it would strand the
-featurenet's state.
+under the old name. The featurenet's cache was named
+`crosslink_featurenet_20260929_staking3d` until Version 20, whose
+`migrate-seed` renames it to `crosslink_featurenet_20261001`, the day the
+featurenet launched; `OLD_CHAIN_DIRECTORY` holds the old name for that. A new
+chain sets `OLD_CHAIN_DIRECTORY` to `None`.
 
 ## Units
 

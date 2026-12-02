@@ -9,9 +9,11 @@ pub struct MigrateSeedCmd;
 impl Runnable for MigrateSeedCmd {
     #[allow(clippy::print_stderr)]
     fn run(&self) {
-        match crate::seed::migrate(&APPLICATION.config()) {
+        let config = APPLICATION.config();
+        match crate::seed::migrate(&config) {
             Ok(path) => eprintln!(
-                "Seed file available at {}. Please back it up securely.",
+                "Chain data at {}.\nSeed file available at {}. Please back it up securely.",
+                config.state.cache_dir.display(),
                 path.display(),
             ),
             Err(error) => {
