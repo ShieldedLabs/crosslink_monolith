@@ -5299,16 +5299,16 @@ mod tests {
             let proposal_id = proposal.id_from_value(&state.hash_keys);
             for chunk_i in 0..CHUNKS_N {
                 let (data, sig) = chunk_msg(&keys[proposer], &namespace, &proposal, proposal_id, r, -1, chunk_i);
-                assert_ne!(state.check_and_incorporate_msg(0, r, chunk_i, proposal_id, -1, &roster, proposer, PACKET_TYPE_PROPOSAL_CHUNK, &data, sig), TMStatus::Fail);
+                assert_ne!(state.check_and_incorporate_msg(BftHeight64(0), r, chunk_i, proposal_id, -1, &roster, proposer, PACKET_TYPE_PROPOSAL_CHUNK, &data, sig), TMStatus::Fail);
                 chunks.push(Msg { r, i: proposer, chunk_i, pt: PACKET_TYPE_PROPOSAL_CHUNK, v: proposal_id, valid_round: -1, data, sig });
             }
             for i in 0..ROSTER_N {
                 for is_precommit in [false, true] {
                     let v = if (i + is_precommit as usize + r as usize) % 2 == 0 { proposal_id } else { ValueId::NIL };
-                    let data = make_vote_sign_datas(roster[i].pub_key, is_precommit, 0, r, v)[(v != ValueId::NIL) as usize].to_vec();
+                    let data = make_vote_sign_datas(roster[i].pub_key, is_precommit, BftHeight64(0), r, v)[(v != ValueId::NIL) as usize].to_vec();
                     let sig = TMSig(sign_with_namespace(&keys[i], &data, &namespace));
                     let pt = if is_precommit { PACKET_TYPE_PRECOMMIT_SIGNATURES } else { PACKET_TYPE_PREVOTE_SIGNATURES };
-                    assert_ne!(state.check_and_incorporate_msg(0, r, 0, v, -2, &roster, i, pt, &data, sig), TMStatus::Fail);
+                    assert_ne!(state.check_and_incorporate_msg(BftHeight64(0), r, 0, v, -2, &roster, i, pt, &data, sig), TMStatus::Fail);
                     votes.push(Msg { r, i, chunk_i: 0, pt, v, valid_round: -2, data, sig });
                 }
             }
@@ -5319,7 +5319,7 @@ mod tests {
 
         for (kind, msgs) in [("votes", &votes), ("proposal chunks", &chunks)] {
             let call = |state: &mut TMState, m: &Msg| -> TMStatus {
-                black_box(state).check_and_incorporate_msg(0, m.r, m.chunk_i, m.v, m.valid_round, &roster, m.i, m.pt, black_box(&m.data[..]), black_box(m.sig))
+                black_box(state).check_and_incorporate_msg(BftHeight64(0), m.r, m.chunk_i, m.v, m.valid_round, &roster, m.i, m.pt, black_box(&m.data[..]), black_box(m.sig))
             };
             let verify = |m: &Msg| -> bool {
                 black_box(m.sig).verify_with_namespace(roster[m.i].pub_key, black_box(&m.data[..]), &namespace).is_ok()
