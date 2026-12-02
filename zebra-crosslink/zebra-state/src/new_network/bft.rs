@@ -92,7 +92,6 @@ pub struct BftChain {
     pub voting_rosters: Vec<Arc<VotingRoster>>,
     /// True once tenderlink is running.
     pub is_activated: bool,
-    pub peer_strings: Vec<String>,
 }
 
 impl BftChain {
@@ -105,7 +104,6 @@ impl BftChain {
             roster: Vec::new(),
             voting_rosters: Vec::new(),
             is_activated: false,
-            peer_strings: Vec::new(),
         }
     }
 
@@ -520,6 +518,15 @@ static RECENCY_STATUS: LazyLock<tokio::sync::watch::Sender<TFLRecencyStatus>> =
 /// Tenderlink's latest round-state snapshot.
 pub fn bft_recency_status() -> TFLRecencyStatus {
     RECENCY_STATUS.borrow().clone()
+}
+
+/// Tenderlink's peers, one line each, for display. Tenderlink's task writes it, so it is kept out
+/// of `BFT_CHAIN`, which only the sync thread writes.
+static BFT_PEER_STRINGS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Tenderlink's peers, one line each, for display.
+pub fn bft_peer_strings() -> Vec<String> {
+    BFT_PEER_STRINGS.lock().unwrap().clone()
 }
 
 // The sync thread parks a decision while tenderlink waits on its answer, so the engine cannot
@@ -3295,7 +3302,7 @@ impl BftRunner {
                         peer.latest_status_request_height,
                     ));
                 }
-                BFT_CHAIN.write().unwrap().peer_strings = peer_strings;
+                *BFT_PEER_STRINGS.lock().unwrap() = peer_strings;
                 Box::pin(async {})
             })),
             tenderlink::ClosureToAccessBft(Arc::new(move |bft_state: &TMState, bft_key_address_map: &BftAddressMap| {

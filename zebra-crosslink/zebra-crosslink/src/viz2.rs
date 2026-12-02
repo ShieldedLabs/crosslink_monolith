@@ -810,7 +810,7 @@ pub async fn service_viz_requests(
                         0
                     };
                     response.bft_tip_height = (internal.blocks.len() as u64).saturating_sub(1);
-                    response.peer_strings = internal.peer_strings.clone();
+                    response.peer_strings = zebra_state::new_network::bft::bft_peer_strings();
                     response.pow_peer_count = zebra_state::new_network::POW_PEER_COUNT
                         .load(std::sync::atomic::Ordering::Relaxed);
                     response.mempool_tx_strings = mempool_tx_strings.clone();
