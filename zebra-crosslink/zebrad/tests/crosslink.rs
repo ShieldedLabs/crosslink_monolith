@@ -7,6 +7,7 @@ use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use zcash_keys::address::Address;
 use zcash_primitives::bft::{BftHeight, BftHeight64, BlockHeight64, VoteNamespace};
+use zcash_primitives::transaction::TxId;
 use zebra_chain::{
     block::{
         merkle, Block, BftBlock, BftBlockAndFatPointerToIt, ChainHistoryBlockTxAuthCommitmentHash,
@@ -4886,7 +4887,7 @@ fn withdrawal_finality_scene(finalized_before_withdrawal: bool, upgrade_4: bool)
     let unbond = signed_staking_tx(gen.next_upgrade(), BOND, 0, |unique_pubkey, signature| StakingAction::BeginDelegationUnbonding {
         unique_pubkey,
         signature,
-        spends: Some(zcash_primitives::bft::BondTxid::from(create.hash())),
+        spends: Some(TxId::from(create.hash())),
     });
     let block = gen.next_block_with_txs(&miner, &[unbond.clone()]);
     load(&mut tf, &mut blocks, block);
@@ -4896,7 +4897,7 @@ fn withdrawal_finality_scene(finalized_before_withdrawal: bool, upgrade_4: bool)
         amount_zats: withdrawn,
         unique_pubkey,
         signature,
-        spends: Some(zcash_primitives::bft::BondTxid::from(unbond.hash())),
+        spends: Some(TxId::from(unbond.hash())),
     });
 
     mine_until(&mut gen, &mut tf, &mut blocks, first_try - 1);

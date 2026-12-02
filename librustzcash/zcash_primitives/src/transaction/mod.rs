@@ -14,7 +14,7 @@ pub mod txid;
 pub mod tests;
 
 use crate::encoding::{ReadBytesExt, WriteBytesExt};
-use crate::bft::{BondKey, BondSalt, BondSignature, BondTxid, FinalizerAddress, PubKeyID, TMSig};
+use crate::bft::{BondKey, BondSalt, BondSignature, FinalizerAddress, PubKeyID, TMSig};
 use blake2b_simd::Hash as Blake2bHash;
 use core::convert::TryFrom;
 use core::fmt::Debug;
@@ -1606,9 +1606,9 @@ pub const SPENDING_WITHDRAW_TAG: u8 = 7;
 /// [StakingAction::spends]. Its body is the old one followed by the 32-byte spent bond txid.
 pub const SPENDING_RETARGET_TAG: u8 = 8;
 
-fn write_spends<W: Write>(mut writer: W, spends: &Option<BondTxid>) -> io::Result<()> {
+fn write_spends<W: Write>(mut writer: W, spends: &Option<TxId>) -> io::Result<()> {
     match spends {
-        Some(spends) => writer.write_all(&spends.0),
+        Some(spends) => writer.write_all(spends.as_ref()),
         None => Ok(()),
     }
 }
@@ -1654,7 +1654,8 @@ pub enum StakingAction {
         #[serde(serialize_with = "staking_action_json::array64")]
         signature: BondSignature,
         /// See [StakingAction::spends].
-        spends: Option<BondTxid>,
+        #[serde(with = "crate::bft::serde_as::opt_txid_reversed_hex")]
+        spends: Option<TxId>,
     },
     WithdrawDelegationBond {
         amount_zats: u64,
@@ -1662,7 +1663,8 @@ pub enum StakingAction {
         #[serde(serialize_with = "staking_action_json::array64")]
         signature: BondSignature,
         /// See [StakingAction::spends].
-        spends: Option<BondTxid>,
+        #[serde(with = "crate::bft::serde_as::opt_txid_reversed_hex")]
+        spends: Option<TxId>,
     },
     // Retarget names both endpoints, and consensus validates `from_finalizer`
     // against the bond's current target. With both ends in the transaction, the
@@ -1675,7 +1677,8 @@ pub enum StakingAction {
         from_finalizer: FinalizerAddress,
         to_finalizer: FinalizerAddress,
         /// See [StakingAction::spends].
-        spends: Option<BondTxid>,
+        #[serde(with = "crate::bft::serde_as::opt_txid_reversed_hex")]
+        spends: Option<TxId>,
     },
     // Moves `amount_zats` out of `this_finalizer`'s reward bank into a brand new
     // bond keyed by `unique_pubkey` and targeting `this_finalizer`. Two parties
@@ -1860,7 +1863,7 @@ impl StakingAction {
     /// transaction that created it when no action has. Each bond txid can be spent once, so an
     /// action can never be mined twice, as a Zcash spend can't. Before the upgrade the field
     /// must be absent, and the action is carried under its old wire tag.
-    pub fn spends(&self) -> Option<BondTxid> {
+    pub fn spends(&self) -> Option<TxId> {
         match self {
             StakingAction::BeginDelegationUnbonding { spends, .. }
             | StakingAction::WithdrawDelegationBond { spends, .. }
@@ -1978,13 +1981,13 @@ impl StakingAction {
                 }
             },
         };
-        let read_spends = |reader: &mut R| -> io::Result<Option<BondTxid>> {
+        let read_spends = |reader: &mut R| -> io::Result<Option<TxId>> {
             if !is_spending {
                 return Ok(None);
             }
             let mut spends = [0u8; 32];
             reader.read_exact(&mut spends)?;
-            Ok(Some(BondTxid(spends)))
+            Ok(Some(TxId::from_bytes(spends)))
         };
 
         let mut b32_0 = [0u8; 32];

@@ -50,7 +50,7 @@ use zcash_note_encryption::{try_compact_note_decryption, try_note_decryption, tr
 pub use zcash_primitives::bft;
 pub use zcash_primitives::block::{BlockHash, BlockHeader};
 pub use bft::{FinalizerRecencyStatus, TFLRecencyStatus, PubKeyID, ScanBond};
-use bft::{BondKey, BondSalt, BondTxid, WalletSendReply, WalletStakingActionReply};
+use bft::{BondKey, BondSalt, WalletSendReply, WalletStakingActionReply};
 use zcash_primitives::transaction::builder::{self, BuildConfig, Builder as TxBuilder, BuildResult as TxBuildResult};
 use zcash_transparent::bundle::TxOut;
 use zcash_primitives::transaction::fees::{
@@ -1797,7 +1797,7 @@ pub struct ManualWallet {
     pub seen_bond_values: HashMap<BondKey, u64>,
     /// The bond txids the node last reported, so an action spends the right bond txid even
     /// when another wallet holding the bond's key acted on it.
-    pub seen_bond_txids: HashMap<BondKey, BondTxid>,
+    pub seen_bond_txids: HashMap<BondKey, TxId>,
     pub care_about_bonds: Vec<BondKey>,
     pub sent_txs: HashMap<TxId, SentTx>,
     /// Includes preparations not yet proved; refreshed from live proposals every wallet round.
@@ -2603,7 +2603,7 @@ impl ManualWallet {
     /// actions other wallets mined, or else from this wallet's own mined create, and follows
     /// this wallet's own mined actions from there, which covers ones the node reported before.
     /// It is `None` too when the wallet knows neither starting point.
-    pub fn bond_spends<P: Parameters>(&self, network: &P, bond_key: BondKey) -> Option<BondTxid> {
+    pub fn bond_spends<P: Parameters>(&self, network: &P, bond_key: BondKey) -> Option<TxId> {
         let next_h = LRZBlockHeight::from_u32(self.chain_tip_h.0 + 1);
         if !network.is_nu_active(zcash_protocol::consensus::NetworkUpgrade::FeaturenetUpgrade3, next_h) {
             return None;
@@ -2613,7 +2613,7 @@ impl ManualWallet {
                 .iter()
                 .filter(|tx| tx.is_on_bc() && tx.h.is_in_block())
                 .find(|tx| tx.staking_action.as_ref().is_some_and(|action| action.bond_key() == bond_key && !action.acts_on_existing_bond()))
-                .map(|tx| BondTxid::from(tx.txid))
+                .map(|tx| tx.txid)
         };
         let mut bond_txid = self.seen_bond_txids.get(&bond_key).copied().or_else(own_create)?;
         'follow: loop {
@@ -2621,7 +2621,7 @@ impl ManualWallet {
                 if !(tx.is_on_bc() && tx.h.is_in_block()) { continue; }
                 let Some(action) = tx.staking_action.as_ref() else { continue };
                 if action.bond_key() == bond_key && action.spends() == Some(bond_txid) {
-                    bond_txid = BondTxid::from(tx.txid);
+                    bond_txid = tx.txid;
                     continue 'follow;
                 }
             }
@@ -2676,7 +2676,7 @@ impl ManualWallet {
                 Ok(response) => {
                     let info = response.into_inner();
                     if let Ok(bond_txid) = <[u8; 32]>::try_from(info.version.as_slice()) {
-                        self.seen_bond_txids.insert(bond_key, BondTxid(bond_txid));
+                        self.seen_bond_txids.insert(bond_key, TxId::from_bytes(bond_txid));
                     }
                     info.amount
                 }
@@ -5401,7 +5401,7 @@ pub async fn wallet_main(wallet_state: Arc<Mutex<WalletState>>) {
                         let info = response.into_inner();
                         user_wallet.seen_bond_values.insert(*bond_key, info.amount);
                         if let Ok(bond_txid) = <[u8; 32]>::try_from(info.version.as_slice()) {
-                            user_wallet.seen_bond_txids.insert(*bond_key, BondTxid(bond_txid));
+                            user_wallet.seen_bond_txids.insert(*bond_key, TxId::from_bytes(bond_txid));
                         }
                     }
                     Err(e) => {

@@ -3,9 +3,10 @@
 //! any change to these bytes needs a database format upgrade, and fails here first.
 
 use zcash_primitives::bft::{
-    BftBlock, BftHeight64, BftBlockHash, BlockHeight64, BondTxid, FatPointerSignature, FatPointerToBftBlock, FinalizerAddress,
+    BftBlock, BftHeight64, BftBlockHash, BlockHeight64, FatPointerSignature, FatPointerToBftBlock, FinalizerAddress,
     PubKeyID, SlashForkConfig, TMSig,
 };
+use zcash_primitives::transaction::TxId;
 use zcash_primitives::block::{BlockHash, BlockHeaderData as BcBlockHeader};
 use zebra_chain::{
     amount::Amount,
@@ -152,7 +153,7 @@ fn kat_delegation_bond() {
         bond_txid: None,
     };
     assert_disk_kat(bond, "000001020304050611111111111111111111111111111111111111111111111111111111111111110102030405");
-    assert_disk_kat(DelegationBond { bond_txid: Some(BondTxid([6; 32])), ..bond }, "0000010203040506111111111111111111111111111111111111111111111111111111111111111101020304050606060606060606060606060606060606060606060606060606060606060606");
+    assert_disk_kat(DelegationBond { bond_txid: Some(TxId::from_bytes([6; 32])), ..bond }, "0000010203040506111111111111111111111111111111111111111111111111111111111111111101020304050606060606060606060606060606060606060606060606060606060606060606");
 }
 
 /// Each bond status: tags 0 to 3, and the location for unbonding and withdrawn.

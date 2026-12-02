@@ -6,6 +6,7 @@ use zerocopy::*;
 use zerocopy_derive::*;
 
 use zcash_primitives::bft::*;
+use zcash_primitives::transaction::TxId;
 pub use tenderlink::TMStep;
 /// For writers of BFT_RECV_PACKET payloads and of expectations that turn on the quorum.
 pub use tenderlink::{decision_threshold, id_hello_packet, proposal_chunk_packets, status_packet_needing_everything, vote_packet, ValueId};
@@ -2531,7 +2532,7 @@ async fn staking_replay_matches(internal_handle: &TFLServiceHandle) -> (bool, St
     for (key, (bond, status)) in &replay.delegation_bonds {
         let replayed_status = zebra_state::BondStatus::from(*status).code();
         let replayed_bond_txid = bond.current_bond_txid(|created_at| {
-            zcash_primitives::bft::BondTxid::from(blocks[created_at.height.0 as usize].transactions[created_at.index.as_usize()].hash())
+            TxId::from(blocks[created_at.height.0 as usize].transactions[created_at.index.as_usize()].hash())
         });
         let answer = tokio::time::timeout(NODE_ANSWER_WAIT, (internal_handle.call.state)(StateRequest::BondInfo(*key))).await;
         match answer {

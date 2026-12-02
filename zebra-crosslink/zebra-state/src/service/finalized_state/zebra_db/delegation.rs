@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use zcash_primitives::{bft::{BondTxid, FinalizerAddress, PubKeyID}, transaction::StakingAction};
+use zcash_primitives::{bft::{FinalizerAddress, PubKeyID}, transaction::StakingAction};
 use zebra_chain::{amount::{Amount, NonNegative}, block, block::Height};
 
 use crate::{
@@ -355,7 +355,7 @@ impl DiskWriteBatch {
                     let mut bond = overlay.bonds.get(&bond_key).cloned()
                         .or_else(|| db.delegation_bond(&bond_key))
                         .ok_or_else(|| format!("bond {} not found for a spent bond txid", bond_key))?;
-                    bond.bond_txid = Some(BondTxid::from(transaction.hash()));
+                    bond.bond_txid = Some(zcash_primitives::transaction::TxId::from(transaction.hash()));
                     overlay.bonds.insert(bond_key, bond);
                     let delegation_bond_by_key_cf = db.db.cf_handle(DELEGATION_BOND_BY_KEY).unwrap();
                     self.zs_insert(&delegation_bond_by_key_cf, bond_key, bond);

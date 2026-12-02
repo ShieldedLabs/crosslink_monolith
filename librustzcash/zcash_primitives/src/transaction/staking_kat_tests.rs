@@ -10,7 +10,7 @@ use std::{string::String, vec::Vec};
 const BOND_KEY: BondKey = BondKey([0x11; 32]);
 const BOND_SIG: BondSignature = BondSignature([0x13; 64]);
 const BOND_SALT: BondSalt = BondSalt([0x12; 32]);
-const SPENDS: BondTxid = BondTxid([0x14; 32]);
+const SPENDS: TxId = TxId::from_bytes([0x14; 32]);
 const AMOUNT: u64 = 1_000_000;
 const REWARD: u64 = 123_456_789;
 

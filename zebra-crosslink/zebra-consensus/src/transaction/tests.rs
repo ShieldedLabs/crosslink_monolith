@@ -4796,7 +4796,8 @@ mod staking_signature {
     use std::sync::Arc;
 
     use zcash_primitives::ed25519_zebra::{Signature, SigningKey, VerificationKey, VerificationKeyBytes};
-    use zcash_primitives::bft::{BondKey, BondSalt, BondSignature, BondTxid, FinalizerAddress, PubKeyID, TMSig};
+    use zcash_primitives::bft::{BondKey, BondSalt, BondSignature, FinalizerAddress, PubKeyID, TMSig};
+    use zcash_primitives::transaction::TxId;
     use zcash_primitives::transaction::StakingAction;
     use zebra_chain::{
         block,
@@ -4965,7 +4966,7 @@ mod staking_signature {
                 status,
                 last_action_height: Height(LAST_ACTION),
                 target_finalizer: TARGET,
-                bond_txid: BondTxid(KEY.0),
+                bond_txid: TxId::from_bytes(KEY.0),
                 chain_finalized_height: None,
             })
         };
@@ -5032,7 +5033,7 @@ mod staking_signature {
         use crate::transaction::check_staking_action_spends;
 
         const KEY: BondKey = BondKey([1; 32]);
-        let bond_txids = [BondTxid(KEY.0), BondTxid([2; 32]), BondTxid([3; 32])];
+        let bond_txids = [TxId::from_bytes(KEY.0), TxId::from_bytes([2; 32]), TxId::from_bytes([3; 32])];
 
         for bond_txid in bond_txids {
             let info = BondInfoResponse {

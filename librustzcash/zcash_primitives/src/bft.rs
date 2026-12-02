@@ -1030,6 +1030,31 @@ pub mod serde_as {
             deserialize_hex32(deserializer, true).map(TxId::from_bytes)
         }
     }
+
+    /// An optional [TxId] as [txid_reversed_hex] writes it, or null.
+    pub mod opt_txid_reversed_hex {
+        use super::*;
+        pub fn serialize<S: serde::Serializer>(txid: &Option<TxId>, serializer: S) -> Result<S::Ok, S::Error> {
+            match txid {
+                Some(txid) => serializer.serialize_some(&Hex(*txid)),
+                None => serializer.serialize_none(),
+            }
+        }
+        pub fn deserialize<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<TxId>, D::Error> {
+            Ok(<Option<Hex> as serde::Deserialize>::deserialize(deserializer)?.map(|hex| hex.0))
+        }
+        struct Hex(TxId);
+        impl serde::Serialize for Hex {
+            fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                txid_reversed_hex::serialize(&self.0, serializer)
+            }
+        }
+        impl<'de> serde::Deserialize<'de> for Hex {
+            fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                txid_reversed_hex::deserialize(deserializer).map(Hex)
+            }
+        }
+    }
 }
 
 /// Implements Display, FromStr, Debug and serde for a 32-byte newtype as a 64-char hex string:
@@ -1057,13 +1082,6 @@ hex32_newtype_impls!(BondKey, true);
 pub struct BondSalt(pub [u8; 32]);
 hex32_newtype_impls!(BondSalt, false);
 
-/// The txid currently holding a bond: that of the last action that spent the bond, or of the
-/// transaction that created it when no action has. Shown byte-reversed, as txids are.
-#[derive(Default, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct BondTxid(pub [u8; 32]);
-hex32_newtype_impls!(BondTxid, true);
-impl From<zcash_protocol::TxId> for BondTxid { fn from(txid: zcash_protocol::TxId) -> Self { Self(*txid.as_ref()) } }
-impl From<BondTxid> for zcash_protocol::TxId { fn from(bond_txid: BondTxid) -> Self { zcash_protocol::TxId::from_bytes(bond_txid.0) } }
 
 
 #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -1870,7 +1888,7 @@ mod tests {
         assert!(full.starts_with(&format!("{:?}", key)["Pub{".len().."Pub{1f1e".len()]));
         let bond_key = BondKey(bytes);
         assert!(format!("{}", bond_key).starts_with(&format!("{:.4}", bond_key)));
-        let bond_txid = BondTxid(bytes);
+        let bond_txid = zcash_protocol::TxId::from_bytes(bytes);
         assert!(format!("{}", bond_txid).starts_with(&format!("{:.4}", bond_txid)));
     }
 
