@@ -665,8 +665,12 @@ async fn wait_for_lightwalletd() {
 
         if let Ok(res) = request_builder.send().await {
             if res.status().is_success() {
-                println!("LIGHTWALLET_SERVER IS READY: {}", res.text().await.unwrap());
-                return;
+                // A body cut short, by a server that went away while answering, is no more ready
+                // than no answer: try again rather than take the process down.
+                if let Ok(body) = res.text().await {
+                    println!("LIGHTWALLET_SERVER IS READY: {body}");
+                    return;
+                }
             }
         }
 
