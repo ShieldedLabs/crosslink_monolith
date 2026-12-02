@@ -6102,7 +6102,7 @@ mod tests {
     fn roster_client_downgrades_invalid_addresses_and_rejects_bad_tags() {
         let (key, pk) = bft::finalizer_key_from_seed(b"wallet-roster-codec");
         let address = bft::FinalizerAddress::create(&key);
-        let member = RosterMember { pub_key: pk.0, voting_power: 42, txids: vec![StakeTxId { txid: [7; 32], zats: 42 }], finalizer_address: Some(address) };
+        let member = RosterMember { pub_key: pk, voting_power: 42, txids: vec![StakeTxId { txid: TxId::from_bytes([7; 32]), zats: 42 }], finalizer_address: Some(address) };
         let mut bytes = Vec::new();
         member.write_to_vec(&mut bytes);
         member.write_to_vec(&mut bytes);
@@ -6786,7 +6786,7 @@ mod tests {
         assert!(wallet.claim_bond_using_ironwood(TEST_NETWORK, &mut tx, &mut client, &usk, &tree, key).await.unwrap_err().contains("create action for bond"));
         let withdrawal = TxOptions {
             staking_action: Some(StakingAction::WithdrawDelegationBond {
-                amount_zats: 50_000_000, unique_pubkey: key, signature: [0; 64], spends: None,
+                amount_zats: 50_000_000, unique_pubkey: key, signature: bft::BondSignature([0; 64]), spends: None,
             }),
             ..TxOptions::default()
         };
