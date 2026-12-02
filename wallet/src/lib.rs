@@ -229,18 +229,6 @@ pub fn spend_order(values: &[u64]) -> Vec<usize> {
     order
 }
 
-/// A quote for confirmed, witnessable, unreserved Ironwood notes, not the total balance.
-#[derive(Clone, Debug, Default)]
-pub struct FundingQuote {
-    pub can_fund: bool,
-    pub needs_merge: bool,
-    pub reason: Option<String>,
-    pub max_amount: u64,
-    pub fee_zats: u64,
-    pub eligible_balance: u64,
-    pub eligible_notes: usize,
-}
-
 // Status text is word-wrapped in the GUI. A full, unbroken txid would widen the
 // modal past the wallet panel and put its close button outside the visible area.
 fn merge_tx_label(id: TxId) -> String {
@@ -248,53 +236,77 @@ fn merge_tx_label(id: TxId) -> String {
     format!("{}..{}", &full[..8], &full[full.len() - 8..])
 }
 
-/// Uses the actual Ironwood builder's flags, padding and fee rule (including staking).
-fn ironwood_fee(spends: usize, outputs: usize, staking: bool) -> u64 {
-    let actions = orchard::builder::BundleType::DEFAULT.num_actions(
-        orchard::bundle::BundleVersion::ironwood_v3().default_flags(), spends, outputs,
-    ).expect("valid default bundle");
-    zip317::FeeRule::standard().fee_required(
-        &TEST_NETWORK, LRZBlockHeight::from_u32(1),
-        std::iter::empty(), std::iter::empty(), 0, 0, 0, actions, usize::from(staking),
-    ).expect("bounded Ironwood fee").into_u64()
-}
-
-/// Values are zero for notes which cannot be used. Both the builder and quotes use this order.
-fn funding_quote(values: &[u64], amount: u64, staking: bool) -> FundingQuote {
-    let order = spend_order(values);
-    let cap = order.len().min(MAX_IRONWOOD_SPENDS);
-    let eligible_balance = order.iter().map(|&i| values[i]).sum::<u64>();
-    let capacity = order[..cap].iter().map(|&i| values[i]).sum::<u64>();
-    let outputs = if staking { 1 } else { 2 }; // reserve room for change
-    let max_amount = capacity.saturating_sub(ironwood_fee(cap, outputs, staking));
-    let mut total = 0u64;
-    let mut fee = ironwood_fee(0, outputs, staking);
-    let mut can_fund = false;
-    for (n, &i) in order[..cap].iter().enumerate() {
+/// The notes a transaction spends, as indices into `values` (0 for a note it may not spend): in
+/// `spend_order` and at most MAX_IRONWOOD_SPENDS, stopping at the first n of them that, with the
+/// `held` it has from elsewhere, pay `target` and `fee(n)`. True if they pay it; if not, these are
+/// the most it may spend. The builder spends exactly these notes, and `ironwood_funding` previews
+/// it by asking the same of the same values. None if a fee can't be calculated.
+fn pick_ironwood_spends(values: &[u64], held: u64, target: u64, fee: impl Fn(usize) -> Option<u64>) -> Option<(Vec<usize>, bool)> {
+    let mut picked = Vec::new();
+    let mut total = held;
+    for i in spend_order(values) {
+        if picked.len() >= MAX_IRONWOOD_SPENDS { break; }
+        picked.push(i);
         total += values[i];
-        fee = ironwood_fee(n + 1, outputs, staking);
-        if amount.checked_add(fee).is_some_and(|needed| total >= needed) {
-            can_fund = amount > 0;
-            break;
+        if target.checked_add(fee(picked.len())?).is_some_and(|needed| total >= needed) {
+            return Some((picked, true));
         }
     }
-    // A merge burns its own fee; do not suggest it when it cannot make this payment possible.
-    let merge_fee = ironwood_fee(cap, 1, false);
-    let mut after_merge = vec![capacity.saturating_sub(merge_fee)];
-    after_merge.extend(order[cap..].iter().map(|&i| values[i]));
-    let after_order = spend_order(&after_merge);
-    let after_cap = after_order.len().min(MAX_IRONWOOD_SPENDS);
-    let after_capacity: u64 = after_order[..after_cap].iter().map(|&i| after_merge[i]).sum();
-    let needs_merge = !can_fund && order.len() > cap &&
-        amount.checked_add(ironwood_fee(after_cap, outputs, staking)).is_some_and(|needed| after_capacity >= needed);
-    let reason = if can_fund { None } else if amount == 0 {
-        Some("Amount must be greater than zero.".to_string())
-    } else if needs_merge {
-        Some(format!("This transaction can use at most {MAX_IRONWOOD_SPENDS} notes (capacity {max_amount} zats after fees). Merge notes explicitly, then wait {SPENDABLE_CONFIRMATIONS} confirmations before trying again."))
-    } else {
-        Some(format!("Insufficient eligible funds: {eligible_balance} zats in {} confirmed, positioned, unreserved non-dust notes; at most {max_amount} zats can be sent in one transaction after fees. Pending and unshielded funds cannot be used yet.", order.len()))
-    };
-    FundingQuote { can_fund, needs_merge, reason, max_amount, fee_zats: fee, eligible_balance, eligible_notes: order.len() }
+    Some((picked, false))
+}
+
+/// Why `ironwood_funding` can't fund a transaction, in the words the wallet shows.
+#[derive(Clone, Debug)]
+pub enum Unfunded {
+    NoAmount,
+    /// Merging the most notes one transaction may spend into one note would fund it.
+    NeedsMerge { max_amount: u64 },
+    Short { eligible_balance: u64, eligible_notes: usize, max_amount: u64 },
+}
+impl std::fmt::Display for Unfunded {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Unfunded::NoAmount => write!(f, "Amount must be greater than zero."),
+            Unfunded::NeedsMerge { max_amount } => write!(f, "This transaction can use at most {MAX_IRONWOOD_SPENDS} notes (capacity {max_amount} zats after fees). Merge notes explicitly, then wait {SPENDABLE_CONFIRMATIONS} confirmations before trying again."),
+            Unfunded::Short { eligible_balance, eligible_notes, max_amount } => write!(f, "Insufficient eligible funds: {eligible_balance} zats in {eligible_notes} confirmed, positioned, unreserved non-dust notes; at most {max_amount} zats can be sent in one transaction after fees. Pending and unshielded funds cannot be used yet."),
+        }
+    }
+}
+
+/// The fee `send_zats_no_insert` prices for an Ironwood-only send of one output (a merge is one)
+/// or a stake, which has none, before change, with `spends` notes.
+fn ironwood_fee(spends: usize, staking: bool) -> u64 {
+    zip317_fee(&[], &[], spends, usize::from(!staking), staking).expect("bounded Ironwood fee").into_u64()
+}
+
+/// The most one transaction can send, or stake when `staking`, from `values` after its fee.
+fn max_ironwood_amount(values: &[u64], staking: bool) -> u64 {
+    // No amount pays an unreachable target, so this picks the most notes it may spend.
+    let (picked, _) = pick_ironwood_spends(values, 0, u64::MAX, |n| Some(ironwood_fee(n, staking))).expect("bounded Ironwood fee");
+    picked.iter().map(|&i| values[i]).sum::<u64>().saturating_sub(ironwood_fee(picked.len(), staking))
+}
+
+/// The builder's funding of a send of `amount`, or a stake of it when `staking`, previewed from
+/// `values` alone (as `ironwood_values` gives them), so the GUI can ask it every frame: its fee,
+/// or why it can't be funded.
+pub fn ironwood_funding(values: &[u64], amount: u64, staking: bool) -> Result<u64, Unfunded> {
+    if amount == 0 { return Err(Unfunded::NoAmount); }
+    let fee = |n| Some(ironwood_fee(n, staking));
+    let (picked, paid) = pick_ironwood_spends(values, 0, amount, fee).expect("bounded Ironwood fee");
+    if paid { return Ok(ironwood_fee(picked.len(), staking)); }
+    let max_amount = max_ironwood_amount(values, staking);
+    // Unpaid, so `picked` is the most notes it may spend. A merge spends them into one note and
+    // burns its own fee; suggest it only when that would fund this.
+    let mut merged = values.to_vec();
+    for &i in &picked { merged[i] = 0; }
+    if merged.iter().any(|&value| value > 0) {
+        merged.push(picked.iter().map(|&i| values[i]).sum::<u64>().saturating_sub(ironwood_fee(picked.len(), false)));
+        if pick_ironwood_spends(&merged, 0, amount, fee).is_some_and(|(_, paid)| paid) {
+            return Err(Unfunded::NeedsMerge { max_amount });
+        }
+    }
+    let order = spend_order(values);
+    Err(Unfunded::Short { eligible_balance: order.iter().map(|&i| values[i]).sum(), eligible_notes: order.len(), max_amount })
 }
 
 /// A coinbase output from block h can be spent from block h + this. The node enforces the same
@@ -350,8 +362,8 @@ impl ManualWallet {
         }).collect()
     }
 
-    pub fn funding(&self, amount: u64, staking: bool) -> FundingQuote {
-        funding_quote(&self.ironwood_values(), amount, staking)
+    pub fn funding(&self, amount: u64, staking: bool) -> Result<u64, Unfunded> {
+        ironwood_funding(&self.ironwood_values(), amount, staking)
     }
 
     /// The transparent coins spent by transactions this wallet has sent and not yet seen expire.
@@ -525,40 +537,48 @@ struct BuildPrep {
 }
 impl BuildPrep {
     fn fee_required(&self) -> Result<Zatoshis, builder::FeeError<zip317::FeeError>> {
-        // NOTE: we can impl these ourselves
-        use zcash_primitives::transaction::fees::transparent::{InputView, OutputView, InputSize};
-        let orchard_actions = orchard::builder::BundleType::DEFAULT.num_actions(
-            // Match TxBuilder::add_ironwood_*: Ironwood pairs spends and outputs.
-            orchard::bundle::BundleVersion::ironwood_v3().default_flags(),
-            self.o_inputs.len(),
-            self.o_outputs.len(),
-        ).map_err(|e| builder::FeeError::Bundle(e))?;
-
-        zip317::FeeRule::standard().fee_required(
-            &TEST_NETWORK,
-            LRZBlockHeight::from_u32(self.block_h),
-            self.t_inputs.iter().map(|input| input.serialized_size()),
-            // @P2SH
-            // self.t_inputs.iter().map(|input| match input.kind() {
-            //     TransparentInputKind::P2pkh{ pubkey } => {
-            //         println!("### FEE CALC: P2PKH {pubkey} => {:?}", input.serialized_size());
-            //         input.serialized_size()
-            //     },
-
-            //     TransparentInputKind::P2sh{ redeem_script } => {
-            //         // NOTE: serialized size treat non-P2PKH inputs as unknown, so we handle manually
-            //         use zcash_script::script::Evaluable;
-            //         println!("### FEE CALC: P2SH  {redeem_script:?} => {} / {}", redeem_script.0.len(), redeem_script.byte_len());
-            //         InputSize::Known(redeem_script.byte_len())
-            //     },
-            // }),
-            self.t_outputs.iter().map(|output| 8 + output.dst.script().0.len()), // DUP from zcash_primitives/src/transaction/fees/transparent.rs
-            0, 0, // sapling
-            0, // orchard: Crosslink builds no Orchard bundle (Ironwood-native)
-            orchard_actions,
-            usize::from(self.staking_action.is_some()),
-        ).map_err(|e| builder::FeeError::FeeRule(e))
+        zip317_fee(&self.t_inputs, &self.t_outputs, self.o_inputs.len(), self.o_outputs.len(), self.staking_action.is_some())
     }
+}
+
+/// The ZIP-317 fee for a transaction of these parts, whether prepared (`BuildPrep::fee_required`),
+/// being picked (`pick_ironwood_spends`) or previewed (`ironwood_fee`).
+fn zip317_fee(
+    t_inputs: &[TransparentInputInfo], t_outputs: &[ProposedTransparentOutput], o_spends: usize, o_outputs: usize, staking: bool,
+) -> Result<Zatoshis, builder::FeeError<zip317::FeeError>> {
+    // NOTE: we can impl these ourselves
+    use zcash_primitives::transaction::fees::transparent::{InputView, OutputView, InputSize};
+    let orchard_actions = orchard::builder::BundleType::DEFAULT.num_actions(
+        // Match TxBuilder::add_ironwood_*: Ironwood pairs spends and outputs.
+        orchard::bundle::BundleVersion::ironwood_v3().default_flags(),
+        o_spends,
+        o_outputs,
+    ).map_err(|e| builder::FeeError::Bundle(e))?;
+
+    zip317::FeeRule::standard().fee_required(
+        &TEST_NETWORK,
+        LRZBlockHeight::from_u32(0), // ZIP 317 does not depend on the height
+        t_inputs.iter().map(|input| input.serialized_size()),
+        // @P2SH
+        // self.t_inputs.iter().map(|input| match input.kind() {
+        //     TransparentInputKind::P2pkh{ pubkey } => {
+        //         println!("### FEE CALC: P2PKH {pubkey} => {:?}", input.serialized_size());
+        //         input.serialized_size()
+        //     },
+
+        //     TransparentInputKind::P2sh{ redeem_script } => {
+        //         // NOTE: serialized size treat non-P2PKH inputs as unknown, so we handle manually
+        //         use zcash_script::script::Evaluable;
+        //         println!("### FEE CALC: P2SH  {redeem_script:?} => {} / {}", redeem_script.0.len(), redeem_script.byte_len());
+        //         InputSize::Known(redeem_script.byte_len())
+        //     },
+        // }),
+        t_outputs.iter().map(|output| 8 + output.dst.script().0.len()), // DUP from zcash_primitives/src/transaction/fees/transparent.rs
+        0, 0, // sapling
+        0, // orchard: Crosslink builds no Orchard bundle (Ironwood-native)
+        orchard_actions,
+        usize::from(staking),
+    ).map_err(|e| builder::FeeError::FeeRule(e))
 }
 
 
@@ -1295,8 +1315,10 @@ impl WalletState {
     pub fn miner_balance(&self)         -> u64 { self.miner_unshielded_funds + self.miner_shielded_spendable_funds + self.miner_shielded_pending_funds }
     pub fn miner_pending_balance(&self) -> u64 { self.miner_shielded_pending_funds }
 
-    pub fn stake_funding(&self, amount: u64) -> FundingQuote { funding_quote(&self.funding_values, amount, true) }
-    pub fn send_funding(&self, amount: u64) -> FundingQuote { funding_quote(&self.funding_values, amount, false) }
+    pub fn stake_funding(&self, amount: u64) -> Result<u64, Unfunded> { ironwood_funding(&self.funding_values, amount, true) }
+    pub fn send_funding(&self, amount: u64) -> Result<u64, Unfunded> { ironwood_funding(&self.funding_values, amount, false) }
+    /// The notes a send or stake may spend. A merge has something to combine when there are two.
+    pub fn eligible_notes(&self) -> usize { spend_order(&self.funding_values).len() }
 
     /// User-approved consolidation only. Never queues a stake or retries a failed payment.
     pub fn merge_notes(&mut self) {
@@ -2288,17 +2310,13 @@ impl ManualWallet {
                         //     }
                         // }
 
-                        let values = self.ironwood_values();
-                        for i in spend_order(&values) {
-                            if prep.o_inputs.len() >= MAX_IRONWOOD_SPENDS { break; }
+                        let fee = |n| zip317_fee(&prep.t_inputs, &prep.t_outputs, n, prep.o_outputs.len(), prep.staking_action.is_some()).ok().map(|fee| fee.into_u64());
+                        let (picked, paid) = pick_ironwood_spends(&self.ironwood_values(), total_spend, target_send, fee)
+                            .ok_or_else(|| "Could not calculate transaction fee.".to_string())?;
+                        // A failure below fails the whole build, not just this note, so the build
+                        // spends exactly the notes the funding preview picked.
+                        for i in picked {
                             let note = account.unspent_orchard_notes[i];
-                            if note.recv_h.confirmations(self.confirmations_tip()) < SPENDABLE_CONFIRMATIONS { continue; }
-                            // A witness error below fails the whole build, not just this note.
-                            if note.position == unknown_tree_position() {
-                                println!("tx build: skipping orchard note with no known tree position ({note:?})");
-                                continue;
-                            }
-
                             let witness = match tree.witness_at_checkpoint_id(note.position, &orchard_anchor_h) {
                                 // NOTE: presumably can fail from too-recent note
                                 Ok(Some(witness)) => witness,
@@ -2311,8 +2329,7 @@ impl ManualWallet {
                             };
                             let merkle_path = orchard::tree::MerklePath::from(witness);
                             if let Err(err) = txb.add_ironwood_spend::<zip317::FeeError>(fvk.clone(), note.note, merkle_path.clone()) {
-                                println!("tx build: orchard note spend failed: {err:?} ({note:?})");
-                                continue;
+                                return Err(format!("tx build: orchard note spend failed: {err:?}"));
                             }
                             let note_val = note.note.value().inner();
 
@@ -2323,10 +2340,8 @@ impl ManualWallet {
 
 
                             total_spend   += note_val;
-                            if (total_spend >= target_send + calc_fee::<P>(&txb, &prep).ok_or_else(|| "Could not calculate transaction fee.".to_string())?) {
-                                break 'src_pool;
-                            }
                         }
+                        if paid { break 'src_pool; }
                     }
                 }
             }
@@ -2340,7 +2355,7 @@ impl ManualWallet {
                 } else {
                     println!("tx build error: can't afford {min_spend}; only {total_spend} available from given sources");
                 }
-                return Err(self.funding(target_send, opts.staking_action.is_some()).reason.unwrap_or_else(|| format!("Insufficient funds: need {min_spend} zats including fee; only {total_spend} available.")))
+                return Err(self.funding(target_send, opts.staking_action.is_some()).err().map(|why| why.to_string()).unwrap_or_else(|| format!("Insufficient funds: need {min_spend} zats including fee; only {total_spend} available.")))
             }, // can't afford
             std::cmp::Ordering::Equal => Zatoshis::const_from_u64(0),
             std::cmp::Ordering::Greater => {
@@ -2442,7 +2457,7 @@ impl ManualWallet {
         let count = order.len().min(MAX_IRONWOOD_SPENDS);
         if count < 2 { return Err("Merge requires at least two eligible confirmed notes.".to_string()); }
         let total: u64 = order[..count].iter().map(|&i| values[i]).sum();
-        let fee = ironwood_fee(count, 1, false);
+        let fee = ironwood_fee(count, false);
         let amount = total.checked_sub(fee).filter(|&amount| amount > zip317::MARGINAL_FEE.into_u64())
             .ok_or_else(|| "Merge output would be dust after paying the fee.".to_string())?;
         let account = &self.accounts[0];
@@ -5299,8 +5314,8 @@ pub async fn wallet_main(wallet_state: Arc<Mutex<WalletState>>) {
             *SPENDABLE_FUNDS.lock().unwrap() = Some(zcash_primitives::bft::WalletSpendableFunds {
                 address: user_ua.encode(network),
                 spendable_zats: eligible_balance,
-                max_send_zats: funding_quote(&funding_values, 1, false).max_amount,
-                max_stake_zats: funding_quote(&funding_values, 1, true).max_amount,
+                max_send_zats: max_ironwood_amount(&funding_values, false),
+                max_stake_zats: max_ironwood_amount(&funding_values, true),
                 eligible_note_count: spend_order(&funding_values).len(),
                 max_notes_per_tx: MAX_IRONWOOD_SPENDS,
                 pending_zats: user_shielded_pending_funds,
@@ -6443,7 +6458,7 @@ mod tests {
             let order = spend_order(&eligible);
             let best = |k: usize| order[..k].iter().map(|&i| eligible[i]).sum::<u64>();
             let max_k = order.len().min(MAX_IRONWOOD_SPENDS);
-            let fee = |k: usize| ironwood_fee(k, 2, false);
+            let fee = |k: usize| ironwood_fee(k, false);
             // A third of the large wallets need exactly the cap, a third need more inputs than it allows.
             let mode = match case % 12 {
                 1 if order.len() > MAX_IRONWOOD_SPENDS => 1,
@@ -6470,7 +6485,7 @@ mod tests {
             let mut tx = ProposedTx::EMPTY;
             let result = wallet.send_ironwood_to_ironwood_zats(TEST_NETWORK, &mut tx, &mut client, &usk, amount, &tree, addr, MemoBytes::empty());
             let what = format!("seed {seed}: {n} notes, amount {amount}, eligible {:?}", order.iter().map(|&i| eligible[i]).collect::<Vec<_>>());
-            assert_eq!(result.is_ok(), quote.can_fund, "{what}: {result:?} {quote:?}");
+            assert_eq!(result.is_ok(), quote.is_ok(), "{what}: {result:?} {quote:?}");
             let Ok(()) = result else {
                 assert_eq!(wallet.reserved_orchard_nfs, reserved_before, "{what}: a refused send reserved notes");
                 // Fee depends only on the input count, so the largest k notes are the best k.
@@ -6491,7 +6506,7 @@ mod tests {
             assert_eq!(spent[..], order[..k], "{what}: not the largest eligible notes in order");
             let actual_fee = prepared_ironwood_builder_fee(prep);
             assert_eq!(actual_fee, prep.fee_required().unwrap().into_u64(), "{what}");
-            assert_eq!(actual_fee, quote.fee_zats, "{what}: the quote priced a different fee");
+            assert_eq!(quote.as_ref().ok(), Some(&actual_fee), "{what}: the quote priced a different fee");
             assert!(best(k) >= amount + actual_fee, "{what}: underfunded");
             assert!(k == 1 || best(k - 1) < amount + fee(k - 1), "{what}: one input fewer would have paid");
             let output_total: u64 = prep.o_outputs.iter().map(|output| output.zats.into_u64()).sum();
@@ -6510,22 +6525,26 @@ mod tests {
     #[test]
     fn funding_planner_prices_cap_fees_and_does_not_confuse_total_balance() {
         let twenty = vec![50_000_000; 20];
-        let quote = funding_quote(&twenty, 1_000_000_000, true);
-        assert!(!quote.can_fund && !quote.needs_merge);
-        assert_eq!(quote.eligible_balance, 1_000_000_000);
-        assert_eq!(quote.max_amount, 1_000_000_000 - ironwood_fee(20, 1, true));
+        let max_amount = 1_000_000_000 - ironwood_fee(20, true);
+        assert!(matches!(ironwood_funding(&twenty, 1_000_000_000, true),
+            Err(Unfunded::Short { eligible_balance: 1_000_000_000, eligible_notes: 20, max_amount: m }) if m == max_amount));
+        assert_eq!(max_ironwood_amount(&twenty, true), max_amount);
         let mut fragmented = twenty;
         fragmented.push(50_000_000);
-        let quote = funding_quote(&fragmented, 1_000_000_000, true);
-        assert!(!quote.can_fund && quote.needs_merge);
-        assert!(quote.reason.unwrap().contains("20 notes"));
-        assert_eq!(quote.fee_zats, ironwood_fee(20, 1, true));
-        let quote = funding_quote(&[1_000_000_000 + ironwood_fee(1, 1, true)], 1_000_000_000, true);
-        assert!(quote.can_fund);
-        assert_eq!(quote.fee_zats, ironwood_fee(1, 1, true));
-        assert!(!funding_quote(&[u64::MAX / 2], u64::MAX, true).can_fund);
-        assert!(!funding_quote(&[50_000_000], 0, false).can_fund);
-        assert!(!funding_quote(&[50_000_000; 100], 4_000_000_000, false).needs_merge);
+        let unfunded = ironwood_funding(&fragmented, 1_000_000_000, true).unwrap_err();
+        assert!(matches!(unfunded, Unfunded::NeedsMerge { .. }));
+        assert!(unfunded.to_string().contains("20 notes"));
+        assert_eq!(ironwood_funding(&[1_000_000_000 + ironwood_fee(1, true)], 1_000_000_000, true).unwrap(), ironwood_fee(1, true));
+        assert!(ironwood_funding(&[u64::MAX / 2], u64::MAX, true).is_err());
+        assert!(matches!(ironwood_funding(&[50_000_000], 0, false), Err(Unfunded::NoAmount)));
+        assert!(matches!(ironwood_funding(&[50_000_000; 100], 4_000_000_000, false), Err(Unfunded::Short { .. })));
+    }
+
+    /// The notes a send or stake may spend from `wallet`, and their total.
+    fn eligible(wallet: &ManualWallet) -> (usize, u64) {
+        let values = wallet.ironwood_values();
+        let order = spend_order(&values);
+        (order.len(), order.iter().map(|&i| values[i]).sum())
     }
 
     fn funding_fixture(values: &[u64]) -> (ManualWallet, UnifiedSpendingKey, OrchardShardTree, orchard::Address) {
@@ -6579,10 +6598,9 @@ mod tests {
                     values[0] += total % count as u64;
                     let (mut wallet, usk, tree, addr) = funding_fixture(&values);
                     let mut client = CompactTxStreamerClient::new(Endpoint::from_static("http://127.0.0.1:1").connect_lazy());
-                    let quote = wallet.funding(amount, staking);
-                    assert_eq!(quote.can_fund, surplus >= 0, "{count} notes, staking={staking}: {quote:?}");
-                    assert_eq!(quote.max_amount, total - expected_fee);
-                    assert_eq!(quote.fee_zats, expected_fee);
+                    let funding = wallet.funding(amount, staking);
+                    assert_eq!(funding.is_ok(), surplus >= 0, "{count} notes, staking={staking}: {funding:?}");
+                    assert_eq!(max_ironwood_amount(&wallet.ironwood_values(), staking), total - expected_fee);
                     if surplus < 0 {
                         // A valid amount one zat short of amount + actual fee must not reserve notes.
                         let mut rejected = ProposedTx::EMPTY;
@@ -6595,6 +6613,7 @@ mod tests {
                         assert!(wallet.reserved_orchard_nfs.is_empty());
                         continue;
                     }
+                    assert_eq!(funding.unwrap(), expected_fee);
                     let change = surplus as u64;
                     let mut tx = ProposedTx::EMPTY;
                     if staking {
@@ -6626,15 +6645,14 @@ mod tests {
         let error = wallet.stake_ironwood_to_finalizer(TEST_NETWORK, &mut stake, &mut client, &usk, 1_000_000_000, &tree, target).unwrap_err();
         assert!(error.contains("Merge notes explicitly"));
         assert!(wallet.reserved_orchard_nfs.is_empty());
-        let quote = wallet.funding(100_000_000, false);
-        assert!(quote.can_fund);
+        let fee = wallet.funding(100_000_000, false).unwrap();
         let mut send = ProposedTx::EMPTY;
         assert!(wallet.send_ironwood_to_ironwood_zats(TEST_NETWORK, &mut send, &mut client, &usk, 100_000_000, &tree, addr, MemoBytes::empty()).is_ok());
         let prep = send.prep.as_ref().unwrap();
         assert_eq!(prep.o_inputs.len(), 3);
-        assert_eq!(prep.fee_required().unwrap().into_u64(), quote.fee_zats);
-        assert_eq!(prepared_ironwood_builder_fee(prep), quote.fee_zats);
-        assert_eq!(wallet.funding(1, false).eligible_notes, 18);
+        assert_eq!(prep.fee_required().unwrap().into_u64(), fee);
+        assert_eq!(prepared_ironwood_builder_fee(prep), fee);
+        assert_eq!(eligible(&wallet).0, 18);
         for spend in &prep.o_inputs { assert!(wallet.reserved_orchard_nfs.contains(&spend.note.nf)); }
         let mut send2 = ProposedTx::EMPTY;
         assert!(wallet.send_ironwood_to_ironwood_zats(TEST_NETWORK, &mut send2, &mut client, &usk, 100_000_000, &tree, addr, MemoBytes::empty()).is_ok());
@@ -6656,7 +6674,7 @@ mod tests {
         assert_eq!(prep.fee_required().unwrap().into_u64(), actual_fee);
         assert_eq!(prep.o_outputs[0].zats.into_u64(), 1_000_000_000 - actual_fee);
         assert!(prep.t_inputs.is_empty() && prep.t_outputs.is_empty() && prep.staking_action.is_none());
-        assert_eq!(wallet.funding(1, false).eligible_notes, 1);
+        assert_eq!(eligible(&wallet).0, 1);
         // A second explicit merge cannot consume notes reserved by the first preparation.
         assert!(wallet.merge_ironwood_notes(TEST_NETWORK, &mut ProposedTx::EMPTY, &mut client, &usk, &tree).unwrap_err().contains("at least two"));
     }
@@ -6669,16 +6687,15 @@ mod tests {
         wallet.accounts[0].unspent_orchard_notes[4].recv_h = BlockHeight(99); // two confirmations
         let nf = wallet.accounts[0].unspent_orchard_notes[5].nf;
         wallet.reserved_orchard_nfs.push(nf);
-        let quote = wallet.funding(1, false);
-        assert_eq!(quote.eligible_notes, 2);
-        assert_eq!(quote.eligible_balance, fee + 1 + 50_000_000);
+        let (notes, balance) = eligible(&wallet);
+        assert_eq!((notes, balance), (2, fee + 1 + 50_000_000));
         wallet.reserved_orchard_nfs.clear();
         wallet.sent_txs.insert(TxId::from_bytes([3; 32]), SentTx { data: vec![], expiry_h: None,
             resent_h: BlockHeight::INVALID, t_spends: vec![], o_spends: vec![nf] });
-        assert_eq!(wallet.funding(1, false).eligible_balance, quote.eligible_balance);
+        assert_eq!(eligible(&wallet).1, balance);
         // Scan lag is authoritative; a network tip alone cannot create confirmations.
         wallet.sync_h = BlockHeight(99);
-        assert_eq!(wallet.funding(1, false).eligible_notes, 0);
+        assert_eq!(eligible(&wallet).0, 0);
     }
 
     #[test]
@@ -6746,7 +6763,7 @@ mod tests {
     fn funding_merge_is_explicit_and_never_queues_or_retries_a_stake() {
         let mut state = WalletState::new();
         state.funding_values = vec![50_000_000; 21];
-        assert!(state.stake_funding(1_000_000_000).needs_merge);
+        assert!(matches!(state.stake_funding(1_000_000_000), Err(Unfunded::NeedsMerge { .. })));
         assert!(state.actions_in_flight.is_empty());
         state.merge_notes();
         state.merge_notes();
