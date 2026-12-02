@@ -11,6 +11,7 @@ services:
           memory: 16G
     volumes:
       - zebrad-cache:/home/zebra/.cache/zebra
+      - zebrad-seed:/home/zebra/.local/share/crosslink
     tty: true
     environment:
       - ZEBRA_RPC__LISTEN_ADDR=0.0.0.0:8232
@@ -60,6 +61,9 @@ configs:
 
 volumes:
   zebrad-cache:
+    driver: local
+
+  zebrad-seed:
     driver: local
 
   lwd-cache:

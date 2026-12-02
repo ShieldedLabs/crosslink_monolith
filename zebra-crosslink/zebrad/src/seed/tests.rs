@@ -235,6 +235,24 @@ fn import_copies_only_an_existing_seed_to_an_unused_path() {
     );
 }
 
+#[test]
+fn a_seed_is_on_a_volume_only_under_a_deeper_mount_than_the_containers_root() {
+    let mountinfo = "\
+1012 905 0:211 / / rw,relatime master:375 - overlay overlay rw,lowerdir=/var/lib/docker/overlay2/l/A
+1013 1012 0:213 / /proc rw,nosuid,nodev,noexec,relatime - proc proc rw
+1022 1012 8:1 /var/lib/docker/volumes/zebrad-cache/_data /home/zebra/.cache/zebra rw,relatime - ext4 /dev/sda1 rw
+1023 1012 8:1 /var/lib/docker/volumes/zebrad-seed/_data /home/zebra/.local/share/crosslink rw,relatime - ext4 /dev/sda1 rw
+1024 1012 8:1 /srv/my\\040seeds /srv/my\\040seeds rw,relatime - ext4 /dev/sda1 rw
+1025 1012 8:1 /var/lib/docker/volumes/x/_data /home/zebra/.local/share/crosslinked rw,relatime - ext4 /dev/sda1 rw
+";
+    let on = |p: &str| mount_point(mountinfo, Path::new(p)).unwrap();
+    assert_eq!(on("/home/zebra/.local/share/crosslink/c/secret.seed"), Path::new("/home/zebra/.local/share/crosslink"));
+    assert_eq!(on("/home/zebra/.cache/zebra/secret.seed"), Path::new("/home/zebra/.cache/zebra"));
+    assert_eq!(on("/srv/my seeds/secret.seed"), Path::new("/srv/my seeds"));
+    assert_eq!(on("/home/zebra/secret.seed"), Path::new("/"), "outside every volume");
+    assert_eq!(on("/home/zebra/.local/share/crosslink2/secret.seed"), Path::new("/"), "a mount is matched by whole components");
+}
+
 /// Every file under `dir`, with its contents, and every directory, as `None`.
 fn snapshot(dir: &Path) -> Vec<(PathBuf, Option<Vec<u8>>)> {
     let mut out = Vec::new();

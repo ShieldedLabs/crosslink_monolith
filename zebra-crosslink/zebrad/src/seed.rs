@@ -79,7 +79,51 @@ pub(crate) fn path(config: &ZebradConfig) -> Result<PathBuf> {
             seed.display()
         );
     }
+    #[cfg(target_os = "linux")]
+    check_container_volume(&resolved_seed)?;
     Ok(seed)
+}
+
+/// Refuse a seed on a container's own filesystem, which is lost with the container. Migrating in
+/// a one-off `docker compose run` container would otherwise delete the only copy on the volume.
+#[cfg(target_os = "linux")]
+fn check_container_volume(seed: &Path) -> Result<()> {
+    if !Path::new("/.dockerenv").exists() && !Path::new("/run/.containerenv").exists() {
+        return Ok(());
+    }
+    let Ok(mountinfo) = fs::read_to_string("/proc/self/mountinfo") else {
+        return Ok(());
+    };
+    if mount_point(&mountinfo, seed).is_some_and(|point| point == Path::new("/")) {
+        bail!(
+            "seed {} would be inside this container and lost with it. Mount a volume at {}, or set crosslink.seed_file to a path on a mounted volume. No seed was changed",
+            seed.display(),
+            seed.parent().unwrap_or(seed).display()
+        );
+    }
+    Ok(())
+}
+
+/// The deepest mount point holding `path`, read from `/proc/self/mountinfo` text.
+#[cfg(any(target_os = "linux", test))]
+fn mount_point(mountinfo: &str, path: &Path) -> Option<PathBuf> {
+    let mut best: Option<PathBuf> = None;
+    for line in mountinfo.lines() {
+        // The fifth field is the mount point, with spaces escaped as `\040`.
+        let Some(point) = line.split(' ').nth(4) else {
+            continue;
+        };
+        let point = PathBuf::from(point.replace("\\040", " "));
+        // A later mount at the same point hides the earlier one.
+        if path.starts_with(&point)
+            && best.as_ref().map_or(true, |b| {
+                point.components().count() >= b.components().count()
+            })
+        {
+            best = Some(point);
+        }
+    }
+    best
 }
 
 #[cfg(cosmo)]
