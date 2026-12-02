@@ -32,6 +32,12 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 
 ### Added
 
+- Crosslink's peer traffic can be capped with `network_max_upload_bytes_per_second` and
+  `network_max_download_bytes_per_second` in `[state]` (0, the default, means no cap). Over the
+  upload cap, blocks, BFT decisions and transaction bodies wait; over the download cap, the node
+  asks peers for none of them. Votes, statuses and requests always go, so a capped node stays
+  live, but they count against the caps. The caps count message bytes; STP's packet overhead is
+  extra.
 - Added `seeder.zec.rocks` and `seeder.testnet.zec.rocks` as default DNS seeders
   ([#11096](https://github.com/ZcashFoundation/zebra/pull/11096)).
 - Prometheus metrics now separate peer connection attempts and terminal outcomes by network,
