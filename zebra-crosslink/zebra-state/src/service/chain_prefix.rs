@@ -8,7 +8,7 @@
 
 use std::{collections::HashMap, fmt, str::FromStr, sync::Arc};
 
-use zcash_primitives::bft::{BftBlock, BftHeight64, BftBlockHash, FatPointerToBftBlock, SlashForkConfig, TMSig};
+use zcash_primitives::bft::{BftBlock, BftHeight64, BftBlockHash, FatPointerToBftBlock, PubKeyID, SlashForkConfig, TMSig};
 use zebra_chain::block::{self, Block, Height};
 
 use crate::service::finalized_state::zebra_db::bft::StoredDecision;
@@ -94,9 +94,21 @@ impl BftDecision {
     /// can have (with or without FeaturenetUpgrade2's strict quorum), and a valid round is below
     /// the decided round, so the search is small, and at round 0 there is nothing to search.
     ///
-    /// `None` when no combination verifies, which leaves a decision whose proposer did not sign the
-    /// certificate, decided after round 0, unresolved.
+    /// `None` when no combination verifies: a decision whose proposer did not sign the
+    /// certificate, decided after round 0. [Self::recover_valid_round_under] the keys that could
+    /// have proposed it resolves that.
     pub fn recover_valid_round(&self, slashforks: &[SlashForkConfig]) -> Option<i64> {
+        self.recover_valid_round_under(slashforks, self.fat_pointer.signatures.iter().map(|sig| sig.pub_key))
+    }
+
+    /// [Self::recover_valid_round], with `proposers` as the keys the proposer may be. The keys
+    /// staked at the parent decision's snapshot hold the height's roster, so they hold the
+    /// proposer of every round.
+    pub fn recover_valid_round_under(
+        &self,
+        slashforks: &[SlashForkConfig],
+        proposers: impl Iterator<Item = PubKeyID> + Clone,
+    ) -> Option<i64> {
         use crate::new_network::bft::namespace_for_bft_height;
 
         let round = self.fat_pointer.get_vote_template().round;
@@ -115,9 +127,9 @@ impl BftDecision {
         let round_u32 = round as u32;
         (-1..i64::from(round)).find(|&valid_round| {
             namespaces.iter().any(|namespace| {
-                self.fat_pointer.signatures.iter().any(|signer| {
+                proposers.clone().any(|proposer| {
                     tenderlink::first_bad_proposal_chunk_sig(
-                        signer.pub_key,
+                        proposer,
                         &value,
                         value_id,
                         height,
@@ -319,24 +331,33 @@ impl crate::ReadStateService {
             blocks.push(block);
         }
         let slashforks = non_finalized.slashfork_schedule.rules();
-        let decisions = self
-            .db
-            .bft_chain()
-            .into_iter()
-            .map(|stored| {
-                let mut decision = BftDecision::from(stored);
-                match decision.recover_valid_round(slashforks) {
-                    Some(valid_round) => decision.valid_round = valid_round,
-                    None => tracing::warn!(
-                        "chain prefix: BFT height {}'s proposal signatures verify under no valid round \
-                         with any certificate signer as proposer; writing -1, which a node loading the \
-                         file will refuse if it is wrong",
-                        decision.block.height,
-                    ),
-                }
-                decision
-            })
-            .collect();
+        // A proposer outside the certificate is found among the keys staked at the parent's
+        // snapshot: the newest earlier decision whose snapshot has stakes, as the roster falls back
+        // to the last non-empty one. Those are read only for the rare decision that needs them.
+        let mut decisions: Vec<BftDecision> = Vec::new();
+        for stored in self.db.bft_chain() {
+            let mut decision = BftDecision::from(stored);
+            let valid_round = decision.recover_valid_round(slashforks).or_else(|| {
+                let stakes = decisions.iter().rev().find_map(|parent| {
+                    let snapshot = block::Hash(parent.block.snapshot_block_hash().0);
+                    non_finalized
+                        .aggregated_stakes_at(snapshot)
+                        .or_else(|| self.db.aggregated_stakes(&snapshot))
+                        .filter(|stakes| !stakes.is_empty())
+                })?;
+                decision.recover_valid_round_under(slashforks, stakes.iter().map(|(key, _)| *key))
+            });
+            match valid_round {
+                Some(valid_round) => decision.valid_round = valid_round,
+                None => tracing::warn!(
+                    "chain prefix: BFT height {}'s proposal signatures verify under no valid round \
+                     with any certificate signer or staked key as proposer; writing -1, which a \
+                     node loading the file will refuse if it is wrong",
+                    decision.block.height,
+                ),
+            }
+            decisions.push(decision);
+        }
         ChainPrefix::new(blocks, decisions)
     }
 }
@@ -427,6 +448,10 @@ mod tests {
             &namespace_for_bft_height(&[], BftHeight64(3), false),
         );
         assert_eq!(decision.recover_valid_round(&[]), None);
+        // The keys staked at the parent's snapshot hold the proposer, and find it, as the exporter
+        // looks; keys that do not hold it find nothing.
+        assert_eq!(decision.recover_valid_round_under(&[], [other_pub_key, pub_key].into_iter()), Some(1));
+        assert_eq!(decision.recover_valid_round_under(&[], [other_pub_key].into_iter()), None);
 
         // Round 0 has no earlier round to have locked a value in, and no proposer means no search.
         let mut decision = decision_signed_by(pub_key, 0);

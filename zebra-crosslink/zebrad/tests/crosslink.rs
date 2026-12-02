@@ -4525,10 +4525,12 @@ fn crosslink_chain_prefix_trusted_loads() {
 
 /// A chain prefix carrying a decision of height 1 that was decided on a re-proposal: round 1's
 /// proposer re-proposed the value locked in round 0, so its chunk signatures cover valid round 0.
-/// The database does not store the valid round, so the exporter reads it back from the signatures
-/// (`BftDecision::recover_valid_round`, as `chain_prefix` in zebra-state's read service does) and
-/// writes the decision as `export-chain` does (`push_decision`: LOAD_POS with those signatures and
-/// that valid round). `proposer_signs_certificate` picks whether round 1's proposer is among the
+/// The database does not store the valid round, so the exporter reads it back from the signatures,
+/// as `chain_prefix` in zebra-state's read service does: under each certificate signer as the
+/// proposer (`BftDecision::recover_valid_round`), then under each key staked at the parent's
+/// snapshot (`recover_valid_round_under`), which here are the node's and the synthetic
+/// finalizers'. It writes the decision as `export-chain` does (`push_decision`: LOAD_POS with
+/// those signatures and that valid round). `proposer_signs_certificate` picks whether round 1's proposer is among the
 /// precommit signatures of the certificate; the other signers are a two-thirds quorum either way.
 fn exported_reproposal_scene(proposer_signs_certificate: bool) -> TF {
     let mut tf = TF::new(&BFT_ROUNDS_PARAMETERS);
@@ -4561,8 +4563,15 @@ fn exported_reproposal_scene(proposer_signs_certificate: bool) -> TF {
     let proposal_sigs = bft_proposal_sigs(&proposer_key, &block, 1, 0, &VoteNamespace::NIL);
 
     // What the exporter writes: the valid round it can recover, else -1 (and a warning).
+    let staked: Vec<zcash_primitives::bft::PubKeyID> = std::iter::once(TEST_NODE_FINALIZER_SEED.to_string())
+        .chain(scene.finalizers.iter().map(|&k| synthetic_finalizer_seed(u64::from(k))))
+        .map(|seed| zebra_crosslink::rng_private_public_key_from_address(seed.as_bytes()).1)
+        .collect();
     let mut decision = zebra_state::BftDecision { block, fat_pointer, proposal_sigs, valid_round: -1 };
-    if let Some(valid_round) = decision.recover_valid_round(&[]) {
+    if let Some(valid_round) = decision
+        .recover_valid_round(&[])
+        .or_else(|| decision.recover_valid_round_under(&[], staked.iter().copied()))
+    {
         decision.valid_round = valid_round;
     }
     let zebra_state::BftDecision { block, fat_pointer, proposal_sigs, valid_round } = decision;
@@ -4580,12 +4589,11 @@ fn crosslink_chain_prefix_keeps_a_reproposal_its_proposer_certified() {
     test_bytes(exported_reproposal_scene(true).write_to_bytes());
 }
 
-/// A re-proposed decision whose proposer did not sign the certificate must survive export and
-/// import too: the network decided it, and its certificate is a quorum. The exporter tries only
-/// the certificate's signers as the proposer, so it cannot recover valid round 0 and writes -1,
-/// and the import refuses the proposer's signatures ("proposal chunk 0 is not signed by …").
-/// After that refusal every later PoW block of a real prefix waits behind the missing decision.
-/// Seen on the featurenet at BFT height 2272, decided in round 5.
+/// A re-proposed decision whose proposer did not sign the certificate survives export and import
+/// too: the network decided it, and its certificate is a quorum. No certificate signer recovers
+/// valid round 0, so the exporter finds it under the proposer's staked key. When it tried only the
+/// signers it wrote -1, the import refused the proposer's signatures ("proposal chunk 0 is not
+/// signed by …"), and every later PoW block of a real prefix waited behind the missing decision.
 #[test]
 fn crosslink_chain_prefix_keeps_a_reproposal_its_proposer_did_not_certify() {
     set_test_name(function_name!());

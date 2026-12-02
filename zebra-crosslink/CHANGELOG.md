@@ -63,6 +63,11 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 
 ### Fixed
 
+- `export-chain` keeps the valid round of a re-proposed BFT decision whose proposer did not sign
+  its certificate, by trying the keys staked at the parent's snapshot as the proposer. It wrote
+  -1 before, and `import-chain` refused the decision and every PoW block after it
+  ([#419](https://github.com/ShieldedLabs/crosslink_monolith/pull/419),
+  [#421](https://github.com/ShieldedLabs/crosslink_monolith/issues/421)).
 - Routine duplicate-block drops and cancellation of redundant block requests now log at DEBUG
   rather than WARN, so they no longer overwrite `getinfo.errors`. Block handling is unchanged
   ([#447](https://github.com/ShieldedLabs/crosslink_monolith/issues/447)).
