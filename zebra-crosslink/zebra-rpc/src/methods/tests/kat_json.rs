@@ -3,7 +3,7 @@
 //! them, however it is made, fails here first.
 
 use zcash_primitives::bft::{
-    BftHeight64, Blake3Hash, ConflictingQuorum, FatPointerSignature, FatPointerToBftBlock, FinalizerAddress,
+    BftHeight64, BftBlockHash, ConflictingQuorum, FatPointerSignature, FatPointerToBftBlock, FinalizerAddress,
     FinalizerRecencyStatus, PubKeyID, ScanBond, TFLRecencyStatus, TMSig,
 };
 use zcash_primitives::transaction::{RosterMember, StakeTxId, TxId};
@@ -15,7 +15,7 @@ use crate::methods::{types::zec::Zec, GetBondInfoResponse, TFLRecencyStatusRespo
 /// A 2-signer pointer with fixed placeholder signatures; JSON does not check them.
 fn kat_fat_pointer() -> FatPointerToBftBlock {
     FatPointerToBftBlock::from_parts(
-        Blake3Hash([0x5a; 32]),
+        BftBlockHash([0x5a; 32]),
         BftHeight64(9),
         2,
         &[
@@ -110,8 +110,8 @@ fn kat_json_tfl_recency_status() {
         conflicting_quorums: 1,
         conflicts: vec![ConflictingQuorum {
             height: BftHeight64(9),
-            stored: Blake3Hash([0x22; 32]),
-            other: Blake3Hash([0x33; 32]),
+            stored: BftBlockHash([0x22; 32]),
+            other: BftBlockHash([0x33; 32]),
             seen_as: "a fetched decision is for".to_string(),
             other_signers: vec![PubKeyID([0x44; 32])],
         }],

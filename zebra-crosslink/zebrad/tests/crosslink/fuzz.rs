@@ -16,7 +16,7 @@
 //! run when it is unset.
 
 use super::*;
-use zcash_primitives::bft::{BondKey, BondTxid};
+use zcash_primitives::bft::{BondKey, BondTxid, VoteNamespace};
 
 /// The generator's decisions, as bytes.
 pub(crate) struct Choices {
@@ -1255,7 +1255,7 @@ fn bft_fuzz_block(parent: &FatPointerToBftBlock, height: u32, headers: &[Arc<Blo
         return BftBlockAndFatPointerToItWrap(BftBlockAndFatPointerToIt::from_parts(block, BftHeight64(0), 1, &[]));
     }
     let seed = synthetic_finalizer_seed(SUPPLIED_FINALIZER);
-    let fat_ptr = signed_fat_pointer(&block, u64::from(height), 1, &[seed.as_bytes()], &[0; 32]);
+    let fat_ptr = signed_fat_pointer(&block, u64::from(height), 1, &[seed.as_bytes()], &VoteNamespace::NIL);
     BftBlockAndFatPointerToItWrap(BftBlockAndFatPointerToIt { block, fat_ptr })
 }
 
@@ -1517,12 +1517,12 @@ impl EngineFuzz {
             0 => status_packet_needing_everything(BftHeight64(self.height), self.round, roster_n),
             1 => {
                 let value_id = if c.below(2) == 0 { ValueId::NIL } else { ValueId(std::array::from_fn(|_| noise.byte())) };
-                vote_packet(&key, c.below(roster_n) as u16, c.below(2) == 0, BftHeight64(self.height), self.round, value_id, &[0; 32])
+                vote_packet(&key, c.below(roster_n) as u16, c.below(2) == 0, BftHeight64(self.height), self.round, value_id, &VoteNamespace::NIL)
             }
             2 => {
                 let value: Vec<u8> = (0..1 + c.below(3000)).map(|_| noise.byte()).collect();
                 let value_id = ValueId(bft_value_id(&value));
-                let mut chunks = proposal_chunk_packets(&key, &value, value_id, BftHeight64(self.height), self.round, -1, &[0; 32], roster_n);
+                let mut chunks = proposal_chunk_packets(&key, &value, value_id, BftHeight64(self.height), self.round, -1, &VoteNamespace::NIL, roster_n);
                 chunks.swap_remove(c.below(chunks.len()))
             }
             3 => id_hello_packet(&key, &[0x5f; 64]),
@@ -2090,7 +2090,7 @@ impl EngineFuzz {
     fn decided(&mut self, block: &BftBlock, snapshot: u32) {
         let seeds: Vec<String> = self.scene.finalizers.iter().map(|&k| synthetic_finalizer_seed(k.into())).collect();
         let seeds: Vec<&[u8]> = seeds.iter().map(|seed| seed.as_bytes()).collect();
-        self.parent = signed_fat_pointer(block, self.height, self.round, &seeds, &[0; 32]);
+        self.parent = signed_fat_pointer(block, self.height, self.round, &seeds, &VoteNamespace::NIL);
         self.snapshot = snapshot;
         // A decision is cited only while the writer can name it.
         if self.parent_known {

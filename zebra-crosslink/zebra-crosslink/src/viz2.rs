@@ -1004,7 +1004,7 @@ pub async fn service_viz_requests(
                             response.block_inspection = pow_inspection(bc.as_ref());
                         } else {
                             let internal = zebra_state::new_network::bft::bft_chain().read().unwrap();
-                            if let Some(b) = zebra_state::new_network::bft::decided_block_by_hash(&internal, zcash_primitives::bft::Blake3Hash(want.as_bytes())) {
+                            if let Some(b) = zebra_state::new_network::bft::decided_block_by_hash(&internal, zcash_primitives::bft::BftBlockHash(want.as_bytes())) {
                                 response.what_block_it_is = want;
                                 response.block_inspection = bft_inspection(&b);
                             }
