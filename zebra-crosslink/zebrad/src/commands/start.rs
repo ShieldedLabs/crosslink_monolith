@@ -304,41 +304,20 @@ impl StartCmd {
         false
     }
 
-    async fn startup_seed(dir: &Path, gui: Option<&Arc<std::sync::Mutex<wallet::WalletState>>>) -> Result<[u8; 32], Report> {
-        use std::{fs, io::{ErrorKind, Write}};
-        let path = dir.join("secret.seed");
-        match fs::read(&path) {
-            Ok(bytes) => return bytes.try_into().map_err(|_| eyre!("{} must contain exactly 32 bytes; leaving it unchanged", path.display())),
-            Err(e) if e.kind() == ErrorKind::NotFound => {},
-            Err(e) => return Err(eyre!("Cannot read {}: {e}", path.display())),
-        }
-
+    async fn ask_gui_for_seed(config: &ZebradConfig, gui: &Arc<std::sync::Mutex<wallet::WalletState>>) -> Result<(), Report> {
         let mut error = String::new();
         loop {
-            let entropy = if let Some(gui) = gui {
-                let mut rx = gui.lock().unwrap().request_seed(std::mem::take(&mut error));
-                rx.recv().await.ok_or_else(|| eyre!("Wallet setup cancelled"))?
-            } else {
-                wallet::generate_wallet_entropy()
-            };
-
-            let save = || -> std::io::Result<()> {
-                fs::create_dir_all(dir)?;
-                let mut file = tempfile::NamedTempFile::new_in(dir)?;
-                file.write_all(&entropy)?;
-                file.as_file().sync_all()?;
-                file.persist_noclobber(&path)?;
-                Ok(())
-            };
-            match save() {
+            let mut rx = gui.lock().unwrap().request_seed(std::mem::take(&mut error));
+            let entropy = rx.recv().await.ok_or_else(|| eyre!("Wallet setup cancelled"))?;
+            match crate::seed::create(config, &entropy) {
                 Ok(()) => {
-                    if let Some(gui) = gui { gui.lock().unwrap().seed_setup = wallet::SeedSetup::Inactive; }
-                    return Ok(entropy);
+                    gui.lock().unwrap().seed_setup = wallet::SeedSetup::Inactive;
+                    return Ok(());
                 }
-                Err(e) if gui.is_some() && e.kind() != ErrorKind::AlreadyExists => {
-                    error = format!("Could not save secret.seed: {e}");
+                Err(e) if crate::seed::is_new(config).unwrap_or(false) => {
+                    error = format!("Could not save secret.seed: {e:#}");
                 }
-                Err(e) => return Err(eyre!("Cannot create {}: {e}", path.display())),
+                Err(e) => return Err(e),
             }
         }
     }
@@ -346,19 +325,21 @@ impl StartCmd {
     async fn start(&self) -> Result<(), Report> {
 
         let config = APPLICATION.config();
+        // Keep the GUI wallet on this runtime as well: an independent wallet
+        // must not keep calling services on a runtime already being torn down.
+        let gui = zebra_crosslink::viz2::gui_wallet_state();
+        if let Some(gui) = gui.as_ref() {
+            if crate::seed::is_new(&config)? {
+                tokio::select! {
+                    _ = zebra_chain::shutdown::shutdown_requested() => return Ok(()),
+                    result = Self::ask_gui_for_seed(&config, gui) => result?,
+                }
+            }
+        }
         // Resolve migration/errors before starting the wallet, network or database. The
         // handle keeps this identity locked until the node has finished shutting down.
         let seed = crate::seed::load(&config)?;
         let global_seed = seed.bytes;
-        *wallet::GLOBAL_SEED.lock().unwrap() = Some(global_seed);
-
-        // Keep the GUI wallet on this runtime as well: an independent wallet
-        // must not keep calling services on a runtime already being torn down.
-        let gui = zebra_crosslink::viz2::gui_wallet_state();
-        let global_seed = tokio::select! {
-            _ = zebra_chain::shutdown::shutdown_requested() => return Ok(()),
-            result = Self::startup_seed(&config.state.cache_dir, gui.as_ref()) => result?,
-        };
         *wallet::GLOBAL_SEED.lock().unwrap() = Some(global_seed);
         let wallet_task_handle = if let Some(wallet_state) = gui {
             Some(tokio::spawn(zebra_crosslink::wallet::wallet_main(wallet_state)))
@@ -1370,43 +1351,70 @@ mod tests {
     use crate::components::zcashd_compat;
     use crate::config::ZebradConfig;
 
+    fn seed_config(root: &std::path::Path) -> ZebradConfig {
+        let mut config = ZebradConfig::default();
+        config.state.cache_dir = root.join("cache");
+        config.state.ephemeral = true;
+        config.crosslink.seed_file = Some(root.join("identity/secret.seed"));
+        config
+    }
+
+    fn answer_gui(gui: &std::sync::Mutex<wallet::WalletState>, entropy: [u8; 32]) {
+        if let wallet::SeedSetup::Waiting { reply, .. } = &gui.lock().unwrap().seed_setup {
+            reply.try_send(entropy).unwrap();
+        } else { panic!("first startup must wait for setup"); }
+    }
+
     #[tokio::test]
     async fn first_launch_persists_only_the_selected_entropy() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("secret.seed");
+        let root = tempfile::tempdir().unwrap();
+        let config = seed_config(root.path());
+        let path = config.crosslink.seed_file.clone().unwrap();
         let gui = std::sync::Arc::new(std::sync::Mutex::new(wallet::WalletState::new()));
-        let start = StartCmd::startup_seed(dir.path(), Some(&gui));
-        tokio::pin!(start);
-        assert!(futures::poll!(&mut start).is_pending());
+        assert!(crate::seed::is_new(&config).unwrap());
+        let ask = StartCmd::ask_gui_for_seed(&config, &gui);
+        tokio::pin!(ask);
+        assert!(futures::poll!(&mut ask).is_pending());
         assert!(!path.exists());
         let selected = std::array::from_fn(|i| i as u8);
-        if let wallet::SeedSetup::Waiting { reply, .. } = &gui.lock().unwrap().seed_setup {
-            reply.try_send(selected).unwrap();
-        } else { panic!("first startup must wait for setup"); }
-        assert_eq!(start.await.unwrap(), selected);
-        assert_eq!(std::fs::read(&path).unwrap(), selected);
-        assert_eq!(StartCmd::startup_seed(dir.path(), Some(&gui)).await.unwrap(), selected);
+        answer_gui(&gui, selected);
+        ask.await.unwrap();
         assert!(matches!(gui.lock().unwrap().seed_setup, wallet::SeedSetup::Inactive));
-        std::fs::write(&path, [42; 16]).unwrap();
-        assert!(StartCmd::startup_seed(dir.path(), None).await.is_err());
-        assert_eq!(std::fs::read(&path).unwrap(), [42; 16]);
+        assert!(!crate::seed::is_new(&config).unwrap());
+        assert_eq!(crate::seed::load(&config).unwrap().bytes, selected);
     }
 
     #[tokio::test]
     async fn first_launch_never_overwrites_another_wallet() {
-        let dir = tempfile::tempdir().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let config = seed_config(root.path());
         let gui = std::sync::Arc::new(std::sync::Mutex::new(wallet::WalletState::new()));
-        let restore = StartCmd::startup_seed(dir.path(), Some(&gui));
-        tokio::pin!(restore);
-        assert!(futures::poll!(&mut restore).is_pending());
-        let generated = StartCmd::startup_seed(dir.path(), None).await.unwrap();
-        if let wallet::SeedSetup::Waiting { reply, .. } = &gui.lock().unwrap().seed_setup {
-            reply.try_send([7; 32]).unwrap();
-        } else { panic!("first startup must wait for setup"); }
-        assert!(restore.await.is_err());
-        assert_eq!(std::fs::read(dir.path().join("secret.seed")).unwrap(), generated);
-        let phrase = wallet::phrase_from_entropy(&generated).to_string();
-        assert_eq!(wallet::entropy_from_phrase(&phrase), Ok(generated));
+        let ask = StartCmd::ask_gui_for_seed(&config, &gui);
+        tokio::pin!(ask);
+        assert!(futures::poll!(&mut ask).is_pending());
+        crate::seed::create(&config, &[9; 32]).unwrap();
+        answer_gui(&gui, [7; 32]);
+        assert!(ask.await.is_err());
+        let loaded = crate::seed::load(&config).unwrap().bytes;
+        assert_eq!(loaded, [9; 32]);
+        let phrase = wallet::phrase_from_entropy(&loaded).to_string();
+        assert_eq!(wallet::entropy_from_phrase(&phrase), Ok(loaded));
+    }
+
+    /// v20 shipped loading the migrated seed, then looking for one in the old cache place and
+    /// making up a new wallet and finalizer key when none was there.
+    #[test]
+    fn a_migrated_node_runs_with_its_migrated_seed() {
+        let root = tempfile::tempdir().unwrap();
+        let config = seed_config(root.path());
+        let legacy = config.state.cache_dir.join("secret.seed");
+        std::fs::create_dir_all(&config.state.cache_dir).unwrap();
+        std::fs::write(&legacy, [7; 32]).unwrap();
+        std::fs::write(config.state.cache_dir.join("chain-data"), b"state").unwrap();
+        crate::seed::migrate(&config).unwrap();
+        assert!(!crate::seed::is_new(&config).unwrap());
+        assert_eq!(crate::seed::load(&config).unwrap().bytes, [7; 32]);
+        assert!(!legacy.exists());
     }
 
     /// lightwallet_server serves loopback on the P2P port + 10001 and + 10000 by default,

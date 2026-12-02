@@ -343,6 +343,33 @@ pub(crate) fn load(config: &ZebradConfig) -> Result<Seed> {
     Ok(Seed { bytes, _file: file })
 }
 
+/// True only for a genuinely new node, which `load` would give a random seed: no seed in
+/// either place and no chain state. The GUI asks for a seed phrase to recover first.
+pub(crate) fn is_new(config: &ZebradConfig) -> Result<bool> {
+    for seed in [legacy_path(config), path(config)?] {
+        match fs::symlink_metadata(&seed) {
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+            _ => return Ok(false),
+        }
+    }
+    match fs::read_dir(&config.state.cache_dir) {
+        Ok(mut entries) => Ok(entries.next().is_none()),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(true),
+        Err(err) => Err(err).wrap_err("cannot inspect state before creating a seed"),
+    }
+}
+
+/// Store the seed a person chose for a new node, for `load` to read like any other.
+pub(crate) fn create(config: &ZebradConfig, seed: &[u8; SEED_LEN]) -> Result<()> {
+    let path = path(config)?;
+    write_new(&path, seed).wrap_err_with(|| {
+        format!(
+            "cannot create seed {}; an existing seed is never replaced",
+            path.display()
+        )
+    })
+}
+
 /// Explicitly migrate the legacy seed. Interrupted copies can be retried; differing files
 /// are never overwritten. The caller must have stopped the node before invoking this.
 pub(crate) fn migrate(config: &ZebradConfig) -> Result<PathBuf> {
