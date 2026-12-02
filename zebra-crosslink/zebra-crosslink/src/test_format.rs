@@ -94,9 +94,9 @@ pub const TF_BFT_THE_NODE: u64 = u64::MAX;
 pub const TF_BFT_ANY_STEP: u64 = 0xff;
 /// The proposer's signature on each chunk of `block` decided at `round`, made with `signing_key`
 /// in `valid_round` under `vote_namespace`: what LOAD_POS carries for a decided height.
-pub fn bft_proposal_sigs(signing_key: &ed25519_zebra::SigningKey, block: &BftBlock, round: u32, valid_round: i64, vote_namespace: &[u8; 32]) -> Vec<TMSig> {
+pub fn bft_proposal_sigs(signing_key: &ed25519_zebra::SigningKey, block: &BftBlock, round: u32, valid_round: i64, vote_namespace: &VoteNamespace) -> Vec<TMSig> {
     let value = block.zcash_serialize_to_vec().expect("a BFT block serializes");
-    let value_id = tenderlink::ValueId(block.blake3_hash().0);
+    let value_id = tenderlink::ValueId::from(block.blake3_hash());
     tenderlink::proposal_chunk_sigs(signing_key, &value, value_id, BftHeight64::from(block.height), round, valid_round, vote_namespace)
 }
 /// The node's own finalizer identity seed, unless a test's node config names one.
@@ -1844,7 +1844,7 @@ pub(crate) async fn handle_instr(
                 };
                 let mut namespace = view.vote_namespace;
                 if bits & TF_BFT_WRONG_NAMESPACE != 0 {
-                    namespace[0] ^= 1;
+                    namespace.0[0] ^= 1;
                 }
                 Ok(tenderlink::vote_packet(&key, roster_i as u16, is_precommit, BftHeight64(height), round, value_id, &namespace))
             });
@@ -2462,7 +2462,7 @@ async fn node_alive(internal_handle: &TFLServiceHandle) -> (bool, String) {
 }
 
 /// 32 bytes as hex in stored order: the form for BFT value ids and block hashes, as
-/// [Blake3Hash] shows them. Keys and txids go through their types' Display instead.
+/// [BftBlockHash] shows them. Keys and txids go through their types' Display instead.
 fn stored_hex32(bytes: &[u8; 32]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }

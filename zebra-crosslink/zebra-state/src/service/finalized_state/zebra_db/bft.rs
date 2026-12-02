@@ -1,6 +1,6 @@
 //! Decided BFT chain database access and write methods.
 
-use zcash_primitives::bft::{BftBlock, BftHeight64, Blake3Hash, FatPointerToBftBlock, TMSig};
+use zcash_primitives::bft::{BftBlock, BftHeight64, BftBlockHash, FatPointerToBftBlock, TMSig};
 
 use zebra_chain::block::{self, Height};
 
@@ -93,7 +93,7 @@ impl ZebraDb {
     }
 
     /// Keeps the certificate of a conflicting quorum at `height` for block `other`.
-    pub fn write_bft_conflicting_certificate(&self, height: BftHeight, other: Blake3Hash, fat_pointer: &FatPointerToBftBlock) -> Result<(), rocksdb::Error> {
+    pub fn write_bft_conflicting_certificate(&self, height: BftHeight, other: BftBlockHash, fat_pointer: &FatPointerToBftBlock) -> Result<(), rocksdb::Error> {
         let mut batch = DiskWriteBatch::new();
         // zs_insert writes into the batch and returns it; the batch is committed below.
         let _ = self
@@ -104,11 +104,11 @@ impl ZebraDb {
     }
 
     /// Every conflicting certificate this node keeps, by height then block.
-    pub fn bft_conflicting_certificates(&self) -> Vec<(BftHeight, Blake3Hash, FatPointerToBftBlock)> {
+    pub fn bft_conflicting_certificates(&self) -> Vec<(BftHeight, BftBlockHash, FatPointerToBftBlock)> {
         self.bft_conflicting_certificates_cf()
             .zs_items_in_range_ordered(..)
             .into_iter()
-            .map(|(key, fat_pointer)| (BftHeight(key.height), Blake3Hash(key.other), fat_pointer.0))
+            .map(|(key, fat_pointer)| (BftHeight(key.height), BftBlockHash(key.other), fat_pointer.0))
             .collect()
     }
 

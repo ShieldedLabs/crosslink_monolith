@@ -6,7 +6,7 @@ use chrono::{DateTime, Utc};
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use zcash_keys::address::Address;
-use zcash_primitives::bft::{BftHeight, BftHeight64, BlockHeight64};
+use zcash_primitives::bft::{BftHeight, BftHeight64, BlockHeight64, VoteNamespace};
 use zebra_chain::{
     block::{
         merkle, Block, BftBlock, BftBlockAndFatPointerToIt, ChainHistoryBlockTxAuthCommitmentHash,
@@ -863,7 +863,7 @@ fn crosslink_kat_signed_featurenet_upgrade_2_scene() {
 
     let seed = synthetic_finalizer_seed(SUPPLIED_FINALIZER);
     let signing_key = zebra_crosslink::rng_private_public_key_from_address(seed.as_bytes()).0;
-    let decide = |block: BftBlock, namespace: &[u8; 32]| {
+    let decide = |block: BftBlock, namespace: &VoteNamespace| {
         let height = BftHeight64::from(block.height).0;
         let fat_ptr = signed_fat_pointer(&block, height, 0, &[seed.as_bytes()], namespace);
         let sigs = bft_proposal_sigs(&signing_key, &block, 0, -1, namespace);
@@ -884,7 +884,7 @@ fn crosslink_kat_signed_featurenet_upgrade_2_scene() {
         block.slashforks = vec![rule.clone()];
         decide(block, &namespace_2)
     };
-    assert_ne!(namespace_1, [0; 32]);
+    assert_ne!(namespace_1, VoteNamespace::NIL);
     assert_ne!(namespace_2, namespace_1);
 
     gen.next_block(&miner);
@@ -918,8 +918,8 @@ fn crosslink_kat_signed_featurenet_upgrade_2_scene() {
     assert_eq!([&bft0, &bft1, &bft2].map(|bft| hex(&bft.0.block.blake3_hash().0)), recorded_bft);
     // The namespaces: height 1's is the FeaturenetUpgrade2 branch id alone (the slashfork's
     // certificate height is above it), height 2's the slashfork and then the branch id.
-    assert_eq!(hex(&namespace_1), "9932d22c5895e73c1b19160ea0a0836fe967c8d7004342cb15cc501625a150a5");
-    assert_eq!(hex(&namespace_2), "4cecc02efa30501f4de097d2e2b734226672c320be3b8869d7f149efc3d6edaa");
+    assert_eq!(hex(&namespace_1.0), "9932d22c5895e73c1b19160ea0a0836fe967c8d7004342cb15cc501625a150a5");
+    assert_eq!(hex(&namespace_2.0), "4cecc02efa30501f4de097d2e2b734226672c320be3b8869d7f149efc3d6edaa");
     // The fat pointers whole: the vote template (hash, height, round with the commit bit), then
     // the signer count and each signer's key and signature.
     let recorded_fat_pointers = [
@@ -1716,7 +1716,7 @@ fn crosslink_reject_pos_block_above_the_latest_version() {
         let mut block = create_pos_and_ptr_to_finalize_pow_at_round(*pos_h, fat_ptr.clone(), &pow[5..8], 1, &[]).0.block;
         block.version = version;
         let seed = synthetic_finalizer_seed(SUPPLIED_FINALIZER);
-        let fat_ptr = signed_fat_pointer(&block, u64::from(*pos_h), 1, &[seed.as_bytes()], &[0; 32]);
+        let fat_ptr = signed_fat_pointer(&block, u64::from(*pos_h), 1, &[seed.as_bytes()], &VoteNamespace::NIL);
         BftBlockAndFatPointerToItWrap(BftBlockAndFatPointerToIt { block, fat_ptr })
     };
     push_decided_pos(&mut tf, &at_version(3), SHOULD_FAIL);
@@ -1748,7 +1748,7 @@ fn crosslink_reject_pos_block_that_raises_do_not_include_without_a_slashfork() {
         block.version = LATEST;
         block.do_not_include_until_bc_height = BlockHeight64(do_not_include);
         let seed = synthetic_finalizer_seed(SUPPLIED_FINALIZER);
-        let fat_ptr = signed_fat_pointer(&block, u64::from(*pos_h), 1, &[seed.as_bytes()], &[0; 32]);
+        let fat_ptr = signed_fat_pointer(&block, u64::from(*pos_h), 1, &[seed.as_bytes()], &VoteNamespace::NIL);
         BftBlockAndFatPointerToItWrap(BftBlockAndFatPointerToIt { block, fat_ptr })
     };
     for raised in [1, u64::MAX] {
@@ -3888,7 +3888,7 @@ fn signed_fat_pointer(
     height: u64,
     round: u32,
     finalizer_seeds: &[&[u8]],
-    vote_namespace: &[u8; 32],
+    vote_namespace: &VoteNamespace,
 ) -> FatPointerToBftBlock {
     let unsigned = FatPointerToBftBlock::from_parts(block.blake3_hash(), BftHeight64(height), round, &[]);
     certificate_over(unsigned.vote_for_block_without_finalizer_public_key, finalizer_seeds, vote_namespace)
@@ -3898,15 +3898,15 @@ fn signed_fat_pointer(
 /// signed by the finalizers with these seeds in the order given, each over its key and the
 /// template, with the namespace appended unless it is nil. For certificates a node would not
 /// make: the template is taken as given.
-fn certificate_over(template: [u8; 44], finalizer_seeds: &[&[u8]], vote_namespace: &[u8; 32]) -> FatPointerToBftBlock {
+fn certificate_over(template: [u8; 44], finalizer_seeds: &[&[u8]], vote_namespace: &VoteNamespace) -> FatPointerToBftBlock {
     let signatures: Vec<FatPointerSignature> = finalizer_seeds
         .iter()
         .map(|seed| {
             let (key, pub_key) = zebra_crosslink::rng_private_public_key_from_address(seed);
             let mut signed = pub_key.0.to_vec();
             signed.extend_from_slice(&template);
-            if *vote_namespace != [0; 32] {
-                signed.extend_from_slice(vote_namespace);
+            if *vote_namespace != VoteNamespace::NIL {
+                signed.extend_from_slice(&vote_namespace.0);
             }
             FatPointerSignature { pub_key, vote_signature: <[u8; 64]>::from(key.sign(&signed)) }
         })
@@ -3935,9 +3935,9 @@ fn signed_fat_pointer_verifies_under_its_own_namespace_only() {
     assert_eq!(BftBlock::zcash_deserialize(&value[..]).expect("the value parses as a BFT block"), block);
 
     let seeds: [&[u8]; 3] = [b"finalizer-0", b"finalizer-1", b"finalizer-2"];
-    let namespace = [7u8; 32];
+    let namespace = VoteNamespace([7; 32]);
     for (signed_for, checked_with, verifies) in
-        [([0u8; 32], [0u8; 32], true), (namespace, namespace, true), (namespace, [0u8; 32], false), ([0u8; 32], namespace, false)]
+        [(VoteNamespace::NIL, VoteNamespace::NIL, true), (namespace, namespace, true), (namespace, VoteNamespace::NIL, false), (VoteNamespace::NIL, namespace, false)]
     {
         let fat_ptr = signed_fat_pointer(&block, 0, 1, &seeds, &signed_for);
         assert_eq!(fat_ptr.signatures.len(), seeds.len());
@@ -5522,7 +5522,7 @@ fn scene_certificate(scene: &BftRoundsScene, block: &BftBlock, height: u64) -> F
     signers.sort_by_key(|&k| std::cmp::Reverse(synthetic_finalizer_pub_key(k)));
     let seeds: Vec<String> = signers.iter().map(|&k| synthetic_finalizer_seed(k)).collect();
     let seeds: Vec<&[u8]> = seeds.iter().map(|seed| seed.as_bytes()).collect();
-    signed_fat_pointer(block, height, 0, &seeds, &[0; 32])
+    signed_fat_pointer(block, height, 0, &seeds, &VoteNamespace::NIL)
 }
 
 fn bft_rounds_decisions(scene: &BftRoundsScene, first_snapshot: u32, n: u64) -> Vec<SceneDecision> {
@@ -5537,7 +5537,7 @@ fn bft_rounds_decisions(scene: &BftRoundsScene, first_snapshot: u32, n: u64) -> 
             k => synthetic_finalizer_seed(k),
         };
         let proposer_key = zebra_crosslink::rng_private_public_key_from_address(proposer_seed.as_bytes()).0;
-        let sigs = bft_proposal_sigs(&proposer_key, &block, 0, -1, &[0; 32]);
+        let sigs = bft_proposal_sigs(&proposer_key, &block, 0, -1, &VoteNamespace::NIL);
         parent = fat_ptr.clone();
         decided.push((height, block, fat_ptr, sigs));
     }
@@ -5681,10 +5681,10 @@ fn crosslink_bft_own_candidate_with_a_bad_signature_is_refused_without_a_crash()
     let decisions = bft_rounds_decisions(&scene, 20, 1);
 
     let (_, block, fat_ptr, sigs) = &decisions[0];
-    assert!(fat_ptr.validate_signatures(&[0; 32]));
+    assert!(fat_ptr.validate_signatures(&VoteNamespace::NIL));
     let mut bad = fat_ptr.clone();
     bad.signatures[0].vote_signature[0] ^= 1;
-    assert!(!bad.validate_signatures(&[0; 32]));
+    assert!(!bad.validate_signatures(&VoteNamespace::NIL));
     let candidate = BftBlockAndFatPointerToItWrap(BftBlockAndFatPointerToIt { block: block.clone(), fat_ptr: bad });
     tf.push_instr_bft_push_candidate(&candidate, sigs, 0);
     tf.push_instr_expect_pos_chain_length(1, 0);
@@ -6128,7 +6128,7 @@ fn crosslink_bft_node_given_another_value_decides_what_the_rest_precommitted() {
     // with A's hash for that citation to name.
     let seeds: Vec<String> = scene.finalizers.iter().map(|&k| synthetic_finalizer_seed(k.into())).collect();
     let seeds: Vec<&[u8]> = seeds.iter().map(|seed| seed.as_bytes()).collect();
-    let decided = signed_fat_pointer(&scene.height_1_proposal(20), 1, 0, &seeds, &[0; 32]);
+    let decided = signed_fat_pointer(&scene.height_1_proposal(20), 1, 0, &seeds, &VoteNamespace::NIL);
     let (miner, gen) = (scene.miner.clone(), &mut scene.gen);
     gen.next_block(&miner);
     tf.push_instr_load_pow(&point_tip_at_bft(gen, &decided), 0);
@@ -6478,7 +6478,7 @@ fn bft_quorum_across_featurenet_upgrade_2(upgrade: Option<u32>) {
     // cites height 1 with the eight precommits that decided it.
     let seeds = scene.seeds(8);
     let seeds: Vec<&[u8]> = seeds.iter().map(|seed| seed.as_bytes()).collect();
-    let decided_1 = signed_fat_pointer(&block_1, 1, 0, &seeds, &[0; 32]);
+    let decided_1 = signed_fat_pointer(&block_1, 1, 0, &seeds, &VoteNamespace::NIL);
     let block_2 = bft_proposal(&TWELVE_SEATS_PARAMETERS, 2, decided_1, 0, &scene.tail_above(80));
     let value_2 = bft_proposal_value(&block_2);
     let id_2 = bft_value_id(&value_2);
@@ -6588,7 +6588,7 @@ fn fat_pointer_certificates_across_featurenet_upgrade_2(upgrade: Option<u32>) {
         ("a round other than the one signed", other_round),
         ("the commit bit clear", certificate_over(template(1, 0), &seeds[..9], &namespace)),
         ("a bad signature", bad_signature),
-        ("the namespace before the upgrade", certificate_over(decided, &seeds[..9], &[0; 32])),
+        ("the namespace before the upgrade", certificate_over(decided, &seeds[..9], &VoteNamespace::NIL)),
     ];
     let miner = scene.miner.clone();
     for (_defect, certificate) in &malformed {
@@ -6761,7 +6761,7 @@ fn signed_decision_scene(signer: Option<SignerOf>, signed_valid_round: i64, vali
     let block = scene.height_1_proposal(20);
     let seeds: Vec<String> = scene.finalizers.iter().map(|&k| synthetic_finalizer_seed(k.into())).collect();
     let seeds: Vec<&[u8]> = seeds.iter().map(|seed| seed.as_bytes()).collect();
-    let fat_ptr = signed_fat_pointer(&block, 1, 0, &seeds, &[0; 32]);
+    let fat_ptr = signed_fat_pointer(&block, 1, 0, &seeds, &VoteNamespace::NIL);
     let sigs = match signer {
         None => Vec::new(),
         Some(signer) => {
@@ -6770,7 +6770,7 @@ fn signed_decision_scene(signer: Option<SignerOf>, signed_valid_round: i64, vali
                 SignerOf::Another => scene.finalizers.iter().map(|&k| u64::from(k)).find(|&k| k != proposer).unwrap(),
             };
             let key = zebra_crosslink::rng_private_public_key_from_address(synthetic_finalizer_seed(k).as_bytes()).0;
-            bft_proposal_sigs(&key, &block, 0, signed_valid_round, &[0; 32])
+            bft_proposal_sigs(&key, &block, 0, signed_valid_round, &VoteNamespace::NIL)
         }
     };
     let data = BftBlockAndFatPointerToItWrap(BftBlockAndFatPointerToIt { block, fat_ptr });
@@ -6835,10 +6835,10 @@ fn crosslink_load_pos_refuses_a_certificate_with_a_bad_signature() {
     let block = scene.height_1_proposal(20);
     let seeds: Vec<String> = scene.finalizers.iter().map(|&k| synthetic_finalizer_seed(k.into())).collect();
     let seeds: Vec<&[u8]> = seeds.iter().map(|seed| seed.as_bytes()).collect();
-    let mut fat_ptr = signed_fat_pointer(&block, 1, 0, &seeds, &[0; 32]);
+    let mut fat_ptr = signed_fat_pointer(&block, 1, 0, &seeds, &VoteNamespace::NIL);
     fat_ptr.signatures[0].vote_signature[0] ^= 1;
     let key = zebra_crosslink::rng_private_public_key_from_address(synthetic_finalizer_seed(proposer).as_bytes()).0;
-    let sigs = bft_proposal_sigs(&key, &block, 0, -1, &[0; 32]);
+    let sigs = bft_proposal_sigs(&key, &block, 0, -1, &VoteNamespace::NIL);
 
     let data = BftBlockAndFatPointerToItWrap(BftBlockAndFatPointerToIt { block, fat_ptr });
     tf.push_instr_load_pos_signed(&data, &sigs, -1, SHOULD_FAIL);
@@ -6860,9 +6860,9 @@ fn crosslink_load_pos_of_an_already_decided_height_is_refused_as_decided() {
     let block = scene.height_1_proposal(20);
     let seeds: Vec<String> = scene.finalizers.iter().map(|&k| synthetic_finalizer_seed(k.into())).collect();
     let seeds: Vec<&[u8]> = seeds.iter().map(|seed| seed.as_bytes()).collect();
-    let fat_ptr = signed_fat_pointer(&block, 1, 0, &seeds, &[0; 32]);
+    let fat_ptr = signed_fat_pointer(&block, 1, 0, &seeds, &VoteNamespace::NIL);
     let key = zebra_crosslink::rng_private_public_key_from_address(synthetic_finalizer_seed(proposer).as_bytes()).0;
-    let sigs = bft_proposal_sigs(&key, &block, 0, -1, &[0; 32]);
+    let sigs = bft_proposal_sigs(&key, &block, 0, -1, &VoteNamespace::NIL);
     let data = BftBlockAndFatPointerToItWrap(BftBlockAndFatPointerToIt { block, fat_ptr });
 
     tf.push_instr_load_pos_signed(&data, &sigs, -1, 0);
@@ -6961,7 +6961,7 @@ fn next_signed_pos_at_round(
         unsigned
     } else {
         let seed = synthetic_finalizer_seed(SUPPLIED_FINALIZER);
-        let fat_ptr = signed_fat_pointer(&unsigned.0.block, u64::from(*cur_bft_height), round, &[seed.as_bytes()], &[0; 32]);
+        let fat_ptr = signed_fat_pointer(&unsigned.0.block, u64::from(*cur_bft_height), round, &[seed.as_bytes()], &VoteNamespace::NIL);
         BftBlockAndFatPointerToItWrap(BftBlockAndFatPointerToIt { block: unsigned.0.block, fat_ptr })
     };
     *cur_bft_height += 1;
@@ -6982,7 +6982,7 @@ fn push_decided_pos(tf: &mut TF, bft: &BftBlockAndFatPointerToItWrap, flags: u32
         _ => {
             let round = u32::try_from(bft.0.fat_ptr.get_vote_template().round).expect("a decided round is not negative");
             let signing_key = zebra_crosslink::rng_private_public_key_from_address(synthetic_finalizer_seed(SUPPLIED_FINALIZER).as_bytes()).0;
-            bft_proposal_sigs(&signing_key, &bft.0.block, round, -1, &[0; 32])
+            bft_proposal_sigs(&signing_key, &bft.0.block, round, -1, &VoteNamespace::NIL)
         }
     };
     tf.push_instr_load_pos_signed(bft, &sigs, -1, flags);

@@ -21,7 +21,7 @@ use tenderlink::{
     RoundData, SortedRosterMember, TMState, TMStatus, TMStatusReason, TMStep, ValueId,
 };
 use zcash_primitives::bft::{
-    BftBlock, BftBootstrap, BftHeight, BftHeight64, Blake3Hash, BlockHeight64, FatPointerToBftBlock, FinalizerRecencyStatus,
+    BftBlock, BftBootstrap, BftHeight, BftHeight64, BftBlockHash, BlockHeight64, FatPointerToBftBlock, FinalizerRecencyStatus, VoteNamespace,
     ConflictingQuorum, SlashForkConfig, HashKeys, PubKeyID, TFLRecencyStatus, TMSig, ZcashCrosslinkParameters,
     // FINALITY_LIVENESS_ALLOWANCE, // only used by the disabled variable-reward gate
 };
@@ -79,7 +79,7 @@ pub struct BftChain {
     /// Block hash -> 0-based height, for every decided height. Real blocks only; append-only, so
     /// entries are never invalidated. `blake3_hash()` re-serializes the whole block, so
     /// resolving a pointer by scanning costs ~150 MB of hashing at 9.5k blocks.
-    pub hash_to_height: HashMap<Blake3Hash, BftHeight64, BuildHasherDefault<Blake3HashFold>>,
+    pub hash_to_height: HashMap<BftBlockHash, BftHeight64, BuildHasherDefault<Blake3HashFold>>,
     /// The newest decided height and what follows from it, replaced whole with each decision so
     /// a reader on any thread sees one decision's state or the next, never a mix. `None` before
     /// genesis is decided.
@@ -116,7 +116,7 @@ impl BftChain {
 
     /// The newest decided block's hash: what the next block's previous-block pointer names. The
     /// null pointer's before genesis.
-    pub fn tip_block_hash(&self) -> Blake3Hash {
+    pub fn tip_block_hash(&self) -> BftBlockHash {
         self.tip.as_ref().map_or_else(|| FatPointerToBftBlock::null().points_at_block_hash(), |tip| tip.block_hash)
     }
 
@@ -133,7 +133,7 @@ impl BftChain {
 #[derive(Clone, Debug)]
 pub struct DecidedTip {
     pub height: BftHeight64,
-    pub block_hash: Blake3Hash,
+    pub block_hash: BftBlockHash,
     /// The decided block's certificate: what miners cite for the tip.
     pub certificate: FatPointerToBftBlock,
     /// The PoW block the newest decision with a known snapshot finalizes: a decision whose
@@ -157,7 +157,7 @@ pub struct VotingRoster {
     /// `active_roster_max_n` members, cut when the roster is built. Nobody past them votes,
     /// and the whole roster is as long as the bond set.
     pub roster: Vec<SortedRosterMember>,
-    pub vote_namespace: [u8; 32],
+    pub vote_namespace: VoteNamespace,
     pub strict_quorum: bool,
 }
 
@@ -252,7 +252,7 @@ pub fn decided_block(chain: &BftChain, height: usize) -> Option<Cow<'_, BftBlock
 }
 
 /// The decided block with this hash, held or stored.
-pub fn decided_block_by_hash(chain: &BftChain, hash: Blake3Hash) -> Option<Cow<'_, BftBlock>> {
+pub fn decided_block_by_hash(chain: &BftChain, hash: BftBlockHash) -> Option<Cow<'_, BftBlock>> {
     decided_block(chain, chain.hash_to_height.get(&hash)?.index())
 }
 
@@ -821,7 +821,7 @@ pub fn terminated_finalizers_at(
 /// branch ID follows the slashforks. A finalizer still deciding on `2f+1` and one deciding on the
 /// strict quorum then sign under different namespaces and neither counts the other's votes, so
 /// the switch is a clean fork rather than a network whose halves decide on different quorums.
-pub fn namespace_for_bft_height(slashforks: &[SlashForkConfig], bft_height: BftHeight64, strict_quorum: bool) -> [u8; 32] {
+pub fn namespace_for_bft_height(slashforks: &[SlashForkConfig], bft_height: BftHeight64, strict_quorum: bool) -> VoteNamespace {
     let mut hasher = blake3::Hasher::new();
     let mut any = false;
     for hf in slashforks.iter().filter(|hf| hf.bft_certificate_height <= bft_height) {
@@ -834,7 +834,7 @@ pub fn namespace_for_bft_height(slashforks: &[SlashForkConfig], bft_height: BftH
         hasher.update(&u32::from(BranchId::FeaturenetUpgrade2).to_le_bytes());
         any = true;
     }
-    if any { hasher.finalize().into() } else { [0u8; 32] }
+    if any { VoteNamespace(hasher.finalize().into()) } else { VoteNamespace::NIL }
 }
 
 /// Whether the BFT height whose roster is the stake at the PoW block at `roster_snapshot_height`
@@ -984,7 +984,7 @@ fn proposal_valid_round(
     };
     let proposer = voting.roster[proposer_i].pub_key;
     let value = block.zcash_serialize_to_vec().ok()?;
-    let value_id = tenderlink::ValueId(fat_pointer.points_at_block_hash().0);
+    let value_id = tenderlink::ValueId::from(fat_pointer.points_at_block_hash());
     (-1..i64::from(round)).find(|&valid_round| {
         tenderlink::first_bad_proposal_chunk_sig(proposer, &value, value_id, height, round_u32, valid_round, &voting.vote_namespace, proposal_sigs).is_none()
     })
@@ -1012,7 +1012,7 @@ fn fresh_proposal_sigs(block: &BftBlock, fat_pointer: &FatPointerToBftBlock, sig
     if sigs.len() != tenderlink::proposal_chunks_n(value.len()) {
         return Vec::new();
     }
-    let value_id = tenderlink::ValueId(fat_pointer.points_at_block_hash().0);
+    let value_id = tenderlink::ValueId::from(fat_pointer.points_at_block_hash());
     match tenderlink::first_bad_proposal_chunk_sig(voting.roster[proposer_i].pub_key, &value, value_id, height, round, -1, &voting.vote_namespace, &sigs) {
         None => sigs,
         Some(_) => Vec::new(),
@@ -1044,7 +1044,7 @@ fn decided_round_data(
         .map(|s| {
             [
                 (ValueId::NIL, TMSig::NIL),
-                (ValueId(fat_pointer.points_at_block_hash().0), TMSig(s)),
+                (ValueId::from(fat_pointer.points_at_block_hash()), TMSig(s)),
             ]
         })
         .collect();
@@ -1056,7 +1056,7 @@ fn decided_round_data(
     round_data.proposal_sigs_n = proposal_sigs.len();
     round_data.proposal_sigs = proposal_sigs;
     round_data.proposal = BlockValue(block.zcash_serialize_to_vec().unwrap());
-    round_data.proposal_id = ValueId(fat_pointer.points_at_block_hash().0);
+    round_data.proposal_id = ValueId::from(fat_pointer.points_at_block_hash());
     round_data.height = bft_height;
     round_data.round = fat_pointer.get_vote_template().round as u32;
     round_data.vote_namespace = voting.vote_namespace;
@@ -1620,7 +1620,7 @@ fn apply_decision(
     network: &Network,
     slashforks: &[SlashForkConfig],
     block: BftBlock,
-    block_hash: Blake3Hash,
+    block_hash: BftBlockHash,
     fat_pointer: FatPointerToBftBlock,
     voted: Arc<VotingRoster>,
     stakes: Vec<RosterMember>,
@@ -1636,7 +1636,7 @@ fn apply_decision(
     assert_eq!(insert_i, chain.blocks.len(), "validate passed, so the block extends the tip");
     // The tip's hash is held, so linking is checked without hashing the previous block again.
     assert!(links_to_tip(chain, &block), "validate passed, so the block links to the tip");
-    assert!(insert_i == 0 || block.previous_block_hash() != Blake3Hash([0u8; 32]));
+    assert!(insert_i == 0 || block.previous_block_hash() != BftBlockHash([0u8; 32]));
     assert!(!block.headers.is_empty());
     assert_eq!(chain.voting_rosters.len(), insert_i, "voting_rosters is indexed like blocks");
     // Heights with the same voting roster share one entry.
@@ -1777,7 +1777,7 @@ const CONFLICTING_QUORUMS_REMEMBERED: usize = 16;
 /// keeps running: stopping it would let anyone holding finalizer keys from the past, which cost
 /// nothing once unbonded, stop BFT on every node that sees such a quorum. `how` says where the
 /// other quorum was seen.
-fn report_conflicting_quorum(height: BftHeight64, stored: Blake3Hash, certificate: &FatPointerToBftBlock, how: &str) {
+fn report_conflicting_quorum(height: BftHeight64, stored: BftBlockHash, certificate: &FatPointerToBftBlock, how: &str) {
     let other = certificate.points_at_block_hash();
     let mut reported = CONFLICTING_QUORUMS_REPORTED.lock().unwrap();
     if reported.iter().any(|(conflict, _)| (conflict.height, conflict.other) == (height, other)) {
@@ -2292,7 +2292,7 @@ impl BftRunner {
     }
 
     /// `validate`, for a caller that already has the block's hash: hashing re-serializes it.
-    fn validate_with_hash(&self, chain: &BftChain, read_state: &ReadState, new_block: &BftBlock, new_block_hash: Blake3Hash) -> (TMStatus, TMStatusReason) {
+    fn validate_with_hash(&self, chain: &BftChain, read_state: &ReadState, new_block: &BftBlock, new_block_hash: BftBlockHash) -> (TMStatus, TMStatusReason) {
         let fail = (TMStatus::Fail, TMStatusReason::None);
 
         // A block already decided at its height is valid there. Tenderlink asks this while it
@@ -2566,7 +2566,7 @@ impl BftRunner {
         read_state: &ReadState,
         block_writer: &mut WriteBlockWorkerTask,
     ) -> Result<Stored, Refusal> {
-        let admitted: Result<(Blake3Hash, Arc<VotingRoster>, Vec<TMSig>), Refusal> = 'admit: {
+        let admitted: Result<(BftBlockHash, Arc<VotingRoster>, Vec<TMSig>), Refusal> = 'admit: {
             if bft_is_dropped() {
                 break 'admit Err(Refusal::not_yet("BFT is dropped on this node".to_string()));
             }
@@ -2852,7 +2852,7 @@ impl BftRunner {
                     )));
                 }
                 let proposer = voting.roster[proposer_i].pub_key;
-                let value_id = tenderlink::ValueId(fat_pointer.points_at_block_hash().0);
+                let value_id = tenderlink::ValueId::from(fat_pointer.points_at_block_hash());
                 let first_bad = tenderlink::first_bad_proposal_chunk_sig(
                     proposer, &value, value_id, height, round, valid_round, &voting.vote_namespace, proposal_sigs,
                 );
@@ -3176,7 +3176,7 @@ impl BftRunner {
     /// an empty roster: BFT height 1's roster is fixed by the stakes at h1, so nothing would ever
     /// change. Dropping the launch on that path is what stops the caller retrying: genesis is
     /// already decided and stored, and `store_decision` refuses to store it twice.
-    fn spawn_tenderlink(&mut self, roster: Vec<SortedRosterMember>, ingest: Vec<RoundData>, vote_namespace: [u8; 32], strict_quorum: bool) {
+    fn spawn_tenderlink(&mut self, roster: Vec<SortedRosterMember>, ingest: Vec<RoundData>, vote_namespace: VoteNamespace, strict_quorum: bool) {
         if roster.is_empty() {
             tracing::error!(
                 "BFT height {} has an empty roster: no stake was bonded by the bootstrap roster height ({:?}). BFT will not run on this chain.",
@@ -3518,7 +3518,7 @@ mod tests {
     }
 
     /// Four finalizers of equal stake, in roster order, with their keys.
-    fn four_finalizers(strict_quorum: bool, vote_namespace: [u8; 32]) -> (Vec<ed25519_zebra::SigningKey>, VotingRoster) {
+    fn four_finalizers(strict_quorum: bool, vote_namespace: VoteNamespace) -> (Vec<ed25519_zebra::SigningKey>, VotingRoster) {
         let keys: Vec<ed25519_zebra::SigningKey> = (0..4).map(|i| ed25519_zebra::SigningKey::from([i + 1; 32])).collect();
         let stakes: Vec<RosterMember> = keys
             .iter()
@@ -3538,15 +3538,15 @@ mod tests {
 
     /// A certificate over the 44-byte `template`, signed by `signers` (indices into `keys`, in the
     /// order given) under `namespace`.
-    fn certificate(template: [u8; 44], keys: &[ed25519_zebra::SigningKey], signers: &[usize], namespace: &[u8; 32]) -> FatPointerToBftBlock {
+    fn certificate(template: [u8; 44], keys: &[ed25519_zebra::SigningKey], signers: &[usize], namespace: &VoteNamespace) -> FatPointerToBftBlock {
         let signatures = signers
             .iter()
             .map(|&i| {
                 let pub_key = PubKeyID(ed25519_zebra::VerificationKeyBytes::from(&keys[i]).into());
                 let mut signed = pub_key.0.to_vec();
                 signed.extend_from_slice(&template);
-                if *namespace != [0; 32] {
-                    signed.extend_from_slice(namespace);
+                if *namespace != VoteNamespace::NIL {
+                    signed.extend_from_slice(&namespace.0);
                 }
                 zcash_primitives::bft::FatPointerSignature { pub_key, vote_signature: <[u8; 64]>::from(keys[i].sign(&signed)) }
             })
@@ -3565,12 +3565,12 @@ mod tests {
     /// tenderlink signs every re-served chunk over.
     #[test]
     fn proposal_valid_round_is_read_back_from_the_signatures() {
-        let (keys, voting) = four_finalizers(false, [0; 32]);
+        let (keys, voting) = four_finalizers(false, VoteNamespace::NIL);
         let block = test_block(2);
         let height = BftHeight64::from(block.height);
         let value = block.zcash_serialize_to_vec().unwrap();
         let fat_pointer = certificate(template(height.0, 2 | 0x8000_0000), &keys, &[0, 1, 2], &voting.vote_namespace);
-        let value_id = tenderlink::ValueId(fat_pointer.points_at_block_hash().0);
+        let value_id = tenderlink::ValueId::from(fat_pointer.points_at_block_hash());
         let proposer = tenderlink::proposer_index(&HashKeys::default(), &voting.roster, 4, height, 2).unwrap();
         let sign = |key: &ed25519_zebra::SigningKey, valid_round: i64| {
             tenderlink::proposal_chunk_sigs(key, &value, value_id, height, 2, valid_round, &voting.vote_namespace)
@@ -3597,12 +3597,12 @@ mod tests {
     /// with one check whatever round it names: never a search over valid rounds.
     #[test]
     fn fetched_proposal_sigs_are_kept_only_as_a_fresh_proposals() {
-        let (keys, voting) = four_finalizers(false, [0; 32]);
+        let (keys, voting) = four_finalizers(false, VoteNamespace::NIL);
         let block = test_block(2);
         let height = BftHeight64::from(block.height);
         let value = block.zcash_serialize_to_vec().unwrap();
         let sign = |fat_pointer: &FatPointerToBftBlock, round: u32, valid_round: i64| {
-            let value_id = tenderlink::ValueId(fat_pointer.points_at_block_hash().0);
+            let value_id = tenderlink::ValueId::from(fat_pointer.points_at_block_hash());
             let proposer = tenderlink::proposer_index(&HashKeys::default(), &voting.roster, 4, height, round).unwrap();
             tenderlink::proposal_chunk_sigs(&keys[proposer], &value, value_id, height, round, valid_round, &voting.vote_namespace)
         };
@@ -3651,7 +3651,7 @@ mod tests {
             ("the commit bit clear", certificate(template(5, 2), &keys, &[0, 1, 2], &namespace)),
             ("a bad signature", bad_signature),
             ("a round other than the one signed", other_round),
-            ("the old namespace", certificate(good, &keys, &[0, 1, 2], &[0; 32])),
+            ("the old namespace", certificate(good, &keys, &[0, 1, 2], &VoteNamespace::NIL)),
         ];
         for (defect, fat_pointer) in cases {
             assert!(!certificate_is_valid(&fat_pointer, BftHeight64(5), &voting), "accepted a certificate with {defect}");
@@ -3687,12 +3687,12 @@ mod tests {
     /// The nil roster decides only genesis: no signatures, round 0, commit bit set.
     #[test]
     fn certificate_is_valid_takes_only_an_empty_round_0_certificate_from_the_nil_roster() {
-        let nil = VotingRoster { roster: Vec::new(), vote_namespace: [0; 32], strict_quorum: false };
-        let genesis = FatPointerToBftBlock::from_parts(Blake3Hash([7; 32]), BftHeight64(0), 0, &[]);
+        let nil = VotingRoster { roster: Vec::new(), vote_namespace: VoteNamespace::NIL, strict_quorum: false };
+        let genesis = FatPointerToBftBlock::from_parts(BftBlockHash([7; 32]), BftHeight64(0), 0, &[]);
         assert!(certificate_is_valid(&genesis, BftHeight64(0), &nil));
-        assert!(!certificate_is_valid(&FatPointerToBftBlock::from_parts(Blake3Hash([7; 32]), BftHeight64(0), 1, &[]), BftHeight64(0), &nil));
-        let (keys, _) = four_finalizers(false, [0; 32]);
-        assert!(!certificate_is_valid(&certificate(template(0, 0x8000_0000), &keys, &[0], &[0; 32]), BftHeight64(0), &nil));
+        assert!(!certificate_is_valid(&FatPointerToBftBlock::from_parts(BftBlockHash([7; 32]), BftHeight64(0), 1, &[]), BftHeight64(0), &nil));
+        let (keys, _) = four_finalizers(false, VoteNamespace::NIL);
+        assert!(!certificate_is_valid(&certificate(template(0, 0x8000_0000), &keys, &[0], &VoteNamespace::NIL), BftHeight64(0), &nil));
     }
 
     /// The rule switches on the height of the roster's snapshot, and with it the namespace: nil
@@ -3713,11 +3713,11 @@ mod tests {
         assert!(!strict_quorum_at(&default, Some(Height(u32::from(default_height) - 1))));
         assert!(strict_quorum_at(&default, Some(Height(u32::from(default_height)))));
 
-        assert_eq!(namespace_for_bft_height(&[], BftHeight64(7), false), [0; 32]);
-        assert_ne!(namespace_for_bft_height(&[], BftHeight64(7), true), [0; 32]);
+        assert_eq!(namespace_for_bft_height(&[], BftHeight64(7), false), VoteNamespace::NIL);
+        assert_ne!(namespace_for_bft_height(&[], BftHeight64(7), true), VoteNamespace::NIL);
         let (_, below) = roster_for_bft_height(&network, &[], &[], BftHeight64(7), Some(Height(49)));
         let (_, at) = roster_for_bft_height(&network, &[], &[], BftHeight64(7), Some(Height(50)));
-        assert_eq!((below.strict_quorum, below.vote_namespace), (false, [0; 32]));
+        assert_eq!((below.strict_quorum, below.vote_namespace), (false, VoteNamespace::NIL));
         assert_eq!((at.strict_quorum, at.vote_namespace), (true, namespace_for_bft_height(&[], BftHeight64(7), true)));
     }
 

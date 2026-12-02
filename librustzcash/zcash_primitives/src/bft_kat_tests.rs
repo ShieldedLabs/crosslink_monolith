@@ -7,25 +7,25 @@ use super::*;
 use std::string::String;
 
 const PK: PubKeyID = PubKeyID([1; 32]);
-const VALUE: Blake3Hash = Blake3Hash([2; 32]);
+const VALUE: BftBlockHash = BftBlockHash([2; 32]);
 const HEIGHT: BftHeight64 = BftHeight64(0x0102_0304_0506_0708);
 const ROUND: i32 = 5;
-const NIL_NAMESPACE: [u8; 32] = [0; 32];
-const NAMESPACE: [u8; 32] = [9; 32];
+const NIL_NAMESPACE: VoteNamespace = VoteNamespace::NIL;
+const NAMESPACE: VoteNamespace = VoteNamespace([9; 32]);
 const SIGNER_SEED: [u8; 32] = [7; 32];
 
-fn vote(typ: bool, value: Blake3Hash) -> Vote {
+fn vote(typ: bool, value: BftBlockHash) -> Vote {
     Vote { validator_address: PK, value, height: HEIGHT, typ, round: ROUND }
 }
 
 // Tenderlink's `sign_with_namespace`, the path every vote is signed by: the namespace is appended
 // to the vote bytes unless it is nil. `TMSig::verify_with_namespace` and
 // `FatPointerToBftBlock::validate_signatures` verify against the same bytes.
-fn sign_with_namespace(key: &SigningKey, data: &[u8], namespace: &[u8; 32]) -> [u8; 64] {
-    if *namespace == NIL_NAMESPACE { key.sign(data).to_bytes() } else { key.sign(&[data, &namespace[..]].concat()).to_bytes() }
+fn sign_with_namespace(key: &SigningKey, data: &[u8], namespace: &VoteNamespace) -> [u8; 64] {
+    if *namespace == NIL_NAMESPACE { key.sign(data).to_bytes() } else { key.sign(&[data, &namespace.0[..]].concat()).to_bytes() }
 }
 
-fn signed_fat_pointer(namespace: &[u8; 32]) -> FatPointerToBftBlock {
+fn signed_fat_pointer(namespace: &VoteNamespace) -> FatPointerToBftBlock {
     let signatures: Vec<FatPointerSignature> = [7u8, 8]
         .iter()
         .map(|&seed| {
@@ -82,8 +82,8 @@ fn kat_vote_bytes() {
     let precommit = vote(true, VALUE);
     assert_eq!(hex::encode(prevote.to_bytes()), "01010101010101010101010101010101010101010101010101010101010101010202020202020202020202020202020202020202020202020202020202020202080706050403020105000000");
     assert_eq!(hex::encode(precommit.to_bytes()), "01010101010101010101010101010101010101010101010101010101010101010202020202020202020202020202020202020202020202020202020202020202080706050403020105000080");
-    assert_eq!(hex::encode(vote(false, Blake3Hash([0; 32])).to_bytes()), "01010101010101010101010101010101010101010101010101010101010101010000000000000000000000000000000000000000000000000000000000000000080706050403020105000000");
-    assert_eq!(hex::encode(vote(true, Blake3Hash([0; 32])).to_bytes()), "01010101010101010101010101010101010101010101010101010101010101010000000000000000000000000000000000000000000000000000000000000000080706050403020105000080");
+    assert_eq!(hex::encode(vote(false, BftBlockHash([0; 32])).to_bytes()), "01010101010101010101010101010101010101010101010101010101010101010000000000000000000000000000000000000000000000000000000000000000080706050403020105000000");
+    assert_eq!(hex::encode(vote(true, BftBlockHash([0; 32])).to_bytes()), "01010101010101010101010101010101010101010101010101010101010101010000000000000000000000000000000000000000000000000000000000000000080706050403020105000080");
     for v in [prevote, precommit.clone()] {
         assert_eq!(Vote::from_bytes(&v.to_bytes()), v);
     }

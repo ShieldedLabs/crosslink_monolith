@@ -103,7 +103,7 @@ use rand_chacha::ChaCha20Rng;
 use rand_pcg::Lcg128CmDxsm64 as SimRng;
 use snow::resolvers::CryptoResolver;
 use tokio::time::Instant;
-use zcash_primitives::bft::{ BftHeight64, HashKey, HashKeys, FatPointerToBftBlock, TMSig, PubKeyID, FatPointerSignature, BftBlockAndFatPointerToIt, BftBlock };
+use zcash_primitives::bft::{ BftHeight64, HashKey, HashKeys, FatPointerToBftBlock, TMSig, PubKeyID, FatPointerSignature, BftBlockAndFatPointerToIt, BftBlock, VoteNamespace };
 
 // The send tick and the peer gossip period are apparent durations: they are read through
 // `zebra_debug_time::real_duration` before they are waited on. The tick is what actually puts
@@ -198,7 +198,7 @@ pub struct ClosureToPushDecidedBlock(pub Arc<dyn Fn(BlockValue, FatPointerToBftB
 impl ClosureToPushDecidedBlock {
     /// A host that stores every decision it is handed and answers with its height as the tip,
     /// the next height voting with `next_roster`: for engines run without a node.
-    pub fn echo(next_roster: Vec<SortedRosterMember>, next_vote_namespace: [u8; 32], next_strict_quorum: bool) -> Self {
+    pub fn echo(next_roster: Vec<SortedRosterMember>, next_vote_namespace: VoteNamespace, next_strict_quorum: bool) -> Self {
         Self(Arc::new(move |_, fat_pointer, _| {
             let tip = HostTip {
                 height: fat_pointer.get_vote_template().height,
@@ -244,7 +244,7 @@ pub struct HostTip {
     /// rejected signatures after a peer supplied a valid certificate for the same block.
     pub certificate: FatPointerToBftBlock,
     pub next_roster: Vec<SortedRosterMember>,
-    pub next_vote_namespace: [u8; 32],
+    pub next_vote_namespace: VoteNamespace,
     pub next_strict_quorum: bool,
 }
 
@@ -459,6 +459,10 @@ pub enum TMStatusReason {
 #[derive(Default, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ValueId(pub [u8; 32]);
 impl ValueId { pub const NIL: Self = Self([0; 32]); }
+/// A value id is the hash of the BFT block it names; the conversions keep the bytes as they are.
+/// They stay two types because `ValueId::NIL` is a vote for no block, which no block hash is.
+impl From<zcash_primitives::bft::BftBlockHash> for ValueId { fn from(hash: zcash_primitives::bft::BftBlockHash) -> Self { Self(hash.0) } }
+impl From<ValueId> for zcash_primitives::bft::BftBlockHash { fn from(id: ValueId) -> Self { Self(id.0) } }
 impl std::fmt::Display for ValueId { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { fmt_byte_str(f, &self.0) } }
 impl std::fmt::Debug   for ValueId { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { fmt_prefixed_byte_str(f, "VId{", &self.0)?; write!(f, "}}") } }
 
@@ -502,7 +506,7 @@ pub struct RoundData {
     /// slashforks in effect (nil `[0; 32]` when there are none → no-op, backwards compatible).
     /// Mixed into all signed payloads at this height. Set from the per-height value supplied
     /// externally (copied from [`TMState::vote_namespace`] at creation, or from ingest data).
-    pub vote_namespace: [u8; 32],
+    pub vote_namespace: VoteNamespace,
     /// Whether this height decides by the strict quorum rather than `2f+1` (see
     /// [`decision_threshold`]). Supplied per height like `vote_namespace`.
     pub strict_quorum: bool,
@@ -531,7 +535,7 @@ impl RoundData {
 
         active_timeout: None,
         timeout_triggered: [false;2],
-        vote_namespace: [0u8; 32],
+        vote_namespace: VoteNamespace::NIL,
         strict_quorum: false,
         active_roster_max_n: 0,
     };
@@ -941,7 +945,7 @@ pub struct TMState {
     /// hash of the slashforks in effect (nil `[0; 32]` when none → backwards compatible). Supplied
     /// externally per height (initial value at startup; updated from the decided-block closure's
     /// return when the height advances), and copied into each [`RoundData`] as rounds are created.
-    pub vote_namespace: [u8; 32],
+    pub vote_namespace: VoteNamespace,
     /// The network's roster cap: only the first this-many roster members vote.
     pub active_roster_max_n: usize,
     /// Whether the current height decides by the strict quorum; supplied and copied as
@@ -1007,7 +1011,7 @@ impl TMState {
             round: 0,
             step: TMStep::Propose,
             height: BftHeight64(0),
-            vote_namespace: [0u8; 32],
+            vote_namespace: VoteNamespace::NIL,
             active_roster_max_n,
             strict_quorum: false,
             valid_value_round: (None, -1), // TODO: is this actually protocol-relevant or just a cache?
@@ -1511,8 +1515,8 @@ impl TMState {
                         sig.verify_with_namespace(roster[i].pub_key, signed_data, &self.vote_namespace).is_ok()
                     }
                 });
-                let nil_ns_ok = self.vote_namespace != [0u8; 32] &&
-                    sig.verify_with_namespace(from_pub_key, signed_data, &[0u8; 32]).is_ok();
+                let nil_ns_ok = self.vote_namespace != VoteNamespace::NIL &&
+                    sig.verify_with_namespace(from_pub_key, signed_data, &VoteNamespace::NIL).is_ok();
                 match (actual, nil_ns_ok) {
                     (Some(i), _) => eprintln!("{ctx_str} {ANSI_RED}SIG FAULT{ANSI_RST}: claimed roster_i {} {:?} but verifies as roster_i {} {:?} (stake {}) -- roster order/membership divergence",
                                               roster_i, from_pub_key, i, roster[i].pub_key, roster[i].stake),
@@ -2191,13 +2195,13 @@ pub struct FinalizerPeerAddress {
 /// slashforks in effect at this height) is appended before signing. A nil namespace
 /// (`[0; 32]`) appends nothing, so the no-slashfork case signs byte-for-byte as before —
 /// backwards compatible. Mirrored by [`TMSig::verify_with_namespace`].
-fn sign_with_namespace(key: &SigningKey, data: &[u8], namespace: &[u8; 32]) -> [u8; 64] {
-    if *namespace == [0u8; 32] {
+fn sign_with_namespace(key: &SigningKey, data: &[u8], namespace: &VoteNamespace) -> [u8; 64] {
+    if *namespace == VoteNamespace::NIL {
         key.sign(data).to_bytes()
     } else {
         let mut buf = Vec::with_capacity(data.len() + 32);
         buf.extend_from_slice(data);
-        buf.extend_from_slice(namespace);
+        buf.extend_from_slice(&namespace.0);
         key.sign(&buf).to_bytes()
     }
 }
@@ -2304,7 +2308,7 @@ async fn instance(
                 let mut ret = roster2.clone();
                 ret.truncate(3 + decisions.lock().unwrap().len() % 2);
                 // Sim/test has no slashforks → nil namespace (backwards-compatible no-op).
-                HostTip { height, certificate: fat_pointer, next_roster: ret, next_vote_namespace: [0u8; 32], next_strict_quorum: false }
+                HostTip { height, certificate: fat_pointer, next_roster: ret, next_vote_namespace: VoteNamespace::NIL, next_strict_quorum: false }
             })
         })),
         ClosureToUpdatePeers(Arc::new(move |_all_peers| { Box::pin(async move {
@@ -2319,7 +2323,7 @@ async fn instance(
         ClosureToReadDecidedTip(Arc::new(|_| None)),
         Vec::new(),
         Vec::new(),
-        [0u8; 32], // initial_vote_namespace: no slashforks in the sim
+        VoteNamespace::NIL, // initial_vote_namespace: no slashforks in the sim
         false,     // initial_strict_quorum
     ).await
 }
@@ -2472,7 +2476,7 @@ pub struct EngineView {
     pub height: BftHeight64,
     pub round: u32,
     pub step: TMStep,
-    pub vote_namespace: [u8; 32],
+    pub vote_namespace: VoteNamespace,
     pub roster: Vec<SortedRosterMember>,
     pub active_roster_max_n: usize,
     pub hash_keys: HashKeys,
@@ -2572,7 +2576,7 @@ fn needing_everything(height: BftHeight64, round: u32, roster_n: usize) -> Packe
 
 /// A prevote or precommit packet carrying one vote, by the finalizer holding `signing_key` at
 /// `roster_i`: for `value_id`, or nil when it is `ValueId::NIL`.
-pub fn vote_packet(signing_key: &SigningKey, roster_i: u16, is_precommit: bool, height: BftHeight64, round: u32, value_id: ValueId, vote_namespace: &[u8; 32]) -> Vec<u8> {
+pub fn vote_packet(signing_key: &SigningKey, roster_i: u16, is_precommit: bool, height: BftHeight64, round: u32, value_id: ValueId, vote_namespace: &VoteNamespace) -> Vec<u8> {
     let pub_key = PubKeyID(VerificationKeyBytes::from(signing_key).into());
     let is_yes = value_id != ValueId::NIL;
     let sign_data = make_vote_sign_datas(pub_key, is_precommit, height, round, value_id)[is_yes as usize];
@@ -2611,7 +2615,7 @@ fn proposal_chunk_signed_bytes(value: &BlockValue, value_id: ValueId, height: Bf
 
 /// The proposer's signature on each chunk of `value`, in chunk order: what a decided height
 /// stores as its proposal signatures.
-pub fn proposal_chunk_sigs(signing_key: &SigningKey, value: &[u8], value_id: ValueId, height: BftHeight64, round: u32, valid_round: i64, vote_namespace: &[u8; 32]) -> Vec<TMSig> {
+pub fn proposal_chunk_sigs(signing_key: &SigningKey, value: &[u8], value_id: ValueId, height: BftHeight64, round: u32, valid_round: i64, vote_namespace: &VoteNamespace) -> Vec<TMSig> {
     let value = BlockValue(value.to_vec());
     (0..value.chunks_n()).map(|chunk_i| {
         let signed = proposal_chunk_signed_bytes(&value, value_id, height, round, valid_round, chunk_i);
@@ -2621,7 +2625,7 @@ pub fn proposal_chunk_sigs(signing_key: &SigningKey, value: &[u8], value_id: Val
 
 /// The first chunk of `value` whose signature in `sigs` was not made by `proposer`, or `None`
 /// when all were. `sigs` must hold one per chunk.
-pub fn first_bad_proposal_chunk_sig(proposer: PubKeyID, value: &[u8], value_id: ValueId, height: BftHeight64, round: u32, valid_round: i64, vote_namespace: &[u8; 32], sigs: &[TMSig]) -> Option<usize> {
+pub fn first_bad_proposal_chunk_sig(proposer: PubKeyID, value: &[u8], value_id: ValueId, height: BftHeight64, round: u32, valid_round: i64, vote_namespace: &VoteNamespace, sigs: &[TMSig]) -> Option<usize> {
     let value = BlockValue(value.to_vec());
     debug_assert_eq!(sigs.len(), value.chunks_n());
     (0..value.chunks_n()).find(|&chunk_i| {
@@ -2633,7 +2637,7 @@ pub fn first_bad_proposal_chunk_sig(proposer: PubKeyID, value: &[u8], value_id: 
 /// The proposal chunk packets for `value`, signed by the proposer holding `signing_key`, each
 /// with a status at `height` and `round` that needs everything. `value_id` is what the chunks
 /// claim to be a part of, normally [`value_id_of`] the value.
-pub fn proposal_chunk_packets(signing_key: &SigningKey, value: &[u8], value_id: ValueId, height: BftHeight64, round: u32, valid_round: i64, vote_namespace: &[u8; 32], roster_n: usize) -> Vec<Vec<u8>> {
+pub fn proposal_chunk_packets(signing_key: &SigningKey, value: &[u8], value_id: ValueId, height: BftHeight64, round: u32, valid_round: i64, vote_namespace: &VoteNamespace, roster_n: usize) -> Vec<Vec<u8>> {
     let sigs = proposal_chunk_sigs(signing_key, value, value_id, height, round, valid_round, vote_namespace);
     let value = BlockValue(value.to_vec());
     (0..value.chunks_n()).map(|chunk_i| {
@@ -3503,7 +3507,7 @@ pub async fn entry_point(my_root_private_key: SigningKey,
                          wal_records: Vec<(BftHeight64, Vec<u8>)>,
                          // Vote-namespacing domain separator for the startup height
                          // (one after the last ingested round, or 0 when none); `[0; 32]` when no slashforks are in effect.
-                         initial_vote_namespace: [u8; 32],
+                         initial_vote_namespace: VoteNamespace,
                          // Whether the startup height decides by the strict quorum.
                          initial_strict_quorum: bool,
                         ) -> std::io::Result<()> {
@@ -5000,7 +5004,7 @@ mod tests {
         use crate::transport::{NetworkThreadHandle, NetworkThreadPush, TransportLimits};
         use crate::stp::new_keypair_from_connect_magic1;
         let (mut receiver, roster) = dup_state();
-        let namespace = [0x42; 32];
+        let namespace = VoteNamespace([0x42; 32]);
         receiver.vote_namespace = namespace;
         let bytes: Vec<u8> = (0..6 * 990 + 400).map(|i| (i % 251) as u8).collect();
         let value_id = BlockValue(bytes.clone()).id_from_value(&receiver.hash_keys);
@@ -5099,7 +5103,7 @@ mod tests {
             key, pub_key, 0, ROSTER_MAX_N,
             ClosureToProposeNewBlock(Arc::new(|| Box::pin(async { None }))),
             ClosureToValidateProposedBlock(Arc::new(|_| Box::pin(async { (TMStatus::Pass, TMStatusReason::None) }))),
-            ClosureToPushDecidedBlock::echo(Vec::new(), [0; 32], false),
+            ClosureToPushDecidedBlock::echo(Vec::new(), VoteNamespace::NIL, false),
             ClosureToUpdatePeers(Arc::new(|_| Box::pin(async {}))),
             ClosureToAccessBft(Arc::new(|_, _| Box::pin(async {}))),
             ClosureToFetchDecidedRound(Arc::new(|_| None)),
@@ -5176,7 +5180,7 @@ mod tests {
         assert_eq!(state.rounds_data[0].counts.prevotes, 1, "one finalizer, counted once");
     }
 
-    fn chunk_msg(key: &SigningKey, namespace: &[u8; 32], proposal: &BlockValue, proposal_id: ValueId, round: u32, valid_round: i64, chunk_i: usize) -> (Vec<u8>, TMSig) {
+    fn chunk_msg(key: &SigningKey, namespace: &VoteNamespace, proposal: &BlockValue, proposal_id: ValueId, round: u32, valid_round: i64, chunk_i: usize) -> (Vec<u8>, TMSig) {
         let hdr = PacketProposalChunkHeader {
             chunk_i: chunk_i as u32, proposal_size: proposal.0.len() as u32, round, valid_round, height: BftHeight64(0), proposal_id,
         };
@@ -5274,7 +5278,7 @@ mod tests {
         let mut evict = vec![0u8; 128 << 20];
         let mut evict_sum = 0u64;
 
-        let namespace = [9u8; 32];
+        let namespace = VoteNamespace([9; 32]);
         let keys: Vec<SigningKey> = (0..ROSTER_N).map(|i| { let mut b = [0u8; 32]; b[..8].copy_from_slice(&(i as u64 + 1).to_le_bytes()); SigningKey::from(b) }).collect();
         let roster: Vec<SortedRosterMember> = keys.iter().enumerate().map(|(i, k)| SortedRosterMember {
             pub_key: PubKeyID(VerificationKeyBytes::from(k).into()), stake: 1, cumulative_stake: i as u64 + 1 }).collect();
@@ -5507,7 +5511,7 @@ mod tests {
             keys[0].clone(), roster[0].pub_key, 0, ROSTER_MAX_N,
             ClosureToProposeNewBlock(Arc::new(|| Box::pin(async { None }))),
             ClosureToValidateProposedBlock(Arc::new(|_| Box::pin(async { (TMStatus::Pass, TMStatusReason::None) }))),
-            ClosureToPushDecidedBlock::echo(Vec::new(), [0; 32], false),
+            ClosureToPushDecidedBlock::echo(Vec::new(), VoteNamespace::NIL, false),
             ClosureToUpdatePeers(Arc::new(|_| Box::pin(async {}))),
             ClosureToAccessBft(Arc::new(|_, _| Box::pin(async {}))),
             ClosureToFetchDecidedRound(Arc::new(|_| None)),
@@ -5561,7 +5565,7 @@ mod tests {
             keys[i].clone(), roster[i].pub_key, 0, ROSTER_MAX_N,
             ClosureToProposeNewBlock(Arc::new(move || { let value = proposes.clone(); Box::pin(async move { value }) })),
             ClosureToValidateProposedBlock(Arc::new(|_| Box::pin(async { (TMStatus::Pass, TMStatusReason::None) }))),
-            ClosureToPushDecidedBlock::echo(decided_roster.clone(), [0; 32], false),
+            ClosureToPushDecidedBlock::echo(decided_roster.clone(), VoteNamespace::NIL, false),
             ClosureToUpdatePeers(Arc::new(|_| Box::pin(async {}))),
             ClosureToAccessBft(Arc::new(|_, _| Box::pin(async {}))),
             ClosureToFetchDecidedRound(Arc::new(|_| None)),
@@ -5937,7 +5941,7 @@ mod tests {
         for round in [0u32, 7, 0x7fff_ffff, 0x8000_0007, u32::MAX] {
             let canonical = zcash_primitives::bft::Vote {
                 validator_address: pub_key,
-                value:             zcash_primitives::bft::Blake3Hash(value_id.0),
+                value:             zcash_primitives::bft::BftBlockHash::from(value_id),
                 height:            BftHeight64(11),
                 typ:               true,
                 // Same 32 bits; `to_bytes` keeps the low 31 and sets the top one for a precommit.
@@ -6021,11 +6025,11 @@ mod tests {
     fn engines_either_side_of_the_namespace_flip_do_not_count_each_others_votes() {
         let (keys, roster, proposer, others) = split_finalizers();
         let value = BlockValue((0..2 * PROPOSAL_CHUNK_DATA_SIZE).map(|i| i as u8).collect());
-        let (old_namespace, new_namespace) = ([0u8; 32], [0x46u8; 32]);
+        let (old_namespace, new_namespace) = (VoteNamespace::NIL, VoteNamespace([0x46; 32]));
         let upgraded = [proposer, others[0]];
 
         // The height the engine reaches, and the precommit stake it counted at height 0.
-        let run = |namespace: [u8; 32], strict_quorum: bool, signers: &[([u8; 32], usize)]| -> (u64, u64) {
+        let run = |namespace: VoteNamespace, strict_quorum: bool, signers: &[(VoteNamespace, usize)]| -> (u64, u64) {
             let mut node = split_engine(&keys, &roster, others[2], None);
             node.vote_namespace = namespace;
             node.strict_quorum = strict_quorum;
@@ -6041,10 +6045,10 @@ mod tests {
             let round = node.rounds_data.iter().chain(&node.recent_commit_round_cache).find(|rd| (rd.height, rd.round) == (BftHeight64(0), 0));
             (node.height.0, round.map_or(0, |rd| rd.counts.precommits))
         };
-        let mixed: Vec<([u8; 32], usize)> = (0..4).map(|i| (if upgraded.contains(&i) { new_namespace } else { old_namespace }, i)).collect();
+        let mixed: Vec<(VoteNamespace, usize)> = (0..4).map(|i| (if upgraded.contains(&i) { new_namespace } else { old_namespace }, i)).collect();
         assert_eq!(run(new_namespace, true, &mixed), (0, 2), "the upgraded engine counts only the upgraded finalizers");
         assert_eq!(run(old_namespace, false, &mixed), (0, 2), "the old engine counts only the old finalizers");
-        let all_upgraded: Vec<([u8; 32], usize)> = (0..4).map(|i| (new_namespace, i)).collect();
+        let all_upgraded: Vec<(VoteNamespace, usize)> = (0..4).map(|i| (new_namespace, i)).collect();
         assert_eq!(run(new_namespace, true, &all_upgraded), (1, 4), "a quorum under its own namespace decides");
     }
 
@@ -6261,14 +6265,14 @@ mod tests {
     }
 
     // An engine for any key, on the roster or not: line 49 decides for observers too.
-    fn engine_with_key(key: &SigningKey, roster: &[SortedRosterMember], height: u64, namespace: [u8; 32], strict_quorum: bool) -> TMState {
+    fn engine_with_key(key: &SigningKey, roster: &[SortedRosterMember], height: u64, namespace: VoteNamespace, strict_quorum: bool) -> TMState {
         let decided_roster = roster.to_vec();
         let proposes: Option<BlockValue> = None;
         let mut node = TMState::init(
             key.clone(), PubKeyID(VerificationKeyBytes::from(key).into()), 0, ROSTER_MAX_N,
             ClosureToProposeNewBlock(Arc::new(move || { let value = proposes.clone(); Box::pin(async move { value }) })),
             ClosureToValidateProposedBlock(Arc::new(|_| Box::pin(async { (TMStatus::Pass, TMStatusReason::None) }))),
-            ClosureToPushDecidedBlock::echo(decided_roster.clone(), [0; 32], false),
+            ClosureToPushDecidedBlock::echo(decided_roster.clone(), VoteNamespace::NIL, false),
             ClosureToUpdatePeers(Arc::new(|_| Box::pin(async {}))),
             ClosureToAccessBft(Arc::new(|_, _| Box::pin(async {}))),
             ClosureToFetchDecidedRound(Arc::new(|_| None)),
@@ -6280,7 +6284,7 @@ mod tests {
         node
     }
 
-    fn signed_chunk(key: &SigningKey, namespace: &[u8; 32], proposal: &BlockValue, proposal_id: ValueId, height: u64, round: u32, valid_round: i64, chunk_i: usize) -> (Vec<u8>, TMSig) {
+    fn signed_chunk(key: &SigningKey, namespace: &VoteNamespace, proposal: &BlockValue, proposal_id: ValueId, height: u64, round: u32, valid_round: i64, chunk_i: usize) -> (Vec<u8>, TMSig) {
         let hdr = PacketProposalChunkHeader {
             chunk_i: chunk_i as u32, proposal_size: proposal.0.len() as u32, round, valid_round, height: BftHeight64(height), proposal_id,
         };
@@ -6296,7 +6300,7 @@ mod tests {
     // Late-round re-proposals exercise recovery of the signed valid round on a database read.
     fn recent_decisions(keys: &[SigningKey], roster: &[SortedRosterMember], limit: usize, count: u64) -> (TMState, Vec<RoundData>) {
         let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
-        let mut node = engine_with_key(&keys[0], roster, 0, [0; 32], false);
+        let mut node = engine_with_key(&keys[0], roster, 0, VoteNamespace::NIL, false);
         node.recent_commit_round_cache_limit = limit;
         let mut stored = Vec::new();
         for height in 0..count {
@@ -6306,13 +6310,13 @@ mod tests {
             let value = BlockValue(vec![height as u8; PROPOSAL_CHUNK_DATA_SIZE + 1]);
             let id = value.id_from_value(&node.hash_keys);
             for chunk_i in 0..value.chunks_n() {
-                let (data, sig) = signed_chunk(&keys[proposer], &[0; 32], &value, id, height, round, valid_round, chunk_i);
+                let (data, sig) = signed_chunk(&keys[proposer], &VoteNamespace::NIL, &value, id, height, round, valid_round, chunk_i);
                 assert_eq!(node.check_and_incorporate_msg(BftHeight64(height), round, chunk_i, id, valid_round, roster, proposer,
                     PACKET_TYPE_PROPOSAL_CHUNK, &data, sig), TMStatus::Pass);
             }
             for voter in 0..roster.len() {
                 let data = make_vote_sign_datas(roster[voter].pub_key, true, BftHeight64(height), round, id)[1];
-                let sig = TMSig(sign_with_namespace(&keys[voter], &data, &[0; 32]));
+                let sig = TMSig(sign_with_namespace(&keys[voter], &data, &VoteNamespace::NIL));
                 node.check_and_incorporate_msg(BftHeight64(height), round, 0, id, -2, roster, voter, PACKET_TYPE_PRECOMMIT_SIGNATURES, &data, sig);
             }
             rt.block_on(node.bft_update(&mut roster.to_vec()));
@@ -6354,14 +6358,14 @@ mod tests {
         let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
         let mut engine_roster = roster.to_vec();
 
-        let behind = HostTip { height: BftHeight64(3), certificate: round_data_to_fat_pointer(&stored[3], &roster), next_roster: roster.to_vec(), next_vote_namespace: [0; 32], next_strict_quorum: false };
+        let behind = HostTip { height: BftHeight64(3), certificate: round_data_to_fat_pointer(&stored[3], &roster), next_roster: roster.to_vec(), next_vote_namespace: VoteNamespace::NIL, next_strict_quorum: false };
         node.read_tip_closure = ClosureToReadDecidedTip(Arc::new(move |_| Some(behind.clone())));
         rt.block_on(node.take_decided_tip(&mut engine_roster));
         assert_eq!((node.height, node.recent_commit_round_cache.len()), (BftHeight64(7), 7), "a tip below the engine moves nothing");
 
         // The host decided up to 6 the same way; its tip is 6, so the engine at 7 is level and
         // jumps to 7 again, keeping only 6's round.
-        let tip = HostTip { height: BftHeight64(6), certificate: round_data_to_fat_pointer(&stored[6], &roster), next_roster: roster.to_vec(), next_vote_namespace: [0; 32], next_strict_quorum: false };
+        let tip = HostTip { height: BftHeight64(6), certificate: round_data_to_fat_pointer(&stored[6], &roster), next_roster: roster.to_vec(), next_vote_namespace: VoteNamespace::NIL, next_strict_quorum: false };
         node.height = BftHeight64(6);
         node.read_tip_closure = ClosureToReadDecidedTip(Arc::new(move |_| Some(tip.clone())));
         rt.block_on(node.take_decided_tip(&mut engine_roster));
@@ -6446,7 +6450,7 @@ mod tests {
         }));
         let mut engine_roster = roster.to_vec();
         let tip_at = |height: usize| HostTip {
-            height: BftHeight64(height as u64), certificate: round_data_to_fat_pointer(&stored[height], &roster), next_roster: roster.to_vec(), next_vote_namespace: [0; 32], next_strict_quorum: false,
+            height: BftHeight64(height as u64), certificate: round_data_to_fat_pointer(&stored[height], &roster), next_roster: roster.to_vec(), next_vote_namespace: VoteNamespace::NIL, next_strict_quorum: false,
         };
         let deciding = |node: &mut TMState, height: u64| {
             node.height = BftHeight64(height);
@@ -6479,7 +6483,7 @@ mod tests {
     fn recent_decided_round_startup_uses_the_last_height_of_a_nonzero_run() {
         let (keys, roster) = sim_finalizers(4);
         let (_, stored) = recent_decisions(&keys, &roster, 3, 7);
-        let mut node = engine_with_key(&keys[0], &roster, 0, [0; 32], false);
+        let mut node = engine_with_key(&keys[0], &roster, 0, VoteNamespace::NIL, false);
         node.recent_commit_round_cache_limit = 2;
         let startup = stored[2..].to_vec();
         node.height = startup_height(&startup);
@@ -6499,7 +6503,7 @@ mod tests {
     fn recent_decided_round_fetch_memo_bounds_reads_and_retries_misses() {
         use std::sync::atomic::{AtomicUsize, Ordering};
         let (keys, roster) = sim_finalizers(4);
-        let mut node = engine_with_key(&keys[0], &roster, 100, [0; 32], false);
+        let mut node = engine_with_key(&keys[0], &roster, 100, VoteNamespace::NIL, false);
         let reads = Arc::new(AtomicUsize::new(0));
         let calls = reads.clone();
         node.fetch_decided_round_closure = ClosureToFetchDecidedRound(Arc::new(move |height| {
@@ -6538,7 +6542,7 @@ mod tests {
                 calls.fetch_add(1, Ordering::Relaxed);
                 if available { stored.get(height.index()).cloned() } else { None }
             }));
-            let mut behind = engine_with_key(&keys[1], &roster, 0, [0; 32], false);
+            let mut behind = engine_with_key(&keys[1], &roster, 0, VoteNamespace::NIL, false);
             rt.block_on(behind.start_round(&roster, zebra_debug_time::instant_now(), 0));
             let (mut ahead_peer, mut behind_peer) = (Peer::default(), Peer::default());
             for tick in 0..100 {
@@ -6608,7 +6612,7 @@ mod tests {
             let mut stored = Vec::new();
             let mut cases = Vec::new();
             for height in 0..decisions_n {
-                let namespace = if rng.random_bool(0.25) { [0; 32] } else { let mut ns = [0u8; 32]; rng.fill_bytes(&mut ns); ns };
+                let namespace = if rng.random_bool(0.25) { VoteNamespace::NIL } else { let mut ns = [0u8; 32]; rng.fill_bytes(&mut ns); VoteNamespace(ns) };
                 let strict_quorum = rng.random_bool(0.5);
                 let round: u32 = if rng.random_bool(0.25) { 0 } else { rng.random_range(1..40) };
                 let valid_round: i64 = if round == 0 || rng.random_bool(0.25) { -1 } else { rng.random_range(0..round as i64) };
@@ -6670,7 +6674,7 @@ mod tests {
             }
 
             // After a restart, from storage, as `entry_point` takes it in.
-            let mut restarted = engine_with_key(&keys[me], &roster, decisions_n, [0; 32], false);
+            let mut restarted = engine_with_key(&keys[me], &roster, decisions_n, VoteNamespace::NIL, false);
             restarted.ingest_decided_rounds(stored);
             for (height, (case, _, _, expected, _)) in cases.iter().enumerate() {
                 assert_eq!(restarted.recent_commit_round_cache[height].proposal_valid_round, *expected, "restored; {case}");
@@ -6914,13 +6918,13 @@ mod tests {
 
     fn sim_vote(keys: &[SigningKey], roster: &[SortedRosterMember], round: u32, is_precommit: bool, signer: usize, value_id: ValueId) -> SimItem {
         let data = make_vote_sign_datas(roster[signer].pub_key, is_precommit, BftHeight64(0), round, value_id)[(value_id != ValueId::NIL) as usize].to_vec();
-        let sig = TMSig(sign_with_namespace(&keys[signer], &data, &[0; 32]));
+        let sig = TMSig(sign_with_namespace(&keys[signer], &data, &VoteNamespace::NIL));
         SimItem { round, chunk_i: 0, value_id, valid_round: -2, signer, packet_type: PACKET_TYPE_PREVOTE_SIGNATURES + is_precommit as u8, data, sig }
     }
 
     fn sim_chunks(keys: &[SigningKey], proposer: usize, value: &BlockValue, value_id: ValueId, round: u32, valid_round: i64) -> Vec<SimItem> {
         (0..value.chunks_n()).map(|chunk_i| {
-            let (data, sig) = chunk_msg(&keys[proposer], &[0; 32], value, value_id, round, valid_round, chunk_i);
+            let (data, sig) = chunk_msg(&keys[proposer], &VoteNamespace::NIL, value, value_id, round, valid_round, chunk_i);
             SimItem { round, chunk_i, value_id, valid_round, signer: proposer, packet_type: PACKET_TYPE_PROPOSAL_CHUNK, data, sig }
         }).collect()
     }
@@ -7306,7 +7310,7 @@ mod tests {
                 Box::pin(async move { Some(value) })
             })),
             ClosureToValidateProposedBlock(Arc::new(|_| Box::pin(async { (TMStatus::Pass, TMStatusReason::None) }))),
-            ClosureToPushDecidedBlock::echo(decided_roster.clone(), [0; 32], strict_quorum),
+            ClosureToPushDecidedBlock::echo(decided_roster.clone(), VoteNamespace::NIL, strict_quorum),
             ClosureToUpdatePeers(Arc::new(|_| Box::pin(async {}))),
             ClosureToAccessBft(Arc::new(|_, _| Box::pin(async {}))),
             ClosureToFetchDecidedRound(Arc::new(|_| None)),
@@ -7460,7 +7464,7 @@ mod tests {
             let height = u64::from_le_bytes(fat_pointer.vote_for_block_without_finalizer_public_key[32..40].try_into().unwrap());
             decisions.lock().unwrap().decided.push((height, block.id_from_value(&HashKeys::default())));
             let roster = decided_roster.clone();
-            Box::pin(async move { HostTip { height: BftHeight64(height), certificate: fat_pointer, next_roster: roster, next_vote_namespace: [0; 32], next_strict_quorum: strict_quorum } })
+            Box::pin(async move { HostTip { height: BftHeight64(height), certificate: fat_pointer, next_roster: roster, next_vote_namespace: VoteNamespace::NIL, next_strict_quorum: strict_quorum } })
         }));
         let records = Arc::clone(store);
         node.write_wal_closure = ClosureToWriteWal(Arc::new(move |height, record| {

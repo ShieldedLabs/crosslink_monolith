@@ -223,7 +223,7 @@ impl SlashForkConfig {
 /// ## Versioning
 ///
 /// The serialized form is consensus-critical (it is blake3-hashed, and that hash
-/// is the value finalizers sign — see [Blake3Hash] and [Vote]). New fields are
+/// is the value finalizers sign — see [BftBlockHash] and [Vote]). New fields are
 /// therefore gated on [version]: `version >= 2` blocks serialize the [slashforks]
 /// and [do_not_include_until_bc_height] tail, while earlier versions serialize
 /// byte-for-byte as before, leaving their hashes and signatures unchanged.
@@ -428,18 +428,18 @@ impl BftBlock {
 
     /// Hash for the block
     /// ([BftBlock::hash]).
-    pub fn blake3_hash(&self) -> Blake3Hash {
+    pub fn blake3_hash(&self) -> BftBlockHash {
         self.into()
     }
 
     /// Just the hash of the previous block, which identifies it but does not provide any
     /// guarantees. Consider using the [`previous_block_fat_ptr`] instead
-    pub fn previous_block_hash(&self) -> Blake3Hash {
+    pub fn previous_block_hash(&self) -> BftBlockHash {
         self.previous_block_fat_ptr.points_at_block_hash()
     }
 }
 
-impl<'a> From<&'a BftBlock> for Blake3Hash {
+impl<'a> From<&'a BftBlock> for BftBlockHash {
     fn from(block: &'a BftBlock) -> Self {
         let mut hasher = HashKeys::default().value_id.hasher();
         block
@@ -723,23 +723,63 @@ const _: () = assert!(
 /// minting resumes only once certificates are both fresh and arriving.
 pub const FINALITY_LIVENESS_ALLOWANCE: u64 = 3;
 
-/// A BLAKE3 hash. Its JSON is the hex string its Display prints, in stored order; the 32-number
-/// array it was serialized as before still parses.
+/// A BFT block's hash: keyed BLAKE3 under [HashKeys]' `value_id` key over the block's
+/// serialization, the value finalizers vote for. Tenderlink calls the same bytes a `ValueId`, and
+/// converts with `From` both ways. Its JSON is the hex string its Display prints, in stored order;
+/// the 32-number array it was serialized as before still parses.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Copy, Hash)]
-pub struct Blake3Hash(pub [u8; 32]);
+pub struct BftBlockHash(pub [u8; 32]);
 
-impl serde::Serialize for Blake3Hash {
+/// The domain separator a BFT height's votes and proposal chunks are signed under: a cumulative
+/// BLAKE3 hash of the slashforks in effect at that height, and of the strict-quorum rule where it
+/// applies. Its bytes are appended to what is signed, except [VoteNamespace::NIL], which appends
+/// nothing, so a height with neither signs exactly as before vote namespacing. It is computed for
+/// each height and never stored or sent.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct VoteNamespace(pub [u8; 32]);
+
+impl VoteNamespace {
+    /// No slashfork and no strict quorum: votes sign their bytes alone.
+    pub const NIL: Self = Self([0; 32]);
+}
+
+impl std::fmt::Display for VoteNamespace {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        for &b in self.0.iter() {
+            write!(f, "{:02x}", b)?;
+        }
+        Ok(())
+    }
+}
+
+impl std::fmt::Debug for VoteNamespace {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        std::fmt::Display::fmt(self, f)
+    }
+}
+
+impl AsRef<[u8]> for VoteNamespace {
+    fn as_ref(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+/// The name [BftBlockHash] had before it said what the hash is of.
+#[deprecated(note = "renamed to BftBlockHash")]
+pub type Blake3Hash = BftBlockHash;
+
+impl serde::Serialize for BftBlockHash {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         serialize_hex32(&self.0, false, serializer)
     }
 }
-impl<'de> serde::Deserialize<'de> for Blake3Hash {
+impl<'de> serde::Deserialize<'de> for BftBlockHash {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         deserialize_hex32_or_array(deserializer, false).map(Self)
     }
 }
 
-impl std::fmt::Display for Blake3Hash {
+impl std::fmt::Display for BftBlockHash {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         for &b in self.0.iter() {
             write!(f, "{:02x}", b)?;
@@ -748,7 +788,7 @@ impl std::fmt::Display for Blake3Hash {
     }
 }
 
-impl std::fmt::Debug for Blake3Hash {
+impl std::fmt::Debug for BftBlockHash {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         for &b in self.0.iter() {
             write!(f, "{:02x}", b)?;
@@ -757,8 +797,8 @@ impl std::fmt::Debug for Blake3Hash {
     }
 }
 
-impl Blake3Hash {
-// impl ZcashSerialize for Blake3Hash {
+impl BftBlockHash {
+// impl ZcashSerialize for BftBlockHash {
     #[allow(clippy::unwrap_in_result)]
     pub fn zcash_serialize<W: std::io::Write>(&self, mut writer: W) -> Result<(), std::io::Error> {
         writer.write_all(&self.0)?;
@@ -766,9 +806,9 @@ impl Blake3Hash {
     }
 // }
 
-// impl ZcashDeserialize for Blake3Hash {
+// impl ZcashDeserialize for BftBlockHash {
     pub fn zcash_deserialize<R: std::io::Read>(mut reader: R) -> Result<Self, std::io::Error> { // SerializationError> {
-        let mut hash = Blake3Hash([0;32]);
+        let mut hash = BftBlockHash([0;32]);
         reader.read_exact(&mut hash.0)?;
         Ok(hash)
     }
@@ -1041,13 +1081,13 @@ impl TMSig {
     /// (a cumulative hash of the slashforks in effect) is appended to `signed_data`
     /// before verifying. A nil namespace (`[0; 32]`) appends nothing, so signatures
     /// made without namespacing verify byte-for-byte as before — backwards compatible.
-    pub fn verify_with_namespace(&self, pub_key: PubKeyID, signed_data: &[u8], namespace: &[u8; 32]) -> Result<(), (ed25519_zebra::Error, &str)> {
-        if *namespace == [0u8; 32] {
+    pub fn verify_with_namespace(&self, pub_key: PubKeyID, signed_data: &[u8], namespace: &VoteNamespace) -> Result<(), (ed25519_zebra::Error, &str)> {
+        if *namespace == VoteNamespace::NIL {
             self.verify(pub_key, signed_data)
         } else {
             let mut buf = Vec::with_capacity(signed_data.len() + 32);
             buf.extend_from_slice(signed_data);
-            buf.extend_from_slice(namespace);
+            buf.extend_from_slice(&namespace.0);
             self.verify(pub_key, &buf)
         }
     }
@@ -1442,7 +1482,7 @@ impl FatPointerToBftBlock {
         Some(pointer)
     }
 
-    pub fn from_parts(bft_block_hash: Blake3Hash, height: BftHeight64, round: u32, signatures: &[FatPointerSignature]) -> Self {
+    pub fn from_parts(bft_block_hash: BftBlockHash, height: BftHeight64, round: u32, signatures: &[FatPointerSignature]) -> Self {
         let mut vote_for_block_without_finalizer_public_key = [0_u8; 76 - 32]; // 76-32 = 44
         vote_for_block_without_finalizer_public_key[..32].copy_from_slice(&bft_block_hash.0);
         vote_for_block_without_finalizer_public_key[32..40].copy_from_slice(&height.0.to_le_bytes());
@@ -1483,7 +1523,7 @@ impl FatPointerToBftBlock {
         self.signatures.len() <= params.active_roster_max_n
     }
 
-    pub fn validate_signatures(&self, vote_namespace: &[u8; 32]) -> bool {
+    pub fn validate_signatures(&self, vote_namespace: &VoteNamespace) -> bool {
         // Only precommits certify a block. Prevotes for it sign the same bytes with the
         // precommit bit of the round clear, and would otherwise pass as a certificate.
         if !self.get_vote_template().typ {
@@ -1498,19 +1538,19 @@ impl FatPointerToBftBlock {
             // Vote namespacing: these precommit votes were signed over `msg || namespace`
             // (a nil namespace appends nothing), so verify against the same bytes. Mirrors
             // `sign_with_namespace` / `TMSig::verify_with_namespace`.
-            if *vote_namespace == [0u8; 32] {
+            if *vote_namespace == VoteNamespace::NIL {
                 batch.queue((vk_bytes, sig, &msg[..]));
             } else {
                 let mut buf = Vec::with_capacity(msg.len() + 32);
                 buf.extend_from_slice(&msg[..]);
-                buf.extend_from_slice(vote_namespace);
+                buf.extend_from_slice(&vote_namespace.0);
                 batch.queue((vk_bytes, sig, buf.as_slice()));
             }
         }
         batch.verify(rand::thread_rng()).is_ok()
     }
-    pub fn points_at_block_hash(&self) -> Blake3Hash {
-        Blake3Hash(
+    pub fn points_at_block_hash(&self) -> BftBlockHash {
+        BftBlockHash(
             self.vote_for_block_without_finalizer_public_key[0..32]
                 .try_into()
                 .unwrap(),
@@ -1562,7 +1602,7 @@ impl FatPointerToBftBlock {
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Vote {
     pub validator_address: PubKeyID,
-    pub value: Blake3Hash,
+    pub value: BftBlockHash,
     pub height: BftHeight64,
     pub typ: bool, // true is commit
     pub round: i32,
@@ -1606,7 +1646,7 @@ impl Vote {
 
         Vote {
             validator_address: PubKeyID(bytes[0..32].try_into().unwrap()),
-            value: Blake3Hash(value_hash_bytes),
+            value: BftBlockHash(value_hash_bytes),
             height,
             typ,
             round,
@@ -1630,9 +1670,9 @@ pub struct FinalizerRecencyStatus {
 pub struct ConflictingQuorum {
     pub height: BftHeight64,
     /// The block this node decided at `height`.
-    pub stored: Blake3Hash,
+    pub stored: BftBlockHash,
     /// The other block.
-    pub other: Blake3Hash,
+    pub other: BftBlockHash,
     /// Where this node saw the other certificate.
     pub seen_as: alloc::string::String,
     /// Who signed the other block's certificate.
@@ -1967,7 +2007,7 @@ mod tests {
     fn signed_fat_pointer(typ: bool) -> FatPointerToBftBlock {
         let template = Vote {
             validator_address: PubKeyID([0; 32]),
-            value: Blake3Hash([5; 32]),
+            value: BftBlockHash([5; 32]),
             height: BftHeight64(7),
             typ,
             round: 2,
@@ -2002,25 +2042,25 @@ mod tests {
     #[test]
     fn prevotes_do_not_certify_a_block() {
         let precommits = signed_fat_pointer(true);
-        assert_eq!(precommits, FatPointerToBftBlock::from_parts(Blake3Hash([5; 32]), BftHeight64(7), 2, &precommits.signatures));
-        assert!(precommits.validate_signatures(&[0; 32]));
+        assert_eq!(precommits, FatPointerToBftBlock::from_parts(BftBlockHash([5; 32]), BftHeight64(7), 2, &precommits.signatures));
+        assert!(precommits.validate_signatures(&VoteNamespace::NIL));
 
         let prevotes = signed_fat_pointer(false);
         assert_eq!(prevotes.inflate().len(), 3);
-        assert!(!prevotes.validate_signatures(&[0; 32]));
+        assert!(!prevotes.validate_signatures(&VoteNamespace::NIL));
     }
 
-    /// A Blake3Hash's JSON is hex now, and the byte array it was before still reads.
+    /// A BftBlockHash's JSON is hex now, and the byte array it was before still reads.
     #[test]
     fn blake3_hash_json_reads_hex_and_the_old_byte_array() {
-        let hash = Blake3Hash(std::array::from_fn(|i| i as u8));
+        let hash = BftBlockHash(std::array::from_fn(|i| i as u8));
         let hex = serde_json::to_string(&hash).unwrap();
         assert_eq!(hex, r#""000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f""#);
         let array = serde_json::to_string(&hash.0).unwrap();
-        assert_eq!(serde_json::from_str::<Blake3Hash>(&hex).unwrap(), hash);
-        assert_eq!(serde_json::from_str::<Blake3Hash>(&array).unwrap(), hash);
+        assert_eq!(serde_json::from_str::<BftBlockHash>(&hex).unwrap(), hash);
+        assert_eq!(serde_json::from_str::<BftBlockHash>(&array).unwrap(), hash);
         for bad in [r#""0001""#, "[0,1]", &format!("[{}]", ["7"; 33].join(",")), "[256]", "1"] {
-            assert!(serde_json::from_str::<Blake3Hash>(bad).is_err(), "{bad} should not parse");
+            assert!(serde_json::from_str::<BftBlockHash>(bad).is_err(), "{bad} should not parse");
         }
     }
 }
