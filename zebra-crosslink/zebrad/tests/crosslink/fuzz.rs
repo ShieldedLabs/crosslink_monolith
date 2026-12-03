@@ -1916,18 +1916,17 @@ impl EngineFuzz {
         let finalizers = self.scene.finalizers;
         let mut cast: Vec<(u16, u64)> = finalizers.iter().flat_map(|&k| [(k, 0), (k, TF_BFT_PRECOMMIT)]).collect();
         let mut ticks = 0;
+        let mut precommitted = false;
         while !cast.is_empty() {
             let (k, bits) = cast.remove(c.below(cast.len()));
             self.tf.push_instr_bft_recv_vote(k, bits | TF_BFT_FOR_NODE_PROPOSAL, self.height, self.round, &[0; 32], 0);
-            if ticks < 4 && c.unusual(48) {
+            precommitted |= bits & TF_BFT_PRECOMMIT != 0;
+            if !precommitted && ticks < 4 && c.unusual(48) {
                 ticks += 1;
                 self.tick();
             }
         }
-        for _ in 0..4 {
-            self.tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
-        }
-        self.round_ticks = 4;
+        self.decision_ticks(0);
         self.snapshot = snapshot;
         self.parent_known = false;
         self.height += 1;
@@ -2049,33 +2048,37 @@ impl EngineFuzz {
             ticks += 1;
             self.tick();
         }
+        // Ticks since the first precommit for the value was delivered, which may already decide.
+        let mut after_precommit: Option<u32> = None;
         while !messages.is_empty() {
             match messages.remove(c.below(messages.len())) {
                 Message::Proposal => {
                     proposed = true;
                     self.tf.push_instr_bft_recv_proposal(proposer, self.height, self.round, -1, 0, &value, 0)
                 }
-                Message::Vote(k, bits) => self.tf.push_instr_bft_recv_vote(k, bits | vote_bits, self.height, self.round, &id, 0),
+                Message::Vote(k, bits) => {
+                    self.tf.push_instr_bft_recv_vote(k, bits | vote_bits, self.height, self.round, &id, 0);
+                    if bits & TF_BFT_PRECOMMIT != 0 && bits & TF_BFT_WRONG_NAMESPACE == 0 {
+                        after_precommit.get_or_insert(0);
+                    }
+                }
                 Message::Other(k, bits, other) => self.tf.push_instr_bft_recv_vote(k, bits, self.height, self.round, &other, 0),
             }
-            if ticks < 6 && room(self, proposed) && c.unusual(48) {
+            if after_precommit.is_none() && ticks < 6 && room(self, proposed) && c.unusual(48) {
                 ticks += 1;
                 self.tick();
             }
             for step in 0..2 {
                 if !dissent[step].is_empty() && step_delivered(&messages, proposed, step) {
                     self.tick();
+                    if let Some(after) = after_precommit.as_mut() {
+                        *after += 1;
+                    }
                     messages.append(&mut dissent[step]);
                 }
             }
         }
-        // A decision waits on the node's answer before the engine starts the next height, and
-        // the last message may arrive after the engine's own precommit: four ticks see both out.
-        // They fall in the next height's first round, so they count against its proposal.
-        for _ in 0..4 {
-            self.tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
-        }
-        self.round_ticks = 4;
+        self.decision_ticks(after_precommit.unwrap_or(0));
         // Without the node's stake there is no quorum, so the decision shows it prevoted and
         // precommitted the proposal.
         if node_needed && self.parent_known {
@@ -2113,6 +2116,26 @@ impl EngineFuzz {
         self.tick();
         self.tick();
         self.tick();
+    }
+
+    /// The ticks that see a decision out, once the last vote is in, given `after_precommit`: the ticks
+    /// already pushed since the first precommit for the value. The engine applies its rules on a
+    /// tick, and what one rule does satisfies another only on the next: the node's prevote once its
+    /// validation of the proposal is back, its precommit on the prevote quorum, the decision on the
+    /// precommit quorum, then taking the decided tip the node published (the harness settles the
+    /// node before each tick) and entering the next height. Four ticks after the first precommit see
+    /// it out; as few as two can, which leaves the rest counting against the next height's first
+    /// round, as `round_ticks`. No random tick falls after the first precommit, so none lands, unseen,
+    /// after the decision: under the published-tip model the engine enters the next height as soon
+    /// as it has decided, and a tick the writer took for this height's would run out the next one's
+    /// proposal timeout instead.
+    fn decision_ticks(&mut self, after_precommit: u32) {
+        const DECIDED_WITHIN: u32 = 4;
+        const DECIDED_AFTER_AT_LEAST: u32 = 2;
+        for _ in after_precommit..DECIDED_WITHIN {
+            self.tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+        }
+        self.round_ticks = after_precommit.max(DECIDED_WITHIN) - DECIDED_AFTER_AT_LEAST;
     }
 
     /// Locks the node on a value and decides it in a later round, through the valid-round rules.
@@ -2168,10 +2191,7 @@ impl EngineFuzz {
             self.votes(TF_BFT_PRECOMMIT, &id);
             break;
         }
-        for _ in 0..4 {
-            self.tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
-        }
-        self.round_ticks = 4;
+        self.decision_ticks(0);
         self.decided(&block, snapshot);
     }
 }
