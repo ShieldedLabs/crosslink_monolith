@@ -2763,33 +2763,70 @@ async fn bft_deliver(k: u64, packets: Vec<Vec<u8>>) -> (bool, String) {
     }
 }
 
-/// Returns once the engine has run the loop passes that take in, read and act on whatever reached
-/// it before the call, then records what the node sent. The bound is for an engine that has
-/// stopped; a running one passes in milliseconds. The passes are woken rather than waited for:
-/// the engine ticks by the test's clock, so an early pass only moves packets sooner.
+/// Returns once the engine and the node have done all they will with what reached the engine, then
+/// records what the node sent. Settled is: the engine has run the loop passes that take in, read and
+/// act on what reached it before the call; the node has answered every request the engine made of it
+/// (a proposal, a validation, a decision to store and publish), so nothing waits on the sync thread;
+/// and one more pass then changes nothing the harness can see (the engine's height, round and step,
+/// the decided chain, what the node sent). Whatever the outcome (a decision stored, refused or never
+/// taken up), that comes in a few passes, so a test never waits out the bound to learn it.
+///
+/// The engine takes a published decided tip only on a tick, which only ADVANCE_TIME brings while it
+/// runs: so the node has published the tip before the clock moves, and the tick takes it.
 ///
 /// A decision the node has parked (its status names the height) ends the wait at once: the engine
 /// waits on the node's answer to it, which the node gives only once the decision's snapshot is
-/// back, so no pass will come until a later instruction brings it.
+/// back, so no pass will come until a later instruction brings it. The bound is for an engine or a
+/// sync thread that has stopped.
 async fn bft_settle() -> Result<(), String> {
     use std::sync::atomic::Ordering;
-    let start = tenderlink::LOOP_PASSES.load(Ordering::Acquire);
-    let waited = tokio::time::timeout(NODE_ANSWER_WAIT, async {
-        loop {
+    let passes = || tenderlink::LOOP_PASSES.load(Ordering::Acquire);
+    let parked = || zebra_state::new_network::bft::bft_recency_status().parked_decision_height;
+    let seen = || {
+        record_bft_sent();
+        let view = tenderlink::engine_view().map(|view| (view.height, view.round, view.step));
+        let decided = zebra_state::new_network::bft::bft_chain().read().unwrap().blocks.len();
+        (view, decided, TEST_BFT_SENT.lock().unwrap().len())
+    };
+    let parked_error = |height| {
+        format!("the BFT engine waits on the node, which holds back its decision at height {height} until that decision's snapshot is back")
+    };
+    // Wakes the engine and waits for it to finish a pass begun after `from` passes had run, or for
+    // the node to park a decision, while which the engine runs no pass.
+    let pass_after = |from: u64| async move {
+        while tenderlink::LOOP_PASSES.load(Ordering::Acquire) <= from {
             if let Some(height) = zebra_state::new_network::bft::bft_recency_status().parked_decision_height {
-                return Err(format!("the BFT engine waits on the node, which holds back its decision at height {height} until that decision's snapshot is back"));
-            }
-            if tenderlink::LOOP_PASSES.load(Ordering::Acquire) >= start + 3 {
-                return Ok(());
+                return Err(height);
             }
             tenderlink::wake_engine();
             tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        Ok(())
+    };
+    let start = passes();
+    let waited = tokio::time::timeout(NODE_ANSWER_WAIT, async {
+        pass_after(start + 2).await.map_err(parked_error)?;
+        loop {
+            if let Some(height) = parked() {
+                return Err(parked_error(height));
+            }
+            if zebra_state::new_network::bft::bft_requests_in_flight() > 0 {
+                zebra_state::new_network::wake_sync_loop_now();
+                tenderlink::wake_engine();
+                tokio::time::sleep(Duration::from_millis(1)).await;
+                continue;
+            }
+            let before = seen();
+            pass_after(passes()).await.map_err(parked_error)?;
+            if zebra_state::new_network::bft::bft_requests_in_flight() == 0 && seen() == before {
+                return Ok(());
+            }
         }
     })
     .await;
     let settled = match waited {
         Ok(settled) => settled,
-        Err(_) => Err(format!("the BFT engine ran no loop passes within {NODE_ANSWER_WAIT:?}")),
+        Err(_) => Err(format!("the BFT engine and the node did not settle within {NODE_ANSWER_WAIT:?}")),
     };
     let _ = bft_engine_view();
     record_bft_sent();
