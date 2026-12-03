@@ -587,9 +587,35 @@ pub enum BftRequest {
 }
 
 fn send_request(request: BftRequest) -> bool {
-    match super::SYNC_WAKE_SENDER.get() {
+    // Counted before it is sent, so the handler cannot take it off first.
+    BFT_REQUESTS_IN_FLIGHT.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+    let sent = match super::SYNC_WAKE_SENDER.get() {
         Some(tx) => tx.send(super::SyncWake::Bft(request)).is_ok(),
         None => false,
+    };
+    if !sent {
+        BFT_REQUESTS_IN_FLIGHT.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+    }
+    sent
+}
+
+/// Requests tenderlink has sent the sync thread that the thread has not finished handling: a
+/// proposal or validation it waits on, a decision whose row and tip are still to be written.
+static BFT_REQUESTS_IN_FLIGHT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// How many requests tenderlink has sent the sync thread that it has not finished handling. At
+/// zero the node has answered everything the engine asked of it, so what the engine does next
+/// depends on the engine alone: a test waits for zero before it moves the clock on.
+pub fn bft_requests_in_flight() -> u32 {
+    BFT_REQUESTS_IN_FLIGHT.load(std::sync::atomic::Ordering::Acquire)
+}
+
+/// Takes a request off [`BFT_REQUESTS_IN_FLIGHT`] when its handling ends, by any return.
+struct RequestHandled;
+
+impl Drop for RequestHandled {
+    fn drop(&mut self) {
+        BFT_REQUESTS_IN_FLIGHT.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
     }
 }
 
@@ -2125,6 +2151,7 @@ impl BftRunner {
 
     /// Serves one of tenderlink's requests, on the sync thread (see `SyncWakes`).
     pub(super) fn handle(&mut self, request: BftRequest, read_state: &ReadState, block_writer: &mut WriteBlockWorkerTask) {
+        let _handled = RequestHandled;
         match request {
             BftRequest::Propose { reply } => {
                 let _ = reply.send(if bft_is_dropped() { None } else { self.propose(read_state) });
