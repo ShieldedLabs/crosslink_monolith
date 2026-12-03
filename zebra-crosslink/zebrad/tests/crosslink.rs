@@ -5736,6 +5736,53 @@ fn crosslink_bft_own_candidate_conflicting_with_a_stored_decision_warns_and_keep
     test_bytes(tf.write_to_bytes());
 }
 
+/// Imports heights 1 to 3; with `fail_first_write`, height 1's row cannot be written the first
+/// time. Then heights 1 and 2 are refused: 1 because nothing is applied unless its row is written,
+/// 2 because it cannot follow a height not decided. Importing all three again takes them. After a
+/// restart the node restores all three from disk, with no row missing below the tip.
+fn decision_row_write_failure_scene(test_name: &'static str, fail_first_write: bool) {
+    set_test_name(test_name);
+    let mut tf = TF::new(&BFT_ROUNDS_PARAMETERS);
+    let scene = bft_rounds_scene(&mut tf, &[false]);
+    tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+    let decided = bft_rounds_decisions(&scene, 20, 3);
+
+    if fail_first_write {
+        tf.push_instr_bft_fail_decision_writes(1, 0);
+        push_scene_decision(&mut tf, &decided[0], SHOULD_FAIL);
+        tf.push_instr_expect_pos_chain_length(1, 0);
+        push_scene_decision(&mut tf, &decided[1], SHOULD_FAIL);
+        tf.push_instr_expect_pos_chain_length(1, 0);
+    }
+    for decision in &decided {
+        push_scene_decision(&mut tf, decision, 0);
+    }
+    tf.push_instr_expect_pos_chain_length(4, 0);
+    tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+    tf.push_instr_expect_bft_step(4, 0, None, 0);
+
+    tf.push_instr_restart(false);
+    tf.push_instr_expect_pos_chain_length(4, 0);
+    tf.push_instr_expect_bft_dropped(false, None, 0);
+    tf.push_instr_expect_node_alive(0);
+
+    test_bytes(tf.write_to_bytes());
+}
+
+/// A decision whose row cannot be written is not applied: it is refused, the chain in memory
+/// stays at the height on disk, and the height is taken when it comes again. Applied anyway, it
+/// would show peers, the RPC and the GUI a height missing from disk, and leave a gap in the stored
+/// rows below the heights decided after it.
+#[test]
+fn crosslink_bft_decision_whose_row_fails_to_write_is_not_applied() {
+    decision_row_write_failure_scene(function_name!(), true);
+}
+
+#[test]
+fn crosslink_bft_decision_whose_row_fails_to_write_is_not_applied_control() {
+    decision_row_write_failure_scene(function_name!(), false);
+}
+
 /// A decision this node's tenderlink hands over that this node's block rules refuse is not stored,
 /// and the node keeps running: tenderlink waits at that height until it is decided from peers.
 /// (Before step 3 of the decided-tip plan the node panicked here.) The candidate's previous-block

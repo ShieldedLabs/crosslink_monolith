@@ -1609,6 +1609,20 @@ pub fn push_candidate(block: BftBlock, fat_pointer: FatPointerToBftBlock, propos
 /// tenderlink can read the tip's round back (`fetch_decided_round`) once it takes the tip.
 const ASSUME_TIP_PUBLISHED_AFTER_ROW: () = ();
 
+/// Assumption, kept by `store_decision`: a decision's row is written before the decision is
+/// applied, and a height is admitted only on the height below it, so the stored rows are heights
+/// 0 to the tip with no gap, and nothing the chain in memory shows (to the RPC, the GUI or peers'
+/// `BFT_STATUS`) is missing from disk.
+const ASSUME_ROW_BEFORE_APPLY: () = ();
+
+/// Decision row writes still to fail, for the test format's `BFT_FAIL_DECISION_WRITES`.
+static FAILING_DECISION_WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Makes the next `count` decision row writes fail, as a full or failing disk would.
+pub fn fail_decision_writes(count: u64) {
+    FAILING_DECISION_WRITES.store(count, std::sync::atomic::Ordering::SeqCst);
+}
+
 /// Assumption: only the sync thread writes `BFT_CHAIN` and the chain state, so what `store_decision` reads
 /// from them before taking the chain lock (the snapshot, the stakes) still holds under it.
 const ASSUME_SYNC_THREAD_SOLE_WRITER: () = ();
@@ -2556,9 +2570,10 @@ impl BftRunner {
     /// Every decision this node stores comes through here: tenderlink's own, one fetched from a
     /// peer, one supplied from outside, or one it stored before it restarted. Its source sets
     /// which checks it gets and how some outcomes are answered (`Admission`); they run as one
-    /// pipeline, and nothing is written until they pass. Then it is applied to the chain in one
-    /// step (`apply_decision`), written, and its tip published. Its snapshot
-    /// is not finalized here: a decision only moves the final snapshot (FINALITY.md §4.3). Only an
+    /// pipeline, and nothing is written until they pass. Then its row is written, it is applied to
+    /// the chain in one step (`apply_decision`), and its tip published. A row that cannot be
+    /// written refuses the decision with nothing applied; it is taken when it comes again. Its
+    /// snapshot is not finalized here: a decision only moves the final snapshot (FINALITY.md §4.3). Only an
     /// import has a `reply`, answered here whatever happens: `Ok`, or why it was refused.
     /// Tenderlink follows the published tip instead. Tenderlink's own decision can still panic
     /// here on a broken internal invariant; a conflict, block-rule failure or signature failure
@@ -2899,6 +2914,34 @@ impl BftRunner {
             .expect("the block rules passed, and they require the snapshot to be known")
             .height;
         let stakes = stakes_at(block_writer, new_final_hash);
+
+        // The row first, outside the chain lock, so readers never wait on a disk write. A stored
+        // row is the one it was read from. A crash after the row lands, while the snapshot is still
+        // only in the non-finalized state, leaves a row whose snapshot the next run may not hold;
+        // `restore` resumes BFT below that row and decides it again.
+        if source != Source::Stored {
+            use std::sync::atomic::Ordering::SeqCst;
+            let written = if FAILING_DECISION_WRITES.fetch_update(SeqCst, SeqCst, |n| n.checked_sub(1)).is_ok() {
+                Err("a test made this write fail".to_string())
+            } else {
+                block_writer.finalized_state.db
+                    .write_bft_decision(block.height, block, fat_pointer, &proposal_sigs)
+                    .map_err(|err| err.to_string())
+            };
+            if let Err(err) = written {
+                metrics::counter!("state.crosslink.bft_decision_writes_failed").increment(1);
+                tracing::error!(
+                    "could not store BFT decision at height {}: {err}; it is not applied, and is taken when it comes again",
+                    block.height,
+                );
+                let refusal = Refusal::not_yet(format!("BFT height {} could not be stored: {err}", block.height));
+                if let Some(reply) = reply {
+                    let _ = reply.send(Err(refusal.why.clone()));
+                }
+                return Err(refusal);
+            }
+        }
+        let () = ASSUME_ROW_BEFORE_APPLY;
         // Read before the lock, still true under it; so is what was checked above.
         let () = ASSUME_SYNC_THREAD_SOLE_WRITER;
 
@@ -2909,31 +2952,16 @@ impl BftRunner {
                 voted, stakes, Some((new_final_height, new_final_hash)),
             )
         };
+        let () = ASSUME_TIP_PUBLISHED_AFTER_ROW;
+        publish_tip(&tip);
         if source == Source::Stored {
-            // Its row is the one it was read from.
             tracing::debug!("took in the stored BFT decision at height {}", block.height);
-            let () = ASSUME_TIP_PUBLISHED_AFTER_ROW;
-            publish_tip(&tip);
             return Ok(Stored::Decided);
         }
         tracing::info!(
             "Successfully decided BFT block at height {} finalizing {}",
             block.height, tip.final_snapshot.map_or_else(|| "nothing".to_string(), |(_, hash)| hash.to_string()),
         );
-        // The decision is stored after the chain lock is dropped, so readers never wait on a
-        // disk write. A crash before the row lands leaves the BFT chain one height short and
-        // that height is decided again on the next run. A crash after it, while the snapshot is
-        // still only in the non-finalized state, leaves a row whose snapshot the next run may
-        // not hold; `restore` resumes BFT below that row and decides it again.
-        match block_writer.finalized_state.db.write_bft_decision(block.height, block, fat_pointer, &proposal_sigs) {
-            Ok(()) => publish_tip(&tip),
-            // Not published: tenderlink could not read the round back. A later decision publishes
-            // a tip above it.
-            Err(err) => tracing::error!(
-                "could not store BFT decision at height {}: {err}; that height is decided again on the next start",
-                block.height,
-            ),
-        }
         if let Some(reply) = reply {
             let _ = reply.send(Ok(()));
         }
@@ -2959,8 +2987,8 @@ impl BftRunner {
 
         // A tip past the activation height does not mean genesis was stored. Genesis is decided
         // at the start of a tick and the same tick's commit loop can carry the tip past
-        // activation, so a node stopped before the next tick has neither; so does one whose
-        // genesis row failed to write, or lacks row 0, which hides every later row. Genesis is a
+        // activation, so a node stopped before the next tick has neither; so does one that lacks
+        // row 0, which hides every later row. Genesis is a
         // pure function of the headers above h1 (`build_bootstrap_genesis`), so the first tick's
         // `bootstrap` derives the same block this node would have stored, and rows above it are
         // rewritten as catch-up decides them again.
@@ -3049,8 +3077,8 @@ impl BftRunner {
 
     /// Starts tenderlink at the height after the decided tip held in memory, with the newest
     /// decided rounds that can be read back from the store. False, starting nothing, when there is
-    /// no tip or the tip's own round cannot be read back (its row failed to write): a later
-    /// decision publishes a tip that can be.
+    /// no tip or the tip's own round cannot be read back (every applied decision's row was
+    /// written, so only a read that fails): a later decision publishes a tip that can be.
     fn start_from_tip(&mut self, block_writer: &WriteBlockWorkerTask) -> bool {
         let started = {
             let chain = BFT_CHAIN.read().unwrap();

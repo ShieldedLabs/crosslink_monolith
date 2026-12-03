@@ -173,6 +173,7 @@ static TF_INSTR_KIND_STRS: [&str; TFInstr::COUNT as usize] = {
     strs[TFInstr::CLOCK_STEP_DURING as usize] = "CLOCK_STEP_DURING";
     strs[TFInstr::MEMPOOL_LAG as usize] = "MEMPOOL_LAG";
     strs[TFInstr::BFT_PUSH_CANDIDATE as usize] = "BFT_PUSH_CANDIDATE";
+    strs[TFInstr::BFT_FAIL_DECISION_WRITES as usize] = "BFT_FAIL_DECISION_WRITES";
     strs[TFInstr::EXPECT_BFT_CONFLICTS as usize] = "EXPECT_BFT_CONFLICTS";
     strs[TFInstr::RESTART as usize] = "RESTART";
     strs[TFInstr::EXPECT_BFT_RESTORES as usize] = "EXPECT_BFT_RESTORES";
@@ -353,7 +354,9 @@ impl TFInstr {
     /// thread has taken it; what became of it is for the instructions after it to check. Fails
     /// when there is no sync thread to take it.
     pub const BFT_PUSH_CANDIDATE: TFInstrKind = 39;
-    // 40 is reserved for BFT_FAIL_DECISION_WRITES, which is not on this branch yet.
+    /// The node's next `val[0]` writes of a decision's row fail, as a full or failing disk would
+    /// fail them; no data. Passes once set.
+    pub const BFT_FAIL_DECISION_WRITES: TFInstrKind = 40;
     /// Restarts the node: the instructions after it run in a new process, on the same state, with
     /// the same identity (see # Restarts). With `val[0]` 0 the node exits once the sync loop has
     /// settled; with 1 it aborts at once, as a crash does. Both keep what the database committed.
@@ -393,6 +396,7 @@ impl TFInstr {
                 str += &format!("{} - {}, parent: {}", height, block.hash(), block.header.previous_block_hash)
             }
             Some(TestInstr::BftPushCandidate { block, .. }) => str += &format!("{} at BFT height {}", block.blake3_hash(), block.height),
+            Some(TestInstr::BftFailDecisionWrites { count }) => str += &format!("the next {count} decision row write(s)"),
             Some(TestInstr::LoadPoS { block, proposal_sigs, valid_round, .. }) => {
                 match (block.headers.first(), block.headers.last()) {
                     (Some(first), Some(last)) => {
@@ -786,6 +790,11 @@ impl TF {
     pub fn push_instr_load_pos_signed(&mut self, data: &BftBlockAndFatPointerToItWrap, proposal_sigs: &[TMSig], valid_round: i64, flags: u32) {
         let valid_round = u64::try_from(valid_round + 1).expect("a valid round of -1 or more");
         self.push_instr_ex(TFInstr::LOAD_POS, flags, &decision_payload(data, proposal_sigs), [valid_round, 0])
+    }
+
+    /// `BFT_FAIL_DECISION_WRITES`: the node's next `count` decision row writes fail.
+    pub fn push_instr_bft_fail_decision_writes(&mut self, count: u64, flags: u32) {
+        self.push_instr_ex(TFInstr::BFT_FAIL_DECISION_WRITES, flags, &[0; 0], [count, 0])
     }
 
     /// `BFT_PUSH_CANDIDATE`: `data` handed over as the node's own tenderlink hands a decision.
@@ -1441,6 +1450,8 @@ pub(crate) fn tf_read_instr(bytes: &[u8], instr: &TFInstr) -> Option<TestInstr> 
             Some(TestInstr::BftPushCandidate { block, fat_ptr, proposal_sigs })
         }
 
+        TFInstr::BFT_FAIL_DECISION_WRITES => Some(TestInstr::BftFailDecisionWrites { count: instr.val[0] }),
+
         TFInstr::SET_PARAMS => {
             let (bootstrap, staking, _node_config) = params_from_bytes(instr.data_slice(bytes), file_version(bytes))?;
             let active_roster_max_n = match instr.val[1] {
@@ -1617,6 +1628,7 @@ pub(crate) enum TestInstr {
     /// A decided BFT height, with the proposer's chunk signatures and the valid round they cover.
     LoadPoS { block: BftBlock, fat_ptr: FatPointerToBftBlock, proposal_sigs: Vec<TMSig>, valid_round: i64 },
     BftPushCandidate { block: BftBlock, fat_ptr: FatPointerToBftBlock, proposal_sigs: Vec<TMSig> },
+    BftFailDecisionWrites { count: u64 },
     SetParams(ZcashCrosslinkParameters),
     ExpectPoWChainLength(u32),
     ExpectPoSChainLength(u64),
@@ -2017,6 +2029,11 @@ pub(crate) async fn handle_instr(
                 );
             }
         },
+
+        TestInstr::BftFailDecisionWrites { count } => {
+            zebra_state::new_network::bft::fail_decision_writes(count);
+            test_check(flags, true, "BFT_FAIL_DECISION_WRITES");
+        }
 
         TestInstr::BftPushCandidate { block, fat_ptr, proposal_sigs } => {
             let height = block.height;
