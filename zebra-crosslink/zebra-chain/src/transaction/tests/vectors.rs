@@ -472,15 +472,32 @@ fn zip244_txid() -> Result<()> {
 fn zip244_auth_digest() -> Result<()> {
     let _init_guard = zebra_test::init();
 
-    for test in zip0244::TEST_VECTORS.iter() {
+    // Crosslink folds a staking-action digest into every transaction's auth digest, empty when
+    // there is none (zcash_primitives' txid.rs, `combine`), a consensus rule every Crosslink block
+    // was mined under. So no ZIP-244 vector's auth digest is ours, while every txid still is. These
+    // are the vectors' auth digests under that rule, pinned so a change to it shows here.
+    const CROSSLINK_AUTH_DIGESTS: [&str; 10] = [
+        "5217c1451317ac047c98ff53989d22a23294b2bc7c73e079df1ea36c890b6c4d",
+        "21d5ae334a9e0fce990e0518614e8202e7d84197d4afd2b77ff6f1f9217e9770",
+        "074f2e730fad387dfb9dd23f0a9ade2dea297498f30c2a231c0235dac15f7971",
+        "4a9b4ea0401a2828163cb641e690041692c9760b9d8a20cd137b35f95199af1e",
+        "0784d16880fcef06958eb8c90e33c00b1e747c8ddac2ca25c4d2e13b05daeca9",
+        "c9b9082654dbb0c6e704ce41f4eb8c3ba346bfe375346441d52b4733d8cc015e",
+        "159dfb23a3a1ee3cd87f7740d0200fe7fd8f34bc8929b5ec8cc3019c9285e9f8",
+        "e6e54bf2415712e399c64af9e5f8673d2f8fadc763fcc7fc2d0ff7c69153cf54",
+        "cab15997dabe9216a095c6260991c3e9af4f3113f12a27196ee64a221a4fab4f",
+        "4a30e5e0eec05feb5d1f2752c6a12e6af3aecb3980654bb22d5ea57dab44850b",
+    ];
+    assert_eq!(zip0244::TEST_VECTORS.len(), CROSSLINK_AUTH_DIGESTS.len());
+
+    for (test, expected) in zip0244::TEST_VECTORS.iter().zip(CROSSLINK_AUTH_DIGESTS) {
         let transaction = test.tx.zcash_deserialize_into::<Transaction>()?;
-        let auth_digest = transaction.auth_digest();
-        assert_eq!(
-            auth_digest
-                .expect("must have auth_digest since it must be a V5 transaction")
-                .0,
-            test.auth_digest
-        );
+        assert_eq!(transaction.hash().0, test.txid);
+        let auth_digest = transaction
+            .auth_digest()
+            .expect("must have auth_digest since it must be a V5 transaction");
+        assert_ne!(auth_digest.0, test.auth_digest, "ZIP-244's auth digest, without the Crosslink digest");
+        assert_eq!(hex::encode(auth_digest.0), expected);
     }
 
     Ok(())
