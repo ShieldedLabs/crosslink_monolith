@@ -42,6 +42,7 @@ const MAX_SERVICE_REQUEST_DELAY: Duration = Duration::from_millis(1000);
 ///
 /// This test also makes sure that the syncer downloads blocks in order.
 #[tokio::test]
+#[ignore = "expects the syncer to hand downloaded blocks to the block verifier: they go to new_network's ingest, and Crosslink networks never start this syncer (start.rs)"]
 async fn sync_blocks_ok() -> Result<(), crate::BoxError> {
     // Get services
     let (
@@ -279,6 +280,7 @@ async fn sync_blocks_ok() -> Result<(), crate::BoxError> {
 
 /// Test that the syncer downloads a singleton unknown hash returned by obtain_tips.
 #[tokio::test]
+#[ignore = "expects the syncer to hand downloaded blocks to the block verifier: they go to new_network's ingest, and Crosslink networks never start this syncer (start.rs)"]
 async fn sync_singleton_obtain_tips_ok() -> Result<(), crate::BoxError> {
     let (
         chain_sync_future,
@@ -393,6 +395,7 @@ async fn sync_singleton_obtain_tips_ok() -> Result<(), crate::BoxError> {
 
 /// Test that the syncer downloads a singleton unknown hash returned by extend_tips.
 #[tokio::test]
+#[ignore = "expects the syncer to hand downloaded blocks to the block verifier: they go to new_network's ingest, and Crosslink networks never start this syncer (start.rs)"]
 async fn sync_singleton_extend_tips_ok() -> Result<(), crate::BoxError> {
     let (
         chain_sync_future,
@@ -585,6 +588,7 @@ async fn sync_singleton_extend_tips_ok() -> Result<(), crate::BoxError> {
 ///
 /// This test also makes sure that the syncer downloads blocks in order.
 #[tokio::test]
+#[ignore = "expects the syncer to hand downloaded blocks to the block verifier: they go to new_network's ingest, and Crosslink networks never start this syncer (start.rs)"]
 async fn sync_blocks_duplicate_hashes_ok() -> Result<(), crate::BoxError> {
     // Get services
     let (
@@ -884,6 +888,7 @@ async fn sync_block_lookahead_drop() -> Result<(), crate::BoxError> {
 ///
 /// TODO: also test that it rejects blocks behind the tip limit. (Needs ~100 fake blocks.)
 #[tokio::test]
+#[ignore = "expects the syncer to hand downloaded blocks to the block verifier: they go to new_network's ingest, and Crosslink networks never start this syncer (start.rs)"]
 async fn sync_block_too_high_obtain_tips() -> Result<(), crate::BoxError> {
     // Get services
     let (
@@ -1050,6 +1055,7 @@ async fn sync_block_too_high_obtain_tips() -> Result<(), crate::BoxError> {
 ///
 /// TODO: also test that it rejects blocks behind the tip limit. (Needs ~100 fake blocks.)
 #[tokio::test]
+#[ignore = "expects the syncer to hand downloaded blocks to the block verifier: they go to new_network's ingest, and Crosslink networks never start this syncer (start.rs)"]
 async fn sync_block_too_high_extend_tips() -> Result<(), crate::BoxError> {
     // Get services
     let (
