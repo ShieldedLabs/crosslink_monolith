@@ -96,6 +96,14 @@ and this project adheres to [Semantic Versioning](https://semver.org).
   `get_tfl_roster_zec` in favour of `get_tfl_roster_zats`. Signer keys in fat pointers and
   conflicting-quorum evidence stay raw keys
   ([#310](https://github.com/ShieldedLabs/crosslink_monolith/issues/310)).
+- BFT decisions keep the valid round their proposal signatures were made in: the database
+  stores it (format 32, which opens a format 31 database without a resync), and peers that
+  advertise it send it with the decisions they serve, so a node that synced from peers keeps the
+  signatures of re-proposed values. `export-chain` also recovers the valid round of a decision
+  signed before BFT applied the slashfork schedule, and writes a decision whose round it cannot
+  recover with its certificate only, which `import-chain` accepts on a verified quorum. Both were
+  left by #421 and refused on import
+  ([#469](https://github.com/ShieldedLabs/crosslink_monolith/issues/469)).
 - Crosslink's serialized PoW block response cache now defaults to a 32 MiB payload limit,
   configurable with `network_serialized_block_cache_bytes` in `[state]`. Second-chance
   eviction favours reused blocks over one-off requests. Zero disables caching; blocks larger
