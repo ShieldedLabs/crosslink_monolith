@@ -2412,7 +2412,8 @@ fn coverage_edges() -> Vec<u32> {
 
 extern "C" fn write_coverage_at_exit() {
     if let Ok(path) = std::env::var("CROSSLINK_FUZZ_COVERAGE") {
-        let edges = coverage_edges();
+        let mut edges = coverage_edges();
+        edges.extend(zebra_crosslink::test_format::fuzz_state_features());
         let bytes: Vec<u8> = edges.iter().flat_map(|edge| edge.to_le_bytes()).collect();
         let _ = std::fs::write(path, bytes);
     }
@@ -2478,6 +2479,9 @@ enum Verdict {
 /// Seconds a child may run before it is a hang. Every harness wait is bounded at 30 s, so a run
 /// far past its longest normal time is not still working.
 const CHILD_LIMIT_SECS: u64 = 150;
+
+/// The longest a new guided input's passes may take, together, for it to join the corpus.
+const GUIDED_KEEP_SECS: f64 = 10.0;
 
 fn run_child(envs: &[(&str, String)], log: &std::path::Path) -> Verdict {
     let exe = std::env::current_exe().expect("the test binary path");
@@ -2881,9 +2885,14 @@ fn crosslink_fuzz() {
     // learn its edges on this binary.
     struct Corpus {
         entries: Vec<(Vec<u8>, usize)>,
-        // The edges each entry hit in this campaign, by the entries' order.
+        // The edges each entry hit in this campaign, and the seconds its passes took, by the
+        // entries' order.
         entry_edges: Vec<Vec<u32>>,
+        entry_secs: Vec<f64>,
         edges: std::collections::HashSet<u32>,
+        // Edges two runs of one input disagreed on, which thread timing sets: they never make an
+        // input new.
+        variable: std::collections::HashSet<u32>,
         pending: Vec<Vec<u8>>,
         // Inputs with a finding, kept until they pass: a failing run aborts before it writes its
         // edges, so its coverage cannot keep it.
@@ -2902,7 +2911,15 @@ fn crosslink_fuzz() {
         let _ = generate(&mut c);
         c.o.min(choices.len())
     };
-    let corpus = std::sync::Mutex::new(Corpus { entries: Vec::new(), entry_edges: Vec::new(), edges: Default::default(), pending: Vec::new(), failing: Vec::new() });
+    let corpus = std::sync::Mutex::new(Corpus {
+        entries: Vec::new(),
+        entry_edges: Vec::new(),
+        entry_secs: Vec::new(),
+        edges: Default::default(),
+        variable: Default::default(),
+        pending: Vec::new(),
+        failing: Vec::new(),
+    });
     if guided {
         let _ = std::fs::create_dir_all(&corpus_dir);
         let mut files: Vec<PathBuf> = std::fs::read_dir(&corpus_dir)
@@ -2933,6 +2950,7 @@ fn crosslink_fuzz() {
         let coverage_path = dir.join(format!("{name}.cov"));
         std::fs::write(&choices_path, &choices).expect("the choices write");
         let _ = std::fs::remove_file(&coverage_path);
+        let input_start = std::time::Instant::now();
         let clean = run_input(
             &name,
             ("CROSSLINK_FUZZ_CHOICES", choices_path.display().to_string()),
@@ -2940,19 +2958,54 @@ fn crosslink_fuzz() {
             n,
             &[("CROSSLINK_FUZZ_COVERAGE", coverage_path.display().to_string())],
         );
-        let edges = read_coverage(&coverage_path);
+        let secs = input_start.elapsed().as_secs_f64();
+        let mut edges = read_coverage(&coverage_path);
         let _ = std::fs::remove_file(&coverage_path);
-        let _ = std::fs::remove_file(&choices_path);
         let used = used_of(&choices);
-        let mut corpus = corpus.lock().unwrap();
         if !clean {
+            let _ = std::fs::remove_file(&choices_path);
+            let mut corpus = corpus.lock().unwrap();
             let _ = std::fs::write(corpus_dir.join(corpus_file(&choices)), &choices);
             corpus.failing.push(choices);
             return;
         }
-        let before = corpus.edges.len();
+        // An input that seems to reach new edges runs once more, for its coverage alone, and
+        // only the edges both runs hit count: the rest vary with thread timing.
+        let seems_new = {
+            let corpus = corpus.lock().unwrap();
+            edges.iter().any(|edge| !corpus.edges.contains(edge) && !corpus.variable.contains(edge))
+        };
+        if seems_new && !known {
+            let log = dir.join(format!("{name}.calibrate.log"));
+            let _ = run_child(
+                &[
+                    ("CROSSLINK_FUZZ_CHOICES", choices_path.display().to_string()),
+                    ("CROSSLINK_FUZZ_COVERAGE", coverage_path.display().to_string()),
+                    ("CROSSLINK_TEST_TIMINGS", "off".to_string()),
+                ],
+                &log,
+            );
+            let _ = std::fs::remove_file(&log);
+            let again: std::collections::HashSet<u32> = read_coverage(&coverage_path).into_iter().collect();
+            let _ = std::fs::remove_file(&coverage_path);
+            let first: std::collections::HashSet<u32> = edges.iter().copied().collect();
+            let mut corpus = corpus.lock().unwrap();
+            corpus.variable.extend(first.symmetric_difference(&again).copied());
+            edges.retain(|edge| again.contains(edge));
+        }
+        let _ = std::fs::remove_file(&choices_path);
+        let mut corpus = corpus.lock().unwrap();
+        let new = edges.iter().filter(|edge| !corpus.edges.contains(edge) && !corpus.variable.contains(edge)).count();
+        // A slow input is not kept for new edges: what makes one slow is mostly waiting out a bound,
+        // whose code is new to the corpus, and its mutations would be as slow (a corpus of them
+        // once took most of a CI campaign).
+        if !known && secs > GUIDED_KEEP_SECS {
+            if new > 0 {
+                eprintln!("fuzz {name}: {new} new edge(s), but not kept: {secs:.1} s");
+            }
+            return;
+        }
         corpus.edges.extend(edges.iter().copied());
-        let new = corpus.edges.len() - before;
         if new > 0 || known {
             if !known {
                 let _ = std::fs::write(corpus_dir.join(corpus_file(&choices)), &choices);
@@ -2960,6 +3013,7 @@ fn crosslink_fuzz() {
             corpus.entries.push((choices, used));
             let hit = edges.len();
             corpus.entry_edges.push(edges);
+            corpus.entry_secs.push(secs);
             eprintln!(
                 "fuzz {name}: {} edges, {new} new; corpus {} entries, {} edges",
                 hit,
@@ -2994,7 +3048,7 @@ fn crosslink_fuzz() {
     if guided {
         eprintln!("fuzz: corpus {} entries, {} edges, in {}", corpus.entries.len(), corpus.edges.len(), corpus_dir.display());
         if std::env::var("CROSSLINK_FUZZ_DISTILL").map_or(true, |v| v != "0") {
-            distill_corpus(&corpus_dir, &corpus.entries, &corpus.entry_edges, &corpus.pending, &corpus.failing, corpus_file);
+            distill_corpus(&corpus_dir, &corpus.entries, &corpus.entry_edges, &corpus.entry_secs, &corpus.pending, &corpus.failing, corpus_file);
         }
     }
     eprintln!(
@@ -3007,22 +3061,24 @@ fn crosslink_fuzz() {
     assert!(findings.is_empty(), "fuzz findings: {findings:?}");
 }
 
-/// Rewrites the corpus directory to the entries a guided campaign needs: the fewest of this
-/// campaign's entries that together hit every edge any of them hit, picked greedily from the one
-/// that hit most, plus every input with a finding and every entry the campaign ran out of time
-/// before reaching. The rest are deleted. Without it a campaign that runs its corpus first would
-/// spend more of its time on that each run, and edges that vary between runs of one input would
-/// keep adding entries.
+/// Rewrites the corpus directory to the entries a guided campaign needs: of this campaign's
+/// entries, taken fastest first, each that hits an edge none taken before it hit, plus every input
+/// with a finding and every entry the campaign ran out of time before reaching. The rest are
+/// deleted. Fastest first, so a slow entry stays only for edges no faster one reaches (as LibAFL's
+/// minimizer favours fast entries); without it a campaign that runs its corpus first would spend
+/// more of its time on that each run, and edges that vary between runs of one input would keep
+/// adding entries.
 fn distill_corpus(
     corpus_dir: &std::path::Path,
     entries: &[(Vec<u8>, usize)],
     entry_edges: &[Vec<u32>],
+    entry_secs: &[f64],
     pending: &[Vec<u8>],
     failing: &[Vec<u8>],
     corpus_file: impl Fn(&[u8]) -> String,
 ) {
     let mut order: Vec<usize> = (0..entries.len()).collect();
-    order.sort_by_key(|&i| std::cmp::Reverse(entry_edges[i].len()));
+    order.sort_by(|&a, &b| entry_secs[a].total_cmp(&entry_secs[b]).then(entry_edges[b].len().cmp(&entry_edges[a].len())));
     let mut covered = std::collections::HashSet::new();
     let mut keep: Vec<&[u8]> = Vec::new();
     for i in order {

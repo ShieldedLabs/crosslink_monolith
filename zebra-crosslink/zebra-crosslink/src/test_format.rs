@@ -3001,6 +3001,36 @@ pub struct NodeVote {
 /// restart as much as before one.
 static TEST_NODE_VOTES: Mutex<Vec<NodeVote>> = Mutex::new(Vec::new());
 
+/// Where the fuzzer's state features start among its coverage edges: far above the code edges,
+/// which number in the tens of thousands.
+pub const FUZZ_STATE_EDGE_BASE: u32 = 1 << 30;
+
+/// The protocol states a run reached, as coverage edges for the guided fuzzer (IJON-style): a run
+/// that reaches a new one, as a later height, a later round or a later round at a height, is new
+/// to it though the code it ran is not. Each feature takes 4096 edges, one per value. Read at exit,
+/// so a lock another thread holds is skipped rather than waited for.
+pub fn fuzz_state_features() -> Vec<u32> {
+    let feature = |f: u32, value: u32| FUZZ_STATE_EDGE_BASE + f * 4096 + value.min(4095);
+    let mut edges = Vec::new();
+    let decided = zebra_state::new_network::bft::bft_chain().try_read().ok().map(|chain| chain.blocks.len());
+    let max_round = TEST_BFT_HEIGHT_VIEWS.try_lock().ok().map(|views| views.iter().map(|view| view.round).max().unwrap_or(0));
+    if let Some(decided) = decided {
+        // usize to u32: capped first.
+        edges.push(feature(0, decided.min(15) as u32));
+    }
+    if let Some(round) = max_round {
+        edges.push(feature(1, round.min(7)));
+        if let Some(decided) = decided {
+            edges.push(feature(2, decided.min(15) as u32 * 8 + round.min(7)));
+        }
+    }
+    if let Ok(votes) = TEST_NODE_VOTES.try_lock() {
+        // usize to u32: a vote count, far below u32::MAX.
+        edges.push(feature(3, (votes.len() as u32 + 1).ilog2().min(7)));
+    }
+    edges
+}
+
 /// The node's BFT key seed, to tell its own votes from the ones it relays.
 static TEST_NODE_BFT_SEED: Mutex<Option<String>> = Mutex::new(None);
 
