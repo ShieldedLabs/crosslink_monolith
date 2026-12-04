@@ -88,6 +88,10 @@ pub(crate) struct FuzzGen {
     pub rival_height: u32,
     /// Next fresh peer index for deliveries that may get the peer disconnected.
     pub next_fresh_peer: u64,
+    /// Blocks off `main` the node may hold: a mangled delivery whose bytes may still be a valid
+    /// block, which `main` does not take in. The node knows a block by its hash, so another block
+    /// with one of these hashes is one it answers Known for, whatever its body.
+    pub maybe_held: std::collections::HashSet<BlockHash>,
     /// For distinct forks: each one mines to its own address.
     pub forks_made: u64,
 
@@ -181,7 +185,7 @@ impl FuzzGen {
         tf.push_instr_load_pow(&gen.tip, 0);
         let model_tip = (1, gen.tip.hash());
         FuzzGen {
-            tf, network, key, miner, main: vec![gen], tip_known: true, rival_height: 0, next_fresh_peer: FRESH_PEERS_FROM, forks_made: 0,
+            tf, network, key, miner, main: vec![gen], tip_known: true, maybe_held: Default::default(), rival_height: 0, next_fresh_peer: FRESH_PEERS_FROM, forks_made: 0,
             params: params.clone(), pending: Vec::new(), mined_spends: Vec::new(), unsure_coins: Default::default(), bonds: Vec::new(),
             mined_staking: Vec::new(), txs_made: 0, model_rival_height: 0, model_tip,
         }
@@ -297,12 +301,16 @@ fn move_invalid_block(g: &mut FuzzGen, c: &mut Choices) {
     }
     let peer = g.next_fresh_peer;
     g.next_fresh_peer += 1;
+    // An empty body or a doubled coinbase keeps the valid block's header, so its hash: if a
+    // mangled delivery may have given the node the valid block, the node knows that hash and
+    // answers Known without reading this body.
+    let flags = if g.maybe_held.contains(&block.hash()) { ANY_OUTCOME } else { SHOULD_FAIL };
     // A synthetic peer advertises a block by its coinbase height, so one with no coinbase can
     // only be loaded.
     if what != 1 && c.unusual(128) {
-        g.tf.push_instr_recv_pow(&block, peer, SHOULD_FAIL);
+        g.tf.push_instr_recv_pow(&block, peer, flags);
     } else {
-        g.tf.push_instr_load_pow(&block, SHOULD_FAIL);
+        g.tf.push_instr_load_pow(&block, flags);
     }
     g.tf.push_instr_expect_node_alive(0);
     g.expect_tip();
@@ -330,6 +338,10 @@ fn move_mangled_block(g: &mut FuzzGen, c: &mut Choices) {
     }
     let parses = Block::zcash_deserialize(&bytes[..]).is_ok_and(|b| b.coinbase_height().is_some());
     if parses && !c.unusual(64) {
+        // Taken, it is a block the node holds by its hash, whatever later bytes claim that hash.
+        if let Ok(block) = Block::zcash_deserialize(&bytes[..]) {
+            g.maybe_held.insert(block.hash());
+        }
         // Only loaded, not offered as itself by a peer: a node need not fetch an advertised block
         // (one at a height it holds adds no work), and an offer it ignores costs the
         // instruction's whole wait.
@@ -346,7 +358,13 @@ fn move_mangled_block(g: &mut FuzzGen, c: &mut Choices) {
     let peer = g.next_fresh_peer;
     g.next_fresh_peer += 1;
     let same = bytes == valid.zcash_serialize_to_vec().expect("a generated block serializes");
-    g.tf.push_instr_recv_pow_claimed(claim, &bytes, peer, if same { ANY_OUTCOME } else { SHOULD_FAIL });
+    // A claim to a hash the node may already hold is answered Known, without a fetch, whatever
+    // the bytes behind it.
+    let held = same || g.maybe_held.contains(&valid.hash());
+    if same {
+        g.maybe_held.insert(valid.hash());
+    }
+    g.tf.push_instr_recv_pow_claimed(claim, &bytes, peer, if held { ANY_OUTCOME } else { SHOULD_FAIL });
     g.tf.push_instr_expect_node_alive(0);
 }
 
