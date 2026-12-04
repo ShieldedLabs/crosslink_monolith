@@ -3424,7 +3424,9 @@ fn read_full_tx(wallet: &mut ManualWallet, account_i: usize, keys: &PreparedKeys
         memo,
         is_coinbase,
         status,
-        staking_action: tx.staking_action(),
+        // Only our own actions: a tx that merely pays us must not add a foreign bond (#295).
+        // We built it if we spent an input or can open an output with our OVK (a claim's change).
+        staking_action: tx.staking_action().filter(|_| t.spent_note_count > 0 || s.spent_note_count > 0 || s.sent_note_count > 0),
     };
 
     update_insert_i(&wallet.txs, insert_i, block_h);
@@ -3657,6 +3659,62 @@ fn read_compact_tx(wallet: &mut ManualWallet, account_i: usize, keys: &PreparedK
     }
 }
 
+
+/// Bonded positions (bond, target finalizer, zats) and unbonding positions (bond, zats), from
+/// the staking actions recorded on `txs`.
+fn stake_positions(txs: &[WalletTx]) -> (Vec<(ScanBond, PubKeyID, u64)>, Vec<(ScanBond, u64)>) {
+    let mut stake_positions_bonded: Vec<(ScanBond, PubKeyID, u64)> = Vec::new();
+    let mut stake_positions_unbonded: Vec<(ScanBond, u64)> = Vec::new();
+    // Two passes, creates first: txs are sorted by (height, discovery), so an
+    // unbond can be iterated before its same-height create; a single pass then
+    // mints a value-unknown placeholder that coexists with (and double-counts)
+    // the real bond once the create is reached.
+    for tx in txs {
+        if !(tx.is_on_bc() && tx.h.is_in_block()) { continue; }
+        // Create and Convert both mint a bond we own
+        let Some(action) = tx.staking_action.as_ref() else { continue; };
+        if let Some((target_finalizer, amount_zats, _salt)) = action.bond_terms() {
+            stake_positions_bonded.push((ScanBond {
+                pk: action.unique_pubkey(),
+                initial_val: amount_zats,
+                create_height: tx.h.0,
+                create_txid: tx.txid,
+            }, target_finalizer, amount_zats));
+        }
+    }
+    for tx in txs {
+        if !(tx.is_on_bc() && tx.h.is_in_block()) { continue; }
+        match tx.staking_action.as_ref() {
+            Some(&StakingAction::RetargetDelegationBond { unique_pubkey, to_finalizer, .. }) => {
+                if let Some((_bond, finalizer, _latest_zats)) = stake_positions_bonded.iter_mut().find(|(bond, _, _)| bond.pk == unique_pubkey) {
+                    *finalizer = to_finalizer.pub_key;
+                }
+            }
+            Some(&StakingAction::BeginDelegationUnbonding { unique_pubkey, .. }) => {
+                if let Some(existing_i) = stake_positions_bonded.iter().position(|(bond, _, _)| bond.pk == unique_pubkey) {
+                    let (bond, _finalizer, latest) = stake_positions_bonded.remove(existing_i);
+                    stake_positions_unbonded.push((bond, latest));
+                } else {
+                    // unbonding whose create-bond tx we haven't seen: value unknown,
+                    // marked with u64::MAX until seen_bond_values can correct it
+                    stake_positions_unbonded.push((ScanBond {
+                        pk: unique_pubkey,
+                        initial_val: u64::MAX,
+                        create_height: 0,
+                        create_txid: TxId::NULL,
+                    }, u64::MAX));
+                }
+            }
+            Some(&StakingAction::WithdrawDelegationBond { unique_pubkey, .. }) => {
+                if let Some(existing_i) = stake_positions_unbonded.iter().position(|(bond, _)| bond.pk == unique_pubkey) {
+                    stake_positions_unbonded.remove(existing_i);
+                }
+            }
+            _ => {}
+        }
+    }
+    (stake_positions_bonded, stake_positions_unbonded)
+}
 
 pub async fn wallet_main(wallet_state: Arc<Mutex<WalletState>>) {
     fn wallet_from_usk<P: Parameters + 'static>(params: P, name: &'static str, usk: &UnifiedSpendingKey) -> (ManualWallet, ManualAccount) {
@@ -5201,56 +5259,7 @@ pub async fn wallet_main(wallet_state: Arc<Mutex<WalletState>>) {
             let user_txs = user_wallet.txs.clone();
             let miner_txs = miner_wallet.txs.clone();
 
-            let mut stake_positions_bonded: Vec<(ScanBond, PubKeyID, u64)> = Vec::new();
-            let mut stake_positions_unbonded: Vec<(ScanBond, u64)> = Vec::new();
-            // Two passes, creates first: txs are sorted by (height, discovery), so an
-            // unbond can be iterated before its same-height create; a single pass then
-            // mints a value-unknown placeholder that coexists with (and double-counts)
-            // the real bond once the create is reached.
-            for tx in &user_wallet.txs {
-                if !(tx.is_on_bc() && tx.h.is_in_block()) { continue; }
-                // Create and Convert both mint a bond we own
-                let Some(action) = tx.staking_action.as_ref() else { continue; };
-                if let Some((target_finalizer, amount_zats, _salt)) = action.bond_terms() {
-                    stake_positions_bonded.push((ScanBond {
-                        pk: action.unique_pubkey(),
-                        initial_val: amount_zats,
-                        create_height: tx.h.0,
-                        create_txid: tx.txid,
-                    }, target_finalizer, amount_zats));
-                }
-            }
-            for tx in &user_wallet.txs {
-                if !(tx.is_on_bc() && tx.h.is_in_block()) { continue; }
-                match tx.staking_action.as_ref() {
-                    Some(&StakingAction::RetargetDelegationBond { unique_pubkey, to_finalizer, .. }) => {
-                        if let Some((_bond, finalizer, _latest_zats)) = stake_positions_bonded.iter_mut().find(|(bond, _, _)| bond.pk == unique_pubkey) {
-                            *finalizer = to_finalizer.pub_key;
-                        }
-                    }
-                    Some(&StakingAction::BeginDelegationUnbonding { unique_pubkey, .. }) => {
-                        if let Some(existing_i) = stake_positions_bonded.iter().position(|(bond, _, _)| bond.pk == unique_pubkey) {
-                            let (bond, _finalizer, latest) = stake_positions_bonded.remove(existing_i);
-                            stake_positions_unbonded.push((bond, latest));
-                        } else {
-                            // unbonding whose create-bond tx we haven't seen: value unknown,
-                            // marked with u64::MAX until seen_bond_values can correct it
-                            stake_positions_unbonded.push((ScanBond {
-                                pk: unique_pubkey,
-                                initial_val: u64::MAX,
-                                create_height: 0,
-                                create_txid: TxId::NULL,
-                            }, u64::MAX));
-                        }
-                    }
-                    Some(&StakingAction::WithdrawDelegationBond { unique_pubkey, .. }) => {
-                        if let Some(existing_i) = stake_positions_unbonded.iter().position(|(bond, _)| bond.pk == unique_pubkey) {
-                            stake_positions_unbonded.remove(existing_i);
-                        }
-                    }
-                    _ => {}
-                }
-            }
+            let (mut stake_positions_bonded, mut stake_positions_unbonded) = stake_positions(&user_wallet.txs);
             let mut user_staked_funds = 0;
             let mut user_withdrawable_funds = 0;
             for (bond, _finalizer, latest_zats) in &mut stake_positions_bonded {
@@ -6886,6 +6895,74 @@ mod tests {
         wallet.branch_mismatch = Some((1, 2));
         assert!(wallet.send_ironwood_to_ironwood_zats(TEST_NETWORK, &mut tx, &mut client, &usk, 100_000, &tree, addr, MemoBytes::empty()).unwrap_err().contains("consensus branch"));
         assert!(wallet.reserved_orchard_nfs.is_empty());
+    }
+
+    /// A bond tx that pays us 1 zat is not our bond (#295); our own bond and its claim still are.
+    #[tokio::test]
+    async fn staking_positions_ignore_a_foreign_bond_that_pays_us() {
+        // The attacker bonds 10 cTAZ in a tx that also pays the victim 1 zat of its change.
+        let (mut attacker, attacker_usk, tree, attacker_addr) = funding_fixture(&[2_000_000_000]);
+        let mut client = CompactTxStreamerClient::new(Endpoint::from_static("http://127.0.0.1:1").connect_lazy());
+        let (key, _) = bft::finalizer_key_from_seed(b"foreign-bond");
+        let target = bft::FinalizerAddress::create(&key);
+        let mut stake = ProposedTx::EMPTY;
+        attacker.stake_ironwood_to_finalizer(TEST_NETWORK, &mut stake, &mut client, &attacker_usk, 1_000_000_000, &tree, target).unwrap();
+        let mut prep = stake.prep.take().unwrap();
+        let build_config = prep.build_config.clone();
+        let victim_usk = UnifiedSpendingKey::from_seed(&TEST_NETWORK, &[42; 32], zip32::AccountId::ZERO).unwrap();
+        let victim_keys = PreparedKeys::from_ufvk_all(&victim_usk.to_unified_full_viewing_key());
+        let victim_addr = victim_keys.orchard_fvk.as_ref().unwrap().address_at(0u32, orchard::keys::Scope::External);
+        let one = Zatoshis::from_u64(1).unwrap();
+        let ovk = prep.o_outputs[0].ovk.clone();
+        prep.o_outputs[0].zats = (prep.o_outputs[0].zats - one).unwrap();
+        prep.o_outputs.push(ProposedOrchardOutput { ovk: ovk.clone(), dst: victim_addr, zats: one, memo: MemoBytes::empty() });
+        let bond_tx = ManualWallet::build_tx_from_prep(TEST_NETWORK, prep).unwrap();
+        let bond_tx = bond_tx.transaction();
+        let bond = bond_tx.staking_action().unwrap();
+
+        let account = ManualAccount {
+            ufvk: victim_usk.to_unified_full_viewing_key(), birthday: BlockHeight(0), balance_changes: vec![],
+            fully_decoded_h: BlockHeight(0), fully_detected_h: BlockHeight(0),
+            recv_txos: vec![], utxos: vec![], stxos: vec![],
+            recv_orchard_notes: vec![], unspent_orchard_notes: vec![], spent_orchard_notes: vec![],
+        };
+        let mut victim = ManualWallet {
+            name: "victim", accounts: vec![account], strms: vec![],
+            chain_tip_h: BlockHeight(100), sync_h: BlockHeight(100), branch_mismatch: None,
+            txs: vec![], tx_h_map: HashMap::new(), seen_bond_values: HashMap::new(), seen_bond_txids: HashMap::new(), care_about_bonds: vec![],
+            sent_txs: HashMap::new(), reserved_orchard_nfs: Vec::new(),
+        };
+        read_full_tx(&mut victim, 0, &victim_keys, BlockHeight(101), bond_tx, &mut 0, TxStatus::OnBc).unwrap();
+        let seen = victim.txs.iter().find(|tx| tx.txid == bond_tx.txid()).unwrap();
+        assert_eq!(seen.parts[WalletTxPart::SHIELDED].recv_zats, one);
+        assert_eq!(seen.staking_action, None);
+        let (bonded, unbonding) = stake_positions(&victim.txs);
+        assert!(bonded.is_empty() && unbonding.is_empty());
+
+        // The attacker paid for it, so it is the attacker's bond.
+        let attacker_keys = PreparedKeys::from_ufvk_all(&attacker.accounts[0].ufvk);
+        read_full_tx(&mut attacker, 0, &attacker_keys, BlockHeight(101), bond_tx, &mut 0, TxStatus::OnBc).unwrap();
+        let (bonded, _) = stake_positions(&attacker.txs);
+        assert_eq!(bonded.iter().map(|(b, _, zats)| (b.pk, *zats)).collect::<Vec<_>>(), vec![(bond.unique_pubkey(), 1_000_000_000)]);
+
+        // A claim spends none of our notes: its only proof of ownership is change we can open.
+        let (fin, amount, salt) = bond.bond_terms().unwrap();
+        let withdraw = StakingAction::WithdrawDelegationBond {
+            amount_zats: amount, unique_pubkey: bond.unique_pubkey(), signature: bft::BondSignature::NIL, spends: None,
+        };
+        let mut claim = BuildPrep {
+            block_h: 102, build_config, t_keys: TransparentSigningSet::new(), s_keys: vec![], o_keys: vec![],
+            t_inputs: vec![], t_outputs: vec![], o_inputs: vec![],
+            o_outputs: vec![ProposedOrchardOutput { ovk, dst: attacker_addr, zats: Zatoshis::ZERO, memo: MemoBytes::empty() }],
+            staking_action: Some(withdraw),
+            staking_signing_key: attacker_usk.bond().recover_signing_key(&fin, amount, &salt, bond.unique_pubkey()),
+        };
+        claim.o_outputs[0].zats = Zatoshis::from_u64(amount - claim.fee_required().unwrap().into_u64()).unwrap();
+        let claim_tx = ManualWallet::build_tx_from_prep(TEST_NETWORK, claim).unwrap();
+        read_full_tx(&mut attacker, 0, &attacker_keys, BlockHeight(102), claim_tx.transaction(), &mut 0, TxStatus::OnBc).unwrap();
+        let claimed = attacker.txs.iter().find(|tx| tx.txid == claim_tx.transaction().txid()).unwrap();
+        assert_eq!(claimed.staking_action, claim_tx.transaction().staking_action());
+        assert!(claimed.staking_action.is_some());
     }
 
 }
