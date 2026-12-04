@@ -6318,6 +6318,51 @@ mod tests {
         assert!(matches!(witness, Ok(Some(_))), "{:?}", witness.as_ref().err());
     }
 
+    /// A transaction that spends one of our notes and pays nothing back to us, as a staking action
+    /// funded exactly has no change output, is still ours (#384): the compact scan matches the
+    /// spend by its nullifier, and queues the transaction for the full download that reads its
+    /// staking action.
+    #[test]
+    fn a_spend_with_no_output_to_us_is_found_by_its_nullifier() {
+        let (mut wallet, keys, note, addr) = note_fixture();
+        receive_note(&mut wallet, &keys, note, addr, BlockHeight(10), 0.into());
+
+        // One Ironwood action: our note's nullifier, and an output to someone else, which no trial
+        // decryption with our keys opens.
+        let nf = note.nullifier(keys.orchard_fvk.as_ref().unwrap());
+        let cmx = orchard::note::ExtractedNoteCommitment::from(note.commitment());
+        let txid = TxId::from_bytes([7; 32]);
+        let compact = CompactTx {
+            txid: txid.as_ref().to_vec(),
+            ironwood_actions: vec![CompactOrchardAction {
+                nullifier: nf.to_bytes().to_vec(),
+                cmx: cmx.to_bytes().to_vec(),
+                ephemeral_key: vec![0; 32],
+                ciphertext: vec![0; 52],
+            }],
+            ..CompactTx::default()
+        };
+
+        let mut tree = OrchardShardTree::new(shardtree::store::memory::MemoryShardStore::empty(), 100);
+        let (mut next_pos, mut insert_i) = (0, 0);
+
+        // The control: the same action spending someone else's note is not ours.
+        let mut unrelated = compact.clone();
+        unrelated.txid = vec![6; 32];
+        unrelated.ironwood_actions[0].nullifier = orchard::note::Nullifier::from_bytes(&[2; 32]).unwrap().to_bytes().to_vec();
+        let (_, ours, ok) = read_compact_tx(&mut wallet, 0, &keys, BlockHeight(11), &unrelated, &mut next_pos, &mut insert_i, &mut tree);
+        assert_eq!((ours, ok), (false, true));
+
+        let (found, ours, ok) = read_compact_tx(&mut wallet, 0, &keys, BlockHeight(11), &compact, &mut next_pos, &mut insert_i, &mut tree);
+        assert_eq!((found, ours, ok), (txid, true, true));
+
+        let tx = wallet.txs.iter().find(|tx| tx.txid == txid).expect("the spend is recorded as ours");
+        assert_eq!((tx.parts[1].spent_note_count, tx.parts[1].recv_note_count), (1, 0));
+        assert!(tx.is_on_bc() && tx.part_flags != TxParts::FULL_TX, "queued for the full download");
+        assert!(wallet.accounts[0].unspent_orchard_notes.is_empty());
+        assert_eq!(wallet.accounts[0].spent_orchard_notes[0].spent_h, BlockHeight(11));
+    }
+
     #[test]
     fn spend_after_the_compact_receive_keeps_the_position() {
         let (mut wallet, keys, note, addr) = note_fixture();
