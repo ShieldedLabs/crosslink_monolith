@@ -1823,12 +1823,15 @@ pub(crate) fn viz_gui_draw_the_stuff_for_the_things(viz_state: &mut VizState, ui
 
     // A touchpad pans the camera 1:1 with the fingers: scroll_delta is logical pixels and
     // screen_unit is physical pixels per world unit, so the dpi scale bridges them.
-    viz_state.camera_x -= input_ctx.scroll_delta.0 as f32 * ui.dpi_scale / screen_unit;
-    if !inside_any_minimap || !minimap_wheel_scrubbed {
-        if input_ctx.scroll_delta.1 != 0.0 {
-            viz_state.follow_tip = false;
+    // Over a pane or a modal the scroll belongs to the UI, as the wheel zoom above does.
+    if !ui.capture {
+        viz_state.camera_x -= input_ctx.scroll_delta.0 as f32 * ui.dpi_scale / screen_unit;
+        if !inside_any_minimap || !minimap_wheel_scrubbed {
+            if input_ctx.scroll_delta.1 != 0.0 {
+                viz_state.follow_tip = false;
+            }
+            viz_state.camera_y -= input_ctx.scroll_delta.1 as f32 * ui.dpi_scale / screen_unit;
         }
-        viz_state.camera_y -= input_ctx.scroll_delta.1 as f32 * ui.dpi_scale / screen_unit;
     }
 
     let mut origin_x = (draw_ctx.window_width / 2) as f32 - viz_state.camera_x * screen_unit;
