@@ -9,7 +9,8 @@ use zebra_chain::{
     amount::{
         Amount, DeferredPoolBalanceChange, Error as AmountError, NegativeAllowed, NonNegative,
     },
-    block::{Block, Hash, Header, Height},
+    block::{max_block_bytes_at, Block, Hash, Header, Height},
+    serialization::ZcashSerialize as _,
     parameters::{
         subsidy::{
             founders_reward, founders_reward_address, funding_stream_values, FundingStreamReceiver,
@@ -170,6 +171,19 @@ pub fn fat_pointer_fits_active_roster(header: &Header, network: &Network, hash: 
             signatures: fat_pointer.signatures.len(),
             cap: params.active_roster_max_n,
         })
+    }
+}
+
+/// Returns `Ok(())` if `block` is no larger, serialized, than a block at `height` may be
+/// ([`max_block_bytes_at`]): before FeaturenetUpgrade3 the featurenet's smaller limit, which a block
+/// that parses can still exceed.
+pub fn size_is_valid(block: &Block, network: &Network, height: Height, hash: &Hash) -> Result<(), BlockError> {
+    let size = block.zcash_serialized_size() as u64;
+    let limit = max_block_bytes_at(network, height);
+    if size <= limit {
+        Ok(())
+    } else {
+        Err(BlockError::TooLarge { hash: *hash, height, size, limit })
     }
 }
 

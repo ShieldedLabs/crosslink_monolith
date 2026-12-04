@@ -29,7 +29,7 @@ use zcash_script::{opcode::PushValue, pv::push_value};
 use zebra_chain::{
     amount::{self, Amount, NonNegative},
     block::{
-        self, Block, ChainHistoryBlockTxAuthCommitmentHash, MAX_BLOCK_BYTES, ZCASH_BLOCK_VERSION,
+        self, max_block_bytes_at, Block, ChainHistoryBlockTxAuthCommitmentHash, ZCASH_BLOCK_VERSION,
     },
     chain_sync_status::ChainSyncStatus,
     chain_tip::ChainTip,
@@ -408,7 +408,7 @@ impl BlockTemplateResponse {
 
             sigop_limit: MAX_BLOCK_SIGOPS,
 
-            size_limit: MAX_BLOCK_BYTES,
+            size_limit: max_block_bytes_at(net, height),
 
             cur_time: chain_info.cur_time,
 

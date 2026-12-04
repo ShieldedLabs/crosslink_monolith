@@ -252,9 +252,15 @@ fn deserialize_large_transaction() {
     // Check that the transaction is oversized.
     assert!(tx_data.len() > MAX_BLOCK_BYTES as usize);
 
-    // The deserialization should fail because the transaction is too big.
-    Transaction::zcash_deserialize(&tx_data[..])
+    // The deserialization should fail because the transaction is too big, and say so (#457).
+    let error = Transaction::zcash_deserialize(&tx_data[..])
         .expect_err("transaction should not deserialize due to its size");
+    assert!(error.to_string().contains("transaction is larger than the largest block"), "{error}");
+
+    // The control: the same transaction cut short inside the limit ends early, as before.
+    let truncated = &tx_data[..tx_data.len() / 2];
+    let error = Transaction::zcash_deserialize(truncated).expect_err("a truncated transaction");
+    assert!(!error.to_string().contains("larger than the largest block"), "{error}");
 }
 
 // Transaction V5 test vectors

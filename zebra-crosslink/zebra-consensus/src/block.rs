@@ -266,6 +266,7 @@ where
             // quick checks first.
 
             // Quick field validity and structure checks
+            check::size_is_valid(&block, &network, height, &hash)?;
             let now = zebra_debug_time::now();
             check::time_is_valid_at(&block.header, now, &height, &hash)
                 .map_err(VerifyBlockError::Time)?;
