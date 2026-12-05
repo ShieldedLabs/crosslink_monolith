@@ -1,0 +1,57 @@
+name: macOS headless debug
+
+on:
+  push:
+    branches:
+      - wj/fix-clay-memory-leaks
+    paths:
+      - .github/workflows/macos-headless-debug.yml
+      - tools/macos-issue-395.sh
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: macOS VM architecture
+        required: true
+        default: macos-15-intel
+        type: choice
+        options:
+          - macos-15-intel
+          - macos-15
+      frames:
+        description: Headless frames for each issue 395 probe
+        required: true
+        default: "10000"
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-headless-${{ github.ref }}-${{ inputs.runner || 'macos-15-intel' }}
+  cancel-in-progress: true
+
+jobs:
+  issue-395:
+    name: Issue 395 (${{ inputs.runner || 'macos-15-intel' }})
+    runs-on: ${{ inputs.runner || 'macos-15-intel' }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select the repository's Rust toolchain
+        run: rustup show active-toolchain
+
+      - name: Run the headless leak probe
+        env:
+          MACOS_DEBUG_OUT: ${{ runner.temp }}/crosslink-macos-debug
+          DEBUG_FRAMES: ${{ inputs.frames || '10000' }}
+        run: bash tools/macos-issue-395.sh "$DEBUG_FRAMES"
+
+      - name: Upload diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-${{ inputs.runner || 'macos-15-intel' }}-issue-395-${{ github.run_number }}
+          path: ${{ runner.temp }}/crosslink-macos-debug
+          if-no-files-found: warn
+          retention-days: 1
