@@ -41,24 +41,28 @@ ZEBRA_GUI_SCRIPT="bench $frames" ZEBRA_GUI_OUT="$out/gui" "$bin" --scene default
 echo "Running Apple's leak detector over another $frames headless frames"
 set +e
 MallocStackLogging=1 MallocStackLoggingNoCompact=1 \
-    leaks -atExit -- env \
     ZEBRA_GUI_SCRIPT="bench $frames" ZEBRA_GUI_OUT="$out/leaks-gui" \
-    "$bin" --scene default >"$out/leaks.log" 2>&1
+    leaks -atExit -- "$bin" --scene default >"$out/leaks.log" 2>&1
 leaks_status=$?
 set -e
 cat "$out/leaks.log"
 
+leaks_summary=$(grep -E 'Process [0-9]+: [0-9]+ leaks? for [0-9]+ total leaked bytes|[0-9]+ leaks? for [0-9]+ total leaked bytes' "$out/leaks.log" \
+    | tail -1 || true)
 {
     echo "frames=$frames"
     echo "leaks_exit_status=$leaks_status"
-    grep -E 'Process [0-9]+: [0-9]+ leaks? for [0-9]+ total leaked bytes|[0-9]+ leaks? for [0-9]+ total leaked bytes' "$out/leaks.log" \
-        | tail -1 || echo "leaks_summary=not found; inspect leaks.log"
+    if [ -n "$leaks_summary" ]; then echo "$leaks_summary"; else echo "leaks_summary=not found"; fi
 } | tee "$out/summary.txt"
 
 # A non-zero `leaks` status or a textual leak finding makes the probe fail, while leaving all
 # reports in place for the workflow's unconditional artifact upload.
 if [ "$leaks_status" -ne 0 ]; then
     exit "$leaks_status"
+fi
+if [ -z "$leaks_summary" ]; then
+    echo "Apple's leak detector produced no summary" >&2
+    exit 1
 fi
 if grep -Eq '(^|: )[1-9][0-9]* leaks? for ' "$out/leaks.log"; then
     echo "Apple's leak detector found leaked allocations" >&2

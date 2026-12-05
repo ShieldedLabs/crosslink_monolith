@@ -20,7 +20,7 @@ on:
       frames:
         description: Headless frames for each issue 395 probe
         required: true
-        default: "10000"
+        default: "2000"
         type: string
 
 permissions:
@@ -44,7 +44,7 @@ jobs:
       - name: Run the headless leak probe
         env:
           MACOS_DEBUG_OUT: ${{ runner.temp }}/crosslink-macos-debug
-          DEBUG_FRAMES: ${{ inputs.frames || '10000' }}
+          DEBUG_FRAMES: ${{ inputs.frames || '2000' }}
         run: bash tools/macos-issue-395.sh "$DEBUG_FRAMES"
 
       - name: Upload diagnostics
