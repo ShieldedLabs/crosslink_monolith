@@ -63,6 +63,11 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 
 ### Fixed
 
+- `getinfo.connections`, `getnetworkinfo.connections`, `getpeerinfo`, and health checks now
+  report the same connected STP peers as the GUI, rather than the disabled legacy network.
+  STP peer entries expose socket addresses and connected state; unavailable legacy metadata
+  stays at its default values and ping fields are omitted
+  ([#414](https://github.com/ShieldedLabs/crosslink_monolith/issues/414)).
 - From FeaturenetUpgrade3, a block may be 2,000,000 bytes again, the Zcash limit, which the
   featurenet cut to 100,000 while the new network could not stream blocks. Below the upgrade the
   block verifier refuses a block over 100,000 bytes, block templates fill to the height's limit,
