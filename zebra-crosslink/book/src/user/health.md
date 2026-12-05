@@ -8,7 +8,7 @@ disabled by default and can be enabled via configuration.
 
 - `GET /healthy`
   - `200 OK`: process is up and has at least the configured number of connected
-    STP peers (default: 1), using the same connection snapshot as the GUI and RPCs
+    STP peers (default: 1).
   - `503 Service Unavailable`: not enough peers
 
 - `GET /ready`
