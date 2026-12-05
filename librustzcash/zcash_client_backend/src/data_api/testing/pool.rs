@@ -1082,6 +1082,7 @@ pub fn send_max_fee_overflow_is_an_error<T: ShieldedPoolTester>(
             _sapling_output_count: usize,
             _orchard_action_count: usize,
             _ironwood_action_count: usize,
+            _staking_action_count: usize,
         ) -> Result<Zatoshis, Self::Error> {
             Ok(Zatoshis::const_from_u64(MAX_MONEY))
         }

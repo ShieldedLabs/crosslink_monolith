@@ -24,7 +24,8 @@ use tower::{
 use tracing::Instrument;
 
 use zcash_protocol::value::ZatBalance;
-use zcash_primitives::bft::{BondKey, BondTxid, PubKeyID, StakingParameters, ZcashCrosslinkParameters};
+use zcash_primitives::bft::{BondKey, PubKeyID, StakingParameters, ZcashCrosslinkParameters};
+use zcash_primitives::transaction::TxId;
 
 use zebra_chain::{
     amount::{Amount, NonNegative},
@@ -509,6 +510,12 @@ where
                 return Err(TransactionError::NonCoinbaseHasCoinbaseInput);
             }
 
+            // A transaction larger than the next block may be is never mined (#457).
+            let limit = block::max_block_bytes_at(&network, height);
+            if unmined_tx.size as u64 > limit {
+                return Err(TransactionError::TooLargeForBlock { size: unmined_tx.size as u64, limit, height });
+            }
+
             // Validate `nExpiryHeight` consensus rules
             check::non_coinbase_expiry_height(&height, &tx)?;
 
@@ -938,7 +945,7 @@ fn check_staking_action_bond_state(
 /// left to `check_staking_action_bond_state`, which reports it.
 fn check_staking_action_spends(
     bond_key: BondKey,
-    spends: Option<BondTxid>,
+    spends: Option<TxId>,
     spends_bond_txids: bool,
     bond_info: Option<&zs::BondInfoResponse>,
 ) -> Result<(), TransactionError> {

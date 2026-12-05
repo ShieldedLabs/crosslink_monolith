@@ -114,15 +114,15 @@ impl From<&Hash> for [u8; 32] {
     }
 }
 
-impl From<Hash> for zcash_primitives::bft::BondTxid {
+impl From<Hash> for zcash_primitives::transaction::TxId {
     fn from(hash: Hash) -> Self {
-        Self(hash.0)
+        Self::from_bytes(hash.0)
     }
 }
 
-impl From<zcash_primitives::bft::BondTxid> for Hash {
-    fn from(bond_txid: zcash_primitives::bft::BondTxid) -> Self {
-        Self(bond_txid.0)
+impl From<zcash_primitives::transaction::TxId> for Hash {
+    fn from(txid: zcash_primitives::transaction::TxId) -> Self {
+        Self(*txid.as_ref())
     }
 }
 

@@ -18,7 +18,7 @@ use std::collections::HashMap;
 use std::cell::RefCell;
 //use clay::*; // @Temporary
 use FontKind::Normal;
-use wallet::{ BlockHeight, SPENDABLE_CONFIRMATIONS, TxParts, TxStatus, WalletState, WalletTxKind, WalletTxPart, WalletRosterMember, FinalizerFilters, FinalizerRecencyStatus, PubKeyID, str_from_ctaz };
+use wallet::{ BlockHeight, SPENDABLE_CONFIRMATIONS, TxParts, TxStatus, Unfunded, WalletState, WalletTxKind, WalletTxPart, WalletRosterMember, FinalizerFilters, FinalizerRecencyStatus, PubKeyID, str_from_ctaz };
 
 use super::*;
 
@@ -2249,7 +2249,7 @@ pub fn ui_left_pane(ui: &mut Context,
                         // Explicit merge (#300): the funding planner says whether the wallet can pay amount + fee from
                         // one spendable set of notes; merging is only ever done when the user presses the button.
                         {
-                            let (quote, waiting_for_merge, merge_status, merge_error, op_error) = {
+                            let (quote, mergeable, waiting_for_merge, merge_status, merge_error, op_error) = {
                                 let ws = wallet_state.lock().unwrap();
                                 ({
             // Any fixed amount the total balance covers but the planner cannot fund from one
@@ -2259,27 +2259,25 @@ pub fn ui_left_pane(ui: &mut Context,
                 if (balance as u64) < amt { break; }
                 let quote = ws.send_funding(amt);
                 // Prefer a merge-fixable shortfall; otherwise keep the first unfundable one (pending funds etc).
-                if quote.needs_merge || (found.is_none() && !quote.can_fund) { found = Some(quote); }
+                if matches!(quote, Err(Unfunded::NeedsMerge { .. })) || (found.is_none() && quote.is_err()) { found = Some(quote); }
             }
             found.unwrap_or_else(|| ws.send_funding(ONE_cTAZ / 100))
-        }, ws.waiting_for_merge, ws.merge_status.clone(), ws.merge_error.clone(), ws.send_error.clone())
+        }, ws.eligible_notes() > 1, ws.waiting_for_merge, ws.merge_status.clone(), ws.merge_error.clone(), ws.send_error.clone())
                             };
                             let warn = (0xff, 0xaf, 0x0e, 0xff);
                             if !op_error.is_empty() {
                                 ui.text(frame_strf!(data, "{}", op_error), TextDecl { h: ui.scale(TEXT_BODY), colour: warn, align: AlignX::Center, ..TextDecl });
                             }
-                            if !quote.can_fund {
-                                if let Some(reason) = &quote.reason {
-                                    ui.text(frame_strf!(data, "{}", reason), TextDecl { h: ui.scale(TEXT_BODY), colour: warn, align: AlignX::Center, ..TextDecl });
-                                }
+                            if let Err(reason) = &quote {
+                                ui.text(frame_strf!(data, "{}", reason), TextDecl { h: ui.scale(TEXT_BODY), colour: warn, align: AlignX::Center, ..TextDecl });
                             }
-                            if quote.needs_merge || quote.eligible_notes > 1 || waiting_for_merge {
+                            if mergeable || waiting_for_merge {
                                 // Explain cost before approval; while waiting, the progress below
                                 // replaces this paragraph so the amount buttons still fit the dialog.
                                 if !waiting_for_merge {
                                     ui.text("Your funds are spread over several notes. Merging notes pays a network fee (your balance drops only by that fee) and then waits for 3 confirmations before the combined note can be spent. Larger amounts may be disabled until then.", TextDecl { h: ui.scale(TEXT_BODY), colour: WHITE, align: AlignX::Center, ..TextDecl });
                                 }
-                                if button(ui, "Merge notes", (quote.needs_merge || quote.eligible_notes > 1) && !waiting_for_merge) {
+                                if button(ui, "Merge notes", mergeable && !waiting_for_merge) {
                                     wallet_state.lock().unwrap().merge_notes();
                                 }
                             }
@@ -2332,7 +2330,7 @@ pub fn ui_left_pane(ui: &mut Context,
                                 for (pair, pair_labels) in sends.chunks(2).zip(labels.chunks(2)) {
                                     if let _ = elem().decl(Decl { direction: LeftToRight, child_gap, width: grow!(), height: fit!(), ..Decl }) {
                                         for (send, &label) in pair.iter().zip(pair_labels) {
-                                            if button_ex(ui, id(send.0), label, can && wallet_state.lock().unwrap().send_funding(send.1).can_fund) {
+                                            if button_ex(ui, id(send.0), label, can && wallet_state.lock().unwrap().send_funding(send.1).is_ok()) {
                                                 let ua = data.send_address_ua.clone().expect("the button is disabled until the address decodes");
                                                 wallet_state.lock().unwrap().send_to_address(ua, send.1);
                                                 // The pending row in the history confirms it; a build failure shows on the wallet tab.
@@ -2377,7 +2375,7 @@ pub fn ui_left_pane(ui: &mut Context,
                                 if button(
                                     ui,
                                     frame_strf!(data, "Send {}", selected.0),
-                                    can && wallet_state.lock().unwrap().send_funding(selected.1).can_fund,
+                                    can && wallet_state.lock().unwrap().send_funding(selected.1).is_ok(),
                                 ) {
                                     let ua = data.send_address_ua.clone().expect("the button is disabled until the address decodes");
                                     wallet_state.lock().unwrap().send_to_address(ua, selected.1);
@@ -2571,7 +2569,7 @@ pub fn ui_left_pane(ui: &mut Context,
                     // Explicit merge (#300): the funding planner says whether the wallet can pay amount + fee from
                     // one spendable set of notes; merging is only ever done when the user presses the button.
                     {
-                        let (quote, waiting_for_merge, merge_status, merge_error, op_error) = {
+                        let (quote, mergeable, waiting_for_merge, merge_status, merge_error, op_error) = {
                             let ws = wallet_state.lock().unwrap();
                             ({
             // Any fixed amount the total balance covers but the planner cannot fund from one
@@ -2581,27 +2579,25 @@ pub fn ui_left_pane(ui: &mut Context,
                 if (balance as u64) < amt { break; }
                 let quote = ws.stake_funding(amt);
                 // Prefer a merge-fixable shortfall; otherwise keep the first unfundable one (pending funds etc).
-                if quote.needs_merge || (found.is_none() && !quote.can_fund) { found = Some(quote); }
+                if matches!(quote, Err(Unfunded::NeedsMerge { .. })) || (found.is_none() && quote.is_err()) { found = Some(quote); }
             }
             found.unwrap_or_else(|| ws.stake_funding(ONE_cTAZ / 100))
-        }, ws.waiting_for_merge, ws.merge_status.clone(), ws.merge_error.clone(), ws.stake_error.clone())
+        }, ws.eligible_notes() > 1, ws.waiting_for_merge, ws.merge_status.clone(), ws.merge_error.clone(), ws.stake_error.clone())
                         };
                         let warn = (0xff, 0xaf, 0x0e, 0xff);
                         if !op_error.is_empty() {
                             ui.text(frame_strf!(data, "{}", op_error), TextDecl { h: ui.scale(TEXT_BODY), colour: warn, align: AlignX::Center, ..TextDecl });
                         }
-                        if !quote.can_fund {
-                            if let Some(reason) = &quote.reason {
-                                ui.text(frame_strf!(data, "{}", reason), TextDecl { h: ui.scale(TEXT_BODY), colour: warn, align: AlignX::Center, ..TextDecl });
-                            }
+                        if let Err(reason) = &quote {
+                            ui.text(frame_strf!(data, "{}", reason), TextDecl { h: ui.scale(TEXT_BODY), colour: warn, align: AlignX::Center, ..TextDecl });
                         }
-                        if quote.needs_merge || quote.eligible_notes > 1 || waiting_for_merge {
+                        if mergeable || waiting_for_merge {
                             // Progress replaces the pre-approval explanation while waiting;
                             // otherwise the seven stake amounts crowd the text off the dialog.
                             if !waiting_for_merge {
                                 ui.text("Your funds are spread over several notes. Merging notes pays a network fee (your balance drops only by that fee) and then waits for 3 confirmations before the combined note can be spent. Larger amounts may be disabled until then.", TextDecl { h: ui.scale(TEXT_BODY), colour: WHITE, align: AlignX::Center, ..TextDecl });
                             }
-                            if button(ui, "Merge notes", (quote.needs_merge || quote.eligible_notes > 1) && !waiting_for_merge) {
+                            if button(ui, "Merge notes", mergeable && !waiting_for_merge) {
                                 wallet_state.lock().unwrap().merge_notes();
                             }
                         }
@@ -2640,7 +2636,7 @@ pub fn ui_left_pane(ui: &mut Context,
                                 if let _ = elem().decl(Decl { direction: LeftToRight, child_gap, width: grow!(), height: fit!(), ..Decl }) {
                                     for &(label, zats) in pair {
                                         let id = id(label);
-                                        if button_ex(ui, id, label, can && wallet_state.lock().unwrap().stake_funding(zats).can_fund) {
+                                        if button_ex(ui, id, label, can && wallet_state.lock().unwrap().stake_funding(zats).is_ok()) {
                                             wallet_state.lock().unwrap().stake_to_finalizer(zats, hex_dest.unwrap());
                                         }
                                         hover |= ui.hovered(id);
@@ -2703,7 +2699,7 @@ pub fn ui_left_pane(ui: &mut Context,
                                 ui,
                                 stake_id,
                                 frame_strf!(data, "+{} cTAZ", selected.0),
-                                can && wallet_state.lock().unwrap().stake_funding(selected.1).can_fund,
+                                can && wallet_state.lock().unwrap().stake_funding(selected.1).is_ok(),
                             ) {
                                 wallet_state.lock().unwrap().stake_to_finalizer(selected.1, hex_dest.unwrap());
                             }
@@ -3886,7 +3882,7 @@ pub fn ui_right_pane(ui: &mut Context,
     // stake at the current PoW tip, and the fat-pointer signatures that tip block carries.
     let showing_bc_tip = bc_tip_tab != Id::default() && *dummy_1 == bc_tip_tab;
     let roster = if showing_bc_tip { bc_roster } else { bft_roster };
-    let tip_signers: &[Hash32] = if showing_bc_tip { &viz.bc_tip_signers } else { &viz.pos_tip_signers };
+    let tip_signers: &[PubKeyID] = if showing_bc_tip { &viz.bc_tip_signers } else { &viz.pos_tip_signers };
     let signer_noun = if showing_bc_tip { "PoW tip" } else { "PoS tip" };
     if let _ = elem().decl(Decl {
         id: id("Finalizers Contents"),
@@ -4184,7 +4180,7 @@ pub fn ui_right_pane(ui: &mut Context,
                 let n = tip_signers.len();
                 ui.text(frame_strf!(data, "{} sig{} for {}", n, if n == 1 { "" } else { "s" }, signer_noun), TextDecl { h: ui.scale(TEXT_BODY), colour: WHITE.mul(0.7), wrap: Wrap::None, align: AlignX::Left, ..TextDecl });
                 for signer in tip_signers.iter().take(32) {
-                    let pk = signer.as_bytes();
+                    let pk = signer.0;
                     ui_colour_chip(ui, ui.scale(16.0), colour_from_hash(&pk, true), data.hovered_finalizer_pk.0 == pk, "", WHITE);
                 }
             }
@@ -5202,7 +5198,7 @@ pub fn run_ui(ui: &mut Context, wallet_state: Arc<Mutex<WalletState>>, data: &mu
         }
     }
 
-    if viz.inspecting_block_hash != Hash32::from_u64(0) {
+    if viz.inspecting_block_hash != BlockId::None {
         let inspect_outer_id = id("Block Inspector Outer");
         let scroll_id = id("Block Inspector Scroll");
         let resize_id = id("Block Inspector Resize");
@@ -5924,7 +5920,7 @@ pub struct Context {
     pub block_inspector_size: (f32, f32),
     /// The block inspector's place from its block at zoom 1, kept from the press of its grip
     /// on that block.
-    pub block_inspector_offset: Option<(Hash32, f32, f32)>,
+    pub block_inspector_offset: Option<(BlockId, f32, f32)>,
     /// How far the block inspector's bottom right corner was from the pointer that pressed its grip.
     pub block_inspector_grab: (f32, f32),
 

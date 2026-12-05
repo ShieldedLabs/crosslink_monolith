@@ -2,7 +2,8 @@
 
 use std::collections::{HashMap, HashSet};
 
-use zcash_primitives::bft::{BondKey, BondTxid, PubKeyID};
+use zcash_primitives::bft::{BondKey, PubKeyID};
+use zcash_primitives::transaction::TxId;
 
 use crate::{
     service::{
@@ -76,7 +77,7 @@ struct InBlockBonds {
     banks: HashMap<PubKeyID, u64>,
     // bond_key -> bond txid after in-block creates and spends, so an action on a
     // bond created or spent earlier in the block must name that transaction
-    bond_txids: HashMap<BondKey, BondTxid>,
+    bond_txids: HashMap<BondKey, TxId>,
     // the extended chain's finalized height, read at the block's first withdrawal
     chain_finalized_height: std::cell::OnceCell<Option<zebra_chain::block::Height>>,
 }
@@ -93,9 +94,9 @@ pub(crate) fn chain_finalized_height(chain: Option<&Chain>, finalized_state: &Ze
 /// The current txid of `bond`, which `chain` holds if it is given and the finalized state
 /// holds otherwise: the txid of the last action that spent it, or of the transaction that
 /// created it.
-pub(crate) fn bond_txid(bond: &DelegationBond, chain: Option<&Chain>, finalized_state: &ZebraDb) -> BondTxid {
+pub(crate) fn bond_txid(bond: &DelegationBond, chain: Option<&Chain>, finalized_state: &ZebraDb) -> TxId {
     bond.current_bond_txid(|created_at| {
-        BondTxid::from(
+        TxId::from(
             chain
                 .and_then(|chain| chain.blocks.get(&created_at.height))
                 .and_then(|block| block.transaction_hashes.get(created_at.index.as_usize()).copied())
@@ -108,7 +109,7 @@ pub(crate) fn bond_txid(bond: &DelegationBond, chain: Option<&Chain>, finalized_
 impl InBlockBonds {
     /// The bond txid an action on `bond_key` must spend, after this block's earlier actions,
     /// or `None` if there is no such bond.
-    fn current_bond_txid(&self, bond_key: BondKey, non_finalized_chain: &Chain, finalized_state: &ZebraDb) -> Option<BondTxid> {
+    fn current_bond_txid(&self, bond_key: BondKey, non_finalized_chain: &Chain, finalized_state: &ZebraDb) -> Option<TxId> {
         if let Some(bond_txid) = self.bond_txids.get(&bond_key) {
             return Some(*bond_txid);
         }
@@ -242,7 +243,7 @@ impl InBlockBonds {
                     ),
                 );
                 self.new_bonds.insert(bond_key, bond);
-                self.bond_txids.insert(bond_key, BondTxid::from(transaction_hash));
+                self.bond_txids.insert(bond_key, TxId::from(transaction_hash));
             }
             StakingActionKind::BeginDelegationUnbonding => {
                 // Check that bond exists and is active
@@ -372,13 +373,13 @@ impl InBlockBonds {
                     ),
                 );
                 self.new_bonds.insert(bond_key, bond);
-                self.bond_txids.insert(bond_key, BondTxid::from(transaction_hash));
+                self.bond_txids.insert(bond_key, TxId::from(transaction_hash));
             }
             StakingActionKind::Null => {}
         }
 
         if staking_action.spends().is_some() {
-            self.bond_txids.insert(bond_key, BondTxid::from(transaction_hash));
+            self.bond_txids.insert(bond_key, TxId::from(transaction_hash));
         }
 
         Ok(())
@@ -649,6 +650,7 @@ fn validate_bond_for_retarget(
 mod tests {
     use std::collections::HashMap;
 
+    use zcash_primitives::bft::PubKeyIDExt;
     use zcash_primitives::transaction::STAKING_ACTION_DELAY;
     use zebra_chain::{
         amount::Amount, block::Height, parallel::tree::NoteCommitmentTrees, parameters::Network,
@@ -737,7 +739,7 @@ mod tests {
         let b = FinalizerAddress::create(&finalizer_key_from_seed(b"b").0);
         // Spent once already, so its txid is known without the transaction that created it,
         // which this test's chain doesn't hold.
-        let spent = BondTxid::from(tx_hash(9));
+        let spent = TxId::from(tx_hash(9));
         let bond = DelegationBond {
             bond_txid: Some(spent),
             ..DelegationBond::new(Amount::try_from(1000u64).unwrap(), a.pub_key, loc(CREATED))
@@ -764,21 +766,21 @@ mod tests {
 
         let at = Height(ACTIVATION);
         assert_eq!(invalid_in_order(&[retarget(a, b, None)], at, &chain, db), vec![0]);
-        assert_eq!(invalid_in_order(&[retarget(a, b, Some(BondTxid([9; 32])))], at, &chain, db), vec![0]);
-        assert_eq!(invalid_in_order(&[retarget(a, b, Some(BondTxid(KEY.0)))], at, &chain, db), vec![0]);
+        assert_eq!(invalid_in_order(&[retarget(a, b, Some(TxId::from_bytes([9; 32])))], at, &chain, db), vec![0]);
+        assert_eq!(invalid_in_order(&[retarget(a, b, Some(TxId::from_bytes(KEY.0)))], at, &chain, db), vec![0]);
         assert_eq!(invalid_in_order(&[retarget(a, b, Some(spent))], at, &chain, db), Vec::<usize>::new());
-        assert_eq!(invalid_in_order(&[retarget_of(NEW_KEY, a, b, Some(BondTxid(NEW_KEY.0)))], at, &chain, db), vec![0]);
+        assert_eq!(invalid_in_order(&[retarget_of(NEW_KEY, a, b, Some(TxId::from_bytes(NEW_KEY.0)))], at, &chain, db), vec![0]);
 
         // A bond created earlier in the block starts at the create's txid, not at its key.
         let create = StakingAction::CreateNewDelegationBond {
             amount_zats: 1000, unique_pubkey: NEW_KEY, bond_salt: BondSalt([0; 32]), target_finalizer: a, signature: BondSignature::NIL,
         };
-        assert_eq!(invalid_in_order(&[create, retarget_of(NEW_KEY, a, b, Some(BondTxid(NEW_KEY.0)))], at, &chain, db), vec![1]);
-        assert_eq!(invalid_in_order(&[create, retarget_of(NEW_KEY, a, b, Some(BondTxid::from(tx_hash(0))))], at, &chain, db), Vec::<usize>::new());
+        assert_eq!(invalid_in_order(&[create, retarget_of(NEW_KEY, a, b, Some(TxId::from_bytes(NEW_KEY.0)))], at, &chain, db), vec![1]);
+        assert_eq!(invalid_in_order(&[create, retarget_of(NEW_KEY, a, b, Some(TxId::from(tx_hash(0))))], at, &chain, db), Vec::<usize>::new());
 
         // In one block: there and back, each spending the last, and then the first one again.
         let there = retarget(a, b, Some(spent));
-        let back = retarget(b, a, Some(BondTxid::from(tx_hash(0))));
+        let back = retarget(b, a, Some(TxId::from(tx_hash(0))));
         assert_eq!(invalid_in_order(&[there, back, there], at, &chain, db), vec![2]);
 
         // Across blocks: once mined, the bond's txid is the retarget's txid, so the same
@@ -786,13 +788,13 @@ mod tests {
         let mut mine = |target: FinalizerAddress, i| {
             let (bond, _status) = chain.delegation_bonds.get_mut(&KEY).unwrap();
             bond.target_finalizer = target.pub_key;
-            bond.bond_txid = Some(BondTxid::from(tx_hash(i)));
+            bond.bond_txid = Some(TxId::from(tx_hash(i)));
         };
         mine(b, 0);
         mine(a, 1);
-        assert_eq!(bond_txid(&chain.delegation_bonds[&KEY].0, Some(&chain), db), BondTxid::from(tx_hash(1)));
+        assert_eq!(bond_txid(&chain.delegation_bonds[&KEY].0, Some(&chain), db), TxId::from(tx_hash(1)));
         assert_eq!(invalid_in_order(&[there], Height(ACTIVATION + 2), &chain, db), vec![0]);
-        assert_eq!(invalid_in_order(&[retarget(a, b, Some(BondTxid::from(tx_hash(1))))], Height(ACTIVATION + 2), &chain, db), Vec::<usize>::new());
+        assert_eq!(invalid_in_order(&[retarget(a, b, Some(TxId::from(tx_hash(1))))], Height(ACTIVATION + 2), &chain, db), Vec::<usize>::new());
     }
 
     /// A bond's txid is stored after the rest of the bond only once an action has spent it,
@@ -806,15 +808,15 @@ mod tests {
         assert_eq!(unspent.as_bytes().len(), 45);
         assert_eq!(DelegationBond::from_bytes(unspent.as_bytes()), unspent);
 
-        let spent = DelegationBond { bond_txid: Some(BondTxid([5; 32])), ..bond() };
+        let spent = DelegationBond { bond_txid: Some(TxId::from_bytes([5; 32])), ..bond() };
         assert_eq!(DelegationBond::from_bytes(spent.as_bytes()), spent);
-        assert_eq!(spent.current_bond_txid(|_| panic!("a spent bond's txid is stored")), BondTxid([5; 32]));
+        assert_eq!(spent.current_bond_txid(|_| panic!("a spent bond's txid is stored")), TxId::from_bytes([5; 32]));
         assert_eq!(
             unspent.current_bond_txid(|created_at| {
                 assert_eq!(created_at, loc(CREATED));
-                BondTxid([6; 32])
+                TxId::from_bytes([6; 32])
             }),
-            BondTxid([6; 32])
+            TxId::from_bytes([6; 32])
         );
     }
 

@@ -3,9 +3,10 @@
 //! any change to these bytes needs a database format upgrade, and fails here first.
 
 use zcash_primitives::bft::{
-    BftBlock, BftHeight64, Blake3Hash, BlockHeight64, BondTxid, FatPointerSignature, FatPointerToBftBlock, FinalizerAddress,
+    BftBlock, BftHeight64, BftBlockHash, BlockHeight64, FatPointerSignature, FatPointerToBftBlock, FinalizerAddress,
     PubKeyID, SlashForkConfig, TMSig,
 };
+use zcash_primitives::transaction::TxId;
 use zcash_primitives::block::{BlockHash, BlockHeaderData as BcBlockHeader};
 use zebra_chain::{
     amount::Amount,
@@ -34,7 +35,7 @@ where
 /// deterministic keys `[7; 32]` and `[8; 32]` over the vote bytes (public key, then the 44-byte
 /// template).
 fn kat_fat_pointer() -> FatPointerToBftBlock {
-    let template = FatPointerToBftBlock::from_parts(Blake3Hash([0x5a; 32]), BftHeight64(9), 2, &[]);
+    let template = FatPointerToBftBlock::from_parts(BftBlockHash([0x5a; 32]), BftHeight64(9), 2, &[]);
     let signatures: Vec<FatPointerSignature> = [[7u8; 32], [8u8; 32]]
         .into_iter()
         .map(|seed| {
@@ -48,7 +49,7 @@ fn kat_fat_pointer() -> FatPointerToBftBlock {
             }
         })
         .collect();
-    FatPointerToBftBlock::from_parts(Blake3Hash([0x5a; 32]), BftHeight64(9), 2, &signatures)
+    FatPointerToBftBlock::from_parts(BftBlockHash([0x5a; 32]), BftHeight64(9), 2, &signatures)
 }
 
 /// A version 2 BFT block at height 10 citing [`kat_fat_pointer`], with one fixed PoW header and
@@ -152,7 +153,7 @@ fn kat_delegation_bond() {
         bond_txid: None,
     };
     assert_disk_kat(bond, "000001020304050611111111111111111111111111111111111111111111111111111111111111110102030405");
-    assert_disk_kat(DelegationBond { bond_txid: Some(BondTxid([6; 32])), ..bond }, "0000010203040506111111111111111111111111111111111111111111111111111111111111111101020304050606060606060606060606060606060606060606060606060606060606060606");
+    assert_disk_kat(DelegationBond { bond_txid: Some(TxId::from_bytes([6; 32])), ..bond }, "0000010203040506111111111111111111111111111111111111111111111111111111111111111101020304050606060606060606060606060606060606060606060606060606060606060606");
 }
 
 /// Each bond status: tags 0 to 3, and the location for unbonding and withdrawn.

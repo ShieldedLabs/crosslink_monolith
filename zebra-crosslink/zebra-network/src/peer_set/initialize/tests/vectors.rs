@@ -1103,6 +1103,7 @@ async fn listener_peer_limit_one_handshake_ok_stay_open() {
 /// Test the listener reserves one inbound slot for a configured zcashd-compat peer,
 /// matching native and IPv4-mapped address representations canonically.
 #[tokio::test]
+#[cfg_attr(target_os = "macos", ignore = "binds loopback source addresses beyond 127.0.0.1, which macOS does not assign to lo0 by default")]
 async fn listener_reserves_one_zcashd_compat_inbound_slot() {
     let _init_guard = zebra_test::init();
 
@@ -1209,6 +1210,7 @@ async fn listener_reserves_one_zcashd_compat_inbound_slot() {
 
 /// Test the listener does not add zcashd-compat peers to the recent-IP throttle.
 #[tokio::test]
+#[cfg_attr(target_os = "macos", ignore = "binds loopback source addresses beyond 127.0.0.1, which macOS does not assign to lo0 by default")]
 async fn listener_zcashd_compat_reconnect_bypasses_recent_ip_limit() {
     let _init_guard = zebra_test::init();
 
@@ -1282,6 +1284,7 @@ async fn listener_zcashd_compat_reconnect_bypasses_recent_ip_limit() {
 
 /// Test bans are applied before the zcashd-compat reserved slot.
 #[tokio::test]
+#[cfg_attr(target_os = "macos", ignore = "binds loopback source addresses beyond 127.0.0.1, which macOS does not assign to lo0 by default")]
 async fn listener_bans_zcashd_compat_peer_before_reserved_slot() {
     let _init_guard = zebra_test::init();
 

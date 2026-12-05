@@ -5,7 +5,8 @@
 //! [`crate::constants::state_database_format_version_in_code()`] must be incremented
 //! each time the database format (column, serialization, etc) changes.
 
-use zcash_primitives::bft::{BondTxid, FinalizerAddress, PubKeyID};
+use zcash_primitives::bft::{FinalizerAddress, PubKeyID};
+use zcash_primitives::transaction::TxId;
 use zebra_chain::amount::{Amount, NonNegative};
 
 use crate::service::finalized_state::disk_format::{
@@ -41,8 +42,9 @@ pub struct DelegationBond {
     /// The txid, in internal byte order, of the last action that spent this bond, or `None`
     /// when no action has, and the bond's txid is that of the transaction at `created_at`,
     /// which created the bond. See [`zcash_primitives::transaction::StakingAction::spends`].
-    #[cfg_attr(any(test, feature = "proptest-impl"), proptest(strategy = "any::<Option<[u8; 32]>>().prop_map(|bond_txid| bond_txid.map(BondTxid))"))]
-    pub bond_txid: Option<BondTxid>,
+    #[cfg_attr(any(test, feature = "proptest-impl"), proptest(strategy = "any::<Option<[u8; 32]>>().prop_map(|bond_txid| bond_txid.map(TxId::from_bytes))"))]
+    #[cfg_attr(any(test, feature = "proptest-impl"), serde(with = "zcash_primitives::bft::serde_as::opt_txid_reversed_hex"))]
+    pub bond_txid: Option<TxId>,
 }
 
 impl DelegationBond {
@@ -62,7 +64,7 @@ impl DelegationBond {
 
     /// The bond txid the next action on the bond must spend. `creation_txid` gives the txid of
     /// the transaction at a location, and is only called when no action has spent the bond.
-    pub fn current_bond_txid(&self, creation_txid: impl FnOnce(TransactionLocation) -> BondTxid) -> BondTxid {
+    pub fn current_bond_txid(&self, creation_txid: impl FnOnce(TransactionLocation) -> TxId) -> TxId {
         self.bond_txid.unwrap_or_else(|| creation_txid(self.created_at))
     }
 
@@ -217,7 +219,7 @@ impl IntoDisk for DelegationBond {
         bytes.extend_from_slice(self.created_at.as_bytes().as_ref());
 
         if let Some(bond_txid) = &self.bond_txid {
-            bytes.extend_from_slice(&bond_txid.0);
+            bytes.extend_from_slice(bond_txid.as_ref());
         }
 
         bytes
@@ -259,7 +261,7 @@ impl FromDisk for DelegationBond {
 
         let bond_txid = match bytes.len() - offset {
             0 => None,
-            BOND_TXID_DISK_BYTES => Some(BondTxid(bytes[offset..].try_into().expect("length was checked above"))),
+            BOND_TXID_DISK_BYTES => Some(TxId::from_bytes(bytes[offset..].try_into().expect("length was checked above"))),
             n => panic!("DelegationBond bond txid must be absent or {BOND_TXID_DISK_BYTES} bytes, got {n}"),
         };
 

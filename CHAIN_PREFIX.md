@@ -69,9 +69,13 @@ The database stores each decision's proposal signatures but not the valid round 
 in, which is part of what they sign. The exporter reads it back from the signatures. It tries the
 certificate's signers as the proposer, under the one or two vote namespaces the height can have,
 for each round below the decided round, and keeps the valid round that verifies. At round 0
-there is nothing to try. If nothing verifies, the decision is written with -1 and the export
-logs a warning; a node loading it refuses it if -1 is wrong. That can only happen when the
-proposer of a decision made after round 0 did not sign its certificate.
+there is nothing to try. A proposer who re-proposed a locked value need not have signed the
+certificate, so when no signer verifies, the exporter tries every key staked at the parent
+decision's snapshot, which holds the height's roster and so its proposer. If nothing verifies
+even then, the decision is written with -1 and the export logs a warning; a node loading it
+refuses it if -1 is wrong. That still happens when the signatures were made under a vote
+namespace other than the one the exporter computes for the height (#421), or when no earlier
+snapshot's stakes can be read.
 
 ## Importing
 

@@ -1997,6 +1997,7 @@ dependencies = [
  "document-features",
  "hex",
  "memuse",
+ "serde",
  "zcash_encoding",
 ]
 

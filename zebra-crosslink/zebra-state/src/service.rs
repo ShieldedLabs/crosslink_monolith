@@ -2062,7 +2062,7 @@ pub fn update_chain_tip_with_delegation_bond(
     if staking_action.spends().is_some() {
         let (bond, _status) = delegation_bonds.get_mut(&bond_key)
             .expect("a spent bond must exist in chain (should have been validated)");
-        bond.bond_txid = Some(BondTxid::from(*transaction_hash));
+        bond.bond_txid = Some(TxId::from(*transaction_hash));
     }
 
     Ok(())
@@ -2071,7 +2071,8 @@ pub fn update_chain_tip_with_delegation_bond(
 use finalized_state::disk_format::{BondKey, DelegationBond};
 use non_finalized_state::BondStatusInChain;
 use std::collections::BTreeSet;
-use zcash_primitives::bft::{BondTxid, PubKeyID};
+use zcash_primitives::bft::{PubKeyID};
+use zcash_primitives::transaction::TxId;
 
 fn bond_info_response(
     (bond, status): (DelegationBond, finalized_state::disk_format::BondStatus),

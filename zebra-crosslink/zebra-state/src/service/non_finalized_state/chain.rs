@@ -35,7 +35,8 @@ use zebra_chain::{
     work::difficulty::PartialCumulativeWork,
 };
 
-use zcash_primitives::bft::{BondTxid, PubKeyID};
+use zcash_primitives::bft::{PubKeyID};
+use zcash_primitives::transaction::TxId;
 
 use crate::{
     request::Treestate,
@@ -194,7 +195,7 @@ pub struct ChainInner {
     /// Pre-block txids of bonds an action spent at each block height.
     /// Indexed by block position in the chain (0 = first non-finalized block).
     /// Stores the stored bond txid BEFORE the block's first spend, so we can restore it on revert.
-    pub(crate) bond_txids: Vec<HashMap<disk_format::BondKey, Option<BondTxid>>>,
+    pub(crate) bond_txids: Vec<HashMap<disk_format::BondKey, Option<TxId>>>,
 
     /// Pre-burn (key, status) per bond burned at each block height, to restore on revert.
     /// Indexed by block position in the chain (0 = first non-finalized block).

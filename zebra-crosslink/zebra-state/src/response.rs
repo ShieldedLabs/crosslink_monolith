@@ -690,7 +690,7 @@ pub struct BondInfoResponse {
     pub target_finalizer: zcash_primitives::bft::PubKeyID,
     /// The bond txid an action on this bond must spend from FeaturenetUpgrade3: the txid of the
     /// last action that spent the bond, or of the transaction that created it if none has.
-    pub bond_txid: zcash_primitives::bft::BondTxid,
+    pub bond_txid: zcash_primitives::transaction::TxId,
     /// For an unbonding bond, the finalized height of the chain the answer was read from, which
     /// a withdrawal must be far enough below from FeaturenetUpgrade3. `None` while that chain
     /// finalizes nothing, and for a bond in any other status.

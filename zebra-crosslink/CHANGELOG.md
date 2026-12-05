@@ -68,6 +68,19 @@ and this project adheres to [Semantic Versioning](https://semver.org).
   STP peer entries expose socket addresses and connected state; unavailable legacy metadata
   stays at its default values and ping fields are omitted
   ([#414](https://github.com/ShieldedLabs/crosslink_monolith/issues/414)).
+- From FeaturenetUpgrade3, a block may be 2,000,000 bytes again, the Zcash limit, which the
+  featurenet cut to 100,000 while the new network could not stream blocks. Below the upgrade the
+  block verifier refuses a block over 100,000 bytes, block templates fill to the height's limit,
+  and the mempool refuses a transaction no block at the next height can hold, saying so. A
+  transaction too large to parse is reported as too large, not as a truncated read. The
+  featurenet does not schedule FeaturenetUpgrade3 yet, so nothing changes on it until it does
+  ([#168](https://github.com/ShieldedLabs/crosslink_monolith/issues/168),
+  [#457](https://github.com/ShieldedLabs/crosslink_monolith/issues/457)).
+- `export-chain` keeps the valid round of a re-proposed BFT decision whose proposer did not sign
+  its certificate, by trying the keys staked at the parent's snapshot as the proposer. It wrote
+  -1 before, and `import-chain` refused the decision and every PoW block after it
+  ([#419](https://github.com/ShieldedLabs/crosslink_monolith/pull/419),
+  [#421](https://github.com/ShieldedLabs/crosslink_monolith/issues/421)).
 - Routine duplicate-block drops and cancellation of redundant block requests now log at DEBUG
   rather than WARN, so they no longer overwrite `getinfo.errors`. Block handling is unchanged
   ([#447](https://github.com/ShieldedLabs/crosslink_monolith/issues/447)).

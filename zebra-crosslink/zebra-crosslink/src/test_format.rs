@@ -6,6 +6,7 @@ use zerocopy::*;
 use zerocopy_derive::*;
 
 use zcash_primitives::bft::*;
+use zcash_primitives::transaction::TxId;
 pub use tenderlink::TMStep;
 /// For writers of BFT_RECV_PACKET payloads and of expectations that turn on the quorum.
 pub use tenderlink::{decision_threshold, id_hello_packet, proposal_chunk_packets, status_packet_needing_everything, vote_packet, ValueId};
@@ -94,9 +95,9 @@ pub const TF_BFT_THE_NODE: u64 = u64::MAX;
 pub const TF_BFT_ANY_STEP: u64 = 0xff;
 /// The proposer's signature on each chunk of `block` decided at `round`, made with `signing_key`
 /// in `valid_round` under `vote_namespace`: what LOAD_POS carries for a decided height.
-pub fn bft_proposal_sigs(signing_key: &ed25519_zebra::SigningKey, block: &BftBlock, round: u32, valid_round: i64, vote_namespace: &[u8; 32]) -> Vec<TMSig> {
+pub fn bft_proposal_sigs(signing_key: &ed25519_zebra::SigningKey, block: &BftBlock, round: u32, valid_round: i64, vote_namespace: &VoteNamespace) -> Vec<TMSig> {
     let value = block.zcash_serialize_to_vec().expect("a BFT block serializes");
-    let value_id = tenderlink::ValueId(block.blake3_hash().0);
+    let value_id = tenderlink::ValueId::from(block.blake3_hash());
     tenderlink::proposal_chunk_sigs(signing_key, &value, value_id, BftHeight64::from(block.height), round, valid_round, vote_namespace)
 }
 /// The node's own finalizer identity seed, unless a test's node config names one.
@@ -172,6 +173,7 @@ static TF_INSTR_KIND_STRS: [&str; TFInstr::COUNT as usize] = {
     strs[TFInstr::CLOCK_STEP_DURING as usize] = "CLOCK_STEP_DURING";
     strs[TFInstr::MEMPOOL_LAG as usize] = "MEMPOOL_LAG";
     strs[TFInstr::BFT_PUSH_CANDIDATE as usize] = "BFT_PUSH_CANDIDATE";
+    strs[TFInstr::BFT_FAIL_DECISION_WRITES as usize] = "BFT_FAIL_DECISION_WRITES";
     strs[TFInstr::EXPECT_BFT_CONFLICTS as usize] = "EXPECT_BFT_CONFLICTS";
     strs[TFInstr::RESTART as usize] = "RESTART";
     strs[TFInstr::EXPECT_BFT_RESTORES as usize] = "EXPECT_BFT_RESTORES";
@@ -352,7 +354,9 @@ impl TFInstr {
     /// thread has taken it; what became of it is for the instructions after it to check. Fails
     /// when there is no sync thread to take it.
     pub const BFT_PUSH_CANDIDATE: TFInstrKind = 39;
-    // 40 is reserved for BFT_FAIL_DECISION_WRITES, which is not on this branch yet.
+    /// The node's next `val[0]` writes of a decision's row fail, as a full or failing disk would
+    /// fail them; no data. Passes once set.
+    pub const BFT_FAIL_DECISION_WRITES: TFInstrKind = 40;
     /// Restarts the node: the instructions after it run in a new process, on the same state, with
     /// the same identity (see # Restarts). With `val[0]` 0 the node exits once the sync loop has
     /// settled; with 1 it aborts at once, as a crash does. Both keep what the database committed.
@@ -392,6 +396,7 @@ impl TFInstr {
                 str += &format!("{} - {}, parent: {}", height, block.hash(), block.header.previous_block_hash)
             }
             Some(TestInstr::BftPushCandidate { block, .. }) => str += &format!("{} at BFT height {}", block.blake3_hash(), block.height),
+            Some(TestInstr::BftFailDecisionWrites { count }) => str += &format!("the next {count} decision row write(s)"),
             Some(TestInstr::LoadPoS { block, proposal_sigs, valid_round, .. }) => {
                 match (block.headers.first(), block.headers.last()) {
                     (Some(first), Some(last)) => {
@@ -785,6 +790,11 @@ impl TF {
     pub fn push_instr_load_pos_signed(&mut self, data: &BftBlockAndFatPointerToItWrap, proposal_sigs: &[TMSig], valid_round: i64, flags: u32) {
         let valid_round = u64::try_from(valid_round + 1).expect("a valid round of -1 or more");
         self.push_instr_ex(TFInstr::LOAD_POS, flags, &decision_payload(data, proposal_sigs), [valid_round, 0])
+    }
+
+    /// `BFT_FAIL_DECISION_WRITES`: the node's next `count` decision row writes fail.
+    pub fn push_instr_bft_fail_decision_writes(&mut self, count: u64, flags: u32) {
+        self.push_instr_ex(TFInstr::BFT_FAIL_DECISION_WRITES, flags, &[0; 0], [count, 0])
     }
 
     /// `BFT_PUSH_CANDIDATE`: `data` handed over as the node's own tenderlink hands a decision.
@@ -1440,6 +1450,8 @@ pub(crate) fn tf_read_instr(bytes: &[u8], instr: &TFInstr) -> Option<TestInstr> 
             Some(TestInstr::BftPushCandidate { block, fat_ptr, proposal_sigs })
         }
 
+        TFInstr::BFT_FAIL_DECISION_WRITES => Some(TestInstr::BftFailDecisionWrites { count: instr.val[0] }),
+
         TFInstr::SET_PARAMS => {
             let (bootstrap, staking, _node_config) = params_from_bytes(instr.data_slice(bytes), file_version(bytes))?;
             let active_roster_max_n = match instr.val[1] {
@@ -1616,6 +1628,7 @@ pub(crate) enum TestInstr {
     /// A decided BFT height, with the proposer's chunk signatures and the valid round they cover.
     LoadPoS { block: BftBlock, fat_ptr: FatPointerToBftBlock, proposal_sigs: Vec<TMSig>, valid_round: i64 },
     BftPushCandidate { block: BftBlock, fat_ptr: FatPointerToBftBlock, proposal_sigs: Vec<TMSig> },
+    BftFailDecisionWrites { count: u64 },
     SetParams(ZcashCrosslinkParameters),
     ExpectPoWChainLength(u32),
     ExpectPoSChainLength(u64),
@@ -1844,7 +1857,7 @@ pub(crate) async fn handle_instr(
                 };
                 let mut namespace = view.vote_namespace;
                 if bits & TF_BFT_WRONG_NAMESPACE != 0 {
-                    namespace[0] ^= 1;
+                    namespace.0[0] ^= 1;
                 }
                 Ok(tenderlink::vote_packet(&key, roster_i as u16, is_precommit, BftHeight64(height), round, value_id, &namespace))
             });
@@ -2016,6 +2029,11 @@ pub(crate) async fn handle_instr(
                 );
             }
         },
+
+        TestInstr::BftFailDecisionWrites { count } => {
+            zebra_state::new_network::bft::fail_decision_writes(count);
+            test_check(flags, true, "BFT_FAIL_DECISION_WRITES");
+        }
 
         TestInstr::BftPushCandidate { block, fat_ptr, proposal_sigs } => {
             let height = block.height;
@@ -2462,7 +2480,7 @@ async fn node_alive(internal_handle: &TFLServiceHandle) -> (bool, String) {
 }
 
 /// 32 bytes as hex in stored order: the form for BFT value ids and block hashes, as
-/// [Blake3Hash] shows them. Keys and txids go through their types' Display instead.
+/// [BftBlockHash] shows them. Keys and txids go through their types' Display instead.
 fn stored_hex32(bytes: &[u8; 32]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
@@ -2531,7 +2549,7 @@ async fn staking_replay_matches(internal_handle: &TFLServiceHandle) -> (bool, St
     for (key, (bond, status)) in &replay.delegation_bonds {
         let replayed_status = zebra_state::BondStatus::from(*status).code();
         let replayed_bond_txid = bond.current_bond_txid(|created_at| {
-            zcash_primitives::bft::BondTxid::from(blocks[created_at.height.0 as usize].transactions[created_at.index.as_usize()].hash())
+            TxId::from(blocks[created_at.height.0 as usize].transactions[created_at.index.as_usize()].hash())
         });
         let answer = tokio::time::timeout(NODE_ANSWER_WAIT, (internal_handle.call.state)(StateRequest::BondInfo(*key))).await;
         match answer {
@@ -2745,33 +2763,70 @@ async fn bft_deliver(k: u64, packets: Vec<Vec<u8>>) -> (bool, String) {
     }
 }
 
-/// Returns once the engine has run the loop passes that take in, read and act on whatever reached
-/// it before the call, then records what the node sent. The bound is for an engine that has
-/// stopped; a running one passes in milliseconds. The passes are woken rather than waited for:
-/// the engine ticks by the test's clock, so an early pass only moves packets sooner.
+/// Returns once the engine and the node have done all they will with what reached the engine, then
+/// records what the node sent. Settled is: the engine has run the loop passes that take in, read and
+/// act on what reached it before the call; the node has answered every request the engine made of it
+/// (a proposal, a validation, a decision to store and publish), so nothing waits on the sync thread;
+/// and one more pass then changes nothing the harness can see (the engine's height, round and step,
+/// the decided chain, what the node sent). Whatever the outcome (a decision stored, refused or never
+/// taken up), that comes in a few passes, so a test never waits out the bound to learn it.
+///
+/// The engine takes a published decided tip only on a tick, which only ADVANCE_TIME brings while it
+/// runs: so the node has published the tip before the clock moves, and the tick takes it.
 ///
 /// A decision the node has parked (its status names the height) ends the wait at once: the engine
 /// waits on the node's answer to it, which the node gives only once the decision's snapshot is
-/// back, so no pass will come until a later instruction brings it.
+/// back, so no pass will come until a later instruction brings it. The bound is for an engine or a
+/// sync thread that has stopped.
 async fn bft_settle() -> Result<(), String> {
     use std::sync::atomic::Ordering;
-    let start = tenderlink::LOOP_PASSES.load(Ordering::Acquire);
-    let waited = tokio::time::timeout(NODE_ANSWER_WAIT, async {
-        loop {
+    let passes = || tenderlink::LOOP_PASSES.load(Ordering::Acquire);
+    let parked = || zebra_state::new_network::bft::bft_recency_status().parked_decision_height;
+    let seen = || {
+        record_bft_sent();
+        let view = tenderlink::engine_view().map(|view| (view.height, view.round, view.step));
+        let decided = zebra_state::new_network::bft::bft_chain().read().unwrap().blocks.len();
+        (view, decided, TEST_BFT_SENT.lock().unwrap().len())
+    };
+    let parked_error = |height| {
+        format!("the BFT engine waits on the node, which holds back its decision at height {height} until that decision's snapshot is back")
+    };
+    // Wakes the engine and waits for it to finish a pass begun after `from` passes had run, or for
+    // the node to park a decision, while which the engine runs no pass.
+    let pass_after = |from: u64| async move {
+        while tenderlink::LOOP_PASSES.load(Ordering::Acquire) <= from {
             if let Some(height) = zebra_state::new_network::bft::bft_recency_status().parked_decision_height {
-                return Err(format!("the BFT engine waits on the node, which holds back its decision at height {height} until that decision's snapshot is back"));
-            }
-            if tenderlink::LOOP_PASSES.load(Ordering::Acquire) >= start + 3 {
-                return Ok(());
+                return Err(height);
             }
             tenderlink::wake_engine();
             tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        Ok(())
+    };
+    let start = passes();
+    let waited = tokio::time::timeout(NODE_ANSWER_WAIT, async {
+        pass_after(start + 2).await.map_err(parked_error)?;
+        loop {
+            if let Some(height) = parked() {
+                return Err(parked_error(height));
+            }
+            if zebra_state::new_network::bft::bft_requests_in_flight() > 0 {
+                zebra_state::new_network::wake_sync_loop_now();
+                tenderlink::wake_engine();
+                tokio::time::sleep(Duration::from_millis(1)).await;
+                continue;
+            }
+            let before = seen();
+            pass_after(passes()).await.map_err(parked_error)?;
+            if zebra_state::new_network::bft::bft_requests_in_flight() == 0 && seen() == before {
+                return Ok(());
+            }
         }
     })
     .await;
     let settled = match waited {
         Ok(settled) => settled,
-        Err(_) => Err(format!("the BFT engine ran no loop passes within {NODE_ANSWER_WAIT:?}")),
+        Err(_) => Err(format!("the BFT engine and the node did not settle within {NODE_ANSWER_WAIT:?}")),
     };
     let _ = bft_engine_view();
     record_bft_sent();
@@ -2945,6 +3000,36 @@ pub struct NodeVote {
 /// height, round and step, so a second vote there for another value is an equivocation, after a
 /// restart as much as before one.
 static TEST_NODE_VOTES: Mutex<Vec<NodeVote>> = Mutex::new(Vec::new());
+
+/// Where the fuzzer's state features start among its coverage edges: far above the code edges,
+/// which number in the tens of thousands.
+pub const FUZZ_STATE_EDGE_BASE: u32 = 1 << 30;
+
+/// The protocol states a run reached, as coverage edges for the guided fuzzer (IJON-style): a run
+/// that reaches a new one, as a later height, a later round or a later round at a height, is new
+/// to it though the code it ran is not. Each feature takes 4096 edges, one per value. Read at exit,
+/// so a lock another thread holds is skipped rather than waited for.
+pub fn fuzz_state_features() -> Vec<u32> {
+    let feature = |f: u32, value: u32| FUZZ_STATE_EDGE_BASE + f * 4096 + value.min(4095);
+    let mut edges = Vec::new();
+    let decided = zebra_state::new_network::bft::bft_chain().try_read().ok().map(|chain| chain.blocks.len());
+    let max_round = TEST_BFT_HEIGHT_VIEWS.try_lock().ok().map(|views| views.iter().map(|view| view.round).max().unwrap_or(0));
+    if let Some(decided) = decided {
+        // usize to u32: capped first.
+        edges.push(feature(0, decided.min(15) as u32));
+    }
+    if let Some(round) = max_round {
+        edges.push(feature(1, round.min(7)));
+        if let Some(decided) = decided {
+            edges.push(feature(2, decided.min(15) as u32 * 8 + round.min(7)));
+        }
+    }
+    if let Ok(votes) = TEST_NODE_VOTES.try_lock() {
+        // usize to u32: a vote count, far below u32::MAX.
+        edges.push(feature(3, (votes.len() as u32 + 1).ilog2().min(7)));
+    }
+    edges
+}
 
 /// The node's BFT key seed, to tell its own votes from the ones it relays.
 static TEST_NODE_BFT_SEED: Mutex<Option<String>> = Mutex::new(None);

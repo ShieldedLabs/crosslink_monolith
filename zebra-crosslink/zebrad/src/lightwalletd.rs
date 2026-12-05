@@ -1223,7 +1223,7 @@ fn spawn_server(
                                                                 amount: u64::from(info.amount),
                                                                 status: u32::from(info.status.code()),
                                                                 last_action_height: info.last_action_height.0,
-                                                                version: info.bond_txid.0.to_vec(),
+                                                                version: info.bond_txid.as_ref().to_vec(),
                                                             })]
                                                             .into(),
                                                         )),
