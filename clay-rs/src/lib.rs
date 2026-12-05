@@ -163,6 +163,24 @@ unsafe extern "C" fn error_handler(error_data: Clay_ErrorData) {
     panic!("Clay Error: (type: {:?}) {}", error.type_, error.text);
 }
 
+#[cfg(feature = "std")]
+struct TextMeasureCallback {
+    ptr: *mut core::ffi::c_void,
+    destroy: unsafe fn(*mut core::ffi::c_void),
+}
+
+#[cfg(feature = "std")]
+unsafe fn destroy_box<T>(ptr: *mut core::ffi::c_void) {
+    unsafe { drop(Box::from_raw(ptr.cast::<T>())); }
+}
+
+#[cfg(feature = "std")]
+impl Drop for TextMeasureCallback {
+    fn drop(&mut self) {
+        unsafe { (self.destroy)(self.ptr); }
+    }
+}
+
 #[allow(dead_code)]
 pub struct Clay {
     /// Memory used internally by clay
@@ -173,8 +191,9 @@ pub struct Clay {
     /// no_std case.
     #[cfg(not(feature = "std"))]
     pub _memory: *const core::ffi::c_void,
-    /// Stores the raw pointer to the callback data for later cleanup
-    pub text_measure_callback: Option<*const core::ffi::c_void>,
+    /// Owns the callback payload with its original type's destructor and allocation layout.
+    #[cfg(feature = "std")]
+    text_measure_callback: Option<TextMeasureCallback>,
 }
 
 pub struct ClayLayoutScope<'clay, 'render, ImageElementData, CustomElementData> {
@@ -382,7 +401,6 @@ impl Clay {
         Self {
             _memory: memory,
             context,
-            text_measure_callback: None,
         }
     }
 
@@ -415,8 +433,11 @@ impl Clay {
             );
         }
 
-        // Store the raw pointer for later cleanup
-        self.text_measure_callback = Some(user_data_ptr as *const core::ffi::c_void);
+        // C now uses the new payload, so replacing the owner can release the old one.
+        self.text_measure_callback = Some(TextMeasureCallback {
+            ptr: user_data_ptr,
+            destroy: destroy_box::<(F, T)>,
+        });
     }
 
     /// Set the callback for text measurement
@@ -437,8 +458,11 @@ impl Clay {
             Self::set_measure_text_function_unsafe(measure_text_trampoline::<F>, user_data_ptr);
         }
 
-        // Store the raw pointer for later cleanup
-        self.text_measure_callback = Some(user_data_ptr as *const core::ffi::c_void);
+        // C now uses the new payload, so replacing the owner can release the old one.
+        self.text_measure_callback = Some(TextMeasureCallback {
+            ptr: user_data_ptr,
+            destroy: destroy_box::<(F, usize)>,
+        });
     }
 
     /// Set the callback for text measurement with user data.
@@ -539,12 +563,10 @@ impl Clay {
 impl Drop for Clay {
     fn drop(&mut self) {
         unsafe {
-            if let Some(ptr) = self.text_measure_callback {
-                let _ = Box::from_raw(ptr as *mut (usize, usize));
-            }
-
             Clay_SetCurrentContext(core::ptr::null_mut() as _);
         }
+        // Release user-owned data before the arena is freed by field drop.
+        drop(self.text_measure_callback.take());
     }
 }
 
@@ -586,6 +608,62 @@ mod tests {
     use super::*;
     use color::Color;
     use layout::{Padding, Sizing};
+
+    #[test]
+    fn text_measure_callbacks_release_captures_and_userdata() {
+        use std::{cell::Cell, rc::Rc};
+
+        struct CountDrop(Rc<Cell<usize>>);
+        impl Drop for CountDrop {
+            fn drop(&mut self) {
+                self.0.set(self.0.get() + 1);
+            }
+        }
+
+        // Exercise a payload whose size and alignment differ from the closure-only case.
+        #[repr(align(64))]
+        struct UserData {
+            _owned: CountDrop,
+            width: f32,
+        }
+
+        // Alternate both setters, and finish with each kind to test shutdown too.
+        for finish_with_userdata in [false, true] {
+            let drops = Rc::new(Cell::new(0));
+            let mut clay = Clay::new(Dimensions::new(800.0, 600.0));
+            let mut owned = 0;
+            for (i, text) in ["one", "two", "three", "four"].into_iter().enumerate() {
+                let previous_owned = owned;
+                let capture = CountDrop(drops.clone());
+                let width = 7.0 + 3.0 * i as f32;
+                if (i % 2 == 1) == finish_with_userdata {
+                    let data = UserData { _owned: CountDrop(drops.clone()), width };
+                    clay.set_measure_text_function_user_data(data, move |text, config, data| {
+                        let _keep_capture_alive = &capture;
+                        Dimensions::new(text.len() as f32 * data.width, config.font_size as f32)
+                    });
+                    owned += 2;
+                } else {
+                    clay.set_measure_text_function(move |text, config| {
+                        let _keep_capture_alive = &capture;
+                        Dimensions::new(text.len() as f32 * width, config.font_size as f32)
+                    });
+                    owned += 1;
+                }
+                assert_eq!(drops.get(), previous_owned, "replacement must release the old callback");
+
+                let mut layout = clay.begin::<(), ()>();
+                layout.text(text, TextConfig::new().font_size(13).end());
+                let command = layout.end().find(|command| {
+                    matches!(command.config, render_commands::RenderCommandConfig::Text(_))
+                }).expect("the replacement callback must still lay out text");
+                assert_eq!(command.bounding_box.width, [21.0, 30.0, 65.0, 64.0][i]);
+                assert_eq!(command.bounding_box.height, 13.0);
+            }
+            drop(clay);
+            assert_eq!(drops.get(), owned, "shutdown must release the last callback");
+        }
+    }
 
     #[rustfmt::skip]
     #[test]
