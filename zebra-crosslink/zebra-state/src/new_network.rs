@@ -2106,11 +2106,11 @@ pub fn parse_block_request(packet: &[u8]) -> Option<(u32, Hash, u32)> {
 /// the state if that matters.
 pub static PEER_ATTESTED_BLOCKS: std::sync::Mutex<Vec<ShadowBlock>> = std::sync::Mutex::new(Vec::new());
 
-/// How many STP peers this node is currently connected to. Written by the sync loop
-/// whenever the connection set is refreshed; readers (e.g. the visualizer) load it at
-/// any time. This is the PoW peer count: on the crosslink networks the legacy
-/// zebra-network syncer is not spawned, so these are the only block-carrying peers.
-pub static POW_PEER_COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// Connected STP peer sockets, shared by the GUI, RPCs and health checks. The sync loop
+/// replaces this snapshot whenever it refreshes the connection set. Keep one entry per
+/// connection, even if different STP identities use the same socket.
+pub static POW_PEERS: std::sync::LazyLock<tokio::sync::watch::Sender<Vec<std::net::SocketAddr>>> =
+    std::sync::LazyLock::new(|| tokio::sync::watch::channel(Vec::new()).0);
 
 /// The clock the sync loop's deadlines, backoffs and relay timers run on: the real one on a node,
 /// and a test's supplied one (`zebra_debug_time::advance_instant`), which the BFT engine runs on
@@ -3757,7 +3757,12 @@ pub fn sync(
             current_connections.push((synthetic.address.clone(), [0; 64]));
             packets_received.extend(synthetic.inbound.try_iter().map(|packet| (key, packet)));
         }
-        POW_PEER_COUNT.store(current_connections.len(), std::sync::atomic::Ordering::Relaxed);
+        POW_PEERS.send_replace(
+            current_connections
+                .iter()
+                .map(|(address, _)| std::net::SocketAddr::new(address.ip.into(), address.port))
+                .collect(),
+        );
         initiate_connections = Vec::new();
         packets_to_send = Vec::new();
 

@@ -60,6 +60,10 @@ async fn rpc_getinfo() {
     let mut read_state: MockService<_, _, _, BoxError> = MockService::build().for_unit_tests();
     let tfl_service: MockService<_, _, _, BoxError> = MockService::build().for_unit_tests();
 
+    // A nonempty legacy book must not leak into STP reporting, including when STP is empty.
+    let mut address_book = MockAddressBookPeers::default();
+    address_book.add_peer("127.0.0.1:9999".parse().unwrap());
+    let (peers_tx, peers_rx) = watch::channel(Vec::new());
     let (_tx, rx) = tokio::sync::watch::channel(None);
     let (rpc, rpc_tx_queue) = RpcImpl::new(
         Mainnet,
@@ -74,41 +78,71 @@ async fn rpc_getinfo() {
         MockService::build().for_unit_tests(),
         MockSyncStatus::default(),
         NoChainTip,
-        MockAddressBookPeers::default(),
+        address_book,
         rx,
         None,
     );
+    let rpc = rpc.with_pow_peers(peers_rx);
 
-    let getinfo_future = tokio::spawn(async move { rpc.get_info().await });
+    let ipv4 = "192.0.2.1:8233".parse().unwrap();
+    let ipv6 = "[2001:db8::1]:18233".parse().unwrap();
+    for (sockets, expected_count) in [
+        (vec![], 0),
+        (vec![ipv4, ipv6, ipv4], 3),
+        (vec![ipv6], 1),
+        (vec![], 0),
+    ] {
+        peers_tx.send_replace(sockets.clone());
+        let rpc_for_info = rpc.clone();
+        let getinfo_future = tokio::spawn(async move { rpc_for_info.get_info().await });
 
-    // Make the mock service respond with
-    let response_handler = read_state
-        .expect_request(zebra_state::ReadRequest::ChainInfo)
-        .await;
-    response_handler.respond(zebra_state::ReadResponse::ChainInfo(
-        GetBlockTemplateChainInfo {
-            tip_hash: Mainnet.genesis_hash(),
-            tip_height: Height::MIN,
-            chain_history_root: HistoryTree::default().hash(),
-            expected_difficulty: Default::default(),
-            cur_time: zebra_chain::serialization::DateTime32::now(),
-            min_time: zebra_chain::serialization::DateTime32::now(),
-            max_time: zebra_chain::serialization::DateTime32::now(),
-        },
-    ));
+        // Make the mock service respond with
+        let response_handler = read_state
+            .expect_request(zebra_state::ReadRequest::ChainInfo)
+            .await;
+        response_handler.respond(zebra_state::ReadResponse::ChainInfo(
+            GetBlockTemplateChainInfo {
+                tip_hash: Mainnet.genesis_hash(),
+                tip_height: Height::MIN,
+                chain_history_root: HistoryTree::default().hash(),
+                expected_difficulty: Default::default(),
+                cur_time: zebra_chain::serialization::DateTime32::now(),
+                min_time: zebra_chain::serialization::DateTime32::now(),
+                max_time: zebra_chain::serialization::DateTime32::now(),
+            },
+        ));
 
-    let get_info = getinfo_future
-        .await
-        .expect("getinfo future should not panic")
-        .expect("getinfo future should not return an error");
+        let get_info = getinfo_future
+            .await
+            .expect("getinfo future should not panic")
+            .expect("getinfo future should not return an error");
 
-    // make sure there is a `build` field in the response,
-    // and that is equal to the provided string, with an added 'v' version prefix.
-    assert_eq!(get_info.build, "v0.0.1");
+        // make sure there is a `build` field in the response,
+        // and that is equal to the provided string, with an added 'v' version prefix.
+        assert_eq!(get_info.build, "v0.0.1");
 
-    // make sure there is a `subversion` field,
-    // and that is equal to the Zebra user agent.
-    assert_eq!(get_info.subversion, "RPC test".to_string());
+        // make sure there is a `subversion` field,
+        // and that is equal to the Zebra user agent.
+        assert_eq!(get_info.subversion, "RPC test".to_string());
+
+        assert_eq!(get_info.connections, expected_count);
+        assert_eq!(
+            rpc.get_network_info().await.unwrap().connections,
+            expected_count
+        );
+        let peers = rpc.get_peer_info().await.unwrap();
+        assert_eq!(peers.len(), expected_count);
+        for (peer, socket) in peers.iter().zip(sockets) {
+            assert_eq!(peer.addr(), PeerSocketAddr::from(socket));
+            assert_eq!(peer.connection_state(), "connected");
+            let json = serde_json::to_value(peer).unwrap();
+            assert_eq!(json["services"], "0000000000000000");
+            assert_eq!(json["version"], 0);
+            assert_eq!(json["subver"], "");
+            assert!(json.get("pingtime").is_none());
+            assert!(json.get("pingwait").is_none());
+        }
+    }
 
     mempool.expect_no_requests().await;
     read_state.expect_no_requests().await;

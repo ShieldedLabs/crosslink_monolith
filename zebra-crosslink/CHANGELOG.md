@@ -63,6 +63,11 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 
 ### Fixed
 
+- `getinfo.connections`, `getnetworkinfo.connections`, `getpeerinfo`, and health checks now
+  report the same connected STP peers as the GUI, rather than the disabled legacy network.
+  STP peer entries expose socket addresses and connected state; unavailable legacy metadata
+  stays at its default values and ping fields are omitted
+  ([#414](https://github.com/ShieldedLabs/crosslink_monolith/issues/414)).
 - Routine duplicate-block drops and cancellation of redundant block requests now log at DEBUG
   rather than WARN, so they no longer overwrite `getinfo.errors`. Block handling is unchanged
   ([#447](https://github.com/ShieldedLabs/crosslink_monolith/issues/447)).

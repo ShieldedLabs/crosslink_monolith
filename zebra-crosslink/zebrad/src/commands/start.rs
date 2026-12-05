@@ -745,9 +745,11 @@ impl StartCmd {
             LAST_WARN_ERROR_LOG_SENDER.subscribe(),
             Some(submit_block_channel.sender()),
         );
-        let rpc_impl = rpc_impl.with_end_of_support_height(
-            sync::end_of_support::end_of_support_height(&config.network.network),
-        );
+        let rpc_impl = rpc_impl
+            .with_pow_peers(zebra_state::new_network::POW_PEERS.subscribe())
+            .with_end_of_support_height(sync::end_of_support::end_of_support_height(
+                &config.network.network,
+            ));
 
         // The internal miner's template-to-block step, without the solver: PoW is disabled on
         // every network the test harness runs.
@@ -923,7 +925,7 @@ impl StartCmd {
             config.network.network.clone(),
             chain_tip_metrics_receiver,
             sync_status.clone(),
-            address_book.clone(),
+            zebra_state::new_network::POW_PEERS.subscribe(),
         )
         .await;
 

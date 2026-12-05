@@ -4,7 +4,11 @@ use derive_getters::Getters;
 use derive_new::new;
 use zebra_network::{types::MetaAddr, PeerSocketAddr};
 
-/// Item of the `getpeerinfo` response
+/// Item of the `getpeerinfo` response.
+///
+/// For STP connections, only `addr` and `connection_state` are supplied. Legacy-protocol
+/// metadata is unavailable: numeric fields are zero, strings empty (services all zeroes),
+/// `inbound` is false (unknown, not necessarily outbound), and ping fields are omitted.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize, Getters, new)]
 #[allow(clippy::too_many_arguments)]
 pub struct PeerInfo {

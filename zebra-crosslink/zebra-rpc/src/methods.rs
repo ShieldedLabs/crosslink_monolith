@@ -1314,6 +1314,9 @@ where
     /// Peer address book.
     address_book: AddressBook,
 
+    /// Crosslink's live STP connections, when running with the new network.
+    pow_peers: Option<watch::Receiver<Vec<std::net::SocketAddr>>>,
+
     /// The last warning or error event logged by the server.
     last_warn_error_log_rx: LoggedLastEvent,
 
@@ -1452,6 +1455,7 @@ where
             latest_chain_tip: latest_chain_tip.clone(),
             queue_sender,
             address_book,
+            pow_peers: None,
             last_warn_error_log_rx,
             gbt,
         };
@@ -1469,6 +1473,19 @@ where
     /// Returns a reference to the configured network.
     pub fn network(&self) -> &Network {
         &self.network
+    }
+
+    /// Uses Crosslink's live STP connections for peer reporting instead of the legacy book.
+    pub fn with_pow_peers(mut self, peers: watch::Receiver<Vec<std::net::SocketAddr>>) -> Self {
+        self.pow_peers = Some(peers);
+        self
+    }
+
+    fn peer_count(&self) -> usize {
+        match &self.pow_peers {
+            Some(peers) => peers.borrow().len(),
+            None => self.address_book.recently_live_peers(Utc::now()).len(),
+        }
     }
 
     /// Sets the estimated end of support height reported by the `getdeprecationinfo` RPC.
@@ -1597,7 +1614,7 @@ where
         let version = GetInfoResponse::version_from_string(&self.build_version)
             .expect("invalid version string");
 
-        let connections = self.address_book.recently_live_peers(Utc::now()).len();
+        let connections = self.peer_count();
 
         let last_error_recorded = self.last_warn_error_log_rx.borrow().clone();
         let (last_error_log, _level, last_error_log_time) = last_error_recorded.unwrap_or((
@@ -4170,7 +4187,7 @@ where
         // Deprecated: zcashd always returns 0.
         let timeoffset = 0;
 
-        let connections = self.address_book.recently_live_peers(Utc::now()).len();
+        let connections = self.peer_count();
 
         // TODO: make `limited`, `reachable`, and `proxy` dynamic if Zebra supports network filtering
         let networks = vec![
@@ -4205,6 +4222,18 @@ where
     }
 
     async fn get_peer_info(&self) -> Result<Vec<PeerInfo>> {
+        if let Some(peers) = &self.pow_peers {
+            return Ok(peers
+                .borrow()
+                .iter()
+                .map(|addr| PeerInfo {
+                    addr: (*addr).into(),
+                    connection_state: "connected".to_string(),
+                    ..Default::default()
+                })
+                .collect());
+        }
+
         let address_book = self.address_book.clone();
         Ok(address_book
             .recently_live_peers(chrono::Utc::now())
