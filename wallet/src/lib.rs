@@ -3424,8 +3424,8 @@ fn read_full_tx(wallet: &mut ManualWallet, account_i: usize, keys: &PreparedKeys
         memo,
         is_coinbase,
         status,
-        // Only our own actions: a tx that merely pays us must not add a foreign bond (#295).
-        // We built it if we spent an input or can open an output with our OVK (a claim's change).
+        // Keep the staking action only if this wallet built the tx: it spent our coin or note, or our
+        // OVK opens one of its outputs (a claim's change). A tx that only pays us is not ours (#295).
         staking_action: tx.staking_action().filter(|_| t.spent_note_count > 0 || s.spent_note_count > 0 || s.sent_note_count > 0),
     };
 
