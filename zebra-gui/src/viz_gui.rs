@@ -1506,7 +1506,7 @@ fn chain_minimap_hf_to_y(hf: f32, h_min: u64, h_max: u64, y_top: f32, y_bot: f32
 
 /// Draws a height strip into the frame the layout gave it, so it moves with the panes in the
 /// same frame. The block map's camera is the one this frame drew it with.
-pub(crate) fn draw_minimap(viz_state: &VizState, s: f32, draw_ctx: &mut DrawCtx, lane: usize, frame: (f32, f32, f32, f32)) {
+pub(crate) fn draw_minimap(viz_state: &VizState, s: f32, draw_ctx: &DrawCtx, lane: usize, frame: (f32, f32, f32, f32)) {
     let (origin_y, screen_unit) = (viz_state.map_origin_y, viz_state.map_screen_unit);
     if lane == MINIMAP_POW {
         draw_chain_minimap_overlay(viz_state, s, draw_ctx, origin_y, screen_unit, frame);
@@ -1518,7 +1518,7 @@ pub(crate) fn draw_minimap(viz_state: &VizState, s: f32, draw_ctx: &mut DrawCtx,
 fn draw_chain_minimap_overlay(
     viz_state: &VizState,
     ds: f32,
-    draw_ctx: &mut DrawCtx,
+    draw_ctx: &DrawCtx,
     origin_y: f32,
     screen_unit: f32,
     frame: (f32, f32, f32, f32),
@@ -1641,7 +1641,7 @@ fn draw_chain_minimap_overlay(
 fn draw_pos_minimap_overlay(
     viz_state: &VizState,
     ds: f32,
-    draw_ctx: &mut DrawCtx,
+    draw_ctx: &DrawCtx,
     origin_y: f32,
     screen_unit: f32,
     frame: (f32, f32, f32, f32),
@@ -1746,7 +1746,7 @@ fn draw_pos_minimap_overlay(
     draw_ctx.text_line(FontKind::Mono, mx0 + dot + 4.0 * ds, leg_y - 2.0 * ds, tick_h, "BFT", label_mute);
 }
 
-pub(crate) fn viz_gui_draw_the_stuff_for_the_things(viz_state: &mut VizState, ui: &mut ui::Context, draw_ctx: &mut DrawCtx, dt: f32, input_ctx: &InputCtx) {
+pub(crate) fn viz_gui_draw_the_stuff_for_the_things(viz_state: &mut VizState, ui: &mut ui::Context, draw_ctx: &DrawCtx, dt: f32, input_ctx: &InputCtx) {
     ui.suppress_scroll_for_clay = false;
     // The strips are hit and scrubbed where the last layout put them, as every widget is.
     let s = ui.scale;

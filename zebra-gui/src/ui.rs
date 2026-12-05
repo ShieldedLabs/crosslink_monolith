@@ -125,7 +125,7 @@ pub fn abbreviate_ends(s: &str, edge: usize) -> String {
 /// entry must already hold the stored filter before the first call or opening the popup clears it.
 /// The text cut to fit `max_w` pixels, ending in an ellipsis where it had to be cut.
 pub fn fit_text(ui: &mut Context, s: &str, font: FontKind, h: f32, max_w: f32) -> String {
-    let draw = ui.draw_mut();
+    let draw = ui.draw();
     if draw.measure_text_line(font, h, s) <= max_w { return s.to_string(); }
     let chars: Vec<char> = s.chars().collect();
     let (mut lo, mut hi) = (0usize, chars.len());
@@ -673,9 +673,7 @@ const EDIT_STAKE_SCROLL: &str = "Edit Stake Scroll Container";
 impl Context {
     pub fn new() -> Context { Context { scale: 1f32, zoom: 1f32, dpi_scale: 1f32, global_audio_volume: DEFAULT_AUDIO_VOLUME, left_pane_width: LEFT_PANE_W, right_pane_width: RIGHT_PANE_W, ..Default::default() } }
     pub fn draw(&self)  -> &DrawCtx  { unsafe { &*self.draw     } }
-    pub fn draw_mut(&mut self) -> &mut DrawCtx { unsafe { &mut *(self.draw as *mut DrawCtx) } }
     pub fn input(&self) -> &InputCtx { unsafe { &*self.input    } }
-    pub fn clay(&self)  -> &mut Clay { unsafe { &mut *self.clay } }
 
     pub fn scale(&self, size: f32) -> f32 { (size * self.scale).floor() }
     pub fn scale32(&self, size: f32) -> u32 { self.scale(size) as u32 }
@@ -2871,7 +2869,7 @@ pub fn ui_left_pane(ui: &mut Context,
                                             }) {
                                                 let key_w = {
                                                     let h = ui.scale(TEXT_BODY);
-                                                    let amount_w = ui.draw_mut().measure_text_line(Mono, h, "0000.000 cTAZ");
+                                                    let amount_w = ui.draw().measure_text_line(Mono, h, "0000.000 cTAZ");
                                                     ui.left_pane_px - ui.scale(236.0) - amount_w
                                                 };
                                                 let key = fit_text(ui, &display_str(&chunkify(&bond_key.0)), Mono, ui.scale(TEXT_BODY), key_w);
@@ -3039,7 +3037,7 @@ pub fn ui_left_pane(ui: &mut Context,
                                                 let share = frame_strf!(data, "({:.2}%)", pct).clone();
                                                 let label = {
                                                     let small = ui.scale(TEXT_SMALL);
-                                                    let draw = ui.draw_mut();
+                                                    let draw = ui.draw();
                                                     let used = draw.measure_text_line(Mono, small, &amount).max(draw.measure_text_line(Mono, small, &share)) + draw.measure_text_line(Mono, small, address_prefix);
                                                     let label_w = ui.left_pane_px - ui.scale(224.0) - used;
                                                     fit_text(ui, &address_label, Mono, h, label_w)
@@ -3152,7 +3150,7 @@ pub fn ui_left_pane(ui: &mut Context,
                                             }) {
                                                 let key_w = {
                                                     let h = ui.scale(TEXT_BODY);
-                                                    let amount_w = ui.draw_mut().measure_text_line(Mono, h, "0000.000 cTAZ");
+                                                    let amount_w = ui.draw().measure_text_line(Mono, h, "0000.000 cTAZ");
                                                     ui.left_pane_px - ui.scale(236.0) - amount_w
                                                 };
                                                 let key = fit_text(ui, &display_str(&chunkify(&bond_key.0)), Mono, ui.scale(TEXT_BODY), key_w);
@@ -3588,8 +3586,8 @@ pub fn ui_left_pane(ui: &mut Context,
                             } else {
                                 String::new()
                             };
-                            let right_w = ui.draw_mut().measure_text_line(Mono, kind_text_h, &amount_str)
-                                .max(ui.draw_mut().measure_text_line(Mono, transaction_text_h, &fee_str));
+                            let right_w = ui.draw().measure_text_line(Mono, kind_text_h, &amount_str)
+                                .max(ui.draw().measure_text_line(Mono, transaction_text_h, &fee_str));
                             let centre_w = (row_w - 2.0 * row_pad - icon_w - right_w - status_w - 3.0 * row_gap).max(0.0);
 
                             // left icon
@@ -4284,7 +4282,7 @@ pub fn ui_right_pane(ui: &mut Context,
 
                         // info
                         // The row's width less its copy icon, colour chip, gaps and padding.
-                        let prefix_w = if address_prefix.is_empty() { 0.0 } else { let h = ui.scale(TEXT_SMALL); ui.draw_mut().measure_text_line(Mono, h, address_prefix) };
+                        let prefix_w = if address_prefix.is_empty() { 0.0 } else { let h = ui.scale(TEXT_SMALL); ui.draw().measure_text_line(Mono, h, address_prefix) };
                         let label_w = row_w - ui.scale(8.0) - copy_w - chip_h - 2.0 * ui.scale(8.0) - prefix_w;
                         let address_label = fit_text(ui, &address_label, Mono, info_h, label_w);
                         if let _ = elem().decl(Decl {
@@ -4386,8 +4384,8 @@ pub fn ui_right_pane(ui: &mut Context,
         let (idle_label, busy_label) = ("Receive cTAZ", "Receiving...");
         let label = if waiting { busy_label } else { idle_label };
         let text_h = ui.scale(TEXT_BODY);
-        let label_w = ui.draw_mut().measure_text_line(FontKind::Normal, text_h, idle_label)
-            .max(ui.draw_mut().measure_text_line(FontKind::Normal, text_h, busy_label));
+        let label_w = ui.draw().measure_text_line(FontKind::Normal, text_h, idle_label)
+            .max(ui.draw().measure_text_line(FontKind::Normal, text_h, busy_label));
         let id = id(idle_label);
         let (clicked, colour, text_colour) = ui.button_ex(false, BUTTON_GREY, id, enabled, CursorIcon::Pointer);
         if let _ = elem().decl(Decl {
@@ -4492,8 +4490,39 @@ pub fn resolve_pane_widths(ui: &mut Context) {
     ui.right_pane_px = r.floor();
 }
 
-pub fn run_ui(ui: &mut Context, wallet_state: Arc<Mutex<WalletState>>, data: &mut UiData, viz: &mut VizState, is_rendering: bool) -> bool {
+fn measure_layout_text(draw: &DrawCtx, string: &str, config: &clay::text::TextConfig) -> clay::math::Dimensions {
+    let cache_key = (config.font_id as u32, config.font_size as u32, string.to_string());
+    TEXT_MEASURE_CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if cache.len() > 4096 { cache.clear(); }
+        let w = cache.entry(cache_key).or_insert_with(|| {
+            let font_kind = match config.font_id { 0 => FontKind::Normal, 1 => FontKind::Mono, 2 => FontKind::Icons, _ => todo!() };
+            let h = config.font_size as f32;
+            if h <= 0.0 || !h.is_normal() { return 0.0; }
+            let h_norm = h.min(8192.0);
+            if h_norm < 3.0 {
+                let factor = match font_kind { FontKind::Normal => 1.0, FontKind::Mono => 4.0, FontKind::Icons => 2.0 };
+                return (factor * h_norm * string.len() as f32) / 3.0;
+            }
+            let text_height_px = h_norm.floor() as usize;
+            if let Some(&width) = draw.measure_cache.borrow().get(&MeasureKey { font_kind, text_height: text_height_px, text_content: string.to_string() }) {
+                return width;
+            }
+            let (tracker, _) = draw._find_or_create_font_tracker(text_height_px, font_kind);
+            let mut buf = UnicodeBuffer::new();
+            buf.set_direction(rustybuzz::Direction::LeftToRight);
+            buf.push_str(string);
+            let shaped = shape(&tracker.cached_rusty_buzz, &[], buf);
+            shaped.glyph_positions().iter().map(|g_pos| {
+                let px_advance = ((g_pos.x_advance as f32 / tracker.units_per_em) * tracker.ppem).ceil() as usize;
+                px_advance.min(1usize << tracker.glyph_row_shift)
+            }).sum::<usize>() as f32
+        });
+        clay::math::Dimensions::new(*w, config.font_size as f32)
+    })
+}
 
+fn layout_ui<'clay: 'render, 'render>(c: &mut clay::ClayLayoutScope<'clay, 'render, (), ()>, ui: &mut Context, wallet_state: Arc<Mutex<WalletState>>, data: &mut UiData, viz: &mut VizState, is_rendering: bool) -> bool {
 
     data.per_frame_strs.clear();
 
@@ -4521,66 +4550,11 @@ pub fn run_ui(ui: &mut Context, wallet_state: Arc<Mutex<WalletState>>, data: &mu
     let child_gap = ui.scale(12.0);
     let padding = child_gap.dup4();
 
-    let mouse_held    = ui.input().mouse_held(BTN_LEFT);
-    let mouse_clicked = ui.input().mouse_pressed(BTN_LEFT);
-
     let radius = ui.scale(12.0).dup4();
 
     data.tooltip_text.clear();
 
     resolve_pane_widths(ui);
-
-    let clay = magic(ui).clay();
-    clay.set_layout_dimensions((window_w as f32, window_h as f32).into());
-    clay.pointer_state(mouse_pos.into(), mouse_held);
-
-    clay.set_measure_text_function_user_data(ui.draw(), |string, text_config, draw| {
-
-        let cache_key = (text_config.font_id as u32, text_config.font_size as u32, string.to_string());
-        TEXT_MEASURE_CACHE.with(|cache| {
-            let mut cache = cache.borrow_mut();
-            if cache.len() > 4096 {
-                cache.clear();
-            }
-            let w = cache.entry(cache_key).or_insert_with(|| {
-                let font_kind = match text_config.font_id { 0 => FontKind::Normal, 1 => FontKind::Mono, 2 => FontKind::Icons, _ => todo!() };
-                let h = text_config.font_size as f32;
-
-                if h <= 0.0 || !h.is_normal() { return 0.0; }
-                let h_norm = h.min(8192.0);
-                if h_norm < 3.0 {
-                    let factor = match font_kind {
-                        FontKind::Normal => 1.0,
-                        FontKind::Mono   => 4.0,
-                        FontKind::Icons  => 2.0,
-                    };
-                    return (factor * h_norm * string.len() as f32) / 3.0;
-                }
-
-                let text_height_px = h_norm.floor() as usize;
-                if let Some(&width) = draw.measure_cache.get(&MeasureKey { font_kind, text_height: text_height_px, text_content: string.to_string() }) {
-                    return width;
-                }
-
-                let (tracker, _) = draw._find_or_create_font_tracker(text_height_px, font_kind);
-                let mut buf = UnicodeBuffer::new();
-                buf.set_direction(rustybuzz::Direction::LeftToRight);
-                buf.push_str(string);
-                let shaped = shape(&tracker.cached_rusty_buzz, &[], buf);
-                shaped.glyph_positions().iter().map(|g_pos| {
-                    let px_advance = ((g_pos.x_advance as f32 / tracker.units_per_em) * tracker.ppem).ceil() as usize;
-                    px_advance.min(1usize << tracker.glyph_row_shift)
-                }).sum::<usize>() as f32
-            });
-            clay::math::Dimensions::new(*w, text_config.font_size as f32)
-        })
-    });
-
-    let mut c = clay.begin::<(), ()>();
-
-    unsafe { clay::Clay_SetCurrentContext(c.clay.context); }
-
-    // c.set_debug_mode(true);
 
     let setup = wallet_state.lock().unwrap().seed_setup.clone();
     if is_rendering { data.rendered_seed_setup = Some(std::mem::discriminant(&setup)); }
@@ -5547,7 +5521,7 @@ pub fn run_ui(ui: &mut Context, wallet_state: Arc<Mutex<WalletState>>, data: &mu
         let max_w = window_w - 2.0 * child_gap;
         let tooltip_w = {
             let (h, font) = (ui.scale(TEXT_BODY), data.tooltip_font);
-            let draw = ui.draw_mut();
+            let draw = ui.draw();
             let text_w = data.tooltip_text.lines().map(|l| draw.measure_text_line(font, h, l)).fold(0.0, f32::max);
             (text_w + padding.0 + padding.1).min(max_w)
         };
@@ -5667,7 +5641,7 @@ pub fn run_ui(ui: &mut Context, wallet_state: Arc<Mutex<WalletState>>, data: &mu
                 viz.height_strip_frames[lane] = Some(frame);
                 if is_rendering {
                     let s = ui.scale;
-                    crate::viz_gui::draw_minimap(viz, s, ui.draw_mut(), lane, frame);
+                    crate::viz_gui::draw_minimap(viz, s, ui.draw(), lane, frame);
                 }
                 continue;
             }
@@ -5753,7 +5727,7 @@ pub fn run_ui(ui: &mut Context, wallet_state: Arc<Mutex<WalletState>>, data: &mu
                             if caret || left < right {
                                 let x_at = |ui: &mut Context, index: usize| {
                                     let prefix: String = config.text.chars().take(index - start).collect();
-                                    x1 as f32 + ui.draw_mut().measure_text_line(field.font, field.h, &prefix)
+                                    x1 as f32 + ui.draw().measure_text_line(field.font, field.h, &prefix)
                                 };
                                 if caret {
                                     let x = x_at(ui, head);
@@ -5808,8 +5782,8 @@ pub fn run_ui(ui: &mut Context, wallet_state: Arc<Mutex<WalletState>>, data: &mu
                 let head_str = prefix(textbox_state.selection.0);
                 let tail_str = prefix(textbox_state.selection.1);
 
-                let head_xoff = ui.draw_mut().measure_text_line(textbox_state.font, h, &head_str);
-                let tail_xoff = ui.draw_mut().measure_text_line(textbox_state.font, h, &tail_str);
+                let head_xoff = ui.draw().measure_text_line(textbox_state.font, h, &head_str);
+                let tail_xoff = ui.draw().measure_text_line(textbox_state.font, h, &tail_str);
                 let head_x = x1 + padding as isize + head_xoff as isize;
                 let tail_x = x1 + padding as isize + tail_xoff as isize;
 
@@ -5878,7 +5852,7 @@ pub fn run_ui(ui: &mut Context, wallet_state: Arc<Mutex<WalletState>>, data: &mu
     result
 }
 
-pub fn ui_update(ui: &mut Context, data: &mut UiData, viz: &mut VizState, wallet_state: Arc<Mutex<WalletState>>) -> bool {
+pub fn ui_update(clay: &mut Clay, draw: &DrawCtx, ui: &mut Context, data: &mut UiData, viz: &mut VizState, wallet_state: Arc<Mutex<WalletState>>) -> bool {
     viz.ui_hovered_height = None; // @todo(judah): not sure where to reset this
 
     ui.tx_loading_animation_timer += ui.delta;
@@ -5898,8 +5872,17 @@ pub fn ui_update(ui: &mut Context, data: &mut UiData, viz: &mut VizState, wallet
 
         ..Default::default()
     };
-    let real_input = ui.input; let result =           run_ui(ui, wallet_state.clone(), data, viz, false);
-    ui.input = &dummy_input;   let result = result || run_ui(ui, wallet_state.clone(), data, viz, true);
+    let mut run_ui = |ui: &mut Context, is_rendering| {
+        clay.set_layout_dimensions((draw.window_width as f32, draw.window_height as f32).into());
+        let (x, y) = ui.input().mouse_pos();
+        clay.pointer_state((x as f32, y as f32).into(), ui.input().mouse_held(BTN_LEFT));
+        clay.with_layout_measure_text(
+            |string, config| measure_layout_text(draw, string, config),
+            |layout| layout_ui(layout, ui, wallet_state.clone(), data, viz, is_rendering),
+        )
+    };
+    let real_input = ui.input; let result =           run_ui(ui, false);
+    ui.input = &dummy_input;   let result = result || run_ui(ui, true);
     ui.input =   real_input;
     return result;
 }
@@ -5908,7 +5891,6 @@ pub fn ui_update(ui: &mut Context, data: &mut UiData, viz: &mut VizState, wallet
 pub struct Context {
     pub input: *const InputCtx,
     pub draw:  *const DrawCtx,
-    pub clay:  *mut   Clay,
 
     pub global_audio_volume: f32,
     /// What the volume was before the last mute, for unmuting back to it.

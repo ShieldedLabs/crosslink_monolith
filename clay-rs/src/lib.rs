@@ -119,14 +119,13 @@ impl<ImageElementData, CustomElementData> Default
 }
 
 #[cfg(feature = "std")]
-unsafe extern "C" fn measure_text_trampoline_user_data<'a, F, T>(
+unsafe extern "C" fn measure_text_trampoline_user_data<F, T>(
     text_slice: Clay_StringSlice,
     config: *mut Clay_TextElementConfig,
     user_data: *mut core::ffi::c_void,
 ) -> Clay_Dimensions
 where
-    F: Fn(&str, &TextConfig, &'a mut T) -> Dimensions + 'a,
-    T: 'a,
+    F: Fn(&str, &TextConfig, &mut T) -> Dimensions,
 {
     let text = core::str::from_utf8_unchecked(core::slice::from_raw_parts(
         text_slice.chars as *const u8,
@@ -140,13 +139,13 @@ where
 }
 
 #[cfg(feature = "std")]
-unsafe extern "C" fn measure_text_trampoline<'a, F>(
+unsafe extern "C" fn measure_text_trampoline<F>(
     text_slice: Clay_StringSlice,
     config: *mut Clay_TextElementConfig,
     user_data: *mut core::ffi::c_void,
 ) -> Clay_Dimensions
 where
-    F: Fn(&str, &TextConfig) -> Dimensions + 'a,
+    F: Fn(&str, &TextConfig) -> Dimensions,
 {
     let text = core::str::from_utf8_unchecked(core::slice::from_raw_parts(
         text_slice.chars as *const u8,
@@ -185,19 +184,19 @@ impl Drop for TextMeasureCallback {
 pub struct Clay {
     /// Memory used internally by clay
     #[cfg(feature = "std")]
-    pub _memory: Vec<u8>,
-    pub context: *mut Clay_Context,
+    _memory: Vec<u8>,
+    context: *mut Clay_Context,
     /// Memory used internally by clay. The caller is responsible for managing this memory in
     /// no_std case.
     #[cfg(not(feature = "std"))]
-    pub _memory: *const core::ffi::c_void,
+    _memory: *const core::ffi::c_void,
     /// Owns the callback payload with its original type's destructor and allocation layout.
     #[cfg(feature = "std")]
     text_measure_callback: Option<TextMeasureCallback>,
 }
 
 pub struct ClayLayoutScope<'clay, 'render, ImageElementData, CustomElementData> {
-    pub clay: &'clay mut Clay,
+    clay: &'clay Clay,
     pub _phantom: core::marker::PhantomData<(&'render ImageElementData, &'render CustomElementData)>,
     pub dropped: bool,
 }
@@ -257,7 +256,10 @@ impl<'render, 'clay: 'render, ImageElementData: 'render, CustomElementData: 'ren
     pub fn end(
         &mut self,
     ) -> impl Iterator<Item = RenderCommand<'render, ImageElementData, CustomElementData>> {
-        let array = unsafe { Clay_EndLayout() };
+        let array = unsafe {
+            Clay_SetCurrentContext(self.clay.context);
+            Clay_EndLayout()
+        };
         self.dropped = true;
         let slice = unsafe { core::slice::from_raw_parts(array.internalArray, array.length as _) };
         slice
@@ -289,20 +291,13 @@ impl<'clay, 'render, ImageElementData, CustomElementData> core::ops::Deref
     }
 }
 
-impl<'clay, 'render, ImageElementData, CustomElementData> core::ops::DerefMut
-    for ClayLayoutScope<'clay, 'render, ImageElementData, CustomElementData>
-{
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        self.clay
-    }
-}
-
 impl<ImageElementData, CustomElementData> Drop
     for ClayLayoutScope<'_, '_, ImageElementData, CustomElementData>
 {
     fn drop(&mut self) {
         if !self.dropped {
             unsafe {
+                Clay_SetCurrentContext(self.clay.context);
                 Clay_EndLayout();
             }
         }
@@ -313,7 +308,10 @@ impl Clay {
     pub fn begin<'render, ImageElementData: 'render, CustomElementData: 'render>(
         &mut self,
     ) -> ClayLayoutScope<'_, 'render, ImageElementData, CustomElementData> {
-        unsafe { Clay_BeginLayout() };
+        unsafe {
+            Clay_SetCurrentContext(self.context);
+            Clay_BeginLayout();
+        }
         ClayLayoutScope {
             clay: self,
             _phantom: core::marker::PhantomData,
@@ -409,15 +407,53 @@ impl Clay {
         unsafe { Clay_MinMemorySize() as usize }
     }
 
-    /// Set the callback for text measurement with user data
+    /// Run one layout with a text measurer that may borrow local data. Restore the
+    /// previous callback before returning, including if the layout body unwinds.
+    /// Like the persistent setters, this preserves Clay's text measurement cache;
+    /// reset it if the font metrics change between layouts.
     #[cfg(feature = "std")]
-    pub fn set_measure_text_function_user_data<'clay, F, T>(
+    pub fn with_layout_measure_text<'clay: 'render, 'render, I: 'render, C: 'render, R, F>(
         &'clay mut self,
+        measure: F,
+        layout: impl FnOnce(&mut ClayLayoutScope<'clay, 'render, I, C>) -> R,
+    ) -> R
+    where
+        F: Fn(&str, &TextConfig) -> Dimensions,
+    {
+        // The guard stays private: safe callers cannot forget it or move out the arena.
+        struct Restore(*mut Clay_Context, Clay_MeasureTextBinding);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                unsafe { Clay_SwapMeasureTextBinding(self.0, self.1); }
+            }
+        }
+        let payload = (measure, 0usize);
+        let binding = Clay_MeasureTextBinding {
+            function: Some(measure_text_trampoline::<F>),
+            userData: core::ptr::from_ref(&payload).cast_mut().cast(),
+        };
+        // Reverse drop order: finish the layout, restore the binding, then drop payload.
+        let _restore = Restore(self.context, unsafe { Clay_SwapMeasureTextBinding(self.context, binding) });
+        let mut scope = self.begin();
+        layout(&mut scope)
+    }
+
+    /// Set a persistent callback. For borrowed data use [`Self::with_layout_measure_text`].
+    ///
+    /// ```compile_fail,E0597
+    /// use clay_layout::{Clay, math::Dimensions};
+    /// let mut clay = Clay::new(Dimensions::default());
+    /// let width = 3.0;
+    /// clay.set_measure_text_function_user_data(&width, |_, _, w| Dimensions::new(**w, 12.0));
+    /// ```
+    #[cfg(feature = "std")]
+    pub fn set_measure_text_function_user_data<F, T>(
+        &mut self,
         userdata: T,
         callback: F,
     ) where
-        F: Fn(&str, &TextConfig, &'clay mut T) -> Dimensions + 'static,
-        T: 'clay,
+        F: Fn(&str, &TextConfig, &mut T) -> Dimensions + 'static,
+        T: 'static,
     {
         // Box the callback and userdata together
         let boxed = Box::new((callback, userdata));
@@ -427,6 +463,7 @@ impl Clay {
 
         // Register the callback with the external C function
         unsafe {
+            Clay_SetCurrentContext(self.context);
             Self::set_measure_text_function_unsafe(
                 measure_text_trampoline_user_data::<F, T>,
                 user_data_ptr,
@@ -455,6 +492,7 @@ impl Clay {
 
         // Register the callback with the external C function
         unsafe {
+            Clay_SetCurrentContext(self.context);
             Self::set_measure_text_function_unsafe(measure_text_trampoline::<F>, user_data_ptr);
         }
 
@@ -610,6 +648,38 @@ mod tests {
     use layout::{Padding, Sizing};
 
     #[test]
+    fn layout_restores_previous_measurer_on_return_and_unwind() {
+        fn text_width<'a: 'r, 'r>(layout: &mut ClayLayoutScope<'a, 'r, (), ()>, text: &'r str) -> f32 {
+            layout.text(text, TextConfig::new().font_size(12).end());
+            layout.end().find(|cmd| matches!(cmd.config, render_commands::RenderCommandConfig::Text(_)))
+                .unwrap().bounding_box.width
+        }
+
+        let mut clay = Clay::new(Dimensions::new(800.0, 600.0));
+        clay.set_measure_text_function(|s, _| Dimensions::new(4.0 * s.len() as f32, 12.0));
+        let scale = 7.0;
+        let scoped = |s: &str, _: &TextConfig| Dimensions::new(scale * s.len() as f32, 12.0);
+        let mut other = Clay::new(Dimensions::new(800.0, 600.0));
+        other.set_measure_text_function_user_data(9.0, |s, _, scale| Dimensions::new(*scale * s.len() as f32, 12.0));
+        let width = clay.with_layout_measure_text(scoped, |layout| {
+            let width = text_width(layout, "one");
+            assert_eq!(text_width(&mut other.begin(), "two"), 27.0);
+            width
+        });
+        assert_eq!(width, 21.0);
+        assert_eq!(text_width(&mut other.begin(), "next"), 36.0);
+        assert_eq!(text_width(&mut clay.begin(), "four"), 16.0);
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            clay.with_layout_measure_text(scoped, |layout: &mut ClayLayoutScope<'_, '_, (), ()>| {
+                layout.text("during unwind", TextConfig::new().font_size(12).end());
+                panic!("leave layout before explicitly ending it");
+            });
+        }));
+        assert!(result.is_err());
+        assert_eq!(text_width(&mut clay.begin(), "after"), 20.0);
+    }
+
+    #[test]
     fn text_measure_callbacks_release_captures_and_userdata() {
         use std::{cell::Cell, rc::Rc};
 
@@ -668,16 +738,14 @@ mod tests {
     #[rustfmt::skip]
     #[test]
     fn test_begin() {
-        let mut callback_data = 0u32;
-
         let mut clay = Clay::new(Dimensions::new(800.0, 600.0));
 
-        clay.set_measure_text_function_user_data(&mut callback_data, |text, _config, data| {
+        clay.set_measure_text_function_user_data(0u32, |text, _config, data| {
             println!(
                 "set_measure_text_function_user_data {:?} count {:?}",
                 text, data
             );
-            **data += 1;
+            *data += 1;
             Dimensions::default()
         });
 
