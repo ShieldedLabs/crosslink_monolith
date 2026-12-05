@@ -889,6 +889,12 @@ CLAY_DLL_EXPORT Clay_ScrollContainerData Clay_GetScrollContainerData(Clay_Elemen
 // - measureTextFunction is a user provided function that adheres to the interface Clay_Dimensions (Clay_StringSlice text, Clay_TextElementConfig *config, void *userData);
 // - userData is a pointer that will be transparently passed through when the measureTextFunction is called.
 CLAY_DLL_EXPORT void Clay_SetMeasureTextFunction(Clay_Dimensions (*measureTextFunction)(Clay_StringSlice text, Clay_TextElementConfig *config, void *userData), void *userData);
+// Used by the Rust layout scope to restore the previous registration on exit.
+typedef struct {
+    Clay_Dimensions (*function)(Clay_StringSlice, Clay_TextElementConfig *, void *);
+    void *userData;
+} Clay_MeasureTextBinding;
+CLAY_DLL_EXPORT Clay_MeasureTextBinding Clay_SwapMeasureTextBinding(Clay_Context *context, Clay_MeasureTextBinding binding);
 // Experimental - Used in cases where Clay needs to integrate with a system that manages its own scrolling containers externally.
 // Please reach out if you plan to use this function, as it may be subject to change.
 CLAY_DLL_EXPORT void Clay_SetQueryScrollOffsetFunction(Clay_Vector2 (*queryScrollOffsetFunction)(uint32_t elementId, void *userData), void *userData);
@@ -1017,7 +1023,13 @@ typedef struct                                      \
                                                     \
 CLAY__ARRAY_DEFINE_FUNCTIONS(typeName, arrayName)   \
 
-Clay_Context *Clay__currentContext;
+#if defined(__cplusplus)
+static thread_local Clay_Context *Clay__currentContext;
+#elif defined(CLAY_WASM)
+static Clay_Context *Clay__currentContext;
+#else
+static _Thread_local Clay_Context *Clay__currentContext;
+#endif
 int32_t Clay__defaultMaxElementCount = 8192;
 int32_t Clay__defaultMaxMeasureTextWordCacheCount = 16384;
 
@@ -1240,6 +1252,7 @@ struct Clay_Context {
     uint32_t debugSelectedElementId;
     uint32_t generation;
     uintptr_t arenaResetOffset;
+    Clay_Dimensions (*measureTextFunction)(Clay_StringSlice, Clay_TextElementConfig *, void *);
     void *measureTextUserData;
     void *queryScrollOffsetUserData;
     Clay_Arena internalArena;
@@ -1309,7 +1322,7 @@ Clay_String Clay__WriteStringToCharBuffer(Clay__charArray *buffer, Clay_String s
     __attribute__((import_module("clay"), import_name("measureTextFunction"))) Clay_Dimensions Clay__MeasureText(Clay_StringSlice text, Clay_TextElementConfig *config, void *userData);
     __attribute__((import_module("clay"), import_name("queryScrollOffsetFunction"))) Clay_Vector2 Clay__QueryScrollOffset(uint32_t elementId, void *userData);
 #else
-    Clay_Dimensions (*Clay__MeasureText)(Clay_StringSlice text, Clay_TextElementConfig *config, void *userData);
+    #define Clay__MeasureText (context->measureTextFunction)
     Clay_Vector2 (*Clay__QueryScrollOffset)(uint32_t elementId, void *userData);
 #endif
 
@@ -3869,9 +3882,15 @@ Clay_Arena Clay_CreateArenaWithCapacityAndMemory(size_t capacity, void *memory) 
 }
 
 #ifndef CLAY_WASM
+Clay_MeasureTextBinding Clay_SwapMeasureTextBinding(Clay_Context *context, Clay_MeasureTextBinding binding) {
+    Clay_MeasureTextBinding old = {context->measureTextFunction, context->measureTextUserData};
+    context->measureTextFunction = binding.function;
+    context->measureTextUserData = binding.userData;
+    return old;
+}
 void Clay_SetMeasureTextFunction(Clay_Dimensions (*measureTextFunction)(Clay_StringSlice text, Clay_TextElementConfig *config, void *userData), void *userData) {
     Clay_Context* context = Clay_GetCurrentContext();
-    Clay__MeasureText = measureTextFunction;
+    context->measureTextFunction = measureTextFunction;
     context->measureTextUserData = userData;
 }
 void Clay_SetQueryScrollOffsetFunction(Clay_Vector2 (*queryScrollOffsetFunction)(uint32_t elementId, void *userData), void *userData) {

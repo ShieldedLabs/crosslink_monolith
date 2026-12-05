@@ -432,7 +432,7 @@ impl DrawCtx {
         return false;
     }
     
-    pub fn measure_text_line(&mut self, font_kind: FontKind, text_height: f32, text_line: &str) -> f32 {
+    pub fn measure_text_line(&self, font_kind: FontKind, text_height: f32, text_line: &str) -> f32 {
         if text_height <= 0.0 || !text_height.is_normal() { return 0.0; }
         let text_height_norm = text_height.min(8192.0);
 
@@ -462,7 +462,7 @@ impl DrawCtx {
             text_height: text_height_px,
             text_content: text_line.to_string(),
         };
-        if let Some(&width) = self.measure_cache.get(&cache_key) {
+        if let Some(&width) = self.measure_cache.borrow().get(&cache_key) {
             return width;
         }
 
@@ -499,12 +499,13 @@ impl DrawCtx {
         }
 
         // Note(Giovanni): Memoize and Return
-        if self.measure_cache.len() >= MEASURE_CACHE_MAX_CAPACITY {
-            if let Some(key) = self.measure_cache.keys().next().cloned() {
-                self.measure_cache.remove(&key);
+        let mut cache = self.measure_cache.borrow_mut();
+        if cache.len() >= MEASURE_CACHE_MAX_CAPACITY {
+            if let Some(key) = cache.keys().next().cloned() {
+                cache.remove(&key);
             }
         }
-        self.measure_cache.insert(cache_key, total_width);
+        cache.insert(cache_key, total_width);
         
         total_width
     }
@@ -967,7 +968,7 @@ struct DrawCtx {
     font_tracker_count: *mut usize,
     debug_pixel_inspector: *mut Option<(usize, usize)>,
     debug_pixel_inspector_last_color: *mut u32,
-    measure_cache: HashMap<MeasureKey, f32>,
+    measure_cache: RefCell<HashMap<MeasureKey, f32>>,
     text_shape_cache: RefCell<HashMap<TextShapeKey, Vec<(u16, u16)>>>,
     /// What `text_line` was asked to draw this frame; Some only under a script.
     text_log: RefCell<Option<Vec<script::LoggedText>>>,
@@ -1296,7 +1297,7 @@ pub fn main_thread_run_program(mut gui: Window, wallet_state: Arc<Mutex<wallet::
         font_tracker_count: (&mut _font_tracker_count) as *mut usize,
         debug_pixel_inspector: (&mut _debug_pixel_inspector) as *mut Option<(usize, usize)>,
         debug_pixel_inspector_last_color: (&mut _debug_pixel_inspector_last_color) as *mut u32,
-        measure_cache: HashMap::new(),
+        measure_cache: RefCell::default(),
         text_shape_cache: RefCell::new(HashMap::new()),
         text_log: RefCell::new(if matches!(gui, Window::Script(_)) { Some(Vec::new()) } else { None }),
     }};
@@ -1326,8 +1327,6 @@ pub fn main_thread_run_program(mut gui: Window, wallet_state: Arc<Mutex<wallet::
     let mut ui   = ui::Context::new();
     if matches!(gui, Window::Script(_)) { ui.targets = Some(Vec::new()); ui.boxes = Some(Vec::new()); }
     let mut data = ui::UiData::default();
-
-    ui.clay = &mut gui_clay;
 
     // let mut t: f64 = 0.0;
 
@@ -1611,12 +1610,12 @@ pub fn main_thread_run_program(mut gui: Window, wallet_state: Arc<Mutex<wallet::
                         // NOTE(Giovanni): Timer thingy //
                         //{
                         //    let timer = Timer::scope_("viz_gui_draw_the_stuff_for_the_things", true);
-                               viz_gui_draw_the_stuff_for_the_things(&mut viz_state, &mut ui, &mut draw_ctx, dt as f32, &input_ctx);
+                               viz_gui_draw_the_stuff_for_the_things(&mut viz_state, &mut ui, &draw_ctx, dt as f32, &input_ctx);
                         //}
                         //////////////////////////////////
                         let interface_from = *draw_ctx.draw_command_count;
                         {
-                            let should_quit = ui_update(&mut ui, &mut data, &mut viz_state, wallet_state.clone());
+                            let should_quit = ui_update(&mut gui_clay, &draw_ctx, &mut ui, &mut data, &mut viz_state, wallet_state.clone());
                             if should_quit {
                                 break 'app;
                             }
