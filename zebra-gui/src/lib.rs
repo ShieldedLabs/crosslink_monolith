@@ -61,8 +61,7 @@ impl InteractiveVizOp {
 
 #[allow(unused_imports)]
 use std::{
-    alloc::{alloc, dealloc, Layout},
-    cell::RefCell,
+    cell::{RefCell, RefMut},
     hash::Hasher,
     hint::spin_loop,
     mem::{swap, transmute, MaybeUninit},
@@ -304,12 +303,9 @@ const TEXT_SHAPE_CACHE_MAX_CAPACITY: usize = 8192;
 
 impl DrawCtx {
 
-    pub fn _init_font_tracker(&self, ttf_file: &'static [u8], target_px_height: usize, font_kind: FontKind, fudge_to_px_height: usize) -> *mut FontTracker {
-        unsafe {
+    fn _init_font_tracker(&self, ttf_file: &'static [u8], target_px_height: usize, font_kind: FontKind, fudge_to_px_height: usize) -> usize {
+        let tracker = {
             let swash_font = FontRef::from_index(ttf_file, 0).expect("font ref");
-
-            let new_font_tracker_ptr = self.font_tracker_buffer.add(*self.font_tracker_count);
-            *self.font_tracker_count += 1;
 
             let units_per_em: f32;
             let ppem;
@@ -343,41 +339,20 @@ impl DrawCtx {
             let actual_height = if fudge_to_px_height == usize::MAX { target_px_height } else { fudge_to_px_height };
             for _ in 0..actual_height { new_tracker.row_buffers.push(Vec::new()); }
             for _ in 0..max_glyph_count { new_tracker.glyph_to_bitmap_index.push(u16::MAX); }
-            copy_nonoverlapping(&new_tracker as *const FontTracker, new_font_tracker_ptr, 1);
-            std::mem::forget(new_tracker);
-            new_font_tracker_ptr
-        }
+            new_tracker
+        };
+        let mut trackers = self.font_trackers.borrow_mut();
+        trackers.push(tracker);
+        trackers.len() - 1
     }
 
-    pub fn _find_or_create_font_tracker<'a>(&self,
-                                            target_px_height: usize,
-                                            font_kind: FontKind) -> (&'a mut FontTracker, usize) {
-        unsafe {
-            let mut found_font = std::ptr::null_mut();
-            for i in 0..*self.font_tracker_count {
-                let check = self.font_tracker_buffer.add(i);
-                if (*check).target_px_height == target_px_height as usize && (*check).font_kind == font_kind {
-                    found_font = check;
-                    break;
-                }
-            }
-            if found_font == std::ptr::null_mut() {
-                match font_kind {
-                FontKind::Mono => {
-                    found_font = self._init_font_tracker(DEJA_VU_SANS_MONO, target_px_height, font_kind, usize::MAX);
-                },
-                FontKind::Normal => {
-                    found_font = self._init_font_tracker(INTER, target_px_height, font_kind, usize::MAX);
-                },
-                FontKind::Icons => {
-                    found_font = self._init_font_tracker(ICONS, target_px_height, font_kind, usize::MAX);
-                },
-                }
-            }
-            let tracker: &mut FontTracker = &mut *found_font;
-            let tracker_id = (found_font as usize - self.font_tracker_buffer as usize) / size_of::<FontTracker>();
-            (tracker, tracker_id)
-        }
+    fn _find_or_create_font_tracker(&self, target_px_height: usize, font_kind: FontKind) -> (RefMut<'_, FontTracker>, usize) {
+        let found = self.font_trackers.borrow().iter().position(|t| t.target_px_height == target_px_height && t.font_kind == font_kind);
+        let id = found.unwrap_or_else(|| {
+            let font = match font_kind { FontKind::Mono => DEJA_VU_SANS_MONO, FontKind::Normal => INTER, FontKind::Icons => ICONS };
+            self._init_font_tracker(font, target_px_height, font_kind, usize::MAX)
+        });
+        (RefMut::map(self.font_trackers.borrow_mut(), |trackers| &mut trackers[id]), id)
     }
 
     pub fn _render_glyph_if_not_cached(tracker: &mut FontTracker, glyph_id: u16) {
@@ -466,7 +441,7 @@ impl DrawCtx {
             return width;
         }
 
-        let (tracker, _) = self._find_or_create_font_tracker(text_height_px, font_kind);
+        let (mut tracker, _) = self._find_or_create_font_tracker(text_height_px, font_kind);
         tracker.how_many_times_was_i_used += 1;
 
         let mut buf = UnicodeBuffer::new();
@@ -531,7 +506,7 @@ impl DrawCtx {
             let text_height = text_height.floor() as usize;
             if text_y + text_height as isize <= 0 || text_y >= self.window_height { return; }
 
-            let (tracker, tracker_id) = self._find_or_create_font_tracker(text_height, font_kind);
+            let (mut tracker, tracker_id) = self._find_or_create_font_tracker(text_height, font_kind);
             tracker.how_many_times_was_i_used += 1;
             let shape_key = TextShapeKey {
                 font_kind,
@@ -582,7 +557,7 @@ impl DrawCtx {
                 if (acc_x + px_advance as isize) <= 0 { acc_x += px_advance as isize; continue; }
                 if acc_x > self.window_width { break; }
 
-                Self::_render_glyph_if_not_cached(tracker, *glyph_id);
+                Self::_render_glyph_if_not_cached(&mut tracker, *glyph_id);
 
                 *glyph_bitmap_run_start.add(glyph_bitmap_run_count) = (tracker.glyph_to_bitmap_index[*glyph_id as usize], acc_x as i16);
                 glyph_bitmap_run_count += 1;
@@ -964,8 +939,7 @@ struct DrawCtx {
     draw_command_count: *mut usize,
     glyph_bitmap_run_allocator: *mut (u16, i16),
     glyph_bitmap_run_allocator_position: *mut usize,
-    font_tracker_buffer: *mut FontTracker,
-    font_tracker_count: *mut usize,
+    font_trackers: RefCell<Vec<FontTracker>>,
     debug_pixel_inspector: *mut Option<(usize, usize)>,
     debug_pixel_inspector_last_color: *mut u32,
     measure_cache: RefCell<HashMap<MeasureKey, f32>>,
@@ -1228,14 +1202,6 @@ pub fn main_thread_run_program(mut gui: Window, wallet_state: Arc<Mutex<wallet::
         work_user_function: |_,_,_,_| {},
     });
     let p_thread_context: *mut ThreadContext = &mut *s_thread_context;
-    let mut render_workers = RenderWorkers { context: p_thread_context as usize, handles: Vec::new() };
-
-    for thread_id in 1..unsafe { (*p_thread_context).thread_count as usize } {
-        let magic_int = p_thread_context as usize;
-        render_workers.handles.push(std::thread::spawn(move || {
-            worker_thread_loop(thread_id, magic_int);
-        }));
-    }
 
     // The tiles are rasterised straight into softer_gui's back buffer, which holds
     // whatever was last drawn into that buffer, not the last frame: softer_gui rotates
@@ -1282,25 +1248,34 @@ pub fn main_thread_run_program(mut gui: Window, wallet_state: Arc<Mutex<wallet::
 
     let mut _draw_command_count = 0usize;
     let mut _glyph_bitmap_run_allocator_position = 0usize;
-    let mut _font_tracker_count = 0usize;
     let mut _debug_pixel_inspector = None;
     let mut _debug_pixel_inspector_last_color = 0u32;
 
-    let mut draw_ctx = unsafe { DrawCtx {
+    let mut commands = Box::<[DrawCommand]>::new_uninit_slice(DRAW_CALL_MAX);
+    let mut glyph_runs = Box::<[(u16, i16)]>::new_uninit_slice(GLYPH_RUN_MAX);
+    let mut draw_ctx = DrawCtx {
         window_width: 0,
         window_height: 0,
-        draw_command_buffer: alloc(Layout::array::<DrawCommand>(DRAW_CALL_MAX).unwrap()) as *mut DrawCommand,
+        draw_command_buffer: commands.as_mut_ptr().cast(),
         draw_command_count: (&mut _draw_command_count) as *mut usize,
-        glyph_bitmap_run_allocator: alloc(Layout::array::<(u16, i16)>(GLYPH_RUN_MAX).unwrap()) as *mut (u16, i16),
+        glyph_bitmap_run_allocator: glyph_runs.as_mut_ptr().cast(),
         glyph_bitmap_run_allocator_position: (&mut _glyph_bitmap_run_allocator_position) as *mut usize,
-        font_tracker_buffer: alloc(Layout::array::<FontTracker>(8192).unwrap()) as *mut FontTracker,
-        font_tracker_count: (&mut _font_tracker_count) as *mut usize,
+        font_trackers: RefCell::default(),
         debug_pixel_inspector: (&mut _debug_pixel_inspector) as *mut Option<(usize, usize)>,
         debug_pixel_inspector_last_color: (&mut _debug_pixel_inspector_last_color) as *mut u32,
         measure_cache: RefCell::default(),
         text_shape_cache: RefCell::new(HashMap::new()),
         text_log: RefCell::new(if matches!(gui, Window::Script(_)) { Some(Vec::new()) } else { None }),
-    }};
+    };
+
+    // Locals drop in reverse order: join the workers before freeing the buffers they read.
+    let mut render_workers = RenderWorkers { context: p_thread_context as usize, handles: Vec::new() };
+    for thread_id in 1..unsafe { (*p_thread_context).thread_count as usize } {
+        let magic_int = p_thread_context as usize;
+        render_workers.handles.push(std::thread::spawn(move || {
+            worker_thread_loop(thread_id, magic_int);
+        }));
+    }
 
     draw_ctx._init_font_tracker(FONT_PIXEL_3X3_MONO, 2, FontKind::Mono,  4);
     draw_ctx._init_font_tracker(FONT_PIXEL_3X3_MONO, 3, FontKind::Mono,  4);
@@ -1568,23 +1543,11 @@ pub fn main_thread_run_program(mut gui: Window, wallet_state: Arc<Mutex<wallet::
                         *draw_ctx.draw_command_count = 0;
                         *draw_ctx.glyph_bitmap_run_allocator_position = 0;
                         // free unused fonts, except not our special ones
-                        {
-                            let mut put = 0;
-                            for i in 0..*draw_ctx.font_tracker_count {
-                                let take_ptr = draw_ctx.font_tracker_buffer.add(i);
-                                if (*take_ptr).how_many_times_was_i_used == 0 && ((*take_ptr).ttf_file == DEJA_VU_SANS_MONO || (*take_ptr).ttf_file == INTER) {
-                                    std::ptr::drop_in_place(take_ptr);
-                                } else {
-                                    let put_ptr = draw_ctx.font_tracker_buffer.add(put);
-                                    if put_ptr != take_ptr {
-                                        std::ptr::copy_nonoverlapping(take_ptr, put_ptr, 1);
-                                    }
-                                    (*put_ptr).how_many_times_was_i_used = 0;
-                                    put += 1;
-                                }
-                            }
-                            *draw_ctx.font_tracker_count = put;
-                        }
+                        draw_ctx.font_trackers.get_mut().retain_mut(|t| {
+                            let unused = t.how_many_times_was_i_used == 0 && (t.ttf_file == DEJA_VU_SANS_MONO || t.ttf_file == INTER);
+                            t.how_many_times_was_i_used = 0;
+                            !unused
+                        });
 
                         // if input_ctx.key_pressed(KeyCode::Space) {
                         //     println!("woosh");
@@ -1871,20 +1834,23 @@ pub fn main_thread_run_program(mut gui: Window, wallet_state: Arc<Mutex<wallet::
 
 
                         #[derive(Clone, Copy)]
-                        struct ExecuteCommandBufferOnTilesCtx {
+                        struct ExecuteCommandBufferOnTilesCtx<'a> {
                             render_target_0: *mut u8,
                             render_target_stride: usize,
                             window_width: usize,
                             window_height: usize,
                             saved_tile_hashes: *mut u64,
+                            font_trackers: &'a [FontTracker],
                             draw_ctx: *const DrawCtx,
                         }
+                        let trackers = draw_ctx.font_trackers.borrow();
                         let ups = ExecuteCommandBufferOnTilesCtx {
                             render_target_0,
                             render_target_stride: draw_area_pixel_wide,
                             window_width,
                             window_height,
                             saved_tile_hashes: saved_tile_hashes.as_mut_ptr(),
+                            font_trackers: &trackers,
                             draw_ctx: &draw_ctx,
                         };
                         dennis_parallel_for(p_thread_context, true, tiles_wide*tiles_wide, &ups as *const ExecuteCommandBufferOnTilesCtx as usize,
@@ -2058,7 +2024,7 @@ pub fn main_thread_run_program(mut gui: Window, wallet_state: Arc<Mutex<wallet::
                                                     if (y as u32) < tile_pixel_y || (y as u32) >= tile_pixel_y2 { continue; }
                                                     if (y as isize) < scissor_y1 || (y as isize) >= scissor_y2 { continue; } // @Scissor
 
-                                                    let font_tracker = &*(*ctx.draw_ctx).font_tracker_buffer.add(font_tracker_id as usize);
+                                                    let font_tracker = &ctx.font_trackers[font_tracker_id as usize];
                                                     let bitmap_widths = font_tracker.cached_bitmap_widths.as_ptr();
                                                     let row_bitmaps = font_tracker.row_buffers[font_row_index as usize].as_ptr();
 
@@ -2266,6 +2232,7 @@ pub fn main_thread_run_program(mut gui: Window, wallet_state: Arc<Mutex<wallet::
                                     }
                                 }
                             });
+                        drop(trackers);
 
                         let frame_hash = {
                             let mut hasher = ahash::AHasher::default();
@@ -2333,10 +2300,11 @@ pub fn main_thread_run_program(mut gui: Window, wallet_state: Arc<Mutex<wallet::
                             );
 
                             // draw those commands *manually*
+                            let trackers = draw_ctx.font_trackers.borrow();
                             for cmd_i in 0..*draw_ctx.draw_command_count {
                                 match *draw_ctx.draw_command_buffer.add(cmd_i) {
                                     DrawCommand::TextRow { y, glyph_row_shift, color, font_tracker_id, font_row_index, glyph_bitmap_run, glyph_bitmap_run_len } => {
-                                        let font_tracker = &*draw_ctx.font_tracker_buffer.add(font_tracker_id as usize);
+                                        let font_tracker = &trackers[font_tracker_id as usize];
                                         let bitmap_widths = font_tracker.cached_bitmap_widths.as_ptr();
                                         let row_bitmaps = font_tracker.row_buffers[font_row_index as usize].as_ptr();
 
