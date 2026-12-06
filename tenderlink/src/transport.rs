@@ -915,7 +915,7 @@ impl NetworkThreadHandle {
         use shielded_transport_pigeon::pump::DisconnectReason;
 
         match event {
-            Event::Connected { peer, address, handshake_hash } => {
+            Event::Connected { peer, address, handshake_hash, .. } => {
                 // A peer we did not dial opened it. Retained reconnects keep their original
                 // admission and inbound slot, even though STP now initiates the handshake.
                 let inbound = self.connecting.remove(&peer).is_none();
@@ -1183,7 +1183,7 @@ mod tests {
         let now = Instant::now();
         let mut received = VecDeque::new();
         handle.handle_event(Event::Connected {
-            peer, address: address.clone(), handshake_hash: [1; 64],
+            peer, address: address.clone(), handshake_hash: [1; 64], magic2: shielded_transport_pigeon::stp::MAGIC2_APP_CROSSLINK,
         }, &mut received, now);
         handle.handle_event(Event::Disconnected {
             peer, reason: DisconnectReason::NetworkChanged,
@@ -1214,7 +1214,7 @@ mod tests {
         assert!(!a.endpoint.try_disconnect(peer));
 
         a.handle_event(Event::Connected {
-            peer, address: address.clone(), handshake_hash: [2; 64],
+            peer, address: address.clone(), handshake_hash: [2; 64], magic2: shielded_transport_pigeon::stp::MAGIC2_APP_CROSSLINK,
         }, &mut VecDeque::new(), now);
         assert!(a.is_connected(peer));
         assert!(a.peers[&peer].inbound);
@@ -1277,7 +1277,7 @@ mod tests {
         let now = Instant::now();
         a.initiate(address.clone(), now);
         a.handle_event(Event::Connected {
-            peer, address: address.clone(), handshake_hash: [2; 64],
+            peer, address: address.clone(), handshake_hash: [2; 64], magic2: shielded_transport_pigeon::stp::MAGIC2_APP_CROSSLINK,
         }, &mut VecDeque::new(), now);
         a.enqueue(peer, Channel::BftLive, vec![1, 2, 3]);
         a.handle_event(Event::ConnectFailed {
@@ -1306,7 +1306,7 @@ mod tests {
                 // A real Connected already queued before cancellation remains valid,
                 // but cannot erase the still-backpressured local close intent.
                 a.handle_event(Event::Connected {
-                    peer, address: address.clone(), handshake_hash: [2; 64],
+                    peer, address: address.clone(), handshake_hash: [2; 64], magic2: shielded_transport_pigeon::stp::MAGIC2_APP_CROSSLINK,
                 }, &mut VecDeque::new(), now);
                 assert!(a.peers[&peer].closing);
             }
@@ -1340,7 +1340,7 @@ mod tests {
         // STP may have committed Connected just before consuming the Disconnect. Local
         // enqueue success must not turn that real event into a cancelled-attempt failure.
         a.handle_event(Event::Connected {
-            peer, address, handshake_hash: [2; 64],
+            peer, address, handshake_hash: [2; 64], magic2: shielded_transport_pigeon::stp::MAGIC2_APP_CROSSLINK,
         }, &mut VecDeque::new(), now);
         assert!(a.is_connected(peer));
         a.handle_event(Event::Disconnected {
@@ -1363,7 +1363,7 @@ mod tests {
             a.initiate(address.clone(), now);
             assert_eq!(a.pending_connects.len(), 1);
             let event = if connected {
-                Event::Connected { peer, address, handshake_hash: [2; 64] }
+                Event::Connected { peer, address, handshake_hash: [2; 64], magic2: shielded_transport_pigeon::stp::MAGIC2_APP_CROSSLINK }
             } else {
                 Event::ConnectFailed { address, reason: ConnectFailure::TimedOut }
             };
@@ -1399,7 +1399,7 @@ mod tests {
             let mut received = VecDeque::new();
             a.connecting.insert(peer, now);
             a.handle_event(Event::Connected {
-                peer, address: address.clone(), handshake_hash: [1; 64],
+                peer, address: address.clone(), handshake_hash: [1; 64], magic2: shielded_transport_pigeon::stp::MAGIC2_APP_CROSSLINK,
             }, &mut received, now);
             assert!(a.is_connected(peer));
             a.enqueue(peer, Channel::Bulk, vec![1, 2, 3]);
@@ -1410,7 +1410,7 @@ mod tests {
             assert!(received.is_empty());
             // STP initiates the new handshake without an application connect command.
             a.handle_event(Event::Connected {
-                peer, address, handshake_hash: [2; 64],
+                peer, address, handshake_hash: [2; 64], magic2: shielded_transport_pigeon::stp::MAGIC2_APP_CROSSLINK,
             }, &mut received, now + Duration::from_millis(1));
             assert!(a.is_connected(peer), "outbound reconnect hit inbound cap: {reason:?}");
             assert!(!a.peers[&peer].inbound);
@@ -1434,7 +1434,7 @@ mod tests {
             a.close_now(peer);
             assert!(a.peers[&peer].closing);
             a.handle_event(Event::Connected {
-                peer, address: a.peers[&peer].address.clone(), handshake_hash: [3; 64],
+                peer, address: a.peers[&peer].address.clone(), handshake_hash: [3; 64], magic2: shielded_transport_pigeon::stp::MAGIC2_APP_CROSSLINK,
             }, &mut received, past_old_guard);
             for _ in 0..10 {
                 let pull = a.service(NetworkThreadPush {
@@ -2299,7 +2299,7 @@ mod tests {
             vec![key], free_port(), None, (1_000_000, 512 * 1024, 32 << 20), TransportLimits::default(),
         );
         let now = Instant::now();
-        let connected = |hash| Event::Connected { peer, address: address.clone(), handshake_hash: hash };
+        let connected = |hash| Event::Connected { peer, address: address.clone(), handshake_hash: hash, magic2: shielded_transport_pigeon::stp::MAGIC2_APP_CROSSLINK };
         let replaced = || Event::Disconnected { peer, reason: DisconnectReason::Replaced };
 
         // One drain: a message on the old session, the replacement, a message on the new one.
@@ -2348,7 +2348,7 @@ mod tests {
             vec![key], free_port(), None, (1_000_000, 512 * 1024, 32 << 20), TransportLimits::default(),
         );
         let now = Instant::now();
-        let connected = |hash| Event::Connected { peer, address: address.clone(), handshake_hash: hash };
+        let connected = |hash| Event::Connected { peer, address: address.clone(), handshake_hash: hash, magic2: shielded_transport_pigeon::stp::MAGIC2_APP_CROSSLINK };
         let mut ignored = SessionMessages::new();
         a.connecting.insert(peer, now);
         a.handle_event(connected([1; 64]), &mut ignored, now);
