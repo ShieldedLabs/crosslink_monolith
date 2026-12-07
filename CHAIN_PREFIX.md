@@ -65,17 +65,19 @@ That rule puts BFT genesis on a chain-bootstrapped network ahead of the activati
 which a live node derives it. A node importing the file therefore stores the file's genesis
 before it would derive the same block itself, and the two cannot race.
 
-The database stores each decision's proposal signatures but not the valid round they were made
-in, which is part of what they sign. The exporter reads it back from the signatures. It tries the
-certificate's signers as the proposer, under the one or two vote namespaces the height can have,
-for each round below the decided round, and keeps the valid round that verifies. At round 0
-there is nothing to try. A proposer who re-proposed a locked value need not have signed the
-certificate, so when no signer verifies, the exporter tries every key staked at the parent
-decision's snapshot, which holds the height's roster and so its proposer. If nothing verifies
-even then, the decision is written with -1 and the export logs a warning; a node loading it
-refuses it if -1 is wrong. That still happens when the signatures were made under a vote
-namespace other than the one the exporter computes for the height (#421), or when no earlier
-snapshot's stakes can be read.
+Database format 32 stores each decision's proposal signatures with the valid round they were
+made in, which is part of what they sign, and peers that advertise it send that round with each
+decision they serve. The exporter writes a stored round as it is. For a row stored without one, by
+format 31 or synced before peers sent it, the exporter reads it back from the signatures. It tries
+the certificate's signers as the proposer, under the vote namespaces the height can have, with
+and without the slashfork schedule (decisions signed before BFT applied it, #420, used the
+namespace without it), for each round below the decided round, and keeps the valid round that
+verifies. At round 0 there is nothing to try. A proposer who re-proposed a locked value need not
+have signed the certificate, so when no signer verifies, the exporter tries every key staked at
+the parent decision's snapshot, which holds the height's roster and so its proposer. If nothing
+verifies even then, or the row holds no signatures, the export logs a warning and writes the
+decision with its certificate only. A node importing it accepts it on a quorum certificate it
+verifies under the roster of that height, as it accepts a decision fetched from a peer.
 
 ## Importing
 
@@ -142,10 +144,9 @@ the node's own rules for their heights.
 
 - **Only the canonical chain.** The database holds one best chain, so side branches, arrival
   order and timing are not in the file. Append them as scenario instructions when they matter.
-- **A rebuilt node does not keep valid rounds.** The file carries them and loading checks them,
-  but the database has no place for them, so a restart rebuilds every decided round with -1. A
-  restarted node re-serves the chunks of a re-proposed value with signatures that do not match.
-  This holds for any node, not just an imported one (see `TF_PROPOSAL_SIGS.md`).
+- **Missing proposal signatures cannot be recreated.** For a non-genesis decision exported without
+  them, import requires a quorum certificate from the voting roster even before the strict-quorum
+  upgrade. The node can follow the decision but cannot serve the missing signed chunks.
 - **`supported` and `N` can include BFT blocks no PoW block in the prefix cites.** A node
   importing them holds decisions that the PoW chain has not yet acknowledged. That is the
   intent, but it is a different state from a node stopped at height `H` under `cited`.

@@ -130,7 +130,11 @@ fn format_upgrades(
             "add bft_conflicting_certificates column family",
             Version::new(31, 6, 0),
         )),
-    ] as [Box<dyn DiskFormatUpgrade>; 11])
+        Box::new(no_migration::NoMigration::new(
+            "store the valid round with BFT proposal signatures",
+            Version::new(32, 0, 0),
+        )),
+    ] as [Box<dyn DiskFormatUpgrade>; 12])
         .into_iter()
         .filter(move |upgrade| upgrade.version() > min_version())
 }

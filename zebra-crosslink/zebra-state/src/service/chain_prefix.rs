@@ -72,14 +72,12 @@ pub struct BftDecision {
 }
 
 impl From<StoredDecision> for BftDecision {
-    /// The database does not store the valid round, so this is -1 until
-    /// [`BftDecision::recover_valid_round`] finds the one the signatures were made in.
     fn from(stored: StoredDecision) -> Self {
         BftDecision {
             block: stored.block,
             fat_pointer: stored.fat_pointer,
             proposal_sigs: stored.proposal_sigs,
-            valid_round: -1,
+            valid_round: stored.valid_round.unwrap_or(-1),
         }
     }
 }
@@ -87,18 +85,41 @@ impl From<StoredDecision> for BftDecision {
 impl BftDecision {
     /// The valid round the proposal signatures were made in, read back from the signatures.
     ///
-    /// The database keeps the signatures but not the valid round they cover, and a decision
-    /// loaded with the wrong one is refused. The signatures settle it: they verify under only the
-    /// proposer's key, the height's vote namespace and the round they were sent in. The proposer is
-    /// almost always among the certificate's signers, the namespace is one of the two this height
-    /// can have (with or without FeaturenetUpgrade2's strict quorum), and a valid round is below
-    /// the decided round, so the search is small, and at round 0 there is nothing to search.
+    /// A row stored by format 31, or fetched from a peer that did not send it, keeps the
+    /// signatures but not the valid round they cover, and a decision loaded with the wrong one is
+    /// refused. The signatures settle it: they verify under only the proposer's key, the height's
+    /// vote namespace and the round they were sent in. The proposer is almost always among the
+    /// certificate's signers, the namespace is one of the few this height can have (with or
+    /// without FeaturenetUpgrade2's strict quorum, and with or without the slashfork schedule,
+    /// which BFT did not apply before #420), and a valid round is below the decided round, so the
+    /// search is small, and at round 0 there is nothing to search.
     ///
     /// `None` when no combination verifies: a decision whose proposer did not sign the
     /// certificate, decided after round 0. [Self::recover_valid_round_under] the keys that could
     /// have proposed it resolves that.
     pub fn recover_valid_round(&self, slashforks: &[SlashForkConfig]) -> Option<i64> {
         self.recover_valid_round_under(slashforks, self.fat_pointer.signatures.iter().map(|sig| sig.pub_key))
+    }
+
+    /// Readies a decision stored without its valid round for a chain prefix. It takes the round
+    /// the signatures recover under the certificate's signers, then under the keys `staked` at
+    /// the parent's snapshot, read only when needed. When none verifies, it keeps the certificate
+    /// alone, which a node importing the prefix accepts on a quorum it verifies, and returns false.
+    pub fn recover_for_export(&mut self, slashforks: &[SlashForkConfig], staked: impl FnOnce() -> Option<Vec<PubKeyID>>) -> bool {
+        let valid_round = self
+            .recover_valid_round(slashforks)
+            .or_else(|| self.recover_valid_round_under(slashforks, staked()?.into_iter()));
+        match valid_round {
+            Some(valid_round) => {
+                self.valid_round = valid_round;
+                true
+            }
+            None => {
+                self.valid_round = -1;
+                self.proposal_sigs.clear();
+                false
+            }
+        }
     }
 
     /// [Self::recover_valid_round], with `proposers` as the keys the proposer may be. The keys
@@ -121,8 +142,16 @@ impl BftDecision {
         }
         let height = BftHeight64::from(self.block.height);
         let value_id = tenderlink::ValueId::from(self.fat_pointer.points_at_block_hash());
-        let namespaces =
-            [false, true].map(|strict| namespace_for_bft_height(slashforks, height, strict));
+        // The height's namespaces under the schedule, then without slashforks: decisions signed
+        // before BFT applied the schedule (#420) were signed under those.
+        let mut namespaces =
+            [false, true].map(|strict| namespace_for_bft_height(slashforks, height, strict)).to_vec();
+        for strict in [false, true] {
+            let unscheduled = namespace_for_bft_height(&[], height, strict);
+            if !namespaces.contains(&unscheduled) {
+                namespaces.push(unscheduled);
+            }
+        }
         // A non-negative i32 round fits u32.
         let round_u32 = round as u32;
         (-1..i64::from(round)).find(|&valid_round| {
@@ -331,30 +360,33 @@ impl crate::ReadStateService {
             blocks.push(block);
         }
         let slashforks = non_finalized.slashfork_schedule.rules();
-        // A proposer outside the certificate is found among the keys staked at the parent's
-        // snapshot: the newest earlier decision whose snapshot has stakes, as the roster falls back
-        // to the last non-empty one. Those are read only for the rare decision that needs them.
+        // A row stored with its valid round needs no search. For an older row, a proposer outside
+        // the certificate is found among the keys staked at the parent's snapshot: the newest
+        // earlier decision whose snapshot has stakes, as the roster falls back to the last
+        // non-empty one. Those are read only for the rare decision that needs them.
         let mut decisions: Vec<BftDecision> = Vec::new();
         for stored in self.db.bft_chain() {
+            let stored_round = stored.valid_round.is_some();
             let mut decision = BftDecision::from(stored);
-            let valid_round = decision.recover_valid_round(slashforks).or_else(|| {
-                let stakes = decisions.iter().rev().find_map(|parent| {
-                    let snapshot = block::Hash(parent.block.snapshot_block_hash().0);
-                    non_finalized
-                        .aggregated_stakes_at(snapshot)
-                        .or_else(|| self.db.aggregated_stakes(&snapshot))
-                        .filter(|stakes| !stakes.is_empty())
-                })?;
-                decision.recover_valid_round_under(slashforks, stakes.iter().map(|(key, _)| *key))
-            });
-            match valid_round {
-                Some(valid_round) => decision.valid_round = valid_round,
-                None => tracing::warn!(
-                    "chain prefix: BFT height {}'s proposal signatures verify under no valid round \
-                     with any certificate signer or staked key as proposer; writing -1, which a \
-                     node loading the file will refuse if it is wrong",
-                    decision.block.height,
-                ),
+            if !stored_round {
+                let staked = || {
+                    decisions.iter().rev().find_map(|parent| {
+                        let snapshot = block::Hash(parent.block.snapshot_block_hash().0);
+                        non_finalized
+                            .aggregated_stakes_at(snapshot)
+                            .or_else(|| self.db.aggregated_stakes(&snapshot))
+                            .filter(|stakes| !stakes.is_empty())
+                            .map(|stakes| stakes.iter().map(|(key, _)| *key).collect())
+                    })
+                };
+                if !decision.recover_for_export(slashforks, staked) {
+                    tracing::warn!(
+                        "chain prefix: BFT height {}'s proposal signatures verify under no valid \
+                         round with any certificate signer or staked key as proposer; writing the \
+                         decision with its certificate only",
+                        decision.block.height,
+                    );
+                }
             }
             decisions.push(decision);
         }
@@ -423,6 +455,12 @@ mod tests {
             let namespace = namespace_for_bft_height(&[], BftHeight64(3), strict);
             let mut decision = decision_signed_by(pub_key, 2);
             sign(&mut decision, &key, 2, 1, &namespace);
+            let historical_schedule = [SlashForkConfig {
+                pow_activation_height: BlockHeight64(0),
+                bft_certificate_height: BftHeight64(3),
+                terminated_finalizers: vec![other_pub_key],
+            }];
+            assert_eq!(decision.recover_valid_round(&historical_schedule), Some(1));
             assert_eq!(
                 decision.recover_valid_round(&[]),
                 Some(1),
@@ -452,6 +490,17 @@ mod tests {
         // looks; keys that do not hold it find nothing.
         assert_eq!(decision.recover_valid_round_under(&[], [other_pub_key, pub_key].into_iter()), Some(1));
         assert_eq!(decision.recover_valid_round_under(&[], [other_pub_key].into_iter()), None);
+        // The exporter reads the staked keys only when the signers find nothing, and keeps the
+        // round they find with the signatures.
+        let mut exported = decision.clone();
+        assert!(exported.recover_for_export(&[], || Some(vec![pub_key])));
+        assert_eq!((exported.valid_round, exported.proposal_sigs.len()), (1, decision.proposal_sigs.len()));
+        // When no key finds it, the decision goes with its certificate alone: no signatures,
+        // valid round -1, never a guessed round with signatures it does not cover.
+        let mut exported = decision.clone();
+        assert!(!exported.recover_for_export(&[], || Some(vec![other_pub_key])));
+        assert_eq!((exported.valid_round, exported.proposal_sigs.len()), (-1, 0));
+        assert_eq!(exported.fat_pointer, decision.fat_pointer);
 
         // Round 0 has no earlier round to have locked a value in, and no proposer means no search.
         let mut decision = decision_signed_by(pub_key, 0);
