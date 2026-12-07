@@ -112,7 +112,9 @@ impl ZebraDb {
             .collect()
     }
 
-    /// This node's tenderlink WAL records from BFT height `from` up, ascending.
+    /// This node's tenderlink WAL records from BFT height `from` up, ascending. Durable: those
+    /// from before the database opened are synced when it opens (`ZebraDb::new`), and later ones
+    /// as they are written.
     pub fn tenderlink_wal(&self, from: BftHeight) -> Vec<(BftHeight, Vec<u8>)> {
         self.tenderlink_wal_by_height_cf()
             .zs_items_in_range_ordered(from..)
@@ -123,7 +125,8 @@ impl ZebraDb {
 
     /// Store this node's tenderlink WAL record for `height`, replacing the one stored before, and
     /// drop the records more than [`TENDERLINK_WAL_HEIGHTS_KEPT`] heights below it. Synced to
-    /// disk before it returns: tenderlink sends what it signed only once it holds this.
+    /// disk, past the drive's cache, before it returns: tenderlink sends what it signed only once
+    /// it holds this.
     pub fn write_tenderlink_wal(&self, height: BftHeight, record: Vec<u8>) -> Result<(), rocksdb::Error> {
         let keep_from = height.saturating_sub(TENDERLINK_WAL_HEIGHTS_KEPT);
         let cf = self.tenderlink_wal_by_height_cf();
@@ -272,6 +275,29 @@ mod tests {
     /// Heights mostly climb, by one or by a jump as after catching up; some are written again,
     /// some lower, as after a restart that resumes below a stored decision, and some lie at the
     /// ends of the range.
+    /// Tenderlink's WAL records written to a persistent database, which on macOS flushes the
+    /// drive's write cache after each write and syncs the records again when it opens, read back
+    /// as written once the database is closed and opened again.
+    #[test]
+    fn tenderlink_wal_records_read_back_after_reopening_a_persistent_database() {
+        let _init_guard = zebra_test::init();
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let config = Config { cache_dir: dir.path().to_path_buf(), ephemeral: false, ..Config::default() };
+        let open = || {
+            FinalizedState::new(&config, &Network::Mainnet, #[cfg(feature = "elasticsearch")] false)
+                .expect("a persistent database opens")
+        };
+        let written: Vec<(BftHeight, Vec<u8>)> = (5..12).map(|height| (BftHeight(height), vec![height as u8; 300])).collect();
+        {
+            let state = open();
+            for (height, record) in &written {
+                state.db.write_tenderlink_wal(*height, record.clone()).expect("the write succeeds");
+            }
+        }
+        let state = open();
+        assert_eq!(state.db.tenderlink_wal(BftHeight(0)), written);
+    }
+
     #[test]
     fn tenderlink_wal_rows_read_back_and_drop_only_far_below_the_newest() {
         let _init_guard = zebra_test::init();

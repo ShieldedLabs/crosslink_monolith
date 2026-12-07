@@ -110,6 +110,11 @@ pub struct DiskDb {
     /// In [`MultiThreaded`](rocksdb::MultiThreaded) mode,
     /// only [`Drop`] requires exclusive access.
     db: Arc<DB>,
+
+    /// The database directory, kept open to flush the drive's write cache after a synced write
+    /// (see [`DiskDb::full_sync`]). Only for a persistent database on macOS, where RocksDB's sync
+    /// stops at that cache, and only where the volume supports the flush.
+    full_sync_dir: Option<Arc<std::fs::File>>,
 }
 
 /// Wrapper struct to ensure low-level database writes go through the correct API.
@@ -1076,6 +1081,9 @@ impl DiskDb {
             Ok(db) => {
                 info!("Opened Zebra state cache at {}", path.display());
 
+                // An ephemeral database is deleted when this process ends, so a power loss takes
+                // nothing it could keep; a secondary never writes.
+                let full_sync_dir = if mode == DbMode::Persistent { DiskDb::open_full_sync_dir(&path) } else { None };
                 let db = DiskDb {
                     db_kind: db_kind.to_string(),
                     format_version_in_code: format_version_in_code.clone(),
@@ -1083,6 +1091,7 @@ impl DiskDb {
                     mode,
                     db: Arc::new(db),
                     finished_format_upgrades: Arc::new(AtomicBool::new(false)),
+                    full_sync_dir,
                 };
 
                 db.assert_default_cf_is_empty();
@@ -1156,11 +1165,76 @@ impl DiskDb {
     }
 
     /// Writes `batch` to the database and syncs it to disk before returning, so it survives a
-    /// crash of the machine as well as of the process.
+    /// crash of the machine as well as of the process. A RocksDB error is returned; RocksDB then
+    /// refuses later writes, so nothing is written over a sync that failed.
+    ///
+    /// # Panics
+    ///
+    /// If the drive's write cache cannot be flushed after the write (see [`DiskDb::full_sync`]).
     pub(crate) fn write_synced(&self, batch: DiskWriteBatch) -> Result<(), rocksdb::Error> {
         let mut options = rocksdb::WriteOptions::default();
         options.set_sync(true);
-        self.db.write_opt(batch.batch, &options)
+        self.db.write_opt(batch.batch, &options)?;
+        self.full_sync();
+        Ok(())
+    }
+
+    /// Flushes the column family `cf_name` to disk and syncs it, so what it holds is durable
+    /// before it is read and acted on: a record a crashed process wrote but never synced may still
+    /// be in the operating system's cache, and lost with it in a later power loss.
+    ///
+    /// # Panics
+    ///
+    /// If the column family does not exist, or it cannot be flushed or synced.
+    pub(crate) fn flush_cf_synced(&self, cf_name: &str) {
+        // A secondary only reads the primary's files, and the primary syncs them.
+        if self.mode == DbMode::ReadOnlySecondary {
+            return;
+        }
+        let cf =self.cf_handle(cf_name).expect("the column family is opened with the database");
+        if let Err(error) = self.db.flush_cf(&cf) {
+            panic!("could not flush {cf_name} to disk before reading it: {error}");
+        }
+        self.full_sync();
+    }
+
+    /// On macOS, flushes the drive's write cache, which RocksDB's own sync does not: there `fsync`
+    /// only hands data to the drive, which can lose it in a power loss (`F_FULLFSYNC`, which
+    /// `File::sync_all` uses). The flush covers the whole drive, so it makes every sync RocksDB
+    /// finished before it durable, the WAL file's and its directory's included. Elsewhere RocksDB's
+    /// `fdatasync` (Linux) or `FlushFileBuffers` (Windows) reaches the disk already.
+    ///
+    /// # Panics
+    ///
+    /// If the flush fails: after a failed sync, what reached the disk is unknown, and a later sync
+    /// that succeeds does not show that it did, so the node stops rather than act on it.
+    fn full_sync(&self) {
+        if let Some(dir) = &self.full_sync_dir {
+            if let Err(error) = dir.sync_all() {
+                panic!("could not flush the drive's write cache for {}: {error}", self.path().display());
+            }
+        }
+    }
+
+    /// Opens the database directory at `path` for [`DiskDb::full_sync`], on macOS, if the volume
+    /// supports flushing the drive's write cache; it is tried once here. A volume that does not,
+    /// such as some network or external disks, is warned about and synced as RocksDB syncs it.
+    fn open_full_sync_dir(path: &Path) -> Option<Arc<std::fs::File>> {
+        if !cfg!(target_os = "macos") {
+            return None;
+        }
+        let tried = std::fs::File::open(path).and_then(|dir| dir.sync_all().map(|()| dir));
+        match tried {
+            Ok(dir) => Some(Arc::new(dir)),
+            Err(error) => {
+                warn!(
+                    "the volume holding {} cannot flush the drive's write cache ({error}), so a \
+                     power loss can lose what this node synced: as a finalizer, a vote it sent",
+                    path.display(),
+                );
+                None
+            }
+        }
     }
 
     // Private methods
