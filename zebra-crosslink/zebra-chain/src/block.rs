@@ -43,7 +43,7 @@ pub use header::{
     Header, ZCASH_BLOCK_VERSION,
 };
 pub use height::{Height, HeightDiff, TryIntoHeight};
-pub use serialize::{max_block_bytes_at, SerializedBlock, FEATURENET_SMALL_BLOCK_BYTES, MAX_BLOCK_BYTES};
+pub use serialize::{SerializedBlock, MAX_BLOCK_BYTES};
 
 #[cfg(any(test, feature = "proptest-impl"))]
 pub use arbitrary::LedgerState;

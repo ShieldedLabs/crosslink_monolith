@@ -8,7 +8,6 @@
 
 use std::sync::Arc;
 
-use static_assertions::const_assert;
 use zebra_chain::block::MAX_BLOCK_BYTES;
 use zebra_chain::serialization::{ZcashDeserialize, ZcashSerialize};
 use zebra_chain::transaction::{self, AuthDigest, Transaction, UnminedTxId, WtxId};
@@ -33,12 +32,10 @@ use super::{PACKET_TYPE_MEMPOOL_REQ, PACKET_TYPE_TX, PACKET_TYPE_TX_REQ, PACKET_
 pub const MAX_TX_IDS_PER_STATUS: usize = 256;
 /// Ids one `TX_REQ` asks for, and transactions one `TX` carries, at most.
 pub const MAX_TXS_PER_MESSAGE: usize = 64;
-/// A `TX` message's size cap: room for the largest transaction alone, with the message's type
-/// byte, count and length prefix, so every transaction a block can hold can be sent.
-pub const TX_MESSAGE_BUDGET: usize = MAX_TX_BYTES + 3 + 4;
-const_assert!(TX_MESSAGE_BUDGET <= tenderlink::transport::MAX_MESSAGE_SIZE);
+/// A `TX` message's size cap. A transaction that alone exceeds it is never sent.
+pub const TX_MESSAGE_BUDGET: usize = 1 << 20;
 /// The largest transaction: no block can hold a larger one, so no peer has a reason to send it.
-// MAX_BLOCK_BYTES, 2,000,000, fits usize everywhere.
+// MAX_BLOCK_BYTES is 100_000 in this fork, so it fits usize everywhere.
 pub const MAX_TX_BYTES: usize = MAX_BLOCK_BYTES as usize;
 
 const ID_KIND_LEGACY: u8 = 0;

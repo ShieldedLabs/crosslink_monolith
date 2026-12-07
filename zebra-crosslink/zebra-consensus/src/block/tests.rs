@@ -928,37 +928,3 @@ mod proof_of_work_hash {
         }
     }
 }
-
-/// A block over the featurenet's 100,000 bytes is refused before FeaturenetUpgrade3 and accepted
-/// from it, up to `MAX_BLOCK_BYTES` (#168). The control: a small block fits on both sides.
-#[test]
-fn block_size_limit_rises_to_max_block_bytes_at_featurenet_upgrade_3() {
-    use zebra_chain::{
-        block::{FEATURENET_SMALL_BLOCK_BYTES, MAX_BLOCK_BYTES},
-        parameters::{testnet::ConfiguredActivationHeights, Network},
-        serialization::ZcashSerialize,
-    };
-
-    let network = Network::new_regtest(
-        ConfiguredActivationHeights { featurenet_upgrade_3: Some(150), ..Default::default() }.into(),
-    );
-    let activation = NetworkUpgrade::FeaturenetUpgrade3
-        .activation_height(&network)
-        .expect("scheduled on this regtest");
-    let before = Height(activation.0 - 1);
-
-    let large = large_multi_transaction_block();
-    let size = large.zcash_serialized_size() as u64;
-    assert!(size > FEATURENET_SMALL_BLOCK_BYTES && size <= MAX_BLOCK_BYTES, "{size} bytes");
-    let hash = large.hash();
-    assert!(matches!(
-        check::size_is_valid(&large, &network, before, &hash),
-        Err(BlockError::TooLarge { limit, .. }) if limit == FEATURENET_SMALL_BLOCK_BYTES
-    ));
-    assert!(check::size_is_valid(&large, &network, activation, &hash).is_ok());
-
-    let small = Block::zcash_deserialize(&zebra_test::vectors::BLOCK_MAINNET_415000_BYTES[..])
-        .expect("block should deserialize");
-    assert!(check::size_is_valid(&small, &network, before, &small.hash()).is_ok());
-    assert!(check::size_is_valid(&small, &network, activation, &small.hash()).is_ok());
-}

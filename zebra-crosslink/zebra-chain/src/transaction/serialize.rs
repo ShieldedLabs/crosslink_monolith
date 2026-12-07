@@ -19,7 +19,7 @@ use crate::{
     serialization::{
         zcash_deserialize_external_count, zcash_serialize_empty_list,
         zcash_serialize_external_count, AtLeastOne, CompactSizeMessage, ReadZcashExt,
-        SerializationError, SizeLimited, TrustedPreallocate, ZcashDeserialize, ZcashDeserializeInto,
+        SerializationError, TrustedPreallocate, ZcashDeserialize, ZcashDeserializeInto,
         ZcashSerialize,
     },
 };
@@ -931,8 +931,8 @@ impl ZcashDeserialize for Transaction {
         // Since transactions must get mined into a block to be useful,
         // we reject transactions that are larger than blocks.
         //
-        // Past the limit, the read fails with the reason rather than an unexpected EOF (#457).
-        let mut limited_reader = SizeLimited::new(reader, MAX_BLOCK_BYTES, "transaction is larger than the largest block");
+        // If the limit is reached, we'll get an UnexpectedEof error.
+        let mut limited_reader = reader.take(MAX_BLOCK_BYTES);
 
         let (version, overwintered) = {
             const LOW_31_BITS: u32 = (1 << 31) - 1;

@@ -7,7 +7,7 @@ use zcash_transparent::address::TransparentAddress;
 
 use zebra_chain::{
     amount::Amount,
-    block::{max_block_bytes_at, FatPointerSignature, FatPointerToBftBlock, Height, PubKeyID},
+    block::{FatPointerSignature, FatPointerToBftBlock, Height, MAX_BLOCK_BYTES, PubKeyID},
     parameters::Network,
     transaction,
     transparent::OutPoint,
@@ -139,7 +139,7 @@ fn includes_tx_with_selected_dependencies() {
 }
 
 /// Checks that transaction selection reserves space for the block header and the transaction
-/// count, which the height's limit ([`max_block_bytes_at`]) covers: a transaction exactly filling the remaining safe
+/// count, which [`MAX_BLOCK_BYTES`] covers: a transaction exactly filling the remaining safe
 /// budget is selected, and a transaction one byte larger is not (GHSA-95m2-vx53-v2jw).
 #[test]
 fn reserves_space_for_block_header_and_transaction_count() {
@@ -155,7 +155,7 @@ fn reserves_space_for_block_header_and_transaction_count() {
             .as_ref()
             .len();
 
-    let safe_budget = usize::try_from(max_block_bytes_at(&network, height)).expect("fits in memory")
+    let safe_budget = usize::try_from(MAX_BLOCK_BYTES).expect("fits in memory")
         - non_transaction_block_bytes(&FatPointerToBftBlock::null())
         - coinbase_tx_size;
 

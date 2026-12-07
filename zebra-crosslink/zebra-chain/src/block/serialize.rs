@@ -7,8 +7,7 @@ use chrono::{TimeZone, Utc};
 use hex::{FromHex, FromHexError};
 
 use crate::{
-    block::{header::ZCASH_BLOCK_VERSION, merkle, Block, CountedHeader, Hash, Header, Height},
-    parameters::{Network, NetworkUpgrade},
+    block::{header::ZCASH_BLOCK_VERSION, merkle, Block, CountedHeader, Hash, Header},
     serialization::{
         CompactSizeMessage, ReadZcashExt, SerializationError, ZcashDeserialize,
         ZcashDeserializeInto, ZcashSerialize,
@@ -18,33 +17,15 @@ use crate::{
 
 use zcash_primitives::bft;
 
-/// The maximum size of a Zcash block, in bytes: the bound parsing, network messages and
-/// preallocation take. Whether a block at a given height may be this large is
-/// [`max_block_bytes_at`].
+/// The maximum size of a Zcash block, in bytes.
 ///
 /// Post-Sapling, this is also the maximum size of a transaction
 /// in the Zcash specification. (But since blocks also contain a
 /// block header and transaction count, the maximum size of a
 /// transaction in the chain is approximately 1.5 kB smaller.)
-pub const MAX_BLOCK_BYTES: u64 = 2_000_000;
-
-/// The block size limit before FeaturenetUpgrade3. The featurenet cut it from
-/// [`MAX_BLOCK_BYTES`] while the new network could not stream blocks; it carries each block in
-/// one message since STP 1.0 (up to 4 MiB), so FeaturenetUpgrade3 restores the Zcash limit (#168).
-pub const FEATURENET_SMALL_BLOCK_BYTES: u64 = 100_000;
-
-/// The most a block at `height` may be, serialized: [`FEATURENET_SMALL_BLOCK_BYTES`] before
-/// FeaturenetUpgrade3, and [`MAX_BLOCK_BYTES`] from it.
-pub fn max_block_bytes_at(network: &Network, height: Height) -> u64 {
-    let restored = NetworkUpgrade::FeaturenetUpgrade3
-        .activation_height(network)
-        .is_some_and(|activation_height| height >= activation_height);
-    if restored {
-        MAX_BLOCK_BYTES
-    } else {
-        FEATURENET_SMALL_BLOCK_BYTES
-    }
-}
+// Note(Sam): We are making this smaller because new network does not support streaming blocks at the moment.
+pub const MAX_BLOCK_BYTES: u64 = 100_000;
+//pub const MAX_BLOCK_BYTES: u64 = 2_000_000;
 
 /// Checks if a block header version is valid.
 ///

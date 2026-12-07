@@ -1142,11 +1142,9 @@ const DEFERRED_BLOCK_WARN_INTERVAL: std::time::Duration = std::time::Duration::f
 
 const MAX_BANDWIDTH_BYTES_PER_MS: usize = 7_000; // 7 MB/s
 const MAX_BANDWIDTH_BYTES_PER_RES: usize = MAX_BANDWIDTH_BYTES_PER_MS * PEER_RESPOND_MS as usize;
-// x2: the budget sizes every in-flight block at the featurenet's pre-FeaturenetUpgrade3 limit,
-// but real blocks are a small fraction of that, so the unscaled count leaves most of the
-// bandwidth budget unused. Sized at MAX_BLOCK_BYTES, the 2 MB that FeaturenetUpgrade3 allows
-// (#168), it would cut the blocks in flight twentyfold while real blocks stay small.
-const MAX_BANDWIDTH_BLOCKS_PER_RES: usize = 2 * (MAX_BANDWIDTH_BYTES_PER_RES / zebra_chain::block::FEATURENET_SMALL_BLOCK_BYTES as usize);
+// x2: the budget sizes every in-flight block at MAX_BLOCK_BYTES, but real blocks are a small
+// fraction of that, so the unscaled count leaves most of the bandwidth budget unused.
+const MAX_BANDWIDTH_BLOCKS_PER_RES: usize = 2 * (MAX_BANDWIDTH_BYTES_PER_RES / zebra_chain::block::MAX_BLOCK_BYTES as usize);
 /// The share of that budget by-hash requests for BFT may hold. Honest validation needs a handful
 /// of hashes, so this binds only when proposals name blocks that do not exist.
 const MAX_BFT_BLOCKS_PER_RES: usize = MAX_BANDWIDTH_BLOCKS_PER_RES / 4;

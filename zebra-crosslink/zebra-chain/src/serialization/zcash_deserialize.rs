@@ -213,35 +213,3 @@ where
 /// MAX_PROTOCOL_MESSAGE_LEN is ~2^21, so the largest `Vec<u8>` that can be received from an honest peer is
 /// (MAX_PROTOCOL_MESSAGE_LEN - 5);
 pub(crate) const MAX_U8_ALLOCATION: usize = MAX_PROTOCOL_MESSAGE_LEN - 5;
-
-/// Reads at most `limit` bytes of `inner`, as [`std::io::Read::take`] does, but fails with `what`
-/// once a read asks for more. A value too large to parse then reads as too large, where `take`
-/// would end the input early and leave an unexpected-EOF error that names no size. A value cut
-/// short inside the limit still ends in unexpected EOF.
-pub(crate) struct SizeLimited<R> {
-    inner: R,
-    remaining: u64,
-    what: &'static str,
-}
-
-impl<R: io::Read> SizeLimited<R> {
-    pub(crate) fn new(inner: R, limit: u64, what: &'static str) -> Self {
-        SizeLimited { inner, remaining: limit, what }
-    }
-}
-
-impl<R: io::Read> io::Read for SizeLimited<R> {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        if buf.is_empty() {
-            return Ok(0);
-        }
-        if self.remaining == 0 {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, self.what));
-        }
-        let max = buf.len().min(usize::try_from(self.remaining).unwrap_or(usize::MAX));
-        let read = self.inner.read(&mut buf[..max])?;
-        // `read` is at most `max`, which is at most `remaining`.
-        self.remaining -= read as u64;
-        Ok(read)
-    }
-}
