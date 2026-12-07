@@ -2264,6 +2264,7 @@ async fn instance(
     roster: Vec<SortedRosterMember>,
     finalizer_peer_addresses: Vec<FinalizerPeerAddress>,
     maybe_seed: Option<u128>,
+    decided: Arc<std::sync::atomic::AtomicU64>,
 ) -> std::io::Result<()> {
     let block_rng = Arc::new(Mutex::new({
         let seed : u128 = maybe_seed.clone().unwrap_or_else(|| {
@@ -2305,9 +2306,11 @@ async fn instance(
         ClosureToPushDecidedBlock(Arc::new(move |block, fat_pointer, _tender_proposal_sigs| {
             let decisions = Arc::clone(&decisions);
             let roster2 = roster2.clone();
+            let decided = Arc::clone(&decided);
             Box::pin(async move {
                 let height = fat_pointer.get_vote_template().height;
                 decisions.lock().unwrap().push((block, fat_pointer.clone()));
+                decided.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 let mut ret = roster2.clone();
                 ret.truncate(3 + decisions.lock().unwrap().len() % 2);
                 // Sim/test has no slashforks → nil namespace (backwards-compatible no-op).
@@ -4889,8 +4892,21 @@ fn hook_fail_on_panic() {
     }))
 }
 
+/// Run instance `i` of a local network of `N` finalizers, or all of them when `i` is `usize::MAX`,
+/// until the process is stopped. An `i` from `N` up runs a non-finalizer observer.
 pub fn run_instances(i: usize) {
     let rt = tokio::runtime::Runtime::new().unwrap();
+    spawn_instances(&rt, i);
+    rt.block_on(std::future::pending::<()>())
+}
+
+/// The local network's first port: finalizer `j` listens on `LOCAL_NETWORK_BASE_PORT + j`.
+const LOCAL_NETWORK_BASE_PORT: u16 = 3030;
+
+/// Spawn the instances [`run_instances`] runs onto `rt`, and return each one's count of decided
+/// blocks. Each finalizer has its own STP key and port, so any of them can share a process or a
+/// host: an instance given no endpoint binds tenderlink's default port, which only one can hold.
+fn spawn_instances(rt: &tokio::runtime::Runtime, i: usize) -> Vec<Arc<std::sync::atomic::AtomicU64>> {
 
     let seed: u64 = {
         const RNG_SEED_FOR_MULTIPROCESS: u64 = 0xdeadbeef12345;
@@ -4917,47 +4933,37 @@ pub fn run_instances(i: usize) {
 
     if PRINT_ROSTER { println!("Roster: {:?}", roster); }
 
-    let stp_key_zero = {
+    let stp_keys: Vec<_> = (0..N).map(|_| {
         let mut seed = [0u8; 32];
         crypto_rng.fill_bytes(&mut seed);
         new_keypair_from_connect_magic1_with_seed(CRYPTO_MAGIC, seed).unwrap()
-    };
+    }).collect();
 
-    let endpoint_zero = {
-        let port : u16 = 3030;
+    let endpoints: Vec<_> = stp_keys.iter().enumerate().map(|(j, stp_key)| {
+        let port = LOCAL_NETWORK_BASE_PORT + j as u16;
         // let ip = "::1".parse::<std::net::Ipv6Addr>().unwrap();
         let ip = "127.0.0.1".parse::<std::net::Ipv4Addr>().unwrap().to_ipv6_mapped();
-        STPAddress::from(ip, port, &stp_key_zero)
+        STPAddress::from(ip, port, stp_key)
+    }).collect();
+
+    let finalizer_peer_addresses = vec![FinalizerPeerAddress { bft_pk: PubKeyID(bft_kps[0].verification_key().into()), address: endpoints[0].clone() }];
+
+    let mut decided = Vec::new();
+    let mut spawn = |key: SigningKey, stp_key: Option<IdentityKeyPair>, endpoint: Option<STPAddress>| {
+        let count = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        rt.spawn(instance(key, stp_key, endpoint, roster.clone(), finalizer_peer_addresses.clone(), None, Arc::clone(&count)));
+        decided.push(count);
     };
-
-    let finalizer_peer_addresses = vec![FinalizerPeerAddress { bft_pk: PubKeyID(bft_kps[0].verification_key().into()), address: endpoint_zero.clone() }];
-
-    if i == usize::MAX {
-        // let _joins: [; N];
-        rt.spawn(instance(bft_kps[0], Some(stp_key_zero), Some(endpoint_zero), roster.clone(), finalizer_peer_addresses.clone(), None));
-        for j in 1..N {
-            rt.spawn(instance(bft_kps[j], None, None, roster.clone(), finalizer_peer_addresses.clone(), None));
-        }
-    } else if i == 999 {
-        // let _joins: [; N];
-        rt.spawn(instance(bft_kps[0], Some(stp_key_zero), Some(endpoint_zero), roster.clone(), finalizer_peer_addresses.clone(), None));
-        for j in 1..N - 1 {
-            rt.spawn(instance(bft_kps[j], None, None, roster.clone(), finalizer_peer_addresses.clone(), None));
-        }
-    } else {
-        if i == 0 {
-            rt.spawn(instance(bft_kps[i], Some(stp_key_zero), Some(endpoint_zero), roster.clone(), finalizer_peer_addresses.clone(), None));
-        }
-        else if i < N {
-            rt.spawn(instance(bft_kps[i], None, None, roster.clone(), finalizer_peer_addresses.clone(), None));
-        }
-        else {
-            let mut secret_key = [0u8; 32];
-            crypto_rng.fill_bytes(&mut secret_key);
-            rt.spawn(instance(SigningKey::from(secret_key), None, None, roster.clone(), finalizer_peer_addresses.clone(), None));
-        }
+    let finalizers = if i == usize::MAX { 0..N } else if i == 999 { 0..N - 1 } else if i < N { i..i + 1 } else { 0..0 };
+    for j in finalizers {
+        spawn(bft_kps[j], Some(stp_keys[j].clone()), Some(endpoints[j].clone()));
     }
-    rt.block_on(std::future::pending::<()>())
+    if i >= N && i != usize::MAX && i != 999 {
+        let mut secret_key = [0u8; 32];
+        crypto_rng.fill_bytes(&mut secret_key);
+        spawn(SigningKey::from(secret_key), None, None);
+    }
+    decided
 }
 
 pub use shielded_transport_pigeon::{stp, native_sockets};
@@ -6757,9 +6763,19 @@ mod tests {
     //     }
     // }
 
+    /// Four finalizers in one process, over real loopback sockets, each decide blocks.
     #[test]
     fn single_rt() {
-        run_instances(usize::MAX);
+        const DECISIONS: u64 = 3;
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let decided = spawn_instances(&rt, usize::MAX);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+        let counts = || decided.iter().map(|count| count.load(std::sync::atomic::Ordering::Relaxed)).collect::<Vec<_>>();
+        while counts().iter().any(|&count| count < DECISIONS) && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        assert!(counts().iter().all(|&count| count >= DECISIONS), "decided blocks per finalizer: {:?}", counts());
+        rt.shutdown_background();
     }
 
     #[ignore]
