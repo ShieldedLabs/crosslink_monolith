@@ -79,7 +79,7 @@ snapshot's stakes can be read.
 
 ## Importing
 
-    zebrad -c node.toml import-chain prefix.zeccltf [--cache-dir DIR] [--height H] [--trusted] [--keep-identity] [--connect]
+    zebrad -c node.toml import-chain prefix.zeccltf --seed-file SEED [--cache-dir DIR] [--height H] [--trusted] [--keep-identity] [--connect] [--exit]
 
 This builds a new state and runs a node on it. The configured state is never touched. By default
 the new state goes beside the configured one, named for the file, as in
@@ -100,8 +100,13 @@ Once the node has a tip, the file is loaded through the test format's instructio
 The state comes out as a node following that chain would have built it: staking, rosters and
 `fin` advance by the live rules. The node keeps running afterwards. The log ends with
 `chain import: done`, followed by either `all as the file expects` or the instructions that
-were not, and the best tip. Stop the node with Ctrl-C, not a hard kill: the blocks above `fin`
-reach disk on a graceful shutdown.
+were not, and the best tip. An instruction that does not parse counts among those that were
+not. Stop the node with Ctrl-C, not a hard kill: the blocks above `fin` reach disk on a graceful
+shutdown.
+
+`--exit` stops the node gracefully once the import is done, for scripts. The process exits with
+status 0 if every instruction did what the file expects, and 1 if any did not, or if the file
+could not be read or loaded.
 
 The node is isolated while it loads, so only the file's blocks reach it: no PoW or BFT peers,
 and no internal miner. `--connect` keeps the configured peers and miner instead, for example to
@@ -113,16 +118,20 @@ including scenario instructions appended to the file. Since each BFT block sits 
 live node could have decided it, what runs is what a node at `H` held. One export can so be
 imported at any height below its tip.
 
-A new state directory is a new node by default. Its `secret.seed`, and with it the node's network
-identity, wallet and default finalizer key, is generated fresh. That is right for a second node
-built from a file: one to replay or investigate on beside the original.
+The seed is kept outside the state, at `--seed-file`: an absolute path outside both state
+directories, where nothing exists yet, so the import never overwrites a seed. By default the
+import is a new node, and the seed written there, and with it the node's wallet and default
+finalizer key, is generated fresh. That is right for a second node built from a file: one to
+replay or investigate on beside the original. The seed does not set the node's network
+identity: as for any node, that comes from `state.network_identity_seed_string`, or is new at
+each start without it.
 
 To rebuild a node as itself, as in a rollback, pass `--keep-identity`. The import copies the
-configured node's `secret.seed` into the new state, so the rebuilt node has the same identity,
-wallet and finalizer key. It refuses while the configured node is running, which it tells by that
-node's state database being held open, because two nodes with one seed vote as the same
-finalizer. Stop the configured node first. Copying `secret.seed` in by hand does not work: the
-import refuses a directory that holds anything.
+configured node's seed to `--seed-file`, so the rebuilt node has the same wallet and finalizer
+key. It refuses while the configured node is running, which it tells by that node's state
+database being held open, because two nodes with one seed vote as the same finalizer. Stop the
+configured node first. A seed still in the legacy place inside the state must be migrated first
+(`zebrad migrate-seed`).
 
 `--trusted` skips only the proof, signature and script checks (`verify_expensive`) for the
 file's PoW blocks. Everything else above still runs. Use it for files from a node you trust,

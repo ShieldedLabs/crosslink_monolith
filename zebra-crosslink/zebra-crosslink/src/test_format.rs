@@ -3693,8 +3693,17 @@ pub async fn read_instrs(internal_handle: TFLServiceHandle, bytes: &[u8], instrs
                 instrs[instr_i].data_slice(bytes).len(),
             );
         } else {
-            // An instruction that didn't parse (only reachable when the fuzzer recovers) made
+            // An instruction that didn't parse (reachable only when failures are recovered from,
+            // as import-chain does) did nothing the file expects, so it counts as failed. It made
             // no check, so an instruction about it must not see the one before it.
+            TEST_FAILED_INSTR_IDXS.lock().unwrap().push((
+                instr_i,
+                format!(
+                    "{} (kind {}) does not parse",
+                    TFInstr::str_from_kind(instrs[instr_i].kind),
+                    instrs[instr_i].kind
+                ),
+            ));
             *TEST_PREV_OUTCOME.lock().unwrap() = None;
         }
 

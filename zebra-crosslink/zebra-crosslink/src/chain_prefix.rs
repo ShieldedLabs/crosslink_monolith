@@ -142,7 +142,14 @@ pub struct ChainImport {
     /// The last PoW height to load: the file runs up to its first PoW block above it, and
     /// nothing after that point runs, appended scenario instructions included. `None` runs it all.
     pub height: Option<u32>,
+    /// Stop the node once the import finishes, setting [`CHAIN_IMPORT_FAILED`] first if anything
+    /// did not go as the file expects, so the process's exit status says how the import went.
+    pub exit: bool,
 }
+
+/// Set before an import that stops the node shuts it down, when the import could not run or any
+/// instruction did not do what the file expects. zebrad then exits with a failure status.
+pub static CHAIN_IMPORT_FAILED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// How many of `instrs` hold the chain up to PoW height `height`: the index of the first PoW
 /// block above it, or all of them. A prefix file places each BFT block as early as a live node
@@ -170,9 +177,23 @@ pub static CHAIN_IMPORT: Mutex<Option<ChainImport>> = Mutex::new(None);
 /// Load `import` into the running node, logging what did not go as the file expects.
 ///
 /// Runs the file through the test format's instruction reader, so any instruction a scenario
-/// appended after the prefix runs too. Nothing here panics or exits: a failed instruction is
-/// logged, and the node keeps running on whatever the file built.
+/// appended after the prefix runs too. Nothing here panics: a failed instruction is logged, and
+/// the node keeps running on whatever the file built, unless the import asked to stop it.
 pub(crate) async fn run_import(handle: TFLServiceHandle, import: ChainImport) {
+    let exit = import.exit;
+    let as_expected = load_import(handle, import).await;
+    if exit {
+        CHAIN_IMPORT_FAILED.store(!as_expected, std::sync::atomic::Ordering::SeqCst);
+        info!(
+            "chain import: stopping the node (--exit); the import {}",
+            if as_expected { "went as the file expects" } else { "did not go as the file expects" },
+        );
+        zebra_chain::shutdown::set_shutting_down();
+    }
+}
+
+/// [`run_import`]'s work: whether the import ran and every instruction did what the file expects.
+async fn load_import(handle: TFLServiceHandle, import: ChainImport) -> bool {
     use zebra_state::{Request, Response};
 
     let started = std::time::Instant::now();
@@ -193,7 +214,7 @@ pub(crate) async fn run_import(handle: TFLServiceHandle, import: ChainImport) {
                 "chain import: the node has no tip after 60s; not importing {}",
                 import.path.display()
             );
-            return;
+            return false;
         }
         tokio::time::sleep(std::time::Duration::from_millis(250)).await;
     }
@@ -205,7 +226,7 @@ pub(crate) async fn run_import(handle: TFLServiceHandle, import: ChainImport) {
                 "chain import: could not read {}: {err}",
                 import.path.display()
             );
-            return;
+            return false;
         }
     };
     let tf = match TF::read_from_bytes(&bytes) {
@@ -215,12 +236,13 @@ pub(crate) async fn run_import(handle: TFLServiceHandle, import: ChainImport) {
                 "chain import: {} is not a test format file: {err}",
                 import.path.display()
             );
-            return;
+            return false;
         }
     };
 
     // A failed check is logged rather than fatal, an instruction that does not parse is
-    // skipped, and no timing rows are written: this is a node, not a test run.
+    // skipped and counted as failed, and no timing rows are written: this is a node, not a test
+    // run.
     *crate::TEST_CHECK_ASSERT.lock().unwrap() = 1;
     *crate::TEST_ON_FAIL.lock().unwrap() = crate::uhh::LOG;
     *crate::TEST_INSTR_C.lock().unwrap() = 0;
@@ -275,6 +297,7 @@ pub(crate) async fn run_import(handle: TFLServiceHandle, import: ChainImport) {
             warn!("chain import: instruction {i}: {message}");
         }
     }
+    failed.is_empty()
 }
 
 #[cfg(test)]

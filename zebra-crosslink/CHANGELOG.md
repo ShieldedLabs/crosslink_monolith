@@ -42,6 +42,9 @@ and this project adheres to [Semantic Versioning](https://semver.org).
   release will halt for end of support, in zcashd's `end_of_service` format. The `end_of_service`
   object is only present on Mainnet, where end of support is enforced
   ([#11097](https://github.com/ZcashFoundation/zebra/pull/11097)).
+- `import-chain --exit` stops the node once the import is done, exiting with status 0 if every
+  instruction did what the file expects and 1 otherwise, so scripts need not read the log
+  ([PR #28 review](https://github.com/ShieldedLabs/crosslink_monolith/pull/28)).
 
 ### Changed
 
@@ -101,6 +104,9 @@ and this project adheres to [Semantic Versioning](https://semver.org).
   `get_tfl_roster_zec` in favour of `get_tfl_roster_zats`. Signer keys in fat pointers and
   conflicting-quorum evidence stay raw keys
   ([#310](https://github.com/ShieldedLabs/crosslink_monolith/issues/310)).
+- `import-chain` counts an instruction that does not parse among those that did not do what the
+  file expects. It was skipped, and the summary could still say `all as the file expects`
+  ([PR #28 review](https://github.com/ShieldedLabs/crosslink_monolith/pull/28)).
 - Crosslink's serialized PoW block response cache now defaults to a 32 MiB payload limit,
   configurable with `network_serialized_block_cache_bytes` in `[state]`. Second-chance
   eviction favours reused blocks over one-off requests. Zero disables caching; blocks larger
