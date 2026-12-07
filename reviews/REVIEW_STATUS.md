@@ -211,11 +211,11 @@ Numbering follows each report's own Recommendations section, so `C6.3` is item 3
 |-|-|-|-|
 | C1.1 | Truncate the replay at the first stored decision whose snapshot is not held; delete the exit | DONE `ca09bbdb` | The exit is deleted |
 | C1.2 | Correct the five stale comments about write ordering | DONE `ca09bbdb` | |
-| C1.3 | Optional: flush the snapshot to the backup at decision time | OPEN | `8cc3f5b7` gave the writer a `backup_task` handle, which removes the report's stated obstacle. It is used only at shutdown. Not taken by the campaign |
-| C1.T | Tests: snapshot lost with the backup; backup disabled; two-node catch-up after truncation | OPEN | `ca09bbdb` adds `LOSE_BACKUP=<n>` to the dilated run. Its one run on the branch timed out at the wallet stage, before the restart |
+| C1.3 | Optional: flush the snapshot to the backup at decision time | OPEN | `8cc3f5b7` gave the writer a `backup_task` handle, which removes the report's stated obstacle. It is used only at shutdown. Not taken by the campaign. **2026-12-07:** issue #516 |
+| C1.T | Tests: snapshot lost with the backup; backup disabled; two-node catch-up after truncation | PARTIAL `7672fa94` | `ca09bbdb` adds `LOSE_BACKUP=<n>` to the dilated run. Its one run on the branch timed out at the wallet stage, before the restart. **2026-12-07:** a decided snapshot lost on restart is covered; a restart with the backup disabled is not; issue #518, #484 |
 | C2.1 | Contextual difficulty check on every carried header in `validate`; `propose` uses the same helper | DONE `767abedd` | From FeaturenetUpgrade2 at the snapshot's height; `propose` uses the same check |
 | C2.2 | Make the minimum-difficulty start height a `testnet::Parameters` field and turn it off for the new testnet | DONE `d6d33d3a` | `minimum_difficulty_start_height`, never on the featurenet parameters; the exemption also ends wherever FeaturenetUpgrade2 is active, so the two switch together |
-| C2.4 | Tests: forged tail rejected, side-chain variant, honest tail passes, minimum-difficulty case, helper unit test | PARTIAL `767abedd`, `d6d33d3a` | Unit tests of the context walk across a side chain, the pass and fail decision, and a minimum-difficulty carried header. The forged-tail and side-chain scenarios need a configured-testnet harness (lead N2) |
+| C2.4 | Tests: forged tail rejected, side-chain variant, honest tail passes, minimum-difficulty case, helper unit test | PARTIAL `767abedd`, `d6d33d3a` | Unit tests of the context walk across a side chain, the pass and fail decision, and a minimum-difficulty carried header. The forged-tail and side-chain scenarios need a configured-testnet harness (lead N2). **2026-12-07:** issue #485 |
 | C3.1 | Entries expire unless a live proposal refreshes them, plus a hard cap | DONE `89d1d757` | 30 s expiry unless asked again, cap 16 evicting the least recently asked; decided-chain blocks in their own set |
 | C3.2 | Run the header PoW check before the snapshot lookup in `validate` | DONE `89d1d757` | |
 | C3.3 | Cap by-hash requests at a fixed share of the download budget | DONE `89d1d757` | A quarter of the download budget |
@@ -223,34 +223,34 @@ Numbering follows each report's own Recommendations section, so `C6.3` is item 3
 | C4.1 | Remove the empty-store exit in `restore`; log and let the first tick re-derive genesis | DONE `d458bf22` | |
 | C4.2 | Rewrite the guard comment and `restore`'s doc comment | DONE `d458bf22` | |
 | C4.3 | Keep the failed genesis write at `error`, and say the height is re-decided on next start | DONE `d458bf22` | |
-| C4.T | Tests: empty store above activation; row 0 missing; one tick crosses activation | OPEN | Needs a row-deletion tool. Same tool as C10.4 |
-| C5.1 | `bootstrap_is_valid` bounds `h1 + sigma` and rejects sigma of 0 | OPEN | The function was edited in `ca131a7d` for `h0` and still ignores sigma |
-| C5.2 | `build_bootstrap_genesis` reads headers from the finalized database and logs a miss | OPEN | Also removes two of C10.3's casts |
-| C5.4 | Tests: config-load rejection, boundary scenario, unit boundary cases | OPEN | The report's example heights now also need a valid `bootstrap_staking_height` |
+| C4.T | Tests: empty store above activation; row 0 missing; one tick crosses activation | OPEN | Needs a row-deletion tool. Same tool as C10.4. **2026-12-07:** issue #517 |
+| C5.1 | `bootstrap_is_valid` bounds `h1 + sigma` and rejects sigma of 0 | OPEN | The function was edited in `ca131a7d` for `h0` and still ignores sigma. **2026-12-07:** issue #488 |
+| C5.2 | `build_bootstrap_genesis` reads headers from the finalized database and logs a miss | OPEN | Also removes two of C10.3's casts. **2026-12-07:** issue #488 |
+| C5.4 | Tests: config-load rejection, boundary scenario, unit boundary cases | OPEN | The report's example heights now also need a valid `bootstrap_staking_height`. **2026-12-07:** issue #488 |
 | C6.1 | Persist the abandonment as a hazard row before the first commit past the fork | DONE `2edd11b1` | The row records a drop (the hold no longer exists, `41f3517d`), written before the depth commit; database format 31.4.0 |
 | C6.2 | Add a detached state to `BftChain`: `validate` returns `Indeterminate`, `propose` declines | SUPERSEDED | `41f3517d`'s drop is this state: once BFT is dropped `validate` answers `Indeterminate` and `propose` declines |
 | C6.3 | Replace `decide`'s `assert_eq!` with a match that parks an `Indeterminate` decision | DONE `2edd11b1` | An indeterminate answer parks the decision, retried every tick; only a `Fail` panics |
 | C6.4 | Keep the tenderlink handle and abort it on detach; the push closure parks, never panics | DONE `2edd11b1` | The push closure waits instead of panicking. The tenderlink task is aborted on a drop since `41f3517d` |
 | C6.5 | `restore` starts detached when the hazard row explains the missing snapshot | DONE `2edd11b1` | Restore starts dropped whenever the row exists |
 | C6.6 | Log the hold at `warn!`, repeat an `error!` while detached, add two gauges | SUPERSEDED | The hold is gone (`41f3517d`), and its drop logs at `error!` and repeats. `2edd11b1` adds one gauge, `state.crosslink.bft_dropped` |
-| C6.T | Tests: test-format give-up scenario; decide-race integration test; dilated restart after give-up | PARTIAL `2edd11b1` | `crosslink_dropping_bft_at_the_reorg_depth_records_it_and_keeps_pow_running`, and `crosslink_bft_decision_whose_snapshot_was_dropped_is_parked_not_aborted`, the decide race through the node's own engine. The dilated restart after a drop is not done |
+| C6.T | Tests: test-format give-up scenario; decide-race integration test; dilated restart after give-up | PARTIAL `2edd11b1` | `crosslink_dropping_bft_at_the_reorg_depth_records_it_and_keeps_pow_running`, and `crosslink_bft_decision_whose_snapshot_was_dropped_is_parked_not_aborted`, the decide race through the node's own engine. The dilated restart after a drop is not done. **2026-12-07:** issue #517 |
 | C7.1 | Record the voting roster per decided height; `certificate_is_valid` in `admit_fat_pointer` and on `previous_block_fat_ptr` | DONE `d66bad21` | From FeaturenetUpgrade2. Also checks a force-fed decision; the template skips a non-tip pointer that would fail |
-| C7.3 | Tests: malformed-certificate matrix; migrate the scenes that pass `sigs = &[]` | PARTIAL `d66bad21`, `eea988f6` | The matrix as unit tests and as a twelve-seat scenario on both sides of the upgrade. The scenes that pass `sigs = &[]` were not migrated; they run with FeaturenetUpgrade2 unscheduled |
+| C7.3 | Tests: malformed-certificate matrix; migrate the scenes that pass `sigs = &[]` | PARTIAL `d66bad21`, `eea988f6` | The matrix as unit tests and as a twelve-seat scenario on both sides of the upgrade. The scenes that pass `sigs = &[]` were not migrated; they run with FeaturenetUpgrade2 unscheduled. **2026-12-07:** issue #518 |
 | C7.4 | File the Equihash grinding issue separately | **DONE** | It is report C11 |
-| C8.1 | The request carries the template parent's hash; the height is derived from it | OPEN | |
-| C8.2 | Both `getblocktemplate` sites send `chain_info.tip_hash`; return an RPC error instead of a null pointer | OPEN | Same null fallback as C9.1 and C10.3 |
-| C8.4 | Tests: a template-on-named-parent instruction and a deep-reorg scenario | OPEN | |
-| C9.1 | Bound the loop at the parent pointer's index; errors, not null defaults | OPEN | A correctness guard, not a speedup. Lands with C8 |
-| C9.2 | One `NonFinalizedState` snapshot per selection | OPEN | |
-| C9.3 | Add a tracing span with the iteration count; shorten the lock hold only if it matters | OPEN | This is the measurement the MEASURE status waits on |
-| C9.5 | Tests: 64 extra decisions then three templates; null-parent case | OPEN | |
-| C10.1 | `snapshot_stakes` helper that panics on a missing record for a held block; reword the warning | OPEN | The `restore` half lands with C1.1 and C6.5 |
-| C10.2 | Publish the non-finalized state after the finalize loop, in both commit paths | OPEN | |
-| C10.3 | Casts: `u64::from`, `usize` in `hash_to_height`, a sigma bound, `try_from`, clippy cast lints | OPEN | 39 casts still uncommented |
-| C10.4 | Tests: zero-stake scenario; restart with a deleted stakes row; cast leaf unit test | OPEN | |
+| C8.1 | The request carries the template parent's hash; the height is derived from it | OPEN | **2026-12-07:** issue #489 |
+| C8.2 | Both `getblocktemplate` sites send `chain_info.tip_hash`; return an RPC error instead of a null pointer | OPEN | Same null fallback as C9.1 and C10.3. **2026-12-07:** issue #489 |
+| C8.4 | Tests: a template-on-named-parent instruction and a deep-reorg scenario | OPEN | **2026-12-07:** issue #489 |
+| C9.1 | Bound the loop at the parent pointer's index; errors, not null defaults | OPEN | A correctness guard, not a speedup. Lands with C8. **2026-12-07:** issue #490 |
+| C9.2 | One `NonFinalizedState` snapshot per selection | OPEN | **2026-12-07:** issue #490 |
+| C9.3 | Add a tracing span with the iteration count; shorten the lock hold only if it matters | OPEN | This is the measurement the MEASURE status waits on. **2026-12-07:** issue #490 |
+| C9.5 | Tests: 64 extra decisions then three templates; null-parent case | OPEN | **2026-12-07:** issue #490 |
+| C10.1 | `snapshot_stakes` helper that panics on a missing record for a held block; reword the warning | OPEN | The `restore` half lands with C1.1 and C6.5. **2026-12-07:** issue #491 |
+| C10.2 | Publish the non-finalized state after the finalize loop, in both commit paths | OPEN | **2026-12-07:** issue #491 |
+| C10.3 | Casts: `u64::from`, `usize` in `hash_to_height`, a sigma bound, `try_from`, clippy cast lints | OPEN | 39 casts still uncommented. **2026-12-07:** issue #491 |
+| C10.4 | Tests: zero-stake scenario; restart with a deleted stakes row; cast leaf unit test | OPEN | **2026-12-07:** issue #491, #517 |
 | C11.1 | Bind a pointer digest into the ZIP 244 terminator of `hashBlockCommitments`; add `fatpointerdigest` to the template | DONE `0bc75e55` | From FeaturenetUpgrade2 |
 | C11.2 | Decide the carried-header path with C2 before implementing C11.1 | DONE `0bc75e55` | Taken as the fix plan proposed: the digest in `hashBlockCommitments` only, no header change; the carried-header grind is an accepted residual, bounded by C2 |
-| C11.4 | Tests: tampered pointer, pre-activation hash stability, template round trip, digest unit test, regenerate vectors | PARTIAL `0bc75e55` | Tampered pointer on both sides of the upgrade, pre-upgrade hashes pinned, template round trip and digest unit tests done; six `get_block_template` snapshots and a vector were edited by hand. The grind test is still `hard`: the harness disables PoW. Two of these scenarios fail on `integrate` against C7's check (C11 row) |
+| C11.4 | Tests: tampered pointer, pre-activation hash stability, template round trip, digest unit test, regenerate vectors | PARTIAL `0bc75e55` | Tampered pointer on both sides of the upgrade, pre-upgrade hashes pinned, template round trip and digest unit tests done; six `get_block_template` snapshots and a vector were edited by hand. The grind test is still `hard`: the harness disables PoW. Two of these scenarios fail on `integrate` against C7's check (C11 row). **2026-12-07:** issue #518 |
 
 ## GUI findings
 
@@ -259,49 +259,49 @@ Numbering follows each report's own Recommendations section, so `C6.3` is item 3
 | G1.1 | Delete `format_stake_amount`; both rows call `str_from_ctaz` | DONE `9f7dddcc` | Upstream kept `format_stake_amount` as a wrapper over `str_from_ctaz`, so both rows go through the padded formatter |
 | G1.2 | Unit test `str_from_ctaz` with a table of zero-padded cases | DONE `63b20389` | `str_from_ctaz_pads_the_fraction`; upstream's `edit_stake_rows_match_the_padded_total` pins the rows |
 | G2.1 | In-process Win32 clipboard in the vendored `softer_gui` | DONE `2d587956` | Landed before G3.1, against the ordering rule below |
-| G2.2 | Add `wl-paste` and `wl-copy` when `WAYLAND_DISPLAY` is set | OPEN | |
-| G2.3 | Make failure visible: "Clipboard unavailable", "Copied", "Copy failed" | OPEN | Shares the notice line with G6.3 |
-| G2.4 | Enable the address textboxes in Send and Stake; add one to Retarget | OPEN | First ask why `c9231740` reverted them |
-| G2.6 | Tests: Windows round trip in `softer_gui`; program-table unit test; manual matrix | OPEN | |
+| G2.2 | Add `wl-paste` and `wl-copy` when `WAYLAND_DISPLAY` is set | OBSOLETE | **2026-12-07:** `1946231f` (#233) and softer_gui 7 (`6b4578f2`) give native X11, Wayland, Win32 and macOS clipboards |
+| G2.3 | Make failure visible: "Clipboard unavailable", "Copied", "Copy failed" | OPEN | Shares the notice line with G6.3. **2026-12-07:** issue #499 |
+| G2.4 | Enable the address textboxes in Send and Stake; add one to Retarget | OPEN | First ask why `c9231740` reverted them. **2026-12-07:** issue #499 |
+| G2.6 | Tests: Windows round trip in `softer_gui`; program-table unit test; manual matrix | OPEN | **2026-12-07:** issue #499 |
 | G3.1 | One char-boundary-safe `abbreviate_ends` helper for all three modals | DONE `16103262` | |
 | G3.2 | One `pasted_address` function: trim, drop control characters, cap the length | DONE `16103262` | Capped at 512 characters |
-| G3.4 | Unit test for `abbreviate_ends`; manual CJK paste check | PARTIAL `16103262` | `abbreviate_ends_counts_characters_not_bytes`, `pasted_address_is_trimmed_printable_and_capped`. No manual CJK paste |
-| G4.1 | `Floating::Root` captures; a new `RootPassthrough` variant for the tooltip only | OPEN | Same code as G9.3 |
-| G4.2 | A `z` field on `Decl` so the Jump modal sits above the block inspector | OPEN | The stacking claim is inferred from Clay's root sort |
-| G4.4 | Clay-only unit test through the real `decl()`; six manual steps | OPEN | |
-| G5.1 | `Modal::acts_on_user_wallet()`; reset only when it is true | OPEN | |
-| G5.3 | Unit test pinning the classification; manual check of three entry points | OPEN | |
+| G3.4 | Unit test for `abbreviate_ends`; manual CJK paste check | PARTIAL `16103262` | `abbreviate_ends_counts_characters_not_bytes`, `pasted_address_is_trimmed_printable_and_capped`. No manual CJK paste. **2026-12-07:** issue #518 |
+| G4.1 | `Floating::Root` captures; a new `RootPassthrough` variant for the tooltip only | PARTIAL `e19e36af` | Same code as G9.3. **2026-12-07:** the Jump dialog's backdrop captures; the block inspector still passes clicks through; issue #495 |
+| G4.2 | A `z` field on `Decl` so the Jump modal sits above the block inspector | OPEN | The stacking claim is inferred from Clay's root sort. **2026-12-07:** issue #495 |
+| G4.4 | Clay-only unit test through the real `decl()`; six manual steps | OPEN | **2026-12-07:** issue #495 |
+| G5.1 | `Modal::acts_on_user_wallet()`; reset only when it is true | OPEN | **2026-12-07:** issue #496 |
+| G5.3 | Unit test pinning the classification; manual check of three entry points | OPEN | **2026-12-07:** issue #496 |
 | G6.1 | `wallet::decode_send_address` as the single rule, shared with the RPC path | DONE `9cd05f56` | The RPC send uses it |
 | G6.2 | Cache the decode as Stake does and gate the amount buttons on it | DONE `9cd05f56` | |
-| G6.3 | Show the reason under the address in all three modals | PARTIAL `9cd05f56` | Shown in the Send modal; Stake and Retarget were not changed |
+| G6.3 | Show the reason under the address in all three modals | PARTIAL `9cd05f56` | Shown in the Send modal; Stake and Retarget were not changed. **2026-12-07:** issue #500 |
 | G6.4 | Report the outcome of a click: close on accept, show a send error, return the real result | DONE `9cd05f56` | |
-| G6.6 | Tests: decode across address kinds; RPC scenario for a Sapling-only address | PARTIAL `9cd05f56` | `decode_send_address_accepts_only_testnet_unified_addresses_with_orchard`. The RPC scenario is not done |
+| G6.6 | Tests: decode across address kinds; RPC scenario for a Sapling-only address | PARTIAL `9cd05f56` | `decode_send_address_accepts_only_testnet_unified_addresses_with_orchard`. The RPC scenario is not done. **2026-12-07:** issue #500 |
 | G7.1 | Seed the textbox from the stored filter before calling `ui.textbox`; delete the dead seed | DONE `98571241` | |
-| G7.2 | Optional: show the active filter on the popup button | OPEN | |
-| G7.3 | Owner's call: may a never-connected finalizer be ONLINE when both filters are off | OPEN | A product decision, not a bug fix |
-| G7.5 | Unit tests: the seed survives; `finalizer_is_online_ex` for a never-connected status | PARTIAL `98571241` | `seconds_textbox_seed_survives_the_textbox`. The `finalizer_is_online_ex` test waits on G7.3 |
+| G7.2 | Optional: show the active filter on the popup button | OPEN | **2026-12-07:** issue #518 |
+| G7.3 | Owner's call: may a never-connected finalizer be ONLINE when both filters are off | OPEN | A product decision, not a bug fix. **2026-12-07:** issue #518 |
+| G7.5 | Unit tests: the seed survives; `finalizer_is_online_ex` for a never-connected status | PARTIAL `98571241` | `seconds_textbox_seed_survives_the_textbox`. The `finalizer_is_online_ex` test waits on G7.3. **2026-12-07:** issue #518 |
 | G8.1 | Replace the positional search with `claim_for_bond`, matching on `bond_key()` | DONE `8fae6ead` | |
 | G8.2 | Include `ConvertReward` in `sent_stake` | DONE `8fae6ead` | |
 | G8.3 | Label unclaimed `BeginUnstake` rows from the unbonded roster | DONE `8fae6ead` | |
 | G8.4 | Unit test `claim_for_bond` with a two-bond list | DONE `8fae6ead` | `claim_for_bond_matches_the_bond_key` |
-| G9.1 | Gate the touchpad pan on `!ui.capture` | OPEN | |
-| G9.2 | Clear `hovered_block` when `ui.capture` is true | OPEN | Removes the recenter, the highlight and the hover sound together |
-| G9.3 | Fix `ui.rs:1744` to test `contents_hovered` | OPEN | Found during validation. Same code as G4.1 |
-| G9.5 | Six manual steps | OPEN | No mechanical route |
-| G10.1 | Esc always closes the modal; a live handler clears focus | OPEN | **Before G10.2** |
-| G10.2 | Focus the Jump textbox on open | OPEN | |
-| G10.3 | `parse_jump_height(text, tip)`; disable Jump and show a warning for bad or out-of-range input | OPEN | |
-| G10.4 | Unit test for `parse_jump_height`; seven manual steps | OPEN | |
+| G9.1 | Gate the touchpad pan on `!ui.capture` | DONE `ddfdb926` | **2026-12-07:** the pan is gated on `!ui.capture` (#473, #438) |
+| G9.2 | Clear `hovered_block` when `ui.capture` is true | OPEN | Removes the recenter, the highlight and the hover sound together. **2026-12-07:** issue #497 |
+| G9.3 | Fix `ui.rs:1744` to test `contents_hovered` | OPEN | Found during validation. Same code as G4.1. **2026-12-07:** issue #497 |
+| G9.5 | Six manual steps | OPEN | No mechanical route. **2026-12-07:** issue #497 |
+| G10.1 | Esc always closes the modal; a live handler clears focus | DONE `acc5b4b8` | **Before G10.2**. **2026-12-07:** Esc always closes and clears focus |
+| G10.2 | Focus the Jump textbox on open | DONE `8bb9c7b7` | **2026-12-07:** the Jump field is focused and selected on open |
+| G10.3 | `parse_jump_height(text, tip)`; disable Jump and show a warning for bad or out-of-range input | OPEN | **2026-12-07:** issue #498 |
+| G10.4 | Unit test for `parse_jump_height`; seven manual steps | OPEN | **2026-12-07:** issue #498 |
 
 ## Sync finding
 
 | # | Recommendation | Verdict | Note |
 |-|-|-|-|
-| S1.1 | Key the backoff by hash and connection: pass the serving peer when recording a strike and the candidate peer when checking | OPEN | The honest peers stay eligible while the peer that served the failed copy waits |
-| S1.2 | Run the merkle check at receipt, before the block takes the queue slot for its hash | OPEN | Stops a merkle-mismatched body from shadowing the honest copy. The code already has an `@Todo` for it. The shadowing predates `e56e35f8` |
-| S1.4 | Tests: six forged `RECV_POW` from one peer, then the honest block from another; a parent-missing variant; a unit test of the two pure functions | OPEN | At `e56e35f85` the sixth strike sets a 32 s wait, longer than the harness's 30 s answer wait. Inferred, not run |
+| S1.1 | Key the backoff by hash and connection: pass the serving peer when recording a strike and the candidate peer when checking | OPEN | The honest peers stay eligible while the peer that served the failed copy waits. **2026-12-07:** issue #492 |
+| S1.2 | Run the merkle check at receipt, before the block takes the queue slot for its hash | OPEN | Stops a merkle-mismatched body from shadowing the honest copy. The code already has an `@Todo` for it. The shadowing predates `e56e35f8`. **2026-12-07:** issue #492 |
+| S1.4 | Tests: six forged `RECV_POW` from one peer, then the honest block from another; a parent-missing variant; a unit test of the two pure functions | OPEN | At `e56e35f85` the sixth strike sets a 32 s wait, longer than the harness's 30 s answer wait. Inferred, not run. **2026-12-07:** issue #492 |
 | S2.1 | Classify a commit error as a duplicate only when the state has the block | DONE `1be28cdd` | `known_outcome` instead of the error's text |
-| S2.3 | Tests: a transparent double spend is refused with its reason; a shielded double spend | PARTIAL | Transparent covered in `1be28cdd`; shielded needs the generator to build shielded transactions |
+| S2.3 | Tests: a transparent double spend is refused with its reason; a shielded double spend | PARTIAL | Transparent covered in `1be28cdd`; shielded needs the generator to build shielded transactions. **2026-12-07:** issue #518 |
 
 ## Tenderlink certificate findings
 
@@ -312,12 +312,12 @@ Recommendation numbers are the ones each report uses. Alternatives and rollout i
 | K1.1 | Run the adoption check when the first chunk of a round makes the proposal known | DONE `5a6577e2` | `adopt_any_certified`; the reviewer's scenario and randomized check ran clean |
 | K1.3 | Add a test: three precommits, then the other value's chunks, then the decided value's chunks; assert the height advances | DONE `5a6577e2` | `line49_precommits_that_came_before_any_proposal_still_decide` |
 | K2.1 | Refuse further chunks once a certified proposal is complete and its hash has matched | DONE `5a6577e2` | Scenario re-run clean |
-| K2.2 | Keep a partial certified assembly from being reset by one chunk | OPEN | Needs a design choice; taking the value from one peer at a time would bound it |
+| K2.2 | Keep a partial certified assembly from being reset by one chunk | OPEN | Needs a design choice; taking the value from one peer at a time would bound it. **2026-12-07:** issue #483 |
 | K2.4 | Extend the wrong-bytes test with a conflicting chunk after completion | DONE `5a6577e2` | `line49_a_conflicting_chunk_does_not_cost_a_node_the_decided_value_it_has` |
 | K4.1 | When a proposal is certified, complete and flagged faulty, recompute the hash: clear the flag if it matches, restart if not | DONE `2792e9c2` | `settle_faulty_if_certified`, each tick before line 49 |
 | K4.3 | Add a test: real chunks, a conflicting chunk, three precommits, real chunks again; assert the height advances | DONE `2792e9c2` | `line49_wrong_bytes_before_the_certificate_do_not_condemn_correct_bytes` |
-| K3.1 | Do not let a newer other-value prevote displace one that completes a 2f+1, or latch the certificate per round | OPEN | Not started |
-| K3.3 | Add a `line28_*` test with one finalizer signing three prevotes | OPEN | The reviewer's scratch scenario exists outside the repo and only prints |
+| K3.1 | Do not let a newer other-value prevote displace one that completes a 2f+1, or latch the certificate per round | OPEN | Not started. **2026-12-07:** issue #482 |
+| K3.3 | Add a `line28_*` test with one finalizer signing three prevotes | OPEN | The reviewer's scratch scenario exists outside the repo and only prints. **2026-12-07:** issue #482 |
 | K5.1 | Reject a vote packet whose `no_votes_n + yes_votes_n` exceeds the 18-slot array before the read loop, widening to `usize` there and in the receive loop | DONE `3813c932` | Widened in `read_from` only. The receive loop's `u8` sum is safe because `read_from` now caps it at 18 |
 | K5.2 | Build the signing round by or-ing in the top bit (`PRECOMMIT_ROUND_BIT`), not by adding `0x8000_0000`, to remove the overflow-checks-only panic | DONE `fdd8ce68` | Worse than a debug panic. Nothing bounded a received round, and the release build wraps, so a prevote in round r signed the same bytes as a precommit in round 0x8000_0000 + r. Any peer could replay honest votes into such rounds, and the round-catchup rule would move every finalizer to a round whose timeouts last decades. Now rounds with that bit are refused on receipt, and a fat pointer must carry the bit to validate |
 | K5.4 | Add a unit test: `read_from` with 10+10 and 255+255 vote counts returns `None` rather than panicking | DONE `fdd8ce68` | `vote_packet_with_more_votes_than_slots_is_refused`; the replay has `votes_in_a_round_with_the_precommit_bit_are_refused` |

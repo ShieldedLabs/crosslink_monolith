@@ -178,7 +178,7 @@ Queuing matters less than it sounds. Most sequences collapse to one action: A→
 
 ## Open questions
 
-As of 2026-12-07 none has been answered in code. Retarget and Convert are both exempt from the day window; a retarget still doesn't reset the unbond delay; withdrawn bond records are kept, which only bond creation now relies on (S4); and with replay closed, a minimum fee is a question of spam and permanent state.
+As of 2026-12-07 none has been answered in code; they, and the cost of S6, are tracked in #515. Retarget and Convert are both exempt from the day window; a retarget still doesn't reset the unbond delay; withdrawn bond records are kept, which only bond creation now relies on (S4); and with replay closed, a minimum fee is a question of spam and permanent state.
 
 - Retarget is exempt from both the staking day window and the staking action delay, so a bond can move to a different finalizer in every block. Slashing tracks these moves through `from`, but is unrestricted hopping intended? It lets stake follow whichever finalizer looks safest at the last moment.
 - A retarget doesn't reset the unbond delay, which is measured from bond creation. So *retarget, then unbond* is valid in a single block. Intended?
