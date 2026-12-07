@@ -1358,6 +1358,9 @@ impl TMState {
             }
         }
         self.trim_recent_commit_round_cache();
+        // A miss remembered before is of a height the host may have decided since: read it again
+        // when a peer next needs it, not after the retry delay.
+        self.fetched_decided_rounds.retain(|(_, round, _)| round.is_some());
         self.rounds_data.retain(|r| r.height >= self.height);
         self.locked_value_round = (None, -1);
         self.valid_value_round = (None, -1);
@@ -6525,6 +6528,38 @@ mod tests {
         assert_eq!(node.fetched_decided_rounds.len(), FETCHED_DECIDED_ROUND_MEMO_LIMIT);
         assert_eq!(node.fetched_decided_rounds[0].0, BftHeight64(4));
         assert!(decided_round(&node, BftHeight64(2)).is_none());
+    }
+
+    /// A height the host did not have when a peer asked is read again as soon as the engine moves
+    /// to a new height, not only after the retry delay: the host may have decided it since.
+    #[test]
+    fn a_new_height_forgets_the_decided_rounds_the_host_did_not_have() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        let (keys, roster) = sim_finalizers(4);
+        let (mut node, stored) = recent_decisions(&keys, &roster, 8, 7);
+        let (has_it, reads) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicUsize::new(0)));
+        let (has, calls, host) = (has_it.clone(), reads.clone(), stored.clone());
+        node.fetch_decided_round_closure = ClosureToFetchDecidedRound(Arc::new(move |height| {
+            calls.fetch_add(1, Ordering::Relaxed);
+            has.load(Ordering::Relaxed).then(|| host.iter().find(|rd| rd.height == height).cloned()).flatten()
+        }));
+        // Height 2 is below the cache, and the host does not have it: a remembered miss.
+        node.recent_commit_round_cache.retain(|rd| rd.height >= BftHeight64(5));
+        node.fetch_decided_round(BftHeight64(2));
+        node.fetch_decided_round(BftHeight64(2));
+        assert_eq!(reads.load(Ordering::Relaxed), 1, "a miss is not read again within the retry delay");
+
+        has_it.store(true, Ordering::Relaxed);
+        let mut engine_roster = roster.to_vec();
+        let tip = HostTip {
+            height: BftHeight64(6), certificate: round_data_to_fat_pointer(&stored[6], &roster), next_roster: roster.to_vec(),
+            next_vote_namespace: VoteNamespace::NIL, next_strict_quorum: false,
+        };
+        node.height = BftHeight64(6);
+        node.enter_height_after(&mut engine_roster, &tip, Some(stored[6].clone()));
+        node.fetch_decided_round(BftHeight64(2));
+        assert_eq!(reads.load(Ordering::Relaxed), 2, "the miss is read again at the new height");
+        assert!(decided_round(&node, BftHeight64(2)).is_some());
     }
 
     // A peer farther behind than the window needs each old decision to re-decide its height.
