@@ -7,7 +7,7 @@ use zcash_transparent::address::TransparentAddress;
 
 use zebra_chain::{
     amount::Amount,
-    block::{FatPointerSignature, FatPointerToBftBlock, Height, MAX_BLOCK_BYTES, PubKeyID},
+    block::{FatPointerSignature, FatPointerToTFC, Height, MAX_BLOCK_BYTES, PubKeyID},
     parameters::Network,
     transaction,
     transparent::OutPoint,
@@ -25,11 +25,11 @@ use super::{non_transaction_block_bytes, select_mempool_transactions};
 fn reserves_header_and_transaction_count_bytes() {
     // 140 bytes of fixed-size header fields, a 1344-byte solution behind its 3-byte
     // length, an empty fat pointer, and the transaction count.
-    let empty = non_transaction_block_bytes(&FatPointerToBftBlock::null());
+    let empty = non_transaction_block_bytes(&FatPointerToTFC::null());
     assert_eq!(empty, 140 + 3 + 1344 + 44 + 2 + 3);
 
     // Each signature adds a 32-byte key and a 64-byte signature.
-    let signed = FatPointerToBftBlock {
+    let signed = FatPointerToTFC {
         vote_for_block_without_finalizer_public_key: [0; 44],
         signatures: vec![
             FatPointerSignature {
@@ -65,7 +65,7 @@ fn excludes_tx_with_unselected_dependencies() {
             vec![unmined_tx],
             mempool_tx_deps,
             None,
-            &FatPointerToBftBlock::null(),
+            &FatPointerToTFC::null(),
         ),
         vec![],
         "should not select any transactions when dependencies are unavailable"
@@ -106,7 +106,7 @@ fn includes_tx_with_selected_dependencies() {
         unmined_txs.clone(),
         mempool_tx_deps.clone(),
         None,
-        &FatPointerToBftBlock::null(),
+        &FatPointerToTFC::null(),
     );
 
     assert_eq!(
@@ -156,7 +156,7 @@ fn reserves_space_for_block_header_and_transaction_count() {
             .len();
 
     let safe_budget = usize::try_from(MAX_BLOCK_BYTES).expect("fits in memory")
-        - non_transaction_block_bytes(&FatPointerToBftBlock::null())
+        - non_transaction_block_bytes(&FatPointerToTFC::null())
         - coinbase_tx_size;
 
     let mut unmined_tx = network
@@ -174,7 +174,7 @@ fn reserves_space_for_block_header_and_transaction_count() {
             vec![unmined_tx.clone()],
             TransactionDependencies::default(),
             None,
-            &FatPointerToBftBlock::null(),
+            &FatPointerToTFC::null(),
         )
         .len(),
         1,
@@ -191,7 +191,7 @@ fn reserves_space_for_block_header_and_transaction_count() {
             vec![unmined_tx],
             TransactionDependencies::default(),
             None,
-            &FatPointerToBftBlock::null(),
+            &FatPointerToTFC::null(),
         ),
         vec![],
         "should not select a transaction one byte over the safe block budget"

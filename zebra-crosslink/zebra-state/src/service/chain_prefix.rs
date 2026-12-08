@@ -1,4 +1,4 @@
-//! A prefix of the chain: the PoW blocks from genesis to a height, and the decided BFT blocks
+//! A prefix of the chain: the PoW blocks from genesis to a height, and the decided TFCs
 //! that go with them, in the order a node would have met them.
 //!
 //! The finalized database commits blocks and cannot take them back, so the way to return a node
@@ -8,27 +8,27 @@
 
 use std::{collections::HashMap, fmt, str::FromStr, sync::Arc};
 
-use zcash_primitives::bft::{BftBlock, BftHeight64, BftBlockHash, FatPointerToBftBlock, PubKeyID, SlashForkConfig, TMSig};
+use zcash_primitives::bft::{TFC, BftHeight64, TFCHash, FatPointerToTFC, PubKeyID, SlashForkConfig, TMSig};
 use zebra_chain::block::{self, Block, Height};
 
 use crate::service::finalized_state::zebra_db::bft::StoredDecision;
 
-/// Which decided BFT blocks go with a PoW prefix.
+/// Which decided TFCs go with a PoW prefix.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum BftCutoff {
-    /// The BFT chain as the PoW chain sees it: up to and including the newest BFT block that a
+    /// The BFT chain as the PoW chain sees it: up to and including the newest TFC that a
     /// PoW block in the prefix cites. Decisions made after that, which no prefix block points at
     /// yet, are left out.
     #[default]
     Cited,
-    /// Every decided BFT block whose snapshot is in the prefix: everything a node holding exactly
+    /// Every decided TFC whose snapshot is in the prefix: everything a node holding exactly
     /// these PoW blocks could validate. Validation needs the snapshot, not the carried headers,
     /// which may lie on a branch the prefix does not hold.
     Supported,
-    /// The first `n` decided BFT blocks, whatever the prefix supports. Any whose snapshot is not
+    /// The first `n` decided TFCs, whatever the prefix supports. Any whose snapshot is not
     /// in the prefix are placed after every PoW block, where loading them is refused.
     Count(u32),
-    /// No BFT blocks.
+    /// No TFCs.
     None,
 }
 
@@ -41,7 +41,7 @@ impl FromStr for BftCutoff {
             "supported" => Ok(BftCutoff::Supported),
             "none" => Ok(BftCutoff::None),
             _ => s.parse::<u32>().map(BftCutoff::Count).map_err(|_| {
-                format!("unknown BFT cutoff {s:?}: expected cited, supported, none, or a count of BFT blocks")
+                format!("unknown BFT cutoff {s:?}: expected cited, supported, none, or a count of TFCs")
             }),
         }
     }
@@ -62,9 +62,9 @@ impl fmt::Display for BftCutoff {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BftDecision {
     /// The decided block.
-    pub block: BftBlock,
+    pub block: TFC,
     /// The fat pointer to it: the precommit signatures that decided it.
-    pub fat_pointer: FatPointerToBftBlock,
+    pub fat_pointer: FatPointerToTFC,
     /// The proposer's signature on each chunk of the proposal, empty if the round had no proposer.
     pub proposal_sigs: Vec<TMSig>,
     /// The valid round the proposal was sent in, which `proposal_sigs` cover; -1 for none.
@@ -150,7 +150,7 @@ impl BftDecision {
 pub enum ChainPrefixItem {
     /// A PoW block, to be submitted as if mined or received.
     Pow(Arc<Block>),
-    /// A decided BFT block, to be stored as if tenderlink had decided it.
+    /// A decided TFC, to be stored as if tenderlink had decided it.
     Bft(BftDecision),
 }
 
@@ -159,7 +159,7 @@ pub enum ChainPrefixItem {
 pub struct ChainPrefix {
     /// PoW blocks at heights `0..=tip`, each the child of the one before.
     pub blocks: Vec<Arc<Block>>,
-    /// Decided BFT blocks at heights `0..`, unfiltered: [`ChainPrefix::items`] picks the ones
+    /// Decided TFCs at heights `0..`, unfiltered: [`ChainPrefix::items`] picks the ones
     /// that belong with `blocks`.
     pub decisions: Vec<BftDecision>,
 }
@@ -195,7 +195,7 @@ impl ChainPrefix {
         Some((tip.coinbase_height()?, tip.hash()))
     }
 
-    /// How many decided BFT blocks `cutoff` keeps.
+    /// How many decided TFCs `cutoff` keeps.
     pub fn bft_count(&self, cutoff: BftCutoff) -> usize {
         match cutoff {
             BftCutoff::None => 0,
@@ -208,7 +208,7 @@ impl ChainPrefix {
                         index.get(
                             &block
                                 .header
-                                .fat_pointer_to_bft_block
+                                .fat_pointer_to_tfc
                                 .points_at_block_hash(),
                         )
                     })
@@ -247,7 +247,7 @@ impl ChainPrefix {
             if let Some(&cited) = index.get(
                 &block
                     .header
-                    .fat_pointer_to_bft_block
+                    .fat_pointer_to_tfc
                     .points_at_block_hash(),
             ) {
                 while next <= cited && next < kept {
@@ -278,7 +278,7 @@ impl ChainPrefix {
             .collect()
     }
 
-    fn decision_index(&self) -> HashMap<BftBlockHash, usize> {
+    fn decision_index(&self) -> HashMap<TFCHash, usize> {
         self.decisions
             .iter()
             .enumerate()
@@ -288,7 +288,7 @@ impl ChainPrefix {
 }
 
 /// The height in the prefix of the newest PoW header `block` carries, if it is there.
-fn top_header_height(heights: &HashMap<block::Hash, usize>, block: &BftBlock) -> Option<usize> {
+fn top_header_height(heights: &HashMap<block::Hash, usize>, block: &TFC) -> Option<usize> {
     let top = block.headers.last()?;
     heights
         .get(&block::Hash(zcash_primitives::block::BlockHash::from_header_data(top).0))
@@ -296,7 +296,7 @@ fn top_header_height(heights: &HashMap<block::Hash, usize>, block: &BftBlock) ->
 }
 
 /// The height in the prefix of the block `block` finalizes, if it is there.
-fn snapshot_height(heights: &HashMap<block::Hash, usize>, block: &BftBlock) -> Option<usize> {
+fn snapshot_height(heights: &HashMap<block::Hash, usize>, block: &TFC) -> Option<usize> {
     // A decided block always carries headers; `snapshot_block_hash` panics on one that does not.
     if block.headers.is_empty() {
         return None;
@@ -366,15 +366,15 @@ impl crate::ReadStateService {
 mod tests {
     use super::*;
     use zcash_primitives::bft::{
-        finalizer_key_from_seed, BftBlockAndFatPointerToIt, BftHeight, BlockHeight64, FatPointerSignature, VoteNamespace,
+        finalizer_key_from_seed, TFCAndFatPointerToIt, BftHeight, BlockHeight64, FatPointerSignature, VoteNamespace,
     };
 
     /// A decision at BFT height 3, decided in `round`, its certificate signed by `signer`.
     fn decision_signed_by(signer: zcash_primitives::bft::PubKeyID, round: u32) -> BftDecision {
-        let block = BftBlock {
+        let block = TFC {
             version: 1,
             height: BftHeight(3),
-            previous_block_fat_ptr: FatPointerToBftBlock::null(),
+            previous_block_fat_ptr: FatPointerToTFC::null(),
             headers: Vec::new(),
             slashforks: Vec::new(),
             do_not_include_until_bc_height: BlockHeight64(0),
@@ -383,7 +383,7 @@ mod tests {
             pub_key: signer,
             vote_signature: [0; 64],
         };
-        let decided = BftBlockAndFatPointerToIt::from_parts(block, BftHeight64(3), round, &[signature]);
+        let decided = TFCAndFatPointerToIt::from_parts(block, BftHeight64(3), round, &[signature]);
         BftDecision {
             block: decided.block,
             fat_pointer: decided.fat_ptr,

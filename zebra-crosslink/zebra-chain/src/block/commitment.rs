@@ -6,7 +6,7 @@ use hex::{FromHex, ToHex};
 use thiserror::Error;
 
 use crate::{
-    block::{self, merkle::AuthDataRoot, FatPointerToBftBlock},
+    block::{self, merkle::AuthDataRoot, FatPointerToTFC},
     parameters::{
         Network,
         NetworkUpgrade::{self, *},
@@ -347,8 +347,8 @@ impl ChainHistoryBlockTxAuthCommitmentHash {
 /// `hashBlockCommitments`, which is inside the Equihash input, makes every pointer change cost a
 /// new solution. The null pointer maps to ZIP 244's terminator so that a block without a pointer
 /// keeps upstream's commitment.
-pub fn fat_pointer_digest(fat_pointer: &FatPointerToBftBlock) -> [u8; 32] {
-    if *fat_pointer == FatPointerToBftBlock::null() {
+pub fn fat_pointer_digest(fat_pointer: &FatPointerToTFC) -> [u8; 32] {
+    if *fat_pointer == FatPointerToTFC::null() {
         return [0; 32];
     }
     let mut bytes = Vec::new();
@@ -370,7 +370,7 @@ pub fn fat_pointer_digest(fat_pointer: &FatPointerToBftBlock) -> [u8; 32] {
 pub fn fat_pointer_digest_at(
     network: &Network,
     height: block::Height,
-    fat_pointer: &FatPointerToBftBlock,
+    fat_pointer: &FatPointerToTFC,
 ) -> [u8; 32] {
     use zcash_protocol::consensus::Parameters;
 

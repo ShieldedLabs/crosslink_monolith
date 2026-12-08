@@ -916,7 +916,7 @@ mod proof_of_work_hash {
             }));
             let mut header = header;
             header.version = version;
-            header.fat_pointer_to_bft_block = pointer;
+            header.fat_pointer_to_tfc = pointer;
             header.difficulty_threshold = network.target_difficulty_limit().to_compact();
             let threshold = network.target_difficulty_limit();
             let height = Height(height);

@@ -4,7 +4,7 @@
 // value was recorded from the code as it stood; a mismatch means old signatures, WAL records or
 // peers no longer agree with this build. Do not re-record one without knowing why it moved.
 use super::*;
-use zcash_primitives::bft::{BftBlockHash, Vote, VoteNamespace};
+use zcash_primitives::bft::{TFCHash, Vote, VoteNamespace};
 
 const KAT_HEIGHT: BftHeight64 = BftHeight64(0x0102_0304_0506_0708);
 const KAT_NAMESPACE: VoteNamespace = VoteNamespace([9; 32]);
@@ -74,7 +74,7 @@ fn kat_vote_sign_datas() {
         let [no, yes] = make_vote_sign_datas(pub_key, is_precommit, KAT_HEIGHT, 5, value_id);
         kat(&format!("vote nil precommit={is_precommit}"), &no, no_hex);
         kat(&format!("vote yes precommit={is_precommit}"), &yes, yes_hex);
-        for (data, value) in [(no, BftBlockHash([0; 32])), (yes, BftBlockHash::from(value_id))] {
+        for (data, value) in [(no, TFCHash([0; 32])), (yes, TFCHash::from(value_id))] {
             let vote = Vote { validator_address: pub_key, value, height: KAT_HEIGHT, typ: is_precommit, round: 5 };
             assert_eq!(data, vote.to_bytes(), "tenderlink and zcash_primitives disagree on a vote's bytes (precommit={is_precommit})");
         }
@@ -158,7 +158,7 @@ fn kat_round_data_to_fat_pointer() {
     kat("fat pointer vote bytes", &fat_pointer.vote_for_block_without_finalizer_public_key, "0303030303030303030303030303030303030303030303030303030303030303080706050403020105000080");
     assert_eq!(fat_pointer.signatures.iter().map(|s| s.pub_key).collect::<Vec<_>>(), vec![roster[0].pub_key, roster[3].pub_key]);
     kat("fat pointer bytes", &fat_pointer.to_bytes(), "030303030303030303030303030303030303030303030303030303030303030308070605040302010500008002000101010101010101010101010101010101010101010101010101010101010101d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d00404040404040404040404040404040404040404040404040404040404040404d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3");
-    let expected = FatPointerToBftBlock::from_parts(BftBlockHash::from(proposal_id), KAT_HEIGHT, 5, &fat_pointer.signatures);
+    let expected = FatPointerToTFC::from_parts(TFCHash::from(proposal_id), KAT_HEIGHT, 5, &fat_pointer.signatures);
     assert_eq!(fat_pointer.to_bytes(), expected.to_bytes(), "tenderlink and zcash_primitives disagree on a fat pointer");
     for (vote, _) in fat_pointer.inflate() {
         assert_eq!(vote.to_bytes(), make_vote_sign_datas(vote.validator_address, true, KAT_HEIGHT, 5, proposal_id)[1]);

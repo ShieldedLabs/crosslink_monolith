@@ -439,7 +439,7 @@ pub enum ReadResponse {
     CrosslinkAggregatedStakes(Option<Vec<(zcash_primitives::bft::PubKeyID, u64)>>),
 
     /// Response to [`ReadRequest::CrosslinkFatPointerToBftChainTip`].
-    CrosslinkFatPointerToBftChainTip(zcash_primitives::bft::FatPointerToBftBlock),
+    CrosslinkFatPointerToBftChainTip(zcash_primitives::bft::FatPointerToTFC),
 
     /// Response to [`ReadRequest::CrosslinkChainPrefix`], or why the prefix could not be read.
     CrosslinkChainPrefix(Result<std::sync::Arc<crate::service::chain_prefix::ChainPrefix>, String>),

@@ -270,7 +270,7 @@ pub(crate) struct TFLServiceInternal {
 /// both facts are known; replay paths (here, the wallet issuance projection) have to
 /// reconstruct it from committed data. Both halves are objective: the
 /// certificate identity comes from the two block headers, and what that certificate finalizes
-/// comes from the decided BFT block, which is immutable once decided.
+/// comes from the decided TFC, which is immutable once decided.
 ///
 /// Returns an error rather than `false` when the certificate cannot be resolved: silently
 /// skipping a payout would understate issuance without saying so.
@@ -278,8 +278,8 @@ pub(crate) struct TFLServiceInternal {
 async fn block_pays_pos_issuance(
     internal_handle: &TFLServiceHandle,
     block_height: ZebBlockHeight,
-    fat_pointer: &FatPointerToBftBlock,
-    parent_fat_pointer: &FatPointerToBftBlock,
+    fat_pointer: &FatPointerToTFC,
+    parent_fat_pointer: &FatPointerToTFC,
 ) -> Result<bool, String> {
     // No advance, no payout. Also covers every pre-activation block, where both pointers are null.
     if fat_pointer.points_at_block_hash() == parent_fat_pointer.points_at_block_hash() {
@@ -508,7 +508,7 @@ async fn total_issuance_from_key(
     let mut staking = zebra_state::StakingReplay::new(&slashfork_schedule, slash_analysis_window);
     // The certificate carried by the previously scanned block, to tell whether the next one
     // advances it. `None` until the first block of the range, whose parent is outside it.
-    // let mut prev_fat_pointer: Option<FatPointerToBftBlock> = None; // variable reward disabled
+    // let mut prev_fat_pointer: Option<FatPointerToTFC> = None; // variable reward disabled
     let mut utxos_per_ufvk = vec![HashSet::<(zcash_primitives::transaction::TxId, u32)>::new(); ufvks.len()]; // NOTE: hashsets here are grow-only
     let mut t_spend_per_ufvk = vec![false; ufvks.len()];
 
@@ -649,14 +649,14 @@ async fn total_issuance_from_key(
         // // PoS issuance is applied once per block, after that block's staking actions, exactly as
         // // the live commit path does -- and only for blocks that pay under the variable payout
         // // rule. `block_pays_pos_issuance` replays that decision.
-        // let fat_pointer = block.header.fat_pointer_to_bft_block.clone();
+        // let fat_pointer = block.header.fat_pointer_to_tfc.clone();
         // let parent_fat_pointer = match &prev_fat_pointer {
         //     Some(fat_pointer) => fat_pointer.clone(),
-        //     None if height == 0 => FatPointerToBftBlock::null(),
+        //     None if height == 0 => FatPointerToTFC::null(),
         //     None => {
         //         // First block of the range: its parent was not scanned, so read its header.
         //         match (call.read_state)(StateReadRequest::Block(ZebBlockHeight(height - 1).into())).await {
-        //             Ok(StateReadResponse::Block(Some(parent))) => parent.header.fat_pointer_to_bft_block.clone(),
+        //             Ok(StateReadResponse::Block(Some(parent))) => parent.header.fat_pointer_to_tfc.clone(),
         //             _ => return Err(format!("failed to get block at height {} to read its certificate", height - 1)),
         //         }
         //     }

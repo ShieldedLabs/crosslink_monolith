@@ -21,11 +21,11 @@ pub struct ExportChainCmd {
     #[clap(long, help = "the last PoW height to include [default: the best tip]")]
     height: Option<u32>,
 
-    /// Which decided BFT blocks to include.
+    /// Which decided TFCs to include.
     #[clap(
         long,
         default_value = "cited",
-        help = "which decided BFT blocks to include: `cited` (up to the newest one a PoW block in \
+        help = "which decided TFCs to include: `cited` (up to the newest one a PoW block in \
                 the prefix cites), `supported` (every one whose snapshot is in the prefix), \
                 `none`, or a count from BFT genesis"
     )]
@@ -46,11 +46,11 @@ impl Runnable for ExportChainCmd {
             .expect("a runtime builds: nothing else in this command has started one");
         match runtime.block_on(self.export()) {
             Ok(export) => println!(
-                "wrote {} PoW blocks (heights 0..={}, tip {}) and {} BFT blocks ({}) to {}, {} bytes",
+                "wrote {} PoW blocks (heights 0..={}, tip {}) and {} TFCs ({}) to {}, {} bytes",
                 export.pow_blocks,
                 export.tip_height,
                 export.tip_hash,
-                export.bft_blocks,
+                export.tfcs,
                 export.bft_cutoff,
                 export.path,
                 export.bytes,

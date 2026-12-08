@@ -24,8 +24,8 @@ macro_rules! height_newtype_fmt {
     };
 }
 
-/// A 0-based BFT height as a [BftBlock] and the decided-chain database hold it: u32, the width
-/// `BftBlock`'s serialized height (u32 LE, 1-based in v1 blocks) and the database key (u32
+/// A 0-based BFT height as a [TFC] and the decided-chain database hold it: u32, the width
+/// `TFC`'s serialized height (u32 LE, 1-based in v1 blocks) and the database key (u32
 /// big-endian) have always had. Where a BFT height is carried as u64 it is a [BftHeight64].
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -70,7 +70,7 @@ impl TryFrom<BftHeight64> for BftHeight {
     fn try_from(height: BftHeight64) -> Result<Self, Self::Error> { u32::try_from(height.0).map(Self) }
 }
 
-/// A PoW (best-chain) block height carried as u64: in slashfork rules and [BftBlock]'s
+/// A PoW (best-chain) block height carried as u64: in slashfork rules and [TFC]'s
 /// `do_not_include_until_bc_height` (both u64 LE in the hashed block bytes), and in the BFT code
 /// that compares PoW heights against them. The same height as a [BlockHeight](zcash_protocol::consensus::BlockHeight),
 /// at the width these encodings use.
@@ -90,13 +90,13 @@ impl TryFrom<BlockHeight64> for zcash_protocol::consensus::BlockHeight {
 /// A single user-led slashfork rule.
 ///
 /// This is the canonical per-rule type, shared by node config (in `zebra-chain`,
-/// which re-exports it) and by [`BftBlock`], which embeds an optional entry from
+/// which re-exports it) and by [`TFC`], which embeds an optional entry from
 /// version 2 onward.
 ///
-/// When carried in a [`BftBlock`] the byte layout produced by [`zcash_serialize`]
+/// When carried in a [`TFC`] the byte layout produced by [`zcash_serialize`]
 /// is consensus-critical: it is committed to by the block hash and therefore by
-/// finalizer signatures (see [`BftBlock`] docs). Do not change the layout without
-/// bumping the [`BftBlock`] version.
+/// finalizer signatures (see [`TFC`] docs). Do not change the layout without
+/// bumping the [`TFC`] version.
 ///
 /// [`zcash_serialize`]: SlashForkConfig::zcash_serialize
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -118,7 +118,7 @@ pub struct SlashForkConfig {
 
 impl SlashForkConfig {
     /// A `bft_certificate_height` of `NEVER` indicates that this is a PoW-only slashfork. A BFT
-    /// height of 2 ** 64 - 1 will never occur even if the BFT block time is 1 second, since that is
+    /// height of 2 ** 64 - 1 will never occur even if the TFC time is 1 second, since that is
     /// 584.9 billion years.
     pub const NEVER: BftHeight64 = BftHeight64(u64::MAX);
 }
@@ -208,29 +208,29 @@ impl SlashForkConfig {
     }
 }
 
-/// The BFT block content for Crosslink
+/// A trailing finality certificate (TFC): the content Crosslink's BFT layer decides
 ///
-/// # Constructing [BftBlock]s
+/// # Constructing [TFC]s
 ///
-/// A proposer builds one with [BftBlock::new] from exactly `bc_confirmation_depth_sigma` consecutive [BcBlockHeader] values in ascending height order, so that element zero is the deepest. The carried headers are the σ confirmations above the block being finalized (the `snapshot`): the snapshot is element zero's parent and is not carried, it is named by that parent hash. The specification requires these to be the tail of a bc-valid chain. The Zebra prototype does not always satisfy that: it clamps how far the snapshot may advance in a single step, and under that clamp it carries a mid-chain window instead of a tail.
+/// A proposer builds one with [TFC::new] from exactly `bc_confirmation_depth_sigma` consecutive [BcBlockHeader] values in ascending height order, so that element zero is the deepest. The carried headers are the σ confirmations above the block being finalized (the `snapshot`): the snapshot is element zero's parent and is not carried, it is named by that parent hash. The specification requires these to be the tail of a bc-valid chain. The Zebra prototype does not always satisfy that: it clamps how far the snapshot may advance in a single step, and under that clamp it carries a mid-chain window instead of a tail.
 ///
-/// A block from an unknown source comes from [BftBlock::zcash_deserialize], which checks only that it parses.
+/// A block from an unknown source comes from [TFC::zcash_deserialize], which checks only that it parses.
 ///
 /// ## Validity
 ///
-/// This type holds no validity invariant: its fields are public, and neither [BftBlock::new] nor deserialization checks the headers. Validity is decided by the node's BFT validation (`validate_with_hash` in `zebra-state`'s `new_network::bft`), which every proposal and decided block passes before it is voted on or committed.
+/// This type holds no validity invariant: its fields are public, and neither [TFC::new] nor deserialization checks the headers. Validity is decided by the node's BFT validation (`validate_with_hash` in `zebra-state`'s `new_network::bft`), which every proposal and decided block passes before it is voted on or committed.
 ///
 /// ## Versioning
 ///
 /// The serialized form is consensus-critical (it is blake3-hashed, and that hash
-/// is the value finalizers sign — see [BftBlockHash] and [Vote]). New fields are
+/// is the value finalizers sign — see [TFCHash] and [Vote]). New fields are
 /// therefore gated on [version]: `version >= 2` blocks serialize the [slashforks]
 /// and [do_not_include_until_bc_height] tail, while earlier versions serialize
 /// byte-for-byte as before, leaving their hashes and signatures unchanged.
 ///
-/// [version]: BftBlock::version
-/// [slashforks]: BftBlock::slashforks
-/// [do_not_include_until_bc_height]: BftBlock::do_not_include_until_bc_height
+/// [version]: TFC::version
+/// [slashforks]: TFC::slashforks
+/// [do_not_include_until_bc_height]: TFC::do_not_include_until_bc_height
 ///
 /// ## Design Notes
 ///
@@ -244,18 +244,18 @@ impl SlashForkConfig {
 ///
 /// [^1]: [Zcash Trailing Finality Layer §3.3.3 Structural Additions](https://electric-coin-company.github.io/tfl-book/design/crosslink/construction.html#structural-additions)
 #[derive(Clone, Debug, PartialEq, Eq)]//, serde::Serialize, serde::Deserialize)]
-pub struct BftBlock {
+pub struct TFC {
     /// The Version Number
     pub version: u32,
     /// The Height of this BFT Payload
     // @Zooko: possibly not unique, may be bug-prone, maybe remove...
     pub height: BftHeight,
-    /// Hash of the previous BFT Block.
-    pub previous_block_fat_ptr: FatPointerToBftBlock,
+    /// Hash of the previous TFC.
+    pub previous_block_fat_ptr: FatPointerToTFC,
     /// The PoW Headers
     ///
     /// Exactly σ headers, deepest first: the confirmations built on top of the snapshot
-    /// (see [snapshot_block_hash](BftBlock::snapshot_block_hash)). The snapshot is not among
+    /// (see [snapshot_block_hash](TFC::snapshot_block_hash)). The snapshot is not among
     /// them; it is `headers[0]`'s parent, named by hash.
     // @Zooko: PoPoW?
     pub headers: Vec<BcBlockHeader>,
@@ -267,7 +267,7 @@ pub struct BftBlock {
     /// be empty: it is not serialized and so not covered by the block hash or
     /// finalizer signatures.
     pub slashforks: Vec<SlashForkConfig>,
-    /// BC height before which this BFT block must not be included.
+    /// BC height before which this TFC must not be included.
     ///
     /// Serialized only in `version >= 2` blocks. For earlier versions this must
     /// be `0`: it is not serialized and so not covered by the block hash or
@@ -275,8 +275,12 @@ pub struct BftBlock {
     pub do_not_include_until_bc_height: BlockHeight64,
 }
 
-impl BftBlock {
-// impl ZcashSerialize for BftBlock {
+/// The name [TFC] had before TFCs were named.
+#[deprecated(note = "renamed to TFC")]
+pub type BftBlock = TFC;
+
+impl TFC {
+// impl ZcashSerialize for TFC {
     #[allow(clippy::unwrap_in_result)]
     pub fn zcash_serialize<W: std::io::Write>(&self, mut writer: W) -> Result<(), std::io::Error> {
         writer.write_u32::<LittleEndian>(self.version)?;
@@ -300,7 +304,7 @@ impl BftBlock {
         // Version 2 tail. Earlier versions end here, so their serialization (and
         // hence hash and signatures) is unchanged.
         if self.version >= 2 {
-            writer.write_u8(u8::try_from(self.slashforks.len()).expect("at most 255 slashforks per BFT block"))?;
+            writer.write_u8(u8::try_from(self.slashforks.len()).expect("at most 255 slashforks per TFC"))?;
             for slashfork in &self.slashforks {
                 slashfork.zcash_serialize(&mut writer)?;
             }
@@ -313,7 +317,7 @@ impl BftBlock {
     }
 // }
 
-// impl ZcashDeserialize for BftBlock {
+// impl ZcashDeserialize for TFC {
     pub fn zcash_deserialize<R: std::io::Read>(mut reader: R) -> Result<Self, std::io::Error> { // SerializationError> {
         let version = reader.read_u32::<LittleEndian>()?;
         // See zcash_serialize: v1 stores a 1-based height; normalize it to the
@@ -324,12 +328,12 @@ impl BftBlock {
         let height = BftHeight(if version < 2 {
             raw_height.checked_sub(1).ok_or_else(|| std::io::Error::new(
                 std::io::ErrorKind::Other,
-                "v1 BFT block has a zero serialized height, which cannot be normalized",
+                "v1 TFC has a zero serialized height, which cannot be normalized",
             ))?
         } else {
             raw_height
         });
-        let previous_block_fat_ptr = FatPointerToBftBlock::zcash_deserialize(&mut reader)?;
+        let previous_block_fat_ptr = FatPointerToTFC::zcash_deserialize(&mut reader)?;
         // Consume and discard the former `finalization_candidate_height` slot (always 0);
         // see zcash_serialize. The wire format is unchanged.
         let _ = reader.read_u32::<LittleEndian>()?;
@@ -362,7 +366,7 @@ impl BftBlock {
             (Vec::new(), BlockHeight64(0))
         };
 
-        Ok(BftBlock {
+        Ok(TFC {
             version,
             height,
             previous_block_fat_ptr,
@@ -380,7 +384,7 @@ impl BftBlock {
     }
 
 
-    /// The `snapshot`: the PoW block this BFT block finalizes.
+    /// The `snapshot`: the PoW block this TFC finalizes.
     ///
     /// The carried headers are the σ confirmations built on top of the snapshot, deepest
     /// first, so the snapshot is `headers[0]`'s parent, as the specification defines it. Only
@@ -392,7 +396,7 @@ impl BftBlock {
         self.headers.first().expect("Vec should never be empty").prev_block
     }
 
-    /// Builds a [BftBlock], checking only that it carries exactly
+    /// Builds a [TFC], checking only that it carries exactly
     /// [bc_confirmation_depth_sigma](ZcashCrosslinkParameters::bc_confirmation_depth_sigma) headers.
     ///
     /// For `version < 2`, `slashforks` must be empty and `do_not_include_until_bc_height` must be
@@ -400,23 +404,23 @@ impl BftBlock {
     ///
     /// # Errors
     ///
-    /// [InvalidBftBlock::IncorrectConfirmationDepth] if the header count is not σ.
+    /// [InvalidTFC::IncorrectConfirmationDepth] if the header count is not σ.
     pub fn new(
         params: &ZcashCrosslinkParameters,
         version: u32,
         height: BftHeight,
-        previous_block_fat_ptr: FatPointerToBftBlock,
+        previous_block_fat_ptr: FatPointerToTFC,
         headers: Vec<BcBlockHeader>,
         slashforks: Vec<SlashForkConfig>,
         do_not_include_until_bc_height: BlockHeight64,
-    ) -> Result<Self, InvalidBftBlock> {
+    ) -> Result<Self, InvalidTFC> {
         let expected = params.bc_confirmation_depth_sigma;
         let actual = headers.len() as u64;
         if actual != expected {
-            return Err(InvalidBftBlock::IncorrectConfirmationDepth { expected, actual });
+            return Err(InvalidTFC::IncorrectConfirmationDepth { expected, actual });
         }
         assert!(version >= 2 || (slashforks.is_empty() && do_not_include_until_bc_height == BlockHeight64(0)));
-        Ok(BftBlock {
+        Ok(TFC {
             version,
             height,
             previous_block_fat_ptr,
@@ -427,20 +431,20 @@ impl BftBlock {
     }
 
     /// Hash for the block
-    /// ([BftBlock::hash]).
-    pub fn blake3_hash(&self) -> BftBlockHash {
+    /// ([TFC::hash]).
+    pub fn blake3_hash(&self) -> TFCHash {
         self.into()
     }
 
     /// Just the hash of the previous block, which identifies it but does not provide any
     /// guarantees. Consider using the [`previous_block_fat_ptr`] instead
-    pub fn previous_block_hash(&self) -> BftBlockHash {
+    pub fn previous_block_hash(&self) -> TFCHash {
         self.previous_block_fat_ptr.points_at_block_hash()
     }
 }
 
-impl<'a> From<&'a BftBlock> for BftBlockHash {
-    fn from(block: &'a BftBlock) -> Self {
+impl<'a> From<&'a TFC> for TFCHash {
+    fn from(block: &'a TFC) -> Self {
         let mut hasher = HashKeys::default().value_id.hasher();
         block
             .zcash_serialize(&mut hasher)
@@ -449,9 +453,9 @@ impl<'a> From<&'a BftBlock> for BftBlockHash {
     }
 }
 
-/// Validation error for [BftBlock]
+/// Validation error for [TFC]
 #[derive(Debug)]
-pub enum InvalidBftBlock {
+pub enum InvalidTFC {
     /// An incorrect number of headers was present
     // #[error(
     //     "invalid confirmation depth: Crosslink requires {expected} while {actual} were present"
@@ -463,16 +467,16 @@ pub enum InvalidBftBlock {
         actual: u64,
     },
 }
-impl std::fmt::Display for InvalidBftBlock {
+impl std::fmt::Display for InvalidTFC {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            InvalidBftBlock::IncorrectConfirmationDepth{ expected, actual } => {
+            InvalidTFC::IncorrectConfirmationDepth{ expected, actual } => {
                 write!(f, "invalid confirmation depth: Crosslink requires {expected} while {actual} were present")
             }
         }
     }
 }
-impl std::error::Error for InvalidBftBlock {}
+impl std::error::Error for InvalidTFC {}
 
 /// How BFT comes into existence on a network.
 ///
@@ -487,7 +491,7 @@ impl std::error::Error for InvalidBftBlock {}
 ///   that chain to its `h1` ancestor, finalizes it, and starts BFT with `h1`'s roster.
 ///
 /// Every PoW block at or below `h2` must carry a nil fat pointer; only blocks above `h2` may point
-/// at a BFT block. `h0 <= h1`, and `h2 - h1` must exceed the reorg limit, so by the time any `h2`
+/// at a TFC. `h0 <= h1`, and `h2 - h1` must exceed the reorg limit, so by the time any `h2`
 /// block is accepted the `h1` ancestor is the same on every chain and its stakes are already in
 /// the finalized state; [`ZcashCrosslinkParameters::bootstrap_is_valid`] checks this.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -501,7 +505,7 @@ pub enum BftBootstrap {
         /// `h2`
         activation_height: u32,
     },
-    /// BFT blocks are supplied from outside from genesis, so there is no bootstrap: staking
+    /// TFCs are supplied from outside from genesis, so there is no bootstrap: staking
     /// actions and fat pointers are legal at any height. Only the test-format harness does this.
     Supplied,
 }
@@ -707,7 +711,7 @@ const _: () = assert!(
 /// blocks beyond the tightest possible gap.
 ///
 /// PoS issuance is not paid per block. It is paid by a PoW block `P` that both *advances* the
-/// certificate (its `context_bft` names a different BFT block than its parent's does) and does
+/// certificate (its `context_bft` names a different TFC than its parent's does) and does
 /// so *promptly*: with `F` the height of the PoW block that certificate finalizes,
 ///
 /// ```text
@@ -723,12 +727,12 @@ const _: () = assert!(
 /// minting resumes only once certificates are both fresh and arriving.
 pub const FINALITY_LIVENESS_ALLOWANCE: u64 = 3;
 
-/// A BFT block's hash: keyed BLAKE3 under [HashKeys]' `value_id` key over the block's
+/// A TFC's hash: keyed BLAKE3 under [HashKeys]' `value_id` key over the block's
 /// serialization, the value finalizers vote for. Tenderlink calls the same bytes a `ValueId`, and
 /// converts with `From` both ways. Its JSON is the hex string its Display prints, in stored order;
 /// the 32-number array it was serialized as before still parses.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Copy, Hash)]
-pub struct BftBlockHash(pub [u8; 32]);
+pub struct TFCHash(pub [u8; 32]);
 
 /// The domain separator a BFT height's votes and proposal chunks are signed under: a cumulative
 /// BLAKE3 hash of the slashforks in effect at that height, and of the strict-quorum rule where it
@@ -764,22 +768,26 @@ impl AsRef<[u8]> for VoteNamespace {
     }
 }
 
-/// The name [BftBlockHash] had before it said what the hash is of.
-#[deprecated(note = "renamed to BftBlockHash")]
-pub type Blake3Hash = BftBlockHash;
+/// The name [TFCHash] had before it said what the hash is of.
+#[deprecated(note = "renamed to TFCHash")]
+pub type Blake3Hash = TFCHash;
 
-impl serde::Serialize for BftBlockHash {
+/// The name [TFCHash] had before TFCs were named.
+#[deprecated(note = "renamed to TFCHash")]
+pub type BftBlockHash = TFCHash;
+
+impl serde::Serialize for TFCHash {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         serialize_hex32(&self.0, false, serializer)
     }
 }
-impl<'de> serde::Deserialize<'de> for BftBlockHash {
+impl<'de> serde::Deserialize<'de> for TFCHash {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         deserialize_hex32_or_array(deserializer, false).map(Self)
     }
 }
 
-impl std::fmt::Display for BftBlockHash {
+impl std::fmt::Display for TFCHash {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         for &b in self.0.iter() {
             write!(f, "{:02x}", b)?;
@@ -788,7 +796,7 @@ impl std::fmt::Display for BftBlockHash {
     }
 }
 
-impl std::fmt::Debug for BftBlockHash {
+impl std::fmt::Debug for TFCHash {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         for &b in self.0.iter() {
             write!(f, "{:02x}", b)?;
@@ -797,8 +805,8 @@ impl std::fmt::Debug for BftBlockHash {
     }
 }
 
-impl BftBlockHash {
-// impl ZcashSerialize for BftBlockHash {
+impl TFCHash {
+// impl ZcashSerialize for TFCHash {
     #[allow(clippy::unwrap_in_result)]
     pub fn zcash_serialize<W: std::io::Write>(&self, mut writer: W) -> Result<(), std::io::Error> {
         writer.write_all(&self.0)?;
@@ -806,35 +814,39 @@ impl BftBlockHash {
     }
 // }
 
-// impl ZcashDeserialize for BftBlockHash {
+// impl ZcashDeserialize for TFCHash {
     pub fn zcash_deserialize<R: std::io::Read>(mut reader: R) -> Result<Self, std::io::Error> { // SerializationError> {
-        let mut hash = BftBlockHash([0;32]);
+        let mut hash = TFCHash([0;32]);
         reader.read_exact(&mut hash.0)?;
         Ok(hash)
     }
 // }
 }
 
-/// A BFT block and the fat pointer that shows it has been signed
+/// A TFC and the fat pointer that shows it has been signed
 #[derive(Clone, Debug)]
-pub struct BftBlockAndFatPointerToIt {
-    /// A BFT block
-    pub block: BftBlock,
+pub struct TFCAndFatPointerToIt {
+    /// A TFC
+    pub block: TFC,
     /// The fat pointer to block, showing it has been signed
-    pub fat_ptr: FatPointerToBftBlock,
+    pub fat_ptr: FatPointerToTFC,
 }
 
-impl BftBlockAndFatPointerToIt {
-// impl ZcashDeserialize for BftBlockAndFatPointerToIt {
+/// The name [TFCAndFatPointerToIt] had before TFCs were named.
+#[deprecated(note = "renamed to TFCAndFatPointerToIt")]
+pub type BftBlockAndFatPointerToIt = TFCAndFatPointerToIt;
+
+impl TFCAndFatPointerToIt {
+// impl ZcashDeserialize for TFCAndFatPointerToIt {
     pub fn zcash_deserialize<R: std::io::Read>(mut reader: R) -> Result<Self, std::io::Error> { // SerializationError> {
-        Ok(BftBlockAndFatPointerToIt {
-            block: BftBlock::zcash_deserialize(&mut reader)?,
-            fat_ptr: FatPointerToBftBlock::zcash_deserialize(&mut reader)?,
+        Ok(TFCAndFatPointerToIt {
+            block: TFC::zcash_deserialize(&mut reader)?,
+            fat_ptr: FatPointerToTFC::zcash_deserialize(&mut reader)?,
         })
     }
 // }
 
-// impl ZcashSerialize for BftBlockAndFatPointerToIt {
+// impl ZcashSerialize for TFCAndFatPointerToIt {
     pub fn zcash_serialize<W: std::io::Write>(&self, mut writer: W) -> Result<(), std::io::Error> {
         self.block.zcash_serialize(&mut writer)?;
         self.fat_ptr.zcash_serialize(&mut writer)?;
@@ -844,11 +856,11 @@ impl BftBlockAndFatPointerToIt {
 
 
     /// Generate a bundle of the block hash and signatures affirming its validity
-    pub fn from_parts(block: BftBlock, height: BftHeight64, round: u32, signatures: &[FatPointerSignature]) -> Self {
+    pub fn from_parts(block: TFC, height: BftHeight64, round: u32, signatures: &[FatPointerSignature]) -> Self {
         let hash = block.blake3_hash();
         Self {
             block,
-            fat_ptr: FatPointerToBftBlock::from_parts(hash, height, round, signatures),
+            fat_ptr: FatPointerToTFC::from_parts(hash, height, round, signatures),
         }
     }
 }
@@ -1314,13 +1326,17 @@ impl FatPointerSignature {
 
 /// A bundle of signed votes for a block
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
-pub struct FatPointerToBftBlock {
+pub struct FatPointerToTFC {
     #[serde(with = "serde_big_array::BigArray")]
     pub vote_for_block_without_finalizer_public_key: [u8; 76 - 32],
     pub signatures: Vec<FatPointerSignature>,
 }
 
-impl std::fmt::Display for FatPointerToBftBlock {
+/// The name [FatPointerToTFC] had before TFCs were named.
+#[deprecated(note = "renamed to FatPointerToTFC")]
+pub type FatPointerToBftBlock = FatPointerToTFC;
+
+impl std::fmt::Display for FatPointerToTFC {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         write!(f, "{{hash:")?;
         for b in &self.vote_for_block_without_finalizer_public_key[0..32] {
@@ -1347,7 +1363,7 @@ impl std::fmt::Display for FatPointerToBftBlock {
     }
 }
 
-impl FatPointerToBftBlock {
+impl FatPointerToTFC {
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut buf = Vec::new();
         buf.extend_from_slice(&self.vote_for_block_without_finalizer_public_key);
@@ -1368,9 +1384,9 @@ impl FatPointerToBftBlock {
         Some(pointer)
     }
 
-    pub fn from_parts(bft_block_hash: BftBlockHash, height: BftHeight64, round: u32, signatures: &[FatPointerSignature]) -> Self {
+    pub fn from_parts(tfc_hash: TFCHash, height: BftHeight64, round: u32, signatures: &[FatPointerSignature]) -> Self {
         let mut vote_for_block_without_finalizer_public_key = [0_u8; 76 - 32]; // 76-32 = 44
-        vote_for_block_without_finalizer_public_key[..32].copy_from_slice(&bft_block_hash.0);
+        vote_for_block_without_finalizer_public_key[..32].copy_from_slice(&tfc_hash.0);
         vote_for_block_without_finalizer_public_key[32..40].copy_from_slice(&height.0.to_le_bytes());
         vote_for_block_without_finalizer_public_key[40..44].copy_from_slice(&(round | 0x80000000).to_le_bytes());
         Self {
@@ -1435,15 +1451,15 @@ impl FatPointerToBftBlock {
         }
         batch.verify(rand::thread_rng()).is_ok()
     }
-    pub fn points_at_block_hash(&self) -> BftBlockHash {
-        BftBlockHash(
+    pub fn points_at_block_hash(&self) -> TFCHash {
+        TFCHash(
             self.vote_for_block_without_finalizer_public_key[0..32]
                 .try_into()
                 .unwrap(),
         )
     }
 
-// impl ZcashSerialize for FatPointerToBftBlock {
+// impl ZcashSerialize for FatPointerToTFC {
     pub fn zcash_serialize<W: std::io::Write>(&self, mut writer: W) -> Result<(), std::io::Error> {
         writer.write_all(&self.vote_for_block_without_finalizer_public_key)?;
         writer.write_u16::<LittleEndian>(self.signatures.len() as u16)?;
@@ -1454,7 +1470,7 @@ impl FatPointerToBftBlock {
     }
 // }
 
-// impl ZcashDeserialize for FatPointerToBftBlock {
+// impl ZcashDeserialize for FatPointerToTFC {
     pub fn zcash_deserialize<R: std::io::Read>(mut reader: R) -> Result<Self, std::io::Error> { // SerializationError> {
         let mut vote_for_block_without_finalizer_public_key = [0u8; 76 - 32];
         reader.read_exact(&mut vote_for_block_without_finalizer_public_key)?;
@@ -1476,7 +1492,7 @@ impl FatPointerToBftBlock {
             signatures.push(FatPointerSignature::from_bytes(&signature_bytes));
         }
 
-        Ok(FatPointerToBftBlock {
+        Ok(FatPointerToTFC {
             vote_for_block_without_finalizer_public_key,
             signatures,
         })
@@ -1488,7 +1504,7 @@ impl FatPointerToBftBlock {
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Vote {
     pub validator_address: PubKeyID,
-    pub value: BftBlockHash,
+    pub value: TFCHash,
     pub height: BftHeight64,
     pub typ: bool, // true is commit
     pub round: i32,
@@ -1532,7 +1548,7 @@ impl Vote {
 
         Vote {
             validator_address: PubKeyID(bytes[0..32].try_into().unwrap()),
-            value: BftBlockHash(value_hash_bytes),
+            value: TFCHash(value_hash_bytes),
             height,
             typ,
             round,
@@ -1556,9 +1572,9 @@ pub struct FinalizerRecencyStatus {
 pub struct ConflictingQuorum {
     pub height: BftHeight64,
     /// The block this node decided at `height`.
-    pub stored: BftBlockHash,
+    pub stored: TFCHash,
     /// The other block.
-    pub other: BftBlockHash,
+    pub other: TFCHash,
     /// Where this node saw the other certificate.
     pub seen_as: alloc::string::String,
     /// Who signed the other block's certificate.
@@ -1786,11 +1802,11 @@ mod tests {
             let mut canonical = Vec::new();
             pointer.zcash_serialize(&mut canonical).unwrap();
             assert_eq!(bytes, canonical);
-            assert_eq!(FatPointerToBftBlock::try_from_bytes(&bytes), Some(pointer));
+            assert_eq!(FatPointerToTFC::try_from_bytes(&bytes), Some(pointer));
         }
-        let null = FatPointerToBftBlock::null();
+        let null = FatPointerToTFC::null();
         assert_eq!(
-            FatPointerToBftBlock::try_from_bytes(&null.to_bytes()),
+            FatPointerToTFC::try_from_bytes(&null.to_bytes()),
             Some(null)
         );
     }
@@ -1799,7 +1815,7 @@ mod tests {
     fn fat_pointer_try_from_bytes_rejects_truncated_input() {
         let bytes = signed_fat_pointer(true).to_bytes();
         for end in 0..bytes.len() {
-            assert_eq!(FatPointerToBftBlock::try_from_bytes(&bytes[..end]), None);
+            assert_eq!(FatPointerToTFC::try_from_bytes(&bytes[..end]), None);
         }
     }
 
@@ -1810,13 +1826,13 @@ mod tests {
         for tail_len in 1..=signature_bytes.len() {
             let mut bytes = pointer.to_bytes();
             bytes.extend_from_slice(&signature_bytes[..tail_len]);
-            assert_eq!(FatPointerToBftBlock::try_from_bytes(&bytes), None);
+            assert_eq!(FatPointerToTFC::try_from_bytes(&bytes), None);
 
             // Stream decoding remains compositional: only the byte-slice helper
             // requires the input to contain exactly one object.
             let mut remaining = bytes.as_slice();
             assert_eq!(
-                FatPointerToBftBlock::zcash_deserialize(&mut remaining).unwrap(),
+                FatPointerToTFC::zcash_deserialize(&mut remaining).unwrap(),
                 pointer
             );
             assert_eq!(remaining, &signature_bytes[..tail_len]);
@@ -1832,7 +1848,7 @@ mod tests {
         );
         // Supply the complete payload so rejection tests the count bound, not truncation.
         assert_eq!(
-            FatPointerToBftBlock::try_from_bytes(&pointer.to_bytes()),
+            FatPointerToTFC::try_from_bytes(&pointer.to_bytes()),
             None
         );
     }
@@ -1890,10 +1906,10 @@ mod tests {
         );
     }
 
-    fn signed_fat_pointer(typ: bool) -> FatPointerToBftBlock {
+    fn signed_fat_pointer(typ: bool) -> FatPointerToTFC {
         let template = Vote {
             validator_address: PubKeyID([0; 32]),
-            value: BftBlockHash([5; 32]),
+            value: TFCHash([5; 32]),
             height: BftHeight64(7),
             typ,
             round: 2,
@@ -1906,7 +1922,7 @@ mod tests {
                 FatPointerSignature { pub_key, vote_signature: key.sign(&vote.to_bytes()).to_bytes() }
             })
             .collect();
-        let mut fat_pointer = FatPointerToBftBlock::from_parts(template.value, template.height, template.round as u32, &signatures);
+        let mut fat_pointer = FatPointerToTFC::from_parts(template.value, template.height, template.round as u32, &signatures);
         fat_pointer.vote_for_block_without_finalizer_public_key.copy_from_slice(&template.to_bytes()[32..]);
         fat_pointer
     }
@@ -1928,7 +1944,7 @@ mod tests {
     #[test]
     fn prevotes_do_not_certify_a_block() {
         let precommits = signed_fat_pointer(true);
-        assert_eq!(precommits, FatPointerToBftBlock::from_parts(BftBlockHash([5; 32]), BftHeight64(7), 2, &precommits.signatures));
+        assert_eq!(precommits, FatPointerToTFC::from_parts(TFCHash([5; 32]), BftHeight64(7), 2, &precommits.signatures));
         assert!(precommits.validate_signatures(&VoteNamespace::NIL));
 
         let prevotes = signed_fat_pointer(false);
@@ -1936,17 +1952,17 @@ mod tests {
         assert!(!prevotes.validate_signatures(&VoteNamespace::NIL));
     }
 
-    /// A BftBlockHash's JSON is hex now, and the byte array it was before still reads.
+    /// A TFCHash's JSON is hex now, and the byte array it was before still reads.
     #[test]
     fn blake3_hash_json_reads_hex_and_the_old_byte_array() {
-        let hash = BftBlockHash(std::array::from_fn(|i| i as u8));
+        let hash = TFCHash(std::array::from_fn(|i| i as u8));
         let hex = serde_json::to_string(&hash).unwrap();
         assert_eq!(hex, r#""000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f""#);
         let array = serde_json::to_string(&hash.0).unwrap();
-        assert_eq!(serde_json::from_str::<BftBlockHash>(&hex).unwrap(), hash);
-        assert_eq!(serde_json::from_str::<BftBlockHash>(&array).unwrap(), hash);
+        assert_eq!(serde_json::from_str::<TFCHash>(&hex).unwrap(), hash);
+        assert_eq!(serde_json::from_str::<TFCHash>(&array).unwrap(), hash);
         for bad in [r#""0001""#, "[0,1]", &format!("[{}]", ["7"; 33].join(",")), "[256]", "1"] {
-            assert!(serde_json::from_str::<BftBlockHash>(bad).is_err(), "{bad} should not parse");
+            assert!(serde_json::from_str::<TFCHash>(bad).is_err(), "{bad} should not parse");
         }
     }
 }

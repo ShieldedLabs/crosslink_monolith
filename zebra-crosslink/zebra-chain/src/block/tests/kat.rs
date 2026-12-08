@@ -4,15 +4,15 @@
 
 use crate::block::{
     fat_pointer_digest, merkle::AuthDataRoot, ChainHistoryBlockTxAuthCommitmentHash,
-    ChainHistoryMmrRootHash, FatPointerSignature, FatPointerToBftBlock, PubKeyID,
+    ChainHistoryMmrRootHash, FatPointerSignature, FatPointerToTFC, PubKeyID,
 };
-use zcash_primitives::bft::{BftHeight64, BftBlockHash};
+use zcash_primitives::bft::{BftHeight64, TFCHash};
 
 /// A precommit certificate for block hash `[0x5a; 32]` at height 9, round 2, signed by the
 /// deterministic keys `[7; 32]` and `[8; 32]` over the vote bytes (public key, then the 44-byte
 /// template).
-fn kat_fat_pointer() -> FatPointerToBftBlock {
-    let template = FatPointerToBftBlock::from_parts(BftBlockHash([0x5a; 32]), BftHeight64(9), 2, &[]);
+fn kat_fat_pointer() -> FatPointerToTFC {
+    let template = FatPointerToTFC::from_parts(TFCHash([0x5a; 32]), BftHeight64(9), 2, &[]);
     let signatures: Vec<FatPointerSignature> = [[7u8; 32], [8u8; 32]]
         .into_iter()
         .map(|seed| {
@@ -26,7 +26,7 @@ fn kat_fat_pointer() -> FatPointerToBftBlock {
             }
         })
         .collect();
-    FatPointerToBftBlock::from_parts(BftBlockHash([0x5a; 32]), BftHeight64(9), 2, &signatures)
+    FatPointerToTFC::from_parts(TFCHash([0x5a; 32]), BftHeight64(9), 2, &signatures)
 }
 
 /// The null pointer's digest is ZIP 244's zero terminator; a non-zero value would change the
@@ -34,7 +34,7 @@ fn kat_fat_pointer() -> FatPointerToBftBlock {
 #[test]
 fn kat_fat_pointer_digest_null() {
     assert_eq!(
-        hex::encode(fat_pointer_digest(&FatPointerToBftBlock::null())),
+        hex::encode(fat_pointer_digest(&FatPointerToTFC::null())),
         "0000000000000000000000000000000000000000000000000000000000000000"
     );
 }
@@ -66,7 +66,7 @@ fn kat_hash_block_commitments() {
     let null = ChainHistoryBlockTxAuthCommitmentHash::from_commitments(
         &history_root,
         &auth_data_root,
-        &fat_pointer_digest(&FatPointerToBftBlock::null()),
+        &fat_pointer_digest(&FatPointerToTFC::null()),
     );
     let two_signers = ChainHistoryBlockTxAuthCommitmentHash::from_commitments(
         &history_root,

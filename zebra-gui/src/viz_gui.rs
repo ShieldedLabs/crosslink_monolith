@@ -4,7 +4,7 @@ use std::{collections::HashMap, hash::Hash, sync::Mutex};
 
 use chrono::{DateTime, Utc};
 use wallet::BlockHeight;
-use wallet::bft::{BftBlockHash, BftHeight, BftHeight64, BlockHeight64, PubKeyID};
+use wallet::bft::{TFCHash, BftHeight, BftHeight64, BlockHeight64, PubKeyID};
 use wallet::BlockHash;
 // use twox_hash::XxHash3_64;
 use crate::{keys::*, BTN_LEFT, BTN_MIDDLE, BTN_RIGHT};
@@ -18,7 +18,7 @@ pub struct RequestToZebra {
     pub want_to_inspect_block: BlockId,
     pub bft_ack_height: u64,
     pub bc_ack_height: u64,
-    /// While set, this node proposes no new BFT blocks.
+    /// While set, this node proposes no new TFCs.
     pub bft_pause: bool,
     /// Path of a .zeccltf test-format file for zebra to load. Empty = nothing to load.
     pub load_instrs_path: String,
@@ -54,7 +54,7 @@ pub enum BlockInspection {
     #[default]
     None,
     Pow(PowBlockInspection),
-    Bft(BftBlockInspection),
+    Bft(TFCInspection),
 }
 
 #[derive(Clone, Debug)]
@@ -71,11 +71,11 @@ pub struct PowBlockInspection {
 }
 
 #[derive(Clone, Debug)]
-pub struct BftBlockInspection {
-    pub hash: BftBlockHash,
+pub struct TFCInspection {
+    pub hash: TFCHash,
     pub version: u32,
     pub height: BftHeight,
-    pub previous_hash: BftBlockHash,
+    pub previous_hash: TFCHash,
     pub finalization_candidate_height: u32,
     pub do_not_include_until_bc_height: BlockHeight64,
     pub slashforks: Vec<SlashForkInspection>,
@@ -162,7 +162,7 @@ pub struct ResponseFromZebra {
     pub bft_tip_height: u64,
     pub bc_blocks: Vec<BcBlock>,
     pub bc_attested: Vec<(BlockHash, BlockHash, u64)>, // blocks peers claim that we haven't seen: (hash, claimed parent hash, claimed height)
-    pub bft_blocks: Vec<BftBlock>,
+    pub tfcs: Vec<TFC>,
     pub what_block_it_is: BlockId,
     pub block_inspection: BlockInspection,
     pub start_bc_height: u64,
@@ -216,7 +216,7 @@ impl ResponseFromZebra {
             bft_tip_height: 0,
             bc_blocks: Vec::new(),
             bc_attested: Vec::new(),
-            bft_blocks: Vec::new(),
+            tfcs: Vec::new(),
             what_block_it_is: BlockId::None,
             block_inspection: BlockInspection::None,
             start_bc_height: 0,
@@ -242,12 +242,12 @@ impl ResponseFromZebra {
 }
 
 /// Best knowledge we have of a PoW block, ordered so merging is a `max`.
-/// HeaderSeen implies BFT attestation: BFT blocks are currently our only source
+/// HeaderSeen implies BFT attestation: TFCs are currently our only source
 /// of headers without bodies; split the variant if headers ever arrive alone.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub enum BcKnowledge {
     PeerAttested, // hash + claimed height announced by a peer; nothing else known
-    HeaderSeen,   // full header known (from a BFT block): parent/time/work are real; txs/size unknown
+    HeaderSeen,   // full header known (from a TFC): parent/time/work are real; txs/size unknown
     FullBlock,    // we hold the block
 }
 
@@ -260,10 +260,10 @@ pub struct BcBlock {
     pub is_best_chain: bool,
     pub is_finalized: bool,
     pub knowledge: BcKnowledge,
-    pub points_at_bft_block: BftBlockHash,
-    /// Height of the BFT block whose finalization candidate this block is
+    pub points_at_tfc: TFCHash,
+    /// Height of the TFC whose finalization candidate this block is
     /// (u64::MAX = none/unknown). Server-derived: how the GUI notices that a
-    /// loaded PoW block should have a BFT block hanging beside it, so it can
+    /// loaded PoW block should have a TFC hanging beside it, so it can
     /// fetch eras the block's own page response missed.
     pub pointed_at_by_bft_height: u64,
     // #[cfg(debug_assertions)]
@@ -285,7 +285,7 @@ impl Default for BcBlock {
             is_best_chain: false,
             is_finalized: false,
             knowledge: BcKnowledge::PeerAttested,
-            points_at_bft_block: NO_BFT,
+            points_at_tfc: NO_BFT,
             pointed_at_by_bft_height: u64::MAX,
             // #[cfg(debug_assertions)]
             work: 0,
@@ -337,7 +337,7 @@ impl Default for OnScreenBc {
     }
 }
 
-/// A PoW header carried inside a BFT block (a confirmation header above the
+/// A PoW header carried inside a TFC (a confirmation header above the
 /// finalization candidate). Real header data: lets the GUI show blocks it has
 /// never received the body of.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -350,21 +350,21 @@ pub struct ProvingHeader {
 
 // use serde::{Serialize, Deserialize};
 #[derive(Clone, PartialEq, Eq)] // , Serialize, Deserialize)]
-pub struct BftBlock {
-    pub this_hash: BftBlockHash,
-    pub parent_hash: BftBlockHash,
+pub struct TFC {
+    pub this_hash: TFCHash,
+    pub parent_hash: TFCHash,
     pub this_height: u64,
     pub points_at_bc_block: BlockHash,
-    pub points_at_bc_height: u64, // the snapshot's BC height (0 = unknown): positions the BFT block even before its PoW block arrives
+    pub points_at_bc_height: u64, // the snapshot's BC height (0 = unknown): positions the TFC even before its PoW block arrives
     pub proving_blocks: Vec<ProvingHeader>,
-    /// The *next* BFT block (this block's successor) activates a user-led
+    /// The *next* TFC (this block's successor) activates a user-led
     /// slashfork. We mark this block so the GUI can signal that a slashfork is
     /// imminent — i.e. that the block about to be built is special.
     pub next_block_is_slashfork: bool,
 }
-impl Default for BftBlock {
+impl Default for TFC {
     fn default() -> Self {
-        BftBlock {
+        TFC {
             this_hash: NO_BFT,
             parent_hash: NO_BFT,
             this_height: 0,
@@ -387,7 +387,7 @@ struct OnScreenBft {
     t_roundness: f32,
     t_darkness: f32,
     t_alpha: f32,
-    block: BftBlock,
+    block: TFC,
 }
 impl Default for OnScreenBft {
     fn default() -> Self {
@@ -402,7 +402,7 @@ impl Default for OnScreenBft {
             t_roundness: 1.0,
             t_darkness: 0.0,
             t_alpha: 1.0,
-            block: BftBlock::default(),
+            block: TFC::default(),
         }
     }
 }
@@ -450,7 +450,7 @@ pub struct VizState {
     pub instr_done_n: usize,
     pub instr_failed: Vec<(usize, String)>,
     pub on_screen_bcs: HashMap<BlockHash, OnScreenBc, ahash::RandomState>,
-    pub on_screen_bfts: HashMap<BftBlockHash, OnScreenBft, ahash::RandomState>,
+    pub on_screen_bfts: HashMap<TFCHash, OnScreenBft, ahash::RandomState>,
     pub did_initial_tip_jump: bool, // "reset view" to the tip once, as soon as the first blocks load
     pub bc_best_heights: std::collections::HashSet<u64>, // heights with a best-chain full block on screen: the loaded-coverage set that camera paging fills in; coverage may be any number of disjoint islands
     pub bc_wanted_page_end: u64, // jump target: ask for the page of best-chain blocks ending at this height until it arrives; 0 = none
@@ -517,7 +517,7 @@ impl VizState {
         }
     }
 
-    fn camera_y_for_bft_hash(&self, mut bft_hash: BftBlockHash) -> Option<f32> {
+    fn camera_y_for_bft_hash(&self, mut bft_hash: TFCHash) -> Option<f32> {
         for _ in 0usize..65536 {
             let bft = self.on_screen_bfts.get(&bft_hash)?;
             if let Some(bc) = self.on_screen_bcs.get(&bft.block.points_at_bc_block) {
@@ -666,7 +666,7 @@ pub fn apply_viz_op(state: &VizState, block: BlockId, op: InteractiveVizOp) -> V
     }
 
     if op.valid_for_bft() && bft.is_none() {
-        // println!("no on-screen BFT block found for hash {block}");
+        // println!("no on-screen TFC found for hash {block}");
         return Vec::new();
     }
 
@@ -675,7 +675,7 @@ pub fn apply_viz_op(state: &VizState, block: BlockId, op: InteractiveVizOp) -> V
         InteractiveVizOp::None => {},
 
         InteractiveVizOp::LF => {
-            res.push(BlockId::Bft(bc.unwrap().block.points_at_bft_block));
+            res.push(BlockId::Bft(bc.unwrap().block.points_at_tfc));
             res.extend(apply_viz_op(state, res[0], InteractiveVizOp::bft_last_final));
         }
         InteractiveVizOp::candidate => {
@@ -711,7 +711,7 @@ pub fn apply_viz_op(state: &VizState, block: BlockId, op: InteractiveVizOp) -> V
         InteractiveVizOp::bft_last_final => res.push(BlockId::Bft(bft.unwrap().block.parent_hash)),
         InteractiveVizOp::origbft_last_final => todo!(),
         InteractiveVizOp::snapshot => {
-            // `snapshot(B) := parent(B.headers_bc[0])`, which is the block the BFT block points at.
+            // `snapshot(B) := parent(B.headers_bc[0])`, which is the block the TFC points at.
             res.push(BlockId::Pow(bft.unwrap().block.points_at_bc_block));
         },
     }
@@ -796,7 +796,7 @@ pub fn viz_gui_init(fake_data: bool, same_every_run: bool) -> VizState {
 
     if fake_data {
         // TODO: pull from binary test data
-        let mut make_bc = |seq: &mut u64, parent_hash: BlockHash, points_at_bft_block: BftBlockHash, txs_n: usize, is_best_chain: bool, is_finalized: bool| -> BlockHash {
+        let mut make_bc = |seq: &mut u64, parent_hash: BlockHash, points_at_tfc: TFCHash, txs_n: usize, is_best_chain: bool, is_finalized: bool| -> BlockHash {
             let this_height = if let Some(parent) = viz_state.on_screen_bcs.get(&parent_hash) {
                 parent.block.this_height+1
             } else {
@@ -812,19 +812,19 @@ pub fn viz_gui_init(fake_data: bool, same_every_run: bool) -> VizState {
 
             *seq += 1;
             let this_hash = BlockHash(mock_hash_bytes(*seq));
-            let block = OnScreenBc { block: BcBlock { this_hash, parent_hash, this_height, txs_n, is_best_chain, is_finalized, knowledge: BcKnowledge::FullBlock, points_at_bft_block, pointed_at_by_bft_height: u64::MAX, work:1234, utc:0, serialized_size: 0, is_slashfork_activation: false }, ..Default::default() };
+            let block = OnScreenBc { block: BcBlock { this_hash, parent_hash, this_height, txs_n, is_best_chain, is_finalized, knowledge: BcKnowledge::FullBlock, points_at_tfc, pointed_at_by_bft_height: u64::MAX, work:1234, utc:0, serialized_size: 0, is_slashfork_activation: false }, ..Default::default() };
             viz_state.on_screen_bcs.insert(block.block.this_hash, block);
             this_hash
         };
 
         let mut bft_parent_hash = NO_BFT;
-        let mut make_bft = |seq: &mut u64, points_at_bc_block: BlockHash| -> BftBlockHash {
+        let mut make_bft = |seq: &mut u64, points_at_bc_block: BlockHash| -> TFCHash {
             *seq += 1;
             let this_height = viz_state.on_screen_bfts.len() as u64;
             viz_state.bft_tip_height = this_height;
 
-            let this_hash = BftBlockHash(mock_hash_bytes(*seq));
-            let block = OnScreenBft { block: BftBlock { this_hash, parent_hash: bft_parent_hash, this_height, points_at_bc_block, points_at_bc_height: 0, proving_blocks: vec![], next_block_is_slashfork: false }, ..Default::default() };
+            let this_hash = TFCHash(mock_hash_bytes(*seq));
+            let block = OnScreenBft { block: TFC { this_hash, parent_hash: bft_parent_hash, this_height, points_at_bc_block, points_at_bc_height: 0, proving_blocks: vec![], next_block_is_slashfork: false }, ..Default::default() };
             viz_state.on_screen_bfts.insert(block.block.this_hash, block);
 
             bft_parent_hash = this_hash;
@@ -1029,10 +1029,10 @@ pub fn viz_gui_anything_happened_at_all(viz_state: &mut VizState) -> bool {
                         utc:             bc.utc.max(r.block.utc),
                         serialized_size: bc.serialized_size.max(r.block.serialized_size),
 
-                        points_at_bft_block: if bc.points_at_bft_block != NO_BFT {
-                            bc.points_at_bft_block
+                        points_at_tfc: if bc.points_at_tfc != NO_BFT {
+                            bc.points_at_tfc
                         } else {
-                            r.block.points_at_bft_block
+                            r.block.points_at_tfc
                         },
                         pointed_at_by_bft_height: if bc.pointed_at_by_bft_height != u64::MAX {
                             bc.pointed_at_by_bft_height
@@ -1081,7 +1081,7 @@ pub fn viz_gui_anything_happened_at_all(viz_state: &mut VizState) -> bool {
                 is_best_chain: false,
                 is_finalized: false,
                 knowledge: BcKnowledge::PeerAttested,
-                points_at_bft_block: NO_BFT,
+                points_at_tfc: NO_BFT,
                 pointed_at_by_bft_height: u64::MAX,
                 work: 0,
                 utc: 0,
@@ -1090,7 +1090,7 @@ pub fn viz_gui_anything_happened_at_all(viz_state: &mut VizState) -> bool {
             }, ..Default::default() });
         }
 
-        for bft in message.bft_blocks {
+        for bft in message.tfcs {
             let mut missing = true;
             if let Some(bc) = viz_state.on_screen_bcs.get_mut(&bft.points_at_bc_block) {
                 missing = false;
@@ -1102,7 +1102,7 @@ pub fn viz_gui_anything_happened_at_all(viz_state: &mut VizState) -> bool {
 
                 // BFT proving headers are real header data for blocks we may never have
                 // received the body of. Headers are deepest-first: proving_blocks[i] sits
-                // i+1 above the snapshot this BFT block points at.
+                // i+1 above the snapshot this TFC points at.
                 let snapshot_height = bc.block.this_height;
                 for (i, ph) in bft.proving_blocks.iter().enumerate() {
                     let header_block = BcBlock {
@@ -1113,7 +1113,7 @@ pub fn viz_gui_anything_happened_at_all(viz_state: &mut VizState) -> bool {
                         is_best_chain: false,
                         is_finalized: false,
                         knowledge: BcKnowledge::HeaderSeen,
-                        points_at_bft_block: NO_BFT,
+                        points_at_tfc: NO_BFT,
                         pointed_at_by_bft_height: u64::MAX,
                         work: ph.work,
                         utc: ph.utc,
@@ -1170,7 +1170,7 @@ pub fn viz_gui_anything_happened_at_all(viz_state: &mut VizState) -> bool {
         viz_state.bc_wanted_page_end = 0;
     }
 
-    // A pending PoS jump completes as soon as the target BFT block can hang from an
+    // A pending PoS jump completes as soon as the target TFC can hang from an
     // on-screen candidate; a BFT chain that turns out not to reach it gives up.
     if viz_state.bft_wanted_jump != u64::MAX {
         if viz_state.goto_pos_height(viz_state.bft_wanted_jump) {
@@ -1223,12 +1223,12 @@ pub fn viz_gui_anything_happened_at_all(viz_state: &mut VizState) -> bool {
             0
         };
 
-        // BFT fill: each loaded PoW block can name the BFT block whose finalization
+        // BFT fill: each loaded PoW block can name the TFC whose finalization
         // candidate it is (pointed_at_by_bft_height). If the camera can see such a
-        // block whose pointing BFT block isn't loaded, ask for that BFT height — the
+        // block whose pointing TFC isn't loaded, ask for that BFT height — the
         // highest one, since the PoW page served around its candidate extends
         // downward, mirroring the PoW rule. This is what re-fetches BFT eras whose
-        // page response missed them: BFT blocks are otherwise only served as extents
+        // page response missed them: TFCs are otherwise only served as extents
         // over the fat pointers of the PoW blocks in the same response, and a block
         // pointing near the top of a page is referenced only by PoW blocks above it.
         // A pending PoS jump owns the request field this fill shares.
@@ -1963,7 +1963,7 @@ pub(crate) fn viz_gui_draw_the_stuff_for_the_things(viz_state: &mut VizState, ui
     // While a block is hovered, everything except its relatives (ancestors,
     // descendants, cross-chain links) fades out.
     let mut hover_related = std::collections::HashSet::<BlockId>::new();
-    // Hovering a BFT block also squares off every PoW block its proving headers cover.
+    // Hovering a TFC also squares off every PoW block its proving headers cover.
     let mut hover_pow_range: Vec<BlockHash> = Vec::new();
     match hovered_block {
         BlockId::None => {}
@@ -1971,10 +1971,10 @@ pub(crate) fn viz_gui_draw_the_stuff_for_the_things(viz_state: &mut VizState, ui
             let pow = |hash: &BlockHash| viz_state.on_screen_bcs.get(hash).map(|bc| bc.block.parent_hash);
             let blocks = viz_state.on_screen_bcs.values().map(|bc| (bc.block.parent_hash, bc.block.this_hash));
             hover_related.extend(chain_relatives(hovered, blocks, pow).into_iter().map(BlockId::Pow));
-            if let Some(bc) = viz_state.on_screen_bcs.get(&hovered) { hover_related.insert(BlockId::Bft(bc.block.points_at_bft_block)); }
+            if let Some(bc) = viz_state.on_screen_bcs.get(&hovered) { hover_related.insert(BlockId::Bft(bc.block.points_at_tfc)); }
         }
         BlockId::Bft(hovered) => {
-            let bft = |hash: &BftBlockHash| viz_state.on_screen_bfts.get(hash).map(|bft| bft.block.parent_hash);
+            let bft = |hash: &TFCHash| viz_state.on_screen_bfts.get(hash).map(|bft| bft.block.parent_hash);
             let blocks = viz_state.on_screen_bfts.values().map(|bft| (bft.block.parent_hash, bft.block.this_hash));
             hover_related.extend(chain_relatives(hovered, blocks, bft).into_iter().map(BlockId::Bft));
             if let Some(bft) = viz_state.on_screen_bfts.get(&hovered) {
@@ -2064,7 +2064,7 @@ pub(crate) fn viz_gui_draw_the_stuff_for_the_things(viz_state: &mut VizState, ui
             on_screen_bc.y - BLOCK_SPACING / 2.0
         } else if on_screen_bft.block.points_at_bc_height > 0 {
             // candidate block not on screen (yet): position at its known height, so the
-            // BFT block sits where its PoW blocks belong and camera paging fetches them
+            // TFC sits where its PoW blocks belong and camera paging fetches them
             y_for_height(on_screen_bft.block.points_at_bc_height as f32) - BLOCK_SPACING / 2.0
         } else {
             if let Some(parent_bft) = viz_state.on_screen_bfts.get(&on_screen_bft.block.parent_hash) {
@@ -2267,7 +2267,7 @@ pub(crate) fn viz_gui_draw_the_stuff_for_the_things(viz_state: &mut VizState, ui
                     base_color | (((on_screen_bc.alpha*255.0) as u32) << 24),
                 );
             }
-            if let Some(pointing_at_bft) = viz_state.on_screen_bfts.get(&on_screen_bc.block.points_at_bft_block) {
+            if let Some(pointing_at_bft) = viz_state.on_screen_bfts.get(&on_screen_bc.block.points_at_tfc) {
                 let px = pointing_at_bft.x;
                 let py = pointing_at_bft.y;
                 let dx = px-x;
@@ -2316,7 +2316,7 @@ pub(crate) fn viz_gui_draw_the_stuff_for_the_things(viz_state: &mut VizState, ui
         }
 
         // Slashfork warning marker: a small orange badge a little above and to the
-        // right of this block, signalling that the *next* BFT block will activate
+        // right of this block, signalling that the *next* TFC will activate
         // a user-led slashfork.
         if on_screen_bft.block.next_block_is_slashfork {
             let orange = (((on_screen_bft.alpha*255.0) as u32) << 24) | 0xFF8C00;
@@ -2401,14 +2401,14 @@ fn split_vector(x: f32, y: f32) -> (f32, f32, f32) {
 }
 
 /// A block on the map, by the hash its own chain names it by: a PoW block's [BlockHash], shown
-/// byte-reversed as the RPCs show it, or a BFT block's [BftBlockHash], shown in stored order as
+/// byte-reversed as the RPCs show it, or a TFC's [TFCHash], shown in stored order as
 /// the node's logs show it. The hover and the block inspector take either kind.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
 pub enum BlockId {
     #[default]
     None,
     Pow(BlockHash),
-    Bft(BftBlockHash),
+    Bft(TFCHash),
 }
 
 impl std::fmt::Display for BlockId {
@@ -2421,10 +2421,10 @@ impl std::fmt::Display for BlockId {
     }
 }
 
-/// No PoW block: the parent of genesis, or a block that points at no BFT block.
+/// No PoW block: the parent of genesis, or a block that points at no TFC.
 pub const NO_POW: BlockHash = BlockHash([0; 32]);
-/// No BFT block: the parent of BFT genesis, or a PoW block that points at none.
-pub const NO_BFT: BftBlockHash = BftBlockHash([0; 32]);
+/// No TFC: the parent of BFT genesis, or a PoW block that points at none.
+pub const NO_BFT: TFCHash = TFCHash([0; 32]);
 
 /// A hash as it is shown, cut to its first and last 8 hex digits, for the block map's labels.
 pub fn short_hash(hash: &impl std::fmt::Display) -> String {

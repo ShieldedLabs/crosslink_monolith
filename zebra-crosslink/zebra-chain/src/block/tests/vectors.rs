@@ -562,12 +562,12 @@ fn time_check_fixed() {
 }
 
 /// A pointer with one signature, for the fat pointer digest tests.
-fn sample_fat_pointer() -> crate::block::FatPointerToBftBlock {
+fn sample_fat_pointer() -> crate::block::FatPointerToTFC {
     let mut vote_for_block_without_finalizer_public_key = [0; 44];
     vote_for_block_without_finalizer_public_key[..32].copy_from_slice(&[7; 32]);
     vote_for_block_without_finalizer_public_key[32..40].copy_from_slice(&3u64.to_le_bytes());
     vote_for_block_without_finalizer_public_key[40..].copy_from_slice(&0x8000_0000u32.to_le_bytes());
-    crate::block::FatPointerToBftBlock {
+    crate::block::FatPointerToTFC {
         vote_for_block_without_finalizer_public_key,
         signatures: vec![crate::block::FatPointerSignature {
             pub_key: crate::block::PubKeyID([1; 32]),
@@ -584,12 +584,12 @@ fn sample_fat_pointer() -> crate::block::FatPointerToBftBlock {
 fn fat_pointer_digest_of_null_reproduces_the_zip_244_commitment() {
     use crate::block::{
         fat_pointer_digest, merkle::AuthDataRoot, ChainHistoryBlockTxAuthCommitmentHash,
-        ChainHistoryMmrRootHash, FatPointerToBftBlock,
+        ChainHistoryMmrRootHash, FatPointerToTFC,
     };
 
     let _init_guard = zebra_test::init();
 
-    assert_eq!(fat_pointer_digest(&FatPointerToBftBlock::null()), [0; 32]);
+    assert_eq!(fat_pointer_digest(&FatPointerToTFC::null()), [0; 32]);
 
     let history_root = ChainHistoryMmrRootHash::from([0x11; 32]);
     let auth_data_root = AuthDataRoot::from([0x22; 32]);
@@ -608,7 +608,7 @@ fn fat_pointer_digest_of_null_reproduces_the_zip_244_commitment() {
         ChainHistoryBlockTxAuthCommitmentHash::from_commitments(
             &history_root,
             &auth_data_root,
-            &fat_pointer_digest(&FatPointerToBftBlock::null()),
+            &fat_pointer_digest(&FatPointerToTFC::null()),
         ),
         ChainHistoryBlockTxAuthCommitmentHash::from(zip_244),
     );

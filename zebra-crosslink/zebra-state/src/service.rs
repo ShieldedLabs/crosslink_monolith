@@ -196,7 +196,7 @@ pub enum CrosslinkVerdict {
         /// `Chain::push`: the variable reward is disabled and every block pays.
         ///
         /// When enabled: true exactly when the block advances the certificate (its `context_bft` names a
-        /// different BFT block than its parent's does) *and* that certificate is fresh: at most
+        /// different TFC than its parent's does) *and* that certificate is fresh: at most
         /// `sigma + FINALITY_LIVENESS_ALLOWANCE` blocks above the PoW block it finalizes. The
         /// gate is the one place that resolves both facts, so it decides here and the state
         /// carries the answer through to `Chain::push`.

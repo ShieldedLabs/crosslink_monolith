@@ -21,7 +21,7 @@ use tenderlink::{
     RoundData, SortedRosterMember, TMState, TMStatus, TMStatusReason, TMStep, ValueId,
 };
 use zcash_primitives::bft::{
-    BftBlock, BftBootstrap, BftHeight, BftHeight64, BftBlockHash, BlockHeight64, FatPointerToBftBlock, FinalizerRecencyStatus, VoteNamespace,
+    TFC, BftBootstrap, BftHeight, BftHeight64, TFCHash, BlockHeight64, FatPointerToTFC, FinalizerRecencyStatus, VoteNamespace,
     ConflictingQuorum, SlashForkConfig, HashKeys, PubKeyID, TFLRecencyStatus, TMSig, ZcashCrosslinkParameters,
     // FINALITY_LIVENESS_ALLOWANCE, // only used by the disabled variable-reward gate
 };
@@ -42,10 +42,10 @@ use crate::service::finalized_state::ZebraDb;
 use crate::service::write::WriteBlockWorkerTask;
 use crate::CrosslinkVerdict;
 
-/// The highest BFT block version this node understands, and the one it proposes.
-pub const BFT_BLOCK_VERSION_LATEST: u32 = 2;
+/// The highest TFC version this node understands, and the one it proposes.
+pub const TFC_VERSION_LATEST: u32 = 2;
 
-/// While set, this node proposes no new BFT blocks.
+/// While set, this node proposes no new TFCs.
 pub static BFT_PAUSE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// How often the sync thread reports the gap between the bc tip and the last final block.
@@ -79,7 +79,7 @@ pub struct BftChain {
     /// Block hash -> 0-based height, for every decided height. Real blocks only; append-only, so
     /// entries are never invalidated. `blake3_hash()` re-serializes the whole block, so
     /// resolving a pointer by scanning costs ~150 MB of hashing at 9.5k blocks.
-    pub hash_to_height: HashMap<BftBlockHash, BftHeight64, BuildHasherDefault<Blake3HashFold>>,
+    pub hash_to_height: HashMap<TFCHash, BftHeight64, BuildHasherDefault<Blake3HashFold>>,
     /// The newest decided height and what follows from it, replaced whole with each decision so
     /// a reader on any thread sees one decision's state or the next, never a mix. `None` before
     /// genesis is decided.
@@ -108,14 +108,14 @@ impl BftChain {
     }
 
     /// The certificate of the newest decided block, or the null pointer before genesis.
-    pub fn fat_pointer_to_tip(&self) -> FatPointerToBftBlock {
-        self.tip.as_ref().map_or_else(FatPointerToBftBlock::null, |tip| tip.certificate.clone())
+    pub fn fat_pointer_to_tip(&self) -> FatPointerToTFC {
+        self.tip.as_ref().map_or_else(FatPointerToTFC::null, |tip| tip.certificate.clone())
     }
 
     /// The newest decided block's hash: what the next block's previous-block pointer names. The
     /// null pointer's before genesis.
-    pub fn tip_block_hash(&self) -> BftBlockHash {
-        self.tip.as_ref().map_or_else(|| FatPointerToBftBlock::null().points_at_block_hash(), |tip| tip.block_hash)
+    pub fn tip_block_hash(&self) -> TFCHash {
+        self.tip.as_ref().map_or_else(|| FatPointerToTFC::null().points_at_block_hash(), |tip| tip.block_hash)
     }
 
     /// The snapshot of the last decided bft-block: what `Π_bft` has finalized, which is not
@@ -131,9 +131,9 @@ impl BftChain {
 #[derive(Clone, Debug)]
 pub struct DecidedTip {
     pub height: BftHeight64,
-    pub block_hash: BftBlockHash,
+    pub block_hash: TFCHash,
     /// The decided block's certificate: what miners cite for the tip.
-    pub certificate: FatPointerToBftBlock,
+    pub certificate: FatPointerToTFC,
     /// The PoW block the newest decision with a known snapshot finalizes: a decision whose
     /// snapshot this state no longer holds (a replay with BFT dropped) carries the last one
     /// forward. `None` only when no snapshot was ever known.
@@ -168,18 +168,18 @@ impl PartialEq for VotingRoster {
     }
 }
 
-/// How many of the newest decided BFT blocks stay in memory. A block weighs about 15 KB, and
+/// How many of the newest decided TFCs stay in memory. A block weighs about 15 KB, and
 /// rules about the tip read only the last few; what reads further back (a PoW block that cites
-/// an old BFT block during catch-up, the visualizer's history) reads the database.
-pub const BFT_BLOCKS_HELD: usize = 1024;
+/// an old TFC during catch-up, the visualizer's history) reads the database.
+pub const TFCS_HELD: usize = 1024;
 
-/// The decided BFT blocks, holding the newest `BFT_BLOCKS_HELD` of them. Lengths and heights
+/// The decided TFCs, holding the newest `TFCS_HELD` of them. Lengths and heights
 /// are those of the whole decided chain, so a height below `base` is decided but not held.
 #[derive(Debug)]
 pub struct HeldBlocks {
     /// The height of the oldest held block: how many blocks are in the database only.
     base: usize,
-    held: VecDeque<BftBlock>,
+    held: VecDeque<TFC>,
 }
 
 impl HeldBlocks {
@@ -202,25 +202,25 @@ impl HeldBlocks {
     }
 
     /// The newest decided block.
-    pub fn last(&self) -> Option<&BftBlock> {
+    pub fn last(&self) -> Option<&TFC> {
         self.held.back()
     }
 
     /// The block at `height` if it is held: `None` below `base` as well as past the tip.
     /// `decided_block` also reads the ones below.
-    pub fn get(&self, height: usize) -> Option<&BftBlock> {
+    pub fn get(&self, height: usize) -> Option<&TFC> {
         self.held.get(height.checked_sub(self.base)?)
     }
 
     /// The held blocks with their heights, oldest first.
-    pub fn held(&self) -> impl DoubleEndedIterator<Item = (usize, &BftBlock)> {
+    pub fn held(&self) -> impl DoubleEndedIterator<Item = (usize, &TFC)> {
         self.held.iter().enumerate().map(|(i, block)| (self.base + i, block))
     }
 
     /// Appends the block of the next height, letting go of the oldest held one past the limit.
-    pub fn push(&mut self, block: BftBlock) {
+    pub fn push(&mut self, block: TFC) {
         self.held.push_back(block);
-        if self.held.len() > BFT_BLOCKS_HELD {
+        if self.held.len() > TFCS_HELD {
             self.held.pop_front();
             self.base += 1;
         }
@@ -238,7 +238,7 @@ impl Default for HeldBlocks {
 static BFT_DB: RwLock<Option<ZebraDb>> = RwLock::new(None);
 
 /// The decided block at `height`: the one held in memory, or the stored one below those.
-pub fn decided_block(chain: &BftChain, height: usize) -> Option<Cow<'_, BftBlock>> {
+pub fn decided_block(chain: &BftChain, height: usize) -> Option<Cow<'_, TFC>> {
     match chain.blocks.get(height) {
         Some(block) => Some(Cow::Borrowed(block)),
         None if height < chain.blocks.base() => {
@@ -250,13 +250,13 @@ pub fn decided_block(chain: &BftChain, height: usize) -> Option<Cow<'_, BftBlock
 }
 
 /// The decided block with this hash, held or stored.
-pub fn decided_block_by_hash(chain: &BftChain, hash: BftBlockHash) -> Option<Cow<'_, BftBlock>> {
+pub fn decided_block_by_hash(chain: &BftChain, hash: TFCHash) -> Option<Cow<'_, TFC>> {
     decided_block(chain, chain.hash_to_height.get(&hash)?.index())
 }
 
 /// The decided blocks of `count` heights from `from` on, held or stored: for a reader that walks
 /// the history (the visualizer). Shorter than `count` where the chain or the database ends.
-pub fn decided_blocks(chain: &BftChain, from: usize, count: usize) -> Vec<BftBlock> {
+pub fn decided_blocks(chain: &BftChain, from: usize, count: usize) -> Vec<TFC> {
     let mut blocks = Vec::new();
     let stored_n = chain.blocks.base().saturating_sub(from).min(count);
     if stored_n > 0 {
@@ -555,25 +555,25 @@ fn publish_parked_decision_height(height: Option<BftHeight64>) {
 /// What tenderlink (and the test harness) ask the sync thread.
 pub enum BftRequest {
     Propose {
-        reply: tokio::sync::oneshot::Sender<Option<BftBlock>>,
+        reply: tokio::sync::oneshot::Sender<Option<TFC>>,
     },
     Validate {
-        block: BftBlock,
+        block: TFC,
         reply: tokio::sync::oneshot::Sender<(TMStatus, TMStatusReason)>,
     },
     /// A decision tenderlink reached, to store. Nothing answers it: tenderlink waits for the
     /// published decided tip to pass its height (`DECIDED_TIP`).
     Decided {
-        block: BftBlock,
-        fat_pointer: FatPointerToBftBlock,
+        block: TFC,
+        fat_pointer: FatPointerToTFC,
         proposal_sigs: Vec<TMSig>,
     },
     /// A decided block supplied from outside (the test format's `LoadPoS`): validated and stored
     /// exactly as a tenderlink decision, with the proposer's chunk signatures, or none for a round
     /// that has no proposer.
     ForceFeed {
-        block: Arc<BftBlock>,
-        fat_pointer: FatPointerToBftBlock,
+        block: Arc<TFC>,
+        fat_pointer: FatPointerToTFC,
         proposal_sigs: Vec<TMSig>,
         /// The proposal's valid round, which its chunk signatures cover; -1 for none. Checked,
         /// not stored: `restore` reads it back from the signatures (`proposal_valid_round`).
@@ -622,9 +622,9 @@ impl Drop for RequestHandled {
 /// Store a decided block supplied from outside, as if tenderlink had decided it, with the
 /// proposer's chunk signatures and the valid round they were made in: none for the genesis, which
 /// is not proposed, and the round's proposer's, one per chunk, for every later height.
-pub async fn force_feed_bft_block(
-    block: Arc<BftBlock>,
-    fat_pointer: FatPointerToBftBlock,
+pub async fn force_feed_tfc(
+    block: Arc<TFC>,
+    fat_pointer: FatPointerToTFC,
     proposal_sigs: Vec<TMSig>,
     valid_round: i64,
 ) -> Result<(), String> {
@@ -638,7 +638,7 @@ pub async fn force_feed_bft_block(
 
 /// Whether `block` is valid on the current BFT chain: the check a proposal gets, answered at
 /// once, with nothing stored or decided.
-pub async fn validate_bft_block(block: BftBlock) -> Result<(TMStatus, TMStatusReason), String> {
+pub async fn validate_tfc(block: TFC) -> Result<(TMStatus, TMStatusReason), String> {
     let (reply, rx) = tokio::sync::oneshot::channel();
     if !send_request(BftRequest::Validate { block, reply }) {
         return Err("new_network is not running".to_string());
@@ -646,13 +646,13 @@ pub async fn validate_bft_block(block: BftBlock) -> Result<(TMStatus, TMStatusRe
     rx.await.map_err(|_| "new_network dropped the validate reply".to_string())
 }
 
-/// The BFT block `bytes` encode, if they are that block's one canonical encoding.
+/// The TFC `bytes` encode, if they are that block's one canonical encoding.
 ///
 /// Tenderlink certifies a hash of a proposal's raw bytes, but `store_decision` checks the hash of the
 /// block re-serialized. A proposal that parses but is not canonical (trailing bytes, for one)
 /// would be certified and then abort every node that reaches `store_decision`, so validation refuses it.
-pub(super) fn bft_block_from_canonical_bytes(bytes: &[u8]) -> Option<BftBlock> {
-    let block = BftBlock::zcash_deserialize(bytes).ok()?;
+pub(super) fn tfc_from_canonical_bytes(bytes: &[u8]) -> Option<TFC> {
+    let block = TFC::zcash_deserialize(bytes).ok()?;
     let canonical = block.zcash_serialize_to_vec().ok()?;
     (canonical == bytes).then_some(block)
 }
@@ -918,7 +918,7 @@ pub fn roster_for_bft_height(
 /// Signer order is the order `round_data_to_fat_pointer` writes, so one pass with strictly
 /// increasing roster positions refuses duplicates, strangers and disorder together, and stops
 /// within the roster's length whatever the list holds.
-pub fn certificate_is_valid(fat_pointer: &FatPointerToBftBlock, bft_height: BftHeight64, voting: &VotingRoster) -> bool {
+pub fn certificate_is_valid(fat_pointer: &FatPointerToTFC, bft_height: BftHeight64, voting: &VotingRoster) -> bool {
     let vote = fat_pointer.get_vote_template();
     if vote.height != bft_height || !vote.typ {
         return false;
@@ -977,7 +977,7 @@ pub fn tenderlink_roster_from_internal(
 /// The fat pointer to the block at `one_based_height` (its 0-based height plus one), or `None`
 /// when the chain has no such block. The tip's pointer is the stored one; any other is the next
 /// block's previous-block pointer.
-pub fn fat_pointer_to_block_at_height(chain: &BftChain, one_based_height: u64) -> Option<FatPointerToBftBlock> {
+pub fn fat_pointer_to_block_at_height(chain: &BftChain, one_based_height: u64) -> Option<FatPointerToTFC> {
     let decided_n = chain.blocks.len();
     if one_based_height == 0 || one_based_height as usize - 1 >= decided_n {
         return None;
@@ -997,8 +997,8 @@ pub fn fat_pointer_to_block_at_height(chain: &BftChain, one_based_height: u64) -
 ///
 /// `None` when no valid round makes every signature verify.
 fn proposal_valid_round(
-    block: &BftBlock,
-    fat_pointer: &FatPointerToBftBlock,
+    block: &TFC,
+    fat_pointer: &FatPointerToTFC,
     proposal_sigs: &[TMSig],
     voting: &VotingRoster,
     active_roster_max_n: usize,
@@ -1032,7 +1032,7 @@ fn proposal_valid_round(
 /// TODO: store the valid round with each decision and send it in BFT_DECISIONS, so the
 /// signatures of re-proposed values are kept too. That is a database format change, deferred
 /// while this branch already changes the network format (network merge plan, open items).
-fn fresh_proposal_sigs(block: &BftBlock, fat_pointer: &FatPointerToBftBlock, sigs: Vec<TMSig>, voting: &VotingRoster, active_roster_max_n: usize) -> Vec<TMSig> {
+fn fresh_proposal_sigs(block: &TFC, fat_pointer: &FatPointerToTFC, sigs: Vec<TMSig>, voting: &VotingRoster, active_roster_max_n: usize) -> Vec<TMSig> {
     let Ok(round) = u32::try_from(fat_pointer.get_vote_template().round) else { return Vec::new(); };
     if sigs.is_empty() || voting.roster.is_empty() {
         return Vec::new();
@@ -1041,7 +1041,7 @@ fn fresh_proposal_sigs(block: &BftBlock, fat_pointer: &FatPointerToBftBlock, sig
     let Some(proposer_i) = tenderlink::proposer_index(&HashKeys::default(), &voting.roster, active_roster_max_n, height, round) else {
         return Vec::new();
     };
-    let value = block.zcash_serialize_to_vec().expect("a BFT block serializes");
+    let value = block.zcash_serialize_to_vec().expect("a TFC serializes");
     if sigs.len() != tenderlink::proposal_chunks_n(value.len()) {
         return Vec::new();
     }
@@ -1055,8 +1055,8 @@ fn fresh_proposal_sigs(block: &BftBlock, fat_pointer: &FatPointerToBftBlock, sig
 /// The round data tenderlink keeps for an already-decided height, as the live path would have
 /// left it: precommit signatures placed by roster index, counts from the fat pointer.
 fn decided_round_data(
-    block: &BftBlock,
-    fat_pointer: &FatPointerToBftBlock,
+    block: &TFC,
+    fat_pointer: &FatPointerToTFC,
     roster: Vec<SortedRosterMember>,
     voting: &VotingRoster,
     proposal_sigs: Vec<TMSig>,
@@ -1119,12 +1119,12 @@ pub fn admit_fat_pointer(
     params: &ZcashCrosslinkParameters,
     read_state: &ReadState,
     parent_hash: Hash,
-    parent_fat_pointer: &FatPointerToBftBlock,
-    child_fat_pointer: &FatPointerToBftBlock,
+    parent_fat_pointer: &FatPointerToTFC,
+    child_fat_pointer: &FatPointerToTFC,
     pow_block_height: Height,
 ) -> Option<CrosslinkVerdict> {
-    let parent_is_null = *parent_fat_pointer == FatPointerToBftBlock::null();
-    let child_is_null = *child_fat_pointer == FatPointerToBftBlock::null();
+    let parent_is_null = *parent_fat_pointer == FatPointerToTFC::null();
+    let child_is_null = *child_fat_pointer == FatPointerToTFC::null();
 
     // PERMANENT, from the block's own height: where BFT is bootstrapped from the chain it does
     // not exist at or below the activation height, so a pointer there can never resolve to a
@@ -1143,7 +1143,7 @@ pub fn admit_fat_pointer(
     }
 
     // Resolve the child pointer against the bft-chain. A non-null pointer we cannot resolve yet
-    // (its BFT block has not entered this node) is NOT a failure -- defer.
+    // (its TFC has not entered this node) is NOT a failure -- defer.
     let child_index = if child_is_null {
         None
     } else {
@@ -1153,9 +1153,9 @@ pub fn admit_fat_pointer(
         }
     };
 
-    // PERMANENT, from immutable data: a resolved BFT block carries its own
+    // PERMANENT, from immutable data: a resolved TFC carries its own
     // `do_not_include_until_bc_height`, and the PoW block carries its own height. Both are
-    // fixed, so a PoW block referencing a BFT block before that BFT block is allowed to be
+    // fixed, so a PoW block referencing a TFC before that TFC is allowed to be
     // included can never become valid later.
     // The block is read back when it is older than the ones held, as for a PoW block far below
     // the BFT tip. One that resolved and cannot be read defers, like one not here yet.
@@ -1174,7 +1174,7 @@ pub fn admit_fat_pointer(
     }
 
     // The PoW block this block's certificate finalizes -- the snapshot, i.e. the parent of the
-    // BFT block's deepest carried header. Placeholder entries from out-of-order BFT ingest carry
+    // TFC's deepest carried header. Placeholder entries from out-of-order BFT ingest carry
     // no headers and are never valid pointer targets, but guard rather than panic.
     let snapshot_hash = match &child_block {
         Some(child_block) if !child_block.headers.is_empty() => {
@@ -1194,12 +1194,12 @@ pub fn admit_fat_pointer(
         }
     };
 
-    // Ordering: the child must reference a BFT block at least as new as its parent's. A real
+    // Ordering: the child must reference a TFC at least as new as its parent's. A real
     // pointer ranks as `index + 1`; null ranks as 0 (kept strictly below any real pointer).
     //
     // Once BOTH pointers resolve, this is a PERMANENT fact: the bft-chain is append-only (each
     // decided block is written at the index equal to its own height, strictly in order, and a
-    // real block is never overwritten; finalized BFT blocks never revert). So a resolved
+    // real block is never overwritten; finalized TFCs never revert). So a resolved
     // pointer's index is fixed forever, and a genuine ordering violation can never become valid.
     let child_rank = child_index.map(|h| h + 1).unwrap_or(0);
     let parent_rank = parent_index.map(|h| h + 1).unwrap_or(0);
@@ -1219,7 +1219,7 @@ pub fn admit_fat_pointer(
         // block of work above it. Whether F is an ancestor of the carrier is a separate question
         // (the Last Final Snapshot rule); this check only bounds the depth.
         //
-        // PERMANENT once resolved, from immutable data: which PoW block a BFT block finalizes is
+        // PERMANENT once resolved, from immutable data: which PoW block a TFC finalizes is
         // fixed by its bytes, that block's height is fixed by its own coinbase, and so is the
         // height of the block carrying the pointer. An unresolved snapshot is not a failure --
         // this node has simply not seen that PoW block yet -- so it defers, exactly as an
@@ -1249,7 +1249,7 @@ pub fn admit_fat_pointer(
         // VARIABLE REWARD DISABLED: every block pays its staking share (see `Chain::push`).
         // // PoS issuance rides on this check because this is the one place that knows both facts it
         // // needs. A block pays only when it ADVANCES finality (its certificate is a different BFT
-        // // block than its parent's -- compared by the cert's identity, the BFT block hash, since
+        // // block than its parent's -- compared by the cert's identity, the TFC hash, since
         // // two honest nodes can carry different signature sets for the same decision) and does so
         // // PROMPTLY (`gap <= sigma + FINALITY_LIVENESS_ALLOWANCE`; the check above already put
         // // `gap >= sigma + 1`, so the payable window is exactly those few heights).
@@ -1299,13 +1299,13 @@ pub fn admit_fat_pointer(
 /// The fat pointer a block template at `proposed_pow_height` should carry, extending this node's
 /// best tip.
 ///
-/// Walks back from the tip to the highest BFT block this PoW height may carry: one whose
+/// Walks back from the tip to the highest TFC this PoW height may carry: one whose
 /// `do_not_include_until_bc_height` allows it, AND whose snapshot is deep enough to satisfy the
 /// sigma-confirmation rule admission enforces. The second condition belongs here as much as in
 /// admission: admission rejects a violation PERMANENTLY, so handing the miner a too-new
 /// certificate produces a block that can never be committed and is re-mined forever. Being one
 /// PoW block behind the proposer is enough to reach that state -- this node can hold a decided
-/// BFT block whose snapshot sits sigma below a tip it has not seen yet.
+/// TFC whose snapshot sits sigma below a tip it has not seen yet.
 ///
 /// Honest context selection (FINALITY.md §3.4) adds the third condition: the cited block's
 /// snapshot has to lie on the chain the template extends, or Last Final Snapshot rejects the
@@ -1320,7 +1320,7 @@ pub fn fat_pointer_for_template(
     params: &ZcashCrosslinkParameters,
     read_state: &ReadState,
     proposed_pow_height: BlockHeight64,
-) -> FatPointerToBftBlock {
+) -> FatPointerToTFC {
     let sigma = params.bc_confirmation_depth_sigma;
     let parent_hash = read_state.best_tip().map(|(_, hash)| hash);
     // Admission checks certificates from FeaturenetUpgrade2 on. A pointer handed out for a block
@@ -1359,12 +1359,12 @@ pub fn fat_pointer_for_template(
         }
     }
     if let Some(one_based_height) = suitable_one_based_height {
-        return fat_pointer_to_block_at_height(chain, one_based_height).unwrap_or_else(FatPointerToBftBlock::null);
+        return fat_pointer_to_block_at_height(chain, one_based_height).unwrap_or_else(FatPointerToTFC::null);
     }
     parent_hash
         .and_then(|parent_hash| read_state.any_chain_block_header(parent_hash.into()))
-        .map(|hdr| hdr.fat_pointer_to_bft_block.clone())
-        .unwrap_or_else(FatPointerToBftBlock::null)
+        .map(|hdr| hdr.fat_pointer_to_tfc.clone())
+        .unwrap_or_else(FatPointerToTFC::null)
 }
 
 /// How an imported decision is answered: `Ok` once stored, or why it was not. Tenderlink's own
@@ -1565,7 +1565,7 @@ pub(super) struct BftRunner {
     /// The height and certificate of the last fetched decision `fetch_window` found valid. A
     /// decision waiting for its snapshot is fed again on every PoW commit, and its signatures need
     /// checking only once there; the quorum check runs again before it is stored.
-    screened_certificate: Option<(BftHeight64, FatPointerToBftBlock)>,
+    screened_certificate: Option<(BftHeight64, FatPointerToTFC)>,
 }
 
 /// The BFT height after the last of `rounds`: where tenderlink starts when it is given them.
@@ -1627,7 +1627,7 @@ fn host_tip(engine_height: BftHeight64) -> Option<tenderlink::HostTip> {
 /// Hands the sync thread a decision as this node's tenderlink hands over one it reached (the test
 /// format's `BFT_PUSH_CANDIDATE`). Nothing answers it; what became of it shows in the decided chain
 /// and the published tip. False when there is no sync thread to take it.
-pub fn push_candidate(block: BftBlock, fat_pointer: FatPointerToBftBlock, proposal_sigs: Vec<TMSig>) -> bool {
+pub fn push_candidate(block: TFC, fat_pointer: FatPointerToTFC, proposal_sigs: Vec<TMSig>) -> bool {
     send_request(BftRequest::Decided { block, fat_pointer, proposal_sigs })
 }
 
@@ -1666,9 +1666,9 @@ fn apply_decision(
     chain: &mut BftChain,
     network: &Network,
     slashforks: &[SlashForkConfig],
-    block: BftBlock,
-    block_hash: BftBlockHash,
-    fat_pointer: FatPointerToBftBlock,
+    block: TFC,
+    block_hash: TFCHash,
+    fat_pointer: FatPointerToTFC,
     voted: Arc<VotingRoster>,
     stakes: Vec<RosterMember>,
     final_snapshot: Option<(Height, Hash)>,
@@ -1683,7 +1683,7 @@ fn apply_decision(
     assert_eq!(insert_i, chain.blocks.len(), "validate passed, so the block extends the tip");
     // The tip's hash is held, so linking is checked without hashing the previous block again.
     assert!(links_to_tip(chain, &block), "validate passed, so the block links to the tip");
-    assert!(insert_i == 0 || block.previous_block_hash() != BftBlockHash([0u8; 32]));
+    assert!(insert_i == 0 || block.previous_block_hash() != TFCHash([0u8; 32]));
     assert!(!block.headers.is_empty());
     assert_eq!(chain.voting_rosters.len(), insert_i, "voting_rosters is indexed like blocks");
     // Heights with the same voting roster share one entry.
@@ -1758,7 +1758,7 @@ fn next_voting(chain: &BftChain, network: &Network, slashforks: &[SlashForkConfi
 
 /// Whether `block`'s previous-block pointer names `chain`'s decided tip (the null pointer before
 /// genesis): what validation requires of every new decision, and replay of every stored one.
-fn links_to_tip(chain: &BftChain, block: &BftBlock) -> bool {
+fn links_to_tip(chain: &BftChain, block: &TFC) -> bool {
     block.previous_block_fat_ptr.points_at_block_hash() == chain.tip_block_hash()
 }
 
@@ -1804,14 +1804,14 @@ const ASSUME_ADMITTED_BEFORE_APPLY: () = ();
 
 /// The conflicting quorums reported most recently, newest last, with the other block's
 /// certificate, so each height and block is reported once, even when two of them alternate.
-static CONFLICTING_QUORUMS_REPORTED: Mutex<VecDeque<(ConflictingQuorum, FatPointerToBftBlock)>> = Mutex::new(VecDeque::new());
+static CONFLICTING_QUORUMS_REPORTED: Mutex<VecDeque<(ConflictingQuorum, FatPointerToTFC)>> = Mutex::new(VecDeque::new());
 
 /// When the known conflicting quorums were last reported, to report them again every
 /// `DROPPED_BFT_REPORT_INTERVAL` while any is known.
 static CONFLICTING_QUORUMS_LAST_REPORTED: Mutex<Option<std::time::Instant>> = Mutex::new(None);
 
 /// Publishes the known conflicting quorums in the recency status.
-fn publish_conflicts(reported: &VecDeque<(ConflictingQuorum, FatPointerToBftBlock)>) {
+fn publish_conflicts(reported: &VecDeque<(ConflictingQuorum, FatPointerToTFC)>) {
     let conflicts: Vec<ConflictingQuorum> = reported.iter().map(|(conflict, _)| conflict.clone()).collect();
     RECENCY_STATUS.send_modify(|status| status.conflicts = conflicts);
 }
@@ -1824,7 +1824,7 @@ const CONFLICTING_QUORUMS_REMEMBERED: usize = 16;
 /// keeps running: stopping it would let anyone holding finalizer keys from the past, which cost
 /// nothing once unbonded, stop BFT on every node that sees such a quorum. `how` says where the
 /// other quorum was seen.
-fn report_conflicting_quorum(height: BftHeight64, stored: BftBlockHash, certificate: &FatPointerToBftBlock, how: &str) {
+fn report_conflicting_quorum(height: BftHeight64, stored: TFCHash, certificate: &FatPointerToTFC, how: &str) {
     let other = certificate.points_at_block_hash();
     let mut reported = CONFLICTING_QUORUMS_REPORTED.lock().unwrap();
     if reported.iter().any(|(conflict, _)| (conflict.height, conflict.other) == (height, other)) {
@@ -1917,8 +1917,8 @@ fn write_tenderlink_wal(height: BftHeight64, record: Vec<u8>) -> bool {
 
 pub(super) struct ParkedDecision {
     source: Source,
-    block: BftBlock,
-    fat_pointer: FatPointerToBftBlock,
+    block: TFC,
+    fat_pointer: FatPointerToTFC,
     proposal_sigs: Vec<TMSig>,
     reply: Option<ImportReply>,
 }
@@ -1926,8 +1926,8 @@ pub(super) struct ParkedDecision {
 /// The genesis bootstrap decided, waiting to be stored (it may park on its snapshot) before
 /// tenderlink starts on it.
 struct PendingBootstrap {
-    genesis: BftBlock,
-    fat_pointer: FatPointerToBftBlock,
+    genesis: TFC,
+    fat_pointer: FatPointerToTFC,
 }
 
 impl BftRunner {
@@ -2011,7 +2011,7 @@ impl BftRunner {
     /// for it, since stopping would let anyone holding old finalizer keys stop BFT on every node
     /// (decisions table, 2026-11-19). `how` says where the other block was seen, for the report.
     /// The same block costs a hash; a conflict reported already is not verified again.
-    pub(super) fn check_decided_height(&self, block: &BftBlock, fat_pointer: &FatPointerToBftBlock, how: &str) -> DecidedCheck {
+    pub(super) fn check_decided_height(&self, block: &TFC, fat_pointer: &FatPointerToTFC, how: &str) -> DecidedCheck {
         let height = BftHeight64::from(block.height);
         let chain = BFT_CHAIN.read().unwrap();
         if height >= BftHeight64::from_index(chain.blocks.len()) {
@@ -2088,7 +2088,7 @@ impl BftRunner {
                 peer_fault: true,
             };
         }
-        let () = super::bft_sync::ASSUME_BFT_BLOCK_HAS_HEADERS;
+        let () = super::bft_sync::ASSUME_TFC_HAS_HEADERS;
         debug_assert!(!decision.block.headers.is_empty());
         match self.store_decision(Source::Fetched, &decision.block, &decision.fat_pointer, &decision.proposal_sigs, None, read_state, block_writer) {
             Ok(Stored::Decided | Stored::AlreadyDecided | Stored::Parked) => FeedOutcome::Fed,
@@ -2181,7 +2181,7 @@ impl BftRunner {
         next_voting(chain, &self.network, self.slashforks.rules())
     }
 
-    fn propose(&self, read_state: &ReadState) -> Option<BftBlock> {
+    fn propose(&self, read_state: &ReadState) -> Option<TFC> {
         if BFT_PAUSE.load(std::sync::atomic::Ordering::Relaxed) {
             return None;
         }
@@ -2195,11 +2195,11 @@ impl BftRunner {
         // `tip - sigma` is the `snapshot`: the block this proposal finalizes. The certificate
         // carries the sigma headers F+1 ..= tip, the confirmations above the snapshot, and the
         // highest carried header is the tip itself. The snapshot is not carried: it is named by
-        // `BftBlock::snapshot_block_hash()` (`parent(headers[0])`), and `find_block_headers`
+        // `TFC::snapshot_block_hash()` (`parent(headers[0])`), and `find_block_headers`
         // returns the headers starting AFTER its anchor, which is exactly the window above the
         // snapshot.
         //
-        // Guarding on the snapshot height keeps one BFT block per PoW block: the tip advancing
+        // Guarding on the snapshot height keeps one TFC per PoW block: the tip advancing
         // by one advances the snapshot by one, so each new PoW block is proposable at once.
         let finality_candidate_height = Height(tip_height.0 - sigma as u32);
 
@@ -2213,7 +2213,7 @@ impl BftRunner {
             .filter(|b| !b.headers.is_empty())
             .map(|b| Hash(b.snapshot_block_hash().0));
         // 0-based canonical height = the chain index this block will occupy. Serialization
-        // re-adds the legacy +1 for v1 blocks (see BftBlock::zcash_serialize).
+        // re-adds the legacy +1 for v1 blocks (see TFC::zcash_serialize).
         let bft_height = BftHeight64::from_index(chain.blocks.len());
         let fat_ptr = chain.fat_pointer_to_tip();
         // Parent (current tip) do_not_include, carried forward so the value never regresses.
@@ -2323,24 +2323,24 @@ impl BftRunner {
         // signatures are untouched), and `validate` caps every block at the latest version, so
         // it is >= any parent's.
         let Ok(block_height) = BftHeight::try_from(bft_height) else {
-            tracing::warn!("Unable to create BftBlock to propose: BFT height {bft_height} does not fit a block's u32 height");
+            tracing::warn!("Unable to create TFC to propose: BFT height {bft_height} does not fit a block's u32 height");
             return None;
         };
-        match BftBlock::new(params, BFT_BLOCK_VERSION_LATEST, block_height, fat_ptr, headers, scheduled_slashforks, do_not_include) {
+        match TFC::new(params, TFC_VERSION_LATEST, block_height, fat_ptr, headers, scheduled_slashforks, do_not_include) {
             Ok(block) => Some(block),
             Err(e) => {
-                tracing::warn!("Unable to create BftBlock to propose, Error={:?}", e);
+                tracing::warn!("Unable to create TFC to propose, Error={:?}", e);
                 None
             }
         }
     }
 
-    fn validate(&self, chain: &BftChain, read_state: &ReadState, new_block: &BftBlock) -> (TMStatus, TMStatusReason) {
+    fn validate(&self, chain: &BftChain, read_state: &ReadState, new_block: &TFC) -> (TMStatus, TMStatusReason) {
         self.validate_with_hash(chain, read_state, new_block, new_block.blake3_hash())
     }
 
     /// `validate`, for a caller that already has the block's hash: hashing re-serializes it.
-    fn validate_with_hash(&self, chain: &BftChain, read_state: &ReadState, new_block: &BftBlock, new_block_hash: BftBlockHash) -> (TMStatus, TMStatusReason) {
+    fn validate_with_hash(&self, chain: &BftChain, read_state: &ReadState, new_block: &TFC, new_block_hash: TFCHash) -> (TMStatus, TMStatusReason) {
         let fail = (TMStatus::Fail, TMStatusReason::None);
 
         // A block already decided at its height is valid there. Tenderlink asks this while it
@@ -2385,7 +2385,7 @@ impl BftRunner {
         // occupy the next index -- which is its canonical 0-based height.
         let bft_height = BftHeight64::from_index(chain.blocks.len());
         if BftHeight64::from(new_block.height) != bft_height {
-            tracing::warn!("BFT block height {} does not match its chain position {}", new_block.height, bft_height);
+            tracing::warn!("TFC height {} does not match its chain position {}", new_block.height, bft_height);
             return fail;
         }
 
@@ -2400,7 +2400,7 @@ impl BftRunner {
                     .get(parent_height.index())
                     .expect("voting_rosters is indexed like blocks, and the parent is decided");
                 if !certificate_is_valid(&new_block.previous_block_fat_ptr, parent_height, parent_voting) {
-                    tracing::warn!("BFT block at height {} carries a previous-block pointer that is not a valid certificate", bft_height);
+                    tracing::warn!("TFC at height {} carries a previous-block pointer that is not a valid certificate", bft_height);
                     return fail;
                 }
             }
@@ -2413,14 +2413,14 @@ impl BftRunner {
         // Version must be monotonic non-decreasing along the chain. (All v1 blocks share
         // version 1, so this holds trivially for existing history.)
         if new_block.version < parent_version {
-            tracing::warn!("BFT block version {} is below its parent's version {}", new_block.version, parent_version);
+            tracing::warn!("TFC version {} is below its parent's version {}", new_block.version, parent_version);
             return fail;
         }
 
         // Without this cap one proposer could get a block above the version honest nodes
         // propose decided, after which every honest proposal fails the check above.
-        if new_block.version > BFT_BLOCK_VERSION_LATEST {
-            tracing::warn!("BFT block version {} is above the latest known version {}", new_block.version, BFT_BLOCK_VERSION_LATEST);
+        if new_block.version > TFC_VERSION_LATEST {
+            tracing::warn!("TFC version {} is above the latest known version {}", new_block.version, TFC_VERSION_LATEST);
             return fail;
         }
 
@@ -2453,7 +2453,7 @@ impl BftRunner {
                     .all(|(carried, scheduled)| serialize(carried) == serialize(scheduled));
             if !proposal_matches {
                 tracing::warn!(
-                    "BFT block at height {} must carry exactly the {} scheduled slashfork(s) byte-for-byte in schedule order, but does not",
+                    "TFC at height {} must carry exactly the {} scheduled slashfork(s) byte-for-byte in schedule order, but does not",
                     bft_height, scheduled_slashforks.len(),
                 );
                 return fail;
@@ -2487,7 +2487,7 @@ impl BftRunner {
         // for existing history.)
         if scheduled_slashforks.is_empty() && new_block.do_not_include_until_bc_height != parent_do_not_include {
             tracing::warn!(
-                "BFT block do_not_include_until_bc_height {} differs from its parent's {} with no slashfork scheduled",
+                "TFC do_not_include_until_bc_height {} differs from its parent's {} with no slashfork scheduled",
                 new_block.do_not_include_until_bc_height, parent_do_not_include,
             );
             return fail;
@@ -2507,7 +2507,7 @@ impl BftRunner {
         let sigma = self.params.bc_confirmation_depth_sigma as usize;
         if new_block.headers.len() != sigma {
             tracing::warn!(
-                "BFT block carries {} headers; Tail Confirmation requires exactly sigma = {}",
+                "TFC carries {} headers; Tail Confirmation requires exactly sigma = {}",
                 new_block.headers.len(), sigma,
             );
             return fail;
@@ -2516,7 +2516,7 @@ impl BftRunner {
             let expected = BlockHash::from_header_data(&new_block.headers[i - 1]);
             if new_block.headers[i].prev_block != expected {
                 tracing::warn!(
-                    "BFT block header {} does not follow header {}: its previous-block hash is {}, not {}",
+                    "TFC header {} does not follow header {}: its previous-block hash is {}, not {}",
                     i, i - 1, new_block.headers[i].prev_block, expected,
                 );
                 return fail;
@@ -2535,7 +2535,7 @@ impl BftRunner {
         let network = read_state.network();
         for (i, header) in new_block.headers.iter().enumerate() {
             if let Err(reason) = header_pow_is_valid(header, network) {
-                tracing::warn!("BFT block header {i} fails proof of work: {reason}");
+                tracing::warn!("TFC header {i} fails proof of work: {reason}");
                 return fail;
             }
         }
@@ -2550,7 +2550,7 @@ impl BftRunner {
         for (i, header) in new_block.headers.iter().enumerate() {
             let height = Height(snapshot.height.0 + 1 + i as u32);
             if let Err(reason) = header_meets_filter_at(header, network, height) {
-                tracing::warn!("BFT block header {i} fails proof of work: {reason}");
+                tracing::warn!("TFC header {i} fails proof of work: {reason}");
                 return fail;
             }
         }
@@ -2563,7 +2563,7 @@ impl BftRunner {
                 if let Err(reason) =
                     carried_headers_meet_required_difficulty(read_state, new_final_hash, snapshot.height, &new_block.headers)
                 {
-                    tracing::warn!("BFT block fails Tail Confirmation: {reason}");
+                    tracing::warn!("TFC fails Tail Confirmation: {reason}");
                     return fail;
                 }
             }
@@ -2577,7 +2577,7 @@ impl BftRunner {
                     Some(true) => {}
                     Some(false) => {
                         tracing::warn!(
-                            "BFT block violates Linearity: its snapshot {} does not extend its parent's snapshot {}",
+                            "TFC violates Linearity: its snapshot {} does not extend its parent's snapshot {}",
                             new_final_hash, parent_snapshot_hash,
                         );
                         return fail;
@@ -2608,14 +2608,14 @@ impl BftRunner {
     fn store_decision(
         &mut self,
         source: Source,
-        block: &BftBlock,
-        fat_pointer: &FatPointerToBftBlock,
+        block: &TFC,
+        fat_pointer: &FatPointerToTFC,
         proposal_sigs: &[TMSig],
         reply: Option<ImportReply>,
         read_state: &ReadState,
         block_writer: &mut WriteBlockWorkerTask,
     ) -> Result<Stored, Refusal> {
-        let admitted: Result<(BftBlockHash, Arc<VotingRoster>, Vec<TMSig>), Refusal> = 'admit: {
+        let admitted: Result<(TFCHash, Arc<VotingRoster>, Vec<TMSig>), Refusal> = 'admit: {
             if bft_is_dropped() {
                 break 'admit Err(Refusal::not_yet("BFT is dropped on this node".to_string()));
             }
@@ -2723,7 +2723,7 @@ impl BftRunner {
             // A decision at the next height is final already and waits only for its snapshot;
             // storing another one there would fork the chain under it.
             if does(CHECK_PARKED) && self.parked_decision.is_some() {
-                break 'admit Err(Refusal::not_yet("a decided BFT block is waiting for its snapshot".to_string()));
+                break 'admit Err(Refusal::not_yet("a decided TFC is waiting for its snapshot".to_string()));
             }
             // Judged by our bootstrap config, so not the sender's fault.
             if does(CHECK_GENESIS_NOT_FETCHED) && height == BftHeight64(0) && !self.fetches_genesis() {
@@ -2793,9 +2793,9 @@ impl BftRunner {
                     TMStatus::Indeterminate if does(PARK_UNSETTLED) => {
                         // Its height is published while it is parked, so a retry says so quietly.
                         if *PARKED_DECISION_HEIGHT.lock().unwrap() == Some(height) {
-                            tracing::debug!("decided BFT block {} at height {} is still parked: {reason:?}", block_hash, block.height);
+                            tracing::debug!("decided TFC {} at height {} is still parked: {reason:?}", block_hash, block.height);
                         } else {
-                            tracing::warn!("parking decided BFT block {} at height {}: {reason:?}", block_hash, block.height);
+                            tracing::warn!("parking decided TFC {} at height {}: {reason:?}", block_hash, block.height);
                         }
                         if let TMStatusReason::NeedsBlock { hash } = &reason {
                             // The proposal holds a decision's worth of precommits, so the block it
@@ -2824,7 +2824,7 @@ impl BftRunner {
                         if does(REPORT_REFUSED_RULES) {
                             metrics::counter!("state.crosslink.bft_own_decisions_refused").increment(1);
                             tracing::error!(
-                                "crosslink: this node's tenderlink decided BFT block {} at height {}, which now fails this \
+                                "crosslink: this node's tenderlink decided TFC {} at height {}, which now fails this \
                                  node's block rules ({reason:?}). It is not stored; tenderlink waits until that height is \
                                  decided from peers.",
                                 block_hash, block.height,
@@ -2893,7 +2893,7 @@ impl BftRunner {
                 let Some(proposer_i) = proposer_i else {
                     break 'admit Err(Refusal::refused(format!("BFT height {height} has no proposer: its roster has no stake")));
                 };
-                let value = block.zcash_serialize_to_vec().expect("a BFT block serializes");
+                let value = block.zcash_serialize_to_vec().expect("a TFC serializes");
                 let chunks_n = tenderlink::proposal_chunks_n(value.len());
                 if proposal_sigs.len() != chunks_n {
                     break 'admit Err(Refusal::refused(format!(
@@ -2931,7 +2931,7 @@ impl BftRunner {
         };
 
         // The `snapshot`: the parent of the deepest carried header, i.e. the block being
-        // finalized. See `BftBlock::snapshot_block_hash`. The stakes the next height votes with
+        // finalized. See `TFC::snapshot_block_hash`. The stakes the next height votes with
         // are the stake there (FINALITY.md §7), from the non-finalized state that holds it, or
         // from the finalized database once `fin` or the depth commit has moved it there. Both are
         // read before the chain lock, so the decision becomes visible in one step.
@@ -2986,7 +2986,7 @@ impl BftRunner {
             return Ok(Stored::Decided);
         }
         tracing::info!(
-            "Successfully decided BFT block at height {} finalizing {}",
+            "Successfully decided TFC at height {} finalizing {}",
             block.height, tip.final_snapshot.map_or_else(|| "nothing".to_string(), |(_, hash)| hash.to_string()),
         );
         if let Some(reply) = reply {
@@ -3140,13 +3140,13 @@ impl BftRunner {
     /// None until the chain has the headers (the caller only asks once the tip is at or past the
     /// activation height, where h1 is finalized-by-depth, so the headers are the same on every
     /// node).
-    fn build_bootstrap_genesis(&self, read_state: &ReadState) -> Option<(BftBlock, FatPointerToBftBlock)> {
+    fn build_bootstrap_genesis(&self, read_state: &ReadState) -> Option<(TFC, FatPointerToTFC)> {
         let params = &self.params;
         let BftBootstrap::FromChain { roster_height, .. } = params.bootstrap else {
             return None;
         };
         // h1 is the snapshot, so the carried headers are the sigma blocks above it:
-        // h1+1 ..= h1+sigma (see BftBlock).
+        // h1+1 ..= h1+sigma (see TFC).
         let mut headers: Vec<BcBlockHeader> = Vec::with_capacity(params.bc_confirmation_depth_sigma as usize);
         for h in roster_height + 1..=roster_height + params.bc_confirmation_depth_sigma as u32 {
             let (header, ..) = read_state.block_header(Height(h).into())?;
@@ -3160,14 +3160,14 @@ impl BftRunner {
             .cloned()
             .collect();
         let do_not_include = scheduled_slashforks.last().map_or(BlockHeight64(0), |last| last.pow_activation_height);
-        let block = match BftBlock::new(params, BFT_BLOCK_VERSION_LATEST, BftHeight(0), FatPointerToBftBlock::null(), headers, scheduled_slashforks, do_not_include) {
+        let block = match TFC::new(params, TFC_VERSION_LATEST, BftHeight(0), FatPointerToTFC::null(), headers, scheduled_slashforks, do_not_include) {
             Ok(block) => block,
             Err(e) => {
-                tracing::error!("Unable to build the bootstrap genesis BFT block: {:?}", e);
+                tracing::error!("Unable to build the bootstrap genesis TFC: {:?}", e);
                 return None;
             }
         };
-        let fat_pointer = FatPointerToBftBlock::from_parts(block.blake3_hash(), BftHeight64(0), 0, &[]);
+        let fat_pointer = FatPointerToTFC::from_parts(block.blake3_hash(), BftHeight64(0), 0, &[]);
         Some((block, fat_pointer))
     }
 
@@ -3308,10 +3308,10 @@ impl BftRunner {
                 })
             })),
             tenderlink::ClosureToValidateProposedBlock(Arc::new(move |block| {
-                let parsed = bft_block_from_canonical_bytes(&block.0);
+                let parsed = tfc_from_canonical_bytes(&block.0);
                 Box::pin(async move {
                     let Some(block) = parsed else {
-                        tracing::error!("Tenderlink payload is not a canonically encoded BFT block.");
+                        tracing::error!("Tenderlink payload is not a canonically encoded TFC.");
                         return (TMStatus::Fail, TMStatusReason::None);
                     };
                     let (reply, rx) = tokio::sync::oneshot::channel();
@@ -3323,7 +3323,7 @@ impl BftRunner {
             })),
             tenderlink::ClosureToPushDecidedBlock(Arc::new(move |block, fat_pointer, proposal_sigs| {
                 Box::pin(async move {
-                    let block = BftBlock::zcash_deserialize(&block.0[..]).unwrap();
+                    let block = TFC::zcash_deserialize(&block.0[..]).unwrap();
                     let height = BftHeight64::from(block.height);
                     // Subscribed before the hand-off, so the tip it leads to is not missed.
                     let mut tips = DECIDED_TIP.subscribe();
@@ -3447,7 +3447,7 @@ fn recency_status_from(bft_state: &TMState, bft_key_address_map: &BftAddressMap)
 mod tests {
     use super::*;
 
-    fn test_block(version: u32) -> BftBlock {
+    fn test_block(version: u32) -> TFC {
         let header = BcBlockHeader {
             version: 4,
             prev_block: BlockHash([1; 32]),
@@ -3457,12 +3457,12 @@ mod tests {
             bits: 5,
             nonce: [6; 32],
             solution: vec![7; 1344],
-            fat_pointer_to_bft_block: FatPointerToBftBlock::null(),
+            fat_pointer_to_tfc: FatPointerToTFC::null(),
         };
-        BftBlock {
+        TFC {
             version,
             height: BftHeight(9),
-            previous_block_fat_ptr: FatPointerToBftBlock::null(),
+            previous_block_fat_ptr: FatPointerToTFC::null(),
             headers: vec![header; 3],
             slashforks: Vec::new(),
             do_not_include_until_bc_height: if version >= 2 { BlockHeight64(11) } else { BlockHeight64(0) },
@@ -3491,13 +3491,13 @@ mod tests {
             (vec![member(3, 30), member(5, 50)], final_at(55)),
         ];
         let mut chain = BftChain::new();
-        let mut previous = FatPointerToBftBlock::null();
+        let mut previous = FatPointerToTFC::null();
         for (height, (stakes, final_snapshot)) in steps.into_iter().enumerate() {
             let mut block = test_block(2);
             block.height = BftHeight(height as u32);
             block.previous_block_fat_ptr = previous;
             let block_hash = block.blake3_hash();
-            let fat_pointer = FatPointerToBftBlock::from_parts(block_hash, BftHeight64(height as u64), 0, &[]);
+            let fat_pointer = FatPointerToTFC::from_parts(block_hash, BftHeight64(height as u64), 0, &[]);
             previous = fat_pointer.clone();
             let voted = next_voting(&chain, &network, slashforks);
             apply_decision(&mut chain, &network, slashforks, block, block_hash, fat_pointer, voted, stakes, final_snapshot);
@@ -3541,7 +3541,7 @@ mod tests {
     fn held_blocks_keep_the_newest_and_the_heights_of_the_whole_chain() {
         let mut blocks = HeldBlocks::new();
         assert!(blocks.is_empty() && blocks.last().is_none() && blocks.get(0).is_none());
-        let decided_n = BFT_BLOCKS_HELD + 3;
+        let decided_n = TFCS_HELD + 3;
         for height in 0..decided_n {
             // The version stands in for the height, to tell the blocks apart.
             blocks.push(test_block(height as u32));
@@ -3549,7 +3549,7 @@ mod tests {
             assert_eq!(blocks.last().map(|block| block.version), Some(height as u32));
         }
         assert_eq!(blocks.base(), 3);
-        assert_eq!(blocks.held().count(), BFT_BLOCKS_HELD);
+        assert_eq!(blocks.held().count(), TFCS_HELD);
         assert!(blocks.get(0).is_none() && blocks.get(2).is_none(), "below the held blocks");
         assert!(blocks.get(decided_n).is_none(), "past the tip");
         for height in [3, 4, decided_n - 1] {
@@ -3560,18 +3560,18 @@ mod tests {
     }
 
     #[test]
-    fn only_the_canonical_encoding_of_a_bft_block_is_accepted() {
+    fn only_the_canonical_encoding_of_a_tfc_is_accepted() {
         for version in [1, 2] {
             let block = test_block(version);
             let bytes = block.zcash_serialize_to_vec().unwrap();
-            assert_eq!(bft_block_from_canonical_bytes(&bytes), Some(block.clone()));
+            assert_eq!(tfc_from_canonical_bytes(&bytes), Some(block.clone()));
 
             let mut trailing = bytes.clone();
             trailing.push(0);
-            assert_eq!(BftBlock::zcash_deserialize(&trailing[..]).unwrap(), block);
-            assert_eq!(bft_block_from_canonical_bytes(&trailing), None);
+            assert_eq!(TFC::zcash_deserialize(&trailing[..]).unwrap(), block);
+            assert_eq!(tfc_from_canonical_bytes(&trailing), None);
 
-            assert_eq!(bft_block_from_canonical_bytes(&bytes[..bytes.len() - 1]), None);
+            assert_eq!(tfc_from_canonical_bytes(&bytes[..bytes.len() - 1]), None);
         }
     }
 
@@ -3600,7 +3600,7 @@ mod tests {
 
     /// A certificate over the 44-byte `template`, signed by `signers` (indices into `keys`, in the
     /// order given) under `namespace`.
-    fn certificate(template: [u8; 44], keys: &[ed25519_zebra::SigningKey], signers: &[usize], namespace: &VoteNamespace) -> FatPointerToBftBlock {
+    fn certificate(template: [u8; 44], keys: &[ed25519_zebra::SigningKey], signers: &[usize], namespace: &VoteNamespace) -> FatPointerToTFC {
         let signatures = signers
             .iter()
             .map(|&i| {
@@ -3613,7 +3613,7 @@ mod tests {
                 zcash_primitives::bft::FatPointerSignature { pub_key, vote_signature: <[u8; 64]>::from(keys[i].sign(&signed)) }
             })
             .collect();
-        FatPointerToBftBlock { vote_for_block_without_finalizer_public_key: template, signatures }
+        FatPointerToTFC { vote_for_block_without_finalizer_public_key: template, signatures }
     }
 
     fn template(height: u64, round_bits: u32) -> [u8; 44] {
@@ -3663,7 +3663,7 @@ mod tests {
         let block = test_block(2);
         let height = BftHeight64::from(block.height);
         let value = block.zcash_serialize_to_vec().unwrap();
-        let sign = |fat_pointer: &FatPointerToBftBlock, round: u32, valid_round: i64| {
+        let sign = |fat_pointer: &FatPointerToTFC, round: u32, valid_round: i64| {
             let value_id = tenderlink::ValueId::from(fat_pointer.points_at_block_hash());
             let proposer = tenderlink::proposer_index(&HashKeys::default(), &voting.roster, 4, height, round).unwrap();
             tenderlink::proposal_chunk_sigs(&keys[proposer], &value, value_id, height, round, valid_round, &voting.vote_namespace)
@@ -3703,7 +3703,7 @@ mod tests {
         let mut other_round = certificate(good, &keys, &[0, 1, 2], &namespace);
         other_round.vote_for_block_without_finalizer_public_key[40] ^= 1;
 
-        let cases: [(&str, FatPointerToBftBlock); 10] = [
+        let cases: [(&str, FatPointerToTFC); 10] = [
             ("no signatures", certificate(good, &keys, &[], &namespace)),
             ("a signer outside the roster", with_stranger),
             ("a duplicate signer", certificate(good, &keys, &[0, 1, 1, 2], &namespace)),
@@ -3750,9 +3750,9 @@ mod tests {
     #[test]
     fn certificate_is_valid_takes_only_an_empty_round_0_certificate_from_the_nil_roster() {
         let nil = VotingRoster { roster: Vec::new(), vote_namespace: VoteNamespace::NIL, strict_quorum: false };
-        let genesis = FatPointerToBftBlock::from_parts(BftBlockHash([7; 32]), BftHeight64(0), 0, &[]);
+        let genesis = FatPointerToTFC::from_parts(TFCHash([7; 32]), BftHeight64(0), 0, &[]);
         assert!(certificate_is_valid(&genesis, BftHeight64(0), &nil));
-        assert!(!certificate_is_valid(&FatPointerToBftBlock::from_parts(BftBlockHash([7; 32]), BftHeight64(0), 1, &[]), BftHeight64(0), &nil));
+        assert!(!certificate_is_valid(&FatPointerToTFC::from_parts(TFCHash([7; 32]), BftHeight64(0), 1, &[]), BftHeight64(0), &nil));
         let (keys, _) = four_finalizers(false, VoteNamespace::NIL);
         assert!(!certificate_is_valid(&certificate(template(0, 0x8000_0000), &keys, &[0], &VoteNamespace::NIL), BftHeight64(0), &nil));
     }
@@ -3829,7 +3829,7 @@ mod tests {
             difficulty_threshold,
             nonce: zebra_chain::fmt::HexDebug([0; 32]),
             solution: zebra_chain::work::equihash::Solution::for_proposal(),
-            fat_pointer_to_bft_block: FatPointerToBftBlock::null(),
+            fat_pointer_to_tfc: FatPointerToTFC::null(),
         }
     }
 

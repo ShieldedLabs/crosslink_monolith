@@ -19,7 +19,7 @@
 use std::collections::HashMap;
 
 use zebra_chain::{
-    block::{FatPointerToBftBlock, Hash, Height},
+    block::{FatPointerToTFC, Hash, Height},
     parameters::NetworkUpgrade,
 };
 use zebra_state::new_network::bft::{certificate_is_valid, namespace_for_bft_height, roster_for_bft_height, VotingRoster};
@@ -27,7 +27,7 @@ use zcash_primitives::bft::{BftHeight, BftHeight64, BlockHeight64, VoteNamespace
 use zebrad::config::ZebradConfig;
 
 /// Why `certificate_is_valid` refused a pointer, by the same steps it takes.
-fn certificate_defect(fat_pointer: &FatPointerToBftBlock, bft_height: u64, voting: &VotingRoster) -> String {
+fn certificate_defect(fat_pointer: &FatPointerToTFC, bft_height: u64, voting: &VotingRoster) -> String {
     let vote = fat_pointer.get_vote_template();
     if vote.height != BftHeight64(bft_height) {
         return format!("template height {} is not {bft_height}", vote.height);
@@ -129,7 +129,7 @@ fn scan_bft_history_against_featurenet_upgrade_2_rules() {
     let mut prev_finalized_bc_height: Option<Height> = None;
     let mut voting_rosters: Vec<VotingRoster> = Vec::new();
     let mut hash_to_height: HashMap<_, u64> = HashMap::new();
-    let mut fat_pointer_to_tip = FatPointerToBftBlock::null();
+    let mut fat_pointer_to_tip = FatPointerToTFC::null();
     let mut parent_do_not_include = BlockHeight64(0);
     let mut parent_version: u32 = 0;
     let mut first_strict: Option<u64> = None;
@@ -268,15 +268,15 @@ fn scan_bft_history_against_featurenet_upgrade_2_rules() {
                 failures.push("pow-missing", format!("PoW {pow_height}: no block in the finalized state"));
                 continue;
             };
-            let pointer = &pow_block.header.fat_pointer_to_bft_block;
-            if *pointer == FatPointerToBftBlock::null() {
+            let pointer = &pow_block.header.fat_pointer_to_tfc;
+            if *pointer == FatPointerToTFC::null() {
                 failures.push("pow-null", format!("PoW {pow_height}: null pointer"));
                 continue;
             }
             let Some(&bft_height) = hash_to_height.get(&pointer.points_at_block_hash()) else {
                 pow_unresolved += 1;
                 if pow_unresolved <= 5 {
-                    println!("PoW {pow_height}: cites a BFT block not in the scanned chain");
+                    println!("PoW {pow_height}: cites a TFC not in the scanned chain");
                 }
                 continue;
             };
@@ -293,7 +293,7 @@ fn scan_bft_history_against_featurenet_upgrade_2_rules() {
             }
         }
     }
-    println!("PoW blocks from FeaturenetUpgrade2 checked: {pow_checked}, citing BFT blocks beyond the scan: {pow_unresolved}");
+    println!("PoW blocks from FeaturenetUpgrade2 checked: {pow_checked}, citing TFCs beyond the scan: {pow_unresolved}");
 
     println!("\nSUMMARY");
     for kind in ["pointer-hash", "certificate", "previous-pointer", "version", "slashforks", "do-not-include", "pow-missing", "pow-null", "pow-certificate"] {

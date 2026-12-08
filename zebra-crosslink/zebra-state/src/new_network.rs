@@ -1047,7 +1047,7 @@ fn feed_ready_decisions(
 enum CommitHead {
     Committed,
     ParentMissing,
-    /// `admit_fat_pointer` could not resolve the BFT block the PoW block cites.
+    /// `admit_fat_pointer` could not resolve the TFC the PoW block cites.
     BftGate,
     DeferredOther,
     Failed,
@@ -1147,7 +1147,7 @@ const MAX_BANDWIDTH_BYTES_PER_RES: usize = MAX_BANDWIDTH_BYTES_PER_MS * PEER_RES
 const MAX_BANDWIDTH_BLOCKS_PER_RES: usize = 2 * (MAX_BANDWIDTH_BYTES_PER_RES / zebra_chain::block::MAX_BLOCK_BYTES as usize);
 /// The share of that budget by-hash requests for BFT may hold. Honest validation needs a handful
 /// of hashes, so this binds only when proposals name blocks that do not exist.
-const MAX_BFT_BLOCKS_PER_RES: usize = MAX_BANDWIDTH_BLOCKS_PER_RES / 4;
+const MAX_TFCS_PER_RES: usize = MAX_BANDWIDTH_BLOCKS_PER_RES / 4;
 
 
 // use crate::crosslink::TFLServiceRequest;
@@ -3142,7 +3142,7 @@ pub fn sync(
             let mut active_block_dls = 0;
             // By-hash requests for BFT, counted apart: they are capped at a share of the budget,
             // so hashes named in proposals can never crowd out near-tip sync.
-            let mut bft_block_dls = 0;
+            let mut tfc_dls = 0;
             let mut requests_by_hash: HashMap<Hash, usize> = HashMap::new();
             let mut requests_by_height: HashMap<u32, usize> = HashMap::new();
             const MAX_REQUEST_DUPLICATES_N: usize = 2; // TODO: reconsider @Prod
@@ -3163,7 +3163,7 @@ pub fn sync(
                         } else if hash_or_0 != block::Hash([0; 32]) {
                             requests_by_hash.entry(hash_or_0).and_modify(|c| *c += 1).or_insert(1);
                             if height == u32::MAX {
-                                bft_block_dls += 1;
+                                tfc_dls += 1;
                             }
                             let is_probe = !checkpoint_committed_locally && checkpoint.is_some_and(|cp| cp.height == height && cp.hash == hash_or_0);
                             if !is_probe { active_block_dls += 1; }
@@ -3233,7 +3233,7 @@ pub fn sync(
                 // peers directly; waiting for a hash to reappear in a moving STATUS window can
                 // deadlock BFT validation and every PoW block whose fat pointer names it.
                 for &hash in &missing_bft_pow_blocks {
-                    if active_block_dls >= MAX_BANDWIDTH_BLOCKS_PER_RES || bft_block_dls >= MAX_BFT_BLOCKS_PER_RES {
+                    if active_block_dls >= MAX_BANDWIDTH_BLOCKS_PER_RES || tfc_dls >= MAX_TFCS_PER_RES {
                         break;
                     }
                     let dups = requests_by_hash.entry(hash).or_insert(0);
@@ -3251,7 +3251,7 @@ pub fn sync(
                     {
                         tracing::debug!("Requesting PoW block {hash} needed by BFT validation from peer {connection_key:?}");
                         active_block_dls += 1;
-                        bft_block_dls += 1;
+                        tfc_dls += 1;
                         *dups += 1;
                     }
                 }
@@ -4519,21 +4519,21 @@ pub fn sync(
                     Ok(cheap) => {
                         // Crosslink fat-pointer gate, mirroring the state service's version
                         // (:CrosslinkGate in service.rs). Three-way:
-                        //   None        -> the parent's pointer or the referenced BFT block is
+                        //   None        -> the parent's pointer or the referenced TFC is
                         //                  not resolvable yet. Reversible, but per the agreed
                         //                  policy we fail rather than defer: an internal retry
                         //                  queue is unbounded in time, and the network layer
                         //                  re-offers the block anyway.
                         //   Some(false) -> permanently invalid.
                         //   Some(true)  -> proceed.
-                        let child_fat_pointer = block_arc.header.fat_pointer_to_bft_block.clone();
+                        let child_fat_pointer = block_arc.header.fat_pointer_to_tfc.clone();
                         let parent_fat_pointer = read_state
                             .any_chain_block_header(parent_hash.into())
-                            .map(|hdr| hdr.fat_pointer_to_bft_block.clone());
+                            .map(|hdr| hdr.fat_pointer_to_tfc.clone());
 
                         // Signatures dominate the Display form and never matter for "why is this
                         // stuck" -- hash + ovd + count is enough to identify the pointer.
-                        let fp_brief = |fp: &zcash_primitives::bft::FatPointerToBftBlock| {
+                        let fp_brief = |fp: &zcash_primitives::bft::FatPointerToTFC| {
                             let v = &fp.vote_for_block_without_finalizer_public_key;
                             format!("{{hash:{} ovd:{} sigs:{}}}", hex::encode(&v[0..32]), hex::encode(&v[32..]), fp.signatures.len())
                         };
@@ -4562,7 +4562,7 @@ pub fn sync(
                         // by construction. Accepting the redundant traffic until then: it costs
                         // apparent sync speed but keeps this path simple.
                         match gate {
-                            // Reversible: the BFT block has not arrived. Hold the block and
+                            // Reversible: the TFC has not arrived. Hold the block and
                             // re-check next tick rather than dropping and re-downloading it.
                             None => Err(("crosslink", BlockVerifyError { msg: defer_msg, misbehavior_score: 0 }, true)),
                             // Permanent, per the gate's own documentation. Drop it.

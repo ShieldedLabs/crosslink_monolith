@@ -108,7 +108,8 @@ pub struct Header {
     pub solution: Solution,
 
     /// Crosslink fat pointer to PoS block.
-    pub fat_pointer_to_bft_block: bft::FatPointerToBftBlock,
+    #[serde(rename = "fat_pointer_to_bft_block")]
+    pub fat_pointer_to_tfc: bft::FatPointerToTFC,
     // A command string used during development.
     // pub temp_command_buf: CommandBuf2,
 }
@@ -233,7 +234,7 @@ pub struct CountedHeader {
     pub header: Arc<Header>,
 }
 
-/// An upper bound on the serialized size of the Crosslink [`bft::FatPointerToBftBlock`]
+/// An upper bound on the serialized size of the Crosslink [`bft::FatPointerToTFC`]
 /// carried in every block header.
 ///
 /// Unlike every other header field, the fat pointer is *not* fixed-size: it is a 44-byte

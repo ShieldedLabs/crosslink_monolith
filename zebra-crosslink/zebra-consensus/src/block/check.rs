@@ -161,7 +161,7 @@ pub fn equihash_solution_is_valid(header: &Header) -> Result<(), equihash::Error
 /// every height.
 pub fn fat_pointer_fits_active_roster(header: &Header, network: &Network, hash: &Hash) -> Result<(), BlockError> {
     let params = network.crosslink_parameters();
-    let fat_pointer = &header.fat_pointer_to_bft_block;
+    let fat_pointer = &header.fat_pointer_to_tfc;
     if fat_pointer.fits_active_roster(&params) {
         Ok(())
     } else {

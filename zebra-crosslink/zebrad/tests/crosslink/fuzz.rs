@@ -1286,23 +1286,23 @@ struct BftFuzz {
     pow: Vec<Arc<Block>>,
     /// The decided chain's length, and its tip's certificate, version and first header's index.
     decided: u32,
-    tip_ptr: FatPointerToBftBlock,
+    tip_ptr: FatPointerToTFC,
     tip_version: u32,
     tip_from: usize,
 }
 
-/// The BFT block at `height` on `parent` carrying `headers`, at `version` and `do_not_include`, with
+/// The TFC at `height` on `parent` carrying `headers`, at `version` and `do_not_include`, with
 /// SUPPLIED_FINALIZER's certificate; the genesis's is empty.
-fn bft_fuzz_block(parent: &FatPointerToBftBlock, height: u32, headers: &[Arc<Block>], version: u32, do_not_include: u64) -> BftBlockAndFatPointerToItWrap {
+fn bft_fuzz_block(parent: &FatPointerToTFC, height: u32, headers: &[Arc<Block>], version: u32, do_not_include: u64) -> TFCAndFatPointerToItWrap {
     let mut block = create_pos_and_ptr_to_finalize_pow_at_round(height, parent.clone(), headers, 1, &[]).0.block;
     block.version = version;
     block.do_not_include_until_bc_height = BlockHeight64(do_not_include);
     if height == 0 {
-        return BftBlockAndFatPointerToItWrap(BftBlockAndFatPointerToIt::from_parts(block, BftHeight64(0), 1, &[]));
+        return TFCAndFatPointerToItWrap(TFCAndFatPointerToIt::from_parts(block, BftHeight64(0), 1, &[]));
     }
     let seed = synthetic_finalizer_seed(SUPPLIED_FINALIZER);
     let fat_ptr = signed_fat_pointer(&block, u64::from(height), 1, &[seed.as_bytes()], &VoteNamespace::NIL);
-    BftBlockAndFatPointerToItWrap(BftBlockAndFatPointerToIt { block, fat_ptr })
+    TFCAndFatPointerToItWrap(TFCAndFatPointerToIt { block, fat_ptr })
 }
 
 fn bft_fuzz_grow_pow(f: &mut BftFuzz, c: &mut Choices) {
@@ -1313,7 +1313,7 @@ fn bft_fuzz_grow_pow(f: &mut BftFuzz, c: &mut Choices) {
 }
 
 fn bft_fuzz_step(f: &mut BftFuzz, c: &mut Choices) {
-    use zebra_state::new_network::bft::BFT_BLOCK_VERSION_LATEST as LATEST;
+    use zebra_state::new_network::bft::TFC_VERSION_LATEST as LATEST;
 
     let sigma = HARNESS_PARAMETERS.bc_confirmation_depth_sigma as usize;
     // Linearity lets the snapshot stay where the parent's is, but not go below it.
@@ -1370,7 +1370,7 @@ fn generate_bft(c: &mut Choices) -> Vec<u8> {
     let sigma = HARNESS_PARAMETERS.bc_confirmation_depth_sigma as usize;
     let mut tf = TF::new(&HARNESS_PARAMETERS);
     let (gen, miner, pow) = bonded_pow_chain_for(&mut tf, sigma + c.below(4));
-    let mut f = BftFuzz { tf, gen, miner, pow, decided: 0, tip_ptr: FatPointerToBftBlock::null(), tip_version: 0, tip_from: 0 };
+    let mut f = BftFuzz { tf, gen, miner, pow, decided: 0, tip_ptr: FatPointerToTFC::null(), tip_version: 0, tip_from: 0 };
     let steps = 2 + c.below(14);
     // An eighth restart the node once, which restores its decided chain from its state.
     let restart_at = c.unusual(32).then(|| c.below(steps));
@@ -1421,7 +1421,7 @@ struct EngineFuzz {
     height: u64,
     round: u32,
     /// The decided block the next proposal builds on, and the PoW height it finalized.
-    parent: FatPointerToBftBlock,
+    parent: FatPointerToTFC,
     snapshot: u32,
     next_fresh_peer: u64,
     sides: u8,
@@ -1442,11 +1442,11 @@ struct EngineFuzz {
     /// The decision `main`'s tip cites, null until a block cites one, and its snapshot. Once a
     /// block cites a decision, every block above it cites that one or a later one (the
     /// Extension rule). `gen_cites[i]` is what `gens[i]`'s tip cites.
-    cite: FatPointerToBftBlock,
+    cite: FatPointerToTFC,
     cite_snapshot: u32,
-    gen_cites: Vec<FatPointerToBftBlock>,
+    gen_cites: Vec<FatPointerToTFC>,
     /// The newest decision the writer can name, which a block may cite, with its snapshot.
-    citable: Option<(FatPointerToBftBlock, u32)>,
+    citable: Option<(FatPointerToTFC, u32)>,
     /// The height of `fin` the node must hold: the snapshot of the newest decision a best tip
     /// has cited.
     fin: Option<u32>,
@@ -1476,9 +1476,9 @@ struct EngineFuzz {
 const STRANGERS_FROM: u64 = 1000;
 
 /// The next block on `gen`, citing `cite` unless it is null.
-fn cited_block(gen: &mut BlockGen, miner: &Address, txs: &[Arc<Transaction>], cite: &FatPointerToBftBlock) -> Arc<Block> {
+fn cited_block(gen: &mut BlockGen, miner: &Address, txs: &[Arc<Transaction>], cite: &FatPointerToTFC) -> Arc<Block> {
     let block = gen.next_block_with_txs(miner, txs);
-    if *cite == FatPointerToBftBlock::null() {
+    if *cite == FatPointerToTFC::null() {
         block
     } else {
         point_tip_at_bft(gen, cite)
@@ -1643,7 +1643,7 @@ impl EngineFuzz {
         self.scene.pow.push(block);
         self.tf.push_instr_expect_pow_tip(&self.scene.gen.tip.hash(), 0);
         self.expire();
-        if self.cite != FatPointerToBftBlock::null() && self.fin.map_or(true, |fin| fin < self.cite_snapshot) {
+        if self.cite != FatPointerToTFC::null() && self.fin.map_or(true, |fin| fin < self.cite_snapshot) {
             self.fin = Some(self.cite_snapshot);
             self.expect_finality(c);
         }
@@ -2143,7 +2143,7 @@ impl EngineFuzz {
 
     /// The engine's height decided `block`, at the current round, finalizing `snapshot`: the
     /// engine moves to the next height, which the writer follows.
-    fn decided(&mut self, block: &BftBlock, snapshot: u32) {
+    fn decided(&mut self, block: &TFC, snapshot: u32) {
         let seeds: Vec<String> = self.scene.finalizers.iter().map(|&k| synthetic_finalizer_seed(k.into())).collect();
         let seeds: Vec<&[u8]> = seeds.iter().map(|seed| seed.as_bytes()).collect();
         self.parent = signed_fat_pointer(block, self.height, self.round, &seeds, &VoteNamespace::NIL);
@@ -2197,7 +2197,7 @@ impl EngineFuzz {
     /// locked value. A synthetic proposer sometimes first offers another valid value, which the
     /// locked node must prevote nil, and then re-proposes the locked one with the round it got its
     /// prevotes in as its valid round, which the node must prevote. The locked value is decided.
-    fn lock_then_decide(&mut self, c: &mut Choices, proposer: u16, block: BftBlock, value: Vec<u8>, id: [u8; 32], snapshot: u32, top: u32) {
+    fn lock_then_decide(&mut self, c: &mut Choices, proposer: u16, block: TFC, value: Vec<u8>, id: [u8; 32], snapshot: u32, top: u32) {
         let locked_round = self.round;
         if self.round_ticks + 1 < self.proposal_window_ticks() {
             self.tick();
@@ -2255,7 +2255,7 @@ fn generate_engine(c: &mut Choices) -> Vec<u8> {
     let zcash_primitives::bft::BftBootstrap::FromChain { roster_height, .. } = BFT_ROUNDS_PARAMETERS.bootstrap else {
         unreachable!("the BFT rounds scenes bootstrap from the chain")
     };
-    let parent = FatPointerToBftBlock::from_parts(scene.genesis().blake3_hash(), BftHeight64(0), 0, &[]);
+    let parent = FatPointerToTFC::from_parts(scene.genesis().blake3_hash(), BftHeight64(0), 0, &[]);
     // The scene loads only best-chain blocks, so they are the chain from genesis + 1 on.
     let bytes = tf.write_to_bytes();
     let mut main: Vec<Option<Arc<Block>>> = vec![None];
@@ -2271,7 +2271,7 @@ fn generate_engine(c: &mut Choices) -> Vec<u8> {
         tf, scene, gens: Vec::new(), height: 1, round: 0, parent, snapshot: roster_height, next_fresh_peer: FRESH_PEERS_FROM, sides: 0,
         main, replay, replayed_to: 0, round_ticks: 0, chainable: Vec::new(), expiring: Vec::new(),
         key: TestKey::new(b"crosslink test miner"), pending: Vec::new(), held: Vec::new(), bonds_made: 0,
-        cite: FatPointerToBftBlock::null(), cite_snapshot: 0, gen_cites: Vec::new(), citable: None, fin: None,
+        cite: FatPointerToTFC::null(), cite_snapshot: 0, gen_cites: Vec::new(), citable: None, fin: None,
         side_blocks: Vec::new(), next_stranger: STRANGERS_FROM, parent_known: true, round_start_tip: 0,
     };
     f.round_start_tip = f.tip_height();

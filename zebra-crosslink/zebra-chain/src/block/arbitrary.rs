@@ -802,7 +802,7 @@ impl Arbitrary for Header {
                         difficulty_threshold,
                         nonce,
                         solution,
-                        fat_pointer_to_bft_block: FatPointerToBftBlock::null(),
+                        fat_pointer_to_tfc: FatPointerToTFC::null(),
                     }
                 },
             )
@@ -814,7 +814,7 @@ impl Arbitrary for Header {
 
 /// Any fat pointer: any vote bytes and up to three signatures of any bytes. The orphan rule
 /// keeps this from being an `Arbitrary` impl, since both the trait and the type are foreign.
-pub fn any_fat_pointer() -> BoxedStrategy<FatPointerToBftBlock> {
+pub fn any_fat_pointer() -> BoxedStrategy<FatPointerToTFC> {
     (
         any::<[u8; 32]>(),
         any::<[u8; 12]>(),
@@ -824,7 +824,7 @@ pub fn any_fat_pointer() -> BoxedStrategy<FatPointerToBftBlock> {
             let mut vote_for_block_without_finalizer_public_key = [0; 44];
             vote_for_block_without_finalizer_public_key[..32].copy_from_slice(&hash);
             vote_for_block_without_finalizer_public_key[32..].copy_from_slice(&height_and_round);
-            FatPointerToBftBlock {
+            FatPointerToTFC {
                 vote_for_block_without_finalizer_public_key,
                 signatures: signatures
                     .into_iter()
