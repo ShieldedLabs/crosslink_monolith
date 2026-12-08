@@ -1,0 +1,640 @@
+use std::collections::{HashMap, HashSet};
+use std::time::Instant;
+
+use rand::seq::{IteratorRandom, SliceRandom};
+use rand::Rng;
+use static_assertions::const_assert;
+use tenderlink::stp::{
+    max_single_datagram_message_size, CONNECT_MAGIC1_Noise_IK_25519_ChaChaPoly_BLAKE2b,
+    ConnectionKey, STPAddress,
+};
+use tenderlink::{SliceRead, STP_ADDRESS_MEMORY_SIZE, STP_ADDRESS_SERIALIZED_SIZE};
+
+use crate::protocol::{
+    address_list_packet, read_address_list, try_hole_punch, want_hole_punch, HelloSessions,
+    PACKET_TYPE_PEER_ADDRESS_LIST, PACKET_TYPE_TRY_HOLE_PUNCH, PACKET_TYPE_WANT_HOLE_PUNCH,
+};
+
+/// STP 2.0 replaced the magic1 selectors: the handshake refuses 1.x (11Q8bpGo) and 0.x (1fgEw5Nx),
+/// and `initial_peer` rewrites config entries that use them. This one prints as -fCmrBqp.
+pub const CRYPTO_MAGIC: u64 = CONNECT_MAGIC1_Noise_IK_25519_ChaChaPoly_BLAKE2b;
+
+/// STP connect selectors of earlier releases for the same Noise IK handshake over an X25519 key:
+/// 0.x's `1fgEw5Nx`, which `zebrad generate` of v16 and v17 wrote into every config's
+/// `network_initial_peers`, and 1.0's `11Q8bpGo`. A node's key comes from its seed alone, so it
+/// kept the same key across them, and a peer written with one of them is the same peer under
+/// `CRYPTO_MAGIC`.
+const OLD_CRYPTO_MAGIC1S: [u64; 2] = [0x7193_c304_f8d5, 0xa891_6e3c_54d7];
+
+/// What startup does with one `network_initial_peers` entry.
+#[derive(Debug, PartialEq)]
+pub enum InitialPeer {
+    /// Dial this address with its current selector.
+    Dial(STPAddress),
+    /// Written with an older release's selector for this node's handshake: dialled with the
+    /// current one.
+    Updated(STPAddress),
+    /// Not dialled, and why.
+    Skipped(String),
+}
+
+/// Parse a seed address and migrate older selectors for the same handshake.
+pub fn initial_peer(peer_str: &str) -> InitialPeer {
+    let Some(mut address) = STPAddress::parse(peer_str) else {
+        return InitialPeer::Skipped("not an STP address".to_string());
+    };
+    if address.magic1 == CRYPTO_MAGIC {
+        return InitialPeer::Dial(address);
+    }
+    if OLD_CRYPTO_MAGIC1S.contains(&address.magic1) {
+        address.magic1 = CRYPTO_MAGIC;
+        return InitialPeer::Updated(address);
+    }
+    InitialPeer::Skipped(format!(
+        "its selector {} ({}) is not this node's {} ({})",
+        tenderlink::stp::b64(&address.magic1.to_le_bytes()[..6]),
+        tenderlink::stp::crypto_string_from_connect_magic1(address.magic1).unwrap_or("unknown"),
+        tenderlink::stp::b64(&CRYPTO_MAGIC.to_le_bytes()[..6]),
+        tenderlink::stp::crypto_string_from_connect_magic1(CRYPTO_MAGIC).unwrap_or("unknown"),
+    ))
+}
+
+/// Number of prefix buckets for recently heard peers.
+pub const MAX_RECENT_BUCKETS: usize = 2048;
+/// Maximum number of recent addresses in one bucket.
+pub const MAX_PEERS_PER_BUCKET: usize = 128;
+
+/// Number of sender-prefix buckets for gossiped addresses.
+pub const MAX_SENDER_BUCKETS: usize = 1024;
+/// Eviction threshold for one sender bucket.
+pub const MAX_ADDRESSES_PER_SENDER: usize = 64;
+
+/// Estimated maximum payload size of the recent address map in bytes.
+pub const MAX_RECENT_ADDRESS_MAP_STORAGE_SIZE: usize =
+    MAX_RECENT_BUCKETS * MAX_PEERS_PER_BUCKET * (STP_ADDRESS_MEMORY_SIZE + RECENT_ADDRESS_SIZE);
+/// Estimated maximum address payload size of the gossiped address map in bytes.
+pub const MAX_ALLEGED_ADDRESS_MAP_STORAGE_SIZE: usize =
+    MAX_SENDER_BUCKETS * MAX_ADDRESSES_PER_SENDER * STP_ADDRESS_MEMORY_SIZE;
+
+const ONE_MEGABYTE: usize = 1024 * 1024;
+
+const_assert!(
+    64 * ONE_MEGABYTE > MAX_RECENT_ADDRESS_MAP_STORAGE_SIZE + MAX_ALLEGED_ADDRESS_MAP_STORAGE_SIZE
+);
+
+/// Last reception time and failure count of a recently heard peer.
+#[derive(Debug, Default, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct RecentPeerAddress {
+    recv_time_ns: u64,
+    failure_count: u32, // @Todo: Implement this counter!
+}
+const RECENT_ADDRESS_SIZE: usize =
+    8 /* recv_time_ns */ +
+    4 /* failure_count */;
+
+/// Bucket addresses by IP prefix and handshake selector to diversify peer selection.
+pub fn address_bucket(local_secret: u64, address: &STPAddress) -> usize {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(&local_secret.to_le_bytes());
+
+    let ip = u128::from_be_bytes(address.ip.octets());
+    let prefix = if address.is_ipv4() {
+        ip >> 16 // IPv4 /16
+    } else {
+        ip >> 104 // IPv6 /24
+    };
+    hasher.update(&prefix.to_le_bytes());
+    hasher.update(&address.magic1.to_le_bytes());
+    let hash = hasher.finalize();
+
+    usize::from_le_bytes(hash.as_bytes()[..8].try_into().unwrap())
+}
+
+/// Whether the connection was selected from our own recent address table.
+#[derive(Debug, Default, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum PeerOrigin {
+    /// Inbound or reached through unconfirmed gossip.
+    #[default]
+    Unsolicited,
+    /// Dialled from a diversified set of previously heard addresses.
+    Selected,
+}
+
+const JUMBO_FRAG_SIZE: usize = max_single_datagram_message_size(CRYPTO_MAGIC).unwrap();
+const MAX_PEERS_TO_CONNECT_PER_ATTEMPT: usize = 2;
+const RECENT_ADDRESS_TTL_NS: u64 = 10 * 60 * 1_000_000_000;
+const_assert!(MAX_RECENT_BUCKETS.is_power_of_two());
+const_assert!(MAX_SENDER_BUCKETS.is_power_of_two());
+
+type Connection = (STPAddress, [u8; 64]);
+
+/// An instruction from peer discovery for the caller's transport.
+pub enum PeerAction {
+    /// Ask the transport to initiate a connection.
+    Dial(STPAddress),
+    /// Queue a control packet for the given connection.
+    SendControl(ConnectionKey, Vec<u8>),
+}
+
+/// Discovery and session state for the Crosslink peer protocol.
+///
+/// The caller supplies time, randomness, and the connection snapshot. It applies the resulting
+/// actions to the transport and reports accepted messages and disconnected peers back here.
+pub struct PeerManager {
+    local_address: STPAddress,
+    seeds: Vec<STPAddress>,
+    address_secret: u64,
+    recent: HashMap<u16, HashMap<STPAddress, RecentPeerAddress>>,
+    // Bucketed by sender. The latest sender can relay a hole-punch request for the address.
+    alleged: HashMap<u16, HashMap<STPAddress, ConnectionKey>>,
+    pending_selected: HashMap<ConnectionKey, Instant>,
+    hello_sessions: HelloSessions,
+}
+
+impl PeerManager {
+    /// Start with configured seeds and empty discovery tables.
+    pub fn new(local_address: STPAddress, seeds: Vec<STPAddress>, address_secret: u64) -> Self {
+        Self {
+            local_address,
+            seeds,
+            address_secret,
+            recent: HashMap::new(),
+            alleged: HashMap::new(),
+            pending_selected: HashMap::new(),
+            hello_sessions: HelloSessions::default(),
+        }
+    }
+
+    /// Queue a dial for each configured seed that is currently disconnected.
+    pub fn reconnect_seeds(
+        &self,
+        current_connections: &[Connection],
+        initiate_connections: &mut Vec<STPAddress>,
+    ) {
+        initiate_connections.extend(
+            self.seeds
+                .iter()
+                .filter(|address| {
+                    !current_connections
+                        .iter()
+                        .any(|(live, _)| live.connection_key() == address.connection_key())
+                })
+                .cloned(),
+        );
+    }
+
+    /// Drop stale addresses, configured seeds, and alleged addresses that are already recent.
+    pub fn expire_addresses(&mut self, now_ns: u64) {
+        self.recent.retain(|_, map| {
+            map.retain(|address, entry| {
+                !self.seeds.contains(address)
+                    && entry.recv_time_ns + RECENT_ADDRESS_TTL_NS >= now_ns
+            });
+            !map.is_empty()
+        });
+        self.alleged.retain(|_, map| {
+            map.retain(|address, _| {
+                let bucket =
+                    address_bucket(self.address_secret, address) & (MAX_RECENT_BUCKETS - 1);
+                !self.seeds.contains(address)
+                    && !self
+                        .recent
+                        .get(&(bucket as u16))
+                        .is_some_and(|recent| recent.contains_key(address))
+            });
+            !map.is_empty()
+        });
+    }
+
+    /// Select additional peers to dial and queue the corresponding hole-punch requests.
+    pub fn select_peers(
+        &mut self,
+        now: Instant,
+        current_connections: &[Connection],
+        rng: &mut impl Rng,
+        initiate_connections: &mut Vec<STPAddress>,
+        packets_to_send: &mut Vec<(ConnectionKey, Vec<u8>)>,
+    ) {
+        let mut connection_attempts = 0;
+
+        const PEERS_TO_ASK_PUNCH_FOR_RECENTS: usize = 5;
+        const PEERS_TO_ASK_PUNCH_FOR_ALLEGEDS: usize = 2;
+
+        let mut recents: Vec<(&u16, &HashMap<STPAddress, RecentPeerAddress>)> =
+            self.recent.iter().collect();
+        recents.shuffle(rng);
+        for (_, map) in &recents {
+            if connection_attempts >= MAX_PEERS_TO_CONNECT_PER_ATTEMPT {
+                break;
+            }
+            let Some((address, _)) = map.iter().choose(rng) else {
+                continue;
+            };
+            if current_connections
+                .iter()
+                .any(|(addr, _)| addr.connection_key() == address.connection_key())
+            {
+                continue;
+            }
+
+            initiate_connections.push(address.clone());
+
+            connection_attempts += 1;
+
+            self.pending_selected.insert(address.connection_key(), now);
+
+            let packet = want_hole_punch(address.connection_key());
+
+            for (addr, _) in current_connections
+                .iter()
+                .choose_multiple(rng, PEERS_TO_ASK_PUNCH_FOR_RECENTS)
+            {
+                packets_to_send.push((addr.connection_key(), packet.clone()));
+            }
+        }
+
+        let mut allegeds: Vec<_> = self.alleged.iter().collect();
+        allegeds.shuffle(rng);
+        for (_, map) in allegeds {
+            if connection_attempts >= MAX_PEERS_TO_CONNECT_PER_ATTEMPT {
+                break;
+            }
+            let Some((address, sender_connection_key)) = map.iter().choose(rng) else {
+                continue;
+            };
+            if current_connections
+                .iter()
+                .any(|(addr, _)| addr.connection_key() == address.connection_key())
+            {
+                continue;
+            }
+
+            initiate_connections.push(address.clone());
+
+            connection_attempts += 1;
+
+            let packet = want_hole_punch(address.connection_key());
+
+            for (addr, _) in current_connections
+                .iter()
+                .filter(|(addr, _)| addr.connection_key() != *sender_connection_key)
+                .choose_multiple(rng, PEERS_TO_ASK_PUNCH_FOR_ALLEGEDS)
+            {
+                packets_to_send.push((addr.connection_key(), packet.clone()));
+            }
+
+            if current_connections
+                .iter()
+                .any(|(addr, _)| addr.connection_key() == *sender_connection_key)
+            {
+                packets_to_send.push((*sender_connection_key, packet.clone()));
+            }
+        }
+    }
+
+    /// Gossip a single datagram's worth of recent addresses to each connected peer.
+    pub fn gossip(
+        &self,
+        current_connections: &[Connection],
+        rng: &mut impl Rng,
+        packets_to_send: &mut Vec<(ConnectionKey, Vec<u8>)>,
+    ) {
+        let recent_addrs_n: usize = self.recent.values().map(|m| m.len()).sum();
+        let pckt_addrs_n =
+            ((JUMBO_FRAG_SIZE - 1) / STP_ADDRESS_SERIALIZED_SIZE).min(recent_addrs_n);
+
+        let mut bucket_keys: Vec<_> = self.recent.keys().collect();
+        bucket_keys.shuffle(rng);
+
+        let mut pckt_addrs = HashSet::new();
+
+        loop {
+            let prev = pckt_addrs.len();
+            for key in &bucket_keys {
+                if pckt_addrs.len() >= pckt_addrs_n {
+                    break;
+                }
+
+                let bucket = &self.recent[*key];
+                if let Some(addr) = bucket
+                    .keys()
+                    .filter(|a| !pckt_addrs.contains(*a))
+                    .choose(rng)
+                {
+                    pckt_addrs.insert(addr.clone());
+                }
+            }
+            if pckt_addrs.len() >= pckt_addrs_n || pckt_addrs.len() <= prev {
+                break;
+            }
+        }
+
+        let packet = address_list_packet::<JUMBO_FRAG_SIZE>(pckt_addrs);
+        for (address, _) in current_connections {
+            packets_to_send.push((address.connection_key(), packet.clone()));
+        }
+    }
+
+    /// Dispatch address gossip and hole punches. Other packet types go to the caller.
+    // TODO: Rate-limit consumption of these messages.
+    pub fn receive_discovery(
+        &mut self,
+        packet_type: u8,
+        mut body: &[u8],
+        sender: &STPAddress,
+        current_connections: &[Connection],
+        rng: &mut impl Rng,
+    ) -> Option<Result<Option<PeerAction>, &'static str>> {
+        Some(match packet_type {
+            PACKET_TYPE_PEER_ADDRESS_LIST => read_address_list(body)
+                .ok_or("Address read failed")
+                .map(|addresses| {
+                    self.add_alleged(sender, addresses, rng);
+                    None
+                }),
+            PACKET_TYPE_WANT_HOLE_PUNCH => ConnectionKey::read_from(&mut body)
+                .ok_or("Connection key read failed")
+                .map(|target| {
+                    current_connections
+                        .iter()
+                        .any(|(live, _)| live.connection_key() == target)
+                        .then(|| PeerAction::SendControl(target, try_hole_punch(sender)))
+                }),
+            PACKET_TYPE_TRY_HOLE_PUNCH => STPAddress::read_from(&mut body)
+                .ok_or("Address read failed")
+                .map(|target| {
+                    (!current_connections.iter().any(|(live, _)| *live == target))
+                        .then_some(PeerAction::Dial(target))
+                }),
+            _ => return None,
+        })
+    }
+
+    fn add_alleged(
+        &mut self,
+        sender: &STPAddress,
+        addresses: impl IntoIterator<Item = STPAddress>,
+        rng: &mut impl Rng,
+    ) {
+        let bucket = address_bucket(self.address_secret, sender) & (MAX_SENDER_BUCKETS - 1);
+        for address in addresses {
+            if address.key == self.local_address.key && address.magic1 == self.local_address.magic1
+            {
+                continue;
+            }
+            let map = self.alleged.entry(bucket as u16).or_default();
+            if map.insert(address, sender.connection_key()).is_none()
+                && map.len() >= MAX_ADDRESSES_PER_SENDER
+            {
+                let evicted = map
+                    .keys()
+                    .choose(rng)
+                    .cloned()
+                    .expect("the bucket has at least one address");
+                map.remove(&evicted);
+            }
+        }
+    }
+
+    /// Record that a peer proved its path by sending a packet the caller accepted.
+    pub fn mark_recent(&mut self, address: STPAddress, recv_time_ns: u64) {
+        let bucket = address_bucket(self.address_secret, &address) & (MAX_RECENT_BUCKETS - 1);
+        let map = self.recent.entry(bucket as u16).or_default();
+        if let Some(entry) = map.get_mut(&address) {
+            entry.recv_time_ns = recv_time_ns;
+            entry.failure_count = 0;
+        } else {
+            if map.len() >= MAX_PEERS_PER_BUCKET {
+                if let Some(oldest) = map
+                    .iter()
+                    .min_by_key(|(_, entry)| entry.recv_time_ns)
+                    .map(|(key, _)| key.clone())
+                {
+                    map.remove(&oldest);
+                }
+            }
+            map.insert(
+                address,
+                RecentPeerAddress {
+                    recv_time_ns,
+                    failure_count: 0,
+                },
+            );
+        }
+    }
+
+    /// Remove a killed peer from the live snapshot and recent address table.
+    pub fn forget(&mut self, current_connections: &mut Vec<Connection>, address: &STPAddress) {
+        let key = address.connection_key();
+        current_connections.retain(|(live, _)| live.connection_key() != key);
+        let bucket = address_bucket(self.address_secret, address) & (MAX_RECENT_BUCKETS - 1);
+        if let Some(map) = self.recent.get_mut(&(bucket as u16)) {
+            map.remove(address);
+        }
+    }
+
+    /// Expire selected dials that still have no response.
+    pub fn expire_selections(&mut self, now: Instant) {
+        self.pending_selected
+            .retain(|_, selected| now.saturating_duration_since(*selected).as_secs() < 30);
+    }
+
+    /// Record the first response to a selected dial.
+    pub fn take_selected(&mut self, key: ConnectionKey) -> bool {
+        self.pending_selected.remove(&key).is_some()
+    }
+
+    /// Queue HELLO once per live handshake. The caller supplies the transport sessions.
+    pub fn queue_hellos(
+        &mut self,
+        connections: impl Iterator<Item = (ConnectionKey, [u8; 64])>,
+        packets_to_send: &mut Vec<(ConnectionKey, Vec<u8>)>,
+    ) {
+        self.hello_sessions.queue(connections, packets_to_send);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rand::{rngs::StdRng, SeedableRng};
+
+    #[test]
+    fn recent_dials_are_selected_until_they_respond_or_expire() {
+        let mut local = STPAddress::parse(
+            "[::ffff:45.63.75.9]:12001:-fCmrBqp:-w4ArAa4esTUBjgig6xIQJ4N8DlwL5aufGMcDPGzPE4",
+        )
+        .unwrap();
+        let peer = local.clone();
+        local.port += 1;
+        let mut manager = PeerManager::new(local, vec![], 17);
+        let mut rng = StdRng::seed_from_u64(0);
+        let mut dials = Vec::new();
+        let mut packets = Vec::new();
+        let now = Instant::now();
+
+        manager.mark_recent(peer.clone(), 0);
+        manager.expire_addresses(RECENT_ADDRESS_TTL_NS);
+        manager.select_peers(now, &[], &mut rng, &mut dials, &mut packets);
+        assert_eq!(dials, [peer.clone()]);
+        assert!(manager.take_selected(peer.connection_key()));
+        assert!(!manager.take_selected(peer.connection_key()));
+
+        manager.select_peers(now, &[], &mut rng, &mut dials, &mut packets);
+        manager.expire_selections(now + std::time::Duration::from_secs(30));
+        assert!(!manager.take_selected(peer.connection_key()));
+
+        manager.forget(&mut vec![(peer.clone(), [0; 64])], &peer);
+        dials.clear();
+        manager.select_peers(now, &[], &mut rng, &mut dials, &mut packets);
+        assert!(dials.is_empty());
+    }
+
+    /// A config written by v16 or v17 names its peers with the 0.x selector. Each is dialled
+    /// with the current selector and the same key, and any other selector is skipped, so the
+    /// node starts either way.
+    #[test]
+    fn initial_peers_with_an_older_selector_are_dialled_with_the_current_one() {
+        // The same feature-net node as `zebrad generate` of v17 wrote it and as dev lists it.
+        let v17 = "[::ffff:45.63.75.9]:12001:1fgEw5Nx:-w4ArAa4esTUBjgig6xIQJ4N8DlwL5aufGMcDPGzPE4";
+        let current =
+            "[::ffff:45.63.75.9]:12001:-fCmrBqp:-w4ArAa4esTUBjgig6xIQJ4N8DlwL5aufGMcDPGzPE4";
+        let address = STPAddress::parse(current).unwrap();
+        assert_eq!(initial_peer(current), InitialPeer::Dial(address.clone()));
+        assert_eq!(initial_peer(v17), InitialPeer::Updated(address.clone()));
+        assert_eq!(
+            initial_peer(&v17.replace("1fgEw5Nx", "11Q8bpGo")),
+            InitialPeer::Updated(address.clone())
+        );
+        assert_eq!(format!("{address:?}"), current);
+
+        // Plaintext, of 1.0 or now, and a selector no release used.
+        for selector in ["Gwn4skNt", "qzmupjQf", "AQAAAAAA"] {
+            let peer = v17.replace("1fgEw5Nx", selector);
+            assert!(
+                matches!(initial_peer(&peer), InitialPeer::Skipped(_)),
+                "{peer}"
+            );
+        }
+        assert_eq!(
+            initial_peer("45.63.75.9:12001"),
+            InitialPeer::Skipped("not an STP address".to_string())
+        );
+    }
+
+    /// Any `network_initial_peers` entry, well-formed or mangled, with any selector and key: startup
+    /// never panics, dials only with `CRYPTO_MAGIC`, rewrites exactly the older selectors keeping
+    /// the address and key, and the dialled address prints as an entry that dials itself.
+    #[test]
+    fn fuzz_initial_peers() {
+        use rand::{Rng, SeedableRng};
+        let seed: u64 = std::env::var("FUZZ_SEED")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or_else(|| rand::thread_rng().gen());
+        let mut rng = rand_chacha::ChaCha20Rng::seed_from_u64(seed);
+        let b64 = |bytes: &[u8]| tenderlink::stp::b64(bytes);
+        let selectors = [
+            "-fCmrBqp", "1fgEw5Nx", "11Q8bpGo", "Gwn4skNt", "qzmupjQf", "AQAAAAAA",
+        ];
+        let (mut dialled, mut updated, mut skipped) = (0, 0, 0);
+        for case in 0..20_000 {
+            let ip = match rng.gen_range(0..3) {
+                0 => format!(
+                    "[::ffff:{}.{}.{}.{}]",
+                    rng.gen::<u8>(),
+                    rng.gen::<u8>(),
+                    rng.gen::<u8>(),
+                    rng.gen::<u8>()
+                ),
+                1 => format!("[{}]", std::net::Ipv6Addr::from(rng.gen::<u128>())),
+                _ => format!(
+                    "{}.{}.{}.{}",
+                    rng.gen::<u8>(),
+                    rng.gen::<u8>(),
+                    rng.gen::<u8>(),
+                    rng.gen::<u8>()
+                ),
+            };
+            let selector = if rng.gen_bool(0.8) {
+                selectors[rng.gen_range(0..selectors.len())].to_string()
+            } else {
+                b64(&rng.gen::<[u8; 6]>())
+            };
+            let key_len = if rng.gen_bool(0.9) {
+                32
+            } else {
+                rng.gen_range(0..40)
+            };
+            let key: Vec<u8> = (0..key_len).map(|_| rng.gen::<u8>()).collect();
+            let mut entry = format!("{ip}:{}:{selector}:{}", rng.gen::<u16>(), b64(&key));
+            if rng.gen_bool(0.3) {
+                let mut bytes = entry.into_bytes();
+                for _ in 0..rng.gen_range(1..4) {
+                    let i = rng.gen_range(0..=bytes.len());
+                    match rng.gen_range(0..3) {
+                        0 => bytes.truncate(i),
+                        1 => bytes.insert(i, b":[]-_.0aZ"[rng.gen_range(0..9)]),
+                        _ => {
+                            if i < bytes.len() {
+                                bytes[i] = rng.gen_range(0x20..0x7f);
+                            }
+                        }
+                    }
+                }
+                entry = String::from_utf8(bytes).unwrap();
+            }
+
+            let parsed = STPAddress::parse(&entry);
+            let outcome = initial_peer(&entry);
+            let address = match (&parsed, &outcome) {
+                (None, InitialPeer::Skipped(_)) => {
+                    skipped += 1;
+                    continue;
+                }
+                (None, _) => panic!(
+                    "unparsable entry dialled; seed {seed} case {case}: {entry} -> {outcome:?}"
+                ),
+                (Some(p), InitialPeer::Dial(a)) => {
+                    assert!(
+                        p.magic1 == CRYPTO_MAGIC && a == p,
+                        "seed {seed} case {case}: {entry} -> {outcome:?}"
+                    );
+                    dialled += 1;
+                    a
+                }
+                (Some(p), InitialPeer::Updated(a)) => {
+                    assert!(
+                        OLD_CRYPTO_MAGIC1S.contains(&p.magic1),
+                        "seed {seed} case {case}: {entry} -> {outcome:?}"
+                    );
+                    assert_eq!(
+                        (a.ip, a.port, a.magic1, &a.key),
+                        (p.ip, p.port, CRYPTO_MAGIC, &p.key),
+                        "seed {seed} case {case}: {entry}"
+                    );
+                    updated += 1;
+                    a
+                }
+                (Some(p), InitialPeer::Skipped(_)) => {
+                    assert!(
+                        p.magic1 != CRYPTO_MAGIC && !OLD_CRYPTO_MAGIC1S.contains(&p.magic1),
+                        "seed {seed} case {case}: {entry} -> {outcome:?}"
+                    );
+                    skipped += 1;
+                    continue;
+                }
+            };
+            let printed = format!("{address:?}");
+            assert_eq!(
+                initial_peer(&printed),
+                InitialPeer::Dial(address.clone()),
+                "seed {seed} case {case}: {entry} printed as {printed}"
+            );
+        }
+        assert!(
+            dialled > 1000 && updated > 1000 && skipped > 1000,
+            "seed {seed}: {dialled} dialled, {updated} updated, {skipped} skipped"
+        );
+    }
+}

@@ -11,6 +11,18 @@
 const DUMP_NEAR_TIP_CHAINS: bool = 1 == 0;
 
 use std::collections::{HashMap, HashSet};
+
+use peer_networking::{
+    initial_peer, InitialPeer, PeerAction, PeerManager, PeerProtocol, CRYPTO_MAGIC,
+    PACKET_TYPE_HELLO, PACKET_TYPE_PEER_ADDRESS_LIST, PACKET_TYPE_TRY_HOLE_PUNCH,
+    PACKET_TYPE_WANT_HOLE_PUNCH, PROTOCOL_VERSION,
+};
+pub use peer_networking::{
+    address_bucket, PeerOrigin, RecentPeerAddress, MAX_ADDRESSES_PER_SENDER,
+    MAX_ALLEGED_ADDRESS_MAP_STORAGE_SIZE, MAX_PEERS_PER_BUCKET, MAX_RECENT_ADDRESS_MAP_STORAGE_SIZE,
+    MAX_RECENT_BUCKETS, MAX_SENDER_BUCKETS,
+};
+use rand::{seq::SliceRandom, Rng};
 use static_assertions::const_assert;
 
 use zebra_chain::block::{self, Block, Hash, Height};
@@ -41,21 +53,12 @@ use serialized_blocks::SerializedBlocks;
 
 const JUMBO_FRAG_SIZE: usize = max_single_datagram_message_size(CRYPTO_MAGIC).unwrap();
 
-// STP 2.0 replaced the magic1 selectors: the handshake refuses 1.x (11Q8bpGo) and 0.x (1fgEw5Nx),
-// and `initial_peer` rewrites config entries that use them. This one prints as -fCmrBqp.
-const CRYPTO_MAGIC: u64 = CONNECT_MAGIC1_Noise_IK_25519_ChaChaPoly_BLAKE2b;
-//const CRYPTO_MAGIC: u64 = CONNECT_MAGIC1_PLAIN_TEXT;
-
 // Base-family message types (see `tenderlink::transport::MESSAGE_FAMILY_BASE`). 0x00..=0x3F
 // is the base protocol, which does not depend on BFT; 0x40..=0x7F holds Crosslink's extensions
 // to it, which a node without BFT ignores. Both are handled by this sync loop.
 const PACKET_TYPE_STATUS:            u8 = 0x01;
 const PACKET_TYPE_BLOCK_CHUNK:       u8 = 0x02;
 const PACKET_TYPE_BLOCK_REQ:         u8 = 0x03;
-const PACKET_TYPE_PEER_ADDRESS_LIST: u8 = 0x04;
-const PACKET_TYPE_WANT_HOLE_PUNCH:   u8 = 0x05;
-const PACKET_TYPE_TRY_HOLE_PUNCH:    u8 = 0x06;
-const PACKET_TYPE_HELLO:             u8 = 0x07;
 // Transaction relay (`tx_relay`); 0x0C..=0x0F reserved for it too.
 const PACKET_TYPE_TX_STATUS:         u8 = 0x08;
 const PACKET_TYPE_TX_REQ:            u8 = 0x09;
@@ -66,28 +69,6 @@ const PACKET_TYPE_MEMPOOL_REQ:       u8 = 0x0B;
 const TX_RELAY_NEAR_TIP: u32 = 2;
 /// Control-channel bytes a transaction status leaves free for PoW's status and requests.
 const TX_STATUS_CONTROL_HEADROOM: u64 = 32 << 10;
-
-/// This node's protocol version and capabilities, sent once per connection (`HELLO`), so a
-/// peer can tell a message from a newer protocol apart from a malformed one.
-const PROTOCOL_VERSION: u16 = 1;
-/// Speaks Crosslink's extensions to the base protocol (types 0x40..=0x7F).
-const CAPABILITY_CROSSLINK: u64 = 1 << 0;
-const OUR_CAPABILITIES: u64 = CAPABILITY_CROSSLINK;
-
-fn hello_packet() -> Vec<u8> {
-    let mut out = vec![PACKET_TYPE_HELLO];
-    out.extend_from_slice(&PROTOCOL_VERSION.to_le_bytes());
-    out.extend_from_slice(&OUR_CAPABILITIES.to_le_bytes());
-    out
-}
-
-/// A HELLO body: (version, capabilities). A newer version may append fields, so trailing
-/// bytes are allowed.
-fn read_hello(body: &[u8]) -> Option<(u16, u64)> {
-    let version = u16::from_le_bytes(body.get(0..2)?.try_into().ok()?);
-    let capabilities = u64::from_le_bytes(body.get(2..10)?.try_into().ok()?);
-    Some((version, capabilities))
-}
 
 const PACKET_TYPE_CROSSLINK_FIRST:   u8 = 0x40;
 const PACKET_TYPE_BFT_STATUS:        u8 = 0x40;
@@ -786,7 +767,6 @@ const BLOCK_SEND_MS: u64 = 500; // fastest interval at which to send blocks to p
 const ATTESTED_PUBLISH_MS: u64 = 2000; // interval at which to publish PEER_ATTESTED_BLOCKS (display-facing; prime so it stays off the other timers)
 
 
-const MAX_PEERS_TO_CONNECT_PER_ATTEMPT: usize = 2;
 const PEER_CONNECT_MS: u64 = 6000;
 const PEER_GOSSIP_MS:  u64 = 2500;
 const PEER_REQUEST_MS: u64 = 300;
@@ -855,44 +835,6 @@ fn bft_startup_holding(peers: &HashMap<ConnectionKey, Peer>, our_len: u64, until
     now < until
         && !peers.values().any(|peer| peer.bft_answered_at.is_some())
         && !(!reported.is_empty() && reported.iter().all(|peer| peer.their_bft_len <= our_len + BFT_CATCH_UP_SLACK))
-}
-
-/// STP connect selectors of earlier releases for the same Noise IK handshake over an X25519 key:
-/// 0.x's `1fgEw5Nx`, which `zebrad generate` of v16 and v17 wrote into every config's
-/// `network_initial_peers`, and 1.0's `11Q8bpGo`. A node's key comes from its seed alone, so it
-/// kept the same key across them, and a peer written with one of them is the same peer under
-/// `CRYPTO_MAGIC`.
-const OLD_CRYPTO_MAGIC1S: [u64; 2] = [0x7193_c304_f8d5, 0xa891_6e3c_54d7];
-
-/// What startup does with one `network_initial_peers` entry.
-#[derive(Debug, PartialEq)]
-enum InitialPeer {
-    Dial(STPAddress),
-    /// Written with an older release's selector for this node's handshake: dialled with the
-    /// current one.
-    Updated(STPAddress),
-    /// Not dialled, and why.
-    Skipped(String),
-}
-
-fn initial_peer(peer_str: &str) -> InitialPeer {
-    let Some(mut address) = STPAddress::parse(peer_str) else {
-        return InitialPeer::Skipped("not an STP address".to_string());
-    };
-    if address.magic1 == CRYPTO_MAGIC {
-        return InitialPeer::Dial(address);
-    }
-    if OLD_CRYPTO_MAGIC1S.contains(&address.magic1) {
-        address.magic1 = CRYPTO_MAGIC;
-        return InitialPeer::Updated(address);
-    }
-    InitialPeer::Skipped(format!(
-        "its selector {} ({}) is not this node's {} ({})",
-        tenderlink::stp::b64(&address.magic1.to_le_bytes()[..6]),
-        tenderlink::stp::crypto_string_from_connect_magic1(address.magic1).unwrap_or("unknown"),
-        tenderlink::stp::b64(&CRYPTO_MAGIC.to_le_bytes()[..6]),
-        tenderlink::stp::crypto_string_from_connect_magic1(CRYPTO_MAGIC).unwrap_or("unknown"),
-    ))
 }
 
 /// What reaches the sync thread while it waits out the idle part of its tick.
@@ -1239,54 +1181,6 @@ fn near_tip_chains_from_state(read_state: &ReadState) -> Option<NearTipChains> {
         debug_assert!(out.finalized_height <= out.tip_height().unwrap_or(0));
         Some(out)
     })
-}
-
-use tenderlink::STP_ADDRESS_MEMORY_SIZE;
-use tenderlink::STP_ADDRESS_SERIALIZED_SIZE;
-
-pub const MAX_RECENT_BUCKETS:          usize = 2048;
-pub const MAX_PEERS_PER_BUCKET: usize = 128;
-
-pub const MAX_SENDER_BUCKETS:              usize = 1024;
-pub const MAX_ADDRESSES_PER_SENDER: usize = 64;
-
-pub const MAX_RECENT_ADDRESS_MAP_STORAGE_SIZE:  usize = MAX_RECENT_BUCKETS * MAX_PEERS_PER_BUCKET * (STP_ADDRESS_MEMORY_SIZE + RECENT_ADDRESS_SIZE);
-pub const MAX_ALLEGED_ADDRESS_MAP_STORAGE_SIZE: usize = MAX_SENDER_BUCKETS * MAX_ADDRESSES_PER_SENDER * STP_ADDRESS_MEMORY_SIZE;
-
-const ONE_MEGABYTE: usize = 1024 * 1024;
-
-const_assert!(64 * ONE_MEGABYTE > MAX_RECENT_ADDRESS_MAP_STORAGE_SIZE + MAX_ALLEGED_ADDRESS_MAP_STORAGE_SIZE);
-
-#[derive(Debug, Default, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct RecentPeerAddress {
-    recv_time_ns: u64,
-    failure_count: u32, // @Todo: Implement this counter!
-}
-const RECENT_ADDRESS_SIZE: usize =
-    8 /* recv_time_ns */ +
-    4 /* failure_count */;
-
-// Bucket addresses by prefix as a crude proxy for ASN allocation, which is itself
-// a proxy for a distinct operator, to increase the cost of an eclipse attack.
-// @Todo: IP->ASN map support.
-pub fn address_bucket(local_secret: u64, address: &STPAddress) -> usize {
-    let mut hasher = blake3::Hasher::new();
-    hasher.update(&local_secret.to_le_bytes());
-
-    let ip = u128::from_be_bytes(address.ip.octets());
-    let prefix: u128 = if address.is_ipv4() { ip >>  16 }  // prefix range /16, bits ffffxxxx
-                                       else { ip >> 104 }; // prefix range /24, bits 00xxxxxx
-    hasher.update(&prefix.to_le_bytes());
-    hasher.update(&address.magic1.to_le_bytes());
-    let hash = hasher.finalize();
-
-    usize::from_le_bytes(hash.as_bytes()[..8].try_into().unwrap())
-}
-
-#[derive(Debug, Default, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum PeerOrigin {
-    #[default] Unsolicited, // unprompted or gossiped/holepunched;    more likely to be Sybil. AKA:  inbound connection.
-    Selected,               // chosen from our address map diversely; less likely to be Sybil. AKA: outbound connection.
 }
 
 /// How many queued block hashes we advertise in a STATUS packet.
@@ -1766,11 +1660,7 @@ pub struct Peer {
     // how many decided BFT heights they hold, from their last BFT_STATUS
     their_bft_len: u64,
 
-    // from their HELLO: None until it arrives
-    protocol_version: Option<u16>,
-    capabilities: u64,
-    // message types of theirs we did not know and have logged, one bit per type byte
-    unknown_types_logged: [u64; 4],
+    protocol: PeerProtocol,
 
     // when they last answered a BFT_REQ of ours: only then is their_bft_len evidence enough to
     // hold tenderlink back (`bft_catching_up`)
@@ -2297,9 +2187,8 @@ fn is_backing_off_from(rejections: &HashMap<Hash, Rejection>, hash: Hash, server
 
 fn kill_peer(
     current_connections: &mut Vec<(STPAddress, [u8; 64])>,
-    recent_peer_addresses: &mut HashMap<u16, HashMap<STPAddress, RecentPeerAddress>>,
+    peer_manager: &mut PeerManager,
     synthetic_peers: &mut [SyntheticPeerLink],
-    local_addresses_secret: u64,
     address: &STPAddress,
     reason: String,
 ) {
@@ -2307,11 +2196,7 @@ fn kill_peer(
     let key = address.connection_key();
     // Leaving it out of the next wanted list is how the shared transport hears of the kill.
     let () = tenderlink::transport::ASSUME_WANTED_OMITS_ONLY_KILLS;
-    current_connections.retain(|(addr, _)| addr.connection_key() != key);
-    let kill_bucket = address_bucket(local_addresses_secret, address) & (MAX_RECENT_BUCKETS - 1);
-    if let Some(recents) = recent_peer_addresses.get_mut(&(kill_bucket as u16)) {
-        recents.remove(address);
-    }
+    peer_manager.forget(current_connections, address);
     if let Some(synthetic) = synthetic_peers.iter_mut().find(|p| p.address.connection_key() == key) {
         synthetic.alive = false;
         let _ = synthetic.events.send(SyntheticPeerEvent::Killed(reason));
@@ -2426,7 +2311,7 @@ pub fn sync(
     // One endpoint, key and port for the node: tenderlink attaches to the same transport when
     // it starts (`bft::BftNetwork`).
     // small min keeps the send buffer rate-adaptive (clamp(1s * rate, 512KiB, 256MiB)) instead of a flat 256MiB/conn
-    let shared_transport = SharedTransport::new(my_keypairs.clone(), actual_network_local_port, None, (1_000_000, 512 * 1024, 256 * 1024 * 1024));
+    let shared_transport = SharedTransport::new(my_keypairs, actual_network_local_port, None, (1_000_000, 512 * 1024, 256 * 1024 * 1024));
     // Packets that arrive between ticks start the next tick (WOKEN_TICK_MIN_MS apart), rather
     // than waiting out the tick's idle part.
     let mut network_thread_handle = shared_transport.attach_with_waker(Consumer::Base, std::sync::Arc::new(wake_sync_thread));
@@ -2437,7 +2322,8 @@ pub fn sync(
     // A fresh peer string for other nodes' network_initial_peers (replace the IP with this
     // node's reachable one). 1.x and 0.x configs name peers with older selectors, which
     // `initial_peer` replaces with this one.
-    tracing::info!("NewNet: PEER ADDRESS: {:?}", STPAddress::from(std::net::Ipv6Addr::LOCALHOST, actual_network_local_port, &network_keypair));
+    let local_address = STPAddress::from(std::net::Ipv6Addr::LOCALHOST, actual_network_local_port, &network_keypair);
+    tracing::info!("NewNet: PEER ADDRESS: {local_address:?}");
 
     let mut current_connections = Vec::<(STPAddress, [u8; 64])>::new();
     let mut initiate_connections = Vec::<STPAddress>::new();
@@ -2446,9 +2332,6 @@ pub fn sync(
     // requests to the same peer are not queued behind them.
     let mut bulk_packets_to_send: Vec<(ConnectionKey, Vec<u8>)> = Vec::new();
     let mut synthetic_peers: Vec<SyntheticPeerLink> = Vec::new();
-    // Sessions (key, handshake hash) that have had our HELLO.
-    let mut hello_sent: HashSet<(ConnectionKey, [u8; 64])> = HashSet::new();
-
     // Parse and connect to initial peers
     let mut initial_peer_addresses: Vec<STPAddress> = Vec::new();
     for peer_str in &config.network_initial_peers {
@@ -2509,14 +2392,9 @@ pub fn sync(
     let mut blocks_to_send:    Vec<(ConnectionKey, Hash, u32, usize)> = Vec::new();
     let mut serialized_blocks = SerializedBlocks::new(config.network_serialized_block_cache_bytes);
 
-    use rand::Rng;
-    let local_addresses_secret: u64 = rand::thread_rng().gen();
-
-    let mut recent_peer_addresses:  HashMap<u16, HashMap<STPAddress, RecentPeerAddress>> = HashMap::new();
-    let mut alleged_peer_addresses: HashMap<u16, HashMap<STPAddress, ConnectionKey>> = HashMap::new(); // keyed by sender, not address. connection key of latest sender is stored so we know who to ask to initiate UDP hole punch
-
+    let mut peer_rng = rand::thread_rng();
+    let mut peer_manager = PeerManager::new(local_address, initial_peer_addresses, peer_rng.gen());
     let mut peers: HashMap<ConnectionKey, Peer> = HashMap::new();
-    let mut pending_selected_addresses: HashMap<ConnectionKey, std::time::Instant> = HashMap::new(); // store time for expiry
 
     #[allow(non_snake_case)] // temporary counter, named so a later grep finds it
     let mut XXX_tick_loop_counter = 0usize;
@@ -2688,165 +2566,23 @@ pub fn sync(
             XXX_tick_loop_counter += 1;
         }
 
-        // Try to reconnect to trusted initial seed peers
-        for address in &initial_peer_addresses {
-            if !current_connections.iter().any(|(addr, _)| addr.connection_key() == address.connection_key()) {
-                initiate_connections.push(address.clone());
-            }
-        }
-
-        let now = monotonic_clock_ns();
-        const ONE_SECOND: u64 = 1_000_000_000;
-        const ONE_MINUTE: u64 = ONE_SECOND * 60;
-        #[allow(dead_code)]
-        const ONE_HOUR:   u64 = ONE_MINUTE * 60;
-
-        // evict old recent addresses
-        for (_, map) in &mut recent_peer_addresses {
-            map.retain(|addr, recent_peer_address| {
-                if initial_peer_addresses.contains(addr) {
-                    return false;
-                }
-
-                recent_peer_address.recv_time_ns + 10 * ONE_MINUTE >= now
-            });
-        }
-        recent_peer_addresses .retain(|_, map| map.len() > 0);
-
-        for (_, map) in alleged_peer_addresses.iter_mut() {
-            map.retain(|addr, _| {
-                if initial_peer_addresses.contains(addr) {
-                    return false;
-                }
-
-                let addr_bucket = address_bucket(local_addresses_secret, addr) & (MAX_RECENT_BUCKETS - 1);
-                if let Some(recents) = recent_peer_addresses.get(&(addr_bucket as u16)) {
-                    !recents.contains_key(addr)
-                } else {
-                    true
-                }
-            });
-        }
-        alleged_peer_addresses.retain(|_, map| map.len() > 0);
-
-        use rand::seq::IteratorRandom;
+        peer_manager.reconnect_seeds(&current_connections, &mut initiate_connections);
+        peer_manager.expire_addresses(monotonic_clock_ns());
 
         if clock() >= next_peer_connect {
-            let mut connection_attempts = 0;
-
-            let rng = &mut rand::thread_rng();
-
-            const PEERS_TO_ASK_PUNCH_FOR_RECENTS:  usize = 5;
-            const PEERS_TO_ASK_PUNCH_FOR_ALLEGEDS: usize = 2;
-
-            let mut recents: Vec<(&u16, &HashMap<STPAddress, RecentPeerAddress>)> = recent_peer_addresses.iter().collect(); recents.shuffle(rng);
-            for (_, map) in &recents {
-                if connection_attempts >= MAX_PEERS_TO_CONNECT_PER_ATTEMPT {
-                    break;
-                }
-                let Some((address, _)) = map.iter().choose(rng) else {
-                    continue;
-                };
-                if current_connections.iter().any(|(addr, _)| addr.connection_key() == address.connection_key()) {
-                    continue;
-                }
-
-                initiate_connections.push(address.clone());
-
-                connection_attempts += 1;
-
-                pending_selected_addresses.insert(address.connection_key(), clock());
-
-                // Hole punch
-                let (mut buf, mut o) = ([0u8; 1 + STP_ADDRESS_SERIALIZED_SIZE], 0);
-                o += PACKET_TYPE_WANT_HOLE_PUNCH.write_to(&mut buf[o..]);
-                o += address.connection_key()   .write_to(&mut buf[o..]);
-
-                for (addr, _) in current_connections.iter().choose_multiple(rng, PEERS_TO_ASK_PUNCH_FOR_RECENTS) {
-                    if TRACE { tracing::info!("Requesting hole punch to recent address {:?} via random peer: {:?}...", address, addr); }
-                    packets_to_send.push((addr.connection_key(), Vec::from(&buf[..o])));
-                }
-            }
-
-            let mut allegeds: Vec<_> = alleged_peer_addresses.iter().collect(); allegeds.shuffle(rng);
-            for (_, map) in allegeds {
-                if connection_attempts >= MAX_PEERS_TO_CONNECT_PER_ATTEMPT {
-                    break;
-                }
-                let Some((address, sender_connection_key)) = map.iter().choose(rng) else {
-                    continue;
-                };
-                if current_connections.iter().any(|(addr, _)| addr.connection_key() == address.connection_key()) {
-                    continue;
-                }
-
-                initiate_connections.push(address.clone());
-
-                connection_attempts += 1;
-
-                // Hole punch
-                let (mut buf, mut o) = ([0u8; 1 + STP_ADDRESS_SERIALIZED_SIZE], 0);
-                o += PACKET_TYPE_WANT_HOLE_PUNCH.write_to(&mut buf[o..]);
-                o += address.connection_key()   .write_to(&mut buf[o..]);
-
-                for (addr, _) in current_connections.iter().filter(|(addr, _)| addr.connection_key() != *sender_connection_key).choose_multiple(rng, PEERS_TO_ASK_PUNCH_FOR_ALLEGEDS) {
-                    if TRACE { tracing::info!("Requesting hole punch to alleged address {:?} via random peer: {:?}...", address, addr); }
-                    packets_to_send.push((addr.connection_key(), Vec::from(&buf[..o])));
-                }
-
-                if current_connections.iter().any(|(addr, _)| addr.connection_key() == *sender_connection_key) {
-                    if TRACE { tracing::info!("Requesting hole punch to alleged address {:?} via the original sender: {:?}...", address, sender_connection_key); }
-                    packets_to_send.push((*sender_connection_key, Vec::from(&buf[..o])));
-                }
-            }
-
+            peer_manager.select_peers(
+                clock(),
+                &current_connections,
+                &mut peer_rng,
+                &mut initiate_connections,
+                &mut packets_to_send,
+            );
             next_peer_connect = clock() + peer_connect_interval;
         }
-
         if clock() >= next_peer_gossip {
-
-            let rng = &mut rand::thread_rng();
-
-            let recent_addrs_n: usize = recent_peer_addresses.values().map(|m| m.len()).sum();
-            let pckt_addrs_n = ((JUMBO_FRAG_SIZE - 1) / STP_ADDRESS_SERIALIZED_SIZE).min(recent_addrs_n);
-
-            use rand::seq::IteratorRandom;
-
-            let mut bucket_keys: Vec<_> = recent_peer_addresses.keys().collect(); bucket_keys.shuffle(rng);
-
-            let mut pckt_addrs = HashSet::new();
-
-            loop {
-                let prev = pckt_addrs.len();
-                for key in &bucket_keys {
-                    if pckt_addrs.len() >= pckt_addrs_n {
-                        break;
-                    }
-
-                    let bucket = &recent_peer_addresses[*key];
-                    if let Some(addr) = bucket.keys().filter(|a| !pckt_addrs.contains(*a)).choose(rng) {
-                        pckt_addrs.insert(addr.clone());
-                    }
-                }
-                if pckt_addrs.len() >= pckt_addrs_n || pckt_addrs.len() <= prev {
-                    break;
-                }
-            }
-
-            let (mut buf, mut o) = ([0u8; JUMBO_FRAG_SIZE], 0); // ensure no fragmentation
-            o += PACKET_TYPE_PEER_ADDRESS_LIST.write_to(&mut buf[o..]);
-            for address in pckt_addrs {
-                o += address.write_to(&mut buf[o..]);
-            }
-
-            let gossip_packet = Vec::from(&buf[..o]);
-            for (addr, _) in &current_connections {
-                packets_to_send.push((addr.connection_key(), gossip_packet.clone()));
-            }
-
+            peer_manager.gossip(&current_connections, &mut peer_rng, &mut packets_to_send);
             next_peer_gossip = clock() + peer_gossip_interval;
         }
-
 
         // TODO: replace with a later block_packets_to_send, which should be sorted by (in-block offset, height)
         blocks_to_send.sort_by_key(|(_, _, height, _)| *height);
@@ -3531,9 +3267,7 @@ pub fn sync(
             next_peer_request = clock() + peer_request_interval;
         }
 
-        pending_selected_addresses.retain(|_addr, time| clock().saturating_duration_since(*time).as_secs() < 30);
-
-        use rand::seq::SliceRandom;
+        peer_manager.expire_selections(clock());
 
         // @@@ @Todo @@@: We need speculative queueing ASAP!
         // packets_to_send.shuffle(&mut rand::thread_rng());
@@ -3715,19 +3449,12 @@ pub fn sync(
         // Every session hears our version and capabilities, once. (STP does not keep order, so
         // it is not necessarily the first message a peer gets from us.) Synthetic peers sit
         // above the transport, which would drop a message to them.
-        {
-            let live: HashSet<(ConnectionKey, [u8; 64])> = current_connections
-                .iter()
+        peer_manager.queue_hellos(
+            current_connections.iter()
                 .filter(|(addr, _)| !synthetic_peers.iter().any(|p| p.address == *addr))
-                .map(|(a, hash)| (a.connection_key(), *hash))
-                .collect();
-            hello_sent.retain(|session| live.contains(session));
-            for session in live {
-                if hello_sent.insert(session) {
-                    packets_to_send.push((session.0, hello_packet()));
-                }
-            }
-        }
+                .map(|(addr, hash)| (addr.connection_key(), *hash)),
+            &mut packets_to_send,
+        );
 
         // Packets for synthetic peers go to them, not to the network thread. Last, so every
         // step above that sends (BFT requests, transaction relay) is covered.
@@ -3776,9 +3503,8 @@ pub fn sync(
             };
 
             let peer = peers.entry(connection_key).or_insert(Peer::default());
-            if pending_selected_addresses.contains_key(&connection_key) {
+            if peer_manager.take_selected(connection_key) {
                 peer.origin = PeerOrigin::Selected;
-                pending_selected_addresses.remove(&connection_key);
             }
 
             let mut msg = &msg[..];
@@ -3791,7 +3517,7 @@ pub fn sync(
             }
             macro_rules! kill {
                 ($($arg:tt)*) => {{
-                    kill_peer(&mut current_connections, &mut recent_peer_addresses, &mut synthetic_peers, local_addresses_secret, &connection_address, format!($($arg)*));
+                    kill_peer(&mut current_connections, &mut peer_manager, &mut synthetic_peers, &connection_address, format!($($arg)*));
                     dbg_panic!();
                 }};
             }
@@ -3816,67 +3542,23 @@ pub fn sync(
 
             // if TRACE { tracing::info!("Got message type: {} ({})", packet_name_from_type(packet_type), packet_type); }
 
-            if packet_type == PACKET_TYPE_PEER_ADDRESS_LIST {
-                // @Todo: rate limit consumption
-
-                let mut new_alleged_addresses = HashSet::new();
-
-                let chunks = msg.chunks_exact(STP_ADDRESS_SERIALIZED_SIZE);
-                for chunk in chunks {
-                    let Some(address) = some_or_kill!(STPAddress::read_from(&mut &chunk[..]), "Address read failed") else {
+            if let Some(result) = peer_manager.receive_discovery(
+                packet_type,
+                msg,
+                &connection_address,
+                &current_connections,
+                &mut peer_rng,
+            ) {
+                match result {
+                    Ok(Some(PeerAction::Dial(address))) => initiate_connections.push(address),
+                    Ok(Some(PeerAction::SendControl(key, packet))) => packets_to_send.push((key, packet)),
+                    Ok(None) => {}
+                    Err(reason) => {
+                        let _ = dbg_verify(None::<()>);
+                        kill!("{reason}");
                         continue 'process_packets;
-                    };
-                    new_alleged_addresses.insert(address);
-                }
-
-                // Prune my own addresses. // @Todo: Lazy-prune elsewhere, don't waste precious packet time eagerly-pruning.
-                new_alleged_addresses.retain(|a| !my_keypairs.iter().any(|kp| a.key == kp.public && a.magic1 == kp.magic1));
-
-                let sender_bucket = address_bucket(local_addresses_secret, &connection_address) & (MAX_SENDER_BUCKETS - 1);
-                const_assert!(MAX_SENDER_BUCKETS.is_power_of_two());
-
-                for address in new_alleged_addresses {
-                    let map = alleged_peer_addresses.entry(sender_bucket as u16).or_default();
-
-                    let _address_clone_for_printing = address.clone();
-                    if map.insert(address, connection_key).is_none() { // true if newly inserted
-                        if map.len() >= MAX_ADDRESSES_PER_SENDER {
-                            map.remove(&map.keys().choose(&mut rand::thread_rng()).cloned().unwrap());
-                        }
                     }
-                    // Note(Sam): Too noisy.
-                    //if TRACE { tracing::info!("Adding new address to alleged addresses: {address_clone_for_printing:?}"); }
                 }
-
-            } else if packet_type == PACKET_TYPE_WANT_HOLE_PUNCH {
-                // @Todo: rate limit consumption
-
-                let Some(relay_to_connection_key) = some_or_kill!(ConnectionKey::read_from(&mut msg), "Connection key read failed") else {
-                    continue 'process_packets;
-                };
-
-                if current_connections.iter().any(|(addr, _)| addr.connection_key() == relay_to_connection_key) {
-                    let (mut buf, mut o) = ([0u8; 1 + STP_ADDRESS_SERIALIZED_SIZE], 0);
-
-                    o += PACKET_TYPE_TRY_HOLE_PUNCH.write_to(&mut buf[o..]);
-                    o += connection_address        .write_to(&mut buf[o..]);
-
-                    if TRACE { tracing::info!("Relaying hole punch request from {:?} to {:?}...", connection_address, relay_to_connection_key); }
-                    packets_to_send.push((relay_to_connection_key, Vec::from(&buf[..o])));
-                }
-
-            } else if packet_type == PACKET_TYPE_TRY_HOLE_PUNCH {
-                // @Todo: rate limit consumption
-
-                let Some(address_to_punch_to) = some_or_kill!(STPAddress::read_from(&mut msg), "Address read failed") else {
-                    continue 'process_packets;
-                };
-
-                if !current_connections.iter().any(|(addr, _)| *addr == address_to_punch_to) {
-                    if TRACE { tracing::info!("Attempting hole punch to {:?}, requested by {:?}...", address_to_punch_to, connection_address); }
-                    initiate_connections.push(address_to_punch_to);
-                }
-
             } else if packet_type == PACKET_TYPE_STATUS {
                 // @Todo: rate limit consumption
 
@@ -4258,14 +3940,12 @@ pub fn sync(
                 blocks_to_commit.push((hash, std::sync::Arc::new(block)));
                 fates.insert(hash, BlockFate { delivered_by: Some(connection_key), ..Default::default() });
             } else if packet_type == PACKET_TYPE_HELLO {
-                let Some((version, capabilities)) = some_or_kill!(read_hello(msg), "Malformed HELLO") else {
+                let Some((version, capabilities)) = some_or_kill!(peer.protocol.receive_hello(msg), "Malformed HELLO") else {
                     continue 'process_packets;
                 };
                 if version != PROTOCOL_VERSION {
                     tracing::info!("NewNet: Peer {connection_address:?} speaks protocol version {version} (ours is {PROTOCOL_VERSION}), capabilities {capabilities:#x}");
                 }
-                peer.protocol_version = Some(version);
-                peer.capabilities = capabilities;
             } else if packet_type == PACKET_TYPE_TX_STATUS {
                 let Some((_total, entries)) = some_or_kill!(tx_relay::read_tx_status(msg), "Malformed TX_STATUS") else {
                     continue 'process_packets;
@@ -4396,44 +4076,13 @@ pub fn sync(
             } else {
                 // Logged once per peer and type: a newer peer sends what we do not know on
                 // every tick, and that is not news after the first time.
-                let (word, bit) = (usize::from(packet_type) / 64, 1u64 << (packet_type % 64));
-                if peer.unknown_types_logged[word] & bit == 0 {
-                    peer.unknown_types_logged[word] |= bit;
-                    warning!("NewNet: Got unknown msg type={packet_type:#04x} len={} from a peer of protocol version {:?}, ignoring it from them from now on.", msg.len(), peer.protocol_version);
+                if peer.protocol.first_unknown(packet_type) {
+                    warning!("NewNet: Got unknown msg type={packet_type:#04x} len={} from a peer of protocol version {:?}, ignoring it from them from now on.", msg.len(), peer.protocol.version());
                 }
                 continue 'process_packets;
             }
 
-            // Valid packet arrived and was processed successfully. Mark this peer as a recent address.
-
-            // Once we have received a message from this connection, they have proven their path.
-            // Update our address maps.
-            let bucket = address_bucket(local_addresses_secret, &connection_address) & (MAX_RECENT_BUCKETS - 1);
-            const_assert!(MAX_RECENT_BUCKETS.is_power_of_two());
-
-            let recents_bucket = recent_peer_addresses.entry(bucket as u16).or_default();
-
-            // Update existing address, or evict oldest + insert new.
-            if let Some(existing) = recents_bucket.get_mut(&connection_address) {
-                existing.recv_time_ns = monotonic_clock_ns();
-                existing.failure_count = 0;
-            } else {
-                if recents_bucket.len() >= MAX_PEERS_PER_BUCKET {
-                    let oldest = recents_bucket.iter().min_by_key(|(_, v)| v.recv_time_ns).map(|(k, _)| k.clone());
-                    if let Some(k) = oldest { recents_bucket.remove(&k); }
-                }
-                let prev = recents_bucket.insert(connection_address.clone(), RecentPeerAddress {
-                    recv_time_ns: monotonic_clock_ns(),
-                    failure_count: 0u32, // @Todo: Implement this counter!
-                });
-                if prev.is_none() {
-                    // if TRACE { tracing::info!("Added address to recent addresses: {connection_address:?}"); }
-                }
-            }
-
-            // Alleged addresses that are now in recent_peer_addresses are skipped lazily
-            // at connection time, and pruned from the alleged map each loop iteration.
-
+            peer_manager.mark_recent(connection_address, monotonic_clock_ns());
         }
 
         blocks_to_commit.sort_by_key(|(_, block)| block.coinbase_height().expect("all blocks in the commit queue should already have been confirmed to have a height"));
@@ -4741,7 +4390,7 @@ pub fn sync(
 
         for (key, reason) in peers_to_kill.drain(..) {
             if let Some((address, _)) = current_connections.iter().find(|(addr, _)| addr.connection_key() == key).cloned() {
-                kill_peer(&mut current_connections, &mut recent_peer_addresses, &mut synthetic_peers, local_addresses_secret, &address, reason);
+                kill_peer(&mut current_connections, &mut peer_manager, &mut synthetic_peers, &address, reason);
                 dbg_panic!();
             }
         }
@@ -4778,94 +4427,6 @@ mod tests {
         let key = ConnectionKey { ip: std::net::Ipv6Addr::LOCALHOST, port, key_15_bits: 0 };
         let peer = Peer { their_bft_len, bft_answered_at: answered_ago.map(|ago| now - ago), ..Default::default() };
         (key, peer)
-    }
-
-    /// A config written by v16 or v17 names its peers with the 0.x selector. Each is dialled
-    /// with the current selector and the same key, and any other selector is skipped, so the
-    /// node starts either way.
-    #[test]
-    fn initial_peers_with_an_older_selector_are_dialled_with_the_current_one() {
-        // The same feature-net node as `zebrad generate` of v17 wrote it and as dev lists it.
-        let v17 = "[::ffff:45.63.75.9]:12001:1fgEw5Nx:-w4ArAa4esTUBjgig6xIQJ4N8DlwL5aufGMcDPGzPE4";
-        let current = "[::ffff:45.63.75.9]:12001:-fCmrBqp:-w4ArAa4esTUBjgig6xIQJ4N8DlwL5aufGMcDPGzPE4";
-        let address = STPAddress::parse(current).unwrap();
-        assert_eq!(initial_peer(current), InitialPeer::Dial(address.clone()));
-        assert_eq!(initial_peer(v17), InitialPeer::Updated(address.clone()));
-        assert_eq!(initial_peer(&v17.replace("1fgEw5Nx", "11Q8bpGo")), InitialPeer::Updated(address.clone()));
-        assert_eq!(format!("{address:?}"), current);
-
-        // Plaintext, of 1.0 or now, and a selector no release used.
-        for selector in ["Gwn4skNt", "qzmupjQf", "AQAAAAAA"] {
-            let peer = v17.replace("1fgEw5Nx", selector);
-            assert!(matches!(initial_peer(&peer), InitialPeer::Skipped(_)), "{peer}");
-        }
-        assert_eq!(initial_peer("45.63.75.9:12001"), InitialPeer::Skipped("not an STP address".to_string()));
-    }
-
-    /// Any `network_initial_peers` entry, well-formed or mangled, with any selector and key: startup
-    /// never panics, dials only with `CRYPTO_MAGIC`, rewrites exactly the older selectors keeping
-    /// the address and key, and the dialled address prints as an entry that dials itself.
-    #[test]
-    fn fuzz_initial_peers() {
-        use rand::{Rng, SeedableRng};
-        let seed: u64 = std::env::var("FUZZ_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or_else(|| rand::thread_rng().gen());
-        let mut rng = rand_chacha::ChaCha20Rng::seed_from_u64(seed);
-        let b64 = |bytes: &[u8]| tenderlink::stp::b64(bytes);
-        let selectors = ["-fCmrBqp", "1fgEw5Nx", "11Q8bpGo", "Gwn4skNt", "qzmupjQf", "AQAAAAAA"];
-        let (mut dialled, mut updated, mut skipped) = (0, 0, 0);
-        for case in 0..20_000 {
-            let ip = match rng.gen_range(0..3) {
-                0 => format!("[::ffff:{}.{}.{}.{}]", rng.gen::<u8>(), rng.gen::<u8>(), rng.gen::<u8>(), rng.gen::<u8>()),
-                1 => format!("[{}]", std::net::Ipv6Addr::from(rng.gen::<u128>())),
-                _ => format!("{}.{}.{}.{}", rng.gen::<u8>(), rng.gen::<u8>(), rng.gen::<u8>(), rng.gen::<u8>()),
-            };
-            let selector = if rng.gen_bool(0.8) {
-                selectors[rng.gen_range(0..selectors.len())].to_string()
-            } else {
-                b64(&rng.gen::<[u8; 6]>())
-            };
-            let key_len = if rng.gen_bool(0.9) { 32 } else { rng.gen_range(0..40) };
-            let key: Vec<u8> = (0..key_len).map(|_| rng.gen::<u8>()).collect();
-            let mut entry = format!("{ip}:{}:{selector}:{}", rng.gen::<u16>(), b64(&key));
-            if rng.gen_bool(0.3) {
-                let mut bytes = entry.into_bytes();
-                for _ in 0..rng.gen_range(1..4) {
-                    let i = rng.gen_range(0..=bytes.len());
-                    match rng.gen_range(0..3) {
-                        0 => bytes.truncate(i),
-                        1 => bytes.insert(i, b":[]-_.0aZ"[rng.gen_range(0..9)]),
-                        _ => if i < bytes.len() { bytes[i] = rng.gen_range(0x20..0x7f); },
-                    }
-                }
-                entry = String::from_utf8(bytes).unwrap();
-            }
-
-            let parsed = STPAddress::parse(&entry);
-            let outcome = initial_peer(&entry);
-            let address = match (&parsed, &outcome) {
-                (None, InitialPeer::Skipped(_)) => { skipped += 1; continue; }
-                (None, _) => panic!("unparsable entry dialled; seed {seed} case {case}: {entry} -> {outcome:?}"),
-                (Some(p), InitialPeer::Dial(a)) => {
-                    assert!(p.magic1 == CRYPTO_MAGIC && a == p, "seed {seed} case {case}: {entry} -> {outcome:?}");
-                    dialled += 1;
-                    a
-                }
-                (Some(p), InitialPeer::Updated(a)) => {
-                    assert!(OLD_CRYPTO_MAGIC1S.contains(&p.magic1), "seed {seed} case {case}: {entry} -> {outcome:?}");
-                    assert_eq!((a.ip, a.port, a.magic1, &a.key), (p.ip, p.port, CRYPTO_MAGIC, &p.key), "seed {seed} case {case}: {entry}");
-                    updated += 1;
-                    a
-                }
-                (Some(p), InitialPeer::Skipped(_)) => {
-                    assert!(p.magic1 != CRYPTO_MAGIC && !OLD_CRYPTO_MAGIC1S.contains(&p.magic1), "seed {seed} case {case}: {entry} -> {outcome:?}");
-                    skipped += 1;
-                    continue;
-                }
-            };
-            let printed = format!("{address:?}");
-            assert_eq!(initial_peer(&printed), InitialPeer::Dial(address.clone()), "seed {seed} case {case}: {entry} printed as {printed}");
-        }
-        assert!(dialled > 1000 && updated > 1000 && skipped > 1000, "seed {seed}: {dialled} dialled, {updated} updated, {skipped} skipped");
     }
 
     /// Random failed deliveries of a few hashes from a few peers, with backoffs run out at random:
@@ -5012,39 +4573,6 @@ mod tests {
         let mut msg = &packet[1..];
         let hdr = PeerPowBlockResponseChunkHdr::read_from(&mut msg).unwrap();
         (hdr, msg)
-    }
-
-    #[test]
-    fn hello_round_trips_and_a_newer_longer_one_still_reads() {
-        let hello = hello_packet();
-        assert_eq!(hello[0], PACKET_TYPE_HELLO);
-        assert_eq!(read_hello(&hello[1..]), Some((PROTOCOL_VERSION, OUR_CAPABILITIES)));
-        let mut newer = hello.clone();
-        newer.extend_from_slice(&[9; 5]);
-        assert_eq!(read_hello(&newer[1..]), Some((PROTOCOL_VERSION, OUR_CAPABILITIES)));
-        assert_eq!(read_hello(&hello[1..hello.len() - 1]), None);
-    }
-
-    // This module is compiled outside tests too, and proptest is a dev-dependency.
-    #[cfg(test)]
-    proptest::proptest! {
-        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(2048))]
-
-        /// Any 10 bytes are a HELLO, whatever follows (a newer version's fields); fewer are not.
-        #[test]
-        fn a_hello_reads_its_first_ten_bytes_and_ignores_the_rest(body in proptest::collection::vec(proptest::prelude::any::<u8>(), 0..64)) {
-            let expected = (body.len() >= 10).then(|| (u16::from_le_bytes([body[0], body[1]]), u64::from_le_bytes(body[2..10].try_into().unwrap())));
-            proptest::prop_assert_eq!(read_hello(&body), expected);
-        }
-
-        /// Ours, with anything a newer version might append, reads as ours.
-        #[test]
-        fn our_hello_reads_back_whatever_a_newer_version_appends(appended in proptest::collection::vec(proptest::prelude::any::<u8>(), 0..64)) {
-            let mut hello = hello_packet();
-            proptest::prop_assert_eq!(hello.len(), 1 + 2 + 8);
-            hello.extend_from_slice(&appended);
-            proptest::prop_assert_eq!(read_hello(&hello[1..]), Some((PROTOCOL_VERSION, OUR_CAPABILITIES)));
-        }
     }
 
     #[test]

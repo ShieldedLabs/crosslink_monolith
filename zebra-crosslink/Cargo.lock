@@ -4024,6 +4024,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "peer-networking"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "proptest",
+ "rand 0.8.7",
+ "rand_chacha 0.3.1",
+ "static_assertions",
+ "tenderlink",
+]
+
+[[package]]
 name = "pem-rfc7468"
 version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8293,6 +8305,7 @@ dependencies = [
  "metrics",
  "mset",
  "once_cell",
+ "peer-networking",
  "proptest",
  "proptest-derive",
  "rand 0.8.7",

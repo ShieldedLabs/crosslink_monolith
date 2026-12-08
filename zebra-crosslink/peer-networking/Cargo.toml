@@ -1,0 +1,20 @@
+[package]
+name = "peer-networking"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+blake3 = "1.8.2"
+rand = { workspace = true }
+static_assertions = { workspace = true }
+tenderlink = { workspace = true }
+
+[dev-dependencies]
+proptest = { workspace = true }
+rand_chacha = { workspace = true }
+
+[lints]
+workspace = true

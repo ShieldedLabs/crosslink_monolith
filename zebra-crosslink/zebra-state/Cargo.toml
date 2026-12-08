@@ -43,6 +43,7 @@ elasticsearch = [
 
 [dependencies]
 zcash_keys = { workspace = true }
+peer-networking = { path = "../peer-networking" }
 tenderlink = { workspace = true }
 ed25519-zebra = { workspace = true }
 static_assertions = "1.1.0"
