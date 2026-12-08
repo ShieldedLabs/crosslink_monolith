@@ -2365,6 +2365,11 @@ pub fn sync(
     let mut tx_decoding: HashMap<ConnectionKey, u64> = HashMap::new();
     let (submit_tx, mut submit_rx) = tokio::sync::mpsc::channel(BLOCK_SUBMISSION_QUEUE_LEN);
     let _ = BLOCK_SUBMISSION_SENDER.set(submit_tx);
+    // Set up with the submission channel, before genesis gives the node a tip: whoever waits for
+    // a tip can then send BFT requests too, which queue until the loop starts.
+    let (wake_tx, wake_rx) = std::sync::mpsc::channel();
+    let _ = SYNC_WAKE_SENDER.set(wake_tx);
+    let mut sync_wakes = SyncWakes { rx: wake_rx, woken: false, woken_now: false };
 
     // Commit genesis before anything waits on a tip. This loop owns the writer, so nothing else
     // can do it -- and `get_tips_blocking` below spins until a finalized tip exists, which would
@@ -2487,9 +2492,6 @@ pub fn sync(
         });
     }
     // BFT restores its persisted chain against the bc-chain, so this runs after genesis is in.
-    let (wake_tx, wake_rx) = std::sync::mpsc::channel();
-    let _ = SYNC_WAKE_SENDER.set(wake_tx);
-    let mut sync_wakes = SyncWakes { rx: wake_rx, woken: false, woken_now: false };
     let mut bft_runner = bft::BftRunner::new(bft, config, &read_state, &mut block_writer, rt.clone());
     let mut bft_startup_hold_until = bft_runner.spawn_deferred.then(|| clock() + BFT_STARTUP_HOLD);
     let crosslink_params = read_state.network().crosslink_parameters();
