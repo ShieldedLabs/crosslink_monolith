@@ -165,6 +165,14 @@ impl PeerManager {
         }
     }
 
+    /// Count recent entries and advertised entries across all address buckets, respectively.
+    pub fn address_counts(&self) -> (usize, usize) {
+        (
+            self.recent.values().map(HashMap::len).sum(),
+            self.alleged.values().map(HashMap::len).sum(),
+        )
+    }
+
     /// Queue a dial for each configured seed that is currently disconnected.
     pub fn reconnect_seeds(
         &self,
@@ -458,6 +466,83 @@ impl PeerManager {
 mod tests {
     use super::*;
     use rand::{rngs::StdRng, SeedableRng};
+
+    use tenderlink::SliceWrite;
+
+    fn test_address(id: u8) -> STPAddress {
+        STPAddress {
+            ip: std::net::Ipv6Addr::LOCALHOST,
+            port: 12000 + u16::from(id),
+            magic1: CRYPTO_MAGIC,
+            key: vec![id; 32],
+        }
+    }
+
+    #[test]
+    fn gossiped_address_is_dialled_and_counted_until_confirmed() {
+        let local = test_address(1);
+        let sender = test_address(2);
+        let advertised = test_address(3);
+        let live = [(sender.clone(), [0; 64])];
+        let mut manager = PeerManager::new(local, vec![], 17);
+        let mut rng = StdRng::seed_from_u64(0);
+        let mut body = [0; STP_ADDRESS_SERIALIZED_SIZE];
+        advertised.write_to(&mut body);
+        assert!(matches!(
+            manager.receive_discovery(0x04, &body, &sender, &live, &mut rng),
+            Some(Ok(None))
+        ));
+        assert_eq!(manager.address_counts(), (0, 1));
+
+        let mut dials = Vec::new();
+        let mut packets = Vec::new();
+        manager.select_peers(Instant::now(), &live, &mut rng, &mut dials, &mut packets);
+        assert_eq!(dials, [advertised.clone()]);
+        assert_eq!(packets.len(), 1);
+        let (recipient, packet) = &packets[0];
+        assert_eq!(*recipient, sender.connection_key());
+        assert_eq!(packet[0], 0x05);
+        assert_eq!(
+            ConnectionKey::read_from(&mut &packet[1..]),
+            Some(advertised.connection_key())
+        );
+
+        manager.mark_recent(sender, 0);
+        manager.mark_recent(advertised, 0);
+        manager.expire_addresses(0);
+        assert_eq!(manager.address_counts(), (2, 0));
+    }
+
+    #[test]
+    fn hole_punch_relay_asks_the_target_to_dial_the_requester() {
+        let requester = test_address(1);
+        let relay = test_address(2);
+        let target = test_address(3);
+        let mut relay_manager = PeerManager::new(relay.clone(), vec![], 17);
+        let mut target_manager = PeerManager::new(target.clone(), vec![], 18);
+        let mut rng = StdRng::seed_from_u64(0);
+
+        let mut body = [0; STP_ADDRESS_SERIALIZED_SIZE];
+        let len = target.connection_key().write_to(&mut body);
+        let live = [(requester.clone(), [0; 64]), (target.clone(), [1; 64])];
+        let Some(Ok(Some(PeerAction::SendControl(recipient, packet)))) =
+            relay_manager.receive_discovery(0x05, &body[..len], &requester, &live, &mut rng)
+        else {
+            panic!("expected a relayed hole-punch request");
+        };
+        assert_eq!(recipient, target.connection_key());
+        assert_eq!(packet[0], 0x06);
+        let action = target_manager.receive_discovery(
+            packet[0],
+            &packet[1..],
+            &relay,
+            &[(relay.clone(), [1; 64])],
+            &mut rng,
+        );
+        assert!(
+            matches!(action, Some(Ok(Some(PeerAction::Dial(address)))) if address == requester)
+        );
+    }
 
     #[test]
     fn recent_dials_are_selected_until_they_respond_or_expire() {

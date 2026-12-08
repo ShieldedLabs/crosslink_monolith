@@ -1048,17 +1048,29 @@ impl SyncProfile {
     }
 
     /// `lock_times` is asked only when the report is due, and resets the transport's maxima.
-    fn report_if_due(&mut self, tip_height: u32, bft_height: usize, bft_waiting: usize, queued: usize, downloads: u32, peers: usize, lock_times: impl FnOnce() -> [tenderlink::transport::LockTimes; 2]) {
+    fn report_if_due(
+        &mut self,
+        tip_height: u32,
+        bft_height: usize,
+        bft_waiting: usize,
+        queued: usize,
+        downloads: u32,
+        peers: usize,
+        peer_counts: impl FnOnce() -> (usize, usize, usize),
+        lock_times: impl FnOnce() -> [tenderlink::transport::LockTimes; 2],
+    ) {
         let elapsed = self.since.elapsed();
         if elapsed < SYNC_PROFILE_INTERVAL {
             return;
         }
         let [base, bft] = lock_times();
+        let (peer_records, recent_addresses, alleged_addresses) = peer_counts();
         tracing::info!(
             "NewNet: sync profile: seconds={:.1} tip={tip_height} bft_height={bft_height} committed={} blocks_per_s={:.2} \
              ticks={} committing={} queue_empty={} parent_missing={} bft_gate={} deferred_other={} failed={} \
              bft_parked={} commit_ms={} queued={queued} downloads={downloads} peers={peers} bft_waiting={bft_waiting} \
-             lock_wait_us_base={} lock_hold_us_base={} lock_wait_us_bft={} lock_hold_us_bft={}",
+             lock_wait_us_base={} lock_hold_us_base={} lock_wait_us_bft={} lock_hold_us_bft={} \
+             peer_records={peer_records} recent_addresses={recent_addresses} alleged_addresses={alleged_addresses}",
             elapsed.as_secs_f64(),
             self.committed,
             self.committed as f64 / elapsed.as_secs_f64(),
@@ -4354,6 +4366,10 @@ pub fn sync(
             blocks_to_commit.len(),
             peers.iter().map(|(_, peer)| peer.block_downloads.used_flags.count_ones()).sum(),
             current_connections.len(),
+            || {
+                let (recent, alleged) = peer_manager.address_counts();
+                (peers.len(), recent, alleged)
+            },
             || network_thread_handle.take_lock_times(),
         );
 
