@@ -3005,8 +3005,10 @@ fn crosslink_fuzz() {
             }
             return;
         }
-        corpus.edges.extend(edges.iter().copied());
+        // Only a kept input's edges count, so the corpus's edges are its entries' edges: an input
+        // with no new edges hit only counted or variable ones.
         if new > 0 || known {
+            corpus.edges.extend(edges.iter().copied());
             if !known {
                 let _ = std::fs::write(corpus_dir.join(corpus_file(&choices)), &choices);
             }
