@@ -362,6 +362,8 @@ impl TFInstr {
     /// settled; with 1 it aborts at once, as a crash does. Both keep what the database committed.
     /// The non-finalized blocks are kept too, as their backup holds them, except with `val[1]` n
     /// above 0, when those at height n and above are lost, as from a backup that had not caught up.
+    /// Data, if any, is a zebrad.toml fragment like the leading SET_PARAMS's node config, which the
+    /// lives after it run with in place of the file's, as a node restarted on a new release does.
     pub const RESTART: TFInstrKind = 41;
     /// The node has reported exactly `val[0]` distinct conflicting BFT quorums (another block
     /// with a valid certificate at a height it decided); no data.
@@ -508,10 +510,13 @@ impl TFInstr {
             Some(TestInstr::RecvTxStp { tx, peer }) => str += &format!("{} via STP peer {peer}", tx.hash()),
             Some(TestInstr::ClockStepDuring { millis, ticks }) => str += &format!("{millis} ms after {ticks} tick(s)"),
             Some(TestInstr::MempoolLag { tips }) => str += &format!("{tips} tip(s)"),
-            Some(TestInstr::Restart { abort, lose_from }) => {
+            Some(TestInstr::Restart { abort, lose_from, node_config }) => {
                 str += if abort { "abort" } else { "exit" };
                 if let Some(height) = lose_from {
                     str += &format!(", losing non-finalized blocks from {height}");
+                }
+                if let Some(node_config) = node_config {
+                    str += &format!(", coming back with a node config of {} bytes", node_config.len());
                 }
             }
             Some(TestInstr::ExpectBftRestores { restores, held }) => {
@@ -1031,6 +1036,13 @@ impl TF {
     pub fn push_instr_restart_losing(&mut self, abort: bool, lose_from: u32) {
         assert!(lose_from > 0, "the genesis block is always finalized");
         self.push_instr_ex(TFInstr::RESTART, 0, &[0; 0], [u64::from(abort), u64::from(lose_from)])
+    }
+
+    /// As `push_instr_restart`, the node coming back with `node_config` in place of the file's (see
+    /// [`TF::new_with_node_config`]).
+    pub fn push_instr_restart_with_config(&mut self, abort: bool, node_config: &str) {
+        assert!(!node_config.is_empty(), "an empty node config is a restart without one");
+        self.push_instr_ex(TFInstr::RESTART, 0, node_config.as_bytes(), [u64::from(abort), 0])
     }
 
     pub fn push_instr_mempool_lag(&mut self, tips: u64) {
@@ -1612,6 +1624,10 @@ pub(crate) fn tf_read_instr(bytes: &[u8], instr: &TFInstr) -> Option<TestInstr> 
             0 | 1 => Some(TestInstr::Restart {
                 abort: instr.val[0] == 1,
                 lose_from: (instr.val[1] != 0).then(|| u32::try_from(instr.val[1]).ok()).flatten(),
+                node_config: match instr.data_slice(bytes) {
+                    [] => None,
+                    data => Some(String::from_utf8(data.to_vec()).ok()?),
+                },
             }),
             _ => None,
         },
@@ -1674,7 +1690,7 @@ pub(crate) enum TestInstr {
     ExpectBftConflicts { count: u64 },
     ClockStepDuring { millis: u64, ticks: u64 },
     MempoolLag { tips: u64 },
-    Restart { abort: bool, lose_from: Option<u32> },
+    Restart { abort: bool, lose_from: Option<u32>, node_config: Option<String> },
     ExpectBftRestores { restores: u32, held: Option<bool> },
     RosterForceInclude([u8; 32], u64),   // public address
     ExpectRosterIncludes([u8; 32], u64), // public address
@@ -3582,9 +3598,9 @@ pub async fn read_instrs(internal_handle: TFLServiceHandle, bytes: &[u8], instrs
                 );
             }
         }
-        if let Some(TestInstr::Restart { abort, lose_from }) = parsed {
+        if let Some(TestInstr::Restart { abort, lose_from, node_config }) = parsed {
             futures::future::join_all(racing.drain(..)).await;
-            restart(instr_i, abort, lose_from).await;
+            restart(instr_i, abort, lose_from, node_config).await;
             continue;
         }
         if options.race {
@@ -3746,6 +3762,10 @@ pub struct LifeCarry {
     /// The node's own votes so far, which those it sends after the restart must not conflict with.
     #[serde(default)]
     node_votes: Vec<NodeVote>,
+    /// The node config the lives from here on run with in place of the file's: the last RESTART's
+    /// that carried one.
+    #[serde(default)]
+    pub node_config: Option<String>,
 }
 
 /// The directory of the restarting test this process is a life of, if it is one.
@@ -3772,7 +3792,7 @@ static TEST_LIFE_START: std::sync::atomic::AtomicUsize = std::sync::atomic::Atom
 
 /// Ends this life at the RESTART at `instr_i`: hands the next one what it needs and exits or
 /// aborts. Outside a restarting test there is no next life, which is a failure of the file's.
-async fn restart(instr_i: usize, abort: bool, lose_from: Option<u32>) {
+async fn restart(instr_i: usize, abort: bool, lose_from: Option<u32>, node_config: Option<String>) {
     let Some(dir) = test_life_dir() else {
         test_check_outcome(false, false, "RESTART: this test does not run as lives (test_start runs a file with a RESTART that way)");
         *TEST_INSTR_C.lock().unwrap() = instr_i + 1;
@@ -3782,8 +3802,9 @@ async fn restart(instr_i: usize, abort: bool, lose_from: Option<u32>) {
         // A quiet point to stop at: what the instructions before led to is done.
         sync_settle().await;
     }
+    let before = read_life_carry(&dir);
     let carry = LifeCarry {
-        restarts: read_life_carry(&dir).restarts + 1,
+        restarts: before.restarts + 1,
         next_instr: instr_i + 1,
         failed: TEST_FAILED_INSTR_IDXS.lock().unwrap().clone(),
         block_slots: TEST_BLOCK_SLOTS.lock().unwrap().clone(),
@@ -3792,6 +3813,7 @@ async fn restart(instr_i: usize, abort: bool, lose_from: Option<u32>) {
         instant_advanced_nanos: zebra_debug_time::instant_advanced().map(|by| by.as_nanos() as u64),
         lose_from,
         node_votes: TEST_NODE_VOTES.lock().unwrap().clone(),
+        node_config: node_config.or(before.node_config),
     };
     let bytes = serde_json::to_vec(&carry).expect("the carry serializes");
     let tmp = dir.join("carry.json.tmp");

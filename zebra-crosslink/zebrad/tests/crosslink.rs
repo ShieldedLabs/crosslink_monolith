@@ -69,7 +69,10 @@ pub fn test_start() {
             run_lives();
         }
         let crosslink = crosslink_parameters_for_test(&bytes);
-        let node_config = node_config_for_test(&bytes);
+        // A life after a RESTART that carried a node config runs with it instead of the file's.
+        let node_config = zebra_crosslink::test_format::test_life_dir()
+            .and_then(|dir| zebra_crosslink::test_format::read_life_carry(&dir).node_config)
+            .unwrap_or_else(|| node_config_for_test(&bytes));
         *CROSSLINK_TEST_CONFIG_OVERRIDE.lock().unwrap() = {
             let mut base = ZebradConfig::default();
             base.network.network = test_network(&crosslink, &node_config);
@@ -1226,6 +1229,66 @@ fn crosslink_restart_by_abort_keeps_the_pos_chain() {
 fn crosslink_restart_keeps_the_pos_chain_control() {
     set_test_name(function_name!());
     test_bytes(restart_keeps_the_pos_chain(None));
+}
+
+/// A node with no FeaturenetUpgrade2 scheduled takes a chain to just below height 8, then
+/// restarts with a node config that schedules it at 8, as on a new release (`restart`; without it,
+/// the control has that config from the start). It switches at exactly that height: a block there
+/// built for the old schedule is refused, and one built for the new is accepted, as is the node's
+/// own next block.
+fn restart_scheduling_an_upgrade(restart: bool) -> Vec<u8> {
+    use zebra_chain::parameters::testnet::ConfiguredActivationHeights;
+
+    let params = HARNESS_PARAMETERS;
+    let activation = 8;
+    let node_config = node_config_with_activation_heights(ConfiguredActivationHeights {
+        featurenet_upgrade_2: Some(activation),
+        ..Default::default()
+    });
+    let mut tf = if restart { TF::new(&params) } else { TF::new_with_node_config(&params, &node_config) };
+    let default_schedule = regtest_network(&params);
+    assert_featurenet_upgrade_2_beyond_scenarios(&default_schedule);
+
+    let miner = TestKey::new(b"crosslink test miner").address();
+    let mut gen = BlockGen::init_at_genesis_plus_1(test_network(&params, &node_config), BlockGen::REGTEST_GENESIS_HASH, &miner);
+    tf.push_instr_load_pow(&gen.tip, 0);
+    for _ in 2..activation - 2 {
+        tf.push_instr_load_pow(&gen.next_block(&miner), 0);
+    }
+    if restart {
+        tf.push_instr_restart_with_config(false, &node_config);
+    }
+    // The chain's length counts the genesis block.
+    tf.push_instr_expect_pow_chain_length(activation as usize - 2, 0);
+    for _ in activation - 2..activation {
+        tf.push_instr_load_pow(&gen.next_block(&miner), 0);
+    }
+
+    let mut default_gen = gen.clone();
+    default_gen.network = default_schedule;
+    tf.push_instr_load_pow(&default_gen.next_block(&miner), SHOULD_FAIL);
+    let first_after = gen.next_block(&miner);
+    tf.push_instr_load_pow(&first_after, 0);
+    tf.push_instr_expect_pow_tip(&first_after.hash(), 0);
+    tf.push_instr_mine_from_template_into(1, 0);
+    tf.push_instr_expect_pow_tip_slot(1, 0);
+    tf.push_instr_expect_pow_chain_length(activation as usize + 2, 0);
+    tf.push_instr_expect_node_alive(0);
+    tf.write_to_bytes()
+}
+
+#[test]
+fn crosslink_restart_with_an_upgrade_scheduled_above_the_tip_switches_at_it() {
+    set_test_name(function_name!());
+    test_bytes(restart_scheduling_an_upgrade(true));
+}
+
+/// As `crosslink_restart_with_an_upgrade_scheduled_above_the_tip_switches_at_it`, with the upgrade
+/// scheduled from the start and no restart.
+#[test]
+fn crosslink_restart_with_an_upgrade_scheduled_above_the_tip_switches_at_it_control() {
+    set_test_name(function_name!());
+    test_bytes(restart_scheduling_an_upgrade(false));
 }
 
 #[test]
