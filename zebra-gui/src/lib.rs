@@ -141,6 +141,8 @@ use swash::{scale::ScaleContext, text, FontRef};
 // every use.
 pub const STAKING_PERIOD: u64 = wallet::STAKING_PERIOD as u64;
 pub const STAKING_DAY_WINDOW: u64 = wallet::STAKING_DAY_WINDOW as u64;
+/// The target time between blocks, for turning a height into a rough time from now.
+pub const BLOCK_SECONDS: u64 = 25;
 
 const RENDER_TILE_SHIFT: usize = 8;
 const RENDER_TILE_SIZE: usize = 1 << RENDER_TILE_SHIFT;

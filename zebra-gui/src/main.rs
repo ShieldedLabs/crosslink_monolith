@@ -125,6 +125,10 @@ fn main() {
             dummy_bond(0x3, 0xCC),
             dummy_bond(0x4, 0xDD),
         ];
+        wallet_state.lock().unwrap().stake_positions_unbonded = vec![
+            (dummy_bond(0x5, 0).0, 30_000_000, 3),
+            (dummy_bond(0x6, 0).0, 20_000_000, 5),
+        ];
     }
 
     let Some(window) = zebra_gui::open_window() else {

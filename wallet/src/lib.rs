@@ -1278,7 +1278,7 @@ pub struct WalletState {
     pub actions_in_flight: VecDeque<WalletAction>,
 
     pub stake_positions_bonded: Vec<(ScanBond, PubKeyID /* target finalizer */, u64 /* latest zats */)>,
-    pub stake_positions_unbonded: Vec<(ScanBond, u64 /* latest zats */)>, // withdrawable; no longer finalizer-targeted
+    pub stake_positions_unbonded: Vec<(ScanBond, u64 /* latest zats */, u32 /* unbonded height */)>, // withdrawable; no longer finalizer-targeted
 
     pub filters: FinalizerFilters,
 }
@@ -5193,7 +5193,7 @@ pub async fn wallet_main(wallet_state: Arc<Mutex<WalletState>>) {
             let miner_txs = miner_wallet.txs.clone();
 
             let mut stake_positions_bonded: Vec<(ScanBond, PubKeyID, u64)> = Vec::new();
-            let mut stake_positions_unbonded: Vec<(ScanBond, u64)> = Vec::new();
+            let mut stake_positions_unbonded: Vec<(ScanBond, u64, u32)> = Vec::new();
             // Two passes, creates first: txs are sorted by (height, discovery), so an
             // unbond can be iterated before its same-height create; a single pass then
             // mints a value-unknown placeholder that coexists with (and double-counts)
@@ -5222,7 +5222,7 @@ pub async fn wallet_main(wallet_state: Arc<Mutex<WalletState>>) {
                     Some(&StakingAction::BeginDelegationUnbonding { unique_pubkey, .. }) => {
                         if let Some(existing_i) = stake_positions_bonded.iter().position(|(bond, _, _)| bond.pk == unique_pubkey) {
                             let (bond, _finalizer, latest) = stake_positions_bonded.remove(existing_i);
-                            stake_positions_unbonded.push((bond, latest));
+                            stake_positions_unbonded.push((bond, latest, tx.h.0));
                         } else {
                             // unbonding whose create-bond tx we haven't seen: value unknown,
                             // marked with u64::MAX until seen_bond_values can correct it
@@ -5231,11 +5231,11 @@ pub async fn wallet_main(wallet_state: Arc<Mutex<WalletState>>) {
                                 initial_val: u64::MAX,
                                 create_height: 0,
                                 create_txid: TxId::NULL,
-                            }, u64::MAX));
+                            }, u64::MAX, tx.h.0));
                         }
                     }
                     Some(&StakingAction::WithdrawDelegationBond { unique_pubkey, .. }) => {
-                        if let Some(existing_i) = stake_positions_unbonded.iter().position(|(bond, _)| bond.pk == unique_pubkey) {
+                        if let Some(existing_i) = stake_positions_unbonded.iter().position(|(bond, _, _)| bond.pk == unique_pubkey) {
                             stake_positions_unbonded.remove(existing_i);
                         }
                     }
@@ -5250,7 +5250,7 @@ pub async fn wallet_main(wallet_state: Arc<Mutex<WalletState>>) {
                 }
                 user_staked_funds += *latest_zats;
             }
-            for (bond, latest_zats) in &mut stake_positions_unbonded {
+            for (bond, latest_zats, _) in &mut stake_positions_unbonded {
                 if let Some(zats) = user_wallet.seen_bond_values.get(&bond.pk) {
                     *latest_zats = *zats;
                 }
@@ -5260,7 +5260,7 @@ pub async fn wallet_main(wallet_state: Arc<Mutex<WalletState>>) {
                     user_withdrawable_funds += *latest_zats;
                 }
             }
-            user_wallet.care_about_bonds = stake_positions_bonded.iter().map(|(bond, _, _)| bond.pk).chain(stake_positions_unbonded.iter().map(|(bond, _)| bond.pk)).collect();
+            user_wallet.care_about_bonds = stake_positions_bonded.iter().map(|(bond, _, _)| bond.pk).chain(stake_positions_unbonded.iter().map(|(bond, _, _)| bond.pk)).collect();
 
             // Publish the latest positions snapshot for the wallet_staking_positions RPC:
             // active bonds grouped by target finalizer, withdrawable bonds as a flat list.
@@ -5272,8 +5272,8 @@ pub async fn wallet_main(wallet_state: Arc<Mutex<WalletState>>) {
                 let withdrawable = stake_positions_unbonded.iter()
                     // don't serialize placeholders: latest still unknown, or initial never
                     // learned (seen_bond_values can correct latest but not initial)
-                    .filter(|(bond, latest_zats)| *latest_zats != u64::MAX && bond.initial_val != u64::MAX)
-                    .cloned()
+                    .filter(|(bond, latest_zats, _)| *latest_zats != u64::MAX && bond.initial_val != u64::MAX)
+                    .map(|(bond, latest_zats, _)| (bond.clone(), *latest_zats))
                     .collect();
                 *STAKING_POSITIONS.lock().unwrap() = (active, withdrawable);
             }
