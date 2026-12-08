@@ -69,6 +69,7 @@ bash zebra-gui/gui.sh run 'click "Send"; shot send; lint send'
 bash zebra-gui/gui.sh run 'find Wallet'                          Text on screen, with positions.
 bash zebra-gui/gui.sh run --scene empty 'shot first_run'         A wallet with nothing in it.
 bash zebra-gui/gui.sh window --scene setup                       First-launch setup without a seed file.
+bash zebra-gui/gui.sh window --scene stalled                     Finality stopped a day ago: each withdraw wait.
 ```
 
 Output goes to `zebra-gui/target/gui/run/`. Read the PNG a command names; crop with
@@ -135,7 +136,8 @@ gives the same pixels every time.
 `click` and `key` draw the frames they need, so they hide how fast the screen answers. To
 time a response, use `down mouse`, `up mouse`, then `settle`.
 
-A script whose first lines include `# scene empty` runs on the empty wallet.
+A script whose first lines include `# scene empty` runs on the empty wallet, and one with
+`# scene stalled` on the mock wallet with finality stopped 4,000 blocks below the tip.
 
 ## What the checks see
 

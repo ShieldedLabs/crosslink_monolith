@@ -43,6 +43,8 @@ pub const ICON_EMPTY: f32 = 40.0;
 pub const SEED_PHRASE_LINES: usize = 4;
 /// The height of a button with a text label.
 pub const BUTTON_H: f32 = 32.0;
+/// The widest a tooltip of running prose grows before it wraps, so a sentence reads as a short paragraph.
+pub const TOOLTIP_PROSE_W: f32 = 420.0;
 /// The diameter of a round action button under the balance.
 pub const ACTION_D: f32 = 40.0;
 /// The height of a tab in a pane's tab bar.

@@ -24,15 +24,21 @@ fn main() {
     }
     let pace = args.iter().position(|a| a == "--pace").and_then(|i| args.get(i + 1)).and_then(|s| s.parse::<f64>().ok());
     let scene = args.iter().position(|a| a == "--scene").and_then(|i| args.get(i + 1)).map(|s| s.as_str()).unwrap_or("default");
-    if !matches!(scene, "default" | "empty" | "setup") {
-        eprintln!("unknown scene {:?}: expected default, empty or setup", scene);
-        std::process::exit(2);
-    }
+    // "stalled" is the default wallet on a chain whose finality has stopped a day and more ago.
+    let fake_chain = match scene {
+        "default" => zebra_gui::FakeChain::Short,
+        "stalled" => zebra_gui::FakeChain::Stalled,
+        "empty" | "setup" => zebra_gui::FakeChain::None,
+        _ => {
+            eprintln!("unknown scene {:?}: expected default, stalled, empty or setup", scene);
+            std::process::exit(2);
+        }
+    };
 
     let wallet_state: Arc<Mutex<wallet::WalletState>> = Arc::<Mutex::<wallet::WalletState>>::new(Mutex::<wallet::WalletState>::new(wallet::WalletState::new()));
     // The preview consumes no disk state, including after either setup action.
     let preview_request = (scene == "setup").then(|| std::cell::RefCell::new(wallet_state.lock().unwrap().request_seed(String::new())));
-    if scene == "default" {
+    if fake_chain != zebra_gui::FakeChain::None {
         let mut txs = vec![
             WalletTx::with_fake_data(WalletTxKind::Send, 100_000_000, 0, false, false, "Hello, world!", 0),
             WalletTx::with_fake_data(WalletTxKind::Receive, 0, 100_000_000, false, false, "Other things", 10),
@@ -125,10 +131,21 @@ fn main() {
             dummy_bond(0x3, 0xCC),
             dummy_bond(0x4, 0xDD),
         ];
-        wallet_state.lock().unwrap().stake_positions_unbonded = vec![
-            (dummy_bond(0x5, 0).0, 30_000_000, 3),
-            (dummy_bond(0x6, 0).0, 20_000_000, 5),
-        ];
+        // On the stalled chain the three show each wait: one ready to withdraw, one unstaked
+        // after the last final block, and one unstaked too recently for the calendar.
+        wallet_state.lock().unwrap().stake_positions_unbonded = if fake_chain == zebra_gui::FakeChain::Stalled {
+            let tip = zebra_gui::FAKE_STALL_BASE + 8;
+            vec![
+                (dummy_bond(0x5, 0).0, 30_000_000, (tip - 11_000) as u32),
+                (dummy_bond(0x6, 0).0, 20_000_000, (zebra_gui::FAKE_STALL_BASE - 3_600) as u32),
+                (dummy_bond(0x7, 0).0, 45_000_000, (tip - 100) as u32),
+            ]
+        } else {
+            vec![
+                (dummy_bond(0x5, 0).0, 30_000_000, 3),
+                (dummy_bond(0x6, 0).0, 20_000_000, 5),
+            ]
+        };
     }
 
     let Some(window) = zebra_gui::open_window() else {
@@ -137,7 +154,7 @@ fn main() {
     };
     let started = std::time::Instant::now();
     if pace.is_some() { zebra_gui::script::pace_start(); }
-    zebra_gui::main_thread_run_program(window, wallet_state.clone(), scene == "default", move || {
+    zebra_gui::main_thread_run_program_ex(window, wallet_state.clone(), fake_chain, move || {
         if let Some(rx) = &preview_request && let Ok(bytes) = rx.borrow_mut().try_recv() {
             let mut state = wallet_state.lock().unwrap();
             state.user_seed_mnemonic = wallet::phrase_from_entropy(&bytes).to_string();

@@ -127,16 +127,17 @@ pub fn withdraw_wait(
     WithdrawWait::Ready
 }
 
-/// Roughly how long `blocks` blocks take, in the one unit that suits it: "about 3 d", "about 35 min".
+/// Roughly how long `blocks` blocks take, in the one unit that suits it: "about 3 days", "about 1 minute".
 pub fn str_from_blocks(blocks: u64) -> String {
     let minutes = (blocks * BLOCK_SECONDS + 59) / 60;
-    if minutes >= 36 * 60 {
-        format!("about {} d", (minutes + 12 * 60) / (24 * 60))
+    let (n, unit) = if minutes >= 36 * 60 {
+        ((minutes + 12 * 60) / (24 * 60), "day")
     } else if minutes >= 90 {
-        format!("about {} h", (minutes + 30) / 60)
+        ((minutes + 30) / 60, "hour")
     } else {
-        format!("about {} min", minutes.max(1))
-    }
+        (minutes.max(1), "minute")
+    };
+    format!("about {} {}{}", n, unit, if n == 1 { "" } else { "s" })
 }
 
 /// "1.25" cTAZ -> zats; up to 8 decimal places, no sign, nothing else.
@@ -1512,7 +1513,8 @@ fn modal_clickable_icon(
     icon_hovered: &str,
     enabled: bool,
 ) -> bool {
-    let (clicked, colour, _) = ui.button_ex(true, (0xcc, 0xcc, 0xcc, 0xff), id, enabled, CursorIcon::Pointer);
+    let cursor = if enabled { CursorIcon::Pointer } else { CursorIcon::Default };
+    let (clicked, colour, _) = ui.button_ex(true, (0xcc, 0xcc, 0xcc, 0xff), id, enabled, cursor);
     let icon = if ui.hovered(id) { icon_hovered } else { icon };
     if let _ = elem().decl(Decl {
         id,
@@ -2866,7 +2868,7 @@ pub fn ui_left_pane(ui: &mut Context,
                                     for &(bond_key, unbonded_h, initial) in &staked_roster_unbonded {
                                         let wait = withdraw_wait(&wallet::bft::PROTOTYPE_STAKING, wallet::bft::WITHDRAWAL_FINALITY, unbonded_h, viz.bc_tip_height + 1, viz.bc_finalized_tip_height);
                                         let (explainer, tooltip) = match wait {
-                                            WithdrawWait::Ready => (None, None),
+                                            WithdrawWait::Ready => (None, Some("Withdraw this bond into your wallet.".to_string())),
                                             WithdrawWait::Calendar { from_h } => {
                                                 let eta = str_from_blocks(from_h - viz.bc_tip_height);
                                                 (Some(format!("Opens at block {}, in {}", from_h, eta)),
@@ -2874,8 +2876,9 @@ pub fn ui_left_pane(ui: &mut Context,
                                             }
                                             WithdrawWait::Finality { needs_h } => {
                                                 let eta = str_from_blocks(needs_h - viz.bc_finalized_tip_height.min(needs_h));
+                                                let eta = eta.trim_start_matches("about ");
                                                 (Some(format!("Waits for block {} to be final", needs_h)),
-                                                 Some(format!("The unstake must be final before the bond can be withdrawn. That needs block {} to be final; the chain is final up to block {}, {} away at the usual pace.", needs_h, viz.bc_finalized_tip_height, eta)))
+                                                 Some(format!("The unstake must be final before the bond can be withdrawn.\nUnstake Height: {}\nFinality Height: {} (~{} away)", unbonded_h, viz.bc_finalized_tip_height, eta)))
                                             }
                                         };
                                         let can = wait == WithdrawWait::Ready;
@@ -2897,11 +2900,20 @@ pub fn ui_left_pane(ui: &mut Context,
 
                                             let _ = elem().decl(Decl { colour, height: fixed!(ui.scale(2.0)), width: percent!(1.0), ..Decl });
                                         }
+                                        // One box holds the row and its explainer, so the list's gap does not part them.
+                                        elem_bgn();
+                                        decl(Decl {
+                                            id: id_index("Unstake Roster Member Box", index as u32),
+                                            width: percent!(1.0),
+                                            height: fit!(),
+                                            direction: TopToBottom,
+                                            ..Decl
+                                        });
                                         if let _ = elem().decl(Decl {
                                             id: id_index("Unstake Roster Member", index as u32),
                                             padding: if explainer.is_some() { (padding.0, padding.1, padding.2, 0.0) } else { padding },
                                             child_gap,
-                                            height: fixed!(ui.scale(48.0)),
+                                            height: if explainer.is_some() { fit!() } else { fixed!(ui.scale(48.0)) },
                                             width: percent!(1.0),
                                             direction: LeftToRight,
                                             align: Center,
@@ -2916,7 +2928,7 @@ pub fn ui_left_pane(ui: &mut Context,
                                                 align: Center,
                                                 ..Decl
                                             }) {
-                                                let (icon, icon_hovered) = (ICON_MONEY, ICON_WALLET);
+                                                let (icon, icon_hovered) = if can { (ICON_MONEY, ICON_WALLET) } else { (ICON_LOCK_1, ICON_LOCK_1) };
                                                 let id = id_index("Unstake Button", index as u32);
                                                 if modal_clickable_icon(ui, child_gap, id, icon, icon_hovered, can) {
                                                     wallet_state.lock().unwrap().claim_bond(bond_key);
@@ -2955,6 +2967,7 @@ pub fn ui_left_pane(ui: &mut Context,
                                             }) {
                                                 let id = id_index("Unstake Clickable Text", index as u32);
                                                 let mut colour = (0xff, 0xaf, 0x0e, 0xff); // @todo color
+                                                if !can { colour = GOLD_DARK; }
                                                 // a bond discovered out of order carries a u64::MAX
                                                 // placeholder until the wallet learns the real value
                                                 let str = if initial == u64::MAX {
@@ -2987,6 +3000,7 @@ pub fn ui_left_pane(ui: &mut Context,
                                                 ui.text(frame_strf!(data, "{}", explainer), TextDecl { colour: grey, h: ui.scale(TEXT_SMALL), align: AlignX::Left, ..TextDecl });
                                             }
                                         }
+                                        elem_end();
                                     }
                                 }
                                 elem_end();
@@ -5622,6 +5636,7 @@ pub fn run_ui(ui: &mut Context, wallet_state: Arc<Mutex<WalletState>>, data: &mu
     if data.tooltip_text.len() > 0 {
         let mouse_pos = ui.input().mouse_pos();
         let max_w = window_w - 2.0 * child_gap;
+        let max_w = if data.tooltip_wrap == Wrap::Words { max_w.min(ui.scale(TOOLTIP_PROSE_W)) } else { max_w };
         let tooltip_w = {
             let (h, font) = (ui.scale(TEXT_BODY), data.tooltip_font);
             let draw = ui.draw_mut();
@@ -6322,13 +6337,13 @@ mod withdraw_wait_tests {
             let mut words = s.strip_prefix("about ").expect(&s).split(' ');
             while let (Some(n), Some(unit)) = (words.next(), words.next()) {
                 let n: u64 = n.parse().expect(&s);
-                read += n * match unit { "d" => 24 * 60, "h" => 60, "min" => 1, _ => panic!("{}", s) };
+                assert_eq!(n == 1, !unit.ends_with('s'), "{:?}", s);
+                read += n * match unit.trim_end_matches('s') { "day" => 24 * 60, "hour" => 60, "minute" => 1, _ => panic!("{}", s) };
             }
             // Rounded to the nearest of its unit, so off by at most half of one, and never off by
-            // more than a sixth of the whole: "about 2 d" is never 36 h.
+            // more than a sixth of the whole: "about 2 days" is never 36 hours.
             let unit = if minutes >= 36 * 60 { 24 * 60 } else if minutes >= 90 { 60 } else { 1 };
             assert!(read.abs_diff(minutes.max(1)) * 2 <= unit, "blocks {} minutes {} read {:?}", blocks, minutes, s);
-            assert!(read.abs_diff(minutes) * 3 <= minutes.max(3), "blocks {} minutes {} read {:?}", blocks, minutes, s);
-        }
+            assert!(read.abs_diff(minutes) * 3 <= minutes.max(3), "blocks {} minutes {} read {:?}", blocks, minutes, s);        }
     }
 }
