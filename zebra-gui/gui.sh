@@ -5,7 +5,7 @@
 #                                                    input, and say what your uncommitted change did to
 #                                                    the screens. What it compares with records itself.
 #   bash zebra-gui/gui.sh run <script|commands>      Run one script with no window; rebuilds if stale.
-#        [--scene default|empty] [--out <dir>]       Output goes to target/gui/run unless --out.
+#        [--scene default|empty|stalled] [--out <dir>]   Output goes to target/gui/run unless --out.
 #   bash zebra-gui/gui.sh snap <label>               Run every scripts/*.gui into target/gui/<label>.
 #   bash zebra-gui/gui.sh diff <label> <label>       What differs between two snaps: screens and lint.
 #   bash zebra-gui/gui.sh lint                       Every visual fault the scripts' screens have now.
@@ -99,6 +99,7 @@ snap() {
         [ "$name" = bench ] && continue
         scene=default; grep -q '^# scene empty' "$script" && scene=empty
         grep -q '^# scene setup' "$script" && scene=setup
+        grep -q '^# scene stalled' "$script" && scene=stalled
         dir="$gui_out/$1/$name"
         mkdir -p "$dir"
         ( run_script "$scene" "$dir" "$script" > "$dir/log.txt" 2>&1; echo $? > "$dir/exit" ) &
@@ -185,7 +186,7 @@ case "$cmd" in
                 *) break ;;
             esac
         done
-        [ $# -eq 1 ] || { echo "usage: gui.sh run [--scene default|empty] [--out <dir>] <script|commands>"; exit 2; }
+        [ $# -eq 1 ] || { echo "usage: gui.sh run [--scene default|empty|stalled] [--out <dir>] <script|commands>"; exit 2; }
         fresh || exit 1
         auto_base
         run_script "$scene" "$out" "$1"

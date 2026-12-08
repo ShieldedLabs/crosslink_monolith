@@ -91,6 +91,55 @@ pub fn claim_for_bond(txs: &[wallet::WalletTx], bond_key: wallet::bft::BondKey) 
     None
 }
 
+/// What still stops a bond unbonded at `unbonded_h` from being withdrawn in a block at `next_h`,
+/// on a chain finalized up to `finalized_h`. Mirrors the chain's rules in `validate_delegation_bonds`:
+/// a staking day, the action delay after the unbonding, and the withdrawal finality rule.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WithdrawWait {
+    Ready,
+    /// The staking calendar holds it until block `from_h`.
+    Calendar { from_h: u64 },
+    /// The chain has to finalize block `needs_h` first.
+    Finality { needs_h: u64 },
+}
+
+pub fn withdraw_wait(
+    staking: &wallet::bft::StakingParameters,
+    rule: Option<wallet::bft::WithdrawalFinality>,
+    unbonded_h: u64,
+    next_h: u64,
+    finalized_h: u64,
+) -> WithdrawWait {
+    let (period, window) = (staking.period as u64, staking.day_window as u64);
+    let mut from_h = next_h.max(unbonded_h + staking.action_delay as u64);
+    if from_h % period >= window {
+        from_h = (from_h / period + 1) * period;
+    }
+    if from_h > next_h {
+        return WithdrawWait::Calendar { from_h };
+    }
+    if let Some(rule) = rule {
+        let needs_h = staking.withdrawal_required_finalized(rule, unbonded_h.min(u32::MAX as u64) as u32) as u64;
+        if finalized_h < needs_h {
+            return WithdrawWait::Finality { needs_h };
+        }
+    }
+    WithdrawWait::Ready
+}
+
+/// Roughly how long `blocks` blocks take, in the one unit that suits it: "about 3 days", "about 1 minute".
+pub fn str_from_blocks(blocks: u64) -> String {
+    let minutes = (blocks * BLOCK_SECONDS + 59) / 60;
+    let (n, unit) = if minutes >= 36 * 60 {
+        ((minutes + 12 * 60) / (24 * 60), "day")
+    } else if minutes >= 90 {
+        ((minutes + 30) / 60, "hour")
+    } else {
+        (minutes.max(1), "minute")
+    };
+    format!("about {} {}{}", n, unit, if n == 1 { "" } else { "s" })
+}
+
 /// "1.25" cTAZ -> zats; up to 8 decimal places, no sign, nothing else.
 pub fn parse_ctaz(s: &str) -> Option<u64> {
     let s = s.trim();
@@ -1462,7 +1511,8 @@ fn modal_clickable_icon(
     icon_hovered: &str,
     enabled: bool,
 ) -> bool {
-    let (clicked, colour, _) = ui.button_ex(true, (0xcc, 0xcc, 0xcc, 0xff), id, enabled, CursorIcon::Pointer);
+    let cursor = if enabled { CursorIcon::Pointer } else { CursorIcon::Default };
+    let (clicked, colour, _) = ui.button_ex(true, (0xcc, 0xcc, 0xcc, 0xff), id, enabled, cursor);
     let icon = if ui.hovered(id) { icon_hovered } else { icon };
     if let _ = elem().decl(Decl {
         id,
@@ -1860,7 +1910,7 @@ pub fn ui_left_pane(ui: &mut Context,
     // deterministic, so the first source that verifies wins: this wallet's stake
     // txs, then the BFT roster, then the PoW-tip roster.
     let mut finalizer_addresses: HashMap<PubKeyID, wallet::bft::FinalizerAddress> = HashMap::new();
-    let mut staked_roster_unbonded: Vec<(wallet::bft::BondKey, PubKeyID /* target finalizer */, u64 /* current estimated */)>;
+    let mut staked_roster_unbonded: Vec<(wallet::bft::BondKey, u64 /* unbonded height */, u64 /* current estimated */)>;
     let mut staked_roster_bonded: Vec<(wallet::bft::BondKey, PubKeyID /* target finalizer */, u64 /* current estimated */)>;
     let mut bonded_finalizers = Vec::<WalletRosterMember>::new();
     let (mut total_bonded, mut total_unbonded) = (0, 0);
@@ -1883,8 +1933,7 @@ pub fn ui_left_pane(ui: &mut Context,
             for member in &lock.roster {
                 if let Some(address) = member.finalizer_address { address_candidates.push(address); }
             }
-            // withdrawable bonds are no longer targeted at a finalizer; keep the tuple shape with a nil key
-            staked_roster_unbonded = lock.stake_positions_unbonded.iter().map(|(bond, latest_zats)| (bond.pk, PubKeyID::NIL, *latest_zats)).collect();
+            staked_roster_unbonded = lock.stake_positions_unbonded.iter().map(|(bond, latest_zats, unbonded_h)| (bond.pk, *unbonded_h as u64, *latest_zats)).collect();
             staked_roster_bonded = lock.stake_positions_bonded.iter().map(|(bond, finalizer, latest_zats)| (bond.pk, *finalizer, *latest_zats)).collect();
         }
         for member in &viz.bc_tip_roster {
@@ -1894,7 +1943,7 @@ pub fn ui_left_pane(ui: &mut Context,
             remember_finalizer_address(&mut finalizer_addresses, Some(address));
         }
 
-        staked_roster_unbonded.sort_by_key(|x| std::cmp::Reverse((x.1, x.2)));
+        staked_roster_unbonded.sort_by_key(|x| (x.1, std::cmp::Reverse(x.2)));
         staked_roster_bonded.sort_by_key(|x| std::cmp::Reverse((x.1, x.2)));
 
         for position in &staked_roster_unbonded {
@@ -2810,7 +2859,23 @@ pub fn ui_left_pane(ui: &mut Context,
                                 }
 
                                 if edit_stake_openable(ui, data, id, activated, true) {
-                                    for &(bond_key, finalizer, initial) in &staked_roster_unbonded {
+                                    for &(bond_key, unbonded_h, initial) in &staked_roster_unbonded {
+                                        let wait = withdraw_wait(&wallet::bft::PROTOTYPE_STAKING, wallet::bft::WITHDRAWAL_FINALITY, unbonded_h, viz.bc_tip_height + 1, viz.bc_finalized_tip_height);
+                                        let (explainer, tooltip) = match wait {
+                                            WithdrawWait::Ready => (None, Some("Withdraw this bond into your wallet.".to_string())),
+                                            WithdrawWait::Calendar { from_h } => {
+                                                let eta = str_from_blocks(from_h - viz.bc_tip_height);
+                                                (Some(format!("Opens at block {}, in {}", from_h, eta)),
+                                                 Some(format!("A bond can be withdrawn only in a staking day after the one it was unstaked in. This one can be withdrawn from block {}, {} from now.", from_h, eta)))
+                                            }
+                                            WithdrawWait::Finality { needs_h } => {
+                                                let eta = str_from_blocks(needs_h - viz.bc_finalized_tip_height.min(needs_h));
+                                                let eta = eta.trim_start_matches("about ");
+                                                (Some(format!("Waits for block {} to be final", needs_h)),
+                                                 Some(format!("The unstake must be final before the bond can be withdrawn.\nUnstake Height: {}\nFinality Height: {} (~{} away)", unbonded_h, viz.bc_finalized_tip_height, eta)))
+                                            }
+                                        };
+                                        let can = wait == WithdrawWait::Ready;
                                         let index: u32 = {
                                             use std::hash::{Hash, Hasher};
                                             let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -2829,11 +2894,20 @@ pub fn ui_left_pane(ui: &mut Context,
 
                                             let _ = elem().decl(Decl { colour, height: fixed!(ui.scale(2.0)), width: percent!(1.0), ..Decl });
                                         }
+                                        // One box holds the row and its explainer, so the list's gap does not part them.
+                                        elem_bgn();
+                                        decl(Decl {
+                                            id: id_index("Unstake Roster Member Box", index as u32),
+                                            width: percent!(1.0),
+                                            height: fit!(),
+                                            direction: TopToBottom,
+                                            ..Decl
+                                        });
                                         if let _ = elem().decl(Decl {
                                             id: id_index("Unstake Roster Member", index as u32),
-                                            padding,
+                                            padding: if explainer.is_some() { (padding.0, padding.1, padding.2, 0.0) } else { padding },
                                             child_gap,
-                                            height: fixed!(ui.scale(48.0)),
+                                            height: if explainer.is_some() { fit!() } else { fixed!(ui.scale(48.0)) },
                                             width: percent!(1.0),
                                             direction: LeftToRight,
                                             align: Center,
@@ -2848,13 +2922,13 @@ pub fn ui_left_pane(ui: &mut Context,
                                                 align: Center,
                                                 ..Decl
                                             }) {
-                                                let (icon, icon_hovered) = (ICON_MONEY, ICON_WALLET);
+                                                let (icon, icon_hovered) = if can { (ICON_MONEY, ICON_WALLET) } else { (ICON_LOCK_1, ICON_LOCK_1) };
                                                 let id = id_index("Unstake Button", index as u32);
                                                 if modal_clickable_icon(ui, child_gap, id, icon, icon_hovered, can) {
                                                     wallet_state.lock().unwrap().claim_bond(bond_key);
                                                 }
-                                                if !can && !is_staking_day && ui.hovered(id) {
-                                                    set_tooltip_text!(data, "You can only withdraw stake during Staking Day.");
+                                                if let Some(tooltip) = &tooltip && ui.hovered(id) {
+                                                    set_tooltip_text!(data, "{}", tooltip);
                                                 }
                                             }
 
@@ -2887,6 +2961,7 @@ pub fn ui_left_pane(ui: &mut Context,
                                             }) {
                                                 let id = id_index("Unstake Clickable Text", index as u32);
                                                 let mut colour = (0xff, 0xaf, 0x0e, 0xff); // @todo color
+                                                if !can { colour = GOLD_DARK; }
                                                 // a bond discovered out of order carries a u64::MAX
                                                 // placeholder until the wallet learns the real value
                                                 let str = if initial == u64::MAX {
@@ -2908,6 +2983,18 @@ pub fn ui_left_pane(ui: &mut Context,
                                                 }
                                             }
                                         }
+                                        if let Some(explainer) = explainer {
+                                            if let _ = elem().decl(Decl {
+                                                id: id_index("Unstake Roster Member Wait", index as u32),
+                                                padding: (padding.0 + ui.scale(32.0) + child_gap, padding.1, 0.0, padding.3),
+                                                width: percent!(1.0),
+                                                height: fit!(),
+                                                ..Decl
+                                            }) {
+                                                ui.text(frame_strf!(data, "{}", explainer), TextDecl { colour: grey, h: ui.scale(TEXT_SMALL), align: AlignX::Left, ..TextDecl });
+                                            }
+                                        }
+                                        elem_end();
                                     }
                                 }
                                 elem_end();
@@ -5519,6 +5606,7 @@ fn layout_ui<'clay: 'render, 'render>(c: &mut clay::ClayLayoutScope<'clay, 'rend
     if data.tooltip_text.len() > 0 {
         let mouse_pos = ui.input().mouse_pos();
         let max_w = window_w - 2.0 * child_gap;
+        let max_w = if data.tooltip_wrap == Wrap::Words { max_w.min(ui.scale(TOOLTIP_PROSE_W)) } else { max_w };
         let tooltip_w = {
             let (h, font) = (ui.scale(TEXT_BODY), data.tooltip_font);
             let draw = ui.draw();
@@ -6137,5 +6225,103 @@ mod finalizer_filter_tests {
         let mut textboxes: HashMap<u32, TextboxState> = HashMap::new();
         seed_seconds_textbox(&mut textboxes, id, 0);
         assert!(textboxes[&id].text_buf.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod withdraw_wait_tests {
+    use super::*;
+    use crate::script::{fresh_seed, rng_next};
+    use wallet::bft::{StakingParameters, WithdrawalFinality};
+
+    // The chain's three rules for a withdrawal mined at `h`, written out plainly to check
+    // `withdraw_wait` against.
+    fn calendar_allows(s: &StakingParameters, unbonded_h: u64, h: u64) -> bool {
+        h % (s.period as u64) < (s.day_window as u64) && h >= unbonded_h + s.action_delay as u64
+    }
+    fn finality_allows(s: &StakingParameters, rule: Option<WithdrawalFinality>, unbonded_h: u64, finalized_h: u64) -> bool {
+        rule.map_or(true, |rule| finalized_h >= s.withdrawal_required_finalized(rule, unbonded_h as u32) as u64)
+    }
+
+    #[test]
+    fn fuzz_withdraw_wait() {
+        let seed = std::env::var("FUZZ_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or_else(fresh_seed);
+        println!("fuzz_withdraw_wait FUZZ_SEED={}", seed);
+        let mut r = seed;
+        let mut below = |n: u64| rng_next(&mut r) % n.max(1);
+        let mut seen = [0usize; 3];
+        for round in 0..200_000 {
+            let s = if below(8) == 0 {
+                wallet::bft::PROTOTYPE_STAKING
+            } else {
+                let period = 1 + below(600) as u32;
+                let day_window = 1 + below(period as u64) as u32;
+                let action_delay = day_window + 1 + below(2 * period as u64) as u32;
+                StakingParameters { period, day_window, action_delay }
+            };
+            let rule = match below(5) {
+                0 => None,
+                1 => Some(WithdrawalFinality::PastUnbonding),
+                2 => Some(WithdrawalFinality::PeriodsPastUnbonding(below(4) as u32)),
+                _ => Some(WithdrawalFinality::NextStakingPeriod),
+            };
+            let magnitude = [100, 100_000, 10_000_000, u32::MAX as u64 / 2][below(4) as usize];
+            let unbonded_h = below(magnitude);
+            let reach = [10, s.period as u64, 4 * s.period as u64 + s.action_delay as u64][below(3) as usize];
+            let next_h = unbonded_h + 1 + below(reach);
+            let finalized_h = match below(4) {
+                0 => 0,
+                1 => next_h - 1,
+                _ => below(next_h),
+            };
+            let ctx = format!("seed {} round {}: {:?} {:?} unbonded {} next {} final {}", seed, round, s, rule, unbonded_h, next_h, finalized_h);
+
+            let wait = withdraw_wait(&s, rule, unbonded_h, next_h, finalized_h);
+            let ready = calendar_allows(&s, unbonded_h, next_h) && finality_allows(&s, rule, unbonded_h, finalized_h);
+            assert_eq!(wait == WithdrawWait::Ready, ready, "{}: {:?}", ctx, wait);
+            match wait {
+                WithdrawWait::Ready => seen[0] += 1,
+                WithdrawWait::Calendar { from_h } => {
+                    seen[1] += 1;
+                    assert!(from_h > next_h && calendar_allows(&s, unbonded_h, from_h), "{}: {:?}", ctx, wait);
+                    for h in next_h..from_h {
+                        assert!(!calendar_allows(&s, unbonded_h, h), "{}: {:?} but {} allows it", ctx, wait, h);
+                    }
+                }
+                WithdrawWait::Finality { needs_h } => {
+                    seen[2] += 1;
+                    assert!(calendar_allows(&s, unbonded_h, next_h), "{}: {:?}", ctx, wait);
+                    assert!(!finality_allows(&s, rule, unbonded_h, needs_h - 1), "{}: {:?}", ctx, wait);
+                    assert!(finality_allows(&s, rule, unbonded_h, needs_h), "{}: {:?}", ctx, wait);
+                    assert_eq!(withdraw_wait(&s, rule, unbonded_h, next_h, needs_h), WithdrawWait::Ready, "{}", ctx);
+                }
+            }
+        }
+        println!("fuzz_withdraw_wait ready {} calendar {} finality {}", seen[0], seen[1], seen[2]);
+        assert!(seen.iter().all(|&n| n > 1000), "a state went untested: {:?}", seen);
+    }
+
+    #[test]
+    fn fuzz_str_from_blocks() {
+        let seed = std::env::var("FUZZ_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or_else(fresh_seed);
+        println!("fuzz_str_from_blocks FUZZ_SEED={}", seed);
+        let mut r = seed;
+        for _ in 0..100_000 {
+            let blocks = rng_next(&mut r) % [10, 1_000, 100_000, 10_000_000][(rng_next(&mut r) % 4) as usize];
+            let s = str_from_blocks(blocks);
+            let minutes = (blocks * BLOCK_SECONDS + 59) / 60;
+            // Read the words back and see they come within the dropped unit of the true time.
+            let mut read = 0;
+            let mut words = s.strip_prefix("about ").expect(&s).split(' ');
+            while let (Some(n), Some(unit)) = (words.next(), words.next()) {
+                let n: u64 = n.parse().expect(&s);
+                assert_eq!(n == 1, !unit.ends_with('s'), "{:?}", s);
+                read += n * match unit.trim_end_matches('s') { "day" => 24 * 60, "hour" => 60, "minute" => 1, _ => panic!("{}", s) };
+            }
+            // Rounded to the nearest of its unit, so off by at most half of one, and never off by
+            // more than a sixth of the whole: "about 2 days" is never 36 hours.
+            let unit = if minutes >= 36 * 60 { 24 * 60 } else if minutes >= 90 { 60 } else { 1 };
+            assert!(read.abs_diff(minutes.max(1)) * 2 <= unit, "blocks {} minutes {} read {:?}", blocks, minutes, s);
+            assert!(read.abs_diff(minutes) * 3 <= minutes.max(3), "blocks {} minutes {} read {:?}", blocks, minutes, s);        }
     }
 }

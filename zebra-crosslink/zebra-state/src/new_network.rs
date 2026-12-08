@@ -2435,7 +2435,12 @@ pub fn sync(
     // One endpoint, key and port for the node: tenderlink attaches to the same transport when
     // it starts (`bft::BftNetwork`).
     // small min keeps the send buffer rate-adaptive (clamp(1s * rate, 512KiB, 256MiB)) instead of a flat 256MiB/conn
-    let shared_transport = SharedTransport::new(my_keypairs.clone(), actual_network_local_port, None, (1_000_000, 512 * 1024, 256 * 1024 * 1024));
+    let shared_transport = SharedTransport::with_limits(my_keypairs.clone(), actual_network_local_port, None, (1_000_000, 512 * 1024, 256 * 1024 * 1024),
+        tenderlink::transport::TransportLimits {
+            max_upload_bytes_per_second: config.network_max_upload_bytes_per_second,
+            max_download_bytes_per_second: config.network_max_download_bytes_per_second,
+            ..Default::default()
+        });
     // Packets that arrive between ticks start the next tick (WOKEN_TICK_MIN_MS apart), rather
     // than waiting out the tick's idle part.
     let mut network_thread_handle = shared_transport.attach_with_waker(Consumer::Base, std::sync::Arc::new(wake_sync_thread));
@@ -3139,6 +3144,8 @@ pub fn sync(
                 }
             }
 
+            // Over the download cap, no new downloads start; those in flight carry on.
+            let max_block_dls = if network_thread_handle.may_download() { MAX_BANDWIDTH_BLOCKS_PER_RES } else { 0 };
             let mut active_block_dls = 0;
             // By-hash requests for BFT, counted apart: they are capped at a share of the budget,
             // so hashes named in proposals can never crowd out near-tip sync.
@@ -3233,7 +3240,7 @@ pub fn sync(
                 // peers directly; waiting for a hash to reappear in a moving STATUS window can
                 // deadlock BFT validation and every PoW block whose fat pointer names it.
                 for &hash in &missing_bft_pow_blocks {
-                    if active_block_dls >= MAX_BANDWIDTH_BLOCKS_PER_RES || tfc_dls >= MAX_TFCS_PER_RES {
+                    if active_block_dls >= max_block_dls || tfc_dls >= MAX_TFCS_PER_RES {
                         break;
                     }
                     let dups = requests_by_hash.entry(hash).or_insert(0);
@@ -3409,7 +3416,7 @@ pub fn sync(
                         let bgn_h = near_tip_chains.finalized_height.max(max_height_we_both_share) + 1; // have to do extra check because inverted ranges panic
                         if bgn_h < their_branch_height_end {
                             for height in bgn_h .. their_branch_height_end {
-                                if active_block_dls >= MAX_BANDWIDTH_BLOCKS_PER_RES {
+                                if active_block_dls >= max_block_dls {
                                     break;
                                 }
 
@@ -3562,7 +3569,7 @@ pub fn sync(
         let now = clock();
         bft_requests.retain(|&(key, .., sent)| peers.contains_key(&key) && now.saturating_duration_since(sent) < block_response_deadline);
         let request_fresh = bft_requests.iter().any(|&(.., sent)| now.saturating_duration_since(sent) < BFT_REQUEST_TIMEOUT);
-        if !request_fresh && !bft::bft_is_dropped() {
+        if !request_fresh && !bft::bft_is_dropped() && network_thread_handle.may_download() {
             let our_len = bft::decided_len();
             // On a chain-bootstrapped network genesis is derived, never fetched.
             let mut want = our_len.max(if bft_runner.fetches_genesis() { 0 } else { 1 });
@@ -3675,6 +3682,7 @@ pub fn sync(
             // Relay sends only what each peer's channel takes now. A status leaves room on the
             // control channel for PoW's own status and requests. An ask or a MEMPOOL_REQ that
             // does not fit is rolled back, so it is made again rather than waited on.
+            let may_download = network_thread_handle.may_download();
             let mut reserved: HashMap<(ConnectionKey, bool), u64> = HashMap::new();
             let mut try_send = |to: ConnectionKey, packet: Vec<u8>, bulk: bool| -> bool {
                 let is_synthetic = synthetic_peers.iter().any(|p| p.address.connection_key() == to);
@@ -3699,7 +3707,7 @@ pub fn sync(
                         try_send(to, packet, bulk);
                     }
                     tx_relay_state::Out::Ask { to, ids, packet } => {
-                        if !try_send(to, packet, false) {
+                        if !may_download || !try_send(to, packet, false) {
                             tx_state.on_ask_unsent(to, &ids);
                         }
                     }

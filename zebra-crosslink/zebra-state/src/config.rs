@@ -198,6 +198,17 @@ pub struct Config {
     /// blocks larger than the budget are still served, without being cached.
     pub network_serialized_block_cache_bytes: usize,
 
+    /// Upload cap for the crosslink peer protocol, in message bytes per second over all peers.
+    /// Blocks, BFT decisions and transaction bodies wait for it; votes, statuses and requests
+    /// always go but count against it. STP's packet overhead is on top. Zero means no cap.
+    pub network_max_upload_bytes_per_second: u64,
+
+    /// Download cap for the crosslink peer protocol, in message bytes per second over all peers.
+    /// Everything that arrives counts; while over it the node asks for no blocks, BFT decisions
+    /// or transaction bodies, so the answers already asked for can overshoot it briefly. Peers'
+    /// votes and statuses still arrive. STP's packet overhead is on top. Zero means no cap.
+    pub network_max_download_bytes_per_second: u64,
+
     /// Lite checkpoint: the synced chain must contain `hash` at `height`
     /// see `new_network/checkpoint.rs`
     /// defaults to the featurenet's [`featurenet_checkpoint`], which applies only on the
@@ -377,6 +388,8 @@ impl Default for Config {
             network_initial_peers: Vec::new(),
             network_connect_only: false,
             network_serialized_block_cache_bytes: 32 * 1024 * 1024,
+            network_max_upload_bytes_per_second: 0,
+            network_max_download_bytes_per_second: 0,
             network_checkpoint: Some(featurenet_checkpoint()),
             slashfork_schedule: Default::default(),
         }

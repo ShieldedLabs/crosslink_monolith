@@ -43,6 +43,16 @@
 //! building large messages. Outbox drops are counted in [`TransportStats`]; they are
 //! the overflow path, not the steady-state one.
 //!
+//! [`TransportLimits::max_upload_bytes_per_second`] caps the message bytes the node hands STP
+//! per second, over all peers and both consumers (see `ByteLimiter`). Only [`Channel::Bulk`]
+//! waits for it: consensus traffic, statuses and requests always go, so the cap cannot stall
+//! BFT or cut a peer off, but they count against it and bulk gets what they leave. Held bulk
+//! stays in its outbox, which lowers `send_budget`, so producers stop building responses rather
+//! than having them dropped. STP's own overhead (headers, FEC, ACKs) comes on top of the cap.
+//! [`TransportLimits::max_download_bytes_per_second`] counts every message that arrives; a peer
+//! cannot be stopped from sending, so the base protocol asks for no blocks, BFT decisions or
+//! transaction bodies while [`ConsumerHandle::may_download`] says arrivals are over it.
+//!
 //! STP is best-effort. A message accepted here can still be lost on the wire, so request /
 //! response protocols on top keep their own timeouts and retries.
 
@@ -130,6 +140,12 @@ pub struct TransportLimits {
     /// Connections a peer opened to us that we keep at once; more are closed as they arrive.
     /// Connections we dial are not counted. Every per-peer bound is multiplied by this.
     pub max_inbound_connections: usize,
+    /// Message bytes per second the node hands STP, over every peer and channel; 0 for no cap.
+    pub max_upload_bytes_per_second: u64,
+    /// Message bytes per second arriving from every peer that [`NetworkThreadHandle::may_download`]
+    /// keeps under; 0 for no cap. Peers send what they like, so the consumers enforce it by
+    /// asking for nothing large while it is over.
+    pub max_download_bytes_per_second: u64,
 }
 
 impl Default for TransportLimits {
@@ -154,6 +170,67 @@ impl Default for TransportLimits {
             consumer_inbox_peer_messages: 1024,
             consumer_inbox_peer_bytes: 8 << 20,
             max_inbound_connections: 64,
+            max_upload_bytes_per_second: 0,
+            max_download_bytes_per_second: 0,
+        }
+    }
+}
+
+const NANOS_PER_SECOND: i128 = 1_000_000_000;
+
+/// A token bucket over message bytes, counted in byte-nanoseconds so refills are exact. It holds
+/// at most a quarter second of the rate, more than either loop's idle tick, so bulk held for the
+/// next service loses no throughput.
+///
+/// Held traffic goes while the credit is positive and may take it negative (`charge`): a block
+/// larger than the bucket still goes, and the debt holds back what follows until the average is
+/// back under the rate. Upload's unheld traffic (`charge_floored`) takes the credit down to at
+/// most a second's debt, so bulk resumes within a second of it stopping, however far it went
+/// over the cap. Download charges everything in full: what peers send unasked is bandwidth
+/// spent all the same, so it delays what we ask for.
+#[derive(Debug, Clone, Default)]
+struct ByteLimiter {
+    bytes_per_second: u64,
+    credit: i128,
+    last: Option<Instant>,
+}
+
+impl ByteLimiter {
+    fn new(bytes_per_second: u64) -> Self {
+        Self { bytes_per_second, ..Default::default() }
+    }
+
+    fn burst(&self) -> i128 {
+        self.bytes_per_second as i128 * NANOS_PER_SECOND / 4
+    }
+
+    fn refill(&mut self, now: Instant) {
+        if self.bytes_per_second == 0 {
+            return;
+        }
+        let Some(last) = self.last.replace(now) else {
+            self.credit = self.burst();
+            return;
+        };
+        let elapsed = now.saturating_duration_since(last).as_nanos() as i128;
+        let room = (self.burst() - self.credit).max(0);
+        self.credit += (self.bytes_per_second as i128).saturating_mul(elapsed).min(room);
+    }
+
+    fn may_go(&self) -> bool {
+        self.bytes_per_second == 0 || self.credit > 0
+    }
+
+    fn charge(&mut self, bytes: usize) {
+        if self.bytes_per_second != 0 {
+            self.credit -= bytes as i128 * NANOS_PER_SECOND;
+        }
+    }
+
+    fn charge_floored(&mut self, bytes: usize) {
+        if self.bytes_per_second != 0 {
+            let floor = -(self.bytes_per_second as i128) * NANOS_PER_SECOND;
+            self.credit = (self.credit - bytes as i128 * NANOS_PER_SECOND).max(floor.min(self.credit));
         }
     }
 }
@@ -295,6 +372,8 @@ pub struct NetworkThreadHandle {
     pending_connects: VecDeque<STPAddress>,
     stats: TransportStats,
     flush_cursor: usize,
+    upload: ByteLimiter,
+    download: ByteLimiter,
 }
 
 impl Drop for NetworkThreadHandle {
@@ -578,6 +657,11 @@ impl ConsumerHandle {
         lock(&self.hub).handle.is_connected(peer)
     }
 
+    /// See [`NetworkThreadHandle::may_download`].
+    pub fn may_download(&self) -> bool {
+        lock(&self.hub).handle.may_download()
+    }
+
     /// See [`NetworkThreadHandle::send_backlog_bytes`].
     pub fn send_backlog_bytes(&self, peer: ConnectionKey, channel: Channel) -> Option<u64> {
         lock(&self.hub).handle.send_backlog_bytes(peer, channel)
@@ -745,6 +829,8 @@ impl NetworkThreadHandle {
                 join: None,
             },
             my_public_keys,
+            upload: ByteLimiter::new(limits.max_upload_bytes_per_second),
+            download: ByteLimiter::new(limits.max_download_bytes_per_second),
             limits,
             peers: HashMap::new(),
             connecting: HashMap::new(),
@@ -761,6 +847,13 @@ impl NetworkThreadHandle {
 
     pub fn is_connected(&self, peer: ConnectionKey) -> bool {
         self.peers.get(&peer).is_some_and(PeerState::is_connected)
+    }
+
+    /// Whether arrivals are under [`TransportLimits::max_download_bytes_per_second`]: ask peers
+    /// for blocks and other large data only while it is true.
+    pub fn may_download(&mut self) -> bool {
+        self.download.refill(Instant::now());
+        self.download.may_go()
     }
 
     /// Bytes handed to us for `peer` on `channel` and not yet transmitted: our outbox plus
@@ -975,6 +1068,8 @@ impl NetworkThreadHandle {
                 self.peers.remove(&peer);
             }
             Event::Message { peer, data } => {
+                self.download.refill(now);
+                self.download.charge(data.len());
                 if let Some(state) = self.peers.get(&peer).filter(|state| state.is_connected()) {
                     received.push_back((peer, state.handshake_hash, data));
                 }
@@ -1076,6 +1171,7 @@ impl NetworkThreadHandle {
     }
 
     fn flush_outboxes(&mut self) {
+        self.upload.refill(Instant::now());
         let mut keys: Vec<ConnectionKey> = self
             .peers
             .iter()
@@ -1104,6 +1200,9 @@ impl NetworkThreadHandle {
                     let Some(front) = outbox.messages.front_mut() else {
                         continue;
                     };
+                    if channel == Channel::Bulk && !self.upload.may_go() {
+                        break;
+                    }
                     let len = front.len();
                     // The send ring is one FIFO for every peer and queue: a message STP cannot
                     // take yet would sit at its head and stall all the others. STP's queue
@@ -1127,6 +1226,11 @@ impl NetworkThreadHandle {
                     }
                     outbox.messages.pop_front();
                     outbox.bytes -= len;
+                    if channel == Channel::Bulk {
+                        self.upload.charge(len);
+                    } else {
+                        self.upload.charge_floored(len);
+                    }
                     progressed = true;
                 }
                 if !progressed {
@@ -2497,5 +2601,198 @@ mod tests {
         drop(first);
         assert!(second.service(NetworkThreadPush::default()).is_some());
         assert!(lock(&a.0).consumers[Consumer::Bft as usize].attached);
+    }
+
+    fn fuzz_rng() -> (u64, rand_chacha::ChaCha20Rng) {
+        use rand::{RngCore, SeedableRng};
+        // Every run draws a fresh seed (set CROSSLINK_FUZZ_SEED to replay one).
+        let seed: u64 = std::env::var("CROSSLINK_FUZZ_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or_else(|| rand::rng().next_u64());
+        eprintln!("CROSSLINK_FUZZ_SEED={seed}");
+        (seed, rand_chacha::ChaCha20Rng::seed_from_u64(seed))
+    }
+
+    fn log_uniform(rng: &mut impl rand::Rng, lo: u64, hi: u64) -> u64 {
+        let x = rng.random_range((lo as f64).ln()..=(hi as f64).ln()).exp() as u64;
+        x.clamp(lo, hi)
+    }
+
+    /// Drives the bucket with random rates, message sizes, clock steps and unlimited traffic, and
+    /// checks: bulk never waits while there is credit; bulk sent over any span of steps is at most
+    /// a full bucket, the rate times the span, and one message; a bulk backlog that never runs dry
+    /// gets at least the rate less what unlimited traffic took; debt stays bounded.
+    #[test]
+    fn fuzz_upload_limiter() {
+        use rand::Rng;
+        let (seed, mut rng) = fuzz_rng();
+        let (mut capped_cases, mut saturated_cases, mut debt_floor_hits) = (0, 0, 0);
+        for case in 0..200 {
+            let rate = if rng.random_bool(0.05) { 0 } else { log_uniform(&mut rng, 1, 100_000_000) };
+            // A saturated step sends a quarter second of the rate; messages at least 1/1000 of
+            // the rate keep that to about a thousand.
+            let max_msg = log_uniform(&mut rng, (rate / 1000).clamp(1, MAX_MESSAGE_SIZE as u64), MAX_MESSAGE_SIZE as u64) as usize;
+            // With no cap a backlog never runs dry, so it is not fed without end.
+            let saturated = rate > 0 && rng.random_bool(0.5);
+            let max_step_ns: u64 = if saturated || rng.random_bool(0.5) { 250_000_000 } else { 3_000_000_000 };
+            let exempt_p = [0.0, 0.05, 0.3, 0.9][rng.random_range(0..4)];
+            let exempt_max = log_uniform(&mut rng, 1, MAX_MESSAGE_SIZE as u64) as usize;
+            let steps = rng.random_range(1..400);
+            let ctx = format!("seed {seed} case {case} rate {rate} max_msg {max_msg} saturated {saturated} exempt_p {exempt_p}");
+
+            let base = Instant::now();
+            // Upload floors the debt unheld traffic runs up; download charges it in full.
+            let floored = rng.random_bool(0.5);
+            let ctx = format!("{ctx} floored {floored}");
+            let mut lim = ByteLimiter::new(rate);
+            let (mut t_ns, mut backlog) = (0u64, VecDeque::<usize>::new());
+            let (mut times, mut bulk_prefix) = (Vec::new(), vec![0i128]);
+            let mut exempt_total = 0i128;
+            for _ in 0..steps {
+                t_ns += if rng.random_bool(0.1) { 0 } else { rng.random_range(0..=max_step_ns) };
+                lim.refill(base + Duration::from_nanos(t_ns));
+                assert!(lim.credit <= lim.burst(), "{ctx}");
+                while rng.random_bool(exempt_p) {
+                    let len = rng.random_range(1..=exempt_max);
+                    let before = lim.credit;
+                    if floored {
+                        lim.charge_floored(len);
+                        debt_floor_hits += (rate > 0 && lim.credit > before - len as i128 * NANOS_PER_SECOND) as u32;
+                    } else {
+                        lim.charge(len);
+                        assert!(rate == 0 || lim.credit == before - len as i128 * NANOS_PER_SECOND, "{ctx}");
+                    }
+                    exempt_total += len as i128;
+                }
+                if !saturated {
+                    for _ in 0..rng.random_range(0..3) {
+                        backlog.push_back(rng.random_range(1..=max_msg));
+                    }
+                }
+                let mut sent = 0i128;
+                loop {
+                    while let Some(&len) = backlog.front() {
+                        if !lim.may_go() {
+                            break;
+                        }
+                        backlog.pop_front();
+                        lim.charge(len);
+                        sent += len as i128;
+                    }
+                    if saturated && backlog.is_empty() {
+                        backlog.push_back(rng.random_range(1..=max_msg));
+                        continue;
+                    }
+                    break;
+                }
+                assert!(backlog.is_empty() || !lim.may_go(), "bulk waited with credit: {ctx}");
+                let floor = (rate as i128).max(max_msg as i128) * NANOS_PER_SECOND;
+                assert!(!floored || lim.credit >= -floor, "unbounded debt {}: {ctx}", lim.credit);
+                times.push(t_ns as i128);
+                bulk_prefix.push(bulk_prefix.last().unwrap() + sent);
+            }
+            if rate == 0 {
+                continue;
+            }
+            capped_cases += 1;
+            let r = rate as i128;
+            let slack = lim.burst() + max_msg as i128 * NANOS_PER_SECOND;
+            for i in 0..times.len() {
+                for j in i..times.len() {
+                    let sent = (bulk_prefix[j + 1] - bulk_prefix[i]) * NANOS_PER_SECOND;
+                    assert!(sent <= slack + r * (times[j] - times[i]), "over the cap in steps {i}..={j}: {ctx}");
+                }
+            }
+            if saturated {
+                saturated_cases += 1;
+                let span = times.last().unwrap() - times[0];
+                let sent = *bulk_prefix.last().unwrap() * NANOS_PER_SECOND;
+                assert!(sent >= lim.burst() + r * span - exempt_total * NANOS_PER_SECOND, "under the cap while saturated: {ctx}");
+            }
+        }
+        assert!(capped_cases > 100 && saturated_cases > 40 && debt_floor_hits > 0,
+            "campaign missed paths: capped {capped_cases} saturated {saturated_cases} floor {debt_floor_hits}");
+    }
+
+    /// Over loopback, a random cap holds a bulk sender to it within the bucket's slack, and a
+    /// BFT message sent while bulk is held back still arrives at once.
+    #[test]
+    fn upload_cap_holds_bulk_over_loopback_and_lets_bft_through() {
+        use rand::Rng;
+        let (seed, mut rng) = fuzz_rng();
+        let rate = rng.random_range(200_000..=1_000_000u64);
+        let msg = rng.random_range(1_000..=128_000usize);
+        let ctx = format!("seed {seed} rate {rate} msg {msg}");
+        let limits = TransportLimits { max_upload_bytes_per_second: rate, ..Default::default() };
+        let (mut a, mut b, to_b, _) = connect_pair(limits);
+
+        let started = Instant::now();
+        let run = Duration::from_millis(2000);
+        let (mut received, mut vote_sent_at, mut vote_latency) = (0u64, None, None);
+        let mut push = NetworkThreadPush::default();
+        while started.elapsed() < run {
+            while a.send_budget(to_b, Channel::Bulk) >= msg as u64 + (1 << 20) {
+                push.send_bulk.push((to_b, vec![0xb0; msg]));
+                let pa = a.service(std::mem::take(&mut push));
+                push.wanted_connections = pa.current_connections;
+            }
+            if vote_sent_at.is_none() && started.elapsed() > run / 2 {
+                push.send_bft_live.push((to_b, vec![0x81, 1, 2, 3]));
+                vote_sent_at = Some(Instant::now());
+            }
+            let pa = a.service(std::mem::take(&mut push));
+            push.wanted_connections = pa.current_connections;
+            for (_, m) in b.service(NetworkThreadPush::default()).received_unreliable_messages {
+                if m[0] == 0x81 {
+                    vote_latency = Some(vote_sent_at.unwrap().elapsed());
+                } else {
+                    received += m.len() as u64;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let elapsed = started.elapsed().as_secs_f64();
+        let ceiling = rate as f64 * (elapsed + 0.25) + msg as f64;
+        assert!((received as f64) <= ceiling, "received {received} over ceiling {ceiling}: {ctx}");
+        assert!((received as f64) >= 0.6 * rate as f64 * elapsed, "received only {received} in {elapsed:.2}s: {ctx}");
+        assert!(a.send_backlog_bytes(to_b, Channel::Bulk).unwrap() > 0, "bulk was never held: {ctx}");
+        let latency = vote_latency.unwrap_or_else(|| panic!("vote never arrived: {ctx}"));
+        assert!(latency < Duration::from_millis(300), "vote waited {latency:?} behind held bulk: {ctx}");
+    }
+
+    /// A receiver that asks for data only while `may_download` holds, with at most two answers
+    /// in flight as the sync loop has, gets data at about its random cap and not more.
+    #[test]
+    fn download_cap_holds_a_requester_over_loopback() {
+        use rand::Rng;
+        let (seed, mut rng) = fuzz_rng();
+        let rate = rng.random_range(200_000..=1_000_000u64);
+        let msg = rng.random_range(1_000..=128_000usize);
+        let in_flight_max = 2;
+        let ctx = format!("seed {seed} rate {rate} msg {msg}");
+        let limits = TransportLimits { max_download_bytes_per_second: rate, ..Default::default() };
+        let (mut a, mut b, to_b, _) = connect_pair(limits);
+
+        let started = Instant::now();
+        let run = Duration::from_millis(2000);
+        let (mut received, mut asked, mut answered) = (0u64, 0usize, 0usize);
+        let (mut push_a, mut push_b) = (NetworkThreadPush::default(), NetworkThreadPush::default());
+        while started.elapsed() < run {
+            if asked - answered < in_flight_max && b.may_download() {
+                push_a.send_bulk.push((to_b, vec![0xb0; msg]));
+                asked += 1;
+            }
+            let pa = a.service(std::mem::take(&mut push_a));
+            push_a.wanted_connections = pa.current_connections;
+            let pb = b.service(std::mem::take(&mut push_b));
+            push_b.wanted_connections = pb.current_connections;
+            for (_, m) in pb.received_unreliable_messages {
+                received += m.len() as u64;
+                answered += 1;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let elapsed = started.elapsed().as_secs_f64();
+        let ceiling = rate as f64 * (elapsed + 0.25) + (in_flight_max * msg) as f64;
+        assert!((received as f64) <= ceiling, "received {received} over ceiling {ceiling}: {ctx}");
+        assert!((received as f64) >= 0.6 * rate as f64 * elapsed, "received only {received} in {elapsed:.2}s: {ctx}");
     }
 }

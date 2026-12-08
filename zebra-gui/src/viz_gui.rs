@@ -720,7 +720,24 @@ pub fn apply_viz_op(state: &VizState, block: BlockId, op: InteractiveVizOp) -> V
 }
 
 
-pub fn viz_gui_init(fake_data: bool, same_every_run: bool) -> VizState {
+/// The made-up chain a run without a node starts with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FakeChain {
+    None,
+    /// Nine blocks from height 0, final up to 4.
+    Short,
+    /// The same nine blocks from height `FAKE_STALL_BASE`, with finality stuck
+    /// `FAKE_STALL_LAG` blocks below them.
+    Stalled,
+}
+
+/// A staking-day start, so the stalled chain's tip is in a staking day as the short one's is.
+pub const FAKE_STALL_BASE: u64 = 3 * 10_368;
+pub const FAKE_STALL_LAG: u64 = 4_000;
+
+pub fn viz_gui_init(fake_chain: FakeChain, same_every_run: bool) -> VizState {
+    let fake_data = fake_chain != FakeChain::None;
+    let fake_base = if fake_chain == FakeChain::Stalled { FAKE_STALL_BASE } else { 0 };
     // Blocks are drawn in the maps' own order, so a run that must repeat exactly needs fixed keys.
     // A node keeps random ones: peers pick the hashes they announce.
     let block_hasher = if same_every_run { ahash::RandomState::with_seeds(1, 2, 3, 4) } else { ahash::RandomState::new() };
@@ -800,8 +817,9 @@ pub fn viz_gui_init(fake_data: bool, same_every_run: bool) -> VizState {
             let this_height = if let Some(parent) = viz_state.on_screen_bcs.get(&parent_hash) {
                 parent.block.this_height+1
             } else {
-                 0
+                fake_base
             };
+            let is_finalized = is_finalized && fake_chain == FakeChain::Short;
 
             if is_best_chain {
                 viz_state.bc_tip_height = viz_state.bc_tip_height.max(this_height);
@@ -855,6 +873,10 @@ pub fn viz_gui_init(fake_data: bool, same_every_run: bool) -> VizState {
         let bc_7  = make_bc(seq, bc_6,  bft3,    5, /*bc*/true, /*final*/false);
         let bc_8  = make_bc(seq, bc_7,  bft3,    5, /*bc*/true, /*final*/false);
         let bc_8a = make_bc(seq, bc_7,  bft3,    5, /*bc*/false, /*final*/false);
+
+        if fake_chain == FakeChain::Stalled {
+            viz_state.bc_finalized_tip_height = FAKE_STALL_BASE - FAKE_STALL_LAG;
+        }
     }
 
     viz_state

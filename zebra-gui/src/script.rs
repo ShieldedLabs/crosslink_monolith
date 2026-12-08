@@ -446,14 +446,14 @@ struct Pinned {
     after: Vec<Drawn>,
 }
 
-fn rng_next(state: &mut u64) -> u64 {
+pub(crate) fn rng_next(state: &mut u64) -> u64 {
     *state ^= *state << 13;
     *state ^= *state >> 7;
     *state ^= *state << 17;
     *state
 }
 
-fn fresh_seed() -> u64 {
+pub(crate) fn fresh_seed() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(1) | 1
 }
 
