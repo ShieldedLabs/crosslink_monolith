@@ -8,7 +8,7 @@
 
 use std::{collections::HashMap, fmt, str::FromStr, sync::Arc};
 
-use zcash_primitives::bft::{BftBlock, BftHeight64, Blake3Hash, FatPointerToBftBlock, SlashForkConfig, TMSig};
+use zcash_primitives::bft::{BftBlock, BftHeight64, BftBlockHash, FatPointerToBftBlock, SlashForkConfig, TMSig};
 use zebra_chain::block::{self, Block, Height};
 
 use crate::service::finalized_state::zebra_db::bft::StoredDecision;
@@ -108,7 +108,7 @@ impl BftDecision {
             return None;
         }
         let height = BftHeight64::from(self.block.height);
-        let value_id = tenderlink::ValueId(self.fat_pointer.points_at_block_hash().0);
+        let value_id = tenderlink::ValueId::from(self.fat_pointer.points_at_block_hash());
         let namespaces =
             [false, true].map(|strict| namespace_for_bft_height(slashforks, height, strict));
         // A non-negative i32 round fits u32.
@@ -266,7 +266,7 @@ impl ChainPrefix {
             .collect()
     }
 
-    fn decision_index(&self) -> HashMap<Blake3Hash, usize> {
+    fn decision_index(&self) -> HashMap<BftBlockHash, usize> {
         self.decisions
             .iter()
             .enumerate()
@@ -345,7 +345,7 @@ impl crate::ReadStateService {
 mod tests {
     use super::*;
     use zcash_primitives::bft::{
-        finalizer_key_from_seed, BftBlockAndFatPointerToIt, BftHeight, BlockHeight64, FatPointerSignature,
+        finalizer_key_from_seed, BftBlockAndFatPointerToIt, BftHeight, BlockHeight64, FatPointerSignature, VoteNamespace,
     };
 
     /// A decision at BFT height 3, decided in `round`, its certificate signed by `signer`.
@@ -376,10 +376,10 @@ mod tests {
         key: &ed25519_zebra::SigningKey,
         round: u32,
         valid_round: i64,
-        namespace: &[u8; 32],
+        namespace: &VoteNamespace,
     ) {
         let value = decision.block.zcash_serialize_to_vec().unwrap();
-        let value_id = tenderlink::ValueId(decision.block.blake3_hash().0);
+        let value_id = tenderlink::ValueId::from(decision.block.blake3_hash());
         decision.proposal_sigs = tenderlink::proposal_chunk_sigs(
             key,
             &value,

@@ -3973,7 +3973,7 @@ pub fn ui_right_pane(ui: &mut Context,
     // stake at the current PoW tip, and the fat-pointer signatures that tip block carries.
     let showing_bc_tip = bc_tip_tab != Id::default() && *dummy_1 == bc_tip_tab;
     let roster = if showing_bc_tip { bc_roster } else { bft_roster };
-    let tip_signers: &[Hash32] = if showing_bc_tip { &viz.bc_tip_signers } else { &viz.pos_tip_signers };
+    let tip_signers: &[PubKeyID] = if showing_bc_tip { &viz.bc_tip_signers } else { &viz.pos_tip_signers };
     let signer_noun = if showing_bc_tip { "PoW tip" } else { "PoS tip" };
     if let _ = elem().decl(Decl {
         id: id("Finalizers Contents"),
@@ -4271,7 +4271,7 @@ pub fn ui_right_pane(ui: &mut Context,
                 let n = tip_signers.len();
                 ui.text(frame_strf!(data, "{} sig{} for {}", n, if n == 1 { "" } else { "s" }, signer_noun), TextDecl { h: ui.scale(TEXT_BODY), colour: WHITE.mul(0.7), wrap: Wrap::None, align: AlignX::Left, ..TextDecl });
                 for signer in tip_signers.iter().take(32) {
-                    let pk = signer.as_bytes();
+                    let pk = signer.0;
                     ui_colour_chip(ui, ui.scale(16.0), colour_from_hash(&pk, true), data.hovered_finalizer_pk.0 == pk, "", WHITE);
                 }
             }
@@ -5289,7 +5289,7 @@ pub fn run_ui(ui: &mut Context, wallet_state: Arc<Mutex<WalletState>>, data: &mu
         }
     }
 
-    if viz.inspecting_block_hash != Hash32::from_u64(0) {
+    if viz.inspecting_block_hash != BlockId::None {
         let inspect_outer_id = id("Block Inspector Outer");
         let scroll_id = id("Block Inspector Scroll");
         let resize_id = id("Block Inspector Resize");
@@ -6012,7 +6012,7 @@ pub struct Context {
     pub block_inspector_size: (f32, f32),
     /// The block inspector's place from its block at zoom 1, kept from the press of its grip
     /// on that block.
-    pub block_inspector_offset: Option<(Hash32, f32, f32)>,
+    pub block_inspector_offset: Option<(BlockId, f32, f32)>,
     /// How far the block inspector's bottom right corner was from the pointer that pressed its grip.
     pub block_inspector_grab: (f32, f32),
 

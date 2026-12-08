@@ -48,7 +48,7 @@ use zcash_client_sqlite::util::SystemClock;
 use zcash_client_sqlite::{AccountUuid, WalletDb};
 use zcash_note_encryption::{try_compact_note_decryption, try_note_decryption, try_output_recovery_with_ovk, ShieldedOutput};
 pub use zcash_primitives::bft;
-pub use zcash_primitives::block::BlockHeader;
+pub use zcash_primitives::block::{BlockHash, BlockHeader};
 pub use bft::{FinalizerRecencyStatus, TFLRecencyStatus, PubKeyID, ScanBond};
 use bft::{BondKey, BondSalt, BondTxid, WalletSendReply, WalletStakingActionReply};
 use zcash_primitives::transaction::builder::{self, BuildConfig, Builder as TxBuilder, BuildResult as TxBuildResult};
@@ -392,23 +392,6 @@ impl std::fmt::Display for BlockHeight {
     }
 }
 
-/// "little endian hash"
-pub struct LESlice<'a>(pub &'a [u8]);
-impl std::fmt::Display for LESlice<'_> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let n = usize::min(self.0.len(), f.precision().unwrap_or(self.0.len()));
-        for byte in self.0.iter().rev().take(n) {
-            write!(f, "{:02x}", byte)?;
-        }
-        Ok(())
-    }
-}
-pub struct LEHash(pub [u8; 32]);
-impl std::fmt::Display for LEHash {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        LESlice(&self.0).fmt(f)
-    }
-}
 
 // if unspent, this is a UTXO; the notion of a "spent unspent transaction output" is slightly silly
 #[derive(Clone, Debug, PartialEq)]
@@ -2818,7 +2801,7 @@ impl PoWCache {
         }
     }
     pub fn push_new_tip(&mut self, h: u64, hash: [u8; 32]) {
-        if DUMP_CACHE_TIP { println!("wallet cache: pushed tip at {h}: {}", LEHash(hash)); }
+        if DUMP_CACHE_TIP { println!("wallet cache: pushed tip at {h}: {}", zcash_primitives::block::BlockHash(hash)); }
         assert!(h <= self.next_tip_h as u64);
         if h < self.next_tip_h as u64 {
             self.hashes.truncate(h as usize + 1);
@@ -4459,7 +4442,7 @@ pub async fn wallet_main(wallet_state: Arc<Mutex<WalletState>>) {
                     // TODO: determine whether we actually need tree/chain state (commitment trees etc) for syncing
                     // for i in 0..new_blocks.len()
                     let Ok(prev_hash) = <[u8;32]>::try_from(&new_blocks[i].prev_hash[..]) else {
-                        println!("invalid prev_hash for compact block at height {}: {}", new_blocks[i].height, LESlice(&new_blocks[i].prev_hash));
+                        println!("invalid prev_hash for compact block at height {}: {} bytes, {:02x?}", new_blocks[i].height, new_blocks[i].prev_hash.len(), new_blocks[i].prev_hash);
                         continue 'outer_sync;
                     };
 
@@ -4467,7 +4450,7 @@ pub async fn wallet_main(wallet_state: Arc<Mutex<WalletState>>) {
                     if i == 0 {
                         let mut needs_resync = false;
                         if prev_hash != prev_tip_chain_state.block_hash().0 {
-                            println!("non-atomic API meant block range & chain-state are torn reads: {} vs {}", LEHash(prev_hash), LEHash(prev_tip_chain_state.block_hash().0));
+                            println!("non-atomic API meant block range & chain-state are torn reads: {} vs {}", zcash_primitives::block::BlockHash(prev_hash), prev_tip_chain_state.block_hash());
                             needs_resync = true;
                         }
                         if Some(prev_hash) != expected_prev_hash {
@@ -4496,7 +4479,7 @@ pub async fn wallet_main(wallet_state: Arc<Mutex<WalletState>>) {
                     let hash = if let Ok(hash) = <[u8;32]>::try_from(&new_blocks[block_i].hash[..]) {
                         hash
                     } else {
-                        println!("invalid hash for compact block at height {}: {}", new_blocks[block_i].height, LESlice(&new_blocks[block_i].hash));
+                        println!("invalid hash for compact block at height {}: {} bytes, {:02x?}", new_blocks[block_i].height, new_blocks[block_i].hash.len(), new_blocks[block_i].hash);
                         data_is_invalid = true;
                         [0;32]
                     };
@@ -4515,7 +4498,7 @@ pub async fn wallet_main(wallet_state: Arc<Mutex<WalletState>>) {
                     let new_tip_h = new_blocks[block_i].height;
                     let cached_prev_hash = pow_cache.hash_at_h(new_tip_h-1);
                     let pre_new_tip_hash = <[u8;32]>::try_from(&new_blocks[block_i].prev_hash[..]).unwrap();
-                    // println!("pushing {} at {new_tip_h}, prev hash {pre_new_tip_hash:?} vs cached prev {cached_prev_hash:?}", LEHash(hash));
+                    // println!("pushing {} at {new_tip_h}, prev hash {pre_new_tip_hash:?} vs cached prev {cached_prev_hash:?}", zcash_primitives::block::BlockHash(hash));
                     if let Some(cached_prev_hash) = cached_prev_hash {
                         if (cached_prev_hash != pre_new_tip_hash) {
                             // NOTE: there appears to be no guarantee of atomicity within range, e.g.:
@@ -4858,8 +4841,8 @@ pub async fn wallet_main(wallet_state: Arc<Mutex<WalletState>>) {
                 if let Ok(Some(wallet_root)) = orchard_tree.root_at_checkpoint_id_caching(&BlockHeight(check_h as u32)) {
                     let node_root = prev_tip_chain_state.final_orchard_tree().root();
                     if wallet_root.to_bytes() != node_root.to_bytes() {
-                        println!("****** WALLET TREE ROOT MISMATCH at {check_h}: wallet {} vs node {} (tree size {})",
-                            LEHash(wallet_root.to_bytes()), LEHash(node_root.to_bytes()), shard_tree_size(&orchard_tree));
+                        println!("****** WALLET TREE ROOT MISMATCH at {check_h}: wallet {wallet_root:?} vs node {node_root:?} (tree size {})",
+                            shard_tree_size(&orchard_tree));
                     }
                 }
             }
@@ -6102,7 +6085,7 @@ mod tests {
     fn roster_client_downgrades_invalid_addresses_and_rejects_bad_tags() {
         let (key, pk) = bft::finalizer_key_from_seed(b"wallet-roster-codec");
         let address = bft::FinalizerAddress::create(&key);
-        let member = RosterMember { pub_key: pk.0, voting_power: 42, txids: vec![StakeTxId { txid: [7; 32], zats: 42 }], finalizer_address: Some(address) };
+        let member = RosterMember { pub_key: pk, voting_power: 42, txids: vec![StakeTxId { txid: TxId::from_bytes([7; 32]), zats: 42 }], finalizer_address: Some(address) };
         let mut bytes = Vec::new();
         member.write_to_vec(&mut bytes);
         member.write_to_vec(&mut bytes);
@@ -6786,7 +6769,7 @@ mod tests {
         assert!(wallet.claim_bond_using_ironwood(TEST_NETWORK, &mut tx, &mut client, &usk, &tree, key).await.unwrap_err().contains("create action for bond"));
         let withdrawal = TxOptions {
             staking_action: Some(StakingAction::WithdrawDelegationBond {
-                amount_zats: 50_000_000, unique_pubkey: key, signature: [0; 64], spends: None,
+                amount_zats: 50_000_000, unique_pubkey: key, signature: bft::BondSignature([0; 64]), spends: None,
             }),
             ..TxOptions::default()
         };

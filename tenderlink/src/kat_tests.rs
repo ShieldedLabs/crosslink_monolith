@@ -4,10 +4,10 @@
 // value was recorded from the code as it stood; a mismatch means old signatures, WAL records or
 // peers no longer agree with this build. Do not re-record one without knowing why it moved.
 use super::*;
-use zcash_primitives::bft::{Blake3Hash, Vote};
+use zcash_primitives::bft::{BftBlockHash, Vote, VoteNamespace};
 
 const KAT_HEIGHT: BftHeight64 = BftHeight64(0x0102_0304_0506_0708);
-const KAT_NAMESPACE: [u8; 32] = [9; 32];
+const KAT_NAMESPACE: VoteNamespace = VoteNamespace([9; 32]);
 
 fn kat_key() -> SigningKey { SigningKey::from([7u8; 32]) }
 fn kat_pub_key(key: &SigningKey) -> PubKeyID { PubKeyID(VerificationKeyBytes::from(key).into()) }
@@ -74,7 +74,7 @@ fn kat_vote_sign_datas() {
         let [no, yes] = make_vote_sign_datas(pub_key, is_precommit, KAT_HEIGHT, 5, value_id);
         kat(&format!("vote nil precommit={is_precommit}"), &no, no_hex);
         kat(&format!("vote yes precommit={is_precommit}"), &yes, yes_hex);
-        for (data, value) in [(no, Blake3Hash([0; 32])), (yes, Blake3Hash(value_id.0))] {
+        for (data, value) in [(no, BftBlockHash([0; 32])), (yes, BftBlockHash::from(value_id))] {
             let vote = Vote { validator_address: pub_key, value, height: KAT_HEIGHT, typ: is_precommit, round: 5 };
             assert_eq!(data, vote.to_bytes(), "tenderlink and zcash_primitives disagree on a vote's bytes (precommit={is_precommit})");
         }
@@ -88,7 +88,7 @@ fn kat_vote_packet() {
     let key = kat_key();
     let value_id = ValueId([2; 32]);
     let [_, yes] = make_vote_sign_datas(kat_pub_key(&key), true, KAT_HEIGHT, 5, value_id);
-    kat("vote sig, nil namespace", &sign_with_namespace(&key, &yes, &[0; 32]), "8274ca5fb890503849ca265c3a85db3f22760eceb5208c5ba727b0facb5b387094eebc8305822abcf2652c142a000deb5c20c4eb0601e516a368751e2a574e08");
+    kat("vote sig, nil namespace", &sign_with_namespace(&key, &yes, &VoteNamespace::NIL), "8274ca5fb890503849ca265c3a85db3f22760eceb5208c5ba727b0facb5b387094eebc8305822abcf2652c142a000deb5c20c4eb0601e516a368751e2a574e08");
     kat("vote sig, namespace [9;32]", &sign_with_namespace(&key, &yes, &KAT_NAMESPACE), "fce080381c24da00084e28505a5e823b57a6567c6a25b112bac86444a3bbf3de53d117d4266c2d7f5a889a9e1c139a03a091b35abe9d1fe798fdc8206329d00e");
     kat("vote packet precommit yes", &vote_packet(&key, 3, true, KAT_HEIGHT, 5, value_id, &KAT_NAMESPACE), "89000000000000000000000000000000000105000000080706050403020102020202020202020202020202020202020202020202020202020202020202020300fce080381c24da00084e28505a5e823b57a6567c6a25b112bac86444a3bbf3de53d117d4266c2d7f5a889a9e1c139a03a091b35abe9d1fe798fdc8206329d00e");
     kat("vote packet prevote nil", &vote_packet(&key, 3, false, KAT_HEIGHT, 5, ValueId::NIL, &KAT_NAMESPACE), "88000000000000000000000000000000010005000000080706050403020100000000000000000000000000000000000000000000000000000000000000000300d0df7c78e102af88c08f6e957f0be4c0dd21623b72d52249706bb8b91e934163b2407b845a864a143406f96a8c5b74a1dc5d506e2ae82a6ff03f86ecf907bd0e");
@@ -158,7 +158,7 @@ fn kat_round_data_to_fat_pointer() {
     kat("fat pointer vote bytes", &fat_pointer.vote_for_block_without_finalizer_public_key, "0303030303030303030303030303030303030303030303030303030303030303080706050403020105000080");
     assert_eq!(fat_pointer.signatures.iter().map(|s| s.pub_key).collect::<Vec<_>>(), vec![roster[0].pub_key, roster[3].pub_key]);
     kat("fat pointer bytes", &fat_pointer.to_bytes(), "030303030303030303030303030303030303030303030303030303030303030308070605040302010500008002000101010101010101010101010101010101010101010101010101010101010101d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d00404040404040404040404040404040404040404040404040404040404040404d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3");
-    let expected = FatPointerToBftBlock::from_parts(Blake3Hash(proposal_id.0), KAT_HEIGHT, 5, &fat_pointer.signatures);
+    let expected = FatPointerToBftBlock::from_parts(BftBlockHash::from(proposal_id), KAT_HEIGHT, 5, &fat_pointer.signatures);
     assert_eq!(fat_pointer.to_bytes(), expected.to_bytes(), "tenderlink and zcash_primitives disagree on a fat pointer");
     for (vote, _) in fat_pointer.inflate() {
         assert_eq!(vote.to_bytes(), make_vote_sign_datas(vote.validator_address, true, KAT_HEIGHT, 5, proposal_id)[1]);

@@ -6,13 +6,13 @@ use crate::block::{
     fat_pointer_digest, merkle::AuthDataRoot, ChainHistoryBlockTxAuthCommitmentHash,
     ChainHistoryMmrRootHash, FatPointerSignature, FatPointerToBftBlock, PubKeyID,
 };
-use zcash_primitives::bft::{BftHeight64, Blake3Hash};
+use zcash_primitives::bft::{BftHeight64, BftBlockHash};
 
 /// A precommit certificate for block hash `[0x5a; 32]` at height 9, round 2, signed by the
 /// deterministic keys `[7; 32]` and `[8; 32]` over the vote bytes (public key, then the 44-byte
 /// template).
 fn kat_fat_pointer() -> FatPointerToBftBlock {
-    let template = FatPointerToBftBlock::from_parts(Blake3Hash([0x5a; 32]), BftHeight64(9), 2, &[]);
+    let template = FatPointerToBftBlock::from_parts(BftBlockHash([0x5a; 32]), BftHeight64(9), 2, &[]);
     let signatures: Vec<FatPointerSignature> = [[7u8; 32], [8u8; 32]]
         .into_iter()
         .map(|seed| {
@@ -26,7 +26,7 @@ fn kat_fat_pointer() -> FatPointerToBftBlock {
             }
         })
         .collect();
-    FatPointerToBftBlock::from_parts(Blake3Hash([0x5a; 32]), BftHeight64(9), 2, &signatures)
+    FatPointerToBftBlock::from_parts(BftBlockHash([0x5a; 32]), BftHeight64(9), 2, &signatures)
 }
 
 /// The null pointer's digest is ZIP 244's zero terminator; a non-zero value would change the
