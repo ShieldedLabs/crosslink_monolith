@@ -1,6 +1,6 @@
 # Staking Audit
 
-2026-09-17
+2026-09-17. **Re-checked against `dev` @ `2e819cf1` on 2026-12-07**, by reading code and the commit history: the Status column below is as of then, and every finding still open has a GitHub issue. Network upgrades on the featurenet: FeaturenetUpgrade2 at height 165,000 (in force), FeaturenetUpgrade3 at 189,000, FeaturenetUpgrade4 at 213,000.
 
 Scope: how staking actions (bond creation, retarget, unbond, withdraw, finalizer reward conversion) are admitted to the mempool, carried into block templates, validated in blocks, and slashed.
 
@@ -8,14 +8,14 @@ Scope: how staking actions (bond creation, retarget, unbond, withdraw, finalizer
 
 | ID | Severity | Finding | Status |
 |----|----------|---------|--------|
-| S1 | High | The mempool admits staking actions that block validation rejects, so one bond holder can make every miner's blocks invalid | Mempool check fixed; template check open |
-| S2 | High | Unbonding and withdrawing inside the slash window escapes the slash | Fixed |
+| S1 | High | The mempool admits staking actions that block validation rejects, so one bond holder can make every miner's blocks invalid | Fixed: mempool check, and the template leaves out refused actions (`c515b5f6`). A race remains: the template's filter reads the best chain at request time, not the template's parent (#431) |
+| S2 | High | Unbonding and withdrawing inside the slash window escapes the slash | Fixed; strengthened by withdrawal finality from FeaturenetUpgrade4 (#287, `01b66fcc`). Not covered here and open: a slashed finalizer's reward bank escapes the slash (#297) |
 | S3 | Medium | Consensus accepts retargeting a bond that unbonded earlier in the same block | Fixed |
-| S4 | Medium | Staking actions that spend no inputs can be replayed | Open |
-| S5 | Low | The mempool is first-seen per bond: no replacement and no sequencing | Open |
-| S6 | Low | Every pending staking transaction is fully re-verified on every new block | Open |
-| S7 | Low | The staking day window has hardcoded exception heights | Narrowed |
-| S8 | Medium | ZIP-317 fees for VCrosslink transactions ignore everything but the staking action | Open |
+| S4 | Medium | Staking actions that spend no inputs can be replayed | Fixed in two layers: a repeat of a finalized transaction is refused from FeaturenetUpgrade2 (`fa32b1bd`, `06a8089a`), and from FeaturenetUpgrade3 an action must spend its bond's current txid (`f500ceaa`, `c7b6dca8`; #380). Replaying a bond's creation still depends on bond records never being pruned |
+| S5 | Low | The mempool is first-seen per bond: no replacement and no sequencing | Open: #493. From FeaturenetUpgrade3 a stale or mined copy can no longer pin a bond; a pending one still can |
+| S6 | Low | Every pending staking transaction is fully re-verified on every new block | Open; and a full download queue can drop them (#335) |
+| S7 | Low | The staking day window has hardcoded exception heights | Narrowed; open: #494. By reading, it cannot take effect on the featurenet, only on the nightly calendar |
+| S8 | Medium | ZIP-317 fees for VCrosslink transactions ignore everything but the staking action | Open: #320 |
 
 The authorization model is sound: the bond key is an ed25519 key, and every staking action must carry that key's signature over the transaction's sighash (`staking_action_signature`). No one without the private key can author, alter or replace an action on someone else's bond. The signature is committed to by the transaction's auth digest, so it can't be swapped in a relayed block either. Every finding below is about what the *holder* of a bond key, or anyone holding a copy of a transaction that key already signed, can do.
 
@@ -123,6 +123,8 @@ Whether a staking action is valid depends on its bond's state at the tip, so on 
 
 ## Design notes: per-bond sequence numbers
 
+**2026-12-07: not adopted.** From FeaturenetUpgrade3, an action on an existing bond spends the bond's current version instead: the txid of the transaction that last changed it, starting with the one that created it (`f500ceaa`, `c7b6dca8`; #380). That closes replay (S4). Fee-bump replacement in the mempool was not built (S5, #493).
+
 Proposal: every action that changes a bond carries a `u32` sequence number. The bond record stores the next expected number. It starts at 0 when the bond is created, each applied action must carry exactly that number, and applying the action increments it. This is validated the same way `from_finalizer` is: against the in-block overlay first, then the chain.
 
 ### Does it prevent replay?
@@ -175,6 +177,8 @@ Queuing matters less than it sounds. Most sequences collapse to one action: A→
 ---
 
 ## Open questions
+
+As of 2026-12-07 none has been answered in code; they, and the cost of S6, are tracked in #515. Retarget and Convert are both exempt from the day window; a retarget still doesn't reset the unbond delay; withdrawn bond records are kept, which only bond creation now relies on (S4); and with replay closed, a minimum fee is a question of spam and permanent state.
 
 - Retarget is exempt from both the staking day window and the staking action delay, so a bond can move to a different finalizer in every block. Slashing tracks these moves through `from`, but is unrestricted hopping intended? It lets stake follow whichever finalizer looks safest at the last moment.
 - A retarget doesn't reset the unbond delay, which is measured from bond creation. So *retarget, then unbond* is valid in a single block. Intended?

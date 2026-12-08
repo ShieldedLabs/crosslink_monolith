@@ -103,7 +103,7 @@ use rand_chacha::ChaCha20Rng;
 use rand_pcg::Lcg128CmDxsm64 as SimRng;
 use snow::resolvers::CryptoResolver;
 use tokio::time::Instant;
-use zcash_primitives::bft::{ BftHeight64, HashKey, HashKeys, FatPointerToBftBlock, TMSig, PubKeyID, FatPointerSignature, BftBlockAndFatPointerToIt, BftBlock, VoteNamespace };
+use zcash_primitives::bft::{ BftHeight64, HashKey, HashKeys, FatPointerToTFC, TMSig, PubKeyID, FatPointerSignature, TFCAndFatPointerToIt, TFC, VoteNamespace };
 
 // The send tick and the peer gossip period are apparent durations: they are read through
 // `zebra_debug_time::real_duration` before they are waited on. The tick is what actually puts
@@ -194,7 +194,7 @@ impl std::fmt::Debug for ClosureToValidateProposedBlock {
 // later one when the host had decided past it. The engine then moves to the height after the tip,
 // with the roster, 32-byte vote-namespacing domain separator (the cumulative hash of slashforks in
 // effect; `[0; 32]` when there are none) and quorum rule (see `decision_threshold`) it carries.
-pub struct ClosureToPushDecidedBlock(pub Arc<dyn Fn(BlockValue, FatPointerToBftBlock, Vec<TMSig>)-> core::pin::Pin<Box<dyn Future<Output = HostTip> + Send>> + Send + Sync + 'static>);
+pub struct ClosureToPushDecidedBlock(pub Arc<dyn Fn(BlockValue, FatPointerToTFC, Vec<TMSig>)-> core::pin::Pin<Box<dyn Future<Output = HostTip> + Send>> + Send + Sync + 'static>);
 impl ClosureToPushDecidedBlock {
     /// A host that stores every decision it is handed and answers with its height as the tip,
     /// the next height voting with `next_roster`: for engines run without a node.
@@ -242,7 +242,7 @@ pub struct HostTip {
     pub height: BftHeight64,
     /// The certificate the host stored. Matching only the block id would let an engine retain
     /// rejected signatures after a peer supplied a valid certificate for the same block.
-    pub certificate: FatPointerToBftBlock,
+    pub certificate: FatPointerToTFC,
     pub next_roster: Vec<SortedRosterMember>,
     pub next_vote_namespace: VoteNamespace,
     pub next_strict_quorum: bool,
@@ -413,7 +413,7 @@ impl Wal {
     }
 }
 
-pub fn round_data_to_fat_pointer(round_data: &RoundData, roster: &[SortedRosterMember]) -> FatPointerToBftBlock {
+pub fn round_data_to_fat_pointer(round_data: &RoundData, roster: &[SortedRosterMember]) -> FatPointerToTFC {
     let vote_for_block_without_finalizer_public_key: [u8; 76 - 32];
     {
         let mut sign_data = [0; 76 - 32];
@@ -423,7 +423,7 @@ pub fn round_data_to_fat_pointer(round_data: &RoundData, roster: &[SortedRosterM
         vote_for_block_without_finalizer_public_key = sign_data;
     }
 
-    FatPointerToBftBlock {
+    FatPointerToTFC {
         vote_for_block_without_finalizer_public_key,
         signatures: round_data.msg_val_sigs
             .iter()
@@ -459,10 +459,10 @@ pub enum TMStatusReason {
 #[derive(Default, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ValueId(pub [u8; 32]);
 impl ValueId { pub const NIL: Self = Self([0; 32]); }
-/// A value id is the hash of the BFT block it names; the conversions keep the bytes as they are.
+/// A value id is the hash of the TFC it names; the conversions keep the bytes as they are.
 /// They stay two types because `ValueId::NIL` is a vote for no block, which no block hash is.
-impl From<zcash_primitives::bft::BftBlockHash> for ValueId { fn from(hash: zcash_primitives::bft::BftBlockHash) -> Self { Self(hash.0) } }
-impl From<ValueId> for zcash_primitives::bft::BftBlockHash { fn from(id: ValueId) -> Self { Self(id.0) } }
+impl From<zcash_primitives::bft::TFCHash> for ValueId { fn from(hash: zcash_primitives::bft::TFCHash) -> Self { Self(hash.0) } }
+impl From<ValueId> for zcash_primitives::bft::TFCHash { fn from(id: ValueId) -> Self { Self(id.0) } }
 impl std::fmt::Display for ValueId { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { fmt_byte_str(f, &self.0) } }
 impl std::fmt::Debug   for ValueId { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { fmt_prefixed_byte_str(f, "VId{", &self.0)?; write!(f, "}}") } }
 
@@ -852,7 +852,7 @@ impl Timeout {
         let timeout = match step {
             // Note(Sam): These timeout should be tuned to match the maximum network load block time. An additional
             // virtue of a short block time that I had not considered is that it hides round stalls better.
-            // A BFT block is one small packet (sigma headers + sigs), so propose only needs to
+            // A TFC is one small packet (sigma headers + sigs), so propose only needs to
             // cover one proposal RTT plus validation; prevote/precommit cover one vote-gossip
             // RTT. The +500 ms/round ramp remains the safety valve for slow rounds.
             TMStep::Propose   => Duration::from_millis(2000) + round * Duration::from_millis(500),
@@ -1358,6 +1358,9 @@ impl TMState {
             }
         }
         self.trim_recent_commit_round_cache();
+        // A miss remembered before is of a height the host may have decided since: read it again
+        // when a peer next needs it, not after the retry delay.
+        self.fetched_decided_rounds.retain(|(_, round, _)| round.is_some());
         self.rounds_data.retain(|r| r.height >= self.height);
         self.locked_value_round = (None, -1);
         self.valid_value_round = (None, -1);
@@ -2261,6 +2264,7 @@ async fn instance(
     roster: Vec<SortedRosterMember>,
     finalizer_peer_addresses: Vec<FinalizerPeerAddress>,
     maybe_seed: Option<u128>,
+    decided: Arc<std::sync::atomic::AtomicU64>,
 ) -> std::io::Result<()> {
     let block_rng = Arc::new(Mutex::new({
         let seed : u128 = maybe_seed.clone().unwrap_or_else(|| {
@@ -2272,7 +2276,7 @@ async fn instance(
 
     let should_propose_bad_value_sometimes = false; // my_endpoint.is_some(); // peer 0 only
 
-    let decisions = Arc::new(Mutex::new(Vec::<(BlockValue, FatPointerToBftBlock)>::new()));
+    let decisions = Arc::new(Mutex::new(Vec::<(BlockValue, FatPointerToTFC)>::new()));
     let decisions2 = Arc::clone(&decisions);
 
     let roster2 = roster.clone();
@@ -2302,9 +2306,11 @@ async fn instance(
         ClosureToPushDecidedBlock(Arc::new(move |block, fat_pointer, _tender_proposal_sigs| {
             let decisions = Arc::clone(&decisions);
             let roster2 = roster2.clone();
+            let decided = Arc::clone(&decided);
             Box::pin(async move {
                 let height = fat_pointer.get_vote_template().height;
                 decisions.lock().unwrap().push((block, fat_pointer.clone()));
+                decided.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 let mut ret = roster2.clone();
                 ret.truncate(3 + decisions.lock().unwrap().len() % 2);
                 // Sim/test has no slashforks → nil namespace (backwards-compatible no-op).
@@ -4886,8 +4892,21 @@ fn hook_fail_on_panic() {
     }))
 }
 
+/// Run instance `i` of a local network of `N` finalizers, or all of them when `i` is `usize::MAX`,
+/// until the process is stopped. An `i` from `N` up runs a non-finalizer observer.
 pub fn run_instances(i: usize) {
     let rt = tokio::runtime::Runtime::new().unwrap();
+    spawn_instances(&rt, i);
+    rt.block_on(std::future::pending::<()>())
+}
+
+/// The local network's first port: finalizer `j` listens on `LOCAL_NETWORK_BASE_PORT + j`.
+const LOCAL_NETWORK_BASE_PORT: u16 = 3030;
+
+/// Spawn the instances [`run_instances`] runs onto `rt`, and return each one's count of decided
+/// blocks. Each finalizer has its own STP key and port, so any of them can share a process or a
+/// host: an instance given no endpoint binds tenderlink's default port, which only one can hold.
+fn spawn_instances(rt: &tokio::runtime::Runtime, i: usize) -> Vec<Arc<std::sync::atomic::AtomicU64>> {
 
     let seed: u64 = {
         const RNG_SEED_FOR_MULTIPROCESS: u64 = 0xdeadbeef12345;
@@ -4914,47 +4933,37 @@ pub fn run_instances(i: usize) {
 
     if PRINT_ROSTER { println!("Roster: {:?}", roster); }
 
-    let stp_key_zero = {
+    let stp_keys: Vec<_> = (0..N).map(|_| {
         let mut seed = [0u8; 32];
         crypto_rng.fill_bytes(&mut seed);
         new_keypair_from_connect_magic1_with_seed(CRYPTO_MAGIC, seed).unwrap()
-    };
+    }).collect();
 
-    let endpoint_zero = {
-        let port : u16 = 3030;
+    let endpoints: Vec<_> = stp_keys.iter().enumerate().map(|(j, stp_key)| {
+        let port = LOCAL_NETWORK_BASE_PORT + j as u16;
         // let ip = "::1".parse::<std::net::Ipv6Addr>().unwrap();
         let ip = "127.0.0.1".parse::<std::net::Ipv4Addr>().unwrap().to_ipv6_mapped();
-        STPAddress::from(ip, port, &stp_key_zero)
+        STPAddress::from(ip, port, stp_key)
+    }).collect();
+
+    let finalizer_peer_addresses = vec![FinalizerPeerAddress { bft_pk: PubKeyID(bft_kps[0].verification_key().into()), address: endpoints[0].clone() }];
+
+    let mut decided = Vec::new();
+    let mut spawn = |key: SigningKey, stp_key: Option<IdentityKeyPair>, endpoint: Option<STPAddress>| {
+        let count = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        rt.spawn(instance(key, stp_key, endpoint, roster.clone(), finalizer_peer_addresses.clone(), None, Arc::clone(&count)));
+        decided.push(count);
     };
-
-    let finalizer_peer_addresses = vec![FinalizerPeerAddress { bft_pk: PubKeyID(bft_kps[0].verification_key().into()), address: endpoint_zero.clone() }];
-
-    if i == usize::MAX {
-        // let _joins: [; N];
-        rt.spawn(instance(bft_kps[0], Some(stp_key_zero), Some(endpoint_zero), roster.clone(), finalizer_peer_addresses.clone(), None));
-        for j in 1..N {
-            rt.spawn(instance(bft_kps[j], None, None, roster.clone(), finalizer_peer_addresses.clone(), None));
-        }
-    } else if i == 999 {
-        // let _joins: [; N];
-        rt.spawn(instance(bft_kps[0], Some(stp_key_zero), Some(endpoint_zero), roster.clone(), finalizer_peer_addresses.clone(), None));
-        for j in 1..N - 1 {
-            rt.spawn(instance(bft_kps[j], None, None, roster.clone(), finalizer_peer_addresses.clone(), None));
-        }
-    } else {
-        if i == 0 {
-            rt.spawn(instance(bft_kps[i], Some(stp_key_zero), Some(endpoint_zero), roster.clone(), finalizer_peer_addresses.clone(), None));
-        }
-        else if i < N {
-            rt.spawn(instance(bft_kps[i], None, None, roster.clone(), finalizer_peer_addresses.clone(), None));
-        }
-        else {
-            let mut secret_key = [0u8; 32];
-            crypto_rng.fill_bytes(&mut secret_key);
-            rt.spawn(instance(SigningKey::from(secret_key), None, None, roster.clone(), finalizer_peer_addresses.clone(), None));
-        }
+    let finalizers = if i == usize::MAX { 0..N } else if i == 999 { 0..N - 1 } else if i < N { i..i + 1 } else { 0..0 };
+    for j in finalizers {
+        spawn(bft_kps[j], Some(stp_keys[j].clone()), Some(endpoints[j].clone()));
     }
-    rt.block_on(std::future::pending::<()>())
+    if i >= N && i != usize::MAX && i != 999 {
+        let mut secret_key = [0u8; 32];
+        crypto_rng.fill_bytes(&mut secret_key);
+        spawn(SigningKey::from(secret_key), None, None);
+    }
+    decided
 }
 
 pub use shielded_transport_pigeon::{stp, native_sockets};
@@ -5941,7 +5950,7 @@ mod tests {
         for round in [0u32, 7, 0x7fff_ffff, 0x8000_0007, u32::MAX] {
             let canonical = zcash_primitives::bft::Vote {
                 validator_address: pub_key,
-                value:             zcash_primitives::bft::BftBlockHash::from(value_id),
+                value:             zcash_primitives::bft::TFCHash::from(value_id),
                 height:            BftHeight64(11),
                 typ:               true,
                 // Same 32 bits; `to_bytes` keeps the low 31 and sets the top one for a precommit.
@@ -6527,6 +6536,38 @@ mod tests {
         assert!(decided_round(&node, BftHeight64(2)).is_none());
     }
 
+    /// A height the host did not have when a peer asked is read again as soon as the engine moves
+    /// to a new height, not only after the retry delay: the host may have decided it since.
+    #[test]
+    fn a_new_height_forgets_the_decided_rounds_the_host_did_not_have() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        let (keys, roster) = sim_finalizers(4);
+        let (mut node, stored) = recent_decisions(&keys, &roster, 8, 7);
+        let (has_it, reads) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicUsize::new(0)));
+        let (has, calls, host) = (has_it.clone(), reads.clone(), stored.clone());
+        node.fetch_decided_round_closure = ClosureToFetchDecidedRound(Arc::new(move |height| {
+            calls.fetch_add(1, Ordering::Relaxed);
+            has.load(Ordering::Relaxed).then(|| host.iter().find(|rd| rd.height == height).cloned()).flatten()
+        }));
+        // Height 2 is below the cache, and the host does not have it: a remembered miss.
+        node.recent_commit_round_cache.retain(|rd| rd.height >= BftHeight64(5));
+        node.fetch_decided_round(BftHeight64(2));
+        node.fetch_decided_round(BftHeight64(2));
+        assert_eq!(reads.load(Ordering::Relaxed), 1, "a miss is not read again within the retry delay");
+
+        has_it.store(true, Ordering::Relaxed);
+        let mut engine_roster = roster.to_vec();
+        let tip = HostTip {
+            height: BftHeight64(6), certificate: round_data_to_fat_pointer(&stored[6], &roster), next_roster: roster.to_vec(),
+            next_vote_namespace: VoteNamespace::NIL, next_strict_quorum: false,
+        };
+        node.height = BftHeight64(6);
+        node.enter_height_after(&mut engine_roster, &tip, Some(stored[6].clone()));
+        node.fetch_decided_round(BftHeight64(2));
+        assert_eq!(reads.load(Ordering::Relaxed), 2, "the miss is read again at the new height");
+        assert!(decided_round(&node, BftHeight64(2)).is_some());
+    }
+
     // A peer farther behind than the window needs each old decision to re-decide its height.
     // Without the host callback it cannot get past even the first evicted height.
     #[test]
@@ -6722,9 +6763,19 @@ mod tests {
     //     }
     // }
 
+    /// Four finalizers in one process, over real loopback sockets, each decide blocks.
     #[test]
     fn single_rt() {
-        run_instances(usize::MAX);
+        const DECISIONS: u64 = 3;
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let decided = spawn_instances(&rt, usize::MAX);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+        let counts = || decided.iter().map(|count| count.load(std::sync::atomic::Ordering::Relaxed)).collect::<Vec<_>>();
+        while counts().iter().any(|&count| count < DECISIONS) && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        assert!(counts().iter().all(|&count| count >= DECISIONS), "decided blocks per finalizer: {:?}", counts());
+        rt.shutdown_background();
     }
 
     #[ignore]

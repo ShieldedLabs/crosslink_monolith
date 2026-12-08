@@ -196,7 +196,7 @@ pub enum CrosslinkVerdict {
         /// `Chain::push`: the variable reward is disabled and every block pays.
         ///
         /// When enabled: true exactly when the block advances the certificate (its `context_bft` names a
-        /// different BFT block than its parent's does) *and* that certificate is fresh: at most
+        /// different TFC than its parent's does) *and* that certificate is fresh: at most
         /// `sigma + FINALITY_LIVENESS_ALLOWANCE` blocks above the PoW block it finalizes. The
         /// gate is the one place that resolves both facts, so it decides here and the state
         /// carries the answer through to `Chain::push`.
@@ -2062,7 +2062,7 @@ pub fn update_chain_tip_with_delegation_bond(
     if staking_action.spends().is_some() {
         let (bond, _status) = delegation_bonds.get_mut(&bond_key)
             .expect("a spent bond must exist in chain (should have been validated)");
-        bond.bond_txid = Some(BondTxid::from(*transaction_hash));
+        bond.bond_txid = Some(TxId::from(*transaction_hash));
     }
 
     Ok(())
@@ -2071,7 +2071,8 @@ pub fn update_chain_tip_with_delegation_bond(
 use finalized_state::disk_format::{BondKey, DelegationBond};
 use non_finalized_state::BondStatusInChain;
 use std::collections::BTreeSet;
-use zcash_primitives::bft::{BondTxid, PubKeyID};
+use zcash_primitives::bft::{PubKeyID};
+use zcash_primitives::transaction::TxId;
 
 fn bond_info_response(
     (bond, status): (DelegationBond, finalized_state::disk_format::BondStatus),

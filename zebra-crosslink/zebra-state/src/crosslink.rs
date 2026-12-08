@@ -46,11 +46,11 @@ pub enum TFLServiceRequest {
     /// Explicitly consolidate eligible shielded notes into one self-owned note, paying a fee.
     WalletMergeNotes,
     /// Write the best chain from genesis to a height (the best tip if `None`) to a chain prefix
-    /// file in this node's export directory, with the BFT blocks `bft` selects.
+    /// file in this node's export directory, with the TFCs `bft` selects.
     ExportChainPrefix {
         /// The last PoW height to include; the best tip if `None`.
         max_height: Option<BlockHeight>,
-        /// Which decided BFT blocks to include.
+        /// Which decided TFCs to include.
         bft: crate::BftCutoff,
     },
 }
@@ -91,9 +91,10 @@ pub struct ChainPrefixExport {
     pub tip_hash: String,
     /// How many PoW blocks the file holds, genesis included.
     pub pow_blocks: usize,
-    /// How many decided BFT blocks the file holds.
-    pub bft_blocks: usize,
-    /// The rule that chose the BFT blocks: `cited`, `supported`, `none`, or a count.
+    /// How many decided TFCs the file holds.
+    #[serde(rename = "bft_blocks")]
+    pub tfcs: usize,
+    /// The rule that chose the TFCs: `cited`, `supported`, `none`, or a count.
     pub bft_cutoff: String,
     /// The file's size.
     pub bytes: usize,

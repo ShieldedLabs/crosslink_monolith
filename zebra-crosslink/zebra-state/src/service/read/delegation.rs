@@ -284,7 +284,7 @@ pub fn bc_tip_roster(
 fn fat_pointer_signers(block: &zebra_chain::block::Block) -> Vec<PubKeyID> {
     block
         .header
-        .fat_pointer_to_bft_block
+        .fat_pointer_to_tfc
         .signatures
         .iter()
         .map(|sig| sig.pub_key)

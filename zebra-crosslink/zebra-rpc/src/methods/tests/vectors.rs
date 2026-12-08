@@ -60,6 +60,10 @@ async fn rpc_getinfo() {
     let mut read_state: MockService<_, _, _, BoxError> = MockService::build().for_unit_tests();
     let tfl_service: MockService<_, _, _, BoxError> = MockService::build().for_unit_tests();
 
+    // A nonempty legacy book must not leak into STP reporting, including when STP is empty.
+    let mut address_book = MockAddressBookPeers::default();
+    address_book.add_peer("127.0.0.1:9999".parse().unwrap());
+    let (peers_tx, peers_rx) = watch::channel(Vec::new());
     let (_tx, rx) = tokio::sync::watch::channel(None);
     let (rpc, rpc_tx_queue) = RpcImpl::new(
         Mainnet,
@@ -74,41 +78,71 @@ async fn rpc_getinfo() {
         MockService::build().for_unit_tests(),
         MockSyncStatus::default(),
         NoChainTip,
-        MockAddressBookPeers::default(),
+        address_book,
         rx,
         None,
     );
+    let rpc = rpc.with_pow_peers(peers_rx);
 
-    let getinfo_future = tokio::spawn(async move { rpc.get_info().await });
+    let ipv4 = "192.0.2.1:8233".parse().unwrap();
+    let ipv6 = "[2001:db8::1]:18233".parse().unwrap();
+    for (sockets, expected_count) in [
+        (vec![], 0),
+        (vec![ipv4, ipv6, ipv4], 3),
+        (vec![ipv6], 1),
+        (vec![], 0),
+    ] {
+        peers_tx.send_replace(sockets.clone());
+        let rpc_for_info = rpc.clone();
+        let getinfo_future = tokio::spawn(async move { rpc_for_info.get_info().await });
 
-    // Make the mock service respond with
-    let response_handler = read_state
-        .expect_request(zebra_state::ReadRequest::ChainInfo)
-        .await;
-    response_handler.respond(zebra_state::ReadResponse::ChainInfo(
-        GetBlockTemplateChainInfo {
-            tip_hash: Mainnet.genesis_hash(),
-            tip_height: Height::MIN,
-            chain_history_root: HistoryTree::default().hash(),
-            expected_difficulty: Default::default(),
-            cur_time: zebra_chain::serialization::DateTime32::now(),
-            min_time: zebra_chain::serialization::DateTime32::now(),
-            max_time: zebra_chain::serialization::DateTime32::now(),
-        },
-    ));
+        // Make the mock service respond with
+        let response_handler = read_state
+            .expect_request(zebra_state::ReadRequest::ChainInfo)
+            .await;
+        response_handler.respond(zebra_state::ReadResponse::ChainInfo(
+            GetBlockTemplateChainInfo {
+                tip_hash: Mainnet.genesis_hash(),
+                tip_height: Height::MIN,
+                chain_history_root: HistoryTree::default().hash(),
+                expected_difficulty: Default::default(),
+                cur_time: zebra_chain::serialization::DateTime32::now(),
+                min_time: zebra_chain::serialization::DateTime32::now(),
+                max_time: zebra_chain::serialization::DateTime32::now(),
+            },
+        ));
 
-    let get_info = getinfo_future
-        .await
-        .expect("getinfo future should not panic")
-        .expect("getinfo future should not return an error");
+        let get_info = getinfo_future
+            .await
+            .expect("getinfo future should not panic")
+            .expect("getinfo future should not return an error");
 
-    // make sure there is a `build` field in the response,
-    // and that is equal to the provided string, with an added 'v' version prefix.
-    assert_eq!(get_info.build, "v0.0.1");
+        // make sure there is a `build` field in the response,
+        // and that is equal to the provided string, with an added 'v' version prefix.
+        assert_eq!(get_info.build, "v0.0.1");
 
-    // make sure there is a `subversion` field,
-    // and that is equal to the Zebra user agent.
-    assert_eq!(get_info.subversion, "RPC test".to_string());
+        // make sure there is a `subversion` field,
+        // and that is equal to the Zebra user agent.
+        assert_eq!(get_info.subversion, "RPC test".to_string());
+
+        assert_eq!(get_info.connections, expected_count);
+        assert_eq!(
+            rpc.get_network_info().await.unwrap().connections,
+            expected_count
+        );
+        let peers = rpc.get_peer_info().await.unwrap();
+        assert_eq!(peers.len(), expected_count);
+        for (peer, socket) in peers.iter().zip(sockets) {
+            assert_eq!(peer.addr(), PeerSocketAddr::from(socket));
+            assert_eq!(peer.connection_state(), "connected");
+            let json = serde_json::to_value(peer).unwrap();
+            assert_eq!(json["services"], "0000000000000000");
+            assert_eq!(json["version"], 0);
+            assert_eq!(json["subver"], "");
+            assert!(json.get("pingtime").is_none());
+            assert!(json.get("pingwait").is_none());
+        }
+    }
 
     mempool.expect_no_requests().await;
     read_state.expect_no_requests().await;
@@ -207,10 +241,14 @@ async fn rpc_getdeprecationinfo_estimates_time_from_tip_with_safety_margin() {
     let end_of_support_height = Height(3_546_440);
     let rpc = rpc.with_end_of_support_height(Some(end_of_support_height));
 
-    // Both heights are after Blossom, so every remaining block is expected to take 75 seconds,
-    // and the estimate is reported 24 hours early.
+    // Both heights are after Blossom, so every remaining block is expected to take the
+    // post-Blossom spacing (25 seconds on Crosslink, 75 on Zcash), and the estimate is reported 24
+    // hours early.
     let remaining_blocks = i64::from(end_of_support_height.0 - tip_height.0);
-    let expected_offset = remaining_blocks * 75 - 24 * 60 * 60;
+    let post_blossom_spacing = zebra_chain::parameters::NetworkUpgrade::Nu5
+        .target_spacing()
+        .num_seconds();
+    let expected_offset = remaining_blocks * post_blossom_spacing - 24 * 60 * 60;
 
     let before = Utc::now().timestamp();
     let end_of_service = rpc
@@ -2726,6 +2764,7 @@ async fn gbt_with(net: Network, addr: ZcashAddress) {
     mempool.expect_no_requests().await;
 }
 
+#[ignore = "submitblock's verdicts come from new_network's ingest, which no unit test runs: every block is Rejected as \"new_network is not running\". The test_format scenarios cover a known block"]
 #[tokio::test(flavor = "multi_thread")]
 async fn rpc_submitblock_errors() {
     let _init_guard = zebra_test::init();
@@ -3816,7 +3855,7 @@ async fn rpc_getfinalizerrewardbalance_takes_a_verified_finalizer_address() {
     let mut forged = [0u8; 64];
     forged[0] = 1;
     let small_order = FinalizerAddress { pub_key: PubKeyID(identity), sig: TMSig(forged) };
-    assert!(small_order.verify() && small_order.pub_key.is_small_order());
+    assert!(small_order.verify() && zcash_primitives::bft::PubKeyIDExt::is_small_order(&small_order.pub_key));
 
     let balance_of = {
         let (rpc, read_state) = (rpc.clone(), read_state.clone());

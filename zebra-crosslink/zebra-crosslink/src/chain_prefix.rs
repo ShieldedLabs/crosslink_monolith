@@ -4,14 +4,14 @@
 //! The finalized database commits blocks and cannot take them back. A prefix file is the way
 //! back: export the chain up to the height to return to, start a node on an empty state, and
 //! import the file. The file is ordinary test format -- `SET_PARAMS`, then `LOAD_POW` for every
-//! PoW block from genesis and `LOAD_POS` for each decided BFT block, with its proposal signatures,
+//! PoW block from genesis and `LOAD_POS` for each decided TFC, with its proposal signatures,
 //! placed directly after the PoW block it was decided on -- so it is readable without a node, can
 //! be converted to another
 //! node's storage, and can have scenario instructions appended to replay something that
 //! happened on the network from the state the network was in.
 //!
 //! Importing replays the file through the production admission paths: PoW blocks through the
-//! same ingest queue `submitblock` uses, BFT blocks as tenderlink decisions. The resulting state
+//! same ingest queue `submitblock` uses, TFCs as tenderlink decisions. The resulting state
 //! is built the way a node following that chain would have built it, `fin` included. `--trusted`
 //! keeps those paths but skips the proof, signature and script checks, for files this node
 //! exported itself.
@@ -21,16 +21,16 @@ use std::sync::atomic::Ordering::Relaxed;
 use std::sync::Mutex;
 
 use tracing::{error, info, warn};
-use zcash_primitives::bft::{BftBlockAndFatPointerToIt, ZcashCrosslinkParameters};
+use zcash_primitives::bft::{TFCAndFatPointerToIt, ZcashCrosslinkParameters};
 use zebra_state::crosslink::ChainPrefixExport;
 use zebra_state::{BftCutoff, BftDecision, ChainPrefix, ChainPrefixItem};
 
 use crate::service::TFLServiceHandle;
-use crate::test_format::{self, tf_read_instr, BftBlockAndFatPointerToItWrap, ReadOptions, TFInstr, TestInstr, TF};
+use crate::test_format::{self, tf_read_instr, TFCAndFatPointerToItWrap, ReadOptions, TFInstr, TestInstr, TF};
 use zebra_chain::block::Block;
 use zebra_chain::serialization::ZcashDeserialize;
 
-/// The test file for `prefix`, with the BFT blocks `cutoff` selects.
+/// The test file for `prefix`, with the TFCs `cutoff` selects.
 pub fn prefix_tf(params: &ZcashCrosslinkParameters, prefix: &ChainPrefix, cutoff: BftCutoff) -> TF {
     let mut tf = TF::new(params);
     for item in prefix.items(cutoff) {
@@ -42,12 +42,12 @@ pub fn prefix_tf(params: &ZcashCrosslinkParameters, prefix: &ChainPrefix, cutoff
     tf
 }
 
-/// The one place a decided BFT block enters a prefix file: with the proposer's chunk signatures
+/// The one place a decided TFC enters a prefix file: with the proposer's chunk signatures
 /// and the valid round they cover, which a node loading it checks against the round's proposer,
 /// as it would a tenderlink decision.
 fn push_decision(tf: &mut TF, decision: BftDecision) {
     tf.push_instr_load_pos_signed(
-        &BftBlockAndFatPointerToItWrap(BftBlockAndFatPointerToIt {
+        &TFCAndFatPointerToItWrap(TFCAndFatPointerToIt {
             block: decision.block,
             fat_ptr: decision.fat_pointer,
         }),
@@ -57,7 +57,7 @@ fn push_decision(tf: &mut TF, decision: BftDecision) {
     );
 }
 
-/// Write `prefix` to `path`, with the BFT blocks `cutoff` selects.
+/// Write `prefix` to `path`, with the TFCs `cutoff` selects.
 pub fn write_prefix_file(
     params: &ZcashCrosslinkParameters,
     prefix: &ChainPrefix,
@@ -76,7 +76,7 @@ pub fn write_prefix_file(
         tip_height: tip_height.0,
         tip_hash: tip_hash.to_string(),
         pow_blocks: prefix.blocks.len(),
-        bft_blocks: prefix.bft_count(cutoff),
+        tfcs: prefix.bft_count(cutoff),
         bft_cutoff: cutoff.to_string(),
         bytes: bytes.len(),
     })
@@ -142,10 +142,17 @@ pub struct ChainImport {
     /// The last PoW height to load: the file runs up to its first PoW block above it, and
     /// nothing after that point runs, appended scenario instructions included. `None` runs it all.
     pub height: Option<u32>,
+    /// Stop the node once the import finishes, setting [`CHAIN_IMPORT_FAILED`] first if anything
+    /// did not go as the file expects, so the process's exit status says how the import went.
+    pub exit: bool,
 }
 
+/// Set before an import that stops the node shuts it down, when the import could not run or any
+/// instruction did not do what the file expects. zebrad then exits with a failure status.
+pub static CHAIN_IMPORT_FAILED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// How many of `instrs` hold the chain up to PoW height `height`: the index of the first PoW
-/// block above it, or all of them. A prefix file places each BFT block as early as a live node
+/// block above it, or all of them. A prefix file places each TFC as early as a live node
 /// could have decided it, so what comes before that block is what a node at `height` held.
 pub fn instrs_through_height(bytes: &[u8], instrs: &[TFInstr], height: u32) -> usize {
     instrs
@@ -170,9 +177,23 @@ pub static CHAIN_IMPORT: Mutex<Option<ChainImport>> = Mutex::new(None);
 /// Load `import` into the running node, logging what did not go as the file expects.
 ///
 /// Runs the file through the test format's instruction reader, so any instruction a scenario
-/// appended after the prefix runs too. Nothing here panics or exits: a failed instruction is
-/// logged, and the node keeps running on whatever the file built.
+/// appended after the prefix runs too. Nothing here panics: a failed instruction is logged, and
+/// the node keeps running on whatever the file built, unless the import asked to stop it.
 pub(crate) async fn run_import(handle: TFLServiceHandle, import: ChainImport) {
+    let exit = import.exit;
+    let as_expected = load_import(handle, import).await;
+    if exit {
+        CHAIN_IMPORT_FAILED.store(!as_expected, std::sync::atomic::Ordering::SeqCst);
+        info!(
+            "chain import: stopping the node (--exit); the import {}",
+            if as_expected { "went as the file expects" } else { "did not go as the file expects" },
+        );
+        zebra_chain::shutdown::set_shutting_down();
+    }
+}
+
+/// [`run_import`]'s work: whether the import ran and every instruction did what the file expects.
+async fn load_import(handle: TFLServiceHandle, import: ChainImport) -> bool {
     use zebra_state::{Request, Response};
 
     let started = std::time::Instant::now();
@@ -193,7 +214,7 @@ pub(crate) async fn run_import(handle: TFLServiceHandle, import: ChainImport) {
                 "chain import: the node has no tip after 60s; not importing {}",
                 import.path.display()
             );
-            return;
+            return false;
         }
         tokio::time::sleep(std::time::Duration::from_millis(250)).await;
     }
@@ -205,7 +226,7 @@ pub(crate) async fn run_import(handle: TFLServiceHandle, import: ChainImport) {
                 "chain import: could not read {}: {err}",
                 import.path.display()
             );
-            return;
+            return false;
         }
     };
     let tf = match TF::read_from_bytes(&bytes) {
@@ -215,12 +236,13 @@ pub(crate) async fn run_import(handle: TFLServiceHandle, import: ChainImport) {
                 "chain import: {} is not a test format file: {err}",
                 import.path.display()
             );
-            return;
+            return false;
         }
     };
 
     // A failed check is logged rather than fatal, an instruction that does not parse is
-    // skipped, and no timing rows are written: this is a node, not a test run.
+    // skipped and counted as failed, and no timing rows are written: this is a node, not a test
+    // run.
     *crate::TEST_CHECK_ASSERT.lock().unwrap() = 1;
     *crate::TEST_ON_FAIL.lock().unwrap() = crate::uhh::LOG;
     *crate::TEST_INSTR_C.lock().unwrap() = 0;
@@ -275,6 +297,7 @@ pub(crate) async fn run_import(handle: TFLServiceHandle, import: ChainImport) {
             warn!("chain import: instruction {i}: {message}");
         }
     }
+    failed.is_empty()
 }
 
 #[cfg(test)]
@@ -285,7 +308,7 @@ mod tests {
     use test_format::{read_load_pos, tf_read_instr, TestInstr, HARNESS_PARAMETERS};
     use zebra_chain::block::Block;
 
-    /// The PoW blocks and decided BFT blocks in a stored scene, in file order.
+    /// The PoW blocks and decided TFCs in a stored scene, in file order.
     fn scene(name: &str) -> (Vec<Arc<Block>>, Vec<BftDecision>) {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../crosslink-test-data")
@@ -336,7 +359,7 @@ mod tests {
         ChainPrefix::new(chain, decisions).expect("parent links make one chain")
     }
 
-    /// Stored scenes whose longest chain cites decided BFT blocks.
+    /// Stored scenes whose longest chain cites decided TFCs.
     const BFT_SCENES: [&str; 3] = [
         "finality_diagram_1_candidate.zeccltf",
         "finality_diagram_2_benign_reorg.zeccltf",
@@ -349,7 +372,7 @@ mod tests {
             let prefix = scene_prefix(scene_name);
             assert!(
                 prefix.bft_count(BftCutoff::Cited) > 0,
-                "{scene_name} cites decided BFT blocks"
+                "{scene_name} cites decided TFCs"
             );
 
             for cutoff in [BftCutoff::Cited, BftCutoff::Supported] {
@@ -361,7 +384,7 @@ mod tests {
                         ChainPrefixItem::Pow(block) => {
                             let cited = block
                                 .header
-                                .fat_pointer_to_bft_block
+                                .fat_pointer_to_tfc
                                 .points_at_block_hash()
                                 .0;
                             if prefix
@@ -369,7 +392,7 @@ mod tests {
                                 .iter()
                                 .any(|d| d.block.blake3_hash().0 == cited)
                             {
-                                assert!(seen_bft.contains_key(&cited), "{scene_name} {cutoff}: block {} cites a BFT block not yet loaded", block.hash());
+                                assert!(seen_bft.contains_key(&cited), "{scene_name} {cutoff}: block {} cites a TFC not yet loaded", block.hash());
                             }
                             seen_pow.insert(block.hash().0, i);
                         }
@@ -378,7 +401,7 @@ mod tests {
                             let snapshot = decision.block.snapshot_block_hash().0;
                             assert!(
                                 seen_pow.contains_key(&snapshot),
-                                "{scene_name} {cutoff}: BFT block {} comes before its snapshot",
+                                "{scene_name} {cutoff}: TFC {} comes before its snapshot",
                                 decision.block.height
                             );
                             // And as early as a live node could have decided it: right after its
@@ -389,7 +412,7 @@ mod tests {
                             .0;
                             if let Some(&top_i) = seen_pow.get(&top) {
                                 assert!(items[top_i + 1..i].iter().all(|item| matches!(item, ChainPrefixItem::Bft(_))),
-                                "{scene_name} {cutoff}: BFT block {} waits past PoW blocks after its headers", decision.block.height);
+                                "{scene_name} {cutoff}: TFC {} waits past PoW blocks after its headers", decision.block.height);
                             }
                             seen_bft.insert(decision.block.blake3_hash().0, i);
                         }
@@ -403,7 +426,7 @@ mod tests {
                 assert_eq!(
                     seen_bft.len(),
                     prefix.bft_count(cutoff),
-                    "{cutoff}: the cutoff's BFT blocks are in the file"
+                    "{cutoff}: the cutoff's TFCs are in the file"
                 );
             }
         }
@@ -416,7 +439,7 @@ mod tests {
         let supported = prefix.bft_count(BftCutoff::Supported);
         assert!(
             cited <= supported,
-            "a cited BFT block has its headers in the prefix"
+            "a cited TFC has its headers in the prefix"
         );
         assert!(supported <= prefix.decisions.len());
         assert_eq!(prefix.bft_count(BftCutoff::None), 0);
@@ -425,7 +448,7 @@ mod tests {
             2.min(prefix.decisions.len())
         );
 
-        // Cutting the PoW chain lower keeps fewer BFT blocks, never more.
+        // Cutting the PoW chain lower keeps fewer TFCs, never more.
         let half = ChainPrefix::new(
             prefix.blocks[..prefix.blocks.len() / 2].to_vec(),
             prefix.decisions.clone(),

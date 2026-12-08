@@ -48,6 +48,9 @@ and this project adheres to [Semantic Versioning](https://semver.org).
   release will halt for end of support, in zcashd's `end_of_service` format. The `end_of_service`
   object is only present on Mainnet, where end of support is enforced
   ([#11097](https://github.com/ZcashFoundation/zebra/pull/11097)).
+- `import-chain --exit` stops the node once the import is done, exiting with status 0 if every
+  instruction did what the file expects and 1 otherwise, so scripts need not read the log
+  ([PR #28 review](https://github.com/ShieldedLabs/crosslink_monolith/pull/28)).
 
 ### Changed
 
@@ -69,6 +72,16 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 
 ### Fixed
 
+- `getinfo.connections`, `getnetworkinfo.connections`, `getpeerinfo`, and health checks now
+  report the same connected STP peers as the GUI, rather than the disabled legacy network.
+  STP peer entries expose socket addresses and connected state; unavailable legacy metadata
+  stays at its default values and ping fields are omitted
+  ([#414](https://github.com/ShieldedLabs/crosslink_monolith/issues/414)).
+- `export-chain` keeps the valid round of a re-proposed BFT decision whose proposer did not sign
+  its certificate, by trying the keys staked at the parent's snapshot as the proposer. It wrote
+  -1 before, and `import-chain` refused the decision and every PoW block after it
+  ([#419](https://github.com/ShieldedLabs/crosslink_monolith/pull/419),
+  [#421](https://github.com/ShieldedLabs/crosslink_monolith/issues/421)).
 - Routine duplicate-block drops and cancellation of redundant block requests now log at DEBUG
   rather than WARN, so they no longer overwrite `getinfo.errors`. Block handling is unchanged
   ([#447](https://github.com/ShieldedLabs/crosslink_monolith/issues/447)).
@@ -89,6 +102,9 @@ and this project adheres to [Semantic Versioning](https://semver.org).
   `get_tfl_roster_zec` in favour of `get_tfl_roster_zats`. Signer keys in fat pointers and
   conflicting-quorum evidence stay raw keys
   ([#310](https://github.com/ShieldedLabs/crosslink_monolith/issues/310)).
+- `import-chain` counts an instruction that does not parse among those that did not do what the
+  file expects. It was skipped, and the summary could still say `all as the file expects`
+  ([PR #28 review](https://github.com/ShieldedLabs/crosslink_monolith/pull/28)).
 - Crosslink's serialized PoW block response cache now defaults to a 32 MiB payload limit,
   configurable with `network_serialized_block_cache_bytes` in `[state]`. Second-chance
   eviction favours reused blocks over one-off requests. Zero disables caching; blocks larger

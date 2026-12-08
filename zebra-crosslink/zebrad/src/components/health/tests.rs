@@ -10,7 +10,6 @@ use tokio::{
     time::timeout,
 };
 use zebra_chain::{chain_sync_status::mock::MockSyncStatus, parameters::Network};
-use zebra_network::{address_book_peers::MockAddressBookPeers, PeerSocketAddr};
 
 // Build a config tailored for tests: enable the listener and disable the
 // built-in rate limiter so assertions don't race the cooldown unless a test
@@ -23,16 +22,9 @@ fn config_for(addr: SocketAddr) -> Config {
     }
 }
 
-// Populate the mock address book with `count` live peers so we can exercise the
-// peer threshold logic without spinning up real network state.
-fn peers_with_count(count: usize) -> MockAddressBookPeers {
-    let mut peers = MockAddressBookPeers::default();
-    for _ in 0..count {
-        let socket = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
-        let peer = PeerSocketAddr::from(socket);
-        peers.add_peer(peer);
-    }
-    peers
+// Supply a connection snapshot without spinning up real network state.
+fn peers_with_count(count: usize) -> watch::Receiver<Vec<SocketAddr>> {
+    watch::channel(vec![SocketAddr::from(([127, 0, 0, 1], 8233)); count]).1
 }
 
 // Minimal HTTP client used by the tests; we intentionally avoid abstractions to
@@ -95,6 +87,27 @@ async fn healthy_and_ready_ok() {
     let (status_r, body_r) = http_get(addr, "/ready").await.unwrap();
     assert_eq!(status_r, 200, "ready response: {}", body_r);
 
+    task.abort();
+}
+
+#[tokio::test]
+async fn peer_checks_follow_stp_connections() {
+    let mut cfg = config_for(SocketAddr::from(([127, 0, 0, 1], 0)));
+    cfg.min_connected_peers = 2;
+    let mut sync_status = MockSyncStatus::default();
+    sync_status.set_is_close_to_tip(true);
+    let (_tip_tx, tip_rx) = watch::channel(ChainTipMetrics::new(Instant::now(), Some(0)));
+    let (peers_tx, peers_rx) = watch::channel(Vec::new());
+    let (task, addr) = init(cfg, Network::Mainnet, tip_rx, sync_status, peers_rx).await;
+    let addr = addr.unwrap();
+
+    for (count, expected_status) in [(0, 503), (2, 200), (1, 503), (3, 200), (0, 503)] {
+        peers_tx.send_replace(vec![SocketAddr::from(([127, 0, 0, 1], 8233)); count]);
+        for path in ["/healthy", "/ready"] {
+            let (status, body) = http_get(addr, path).await.unwrap();
+            assert_eq!(status, expected_status, "{path} with {count} peers: {body}");
+        }
+    }
     task.abort();
 }
 

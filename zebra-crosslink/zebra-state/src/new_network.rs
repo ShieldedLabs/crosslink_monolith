@@ -1047,7 +1047,7 @@ fn feed_ready_decisions(
 enum CommitHead {
     Committed,
     ParentMissing,
-    /// `admit_fat_pointer` could not resolve the BFT block the PoW block cites.
+    /// `admit_fat_pointer` could not resolve the TFC the PoW block cites.
     BftGate,
     DeferredOther,
     Failed,
@@ -1147,7 +1147,7 @@ const MAX_BANDWIDTH_BYTES_PER_RES: usize = MAX_BANDWIDTH_BYTES_PER_MS * PEER_RES
 const MAX_BANDWIDTH_BLOCKS_PER_RES: usize = 2 * (MAX_BANDWIDTH_BYTES_PER_RES / zebra_chain::block::MAX_BLOCK_BYTES as usize);
 /// The share of that budget by-hash requests for BFT may hold. Honest validation needs a handful
 /// of hashes, so this binds only when proposals name blocks that do not exist.
-const MAX_BFT_BLOCKS_PER_RES: usize = MAX_BANDWIDTH_BLOCKS_PER_RES / 4;
+const MAX_TFCS_PER_RES: usize = MAX_BANDWIDTH_BLOCKS_PER_RES / 4;
 
 
 // use crate::crosslink::TFLServiceRequest;
@@ -1956,6 +1956,12 @@ const BLOCK_SUBMISSION_QUEUE_LEN: usize = 256;
 static BLOCK_SUBMISSION_SENDER: std::sync::OnceLock<tokio::sync::mpsc::Sender<BlockSubmission>> =
     std::sync::OnceLock::new();
 
+/// Whether the sync thread has opened its channels, so the blocks and BFT requests sent from now
+/// on queue until it takes them. A node on stored state has a tip before then.
+pub fn sync_thread_open() -> bool {
+    BLOCK_SUBMISSION_SENDER.get().is_some() && SYNC_WAKE_SENDER.get().is_some()
+}
+
 /// A stand-in for one STP peer, for tests. Packets sent on `inbound` reach the sync loop exactly
 /// as if the network thread had just decrypted and reassembled them from this peer, and every
 /// packet the node addresses to the peer comes out of `outbound` instead of a socket. Only the
@@ -2106,11 +2112,11 @@ pub fn parse_block_request(packet: &[u8]) -> Option<(u32, Hash, u32)> {
 /// the state if that matters.
 pub static PEER_ATTESTED_BLOCKS: std::sync::Mutex<Vec<ShadowBlock>> = std::sync::Mutex::new(Vec::new());
 
-/// How many STP peers this node is currently connected to. Written by the sync loop
-/// whenever the connection set is refreshed; readers (e.g. the visualizer) load it at
-/// any time. This is the PoW peer count: on the crosslink networks the legacy
-/// zebra-network syncer is not spawned, so these are the only block-carrying peers.
-pub static POW_PEER_COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// Connected STP peer sockets, shared by the GUI, RPCs and health checks. The sync loop
+/// replaces this snapshot whenever it refreshes the connection set. Keep one entry per
+/// connection, even if different STP identities use the same socket.
+pub static POW_PEERS: std::sync::LazyLock<tokio::sync::watch::Sender<Vec<std::net::SocketAddr>>> =
+    std::sync::LazyLock::new(|| tokio::sync::watch::channel(Vec::new()).0);
 
 /// The clock the sync loop's deadlines, backoffs and relay timers run on: the real one on a node,
 /// and a test's supplied one (`zebra_debug_time::advance_instant`), which the BFT engine runs on
@@ -2365,6 +2371,11 @@ pub fn sync(
     let mut tx_decoding: HashMap<ConnectionKey, u64> = HashMap::new();
     let (submit_tx, mut submit_rx) = tokio::sync::mpsc::channel(BLOCK_SUBMISSION_QUEUE_LEN);
     let _ = BLOCK_SUBMISSION_SENDER.set(submit_tx);
+    // Opened with the submission channel, so `sync_thread_open` covers both: BFT requests sent
+    // from then on queue until the loop starts.
+    let (wake_tx, wake_rx) = std::sync::mpsc::channel();
+    let _ = SYNC_WAKE_SENDER.set(wake_tx);
+    let mut sync_wakes = SyncWakes { rx: wake_rx, woken: false, woken_now: false };
 
     // Commit genesis before anything waits on a tip. This loop owns the writer, so nothing else
     // can do it -- and `get_tips_blocking` below spins until a finalized tip exists, which would
@@ -2492,9 +2503,6 @@ pub fn sync(
         });
     }
     // BFT restores its persisted chain against the bc-chain, so this runs after genesis is in.
-    let (wake_tx, wake_rx) = std::sync::mpsc::channel();
-    let _ = SYNC_WAKE_SENDER.set(wake_tx);
-    let mut sync_wakes = SyncWakes { rx: wake_rx, woken: false, woken_now: false };
     let mut bft_runner = bft::BftRunner::new(bft, config, &read_state, &mut block_writer, rt.clone());
     let mut bft_startup_hold_until = bft_runner.spawn_deferred.then(|| clock() + BFT_STARTUP_HOLD);
     let crosslink_params = read_state.network().crosslink_parameters();
@@ -3141,7 +3149,7 @@ pub fn sync(
             let mut active_block_dls = 0;
             // By-hash requests for BFT, counted apart: they are capped at a share of the budget,
             // so hashes named in proposals can never crowd out near-tip sync.
-            let mut bft_block_dls = 0;
+            let mut tfc_dls = 0;
             let mut requests_by_hash: HashMap<Hash, usize> = HashMap::new();
             let mut requests_by_height: HashMap<u32, usize> = HashMap::new();
             const MAX_REQUEST_DUPLICATES_N: usize = 2; // TODO: reconsider @Prod
@@ -3162,7 +3170,7 @@ pub fn sync(
                         } else if hash_or_0 != block::Hash([0; 32]) {
                             requests_by_hash.entry(hash_or_0).and_modify(|c| *c += 1).or_insert(1);
                             if height == u32::MAX {
-                                bft_block_dls += 1;
+                                tfc_dls += 1;
                             }
                             let is_probe = !checkpoint_committed_locally && checkpoint.is_some_and(|cp| cp.height == height && cp.hash == hash_or_0);
                             if !is_probe { active_block_dls += 1; }
@@ -3232,7 +3240,7 @@ pub fn sync(
                 // peers directly; waiting for a hash to reappear in a moving STATUS window can
                 // deadlock BFT validation and every PoW block whose fat pointer names it.
                 for &hash in &missing_bft_pow_blocks {
-                    if active_block_dls >= max_block_dls || bft_block_dls >= MAX_BFT_BLOCKS_PER_RES {
+                    if active_block_dls >= max_block_dls || tfc_dls >= MAX_TFCS_PER_RES {
                         break;
                     }
                     let dups = requests_by_hash.entry(hash).or_insert(0);
@@ -3250,7 +3258,7 @@ pub fn sync(
                     {
                         tracing::debug!("Requesting PoW block {hash} needed by BFT validation from peer {connection_key:?}");
                         active_block_dls += 1;
-                        bft_block_dls += 1;
+                        tfc_dls += 1;
                         *dups += 1;
                     }
                 }
@@ -3765,7 +3773,12 @@ pub fn sync(
             current_connections.push((synthetic.address.clone(), [0; 64]));
             packets_received.extend(synthetic.inbound.try_iter().map(|packet| (key, packet)));
         }
-        POW_PEER_COUNT.store(current_connections.len(), std::sync::atomic::Ordering::Relaxed);
+        POW_PEERS.send_replace(
+            current_connections
+                .iter()
+                .map(|(address, _)| std::net::SocketAddr::new(address.ip.into(), address.port))
+                .collect(),
+        );
         initiate_connections = Vec::new();
         packets_to_send = Vec::new();
 
@@ -4514,21 +4527,21 @@ pub fn sync(
                     Ok(cheap) => {
                         // Crosslink fat-pointer gate, mirroring the state service's version
                         // (:CrosslinkGate in service.rs). Three-way:
-                        //   None        -> the parent's pointer or the referenced BFT block is
+                        //   None        -> the parent's pointer or the referenced TFC is
                         //                  not resolvable yet. Reversible, but per the agreed
                         //                  policy we fail rather than defer: an internal retry
                         //                  queue is unbounded in time, and the network layer
                         //                  re-offers the block anyway.
                         //   Some(false) -> permanently invalid.
                         //   Some(true)  -> proceed.
-                        let child_fat_pointer = block_arc.header.fat_pointer_to_bft_block.clone();
+                        let child_fat_pointer = block_arc.header.fat_pointer_to_tfc.clone();
                         let parent_fat_pointer = read_state
                             .any_chain_block_header(parent_hash.into())
-                            .map(|hdr| hdr.fat_pointer_to_bft_block.clone());
+                            .map(|hdr| hdr.fat_pointer_to_tfc.clone());
 
                         // Signatures dominate the Display form and never matter for "why is this
                         // stuck" -- hash + ovd + count is enough to identify the pointer.
-                        let fp_brief = |fp: &zcash_primitives::bft::FatPointerToBftBlock| {
+                        let fp_brief = |fp: &zcash_primitives::bft::FatPointerToTFC| {
                             let v = &fp.vote_for_block_without_finalizer_public_key;
                             format!("{{hash:{} ovd:{} sigs:{}}}", hex::encode(&v[0..32]), hex::encode(&v[32..]), fp.signatures.len())
                         };
@@ -4557,7 +4570,7 @@ pub fn sync(
                         // by construction. Accepting the redundant traffic until then: it costs
                         // apparent sync speed but keeps this path simple.
                         match gate {
-                            // Reversible: the BFT block has not arrived. Hold the block and
+                            // Reversible: the TFC has not arrived. Hold the block and
                             // re-check next tick rather than dropping and re-downloading it.
                             None => Err(("crosslink", BlockVerifyError { msg: defer_msg, misbehavior_score: 0 }, true)),
                             // Permanent, per the gate's own documentation. Drop it.

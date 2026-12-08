@@ -15,7 +15,8 @@ use crate::{commands::StartCmd, config::ZebradConfig, prelude::APPLICATION};
 /// default one beside the configured one named for the file, and the command refuses a
 /// directory that already holds anything. Every block in the file goes through the node's normal
 /// admission paths, so the state comes out as a node following that chain would have built it.
-/// The node keeps running afterwards.
+/// The node keeps running afterwards, unless `--exit` stops it with a status that says how the
+/// import went.
 ///
 /// An import requires an unused `--seed-file` outside the chain cache. Its wallet and default
 /// finalizer key are new unless `--keep-identity` copies the configured node's seed instead.
@@ -65,6 +66,15 @@ pub struct ImportChainCmd {
                 [default: generate a fresh seed for the imported node]"
     )]
     keep_identity: bool,
+
+    /// Stop the node when the import finishes.
+    #[clap(
+        long,
+        help = "stop the node when the import finishes, exiting with status 0 if every \
+                instruction did what the file expects and 1 if not or the file could not be \
+                loaded [default: keep the node running]"
+    )]
+    exit: bool,
 
     /// Keep the configured peers and internal miner.
     #[clap(
@@ -144,6 +154,7 @@ impl Runnable for ImportChainCmd {
                 path: self.input.clone(),
                 trusted: self.trusted,
                 height: self.height,
+                exit: self.exit,
             });
         StartCmd::default().run();
     }

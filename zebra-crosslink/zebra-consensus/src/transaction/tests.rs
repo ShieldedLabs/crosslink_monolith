@@ -1344,7 +1344,8 @@ async fn mempool_request_with_transparent_coinbase_spend_is_accepted_on_regtest(
 
     // Create a non-coinbase V5 tx with the last valid expiry height.
     let tx = Transaction::V5 {
-        network_upgrade: NetworkUpgrade::Nu6,
+        // Crosslink regtest activates NU6.1 to NU6.3 with NU6, so the newest is what is active.
+        network_upgrade: NetworkUpgrade::current(&network, height),
         inputs: vec![input],
         outputs: vec![output],
         lock_time: LockTime::min_lock_time_timestamp(),
@@ -3242,6 +3243,30 @@ fn orchard_disabling_soft_fork_activation_boundary() {
 /// The temporary Orchard-disabling soft fork must reject transactions that
 /// contain Orchard actions once it is active, in both block and mempool
 /// verification contexts.
+/// Zcash Testnet's activation schedule, which the Testnet block vectors were mined under. The
+/// Crosslink Testnet activates every upgrade through NU6.3 at height 1, where a vector's NU5
+/// transaction has the wrong consensus branch id.
+fn zcash_testnet_parameters() -> zebra_chain::parameters::testnet::ParametersBuilder {
+    use zebra_chain::parameters::constants::activation_heights::testnet as zcash;
+
+    Parameters::build()
+        .with_activation_heights(ConfiguredActivationHeights {
+            before_overwinter: Some(zcash::BEFORE_OVERWINTER.0),
+            overwinter: Some(zcash::OVERWINTER.0),
+            sapling: Some(zcash::SAPLING.0),
+            blossom: Some(zcash::BLOSSOM.0),
+            heartwood: Some(zcash::HEARTWOOD.0),
+            canopy: Some(zcash::CANOPY.0),
+            nu5: Some(zcash::NU5.0),
+            nu6: Some(zcash::NU6.0),
+            nu6_1: Some(zcash::NU6_1.0),
+            nu6_2: Some(zcash::NU6_2.0),
+            nu6_3: Some(zcash::NU6_3.0),
+            ..Default::default()
+        })
+        .expect("Zcash Testnet's activation heights are in order")
+}
+
 #[tokio::test]
 async fn orchard_disabling_soft_fork_rejects_orchard_actions_in_blocks_and_mempool() {
     let _init_guard = zebra_test::init();
@@ -3268,13 +3293,13 @@ async fn orchard_disabling_soft_fork_rejects_orchard_actions_in_blocks_and_mempo
         .flags = Flags::ENABLE_SPENDS | Flags::ENABLE_OUTPUTS;
 
     // Verify at the transaction's own expiry height, where its NU5 consensus
-    // branch id is valid on the default Testnet activation schedule.
+    // branch id is valid on Zcash Testnet's activation schedule.
     let height = tx.expiry_height().expect("V5 tx has an expiry height");
 
     // Configure a Testnet identical to the default public Testnet except that the
     // Orchard-disabling soft fork activates at `height`, so it is active for this
     // transaction.
-    let network = Parameters::build()
+    let network = zcash_testnet_parameters()
         .with_temporary_orchard_disabling_soft_fork_height(height)
         .to_network()
         .expect("failed to build configured network");
@@ -3446,7 +3471,7 @@ async fn orchard_disabling_soft_fork_accepts_orchard_actions_below_activation_he
 
     // The soft fork activates one block above the transaction's height, so it is
     // inactive for this transaction and verification proceeds normally.
-    let accepting_network = Parameters::build()
+    let accepting_network = zcash_testnet_parameters()
         .with_temporary_orchard_disabling_soft_fork_height(
             (height + 1).expect("height is too large"),
         )
@@ -3494,7 +3519,7 @@ async fn orchard_disabling_soft_fork_accepts_orchard_actions_below_activation_he
 
     // At the activation height the same transaction is rejected. The soft-fork
     // check runs before any state query, so the state service is never called.
-    let rejecting_network = Parameters::build()
+    let rejecting_network = zcash_testnet_parameters()
         .with_temporary_orchard_disabling_soft_fork_height(height)
         .to_network()
         .expect("failed to build configured network");
@@ -4796,7 +4821,8 @@ mod staking_signature {
     use std::sync::Arc;
 
     use zcash_primitives::ed25519_zebra::{Signature, SigningKey, VerificationKey, VerificationKeyBytes};
-    use zcash_primitives::bft::{BondKey, BondSalt, BondSignature, BondTxid, FinalizerAddress, PubKeyID, TMSig};
+    use zcash_primitives::bft::{BondKey, BondSalt, BondSignature, FinalizerAddress, PubKeyID, TMSig};
+    use zcash_primitives::transaction::TxId;
     use zcash_primitives::transaction::StakingAction;
     use zebra_chain::{
         block,
@@ -4965,7 +4991,7 @@ mod staking_signature {
                 status,
                 last_action_height: Height(LAST_ACTION),
                 target_finalizer: TARGET,
-                bond_txid: BondTxid(KEY.0),
+                bond_txid: TxId::from_bytes(KEY.0),
                 chain_finalized_height: None,
             })
         };
@@ -5032,7 +5058,7 @@ mod staking_signature {
         use crate::transaction::check_staking_action_spends;
 
         const KEY: BondKey = BondKey([1; 32]);
-        let bond_txids = [BondTxid(KEY.0), BondTxid([2; 32]), BondTxid([3; 32])];
+        let bond_txids = [TxId::from_bytes(KEY.0), TxId::from_bytes([2; 32]), TxId::from_bytes([3; 32])];
 
         for bond_txid in bond_txids {
             let info = BondInfoResponse {

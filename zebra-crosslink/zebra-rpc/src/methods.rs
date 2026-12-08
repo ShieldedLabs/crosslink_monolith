@@ -60,7 +60,7 @@ use tracing::Instrument;
 use zcash_address::{unified::Encoding, TryFromAddress};
 use zcash_protocol::consensus::{self, Parameters};
 use zcash_primitives::transaction::{RosterMember, StakingActionRequest};
-use zcash_primitives::bft::{BlockHeight64, FatPointerToBftBlock, FinalizerAddress, PubKeyID, ScanInfo};
+use zcash_primitives::bft::{BlockHeight64, FatPointerToTFC, FinalizerAddress, PubKeyID, ScanInfo};
 
 use zebra_chain::{
     amount::{Amount, NegativeAllowed, NonNegative},
@@ -179,7 +179,7 @@ pub(super) const PARAM_NUM_BLOCKS_DESC: &str = "The number of blocks to return."
 pub(super) const PARAM_HEIGHT_DESC: &str = "The height of the block to return.";
 pub(super) const PARAM_MAX_HEIGHT_DESC: &str = "The last PoW height to include. Defaults to the best tip.";
 pub(super) const PARAM_BFT_DESC: &str =
-    "Which decided BFT blocks to include: cited (default), supported, none, or a count from BFT genesis.";
+    "Which decided TFCs to include: cited (default), supported, none, or a count from BFT genesis.";
 pub(super) const PARAM_COMMAND_DESC: &str = "The command to execute.";
 #[allow(non_upper_case_globals)]
 pub(super) const PARAM__PARAMETERS_DESC: &str = "The parameters for the command.";
@@ -444,7 +444,7 @@ pub trait Rpc {
 
     /// Get the fat pointer to the BFT Chain tip. TODO: Example
     #[method(name = "get_tfl_fat_pointer_to_bft_chain_tip")]
-    async fn get_tfl_fat_pointer_to_bft_chain_tip(&self) -> Option<FatPointerToBftBlock>;
+    async fn get_tfl_fat_pointer_to_bft_chain_tip(&self) -> Option<FatPointerToTFC>;
 
     /// Placeholder function for getting actual final block.
     /// For the sake of testing, this currently treats pre-reorg block as final.
@@ -769,7 +769,7 @@ pub trait Rpc {
     /// # Parameters
     ///
     /// - `max_height`: (numeric, optional) The last PoW height to include. Defaults to the best tip.
-    /// - `bft`: (string, optional) Which decided BFT blocks to include: `cited` (the default, up
+    /// - `bft`: (string, optional) Which decided TFCs to include: `cited` (the default, up
     ///   to the newest one a PoW block in the prefix cites), `supported` (every one whose
     ///   snapshot is in the prefix), `none`, or a count from BFT genesis.
     ///
@@ -1314,6 +1314,9 @@ where
     /// Peer address book.
     address_book: AddressBook,
 
+    /// Crosslink's live STP connections, when running with the new network.
+    pow_peers: Option<watch::Receiver<Vec<std::net::SocketAddr>>>,
+
     /// The last warning or error event logged by the server.
     last_warn_error_log_rx: LoggedLastEvent,
 
@@ -1452,6 +1455,7 @@ where
             latest_chain_tip: latest_chain_tip.clone(),
             queue_sender,
             address_book,
+            pow_peers: None,
             last_warn_error_log_rx,
             gbt,
         };
@@ -1469,6 +1473,19 @@ where
     /// Returns a reference to the configured network.
     pub fn network(&self) -> &Network {
         &self.network
+    }
+
+    /// Uses Crosslink's live STP connections for peer reporting instead of the legacy book.
+    pub fn with_pow_peers(mut self, peers: watch::Receiver<Vec<std::net::SocketAddr>>) -> Self {
+        self.pow_peers = Some(peers);
+        self
+    }
+
+    fn peer_count(&self) -> usize {
+        match &self.pow_peers {
+            Some(peers) => peers.borrow().len(),
+            None => self.address_book.recently_live_peers(Utc::now()).len(),
+        }
     }
 
     /// Sets the estimated end of support height reported by the `getdeprecationinfo` RPC.
@@ -1597,7 +1614,7 @@ where
         let version = GetInfoResponse::version_from_string(&self.build_version)
             .expect("invalid version string");
 
-        let connections = self.address_book.recently_live_peers(Utc::now()).len();
+        let connections = self.peer_count();
 
         let last_error_recorded = self.last_warn_error_log_rx.borrow().clone();
         let (last_error_log, _level, last_error_log_time) = last_error_recorded.unwrap_or((
@@ -2310,7 +2327,7 @@ where
         self.get_tfl_roster_zats().await
     }
 
-    async fn get_tfl_fat_pointer_to_bft_chain_tip(&self) -> Option<FatPointerToBftBlock> {
+    async fn get_tfl_fat_pointer_to_bft_chain_tip(&self) -> Option<FatPointerToTFC> {
         let ret = self
             .read_state
             .clone()
@@ -3818,7 +3835,7 @@ where
                             .await;
                         match ret {
                             Ok(ReadResponse::CrosslinkFatPointerToBftChainTip(fp)) => fp,
-                            _ => zcash_primitives::bft::FatPointerToBftBlock::null(),
+                            _ => zcash_primitives::bft::FatPointerToTFC::null(),
                         }
                     };
 
@@ -3910,7 +3927,7 @@ where
                 .await;
             match ret {
                 Ok(ReadResponse::CrosslinkFatPointerToBftChainTip(fp)) => fp,
-                _ => zcash_primitives::bft::FatPointerToBftBlock::null(),
+                _ => zcash_primitives::bft::FatPointerToTFC::null(),
             }
         };
 
@@ -4170,7 +4187,7 @@ where
         // Deprecated: zcashd always returns 0.
         let timeoffset = 0;
 
-        let connections = self.address_book.recently_live_peers(Utc::now()).len();
+        let connections = self.peer_count();
 
         // TODO: make `limited`, `reachable`, and `proxy` dynamic if Zebra supports network filtering
         let networks = vec![
@@ -4205,6 +4222,18 @@ where
     }
 
     async fn get_peer_info(&self) -> Result<Vec<PeerInfo>> {
+        if let Some(peers) = &self.pow_peers {
+            return Ok(peers
+                .borrow()
+                .iter()
+                .map(|addr| PeerInfo {
+                    addr: (*addr).into(),
+                    connection_state: "connected".to_string(),
+                    ..Default::default()
+                })
+                .collect());
+        }
+
         let address_book = self.address_book.clone();
         Ok(address_book
             .recently_live_peers(chrono::Utc::now())

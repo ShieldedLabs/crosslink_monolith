@@ -174,6 +174,13 @@ impl ZebraDb {
             column_families_in_code,
             read_only,
         )?;
+        // Tenderlink's WAL records are durable before anything reads them: one this node wrote
+        // before it crashed, and never synced, may still be in the operating system's cache, and
+        // tenderlink would send what it holds again before a power loss could take it, then vote
+        // otherwise after. Records written from here on are synced as they are written.
+        if disk_db.cf_handle(bft::TENDERLINK_WAL_BY_HEIGHT).is_some() {
+            disk_db.flush_cf_synced(bft::TENDERLINK_WAL_BY_HEIGHT);
+        }
 
         let mut db = ZebraDb {
             config: Arc::new(config.clone()),

@@ -1501,7 +1501,7 @@ pub enum ReadRequest {
     /// state holds rather than the best chain alone.
     ///
     /// This is the `⪰bc` of the Crosslink 2 validity rules (FINALITY.md §3.4): Linearity
-    /// compares the snapshots of two BFT blocks, and honest context selection asks whether a
+    /// compares the snapshots of two TFCs, and honest context selection asks whether a
     /// decided block's snapshot lies on the chain a template extends.
     ///
     /// Returns [`ReadResponse::CrosslinkIsAncestor(None)`](ReadResponse::CrosslinkIsAncestor)

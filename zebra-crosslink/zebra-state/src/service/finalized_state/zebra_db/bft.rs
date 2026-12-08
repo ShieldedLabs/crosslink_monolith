@@ -1,18 +1,18 @@
 //! Decided BFT chain database access and write methods.
 
-use zcash_primitives::bft::{BftBlock, BftHeight64, BftBlockHash, FatPointerToBftBlock, TMSig};
+use zcash_primitives::bft::{TFC, BftHeight64, TFCHash, FatPointerToTFC, TMSig};
 
 use zebra_chain::block::{self, Height};
 
 use crate::service::finalized_state::{
     disk_db::DiskWriteBatch,
-    disk_format::bft::{BftConflictKey, BftHeight, ProposalSignatures, StoredBftBlock, StoredFatPointer, TenderlinkWalRecord},
+    disk_format::bft::{BftConflictKey, BftHeight, ProposalSignatures, StoredTFC, StoredFatPointer, TenderlinkWalRecord},
     disk_format::fin::{FinKey, FinMarker},
     zebra_db::ZebraDb,
     TypedColumnFamily,
 };
 
-/// The name of the decided BFT block by BFT height column family.
+/// The name of the decided TFC by BFT height column family.
 pub const BFT_BLOCK_BY_HEIGHT: &str = "bft_block_by_height";
 
 /// The name of the BFT fat pointer by BFT height column family.
@@ -41,8 +41,8 @@ pub type TenderlinkWalByHeightCf<'cf> = TypedColumnFamily<'cf, BftHeight, Tender
 
 pub type BftConflictingCertificatesCf<'cf> = TypedColumnFamily<'cf, BftConflictKey, StoredFatPointer>;
 
-/// The type for reading decided BFT blocks from the database.
-pub type BftBlockByHeightCf<'cf> = TypedColumnFamily<'cf, BftHeight, StoredBftBlock>;
+/// The type for reading decided TFCs from the database.
+pub type TFCByHeightCf<'cf> = TypedColumnFamily<'cf, BftHeight, StoredTFC>;
 
 /// The type for reading BFT fat pointers from the database.
 pub type BftFatPointerByHeightCf<'cf> = TypedColumnFamily<'cf, BftHeight, StoredFatPointer>;
@@ -56,14 +56,14 @@ pub type CrosslinkBftDroppedCf<'cf> = TypedColumnFamily<'cf, FinKey, FinMarker>;
 
 /// One decided BFT height as the database holds it.
 pub struct StoredDecision {
-    pub block: BftBlock,
-    pub fat_pointer: FatPointerToBftBlock,
+    pub block: TFC,
+    pub fat_pointer: FatPointerToTFC,
     pub proposal_sigs: Vec<TMSig>,
 }
 
 impl ZebraDb {
-    fn bft_block_by_height_cf(&self) -> BftBlockByHeightCf<'_> {
-        BftBlockByHeightCf::new(&self.db, BFT_BLOCK_BY_HEIGHT)
+    fn tfc_by_height_cf(&self) -> TFCByHeightCf<'_> {
+        TFCByHeightCf::new(&self.db, BFT_BLOCK_BY_HEIGHT)
             .expect("column family was created when database was created")
     }
 
@@ -93,7 +93,7 @@ impl ZebraDb {
     }
 
     /// Keeps the certificate of a conflicting quorum at `height` for block `other`.
-    pub fn write_bft_conflicting_certificate(&self, height: BftHeight, other: BftBlockHash, fat_pointer: &FatPointerToBftBlock) -> Result<(), rocksdb::Error> {
+    pub fn write_bft_conflicting_certificate(&self, height: BftHeight, other: TFCHash, fat_pointer: &FatPointerToTFC) -> Result<(), rocksdb::Error> {
         let mut batch = DiskWriteBatch::new();
         // zs_insert writes into the batch and returns it; the batch is committed below.
         let _ = self
@@ -104,15 +104,17 @@ impl ZebraDb {
     }
 
     /// Every conflicting certificate this node keeps, by height then block.
-    pub fn bft_conflicting_certificates(&self) -> Vec<(BftHeight, BftBlockHash, FatPointerToBftBlock)> {
+    pub fn bft_conflicting_certificates(&self) -> Vec<(BftHeight, TFCHash, FatPointerToTFC)> {
         self.bft_conflicting_certificates_cf()
             .zs_items_in_range_ordered(..)
             .into_iter()
-            .map(|(key, fat_pointer)| (BftHeight(key.height), BftBlockHash(key.other), fat_pointer.0))
+            .map(|(key, fat_pointer)| (BftHeight(key.height), TFCHash(key.other), fat_pointer.0))
             .collect()
     }
 
-    /// This node's tenderlink WAL records from BFT height `from` up, ascending.
+    /// This node's tenderlink WAL records from BFT height `from` up, ascending. Durable: those
+    /// from before the database opened are synced when it opens (`ZebraDb::new`), and later ones
+    /// as they are written.
     pub fn tenderlink_wal(&self, from: BftHeight) -> Vec<(BftHeight, Vec<u8>)> {
         self.tenderlink_wal_by_height_cf()
             .zs_items_in_range_ordered(from..)
@@ -123,7 +125,8 @@ impl ZebraDb {
 
     /// Store this node's tenderlink WAL record for `height`, replacing the one stored before, and
     /// drop the records more than [`TENDERLINK_WAL_HEIGHTS_KEPT`] heights below it. Synced to
-    /// disk before it returns: tenderlink sends what it signed only once it holds this.
+    /// disk, past the drive's cache, before it returns: tenderlink sends what it signed only once
+    /// it holds this.
     pub fn write_tenderlink_wal(&self, height: BftHeight, record: Vec<u8>) -> Result<(), rocksdb::Error> {
         let keep_from = height.saturating_sub(TENDERLINK_WAL_HEIGHTS_KEPT);
         let cf = self.tenderlink_wal_by_height_cf();
@@ -145,7 +148,7 @@ impl ZebraDb {
     /// still be only in the non-finalized state), so a loaded row may name a snapshot this state
     /// does not hold; `restore` resumes BFT below the first such row.
     pub fn bft_chain(&self) -> Vec<StoredDecision> {
-        let blocks = self.bft_block_by_height_cf().zs_items_in_range_ordered(..);
+        let blocks = self.tfc_by_height_cf().zs_items_in_range_ordered(..);
         let fat_pointers = self.bft_fat_pointer_by_height_cf().zs_items_in_range_ordered(..);
         let sigs = self.bft_proposal_sigs_by_height_cf().zs_items_in_range_ordered(..);
 
@@ -168,7 +171,7 @@ impl ZebraDb {
     /// so a caller walking the chain holds one decision at a time rather than all of them (see
     /// [`Self::bft_chain`], which reads every row at once).
     pub fn bft_decision(&self, height: BftHeight) -> Option<StoredDecision> {
-        let block = self.bft_block_by_height_cf().zs_get(&height)?;
+        let block = self.tfc_by_height_cf().zs_get(&height)?;
         let fat_pointer = self.bft_fat_pointer_by_height_cf().zs_get(&height)?;
         let proposal_sigs = self.bft_proposal_sigs_by_height_cf().zs_get(&height).map(|s| s.0).unwrap_or_default();
         Some(StoredDecision { block: block.0, fat_pointer: fat_pointer.0, proposal_sigs })
@@ -192,7 +195,7 @@ impl ZebraDb {
         }
 
         let (blocks, fat_pointers, sigs) =
-            (self.bft_block_by_height_cf(), self.bft_fat_pointer_by_height_cf(), self.bft_proposal_sigs_by_height_cf());
+            (self.tfc_by_height_cf(), self.bft_fat_pointer_by_height_cf(), self.bft_proposal_sigs_by_height_cf());
         let mut decisions = Vec::new();
         let mut bytes = 0usize;
         for height in (from.0..from.0.saturating_add(count)).map(BftHeight) {
@@ -215,15 +218,15 @@ impl ZebraDb {
     pub fn write_bft_decision(
         &self,
         height: BftHeight,
-        block: &BftBlock,
-        fat_pointer: &FatPointerToBftBlock,
+        block: &TFC,
+        fat_pointer: &FatPointerToTFC,
         proposal_sigs: &[TMSig],
     ) -> Result<(), rocksdb::Error> {
         let mut batch = DiskWriteBatch::new();
         // zs_insert writes into the batch and returns it; the batch is committed below.
-        let _ = self.bft_block_by_height_cf()
+        let _ = self.tfc_by_height_cf()
             .with_batch_for_writing(&mut batch)
-            .zs_insert(&height, &StoredBftBlock(block.clone()));
+            .zs_insert(&height, &StoredTFC(block.clone()));
         let _ = self.bft_fat_pointer_by_height_cf()
             .with_batch_for_writing(&mut batch)
             .zs_insert(&height, &StoredFatPointer(fat_pointer.clone()));
@@ -272,6 +275,29 @@ mod tests {
     /// Heights mostly climb, by one or by a jump as after catching up; some are written again,
     /// some lower, as after a restart that resumes below a stored decision, and some lie at the
     /// ends of the range.
+    /// Tenderlink's WAL records written to a persistent database, which on macOS flushes the
+    /// drive's write cache after each write and syncs the records again when it opens, read back
+    /// as written once the database is closed and opened again.
+    #[test]
+    fn tenderlink_wal_records_read_back_after_reopening_a_persistent_database() {
+        let _init_guard = zebra_test::init();
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let config = Config { cache_dir: dir.path().to_path_buf(), ephemeral: false, ..Config::default() };
+        let open = || {
+            FinalizedState::new(&config, &Network::Mainnet, #[cfg(feature = "elasticsearch")] false)
+                .expect("a persistent database opens")
+        };
+        let written: Vec<(BftHeight, Vec<u8>)> = (5..12).map(|height| (BftHeight(height), vec![height as u8; 300])).collect();
+        {
+            let state = open();
+            for (height, record) in &written {
+                state.db.write_tenderlink_wal(*height, record.clone()).expect("the write succeeds");
+            }
+        }
+        let state = open();
+        assert_eq!(state.db.tenderlink_wal(BftHeight(0)), written);
+    }
+
     #[test]
     fn tenderlink_wal_rows_read_back_and_drop_only_far_below_the_newest() {
         let _init_guard = zebra_test::init();

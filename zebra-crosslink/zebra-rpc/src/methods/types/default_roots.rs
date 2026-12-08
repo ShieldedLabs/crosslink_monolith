@@ -9,7 +9,7 @@ use zebra_chain::{
     block::{
         self,
         merkle::{self, AuthDataRoot, AUTH_DIGEST_PLACEHOLDER},
-        ChainHistoryBlockTxAuthCommitmentHash, ChainHistoryMmrRootHash, FatPointerToBftBlock,
+        ChainHistoryBlockTxAuthCommitmentHash, ChainHistoryMmrRootHash, FatPointerToTFC,
         Height,
     },
     parameters::{Network, NetworkUpgrade},
@@ -71,7 +71,7 @@ impl DefaultRoots {
         coinbase: &TransactionTemplate<NegativeOrZero>,
         chain_history_root: Option<ChainHistoryMmrRootHash>,
         mempool_txs: &[VerifiedUnminedTx],
-        fat_pointer: &FatPointerToBftBlock,
+        fat_pointer: &FatPointerToTFC,
     ) -> Self {
         let chain_history_root = chain_history_root
             .or_else(|| {

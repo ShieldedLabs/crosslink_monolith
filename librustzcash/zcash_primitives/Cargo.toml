@@ -30,7 +30,7 @@ byteorder = "1.5.0"
 
 equihash.workspace = true
 zcash_encoding.workspace = true
-zcash_protocol.workspace = true
+zcash_protocol = { workspace = true, features = ["serde"] }
 zcash_script.workspace = true
 
 # Dependencies exposed in a public API:
