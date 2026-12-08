@@ -5756,13 +5756,15 @@ dependencies = [
 
 [[package]]
 name = "shielded_transport_pigeon"
-version = "4.0.0"
+version = "6.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "22928f59815a9b221b03e9f546a08b27eb0808a6f988077c00493b3ea1a9258a"
+checksum = "5b6943f19d0e0792e359515aa6fa54e3c46b162f8ea5fab7e62221af42ad29a4"
 dependencies = [
+ "blake2",
  "blake3",
+ "chacha20poly1305",
  "curve25519-dalek",
- "shielded_labs_snow",
+ "zeroize",
 ]
 
 [[package]]
@@ -8523,9 +8525,9 @@ dependencies = [
 
 [[package]]
 name = "zeroize"
-version = "1.9.0"
+version = "1.9.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e13c156562582aa81c60cb29407084cdb54c4164760106ab78e6c5b0858cf64e"
+checksum = "85ccff8a4805aba1eaa4cd4afcd49f7557dd2cf5fd79ffc37f8959466effc5aa"
 dependencies = [
  "zeroize_derive",
 ]

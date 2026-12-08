@@ -2363,7 +2363,7 @@ pub fn addr_string_to_stuff(addr: &str) -> (IdentityKeyPair, STPAddress) {
             ip,
             port,
             magic1: CRYPTO_MAGIC,
-            key: static_keypair.clone().public.try_into().unwrap(),
+            key: static_keypair.public.clone().try_into().unwrap(),
         },
     )
 }
