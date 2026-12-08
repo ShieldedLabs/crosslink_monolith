@@ -749,6 +749,33 @@ fn move_double_spend(g: &mut FuzzGen, c: &mut Choices) {
     }
 }
 
+/// The node restarts, by exiting or by aborting as a crash does, and comes back on its state with
+/// the same chain and an empty mempool. Sometimes it loses its newest blocks first, as a backup that
+/// had not caught up would, and is given them again.
+fn move_restart(g: &mut FuzzGen, c: &mut Choices) {
+    let abort = c.below(2) == 0;
+    // No deeper than a fork, so far above every finalized block, which no restart loses.
+    let lost = if c.unusual(96) { 1 + c.below((g.height() as usize).min(FORK_DEPTH_MAX)) } else { 0 };
+    if lost == 0 {
+        g.tf.push_instr_restart(abort);
+    } else {
+        // usize to u32: lost is at most the height, a u32.
+        g.tf.push_instr_restart_losing(abort, g.height() + 1 - lost as u32);
+    }
+    for p in &mut g.pending {
+        p.known = false;
+    }
+    // Each extends a block the node kept, so it is taken; with all of them back, `main` is as long
+    // as before, and the tip as known as before.
+    let flags = if g.tip_known { 0 } else { ANY_OUTCOME };
+    for i in g.main.len() - lost..g.main.len() {
+        let block = g.main[i].tip.clone();
+        g.deliver(c, &block, flags);
+    }
+    g.tf.push_instr_expect_node_alive(0);
+    g.expect_tip();
+}
+
 /// The finalizers bonds are made to: a few, so retargets and shared targets happen.
 fn fuzz_finalizer(i: usize) -> zcash_primitives::bft::FinalizerAddress {
     zcash_primitives::bft::FinalizerAddress::create(
@@ -1344,9 +1371,16 @@ fn generate_bft(c: &mut Choices) -> Vec<u8> {
     let mut tf = TF::new(&HARNESS_PARAMETERS);
     let (gen, miner, pow) = bonded_pow_chain_for(&mut tf, sigma + c.below(4));
     let mut f = BftFuzz { tf, gen, miner, pow, decided: 0, tip_ptr: FatPointerToBftBlock::null(), tip_version: 0, tip_from: 0 };
-    for _ in 0..2 + c.below(14) {
+    let steps = 2 + c.below(14);
+    // An eighth restart the node once, which restores its decided chain from its state.
+    let restart_at = c.unusual(32).then(|| c.below(steps));
+    for k in 0..steps {
         if f.tip_from + HARNESS_PARAMETERS.bc_confirmation_depth_sigma as usize == f.pow.len() || c.unusual(96) {
             bft_fuzz_grow_pow(&mut f, c);
+        }
+        if restart_at == Some(k) {
+            f.tf.push_instr_restart(c.below(2) == 0);
+            f.tf.push_instr_expect_pos_chain_length(f.decided as usize, 0);
         }
         bft_fuzz_step(&mut f, c);
     }
@@ -2329,12 +2363,17 @@ pub(crate) fn generate(c: &mut Choices) -> Vec<u8> {
     // Three quarters of those that schedule FeaturenetUpgrade3 cross it early with bonds made
     // before it, while the activation is still ahead.
     let cross_at = (upgrades == 1 && c.unusual(192)).then(|| c.below(moves_n.min(4)));
+    // An eighth restart the node once: a restarting input takes about twice as long.
+    let restart_at = c.unusual(32).then(|| c.below(moves_n));
     for k in 0..moves_n {
         if cross_at == Some(k) {
             move_cross_featurenet_upgrade_3(&mut g, c);
         }
         if finalize_at == Some(k) {
             move_finalize(&mut g, c);
+        }
+        if restart_at == Some(k) {
+            move_restart(&mut g, c);
         }
         let m = enabled[c.below(enabled.len())];
         m(&mut g, c);
@@ -2411,9 +2450,19 @@ fn coverage_edges() -> Vec<u32> {
 }
 
 extern "C" fn write_coverage_at_exit() {
+    write_coverage();
+}
+
+/// Writes the edges this process hit to CROSSLINK_FUZZ_COVERAGE: at exit, or just before a life
+/// ends at a RESTART by aborting, which runs no exit handler.
+fn write_coverage() {
     if let Ok(path) = std::env::var("CROSSLINK_FUZZ_COVERAGE") {
         let mut edges = coverage_edges();
         edges.extend(zebra_crosslink::test_format::fuzz_state_features());
+        // A restarting input's driver wrote its lives' edges there before it exits.
+        edges.extend(read_coverage(std::path::Path::new(&path)));
+        edges.sort_unstable();
+        edges.dedup();
         let bytes: Vec<u8> = edges.iter().flat_map(|edge| edge.to_le_bytes()).collect();
         let _ = std::fs::write(path, bytes);
     }
@@ -2444,6 +2493,7 @@ fn crosslink_fuzz_one() {
         }
         // SAFETY: registers a plain function with no captured state.
         unsafe { atexit(write_coverage_at_exit) };
+        *zebra_crosslink::test_format::TEST_BEFORE_ABORT.lock().unwrap() = Some(write_coverage);
     }
     let bytes = match (std::env::var("CROSSLINK_FUZZ_FILE"), std::env::var("CROSSLINK_FUZZ_SEED")) {
         (Ok(path), _) => std::fs::read(&path).expect("CROSSLINK_FUZZ_FILE reads"),

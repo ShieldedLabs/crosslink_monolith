@@ -3763,6 +3763,10 @@ pub fn bytes_restart(bytes: &[u8]) -> bool {
     TF::read_from_bytes(bytes).is_ok_and(|tf| tf.instrs.iter().any(|instr| instr.kind == TFInstr::RESTART))
 }
 
+/// What runs just before a life ends at a RESTART by aborting, which runs no exit handler: the
+/// fuzzer writes the life's coverage. It is the harness's, so to the node the abort is a crash.
+pub static TEST_BEFORE_ABORT: std::sync::Mutex<Option<fn()>> = std::sync::Mutex::new(None);
+
 /// The instruction this life starts at.
 static TEST_LIFE_START: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
@@ -3798,6 +3802,9 @@ async fn restart(instr_i: usize, abort: bool, lose_from: Option<u32>) {
         println!("RESTART at instruction {instr_i}: {}", if abort { "aborting" } else { "exiting" });
     }
     if abort {
+        if let Some(before) = *TEST_BEFORE_ABORT.lock().unwrap() {
+            before();
+        }
         std::process::abort();
     }
     std::process::exit(RESTART_EXIT_CODE);
@@ -3829,7 +3836,10 @@ pub(crate) async fn instr_reader(internal_handle: TFLServiceHandle) {
     println!("waiting for tip before starting the test...");
     let before_time = Instant::now();
     loop {
-        if let Ok(StateResponse::Tip(Some(_))) = (call.state)(StateRequest::Tip).await {
+        // A node on stored state, as after a RESTART, has a tip before its sync thread takes
+        // anything, so both are waited for.
+        let tip = matches!((call.state)(StateRequest::Tip).await, Ok(StateResponse::Tip(Some(_))));
+        if tip && zebra_state::new_network::sync_thread_open() {
             break;
         } else {
             // warn!("Failed to read tip");

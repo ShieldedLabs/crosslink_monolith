@@ -1956,6 +1956,12 @@ const BLOCK_SUBMISSION_QUEUE_LEN: usize = 256;
 static BLOCK_SUBMISSION_SENDER: std::sync::OnceLock<tokio::sync::mpsc::Sender<BlockSubmission>> =
     std::sync::OnceLock::new();
 
+/// Whether the sync thread has opened its channels, so the blocks and BFT requests sent from now
+/// on queue until it takes them. A node on stored state has a tip before then.
+pub fn sync_thread_open() -> bool {
+    BLOCK_SUBMISSION_SENDER.get().is_some() && SYNC_WAKE_SENDER.get().is_some()
+}
+
 /// A stand-in for one STP peer, for tests. Packets sent on `inbound` reach the sync loop exactly
 /// as if the network thread had just decrypted and reassembled them from this peer, and every
 /// packet the node addresses to the peer comes out of `outbound` instead of a socket. Only the
@@ -2365,8 +2371,8 @@ pub fn sync(
     let mut tx_decoding: HashMap<ConnectionKey, u64> = HashMap::new();
     let (submit_tx, mut submit_rx) = tokio::sync::mpsc::channel(BLOCK_SUBMISSION_QUEUE_LEN);
     let _ = BLOCK_SUBMISSION_SENDER.set(submit_tx);
-    // Set up with the submission channel, before genesis gives the node a tip: whoever waits for
-    // a tip can then send BFT requests too, which queue until the loop starts.
+    // Opened with the submission channel, so `sync_thread_open` covers both: BFT requests sent
+    // from then on queue until the loop starts.
     let (wake_tx, wake_rx) = std::sync::mpsc::channel();
     let _ = SYNC_WAKE_SENDER.set(wake_tx);
     let mut sync_wakes = SyncWakes { rx: wake_rx, woken: false, woken_now: false };
