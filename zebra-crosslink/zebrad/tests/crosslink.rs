@@ -10,7 +10,7 @@ use zcash_primitives::bft::{BftHeight, BftHeight64, BlockHeight64, VoteNamespace
 use zcash_primitives::transaction::TxId;
 use zebra_chain::{
     block::{
-        merkle, Block, TFC, TFCAndFatPointerToIt, ChainHistoryBlockTxAuthCommitmentHash,
+        merkle, Block, TFC, TFCAndFatPointerToIt,
         FatPointerSignature, FatPointerToTFC, PROTOTYPE_PARAMETERS, PubKeyID,
         Hash as BlockHash, Header as BlockHeader, Height as BlockHeight,
     },
@@ -982,6 +982,36 @@ fn crosslink_template_commits_to_its_fat_pointer_from_featurenet_upgrade_2() {
     tf.push_instr_expect_pow_chain_length(9 + BONDED_SHIFT, 0);
     tf.push_instr_expect_node_alive(0);
 
+    test_bytes(tf.write_to_bytes());
+}
+
+/// The generator, validator, and mining template agree on a non-null pointer across Upgrade 5.
+#[test]
+fn crosslink_template_and_validator_use_bft_first_from_featurenet_upgrade_5() {
+    use zebra_chain::parameters::testnet::ConfiguredActivationHeights;
+
+    set_test_name(function_name!());
+    let activation = 7 + BONDED_SHIFT as u32;
+    let config = node_config_with_activation_heights(ConfiguredActivationHeights {
+        featurenet_upgrade_2: Some(FAT_POINTER_BINDING_UPGRADE),
+        featurenet_upgrade_5: Some(activation),
+        ..Default::default()
+    });
+    let network = test_network(&HARNESS_PARAMETERS, &config);
+    let mut tf = TF::new_with_node_config(&HARNESS_PARAMETERS, &config);
+    let (honest, _) = fat_pointer_binding_scene(&mut tf, network.clone());
+    assert_eq!(honest.coinbase_height(), Some(BlockHeight(activation)));
+    assert!(zebra_chain::block::uses_bft_info_commitment(
+        &network,
+        BlockHeight(activation),
+        &honest.header.fat_pointer_to_tfc,
+    ));
+
+    tf.push_instr_load_pow(&honest, 0);
+    tf.push_instr_expect_pow_tip(&honest.hash(), 0);
+    tf.push_instr_mine_from_template_into(1, 0);
+    tf.push_instr_expect_pow_tip_slot(1, 0);
+    tf.push_instr_expect_pow_chain_length(activation as usize + 2, 0);
     test_bytes(tf.write_to_bytes());
 }
 
@@ -2676,7 +2706,8 @@ impl BlockGen {
     /// (state service check::block_commitment_is_valid_for_chain_history): the Heartwood
     /// activation block carries the reserved all-zero commitment, Heartwood/Canopy carry the raw
     /// history MMR root, and NU5 onward carries the ZIP-244 hashBlockCommitments, which also
-    /// commits to the auth data of every transaction and, from FeaturenetUpgrade2, to the pointer.
+    /// commits to the auth data of every transaction and, from FeaturenetUpgrade2, to the pointer
+    /// (from FeaturenetUpgrade5, as BftFirst).
     fn commitment_bytes(
         network: &Network,
         height: BlockHeight,
@@ -2693,12 +2724,14 @@ impl BlockGen {
             }
             _ => {
                 let auth_data_root: merkle::AuthDataRoot = transactions.iter().collect();
-                ChainHistoryBlockTxAuthCommitmentHash::from_commitments(
+                zebra_chain::block::block_commitments_at(
+                    network,
+                    height,
                     &history_tree
                         .hash()
                         .expect("history tree is non-empty after the Heartwood activation block"),
                     &auth_data_root,
-                    &zebra_chain::block::fat_pointer_digest_at(network, height, fat_pointer),
+                    fat_pointer,
                 )
                 .bytes_in_serialized_order()
             }
