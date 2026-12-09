@@ -119,6 +119,18 @@ pub struct StartCmd {
     #[clap(help = "tracing filters which override the zebrad.toml config")]
     filters: Vec<String>,
 
+    /// Maximum total STP sessions, including pending outbound dials (node default: 64).
+    #[clap(long)]
+    max_stp_connections: Option<usize>,
+
+    /// Aggregate upload pacing for STP DATA packets, in packets per second.
+    #[clap(long)]
+    stp_upload_pps: Option<u64>,
+
+    /// Aggregate STP DATA download target in packets per second, signalled to senders.
+    #[clap(long)]
+    stp_download_pps: Option<u64>,
+
     /// Enable zcashd-compat mode.
     #[clap(long)]
     zcashd_compat: bool,
@@ -1303,6 +1315,16 @@ impl config::Override<ZebradConfig> for StartCmd {
             config.tracing.filter = Some(self.filters.join(","));
         }
 
+        if let Some(limit) = self.max_stp_connections {
+            config.state.network_max_stp_connections = Some(limit);
+        }
+        if let Some(rate) = self.stp_upload_pps {
+            config.state.network_stp_upload_pps = Some(rate);
+        }
+        if let Some(rate) = self.stp_download_pps {
+            config.state.network_stp_download_pps = Some(rate);
+        }
+
         // `--zcashd-compat` is a one-way override that enables zcashd-compat mode.
         // The actual zcashd-compat guardrails are applied below using
         // `config.zcashd_compat.enabled` so CLI and config-file activation share one path.
@@ -1486,7 +1508,7 @@ mod tests {
     /// A config lightwallet_server could not serve is refused when it loads, before start.
     #[test]
     fn unservable_lightwallet_server_configs_are_refused() {
-        let cmd = StartCmd { filters: Vec::new(), zcashd_compat: false, unsafe_low_specs: false };
+        let cmd = StartCmd::default();
         let refused = |change: &dyn Fn(&mut ZebradConfig), needle: &str| {
             let mut config = ZebradConfig::default();
             change(&mut config);
@@ -1526,12 +1548,32 @@ mod tests {
     }
 
     #[test]
+    fn stp_flags_override_only_explicit_settings() {
+        use clap::Parser;
+
+        let mut config = ZebradConfig::default();
+        config.state.network_max_stp_connections = Some(20);
+        config.state.network_stp_upload_pps = Some(120);
+        config.state.network_stp_download_pps = Some(600);
+
+        let cmd = StartCmd::try_parse_from(["start", "--stp-upload-pps", "450"]).unwrap();
+        let config = cmd.override_config(config).unwrap();
+        assert_eq!(config.state.network_max_stp_connections, Some(20));
+        assert_eq!(config.state.network_stp_upload_pps, Some(450));
+        assert_eq!(config.state.network_stp_download_pps, Some(600));
+
+        let cmd = StartCmd::try_parse_from([
+            "start", "--max-stp-connections", "48", "--stp-download-pps", "2000",
+        ]).unwrap();
+        let config = cmd.override_config(config).unwrap();
+        assert_eq!(config.state.network_max_stp_connections, Some(48));
+        assert_eq!(config.state.network_stp_upload_pps, Some(450));
+        assert_eq!(config.state.network_stp_download_pps, Some(2000));
+    }
+
+    #[test]
     fn zcashd_compat_flag_enables_mode() {
-        let cmd = StartCmd {
-            filters: Vec::new(),
-            zcashd_compat: true,
-            unsafe_low_specs: false,
-        };
+        let cmd = StartCmd { zcashd_compat: true, ..Default::default() };
         let mut config = ZebradConfig::default();
         config.zcashd_compat.manage_zcashd = false;
 
@@ -1544,11 +1586,7 @@ mod tests {
 
     #[test]
     fn zcashd_compat_config_enables_mode() {
-        let cmd = StartCmd {
-            filters: Vec::new(),
-            zcashd_compat: false,
-            unsafe_low_specs: false,
-        };
+        let cmd = StartCmd::default();
         let mut config = ZebradConfig::default();
         config.zcashd_compat.enabled = true;
         config.zcashd_compat.manage_zcashd = false;
@@ -1562,11 +1600,7 @@ mod tests {
 
     #[test]
     fn block_gossip_peer_ips_require_zcashd_compat() {
-        let cmd = StartCmd {
-            filters: Vec::new(),
-            zcashd_compat: false,
-            unsafe_low_specs: false,
-        };
+        let cmd = StartCmd::default();
         let mut config = ZebradConfig::default();
         config.zcashd_compat.block_gossip_peer_ips =
             vec![std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)];
@@ -1585,11 +1619,7 @@ mod tests {
 
     #[test]
     fn zcashd_compat_config_rejects_peer_selection_extra_args() {
-        let cmd = StartCmd {
-            filters: Vec::new(),
-            zcashd_compat: false,
-            unsafe_low_specs: false,
-        };
+        let cmd = StartCmd::default();
         let mut config = ZebradConfig::default();
         config.zcashd_compat.enabled = true;
         config.zcashd_compat.manage_zcashd = true;
@@ -1607,11 +1637,7 @@ mod tests {
 
     #[test]
     fn zcashd_compat_manage_zcashd_requires_resolvable_path() {
-        let cmd = StartCmd {
-            filters: Vec::new(),
-            zcashd_compat: true,
-            unsafe_low_specs: false,
-        };
+        let cmd = StartCmd { zcashd_compat: true, ..Default::default() };
         let mut config = ZebradConfig::default();
         config.zcashd_compat.manage_zcashd = true;
         config.zcashd_compat.zcashd_path = Some("/definitely/missing/zcashd-compat".into());
@@ -1630,11 +1656,7 @@ mod tests {
 
     #[test]
     fn zcashd_compat_path_source_requires_explicit_path() {
-        let cmd = StartCmd {
-            filters: Vec::new(),
-            zcashd_compat: true,
-            unsafe_low_specs: false,
-        };
+        let cmd = StartCmd { zcashd_compat: true, ..Default::default() };
         let mut config = ZebradConfig::default();
         config.zcashd_compat.manage_zcashd = true;
         config.zcashd_compat.zcashd_source = zcashd_compat::ConfigZcashdBinarySource::Path;
@@ -1651,11 +1673,7 @@ mod tests {
 
     #[test]
     fn zcashd_compat_embedded_source_allows_missing_local_path() {
-        let cmd = StartCmd {
-            filters: Vec::new(),
-            zcashd_compat: true,
-            unsafe_low_specs: false,
-        };
+        let cmd = StartCmd { zcashd_compat: true, ..Default::default() };
         let mut config = ZebradConfig::default();
         config.zcashd_compat.manage_zcashd = true;
         config.zcashd_compat.zcashd_source = zcashd_compat::ConfigZcashdBinarySource::Embedded;
@@ -1667,11 +1685,7 @@ mod tests {
 
     #[test]
     fn zcashd_compat_config_manage_zcashd_requires_resolvable_path() {
-        let cmd = StartCmd {
-            filters: Vec::new(),
-            zcashd_compat: false,
-            unsafe_low_specs: false,
-        };
+        let cmd = StartCmd::default();
         let mut config = ZebradConfig::default();
         config.zcashd_compat.enabled = true;
         config.zcashd_compat.manage_zcashd = true;

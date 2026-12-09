@@ -38,6 +38,11 @@ and this project adheres to [Semantic Versioning](https://semver.org).
   asks peers for none of them. Votes, statuses and requests always go, so a capped node stays
   live, but they count against the caps. The caps count message bytes; STP's packet overhead is
   extra.
+
+- Nodes default to 64 total STP sessions, including pending outbound dials.
+  `zebrad start` accepts `--max-stp-connections`, `--stp-upload-pps`, and
+  `--stp-download-pps` to override the corresponding STP settings in `[state]`.
+  Upload pacing and the download feedback target are in DATA packets per second.
 - Added `seeder.zec.rocks` and `seeder.testnet.zec.rocks` as default DNS seeders
   ([#11096](https://github.com/ZcashFoundation/zebra/pull/11096)).
 - Prometheus metrics now separate peer connection attempts and terminal outcomes by network,

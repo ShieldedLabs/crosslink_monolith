@@ -13,6 +13,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `POW_PEER_COUNT`. Its snapshot length supplies the GUI, RPC and health peer counts
   ([#414](https://github.com/ShieldedLabs/crosslink_monolith/issues/414)).
 
+### Added
+
+- State configuration supports a total STP session cap (64 by default), upload DATA
+  packet pacing, and a download DATA packet rate target.
+
 ### Fixed
 
 - `init_read_only()` now returns `StateInitError::ReadOnlyEphemeralConflict` for a config with
