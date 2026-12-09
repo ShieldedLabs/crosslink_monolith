@@ -181,7 +181,16 @@ pub static CHAIN_IMPORT: Mutex<Option<ChainImport>> = Mutex::new(None);
 /// the node keeps running on whatever the file built, unless the import asked to stop it.
 pub(crate) async fn run_import(handle: TFLServiceHandle, import: ChainImport) {
     let exit = import.exit;
-    let as_expected = load_import(handle, import).await;
+    // On its own task, so a panic while loading reaches `--exit` below as a failed import. A
+    // release build aborts the process on a panic anyway; a dev build unwinds, and would
+    // otherwise end this task and leave the node running with no exit status.
+    let as_expected = match tokio::task::spawn(load_import(handle, import)).await {
+        Ok(as_expected) => as_expected,
+        Err(err) => {
+            error!("chain import: stopped by a panic: {err}");
+            false
+        }
+    };
     if exit {
         CHAIN_IMPORT_FAILED.store(!as_expected, std::sync::atomic::Ordering::SeqCst);
         info!(
