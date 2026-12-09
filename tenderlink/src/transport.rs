@@ -128,10 +128,9 @@ pub struct TransportLimits {
     pub consumer_inbox_peer_messages: usize,
     pub consumer_inbox_peer_bytes: usize,
     /// Connections a peer opened to us that we keep at once; more are closed as they arrive.
-    /// Connections we dial are not counted. Every per-peer bound is multiplied by this.
     pub max_inbound_connections: usize,
-    /// Maximum admitted sessions plus reserved outbound attempts across both directions.
-    pub max_connections: Option<usize>,
+    /// Established or reconnecting outbound sessions plus pending local dials.
+    pub max_outbound_connections: usize,
     /// DATA pacing and congestion feedback for the shared STP endpoint.
     pub rate_limits: RateLimits,
 }
@@ -157,9 +156,13 @@ impl Default for TransportLimits {
             // An eighth of the inbox: eight peers at their cap fill it.
             consumer_inbox_peer_messages: 1024,
             consumer_inbox_peer_bytes: 8 << 20,
-            max_inbound_connections: 64,
-            max_connections: None,
-            rate_limits: RateLimits::default(),
+            max_inbound_connections: 32,
+            max_outbound_connections: 32,
+            rate_limits: RateLimits {
+                out_total: Some(10_000),
+                in_total: Some(10_000),
+                ..RateLimits::default()
+            },
         }
     }
 }
@@ -927,14 +930,10 @@ impl NetworkThreadHandle {
                 // admission and inbound slot, even though STP now initiates the handshake.
                 let inbound = self.connecting.remove(&peer).is_none();
                 self.pending_connects.retain(|a| a.connection_key() != peer);
-                if !self.peers.contains_key(&peer) {
-                    let inbound_full = inbound
-                        && self.peers.values().filter(|s| s.inbound && !s.closing).count()
-                            >= self.limits.max_inbound_connections;
-                    if inbound_full || self.connection_slots_full() {
-                        if inbound {
-                            self.stats.inbound_refused += 1;
-                        }
+                if inbound && !self.peers.contains_key(&peer) {
+                    let held = self.peers.values().filter(|s| s.inbound && !s.closing).count();
+                    if held >= self.limits.max_inbound_connections {
+                        self.stats.inbound_refused += 1;
                         self.peers.insert(peer, PeerState {
                             address,
                             handshake_hash,
@@ -1030,19 +1029,15 @@ impl NetworkThreadHandle {
         if self.peers.contains_key(&peer) || self.connecting.contains_key(&peer) {
             return;
         }
-        if self.connecting.len() >= self.limits.max_pending_connects || self.connection_slots_full() {
+        let outbound = self.peers.values().filter(|state| !state.inbound && !state.closing).count();
+        if self.connecting.len() >= self.limits.max_pending_connects
+            || outbound.saturating_add(self.connecting.len()) >= self.limits.max_outbound_connections
+        {
             self.stats.connects_skipped += 1;
             return;
         }
         self.connecting.insert(peer, now);
         self.pending_connects.push_back(address);
-    }
-
-    fn connection_slots_full(&self) -> bool {
-        self.limits.max_connections.is_some_and(|limit| {
-            let admitted = self.peers.values().filter(|peer| !peer.closing).count();
-            admitted + self.connecting.len() >= limit
-        })
     }
 
     fn flush_controls(&mut self) {
@@ -1184,13 +1179,14 @@ mod tests {
     }
 
     #[test]
-    fn total_connection_cap_reserves_dials_and_limits_inbound() {
+    fn inbound_and_outbound_slots_are_independent() {
         let keypair = || {
             new_keypair_from_connect_magic1(CONNECT_MAGIC1_Noise_IK_25519_ChaChaPoly_BLAKE2b)
                 .unwrap()
         };
         let outbound = STPAddress::from(Ipv6Addr::LOCALHOST, free_port(), &keypair());
         let inbound = STPAddress::from(Ipv6Addr::LOCALHOST, free_port(), &keypair());
+        let extra = STPAddress::from(Ipv6Addr::LOCALHOST, free_port(), &keypair());
         let outbound_key = outbound.connection_key();
         let inbound_key = inbound.connection_key();
         let (mut handle, _pump) = NetworkThreadHandle::new_unstarted(
@@ -1198,7 +1194,7 @@ mod tests {
             free_port(),
             None,
             (1_000_000, 512 * 1024, 32 << 20),
-            TransportLimits { max_connections: Some(1), ..Default::default() },
+            TransportLimits { max_inbound_connections: 1, max_outbound_connections: 1, ..Default::default() },
         );
         let now = Instant::now();
         let connected = |address: STPAddress| Event::Connected {
@@ -1210,19 +1206,24 @@ mod tests {
         let mut received = VecDeque::new();
 
         handle.initiate(outbound.clone(), now);
-        handle.initiate(inbound.clone(), now);
-        assert_eq!(handle.connecting.len(), 1);
-        handle.handle_event(connected(inbound.clone()), &mut received, now);
-        assert!(!handle.is_connected(inbound_key));
+        handle.initiate(extra.clone(), now);
+        assert!(handle.connecting.contains_key(&outbound_key));
+        assert!(!handle.connecting.contains_key(&extra.connection_key()));
+        handle.handle_event(connected(inbound), &mut received, now);
+        assert!(handle.is_connected(inbound_key));
         handle.handle_event(connected(outbound), &mut received, now);
         assert!(handle.is_connected(outbound_key));
         assert!(handle.connecting.is_empty());
+        handle.initiate(extra.clone(), now);
+        assert!(handle.connecting.is_empty());
 
+        handle.handle_event(connected(extra.clone()), &mut received, now);
+        assert!(!handle.is_connected(extra.connection_key()));
         handle.close_now(outbound_key);
         handle.flush_controls();
-        handle.handle_event(connected(inbound), &mut received, now);
+        handle.initiate(extra.clone(), now);
+        assert!(handle.connecting.contains_key(&extra.connection_key()));
         assert!(handle.is_connected(inbound_key));
-        assert!(!handle.is_connected(outbound_key));
     }
 
     fn reconnecting_node() -> (NetworkThreadHandle, Pump, STPAddress) {

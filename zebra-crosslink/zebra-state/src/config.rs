@@ -191,13 +191,15 @@ pub struct Config {
     /// votes only between finalizers, so one whose every path to the others runs through
     /// non-finalizers cannot vote, and can stall BFT if the rest are short of a quorum.
     pub network_connect_only: bool,
-    /// Maximum total STP sessions, including pending outbound dials. Defaults to 64.
-    pub network_max_stp_connections: Option<usize>,
+    /// Maximum inbound STP sessions. Defaults to 32.
+    pub network_max_stp_inbound_connections: usize,
+    /// Maximum outbound STP sessions, including pending local dials. Defaults to 32.
+    pub network_max_stp_outbound_connections: usize,
     /// Aggregate STP upload pacing for DATA packets, in packets per second. ACKs, handshakes,
-    /// and other transport control packets are exempt. `None` leaves pacing to STP.
+    /// and other transport control packets are exempt. Defaults to 10,000.
     pub network_stp_upload_pps: Option<u64>,
     /// Aggregate STP download target for DATA packets, in packets per second. Packets above
-    /// the target still arrive and are delivered, with congestion feedback to the sender.
+    /// the target still arrive and are delivered, with congestion feedback to the sender. Defaults to 10,000.
     pub network_stp_download_pps: Option<u64>,
 
     /// Maximum serialized PoW block payload bytes retained for peer responses (default 32 MiB).
@@ -366,6 +368,7 @@ impl Config {
 
 impl Default for Config {
     fn default() -> Self {
+        let transport = tenderlink::transport::TransportLimits::default();
         Self {
             cache_dir: default_cache_dir(),
             ephemeral: false,
@@ -384,9 +387,10 @@ impl Default for Config {
             network_local_port: 0,
             network_initial_peers: Vec::new(),
             network_connect_only: false,
-            network_max_stp_connections: Some(64),
-            network_stp_upload_pps: None,
-            network_stp_download_pps: None,
+            network_max_stp_inbound_connections: transport.max_inbound_connections,
+            network_max_stp_outbound_connections: transport.max_outbound_connections,
+            network_stp_upload_pps: transport.rate_limits.out_total,
+            network_stp_download_pps: transport.rate_limits.in_total,
             network_serialized_block_cache_bytes: 32 * 1024 * 1024,
             network_checkpoint: Some(featurenet_checkpoint()),
             slashfork_schedule: Default::default(),
