@@ -119,7 +119,7 @@ pub struct StartCmd {
     #[clap(help = "tracing filters which override the zebrad.toml config")]
     filters: Vec<String>,
 
-    /// Maximum inbound STP sessions (default: 32).
+    /// Maximum inbound STP sessions (default: 64).
     #[clap(long)]
     max_stp_inbound_connections: Option<usize>,
 
@@ -1559,7 +1559,7 @@ mod tests {
         use clap::Parser;
 
         let mut config = ZebradConfig::default();
-        assert_eq!(config.state.network_max_stp_inbound_connections, 32);
+        assert_eq!(config.state.network_max_stp_inbound_connections, 64);
         assert_eq!(config.state.network_max_stp_outbound_connections, 32);
         assert_eq!(config.state.network_stp_upload_pps, Some(10_000));
         assert_eq!(config.state.network_stp_download_pps, Some(10_000));
