@@ -32,7 +32,7 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 
 ### Added
 
-- Nodes default to 32 inbound and 32 outbound STP sessions and 10,000 DATA
+- Nodes default to 64 inbound and 32 outbound STP sessions and 10,000 DATA
   packets per second in each direction. Pending dials count toward the outbound
   limit. The receive rate is a feedback target. Override the settings in
   `[state]` or with `zebrad start --max-stp-inbound-connections`,

@@ -191,7 +191,7 @@ pub struct Config {
     /// votes only between finalizers, so one whose every path to the others runs through
     /// non-finalizers cannot vote, and can stall BFT if the rest are short of a quorum.
     pub network_connect_only: bool,
-    /// Maximum inbound STP sessions. Defaults to 32.
+    /// Maximum inbound STP sessions. Defaults to 64.
     pub network_max_stp_inbound_connections: usize,
     /// Maximum outbound STP sessions, including pending local dials. Defaults to 32.
     pub network_max_stp_outbound_connections: usize,

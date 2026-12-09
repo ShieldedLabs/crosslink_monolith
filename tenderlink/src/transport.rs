@@ -156,7 +156,7 @@ impl Default for TransportLimits {
             // An eighth of the inbox: eight peers at their cap fill it.
             consumer_inbox_peer_messages: 1024,
             consumer_inbox_peer_bytes: 8 << 20,
-            max_inbound_connections: 32,
+            max_inbound_connections: 64,
             max_outbound_connections: 32,
             rate_limits: RateLimits {
                 out_total: Some(10_000),
