@@ -4591,7 +4591,7 @@ fn chain_prefix_of_scene_2_loads(cutoff: zebra_state::BftCutoff, trusted: bool) 
     tf.push_instr_expect_pow_block_finality(&p5, Some(TFLBlockFinality::NotYetFinalized), 0);
 
     let trusted_before = if trusted { tf.instrs.len() } else { 0 };
-    *zebra_crosslink::TEST_READ_OPTIONS.lock().unwrap() = zebra_crosslink::test_format::ReadOptions { trusted_before, race: false };
+    *zebra_crosslink::TEST_READ_OPTIONS.lock().unwrap() = zebra_crosslink::test_format::ReadOptions { trusted_before, race: false, importing_prefix: true };
     test_bytes(tf.write_to_bytes());
 }
 
@@ -4627,6 +4627,9 @@ struct HeldReproposal {
     /// The exporter applies a slashfork schedule that covers the height, while the network signed
     /// without it, as it did before BFT applied the schedule (#420).
     signed_before_schedule: bool,
+    /// The row holds no proposal signatures, as a node holds a re-proposal it fetched from peers
+    /// that did not send the valid round they cover.
+    stored_without_signatures: bool,
 }
 
 /// A chain prefix carrying a decision of height 1 that was decided on a re-proposal: round 1's
@@ -4669,7 +4672,8 @@ fn exported_reproposal_scene(held: HeldReproposal) -> TF {
     // slashfork, so the network signs, and the importing node verifies, under the nil namespace.
     let fat_pointer = signed_fat_pointer(&block, 1, 1, &signer_seeds, &VoteNamespace::NIL);
     let proposer_key = zebra_crosslink::rng_private_public_key_from_address(proposer_seed.as_bytes()).0;
-    let proposal_sigs = bft_proposal_sigs(&proposer_key, &block, 1, 0, &VoteNamespace::NIL);
+    let signed = bft_proposal_sigs(&proposer_key, &block, 1, 0, &VoteNamespace::NIL);
+    let proposal_sigs = if held.stored_without_signatures { Vec::new() } else { signed };
 
     // A slashfork from BFT height 1 on, terminating a finalizer no scene bonds: the namespace the
     // exporter computes for height 1 under it is not the one the network signed under.
@@ -4688,11 +4692,18 @@ fn exported_reproposal_scene(held: HeldReproposal) -> TF {
         .collect();
     let mut decision = zebra_state::BftDecision { block, fat_pointer, proposal_sigs, valid_round: -1 };
     assert!(decision.recover_for_export(&schedule, || Some(staked)), "the exporter keeps every signature it is given");
-    assert_eq!(decision.valid_round, 0, "the exporter recovers the valid round the proposer signed");
+    if held.stored_without_signatures {
+        // Nothing to recover: the TFC travels on its certificate.
+        assert!(decision.proposal_sigs.is_empty());
+        assert_eq!(decision.valid_round, -1);
+    } else {
+        assert_eq!(decision.valid_round, 0, "the exporter recovers the valid round the proposer signed");
+    }
     let zebra_state::BftDecision { block, fat_pointer, proposal_sigs, valid_round } = decision;
     let data = TFCAndFatPointerToItWrap(TFCAndFatPointerToIt { block, fat_ptr: fat_pointer });
     tf.push_instr_load_pos_signed(&data, &proposal_sigs, valid_round, 0);
     tf.push_instr_expect_pos_chain_length(2, 0);
+    zebra_crosslink::TEST_READ_OPTIONS.lock().unwrap().importing_prefix = true;
     tf
 }
 
@@ -4735,6 +4746,24 @@ fn crosslink_chain_prefix_keeps_a_reproposal_signed_before_the_slashfork_schedul
     set_test_name(function_name!());
     let held = HeldReproposal { proposer_signs_certificate: true, ..Default::default() };
     test_bytes(exported_reproposal_scene(held).write_to_bytes());
+}
+
+/// A re-proposed TFC the exporting node holds without its proposal signatures survives export
+/// and import: the exporter writes its certificate alone, and the import takes it on that quorum,
+/// with its round's proposer in the active roster holding stake. When the import required the
+/// proposer's signatures it refused it ("0 proposal signatures for a proposal of N chunks"), and
+/// everything after it (#469, second case). `_control` is the same TFC held with its signatures.
+#[test]
+fn crosslink_chain_prefix_imports_a_reproposal_stored_without_proposal_signatures() {
+    set_test_name(function_name!());
+    let held = HeldReproposal { stored_without_signatures: true, ..Default::default() };
+    test_bytes(exported_reproposal_scene(held).write_to_bytes());
+}
+
+#[test]
+fn crosslink_chain_prefix_imports_a_reproposal_stored_without_proposal_signatures_control() {
+    set_test_name(function_name!());
+    test_bytes(exported_reproposal_scene(HeldReproposal::default()).write_to_bytes());
 }
 
 // TODO:

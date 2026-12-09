@@ -97,8 +97,8 @@ impl ExportChainCmd {
             &self.output,
         )?;
 
-        // What a node importing the file meets: a TFC decided after round 0 is checked against
-        // its proposal signatures, so one written with its certificate only is refused.
+        // What a node importing the file meets: a TFC decided after round 0 is checked against its
+        // proposal signatures, or, written with its certificate only, admitted on that quorum.
         let written = &prefix.decisions[..export.tfcs.min(prefix.decisions.len())];
         let (signed, certificate_only) = written
             .iter()
@@ -112,8 +112,8 @@ impl ExportChainCmd {
         );
         if certificate_only > 0 {
             println!(
-                "warning: import-chain refuses a TFC decided after round 0 that carries only its \
-                 certificate, and everything after it (#469)"
+                "note: import-chain admits a TFC that carries only its certificate on that quorum, \
+                 but a node rebuilt from the file cannot re-serve its proposal"
             );
         }
         Ok(export)

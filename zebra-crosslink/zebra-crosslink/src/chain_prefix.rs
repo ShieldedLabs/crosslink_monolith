@@ -262,7 +262,7 @@ async fn load_import(handle: TFLServiceHandle, import: ChainImport) -> bool {
         Some(height) => &tf.instrs[..instrs_through_height(&bytes, &tf.instrs, height)],
         None => &tf.instrs[..],
     };
-    let options = ReadOptions { trusted_before: if import.trusted { instrs.len() } else { 0 }, race: false };
+    let options = ReadOptions { trusted_before: if import.trusted { instrs.len() } else { 0 }, race: false, importing_prefix: true };
     info!(
         "chain import: loading {} instructions from {}{}{}",
         instrs.len(),

@@ -79,6 +79,13 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 
 ### Fixed
 
+- `export-chain` recovers the valid round of a re-proposed TFC signed before BFT applied the
+  slashfork schedule, and writes a TFC whose round it cannot recover with its certificate only,
+  which `import-chain` admits on a verified quorum with its round's proposer in the active
+  roster. Both were refused on import, with everything after them. The export ends by counting
+  the TFCs written each way (Koh Wei Jie, PR #472;
+  [#469](https://github.com/ShieldedLabs/crosslink_monolith/issues/469)).
+
 - `import-chain --keep-identity` carries the configured node's tenderlink WAL, the record of
   what its key signed, into the rebuilt node's state, so the rebuilt node cannot sign a height
   and round its key already signed with another value. It copied only the seed, and a rebuilt

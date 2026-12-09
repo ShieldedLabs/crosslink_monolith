@@ -67,15 +67,21 @@ before it would derive the same block itself, and the two cannot race.
 
 The database stores each decision's proposal signatures but not the valid round they were made
 in, which is part of what they sign. The exporter reads it back from the signatures. It tries the
-certificate's signers as the proposer, under the one or two vote namespaces the height can have,
-for each round below the decided round, and keeps the valid round that verifies. At round 0
-there is nothing to try. A proposer who re-proposed a locked value need not have signed the
-certificate, so when no signer verifies, the exporter tries every key staked at the parent
-decision's snapshot, which holds the height's roster and so its proposer. If nothing verifies
-even then, the decision is written with -1 and the export logs a warning; a node loading it
-refuses it if -1 is wrong. That still happens when the signatures were made under a vote
-namespace other than the one the exporter computes for the height (#421), or when no earlier
-snapshot's stakes can be read.
+certificate's signers as the proposer, under the vote namespaces the height can have (with or
+without FeaturenetUpgrade2's strict quorum, and with or without the slashfork schedule, which BFT
+did not apply before #420), for each round below the decided round, and keeps the valid round
+that verifies. At round 0 there is nothing to try. A proposer who re-proposed a locked value
+need not have signed the certificate, so when no signer verifies, the exporter tries every key
+staked at the parent decision's snapshot, which holds the height's roster and so its proposer.
+If nothing verifies even then, or the decision holds no signatures, it is written with its
+certificate only, and the export logs a warning. The export ends by counting the TFCs decided
+after round 0 that carry their proposal signatures and those that carry only their certificate.
+
+A node importing the file admits a TFC that carries only its certificate on that certificate: a
+quorum of the height's active roster, with the roster's stake checked, and a proposer for its
+round that is a member of that active roster holding stake. The same standard admits a TFC
+fetched from a peer. Its proposal is not checked, since nothing signed it, and the rebuilt node
+cannot re-serve that proposal to peers still deciding its height.
 
 ## Importing
 

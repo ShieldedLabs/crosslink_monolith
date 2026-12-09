@@ -622,14 +622,22 @@ impl Drop for RequestHandled {
 /// Store a decided block supplied from outside, as if tenderlink had decided it, with the
 /// proposer's chunk signatures and the valid round they were made in: none for the genesis, which
 /// is not proposed, and the round's proposer's, one per chunk, for every later height.
+///
+/// `importing_prefix` marks a TFC from a chain prefix file (`import-chain`). One that carries no
+/// proposal signatures, because its exporter could not recover the valid round they cover or held
+/// it without them, is admitted on its certificate: a quorum of the height's active roster, with
+/// the roster's stake checked, and a proposer for its round in that active roster holding stake.
+/// Its proposal is not checked, since nothing signed it; the node cannot re-serve that proposal.
 pub async fn force_feed_tfc(
     block: Arc<TFC>,
     fat_pointer: FatPointerToTFC,
     proposal_sigs: Vec<TMSig>,
     valid_round: i64,
+    importing_prefix: bool,
 ) -> Result<(), String> {
     let (reply, rx) = tokio::sync::oneshot::channel();
-    let request = BftRequest::ForceFeed { block, fat_pointer, proposal_sigs, valid_round, require_certificate: false, reply };
+    let require_certificate = importing_prefix && block.height != BftHeight(0) && proposal_sigs.is_empty();
+    let request = BftRequest::ForceFeed { block, fat_pointer, proposal_sigs, valid_round, require_certificate, reply };
     if !send_request(request) {
         return Err("new_network is not running".to_string());
     }
@@ -1454,6 +1462,10 @@ const CHECK_SIGNATURES: Admission = 1 << 12;
 const CHECK_QUORUM: Admission = 1 << 13;
 /// Its proposal signatures fit the roster that proposed it: the round's proposer signed each chunk.
 const CHECK_PROPOSAL_ROSTER: Admission = 1 << 14;
+/// With [CHECK_PROPOSAL_ROSTER], for a TFC admitted on its certificate alone: only that its round
+/// has a proposer, a member of the height's active roster holding stake. There are no chunk
+/// signatures to check.
+const PROPOSER_WITHOUT_SIGNATURES: Admission = 1 << 22;
 const CHECK_ALL: Admission = (1 << 15) - 1;
 
 /// A fact that fails is a bug in this node, so it panics rather than refuses.
@@ -2669,11 +2681,14 @@ impl BftRunner {
                 // Supplied from outside, for any height and answered at once. Linkage and headers are
                 // block rules here. A quorum is needed where the import asks for one or the roster
                 // decides by the strict quorum.
+                // One admitted on its certificate alone (`require_certificate`) has its roster's
+                // stake and its quorum checked, and its proposer without signatures.
                 Source::Imported { valid_round, require_certificate } => (
-                    CHECK_GENESIS_NOT_FETCHED | CHECK_NEXT_HEIGHT | CHECK_ROSTER_STAKE | CHECK_CERTIFICATE_EARLY
+                    CHECK_GENESIS_NOT_FETCHED | CHECK_NEXT_HEIGHT | CHECK_CERTIFICATE_EARLY
+                        | CHECK_ROSTER_STAKE * Admission::from(!require_certificate)
                         | CHECK_SNAPSHOT_HELD | CHECK_LINKS_TO_TIP | CHECK_HEADERS
                         | CHECK_QUORUM * Admission::from(!require_certificate && !voting.strict_quorum),
-                    CONFLICT_REFUSES,
+                    CONFLICT_REFUSES | PROPOSER_WITHOUT_SIGNATURES * Admission::from(require_certificate),
                     "an import carried",
                     valid_round,
                 ),
@@ -2913,7 +2928,7 @@ impl BftRunner {
                         "the BFT genesis finalizes {snapshot}, where nothing is bonded, so BFT would have no roster",
                     )));
                 }
-            } else if does(CHECK_PROPOSAL_ROSTER) {
+            } else if does(CHECK_PROPOSAL_ROSTER) { 'proposer: {
                 let round = fat_pointer.get_vote_template().round;
                 let Ok(round) = u32::try_from(round) else {
                     break 'admit Err(Refusal::refused(format!("the fat pointer's round {round} is negative")));
@@ -2927,6 +2942,20 @@ impl BftRunner {
                 let Some(proposer_i) = proposer_i else {
                     break 'admit Err(Refusal::refused(format!("BFT height {height} has no proposer: its roster has no stake")));
                 };
+                // `voting.roster` is the active roster, so a proposer within it is an active member.
+                if proposer_i >= voting.roster.len() || voting.roster[proposer_i].stake == 0 {
+                    break 'admit Err(Refusal::refused(format!(
+                        "the proposer of {height}.{round} is not a member of the active roster holding stake",
+                    )));
+                }
+                if does(PROPOSER_WITHOUT_SIGNATURES) {
+                    if !proposal_sigs.is_empty() {
+                        break 'admit Err(Refusal::refused(format!(
+                            "{} proposal signatures on a TFC admitted on its certificate alone", proposal_sigs.len(),
+                        )));
+                    }
+                    break 'proposer;
+                }
                 let value = block.zcash_serialize_to_vec().expect("a TFC serializes");
                 let chunks_n = tenderlink::proposal_chunks_n(value.len());
                 if proposal_sigs.len() != chunks_n {
@@ -2944,7 +2973,7 @@ impl BftRunner {
                         "proposal chunk {chunk_i} is not signed by {proposer:?}, the proposer of {height}.{round}",
                     )));
                 }
-            }
+            } }
             // The certificate is what makes a fetched decision decided. Its proposal signatures are
             // kept only if they verify as a fresh proposal's.
             let proposal_sigs = if does(KEEP_ONLY_FRESH_PROPOSAL_SIGS) {
