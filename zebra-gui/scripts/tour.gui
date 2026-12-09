@@ -1,0 +1,100 @@
+# Every screen the mock scene can reach, one screenshot each.
+# Each screenshot is also checked for visual faults (GUI_DEV.md, "lint").
+
+# The blocks fly in at the start; the screenshots are of the screen at rest.
+settle 300
+shot main
+expect "Your Wallet"
+expect "126.956 cTAZ"
+
+click "Send"
+shot modal_send
+key esc
+click "Receive"
+shot modal_receive
+key esc
+click "Stake"
+expect "Paste Identity"
+shot modal_stake
+key esc
+click "Edit Stake"
+shot modal_edit_stake
+# A bond expanded in "Edit Stake" is collapsed again the next time it opens, and a list
+# scrolled down is back at its top. At minspec the list scrolls.
+click "Unknown (raw…"
+expect "Finalizer address unknown"
+move 190 400
+wheel -10
+key esc
+click "Edit Stake"
+expect_not "Finalizer address unknown"
+expect "Staked Bonds"
+key esc
+click "User"
+shot modal_user
+key esc
+expect_not "Paste Identity"
+
+click "Faucet Wallet"
+shot faucet_wallet
+click "Your Wallet"
+
+click "BC Tip"
+shot right_bc_tip
+click "Finalizers"
+
+down ctrl
+key j
+up ctrl
+shot modal_jump
+key esc
+
+key f3
+expect "Rate:"
+# The top two lines are live frame timings, which differ every run.
+shot debug_overlay 0 32 8192 8192
+key f3
+
+# The Jump dialog over the panel that drops down over the block map, which its shade has to
+# cover.
+click "Network Info"
+down ctrl
+key j
+up ctrl
+shot modal_jump_over_network_info
+hover "Pool Balances"
+expect_not "Click to collapse"
+key esc
+
+# Unmuting brings back the volume from before the mute, here the starting 40%.
+expect "40%"
+click "<e832>"
+expect_not "40%"
+click "<e831>"
+expect "40%"
+click "Network Info"
+
+# The faucet's button says it is waiting once pressed, not only that it is disabled.
+click "Receive cTAZ"
+expect "Receiving..."
+hover "Receiving..."
+expect "until a block holds it"
+
+# The Jump dialog opens with its field focused, so typing goes straight in. Esc closes it,
+# even with the field pressed.
+down ctrl
+key j
+up ctrl
+type 31415
+expect "31415"
+click "31415"
+key esc
+expect_not "31415"
+# Opened again, the field's text is selected, so typing replaces it, and Enter jumps.
+down ctrl
+key j
+up ctrl
+type 4
+expect_not "31415"
+key enter
+expect_not "<e81f>"

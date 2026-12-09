@@ -11,6 +11,15 @@ use zebra_rpc::config::mining::{default_miner_address, MinerAddressType};
 
 use crate::components::With;
 
+/// Namespace shared by the chain cache and the default durable seed location.
+// A build uses the same chain name for both locations.
+// pub(crate) const CHAIN_DIRECTORY: &str = "crosslink_nightly_20261102"; // @Nightly
+pub(crate) const CHAIN_DIRECTORY: &str = "crosslink_featurenet_20261001"; // @Featurenet
+
+/// An earlier name of this chain's cache, which `migrate-seed` renames to `CHAIN_DIRECTORY`.
+// pub(crate) const OLD_CHAIN_DIRECTORY: Option<&str> = None; // @Nightly
+pub(crate) const OLD_CHAIN_DIRECTORY: Option<&str> = Some("crosslink_featurenet_20260929_staking3d"); // @Featurenet
+
 /// Centralized, case-insensitive suffix-based deny-list to ban setting config fields with
 /// environment variables if those config field names end with any of these suffixes.
 const DENY_CONFIG_KEY_SUFFIX_LIST: [&str; 5] = [
@@ -251,21 +260,9 @@ impl ZebradConfig {
         // @Nightly line or every @Featurenet line.
         config.state
             .cache_dir
-            // .push("crosslink_nightly_20261102"); // @Nightly
-            .push("crosslink_featurenet_20260929_staking3d"); // @Featurenet
+            .push(CHAIN_DIRECTORY);
 
-        // Merge user-led slashforks with the ones shipped in the executable, validate
-        // them, and store the canonical (sorted, deduplicated) list back. Building
-        // the schedule panics on conflicting/interleaving rules, so a bad config is
-        // rejected at load time. `disable_shipped_slashforks` skips the built-in rules
-        // so a testnet operator can specify the whole schedule manually.
-        let user_slashforks = config.crosslink.slashforks.clone();
-        let schedule = if config.crosslink.disable_shipped_slashforks {
-            zebra_chain::parameters::SlashForkSchedule::new_without_shipped(user_slashforks)
-        } else {
-            zebra_chain::parameters::SlashForkSchedule::new(user_slashforks)
-        };
-        config.crosslink.slashforks = schedule.rules().to_vec();
+        config.resolve_slashforks();
 
         // Install the debug clock before anything reads it. Every command loads its
         // config through here, so this is the one place it can be done once.
@@ -282,6 +279,28 @@ impl ZebradConfig {
 
         // if let zcash_protocol::consensus::Network::TestNetwork(_) = config.network.network
         Ok(config)
+    }
+
+    /// Merges the configured slashforks with the ones shipped in the executable, validates
+    /// them, and stores the canonical (sorted, deduplicated) list back, as well as the
+    /// schedule in `state`, which every command that opens the state or runs BFT reads.
+    /// This is the one place the schedule is built, so the state service, BFT, `export-chain`
+    /// and `fixup-db-stake` cannot apply different rules.
+    ///
+    /// Building the schedule panics on conflicting/interleaving rules, so a bad config is
+    /// rejected at load time. `disable_shipped_slashforks` skips the built-in rules so a
+    /// testnet operator can specify the whole schedule manually.
+    pub fn resolve_slashforks(&mut self) {
+        use zebra_chain::parameters::SlashForkSchedule;
+
+        let user_slashforks = self.crosslink.slashforks.clone();
+        let schedule = if self.crosslink.disable_shipped_slashforks {
+            SlashForkSchedule::new_without_shipped(user_slashforks)
+        } else {
+            SlashForkSchedule::new(user_slashforks)
+        };
+        self.crosslink.slashforks = schedule.rules().to_vec();
+        self.state.slashfork_schedule = std::sync::Arc::new(schedule);
     }
 
     /// Config used by the crosslink testnet: known peers, a local RPC, and the internal miner on.

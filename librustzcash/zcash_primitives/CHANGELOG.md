@@ -10,6 +10,30 @@ workspace.
 
 ## [Unreleased]
 
+### Added
+- `bft::finalizer_key_from_node_secret`
+- `bft::WalletSendReply` and `bft::WalletStakingActionReply`, the JSON objects the
+  `wallet_basic_send` and `wallet_staking_action` RPCs return.
+
+### Fixed
+- `bft::ScanInfo` omits the viewing key from debug output without changing serialization.
+- `bft::SlashForkConfig` config parsing now also accepts verified 134-character
+  `zfinv1` finalizer addresses. Legacy 64-character hex keys remain supported;
+  serialized rules and BFT blocks still contain only public keys.
+- `bft::FatPointerToBftBlock::try_from_bytes` now decodes valid encodings without
+  panicking and rejects truncated input, trailing bytes, and signature counts above
+  `bft::FAT_POINTER_SIGNATURES_MAX`.
+
+### Changed
+- `transaction::RosterMember::pub_key` and `transaction::StakeTxId::txid` serialize to JSON
+  as byte-reversed hex, as `bft::PubKeyID` and txids are shown elsewhere. Their binary
+  encodings are unchanged. `bft::PubKeyID` implements `FromStr`, reading the same form.
+
+### Removed
+- `bft::finalizer_key_from_seed`. Use `bft::finalizer_key_from_node_secret` with a 32-byte secret.
+- `bft::serde_as::pub_key_id_stored_hex` and `bft::serde_as::txid_stored_hex`, which nothing
+  uses any more.
+
 ## [0.30.0] - 2026-07-23
 
 ### Added

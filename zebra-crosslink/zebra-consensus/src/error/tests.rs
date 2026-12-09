@@ -44,8 +44,8 @@ fn verification_errors_have_high_misbehavior_score() {
         TransactionError::Ed25519(zebra_chain::primitives::ed25519::Error::InvalidSignature),
         TransactionError::RedJubjub(zebra_chain::primitives::redjubjub::Error::InvalidSignature),
         TransactionError::RedPallas(zebra_chain::primitives::reddsa::Error::InvalidSignature),
-        TransactionError::StakingActionBondKeyInvalid { bond_key: [0; 32] },
-        TransactionError::StakingActionSignatureInvalid { bond_key: [0; 32] },
+        TransactionError::StakingActionBondKeyInvalid { bond_key: BondKey([0; 32]) },
+        TransactionError::StakingActionSignatureInvalid { bond_key: BondKey([0; 32]) },
     ] {
         assert_eq!(error.mempool_misbehavior_score(), 100, "{error:?}");
     }
@@ -66,10 +66,10 @@ fn crypto_and_structural_failures_are_state_independent() {
         TransactionError::RedJubjub(zebra_chain::primitives::redjubjub::Error::InvalidSignature),
         TransactionError::RedPallas(zebra_chain::primitives::reddsa::Error::InvalidSignature),
         TransactionError::Script(zebra_script::Error::ScriptInvalid),
-        TransactionError::StakingActionBondKeyInvalid { bond_key: [0; 32] },
-        TransactionError::StakingActionSignatureInvalid { bond_key: [0; 32] },
-        TransactionError::StakingActionInvalidFinalizerAddress { pub_key: [0; 32] },
-        TransactionError::StakingActionFinalizerAuthorizationInvalid { finalizer: [0; 32] },
+        TransactionError::StakingActionBondKeyInvalid { bond_key: BondKey([0; 32]) },
+        TransactionError::StakingActionSignatureInvalid { bond_key: BondKey([0; 32]) },
+        TransactionError::StakingActionInvalidFinalizerAddress { pub_key: PubKeyID([0; 32]) },
+        TransactionError::StakingActionFinalizerAuthorizationInvalid { finalizer: PubKeyID([0; 32]) },
         TransactionError::BadBalance,
         TransactionError::NoInputs,
         TransactionError::NoOutputs,
@@ -91,7 +91,7 @@ fn sighash_failures_depend_on_schedule_without_embedded_branch_id() {
         TransactionError::RedJubjub(zebra_chain::primitives::redjubjub::Error::InvalidSignature),
         TransactionError::RedPallas(zebra_chain::primitives::reddsa::Error::InvalidSignature),
         TransactionError::Script(zebra_script::Error::ScriptInvalid),
-        TransactionError::StakingActionSignatureInvalid { bond_key: [0; 32] },
+        TransactionError::StakingActionSignatureInvalid { bond_key: BondKey([0; 32]) },
     ] {
         assert!(error.is_state_dependent(false), "{error:?}");
     }
@@ -138,7 +138,7 @@ fn contextual_failures_are_state_dependent() {
             period: 2,
             window: 1,
         },
-        TransactionError::StakingActionBondNotFound { bond_key: [0; 32] },
+        TransactionError::StakingActionBondNotFound { bond_key: BondKey([0; 32]) },
         TransactionError::TransparentInputNotFound,
         TransactionError::DuplicateTransparentSpend(outpoint),
         TransactionError::NonStandardInputs,

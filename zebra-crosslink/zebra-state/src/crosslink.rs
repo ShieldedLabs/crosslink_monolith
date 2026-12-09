@@ -4,7 +4,7 @@ use std::fmt;
 
 use zebra_chain::block::Height as BlockHeight;
 
-pub use zcash_primitives::bft::{FinalizerRecencyStatus, TFLRecencyStatus, ScanBond, ScanInfo, WalletSpendableFunds, WalletStakingPositions};
+pub use zcash_primitives::bft::{FinalizerRecencyStatus, TFLRecencyStatus, ScanBond, ScanInfo, WalletSendReply, WalletSpendableFunds, WalletStakingActionReply, WalletStakingPositions};
 use zcash_primitives::transaction::StakingActionRequest;
 
 /// The finality status of a block
@@ -46,11 +46,11 @@ pub enum TFLServiceRequest {
     /// Explicitly consolidate eligible shielded notes into one self-owned note, paying a fee.
     WalletMergeNotes,
     /// Write the best chain from genesis to a height (the best tip if `None`) to a chain prefix
-    /// file in this node's export directory, with the BFT blocks `bft` selects.
+    /// file in this node's export directory, with the TFCs `bft` selects.
     ExportChainPrefix {
         /// The last PoW height to include; the best tip if `None`.
         max_height: Option<BlockHeight>,
-        /// Which decided BFT blocks to include.
+        /// Which decided TFCs to include.
         bft: crate::BftCutoff,
     },
 }
@@ -67,13 +67,13 @@ pub enum TFLServiceResponse {
     /// Get UFVK for wallet
     WalletUfvk(Option<String>),
     /// Send staking action from wallet
-    WalletStakingAction(Result<String, String>),
+    WalletStakingAction(Result<WalletStakingActionReply, String>),
     /// Query wallet staking positions grouped by finalizer
     WalletStakingPositions(WalletStakingPositions),
     /// Query what the wallet can spend now; `None` until the wallet's first sync pass completes
     WalletSpendableFunds(Option<WalletSpendableFunds>),
     /// Send a basic shielded value transfer from the wallet
-    WalletBasicSend(Result<String, String>),
+    WalletBasicSend(Result<WalletSendReply, String>),
     /// Transaction id of a submitted consolidation, or why it could not be built/submitted.
     WalletMergeNotes(Result<String, String>),
     /// What was written for [`TFLServiceRequest::ExportChainPrefix`], or why nothing was
@@ -91,9 +91,10 @@ pub struct ChainPrefixExport {
     pub tip_hash: String,
     /// How many PoW blocks the file holds, genesis included.
     pub pow_blocks: usize,
-    /// How many decided BFT blocks the file holds.
-    pub bft_blocks: usize,
-    /// The rule that chose the BFT blocks: `cited`, `supported`, `none`, or a count.
+    /// How many decided TFCs the file holds.
+    #[serde(rename = "bft_blocks")]
+    pub tfcs: usize,
+    /// The rule that chose the TFCs: `cited`, `supported`, `none`, or a count.
     pub bft_cutoff: String,
     /// The file's size.
     pub bytes: usize,

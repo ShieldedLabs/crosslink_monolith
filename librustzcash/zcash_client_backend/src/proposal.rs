@@ -1707,8 +1707,10 @@ mod tests {
     // Resolves the bundle version applicable to a pool at an upgrade's testnet activation height,
     // the way the fee and builder paths do: height -> consensus branch -> `BundleVersion`.
     fn bundle_version_at(upgrade: NetworkUpgrade, pool: ValuePool) -> BundleVersion {
-        let height = Network::TestNetwork.activation_height(upgrade).unwrap();
-        bundle_version_for_branch(BranchId::for_height(&Network::TestNetwork, height), pool)
+        // Mainnet, which keeps Zcash's upgrade schedule: the Crosslink Testnet activates every
+        // upgrade through NU6.3 at height 1, so it has no height before NU6.3.
+        let height = Network::MainNetwork.activation_height(upgrade).unwrap();
+        bundle_version_for_branch(BranchId::for_height(&Network::MainNetwork, height), pool)
             .unwrap()
     }
 

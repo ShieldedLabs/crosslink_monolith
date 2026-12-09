@@ -5,7 +5,7 @@ use std::{
     sync::Arc,
 };
 
-use zcash_primitives::{bft::FinalizerAddress, transaction::StakingAction};
+use zcash_primitives::{bft::{FinalizerAddress, PubKeyID}, transaction::StakingAction};
 
 use crate::service::{
     finalized_state::{
@@ -30,14 +30,7 @@ pub fn delegation_bond(
         use crate::service::non_finalized_state::BondStatusInChain;
 
         if let Some((bond, status)) = chain.delegation_bonds.get(bond_key) {
-            // Convert BondStatusInChain to BondStatus
-            let finalized_status = match status {
-                BondStatusInChain::Active => BondStatus::Active,
-                BondStatusInChain::Unbonding { unbonded_at } => BondStatus::Unbonding { unbonded_at: *unbonded_at },
-                BondStatusInChain::Withdrawn { withdrawn_at, .. } => BondStatus::Withdrawn { withdrawn_at: *withdrawn_at },
-                BondStatusInChain::Burned => BondStatus::Burned,
-            };
-            return Some((*bond, finalized_status));
+            return Some((*bond, BondStatus::from(*status)));
         }
     }
 
@@ -155,7 +148,7 @@ pub fn bond_exists(
 pub fn finalizer_addresses(
     non_finalized_state: &NonFinalizedState,
     finalized_state: &ZebraDb,
-    keys: &[[u8; 32]],
+    keys: &[PubKeyID],
 ) -> Vec<Option<FinalizerAddress>> {
     finalizer_addresses_in_chains(non_finalized_state.chain_iter(), finalized_state, keys)
 }
@@ -164,14 +157,14 @@ pub fn finalizer_addresses(
 fn finalizer_addresses_in_chains<'a>(
     chains: impl IntoIterator<Item = &'a Arc<Chain>>,
     finalized_state: &ZebraDb,
-    keys: &[[u8; 32]],
+    keys: &[PubKeyID],
 ) -> Vec<Option<FinalizerAddress>> {
     let mut addresses: Vec<Option<FinalizerAddress>> = keys
         .iter()
         .map(|key| finalized_state.finalizer_address(key))
         .collect();
 
-    let mut missing: HashSet<[u8; 32]> = keys
+    let mut missing: HashSet<PubKeyID> = keys
         .iter()
         .zip(&addresses)
         .filter(|(_, address)| address.is_none())
@@ -207,8 +200,8 @@ fn finalizer_addresses_in_chains<'a>(
 /// fail [`FinalizerAddress::verify`] are ignored.
 pub(crate) fn first_verified_addresses<'a>(
     actions: impl IntoIterator<Item = &'a StakingAction>,
-    missing: &mut HashSet<[u8; 32]>,
-) -> HashMap<[u8; 32], FinalizerAddress> {
+    missing: &mut HashSet<PubKeyID>,
+) -> HashMap<PubKeyID, FinalizerAddress> {
     let mut found = HashMap::new();
     for address in actions
         .into_iter()
@@ -218,7 +211,7 @@ pub(crate) fn first_verified_addresses<'a>(
         if missing.is_empty() {
             break;
         }
-        let key = address.pub_key.0;
+        let key = address.pub_key;
         if missing.contains(&key) && address.verify() {
             missing.remove(&key);
             found.insert(key, address);
@@ -245,7 +238,7 @@ pub fn bc_tip_roster(
     db: &ZebraDb,
 ) -> (
     Vec<zcash_primitives::transaction::RosterMember>,
-    Vec<[u8; 32]>,
+    Vec<PubKeyID>,
 ) {
     // Same tip `read::find::tip` returns: the non-finalized best chain's tip when a chain
     // exists, otherwise the finalized tip. An overlap where the finalized tip is ahead is
@@ -271,7 +264,7 @@ pub fn bc_tip_roster(
         .collect();
     stakes.sort_by_key(|(key, _)| *key);
 
-    let keys: Vec<[u8; 32]> = stakes.iter().map(|(key, _)| *key).collect();
+    let keys: Vec<PubKeyID> = stakes.iter().map(|(key, _)| *key).collect();
     let addresses = finalizer_addresses(non_finalized_state, db, &keys);
     let roster = stakes
         .into_iter()
@@ -288,13 +281,13 @@ pub fn bc_tip_roster(
     (roster, signers)
 }
 
-fn fat_pointer_signers(block: &zebra_chain::block::Block) -> Vec<[u8; 32]> {
+fn fat_pointer_signers(block: &zebra_chain::block::Block) -> Vec<PubKeyID> {
     block
         .header
-        .fat_pointer_to_bft_block
+        .fat_pointer_to_tfc
         .signatures
         .iter()
-        .map(|sig| sig.pub_key.0)
+        .map(|sig| sig.pub_key)
         .collect()
 }
 
@@ -303,7 +296,7 @@ mod finalizer_address_tests {
     use std::collections::HashSet;
 
     use zcash_primitives::{
-        bft::{finalizer_key_from_seed, FinalizerAddress, TMSig},
+        bft::{finalizer_key_from_node_secret, BondSignature, FinalizerAddress, PubKeyID, TMSig},
         transaction::StakingAction,
     };
     use zebra_chain::parameters::Network;
@@ -331,15 +324,15 @@ mod finalizer_address_tests {
 
     use super::{finalizer_addresses, finalizer_addresses_in_chains, first_verified_addresses};
 
-    fn address(seed: &[u8]) -> FinalizerAddress {
-        let (key, _) = finalizer_key_from_seed(seed);
+    fn address(secret: u8) -> FinalizerAddress {
+        let (key, _) = finalizer_key_from_node_secret(&[secret; 32]);
         FinalizerAddress::create(&key)
     }
 
     fn retarget(from_finalizer: FinalizerAddress, to_finalizer: FinalizerAddress) -> StakingAction {
         StakingAction::RetargetDelegationBond {
-            unique_pubkey: [1; 32],
-            signature: [0; 64],
+            unique_pubkey: zcash_primitives::bft::BondKey([1; 32]),
+            signature: BondSignature::NIL,
             from_finalizer,
             to_finalizer,
             spends: None,
@@ -348,9 +341,9 @@ mod finalizer_address_tests {
 
     #[test]
     fn first_verified_addresses_resolves_only_missing_keys_with_valid_signatures() {
-        let (a, b, c) = (address(b"a"), address(b"b"), address(b"c"));
+        let (a, b, c) = (address(1), address(2), address(3));
         let forged_a = FinalizerAddress { sig: TMSig([9; 64]), ..a };
-        let mut missing = HashSet::from([a.pub_key.0, b.pub_key.0]);
+        let mut missing = HashSet::from([a.pub_key, b.pub_key]);
 
         let found = first_verified_addresses(
             &[retarget(c, forged_a), retarget(a, b)],
@@ -359,9 +352,9 @@ mod finalizer_address_tests {
 
         assert!(missing.is_empty());
         assert_eq!(found.len(), 2);
-        assert_eq!(found[&a.pub_key.0], a);
-        assert_eq!(found[&b.pub_key.0], b);
-        assert!(!found.contains_key(&c.pub_key.0), "c was not asked for");
+        assert_eq!(found[&a.pub_key], a);
+        assert_eq!(found[&b.pub_key], b);
+        assert!(!found.contains_key(&c.pub_key), "c was not asked for");
     }
 
     #[test]
@@ -373,18 +366,18 @@ mod finalizer_address_tests {
             false,
         )
         .expect("opening an ephemeral database should succeed");
-        let (a, b) = (address(b"a"), address(b"b"));
+        let (a, b) = (address(1), address(2));
 
         let mut batch = DiskWriteBatch::new();
         batch.prepare_finalizer_addresses_batch(&state.db, &[retarget(a, a)]);
         state.db.write_batch(batch).unwrap();
 
         let non_finalized_state = NonFinalizedState::new(&Network::Mainnet, Default::default());
-        let unknown = [7; 32];
+        let unknown = PubKeyID([7; 32]);
         let resolved = finalizer_addresses(
             &non_finalized_state,
             &state.db,
-            &[b.pub_key.0, a.pub_key.0, unknown],
+            &[b.pub_key, a.pub_key, unknown],
         );
 
         assert_eq!(resolved, vec![None, Some(a), None]);
@@ -430,7 +423,7 @@ mod finalizer_address_tests {
             false,
         )
         .expect("opening an ephemeral database should succeed");
-        let (a, b, c) = (address(b"a"), address(b"b"), address(b"c"));
+        let (a, b, c) = (address(1), address(2), address(3));
 
         // `a` is finalized; `b` only appears in the best chain, `c` only in a side chain.
         let mut batch = DiskWriteBatch::new();
@@ -442,7 +435,7 @@ mod finalizer_address_tests {
         let resolved = finalizer_addresses_in_chains(
             [&best, &side],
             &state.db,
-            &[a.pub_key.0, b.pub_key.0, c.pub_key.0, [7; 32]],
+            &[a.pub_key, b.pub_key, c.pub_key, PubKeyID([7; 32])],
         );
 
         assert_eq!(resolved, vec![Some(a), Some(b), Some(c), None]);

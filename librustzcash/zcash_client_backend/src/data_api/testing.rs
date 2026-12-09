@@ -3368,7 +3368,7 @@ impl WalletRead for MockWalletDb {
 
     fn get_bond_create_action(
         &self,
-        _bond_key: [u8; 32],
+        _bond_key: zcash_primitives::bft::BondKey,
     ) -> Result<Option<zcash_primitives::transaction::StakingAction>, Self::Error> {
         Ok(None)
     }

@@ -18,18 +18,24 @@ use zebra_chain::serialization::ZcashSerialize;
 
 use tenderlink::stp::*;
 use tenderlink::native_sockets::*;
-use tenderlink::transport::{service_connections, Channel, Consumer, NetworkThreadPush, SharedTransport};
+use tenderlink::transport::{
+    service_connections, Channel, Consumer, NetworkThreadPush, SharedTransport, TransportLimits,
+};
 use tenderlink::{SliceWrite, SliceRead};
 use tenderlink::{dbg_panic, dbg_verify};
 
 mod checkpoint;
 pub mod bft;
 pub mod bft_sync;
+#[cfg(test)]
+mod kat_tests;
 pub mod tx_relay;
 mod tx_relay_bridge;
 mod tx_relay_state;
 pub mod fin;
+mod serialized_blocks;
 use checkpoint::Checkpoint;
+use serialized_blocks::SerializedBlocks;
 
 // ---------------------------------------------------------------------------
 // NewNet packet types // @Todo: share common messages/code with Tenderlink
@@ -795,7 +801,7 @@ const IDLE_MS: u64 = 100;
 // sending STATUS after STATUS cannot run the pass every tick. Real time, not `clock()`: it paces
 // the CPU, and a test's supplied clock may stand still.
 const DL_INIT_WOKEN_MIN_MS: u64 = 5;
-// The least time from one tick's start to the next when wakes (bft::wake_sync_thread) end the idle
+// The least time from one tick's start to the next when wakes (wake_sync_thread) end the idle
 // wait early, so a stream of them shares ticks instead of spinning the loop.
 const WOKEN_TICK_MIN_MS: u64 = 2;
 
@@ -891,6 +897,96 @@ fn initial_peer(peer_str: &str) -> InitialPeer {
     ))
 }
 
+/// What reaches the sync thread while it waits out the idle part of its tick.
+pub(crate) enum SyncWake {
+    /// Served where it arrives, without ending the wait.
+    Bft(bft::BftRequest),
+    /// Work the next tick takes up, such as a packet: the wait ends early for it, though no
+    /// sooner than WOKEN_TICK_MIN_MS after the tick began, so a stream of them shares ticks.
+    Work,
+    /// Work a local caller is waiting on, such as a submitted block: the wait ends at once. Local
+    /// callers are this node's own (RPC, miner), not peers, so they cannot spin the loop.
+    Now,
+}
+
+// A std channel rather than a tokio one: the receiver blocks the sync thread in the idle part of
+// its tick (`SyncWakes::wait`), which a tokio receiver cannot do.
+pub(crate) static SYNC_WAKE_SENDER: std::sync::OnceLock<std::sync::mpsc::Sender<SyncWake>> = std::sync::OnceLock::new();
+
+/// Start the sync thread's next tick now rather than at the end of its idle wait, for work it
+/// takes up only at the top of a tick. Wakes that arrive together share one tick.
+pub(crate) fn wake_sync_thread() {
+    if let Some(tx) = SYNC_WAKE_SENDER.get() {
+        let _ = tx.send(SyncWake::Work);
+    }
+}
+
+/// As [`wake_sync_thread`], for work a local caller waits on: the next tick starts at once.
+pub(crate) fn wake_sync_thread_now() {
+    if let Some(tx) = SYNC_WAKE_SENDER.get() {
+        let _ = tx.send(SyncWake::Now);
+    }
+}
+
+/// The receiving end of the sync thread's wakes, and the wakes it has met but not acted on.
+struct SyncWakes {
+    rx: std::sync::mpsc::Receiver<SyncWake>,
+    /// A `SyncWake::Work` arrived and the tick it asks for has not started yet.
+    woken: bool,
+    /// The same for a `SyncWake::Now`.
+    woken_now: bool,
+}
+
+impl SyncWakes {
+    /// Serve tenderlink's requests until `deadline`: the idle part of the tick, so a BFT round
+    /// does not wait out the whole tick for its answer. A wake for other work ends it sooner, at
+    /// `earliest` or once it arrives, whichever is later, so a stream of wakes cannot spin the tick.
+    fn wait(
+        &mut self,
+        earliest: std::time::Instant,
+        deadline: std::time::Instant,
+        bft_runner: &mut bft::BftRunner,
+        read_state: &ReadState,
+        block_writer: &mut crate::service::write::WriteBlockWorkerTask,
+    ) {
+        loop {
+            let now = std::time::Instant::now();
+            let until = if self.woken_now { now } else if self.woken { earliest.min(deadline) } else { deadline };
+            if now >= until {
+                self.woken = false;
+                self.woken_now = false;
+                return;
+            }
+            match self.rx.recv_timeout(until - now) {
+                Ok(SyncWake::Bft(request)) => bft_runner.handle(request, read_state, block_writer),
+                Ok(SyncWake::Work) => self.woken = true,
+                Ok(SyncWake::Now) => self.woken_now = true,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                    std::thread::sleep(until - now);
+                    self.woken = false;
+                    self.woken_now = false;
+                    return;
+                }
+            }
+        }
+    }
+
+    /// Serve every request of tenderlink's already waiting, without blocking. A wake met here is
+    /// kept for the next `wait`, since the work it announces may have arrived after the tick
+    /// looked for it.
+    fn drain(&mut self, bft_runner: &mut bft::BftRunner, read_state: &ReadState, block_writer: &mut crate::service::write::WriteBlockWorkerTask) {
+        loop {
+            match self.rx.try_recv() {
+                Ok(SyncWake::Bft(request)) => bft_runner.handle(request, read_state, block_writer),
+                Ok(SyncWake::Work) => self.woken = true,
+                Ok(SyncWake::Now) => self.woken_now = true,
+                Err(_) => break,
+            }
+        }
+    }
+}
+
 /// Store every fetched decision that is ready: the next height, its snapshot committed. Called
 /// between PoW commits, so a decision lands as soon as its snapshot does and the PoW blocks
 /// citing it find it decided.
@@ -908,10 +1004,19 @@ fn feed_ready_decisions(
     }
     let mut fed = 0;
     loop {
+        // Rows this node stored before it stopped come first: they need nothing from a peer.
+        let taken = bft_runner.feed_stored(read_state, block_writer);
+        if taken > 0 {
+            tracing::info!("took in {taken} stored BFT decision(s) that restore had stopped below");
+        }
         let next = bft::decided_len();
-        // Heights decided meanwhile, by tenderlink or an earlier feed, are no longer wanted.
+        // Heights decided meanwhile, by tenderlink or an earlier feed, are not stored again: each
+        // is the decided block or a conflicting quorum.
         while fetched.first_key_value().is_some_and(|(&height, _)| height < next) {
-            fetched.pop_first();
+            let Some((_, (from, decision))) = fetched.pop_first() else { break };
+            if let bft::DecidedCheck::Invalid { .. } = bft_runner.check_decided_height(&decision.block, &decision.fat_pointer, "a peer served") {
+                note_rejection(bft_peer_rejections, from);
+            }
         }
         let Some((from, decision)) = fetched.remove(&next) else { return fed; };
         match bft_runner.feed_fetched(decision, read_state, block_writer) {
@@ -944,7 +1049,7 @@ fn feed_ready_decisions(
 enum CommitHead {
     Committed,
     ParentMissing,
-    /// `admit_fat_pointer` could not resolve the BFT block the PoW block cites.
+    /// `admit_fat_pointer` could not resolve the TFC the PoW block cites.
     BftGate,
     DeferredOther,
     Failed,
@@ -1044,7 +1149,7 @@ const MAX_BANDWIDTH_BYTES_PER_RES: usize = MAX_BANDWIDTH_BYTES_PER_MS * PEER_RES
 const MAX_BANDWIDTH_BLOCKS_PER_RES: usize = 2 * (MAX_BANDWIDTH_BYTES_PER_RES / zebra_chain::block::MAX_BLOCK_BYTES as usize);
 /// The share of that budget by-hash requests for BFT may hold. Honest validation needs a handful
 /// of hashes, so this binds only when proposals name blocks that do not exist.
-const MAX_BFT_BLOCKS_PER_RES: usize = MAX_BANDWIDTH_BLOCKS_PER_RES / 4;
+const MAX_TFCS_PER_RES: usize = MAX_BANDWIDTH_BLOCKS_PER_RES / 4;
 
 
 // use crate::crosslink::TFLServiceRequest;
@@ -1853,6 +1958,12 @@ const BLOCK_SUBMISSION_QUEUE_LEN: usize = 256;
 static BLOCK_SUBMISSION_SENDER: std::sync::OnceLock<tokio::sync::mpsc::Sender<BlockSubmission>> =
     std::sync::OnceLock::new();
 
+/// Whether the sync thread has opened its channels, so the blocks and BFT requests sent from now
+/// on queue until it takes them. A node on stored state has a tip before then.
+pub fn sync_thread_open() -> bool {
+    BLOCK_SUBMISSION_SENDER.get().is_some() && SYNC_WAKE_SENDER.get().is_some()
+}
+
 /// A stand-in for one STP peer, for tests. Packets sent on `inbound` reach the sync loop exactly
 /// as if the network thread had just decrypted and reassembled them from this peer, and every
 /// packet the node addresses to the peer comes out of `outbound` instead of a socket. Only the
@@ -1870,7 +1981,7 @@ impl SyntheticPeer {
     /// transport does, so it is read on the next tick rather than after the tick's idle wait.
     pub fn send(&self, packet: Vec<u8>) {
         let _ = self.inbound.send(packet);
-        bft::wake_sync_thread();
+        wake_sync_thread();
     }
 }
 
@@ -2003,11 +2114,11 @@ pub fn parse_block_request(packet: &[u8]) -> Option<(u32, Hash, u32)> {
 /// the state if that matters.
 pub static PEER_ATTESTED_BLOCKS: std::sync::Mutex<Vec<ShadowBlock>> = std::sync::Mutex::new(Vec::new());
 
-/// How many STP peers this node is currently connected to. Written by the sync loop
-/// whenever the connection set is refreshed; readers (e.g. the visualizer) load it at
-/// any time. This is the PoW peer count: on the crosslink networks the legacy
-/// zebra-network syncer is not spawned, so these are the only block-carrying peers.
-pub static POW_PEER_COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// Connected STP peer sockets, shared by the GUI, RPCs and health checks. The sync loop
+/// replaces this snapshot whenever it refreshes the connection set. Keep one entry per
+/// connection, even if different STP identities use the same socket.
+pub static POW_PEERS: std::sync::LazyLock<tokio::sync::watch::Sender<Vec<std::net::SocketAddr>>> =
+    std::sync::LazyLock::new(|| tokio::sync::watch::channel(Vec::new()).0);
 
 /// The clock the sync loop's deadlines, backoffs and relay timers run on: the real one on a node,
 /// and a test's supplied one (`zebra_debug_time::advance_instant`), which the BFT engine runs on
@@ -2024,7 +2135,7 @@ pub static SYNC_TICKS_DONE: std::sync::atomic::AtomicU64 = std::sync::atomic::At
 
 /// Starts the sync loop's next tick at once, as a local block submission does.
 pub fn wake_sync_loop_now() {
-    bft::wake_sync_thread_now();
+    wake_sync_thread_now();
 }
 
 /// Submit a block to new_network and wait for its verdict.
@@ -2070,7 +2181,7 @@ async fn submit_to_new_network(
 
     let (reply, rx) = tokio::sync::oneshot::channel();
     permit.send(BlockSubmission { block, reply, trusted });
-    bft::wake_sync_thread_now();
+    wake_sync_thread_now();
 
     match tokio::time::timeout(timeout, rx).await {
         Ok(Ok(outcome)) => Ok(outcome),
@@ -2262,6 +2373,11 @@ pub fn sync(
     let mut tx_decoding: HashMap<ConnectionKey, u64> = HashMap::new();
     let (submit_tx, mut submit_rx) = tokio::sync::mpsc::channel(BLOCK_SUBMISSION_QUEUE_LEN);
     let _ = BLOCK_SUBMISSION_SENDER.set(submit_tx);
+    // Opened with the submission channel, so `sync_thread_open` covers both: BFT requests sent
+    // from then on queue until the loop starts.
+    let (wake_tx, wake_rx) = std::sync::mpsc::channel();
+    let _ = SYNC_WAKE_SENDER.set(wake_tx);
+    let mut sync_wakes = SyncWakes { rx: wake_rx, woken: false, woken_now: false };
 
     // Commit genesis before anything waits on a tip. This loop owns the writer, so nothing else
     // can do it -- and `get_tips_blocking` below spins until a finalized tip exists, which would
@@ -2321,10 +2437,35 @@ pub fn sync(
     // One endpoint, key and port for the node: tenderlink attaches to the same transport when
     // it starts (`bft::BftNetwork`).
     // small min keeps the send buffer rate-adaptive (clamp(1s * rate, 512KiB, 256MiB)) instead of a flat 256MiB/conn
-    let shared_transport = SharedTransport::new(my_keypairs.clone(), actual_network_local_port, None, (1_000_000, 512 * 1024, 256 * 1024 * 1024));
+    let limits = TransportLimits {
+        max_upload_bytes_per_second: config.network_max_upload_bytes_per_second,
+        max_download_bytes_per_second: config.network_max_download_bytes_per_second,
+        max_inbound_connections: config.network_max_stp_inbound_connections,
+        max_outbound_connections: config.network_max_stp_outbound_connections,
+        rate_limits: RateLimits {
+            out_total: config.network_stp_upload_pps,
+            in_total: config.network_stp_download_pps,
+            ..RateLimits::default()
+        },
+        ..TransportLimits::default()
+    };
+    tracing::info!(
+        inbound_sessions = limits.max_inbound_connections,
+        outbound_sessions = limits.max_outbound_connections,
+        upload_pps = ?limits.rate_limits.out_total,
+        download_pps = ?limits.rate_limits.in_total,
+        "NewNet: STP limits configured"
+    );
+    let shared_transport = SharedTransport::with_limits(
+        my_keypairs.clone(),
+        actual_network_local_port,
+        None,
+        (1_000_000, 512 * 1024, 256 * 1024 * 1024),
+        limits,
+    );
     // Packets that arrive between ticks start the next tick (WOKEN_TICK_MIN_MS apart), rather
     // than waiting out the tick's idle part.
-    let mut network_thread_handle = shared_transport.attach_with_waker(Consumer::Base, std::sync::Arc::new(bft::wake_sync_thread));
+    let mut network_thread_handle = shared_transport.attach_with_waker(Consumer::Base, std::sync::Arc::new(wake_sync_thread));
     // Sized from the per-(peer, channel) byte cap the transport actually enforces, which is
     // what bounds the responder's Bulk backlog ahead of our block (see `block_response_deadline`).
     let block_response_deadline = block_response_deadline(network_thread_handle.limits().peer_outbox_bytes as u64);
@@ -2385,7 +2526,7 @@ pub fn sync(
     }
     // BFT restores its persisted chain against the bc-chain, so this runs after genesis is in.
     let mut bft_runner = bft::BftRunner::new(bft, config, &read_state, &mut block_writer, rt.clone());
-    let mut bft_startup_hold_until = bft_runner.held_at_startup().then(|| clock() + BFT_STARTUP_HOLD);
+    let mut bft_startup_hold_until = bft_runner.spawn_deferred.then(|| clock() + BFT_STARTUP_HOLD);
     let crosslink_params = read_state.network().crosslink_parameters();
 
     // Sync state
@@ -2399,7 +2540,7 @@ pub fn sync(
 
     let mut blocks_to_commit:  Vec<(Hash, std::sync::Arc<Block>)>     = Vec::new();
     let mut blocks_to_send:    Vec<(ConnectionKey, Hash, u32, usize)> = Vec::new();
-    let mut serialized_blocks: HashMap<Hash, Vec<u8>>             = HashMap::new(); // @Todo: cap max memory storage size for this map.
+    let mut serialized_blocks = SerializedBlocks::new(config.network_serialized_block_cache_bytes);
 
     use rand::Rng;
     let local_addresses_secret: u64 = rand::thread_rng().gen();
@@ -2476,8 +2617,9 @@ pub fn sync(
         let catching_up = !bft::bft_is_dropped()
             && (bft_startup_hold_until.is_some()
                 || bft_catching_up(&peers, &bft_peer_rejections, bft::decided_len(), clock()));
-        bft_runner.set_catching_up(catching_up);
+        bft_runner.catching_up = catching_up;
         bft_runner.tick(&read_state, &mut block_writer);
+        sync_wakes.drain(&mut bft_runner, &read_state, &mut block_writer);
         feed_ready_decisions(&mut bft_fetched, &mut bft_runner, &read_state, &mut block_writer, &mut peers_to_kill, &mut bft_peer_rejections);
 
         if loop_start > next_console_status_print {
@@ -2773,7 +2915,7 @@ pub fn sync(
             let Ok(offset_u32) = u32::try_from(*offset) else { continue };
 
             let reserved = reserved_send_bytes.get(connection_key).copied().unwrap_or(0);
-            let needed = match serialized_blocks.get(&hash) {
+            let needed = match serialized_blocks.peek(&hash) {
                 Some(serialized) => (serialized.len().saturating_sub(*offset) + BLOCK_RESPONSE_MAX_MESSAGE - BLOCK_RESPONSE_MAX_PAYLOAD) as u64,
                 None => BLOCK_RESPONSE_MAX_MESSAGE as u64, // unknown until serialized: assume the max
             };
@@ -2787,21 +2929,12 @@ pub fn sync(
                 ResponseAdmission::RecordFull | ResponseAdmission::NoBudget => { deferred_block_responses += 1; continue; }
             }
 
-            if !serialized_blocks.contains_key(&hash) {
-                match read_state.block_from_any_chain(hash.into()) {
-                    Some(block) => {
-                        let serialized = dbg_verify(block.zcash_serialize_to_vec().ok()).unwrap();
-                        assert!(serialized.len() as u64 <= zebra_chain::block::MAX_BLOCK_BYTES, "Internal block is too big! {} B", serialized.len());
-                        serialized_blocks.insert(hash, serialized);
-                    }
-                    None => {
-                        // tracing::warn!("NewNet: Couldn't get block for hash {hash}!");
-                        continue;
-                    }
-                }
-            }
-
-            let serialized_block = &serialized_blocks[&hash];
+            let Some(serialized_block) = serialized_blocks.get_or_insert_with(hash, || {
+                let block = read_state.block_from_any_chain(hash.into())?;
+                let serialized = dbg_verify(block.zcash_serialize_to_vec().ok()).unwrap();
+                assert!(serialized.len() as u64 <= zebra_chain::block::MAX_BLOCK_BYTES, "Internal block is too big! {} B", serialized.len());
+                Some(serialized)
+            }) else { continue };
 
             if *offset >= serialized_block.len() {
                 if TRACE { tracing::info!("Ignoring out-of-range block offset request: {offset} >= {}", serialized_block.len()); }
@@ -2819,7 +2952,7 @@ pub fn sync(
             }
             *reserved_send_bytes.entry(*connection_key).or_insert(0) += exact;
             peer.queued_block_responses.record(hash, offset_u32);
-            let packets = block_chunk_packets(serialized_block, *height, hash, *offset);
+            let packets = block_chunk_packets(&serialized_block, *height, hash, *offset);
             debug_assert_eq!(packets.iter().map(|p| p.len() as u64).sum::<u64>(), exact);
             for packet in packets {
                 bulk_packets_to_send.push((*connection_key, packet));
@@ -2846,8 +2979,8 @@ pub fn sync(
                 continue;
             }
             // Heights past u32 cannot be stored, so nothing is there to send.
-            let Ok(from_u32) = u32::try_from(from) else { continue };
-            let decisions = block_writer.finalized_state.db.bft_decisions(from_u32, count.into(), bft_sync::DECISIONS_MESSAGE_BUDGET);
+            let Ok(from_height) = zcash_primitives::bft::BftHeight::try_from(zcash_primitives::bft::BftHeight64(from)) else { continue };
+            let decisions = block_writer.finalized_state.db.bft_decisions(from_height, count.into(), bft_sync::DECISIONS_MESSAGE_BUDGET);
             if decisions.is_empty() {
                 continue;
             }
@@ -3033,10 +3166,12 @@ pub fn sync(
                 }
             }
 
+            // Over the download cap, no new downloads start; those in flight carry on.
+            let max_block_dls = if network_thread_handle.may_download() { MAX_BANDWIDTH_BLOCKS_PER_RES } else { 0 };
             let mut active_block_dls = 0;
             // By-hash requests for BFT, counted apart: they are capped at a share of the budget,
             // so hashes named in proposals can never crowd out near-tip sync.
-            let mut bft_block_dls = 0;
+            let mut tfc_dls = 0;
             let mut requests_by_hash: HashMap<Hash, usize> = HashMap::new();
             let mut requests_by_height: HashMap<u32, usize> = HashMap::new();
             const MAX_REQUEST_DUPLICATES_N: usize = 2; // TODO: reconsider @Prod
@@ -3057,7 +3192,7 @@ pub fn sync(
                         } else if hash_or_0 != block::Hash([0; 32]) {
                             requests_by_hash.entry(hash_or_0).and_modify(|c| *c += 1).or_insert(1);
                             if height == u32::MAX {
-                                bft_block_dls += 1;
+                                tfc_dls += 1;
                             }
                             let is_probe = !checkpoint_committed_locally && checkpoint.is_some_and(|cp| cp.height == height && cp.hash == hash_or_0);
                             if !is_probe { active_block_dls += 1; }
@@ -3127,7 +3262,7 @@ pub fn sync(
                 // peers directly; waiting for a hash to reappear in a moving STATUS window can
                 // deadlock BFT validation and every PoW block whose fat pointer names it.
                 for &hash in &missing_bft_pow_blocks {
-                    if active_block_dls >= MAX_BANDWIDTH_BLOCKS_PER_RES || bft_block_dls >= MAX_BFT_BLOCKS_PER_RES {
+                    if active_block_dls >= max_block_dls || tfc_dls >= MAX_TFCS_PER_RES {
                         break;
                     }
                     let dups = requests_by_hash.entry(hash).or_insert(0);
@@ -3145,7 +3280,7 @@ pub fn sync(
                     {
                         tracing::debug!("Requesting PoW block {hash} needed by BFT validation from peer {connection_key:?}");
                         active_block_dls += 1;
-                        bft_block_dls += 1;
+                        tfc_dls += 1;
                         *dups += 1;
                     }
                 }
@@ -3303,7 +3438,7 @@ pub fn sync(
                         let bgn_h = near_tip_chains.finalized_height.max(max_height_we_both_share) + 1; // have to do extra check because inverted ranges panic
                         if bgn_h < their_branch_height_end {
                             for height in bgn_h .. their_branch_height_end {
-                                if active_block_dls >= MAX_BANDWIDTH_BLOCKS_PER_RES {
+                                if active_block_dls >= max_block_dls {
                                     break;
                                 }
 
@@ -3405,7 +3540,7 @@ pub fn sync(
                         // TODO: there may be a neater way to achieve the same thing
                         let HeightAndHashOr0 { height: block::Height(height), hash_or_0 } = peer.block_downloads.slots[dl_i].height_hash;
                         if hash_or_0 != block::Hash([0;32]) && read_state.known_block(hash_or_0).is_some() {
-                            tracing::warn!("Don't need to re-request: block @ {height}, {hash_or_0} was already committed!");
+                            tracing::debug!("Don't need to re-request: block @ {height}, {hash_or_0} was already committed!");
                             peer.block_downloads.remove(dl_i);
                             continue 'downloads;
                         }
@@ -3456,7 +3591,7 @@ pub fn sync(
         let now = clock();
         bft_requests.retain(|&(key, .., sent)| peers.contains_key(&key) && now.saturating_duration_since(sent) < block_response_deadline);
         let request_fresh = bft_requests.iter().any(|&(.., sent)| now.saturating_duration_since(sent) < BFT_REQUEST_TIMEOUT);
-        if !request_fresh && !bft::bft_is_dropped() {
+        if !request_fresh && !bft::bft_is_dropped() && network_thread_handle.may_download() {
             let our_len = bft::decided_len();
             // On a chain-bootstrapped network genesis is derived, never fetched.
             let mut want = our_len.max(if bft_runner.fetches_genesis() { 0 } else { 1 });
@@ -3569,6 +3704,7 @@ pub fn sync(
             // Relay sends only what each peer's channel takes now. A status leaves room on the
             // control channel for PoW's own status and requests. An ask or a MEMPOOL_REQ that
             // does not fit is rolled back, so it is made again rather than waited on.
+            let may_download = network_thread_handle.may_download();
             let mut reserved: HashMap<(ConnectionKey, bool), u64> = HashMap::new();
             let mut try_send = |to: ConnectionKey, packet: Vec<u8>, bulk: bool| -> bool {
                 let is_synthetic = synthetic_peers.iter().any(|p| p.address.connection_key() == to);
@@ -3593,7 +3729,7 @@ pub fn sync(
                         try_send(to, packet, bulk);
                     }
                     tx_relay_state::Out::Ask { to, ids, packet } => {
-                        if !try_send(to, packet, false) {
+                        if !may_download || !try_send(to, packet, false) {
                             tx_state.on_ask_unsent(to, &ids);
                         }
                     }
@@ -3659,7 +3795,12 @@ pub fn sync(
             current_connections.push((synthetic.address.clone(), [0; 64]));
             packets_received.extend(synthetic.inbound.try_iter().map(|packet| (key, packet)));
         }
-        POW_PEER_COUNT.store(current_connections.len(), std::sync::atomic::Ordering::Relaxed);
+        POW_PEERS.send_replace(
+            current_connections
+                .iter()
+                .map(|(address, _)| std::net::SocketAddr::new(address.ip.into(), address.port))
+                .collect(),
+        );
         initiate_connections = Vec::new();
         packets_to_send = Vec::new();
 
@@ -3828,7 +3969,7 @@ pub fn sync(
                 // BLOCK_SEND_MS pass: on a real network each hop of a block's relay waited for it.
                 if tips_moved {
                     dl_init_wanted = true;
-                    bft::wake_sync_thread();
+                    wake_sync_thread();
                 }
 
                 // A far-behind peer learns what to fetch only from historical windows, 100 hashes
@@ -3899,8 +4040,11 @@ pub fn sync(
                 // is told what became of it.
                 macro_rules! drop_block {
                     ($hash:expr, $($arg:tt)*) => {{
+                        drop_block!(tracing::Level::WARN; $hash, $($arg)*);
+                    }};
+                    ($level:expr; $hash:expr, $($arg:tt)*) => {{
                         let hash = $hash;
-                        warning!($($arg)*);
+                        tracing::event!($level, "NewNet: Peer {:?}: {}", connection_address, format_args!($($arg)*));
                         let outcome = if let Some(known) = known_outcome(&read_state, hash) {
                             known
                         } else if blocks_to_commit.iter().any(|(queued, _)| *queued == hash) {
@@ -3983,13 +4127,13 @@ pub fn sync(
 
                 if !is_unproven_checkpoint_probe {
                     if blocks_to_commit.iter().any(|(queued_hash, _)| *queued_hash == alleged_hash) {
-                        drop_block!(alleged_hash, "Block was already queued to commit!: {alleged_hash}");
+                        drop_block!(tracing::Level::DEBUG; alleged_hash, "Block was already queued to commit!: {alleged_hash}");
                         peer.block_downloads.remove(dl_i);
                         continue 'process_packets;
                     }
 
                     if read_state.known_block(alleged_hash).is_some() {
-                        drop_block!(alleged_hash, "Block was already committed!: {alleged_hash}");
+                        drop_block!(tracing::Level::DEBUG; alleged_hash, "Block was already committed!: {alleged_hash}");
                         peer.block_downloads.remove(dl_i);
                         continue 'process_packets;
                     }
@@ -4128,7 +4272,7 @@ pub fn sync(
                         // re-run the dup checks skipped for probes; don't queue the block twice
                         if blocks_to_commit.iter().any(|(queued_hash, _)| *queued_hash == hash)
                             || read_state.known_block(hash).is_some() {
-                            drop_block!(hash, "Checkpoint block {hash} is already queued or committed");
+                            drop_block!(tracing::Level::DEBUG; hash, "Checkpoint block {hash} is already queued or committed");
                             continue 'process_packets;
                         }
                     }
@@ -4236,7 +4380,15 @@ pub fn sync(
                     // for, and who sent them.
                     for decision in decisions {
                         let height = decision.height;
-                        if height >= from.max(first_fetchable) && height < from + u64::from(count) && height >= next && height < next + BFT_FETCH_AHEAD {
+                        if height < from.max(first_fetchable) || height >= from + u64::from(count) {
+                            continue;
+                        }
+                        if height < next {
+                            // Decided here since we asked: the same block, or a conflicting quorum.
+                            if let bft::DecidedCheck::Invalid { .. } = bft_runner.check_decided_height(&decision.block, &decision.fat_pointer, "a peer served") {
+                                note_rejection(&mut bft_peer_rejections, connection_key);
+                            }
+                        } else if height < next + BFT_FETCH_AHEAD {
                             bft_fetched.insert(height, (connection_key, decision));
                         }
                     }
@@ -4251,7 +4403,19 @@ pub fn sync(
                         continue 'process_packets;
                     }
                     for decision in decisions {
-                        if decision.height != bft::decided_len() || decision.height < first_fetchable {
+                        if decision.height < first_fetchable {
+                            continue;
+                        }
+                        if decision.height < bft::decided_len() {
+                            // A height decided here: the same block, or a conflicting quorum. A peer
+                            // whose certificate does not hold is backed off, and so not heard here.
+                            if let bft::DecidedCheck::Invalid { .. } = bft_runner.check_decided_height(&decision.block, &decision.fat_pointer, "a peer sent") {
+                                note_rejection(&mut bft_peer_rejections, connection_key);
+                                break;
+                            }
+                            continue;
+                        }
+                        if decision.height != bft::decided_len() {
                             continue;
                         }
                         match bft_runner.feed_fetched(decision, &read_state, &mut block_writer) {
@@ -4325,7 +4489,7 @@ pub fn sync(
             // A pass can verify many blocks, and tenderlink waits on this thread for every
             // Validate and Decided answer. Serve it between blocks, not only between ticks; a
             // decision stored here can also let the next block's fat pointer resolve.
-            bft_runner.drain(&read_state, &mut block_writer);
+            sync_wakes.drain(&mut bft_runner, &read_state, &mut block_writer);
             feed_ready_decisions(&mut bft_fetched, &mut bft_runner, &read_state, &mut block_writer, &mut peers_to_kill, &mut bft_peer_rejections);
             let hash = *hash;
             let block_arc = block_arc.clone();
@@ -4385,21 +4549,21 @@ pub fn sync(
                     Ok(cheap) => {
                         // Crosslink fat-pointer gate, mirroring the state service's version
                         // (:CrosslinkGate in service.rs). Three-way:
-                        //   None        -> the parent's pointer or the referenced BFT block is
+                        //   None        -> the parent's pointer or the referenced TFC is
                         //                  not resolvable yet. Reversible, but per the agreed
                         //                  policy we fail rather than defer: an internal retry
                         //                  queue is unbounded in time, and the network layer
                         //                  re-offers the block anyway.
                         //   Some(false) -> permanently invalid.
                         //   Some(true)  -> proceed.
-                        let child_fat_pointer = block_arc.header.fat_pointer_to_bft_block.clone();
+                        let child_fat_pointer = block_arc.header.fat_pointer_to_tfc.clone();
                         let parent_fat_pointer = read_state
                             .any_chain_block_header(parent_hash.into())
-                            .map(|hdr| hdr.fat_pointer_to_bft_block.clone());
+                            .map(|hdr| hdr.fat_pointer_to_tfc.clone());
 
                         // Signatures dominate the Display form and never matter for "why is this
                         // stuck" -- hash + ovd + count is enough to identify the pointer.
-                        let fp_brief = |fp: &zcash_primitives::bft::FatPointerToBftBlock| {
+                        let fp_brief = |fp: &zcash_primitives::bft::FatPointerToTFC| {
                             let v = &fp.vote_for_block_without_finalizer_public_key;
                             format!("{{hash:{} ovd:{} sigs:{}}}", hex::encode(&v[0..32]), hex::encode(&v[32..]), fp.signatures.len())
                         };
@@ -4428,7 +4592,7 @@ pub fn sync(
                         // by construction. Accepting the redundant traffic until then: it costs
                         // apparent sync speed but keeps this path simple.
                         match gate {
-                            // Reversible: the BFT block has not arrived. Hold the block and
+                            // Reversible: the TFC has not arrived. Hold the block and
                             // re-check next tick rather than dropping and re-downloading it.
                             None => Err(("crosslink", BlockVerifyError { msg: defer_msg, misbehavior_score: 0 }, true)),
                             // Permanent, per the gate's own documentation. Drop it.
@@ -4574,7 +4738,7 @@ pub fn sync(
         });
 
         feed_ready_decisions(&mut bft_fetched, &mut bft_runner, &read_state, &mut block_writer, &mut peers_to_kill, &mut bft_peer_rejections);
-        sync_profile.record_tick(commit_head, committed_this_tick, commit_start.elapsed(), bft_runner.has_parked_decision());
+        sync_profile.record_tick(commit_head, committed_this_tick, commit_start.elapsed(), bft_runner.parked_decision.is_some());
         sync_profile.report_if_due(
             read_state.best_tip().map_or(0, |(h, _)| h.0),
             bft::bft_chain().read().unwrap().blocks.len(),
@@ -4639,7 +4803,7 @@ pub fn sync(
                 std::time::Instant::now() + next_dl_init.saturating_duration_since(clock())
             };
             let idle_until = (loop_start + tick_duration).min(dl_due_at.max(loop_start + woken_tick_min));
-            bft_runner.wait(loop_start + woken_tick_min, idle_until, &read_state, &mut block_writer);
+            sync_wakes.wait(loop_start + woken_tick_min, idle_until, &mut bft_runner, &read_state, &mut block_writer);
         }
     }
     rt.block_on(block_writer.finish_backup());
@@ -4928,21 +5092,32 @@ mod tests {
     fn max_size_block_is_answered_in_one_bounded_message() {
         let block: Vec<u8> = (0..BLOCK_RESPONSE_MAX_PAYLOAD).map(|i| (i * 7) as u8).collect();
         let hash = Hash([9; 32]);
-        let packets = block_chunk_packets(&block, 5, hash, 0);
-        assert_eq!(packets.len(), 1);
-        assert!(packets[0].len() <= BLOCK_RESPONSE_MAX_MESSAGE);
-        let (hdr, payload) = parse_chunk(&packets[0]);
-        assert_eq!((hdr.offset, hdr.size, hdr.height_hash.height.0), (0, block.len() as u32, 5));
-        let mut r = BlockReassembly::default();
-        assert_eq!(r.insert(hdr.offset as usize, payload, true), (true, true));
-        assert_eq!(r.buf, block);
+        // Disabled, too small, and exactly enough: each still serves the full block and suffix.
+        for budget in [0, block.len() - 1, block.len()] {
+            let mut cache = SerializedBlocks::new(budget);
+            for _ in 0..2 {
+                let serialized = cache.get_or_insert_with(hash, || Some(block.clone())).unwrap();
+                let packets = block_chunk_packets(&serialized, 5, hash, 0);
+                assert_eq!(packets.len(), 1);
+                assert!(packets[0].len() <= BLOCK_RESPONSE_MAX_MESSAGE);
+                let (hdr, payload) = parse_chunk(&packets[0]);
+                assert_eq!((hdr.offset, hdr.size, hdr.height_hash.height.0), (0, block.len() as u32, 5));
+                assert_eq!(hdr.height_hash.hash_or_0, hash);
+                let mut r = BlockReassembly::default();
+                assert_eq!(r.insert(hdr.offset as usize, payload, true), (true, true));
+                assert_eq!(r.buf, block);
 
-        // A request that resumes from a prefix gets exactly the remainder, again in one message.
-        let packets = block_chunk_packets(&block, 5, hash, 1000);
-        assert_eq!(packets.len(), 1);
-        let (hdr, payload) = parse_chunk(&packets[0]);
-        assert_eq!(hdr.offset, 1000);
-        assert_eq!(payload, &block[1000..]);
+                let packets = block_chunk_packets(&serialized, 5, hash, 1000);
+                assert_eq!(packets.len(), 1);
+                let (hdr, payload) = parse_chunk(&packets[0]);
+                assert_eq!(hdr.offset, 1000);
+                assert_eq!(payload, &block[1000..]);
+
+                // Force eviction when caching is enabled, then request the original block again.
+                cache.get_or_insert_with(Hash([10; 32]), || Some(vec![0; block.len()])).unwrap();
+                assert!(cache.peek(&hash).is_none());
+            }
+        }
     }
 
     #[test]
@@ -5410,4 +5585,3 @@ mod tests {
 //         println!("{}", hex::encode(buf));
     }
 }
-

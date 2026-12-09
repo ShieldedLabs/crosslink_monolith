@@ -154,7 +154,7 @@ pub struct BlockHeaderData {
     pub bits: u32,
     pub nonce: [u8; 32],
     pub solution: Vec<u8>,
-    pub fat_pointer_to_bft_block: bft::FatPointerToBftBlock,
+    pub fat_pointer_to_tfc: bft::FatPointerToTFC,
 }
 
 /// The first block version whose block hash leaves out the fat pointer (#417).
@@ -211,7 +211,7 @@ impl BlockHeader {
 
         let solution = Vector::read(&mut reader, |r| r.read_u8())?;
 
-        let fat_pointer_to_bft_block = bft::FatPointerToBftBlock::zcash_deserialize(&mut reader)?;
+        let fat_pointer_to_tfc = bft::FatPointerToTFC::zcash_deserialize(&mut reader)?;
 
         Ok(BlockHeaderData {
             version,
@@ -222,7 +222,7 @@ impl BlockHeader {
             bits,
             nonce,
             solution,
-            fat_pointer_to_bft_block,
+            fat_pointer_to_tfc,
         })
     }
 
@@ -245,7 +245,7 @@ impl BlockHeader {
 
     pub fn write_data<W: Write>(data: &BlockHeaderData, mut writer: W) -> io::Result<()> {
         Self::write_data_without_fat_pointer(data, &mut writer)?;
-        data.fat_pointer_to_bft_block.zcash_serialize(writer)?;
+        data.fat_pointer_to_tfc.zcash_serialize(writer)?;
 
         Ok(())
     }

@@ -702,6 +702,71 @@ async fn non_finalized_state_writes_blocks_to_and_restores_blocks_from_backup_ca
     );
 }
 
+/// A block two chains share is backed up once: a backup already up to date is not written again.
+/// Each chain holds the blocks below where it forks, and the backup wrote a shared block again for
+/// every chain after the first, so a restarted node with side chains rewrote, and synced, its whole
+/// shared chain at every commit.
+#[cfg(unix)]
+#[test]
+fn backup_writes_a_block_two_chains_share_once() {
+    use std::os::unix::fs::MetadataExt;
+
+    use super::super::backup::{list_backup_dir_entries, update_non_finalized_state_backup};
+
+    let network = Network::Mainnet;
+    let finalized_state = FinalizedState::new(
+        &Config::ephemeral(),
+        &network,
+        #[cfg(feature = "elasticsearch")]
+        false,
+    )
+    .expect("opening an ephemeral database should succeed");
+    let backup_dir = tempfile::tempdir().expect("temporary directory is created successfully");
+    let backup_dir = backup_dir.path();
+
+    // Its children are at no activation height, so they need no commitment of their own.
+    let height = NetworkUpgrade::Blossom.activation_height(&network).unwrap().0;
+    let parent = Arc::new(
+        network
+            .block_map()
+            .get(&height)
+            .expect("test vector exists")
+            .zcash_deserialize_into::<Block>()
+            .expect("block is structurally valid"),
+    );
+    let mut state = NonFinalizedState::new(&network, Default::default());
+    state
+        .commit_new_chain(parent.clone().prepare(), &finalized_state.db)
+        .expect("committing the test block should succeed");
+    for work in [1, 2] {
+        state
+            .commit_block(parent.make_fake_child().set_work(work).prepare(), &finalized_state.db)
+            .expect("committing a child of the test block should succeed");
+    }
+    assert_eq!(state.chain_count(), 2, "the two children are two chains sharing their parent");
+
+    let backup = |state: &NonFinalizedState| {
+        update_non_finalized_state_backup(backup_dir, state, list_backup_dir_entries(backup_dir).collect())
+    };
+    let files = || {
+        let mut files: Vec<(std::path::PathBuf, u64)> = std::fs::read_dir(backup_dir)
+            .expect("the backup directory reads")
+            .map(|entry| entry.expect("a backup entry reads").path())
+            .map(|path| {
+                let inode = std::fs::metadata(&path).expect("a backup file has metadata").ino();
+                (path, inode)
+            })
+            .collect();
+        files.sort();
+        files
+    };
+    assert!(backup(&state), "the first backup writes every block");
+    let written = files();
+    assert_eq!(written.len(), 3, "the parent and both children are backed up");
+    assert!(backup(&state), "the second backup succeeds");
+    assert_eq!(files(), written, "an up-to-date backup writes no block again");
+}
+
 /// Regression test for
 /// [GHSA-2gf8-q9rr-jq3h](https://github.com/ZcashFoundation/zebra/security/advisories/GHSA-2gf8-q9rr-jq3h).
 ///

@@ -145,7 +145,7 @@ pub fn difficulty_is_valid(
     Ok(())
 }
 
-/// Returns `Ok(())` if the header's version is the kind `height` allows. From FeaturenetUpgrade4
+/// Returns `Ok(())` if the header's version is the kind `height` allows. From FeaturenetUpgrade5
 /// the block hash must omit the fat pointer (version 7 and up), and before it must cover it.
 pub fn version_is_valid(
     header: &Header,
@@ -180,7 +180,7 @@ pub fn equihash_solution_is_valid(header: &Header) -> Result<(), equihash::Error
 /// every height.
 pub fn fat_pointer_fits_active_roster(header: &Header, network: &Network, hash: &Hash) -> Result<(), BlockError> {
     let params = network.crosslink_parameters();
-    let fat_pointer = &header.fat_pointer_to_bft_block;
+    let fat_pointer = &header.fat_pointer_to_tfc;
     if fat_pointer.fits_active_roster(&params) {
         Ok(())
     } else {

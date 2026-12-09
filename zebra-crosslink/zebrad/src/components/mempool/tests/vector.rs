@@ -101,6 +101,7 @@ fn stale_branch_id_at_max_nu6_3_height_has_no_mempool_score() {
             featurenet_upgrade_2: None,
             featurenet_upgrade_3: None,
             featurenet_upgrade_4: None,
+            featurenet_upgrade_5: None,
             nu7: None,
         })
         .expect("activation heights at Height::MAX are valid")
@@ -712,42 +713,11 @@ async fn mempool_cancel_mined() -> Result<(), Report> {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn mempool_cancel_downloads_after_network_upgrade() -> Result<(), Report> {
-    // Use a configured Testnet where a network upgrade activates at height 2.
-    //
-    // The mempool resets (and cancels pending downloads) when the chain tip reaches the block
-    // *before* a network upgrade activation height, because that next height is what the next
-    // block is verified against (see `ChainTipChange::action`). So committing the block at
-    // height 1, whose next height (2) is the Overwinter activation height, triggers a
-    // network-upgrade reset that must cancel all pending transaction downloads.
-    //
-    // We can't use Mainnet here: the only activation height reachable with the available block
-    // vectors is `BeforeOverwinter` (height 1), whose reset fires at the genesis block (height
-    // 0). That reset is consumed while enabling the mempool, so it can't cancel a later download.
-    let network = ParametersBuilder::default()
-        .with_activation_heights(ConfiguredActivationHeights {
-            before_overwinter: Some(1),
-            overwinter: Some(2),
-            sapling: Some(3),
-            blossom: Some(4),
-            heartwood: Some(5),
-            canopy: Some(6),
-            nu5: Some(7),
-            nu6: Some(8),
-            nu6_1: Some(9),
-            nu6_2: Some(10),
-            nu6_3: Some(11),
-            featurenet_upgrade_1: None,
-            featurenet_upgrade_2: None,
-            featurenet_upgrade_3: None,
-            featurenet_upgrade_4: None,
-            nu7: Some(12),
-        })
-        .expect("activation heights are valid")
-        .extend_funding_streams()
-        .to_network()
-        .expect("configured network is valid");
+    // Committing block 1 triggers a network-upgrade reset that must cancel all pending
+    // transaction downloads: see `testnet_resetting_at_block_1`.
+    let network = testnet_resetting_at_block_1();
 
-    let _genesis_block: Arc<Block> = zebra_test::vectors::BLOCK_TESTNET_GENESIS_BYTES
+    let genesis_block: Arc<Block> = zebra_test::vectors::BLOCK_TESTNET_GENESIS_BYTES
         .zcash_deserialize_into()
         .unwrap();
     let block1: Arc<Block> = zebra_test::vectors::BLOCK_TESTNET_1_BYTES
@@ -768,7 +738,14 @@ async fn mempool_cancel_downloads_after_network_upgrade() -> Result<(), Report> 
         mut recent_syncs,
         _mempool_transaction_receiver,
         mut block_writer,
-    ) = setup(&network, u64::MAX, true).await;
+    ) = setup(&network, u64::MAX, false).await;
+
+    // Testnet's genesis, which the Testnet blocks below extend; setup would commit Mainnet's.
+    block_writer.commit_genesis(genesis_block.clone()).unwrap();
+    chain_tip_change
+        .wait_for_tip_change()
+        .await
+        .expect("unexpected chain tip update failure");
 
     // Enable the mempool
     mempool.enable(&mut recent_syncs).await;
@@ -866,6 +843,7 @@ async fn mempool_reset_keeps_active_state_when_sync_status_falls_behind() -> Res
             featurenet_upgrade_2: None,
             featurenet_upgrade_3: None,
             featurenet_upgrade_4: None,
+            featurenet_upgrade_5: None,
             nu7: Some(12),
         })
         .expect("activation heights are valid")
@@ -888,24 +866,17 @@ async fn mempool_reset_keeps_active_state_when_sync_status_falls_behind() -> Res
     let (
         mut mempool,
         mut peer_set,
-        mut state_service,
+        _state_service,
         mut chain_tip_change,
         _tx_verifier,
         mut recent_syncs,
         _mempool_transaction_receiver,
-        _block_writer,
+        mut block_writer,
 ) = setup(&network, u64::MAX, false).await;
 
-    // Commit the genesis block so the mempool can be enabled.
-    state_service
-        .ready()
-        .await
-        .unwrap()
-        .call(zebra_state::Request::CommitCheckpointVerifiedBlock(
-            genesis_block.clone().into(),
-        ))
-        .await
-        .unwrap();
+    // Commit the genesis block so the mempool can be enabled. Blocks are committed through the
+    // block writer, as new_network commits them: the state service refuses commit requests.
+    block_writer.commit_genesis(genesis_block.clone()).unwrap();
     chain_tip_change
         .wait_for_tip_change()
         .await
@@ -947,15 +918,7 @@ async fn mempool_reset_keeps_active_state_when_sync_status_falls_behind() -> Res
 
     // Push block 1 to the state. Its next height (2) is the Overwinter
     // activation height, so this triggers a network-upgrade reset.
-    state_service
-        .ready()
-        .await
-        .unwrap()
-        .call(zebra_state::Request::CommitCheckpointVerifiedBlock(
-            block1.clone().into(),
-        ))
-        .await
-        .unwrap();
+    block_writer.commit_checkpoint_verified(block1.clone().into()).unwrap();
 
     // Wait for the chain tip update.
     if let Err(timeout_error) = timeout(
@@ -1173,18 +1136,19 @@ async fn mempool_failed_download_is_not_rejected() -> Result<(), Report> {
 /// during verification.
 #[tokio::test(flavor = "multi_thread")]
 async fn mempool_reverifies_after_tip_change() -> Result<(), Report> {
-    let network = Network::Mainnet;
+    // Committing block 1 must reset the mempool: see `testnet_resetting_at_block_1`.
+    let network = testnet_resetting_at_block_1();
 
-    let block1: Arc<Block> = zebra_test::vectors::BLOCK_MAINNET_1_BYTES
+    let genesis_block: Arc<Block> = zebra_test::vectors::BLOCK_TESTNET_GENESIS_BYTES
         .zcash_deserialize_into()
         .unwrap();
-    let block2: Arc<Block> = zebra_test::vectors::BLOCK_MAINNET_2_BYTES
+    let block1: Arc<Block> = zebra_test::vectors::BLOCK_TESTNET_1_BYTES
         .zcash_deserialize_into()
         .unwrap();
-    let _block3: Arc<Block> = zebra_test::vectors::BLOCK_MAINNET_3_BYTES
+    let block2: Arc<Block> = zebra_test::vectors::BLOCK_TESTNET_2_BYTES
         .zcash_deserialize_into()
         .unwrap();
-    let block4: Arc<Block> = zebra_test::vectors::BLOCK_MAINNET_4_BYTES
+    let block4: Arc<Block> = zebra_test::vectors::BLOCK_TESTNET_4_BYTES
         .zcash_deserialize_into()
         .unwrap();
 
@@ -1197,7 +1161,14 @@ async fn mempool_reverifies_after_tip_change() -> Result<(), Report> {
         mut recent_syncs,
         _mempool_transaction_receiver,
         mut block_writer,
-    ) = setup(&network, u64::MAX, true).await;
+    ) = setup(&network, u64::MAX, false).await;
+
+    // Testnet's genesis, which the Testnet blocks below extend; setup would commit Mainnet's.
+    block_writer.commit_genesis(genesis_block.clone()).unwrap();
+    chain_tip_change
+        .wait_for_tip_change()
+        .await
+        .expect("unexpected chain tip update failure");
 
     // Enable the mempool
     mempool.enable(&mut recent_syncs).await;
@@ -2082,6 +2053,45 @@ fn pick_transaction_with_prevout(network: &Network) -> VerifiedUnminedTx {
         .expect("missing non-coinbase transaction")
 }
 
+/// A configured Testnet where a network upgrade activates at height 2, built on the Testnet
+/// block vectors.
+///
+/// The mempool resets (and cancels pending downloads) when the chain tip reaches the block
+/// *before* a network upgrade activation height, because that next height is what the next
+/// block is verified against (see `ChainTipChange::action`). So committing the block at
+/// height 1, whose next height (2) is the Overwinter activation height, triggers a
+/// network-upgrade reset.
+///
+/// We can't use Mainnet here: the only activation height reachable with the available block
+/// vectors is `BeforeOverwinter` (height 1), whose reset fires at the genesis block (height
+/// 0). That reset is consumed while enabling the mempool, so it can't reset a later download.
+fn testnet_resetting_at_block_1() -> Network {
+    ParametersBuilder::default()
+        .with_activation_heights(ConfiguredActivationHeights {
+            before_overwinter: Some(1),
+            overwinter: Some(2),
+            sapling: Some(3),
+            blossom: Some(4),
+            heartwood: Some(5),
+            canopy: Some(6),
+            nu5: Some(7),
+            nu6: Some(8),
+            nu6_1: Some(9),
+            nu6_2: Some(10),
+            nu6_3: Some(11),
+            featurenet_upgrade_1: None,
+            featurenet_upgrade_2: None,
+            featurenet_upgrade_3: None,
+            featurenet_upgrade_4: None,
+            featurenet_upgrade_5: None,
+            nu7: Some(12),
+        })
+        .expect("activation heights are valid")
+        .extend_funding_streams()
+        .to_network()
+        .expect("configured network is valid")
+}
+
 /// Create a new [`Mempool`] instance using mocked services.
 async fn setup(
     network: &Network,
@@ -2789,6 +2799,7 @@ async fn transaction_verified_again_after_a_reset_keeps_out_conflicts() -> Resul
             featurenet_upgrade_2: None,
             featurenet_upgrade_3: None,
             featurenet_upgrade_4: None,
+            featurenet_upgrade_5: None,
             nu7: Some(12),
         })
         .expect("activation heights are valid")

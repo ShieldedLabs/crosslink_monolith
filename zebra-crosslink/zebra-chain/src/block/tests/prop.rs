@@ -115,9 +115,9 @@ proptest! {
         }));
         let mut header = header;
         header.version = version;
-        header.fat_pointer_to_bft_block = pointer;
+        header.fat_pointer_to_tfc = pointer;
         let mut moved = header.clone();
-        moved.fat_pointer_to_bft_block = other_pointer;
+        moved.fat_pointer_to_tfc = other_pointer;
 
         let mut prefix = Vec::new();
         header.zcash_serialize_without_fat_pointer(&mut prefix)?;
@@ -151,7 +151,7 @@ proptest! {
     #[test]
     fn block_hash_omits_the_fat_pointer_from_version_7(
         header in any::<Header>(),
-        version in 5u32..0x1_0000,
+        version in prop_oneof![5u32..7, Just(7u32), 8u32..0x1_0000],
         pointer in any_fat_pointer(),
         other_pointer in any_fat_pointer(),
     ) {
@@ -159,15 +159,15 @@ proptest! {
 
         let mut header = header;
         header.version = version;
-        header.fat_pointer_to_bft_block = pointer;
+        header.fat_pointer_to_tfc = pointer;
         let mut swapped = header.clone();
-        swapped.fat_pointer_to_bft_block = other_pointer;
+        swapped.fat_pointer_to_tfc = other_pointer;
 
         prop_assert_eq!(header.hash_omits_fat_pointer(), version >= 7);
         if version >= 7 {
             prop_assert_eq!(header.hash(), header.hash_without_fat_pointer());
             prop_assert_eq!(header.hash(), swapped.hash());
-        } else if header.fat_pointer_to_bft_block != swapped.fat_pointer_to_bft_block {
+        } else if header.fat_pointer_to_tfc != swapped.fat_pointer_to_tfc {
             prop_assert_ne!(header.hash(), swapped.hash());
         }
 
@@ -178,18 +178,19 @@ proptest! {
     }
 
     /// A version is allowed at a height when its hash omits the fat pointer from
-    /// FeaturenetUpgrade4 and covers it before. Templates use version 7 from the upgrade.
+    /// FeaturenetUpgrade5 and covers it before. Templates use version 7 from the upgrade.
     #[test]
-    fn header_version_follows_featurenet_upgrade_4(
+    fn header_version_follows_featurenet_upgrade_5(
         header in any::<Header>(),
-        version in 4u32..0x1_0000,
+        version in prop_oneof![4u32..7, Just(7u32), 8u32..0x1_0000],
         height in 0u32..20,
     ) {
         let _init_guard = zebra_test::init();
 
         let network = Network::new_regtest(RegtestParameters::from(ConfiguredActivationHeights {
             nu5: Some(1),
-            featurenet_upgrade_4: Some(10),
+            featurenet_upgrade_4: Some(5),
+            featurenet_upgrade_5: Some(10),
             ..Default::default()
         }));
         let mut header = header;

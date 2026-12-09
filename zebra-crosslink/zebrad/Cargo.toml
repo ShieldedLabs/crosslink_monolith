@@ -66,6 +66,12 @@ path = "tests/main.rs"
 name = "crosslink"
 path = "tests/crosslink.rs"
 
+# Offline scan of a state copy's BFT history against FeaturenetUpgrade2's rules (#305). Ignored
+# unless CROSSLINK_SCAN_CACHE_DIR names the copy.
+[[test]]
+name = "bft_history_scan"
+path = "tests/bft_history_scan.rs"
+
 [features]
 
 # In release builds, don't compile debug logging code, to improve performance.
@@ -79,7 +85,7 @@ ape = ["dep:cosmo-build"]
 
 
 # Default features for official ZF binary release builds
-default = ["default-release-binaries", "internal-miner"]
+default = ["release_max_level_info", "progress-bar", "internal-miner"]
 
 # Production features that activate extra dependencies, or extra features in dependencies
 
@@ -307,6 +313,9 @@ derive-new.workspace = true
 # poll(2) selector there (build.rs), since cosmopolitan has no epoll/eventfd.
 [target.'cfg(cosmo)'.dependencies]
 cosmo-compat = "9"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Threading"] }
 
 [build-dependencies]
 vergen-git2 = { workspace = true, features = ["cargo", "rustc"] }

@@ -9,6 +9,7 @@ Everything outstanding on the BFT engine (`tenderlink/src/lib.rs`) and its trans
 | 2 | Gossip by HAVE bitmaps under a per-peer byte budget, replacing the resend storm | committed; fuzz tests pass; not measured on a network |
 | 3 | Receive-side overload and backpressure | hard cap and duplicate skip shipped; the rest waits on a measurement |
 | 4 | Line 28 checks the cited round | fixed and deployed (`b150bec0`); expert review not recorded |
+| 5 | Validity, `Indeterminate`, and a vote check that differs between nodes | open (#521; #315 with PR #346 unmerged) |
 
 ## 1. An out-of-range proposal chunk index crashes the receiver
 
@@ -297,3 +298,50 @@ Lines 36 and 49 are value-bound once a full valid proposal is present: the first
 other-value votes, later ones are rejected, and a second proposal value is a fault. A restart that
 forgets a node's lock and signed votes breaks the locked-honest-node assumption for every Tendermint
 rule, not only this one; the amnesiac-proposer flush is that known limitation.
+
+## 5. Validity and `Indeterminate`
+
+Issue #521 sets out Tendermint's rules, what each of its guarantees rests on, and how tenderlink
+answers `valid()`. In short:
+
+### What Tendermint needs from `valid()`
+
+- **Agreement never reads it.** A rule that only turns a vote for a value into a nil vote, or makes
+  a vote later, keeps agreement. A rule that releases a lock without a later 2f+1, or precommits a
+  value without locking it, breaks it.
+- **Termination needs every honest node to accept an honest proposer's value** within the round's
+  timeouts after GST. Since Crosslink validity reads PoW blocks, that adds an assumption the paper
+  does not need: every block validation reads reaches every honest node within a bound after GST,
+  as the Gossip property says of messages. Fetching `MISSING_POW_BLOCKS` is what meets it.
+
+### How tenderlink answers it
+
+`RoundData::proposal_is_valid` keeps the validate closure's `Pass` or `Fail` for the round, and asks
+again every tick while the answer is `Indeterminate`, which the host gives while it lacks a block
+validation reads (`needs_pow_block` in `new_network/bft.rs`). Lines 22 and 28 prevote nil on
+`Indeterminate` as on `Fail`. Lines 36 and 49 wait for `Pass`, so a node that prevoted nil for want
+of the block still precommits and decides once it arrives. `store_decision` parks a decision on
+`Indeterminate`, since the next roster is the stake at the snapshot.
+
+`check_and_incorporate_msg` also returns `Indeterminate`, with another meaning: a value vote stored
+before any chunk of the round's proposal. Only tests read that return value.
+
+### Open
+
+- **Wait rather than prevote nil.** The paper's nearest model of `Indeterminate` is a proposal not
+  yet received: the node waits at line 22 or 28, and the propose timeout prevotes nil if the
+  proposal never comes. Tenderlink prevotes nil at once, so a block arriving just after its proposal
+  costs that node's prevote. Waiting keeps agreement; its effect on decision time is unmeasured.
+- **Line 49's `valid(v)`** follows from line 36 with at most f faulty, since 2f+1 precommits include
+  f+1 honest nodes that checked it. Dropping it saves little: `store_decision` still parks until the
+  snapshot block arrives.
+- **A vote check that differs between nodes (#315, PR #346).** Whether a snapshot is on a node's
+  best chain differs between honest nodes, so it cannot be part of validity: line 49 would stop on
+  nodes on the other branch, and a `Pass` kept from before a reorg would let the precommit after it
+  through. As a separate check asked before each prevote and precommit, it keeps agreement but not
+  termination. A node locked on `v` whose snapshot leaves its best chain prevotes nil for the rest of
+  the height and can move its lock only to a value the other nodes alone carry past two thirds. Once
+  its stake plus the stake of silent nodes reaches one third, the height cannot decide while the
+  snapshot stays off its best chain. PR #346 tests the check with hand-written cases only.
+  `gossip_lets_the_state_machine_decide_heights`, with each node's check flipping at random, would
+  test agreement throughout and a decision once the checks agree.

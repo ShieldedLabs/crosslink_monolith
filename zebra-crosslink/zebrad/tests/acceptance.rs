@@ -156,7 +156,7 @@ use zcash_keys::address::Address;
 use zebra_chain::{
     block::{
         self, genesis::regtest_genesis_block, ChainHistoryBlockTxAuthCommitmentHash, CommandBuf,
-        FatPointerToBftBlock, Height,
+        FatPointerToTFC, Height,
     },
     parameters::{
         testnet::ConfiguredActivationHeights,
@@ -3534,7 +3534,7 @@ async fn nu6_funding_streams_and_coinbase_balance() -> Result<()> {
         block_template.height(),
         block_template.max_time(),
         block_template.submit_old(),
-        FatPointerToBftBlock::null(),
+        FatPointerToTFC::null(),
         CommandBuf::empty(),
     );
 
@@ -3594,7 +3594,7 @@ async fn nu6_funding_streams_and_coinbase_balance() -> Result<()> {
         block_template.height(),
         block_template.max_time(),
         block_template.submit_old(),
-        FatPointerToBftBlock::null(),
+        FatPointerToTFC::null(),
         CommandBuf::empty(),
     );
 

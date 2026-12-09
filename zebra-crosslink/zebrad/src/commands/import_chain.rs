@@ -15,11 +15,12 @@ use crate::{commands::StartCmd, config::ZebradConfig, prelude::APPLICATION};
 /// default one beside the configured one named for the file, and the command refuses a
 /// directory that already holds anything. Every block in the file goes through the node's normal
 /// admission paths, so the state comes out as a node following that chain would have built it.
-/// The node keeps running afterwards.
+/// The node keeps running afterwards, unless `--exit` stops it with a status that says how the
+/// import went.
 ///
-/// A new state directory is a new node: its `secret.seed`, and with it the node's network
-/// identity, wallet and default finalizer key, is generated fresh. `--keep-identity` carries the
-/// configured node's over instead, and refuses while that node is running.
+/// An import requires an unused `--seed-file` outside the chain cache. Its wallet and default
+/// finalizer key are new unless `--keep-identity` copies the configured node's seed instead.
+/// Transport identity remains controlled by `state.network_identity_seed_string`.
 #[derive(Command, Debug, Default, Parser)]
 pub struct ImportChainCmd {
     /// The file to load.
@@ -34,6 +35,10 @@ pub struct ImportChainCmd {
                 [default: beside the configured one, named for the file]"
     )]
     cache_dir: Option<PathBuf>,
+
+    /// Durable seed path for the imported node, outside both state directories.
+    #[clap(long, help = "unused absolute seed path outside the chain cache; required for this separate node")]
+    seed_file: PathBuf,
 
     /// Skip the PoW blocks' proof, signature and script checks.
     #[clap(
@@ -55,12 +60,21 @@ pub struct ImportChainCmd {
     /// Run as the configured node.
     #[clap(
         long,
-        help = "run as the configured node: copy its secret.seed, and with it its network identity, \
-                wallet and default finalizer key, into the new state. Refused while the configured \
-                node is running, since two nodes with one seed vote as the same finalizer \
-                [default: a new node, with a fresh secret.seed]"
+        help = "copy the configured node's durable seed to --seed-file, preserving its wallet \
+                and finalizer identity. Stop the configured node first and never run both \
+                finalizers at once. Migrate a legacy seed before importing \
+                [default: generate a fresh seed for the imported node]"
     )]
     keep_identity: bool,
+
+    /// Stop the node when the import finishes.
+    #[clap(
+        long,
+        help = "stop the node when the import finishes, exiting with status 0 if every \
+                instruction did what the file expects and 1 if not or the file could not be \
+                loaded [default: keep the node running]"
+    )]
+    exit: bool,
 
     /// Keep the configured peers and internal miner.
     #[clap(
@@ -72,30 +86,13 @@ pub struct ImportChainCmd {
 }
 
 /// The configured state, as it was before `override_config` pointed the node at the new one.
-static CONFIGURED_STATE: OnceLock<(zebra_state::Config, zebra_chain::parameters::Network)> = OnceLock::new();
-
-/// The seed file a node keeps in its state directory.
-const SECRET_SEED_FILE: &str = "secret.seed";
+static CONFIGURED_NODE: OnceLock<ZebradConfig> = OnceLock::new();
 
 impl ImportChainCmd {
-    /// Copies the configured node's `secret.seed` into `target`, or says why it cannot.
+    /// Copies the configured node's durable seed into `target`, or says why it cannot.
     fn keep_identity(&self, target: &Path) -> Result<(), String> {
-        let (configured, network) = CONFIGURED_STATE.get().expect("override_config runs before run");
-        let seed = configured.cache_dir.join(SECRET_SEED_FILE);
-        if !seed.is_file() {
-            return Err(format!("{} does not exist, so the configured node has no identity to keep", seed.display()));
-        }
-        if configured.state_database_in_use(network) {
-            return Err(format!(
-                "the configured node's state at {} is in use. Stop that node first: two nodes with one \
-                 secret.seed vote as the same finalizer",
-                configured.cache_dir.display(),
-            ));
-        }
-        std::fs::create_dir_all(target).map_err(|err| format!("could not create {}: {err}", target.display()))?;
-        std::fs::copy(&seed, target.join(SECRET_SEED_FILE))
-            .map_err(|err| format!("could not copy {} into {}: {err}", seed.display(), target.display()))?;
-        Ok(())
+        let configured = CONFIGURED_NODE.get().expect("override_config runs before run");
+        crate::seed::copy_for_import(configured, target).map_err(|err| format!("{err:#}"))
     }
 
     /// The state directory the import builds, given the configured one.
@@ -116,7 +113,22 @@ impl Runnable for ImportChainCmd {
     #[allow(clippy::print_stderr)]
     fn run(&self) {
         // `override_config` has already pointed the state at the target.
-        let target = APPLICATION.config().state.cache_dir.clone();
+        let config = APPLICATION.config();
+        let target = config.state.cache_dir.clone();
+        let seed = match crate::seed::path(&config) {
+            Ok(path) => path,
+            Err(err) => { eprintln!("import-chain: {err:#}"); std::process::exit(2); }
+        };
+        let mut source_config = CONFIGURED_NODE.get().expect("override_config runs before run").clone();
+        source_config.crosslink.seed_file = Some(seed.clone());
+        if let Err(err) = crate::seed::path(&source_config) {
+            eprintln!("import-chain: {err:#}");
+            std::process::exit(2);
+        }
+        if !matches!(std::fs::symlink_metadata(&seed), Err(err) if err.kind() == std::io::ErrorKind::NotFound) {
+            eprintln!("import-chain: seed destination {} must be absent and accessible", seed.display());
+            std::process::exit(2);
+        }
         let occupied =
             std::fs::read_dir(&target).map_or(false, |mut entries| entries.next().is_some());
         if occupied {
@@ -129,7 +141,7 @@ impl Runnable for ImportChainCmd {
             std::process::exit(2);
         }
         if self.keep_identity {
-            if let Err(why) = self.keep_identity(&target) {
+            if let Err(why) = self.keep_identity(&seed) {
                 eprintln!("import-chain: --keep-identity: {why}.");
                 std::process::exit(2);
             }
@@ -142,6 +154,7 @@ impl Runnable for ImportChainCmd {
                 path: self.input.clone(),
                 trusted: self.trusted,
                 height: self.height,
+                exit: self.exit,
             });
         StartCmd::default().run();
     }
@@ -150,8 +163,12 @@ impl Runnable for ImportChainCmd {
 impl config::Override<ZebradConfig> for ImportChainCmd {
     fn override_config(&self, config: ZebradConfig) -> Result<ZebradConfig, FrameworkError> {
         let mut config = StartCmd::default().override_config(config)?;
-        let _ = CONFIGURED_STATE.set((config.state.clone(), config.network.network.clone()));
+        let _ = CONFIGURED_NODE.set(config.clone());
         config.state.cache_dir = self.target(&config.state.cache_dir);
+        config.crosslink.seed_file = Some(self.seed_file.clone());
+        if !self.keep_identity {
+            config.crosslink.explicit_bft_key_secret = None;
+        }
         // A cookie written where the configured node keeps its own would lock out that node's
         // RPC clients.
         config.rpc.cookie_dir = config.state.cache_dir.clone();

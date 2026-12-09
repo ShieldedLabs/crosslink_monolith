@@ -917,7 +917,8 @@ impl<P, U> Builder<P, U> {
                 | BranchId::FeaturenetUpgrade1
                 | BranchId::FeaturenetUpgrade2
                 | BranchId::FeaturenetUpgrade3
-                | BranchId::FeaturenetUpgrade4 => true,
+                | BranchId::FeaturenetUpgrade4
+                | BranchId::FeaturenetUpgrade5 => true,
                 #[cfg(zcash_unstable = "nu7")]
                 BranchId::Nu7 => true,
                 _ => false,
@@ -1654,7 +1655,7 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
             let Some(signing_key) = staking_signing_key else {
                 return Err(Error::StakingSigningKeyNotAvailable);
             };
-            action.set_signature(signing_key.sign(shielded_sig_commitment.as_ref()).to_bytes());
+            action.set_signature(crate::bft::BondSignature(signing_key.sign(shielded_sig_commitment.as_ref()).to_bytes()));
         }
 
         let sapling_asks = sapling_extsks

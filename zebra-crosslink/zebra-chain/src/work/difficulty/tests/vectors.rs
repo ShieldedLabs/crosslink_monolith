@@ -409,6 +409,10 @@ fn testnet_minimum_difficulty() -> Result<(), Report> {
         /// SPANDOC: Do minimum difficulty checks for testnet block {?height}
         if MINIMUM_DIFFICULTY_HEIGHTS.contains(&height) {
             check_testnet_minimum_difficulty_block(height)?;
+        } else if exempt_only_under_crosslink_spacing(height) {
+            // Crosslink's 25-second post-Blossom spacing makes the minimum difficulty gap 150
+            // seconds where Zcash's is 450, so this block, which Zcash did not exempt, may be at
+            // the minimum difficulty here: allowed, not required.
         } else {
             assert!(check_testnet_minimum_difficulty_block(height).is_err(),
                    "all testnet minimum difficulty block test vectors must be tested by the unit tests. Hint: add the failing block to MINIMUM_DIFFICULTY_HEIGHTS");
@@ -416,6 +420,58 @@ fn testnet_minimum_difficulty() -> Result<(), Report> {
     }
 
     Ok(())
+}
+
+/// Zcash's Testnet, whose blocks the Testnet vectors are, with its own upgrade schedule. The
+/// Crosslink Testnet activates every upgrade through NU6.3 at height 1 and schedules
+/// FeaturenetUpgrade2, after which no block is exempt from the minimum difficulty rule: under it
+/// a pre-Blossom vector gets Blossom's shorter spacing, so blocks Zcash did not mine at the minimum
+/// difficulty would pass the gap check here.
+fn zcash_testnet() -> Network {
+    use crate::parameters::{constants::activation_heights::testnet as zcash, testnet};
+
+    let heights = testnet::ConfiguredActivationHeights {
+        before_overwinter: Some(zcash::BEFORE_OVERWINTER.0),
+        overwinter: Some(zcash::OVERWINTER.0),
+        sapling: Some(zcash::SAPLING.0),
+        blossom: Some(zcash::BLOSSOM.0),
+        heartwood: Some(zcash::HEARTWOOD.0),
+        canopy: Some(zcash::CANOPY.0),
+        nu5: Some(zcash::NU5.0),
+        nu6: Some(zcash::NU6.0),
+        nu6_1: Some(zcash::NU6_1.0),
+        nu6_2: Some(zcash::NU6_2.0),
+        nu6_3: Some(zcash::NU6_3.0),
+        ..Default::default()
+    };
+    testnet::Parameters::build()
+        .with_activation_heights(heights)
+        .expect("valid activation heights")
+        .to_network()
+        .expect("valid parameters")
+}
+
+/// Whether the Testnet vector at `height` has a time gap long enough for a minimum difficulty block
+/// under Crosslink's target spacing but not under Zcash's: 6 times 150 seconds before Blossom and 6
+/// times 75 from it.
+fn exempt_only_under_crosslink_spacing(height: block::Height) -> bool {
+    use crate::parameters::constants::activation_heights::testnet as zcash;
+
+    let (Some(block), Some(previous)) = (
+        zebra_test::vectors::TESTNET_BLOCKS.get(&height.0),
+        zebra_test::vectors::TESTNET_BLOCKS.get(&height.0.wrapping_sub(1)),
+    ) else {
+        return false;
+    };
+    let block = Block::zcash_deserialize(&block[..]).expect("block test vector should deserialize");
+    let previous = Block::zcash_deserialize(&previous[..]).expect("block test vector should deserialize");
+    let gap = block.header.time.signed_duration_since(previous.header.time);
+    let Some(crosslink_gap) = NetworkUpgrade::minimum_difficulty_spacing_for_height(&zcash_testnet(), height) else {
+        return false;
+    };
+    let zcash_spacing_seconds = if height < zcash::BLOSSOM { 150 } else { 75 };
+    let zcash_gap = chrono::Duration::seconds(6 * zcash_spacing_seconds);
+    gap > crosslink_gap && gap <= zcash_gap
 }
 
 /// Check that the testnet block at `height` is a testnet minimum difficulty
@@ -457,7 +513,7 @@ fn check_testnet_minimum_difficulty_block(height: block::Height) -> Result<(), R
         // https://zips.z.cash/zip-0205#change-to-difficulty-adjustment-on-testnet
         // https://zips.z.cash/zip-0208#minimum-difficulty-blocks-on-testnet
         match NetworkUpgrade::minimum_difficulty_spacing_for_height(
-            &Network::new_default_testnet(),
+            &zcash_testnet(),
             height,
         ) {
             None => Err(eyre!("the minimum difficulty rule is not active"))?,

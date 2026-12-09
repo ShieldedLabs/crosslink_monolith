@@ -113,7 +113,7 @@ jobs:
           END=$(( START + FUZZ_SEEDS_PER_RUN ))
           echo "guided iterations $START..$END for ${FUZZ_SECS}s on $(nproc) workers, corpus of $(ls ~/crosslink-fuzz-corpus | wc -l)" | tee -a "$GITHUB_STEP_SUMMARY"
           # Findings from an earlier run on this build directory would be uploaded again.
-          rm -rf target/cov/tmp/crosslink-fuzz
+          rm -rf target/cov/x86_64-unknown-linux-gnu/tmp/crosslink-fuzz
           # The step shell stops at the first failing command, so the campaign's status is caught
           # rather than left to stop it before the summary.
           set -o pipefail
@@ -132,6 +132,17 @@ jobs:
             echo '### Findings'
             grep -aE '^fuzz (seed|guided)-[^ ]+: .*(Fail|Hang)\(' fuzz.log || echo 'none in the campaign log (the suite or the build failed)'
           } >> "$GITHUB_STEP_SUMMARY"
+          # Each finding's input, base64, in the log too: the artifact cannot always be downloaded
+          # (the account's artifact egress runs out), and the log can. Wrapped at 76 columns: the
+          # log drops a line as long as one whole input's. Replay one by joining the lines between
+          # the group's markers, base64 -d > input.zeccltf, then
+          # CROSSLINK_FUZZ_FILE=input.zeccltf crosslink_fuzz_one.
+          for input in target/cov/x86_64-unknown-linux-gnu/tmp/crosslink-fuzz/*.zeccltf; do
+            [ -e "$input" ] || continue
+            echo "::group::finding input $(basename "$input") ($(wc -c < "$input") bytes, base64)"
+            base64 -w 76 "$input"
+            echo "::endgroup::"
+          done
 
       - name: Upload findings
         if: failure()
@@ -139,7 +150,7 @@ jobs:
         with:
           name: crosslink-fuzz-findings-${{ github.run_number }}
           path: |
-            zebra-crosslink/target/cov/tmp/crosslink-fuzz
+            zebra-crosslink/target/cov/x86_64-unknown-linux-gnu/tmp/crosslink-fuzz
             zebra-crosslink/fuzz.log
           if-no-files-found: ignore
           retention-days: 30

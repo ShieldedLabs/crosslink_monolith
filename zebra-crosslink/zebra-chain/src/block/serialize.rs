@@ -97,7 +97,7 @@ impl ZcashSerialize for Header {
         self.zcash_serialize_without_fat_pointer(&mut writer)?;
 
         if self.logical_version() >= 5 {
-            self.fat_pointer_to_bft_block.zcash_serialize(&mut writer)?;
+            self.fat_pointer_to_tfc.zcash_serialize(&mut writer)?;
         }
         // if logical_version >= 6 {
         //     writer.write_all(&self.temp_command_buf.data)?;
@@ -132,11 +132,11 @@ impl ZcashDeserialize for Header {
             difficulty_threshold: CompactDifficulty(reader.read_u32::<LittleEndian>()?),
             nonce: reader.read_32_bytes()?.into(),
             solution: equihash::Solution::zcash_deserialize(&mut reader)?,
-            fat_pointer_to_bft_block: {
+            fat_pointer_to_tfc: {
                 if logical_version >= 5 {
-                    bft::FatPointerToBftBlock::zcash_deserialize(&mut reader)?
+                    bft::FatPointerToTFC::zcash_deserialize(&mut reader)?
                 } else {
-                    bft::FatPointerToBftBlock::null()
+                    bft::FatPointerToTFC::null()
                 }
             },
             // temp_command_buf: {

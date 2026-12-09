@@ -150,7 +150,7 @@ pub(crate) fn block_commitment_is_valid_for_chain_history(
         block::Commitment::ChainHistoryBlockTxAuthCommitment(_)
     );
     if pointer_cannot_be_bound
-        && block.header.fat_pointer_to_bft_block != block::FatPointerToBftBlock::null()
+        && block.header.fat_pointer_to_tfc != block::FatPointerToTFC::null()
     {
         return Err(ValidateContextError::InvalidBlockCommitment(
             CommitmentError::FatPointerWithoutCommitment,
@@ -229,7 +229,7 @@ pub(crate) fn block_commitment_is_valid_for_chain_history(
                 &block::fat_pointer_digest_at(
                     network,
                     height,
-                    &block.header.fat_pointer_to_bft_block,
+                    &block.header.fat_pointer_to_tfc,
                 ),
             );
 

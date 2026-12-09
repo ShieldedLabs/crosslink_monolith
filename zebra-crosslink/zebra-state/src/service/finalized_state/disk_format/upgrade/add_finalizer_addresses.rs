@@ -74,14 +74,16 @@ impl DiskFormatUpgrade for Upgrade {
         for (key, address) in db.all_finalizer_addresses() {
             check_cancelled(cancel_receiver)?;
 
-            if address.pub_key.0 != key {
+            if address.pub_key != key {
                 return Ok(Err(format!(
-                    "finalizer address for key {key:02x?} is keyed under the wrong public key"
+                    "finalizer address for key {} is keyed under the wrong public key",
+                    key
                 )));
             }
             if !address.verify() {
                 return Ok(Err(format!(
-                    "finalizer address for key {key:02x?} does not verify"
+                    "finalizer address for key {} does not verify",
+                    key
                 )));
             }
         }
@@ -101,15 +103,15 @@ fn check_cancelled(
 
 #[cfg(test)]
 mod tests {
-    use zcash_primitives::bft::{finalizer_key_from_seed, FinalizerAddress, TMSig};
+    use zcash_primitives::bft::{finalizer_key_from_node_secret, FinalizerAddress, PubKeyID, TMSig};
     use zebra_chain::parameters::Network;
 
     use crate::{service::finalized_state::FinalizedState, Config};
 
     use super::*;
 
-    fn address(seed: &[u8]) -> FinalizerAddress {
-        let (key, _) = finalizer_key_from_seed(seed);
+    fn address(secret: u8) -> FinalizerAddress {
+        let (key, _) = finalizer_key_from_node_secret(&[secret; 32]);
         FinalizerAddress::create(&key)
     }
 
@@ -128,8 +130,8 @@ mod tests {
         )
         .expect("opening an ephemeral database should succeed");
         let db = &state.db;
-        let (a, b) = (address(b"a"), address(b"b"));
-        let insert = |key: [u8; 32], address: FinalizerAddress| {
+        let (a, b) = (address(1), address(2));
+        let insert = |key: PubKeyID, address: FinalizerAddress| {
             db.finalizer_address_by_key_cf()
                 .new_batch_for_writing()
                 .zs_insert(&key, &address)
@@ -138,13 +140,13 @@ mod tests {
         };
 
         assert_eq!(validate(db), Ok(()));
-        insert(a.pub_key.0, a);
+        insert(a.pub_key, a);
         assert_eq!(validate(db), Ok(()));
 
-        insert(b.pub_key.0, FinalizerAddress { sig: TMSig([9; 64]), ..b });
+        insert(b.pub_key, FinalizerAddress { sig: TMSig([9; 64]), ..b });
         assert!(validate(db).unwrap_err().contains("does not verify"));
 
-        insert(b.pub_key.0, a);
+        insert(b.pub_key, a);
         assert!(validate(db).unwrap_err().contains("wrong public key"));
     }
 }

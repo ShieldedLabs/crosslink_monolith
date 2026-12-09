@@ -24,7 +24,8 @@ use tower::{
 use tracing::Instrument;
 
 use zcash_protocol::value::ZatBalance;
-use zcash_primitives::bft::{StakingParameters, ZcashCrosslinkParameters};
+use zcash_primitives::bft::{BondKey, PubKeyID, StakingParameters, ZcashCrosslinkParameters};
+use zcash_primitives::transaction::TxId;
 
 use zebra_chain::{
     amount::{Amount, NonNegative},
@@ -523,10 +524,17 @@ where
 
             tracing::trace!(?tx_id, "passed quick checks");
 
-            let spends_versions = NetworkUpgrade::FeaturenetUpgrade3
+            // FeaturenetUpgrade3 brings bond txids, and FeaturenetUpgrade4 the selected
+            // withdrawal finality rule.
+            let spends_bond_txids = NetworkUpgrade::FeaturenetUpgrade3
                 .activation_height(&network)
                 .is_some_and(|activation_height| height >= activation_height);
-            Self::check_mempool_staking_action_bond_state(&tx, height, staking, spends_versions, state.clone()).await?;
+            let withdrawal_finality = zcash_primitives::bft::WITHDRAWAL_FINALITY.filter(|_| {
+                NetworkUpgrade::FeaturenetUpgrade4
+                    .activation_height(&network)
+                    .is_some_and(|activation_height| height >= activation_height)
+            });
+            Self::check_mempool_staking_action_bond_state(&tx, height, staking, spends_bond_txids, withdrawal_finality, state.clone()).await?;
 
             // Mempool transactions are checked against the next median-time-past from state.
             Self::verify_mempool_lock_time(tx.as_ref(), height, state.clone()).await?;
@@ -649,7 +657,8 @@ where
         tx: &Transaction,
         height: block::Height,
         staking: StakingParameters,
-        spends_versions: bool,
+        spends_bond_txids: bool,
+        withdrawal_finality: Option<zcash_primitives::bft::WithdrawalFinality>,
         state: Timeout<ZS>,
     ) -> Result<(), TransactionError> {
         use zcash_primitives::transaction::StakingActionKind;
@@ -685,18 +694,19 @@ where
         };
 
         if staking_action.acts_on_existing_bond() {
-            check_staking_action_spends(bond_key, staking_action.spends(), spends_versions, bond_info.as_ref())?;
+            check_staking_action_spends(bond_key, staking_action.spends(), spends_bond_txids, bond_info.as_ref())?;
         }
 
         check_staking_action_bond_state(
             staking_action.kind(),
             bond_key,
             staking_action.amount_zats(),
-            staking_action.from_finalizer_address().map(|from| from.pub_key.0),
+            staking_action.from_finalizer_address().map(|from| from.pub_key),
             finalizer_bank,
             bond_info,
             height,
             staking,
+            withdrawal_finality,
         )
     }
 
@@ -857,21 +867,22 @@ where
 /// mempool admits an action that spoils every block template carrying it: the mined block is
 /// rejected, and the action stays pending, so the next template carries it again.
 /// `finalizer_bank` is the target finalizer's reward bank at the tip, read only for a conversion.
+/// `withdrawal_finality`, given from FeaturenetUpgrade4 once a rule is selected, also holds a
+/// withdrawal until the chain `bond_info` was read from has finalized the height that rule
+/// requires.
 fn check_staking_action_bond_state(
     kind: zcash_primitives::transaction::StakingActionKind,
-    bond_key: [u8; 32],
+    bond_key: BondKey,
     amount_zats: u64,
-    from_finalizer: Option<[u8; 32]>,
+    from_finalizer: Option<PubKeyID>,
     finalizer_bank: u64,
     bond_info: Option<zs::BondInfoResponse>,
     height: block::Height,
     staking: StakingParameters,
+    withdrawal_finality: Option<zcash_primitives::bft::WithdrawalFinality>,
 ) -> Result<(), TransactionError> {
     use zcash_primitives::transaction::StakingActionKind;
 
-    // Status codes are those of `zs::BondInfoResponse`.
-    const ACTIVE: u8 = 0;
-    const UNBONDING: u8 = 1;
     let invalid = |reason: &str| Err(TransactionError::StakingActionBondStateInvalid { bond_key, reason: reason.to_string() });
 
     match (kind, bond_info) {
@@ -891,22 +902,27 @@ fn check_staking_action_bond_state(
         }
         (_, None) => Err(TransactionError::StakingActionBondNotFound { bond_key }),
         (StakingActionKind::BeginDelegationUnbonding, Some(info)) => {
-            if info.status != ACTIVE {
+            if !matches!(info.status, zs::BondStatus::Active) {
                 return invalid("the bond is not active");
             }
             check_staking_action_delay(bond_key, height, info.last_action_height, staking.action_delay)
         }
         (StakingActionKind::WithdrawDelegationBond, Some(info)) => {
-            if info.status != UNBONDING {
+            if !matches!(info.status, zs::BondStatus::Unbonding { .. }) {
                 return invalid("the bond is not unbonding");
             }
             if u64::from(info.amount) != amount_zats {
                 return invalid("the withdrawal amount does not match the bond");
             }
-            check_staking_action_delay(bond_key, height, info.last_action_height, staking.action_delay)
+            check_staking_action_delay(bond_key, height, info.last_action_height, staking.action_delay)?;
+            if let Some(rule) = withdrawal_finality {
+                let required = block::Height(staking.withdrawal_required_finalized(rule, info.last_action_height.0));
+                check_staking_withdrawal_finality(bond_key, info.last_action_height, info.chain_finalized_height, required)?;
+            }
+            Ok(())
         }
         (StakingActionKind::RetargetDelegationBond, Some(info)) => {
-            if info.status != ACTIVE {
+            if !matches!(info.status, zs::BondStatus::Active) {
                 return invalid("the bond is not active");
             }
             if from_finalizer != Some(info.target_finalizer) {
@@ -917,22 +933,22 @@ fn check_staking_action_bond_state(
     }
 }
 
-/// From FeaturenetUpgrade3 an action on an existing bond must spend the bond's current version,
+/// From FeaturenetUpgrade3 an action on an existing bond must spend the bond's current txid,
 /// so a replayed or stale action never enters the mempool; before it, the spending form is
 /// refused. Blocks get the same rule from contextual validation in the state. A missing bond is
 /// left to `check_staking_action_bond_state`, which reports it.
 fn check_staking_action_spends(
-    bond_key: [u8; 32],
-    spends: Option<[u8; 32]>,
-    spends_versions: bool,
+    bond_key: BondKey,
+    spends: Option<TxId>,
+    spends_bond_txids: bool,
     bond_info: Option<&zs::BondInfoResponse>,
 ) -> Result<(), TransactionError> {
     let invalid = |reason: &str| Err(TransactionError::StakingActionBondStateInvalid { bond_key, reason: reason.to_string() });
-    match (spends_versions, spends, bond_info) {
+    match (spends_bond_txids, spends, bond_info) {
         (false, None, _) => Ok(()),
-        (false, Some(_), _) => invalid("an action cannot spend a bond version before FeaturenetUpgrade3"),
-        (true, None, _) => invalid("from FeaturenetUpgrade3 an action on a bond must spend its version"),
-        (true, Some(spends), Some(info)) if spends != info.version => invalid("the action spends a stale bond version"),
+        (false, Some(_), _) => invalid("an action cannot spend a bond txid before FeaturenetUpgrade3"),
+        (true, None, _) => invalid("from FeaturenetUpgrade3 an action on a bond must spend its txid"),
+        (true, Some(spends), Some(info)) if spends != info.bond_txid => invalid("the action spends a stale bond txid"),
         (true, Some(_), _) => Ok(()),
     }
 }
@@ -940,20 +956,40 @@ fn check_staking_action_spends(
 /// Rejects an action on a bond at `height` when the bond's previous action, at
 /// `last_action_height`, is less than `action_delay` blocks earlier.
 fn check_staking_action_delay(
-    bond_key: [u8; 32],
+    bond_key: BondKey,
     height: block::Height,
-    last_action_height: u32,
+    last_action_height: block::Height,
     action_delay: u32,
 ) -> Result<(), TransactionError> {
-    if height.0 < last_action_height.saturating_add(action_delay) {
+    if height.0 < last_action_height.0.saturating_add(action_delay) {
         return Err(TransactionError::StakingActionDelayNotMet {
             bond_key,
             last_action_height,
-            current_height: height.0,
+            current_height: height,
             required_delay: action_delay,
         });
     }
     Ok(())
+}
+
+/// Rejects a withdrawal of a bond unbonded at `unbonded_at` unless `finalized_height`, the
+/// finalized height of the chain the next block extends, has reached `required_height`, as
+/// `validate_delegation_bonds` applies the withdrawal finality rule.
+fn check_staking_withdrawal_finality(
+    bond_key: BondKey,
+    unbonded_at: block::Height,
+    finalized_height: Option<block::Height>,
+    required_height: block::Height,
+) -> Result<(), TransactionError> {
+    match finalized_height {
+        Some(finalized_height) if finalized_height >= required_height => Ok(()),
+        _ => Err(TransactionError::StakingWithdrawalNotFinalized {
+            bond_key,
+            unbonded_at,
+            finalized_height,
+            required_height,
+        }),
+    }
 }
 
 /// Checks that a staking action's target finalizer address, when it carries one,
@@ -969,7 +1005,7 @@ fn check_staking_target_capability(tx: &Transaction, height: block::Height, netw
             if let Some(addr) = addr {
                 if !addr.verify_at(network, height.0) {
                     return Err(TransactionError::StakingActionInvalidFinalizerAddress {
-                        pub_key: addr.pub_key.0,
+                        pub_key: addr.pub_key,
                     });
                 }
             }
@@ -984,7 +1020,7 @@ fn check_staking_target_capability(tx: &Transaction, height: block::Height, netw
             unique_pubkey, this_finalizer, amount_zats, finalizer_signature, ..
         } = staking_action {
             let ok = zcash_primitives::bft::verify_finalizer_reward_conversion_at(
-                network, height.0, zcash_primitives::bft::PubKeyID(*this_finalizer), unique_pubkey, *amount_zats, finalizer_signature);
+                network, height.0, *this_finalizer, unique_pubkey, *amount_zats, finalizer_signature);
             if !ok {
                 return Err(TransactionError::StakingActionFinalizerAuthorizationInvalid {
                     finalizer: *this_finalizer,
@@ -1536,7 +1572,8 @@ fn verify_v4_transaction_network_upgrade(
         | NetworkUpgrade::FeaturenetUpgrade1
         | NetworkUpgrade::FeaturenetUpgrade2
         | NetworkUpgrade::FeaturenetUpgrade3
-        | NetworkUpgrade::FeaturenetUpgrade4 => Ok(()),
+        | NetworkUpgrade::FeaturenetUpgrade4
+        | NetworkUpgrade::FeaturenetUpgrade5 => Ok(()),
 
         #[cfg(zcash_unstable = "zfuture")]
         NetworkUpgrade::ZFuture => Ok(()),
@@ -1579,6 +1616,7 @@ fn verify_v5_transaction_network_upgrade(
         | NetworkUpgrade::FeaturenetUpgrade2
         | NetworkUpgrade::FeaturenetUpgrade3
         | NetworkUpgrade::FeaturenetUpgrade4
+        | NetworkUpgrade::FeaturenetUpgrade5
         | NetworkUpgrade::Nu7 => Ok(()),
 
         #[cfg(zcash_unstable = "zfuture")]
@@ -1611,6 +1649,7 @@ fn verify_v6_transaction_network_upgrade(
         | NetworkUpgrade::FeaturenetUpgrade2
         | NetworkUpgrade::FeaturenetUpgrade3
         | NetworkUpgrade::FeaturenetUpgrade4
+        | NetworkUpgrade::FeaturenetUpgrade5
         | NetworkUpgrade::Nu7 => Ok(()),
 
         #[cfg(zcash_unstable = "zfuture")]

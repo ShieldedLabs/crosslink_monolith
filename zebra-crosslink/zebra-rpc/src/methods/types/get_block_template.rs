@@ -223,7 +223,8 @@ pub struct BlockTemplateResponse {
     #[getter(copy)]
     pub(crate) submit_old: Option<bool>,
     /// New version 5 field for crosslink
-    pub fat_pointer_to_bft_block: FatPointerToBftBlock,
+    #[serde(rename = "fat_pointer_to_bft_block")]
+    pub fat_pointer_to_tfc: FatPointerToTFC,
 }
 
 impl fmt::Debug for BlockTemplateResponse {
@@ -283,7 +284,7 @@ impl BlockTemplateResponse {
         #[cfg(not(test))] mempool_txs: Vec<VerifiedUnminedTx>,
         #[cfg(test)] mempool_txs: Vec<(InBlockTxDependenciesDepth, VerifiedUnminedTx)>,
         submit_old: Option<bool>,
-        fat_pointer_to_bft_block: FatPointerToBftBlock,
+        fat_pointer_to_tfc: FatPointerToTFC,
     ) -> Self {
         // Determine the next block height.
         let height = chain_info
@@ -360,7 +361,7 @@ impl BlockTemplateResponse {
             &coinbase_txn,
             chain_info.chain_history_root,
             &mempool_txs,
-            &fat_pointer_to_bft_block,
+            &fat_pointer_to_tfc,
         );
 
         // Convert difficulty
@@ -420,7 +421,7 @@ impl BlockTemplateResponse {
 
             submit_old,
 
-            fat_pointer_to_bft_block,
+            fat_pointer_to_tfc,
         }
     }
 }

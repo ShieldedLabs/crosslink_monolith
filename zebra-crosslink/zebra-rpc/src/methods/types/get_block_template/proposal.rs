@@ -221,6 +221,7 @@ pub fn proposal_block_from_template(
         | NetworkUpgrade::FeaturenetUpgrade2
         | NetworkUpgrade::FeaturenetUpgrade3
         | NetworkUpgrade::FeaturenetUpgrade4
+        | NetworkUpgrade::FeaturenetUpgrade5
         | NetworkUpgrade::Nu7 => block_commitments_hash.bytes_in_serialized_order(),
         #[cfg(zcash_unstable = "zfuture")]
         NetworkUpgrade::ZFuture => block_commitments_hash.bytes_in_serialized_order(),
@@ -245,7 +246,7 @@ pub fn proposal_block_from_template(
             difficulty_threshold,
             nonce: [0; 32].into(),
             solution: Solution::for_proposal(),
-            fat_pointer_to_bft_block: template.fat_pointer_to_bft_block.clone(),
+            fat_pointer_to_tfc: template.fat_pointer_to_tfc.clone(),
         }),
         transactions,
     })

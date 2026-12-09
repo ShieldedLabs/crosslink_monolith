@@ -7550,6 +7550,7 @@ dependencies = [
  "secp256k1",
  "serde",
  "serde-big-array",
+ "serde_json",
  "sha2 0.10.9",
  "tracing",
  "zcash_encoding 0.4.0",
@@ -7594,6 +7595,7 @@ dependencies = [
  "incrementalmerkletree-testing",
  "memuse",
  "proptest",
+ "serde",
  "zcash_encoding 0.4.0",
 ]
 

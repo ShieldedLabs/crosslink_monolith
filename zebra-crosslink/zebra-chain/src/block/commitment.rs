@@ -6,7 +6,7 @@ use hex::{FromHex, ToHex};
 use thiserror::Error;
 
 use crate::{
-    block::{self, merkle::AuthDataRoot, FatPointerToBftBlock},
+    block::{self, merkle::AuthDataRoot, FatPointerToTFC},
     parameters::{
         Network,
         NetworkUpgrade::{self, *},
@@ -137,7 +137,7 @@ impl Commitment {
             // block. Match every post-Heartwood upgrade *at the Heartwood activation height* instead.
             //
             // See <https://zips.z.cash/zip-0221> and the [protocol specification §7.6](https://zips.z.cash/protocol/protocol.pdf).
-            (Canopy | Nu5 | Nu6 | Nu6_1 | Nu6_2 | Nu6_3 | FeaturenetUpgrade1 | FeaturenetUpgrade2 | FeaturenetUpgrade3 | FeaturenetUpgrade4 | Nu7, activation_height)
+            (Canopy | Nu5 | Nu6 | Nu6_1 | Nu6_2 | Nu6_3 | FeaturenetUpgrade1 | FeaturenetUpgrade2 | FeaturenetUpgrade3 | FeaturenetUpgrade4 | FeaturenetUpgrade5 | Nu7, activation_height)
                 if height == activation_height
                     && Some(height) == Heartwood.activation_height(network) =>
             {
@@ -148,7 +148,7 @@ impl Commitment {
                 }
             }
             (Heartwood | Canopy, _) => Ok(ChainHistoryRoot(ChainHistoryMmrRootHash(bytes))),
-            (Nu5 | Nu6 | Nu6_1 | Nu6_2 | Nu6_3 | FeaturenetUpgrade1 | FeaturenetUpgrade2 | FeaturenetUpgrade3 | FeaturenetUpgrade4 | Nu7, _) => Ok(ChainHistoryBlockTxAuthCommitment(
+            (Nu5 | Nu6 | Nu6_1 | Nu6_2 | Nu6_3 | FeaturenetUpgrade1 | FeaturenetUpgrade2 | FeaturenetUpgrade3 | FeaturenetUpgrade4 | FeaturenetUpgrade5 | Nu7, _) => Ok(ChainHistoryBlockTxAuthCommitment(
                 ChainHistoryBlockTxAuthCommitmentHash(bytes),
             )),
 
@@ -347,8 +347,8 @@ impl ChainHistoryBlockTxAuthCommitmentHash {
 /// `hashBlockCommitments`, which is inside the Equihash input, makes every pointer change cost a
 /// new solution. The null pointer maps to ZIP 244's terminator so that a block without a pointer
 /// keeps upstream's commitment.
-pub fn fat_pointer_digest(fat_pointer: &FatPointerToBftBlock) -> [u8; 32] {
-    if *fat_pointer == FatPointerToBftBlock::null() {
+pub fn fat_pointer_digest(fat_pointer: &FatPointerToTFC) -> [u8; 32] {
+    if *fat_pointer == FatPointerToTFC::null() {
         return [0; 32];
     }
     let mut bytes = Vec::new();
@@ -370,7 +370,7 @@ pub fn fat_pointer_digest(fat_pointer: &FatPointerToBftBlock) -> [u8; 32] {
 pub fn fat_pointer_digest_at(
     network: &Network,
     height: block::Height,
-    fat_pointer: &FatPointerToBftBlock,
+    fat_pointer: &FatPointerToTFC,
 ) -> [u8; 32] {
     use zcash_protocol::consensus::Parameters;
 

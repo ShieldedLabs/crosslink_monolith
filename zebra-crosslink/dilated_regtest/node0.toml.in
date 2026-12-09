@@ -8,7 +8,6 @@ checkpoint_sync = true
 
 [crosslink]
 public_address = "127.0.0.1:12301"
-explicit_bft_key_seed = "127.0.0.1:12301"
 disable_shipped_slashforks = true
 
 [mempool]
@@ -17,7 +16,7 @@ tx_cost_limit = 80000000
 
 [mining]
 internal_miner = true
-miner_address = "tmRB9AEVsxNAQsqtJPqJUje9KCaAijpS77z"
+miner_address = "tmF1xjfhsSzhy55dmhorzTnKjtHhZmPKzts"
 
 [network]
 cache_dir = true

@@ -79,7 +79,15 @@ pub enum NetworkUpgrade {
     /// FeaturenetUpgrade2 at or below it.
     FeaturenetUpgrade3,
     /// The Zcash protocol after the fourth Crosslink featurenet upgrade.
+    ///
+    /// Carries no rule yet. Every rule that FeaturenetUpgrade3 switches on stays on from its own
+    /// height, so a network that schedules this upgrade should schedule FeaturenetUpgrade3 at or
+    /// below it.
     FeaturenetUpgrade4,
+    /// The Zcash protocol after the fifth Crosslink featurenet upgrade.
+    ///
+    /// Requires header version 7 or later so the block ID uses the proof-of-work hash.
+    FeaturenetUpgrade5,
     /// The Zcash protocol after the NU7 upgrade.
     #[serde(rename = "NU7")]
     Nu7,
@@ -158,38 +166,33 @@ pub(super) const TESTNET_ACTIVATION_HEIGHTS: &[(block::Height, NetworkUpgrade)] 
     use zcash_protocol::consensus::{
         TESTNET_FEATURENET_UPGRADE_1_HEIGHT, TESTNET_FEATURENET_UPGRADE_2_HEIGHT,
         TESTNET_FEATURENET_UPGRADE_3_HEIGHT, TESTNET_FEATURENET_UPGRADE_4_HEIGHT,
+        TESTNET_FEATURENET_UPGRADE_5_HEIGHT,
     };
-    // A featurenet upgrade after the first is listed only while it has a height.
-    const LATER: [(Option<u32>, NetworkUpgrade); 3] = [
-        (TESTNET_FEATURENET_UPGRADE_2_HEIGHT, FeaturenetUpgrade2),
-        (TESTNET_FEATURENET_UPGRADE_3_HEIGHT, FeaturenetUpgrade3),
-        (TESTNET_FEATURENET_UPGRADE_4_HEIGHT, FeaturenetUpgrade4),
-    ];
-    const LEN: usize = {
-        let (mut len, mut i) = (3, 0);
-        while i < LATER.len() {
-            if LATER[i].0.is_some() {
-                len += 1;
-            }
-            i += 1;
+    // The scheduled upgrades, packed at the front of the array; `len` counts them.
+    const SCHEDULE: ([(block::Height, NetworkUpgrade); 7], usize) = {
+        let mut entries = [(block::Height(0), Genesis); 7];
+        entries[1] = (block::Height(1), Nu6_3);
+        entries[2] = (block::Height(TESTNET_FEATURENET_UPGRADE_1_HEIGHT), FeaturenetUpgrade1);
+        let mut len = 3;
+        if let Some(height) = TESTNET_FEATURENET_UPGRADE_2_HEIGHT {
+            entries[len] = (block::Height(height), FeaturenetUpgrade2);
+            len += 1;
         }
-        len
-    };
-    const HEIGHTS: [(block::Height, NetworkUpgrade); LEN] = {
-        let mut heights = [(block::Height(0), Genesis); LEN];
-        heights[1] = (block::Height(1), Nu6_3);
-        heights[2] = (block::Height(TESTNET_FEATURENET_UPGRADE_1_HEIGHT), FeaturenetUpgrade1);
-        let (mut len, mut i) = (3, 0);
-        while i < LATER.len() {
-            if let (Some(height), upgrade) = LATER[i] {
-                heights[len] = (block::Height(height), upgrade);
-                len += 1;
-            }
-            i += 1;
+        if let Some(height) = TESTNET_FEATURENET_UPGRADE_3_HEIGHT {
+            entries[len] = (block::Height(height), FeaturenetUpgrade3);
+            len += 1;
         }
-        heights
+        if let Some(height) = TESTNET_FEATURENET_UPGRADE_4_HEIGHT {
+            entries[len] = (block::Height(height), FeaturenetUpgrade4);
+            len += 1;
+        }
+        if let Some(height) = TESTNET_FEATURENET_UPGRADE_5_HEIGHT {
+            entries[len] = (block::Height(height), FeaturenetUpgrade5);
+            len += 1;
+        }
+        (entries, len)
     };
-    &HEIGHTS
+    SCHEDULE.0.split_at(SCHEDULE.1).0
 };
 
 /// The Consensus Branch Id, used to bind transactions and blocks to a
@@ -293,6 +296,8 @@ pub(crate) const CONSENSUS_BRANCH_IDS: &[(NetworkUpgrade, ConsensusBranchId)] = 
     (FeaturenetUpgrade3, ConsensusBranchId(0x464e5533)),
     // Matches zcash_protocol's `BranchId::FeaturenetUpgrade4`.
     (FeaturenetUpgrade4, ConsensusBranchId(0x464e5534)),
+    // Matches zcash_protocol's `BranchId::FeaturenetUpgrade5`.
+    (FeaturenetUpgrade5, ConsensusBranchId(0x464e5535)),
     // TODO: set below to (Nu7, ConsensusBranchId(0x77190ad8)), once the same value is set in librustzcash
     #[cfg(any(test, feature = "zebra-test"))]
     (Nu7, ConsensusBranchId(0xfffffffe)),
@@ -467,7 +472,8 @@ impl NetworkUpgrade {
         let spacing_seconds = match self {
             Genesis | BeforeOverwinter | Overwinter | Sapling => PRE_BLOSSOM_POW_TARGET_SPACING,
             Blossom | Heartwood | Canopy | Nu5 | Nu6 | Nu6_1 | Nu6_2 | Nu6_3 | FeaturenetUpgrade1
-            | FeaturenetUpgrade2 | FeaturenetUpgrade3 | FeaturenetUpgrade4 | Nu7 => {
+            | FeaturenetUpgrade2 | FeaturenetUpgrade3 | FeaturenetUpgrade4 | FeaturenetUpgrade5
+            | Nu7 => {
                 POST_BLOSSOM_POW_TARGET_SPACING.into()
             }
 
@@ -608,6 +614,9 @@ impl From<zcash_protocol::consensus::NetworkUpgrade> for NetworkUpgrade {
             }
             zcash_protocol::consensus::NetworkUpgrade::FeaturenetUpgrade4 => {
                 Self::FeaturenetUpgrade4
+            }
+            zcash_protocol::consensus::NetworkUpgrade::FeaturenetUpgrade5 => {
+                Self::FeaturenetUpgrade5
             }
             #[cfg(zcash_unstable = "nu7")]
             zcash_protocol::consensus::NetworkUpgrade::Nu7 => Self::Nu7,

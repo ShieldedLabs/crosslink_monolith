@@ -108,7 +108,8 @@ pub struct Header {
     pub solution: Solution,
 
     /// Crosslink fat pointer to PoS block.
-    pub fat_pointer_to_bft_block: bft::FatPointerToBftBlock,
+    #[serde(rename = "fat_pointer_to_bft_block")]
+    pub fat_pointer_to_tfc: bft::FatPointerToTFC,
     // A command string used during development.
     // pub temp_command_buf: CommandBuf2,
 }
@@ -184,21 +185,21 @@ impl Header {
         self.logical_version() >= HASH_OMITS_FAT_POINTER_BLOCK_VERSION
     }
 
-    /// The version a block template uses at `height`: 7 from FeaturenetUpgrade4, 6 before it.
+    /// The version a block template uses at `height`: 7 from FeaturenetUpgrade5, 6 before it.
     pub fn version_for_height(network: &Network, height: Height) -> u32 {
         use zcash_protocol::consensus::{NetworkUpgrade, Parameters};
-        if network.is_nu_active(NetworkUpgrade::FeaturenetUpgrade4, height.0.into()) {
+        if network.is_nu_active(NetworkUpgrade::FeaturenetUpgrade5, height.0.into()) {
             HASH_OMITS_FAT_POINTER_BLOCK_VERSION
         } else {
             ZCASH_BLOCK_VERSION + 2
         }
     }
 
-    /// Whether this header's version is allowed at `height`. From FeaturenetUpgrade4 the hash
+    /// Whether this header's version is allowed at `height`. From FeaturenetUpgrade5 the hash
     /// must omit the fat pointer, and before it the hash must cover it.
     pub fn version_is_valid_for_height(&self, network: &Network, height: Height) -> bool {
         use zcash_protocol::consensus::{NetworkUpgrade, Parameters};
-        let upgraded = network.is_nu_active(NetworkUpgrade::FeaturenetUpgrade4, height.0.into());
+        let upgraded = network.is_nu_active(NetworkUpgrade::FeaturenetUpgrade5, height.0.into());
         self.hash_omits_fat_pointer() == upgraded
     }
 
@@ -266,7 +267,7 @@ pub struct CountedHeader {
     pub header: Arc<Header>,
 }
 
-/// An upper bound on the serialized size of the Crosslink [`bft::FatPointerToBftBlock`]
+/// An upper bound on the serialized size of the Crosslink [`bft::FatPointerToTFC`]
 /// carried in every block header.
 ///
 /// Unlike every other header field, the fat pointer is *not* fixed-size: it is a 44-byte
