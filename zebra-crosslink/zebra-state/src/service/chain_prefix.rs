@@ -72,14 +72,14 @@ pub struct BftDecision {
 }
 
 impl From<StoredDecision> for BftDecision {
-    /// The database does not store the valid round, so this is -1 until
-    /// [`BftDecision::recover_valid_round`] finds the one the signatures were made in.
+    /// A row stored without its valid round, by format 31 or fetched from a peer that did not send
+    /// it, has -1 until [`BftDecision::recover_valid_round`] finds the one the signatures were made in.
     fn from(stored: StoredDecision) -> Self {
         BftDecision {
             block: stored.block,
             fat_pointer: stored.fat_pointer,
             proposal_sigs: stored.proposal_sigs,
-            valid_round: -1,
+            valid_round: stored.valid_round.unwrap_or(-1),
         }
     }
 }
@@ -368,7 +368,13 @@ impl crate::ReadStateService {
         // to the last non-empty one. Those are read only for the rare decision that needs them.
         let mut decisions: Vec<BftDecision> = Vec::new();
         for stored in self.db.bft_chain() {
+            // A row stored with its valid round needs no search.
+            let stored_round = stored.valid_round.is_some();
             let mut decision = BftDecision::from(stored);
+            if stored_round {
+                decisions.push(decision);
+                continue;
+            }
             let staked = || {
                 decisions.iter().rev().find_map(|parent| {
                     let snapshot = block::Hash(parent.block.snapshot_block_hash().0);

@@ -567,6 +567,7 @@ pub enum BftRequest {
         block: TFC,
         fat_pointer: FatPointerToTFC,
         proposal_sigs: Vec<TMSig>,
+        valid_round: i64,
     },
     /// A decided block supplied from outside (the test format's `LoadPoS`): validated and stored
     /// exactly as a tenderlink decision, with the proposer's chunk signatures, or none for a round
@@ -575,12 +576,7 @@ pub enum BftRequest {
         block: Arc<TFC>,
         fat_pointer: FatPointerToTFC,
         proposal_sigs: Vec<TMSig>,
-        /// The proposal's valid round, which its chunk signatures cover; -1 for none. Checked,
-        /// not stored: `restore` reads it back from the signatures (`proposal_valid_round`).
         valid_round: i64,
-        /// Require the certificate to carry a quorum of the height's roster even before
-        /// FeaturenetUpgrade2: set for decisions fetched from peers, where nothing else vouches
-        /// for them. Imports keep the rule of the height they were decided at.
         require_certificate: bool,
         reply: tokio::sync::oneshot::Sender<Result<(), String>>,
     },
@@ -1032,18 +1028,9 @@ fn proposal_valid_round(
     })
 }
 
-/// A fetched decision's proposal signatures, kept if they verify as the round proposer's over
-/// a fresh proposal (valid round -1, which every round-0 decision is), else none. One check,
-/// never a search over valid rounds: the database does not store the valid round, and a peer
-/// chooses the round. Without them the decision stands, but tenderlink cannot re-serve that
-/// height's proposal chunks.
-///
-/// TODO: store the valid round with each decision and send it in BFT_DECISIONS, so the
-/// signatures of re-proposed values are kept too. That is a database format change, deferred
-/// while this branch already changes the network format (network merge plan, open items).
-fn fresh_proposal_sigs(block: &TFC, fat_pointer: &FatPointerToTFC, sigs: Vec<TMSig>, voting: &VotingRoster, active_roster_max_n: usize) -> Vec<TMSig> {
+fn verified_proposal_sigs(block: &TFC, fat_pointer: &FatPointerToTFC, sigs: Vec<TMSig>, valid_round: i64, voting: &VotingRoster, active_roster_max_n: usize) -> Vec<TMSig> {
     let Ok(round) = u32::try_from(fat_pointer.get_vote_template().round) else { return Vec::new(); };
-    if sigs.is_empty() || voting.roster.is_empty() {
+    if sigs.is_empty() || voting.roster.is_empty() || !(-1..i64::from(round)).contains(&valid_round) {
         return Vec::new();
     }
     let height = BftHeight64::from(block.height);
@@ -1055,7 +1042,7 @@ fn fresh_proposal_sigs(block: &TFC, fat_pointer: &FatPointerToTFC, sigs: Vec<TMS
         return Vec::new();
     }
     let value_id = tenderlink::ValueId::from(fat_pointer.points_at_block_hash());
-    match tenderlink::first_bad_proposal_chunk_sig(voting.roster[proposer_i].pub_key, &value, value_id, height, round, -1, &voting.vote_namespace, &sigs) {
+    match tenderlink::first_bad_proposal_chunk_sig(voting.roster[proposer_i].pub_key, &value, value_id, height, round, valid_round, &voting.vote_namespace, &sigs) {
         None => sigs,
         Some(_) => Vec::new(),
     }
@@ -1069,6 +1056,7 @@ fn decided_round_data(
     roster: Vec<SortedRosterMember>,
     voting: &VotingRoster,
     proposal_sigs: Vec<TMSig>,
+    valid_round: Option<i64>,
     bft_height: BftHeight64,
     active_roster_max_n: usize,
 ) -> RoundData {
@@ -1094,7 +1082,7 @@ fn decided_round_data(
     round_data.roster = roster;
     round_data.counts.precommits = fat_pointer.signatures.len() as u64;
     round_data.counts.yes_precommits = fat_pointer.signatures.len() as u64;
-    round_data.proposal_valid_round = proposal_valid_round(block, fat_pointer, &proposal_sigs, voting, active_roster_max_n).unwrap_or(-1);
+    round_data.proposal_valid_round = valid_round.or_else(|| proposal_valid_round(block, fat_pointer, &proposal_sigs, voting, active_roster_max_n)).unwrap_or(-1);
     round_data.proposal_sigs_n = proposal_sigs.len();
     round_data.proposal_sigs = proposal_sigs;
     round_data.proposal = BlockValue(block.zcash_serialize_to_vec().unwrap());
@@ -1409,7 +1397,7 @@ pub(super) enum FeedOutcome {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Source {
     /// Fetched from a peer: nothing vouches for it but its certificate.
-    Fetched,
+    Fetched(i64),
     /// Supplied from outside (the test format's `LoadPoS`, an import file).
     Imported {
         /// The proposal's valid round, which its chunk signatures cover; -1 for none.
@@ -1418,7 +1406,7 @@ enum Source {
         require_certificate: bool,
     },
     /// Decided by this node's tenderlink.
-    Tenderlink,
+    Tenderlink(i64),
     /// Stored by this node before it last stopped, at or above the height `restore` stopped at
     /// because this state no longer held that decision's snapshot. Taken in once it does.
     Stored,
@@ -1478,8 +1466,7 @@ const REPORT_REFUSED_RULES: Admission = 1 << 18;
 const MARK_MISSING_SNAPSHOT: Admission = 1 << 19;
 /// Another block at a height already decided is refused, not taken as decided already.
 const CONFLICT_REFUSES: Admission = 1 << 20;
-/// Its proposal signatures are kept only if they verify as a fresh proposal's.
-const KEEP_ONLY_FRESH_PROPOSAL_SIGS: Admission = 1 << 21;
+const VERIFY_FETCHED_PROPOSAL_SIGS: Admission = 1 << 21;
 
 /// Assumption: tenderlink decides a block only on a quorum of precommits it verified, at the
 /// height it is at, with the roster it was given for it, so the checks a peer's decision gets for
@@ -1590,9 +1577,9 @@ fn height_after(rounds: &[RoundData]) -> BftHeight64 {
 /// `voting`. Its roster is the active one, which is all of a roster tenderlink reads. `None` when
 /// the height is not stored.
 fn stored_round(db: &ZebraDb, voting: &VotingRoster, height: BftHeight64, active_roster_max_n: usize) -> Option<RoundData> {
-    let StoredDecision { block, fat_pointer, proposal_sigs } =
+    let StoredDecision { block, fat_pointer, proposal_sigs, valid_round } =
         db.bft_decision(BftHeight::try_from(height).ok()?)?;
-    Some(decided_round_data(&block, &fat_pointer, voting.roster.clone(), voting, proposal_sigs, height, active_roster_max_n))
+    Some(decided_round_data(&block, &fat_pointer, voting.roster.clone(), voting, proposal_sigs, valid_round, height, active_roster_max_n))
 }
 
 /// The round that decided `height`, read back for tenderlink when it no longer holds it: a peer
@@ -1641,7 +1628,7 @@ fn host_tip(engine_height: BftHeight64) -> Option<tenderlink::HostTip> {
 /// format's `BFT_PUSH_CANDIDATE`). Nothing answers it; what became of it shows in the decided chain
 /// and the published tip. False when there is no sync thread to take it.
 pub fn push_candidate(block: TFC, fat_pointer: FatPointerToTFC, proposal_sigs: Vec<TMSig>) -> bool {
-    send_request(BftRequest::Decided { block, fat_pointer, proposal_sigs })
+    send_request(BftRequest::Decided { block, fat_pointer, proposal_sigs, valid_round: -1 })
 }
 
 /// Assumption, kept by `store_decision` and `restore`: a published tip's decision is stored, so
@@ -2123,7 +2110,7 @@ impl BftRunner {
         while self.stored_from.is_some() {
             let next = next_height();
             let decision = BftHeight::try_from(next).ok().and_then(|height| block_writer.finalized_state.db.bft_decision(height));
-            let Some(StoredDecision { block, fat_pointer, proposal_sigs }) = decision else {
+            let Some(StoredDecision { block, fat_pointer, proposal_sigs, .. }) = decision else {
                 self.stored_from = None;
                 return taken;
             };
@@ -2160,7 +2147,7 @@ impl BftRunner {
         }
         let () = super::bft_sync::ASSUME_TFC_HAS_HEADERS;
         debug_assert!(!decision.block.headers.is_empty());
-        match self.store_decision(Source::Fetched, &decision.block, &decision.fat_pointer, &decision.proposal_sigs, None, read_state, block_writer) {
+        match self.store_decision(Source::Fetched(decision.valid_round), &decision.block, &decision.fat_pointer, &decision.proposal_sigs, None, read_state, block_writer) {
             Ok(Stored::Decided | Stored::AlreadyDecided | Stored::Parked) => FeedOutcome::Fed,
             Err(Refusal { kind: RefusalKind::NotYet, .. }) => FeedOutcome::NotReady(decision),
             Err(Refusal { why, kind: RefusalKind::Fault }) => FeedOutcome::Refused { why, peer_fault: true },
@@ -2234,8 +2221,8 @@ impl BftRunner {
                 let chain = BFT_CHAIN.read().unwrap();
                 let _ = reply.send(self.validate(&chain, read_state, &block));
             }
-            BftRequest::Decided { block, fat_pointer, proposal_sigs } => {
-                let _ = self.store_decision(Source::Tenderlink, &block, &fat_pointer, &proposal_sigs, None, read_state, block_writer);
+            BftRequest::Decided { block, fat_pointer, proposal_sigs, valid_round } => {
+                let _ = self.store_decision(Source::Tenderlink(valid_round), &block, &fat_pointer, &proposal_sigs, None, read_state, block_writer);
             }
             BftRequest::ForceFeed { block, fat_pointer, proposal_sigs, valid_round, require_certificate, reply } => {
                 let source = Source::Imported { valid_round, require_certificate };
@@ -2685,7 +2672,7 @@ impl BftRunner {
         read_state: &ReadState,
         block_writer: &mut WriteBlockWorkerTask,
     ) -> Result<Stored, Refusal> {
-        let admitted: Result<(TFCHash, Arc<VotingRoster>, Vec<TMSig>), Refusal> = 'admit: {
+        let admitted: Result<(TFCHash, Arc<VotingRoster>, Vec<TMSig>, i64), Refusal> = 'admit: {
             if bft_is_dropped() {
                 break 'admit Err(Refusal::not_yet("BFT is dropped on this node".to_string()));
             }
@@ -2696,11 +2683,11 @@ impl BftRunner {
             let (opt_out, answers, seen_as, valid_round) = match source {
                 // Nothing vouches for it but its certificate. Heights below the next are checked by
                 // the sync loop (`check_decided_height`); linkage and headers are block rules here.
-                Source::Fetched => (
+                Source::Fetched(valid_round) => (
                     CHECK_DECIDED_HEIGHT | CHECK_LINKS_TO_TIP | CHECK_HEADERS | CHECK_PROPOSAL_ROSTER,
-                    KEEP_ONLY_FRESH_PROPOSAL_SIGS,
+                    VERIFY_FETCHED_PROPOSAL_SIGS,
                     "a peer served",
-                    -1,
+                    valid_round,
                 ),
                 // Supplied from outside, for any height and answered at once. Linkage and headers are
                 // block rules here. A quorum is needed where the import asks for one or the roster
@@ -2716,7 +2703,7 @@ impl BftRunner {
                     "an import carried",
                     valid_round,
                 ),
-                Source::Tenderlink => {
+                Source::Tenderlink(valid_round) => {
                     let () = ASSUME_TENDERLINK_DECIDES_ON_ITS_OWN_QUORUM;
                     (
                         CHECK_PARKED | CHECK_GENESIS_NOT_FETCHED | CHECK_NEXT_HEIGHT | CHECK_ROSTER_STAKE
@@ -2724,7 +2711,7 @@ impl BftRunner {
                             | CHECK_FITS_ROSTER | CHECK_QUORUM | CHECK_PROPOSAL_ROSTER,
                         FAULTS_ARE_BUGS | PARK_UNSETTLED | REPORT_REFUSED_RULES,
                         "this node's tenderlink decided",
-                        -1,
+                        valid_round,
                     )
                 }
                 // A row this node stored: it gets the checks `restore` gives the rows it replays.
@@ -2998,16 +2985,15 @@ impl BftRunner {
                     )));
                 }
             } }
-            // The certificate is what makes a fetched decision decided. Its proposal signatures are
-            // kept only if they verify as a fresh proposal's.
-            let proposal_sigs = if does(KEEP_ONLY_FRESH_PROPOSAL_SIGS) {
-                fresh_proposal_sigs(block, fat_pointer, proposal_sigs.to_vec(), &voting, self.params.active_roster_max_n)
+            let proposal_sigs = if does(VERIFY_FETCHED_PROPOSAL_SIGS) {
+                verified_proposal_sigs(block, fat_pointer, proposal_sigs.to_vec(), valid_round, &voting, self.params.active_roster_max_n)
             } else {
                 proposal_sigs.to_vec()
             };
-            Ok((block_hash, voting, proposal_sigs))
+            let valid_round = if proposal_sigs.is_empty() { -1 } else { valid_round };
+            Ok((block_hash, voting, proposal_sigs, valid_round))
         };
-        let (block_hash, voted, proposal_sigs) = match admitted {
+        let (block_hash, voted, proposal_sigs, valid_round) = match admitted {
             Ok(admitted) => admitted,
             Err(refusal) => {
                 if let Some(reply) = reply {
@@ -3039,7 +3025,7 @@ impl BftRunner {
                 Err("a test made this write fail".to_string())
             } else {
                 block_writer.finalized_state.db
-                    .write_bft_decision(block.height, block, fat_pointer, &proposal_sigs)
+                    .write_bft_decision(block.height, block, fat_pointer, &proposal_sigs, valid_round)
                     .map_err(|err| err.to_string())
             };
             if let Err(err) = written {
@@ -3287,7 +3273,7 @@ impl BftRunner {
             "crosslink bootstrap: PoW reached height {}; deciding BFT genesis {} which finalizes height {}",
             activation_height, genesis.blake3_hash(), roster_height,
         );
-        match self.store_decision(Source::Tenderlink, &genesis, &fat_pointer, &[], None, read_state, block_writer) {
+        match self.store_decision(Source::Tenderlink(-1), &genesis, &fat_pointer, &[], None, read_state, block_writer) {
             Ok(_) => {
                 self.pending_bootstrap = Some(PendingBootstrap { genesis, fat_pointer });
                 self.finish_bootstrap(block_writer);
@@ -3317,7 +3303,7 @@ impl BftRunner {
             self.start_from_tip(block_writer);
             return;
         }
-        let genesis_round = decided_round_data(&genesis, &fat_pointer, genesis_voting.roster.clone(), &genesis_voting, Vec::new(), BftHeight64(0), self.params.active_roster_max_n);
+        let genesis_round = decided_round_data(&genesis, &fat_pointer, genesis_voting.roster.clone(), &genesis_voting, Vec::new(), Some(-1), BftHeight64(0), self.params.active_roster_max_n);
         self.spawn_tenderlink(tip.next_roster.clone(), vec![genesis_round], tip.next_voting.vote_namespace, tip.next_voting.strict_quorum);
     }
 
@@ -3411,7 +3397,7 @@ impl BftRunner {
                     rx.await.unwrap_or((TMStatus::Indeterminate, TMStatusReason::None))
                 })
             })),
-            tenderlink::ClosureToPushDecidedBlock(Arc::new(move |block, fat_pointer, proposal_sigs| {
+            tenderlink::ClosureToPushDecidedBlock(Arc::new(move |block, fat_pointer, proposal_sigs, valid_round| {
                 Box::pin(async move {
                     let block = TFC::zcash_deserialize(&block.0[..]).unwrap();
                     let height = BftHeight64::from(block.height);
@@ -3421,7 +3407,7 @@ impl BftRunner {
                     // height; waiting forever lets the runtime's shutdown end the task instead of
                     // the process. A refused or parked decision likewise waits, for the height to
                     // be decided from peers or the snapshot to return.
-                    if !send_request(BftRequest::Decided { block, fat_pointer, proposal_sigs }) {
+                    if !send_request(BftRequest::Decided { block, fat_pointer, proposal_sigs, valid_round }) {
                         return std::future::pending().await;
                     }
                     // The decision's own height when it was stored, or a later tip when the node
@@ -3767,14 +3753,12 @@ mod tests {
         let round_0 = certificate(template(height.0, 0x8000_0000), &keys, &[0, 1, 2], &voting.vote_namespace);
         assert_eq!(proposal_valid_round(&block, &round_0, &sign(&keys[proposer], -1), &voting, 4), Some(-1));
 
-        let round_data = decided_round_data(&block, &fat_pointer, voting.roster.clone(), &voting, sign(&keys[proposer], 1), height, 4);
+        let round_data = decided_round_data(&block, &fat_pointer, voting.roster.clone(), &voting, sign(&keys[proposer], 1), None, height, 4);
         assert_eq!(round_data.proposal_valid_round, 1);
     }
 
-    /// A fetched decision keeps its proposal signatures only if they verify as a fresh proposal's,
-    /// with one check whatever round it names: never a search over valid rounds.
     #[test]
-    fn fetched_proposal_sigs_are_kept_only_as_a_fresh_proposals() {
+    fn fetched_proposal_sigs_are_kept_only_in_their_signed_round() {
         let (keys, voting) = four_finalizers(false, VoteNamespace::NIL);
         let block = test_block(2);
         let height = BftHeight64::from(block.height);
@@ -3787,16 +3771,17 @@ mod tests {
 
         let round_2 = certificate(template(height.0, 2 | 0x8000_0000), &keys, &[0, 1, 2], &voting.vote_namespace);
         let fresh = sign(&round_2, 2, -1);
-        assert_eq!(fresh_proposal_sigs(&block, &round_2, fresh.clone(), &voting, 4), fresh);
-        // A re-proposal's signatures would need the valid round: dropped, not searched for.
-        assert!(fresh_proposal_sigs(&block, &round_2, sign(&round_2, 2, 1), &voting, 4).is_empty());
+        assert_eq!(verified_proposal_sigs(&block, &round_2, fresh.clone(), -1, &voting, 4), fresh);
+        let reproposed = sign(&round_2, 2, 1);
+        assert_eq!(verified_proposal_sigs(&block, &round_2, reproposed.clone(), 1, &voting, 4), reproposed);
+        assert!(verified_proposal_sigs(&block, &round_2, reproposed, -1, &voting, 4).is_empty());
         // A wrong count never reaches tenderlink's chunk check.
-        assert!(fresh_proposal_sigs(&block, &round_2, fresh[..fresh.len() - 1].to_vec(), &voting, 4).is_empty());
+        assert!(verified_proposal_sigs(&block, &round_2, fresh[..fresh.len() - 1].to_vec(), -1, &voting, 4).is_empty());
 
         // The largest round a peer can name costs the same one check.
         let huge = certificate(template(height.0, 0x7fff_ffff | 0x8000_0000), &keys, &[0, 1, 2], &voting.vote_namespace);
         let started = std::time::Instant::now();
-        assert!(fresh_proposal_sigs(&block, &huge, fresh, &voting, 4).is_empty());
+        assert!(verified_proposal_sigs(&block, &huge, fresh, -1, &voting, 4).is_empty());
         assert!(started.elapsed() < std::time::Duration::from_secs(1));
     }
 

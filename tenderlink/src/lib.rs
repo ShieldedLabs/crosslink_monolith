@@ -194,12 +194,12 @@ impl std::fmt::Debug for ClosureToValidateProposedBlock {
 // later one when the host had decided past it. The engine then moves to the height after the tip,
 // with the roster, 32-byte vote-namespacing domain separator (the cumulative hash of slashforks in
 // effect; `[0; 32]` when there are none) and quorum rule (see `decision_threshold`) it carries.
-pub struct ClosureToPushDecidedBlock(pub Arc<dyn Fn(BlockValue, FatPointerToTFC, Vec<TMSig>)-> core::pin::Pin<Box<dyn Future<Output = HostTip> + Send>> + Send + Sync + 'static>);
+pub struct ClosureToPushDecidedBlock(pub Arc<dyn Fn(BlockValue, FatPointerToTFC, Vec<TMSig>, i64)-> core::pin::Pin<Box<dyn Future<Output = HostTip> + Send>> + Send + Sync + 'static>);
 impl ClosureToPushDecidedBlock {
     /// A host that stores every decision it is handed and answers with its height as the tip,
     /// the next height voting with `next_roster`: for engines run without a node.
     pub fn echo(next_roster: Vec<SortedRosterMember>, next_vote_namespace: VoteNamespace, next_strict_quorum: bool) -> Self {
-        Self(Arc::new(move |_, fat_pointer, _| {
+        Self(Arc::new(move |_, fat_pointer, _, _| {
             let tip = HostTip {
                 height: fat_pointer.get_vote_template().height,
                 certificate: fat_pointer,
@@ -2014,7 +2014,8 @@ impl TMState {
                 self.rounds_data[i].proposal_is_valid(self.validate_closure.clone()).await == TMStatus::Pass)
             {
                 if PRINT_BFT_CONDITIONS { println!("{ctx_str} {ANSI_GRY}BFT_CONDITIONS{ANSI_RST}: in condition 49: value decided"); }
-                let tip = self.push_block_closure.0(self.rounds_data[i].proposal.clone(), round_data_to_fat_pointer(&self.rounds_data[i], roster), self.rounds_data[i].proposal_sigs.clone()).await;
+                let decided = &self.rounds_data[i];
+                let tip = self.push_block_closure.0(decided.proposal.clone(), round_data_to_fat_pointer(decided, roster), decided.proposal_sigs.clone(), decided.proposal_valid_round).await;
                 if PRINT_ROSTER { println!("{ctx_str} {ANSI_GRY}ROSTER{ANSI_RST}: decided tip {}; new roster: {:?}", tip.height, tip.next_roster); }
                 let decided = self.rounds_data[i].clone();
                 self.enter_height_after(roster, &tip, Some(decided));
@@ -2334,7 +2335,7 @@ async fn instance(
                 // else { (TMStatus::Fail, TMStatusReason::None) }
             })
         })),
-        ClosureToPushDecidedBlock(Arc::new(move |block, fat_pointer, _tender_proposal_sigs| {
+        ClosureToPushDecidedBlock(Arc::new(move |block, fat_pointer, _tender_proposal_sigs, _| {
             let decisions = Arc::clone(&decisions);
             let roster2 = roster2.clone();
             let decided = Arc::clone(&decided);
@@ -6530,7 +6531,7 @@ mod tests {
             next_vote_namespace: accepted.vote_namespace, next_strict_quorum: false,
         };
         let namespace = accepted.vote_namespace;
-        node.push_block_closure = ClosureToPushDecidedBlock(Arc::new(move |_, candidate, _| {
+        node.push_block_closure = ClosureToPushDecidedBlock(Arc::new(move |_, candidate, _, _| {
             assert!(!candidate.validate_signatures(&namespace), "the host refuses the candidate");
             assert_eq!(candidate.get_vote_template().height, tip.height);
             assert_eq!(candidate.points_at_block_hash(), tip.certificate.points_at_block_hash());
@@ -6796,6 +6797,11 @@ mod tests {
                     citing valid round {valid_round}, precommits from {voters:?}, strict quorum {strict_quorum}", value.0.len());
 
                 let mut decider = engine_with_key(&keys[me], &roster, height, namespace, strict_quorum);
+                let host = decider.push_block_closure;
+                decider.push_block_closure = ClosureToPushDecidedBlock(Arc::new(move |block, certificate, sigs, stored_round| {
+                    assert_eq!(stored_round, valid_round);
+                    host.0(block, certificate, sigs, stored_round)
+                }));
                 decider.insert_round(0, 0, &roster);
                 let id = value.id_from_value(&decider.hash_keys);
                 for chunk_i in 0..value.chunks_n() {
@@ -7635,7 +7641,7 @@ mod tests {
         let mut node = sim_live_engine(keys, roster, i, sizes, strict_quorum);
         let decided_roster = roster.to_vec();
         let decisions = Arc::clone(store);
-        node.push_block_closure = ClosureToPushDecidedBlock(Arc::new(move |block, fat_pointer, _| {
+        node.push_block_closure = ClosureToPushDecidedBlock(Arc::new(move |block, fat_pointer, _, _| {
             let height = u64::from_le_bytes(fat_pointer.vote_for_block_without_finalizer_public_key[32..40].try_into().unwrap());
             decisions.lock().unwrap().decided.push((height, block.id_from_value(&HashKeys::default())));
             let roster = decided_roster.clone();

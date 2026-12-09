@@ -96,6 +96,14 @@ and this project adheres to [Semantic Versioning](https://semver.org).
   and round its key already signed with another value. It copied only the seed, and a rebuilt
   node could vote again at the height the old one was signing when it stopped.
 
+- TFC decisions keep the valid round their proposal signatures were made in: the database stores
+  it (format 32, which opens a format 31 database without a resync, though an older release then
+  needs a full resync), and peers that advertise it send it with the decisions they serve, so a
+  node that synced a re-proposed TFC from peers keeps its signatures and can re-serve its
+  proposal. Before, the proposal signatures of a re-proposal fetched from peers were dropped,
+  since checking them needs the valid round they cover
+  ([#469](https://github.com/ShieldedLabs/crosslink_monolith/issues/469)).
+
 - `getinfo.connections`, `getnetworkinfo.connections`, `getpeerinfo`, and health checks now
   report the same connected STP peers as the GUI, rather than the disabled legacy network.
   STP peer entries expose socket addresses and connected state; unavailable legacy metadata

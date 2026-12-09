@@ -65,8 +65,11 @@ That rule puts BFT genesis on a chain-bootstrapped network ahead of the activati
 which a live node derives it. A node importing the file therefore stores the file's genesis
 before it would derive the same block itself, and the two cannot race.
 
-The database stores each decision's proposal signatures but not the valid round they were made
-in, which is part of what they sign. The exporter reads it back from the signatures. It tries the
+Database format 32 stores each decision's proposal signatures with the valid round they were
+made in, which is part of what they sign, and peers that advertise it send that round with each
+decision they serve; the exporter writes a stored round as it is. A row stored without one, by
+format 31 or synced from a peer that did not send it, keeps the signatures but not the round,
+and the exporter reads it back from the signatures. It tries the
 certificate's signers as the proposer, under the vote namespaces the height can have (with or
 without FeaturenetUpgrade2's strict quorum, and with or without the slashfork schedule, which BFT
 did not apply before #420), for each round below the decided round, and keeps the valid round
@@ -170,10 +173,6 @@ the node's own rules for their heights.
 
 - **Only the canonical chain.** The database holds one best chain, so side branches, arrival
   order and timing are not in the file. Append them as scenario instructions when they matter.
-- **A rebuilt node does not keep valid rounds.** The file carries them and loading checks them,
-  but the database has no place for them, so a restart rebuilds every decided round with -1. A
-  restarted node re-serves the chunks of a re-proposed value with signatures that do not match.
-  This holds for any node, not just an imported one (see `TF_PROPOSAL_SIGS.md`).
 - **`supported` and `N` can include BFT blocks no PoW block in the prefix cites.** A node
   importing them holds decisions that the PoW chain has not yet acknowledged. That is the
   intent, but it is a different state from a node stopped at height `H` under `cited`.
