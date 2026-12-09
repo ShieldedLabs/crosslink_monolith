@@ -119,15 +119,19 @@ pub struct StartCmd {
     #[clap(help = "tracing filters which override the zebrad.toml config")]
     filters: Vec<String>,
 
-    /// Maximum total STP sessions, including pending outbound dials (node default: 64).
+    /// Maximum inbound STP sessions (default: 32).
     #[clap(long)]
-    max_stp_connections: Option<usize>,
+    max_stp_inbound_connections: Option<usize>,
 
-    /// Aggregate upload pacing for STP DATA packets, in packets per second.
+    /// Maximum outbound STP sessions, including pending dials (default: 32).
+    #[clap(long)]
+    max_stp_outbound_connections: Option<usize>,
+
+    /// Aggregate upload pacing for STP DATA packets, in packets per second (default: 10000).
     #[clap(long)]
     stp_upload_pps: Option<u64>,
 
-    /// Aggregate STP DATA download target in packets per second, signalled to senders.
+    /// Aggregate STP DATA download target in packets per second, signalled to senders (default: 10000).
     #[clap(long)]
     stp_download_pps: Option<u64>,
 
@@ -1315,8 +1319,11 @@ impl config::Override<ZebradConfig> for StartCmd {
             config.tracing.filter = Some(self.filters.join(","));
         }
 
-        if let Some(limit) = self.max_stp_connections {
-            config.state.network_max_stp_connections = Some(limit);
+        if let Some(limit) = self.max_stp_inbound_connections {
+            config.state.network_max_stp_inbound_connections = limit;
+        }
+        if let Some(limit) = self.max_stp_outbound_connections {
+            config.state.network_max_stp_outbound_connections = limit;
         }
         if let Some(rate) = self.stp_upload_pps {
             config.state.network_stp_upload_pps = Some(rate);
@@ -1552,21 +1559,28 @@ mod tests {
         use clap::Parser;
 
         let mut config = ZebradConfig::default();
-        config.state.network_max_stp_connections = Some(20);
+        assert_eq!(config.state.network_max_stp_inbound_connections, 32);
+        assert_eq!(config.state.network_max_stp_outbound_connections, 32);
+        assert_eq!(config.state.network_stp_upload_pps, Some(10_000));
+        assert_eq!(config.state.network_stp_download_pps, Some(10_000));
+        config.state.network_max_stp_inbound_connections = 20;
         config.state.network_stp_upload_pps = Some(120);
         config.state.network_stp_download_pps = Some(600);
 
         let cmd = StartCmd::try_parse_from(["start", "--stp-upload-pps", "450"]).unwrap();
         let config = cmd.override_config(config).unwrap();
-        assert_eq!(config.state.network_max_stp_connections, Some(20));
+        assert_eq!(config.state.network_max_stp_inbound_connections, 20);
+        assert_eq!(config.state.network_max_stp_outbound_connections, 32);
         assert_eq!(config.state.network_stp_upload_pps, Some(450));
         assert_eq!(config.state.network_stp_download_pps, Some(600));
 
         let cmd = StartCmd::try_parse_from([
-            "start", "--max-stp-connections", "48", "--stp-download-pps", "2000",
+            "start", "--max-stp-inbound-connections", "48", "--max-stp-outbound-connections", "16",
+            "--stp-download-pps", "2000",
         ]).unwrap();
         let config = cmd.override_config(config).unwrap();
-        assert_eq!(config.state.network_max_stp_connections, Some(48));
+        assert_eq!(config.state.network_max_stp_inbound_connections, 48);
+        assert_eq!(config.state.network_max_stp_outbound_connections, 16);
         assert_eq!(config.state.network_stp_upload_pps, Some(450));
         assert_eq!(config.state.network_stp_download_pps, Some(2000));
     }

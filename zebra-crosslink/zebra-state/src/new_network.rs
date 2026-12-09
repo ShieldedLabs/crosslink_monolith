@@ -2440,7 +2440,8 @@ pub fn sync(
     let limits = TransportLimits {
         max_upload_bytes_per_second: config.network_max_upload_bytes_per_second,
         max_download_bytes_per_second: config.network_max_download_bytes_per_second,
-        max_connections: config.network_max_stp_connections,
+        max_inbound_connections: config.network_max_stp_inbound_connections,
+        max_outbound_connections: config.network_max_stp_outbound_connections,
         rate_limits: RateLimits {
             out_total: config.network_stp_upload_pps,
             in_total: config.network_stp_download_pps,
@@ -2448,14 +2449,13 @@ pub fn sync(
         },
         ..TransportLimits::default()
     };
-    if limits.max_connections.is_some() || limits.rate_limits != RateLimits::default() {
-        tracing::info!(
-            connection_cap = ?limits.max_connections,
-            upload_pps = ?limits.rate_limits.out_total,
-            download_pps = ?limits.rate_limits.in_total,
-            "NewNet: STP limits configured"
-        );
-    }
+    tracing::info!(
+        inbound_sessions = limits.max_inbound_connections,
+        outbound_sessions = limits.max_outbound_connections,
+        upload_pps = ?limits.rate_limits.out_total,
+        download_pps = ?limits.rate_limits.in_total,
+        "NewNet: STP limits configured"
+    );
     let shared_transport = SharedTransport::with_limits(
         my_keypairs.clone(),
         actual_network_local_port,

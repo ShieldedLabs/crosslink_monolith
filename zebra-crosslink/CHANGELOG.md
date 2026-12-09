@@ -39,10 +39,12 @@ and this project adheres to [Semantic Versioning](https://semver.org).
   live, but they count against the caps. The caps count message bytes; STP's packet overhead is
   extra.
 
-- Nodes default to 64 total STP sessions, including pending outbound dials.
-  `zebrad start` accepts `--max-stp-connections`, `--stp-upload-pps`, and
-  `--stp-download-pps` to override the corresponding STP settings in `[state]`.
-  Upload pacing and the download feedback target are in DATA packets per second.
+- Nodes default to 32 inbound and 32 outbound STP sessions and 10,000 DATA
+  packets per second in each direction. Pending dials count toward the outbound
+  limit. The receive rate is a feedback target. Override the settings in
+  `[state]` or with `zebrad start --max-stp-inbound-connections`,
+  `--max-stp-outbound-connections`, `--stp-upload-pps`, and `--stp-download-pps`.
+
 - Added `seeder.zec.rocks` and `seeder.testnet.zec.rocks` as default DNS seeders
   ([#11096](https://github.com/ZcashFoundation/zebra/pull/11096)).
 - Prometheus metrics now separate peer connection attempts and terminal outcomes by network,

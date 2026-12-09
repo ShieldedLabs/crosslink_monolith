@@ -15,8 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- State configuration supports a total STP session cap (64 by default), upload DATA
-  packet pacing, and a download DATA packet rate target.
+- State configuration supports independent STP session caps (32 inbound, 32 outbound), upload
+  DATA pacing, and a download DATA rate target (both default to 10,000 packets/s).
 
 ### Fixed
 
