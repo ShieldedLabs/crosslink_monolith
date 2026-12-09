@@ -4619,16 +4619,28 @@ fn crosslink_chain_prefix_trusted_loads() {
     chain_prefix_of_scene_2_loads(zebra_state::BftCutoff::Cited, true);
 }
 
+/// How the exporting node holds a re-proposed decision, in [exported_reproposal_scene].
+#[derive(Clone, Copy, Default)]
+struct HeldReproposal {
+    /// Round 1's proposer is among the precommit signatures of the certificate.
+    proposer_signs_certificate: bool,
+    /// The exporter applies a slashfork schedule that covers the height, while the network signed
+    /// without it, as it did before BFT applied the schedule (#420).
+    signed_before_schedule: bool,
+}
+
 /// A chain prefix carrying a decision of height 1 that was decided on a re-proposal: round 1's
 /// proposer re-proposed the value locked in round 0, so its chunk signatures cover valid round 0.
-/// The database does not store the valid round, so the exporter reads it back from the signatures,
-/// as `chain_prefix` in zebra-state's read service does: under each certificate signer as the
-/// proposer (`BftDecision::recover_valid_round`), then under each key staked at the parent's
-/// snapshot (`recover_valid_round_under`), which here are the node's and the synthetic
-/// finalizers'. It writes the decision as `export-chain` does (`push_decision`: LOAD_POS with
-/// those signatures and that valid round). `proposer_signs_certificate` picks whether round 1's proposer is among the
-/// precommit signatures of the certificate; the other signers are a two-thirds quorum either way.
-fn exported_reproposal_scene(proposer_signs_certificate: bool) -> TF {
+/// The database does not store the valid round, so the exporter readies the row as `chain_prefix`
+/// in zebra-state's read service does
+/// (`BftDecision::recover_for_export`, with the keys staked at the parent's snapshot, which here
+/// are the node's and the synthetic finalizers'), and writes it as `export-chain` does
+/// (`push_decision`: LOAD_POS with those signatures and that valid round). The other signers of
+/// the certificate are a two-thirds quorum whether the proposer signs it or not. The file is read
+/// as `import-chain` reads one.
+fn exported_reproposal_scene(held: HeldReproposal) -> TF {
+    use zebra_chain::parameters::SlashForkConfig;
+
     let mut tf = TF::new(&BFT_ROUNDS_PARAMETERS);
     // A synthetic finalizer proposes both rounds, so the test can sign as either.
     let scene = bft_rounds_scene(&mut tf, &[false, false]);
@@ -4649,27 +4661,34 @@ fn exported_reproposal_scene(proposer_signs_certificate: bool) -> TF {
     let mut signer_seeds: Vec<&[u8]> = std::iter::once(TEST_NODE_FINALIZER_SEED.as_bytes())
         .chain(other_seeds.iter().map(|seed| seed.as_bytes()))
         .collect();
-    if proposer_signs_certificate {
+    if held.proposer_signs_certificate {
         signer_seeds.push(proposer_seed.as_bytes());
     }
     // The node and the two other synthetic finalizers hold more than two-thirds of the stake: the
-    // node's is at least each synthetic finalizer's (`bft_rounds_scene`).
+    // node's is at least each synthetic finalizer's (`bft_rounds_scene`). The node configures no
+    // slashfork, so the network signs, and the importing node verifies, under the nil namespace.
     let fat_pointer = signed_fat_pointer(&block, 1, 1, &signer_seeds, &VoteNamespace::NIL);
     let proposer_key = zebra_crosslink::rng_private_public_key_from_address(proposer_seed.as_bytes()).0;
     let proposal_sigs = bft_proposal_sigs(&proposer_key, &block, 1, 0, &VoteNamespace::NIL);
 
-    // What the exporter writes: the valid round it can recover, else -1 (and a warning).
-    let staked: Vec<zcash_primitives::bft::PubKeyID> = std::iter::once(TEST_NODE_FINALIZER_SEED.to_string())
+    // A slashfork from BFT height 1 on, terminating a finalizer no scene bonds: the namespace the
+    // exporter computes for height 1 under it is not the one the network signed under.
+    let schedule: Vec<SlashForkConfig> = if held.signed_before_schedule {
+        vec![SlashForkConfig {
+            pow_activation_height: BlockHeight64(0),
+            bft_certificate_height: BftHeight64(1),
+            terminated_finalizers: vec![PubKeyID([0x5a; 32])],
+        }]
+    } else {
+        Vec::new()
+    };
+    let staked: Vec<PubKeyID> = std::iter::once(TEST_NODE_FINALIZER_SEED.to_string())
         .chain(scene.finalizers.iter().map(|&k| synthetic_finalizer_seed(u64::from(k))))
         .map(|seed| zebra_crosslink::rng_private_public_key_from_address(seed.as_bytes()).1)
         .collect();
     let mut decision = zebra_state::BftDecision { block, fat_pointer, proposal_sigs, valid_round: -1 };
-    if let Some(valid_round) = decision
-        .recover_valid_round(&[])
-        .or_else(|| decision.recover_valid_round_under(&[], staked.iter().copied()))
-    {
-        decision.valid_round = valid_round;
-    }
+    assert!(decision.recover_for_export(&schedule, || Some(staked)), "the exporter keeps every signature it is given");
+    assert_eq!(decision.valid_round, 0, "the exporter recovers the valid round the proposer signed");
     let zebra_state::BftDecision { block, fat_pointer, proposal_sigs, valid_round } = decision;
     let data = TFCAndFatPointerToItWrap(TFCAndFatPointerToIt { block, fat_ptr: fat_pointer });
     tf.push_instr_load_pos_signed(&data, &proposal_sigs, valid_round, 0);
@@ -4682,7 +4701,8 @@ fn exported_reproposal_scene(proposer_signs_certificate: bool) -> TF {
 #[test]
 fn crosslink_chain_prefix_keeps_a_reproposal_its_proposer_certified() {
     set_test_name(function_name!());
-    test_bytes(exported_reproposal_scene(true).write_to_bytes());
+    let held = HeldReproposal { proposer_signs_certificate: true, ..Default::default() };
+    test_bytes(exported_reproposal_scene(held).write_to_bytes());
 }
 
 /// A re-proposed decision whose proposer did not sign the certificate survives export and import
@@ -4693,7 +4713,28 @@ fn crosslink_chain_prefix_keeps_a_reproposal_its_proposer_certified() {
 #[test]
 fn crosslink_chain_prefix_keeps_a_reproposal_its_proposer_did_not_certify() {
     set_test_name(function_name!());
-    test_bytes(exported_reproposal_scene(false).write_to_bytes());
+    test_bytes(exported_reproposal_scene(HeldReproposal::default()).write_to_bytes());
+}
+
+/// A re-proposed decision signed before BFT applied the slashfork schedule survives export and
+/// import with its signatures, though the exporter applies the schedule: it also tries the
+/// namespace without slashforks. When it tried only the scheduled one, it recovered no valid
+/// round from the featurenet's slashfork height on, wrote -1, and the import refused BFT 2,272
+/// and everything after it (#469, first case). `_control` is the same decision exported with no
+/// schedule, where the two namespaces are one.
+#[test]
+fn crosslink_chain_prefix_keeps_a_reproposal_signed_before_the_slashfork_schedule() {
+    set_test_name(function_name!());
+    // As at the featurenet's BFT 2,272, the proposer signed the certificate.
+    let held = HeldReproposal { proposer_signs_certificate: true, signed_before_schedule: true, ..Default::default() };
+    test_bytes(exported_reproposal_scene(held).write_to_bytes());
+}
+
+#[test]
+fn crosslink_chain_prefix_keeps_a_reproposal_signed_before_the_slashfork_schedule_control() {
+    set_test_name(function_name!());
+    let held = HeldReproposal { proposer_signs_certificate: true, ..Default::default() };
+    test_bytes(exported_reproposal_scene(held).write_to_bytes());
 }
 
 // TODO:
