@@ -10,7 +10,7 @@
 //! which is built once at config load and then shared (read-only) with everything
 //! that needs it — zebra-state, zebra-consensus and zebra-crosslink.
 
-// The per-rule type is defined in `zcash_primitives::bft` so that `BftBlock` can
+// The per-rule type is defined in `zcash_primitives::bft` so that `TFC` can
 // embed an entry (zebra-chain depends on zcash_primitives, not the reverse). Its
 // `terminated_finalizers` are `PubKeyID` finalizer identities, which already
 // round-trip in the Bitcoin-style byte order used everywhere else. Config-load
@@ -18,6 +18,7 @@
 // the type in `bft.rs` via serde `deserialize_with`. The scheduling and merge
 // logic below stays here, where node config lives.
 pub use zcash_primitives::bft::SlashForkConfig;
+use zcash_primitives::bft::BlockHeight64;
 
 /// Slashfork rules shipped in the executable.
 ///
@@ -26,7 +27,7 @@ pub use zcash_primitives::bft::SlashForkConfig;
 pub fn shipped_slashforks() -> Vec<SlashForkConfig> {
     // None. The featurenet used to ship a slash at PoW height 228,096, certified at BFT height
     // 2158, of a finalizer that never staked on the current chain. BFT never received the
-    // schedule, so no BFT block carried that rule and every certificate from 2158 on is signed
+    // schedule, so no TFC carried that rule and every certificate from 2158 on is signed
     // without it in its namespace: shipping it to BFT now would fork BFT off there. A new slash
     // needs a certificate height above the BFT tip.
     Vec::new()
@@ -186,7 +187,7 @@ impl SlashForkSchedule {
         // bft_certificate_height must be non-decreasing in this pow-sorted order, so
         // the two heights share one coherent order. Unlike pow_activation_height,
         // duplicates are allowed: several rules may be certified at the same BFT
-        // height (the BFT block then carries them all, in this canonical order).
+        // height (the TFC then carries them all, in this canonical order).
         // PoW-only rules (NEVER) are skipped; see bft_height_inversion.
         if let Some((prev, next)) = bft_height_inversion(tagged.iter().map(|t| &t.rule)) {
             panic!(
@@ -231,7 +232,7 @@ impl SlashForkSchedule {
     /// The most recent slashfork rule active at `pow_height`, i.e. the rule with
     /// the greatest `pow_activation_height` that is `<= pow_height`, or `None` if
     /// no slashfork has activated by that height.
-    pub fn rule_active_at(&self, pow_height: u64) -> Option<&SlashForkConfig> {
+    pub fn rule_active_at(&self, pow_height: BlockHeight64) -> Option<&SlashForkConfig> {
         // partition_point gives the count of rules with activation <= pow_height.
         let idx = self
             .rules
@@ -243,14 +244,14 @@ impl SlashForkSchedule {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use zcash_primitives::bft::PubKeyID;
+    use zcash_primitives::bft::{BftHeight64, PubKeyID};
 
-    const NEVER: u64 = SlashForkConfig::NEVER;
+    const NEVER: u64 = SlashForkConfig::NEVER.0;
 
     fn rule(pow: u64, bft: u64, finalizer: u8) -> SlashForkConfig {
         SlashForkConfig {
-            pow_activation_height: pow,
-            bft_certificate_height: bft,
+            pow_activation_height: BlockHeight64(pow),
+            bft_certificate_height: BftHeight64(bft),
             terminated_finalizers: vec![PubKeyID([finalizer; 32])],
         }
     }
@@ -267,7 +268,7 @@ mod tests {
     fn bft_heights_strictly_increasing_is_accepted() {
         let schedule = SlashForkSchedule::new_without_shipped(vec![rule(300, 20, 2), rule(150, 10, 1)]);
         // Sorted by pow_activation_height; bft_certificate_height increases with it.
-        let bfts: Vec<u64> = schedule.rules().iter().map(|r| r.bft_certificate_height).collect();
+        let bfts: Vec<u64> = schedule.rules().iter().map(|r| r.bft_certificate_height.0).collect();
         assert_eq!(bfts, vec![10, 20]);
     }
 
@@ -279,7 +280,7 @@ mod tests {
         let heights: Vec<(u64, u64)> = schedule
             .rules()
             .iter()
-            .map(|r| (r.pow_activation_height, r.bft_certificate_height))
+            .map(|r| (r.pow_activation_height.0, r.bft_certificate_height.0))
             .collect();
         assert_eq!(heights, vec![(150, 10), (300, 10)]);
     }
@@ -294,7 +295,7 @@ mod tests {
     #[test]
     fn pow_only_rule_followed_by_a_bft_height_is_accepted() {
         let schedule = SlashForkSchedule::new_without_shipped(vec![rule(300, 10, 2), rule(150, NEVER, 1)]);
-        let bfts: Vec<u64> = schedule.rules().iter().map(|r| r.bft_certificate_height).collect();
+        let bfts: Vec<u64> = schedule.rules().iter().map(|r| r.bft_certificate_height.0).collect();
         assert_eq!(bfts, vec![NEVER, 10]);
     }
 
@@ -305,7 +306,7 @@ mod tests {
             rule(300, NEVER, 2),
             rule(450, NEVER, 3),
         ]);
-        let bfts: Vec<u64> = schedule.rules().iter().map(|r| r.bft_certificate_height).collect();
+        let bfts: Vec<u64> = schedule.rules().iter().map(|r| r.bft_certificate_height.0).collect();
         assert_eq!(bfts, vec![10, NEVER, NEVER]);
     }
 

@@ -10,7 +10,7 @@
 
 use std::sync::RwLock;
 
-use zcash_primitives::bft::FatPointerToBftBlock;
+use zcash_primitives::bft::{BftHeight, FatPointerToTFC};
 use zebra_chain::block::{Hash, Height};
 
 use crate::service::finalized_state::ZebraDb;
@@ -151,28 +151,28 @@ pub(crate) fn chain_candidate(
         }
     };
 
-    let fat_pointer = &header.fat_pointer_to_bft_block;
-    if *fat_pointer == FatPointerToBftBlock::null() {
+    let fat_pointer = &header.fat_pointer_to_tfc;
+    if *fat_pointer == FatPointerToTFC::null() {
         return None;
     }
-    let bft_block_hash = fat_pointer.points_at_block_hash();
-    let bft_block = match bft.hash_to_height.get(&bft_block_hash) {
-        Some(&bft_height) => crate::new_network::bft::decided_block(bft, bft_height as usize)?,
+    let tfc_hash = fat_pointer.points_at_block_hash();
+    let tfc = match bft.hash_to_height.get(&tfc_hash) {
+        Some(&bft_height) => crate::new_network::bft::decided_block(bft, bft_height.index())?,
         // The bft-chain is empty until the sync runner restores it, after the state has replayed
         // its non-finalized backup through block validation. The pointer names the height, and
         // the database holds every decided block.
         None => {
-            let decision = db.bft_decision(u32::try_from(fat_pointer.get_vote_template().height).ok()?)?;
-            if decision.block.blake3_hash() != bft_block_hash {
+            let decision = db.bft_decision(BftHeight::try_from(fat_pointer.get_vote_template().height).ok()?)?;
+            if decision.block.blake3_hash() != tfc_hash {
                 return None;
             }
             std::borrow::Cow::Owned(decision.block)
         }
     };
-    if bft_block.headers.is_empty() {
+    if tfc.headers.is_empty() {
         return None;
     }
-    let snapshot_hash = Hash(bft_block.snapshot_block_hash().0);
+    let snapshot_hash = Hash(tfc.snapshot_block_hash().0);
 
     let snapshot_height = chain
         .and_then(|chain| chain.height_by_hash(snapshot_hash))

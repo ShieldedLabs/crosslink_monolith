@@ -5,7 +5,8 @@
 //! [`crate::constants::state_database_format_version_in_code()`] must be incremented
 //! each time the database format (column, serialization, etc) changes.
 
-use zcash_primitives::bft::FinalizerAddress;
+use zcash_primitives::bft::{FinalizerAddress, PubKeyID};
+use zcash_primitives::transaction::TxId;
 use zebra_chain::amount::{Amount, NonNegative};
 
 use crate::service::finalized_state::disk_format::{
@@ -13,12 +14,13 @@ use crate::service::finalized_state::disk_format::{
 };
 
 #[cfg(any(test, feature = "proptest-impl"))]
+use proptest::prelude::*;
+#[cfg(any(test, feature = "proptest-impl"))]
 use proptest_derive::Arbitrary;
 
 // Delegation Bond types
 
-/// A delegation bond's unique identifier (the unique pubkey from arg32_0)
-pub type BondKey = [u8; 32];
+pub use zcash_primitives::bft::BondKey;
 
 /// A delegation bond stored in the state
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -31,37 +33,39 @@ pub struct DelegationBond {
     pub amount: Amount<NonNegative>,
 
     /// The target finalizer (from arg32_2)
-    pub target_finalizer: [u8; 32],
+    #[cfg_attr(any(test, feature = "proptest-impl"), proptest(strategy = "any::<[u8; 32]>().prop_map(PubKeyID)"))]
+    pub target_finalizer: PubKeyID,
 
     /// The location where this bond was created
     pub created_at: TransactionLocation,
 
-    /// The txid, in internal byte order, of the last action that spent this bond's version,
-    /// or `None` when no action has, and the version is the txid of the transaction at
-    /// `created_at`, which created the bond. See
-    /// [`zcash_primitives::transaction::StakingAction::spends`].
-    pub version: Option<[u8; 32]>,
+    /// The txid, in internal byte order, of the last action that spent this bond, or `None`
+    /// when no action has, and the bond's txid is that of the transaction at `created_at`,
+    /// which created the bond. See [`zcash_primitives::transaction::StakingAction::spends`].
+    #[cfg_attr(any(test, feature = "proptest-impl"), proptest(strategy = "any::<Option<[u8; 32]>>().prop_map(|bond_txid| bond_txid.map(TxId::from_bytes))"))]
+    #[cfg_attr(any(test, feature = "proptest-impl"), serde(with = "zcash_primitives::bft::serde_as::opt_txid_reversed_hex"))]
+    pub bond_txid: Option<TxId>,
 }
 
 impl DelegationBond {
     /// Creates a new delegation bond
     pub fn new(
         amount: Amount<NonNegative>,
-        target_finalizer: [u8; 32],
+        target_finalizer: PubKeyID,
         created_at: TransactionLocation,
     ) -> Self {
         Self {
             amount,
             target_finalizer,
             created_at,
-            version: None,
+            bond_txid: None,
         }
     }
 
-    /// The bond version the next action on the bond must spend. `creation_txid` gives the txid
-    /// of the transaction at a location, and is only called when no action has spent the bond.
-    pub fn current_version(&self, creation_txid: impl FnOnce(TransactionLocation) -> [u8; 32]) -> [u8; 32] {
-        self.version.unwrap_or_else(|| creation_txid(self.created_at))
+    /// The bond txid the next action on the bond must spend. `creation_txid` gives the txid of
+    /// the transaction at a location, and is only called when no action has spent the bond.
+    pub fn current_bond_txid(&self, creation_txid: impl FnOnce(TransactionLocation) -> TxId) -> TxId {
+        self.bond_txid.unwrap_or_else(|| creation_txid(self.created_at))
     }
 
     /// Returns the amount of this bond
@@ -70,7 +74,7 @@ impl DelegationBond {
     }
 
     /// Returns the target finalizer for this bond
-    pub fn target_finalizer(&self) -> &[u8; 32] {
+    pub fn target_finalizer(&self) -> &PubKeyID {
         &self.target_finalizer
     }
 
@@ -105,6 +109,17 @@ pub enum BondStatus {
 }
 
 impl BondStatus {
+    /// The status as the number the RPC, the lightwalletd protocol and the test format carry it
+    /// as: 0 = Active, 1 = Unbonding, 2 = Withdrawn, 3 = Burned.
+    pub fn code(&self) -> u8 {
+        match self {
+            BondStatus::Active => 0,
+            BondStatus::Unbonding { .. } => 1,
+            BondStatus::Withdrawn { .. } => 2,
+            BondStatus::Burned => 3,
+        }
+    }
+
     /// Returns true if this bond is active
     pub fn is_active(&self) -> bool {
         matches!(self, BondStatus::Active)
@@ -144,25 +159,47 @@ const TRANSACTION_LOCATION_DISK_BYTES: usize = 5;
 const DELEGATION_BOND_DISK_BYTES: usize =
     AMOUNT_DISK_BYTES + TARGET_FINALIZER_DISK_BYTES + TRANSACTION_LOCATION_DISK_BYTES;
 
-/// A spent bond's version is 32 bytes after the rest of the bond, and absent while no action has
-/// spent it. Every record written before versions existed is the version-less form, so it reads
+/// A spent bond's txid is 32 bytes after the rest of the bond, and absent while no action has
+/// spent it. Every record written before bond txids existed is the txid-less form, so it reads
 /// back unchanged without a database upgrade.
-const VERSION_DISK_BYTES: usize = 32;
+const BOND_TXID_DISK_BYTES: usize = 32;
 
 impl IntoDisk for BondKey {
     type Bytes = [u8; BOND_KEY_DISK_BYTES];
 
     fn as_bytes(&self) -> Self::Bytes {
-        *self
+        self.0
     }
 }
 
 impl FromDisk for BondKey {
     fn from_bytes(bytes: impl AsRef<[u8]>) -> Self {
-        bytes
-            .as_ref()
-            .try_into()
-            .expect("BondKey should be exactly 32 bytes")
+        BondKey(
+            bytes
+                .as_ref()
+                .try_into()
+                .expect("BondKey should be exactly 32 bytes"),
+        )
+    }
+}
+
+/// A finalizer key is stored as its 32 raw bytes, as a bond key is.
+impl IntoDisk for PubKeyID {
+    type Bytes = [u8; TARGET_FINALIZER_DISK_BYTES];
+
+    fn as_bytes(&self) -> Self::Bytes {
+        self.0
+    }
+}
+
+impl FromDisk for PubKeyID {
+    fn from_bytes(bytes: impl AsRef<[u8]>) -> Self {
+        PubKeyID(
+            bytes
+                .as_ref()
+                .try_into()
+                .expect("a finalizer key should be exactly 32 bytes"),
+        )
     }
 }
 
@@ -176,13 +213,13 @@ impl IntoDisk for DelegationBond {
         bytes.extend_from_slice(&self.amount.zatoshis().to_be_bytes());
 
         // Serialize target_finalizer (32 bytes)
-        bytes.extend_from_slice(&self.target_finalizer);
+        bytes.extend_from_slice(&self.target_finalizer.0);
 
         // Serialize created_at location (5 bytes via IntoDisk)
         bytes.extend_from_slice(self.created_at.as_bytes().as_ref());
 
-        if let Some(version) = &self.version {
-            bytes.extend_from_slice(version);
+        if let Some(bond_txid) = &self.bond_txid {
+            bytes.extend_from_slice(bond_txid.as_ref());
         }
 
         bytes
@@ -211,26 +248,28 @@ impl FromDisk for DelegationBond {
         offset += AMOUNT_DISK_BYTES;
 
         // Deserialize target_finalizer (32 bytes)
-        let target_finalizer: [u8; 32] = bytes[offset..offset + TARGET_FINALIZER_DISK_BYTES]
-            .try_into()
-            .expect("target_finalizer should be 32 bytes");
+        let target_finalizer = PubKeyID(
+            bytes[offset..offset + TARGET_FINALIZER_DISK_BYTES]
+                .try_into()
+                .expect("target_finalizer should be 32 bytes"),
+        );
         offset += TARGET_FINALIZER_DISK_BYTES;
 
         // Deserialize created_at location (5 bytes)
         let created_at = TransactionLocation::from_bytes(&bytes[offset..offset + TRANSACTION_LOCATION_DISK_BYTES]);
         offset += TRANSACTION_LOCATION_DISK_BYTES;
 
-        let version = match bytes.len() - offset {
+        let bond_txid = match bytes.len() - offset {
             0 => None,
-            VERSION_DISK_BYTES => Some(bytes[offset..].try_into().expect("length was checked above")),
-            n => panic!("DelegationBond version must be absent or {VERSION_DISK_BYTES} bytes, got {n}"),
+            BOND_TXID_DISK_BYTES => Some(TxId::from_bytes(bytes[offset..].try_into().expect("length was checked above"))),
+            n => panic!("DelegationBond bond txid must be absent or {BOND_TXID_DISK_BYTES} bytes, got {n}"),
         };
 
         Self {
             amount,
             target_finalizer,
             created_at,
-            version,
+            bond_txid,
         }
     }
 }
@@ -301,7 +340,7 @@ impl FromDisk for FinalizerAddress {
 /// This captures the bond aggregation at the moment a block is finalized,
 /// preserving information that would otherwise be lost as bond state changes.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct AggregatedStakes(pub Vec<([u8; 32], u64)>);
+pub struct AggregatedStakes(pub Vec<(PubKeyID, u64)>);
 
 impl IntoDisk for AggregatedStakes {
     type Bytes = Vec<u8>;
@@ -310,7 +349,7 @@ impl IntoDisk for AggregatedStakes {
         let mut bytes = Vec::with_capacity(4 + self.0.len() * 40);
         bytes.extend_from_slice(&(self.0.len() as u32).to_be_bytes());
         for (finalizer, stake) in &self.0 {
-            bytes.extend_from_slice(finalizer);
+            bytes.extend_from_slice(&finalizer.0);
             bytes.extend_from_slice(&stake.to_be_bytes());
         }
         bytes
@@ -333,7 +372,7 @@ impl FromDisk for AggregatedStakes {
         let mut entries = Vec::with_capacity(count);
         for i in 0..count {
             let offset = 4 + i * 40;
-            let finalizer: [u8; 32] = bytes[offset..offset + 32].try_into().unwrap();
+            let finalizer = PubKeyID(bytes[offset..offset + 32].try_into().unwrap());
             let stake = u64::from_be_bytes(bytes[offset + 32..offset + 40].try_into().unwrap());
             entries.push((finalizer, stake));
         }

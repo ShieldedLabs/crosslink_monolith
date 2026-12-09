@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use zcash_primitives::{bft::FinalizerAddress, transaction::StakingAction};
+use zcash_primitives::{bft::{FinalizerAddress, PubKeyID}, transaction::StakingAction};
 use zebra_chain::{amount::{Amount, NonNegative}, block, block::Height};
 
 use crate::{
@@ -39,7 +39,7 @@ pub type BondStatusByKeyCf<'cf> = TypedColumnFamily<'cf, BondKey, BondStatus>;
 pub type AggregatedStakesByHashCf<'cf> = TypedColumnFamily<'cf, block::Hash, AggregatedStakes>;
 
 /// The type for reading finalizer reward banks from the database.
-pub type FinalizerRewardByKeyCf<'cf> = TypedColumnFamily<'cf, [u8; 32], Amount<NonNegative>>;
+pub type FinalizerRewardByKeyCf<'cf> = TypedColumnFamily<'cf, PubKeyID, Amount<NonNegative>>;
 
 /// The name of the finalizer address column family: finalizer public key -> the first verified
 /// [`FinalizerAddress`] a committed staking action carried for it.
@@ -52,7 +52,7 @@ pub type FinalizerRewardByKeyCf<'cf> = TypedColumnFamily<'cf, [u8; 32], Amount<N
 pub const FINALIZER_ADDRESS_BY_KEY: &str = "finalizer_address_by_key";
 
 /// The type for reading finalizer addresses from the database.
-pub type FinalizerAddressByKeyCf<'cf> = TypedColumnFamily<'cf, [u8; 32], FinalizerAddress>;
+pub type FinalizerAddressByKeyCf<'cf> = TypedColumnFamily<'cf, PubKeyID, FinalizerAddress>;
 
 /// The finalizer addresses a staking action carries: Create's target, and Retarget's
 /// destination and source. Consensus verifies every one of them, but they are unverified data
@@ -99,12 +99,12 @@ impl ZebraDb {
     /// The verified [`FinalizerAddress`] for a finalizer public key, if a finalized staking
     /// action has carried one. `None` means no finalized block has revealed this key's address;
     /// it can never be derived from the key alone.
-    pub fn finalizer_address(&self, finalizer: &[u8; 32]) -> Option<FinalizerAddress> {
+    pub fn finalizer_address(&self, finalizer: &PubKeyID) -> Option<FinalizerAddress> {
         self.finalizer_address_by_key_cf().zs_get(finalizer)
     }
 
     /// Every indexed finalizer address, in key order. Used by format checks and tests.
-    pub fn all_finalizer_addresses(&self) -> Vec<([u8; 32], FinalizerAddress)> {
+    pub fn all_finalizer_addresses(&self) -> Vec<(PubKeyID, FinalizerAddress)> {
         self.finalizer_address_by_key_cf()
             .zs_items_in_range_ordered(..)
             .into_iter()
@@ -112,7 +112,7 @@ impl ZebraDb {
     }
 
     /// A finalizer's unconverted commission in the finalized state; zero if it has none.
-    pub fn finalizer_reward(&self, finalizer: &[u8; 32]) -> u64 {
+    pub fn finalizer_reward(&self, finalizer: &PubKeyID) -> u64 {
         self.finalizer_reward_by_key_cf()
             .zs_get(finalizer)
             .map(|a| a.into())
@@ -120,7 +120,7 @@ impl ZebraDb {
     }
 
     /// Every finalizer reward bank, used to seed a non-finalized chain.
-    pub fn all_finalizer_rewards(&self) -> Vec<([u8; 32], u64)> {
+    pub fn all_finalizer_rewards(&self) -> Vec<(PubKeyID, u64)> {
         self.finalizer_reward_by_key_cf()
             .zs_items_in_range_ordered(..)
             .into_iter()
@@ -191,7 +191,7 @@ impl ZebraDb {
     }
 
     /// Returns the aggregated stakes snapshot for a finalized block hash, if available.
-    pub fn aggregated_stakes(&self, hash: &block::Hash) -> Option<Vec<([u8; 32], u64)>> {
+    pub fn aggregated_stakes(&self, hash: &block::Hash) -> Option<Vec<(PubKeyID, u64)>> {
         self.aggregated_stakes_by_hash_cf()
             .zs_get(hash)
             .map(|a| a.0)
@@ -208,10 +208,10 @@ impl ZebraDb {
 /// it carries along its own branch. Both add up here, so a roster read answers the same on
 /// either side of the finalized tip (FINALITY.md §8.1).
 pub(crate) fn aggregate_stakes(
-    active_bonds: impl IntoIterator<Item = ([u8; 32], u64)>,
-    banks: impl IntoIterator<Item = ([u8; 32], u64)>,
-) -> Vec<([u8; 32], u64)> {
-    let mut stakes_by_finalizer: HashMap<[u8; 32], u64> = HashMap::new();
+    active_bonds: impl IntoIterator<Item = (PubKeyID, u64)>,
+    banks: impl IntoIterator<Item = (PubKeyID, u64)>,
+) -> Vec<(PubKeyID, u64)> {
+    let mut stakes_by_finalizer: HashMap<PubKeyID, u64> = HashMap::new();
     for (finalizer, amount) in active_bonds {
         *stakes_by_finalizer.entry(finalizer).or_insert(0) += amount;
     }
@@ -234,7 +234,7 @@ pub struct BondBatchOverlay {
     bonds: HashMap<BondKey, DelegationBond>,
     statuses: HashMap<BondKey, BondStatus>,
     /// Post-block bank balance of every finalizer this block touched.
-    banks: HashMap<[u8; 32], u64>,
+    banks: HashMap<PubKeyID, u64>,
 }
 
 impl DiskWriteBatch {
@@ -251,14 +251,14 @@ impl DiskWriteBatch {
         actions: impl IntoIterator<Item = &'a StakingAction>,
     ) {
         let finalizer_address_by_key_cf = db.db.cf_handle(FINALIZER_ADDRESS_BY_KEY).unwrap();
-        let mut indexed: HashSet<[u8; 32]> = HashSet::new();
+        let mut indexed: HashSet<PubKeyID> = HashSet::new();
 
         for address in actions
             .into_iter()
             .flat_map(staking_action_finalizer_addresses)
             .flatten()
         {
-            let key = address.pub_key.0;
+            let key = address.pub_key;
             if indexed.contains(&key) || db.finalizer_address(&key).is_some() {
                 continue;
             }
@@ -291,7 +291,7 @@ impl DiskWriteBatch {
         let mut overlay = BondBatchOverlay::default();
         // Finalizer banks this block changes (Convert debits, commission credits),
         // read once from the db and written once at the end.
-        let mut banks: HashMap<[u8; 32], u64> = HashMap::new();
+        let mut banks: HashMap<PubKeyID, u64> = HashMap::new();
 
         self.prepare_finalizer_addresses_batch(
             db,
@@ -342,7 +342,7 @@ impl DiskWriteBatch {
                         let amount_zats = staking_action.amount_zats();
                         let bank = banks.entry(finalizer).or_insert_with(|| db.finalizer_reward(&finalizer));
                         *bank = bank.checked_sub(amount_zats).ok_or_else(|| {
-                            format!("finalizer {:?} bank cannot cover conversion of {amount_zats}", finalizer)
+                            format!("finalizer {} bank cannot cover conversion of {amount_zats}", finalizer)
                         })?;
 
                         let bond = DelegationBond::new(Amount::try_from(amount_zats)?, finalizer, transaction_location);
@@ -354,8 +354,8 @@ impl DiskWriteBatch {
                 if staking_action.spends().is_some() {
                     let mut bond = overlay.bonds.get(&bond_key).cloned()
                         .or_else(|| db.delegation_bond(&bond_key))
-                        .ok_or_else(|| format!("bond {:?} not found for a spent version", bond_key))?;
-                    bond.version = Some(transaction.hash().0);
+                        .ok_or_else(|| format!("bond {} not found for a spent bond txid", bond_key))?;
+                    bond.bond_txid = Some(zcash_primitives::transaction::TxId::from(transaction.hash()));
                     overlay.bonds.insert(bond_key, bond);
                     let delegation_bond_by_key_cf = db.db.cf_handle(DELEGATION_BOND_BY_KEY).unwrap();
                     self.zs_insert(&delegation_bond_by_key_cf, bond_key, bond);
@@ -413,8 +413,8 @@ impl DiskWriteBatch {
         hash: block::Hash,
         overlay: &BondBatchOverlay,
     ) {
-        let mut active_bonds: Vec<([u8; 32], u64)> = Vec::new();
-        let mut banks: Vec<([u8; 32], u64)> = Vec::new();
+        let mut active_bonds: Vec<(PubKeyID, u64)> = Vec::new();
+        let mut banks: Vec<(PubKeyID, u64)> = Vec::new();
 
         let mut unseen: HashSet<BondKey> = overlay
             .bonds
@@ -519,10 +519,10 @@ impl DiskWriteBatch {
         // Verify bond exists and is active
         let current_status = zebra_db
             .bond_status(&bond_key)
-            .ok_or_else(|| format!("bond {:?} not found", bond_key))?;
+            .ok_or_else(|| format!("bond {} not found", bond_key))?;
 
         if !current_status.is_active() {
-            return Err(format!("bond {:?} is not active", bond_key).into());
+            return Err(format!("bond {} is not active", bond_key).into());
         }
 
         // Update status to unbonding
@@ -555,10 +555,10 @@ impl DiskWriteBatch {
         // Verify bond exists and is unbonding
         let current_status = zebra_db
             .bond_status(&bond_key)
-            .ok_or_else(|| format!("bond {:?} not found", bond_key))?;
+            .ok_or_else(|| format!("bond {} not found", bond_key))?;
 
         if !current_status.is_unbonding() {
-            return Err(format!("bond {:?} is not unbonding", bond_key).into());
+            return Err(format!("bond {} is not unbonding", bond_key).into());
         }
 
         // Update status to withdrawn
@@ -583,7 +583,7 @@ impl DiskWriteBatch {
         disk_db: &DiskDb,
         zebra_db: &ZebraDb,
         bond_key: BondKey,
-        new_target: [u8; 32],
+        new_target: PubKeyID,
         overlay: &mut BondBatchOverlay,
     ) -> Result<(), BoxError> {
         let delegation_bond_by_key_cf = disk_db.cf_handle(DELEGATION_BOND_BY_KEY).unwrap();
@@ -593,7 +593,7 @@ impl DiskWriteBatch {
         let bond_opt = overlay.bonds.get(&bond_key).cloned()
             .or_else(|| zebra_db.delegation_bond(&bond_key));
 
-        let mut bond = bond_opt.ok_or_else(|| format!("bond {:?} not found for retarget", bond_key))?;
+        let mut bond = bond_opt.ok_or_else(|| format!("bond {} not found for retarget", bond_key))?;
 
         // Update only target_finalizer (not created_at or amount)
         bond.target_finalizer = new_target;
@@ -612,7 +612,7 @@ impl DiskWriteBatch {
 #[cfg(test)]
 mod finalizer_address_tests {
     use zcash_primitives::{
-        bft::{finalizer_key_from_node_secret, FinalizerAddress, TMSig},
+        bft::{finalizer_key_from_node_secret, BondKey, BondSalt, BondSignature, FinalizerAddress, TMSig},
         transaction::StakingAction,
     };
     use zebra_chain::parameters::Network;
@@ -634,17 +634,17 @@ mod finalizer_address_tests {
     fn create(target_finalizer: FinalizerAddress) -> StakingAction {
         StakingAction::CreateNewDelegationBond {
             amount_zats: 1000,
-            unique_pubkey: [1; 32],
-            bond_salt: [2; 32],
+            unique_pubkey: BondKey([1; 32]),
+            bond_salt: BondSalt([2; 32]),
             target_finalizer,
-            signature: [0; 64],
+            signature: BondSignature::NIL,
         }
     }
 
     fn retarget(from_finalizer: FinalizerAddress, to_finalizer: FinalizerAddress) -> StakingAction {
         StakingAction::RetargetDelegationBond {
-            unique_pubkey: [1; 32],
-            signature: [0; 64],
+            unique_pubkey: BondKey([1; 32]),
+            signature: BondSignature::NIL,
             from_finalizer,
             to_finalizer,
             spends: None,
@@ -684,17 +684,17 @@ mod finalizer_address_tests {
         );
         db.write_batch(batch).unwrap();
 
-        assert_eq!(db.finalizer_address(&a.pub_key.0), Some(a));
-        assert_eq!(db.finalizer_address(&b.pub_key.0), Some(b));
-        assert_eq!(db.finalizer_address(&c.pub_key.0), None);
+        assert_eq!(db.finalizer_address(&a.pub_key), Some(a));
+        assert_eq!(db.finalizer_address(&b.pub_key), Some(b));
+        assert_eq!(db.finalizer_address(&c.pub_key), None);
 
         // A later block reveals `c` as a retarget destination; the stored `a` is never replaced.
         let mut batch = DiskWriteBatch::new();
         batch.prepare_finalizer_addresses_batch(db, &[retarget(forged(a), c)]);
         db.write_batch(batch).unwrap();
 
-        assert_eq!(db.finalizer_address(&a.pub_key.0), Some(a));
-        assert_eq!(db.finalizer_address(&c.pub_key.0), Some(c));
+        assert_eq!(db.finalizer_address(&a.pub_key), Some(a));
+        assert_eq!(db.finalizer_address(&c.pub_key), Some(c));
         assert_eq!(db.all_finalizer_addresses().len(), 3);
     }
 
@@ -707,14 +707,14 @@ mod finalizer_address_tests {
         batch.prepare_finalizer_addresses_batch(
             db,
             &[
-                StakingAction::BeginDelegationUnbonding { unique_pubkey: [1; 32], signature: [0; 64], spends: None },
+                StakingAction::BeginDelegationUnbonding { unique_pubkey: BondKey([1; 32]), signature: BondSignature::NIL, spends: None },
                 StakingAction::ConvertFinalizerRewardToDelegationBond {
-                    this_finalizer: address(5).pub_key.0,
+                    this_finalizer: address(5).pub_key,
                     amount_zats: 1,
-                    unique_pubkey: [3; 32],
-                    bond_salt: [4; 32],
-                    finalizer_signature: [0; 64],
-                    signature: [0; 64],
+                    unique_pubkey: BondKey([3; 32]),
+                    bond_salt: BondSalt([4; 32]),
+                    finalizer_signature: TMSig::NIL,
+                    signature: BondSignature::NIL,
                 },
             ],
         );

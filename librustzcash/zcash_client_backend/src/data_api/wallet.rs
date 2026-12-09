@@ -2972,6 +2972,8 @@ where
         // This path applies `expiry_height` after the PCZT is built instead (below),
         // since overriding it via the builder would be redundant with that existing mechanism.
         None,
+        // A PCZT has no field for a Crosslink staking action, so it carries none.
+        None,
     )?;
 
     // This path applies its expiry AFTER the builder has run, so the refusal inside

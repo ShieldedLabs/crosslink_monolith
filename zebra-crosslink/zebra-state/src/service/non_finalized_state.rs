@@ -10,6 +10,7 @@ use std::{
 };
 
 use tokio::sync::watch;
+use zcash_primitives::bft::BlockHeight64;
 use zebra_chain::{
     block::{self, Block},
     parameters::Network,
@@ -131,7 +132,7 @@ impl NonFinalizedState {
         let period = u64::from(network.crosslink_parameters().staking.period);
         for rule in slashfork_schedule.rules() {
             assert!(
-                rule.terminated_finalizers.is_empty() || rule.pow_activation_height % period == 0,
+                rule.terminated_finalizers.is_empty() || rule.pow_activation_height.0 % period == 0,
                 "the slashing slashfork at height {} does not start a staking day on this network (staking period {period})",
                 rule.pow_activation_height,
             );
@@ -522,16 +523,16 @@ impl NonFinalizedState {
         // them may withdraw, unbond or retarget a burned bond. This lives here, not in
         // commit_block, so that a block starting a new chain (parent == finalized tip, via
         // commit_new_chain) burns too.
-        let slash_burns = match self.slashfork_schedule.rule_active_at(height.0 as u64) {
-            Some(rule) if rule.pow_activation_height == height.0 as u64 => {
-                let finalizers: Vec<[u8; 32]> = rule.terminated_finalizers.iter().map(|f| f.0).collect();
-                let burns = Arc::make_mut(&mut new_chain).apply_slash_burns(finalized_state, &finalizers, height);
+        let slash_burns = match self.slashfork_schedule.rule_active_at(BlockHeight64::from(height)) {
+            Some(rule) if rule.pow_activation_height == BlockHeight64::from(height) => {
+                let finalizers = &rule.terminated_finalizers;
+                let burns = Arc::make_mut(&mut new_chain).apply_slash_burns(finalized_state, finalizers, height);
                 tracing::info!(
                     "slashfork slash burns at height {}: burned {} bond(s) for {} terminated finalizer(s): {:?}",
                     height.0,
                     burns.len(),
                     finalizers.len(),
-                    burns.iter().map(|(bond_key, _)| hex::encode(bond_key)).collect::<Vec<_>>(),
+                    burns.iter().map(|(bond_key, _)| bond_key.to_string()).collect::<Vec<_>>(),
                 );
                 burns
             }
@@ -816,7 +817,7 @@ impl NonFinalizedState {
     ///
     /// A roster read for a block above the finalized tip answers from here; below it, from the
     /// database. The two agree because both aggregate the same way (FINALITY.md §8.1).
-    pub fn aggregated_stakes_at(&self, hash: block::Hash) -> Option<Vec<([u8; 32], u64)>> {
+    pub fn aggregated_stakes_at(&self, hash: block::Hash) -> Option<Vec<(zcash_primitives::bft::PubKeyID, u64)>> {
         self.chain_set
             .iter()
             .rev()

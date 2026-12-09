@@ -4,6 +4,8 @@ use std::{collections::HashMap, hash::Hash, sync::Mutex};
 
 use chrono::{DateTime, Utc};
 use wallet::BlockHeight;
+use wallet::bft::{TFCHash, BftHeight, BftHeight64, BlockHeight64, PubKeyID};
+use wallet::BlockHash;
 // use twox_hash::XxHash3_64;
 use crate::{keys::*, BTN_LEFT, BTN_MIDDLE, BTN_RIGHT};
 
@@ -13,10 +15,10 @@ pub static REQUESTS_TO_ZEBRA: Mutex<Option<std::sync::mpsc::Receiver<RequestToZe
 pub static RESPONSES_FROM_ZEBRA: Mutex<Option<std::sync::mpsc::SyncSender<ResponseFromZebra>>> = Mutex::new(None);
 
 pub struct RequestToZebra {
-    pub want_to_inspect_block: Hash32,
+    pub want_to_inspect_block: BlockId,
     pub bft_ack_height: u64,
     pub bc_ack_height: u64,
-    /// While set, this node proposes no new BFT blocks.
+    /// While set, this node proposes no new TFCs.
     pub bft_pause: bool,
     /// Path of a .zeccltf test-format file for zebra to load. Empty = nothing to load.
     pub load_instrs_path: String,
@@ -33,7 +35,7 @@ pub struct RequestToZebra {
 impl RequestToZebra {
     pub fn _0() -> Self {
         RequestToZebra {
-            want_to_inspect_block: Hash32::from_u64(0),
+            want_to_inspect_block: BlockId::None,
             bft_ack_height: 0,
             bc_ack_height: 0,
             bft_pause: false,
@@ -52,14 +54,14 @@ pub enum BlockInspection {
     #[default]
     None,
     Pow(PowBlockInspection),
-    Bft(BftBlockInspection),
+    Bft(TFCInspection),
 }
 
 #[derive(Clone, Debug)]
 pub struct PowBlockInspection {
-    pub hash: Hash32,
+    pub hash: BlockHash,
     pub height: Option<u64>,
-    pub parent_hash: Hash32,
+    pub parent_hash: BlockHash,
     pub time: i64,
     pub fat_pointer: String,
     pub transactions: Vec<TxInspection>,
@@ -69,28 +71,28 @@ pub struct PowBlockInspection {
 }
 
 #[derive(Clone, Debug)]
-pub struct BftBlockInspection {
-    pub hash: Hash32,
+pub struct TFCInspection {
+    pub hash: TFCHash,
     pub version: u32,
-    pub height: u32,
-    pub previous_hash: Hash32,
+    pub height: BftHeight,
+    pub previous_hash: TFCHash,
     pub finalization_candidate_height: u32,
-    pub do_not_include_until_bc_height: u64,
+    pub do_not_include_until_bc_height: BlockHeight64,
     pub slashforks: Vec<SlashForkInspection>,
     pub pow_headers: Vec<BftPowHeaderInspection>,
 }
 
 #[derive(Clone, Debug)]
 pub struct SlashForkInspection {
-    pub pow_activation_height: u64,
-    pub bft_certificate_height: u64,
-    pub terminated_finalizers: Vec<Hash32>,
+    pub pow_activation_height: BlockHeight64,
+    pub bft_certificate_height: BftHeight64,
+    pub terminated_finalizers: Vec<PubKeyID>,
 }
 
 #[derive(Clone, Debug)]
 pub struct BftPowHeaderInspection {
     pub height: u32,
-    pub hash: Hash32,
+    pub hash: BlockHash,
 }
 
 #[derive(Clone, Debug)]
@@ -132,7 +134,7 @@ impl BlockInspection {
                 s.push_str(&format!("  Version: {}\n", bft.version));
                 s.push_str(&format!("  Height: {}\n", bft.height));
                 s.push_str(&format!("  Previous: {}\n", bft.previous_hash));
-                if bft.do_not_include_until_bc_height > 0 {
+                if bft.do_not_include_until_bc_height > BlockHeight64(0) {
                     s.push_str(&format!("  Do not include until BC height: {}\n", bft.do_not_include_until_bc_height));
                 }
                 for hf in &bft.slashforks {
@@ -159,9 +161,9 @@ pub struct ResponseFromZebra {
     pub bc_finalized_tip_height: u64,
     pub bft_tip_height: u64,
     pub bc_blocks: Vec<BcBlock>,
-    pub bc_attested: Vec<(Hash32, Hash32, u64)>, // blocks peers claim that we haven't seen: (hash, claimed parent hash, claimed height)
-    pub bft_blocks: Vec<BftBlock>,
-    pub what_block_it_is: Hash32,
+    pub bc_attested: Vec<(BlockHash, BlockHash, u64)>, // blocks peers claim that we haven't seen: (hash, claimed parent hash, claimed height)
+    pub tfcs: Vec<TFC>,
+    pub what_block_it_is: BlockId,
     pub block_inspection: BlockInspection,
     pub start_bc_height: u64,
 
@@ -169,7 +171,7 @@ pub struct ResponseFromZebra {
     pub staking_bonded_pool_balance: i64,
     pub staking_unbonded_pool_balance: i64,
     /// Every finalizer's unconverted commission, (finalizer key, zatoshis), sorted by key.
-    pub finalizer_banks: Vec<([u8; 32], u64)>,
+    pub finalizer_banks: Vec<(wallet::PubKeyID, u64)>,
 
     pub peer_strings: Vec<String>,
 
@@ -186,18 +188,18 @@ pub struct ResponseFromZebra {
     /// (instruction index, message) for each failed test check.
     pub instr_failed: Vec<(usize, String)>,
     /// Public keys of the finalizers whose signatures are on the fat pointer to the BFT tip.
-    pub pos_tip_signers: Vec<Hash32>,
+    pub pos_tip_signers: Vec<PubKeyID>,
     /// Validator set at the current PoW tip. Not the BFT roster: stake at the tip block itself.
     pub bc_tip_roster: Vec<wallet::WalletRosterMember>,
     /// Public keys that signed the fat pointer the PoW tip block carries, in block order.
-    pub bc_tip_signers: Vec<Hash32>,
+    pub bc_tip_signers: Vec<PubKeyID>,
 
     pub bft_recency: wallet::TFLRecencyStatus,
 
     /// 32-byte ids of finalizers terminated by a user-led slashfork (the rolling
     /// blacklist). The right-hand pane excludes these from the normal list and
     /// shows them at the bottom with a cancel (X) icon.
-    pub blacklisted_finalizers: Vec<Hash32>,
+    pub blacklisted_finalizers: Vec<PubKeyID>,
 
     /// Drop every block currently on screen before merging this message. Sent when the
     /// source of the picture changes -- entering or leaving view mode -- because the two
@@ -214,8 +216,8 @@ impl ResponseFromZebra {
             bft_tip_height: 0,
             bc_blocks: Vec::new(),
             bc_attested: Vec::new(),
-            bft_blocks: Vec::new(),
-            what_block_it_is: Hash32::from_u64(0),
+            tfcs: Vec::new(),
+            what_block_it_is: BlockId::None,
             block_inspection: BlockInspection::None,
             start_bc_height: 0,
             ironwood_pool_balance: 0,
@@ -240,28 +242,28 @@ impl ResponseFromZebra {
 }
 
 /// Best knowledge we have of a PoW block, ordered so merging is a `max`.
-/// HeaderSeen implies BFT attestation: BFT blocks are currently our only source
+/// HeaderSeen implies BFT attestation: TFCs are currently our only source
 /// of headers without bodies; split the variant if headers ever arrive alone.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub enum BcKnowledge {
     PeerAttested, // hash + claimed height announced by a peer; nothing else known
-    HeaderSeen,   // full header known (from a BFT block): parent/time/work are real; txs/size unknown
+    HeaderSeen,   // full header known (from a TFC): parent/time/work are real; txs/size unknown
     FullBlock,    // we hold the block
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)] // , Serialize, Deserialize)]
+#[derive(Clone, Copy, PartialEq, Eq)] // , Serialize, Deserialize)]
 pub struct BcBlock {
-    pub this_hash: Hash32,
-    pub parent_hash: Hash32,
+    pub this_hash: BlockHash,
+    pub parent_hash: BlockHash,
     pub this_height: u64,
     pub txs_n: usize,
     pub is_best_chain: bool,
     pub is_finalized: bool,
     pub knowledge: BcKnowledge,
-    pub points_at_bft_block: Hash32,
-    /// Height of the BFT block whose finalization candidate this block is
+    pub points_at_tfc: TFCHash,
+    /// Height of the TFC whose finalization candidate this block is
     /// (u64::MAX = none/unknown). Server-derived: how the GUI notices that a
-    /// loaded PoW block should have a BFT block hanging beside it, so it can
+    /// loaded PoW block should have a TFC hanging beside it, so it can
     /// fetch eras the block's own page response missed.
     pub pointed_at_by_bft_height: u64,
     // #[cfg(debug_assertions)]
@@ -276,14 +278,14 @@ pub struct BcBlock {
 impl Default for BcBlock {
     fn default() -> Self {
         BcBlock {
-            this_hash: Hash32::from_u64(0),
-            parent_hash: Hash32::from_u64(0),
+            this_hash: NO_POW,
+            parent_hash: NO_POW,
             this_height: 0,
             txs_n: 0,
             is_best_chain: false,
             is_finalized: false,
             knowledge: BcKnowledge::PeerAttested,
-            points_at_bft_block: Hash32::from_u64(0),
+            points_at_tfc: NO_BFT,
             pointed_at_by_bft_height: u64::MAX,
             // #[cfg(debug_assertions)]
             work: 0,
@@ -335,38 +337,38 @@ impl Default for OnScreenBc {
     }
 }
 
-/// A PoW header carried inside a BFT block (a confirmation header above the
+/// A PoW header carried inside a TFC (a confirmation header above the
 /// finalization candidate). Real header data: lets the GUI show blocks it has
 /// never received the body of.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct ProvingHeader {
-    pub hash: Hash32,
-    pub parent_hash: Hash32,
+    pub hash: BlockHash,
+    pub parent_hash: BlockHash,
     pub utc: i64,
     pub work: u64,
 }
 
 // use serde::{Serialize, Deserialize};
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)] // , Serialize, Deserialize)]
-pub struct BftBlock {
-    pub this_hash: Hash32,
-    pub parent_hash: Hash32,
+#[derive(Clone, PartialEq, Eq)] // , Serialize, Deserialize)]
+pub struct TFC {
+    pub this_hash: TFCHash,
+    pub parent_hash: TFCHash,
     pub this_height: u64,
-    pub points_at_bc_block: Hash32,
-    pub points_at_bc_height: u64, // the snapshot's BC height (0 = unknown): positions the BFT block even before its PoW block arrives
+    pub points_at_bc_block: BlockHash,
+    pub points_at_bc_height: u64, // the snapshot's BC height (0 = unknown): positions the TFC even before its PoW block arrives
     pub proving_blocks: Vec<ProvingHeader>,
-    /// The *next* BFT block (this block's successor) activates a user-led
+    /// The *next* TFC (this block's successor) activates a user-led
     /// slashfork. We mark this block so the GUI can signal that a slashfork is
     /// imminent — i.e. that the block about to be built is special.
     pub next_block_is_slashfork: bool,
 }
-impl Default for BftBlock {
+impl Default for TFC {
     fn default() -> Self {
-        BftBlock {
-            this_hash: Hash32::from_u64(0),
-            parent_hash: Hash32::from_u64(0),
+        TFC {
+            this_hash: NO_BFT,
+            parent_hash: NO_BFT,
             this_height: 0,
-            points_at_bc_block: Hash32::from_u64(0),
+            points_at_bc_block: NO_POW,
             points_at_bc_height: 0,
             proving_blocks: Vec::with_capacity(0),
             next_block_is_slashfork: false,
@@ -385,7 +387,7 @@ struct OnScreenBft {
     t_roundness: f32,
     t_darkness: f32,
     t_alpha: f32,
-    block: BftBlock,
+    block: TFC,
 }
 impl Default for OnScreenBft {
     fn default() -> Self {
@@ -400,7 +402,7 @@ impl Default for OnScreenBft {
             t_roundness: 1.0,
             t_darkness: 0.0,
             t_alpha: 1.0,
-            block: BftBlock::default(),
+            block: TFC::default(),
         }
     }
 }
@@ -447,8 +449,8 @@ pub struct VizState {
     pub instr_strings: Vec<String>,
     pub instr_done_n: usize,
     pub instr_failed: Vec<(usize, String)>,
-    pub on_screen_bcs: HashMap<Hash32, OnScreenBc, ahash::RandomState>,
-    pub on_screen_bfts: HashMap<Hash32, OnScreenBft, ahash::RandomState>,
+    pub on_screen_bcs: HashMap<BlockHash, OnScreenBc, ahash::RandomState>,
+    pub on_screen_bfts: HashMap<TFCHash, OnScreenBft, ahash::RandomState>,
     pub did_initial_tip_jump: bool, // "reset view" to the tip once, as soon as the first blocks load
     pub bc_best_heights: std::collections::HashSet<u64>, // heights with a best-chain full block on screen: the loaded-coverage set that camera paging fills in; coverage may be any number of disjoint islands
     pub bc_wanted_page_end: u64, // jump target: ask for the page of best-chain blocks ending at this height until it arrives; 0 = none
@@ -462,7 +464,7 @@ pub struct VizState {
     pub bft_recency_status: wallet::TFLRecencyStatus,
     /// 32-byte ids of terminated finalizers (the rolling blacklist), used by the
     /// right-hand pane to move them to the bottom with a cancel (X) icon.
-    pub terminated_finalizer_ids: std::collections::HashSet<[u8; 32]>,
+    pub terminated_finalizer_ids: std::collections::HashSet<wallet::PubKeyID>,
 
     pub time_since_last_animation: std::time::Instant,
 
@@ -473,9 +475,9 @@ pub struct VizState {
     pub bft_tip_height: u64,
     pub ui_hovered_height: Option<BlockHeight>,
 
-    pub last_frame_hovered_hash: Hash32,
+    pub last_frame_hovered_hash: BlockId,
 
-    pub inspecting_block_hash: Hash32,
+    pub inspecting_block_hash: BlockId,
     pub block_inspection: Option<BlockInspection>,
 
     pub should_reset_clay_text_cache: bool,
@@ -489,16 +491,21 @@ pub struct VizState {
     pub ironwood_pool_balance: i64,
     pub staking_bonded_pool_balance: i64,
     pub staking_unbonded_pool_balance: i64,
-    pub finalizer_banks: Vec<([u8; 32], u64)>,
+    pub finalizer_banks: Vec<(wallet::PubKeyID, u64)>,
 
     pub peer_strings: Vec<String>,
     pub pow_peer_count: usize,
     pub mempool_tx_strings: Vec<String>,
-    pub pos_tip_signers: Vec<Hash32>,
+    pub pos_tip_signers: Vec<PubKeyID>,
     /// Validator set at the current PoW tip. Not the BFT roster.
     pub bc_tip_roster: Vec<wallet::WalletRosterMember>,
     /// Public keys that signed the fat pointer the PoW tip block carries.
-    pub bc_tip_signers: Vec<Hash32>,
+    pub bc_tip_signers: Vec<PubKeyID>,
+
+    /// The PoW and PoS height strips' frames, as the last layout placed them.
+    pub height_strip_frames: [Option<(f32, f32, f32, f32)>; 2],
+    pub map_origin_y: f32,
+    pub map_screen_unit: f32,
 }
 
 impl VizState {
@@ -510,13 +517,13 @@ impl VizState {
         }
     }
 
-    fn camera_y_for_bft_hash(&self, mut bft_hash: Hash32) -> Option<f32> {
+    fn camera_y_for_bft_hash(&self, mut bft_hash: TFCHash) -> Option<f32> {
         for _ in 0usize..65536 {
             let bft = self.on_screen_bfts.get(&bft_hash)?;
             if let Some(bc) = self.on_screen_bcs.get(&bft.block.points_at_bc_block) {
                 return Some(bc.t_y - BLOCK_SPACING / 2.0);
             }
-            if bft.block.parent_hash == Hash32::from_u64(0) {
+            if bft.block.parent_hash == NO_BFT {
                 return None;
             }
             bft_hash = bft.block.parent_hash;
@@ -563,7 +570,7 @@ impl VizState {
     }
 
     pub fn inspecting_block_is_bft(&self) -> bool {
-        self.on_screen_bfts.contains_key(&self.inspecting_block_hash)
+        matches!(self.inspecting_block_hash, BlockId::Bft(hash) if self.on_screen_bfts.contains_key(&hash))
     }
 
     fn nearest_bft_height_to_camera_y(&self, camera_y: f32) -> u64 {
@@ -584,17 +591,17 @@ impl VizState {
     }
 }
 
-pub fn bc_at_h(state: &VizState, height: u64) -> Hash32 {
+pub fn bc_at_h(state: &VizState, height: u64) -> BlockHash {
     for pow in &state.on_screen_bcs {
         if pow.1.block.is_best_chain && pow.1.block.this_height == height {
             return pow.1.block.this_hash;
         }
     }
-    Hash32::from_u64(0)
+    NO_POW
 }
 
 // TODO(perf): can have a few ancestor backlinks that double in distance for O(log(n))
-pub fn viz_block_lca(state: &VizState, bc_hash_0: Hash32, bc_hash_1: Hash32) -> Vec<Hash32> {
+pub fn viz_block_lca(state: &VizState, bc_hash_0: BlockHash, bc_hash_1: BlockHash) -> Vec<BlockHash> {
     let Some(mut bc0) = state.on_screen_bcs.get(&bc_hash_0) else {
         return Vec::new()
     };
@@ -647,9 +654,9 @@ pub fn viz_block_lca(state: &VizState, bc_hash_0: Hash32, bc_hash_1: Hash32) -> 
     }
 }
 
-pub fn apply_viz_op(state: &VizState, block: Hash32, op: InteractiveVizOp) -> Vec<Hash32> {
-    let bc = state.on_screen_bcs.get(&block);
-    let bft = state.on_screen_bfts.get(&block);
+pub fn apply_viz_op(state: &VizState, block: BlockId, op: InteractiveVizOp) -> Vec<BlockId> {
+    let bc = match block { BlockId::Pow(hash) => state.on_screen_bcs.get(&hash), _ => None };
+    let bft = match block { BlockId::Bft(hash) => state.on_screen_bfts.get(&hash), _ => None };
 
     let mut res = Vec::new();
 
@@ -659,7 +666,7 @@ pub fn apply_viz_op(state: &VizState, block: Hash32, op: InteractiveVizOp) -> Ve
     }
 
     if op.valid_for_bft() && bft.is_none() {
-        // println!("no on-screen BFT block found for hash {block}");
+        // println!("no on-screen TFC found for hash {block}");
         return Vec::new();
     }
 
@@ -668,7 +675,7 @@ pub fn apply_viz_op(state: &VizState, block: Hash32, op: InteractiveVizOp) -> Ve
         InteractiveVizOp::None => {},
 
         InteractiveVizOp::LF => {
-            res.push(bc.unwrap().block.points_at_bft_block);
+            res.push(BlockId::Bft(bc.unwrap().block.points_at_tfc));
             res.extend(apply_viz_op(state, res[0], InteractiveVizOp::bft_last_final));
         }
         InteractiveVizOp::candidate => {
@@ -684,25 +691,28 @@ pub fn apply_viz_op(state: &VizState, block: Hash32, op: InteractiveVizOp) -> Ve
 
             let sigma_block = bc_at_h(state, state.bc_tip_height.saturating_sub(TMP_SIGMA));
 
-            let lca = viz_block_lca(state, snap[0], sigma_block);
+            let BlockId::Pow(snap_pow) = snap[0] else {
+                return Vec::new();
+            };
+            let lca = viz_block_lca(state, snap_pow, sigma_block);
             if lca.len() == 0 {
                 return Vec::new();
             }
 
             res.extend(lf);
             res.extend(snap);
-            res.extend(lca);
+            res.extend(lca.into_iter().map(BlockId::Pow));
         },
 
         InteractiveVizOp::tip => {
-            res.push(bft.unwrap().block.proving_blocks.last().map(|ph| ph.hash).unwrap_or(Hash32::from_u64(0)));
+            res.push(BlockId::Pow(bft.unwrap().block.proving_blocks.last().map(|ph| ph.hash).unwrap_or(NO_POW)));
         }
 
-        InteractiveVizOp::bft_last_final => res.push(bft.unwrap().block.parent_hash),
+        InteractiveVizOp::bft_last_final => res.push(BlockId::Bft(bft.unwrap().block.parent_hash)),
         InteractiveVizOp::origbft_last_final => todo!(),
         InteractiveVizOp::snapshot => {
-            // `snapshot(B) := parent(B.headers_bc[0])`, which is the block the BFT block points at.
-            res.push(bft.unwrap().block.points_at_bc_block);
+            // `snapshot(B) := parent(B.headers_bc[0])`, which is the block the TFC points at.
+            res.push(BlockId::Pow(bft.unwrap().block.points_at_bc_block));
         },
     }
 
@@ -710,7 +720,24 @@ pub fn apply_viz_op(state: &VizState, block: Hash32, op: InteractiveVizOp) -> Ve
 }
 
 
-pub fn viz_gui_init(fake_data: bool, same_every_run: bool) -> VizState {
+/// The made-up chain a run without a node starts with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FakeChain {
+    None,
+    /// Nine blocks from height 0, final up to 4.
+    Short,
+    /// The same nine blocks from height `FAKE_STALL_BASE`, with finality stuck
+    /// `FAKE_STALL_LAG` blocks below them.
+    Stalled,
+}
+
+/// A staking-day start, so the stalled chain's tip is in a staking day as the short one's is.
+pub const FAKE_STALL_BASE: u64 = 3 * 10_368;
+pub const FAKE_STALL_LAG: u64 = 4_000;
+
+pub fn viz_gui_init(fake_chain: FakeChain, same_every_run: bool) -> VizState {
+    let fake_data = fake_chain != FakeChain::None;
+    let fake_base = if fake_chain == FakeChain::Stalled { FAKE_STALL_BASE } else { 0 };
     // Blocks are drawn in the maps' own order, so a run that must repeat exactly needs fixed keys.
     // A node keeps random ones: peers pick the hashes they announce.
     let block_hasher = if same_every_run { ahash::RandomState::with_seeds(1, 2, 3, 4) } else { ahash::RandomState::new() };
@@ -752,9 +779,9 @@ pub fn viz_gui_init(fake_data: bool, same_every_run: bool) -> VizState {
 
         bc_tip_y: 0.0,
 
-        last_frame_hovered_hash: Hash32::from_u64(0),
+        last_frame_hovered_hash: BlockId::None,
 
-        inspecting_block_hash: Hash32::from_u64(0),
+        inspecting_block_hash: BlockId::None,
         block_inspection: None,
         should_reset_clay_text_cache: false,
 
@@ -779,16 +806,20 @@ pub fn viz_gui_init(fake_data: bool, same_every_run: bool) -> VizState {
         pos_tip_signers: Vec::new(),
         bc_tip_roster: Vec::new(),
         bc_tip_signers: Vec::new(),
+        height_strip_frames: [None; 2],
+        map_origin_y: 0.0,
+        map_screen_unit: 1.0,
     };
 
     if fake_data {
         // TODO: pull from binary test data
-        let mut make_bc = |seq: &mut u64, parent_hash: Hash32, points_at_bft_block: Hash32, txs_n: usize, is_best_chain: bool, is_finalized: bool| -> Hash32 {
+        let mut make_bc = |seq: &mut u64, parent_hash: BlockHash, points_at_tfc: TFCHash, txs_n: usize, is_best_chain: bool, is_finalized: bool| -> BlockHash {
             let this_height = if let Some(parent) = viz_state.on_screen_bcs.get(&parent_hash) {
                 parent.block.this_height+1
             } else {
-                 0
+                fake_base
             };
+            let is_finalized = is_finalized && fake_chain == FakeChain::Short;
 
             if is_best_chain {
                 viz_state.bc_tip_height = viz_state.bc_tip_height.max(this_height);
@@ -798,20 +829,20 @@ pub fn viz_gui_init(fake_data: bool, same_every_run: bool) -> VizState {
             }
 
             *seq += 1;
-            let this_hash = Hash32::from_u64(*seq);
-            let block = OnScreenBc { block: BcBlock { this_hash, parent_hash, this_height, txs_n, is_best_chain, is_finalized, knowledge: BcKnowledge::FullBlock, points_at_bft_block, pointed_at_by_bft_height: u64::MAX, work:1234, utc:0, serialized_size: 0, is_slashfork_activation: false }, ..Default::default() };
+            let this_hash = BlockHash(mock_hash_bytes(*seq));
+            let block = OnScreenBc { block: BcBlock { this_hash, parent_hash, this_height, txs_n, is_best_chain, is_finalized, knowledge: BcKnowledge::FullBlock, points_at_tfc, pointed_at_by_bft_height: u64::MAX, work:1234, utc:0, serialized_size: 0, is_slashfork_activation: false }, ..Default::default() };
             viz_state.on_screen_bcs.insert(block.block.this_hash, block);
             this_hash
         };
 
-        let mut bft_parent_hash = Hash32::from_u64(0);
-        let mut make_bft = |seq: &mut u64, points_at_bc_block: Hash32| -> Hash32 {
+        let mut bft_parent_hash = NO_BFT;
+        let mut make_bft = |seq: &mut u64, points_at_bc_block: BlockHash| -> TFCHash {
             *seq += 1;
             let this_height = viz_state.on_screen_bfts.len() as u64;
             viz_state.bft_tip_height = this_height;
 
-            let this_hash = Hash32::from_u64(*seq);
-            let block = OnScreenBft { block: BftBlock { this_hash, parent_hash: bft_parent_hash, this_height, points_at_bc_block, points_at_bc_height: 0, proving_blocks: vec![], next_block_is_slashfork: false }, ..Default::default() };
+            let this_hash = TFCHash(mock_hash_bytes(*seq));
+            let block = OnScreenBft { block: TFC { this_hash, parent_hash: bft_parent_hash, this_height, points_at_bc_block, points_at_bc_height: 0, proving_blocks: vec![], next_block_is_slashfork: false }, ..Default::default() };
             viz_state.on_screen_bfts.insert(block.block.this_hash, block);
 
             bft_parent_hash = this_hash;
@@ -821,7 +852,7 @@ pub fn viz_gui_init(fake_data: bool, same_every_run: bool) -> VizState {
         let seq = &mut 0u64;
 
 
-        let bc_0  = make_bc(seq, Hash32::from_u64(0), Hash32::from_u64(0), 1, /*bc*/true, /*final*/true);
+        let bc_0  = make_bc(seq, NO_POW, NO_BFT, 1, /*bc*/true, /*final*/true);
         let bft0  = make_bft(seq, bc_0);
         let bc_1  = make_bc(seq, bc_0,  bft0,    6, /*bc*/true,  /*final*/true);
         let bc_2  = make_bc(seq, bc_1,  bft0,    2, /*bc*/true,  /*final*/true);
@@ -841,7 +872,11 @@ pub fn viz_gui_init(fake_data: bool, same_every_run: bool) -> VizState {
         let bc_6  = make_bc(seq, bc_5,  bft3,    5, /*bc*/true, /*final*/false);
         let bc_7  = make_bc(seq, bc_6,  bft3,    5, /*bc*/true, /*final*/false);
         let bc_8  = make_bc(seq, bc_7,  bft3,    5, /*bc*/true, /*final*/false);
-        let bc_8  = make_bc(seq, bc_7,  bft3,    5, /*bc*/true, /*final*/false);
+        let bc_8a = make_bc(seq, bc_7,  bft3,    5, /*bc*/false, /*final*/false);
+
+        if fake_chain == FakeChain::Stalled {
+            viz_state.bc_finalized_tip_height = FAKE_STALL_BASE - FAKE_STALL_LAG;
+        }
     }
 
     viz_state
@@ -868,7 +903,7 @@ pub fn viz_gui_anything_happened_at_all(viz_state: &mut VizState) -> bool {
         if viz_state.pause_incoming {
             // Block ingestion frozen; only serve inspection so clicked blocks still resolve.
             if message.what_block_it_is == viz_state.inspecting_block_hash
-                && message.what_block_it_is != Hash32::from_u64(0)
+                && message.what_block_it_is != BlockId::None
             {
                 anything_happened = true;
                 viz_state.should_reset_clay_text_cache = true;
@@ -893,7 +928,7 @@ pub fn viz_gui_anything_happened_at_all(viz_state: &mut VizState) -> bool {
             viz_state.bc_wanted_page_end = 0;
             viz_state.bft_wanted_jump = u64::MAX;
             viz_state.bft_wanted_fill = u64::MAX;
-            viz_state.inspecting_block_hash = Hash32::from_u64(0);
+            viz_state.inspecting_block_hash = BlockId::None;
             viz_state.block_inspection = None;
             viz_state.did_initial_tip_jump = false;
         }
@@ -905,8 +940,8 @@ pub fn viz_gui_anything_happened_at_all(viz_state: &mut VizState) -> bool {
         anything_happened |= viz_state.bft_recency_status != message.bft_recency;
         viz_state.bft_recency_status = message.bft_recency;
 
-        let new_terminated: std::collections::HashSet<[u8; 32]> =
-            message.blacklisted_finalizers.iter().map(|h| h.as_bytes()).collect();
+        let new_terminated: std::collections::HashSet<wallet::PubKeyID> =
+            message.blacklisted_finalizers.iter().copied().collect();
         anything_happened |= viz_state.terminated_finalizer_ids != new_terminated;
         viz_state.terminated_finalizer_ids = new_terminated;
 
@@ -952,7 +987,7 @@ pub fn viz_gui_anything_happened_at_all(viz_state: &mut VizState) -> bool {
         // plus a backfill page with an un-served gap between them, and a span test
         // grays out every real best-chain block in that gap (and previously loaded
         // pages). Heights the message did not serve keep their flags.
-        let mut served_best_hashes: std::collections::HashSet<Hash32> = std::collections::HashSet::new();
+        let mut served_best_hashes: std::collections::HashSet<BlockHash> = std::collections::HashSet::new();
         let mut served_heights: std::collections::HashSet<u64> = std::collections::HashSet::new();
         for bc in &message.bc_blocks {
             if bc.is_best_chain {
@@ -1016,10 +1051,10 @@ pub fn viz_gui_anything_happened_at_all(viz_state: &mut VizState) -> bool {
                         utc:             bc.utc.max(r.block.utc),
                         serialized_size: bc.serialized_size.max(r.block.serialized_size),
 
-                        points_at_bft_block: if bc.points_at_bft_block != Hash32::from_u64(0) {
-                            bc.points_at_bft_block
+                        points_at_tfc: if bc.points_at_tfc != NO_BFT {
+                            bc.points_at_tfc
                         } else {
-                            r.block.points_at_bft_block
+                            r.block.points_at_tfc
                         },
                         pointed_at_by_bft_height: if bc.pointed_at_by_bft_height != u64::MAX {
                             bc.pointed_at_by_bft_height
@@ -1068,7 +1103,7 @@ pub fn viz_gui_anything_happened_at_all(viz_state: &mut VizState) -> bool {
                 is_best_chain: false,
                 is_finalized: false,
                 knowledge: BcKnowledge::PeerAttested,
-                points_at_bft_block: Hash32::from_u64(0),
+                points_at_tfc: NO_BFT,
                 pointed_at_by_bft_height: u64::MAX,
                 work: 0,
                 utc: 0,
@@ -1077,7 +1112,7 @@ pub fn viz_gui_anything_happened_at_all(viz_state: &mut VizState) -> bool {
             }, ..Default::default() });
         }
 
-        for bft in message.bft_blocks {
+        for bft in message.tfcs {
             let mut missing = true;
             if let Some(bc) = viz_state.on_screen_bcs.get_mut(&bft.points_at_bc_block) {
                 missing = false;
@@ -1089,7 +1124,7 @@ pub fn viz_gui_anything_happened_at_all(viz_state: &mut VizState) -> bool {
 
                 // BFT proving headers are real header data for blocks we may never have
                 // received the body of. Headers are deepest-first: proving_blocks[i] sits
-                // i+1 above the snapshot this BFT block points at.
+                // i+1 above the snapshot this TFC points at.
                 let snapshot_height = bc.block.this_height;
                 for (i, ph) in bft.proving_blocks.iter().enumerate() {
                     let header_block = BcBlock {
@@ -1100,7 +1135,7 @@ pub fn viz_gui_anything_happened_at_all(viz_state: &mut VizState) -> bool {
                         is_best_chain: false,
                         is_finalized: false,
                         knowledge: BcKnowledge::HeaderSeen,
-                        points_at_bft_block: Hash32::from_u64(0),
+                        points_at_tfc: NO_BFT,
                         pointed_at_by_bft_height: u64::MAX,
                         work: ph.work,
                         utc: ph.utc,
@@ -1157,7 +1192,7 @@ pub fn viz_gui_anything_happened_at_all(viz_state: &mut VizState) -> bool {
         viz_state.bc_wanted_page_end = 0;
     }
 
-    // A pending PoS jump completes as soon as the target BFT block can hang from an
+    // A pending PoS jump completes as soon as the target TFC can hang from an
     // on-screen candidate; a BFT chain that turns out not to reach it gives up.
     if viz_state.bft_wanted_jump != u64::MAX {
         if viz_state.goto_pos_height(viz_state.bft_wanted_jump) {
@@ -1210,12 +1245,12 @@ pub fn viz_gui_anything_happened_at_all(viz_state: &mut VizState) -> bool {
             0
         };
 
-        // BFT fill: each loaded PoW block can name the BFT block whose finalization
+        // BFT fill: each loaded PoW block can name the TFC whose finalization
         // candidate it is (pointed_at_by_bft_height). If the camera can see such a
-        // block whose pointing BFT block isn't loaded, ask for that BFT height — the
+        // block whose pointing TFC isn't loaded, ask for that BFT height — the
         // highest one, since the PoW page served around its candidate extends
         // downward, mirroring the PoW rule. This is what re-fetches BFT eras whose
-        // page response missed them: BFT blocks are otherwise only served as extents
+        // page response missed them: TFCs are otherwise only served as extents
         // over the fat pointers of the PoW blocks in the same response, and a block
         // pointing near the top of a page is referenced only by PoW blocks above it.
         // A pending PoS jump owns the request field this fill shares.
@@ -1299,8 +1334,8 @@ fn hovered_hash_in_world<T>(
     items: impl Iterator<Item = T>,
     world_mouse_x: f32,
     world_mouse_y: f32,
-    sample: impl Fn(T) -> (f32, f32, Hash32),
-) -> Option<Hash32> {
+    sample: impl Fn(T) -> (f32, f32, BlockId),
+) -> Option<BlockId> {
     let mut hovered = None;
     for item in items {
         let (x, y, hash) = sample(item);
@@ -1311,6 +1346,26 @@ fn hovered_hash_in_world<T>(
         }
     }
     hovered
+}
+
+/// A block's ancestors and descendants among the blocks on screen of its own chain, itself
+/// included. `blocks` gives each block's (parent, hash); `parent_on_screen` gives a block's parent
+/// while the block is on screen, so the walk up ends one past the last block on screen.
+fn chain_relatives<H: Copy + Eq + std::hash::Hash>(
+    hovered: H,
+    blocks: impl Iterator<Item = (H, H)>,
+    parent_on_screen: impl Fn(&H) -> Option<H>,
+) -> std::collections::HashSet<H> {
+    let mut children = HashMap::<H, Vec<H>>::new();
+    for (parent, this) in blocks { children.entry(parent).or_default().push(this); }
+    let mut related = std::collections::HashSet::from([hovered]);
+    let mut walk = hovered;
+    while let Some(parent) = parent_on_screen(&walk) { walk = parent; related.insert(walk); }
+    let mut stack = vec![hovered];
+    while let Some(hash) = stack.pop() {
+        for child in children.get(&hash).into_iter().flatten() { if related.insert(*child) { stack.push(*child); } }
+    }
+    related
 }
 
 fn animate_bc_towards_target(on_screen_bc: &mut OnScreenBc, dt: f32) {
@@ -1351,41 +1406,35 @@ fn effective_vertical_wheel_for_scrub(input_ctx: &InputCtx) -> f32 {
     input_ctx.scroll_delta.1 as f32 + input_ctx.wheel_delta.1 as f32 * crate::ui::WHEEL_LINE
 }
 
-#[derive(Clone, Copy)]
-enum MinimapLane {
-    Pow,
-    Pos,
+pub const MINIMAP_POW: usize = 0;
+pub const MINIMAP_POS: usize = 1;
+
+/// The frame's margin, its title's height, its tick labels' height, and the bands above and
+/// below the strip that hold the title and the legend.
+fn minimap_metrics(s: f32) -> (f32, f32, f32, f32, f32) {
+    let outer_pad = 4.0 * s;
+    let title_h = (12.0 * s).max(9.0);
+    let tick_h = (10.0 * s).ceil();
+    let title_band = title_h + 6.0 * s;
+    let legend_h = 2.0 * tick_h + 6.0 * s;
+    (outer_pad, title_h, tick_h, title_band, legend_h)
 }
 
-fn minimap_screen_rect(draw_ctx: &DrawCtx, ui: &ui::Context, lane: MinimapLane) -> (f32, f32, f32, f32) {
-    let w = draw_ctx.window_width as f32;
-    let h = draw_ctx.window_height as f32;
-    let ds = ui.dpi_scale;
-    let gx = 10.0 * ds;
-    let strip = 46.0 * ds;
-    let (x0, x1) = match lane {
-        MinimapLane::Pow => {
-            let x0 = ui.left_pane_px + gx;
-            (x0, x0 + strip)
-        }
-        MinimapLane::Pos => {
-            let x1 = w - ui.right_pane_px - gx;
-            (x1 - strip, x1)
-        }
-    };
-    let y0 = 50.0 * ds;
+fn minimap_strip_rect(frame: (f32, f32, f32, f32), s: f32) -> (f32, f32, f32, f32) {
+    let (ox0, oy0, ox1, oy1) = frame;
+    let (outer_pad, _, _, title_band, legend_h) = minimap_metrics(s);
+    let y0 = oy0 + outer_pad + title_band;
     // In a window too short to hold the strip its bottom would lie above its top, and a clamp
     // between the two panics.
-    let y1 = (h - 86.0 * ds).max(y0);
-    (x0, y0, x1, y1)
+    let y1 = (oy1 - outer_pad - legend_h).max(y0);
+    (ox0 + outer_pad, y0, ox1 - outer_pad, y1)
 }
 
-fn minimap_interaction_rect(mm_rect: (f32, f32, f32, f32), ui: &ui::Context) -> (f32, f32, f32, f32) {
+fn minimap_interaction_rect(mm_rect: (f32, f32, f32, f32), s: f32) -> (f32, f32, f32, f32) {
     let (x0, y0, x1, y1) = mm_rect;
-    let ds = ui.dpi_scale;
-    let px = 8.0 * ds;
-    let py_top = 46.0 * ds;
-    let py_bot = 26.0 * ds;
+    let px = 8.0 * s;
+    let py_top = 46.0 * s;
+    let py_bot = 26.0 * s;
     (x0 - px, y0 - py_top, x1 + px, y1 + py_bot)
 }
 
@@ -1477,15 +1526,26 @@ fn chain_minimap_hf_to_y(hf: f32, h_min: u64, h_max: u64, y_top: f32, y_bot: f32
     y_top + (1.0 - t) * (y_bot - y_top)
 }
 
+/// Draws a height strip into the frame the layout gave it, so it moves with the panes in the
+/// same frame. The block map's camera is the one this frame drew it with.
+pub(crate) fn draw_minimap(viz_state: &VizState, s: f32, draw_ctx: &DrawCtx, lane: usize, frame: (f32, f32, f32, f32)) {
+    let (origin_y, screen_unit) = (viz_state.map_origin_y, viz_state.map_screen_unit);
+    if lane == MINIMAP_POW {
+        draw_chain_minimap_overlay(viz_state, s, draw_ctx, origin_y, screen_unit, frame);
+    } else {
+        draw_pos_minimap_overlay(viz_state, s, draw_ctx, origin_y, screen_unit, frame);
+    }
+}
+
 fn draw_chain_minimap_overlay(
     viz_state: &VizState,
-    ui: &ui::Context,
-    draw_ctx: &mut DrawCtx,
+    ds: f32,
+    draw_ctx: &DrawCtx,
     origin_y: f32,
     screen_unit: f32,
-    mm_rect: (f32, f32, f32, f32),
+    frame: (f32, f32, f32, f32),
 ) {
-    let (mx0, my0, mx1, my1) = mm_rect;
+    let (mx0, my0, mx1, my1) = minimap_strip_rect(frame, ds);
     if my1 <= my0 + 8.0 || mx1 <= mx0 + 4.0 {
         return;
     }
@@ -1493,19 +1553,11 @@ fn draw_chain_minimap_overlay(
     if viz_state.on_screen_bcs.is_empty() && viz_state.bc_tip_height == 0 {
         return;
     }
-    let ds = ui.dpi_scale;
     let track_l = mx0 + 3.5 * ds;
     let track_r = mx1 - 2.0 * ds;
     let xc = (track_l + track_r) * 0.5;
-    let title_h = (12.0 * ds).max(9.0);
-    let tick_h = (10.0 * ds).ceil();
-    let outer_pad = 4.0 * ds;
-    let title_band = title_h + 6.0 * ds;
-    let legend_h = 2.0 * tick_h + 6.0 * ds;
-    let ox0 = mx0 - outer_pad;
-    let oy0 = my0 - outer_pad - title_band;
-    let ox1 = mx1 + outer_pad;
-    let oy1 = my1 + outer_pad + legend_h;
+    let (outer_pad, title_h, tick_h, _, _) = minimap_metrics(ds);
+    let (ox0, oy0, ox1, oy1) = frame;
 
     let frame_outer = 0xe01f2528_u32;
     let frame_mid = blend_u32(0xff131618, 0xff4e7b73, 48);
@@ -1610,13 +1662,13 @@ fn draw_chain_minimap_overlay(
 
 fn draw_pos_minimap_overlay(
     viz_state: &VizState,
-    ui: &ui::Context,
-    draw_ctx: &mut DrawCtx,
+    ds: f32,
+    draw_ctx: &DrawCtx,
     origin_y: f32,
     screen_unit: f32,
-    mm_rect: (f32, f32, f32, f32),
+    frame: (f32, f32, f32, f32),
 ) {
-    let (mx0, my0, mx1, my1) = mm_rect;
+    let (mx0, my0, mx1, my1) = minimap_strip_rect(frame, ds);
     if my1 <= my0 + 8.0 || mx1 <= mx0 + 4.0 {
         return;
     }
@@ -1624,19 +1676,11 @@ fn draw_pos_minimap_overlay(
     if viz_state.on_screen_bfts.is_empty() && viz_state.bft_tip_height == 0 {
         return;
     }
-    let ds = ui.dpi_scale;
     let track_l = mx0 + 3.5 * ds;
     let track_r = mx1 - 2.0 * ds;
     let xc = (track_l + track_r) * 0.5;
-    let title_h = (12.0 * ds).max(9.0);
-    let tick_h = (10.0 * ds).ceil();
-    let outer_pad = 4.0 * ds;
-    let title_band = title_h + 6.0 * ds;
-    let legend_h = 2.0 * tick_h + 6.0 * ds;
-    let ox0 = mx0 - outer_pad;
-    let oy0 = my0 - outer_pad - title_band;
-    let ox1 = mx1 + outer_pad;
-    let oy1 = my1 + outer_pad + legend_h;
+    let (outer_pad, title_h, tick_h, _, _) = minimap_metrics(ds);
+    let (ox0, oy0, ox1, oy1) = frame;
 
     let frame_outer = 0xe01f2528_u32;
     let frame_mid = blend_u32(0xff131618, 0xffa24545, 56);
@@ -1724,22 +1768,22 @@ fn draw_pos_minimap_overlay(
     draw_ctx.text_line(FontKind::Mono, mx0 + dot + 4.0 * ds, leg_y - 2.0 * ds, tick_h, "BFT", label_mute);
 }
 
-pub(crate) fn viz_gui_draw_the_stuff_for_the_things(viz_state: &mut VizState, ui: &mut ui::Context, draw_ctx: &mut DrawCtx, dt: f32, input_ctx: &InputCtx) {
+pub(crate) fn viz_gui_draw_the_stuff_for_the_things(viz_state: &mut VizState, ui: &mut ui::Context, draw_ctx: &DrawCtx, dt: f32, input_ctx: &InputCtx) {
     ui.suppress_scroll_for_clay = false;
-    let mm_rect = minimap_screen_rect(draw_ctx, ui, MinimapLane::Pow);
-    let (_, mm_y0, _, mm_y1) = mm_rect;
-    let hit_rect = minimap_interaction_rect(mm_rect, ui);
-    let (hit_x0, hit_y0, hit_x1, hit_y1) = hit_rect;
-    let pos_mm_rect = minimap_screen_rect(draw_ctx, ui, MinimapLane::Pos);
-    let (_, pos_mm_y0, _, pos_mm_y1) = pos_mm_rect;
-    let pos_hit_rect = minimap_interaction_rect(pos_mm_rect, ui);
-    let (pos_hit_x0, pos_hit_y0, pos_hit_x1, pos_hit_y1) = pos_hit_rect;
+    // The strips are hit and scrubbed where the last layout put them, as every widget is.
+    let s = ui.scale;
     let mx_scr = input_ctx.mouse_pos().0.clamp(0, draw_ctx.window_width) as f32;
     let my_scr = input_ctx.mouse_pos().1.clamp(0, draw_ctx.window_height) as f32;
-    let inside_pow_minimap =
-        mx_scr >= hit_x0 && mx_scr <= hit_x1 && my_scr >= hit_y0 && my_scr <= hit_y1;
-    let inside_pos_minimap =
-        mx_scr >= pos_hit_x0 && mx_scr <= pos_hit_x1 && my_scr >= pos_hit_y0 && my_scr <= pos_hit_y1;
+    let strip = |lane: usize| viz_state.height_strip_frames[lane].map(|f| minimap_strip_rect(f, s));
+    let inside = |strip: Option<(f32, f32, f32, f32)>| strip.is_some_and(|r| {
+        let (x0, y0, x1, y1) = minimap_interaction_rect(r, s);
+        mx_scr >= x0 && mx_scr <= x1 && my_scr >= y0 && my_scr <= y1
+    });
+    let (pow_strip, pos_strip) = (strip(MINIMAP_POW), strip(MINIMAP_POS));
+    let (_, mm_y0, _, mm_y1) = pow_strip.unwrap_or_default();
+    let (_, pos_mm_y0, _, pos_mm_y1) = pos_strip.unwrap_or_default();
+    let inside_pow_minimap = inside(pow_strip);
+    let inside_pos_minimap = inside(pos_strip);
     let inside_any_minimap = inside_pow_minimap || inside_pos_minimap;
 
     if !ui.capture {
@@ -1801,12 +1845,15 @@ pub(crate) fn viz_gui_draw_the_stuff_for_the_things(viz_state: &mut VizState, ui
 
     // A touchpad pans the camera 1:1 with the fingers: scroll_delta is logical pixels and
     // screen_unit is physical pixels per world unit, so the dpi scale bridges them.
-    viz_state.camera_x -= input_ctx.scroll_delta.0 as f32 * ui.dpi_scale / screen_unit;
-    if !inside_any_minimap || !minimap_wheel_scrubbed {
-        if input_ctx.scroll_delta.1 != 0.0 {
-            viz_state.follow_tip = false;
+    // Over a pane or a modal the scroll belongs to the UI, as the wheel zoom above does.
+    if !ui.capture {
+        viz_state.camera_x -= input_ctx.scroll_delta.0 as f32 * ui.dpi_scale / screen_unit;
+        if !inside_any_minimap || !minimap_wheel_scrubbed {
+            if input_ctx.scroll_delta.1 != 0.0 {
+                viz_state.follow_tip = false;
+            }
+            viz_state.camera_y -= input_ctx.scroll_delta.1 as f32 * ui.dpi_scale / screen_unit;
         }
-        viz_state.camera_y -= input_ctx.scroll_delta.1 as f32 * ui.dpi_scale / screen_unit;
     }
 
     let mut origin_x = (draw_ctx.window_width / 2) as f32 - viz_state.camera_x * screen_unit;
@@ -1883,7 +1930,7 @@ pub(crate) fn viz_gui_draw_the_stuff_for_the_things(viz_state: &mut VizState, ui
             let line_width = 60.0;
 
             let mut bft_keys = viz_state.on_screen_bfts.keys();
-            let bft_x = viz_state.on_screen_bfts.get(bft_keys.nth(0).unwrap_or(&Hash32::from_u64(0))).unwrap_or(&OnScreenBft::default()).x;
+            let bft_x = viz_state.on_screen_bfts.get(bft_keys.nth(0).unwrap_or(&NO_BFT)).unwrap_or(&OnScreenBft::default()).x;
 
             let right_margin = draw_ctx.window_width as f32 - ui.right_pane_px;
 
@@ -1909,14 +1956,14 @@ pub(crate) fn viz_gui_draw_the_stuff_for_the_things(viz_state: &mut VizState, ui
         draw_staking_day_section(sday + 1);
     }
 
-    let mut hovered_block = Hash32::from_u64(0);
+    let mut hovered_block = BlockId::None;
     let mut hovered_block_screen_x = 0.0;
     let mut hovered_block_screen_y = 0.0;
     if let Some(hash) = hovered_hash_in_world(
         viz_state.on_screen_bcs.values(),
         world_mouse_x,
         world_mouse_y,
-        |on_screen_bc| (on_screen_bc.x, on_screen_bc.y, on_screen_bc.block.this_hash),
+        |on_screen_bc| (on_screen_bc.x, on_screen_bc.y, BlockId::Pow(on_screen_bc.block.this_hash)),
     ) {
         hovered_block = hash;
     }
@@ -1924,55 +1971,44 @@ pub(crate) fn viz_gui_draw_the_stuff_for_the_things(viz_state: &mut VizState, ui
         viz_state.on_screen_bfts.values(),
         world_mouse_x,
         world_mouse_y,
-        |on_screen_bft| (on_screen_bft.x, on_screen_bft.y, on_screen_bft.block.this_hash),
+        |on_screen_bft| (on_screen_bft.x, on_screen_bft.y, BlockId::Bft(on_screen_bft.block.this_hash)),
     ) {
         hovered_block = hash;
     }
 
     if inside_any_minimap {
-        hovered_block = Hash32::from_u64(0);
+        hovered_block = BlockId::None;
     }
 
     let viz_blocks = apply_viz_op(viz_state, hovered_block, ui.viz_op);
 
     // While a block is hovered, everything except its relatives (ancestors,
     // descendants, cross-chain links) fades out.
-    let no_hash = Hash32::from_u64(0);
-    let mut hover_related = std::collections::HashSet::<Hash32>::new();
-    // Hovering a BFT block also squares off every PoW block its proving headers cover.
-    let mut hover_pow_range: Vec<Hash32> = Vec::new();
-    if hovered_block != no_hash {
-        let mut bc_children  = HashMap::<Hash32, Vec<Hash32>>::new();
-        let mut bft_children = HashMap::<Hash32, Vec<Hash32>>::new();
-        for bc  in viz_state.on_screen_bcs.values()  { bc_children .entry(bc .block.parent_hash).or_default().push(bc .block.this_hash); }
-        for bft in viz_state.on_screen_bfts.values() { bft_children.entry(bft.block.parent_hash).or_default().push(bft.block.this_hash); }
-
-        hover_related.insert(hovered_block);
-
-        let mut walk = hovered_block;
-        while let Some(bc)  = viz_state.on_screen_bcs.get(&walk)  { walk = bc .block.parent_hash; hover_related.insert(walk); }
-        let mut walk = hovered_block;
-        while let Some(bft) = viz_state.on_screen_bfts.get(&walk) { walk = bft.block.parent_hash; hover_related.insert(walk); }
-
-        let mut stack = vec![hovered_block];
-        while let Some(hash) = stack.pop() {
-            for children in [bc_children.get(&hash), bft_children.get(&hash)] {
-                if let Some(children) = children {
-                    for child in children { if hover_related.insert(*child) { stack.push(*child); } }
-                }
-            }
+    let mut hover_related = std::collections::HashSet::<BlockId>::new();
+    // Hovering a TFC also squares off every PoW block its proving headers cover.
+    let mut hover_pow_range: Vec<BlockHash> = Vec::new();
+    match hovered_block {
+        BlockId::None => {}
+        BlockId::Pow(hovered) => {
+            let pow = |hash: &BlockHash| viz_state.on_screen_bcs.get(hash).map(|bc| bc.block.parent_hash);
+            let blocks = viz_state.on_screen_bcs.values().map(|bc| (bc.block.parent_hash, bc.block.this_hash));
+            hover_related.extend(chain_relatives(hovered, blocks, pow).into_iter().map(BlockId::Pow));
+            if let Some(bc) = viz_state.on_screen_bcs.get(&hovered) { hover_related.insert(BlockId::Bft(bc.block.points_at_tfc)); }
         }
-
-        if let Some(bc)  = viz_state.on_screen_bcs.get(&hovered_block)  { hover_related.insert(bc.block.points_at_bft_block); }
-        if let Some(bft) = viz_state.on_screen_bfts.get(&hovered_block) {
-            hover_related.insert(bft.block.points_at_bc_block);
-            hover_pow_range = bft.block.proving_blocks.iter().map(|ph| ph.hash).collect();
-            for hash in &hover_pow_range { hover_related.insert(*hash); }
+        BlockId::Bft(hovered) => {
+            let bft = |hash: &TFCHash| viz_state.on_screen_bfts.get(hash).map(|bft| bft.block.parent_hash);
+            let blocks = viz_state.on_screen_bfts.values().map(|bft| (bft.block.parent_hash, bft.block.this_hash));
+            hover_related.extend(chain_relatives(hovered, blocks, bft).into_iter().map(BlockId::Bft));
+            if let Some(bft) = viz_state.on_screen_bfts.get(&hovered) {
+                hover_related.insert(BlockId::Pow(bft.block.points_at_bc_block));
+                hover_pow_range = bft.block.proving_blocks.iter().map(|ph| ph.hash).collect();
+                for hash in &hover_pow_range { hover_related.insert(BlockId::Pow(*hash)); }
+            }
         }
     }
 
     for on_screen_bc in magic(&mut viz_state.on_screen_bcs).values_mut() {
-        if on_screen_bc.block.this_hash == hovered_block || viz_blocks.contains(&on_screen_bc.block.this_hash) {
+        if BlockId::Pow(on_screen_bc.block.this_hash) == hovered_block || viz_blocks.contains(&BlockId::Pow(on_screen_bc.block.this_hash)) {
             on_screen_bc.t_roundness = 0.3;
             on_screen_bc.t_darkness = 0.2;
             if input_ctx.key_pressed(KEY_SPACE) {
@@ -1999,8 +2035,8 @@ pub(crate) fn viz_gui_draw_the_stuff_for_the_things(viz_state: &mut VizState, ui
 
             on_screen_bc.t_bft_arrow_alpha = if on_screen_bc.block.is_best_chain { 1.0 } else { 0.1 };
         }
-        if on_screen_bc.block.this_hash == viz_state.inspecting_block_hash { on_screen_bc.t_darkness += 0.2; }
-        on_screen_bc.t_alpha = if hovered_block == no_hash || hover_related.contains(&on_screen_bc.block.this_hash) { 1.0 } else { 0.5 };
+        if BlockId::Pow(on_screen_bc.block.this_hash) == viz_state.inspecting_block_hash { on_screen_bc.t_darkness += 0.2; }
+        on_screen_bc.t_alpha = if hovered_block == BlockId::None || hover_related.contains(&BlockId::Pow(on_screen_bc.block.this_hash)) { 1.0 } else { 0.5 };
         on_screen_bc.t_finalized_alpha = if on_screen_bc.block.is_finalized { 1.0 } else { 0.0 };
         on_screen_bc.t_x = -5.0;
         on_screen_bc.t_y = y_for_height(on_screen_bc.block.this_height as f32);
@@ -2009,7 +2045,7 @@ pub(crate) fn viz_gui_draw_the_stuff_for_the_things(viz_state: &mut VizState, ui
             viz_state.bc_tip_y = on_screen_bc.t_y;
         }
 
-        if !on_screen_bc.block.is_best_chain && !hover_related.contains(&on_screen_bc.block.this_hash) {
+        if !on_screen_bc.block.is_best_chain && !hover_related.contains(&BlockId::Pow(on_screen_bc.block.this_hash)) {
             on_screen_bc.alpha = match on_screen_bc.block.knowledge {
                 BcKnowledge::FullBlock    => 0.25,
                 BcKnowledge::HeaderSeen   => 0.20,
@@ -2024,7 +2060,7 @@ pub(crate) fn viz_gui_draw_the_stuff_for_the_things(viz_state: &mut VizState, ui
         }
     }
     for on_screen_bft in magic(&mut viz_state.on_screen_bfts).values_mut() {
-        if on_screen_bft.block.this_hash == hovered_block || viz_blocks.contains(&on_screen_bft.block.this_hash) {
+        if BlockId::Bft(on_screen_bft.block.this_hash) == hovered_block || viz_blocks.contains(&BlockId::Bft(on_screen_bft.block.this_hash)) {
             on_screen_bft.t_roundness = 0.3;
             on_screen_bft.t_darkness = 0.2;
             if input_ctx.key_pressed(KEY_SPACE) {
@@ -2043,14 +2079,14 @@ pub(crate) fn viz_gui_draw_the_stuff_for_the_things(viz_state: &mut VizState, ui
             on_screen_bft.t_roundness = 1.0;
             on_screen_bft.t_darkness = 0.0;
         }
-        if on_screen_bft.block.this_hash == viz_state.inspecting_block_hash { on_screen_bft.t_darkness += 0.2; }
-        on_screen_bft.t_alpha = if hovered_block == no_hash || hover_related.contains(&on_screen_bft.block.this_hash) { 1.0 } else { 0.5 };
+        if BlockId::Bft(on_screen_bft.block.this_hash) == viz_state.inspecting_block_hash { on_screen_bft.t_darkness += 0.2; }
+        on_screen_bft.t_alpha = if hovered_block == BlockId::None || hover_related.contains(&BlockId::Bft(on_screen_bft.block.this_hash)) { 1.0 } else { 0.5 };
         on_screen_bft.t_x = 5.0;
         on_screen_bft.t_y = if let Some(on_screen_bc) = viz_state.on_screen_bcs.get(&on_screen_bft.block.points_at_bc_block) {
             on_screen_bc.y - BLOCK_SPACING / 2.0
         } else if on_screen_bft.block.points_at_bc_height > 0 {
             // candidate block not on screen (yet): position at its known height, so the
-            // BFT block sits where its PoW blocks belong and camera paging fetches them
+            // TFC sits where its PoW blocks belong and camera paging fetches them
             y_for_height(on_screen_bft.block.points_at_bc_height as f32) - BLOCK_SPACING / 2.0
         } else {
             if let Some(parent_bft) = viz_state.on_screen_bfts.get(&on_screen_bft.block.parent_hash) {
@@ -2061,13 +2097,13 @@ pub(crate) fn viz_gui_draw_the_stuff_for_the_things(viz_state: &mut VizState, ui
         }
     }
 
-    let null_hash_display_string = Hash32::from_u64(0).display_str();
+    let null_hash_display_string = short_hash(&NO_POW);
     let null_hash_display_string_star = format!("{}*", &null_hash_display_string);
     let null_hash_is_rectangle = draw_ctx.measure_text_line_is_rectangle(FontKind::Mono, screen_unit, &null_hash_display_string_star);
     {
-        let mut working_map = HashMap::<Hash32, u16>::new();
+        let mut working_map = HashMap::<BlockHash, u16>::new();
         let mut width_map = HashMap::<u64, u16>::new();
-        let mut off_chain: Vec<(u64, Hash32)> = Vec::new();
+        let mut off_chain: Vec<(u64, BlockHash)> = Vec::new();
         for bc in viz_state.on_screen_bcs.values() {
             if bc.block.is_best_chain == false {
                 off_chain.push((bc.block.this_height, bc.block.this_hash));
@@ -2075,7 +2111,7 @@ pub(crate) fn viz_gui_draw_the_stuff_for_the_things(viz_state: &mut VizState, ui
         }
         off_chain.sort_by_key(|x| u64::MAX - x.0);
 
-        fn recurse_layout_children_then_self(this_index: usize, off_chain: &Vec<(u64, Hash32)>, working_map: &mut HashMap<Hash32, u16>, width_map: &mut HashMap<u64, u16>, on_screen_bcs: &HashMap<Hash32, OnScreenBc, ahash::RandomState>, min_width: u16) {
+        fn recurse_layout_children_then_self(this_index: usize, off_chain: &Vec<(u64, BlockHash)>, working_map: &mut HashMap<BlockHash, u16>, width_map: &mut HashMap<u64, u16>, on_screen_bcs: &HashMap<BlockHash, OnScreenBc, ahash::RandomState>, min_width: u16) {
             let (this_height, this_hash) = off_chain[this_index];
             let here_width = *width_map.get(&this_height).unwrap_or(&0).max(&min_width);
 
@@ -2128,7 +2164,7 @@ pub(crate) fn viz_gui_draw_the_stuff_for_the_things(viz_state: &mut VizState, ui
         let x = on_screen_bc.x;
         let y = on_screen_bc.y;
         let finalized = on_screen_bc.block.is_finalized;
-        let base_color = if viz_blocks.last() == Some(&on_screen_bc.block.this_hash) {
+        let base_color = if viz_blocks.last() == Some(&BlockId::Pow(on_screen_bc.block.this_hash)) {
             COLOR_BRIGHT
         } else if on_screen_bc.block.is_best_chain {
             // if viz_state.ui_hovered_height.is_some() && on_screen_bc.block.this_height == viz_state.ui_hovered_height.unwrap().0 as u64 {
@@ -2140,11 +2176,11 @@ pub(crate) fn viz_gui_draw_the_stuff_for_the_things(viz_state: &mut VizState, ui
         let color        = (((on_screen_bc.alpha*255.0)                              as u32) << 24) | blend_u32(0x000000, base_color,   ((1.0 - on_screen_bc.darkness) * 255.0) as u32);
         let color_accent = (((on_screen_bc.alpha*on_screen_bc.finalized_alpha*255.0) as u32) << 24) | blend_u32(0x000000, COLOR_ACCENT, ((1.0 - on_screen_bc.darkness) * 255.0) as u32);
 
-        if hovered_block == on_screen_bc.block.this_hash {
+        if hovered_block == BlockId::Pow(on_screen_bc.block.this_hash) {
             hovered_block_screen_x = origin_x + (x*screen_unit);
             hovered_block_screen_y = origin_y + (y*screen_unit);
         }
-        if viz_state.inspecting_block_hash == on_screen_bc.block.this_hash {
+        if viz_state.inspecting_block_hash == BlockId::Pow(on_screen_bc.block.this_hash) {
             viz_state.inspecting_block_screen_x = origin_x + (x*screen_unit);
             viz_state.inspecting_block_screen_y = origin_y + (y*screen_unit);
         }
@@ -2185,11 +2221,11 @@ pub(crate) fn viz_gui_draw_the_stuff_for_the_things(viz_state: &mut VizState, ui
                     let text_line = if null_hash_is_rectangle {
                         &null_hash_display_string
                     } else {
-                        text_line_buf = on_screen_bc.block.this_hash.display_str();
+                        text_line_buf = short_hash(&on_screen_bc.block.this_hash);
                         &text_line_buf
                     };
                     let w = draw_ctx.measure_text_line(FontKind::Mono, screen_unit, &text_line) / screen_unit;
-                    draw_ctx.text_line(FontKind::Mono, origin_x + (x - 1.5 - w)*screen_unit, here_text_y as f32, screen_unit, &on_screen_bc.block.this_hash.display_str(), color);
+                    draw_ctx.text_line(FontKind::Mono, origin_x + (x - 1.5 - w)*screen_unit, here_text_y as f32, screen_unit, &short_hash(&on_screen_bc.block.this_hash), color);
 
                     let height_text_buf;
                     let height_text = if null_hash_is_rectangle {
@@ -2207,7 +2243,7 @@ pub(crate) fn viz_gui_draw_the_stuff_for_the_things(viz_state: &mut VizState, ui
                     let text_line = if null_hash_is_rectangle {
                         &null_hash_display_string_star
                     } else {
-                        text_line_buf = format!("{}*", &on_screen_bc.block.this_hash.display_str());
+                        text_line_buf = format!("{}*", &short_hash(&on_screen_bc.block.this_hash));
                         &text_line_buf
                     };
                     let w = draw_ctx.measure_text_line(FontKind::Mono, screen_unit, &text_line) / screen_unit;
@@ -2253,7 +2289,7 @@ pub(crate) fn viz_gui_draw_the_stuff_for_the_things(viz_state: &mut VizState, ui
                     base_color | (((on_screen_bc.alpha*255.0) as u32) << 24),
                 );
             }
-            if let Some(pointing_at_bft) = viz_state.on_screen_bfts.get(&on_screen_bc.block.points_at_bft_block) {
+            if let Some(pointing_at_bft) = viz_state.on_screen_bfts.get(&on_screen_bc.block.points_at_tfc) {
                 let px = pointing_at_bft.x;
                 let py = pointing_at_bft.y;
                 let dx = px-x;
@@ -2279,18 +2315,18 @@ pub(crate) fn viz_gui_draw_the_stuff_for_the_things(viz_state: &mut VizState, ui
     for on_screen_bft in viz_state.on_screen_bfts.values() {
         let x = on_screen_bft.x;
         let y = on_screen_bft.y;
-        let base_color = if viz_blocks.last() == Some(&on_screen_bft.block.this_hash) {
+        let base_color = if viz_blocks.last() == Some(&BlockId::Bft(on_screen_bft.block.this_hash)) {
             COLOR_BRIGHT
         } else {
             COLOR_BFT
         };
         let color = (((on_screen_bft.alpha*255.0) as u32) << 24) | blend_u32(0x000000, base_color, ((1.0 - on_screen_bft.darkness) * 255.0) as u32);
 
-        if hovered_block == on_screen_bft.block.this_hash {
+        if hovered_block == BlockId::Bft(on_screen_bft.block.this_hash) {
             hovered_block_screen_x = origin_x + (x*screen_unit);
             hovered_block_screen_y = origin_y + (y*screen_unit);
         }
-        if viz_state.inspecting_block_hash == on_screen_bft.block.this_hash {
+        if viz_state.inspecting_block_hash == BlockId::Bft(on_screen_bft.block.this_hash) {
             viz_state.inspecting_block_screen_x = origin_x + (x*screen_unit);
             viz_state.inspecting_block_screen_y = origin_y + (y*screen_unit);
         }
@@ -2302,7 +2338,7 @@ pub(crate) fn viz_gui_draw_the_stuff_for_the_things(viz_state: &mut VizState, ui
         }
 
         // Slashfork warning marker: a small orange badge a little above and to the
-        // right of this block, signalling that the *next* BFT block will activate
+        // right of this block, signalling that the *next* TFC will activate
         // a user-led slashfork.
         if on_screen_bft.block.next_block_is_slashfork {
             let orange = (((on_screen_bft.alpha*255.0) as u32) << 24) | 0xFF8C00;
@@ -2314,7 +2350,7 @@ pub(crate) fn viz_gui_draw_the_stuff_for_the_things(viz_state: &mut VizState, ui
             let here_text_y = (origin_y + (y - 0.5)*screen_unit);
             if here_text_y <= draw_ctx.window_height as f32 && here_text_y + screen_unit >= 0.0 {
                 // hash
-                draw_ctx.text_line(FontKind::Mono, (origin_x + (x + 1.5)*screen_unit) as f32, (origin_y + (y - 0.5)*screen_unit) as f32, screen_unit as f32, &on_screen_bft.block.this_hash.display_str(), color);
+                draw_ctx.text_line(FontKind::Mono, (origin_x + (x + 1.5)*screen_unit) as f32, (origin_y + (y - 0.5)*screen_unit) as f32, screen_unit as f32, &short_hash(&on_screen_bft.block.this_hash), color);
 
                 // height
                 let text_line = format!("{}", on_screen_bft.block.this_height);
@@ -2353,12 +2389,12 @@ pub(crate) fn viz_gui_draw_the_stuff_for_the_things(viz_state: &mut VizState, ui
         }
     }
 
-    draw_chain_minimap_overlay(viz_state, ui, draw_ctx, origin_y, screen_unit, mm_rect);
-    draw_pos_minimap_overlay(viz_state, ui, draw_ctx, origin_y, screen_unit, pos_mm_rect);
+    viz_state.map_origin_y = origin_y;
+    viz_state.map_screen_unit = screen_unit;
 
     if viz_state.last_frame_hovered_hash != hovered_block {
         viz_state.last_frame_hovered_hash = hovered_block;
-        if hovered_block != Hash32::from_u64(0)
+        if hovered_block != BlockId::None
         { play_sound(SOUND_UI_HOVER, 0.5, 1.0); }
     }
 
@@ -2386,68 +2422,41 @@ fn split_vector(x: f32, y: f32) -> (f32, f32, f32) {
     (x/len, y/len, len)
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)] // , Serialize, Deserialize)]
-pub struct Hash32 {
-    le_chunks: [u64; 4],
-}
-impl Hash32 {
-    #[inline]
-    pub fn as_bytes(&self) -> [u8; 32] {
-        let mut out = [0u8; 32];
-        let mut i = 0;
-        for &chunk in &self.le_chunks {
-            let le = chunk.to_le_bytes(); // linear memory bytes for a LE u64
-            out[i..i + 8].copy_from_slice(&le);
-            i += 8;
-        }
-        out
-    }
-    #[inline]
-    pub fn from_bytes(bytes: [u8; 32]) -> Hash32 {
-        let mut chunks = [0u64; 4];
-
-        for i in 0..4 {
-            let start = i * 8;
-            let end = start + 8;
-            let mut buf = [0u8; 8];
-            buf.copy_from_slice(&bytes[start..end]);
-            chunks[i] = u64::from_le_bytes(buf);
-        }
-
-        Hash32 { le_chunks: chunks }
-    }
-    pub fn from_u64(u: u64) -> Hash32 {
-        Hash32 { le_chunks: [u,0u64,0u64,0u64], }
-    }
-
-    pub fn display_str(&self) -> String {
-        let mut str = String::new();
-        let mut bytes = self.as_bytes();
-        bytes.reverse();
-
-        for b in &bytes[0..4] {
-            str.push_str(&format!("{:02x}", b));
-        }
-        str.push_str("..");
-        for b in &bytes[bytes.len() - 4..] {
-            str.push_str(&format!("{:02x}", b));
-        }
-
-        str
-    }
+/// A block on the map, by the hash its own chain names it by: a PoW block's [BlockHash], shown
+/// byte-reversed as the RPCs show it, or a TFC's [TFCHash], shown in stored order as
+/// the node's logs show it. The hover and the block inspector take either kind.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+pub enum BlockId {
+    #[default]
+    None,
+    Pow(BlockHash),
+    Bft(TFCHash),
 }
 
-impl std::fmt::Display for Hash32 {
+impl std::fmt::Display for BlockId {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        for b in self.as_bytes().iter().rev() {
-            write!(f, "{:02x}", b)?;
+        match self {
+            BlockId::None => Ok(()),
+            BlockId::Pow(hash) => hash.fmt(f),
+            BlockId::Bft(hash) => hash.fmt(f),
         }
-        Ok(())
     }
 }
 
-impl std::fmt::Debug for Hash32 {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        std::fmt::Display::fmt(self, f)
-    }
+/// No PoW block: the parent of genesis, or a block that points at no TFC.
+pub const NO_POW: BlockHash = BlockHash([0; 32]);
+/// No TFC: the parent of BFT genesis, or a PoW block that points at none.
+pub const NO_BFT: TFCHash = TFCHash([0; 32]);
+
+/// A hash as it is shown, cut to its first and last 8 hex digits, for the block map's labels.
+pub fn short_hash(hash: &impl std::fmt::Display) -> String {
+    let full = hash.to_string();
+    format!("{}..{}", &full[..8], &full[full.len() - 8..])
+}
+
+/// The mock data's hashes: a counter in the first 8 bytes, as stored.
+pub fn mock_hash_bytes(seq: u64) -> [u8; 32] {
+    let mut bytes = [0; 32];
+    bytes[..8].copy_from_slice(&seq.to_le_bytes());
+    bytes
 }

@@ -119,6 +119,22 @@ pub struct StartCmd {
     #[clap(help = "tracing filters which override the zebrad.toml config")]
     filters: Vec<String>,
 
+    /// Maximum inbound STP sessions (default: 64).
+    #[clap(long)]
+    max_stp_inbound_connections: Option<usize>,
+
+    /// Maximum outbound STP sessions, including pending dials (default: 32).
+    #[clap(long)]
+    max_stp_outbound_connections: Option<usize>,
+
+    /// Aggregate upload pacing for STP DATA packets, in packets per second (default: 10000).
+    #[clap(long)]
+    stp_upload_pps: Option<u64>,
+
+    /// Aggregate STP DATA download target in packets per second, signalled to senders (default: 10000).
+    #[clap(long)]
+    stp_download_pps: Option<u64>,
+
     /// Enable zcashd-compat mode.
     #[clap(long)]
     zcashd_compat: bool,
@@ -304,13 +320,44 @@ impl StartCmd {
         false
     }
 
+    async fn ask_gui_for_seed(config: &ZebradConfig, gui: &Arc<std::sync::Mutex<wallet::WalletState>>) -> Result<(), Report> {
+        let mut error = String::new();
+        loop {
+            let mut rx = gui.lock().unwrap().request_seed(std::mem::take(&mut error));
+            let entropy = rx.recv().await.ok_or_else(|| eyre!("Wallet setup cancelled"))?;
+            match crate::seed::create(config, &entropy) {
+                Ok(()) => {
+                    gui.lock().unwrap().seed_setup = wallet::SeedSetup::Inactive;
+                    return Ok(());
+                }
+                Err(e) if crate::seed::is_new(config).unwrap_or(false) => {
+                    error = format!("Could not save secret.seed: {e:#}");
+                }
+                Err(e) => return Err(e),
+            }
+        }
+    }
+
     async fn start(&self) -> Result<(), Report> {
 
         let config = APPLICATION.config();
-
         // Keep the GUI wallet on this runtime as well: an independent wallet
         // must not keep calling services on a runtime already being torn down.
-        let wallet_task_handle = if let Some(wallet_state) = zebra_crosslink::viz2::gui_wallet_state() {
+        let gui = zebra_crosslink::viz2::gui_wallet_state();
+        if let Some(gui) = gui.as_ref() {
+            if crate::seed::is_new(&config)? {
+                tokio::select! {
+                    _ = zebra_chain::shutdown::shutdown_requested() => return Ok(()),
+                    result = Self::ask_gui_for_seed(&config, gui) => result?,
+                }
+            }
+        }
+        // Resolve migration/errors before starting the wallet, network or database. The
+        // handle keeps this identity locked until the node has finished shutting down.
+        let seed = crate::seed::load(&config)?;
+        let global_seed = seed.bytes;
+        *wallet::GLOBAL_SEED.lock().unwrap() = Some(global_seed);
+        let wallet_task_handle = if let Some(wallet_state) = gui {
             Some(tokio::spawn(zebra_crosslink::wallet::wallet_main(wallet_state)))
         } else if !config.crosslink.disable_the_headless_wallet {
             let wallet_state = Arc::new(std::sync::Mutex::new(wallet::WalletState::new()));
@@ -322,33 +369,6 @@ impl StartCmd {
 
         let is_regtest = config.network.network.is_regtest();
 
-
-        // workshop-specific key seed
-        let global_seed = loop {
-            use std::{fs::File, io::Read, io::Write};
-            use rand::Rng;
-
-            let mut key_path = config.state.cache_dir.clone();
-            let _ = std::fs::create_dir_all(key_path.clone());
-
-            key_path.push("secret.seed");
-            let mut seed = [0u8; 32];
-            println!("getting key seed from {:?}", key_path);
-            if let Ok(mut f) = File::open(key_path.clone()) {
-                match f.read_exact(&mut seed) {
-                    Ok(()) => break seed,
-                    Err(err) => warn!("couldn't read seed at {key_path:?} ({err:?}); creating a new one"),
-                }
-            }
-
-            // all else failed, create/replace file from scratch
-            seed = rand::thread_rng().gen();
-            let mut f = File::create(key_path).expect("couldn't create seed file; add one manually");
-            f.write(&seed).expect("couldn't write to seed file; add one manually");
-
-            break seed;
-        };
-        *wallet::GLOBAL_SEED.lock().unwrap() = Some(global_seed);
 
         let config = if is_regtest {
             fn add_to_port(mut addr: std::net::SocketAddr, addend: u16) -> std::net::SocketAddr {
@@ -738,9 +758,11 @@ impl StartCmd {
             LAST_WARN_ERROR_LOG_SENDER.subscribe(),
             Some(submit_block_channel.sender()),
         );
-        let rpc_impl = rpc_impl.with_end_of_support_height(
-            sync::end_of_support::end_of_support_height(&config.network.network),
-        );
+        let rpc_impl = rpc_impl
+            .with_pow_peers(zebra_state::new_network::POW_PEERS.subscribe())
+            .with_end_of_support_height(sync::end_of_support::end_of_support_height(
+                &config.network.network,
+            ));
 
         // The internal miner's template-to-block step, without the solver: PoW is disabled on
         // every network the test harness runs.
@@ -916,7 +938,7 @@ impl StartCmd {
             config.network.network.clone(),
             chain_tip_metrics_receiver,
             sync_status.clone(),
-            address_book.clone(),
+            zebra_state::new_network::POW_PEERS.subscribe(),
         )
         .await;
 
@@ -1294,6 +1316,19 @@ impl config::Override<ZebradConfig> for StartCmd {
             config.tracing.filter = Some(self.filters.join(","));
         }
 
+        if let Some(limit) = self.max_stp_inbound_connections {
+            config.state.network_max_stp_inbound_connections = limit;
+        }
+        if let Some(limit) = self.max_stp_outbound_connections {
+            config.state.network_max_stp_outbound_connections = limit;
+        }
+        if let Some(rate) = self.stp_upload_pps {
+            config.state.network_stp_upload_pps = Some(rate);
+        }
+        if let Some(rate) = self.stp_download_pps {
+            config.state.network_stp_download_pps = Some(rate);
+        }
+
         // `--zcashd-compat` is a one-way override that enables zcashd-compat mode.
         // The actual zcashd-compat guardrails are applied below using
         // `config.zcashd_compat.enabled` so CLI and config-file activation share one path.
@@ -1344,6 +1379,72 @@ mod tests {
     use crate::components::zcashd_compat;
     use crate::config::ZebradConfig;
 
+    fn seed_config(root: &std::path::Path) -> ZebradConfig {
+        let mut config = ZebradConfig::default();
+        config.state.cache_dir = root.join("cache");
+        config.state.ephemeral = true;
+        config.crosslink.seed_file = Some(root.join("identity/secret.seed"));
+        config
+    }
+
+    fn answer_gui(gui: &std::sync::Mutex<wallet::WalletState>, entropy: [u8; 32]) {
+        if let wallet::SeedSetup::Waiting { reply, .. } = &gui.lock().unwrap().seed_setup {
+            reply.try_send(entropy).unwrap();
+        } else { panic!("first startup must wait for setup"); }
+    }
+
+    #[tokio::test]
+    async fn first_launch_persists_only_the_selected_entropy() {
+        let root = tempfile::tempdir().unwrap();
+        let config = seed_config(root.path());
+        let path = config.crosslink.seed_file.clone().unwrap();
+        let gui = std::sync::Arc::new(std::sync::Mutex::new(wallet::WalletState::new()));
+        assert!(crate::seed::is_new(&config).unwrap());
+        let ask = StartCmd::ask_gui_for_seed(&config, &gui);
+        tokio::pin!(ask);
+        assert!(futures::poll!(&mut ask).is_pending());
+        assert!(!path.exists());
+        let selected = std::array::from_fn(|i| i as u8);
+        answer_gui(&gui, selected);
+        ask.await.unwrap();
+        assert!(matches!(gui.lock().unwrap().seed_setup, wallet::SeedSetup::Inactive));
+        assert!(!crate::seed::is_new(&config).unwrap());
+        assert_eq!(crate::seed::load(&config).unwrap().bytes, selected);
+    }
+
+    #[tokio::test]
+    async fn first_launch_never_overwrites_another_wallet() {
+        let root = tempfile::tempdir().unwrap();
+        let config = seed_config(root.path());
+        let gui = std::sync::Arc::new(std::sync::Mutex::new(wallet::WalletState::new()));
+        let ask = StartCmd::ask_gui_for_seed(&config, &gui);
+        tokio::pin!(ask);
+        assert!(futures::poll!(&mut ask).is_pending());
+        crate::seed::create(&config, &[9; 32]).unwrap();
+        answer_gui(&gui, [7; 32]);
+        assert!(ask.await.is_err());
+        let loaded = crate::seed::load(&config).unwrap().bytes;
+        assert_eq!(loaded, [9; 32]);
+        let phrase = wallet::phrase_from_entropy(&loaded).to_string();
+        assert_eq!(wallet::entropy_from_phrase(&phrase), Ok(loaded));
+    }
+
+    /// v20 shipped loading the migrated seed, then looking for one in the old cache place and
+    /// making up a new wallet and finalizer key when none was there.
+    #[test]
+    fn a_migrated_node_runs_with_its_migrated_seed() {
+        let root = tempfile::tempdir().unwrap();
+        let config = seed_config(root.path());
+        let legacy = config.state.cache_dir.join("secret.seed");
+        std::fs::create_dir_all(&config.state.cache_dir).unwrap();
+        std::fs::write(&legacy, [7; 32]).unwrap();
+        std::fs::write(config.state.cache_dir.join("chain-data"), b"state").unwrap();
+        crate::seed::migrate(&config).unwrap();
+        assert!(!crate::seed::is_new(&config).unwrap());
+        assert_eq!(crate::seed::load(&config).unwrap().bytes, [7; 32]);
+        assert!(!legacy.exists());
+    }
+
     /// lightwallet_server serves loopback on the P2P port + 10001 and + 10000 by default,
     /// every interface with `public_lightwallet_server`, and what the options say otherwise.
     #[test]
@@ -1369,7 +1470,11 @@ mod tests {
     #[test]
     fn fuzz_lightwallet_server_reaches_other_hosts_only_when_public() {
         let addrs = ["[::1]", "127.0.0.1", "127.3.4.5", "[::]", "0.0.0.0", "192.0.2.7", "[2001:db8::7]"];
-        let mut seed: u64 = 0x2545_f491_4f6c_dd1d;
+        let mut seed: u64 = std::env::var("CROSSLINK_FUZZ_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or_else(|| {
+            use std::hash::{BuildHasher, Hasher};
+            std::collections::hash_map::RandomState::new().build_hasher().finish()
+        }) | 1;
+        eprintln!("CROSSLINK_FUZZ_SEED={seed}");
         let mut next = move || {
             seed ^= seed << 13;
             seed ^= seed >> 7;
@@ -1407,7 +1512,7 @@ mod tests {
     /// A config lightwallet_server could not serve is refused when it loads, before start.
     #[test]
     fn unservable_lightwallet_server_configs_are_refused() {
-        let cmd = StartCmd { filters: Vec::new(), zcashd_compat: false, unsafe_low_specs: false };
+        let cmd = StartCmd::default();
         let refused = |change: &dyn Fn(&mut ZebradConfig), needle: &str| {
             let mut config = ZebradConfig::default();
             change(&mut config);
@@ -1447,12 +1552,39 @@ mod tests {
     }
 
     #[test]
+    fn stp_flags_override_only_explicit_settings() {
+        use clap::Parser;
+
+        let mut config = ZebradConfig::default();
+        assert_eq!(config.state.network_max_stp_inbound_connections, 64);
+        assert_eq!(config.state.network_max_stp_outbound_connections, 32);
+        assert_eq!(config.state.network_stp_upload_pps, Some(10_000));
+        assert_eq!(config.state.network_stp_download_pps, Some(10_000));
+        config.state.network_max_stp_inbound_connections = 20;
+        config.state.network_stp_upload_pps = Some(120);
+        config.state.network_stp_download_pps = Some(600);
+
+        let cmd = StartCmd::try_parse_from(["start", "--stp-upload-pps", "450"]).unwrap();
+        let config = cmd.override_config(config).unwrap();
+        assert_eq!(config.state.network_max_stp_inbound_connections, 20);
+        assert_eq!(config.state.network_max_stp_outbound_connections, 32);
+        assert_eq!(config.state.network_stp_upload_pps, Some(450));
+        assert_eq!(config.state.network_stp_download_pps, Some(600));
+
+        let cmd = StartCmd::try_parse_from([
+            "start", "--max-stp-inbound-connections", "48", "--max-stp-outbound-connections", "16",
+            "--stp-download-pps", "2000",
+        ]).unwrap();
+        let config = cmd.override_config(config).unwrap();
+        assert_eq!(config.state.network_max_stp_inbound_connections, 48);
+        assert_eq!(config.state.network_max_stp_outbound_connections, 16);
+        assert_eq!(config.state.network_stp_upload_pps, Some(450));
+        assert_eq!(config.state.network_stp_download_pps, Some(2000));
+    }
+
+    #[test]
     fn zcashd_compat_flag_enables_mode() {
-        let cmd = StartCmd {
-            filters: Vec::new(),
-            zcashd_compat: true,
-            unsafe_low_specs: false,
-        };
+        let cmd = StartCmd { zcashd_compat: true, ..Default::default() };
         let mut config = ZebradConfig::default();
         config.zcashd_compat.manage_zcashd = false;
 
@@ -1465,11 +1597,7 @@ mod tests {
 
     #[test]
     fn zcashd_compat_config_enables_mode() {
-        let cmd = StartCmd {
-            filters: Vec::new(),
-            zcashd_compat: false,
-            unsafe_low_specs: false,
-        };
+        let cmd = StartCmd::default();
         let mut config = ZebradConfig::default();
         config.zcashd_compat.enabled = true;
         config.zcashd_compat.manage_zcashd = false;
@@ -1483,11 +1611,7 @@ mod tests {
 
     #[test]
     fn block_gossip_peer_ips_require_zcashd_compat() {
-        let cmd = StartCmd {
-            filters: Vec::new(),
-            zcashd_compat: false,
-            unsafe_low_specs: false,
-        };
+        let cmd = StartCmd::default();
         let mut config = ZebradConfig::default();
         config.zcashd_compat.block_gossip_peer_ips =
             vec![std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)];
@@ -1506,11 +1630,7 @@ mod tests {
 
     #[test]
     fn zcashd_compat_config_rejects_peer_selection_extra_args() {
-        let cmd = StartCmd {
-            filters: Vec::new(),
-            zcashd_compat: false,
-            unsafe_low_specs: false,
-        };
+        let cmd = StartCmd::default();
         let mut config = ZebradConfig::default();
         config.zcashd_compat.enabled = true;
         config.zcashd_compat.manage_zcashd = true;
@@ -1528,11 +1648,7 @@ mod tests {
 
     #[test]
     fn zcashd_compat_manage_zcashd_requires_resolvable_path() {
-        let cmd = StartCmd {
-            filters: Vec::new(),
-            zcashd_compat: true,
-            unsafe_low_specs: false,
-        };
+        let cmd = StartCmd { zcashd_compat: true, ..Default::default() };
         let mut config = ZebradConfig::default();
         config.zcashd_compat.manage_zcashd = true;
         config.zcashd_compat.zcashd_path = Some("/definitely/missing/zcashd-compat".into());
@@ -1551,11 +1667,7 @@ mod tests {
 
     #[test]
     fn zcashd_compat_path_source_requires_explicit_path() {
-        let cmd = StartCmd {
-            filters: Vec::new(),
-            zcashd_compat: true,
-            unsafe_low_specs: false,
-        };
+        let cmd = StartCmd { zcashd_compat: true, ..Default::default() };
         let mut config = ZebradConfig::default();
         config.zcashd_compat.manage_zcashd = true;
         config.zcashd_compat.zcashd_source = zcashd_compat::ConfigZcashdBinarySource::Path;
@@ -1572,11 +1684,7 @@ mod tests {
 
     #[test]
     fn zcashd_compat_embedded_source_allows_missing_local_path() {
-        let cmd = StartCmd {
-            filters: Vec::new(),
-            zcashd_compat: true,
-            unsafe_low_specs: false,
-        };
+        let cmd = StartCmd { zcashd_compat: true, ..Default::default() };
         let mut config = ZebradConfig::default();
         config.zcashd_compat.manage_zcashd = true;
         config.zcashd_compat.zcashd_source = zcashd_compat::ConfigZcashdBinarySource::Embedded;
@@ -1588,11 +1696,7 @@ mod tests {
 
     #[test]
     fn zcashd_compat_config_manage_zcashd_requires_resolvable_path() {
-        let cmd = StartCmd {
-            filters: Vec::new(),
-            zcashd_compat: false,
-            unsafe_low_specs: false,
-        };
+        let cmd = StartCmd::default();
         let mut config = ZebradConfig::default();
         config.zcashd_compat.enabled = true;
         config.zcashd_compat.manage_zcashd = true;

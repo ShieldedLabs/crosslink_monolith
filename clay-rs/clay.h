@@ -889,6 +889,12 @@ CLAY_DLL_EXPORT Clay_ScrollContainerData Clay_GetScrollContainerData(Clay_Elemen
 // - measureTextFunction is a user provided function that adheres to the interface Clay_Dimensions (Clay_StringSlice text, Clay_TextElementConfig *config, void *userData);
 // - userData is a pointer that will be transparently passed through when the measureTextFunction is called.
 CLAY_DLL_EXPORT void Clay_SetMeasureTextFunction(Clay_Dimensions (*measureTextFunction)(Clay_StringSlice text, Clay_TextElementConfig *config, void *userData), void *userData);
+// Used by the Rust layout scope to restore the previous registration on exit.
+typedef struct {
+    Clay_Dimensions (*function)(Clay_StringSlice, Clay_TextElementConfig *, void *);
+    void *userData;
+} Clay_MeasureTextBinding;
+CLAY_DLL_EXPORT Clay_MeasureTextBinding Clay_SwapMeasureTextBinding(Clay_Context *context, Clay_MeasureTextBinding binding);
 // Experimental - Used in cases where Clay needs to integrate with a system that manages its own scrolling containers externally.
 // Please reach out if you plan to use this function, as it may be subject to change.
 CLAY_DLL_EXPORT void Clay_SetQueryScrollOffsetFunction(Clay_Vector2 (*queryScrollOffsetFunction)(uint32_t elementId, void *userData), void *userData);
@@ -1017,7 +1023,13 @@ typedef struct                                      \
                                                     \
 CLAY__ARRAY_DEFINE_FUNCTIONS(typeName, arrayName)   \
 
-Clay_Context *Clay__currentContext;
+#if defined(__cplusplus)
+static thread_local Clay_Context *Clay__currentContext;
+#elif defined(CLAY_WASM)
+static Clay_Context *Clay__currentContext;
+#else
+static _Thread_local Clay_Context *Clay__currentContext;
+#endif
 int32_t Clay__defaultMaxElementCount = 8192;
 int32_t Clay__defaultMaxMeasureTextWordCacheCount = 16384;
 
@@ -1197,6 +1209,7 @@ typedef struct {
     bool containsNewlines;
     // Hash map data
     uint32_t id;
+    int32_t length;
     int32_t nextIndex;
     uint32_t generation;
 } Clay__MeasureTextCacheItem;
@@ -1239,6 +1252,7 @@ struct Clay_Context {
     uint32_t debugSelectedElementId;
     uint32_t generation;
     uintptr_t arenaResetOffset;
+    Clay_Dimensions (*measureTextFunction)(Clay_StringSlice, Clay_TextElementConfig *, void *);
     void *measureTextUserData;
     void *queryScrollOffsetUserData;
     Clay_Arena internalArena;
@@ -1308,7 +1322,7 @@ Clay_String Clay__WriteStringToCharBuffer(Clay__charArray *buffer, Clay_String s
     __attribute__((import_module("clay"), import_name("measureTextFunction"))) Clay_Dimensions Clay__MeasureText(Clay_StringSlice text, Clay_TextElementConfig *config, void *userData);
     __attribute__((import_module("clay"), import_name("queryScrollOffsetFunction"))) Clay_Vector2 Clay__QueryScrollOffset(uint32_t elementId, void *userData);
 #else
-    Clay_Dimensions (*Clay__MeasureText)(Clay_StringSlice text, Clay_TextElementConfig *config, void *userData);
+    #define Clay__MeasureText (context->measureTextFunction)
     Clay_Vector2 (*Clay__QueryScrollOffset)(uint32_t elementId, void *userData);
 #endif
 
@@ -1387,125 +1401,41 @@ Clay_ElementId Clay__HashString(Clay_String key, const uint32_t offset, const ui
     return CLAY__INIT(Clay_ElementId) { .id = hash + 1, .offset = offset, .baseId = base + 1, .stringId = key }; // Reserve the hash result of zero as "null id"
 }
 
-#if !defined(CLAY_DISABLE_SIMD) && (defined(__x86_64__) || defined(_M_X64) || defined(_M_AMD64))
-static inline __m128i Clay__SIMDRotateLeft(__m128i x, int r) {
-    return _mm_or_si128(_mm_slli_epi64(x, r), _mm_srli_epi64(x, 64 - r));
-}
-
-static inline void Clay__SIMDARXMix(__m128i* a, __m128i* b) {
-    *a = _mm_add_epi64(*a, *b);
-    *b = _mm_xor_si128(Clay__SIMDRotateLeft(*b, 17), *a);
-}
-
+// MurmurHash64A (Austin Appleby, public domain). This replaced a SIMD hash whose two lanes
+// never mixed and were XORed at the end, so every string whose 8-byte halves matched
+// ("abandon abandon ") hashed to zero. The text measure cache keys on this hash, and a
+// collision there hands one string another's word offsets, reading past its end.
 uint64_t Clay__HashData(const uint8_t* data, size_t length) {
-    // Pinched these constants from the BLAKE implementation
-    __m128i v0 = _mm_set1_epi64x(0x6a09e667f3bcc908ULL);
-    __m128i v1 = _mm_set1_epi64x(0xbb67ae8584caa73bULL);
-    __m128i v2 = _mm_set1_epi64x(0x3c6ef372fe94f82bULL);
-    __m128i v3 = _mm_set1_epi64x(0xa54ff53a5f1d36f1ULL);
-
-    uint8_t overflowBuffer[16] = { 0 };  // Temporary buffer for small inputs
-
-    while (length > 0) {
-        __m128i msg;
-        if (length >= 16) {
-            msg = _mm_loadu_si128((const __m128i*)data);
-            data += 16;
-            length -= 16;
-        }
-        else {
-            for (size_t i = 0; i < length; i++) {
-                overflowBuffer[i] = data[i];
-            }
-            msg = _mm_loadu_si128((const __m128i*)overflowBuffer);
-            length = 0;
-        }
-
-        v0 = _mm_xor_si128(v0, msg);
-        Clay__SIMDARXMix(&v0, &v1);
-        Clay__SIMDARXMix(&v2, &v3);
-
-        v0 = _mm_add_epi64(v0, v2);
-        v1 = _mm_add_epi64(v1, v3);
+    const uint64_t m = 0xc6a4a7935bd1e995ULL;
+    const int r = 47;
+    uint64_t h = 0x6a09e667f3bcc908ULL ^ (length * m);
+    size_t blocks = length / 8;
+    for (size_t i = 0; i < blocks; i++) {
+        const uint8_t *p = data + i * 8;
+        uint64_t k = (uint64_t)p[0] | (uint64_t)p[1] << 8 | (uint64_t)p[2] << 16 | (uint64_t)p[3] << 24
+                   | (uint64_t)p[4] << 32 | (uint64_t)p[5] << 40 | (uint64_t)p[6] << 48 | (uint64_t)p[7] << 56;
+        k *= m;
+        k ^= k >> r;
+        k *= m;
+        h ^= k;
+        h *= m;
     }
-
-    Clay__SIMDARXMix(&v0, &v1);
-    Clay__SIMDARXMix(&v2, &v3);
-    v0 = _mm_add_epi64(v0, v2);
-    v1 = _mm_add_epi64(v1, v3);
-    v0 = _mm_add_epi64(v0, v1);
-
-    uint64_t result[2];
-    _mm_storeu_si128((__m128i*)result, v0);
-
-    return result[0] ^ result[1];
-}
-#elif !defined(CLAY_DISABLE_SIMD) && defined(__aarch64__)
-static inline void Clay__SIMDARXMix(uint64x2_t* a, uint64x2_t* b) {
-    *a = vaddq_u64(*a, *b);
-    *b = veorq_u64(vorrq_u64(vshlq_n_u64(*b, 17), vshrq_n_u64(*b, 64 - 17)), *a);
-}
-
-uint64_t Clay__HashData(const uint8_t* data, size_t length) {
-    // Pinched these constants from the BLAKE implementation
-    uint64x2_t v0 = vdupq_n_u64(0x6a09e667f3bcc908ULL);
-    uint64x2_t v1 = vdupq_n_u64(0xbb67ae8584caa73bULL);
-    uint64x2_t v2 = vdupq_n_u64(0x3c6ef372fe94f82bULL);
-    uint64x2_t v3 = vdupq_n_u64(0xa54ff53a5f1d36f1ULL);
-
-    uint8_t overflowBuffer[8] = { 0 };
-
-    while (length > 0) {
-        uint64x2_t msg;
-        if (length > 16) {
-            msg = vld1q_u64((const uint64_t*)data);
-            data += 16;
-            length -= 16;
-        }
-        else if (length > 8) {
-            msg = vcombine_u64(vld1_u64((const uint64_t*)data), vdup_n_u64(0));
-            data += 8;
-            length -= 8;
-        }
-        else {
-            for (size_t i = 0; i < length; i++) {
-                overflowBuffer[i] = data[i];
-            }
-            uint8x8_t lower = vld1_u8(overflowBuffer);
-            msg = vreinterpretq_u64_u8(vcombine_u8(lower, vdup_n_u8(0)));
-            length = 0;
-        }
-        v0 = veorq_u64(v0, msg);
-        Clay__SIMDARXMix(&v0, &v1);
-        Clay__SIMDARXMix(&v2, &v3);
-
-        v0 = vaddq_u64(v0, v2);
-        v1 = vaddq_u64(v1, v3);
+    const uint8_t *tail = data + blocks * 8;
+    switch (length & 7) {
+        case 7: h ^= (uint64_t)tail[6] << 48;
+        case 6: h ^= (uint64_t)tail[5] << 40;
+        case 5: h ^= (uint64_t)tail[4] << 32;
+        case 4: h ^= (uint64_t)tail[3] << 24;
+        case 3: h ^= (uint64_t)tail[2] << 16;
+        case 2: h ^= (uint64_t)tail[1] << 8;
+        case 1: h ^= (uint64_t)tail[0];
+                h *= m;
     }
-
-    Clay__SIMDARXMix(&v0, &v1);
-    Clay__SIMDARXMix(&v2, &v3);
-    v0 = vaddq_u64(v0, v2);
-    v1 = vaddq_u64(v1, v3);
-    v0 = vaddq_u64(v0, v1);
-
-    uint64_t result[2];
-    vst1q_u64(result, v0);
-
-    return result[0] ^ result[1];
+    h ^= h >> r;
+    h *= m;
+    h ^= h >> r;
+    return h;
 }
-#else
-uint64_t Clay__HashData(const uint8_t* data, size_t length) {
-    uint64_t hash = 0;
-
-    for (size_t i = 0; i < length; i++) {
-        hash += data[i];
-        hash += (hash << 10);
-        hash ^= (hash >> 6);
-    }
-    return hash;
-}
-#endif
 
 uint32_t Clay__HashStringContentsWithConfig(Clay_String *text, Clay_TextElementConfig *config) {
     uint32_t hash = 0;
@@ -1572,7 +1502,9 @@ Clay__MeasureTextCacheItem *Clay__MeasureTextCached(Clay_String *text, Clay_Text
     int32_t elementIndex = context->measureTextHashMap.internalArray[hashBucket];
     while (elementIndex != 0) {
         Clay__MeasureTextCacheItem *hashEntry = Clay__MeasureTextCacheItemArray_Get(&context->measureTextHashMapInternal, elementIndex);
-        if (hashEntry->id == id) {
+        // The measured words index into the text, so an entry whose hash collides with a
+        // longer string's would read past this one's end.
+        if (hashEntry->id == id && hashEntry->length == text->length) {
             hashEntry->generation = context->generation;
             return hashEntry;
         }
@@ -1603,7 +1535,7 @@ Clay__MeasureTextCacheItem *Clay__MeasureTextCached(Clay_String *text, Clay_Text
     }
 
     int32_t newItemIndex = 0;
-    Clay__MeasureTextCacheItem newCacheItem = { .measuredWordsStartIndex = -1, .id = id, .generation = context->generation };
+    Clay__MeasureTextCacheItem newCacheItem = { .measuredWordsStartIndex = -1, .id = id, .length = text->length, .generation = context->generation };
     Clay__MeasureTextCacheItem *measured = NULL;
     if (context->measureTextHashMapInternalFreeList.length > 0) {
         newItemIndex = Clay__int32_tArray_GetValue(&context->measureTextHashMapInternalFreeList, context->measureTextHashMapInternalFreeList.length - 1);
@@ -3950,9 +3882,15 @@ Clay_Arena Clay_CreateArenaWithCapacityAndMemory(size_t capacity, void *memory) 
 }
 
 #ifndef CLAY_WASM
+Clay_MeasureTextBinding Clay_SwapMeasureTextBinding(Clay_Context *context, Clay_MeasureTextBinding binding) {
+    Clay_MeasureTextBinding old = {context->measureTextFunction, context->measureTextUserData};
+    context->measureTextFunction = binding.function;
+    context->measureTextUserData = binding.userData;
+    return old;
+}
 void Clay_SetMeasureTextFunction(Clay_Dimensions (*measureTextFunction)(Clay_StringSlice text, Clay_TextElementConfig *config, void *userData), void *userData) {
     Clay_Context* context = Clay_GetCurrentContext();
-    Clay__MeasureText = measureTextFunction;
+    context->measureTextFunction = measureTextFunction;
     context->measureTextUserData = userData;
 }
 void Clay_SetQueryScrollOffsetFunction(Clay_Vector2 (*queryScrollOffsetFunction)(uint32_t elementId, void *userData), void *userData) {

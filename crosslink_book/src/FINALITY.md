@@ -8,7 +8,8 @@ It keeps three layers apart:
 
 - **Book**: Crosslink 2 as the pinned TFL Book specifies it (§1).
 - **Zebra Crosslink**: the behavior this tree implements. It is the Book's construction without
-  Stalled Mode, with sticky fork choice, persisted `fin`, and every remaining CL2 validity rule.
+  Stalled Mode, with sticky fork choice, persisted `fin`, and every remaining CL2 validity rule,
+  Linearity made strict (§3.4).
   Statements in this layer are requirements, including where the code does not meet them yet.
 - **Current tree**: the code at this revision of the repository. Statements in this layer
   describe code that the implementation changes, and are not requirements.
@@ -309,7 +310,14 @@ add:
 - **Linearity:** `snapshot(parent(B)) ⪯bc snapshot(B)`.
 - **Tail Confirmation:** `B.headers_bc` form a `σ`-header proof-of-work tail on `snapshot(B)`.
 
-**Zebra Crosslink** enforces all five rules above, and so does the **current tree** (§6.2).
+**Zebra Crosslink** enforces all five rules above, with Linearity in a strict form:
+
+- **Strict Linearity:** `snapshot(parent(B)) ≺bc snapshot(B)`, unless `parent(B)` is the
+  genesis bft-block. A bft-block cannot repeat its parent's snapshot. The exemption keeps the
+  first bft-block valid when its snapshot is the bc genesis block, which the Book defines as the
+  genesis bft-block's snapshot.
+
+The **current tree** enforces the other four rules and the Book's non-strict Linearity (§6.2).
 
 Tail Confirmation is objective: `σ` consecutive headers, each with valid proof of work, whose
 deepest extends a block the validator holds, whatever the validator's own best chain. Only the
@@ -335,7 +343,24 @@ carried tail was the proposer's best chain. An
 [honest validator](https://github.com/daira/tfl-book/blob/fe6e1d6f403f62da46c64e8f5a7db3cb188ffae2/src/design/crosslink/construction.md#L639-L643)
 first downloads the bc-blocks for `P.headers_bc` and checks their bc-block validity.
 
-**Zebra Crosslink.** A proposer clamps its candidate height to at most 40 blocks above the
+**Zebra Crosslink: no repeated snapshots.** Zebra Crosslink departs from the Book's honest
+proposal here
+([#235](https://github.com/ShieldedLabs/crosslink_monolith/issues/235)). A proposer
+proposes only when the `σ`-block tail of its `bc_best` satisfies Strict Linearity against `P`'s
+parent. Otherwise it makes no proposal, and starts no proposal timeouts, until a new bc-block
+makes a proposal possible. It never repeats its parent's `headers_bc`, and Strict Linearity
+makes a proposal that does invalid.
+
+The Book allows the repeat because the underlying BFT protocol might need a minimum proposal
+rate. Tendermint does not: its nodes can all wait while none of them holds a valid proposal.
+`Π_bc` is proof of work and does not stop, so the wait ends with the next bc-block on a chain
+that contains the parent's snapshot. Repeating would not end it sooner: a repeated snapshot
+finalizes nothing new, so the Book's rule makes no finality progress in any case where Zebra
+Crosslink waits (see Linearity and bc reorganizations below). Strict Linearity also rate-limits
+`Π_bft`: it decides at most one bft-block per new bc-block snapshot, and anything a bft-block
+carries, such as `do_not_include_until_bc_height`, waits for the bc chain to advance.
+
+**Zebra Crosslink: candidate clamp.** A proposer clamps its candidate height to at most 40 blocks above the
 previous final snapshot. When the clamp binds, `P.headers_bc` is a window of `bc_best` ending
 below its tip rather than its tail, which breaks honest proposal. The clamp is a design
 heuristic, not part of the Crosslink 2 specification and not a validity rule: no validator
@@ -344,8 +369,9 @@ Confirmation.
 
 **Linearity and bc reorganizations.** Let `B` be the newest final bft-block. Linearity requires
 every later final snapshot to extend `snapshot(B)`. When a node's `bc_best` reorganizes onto a
-branch that forks below `snapshot(B)`, the tail of that branch fails Linearity, so honest
-proposers repeat `B.headers_bc`. Last Final Snapshot admits a block `H` on that branch only if
+branch that forks below `snapshot(B)`, the tail of that branch fails Linearity, so under the
+Book's honest proposal proposers repeat `B.headers_bc`, and in Zebra Crosslink they make no
+proposal. Last Final Snapshot admits a block `H` on that branch only if
 `snapshot(LF(H))` lies on the branch, so `H` cannot cite `B` or any later final bft-block, and
 `candidate(H)` stays at or below the fork point. Finality for nodes on that branch resumes when
 a chain containing `snapshot(B)` becomes their best chain again. Under honest proposal at every
@@ -963,7 +989,9 @@ it departs from.
   own proof of work — a well-formed difficulty threshold within PoWLimit, a hash under it, and a
   valid Equihash solution (`header_pow_is_valid`). The blocks behind the headers are not
   required and never requested. Linearity compares the parent bft-block's snapshot against this
-  block's through an ancestry read. A snapshot either check cannot resolve yet returns
+  block's through an ancestry read. It enforces the Book's non-strict form, not Zebra
+  Crosslink's Strict Linearity (§3.4): a block whose snapshot equals its parent's skips the
+  ancestry read and is accepted. A snapshot either check cannot resolve yet returns
   `Indeterminate` with the hash it needs; the sync loop requests such hashes from peers directly
   (`bft::missing_pow_blocks`), since they may lie outside every peer's near-tip window.
 - **The confirmation depth is enforced on inclusion.** A PoW block at height `P` may carry a
@@ -977,16 +1005,15 @@ it departs from.
   applies the same test, so a miner is never handed a certificate that could not be committed.
   The inequality bounds depth only; whether `F` is an ancestor of `P` is the Last Final
   Snapshot rule, which the same read answers.
-- The proposal path departs from honest proposal (§3.4) in two ways. When the `+40` candidate
-  clamp in §6.1 binds, `headers_bc` is a window ending at `marker + 40 + σ`, not the tail of the
-  proposer's `bc_best`; the window still satisfies Tail Confirmation. The clamp is a Zebra
-  Crosslink design heuristic (§3.4). Where honest proposal repeats the parent's `headers_bc`,
-  the path makes no proposal instead: when `is_improved_final` fails, when the candidate's
-  snapshot would fail Linearity against the parent bft-block's, and when the tail the chain
-  returns is short or does not link to the candidate. The two reads behind the tail run on the
-  writer thread, so no commit falls between them. How often a node should repeat its
-  parent's headers is an open implementation question, so declining is what it does until
-  that is settled.
+- The proposal path departs from the Book's honest proposal (§3.4) in two ways. When the `+40`
+  candidate clamp in §6.1 binds, `headers_bc` is a window ending at `marker + 40 + σ`, not the
+  tail of the proposer's `bc_best`; the window still satisfies Tail Confirmation. The clamp is a
+  Zebra Crosslink design heuristic (§3.4). Where the Book's honest proposal repeats the parent's
+  `headers_bc`, the path makes no proposal instead, as Zebra Crosslink requires (§3.4): when
+  `is_improved_final` fails, and when the candidate's snapshot would fail Linearity against the
+  parent bft-block's. It also declines when the tail the chain returns is short or does not link
+  to the candidate. The two reads behind the tail run on the writer thread, so no commit falls
+  between them.
 - Bc-block production follows the honest context-selection procedure (§3.4) as far as validity
   requires: the block template's `FatPointerToBFTChainTip` request cites the newest decided
   bft-block whose `do_not_include_until_bc_height` admits the proposed height, whose snapshot is

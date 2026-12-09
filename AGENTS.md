@@ -61,11 +61,10 @@ bash subtree push crosslink_book code
 
 ## Commit titles
 
-A commit that fixes a GitHub issue, even partly, has `Fix #N` in its title, so
-reaching `main` closes the issue: `Wallet: Fix #47 by resending transactions a
-reorg drops`. Never write `for #N` or `(#N)` in its place, and never drop `Fix`
-to keep an issue open; say which parts stay open in your report instead. A port
-of a fix already done on another branch needs `Fix #N` too.
+A commit that fixes a GitHub issue, even partly, ends its title with `(#N)`:
+`Wallet: Resend transactions a reorg drops (#47)`. Never put a closing keyword
+(`Fix`, `Fixes`, `Close`, `Resolves`, or their other forms) before `#N`; GitHub
+would close the issue on reaching `main`, before anyone reviews it.
 
 A semicolon in a title joins two unrelated changes only. Two parts of one fix
 join with "and".
@@ -75,13 +74,16 @@ join with "and".
 `ZebradConfig::load_with_env` in `zebra-crosslink/zebrad/src/config.rs` appends
 the chain's directory name, such as `crosslink_nightly_20261102`, to the state
 cache directory. To start a new chain, change only the date in that name, to
-the day the chain starts, as well as either `nightly` or `featurenet`. Never
-append anything else to it: no suffix naming a parameter, a feature or a reason.
+the day the chain launches to its users, as well as either `nightly` or
+`featurenet`. Never append anything else to it: no suffix naming a parameter,
+a feature or a reason.
 
 Changing the name starts a new chain, and the old chain's state stays behind
-under the old name. The featurenet's `crosslink_featurenet_20260929_staking3d`
-predates this rule; keep it as it is, since renaming it would strand the
-featurenet's state.
+under the old name. The featurenet's cache was named
+`crosslink_featurenet_20260929_staking3d` until Version 20, whose
+`migrate-seed` renames it to `crosslink_featurenet_20261001`, the day the
+featurenet launched; `OLD_CHAIN_DIRECTORY` holds the old name for that. A new
+chain sets `OLD_CHAIN_DIRECTORY` to `None`.
 
 ## Units
 
@@ -135,6 +137,11 @@ bash zebra-gui/gui.sh run '<commands>'   Try one thing, e.g. 'click "Send"; shot
   1280x720 display at scale 1. The windows those leave room for are what the tools call
   `mainline` (1920x1000, where every scripted run starts) and `minspec` (1280x640). `check`
   runs every screen at both. Choose text sizes at scale 1.
+- The interface zooms from 0.55 to 1.6 with Ctrl+minus and Ctrl+equal, on top of the
+  display's scale, and every screen has to stay whole at each pair. Size everything in the
+  interface with `ui.scale`, and draw it in the layout, never in the block map's pass.
+  `check` holds the main screen to this with `scales` and `pinned`; run `scales` on a screen,
+  pane or dialog you add or change, and say in the report which scales you looked at.
 - Check how a screen takes a change of size with `resize` (the window) and
   `drag` (a pane's divider). Each moves a step at a time, as a hand does, and
   says from what size text is cut off or overlaps, what jumps, and what
@@ -158,7 +165,7 @@ bash zebra-gui/gui.sh run '<commands>'   Try one thing, e.g. 'click "Send"; shot
 - Use no worktree for GUI work. `check` compares with the last commit's screens,
   which `gui.sh` records by itself under `base`: never record `base` yourself
   after editing. `gui.sh snap <label>` keeps any other state to compare with.
-- `gui.sh` takes 5 to 30 seconds. Start it in the background when you have
+- `gui.sh` takes 5 to 40 seconds. Start it in the background when you have
   reading to do meanwhile.
 - The scripted run has no real window. What only a real window shows (the
   pointer's shape on screen, the title bar, the clipboard, how it feels) is

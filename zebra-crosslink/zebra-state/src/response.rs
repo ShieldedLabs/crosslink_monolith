@@ -115,7 +115,7 @@ pub enum Response {
     FinalizerRewardBalance(u64),
 
     /// Response to [`Request::FinalizerRewardBalances`]: (finalizer, zatoshis), non-zero banks only.
-    FinalizerRewardBalances(Vec<([u8; 32], u64)>),
+    FinalizerRewardBalances(Vec<(zcash_primitives::bft::PubKeyID, u64)>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -436,10 +436,10 @@ pub enum ReadResponse {
 
     /// Response to [`ReadRequest::CrosslinkAggregatedStakes`]: the aggregated stake per
     /// finalizer at a block, or `None` for a block the finalized state does not hold.
-    CrosslinkAggregatedStakes(Option<Vec<([u8; 32], u64)>>),
+    CrosslinkAggregatedStakes(Option<Vec<(zcash_primitives::bft::PubKeyID, u64)>>),
 
     /// Response to [`ReadRequest::CrosslinkFatPointerToBftChainTip`].
-    CrosslinkFatPointerToBftChainTip(zcash_primitives::bft::FatPointerToBftBlock),
+    CrosslinkFatPointerToBftChainTip(zcash_primitives::bft::FatPointerToTFC),
 
     /// Response to [`ReadRequest::CrosslinkChainPrefix`], or why the prefix could not be read.
     CrosslinkChainPrefix(Result<std::sync::Arc<crate::service::chain_prefix::ChainPrefix>, String>),
@@ -463,7 +463,7 @@ pub enum ReadResponse {
         /// Finalizers with non-zero stake at the PoW tip, address filled in when known.
         roster: Vec<zcash_primitives::transaction::RosterMember>,
         /// Public keys of the signatures on the PoW tip's fat pointer, in block order.
-        signers: Vec<[u8; 32]>,
+        signers: Vec<zcash_primitives::bft::PubKeyID>,
     },
 
     /// Response to [`ReadRequest::CrosslinkRecencyStatus`].
@@ -644,7 +644,11 @@ pub enum ReadResponse {
     FinalizerRewardBalance(u64),
 
     /// Response to [`ReadRequest::FinalizerRewardBalances`]: (finalizer, zatoshis), non-zero banks only.
-    FinalizerRewardBalances(Vec<([u8; 32], u64)>),
+    FinalizerRewardBalances(Vec<(zcash_primitives::bft::PubKeyID, u64)>),
+
+    /// Response to [`ReadRequest::FinalizerAddresses`]: one entry per requested key, in request
+    /// order, `None` where the chain has not revealed the key's address.
+    FinalizerAddresses(Vec<Option<zcash_primitives::bft::FinalizerAddress>>),
 
     /// Response to [`ReadRequest::InvalidStakingActions`]: the indices of the actions the block
     /// would be rejected for, in increasing order.
@@ -677,15 +681,16 @@ pub struct SidechainFork {
 pub struct BondInfoResponse {
     /// The current bond amount in zatoshis.
     pub amount: Amount<NonNegative>,
-    /// The bond status: 0 = Active, 1 = Unbonding, 2 = Withdrawn.
-    pub status: u8,
+    /// The bond's status. [`BondStatus::code`](crate::BondStatus::code) gives the number the RPC and
+    /// lightwalletd carry.
+    pub status: crate::BondStatus,
     /// The block height of the last staking action on this bond.
     pub last_action_height: block::Height,
     /// The finalizer the bond's stake currently points at.
-    pub target_finalizer: [u8; 32],
-    /// The version an action on this bond must spend from FeaturenetUpgrade3: the txid of the
+    pub target_finalizer: zcash_primitives::bft::PubKeyID,
+    /// The bond txid an action on this bond must spend from FeaturenetUpgrade3: the txid of the
     /// last action that spent the bond, or of the transaction that created it if none has.
-    pub version: [u8; 32],
+    pub bond_txid: zcash_primitives::transaction::TxId,
     /// For an unbonding bond, the finalized height of the chain the answer was read from, which
     /// a withdrawal must be far enough below from FeaturenetUpgrade3. `None` while that chain
     /// finalizes nothing, and for a bond in any other status.
@@ -817,6 +822,7 @@ impl TryFrom<ReadResponse> for Response {
             | ReadResponse::TipBlockSize(_)
             | ReadResponse::SidechainForks(_)
             | ReadResponse::InvalidStakingActions(_)
+            | ReadResponse::FinalizerAddresses(_)
             | ReadResponse::BlockSequence(_) => {
                 Err("there is no corresponding Response for this ReadResponse")
             }

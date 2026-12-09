@@ -141,6 +141,8 @@ use swash::{scale::ScaleContext, text, FontRef};
 // every use.
 pub const STAKING_PERIOD: u64 = wallet::STAKING_PERIOD as u64;
 pub const STAKING_DAY_WINDOW: u64 = wallet::STAKING_DAY_WINDOW as u64;
+/// The target time between blocks, for turning a height into a rough time from now.
+pub const BLOCK_SECONDS: u64 = 25;
 
 const RENDER_TILE_SHIFT: usize = 8;
 const RENDER_TILE_SIZE: usize = 1 << RENDER_TILE_SHIFT;
@@ -432,7 +434,7 @@ impl DrawCtx {
         return false;
     }
     
-    pub fn measure_text_line(&mut self, font_kind: FontKind, text_height: f32, text_line: &str) -> f32 {
+    pub fn measure_text_line(&self, font_kind: FontKind, text_height: f32, text_line: &str) -> f32 {
         if text_height <= 0.0 || !text_height.is_normal() { return 0.0; }
         let text_height_norm = text_height.min(8192.0);
 
@@ -462,7 +464,7 @@ impl DrawCtx {
             text_height: text_height_px,
             text_content: text_line.to_string(),
         };
-        if let Some(&width) = self.measure_cache.get(&cache_key) {
+        if let Some(&width) = self.measure_cache.borrow().get(&cache_key) {
             return width;
         }
 
@@ -499,12 +501,13 @@ impl DrawCtx {
         }
 
         // Note(Giovanni): Memoize and Return
-        if self.measure_cache.len() >= MEASURE_CACHE_MAX_CAPACITY {
-            if let Some(key) = self.measure_cache.keys().next().cloned() {
-                self.measure_cache.remove(&key);
+        let mut cache = self.measure_cache.borrow_mut();
+        if cache.len() >= MEASURE_CACHE_MAX_CAPACITY {
+            if let Some(key) = cache.keys().next().cloned() {
+                cache.remove(&key);
             }
         }
-        self.measure_cache.insert(cache_key, total_width);
+        cache.insert(cache_key, total_width);
         
         total_width
     }
@@ -967,7 +970,7 @@ struct DrawCtx {
     font_tracker_count: *mut usize,
     debug_pixel_inspector: *mut Option<(usize, usize)>,
     debug_pixel_inspector_last_color: *mut u32,
-    measure_cache: HashMap<MeasureKey, f32>,
+    measure_cache: RefCell<HashMap<MeasureKey, f32>>,
     text_shape_cache: RefCell<HashMap<TextShapeKey, Vec<(u16, u16)>>>,
     /// What `text_line` was asked to draw this frame; Some only under a script.
     text_log: RefCell<Option<Vec<script::LoggedText>>>,
@@ -1191,9 +1194,14 @@ pub fn open_window() -> Option<Window> {
     softer_gui::open(&title, "org.zfnd.crosslink_visualizer", 1280, 640).map(Window::Os)
 }
 
-pub fn main_thread_run_program(mut gui: Window, wallet_state: Arc<Mutex<wallet::WalletState>>, fake_data: bool, should_stop: impl Fn() -> bool) {
+pub fn main_thread_run_program(gui: Window, wallet_state: Arc<Mutex<wallet::WalletState>>, fake_data: bool, should_stop: impl Fn() -> bool) {
+    let fake_chain = if fake_data { FakeChain::Short } else { FakeChain::None };
+    main_thread_run_program_ex(gui, wallet_state, fake_chain, should_stop);
+}
 
-    let mut viz_state = viz_gui_init(fake_data, matches!(gui, Window::Script(_)));
+pub fn main_thread_run_program_ex(mut gui: Window, wallet_state: Arc<Mutex<wallet::WalletState>>, fake_chain: FakeChain, should_stop: impl Fn() -> bool) {
+
+    let mut viz_state = viz_gui_init(fake_chain, matches!(gui, Window::Script(_)));
 
     // Create window + event loop.
 
@@ -1296,7 +1304,7 @@ pub fn main_thread_run_program(mut gui: Window, wallet_state: Arc<Mutex<wallet::
         font_tracker_count: (&mut _font_tracker_count) as *mut usize,
         debug_pixel_inspector: (&mut _debug_pixel_inspector) as *mut Option<(usize, usize)>,
         debug_pixel_inspector_last_color: (&mut _debug_pixel_inspector_last_color) as *mut u32,
-        measure_cache: HashMap::new(),
+        measure_cache: RefCell::default(),
         text_shape_cache: RefCell::new(HashMap::new()),
         text_log: RefCell::new(if matches!(gui, Window::Script(_)) { Some(Vec::new()) } else { None }),
     }};
@@ -1324,10 +1332,8 @@ pub fn main_thread_run_program(mut gui: Window, wallet_state: Arc<Mutex<wallet::
     
     let mut gui_clay = clay_layout::Clay::new((1280., 720.).into());
     let mut ui   = ui::Context::new();
-    if matches!(gui, Window::Script(_)) { ui.targets = Some(Vec::new()); }
+    if matches!(gui, Window::Script(_)) { ui.targets = Some(Vec::new()); ui.boxes = Some(Vec::new()); }
     let mut data = ui::UiData::default();
-
-    ui.clay = &mut gui_clay;
 
     // let mut t: f64 = 0.0;
 
@@ -1395,7 +1401,11 @@ pub fn main_thread_run_program(mut gui: Window, wallet_state: Arc<Mutex<wallet::
                     // selection itself is still ours to fetch.
                     CP_PASTE => {
                         if let Some(text) = input_ctx.get_from_clipboard() {
-                            input_ctx.inflight_text_input.extend(text.chars().filter(|c| *c >= ' ' && *c != '\u{7f}'));
+                            if data.textboxes.get(&ui.nav_id).is_some_and(|field| field.lines > 1) {
+                                input_ctx.inflight_text_input.extend(text.split_whitespace().collect::<Vec<_>>().join(" ").chars());
+                            } else {
+                                input_ctx.inflight_text_input.extend(text.chars().filter(|c| *c >= ' ' && *c != '\u{7f}'));
+                            }
                         }
                     }
                     CP_COPY | CP_CUT => {}   // the widgets act on their own selection
@@ -1507,6 +1517,8 @@ pub fn main_thread_run_program(mut gui: Window, wallet_state: Arc<Mutex<wallet::
 
                         // TODO: Poll Business for spontanious events. E.g. animations are still playing. Or, we recieved new blocks to display et cetera.
                         is_anything_happening_at_all_in_any_way |= viz_gui_anything_happened_at_all(&mut viz_state);
+                        let seed_setup = std::mem::discriminant(&wallet_state.lock().unwrap().seed_setup);
+                        is_anything_happening_at_all_in_any_way |= Some(seed_setup) != data.rendered_seed_setup;
 
                         if is_anything_happening_at_all_in_any_way == false ||
                            ev.width == 0 || ev.height == 0 { // Nothing to render.
@@ -1598,17 +1610,19 @@ pub fn main_thread_run_program(mut gui: Window, wallet_state: Arc<Mutex<wallet::
                         ui.draw  = &draw_ctx;
                         ui.dpi_scale = dpi_scale as f32;
                         ui.delta = dt as f32;
+                        ui::take_zoom_keys(&mut ui);
                         ui.scale = ui.zoom * ui.dpi_scale;
                         ui::resolve_pane_widths(&mut ui);
 
                         // NOTE(Giovanni): Timer thingy //
                         //{
                         //    let timer = Timer::scope_("viz_gui_draw_the_stuff_for_the_things", true);
-                               viz_gui_draw_the_stuff_for_the_things(&mut viz_state, &mut ui, &mut draw_ctx, dt as f32, &input_ctx);
+                               viz_gui_draw_the_stuff_for_the_things(&mut viz_state, &mut ui, &draw_ctx, dt as f32, &input_ctx);
                         //}
                         //////////////////////////////////
+                        let interface_from = *draw_ctx.draw_command_count;
                         {
-                            let should_quit = ui_update(&mut ui, &mut data, &mut viz_state, wallet_state.clone());
+                            let should_quit = ui_update(&mut gui_clay, &draw_ctx, &mut ui, &mut data, &mut viz_state, wallet_state.clone());
                             if should_quit {
                                 break 'app;
                             }
@@ -2282,11 +2296,14 @@ pub fn main_thread_run_program(mut gui: Window, wallet_state: Arc<Mutex<wallet::
 
                         if let Window::Script(s) = &mut gui {
                             let commands = std::slice::from_raw_parts(draw_ctx.draw_command_buffer, *draw_ctx.draw_command_count);
-                            s.frame_done(draw_ctx.text_log.borrow_mut().as_mut().unwrap(), commands, ui.targets.as_deref().unwrap_or(&[]), script::FrameReport {
+                            s.frame_done(draw_ctx.text_log.borrow_mut().as_mut().unwrap(), commands, ui.targets.as_deref().unwrap_or(&[]), ui.boxes.as_deref().unwrap_or(&[]), script::FrameReport {
                                 single_us: prev_frame_time_single_threaded_us,
                                 total_us: prev_frame_time_total_us,
                                 draw_commands: *draw_ctx.draw_command_count,
                                 cursor: ui.cursor,
+                                zoom: ui.zoom,
+                                ui_scale: ui.scale,
+                                interface_from,
                             });
                         }
 

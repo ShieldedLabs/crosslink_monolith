@@ -2323,7 +2323,7 @@ pub trait WalletRead {
     /// this is what lets them be signed without the create transaction being in hand.
     fn get_bond_create_action(
         &self,
-        bond_key: [u8; 32],
+        bond_key: zcash_primitives::bft::BondKey,
     ) -> Result<Option<zcash_primitives::transaction::StakingAction>, Self::Error>;
 
     /// Returns the nullifiers for Sapling notes that the wallet is tracking, along with their

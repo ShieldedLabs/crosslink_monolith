@@ -184,7 +184,9 @@ pub mod config {
         pub public_address: Option<String>,
         /// Development only: derive the finalizer key from this 32-byte secret, written as 64 hex
         /// characters, instead of from `secret.seed`.
-        pub explicit_bft_key_secret: Option<String>,
+        pub explicit_bft_key_secret: Option<zebra_state::RedactedString>,
+        /// Absolute path to this node's 32-byte wallet/default-finalizer seed.
+        pub seed_file: Option<std::path::PathBuf>,
         /// Ignored (a warning is logged if set). BFT runs over the node's own connections, on its
         /// key and port, seeded from `state.network_initial_peers`. Kept so older configs load.
         pub bft_peers: Vec<String>,
@@ -223,6 +225,7 @@ pub mod config {
                 public_address: None,
                 bft_peers: Vec::new(),
                 explicit_bft_key_secret: None,
+                seed_file: None,
                 disable_the_headless_wallet: false,
                 public_lightwallet_server: false,
                 lightwallet_server_listen_addr: None,
@@ -241,7 +244,7 @@ pub mod config {
         pub fn bft_key_secret(&self) -> Option<[u8; 32]> {
             self.explicit_bft_key_secret.as_ref().map(|hex_secret| {
                 let mut secret = [0u8; 32];
-                hex::decode_to_slice(hex_secret, &mut secret)
+                hex::decode_to_slice(hex_secret.as_str(), &mut secret)
                     .expect("crosslink.explicit_bft_key_secret must be 64 hex characters");
                 secret
             })
@@ -281,7 +284,7 @@ pub(crate) struct TFLServiceInternal {
 /// both facts are known; replay paths (here, the wallet issuance projection) have to
 /// reconstruct it from committed data. Both halves are objective: the
 /// certificate identity comes from the two block headers, and what that certificate finalizes
-/// comes from the decided BFT block, which is immutable once decided.
+/// comes from the decided TFC, which is immutable once decided.
 ///
 /// Returns an error rather than `false` when the certificate cannot be resolved: silently
 /// skipping a payout would understate issuance without saying so.
@@ -289,8 +292,8 @@ pub(crate) struct TFLServiceInternal {
 async fn block_pays_pos_issuance(
     internal_handle: &TFLServiceHandle,
     block_height: ZebBlockHeight,
-    fat_pointer: &FatPointerToBftBlock,
-    parent_fat_pointer: &FatPointerToBftBlock,
+    fat_pointer: &FatPointerToTFC,
+    parent_fat_pointer: &FatPointerToTFC,
 ) -> Result<bool, String> {
     // No advance, no payout. Also covers every pre-activation block, where both pointers are null.
     if fat_pointer.points_at_block_hash() == parent_fat_pointer.points_at_block_hash() {
@@ -302,7 +305,7 @@ async fn block_pays_pos_issuance(
         let cited = chain
             .hash_to_height
             .get(&fat_pointer.points_at_block_hash())
-            .and_then(|&h| zebra_state::new_network::bft::decided_block(&chain, h as usize));
+            .and_then(|&h| zebra_state::new_network::bft::decided_block(&chain, h.index()));
         match cited {
             Some(cited) if !cited.headers.is_empty() => ZebBlockHash(cited.snapshot_block_hash().0),
             _ => {
@@ -510,8 +513,8 @@ async fn total_issuance_from_key(
     let mut staking = zebra_state::StakingReplay::new(&slashfork_schedule, slash_analysis_window);
     // The certificate carried by the previously scanned block, to tell whether the next one
     // advances it. `None` until the first block of the range, whose parent is outside it.
-    // let mut prev_fat_pointer: Option<FatPointerToBftBlock> = None; // variable reward disabled
-    let mut utxos_per_ufvk = vec![HashSet::<(PubKeyID, u32)>::new(); ufvks.len()]; // NOTE: hashsets here are grow-only
+    // let mut prev_fat_pointer: Option<FatPointerToTFC> = None; // variable reward disabled
+    let mut utxos_per_ufvk = vec![HashSet::<(zcash_primitives::transaction::TxId, u32)>::new(); ufvks.len()]; // NOTE: hashsets here are grow-only
     let mut t_spend_per_ufvk = vec![false; ufvks.len()];
 
     let mut scan_infos = Vec::<ScanInfo>::with_capacity(ufvks.len());
@@ -651,14 +654,14 @@ async fn total_issuance_from_key(
         // // PoS issuance is applied once per block, after that block's staking actions, exactly as
         // // the live commit path does -- and only for blocks that pay under the variable payout
         // // rule. `block_pays_pos_issuance` replays that decision.
-        // let fat_pointer = block.header.fat_pointer_to_bft_block.clone();
+        // let fat_pointer = block.header.fat_pointer_to_tfc.clone();
         // let parent_fat_pointer = match &prev_fat_pointer {
         //     Some(fat_pointer) => fat_pointer.clone(),
-        //     None if height == 0 => FatPointerToBftBlock::null(),
+        //     None if height == 0 => FatPointerToTFC::null(),
         //     None => {
         //         // First block of the range: its parent was not scanned, so read its header.
         //         match (call.read_state)(StateReadRequest::Block(ZebBlockHeight(height - 1).into())).await {
-        //             Ok(StateReadResponse::Block(Some(parent))) => parent.header.fat_pointer_to_bft_block.clone(),
+        //             Ok(StateReadResponse::Block(Some(parent))) => parent.header.fat_pointer_to_tfc.clone(),
         //             _ => return Err(format!("failed to get block at height {} to read its certificate", height - 1)),
         //         }
         //     }
@@ -676,7 +679,7 @@ async fn total_issuance_from_key(
         let mut bonds_value = 0;
         let mut kept_bonds = Vec::with_capacity(scan_info.bonds.len());
         for bond in std::mem::take(&mut scan_info.bonds) {
-            let Some((bond_state, status)) = staking.delegation_bonds.get(&bond.pk.0) else {
+            let Some((bond_state, status)) = staking.delegation_bonds.get(&bond.pk) else {
                 return Err(format!("couldn't find bond {:?}", bond));
             };
             let initial_val: u64 = bond.initial_val;
@@ -1044,27 +1047,53 @@ mod wallet_rpc_tests {
         if kind == 0 {
             let mut bond_key = [0u8; 32];
             bond_key[..8].copy_from_slice(&id.to_le_bytes());
-            TFLServiceRequest::WalletStakingAction(StakingActionRequest::BeginDelegationUnbonding { bond_key: PubKeyID(bond_key) })
+            TFLServiceRequest::WalletStakingAction(StakingActionRequest::BeginDelegationUnbonding { bond_key: zcash_primitives::bft::BondKey(bond_key) })
         } else {
             TFLServiceRequest::WalletBasicSend(id, "utest1notparsedhere".to_string())
         }
     }
 
-    fn wallet_take(kind: usize) -> Option<(u64, tokio::sync::oneshot::Sender<Result<String, String>>)> {
+    // The txid the wallet answers request `id` with, so each answer can be traced to its request.
+    fn txid_for(id: u64) -> zcash_primitives::transaction::TxId {
+        let mut txid = [0u8; 32];
+        txid[..8].copy_from_slice(&id.to_le_bytes());
+        zcash_primitives::transaction::TxId::from_bytes(txid)
+    }
+
+    // The request's id and what answers its caller, as the wallet loop answers it: a stake with
+    // the action's reply, a send with the txid's.
+    type WalletAnswerer = Box<dyn FnOnce(u64) + Send>;
+    fn wallet_take(kind: usize) -> Option<(u64, WalletAnswerer)> {
         if kind == 0 {
             wallet::take_staged_staking_action().map(|(request, sender)| match request {
-                StakingActionRequest::BeginDelegationUnbonding { bond_key } => (u64::from_le_bytes(bond_key.0[..8].try_into().unwrap()), sender),
+                StakingActionRequest::BeginDelegationUnbonding { bond_key } => {
+                    let answer: WalletAnswerer = Box::new(move |id| {
+                        let _ = sender.send(Ok(zebra_state::crosslink::WalletStakingActionReply {
+                            txid: txid_for(id),
+                            kind: Some(zcash_primitives::transaction::StakingActionKind::BeginDelegationUnbonding),
+                            bond_key: Some(bond_key),
+                        }));
+                    });
+                    (u64::from_le_bytes(bond_key.0[..8].try_into().unwrap()), answer)
+                }
                 other => panic!("the wallet took a request no caller made: {other:?}"),
             })
         } else {
-            wallet::take_staged_basic_send().map(|(value_zats, _, sender)| (value_zats, sender))
+            wallet::take_staged_basic_send().map(|(value_zats, _, sender)| {
+                let answer: WalletAnswerer = Box::new(move |id| {
+                    let _ = sender.send(Ok(zebra_state::crosslink::WalletSendReply { txid: txid_for(id) }));
+                });
+                (value_zats, answer)
+            })
         }
     }
 
-    // What the RPC answered, if it has: Ok(the wallet's answer) or Err(the refusal).
-    fn wallet_answer(kind: usize, answer: Answer) -> Result<Result<String, String>, String> {
+    // What the RPC answered, if it has: Ok(the txid the wallet answered with, or its error) or
+    // Err(the refusal).
+    fn wallet_answer(kind: usize, answer: Answer) -> Result<Result<zcash_primitives::transaction::TxId, String>, String> {
         match (kind, answer) {
-            (0, Ok(TFLServiceResponse::WalletStakingAction(result))) | (1, Ok(TFLServiceResponse::WalletBasicSend(result))) => Ok(result),
+            (0, Ok(TFLServiceResponse::WalletStakingAction(result))) => Ok(result.map(|reply| reply.txid)),
+            (1, Ok(TFLServiceResponse::WalletBasicSend(result))) => Ok(result.map(|reply| reply.txid)),
             (_, Err(TFLServiceError::Misc(msg))) => Err(msg),
             (kind, other) => panic!("kind {kind} got {other:?}"),
         }
@@ -1129,7 +1158,7 @@ mod wallet_rpc_tests {
             let mut callers: Vec<(usize, u64, Caller, tokio::task::JoinHandle<Answer>)> = Vec::new();
             let mut staged: [Option<u64>; 2] = [None, None];
             let mut stage_holds_a_gone_caller = [false; 2];
-            let mut taken: Vec<(usize, u64, tokio::sync::oneshot::Sender<Result<String, String>>)> = Vec::new();
+            let mut taken: Vec<(usize, u64, WalletAnswerer)> = Vec::new();
             let mut log = Vec::new();
 
             for _ in 0..rng.gen_range(1..60) {
@@ -1189,16 +1218,16 @@ mod wallet_rpc_tests {
                         }
                     }
                     8..=9 if !taken.is_empty() => {
-                        let (kind, id, sender) = taken.swap_remove(rng.gen_range(0..taken.len()));
+                        let (kind, id, answer) = taken.swap_remove(rng.gen_range(0..taken.len()));
                         log.push(format!("wallet answers #{id}"));
-                        let _ = sender.send(Ok(format!("txid {id}")));
+                        answer(id);
                         settle().await;
                         let case = format!("seed {seed} case {case_i}: {log:?}");
                         let caller = callers.iter_mut().find(|c| c.1 == id).unwrap();
                         if caller.2 == Caller::TakenByWallet {
                             assert!(caller.3.is_finished(), "{case}: the caller did not get the wallet's answer");
                             let answer = wallet_answer(kind, (&mut caller.3).await.unwrap()).expect(&case);
-                            assert_eq!(answer, Ok(format!("txid {id}")), "{case}");
+                            assert_eq!(answer, Ok(txid_for(id)), "{case}");
                             if staged[kind].is_some() { answered_late += 1; }
                             caller.2 = Caller::Done;
                             answered += 1;

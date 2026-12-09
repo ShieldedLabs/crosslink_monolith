@@ -174,10 +174,12 @@ deserializing, before the node's shortened calendar is available:
 
 That finalizer, "F", is a throwaway that never runs — its key is the ed25519 key
 for the seed [0x42; 32], so a `zfinv1` address can be minted for it offline and
-staked to without any node holding it. Note the config wants the pubkey in
-*display* order, which is the raw key reversed; the `zfinv1` address carries the
-raw key. (`PubKeyID`'s serde reverses; the "My root public key is ..." banner
-does not.)
+staked to without any node holding it. `terminated_finalizers` takes either
+that finalizer's `zfinv1` address (preferred: it is checked, so a mistyped key
+is refused) or, as above, its legacy 64-character key hex in *display* order,
+which is the raw key byte-reversed. Every key a node prints is in display
+order too: RPCs, logs and the "My root public key is ..." banner. The `zfinv1`
+address carries the raw key.
 
 The run, at 50x with PoW off and one node mining, ~0.5 s/block:
 
@@ -192,7 +194,8 @@ Result, logged identically by both nodes:
     slashfork slash burns at height 20736: burned 2 bond(s) for 1 terminated
     finalizer(s): ["8144cfcd...", "8151258a..."]
 
-which are bonds A and B. A was a sitting duck; B fled inside the window and was
+which are bonds A and B. (That run printed bond keys in stored order; nodes now
+print them byte-reversed, as RPCs show them.) A was a sitting duck; B fled inside the window and was
 caught by its Retarget's `from` field; C never touched F and survived. At roughly
 0.5 seconds per block, the run reaches activation in about three hours rather
 than the six days implied by 25-second blocks.

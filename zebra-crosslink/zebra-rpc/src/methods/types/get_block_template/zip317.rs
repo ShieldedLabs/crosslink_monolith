@@ -17,7 +17,7 @@ use chrono::{TimeZone, Utc};
 
 use zebra_chain::{
     amount::Amount,
-    block::{self, merkle, FatPointerToBftBlock, Height, MAX_BLOCK_BYTES, ZCASH_BLOCK_VERSION},
+    block::{self, merkle, FatPointerToTFC, Height, MAX_BLOCK_BYTES, ZCASH_BLOCK_VERSION},
     parameters::Network,
     serialization::ZcashSerialize,
     transaction::{self, zip317::BLOCK_UNPAID_ACTION_LIMIT, VerifiedUnminedTx},
@@ -66,7 +66,7 @@ pub fn select_mempool_transactions(
     mempool_txs: Vec<VerifiedUnminedTx>,
     mempool_tx_deps: TransactionDependencies,
     coinbase_cache: Option<&CoinbaseCache>,
-    fat_pointer: &FatPointerToBftBlock,
+    fat_pointer: &FatPointerToTFC,
 ) -> Vec<SelectedMempoolTx> {
     // Use a fake coinbase transaction to break the dependency between transaction
     // selection, the miner fee, and the fee payment in the coinbase transaction.
@@ -203,7 +203,7 @@ pub fn remove_with_dependents(selected: Vec<SelectedMempoolTx>, invalid: &[usize
 /// The fat pointer's serialized size varies with the size of the finalizer roster, so it is
 /// measured here rather than assumed -- this replaces the fixed `Header::serialized_size()`
 /// reservation, which cannot see the fat pointer.
-fn non_transaction_block_bytes(fat_pointer: &FatPointerToBftBlock) -> usize {
+fn non_transaction_block_bytes(fat_pointer: &FatPointerToTFC) -> usize {
     // The header `proposal_block_from_template` builds from this template. Every field except
     // the solution and the fat pointer has a fixed size, and `Solution::for_proposal` is at
     // least as large as any solution a miner can find.
@@ -219,7 +219,7 @@ fn non_transaction_block_bytes(fat_pointer: &FatPointerToBftBlock) -> usize {
         difficulty_threshold: CompactDifficulty(0),
         nonce: [0; 32].into(),
         solution: Solution::for_proposal(),
-        fat_pointer_to_bft_block: fat_pointer.clone(),
+        fat_pointer_to_tfc: fat_pointer.clone(),
     };
 
     let header_bytes = header

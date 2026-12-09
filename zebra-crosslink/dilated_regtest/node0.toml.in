@@ -16,7 +16,7 @@ tx_cost_limit = 80000000
 
 [mining]
 internal_miner = true
-miner_address = "tmRB9AEVsxNAQsqtJPqJUje9KCaAijpS77z"
+miner_address = "tmF1xjfhsSzhy55dmhorzTnKjtHhZmPKzts"
 
 [network]
 cache_dir = true

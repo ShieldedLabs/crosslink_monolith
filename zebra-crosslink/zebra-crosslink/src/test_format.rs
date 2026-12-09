@@ -6,17 +6,18 @@ use zerocopy::*;
 use zerocopy_derive::*;
 
 use zcash_primitives::bft::*;
+use zcash_primitives::transaction::TxId;
 pub use tenderlink::TMStep;
 /// For writers of BFT_RECV_PACKET payloads and of expectations that turn on the quorum.
 pub use tenderlink::{decision_threshold, id_hello_packet, proposal_chunk_packets, status_packet_needing_everything, vote_packet, ValueId};
 
-pub struct BftBlockAndFatPointerToItWrap(pub BftBlockAndFatPointerToIt);
-impl ZcashDeserialize for BftBlockAndFatPointerToItWrap {
+pub struct TFCAndFatPointerToItWrap(pub TFCAndFatPointerToIt);
+impl ZcashDeserialize for TFCAndFatPointerToItWrap {
     fn zcash_deserialize<R: std::io::Read>(mut reader: R) -> Result<Self, SerializationError> { // SerializationError> {
-        Ok(Self(BftBlockAndFatPointerToIt::zcash_deserialize(&mut reader)?))
+        Ok(Self(TFCAndFatPointerToIt::zcash_deserialize(&mut reader)?))
     }
 }
-impl ZcashSerialize for BftBlockAndFatPointerToItWrap {
+impl ZcashSerialize for TFCAndFatPointerToItWrap {
     fn zcash_serialize<W: std::io::Write>(&self, mut writer: W) -> Result<(), std::io::Error> {
         self.0.zcash_serialize(&mut writer)?;
         Ok(())
@@ -94,10 +95,10 @@ pub const TF_BFT_THE_NODE: u64 = u64::MAX;
 pub const TF_BFT_ANY_STEP: u64 = 0xff;
 /// The proposer's signature on each chunk of `block` decided at `round`, made with `signing_key`
 /// in `valid_round` under `vote_namespace`: what LOAD_POS carries for a decided height.
-pub fn bft_proposal_sigs(signing_key: &ed25519_zebra::SigningKey, block: &BftBlock, round: u32, valid_round: i64, vote_namespace: &[u8; 32]) -> Vec<TMSig> {
-    let value = block.zcash_serialize_to_vec().expect("a BFT block serializes");
-    let value_id = tenderlink::ValueId(block.blake3_hash().0);
-    tenderlink::proposal_chunk_sigs(signing_key, &value, value_id, u64::from(block.height), round, valid_round, vote_namespace)
+pub fn bft_proposal_sigs(signing_key: &ed25519_zebra::SigningKey, block: &TFC, round: u32, valid_round: i64, vote_namespace: &VoteNamespace) -> Vec<TMSig> {
+    let value = block.zcash_serialize_to_vec().expect("a TFC serializes");
+    let value_id = tenderlink::ValueId::from(block.blake3_hash());
+    tenderlink::proposal_chunk_sigs(signing_key, &value, value_id, BftHeight64::from(block.height), round, valid_round, vote_namespace)
 }
 /// The fixture name of the node's own finalizer key, unless a test's node config names a secret.
 pub const TEST_NODE_FINALIZER_SEED: &str = "crosslink test node finalizer";
@@ -129,10 +130,10 @@ pub fn bft_value_id(value: &[u8]) -> [u8; 32] {
 pub fn bft_proposer(members: &[([u8; 32], u64)], active_roster_max_n: usize, height: u64, round: u32) -> Option<[u8; 32]> {
     let members: Vec<zcash_primitives::transaction::RosterMember> = members
         .iter()
-        .map(|&(pub_key, voting_power)| zcash_primitives::transaction::RosterMember { pub_key, voting_power, ..Default::default() })
+        .map(|&(pub_key, voting_power)| zcash_primitives::transaction::RosterMember { pub_key: PubKeyID(pub_key), voting_power, ..Default::default() })
         .collect();
     let roster = zebra_state::new_network::bft::tenderlink_roster_from_internal(&members, &Default::default());
-    let proposer_i = tenderlink::proposer_index(&HashKeys::default(), &roster, active_roster_max_n, height, round)?;
+    let proposer_i = tenderlink::proposer_index(&HashKeys::default(), &roster, active_roster_max_n, BftHeight64(height), round)?;
     Some(roster[proposer_i].pub_key.0)
 }
 
@@ -183,6 +184,7 @@ static TF_INSTR_KIND_STRS: [&str; TFInstr::COUNT as usize] = {
     strs[TFInstr::CLOCK_STEP_DURING as usize] = "CLOCK_STEP_DURING";
     strs[TFInstr::MEMPOOL_LAG as usize] = "MEMPOOL_LAG";
     strs[TFInstr::BFT_PUSH_CANDIDATE as usize] = "BFT_PUSH_CANDIDATE";
+    strs[TFInstr::BFT_FAIL_DECISION_WRITES as usize] = "BFT_FAIL_DECISION_WRITES";
     strs[TFInstr::EXPECT_BFT_CONFLICTS as usize] = "EXPECT_BFT_CONFLICTS";
     strs[TFInstr::RESTART as usize] = "RESTART";
     strs[TFInstr::EXPECT_BFT_RESTORES as usize] = "EXPECT_BFT_RESTORES";
@@ -363,12 +365,16 @@ impl TFInstr {
     /// thread has taken it; what became of it is for the instructions after it to check. Fails
     /// when there is no sync thread to take it.
     pub const BFT_PUSH_CANDIDATE: TFInstrKind = 39;
-    // 40 is reserved for BFT_FAIL_DECISION_WRITES, which is not on this branch yet.
+    /// The node's next `val[0]` writes of a decision's row fail, as a full or failing disk would
+    /// fail them; no data. Passes once set.
+    pub const BFT_FAIL_DECISION_WRITES: TFInstrKind = 40;
     /// Restarts the node: the instructions after it run in a new process, on the same state, with
     /// the same identity (see # Restarts). With `val[0]` 0 the node exits once the sync loop has
     /// settled; with 1 it aborts at once, as a crash does. Both keep what the database committed.
     /// The non-finalized blocks are kept too, as their backup holds them, except with `val[1]` n
     /// above 0, when those at height n and above are lost, as from a backup that had not caught up.
+    /// Data, if any, is a zebrad.toml fragment like the leading SET_PARAMS's node config, which the
+    /// lives after it run with in place of the file's, as a node restarted on a new release does.
     pub const RESTART: TFInstrKind = 41;
     /// The node has reported exactly `val[0]` distinct conflicting BFT quorums (another block
     /// with a valid certificate at a height it decided); no data.
@@ -403,6 +409,7 @@ impl TFInstr {
                 str += &format!("{} - {}, parent: {}", height, block.hash(), block.header.previous_block_hash)
             }
             Some(TestInstr::BftPushCandidate { block, .. }) => str += &format!("{} at BFT height {}", block.blake3_hash(), block.height),
+            Some(TestInstr::BftFailDecisionWrites { count }) => str += &format!("the next {count} decision row write(s)"),
             Some(TestInstr::LoadPoS { block, proposal_sigs, valid_round, .. }) => {
                 match (block.headers.first(), block.headers.last()) {
                     (Some(first), Some(last)) => {
@@ -443,7 +450,7 @@ impl TFInstr {
             | Some(TestInstr::ExpectMempoolAbsent(tx))
             | Some(TestInstr::ExpectMempoolRejected(tx)) => str += &tx.hash().to_string(),
             Some(TestInstr::ExpectBond(key, status, amount)) => {
-                str += &format!("{} status {status} amount {amount}", hex32(&key))
+                str += &format!("{} status {status} amount {amount}", BondKey(key))
             }
             Some(TestInstr::ExpectFinalizerBank(pub_key, amount)) => {
                 str += &format!("{} => {amount}", PubKeyID(pub_key))
@@ -481,7 +488,7 @@ impl TFInstr {
                     } else if bits & TF_BFT_FOR_NODE_PROPOSAL != 0 {
                         "the node's proposal".to_string()
                     } else {
-                        value_id.map_or("nil".to_string(), |v| hex32(&v))
+                        value_id.map_or("nil".to_string(), |v| stored_hex32(&v))
                     },
                     if bits & TF_BFT_WRONG_NAMESPACE != 0 { ", wrong namespace" } else { "" },
                 )
@@ -489,14 +496,14 @@ impl TFInstr {
             Some(TestInstr::BftRecvProposal { finalizer, height, round, valid_round, chunk_mask, value }) => {
                 str += &format!(
                     "{} by finalizer {finalizer} at {height}.{round}, valid round {valid_round}, chunks {}",
-                    hex32(&bft_value_id(&value)),
+                    stored_hex32(&bft_value_id(&value)),
                     if chunk_mask == 0 { "all".to_string() } else { format!("{chunk_mask:#x}") },
                 )
             }
             Some(TestInstr::AdvanceTime { millis }) => str += &format!("{millis} ms"),
             Some(TestInstr::ExpectBftStep { height, round, step }) => str += &format!("{height}.{round} step {step}"),
             Some(TestInstr::ExpectBftSent { kind, height, round, value_id }) => {
-                str += &format!("kind {kind} at {height}.{round} for {}", value_id.map_or("none".to_string(), |v| hex32(&v)))
+                str += &format!("kind {kind} at {height}.{round} for {}", value_id.map_or("none".to_string(), |v| stored_hex32(&v)))
             }
             Some(TestInstr::ExpectBftProposer { finalizer, height, round }) => {
                 str += &format!("finalizer {finalizer} at {height}.{round}")
@@ -514,10 +521,13 @@ impl TFInstr {
             Some(TestInstr::RecvTxStp { tx, peer }) => str += &format!("{} via STP peer {peer}", tx.hash()),
             Some(TestInstr::ClockStepDuring { millis, ticks }) => str += &format!("{millis} ms after {ticks} tick(s)"),
             Some(TestInstr::MempoolLag { tips }) => str += &format!("{tips} tip(s)"),
-            Some(TestInstr::Restart { abort, lose_from }) => {
+            Some(TestInstr::Restart { abort, lose_from, node_config }) => {
                 str += if abort { "abort" } else { "exit" };
                 if let Some(height) = lose_from {
                     str += &format!(", losing non-finalized blocks from {height}");
+                }
+                if let Some(node_config) = node_config {
+                    str += &format!(", coming back with a node config of {} bytes", node_config.len());
                 }
             }
             Some(TestInstr::ExpectBftRestores { restores, held }) => {
@@ -785,7 +795,7 @@ impl TF {
     }
 
     /// A decision with no proposal signatures, for a round with no proposer. See `push_instr_load_pos_signed`.
-    pub fn push_instr_load_pos(&mut self, data: &BftBlockAndFatPointerToItWrap, flags: u32) {
+    pub fn push_instr_load_pos(&mut self, data: &TFCAndFatPointerToItWrap, flags: u32) {
         self.push_instr_load_pos_signed(data, &[], -1, flags)
     }
     pub fn push_instr_load_pos_bytes(&mut self, data: &[u8], flags: u32) {
@@ -793,13 +803,18 @@ impl TF {
     }
 
     /// `proposal_sigs` one per chunk (see [`bft_proposal_sigs`]), `valid_round` -1 for none.
-    pub fn push_instr_load_pos_signed(&mut self, data: &BftBlockAndFatPointerToItWrap, proposal_sigs: &[TMSig], valid_round: i64, flags: u32) {
+    pub fn push_instr_load_pos_signed(&mut self, data: &TFCAndFatPointerToItWrap, proposal_sigs: &[TMSig], valid_round: i64, flags: u32) {
         let valid_round = u64::try_from(valid_round + 1).expect("a valid round of -1 or more");
         self.push_instr_ex(TFInstr::LOAD_POS, flags, &decision_payload(data, proposal_sigs), [valid_round, 0])
     }
 
+    /// `BFT_FAIL_DECISION_WRITES`: the node's next `count` decision row writes fail.
+    pub fn push_instr_bft_fail_decision_writes(&mut self, count: u64, flags: u32) {
+        self.push_instr_ex(TFInstr::BFT_FAIL_DECISION_WRITES, flags, &[0; 0], [count, 0])
+    }
+
     /// `BFT_PUSH_CANDIDATE`: `data` handed over as the node's own tenderlink hands a decision.
-    pub fn push_instr_bft_push_candidate(&mut self, data: &BftBlockAndFatPointerToItWrap, proposal_sigs: &[TMSig], flags: u32) {
+    pub fn push_instr_bft_push_candidate(&mut self, data: &TFCAndFatPointerToItWrap, proposal_sigs: &[TMSig], flags: u32) {
         self.push_instr_ex(TFInstr::BFT_PUSH_CANDIDATE, flags, &decision_payload(data, proposal_sigs), [0, 0])
     }
 
@@ -951,7 +966,7 @@ impl TF {
     }
 
     /// Whether the node would accept this PoS block as a proposal now, without storing it.
-    pub fn push_instr_check_pos(&mut self, data: &BftBlockAndFatPointerToItWrap, flags: u32) {
+    pub fn push_instr_check_pos(&mut self, data: &TFCAndFatPointerToItWrap, flags: u32) {
         self.push_instr_serialize_ex(TFInstr::CHECK_POS, flags, data, [0; 2])
     }
 
@@ -1032,6 +1047,13 @@ impl TF {
     pub fn push_instr_restart_losing(&mut self, abort: bool, lose_from: u32) {
         assert!(lose_from > 0, "the genesis block is always finalized");
         self.push_instr_ex(TFInstr::RESTART, 0, &[0; 0], [u64::from(abort), u64::from(lose_from)])
+    }
+
+    /// As `push_instr_restart`, the node coming back with `node_config` in place of the file's (see
+    /// [`TF::new_with_node_config`]).
+    pub fn push_instr_restart_with_config(&mut self, abort: bool, node_config: &str) {
+        assert!(!node_config.is_empty(), "an empty node config is a restart without one");
+        self.push_instr_ex(TFInstr::RESTART, 0, node_config.as_bytes(), [u64::from(abort), 0])
     }
 
     pub fn push_instr_mempool_lag(&mut self, tips: u64) {
@@ -1213,13 +1235,13 @@ fn check_ingest(flags: u32, label: &str, outcome: Result<zebra_state::new_networ
 
 use crate::*;
 
-/// Parameters for scenarios that feed BFT blocks in directly, which is every scenario that is not
+/// Parameters for scenarios that feed TFCs in directly, which is every scenario that is not
 /// testing the bootstrap itself: the prototype's, with the fields those scenes are built around
 /// set here. A file with no `SET_PARAMS` is read as `PROTOTYPE_PARAMETERS`, not these.
 pub const HARNESS_PARAMETERS: ZcashCrosslinkParameters = ZcashCrosslinkParameters {
     bootstrap: BftBootstrap::Supplied,
     // Sigma is pinned here rather than inherited from `PROTOTYPE_PARAMETERS`. The
-    // scenes in the test suite are hand-built at specific heights: a BFT block carries exactly
+    // scenes in the test suite are hand-built at specific heights: a TFC carries exactly
     // sigma headers, and the PoW block that cites it has to sit at least sigma + 1 above the
     // block that certificate finalizes. Inheriting sigma would silently invalidate every one of
     // those scenes the moment the network parameter moved, which is not what changing a network
@@ -1392,8 +1414,8 @@ pub fn crosslink_parameters_for_test(bytes: &[u8]) -> ZcashCrosslinkParameters {
 
 /// The payload `LOAD_POS` and `BFT_PUSH_CANDIDATE` carry: a decided block and its fat pointer,
 /// then its proposal signatures, one per chunk or none.
-fn decision_payload(data: &BftBlockAndFatPointerToItWrap, proposal_sigs: &[TMSig]) -> Vec<u8> {
-    let mut bytes = data.zcash_serialize_to_vec().expect("a BFT block and fat pointer serialize");
+fn decision_payload(data: &TFCAndFatPointerToItWrap, proposal_sigs: &[TMSig]) -> Vec<u8> {
+    let mut bytes = data.zcash_serialize_to_vec().expect("a TFC and fat pointer serialize");
     for sig in proposal_sigs {
         bytes.extend_from_slice(&sig.0);
     }
@@ -1401,9 +1423,9 @@ fn decision_payload(data: &BftBlockAndFatPointerToItWrap, proposal_sigs: &[TMSig
 }
 
 /// Reads `decision_payload`'s bytes back.
-fn read_decision_payload(data: &[u8]) -> Option<(BftBlock, FatPointerToBftBlock, Vec<TMSig>)> {
+fn read_decision_payload(data: &[u8]) -> Option<(TFC, FatPointerToTFC, Vec<TMSig>)> {
     let mut rest = data;
-    let block_and_fat_ptr = BftBlockAndFatPointerToItWrap::zcash_deserialize(&mut rest).ok()?;
+    let block_and_fat_ptr = TFCAndFatPointerToItWrap::zcash_deserialize(&mut rest).ok()?;
     // The count comes from the block, never from the file: the chunk count, or none. Whether
     // none is allowed at this height is the node's call.
     let chunks_n = tenderlink::proposal_chunks_n(block_and_fat_ptr.0.block.zcash_serialize_to_vec().ok()?.len());
@@ -1416,7 +1438,7 @@ fn read_decision_payload(data: &[u8]) -> Option<(BftBlock, FatPointerToBftBlock,
 
 /// A `LOAD_POS` instruction's decided block, fat pointer, proposal signatures and valid round, or
 /// `None` for any other instruction or one that does not parse.
-pub fn read_load_pos(bytes: &[u8], instr: &TFInstr) -> Option<(BftBlock, FatPointerToBftBlock, Vec<TMSig>, i64)> {
+pub fn read_load_pos(bytes: &[u8], instr: &TFInstr) -> Option<(TFC, FatPointerToTFC, Vec<TMSig>, i64)> {
     match tf_read_instr(bytes, instr)? {
         TestInstr::LoadPoS { block, fat_ptr, proposal_sigs, valid_round } => Some((block, fat_ptr, proposal_sigs, valid_round)),
         _ => None,
@@ -1450,6 +1472,8 @@ pub(crate) fn tf_read_instr(bytes: &[u8], instr: &TFInstr) -> Option<TestInstr> 
             let (block, fat_ptr, proposal_sigs) = read_decision_payload(instr.data_slice(bytes))?;
             Some(TestInstr::BftPushCandidate { block, fat_ptr, proposal_sigs })
         }
+
+        TFInstr::BFT_FAIL_DECISION_WRITES => Some(TestInstr::BftFailDecisionWrites { count: instr.val[0] }),
 
         TFInstr::SET_PARAMS => {
             let (bootstrap, staking, _node_config) = params_from_bytes(instr.data_slice(bytes), file_version(bytes))?;
@@ -1527,7 +1551,7 @@ pub(crate) fn tf_read_instr(bytes: &[u8], instr: &TFInstr) -> Option<TestInstr> 
             Some(TestInstr::ExpectPoolTotals([amount(0), amount(1), amount(2)]))
         }
         TFInstr::CHECK_POS => {
-            let block_and_fat_ptr = BftBlockAndFatPointerToItWrap::zcash_deserialize(instr.data_slice(bytes)).ok()?;
+            let block_and_fat_ptr = TFCAndFatPointerToItWrap::zcash_deserialize(instr.data_slice(bytes)).ok()?;
             Some(TestInstr::CheckPoS(block_and_fat_ptr.0.block))
         }
         TFInstr::SET_TIME => Some(TestInstr::SetTime(instr.val[0])),
@@ -1611,6 +1635,10 @@ pub(crate) fn tf_read_instr(bytes: &[u8], instr: &TFInstr) -> Option<TestInstr> 
             0 | 1 => Some(TestInstr::Restart {
                 abort: instr.val[0] == 1,
                 lose_from: (instr.val[1] != 0).then(|| u32::try_from(instr.val[1]).ok()).flatten(),
+                node_config: match instr.data_slice(bytes) {
+                    [] => None,
+                    data => Some(String::from_utf8(data.to_vec()).ok()?),
+                },
             }),
             _ => None,
         },
@@ -1625,8 +1653,9 @@ pub(crate) fn tf_read_instr(bytes: &[u8], instr: &TFInstr) -> Option<TestInstr> 
 pub(crate) enum TestInstr {
     LoadPoW(Block),
     /// A decided BFT height, with the proposer's chunk signatures and the valid round they cover.
-    LoadPoS { block: BftBlock, fat_ptr: FatPointerToBftBlock, proposal_sigs: Vec<TMSig>, valid_round: i64 },
-    BftPushCandidate { block: BftBlock, fat_ptr: FatPointerToBftBlock, proposal_sigs: Vec<TMSig> },
+    LoadPoS { block: TFC, fat_ptr: FatPointerToTFC, proposal_sigs: Vec<TMSig>, valid_round: i64 },
+    BftPushCandidate { block: TFC, fat_ptr: FatPointerToTFC, proposal_sigs: Vec<TMSig> },
+    BftFailDecisionWrites { count: u64 },
     SetParams(ZcashCrosslinkParameters),
     ExpectPoWChainLength(u32),
     ExpectPoSChainLength(u64),
@@ -1656,7 +1685,7 @@ pub(crate) enum TestInstr {
     ExpectFinalizedTip { hash: Option<ZebBlockHash>, slot: u64 },
     /// `now` is the time the checks take as the present, in UNIX seconds.
     CheckPoW { block: Block, now: u64 },
-    CheckPoS(BftBlock),
+    CheckPoS(TFC),
     SetTime(u64),
     CallRpc { method: String, params: String },
     ExpectStakingReplayMatches,
@@ -1672,7 +1701,7 @@ pub(crate) enum TestInstr {
     ExpectBftConflicts { count: u64 },
     ClockStepDuring { millis: u64, ticks: u64 },
     MempoolLag { tips: u64 },
-    Restart { abort: bool, lose_from: Option<u32> },
+    Restart { abort: bool, lose_from: Option<u32>, node_config: Option<String> },
     ExpectBftRestores { restores: u32, held: Option<bool> },
     RosterForceInclude([u8; 32], u64),   // public address
     ExpectRosterIncludes([u8; 32], u64), // public address
@@ -1787,7 +1816,7 @@ pub(crate) async fn handle_instr(
             let expect_pending = flags & SHOULD_DEFER != 0;
             let expect_rejected = !expect_pending && flags & SHOULD_FAIL != 0;
             let expect_accepted = !expect_pending && !expect_rejected;
-            let answer = tokio::time::timeout(NODE_ANSWER_WAIT, zebra_state::new_network::bft::validate_bft_block(block)).await;
+            let answer = tokio::time::timeout(NODE_ANSWER_WAIT, zebra_state::new_network::bft::validate_tfc(block)).await;
             match answer {
                 Ok(Ok((TMStatus::Pass, _))) => test_check_outcome(true, expect_accepted, "CHECK_POS: accepted"),
                 Ok(Ok((TMStatus::Fail, reason))) => {
@@ -1855,9 +1884,9 @@ pub(crate) async fn handle_instr(
                 };
                 let mut namespace = view.vote_namespace;
                 if bits & TF_BFT_WRONG_NAMESPACE != 0 {
-                    namespace[0] ^= 1;
+                    namespace.0[0] ^= 1;
                 }
-                Ok(tenderlink::vote_packet(&key, roster_i as u16, is_precommit, height, round, value_id, &namespace))
+                Ok(tenderlink::vote_packet(&key, roster_i as u16, is_precommit, BftHeight64(height), round, value_id, &namespace))
             });
             match packet {
                 Err(err) => test_check_outcome(false, false, &format!("BFT_RECV_VOTE: {err}")),
@@ -1874,10 +1903,10 @@ pub(crate) async fn handle_instr(
                 Ok(view) => {
                     let key = synthetic_finalizer_key(finalizer);
                     let value = if flags & TF_BFT_ON_NODE_TIP != 0 {
-                        match BftBlock::zcash_deserialize(&value[..]) {
+                        match TFC::zcash_deserialize(&value[..]) {
                             Ok(mut block) => {
                                 block.previous_block_fat_ptr = zebra_state::new_network::bft::bft_chain().read().unwrap().fat_pointer_to_tip();
-                                block.zcash_serialize_to_vec().expect("a BFT block serializes")
+                                block.zcash_serialize_to_vec().expect("a TFC serializes")
                             }
                             Err(_) => value,
                         }
@@ -1887,7 +1916,7 @@ pub(crate) async fn handle_instr(
                     let value_id = tenderlink::value_id_of(&view.hash_keys, &value);
                     TEST_BFT_DELIVERED.lock().unwrap().push(((height, round), value_id));
                     let packets: Vec<Vec<u8>> = tenderlink::proposal_chunk_packets(
-                        &key, &value, value_id, height, round, valid_round, &view.vote_namespace, view.roster.len(),
+                        &key, &value, value_id, BftHeight64(height), round, valid_round, &view.vote_namespace, view.roster.len(),
                     )
                     .into_iter()
                     .enumerate()
@@ -1942,7 +1971,7 @@ pub(crate) async fn handle_instr(
                     tenderlink::TMStep::Prevote => 1,
                     tenderlink::TMStep::Precommit => 2,
                 };
-                let holds = view.height == height && view.round == round && (step == TF_BFT_ANY_STEP || step == actual_step);
+                let holds = view.height == BftHeight64(height) && view.round == round && (step == TF_BFT_ANY_STEP || step == actual_step);
                 test_check(flags, holds, &format!(
                     "BFT step: expected {height}.{round} step {step}, the engine is at {}.{} {:?}",
                     view.height, view.round, view.step,
@@ -1961,13 +1990,13 @@ pub(crate) async fn handle_instr(
                     let sent = TEST_BFT_SENT.lock().unwrap().iter().any(|sent| match *sent {
                         tenderlink::SentConsensus::Vote { is_precommit, height: h, round: r, value_id, roster_i } => {
                             kind == u64::from(is_precommit)
-                                && (h, r) == (height, round)
+                                && (h, r) == (BftHeight64(height), round)
                                 && value_id == wanted
                                 && node_i == Some(usize::from(roster_i))
                         }
                         tenderlink::SentConsensus::ProposalChunk { height: h, round: r, proposal_id, .. } => {
                             kind == 2
-                                && (h, r) == (height, round)
+                                && (h, r) == (BftHeight64(height), round)
                                 && (value_id.is_none() || proposal_id == wanted)
                                 && node_proposes
                         }
@@ -1975,7 +2004,7 @@ pub(crate) async fn handle_instr(
                     test_check(flags, sent, &format!(
                         "BFT sent: the node {} kind {kind} at {height}.{round} for {}",
                         if sent { "sent" } else { "has not sent" },
-                        value_id.map_or("none".to_string(), |v| hex32(&v)),
+                        value_id.map_or("none".to_string(), |v| stored_hex32(&v)),
                     ));
                 }
             }
@@ -2028,6 +2057,11 @@ pub(crate) async fn handle_instr(
             }
         },
 
+        TestInstr::BftFailDecisionWrites { count } => {
+            zebra_state::new_network::bft::fail_decision_writes(count);
+            test_check(flags, true, "BFT_FAIL_DECISION_WRITES");
+        }
+
         TestInstr::BftPushCandidate { block, fat_ptr, proposal_sigs } => {
             let height = block.height;
             let sent = zebra_state::new_network::bft::push_candidate(block, fat_ptr, proposal_sigs);
@@ -2049,7 +2083,7 @@ pub(crate) async fn handle_instr(
             let expect_accepted = flags & SHOULD_DEFER == 0 && !expect_rejected;
             let answer = tokio::time::timeout(
                 NODE_ANSWER_WAIT,
-                zebra_state::new_network::bft::force_feed_bft_block(Arc::new(block), fat_ptr, proposal_sigs, valid_round),
+                zebra_state::new_network::bft::force_feed_tfc(Arc::new(block), fat_ptr, proposal_sigs, valid_round),
             )
             .await;
             match answer {
@@ -2227,33 +2261,33 @@ pub(crate) async fn handle_instr(
         TestInstr::ExpectBond(key, status, amount) => {
             let answer = tokio::time::timeout(
                 NODE_ANSWER_WAIT,
-                (internal_handle.call.state)(StateRequest::BondInfo(key)),
+                (internal_handle.call.state)(StateRequest::BondInfo(zebra_state::BondKey(key))),
             )
             .await;
             let (holds, message) = match answer {
                 Ok(Ok(StateResponse::BondInfo(info))) => {
-                    let actual_status = info.as_ref().map_or(TF_BOND_ABSENT, |info| u64::from(info.status));
+                    let actual_status = info.as_ref().map_or(TF_BOND_ABSENT, |info| u64::from(info.status.code()));
                     let actual_amount = info.as_ref().map(|info| u64::from(info.amount));
                     let status_holds = status == TEST_STAKE_IGNORED || status == actual_status;
                     let amount_holds = amount == TEST_STAKE_IGNORED || actual_amount == Some(amount);
                     let actual = match &info {
                         Some(info) => format!(
                             "status {} amount {} (last action at {}, target {})",
-                            info.status,
+                            info.status.code(),
                             u64::from(info.amount),
                             info.last_action_height.0,
-                            PubKeyID(info.target_finalizer),
+                            info.target_finalizer,
                         ),
                         None => "no such bond".to_string(),
                     };
                     (
                         status_holds && amount_holds,
-                        format!("bond {}: expected status {} amount {}, actually {actual}", hex32(&key), stake_expectation(status), stake_expectation(amount)),
+                        format!("bond {}: expected status {} amount {}, actually {actual}", BondKey(key), stake_expectation(status), stake_expectation(amount)),
                     )
                 }
-                Ok(Ok(other)) => (false, format!("bond {}: the bond request answered {other:?}", hex32(&key))),
-                Ok(Err(err)) => (false, format!("bond {}: the bond request failed: {err}", hex32(&key))),
-                Err(_) => (false, format!("bond {}: no answer within {NODE_ANSWER_WAIT:?}", hex32(&key))),
+                Ok(Ok(other)) => (false, format!("bond {}: the bond request answered {other:?}", BondKey(key))),
+                Ok(Err(err)) => (false, format!("bond {}: the bond request failed: {err}", BondKey(key))),
+                Err(_) => (false, format!("bond {}: no answer within {NODE_ANSWER_WAIT:?}", BondKey(key))),
             };
             test_check(flags, holds, &message);
         }
@@ -2261,7 +2295,7 @@ pub(crate) async fn handle_instr(
         TestInstr::ExpectFinalizerBank(pub_key, amount) => {
             let answer = tokio::time::timeout(
                 NODE_ANSWER_WAIT,
-                (internal_handle.call.state)(StateRequest::FinalizerRewardBalance(pub_key)),
+                (internal_handle.call.state)(StateRequest::FinalizerRewardBalance(PubKeyID(pub_key))),
             )
             .await;
             let finalizer = PubKeyID(pub_key);
@@ -2364,7 +2398,7 @@ pub(crate) async fn handle_instr(
                 .unwrap()
                 .roster
                 .iter()
-                .find(|x| PubKeyID(x.pub_key) == key)
+                .find(|x| x.pub_key == key)
                 .cloned();
 
             if let Some(finalizer) = finalizer {
@@ -2380,7 +2414,7 @@ pub(crate) async fn handle_instr(
                 test_check(
                     flags,
                     false,
-                    &format!("Finalizer found: {:?}", key),
+                    &format!("Finalizer found: {}", key),
                 );
             }
         }
@@ -2415,7 +2449,7 @@ pub(crate) async fn handle_instr(
                 .write()
                 .unwrap()
                 .roster
-                .push(RosterMember { pub_key, voting_power: stake, txids: Vec::new(), finalizer_address: None });
+                .push(RosterMember { pub_key: PubKeyID(pub_key), voting_power: stake, txids: Vec::new(), finalizer_address: None });
         }
     }
 }
@@ -2472,7 +2506,9 @@ async fn node_alive(internal_handle: &TFLServiceHandle) -> (bool, String) {
     }
 }
 
-fn hex32(bytes: &[u8; 32]) -> String {
+/// 32 bytes as hex in stored order: the form for BFT value ids and block hashes, as
+/// [TFCHash] shows them. Keys and txids go through their types' Display instead.
+fn stored_hex32(bytes: &[u8; 32]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
@@ -2538,36 +2574,31 @@ async fn staking_replay_matches(internal_handle: &TFLServiceHandle) -> (bool, St
 
     let mut differences = Vec::new();
     for (key, (bond, status)) in &replay.delegation_bonds {
-        let replayed_status: u8 = match status {
-            BondStatusInChain::Active => 0,
-            BondStatusInChain::Unbonding { .. } => 1,
-            BondStatusInChain::Withdrawn { .. } => 2,
-            BondStatusInChain::Burned => 3,
-        };
-        let replayed_version = bond.current_version(|created_at| {
-            blocks[created_at.height.0 as usize].transactions[created_at.index.as_usize()].hash().0
+        let replayed_status = zebra_state::BondStatus::from(*status).code();
+        let replayed_bond_txid = bond.current_bond_txid(|created_at| {
+            TxId::from(blocks[created_at.height.0 as usize].transactions[created_at.index.as_usize()].hash())
         });
         let answer = tokio::time::timeout(NODE_ANSWER_WAIT, (internal_handle.call.state)(StateRequest::BondInfo(*key))).await;
         match answer {
             Ok(Ok(StateResponse::BondInfo(Some(info)))) => {
                 if info.amount != bond.amount
-                    || info.status != replayed_status
+                    || info.status.code() != replayed_status
                     || info.target_finalizer != bond.target_finalizer
-                    || info.version != replayed_version
+                    || info.bond_txid != replayed_bond_txid
                 {
                     differences.push(format!(
-                        "bond {}: replay has amount {} status {replayed_status} version {}, node has amount {} status {} version {}",
-                        hex32(key),
+                        "bond {}: replay has amount {} status {replayed_status} bond txid {}, node has amount {} status {} bond txid {}",
+                        key,
                         u64::from(bond.amount),
-                        hex32(&replayed_version),
+                        replayed_bond_txid,
                         u64::from(info.amount),
-                        info.status,
-                        hex32(&info.version)
+                        info.status.code(),
+                        info.bond_txid
                     ));
                 }
             }
-            Ok(Ok(StateResponse::BondInfo(None))) => differences.push(format!("bond {}: in the replay, not in the node", hex32(key))),
-            other => return (false, format!("staking replay: no verdict, bond {} answered {other:?}", hex32(key))),
+            Ok(Ok(StateResponse::BondInfo(None))) => differences.push(format!("bond {}: in the replay, not in the node", key)),
+            other => return (false, format!("staking replay: no verdict, bond {} answered {other:?}", key)),
         }
     }
 
@@ -2575,13 +2606,13 @@ async fn staking_replay_matches(internal_handle: &TFLServiceHandle) -> (bool, St
         Ok(Ok(StateResponse::FinalizerRewardBalances(banks))) => banks,
         other => return (false, format!("staking replay: no verdict, the banks request answered {other:?}")),
     };
-    let replayed_banks: std::collections::BTreeMap<[u8; 32], u64> =
+    let replayed_banks: std::collections::BTreeMap<PubKeyID, u64> =
         replay.finalizer_rewards.iter().filter(|(_, bank)| **bank != 0).map(|(finalizer, bank)| (*finalizer, *bank)).collect();
-    let node_banks: std::collections::BTreeMap<[u8; 32], u64> = node_banks.into_iter().filter(|(_, bank)| *bank != 0).collect();
+    let node_banks: std::collections::BTreeMap<PubKeyID, u64> = node_banks.into_iter().filter(|(_, bank)| *bank != 0).collect();
     for finalizer in replayed_banks.keys().chain(node_banks.keys()).collect::<std::collections::BTreeSet<_>>() {
         let (replayed, node) = (replayed_banks.get(finalizer), node_banks.get(finalizer));
         if replayed != node {
-            differences.push(format!("bank of {}: replay has {replayed:?}, node has {node:?}", PubKeyID(*finalizer)));
+            differences.push(format!("bank of {}: replay has {replayed:?}, node has {node:?}", finalizer));
         }
     }
 
@@ -2640,7 +2671,7 @@ fn test_node_finalizer_secret(internal_handle: &TFLServiceHandle) -> [u8; 32] {
 }
 
 fn view_proposer(view: &tenderlink::EngineView, height: u64, round: u32) -> Option<usize> {
-    tenderlink::proposer_index(&view.hash_keys, &view.roster, view.active_roster_max_n, height, round)
+    tenderlink::proposer_index(&view.hash_keys, &view.roster, view.active_roster_max_n, BftHeight64(height), round)
 }
 
 /// The last engine view the harness saw at each height. A round's proposer, and a finalizer's
@@ -2650,10 +2681,10 @@ static TEST_BFT_HEIGHT_VIEWS: Mutex<Vec<tenderlink::EngineView>> = Mutex::new(Ve
 /// The engine view for `height`: `view` when it is at that height, otherwise the last one the
 /// harness saw there.
 fn view_at_height(view: &tenderlink::EngineView, height: u64) -> Option<tenderlink::EngineView> {
-    if view.height == height {
+    if view.height == BftHeight64(height) {
         return Some(view.clone());
     }
-    TEST_BFT_HEIGHT_VIEWS.lock().unwrap().iter().find(|seen| seen.height == height).cloned()
+    TEST_BFT_HEIGHT_VIEWS.lock().unwrap().iter().find(|seen| seen.height == BftHeight64(height)).cloned()
 }
 
 /// Whether the node was the proposer of `height` and `round`.
@@ -2671,7 +2702,7 @@ fn node_proposal_id(internal_handle: &TFLServiceHandle, view: &tenderlink::Engin
         return None;
     }
     TEST_BFT_SENT.lock().unwrap().iter().find_map(|sent| match *sent {
-        tenderlink::SentConsensus::ProposalChunk { height: h, round: r, proposal_id, .. } if (h, r) == (height, round) => Some(proposal_id),
+        tenderlink::SentConsensus::ProposalChunk { height: h, round: r, proposal_id, .. } if (h, r) == (BftHeight64(height), round) => Some(proposal_id),
         _ => None,
     })
 }
@@ -2764,33 +2795,70 @@ async fn bft_deliver(k: u64, packets: Vec<Vec<u8>>) -> (bool, String) {
     }
 }
 
-/// Returns once the engine has run the loop passes that take in, read and act on whatever reached
-/// it before the call, then records what the node sent. The bound is for an engine that has
-/// stopped; a running one passes in milliseconds. The passes are woken rather than waited for:
-/// the engine ticks by the test's clock, so an early pass only moves packets sooner.
+/// Returns once the engine and the node have done all they will with what reached the engine, then
+/// records what the node sent. Settled is: the engine has run the loop passes that take in, read and
+/// act on what reached it before the call; the node has answered every request the engine made of it
+/// (a proposal, a validation, a decision to store and publish), so nothing waits on the sync thread;
+/// and one more pass then changes nothing the harness can see (the engine's height, round and step,
+/// the decided chain, what the node sent). Whatever the outcome (a decision stored, refused or never
+/// taken up), that comes in a few passes, so a test never waits out the bound to learn it.
+///
+/// The engine takes a published decided tip only on a tick, which only ADVANCE_TIME brings while it
+/// runs: so the node has published the tip before the clock moves, and the tick takes it.
 ///
 /// A decision the node has parked (its status names the height) ends the wait at once: the engine
 /// waits on the node's answer to it, which the node gives only once the decision's snapshot is
-/// back, so no pass will come until a later instruction brings it.
+/// back, so no pass will come until a later instruction brings it. The bound is for an engine or a
+/// sync thread that has stopped.
 async fn bft_settle() -> Result<(), String> {
     use std::sync::atomic::Ordering;
-    let start = tenderlink::LOOP_PASSES.load(Ordering::Acquire);
-    let waited = tokio::time::timeout(NODE_ANSWER_WAIT, async {
-        loop {
+    let passes = || tenderlink::LOOP_PASSES.load(Ordering::Acquire);
+    let parked = || zebra_state::new_network::bft::bft_recency_status().parked_decision_height;
+    let seen = || {
+        record_bft_sent();
+        let view = tenderlink::engine_view().map(|view| (view.height, view.round, view.step));
+        let decided = zebra_state::new_network::bft::bft_chain().read().unwrap().blocks.len();
+        (view, decided, TEST_BFT_SENT.lock().unwrap().len())
+    };
+    let parked_error = |height| {
+        format!("the BFT engine waits on the node, which holds back its decision at height {height} until that decision's snapshot is back")
+    };
+    // Wakes the engine and waits for it to finish a pass begun after `from` passes had run, or for
+    // the node to park a decision, while which the engine runs no pass.
+    let pass_after = |from: u64| async move {
+        while tenderlink::LOOP_PASSES.load(Ordering::Acquire) <= from {
             if let Some(height) = zebra_state::new_network::bft::bft_recency_status().parked_decision_height {
-                return Err(format!("the BFT engine waits on the node, which holds back its decision at height {height} until that decision's snapshot is back"));
-            }
-            if tenderlink::LOOP_PASSES.load(Ordering::Acquire) >= start + 3 {
-                return Ok(());
+                return Err(height);
             }
             tenderlink::wake_engine();
             tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        Ok(())
+    };
+    let start = passes();
+    let waited = tokio::time::timeout(NODE_ANSWER_WAIT, async {
+        pass_after(start + 2).await.map_err(parked_error)?;
+        loop {
+            if let Some(height) = parked() {
+                return Err(parked_error(height));
+            }
+            if zebra_state::new_network::bft::bft_requests_in_flight() > 0 {
+                zebra_state::new_network::wake_sync_loop_now();
+                tenderlink::wake_engine();
+                tokio::time::sleep(Duration::from_millis(1)).await;
+                continue;
+            }
+            let before = seen();
+            pass_after(passes()).await.map_err(parked_error)?;
+            if zebra_state::new_network::bft::bft_requests_in_flight() == 0 && seen() == before {
+                return Ok(());
+            }
         }
     })
     .await;
     let settled = match waited {
         Ok(settled) => settled,
-        Err(_) => Err(format!("the BFT engine ran no loop passes within {NODE_ANSWER_WAIT:?}")),
+        Err(_) => Err(format!("the BFT engine and the node did not settle within {NODE_ANSWER_WAIT:?}")),
     };
     let _ = bft_engine_view();
     record_bft_sent();
@@ -2953,8 +3021,10 @@ fn record_bft_sent() {
 #[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
 pub struct NodeVote {
     is_precommit: bool,
-    height: u64,
+    height: BftHeight64,
     round: u32,
+    /// Tenderlink's value id, nil as zeros. Hex in `carry.json`; a byte array still reads.
+    #[serde(with = "zcash_primitives::bft::serde_as::bytes32_stored_hex")]
     value_id: [u8; 32],
 }
 
@@ -2962,6 +3032,36 @@ pub struct NodeVote {
 /// height, round and step, so a second vote there for another value is an equivocation, after a
 /// restart as much as before one.
 static TEST_NODE_VOTES: Mutex<Vec<NodeVote>> = Mutex::new(Vec::new());
+
+/// Where the fuzzer's state features start among its coverage edges: far above the code edges,
+/// which number in the tens of thousands.
+pub const FUZZ_STATE_EDGE_BASE: u32 = 1 << 30;
+
+/// The protocol states a run reached, as coverage edges for the guided fuzzer (IJON-style): a run
+/// that reaches a new one, as a later height, a later round or a later round at a height, is new
+/// to it though the code it ran is not. Each feature takes 4096 edges, one per value. Read at exit,
+/// so a lock another thread holds is skipped rather than waited for.
+pub fn fuzz_state_features() -> Vec<u32> {
+    let feature = |f: u32, value: u32| FUZZ_STATE_EDGE_BASE + f * 4096 + value.min(4095);
+    let mut edges = Vec::new();
+    let decided = zebra_state::new_network::bft::bft_chain().try_read().ok().map(|chain| chain.blocks.len());
+    let max_round = TEST_BFT_HEIGHT_VIEWS.try_lock().ok().map(|views| views.iter().map(|view| view.round).max().unwrap_or(0));
+    if let Some(decided) = decided {
+        // usize to u32: capped first.
+        edges.push(feature(0, decided.min(15) as u32));
+    }
+    if let Some(round) = max_round {
+        edges.push(feature(1, round.min(7)));
+        if let Some(decided) = decided {
+            edges.push(feature(2, decided.min(15) as u32 * 8 + round.min(7)));
+        }
+    }
+    if let Ok(votes) = TEST_NODE_VOTES.try_lock() {
+        // usize to u32: a vote count, far below u32::MAX.
+        edges.push(feature(3, (votes.len() as u32 + 1).ilog2().min(7)));
+    }
+    edges
+}
 
 /// The node's finalizer secret, to tell its own votes from the ones it relays.
 static TEST_NODE_BFT_SECRET: Mutex<Option<[u8; 32]>> = Mutex::new(None);
@@ -3000,8 +3100,8 @@ fn note_node_vote(vote: NodeVote, roster_i: u16) {
             "BFT equivocation: the node sent a {step} at {}.{} for {}, having sent one there for {}",
             vote.height,
             vote.round,
-            hex32(&vote.value_id),
-            hex32(&earlier.value_id),
+            stored_hex32(&vote.value_id),
+            stored_hex32(&earlier.value_id),
         );
         error!("{message}");
         let instr_i = *TEST_INSTR_C.lock().unwrap();
@@ -3514,9 +3614,9 @@ pub async fn read_instrs(internal_handle: TFLServiceHandle, bytes: &[u8], instrs
                 );
             }
         }
-        if let Some(TestInstr::Restart { abort, lose_from }) = parsed {
+        if let Some(TestInstr::Restart { abort, lose_from, node_config }) = parsed {
             futures::future::join_all(racing.drain(..)).await;
-            restart(instr_i, abort, lose_from).await;
+            restart(instr_i, abort, lose_from, node_config).await;
             continue;
         }
         if options.race {
@@ -3625,8 +3725,17 @@ pub async fn read_instrs(internal_handle: TFLServiceHandle, bytes: &[u8], instrs
                 instrs[instr_i].data_slice(bytes).len(),
             );
         } else {
-            // An instruction that didn't parse (only reachable when the fuzzer recovers) made
+            // An instruction that didn't parse (reachable only when failures are recovered from,
+            // as import-chain does) did nothing the file expects, so it counts as failed. It made
             // no check, so an instruction about it must not see the one before it.
+            TEST_FAILED_INSTR_IDXS.lock().unwrap().push((
+                instr_i,
+                format!(
+                    "{} (kind {}) does not parse",
+                    TFInstr::str_from_kind(instrs[instr_i].kind),
+                    instrs[instr_i].kind
+                ),
+            ));
             *TEST_PREV_OUTCOME.lock().unwrap() = None;
         }
 
@@ -3660,7 +3769,7 @@ pub struct LifeCarry {
     /// The instruction the next life starts at.
     pub next_instr: usize,
     failed: Vec<(usize, String)>,
-    block_slots: Vec<(u64, [u8; 32])>,
+    block_slots: Vec<(u64, ZebBlockHash)>,
     supplied_time: i64,
     instant_advanced_nanos: Option<u64>,
     /// The height from which the driver drops the non-finalized backup's blocks before the next
@@ -3669,6 +3778,10 @@ pub struct LifeCarry {
     /// The node's own votes so far, which those it sends after the restart must not conflict with.
     #[serde(default)]
     node_votes: Vec<NodeVote>,
+    /// The node config the lives from here on run with in place of the file's: the last RESTART's
+    /// that carried one.
+    #[serde(default)]
+    pub node_config: Option<String>,
 }
 
 /// The directory of the restarting test this process is a life of, if it is one.
@@ -3686,12 +3799,16 @@ pub fn bytes_restart(bytes: &[u8]) -> bool {
     TF::read_from_bytes(bytes).is_ok_and(|tf| tf.instrs.iter().any(|instr| instr.kind == TFInstr::RESTART))
 }
 
+/// What runs just before a life ends at a RESTART by aborting, which runs no exit handler: the
+/// fuzzer writes the life's coverage. It is the harness's, so to the node the abort is a crash.
+pub static TEST_BEFORE_ABORT: std::sync::Mutex<Option<fn()>> = std::sync::Mutex::new(None);
+
 /// The instruction this life starts at.
 static TEST_LIFE_START: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// Ends this life at the RESTART at `instr_i`: hands the next one what it needs and exits or
 /// aborts. Outside a restarting test there is no next life, which is a failure of the file's.
-async fn restart(instr_i: usize, abort: bool, lose_from: Option<u32>) {
+async fn restart(instr_i: usize, abort: bool, lose_from: Option<u32>, node_config: Option<String>) {
     let Some(dir) = test_life_dir() else {
         test_check_outcome(false, false, "RESTART: this test does not run as lives (test_start runs a file with a RESTART that way)");
         *TEST_INSTR_C.lock().unwrap() = instr_i + 1;
@@ -3701,16 +3818,18 @@ async fn restart(instr_i: usize, abort: bool, lose_from: Option<u32>) {
         // A quiet point to stop at: what the instructions before led to is done.
         sync_settle().await;
     }
+    let before = read_life_carry(&dir);
     let carry = LifeCarry {
-        restarts: read_life_carry(&dir).restarts + 1,
+        restarts: before.restarts + 1,
         next_instr: instr_i + 1,
         failed: TEST_FAILED_INSTR_IDXS.lock().unwrap().clone(),
-        block_slots: TEST_BLOCK_SLOTS.lock().unwrap().iter().map(|(slot, hash)| (*slot, hash.0)).collect(),
+        block_slots: TEST_BLOCK_SLOTS.lock().unwrap().clone(),
         supplied_time: zebra_debug_time::supplied_time(),
         // u128 nanoseconds to u64: the supplied clock is kept in u64 nanoseconds.
         instant_advanced_nanos: zebra_debug_time::instant_advanced().map(|by| by.as_nanos() as u64),
         lose_from,
         node_votes: TEST_NODE_VOTES.lock().unwrap().clone(),
+        node_config: node_config.or(before.node_config),
     };
     let bytes = serde_json::to_vec(&carry).expect("the carry serializes");
     let tmp = dir.join("carry.json.tmp");
@@ -3721,6 +3840,9 @@ async fn restart(instr_i: usize, abort: bool, lose_from: Option<u32>) {
         println!("RESTART at instruction {instr_i}: {}", if abort { "aborting" } else { "exiting" });
     }
     if abort {
+        if let Some(before) = *TEST_BEFORE_ABORT.lock().unwrap() {
+            before();
+        }
         std::process::abort();
     }
     std::process::exit(RESTART_EXIT_CODE);
@@ -3735,7 +3857,7 @@ fn resume_life() {
     }
     *TEST_FAILED_INSTR_IDXS.lock().unwrap() = carry.failed;
     *TEST_NODE_VOTES.lock().unwrap() = carry.node_votes;
-    *TEST_BLOCK_SLOTS.lock().unwrap() = carry.block_slots.into_iter().map(|(slot, hash)| (slot, ZebBlockHash(hash))).collect();
+    *TEST_BLOCK_SLOTS.lock().unwrap() = carry.block_slots;
     if carry.supplied_time != 0 {
         zebra_debug_time::supply_time(carry.supplied_time);
     }
@@ -3752,7 +3874,10 @@ pub(crate) async fn instr_reader(internal_handle: TFLServiceHandle) {
     println!("waiting for tip before starting the test...");
     let before_time = Instant::now();
     loop {
-        if let Ok(StateResponse::Tip(Some(_))) = (call.state)(StateRequest::Tip).await {
+        // A node on stored state, as after a RESTART, has a tip before its sync thread takes
+        // anything, so both are waited for.
+        let tip = matches!((call.state)(StateRequest::Tip).await, Ok(StateResponse::Tip(Some(_))));
+        if tip && zebra_state::new_network::sync_thread_open() {
             break;
         } else {
             // warn!("Failed to read tip");
@@ -3824,28 +3949,40 @@ mod tests {
     #[test]
     fn a_node_vote_conflicts_only_at_its_own_step_for_another_value() {
         let vote = |is_precommit, height, round, value: u8| NodeVote { is_precommit, height, round, value_id: [value; 32] };
-        let earlier = [vote(false, 5, 0, 1), vote(true, 5, 0, 1)];
-        assert_eq!(conflicting_vote(&earlier, &vote(false, 5, 0, 2)), Some(earlier[0]));
-        assert_eq!(conflicting_vote(&earlier, &vote(true, 5, 0, 0)), Some(earlier[1]), "nil after a value");
-        assert_eq!(conflicting_vote(&earlier, &vote(false, 5, 0, 1)), None, "the same vote");
-        assert_eq!(conflicting_vote(&earlier, &vote(false, 5, 1, 2)), None, "another round");
-        assert_eq!(conflicting_vote(&earlier, &vote(false, 6, 0, 2)), None, "another height");
+        let earlier = [vote(false, BftHeight64(5), 0, 1), vote(true, BftHeight64(5), 0, 1)];
+        assert_eq!(conflicting_vote(&earlier, &vote(false, BftHeight64(5), 0, 2)), Some(earlier[0]));
+        assert_eq!(conflicting_vote(&earlier, &vote(true, BftHeight64(5), 0, 0)), Some(earlier[1]), "nil after a value");
+        assert_eq!(conflicting_vote(&earlier, &vote(false, BftHeight64(5), 0, 1)), None, "the same vote");
+        assert_eq!(conflicting_vote(&earlier, &vote(false, BftHeight64(5), 1, 2)), None, "another round");
+        assert_eq!(conflicting_vote(&earlier, &vote(false, BftHeight64(6), 0, 2)), None, "another height");
+    }
+
+    /// A node vote's value id is hex in `carry.json`, and a carry written with the byte array
+    /// it was before still reads, so a life is not handed an empty carry.
+    #[test]
+    fn a_node_vote_reads_its_value_id_as_hex_or_the_old_byte_array() {
+        let vote = NodeVote { is_precommit: true, height: BftHeight64(5), round: 1, value_id: std::array::from_fn(|i| i as u8) };
+        let json = serde_json::to_string(&vote).unwrap();
+        assert_eq!(json, r#"{"is_precommit":true,"height":5,"round":1,"value_id":"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"}"#);
+        let old = format!(r#"{{"is_precommit":true,"height":5,"round":1,"value_id":{}}}"#, serde_json::to_string(&vote.value_id).unwrap());
+        assert_eq!(serde_json::from_str::<NodeVote>(&json).unwrap(), vote);
+        assert_eq!(serde_json::from_str::<NodeVote>(&old).unwrap(), vote);
     }
 
     /// The signature count is the block's chunk count or nothing, whatever the file says: a
     /// fuzzed file reaches this parser, and the node indexes signatures by chunk.
     #[test]
     fn load_pos_takes_no_signatures_or_one_per_chunk() {
-        let block = BftBlock {
+        let block = TFC {
             version: 0,
-            height: 1,
-            previous_block_fat_ptr: FatPointerToBftBlock::null(),
+            height: BftHeight(1),
+            previous_block_fat_ptr: FatPointerToTFC::null(),
             headers: Vec::new(),
             slashforks: Vec::new(),
-            do_not_include_until_bc_height: 0,
+            do_not_include_until_bc_height: BlockHeight64(0),
         };
         let chunks_n = tenderlink::proposal_chunks_n(block.zcash_serialize_to_vec().unwrap().len());
-        let data = BftBlockAndFatPointerToItWrap(BftBlockAndFatPointerToIt { block, fat_ptr: FatPointerToBftBlock::null() });
+        let data = TFCAndFatPointerToItWrap(TFCAndFatPointerToIt { block, fat_ptr: FatPointerToTFC::null() });
         let read = |sigs_n: usize, extra: &[u8]| {
             let mut tf = TF::new(&HARNESS_PARAMETERS);
             tf.push_instr_load_pos_signed(&data, &vec![TMSig([7; 64]); sigs_n], 2, 0);

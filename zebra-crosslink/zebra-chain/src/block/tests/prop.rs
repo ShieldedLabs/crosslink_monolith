@@ -115,9 +115,9 @@ proptest! {
         }));
         let mut header = header;
         header.version = version;
-        header.fat_pointer_to_bft_block = pointer;
+        header.fat_pointer_to_tfc = pointer;
         let mut moved = header.clone();
-        moved.fat_pointer_to_bft_block = other_pointer;
+        moved.fat_pointer_to_tfc = other_pointer;
 
         let mut prefix = Vec::new();
         header.zcash_serialize_without_fat_pointer(&mut prefix)?;

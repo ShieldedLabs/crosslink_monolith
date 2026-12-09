@@ -698,7 +698,9 @@ pub fn boot(app_cell: &'static ZebradAppCell) -> ! {
         std::thread::spawn(run_command).join().expect("command thread panicked");
     }
 
-    let shutdown = if COMMAND_FAILED.load(std::sync::atomic::Ordering::SeqCst) {
+    let shutdown = if COMMAND_FAILED.load(std::sync::atomic::Ordering::SeqCst)
+        || zebra_crosslink::chain_prefix::CHAIN_IMPORT_FAILED.load(std::sync::atomic::Ordering::SeqCst)
+    {
         Shutdown::Forced
     } else {
         Shutdown::Graceful

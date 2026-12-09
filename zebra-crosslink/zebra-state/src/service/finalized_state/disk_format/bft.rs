@@ -5,14 +5,13 @@
 //! stored: it is recomputed from the bonds at each block's snapshot, so a node can never load a
 //! validator set that disagrees with the votes, which travel by roster index (FINALITY.md §8.1).
 
-use zcash_primitives::bft::{BftBlock, FatPointerToBftBlock, TMSig};
+use zcash_primitives::bft::{TFC, FatPointerToTFC, TMSig};
 
 use crate::service::finalized_state::disk_format::{FromDisk, IntoDisk};
 
 /// A BFT height, used as the key of every BFT column family. Big-endian so a range scan walks
 /// the chain in order.
-#[derive(Copy, Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
-pub struct BftHeight(pub u32);
+pub use zcash_primitives::bft::BftHeight;
 
 impl IntoDisk for BftHeight {
     type Bytes = [u8; 4];
@@ -28,30 +27,30 @@ impl FromDisk for BftHeight {
     }
 }
 
-/// A decided BFT block, in its network serialization.
+/// A decided TFC, in its network serialization.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct StoredBftBlock(pub BftBlock);
+pub struct StoredTFC(pub TFC);
 
-impl IntoDisk for StoredBftBlock {
+impl IntoDisk for StoredTFC {
     type Bytes = Vec<u8>;
 
     fn as_bytes(&self) -> Self::Bytes {
-        self.0.zcash_serialize_to_vec().expect("a decided BFT block serializes")
+        self.0.zcash_serialize_to_vec().expect("a decided TFC serializes")
     }
 }
 
-impl FromDisk for StoredBftBlock {
+impl FromDisk for StoredTFC {
     fn from_bytes(bytes: impl AsRef<[u8]>) -> Self {
-        StoredBftBlock(
-            BftBlock::zcash_deserialize(bytes.as_ref())
+        StoredTFC(
+            TFC::zcash_deserialize(bytes.as_ref())
                 .expect("deserialization format should match the serialization format used by IntoDisk"),
         )
     }
 }
 
-/// The fat pointer naming a decided BFT block, in its network serialization.
+/// The fat pointer naming a decided TFC, in its network serialization.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct StoredFatPointer(pub FatPointerToBftBlock);
+pub struct StoredFatPointer(pub FatPointerToTFC);
 
 impl IntoDisk for StoredFatPointer {
     type Bytes = Vec<u8>;
@@ -66,7 +65,7 @@ impl IntoDisk for StoredFatPointer {
 impl FromDisk for StoredFatPointer {
     fn from_bytes(bytes: impl AsRef<[u8]>) -> Self {
         StoredFatPointer(
-            FatPointerToBftBlock::zcash_deserialize(bytes.as_ref())
+            FatPointerToTFC::zcash_deserialize(bytes.as_ref())
                 .expect("deserialization format should match the serialization format used by IntoDisk"),
         )
     }

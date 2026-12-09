@@ -194,9 +194,11 @@ fn blockheader_serialization() {
 fn blockheader_serialized_size() {
     let _init_guard = zebra_test::init();
 
-    // `BLOCKS` contains Mainnet and Testnet blocks, whose headers have the same size.
+    // `BLOCKS` contains Mainnet and Testnet blocks, whose headers have the same size: version 4,
+    // so without the fat pointer `Header::serialized_size` reserves room for.
+    let v4_header_size = Header::serialized_size(&Network::Mainnet) - crate::block::header::FAT_POINTER_MAX_SERIALIZED_SIZE;
     for block in zebra_test::vectors::BLOCKS.iter() {
-        let mut header = block[..Header::serialized_size(&Network::Mainnet)]
+        let mut header = block[..v4_header_size]
             .zcash_deserialize_into::<Header>()
             .expect("blockheader test vector should deserialize");
 
@@ -204,10 +206,12 @@ fn blockheader_serialized_size() {
             .zcash_serialize_to_vec()
             .expect("blockheader test vector should serialize");
 
+        // `serialized_size` is a bound that reserves the largest fat pointer, which a header
+        // carries from version 5; these version-4 headers carry none.
         assert_eq!(
             serialized_header.len(),
-            Header::serialized_size(&Network::Mainnet),
-            "serialized header size should match Header::serialized_size on Mainnet"
+            Header::serialized_size(&Network::Mainnet) - crate::block::header::FAT_POINTER_MAX_SERIALIZED_SIZE,
+            "a version-4 header should be Header::serialized_size on Mainnet, less the fat pointer allowance"
         );
 
         // Regtest headers only differ in the size of the Equihash solution.
@@ -222,8 +226,9 @@ fn blockheader_serialized_size() {
 
         assert_eq!(
             serialized_header.len(),
-            Header::serialized_size(&Network::new_regtest(Default::default())),
-            "serialized header size should match Header::serialized_size on Regtest"
+            Header::serialized_size(&Network::new_regtest(Default::default()))
+                - crate::block::header::FAT_POINTER_MAX_SERIALIZED_SIZE,
+            "a version-4 header should be Header::serialized_size on Regtest, less the fat pointer allowance"
         );
     }
 }
@@ -557,12 +562,12 @@ fn time_check_fixed() {
 }
 
 /// A pointer with one signature, for the fat pointer digest tests.
-fn sample_fat_pointer() -> crate::block::FatPointerToBftBlock {
+fn sample_fat_pointer() -> crate::block::FatPointerToTFC {
     let mut vote_for_block_without_finalizer_public_key = [0; 44];
     vote_for_block_without_finalizer_public_key[..32].copy_from_slice(&[7; 32]);
     vote_for_block_without_finalizer_public_key[32..40].copy_from_slice(&3u64.to_le_bytes());
     vote_for_block_without_finalizer_public_key[40..].copy_from_slice(&0x8000_0000u32.to_le_bytes());
-    crate::block::FatPointerToBftBlock {
+    crate::block::FatPointerToTFC {
         vote_for_block_without_finalizer_public_key,
         signatures: vec![crate::block::FatPointerSignature {
             pub_key: crate::block::PubKeyID([1; 32]),
@@ -579,12 +584,12 @@ fn sample_fat_pointer() -> crate::block::FatPointerToBftBlock {
 fn fat_pointer_digest_of_null_reproduces_the_zip_244_commitment() {
     use crate::block::{
         fat_pointer_digest, merkle::AuthDataRoot, ChainHistoryBlockTxAuthCommitmentHash,
-        ChainHistoryMmrRootHash, FatPointerToBftBlock,
+        ChainHistoryMmrRootHash, FatPointerToTFC,
     };
 
     let _init_guard = zebra_test::init();
 
-    assert_eq!(fat_pointer_digest(&FatPointerToBftBlock::null()), [0; 32]);
+    assert_eq!(fat_pointer_digest(&FatPointerToTFC::null()), [0; 32]);
 
     let history_root = ChainHistoryMmrRootHash::from([0x11; 32]);
     let auth_data_root = AuthDataRoot::from([0x22; 32]);
@@ -603,7 +608,7 @@ fn fat_pointer_digest_of_null_reproduces_the_zip_244_commitment() {
         ChainHistoryBlockTxAuthCommitmentHash::from_commitments(
             &history_root,
             &auth_data_root,
-            &fat_pointer_digest(&FatPointerToBftBlock::null()),
+            &fat_pointer_digest(&FatPointerToTFC::null()),
         ),
         ChainHistoryBlockTxAuthCommitmentHash::from(zip_244),
     );

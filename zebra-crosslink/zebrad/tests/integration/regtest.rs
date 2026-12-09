@@ -641,7 +641,7 @@ async fn nu6_funding_streams_and_coinbase_balance() -> Result<()> {
         &coinbase_txn,
         chain_history_root,
         &[],
-        block_template.fat_pointer_to_bft_block(),
+        block_template.fat_pointer_to_tfc(),
     );
 
     let block_template = BlockTemplateResponse::new(
@@ -666,7 +666,7 @@ async fn nu6_funding_streams_and_coinbase_balance() -> Result<()> {
         block_template.height(),
         block_template.max_time(),
         block_template.submit_old(),
-        block_template.fat_pointer_to_bft_block().clone(),
+        block_template.fat_pointer_to_tfc().clone(),
     );
 
     let proposal_block = proposal_block_from_template(&block_template, None, &net)?;
@@ -708,7 +708,7 @@ async fn nu6_funding_streams_and_coinbase_balance() -> Result<()> {
         &coinbase_txn,
         chain_history_root,
         &[],
-        block_template.fat_pointer_to_bft_block(),
+        block_template.fat_pointer_to_tfc(),
     );
 
     let block_template = BlockTemplateResponse::new(
@@ -733,7 +733,7 @@ async fn nu6_funding_streams_and_coinbase_balance() -> Result<()> {
         block_template.height(),
         block_template.max_time(),
         block_template.submit_old(),
-        block_template.fat_pointer_to_bft_block().clone(),
+        block_template.fat_pointer_to_tfc().clone(),
     );
 
     let proposal_block = proposal_block_from_template(&block_template, None, &net)?;

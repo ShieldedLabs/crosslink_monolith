@@ -15,6 +15,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `RpcImpl::with_pow_peers` selects a live STP connection snapshot for `getinfo`,
+  `getnetworkinfo`, and `getpeerinfo`, instead of the legacy address book. STP entries provide
+  socket addresses and connected state; unavailable legacy metadata retains default values
+  ([#414](https://github.com/ShieldedLabs/crosslink_monolith/issues/414)).
 - New `getdeprecationinfo` RPC method and `GetDeprecationInfoResponse` type. The reported end of
   support height is set with `RpcImpl::with_end_of_support_height`; without it the response omits
   the `end_of_service` object ([#11097](https://github.com/ZcashFoundation/zebra/pull/11097)).

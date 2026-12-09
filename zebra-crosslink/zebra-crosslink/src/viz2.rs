@@ -1,12 +1,13 @@
 
 use zebra_gui::{
-    BftBlockInspection, BftPowHeaderInspection, BlockInspection, Hash32, PowBlockInspection,
+    TFCInspection, BftPowHeaderInspection, BlockId, BlockInspection, PowBlockInspection,
     TxInspection,
 };
 use zebra_chain::value_balance::ValueBalance;
 use std::cmp::max;
 
 use crate::*;
+use wallet::bft::{BftHeight64, BlockHeight64};
 
 /// Run the node with the visualizer window when there is a display for one, and as a plain CLI
 /// node when there is not.
@@ -86,20 +87,20 @@ fn open_window() -> Option<zebra_gui::Window> {
 /// the bottom of loaded coverage (bc_want_below).
 const BC_PAGE_SIZE: u64 = 1024;
 
-/// Max BFT blocks served per response: a safety cap on the fat-pointer extent.
-/// BFT blocks are served strictly in sync with the PoW blocks served (the extent
+/// Max TFCs served per response: a safety cap on the fat-pointer extent.
+/// TFCs are served strictly in sync with the PoW blocks served (the extent
 /// over their fat pointers, plus BFT_TIP_MARGIN), so this only binds if a single
-/// PoW span references an absurd number of BFT blocks.
+/// PoW span references an absurd number of TFCs.
 const BFT_PAGE_SIZE: usize = 2048;
 
 fn pow_inspection(block: &Block) -> BlockInspection {
     use zebra_chain::{transaction::Transaction, transparent};
     BlockInspection::Pow(PowBlockInspection {
-        hash: Hash32::from_bytes(block.hash().0),
+        hash: BlockHash(block.hash().0),
         height: block.coinbase_height().map(|h| h.0 as u64),
-        parent_hash: Hash32::from_bytes(block.header.previous_block_hash.0),
+        parent_hash: BlockHash(block.header.previous_block_hash.0),
         time: block.header.time.timestamp(),
-        fat_pointer: block.header.fat_pointer_to_bft_block.to_string(),
+        fat_pointer: block.header.fat_pointer_to_tfc.to_string(),
         transactions: block.transactions.iter().map(|tx| TxInspection {
             hash: format!("{}", tx.hash()),
             is_coinbase: matches!(tx.inputs().first(), Some(transparent::Input::Coinbase { .. })),
@@ -116,18 +117,18 @@ fn pow_inspection(block: &Block) -> BlockInspection {
     })
 }
 
-fn bft_inspection(b: &wallet::bft::BftBlock) -> BlockInspection {
-    BlockInspection::Bft(BftBlockInspection {
-        hash: Hash32::from_bytes(b.blake3_hash().0),
+fn bft_inspection(b: &wallet::bft::TFC) -> BlockInspection {
+    BlockInspection::Bft(TFCInspection {
+        hash: b.blake3_hash(),
         version: b.version,
         height: b.height,
-        previous_hash: Hash32::from_bytes(b.previous_block_hash().0),
+        previous_hash: b.previous_block_hash(),
         finalization_candidate_height: 0,
         do_not_include_until_bc_height: b.do_not_include_until_bc_height,
         slashforks: b.slashforks.iter().map(|hf| zebra_gui::SlashForkInspection {
             pow_activation_height: hf.pow_activation_height,
             bft_certificate_height: hf.bft_certificate_height,
-            terminated_finalizers: hf.terminated_finalizers.iter().map(|id| Hash32::from_bytes(id.0)).collect(),
+            terminated_finalizers: hf.terminated_finalizers.iter().map(|id| *id).collect(),
         }).collect(),
         pow_headers: b
             .headers
@@ -135,7 +136,7 @@ fn bft_inspection(b: &wallet::bft::BftBlock) -> BlockInspection {
             .enumerate()
             .map(|(i, hdr)| BftPowHeaderInspection {
                 height: i as u32,
-                hash: Hash32::from_bytes(BlockHash::from_header_data(hdr).0),
+                hash: BlockHash::from_header_data(hdr),
             })
             .collect(),
     })
@@ -161,13 +162,13 @@ fn work_from_difficulty(difficulty: zebra_chain::work::difficulty::CompactDiffic
 /// that flag says what the node does with a block, not whether the block can be drawn.
 struct VizScene {
     bc_blocks: Vec<zebra_gui::BcBlock>,
-    bft_blocks: Vec<zebra_gui::BftBlock>,
+    tfcs: Vec<zebra_gui::TFC>,
     bc_tip_height: u64,
     bc_finalized_tip_height: u64,
     bft_tip_height: u64,
     instr_strings: Vec<String>,
-    pow_by_hash: std::collections::HashMap<Hash32, Arc<Block>>,
-    bft_by_hash: std::collections::HashMap<Hash32, wallet::bft::BftBlock>,
+    pow_by_hash: std::collections::HashMap<wallet::BlockHash, Arc<Block>>,
+    bft_by_hash: std::collections::HashMap<wallet::bft::TFCHash, wallet::bft::TFC>,
 }
 
 impl VizScene {
@@ -175,7 +176,7 @@ impl VizScene {
         use std::collections::{HashMap, HashSet};
 
         let mut pow: Vec<Arc<Block>> = Vec::new();
-        let mut bft: Vec<wallet::bft::BftBlock> = Vec::new();
+        let mut bft: Vec<wallet::bft::TFC> = Vec::new();
         let mut instr_strings: Vec<String> = Vec::new();
 
         for instr in instrs {
@@ -189,10 +190,10 @@ impl VizScene {
 
         // Indexes over just this file. Nothing outside it exists, so a block whose parent
         // is absent is a root and its chain simply starts there.
-        let mut pow_by_hash: HashMap<Hash32, Arc<Block>> = HashMap::new();
-        let mut height_of: HashMap<Hash32, u64> = HashMap::new();
+        let mut pow_by_hash: HashMap<wallet::BlockHash, Arc<Block>> = HashMap::new();
+        let mut height_of: HashMap<wallet::BlockHash, u64> = HashMap::new();
         for b in &pow {
-            let hash = Hash32::from_bytes(b.hash().0);
+            let hash = BlockHash(b.hash().0);
             if let Some(height) = b.coinbase_height() {
                 height_of.insert(hash, height.0 as u64);
             }
@@ -203,14 +204,14 @@ impl VizScene {
         // heaviest chain can be picked the way fork choice picks it. Iterated to a fixed
         // point rather than recursed: the file's blocks come in whatever order the scene
         // was written in, and a parent may be indexed after its child.
-        let mut total_work: HashMap<Hash32, u64> = HashMap::new();
+        let mut total_work: HashMap<wallet::BlockHash, u64> = HashMap::new();
         loop {
             let mut settled_one = false;
             for (hash, b) in pow_by_hash.iter() {
                 if total_work.contains_key(hash) {
                     continue;
                 }
-                let parent = Hash32::from_bytes(b.header.previous_block_hash.0);
+                let parent = BlockHash(b.header.previous_block_hash.0);
                 let base = if pow_by_hash.contains_key(&parent) {
                     match total_work.get(&parent) {
                         Some(w) => *w,
@@ -232,17 +233,17 @@ impl VizScene {
 
         // Heaviest chain, with height then hash breaking exact ties so one file always
         // draws the same way.
-        let mut best_tip: Option<Hash32> = None;
+        let mut best_tip: Option<wallet::BlockHash> = None;
         let mut best_key: (u64, u64, [u8; 32]) = (0, 0, [0; 32]);
         for (hash, work) in total_work.iter() {
-            let key = (*work, height_of.get(hash).copied().unwrap_or(0), hash.as_bytes());
+            let key = (*work, height_of.get(hash).copied().unwrap_or(0), hash.0);
             if best_tip.is_none() || key > best_key {
                 best_tip = Some(*hash);
                 best_key = key;
             }
         }
 
-        let ancestry = |from: Option<Hash32>| -> HashSet<Hash32> {
+        let ancestry = |from: Option<wallet::BlockHash>| -> HashSet<wallet::BlockHash> {
             let mut set = HashSet::new();
             let mut walk = from;
             while let Some(hash) = walk {
@@ -251,7 +252,7 @@ impl VizScene {
                 }
                 walk = pow_by_hash
                     .get(&hash)
-                    .map(|b| Hash32::from_bytes(b.header.previous_block_hash.0));
+                    .map(|b| BlockHash(b.header.previous_block_hash.0));
             }
             set
         };
@@ -264,44 +265,42 @@ impl VizScene {
         let bft_tip_block = bft.iter().max_by_key(|b| b.height);
         let finalized_hash = bft_tip_block
             .filter(|b| !b.headers.is_empty())
-            .map(|b| Hash32::from_bytes(b.snapshot_block_hash().0));
+            .map(|b| b.snapshot_block_hash());
         let finalized_chain = ancestry(finalized_hash);
         let bc_finalized_tip_height = finalized_hash
             .and_then(|h| height_of.get(&h).copied())
             .unwrap_or(0);
 
-        // Which BFT block names each PoW block as its finalization candidate; the newest
+        // Which TFC names each PoW block as its finalization candidate; the newest
         // wins, matching the live path.
-        let mut pointed_at_by: HashMap<Hash32, u64> = HashMap::new();
+        let mut pointed_at_by: HashMap<wallet::BlockHash, u64> = HashMap::new();
         for b in &bft {
             if let Some(hdr) = b.headers.first() {
                 pointed_at_by.insert(
-                    Hash32::from_bytes(BlockHash::from_header_data(hdr).0),
-                    b.height as u64,
+                    BlockHash::from_header_data(hdr),
+                    BftHeight64::from(b.height).0,
                 );
             }
         }
 
         let slashfork_activation_heights: HashSet<u64> = bft
             .iter()
-            .flat_map(|b| b.slashforks.iter().map(|hf| hf.pow_activation_height))
+            .flat_map(|b| b.slashforks.iter().map(|hf| hf.pow_activation_height.0))
             .collect();
 
         let mut bc_blocks: Vec<zebra_gui::BcBlock> = Vec::new();
         for b in &pow {
-            let this_hash = Hash32::from_bytes(b.hash().0);
+            let this_hash = BlockHash(b.hash().0);
             let this_height = height_of.get(&this_hash).copied().unwrap_or(0);
             bc_blocks.push(zebra_gui::BcBlock {
                 this_hash,
-                parent_hash: Hash32::from_bytes(b.header.previous_block_hash.0),
+                parent_hash: BlockHash(b.header.previous_block_hash.0),
                 this_height,
                 txs_n: b.transactions.len(),
                 is_best_chain: best_chain.contains(&this_hash),
                 is_finalized: finalized_chain.contains(&this_hash),
                 knowledge: zebra_gui::BcKnowledge::FullBlock,
-                points_at_bft_block: Hash32::from_bytes(
-                    b.header.fat_pointer_to_bft_block.points_at_block_hash().0,
-                ),
+                points_at_tfc: b.header.fat_pointer_to_tfc.points_at_block_hash(),
                 pointed_at_by_bft_height: pointed_at_by
                     .get(&this_hash)
                     .copied()
@@ -316,21 +315,21 @@ impl VizScene {
         let slashfork_bft_heights: HashSet<u64> = bft
             .iter()
             .filter(|b| !b.slashforks.is_empty())
-            .map(|b| b.height as u64)
+            .map(|b| BftHeight64::from(b.height).0)
             .collect();
-        let mut bft_blocks: Vec<zebra_gui::BftBlock> = Vec::new();
-        let mut bft_by_hash: HashMap<Hash32, wallet::bft::BftBlock> = HashMap::new();
+        let mut tfcs: Vec<zebra_gui::TFC> = Vec::new();
+        let mut bft_by_hash: HashMap<wallet::bft::TFCHash, wallet::bft::TFC> = HashMap::new();
         for b in &bft {
             if b.headers.is_empty() {
                 continue;
             }
-            let candidate_hash = Hash32::from_bytes(b.snapshot_block_hash().0);
-            let this_hash = Hash32::from_bytes(b.blake3_hash().0);
+            let candidate_hash = b.snapshot_block_hash();
+            let this_hash = b.blake3_hash();
             bft_by_hash.insert(this_hash, b.clone());
-            bft_blocks.push(zebra_gui::BftBlock {
+            tfcs.push(zebra_gui::TFC {
                 this_hash,
-                parent_hash: Hash32::from_bytes(b.previous_block_hash().0),
-                this_height: b.height as u64,
+                parent_hash: b.previous_block_hash(),
+                this_height: BftHeight64::from(b.height).0,
                 points_at_bc_block: candidate_hash,
                 points_at_bc_height: height_of.get(&candidate_hash).copied().unwrap_or(0),
                 // Every carried header is a confirmation now: the snapshot is the parent of
@@ -339,24 +338,24 @@ impl VizScene {
                     .headers
                     .iter()
                     .map(|x| zebra_gui::ProvingHeader {
-                        hash: Hash32::from_bytes(BlockHash::from_header_data(x).0),
-                        parent_hash: Hash32::from_bytes(x.prev_block.0),
+                        hash: BlockHash::from_header_data(x),
+                        parent_hash: x.prev_block,
                         utc: x.time as i64,
                         work: work_from_difficulty(
                             zebra_chain::work::difficulty::CompactDifficulty(x.bits),
                         ),
                     })
                     .collect(),
-                next_block_is_slashfork: slashfork_bft_heights.contains(&(b.height as u64 + 1)),
+                next_block_is_slashfork: slashfork_bft_heights.contains(&BftHeight64::from(b.height).next().0),
             });
         }
 
         VizScene {
             bc_tip_height: best_tip.and_then(|h| height_of.get(&h).copied()).unwrap_or(0),
             bc_finalized_tip_height,
-            bft_tip_height: bft.iter().map(|b| b.height as u64).max().unwrap_or(0),
+            bft_tip_height: bft.iter().map(|b| BftHeight64::from(b.height).0).max().unwrap_or(0),
             bc_blocks,
-            bft_blocks,
+            tfcs,
             instr_strings,
             pow_by_hash,
             bft_by_hash,
@@ -374,7 +373,7 @@ impl VizScene {
         // The whole scene every cycle: these files are tens of blocks, so none of the
         // paging the live path needs applies.
         response.bc_blocks = self.bc_blocks.clone();
-        response.bft_blocks = self.bft_blocks.clone();
+        response.tfcs = self.tfcs.clone();
         response.bc_tip_height = self.bc_tip_height;
         response.bc_finalized_tip_height = self.bc_finalized_tip_height;
         response.bft_tip_height = self.bft_tip_height;
@@ -387,14 +386,16 @@ impl VizScene {
         response.instr_strings = self.instr_strings.clone();
         response.instr_done_n = self.instr_strings.len();
 
-        if request.want_to_inspect_block != Hash32::from_u64(0) {
-            if let Some(b) = self.pow_by_hash.get(&request.want_to_inspect_block) {
+        match request.want_to_inspect_block {
+            BlockId::None => {}
+            BlockId::Pow(hash) => if let Some(b) = self.pow_by_hash.get(&hash) {
                 response.what_block_it_is = request.want_to_inspect_block;
                 response.block_inspection = pow_inspection(b.as_ref());
-            } else if let Some(b) = self.bft_by_hash.get(&request.want_to_inspect_block) {
+            },
+            BlockId::Bft(hash) => if let Some(b) = self.bft_by_hash.get(&hash) {
                 response.what_block_it_is = request.want_to_inspect_block;
                 response.block_inspection = bft_inspection(b);
-            }
+            },
         }
 
         response
@@ -422,23 +423,23 @@ pub async fn service_viz_requests(
     let mut bc_ack_height: u64 = 0;
     let mut skipped_windows_n: u64 = 0;
     let mut instr_strings: Vec<String> = Vec::new();
-    // Finalization-candidate info per BFT block, checked exactly once per block:
-    // bft_candidate_hashes[i] caches the candidate hash of bft_blocks[i] for all
+    // Finalization-candidate info per TFC, checked exactly once per block:
+    // bft_candidate_hashes[i] caches the candidate hash of tfcs[i] for all
     // i < bft_checked_n. The fully-checked range only advances past real blocks;
-    // an empty-headers placeholder block (see handle_new_decided_bft_block) stalls
+    // an empty-headers placeholder block (see handle_new_decided_tfc) stalls
     // it until filled in, which is safe because only placeholders are ever
     // overwritten. Candidate heights resolve from the state into
     // bft_candidate_heights; hashes whose lookup failed (candidate not yet synced)
     // wait in bft_unresolved_heights and retry a few per cycle.
     let mut bft_checked_n: usize = 0;
-    let mut bft_candidate_hashes: Vec<Hash32> = Vec::new();
+    let mut bft_candidate_hashes: Vec<wallet::BlockHash> = Vec::new();
     // Inverse of bft_candidate_hashes: candidate PoW hash -> the BFT height pointing
     // at it (latest wins when several share a candidate). Served on each PoW block as
     // pointed_at_by_bft_height, so the GUI can tell that a block it already holds
-    // should have a BFT block beside it, and fetch eras its page response missed.
-    let mut bft_pointing_heights: std::collections::HashMap<Hash32, u64> = std::collections::HashMap::new();
-    let mut bft_candidate_heights: std::collections::HashMap<Hash32, u64> = std::collections::HashMap::new();
-    let mut bft_unresolved_heights: std::collections::HashSet<Hash32> = std::collections::HashSet::new();
+    // should have a TFC beside it, and fetch eras its page response missed.
+    let mut bft_pointing_heights: std::collections::HashMap<wallet::BlockHash, u64> = std::collections::HashMap::new();
+    let mut bft_candidate_heights: std::collections::HashMap<wallet::BlockHash, u64> = std::collections::HashMap::new();
+    let mut bft_unresolved_heights: std::collections::HashSet<wallet::BlockHash> = std::collections::HashSet::new();
     let mut bft_resolved_at_tip: u64 = u64::MAX; // PoW tip at the last resolution round
     // While set, the picture comes from a .zeccltf file and the node is not consulted.
     // The two reset flags make the screen start empty on each switch between the sources,
@@ -449,7 +450,7 @@ pub async fn service_viz_requests(
     // Stake and fat-pointer signers at the PoW tip. Refreshed when that tip's hash changes;
     // an unchanged tip cannot have grown a new validator set.
     let mut bc_tip_roster: Vec<wallet::WalletRosterMember> = Vec::new();
-    let mut bc_tip_signers: Vec<Hash32> = Vec::new();
+    let mut bc_tip_signers: Vec<wallet::PubKeyID> = Vec::new();
     let mut bc_tip_roster_hash = None;
 
     while !zebra_chain::shutdown::is_shutting_down() {
@@ -518,7 +519,7 @@ pub async fn service_viz_requests(
             let ironwood_pool_balance = value_balance.ironwood_amount().zatoshis();
             let staking_bonded_pool_balance = value_balance.staking_bonded_amount().zatoshis();
             let staking_unbonded_pool_balance = value_balance.staking_unbonded_amount().zatoshis();
-            let finalizer_banks: Vec<([u8; 32], u64)> =
+            let finalizer_banks: Vec<(PubKeyID, u64)> =
                 if let Ok(StateReadResponse::FinalizerRewardBalances(banks)) = (call.read_state)(StateReadRequest::FinalizerRewardBalances).await {
                     banks
                 } else {
@@ -590,14 +591,14 @@ pub async fn service_viz_requests(
             // loop filters against our near-tip chains when publishing (see
             // PEER_ATTESTED_BLOCKS for the deep no-overlap caveat), and the GUI drops
             // claims for blocks already on screen; same data serves every response below.
-            let bc_attested: Vec<(Hash32, Hash32, u64)> = zebra_state::new_network::PEER_ATTESTED_BLOCKS
+            let bc_attested: Vec<(wallet::BlockHash, wallet::BlockHash, u64)> = zebra_state::new_network::PEER_ATTESTED_BLOCKS
                 .lock()
                 .unwrap()
                 .iter()
-                .map(|sb| (Hash32::from_bytes(sb.this_hash.0), Hash32::from_bytes(sb.parent_hash.0), sb.this_height as u64))
+                .map(|sb| (BlockHash(sb.this_hash.0), BlockHash(sb.parent_hash.0), sb.this_height as u64))
                 .collect();
 
-            // Advance the fully-checked range of BFT blocks: each block's finalization-
+            // Advance the fully-checked range of TFCs: each block's finalization-
             // candidate hash is computed exactly once, then never re-checked. The
             // internal lock is held only for the scan; state lookups await outside it.
             // Steady-state this touches nothing but newly decided blocks.
@@ -610,7 +611,7 @@ pub async fn service_viz_requests(
                     let scan_end = (bft_checked_n + 512).min(internal.blocks.len());
                     for b in zebra_state::new_network::bft::decided_blocks(&internal, bft_checked_n, scan_end - bft_checked_n) {
                         if b.headers.is_empty() { break; } // placeholder: recheck once filled
-                        let hash = Hash32::from_bytes(b.snapshot_block_hash().0);
+                        let hash = b.snapshot_block_hash();
                         bft_candidate_hashes.push(hash);
                         bft_pointing_heights.insert(hash, bft_checked_n as u64);
                         if !bft_candidate_heights.contains_key(&hash) {
@@ -626,10 +627,10 @@ pub async fn service_viz_requests(
                 // (PoW catch-up used to pay hundreds of doomed lookups per cycle).
                 if !bft_unresolved_heights.is_empty() && bc_tip_height != bft_resolved_at_tip {
                     bft_resolved_at_tip = bc_tip_height;
-                    let pending: Vec<Hash32> = bft_unresolved_heights.iter().copied().take(256).collect();
+                    let pending: Vec<wallet::BlockHash> = bft_unresolved_heights.iter().copied().take(256).collect();
                     for hash in pending {
                         if let Ok(StateResponse::BlockHeader { height, .. }) =
-                            (call.state)(StateRequest::BlockHeader(zebra_state::HashOrHeight::Hash(ZebBlockHash(hash.as_bytes()).into()))).await
+                            (call.state)(StateRequest::BlockHeader(zebra_state::HashOrHeight::Hash(ZebBlockHash(hash.0).into()))).await
                         {
                             bft_candidate_heights.insert(hash, height.0 as u64);
                             bft_unresolved_heights.remove(&hash);
@@ -690,7 +691,7 @@ pub async fn service_viz_requests(
                         let ser_call = call.clone();
                         let path_string = request.serialize_instrs_path.clone();
                         tokio::task::spawn(async move {
-                            // The whole best chain and every decided BFT block it can validate,
+                            // The whole best chain and every decided TFC it can validate,
                             // as a chain prefix file (see `chain_prefix`).
                             let cutoff = zebra_state::BftCutoff::Supported;
                             let prefix = match (ser_call.read_state)(zebra_state::ReadRequest::CrosslinkChainPrefix(None)).await {
@@ -704,8 +705,8 @@ pub async fn service_viz_requests(
                                 crate::chain_prefix::write_prefix_file(&params, &prefix, cutoff, std::path::Path::new(&path_string))
                             }).await;
                             match written {
-                                Ok(Ok(export)) => info!("serialized {} PoW and {} BFT blocks to {} ({} bytes)",
-                                                        export.pow_blocks, export.bft_blocks, export.path, export.bytes),
+                                Ok(Ok(export)) => info!("serialized {} PoW and {} TFCs to {} ({} bytes)",
+                                                        export.pow_blocks, export.tfcs, export.path, export.bytes),
                                 Ok(Err(err)) => error!("serialization failed: {err}"),
                                 Err(err) => error!("serialization task failed: {err}"),
                             }
@@ -728,7 +729,7 @@ pub async fn service_viz_requests(
 
                     // PoS jump: the GUI wants a BFT height whose era may be nowhere near the
                     // PoW blocks otherwise served. Serve the PoW page around its finalization
-                    // candidate; the jump extent below then pulls the era's BFT blocks in via
+                    // candidate; the jump extent below then pulls the era's TFCs in via
                     // this page's fat pointers. A candidate whose height hasn't resolved yet
                     // serves nothing and the GUI re-asks. Anchored on the tip hash like the
                     // pages above.
@@ -777,7 +778,7 @@ pub async fn service_viz_requests(
                                     finalizer_address: member.finalizer_address,
                                 })
                                 .collect();
-                            bc_tip_signers = signers.into_iter().map(Hash32::from_bytes).collect();
+                            bc_tip_signers = signers.into_iter().collect();
                             bc_tip_roster_hash = Some(tip_height_hash.1);
                         }
                     }
@@ -793,13 +794,13 @@ pub async fn service_viz_requests(
                         // a pure function of the slashfork schedule at the current working height (the
                         // next block to decide) and the current finalized BC height. Identical source
                         // means the viz display and the actual consensus roster always agree.
-                        let working_bft_height = internal.blocks.len() as u64;
-                        let finalized_bc_height = internal.bft_final_snapshot().map(|(h, _)| h.0 as u64).unwrap_or(0);
+                        let working_bft_height = BftHeight64::from_index(internal.blocks.len());
+                        let finalized_bc_height = internal.bft_final_snapshot().map_or(BlockHeight64(0), |(h, _)| BlockHeight64::from(h));
                         response.blacklisted_finalizers = zebra_state::new_network::bft::terminated_finalizers_at(
                             &tfl_handle.config.slashforks, working_bft_height, finalized_bc_height,
                         )
                         .iter()
-                        .map(|pk| Hash32::from_bytes(pk.0))
+                        .copied()
                         .collect();
                     }
                     response.bc_tip_height = bc_tip_height;
@@ -809,12 +810,11 @@ pub async fn service_viz_requests(
                         0
                     };
                     response.bft_tip_height = (internal.blocks.len() as u64).saturating_sub(1);
-                    response.peer_strings = internal.peer_strings.clone();
-                    response.pow_peer_count = zebra_state::new_network::POW_PEER_COUNT
-                        .load(std::sync::atomic::Ordering::Relaxed);
+                    response.peer_strings = zebra_state::new_network::bft::bft_peer_strings();
+                    response.pow_peer_count = zebra_state::new_network::POW_PEERS.borrow().len();
                     response.mempool_tx_strings = mempool_tx_strings.clone();
                     response.pos_tip_signers = internal.fat_pointer_to_tip().signatures.iter()
-                        .map(|sig| Hash32::from_bytes(sig.pub_key.0))
+                        .map(|sig| sig.pub_key)
                         .collect();
                     response.bc_tip_roster = bc_tip_roster.clone();
                     response.bc_tip_signers = bc_tip_signers.clone();
@@ -838,9 +838,9 @@ pub async fn service_viz_requests(
                                          hash: &ZebBlockHash,
                                          bc: &Block,
                                          is_best_chain: bool| {
-                        let this_hash = Hash32::from_bytes(hash.0);
-                        if request.want_to_inspect_block == this_hash {
-                            response.what_block_it_is = this_hash;
+                        let this_hash = BlockHash(hash.0);
+                        if request.want_to_inspect_block == BlockId::Pow(this_hash) {
+                            response.what_block_it_is = BlockId::Pow(this_hash);
                             response.block_inspection = pow_inspection(bc);
                         }
                         // Whether the picture calls a block finalized is settled here rather
@@ -851,13 +851,13 @@ pub async fn service_viz_requests(
                             is_best_chain && height.0 as u64 <= response.bc_finalized_tip_height;
                         response.bc_blocks.push(zebra_gui::BcBlock {
                             this_hash,
-                            parent_hash: Hash32::from_bytes(bc.header.previous_block_hash.0),
+                            parent_hash: BlockHash(bc.header.previous_block_hash.0),
                             this_height: height.0 as u64,
                             txs_n: bc.transactions.len(),
                             is_best_chain,
                             is_finalized,
                             knowledge: zebra_gui::BcKnowledge::FullBlock,
-                            points_at_bft_block: Hash32::from_bytes(bc.header.fat_pointer_to_bft_block.points_at_block_hash().0),
+                            points_at_tfc: bc.header.fat_pointer_to_tfc.points_at_block_hash(),
                             pointed_at_by_bft_height: bft_pointing_heights.get(&this_hash).copied().unwrap_or(u64::MAX),
                             work: bc.header.difficulty_threshold.to_work()
                                 .map(|w| u64::try_from(w.as_u128()).unwrap_or(u64::MAX))
@@ -867,7 +867,7 @@ pub async fn service_viz_requests(
                             // Flag this block when it sits at a slashfork's PoW activation height.
                             // Many forks may share that height; each is flagged independently.
                             is_slashfork_activation: tfl_handle.config.slashforks.iter()
-                                .any(|hf| hf.pow_activation_height == height.0 as u64),
+                                .any(|hf| hf.pow_activation_height == BlockHeight64::from(*height)),
                         });
                     };
 
@@ -884,9 +884,9 @@ pub async fn service_viz_requests(
                         push_bc_block(&mut response, height, hash, bc, false);
                     }
 
-                    // BFT blocks strictly in sync with the PoW blocks served: each PoW block's
-                    // fat pointer names a BFT block, so the [min..max] index extent over a
-                    // served PoW span covers exactly the BFT blocks decided over it, plus a
+                    // TFCs strictly in sync with the PoW blocks served: each PoW block's
+                    // fat pointer names a TFC, so the [min..max] index extent over a
+                    // served PoW span covers exactly the TFCs decided over it, plus a
                     // small margin above the newest pointer so just-decided blocks (not yet
                     // referenced by any PoW block) still appear. Two extents, not one: the
                     // near-tip extent (window + frontier pages) and the jump extent (backfill +
@@ -900,9 +900,9 @@ pub async fn service_viz_requests(
                         let mut extent: Option<(usize, usize)> = None;
                         for list in lists {
                             for (_, _, bc) in list.iter() {
-                                let ptr = bc.header.fat_pointer_to_bft_block.points_at_block_hash();
+                                let ptr = bc.header.fat_pointer_to_tfc.points_at_block_hash();
                                 if let Some(&h) = bft_hash_to_height.get(&ptr) {
-                                    let h = h as usize;
+                                    let h = h.index();
                                     extent = Some(match extent {
                                         None => (h, h),
                                         Some((lo, hi)) => (lo.min(h), hi.max(h)),
@@ -914,7 +914,7 @@ pub async fn service_viz_requests(
                     };
 
                     const BFT_TIP_MARGIN: usize = 16;
-                    // No served PoW block names any BFT block yet (fat pointers are null
+                    // No served PoW block names any TFC yet (fat pointers are null
                     // until the first decided block gets referenced, e.g. a fresh chain):
                     // the just-decided tail is still news, same as the margin above the
                     // newest pointer.
@@ -923,7 +923,7 @@ pub async fn service_viz_requests(
                         (n > 0).then(|| (n.saturating_sub(BFT_TIP_MARGIN), n - 1))
                     });
                     let mut jump_extent = extent_over(&[&backfill_blocks, &pos_jump_blocks]);
-                    // the asked-for BFT block itself, in case the era's fat pointers just miss it
+                    // the asked-for TFC itself, in case the era's fat pointers just miss it
                     if request.bft_want_height != u64::MAX && (request.bft_want_height as usize) < internal.blocks.len() {
                         let want = request.bft_want_height as usize;
                         jump_extent = Some(match jump_extent {
@@ -953,7 +953,7 @@ pub async fn service_viz_requests(
                         // cached for the fully-checked range; blocks past a stalled
                         // placeholder (catch-up) compute on the fly until checked
                         let candidate_hash = bft_candidate_hashes.get(i).copied().unwrap_or_else(||
-                            Hash32::from_bytes(b.snapshot_block_hash().0));
+                            b.snapshot_block_hash());
                         // past a stalled placeholder the fully-checked scan hasn't seen this
                         // hash, so enqueue it here: resolution must still learn its height
                         // or the block positions at 0 forever
@@ -963,21 +963,21 @@ pub async fn service_viz_requests(
                         // extent membership already proves this block's PoW span is served;
                         // the height is for GUI positioning only (0 = not yet resolved)
                         let candidate_height = bft_candidate_heights.get(&candidate_hash).copied().unwrap_or(0);
-                        let this_hash = Hash32::from_bytes(b.blake3_hash().0);
-                        if request.want_to_inspect_block == this_hash {
-                            response.what_block_it_is = this_hash;
+                        let this_hash = b.blake3_hash();
+                        if request.want_to_inspect_block == BlockId::Bft(this_hash) {
+                            response.what_block_it_is = BlockId::Bft(this_hash);
                             response.block_inspection = bft_inspection(b);
                         }
-                        response.bft_blocks.push(zebra_gui::BftBlock {
+                        response.tfcs.push(zebra_gui::TFC {
                             this_hash: this_hash,
-                            parent_hash: Hash32::from_bytes(b.previous_block_hash().0),
+                            parent_hash: b.previous_block_hash(),
                             this_height: i as u64,
                             points_at_bc_block: candidate_hash,
                             points_at_bc_height: candidate_height,
                             // full header data, so the GUI can show proven blocks it never received
                             proving_blocks: b.headers.iter().skip(1).map(|x| zebra_gui::ProvingHeader {
-                                hash: Hash32::from_bytes(BlockHash::from_header_data(x).0),
-                                parent_hash: Hash32::from_bytes(x.prev_block.0),
+                                hash: BlockHash::from_header_data(x),
+                                parent_hash: x.prev_block,
                                 utc: x.time as i64,
                                 work: work_from_difficulty(zebra_chain::work::difficulty::CompactDifficulty(x.bits)),
                             }).collect(),
@@ -985,27 +985,29 @@ pub async fn service_viz_requests(
                             // the next block): flag this block when a slashfork activates at the next
                             // BFT height, so the GUI can warn before the slashfork block exists.
                             next_block_is_slashfork: tfl_handle.config.slashforks.iter()
-                                .any(|hf| hf.bft_certificate_height == i as u64 + 1),
+                                .any(|hf| hf.bft_certificate_height == BftHeight64::from_index(i).next()),
                         });
 
                         // TODO: compute the finalized tip height!
                     };
                     
                     // NOTE(Giovanni): fallback to find the block in the BC and BFT chains.
-                    if response.what_block_it_is == Hash32::from_u64(0)
-                    && request.want_to_inspect_block != Hash32::from_u64(0)
-                    {
+                    // The request names the block's kind, so it is looked up in that chain alone.
+                    if response.what_block_it_is == BlockId::None {
                         let want = request.want_to_inspect_block;
                         drop(internal);
-                        let hash = ZebBlockHash(want.as_bytes());
-                        if let Some(bc) = crate::block_from_hash(&call, hash).await {
-                            response.what_block_it_is = want;
-                            response.block_inspection = pow_inspection(bc.as_ref());
-                        } else {
-                            let internal = zebra_state::new_network::bft::bft_chain().read().unwrap();
-                            if let Some(b) = zebra_state::new_network::bft::decided_block_by_hash(&internal, want.as_bytes()) {
+                        match want {
+                            BlockId::None => {}
+                            BlockId::Pow(hash) => if let Some(bc) = crate::block_from_hash(&call, ZebBlockHash(hash.0)).await {
                                 response.what_block_it_is = want;
-                                response.block_inspection = bft_inspection(&b);
+                                response.block_inspection = pow_inspection(bc.as_ref());
+                            },
+                            BlockId::Bft(hash) => {
+                                let internal = zebra_state::new_network::bft::bft_chain().read().unwrap();
+                                if let Some(b) = zebra_state::new_network::bft::decided_block_by_hash(&internal, hash) {
+                                    response.what_block_it_is = want;
+                                    response.block_inspection = bft_inspection(&b);
+                                }
                             }
                         }
                     }
@@ -1068,16 +1070,16 @@ mod scene_tests {
         assert_eq!(scene.bc_tip_height, 10);
         assert_eq!(best_heights(&scene), (1..=10).collect::<Vec<_>>());
 
-        assert_eq!(scene.bft_blocks.len(), 3);
+        assert_eq!(scene.tfcs.len(), 3);
         assert_eq!(scene.bft_tip_height, 2);
 
         // The diagram's fin.
         assert_eq!(scene.bc_finalized_tip_height, 5);
         assert_eq!(finalized_heights(&scene), (1..=5).collect::<Vec<_>>());
 
-        // Each BFT block's snapshot is the parent of the deepest header of its window:
+        // Each TFC's snapshot is the parent of the deepest header of its window:
         // P3, P4, P5 for bft0, bft1, bft2.
-        let mut by_height = scene.bft_blocks.clone();
+        let mut by_height = scene.tfcs.clone();
         by_height.sort_by_key(|b| b.this_height);
         assert_eq!(
             by_height.iter().map(|b| b.points_at_bc_height).collect::<Vec<_>>(),
@@ -1090,7 +1092,7 @@ mod scene_tests {
             let block = at_height(&scene, height);
             assert_eq!(block.len(), 1, "one block at height {height}");
             assert_eq!(
-                block[0].points_at_bft_block, by_height[bft_index].this_hash,
+                block[0].points_at_tfc, by_height[bft_index].this_hash,
                 "height {height} should cite bft{bft_index}"
             );
         }

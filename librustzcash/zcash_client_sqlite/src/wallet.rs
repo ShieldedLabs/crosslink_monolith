@@ -3198,7 +3198,7 @@ pub(crate) fn get_transaction<P: Parameters>(
 pub(crate) fn get_bond_create_action<P: Parameters>(
     conn: &rusqlite::Connection,
     params: &P,
-    bond_key: [u8; 32],
+    bond_key: zcash_primitives::bft::BondKey,
 ) -> Result<Option<zcash_primitives::transaction::StakingAction>, SqliteClientError> {
     let mut stmt = conn.prepare(
         "SELECT raw, mined_height, expiry_height FROM transactions WHERE raw IS NOT NULL",

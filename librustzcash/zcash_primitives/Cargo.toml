@@ -30,7 +30,7 @@ byteorder = "1.5.0"
 
 equihash.workspace = true
 zcash_encoding.workspace = true
-zcash_protocol.workspace = true
+zcash_protocol = { workspace = true, features = ["serde"] }
 zcash_script.workspace = true
 
 # Dependencies exposed in a public API:
@@ -95,6 +95,7 @@ incrementalmerkletree = { workspace = true, features = ["legacy-api", "test-depe
 proptest.workspace = true
 assert_matches.workspace = true
 rand_xorshift.workspace = true
+serde_json.workspace = true
 transparent = { workspace = true, features = ["test-dependencies"] }
 sapling = { workspace = true, features = ["test-dependencies"] }
 orchard = { workspace = true, features = ["test-dependencies"] }

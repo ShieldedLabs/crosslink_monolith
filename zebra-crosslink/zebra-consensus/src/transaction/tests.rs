@@ -506,10 +506,10 @@ async fn mempool_rejects_oversized_staking_amount() {
         ironwood_shielded_data: None,
         staking_action: Some(StakingAction::CreateNewDelegationBond {
             amount_zats: zebra_chain::amount::MAX_MONEY as u64 + 1,
-            unique_pubkey: finalizer_key_from_node_secret(&[2; 32]).1 .0,
-            bond_salt: [0; 32],
+            unique_pubkey: zcash_primitives::bft::BondKey(finalizer_key_from_node_secret(&[2; 32]).1 .0),
+            bond_salt: zcash_primitives::bft::BondSalt([0; 32]),
             target_finalizer: FinalizerAddress::create(&finalizer_key_from_node_secret(&[1; 32]).0),
-            signature: [0; 64],
+            signature: zcash_primitives::bft::BondSignature::NIL,
         }),
     };
 
@@ -1344,7 +1344,8 @@ async fn mempool_request_with_transparent_coinbase_spend_is_accepted_on_regtest(
 
     // Create a non-coinbase V5 tx with the last valid expiry height.
     let tx = Transaction::V5 {
-        network_upgrade: NetworkUpgrade::Nu6,
+        // Crosslink regtest activates NU6.1 to NU6.3 with NU6, so the newest is what is active.
+        network_upgrade: NetworkUpgrade::current(&network, height),
         inputs: vec![input],
         outputs: vec![output],
         lock_time: LockTime::min_lock_time_timestamp(),
@@ -3242,6 +3243,30 @@ fn orchard_disabling_soft_fork_activation_boundary() {
 /// The temporary Orchard-disabling soft fork must reject transactions that
 /// contain Orchard actions once it is active, in both block and mempool
 /// verification contexts.
+/// Zcash Testnet's activation schedule, which the Testnet block vectors were mined under. The
+/// Crosslink Testnet activates every upgrade through NU6.3 at height 1, where a vector's NU5
+/// transaction has the wrong consensus branch id.
+fn zcash_testnet_parameters() -> zebra_chain::parameters::testnet::ParametersBuilder {
+    use zebra_chain::parameters::constants::activation_heights::testnet as zcash;
+
+    Parameters::build()
+        .with_activation_heights(ConfiguredActivationHeights {
+            before_overwinter: Some(zcash::BEFORE_OVERWINTER.0),
+            overwinter: Some(zcash::OVERWINTER.0),
+            sapling: Some(zcash::SAPLING.0),
+            blossom: Some(zcash::BLOSSOM.0),
+            heartwood: Some(zcash::HEARTWOOD.0),
+            canopy: Some(zcash::CANOPY.0),
+            nu5: Some(zcash::NU5.0),
+            nu6: Some(zcash::NU6.0),
+            nu6_1: Some(zcash::NU6_1.0),
+            nu6_2: Some(zcash::NU6_2.0),
+            nu6_3: Some(zcash::NU6_3.0),
+            ..Default::default()
+        })
+        .expect("Zcash Testnet's activation heights are in order")
+}
+
 #[tokio::test]
 async fn orchard_disabling_soft_fork_rejects_orchard_actions_in_blocks_and_mempool() {
     let _init_guard = zebra_test::init();
@@ -3268,13 +3293,13 @@ async fn orchard_disabling_soft_fork_rejects_orchard_actions_in_blocks_and_mempo
         .flags = Flags::ENABLE_SPENDS | Flags::ENABLE_OUTPUTS;
 
     // Verify at the transaction's own expiry height, where its NU5 consensus
-    // branch id is valid on the default Testnet activation schedule.
+    // branch id is valid on Zcash Testnet's activation schedule.
     let height = tx.expiry_height().expect("V5 tx has an expiry height");
 
     // Configure a Testnet identical to the default public Testnet except that the
     // Orchard-disabling soft fork activates at `height`, so it is active for this
     // transaction.
-    let network = Parameters::build()
+    let network = zcash_testnet_parameters()
         .with_temporary_orchard_disabling_soft_fork_height(height)
         .to_network()
         .expect("failed to build configured network");
@@ -3446,7 +3471,7 @@ async fn orchard_disabling_soft_fork_accepts_orchard_actions_below_activation_he
 
     // The soft fork activates one block above the transaction's height, so it is
     // inactive for this transaction and verification proceeds normally.
-    let accepting_network = Parameters::build()
+    let accepting_network = zcash_testnet_parameters()
         .with_temporary_orchard_disabling_soft_fork_height(
             (height + 1).expect("height is too large"),
         )
@@ -3494,7 +3519,7 @@ async fn orchard_disabling_soft_fork_accepts_orchard_actions_below_activation_he
 
     // At the activation height the same transaction is rejected. The soft-fork
     // check runs before any state query, so the state service is never called.
-    let rejecting_network = Parameters::build()
+    let rejecting_network = zcash_testnet_parameters()
         .with_temporary_orchard_disabling_soft_fork_height(height)
         .to_network()
         .expect("failed to build configured network");
@@ -4796,7 +4821,8 @@ mod staking_signature {
     use std::sync::Arc;
 
     use zcash_primitives::ed25519_zebra::{Signature, SigningKey, VerificationKey, VerificationKeyBytes};
-    use zcash_primitives::bft::{FinalizerAddress, PubKeyID, TMSig};
+    use zcash_primitives::bft::{BondKey, BondSalt, BondSignature, FinalizerAddress, PubKeyID, TMSig};
+    use zcash_primitives::transaction::TxId;
     use zcash_primitives::transaction::StakingAction;
     use zebra_chain::{
         block,
@@ -4808,7 +4834,7 @@ mod staking_signature {
 
     const NU: NetworkUpgrade = NetworkUpgrade::Nu6_3;
     const FINALIZER: [u8; 32] = [0xf0; 32];
-    const SALT: [u8; 32] = [0x5a; 32];
+    const SALT: BondSalt = BondSalt([0x5a; 32]);
     const AMOUNT: u64 = 100_000;
 
     fn tx_with(staking_action: Option<StakingAction>) -> Transaction {
@@ -4837,7 +4863,7 @@ mod staking_signature {
     /// wallet derives one is zcash_keys business, the check only cares that they match.
     fn create_action(seed: [u8; 32]) -> (StakingAction, SigningKey) {
         let signing_key = SigningKey::from(seed);
-        let unique_pubkey = <[u8; 32]>::from(VerificationKeyBytes::from(&signing_key));
+        let unique_pubkey = BondKey(<[u8; 32]>::from(VerificationKeyBytes::from(&signing_key)));
 
         let action = StakingAction::CreateNewDelegationBond {
             amount_zats: AMOUNT,
@@ -4847,7 +4873,7 @@ mod staking_signature {
                 pub_key: PubKeyID(FINALIZER),
                 sig: TMSig([0u8; 64]),
             },
-            signature: [0u8; 64],
+            signature: BondSignature::NIL,
         };
 
         (action, signing_key)
@@ -4855,7 +4881,7 @@ mod staking_signature {
 
     fn signed_with(mut action: StakingAction, key: &SigningKey) -> Transaction {
         let unsigned = tx_with(Some(action));
-        action.set_signature(key.sign(&sighash(&unsigned)).to_bytes());
+        action.set_signature(BondSignature(key.sign(&sighash(&unsigned)).to_bytes()));
         tx_with(Some(action))
     }
 
@@ -4919,8 +4945,8 @@ mod staking_signature {
         let unique_pubkey = create.unique_pubkey();
         let actions = [
             create,
-            StakingAction::BeginDelegationUnbonding { unique_pubkey, signature: [0; 64], spends: None },
-            StakingAction::WithdrawDelegationBond { amount_zats: AMOUNT, unique_pubkey, signature: [0; 64], spends: None },
+            StakingAction::BeginDelegationUnbonding { unique_pubkey, signature: BondSignature::NIL, spends: None },
+            StakingAction::WithdrawDelegationBond { amount_zats: AMOUNT, unique_pubkey, signature: BondSignature::NIL, spends: None },
         ];
 
         for action in actions {
@@ -4949,17 +4975,23 @@ mod staking_signature {
 
         use crate::transaction::check_staking_action_bond_state;
 
-        const KEY: [u8; 32] = [1; 32];
+        const KEY: BondKey = BondKey([1; 32]);
         const LAST_ACTION: u32 = 1000;
-        const TARGET: [u8; 32] = [7; 32];
-        const OTHER: [u8; 32] = [8; 32];
+        const TARGET: PubKeyID = PubKeyID([7; 32]);
+        const OTHER: PubKeyID = PubKeyID([8; 32]);
+        use zebra_state::{BondStatus, TransactionLocation};
+        let at_last_action = TransactionLocation::from_index(Height(LAST_ACTION), 0);
+        let active = BondStatus::Active;
+        let unbonding = BondStatus::Unbonding { unbonded_at: at_last_action };
+        let withdrawn = BondStatus::Withdrawn { withdrawn_at: at_last_action };
+        let burned = BondStatus::Burned;
         let bond = |status| {
             Some(BondInfoResponse {
                 amount: Amount::try_from(500u64).unwrap(),
                 status,
                 last_action_height: Height(LAST_ACTION),
                 target_finalizer: TARGET,
-                version: KEY,
+                bond_txid: TxId::from_bytes(KEY.0),
                 chain_finalized_height: None,
             })
         };
@@ -4974,18 +5006,18 @@ mod staking_signature {
         };
 
         assert!(check(CreateNewDelegationBond, 500, None, ready).is_ok());
-        assert!(check(CreateNewDelegationBond, 500, bond(0), ready).is_err());
+        assert!(check(CreateNewDelegationBond, 500, bond(active), ready).is_err());
 
         assert!(check(BeginDelegationUnbonding, 0, None, ready).is_err());
-        assert!(check(BeginDelegationUnbonding, 0, bond(0), ready).is_ok());
-        assert!(check(BeginDelegationUnbonding, 0, bond(0), early).is_err());
-        assert!(check(BeginDelegationUnbonding, 0, bond(1), ready).is_err());
+        assert!(check(BeginDelegationUnbonding, 0, bond(active), ready).is_ok());
+        assert!(check(BeginDelegationUnbonding, 0, bond(active), early).is_err());
+        assert!(check(BeginDelegationUnbonding, 0, bond(unbonding), ready).is_err());
 
-        assert!(check(WithdrawDelegationBond, 500, bond(1), ready).is_ok());
-        assert!(check(WithdrawDelegationBond, 500, bond(1), early).is_err());
-        assert!(check(WithdrawDelegationBond, 499, bond(1), ready).is_err());
-        assert!(check(WithdrawDelegationBond, 500, bond(0), ready).is_err());
-        assert!(check(WithdrawDelegationBond, 500, bond(2), ready).is_err());
+        assert!(check(WithdrawDelegationBond, 500, bond(unbonding), ready).is_ok());
+        assert!(check(WithdrawDelegationBond, 500, bond(unbonding), early).is_err());
+        assert!(check(WithdrawDelegationBond, 499, bond(unbonding), ready).is_err());
+        assert!(check(WithdrawDelegationBond, 500, bond(active), ready).is_err());
+        assert!(check(WithdrawDelegationBond, 500, bond(withdrawn), ready).is_err());
 
         // Under a withdrawal finality rule (from FeaturenetUpgrade4, once one is selected), a
         // withdrawal also needs the chain to have finalized the height the rule requires, and is
@@ -4993,7 +5025,7 @@ mod staking_signature {
         use zcash_primitives::bft::WithdrawalFinality::*;
         for rule in [PastUnbonding, PeriodsPastUnbonding(1), NextStakingPeriod] {
             let finalized = |finalized_height| {
-                let info = bond(1).map(|info| BondInfoResponse { chain_finalized_height: finalized_height, ..info });
+                let info = bond(unbonding).map(|info| BondInfoResponse { chain_finalized_height: finalized_height, ..info });
                 check_staking_action_bond_state(WithdrawDelegationBond, KEY, 500, None, 0, info, ready, STAKING, Some(rule))
             };
             let required = STAKING.withdrawal_required_finalized(rule, LAST_ACTION);
@@ -5003,21 +5035,21 @@ mod staking_signature {
         }
 
         // A retarget must name the bond's current target, as block validation requires.
-        assert!(retarget(Some(TARGET), bond(0), early).is_ok());
-        assert!(retarget(Some(OTHER), bond(0), ready).is_err());
-        assert!(retarget(None, bond(0), ready).is_err());
-        assert!(retarget(Some(TARGET), bond(3), ready).is_err());
+        assert!(retarget(Some(TARGET), bond(active), early).is_ok());
+        assert!(retarget(Some(OTHER), bond(active), ready).is_err());
+        assert!(retarget(None, bond(active), ready).is_err());
+        assert!(retarget(Some(TARGET), bond(burned), ready).is_err());
 
         // A conversion must be covered by the finalizer's reward bank, and create a fresh bond.
         assert!(convert(500, 500, None).is_ok());
         assert!(convert(501, 500, None).is_err());
         assert!(convert(0, 500, None).is_err());
-        assert!(convert(500, 500, bond(0)).is_err());
+        assert!(convert(500, 500, bond(active)).is_err());
     }
 
-    /// Sweeps every combination of upgrade state, spent version and bond: the mempool admits an
+    /// Sweeps every combination of upgrade state, spent bond txid and bond: the mempool admits an
     /// action on a bond only in the form the upgrade asks for, and from FeaturenetUpgrade3 only
-    /// when it spends the bond's current version, so a replayed or stale action stays out.
+    /// when it spends the bond's current txid, so a replayed or stale action stays out.
     #[test]
     fn mempool_staking_action_spends_rules() {
         use zebra_chain::amount::Amount;
@@ -5025,31 +5057,31 @@ mod staking_signature {
 
         use crate::transaction::check_staking_action_spends;
 
-        const KEY: [u8; 32] = [1; 32];
-        let versions = [KEY, [2; 32], [3; 32]];
+        const KEY: BondKey = BondKey([1; 32]);
+        let bond_txids = [TxId::from_bytes(KEY.0), TxId::from_bytes([2; 32]), TxId::from_bytes([3; 32])];
 
-        for version in versions {
+        for bond_txid in bond_txids {
             let info = BondInfoResponse {
                 amount: Amount::try_from(500u64).unwrap(),
-                status: 0,
+                status: zebra_state::BondStatus::Active,
                 last_action_height: zebra_chain::block::Height(0),
-                target_finalizer: [7; 32],
-                version,
+                target_finalizer: PubKeyID([7; 32]),
+                bond_txid,
                 chain_finalized_height: None,
             };
             for bond_info in [None, Some(&info)] {
-                for spends in std::iter::once(None).chain(versions.map(Some)) {
-                    for spends_versions in [false, true] {
-                        let accepted = check_staking_action_spends(KEY, spends, spends_versions, bond_info).is_ok();
-                        let expected = match (spends_versions, spends) {
+                for spends in std::iter::once(None).chain(bond_txids.map(Some)) {
+                    for spends_bond_txids in [false, true] {
+                        let accepted = check_staking_action_spends(KEY, spends, spends_bond_txids, bond_info).is_ok();
+                        let expected = match (spends_bond_txids, spends) {
                             (false, spends) => spends.is_none(),
                             (true, None) => false,
-                            (true, Some(spends)) => bond_info.is_none_or(|info| info.version == spends),
+                            (true, Some(spends)) => bond_info.is_none_or(|info| info.bond_txid == spends),
                         };
                         assert_eq!(
                             accepted, expected,
-                            "spends_versions {spends_versions}, spends {spends:?}, bond version {:?}",
-                            bond_info.map(|info| info.version)
+                            "spends_bond_txids {spends_bond_txids}, spends {spends:?}, bond txid {:?}",
+                            bond_info.map(|info| info.bond_txid)
                         );
                     }
                 }
@@ -5071,7 +5103,7 @@ mod staking_signature {
                 amount_zats, bond_salt, target_finalizer, signature, ..
             } = action else { unreachable!("create_action builds a create") };
             let action = StakingAction::CreateNewDelegationBond {
-                amount_zats, unique_pubkey: key, bond_salt, target_finalizer, signature,
+                amount_zats, unique_pubkey: BondKey(key), bond_salt, target_finalizer, signature,
             };
             let tx = tx_with(Some(action));
 
@@ -5109,7 +5141,7 @@ mod staking_signature {
             target_finalizer: FinalizerAddress { pub_key: PubKeyID(identity), sig: TMSig(forged) },
         }));
         let converted_by_anyone = tx_with(Some(StakingAction::ConvertFinalizerRewardToDelegationBond {
-            unique_pubkey, signature, bond_salt, this_finalizer: identity, amount_zats, finalizer_signature: forged,
+            unique_pubkey, signature, bond_salt, this_finalizer: PubKeyID(identity), amount_zats, finalizer_signature: TMSig(forged),
         }));
 
         let before = block::Height(activation.0 - 1);
@@ -5118,11 +5150,11 @@ mod staking_signature {
         }
         assert!(matches!(
             crate::transaction::check_staking_target_capability(&to_small_order, activation, &network),
-            Err(TransactionError::StakingActionInvalidFinalizerAddress { pub_key }) if pub_key == identity
+            Err(TransactionError::StakingActionInvalidFinalizerAddress { pub_key }) if pub_key == PubKeyID(identity)
         ));
         assert!(matches!(
             crate::transaction::check_staking_target_capability(&converted_by_anyone, activation, &network),
-            Err(TransactionError::StakingActionFinalizerAuthorizationInvalid { finalizer }) if finalizer == identity
+            Err(TransactionError::StakingActionFinalizerAuthorizationInvalid { finalizer }) if finalizer == PubKeyID(identity)
         ));
     }
 

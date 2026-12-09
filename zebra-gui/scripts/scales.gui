@@ -1,0 +1,23 @@
+# The screens at every scale people run the GUI at: the interface's zoom from its least to
+# its most, crossed with the display's scale. `scales` draws a screen at each in a window that
+# gives it the same room, and fails on anything drawn other than the scale makes it. `pinned`
+# fails on anything drawn with the block map that stays put as it moves, which `scales` does
+# not see.
+settle 300
+pinned main
+scales main
+
+# What drops down over the block map.
+click "Network Info"
+pinned network_info
+scales network_info
+click "Network Info"
+
+# A dialog over the page.
+click "Send"
+scales send
+key esc
+
+# The smallest window the GUI has to stay whole in.
+size minspec
+scales minspec

@@ -19,6 +19,16 @@ size 3840 2160
 scale 2
 shot 3840x2160_200
 
+# The interface zoomed to its least and its most with Ctrl+minus and Ctrl+equal, which leave
+# the block map as it is.
+scale 1
+size mainline
+uizoom min
+shot zoom_min
+uizoom max
+shot zoom_max
+uizoom reset
+
 # Windows under the smallest size draw nothing useful; they only have to not crash.
 scale 1
 size 800 600

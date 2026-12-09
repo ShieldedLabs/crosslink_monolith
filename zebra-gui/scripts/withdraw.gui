@@ -1,0 +1,14 @@
+# scene stalled
+# Finality stopped 4,000 blocks below the tip. "Edit Stake" lists one bond of each kind:
+# ready to withdraw, waiting for its unstake to be final, and waiting for a staking day.
+click "Edit Stake"
+expect "Waits for block 27505 to be final"
+expect "Opens at block 34469, in about 23 hours"
+shot withdraw_waits
+size minspec
+shot withdraw_waits_minspec
+size mainline
+# The lock answers the pointer with when and why, wrapped to a short paragraph.
+move 80 317
+frame 3
+shot withdraw_tip_finality

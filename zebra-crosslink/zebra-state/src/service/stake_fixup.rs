@@ -14,6 +14,7 @@ use zebra_chain::{
     block::{self, Height},
     parameters::Network,
 };
+use zcash_primitives::bft::{BlockHeight64, PubKeyID};
 
 use crate::{
     constants::{state_database_format_version_in_code, STATE_DATABASE_KIND},
@@ -115,7 +116,7 @@ pub fn fixup_aggregated_stakes(
         .iter()
         .filter(|rule| {
             !rule.terminated_finalizers.is_empty()
-                && rule.pow_activation_height <= u64::from(tip_height.0)
+                && rule.pow_activation_height <= BlockHeight64::from(tip_height)
         })
         .map(|rule| rule.pow_activation_height.to_string())
         .collect();
@@ -136,7 +137,7 @@ pub fn fixup_aggregated_stakes(
     );
     // The previous block's certificate, to decide whether the next block advances it. Genesis
     // carries none, which is exactly the null pointer every pre-activation block also carries.
-    // let mut prev_fat_pointer = zebra_chain::block::FatPointerToBftBlock::null(); // variable reward disabled
+    // let mut prev_fat_pointer = zebra_chain::block::FatPointerToTFC::null(); // variable reward disabled
     let mut fills: Vec<(Height, block::Hash, AggregatedStakes)> = Vec::new();
     let mut mismatches: u32 = 0;
 
@@ -156,14 +157,14 @@ pub fn fixup_aggregated_stakes(
             // // Variable payout: a block mints only if it ADVANCES the certificate. That half of the
             // // rule is visible here, in the block headers. The other half -- that the certificate
             // // is fresh, `gap <= sigma + FINALITY_LIVENESS_ALLOWANCE` -- is NOT: the finalized
-            // // height lives inside the BFT block, which this repair tool cannot see (it has the
+            // // height lives inside the TFC, which this repair tool cannot see (it has the
             // // PoW database and nothing else). So an advancing block is assumed to have paid,
             // // which is right whenever BFT kept up. If it did not, the replay disagrees with the
             // // stored rows and the mismatch check below refuses to write anything: wrong rows are
             // // never produced, the repair just declines. See FINALITY.md.
-            // let cert_advanced = block.header.fat_pointer_to_bft_block.points_at_block_hash()
+            // let cert_advanced = block.header.fat_pointer_to_tfc.points_at_block_hash()
             // != prev_fat_pointer.points_at_block_hash();
-            // prev_fat_pointer = block.header.fat_pointer_to_bft_block.clone();
+            // prev_fat_pointer = block.header.fat_pointer_to_tfc.clone();
 
             // The live path burns before the activation block's own staking
             // actions and reward (`NonFinalizedState::validate_and_commit`), so
@@ -183,7 +184,7 @@ pub fn fixup_aggregated_stakes(
             }
         }
 
-        let mut stakes_by_finalizer: HashMap<[u8; 32], u64> = HashMap::new();
+        let mut stakes_by_finalizer: HashMap<PubKeyID, u64> = HashMap::new();
         for (bond, status) in replay.delegation_bonds.values() {
             if *status == BondStatusInChain::Active {
                 let amount: u64 = bond.amount.into();
@@ -196,7 +197,7 @@ pub fn fixup_aggregated_stakes(
                 *stakes_by_finalizer.entry(*finalizer).or_insert(0) += bank;
             }
         }
-        let mut computed: Vec<([u8; 32], u64)> = stakes_by_finalizer.into_iter().collect();
+        let mut computed: Vec<(PubKeyID, u64)> = stakes_by_finalizer.into_iter().collect();
         computed.sort();
 
         match db.aggregated_stakes(&hash) {
@@ -267,13 +268,13 @@ pub fn fixup_aggregated_stakes(
     Ok(())
 }
 
-fn format_stakes(stakes: &[([u8; 32], u64)]) -> String {
+fn format_stakes(stakes: &[(PubKeyID, u64)]) -> String {
     if stakes.is_empty() {
         return "(empty)".to_string();
     }
     let entries: Vec<String> = stakes
         .iter()
-        .map(|(finalizer, stake)| format!("{}:{stake}", hex::encode(finalizer)))
+        .map(|(finalizer, stake)| format!("{finalizer}:{stake}"))
         .collect();
     format!("[{}]", entries.join(", "))
 }

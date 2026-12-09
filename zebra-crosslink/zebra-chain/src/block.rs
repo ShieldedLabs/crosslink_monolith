@@ -48,7 +48,7 @@ pub use serialize::{SerializedBlock, MAX_BLOCK_BYTES};
 #[cfg(any(test, feature = "proptest-impl"))]
 pub use arbitrary::LedgerState;
 
-pub use zcash_primitives::bft::{BftBlock, BftBlockAndFatPointerToIt, BftBootstrap, FatPointerSignature, FatPointerToBftBlock, PROTOTYPE_PARAMETERS, PROTOTYPE_STAKING, PubKeyID, StakingParameters, ZcashCrosslinkParameters};
+pub use zcash_primitives::bft::{TFC, TFCAndFatPointerToIt, BftBootstrap, FatPointerSignature, FatPointerToTFC, PROTOTYPE_PARAMETERS, PROTOTYPE_STAKING, PubKeyID, StakingParameters, ZcashCrosslinkParameters};
 
 /// A Zcash block, containing a header and a list of transactions.
 #[derive(Clone, Debug, Eq, PartialEq)]

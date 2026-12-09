@@ -14,6 +14,16 @@ and this project adheres to [Semantic Versioning](https://semver.org).
   `crosslink.explicit_bft_key_seed` config option is replaced by `crosslink.explicit_bft_key_secret`,
   a 32-byte secret in hex, and the `ConvertFinalizerRewardToDelegationBond` staking request drops
   `finalizer_key_seed` and converts the node's own finalizer reward.
+- The Crosslink wallet/default-finalizer seed file location has been changed to
+  `<application directory>/crosslink/<chain>/secret.seed`. Existing users must stop
+  the node, back up `secret.seed`, and run `zebrad --config <node.toml> migrate-seed`
+  with their usual configuration and environment before restarting. Custom cache
+  roots require an absolute `crosslink.seed_file` outside the cache. Migration
+  preserves the seed bytes and verifies the new file before removing the old copy.
+  Back up the new file; chain data cannot recover it. BFT signing history remains
+  in the cache: moving the seed does not make deleting a finalizer's cache safe.
+- APE builds on Windows refuse seed operations rather than rely on Unix mode bits
+  that do not enforce Windows ACLs. Use a native Windows build for the protected seed store.
 - Updated zebrad's mempool transaction downloader for zebra-consensus's transaction-verifier API
   split: the removed `transaction::Request::Mempool`/`transaction::Response::Mempool` enum
   variants are replaced by dedicated `transaction::MempoolRequest`/`transaction::MempoolResponse`
@@ -27,6 +37,19 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 
 ### Added
 
+- Crosslink's peer traffic can be capped with `network_max_upload_bytes_per_second` and
+  `network_max_download_bytes_per_second` in `[state]` (0, the default, means no cap). Over the
+  upload cap, blocks, BFT decisions and transaction bodies wait; over the download cap, the node
+  asks peers for none of them. Votes, statuses and requests always go, so a capped node stays
+  live, but they count against the caps. The caps count message bytes; STP's packet overhead is
+  extra.
+
+- Nodes default to 64 inbound and 32 outbound STP sessions and 10,000 DATA
+  packets per second in each direction. Pending dials count toward the outbound
+  limit. The receive rate is a feedback target. Override the settings in
+  `[state]` or with `zebrad start --max-stp-inbound-connections`,
+  `--max-stp-outbound-connections`, `--stp-upload-pps`, and `--stp-download-pps`.
+
 - Added `seeder.zec.rocks` and `seeder.testnet.zec.rocks` as default DNS seeders
   ([#11096](https://github.com/ZcashFoundation/zebra/pull/11096)).
 - Prometheus metrics now separate peer connection attempts and terminal outcomes by network,
@@ -37,9 +60,22 @@ and this project adheres to [Semantic Versioning](https://semver.org).
   release will halt for end of support, in zcashd's `end_of_service` format. The `end_of_service`
   object is only present on Mainnet, where end of support is enforced
   ([#11097](https://github.com/ZcashFoundation/zebra/pull/11097)).
+- `import-chain --exit` stops the node once the import is done, exiting with status 0 if every
+  instruction did what the file expects and 1 otherwise, so scripts need not read the log
+  ([PR #28 review](https://github.com/ShieldedLabs/crosslink_monolith/pull/28)).
 
 ### Changed
 
+- `wallet_staking_action` returns a JSON object, `{"txid", "kind", "bond_key"}`, and
+  `wallet_basic_send` returns `{"txid"}`, in place of strings that were not valid JSON. Txids
+  and bond keys are byte-reversed hex, as `wallet_staking_positions` shows them
+  ([#312](https://github.com/ShieldedLabs/crosslink_monolith/issues/312)).
+- Logs, error messages and the tenderlink "My root public key is" banner print finalizer keys,
+  bond keys and bond txids byte-reversed, as RPCs show them, in place of stored-order hex or
+  decimal byte lists; a key printed truncated (`Pub{…}`) is now the start of its full form.
+  Staking-action log lines print bond salts and signatures in stored order, no longer reversed.
+  BFT block hashes stay in stored order. Searches of older logs for a key need the other order
+  ([#203](https://github.com/ShieldedLabs/crosslink_monolith/issues/203)).
 - Chain synchronization now downloads a peer's only unknown block hash from a short
   `FindBlocks` response, allowing nodes near the chain tip to continue advancing
   ([#11165](https://github.com/ZcashFoundation/zebra/pull/11165)).
@@ -48,12 +84,48 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 
 ### Fixed
 
+- `getinfo.connections`, `getnetworkinfo.connections`, `getpeerinfo`, and health checks now
+  report the same connected STP peers as the GUI, rather than the disabled legacy network.
+  STP peer entries expose socket addresses and connected state; unavailable legacy metadata
+  stays at its default values and ping fields are omitted
+  ([#414](https://github.com/ShieldedLabs/crosslink_monolith/issues/414)).
+- `export-chain` keeps the valid round of a re-proposed BFT decision whose proposer did not sign
+  its certificate, by trying the keys staked at the parent's snapshot as the proposer. It wrote
+  -1 before, and `import-chain` refused the decision and every PoW block after it
+  ([#419](https://github.com/ShieldedLabs/crosslink_monolith/pull/419),
+  [#421](https://github.com/ShieldedLabs/crosslink_monolith/issues/421)).
+- Routine duplicate-block drops and cancellation of redundant block requests now log at DEBUG
+  rather than WARN, so they no longer overwrite `getinfo.errors`. Block handling is unchanged
+  ([#447](https://github.com/ShieldedLabs/crosslink_monolith/issues/447)).
+- `getbondinfo` and `getfinalizerrewardbalance` take keys byte-reversed, as
+  `wallet_staking_positions` prints them, so a printed `pk` finds its bond. The roster RPCs
+  (`get_tfl_roster_zats`, `get_tfl_roster_with_addresses`, `get_tfl_roster_zec`) print
+  finalizer keys and stake txids byte-reversed too, so every key an RPC prints can be passed back
+  ([#309](https://github.com/ShieldedLabs/crosslink_monolith/issues/309)).
+- RPCs name finalizers by their verified `zfinv1` address, the form `target_finalizer` takes, so
+  a delegator can stake to or retarget at a finalizer the RPCs list. `get_tfl_roster_zats` fills
+  each member's `finalizer_address` (it was always null), as `get_tfl_roster_with_addresses`,
+  now the same RPC kept for existing callers, does; it is null only for a key no staking action
+  on chain has revealed an address for. `wallet_staking_positions` and `get_tfl_recency_status`
+  add a `finalizer_addresses` object mapping each finalizer key they list to its address or
+  null; their other fields are unchanged. `getfinalizerrewardbalance` takes a `zfinv1` address,
+  refused as an invalid parameter unless it verifies as a stake target does at the tip height.
+  Raw finalizer keys stay beside the addresses and are still accepted, but are deprecated, as is
+  `get_tfl_roster_zec` in favour of `get_tfl_roster_zats`. Signer keys in fat pointers and
+  conflicting-quorum evidence stay raw keys
+  ([#310](https://github.com/ShieldedLabs/crosslink_monolith/issues/310)).
+- `import-chain` counts an instruction that does not parse among those that did not do what the
+  file expects. It was skipped, and the summary could still say `all as the file expects`
+  ([PR #28 review](https://github.com/ShieldedLabs/crosslink_monolith/pull/28)).
 - Crosslink's serialized PoW block response cache now defaults to a 32 MiB payload limit,
   configurable with `network_serialized_block_cache_bytes` in `[state]`. Second-chance
   eviction favours reused blocks over one-off requests. Zero disables caching; blocks larger
   than the budget are still served without retention. Metadata and response buffers are extra;
   this limit does not rate-limit requests or database work
   ([#291](https://github.com/ShieldedLabs/crosslink_monolith/issues/291)).
+- Seed read errors no longer trigger identity replacement. Seed creation is exclusive and
+  publishes only a complete, flushed file with restrictive permissions; explicit migration
+  verifies its destination before removing the legacy copy (#294, #400).
 - `get_total_issuance` no longer prints viewing keys or wallet-specific scan results to stdout.
   RPC responses are unchanged.
 - Crosslink refuses a tenderlink decision whose certificate signatures fail verification
