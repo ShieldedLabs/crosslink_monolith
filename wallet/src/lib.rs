@@ -5509,9 +5509,12 @@ pub async fn wallet_main(wallet_state: Arc<Mutex<WalletState>>) {
                         user_wallet.begin_unbonding_using_ironwood(network, &mut tx, &mut client, &user_usk, &orchard_tree, bond_key),
                     StakingActionRequest::WithdrawDelegationBond{ bond_key  } =>
                         user_wallet.claim_bond_using_ironwood(network, &mut tx, &mut client, &user_usk, &orchard_tree, bond_key).await,
-                    StakingActionRequest::ConvertFinalizerRewardToDelegationBond{ amount_zats, finalizer_key_seed } => {
-                        let (finalizer_key, _) = bft::finalizer_key_from_seed(finalizer_key_seed.as_bytes());
-                        user_wallet.convert_finalizer_reward_using_ironwood(network, &mut tx, &mut client, &user_usk, &orchard_tree, amount_zats, &finalizer_key)
+                    StakingActionRequest::ConvertFinalizerRewardToDelegationBond{ amount_zats } => {
+                        let finalizer_key = *TENDERLINK_SIGNING_KEY.lock().unwrap();
+                        match finalizer_key {
+                            Some(finalizer_key) => user_wallet.convert_finalizer_reward_using_ironwood(network, &mut tx, &mut client, &user_usk, &orchard_tree, amount_zats, &finalizer_key),
+                            None => Err("This node's finalizer key is unavailable.".to_string()),
+                        }
                     }
                 };
 
@@ -6153,7 +6156,7 @@ mod tests {
 
     #[test]
     fn roster_client_downgrades_invalid_addresses_and_rejects_bad_tags() {
-        let (key, pk) = bft::finalizer_key_from_seed(b"wallet-roster-codec");
+        let (key, pk) = bft::finalizer_key_from_node_secret(&[1; 32]);
         let address = bft::FinalizerAddress::create(&key);
         let member = RosterMember { pub_key: pk, voting_power: 42, txids: vec![StakeTxId { txid: TxId::from_bytes([7; 32]), zats: 42 }], finalizer_address: Some(address) };
         let mut bytes = Vec::new();
@@ -6452,7 +6455,7 @@ mod tests {
             reason(&Address::Tex([3; 20]).encode(&TEST_NETWORK)),
             reason(&full_ua.encode(&MAIN_NETWORK)),
             reason(&full_ua.to_zcash_address(NetworkType::Regtest).to_string()),
-            reason(&bft::FinalizerAddress::create(&bft::finalizer_key_from_seed(b"send-address").0).encode()),
+            reason(&bft::FinalizerAddress::create(&bft::finalizer_key_from_node_secret(&[1; 32]).0).encode()),
             reason(&orchard_ua[..orchard_ua.len() - 1]),
             reason("send it to my friend please"),
             reason(&UnifiedAddress::from_receivers(None, Some(sapling), Some(transparent)).unwrap().encode(&TEST_NETWORK)),
@@ -6683,7 +6686,7 @@ mod tests {
 
     #[tokio::test]
     async fn funding_real_builder_prices_send_and_stake_at_exact_boundary_and_cap() {
-        let (key, _) = bft::finalizer_key_from_seed(b"funding-fee-boundary");
+        let (key, _) = bft::finalizer_key_from_node_secret(&[1; 32]);
         let target = bft::FinalizerAddress::create(&key);
         for staking in [false, true] {
             for count in [1, 3, MAX_IRONWOOD_SPENDS] {
@@ -6739,7 +6742,7 @@ mod tests {
     async fn funding_builder_matches_quote_and_reserves_prepared_notes() {
         let (mut wallet, usk, tree, addr) = funding_fixture(&[50_000_000; 21]);
         let mut client = CompactTxStreamerClient::new(Endpoint::from_static("http://127.0.0.1:1").connect_lazy());
-        let (key, _) = bft::finalizer_key_from_seed(b"funding-builder");
+        let (key, _) = bft::finalizer_key_from_node_secret(&[1; 32]);
         let target = bft::FinalizerAddress::create(&key);
         let mut stake = ProposedTx::EMPTY;
         let error = wallet.stake_ironwood_to_finalizer(TEST_NETWORK, &mut stake, &mut client, &usk, 1_000_000_000, &tree, target).unwrap_err();
@@ -6912,7 +6915,7 @@ mod tests {
     async fn funding_staking_missing_bond_and_branch_mismatch_return_specific_errors() {
         let (mut wallet, usk, tree, addr) = funding_fixture(&[50_000_000; 2]);
         let mut client = CompactTxStreamerClient::new(Endpoint::from_static("http://127.0.0.1:1").connect_lazy());
-        let (key, _) = bft::finalizer_key_from_seed(b"missing-bond");
+        let (key, _) = bft::finalizer_key_from_node_secret(&[1; 32]);
         let target = bft::FinalizerAddress::create(&key);
         let mut tx = ProposedTx::EMPTY;
         let key = BondKey([9; 32]);
@@ -6938,7 +6941,7 @@ mod tests {
         // The attacker bonds 10 cTAZ in a tx that also pays the victim 1 zat of its change.
         let (mut attacker, attacker_usk, tree, attacker_addr) = funding_fixture(&[2_000_000_000]);
         let mut client = CompactTxStreamerClient::new(Endpoint::from_static("http://127.0.0.1:1").connect_lazy());
-        let (key, _) = bft::finalizer_key_from_seed(b"foreign-bond");
+        let (key, _) = bft::finalizer_key_from_node_secret(&[3; 32]);
         let target = bft::FinalizerAddress::create(&key);
         let mut stake = ProposedTx::EMPTY;
         attacker.stake_ironwood_to_finalizer(TEST_NETWORK, &mut stake, &mut client, &attacker_usk, 1_000_000_000, &tree, target).unwrap();

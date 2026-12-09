@@ -779,7 +779,7 @@ fn move_restart(g: &mut FuzzGen, c: &mut Choices) {
 /// The finalizers bonds are made to: a few, so retargets and shared targets happen.
 fn fuzz_finalizer(i: usize) -> zcash_primitives::bft::FinalizerAddress {
     zcash_primitives::bft::FinalizerAddress::create(
-        &zebra_crosslink::rng_private_public_key_from_address(format!("crosslink fuzz finalizer {i}").as_bytes()).0,
+        &zebra_crosslink::test_format::test_finalizer_key(format!("crosslink fuzz finalizer {i}").as_bytes()).0,
     )
 }
 
@@ -1561,7 +1561,7 @@ impl EngineFuzz {
     fn garbage_packet(&mut self, c: &mut Choices) {
         let k = self.next_stranger;
         self.next_stranger += 1;
-        let key = zebra_crosslink::rng_private_public_key_from_address(synthetic_finalizer_seed(k).as_bytes()).0;
+        let key = zebra_crosslink::test_format::test_finalizer_key(synthetic_finalizer_seed(k).as_bytes()).0;
         // Payload bytes come from their own stream, so a long packet does not use up `c`.
         let noise_seed = (c.below(1 << 16) as u64) << 16 | c.below(1 << 16) as u64;
         let mut noise = Choices::from_seed(noise_seed, 4096);
@@ -1791,7 +1791,7 @@ impl EngineFuzz {
             0 => TEST_NODE_FINALIZER_SEED.to_string(),
             k => synthetic_finalizer_seed(self.scene.finalizers[k - 1].into()),
         };
-        let signing_key = zebra_crosslink::rng_private_public_key_from_address(target_seed.as_bytes()).0;
+        let signing_key = zebra_crosslink::test_format::test_finalizer_key(target_seed.as_bytes()).0;
         let target = zcash_primitives::bft::FinalizerAddress::create(&signing_key);
         self.bonds_made += 1;
         let seed = format!("engine-bond-{}", self.bonds_made);

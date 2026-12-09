@@ -8067,9 +8067,11 @@ name = "zebra-crosslink"
 version = "1.0.0-beta.46"
 dependencies = [
  "async-trait",
+ "blake3",
  "chrono",
  "ed25519-zebra",
  "futures",
+ "hex",
  "prost-build 0.13.5",
  "rand 0.8.7",
  "rand_chacha 0.3.1",

@@ -3810,7 +3810,7 @@ async fn rpc_bond_and_reward_queries_take_keys_as_rpcs_print_them() {
 /// reaches no state.
 #[tokio::test(flavor = "multi_thread")]
 async fn rpc_getfinalizerrewardbalance_takes_a_verified_finalizer_address() {
-    use zcash_primitives::bft::{finalizer_key_from_seed, FinalizerAddress, TMSig};
+    use zcash_primitives::bft::{finalizer_key_from_node_secret, FinalizerAddress, TMSig};
     use zebra_chain::parameters::testnet::{ConfiguredActivationHeights, RegtestParameters};
 
     let _init_guard = zebra_test::init();
@@ -3847,8 +3847,8 @@ async fn rpc_getfinalizerrewardbalance_takes_a_verified_finalizer_address() {
         None,
     );
 
-    let honest = FinalizerAddress::create(&finalizer_key_from_seed(b"reward balance").0);
-    let other = FinalizerAddress::create(&finalizer_key_from_seed(b"someone else").0);
+    let honest = FinalizerAddress::create(&finalizer_key_from_node_secret(&[1; 32]).0);
+    let other = FinalizerAddress::create(&finalizer_key_from_node_secret(&[2; 32]).0);
     // The identity point's encoding, and the signature R = identity, s = 0, which verifies for it.
     let mut identity = [0u8; 32];
     identity[0] = 1;

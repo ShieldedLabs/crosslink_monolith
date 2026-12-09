@@ -100,12 +100,23 @@ pub fn bft_proposal_sigs(signing_key: &ed25519_zebra::SigningKey, block: &TFC, r
     let value_id = tenderlink::ValueId::from(block.blake3_hash());
     tenderlink::proposal_chunk_sigs(signing_key, &value, value_id, BftHeight64::from(block.height), round, valid_round, vote_namespace)
 }
-/// The node's own finalizer identity seed, unless a test's node config names one.
+/// The fixture name of the node's own finalizer key, unless a test's node config names a secret.
 pub const TEST_NODE_FINALIZER_SEED: &str = "crosslink test node finalizer";
 
-/// The seed synthetic finalizer `k` derives its key from, with `finalizer_key_from_seed`.
+/// The seed synthetic finalizer `k` derives its key from, with [test_finalizer_key].
 pub fn synthetic_finalizer_seed(k: u64) -> String {
     format!("crosslink test finalizer {k}")
+}
+
+/// The finalizer secret a test fixture named `seed` stands for: the BLAKE3 hash of the name.
+pub fn test_finalizer_secret(seed: &[u8]) -> [u8; 32] {
+    *blake3::hash(seed).as_bytes()
+}
+
+/// The finalizer key of the test fixture named `seed`, derived from [test_finalizer_secret] as a
+/// node derives its key from `secret.seed`.
+pub fn test_finalizer_key(seed: &[u8]) -> (ed25519_zebra::SigningKey, PubKeyID) {
+    finalizer_key_from_node_secret(&test_finalizer_secret(seed))
 }
 
 /// The id tenderlink gives a proposal of `value`.
@@ -128,7 +139,7 @@ pub fn bft_proposer(members: &[([u8; 32], u64)], active_roster_max_n: usize, hei
 
 /// The public key of synthetic finalizer `k`.
 pub fn synthetic_finalizer_pub_key(k: u64) -> [u8; 32] {
-    finalizer_key_from_seed(synthetic_finalizer_seed(k).as_bytes()).1 .0
+    test_finalizer_key(synthetic_finalizer_seed(k).as_bytes()).1 .0
 }
 
 /// `height << 32 | round`, as the BFT instructions take them.
@@ -2641,7 +2652,7 @@ static TEST_BFT_SENT: Mutex<Vec<tenderlink::SentConsensus>> = Mutex::new(Vec::ne
 static TEST_BFT_DELIVERED: Mutex<Vec<((u64, u32), tenderlink::ValueId)>> = Mutex::new(Vec::new());
 
 fn synthetic_finalizer_key(k: u64) -> ed25519_zebra::SigningKey {
-    finalizer_key_from_seed(synthetic_finalizer_seed(k).as_bytes()).0
+    test_finalizer_key(synthetic_finalizer_seed(k).as_bytes()).0
 }
 
 fn roster_index(roster: &[tenderlink::SortedRosterMember], key: &ed25519_zebra::SigningKey) -> Option<usize> {
@@ -2650,8 +2661,13 @@ fn roster_index(roster: &[tenderlink::SortedRosterMember], key: &ed25519_zebra::
 }
 
 fn node_roster_index(internal_handle: &TFLServiceHandle, view: &tenderlink::EngineView) -> Option<usize> {
-    let seed = internal_handle.config.explicit_bft_key_seed.as_ref().map_or(TEST_NODE_FINALIZER_SEED, zebra_state::RedactedString::as_str);
-    roster_index(&view.roster, &finalizer_key_from_seed(seed.as_bytes()).0)
+    roster_index(&view.roster, &finalizer_key_from_node_secret(&test_node_finalizer_secret(internal_handle)).0)
+}
+
+/// The node's finalizer secret: its config's, or [TEST_NODE_FINALIZER_SEED]'s as the test
+/// harness configures by default.
+fn test_node_finalizer_secret(internal_handle: &TFLServiceHandle) -> [u8; 32] {
+    internal_handle.config.bft_key_secret().unwrap_or_else(|| test_finalizer_secret(TEST_NODE_FINALIZER_SEED.as_bytes()))
 }
 
 fn view_proposer(view: &tenderlink::EngineView, height: u64, round: u32) -> Option<usize> {
@@ -3047,8 +3063,8 @@ pub fn fuzz_state_features() -> Vec<u32> {
     edges
 }
 
-/// The node's BFT key seed, to tell its own votes from the ones it relays.
-static TEST_NODE_BFT_SEED: Mutex<Option<String>> = Mutex::new(None);
+/// The node's finalizer secret, to tell its own votes from the ones it relays.
+static TEST_NODE_BFT_SECRET: Mutex<Option<[u8; 32]>> = Mutex::new(None);
 
 /// The vote in `votes` that `vote` conflicts with: one at its height, round and step, for another
 /// value (nil being a value).
@@ -3064,13 +3080,13 @@ fn conflicting_vote(votes: &[NodeVote], vote: &NodeVote) -> Option<NodeVote> {
 /// so a vote is its own only if `roster_i` is the node's seat at the vote's height, by the engine
 /// view the harness saw there; a vote at a height it saw no view of is left alone.
 fn note_node_vote(vote: NodeVote, roster_i: u16) {
-    let Some(seed) = TEST_NODE_BFT_SEED.lock().unwrap().clone() else { return };
+    let Some(secret) = *TEST_NODE_BFT_SECRET.lock().unwrap() else { return };
     let own = TEST_BFT_HEIGHT_VIEWS
         .lock()
         .unwrap()
         .iter()
         .find(|view| view.height == vote.height)
-        .is_some_and(|view| roster_index(&view.roster, &finalizer_key_from_seed(seed.as_bytes()).0) == Some(usize::from(roster_i)));
+        .is_some_and(|view| roster_index(&view.roster, &finalizer_key_from_node_secret(&secret).0) == Some(usize::from(roster_i)));
     if !own {
         return;
     }
@@ -3891,8 +3907,7 @@ pub(crate) async fn instr_reader(internal_handle: TFLServiceHandle) {
     };
 
     *TEST_INSTRS.lock().unwrap() = tf.instrs.clone();
-    *TEST_NODE_BFT_SEED.lock().unwrap() =
-        Some(internal_handle.config.explicit_bft_key_seed.as_ref().map_or(TEST_NODE_FINALIZER_SEED, zebra_state::RedactedString::as_str).to_string());
+    *TEST_NODE_BFT_SECRET.lock().unwrap() = Some(test_node_finalizer_secret(&internal_handle));
     resume_life();
 
     let params = internal_handle.params;

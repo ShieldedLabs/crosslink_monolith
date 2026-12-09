@@ -167,7 +167,7 @@ impl config::Override<ZebradConfig> for ImportChainCmd {
         config.state.cache_dir = self.target(&config.state.cache_dir);
         config.crosslink.seed_file = Some(self.seed_file.clone());
         if !self.keep_identity {
-            config.crosslink.explicit_bft_key_seed = None;
+            config.crosslink.explicit_bft_key_secret = None;
         }
         // A cookie written where the configured node keeps its own would lock out that node's
         // RPC clients.

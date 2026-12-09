@@ -182,10 +182,9 @@ pub mod config {
         /// Public address for this node, e.g. "/ip4/127.0.0.1/udp/24834/quic-v1" if testing
         /// internally, or the public IP address if using externally.
         pub public_address: Option<String>,
-        /// Development only, due for removal: derive the finalizer key from this string instead
-        /// of `secret.seed`. It is the finalizer's signing secret, so it is redacted from `Debug`
-        /// output, which logs print the whole config with.
-        pub explicit_bft_key_seed: Option<zebra_state::RedactedString>,
+        /// Development only: derive the finalizer key from this 32-byte secret, written as 64 hex
+        /// characters, instead of from `secret.seed`.
+        pub explicit_bft_key_secret: Option<zebra_state::RedactedString>,
         /// Absolute path to this node's 32-byte wallet/default-finalizer seed.
         pub seed_file: Option<std::path::PathBuf>,
         /// Ignored (a warning is logged if set). BFT runs over the node's own connections, on its
@@ -225,7 +224,7 @@ pub mod config {
             Self {
                 public_address: None,
                 bft_peers: Vec::new(),
-                explicit_bft_key_seed: None,
+                explicit_bft_key_secret: None,
                 seed_file: None,
                 disable_the_headless_wallet: false,
                 public_lightwallet_server: false,
@@ -234,6 +233,21 @@ pub mod config {
                 slashforks: Vec::new(),
                 disable_shipped_slashforks: false,
             }
+        }
+    }
+    impl Config {
+        /// `explicit_bft_key_secret` as bytes.
+        ///
+        /// # Panics
+        ///
+        /// If `explicit_bft_key_secret` is set but is not 64 hex characters.
+        pub fn bft_key_secret(&self) -> Option<[u8; 32]> {
+            self.explicit_bft_key_secret.as_ref().map(|hex_secret| {
+                let mut secret = [0u8; 32];
+                hex::decode_to_slice(hex_secret.as_str(), &mut secret)
+                    .expect("crosslink.explicit_bft_key_secret must be 64 hex characters");
+                secret
+            })
         }
     }
 }
@@ -349,15 +363,6 @@ async fn _block_prev_hash_from_hash(call: &TFLServiceCalls, hash: ZebBlockHash) 
     } else {
         None
     }
-}
-
-// NAME: rng_sk_pk_from_addr
-// The derivation itself is shared with the wallet (see `bft::finalizer_key_from_seed`),
-// which needs the same key to authorize finalizer reward conversions.
-pub fn rng_private_public_key_from_address(
-    addr: &[u8],
-) -> (ed25519_zebra::SigningKey, PubKeyID) {
-    zcash_primitives::bft::finalizer_key_from_seed(addr)
 }
 
 const MAIN_LOOP_SLEEP_INTERVAL: Duration = Duration::from_millis(125);
