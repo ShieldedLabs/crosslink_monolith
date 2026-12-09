@@ -666,6 +666,20 @@ async fn lightwallet_rpc<T>(call: impl Future<Output = Result<T, tonic::Status>>
         .unwrap_or_else(|_| Err(tonic::Status::deadline_exceeded("lightwallet RPC did not finish in 30 s")))
 }
 
+/// The status of a transaction whose SendTransaction call failed at `stage`. The bundled zebrad
+/// refuses a transaction with a gRPC status carrying the consensus error, which the user needs
+/// to see (#248); a connection failure or timeout says nothing about the transaction itself.
+fn send_failure_status(stage: BlockHeight, status: &tonic::Status) -> TxStatus {
+    use tonic::Code;
+    match status.code() {
+        Code::Unavailable | Code::DeadlineExceeded | Code::Cancelled => TxStatus::SoftFail(stage),
+        _ => {
+            let reason = status.message().trim_start_matches("failed to validate tx: ");
+            TxStatus::HardFail(stage, ErrBuf::from_str(&format!("Rejected by the node: {reason}")))
+        }
+    }
+}
+
 // A lightwallet server can accept a streaming request and then never send the next message, which would
 // park the sync loop forever with no error. A timeout turns that into an error the loop already handles.
 async fn next_stream_message<T>(stream: &mut tonic::Streaming<T>) -> Result<Option<T>, tonic::Status> {
@@ -949,17 +963,17 @@ impl TxParts {
 
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct ErrBuf(pub [u8; 128]);
+pub struct ErrBuf(pub [u8; 256]); // fits a consensus error with its bond key and heights
 impl ErrBuf {
     pub fn from_str(err_str: &str) -> ErrBuf {
-        let mut buf = ErrBuf([0;128]);
+        let mut buf = ErrBuf([0;256]);
         let err_bytes = err_str.as_bytes();
         let len = err_bytes.len().min(buf.0.len());
         buf.0[..len].copy_from_slice(&err_bytes[..len]);
         buf
     }
     pub fn to_string(&self) -> String {
-        String::from_utf8_lossy(&self.0).to_string()
+        String::from_utf8_lossy(&self.0).trim_end_matches('\0').to_string()
     }
 }
 
@@ -1942,7 +1956,7 @@ impl ManualWallet {
                 }
                 Err(status) => {
                     println!("failed to send transaction {:?}: {status}", tx.txid());
-                    wallet_tx.status = TxStatus::SoftFail(fail_stage);
+                    wallet_tx.status = send_failure_status(fail_stage, &status);
                     wallet_tx.h = fail_h;
                 }
             }
@@ -2703,6 +2717,15 @@ impl ManualWallet {
                     let info = response.into_inner();
                     if let Ok(bond_txid) = <[u8; 32]>::try_from(info.version.as_slice()) {
                         self.seen_bond_txids.insert(bond_key, TxId::from_bytes(bond_txid));
+                    }
+                    // Refuse a withdrawal the node would reject on the calendar (#248): it must be
+                    // in a staking day, at least the action delay after the unbonding (status 1).
+                    let s = bft::PROTOTYPE_STAKING;
+                    let next_h = self.chain_tip_h.0.saturating_add(1);
+                    let from = next_h.max(info.last_action_height.saturating_add(s.action_delay));
+                    let from = if from % s.period < s.day_window { from } else { (from / s.period + 1) * s.period };
+                    if info.status == 1 && from > next_h {
+                        return Err(format!("Bond {bond_key} cannot be withdrawn yet: a withdrawal must be in a Staking Day after the unbonding's, so from height {from}."));
                     }
                     info.amount
                 }
@@ -5897,6 +5920,17 @@ impl ServerCertVerifier for DerVerifier {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #248: a node's refusal reaches the history row whole; a lost connection stays a soft fail.
+    #[test]
+    fn send_failure_keeps_the_nodes_reason() {
+        let reason = format!("staking action delay not met: bond {} last action at height 42323, current height 42351, required delay is 3457 blocks", "03".repeat(32));
+        let refused = tonic::Status::unknown(format!("failed to validate tx: {reason}"));
+        let TxStatus::HardFail(stage, msg) = send_failure_status(BlockHeight::BUILT, &refused) else { panic!("not a hard fail") };
+        assert_eq!((stage, msg.to_string()), (BlockHeight::BUILT, format!("Rejected by the node: {reason}")));
+        let lost = tonic::Status::unavailable("connection refused");
+        assert_eq!(send_failure_status(BlockHeight::BUILT, &lost), TxStatus::SoftFail(BlockHeight::BUILT));
+    }
 
     struct StalledBody;
 
