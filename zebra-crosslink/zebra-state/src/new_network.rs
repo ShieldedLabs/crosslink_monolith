@@ -30,7 +30,9 @@ use zebra_chain::serialization::ZcashSerialize;
 
 use tenderlink::stp::*;
 use tenderlink::native_sockets::*;
-use tenderlink::transport::{service_connections, Channel, Consumer, NetworkThreadPush, SharedTransport};
+use tenderlink::transport::{
+    service_connections, Channel, Consumer, NetworkThreadPush, SharedTransport, TransportLimits,
+};
 use tenderlink::{SliceWrite, SliceRead};
 use tenderlink::{dbg_panic, dbg_verify};
 
@@ -2323,7 +2325,30 @@ pub fn sync(
     // One endpoint, key and port for the node: tenderlink attaches to the same transport when
     // it starts (`bft::BftNetwork`).
     // small min keeps the send buffer rate-adaptive (clamp(1s * rate, 512KiB, 256MiB)) instead of a flat 256MiB/conn
-    let shared_transport = SharedTransport::new(my_keypairs, actual_network_local_port, None, (1_000_000, 512 * 1024, 256 * 1024 * 1024));
+    let limits = TransportLimits {
+        max_connections: config.network_max_stp_connections,
+        rate_limits: RateLimits {
+            out_total: config.network_stp_upload_pps,
+            in_total: config.network_stp_download_pps,
+            ..RateLimits::default()
+        },
+        ..TransportLimits::default()
+    };
+    if limits.max_connections.is_some() || limits.rate_limits != RateLimits::default() {
+        tracing::info!(
+            connection_cap = ?limits.max_connections,
+            upload_pps = ?limits.rate_limits.out_total,
+            download_pps = ?limits.rate_limits.in_total,
+            "NewNet: STP limits configured"
+        );
+    }
+    let shared_transport = SharedTransport::with_limits(
+        my_keypairs,
+        actual_network_local_port,
+        None,
+        (1_000_000, 512 * 1024, 256 * 1024 * 1024),
+        limits,
+    );
     // Packets that arrive between ticks start the next tick (WOKEN_TICK_MIN_MS apart), rather
     // than waiting out the tick's idle part.
     let mut network_thread_handle = shared_transport.attach_with_waker(Consumer::Base, std::sync::Arc::new(wake_sync_thread));
