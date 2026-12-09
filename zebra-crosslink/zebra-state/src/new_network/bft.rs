@@ -1889,6 +1889,28 @@ fn note_conflicting_quorum(bft_state: &TMState) {
 
 /// This node's tenderlink WAL records from BFT height `from` up, each with its height, as
 /// tenderlink stored them.
+/// Tenderlink WAL records `import-chain --keep-identity` carries from the configured node's state.
+/// They are written into this state before tenderlink starts, so a node rebuilt with the same key
+/// knows every height and round that key signed and never signs one of them differently. Taken
+/// once, at start.
+pub static CARRIED_TENDERLINK_WAL: Mutex<Option<Vec<(BftHeight, Vec<u8>)>>> = Mutex::new(None);
+
+/// This node's tenderlink WAL records in the state at `config`, read without writing to it. For
+/// `import-chain --keep-identity`, which reads them from the configured node's state while that
+/// node is stopped.
+pub fn read_tenderlink_wal(config: &crate::Config, network: &Network) -> Result<Vec<(BftHeight, Vec<u8>)>, String> {
+    let state = crate::service::finalized_state::FinalizedState::new_with_debug(
+        config,
+        network,
+        true,
+        #[cfg(feature = "elasticsearch")]
+        false,
+        true,
+    )
+    .map_err(|err| err.to_string())?;
+    Ok(state.db.tenderlink_wal(BftHeight(0)))
+}
+
 fn stored_tenderlink_wal(from: BftHeight64) -> Vec<(BftHeight64, Vec<u8>)> {
     let db = BFT_DB.read().unwrap();
     let Some(db) = db.as_ref() else {
@@ -1959,6 +1981,17 @@ impl BftRunner {
         metrics::gauge!("state.crosslink.bft_dropped").set(0.0);
         *BFT_DB.write().unwrap() = Some(block_writer.finalized_state.db.clone());
         crate::new_network::fin::load(&block_writer.finalized_state.db);
+        // A node rebuilt as the configured one takes that node's record of what its key signed
+        // before tenderlink can sign anything here.
+        if let Some(records) = CARRIED_TENDERLINK_WAL.lock().unwrap().take() {
+            let carried = records.len();
+            for (height, record) in records {
+                block_writer.finalized_state.db.write_tenderlink_wal(height, record).expect(
+                    "a new state takes the WAL records carried into it; a key without them must not sign",
+                );
+            }
+            tracing::info!("carried {carried} tenderlink WAL records from the configured node's state");
+        }
         // The WAL keeps its newest record whatever it prunes, so a node that has signed in this
         // state holds at least one.
         runner.has_wal = !block_writer.finalized_state.db.tenderlink_wal(BftHeight(0)).is_empty();
@@ -3447,6 +3480,32 @@ fn recency_status_from(bft_state: &TMState, bft_key_address_map: &BftAddressMap)
 
 #[cfg(test)]
 mod tests {
+    /// `import-chain --keep-identity` reads a stopped node's WAL records back exactly, opening its
+    /// state read-only.
+    #[test]
+    fn a_stopped_nodes_wal_records_are_read_back_for_keep_identity() {
+        use crate::service::finalized_state::FinalizedState;
+        let dir = tempfile::tempdir().unwrap();
+        let config = crate::Config { cache_dir: dir.path().to_owned(), ephemeral: false, ..crate::Config::default() };
+        let network = Network::new_regtest(Default::default());
+        let records = vec![(BftHeight(3), vec![1, 2, 3]), (BftHeight(4), vec![4, 5])];
+        {
+            let state = FinalizedState::new_with_debug(
+                &config,
+                &network,
+                true,
+                #[cfg(feature = "elasticsearch")]
+                false,
+                false,
+            )
+            .unwrap();
+            for (height, record) in records.clone() {
+                state.db.write_tenderlink_wal(height, record).unwrap();
+            }
+        }
+        assert_eq!(super::read_tenderlink_wal(&config, &network), Ok(records));
+    }
+
     use super::*;
 
     fn test_block(version: u32) -> TFC {

@@ -79,6 +79,11 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 
 ### Fixed
 
+- `import-chain --keep-identity` carries the configured node's tenderlink WAL, the record of
+  what its key signed, into the rebuilt node's state, so the rebuilt node cannot sign a height
+  and round its key already signed with another value. It copied only the seed, and a rebuilt
+  node could vote again at the height the old one was signing when it stopped.
+
 - `getinfo.connections`, `getnetworkinfo.connections`, `getpeerinfo`, and health checks now
   report the same connected STP peers as the GUI, rather than the disabled legacy network.
   STP peer entries expose socket addresses and connected state; unavailable legacy metadata

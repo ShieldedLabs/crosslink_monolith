@@ -133,6 +133,12 @@ database being held open, because two nodes with one seed vote as the same final
 configured node first. A seed still in the legacy place inside the state must be migrated first
 (`zebrad migrate-seed`).
 
+The key's signing history comes with it. The import reads the configured node's tenderlink WAL,
+the record of every height and round its key signed, and the rebuilt node writes it into its
+own state before tenderlink starts. So the rebuilt node never signs a height and round its key
+already signed with another value, which a finalizer can be slashed for. If the WAL cannot be
+read, `--keep-identity` refuses.
+
 `--trusted` skips only the proof, signature and script checks (`verify_expensive`) for the
 file's PoW blocks. Everything else above still runs. Use it for files from a node you trust,
 typically your own export. The saving grows with the shielded transactions a chain holds. A
