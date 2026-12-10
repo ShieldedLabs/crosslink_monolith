@@ -10,6 +10,7 @@ use wallet::config::WalletConfig;
 
 const USAGE: &str = "\
 usage: crosslink-wallet [--headless] [--config FILE] [options]
+       crosslink-wallet [--config FILE] [--stp ADDRESS] control (set-mining on|off | finalizer-pubkey)
 
   --headless          no window: run the wallet and its JSON-RPC server only
   --config FILE       config file (default: <data dir>/crosslink-wallet/wallet.toml, optional)
@@ -32,6 +33,7 @@ fn main() {
     let mut headless = false;
     let mut config_path: Option<PathBuf> = None;
     let mut overrides: Vec<Box<dyn FnOnce(&mut WalletConfig)>> = Vec::new();
+    let mut control: Option<Vec<String>> = None;
     while let Some(arg) = args.next() {
         let mut value = |name: &str| args.next().unwrap_or_else(|| fail(format!("{name} needs a value\n{USAGE}")));
         match arg.as_str() {
@@ -49,6 +51,10 @@ fn main() {
             }
             "--faucet" => overrides.push(Box::new(|c| c.rpc.faucet = true)),
             "--seed-file" => { let v = value("--seed-file"); overrides.push(Box::new(move |c| c.seed_file = Some(v.into()))) }
+            "control" => {
+                control = Some(args.by_ref().collect());
+                break;
+            }
             "-h" | "--help" => {
                 print!("{USAGE}");
                 return;
@@ -60,6 +66,11 @@ fn main() {
     let mut config = WalletConfig::load(config_path.as_deref()).unwrap_or_else(|e| fail(e));
     for apply in overrides {
         apply(&mut config);
+    }
+
+    if let Some(words) = control {
+        run_control(&config, &words);
+        return;
     }
 
     let wallet_state = Arc::new(Mutex::new(wallet::WalletState::new()));
@@ -135,4 +146,26 @@ fn bridge_viz(link: wallet::link::NodeLink) {
             }
         })
         .expect("viz bridge thread");
+}
+
+/// One node control call from the command line, with this wallet's STP identity: for
+/// checking the node's allowlist, and for scripts.
+fn run_control(config: &WalletConfig, words: &[String]) {
+    use crosslink_link::ControlCmd;
+    let cmd = match words.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+        ["set-mining", "on"] => ControlCmd::SetMining(true),
+        ["set-mining", "off"] => ControlCmd::SetMining(false),
+        ["finalizer-pubkey"] => ControlCmd::FinalizerPubKey,
+        _ => fail(format!("unknown control command {words:?}\n{USAGE}")),
+    };
+    let stp = config.server.stp.as_deref().unwrap_or_else(|| fail("control needs server.stp (or --stp)"));
+    let address = wallet::config::parse_stp_address(stp).unwrap_or_else(|e| fail(e));
+    let identity_seed = wallet::app::load_or_create_stp_identity(&wallet::app::stp_identity_path(config)).unwrap_or_else(|e| fail(e));
+    let link = wallet::link::NodeLink::start(address, wallet::link::client_identity(&identity_seed));
+    println!("wallet STP client key: {}", link.client_key());
+    match link.control(cmd, std::time::Duration::from_secs(20)) {
+        Ok(crosslink_link::ControlResult::FinalizerPubKey(key)) => println!("finalizer: {key}"),
+        Ok(result) => println!("{result:?}"),
+        Err(e) => fail(e),
+    }
 }

@@ -23,7 +23,7 @@ use crosslink_link::{
 };
 use shielded_transport_pigeon::pump::{Event, LockfreeEndpoint};
 use shielded_transport_pigeon::stp::{
-    fmt_magic1_pubkey_b64, new_keypair_from_connect_magic1_with_seed, new_pump_with_options, ConnectionKey, Dscp,
+    new_keypair_from_connect_magic1_with_seed, new_pump_with_options, ConnectionKey, Dscp,
     IdentityKeyPair, NetworkThreadOptions, STPAddress, CONNECT_MAGIC1_Noise_IK_25519_ChaChaPoly_BLAKE2b,
 };
 
@@ -48,10 +48,10 @@ pub fn client_identity(wallet_seed: &[u8; 32]) -> IdentityKeyPair {
         .expect("Noise IK x25519 is a supported magic1")
 }
 
-/// The printable form of an identity's public half: `<b64 magic1>:<b64 public key>`, the
-/// tail of an STP address.
+/// The printable form of an identity's public key: base64, the last field of an STP address,
+/// as a node's `crosslink.stp_control_keys` takes it.
 pub fn client_key_string(identity: &IdentityKeyPair) -> String {
-    fmt_magic1_pubkey_b64(identity.magic1, &identity.public)
+    shielded_transport_pigeon::stp::b64(&identity.public)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -116,9 +116,10 @@ impl NodeLink {
             send_queue_count: 1,
             ..Default::default()
         };
-        // Port 0: the OS picks one; nobody dials a wallet.
+        // Port 0: the OS picks one; nobody dials a wallet. The send buffer's upper bound must
+        // exceed the largest message (a viz response or a test-format file).
         let (mut pump, endpoint) =
-            new_pump_with_options(vec![identity], 0, None, (1_000_000, 512 * 1024, 32 << 20), MAX_MESSAGE_SIZE, options);
+            new_pump_with_options(vec![identity], 0, None, (1_000_000, 512 * 1024, 4 * MAX_MESSAGE_SIZE as u32), MAX_MESSAGE_SIZE, options);
         let pump_stop = shared.clone();
         std::thread::Builder::new()
             .name("wallet-stp-pump".into())
@@ -263,7 +264,11 @@ impl ClientLoop {
     }
 
     fn lost(&mut self, why: String) {
-        self.peer = None;
+        // Drop STP's own connection too: a restarted node is a new session, and STP keeps
+        // resuming the old one otherwise.
+        if let Some(peer) = self.peer.take() {
+            let _ = self.endpoint.try_disconnect(peer);
+        }
         self.greeted = false;
         self.dialling = false;
         self.next_dial = Instant::now() + REDIAL_EVERY;
