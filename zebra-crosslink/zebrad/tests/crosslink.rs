@@ -103,6 +103,11 @@ pub fn test_start() {
                     base.crosslink.lightwallet_server_ready_port = Some(ready.port());
                 }
             }
+            // The STP endpoint's default port (P2P + 10002) is shared the same way; STP cannot bind
+            // a taken UDP port.
+            if let Ok(Ok(stp)) = std::net::UdpSocket::bind("127.0.0.1:0").map(|socket| socket.local_addr()) {
+                base.crosslink.stp_listen_addr = Some(stp);
+            }
             // Never read or create the operator's real wallet seed from a test node.
             let seed_root = zebra_crosslink::test_format::test_life_dir().unwrap_or_else(|| {
                 tempfile::Builder::new().prefix("crosslink-test-identity-").tempdir().unwrap().keep()
@@ -153,12 +158,8 @@ pub fn test_start() {
     ];
     // println!("args: {:?}", args);
 
-    // Mirrors `zebrad::application::boot`, except that tests are headless unless asked: they
-    // run unattended, several at once, and a test thread is not the main thread macOS wants.
-    // Any non-empty ZEBRA_TEST_GUI opens the window, and then a failed test stays on screen
-    // instead of aborting.
-    let headless = std::env::var_os("ZEBRA_TEST_GUI").map_or(true, |v| v.is_empty());
-    zebra_crosslink::viz2::run_node(headless, move || ZebradApp::run_command(&APPLICATION, args));
+    // Mirrors `zebrad::application::boot`.
+    zebrad::application::run_node(move || ZebradApp::run_command(&APPLICATION, args));
 }
 
 /// The harness parameters with the prototype's from-chain bootstrap instead of `Supplied`, for
@@ -3271,7 +3272,8 @@ fn crosslink_mempool_and_staking_state_instructions() {
 /// RPC methods exist with the parameters clients send. A method that no longer exists answers
 /// "Method not found", and one that exists but gets malformed parameters answers "Invalid
 /// params", so a method can be checked for existence without its arguments being valid.
-/// wallet_staking_action went missing in a merge and nothing failed for two months.
+/// (wallet_staking_action, since moved to the wallet app, once went missing in a merge and nothing
+/// failed for two months.)
 #[test]
 fn crosslink_rpc_methods_exist() {
     set_test_name(function_name!());
@@ -3287,7 +3289,7 @@ fn crosslink_rpc_methods_exist() {
     tf.push_instr_call_rpc("getbestblockhash", "[]", 0);
     tf.push_instr_call_rpc("no_such_method", "[]", SHOULD_FAIL);
     tf.push_instr_expect_rejection_reason("Method not found", 0);
-    tf.push_instr_call_rpc("wallet_staking_action", "[]", SHOULD_FAIL);
+    tf.push_instr_call_rpc("getfinalizerrewardbalance", "[]", SHOULD_FAIL);
     tf.push_instr_expect_rejection_reason("Invalid params", 0);
     tf.push_instr_expect_node_alive(0);
 

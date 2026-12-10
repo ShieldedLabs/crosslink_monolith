@@ -17,7 +17,7 @@ use zcash_client_backend::proto::compact_formats::{
 };
 use zcash_client_backend::proto::service::{
     Address, AddressList, Balance, BlockId, BlockRange, BondInfoRequest, BondInfoResponse, Bytes,
-    Duration, Exclude, FaucetRequest, FaucetResponse, GetAddressUtxosArg, GetAddressUtxosReply,
+    Duration, Exclude, GetAddressUtxosArg, GetAddressUtxosReply,
     GetAddressUtxosReplyList, GetSubtreeRootsArg, LightdInfo, PingResponse, RawTransaction,
     SendResponse, SubtreeRoot, TransparentAddressBlockFilter, TreeState, TxFilter,
 };
@@ -162,7 +162,6 @@ enum Method {
     GetAddressUtxos,
     GetAddressUtxosStream,
     GetBondInfo,
-    RequestFaucetDonation,
     GetLightdInfo,
     Ping,
     Unknown,
@@ -766,7 +765,6 @@ fn spawn_server(
                                             b"GetAddressUtxos" => Method::GetAddressUtxos,
                                             b"GetAddressUtxosStream" => Method::GetAddressUtxosStream,
                                             b"GetBondInfo" => Method::GetBondInfo,
-                                            b"RequestFaucetDonation" => Method::RequestFaucetDonation,
                                             b"GetLightdInfo" => Method::GetLightdInfo,
                                             b"Ping" => Method::Ping,
                                             _ => Method::Unknown,
@@ -1231,29 +1229,6 @@ fn spawn_server(
                                                             Err((GRPC_NOT_FOUND, "Bond not found".into()))
                                                         }
                                                         _ => Err((GRPC_INTERNAL, "unexpected state response".into())),
-                                                    }
-                                                }));
-                                            }
-
-                                            Method::RequestFaucetDonation => {
-                                                // request_faucet_donation
-                                                let req: FaucetRequest = dec(one_msg(&body)?)?;
-                                                let c = ctx.clone();
-                                                s.work = Work::Pending(ctx.rt.spawn(async move {
-                                                    match c
-                                                        .tfl
-                                                        .clone()
-                                                        .oneshot(TFLServiceRequest::Faucet(req.address))
-                                                        .await
-                                                        .map_err(internal)?
-                                                    {
-                                                        TFLServiceResponse::Faucet(Ok(amount)) => {
-                                                            Ok(Work::Items([enc(&FaucetResponse { amount })].into()))
-                                                        }
-                                                        TFLServiceResponse::Faucet(Err(msg)) => {
-                                                            Err((GRPC_INTERNAL, msg))
-                                                        }
-                                                        _ => Err((GRPC_INTERNAL, "unexpected TFL response".into())),
                                                     }
                                                 }));
                                             }
@@ -2329,7 +2304,7 @@ mod tests {
     use super::*;
 
     use tonic::{metadata::MetadataValue, Code, Request};
-    use zcash_client_backend::proto::service::{compact_tx_streamer_client::CompactTxStreamerClient, Empty};
+    use zcash_client_backend::proto::service::{compact_tx_streamer_client::CompactTxStreamerClient, Empty, FaucetRequest};
 
     type Client = CompactTxStreamerClient<tonic::transport::Channel>;
 
@@ -2354,7 +2329,7 @@ mod tests {
         }
     }
 
-    /// A server on loopback whose faucet always pays 42, with no mempool, over an empty state.
+    /// A server on loopback with no mempool and no TFL service, over an empty state.
     /// Unless `loopback_trusted`, its loopback callers are treated as other hosts.
     async fn serve(loopback_trusted: bool) -> Server {
         let network = Network::new_default_testnet();
@@ -2367,10 +2342,8 @@ mod tests {
         );
         let tfl: TflSvc = tower::buffer::Buffer::new(
             BoxService::new(tower::service_fn(|request: TFLServiceRequest| async move {
-                match request {
-                    TFLServiceRequest::Faucet(_) => Ok(TFLServiceResponse::Faucet(Ok(42))),
-                    _ => Err(TFLServiceError::NotImplemented),
-                }
+                let _ = request;
+                Err::<TFLServiceResponse, _>(TFLServiceError::NotImplemented)
             })),
             8,
         );
@@ -2454,8 +2427,9 @@ mod tests {
         assert_eq!(prefix("::ffff:192.0.2.7"), prefix("192.0.9.9"));
     }
 
-    /// Every caller, from this host or another, is answered on every method, the faucet included,
-    /// whatever `authorization` header it sends or omits.
+    /// Every caller, from this host or another, is answered, whatever `authorization` header it
+    /// sends or omits: a served method with its answer, the faucet (no longer served by the
+    /// node) with Unimplemented.
     #[tokio::test(flavor = "multi_thread")]
     async fn fuzz_every_caller_is_answered_whatever_it_sends() {
         let remote_server = serve(false).await;
@@ -2482,7 +2456,7 @@ mod tests {
                 }
                 _ => {
                     let paid = caller.clone().request_faucet_donation(with_header(faucet(), &header)).await;
-                    assert_eq!(paid.unwrap_or_else(|e| panic!("case {case}: {e:?}")).into_inner().amount, 42, "case {case}");
+                    assert_eq!(paid.err().map(|e| e.code()), Some(Code::Unimplemented), "case {case}");
                 }
             }
         }

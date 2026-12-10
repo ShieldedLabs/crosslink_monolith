@@ -1,6 +1,6 @@
 # `nix flake check` checks.
 #
-# Every package is also a check, so `nix flake check` builds the GUI binary
+# Every package is also a check, so `nix flake check` builds the node binary
 # and the book in addition to the lint/format checks below.
 { ... }: {
   perSystem =

@@ -294,7 +294,7 @@ fn spawn_peer(
     let (tx, mut rx) = mpsc::unbounded_channel::<Vec<u8>>();
     let authorized = shared.control_keys.iter().any(|allowed| *allowed == key);
     rt.spawn(async move {
-        let mut viz = VizResponder::new(shared.handle.clone(), shared.handle.params, false);
+        let mut viz = VizResponder::new(shared.handle.clone(), shared.handle.params);
         let mut answered: VecDeque<(u64, Vec<u8>)> = VecDeque::new();
         while let Some(data) = rx.recv().await {
             let request: ToNode = match crosslink_link::decode(&data) {
@@ -432,7 +432,6 @@ pub fn finalizer_pub_key(key: &ed25519_zebra::SigningKey) -> zcash_primitives::b
 /// Turns the internal miner on or off.
 pub fn set_mining(on: bool) {
     MINING_ENABLED.store(on, Ordering::Relaxed);
-    *wallet::GUI_ENABLE_MINE.lock().unwrap() = on;
 }
 
 /// The default STP listen address: loopback, or every interface when lightwallet_server is

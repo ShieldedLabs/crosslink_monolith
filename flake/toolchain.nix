@@ -4,11 +4,11 @@
 # dummy-source generation for `buildDepsOnly`, and its post-build
 # `cargo metadata` install step, both look for `Cargo.toml`/`Cargo.lock`
 # right at `${src}`, with no way to point them at a nested manifest). So
-# `crateSrc` here is rooted at `zebra-crosslink/` itself. But the GUI
-# on sibling directories (`zebra-gui`, `wallet`, `clay-rs`, `librustzcash`,
+# `crateSrc` here is rooted at `zebra-crosslink/` itself. But zebrad depends
+# on sibling directories (`wallet`, `crosslink-link`, `librustzcash`,
 # `tenderlink`) that live *outside* that workspace. `postUnpack`
 # copies those into place next to the unpacked source before cargo ever
-# runs, so `../zebra-gui` etc. resolve exactly as they do in the working
+# runs, so `../wallet` etc. resolve exactly as they do in the working
 # tree.
 #
 # This module publishes `pkgs`, `craneLib`, `crateSrc`, and
@@ -18,10 +18,8 @@
 #
 # NB: we deliberately don't use `craneLib.buildDepsOnly` to pre-warm a
 # shared dependency cache. Its dummy-source generation only stubs out
-# crates *inside* `crateSrc` (the `zebra-crosslink` workspace) - the real
-# `zebra-gui` sibling (copied in unstubbed, see below) depends on the
-# now-stubbed `wallet` workspace member and fails to compile against its
-# empty placeholder API. Every package/check below simply builds against
+# crates *inside* `crateSrc` (the `zebra-crosslink` workspace), while the
+# siblings (copied in unstubbed, see below) are built for real against them. Every package/check below simply builds against
 # the real source instead.
 { inputs, ... }: {
   perSystem =
@@ -51,9 +49,8 @@
       # Sibling directories `zebra-crosslink`'s path-dependencies reach via
       # `../`, copied into place next to the unpacked workspace source.
       siblingSrcs = {
-        "zebra-gui" = ../zebra-gui;
         "wallet" = ../wallet;
-        "clay-rs" = ../clay-rs;
+        "crosslink-link" = ../crosslink-link;
         "librustzcash" = ../librustzcash;
         "tenderlink" = ../tenderlink;
       };
@@ -79,8 +76,7 @@
       '';
 
       # Native libraries needed to *build* zebrad: rocksdb/protobuf for the
-      # node. (The GUI links against nothing: softer_gui speaks X11/Wayland
-      # over their sockets and dlopens ALSA.)
+      # node. zebrad is headless; the GUI lives in the wallet app.
       crateCommonArgs = {
         src = crateSrc;
         strictDeps = true;
@@ -98,15 +94,6 @@
           [
             llvmPackages.libclang
             rocksdb
-          ]
-          ++ lib.optionals stdenv.hostPlatform.isLinux [
-            libGL
-            libxkbcommon
-            libx11
-            libxcb
-            libxi
-            libxcursor
-            libxrandr
           ];
 
         LIBCLANG_PATH = "${pkgs.llvmPackages.libclang.lib}/lib";

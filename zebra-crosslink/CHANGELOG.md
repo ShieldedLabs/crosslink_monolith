@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 
 ### Breaking Changes
 
+- zebrad is a headless full node: the visualizer window, the built-in wallet, the node's `wallet_*`
+  JSON-RPCs (`get_wallet_ufvk`, `wallet_staking_action`, `wallet_staking_positions`,
+  `wallet_spendable_funds`, `wallet_basic_send`, `wallet_merge_notes`), `request_faucet_donation`
+  and the lightwalletd `RequestFaucetDonation` call are gone; the wallet app provides them.
+  `--headless` and `crosslink.disable_the_headless_wallet` are accepted and ignored. Wallets reach
+  the node over lightwalletd gRPC and its new STP endpoint (`crosslink.stp_listen_addr`,
+  `crosslink.stp_seed`, `crosslink.stp_control_keys`), whose address zebrad prints at startup.
 - The finalizer key is now derived from all 256 bits of `secret.seed`, so every finalizer gets a
   new key and address; merge only for a new Nightly or Featurenet chain. The
   `crosslink.explicit_bft_key_seed` config option is replaced by `crosslink.explicit_bft_key_secret`,

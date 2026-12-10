@@ -362,51 +362,16 @@ impl StartCmd {
         false
     }
 
-    async fn ask_gui_for_seed(config: &ZebradConfig, gui: &Arc<std::sync::Mutex<wallet::WalletState>>) -> Result<(), Report> {
-        let mut error = String::new();
-        loop {
-            let mut rx = gui.lock().unwrap().request_seed(std::mem::take(&mut error));
-            let entropy = rx.recv().await.ok_or_else(|| eyre!("Wallet setup cancelled"))?;
-            match crate::seed::create(config, &entropy) {
-                Ok(()) => {
-                    gui.lock().unwrap().seed_setup = wallet::SeedSetup::Inactive;
-                    return Ok(());
-                }
-                Err(e) if crate::seed::is_new(config).unwrap_or(false) => {
-                    error = format!("Could not save secret.seed: {e:#}");
-                }
-                Err(e) => return Err(e),
-            }
-        }
-    }
-
     async fn start(&self) -> Result<(), Report> {
 
         let config = APPLICATION.config();
-        // Keep the GUI wallet on this runtime as well: an independent wallet
-        // must not keep calling services on a runtime already being torn down.
-        let gui = zebra_crosslink::viz2::gui_wallet_state();
-        if let Some(gui) = gui.as_ref() {
-            if crate::seed::is_new(&config)? {
-                tokio::select! {
-                    _ = zebra_chain::shutdown::shutdown_requested() => return Ok(()),
-                    result = Self::ask_gui_for_seed(&config, gui) => result?,
-                }
-            }
-        }
-        // Resolve migration/errors before starting the wallet, network or database. The
+        // Resolve migration/errors before starting the network or database. The
         // handle keeps this identity locked until the node has finished shutting down.
         let seed = crate::seed::load(&config)?;
         let global_seed = seed.bytes;
-        *wallet::GLOBAL_SEED.lock().unwrap() = Some(global_seed);
-        let wallet_task_handle = if let Some(wallet_state) = gui {
-            Some(tokio::spawn(zebra_crosslink::wallet::wallet_main(wallet_state)))
-        } else if !config.crosslink.disable_the_headless_wallet {
-            let wallet_state = Arc::new(std::sync::Mutex::new(wallet::WalletState::new()));
-            Some(tokio::spawn(zebra_crosslink::wallet::wallet_main(wallet_state)))
-        } else {
-            None
-        };
+        if config.crosslink.disable_the_headless_wallet {
+            info!("crosslink.disable_the_headless_wallet is ignored: zebrad runs no wallet");
+        }
         zebra_crosslink::stp_service::set_mining(config.mining.internal_miner);
 
         let is_regtest = config.network.network.is_regtest();
@@ -457,8 +422,8 @@ impl StartCmd {
                     miner_address: Some(config.mining.miner_address.clone().unwrap_or_else(||{
                         #[allow(unused_imports)] // trait method; rustc reports it unused in the lib target
                         use zcash_address::ToAddress;
-                        let t_addr = wallet::default_p2pkh_from_entropy(&config.network.network, &global_seed).expect("unable to initialize miner");
-                        info!("Miner address unspecified. Mining to {}", wallet::string_from_t_addr(&config.network.network, t_addr));
+                        let t_addr = zebra_crosslink::wallet::default_p2pkh_from_entropy(&config.network.network, &global_seed).expect("unable to initialize miner");
+                        info!("Miner address unspecified. Mining to {}", zebra_crosslink::wallet::string_from_t_addr(&config.network.network, t_addr));
                         t_addr.to_zcash_address(config.network.network.kind().into())
                     })),
                     // TODO: extra_coinbase_data
@@ -746,12 +711,9 @@ impl StartCmd {
 
             // The finalizer identity: derived from the node seed unless the config names a secret.
             let bft_key_secret = config.crosslink.bft_key_secret().unwrap_or(global_seed);
-            let (bft_signing_key, bft_public_key) = wallet::bft::finalizer_key_from_node_secret(&bft_key_secret);
-            *wallet::TENDERLINK_PUBLIC_KEY.lock().unwrap() = bft_public_key;
-            let finalizer_address = wallet::bft::FinalizerAddress::create(&bft_signing_key);
+            let (bft_signing_key, _) = zcash_primitives::bft::finalizer_key_from_node_secret(&bft_key_secret);
+            let finalizer_address = zcash_primitives::bft::FinalizerAddress::create(&bft_signing_key);
             info!("finalizer address: {}", finalizer_address.encode());
-            *wallet::TENDERLINK_ADDRESS.lock().unwrap() = Some(finalizer_address);
-            *wallet::TENDERLINK_SIGNING_KEY.lock().unwrap() = Some(bft_signing_key.clone());
             stp_finalizer_key = Some(bft_signing_key.clone());
             let public_address = config.crosslink.public_address.clone().unwrap_or_else(|| {
                 use rand::RngCore;
@@ -1097,11 +1059,10 @@ impl StartCmd {
 
         // Lightwalletd gRPC server, served straight from the read state
         // service and mempool. This is lightwallet_server; it takes over the
-        // legacy port, and the wallet connects to it unchanged.
+        // legacy port, and wallets connect to it unchanged.
         let lightwalletd_thread_handle = {
             let listen = Self::lightwallet_server_listen(&config).map_err(|err| eyre!(err))?;
             let lwd_port = listen.grpc.port();
-            let lwd_ready_port = listen.ready_port;
             let lwd_ctx = crate::lightwalletd::Ctx {
                 rt: tokio::runtime::Handle::current(),
                 read_state: read_only_state_service.clone(),
@@ -1112,8 +1073,6 @@ impl StartCmd {
                 network: config.network.network.clone(),
             };
             let thread = crate::lightwalletd::lightwalletd_spawn(lwd_ctx, listen);
-            *zebra_crosslink::wallet::wallet_main_lightwalletd_port.lock().unwrap() = lwd_port;
-            *zebra_crosslink::wallet::wallet_main_lightwalletd_ready_port.lock().unwrap() = lwd_ready_port;
             (thread, lwd_port)
         };
         let (lightwalletd_thread_handle, lwd_port) = lightwalletd_thread_handle;
@@ -1243,12 +1202,6 @@ impl StartCmd {
         zebra_chain::shutdown::set_shutting_down();
         info!("exiting Zebra: stopping new work and draining in-flight writes");
 
-        if let Some(wallet_task_handle) = wallet_task_handle {
-            // Abort is observed only when the task yields, never during a
-            // synchronous write. Await cancellation before closing services.
-            wallet_task_handle.abort();
-            let _ = wallet_task_handle.await;
-        }
         tokio::task::spawn_blocking(move || stp_service.stop())
             .await.expect("STP service join task panicked");
         tokio::task::spawn_blocking(move || lightwalletd_thread_handle.join())
@@ -1270,7 +1223,6 @@ impl StartCmd {
         if !tfl_service_task_handle.is_finished() {
             let _ = tfl_service_task_handle.await;
         }
-        zebra_crosslink::viz2::finish_service().await;
         progress_task_handle.abort();
         end_of_support_task_handle.abort();
         miner_task_handle.abort();
@@ -1435,48 +1387,6 @@ mod tests {
         config.state.ephemeral = true;
         config.crosslink.seed_file = Some(root.join("identity/secret.seed"));
         config
-    }
-
-    fn answer_gui(gui: &std::sync::Mutex<wallet::WalletState>, entropy: [u8; 32]) {
-        if let wallet::SeedSetup::Waiting { reply, .. } = &gui.lock().unwrap().seed_setup {
-            reply.try_send(entropy).unwrap();
-        } else { panic!("first startup must wait for setup"); }
-    }
-
-    #[tokio::test]
-    async fn first_launch_persists_only_the_selected_entropy() {
-        let root = tempfile::tempdir().unwrap();
-        let config = seed_config(root.path());
-        let path = config.crosslink.seed_file.clone().unwrap();
-        let gui = std::sync::Arc::new(std::sync::Mutex::new(wallet::WalletState::new()));
-        assert!(crate::seed::is_new(&config).unwrap());
-        let ask = StartCmd::ask_gui_for_seed(&config, &gui);
-        tokio::pin!(ask);
-        assert!(futures::poll!(&mut ask).is_pending());
-        assert!(!path.exists());
-        let selected = std::array::from_fn(|i| i as u8);
-        answer_gui(&gui, selected);
-        ask.await.unwrap();
-        assert!(matches!(gui.lock().unwrap().seed_setup, wallet::SeedSetup::Inactive));
-        assert!(!crate::seed::is_new(&config).unwrap());
-        assert_eq!(crate::seed::load(&config).unwrap().bytes, selected);
-    }
-
-    #[tokio::test]
-    async fn first_launch_never_overwrites_another_wallet() {
-        let root = tempfile::tempdir().unwrap();
-        let config = seed_config(root.path());
-        let gui = std::sync::Arc::new(std::sync::Mutex::new(wallet::WalletState::new()));
-        let ask = StartCmd::ask_gui_for_seed(&config, &gui);
-        tokio::pin!(ask);
-        assert!(futures::poll!(&mut ask).is_pending());
-        crate::seed::create(&config, &[9; 32]).unwrap();
-        answer_gui(&gui, [7; 32]);
-        assert!(ask.await.is_err());
-        let loaded = crate::seed::load(&config).unwrap().bytes;
-        assert_eq!(loaded, [9; 32]);
-        let phrase = wallet::phrase_from_entropy(&loaded).to_string();
-        assert_eq!(wallet::entropy_from_phrase(&phrase), Ok(loaded));
     }
 
     /// v20 shipped loading the migrated seed, then looking for one in the old cache place and

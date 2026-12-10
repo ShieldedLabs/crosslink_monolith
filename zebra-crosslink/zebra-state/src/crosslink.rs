@@ -4,8 +4,7 @@ use std::fmt;
 
 use zebra_chain::block::Height as BlockHeight;
 
-pub use zcash_primitives::bft::{FinalizerRecencyStatus, TFLRecencyStatus, ScanBond, ScanInfo, WalletSendReply, WalletSpendableFunds, WalletStakingActionReply, WalletStakingPositions};
-use zcash_primitives::transaction::StakingActionRequest;
+pub use zcash_primitives::bft::{FinalizerRecencyStatus, TFLRecencyStatus, ScanBond, ScanInfo};
 
 /// The finality status of a block
 #[derive(Debug, PartialEq, Eq, Clone, serde::Serialize, serde::Deserialize)]
@@ -29,22 +28,8 @@ pub enum TFLBlockFinality {
 /// These map one to one to the variants of the same name in [`TFLServiceResponse`].
 #[derive(Clone, Debug)]
 pub enum TFLServiceRequest {
-    /// faucet
-    Faucet(String),
     /// For crosslink testnet 1
     TotalIssuanceFromKey(Vec<zcash_keys::keys::UnifiedFullViewingKey>, BlockHeight, BlockHeight),
-    /// Get UFVK for wallet
-    WalletUfvk,
-    /// Send staking action from wallet
-    WalletStakingAction(StakingActionRequest),
-    /// Query wallet staking positions grouped by finalizer
-    WalletStakingPositions,
-    /// Query what the wallet can spend now, and its own address
-    WalletSpendableFunds,
-    /// Send a basic shielded value transfer from the wallet: (value in zatoshis, unified address)
-    WalletBasicSend(u64, String),
-    /// Explicitly consolidate eligible shielded notes into one self-owned note, paying a fee.
-    WalletMergeNotes,
     /// Write the best chain from genesis to a height (the best tip if `None`) to a chain prefix
     /// file in this node's export directory, with the TFCs `bft` selects.
     ExportChainPrefix {
@@ -60,22 +45,8 @@ pub enum TFLServiceRequest {
 /// These map one to one to the variants of the same name in [`TFLServiceRequest`].
 #[derive(Debug)]
 pub enum TFLServiceResponse {
-    /// Faucet
-    Faucet(Result<u64, String>),
     /// Response to [`ReadRequest::TotalIssuanceFromKey`]
     TotalIssuanceFromKey(Result<Vec<ScanInfo>, String>),
-    /// Get UFVK for wallet
-    WalletUfvk(Option<String>),
-    /// Send staking action from wallet
-    WalletStakingAction(Result<WalletStakingActionReply, String>),
-    /// Query wallet staking positions grouped by finalizer
-    WalletStakingPositions(WalletStakingPositions),
-    /// Query what the wallet can spend now; `None` until the wallet's first sync pass completes
-    WalletSpendableFunds(Option<WalletSpendableFunds>),
-    /// Send a basic shielded value transfer from the wallet
-    WalletBasicSend(Result<WalletSendReply, String>),
-    /// Transaction id of a submitted consolidation, or why it could not be built/submitted.
-    WalletMergeNotes(Result<String, String>),
     /// What was written for [`TFLServiceRequest::ExportChainPrefix`], or why nothing was
     ExportChainPrefix(Result<ChainPrefixExport, String>),
 }

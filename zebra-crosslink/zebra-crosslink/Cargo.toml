@@ -42,7 +42,6 @@ tenderlink = { workspace = true }
 # The node's STP endpoint for wallets (discovery, visualizer, control).
 crosslink-link = { path = "../../crosslink-link" }
 shielded_transport_pigeon = "6.0"
-zebra-gui = { workspace = true, features = ["audio"] }
 
 [dev-dependencies]
 # The wallet RPC fuzz test seeds its generator from CROSSLINK_FUZZ_SEED.

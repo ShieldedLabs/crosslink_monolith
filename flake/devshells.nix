@@ -7,7 +7,7 @@
 # $ nix develop --command cargo build --manifest-path ./zebra-crosslink/Cargo.toml
 # ```
 #
-# builds against the working tree (siblings like `../zebra-gui` resolve in
+# builds against the working tree (siblings like `../wallet` resolve in
 # place, no copying needed).
 { ... }: {
   perSystem =

@@ -382,14 +382,12 @@ where
     let mut parameters =
         GetBlockTemplateParameters::new(Template, None, vec![LongPoll, CoinbaseTxn], None, None);
 
-    // Default to off: never mine until we've actually confirmed the toggle is on.
-    let mut cached_is_mining = false;
+    // The mining switch (`stp_service::MINING_ENABLED`), read on every lap.
+    let mut cached_is_mining;
 
     // Shut down the task when all the template receivers are dropped, or Zebra shuts down.
     while !template_sender.is_closed() && !is_shutting_down() {
-        if let Ok(is_mining) = zebra_crosslink::wallet::GUI_ENABLE_MINE.try_lock() {
-            cached_is_mining = *is_mining;
-        }
+        cached_is_mining = zebra_crosslink::stp_service::MINING_ENABLED.load(std::sync::atomic::Ordering::Relaxed);
         if !cached_is_mining {
             // Drop the current template so the solver threads stop mining the last one.
             if template_sender.borrow().is_some() {

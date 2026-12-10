@@ -1,7 +1,9 @@
 //! Connects to a node's STP endpoint as a wallet would: Hello, Discover, one visualizer
 //! response and a control call (FinalizerPubKey), resending unanswered requests.
 //!
-//! cargo run -p zebra-crosslink --example stp_probe -- '<node STP address>' [client seed text]
+//! cargo run -p zebra-crosslink --example stp_probe -- '<node STP address>' [client seed text] [mine|nomine]
+//!
+//! `mine`/`nomine` also sends a SetMining control call.
 //!
 //! The client's STP address is printed first, for the node's `crosslink.stp_control_keys`.
 
@@ -17,6 +19,12 @@ fn main() {
     let node = args.next().expect("usage: stp_probe '<node STP address>' [client seed text]");
     let node = STPAddress::parse(&node).expect("not an STP address");
     let seed = args.next().unwrap_or_else(|| format!("stp_probe {:?}", Instant::now()));
+    let set_mining = match args.next().as_deref() {
+        Some("mine") => Some(true),
+        Some("nomine") => Some(false),
+        None => None,
+        Some(other) => panic!("unknown argument {other:?}"),
+    };
     let keypair = zebra_crosslink::stp_service::identity_from_text(&seed);
 
     let (mut pump, mut endpoint) = new_pump_with_options(
@@ -60,6 +68,9 @@ fn main() {
         (3, ClientMsg::Viz(viz)),
         (4, ClientMsg::Control(ControlCmd::FinalizerPubKey)),
     ]);
+    if let Some(on) = set_mining {
+        outstanding.insert(5, ClientMsg::Control(ControlCmd::SetMining(on)));
+    }
     let mut last_send = Instant::now() - Duration::from_secs(10);
     while !outstanding.is_empty() {
         assert!(Instant::now() < deadline, "unanswered: {:?}", outstanding.keys());

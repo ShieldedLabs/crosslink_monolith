@@ -38,14 +38,6 @@ pub static TEST_READ_OPTIONS: Mutex<test_format::ReadOptions> = Mutex::new(test_
 pub static TEST_INSTRS: Mutex<Vec<test_format::TFInstr>> = Mutex::new(Vec::new());
 pub static TEST_SHUTDOWN_FN: Mutex<fn()> = Mutex::new(|| ());
 pub static TEST_NAME: Mutex<&'static str> = Mutex::new("‰‰TEST_NAME_NOT_SET‰‰");
-/// Whether this process has the visualizer window. Decided once, by `viz2::run_node`, before the
-/// node starts, and never changed after: every binary carries the GUI, and whether it shows
-/// depends on `--headless` and on there being a display to open a window on.
-pub static GUI_ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-/// See `GUI_ACTIVE`.
-pub fn gui_active() -> bool {
-    GUI_ACTIVE.load(std::sync::atomic::Ordering::SeqCst)
-}
 /// The last check the running instruction made: (condition, message). Read after each
 /// instruction for its timing row and outcome.
 pub static TEST_LAST_CHECK: Mutex<Option<(bool, String)>> = Mutex::new(None);
@@ -192,10 +184,10 @@ pub mod config {
         /// Ignored (a warning is logged if set). BFT runs over the node's own connections, on its
         /// key and port, seeded from `state.network_initial_peers`. Kept so older configs load.
         pub bft_peers: Vec<String>,
-        /// Disable the headless wallet.
+        /// Ignored: zebrad no longer runs a wallet (the wallet app does). Kept so older configs
+        /// load.
         pub disable_the_headless_wallet: bool,
-        /// Serve lightwallet_server to other hosts: every caller may use every method, the faucet
-        /// included. Unless `lightwallet_server_listen_addr` is set, it listens on every interface
+        /// Serve lightwallet_server to other hosts: every caller may use every method. Unless `lightwallet_server_listen_addr` is set, it listens on every interface
         /// (`[::]` on the default port) instead of loopback only. Off by default, and a
         /// `lightwallet_server_listen_addr` other hosts can reach is refused without it.
         pub public_lightwallet_server: bool,
@@ -467,10 +459,7 @@ pub fn run_tfl_test(internal_handle: TFLServiceHandle) {
             eprintln!("\n\nInstruction sequence:");
             dump_test_instrs();
 
-            // With a window, a failed test stays on screen to be looked at.
-            if !gui_active() {
-                std::process::abort();
-            }
+            std::process::abort();
         }
     }));
 
@@ -481,19 +470,6 @@ async fn tfl_service_main_loop(internal_handle: TFLServiceHandle) -> Result<(), 
     let call = internal_handle.call.clone();
     let config = internal_handle.config.clone();
     let params = internal_handle.params;
-
-    if gui_active() {
-        let rt = tokio::runtime::Handle::current();
-        let viz_tfl_handle = internal_handle.clone();
-        let task = tokio::task::spawn_blocking(move || {
-            rt.block_on(viz2::service_viz_requests(viz_tfl_handle, params))
-        });
-        *viz2::VIZ_SERVICE_TASK.lock().unwrap() = Some(task);
-
-        *wallet::RECENCY_REQUEST.lock().unwrap() = Some(wallet::RecencyRequestClosure(Arc::new(move || {
-            serde_json::to_string_pretty(&zebra_state::new_network::bft::bft_recency_status()).ok()
-        })));
-    }
 
     if *TEST_MODE.lock().unwrap() {
         run_tfl_test(internal_handle.clone());
@@ -723,16 +699,6 @@ async fn total_issuance_from_key(
     Ok(scan_infos)
 }
 
-/// Whether this node runs a wallet loop to take the requests the wallet RPCs stage: the GUI
-/// wallet, or the headless one unless `crosslink.disable_the_headless_wallet` is set. This is the
-/// choice `zebrad start` makes when it starts the wallet.
-fn runs_a_wallet_loop(config: &config::Config) -> bool {
-    viz2::gui_wallet_state().is_some() || !config.disable_the_headless_wallet
-}
-
-const NO_WALLET_LOOP: &str =
-    "this node runs no wallet (crosslink.disable_the_headless_wallet is set), so it cannot build the transaction";
-
 async fn tfl_service_incoming_request(
     internal_handle: TFLServiceHandle,
     request: TFLServiceRequest,
@@ -743,107 +709,12 @@ async fn tfl_service_incoming_request(
 
     #[allow(unreachable_patterns)]
     match request {
-        // wallet
-        TFLServiceRequest::Faucet(request) => {
-            Ok(TFLServiceResponse::Faucet({
-                let closure = wallet::FAUCET_REQUEST.lock().unwrap();
-                if let Some(closure) = closure.as_ref() {
-                    (closure.0)(request)
-                } else {
-                    Err("No faucet available".to_owned())
-                }
-            }))
-        }
-
-        TFLServiceRequest::WalletStakingAction(_) if !runs_a_wallet_loop(&internal_handle.config) => {
-            Ok(TFLServiceResponse::WalletStakingAction(Err(NO_WALLET_LOOP.to_string())))
-        }
-        TFLServiceRequest::WalletStakingAction(request) => Ok(TFLServiceResponse::WalletStakingAction({
-            let rx = {
-                let mut lock = wallet::STAKING_STAGE.lock().unwrap();
-                match &*lock {
-                    Some((_, tx)) if !tx.is_closed() => return Err(zebra_state::crosslink::TFLServiceError::Misc("Another stake in progress, please try again soon".to_string())),
-
-                    // Free, or held by a request whose caller has gone (an RPC client that timed
-                    // out) before the wallet took it. That request is dropped unsent.
-                    _ => {
-                        let (tx, rx) = tokio::sync::oneshot::channel();
-                        *lock = Some((request, tx));
-                        rx
-                    }
-                }
-            };
-
-            match rx.await {
-                Ok(result) => result,
-                Err(err) => return Err(zebra_state::crosslink::TFLServiceError::Misc(format!("{err}"))),
-            }
-        })),
-
-        // As with staking, only the wallet can fund and build the transaction, so the request is
-        // staged for the wallet loop and we wait on the channel it answers with.
-        TFLServiceRequest::WalletBasicSend(..) if !runs_a_wallet_loop(&internal_handle.config) => {
-            Ok(TFLServiceResponse::WalletBasicSend(Err(NO_WALLET_LOOP.to_string())))
-        }
-        TFLServiceRequest::WalletBasicSend(value_zats, address) => Ok(TFLServiceResponse::WalletBasicSend({
-            let rx = {
-                let mut lock = wallet::BASIC_SEND_STAGE.lock().unwrap();
-                match &*lock {
-                    Some((_, _, tx)) if !tx.is_closed() => {
-                        return Err(TFLServiceError::Misc(
-                            "Another send in progress, please try again soon".to_string(),
-                        ))
-                    }
-                    // As with staking, a request whose caller has gone doesn't hold the stage.
-                    _ => {
-                        let (tx, rx) = tokio::sync::oneshot::channel();
-                        *lock = Some((value_zats, address, tx));
-                        rx
-                    }
-                }
-            };
-
-            match rx.await {
-                Ok(result) => result,
-                Err(err) => return Err(TFLServiceError::Misc(format!("{err}"))),
-            }
-        })),
-
-        TFLServiceRequest::WalletStakingPositions => Ok(TFLServiceResponse::WalletStakingPositions(wallet::STAKING_POSITIONS.lock().unwrap().clone())),
-
-        TFLServiceRequest::WalletSpendableFunds => Ok(TFLServiceResponse::WalletSpendableFunds(wallet::SPENDABLE_FUNDS.lock().unwrap().clone())),
-
-        TFLServiceRequest::WalletMergeNotes if !runs_a_wallet_loop(&internal_handle.config) => {
-            Ok(TFLServiceResponse::WalletMergeNotes(Err(NO_WALLET_LOOP.to_string())))
-        }
-        TFLServiceRequest::WalletMergeNotes => Ok(TFLServiceResponse::WalletMergeNotes({
-            let rx = {
-                let mut lock = wallet::MERGE_NOTES_STAGE.lock().unwrap();
-                match &*lock {
-                    Some(tx) if !tx.is_closed() => {
-                        return Err(TFLServiceError::Misc("Another merge in progress, please try again soon".to_string()))
-                    }
-                    _ => {
-                        let (tx, rx) = tokio::sync::oneshot::channel();
-                        *lock = Some(tx);
-                        rx
-                    }
-                }
-            };
-            match rx.await {
-                Ok(result) => result,
-                Err(err) => return Err(TFLServiceError::Misc(format!("{err}"))),
-            }
-        })),
-
         // workshop - mining & staking via PoW
         TFLServiceRequest::TotalIssuanceFromKey(ufvk_str, first_height, last_height) => {
             Ok(TFLServiceResponse::TotalIssuanceFromKey({
                 total_issuance_from_key(internal_handle.clone(), ufvk_str, first_height, last_height).await
             }))
         }
-
-        TFLServiceRequest::WalletUfvk => Ok(TFLServiceResponse::WalletUfvk(wallet::USER_UFVK_STRING.lock().unwrap().clone())),
 
         TFLServiceRequest::ExportChainPrefix { max_height, bft } => Ok(TFLServiceResponse::ExportChainPrefix(
             chain_prefix::export_from_node(&internal_handle, max_height, bft).await,
@@ -1017,253 +888,4 @@ async fn _tfl_dump_block_sequence(
 ) {
     let blocks = tfl_block_sequence(call, anchor, hi_height, lo_height, max_len).await;
     tfl_dump_blocks(&blocks[..]);
-}
-
-#[cfg(test)]
-mod wallet_rpc_tests {
-    use super::*;
-    use crate::service::{
-        BlockFromTemplateProcedure, InboundWireProcedure, MempoolServiceProcedure,
-        ReadStateServiceProcedure, StateServiceProcedure,
-    };
-    use rand::{Rng, RngCore, SeedableRng};
-    use zcash_primitives::transaction::StakingActionRequest;
-
-    type Answer = Result<TFLServiceResponse, TFLServiceError>;
-
-    fn handle(disable_the_headless_wallet: bool) -> TFLServiceHandle {
-        let state: StateServiceProcedure = Arc::new(|_| Box::pin(async { Err("unused".into()) }));
-        let read_state: ReadStateServiceProcedure = Arc::new(|_| Box::pin(async { Err("unused".into()) }));
-        let mempool: MempoolServiceProcedure = Arc::new(|_| Box::pin(async { Err("unused".into()) }));
-        let inbound_wire: InboundWireProcedure = Arc::new(|_, _| Box::pin(async { Err("unused".into()) }));
-        let network = zebra_chain::parameters::Network::new_regtest(Default::default());
-        TFLServiceHandle {
-            internal: Arc::new(TokioMutex::new(TFLServiceInternal {
-                bft_msg_flags: 0,
-                bft_err_flags: 0,
-                our_set_bft_string: None,
-                active_bft_string: None,
-            })),
-            call: TFLServiceCalls {
-                state,
-                read_state,
-                mempool,
-                inbound_wire,
-                block_from_template: Arc::new(std::sync::OnceLock::<BlockFromTemplateProcedure>::new()),
-                rpc_call: Arc::new(std::sync::OnceLock::new()),
-            },
-            config: config::Config { disable_the_headless_wallet, ..Default::default() },
-            params: network.crosslink_parameters(),
-            network,
-        }
-    }
-
-    // Kind 0 is wallet_staking_action and kind 1 is wallet_basic_send. The request's id rides in the
-    // bond key or the amount, so what the wallet takes can be traced back to its caller.
-    fn request(kind: usize, id: u64) -> TFLServiceRequest {
-        if kind == 0 {
-            let mut bond_key = [0u8; 32];
-            bond_key[..8].copy_from_slice(&id.to_le_bytes());
-            TFLServiceRequest::WalletStakingAction(StakingActionRequest::BeginDelegationUnbonding { bond_key: zcash_primitives::bft::BondKey(bond_key) })
-        } else {
-            TFLServiceRequest::WalletBasicSend(id, "utest1notparsedhere".to_string())
-        }
-    }
-
-    // The txid the wallet answers request `id` with, so each answer can be traced to its request.
-    fn txid_for(id: u64) -> zcash_primitives::transaction::TxId {
-        let mut txid = [0u8; 32];
-        txid[..8].copy_from_slice(&id.to_le_bytes());
-        zcash_primitives::transaction::TxId::from_bytes(txid)
-    }
-
-    // The request's id and what answers its caller, as the wallet loop answers it: a stake with
-    // the action's reply, a send with the txid's.
-    type WalletAnswerer = Box<dyn FnOnce(u64) + Send>;
-    fn wallet_take(kind: usize) -> Option<(u64, WalletAnswerer)> {
-        if kind == 0 {
-            wallet::take_staged_staking_action().map(|(request, sender)| match request {
-                StakingActionRequest::BeginDelegationUnbonding { bond_key } => {
-                    let answer: WalletAnswerer = Box::new(move |id| {
-                        let _ = sender.send(Ok(zebra_state::crosslink::WalletStakingActionReply {
-                            txid: txid_for(id),
-                            kind: Some(zcash_primitives::transaction::StakingActionKind::BeginDelegationUnbonding),
-                            bond_key: Some(bond_key),
-                        }));
-                    });
-                    (u64::from_le_bytes(bond_key.0[..8].try_into().unwrap()), answer)
-                }
-                other => panic!("the wallet took a request no caller made: {other:?}"),
-            })
-        } else {
-            wallet::take_staged_basic_send().map(|(value_zats, _, sender)| {
-                let answer: WalletAnswerer = Box::new(move |id| {
-                    let _ = sender.send(Ok(zebra_state::crosslink::WalletSendReply { txid: txid_for(id) }));
-                });
-                (value_zats, answer)
-            })
-        }
-    }
-
-    // What the RPC answered, if it has: Ok(the txid the wallet answered with, or its error) or
-    // Err(the refusal).
-    fn wallet_answer(kind: usize, answer: Answer) -> Result<Result<zcash_primitives::transaction::TxId, String>, String> {
-        match (kind, answer) {
-            (0, Ok(TFLServiceResponse::WalletStakingAction(result))) => Ok(result.map(|reply| reply.txid)),
-            (1, Ok(TFLServiceResponse::WalletBasicSend(result))) => Ok(result.map(|reply| reply.txid)),
-            (_, Err(TFLServiceError::Misc(msg))) => Err(msg),
-            (kind, other) => panic!("kind {kind} got {other:?}"),
-        }
-    }
-
-    async fn settle() {
-        for _ in 0..8 { tokio::task::yield_now().await; }
-    }
-
-    #[derive(Clone, Copy, PartialEq, Debug)]
-    enum Caller { Waiting, TakenByWallet, GaveUp, Done }
-
-    // The wallet RPCs hand their request to the wallet loop through a one-slot stage per kind, and
-    // wait for its answer. Each case draws whether the node runs a wallet loop, then a random run of
-    // RPC calls of both kinds, callers that give up (an RPC client timing out drops the call), and a
-    // wallet loop that takes staged requests and answers the ones it took, in any order. The handler
-    // under test is the real one, and the wallet takes with the functions its loop uses.
-    //
-    // Without a wallet loop every call is answered at once with an error naming the setting. With
-    // one, a call is refused exactly while another caller of its kind still waits on the stage, a
-    // request whose caller gave up never holds the stage and is never taken by the wallet, the wallet
-    // takes each live request once, and every caller still waiting gets the answer to its own request.
-    //
-    // Every run draws a fresh seed (set CROSSLINK_FUZZ_SEED to replay one).
-    #[tokio::test]
-    async fn wallet_rpcs_stage_one_live_request_per_kind_and_drop_the_ones_whose_caller_gave_up() {
-        // Consolidation uses the same one-live-caller rule as send and stake. Test the real
-        // handler without a wallet, with a competing caller, and after a caller disconnects.
-        wallet::MERGE_NOTES_STAGE.lock().unwrap().take();
-        let disabled = tfl_service_incoming_request(handle(true), TFLServiceRequest::WalletMergeNotes).await;
-        match disabled {
-            Ok(TFLServiceResponse::WalletMergeNotes(Err(reason))) => assert!(reason.contains("disable_the_headless_wallet")),
-            other => panic!("merge without a wallet: {other:?}"),
-        }
-        let h = handle(false);
-        let first = tokio::spawn(tfl_service_incoming_request(h.clone(), TFLServiceRequest::WalletMergeNotes));
-        settle().await;
-        assert!(matches!(tfl_service_incoming_request(h.clone(), TFLServiceRequest::WalletMergeNotes).await,
-            Err(TFLServiceError::Misc(reason)) if reason.contains("in progress")));
-        first.abort();
-        let _ = first.await;
-        assert!(wallet::take_staged_merge_notes().is_none());
-        let live = tokio::spawn(tfl_service_incoming_request(h, TFLServiceRequest::WalletMergeNotes));
-        settle().await;
-        wallet::take_staged_merge_notes().unwrap().send(Ok("merge txid".to_string())).unwrap();
-        match live.await.unwrap() {
-            Ok(TFLServiceResponse::WalletMergeNotes(Ok(txid))) => assert_eq!(txid, "merge txid"),
-            other => panic!("merge response: {other:?}"),
-        }
-
-        let seed: u64 = std::env::var("CROSSLINK_FUZZ_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or_else(|| rand::thread_rng().next_u64());
-        eprintln!("CROSSLINK_FUZZ_SEED={seed}");
-        let mut rng = rand_chacha::ChaCha20Rng::seed_from_u64(seed);
-        let (mut refused, mut replaced, mut skipped, mut answered, mut answered_late, mut no_wallet) = (0, 0, 0, 0, 0, 0);
-        let mut next_id = 1u64;
-
-        for case_i in 0..300 {
-            let runs_wallet = rng.gen_bool(0.8);
-            let handle = handle(!runs_wallet);
-            wallet::STAKING_STAGE.lock().unwrap().take();
-            wallet::BASIC_SEND_STAGE.lock().unwrap().take();
-            let mut callers: Vec<(usize, u64, Caller, tokio::task::JoinHandle<Answer>)> = Vec::new();
-            let mut staged: [Option<u64>; 2] = [None, None];
-            let mut stage_holds_a_gone_caller = [false; 2];
-            let mut taken: Vec<(usize, u64, WalletAnswerer)> = Vec::new();
-            let mut log = Vec::new();
-
-            for _ in 0..rng.gen_range(1..60) {
-                let kind = rng.gen_range(0..2);
-                match rng.gen_range(0..10) {
-                    0..=3 => {
-                        let id = next_id;
-                        next_id += 1;
-                        log.push(format!("call {kind} #{id}"));
-                        let mut task = tokio::spawn(tfl_service_incoming_request(handle.clone(), request(kind, id)));
-                        settle().await;
-                        let case = format!("seed {seed} case {case_i}: {log:?}");
-                        if !runs_wallet {
-                            assert!(task.is_finished(), "{case}: no answer from a node without a wallet loop");
-                            let msg = wallet_answer(kind, (&mut task).await.unwrap()).expect(&case).expect_err(&case);
-                            assert!(msg.contains("disable_the_headless_wallet"), "{case}: {msg}");
-                            no_wallet += 1;
-                            callers.push((kind, id, Caller::Done, task));
-                        } else if staged[kind].is_some() {
-                            assert!(task.is_finished(), "{case}: a call waits while another caller of its kind waits on the stage");
-                            let msg = wallet_answer(kind, (&mut task).await.unwrap()).expect_err(&case);
-                            assert!(msg.contains("in progress"), "{case}: {msg}");
-                            refused += 1;
-                            callers.push((kind, id, Caller::Done, task));
-                        } else {
-                            assert!(!task.is_finished(), "{case}: a call to a free stage was answered before the wallet took it");
-                            if stage_holds_a_gone_caller[kind] { replaced += 1; }
-                            stage_holds_a_gone_caller[kind] = false;
-                            staged[kind] = Some(id);
-                            callers.push((kind, id, Caller::Waiting, task));
-                        }
-                    }
-                    4 | 5 => {
-                        let live: Vec<usize> = (0..callers.len()).filter(|&i| matches!(callers[i].2, Caller::Waiting | Caller::TakenByWallet)).collect();
-                        if live.is_empty() { continue; }
-                        let i = live[rng.gen_range(0..live.len())];
-                        log.push(format!("caller #{} gives up", callers[i].1));
-                        callers[i].3.abort();
-                        settle().await;
-                        if callers[i].2 == Caller::Waiting {
-                            staged[callers[i].0] = None;
-                            stage_holds_a_gone_caller[callers[i].0] = true;
-                        }
-                        callers[i].2 = Caller::GaveUp;
-                    }
-                    6..=7 if runs_wallet => {
-                        log.push(format!("wallet takes {kind}"));
-                        let case = format!("seed {seed} case {case_i}: {log:?}");
-                        let took = wallet_take(kind);
-                        assert_eq!(took.as_ref().map(|t| t.0), staged[kind], "{case}: the wallet took the wrong request");
-                        if stage_holds_a_gone_caller[kind] { skipped += 1; }
-                        stage_holds_a_gone_caller[kind] = false;
-                        if let Some((id, sender)) = took {
-                            staged[kind] = None;
-                            callers.iter_mut().find(|c| c.1 == id).unwrap().2 = Caller::TakenByWallet;
-                            taken.push((kind, id, sender));
-                        }
-                    }
-                    8..=9 if !taken.is_empty() => {
-                        let (kind, id, answer) = taken.swap_remove(rng.gen_range(0..taken.len()));
-                        log.push(format!("wallet answers #{id}"));
-                        answer(id);
-                        settle().await;
-                        let case = format!("seed {seed} case {case_i}: {log:?}");
-                        let caller = callers.iter_mut().find(|c| c.1 == id).unwrap();
-                        if caller.2 == Caller::TakenByWallet {
-                            assert!(caller.3.is_finished(), "{case}: the caller did not get the wallet's answer");
-                            let answer = wallet_answer(kind, (&mut caller.3).await.unwrap()).expect(&case);
-                            assert_eq!(answer, Ok(txid_for(id)), "{case}");
-                            if staged[kind].is_some() { answered_late += 1; }
-                            caller.2 = Caller::Done;
-                            answered += 1;
-                        }
-                    }
-                    _ => {}
-                }
-                let case = format!("seed {seed} case {case_i}: {log:?}");
-                for c in &callers {
-                    if matches!(c.2, Caller::Waiting | Caller::TakenByWallet) {
-                        assert!(!c.3.is_finished(), "{case}: caller #{} got an answer before the wallet gave one", c.1);
-                    }
-                }
-            }
-            for c in &callers { c.3.abort(); }
-        }
-        wallet::STAKING_STAGE.lock().unwrap().take();
-        wallet::BASIC_SEND_STAGE.lock().unwrap().take();
-        eprintln!("refused {refused}, replaced a gone caller {replaced}, wallet skipped a gone caller {skipped}, answered {answered} ({answered_late} while the next waited), no wallet {no_wallet}");
-        assert!(refused > 100 && replaced > 50 && skipped > 50 && answered > 100 && answered_late > 20 && no_wallet > 100, "seed {seed}: too few cases reached every path");
-    }
 }

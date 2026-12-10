@@ -1,5 +1,5 @@
 
-use zebra_gui::{
+use crosslink_link::{
     TFCInspection, BftPowHeaderInspection, BlockId, BlockInspection, PowBlockInspection,
     TxInspection,
 };
@@ -7,77 +7,7 @@ use zebra_chain::value_balance::ValueBalance;
 use std::cmp::max;
 
 use crate::*;
-use wallet::bft::{BftHeight64, BlockHeight64};
-
-/// Run the node with the visualizer window when there is a display for one, and as a plain CLI
-/// node when there is not.
-///
-/// `node` is the node's whole life. With a window it runs on a thread of its own, because the
-/// window owns this one (AppKit will only run on the main thread), and the wallet shares the node runtime. Without a window -- `headless` was asked for, or there is no display --
-/// `node` just runs here, and the node starts the headless wallet the way any CLI node does.
-///
-/// The window is opened before any of the node exists, since whether it opens decides which
-/// of those two shapes the process takes; `GUI_ACTIVE` carries the answer to the node.
-pub fn run_node(headless: bool, node: impl FnOnce() + Send + 'static) {
-    // Closing the window means "quit": once Zebra is asked to stop, give its
-    // shutdown drain a bounded grace period, then leave regardless. A wedged
-    // task must never keep the process alive after the window is gone.
-    std::thread::spawn(|| {
-        while !zebra_chain::shutdown::is_shutting_down() {
-            std::thread::sleep(std::time::Duration::from_millis(100));
-        }
-        std::thread::sleep(std::time::Duration::from_secs(20));
-        eprintln!("Zebra did not shut down within 20s; exiting anyway");
-        std::process::exit(0);
-    });
-    let window = if headless { None } else { open_window() };
-    let Some(window) = window else {
-        if !headless {
-            eprintln!("no display to open the visualizer on; running headless (--headless skips the attempt)");
-        }
-        // Keep RocksDB's thread-local state off the final-exit thread in both
-        // modes. C++ TLS cleanup runs when this joined node thread returns.
-        std::thread::spawn(node).join().expect("node thread panicked");
-        return;
-    };
-    GUI_ACTIVE.store(true, std::sync::atomic::Ordering::SeqCst);
-
-    let wallet_state = Arc::new(Mutex::new(wallet::WalletState::new()));
-    *GUI_WALLET_STATE.lock().unwrap() = Some(wallet_state.clone());
-    // The wallet runs on the node's runtime, not a detached runtime which can
-    // still call node services after they have shut down.
-    let node_thread = std::thread::spawn(node);
-    zebra_gui::main_thread_run_program(window, wallet_state, false, || {
-        zebra_chain::shutdown::is_shutting_down() || node_thread.is_finished()
-    });
-    zebra_chain::shutdown::set_shutting_down();
-    node_thread.join().expect("node thread panicked");
-    *GUI_WALLET_STATE.lock().unwrap() = None;
-}
-
-static GUI_WALLET_STATE: Mutex<Option<Arc<Mutex<wallet::WalletState>>>> = Mutex::new(None);
-
-/// The window's wallet; started and cancelled by the node alongside its other tasks.
-pub fn gui_wallet_state() -> Option<Arc<Mutex<wallet::WalletState>>> {
-    GUI_WALLET_STATE.lock().unwrap().clone()
-}
-
-fn open_window() -> Option<zebra_gui::Window> {
-    let test_name: &'static str = *TEST_NAME.lock().unwrap();
-    if test_name != "‰‰TEST_NAME_NOT_SET‰‰" {
-        *zebra_gui::WINDOW_TITLE.lock().unwrap() = format!("TEST: {}", test_name);
-    }
-
-    // @Dev @Debug: detect which instance we are to position viz window
-    #[cfg(target_os = "windows")] if zebra_gui::DEV_WIN32_WINDOW_ARRANGEMENT {
-        let args: Vec<String> = std::env::args().collect();
-        let args_str = args.join(" ");
-        let bottom_right = args_str.contains("12302") || args_str.contains("12002") || args_str.contains("_1.local");
-        zebra_gui::DEV_WIN32_WINDOW_RIGHT.store(bottom_right, std::sync::atomic::Ordering::Relaxed);
-    }
-
-    zebra_gui::open_window()
-}
+use zcash_primitives::bft::{BftHeight64, BlockHeight64};
 
 
 /// Max best-chain blocks served per response. Bounds the startup burst (a fresh GUI
@@ -117,7 +47,7 @@ fn pow_inspection(block: &Block) -> BlockInspection {
     })
 }
 
-fn bft_inspection(b: &wallet::bft::TFC) -> BlockInspection {
+fn bft_inspection(b: &zcash_primitives::bft::TFC) -> BlockInspection {
     BlockInspection::Bft(TFCInspection {
         hash: b.blake3_hash(),
         version: b.version,
@@ -125,7 +55,7 @@ fn bft_inspection(b: &wallet::bft::TFC) -> BlockInspection {
         previous_hash: b.previous_block_hash(),
         finalization_candidate_height: 0,
         do_not_include_until_bc_height: b.do_not_include_until_bc_height,
-        slashforks: b.slashforks.iter().map(|hf| zebra_gui::SlashForkInspection {
+        slashforks: b.slashforks.iter().map(|hf| crosslink_link::SlashForkInspection {
             pow_activation_height: hf.pow_activation_height,
             bft_certificate_height: hf.bft_certificate_height,
             terminated_finalizers: hf.terminated_finalizers.iter().map(|id| *id).collect(),
@@ -160,23 +90,25 @@ fn work_from_difficulty(difficulty: zebra_chain::work::difficulty::CompactDiffic
 ///
 /// Every LOAD_POW and LOAD_POS in the file is drawn, including ones flagged SHOULD_FAIL:
 /// that flag says what the node does with a block, not whether the block can be drawn.
+#[allow(dead_code)] // Viewing a .zeccltf file without the node; only its tests use it now.
 struct VizScene {
-    bc_blocks: Vec<zebra_gui::BcBlock>,
-    tfcs: Vec<zebra_gui::TFC>,
+    bc_blocks: Vec<crosslink_link::BcBlock>,
+    tfcs: Vec<crosslink_link::TFC>,
     bc_tip_height: u64,
     bc_finalized_tip_height: u64,
     bft_tip_height: u64,
     instr_strings: Vec<String>,
-    pow_by_hash: std::collections::HashMap<wallet::BlockHash, Arc<Block>>,
-    bft_by_hash: std::collections::HashMap<wallet::bft::TFCHash, wallet::bft::TFC>,
+    pow_by_hash: std::collections::HashMap<zcash_primitives::block::BlockHash, Arc<Block>>,
+    bft_by_hash: std::collections::HashMap<zcash_primitives::bft::TFCHash, zcash_primitives::bft::TFC>,
 }
 
+#[allow(dead_code)]
 impl VizScene {
     fn from_tf(bytes: &[u8], instrs: &[test_format::TFInstr]) -> VizScene {
         use std::collections::{HashMap, HashSet};
 
         let mut pow: Vec<Arc<Block>> = Vec::new();
-        let mut bft: Vec<wallet::bft::TFC> = Vec::new();
+        let mut bft: Vec<zcash_primitives::bft::TFC> = Vec::new();
         let mut instr_strings: Vec<String> = Vec::new();
 
         for instr in instrs {
@@ -190,8 +122,8 @@ impl VizScene {
 
         // Indexes over just this file. Nothing outside it exists, so a block whose parent
         // is absent is a root and its chain simply starts there.
-        let mut pow_by_hash: HashMap<wallet::BlockHash, Arc<Block>> = HashMap::new();
-        let mut height_of: HashMap<wallet::BlockHash, u64> = HashMap::new();
+        let mut pow_by_hash: HashMap<zcash_primitives::block::BlockHash, Arc<Block>> = HashMap::new();
+        let mut height_of: HashMap<zcash_primitives::block::BlockHash, u64> = HashMap::new();
         for b in &pow {
             let hash = BlockHash(b.hash().0);
             if let Some(height) = b.coinbase_height() {
@@ -204,7 +136,7 @@ impl VizScene {
         // heaviest chain can be picked the way fork choice picks it. Iterated to a fixed
         // point rather than recursed: the file's blocks come in whatever order the scene
         // was written in, and a parent may be indexed after its child.
-        let mut total_work: HashMap<wallet::BlockHash, u64> = HashMap::new();
+        let mut total_work: HashMap<zcash_primitives::block::BlockHash, u64> = HashMap::new();
         loop {
             let mut settled_one = false;
             for (hash, b) in pow_by_hash.iter() {
@@ -233,7 +165,7 @@ impl VizScene {
 
         // Heaviest chain, with height then hash breaking exact ties so one file always
         // draws the same way.
-        let mut best_tip: Option<wallet::BlockHash> = None;
+        let mut best_tip: Option<zcash_primitives::block::BlockHash> = None;
         let mut best_key: (u64, u64, [u8; 32]) = (0, 0, [0; 32]);
         for (hash, work) in total_work.iter() {
             let key = (*work, height_of.get(hash).copied().unwrap_or(0), hash.0);
@@ -243,7 +175,7 @@ impl VizScene {
             }
         }
 
-        let ancestry = |from: Option<wallet::BlockHash>| -> HashSet<wallet::BlockHash> {
+        let ancestry = |from: Option<zcash_primitives::block::BlockHash>| -> HashSet<zcash_primitives::block::BlockHash> {
             let mut set = HashSet::new();
             let mut walk = from;
             while let Some(hash) = walk {
@@ -273,7 +205,7 @@ impl VizScene {
 
         // Which TFC names each PoW block as its finalization candidate; the newest
         // wins, matching the live path.
-        let mut pointed_at_by: HashMap<wallet::BlockHash, u64> = HashMap::new();
+        let mut pointed_at_by: HashMap<zcash_primitives::block::BlockHash, u64> = HashMap::new();
         for b in &bft {
             if let Some(hdr) = b.headers.first() {
                 pointed_at_by.insert(
@@ -288,18 +220,18 @@ impl VizScene {
             .flat_map(|b| b.slashforks.iter().map(|hf| hf.pow_activation_height.0))
             .collect();
 
-        let mut bc_blocks: Vec<zebra_gui::BcBlock> = Vec::new();
+        let mut bc_blocks: Vec<crosslink_link::BcBlock> = Vec::new();
         for b in &pow {
             let this_hash = BlockHash(b.hash().0);
             let this_height = height_of.get(&this_hash).copied().unwrap_or(0);
-            bc_blocks.push(zebra_gui::BcBlock {
+            bc_blocks.push(crosslink_link::BcBlock {
                 this_hash,
                 parent_hash: BlockHash(b.header.previous_block_hash.0),
                 this_height,
                 txs_n: b.transactions.len(),
                 is_best_chain: best_chain.contains(&this_hash),
                 is_finalized: finalized_chain.contains(&this_hash),
-                knowledge: zebra_gui::BcKnowledge::FullBlock,
+                knowledge: crosslink_link::BcKnowledge::FullBlock,
                 points_at_tfc: b.header.fat_pointer_to_tfc.points_at_block_hash(),
                 pointed_at_by_bft_height: pointed_at_by
                     .get(&this_hash)
@@ -317,8 +249,8 @@ impl VizScene {
             .filter(|b| !b.slashforks.is_empty())
             .map(|b| BftHeight64::from(b.height).0)
             .collect();
-        let mut tfcs: Vec<zebra_gui::TFC> = Vec::new();
-        let mut bft_by_hash: HashMap<wallet::bft::TFCHash, wallet::bft::TFC> = HashMap::new();
+        let mut tfcs: Vec<crosslink_link::TFC> = Vec::new();
+        let mut bft_by_hash: HashMap<zcash_primitives::bft::TFCHash, zcash_primitives::bft::TFC> = HashMap::new();
         for b in &bft {
             if b.headers.is_empty() {
                 continue;
@@ -326,7 +258,7 @@ impl VizScene {
             let candidate_hash = b.snapshot_block_hash();
             let this_hash = b.blake3_hash();
             bft_by_hash.insert(this_hash, b.clone());
-            tfcs.push(zebra_gui::TFC {
+            tfcs.push(crosslink_link::TFC {
                 this_hash,
                 parent_hash: b.previous_block_hash(),
                 this_height: BftHeight64::from(b.height).0,
@@ -337,7 +269,7 @@ impl VizScene {
                 proving_blocks: b
                     .headers
                     .iter()
-                    .map(|x| zebra_gui::ProvingHeader {
+                    .map(|x| crosslink_link::ProvingHeader {
                         hash: BlockHash::from_header_data(x),
                         parent_hash: x.prev_block,
                         utc: x.time as i64,
@@ -364,10 +296,10 @@ impl VizScene {
 
     fn response(
         &self,
-        request: &zebra_gui::RequestToZebra,
+        request: &crosslink_link::RequestToZebra,
         reset_blocks: bool,
-    ) -> zebra_gui::ResponseFromZebra {
-        let mut response = zebra_gui::ResponseFromZebra::_0();
+    ) -> crosslink_link::ResponseFromZebra {
+        let mut response = crosslink_link::ResponseFromZebra::_0();
         response.view_mode = true;
         response.reset_blocks = reset_blocks;
         // The whole scene every cycle: these files are tens of blocks, so none of the
@@ -402,20 +334,8 @@ impl VizScene {
     }
 }
 
-/// Bridge between tokio & viz code
-pub(crate) static VIZ_SERVICE_TASK: Mutex<Option<tokio::task::JoinHandle<()>>> = Mutex::new(None);
-
 /// The instruction strings of the test-format file loaded last, shown by every visualizer.
 pub static LOADED_INSTR_STRINGS: Mutex<Vec<String>> = Mutex::new(Vec::new());
-
-/// Drain the dedicated visualizer service while the node runtime is still
-/// alive. It owns an async loop on a blocking thread and must not outlive Tokio.
-pub async fn finish_service() {
-    let task = VIZ_SERVICE_TASK.lock().unwrap().take();
-    if let Some(task) = task {
-        task.await.expect("visualizer service panicked during shutdown");
-    }
-}
 
 /// Starts running a .zeccltf test-format file given as its bytes, as the visualizer's "load"
 /// does: its instructions become what every visualizer lists, and the run starts in the
@@ -433,44 +353,11 @@ pub fn load_test_format(tfl_handle: crate::TFLServiceHandle, bytes: Vec<u8>) -> 
     Ok(())
 }
 
-/// The in-process visualizer's request loop: answers the window's channel requests.
-pub async fn service_viz_requests(
-    tfl_handle: crate::TFLServiceHandle,
-    params: crate::ZcashCrosslinkParameters,
-) {
-    let mut responder = VizResponder::new(tfl_handle, params, true);
-    while !zebra_chain::shutdown::is_shutting_down() {
-        let request_queue = zebra_gui::REQUESTS_TO_ZEBRA.lock().unwrap();
-        let response_queue = zebra_gui::RESPONSES_FROM_ZEBRA.lock().unwrap();
-        if request_queue.is_none() || response_queue.is_none() {
-            // The GUI has not made the channels yet (or there is no GUI): wait, do not spin.
-            drop((request_queue, response_queue));
-            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-            continue;
-        }
-        let request_queue = request_queue.as_ref().unwrap();
-        let response_queue = response_queue.as_ref().unwrap();
-
-        while !zebra_chain::shutdown::is_shutting_down() {
-            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-            for _ in 0..256 {
-                let Ok(request) = request_queue.try_recv() else { break };
-                if let Some(response) = responder.respond(&request).await {
-                    let _ = response_queue.try_send(response);
-                }
-            }
-        }
-    }
-}
-
 /// Answers visualizer requests from the node's state. One per client: it remembers what that
 /// client has acknowledged and which TFCs it has already resolved.
 pub struct VizResponder {
     tfl_handle: crate::TFLServiceHandle,
     params: crate::ZcashCrosslinkParameters,
-    /// In-process (the window in this process): the request's file paths and `bft_pause` are
-    /// honoured. A remote client sets those through authorized control calls instead.
-    local: bool,
     bc_ack_height: u64,
     skipped_windows_n: u64,
     // Finalization-candidate info per TFC, checked exactly once per block:
@@ -482,25 +369,22 @@ pub struct VizResponder {
     // bft_candidate_heights; hashes whose lookup failed (candidate not yet synced)
     // wait in bft_unresolved_heights and retry a few per cycle.
     bft_checked_n: usize,
-    bft_candidate_hashes: Vec<wallet::BlockHash>,
+    bft_candidate_hashes: Vec<zcash_primitives::block::BlockHash>,
     // Inverse of bft_candidate_hashes: candidate PoW hash -> the BFT height pointing
     // at it (latest wins when several share a candidate). Served on each PoW block as
     // pointed_at_by_bft_height, so the GUI can tell that a block it already holds
     // should have a TFC beside it, and fetch eras its page response missed.
-    bft_pointing_heights: std::collections::HashMap<wallet::BlockHash, u64>,
-    bft_candidate_heights: std::collections::HashMap<wallet::BlockHash, u64>,
-    bft_unresolved_heights: std::collections::HashSet<wallet::BlockHash>,
+    bft_pointing_heights: std::collections::HashMap<zcash_primitives::block::BlockHash, u64>,
+    bft_candidate_heights: std::collections::HashMap<zcash_primitives::block::BlockHash, u64>,
+    bft_unresolved_heights: std::collections::HashSet<zcash_primitives::block::BlockHash>,
     bft_resolved_at_tip: u64, // PoW tip at the last resolution round
-    // While set, the picture comes from a .zeccltf file and the node is not consulted.
-    // The two reset flags make the screen start empty on each switch between the sources,
-    // since they describe unrelated chains.
-    view_scene: Option<VizScene>,
-    view_reset: bool,
+    // Makes the client's screen start empty. Set when the picture's source changes; nothing
+    // sets it now that viewing a file happens client-side.
     live_reset: bool,
     // Stake and fat-pointer signers at the PoW tip. Refreshed when that tip's hash changes;
     // an unchanged tip cannot have grown a new validator set.
-    bc_tip_roster: Vec<wallet::WalletRosterMember>,
-    bc_tip_signers: Vec<wallet::PubKeyID>,
+    bc_tip_roster: Vec<crosslink_link::WalletRosterMember>,
+    bc_tip_signers: Vec<zcash_primitives::bft::PubKeyID>,
     bc_tip_roster_hash: Option<ZebBlockHash>,
 }
 
@@ -508,12 +392,10 @@ impl VizResponder {
     pub fn new(
         tfl_handle: crate::TFLServiceHandle,
         params: crate::ZcashCrosslinkParameters,
-        local: bool,
     ) -> Self {
         Self {
             tfl_handle,
             params,
-            local,
             bc_ack_height: 0,
             skipped_windows_n: 0,
             bft_checked_n: 0,
@@ -522,8 +404,6 @@ impl VizResponder {
             bft_candidate_heights: std::collections::HashMap::new(),
             bft_unresolved_heights: std::collections::HashSet::new(),
             bft_resolved_at_tip: u64::MAX,
-            view_scene: None,
-            view_reset: false,
             live_reset: false,
             bc_tip_roster: Vec::new(),
             bc_tip_signers: Vec::new(),
@@ -532,46 +412,14 @@ impl VizResponder {
     }
 
     /// The answer to one request, or `None` when there is none this time (the node's state is
-    /// not readable yet, or the request switched to viewing a file); the client asks again.
-    pub async fn respond(&mut self, request: &zebra_gui::RequestToZebra) -> Option<zebra_gui::ResponseFromZebra> {
+    /// not readable yet); the client asks again.
+    ///
+    /// The request's file paths (load, view, serialize) and `bft_pause` belonged to the
+    /// in-process window and are ignored: a remote client loads, exports and pauses through
+    /// authorized control calls (see `stp_service`).
+    pub async fn respond(&mut self, request: &crosslink_link::RequestToZebra) -> Option<crosslink_link::ResponseFromZebra> {
         let call = self.tfl_handle.call.clone();
         let params = self.params;
-
-        // Viewing a file answers from the file alone: the node may be on an unrelated
-        // chain, or on none, and asking it anything here would mix the two pictures.
-        if self.view_scene.is_some() {
-            zebra_state::new_network::bft::BFT_PAUSE.store(request.bft_pause, std::sync::atomic::Ordering::Relaxed);
-            if request.view_exit {
-                self.view_scene = None;
-                self.live_reset = true;
-            } else {
-                if !request.serialize_instrs_path.is_empty() {
-                    info!("not serializing to {} while a file is being viewed: the node's chains are not what is on screen",
-                          request.serialize_instrs_path);
-                }
-                if !request.load_instrs_path.is_empty() {
-                    info!("not loading {} while a file is being viewed: go back to the live chain first",
-                          request.load_instrs_path);
-                }
-                if !request.view_instrs_path.is_empty() {
-                    match test_format::TF::read_from_file(std::path::Path::new(&request.view_instrs_path)) {
-                        Ok((bytes, tf)) => {
-                            self.view_scene = Some(VizScene::from_tf(&bytes, &tf.instrs));
-                            self.view_reset = true;
-                        }
-                        Err(err) => error!("failed to view {}: {}", request.view_instrs_path, err),
-                    }
-                }
-                let scene = self.view_scene.as_ref()?;
-                // The file has no PoW tip of its own. Keep the live tip's roster so the
-                // tab does not go blank for the duration of the view.
-                let mut response = scene.response(request, self.view_reset);
-                response.bc_tip_roster = self.bc_tip_roster.clone();
-                response.bc_tip_signers = self.bc_tip_signers.clone();
-                self.view_reset = false;
-                return Some(response);
-            }
-        }
 
         let Ok(StateReadResponse::TipPoolValues { value_balance, .. }) = (call.read_state)(StateReadRequest::TipPoolValues).await
         else {
@@ -652,7 +500,7 @@ impl VizResponder {
         // loop filters against our near-tip chains when publishing (see
         // PEER_ATTESTED_BLOCKS for the deep no-overlap caveat), and the GUI drops
         // claims for blocks already on screen; same data serves every response below.
-        let bc_attested: Vec<(wallet::BlockHash, wallet::BlockHash, u64)> = zebra_state::new_network::PEER_ATTESTED_BLOCKS
+        let bc_attested: Vec<(zcash_primitives::block::BlockHash, zcash_primitives::block::BlockHash, u64)> = zebra_state::new_network::PEER_ATTESTED_BLOCKS
             .lock()
             .unwrap()
             .iter()
@@ -688,7 +536,7 @@ impl VizResponder {
             // (PoW catch-up used to pay hundreds of doomed lookups per cycle).
             if !self.bft_unresolved_heights.is_empty() && bc_tip_height != self.bft_resolved_at_tip {
                 self.bft_resolved_at_tip = bc_tip_height;
-                let pending: Vec<wallet::BlockHash> = self.bft_unresolved_heights.iter().copied().take(256).collect();
+                let pending: Vec<zcash_primitives::block::BlockHash> = self.bft_unresolved_heights.iter().copied().take(256).collect();
                 for hash in pending {
                     if let Ok(StateResponse::BlockHeader { height, .. }) =
                         (call.state)(StateRequest::BlockHeader(zebra_state::HashOrHeight::Hash(ZebBlockHash(hash.0).into()))).await
@@ -712,62 +560,6 @@ impl VizResponder {
             let lo_h = ZebBlockHeight(finalized_lo as u32);
             let hi_h = ZebBlockHeight((finalized_lo + BC_PAGE_SIZE - 1).min(sanity_lo - 1) as u32);
             frontier_blocks = tfl_block_sequence(&call, tip_height_hash.1, hi_h, lo_h, BC_PAGE_SIZE as u32).await;
-        }
-
-        // File paths and the pause switch are the in-process window's. A remote client loads,
-        // exports and pauses through control calls, which are authorized (see stp_service).
-        if self.local {
-            zebra_state::new_network::bft::BFT_PAUSE.store(request.bft_pause, std::sync::atomic::Ordering::Relaxed);
-
-            if !request.load_instrs_path.is_empty() {
-                match std::fs::read(&request.load_instrs_path) {
-                    Ok(bytes) => {
-                        if let Err(err) = load_test_format(self.tfl_handle.clone(), bytes) {
-                            *LOADED_INSTR_STRINGS.lock().unwrap() = vec![format!("Failed to load {}: {}", request.load_instrs_path, err)];
-                        }
-                    }
-                    Err(err) => {
-                        *LOADED_INSTR_STRINGS.lock().unwrap() = vec![format!("Failed to load {}: {}", request.load_instrs_path, err)];
-                    }
-                }
-            }
-
-            if !request.view_instrs_path.is_empty() {
-                match test_format::TF::read_from_file(std::path::Path::new(&request.view_instrs_path)) {
-                    Ok((bytes, tf)) => {
-                        self.view_scene = Some(VizScene::from_tf(&bytes, &tf.instrs));
-                        self.view_reset = true;
-                        return None;
-                    }
-                    Err(err) => error!("failed to view {}: {}", request.view_instrs_path, err),
-                }
-            }
-
-            if !request.serialize_instrs_path.is_empty() {
-                let ser_call = call.clone();
-                let path_string = request.serialize_instrs_path.clone();
-                tokio::task::spawn(async move {
-                    // The whole best chain and every decided TFC it can validate,
-                    // as a chain prefix file (see `chain_prefix`).
-                    let cutoff = zebra_state::BftCutoff::Supported;
-                    let prefix = match (ser_call.read_state)(zebra_state::ReadRequest::CrosslinkChainPrefix(None)).await {
-                        Ok(zebra_state::ReadResponse::CrosslinkChainPrefix(Ok(prefix))) => prefix,
-                        other => {
-                            error!("serialization abandoned: could not read the chain: {other:?}");
-                            return;
-                        }
-                    };
-                    let written = tokio::task::spawn_blocking(move || {
-                        crate::chain_prefix::write_prefix_file(&params, &prefix, cutoff, std::path::Path::new(&path_string))
-                    }).await;
-                    match written {
-                        Ok(Ok(export)) => info!("serialized {} PoW and {} TFCs to {} ({} bytes)",
-                                                export.pow_blocks, export.tfcs, export.path, export.bytes),
-                        Ok(Err(err)) => error!("serialization failed: {err}"),
-                        Err(err) => error!("serialization task failed: {err}"),
-                    }
-                });
-            }
         }
 
         // Backfill: the GUI can see the bottom of its loaded chain; serve the next
@@ -828,7 +620,7 @@ impl VizResponder {
             {
                 self.bc_tip_roster = roster
                     .into_iter()
-                    .map(|member| wallet::WalletRosterMember {
+                    .map(|member| crosslink_link::WalletRosterMember {
                         pub_key: member.pub_key,
                         voting_power: member.voting_power,
                         txids: Vec::new(),
@@ -842,7 +634,7 @@ impl VizResponder {
 
         let mut response = {
         let internal = zebra_state::new_network::bft::bft_chain().read().unwrap();
-        let mut response = zebra_gui::ResponseFromZebra::_0();
+        let mut response = crosslink_link::ResponseFromZebra::_0();
         response.reset_blocks = self.live_reset;
         self.live_reset = false;
         response.bc_attested = bc_attested.clone();
@@ -891,7 +683,7 @@ impl VizResponder {
         // window onto the tip block itself.
         self.bc_ack_height = self.bc_ack_height.max(request.bc_ack_height).min(bc_tip_height);
 
-        let push_bc_block = |response: &mut zebra_gui::ResponseFromZebra,
+        let push_bc_block = |response: &mut crosslink_link::ResponseFromZebra,
                              height: &ZebBlockHeight,
                              hash: &ZebBlockHash,
                              bc: &Block,
@@ -907,14 +699,14 @@ impl VizResponder {
             // that state, but a viewed file can.
             let is_finalized =
                 is_best_chain && height.0 as u64 <= response.bc_finalized_tip_height;
-            response.bc_blocks.push(zebra_gui::BcBlock {
+            response.bc_blocks.push(crosslink_link::BcBlock {
                 this_hash,
                 parent_hash: BlockHash(bc.header.previous_block_hash.0),
                 this_height: height.0 as u64,
                 txs_n: bc.transactions.len(),
                 is_best_chain,
                 is_finalized,
-                knowledge: zebra_gui::BcKnowledge::FullBlock,
+                knowledge: crosslink_link::BcKnowledge::FullBlock,
                 points_at_tfc: bc.header.fat_pointer_to_tfc.points_at_block_hash(),
                 pointed_at_by_bft_height: self.bft_pointing_heights.get(&this_hash).copied().unwrap_or(u64::MAX),
                 work: bc.header.difficulty_threshold.to_work()
@@ -1026,14 +818,14 @@ impl VizResponder {
                 response.what_block_it_is = BlockId::Bft(this_hash);
                 response.block_inspection = bft_inspection(b);
             }
-            response.tfcs.push(zebra_gui::TFC {
+            response.tfcs.push(crosslink_link::TFC {
                 this_hash: this_hash,
                 parent_hash: b.previous_block_hash(),
                 this_height: i as u64,
                 points_at_bc_block: candidate_hash,
                 points_at_bc_height: candidate_height,
                 // full header data, so the GUI can show proven blocks it never received
-                proving_blocks: b.headers.iter().skip(1).map(|x| zebra_gui::ProvingHeader {
+                proving_blocks: b.headers.iter().skip(1).map(|x| crosslink_link::ProvingHeader {
                     hash: BlockHash::from_header_data(x),
                     parent_hash: x.prev_block,
                     utc: x.time as i64,
@@ -1090,7 +882,7 @@ mod scene_tests {
         VizScene::from_tf(&bytes, &tf.instrs)
     }
 
-    fn at_height(scene: &VizScene, height: u64) -> Vec<&zebra_gui::BcBlock> {
+    fn at_height(scene: &VizScene, height: u64) -> Vec<&crosslink_link::BcBlock> {
         scene.bc_blocks.iter().filter(|b| b.this_height == height).collect()
     }
 

@@ -51,14 +51,9 @@ pub struct EntryPoint {
     )]
     fixup_db_stake: bool,
 
-    /// Run without the visualizer window. `start` opens one whenever there is a display for it
-    /// and falls back to headless when there is not; this skips the attempt. Accepted before or
-    /// after the subcommand.
-    #[clap(
-        long,
-        global = true,
-        help = "don't open the visualizer window, even when there is a display"
-    )]
+    /// Accepted and ignored: zebrad has no window any more (the wallet app shows the
+    /// visualizer). Kept so existing scripts that pass it still work.
+    #[clap(long, global = true, hide = true)]
     pub headless: bool,
 }
 
