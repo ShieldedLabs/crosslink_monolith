@@ -5805,6 +5805,55 @@ fn push_scene_decision(tf: &mut TF, (_, block, fat_ptr, sigs): &SceneDecision, f
     tf.push_instr_load_pos_signed(&data, sigs, -1, flags);
 }
 
+/// #469: a node importing a chain prefix with its finalizer key signs nothing at the heights the
+/// file decides. The node proposes 1.0; the file decides height 1 as an import, a little after
+/// tenderlink starts. Read the way `import-chain` reads it, the file holds tenderlink's signing to
+/// its last TFC, so the node never proposes a value of its own that races the file's.
+#[test]
+fn crosslink_chain_prefix_import_signs_nothing_at_the_heights_it_loads() {
+    import_signing_floor_scene(function_name!(), true);
+}
+
+/// As crosslink_chain_prefix_import_signs_nothing_at_the_heights_it_loads, but the file is run
+/// without `import-chain`'s hold. The node proposes 1.0 before the file's TFC arrives, which shows
+/// the scene reaches the race the hold prevents.
+#[test]
+fn crosslink_chain_prefix_import_signs_nothing_at_the_heights_it_loads_control() {
+    import_signing_floor_scene(function_name!(), false);
+}
+
+fn import_signing_floor_scene(test_name: &'static str, held: bool) {
+    set_test_name(test_name);
+    let mut tf = TF::new(&BFT_ROUNDS_PARAMETERS);
+    let scene = bft_rounds_scene(&mut tf, &[true]);
+    let decided = bft_rounds_decisions(&scene, 20, 1);
+
+    // Tenderlink runs at height 1, where the node proposes round 0, before the file's TFC loads.
+    tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+    tf.push_instr_expect_bft_proposer(TF_BFT_THE_NODE, 1, 0, 0);
+    tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+    // Any proposal of the node's at 1.0: signing it goes through the WAL, as every vote does.
+    tf.push_instr_expect_bft_sent(2, 1, 0, None, if held { SHOULD_FAIL } else { 0 });
+
+    push_scene_decision(&mut tf, &decided[0], 0);
+    tf.push_instr_expect_pos_chain_length(2, 0);
+    tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+    tf.push_instr_expect_bft_step(2, 0, None, 0);
+    tf.push_instr_expect_node_alive(0);
+
+    let bytes = tf.write_to_bytes();
+    if held {
+        let dir = tempfile::Builder::new().prefix("crosslink-import-floor-").tempdir().unwrap();
+        let path = dir.path().join("prefix.zeccltf");
+        std::fs::write(&path, &bytes).unwrap();
+        let import = zebra_crosslink::chain_prefix::ChainImport::read(path, false, None, false).expect("the scene reads as an import");
+        assert_eq!(import.last_tfc, Some(BftHeight(1)), "the file's last TFC");
+        zebra_crosslink::chain_prefix::hold_signing_for(&import);
+    }
+    *zebra_crosslink::TEST_READ_OPTIONS.lock().unwrap() = zebra_crosslink::test_format::ReadOptions { trusted_before: 0, race: false, importing_prefix: true };
+    test_bytes(bytes);
+}
+
 /// #422: a tenderlink in the middle of a round takes the heights the node stores as decided. The
 /// node has the proposal for 1.0 and the three synthetic finalizers' prevotes, so it has
 /// precommitted it; then heights 1 to 3 arrive decided, as an import, height 1 with that value.

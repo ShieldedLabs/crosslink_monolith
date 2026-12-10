@@ -161,7 +161,7 @@ to that height, tenderlink signs nothing at a height it holds no WAL record of, 
 reached there. So it never decides a TFC of its own that races the one the file is about to
 load. Above that height it signs as usual. If the file fails to load part of the way up, the
 node follows the others up to that height; a lone finalizer with no peers waits there for its
-operator.
+operator. [FINALIZER_RECOVERY.md](FINALIZER_RECOVERY.md) says what to do then.
 
 `--trusted` skips only the proof, signature and script checks (`verify_expensive`) for the
 file's PoW blocks. Everything else above still runs. Use it for files from a node you trust,

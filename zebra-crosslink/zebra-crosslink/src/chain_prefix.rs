@@ -173,8 +173,15 @@ pub fn last_tfc_height(bytes: &[u8], instrs: &[TFInstr]) -> Option<BftHeight> {
 /// Has `import` load once the node is running, and tenderlink sign nothing up to its last TFC at
 /// a height it holds no WAL record of until then. Call before the node starts.
 pub fn schedule_import(import: ChainImport) {
-    *zebra_state::new_network::bft::IMPORT_SIGNING_FLOOR.lock().unwrap() = import.last_tfc;
+    hold_signing_for(&import);
     *CHAIN_IMPORT.lock().unwrap() = Some(import);
+}
+
+/// Has tenderlink sign nothing up to `import`'s last TFC at a height it holds no WAL record of.
+/// [`schedule_import`]'s half for tenderlink; a test that runs the file itself calls it alone.
+/// Call before the node starts.
+pub fn hold_signing_for(import: &ChainImport) {
+    *zebra_state::new_network::bft::IMPORT_SIGNING_FLOOR.lock().unwrap() = import.last_tfc;
 }
 
 /// Set before an import that stops the node shuts it down, when the import could not run or any
