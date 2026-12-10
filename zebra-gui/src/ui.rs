@@ -69,6 +69,24 @@ pub struct UiData {
     pub finalizer_banks: Vec<(PubKeyID, u64)>,
     /// Text of the amount box in the Convert Commission modal, in cTAZ.
     pub convert_amount: String,
+
+    /// The memo typed in the Send modal, how it is sent, and whether its transaction is padded.
+    pub send_memo: String,
+    pub send_memo_kind: wallet::MemoKind,
+    pub send_memo_pad: bool,
+    /// Whether memo diagrams show what compact blocks carry of each action, not the whole action.
+    pub memo_compact_view: bool,
+    /// The memo whose layout the Memo dialog shows.
+    pub memo_layout_view: Option<MemoLayoutView>,
+}
+
+/// A memo to show, and how it sits in its transaction.
+#[derive(Debug, Clone, Default)]
+pub struct MemoLayoutView {
+    pub text: String,
+    /// "Magic, public", "Magic, encrypted, decrypted by user wallet", "Normal memo", ...
+    pub how: String,
+    pub layout: wallet::TxLayout,
 }
 
 pub fn bank_balance(banks: &[(PubKeyID, u64)], pk: &PubKeyID) -> u64 {
@@ -647,6 +665,7 @@ pub enum Modal {
     Retarget,
     ConvertRewards, // own finalizer commission -> bond
     User, // settings
+    MemoLayout, // one memo, and how it sits in its transaction
 }
 
 pub fn rgba_to_hsva(r: u8, g: u8, b: u8, a: u8) -> (u8, u8, u8, u8) {
@@ -784,10 +803,22 @@ impl Context {
         label: &str,
         width: Sizing,
     ) {
+        self.checkbox_pill_ex(id, checked, label, width, true)
+    }
+
+    /// A pill checkbox that, unless `enabled`, shows its state and cannot be pressed.
+    pub fn checkbox_pill_ex(
+        &mut self,
+        id: Id,
+        checked: &mut bool,
+        label: &str,
+        width: Sizing,
+        enabled: bool,
+    ) {
         let icon = if *checked { ICON_CHECK } else { ICON_CIRCLE_EMPTY };
         let base = BUTTON_GREY.mul(if *checked { 0.95 } else { 0.85 });
         let (clicked, colour, text_colour) = self.button_ex(
-            true, base, id, true, CursorIcon::Pointer,
+            true, base, id, enabled, if enabled { CursorIcon::Pointer } else { CursorIcon::Default },
         );
         let radius = self.scale(18.0);
         if let _ = elem().decl(Decl {
@@ -1466,6 +1497,283 @@ fn chunkify(bytes: &[u8; 32]) -> [u64; 4] {
     chunks
 }
 
+/// Words longer than this in a memo (addresses, hashes) are drawn on their own, broken between characters.
+const MEMO_LONG_TOKEN_CHARS: usize = 32;
+
+/// `text` split into runs to draw one after another: ordinary words, joined by their spaces and word-wrapped, and
+/// each word longer than `max` on its own, wrapped between characters. Nothing is added to the text, so an address
+/// in a memo is shown exactly as sent.
+fn memo_text_runs(text: &str, max: usize) -> Vec<(String, Wrap)> {
+    let mut runs = Vec::new();
+    let mut words: Vec<&str> = Vec::new();
+    for word in text.split(' ') {
+        if word.chars().count() > max {
+            if !words.is_empty() { runs.push((words.join(" "), Wrap::Words)); words.clear(); }
+            runs.push((word.to_owned(), Wrap::Chars));
+        } else {
+            words.push(word);
+        }
+    }
+    if !words.is_empty() { runs.push((words.join(" "), Wrap::Words)); }
+    runs
+}
+
+/// An element's size in the last frame's layout, if it was laid out.
+fn element_size(id: Id) -> Option<(f32, f32)> {
+    let e = unsafe { clay::Clay_GetElementData(id.clay().id) };
+    e.found.then(|| (e.boundingBox.width, e.boundingBox.height))
+}
+
+/// The colour a memo diagram draws a run of bytes in, and what its legend calls it. Encrypted bytes, as everyone
+/// but the recipient sees them, are noise.
+fn byte_style(run: &wallet::ByteRun, everyone: bool) -> ((u8, u8, u8, u8), &'static str) {
+    use wallet::ByteRole::*;
+    if everyone && run.encrypted {
+        return (NOISE_BYTES, "encrypted, looks random");
+    }
+    match run.role {
+        MemoText => (MEMO_TEXT, "memo text"),
+        Header => (MEMO_FRAME, "length"),
+        Marker => (MEMO_FRAME, "marker"),
+        Salt => (MEMO_FRAME, "salt"),
+        Tweak => (MEMO_FRAME, "epk tweak"),
+        Unused => (MEMO_UNUSED, "unused memo room"),
+        Filler => (MEMO_FILLER, "filler"),
+        KeyAgreement => (KEY_AGREEMENT, "key agreement"),
+        Note | Tag => (NOTE_BYTES, "note"),
+        Spare | OutCiphertext => (SPARE_BYTES, "unreadable ciphertext"),
+        Ids => (ACTION_IDS, "nullifier, commitments"),
+        Proof => (PROOF_BYTES, "proof and signature"),
+    }
+}
+
+/// What a run of bytes is, exactly, as a column's tooltip lists it.
+fn run_name(run: &wallet::ByteRun, everyone: bool) -> &'static str {
+    use wallet::ByteRole::*;
+    if everyone && run.encrypted { return "random"; }
+    match run.role {
+        MemoText => "memo text",
+        Header => "memo length",
+        Marker => "MEMO marker",
+        Salt => "salt",
+        Tweak => "epk tweak byte",
+        Unused => "unused memo room",
+        Filler => "filler",
+        KeyAgreement => "key agreement (epk)",
+        Note => "note value and seed",
+        Tag => "note tag",
+        Spare => "unreadable ciphertext",
+        OutCiphertext => "out ciphertext",
+        Ids => "nullifier and commitments",
+        Proof => "proof share and signature",
+    }
+}
+
+/// What a memo diagram calls an action of its transaction.
+fn action_role_name(role: wallet::ActionRole) -> &'static str {
+    match role {
+        wallet::ActionRole::Payment => "payment",
+        wallet::ActionRole::Change => "change",
+        wallet::ActionRole::Memo(_) => "memo",
+        wallet::ActionRole::Filler => "filler",
+        wallet::ActionRole::SpendOnly => "spend",
+        wallet::ActionRole::Other => "other",
+    }
+}
+
+/// The bytes of an action in `role` that hold its memo: a magic memo's data and framing, a normal memo's field.
+fn memo_bytes(role: wallet::ActionRole, runs: &[wallet::ByteRun], kind: wallet::MemoKind) -> usize {
+    use wallet::ByteRole::*;
+    let holds = |run: &&wallet::ByteRun| match (role, kind) {
+        (wallet::ActionRole::Memo(_), _) => matches!(run.role, MemoText | Header | Marker | Salt | Tweak | Unused),
+        (wallet::ActionRole::Payment, wallet::MemoKind::Normal) => matches!(run.role, MemoText | Unused),
+        _ => false,
+    };
+    runs.iter().filter(holds).map(|run| run.len).sum()
+}
+
+/// The runs of consecutive actions of one role, with their first action and count.
+fn memo_role_groups(layout: &wallet::TxLayout) -> Vec<(usize, usize)> {
+    let mut groups = Vec::new();
+    let mut i = 0;
+    while i < layout.actions.len() {
+        let name = action_role_name(layout.actions[i]);
+        let k = layout.actions[i..].iter().take_while(|&&role| action_role_name(role) == name).count();
+        groups.push((i, k));
+        i += k;
+    }
+    groups
+}
+
+/// One strip of a memo diagram: a column for each of the transaction's actions, each the same number of bytes tall,
+/// split into the runs of bytes it holds, in the order the transaction (or, with `compact`, a compact block) holds
+/// them. `everyone` draws it as everyone but the memo's recipient sees it.
+fn draw_memo_strip(ui: &mut Context, data: &mut UiData, layout: &wallet::TxLayout, compact: bool, everyone: bool, label: &str, h: f32) -> Id {
+    let strip_id = id(label);
+    if let _ = elem().decl(Decl { direction: LeftToRight, child_gap: ui.scale(8.0), align: Left, width: grow!(), height: fixed!(h), ..Decl }) {
+        if let _ = elem().decl(Decl { width: fixed!(ui.scale(MEMO_LENS_W)), height: grow!(), align: Left, ..Decl }) {
+            ui.text(label, TextDecl { h: ui.scale(TEXT_SMALL), colour: WHITE.mul(0.6), wrap: Wrap::None, align: AlignX::Left, ..TextDecl });
+        }
+        let n = layout.actions.len() as f32;
+        if let _ = elem().decl(Decl { id: strip_id, direction: LeftToRight, width: grow!(), height: grow!(), ..Decl }) {
+          for (first, k) in memo_role_groups(layout) {
+           if let _ = elem().decl(Decl { direction: LeftToRight, width: Sizing::Percent(k as f32 / n), height: grow!(), ..Decl }) {
+            for (i, &role) in layout.actions.iter().enumerate().skip(first).take(k) {
+                let runs = layout.runs(i, compact);
+                let total: usize = runs.iter().map(|run| run.len).sum();
+                let column_id = id_index(label, i as u32);
+                // Each column keeps its gap on its right, so every column is the same width.
+                if let _ = elem().decl(Decl { id: column_id, direction: TopToBottom, padding: (0.0, ui.scale(MEMO_COLUMN_GAP), 0.0, 0.0), width: grow!(), height: grow!(), ..Decl }) {
+                    for run in &runs {
+                        let (colour, _) = byte_style(run, everyone);
+                        let _ = elem().decl(Decl { colour, width: grow!(), height: Sizing::Percent(run.len as f32 / total as f32), ..Decl });
+                    }
+                }
+                if ui.hovered(column_id) {
+                    let mut tip = format!("Action {}: {}", i + 1, action_role_name(role));
+                    if let wallet::ActionRole::Memo(k) = role {
+                        tip += &format!(", {} of {}", k + 1, layout.memo_actions_n());
+                    }
+                    // Runs next to each other that read the same, as random bytes do, are one line.
+                    let mut lines: Vec<(&str, usize)> = Vec::new();
+                    for run in &runs {
+                        let name = run_name(run, everyone);
+                        match lines.last_mut() {
+                            Some((last, len)) if *last == name => *len += run.len,
+                            _ => lines.push((name, run.len)),
+                        }
+                    }
+                    for (name, len) in lines {
+                        tip += &format!("\n  {name}: {len} B");
+                    }
+                    let carried = memo_bytes(role, &runs, layout.kind);
+                    if carried > 0 {
+                        tip += &format!("\n{carried} of its {total} bytes hold the memo.");
+                    }
+                    set_tooltip_text!(data, "{}", tip);
+                }
+            }
+           }
+          }
+        }
+    }
+    strip_id
+}
+
+/// A memo's layout in its transaction: a strip as its recipient reads it, and one as everyone else sees it (a public
+/// memo's are the same, so it has one), the actions' roles under them, what the transaction costs, and a legend. The
+/// "Compact tx view" switch shows only what compact blocks carry of each action, where a magic memo's bytes are.
+fn draw_memo_diagram(ui: &mut Context, data: &mut UiData, layout: &wallet::TxLayout, strip_h: f32) {
+    let inset = ui.scale(8.0);
+    if let _ = elem().decl(Decl { direction: TopToBottom, child_gap: ui.scale(6.0), padding: (inset, inset, 0.0, 0.0), width: grow!(), height: fit!(), ..Decl }) {
+        draw_memo_diagram_body(ui, data, layout, strip_h);
+    }
+}
+
+fn draw_memo_diagram_body(ui: &mut Context, data: &mut UiData, layout: &wallet::TxLayout, strip_h: f32) {
+    let note_col = WHITE.mul(0.75);
+    let small = ui.scale(TEXT_SMALL);
+    let compact = data.memo_compact_view;
+    let memo_n = layout.memo_actions_n();
+
+    // What the memo is and where it is, beside the switch that changes how much of each action is drawn.
+    if let _ = elem().decl(Decl { direction: LeftToRight, child_gap: ui.scale(8.0), align: Left, width: grow!(), height: fit!(), ..Decl }) {
+        let title = match layout.kind {
+            wallet::MemoKind::Normal => "Normal memo",
+            wallet::MemoKind::MagicPublic => "Magic memo",
+            wallet::MemoKind::MagicEncrypted => "Encrypted magic memo",
+        };
+        if let _ = elem().decl(Decl { width: grow!(), height: fit!(), align: Left, ..Decl }) {
+            ui.text(title, TextDecl { h: ui.scale(TEXT_BODY), colour: WHITE, wrap: Wrap::None, align: AlignX::Left, ..TextDecl });
+        }
+        ui.checkbox_pill(id("Compact tx view"), &mut data.memo_compact_view, "Compact tx view", fit!());
+    }
+    let size = match layout.kind {
+        wallet::MemoKind::Normal => format!("{} bytes", layout.memo_len),
+        _ => format!("{} bytes in {} action{}", layout.memo_len, memo_n, if memo_n == 1 { "" } else { "s" }),
+    };
+    let summary = match (layout.kind, compact) {
+        (wallet::MemoKind::Normal, true) => "Compact blocks leave a normal memo out: a light wallet downloads the full transaction to read it.",
+        (wallet::MemoKind::Normal, false) => "It is encrypted in the payment's note, after the part compact blocks carry.",
+        (wallet::MemoKind::MagicPublic, _) => "Anyone reads it from compact blocks, which carry the bright bytes below.",
+        (wallet::MemoKind::MagicEncrypted, _) => "Only the recipient reads it, from compact blocks; to everyone else its bytes are random.",
+    };
+    ui.text(frame_strf!(data, "{}. {}", size, summary), TextDecl { h: small, colour: note_col, wrap: Wrap::Words, align: AlignX::Left, ..TextDecl });
+
+    let strip_id = if layout.kind == wallet::MemoKind::MagicPublic {
+        draw_memo_strip(ui, data, layout, compact, true, "Everyone", strip_h)
+    } else {
+        draw_memo_strip(ui, data, layout, compact, false, "Recipient", strip_h);
+        draw_memo_strip(ui, data, layout, compact, true, "Everyone else", strip_h)
+    };
+
+    // The actions' roles, under the columns they name: a line over each run of one role, in the same shares of the
+    // width as the strip's, named where the name fits (judged from the strip's last width; the boxes do not wait).
+    let strip_w = element_size(strip_id).map_or(0.0, |(w, _)| w);
+    let n = layout.actions.len() as f32;
+    if let _ = elem().decl(Decl { direction: LeftToRight, child_gap: ui.scale(8.0), width: grow!(), height: fit!(), ..Decl }) {
+        let _ = elem().decl(Decl { width: fixed!(ui.scale(MEMO_LENS_W)), ..Decl });
+        if let _ = elem().decl(Decl { direction: LeftToRight, width: grow!(), height: fit!(), ..Decl }) {
+            for (first, k) in memo_role_groups(layout) {
+                let name = action_role_name(layout.actions[first]);
+                if let _ = elem().decl(Decl { direction: TopToBottom, child_gap: ui.scale(2.0), padding: (0.0, ui.scale(MEMO_COLUMN_GAP), 0.0, 0.0), width: Sizing::Percent(k as f32 / n), height: fit!(), ..Decl }) {
+                    let _ = elem().decl(Decl { colour: MEMO_GROUP_LINE, width: grow!(), height: fixed!(ui.scale(1.0)), ..Decl });
+                    let label = if k > 1 { format!("{name} ×{k}") } else { name.to_string() };
+                    if ui.draw().measure_text_line(Normal, small, &label) <= strip_w * k as f32 / n - ui.scale(MEMO_COLUMN_GAP) {
+                        ui.text(frame_strf!(data, "{}", label), TextDecl { h: small, colour: note_col, wrap: Wrap::None, align: AlignX::Left, ..TextDecl });
+                    }
+                }
+            }
+        }
+    }
+
+    // What the transaction costs, and what can't be sent.
+    let warn = GOLD;
+    let size = if layout.whole_tx {
+        let actions_n = layout.actions.len();
+        format!("{} action{} · about {:.1} KB of a 100 KB block · {} B in compact blocks",
+            actions_n, if actions_n == 1 { "" } else { "s" }, layout.tx_bytes() as f32 / 1000.0, layout.compact_bytes())
+    } else {
+        "The rest of its transaction is not shown.".to_string()
+    };
+    let fee = layout.fee_zats.map_or(String::new(), |fee| format!(" · fee {} cTAZ", str_from_ctaz(fee)));
+    ui.text(frame_strf!(data, "{}{}", size, fee), TextDecl { h: small, colour: note_col, wrap: Wrap::Words, align: AlignX::Left, ..TextDecl });
+    if layout.planned && layout.kind != wallet::MemoKind::Normal {
+        ui.text("Sending shuffles the actions, keeping the memo's together.", TextDecl { h: small, colour: note_col, wrap: Wrap::Words, align: AlignX::Left, ..TextDecl });
+    }
+    if let Some(why) = &layout.unplaceable {
+        ui.text(frame_strf!(data, "{}", why), TextDecl { h: small, colour: warn, wrap: Wrap::Words, align: AlignX::Left, ..TextDecl });
+    }
+    if layout.planned && !layout.fits_block() {
+        ui.text(frame_strf!(data, "Too big to send: a transaction must fit in a 100 KB block, so it can have at most {} actions.", wallet::MAX_TX_ACTIONS), TextDecl { h: small, colour: warn, wrap: Wrap::Words, align: AlignX::Left, ..TextDecl });
+    }
+
+    // Legend: each colour the strips use, named by what it holds, two to a row so the names line up.
+    let mut legend: Vec<((u8, u8, u8, u8), Vec<&'static str>)> = Vec::new();
+    let lenses: &[bool] = if layout.kind == wallet::MemoKind::MagicPublic { &[true] } else { &[false, true] };
+    for &everyone in lenses {
+        for i in 0..layout.actions.len() {
+            for run in layout.runs(i, compact) {
+                let (colour, name) = byte_style(&run, everyone);
+                match legend.iter_mut().find(|(c, _)| *c == colour) {
+                    Some((_, names)) => if !names.contains(&name) { names.push(name); },
+                    None => legend.push((colour, vec![name])),
+                }
+            }
+        }
+    }
+    for pair in legend.chunks(2) {
+        if let _ = elem().decl(Decl { direction: LeftToRight, child_gap: ui.scale(8.0), align: Left, width: grow!(), height: fit!(), ..Decl }) {
+            for (colour, names) in pair {
+                if let _ = elem().decl(Decl { direction: LeftToRight, child_gap: ui.scale(6.0), align: Left, width: percent!(0.5), height: fit!(), ..Decl }) {
+                    let _ = elem().decl(Decl { colour: *colour, radius: ui.scale(2.0).dup4(), width: fixed!(ui.scale(10.0)), height: fixed!(ui.scale(10.0)), ..Decl });
+                    ui.text(frame_strf!(data, "{}", names.join(", ")), TextDecl { h: small, colour: note_col, wrap: Wrap::None, align: AlignX::Left, ..TextDecl });
+                }
+            }
+        }
+    }
+}
+
 fn modal_action_button(
     ui: &mut Context,
     padding: (f32, f32, f32, f32),
@@ -2011,7 +2319,7 @@ pub fn ui_left_pane(ui: &mut Context,
         if ui.modal == Modal::Stake || ui.modal == Modal::Send || ui.modal == Modal::Jump || ui.modal == Modal::ConvertRewards {
             height = fit!();
         }
-        if ui.modal == Modal::Unstake {
+        if ui.modal == Modal::Unstake || ui.modal == Modal::MemoLayout {
             height = percent!(0.9);
         }
 
@@ -2206,16 +2514,26 @@ pub fn ui_left_pane(ui: &mut Context,
                 Modal::Send => {
                     title_bar(ui, true, "Send",    id("Send Title Bar"));
 
-                    if let _ = elem().decl(Decl {
+                    // Where the window is too short for the dialog, as with a memo's preview at minspec, it scrolls.
+                    let (scroll_id, clip, scroll, content_h, viewport_h, max) = ui.scroll_container(data, id("Send Scroll Container"), 48.0);
+                    let scroll = *scroll;
+                    elem_bgn();
+                    decl(Decl { id: id_index("Outer Container", scroll_id.id), direction: LeftToRight, align: TopLeft, width: grow!(), height: grow!(), ..Decl });
+                    elem_bgn();
+                    decl(Decl {
                         child_gap, radius,
-                        id: id("Send Container"),
+                        id: scroll_id,
                         colour: MODAL_COL,
+                        // Text that wraps to the width keeps clear of the sides.
+                        padding: (ui.scale(4.0), ui.scale(4.0), 0.0, 0.0),
                         width:  grow!(),
                         height: grow!(),
+                        clip,
                         align: Center,
                         direction: TopToBottom,
                         ..Decl
-                    }) {
+                    });
+                    {
                         // spacer
                         if let _ = elem().decl(Decl { width: grow!(), height: fixed!(ui.scale(4.0)), ..Default::default() }) {}
 
@@ -2284,6 +2602,59 @@ pub fn ui_left_pane(ui: &mut Context,
                         }
                         if !data.send_address.is_empty() && !data.send_address_err.is_empty() {
                             ui.text(frame_strf!(data, "{}", data.send_address_err), TextDecl { h: ui.scale(TEXT_BODY), colour: (0xff, 0xaf, 0x0e, 0xff), align: AlignX::Center, ..TextDecl });
+                        }
+
+                        // A memo, sent with the payment or alone, and how it rides in the transaction.
+                        let mut memo_box = Id::default();
+                        if let _ = elem().decl(Decl { width: grow!(), height: fit!(), ..Decl }) {
+                            memo_box = id("Send Memo Textbox");
+                            data.send_memo = ui.textbox_inner(
+                                data,
+                                memo_box,
+                                "Memo (optional)...",
+                                TextDecl { h: ui.scale(TEXT_BODY), colour: WHITE, align: AlignX::Left, ..TextDecl },
+                                MEMO_LINES,
+                            );
+                        }
+                        if !data.send_memo.is_empty() {
+                            if let _ = elem().decl(Decl { direction: LeftToRight, child_gap: ui.scale(8.0), align: Center, width: grow!(), height: fit!(), ..Decl }) {
+                                let kinds = [
+                                    (wallet::MemoKind::Normal,         "Normal"),
+                                    (wallet::MemoKind::MagicPublic,    "Magic, public"),
+                                    (wallet::MemoKind::MagicEncrypted, "Magic, encrypted"),
+                                ];
+                                for (i, (kind, label)) in kinds.into_iter().enumerate() {
+                                    let kind_id = id_index("Send Memo Kind", i as u32);
+                                    let chosen = data.send_memo_kind == kind;
+                                    let (clicked, colour, text_colour) = ui.button_ex(true, BUTTON_GREY.mul(if chosen { 1.0 } else { 0.8 }), kind_id, true, CursorIcon::Pointer);
+                                    if let _ = elem().decl(Decl {
+                                        id: kind_id, colour,
+                                        radius: ui.scale(14.0).dup4(),
+                                        padding: (ui.scale(8.0), ui.scale(12.0), ui.scale(8.0), ui.scale(12.0)),
+                                        align: Center,
+                                        width: grow!(),
+                                        height: fit!(),
+                                        ..Decl
+                                    }) {
+                                        ui.text(label, TextDecl { h: ui.scale(TEXT_BODY), colour: text_colour, wrap: Wrap::None, align: AlignX::Center, ..TextDecl });
+                                    }
+                                    if clicked { data.send_memo_kind = kind; }
+                                }
+                            }
+                            let magic = data.send_memo_kind != wallet::MemoKind::Normal;
+                            let pad_id = id("Send Memo Pad");
+                            ui.checkbox_pill_ex(pad_id, &mut data.send_memo_pad, "Pad to a power of 2 actions", fit!(), magic);
+                            if !magic && ui.hovered_raw(pad_id) {
+                                set_tooltip_text!(data, "Only a magic memo's transaction takes filler actions.");
+                            }
+                            let padding = if magic && data.send_memo_pad { wallet::MemoPadding::PowerOfTwo } else { wallet::MemoPadding::None };
+                            // Previewed with a payment when there is a recipient to pay; "Send memo only" leaves it out.
+                            let preview_amount = if data.send_address_ua.is_some() { ONE_cTAZ / 10 } else { 0 };
+                            let plan = wallet_state.lock().unwrap().memo_send_plan(&data.send_memo, data.send_memo_kind, padding, preview_amount);
+                            match plan {
+                                Ok(layout) => { draw_memo_diagram(ui, data, &layout, ui.scale(MEMO_STRIP_SEND_H)); }
+                                Err(reason) => { ui.text(frame_strf!(data, "{}", reason), TextDecl { h: ui.scale(TEXT_BODY), colour: GOLD, align: AlignX::Center, ..TextDecl }); }
+                            }
                         }
 
                         // spacer
@@ -2373,17 +2744,49 @@ pub fn ui_left_pane(ui: &mut Context,
                             ];
 
                             if true {
+                                // With a memo, a send can go ahead when the plan it would be built from is funded and
+                                // fits in a block.
+                                let memo = data.send_memo.clone();
+                                let kind = data.send_memo_kind;
+                                let padding = if kind != wallet::MemoKind::Normal && data.send_memo_pad { wallet::MemoPadding::PowerOfTwo } else { wallet::MemoPadding::None };
+                                let can_send = |amount: u64| {
+                                    let ws = wallet_state.lock().unwrap();
+                                    if memo.is_empty() { return ws.send_funding(amount).is_ok(); }
+                                    ws.memo_send_plan(&memo, kind, padding, amount).is_ok_and(|plan| plan.unfunded.is_none() && plan.unplaceable.is_none() && plan.fits_block())
+                                };
                                 let labels = ["Send 0.1 cTAZ", "Send 0.6 cTAZ", "Send 1 cTAZ", "Send 5 cTAZ", "Send 31 cTAZ", "Send 141 cTAZ"];
                                 for (pair, pair_labels) in sends.chunks(2).zip(labels.chunks(2)) {
                                     if let _ = elem().decl(Decl { direction: LeftToRight, child_gap, width: grow!(), height: fit!(), ..Decl }) {
                                         for (send, &label) in pair.iter().zip(pair_labels) {
-                                            if button_ex(ui, id(send.0), label, can && wallet_state.lock().unwrap().send_funding(send.1).is_ok()) {
+                                            if button_ex(ui, id(send.0), label, can && can_send(send.1)) {
                                                 let ua = data.send_address_ua.clone().expect("the button is disabled until the address decodes");
-                                                wallet_state.lock().unwrap().send_to_address(ua, send.1);
+                                                if memo.is_empty() {
+                                                    wallet_state.lock().unwrap().send_to_address(ua, send.1);
+                                                } else {
+                                                    wallet_state.lock().unwrap().send_with_memo(Some(ua), send.1, memo.clone(), kind, padding);
+                                                    data.send_memo.clear();
+                                                    data.textboxes.remove(&memo_box.id);
+                                                }
                                                 // The pending row in the history confirms it; a build failure shows on the wallet tab.
                                                 ui.modal = Modal::None;
                                             }
                                         }
+                                    }
+                                }
+                                // A magic memo with no payment. A public one needs no recipient; a normal memo rides on
+                                // a payment, so it has none to send alone.
+                                if !memo.is_empty() {
+                                    let memo_only_id = id("Send memo only");
+                                    let memo_only_ok = !waiting_for_send && kind != wallet::MemoKind::Normal
+                                        && (data.send_address_ua.is_some() || kind == wallet::MemoKind::MagicPublic) && can_send(0);
+                                    if button_ex(ui, memo_only_id, "Send memo only", memo_only_ok) {
+                                        wallet_state.lock().unwrap().send_with_memo(data.send_address_ua.clone(), 0, memo.clone(), kind, padding);
+                                        data.send_memo.clear();
+                                        data.textboxes.remove(&memo_box.id);
+                                        ui.modal = Modal::None;
+                                    }
+                                    if kind == wallet::MemoKind::Normal && ui.hovered_raw(memo_only_id) {
+                                        set_tooltip_text!(data, "A normal memo rides on a payment: choose an amount.");
                                     }
                                 }
 
@@ -2431,6 +2834,7 @@ pub fn ui_left_pane(ui: &mut Context,
                             }
                         }
                     }
+                    ui.scroll_container_end(data, padding, scroll_id, clip, scroll, content_h, viewport_h, max);
                 }
 
                 Modal::Receive => {
@@ -3290,6 +3694,7 @@ pub fn ui_left_pane(ui: &mut Context,
 
                 Modal::User => {
                     title_bar(ui, true, "User", id("User Title Bar"));
+                    let decrypt_memos_id = id("Decrypt Magic Memos");
 
                     let (id, mut clip, mut scroll, content_h, viewport_h, max) = ui.scroll_container(data, id("User Scroll Container"), 48.0);
                     let scroll = *scroll;
@@ -3307,6 +3712,42 @@ pub fn ui_left_pane(ui: &mut Context,
                             ui.input().send_to_clipboard(&ufvk);
                         }
 
+                        // Trying each scanned action as an encrypted magic memo costs a key agreement per action.
+                        let mut decrypt = wallet::MAGIC_MEMO_DECRYPT.load(std::sync::atomic::Ordering::Relaxed);
+                        ui.checkbox_pill(decrypt_memos_id, &mut decrypt, "Decrypt magic memos sent to me", fit!());
+                        wallet::MAGIC_MEMO_DECRYPT.store(decrypt, std::sync::atomic::Ordering::Relaxed);
+                    }
+                    scroll_container_finish(ui, data, padding, id, clip, scroll, content_h, viewport_h, max);
+                }
+
+                Modal::MemoLayout => {
+                    title_bar(ui, true, "Memo", id("Memo Title Bar"));
+                    let copy_id = id("Copy Memo");
+
+                    let (id, mut clip, mut scroll, content_h, viewport_h, max) = ui.scroll_container(data, id("Memo Scroll Container"), 48.0);
+                    let scroll = *scroll;
+                    scroll_container_begin(ui, data, padding, 0.0, id, clip, scroll, content_h, viewport_h, max);
+                    if let Some(view) = data.memo_layout_view.clone() {
+                        if let _ = elem().decl(Decl { direction: TopToBottom, child_gap, width: grow!(), height: fit!(), ..Decl }) {
+                            // The memo whole, then what it is, then where it is. A long token (an address, a hash)
+                            // breaks between characters rather than widen the dialog.
+                            if let _ = elem().decl(Decl { direction: LeftToRight, child_gap: ui.scale(8.0), align: TopLeft, width: grow!(), height: fit!(), ..Decl }) {
+                                if let _ = elem().decl(Decl { direction: TopToBottom, width: grow!(), height: fit!(), ..Decl }) {
+                                    for (run, wrap) in memo_text_runs(&view.text, MEMO_LONG_TOKEN_CHARS) {
+                                        ui.text(frame_strf!(data, "{}", run), TextDecl { h: ui.scale(TEXT_BODY), colour: WHITE, wrap, align: AlignX::Left, ..TextDecl });
+                                    }
+                                }
+                                let (clicked, colour, text_colour) = ui.button_ex(true, BUTTON_GREY, copy_id, true, CursorIcon::Pointer);
+                                if let _ = elem().decl(Decl { id: copy_id, colour, radius: ui.scale(BUTTON_H / 2.0).dup4(), align: Center, width: fixed!(ui.scale(64.0)), height: fixed!(ui.scale(BUTTON_H)), ..Decl }) {
+                                    ui.text("Copy", TextDecl { h: ui.scale(TEXT_BODY), colour: text_colour, align: AlignX::Center, ..TextDecl });
+                                }
+                                if clicked { ui.input().send_to_clipboard(&view.text); }
+                            }
+                            if !view.how.is_empty() {
+                                ui.text(frame_strf!(data, "{}", view.how), TextDecl { h: ui.scale(TEXT_SMALL), colour: WHITE.mul(0.6), align: AlignX::Left, ..TextDecl });
+                            }
+                            draw_memo_diagram(ui, data, &view.layout, ui.scale(MEMO_STRIP_H));
+                        }
                     }
                     scroll_container_finish(ui, data, padding, id, clip, scroll, content_h, viewport_h, max);
                 }
@@ -3460,6 +3901,9 @@ pub fn ui_left_pane(ui: &mut Context,
             txs.reverse();
             txs
         };
+        // The magic memos this tab's wallet can read, to show with their transactions' rows.
+        let magic_memos = wallet_state.lock().unwrap().magic_memos.clone();
+        let tab_wallet = if *tab_id == tab_id_user_wallet { "user" } else { "miner" };
 
         let DOUBLE_ICON_OK_CIRCLED_1  = { (&*frame_strf!(magic(data), "{}{}", ICON_OK_CIRCLED_1,  ICON_OK_CIRCLED_1).as_str()) };
         let DOUBLE_ICON_OK_CIRCLED2_1 = { (&*frame_strf!(magic(data), "{}{}", ICON_OK_CIRCLED2_1, ICON_OK_CIRCLED2_1).as_str()) };
@@ -3550,15 +3994,9 @@ pub fn ui_left_pane(ui: &mut Context,
                             (clicked, hovered)
                         };
 
-                        if clicked {
-                            let (cx, cy, ok) = viz.pos_at_height(tx_chain_h);
-                            if ok {
-                                viz.camera_x = cx;
-                                viz.camera_y = cy;
-                                viz.zoom = 2.0;
-                                viz.follow_tip = false;
-                            }
-                        }
+                        // A press on the row's memo opens the memo; the row is everything else, so its press is
+                        // acted on below, once the memo has been drawn and has said whether the press was its own.
+                        let mut memo_pressed = false;
 
                         if hovered {
                             viz.ui_hovered_height = Some(tx_chain_h);
@@ -3831,8 +4269,45 @@ pub fn ui_left_pane(ui: &mut Context,
                                                 memo_str = memo_str[end + 1..].to_string();
                                             }
                                         }
-                                        let memo_str = fit_text(ui, &memo_str, Normal, transaction_text_h, centre_w);
-                                        ui.text(frame_strf!(data, "{}", memo_str), TextDecl { h: transaction_text_h, wrap: Wrap::None, align: AlignX::Left, colour: details_col, ..TextDecl });
+                                        // The memo is a chip that opens it whole, with how it sits in its
+                                        // transaction; its icon says what kind of memo it is.
+                                        let magic = magic_memos.iter().find(|m| m.txid == tx.txid && m.wallet.map_or(true, |w| w == tab_wallet));
+                                        let icon = match magic {
+                                            Some(m) if m.layout.kind == wallet::MemoKind::MagicEncrypted => ICON_LOCK_1,
+                                            Some(_) => ICON_GLOBE_1,
+                                            None => ICON_MAIL_1,
+                                        };
+                                        let chip_id = id_index("Memo Chip", (index + culled_pre_n) as u32);
+                                        let (chip_clicked, chip_col, _) = ui.button_ex(true, BUTTON_GREY.mul(0.8), chip_id, true, CursorIcon::Pointer);
+                                        let chip_pad = ui.scale(6.0);
+                                        let icon_w = ui.draw().measure_text_line(Icons, transaction_text_h, icon);
+                                        let shown = fit_text(ui, &memo_str, Normal, transaction_text_h, centre_w - icon_w - 2.0 * chip_pad - ui.scale(4.0));
+                                        if let _ = elem().decl(Decl {
+                                            id: chip_id, colour: chip_col,
+                                            direction: LeftToRight, child_gap: ui.scale(4.0), align: Left,
+                                            radius: ui.scale(4.0).dup4(),
+                                            padding: (chip_pad, chip_pad, 0.0, 0.0),
+                                            width: fit!(), height: fixed!(ui.scale(MEMO_CHIP_H)),
+                                            ..Decl
+                                        }) {
+                                            ui.text(icon, TextDecl { font: Icons, h: transaction_text_h, colour: details_col, wrap: Wrap::None, align: AlignX::Left, ..TextDecl });
+                                            ui.text(frame_strf!(data, "{}", shown), TextDecl { h: transaction_text_h, wrap: Wrap::None, align: AlignX::Left, colour: details_col, ..TextDecl });
+                                        }
+                                        if ui.hovered(chip_id) {
+                                            set_tooltip_text!(data, "Open this memo, and see how it sits in its transaction.");
+                                        }
+                                        if chip_clicked {
+                                            memo_pressed = true;
+                                            data.memo_layout_view = Some(match magic {
+                                                Some(m) => MemoLayoutView {
+                                                    text: m.text.clone(),
+                                                    how: { let mut how = m.how.clone(); if let Some(c) = how.get_mut(..1) { c.make_ascii_uppercase(); } how },
+                                                    layout: m.layout.clone(),
+                                                },
+                                                None => MemoLayoutView { text: memo_str.clone(), how: String::new(), layout: wallet::TxLayout::of_normal_memo(&memo_str) },
+                                            });
+                                            ui.modal = Modal::MemoLayout;
+                                        }
                                     }
                                 }
                             }
@@ -3869,6 +4344,15 @@ pub fn ui_left_pane(ui: &mut Context,
 
                                 let confirmation_icons_h = if status_icon == ICON_FORK { ui.scale(TEXT_BODY) } else { ui.scale(TEXT_SMALL) };
                                 ui.text(status_icon, TextDecl { font: Icons, colour: icon_colour, h: confirmation_icons_h, wrap: Wrap::None, align: AlignX::Center,  ..TextDecl });
+                            }
+                        }
+                        if clicked && !memo_pressed {
+                            let (cx, cy, ok) = viz.pos_at_height(tx_chain_h);
+                            if ok {
+                                viz.camera_x = cx;
+                                viz.camera_y = cy;
+                                viz.zoom = 2.0;
+                                viz.follow_tip = false;
                             }
                         }
                     }

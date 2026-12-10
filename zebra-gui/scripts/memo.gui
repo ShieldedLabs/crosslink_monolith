@@ -1,0 +1,61 @@
+# Memos. The Send dialog's preview of how a memo would ride in its transaction, for each kind
+# of memo, in each view and padded; the Memo dialog a history row's memo opens, for each kind;
+# and the Send dialog in the smallest window, where it scrolls.
+settle 300
+
+click "Send"
+click "Memo (optional)..."
+type Hello from a magic memo, long enough to need a second action.
+expect "61 bytes"
+expect "Send memo only"
+shot send_memo_normal
+click "Magic, public"
+expect "Everyone"
+expect_not "Everyone else"
+shot send_memo_public
+click "Magic, encrypted"
+expect "Everyone else"
+shot send_memo_encrypted
+click "Compact tx view"
+shot send_memo_compact
+click "Compact tx view"
+click "Pad to a power of 2 actions"
+expect "filler"
+shot send_memo_padded
+click "Pad to a power of 2 actions"
+key esc
+
+# A row's memo opens it; the rest of the row moves the block map, as before.
+click "Lunch on Friday? Bring the receipts."
+expect "Decrypted by user wallet"
+expect "memo ×2"
+shot memo_encrypted
+click "Compact tx view"
+shot memo_encrypted_compact
+click "Compact tx view"
+key esc
+expect_not "Decrypted by user wallet"
+click "Invoice 4471 paid in full. Thanks!"
+expect "Public"
+expect_not "Everyone else"
+shot memo_public
+key esc
+click "Hello, world!"
+expect "13 bytes"
+expect "The rest of its transaction is not shown."
+shot memo_normal
+key esc
+# The longest: 23 of a transaction's 26 actions, near the most a block holds.
+click "<e90d>" 2
+move 190 500
+wheel -15
+expect "memo ×23"
+shot memo_long
+key esc
+
+size minspec
+settle 60
+click "Send"
+expect "Hello from a magic memo, long enough"
+shot send_memo_minspec
+key esc

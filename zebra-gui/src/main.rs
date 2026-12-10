@@ -80,6 +80,36 @@ fn main() {
         ];
         txs.repeat(27);
 
+        // Magic memos: one received with no payment, encrypted to us; one public on a payment to us; and a long one we
+        // sent, near the most actions a transaction may have. Each row's txid matches its memo's.
+        let long_memo = "Minutes of the 4 December call. ".repeat(56);
+        let magic_rows = [
+            (0x4d, WalletTxKind::Memo, 0, 0, "Lunch on Friday? Bring the receipts.", 20, true, Some("user"), false, 2, 5),
+            (0x4e, WalletTxKind::Receive, 0, 50_000_000, "Invoice 4471 paid in full. Thanks!", 30, false, None, false, 1, 3),
+            (0x4f, WalletTxKind::Send, 100_000_000, 0, long_memo.as_str(), 40, true, Some("user"), true, 3, 26),
+        ];
+        let mut magic_memos = Vec::new();
+        for (byte, kind, sent, recv, text, h, encrypted, wallet, sent_by_us, first_action_i, tx_actions_n) in magic_rows {
+            let mut tx = WalletTx::with_fake_data(kind, sent, recv, false, false, &text[..text.len().min(512)], h);
+            tx.txid = wallet::TxId::from_bytes([byte; 32]);
+            tx.magic_memo = true;
+            txs.push(tx);
+            magic_memos.push(wallet::SeenMemoView {
+                h,
+                txid: wallet::TxId::from_bytes([byte; 32]),
+                text: text.to_string(),
+                how: match (wallet, sent_by_us) {
+                    (None, _) => "public".to_string(),
+                    (Some(name), true) => format!("sent by {name} wallet"),
+                    (Some(name), false) => format!("decrypted by {name} wallet"),
+                },
+                wallet,
+                sent: sent_by_us,
+                layout: wallet::TxLayout::of_magic_text(text, encrypted, first_action_i, tx_actions_n).expect("the mock memos fit"),
+            });
+        }
+        wallet_state.lock().unwrap().magic_memos = magic_memos;
+
         let mut pending: Vec<_> = txs.iter().filter(|tx| !tx.h.is_in_block()).map(|tx| tx.clone()).collect();
         let mut mined:   Vec<_> = txs.iter().filter(|tx|  tx.h.is_in_block()).map(|tx| tx.clone()).collect();
         pending.sort_by(| a, b | a.txid.cmp(&b.txid));
