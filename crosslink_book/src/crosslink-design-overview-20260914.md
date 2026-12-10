@@ -552,7 +552,7 @@ No stall, but the stake-weighted share actually voting drifts down toward two th
 - Acceleration structure design (section 15).
 - Non-liveness misbehaviour slashing should cover (section 16).
 - Certificates produced between slash-config creation and application (section 16).
-- Why the parameters are what they are: `σ` = 3, 50/50, 90/10, weekly cadence, two-staking-day window, power-of-ten sizes.
+- Why the parameters are what they are: `σ` = 4, 50/50, 90/10, weekly cadence, two-staking-day window, power-of-ten sizes.
 
 ### Networking
 

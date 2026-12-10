@@ -786,7 +786,7 @@ where a commit changes the best chain.
 
 `zebra-crosslink/zebra-state/src/new_network/bft.rs` holds the other marker,
 `BftChain::bft_final_snapshot`: the snapshot of the last decided bft-block, which is what
-`Π_bft` has finalized rather than what this node has (§3.2). `BftRunner::decide` assigns it, and
+`Π_bft` has finalized rather than what this node has (§3.2). `BftRunner::store_decision` assigns it, and
 `BftRunner::restore` replays it from the stored chain. Its readers are the BFT proposal path,
 the `+40` clamp, the reorg-depth commit's conflict check, and the non-finalized pruning exemption — all
 inside `zebra-state`, because a block it names is not final for this node until `fin` reaches
@@ -808,7 +808,7 @@ was written during startup restore and read nowhere, has been deleted.
 
 ### 5.2 Irreversible commitment and ordering
 
-`BftRunner::decide` assigns `bft_final_snapshot` and stores the decision. It commits nothing:
+`BftRunner::store_decision` assigns `bft_final_snapshot` and stores the decision. It commits nothing:
 the finalized state follows `fin`, which `WriteBlockWorkerTask::handle_commit` advances where
 the best chain changes. Tenderlink therefore no longer waits on a finalized-state write to
 start the next round, and no reader can observe a `fin` whose block is not committed, because
@@ -909,11 +909,11 @@ the recency status, activation, and every finality answer are `ReadStateService`
 bft-block — `bft_final_snapshot`, the marker of §5.1, and `is_activated`. It
 sits behind one `RwLock`; the `new_network::sync` thread is its only writer, and every reader
 outside that thread takes the read lock without an asynchronous call. Recency status is a
-`tokio::sync::watch` the `bft_access` closure publishes.
+`tokio::sync::watch`, `RECENCY_STATUS` in `new_network::bft`.
 
 `BftRunner`, owned by the `sync` loop, holds the `tenderlink` side. The five closures of
 `tenderlink::entry_point` each send one `BftRequest` and await one reply; the loop drains that
-channel where it used to sleep, so `propose`, `validate` and `decide` run on the thread that
+channel where it used to sleep, so `propose`, `validate` and `store_decision` run on the thread that
 holds the best chain, the non-finalized state, the finalized database and the commit path. A
 decision commits nothing, so nothing on that path can reject one or hold up the round (§5.2).
 
@@ -923,7 +923,7 @@ called under the read lock from the retain loop that filters blocks about to be 
 
 The decided bft-chain is persisted in the finalized database, in three column families keyed by
 BFT height: `bft_block_by_height`, `bft_fat_pointer_by_height` and `bft_proposal_sigs_by_height`.
-`BftRunner::finish_decision` writes all three in one batch once the decision's snapshot has
+`BftRunner::store_decision` writes all three in one batch once the decision's snapshot has
 committed, so a crash in between leaves the chain one height short and that height is decided
 again on the next run. `BftRunner::restore` reads them back at startup to rebuild the chain and
 `tenderlink`'s `ingest_startup_data`, recomputing each height's roster from the bonds at its
@@ -933,8 +933,8 @@ migrated or re-bootstrapped. A decision whose snapshot the database does not hol
 replay stops: BFT resumes at that height and decides it again once PoW sync has the snapshot. A
 recorded drop starts the node with BFT dropped (§5.2).
 
-`force_feed_bft_block` injects a decided bft-block without `Π_bft`, as a message to the `sync`
-thread. Its only caller is `test_format.rs`, through `TFLServiceCalls::force_feed_pos`.
+`force_feed_tfc` injects a decided bft-block without `Π_bft`, as a message to the `sync`
+thread. Its only caller is `test_format.rs`.
 
 `fin::block_finality` answers block status inside one read request, against `fin` and the best
 chain taken from the same state snapshot, so the answer cannot straddle a reorganization. A
@@ -1015,7 +1015,7 @@ it departs from.
   to the candidate. The two reads behind the tail run on the writer thread, so no commit falls
   between them.
 - Bc-block production follows the honest context-selection procedure (§3.4) as far as validity
-  requires: the block template's `FatPointerToBFTChainTip` request cites the newest decided
+  requires: the block template's `CrosslinkFatPointerToBftChainTip` request cites the newest decided
   bft-block whose `do_not_include_until_bc_height` admits the proposed height, whose snapshot is
   deep enough for the σ-confirmation rule, and whose snapshot lies on the chain the template
   extends. It does not implement the Book's longest-chain-then-score-then-hash tie-break, which
@@ -1153,7 +1153,7 @@ irreducible. The moves marked "moved" are done (§5.5); the rest are ahead:
 | `tenderlink` and its `entry_point` interface | unchanged; `zebra-state` constructs the five closures |
 | `bft_blocks`, `bft_block_hash_to_height`, `fat_pointer_to_tip`, `finalizers_at_current_height` | moved: `BftChain` in `new_network::bft`, still in memory rather than in the database |
 | `latest_final_block` | gone: split into `BftChain::bft_final_snapshot` and `fin` in `new_network::fin`, the latter with one writer, the §3.2 update rule and a database row (§5.1) |
-| `propose_new_bft_block`, `BftRunner::validate`, `handle_new_decided_bft_block`, `call_from_state_to_crosslink_to_ask_about_fat_pointers` | moved: `BftRunner::{propose, validate, decide}` and `admit_fat_pointer`, each reading one consistent view on the writer thread |
+| `propose_new_bft_block`, `BftRunner::validate`, `handle_new_decided_bft_block`, `call_from_state_to_crosslink_to_ask_about_fat_pointers` | moved: `BftRunner::{propose, validate, store_decision}` and `admit_fat_pointer`, each reading one consistent view on the writer thread |
 | the PoS store file | gone; its records are database rows keyed by BFT height, and the roster is recomputed from bonds rather than stored |
 | `TFLServiceInternal`, `tfl_service_main_loop`, `TFLServiceHandle`, the tower service over `TFLServiceRequest`, and the reentrancy constraint it imposes | the reentrancy constraint is gone; the rest die; every finality arm is answered by the state service or by a channel it publishes |
 | the wallet, faucet and staking arms | survive as calls rather than as a service: they relay to the `wallet` crate and read no finality quantity |
@@ -1258,7 +1258,7 @@ These are current-tree facts, and they hold for any change to how the marker is 
 stored, or consumed.
 
 - **The derivation has one accessor.** `BftBlock::snapshot_block_hash` is the only place
-  `parent(headers[0])` is computed. `BftRunner::decide`, the BFT validation path,
+  `parent(headers[0])` is computed. `BftRunner::store_decision`, the BFT validation path,
   the restore path and its replay watermark `prev_finalized_bc_height`,
   `test_format.rs`, and `viz2.rs` (both the live viz response and `VizScene`) read it, and the
   finality-diagram tests in `zebrad/tests/crosslink.rs` and `viz2::scene_tests` assert marker
@@ -1355,7 +1355,7 @@ stored, or consumed.
   proposers may advance it further, and the commit, the roster lookup, and
   `terminated_finalizers_at` handle steps of any size.
 - **Block status never reports `bft_final_snapshot` as finalized.** A block at or below
-  `bft_final_snapshot` but above `local_finalized_tip` is `InBestChain` or `NotInBestChain`,
+  `bft_final_snapshot` but above `local_finalized_tip` is `NotYetFinalized` or `CantBeFinalized`,
   because `fin` is the view Assured Finality covers (§2).
 - **`σ` comes from `ZcashCrosslinkParameters`.** The GUI's `apply_viz_op` hardcodes it as
   `TMP_SIGMA`, which matches only while `PROTOTYPE_PARAMETERS` is unchanged.
