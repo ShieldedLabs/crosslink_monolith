@@ -1,0 +1,30 @@
+# Names the Crosslink book cites on purpose though the code lacks them, read by book_names.py.
+# One per line: the name as backticked (call arguments and line numbers dropped), then why.
+# A name listed here is skipped everywhere in the book, so list only names no code is meant to have.
+
+canonical_finalized_tip Zebra's policy point in FINALITY §2 and §4.2; under sticky fork choice it is `fin`.
+is_stalled_block The TFL Book's function, cited in FINALITY §3.3 to explain what Zebra drops.
+current_bc_final Deleted; FINALITY §5.1 says so.
+bc_best_tip Zebra Crosslink's name for `bc_best`, proposed in FINALITY §7.
+BcBestTip Zebra Crosslink's newtype, proposed in FINALITY §7.
+finalization_candidate Zebra Crosslink's name for `candidate(H)`, proposed in FINALITY §7.
+FinalizationCandidate Zebra Crosslink's newtype, proposed in FINALITY §7.
+local_finalized_tip Zebra Crosslink's name for `fin`, proposed in FINALITY §7.
+LocalFinalizedTip Zebra Crosslink's newtype, proposed in FINALITY §7.
+BftFinalSnapshot Zebra Crosslink's newtype, proposed in FINALITY §7.
+InBestChain Zebra Crosslink's block status, proposed in FINALITY §7.2.
+NotInBestChain Zebra Crosslink's block status, proposed in FINALITY §7.2.
+bft_block_hash_to_height The old tree's name, in FINALITY §7.1's table of what became of it.
+finalizers_at_current_height The old tree's name, in FINALITY §7.1's table of what became of it.
+latest_final_block The old tree's name, in FINALITY §7.1's table of what became of it.
+propose_new_bft_block The old tree's name, in FINALITY §7.1's table of what became of it.
+handle_new_decided_bft_block The old tree's name, in FINALITY §7.1's table of what became of it.
+call_from_state_to_crosslink_to_ask_about_fat_pointers The old tree's name, in FINALITY §7.1's table of what became of it.
+force_feed_pos The old tree's name, in FINALITY §7.1's table of what became of it.
+tfl_reorg_final_block_height_hash Removed; FINALITY §8 says so.
+tfl_final_block_height_hash_pre_locked Removed; FINALITY §8 says so.
+slashing_constraints A working note the 2026-09-14 design overview folds in.
+network_design A working note the 2026-09-14 design overview folds in.
+bootstrap_and_stake_rewards A working note the 2026-09-14 design overview folds in.
+storing_crosslink_in_pow A working note the 2026-09-14 design overview folds in.
+PoWLink The 2026-09-14 design overview's term for the PoW block side channel, not a code name.
