@@ -191,6 +191,8 @@ pub struct Config {
     /// votes only between finalizers, so one whose every path to the others runs through
     /// non-finalizers cannot vote, and can stall BFT if the rest are short of a quorum.
     pub network_connect_only: bool,
+    /// Maximum distinct STP endpoints cached for BFT discovery. Zero disables this cache.
+    pub network_max_bft_addresses: usize,
     /// Maximum inbound STP sessions. Defaults to 64.
     pub network_max_stp_inbound_connections: usize,
     /// Maximum outbound STP sessions, including pending local dials. Defaults to 32.
@@ -398,6 +400,7 @@ impl Default for Config {
             network_local_port: 0,
             network_initial_peers: Vec::new(),
             network_connect_only: false,
+            network_max_bft_addresses: tenderlink::DEFAULT_MAX_BFT_ADDRESSES,
             network_max_stp_inbound_connections: transport.max_inbound_connections,
             network_max_stp_outbound_connections: transport.max_outbound_connections,
             network_stp_upload_pps: transport.rate_limits.out_total,
