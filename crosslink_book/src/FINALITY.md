@@ -923,8 +923,9 @@ called under the read lock from the retain loop that filters blocks about to be 
 
 The decided bft-chain is persisted in the finalized database, in three column families keyed by
 BFT height: `bft_block_by_height`, `bft_fat_pointer_by_height` and `bft_proposal_sigs_by_height`.
-`BftRunner::store_decision` writes all three in one batch once the decision's snapshot has
-committed, so a crash in between leaves the chain one height short and that height is decided
+`BftRunner::store_decision` writes all three in one batch once the decision's snapshot is held,
+in the non-finalized state or the database, and before it applies the decision to the chain in
+memory. A crash before the write leaves the chain one height short, and that height is decided
 again on the next run. `BftRunner::restore` reads them back at startup to rebuild the chain and
 `tenderlink`'s `ingest_startup_data`, recomputing each height's roster from the bonds at its
 snapshot and the watermark `prev_finalized_bc_height` from the same lookup. A database past the
@@ -1274,9 +1275,10 @@ stored, or consumed.
   with them, from the same function `prepare_aggregated_stakes_batch` uses, so a block held only
   in the non-finalized state yields the row the database will hold once it commits. A block on
   no chain the node holds is the case in which the node drops BFT (§4.3).
-- **The BFT genesis snapshot is below the bootstrap roster height.** Bootstrap genesis
-  carries headers starting at `BOOTSTRAP_ROSTER_HEIGHT`, so its snapshot, and the roster for
-  BFT height 1, is the block below that height.
+- **The BFT genesis snapshot is the bootstrap roster height.** `build_bootstrap_genesis` gives
+  the genesis bft-block the `σ` headers above `BftBootstrap::FromChain`'s `roster_height`, so
+  the one derivation every bft-block uses puts its snapshot at `roster_height`, and the roster
+  for BFT height 1 is the aggregated stakes there.
 - **A derivation change is a network-wide consensus change.** Nodes running two derivations
   disagree on the finalized block and on the roster. Databases written under the old derivation
   are deleted, not migrated. A stored decision holds the `BftBlock`, the fat pointer and the
