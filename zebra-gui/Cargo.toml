@@ -2,6 +2,7 @@
 name = "zebra-gui"
 version = "0.1.0"
 edition = "2024"
+default-run = "zebra-gui"
 
 [dependencies]
 softer_gui = "7.0.0"
@@ -34,7 +35,15 @@ cosmo-build = { version = "9", optional = true }
 [target.'cfg(windows)'.build-dependencies]
 embed-resource = "3"
 
+[[bin]]
+name = "crosslink-wallet"
+path = "src/bin/crosslink-wallet.rs"
+required-features = ["wallet-app"]
+
 [features]
+# The standalone wallet program (bin crosslink-wallet): wallet engine, node link and JSON-RPC.
+# zebrad, which still links this crate as a library, leaves it off.
+wallet-app = ["wallet/app"]
 # Off by default so headless builds skip all of this
 audio = ["dep:lewton"]
 

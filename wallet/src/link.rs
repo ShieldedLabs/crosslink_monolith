@@ -23,7 +23,7 @@ use crosslink_link::{
 };
 use shielded_transport_pigeon::pump::{Event, LockfreeEndpoint};
 use shielded_transport_pigeon::stp::{
-    fmt_magic1_pubkey_b64, new_keypair_from_connect_magic1_with_seed, new_pump_with_options, ConnectionKey, Dscp,
+    new_keypair_from_connect_magic1_with_seed, new_pump_with_options, ConnectionKey, Dscp,
     IdentityKeyPair, NetworkThreadOptions, STPAddress, CONNECT_MAGIC1_Noise_IK_25519_ChaChaPoly_BLAKE2b,
 };
 
@@ -48,10 +48,10 @@ pub fn client_identity(wallet_seed: &[u8; 32]) -> IdentityKeyPair {
         .expect("Noise IK x25519 is a supported magic1")
 }
 
-/// The printable form of an identity's public half: `<b64 magic1>:<b64 public key>`, the
-/// tail of an STP address.
+/// The printable form of an identity's public key: base64, the last field of an STP address,
+/// as a node's `crosslink.stp_control_keys` takes it.
 pub fn client_key_string(identity: &IdentityKeyPair) -> String {
-    fmt_magic1_pubkey_b64(identity.magic1, &identity.public)
+    shielded_transport_pigeon::stp::b64(&identity.public)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -116,9 +116,10 @@ impl NodeLink {
             send_queue_count: 1,
             ..Default::default()
         };
-        // Port 0: the OS picks one; nobody dials a wallet.
+        // Port 0: the OS picks one; nobody dials a wallet. The send buffer's upper bound must
+        // exceed the largest message (a viz response or a test-format file).
         let (mut pump, endpoint) =
-            new_pump_with_options(vec![identity], 0, None, (1_000_000, 512 * 1024, 32 << 20), MAX_MESSAGE_SIZE, options);
+            new_pump_with_options(vec![identity], 0, None, (1_000_000, 512 * 1024, 4 * MAX_MESSAGE_SIZE as u32), MAX_MESSAGE_SIZE, options);
         let pump_stop = shared.clone();
         std::thread::Builder::new()
             .name("wallet-stp-pump".into())
@@ -180,25 +181,17 @@ impl NodeLink {
         }
     }
 
-    /// Feeds the visualizer: requests the GUI sends on `requests` go to the node while viz is
-    /// enabled, and the node's answers go to `responses`. Replaces an earlier attachment.
-    pub fn attach_viz(&self, requests: mpsc::Receiver<RequestToZebra>, responses: mpsc::SyncSender<ResponseFromZebra>) {
+    /// Where the node's viz answers go (while viz is enabled). Replaces an earlier sink.
+    pub fn set_viz_sink(&self, responses: mpsc::SyncSender<ResponseFromZebra>) {
         *self.shared.viz_out.lock().unwrap() = Some(responses);
-        let cmds = self.cmds.clone();
-        let shared = self.shared.clone();
-        std::thread::Builder::new()
-            .name("wallet-viz-feed".into())
-            .spawn(move || {
-                while let Ok(req) = requests.recv() {
-                    if shared.stop.load(Ordering::Acquire) { break; }
-                    // While viz is off the GUI's requests are dropped here: nothing leaves
-                    // the wallet, and the GUI shows N/A for what only the viz feed knows.
-                    if shared.viz_enabled.load(Ordering::Relaxed) && cmds.send(Cmd::Viz(req)).is_err() {
-                        break;
-                    }
-                }
-            })
-            .expect("failed to spawn the viz feed thread");
+    }
+
+    /// Sends one viz request to the node, unanswered ones are not resent: the GUI sends a new
+    /// one every frame. Dropped while viz is off, so nothing leaves the wallet then.
+    pub fn send_viz(&self, request: RequestToZebra) {
+        if self.shared.viz_enabled.load(Ordering::Relaxed) {
+            let _ = self.cmds.send(Cmd::Viz(request));
+        }
     }
 
     pub fn set_viz_enabled(&self, on: bool) { self.shared.viz_enabled.store(on, Ordering::Relaxed); }
@@ -271,7 +264,11 @@ impl ClientLoop {
     }
 
     fn lost(&mut self, why: String) {
-        self.peer = None;
+        // Drop STP's own connection too: a restarted node is a new session, and STP keeps
+        // resuming the old one otherwise.
+        if let Some(peer) = self.peer.take() {
+            let _ = self.endpoint.try_disconnect(peer);
+        }
         self.greeted = false;
         self.dialling = false;
         self.next_dial = Instant::now() + REDIAL_EVERY;
