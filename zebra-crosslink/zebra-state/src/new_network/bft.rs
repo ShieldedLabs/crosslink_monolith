@@ -1886,13 +1886,17 @@ fn note_conflicting_quorum(bft_state: &TMState) {
     }
 }
 
-/// This node's tenderlink WAL records from BFT height `from` up, each with its height, as
-/// tenderlink stored them.
 /// Tenderlink WAL records `import-chain --keep-identity` carries from the configured node's state.
 /// They are written into this state before tenderlink starts, so a node rebuilt with the same key
 /// knows every height and round that key signed and never signs one of them differently. Taken
 /// once, at start.
 pub static CARRIED_TENDERLINK_WAL: Mutex<Option<Vec<(BftHeight, Vec<u8>)>>> = Mutex::new(None);
+
+/// The last TFC height an `import-chain` loads, set before the node starts. Up to it, tenderlink
+/// signs nothing at a height it holds no WAL record of (`TMState::signing_floor`): the import
+/// decides those heights, and a TFC of this node's own there would race the file's. Read at each
+/// tenderlink launch, not taken, so a relaunch keeps it.
+pub static IMPORT_SIGNING_FLOOR: Mutex<Option<BftHeight>> = Mutex::new(None);
 
 /// This node's tenderlink WAL records in the state at `config`, read without writing to it. For
 /// `import-chain --keep-identity`, which reads them from the configured node's state while that
@@ -1934,6 +1938,8 @@ pub fn read_tenderlink_wal(config: &crate::Config, network: &Network) -> Result<
     Ok(db.tenderlink_wal(BftHeight(0)))
 }
 
+/// This node's tenderlink WAL records from BFT height `from` up, each with its height, as
+/// tenderlink stored them.
 fn stored_tenderlink_wal(from: BftHeight64) -> Vec<(BftHeight64, Vec<u8>)> {
     let db = BFT_DB.read().unwrap();
     let Some(db) = db.as_ref() else {
@@ -3455,6 +3461,7 @@ impl BftRunner {
             wal_records,
             vote_namespace,
             strict_quorum,
+            IMPORT_SIGNING_FLOOR.lock().unwrap().map(BftHeight64::from),
         ));
         *TENDERLINK_TASK.lock().unwrap() = Some(task.abort_handle());
     }

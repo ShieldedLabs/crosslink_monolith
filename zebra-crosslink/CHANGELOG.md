@@ -84,6 +84,12 @@ and this project adheres to [Semantic Versioning](https://semver.org).
   is behind, as `import-chain --keep-identity` leaves it, could otherwise sign again at a height
   its key signed long ago. It follows the others there until it passes that height.
 
+- `import-chain` reads the file before the node starts, and up to the last TFC the file loads
+  tenderlink signs nothing at a height it holds no WAL record of. A node with its key could
+  otherwise decide a TFC of its own at a height the file was about to load. A file that cannot be
+  read now stops `import-chain` before the node starts, with status 1 under `--exit` and 2
+  otherwise.
+
 - `export-chain` recovers the valid round of a re-proposed TFC signed before BFT applied the
   slashfork schedule, and writes a TFC whose round it cannot recover with its certificate only,
   which `import-chain` admits on a verified quorum with its round's proposer in the active

@@ -21,7 +21,7 @@ use std::sync::atomic::Ordering::Relaxed;
 use std::sync::Mutex;
 
 use tracing::{error, info, warn};
-use zcash_primitives::bft::{TFCAndFatPointerToIt, ZcashCrosslinkParameters};
+use zcash_primitives::bft::{BftHeight, TFCAndFatPointerToIt, ZcashCrosslinkParameters};
 use zebra_state::crosslink::ChainPrefixExport;
 use zebra_state::{BftCutoff, BftDecision, ChainPrefix, ChainPrefixItem};
 
@@ -133,8 +133,7 @@ pub(crate) async fn export_from_node(
     .map_err(|err| format!("export task failed: {err}"))?
 }
 
-/// A prefix file to load into this node once it is running.
-#[derive(Clone, Debug)]
+/// A prefix file to load into this node once it is running, read before the node starts.
 pub struct ChainImport {
     pub path: PathBuf,
     /// Skip proof, signature and script verification of the file's PoW blocks.
@@ -145,6 +144,37 @@ pub struct ChainImport {
     /// Stop the node once the import finishes, setting [`CHAIN_IMPORT_FAILED`] first if anything
     /// did not go as the file expects, so the process's exit status says how the import went.
     pub exit: bool,
+    /// The file as read once, so what loads is what [`ChainImport::last_tfc`] was taken from.
+    bytes: Vec<u8>,
+    tf: TF,
+    /// How many of `tf.instrs` run: those up to `height`.
+    run_n: usize,
+    /// The highest height of a TFC among the instructions that run: tenderlink's signing floor
+    /// while the file loads.
+    pub last_tfc: Option<BftHeight>,
+}
+
+impl ChainImport {
+    /// Reads the file at `path` and finds what of it runs and the last TFC that loads.
+    pub fn read(path: PathBuf, trusted: bool, height: Option<u32>, exit: bool) -> Result<ChainImport, String> {
+        let bytes = std::fs::read(&path).map_err(|err| format!("could not read {}: {err}", path.display()))?;
+        let tf = TF::read_from_bytes(&bytes).map_err(|err| format!("{} is not a test format file: {err}", path.display()))?;
+        let run_n = height.map_or(tf.instrs.len(), |height| instrs_through_height(&bytes, &tf.instrs, height));
+        let last_tfc = last_tfc_height(&bytes, &tf.instrs[..run_n]);
+        Ok(ChainImport { path, trusted, height, exit, bytes, tf, run_n, last_tfc })
+    }
+}
+
+/// The highest height of a TFC that `instrs` load, if any.
+pub fn last_tfc_height(bytes: &[u8], instrs: &[TFInstr]) -> Option<BftHeight> {
+    instrs.iter().filter_map(|instr| test_format::read_load_pos(bytes, instr)).map(|(block, ..)| block.height).max()
+}
+
+/// Has `import` load once the node is running, and tenderlink sign nothing up to its last TFC at
+/// a height it holds no WAL record of until then. Call before the node starts.
+pub fn schedule_import(import: ChainImport) {
+    *zebra_state::new_network::bft::IMPORT_SIGNING_FLOOR.lock().unwrap() = import.last_tfc;
+    *CHAIN_IMPORT.lock().unwrap() = Some(import);
 }
 
 /// Set before an import that stops the node shuts it down, when the import could not run or any
@@ -228,26 +258,7 @@ async fn load_import(handle: TFLServiceHandle, import: ChainImport) -> bool {
         tokio::time::sleep(std::time::Duration::from_millis(250)).await;
     }
 
-    let bytes = match std::fs::read(&import.path) {
-        Ok(bytes) => bytes,
-        Err(err) => {
-            error!(
-                "chain import: could not read {}: {err}",
-                import.path.display()
-            );
-            return false;
-        }
-    };
-    let tf = match TF::read_from_bytes(&bytes) {
-        Ok(tf) => tf,
-        Err(err) => {
-            error!(
-                "chain import: {} is not a test format file: {err}",
-                import.path.display()
-            );
-            return false;
-        }
-    };
+    let (bytes, tf) = (&import.bytes[..], &import.tf);
 
     // A failed check is logged rather than fatal, an instruction that does not parse is
     // skipped and counted as failed, and no timing rows are written: this is a node, not a test
@@ -258,10 +269,7 @@ async fn load_import(handle: TFLServiceHandle, import: ChainImport) -> bool {
     crate::TEST_FAILED_INSTR_IDXS.lock().unwrap().clear();
     crate::test_timing::RECORD.store(false, Relaxed);
 
-    let instrs = match import.height {
-        Some(height) => &tf.instrs[..instrs_through_height(&bytes, &tf.instrs, height)],
-        None => &tf.instrs[..],
-    };
+    let instrs = &tf.instrs[..import.run_n];
     let options = ReadOptions { trusted_before: if import.trusted { instrs.len() } else { 0 }, race: false, importing_prefix: true };
     info!(
         "chain import: loading {} instructions from {}{}{}",
@@ -282,7 +290,7 @@ async fn load_import(handle: TFLServiceHandle, import: ChainImport) -> bool {
         },
     );
     let start = std::time::Instant::now();
-    test_format::read_instrs(handle.clone(), &bytes, instrs, options).await;
+    test_format::read_instrs(handle.clone(), bytes, instrs, options).await;
 
     let tip = match (handle.call.state)(Request::Tip).await {
         Ok(Response::Tip(Some((height, hash)))) => format!("{} ({hash})", height.0),
@@ -525,6 +533,8 @@ mod tests {
                 tf.instrs[..cut].iter().filter_map(pow_height).all(|h| h <= height),
                 "nothing above height {height} runs"
             );
+            let tfc_heights = tf.instrs[..cut].iter().filter_map(|instr| test_format::read_load_pos(&bytes, instr)).map(|(block, ..)| block.height);
+            assert_eq!(last_tfc_height(&bytes, &tf.instrs[..cut]), tfc_heights.max(), "the last TFC height {height} loads");
             let kept = tf.instrs[..cut].iter().filter_map(pow_height).count() as u32;
             assert_eq!(kept, height.min(tip) + 1, "every block up to height {height} runs");
             match tf.instrs.get(cut) {

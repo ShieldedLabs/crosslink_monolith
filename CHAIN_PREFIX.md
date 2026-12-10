@@ -155,6 +155,14 @@ run by a release of the previous major format is read where its database lies, w
 it. `--keep-identity` refuses if the WAL cannot be read, including when the configured node has
 no state at all: with no WAL, what its key signed is unknown.
 
+Every import also holds tenderlink back from the heights the file decides. Before the node
+starts, the import reads the file and finds the last TFC it loads, after any `--height` cut. Up
+to that height, tenderlink signs nothing at a height it holds no WAL record of, as if its WAL
+reached there. So it never decides a TFC of its own that races the one the file is about to
+load. Above that height it signs as usual. If the file fails to load part of the way up, the
+node follows the others up to that height; a lone finalizer with no peers waits there for its
+operator.
+
 `--trusted` skips only the proof, signature and script checks (`verify_expensive`) for the
 file's PoW blocks. Everything else above still runs. Use it for files from a node you trust,
 typically your own export. The saving grows with the shielded transactions a chain holds. A

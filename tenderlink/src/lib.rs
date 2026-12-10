@@ -972,10 +972,15 @@ pub struct TMState {
     wal_ahead: Vec<Wal>,
     /// The heights, from the current one up, whose stored record cannot be read.
     wal_unreadable: Vec<BftHeight64>,
-    /// The highest height of any WAL record this node was started with, readable or not: its key
-    /// has signed there. Below it, at a height it holds no readable record of, the node signs
-    /// nothing ([ASSUME_ONE_WAL_PER_KEY]).
-    wal_highest: Option<BftHeight64>,
+    /// The height up to which this node signs nothing where it holds no readable WAL record: the
+    /// highest height of any WAL record it was started with, readable or not, since its key has
+    /// signed there ([ASSUME_ONE_WAL_PER_KEY]), or the host's [TMState::signing_floor] if higher.
+    signed_up_to: Option<BftHeight64>,
+    /// A height the host knows TFCs up to will be decided without this node, set before `start`:
+    /// the last TFC of a chain prefix being imported. Up to it, at a height the node holds no
+    /// readable WAL record of, it signs nothing, so it never decides a TFC of its own there that
+    /// races the one being loaded.
+    pub signing_floor: Option<BftHeight64>,
     /// The heights, from the current one up, whose stored record was read at start.
     wal_held: Vec<BftHeight64>,
 
@@ -1032,7 +1037,8 @@ impl TMState {
             own_msgs: Vec::new(),
             wal_ahead: Vec::new(),
             wal_unreadable: Vec::new(),
-            wal_highest: None,
+            signed_up_to: None,
+            signing_floor: None,
             wal_held: Vec::new(),
 
             rounds_data: Vec::new(),
@@ -1099,7 +1105,7 @@ impl TMState {
         // signed at and pruned, or never reached; either way it cannot know what it signed, so it
         // signs nothing there and follows the others.
         let () = ASSUME_ONE_WAL_PER_KEY;
-        if self.wal_highest.is_some_and(|highest| self.height <= highest) && !self.wal_held.contains(&self.height) {
+        if self.signed_up_to.is_some_and(|highest| self.height <= highest) && !self.wal_held.contains(&self.height) {
             return false;
         }
         let stored = (self.write_wal_closure.0)(self.height, self.wal_record().encode()).await;
@@ -1194,9 +1200,9 @@ impl TMState {
     pub async fn start(&mut self, roster: &[SortedRosterMember], decided_rounds: Vec<RoundData>, wal_records: &[(BftHeight64, Vec<u8>)], now: Instant) {
         self.height = startup_height(&decided_rounds);
         self.ingest_decided_rounds(decided_rounds);
-        self.wal_highest = wal_records.iter().map(|(height, _)| *height).max();
-        if let Some(highest) = self.wal_highest.filter(|&highest| highest > self.height) {
-            eprintln!("{} BFT: this node's WAL reaches BFT height {highest}, above the height it starts at; it signs nothing below that at a height it holds no record of",
+        self.signed_up_to = wal_records.iter().map(|(height, _)| *height).max().max(self.signing_floor);
+        if let Some(highest) = self.signed_up_to.filter(|&highest| highest >= self.height) {
+            eprintln!("{} BFT: up to BFT height {highest}, which its WAL or an import reaches, this node signs nothing at a height it holds no WAL record of",
                 self.ctx_str(roster));
         }
         for (height, record) in wal_records {
@@ -2363,6 +2369,7 @@ async fn instance(
         Vec::new(),
         VoteNamespace::NIL, // initial_vote_namespace: no slashforks in the sim
         false,     // initial_strict_quorum
+        None,      // signing_floor: nothing is imported
     ).await
 }
 
@@ -3634,6 +3641,9 @@ pub async fn entry_point(my_root_private_key: SigningKey,
                          initial_vote_namespace: VoteNamespace,
                          // Whether the startup height decides by the strict quorum.
                          initial_strict_quorum: bool,
+                         // Up to this height, sign nothing where no WAL record is held: the last
+                         // TFC of a chain prefix being imported (`TMState::signing_floor`).
+                         signing_floor: Option<BftHeight64>,
                         ) -> std::io::Result<()> {
     hook_fail_on_panic();
 
@@ -3707,6 +3717,7 @@ pub async fn entry_point(my_root_private_key: SigningKey,
 
     bft_state.vote_namespace = initial_vote_namespace;
     bft_state.strict_quorum = initial_strict_quorum;
+    bft_state.signing_floor = signing_floor;
     bft_state.start(&roster, ingest_startup_data, &wal_records, zebra_debug_time::instant_now()).await;
 
     const ONE_SECOND: tokio::time::Duration = tokio::time::Duration::from_secs(1);
@@ -7954,6 +7965,36 @@ mod tests {
         let mut node = sim_restartable_engine(&keys, &roster, 0, vec![PROPOSAL_CHUNK_DATA_SIZE; 4], false, &fresh, true);
         rt.block_on(node.start(&roster, Vec::new(), &[], zebra_debug_time::instant_now()));
         assert!(signs_at(&mut node, 0) && signs_at(&mut node, 3));
+    }
+
+    /// A node importing a chain prefix up to TFC height 4 signs nothing up to it at a height it
+    /// holds no WAL record of, as if its WAL reached there: the import decides those heights, and
+    /// a TFC of its own there would race the file's. It still resumes a height it holds a record
+    /// of, and signs above the floor as before.
+    #[test]
+    fn a_node_signs_nothing_up_to_its_signing_floor_where_it_holds_no_record() {
+        let (keys, roster) = sim_finalizers(4);
+        let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        let signs_at = |node: &mut TMState, height: u64| {
+            node.height = BftHeight64(height);
+            rt.block_on(node.write_wal(&roster))
+        };
+        let records = vec![(BftHeight64(2), Wal::new(BftHeight64(2)).encode())];
+        for floor in [Some(BftHeight64(4)), None] {
+            let store: Arc<Mutex<SimStore>> = Arc::default();
+            let mut node = sim_restartable_engine(&keys, &roster, 0, vec![PROPOSAL_CHUNK_DATA_SIZE; 4], false, &store, true);
+            node.signing_floor = floor;
+            rt.block_on(node.start(&roster, Vec::new(), &records, zebra_debug_time::instant_now()));
+            assert!(signs_at(&mut node, 2), "{floor:?}: a height it holds a record of resumes");
+            assert!(signs_at(&mut node, 5), "{floor:?}: above the floor, as before");
+            if floor.is_some() {
+                assert!(!signs_at(&mut node, 3), "up to the floor, with no record of its own");
+                assert!(!signs_at(&mut node, 4), "the floor's own height, with no record of its own");
+            } else {
+                // Control: without a floor, only the WAL's highest height (2) holds it back.
+                assert!(signs_at(&mut node, 3) && signs_at(&mut node, 4));
+            }
+        }
     }
 
     /// Every record survives its encoding, and no truncation, extra byte or flipped bit of one

@@ -152,6 +152,15 @@ impl Runnable for ImportChainCmd {
             );
             std::process::exit(2);
         }
+        // Read before anything else is copied, and before the node starts: tenderlink takes the
+        // last TFC it loads as its signing floor.
+        let import = match zebra_crosslink::chain_prefix::ChainImport::read(self.input.clone(), self.trusted, self.height, self.exit) {
+            Ok(import) => import,
+            Err(err) => {
+                eprintln!("import-chain: {err}");
+                std::process::exit(if self.exit { 1 } else { 2 });
+            }
+        };
         if self.keep_identity {
             if let Err(why) = self.keep_identity(&seed) {
                 eprintln!("import-chain: --keep-identity: {why}.");
@@ -160,14 +169,14 @@ impl Runnable for ImportChainCmd {
             tracing::info!("import-chain: running as the configured node, with its secret.seed");
         }
         tracing::info!("import-chain: building a new state at {}", target.display());
-
-        *zebra_crosslink::chain_prefix::CHAIN_IMPORT.lock().unwrap() =
-            Some(zebra_crosslink::chain_prefix::ChainImport {
-                path: self.input.clone(),
-                trusted: self.trusted,
-                height: self.height,
-                exit: self.exit,
-            });
+        if let Some(last_tfc) = import.last_tfc {
+            tracing::info!(
+                "import-chain: up to BFT height {}, the last TFC the file loads, tenderlink signs nothing \
+                 at a height this node holds no WAL record of",
+                last_tfc.0,
+            );
+        }
+        zebra_crosslink::chain_prefix::schedule_import(import);
         StartCmd::default().run();
     }
 }
