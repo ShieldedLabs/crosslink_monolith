@@ -7552,6 +7552,7 @@ dependencies = [
  "serde-big-array",
  "serde_json",
  "sha2 0.10.9",
+ "subtle",
  "tracing",
  "zcash_encoding 0.4.0",
  "zcash_note_encryption",

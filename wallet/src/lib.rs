@@ -70,6 +70,8 @@ use zcash_protocol::memo::MemoBytes;
 use zcash_protocol::value::{ZatBalance, Zatoshis};
 use zcash_protocol::{PoolType, ShieldedProtocol};
 use zcash_primitives::transaction::builder::BundlePadding;
+use zcash_primitives::transaction::magic_memo::{self, MagicMemo, MagicMemoContent, MagicMemoField, MagicMemoKind, MagicMemoPlan, MagicMemoRecipients, MAGIC_MEMO_ACTION_BYTES, MAGIC_MEMO_CIPHERTEXT_BYTES};
+use zcash_primitives::transaction::builder::MAGIC_MEMO_PLACEMENT_TRIES;
 use zcash_primitives::ed25519_zebra::SigningKey;
 use zcash_keys::keys::BondSpendingKey;
 use zcash_transparent::{
@@ -147,6 +149,437 @@ fn take_ready_staged_merge_notes(merge_in_progress: bool, awaiting_confirmations
     None
 }
 
+/// Experimental: a magic memo requested over RPC: (text, unified address to encrypt it to or `None` for plaintext,
+/// reply).
+pub static MAGIC_MEMO_RPC_STAGE: Mutex<Option<(String, Option<String>, tokio::sync::oneshot::Sender<Result<WalletSendReply, String>>)>> = Mutex::new(None);
+
+/// Experimental: a magic memo for the user wallet to publish (see `zcash_primitives::transaction::magic_memo`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct StagedMagicMemo {
+    pub content: MagicMemoContent,
+    /// Encrypt to this address, which then holds the memo's zero-value outputs; publish in plaintext if `None`.
+    pub to: Option<orchard::Address>,
+}
+
+/// Experimental: a magic memo found while scanning compact blocks, reassembled from all of its tx's chunk actions.
+#[derive(Clone, Debug)]
+pub struct SeenMagicMemo {
+    pub h: BlockHeight,
+    pub txid: TxId,
+    pub content: MagicMemoContent,
+    /// The wallet whose incoming viewing key decrypted it, or `None` for a public memo.
+    pub decrypted_by: Option<&'static str>,
+    pub plan: MagicMemoPlan,
+    /// Where the memo's actions start among the tx's Ironwood actions, and how many the tx has.
+    pub first_action_i: usize,
+    pub tx_actions_n: usize,
+    /// Whether `decrypted_by` recovered it as its sender, with its outgoing viewing key.
+    pub sent: bool,
+}
+
+/// How a memo typed into the GUI is sent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MemoKind {
+    /// A standard memo in the recipient's note: at most 512 bytes, read from the full transaction.
+    #[default]
+    Normal,
+    /// A magic memo anyone can read from compact blocks.
+    MagicPublic,
+    /// A magic memo only the recipient (and the sender) can read, from compact blocks.
+    MagicEncrypted,
+}
+
+/// Whether a magic memo's transaction is padded with filler actions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MemoPadding {
+    #[default]
+    None,
+    /// Up to the next power of two actions, so the action count says less about the memo's size.
+    PowerOfTwo,
+}
+
+/// The bytes one Ironwood action adds to a transaction: its 820 bytes of fields (`cv_net`, `nf`, `rk`, `cmx`, `epk`,
+/// the 580-byte note ciphertext and the 80-byte out ciphertext), its 2,272 bytes of the bundle's proof, and its
+/// 64-byte spend signature.
+pub const IRONWOOD_ACTION_BYTES: usize = ACTION_IDS_BYTES + EPK_BYTES + NOTE_CIPHERTEXT_BYTES + OUT_CIPHERTEXT_BYTES + PROOF_SHARE_BYTES;
+/// An action's `cv_net`, `nf`, `rk` and `cmx`, which its proof binds, so no memo can use them.
+const ACTION_IDS_BYTES: usize = 4 * 32;
+/// Of those, what compact blocks carry: `nf` and `cmx`.
+const COMPACT_IDS_BYTES: usize = 2 * 32;
+/// The length of an `epk`.
+const EPK_BYTES: usize = MAGIC_MEMO_ACTION_BYTES - MAGIC_MEMO_CIPHERTEXT_BYTES;
+/// A note's ciphertext: its 564-byte plaintext and a 16-byte tag.
+const NOTE_CIPHERTEXT_BYTES: usize = NOTE_COMPACT_BYTES + NORMAL_MEMO_BYTES + NOTE_TAG_BYTES;
+/// The bytes of a note ciphertext that compact blocks carry: version, diversifier, value and rseed.
+const NOTE_COMPACT_BYTES: usize = MAGIC_MEMO_CIPHERTEXT_BYTES;
+/// The largest normal memo.
+pub const NORMAL_MEMO_BYTES: usize = 512;
+/// The AEAD tag that closes a note ciphertext.
+const NOTE_TAG_BYTES: usize = 16;
+/// The ciphertext that lets the sender's outgoing viewing key recover a note.
+const OUT_CIPHERTEXT_BYTES: usize = 80;
+/// An action's share of the bundle's proof (2,720 bytes plus 2,272 per action) and its spend signature.
+const PROOF_SHARE_BYTES: usize = 2_272 + 64;
+/// What compact blocks carry of each action: `nf`, `cmx`, `epk` and the start of the note ciphertext.
+pub const COMPACT_ACTION_BYTES: usize = COMPACT_IDS_BYTES + EPK_BYTES + NOTE_COMPACT_BYTES;
+/// Of a magic memo action's compact bytes, those it sets: the start of the note ciphertext, then `epk`.
+const MAGIC_ACTION_BYTES: usize = MAGIC_MEMO_ACTION_BYTES;
+/// A transaction's bytes besides its Ironwood actions, when it has no transparent part: its header (about 50
+/// bytes) and the bundle's own fields (flags, value balance, anchor, the proof's fixed 2,720 bytes and the binding
+/// signature, about 2,830). A 4-action memo transaction on regtest measured 15,478 bytes: 2,854 besides its actions.
+pub const IRONWOOD_TX_FIXED_BYTES: usize = 3_000;
+/// The largest transaction the wallet builds: a block's 100,000 bytes (`MAX_BLOCK_BYTES`) less 10,000 for its
+/// header, finality pointer and coinbase.
+pub const TX_BYTES_BUDGET: usize = 90_000;
+/// The most Ironwood actions a transaction may have and stay within `TX_BYTES_BUDGET`.
+pub const MAX_TX_ACTIONS: usize = (TX_BYTES_BUDGET - IRONWOOD_TX_FIXED_BYTES) / IRONWOOD_ACTION_BYTES;
+const _: () = assert!(MAX_IRONWOOD_SPENDS <= MAX_TX_ACTIONS);
+
+/// What a run of an action's bytes holds, as the memo diagram shows it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ByteRole {
+    /// The memo's length (a magic memo's first action).
+    Header,
+    /// "MEMO", which opens a public magic memo.
+    Marker,
+    /// The random salt of an encrypted magic memo.
+    Salt,
+    /// Memo text.
+    MemoText,
+    /// Room for memo text that the memo leaves empty.
+    Unused,
+    /// An `epk` that is a genuine key agreement.
+    KeyAgreement,
+    /// The last byte of a magic memo action's `epk`, chosen to make it a valid point.
+    Tweak,
+    /// Random bytes that pad the action count.
+    Filler,
+    /// The start of a note: version, diversifier, value and rseed.
+    Note,
+    /// The tag that closes a note's ciphertext.
+    Tag,
+    /// The rest of a note's ciphertext that no one can read: a magic memo or filler action's zero-value note.
+    Spare,
+    /// `cv_net`, `nf`, `rk` and `cmx` (in compact blocks, `nf` and `cmx` only).
+    Ids,
+    /// The sender's out ciphertext.
+    OutCiphertext,
+    /// The action's share of the proof, and its spend signature.
+    Proof,
+}
+
+/// A run of an action's bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ByteRun {
+    pub role: ByteRole,
+    pub len: usize,
+    /// Whether the bytes look random to everyone but the memo's recipient (and its sender).
+    pub encrypted: bool,
+}
+
+/// What one action of a memo's transaction is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ActionRole {
+    /// Pays the recipient; carries a normal memo.
+    Payment,
+    /// Returns the change to the sender.
+    Change,
+    /// The memo's nth action.
+    Memo(usize),
+    /// Pads the action count.
+    Filler,
+    /// A spend with no output beside it.
+    SpendOnly,
+    /// An action the memo's reader knows nothing about.
+    Other,
+}
+
+/// How a memo sits in its transaction, or would: each action and the bytes it holds.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct TxLayout {
+    pub kind: MemoKind,
+    /// The memo's bytes as stored: its text, with a lead byte for content that is not text.
+    pub memo_len: usize,
+    /// Every action of the transaction, in order. A planned transaction lists them in this order, and the builder
+    /// shuffles them, keeping a magic memo's together.
+    pub actions: Vec<ActionRole>,
+    /// Whether this is a transaction still to be built.
+    pub planned: bool,
+    /// Whether `actions` is the whole transaction. A normal memo read from the history is shown in its one action.
+    pub whole_tx: bool,
+    /// The fee a planned transaction pays.
+    pub fee_zats: Option<u64>,
+    /// Why the wallet cannot fund a planned transaction now. Its layout assumes one spend.
+    pub unfunded: Option<String>,
+    /// Why the builder could not keep a planned magic memo's actions together.
+    pub unplaceable: Option<String>,
+    /// A magic memo's actions' bytes, as the encoder lays them out: the compact ciphertext, then `epk`.
+    magic_fields: Vec<Vec<(MagicMemoField, usize)>>,
+}
+
+impl TxLayout {
+    /// The layout of a memo of `kind` carrying `text`, alone: its actions only, or the payment that carries a
+    /// normal memo.
+    fn of_memo(text: &str, kind: MemoKind) -> Result<TxLayout, String> {
+        let magic_kind = match kind {
+            MemoKind::Normal => {
+                if text.len() > NORMAL_MEMO_BYTES {
+                    return Err(format!("{} bytes; a normal memo holds at most {NORMAL_MEMO_BYTES}.", text.len()));
+                }
+                return Ok(TxLayout { kind, memo_len: text.len(), actions: vec![ActionRole::Payment], ..TxLayout::default() });
+            }
+            MemoKind::MagicPublic => MagicMemoKind::Public,
+            MemoKind::MagicEncrypted => MagicMemoKind::Encrypted,
+        };
+        let plan = MagicMemoPlan::new(&MagicMemoContent::Text(text.to_owned()), magic_kind)
+            .ok_or_else(|| format!("{} bytes do not fit in a magic memo.", text.len()))?;
+        Ok(TxLayout::of_plan(&plan))
+    }
+
+    fn of_plan(plan: &MagicMemoPlan) -> TxLayout {
+        let kind = if plan.kind() == MagicMemoKind::Encrypted { MemoKind::MagicEncrypted } else { MemoKind::MagicPublic };
+        TxLayout { kind, memo_len: plan.stored_len(), actions: (0..plan.actions_n()).map(ActionRole::Memo).collect(), magic_fields: plan.layout(), ..TxLayout::default() }
+    }
+
+    /// The layout of a magic memo read from a transaction of `tx_actions_n` actions, from its `first_action_i`.
+    fn of_read(plan: &MagicMemoPlan, first_action_i: usize, tx_actions_n: usize) -> TxLayout {
+        TxLayout::of_plan(plan).placed(first_action_i, tx_actions_n)
+    }
+
+    /// The layout of a magic memo carrying `text` in a transaction of `tx_actions_n` actions, from its
+    /// `first_action_i`, as the scanner reports one (for showing a memo without a chain).
+    pub fn of_magic_text(text: &str, encrypted: bool, first_action_i: usize, tx_actions_n: usize) -> Result<TxLayout, String> {
+        let kind = if encrypted { MemoKind::MagicEncrypted } else { MemoKind::MagicPublic };
+        Ok(TxLayout::of_memo(text, kind)?.placed(first_action_i, tx_actions_n))
+    }
+
+    fn placed(self, first_action_i: usize, tx_actions_n: usize) -> TxLayout {
+        let mut layout = self;
+        let memo_n = layout.actions.len();
+        layout.actions = (0..tx_actions_n.max(first_action_i + memo_n))
+            .map(|i| if (first_action_i..first_action_i + memo_n).contains(&i) { ActionRole::Memo(i - first_action_i) } else { ActionRole::Other })
+            .collect();
+        layout.whole_tx = true;
+        layout
+    }
+
+    /// How a normal memo read from the history sits in the one action that carries it.
+    pub fn of_normal_memo(text: &str) -> TxLayout {
+        TxLayout { kind: MemoKind::Normal, memo_len: text.len().min(NORMAL_MEMO_BYTES), actions: vec![ActionRole::Payment], ..TxLayout::default() }
+    }
+
+    /// The memo's own actions.
+    pub fn memo_actions_n(&self) -> usize { self.actions.iter().filter(|role| matches!(role, ActionRole::Memo(_))).count() }
+
+    /// The transaction's size: an estimate for one with no transparent part.
+    pub fn tx_bytes(&self) -> usize { IRONWOOD_TX_FIXED_BYTES + self.actions.len() * IRONWOOD_ACTION_BYTES }
+
+    /// What compact blocks carry of the transaction's actions.
+    pub fn compact_bytes(&self) -> usize { self.actions.len() * COMPACT_ACTION_BYTES }
+
+    /// Whether the transaction fits in a block, with room for the block's own parts.
+    pub fn fits_block(&self) -> bool { self.actions.len() <= MAX_TX_ACTIONS }
+
+    /// The bytes of action `i` in the order the transaction holds them, or in the order compact blocks hold them if
+    /// `compact`, each with what it holds.
+    pub fn runs(&self, i: usize, compact: bool) -> Vec<ByteRun> {
+        let run = |role, len, encrypted| ByteRun { role, len, encrypted };
+        let encrypted_memo = self.kind != MemoKind::MagicPublic;
+        let mut runs = vec![run(ByteRole::Ids, if compact { COMPACT_IDS_BYTES } else { ACTION_IDS_BYTES }, false)];
+        // An action holds `epk`, then the note ciphertext. A magic memo's action data is the ciphertext's compact
+        // part, then `epk`; so its runs are split where `epk` begins, and the halves swapped.
+        let magic = |data: Vec<ByteRun>| {
+            let mut ciphertext = Vec::new();
+            let mut epk = Vec::new();
+            let mut at = 0;
+            for r in data {
+                let into_ciphertext = NOTE_COMPACT_BYTES.saturating_sub(at).min(r.len);
+                if into_ciphertext > 0 { ciphertext.push(ByteRun { len: into_ciphertext, ..r }); }
+                if r.len > into_ciphertext { epk.push(ByteRun { len: r.len - into_ciphertext, ..r }); }
+                at += r.len;
+            }
+            epk.extend(ciphertext);
+            epk
+        };
+        let (data, rest_role) = match self.actions[i] {
+            ActionRole::Memo(k) => {
+                let fields = &self.magic_fields[k];
+                let data = fields.iter().map(|&(field, len)| {
+                    let role = match field {
+                        MagicMemoField::Header => ByteRole::Header,
+                        MagicMemoField::Marker => ByteRole::Marker,
+                        MagicMemoField::Salt => ByteRole::Salt,
+                        MagicMemoField::Payload => ByteRole::MemoText,
+                        MagicMemoField::Padding => ByteRole::Unused,
+                        MagicMemoField::KeyAgreement => ByteRole::KeyAgreement,
+                        MagicMemoField::Tweak => ByteRole::Tweak,
+                    };
+                    run(role, len, encrypted_memo && role != ByteRole::KeyAgreement)
+                }).collect();
+                (magic(data), ByteRole::Spare)
+            }
+            ActionRole::Filler => (magic(vec![run(ByteRole::Filler, MAGIC_ACTION_BYTES, true)]), ByteRole::Spare),
+            // The sender's own payment and change hold an empty memo field. Whatever another action's note holds,
+            // the memo's reader cannot read it, nor a spend's dummy output.
+            ActionRole::Payment | ActionRole::Change => {
+                (vec![run(ByteRole::KeyAgreement, EPK_BYTES, false), run(ByteRole::Note, NOTE_COMPACT_BYTES, true)], ByteRole::Unused)
+            }
+            ActionRole::SpendOnly | ActionRole::Other => {
+                (vec![run(ByteRole::KeyAgreement, EPK_BYTES, false), run(ByteRole::Note, NOTE_COMPACT_BYTES, true)], ByteRole::Spare)
+            }
+        };
+        runs.extend(data);
+        if compact { return runs; }
+        let memo_n = if self.actions[i] == ActionRole::Payment && self.kind == MemoKind::Normal { self.memo_len } else { 0 };
+        if memo_n > 0 { runs.push(run(ByteRole::MemoText, memo_n, true)); }
+        match rest_role {
+            ByteRole::Spare => runs.push(run(ByteRole::Spare, NORMAL_MEMO_BYTES + NOTE_TAG_BYTES, true)),
+            _ => {
+                runs.push(run(ByteRole::Unused, NORMAL_MEMO_BYTES - memo_n, true));
+                runs.push(run(ByteRole::Tag, NOTE_TAG_BYTES, true));
+            }
+        }
+        runs.push(run(ByteRole::OutCiphertext, OUT_CIPHERTEXT_BYTES, true));
+        runs.push(run(ByteRole::Proof, PROOF_SHARE_BYTES, false));
+        runs
+    }
+}
+
+/// How a send carrying `text` as a memo of `kind`, paying `amount` to a recipient if it is not 0, would be built
+/// from notes of `values` (in `ironwood_values`' order): its actions in a fixed order, its fee, and the filler that
+/// `padding` adds. The builder picks the same notes (`pick_spends`), so this is what it builds, shuffled.
+pub fn plan_memo_send(values: &[u64], text: &str, kind: MemoKind, padding: MemoPadding, amount: u64) -> Result<TxLayout, String> {
+    let mut layout = TxLayout::of_memo(text, kind)?;
+    let memo_n = layout.actions.len();
+    let payment_n = usize::from(amount > 0 && kind != MemoKind::Normal);
+    // The change output is counted as the builder counts it before adding it (`PendingChange`).
+    let mut filler_n = 0;
+    let mut rounds = 0;
+    let (spends_n, fee) = loop {
+        rounds += 1;
+        let outputs_n = memo_n + payment_n + filler_n + 1;
+        let fee = |counts: &[usize]| zip317_fee(std::iter::empty(), &[], counts[0], outputs_n, false).ok().map(|fee| fee.into_u64());
+        let (picked, paid) = pick_spends(&[(values, MAX_IRONWOOD_SPENDS)], 0, amount, fee).ok_or("Could not calculate the fee.")?;
+        if !paid && layout.unfunded.is_none() {
+            layout.unfunded = Some(ironwood_funding(values, amount.max(1), false).err().map(|why| why.to_string())
+                .unwrap_or_else(|| "Not enough spendable funds for this memo's fee.".to_string()));
+        }
+        let spends_n = if paid { picked[0].len() } else { 1 };
+        let want = match padding {
+            MemoPadding::None => 0,
+            // Filler outputs bring the action count, the larger of spends and outputs, to a power of two.
+            MemoPadding::PowerOfTwo => (spends_n.max(outputs_n - filler_n).next_power_of_two()).saturating_sub(outputs_n - filler_n),
+        };
+        // More filler costs more fee, which can take more spends, which can call for more filler; it settles in a
+        // round or two. Filler only grows: filler the notes cannot pay for counts its spends as one, and would call for
+        // less, so it is kept and reported unfunded rather than chased back and forth.
+        if kind == MemoKind::Normal || want <= filler_n || rounds == 8 {
+            break (spends_n, fee(&[spends_n]).ok_or("Could not calculate the fee.")?);
+        }
+        filler_n = want;
+    };
+    let mut actions = Vec::new();
+    if payment_n > 0 || kind == MemoKind::Normal { actions.push(ActionRole::Payment); }
+    actions.push(ActionRole::Change);
+    if kind != MemoKind::Normal { actions.extend(layout.actions.iter().copied()); }
+    actions.extend(std::iter::repeat(ActionRole::Filler).take(filler_n));
+    let outputs_n = actions.len();
+    actions.extend(std::iter::repeat(ActionRole::SpendOnly).take(spends_n.saturating_sub(outputs_n)));
+    // An Ironwood bundle has at least two actions.
+    actions.extend(std::iter::repeat(ActionRole::SpendOnly).take(2usize.saturating_sub(actions.len())));
+    debug_assert!(memo_n <= actions.len());
+    // The builder shuffles the bundle until the memo's run (its actions and filler) lands together, at most
+    // MAGIC_MEMO_PLACEMENT_TRIES times. With `a` actions a run of `n` lands together with probability
+    // (a - n + 1) / C(a, n) per shuffle: likely unless many spends make many more actions than the run.
+    if kind != MemoKind::Normal {
+        let (a, n) = (actions.len(), memo_n + filler_n);
+        let per_try = (a - n + 1) as f64 / (0..n).map(|k| (a - k) as f64 / (n - k) as f64).product::<f64>();
+        let placed = 1.0 - (1.0 - per_try).powi(MAGIC_MEMO_PLACEMENT_TRIES as i32);
+        if placed < 0.99 {
+            layout.unplaceable = Some(format!("This would spend {spends_n} notes, too many for the memo's {n} actions to stay together: merge notes first, or send less."));
+        }
+    }
+    layout.actions = actions;
+    layout.planned = true;
+    layout.whole_tx = true;
+    layout.fee_zats = layout.unfunded.is_none().then_some(fee);
+    Ok(layout)
+}
+
+/// Why a planned memo transaction cannot be built, if it is too big for a block.
+fn too_big_for_block(layout: &TxLayout) -> Option<String> {
+    (!layout.fits_block()).then(|| format!(
+        "This needs {} actions, about {} KB; a transaction must fit in a 100 KB block, so it can have at most {MAX_TX_ACTIONS}.",
+        layout.actions.len(), layout.tx_bytes().div_ceil(1000)))
+}
+
+/// A magic memo the wallets have seen, for display.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SeenMemoView {
+    pub h: u32,
+    pub txid: TxId,
+    /// The memo's text, or a description of non-text content.
+    pub text: String,
+    /// "public", or which wallet decrypted it.
+    pub how: String,
+    /// The wallet that decrypted it ("user" or "miner"), or `None` for a public memo.
+    pub wallet: Option<&'static str>,
+    /// Whether `wallet` sent it rather than received it.
+    pub sent: bool,
+    pub layout: TxLayout,
+}
+
+/// Whether the wallets try to decrypt the encrypted magic memos they scan. Public ones are always read.
+pub static MAGIC_MEMO_DECRYPT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+fn seen_memo_views() -> Vec<SeenMemoView> {
+    MAGIC_MEMOS_SEEN.lock().unwrap().iter().map(|m| SeenMemoView {
+        h: m.h.0,
+        txid: m.txid,
+        text: match &m.content {
+            MagicMemoContent::Text(text) => text.clone(),
+            other => format!("{} bytes, not text: {other:?}", other.to_bytes().len()),
+        },
+        how: match (m.decrypted_by, m.sent) {
+            (None, _) => "public".to_owned(),
+            (Some(name), true) => format!("sent by {name} wallet"),
+            (Some(name), false) => format!("decrypted by {name} wallet"),
+        },
+        wallet: m.decrypted_by,
+        sent: m.sent,
+        layout: TxLayout::of_read(&m.plan, m.first_action_i, m.tx_actions_n),
+    }).collect()
+}
+
+/// Puts each magic memo `wallet_name` can read into its history: as the memo of its tx's row when that row has
+/// none, or, for one it received with no payment (so no row), as a row of its own.
+fn attach_magic_memos(txs: &mut Vec<WalletTx>, wallet_name: &'static str) {
+    for m in MAGIC_MEMOS_SEEN.lock().unwrap().iter() {
+        let readable = m.decrypted_by.map_or(true, |name| name == wallet_name);
+        if !readable { continue; }
+        let mut memo = EMPTY_MEMO_BYTES;
+        let text = match &m.content { MagicMemoContent::Text(text) => text.clone(), other => format!("{other:?}") };
+        let mut end = text.len().min(memo.len());
+        while !text.is_char_boundary(end) { end -= 1; }
+        memo[..end].copy_from_slice(&text.as_bytes()[..end]);
+        if let Some(tx) = txs.iter_mut().find(|tx| tx.txid == m.txid) {
+            if memo_is_empty(&tx.memo) {
+                tx.memo = memo;
+                tx.memo_count += 1;
+                tx.magic_memo = true;
+            }
+        } else if m.decrypted_by == Some(wallet_name) && !m.sent {
+            let row = WalletTx { txid: m.txid, h: m.h, part_flags: TxParts::FULL_TX, status: TxStatus::OnBc, memo_count: 1, memo, magic_memo: true, ..WalletTx::EMPTY };
+            let at = txs.partition_point(|tx| tx.h <= m.h);
+            txs.insert(at, row);
+        }
+    }
+}
+
+/// Experimental: every magic memo seen while scanning, in scan order, without repeats from rescans or from
+/// scanning with several wallets.
+pub static MAGIC_MEMOS_SEEN: Mutex<Vec<SeenMagicMemo>> = Mutex::new(Vec::new());
+
 /// Takes the staged RPC staking request for the wallet to build, unless its caller has gone (an RPC
 /// client that timed out): nobody would be told about it, and the caller may well have sent it again.
 pub fn take_staged_staking_action() -> Option<(StakingActionRequest, tokio::sync::oneshot::Sender<Result<WalletStakingActionReply, String>>)> {
@@ -156,6 +589,11 @@ pub fn take_staged_staking_action() -> Option<(StakingActionRequest, tokio::sync
 /// Takes the staged RPC send for the wallet to build, unless its caller has gone, as with staking.
 pub fn take_staged_basic_send() -> Option<(u64, String, tokio::sync::oneshot::Sender<Result<WalletSendReply, String>>)> {
     BASIC_SEND_STAGE.lock().unwrap().take().filter(|(_, _, sender)| !sender.is_closed())
+}
+
+/// Takes the staged RPC magic memo for the wallet to build, unless its caller has gone, as with a basic send.
+pub fn take_staged_magic_memo() -> Option<(String, Option<String>, tokio::sync::oneshot::Sender<Result<WalletSendReply, String>>)> {
+    MAGIC_MEMO_RPC_STAGE.lock().unwrap().take().filter(|(_, _, sender)| !sender.is_closed())
 }
 
 pub static STAKING_POSITIONS: Mutex<zcash_primitives::bft::WalletStakingPositions> = Mutex::new((BTreeMap::new(), Vec::new()));
@@ -544,15 +982,30 @@ struct BuildPrep {
     t_outputs: Vec<ProposedTransparentOutput>,
     o_inputs: Vec<ProposedOrchardSpend>,
     o_outputs: Vec<ProposedOrchardOutput>,
+    o_magic_memos: Vec<MagicMemo>, // each adds `outputs_n()` Ironwood outputs
 
     staking_action: Option<StakingAction>,
     staking_signing_key: Option<SigningKey>,
 }
+/// Whether a transaction's change output is still to be added when its fee is computed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PendingChange { Pending, Added }
+
 impl BuildPrep {
-    fn fee_required(&self) -> Result<Zatoshis, builder::FeeError<zip317::FeeError>> {
+    /// Ironwood outputs, counting each magic memo chunk as one.
+    fn o_outputs_n(&self) -> usize {
+        let magic_n: usize = self.o_magic_memos.iter().map(|memo| memo.outputs_n()).sum();
+        self.o_outputs.len() + magic_n
+    }
+
+    /// The fee for the transaction prepared so far, counting one more Ironwood output if `change` is pending: the
+    /// change output is added only once the fee is known, and where outputs outnumber spends, as with a magic memo,
+    /// it adds an action that must be paid for in advance.
+    fn fee_required(&self, change: PendingChange) -> Result<Zatoshis, builder::FeeError<zip317::FeeError>> {
         // NOTE: we can impl these ourselves
         use zcash_primitives::transaction::fees::transparent::InputView;
-        zip317_fee(self.t_inputs.iter().map(|input| input.serialized_size()), &self.t_outputs, self.o_inputs.len(), self.o_outputs.len(), self.staking_action.is_some())
+        let change_n = match change { PendingChange::Pending => 1, PendingChange::Added => 0 };
+        zip317_fee(self.t_inputs.iter().map(|input| input.serialized_size()), &self.t_outputs, self.o_inputs.len(), self.o_outputs_n() + change_n, self.staking_action.is_some())
     }
 }
 
@@ -762,6 +1215,9 @@ enum WalletAction {
     RetargetBond(BondKey, bft::FinalizerAddress),
     ClaimBond(BondKey),
     SendToAddress(UnifiedAddress, Zatoshis),
+    /// Send `text` as a memo of the given kind, with a payment of the amount to the address if it is nonzero. A
+    /// public magic memo needs no address.
+    SendWithMemo(Option<UnifiedAddress>, Zatoshis, String, MemoKind, MemoPadding),
     /// Convert this node's own finalizer commission into a bond.
     ConvertFinalizerReward(Zatoshis),
 }
@@ -779,6 +1235,10 @@ pub enum WalletTxKind {
     ClaimUnstake,
     /// Finalizer commission converted into a bond we own.
     ConvertReward,
+    /// A memo, with no value sent to or from us.
+    Memo,
+    /// A memo we sent with no payment: only the fee left the wallet.
+    MemoSent,
 }
 
 // #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1050,6 +1510,8 @@ pub struct WalletTx {
     // TODO: keep all memos in single contiguous array as ((txid, index), memo)
     pub memo_count: usize,
     pub memo: [u8; 512],
+    /// Whether `memo` holds a magic memo, set when the history is published.
+    pub magic_memo: bool,
 
     pub status: TxStatus,
     pub staking_action: Option<StakingAction>,
@@ -1069,6 +1531,7 @@ impl WalletTx {
         parts: [WalletTxPart::ZERO; 2],
         memo_count: 0,
         memo: EMPTY_MEMO_BYTES,
+        magic_memo: false,
         staking_action: None,
     };
 
@@ -1110,6 +1573,7 @@ impl WalletTx {
             ],
             memo_count: if memo.len() != 0 { 1 } else { 0 },
             memo: memo_as_bytes,
+            magic_memo: false,
             is_coinbase: false,
             status: if is_outside_bc { TxStatus::SoftFail(BlockHeight(mined_h)) } else { TxStatus::OnBc }, // may need to change...
             staking_action: None,
@@ -1174,6 +1638,10 @@ impl WalletTx {
         }
         let all = self.totals(true);
 
+        if all.spent_zats == Zatoshis::ZERO && all.recv_zats == Zatoshis::ZERO && self.magic_memo {
+            return WalletTxKind::Memo;
+        }
+
         if self.is_coinbase && all.spent_zats == Zatoshis::ZERO && all.recv_zats > Zatoshis::ZERO {
             return WalletTxKind::Mine;
         }
@@ -1182,6 +1650,9 @@ impl WalletTx {
         // otherwise we assume the self-sent zats are change
         // ALT: only consider it change if a single note is received (per pool?)
         let is_self_send = all.sent_zats == all.recv_zats;
+        if is_self_send && self.magic_memo && all.spent_zats > Zatoshis::ZERO {
+            return WalletTxKind::MemoSent;
+        }
         if is_self_send {
             let all_spent_is_t     = self.parts[0].spent_zats == all.spent_zats;
             let all_recv_is_shield = self.parts[1].recv_zats == all.recv_zats;
@@ -1315,6 +1786,9 @@ pub struct WalletState {
     pub stake_positions_unbonded: Vec<(ScanBond, u64 /* latest zats */, u32 /* unbonded height */)>, // withdrawable; no longer finalizer-targeted
 
     pub filters: FinalizerFilters,
+
+    /// The magic memos the wallets have seen, oldest first.
+    pub magic_memos: Vec<SeenMemoView>,
 }
 
 impl WalletState {
@@ -1348,6 +1822,10 @@ impl WalletState {
 
     pub fn stake_funding(&self, amount: u64) -> Result<u64, Unfunded> { ironwood_funding(&self.funding_values, amount, true) }
     pub fn send_funding(&self, amount: u64) -> Result<u64, Unfunded> { ironwood_funding(&self.funding_values, amount, false) }
+    /// How a send of `amount` (0 for none) carrying `text` as a memo would be built now; see `plan_memo_send`.
+    pub fn memo_send_plan(&self, text: &str, kind: MemoKind, padding: MemoPadding, amount: u64) -> Result<TxLayout, String> {
+        plan_memo_send(&self.funding_values, text, kind, padding, amount)
+    }
     /// The notes a send or stake may spend. A merge has something to combine when there are two.
     pub fn eligible_notes(&self) -> usize { spend_order(&self.funding_values).len() }
 
@@ -1430,6 +1908,17 @@ impl WalletState {
         self.waiting_for_send = true;
         self.actions_in_flight.push_back(WalletAction::SendToAddress(address, Zatoshis::from_u64(amount).expect("send amounts are the GUI's fixed buttons, all far below MAX_MONEY")));
     }
+
+    /// Sends `text` as a memo of `kind`, paying `amount` to `address` if it is nonzero. `address` comes from
+    /// `decode_send_address`; a public magic memo needs none.
+    pub fn send_with_memo(&mut self, address: Option<UnifiedAddress>, amount: u64, text: String, kind: MemoKind, padding: MemoPadding) {
+        self.send_error.clear();
+        let amount = Zatoshis::from_u64(amount).expect("send amounts are the GUI's fixed buttons, all far below MAX_MONEY");
+        let action = WalletAction::SendWithMemo(address, amount, text, kind, padding);
+        if self.actions_in_flight.contains(&action) { return; }
+        self.waiting_for_send = true;
+        self.actions_in_flight.push_back(action);
+    }
 }
 
 /// The one rule for "an address this wallet can send to", shared by the GUI and the RPC send:
@@ -1503,7 +1992,11 @@ enum TxOutput {
         dst: orchard::Address,
         zats: Zatoshis,
         memo: MemoBytes,
-    }
+    },
+    /// Experimental: `memo.actions_n()` zero-value Ironwood outputs to `memo.recipient()`, carrying `memo`.
+    IronwoodMagicMemo {
+        memo: MagicMemo,
+    },
 }
 
 struct TxOptions<'a> {
@@ -1977,12 +2470,12 @@ impl ManualWallet {
 
     fn build_tx_from_prep<P: Parameters>(network: P, prep: BuildPrep) -> Result<TxBuildResult, String> {
         let tz = Timer::scope_("build_tx_from_prep", DUMP_TX_SEND | DUMP_TX_BUILD);
-        let prep_fee = prep.fee_required();
+        let prep_fee = prep.fee_required(PendingChange::Added);
 
         let BuildPrep{
             block_h, build_config,
             t_keys, s_keys, o_keys,
-            t_inputs, t_outputs, o_inputs, o_outputs,
+            t_inputs, t_outputs, o_inputs, o_outputs, o_magic_memos,
             staking_action, staking_signing_key,
         } = prep;
 
@@ -2010,6 +2503,12 @@ impl ManualWallet {
         for ProposedOrchardOutput{ ovk, dst, zats, memo: spend_memo } in o_outputs {
             if let Err(err) = txb.add_ironwood_output::<zip317::FeeError>(ovk, dst, zats, spend_memo) {
                 return Err(format!("Could not construct orchard output: {err:?}"));
+            }
+        }
+
+        for memo in o_magic_memos {
+            if let Err(err) = txb.add_ironwood_magic_memo::<zip317::FeeError>(memo) {
+                return Err(format!("Could not construct magic memo outputs: {err:?}"));
             }
         }
 
@@ -2150,6 +2649,7 @@ impl ManualWallet {
             t_outputs: Vec::new(),
             o_inputs: Vec::new(),
             o_outputs: Vec::new(),
+            o_magic_memos: Vec::new(),
             staking_action: None,
             staking_signing_key: None,
         };
@@ -2247,6 +2747,14 @@ impl ManualWallet {
                     prep.o_outputs.push(ProposedOrchardOutput{ ovk: ovk.clone(), dst: dst.clone(), zats, memo: note_memo.clone() });
                     if DUMP_TX_BUILD { println!("  added orchard output: {}", zats.into_u64()); }
                 }
+                &TxOutput::IronwoodMagicMemo{ ref memo } => {
+                    // Zero value: nothing sent or received, but each of its actions can raise the fee.
+                    if let Err(err) = txb.add_ironwood_magic_memo::<zip317::FeeError>(memo.clone()) {
+                        return Err(format!("tx build: magic memo outputs failed: {err:?}"));
+                    }
+                    prep.o_magic_memos.push(memo.clone());
+                    if DUMP_TX_BUILD { println!("  added magic memo outputs: {}", memo.outputs_n()); }
+                }
             }
         }
 
@@ -2255,18 +2763,21 @@ impl ManualWallet {
         //- SPENDS
         // TODO: use fee_required with our own data directly
         fn calc_fee<P: Parameters>(txb: &TxBuilder<P, ()>, prep: &BuildPrep) -> Option<u64> {
-            let prep_fee = prep.fee_required();
+            let prep_fee = prep.fee_required(PendingChange::Pending);
 
             {
                 // NOTE: comparison is only a warning while we're using P2SH, which the
-                // zip317 standard doesn't account for — the estimates legitimately
-                // disagree on P2SH-spending txs (e.g. the miner's shield), and prep's
-                // higher estimate just overpays the minimum fee, which is valid.
+                // zip317 standard doesn't account for. prep's estimate pays in advance for
+                // the change output that the builder has not seen yet, and a higher estimate
+                // just overpays the minimum fee, which is valid; only a lower one is a problem.
                 let txb_fee = txb.get_fee(&zip317::FeeRule::standard());
-                let agree = (prep_fee.is_err() && txb_fee.is_err()) ||
-                    (prep_fee.as_ref().ok() == txb_fee.as_ref().ok());
-                if !agree {
-                    println!("fee estimate mismatch (expected with P2SH inputs): prep_fee {prep_fee:?}, txb_fee {txb_fee:?}");
+                let underpays = match (&prep_fee, &txb_fee) {
+                    (Ok(prep_fee), Ok(txb_fee)) => prep_fee < txb_fee,
+                    (Err(_), Err(_)) => false,
+                    _ => true,
+                };
+                if underpays {
+                    println!("fee estimate below the builder's (expected with P2SH inputs): prep_fee {prep_fee:?}, txb_fee {txb_fee:?}");
                 }
             }
 
@@ -2295,7 +2806,8 @@ impl ManualWallet {
                 match pool { TxPool::Transparent => t_inputs += n, TxPool::Ironwood(_) => o_inputs += n }
             }
             // `spendable_utxo_values` passes over every coin but P2PKH ones.
-            zip317_fee(std::iter::repeat(InputSize::STANDARD_P2PKH).take(t_inputs), &prep.t_outputs, o_inputs, prep.o_outputs.len(), prep.staking_action.is_some())
+            // The change output counts as pending, as in `calc_fee`.
+            zip317_fee(std::iter::repeat(InputSize::STANDARD_P2PKH).take(t_inputs), &prep.t_outputs, o_inputs, prep.o_outputs_n() + 1, prep.staking_action.is_some())
                 .ok().map(|fee| fee.into_u64())
         };
         let (picked, _) = pick_spends(&pools, total_spend, target_send, fee)
@@ -2407,6 +2919,14 @@ impl ManualWallet {
             }
         };
 
+        // A magic memo can need more actions than a block holds; refuse it here, before the slow proof.
+        if !prep.o_magic_memos.is_empty() {
+            let actions_n = prep.o_inputs.len().max(prep.o_outputs_n()).max(2);
+            if actions_n > MAX_TX_ACTIONS {
+                return Err(format!("This needs {actions_n} actions; a transaction must fit in a 100 KB block, so it can have at most {MAX_TX_ACTIONS}."));
+            }
+        }
+
         tx.tx = WalletTx {
             part_flags: TxParts::FULL_TX,
             parts: [t, s],
@@ -2496,6 +3016,51 @@ impl ManualWallet {
         debug_assert_eq!(tx.prep.as_ref().unwrap().o_inputs.len(), count);
         debug_assert_eq!(tx.prep.as_ref().unwrap().o_outputs.len(), 1);
         Ok(())
+    }
+
+    /// Experimental: proposes a transaction whose only outputs carry `staged.content` as a magic memo: in plaintext,
+    /// or encrypted to `staged.to` (which our outgoing viewing key can also recover from the full tx).
+    /// It costs only the fee, which grows with the number of actions the memo takes.
+    pub fn publish_magic_memo<P: Parameters>(
+        &mut self, network: P, tx: &mut ProposedTx, client: &mut CompactTxStreamerClient<Channel>,
+        src_usk: &UnifiedSpendingKey, orchard_tree: &OrchardShardTree, staged: &StagedMagicMemo
+    ) -> Result<(), String>
+    {
+        let tz = Timer::scope("publish_magic_memo");
+        let account = &self.accounts[0];
+        let memo = match staged.to {
+            Some(to) => {
+                let ovk = PreparedKeys::from_ufvk_all(&account.ufvk).orchard_ovk
+                    .ok_or_else(|| "An encrypted magic memo needs the wallet's outgoing viewing key.".to_string())?;
+                MagicMemo::encrypted(&staged.content, to, ovk)
+            }
+            // The outputs are useless to whoever receives them, so our own address is as good as any.
+            None => {
+                let (_t_addr, _p2sh, ua) = addrs_from_account(account, 0).ok_or_else(|| "Self address is unavailable.".to_string())?;
+                MagicMemo::public(&staged.content, *ua.orchard().ok_or_else(|| "Ironwood self address is unavailable.".to_string())?)
+            }
+        };
+        let memo = memo.ok_or_else(|| format!("A magic memo of {} bytes is too long to publish.", staged.content.to_bytes().len()))?;
+        let out = &[TxOutput::IronwoodMagicMemo{ memo }];
+        let opts = &TxOptions{ src_pools: &[TxPool::Ironwood(orchard_tree), TxPool::Transparent], ..TxOptions::default() };
+        self.send_zats(network, tx, client, out, src_usk, opts)
+    }
+
+    /// Experimental: proposes a transaction carrying `memo`, plus a payment of `amount` to `payment_to` if given.
+    pub fn send_with_magic_memo<P: Parameters>(
+        &mut self, network: P, tx: &mut ProposedTx, client: &mut CompactTxStreamerClient<Channel>,
+        src_usk: &UnifiedSpendingKey, orchard_tree: &OrchardShardTree, payment_to: Option<(orchard::Address, Zatoshis)>, memo: MagicMemo
+    ) -> Result<(), String>
+    {
+        let tz = Timer::scope("send_with_magic_memo");
+        let ovk = PreparedKeys::from_ufvk_all(&self.accounts[0].ufvk).orchard_ovk;
+        let mut out = Vec::new();
+        if let Some((dst, zats)) = payment_to {
+            out.push(TxOutput::Ironwood{ ovk: ovk.clone(), dst, zats, memo: MemoBytes::empty() });
+        }
+        out.push(TxOutput::IronwoodMagicMemo{ memo });
+        let opts = &TxOptions{ src_pools: &[TxPool::Ironwood(orchard_tree), TxPool::Transparent], ..TxOptions::default() };
+        self.send_zats(network, tx, client, &out, src_usk, opts)
     }
 
     /// The signing key for one of our bonds, recovered from the action that created it
@@ -3434,6 +3999,17 @@ fn read_full_tx(wallet: &mut ManualWallet, account_i: usize, keys: &PreparedKeys
                 continue;
             };
         }
+
+        // A magic memo we sent: its first action's out_ciphertext is only in the full tx.
+        if let Some(ovk) = &keys.orchard_ovk {
+            if let Some(read) = magic_memo::recover_with_ovk(ovk, bundle) {
+                let mut seen = MAGIC_MEMOS_SEEN.lock().unwrap();
+                if !seen.iter().any(|m| m.txid == txid && m.decrypted_by == Some(wallet.name)) {
+                    let (plan, first_action_i) = (*read.plan(), read.first_action_i());
+                    seen.push(SeenMagicMemo{ h: block_h, txid, content: read.into_content(), decrypted_by: Some(wallet.name), plan, first_action_i, tx_actions_n: bundle.actions().len(), sent: true });
+                }
+            }
+        }
     }
 
     let new_tx = WalletTx {
@@ -3445,6 +4021,7 @@ fn read_full_tx(wallet: &mut ManualWallet, account_i: usize, keys: &PreparedKeys
         parts: [t, s],
         memo_count,
         memo,
+        magic_memo: false,
         is_coinbase,
         status,
         // Keep the staking action only if this wallet built the tx: it spent our coin or note, or our
@@ -3583,6 +4160,77 @@ pub fn string_from_t_addr<P: Parameters>(params: P, t_addr: TransparentAddress) 
     t_addr.encode(&params)
 }
 
+/// Builds the GUI's memo send: a normal memo on the payment's note, or a magic memo with an optional payment.
+fn send_gui_memo<P: Parameters>(
+    wallet: &mut ManualWallet, network: P, tx: &mut ProposedTx, client: &mut CompactTxStreamerClient<Channel>,
+    usk: &UnifiedSpendingKey, orchard_tree: &OrchardShardTree, address: Option<&UnifiedAddress>, amount: Zatoshis, text: &str, kind: MemoKind,
+    padding: MemoPadding,
+) -> Result<(), String> {
+    let to = address.and_then(|ua| ua.orchard().copied());
+    match kind {
+        MemoKind::Normal => {
+            let to = to.ok_or("A normal memo needs a recipient address.")?;
+            let memo = MemoBytes::from_bytes(text.as_bytes()).map_err(|_| format!("A normal memo holds at most {NORMAL_MEMO_BYTES} bytes."))?;
+            wallet.send_ironwood_to_ironwood_zats(network, tx, client, usk, amount.into_u64(), orchard_tree, to, memo)
+        }
+        MemoKind::MagicPublic | MemoKind::MagicEncrypted => {
+            let content = MagicMemoContent::Text(text.to_owned());
+            let memo = if kind == MemoKind::MagicEncrypted {
+                let to = to.ok_or("An encrypted magic memo needs a recipient address.")?;
+                let ovk = PreparedKeys::from_ufvk_all(&wallet.accounts[0].ufvk).orchard_ovk.ok_or("The wallet has no outgoing viewing key.")?;
+                MagicMemo::encrypted(&content, to, ovk)
+            } else {
+                // The outputs are useless to whoever receives them, so our own address is as good as any.
+                let (_t_addr, _p2sh, ua) = addrs_from_account(&wallet.accounts[0], 0).ok_or("The wallet has no address.")?;
+                MagicMemo::public(&content, *ua.orchard().ok_or("The wallet has no Ironwood address.")?)
+            }.ok_or("The memo does not fit in a magic memo.")?;
+            let payment = to.filter(|_| amount > Zatoshis::ZERO).map(|to| (to, amount));
+            // The plan the Send dialog showed, from the notes the builder will pick.
+            let plan = plan_memo_send(&wallet.ironwood_values(), text, kind, padding, payment.map_or(0, |(_, zats)| zats.into_u64()))?;
+            if let Some(why) = too_big_for_block(&plan).or(plan.unfunded).or(plan.unplaceable) { return Err(why); }
+            let filler_n = plan.actions.iter().filter(|&&role| role == ActionRole::Filler).count();
+            let memo = memo.with_filler(filler_n);
+            wallet.send_with_magic_memo(network, tx, client, usk, orchard_tree, payment, memo)
+        }
+    }
+}
+
+/// Experimental: records the magic memo carried by a compact tx's Ironwood actions, if they carry a public text one
+/// or one encrypted to an address of the scanning wallet `wallet_name`. Everything comes from the compact actions;
+/// the full transaction is never fetched.
+fn note_magic_memo(block_h: BlockHeight, txid: &TxId, tx: &CompactTx, keys: &PreparedKeys, wallet_name: &'static str) {
+    if tx.ironwood_actions.is_empty() { return; }
+    let views: Vec<magic_memo::ActionView<'_>> = tx.ironwood_actions.iter()
+        .map(|action| magic_memo::ActionView::new(&action.nullifier, &action.cmx, &action.ephemeral_key, &action.ciphertext))
+        .collect();
+
+    // Public: every wallet sees it; record it once. MEMO at a fixed place in a random ciphertext has
+    // probability 2^-32 per action, and random bytes are almost never text.
+    let public = magic_memo::decode_public(&views).filter(|read| matches!(read.content(), MagicMemoContent::Text(_)));
+    let (read, decrypted_by) = if let Some(read) = public {
+        if MAGIC_MEMOS_SEEN.lock().unwrap().iter().any(|m| m.txid == *txid) { return; }
+        (read, None)
+    } else {
+        if !MAGIC_MEMO_DECRYPT.load(std::sync::atomic::Ordering::Relaxed) { return; }
+        // Encrypted: about one key agreement per action, as the note trial decryption that follows costs. Memos to
+        // any address in the table are found; this wallet hands out only its default one (diversifier index 0).
+        let (Some(ivk), Some(fvk)) = (&keys.orchard_ivk, &keys.orchard_fvk) else { return; };
+        if MAGIC_MEMOS_SEEN.lock().unwrap().iter().any(|m| m.txid == *txid && m.decrypted_by == Some(wallet_name)) { return; }
+        let recipients = MagicMemoRecipients::new([fvk.address_at(0u32, orchard::keys::Scope::External)]);
+        let Some((read, _address)) = magic_memo::decrypt_with_ivk(ivk, &recipients, &views) else { return; };
+        (read, Some(wallet_name))
+    };
+    let (plan, first_action_i) = (*read.plan(), read.first_action_i());
+    let content = read.into_content();
+
+    let how = decrypted_by.map_or("public".to_owned(), |name| format!("decrypted by {name} wallet"));
+    match &content {
+        MagicMemoContent::Text(text) => println!("************** MAGIC MEMO at {block_h:?} in {txid} ({how}, {} bytes): \"{text}\"", text.len()),
+        other => println!("************** MAGIC MEMO at {block_h:?} in {txid} ({how}, {} bytes, not text): {other:?}", other.to_bytes().len()),
+    }
+    MAGIC_MEMOS_SEEN.lock().unwrap().push(SeenMagicMemo{ h: block_h, txid: *txid, content, decrypted_by, plan, first_action_i, tx_actions_n: views.len(), sent: false });
+}
+
 /// NOTE: this *must* only be called in sequential order without gaps (including after reorg/truncate)
 fn read_compact_tx(wallet: &mut ManualWallet, account_i: usize, keys: &PreparedKeys, block_h: BlockHeight, tx: &CompactTx, next_orchard_pos: &mut u64, insert_i: &mut usize, orchard_tree: &mut OrchardShardTree) -> (TxId, bool/*ours*/, bool/*ok*/) {
     let txid = TxId::from_bytes(<[u8;32]>::try_from(&tx.txid[..]).expect("successfully converted above"));
@@ -3590,6 +4238,8 @@ fn read_compact_tx(wallet: &mut ManualWallet, account_i: usize, keys: &PreparedK
     let mut shielded_part = WalletTxPart::ZERO;
 
     // Ironwood-native: our notes live in the Ironwood bundle (see the build config).
+    note_magic_memo(block_h, &txid, tx, keys, wallet.name);
+
     for orchard_action in &tx.ironwood_actions {
         let action = match OrchardCompactAction::try_from(orchard_action) {
             Ok(v) => v,
@@ -3670,6 +4320,7 @@ fn read_compact_tx(wallet: &mut ManualWallet, account_i: usize, keys: &PreparedK
             parts: [ WalletTxPart::ZERO, shielded_part ],
             memo_count: 0,
             memo: EMPTY_MEMO_BYTES,
+            magic_memo: false,
             is_coinbase: false,
             status: TxStatus::OnBc,
             staking_action: None,
@@ -4321,6 +4972,7 @@ pub async fn wallet_main(wallet_state: Arc<Mutex<WalletState>>) {
     let mut wallet_state_push_time = Instant::now();
 
     let mut just_init_new_tx = false;
+
     // Debug: WALLET_FORCE_REWIND_AT=<height> fires a single deep rewind of the request
     // window once the scan front passes that height, reproducing the reorg rewind path
     // without needing a real reorg.
@@ -5279,8 +5931,10 @@ pub async fn wallet_main(wallet_state: Arc<Mutex<WalletState>>) {
                 }
             }
 
-            let user_txs = user_wallet.txs.clone();
-            let miner_txs = miner_wallet.txs.clone();
+            let mut user_txs = user_wallet.txs.clone();
+            let mut miner_txs = miner_wallet.txs.clone();
+            attach_magic_memos(&mut user_txs, user_wallet.name);
+            attach_magic_memos(&mut miner_txs, miner_wallet.name);
 
             let (mut stake_positions_bonded, mut stake_positions_unbonded) = stake_positions(&user_wallet.txs);
             let mut user_staked_funds = 0;
@@ -5367,6 +6021,8 @@ pub async fn wallet_main(wallet_state: Arc<Mutex<WalletState>>) {
                 tip_height: user_wallet.chain_tip_h.0,
             });
 
+            let magic_memos = seen_memo_views();
+
             // DO NOT DO ANY WORK AFTER THIS LOCK IS TAKEN
             let mut lock = wallet_state.lock().unwrap();
             lock.funding_values = funding_values;
@@ -5374,6 +6030,7 @@ pub async fn wallet_main(wallet_state: Arc<Mutex<WalletState>>) {
                 lock.waiting_for_merge = waiting;
                 lock.merge_status = status;
             }
+            lock.magic_memos = magic_memos;
             lock.waiting_for_send = waiting_for_send;
             lock.waiting_for_faucet = waiting_for_faucet;
             lock.waiting_for_stake_to_finalizer = waiting_for_stake_to_finalizer;
@@ -5552,6 +6209,41 @@ pub async fn wallet_main(wallet_state: Arc<Mutex<WalletState>>) {
             }
         }
 
+        // Experimental: an RPC-requested magic memo shares the RPC send slot, its double-spend tracking and its reply.
+        if rpc_send.is_none() && !proposed_user_shield.is_in_progress() {
+            let staged = take_staged_magic_memo();
+            if let Some((text, address, sender)) = staged {
+                let to = match &address {
+                    None => Ok(None),
+                    Some(address) => decode_send_address(address)
+                        .map(|ua| Some(*ua.orchard().expect("decode_send_address only accepts addresses with an Orchard receiver")))
+                        .map_err(|reason| format!("{reason}: {address}")),
+                };
+                let kind = if address.is_some() { MagicMemoKind::Encrypted } else { MagicMemoKind::Public };
+                let text_len = text.len();
+                let content = MagicMemoContent::Text(text);
+                match to {
+                    Err(reason) => { let _ = sender.send(Err(reason)); }
+                    Ok(_) if !magic_memo::fits(&content, kind) => {
+                        let _ = sender.send(Err(format!("{text_len} bytes of text do not fit in a magic memo (it stores at most {} bytes)", kind.max_stored_len())));
+                    }
+                    Ok(to) => {
+                        let staged = StagedMagicMemo{ content, to };
+                        let mut tx = ProposedTx::EMPTY;
+                        match user_wallet.publish_magic_memo(network, &mut tx, &mut client, &user_usk, &orchard_tree, &staged) {
+                            Ok(()) => {
+                                let how = if staged.to.is_some() { "encrypted" } else { "public" };
+                                println!("prepared RPC-requested {how} magic memo of {text_len} bytes of text");
+                                just_init_new_tx = true;
+                                rpc_send = Some((tx, sender));
+                            }
+                            Err(reason) => { let _ = sender.send(Err(reason)); }
+                        }
+                    }
+                }
+            }
+        }
+
         // @todo(judah): I'm thinking the weird frame hitch we get in the UI is caused by this loop,
         // since it's probably waiting for the wallet_state mutex to unlock.
         let mut retries_this_round = 6;
@@ -5640,6 +6332,13 @@ pub async fn wallet_main(wallet_state: Arc<Mutex<WalletState>>) {
                     } else {
                         false
                     }
+                }
+
+                WalletAction::SendWithMemo(address, amount, text, kind, padding) => {
+                    let ok = gui_build_result(send_gui_memo(&mut user_wallet, network, &mut proposed_send, &mut client, &user_usk, &orchard_tree, address.as_ref(), *amount, text, *kind, *padding), &wallet_state, false);
+                    just_init_new_tx |= ok;
+                    if DUMP_ACTIONS { println!("Try user memo send: {ok:?}"); }
+                    true // ALT ok
                 }
 
                 &WalletAction::UnstakeFromFinalizer(bond_key) => {
@@ -5920,6 +6619,102 @@ impl ServerCertVerifier for DerVerifier {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every byte of every action of a memo's transaction is in one run, in the order the transaction or a compact
+    /// block holds it, and the memo's text is all there.
+    #[test]
+    fn memo_layout_accounts_for_every_byte() {
+        let values = vec![500_000_000; 4];
+        for kind in [MemoKind::Normal, MemoKind::MagicPublic, MemoKind::MagicEncrypted] {
+            for len in [1, 34, 35, 77, 78, 300, 512] {
+                let text = "m".repeat(len);
+                let plan = plan_memo_send(&values, &text, kind, MemoPadding::None, 10_000_000).unwrap();
+                assert!(plan.unfunded.is_none());
+                let mut text_bytes = 0;
+                for i in 0..plan.actions.len() {
+                    let full = plan.runs(i, false);
+                    let compact = plan.runs(i, true);
+                    assert_eq!(full.iter().map(|run| run.len).sum::<usize>(), IRONWOOD_ACTION_BYTES, "{kind:?} {len} action {i}");
+                    assert_eq!(compact.iter().map(|run| run.len).sum::<usize>(), COMPACT_ACTION_BYTES, "{kind:?} {len} action {i}");
+                    text_bytes += full.iter().filter(|run| run.role == ByteRole::MemoText).map(|run| run.len).sum::<usize>();
+                    // Compact blocks carry a magic memo's text, and none of a normal memo's.
+                    let compact_text: usize = compact.iter().filter(|run| run.role == ByteRole::MemoText).map(|run| run.len).sum();
+                    if kind == MemoKind::Normal { assert_eq!(compact_text, 0); }
+                }
+                assert_eq!(text_bytes, len, "{kind:?} {len}");
+                let first_len = if kind == MemoKind::MagicPublic { magic_memo::MAGIC_MEMO_PUBLIC_FIRST_LEN } else { magic_memo::MAGIC_MEMO_ENCRYPTED_FIRST_LEN };
+                assert_eq!(plan.memo_actions_n(), if kind == MemoKind::Normal { 0 } else { plan.memo_len.saturating_sub(first_len).div_ceil(magic_memo::MAGIC_MEMO_NEXT_LEN) + 1 });
+            }
+        }
+    }
+
+    /// A magic memo action's data is its compact ciphertext then `epk`, so in the order the action holds them, `epk`
+    /// comes first: a public memo's first action opens with the payload's tail and the tweak, then the header.
+    #[test]
+    fn memo_layout_holds_epk_before_the_ciphertext() {
+        let layout = TxLayout::of_magic_text(&"m".repeat(200), false, 0, 3).unwrap();
+        let runs = layout.runs(0, true);
+        assert_eq!(runs[0], ByteRun { role: ByteRole::Ids, len: COMPACT_IDS_BYTES, encrypted: false });
+        assert_eq!(runs[1], ByteRun { role: ByteRole::MemoText, len: EPK_BYTES - 1, encrypted: false });
+        assert_eq!(runs[2], ByteRun { role: ByteRole::Tweak, len: 1, encrypted: false });
+        assert_eq!(runs[3], ByteRun { role: ByteRole::Header, len: 2, encrypted: false });
+        // Encrypted, the genuine key agreement is the first action's `epk`, and all else is random to others.
+        let layout = TxLayout::of_magic_text("short", true, 1, 2).unwrap();
+        assert_eq!(layout.actions, vec![ActionRole::Other, ActionRole::Memo(0)]);
+        let runs = layout.runs(1, true);
+        assert_eq!(runs[1], ByteRun { role: ByteRole::KeyAgreement, len: EPK_BYTES, encrypted: false });
+        assert!(runs[2..].iter().all(|run| run.encrypted));
+    }
+
+    /// Padding brings the action count to a power of two, the fee is ZIP 317's for the actions the builder makes,
+    /// and a memo too big for a block is marked so.
+    #[test]
+    fn memo_send_plan_pads_prices_and_bounds_the_transaction() {
+        let values = vec![500_000_000; 4];
+        for len in [10, 120, 400, 900] {
+            let text = "m".repeat(len);
+            let plan = plan_memo_send(&values, &text, MemoKind::MagicEncrypted, MemoPadding::PowerOfTwo, 10_000_000).unwrap();
+            assert!(plan.actions.len().is_power_of_two(), "{len}: {} actions", plan.actions.len());
+            let outputs = plan.actions.iter().filter(|role| **role != ActionRole::SpendOnly).count();
+            assert_eq!(plan.fee_zats, Some(zip317_fee(std::iter::empty(), &[], 1, outputs, false).unwrap().into_u64()));
+        }
+        // Two memo actions, change and payment: four, with no filler.
+        let plan = plan_memo_send(&values, &"m".repeat(100), MemoKind::MagicEncrypted, MemoPadding::PowerOfTwo, 10_000_000).unwrap();
+        assert_eq!(plan.actions, vec![ActionRole::Payment, ActionRole::Change, ActionRole::Memo(0), ActionRole::Memo(1)]);
+        // No notes: laid out anyway, with the reason it cannot be sent.
+        let plan = plan_memo_send(&[], "m", MemoKind::MagicPublic, MemoPadding::None, 0).unwrap();
+        assert!(plan.unfunded.is_some() && plan.fee_zats.is_none());
+        // The largest that fits in a block, and one action more.
+        assert_eq!(MAX_TX_ACTIONS, 27);
+        let fits = magic_memo::MAGIC_MEMO_PUBLIC_FIRST_LEN + magic_memo::MAGIC_MEMO_NEXT_LEN * (MAX_TX_ACTIONS - 2);
+        assert!(plan_memo_send(&values, &"m".repeat(fits), MemoKind::MagicPublic, MemoPadding::None, 0).unwrap().fits_block());
+        let too_big = plan_memo_send(&values, &"m".repeat(fits + 1), MemoKind::MagicPublic, MemoPadding::None, 0).unwrap();
+        assert!(!too_big.fits_block() && too_big_for_block(&too_big).is_some());
+    }
+
+    /// Padding the notes cannot pay for ends the plan, reported, where it once went round between two filler counts
+    /// for ever: five notes pay a one-action memo and its payment, but not three more filler actions.
+    #[test]
+    fn memo_send_plan_stops_at_padding_it_cannot_pay_for() {
+        let plan = plan_memo_send(&[1_000_000; 5], "m", MemoKind::MagicEncrypted, MemoPadding::PowerOfTwo, 4_975_000).unwrap();
+        assert!(plan.unfunded.is_some());
+        let plan = plan_memo_send(&[1_000_000; 5], "m", MemoKind::MagicEncrypted, MemoPadding::None, 4_975_000).unwrap();
+        assert!(plan.unfunded.is_none() && plan.unplaceable.is_none());
+    }
+
+    /// Spending many notes makes many actions besides the memo's, and the builder then seldom shuffles the memo's
+    /// actions together: the plan says so rather than let the build fail after a thousand tries.
+    #[test]
+    fn memo_send_plan_refuses_a_memo_the_builder_could_not_keep_together() {
+        let small = vec![10_000_000; 20];
+        let text = "m".repeat(magic_memo::MAGIC_MEMO_ENCRYPTED_FIRST_LEN + 7 * magic_memo::MAGIC_MEMO_NEXT_LEN);
+        let plan = plan_memo_send(&small, &text, MemoKind::MagicEncrypted, MemoPadding::None, 190_000_000).unwrap();
+        assert_eq!((plan.memo_actions_n(), plan.actions.len()), (8, 20));
+        assert!(plan.unfunded.is_none() && plan.unplaceable.is_some());
+        // One note pays it: the memo's eight actions and two others shuffle together easily.
+        let plan = plan_memo_send(&[500_000_000], &text, MemoKind::MagicEncrypted, MemoPadding::None, 190_000_000).unwrap();
+        assert!(plan.unplaceable.is_none());
+    }
 
     /// #248: a node's refusal reaches the history row whole; a lost connection stays a soft fail.
     #[test]
@@ -6505,7 +7300,7 @@ mod tests {
             assert!(order.windows(2).all(|w| values[w[0]] >= values[w[1]]));
             assert!(order.windows(2).all(|w| values[w[0]] > values[w[1]] || w[0] < w[1]), "ties keep wallet order");
         }
-        assert!(MAX_IRONWOOD_SPENDS * 3_156 < 100_000 - 10_000);
+        assert!(MAX_IRONWOOD_SPENDS * IRONWOOD_ACTION_BYTES < TX_BYTES_BUDGET);
     }
 
     /// Random wallets through the real Ironwood send path (`send_zats_no_insert`): notes of random
@@ -6604,7 +7399,7 @@ mod tests {
             assert!(k >= 1 && k <= MAX_IRONWOOD_SPENDS, "{what}: {k} inputs");
             assert_eq!(spent[..], order[..k], "{what}: not the largest eligible notes in order");
             let actual_fee = prepared_ironwood_builder_fee(prep);
-            assert_eq!(actual_fee, prep.fee_required().unwrap().into_u64(), "{what}");
+            assert_eq!(actual_fee, prep.fee_required(PendingChange::Added).unwrap().into_u64(), "{what}");
             assert_eq!(quote.as_ref().ok(), Some(&actual_fee), "{what}: the quote priced a different fee");
             assert!(best(k) >= amount + actual_fee, "{what}: underfunded");
             assert!(k == 1 || best(k - 1) < amount + fee(k - 1), "{what}: one input fewer would have paid");
@@ -6725,7 +7520,7 @@ mod tests {
                     assert_eq!(prep.o_outputs.len(), usize::from(!staking) + usize::from(change > 0));
                     let actual_fee = prepared_ironwood_builder_fee(prep);
                     assert_eq!(actual_fee, expected_fee);
-                    assert_eq!(prep.fee_required().unwrap().into_u64(), actual_fee);
+                    assert_eq!(prep.fee_required(PendingChange::Added).unwrap().into_u64(), actual_fee);
                     assert_eq!(wallet.reserved_orchard_nfs.len(), count);
                     let output_total: u64 = prep.o_outputs.iter().map(|output| output.zats.into_u64()).sum();
                     assert_eq!(total - output_total - if staking { amount } else { 0 }, actual_fee);
@@ -6749,7 +7544,7 @@ mod tests {
         assert!(wallet.send_ironwood_to_ironwood_zats(TEST_NETWORK, &mut send, &mut client, &usk, 100_000_000, &tree, addr, MemoBytes::empty()).is_ok());
         let prep = send.prep.as_ref().unwrap();
         assert_eq!(prep.o_inputs.len(), 3);
-        assert_eq!(prep.fee_required().unwrap().into_u64(), fee);
+        assert_eq!(prep.fee_required(PendingChange::Added).unwrap().into_u64(), fee);
         assert_eq!(prepared_ironwood_builder_fee(prep), fee);
         assert_eq!(eligible(&wallet).0, 18);
         for spend in &prep.o_inputs { assert!(wallet.reserved_orchard_nfs.contains(&spend.note.nf)); }
@@ -6787,7 +7582,7 @@ mod tests {
             let expected: Vec<OutPoint> = largest[..k].iter().map(|&i| wallet.accounts[0].utxos[i].id.clone()).collect();
             assert_eq!(spent, expected, "shielding {zats}");
             assert!(best(k) >= zats + fee(k) && (k == 1 || best(k - 1) < zats + fee(k - 1)), "shielding {zats}");
-            assert_eq!(prep.fee_required().unwrap().into_u64(), fee(k));
+            assert_eq!(prep.fee_required(PendingChange::Added).unwrap().into_u64(), fee(k));
             let output_total: u64 = prep.o_outputs.iter().map(|output| output.zats.into_u64()).sum();
             assert_eq!(best(k), output_total + fee(k));
         }
@@ -6805,7 +7600,7 @@ mod tests {
         assert_eq!(prep.o_outputs[0].dst, addr);
         let actual_fee = prepared_ironwood_builder_fee(prep);
         assert_eq!(actual_fee, 100_000);
-        assert_eq!(prep.fee_required().unwrap().into_u64(), actual_fee);
+        assert_eq!(prep.fee_required(PendingChange::Added).unwrap().into_u64(), actual_fee);
         assert_eq!(prep.o_outputs[0].zats.into_u64(), 1_000_000_000 - actual_fee);
         assert!(prep.t_inputs.is_empty() && prep.t_outputs.is_empty() && prep.staking_action.is_none());
         assert_eq!(eligible(&wallet).0, 1);
@@ -6987,11 +7782,11 @@ mod tests {
         let mut claim = BuildPrep {
             block_h: 102, build_config, t_keys: TransparentSigningSet::new(), s_keys: vec![], o_keys: vec![],
             t_inputs: vec![], t_outputs: vec![], o_inputs: vec![],
-            o_outputs: vec![ProposedOrchardOutput { ovk, dst: attacker_addr, zats: Zatoshis::ZERO, memo: MemoBytes::empty() }],
+            o_outputs: vec![ProposedOrchardOutput { ovk, dst: attacker_addr, zats: Zatoshis::ZERO, memo: MemoBytes::empty() }], o_magic_memos: vec![],
             staking_action: Some(withdraw),
             staking_signing_key: attacker_usk.bond().recover_signing_key(&fin, amount, &salt, bond.unique_pubkey()),
         };
-        claim.o_outputs[0].zats = Zatoshis::from_u64(amount - claim.fee_required().unwrap().into_u64()).unwrap();
+        claim.o_outputs[0].zats = Zatoshis::from_u64(amount - claim.fee_required(PendingChange::Added).unwrap().into_u64()).unwrap();
         let claim_tx = ManualWallet::build_tx_from_prep(TEST_NETWORK, claim).unwrap();
         read_full_tx(&mut attacker, 0, &attacker_keys, BlockHeight(102), claim_tx.transaction(), &mut 0, TxStatus::OnBc).unwrap();
         let claimed = attacker.txs.iter().find(|tx| tx.txid == claim_tx.transaction().txid()).unwrap();

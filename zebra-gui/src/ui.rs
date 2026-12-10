@@ -3660,12 +3660,13 @@ pub fn ui_left_pane(ui: &mut Context,
                                     WalletTxKind::Receive      => (true, "+", all.recv_zats.into_u64()),
                                     WalletTxKind::ClaimUnstake => (true, "+", all.recv_zats.into_u64()),
                                     WalletTxKind::Mine         => (true, "+", all.recv_zats.into_u64()),
+                                    WalletTxKind::Memo | WalletTxKind::MemoSent => (false, "", 0),
                                 };
                                 if show_val { format!("{}{}", prefix, str_from_ctaz(zats)) } else { String::new() }
                             };
                             // We care about fees if we spent any money ourselves.
                             // If we just received from somewhere else, we don't care about fees.
-                            let fee_str = if tx.kind() != WalletTxKind::Receive && tx.kind() != WalletTxKind::Mine {
+                            let fee_str = if tx.kind() != WalletTxKind::Receive && tx.kind() != WalletTxKind::Mine && tx.kind() != WalletTxKind::Memo {
                                 match tx.fee() {
                                     Some(fee) => format!("fee {}", str_from_ctaz(fee.into_u64())),
                                     None      => format!("fee unknown"),
@@ -3704,6 +3705,8 @@ pub fn ui_left_pane(ui: &mut Context,
                                         WalletTxKind::Retarget     => ICON_MOVE,
                                         WalletTxKind::ClaimUnstake => ICON_UNLINK,
                                         WalletTxKind::ConvertReward => ICON_LINK_1,
+                                        WalletTxKind::Memo         => ICON_MAIL_1,
+                                        WalletTxKind::MemoSent     => ICON_UP_SMALL,
                                     }
                                 };
 
@@ -3739,6 +3742,8 @@ pub fn ui_left_pane(ui: &mut Context,
                                     WalletTxKind::Retarget      => if tx_is_in_block { "Moved Delegation"  } else { "Moving Delegation..." },
                                     WalletTxKind::ClaimUnstake  => if tx_is_in_block { "Withdrawn"  } else { "Withdrawing..." },
                                     WalletTxKind::ConvertReward => if tx_is_in_block { "Converted To Bond" } else { "Converting To Bond..." },
+                                    WalletTxKind::Memo          => if tx_is_in_block { "Memo"      } else { "Receiving memo..." },
+                                    WalletTxKind::MemoSent      => if tx_is_in_block { "Memo sent" } else { "Sending memo..." },
                                 };
 
                                 let label_str = 'get_label: {

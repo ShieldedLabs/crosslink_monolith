@@ -45,6 +45,9 @@ pub enum TFLServiceRequest {
     WalletBasicSend(u64, String),
     /// Explicitly consolidate eligible shielded notes into one self-owned note, paying a fee.
     WalletMergeNotes,
+    /// Experimental: publish a magic memo from the wallet: (text, unified address to encrypt it to, or `None` to
+    /// publish it in plaintext)
+    WalletMagicMemo(String, Option<String>),
     /// Write the best chain from genesis to a height (the best tip if `None`) to a chain prefix
     /// file in this node's export directory, with the TFCs `bft` selects.
     ExportChainPrefix {
@@ -76,6 +79,8 @@ pub enum TFLServiceResponse {
     WalletBasicSend(Result<WalletSendReply, String>),
     /// Transaction id of a submitted consolidation, or why it could not be built/submitted.
     WalletMergeNotes(Result<String, String>),
+    /// Experimental: publish a magic memo from the wallet
+    WalletMagicMemo(Result<WalletSendReply, String>),
     /// What was written for [`TFLServiceRequest::ExportChainPrefix`], or why nothing was
     ExportChainPrefix(Result<ChainPrefixExport, String>),
 }
