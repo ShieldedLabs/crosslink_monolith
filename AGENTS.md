@@ -70,6 +70,12 @@ A commit that fixes a GitHub issue, even partly, ends its title with `(#N)`:
 (`Fix`, `Fixes`, `Close`, `Resolves`, or their other forms) before `#N`; GitHub
 would close the issue on reaching `main`, before anyone reviews it.
 
+A commit that finishes an issue's work also moves the issue's ZenHub card to
+Review/QA, where the issue stays open until someone reviews it. A commit that
+only makes progress names the issue the same way and leaves the card where it
+is. ZenHub's GraphQL API (`moveIssue`) moves a card; without a ZenHub API key,
+say in your report which cards need moving.
+
 A semicolon in a title joins two unrelated changes only. Two parts of one fix
 join with "and".
 
