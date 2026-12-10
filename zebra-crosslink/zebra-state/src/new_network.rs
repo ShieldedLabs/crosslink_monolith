@@ -1176,6 +1176,19 @@ fn near_tip_start_height(tip_h: u32) -> u32 {
     tip_h.saturating_sub(NEAR_TIP_CHAIN_LEN - 1)
 }
 
+// A peer far ahead supplies historical windows of up to 100 hashes. Advertise
+// progress halfway through a window so the next can arrive while blocks remain.
+// New peers, near-tip peers and changes at or below the last advertised height
+// still get immediate updates. The heartbeat covers shorter or missed windows.
+fn should_announce_tip(our_height: u32, peer_tip: u32, last_advertised: Option<u32>) -> bool {
+    let Some(last) = last_advertised else {
+        return true;
+    };
+    our_height >= near_tip_start_height(peer_tip)
+        || our_height <= last
+        || our_height.saturating_sub(last) >= NEAR_TIP_CHAIN_LEN / 2
+}
+
 /// Materialize one run of blocks over `[bgn_h ..= tip_h]`.
 ///
 /// `in_chain` answers for the non-finalized part. Anything it declines comes from the finalized
@@ -1763,6 +1776,9 @@ pub struct Peer {
     // their last STATUS showed them wholly below our near-tip window: send them the next
     // historical window on the next tick rather than at the heartbeat
     history_wanted: bool,
+
+    // The local tip height in the last PoW STATUS we queued to this peer.
+    last_advertised_height: Option<u32>,
 
     // how many decided BFT heights they hold, from their last BFT_STATUS
     their_bft_len: u64,
@@ -3002,25 +3018,21 @@ pub fn sync(
         }
         blocks_to_send.clear();
 
-        // A new tip is news: tell peers now rather than at the next heartbeat. STATUS is the
-        // only thing that advertises our tip, so on a fast chain a peer spent up to
-        // `status_interval` mining a fork it could not know was already lost -- we measured
-        // three wasted blocks per height on a sub-second chain. The heartbeat stays as the
-        // floor for *re-*announcing an unchanged tip, and the tick rate bounds how often this
-        // can fire, so it cannot become a flood.
-        let tip_for_status = read_state.best_tip().map(|(_, hash)| hash);
-        let tip_is_news = tip_for_status.is_some() && tip_for_status != last_status_tip;
+        // At the chain tip every new block matters to miners. Far-ahead peers serving our
+        // historical sync need occasional progress reports to advance their windows.
+        let tip_hash = read_state.best_tip().map(|(_, hash)| hash);
+        let tip_is_news = tip_hash.is_some() && tip_hash != last_status_tip;
 
         // Peers catching up from far behind get their next historical window as soon as they
         // report progress; everyone else waits for news or the heartbeat.
-        let heartbeat_due = tip_is_news || clock() >= next_status;
+        let heartbeat_due = clock() >= next_status;
         let history_due = peers.values().any(|peer| peer.history_wanted);
 
-        if heartbeat_due || history_due { 'send_status: {
+        if heartbeat_due || tip_is_news || history_due { 'send_status: {
             if heartbeat_due {
                 next_status = clock() + status_interval;
-                last_status_tip = tip_for_status;
             }
+            last_status_tip = tip_hash;
 
             // Our chain tree, as of right now. Built here and dropped at the end of the block, so
             // it cannot go stale and nothing has to keep it up to date.
@@ -3031,6 +3043,7 @@ pub fn sync(
 
             let queued: Vec<Hash> = blocks_to_commit.iter().take(MAX_BLOCKS_TO_QUEUE_TO_COMMIT).map(|(hash, _)| *hash).collect();
             let status = status_packet(&queued, &near_tip_chains, None);
+            let our_height = near_tip_chains.tip_height().expect("near_tip_chains_from_state returns at least one chain");
 
             for (address, _) in &current_connections {
                 let key = address.connection_key();
@@ -3039,14 +3052,18 @@ pub fn sync(
                     if TRACE { tracing::info!("Trying to send a STATUS to {:?} but they haven't finished being created", address); }
                     continue;
                 };
-                if !heartbeat_due && !peer.history_wanted {
+                if heartbeat_due || tip_is_news {
+                    packets_to_send.push((key, bft_sync::bft_status_packet(bft::decided_len())));
+                }
+                let announce_tip = tip_is_news && should_announce_tip(
+                    our_height, peer.their_tree.tip_height, peer.last_advertised_height,
+                );
+                if !heartbeat_due && !peer.history_wanted && !announce_tip {
                     continue;
                 }
                 peer.history_wanted = false;
+                peer.last_advertised_height = Some(our_height);
                 let peer = &*peer;
-                if heartbeat_due {
-                    packets_to_send.push((key, bft_sync::bft_status_packet(bft::decided_len())));
-                }
 
                 let mut send_tip_chains = near_tip_chains.finalized_height < peer.their_tree.finalized_height;
                 if ! send_tip_chains {
@@ -3976,7 +3993,7 @@ pub fn sync(
                 }
 
                 // A far-behind peer learns what to fetch only from historical windows, 100 hashes
-                // at a time. It sends a STATUS whenever its tip moves, so answering each one with
+                // at a time. It sends a STATUS as it advances, so answering each one with
                 // the next window moves it on once per round trip instead of once per heartbeat.
                 let their_height = peer.their_tree.branches.iter().filter_map(|b| b.last()).map(|b| b.this_height).max().unwrap_or(peer.their_tree.finalized_height);
                 let our_height = read_state.best_tip().map_or(0, |(h, _)| h.0);
@@ -4816,6 +4833,24 @@ pub fn sync(
 mod tests {
     #[allow(unused_imports)]
     use super::*;
+
+    #[test]
+    fn historical_progress_is_batched_only_for_far_ahead_peers() {
+        let window = NEAR_TIP_CHAIN_LEN;
+        let last = 200;
+        let far = last + 3 * window;
+        assert!(should_announce_tip(last, far, None));
+        assert!(!should_announce_tip(last + 1, far, Some(last)));
+        assert!(!should_announce_tip(last + window / 2 - 1, far, Some(last)));
+        assert!(should_announce_tip(last + window / 2, far, Some(last)));
+        // A replacement at the last announced height or a rollback.
+        assert!(should_announce_tip(last, far, Some(last)));
+        assert!(should_announce_tip(last - 1, far, Some(last)));
+        // Peers at our tip, behind us, or within the advertised window.
+        for peer_tip in [0, last + 1, last + window] {
+            assert!(should_announce_tip(last + 1, peer_tip, Some(last)));
+        }
+    }
 
     #[cfg(test)]
     fn bft_peer(port: u16, their_bft_len: u64, answered_ago: Option<std::time::Duration>, now: std::time::Instant) -> (ConnectionKey, Peer) {

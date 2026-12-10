@@ -61,6 +61,10 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 
 ### Changed
 
+- Batch PoW sync progress announcements to peers far ahead of the local chain,
+  reducing overlapping historical hash windows and upload traffic during catch-up
+  (#471).
+
 - `wallet_staking_action` returns a JSON object, `{"txid", "kind", "bond_key"}`, and
   `wallet_basic_send` returns `{"txid"}`, in place of strings that were not valid JSON. Txids
   and bond keys are byte-reversed hex, as `wallet_staking_positions` shows them
