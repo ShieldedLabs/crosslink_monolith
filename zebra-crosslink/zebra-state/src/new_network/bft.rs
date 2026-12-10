@@ -1910,17 +1910,41 @@ pub static CARRIED_TENDERLINK_WAL: Mutex<Option<Vec<(BftHeight, Vec<u8>)>>> = Mu
 /// This node's tenderlink WAL records in the state at `config`, read without writing to it. For
 /// `import-chain --keep-identity`, which reads them from the configured node's state while that
 /// node is stopped.
+///
+/// A node last run by a release of the previous major format still holds its database under
+/// that format's directory: a read-only open never moves it, as the first normal start does. Its
+/// records are read there, in place, under the format it was written in.
 pub fn read_tenderlink_wal(config: &crate::Config, network: &Network) -> Result<Vec<(BftHeight, Vec<u8>)>, String> {
-    let state = crate::service::finalized_state::FinalizedState::new_with_debug(
+    let current = crate::service::finalized_state::FinalizedState::new_with_debug(
         config,
         network,
         true,
         #[cfg(feature = "elasticsearch")]
         false,
         true,
+    );
+    let err = match current {
+        Ok(state) => return Ok(state.db.tenderlink_wal(BftHeight(0))),
+        Err(err) => err,
+    };
+    let Some(previous) = crate::constants::state_database_format_version_in_code().major.checked_sub(1) else {
+        return Err(err.to_string());
+    };
+    let Ok(Some(version)) = crate::config::database_format_version_on_disk(config, crate::constants::STATE_DATABASE_KIND, previous, network)
+    else {
+        return Err(err.to_string());
+    };
+    let db = crate::service::finalized_state::ZebraDb::new(
+        config,
+        crate::constants::STATE_DATABASE_KIND,
+        &version,
+        network,
+        true,
+        crate::service::finalized_state::STATE_COLUMN_FAMILIES_IN_CODE.iter().map(ToString::to_string),
+        true,
     )
-    .map_err(|err| err.to_string())?;
-    Ok(state.db.tenderlink_wal(BftHeight(0)))
+    .map_err(|previous_err| format!("{err}; and under the previous format {version}: {previous_err}"))?;
+    Ok(db.tenderlink_wal(BftHeight(0)))
 }
 
 fn stored_tenderlink_wal(from: BftHeight64) -> Vec<(BftHeight64, Vec<u8>)> {

@@ -73,15 +73,17 @@ did not apply before #420), for each round below the decided round, and keeps th
 that verifies. At round 0 there is nothing to try. A proposer who re-proposed a locked value
 need not have signed the certificate, so when no signer verifies, the exporter tries every key
 staked at the parent decision's snapshot, which holds the height's roster and so its proposer.
-If nothing verifies even then, or the decision holds no signatures, it is written with its
-certificate only, and the export logs a warning. The export ends by counting the TFCs decided
-after round 0 that carry their proposal signatures and those that carry only their certificate.
+If nothing verifies even then, it is written with its certificate only, and the export logs a
+warning. A decision the node holds without signatures is written with its certificate only too,
+without a warning. The export ends by counting the TFCs decided after round 0 that carry their
+proposal signatures and those that carry only their certificate, both kinds included.
 
 A node importing the file admits a TFC that carries only its certificate on that certificate: a
 quorum of the height's active roster, with the roster's stake checked, and a proposer for its
-round that is a member of that active roster holding stake. The same standard admits a TFC
-fetched from a peer. Its proposal is not checked, since nothing signed it, and the rebuilt node
-cannot re-serve that proposal to peers still deciding its height.
+round that is a member of that active roster holding stake. That is stricter than a TFC fetched
+from a peer, which is admitted on its certificate without the proposer check. Its proposal is
+not checked, since nothing signed it, and the rebuilt node cannot re-serve that proposal to
+peers still deciding its height.
 
 ## Importing
 
@@ -142,8 +144,10 @@ configured node first. A seed still in the legacy place inside the state must be
 The key's signing history comes with it. The import reads the configured node's tenderlink WAL,
 the record of every height and round its key signed, and the rebuilt node writes it into its
 own state before tenderlink starts. So the rebuilt node never signs a height and round its key
-already signed with another value, which a finalizer can be slashed for. If the WAL cannot be
-read, `--keep-identity` refuses.
+already signed with another value, which a finalizer can be slashed for. A configured node last
+run by a release of the previous major format is read where its database lies, without moving
+it. `--keep-identity` refuses if the WAL cannot be read, including when the configured node has
+no state at all: with no WAL, what its key signed is unknown.
 
 `--trusted` skips only the proof, signature and script checks (`verify_expensive`) for the
 file's PoW blocks. Everything else above still runs. Use it for files from a node you trust,

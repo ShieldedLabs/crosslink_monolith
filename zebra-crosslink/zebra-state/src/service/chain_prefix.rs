@@ -104,8 +104,10 @@ impl BftDecision {
 
     /// Readies a decision for a chain prefix. It takes the round the signatures recover under the
     /// certificate's signers, then under the keys `staked` at the parent's snapshot, read only
-    /// when needed. When none verifies, it keeps the certificate alone, which a node importing the
-    /// prefix accepts on a quorum it verifies, and returns false.
+    /// when needed. When signatures verify under none, it keeps the certificate alone, which a
+    /// node importing the prefix accepts on a quorum it verifies, and returns false. A decision
+    /// with no signatures stays with its certificate alone and returns true: there is nothing to
+    /// recover.
     pub fn recover_for_export(&mut self, slashforks: &[SlashForkConfig], staked: impl FnOnce() -> Option<Vec<PubKeyID>>) -> bool {
         let valid_round = self
             .recover_valid_round(slashforks)
