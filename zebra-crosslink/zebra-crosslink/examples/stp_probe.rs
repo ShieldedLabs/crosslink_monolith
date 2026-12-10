@@ -1,5 +1,6 @@
 //! Connects to a node's STP endpoint as a wallet would: Hello, Discover, one visualizer
-//! response and a control call (FinalizerPubKey), resending unanswered requests.
+//! response and a control call (FinalizerPubKey), resending unanswered requests. Then calls
+//! GetLightdInfo on the discovered gRPC port, over TLS pinned to the discovered certificate.
 //!
 //! cargo run -p zebra-crosslink --example stp_probe -- '<node STP address>' [client seed text] [mine|nomine]
 //!
@@ -71,6 +72,7 @@ fn main() {
     if let Some(on) = set_mining {
         outstanding.insert(5, ClientMsg::Control(ControlCmd::SetMining(on)));
     }
+    let mut discovered = None;
     let mut last_send = Instant::now() - Duration::from_secs(10);
     while !outstanding.is_empty() {
         assert!(Instant::now() < deadline, "unanswered: {:?}", outstanding.keys());
@@ -97,7 +99,17 @@ fn main() {
                         continue;
                     }
                     NodeMsg::Hello { protocol_version } => format!("Hello v{protocol_version}"),
-                    NodeMsg::Discovery(discovery) => format!("{discovery:?}"),
+                    NodeMsg::Discovery(discovery) => {
+                        discovered = Some(discovery.clone());
+                        format!(
+                            "Discovery {{ grpc_port: {}, tls_cert_der: {}, tls_server_name: {:?}, network: {:?}, node_version: {:?} }}",
+                            discovery.grpc_port,
+                            discovery.tls_cert_der.as_ref().map_or("none".to_owned(), |der| format!("{} bytes", der.len())),
+                            discovery.tls_server_name,
+                            discovery.network,
+                            discovery.node_version
+                        )
+                    }
                     NodeMsg::ControlResult(result) => format!("{result:?}"),
                     NodeMsg::Error(err) => format!("Error {err}"),
                 };
@@ -111,4 +123,66 @@ fn main() {
         }
     }
     println!("all answered");
+
+    let discovery = discovered.expect("discovered");
+    let host = match node.ip.to_ipv4_mapped() {
+        Some(ip) => ip.to_string(),
+        None => format!("[{}]", node.ip),
+    };
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    rt.block_on(async {
+        use tonic::transport::{Certificate, Channel, ClientTlsConfig};
+        use zcash_client_backend::proto::service::{compact_tx_streamer_client::CompactTxStreamerClient, Empty};
+        let channel = match &discovery.tls_cert_der {
+            Some(der) => {
+                let pem = format!(
+                    "-----BEGIN CERTIFICATE-----\n{}\n-----END CERTIFICATE-----\n",
+                    base64_lines(der)
+                );
+                let tls = ClientTlsConfig::new()
+                    .ca_certificate(Certificate::from_pem(pem))
+                    .domain_name(discovery.tls_server_name.clone());
+                Channel::from_shared(format!("https://{host}:{}", discovery.grpc_port))
+                    .unwrap()
+                    .tls_config(tls)
+                    .unwrap()
+                    .connect()
+                    .await
+                    .expect("TLS connection with the pinned certificate")
+            }
+            None => Channel::from_shared(format!("http://{host}:{}", discovery.grpc_port))
+                .unwrap()
+                .connect()
+                .await
+                .expect("plain-text connection"),
+        };
+        let info = CompactTxStreamerClient::new(channel)
+            .get_lightd_info(Empty {})
+            .await
+            .expect("GetLightdInfo")
+            .into_inner();
+        println!(
+            "GetLightdInfo over {}: chain {:?}, block height {}",
+            if discovery.tls_cert_der.is_some() { "pinned TLS" } else { "plain text" },
+            info.chain_name,
+            info.block_height
+        );
+    });
+}
+
+/// Standard base64 in 64-character lines, for PEM.
+fn base64_lines(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for chunk in bytes.chunks(3) {
+        let n = chunk.iter().enumerate().fold(0u32, |n, (i, b)| n | (*b as u32) << (16 - 8 * i));
+        for i in 0..4 {
+            if i <= chunk.len() {
+                out.push(ALPHABET[(n >> (18 - 6 * i) & 63) as usize] as char);
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out.as_bytes().chunks(64).map(|line| std::str::from_utf8(line).unwrap()).collect::<Vec<_>>().join("\n")
 }

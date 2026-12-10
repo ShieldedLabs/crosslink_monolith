@@ -192,12 +192,29 @@ pub mod config {
         /// `lightwallet_server_listen_addr` other hosts can reach is refused without it.
         pub public_lightwallet_server: bool,
         /// The address and port lightwallet_server's gRPC server listens on. Loopback on the
-        /// same port is always served too, for the node's own wallet. Unset: loopback only (or
+        /// same port is always served too, for wallets on this host. Unset: loopback only (or
         /// every interface with `public_lightwallet_server`), on the P2P port + 10001.
         pub lightwallet_server_listen_addr: Option<std::net::SocketAddr>,
         /// The loopback port of lightwallet_server's readiness endpoint. Unset: the P2P port +
         /// 10000.
         pub lightwallet_server_ready_port: Option<u16>,
+        /// Serve lightwallet_server's gRPC in plain text (h2c) instead of TLS. Refused unless
+        /// `lightwallet_server_listen_addr` is loopback.
+        pub lightwallet_server_plaintext: bool,
+        /// The operator's TLS certificate chain for gRPC (PEM, leaf first; e.g. Let's Encrypt's
+        /// fullchain.pem), with `lightwallet_server_tls_key_file` and
+        /// `lightwallet_server_tls_server_name`. Unset: a self-signed certificate for
+        /// "crosslink-node", generated once into the state directory
+        /// (`lightwallet_server_tls/`), which wallets pin from STP discovery.
+        pub lightwallet_server_tls_cert_file: Option<std::path::PathBuf>,
+        /// The private key (PEM) of `lightwallet_server_tls_cert_file`.
+        pub lightwallet_server_tls_key_file: Option<std::path::PathBuf>,
+        /// The DNS name `lightwallet_server_tls_cert_file` is for; wallets discovering the node
+        /// over STP check the certificate against it.
+        pub lightwallet_server_tls_server_name: Option<String>,
+        /// The gRPC port wallets should use, when it differs from the one listened on (port
+        /// forwarding). Told to wallets in STP discovery.
+        pub lightwallet_server_advertised_port: Option<u16>,
         /// The address and UDP port of the node's STP endpoint for wallets: discovery of the
         /// gRPC server, the visualizer feed and control calls. Unset: loopback (or every
         /// interface with `public_lightwallet_server`) on the P2P port + 10002.
@@ -236,6 +253,11 @@ pub mod config {
                 public_lightwallet_server: false,
                 lightwallet_server_listen_addr: None,
                 lightwallet_server_ready_port: None,
+                lightwallet_server_plaintext: false,
+                lightwallet_server_tls_cert_file: None,
+                lightwallet_server_tls_key_file: None,
+                lightwallet_server_tls_server_name: None,
+                lightwallet_server_advertised_port: None,
                 stp_listen_addr: None,
                 stp_seed: None,
                 stp_control_keys: Vec::new(),

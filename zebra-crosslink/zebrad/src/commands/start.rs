@@ -230,6 +230,7 @@ impl StartCmd {
         tfl_handle: zebra_crosslink::service::TFLServiceHandle,
         finalizer_key: Option<zebra_crosslink::stp_service::FinalizerKey>,
         grpc_port: u16,
+        grpc_tls: Option<&crate::grpc_tls::GrpcTls>,
     ) -> Result<zebra_crosslink::stp_service::StpService, String> {
         use zebra_crosslink::stp_service;
         let crosslink = &config.crosslink;
@@ -247,9 +248,11 @@ impl StartCmd {
             .map(|key| stp_service::parse_client_key(key).map_err(|err| format!("crosslink.stp_control_keys: {err}")))
             .collect::<Result<Vec<_>, _>>()?;
         let discovery = zebra_crosslink::crosslink_link::Discovery {
-            grpc_port,
-            tls_cert_der: None,
-            tls_server_name: zebra_crosslink::crosslink_link::DEFAULT_TLS_SERVER_NAME.to_owned(),
+            // The port wallets reach: a forwarded one when the operator advertises it.
+            grpc_port: crosslink.lightwallet_server_advertised_port.unwrap_or(grpc_port),
+            tls_cert_der: grpc_tls.map(|tls| tls.pinned_cert_der.clone()),
+            tls_server_name: grpc_tls.map_or(zebra_crosslink::crosslink_link::DEFAULT_TLS_SERVER_NAME.to_owned(),
+                                             |tls| tls.server_name.clone()),
             network: config.network.network.to_string(),
             node_version: env!("CARGO_PKG_VERSION").to_owned(),
         };
@@ -302,7 +305,15 @@ impl StartCmd {
                  crosslink.public_lightwallet_server = true to serve them"
             ));
         }
-        Ok(crate::lightwalletd::Listen { grpc, ready_port })
+        // Plain text only where no other host can listen in. Loopback is always served beside
+        // `grpc`, so `grpc` itself must be loopback.
+        if crosslink.lightwallet_server_plaintext && !grpc.ip().is_loopback() {
+            return Err(format!(
+                "crosslink.lightwallet_server_plaintext: refusing to serve gRPC in plain text on {grpc}, \
+                 which other hosts can reach; plain text is for loopback only"
+            ));
+        }
+        Ok(crate::lightwalletd::Listen { grpc, ready_port, tls: None })
     }
 
     /// Returns the default inbound peer IPs that always receive block gossip in
@@ -1061,7 +1072,20 @@ impl StartCmd {
         // service and mempool. This is lightwallet_server; it takes over the
         // legacy port, and wallets connect to it unchanged.
         let lightwalletd_thread_handle = {
-            let listen = Self::lightwallet_server_listen(&config).map_err(|err| eyre!(err))?;
+            let mut listen = Self::lightwallet_server_listen(&config).map_err(|err| eyre!(err))?;
+            let crosslink = &config.crosslink;
+            let grpc_tls = if crosslink.lightwallet_server_plaintext {
+                info!("lightwallet_server: gRPC in plain text on loopback, as configured");
+                None
+            } else {
+                Some(crate::grpc_tls::configured(
+                    crosslink.lightwallet_server_tls_cert_file.as_ref(),
+                    crosslink.lightwallet_server_tls_key_file.as_ref(),
+                    crosslink.lightwallet_server_tls_server_name.as_ref(),
+                    &config.state.cache_dir,
+                ).map_err(|err| eyre!(err))?)
+            };
+            listen.tls = grpc_tls.as_ref().map(|tls| tls.server_config.clone());
             let lwd_port = listen.grpc.port();
             let lwd_ctx = crate::lightwalletd::Ctx {
                 rt: tokio::runtime::Handle::current(),
@@ -1073,13 +1097,13 @@ impl StartCmd {
                 network: config.network.network.clone(),
             };
             let thread = crate::lightwalletd::lightwalletd_spawn(lwd_ctx, listen);
-            (thread, lwd_port)
+            (thread, lwd_port, grpc_tls)
         };
-        let (lightwalletd_thread_handle, lwd_port) = lightwalletd_thread_handle;
+        let (lightwalletd_thread_handle, lwd_port, grpc_tls) = lightwalletd_thread_handle;
 
         // The STP endpoint for wallets: discovery of the gRPC server above, the visualizer
         // feed and authorized control calls.
-        let stp_service = Self::start_stp_service(&config, stp_tfl_handle, stp_finalizer_key, lwd_port)
+        let stp_service = Self::start_stp_service(&config, stp_tfl_handle, stp_finalizer_key, lwd_port, grpc_tls.as_ref())
             .map_err(|err| eyre!(err))?;
 
         // Wait for tasks to finish
@@ -1504,6 +1528,20 @@ mod tests {
                 "other hosts can reach",
             );
         }
+        // plain-text gRPC only on loopback
+        for addr in ["[::]:9067", "192.0.2.7:9067"] {
+            refused(
+                &|c| {
+                    c.crosslink.public_lightwallet_server = true;
+                    c.crosslink.lightwallet_server_plaintext = true;
+                    c.crosslink.lightwallet_server_listen_addr = Some(addr.parse().expect("an address"));
+                },
+                "refusing to serve gRPC in plain text",
+            );
+        }
+        let mut config = ZebradConfig::default();
+        config.crosslink.lightwallet_server_plaintext = true;
+        StartCmd::lightwallet_server_listen(&config).expect("plain text on loopback");
 
         // the highest P2P port whose defaults fit
         let mut config = ZebradConfig::default();

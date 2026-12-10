@@ -63,6 +63,8 @@ pub struct Listen {
     pub grpc: SocketAddr,
     /// The readiness endpoint's port, always on loopback.
     pub ready_port: u16,
+    /// TLS on every gRPC address, or plain text (h2c).
+    pub tls: Option<std::sync::Arc<rustls::ServerConfig>>,
 }
 
 impl Listen {
@@ -296,7 +298,7 @@ impl Stream {
 
 struct Conn {
     session: *mut ng::nghttp2_session,
-    sock: TcpStream,
+    sock: crate::grpc_tls::ConnSock,
     streams: HashMap<i32, Stream>,
     /// Bytes produced by mem_send that the socket wouldn't take yet.
     pending: Vec<u8>,
@@ -346,8 +348,8 @@ impl Drop for Conn {
 // -------------------------------------------------------------------------
 // Server loop
 
-/// Spawn the server thread. Serves gRPC (h2c plaintext) on `listen.grpc` and on loopback at its
-/// port. Also answers any HTTP/1.1 POST on `listen.ready_port` (lightwallet_server's legacy
+/// Spawn the server thread. Serves gRPC (over TLS with `listen.tls`, else h2c plain text) on
+/// `listen.grpc` and on loopback at its port. Also answers any HTTP/1.1 POST on `listen.ready_port` (lightwallet_server's legacy
 /// JSON-RPC port, always loopback) with a 200, which is what the wallet's
 /// `wait_for_lightwalletd()` readiness probe needs.
 pub fn lightwalletd_spawn(ctx: Ctx, listen: Listen) -> std::thread::JoinHandle<()> {
@@ -369,6 +371,7 @@ fn spawn_server(
             // serve
             let port = listen.grpc.port();
             let ready_port = listen.ready_port;
+            let tls = listen.tls.clone();
             let mut listeners: Vec<TcpListener> = Vec::new();
             for (i, addr) in listen.grpc_binds().into_iter().enumerate() {
                 match TcpListener::bind(addr) {
@@ -502,6 +505,9 @@ fn spawn_server(
                                         break 'mk None;
                                     }
                                     sock.set_nodelay(true).ok();
+                                    let Ok(sock) = crate::grpc_tls::ConnSock::new(sock, tls.as_ref()) else {
+                                        break 'mk None;
+                                    };
 
                                     let mut conn = Box::new(Conn {
                                         session: std::ptr::null_mut(),
@@ -2332,6 +2338,11 @@ mod tests {
     /// A server on loopback with no mempool and no TFL service, over an empty state.
     /// Unless `loopback_trusted`, its loopback callers are treated as other hosts.
     async fn serve(loopback_trusted: bool) -> Server {
+        serve_with_tls(loopback_trusted, None).await
+    }
+
+    /// [`serve`], over TLS with `tls`.
+    async fn serve_with_tls(loopback_trusted: bool, tls: Option<std::sync::Arc<rustls::ServerConfig>>) -> Server {
         let network = Network::new_default_testnet();
         let (_state, read_state, tip, _changes) = zebra_state::init_test_services(&network).await;
         let mempool: MempoolSvc = tower::buffer::Buffer::new(
@@ -2360,6 +2371,7 @@ mod tests {
         let listen = Listen {
             grpc: SocketAddr::from((Ipv6Addr::LOCALHOST, port)),
             ready_port: free_port(),
+            tls,
         };
         let stop = std::sync::Arc::<std::sync::atomic::AtomicBool>::default();
         let thread = spawn_server(ctx, listen, loopback_trusted, stop.clone());
@@ -2404,7 +2416,7 @@ mod tests {
 
     #[test]
     fn grpc_binds_cover_both_loopback_addresses() {
-        let listen = |grpc: &str| Listen { grpc: grpc.parse().expect("an address"), ready_port: 1 };
+        let listen = |grpc: &str| Listen { grpc: grpc.parse().expect("an address"), ready_port: 1, tls: None };
         let addrs = |list: &[&str]| list.iter().map(|a| a.parse().expect("an address")).collect::<Vec<SocketAddr>>();
         assert_eq!(listen("[::1]:9").grpc_binds(), addrs(&["[::1]:9", "127.0.0.1:9"]));
         assert_eq!(listen("127.0.0.1:9").grpc_binds(), addrs(&["127.0.0.1:9", "[::1]:9"]));
@@ -2472,6 +2484,101 @@ mod tests {
 
     /// Another host gets MAX_CONNS_PER_PREFIX connections from one IPv4 /16; this host is not
     /// counted.
+    /// Over TLS with the node's self-signed certificate, a client that pins it and checks the
+    /// name `crosslink-node` (as a wallet does after STP discovery) is answered; the certificate is
+    /// made once and reused; a plain-text client and one checking another name are not answered.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn tls_with_the_pinned_self_signed_certificate() {
+        use tonic::transport::{Certificate, Channel, ClientTlsConfig};
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let tls = crate::grpc_tls::self_signed(dir.path()).expect("a certificate");
+        let again = crate::grpc_tls::self_signed(dir.path()).expect("the same certificate");
+        assert_eq!(tls.pinned_cert_der, again.pinned_cert_der);
+        assert_eq!(tls.server_name, crate::grpc_tls::DEFAULT_TLS_SERVER_NAME);
+        let pem = std::fs::read(dir.path().join(crate::grpc_tls::SELF_SIGNED_DIR).join("cert.pem")).expect("cert.pem");
+
+        let server = serve_with_tls(true, Some(tls.server_config.clone())).await;
+        let port = server.port;
+        let connect = |name: &'static str| {
+            let pem = pem.clone();
+            async move {
+                let config = ClientTlsConfig::new().ca_certificate(Certificate::from_pem(pem)).domain_name(name);
+                Channel::from_shared(format!("https://127.0.0.1:{port}"))
+                    .expect("a URL")
+                    .tls_config(config)
+                    .expect("TLS config")
+                    .connect()
+                    .await
+            }
+        };
+        let mut pinned = None;
+        for _ in 0..200 {
+            if let Ok(channel) = connect(crate::grpc_tls::DEFAULT_TLS_SERVER_NAME).await {
+                pinned = Some(channel);
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        let pinned = pinned.expect("a TLS connection with the pinned certificate");
+        let info = CompactTxStreamerClient::new(pinned).get_lightd_info(Empty {}).await.expect("answered over TLS");
+        assert!(!info.into_inner().chain_name.is_empty());
+
+        assert!(connect("other-name").await.is_err(), "a certificate for another name is refused");
+        let plain = Channel::from_shared(format!("http://127.0.0.1:{port}")).expect("a URL").connect().await;
+        if let Ok(plain) = plain {
+            let answered = tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                CompactTxStreamerClient::new(plain).get_lightd_info(Empty {}),
+            ).await;
+            assert!(!matches!(answered, Ok(Ok(_))), "plain text is not answered on a TLS server");
+        }
+    }
+
+    /// With the operator's certificate, issued by a CA, served as a chain (leaf, then CA): the
+    /// certificate discovery hands out to pin is the chain's last, and a client that trusts it
+    /// and checks the operator's name is answered, as a standard client trusting that CA is.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn tls_with_an_operator_certificate_chain() {
+        use tonic::transport::{Certificate, Channel, ClientTlsConfig};
+        let ca_key = rcgen::KeyPair::generate().expect("a key");
+        let mut ca_params = rcgen::CertificateParams::new(Vec::<String>::new()).expect("params");
+        ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        ca_params.distinguished_name.push(rcgen::DnType::CommonName, "test CA");
+        let ca = ca_params.self_signed(&ca_key).expect("a CA");
+        let leaf_key = rcgen::KeyPair::generate().expect("a key");
+        let leaf = rcgen::CertificateParams::new(vec!["node.example.org".to_owned()])
+            .expect("params")
+            .signed_by(&leaf_key, &ca, &ca_key)
+            .expect("a leaf");
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let (cert_path, key_path) = (dir.path().join("fullchain.pem"), dir.path().join("key.pem"));
+        std::fs::write(&cert_path, format!("{}{}", leaf.pem(), ca.pem())).expect("written");
+        std::fs::write(&key_path, leaf_key.serialize_pem()).expect("written");
+        let name = "node.example.org".to_owned();
+        let tls = crate::grpc_tls::configured(Some(&cert_path), Some(&key_path), Some(&name), dir.path()).expect("loaded");
+        assert_eq!(tls.pinned_cert_der, ca.der().to_vec());
+        assert_eq!(tls.server_name, name);
+        assert!(crate::grpc_tls::configured(Some(&cert_path), Some(&key_path), None, dir.path()).is_err());
+        assert!(crate::grpc_tls::configured(Some(&cert_path), None, Some(&name), dir.path()).is_err());
+
+        let server = serve_with_tls(true, Some(tls.server_config.clone())).await;
+        let config = ClientTlsConfig::new().ca_certificate(Certificate::from_pem(ca.pem())).domain_name(name);
+        let endpoint = Channel::from_shared(format!("https://127.0.0.1:{}", server.port))
+            .expect("a URL")
+            .tls_config(config)
+            .expect("TLS config");
+        let mut channel = None;
+        for _ in 0..200 {
+            if let Ok(connected) = endpoint.connect().await {
+                channel = Some(connected);
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        let channel = channel.expect("a TLS connection trusting the operator's CA");
+        CompactTxStreamerClient::new(channel).get_lightd_info(Empty {}).await.expect("answered over TLS");
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn connections_from_one_other_host_are_capped() {
         for loopback_trusted in [false, true] {

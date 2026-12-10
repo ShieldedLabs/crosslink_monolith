@@ -46,6 +46,9 @@ shielded_transport_pigeon = "6.0"
 [dev-dependencies]
 # The wallet RPC fuzz test seeds its generator from CROSSLINK_FUZZ_SEED.
 rand_chacha = "0.3.0"
+# examples/stp_probe.rs: the gRPC call over TLS pinned from STP discovery.
+tonic = { workspace = true, features = ["transport", "tls-ring"] }
+zcash_client_backend = { path = "../../librustzcash/zcash_client_backend", features = ["lightwalletd-tonic-transport"] }
 
 [features]
 default = []
