@@ -1217,14 +1217,8 @@ impl WalletTx {
 //     }
 }
 
-// @note(judah): needed so the visualizer doesn't take a dependency on zcash_primitives
-#[derive(Default, Debug, Clone, PartialEq, Eq)]
-pub struct WalletRosterMember {
-    pub pub_key: PubKeyID,
-    pub voting_power: u64,
-    pub txids: std::vec::Vec<StakeTxId>,
-    pub finalizer_address: Option<bft::FinalizerAddress>,
-}
+// Defined in crosslink-link: the node sends it to the visualizer.
+pub use crosslink_link::WalletRosterMember;
 
 fn decode_roster_bytes(bytes: &[u8]) -> std::io::Result<Vec<RosterMember>> {
     let mut reader = std::io::Cursor::new(bytes);
