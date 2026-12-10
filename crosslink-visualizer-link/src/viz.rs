@@ -1,6 +1,6 @@
 //! The visualizer's messages: what the GUI asks the node for ([RequestToZebra]) and what the
 //! node answers ([ResponseFromZebra]), with every type they carry. Moved here from
-//! zebra-gui's viz_gui.rs unchanged apart from their serde, so that a node and a wallet app
+//! the GUI's viz_gui.rs unchanged apart from their serde, so that a node and a wallet app
 //! that are separate programs can exchange them over STP.
 
 use crate::raw::raw32;

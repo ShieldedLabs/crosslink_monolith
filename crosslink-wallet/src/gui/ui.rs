@@ -1,5 +1,7 @@
 #![allow(warnings)]
 
+use crate::wallet;
+
 const ONE_cTAZ: u64 = 100_000_000;
 /// Logical pixels a scroll container moves per mouse-wheel click (three 16 px lines, the
 /// browser convention). A touchpad pans 1:1 with the fingers instead.
@@ -8,7 +10,7 @@ pub const WHEEL_LINE: f32 = 48.0;
 use std::net::Shutdown;
 use std::thread::current;
 use std::{hash::Hash};
-use crate::{keys::*, BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, CursorIcon};
+use crate::gui::{keys::*, BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, CursorIcon};
 use clay_layout as clay;
 use clay::{Clay, Declaration};
 use clay::render_commands::RenderCommandConfig;
@@ -824,7 +826,7 @@ impl Context {
         let e = unsafe { clay::Clay_GetElementData(id.clay().id) };
         if !e.found { return; }
         let b = e.boundingBox;
-        log.push(crate::script::LoggedTarget { b: [b.x as i32, b.y as i32, (b.x + b.width) as i32, (b.y + b.height) as i32], enabled, pointer, grip: grip.to_string() });
+        log.push(crate::gui::script::LoggedTarget { b: [b.x as i32, b.y as i32, (b.x + b.width) as i32, (b.y + b.height) as i32], enabled, pointer, grip: grip.to_string() });
     }
 
     pub fn button_ex(&mut self, act_on_press: bool, colour: (u8, u8, u8, u8), id: Id, enabled: bool, pointer_on_hover: CursorIcon) -> (bool, (u8, u8, u8, u8), (u8, u8, u8, u8)) {
@@ -1667,10 +1669,10 @@ fn finalizer_is_online_ex(f: &FinalizerRecencyStatus, bft_status: &wallet::TFLRe
 }
 
 /// The standalone wallet with its visualizer off has no recency reports (VizState marks that
-/// with [crate::viz_gui::RECENCY_UNKNOWN_UTC]): nobody is shown offline on no evidence, and
+/// with [crate::gui::viz_gui::RECENCY_UNKNOWN_UTC]): nobody is shown offline on no evidence, and
 /// labels read N/A.
 fn recency_unknown(bft_status: &wallet::TFLRecencyStatus) -> bool {
-    bft_status.now_utc == crate::viz_gui::RECENCY_UNKNOWN_UTC
+    bft_status.now_utc == crate::gui::viz_gui::RECENCY_UNKNOWN_UTC
 }
 
 fn finalizer_is_online(pub_key: PubKeyID, bft_status: &wallet::TFLRecencyStatus, filters: &FinalizerFilters) -> bool {
@@ -2002,7 +2004,7 @@ pub fn ui_left_pane(ui: &mut Context,
         padding,
         radius: (radius.0, 0.0, radius.2, 0.0),
         floating: modal_container_floating,
-        colour: crate::style::SHADE,
+        colour: crate::gui::style::SHADE,
         direction: modal_container_direction,
         align: Center,
         width:  modal_container_width,
@@ -3928,7 +3930,7 @@ pub fn ui_right_pane(ui: &mut Context,
     for conflict in &bft_status.conflicts {
         ui.text(
             frame_strf!(data, "CONFLICTING BFT QUORUM at height {}: finalizers signed two blocks there; see the node log", conflict.height),
-            TextDecl { font: Mono, h: ui.scale(16.0), colour: crate::style::RED, wrap: Wrap::None, align: AlignX::Left, ..TextDecl },
+            TextDecl { font: Mono, h: ui.scale(16.0), colour: crate::gui::style::RED, wrap: Wrap::None, align: AlignX::Left, ..TextDecl },
         );
     }
     let terminated_finalizers = &viz.terminated_finalizer_ids;
@@ -5767,7 +5769,7 @@ fn layout_ui<'clay: 'render, 'render>(c: &mut clay::ClayLayoutScope<'clay, 'rend
 
             if is_rendering && let Some(log) = ui.boxes.as_mut() && matches!(command.config, Rectangle(_) | ScissorStart()) {
                 let b = command.bounding_box;
-                log.push(crate::script::LoggedBox { id: command.id, b: [b.x, b.y, b.x + b.width, b.y + b.height], tooltip: command.id == tooltip_id.id,
+                log.push(crate::gui::script::LoggedBox { id: command.id, b: [b.x, b.y, b.x + b.width, b.y + b.height], tooltip: command.id == tooltip_id.id,
                     grows: [command.user_data & GROWS_WIDE != 0, command.user_data & GROWS_TALL != 0] });
             }
 
@@ -5777,13 +5779,13 @@ fn layout_ui<'clay: 'render, 'render>(c: &mut clay::ClayLayoutScope<'clay, 'rend
             }
 
             if command.id == Id::CHAIN_MINIMAP_POW.id || command.id == Id::CHAIN_MINIMAP_POS.id {
-                let lane = if command.id == Id::CHAIN_MINIMAP_POW.id { crate::viz_gui::MINIMAP_POW } else { crate::viz_gui::MINIMAP_POS };
+                let lane = if command.id == Id::CHAIN_MINIMAP_POW.id { crate::gui::viz_gui::MINIMAP_POW } else { crate::gui::viz_gui::MINIMAP_POS };
                 let b = command.bounding_box;
                 let frame = (b.x, b.y, b.x + b.width, b.y + b.height);
                 viz.height_strip_frames[lane] = Some(frame);
                 if is_rendering {
                     let s = ui.scale;
-                    crate::viz_gui::draw_minimap(viz, s, ui.draw(), lane, frame);
+                    crate::gui::viz_gui::draw_minimap(viz, s, ui.draw(), lane, frame);
                 }
                 continue;
             }
@@ -6051,9 +6053,9 @@ pub struct Context {
     pub cursor: CursorIcon,
     pub prev_cursor: CursorIcon,
     /// What this frame lets the pointer press. Only a scripted run keeps it, for its checks.
-    pub targets: Option<Vec<crate::script::LoggedTarget>>,
+    pub targets: Option<Vec<crate::gui::script::LoggedTarget>>,
     /// The boxes this frame's layout drew. Only a scripted run keeps them, for `scales`.
-    pub boxes: Option<Vec<crate::script::LoggedBox>>,
+    pub boxes: Option<Vec<crate::gui::script::LoggedBox>>,
 
     pub debug: bool,
     pub frame_graph: bool,
@@ -6285,7 +6287,7 @@ mod finalizer_filter_tests {
 #[cfg(test)]
 mod withdraw_wait_tests {
     use super::*;
-    use crate::script::{fresh_seed, rng_next};
+    use crate::gui::script::{fresh_seed, rng_next};
     use wallet::bft::{StakingParameters, WithdrawalFinality};
 
     // The chain's three rules for a withdrawal mined at `h`, written out plainly to check

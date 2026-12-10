@@ -2,8 +2,8 @@
 # Time-dilated two-node regtest: funds node 0's wallet, bonds stake to both finalizers before the
 # bootstrap roster height, mines flat out to TARGET, and checks that BFT bootstrapped, decides
 # blocks and keeps the final height near the tip. Needs a built zebrad (phuild.bat zebra-crosslink
-# Debug Win64 -p zebrad), a built crosslink-wallet (cargo build --features wallet-app --bin
-# crosslink-wallet in zebra-gui), curl and jq. See DILATED_REGTEST.md at the repository root.
+# Debug Win64 -p zebrad), a built crosslink-wallet (cargo build --bin
+# crosslink-wallet in crosslink-wallet/), curl and jq. See DILATED_REGTEST.md at the repository root.
 #
 # The wallet is a separate headless crosslink-wallet linked to node 0 over STP. It holds the
 # built-in faucet (the miner's wallet) and serves the wallet_* JSON-RPCs on WALLET_RPC_PORT.
@@ -23,7 +23,7 @@ HERE=$(cd "$(dirname "$0")" && pwd); ROOT=$(cd "$HERE/.." && pwd); OUT=$HERE/out
 case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) WIN=1; ROOT_TOML=$(cd "$ROOT" && pwd -W);; *) WIN=0; ROOT_TOML=$ROOT;; esac
 ZEBRAD=$ROOT/target/debug/zebrad; [ $WIN = 1 ] && ZEBRAD=$ZEBRAD.exe
 [ -x "$ZEBRAD" ] || { echo "no zebrad at $ZEBRAD"; exit 2; }
-WALLET=${WALLET:-$ROOT/../zebra-gui/target/debug/crosslink-wallet}; [ $WIN = 1 ] && WALLET=${WALLET%.exe}.exe
+WALLET=${WALLET:-$ROOT/../crosslink-wallet/target/debug/crosslink-wallet}; [ $WIN = 1 ] && WALLET=${WALLET%.exe}.exe
 [ -x "$WALLET" ] || { echo "no crosslink-wallet at $WALLET"; exit 2; }
 WALLET_RPC_PORT=${WALLET_RPC_PORT:-8252}
 BOND=10000000; STAKING_HEIGHT=150; ROSTER_HEIGHT=300; ACTIVATION_HEIGHT=450

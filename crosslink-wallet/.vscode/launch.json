@@ -5,13 +5,13 @@
     "version": "0.2.0",
     "configurations": [
         {
-            "name": "Debug executable 'zebra-gui'",
+            "name": "Debug executable 'gui-mock'",
             "type": "lldb",
             "request": "launch",
             "cargo": {
                 "args": [
                     "run",
-                    "--bin=zebra-gui"
+                    "--bin=gui-mock"
                 ]
             },
             "args": []

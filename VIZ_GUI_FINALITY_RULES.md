@@ -76,9 +76,9 @@ Three of the drawing's details cannot be built as drawn.
 
 ## 2. Deferred: the F8 operators
 
-<kbd>F8</kbd> cycles `InteractiveVizOp` (`zebra-gui/src/lib.rs`) through
+<kbd>F8</kbd> cycles `InteractiveVizOp` (`crosslink-wallet/src/gui/mod.rs`) through
 `LF → bft_last_final → snapshot → candidate → tip`, and hovering a block highlights that
-operator's result (`apply_viz_op` in `zebra-gui/src/viz_gui.rs`).
+operator's result (`apply_viz_op` in `crosslink-wallet/src/gui/viz_gui.rs`).
 
 `tip` and `snapshot` are correct. `proving_blocks` carries all `σ` of a BFT block's
 `headers_bc`, so `proving_blocks.last()` is the tail of the bc-chain the block confirms, and

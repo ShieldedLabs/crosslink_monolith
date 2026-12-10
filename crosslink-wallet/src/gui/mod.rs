@@ -1,6 +1,8 @@
 #![allow(unsafe_code)]
 #![allow(warnings)]
 
+use crate::wallet;
+
 mod style;
 use style::*;
 
@@ -11,7 +13,6 @@ mod fontello_icons;
 use fontello_icons::*;
 
 use std::sync::{Arc, Mutex};
-use wallet;
 
 mod viz_gui;
 pub use viz_gui::*;
@@ -1060,14 +1061,14 @@ pub fn loop_curve(t: f64) -> (f64, f64) {
     (x, y)
 }
 
-// pub static SOURCE_SERIF: &[u8] = include_bytes!("../assets/source_serif_4.ttf");
-pub static INTER: &[u8] = include_bytes!("../assets/Inter-VariableFont_opsz,wght.ttf");
-pub static ICONS: &[u8] = include_bytes!("../assets/fontello.ttf");
-pub static DEJA_VU_SANS_MONO: &[u8] = include_bytes!("../assets/deja_vu_sans_mono.ttf");
-pub static FONT_PIXEL_3X3_MONO: &[u8] = include_bytes!("../assets/3x3-Mono.ttf");
-pub static FONT_PIXEL_TINY5: &[u8] = include_bytes!("../assets/Tiny5-Regular.ttf");
-pub static FONT_PIXEL_GOHU_11: &[u8] = include_bytes!("../assets/gohufont-uni-11.ttf");
-pub static FONT_PIXEL_GOHU_14: &[u8] = include_bytes!("../assets/gohufont-uni-14.ttf");
+// pub static SOURCE_SERIF: &[u8] = include_bytes!("../../assets/source_serif_4.ttf");
+pub static INTER: &[u8] = include_bytes!("../../assets/Inter-VariableFont_opsz,wght.ttf");
+pub static ICONS: &[u8] = include_bytes!("../../assets/fontello.ttf");
+pub static DEJA_VU_SANS_MONO: &[u8] = include_bytes!("../../assets/deja_vu_sans_mono.ttf");
+pub static FONT_PIXEL_3X3_MONO: &[u8] = include_bytes!("../../assets/3x3-Mono.ttf");
+pub static FONT_PIXEL_TINY5: &[u8] = include_bytes!("../../assets/Tiny5-Regular.ttf");
+pub static FONT_PIXEL_GOHU_11: &[u8] = include_bytes!("../../assets/gohufont-uni-11.ttf");
+pub static FONT_PIXEL_GOHU_14: &[u8] = include_bytes!("../../assets/gohufont-uni-14.ttf");
 
 include!(concat!(env!("OUT_DIR"), "/window_icon.rs")); // Written by build.rs from assets/favicon.png
 
@@ -1117,33 +1118,33 @@ pub fn play_sound(sound_file: &'static [u8], volume: f32, speed: f32) {
     audio::play_loaded(sound_i, volume, speed);
 }
 
-pub static SOUND_UI_WOOSH: &[u8] = include_bytes!("../assets/ui_woosh.ogg");
-pub static SOUND_UI_HOVER: &[u8] = include_bytes!("../assets/ui_hover.ogg");
-pub static SOUND_NOW_STAKING_DAY1: &[u8] = include_bytes!("../assets/now_staking_day1.ogg");
-pub static SOUND_NOW_STAKING_DAY2: &[u8] = include_bytes!("../assets/now_staking_day2.ogg");
-pub static SOUND_NOW_STAKING_DAY3: &[u8] = include_bytes!("../assets/now_staking_day3.ogg");
-pub static SOUND_IT_IS_TIME_TO_STAKE1: &[u8] = include_bytes!("../assets/it_is_time_to_stake1.ogg");
-pub static SOUND_SUBMIT_STAKING_TRANSACTIONS1: &[u8] = include_bytes!("../assets/submit_staking_transactions1.ogg");
-pub static SOUND_SUBMIT_STAKING_TRANSACTIONS2: &[u8] = include_bytes!("../assets/submit_staking_transactions2.ogg");
-pub static SOUND_UNLEASH_YOUR_CAPITAL1: &[u8] = include_bytes!("../assets/unleash_your_capital1.ogg");
-pub static SOUND_TOKENS_AWAIT_STAKING1: &[u8] = include_bytes!("../assets/your_tokens_await_staking1.ogg");
-pub static SOUND_CLAIM_YOUR_REWARDS1: &[u8] = include_bytes!("../assets/claim_your_rewards1.ogg");
-pub static SOUND_LOCK_AND_EARN1: &[u8] = include_bytes!("../assets/lock_and_earn1.ogg");
-pub static SOUND_STAKING_DAY_OVER1: &[u8] = include_bytes!("../assets/staking_day_over1.ogg");
-pub static SOUND_STAKING_DAY_OVER2: &[u8] = include_bytes!("../assets/staking_day_over2.ogg");
-pub static SOUND_STAKING_DAY_OVER3: &[u8] = include_bytes!("../assets/staking_day_over3.ogg");
-pub static SOUND_STAKING_DAY_OVER4: &[u8] = include_bytes!("../assets/staking_day_over4.ogg");
-pub static SOUND_STAKING_DAY_OVER5: &[u8] = include_bytes!("../assets/staking_day_over5.ogg");
-pub static SOUND_STAKING_DAY_OVER6: &[u8] = include_bytes!("../assets/staking_day_over6.ogg");
-pub static SOUND_DAMATIC_HORN1: &[u8] = include_bytes!("../assets/dramatic_horn1.ogg");
-pub static SOUND_DAMATIC_HORN2: &[u8] = include_bytes!("../assets/dramatic_horn2.ogg");
-pub static SOUND_DAMATIC_HORN3: &[u8] = include_bytes!("../assets/dramatic_horn3.ogg");
-pub static SOUND_TRUMPET_FANFARE1: &[u8] = include_bytes!("../assets/trumpet_fanfare1.ogg");
-pub static SOUND_GONG1: &[u8] = include_bytes!("../assets/gong1.ogg");
-pub static SOUND_DRUM_FADEIN1: &[u8] = include_bytes!("../assets/drum_fadein1.ogg");
-pub static SOUND_EPIC_TRANSITION1: &[u8] = include_bytes!("../assets/epic_transition1.ogg");
-pub static SOUND_SOFT_CELLO1: &[u8] = include_bytes!("../assets/soft_cello1.ogg");
-pub static SOUND_CELLO_DRONE1: &[u8] = include_bytes!("../assets/cello_drone1.ogg");
+pub static SOUND_UI_WOOSH: &[u8] = include_bytes!("../../assets/ui_woosh.ogg");
+pub static SOUND_UI_HOVER: &[u8] = include_bytes!("../../assets/ui_hover.ogg");
+pub static SOUND_NOW_STAKING_DAY1: &[u8] = include_bytes!("../../assets/now_staking_day1.ogg");
+pub static SOUND_NOW_STAKING_DAY2: &[u8] = include_bytes!("../../assets/now_staking_day2.ogg");
+pub static SOUND_NOW_STAKING_DAY3: &[u8] = include_bytes!("../../assets/now_staking_day3.ogg");
+pub static SOUND_IT_IS_TIME_TO_STAKE1: &[u8] = include_bytes!("../../assets/it_is_time_to_stake1.ogg");
+pub static SOUND_SUBMIT_STAKING_TRANSACTIONS1: &[u8] = include_bytes!("../../assets/submit_staking_transactions1.ogg");
+pub static SOUND_SUBMIT_STAKING_TRANSACTIONS2: &[u8] = include_bytes!("../../assets/submit_staking_transactions2.ogg");
+pub static SOUND_UNLEASH_YOUR_CAPITAL1: &[u8] = include_bytes!("../../assets/unleash_your_capital1.ogg");
+pub static SOUND_TOKENS_AWAIT_STAKING1: &[u8] = include_bytes!("../../assets/your_tokens_await_staking1.ogg");
+pub static SOUND_CLAIM_YOUR_REWARDS1: &[u8] = include_bytes!("../../assets/claim_your_rewards1.ogg");
+pub static SOUND_LOCK_AND_EARN1: &[u8] = include_bytes!("../../assets/lock_and_earn1.ogg");
+pub static SOUND_STAKING_DAY_OVER1: &[u8] = include_bytes!("../../assets/staking_day_over1.ogg");
+pub static SOUND_STAKING_DAY_OVER2: &[u8] = include_bytes!("../../assets/staking_day_over2.ogg");
+pub static SOUND_STAKING_DAY_OVER3: &[u8] = include_bytes!("../../assets/staking_day_over3.ogg");
+pub static SOUND_STAKING_DAY_OVER4: &[u8] = include_bytes!("../../assets/staking_day_over4.ogg");
+pub static SOUND_STAKING_DAY_OVER5: &[u8] = include_bytes!("../../assets/staking_day_over5.ogg");
+pub static SOUND_STAKING_DAY_OVER6: &[u8] = include_bytes!("../../assets/staking_day_over6.ogg");
+pub static SOUND_DAMATIC_HORN1: &[u8] = include_bytes!("../../assets/dramatic_horn1.ogg");
+pub static SOUND_DAMATIC_HORN2: &[u8] = include_bytes!("../../assets/dramatic_horn2.ogg");
+pub static SOUND_DAMATIC_HORN3: &[u8] = include_bytes!("../../assets/dramatic_horn3.ogg");
+pub static SOUND_TRUMPET_FANFARE1: &[u8] = include_bytes!("../../assets/trumpet_fanfare1.ogg");
+pub static SOUND_GONG1: &[u8] = include_bytes!("../../assets/gong1.ogg");
+pub static SOUND_DRUM_FADEIN1: &[u8] = include_bytes!("../../assets/drum_fadein1.ogg");
+pub static SOUND_EPIC_TRANSITION1: &[u8] = include_bytes!("../../assets/epic_transition1.ogg");
+pub static SOUND_SOFT_CELLO1: &[u8] = include_bytes!("../../assets/soft_cello1.ogg");
+pub static SOUND_CELLO_DRONE1: &[u8] = include_bytes!("../../assets/cello_drone1.ogg");
 
 const DRAW_CALL_MAX: usize = 131072;
 const GLYPH_RUN_MAX: usize = 16384;

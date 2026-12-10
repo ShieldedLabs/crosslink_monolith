@@ -178,7 +178,7 @@ The vocabulary today:
 | | DejaVu Sans Mono | Hashes, addresses, amounts in columns. |
 | | `fontello.ttf` | Icons. |
 | | In `assets/`, unused: Source Serif 4, Gohu 11 and 14, Tiny5, 3x3 Mono, Public Pixel | None yet. |
-| Colour | `src/style.rs`: red, green, blue, gold, each with a dark | Loss, gain, action, reward. |
+| Colour | `src/gui/style.rs`: red, green, blue, gold, each with a dark | Loss, gain, action, reward. |
 | | Greys, as literals in `ui.rs` | Surfaces and text. Not yet named. |
 | | `TEXT_SELECTION`: translucent blue | Highlights selected words in wrapped entry without hiding them. |
 | Text size | `TEXT_SMALL` 12, `TEXT_BODY` 14, `TEXT_HEADING` 18, `TEXT_HERO` 36, in `style.rs` | What is read second; body, buttons and list titles; a dialog's title; the balance. The block map's own labels (10 px on the height strips, the zoom-scaled block text) are drawn apart from these. |
@@ -188,9 +188,9 @@ The vocabulary today:
 | Pane width | `LEFT_PANE_W` 400, `RIGHT_PANE_W` 380, each with a `_MIN`, and `CENTRE_MIN_W` | Each side pane is as wide as its content needs; the block map takes what is left and gives up room first. |
 | Spacing, corner radius, timing | Literals in `ui.rs` | Not yet named. |
 
-Names live in `src/style.rs`. When you work on a screen, move the sizes, spaces, radii and
+Names live in `src/gui/style.rs`. When you work on a screen, move the sizes, spaces, radii and
 times you touch into named constants there, each with a comment saying its job.
-`bash zebra-gui/gui.sh style` prints every value in use, and `check` prints `style new:` when
+`bash crosslink-wallet/gui.sh style` prints every value in use, and `check` prints `style new:` when
 a change brings in a value no screen had. Each such line is either a new word in the
 vocabulary, which you add to `style.rs` with its job, or a slip, which you fix.
 
@@ -199,7 +199,7 @@ How to add:
 - **A typeface.** Put the file in `assets/`, `include_bytes!` it beside `INTER` in `lib.rs`,
   add a `FontKind`, and extend each match on `FontKind` there. Its licence must allow
   shipping it (SIL OFL, Apache, public domain).
-- **An icon.** The icons are glyphs of `fontello.ttf`, named in `src/fontello_icons.rs`.
+- **An icon.** The icons are glyphs of `fontello.ttf`, named in `src/gui/fontello_icons.rs`.
   Adding one goes through the fontello.com website (`icon-font/README.md`), which a person
   has to do: ask for it and name the icon. Or draw the shape yourself from rectangles and
   lines, or from a glyph of a font you add.
@@ -215,7 +215,7 @@ How to add:
 ## Looking at your own design
 
 ```text
-bash zebra-gui/gui.sh run '<commands to reach the screen>; squint x; targets; lint x; style'
+bash crosslink-wallet/gui.sh run '<commands to reach the screen>; squint x; targets; lint x; style'
 ```
 
 - **`squint x`** saves the screen shrunk until only its masses show, and lists the text that

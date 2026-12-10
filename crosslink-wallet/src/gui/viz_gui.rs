@@ -1,5 +1,7 @@
 #![allow(warnings)]
 
+use crate::wallet;
+
 use std::{collections::HashMap, hash::Hash, sync::Mutex};
 
 use chrono::{DateTime, Utc};
@@ -7,7 +9,7 @@ use wallet::BlockHeight;
 use wallet::bft::{TFCHash, BftHeight, BftHeight64, BlockHeight64, PubKeyID};
 use wallet::BlockHash;
 // use twox_hash::XxHash3_64;
-use crate::{keys::*, BTN_LEFT, BTN_MIDDLE, BTN_RIGHT};
+use crate::gui::{keys::*, BTN_LEFT, BTN_MIDDLE, BTN_RIGHT};
 
 use super::*;
 pub use crosslink_visualizer_link::viz::*;
@@ -25,7 +27,7 @@ pub struct VizFeed {
     pub responses: std::sync::mpsc::SyncSender<ResponseFromZebra>,
 }
 
-/// A connected pair: give the first to [crate::main_thread_run_program_ex], serve the second.
+/// A connected pair: give the first to [crate::gui::main_thread_run_program_ex], serve the second.
 pub fn viz_channels() -> (VizGuiEnds, VizFeed) {
     let (send_to_zebra, requests) = std::sync::mpsc::sync_channel(128);
     let (responses, receive_from_zebra) = std::sync::mpsc::sync_channel(128);
@@ -1128,7 +1130,7 @@ const PINCH_ZOOM_STEPS: f32 = 10.0;
 /// Vertical travel over a minimap in logical pixels: a touchpad pans 1:1, a wheel steps
 /// WHEEL_LINE per click. Both devices scrub; neither is guessed from the numbers.
 fn effective_vertical_wheel_for_scrub(input_ctx: &InputCtx) -> f32 {
-    input_ctx.scroll_delta.1 as f32 + input_ctx.wheel_delta.1 as f32 * crate::ui::WHEEL_LINE
+    input_ctx.scroll_delta.1 as f32 + input_ctx.wheel_delta.1 as f32 * crate::gui::ui::WHEEL_LINE
 }
 
 pub const MINIMAP_POW: usize = 0;

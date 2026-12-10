@@ -5,10 +5,10 @@
 # `cargo metadata` install step, both look for `Cargo.toml`/`Cargo.lock`
 # right at `${src}`, with no way to point them at a nested manifest). So
 # `crateSrc` here is rooted at `zebra-crosslink/` itself. But zebrad depends
-# on sibling directories (`wallet`, `crosslink-visualizer-link`, `librustzcash`,
+# on sibling directories (`crosslink-wallet` and its `clay-rs`, `crosslink-visualizer-link`, `librustzcash`,
 # `tenderlink`) that live *outside* that workspace. `postUnpack`
 # copies those into place next to the unpacked source before cargo ever
-# runs, so `../wallet` etc. resolve exactly as they do in the working
+# runs, so `../crosslink-wallet` etc. resolve exactly as they do in the working
 # tree.
 #
 # This module publishes `pkgs`, `craneLib`, `crateSrc`, and
@@ -49,7 +49,8 @@
       # Sibling directories `zebra-crosslink`'s path-dependencies reach via
       # `../`, copied into place next to the unpacked workspace source.
       siblingSrcs = {
-        "wallet" = ../wallet;
+        "crosslink-wallet" = ../crosslink-wallet;
+        "clay-rs" = ../clay-rs;
         "crosslink-visualizer-link" = ../crosslink-visualizer-link;
         "librustzcash" = ../librustzcash;
         "tenderlink" = ../tenderlink;
@@ -76,7 +77,7 @@
       '';
 
       # Native libraries needed to *build* zebrad: rocksdb/protobuf for the
-      # node. zebrad is headless; the GUI lives in the wallet app.
+      # node. zebrad is headless; the GUI lives in crosslink-wallet.
       crateCommonArgs = {
         src = crateSrc;
         strictDeps = true;

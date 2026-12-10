@@ -16,7 +16,7 @@ use hyper::{Method, Request, Response, StatusCode};
 use serde_json::{json, Value};
 use zcash_primitives::transaction::StakingActionRequest;
 
-use crate::{WalletRpcState, WalletState};
+use crate::wallet::{WalletRpcState, WalletState};
 
 /// zcashd's RPC_VERIFY_ERROR, which zebrad used for every failed wallet action.
 const VERIFY_ERROR: i64 = -25;
@@ -218,7 +218,7 @@ async fn call(ctx: &RpcContext, method: &str, params: Vec<Value>) -> Result<Valu
                     .ok_or_else(|| err(INVALID_PARAMS, "expected {\"address\": \"<unified address>\"}"))?,
                 None => return Err(err(INVALID_PARAMS, "missing parameter address")),
             };
-            match crate::faucet_request(address.clone()) {
+            match crate::wallet::faucet_request(address.clone()) {
                 Ok(amount) => Ok(json!({ "amount": amount })),
                 Err(e) => Err(err(VERIFY_ERROR, format!("Faucet request for \"{address}\" failed: {e}"))),
             }

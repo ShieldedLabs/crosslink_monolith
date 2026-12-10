@@ -1,19 +1,82 @@
 [package]
-name = "zebra-gui"
-version = "0.1.0"
+name = "crosslink-wallet"
+version = "1.0.0-beta.1"
 edition = "2024"
-default-run = "zebra-gui"
+default-run = "crosslink-wallet"
+
+# The Crosslink wallet. src/wallet is its engine (keys, scanning, sending, staking, the STP link
+# to a node, the config file and the headless JSON-RPC), src/gui its interface. Two programs:
+# crosslink-wallet (src/main.rs: the GUI, or --headless), and gui-mock (src/bin/gui-mock.rs:
+# the GUI on mock data, which gui.sh drives). zebrad links this crate as a library only in its
+# issuance-scan build.
+#
+# Standalone crate: lives at the monolith root alongside tenderlink/, not inside the
+# zebra-crosslink workspace, so it stays out of the zebra upstream diff. Dependencies are spelled
+# out here rather than inherited, since there is no workspace to inherit from. Keep the shared
+# crates in step with zebra-crosslink/Cargo.toml.
 
 [dependencies]
-serde_json = "1"
+crosslink-visualizer-link = { path = "../crosslink-visualizer-link" }
+secp256k1 = "0.29"
+bip39 = "2.2.0"
+
+ripemd = "0.1"
+sha2 = "0.10"
+
+zcash_primitives = { path = "../librustzcash/zcash_primitives" }
+zcash_client_backend = { path = "../librustzcash/zcash_client_backend", features = ["lightwalletd-tonic", "sync"] }
+zcash_client_sqlite = { path = "../librustzcash/zcash_client_sqlite", features = ["orchard", "transparent-inputs"] }
+zcash_keys = { path = "../librustzcash/zcash_keys", features = ["transparent-inputs"] }
+zcash_address = { path = "../librustzcash/components/zcash_address" }
+zcash_protocol = { path = "../librustzcash/components/zcash_protocol" }
+zcash_transparent = { path = "../librustzcash/zcash_transparent" }
+zcash_note_encryption = "0.4.1"
+zcash_proofs = { path = "../librustzcash/zcash_proofs", features = ["bundled-prover"] }
+zcash_script = "0.4.5"
+
+zip32 = { version = "0.2.1", default-features = false }
+
+rand = { version = "0.8", default-features = false }
+rand_core = { version = "0.6", default-features = false }
+rand_distr = { version = "0.4", default-features = false }
+rand_chacha = "0.3.1"
+
+rusqlite = { version = "0.37", features = ["bundled"] }
+
+prost = "0.14.1"
+tonic = { version = "0.14", features = ["transport", "channel", "tls-ring", "tls-webpki-roots", "tls-native-roots"] }
+rustls = { version = "0.23.31", default-features = false, features = ["ring"] }
+tokio = { version = "1.44", features = ["time", "rt-multi-thread", "macros", "tracing", "signal"] }
+tokio-rustls = { version = "0.26", default-features = false }
+tokio-stream = { version = "0.1.17", features = ["time"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+
+secrecy = "0.8.0"
+# Kept in step with zebra-crosslink/Cargo.toml: librustzcash is on orchard 0.15 /
+# sapling-crypto 0.7, and wallet exchanges those types with it across the crate
+# boundary, so a second major version in the graph would not typecheck.
+sapling-crypto = "0.7"
+orchard = "0.15.0"
+incrementalmerkletree = { version = "0.8.2", features = ["legacy-api"] }
+shardtree = "0.6.1"
+
+# The node link, config file and headless JSON-RPC of the crosslink-wallet program.
+shielded_transport_pigeon = { version = "6.0" }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1" }
+toml = { version = "1" }
+dirs = { version = "6" }
+hyper = { version = "1", features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+http-body-util = { version = "0.1" }
+
+# The GUI.
 softer_gui = "7.0.0"
 num_cpus = "1.17.0"
 ahash = "0.8.12"
 rustybuzz = "0.20.1"
 swash = "0.2.6"
 clay-layout = { path = "../clay-rs" }
-wallet = { path = "../wallet" }
-crosslink-visualizer-link = { path = "../crosslink-visualizer-link" }
 chrono = "0.4.44"
 
 # Not used directly. indexmap 1.x decides whether `std` exists by probing the
@@ -26,6 +89,10 @@ indexmap = { version = "1", features = ["std"] }
 # Vorbis decode at the packet level; the ogg demuxer is ours.
 lewton = { version = "0.10.2", optional = true, default-features = false }
 
+[dev-dependencies]
+http-body = "1"
+tokio = { version = "1.44", features = ["test-util"] }
+
 [build-dependencies]
 png = "0.17"
 # Only fetched, compiled or run when -F ape is on.
@@ -36,15 +103,7 @@ cosmo-build = { version = "9", optional = true }
 [target.'cfg(windows)'.build-dependencies]
 embed-resource = "3"
 
-[[bin]]
-name = "crosslink-wallet"
-path = "src/bin/crosslink-wallet.rs"
-required-features = ["wallet-app"]
-
 [features]
-# The standalone wallet program (bin crosslink-wallet): wallet engine, node link and JSON-RPC.
-# zebrad, which still links this crate as a library, leaves it off.
-wallet-app = ["wallet/app"]
 # Off by default so headless builds skip all of this
 audio = ["dep:lewton"]
 
@@ -137,7 +196,7 @@ incremental = false      # incremental confuses symbol mapping
 codegen-units = 1        # easier to debug single unit
 split-debuginfo = "unpacked"  # produce separate .pdb files
 
-# What `phuild.bat zebra-gui Release` builds, and what gui.sh builds and tests with: release
+# What `phuild.bat crosslink-wallet Release` builds, and what gui.sh builds and tests with: release
 # speed with fast rebuilds. An edit to this crate rebuilds only the codegen units it touched.
 [profile.release-iter]
 inherits = "release"

@@ -15,7 +15,7 @@ use softer_gui::{
     EVENT_BUTTONS, EVENT_CLOSE, EVENT_RENDER, EVENT_TEXT, WHEEL_CLICK,
 };
 
-use crate::CursorIcon;
+use crate::gui::CursorIcon;
 
 /// Checks that failed (`expect`, a `click` on text that is not there, an unknown command) over
 /// the life of the process. A scripted run's exit code comes from this.
@@ -666,7 +666,7 @@ impl ScriptWindow {
     }
 
     /// The frame loop calls this once per drawn frame, handing over the text that frame drew.
-    pub(crate) fn frame_done(&mut self, texts: &mut Vec<LoggedText>, commands: &[crate::DrawCommand], targets: &[LoggedTarget], boxes: &[LoggedBox], report: FrameReport) {
+    pub(crate) fn frame_done(&mut self, texts: &mut Vec<LoggedText>, commands: &[crate::gui::DrawCommand], targets: &[LoggedTarget], boxes: &[LoggedBox], report: FrameReport) {
         std::mem::swap(&mut self.texts, texts);
         texts.clear();
         self.targets.clear();
@@ -680,16 +680,16 @@ impl ScriptWindow {
         self.clips.push((0, clip));
         for (at, c) in commands.iter().enumerate() {
             match c {
-                crate::DrawCommand::Scissor { x1, y1, x2, y2 } => {
+                crate::gui::DrawCommand::Scissor { x1, y1, x2, y2 } => {
                     clip = cut([*x1 as i32, *y1 as i32, *x2 as i32, *y2 as i32], window);
                     self.clips.push((at, clip));
                 }
-                crate::DrawCommand::RoundedRectangle { x, x2, y, y2, color, radius_tl, radius_tr, radius_bl, radius_br } => {
+                crate::gui::DrawCommand::RoundedRectangle { x, x2, y, y2, color, radius_tl, radius_tr, radius_bl, radius_br } => {
                     let b = cut([*x as i32, *y as i32, *x2 as i32, *y2 as i32], clip);
                     let radius = (*radius_tl).max(*radius_tr).max(*radius_bl).max(*radius_br).max(0) as u32;
                     if area(b) > 0 { self.rects.push(LoggedRect { b, color: *color, at, radius }); }
                 }
-                crate::DrawCommand::ClearScreenToColor { color } => self.rects.push(LoggedRect { b: window, color: *color, at, radius: 0 }),
+                crate::gui::DrawCommand::ClearScreenToColor { color } => self.rects.push(LoggedRect { b: window, color: *color, at, radius: 0 }),
                 _ => {}
             }
         }
@@ -803,7 +803,7 @@ impl ScriptWindow {
 
     /// The interface's zoom as a number of steps from 1.
     fn zoom_steps(&self) -> i32 {
-        (self.report.zoom.max(0.01).ln() / crate::ui::ZOOM_STEP.ln()).round() as i32
+        (self.report.zoom.max(0.01).ln() / crate::gui::ui::ZOOM_STEP.ln()).round() as i32
     }
 
     /// True once a drawn frame reflects every input so far. Otherwise asks for one and returns
@@ -2574,7 +2574,7 @@ impl ScriptWindow {
     /// inside it. Of what is wrongly drawn over it, the outermost box is the fault.
     fn layer_faults(&self) -> Vec<Finding> {
         // The layout sets the lowest bit of every box's alpha.
-        let (r, g, b, a) = crate::style::SHADE;
+        let (r, g, b, a) = crate::gui::style::SHADE;
         let shade = |c: u32| c | 0x0100_0000 == u32::from_be_bytes([a | 1, r, g, b]);
         let tip = self.boxes.iter().find(|b| b.tooltip).map(|b| b.b.map(|v| v.round() as i32));
         let mouse = [self.mouse.0, self.mouse.1];
@@ -2722,7 +2722,7 @@ fn our_frames() -> String {
     let mut i = 0;
     while i < lines.len() && kept < 14 {
         let at = lines.get(i + 1).filter(|l| l.trim_start().starts_with("at ")).copied();
-        let ours = |l: &str| ["zebra_gui", "zebra-gui", "clay", "wallet", "softer_gui"].iter().any(|k| l.contains(k));
+        let ours = |l: &str| ["crosslink_wallet", "clay", "wallet", "softer_gui"].iter().any(|k| l.contains(k));
         if (ours(lines[i]) || at.is_some_and(ours)) && !lines[i].contains("script::") {
             out.push_str(lines[i].trim_end());
             if let Some(at) = at { out.push_str(&format!("  {}", at.trim())); }
@@ -3992,7 +3992,7 @@ mod tests {
             let (page, band) = ([0, 0, 512, 460], [0, 470, 512, 512]);
             let sh = if g.n(2) == 0 { [0, 0, 512, 512] } else { rect(&mut g, [0, 0, 400, 400]) };
             let dark = g.n(5) != 0;
-            let (sr, sg, sb, sa) = crate::style::SHADE;
+            let (sr, sg, sb, sa) = crate::gui::style::SHADE;
             let colour = if dark { u32::from_be_bytes([sa | g.n(2) as u8, sr, sg, sb]) } else { [0x99151515, 0xcd1c1c1c, 0x40000000, 0xc1000001, 0xff000000][g.n(5) as usize] };
             let dialog = [sh[0] + (sh[2] - sh[0]) / 4, sh[1] + (sh[3] - sh[1]) / 4, sh[2] - (sh[2] - sh[0]) / 4, sh[3] - (sh[3] - sh[1]) / 4];
             if area(dialog) == 0 { continue; }
@@ -4280,7 +4280,7 @@ mod tests {
         /// Draws a frame into the window and hands it over as the frame loop does.
         fn draw(&self, w: &mut ScriptWindow) {
             let (pieces, press) = self.frame();
-            let mut commands = vec![crate::DrawCommand::ClearScreenToColor { color: 0xff101010 }];
+            let mut commands = vec![crate::gui::DrawCommand::ClearScreenToColor { color: 0xff101010 }];
             let mut texts = Vec::new();
             for y in 0..w.height { w.pixels[y * w.side..y * w.side + w.width].fill(0xff101010); }
             for p in &pieces {
@@ -4297,7 +4297,7 @@ mod tests {
                 if let Some(s) = &p.text {
                     texts.push(LoggedText { x: p.b[0], y: p.b[1], w: (p.b[2] - p.b[0]) as u32, h: (p.b[3] - p.b[1]) as u32, color: p.color, at: commands.len(), text: s.clone() });
                 }
-                commands.push(crate::DrawCommand::RoundedRectangle { x: b[0] as f32, x2: b[2] as f32, y: b[1] as f32, y2: b[3] as f32,
+                commands.push(crate::gui::DrawCommand::RoundedRectangle { x: b[0] as f32, x2: b[2] as f32, y: b[1] as f32, y2: b[3] as f32,
                     radius_tl: 0, radius_tr: 0, radius_bl: 0, radius_br: 0, color: p.color });
             }
             let targets: Vec<LoggedTarget> = press.iter().map(|(place, b, _)| LoggedTarget { b: *b, enabled: self.at(place).is_none_or(|t| t.kind != Kind::Off), pointer: false, grip: String::new() }).collect();
@@ -4364,7 +4364,7 @@ mod tests {
         let seed = seed();
         println!("fuzz_explore FUZZ_SEED={}", seed);
         let mut s = seed;
-        let out = std::env::temp_dir().join(format!("zebra-gui-fuzz-explore-{}", seed));
+        let out = std::env::temp_dir().join(format!("crosslink-wallet-fuzz-explore-{}", seed));
         for round in 0..120 {
             let mut pick = |n: u64| (rng_next(&mut s) % n.max(1)) as usize;
             let thing = |kind: Kind, label: String, w: i32, lasts: usize| Thing { kind, label, w, on: false, left: 0, lasts, kids: Vec::new() };

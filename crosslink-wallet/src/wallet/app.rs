@@ -1,5 +1,5 @@
 //! The standalone wallet program, minus its window: seed, node connection, JSON-RPC server and
-//! the wallet engine, on their own threads. zebra-gui's `crosslink-wallet` binary runs this
+//! the wallet engine, on their own threads. The `crosslink-wallet` binary (src/main.rs) runs this
 //! with its GUI on the main thread, or alone with `--headless`.
 
 use std::path::{Path, PathBuf};
@@ -8,9 +8,9 @@ use std::time::Duration;
 
 use crosslink_visualizer_link::{ControlCmd, ControlResult, RequestToZebra};
 
-use crate::config::{self, GrpcEndpoint, SeedSource, WalletConfig};
-use crate::link::{self, LinkStatus, NodeLink};
-use crate::{bft, BondKey, FinalizerSigner, WalletEnv, WalletRpcState, WalletState};
+use crate::wallet::config::{self, GrpcEndpoint, SeedSource, WalletConfig};
+use crate::wallet::link::{self, LinkStatus, NodeLink};
+use crate::wallet::{bft, BondKey, FinalizerSigner, WalletEnv, WalletRpcState, WalletState};
 
 const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(10);
 const CONTROL_TIMEOUT: Duration = Duration::from_secs(20);
@@ -109,8 +109,8 @@ async fn run(config: WalletConfig, wallet_state: Arc<Mutex<WalletState>>, gui: b
     }
 
     if let Some(listen) = config.rpc.listen.or_else(|| (!gui).then(|| config::DEFAULT_RPC_LISTEN.parse().unwrap())) {
-        let ctx = crate::rpc::RpcContext { rpc: rpc.clone(), wallet_state: wallet_state.clone(), faucet: config.rpc.faucet };
-        match crate::rpc::serve(listen, ctx).await {
+        let ctx = crate::wallet::rpc::RpcContext { rpc: rpc.clone(), wallet_state: wallet_state.clone(), faucet: config.rpc.faucet };
+        match crate::wallet::rpc::serve(listen, ctx).await {
             Ok(bound) => println!(
                 "wallet: JSON-RPC on http://{bound}{}",
                 if config.rpc.faucet { " (with requestfaucetdonation)" } else { "" }
@@ -146,7 +146,7 @@ async fn run(config: WalletConfig, wallet_state: Arc<Mutex<WalletState>>, gui: b
     };
 
     let finalizer: Option<Arc<dyn FinalizerSigner>> = link.clone().map(|link| Arc::new(NodeFinalizer::new(link)) as _);
-    crate::wallet_main_env(wallet_state, WalletEnv { seed, grpc, finalizer, rpc }).await;
+    crate::wallet::wallet_main_env(wallet_state, WalletEnv { seed, grpc, finalizer, rpc }).await;
 }
 
 async fn obtain_seed(config: &WalletConfig, wallet_state: &Arc<Mutex<WalletState>>, gui: bool) -> Result<[u8; 32], String> {

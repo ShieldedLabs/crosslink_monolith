@@ -38,10 +38,10 @@
 				<CancelBuild></CancelBuild>
 				<Exe></Exe>
 				<Args></Args>
-				<WorkingDirectory>C:\Work\ShieldedLabs\crosslink_monolith\zebra-gui</WorkingDirectory>
+				<WorkingDirectory>C:\Work\ShieldedLabs\crosslink_monolith\crosslink-wallet</WorkingDirectory>
 				<DebugCommand></DebugCommand>
 				<DebuggerExe></DebuggerExe>
-				<DebugSln>zebra-gui.sln</DebugSln>
+				<DebugSln>crosslink-wallet.sln</DebugSln>
 				<Defines></Defines>
 				<ForceIncludes></ForceIncludes>
 				<PrioritiseFiles></PrioritiseFiles>
@@ -59,7 +59,7 @@
 				<WorkingDirectory></WorkingDirectory>
 				<DebugCommand></DebugCommand>
 				<DebuggerExe></DebuggerExe>
-				<DebugSln>zebra-gui.sln</DebugSln>
+				<DebugSln>crosslink-wallet.sln</DebugSln>
 				<Defines></Defines>
 				<ForceIncludes></ForceIncludes>
 				<PrioritiseFiles></PrioritiseFiles>

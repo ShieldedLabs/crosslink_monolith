@@ -15,7 +15,7 @@ repeatedly, and checks through RPC only:
      while the merged note is immature fails with a wait reason and is not retried; after 3
      confirmations the 10 cTAZ stake succeeds, is mined, and shows up in wallet_staking_positions.
 
-The wallet is a headless crosslink-wallet (zebra-gui: cargo build --features wallet-app --bin
+The wallet is a headless crosslink-wallet (crosslink-wallet/: cargo build --bin
 crosslink-wallet) linked to the node over STP; it holds the built-in faucet and serves the wallet_*
 RPCs. Chain RPCs (generate, getrawmempool, ...) go to the node. Python 3 standard library only. No
 network beyond 127.0.0.1, no GUI. Only the data directory and the processes this script creates are
@@ -265,8 +265,8 @@ def main():
     global proc, OUT, OWN_OUT, DEADLINE, RPC_URL, WALLET_URL
     ap = argparse.ArgumentParser(description="Headless regtest for issue #300 (wallet note merge before staking).")
     ap.add_argument("--zebrad", required=True, help="path to a built zebrad")
-    ap.add_argument("--wallet", default=os.path.join(HERE, "..", "..", "zebra-gui", "target", "debug", "crosslink-wallet"),
-                    help="path to a built crosslink-wallet (default: zebra-gui's debug build)")
+    ap.add_argument("--wallet", default=os.path.join(HERE, "..", "..", "crosslink-wallet", "target", "debug", "crosslink-wallet"),
+                    help="path to a built crosslink-wallet (default: crosslink-wallet's debug build)")
     ap.add_argument("--out", help="a NEW directory for the node's data and logs (must not exist)")
     ap.add_argument("--timeout", type=int, default=900, help="overall wall-clock limit in seconds (default 900)")
     ap.add_argument("--keep", action="store_true", help="keep the temporary output directory on success")

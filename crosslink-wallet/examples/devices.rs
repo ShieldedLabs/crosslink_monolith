@@ -7,8 +7,8 @@
 //   - Leave it running: the beep cadence must stay metronomic.
 // Press Enter (or Ctrl+C) to quit.
 
-use zebra_gui as viz;
-use zebra_gui::audio;
+use crosslink_wallet::gui as viz;
+use crosslink_wallet::gui::audio;
 
 fn sleep_ms(ms: u64) { std::thread::sleep(std::time::Duration::from_millis(ms)); }
 

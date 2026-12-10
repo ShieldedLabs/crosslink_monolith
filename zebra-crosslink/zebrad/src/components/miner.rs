@@ -73,6 +73,7 @@ pub fn string_from_t_addr<P: zcash_protocol::consensus::Parameters>(
 #[cfg(all(test, feature = "issuance-scan"))]
 #[test]
 fn default_miner_address_matches_the_wallet() {
+    use crosslink_wallet::wallet;
     for network in [zebra_chain::parameters::Network::Mainnet, zebra_chain::parameters::Network::new_default_testnet()] {
         for seed in [[0u8; 32], [0x42; 32], *b"crosslink default miner address!"] {
             let ours = default_p2pkh_from_entropy(&network, &seed).expect("derives");

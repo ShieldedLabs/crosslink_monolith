@@ -7,19 +7,20 @@ use std::sync::{Arc, Mutex};
 #[cfg(cosmo)]
 extern crate cosmo_compat as _;
 
+use crosslink_wallet::{gui, wallet};
 use wallet::{WalletRosterMember, WalletTx, WalletTxKind};
 
 fn main() {
-    // zebra-gui diff <dir> <dir> compares two scripted runs' screenshots; zebra-gui --scene empty
+    // gui-mock diff <dir> <dir> compares two scripted runs' screenshots; gui-mock --scene empty
     // starts with no mock data. GUI_DEV.md covers both.
     let args: Vec<String> = std::env::args().collect();
     if args.len() == 4 && args[1] == "diff" {
-        let differ = zebra_gui::script::diff_dirs(std::path::Path::new(&args[2]), std::path::Path::new(&args[3]));
+        let differ = gui::script::diff_dirs(std::path::Path::new(&args[2]), std::path::Path::new(&args[3]));
         std::process::exit((differ != 0) as i32);
     }
     if args.len() >= 3 && args[1] == "dup" {
         let min = args[2].parse::<usize>().ok();
-        zebra_gui::script::duplicates(&args[if min.is_some() { 3 } else { 2 }..], min.unwrap_or(8));
+        gui::script::duplicates(&args[if min.is_some() { 3 } else { 2 }..], min.unwrap_or(8));
         return;
     }
     let pace = args.iter().position(|a| a == "--pace").and_then(|i| args.get(i + 1)).and_then(|s| s.parse::<f64>().ok());
@@ -28,9 +29,9 @@ fn main() {
     let fake_chain = match scene {
         // "noviz" is the default wallet as the standalone crosslink-wallet shows it with its
         // visualizer off: linked to a node, node-only figures N/A.
-        "default" | "noviz" => zebra_gui::FakeChain::Short,
-        "stalled" => zebra_gui::FakeChain::Stalled,
-        "empty" | "setup" => zebra_gui::FakeChain::None,
+        "default" | "noviz" => gui::FakeChain::Short,
+        "stalled" => gui::FakeChain::Stalled,
+        "empty" | "setup" => gui::FakeChain::None,
         _ => {
             eprintln!("unknown scene {:?}: expected default, stalled, empty, setup or noviz", scene);
             std::process::exit(2);
@@ -49,7 +50,7 @@ fn main() {
         lock.node.status = "Connected; syncing from http://127.0.0.1:18233".to_string();
     }
     let preview_request = (scene == "setup").then(|| std::cell::RefCell::new(wallet_state.lock().unwrap().request_seed(String::new())));
-    if fake_chain != zebra_gui::FakeChain::None {
+    if fake_chain != gui::FakeChain::None {
         let mut txs = vec![
             WalletTx::with_fake_data(WalletTxKind::Send, 100_000_000, 0, false, false, "Hello, world!", 0),
             WalletTx::with_fake_data(WalletTxKind::Receive, 0, 100_000_000, false, false, "Other things", 10),
@@ -144,11 +145,11 @@ fn main() {
         ];
         // On the stalled chain the three show each wait: one ready to withdraw, one unstaked
         // after the last final block, and one unstaked too recently for the calendar.
-        wallet_state.lock().unwrap().stake_positions_unbonded = if fake_chain == zebra_gui::FakeChain::Stalled {
-            let tip = zebra_gui::FAKE_STALL_BASE + 8;
+        wallet_state.lock().unwrap().stake_positions_unbonded = if fake_chain == gui::FakeChain::Stalled {
+            let tip = gui::FAKE_STALL_BASE + 8;
             vec![
                 (dummy_bond(0x5, 0).0, 30_000_000, (tip - 11_000) as u32),
-                (dummy_bond(0x6, 0).0, 20_000_000, (zebra_gui::FAKE_STALL_BASE - 3_600) as u32),
+                (dummy_bond(0x6, 0).0, 20_000_000, (gui::FAKE_STALL_BASE - 3_600) as u32),
                 (dummy_bond(0x7, 0).0, 45_000_000, (tip - 100) as u32),
             ]
         } else {
@@ -159,13 +160,13 @@ fn main() {
         };
     }
 
-    let Some(window) = zebra_gui::open_window() else {
+    let Some(window) = gui::open_window() else {
         eprintln!("could not open a window");
         std::process::exit(1);
     };
     let started = std::time::Instant::now();
-    if pace.is_some() { zebra_gui::script::pace_start(); }
-    zebra_gui::main_thread_run_program_ex(window, wallet_state.clone(), fake_chain, None, move || {
+    if pace.is_some() { gui::script::pace_start(); }
+    gui::main_thread_run_program_ex(window, wallet_state.clone(), fake_chain, None, move || {
         if let Some(rx) = &preview_request && let Ok(bytes) = rx.borrow_mut().try_recv() {
             let mut state = wallet_state.lock().unwrap();
             state.user_seed_mnemonic = wallet::phrase_from_entropy(&bytes).to_string();
@@ -173,6 +174,6 @@ fn main() {
         }
         pace.is_some_and(|s| started.elapsed().as_secs_f64() >= s)
     });
-    if pace.is_some() { zebra_gui::script::pace_report(); }
-    std::process::exit((zebra_gui::script::FAILURES.load(std::sync::atomic::Ordering::Relaxed) != 0) as i32);
+    if pace.is_some() { gui::script::pace_report(); }
+    std::process::exit((gui::script::FAILURES.load(std::sync::atomic::Ordering::Relaxed) != 0) as i32);
 }

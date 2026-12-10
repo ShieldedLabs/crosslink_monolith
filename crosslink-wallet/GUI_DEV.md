@@ -1,6 +1,6 @@
 # Working on the GUI
 
-`zebra-gui` builds and runs on its own, without a node. `gui.sh` builds it, drives it from a
+The GUI builds and runs on its own, without a node, as the `gui-mock` binary of `crosslink-wallet`. `gui.sh` builds it, drives it from a
 script with no window, and reports in text and small images. One edit, checked, costs about
 30 seconds.
 
@@ -10,9 +10,9 @@ or changing anything a person sees.
 ## The loop
 
 ```text
-bash zebra-gui/gui.sh run 'shot before'   Before the first edit: look at the screen as it is.
+bash crosslink-wallet/gui.sh run 'shot before'   Before the first edit: look at the screen as it is.
   ...edit...
-bash zebra-gui/gui.sh check               After each edit.
+bash crosslink-wallet/gui.sh check               After each edit.
 ```
 
 Whenever `gui.sh` runs and the GUI has no uncommitted change, it records every screen under
@@ -28,7 +28,7 @@ or `check: FAIL, <why>`, and keeps its whole output in `target/gui/check.txt`.
 **Sizes.** The working targets are a 1920x1080 display at scale 1 and 60 Hz to design for,
 and a 1280x720 display at scale 1 to stay whole on. A title bar and a task bar take about
 80 px of a display's height, so the two windows to check are 1920x1000 and 1280x640. The
-tools call them `mainline` and `minspec`; `MAINLINE` and `MINSPEC` in `src/script.rs` set
+tools call them `mainline` and `minspec`; `MAINLINE` and `MINSPEC` in `src/gui/script.rs` set
 them, and nothing else has to change if the targets do. A run starts at `mainline`, so a
 `shot` shows what most people see. `check` runs every screen at both sizes, sweeps the
 window from one to the other, and holds the main screen at every zoom and display scale.
@@ -65,14 +65,14 @@ change looks right. Read the report:
 To try one thing, give `run` commands in place of a script file, separated by `;`:
 
 ```text
-bash zebra-gui/gui.sh run 'click "Send"; shot send; lint send'
-bash zebra-gui/gui.sh run 'find Wallet'                          Text on screen, with positions.
-bash zebra-gui/gui.sh run --scene empty 'shot first_run'         A wallet with nothing in it.
-bash zebra-gui/gui.sh window --scene setup                       First-launch setup without a seed file.
-bash zebra-gui/gui.sh window --scene stalled                     Finality stopped a day ago: each withdraw wait.
+bash crosslink-wallet/gui.sh run 'click "Send"; shot send; lint send'
+bash crosslink-wallet/gui.sh run 'find Wallet'                          Text on screen, with positions.
+bash crosslink-wallet/gui.sh run --scene empty 'shot first_run'         A wallet with nothing in it.
+bash crosslink-wallet/gui.sh window --scene setup                       First-launch setup without a seed file.
+bash crosslink-wallet/gui.sh window --scene stalled                     Finality stopped a day ago: each withdraw wait.
 ```
 
-Output goes to `zebra-gui/target/gui/run/`. Read the PNG a command names; crop with
+Output goes to `crosslink-wallet/target/gui/run/`. Read the PNG a command names; crop with
 `shot name x y w h` so the image is small.
 
 ## What each command costs
@@ -179,8 +179,8 @@ time as a hand does. Every step is drawn twice with nothing changed in between: 
 frame is what a person sees mid-drag, the second is what that size comes to rest at.
 
 ```text
-bash zebra-gui/gui.sh run 'settle 300; resize narrower 1280 1000'
-bash zebra-gui/gui.sh run 'size minspec; settle 300; targets; drag left "Left Pane Divider" -300 0'
+bash crosslink-wallet/gui.sh run 'settle 300; resize narrower 1280 1000'
+bash crosslink-wallet/gui.sh run 'size minspec; settle 300; targets; drag left "Left Pane Divider" -300 0'
 ```
 
 ```text
@@ -221,9 +221,9 @@ stay whole at every pair. The block map takes the display's scale alone: it keep
 as the interface zooms, and a pinch zooms it.
 
 ```text
-bash zebra-gui/gui.sh run 'settle 300; scales main'
-bash zebra-gui/gui.sh run 'settle 300; click "Network Info"; scales network_info min 1 0 1.5'
-bash zebra-gui/gui.sh run 'settle 300; uizoom_sweep out min'
+bash crosslink-wallet/gui.sh run 'settle 300; scales main'
+bash crosslink-wallet/gui.sh run 'settle 300; click "Network Info"; scales network_info min 1 0 1.5'
+bash crosslink-wallet/gui.sh run 'settle 300; uizoom_sweep out min'
 ```
 
 ```text
@@ -278,8 +278,8 @@ each press before the next as a person would: the same thing again, the tab besi
 a close button it has seen work, or three seconds of waiting.
 
 ```text
-bash zebra-gui/gui.sh run 'settle 300; explore main'
-bash zebra-gui/gui.sh run 'click "Send"; explore send'       Inside a dialog.
+bash crosslink-wallet/gui.sh run 'settle 300; explore main'
+bash crosslink-wallet/gui.sh run 'click "Send"; explore send'       Inside a dialog.
 ```
 
 ```text
@@ -351,7 +351,7 @@ explore main: pressed 64 things at 1920x1000, 2 deep, of 48 on screen: 26 opened
 
 ```text
 CRASH access violation reading address 0x1c8 (script line 14: size 300 200)
-    zebra_gui::main_thread_run_program  src\lib.rs:2285
+    crosslink_wallet::gui::main_thread_run_program  src\gui\mod.rs:2285
 PANIC index out of bounds ... (script line 9: click "Stake")
 HANG the frame loop has not come back for 30 s (script line 22: key esc)
 ```
@@ -380,8 +380,9 @@ Say these are unchecked unless a person looked, or you ran a real window and say
 
 - The pointer's shape on screen, the window title and icon, the clipboard, sound.
 - macOS and Linux. The scripted run is the same code on each, but only Windows has run it.
-- The GUI inside zebrad. `zebra-crosslink/zebra-crosslink/src/viz2.rs` feeds it real blocks;
-  after changing a type or function that file uses, also run `pheck.bat zebra-crosslink Release`.
+- The GUI on a live node. `src/main.rs` (the `crosslink-wallet` program) feeds it real blocks
+  from zebrad over STP; after changing a type or function that file uses, also build it with
+  `cargo build --bin crosslink-wallet` here (`gui.sh` builds only `gui-mock`).
 - Whether it feels right: animation speed, timing, the look of a design.
 
 ## Review before you report
@@ -408,12 +409,14 @@ The tools find what is broken. These they cannot find; check them by reading you
 
 | File | Lines | Holds |
 | --- | --- | --- |
-| `src/ui.rs` | 5,900 | Every screen and widget. `run_ui` is the whole frame's layout. |
-| `src/lib.rs` | 2,800 | The frame loop, input, the rasteriser and its worker threads. |
-| `src/viz_gui.rs` | 2,450 | The block map, and the messages to and from the node. |
-| `src/script.rs` | 4,700 | The scripted window, lint, design, motion, resize and scale checks, `explore`, PNG, crash reports. |
-| `src/style.rs` | 70 | Named colours, text sizes, control sizes and pane widths. Spaces and times belong here too. |
-| `src/main.rs` | 140 | The standalone program and its mock wallet data. |
+| `src/gui/ui.rs` | 5,900 | Every screen and widget. `run_ui` is the whole frame's layout. |
+| `src/gui/mod.rs` | 2,800 | The frame loop, input, the rasteriser and its worker threads. |
+| `src/gui/viz_gui.rs` | 2,450 | The block map, and the messages to and from the node. |
+| `src/gui/script.rs` | 4,700 | The scripted window, lint, design, motion, resize and scale checks, `explore`, PNG, crash reports. |
+| `src/gui/style.rs` | 70 | Named colours, text sizes, control sizes and pane widths. Spaces and times belong here too. |
+| `src/bin/gui-mock.rs` | 140 | The mock program `gui.sh` drives, and its mock wallet data. |
+| `src/main.rs` | | The real `crosslink-wallet` program: the GUI on a live wallet, or `--headless`. |
+| `src/wallet/` | | The wallet engine the GUI draws. |
 | `scripts/tour.gui` | | Every screen and dialog, at `mainline`. |
 | `scripts/minspec.gui` | | The same tour at `minspec`. |
 | `scripts/sizes.gui` | | The main screen at `minspec`, at `mainline`, on three sharper displays, and at the least and most zoom. |
@@ -429,7 +432,7 @@ Layout is by `clay` (`../clay-rs`); the window, input and pixels are by `softer_
 separate repository pinned by revision in `Cargo.toml`. A change there needs a push to that
 repository and a new revision here.
 
-`zebra-gui` must not depend on a node crate. Data the GUI needs from the node comes in
+`crosslink-wallet` must not depend on a node crate. Data the GUI needs from the node comes in
 through the messages in `viz_gui.rs`.
 
 ## Known faults

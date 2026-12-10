@@ -1,21 +1,21 @@
 #!/usr/bin/env bash
 # The standalone GUI's build, scripted run, checks, benchmark and tests. GUI_DEV.md is the manual.
 #
-#   bash zebra-gui/gui.sh check                      After editing: build, run every script and random
-#                                                    input, and say what your uncommitted change did to
-#                                                    the screens. What it compares with records itself.
-#   bash zebra-gui/gui.sh run <script|commands>      Run one script with no window; rebuilds if stale.
+#   bash crosslink-wallet/gui.sh check                      After editing: build, run every script and random
+#                                                           input, and say what your uncommitted change did to
+#                                                           the screens. What it compares with records itself.
+#   bash crosslink-wallet/gui.sh run <script|commands>      Run one script with no window; rebuilds if stale.
 #        [--scene default|empty|stalled|noviz] [--out <dir>]   Output goes to target/gui/run unless --out.
-#   bash zebra-gui/gui.sh snap <label>               Run every scripts/*.gui into target/gui/<label>.
-#   bash zebra-gui/gui.sh diff <label> <label>       What differs between two snaps: screens and lint.
-#   bash zebra-gui/gui.sh lint                       Every visual fault the scripts' screens have now.
-#   bash zebra-gui/gui.sh style                      Every text size, colour and corner radius in use.
-#   bash zebra-gui/gui.sh bench                      Frame timings from scripts/bench.gui.
-#   bash zebra-gui/gui.sh dup [min lines]            Repeated runs of code in src/.
-#   bash zebra-gui/gui.sh pace [seconds]             Opens a real window and times its frames.
-#   bash zebra-gui/gui.sh build                      Build zebra-gui alone (release-iter).
-#   bash zebra-gui/gui.sh test [filter]              The crate's tests.
-#   bash zebra-gui/gui.sh window                     Open the real window on mock data.
+#   bash crosslink-wallet/gui.sh snap <label>               Run every scripts/*.gui into target/gui/<label>.
+#   bash crosslink-wallet/gui.sh diff <label> <label>       What differs between two snaps: screens and lint.
+#   bash crosslink-wallet/gui.sh lint                       Every visual fault the scripts' screens have now.
+#   bash crosslink-wallet/gui.sh style                      Every text size, colour and corner radius in use.
+#   bash crosslink-wallet/gui.sh bench                      Frame timings from scripts/bench.gui.
+#   bash crosslink-wallet/gui.sh dup [min lines]            Repeated runs of code in src/.
+#   bash crosslink-wallet/gui.sh pace [seconds]             Opens a real window and times its frames.
+#   bash crosslink-wallet/gui.sh build                      Build the gui-mock binary (release-iter).
+#   bash crosslink-wallet/gui.sh test [filter]              The crate's tests.
+#   bash crosslink-wallet/gui.sh window                     Open the real window on mock data.
 
 # Bash reads a brace group whole before running it, so editing this file does not break a run
 # of it that is waiting on the build lock.
@@ -23,7 +23,7 @@
 here="$(cd "$(dirname "$0")" && pwd)"
 root="$(dirname "$here")"
 gui_out="$here/target/gui"
-exe="$here/target/release-iter/zebra-gui"
+exe="$here/target/release-iter/gui-mock"
 [ -f "$exe.exe" ] || [ "$OS" = "Windows_NT" ] && exe="$exe.exe"
 
 # The machine-wide build lock, on machines that have one.
@@ -39,7 +39,7 @@ ph() {
     if [ "$OS" = "Windows_NT" ]; then
         local p
         p="$(printf %s "$PATH" | tr ':' '\n' | grep -vE '^(/usr/bin|/bin|/mingw64/bin|/usr/local/bin|/c/Program Files/Git/.*)$' | paste -sd:)"
-        CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-5} locked "Gui-$bat" env PATH="$p" cmd //c "$(cygpath -w "$root/$bat.bat") zebra-gui Release Win64 $*"
+        CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-5} locked "Gui-$bat" env PATH="$p" cmd //c "$(cygpath -w "$root/$bat.bat") crosslink-wallet Release Win64 $*"
     else
         local sub=build; [ "$bat" = phest ] && sub=test
         (cd "$here" && RUSTFLAGS=-Awarnings cargo $sub --profile release-iter "$@")
@@ -49,7 +49,7 @@ ph() {
 build() {
     mkdir -p "$gui_out"
     local start=$SECONDS
-    if ph phuild > "$gui_out/build.log" 2>&1; then
+    if ph phuild --bin gui-mock > "$gui_out/build.log" 2>&1; then
         echo "built in $((SECONDS - start)) s"
     else
         grep -E -A12 '^(error|run_one: FAILED)' "$gui_out/build.log" | head -60
@@ -59,7 +59,7 @@ build() {
 }
 
 # What the GUI is built from, as paths from the repository's root.
-sources="zebra-gui/src zebra-gui/assets zebra-gui/Cargo.toml zebra-gui/Cargo.lock zebra-gui/build.rs wallet/src wallet/Cargo.toml clay-rs/src clay-rs/clay.h"
+sources="crosslink-wallet/src crosslink-wallet/assets crosslink-wallet/Cargo.toml crosslink-wallet/Cargo.lock crosslink-wallet/build.rs clay-rs/src clay-rs/clay.h"
 
 stale() {
     [ -f "$exe" ] || return 0
@@ -70,14 +70,14 @@ stale() {
 # that leaves the GUI alone does not change it. Empty outside a Git checkout.
 id_committed() {
     local list
-    list="$(git -C "$root" ls-tree -r HEAD -- $sources zebra-gui/scripts 2>/dev/null)"
+    list="$(git -C "$root" ls-tree -r HEAD -- $sources crosslink-wallet/scripts 2>/dev/null)"
     [ -n "$list" ] && printf '%s\n' "$list" | git hash-object --stdin | cut -c1-12
 }
 
 # Whether the GUI has an uncommitted change. Line endings do not count.
 gui_changed() {
-    ! git -C "$root" diff --quiet HEAD -- $sources zebra-gui/scripts 2>/dev/null \
-        || [ -n "$(git -C "$root" ls-files -o --exclude-standard -- $sources zebra-gui/scripts 2>/dev/null | head -1)" ]
+    ! git -C "$root" diff --quiet HEAD -- $sources crosslink-wallet/scripts 2>/dev/null \
+        || [ -n "$(git -C "$root" ls-files -o --exclude-standard -- $sources crosslink-wallet/scripts 2>/dev/null | head -1)" ]
 }
 
 fresh() { if stale; then build; fi; }
@@ -159,7 +159,7 @@ check_all() {
     else
         bad="$bad random input crashed or failed;"
         echo "$log" | grep -vE '^(shot|lint:) ' | tail -12
-        echo "replay it with: bash zebra-gui/gui.sh run $gui_out/now/monkey/monkey.gui"
+        echo "replay it with: bash crosslink-wallet/gui.sh run $gui_out/now/monkey/monkey.gui"
     fi
     if [ -d "$gui_out/base" ]; then
         [ "$(cat "$gui_out/base/id" 2>/dev/null)" = "$(id_committed)" ] || echo "note: base was not recorded from the last commit, so the list below is not exactly your uncommitted change"
@@ -239,7 +239,7 @@ case "$cmd" in
         ;;
     dup)
         fresh || exit 1
-        (cd "$here" && "$exe" dup "${1:-8}" src/*.rs)
+        (cd "$here" && "$exe" dup "${1:-8}" src/*.rs src/*/*.rs)
         ;;
     pace)
         fresh || exit 1

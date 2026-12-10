@@ -51,7 +51,7 @@
       "sourceLanguages": ["rust"]
     },
     {
-      "name": "Debug zebra-gui with fake data",
+      "name": "Debug gui-mock (the wallet GUI on mock data)",
       "type": "lldb",
       "request": "launch",
 
@@ -59,7 +59,9 @@
         "args": [
           "run",
           "--manifest-path",
-          "${workspaceFolder}/zebra-gui/Cargo.toml",
+          "${workspaceFolder}/crosslink-wallet/Cargo.toml",
+          "--bin",
+          "gui-mock",
         ]
       },
 
@@ -72,7 +74,7 @@
         "RUSTFLAGS": "-Awarnings"
       },
 
-      "cwd": "${workspaceFolder}/zebra-gui",
+      "cwd": "${workspaceFolder}/crosslink-wallet",
       "sourceLanguages": ["rust"]
     }
   ]

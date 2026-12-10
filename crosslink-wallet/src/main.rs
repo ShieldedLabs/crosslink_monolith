@@ -1,11 +1,12 @@
 //! crosslink-wallet: the Crosslink wallet program. Opens the wallet GUI, or with --headless runs
 //! the same wallet engine without a window and serves its JSON-RPC. It reaches a Crosslink node
 //! (zebrad) over lightwalletd gRPC, and optionally over the node's STP wallet endpoint for
-//! discovery, the visualizer and node control. See wallet/src/config.rs for the config file.
+//! discovery, the visualizer and node control. See src/wallet/config.rs for the config file.
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
+use crosslink_wallet::{gui, wallet};
 use wallet::config::WalletConfig;
 
 const USAGE: &str = "\
@@ -83,15 +84,15 @@ fn main() {
     }
 
     let viz_feed = handle.link.map(|link| {
-        let (gui_ends, feed) = zebra_gui::viz_channels();
+        let (gui_ends, feed) = gui::viz_channels();
         bridge_viz(link, feed);
         gui_ends
     });
-    *zebra_gui::WINDOW_TITLE.lock().unwrap() = "Crosslink Wallet".to_string();
-    let Some(window) = zebra_gui::open_window() else {
+    *gui::WINDOW_TITLE.lock().unwrap() = "Crosslink Wallet".to_string();
+    let Some(window) = gui::open_window() else {
         fail("could not open a window (use --headless to run without one)");
     };
-    zebra_gui::main_thread_run_program_ex(window, wallet_state, zebra_gui::FakeChain::None, viz_feed, || false);
+    gui::main_thread_run_program_ex(window, wallet_state, gui::FakeChain::None, viz_feed, || false);
 }
 
 /// Serves the GUI's visualizer channels from the node link. Test
@@ -99,12 +100,12 @@ fn main() {
 /// (ControlCmd::LoadTestFormat), and serializing asks the node for its chain prefix
 /// (ControlCmd::ExportChainPrefix) and writes it locally. Viewing a file still goes by path, so
 /// it works only with a node on this machine.
-fn bridge_viz(link: wallet::link::NodeLink, feed: zebra_gui::VizFeed) {
+fn bridge_viz(link: wallet::link::NodeLink, feed: gui::VizFeed) {
     use crosslink_visualizer_link::{ControlCmd, ControlResult};
     std::thread::Builder::new()
         .name("wallet-viz-bridge".into())
         .spawn(move || {
-            let zebra_gui::VizFeed { requests, responses } = feed;
+            let gui::VizFeed { requests, responses } = feed;
             link.set_viz_sink(responses);
             let timeout = std::time::Duration::from_secs(60);
             while let Ok(mut request) = requests.recv() {

@@ -158,9 +158,10 @@ zebra-checkpoints = [
 # The gRPC tests also need an installed lightwalletd binary
 lightwalletd-grpc-tests = ["tonic-prost-build"]
 
-# The `total_issuance_from_key` RPC (Andrew's payouts scan). Links the wallet crate's
-# scanner; a build without it answers that RPC with an error.
-issuance-scan = ["dep:wallet"]
+# The `total_issuance_from_key` RPC (Andrew's payouts scan). Links the crosslink-wallet crate
+# (its GUI too, never run) for the wallet scanner; a build without it answers that RPC with an
+# error.
+issuance-scan = ["dep:crosslink-wallet"]
 
 # tokio-console support
 #
@@ -222,7 +223,7 @@ static_assertions = { workspace = true }
 async-trait = "0.1"
 
 # feature issuance-scan only: the wallet scanner behind the TotalIssuanceFromKey RPC.
-wallet = { path = "../../wallet", optional = true }
+crosslink-wallet = { path = "../../crosslink-wallet", optional = true }
 
 # Vendored, statically-linked HTTP/2 C library for the handmade lightwallet_server gRPC server
 libnghttp2-sys = "=0.1.13"

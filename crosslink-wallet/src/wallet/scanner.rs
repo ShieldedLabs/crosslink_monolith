@@ -1,5 +1,5 @@
-use crate::*;
-use crate::bft::{ ScanInfo, ScanBond };
+use crate::wallet::*;
+use crate::wallet::bft::{ ScanInfo, ScanBond };
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 

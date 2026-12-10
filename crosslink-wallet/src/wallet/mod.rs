@@ -114,14 +114,10 @@ use zcash_client_backend::{
 // @TODO (Giovanni): Move to better location
 pub mod scanner;
 
-/// The standalone wallet program: STP link to a node, config and seed, headless JSON-RPC.
-#[cfg(feature = "app")]
+/// The crosslink-wallet program: STP link to a node, config and seed, headless JSON-RPC.
 pub mod link;
-#[cfg(feature = "app")]
 pub mod config;
-#[cfg(feature = "app")]
 pub mod rpc;
-#[cfg(feature = "app")]
 pub mod app;
 
 use zcash_protocol::consensus::{NetworkType, Parameters, MAIN_NETWORK, TEST_NETWORK};
@@ -1314,7 +1310,7 @@ pub struct WalletState {
     pub withdrawable_balance:  u64, // in zats
 
     // @Todo: note view — expose received, unspent, and spent transparent and shielded
-    // notes through WalletState so zebra-gui can render them; DUMP_NOTES is console-only.
+    // notes through WalletState so the GUI can render them; DUMP_NOTES is console-only.
     // pub debug_user_account: Option<ManualAccount>,
 
     pub user_local_txs_n: usize,

@@ -8,6 +8,7 @@ pub(crate) async fn total_issuance_from_key(
 ) -> Result<Vec<ScanInfo>, String> {
     use std::sync::atomic::Ordering::Relaxed;
     use futures::StreamExt;
+    use crosslink_wallet::wallet;
     use wallet::scanner::{PROF, timed};
 
     let call = internal_handle.call.clone();
