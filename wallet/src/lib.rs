@@ -114,6 +114,12 @@ use zcash_client_backend::{
 // @TODO (Giovanni): Move to better location
 pub mod scanner;
 
+/// The standalone wallet program: STP link to a node, config and seed, headless JSON-RPC.
+#[cfg(feature = "app")]
+pub mod link;
+#[cfg(feature = "app")]
+pub mod config;
+
 use zcash_protocol::consensus::{NetworkType, Parameters, MAIN_NETWORK, TEST_NETWORK};
 
 #[derive(Clone)]
