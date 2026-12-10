@@ -26,17 +26,26 @@ fn main() {
     let scene = args.iter().position(|a| a == "--scene").and_then(|i| args.get(i + 1)).map(|s| s.as_str()).unwrap_or("default");
     // "stalled" is the default wallet on a chain whose finality has stopped a day and more ago.
     let fake_chain = match scene {
-        "default" => zebra_gui::FakeChain::Short,
+        // "noviz" is the default wallet as the standalone crosslink-wallet shows it with its
+        // visualizer off: linked to a node, node-only figures N/A.
+        "default" | "noviz" => zebra_gui::FakeChain::Short,
         "stalled" => zebra_gui::FakeChain::Stalled,
         "empty" | "setup" => zebra_gui::FakeChain::None,
         _ => {
-            eprintln!("unknown scene {:?}: expected default, stalled, empty or setup", scene);
+            eprintln!("unknown scene {:?}: expected default, stalled, empty, setup or noviz", scene);
             std::process::exit(2);
         }
     };
 
     let wallet_state: Arc<Mutex<wallet::WalletState>> = Arc::<Mutex::<wallet::WalletState>>::new(Mutex::<wallet::WalletState>::new(wallet::WalletState::new()));
     // The preview consumes no disk state, including after either setup action.
+    if scene == "noviz" {
+        let mut lock = wallet_state.lock().unwrap();
+        lock.node.managed = true;
+        lock.node.link_configured = true;
+        lock.node.link_connected = true;
+        lock.node.status = "Connected; syncing from http://127.0.0.1:18233".to_string();
+    }
     let preview_request = (scene == "setup").then(|| std::cell::RefCell::new(wallet_state.lock().unwrap().request_seed(String::new())));
     if fake_chain != zebra_gui::FakeChain::None {
         let mut txs = vec![

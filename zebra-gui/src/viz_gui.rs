@@ -109,7 +109,17 @@ const COLOR_BFT_LINK:   u32 = 0x9a2d37;
 const COLOR_CROSS_LINK: u32 = 0x4e7b73;
 const COLOR_NBC_LINK:   u32 = 0x4f4f4f;
 
+/// `bft_recency_status.now_utc` while the viz feed is off: no report, so no one's recency is known.
+pub const RECENCY_UNKNOWN_UTC: i64 = i64::MIN;
+
 pub struct VizState {
+    /// The node's viz feed reaches this GUI. Always true for zebrad's in-process GUI and the
+    /// dev harness; the standalone wallet sets it from its link. While false, the wallet's
+    /// own gRPC view fills in what it can (PoW tip, roster) and the rest shows N/A.
+    pub feed_live: bool,
+    /// The finalizer this wallet's node runs, for its commission and identity rows.
+    pub my_finalizer_pk: wallet::PubKeyID,
+    pub my_finalizer_address: Option<wallet::bft::FinalizerAddress>,
     pub camera_x: f32,
     pub camera_y: f32,
     pub zoom: f32,
@@ -192,6 +202,31 @@ pub struct VizState {
 }
 
 impl VizState {
+    /// Called every frame after viz answers are taken in: with the feed off, the PoW tip and
+    /// roster come from the wallet's gRPC view, and finality is unknown (0).
+    pub fn apply_wallet_view(&mut self, wallet: &wallet::WalletState) {
+        self.feed_live = !wallet.node.managed || wallet.node.viz_live;
+        if wallet.node.managed {
+            // The node told the wallet over STP; its address is the roster's.
+            self.my_finalizer_pk = wallet.node.finalizer.unwrap_or(wallet::PubKeyID([0; 32]));
+            self.my_finalizer_address = wallet.node.finalizer
+                .and_then(|pk| self.bc_tip_roster.iter().chain(wallet.roster.iter()).find(|m| m.pub_key == pk))
+                .and_then(|m| m.finalizer_address);
+        } else {
+            // @todo remove with zebrad's in-process GUI (xl-node N3).
+            self.my_finalizer_pk = *wallet::TENDERLINK_PUBLIC_KEY.lock().unwrap();
+            self.my_finalizer_address = *wallet::TENDERLINK_ADDRESS.lock().unwrap();
+        }
+        if !self.feed_live {
+            self.bc_tip_height = wallet.wallets_tip_h;
+            self.bc_finalized_tip_height = 0;
+            self.bft_recency_status = wallet::TFLRecencyStatus { now_utc: RECENCY_UNKNOWN_UTC, ..Default::default() };
+            if self.bc_tip_roster != wallet.roster {
+                self.bc_tip_roster = wallet.roster.clone();
+            }
+        }
+    }
+
     pub fn pos_at_height(&self, height: BlockHeight) -> (f32, f32, bool) {
         if height.is_in_block() {
             (0.0, y_for_height(height.0 as f32), true) // @todo: should handle sidechain x-axis, maybe this should take a hash instead
@@ -431,6 +466,9 @@ pub fn viz_gui_init(fake_chain: FakeChain, same_every_run: bool) -> VizState {
     *RESPONSES_FROM_ZEBRA.lock().unwrap() = Some(zebra_send);
 
     let mut viz_state = VizState {
+        feed_live: true,
+        my_finalizer_pk: wallet::PubKeyID([0; 32]),
+        my_finalizer_address: None,
         camera_x: 0.0,
         camera_y: 0.0,
         zoom: 0.0,

@@ -1666,11 +1666,18 @@ fn finalizer_is_online_ex(f: &FinalizerRecencyStatus, bft_status: &wallet::TFLRe
     ok
 }
 
+/// The standalone wallet with its visualizer off has no recency reports (VizState marks that
+/// with [crate::viz_gui::RECENCY_UNKNOWN_UTC]): nobody is shown offline on no evidence, and
+/// labels read N/A.
+fn recency_unknown(bft_status: &wallet::TFLRecencyStatus) -> bool {
+    bft_status.now_utc == crate::viz_gui::RECENCY_UNKNOWN_UTC
+}
+
 fn finalizer_is_online(pub_key: PubKeyID, bft_status: &wallet::TFLRecencyStatus, filters: &FinalizerFilters) -> bool {
     let mut ok:bool = true;
     let Some(f) = get_finalizer_status(bft_status, pub_key) else {
         // println!("Didn't find finalizer in list: {}", pub_key);
-        return false;
+        return recency_unknown(bft_status);
     };
 
     finalizer_is_online_ex(&f, bft_status, filters)
@@ -1772,7 +1779,7 @@ pub fn finalizer_ratio_bar(ui: &mut Context, data: &mut UiData, bft_status: &wal
                         data.hovered_finalizer_pk = finalizer.pub_key;
                     }
 
-                    let online_str = ["OFFLINE", "ONLINE"][is_online as usize];
+                    let online_str = if recency_unknown(bft_status) { "status N/A" } else { ["OFFLINE", "ONLINE"][is_online as usize] };
                     if is_real_finalizers{
                         let bank = bank_balance(&data.finalizer_banks, &finalizer.pub_key);
                         let name = finalizer_identity_inline(&finalizer.pub_key, finalizer.finalizer_address);
@@ -2494,7 +2501,7 @@ pub fn ui_left_pane(ui: &mut Context,
                 Modal::ConvertRewards => {
                     title_bar(ui, true, "Convert Commission", id("Convert Rewards Title Bar"));
 
-                    let my_pk = *wallet::TENDERLINK_PUBLIC_KEY.lock().unwrap();
+                    let my_pk = viz.my_finalizer_pk;
                     let available = bank_balance(&data.finalizer_banks, &my_pk);
 
                     ui.text(frame_strf!(data, "Available: {} cTAZ", str_from_ctaz(available)), TextDecl { font: Mono, h: ui.scale(TEXT_BODY), colour: WHITE, align: AlignX::Center, ..TextDecl });
@@ -2860,8 +2867,12 @@ pub fn ui_left_pane(ui: &mut Context,
 
                                 if edit_stake_openable(ui, data, id, activated, true) {
                                     for &(bond_key, unbonded_h, initial) in &staked_roster_unbonded {
-                                        let wait = withdraw_wait(&wallet::bft::PROTOTYPE_STAKING, wallet::bft::WITHDRAWAL_FINALITY, unbonded_h, viz.bc_tip_height + 1, viz.bc_finalized_tip_height);
+                                        // Finality comes only with the viz feed. Without it, do not hold the
+                                        // button back on what is unknown: the network refuses a too-early withdrawal.
+                                        let finalized_h = if viz.feed_live { viz.bc_finalized_tip_height } else { viz.bc_tip_height };
+                                        let wait = withdraw_wait(&wallet::bft::PROTOTYPE_STAKING, wallet::bft::WITHDRAWAL_FINALITY, unbonded_h, viz.bc_tip_height + 1, finalized_h);
                                         let (explainer, tooltip) = match wait {
+                                            WithdrawWait::Ready if !viz.feed_live => (None, Some("Withdraw this bond into your wallet. Finality is N/A with the visualizer off; if the unstake is not final yet, the network refuses the withdrawal.".to_string())),
                                             WithdrawWait::Ready => (None, Some("Withdraw this bond into your wallet.".to_string())),
                                             WithdrawWait::Calendar { from_h } => {
                                                 let eta = str_from_blocks(from_h - viz.bc_tip_height);
@@ -3066,7 +3077,7 @@ pub fn ui_left_pane(ui: &mut Context,
                                             let is_online = if let Some(f) = finalizer_status {
                                                 finalizer_is_online_ex(&f, &bft_status, &filters)
                                             } else {
-                                                false
+                                                recency_unknown(&bft_status)
                                             };
 
                                             let mut total_bonded_to_finalizer = 0;
@@ -4045,7 +4056,7 @@ pub fn ui_right_pane(ui: &mut Context,
             height: fit!(),
             ..Decl
         }) {
-            let recv_address = wallet::TENDERLINK_ADDRESS.lock().unwrap().filter(|address| address.verify()).map(|address| address.encode());
+            let recv_address = viz.my_finalizer_address.filter(|address| address.verify()).map(|address| address.encode());
 
             let identity_row_id = id("Your Finalizer Identity");
             if let _ = elem().decl(Decl {
@@ -4061,7 +4072,7 @@ pub fn ui_right_pane(ui: &mut Context,
                 if let _ = elem().decl(Decl { direction: TopToBottom, child_gap: ui.scale(2.0), width: grow!(), height: fit!(), ..Decl }) {
                     ui.text("Your finalizer identity", TextDecl { h: ui.scale(TEXT_SMALL), wrap: Wrap::None, colour: WHITE.mul(0.6), align: AlignX::Left, ..TextDecl });
                     let identity = recv_address.as_ref().map(|address| format!("{}..{}", &address[..14], &address[address.len()-10..]))
-                        .unwrap_or_else(|| { let pk = wallet::TENDERLINK_PUBLIC_KEY.lock().unwrap().to_string(); format!("Unknown (pk {}..{})", &pk[..8], &pk[pk.len()-8..]) });
+                        .unwrap_or_else(|| { let pk = viz.my_finalizer_pk.to_string(); format!("Unknown (pk {}..{})", &pk[..8], &pk[pk.len()-8..]) });
                     let identity = fit_text(ui, &identity, Mono, ui.scale(TEXT_BODY), inner_w - copy_w - ui.scale(8.0));
                     ui.text(frame_strf!(data, "{}", identity), TextDecl { font: Mono, h: ui.scale(TEXT_BODY), wrap: Wrap::None, colour: WHITE, align: AlignX::Left, ..TextDecl });
                 }
@@ -4082,7 +4093,7 @@ pub fn ui_right_pane(ui: &mut Context,
                     if let Some(address) = recv_address.as_ref() {
                         ui.input().send_to_clipboard(address);
                     } else {
-                        ui.input().send_to_clipboard(&wallet::TENDERLINK_PUBLIC_KEY.lock().unwrap().to_string());
+                        ui.input().send_to_clipboard(&viz.my_finalizer_pk.to_string());
                     }
                 }
                 if ui.hovered(copy_id) {
@@ -4098,14 +4109,14 @@ pub fn ui_right_pane(ui: &mut Context,
                     ["Proposal", "Prevote", "Precommit"][bft_status.my_step as usize],
                     bft_status.my_valid_round,
                     bft_status.my_locked_round,
-                    chrono::DateTime::<chrono::Utc>::from_timestamp(bft_status.now_utc, 0).expect("recent Unix timestamp should be encodable as a UTC DateTime"),
+                    if recency_unknown(bft_status) { "N/A".to_string() } else { chrono::DateTime::<chrono::Utc>::from_timestamp(bft_status.now_utc, 0).expect("recent Unix timestamp should be encodable as a UTC DateTime").to_string() },
                 );
                 data.tooltip_wrap = Wrap::None;
             }
 
             // Our own commission bank -> a bond on ourselves. Allowed at any height,
             // not just on Staking Day, so it is never gated on `is_staking_day`.
-            let my_bank = bank_balance(&data.finalizer_banks, &wallet::TENDERLINK_PUBLIC_KEY.lock().unwrap());
+            let my_bank = bank_balance(&data.finalizer_banks, &viz.my_finalizer_pk);
             let pill = |ui: &mut Context, id: Id, label: &str, open: Option<bool>| -> bool {
                 let (clicked, colour, text_colour) = ui.button_ex(true, BUTTON_GREY, id, true, CursorIcon::Pointer);
                 if let _ = elem().decl(Decl {
@@ -4344,7 +4355,7 @@ pub fn ui_right_pane(ui: &mut Context,
                         } else if let Some(f) = finalizer_status {
                             finalizer_is_online_ex(&f, &bft_status, &filters)
                         } else {
-                            false
+                            recency_unknown(&bft_status)
                         };
 
                         let (text_colour, icon) = if is_terminated {
@@ -4802,6 +4813,10 @@ fn layout_ui<'clay: 'render, 'render>(c: &mut clay::ClayLayoutScope<'clay, 'rend
                         };
                         let pos_peer_count = viz.peer_strings.len();
                         let pow_peer_count = viz.pow_peer_count;
+                        let node = wallet_state.lock().unwrap().node.clone();
+                        // What only the node's viz feed knows reads N/A while it is off.
+                        let live = viz.feed_live;
+                        let or_na = |text: String| if live { text } else { "N/A".to_string() };
                         let behind = wallets_tip_h.saturating_sub(wallets_sync_h);
                         let sync_pct = if wallets_tip_h > 0 {
                             100.0 * (wallets_sync_h as f64 / wallets_tip_h as f64)
@@ -4841,10 +4856,34 @@ fn layout_ui<'clay: 'render, 'render>(c: &mut clay::ClayLayoutScope<'clay, 'rend
                             height: fit!(),
                             ..Decl
                         }) {
-                            let mining_id = id("MINING");
-                            let mut actively_mining = *wallet::GUI_ENABLE_MINE.lock().unwrap();
-                            ui.checkbox_pill(mining_id, &mut actively_mining, "MINING", grow!());
-                            *wallet::GUI_ENABLE_MINE.lock().unwrap() = actively_mining;
+                            if !node.managed {
+                                // zebrad's in-process GUI and the dev harness.
+                                let mining_id = id("MINING");
+                                let mut actively_mining = *wallet::GUI_ENABLE_MINE.lock().unwrap();
+                                ui.checkbox_pill(mining_id, &mut actively_mining, "MINING", grow!());
+                                *wallet::GUI_ENABLE_MINE.lock().unwrap() = actively_mining;
+                            } else if node.link_configured {
+                                // The standalone wallet: both go to the node over its STP link.
+                                let mining_id = id("MINING");
+                                let mut mining = node.mining_request.unwrap_or(node.mining);
+                                let was = mining;
+                                ui.checkbox_pill(mining_id, &mut mining, "MINING", grow!());
+                                if mining != was {
+                                    wallet_state.lock().unwrap().node.mining_request = Some(mining);
+                                }
+                                if !node.control_error.is_empty() && ui.hovered(mining_id) {
+                                    set_tooltip_text!(data, "{}", node.control_error);
+                                }
+                                let viz_id = id("VISUALIZER");
+                                let mut viz_wanted = node.viz_wanted;
+                                ui.checkbox_pill(viz_id, &mut viz_wanted, "VISUALIZER", grow!());
+                                if viz_wanted != node.viz_wanted {
+                                    wallet_state.lock().unwrap().node.viz_wanted = viz_wanted;
+                                }
+                                if ui.hovered(viz_id) {
+                                    set_tooltip_text!(data, "Live chain view from the node. Off, the wallet asks the node only for its own sync, and node-only figures read N/A.");
+                                }
+                            }
 
                             if let _ = elem().decl(Decl {
                                 child_gap: ui.scale(8.0),
@@ -4953,11 +4992,24 @@ fn layout_ui<'clay: 'render, 'render>(c: &mut clay::ClayLayoutScope<'clay, 'rend
 
                                     if let _ = elem().decl(group_decl) {
                                         ui.text("Network", hdr_text_decl);
-                                        row(ui, data, "PoS Height", &format!("{}", viz.bft_tip_height));
+                                        if node.managed {
+                                            let link = if node.link_connected {
+                                                "Connected"
+                                            } else if node.link_configured {
+                                                "Connecting"
+                                            } else if node.status.starts_with("Syncing from") {
+                                                "gRPC only"
+                                            } else {
+                                                "Not configured"
+                                            };
+                                            row(ui, data, "Node", link);
+                                        }
+                                        row(ui, data, "PoS Height", &or_na(format!("{}", viz.bft_tip_height)));
+                                        // With the feed off this is the wallet's gRPC view of the tip.
                                         row(ui, data, "PoW Height", &format!("{}", viz.bc_tip_height));
-                                        row(ui, data, "PoW Finalized", &format!("{}", viz.bc_finalized_tip_height));
-                                        row(ui, data, "BFT Peers", &format!("{}", pos_peer_count));
-                                        row(ui, data, "PoW Peers", &format!("{}", pow_peer_count));
+                                        row(ui, data, "PoW Finalized", &or_na(format!("{}", viz.bc_finalized_tip_height)));
+                                        row(ui, data, "BFT Peers", &or_na(format!("{}", pos_peer_count)));
+                                        row(ui, data, "PoW Peers", &or_na(format!("{}", pow_peer_count)));
                                     }
 
                                     if let _ = elem().decl(group_decl) {
@@ -4968,18 +5020,18 @@ fn layout_ui<'clay: 'render, 'render>(c: &mut clay::ClayLayoutScope<'clay, 'rend
 
                                     if let _ = elem().decl(group_decl) {
                                         ui.text("Pool Balances", hdr_text_decl);
-                                        row(ui, data, "Ironwood", &format!("{}", viz.ironwood_pool_balance));
-                                        row(ui, data, "Staking Bonded", &format!("{}", viz.staking_bonded_pool_balance));
-                                        row(ui, data, "Staking Unbonded", &format!("{}", viz.staking_unbonded_pool_balance));
+                                        row(ui, data, "Ironwood", &or_na(format!("{}", viz.ironwood_pool_balance)));
+                                        row(ui, data, "Staking Bonded", &or_na(format!("{}", viz.staking_bonded_pool_balance)));
+                                        row(ui, data, "Staking Unbonded", &or_na(format!("{}", viz.staking_unbonded_pool_balance)));
                                     }
 
                                     if let _ = elem().decl(group_decl) {
-                                        ui.text(frame_strf!(data, "Mempool ({})", viz.mempool_tx_strings.len()), hdr_text_decl);
+                                        ui.text(frame_strf!(data, "Mempool ({})", or_na(format!("{}", viz.mempool_tx_strings.len()))), hdr_text_decl);
                                         let mono_text_decl = TextDecl { font: Mono, h: ui.scale(TEXT_SMALL), colour: WHITE.mul(0.85), wrap: Wrap::None, align: AlignX::Left, ..TextDecl };
-                                        for tx_str in viz.mempool_tx_strings.iter().take(16) {
+                                        for tx_str in viz.mempool_tx_strings.iter().take(if live { 16 } else { 0 }) {
                                             ui.text(frame_strf!(data, "{}", tx_str), mono_text_decl);
                                         }
-                                        if viz.mempool_tx_strings.len() > 16 {
+                                        if live && viz.mempool_tx_strings.len() > 16 {
                                             ui.text(frame_strf!(data, "... and {} more", viz.mempool_tx_strings.len() - 16), hdr_text_decl);
                                         }
                                     }

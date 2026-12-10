@@ -1403,6 +1403,8 @@ pub struct NodeConnection {
     pub control_error: String,
     /// This wallet's STP public key, for the node operator's control allowlist.
     pub client_key: String,
+    /// The finalizer the node runs, once it told us (needs control authorization).
+    pub finalizer: Option<bft::PubKeyID>,
 }
 
 #[derive(Default, Debug, Clone)]

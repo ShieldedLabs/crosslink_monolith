@@ -1619,6 +1619,7 @@ pub fn main_thread_run_program_ex(mut gui: Window, wallet_state: Arc<Mutex<walle
                         //    let timer = Timer::scope_("viz_gui_draw_the_stuff_for_the_things", true);
                                viz_gui_draw_the_stuff_for_the_things(&mut viz_state, &mut ui, &draw_ctx, dt as f32, &input_ctx);
                         //}
+                        viz_state.apply_wallet_view(&wallet_state.lock().unwrap());
                         //////////////////////////////////
                         let interface_from = *draw_ctx.draw_command_count;
                         {
