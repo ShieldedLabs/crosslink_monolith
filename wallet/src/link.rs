@@ -180,25 +180,17 @@ impl NodeLink {
         }
     }
 
-    /// Feeds the visualizer: requests the GUI sends on `requests` go to the node while viz is
-    /// enabled, and the node's answers go to `responses`. Replaces an earlier attachment.
-    pub fn attach_viz(&self, requests: mpsc::Receiver<RequestToZebra>, responses: mpsc::SyncSender<ResponseFromZebra>) {
+    /// Where the node's viz answers go (while viz is enabled). Replaces an earlier sink.
+    pub fn set_viz_sink(&self, responses: mpsc::SyncSender<ResponseFromZebra>) {
         *self.shared.viz_out.lock().unwrap() = Some(responses);
-        let cmds = self.cmds.clone();
-        let shared = self.shared.clone();
-        std::thread::Builder::new()
-            .name("wallet-viz-feed".into())
-            .spawn(move || {
-                while let Ok(req) = requests.recv() {
-                    if shared.stop.load(Ordering::Acquire) { break; }
-                    // While viz is off the GUI's requests are dropped here: nothing leaves
-                    // the wallet, and the GUI shows N/A for what only the viz feed knows.
-                    if shared.viz_enabled.load(Ordering::Relaxed) && cmds.send(Cmd::Viz(req)).is_err() {
-                        break;
-                    }
-                }
-            })
-            .expect("failed to spawn the viz feed thread");
+    }
+
+    /// Sends one viz request to the node, unanswered ones are not resent: the GUI sends a new
+    /// one every frame. Dropped while viz is off, so nothing leaves the wallet then.
+    pub fn send_viz(&self, request: RequestToZebra) {
+        if self.shared.viz_enabled.load(Ordering::Relaxed) {
+            let _ = self.cmds.send(Cmd::Viz(request));
+        }
     }
 
     pub fn set_viz_enabled(&self, on: bool) { self.shared.viz_enabled.store(on, Ordering::Relaxed); }

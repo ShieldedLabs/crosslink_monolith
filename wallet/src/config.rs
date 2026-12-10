@@ -25,7 +25,6 @@
 //! # GUI serves it only when listen is set.
 //! # listen = "127.0.0.1:18237"
 //! faucet = false        # serve requestfaucetdonation from the built-in faucet wallet
-//! # faucet_url = "http://faucet.example.com:18237"   # where the GUI's faucet button asks
 //! ```
 
 use std::net::{IpAddr, SocketAddr};
@@ -73,7 +72,6 @@ pub struct RpcConfig {
     pub listen: Option<SocketAddr>,
     #[serde(default)]
     pub faucet: bool,
-    pub faucet_url: Option<String>,
 }
 
 /// The wallet's own data directory: `<platform data dir>/crosslink-wallet`.
@@ -293,6 +291,14 @@ pub enum SeedSource {
     MigratedFromNode { from: PathBuf, to: PathBuf },
     /// Neither exists; the caller asks the user (GUI) or generates one (headless).
     Missing,
+}
+
+/// 32 bytes from the OS's secure random source.
+pub fn new_random_seed() -> [u8; 32] {
+    use rand_core::RngCore;
+    let mut seed = [0u8; 32];
+    rand_core::OsRng.fill_bytes(&mut seed);
+    seed
 }
 
 pub fn read_seed_file(path: &Path) -> Result<[u8; 32], String> {

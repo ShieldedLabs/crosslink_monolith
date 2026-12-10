@@ -1,0 +1,138 @@
+//! crosslink-wallet: the Crosslink wallet program. Opens the wallet GUI, or with --headless runs
+//! the same wallet engine without a window and serves its JSON-RPC. It reaches a Crosslink node
+//! (zebrad) over lightwalletd gRPC, and optionally over the node's STP wallet endpoint for
+//! discovery, the visualizer and node control. See wallet/src/config.rs for the config file.
+
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+use wallet::config::WalletConfig;
+
+const USAGE: &str = "\
+usage: crosslink-wallet [--headless] [--config FILE] [options]
+
+  --headless          no window: run the wallet and its JSON-RPC server only
+  --config FILE       config file (default: <data dir>/crosslink-wallet/wallet.toml, optional)
+  --stp ADDRESS       node's STP wallet endpoint, [ip]:port:<b64 magic1>:<b64 key>  (server.stp)
+  --grpc URL          node's lightwalletd gRPC, https://host:port or http://127.0.0.1:port (server.grpc)
+  --ca-cert FILE      certificate (PEM or DER) to trust for --grpc instead of system roots (server.ca_cert)
+  --viz / --no-viz    visualizer feed from the node over STP on/off (visualizer.enabled)
+  --rpc-listen ADDR   JSON-RPC listen address (rpc.listen; headless default 127.0.0.1:18237)
+  --faucet            serve requestfaucetdonation from the built-in faucet wallet (rpc.faucet)
+  --seed-file FILE    wallet seed file (seed_file)
+";
+
+fn fail(message: impl std::fmt::Display) -> ! {
+    eprintln!("crosslink-wallet: {message}");
+    std::process::exit(2);
+}
+
+fn main() {
+    let mut args = std::env::args().skip(1);
+    let mut headless = false;
+    let mut config_path: Option<PathBuf> = None;
+    let mut overrides: Vec<Box<dyn FnOnce(&mut WalletConfig)>> = Vec::new();
+    while let Some(arg) = args.next() {
+        let mut value = |name: &str| args.next().unwrap_or_else(|| fail(format!("{name} needs a value\n{USAGE}")));
+        match arg.as_str() {
+            "--headless" => headless = true,
+            "--config" => config_path = Some(PathBuf::from(value("--config"))),
+            "--stp" => { let v = value("--stp"); overrides.push(Box::new(move |c| c.server.stp = Some(v))) }
+            "--grpc" => { let v = value("--grpc"); overrides.push(Box::new(move |c| c.server.grpc = Some(v))) }
+            "--ca-cert" => { let v = value("--ca-cert"); overrides.push(Box::new(move |c| c.server.ca_cert = Some(v.into()))) }
+            "--viz" => overrides.push(Box::new(|c| c.visualizer.enabled = true)),
+            "--no-viz" => overrides.push(Box::new(|c| c.visualizer.enabled = false)),
+            "--rpc-listen" => {
+                let v = value("--rpc-listen");
+                let addr = v.parse().unwrap_or_else(|_| fail(format!("--rpc-listen {v:?} is not ip:port")));
+                overrides.push(Box::new(move |c| c.rpc.listen = Some(addr)))
+            }
+            "--faucet" => overrides.push(Box::new(|c| c.rpc.faucet = true)),
+            "--seed-file" => { let v = value("--seed-file"); overrides.push(Box::new(move |c| c.seed_file = Some(v.into()))) }
+            "-h" | "--help" => {
+                print!("{USAGE}");
+                return;
+            }
+            other => fail(format!("unknown argument {other:?}\n{USAGE}")),
+        }
+    }
+
+    let mut config = WalletConfig::load(config_path.as_deref()).unwrap_or_else(|e| fail(e));
+    for apply in overrides {
+        apply(&mut config);
+    }
+
+    let wallet_state = Arc::new(Mutex::new(wallet::WalletState::new()));
+    let handle = wallet::app::start(config, wallet_state.clone(), !headless).unwrap_or_else(|e| fail(e));
+
+    if headless {
+        loop {
+            std::thread::park();
+        }
+    }
+
+    if let Some(link) = handle.link {
+        bridge_viz(link);
+    }
+    *zebra_gui::WINDOW_TITLE.lock().unwrap() = "Crosslink Wallet".to_string();
+    let Some(window) = zebra_gui::open_window() else {
+        fail("could not open a window (use --headless to run without one)");
+    };
+    zebra_gui::main_thread_run_program_ex(window, wallet_state, zebra_gui::FakeChain::None, || false);
+}
+
+/// Connects the GUI's visualizer channels to the node link once the GUI has made them. Test
+/// format files are handled here, on this machine: a file to load is read and sent to the node
+/// (ControlCmd::LoadTestFormat), and serializing asks the node for its chain prefix
+/// (ControlCmd::ExportChainPrefix) and writes it locally. Viewing a file still goes by path, so
+/// it works only with a node on this machine.
+fn bridge_viz(link: wallet::link::NodeLink) {
+    use crosslink_link::{ControlCmd, ControlResult};
+    std::thread::Builder::new()
+        .name("wallet-viz-bridge".into())
+        .spawn(move || {
+            let requests = loop {
+                if let Some(rx) = zebra_gui::REQUESTS_TO_ZEBRA.lock().unwrap().take() {
+                    break rx;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            };
+            let responses = loop {
+                if let Some(tx) = zebra_gui::RESPONSES_FROM_ZEBRA.lock().unwrap().clone() {
+                    break tx;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            };
+            link.set_viz_sink(responses);
+            let timeout = std::time::Duration::from_secs(60);
+            while let Ok(mut request) = requests.recv() {
+                let load = std::mem::take(&mut request.load_instrs_path);
+                if !load.is_empty() {
+                    let link = link.clone();
+                    std::thread::spawn(move || {
+                        let result = std::fs::read(&load)
+                            .map_err(|e| format!("cannot read {load}: {e}"))
+                            .and_then(|bytes| link.control(ControlCmd::LoadTestFormat(bytes), timeout));
+                        match result {
+                            Ok(_) => println!("wallet: node loaded test format {load}"),
+                            Err(e) => eprintln!("wallet: load test format {load}: {e}"),
+                        }
+                    });
+                }
+                let save = std::mem::take(&mut request.serialize_instrs_path);
+                if !save.is_empty() {
+                    let link = link.clone();
+                    std::thread::spawn(move || match link.control(ControlCmd::ExportChainPrefix, timeout) {
+                        Ok(ControlResult::ChainPrefix(bytes)) => match std::fs::write(&save, &bytes) {
+                            Ok(()) => println!("wallet: wrote the node's chain prefix to {save}"),
+                            Err(e) => eprintln!("wallet: cannot write {save}: {e}"),
+                        },
+                        Ok(_) => eprintln!("wallet: the node answered ExportChainPrefix with something else"),
+                        Err(e) => eprintln!("wallet: export chain prefix: {e}"),
+                    });
+                }
+                link.send_viz(request);
+            }
+        })
+        .expect("viz bridge thread");
+}

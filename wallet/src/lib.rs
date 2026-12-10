@@ -121,6 +121,8 @@ pub mod link;
 pub mod config;
 #[cfg(feature = "app")]
 pub mod rpc;
+#[cfg(feature = "app")]
+pub mod app;
 
 use zcash_protocol::consensus::{NetworkType, Parameters, MAIN_NETWORK, TEST_NETWORK};
 
@@ -1378,9 +1380,35 @@ pub enum SeedSetup {
     Saving,
 }
 
+/// The standalone wallet program's connection to its node, as the GUI shows and steers it.
+#[derive(Default, Debug, Clone)]
+pub struct NodeConnection {
+    /// Set by the standalone wallet program. Off for zebrad's in-process GUI and for the dev
+    /// harness, whose viz feed is always live and whose MINING toggle is the in-process one.
+    pub managed: bool,
+    /// One line for the GUI: "No node configured", "Connecting to ...", "Connected to ...".
+    pub status: String,
+    /// An STP link to the node is configured: viz and node control are possible.
+    pub link_configured: bool,
+    pub link_connected: bool,
+    /// The user's visualizer toggle; the program follows it.
+    pub viz_wanted: bool,
+    /// The node's viz feed is reaching the GUI. While false, what only the feed knows shows N/A.
+    pub viz_live: bool,
+    /// A MINING toggle the program has yet to send to the node (ControlCmd::SetMining).
+    pub mining_request: Option<bool>,
+    /// The node's miner as last set from here.
+    pub mining: bool,
+    /// The result of the last node control call, when it failed (e.g. not allowlisted).
+    pub control_error: String,
+    /// This wallet's STP public key, for the node operator's control allowlist.
+    pub client_key: String,
+}
+
 #[derive(Default, Debug, Clone)]
 pub struct WalletState {
     pub seed_setup: SeedSetup,
+    pub node: NodeConnection,
     pub wallet_is_init: bool,
     pub miner_seen_h: u32,
     pub miner_unshielded_funds: u64,
