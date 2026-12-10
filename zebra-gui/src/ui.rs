@@ -4210,7 +4210,7 @@ pub fn ui_right_pane(ui: &mut Context,
                     }
 
                     if pill(ui, id("Copy finalizer data as JSON"), "Copy finalizer data as JSON", None) {
-                        if let Some(recency) = wallet::get_tfl_recency_status_str() {
+                        if let Ok(recency) = serde_json::to_string_pretty(bft_status) {
                             ui.input().send_to_clipboard(&recency);
                         }
                     }
@@ -4857,11 +4857,13 @@ fn layout_ui<'clay: 'render, 'render>(c: &mut clay::ClayLayoutScope<'clay, 'rend
                             ..Decl
                         }) {
                             if !node.managed {
-                                // zebrad's in-process GUI and the dev harness.
+                                // The dev harness: a local toggle with nothing behind it.
                                 let mining_id = id("MINING");
-                                let mut actively_mining = *wallet::GUI_ENABLE_MINE.lock().unwrap();
-                                ui.checkbox_pill(mining_id, &mut actively_mining, "MINING", grow!());
-                                *wallet::GUI_ENABLE_MINE.lock().unwrap() = actively_mining;
+                                let mut mining = node.mining;
+                                ui.checkbox_pill(mining_id, &mut mining, "MINING", grow!());
+                                if mining != node.mining {
+                                    wallet_state.lock().unwrap().node.mining = mining;
+                                }
                             } else if node.link_configured {
                                 // The standalone wallet: both go to the node over its STP link.
                                 let mining_id = id("MINING");

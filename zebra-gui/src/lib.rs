@@ -1194,14 +1194,10 @@ pub fn open_window() -> Option<Window> {
     softer_gui::open(&title, "org.zfnd.crosslink_visualizer", 1280, 640).map(Window::Os)
 }
 
-pub fn main_thread_run_program(gui: Window, wallet_state: Arc<Mutex<wallet::WalletState>>, fake_data: bool, should_stop: impl Fn() -> bool) {
-    let fake_chain = if fake_data { FakeChain::Short } else { FakeChain::None };
-    main_thread_run_program_ex(gui, wallet_state, fake_chain, should_stop);
-}
+/// `viz_feed`: the GUI's ends of [viz_channels], when something serves the visualizer.
+pub fn main_thread_run_program_ex(mut gui: Window, wallet_state: Arc<Mutex<wallet::WalletState>>, fake_chain: FakeChain, viz_feed: Option<VizGuiEnds>, should_stop: impl Fn() -> bool) {
 
-pub fn main_thread_run_program_ex(mut gui: Window, wallet_state: Arc<Mutex<wallet::WalletState>>, fake_chain: FakeChain, should_stop: impl Fn() -> bool) {
-
-    let mut viz_state = viz_gui_init(fake_chain, matches!(gui, Window::Script(_)));
+    let mut viz_state = viz_gui_init(fake_chain, matches!(gui, Window::Script(_)), viz_feed);
 
     // Create window + event loop.
 

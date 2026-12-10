@@ -39,6 +39,8 @@ fn main() {
 
     let wallet_state: Arc<Mutex<wallet::WalletState>> = Arc::<Mutex::<wallet::WalletState>>::new(Mutex::<wallet::WalletState>::new(wallet::WalletState::new()));
     // The preview consumes no disk state, including after either setup action.
+    // The harness's MINING toggle starts on, as zebrad's in-process one did.
+    wallet_state.lock().unwrap().node.mining = scene != "noviz";
     if scene == "noviz" {
         let mut lock = wallet_state.lock().unwrap();
         lock.node.managed = true;
@@ -163,7 +165,7 @@ fn main() {
     };
     let started = std::time::Instant::now();
     if pace.is_some() { zebra_gui::script::pace_start(); }
-    zebra_gui::main_thread_run_program_ex(window, wallet_state.clone(), fake_chain, move || {
+    zebra_gui::main_thread_run_program_ex(window, wallet_state.clone(), fake_chain, None, move || {
         if let Some(rx) = &preview_request && let Ok(bytes) = rx.borrow_mut().try_recv() {
             let mut state = wallet_state.lock().unwrap();
             state.user_seed_mnemonic = wallet::phrase_from_entropy(&bytes).to_string();

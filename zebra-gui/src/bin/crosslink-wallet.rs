@@ -82,38 +82,29 @@ fn main() {
         }
     }
 
-    if let Some(link) = handle.link {
-        bridge_viz(link);
-    }
+    let viz_feed = handle.link.map(|link| {
+        let (gui_ends, feed) = zebra_gui::viz_channels();
+        bridge_viz(link, feed);
+        gui_ends
+    });
     *zebra_gui::WINDOW_TITLE.lock().unwrap() = "Crosslink Wallet".to_string();
     let Some(window) = zebra_gui::open_window() else {
         fail("could not open a window (use --headless to run without one)");
     };
-    zebra_gui::main_thread_run_program_ex(window, wallet_state, zebra_gui::FakeChain::None, || false);
+    zebra_gui::main_thread_run_program_ex(window, wallet_state, zebra_gui::FakeChain::None, viz_feed, || false);
 }
 
-/// Connects the GUI's visualizer channels to the node link once the GUI has made them. Test
+/// Serves the GUI's visualizer channels from the node link. Test
 /// format files are handled here, on this machine: a file to load is read and sent to the node
 /// (ControlCmd::LoadTestFormat), and serializing asks the node for its chain prefix
 /// (ControlCmd::ExportChainPrefix) and writes it locally. Viewing a file still goes by path, so
 /// it works only with a node on this machine.
-fn bridge_viz(link: wallet::link::NodeLink) {
+fn bridge_viz(link: wallet::link::NodeLink, feed: zebra_gui::VizFeed) {
     use crosslink_link::{ControlCmd, ControlResult};
     std::thread::Builder::new()
         .name("wallet-viz-bridge".into())
         .spawn(move || {
-            let requests = loop {
-                if let Some(rx) = zebra_gui::REQUESTS_TO_ZEBRA.lock().unwrap().take() {
-                    break rx;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(20));
-            };
-            let responses = loop {
-                if let Some(tx) = zebra_gui::RESPONSES_FROM_ZEBRA.lock().unwrap().clone() {
-                    break tx;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(20));
-            };
+            let zebra_gui::VizFeed { requests, responses } = feed;
             link.set_viz_sink(responses);
             let timeout = std::time::Duration::from_secs(60);
             while let Ok(mut request) = requests.recv() {

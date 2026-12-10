@@ -4546,6 +4546,7 @@ dependencies = [
  "num_cpus",
  "png",
  "rustybuzz",
+ "serde_json",
  "softer_gui",
  "swash",
  "wallet",
