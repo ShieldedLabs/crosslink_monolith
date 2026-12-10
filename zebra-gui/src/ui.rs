@@ -5964,6 +5964,11 @@ pub fn ui_update(clay: &mut Clay, draw: &DrawCtx, ui: &mut Context, data: &mut U
         clay.set_layout_dimensions((draw.window_width as f32, draw.window_height as f32).into());
         let (x, y) = ui.input().mouse_pos();
         clay.pointer_state((x as f32, y as f32).into(), ui.input().mouse_held(BTN_LEFT));
+        // The GUI scrolls by itself (`scroll_container`), but this is also where clay forgets the scroll
+        // containers no longer declared. Without it, a closed dialog's container keeps its record, which points at
+        // whatever element now holds its place: a dialog opened after it in the same place never learns its
+        // content's height (clay matches the first record), so it cannot be scrolled. No delta: it moves nothing.
+        clay.update_scroll_containers(false, (0.0, 0.0).into(), 0.0);
         clay.with_layout_measure_text(
             |string, config| measure_layout_text(draw, string, config),
             |layout| layout_ui(layout, ui, wallet_state.clone(), data, viz, is_rendering),
