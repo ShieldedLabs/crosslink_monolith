@@ -28,3 +28,6 @@ network_design A working note the 2026-09-14 design overview folds in.
 bootstrap_and_stake_rewards A working note the 2026-09-14 design overview folds in.
 storing_crosslink_in_pow A working note the 2026-09-14 design overview folds in.
 PoWLink The 2026-09-14 design overview's term for the PoW block side channel, not a code name.
+BOOTSTRAP_STAKING_HEIGHT The 2026-09-14 design overview's constant; the code now has `BftBootstrap::FromChain`'s `staking_height`.
+BOOTSTRAP_ROSTER_HEIGHT The 2026-09-14 design overview's constant; the code now has `BftBootstrap::FromChain`'s `roster_height`.
+BOOTSTRAP_ACTIVATION_HEIGHT The 2026-09-14 design overview's constant; the code now has `BftBootstrap::FromChain`'s `activation_height`.

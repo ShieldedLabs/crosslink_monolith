@@ -33,11 +33,15 @@ sync-crosslink-book.bat ["commit message"]
 
 The scripts perform the required sequence:
 
-1. Synchronize `dev` with `origin/dev` using merge semantics.
+1. Synchronize `main` with `origin/main` using merge semantics.
 2. Commit uncommitted changes beneath `crosslink_book/` only.
 3. Pull `crosslink_book-upstream/code` into the subtree with `--squash`.
 4. Push the extracted subtree history to `crosslink_book-upstream/code`.
-5. Push the resulting monolith history to `origin/dev`.
+5. Push the resulting monolith history to `origin/main`.
+
+The subtree mirrors `code`: after a commit that changes `crosslink_book/` on
+`main`, run the sync, so neither copy drifts from the other. The two drifted
+apart from September to December 2026 while the script still synced `dev`.
 
 Subtree pushes intentionally do not use `--rejoin` or create rejoin checkpoint
 commits. A rejoin makes the extracted book commit a parent of a monolith
