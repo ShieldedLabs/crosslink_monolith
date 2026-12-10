@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 
 ### Breaking Changes
 
+- lightwallet_server serves gRPC over TLS by default, with a self-signed certificate for
+  `crosslink-node` that wallets pin from STP discovery. Use `crosslink.lightwallet_server_tls_cert_file`,
+  `..._tls_key_file` and `..._tls_server_name` for your own certificate, or
+  `crosslink.lightwallet_server_plaintext = true` for plain text on loopback.
 - zebrad is a headless full node: the visualizer window, the built-in wallet, the node's `wallet_*`
   JSON-RPCs (`get_wallet_ufvk`, `wallet_staking_action`, `wallet_staking_positions`,
   `wallet_spendable_funds`, `wallet_basic_send`, `wallet_merge_notes`), `request_faucet_donation`
