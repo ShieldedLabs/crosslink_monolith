@@ -49,6 +49,14 @@ pub fn stp_identity_path(config: &WalletConfig) -> PathBuf {
 /// headless, a missing seed is created and saved.
 pub fn start(config: WalletConfig, wallet_state: Arc<Mutex<WalletState>>, gui: bool) -> Result<AppHandle, String> {
     config.validate()?;
+    // Building the Orchard proving key takes the first send a long while (over a minute in a
+    // debug build), long enough for a fast chain to pass the transaction's expiry height. Build
+    // it now, off the sync path; the builder's process-wide cache then has it.
+    std::thread::Builder::new().name("orchard-proving-key".into()).spawn(|| {
+        let start = std::time::Instant::now();
+        zcash_primitives::transaction::builder::cached_orchard_proving_key(orchard::circuit::OrchardCircuitVersion::PostNu6_3);
+        println!("wallet: Orchard proving key ready in {:.1} s", start.elapsed().as_secs_f64());
+    }).map_err(|e| format!("cannot start the proving key thread: {e}"))?;
     {
         let mut lock = wallet_state.lock().unwrap();
         lock.node.managed = true;
@@ -143,7 +151,9 @@ async fn run(config: WalletConfig, wallet_state: Arc<Mutex<WalletState>>, gui: b
 
 async fn obtain_seed(config: &WalletConfig, wallet_state: &Arc<Mutex<WalletState>>, gui: bool) -> Result<[u8; 32], String> {
     let seed_path = config.seed_path();
-    let node_seed = config::node_default_seed_path();
+    // Migration is for the default setup only: an explicit seed_file that does not exist yet is
+    // a new wallet, not the node's (a test or a second wallet must not pick up the user's keys).
+    let node_seed = if config.seed_file.is_none() { config::node_default_seed_path() } else { None };
     let (seed, source) = config::load_or_migrate_seed(&seed_path, node_seed.as_deref())?;
     match source {
         SeedSource::WalletFile(p) => println!("wallet: seed from {}", p.display()),

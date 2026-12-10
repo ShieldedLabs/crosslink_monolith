@@ -77,6 +77,57 @@ codegen-units = 1        # easier to debug single unit
 split-debuginfo = "unpacked"  # produce separate .pdb files
 lto = false
 
+# Proof creation unoptimized takes the wallet so long that, on a fast regtest chain, a
+# transaction passes its expiry height before it is sent. Optimize the proving crates only.
+
+[profile.dev.package.halo2_proofs]
+opt-level = 3
+
+[profile.dev.package.halo2_gadgets]
+opt-level = 3
+
+[profile.dev.package.halo2_poseidon]
+opt-level = 3
+
+[profile.dev.package.orchard]
+opt-level = 3
+
+[profile.dev.package.pasta_curves]
+opt-level = 3
+
+[profile.dev.package.sapling-crypto]
+opt-level = 3
+
+[profile.dev.package.bls12_381]
+opt-level = 3
+
+[profile.dev.package.jubjub]
+opt-level = 3
+
+[profile.dev.package.group]
+opt-level = 3
+
+[profile.dev.package.ff]
+opt-level = 3
+
+[profile.dev.package.bellman]
+opt-level = 3
+
+[profile.dev.package.zcash_proofs]
+opt-level = 3
+
+[profile.dev.package.reddsa]
+opt-level = 3
+
+[profile.dev.package.redjubjub]
+opt-level = 3
+
+[profile.dev.package.blake2b_simd]
+opt-level = 3
+
+[profile.dev.package.blake2s_simd]
+opt-level = 3
+
 [profile.release.package.clay-layout]
 opt-level = 0            # no optimizations
 debug = 2   # full debug info (0 = none, 1 = line tables only, 2 = full)

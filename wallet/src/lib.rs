@@ -3535,6 +3535,8 @@ static FAUCET_Q: Mutex<FaucetQ> = Mutex::new(FaucetQ {
 });
 const TEST_FAUCET: bool = false;
 const FAUCET_VALUE: u64 = 50_000_000;
+/// The ZIP-317 fee of the smallest faucet payment (two actions).
+const FAUCET_MIN_FEE: u64 = 10_000;
 
 // CHEAT
 fn user_view_of_faucet_tx(tx: &WalletTx) -> WalletTx {
@@ -5596,7 +5598,10 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
                 if DUMP_ACTIONS { println!("*** wallet has {:?} actions in flight", wallet_state.actions_in_flight.len()); }
                 let Some(action) = wallet_state.actions_in_flight.front() else {
                     // if we're not doing anything else, process a faucet RPC request
-                    if ! proposed_faucet.is_in_progress() {
+                    // A request waits in the queue until the faucet can pay it: right after start
+                    // its coinbase is still being shielded, and a build that cannot afford the
+                    // payment would drop the request.
+                    if ! proposed_faucet.is_in_progress() && wallet_state.miner_shielded_spendable_funds >= FAUCET_VALUE + FAUCET_MIN_FEE {
                         let mut q = FAUCET_Q.lock().unwrap();
                         if DUMP_FAUCET { println!("faucet Q read_o: {}, write_o: {}", q.read_o, q.write_o); }
                         if q.len() > 0 {
