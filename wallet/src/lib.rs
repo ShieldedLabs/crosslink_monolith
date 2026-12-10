@@ -119,6 +119,8 @@ pub mod scanner;
 pub mod link;
 #[cfg(feature = "app")]
 pub mod config;
+#[cfg(feature = "app")]
+pub mod rpc;
 
 use zcash_protocol::consensus::{NetworkType, Parameters, MAIN_NETWORK, TEST_NETWORK};
 
@@ -139,8 +141,8 @@ pub fn take_staged_merge_notes() -> Option<tokio::sync::oneshot::Sender<Result<S
     MERGE_NOTES_STAGE.lock().unwrap().take().filter(|sender| !sender.is_closed())
 }
 
-fn take_ready_staged_merge_notes(merge_in_progress: bool, awaiting_confirmations: bool, shield_in_progress: bool) -> Option<tokio::sync::oneshot::Sender<Result<String, String>>> {
-    let sender = take_staged_merge_notes()?;
+fn take_ready_staged_merge_notes(rpc: &WalletRpcState, merge_in_progress: bool, awaiting_confirmations: bool, shield_in_progress: bool) -> Option<tokio::sync::oneshot::Sender<Result<String, String>>> {
+    let sender = rpc.take_merge_notes()?;
     // Consume busy requests now, never leave an explicit action queued for a later round.
     let reason = if merge_in_progress || awaiting_confirmations {
         "A merge is already in progress; wait for three confirmations."
@@ -172,6 +174,120 @@ pub static SPENDABLE_FUNDS: Mutex<Option<zcash_primitives::bft::WalletSpendableF
 #[derive(Clone)]
 pub struct RecencyRequestClosure(pub Arc<dyn Fn() -> Option<String> + Sync + Send + 'static>);
 pub static RECENCY_REQUEST: Mutex<Option<RecencyRequestClosure>> = Mutex::new(None);
+
+type StakingReplyTx = tokio::sync::oneshot::Sender<Result<WalletStakingActionReply, String>>;
+type SendReplyTx = tokio::sync::oneshot::Sender<Result<WalletSendReply, String>>;
+type MergeReplyTx = tokio::sync::oneshot::Sender<Result<String, String>>;
+
+/// What the wallet's JSON-RPC server and the wallet engine share: one slot per explicit action
+/// (taken by the engine when it is free to build it, answered on the oneshot), and snapshots
+/// the engine keeps fresh for the read-only methods.
+#[derive(Default)]
+pub struct WalletRpcState {
+    pub staking: Mutex<Option<(StakingActionRequest, StakingReplyTx)>>,
+    pub basic_send: Mutex<Option<(u64, String, SendReplyTx)>>,
+    pub merge_notes: Mutex<Option<MergeReplyTx>>,
+    pub staking_positions: Mutex<zcash_primitives::bft::WalletStakingPositions>,
+    pub spendable_funds: Mutex<Option<zcash_primitives::bft::WalletSpendableFunds>>,
+    pub ufvk: Mutex<Option<String>>,
+    /// Also serve and update the old process-global slots, for zebrad's in-process wallet.
+    // @todo remove with the in-process host (xl-node N3).
+    legacy_globals: bool,
+}
+
+impl WalletRpcState {
+    pub fn new() -> Arc<WalletRpcState> { Arc::new(WalletRpcState::default()) }
+    fn legacy() -> Arc<WalletRpcState> { Arc::new(WalletRpcState { legacy_globals: true, ..Default::default() }) }
+
+    /// Puts `item` in `slot` unless an earlier request is still waiting for the engine.
+    fn stage<T>(slot: &Mutex<Option<T>>, item: T, is_closed: impl Fn(&T) -> bool) -> Result<(), T> {
+        let mut slot = slot.lock().unwrap();
+        if slot.as_ref().is_some_and(|old| !is_closed(old)) {
+            return Err(item);
+        }
+        *slot = Some(item);
+        Ok(())
+    }
+    /// Stages a staking action; Err(request) while another is waiting.
+    pub fn stage_staking(&self, request: StakingActionRequest, reply: StakingReplyTx) -> Result<(), (StakingActionRequest, StakingReplyTx)> {
+        Self::stage(&self.staking, (request, reply), |(_, tx)| tx.is_closed())
+    }
+    pub fn stage_basic_send(&self, value_zats: u64, address: String, reply: SendReplyTx) -> Result<(), (u64, String, SendReplyTx)> {
+        Self::stage(&self.basic_send, (value_zats, address, reply), |(_, _, tx)| tx.is_closed())
+    }
+    pub fn stage_merge_notes(&self, reply: MergeReplyTx) -> Result<(), MergeReplyTx> {
+        Self::stage(&self.merge_notes, reply, |tx| tx.is_closed())
+    }
+
+    fn take_staking(&self) -> Option<(StakingActionRequest, StakingReplyTx)> {
+        self.staking.lock().unwrap().take().filter(|(_, tx)| !tx.is_closed())
+            .or_else(|| if self.legacy_globals { take_staged_staking_action() } else { None })
+    }
+    fn take_basic_send(&self) -> Option<(u64, String, SendReplyTx)> {
+        self.basic_send.lock().unwrap().take().filter(|(_, _, tx)| !tx.is_closed())
+            .or_else(|| if self.legacy_globals { take_staged_basic_send() } else { None })
+    }
+    fn take_merge_notes(&self) -> Option<MergeReplyTx> {
+        self.merge_notes.lock().unwrap().take().filter(|tx| !tx.is_closed())
+            .or_else(|| if self.legacy_globals { take_staged_merge_notes() } else { None })
+    }
+    fn publish_staking_positions(&self, positions: zcash_primitives::bft::WalletStakingPositions) {
+        if self.legacy_globals { *STAKING_POSITIONS.lock().unwrap() = positions.clone(); }
+        *self.staking_positions.lock().unwrap() = positions;
+    }
+    fn publish_spendable_funds(&self, funds: zcash_primitives::bft::WalletSpendableFunds) {
+        if self.legacy_globals { *SPENDABLE_FUNDS.lock().unwrap() = Some(funds.clone()); }
+        *self.spendable_funds.lock().unwrap() = Some(funds);
+    }
+    fn publish_ufvk(&self, ufvk: String) {
+        if self.legacy_globals { *USER_UFVK_STRING.lock().unwrap() = Some(ufvk.clone()); }
+        *self.ufvk.lock().unwrap() = Some(ufvk);
+    }
+}
+
+/// Authorizes converting a finalizer's reward into a delegation bond. The finalizer's signing
+/// key lives with the node; the standalone wallet asks the node over its STP link.
+pub trait FinalizerSigner: Send + Sync {
+    /// The finalizer whose reward is converted.
+    fn finalizer(&self) -> Result<bft::PubKeyID, String>;
+    /// The finalizer's signature over (bond key, amount), as
+    /// `bft::sign_finalizer_reward_conversion`.
+    fn sign_reward_conversion(&self, bond_key: &BondKey, amount_zats: u64) -> Result<bft::TMSig, String>;
+}
+
+impl FinalizerSigner for SigningKey {
+    fn finalizer(&self) -> Result<bft::PubKeyID, String> {
+        Ok(bft::PubKeyID(<[u8; 32]>::from(zcash_primitives::ed25519_zebra::VerificationKeyBytes::from(self))))
+    }
+    fn sign_reward_conversion(&self, bond_key: &BondKey, amount_zats: u64) -> Result<bft::TMSig, String> {
+        Ok(bft::sign_finalizer_reward_conversion(self, bond_key, amount_zats))
+    }
+}
+
+/// zebrad's in-process finalizer key, read when needed.
+// @todo remove with the in-process host (xl-node N3).
+struct LegacyFinalizerKey;
+impl FinalizerSigner for LegacyFinalizerKey {
+    fn finalizer(&self) -> Result<bft::PubKeyID, String> {
+        TENDERLINK_SIGNING_KEY.lock().unwrap().ok_or_else(|| "This node's finalizer key is unavailable.".to_string())?.finalizer()
+    }
+    fn sign_reward_conversion(&self, bond_key: &BondKey, amount_zats: u64) -> Result<bft::TMSig, String> {
+        TENDERLINK_SIGNING_KEY.lock().unwrap().ok_or_else(|| "This node's finalizer key is unavailable.".to_string())?.sign_reward_conversion(bond_key, amount_zats)
+    }
+}
+
+const NO_FINALIZER_SIGNER: &str = "No node is signing for a finalizer: connect the wallet to its node's STP endpoint (server.stp).";
+
+/// Everything the wallet engine takes from the program hosting it.
+pub struct WalletEnv {
+    /// The user's wallet seed.
+    pub seed: [u8; 32],
+    /// The node's lightwalletd gRPC, with its TLS settings.
+    pub grpc: tonic::transport::Endpoint,
+    /// Signs finalizer-reward conversions; None when no node will (the action then fails with a reason).
+    pub finalizer: Option<Arc<dyn FinalizerSigner>>,
+    pub rpc: Arc<WalletRpcState>,
+}
 
 // NOTE: this has slightly different semantics from the protocol version, hence the different type
 // TODO: some code becomes simpler with a u64, but I'm leaving this the same as default for now
@@ -2519,19 +2635,22 @@ impl ManualWallet {
     /// `bond_signing_key` recovers it later from the mined action.
     pub fn convert_finalizer_reward_using_ironwood<P: Parameters>(
         &mut self, network: P, tx: &mut ProposedTx, client: &mut CompactTxStreamerClient<Channel>,
-        src_usk: &UnifiedSpendingKey, orchard_tree: &OrchardShardTree, amount_zats: u64, finalizer_key: &SigningKey,
+        src_usk: &UnifiedSpendingKey, orchard_tree: &OrchardShardTree, amount_zats: u64, finalizer_key: &dyn FinalizerSigner,
     ) -> Result<(), String>
     {
         let tz = Timer::scope("convert_finalizer_reward_using_ironwood");
         use rand::RngCore;
-        let finalizer = bft::PubKeyID(<[u8; 32]>::from(zcash_primitives::ed25519_zebra::VerificationKeyBytes::from(finalizer_key)));
+        let finalizer = finalizer_key.finalizer()?;
 
         let mut bond_salt = BondSalt([0u8; 32]);
         rand::rngs::OsRng.fill_bytes(&mut bond_salt.0);
         let signing_key = src_usk.bond().derive_signing_key(&finalizer, amount_zats, &bond_salt);
         let unique_pubkey = BondKey(<[u8; 32]>::from(
             zcash_primitives::ed25519_zebra::VerificationKeyBytes::from(&signing_key)));
-        let finalizer_signature = bft::sign_finalizer_reward_conversion(finalizer_key, &unique_pubkey, amount_zats);
+        let finalizer_signature = finalizer_key.sign_reward_conversion(&unique_pubkey, amount_zats)?;
+        if !bft::verify_finalizer_reward_conversion(finalizer, &unique_pubkey, amount_zats, &finalizer_signature) {
+            return Err("The finalizer's signature for this conversion does not verify.".to_string());
+        }
 
         let opts = &TxOptions{
             src_pools: &[TxPool::Ironwood(orchard_tree), TxPool::Transparent],
@@ -3740,7 +3859,76 @@ fn stake_positions(txs: &[WalletTx]) -> (Vec<(ScanBond, PubKeyID, u64)>, Vec<(Sc
     (stake_positions_bonded, stake_positions_unbonded)
 }
 
+/// zebrad's in-process wallet: seed, gRPC port, finalizer key and RPC slots come from process
+/// globals the node fills in.
+// @todo remove with the in-process host (xl-node N3).
 pub async fn wallet_main(wallet_state: Arc<Mutex<WalletState>>) {
+    let seed = loop {
+        if let Some(global_seed) = *GLOBAL_SEED.lock().unwrap() {
+            break global_seed;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    };
+    *FAUCET_REQUEST.lock().unwrap() = Some(FaucetRequestClosure(Arc::new(faucet_request)));
+
+    println!("waiting for lightwallet_server to be ready...");
+    wait_for_lightwalletd().await;
+    let lightwalletd_port = loop {
+        let port = *wallet_main_lightwalletd_port.lock().unwrap();
+        if port != 0 { break port; }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    };
+    let grpc = Channel::from_shared(format!("http://localhost:{}", lightwalletd_port)).unwrap();
+    wallet_main_env(wallet_state, WalletEnv {
+        seed,
+        grpc,
+        finalizer: Some(Arc::new(LegacyFinalizerKey)),
+        rpc: WalletRpcState::legacy(),
+    }).await
+}
+
+/// Queues a faucet donation of [FAUCET_VALUE] to `ua_str`, paid by the faucet (miner) wallet
+/// when the engine is next idle. Returns the amount.
+pub fn faucet_request(ua_str: String) -> Result<u64, String> {
+    let network = &TEST_NETWORK;
+    // let ua = zcash_address::unified::Address::decode(&ua_str).map_err(|err|
+    //     Err(format!("invalid address: \"{ua_str}\" failed: {err}"))
+    // )?.1;
+    let ua = match zcash_keys::address::Address::decode(network, &ua_str) {
+        Some(zcash_keys::address::Address::Unified(ua)) => ua,
+        Some(_) => return Err(format!("must be an orchard-containing UA")),
+        None => return Err(format!("couldn't decode address")),
+    };
+    let Some(orchard_addr) = ua.orchard() else {
+        return Err(format!("must contain an orchard receiver"));
+    };
+
+    let mut q = FAUCET_Q.lock().unwrap();
+    if q.len() == q.data.len() {
+        return Err(format!("faucet too busy, come back later"));
+    }
+
+    for idx in 0..q.len() {
+        let i = (q.read_o as usize + idx) % q.data.len();
+        if let Some(existing_addr) = &q.data[i] {
+            if orchard_addr == existing_addr {
+                return Err(format!("the last request for this address is still pending, come back later"));
+            }
+        } else {
+            println!("Faucet Q error: got None result where there should be valid data");
+        }
+    }
+
+    let i = q.write_o as usize % q.data.len();
+    q.write_o += 1;
+    q.data[i] = Some(orchard_addr.clone());
+
+    Ok(FAUCET_VALUE)
+}
+
+/// The wallet engine: syncs the user's wallet over `env.grpc`, builds what the GUI and the
+/// JSON-RPC ask for, and keeps `wallet_state` current for the GUI.
+pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletEnv) {
     fn wallet_from_usk<P: Parameters + 'static>(params: P, name: &'static str, usk: &UnifiedSpendingKey) -> (ManualWallet, ManualAccount) {
         // TODO: skip this by changing API slightly
         let account_id = zip32::AccountId::try_from(0).unwrap();
@@ -4038,50 +4226,8 @@ pub async fn wallet_main(wallet_state: Arc<Mutex<WalletState>>) {
     //     }
     // };
 
-    let global_seed = loop {
-        if let Some(global_seed) = *GLOBAL_SEED.lock().unwrap() {
-            break global_seed;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
-    };
-
+    let WalletEnv { seed: global_seed, grpc: endpoint, finalizer: finalizer_signer, rpc: rpc_state } = env;
     let network = &TEST_NETWORK;
-
-    *FAUCET_REQUEST.lock().unwrap() = Some(FaucetRequestClosure(Arc::new(|ua_str: String| -> Result<u64, String> {
-        // let ua = zcash_address::unified::Address::decode(&ua_str).map_err(|err|
-        //     Err(format!("invalid address: \"{ua_str}\" failed: {err}"))
-        // )?.1;
-        let ua = match zcash_keys::address::Address::decode(network, &ua_str) {
-            Some(zcash_keys::address::Address::Unified(ua)) => ua,
-            Some(_) => return Err(format!("must be an orchard-containing UA")),
-            None => return Err(format!("couldn't decode address")),
-        };
-        let Some(orchard_addr) = ua.orchard() else {
-            return Err(format!("must contain an orchard receiver"));
-        };
-
-        let mut q = FAUCET_Q.lock().unwrap();
-        if q.len() == q.data.len() {
-            return Err(format!("faucet too busy, come back later"));
-        }
-
-        for idx in 0..q.len() {
-            let i = (q.read_o as usize + idx) % q.data.len();
-            if let Some(existing_addr) = &q.data[i] {
-                if orchard_addr == existing_addr {
-                    return Err(format!("the last request for this address is still pending, come back later"));
-                }
-            } else {
-                println!("Faucet Q error: got None result where there should be valid data");
-            }
-        }
-
-        let i = q.write_o as usize % q.data.len();
-        q.write_o += 1;
-        q.data[i] = Some(orchard_addr.clone());
-
-        Ok(FAUCET_VALUE)
-    })));
 
 
     let (
@@ -4167,26 +4313,13 @@ pub async fn wallet_main(wallet_state: Arc<Mutex<WalletState>>) {
         state.user_recv_ua = user_ua_str.clone();
         state.user_seed_mnemonic = user_mnemonic.to_string();
         state.user_ufvk = user_account.ufvk.encode(network);
-        *USER_UFVK_STRING.lock().unwrap() = Some(state.user_ufvk.clone());
+        rpc_state.publish_ufvk(state.user_ufvk.clone());
     }
 
-
-    println!("waiting for lightwallet_server to be ready...");
-    wait_for_lightwalletd().await;
-    //////////////////////////////////////////////////////////////////////////////////
-
-    // TODO: use tenderlink types & printing routines
-    let mut lightwalletd_port = 0;
-    loop {
-        lightwalletd_port = *wallet_main_lightwalletd_port.lock().unwrap();
-        if lightwalletd_port != 0 { break; }
-        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
-    }
 
     // @todo(judah): investigate why requests get randomly dropped in a strange way:
     // transport error, service not ready, etc.
-    let endpoint = Channel::from_shared(format!("http://localhost:{}", lightwalletd_port)).unwrap()
-        .connect_timeout(LIGHTWALLET_RPC_TIMEOUT);
+    let endpoint = endpoint.connect_timeout(LIGHTWALLET_RPC_TIMEOUT);
     let mut client = loop {
         // Include the whole connection attempt, not just opening its TCP socket.
         if let Ok(Ok(channel)) = tokio::time::timeout(LIGHTWALLET_RPC_TIMEOUT, endpoint.connect()).await {
@@ -5317,7 +5450,7 @@ pub async fn wallet_main(wallet_state: Arc<Mutex<WalletState>>) {
                     .filter(|(bond, latest_zats, _)| *latest_zats != u64::MAX && bond.initial_val != u64::MAX)
                     .map(|(bond, latest_zats, _)| (bond.clone(), *latest_zats))
                     .collect();
-                *STAKING_POSITIONS.lock().unwrap() = (active, withdrawable);
+                rpc_state.publish_staking_positions((active, withdrawable));
             }
 
             // is_in_progress() covers the whole SENT..=PROPOSED range (the stage constants
@@ -5355,7 +5488,7 @@ pub async fn wallet_main(wallet_state: Arc<Mutex<WalletState>>) {
             let new_wallet_state_push_time = Instant::now();
             // println!("\n################ Wallet state period: {:#?}\n", new_wallet_state_push_time.duration_since(wallet_state_push_time));
             wallet_state_push_time = new_wallet_state_push_time;
-            *SPENDABLE_FUNDS.lock().unwrap() = Some(zcash_primitives::bft::WalletSpendableFunds {
+            rpc_state.publish_spendable_funds(zcash_primitives::bft::WalletSpendableFunds {
                 address: user_ua.encode(network),
                 spendable_zats: eligible_balance,
                 max_send_zats: max_ironwood_amount(&funding_values, false),
@@ -5482,7 +5615,7 @@ pub async fn wallet_main(wallet_state: Arc<Mutex<WalletState>>) {
             }
         }
 
-        if let Some(sender) = take_ready_staged_merge_notes(proposed_merge.is_in_progress(), merge_txid.is_some(), proposed_user_shield.is_in_progress()) {
+        if let Some(sender) = take_ready_staged_merge_notes(&rpc_state, proposed_merge.is_in_progress(), merge_txid.is_some(), proposed_user_shield.is_in_progress()) {
             match user_wallet.merge_ironwood_notes(network, &mut proposed_merge, &mut client, &user_usk, &orchard_tree) {
                 Ok(()) => {
                     just_init_new_tx = true;
@@ -5497,7 +5630,7 @@ pub async fn wallet_main(wallet_state: Arc<Mutex<WalletState>>) {
         }
 
         if rpc_stake.is_none() && !proposed_user_shield.is_in_progress() {
-            let staged_action = take_staged_staking_action();
+            let staged_action = rpc_state.take_staking();
             if let Some((request, sender)) = staged_action {
                 let mut tx = ProposedTx::EMPTY;
                 let res = match request {
@@ -5510,10 +5643,9 @@ pub async fn wallet_main(wallet_state: Arc<Mutex<WalletState>>) {
                     StakingActionRequest::WithdrawDelegationBond{ bond_key  } =>
                         user_wallet.claim_bond_using_ironwood(network, &mut tx, &mut client, &user_usk, &orchard_tree, bond_key).await,
                     StakingActionRequest::ConvertFinalizerRewardToDelegationBond{ amount_zats } => {
-                        let finalizer_key = *TENDERLINK_SIGNING_KEY.lock().unwrap();
-                        match finalizer_key {
-                            Some(finalizer_key) => user_wallet.convert_finalizer_reward_using_ironwood(network, &mut tx, &mut client, &user_usk, &orchard_tree, amount_zats, &finalizer_key),
-                            None => Err("This node's finalizer key is unavailable.".to_string()),
+                        match &finalizer_signer {
+                            Some(signer) => user_wallet.convert_finalizer_reward_using_ironwood(network, &mut tx, &mut client, &user_usk, &orchard_tree, amount_zats, signer.as_ref()),
+                            None => Err(NO_FINALIZER_SIGNER.to_string()),
                         }
                     }
                 };
@@ -5532,7 +5664,7 @@ pub async fn wallet_main(wallet_state: Arc<Mutex<WalletState>>) {
         }
 
         if rpc_send.is_none() && !proposed_user_shield.is_in_progress() {
-            let staged_send = take_staged_basic_send();
+            let staged_send = rpc_state.take_basic_send();
             if let Some((value_zats, address, sender)) = staged_send {
                 // The same rule as the GUI's Send modal, so both refuse the same addresses for the same reasons.
                 match decode_send_address(&address) {
@@ -5661,10 +5793,9 @@ pub async fn wallet_main(wallet_state: Arc<Mutex<WalletState>>) {
                 }
 
                 &WalletAction::ConvertFinalizerReward(amount) => {
-                    let finalizer_key = *TENDERLINK_SIGNING_KEY.lock().unwrap();
-                    let ok = match finalizer_key {
-                        Some(key) => gui_build_result(user_wallet.convert_finalizer_reward_using_ironwood(network, &mut proposed_stake, &mut client, &user_usk, &orchard_tree, amount.into_u64(), &key), &wallet_state, true),
-                        None => gui_build_result(Err("This node's finalizer key is unavailable.".to_string()), &wallet_state, true)
+                    let ok = match &finalizer_signer {
+                        Some(signer) => gui_build_result(user_wallet.convert_finalizer_reward_using_ironwood(network, &mut proposed_stake, &mut client, &user_usk, &orchard_tree, amount.into_u64(), signer.as_ref()), &wallet_state, true),
+                        None => gui_build_result(Err(NO_FINALIZER_SIGNER.to_string()), &wallet_state, true)
                     };
                     just_init_new_tx |= ok;
                     println!("Try convert finalizer reward: {ok:?}");
@@ -6864,23 +6995,24 @@ mod tests {
 
     #[test]
     fn busy_staged_merge_is_rejected_without_a_deferred_action() {
+        let rpc = WalletRpcState::new();
         // Accept the first request, as the wallet does before preparing its merge.
         let (first_sender, _first_receiver) = tokio::sync::oneshot::channel();
-        *MERGE_NOTES_STAGE.lock().unwrap() = Some(first_sender);
-        let first = take_ready_staged_merge_notes(false, false, false).unwrap();
+        rpc.stage_merge_notes(first_sender).unwrap();
+        let first = take_ready_staged_merge_notes(&rpc, false, false, false).unwrap();
         for (merging, confirming, shielding, expected_reason) in [
             (true, false, false, "A merge is already in progress"),
             (false, true, false, "A merge is already in progress"),
             (false, false, true, "Wallet shielding is in progress"),
         ] {
             let (sender, mut receiver) = tokio::sync::oneshot::channel();
-            *MERGE_NOTES_STAGE.lock().unwrap() = Some(sender);
-            assert!(take_ready_staged_merge_notes(merging, confirming, shielding).is_none());
+            rpc.stage_merge_notes(sender).unwrap();
+            assert!(take_ready_staged_merge_notes(&rpc, merging, confirming, shielding).is_none());
             let reason = receiver.try_recv().unwrap().unwrap_err();
             assert!(reason.starts_with(expected_reason), "{reason}");
-            assert!(MERGE_NOTES_STAGE.lock().unwrap().is_none());
+            assert!(rpc.merge_notes.lock().unwrap().is_none());
             // Finishing the first operation must not start the rejected second request.
-            assert!(take_ready_staged_merge_notes(false, false, false).is_none());
+            assert!(take_ready_staged_merge_notes(&rpc, false, false, false).is_none());
         }
         drop(first);
     }
