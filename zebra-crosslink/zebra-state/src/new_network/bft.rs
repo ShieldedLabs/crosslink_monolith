@@ -1029,6 +1029,24 @@ fn proposal_valid_round(
     })
 }
 
+/// The valid round to write into a stored row that has none, which `proposal_valid_round` reads
+/// back from its signatures. `None` when the row needs no write: it holds a round, has no
+/// signatures, was decided in round 0 (where no stored round already means -1), or no round
+/// makes its signatures verify.
+fn valid_round_to_store(
+    stored: Option<i64>,
+    block: &TFC,
+    fat_pointer: &FatPointerToTFC,
+    proposal_sigs: &[TMSig],
+    voting: &VotingRoster,
+    active_roster_max_n: usize,
+) -> Option<i64> {
+    if stored.is_some() || proposal_sigs.is_empty() || fat_pointer.get_vote_template().round <= 0 {
+        return None;
+    }
+    proposal_valid_round(block, fat_pointer, proposal_sigs, voting, active_roster_max_n)
+}
+
 fn verified_proposal_sigs(block: &TFC, fat_pointer: &FatPointerToTFC, sigs: Vec<TMSig>, valid_round: i64, voting: &VotingRoster, active_roster_max_n: usize) -> Vec<TMSig> {
     let Ok(round) = u32::try_from(fat_pointer.get_vote_template().round) else { return Vec::new(); };
     if sigs.is_empty() || voting.roster.is_empty() || !(-1..i64::from(round)).contains(&valid_round) {
@@ -1409,8 +1427,9 @@ enum Source {
     /// Decided by this node's tenderlink.
     Tenderlink(i64),
     /// Stored by this node before it last stopped, at or above the height `restore` stopped at
-    /// because this state no longer held that decision's snapshot. Taken in once it does.
-    Stored,
+    /// because this state no longer held that decision's snapshot. Taken in once it does. With
+    /// the valid round the row holds, `None` in a row stored without one.
+    Stored(Option<i64>),
 }
 
 /// What `BftRunner::store_decision` does with a decision, as bits. The low bits are the checks,
@@ -2121,11 +2140,11 @@ impl BftRunner {
         while self.stored_from.is_some() {
             let next = next_height();
             let decision = BftHeight::try_from(next).ok().and_then(|height| block_writer.finalized_state.db.bft_decision(height));
-            let Some(StoredDecision { block, fat_pointer, proposal_sigs, .. }) = decision else {
+            let Some(StoredDecision { block, fat_pointer, proposal_sigs, valid_round }) = decision else {
                 self.stored_from = None;
                 return taken;
             };
-            match self.store_decision(Source::Stored, &block, &fat_pointer, &proposal_sigs, None, read_state, block_writer) {
+            match self.store_decision(Source::Stored(valid_round), &block, &fat_pointer, &proposal_sigs, None, read_state, block_writer) {
                 Ok(Stored::Decided) => taken += 1,
                 Ok(Stored::AlreadyDecided | Stored::Parked) => {
                     self.stored_from = None;
@@ -2726,7 +2745,7 @@ impl BftRunner {
                     )
                 }
                 // A row this node stored: it gets the checks `restore` gives the rows it replays.
-                Source::Stored => {
+                Source::Stored(stored_round) => {
                     let () = ASSUME_REPLAY_ROWS_ARE_THIS_NODES;
                     (
                         CHECK_NAMES_BLOCK | CHECK_DECIDED_HEIGHT | CHECK_GENESIS_NOT_FETCHED | CHECK_ROSTER_STAKE
@@ -2734,7 +2753,7 @@ impl BftRunner {
                             | CHECK_QUORUM | CHECK_PROPOSAL_ROSTER,
                         MARK_MISSING_SNAPSHOT,
                         "this node stored",
-                        -1,
+                        stored_round.unwrap_or(-1),
                     )
                 }
             };
@@ -3030,7 +3049,17 @@ impl BftRunner {
         // row is the one it was read from. A crash after the row lands, while the snapshot is still
         // only in the non-finalized state, leaves a row whose snapshot the next run may not hold;
         // `restore` resumes BFT below that row and decides it again.
-        if source != Source::Stored {
+        if let Source::Stored(stored_round) = source {
+            // A re-proposal stored without its valid round (by format 31, or fetched from a peer
+            // that did not send it) gets the round its signatures were made in, once, so the
+            // decisions this node serves carry it.
+            let recovered = valid_round_to_store(stored_round, block, fat_pointer, &proposal_sigs, &voted, self.params.active_roster_max_n);
+            if let Some(valid_round) = recovered {
+                if let Err(err) = block_writer.finalized_state.db.write_bft_decision(block.height, block, fat_pointer, &proposal_sigs, valid_round) {
+                    tracing::warn!("could not store the recovered valid round of the BFT decision at height {}: {err}", block.height);
+                }
+            }
+        } else {
             use std::sync::atomic::Ordering::SeqCst;
             let written = if FAILING_DECISION_WRITES.fetch_update(SeqCst, SeqCst, |n| n.checked_sub(1)).is_ok() {
                 Err("a test made this write fail".to_string())
@@ -3065,7 +3094,7 @@ impl BftRunner {
         };
         let () = ASSUME_TIP_PUBLISHED_AFTER_ROW;
         publish_tip(&tip);
-        if source == Source::Stored {
+        if matches!(source, Source::Stored(_)) {
             tracing::debug!("took in the stored BFT decision at height {}", block.height);
             return Ok(Stored::Decided);
         }
@@ -3768,6 +3797,31 @@ mod tests {
 
         let round_data = decided_round_data(&block, &fat_pointer, voting.roster.clone(), &voting, sign(&keys[proposer], 1), None, height, 4);
         assert_eq!(round_data.proposal_valid_round, 1);
+    }
+
+    /// A stored re-proposal without a valid round gets the one its signatures were made in
+    /// written back, once; a row that holds a round, has no signatures, was decided in round 0 or
+    /// verifies under no round is left as it is.
+    #[test]
+    fn a_stored_reproposal_without_its_valid_round_gets_it_written_back() {
+        let (keys, voting) = four_finalizers(false, VoteNamespace::NIL);
+        let block = test_block(2);
+        let height = BftHeight64::from(block.height);
+        let value = block.zcash_serialize_to_vec().unwrap();
+        let fat_pointer = certificate(template(height.0, 2 | 0x8000_0000), &keys, &[0, 1, 2], &voting.vote_namespace);
+        let value_id = tenderlink::ValueId::from(fat_pointer.points_at_block_hash());
+        let proposer = tenderlink::proposer_index(&HashKeys::default(), &voting.roster, 4, height, 2).unwrap();
+        let sigs = tenderlink::proposal_chunk_sigs(&keys[proposer], &value, value_id, height, 2, 1, &voting.vote_namespace);
+        let to_store = |stored, fat_pointer: &FatPointerToTFC, sigs: &[TMSig]| valid_round_to_store(stored, &block, fat_pointer, sigs, &voting, 4);
+
+        assert_eq!(to_store(None, &fat_pointer, &sigs), Some(1), "the round is recovered and written");
+        assert_eq!(to_store(Some(1), &fat_pointer, &sigs), None, "a row that holds its round is left");
+        assert_eq!(to_store(None, &fat_pointer, &[]), None, "a row with no signatures is left");
+        let other = (proposer + 1) % keys.len();
+        let wrong = tenderlink::proposal_chunk_sigs(&keys[other], &value, value_id, height, 2, 1, &voting.vote_namespace);
+        assert_eq!(to_store(None, &fat_pointer, &wrong), None, "signatures no round verifies are left");
+        let round_0 = certificate(template(height.0, 0x8000_0000), &keys, &[0, 1, 2], &voting.vote_namespace);
+        assert_eq!(to_store(None, &round_0, &sigs), None, "a round 0 decision needs no round");
     }
 
     #[test]

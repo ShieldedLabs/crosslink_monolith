@@ -106,10 +106,10 @@ and this project adheres to [Semantic Versioning](https://semver.org).
   it (format 32, which opens a format 31 database without a resync, though an older release then
   needs a full resync), and peers that advertise it send it with the decisions they serve, so a
   node that syncs a re-proposed TFC decided after the upgrade keeps its signatures and can
-  re-serve its proposal. Decisions stored before the upgrade have no stored round and are still
-  served without one, so a re-proposal among them still reaches a syncing node with its
-  certificate only. Before, the proposal signatures of every re-proposal fetched from peers were
-  dropped, since checking them needs the valid round they cover
+  re-serve its proposal. A re-proposal stored before the upgrade gets its round written back the
+  first time the node starts on format 32, read from its signatures, so it is served with it too.
+  Before, the proposal signatures of every re-proposal fetched from peers were dropped, since
+  checking them needs the valid round they cover
   ([#469](https://github.com/ShieldedLabs/crosslink_monolith/issues/469)).
 
 - `import-chain --keep-identity` refuses when the configured node has no state to read its

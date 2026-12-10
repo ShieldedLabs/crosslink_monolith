@@ -67,8 +67,9 @@ before it would derive the same block itself, and the two cannot race.
 
 Database format 32 stores each decision's proposal signatures with the valid round they were
 made in, which is part of what they sign, and peers that advertise it send that round with each
-decision they serve; the exporter writes a stored round as it is. A row stored without one, by
-format 31 or synced from a peer that did not send it, keeps the signatures but not the round,
+decision they serve; the exporter writes a stored round as it is. A re-proposal stored by
+format 31 has its round read back from its signatures and written into its row the first time
+the node starts on format 32. A row still without one keeps the signatures but not the round,
 and the exporter reads it back from the signatures. It tries the
 certificate's signers as the proposer, under the vote namespaces the height can have (with or
 without FeaturenetUpgrade2's strict quorum, and with or without the slashfork schedule, which BFT
