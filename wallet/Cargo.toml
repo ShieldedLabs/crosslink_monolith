@@ -1,7 +1,7 @@
 [package]
 name = "wallet"
 version = "1.0.0-beta.1"
-edition = "2021"
+edition = "2024"
 
 # Standalone crate: lives at the monolith root alongside tenderlink/ and zebra-gui/,
 # not inside the zebra-crosslink workspace, so it stays out of the zebra upstream diff.

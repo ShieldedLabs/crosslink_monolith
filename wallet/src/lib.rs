@@ -6223,7 +6223,7 @@ mod tests {
             fee(k, 1)
         }).collect();
 
-        let seed: u64 = std::env::var("WALLET_FUZZ_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or_else(|| thread_rng().gen());
+        let seed: u64 = std::env::var("WALLET_FUZZ_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or_else(|| thread_rng().r#gen());
         println!("user_shield_spends_every_free_coin seed {seed} (rerun with WALLET_FUZZ_SEED={seed})");
         let mut rng = ChaCha20Rng::seed_from_u64(seed);
         let (mut shielded, mut too_little, mut hit_cap, mut immature, mut came_of_age) = (0, 0, 0, 0, 0);
@@ -6250,10 +6250,10 @@ mod tests {
                 let recv_h = if rng.gen_ratio(1, 20) { BlockHeight::MEMPOOL } else { BlockHeight(tip.0 - age) };
                 // Coinbase never reaches the mempool.
                 let is_coinbase = recv_h.is_in_block() && rng.gen_ratio(1, 2);
-                Txo { recv_h, spent_h: BlockHeight(0), id: OutPoint::new(rng.gen(), i as u32), value: Zatoshis::const_from_u64(value), t_addr, is_coinbase }
+                Txo { recv_h, spent_h: BlockHeight(0), id: OutPoint::new(rng.r#gen(), i as u32), value: Zatoshis::const_from_u64(value), t_addr, is_coinbase }
             }).collect();
             let mut in_flight: Vec<OutPoint> = utxos.iter().filter(|_| rng.gen_ratio(1, 5)).map(|utxo| utxo.id.clone()).collect();
-            in_flight.push(OutPoint::new(rng.gen(), 0));
+            in_flight.push(OutPoint::new(rng.r#gen(), 0));
 
             let values = spendable_utxo_values(&utxos, &in_flight, spend_h);
             let next_values = spendable_utxo_values(&utxos, &in_flight, BlockHeight(spend_h.0 + 1));
@@ -6507,7 +6507,7 @@ mod tests {
     fn spend_order_resists_dust() {
         use rand_chacha::ChaCha20Rng;
         let fee_unit = zip317::MARGINAL_FEE.into_u64();
-        let seed: u64 = std::env::var("WALLET_FUZZ_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or_else(|| thread_rng().gen());
+        let seed: u64 = std::env::var("WALLET_FUZZ_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or_else(|| thread_rng().r#gen());
         println!("spend_order_resists_dust seed {seed} (rerun with WALLET_FUZZ_SEED={seed})");
         let mut rng = ChaCha20Rng::seed_from_u64(seed);
         for _ in 0..20_000 {
@@ -6545,7 +6545,7 @@ mod tests {
     async fn ironwood_send_spends_the_fewest_largest_eligible_notes() {
         use rand_chacha::ChaCha20Rng;
         let fee_unit = zip317::MARGINAL_FEE.into_u64();
-        let seed: u64 = std::env::var("WALLET_FUZZ_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or_else(|| thread_rng().gen());
+        let seed: u64 = std::env::var("WALLET_FUZZ_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or_else(|| thread_rng().r#gen());
         println!("ironwood_send_spends_the_fewest_largest_eligible_notes seed {seed} (rerun with WALLET_FUZZ_SEED={seed})");
         let mut rng = ChaCha20Rng::seed_from_u64(seed);
         let mut client = CompactTxStreamerClient::new(Endpoint::from_static("http://127.0.0.1:1").connect_lazy());
