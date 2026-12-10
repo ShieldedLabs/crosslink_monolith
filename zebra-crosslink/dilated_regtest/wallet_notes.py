@@ -15,17 +15,20 @@ repeatedly, and checks through RPC only:
      while the merged note is immature fails with a wait reason and is not retried; after 3
      confirmations the 10 cTAZ stake succeeds, is mined, and shows up in wallet_staking_positions.
 
-Needs a zebrad built with the #300 wallet and RPC changes. Python 3 standard library only. No
-network beyond 127.0.0.1, no GUI. Only the data directory and the process this script creates are
+The wallet is a headless crosslink-wallet (zebra-gui: cargo build --features wallet-app --bin
+crosslink-wallet) linked to the node over STP; it holds the built-in faucet and serves the wallet_*
+RPCs. Chain RPCs (generate, getrawmempool, ...) go to the node. Python 3 standard library only. No
+network beyond 127.0.0.1, no GUI. Only the data directory and the processes this script creates are
 ever touched.
 
-    wallet_notes.py --zebrad PATH [--out NEWDIR] [--timeout SECONDS] [--keep]
+    wallet_notes.py --zebrad PATH [--wallet PATH] [--out NEWDIR] [--timeout SECONDS] [--keep]
 
 --out must not exist (it is created, and kept); without it a temporary directory is made, and
-removed on success unless --keep. The nodes' logs are in <out>/node0.log and node0.err.
+removed on success unless --keep. The node's logs are in <out>/node0.log and node0.err, the
+wallet's in <out>/wallet.log and wallet.err.
 Exit status: 0 pass, 1 test failure, 2 setup error.
 """
-import argparse, atexit, json, os, re, shutil, signal, socket, subprocess, sys, tempfile, time
+import argparse, atexit, json, os, random, re, shutil, signal, socket, subprocess, sys, tempfile, time
 import urllib.error, urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -37,6 +40,8 @@ ROSTER_HEIGHT = 300        # ... and the bond should land before the roster heig
 
 failures = []
 proc = None
+wallet_proc = None
+WALLET_URL = None
 OUT = None
 OWN_OUT = False
 DEADLINE = 0.0
@@ -70,12 +75,12 @@ USED_PORTS = set()
 
 
 def free_port(offsets=(0,)):
-    # The node derives its lightwallet ports as p2p+10000 and p2p+10001.
+    # The node derives its lightwallet ports as p2p+10000 and p2p+10001, and STP as p2p+10002.
     # Check those too, and avoid a high ephemeral port overflowing the node's u16 addition.
     for _ in range(100):
-        with socket.socket() as s:
-            s.bind(("127.0.0.1", 0))
-            p = s.getsockname()[1]
+        # A random base below the ephemeral range: macOS hands out ephemeral ports in order, so
+        # once it is past 55533 every p+10002 would be over 65535.
+        p = random.randint(20000, 49151 - max(offsets))
         ports = [p + offset for offset in offsets]
         if max(ports) > 65535 or USED_PORTS.intersection(ports):
             continue
@@ -102,9 +107,14 @@ class RpcError(Exception):
         self.text = str(err.get("message", "")) + " " + json.dumps(err.get("data", ""))
 
 
+# The wallet's methods; everything else is the node's.
+WALLET_METHODS = ("wallet_", "requestfaucetdonation", "get_wallet_ufvk")
+
+
 def rpc(method, params=None, timeout=60):
     body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params or []}).encode()
-    req = urllib.request.Request(RPC_URL, body, {"content-type": "application/json"})
+    url = WALLET_URL if method.startswith(WALLET_METHODS) else RPC_URL
+    req = urllib.request.Request(url, body, {"content-type": "application/json"})
     try:
         with urllib.request.urlopen(req, timeout=min(timeout, remaining())) as r:
             data = json.load(r)
@@ -184,7 +194,7 @@ def render_config(ports, start):
             print(f"setup error: node0.toml.in changed, no unique match for {pattern!r}", file=sys.stderr)
             sys.exit(2)
 
-    sub(r'^public_address = .*$', f'public_address = "127.0.0.1:{ports["public"]}"')
+    sub(r'^bft_public_address = .*$', f'bft_public_address = "127.0.0.1:{ports["public"]}"')
     sub(r'^listen_addr = "\[::\]:8233"$', f'listen_addr = "127.0.0.1:{ports["p2p"]}"')
     sub(r'^listen_addr = "127\.0\.0\.1:8232"$', f'listen_addr = "127.0.0.1:{ports["rpc"]}"')
     sub(r'^network_local_port = .*$', f'network_local_port = {ports["local"]}')
@@ -197,8 +207,13 @@ def render_config(ports, start):
 
 
 def stop_node():
-    global proc
-    p, proc = proc, None
+    global proc, wallet_proc
+    for p in (wallet_proc, proc):
+        stop_process(p)
+    proc = wallet_proc = None
+
+
+def stop_process(p):
     if p is None or p.poll() is not None:
         return
     try:
@@ -225,8 +240,16 @@ def cleanup(success=False, keep=False):
 
 
 def node_log():
+    return read_logs("node0.log", "node0.err")
+
+
+def wallet_log():
+    return read_logs("wallet.log", "wallet.err")
+
+
+def read_logs(*names):
     s = ""
-    for n in ("node0.log", "node0.err"):
+    for n in names:
         try:
             s += open(os.path.join(OUT, n), errors="replace").read()
         except OSError:
@@ -239,9 +262,11 @@ def stake_cmd(amount, fin):
 
 
 def main():
-    global proc, OUT, OWN_OUT, DEADLINE, RPC_URL
+    global proc, OUT, OWN_OUT, DEADLINE, RPC_URL, WALLET_URL
     ap = argparse.ArgumentParser(description="Headless regtest for issue #300 (wallet note merge before staking).")
     ap.add_argument("--zebrad", required=True, help="path to a built zebrad")
+    ap.add_argument("--wallet", default=os.path.join(HERE, "..", "..", "zebra-gui", "target", "debug", "crosslink-wallet"),
+                    help="path to a built crosslink-wallet (default: zebra-gui's debug build)")
     ap.add_argument("--out", help="a NEW directory for the node's data and logs (must not exist)")
     ap.add_argument("--timeout", type=int, default=900, help="overall wall-clock limit in seconds (default 900)")
     ap.add_argument("--keep", action="store_true", help="keep the temporary output directory on success")
@@ -250,6 +275,10 @@ def main():
     zebrad = os.path.abspath(a.zebrad)
     if not (os.path.isfile(zebrad) and os.access(zebrad, os.X_OK)):
         print(f"setup error: no executable zebrad at {zebrad}", file=sys.stderr)
+        return 2
+    wallet = os.path.abspath(a.wallet)
+    if not (os.path.isfile(wallet) and os.access(wallet, os.X_OK)):
+        print(f"setup error: no executable crosslink-wallet at {wallet}", file=sys.stderr)
         return 2
     if a.out:
         OUT = os.path.abspath(a.out)
@@ -265,23 +294,24 @@ def main():
     for sig in (signal.SIGINT, signal.SIGTERM):
         signal.signal(sig, lambda *_: sys.exit(2))
 
-    ports = {k: free_port((0, 10000, 10001) if k == "p2p" else (0,))
-             for k in ("rpc", "p2p", "public", "local")}
+    ports = {k: free_port((0, 10000, 10001, 10002) if k == "p2p" else (0,))
+             for k in ("rpc", "p2p", "public", "local", "wallet_rpc")}
     RPC_URL = f"http://127.0.0.1:{ports['rpc']}"
+    WALLET_URL = f"http://127.0.0.1:{ports['wallet_rpc']}"
     cfg = os.path.join(OUT, "node0.toml")
     open(cfg, "w").write(render_config(ports, int(time.time())))
-    say(f"out={OUT} rpc={RPC_URL}")
+    say(f"out={OUT} rpc={RPC_URL} wallet={WALLET_URL}")
 
     ok = False
     env = os.environ.copy()
     for key in ("DISPLAY", "WAYLAND_DISPLAY", "MIR_SOCKET"):
         env.pop(key, None)
     try:
-        proc = subprocess.Popen([zebrad, "--headless", "-c", cfg, "start"], cwd=OUT, env=env,
+        proc = subprocess.Popen([zebrad, "-c", cfg, "start"], cwd=OUT, env=env,
                                 stdin=subprocess.DEVNULL,
                                 stdout=open(os.path.join(OUT, "node0.log"), "w"),
                                 stderr=open(os.path.join(OUT, "node0.err"), "w"), start_new_session=True)
-        run(zebrad)
+        run(wallet, env)
         ok = not failures
     except Abort as e:
         say(f"FAIL: {e}")
@@ -295,9 +325,14 @@ def main():
     finally:
         if proc is not None and proc.poll() is not None:
             say(f"note: zebrad exited early with status {proc.returncode}")
+        if wallet_proc is not None and wallet_proc.poll() is not None:
+            say(f"note: crosslink-wallet exited early with status {wallet_proc.returncode}")
         errs = [l for l in node_log().splitlines() if " ERROR " in l or "panicked" in l]
         if errs:
             say(f"node logged {len(errs)} ERROR/panic line(s); first: {errs[0][:200]}")
+        werrs = [l for l in wallet_log().splitlines() if "panicked" in l]
+        if werrs:
+            say(f"wallet logged {len(werrs)} panic line(s); first: {werrs[0][:200]}")
         cleanup(success=ok, keep=a.keep)
     if failures:
         say(f"FAILED ({len(failures)}): " + "; ".join(failures) + f"; logs in {OUT}")
@@ -326,11 +361,24 @@ def find_keys(obj, needle):
     return out
 
 
-def run(zebrad):
-    # ---- startup: node up, wallet through its first sync pass, finalizer address from the log
+def run(wallet, env):
+    global wallet_proc
+    # ---- startup: node up, the wallet linked to it over STP and through its first sync pass,
+    # finalizer address from the node's log
+    stp = wait_for("the node's STP address line",
+                   lambda: (re.search(r"Crosslink STP address: (\S+)", node_log()) or [None, None])[1], limit=180)
+    wallet_proc = subprocess.Popen([wallet, "--headless", "--stp", stp, "--faucet",
+                                    "--rpc-listen", WALLET_URL.removeprefix("http://"),
+                                    "--seed-file", os.path.join(OUT, "wallet.seed")],
+                                   cwd=OUT, env=env, stdin=subprocess.DEVNULL,
+                                   stdout=open(os.path.join(OUT, "wallet.log"), "w"),
+                                   stderr=open(os.path.join(OUT, "wallet.err"), "w"), start_new_session=True)
+
     def up():
         if proc.poll() is not None:
             raise Abort(f"zebrad exited with status {proc.returncode}; see {OUT}/node0.err")
+        if wallet_proc.poll() is not None:
+            raise Abort(f"crosslink-wallet exited with status {wallet_proc.returncode}; see {OUT}/wallet.err")
         return funds()
     f = wait_for("the wallet's first sync pass", up, step=2, limit=180)
     ua = f["address"]
@@ -340,7 +388,7 @@ def run(zebrad):
     for k in ("spendable_zats", "pending_zats", "committed_zats", "max_send_zats", "max_stake_zats",
               "eligible_note_count", "max_notes_per_tx"):
         if not check(k in f, f"wallet_spendable_funds reports {k}"):
-            raise Abort("node lacks the #300 wallet_spendable_funds fields; is zebrad built with the fix?")
+            raise Abort("the wallet lacks the #300 wallet_spendable_funds fields")
 
     # ---- fund: enough mature coinbase for the faucet, then pay 0.5 cTAZ at a time
     if tip() < 40:
