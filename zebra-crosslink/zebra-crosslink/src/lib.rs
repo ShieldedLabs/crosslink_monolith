@@ -21,6 +21,7 @@ use zcash_primitives::bft::*;
 use zcash_protocol::consensus::{BlockHeight, TEST_NETWORK};
 
 pub use wallet;
+pub use crosslink_link;
 
 use std::sync::Mutex;
 use tokio::sync::Mutex as TokioMutex;
@@ -164,6 +165,7 @@ pub fn dump_test_instrs() {
 
 pub mod chain_prefix;
 pub mod service;
+pub mod stp_service;
 /// Configuration for the state service.
 pub mod config {
     use serde::{Deserialize, Serialize};
@@ -204,6 +206,18 @@ pub mod config {
         /// The loopback port of lightwallet_server's readiness endpoint. Unset: the P2P port +
         /// 10000.
         pub lightwallet_server_ready_port: Option<u16>,
+        /// The address and UDP port of the node's STP endpoint for wallets: discovery of the
+        /// gRPC server, the visualizer feed and control calls. Unset: loopback (or every
+        /// interface with `public_lightwallet_server`) on the P2P port + 10002.
+        pub stp_listen_addr: Option<std::net::SocketAddr>,
+        /// Seed text of the node's STP identity (any text; hashed with blake3 `derive_key`,
+        /// context "crosslink zebrad STP identity seed v1"). Unset: a random seed is generated
+        /// once and kept in the state directory as `crosslink_stp_seed.txt`.
+        pub stp_seed: Option<zebra_state::RedactedString>,
+        /// Wallets allowed to make control calls over STP (pause BFT, mining, load a test,
+        /// export the chain, finalizer signatures): each an STP address, or its base64 public
+        /// key, or that key as hex. Any STP peer may discover and view.
+        pub stp_control_keys: Vec<String>,
         /// User-led slashfork rules, as supplied in the config file. These are
         /// merged with [`shipped_slashforks`] and validated by building a
         /// [`SlashForkSchedule`]; after loading, this holds the canonical, merged
@@ -230,6 +244,9 @@ pub mod config {
                 public_lightwallet_server: false,
                 lightwallet_server_listen_addr: None,
                 lightwallet_server_ready_port: None,
+                stp_listen_addr: None,
+                stp_seed: None,
+                stp_control_keys: Vec::new(),
                 slashforks: Vec::new(),
                 disable_shipped_slashforks: false,
             }

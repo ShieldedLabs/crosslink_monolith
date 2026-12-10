@@ -39,6 +39,9 @@ zcash_keys = { workspace = true }
 static_assertions = { workspace = true }
 
 tenderlink = { workspace = true }
+# The node's STP endpoint for wallets (discovery, visualizer, control).
+crosslink-link = { path = "../../crosslink-link" }
+shielded_transport_pigeon = "6.0"
 zebra-gui = { workspace = true, features = ["audio"] }
 
 [dev-dependencies]

@@ -223,6 +223,48 @@ impl StartCmd {
     /// Fails where a default doesn't fit in a port number, where the gRPC port is 0 (the
     /// node's own wallet could not find it), where both ports are the same, or where other hosts
     /// can reach a server that isn't public: serving them is something an operator opts in to.
+    /// Starts the node's STP endpoint (see `zebra_crosslink::stp_service`) and prints its
+    /// address, which wallets connect to.
+    fn start_stp_service(
+        config: &ZebradConfig,
+        tfl_handle: zebra_crosslink::service::TFLServiceHandle,
+        finalizer_key: Option<zebra_crosslink::stp_service::FinalizerKey>,
+        grpc_port: u16,
+    ) -> Result<zebra_crosslink::stp_service::StpService, String> {
+        use zebra_crosslink::stp_service;
+        let crosslink = &config.crosslink;
+        let listen = match crosslink.stp_listen_addr {
+            Some(listen) => listen,
+            None => stp_service::default_listen(crosslink.public_lightwallet_server, config.network.listen_addr.port())
+                .ok_or_else(|| format!("network.listen_addr port {} is too high for the STP endpoint's \
+                                        default port; set crosslink.stp_listen_addr", config.network.listen_addr.port()))?,
+        };
+        let seed = stp_service::load_or_create_seed(
+            crosslink.stp_seed.as_ref().map(|seed| seed.as_str()),
+            &config.state.cache_dir,
+        ).map_err(|err| format!("STP identity seed in {}: {err}", config.state.cache_dir.display()))?;
+        let control_keys = crosslink.stp_control_keys.iter()
+            .map(|key| stp_service::parse_client_key(key).map_err(|err| format!("crosslink.stp_control_keys: {err}")))
+            .collect::<Result<Vec<_>, _>>()?;
+        let discovery = zebra_crosslink::crosslink_link::Discovery {
+            grpc_port,
+            tls_cert_der: None,
+            tls_server_name: zebra_crosslink::crosslink_link::DEFAULT_TLS_SERVER_NAME.to_owned(),
+            network: config.network.network.to_string(),
+            node_version: env!("CARGO_PKG_VERSION").to_owned(),
+        };
+        let service = stp_service::spawn(tfl_handle, stp_service::StpSetup {
+            keypair: stp_service::identity_from_text(&seed),
+            listen,
+            control_keys,
+            discovery,
+            finalizer_key,
+        }).map_err(|err| format!("STP endpoint on {listen}: {err}"))?;
+        info!("Crosslink STP address: {:?}", service.address);
+        println!("Crosslink STP address: {:?}", service.address);
+        Ok(service)
+    }
+
     fn lightwallet_server_listen(config: &ZebradConfig) -> Result<crate::lightwalletd::Listen, String> {
         let crosslink = &config.crosslink;
         let p2p_port = config.network.listen_addr.port();
@@ -365,7 +407,7 @@ impl StartCmd {
         } else {
             None
         };
-        *zebra_crosslink::wallet::GUI_ENABLE_MINE.lock().unwrap() = config.mining.internal_miner;
+        zebra_crosslink::stp_service::set_mining(config.mining.internal_miner);
 
         let is_regtest = config.network.network.is_regtest();
 
@@ -673,11 +715,14 @@ impl StartCmd {
                 config.network.network.clone(),
             )
         };
+        let stp_tfl_handle = tfl_handle.clone();
         let tfl_service = BoxService::new(tfl_handle);
         let tfl_service = ServiceBuilder::new().buffer(1).service(tfl_service);
 
         // Retain the sole writer's handle: shutdown must wait for its current
         // commit to finish before releasing state or shutting down the runtime.
+        // The finalizer key, for finalizer signatures made through the STP control channel.
+        let mut stp_finalizer_key = None;
         let new_network_task_handle = {
 
             let config = Arc::clone(&config);
@@ -707,6 +752,7 @@ impl StartCmd {
             info!("finalizer address: {}", finalizer_address.encode());
             *wallet::TENDERLINK_ADDRESS.lock().unwrap() = Some(finalizer_address);
             *wallet::TENDERLINK_SIGNING_KEY.lock().unwrap() = Some(bft_signing_key.clone());
+            stp_finalizer_key = Some(bft_signing_key.clone());
             let public_address = config.crosslink.public_address.clone().unwrap_or_else(|| {
                 use rand::RngCore;
                 format!("127.0.0.1:{}", rand::thread_rng().next_u32() % 45869 + 2000)
@@ -1001,16 +1047,12 @@ impl StartCmd {
 
         */
 
-        // With the window up the miner always runs, and the GUI's mining toggle
-        // (`GUI_ENABLE_MINE`) decides whether it does anything.
+        // The miner always runs; the mining switch (`mining.internal_miner` at startup, then
+        // the GUI's toggle or the STP `SetMining` control call) decides whether it mines.
         #[cfg(feature = "internal-miner")]
-        let miner_task_handle = if zebra_crosslink::gui_active()
-            || config.mining.is_internal_miner_enabled()
-        {
+        let miner_task_handle = {
             info!("spawning Zcash miner");
             components::miner::spawn_init(&config.network.network, &config.mining, rpc_impl)
-        } else {
-            tokio::spawn(std::future::pending().in_current_span())
         };
 
         #[cfg(not(feature = "internal-miner"))]
@@ -1072,8 +1114,14 @@ impl StartCmd {
             let thread = crate::lightwalletd::lightwalletd_spawn(lwd_ctx, listen);
             *zebra_crosslink::wallet::wallet_main_lightwalletd_port.lock().unwrap() = lwd_port;
             *zebra_crosslink::wallet::wallet_main_lightwalletd_ready_port.lock().unwrap() = lwd_ready_port;
-            thread
+            (thread, lwd_port)
         };
+        let (lightwalletd_thread_handle, lwd_port) = lightwalletd_thread_handle;
+
+        // The STP endpoint for wallets: discovery of the gRPC server above, the visualizer
+        // feed and authorized control calls.
+        let stp_service = Self::start_stp_service(&config, stp_tfl_handle, stp_finalizer_key, lwd_port)
+            .map_err(|err| eyre!(err))?;
 
         // Wait for tasks to finish
         let exit_status = loop {
@@ -1201,6 +1249,8 @@ impl StartCmd {
             wallet_task_handle.abort();
             let _ = wallet_task_handle.await;
         }
+        tokio::task::spawn_blocking(move || stp_service.stop())
+            .await.expect("STP service join task panicked");
         tokio::task::spawn_blocking(move || lightwalletd_thread_handle.join())
             .await.expect("lightwallet server join task panicked")
             .expect("lightwallet server panicked during shutdown");
