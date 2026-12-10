@@ -665,8 +665,6 @@ pub struct BftLaunch {
     /// port, and this matters only in that it must parse: tenderlink uses its endpoint's port
     /// alone.
     pub public_address: String,
-    /// `bft_peers`. Unused once `network` is set, whose seeds are the node's initial peers.
-    pub peer_addresses: Vec<String>,
     /// The node's own transport, key, port and initial peers, which tenderlink shares with the
     /// base protocol. Filled in by `new_network::sync`; `None` gives tenderlink a transport of
     /// its own, keyed by `public_address` as before.
@@ -3274,16 +3272,12 @@ impl BftRunner {
             Some(network) => {
                 // One key and port per node: tenderlink speaks as the node, at its public IP.
                 let ip = addr_string_to_stuff(&launch.public_address).1.ip;
-                if !launch.peer_addresses.is_empty() {
-                    tracing::warn!("bft_peers is ignored: BFT runs over the node's own connections, seeded from network_initial_peers");
-                }
                 let endpoint = tenderlink::stp::STPAddress::from(ip, network.port, &network.keypair);
                 (Some(network.transport), network.keypair, endpoint, network.seeds)
             }
             None => {
                 let (static_keypair, endpoint) = addr_string_to_stuff(&launch.public_address);
-                let seeds = launch.peer_addresses.iter().map(|peer| addr_string_to_stuff(peer).1).collect();
-                (None, static_keypair, endpoint, seeds)
+                (None, static_keypair, endpoint, Vec::new())
             }
         };
         let finalizer_peer_addresses: Vec<FinalizerPeerAddress> =

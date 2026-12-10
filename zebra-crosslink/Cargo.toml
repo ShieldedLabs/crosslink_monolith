@@ -21,7 +21,6 @@ members = [
         "zebra-node-services",
         "zebra-test",
         "zebra-utils",
-        "zebra-crosslink",
         "zebra-debug-time",
         "tower-batch-control",
         "tower-fallback",
@@ -247,9 +246,6 @@ debug = true
 debug = true
 
 [profile.dev.package.zebra-utils]
-debug = true
-
-[profile.dev.package.zebra-crosslink]
 debug = true
 
 [profile.dev.package.zebra-debug-time]

@@ -883,22 +883,18 @@ At the end of `Chain::push` in
 total pro rata with integer division, gives the remainder to the largest active bond (then
 smallest key on a tie), and adds rewards to bond principal. Rewards therefore compound.
 
-### 5.5 The Crosslink service crate
+### 5.5 The Crosslink code in zebrad
 
 The decided bft-chain, the `tenderlink` engine and every reader of them live in `zebra-state`,
-in `zebra-crosslink/zebra-state/src/new_network/bft.rs`. What is left of
-`zebra-crosslink/zebra-crosslink` is about 1,000 lines in four files: `lib.rs`, holding the
-service and the wallet, faucet and staking arms; `service.rs`, which constructs it; `viz2.rs`,
-the GUI feed; and `test_format.rs`, the `.zeccltf` test driver. It exposes a tower `Service`
-over `TFLServiceRequest` whose handlers take a tokio `Mutex` on `TFLServiceInternal`, which now
-holds only the BFT message and error counters and the two BFT connection strings.
-`tfl_service_main_loop` starts the visualizer and the test driver and then sleeps, because
-`zebrad` treats the service task's exit as a node shutdown.
+in `zebra-crosslink/zebra-state/src/new_network/bft.rs`. What is left outside it is
+`zebra-crosslink/zebrad/src/crosslink_special/`: the `.zeccltf` test driver
+(`test_format.rs`), chain prefix export and import (`chain_prefix.rs`), the node's STP
+endpoint and its visualizer feed (`stp_service.rs`, `viz_responder.rs`), and the payouts
+issuance scan (`issuance_scan.rs`, only with zebrad's `issuance-scan` feature).
 
-Nothing on a consensus path calls that service, and nothing calls into it from `zebra-state`.
-Its callers outside the crate are `zebra-crosslink/zebra-rpc/src/methods.rs` — the staking,
-wallet and faucet commands — and one site in `zebra-crosslink/zebrad/src/lightwalletd.rs`, which
-asks for `Faucet`. No finality answer reaches it. The roster, the block template's fat pointer,
+Nothing on a consensus path calls that code, and nothing calls into it from `zebra-state`.
+`zebra-rpc` reaches it only for `TotalIssuanceFromKey` and `ExportChainPrefix`, through the
+`TFLServiceRequest` service in `zebra_state::crosslink`. No finality answer reaches it. The roster, the block template's fat pointer,
 the recency status, activation, and every finality answer are `ReadStateService` requests
 (`CrosslinkRoster`, `CrosslinkFatPointerToBftChainTip`, `CrosslinkRecencyStatus`,
 `CrosslinkIsActivated`, `CrosslinkFinalizedTip`, `CrosslinkFinalizedTipChange`,
@@ -1370,10 +1366,8 @@ stored, or consumed.
   `crosslink_reject_pos_block_that_regresses_the_snapshot`,
   `crosslink_reject_pos_block_with_lt_sigma_headers` and
   `crosslink_reject_pos_block_with_unlinked_headers`.
-- **Crosslink node tests and the visualizer.** Every `zebrad` build carries the GUI and opens
-  its window when there is a display, unless `--headless` is passed. The node tests in
-  `zebrad/tests/crosslink.rs` run headless unless `ZEBRA_TEST_GUI` is set to something
-  non-empty.
+- **Crosslink node tests and the visualizer.** `zebrad` has no window; the wallet app shows the
+  visualizer, fed over the node's STP endpoint.
 
 ## 9. Source appendix
 

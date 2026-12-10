@@ -707,7 +707,7 @@ pub fn boot(app_cell: &'static ZebradAppCell) -> ! {
     }
 
     let shutdown = if COMMAND_FAILED.load(std::sync::atomic::Ordering::SeqCst)
-        || zebra_crosslink::chain_prefix::CHAIN_IMPORT_FAILED.load(std::sync::atomic::Ordering::SeqCst)
+        || crate::crosslink_special::CHAIN_IMPORT_FAILED.load(std::sync::atomic::Ordering::SeqCst)
     {
         Shutdown::Forced
     } else {

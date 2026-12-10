@@ -779,7 +779,7 @@ fn move_restart(g: &mut FuzzGen, c: &mut Choices) {
 /// The finalizers bonds are made to: a few, so retargets and shared targets happen.
 fn fuzz_finalizer(i: usize) -> zcash_primitives::bft::FinalizerAddress {
     zcash_primitives::bft::FinalizerAddress::create(
-        &zebra_crosslink::test_format::test_finalizer_key(format!("crosslink fuzz finalizer {i}").as_bytes()).0,
+        &zebrad::crosslink_special::test_finalizer_key(format!("crosslink fuzz finalizer {i}").as_bytes()).0,
     )
 }
 
@@ -1561,7 +1561,7 @@ impl EngineFuzz {
     fn garbage_packet(&mut self, c: &mut Choices) {
         let k = self.next_stranger;
         self.next_stranger += 1;
-        let key = zebra_crosslink::test_format::test_finalizer_key(synthetic_finalizer_seed(k).as_bytes()).0;
+        let key = zebrad::crosslink_special::test_finalizer_key(synthetic_finalizer_seed(k).as_bytes()).0;
         // Payload bytes come from their own stream, so a long packet does not use up `c`.
         let noise_seed = (c.below(1 << 16) as u64) << 16 | c.below(1 << 16) as u64;
         let mut noise = Choices::from_seed(noise_seed, 4096);
@@ -1791,7 +1791,7 @@ impl EngineFuzz {
             0 => TEST_NODE_FINALIZER_SEED.to_string(),
             k => synthetic_finalizer_seed(self.scene.finalizers[k - 1].into()),
         };
-        let signing_key = zebra_crosslink::test_format::test_finalizer_key(target_seed.as_bytes()).0;
+        let signing_key = zebrad::crosslink_special::test_finalizer_key(target_seed.as_bytes()).0;
         let target = zcash_primitives::bft::FinalizerAddress::create(&signing_key);
         self.bonds_made += 1;
         let seed = format!("engine-bond-{}", self.bonds_made);
@@ -2458,7 +2458,7 @@ extern "C" fn write_coverage_at_exit() {
 fn write_coverage() {
     if let Ok(path) = std::env::var("CROSSLINK_FUZZ_COVERAGE") {
         let mut edges = coverage_edges();
-        edges.extend(zebra_crosslink::test_format::fuzz_state_features());
+        edges.extend(zebrad::crosslink_special::fuzz_state_features());
         // A restarting input's driver wrote its lives' edges there before it exits.
         edges.extend(read_coverage(std::path::Path::new(&path)));
         edges.sort_unstable();
@@ -2485,7 +2485,7 @@ fn read_coverage(path: &std::path::Path) -> Vec<u32> {
 fn crosslink_fuzz_one() {
     set_test_name(function_name!());
     if std::env::var("CROSSLINK_FUZZ_RACE").is_ok_and(|v| v == "1") {
-        zebra_crosslink::TEST_READ_OPTIONS.lock().unwrap().race = true;
+        zebrad::crosslink_special::TEST_READ_OPTIONS.lock().unwrap().race = true;
     }
     if std::env::var("CROSSLINK_FUZZ_COVERAGE").is_ok() {
         extern "C" {
@@ -2493,7 +2493,7 @@ fn crosslink_fuzz_one() {
         }
         // SAFETY: registers a plain function with no captured state.
         unsafe { atexit(write_coverage_at_exit) };
-        *zebra_crosslink::test_format::TEST_BEFORE_ABORT.lock().unwrap() = Some(write_coverage);
+        *zebrad::crosslink_special::TEST_BEFORE_ABORT.lock().unwrap() = Some(write_coverage);
     }
     let bytes = match (std::env::var("CROSSLINK_FUZZ_FILE"), std::env::var("CROSSLINK_FUZZ_SEED")) {
         (Ok(path), _) => std::fs::read(&path).expect("CROSSLINK_FUZZ_FILE reads"),

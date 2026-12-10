@@ -2,11 +2,11 @@
 //! response and a control call (FinalizerPubKey), resending unanswered requests. Then calls
 //! GetLightdInfo on the discovered gRPC port, over TLS pinned to the discovered certificate.
 //!
-//! cargo run -p zebra-crosslink --example stp_probe -- '<node STP address>' [client seed text] [mine|nomine]
+//! cargo run -p zebrad --example stp_probe -- '<node STP address>' [client seed text] [mine|nomine]
 //!
 //! `mine`/`nomine` also sends a SetMining control call.
 //!
-//! The client's STP address is printed first, for the node's `crosslink.stp_control_keys`.
+//! The client's STP address is printed first, for the node's `stp.control_keys`.
 
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
@@ -26,7 +26,7 @@ fn main() {
         None => None,
         Some(other) => panic!("unknown argument {other:?}"),
     };
-    let keypair = zebra_crosslink::stp_service::identity_from_text(&seed);
+    let keypair = zebrad::crosslink_special::identity_from_text(&seed);
 
     let (mut pump, mut endpoint) = new_pump_with_options(
         vec![keypair.clone()],
@@ -45,7 +45,7 @@ fn main() {
     });
     println!(
         "client STP address: {:?}",
-        zebra_crosslink::stp_service::stp_address("127.0.0.1:1".parse().unwrap(), &keypair)
+        zebrad::crosslink_special::stp_address("127.0.0.1:1".parse().unwrap(), &keypair)
     );
 
     assert!(endpoint.try_connect(node.clone()), "try_connect refused");

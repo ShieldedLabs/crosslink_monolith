@@ -37,7 +37,7 @@ use zebra_chain::{
 };
 #[cfg(test)]
 use zebra_chain::serialization::ZcashSerialize;
-use zebra_crosslink::uhh;
+use crate::crosslink_special::uhh;
 use zebra_state::new_network::{submit_block_to_new_network, IngestOutcome, VerifyFns};
 
 /// The result of feeding one input through the real doorway.
@@ -110,7 +110,7 @@ impl Ingest {
             // The corpus is built for the test-format harness's network; on any other the
             // coinbase amounts differ and every seed is rejected before reaching deeper checks.
             let network = Network::new_regtest(zebra_chain::parameters::testnet::RegtestParameters {
-                crosslink: Some(zebra_crosslink::test_format::HARNESS_PARAMETERS),
+                crosslink: Some(crate::crosslink_special::HARNESS_PARAMETERS),
                 ..Default::default()
             });
 

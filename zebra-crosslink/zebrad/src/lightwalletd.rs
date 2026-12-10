@@ -32,16 +32,44 @@ use zebra_chain::transparent;
 
 use zebra_node_services::mempool;
 use zebra_node_services::mempool::{MempoolChange, MempoolChangeKind, MempoolTxSubscriber};
-use zebra_state::crosslink::{TFLServiceError, TFLServiceRequest, TFLServiceResponse};
 use zebra_state::{HashOrHeight, LatestChainTip, ReadRequest, ReadResponse, ReadStateService};
 
 type BoxError = Box<dyn std::error::Error + Send + Sync>;
 type MempoolSvc =
     tower::buffer::Buffer<BoxService<mempool::Request, mempool::Response, BoxError>, mempool::Request>;
-type TflSvc = tower::buffer::Buffer<
-    BoxService<TFLServiceRequest, TFLServiceResponse, TFLServiceError>,
-    TFLServiceRequest,
->;
+
+/// The `[lightwalletd]` section: where lightwallet_server, the node's gRPC server for
+/// wallets, listens, and how it secures its connections.
+#[derive(Clone, Debug, Default, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Config {
+    /// Serve lightwallet_server to other hosts: every caller may use every method. Unless
+    /// `listen_addr` is set, it listens on every interface (`[::]` on the default port) instead
+    /// of loopback only. Off by default, and a `listen_addr` other hosts can reach is refused
+    /// without it.
+    pub public: bool,
+    /// The address and port the gRPC server listens on. Loopback on the same port is always
+    /// served too, for wallets on this host. Unset: loopback only (or every interface with
+    /// `public`), on the P2P port + 10001.
+    pub listen_addr: Option<SocketAddr>,
+    /// The loopback port of the readiness endpoint. Unset: the P2P port + 10000.
+    pub ready_port: Option<u16>,
+    /// Serve gRPC in plain text (h2c) instead of TLS. Refused unless `listen_addr` is loopback.
+    pub plaintext: bool,
+    /// The operator's TLS certificate chain for gRPC (PEM, leaf first; e.g. Let's Encrypt's
+    /// fullchain.pem), with `tls_key_file` and `tls_server_name`. Unset: a self-signed
+    /// certificate for "crosslink-node", generated once into the state directory
+    /// (`lightwallet_server_tls/`), which wallets pin from STP discovery.
+    pub tls_cert_file: Option<std::path::PathBuf>,
+    /// The private key (PEM) of `tls_cert_file`.
+    pub tls_key_file: Option<std::path::PathBuf>,
+    /// The DNS name `tls_cert_file` is for; wallets discovering the node over STP check the
+    /// certificate against it.
+    pub tls_server_name: Option<String>,
+    /// The gRPC port wallets should use, when it differs from the one listened on (port
+    /// forwarding). Told to wallets in STP discovery.
+    pub advertised_port: Option<u16>,
+}
 
 /// Everything the handlers need. All handles are cheap clones.
 #[derive(Clone)]
@@ -50,7 +78,6 @@ pub struct Ctx {
     pub rt: tokio::runtime::Handle,
     pub read_state: ReadStateService,
     pub mempool: MempoolSvc,
-    pub tfl: TflSvc,
     pub tip: LatestChainTip,
     pub mempool_events: MempoolTxSubscriber,
     pub network: Network,
@@ -2351,18 +2378,10 @@ mod tests {
             })),
             8,
         );
-        let tfl: TflSvc = tower::buffer::Buffer::new(
-            BoxService::new(tower::service_fn(|request: TFLServiceRequest| async move {
-                let _ = request;
-                Err::<TFLServiceResponse, _>(TFLServiceError::NotImplemented)
-            })),
-            8,
-        );
         let ctx = Ctx {
             rt: tokio::runtime::Handle::current(),
             read_state,
             mempool,
-            tfl,
             tip,
             mempool_events: MempoolTxSubscriber::new(tokio::sync::broadcast::channel(8).0),
             network,

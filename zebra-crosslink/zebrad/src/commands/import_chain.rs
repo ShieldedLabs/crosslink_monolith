@@ -120,7 +120,7 @@ impl Runnable for ImportChainCmd {
             Err(err) => { eprintln!("import-chain: {err:#}"); std::process::exit(2); }
         };
         let mut source_config = CONFIGURED_NODE.get().expect("override_config runs before run").clone();
-        source_config.crosslink.seed_file = Some(seed.clone());
+        source_config.state.seed_file = Some(seed.clone());
         if let Err(err) = crate::seed::path(&source_config) {
             eprintln!("import-chain: {err:#}");
             std::process::exit(2);
@@ -149,8 +149,8 @@ impl Runnable for ImportChainCmd {
         }
         tracing::info!("import-chain: building a new state at {}", target.display());
 
-        *zebra_crosslink::chain_prefix::CHAIN_IMPORT.lock().unwrap() =
-            Some(zebra_crosslink::chain_prefix::ChainImport {
+        *crate::crosslink_special::CHAIN_IMPORT.lock().unwrap() =
+            Some(crate::crosslink_special::ChainImport {
                 path: self.input.clone(),
                 trusted: self.trusted,
                 height: self.height,
@@ -165,9 +165,9 @@ impl config::Override<ZebradConfig> for ImportChainCmd {
         let mut config = StartCmd::default().override_config(config)?;
         let _ = CONFIGURED_NODE.set(config.clone());
         config.state.cache_dir = self.target(&config.state.cache_dir);
-        config.crosslink.seed_file = Some(self.seed_file.clone());
+        config.state.seed_file = Some(self.seed_file.clone());
         if !self.keep_identity {
-            config.crosslink.explicit_bft_key_secret = None;
+            config.state.explicit_bft_key_secret = None;
         }
         // A cookie written where the configured node keeps its own would lock out that node's
         // RPC clients.
@@ -176,7 +176,6 @@ impl config::Override<ZebradConfig> for ImportChainCmd {
             config.network.initial_mainnet_peers.clear();
             config.network.initial_testnet_peers.clear();
             config.state.network_initial_peers.clear();
-            config.crosslink.bft_peers.clear();
             config.mining.internal_miner = false;
         }
         Ok(config)

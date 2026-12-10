@@ -34,7 +34,7 @@ node's chains are not what is on screen. Go back to the live chain first.
 Switching between the two sources clears the screen first: they describe unrelated chains,
 and the GUI keys blocks by hash, so merging them would interleave two pictures.
 
-The view path is `VizScene` in `zebra-crosslink/zebra-crosslink/src/viz2.rs`. It reads the
+The view path is `VizScene` in `zebra-crosslink/zebrad/src/crosslink_special/viz_responder.rs`. It reads the
 file's `LOAD_POW` and `LOAD_POS` instructions, indexes the blocks against each other,
 picks the heaviest chain the way fork choice would, and derives the finalized marker the
 way this node derives it. It draws every load instruction, `SHOULD_FAIL` ones included:

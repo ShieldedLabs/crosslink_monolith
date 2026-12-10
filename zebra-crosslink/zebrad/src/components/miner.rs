@@ -42,6 +42,47 @@ use zebra_state::WatchReceiver;
 
 use zebra_rpc::config::mining::Config as MiningConfig;
 
+/// The default miner address when `mining.miner_address` is unset: the first external P2PKH
+/// address (BIP 44 account 0, index 0) of the wallet whose 24-word phrase encodes the node's
+/// 32-byte seed, the same address the Crosslink wallet shows for that phrase.
+pub fn default_p2pkh_from_entropy<P: zcash_protocol::consensus::Parameters>(
+    params: &P,
+    entropy: &[u8; 32],
+) -> Option<zcash_transparent::address::TransparentAddress> {
+    use zcash_transparent::keys::{AccountPrivKey, NonHardenedChildIndex, TransparentKeyScope};
+    let mnemonic = bip39::Mnemonic::from_entropy_in(bip39::Language::English, entropy).ok()?;
+    // ZIP 32 takes the whole 64-byte BIP 39 seed (empty passphrase), as Zcash wallets do.
+    let seed = mnemonic.to_seed("");
+    let account_key = AccountPrivKey::from_seed(params, &seed, zip32::AccountId::ZERO).ok()?;
+    let pubkey = account_key
+        .to_account_pubkey()
+        .derive_address_pubkey(TransparentKeyScope::EXTERNAL, NonHardenedChildIndex::ZERO)
+        .ok()?;
+    Some(zcash_transparent::address::TransparentAddress::from_pubkey(&pubkey))
+}
+
+/// The transparent address in its string encoding for the network.
+pub fn string_from_t_addr<P: zcash_protocol::consensus::Parameters>(
+    params: &P,
+    t_addr: zcash_transparent::address::TransparentAddress,
+) -> String {
+    zcash_keys::encoding::AddressCodec::encode(&t_addr, params)
+}
+
+/// The default miner address is the one the wallet crate derives for the same seed.
+#[cfg(all(test, feature = "issuance-scan"))]
+#[test]
+fn default_miner_address_matches_the_wallet() {
+    for network in [zebra_chain::parameters::Network::Mainnet, zebra_chain::parameters::Network::new_default_testnet()] {
+        for seed in [[0u8; 32], [0x42; 32], *b"crosslink default miner address!"] {
+            let ours = default_p2pkh_from_entropy(&network, &seed).expect("derives");
+            let wallets = wallet::default_p2pkh_from_entropy(&network, &seed).expect("derives");
+            assert_eq!(ours, wallets);
+            assert_eq!(string_from_t_addr(&network, ours), wallet::string_from_t_addr(&network, wallets));
+        }
+    }
+}
+
 // Every duration below is measured in *chain* time, not wall-clock time: they exist
 // because a tip only changes so often and a template is only worth rebuilding so often.
 // So they are waited on with the `zebra_debug_time` timers, which tick in chain time, and
@@ -387,7 +428,7 @@ where
 
     // Shut down the task when all the template receivers are dropped, or Zebra shuts down.
     while !template_sender.is_closed() && !is_shutting_down() {
-        cached_is_mining = zebra_crosslink::stp_service::MINING_ENABLED.load(std::sync::atomic::Ordering::Relaxed);
+        cached_is_mining = crate::crosslink_special::MINING_ENABLED.load(std::sync::atomic::Ordering::Relaxed);
         if !cached_is_mining {
             // Drop the current template so the solver threads stop mining the last one.
             if template_sender.borrow().is_some() {

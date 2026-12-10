@@ -978,8 +978,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e8599749b6667e2f0c910c1d0dff6901163ff698a52d5a39720f61b5be4b20d3"
 dependencies = [
  "futures-core",
- "prost 0.14.4",
- "prost-types 0.14.4",
+ "prost",
+ "prost-types",
  "tonic",
  "tonic-prost",
  "tracing-core",
@@ -998,8 +998,8 @@ dependencies = [
  "hdrhistogram",
  "humantime",
  "hyper-util",
- "prost 0.14.4",
- "prost-types 0.14.4",
+ "prost",
+ "prost-types",
  "serde",
  "serde_json",
  "thread_local",
@@ -3745,7 +3745,7 @@ dependencies = [
  "opentelemetry-http",
  "opentelemetry-proto",
  "opentelemetry_sdk",
- "prost 0.14.4",
+ "prost",
  "reqwest 0.12.28",
  "thiserror 2.0.20",
  "tracing",
@@ -3759,7 +3759,7 @@ checksum = "a7175df06de5eaee9909d4805a3d07e28bb752c34cab57fa9cff549da596b30f"
 dependencies = [
  "opentelemetry",
  "opentelemetry_sdk",
- "prost 0.14.4",
+ "prost",
  "tonic",
  "tonic-prost",
 ]
@@ -4308,42 +4308,12 @@ dependencies = [
 
 [[package]]
 name = "prost"
-version = "0.13.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2796faa41db3ec313a31f7624d9286acf277b52de526150b7e69f3debf891ee5"
-dependencies = [
- "bytes",
- "prost-derive 0.13.5",
-]
-
-[[package]]
-name = "prost"
 version = "0.14.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "528ac67416ff8646872a3c02cad9cc4ee5dc9f9540c9b10771855c95cb2e5ae1"
 dependencies = [
  "bytes",
- "prost-derive 0.14.4",
-]
-
-[[package]]
-name = "prost-build"
-version = "0.13.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "be769465445e8c1474e9c5dac2018218498557af32d9ed057325ec9a41ae81bf"
-dependencies = [
- "heck",
- "itertools 0.14.0",
- "log",
- "multimap",
- "once_cell",
- "petgraph 0.7.1",
- "prettyplease",
- "prost 0.13.5",
- "prost-types 0.13.5",
- "regex",
- "syn 2.0.119",
- "tempfile",
+ "prost-derive",
 ]
 
 [[package]]
@@ -4358,26 +4328,13 @@ dependencies = [
  "multimap",
  "petgraph 0.8.3",
  "prettyplease",
- "prost 0.14.4",
- "prost-types 0.14.4",
+ "prost",
+ "prost-types",
  "pulldown-cmark",
  "pulldown-cmark-to-cmark",
  "regex",
  "syn 2.0.119",
  "tempfile",
-]
-
-[[package]]
-name = "prost-derive"
-version = "0.13.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8a56d757972c98b346a9b766e3f02746cde6dd1cd1d1d563472929fdd74bec4d"
-dependencies = [
- "anyhow",
- "itertools 0.14.0",
- "proc-macro2",
- "quote",
- "syn 2.0.119",
 ]
 
 [[package]]
@@ -4395,20 +4352,11 @@ dependencies = [
 
 [[package]]
 name = "prost-types"
-version = "0.13.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "52c2c1bf36ddb1a1c396b3601a3cec27c2462e45f07c386894ec3ccf5332bd16"
-dependencies = [
- "prost 0.13.5",
-]
-
-[[package]]
-name = "prost-types"
 version = "0.14.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f94967dc7688f3054c7fac87473ffae4cc4c3904800e2d9f5b857246d8963b0a"
 dependencies = [
- "prost 0.14.4",
+ "prost",
 ]
 
 [[package]]
@@ -6381,7 +6329,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "50849f68853be452acf590cde0b146665b8d507b3b8af17261df47e02c209ea0"
 dependencies = [
  "bytes",
- "prost 0.14.4",
+ "prost",
  "tonic",
 ]
 
@@ -6393,8 +6341,8 @@ checksum = "654e5643eff75d7f8c99197ce1440ed19a3474eada74c12bbac488b2cafdae27"
 dependencies = [
  "prettyplease",
  "proc-macro2",
- "prost-build 0.14.4",
- "prost-types 0.14.4",
+ "prost-build",
+ "prost-types",
  "quote",
  "syn 2.0.119",
  "tempfile",
@@ -6407,8 +6355,8 @@ version = "0.14.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "acccd136a4bf19810a1fde9c74edc6129b42a66b44d0c1c8aaa67aeb49a146a7"
 dependencies = [
- "prost 0.14.4",
- "prost-types 0.14.4",
+ "prost",
+ "prost-types",
  "tokio",
  "tokio-stream",
  "tonic",
@@ -7070,7 +7018,7 @@ dependencies = [
  "crosslink-link",
  "incrementalmerkletree",
  "orchard",
- "prost 0.14.4",
+ "prost",
  "rand 0.8.7",
  "rand_chacha 0.3.1",
  "rand_core 0.6.4",
@@ -7550,7 +7498,7 @@ dependencies = [
  "orchard",
  "pasta_curves",
  "percent-encoding",
- "prost 0.14.4",
+ "prost",
  "rand_core 0.6.4",
  "rayon",
  "sapling-crypto",
@@ -7593,7 +7541,7 @@ dependencies = [
  "nonempty",
  "orchard",
  "pczt",
- "prost 0.14.4",
+ "prost",
  "rand 0.8.7",
  "rand_core 0.6.4",
  "rand_distr",
@@ -7957,44 +7905,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "zebra-crosslink"
-version = "1.0.0-beta.46"
-dependencies = [
- "async-trait",
- "blake3",
- "chrono",
- "crosslink-link",
- "ed25519-zebra",
- "futures",
- "hex",
- "prost-build 0.13.5",
- "rand 0.8.7",
- "rand_chacha 0.3.1",
- "serde",
- "serde_json",
- "shielded_transport_pigeon",
- "static_assertions",
- "tenderlink",
- "tokio",
- "tonic",
- "tower 0.4.13",
- "tracing",
- "wallet",
- "zcash_client_backend",
- "zcash_keys",
- "zcash_primitives",
- "zcash_protocol",
- "zebra-chain",
- "zebra-consensus",
- "zebra-debug-time",
- "zebra-network",
- "zebra-node-services",
- "zebra-state",
- "zerocopy",
- "zerocopy-derive",
-]
-
-[[package]]
 name = "zebra-debug-time"
 version = "0.1.0"
 dependencies = [
@@ -8087,7 +7997,7 @@ dependencies = [
  "orchard",
  "phf",
  "proptest",
- "prost 0.14.4",
+ "prost",
  "rand 0.8.7",
  "sapling-crypto",
  "schemars 1.2.2",
@@ -8260,6 +8170,9 @@ version = "6.2.3"
 dependencies = [
  "abscissa_core",
  "anyhow",
+ "async-trait",
+ "bip39",
+ "blake3",
  "bytes",
  "chrono",
  "clap",
@@ -8268,8 +8181,10 @@ dependencies = [
  "console-subscriber",
  "cosmo-build",
  "cosmo-compat",
+ "crosslink-link",
  "derive-new",
  "dirs",
+ "ed25519-zebra",
  "embed-resource",
  "flate2",
  "futures",
@@ -8300,7 +8215,7 @@ dependencies = [
  "pin-project",
  "proptest",
  "proptest-derive",
- "prost 0.14.4",
+ "prost",
  "rand 0.8.7",
  "rayon",
  "rcgen",
@@ -8314,10 +8229,13 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "shielded_transport_pigeon",
+ "static_assertions",
  "strum",
  "strum_macros",
  "tar",
  "tempfile",
+ "tenderlink",
  "thiserror 2.0.20",
  "thread-priority",
  "tokio",
@@ -8337,16 +8255,17 @@ dependencies = [
  "tracing-subscriber",
  "tracing-test",
  "vergen-git2",
+ "wallet",
  "windows-sys 0.61.2",
  "zcash_address",
  "zcash_client_backend",
  "zcash_keys",
  "zcash_primitives",
+ "zcash_protocol",
  "zcash_script",
  "zcash_transparent",
  "zebra-chain",
  "zebra-consensus",
- "zebra-crosslink",
  "zebra-debug-time",
  "zebra-network",
  "zebra-node-services",
@@ -8355,6 +8274,9 @@ dependencies = [
  "zebra-state",
  "zebra-test",
  "zebra-utils",
+ "zerocopy",
+ "zerocopy-derive",
+ "zip32",
 ]
 
 [[package]]

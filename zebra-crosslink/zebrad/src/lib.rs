@@ -150,6 +150,7 @@ pub mod application;
 pub mod commands;
 pub mod components;
 pub mod config;
+pub mod crosslink_special;
 pub mod fuzz;
 /// The bundled lightwalletd process Zebra can launch alongside the node.
 pub mod grpc_tls;

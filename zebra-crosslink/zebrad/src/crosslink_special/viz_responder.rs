@@ -1,4 +1,6 @@
 
+use super::*;
+
 use crosslink_link::{
     TFCInspection, BftPowHeaderInspection, BlockId, BlockInspection, PowBlockInspection,
     TxInspection,
@@ -6,7 +8,6 @@ use crosslink_link::{
 use zebra_chain::value_balance::ValueBalance;
 use std::cmp::max;
 
-use crate::*;
 use zcash_primitives::bft::{BftHeight64, BlockHeight64};
 
 
@@ -340,7 +341,7 @@ pub static LOADED_INSTR_STRINGS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 /// Starts running a .zeccltf test-format file given as its bytes, as the visualizer's "load"
 /// does: its instructions become what every visualizer lists, and the run starts in the
 /// background. Untrusted input: the instructions are checked as they run.
-pub fn load_test_format(tfl_handle: crate::TFLServiceHandle, bytes: Vec<u8>) -> Result<(), String> {
+pub fn load_test_format(tfl_handle: NodeHandle, bytes: Vec<u8>) -> Result<(), String> {
     let tf = test_format::TF::read_from_bytes(&bytes)?;
     *LOADED_INSTR_STRINGS.lock().unwrap() = tf.instrs.iter()
         .map(|instr| test_format::TFInstr::string_from_instr(&bytes, instr))
@@ -356,8 +357,8 @@ pub fn load_test_format(tfl_handle: crate::TFLServiceHandle, bytes: Vec<u8>) -> 
 /// Answers visualizer requests from the node's state. One per client: it remembers what that
 /// client has acknowledged and which TFCs it has already resolved.
 pub struct VizResponder {
-    tfl_handle: crate::TFLServiceHandle,
-    params: crate::ZcashCrosslinkParameters,
+    tfl_handle: NodeHandle,
+    params: ZcashCrosslinkParameters,
     bc_ack_height: u64,
     skipped_windows_n: u64,
     // Finalization-candidate info per TFC, checked exactly once per block:
@@ -390,8 +391,8 @@ pub struct VizResponder {
 
 impl VizResponder {
     pub fn new(
-        tfl_handle: crate::TFLServiceHandle,
-        params: crate::ZcashCrosslinkParameters,
+        tfl_handle: NodeHandle,
+        params: ZcashCrosslinkParameters,
     ) -> Self {
         Self {
             tfl_handle,
@@ -421,7 +422,7 @@ impl VizResponder {
         let call = self.tfl_handle.call.clone();
         let params = self.params;
 
-        let Ok(StateReadResponse::TipPoolValues { value_balance, .. }) = (call.read_state)(StateReadRequest::TipPoolValues).await
+        let Ok(StateReadResponse::TipPoolValues { value_balance, .. }) = call.read_state(StateReadRequest::TipPoolValues).await
         else {
             return None;
         };
@@ -429,20 +430,20 @@ impl VizResponder {
         let staking_bonded_pool_balance = value_balance.staking_bonded_amount().zatoshis();
         let staking_unbonded_pool_balance = value_balance.staking_unbonded_amount().zatoshis();
         let finalizer_banks: Vec<(PubKeyID, u64)> =
-            if let Ok(StateReadResponse::FinalizerRewardBalances(banks)) = (call.read_state)(StateReadRequest::FinalizerRewardBalances).await {
+            if let Ok(StateReadResponse::FinalizerRewardBalances(banks)) = call.read_state(StateReadRequest::FinalizerRewardBalances).await {
                 banks
             } else {
                 Vec::new()
             };
 
-        let Ok(StateResponse::Tip(Some(tip_height_hash))) = (call.state)(StateRequest::Tip).await
+        let Ok(StateResponse::Tip(Some(tip_height_hash))) = call.state(StateRequest::Tip).await
         else {
             return None;
         };
         let bc_tip_height: u64 = tip_height_hash.0.0 as u64;
 
         let mempool_tx_strings: Vec<String> = if let Ok(MempoolResponse::FullTransactions { transactions, .. }) =
-            (call.mempool)(MempoolRequest::FullTransactions).await
+            call.mempool(MempoolRequest::FullTransactions).await
         {
             transactions.iter().map(|tx| {
                 use zebra_chain::transaction::Transaction;
@@ -539,7 +540,7 @@ impl VizResponder {
                 let pending: Vec<zcash_primitives::block::BlockHash> = self.bft_unresolved_heights.iter().copied().take(256).collect();
                 for hash in pending {
                     if let Ok(StateResponse::BlockHeader { height, .. }) =
-                        (call.state)(StateRequest::BlockHeader(zebra_state::HashOrHeight::Hash(ZebBlockHash(hash.0).into()))).await
+                        call.state(StateRequest::BlockHeader(zebra_state::HashOrHeight::Hash(ZebBlockHash(hash.0).into()))).await
                     {
                         self.bft_candidate_heights.insert(hash, height.0 as u64);
                         self.bft_unresolved_heights.remove(&hash);
@@ -605,7 +606,7 @@ impl VizResponder {
         // a block twice; the GUI keys blocks by hash and merges, so no dedup here.
         let mut fork_blocks: Vec<(ZebBlockHeight, ZebBlockHash, Arc<Block>)> = Vec::new();
         if let Ok(StateReadResponse::SidechainForks(forks)) =
-            (call.read_state)(StateReadRequest::SidechainForks).await
+            call.read_state(StateReadRequest::SidechainForks).await
         {
             for fork in forks {
                 fork_blocks.extend(tfl_block_sequence(
@@ -616,7 +617,7 @@ impl VizResponder {
 
         if self.bc_tip_roster_hash != Some(tip_height_hash.1) {
             if let Ok(StateReadResponse::CrosslinkBcTipRoster { roster, signers }) =
-                (call.read_state)(StateReadRequest::CrosslinkBcTipRoster).await
+                call.read_state(StateReadRequest::CrosslinkBcTipRoster).await
             {
                 self.bc_tip_roster = roster
                     .into_iter()
@@ -647,7 +648,7 @@ impl VizResponder {
             let working_bft_height = BftHeight64::from_index(internal.blocks.len());
             let finalized_bc_height = internal.bft_final_snapshot().map_or(BlockHeight64(0), |(h, _)| BlockHeight64::from(h));
             response.blacklisted_finalizers = zebra_state::new_network::bft::terminated_finalizers_at(
-                &self.tfl_handle.config.slashforks, working_bft_height, finalized_bc_height,
+                &self.tfl_handle.slashforks, working_bft_height, finalized_bc_height,
             )
             .iter()
             .copied()
@@ -716,7 +717,7 @@ impl VizResponder {
                 serialized_size: bc.zcash_serialized_size(),
                 // Flag this block when it sits at a slashfork's PoW activation height.
                 // Many forks may share that height; each is flagged independently.
-                is_slashfork_activation: self.tfl_handle.config.slashforks.iter()
+                is_slashfork_activation: self.tfl_handle.slashforks.iter()
                     .any(|hf| hf.pow_activation_height == BlockHeight64::from(*height)),
             });
         };
@@ -834,7 +835,7 @@ impl VizResponder {
                 // Foreknowledge from the slashfork schedule (known at startup, not from
                 // the next block): flag this block when a slashfork activates at the next
                 // BFT height, so the GUI can warn before the slashfork block exists.
-                next_block_is_slashfork: self.tfl_handle.config.slashforks.iter()
+                next_block_is_slashfork: self.tfl_handle.slashforks.iter()
                     .any(|hf| hf.bft_certificate_height == BftHeight64::from_index(i).next()),
             });
 
@@ -849,7 +850,7 @@ impl VizResponder {
             let want = request.want_to_inspect_block;
             match want {
                 BlockId::None => {}
-                BlockId::Pow(hash) => if let Some(bc) = crate::block_from_hash(&call, ZebBlockHash(hash.0)).await {
+                BlockId::Pow(hash) => if let Some(bc) = block_from_hash(&call, ZebBlockHash(hash.0)).await {
                     response.what_block_it_is = want;
                     response.block_inspection = pow_inspection(bc.as_ref());
                 },

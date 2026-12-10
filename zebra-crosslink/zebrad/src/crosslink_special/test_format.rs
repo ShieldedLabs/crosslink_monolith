@@ -1,3 +1,5 @@
+use super::*;
+
 use static_assertions::*;
 use std::{io::Write, mem::align_of, mem::size_of};
 use zebra_chain::serialization::{ZcashDeserialize, ZcashSerialize, SerializationError};
@@ -705,7 +707,7 @@ impl TF {
 
     /// Also sets parts of the node's config: `node_config` is a zebrad.toml fragment, of which
     /// the harness takes the `[network]` parameters (on regtest, under the Crosslink parameters
-    /// given here), the `[crosslink]` slashfork schedule, and `[state] network_checkpoint`.
+    /// given here), the `[state]` slashfork schedule, and `[state] network_checkpoint`.
     pub fn new_with_node_config(params: &ZcashCrosslinkParameters, node_config: &str) -> TF {
         let mut tf = TF {
             instrs: Vec::new(),
@@ -1233,7 +1235,6 @@ fn check_ingest(flags: u32, label: &str, outcome: Result<zebra_state::new_networ
     test_check_outcome(accepted, holds, &message);
 }
 
-use crate::*;
 
 /// Parameters for scenarios that feed TFCs in directly, which is every scenario that is not
 /// testing the bootstrap itself: the prototype's, with the fields those scenes are built around
@@ -1708,7 +1709,7 @@ pub(crate) enum TestInstr {
 }
 
 pub(crate) async fn handle_instr(
-    internal_handle: &TFLServiceHandle,
+    internal_handle: &NodeHandle,
     bytes: &[u8],
     instr: TestInstr,
     flags: u32,
@@ -2028,7 +2029,7 @@ pub(crate) async fn handle_instr(
         TestInstr::ExpectPoWTip { hash, slot } => match named_block(hash, slot) {
             Err(err) => test_check_outcome(false, false, &format!("PoW tip: {err}")),
             Ok(expect) => {
-                let answer = tokio::time::timeout(NODE_ANSWER_WAIT, (internal_handle.call.state)(StateRequest::Tip)).await;
+                let answer = tokio::time::timeout(NODE_ANSWER_WAIT, internal_handle.call.state(StateRequest::Tip)).await;
                 match answer {
                     Ok(Ok(StateResponse::Tip(Some((height, actual))))) => test_check(
                         flags,
@@ -2112,7 +2113,7 @@ pub(crate) async fn handle_instr(
             // service stops answering, and skipping the check on a missing tip passed silently.
             let (holds, message) = match tokio::time::timeout(
                 NODE_ANSWER_WAIT,
-                (internal_handle.call.state)(StateRequest::Tip),
+                internal_handle.call.state(StateRequest::Tip),
             )
             .await
             {
@@ -2166,7 +2167,7 @@ pub(crate) async fn handle_instr(
             let in_memory = zebra_state::new_network::bft::bft_is_dropped();
             let answer = tokio::time::timeout(
                 NODE_ANSWER_WAIT,
-                (internal_handle.call.read_state)(zebra_state::ReadRequest::CrosslinkBftDropped),
+                internal_handle.call.read_state(zebra_state::ReadRequest::CrosslinkBftDropped),
             )
             .await;
             let record = match answer {
@@ -2261,7 +2262,7 @@ pub(crate) async fn handle_instr(
         TestInstr::ExpectBond(key, status, amount) => {
             let answer = tokio::time::timeout(
                 NODE_ANSWER_WAIT,
-                (internal_handle.call.state)(StateRequest::BondInfo(zebra_state::BondKey(key))),
+                internal_handle.call.state(StateRequest::BondInfo(zebra_state::BondKey(key))),
             )
             .await;
             let (holds, message) = match answer {
@@ -2295,7 +2296,7 @@ pub(crate) async fn handle_instr(
         TestInstr::ExpectFinalizerBank(pub_key, amount) => {
             let answer = tokio::time::timeout(
                 NODE_ANSWER_WAIT,
-                (internal_handle.call.state)(StateRequest::FinalizerRewardBalance(PubKeyID(pub_key))),
+                internal_handle.call.state(StateRequest::FinalizerRewardBalance(PubKeyID(pub_key))),
             )
             .await;
             let finalizer = PubKeyID(pub_key);
@@ -2313,7 +2314,7 @@ pub(crate) async fn handle_instr(
         TestInstr::ExpectPoolTotals(expected) => {
             let answer = tokio::time::timeout(
                 NODE_ANSWER_WAIT,
-                (internal_handle.call.read_state)(zebra_state::ReadRequest::TipPoolValues),
+                internal_handle.call.read_state(zebra_state::ReadRequest::TipPoolValues),
             )
             .await;
             let (holds, message) = match answer {
@@ -2363,7 +2364,7 @@ pub(crate) async fn handle_instr(
             // verdict, which never passes.
             let answer = tokio::time::timeout(
                 NODE_ANSWER_WAIT,
-                (internal_handle.call.read_state)(zebra_state::ReadRequest::CrosslinkBlockFinality(hash)),
+                internal_handle.call.read_state(zebra_state::ReadRequest::CrosslinkBlockFinality(hash)),
             )
             .await;
             match answer {
@@ -2464,9 +2465,9 @@ const NODE_ANSWER_WAIT: Duration = Duration::from_secs(30);
 /// The tip can move between reading it and reading its block: a block still being adopted, as race
 /// mode leaves them, can reorganize the best chain, the only chain the block read searches. So a
 /// tip whose block is gone is read again, and fails the check only if it has not moved.
-async fn node_alive(internal_handle: &TFLServiceHandle) -> (bool, String) {
-    async fn read_tip(internal_handle: &TFLServiceHandle) -> Result<(zebra_chain::block::Height, zebra_chain::block::Hash), String> {
-        let tip = tokio::time::timeout(NODE_ANSWER_WAIT, (internal_handle.call.state)(StateRequest::Tip)).await;
+async fn node_alive(internal_handle: &NodeHandle) -> (bool, String) {
+    async fn read_tip(internal_handle: &NodeHandle) -> Result<(zebra_chain::block::Height, zebra_chain::block::Hash), String> {
+        let tip = tokio::time::timeout(NODE_ANSWER_WAIT, internal_handle.call.state(StateRequest::Tip)).await;
         match tip {
             Ok(Ok(StateResponse::Tip(Some(tip)))) => Ok(tip),
             Ok(Ok(other)) => Err(format!("node alive: the tip request answered {other:?}")),
@@ -2483,7 +2484,7 @@ async fn node_alive(internal_handle: &TFLServiceHandle) -> (bool, String) {
         };
         let block = tokio::time::timeout(
             NODE_ANSWER_WAIT,
-            (internal_handle.call.state)(StateRequest::Block(hash.into())),
+            internal_handle.call.state(StateRequest::Block(hash.into())),
         )
         .await;
         match block {
@@ -2543,23 +2544,23 @@ const KNOWN_BLOCK_SETTLE: Duration = Duration::from_millis(100);
 /// Replays the best chain's staking from genesis and compares the result with the node's bonds
 /// and finalizer banks. `holds` is false on any difference; a read the node did not answer is a
 /// failure too, since the comparison could not be made.
-async fn staking_replay_matches(internal_handle: &TFLServiceHandle) -> (bool, String) {
+async fn staking_replay_matches(internal_handle: &NodeHandle) -> (bool, String) {
     use zebra_state::{BondStatusInChain, StakingReplay};
 
-    let tip = match tokio::time::timeout(NODE_ANSWER_WAIT, (internal_handle.call.state)(StateRequest::Tip)).await {
+    let tip = match tokio::time::timeout(NODE_ANSWER_WAIT, internal_handle.call.state(StateRequest::Tip)).await {
         Ok(Ok(StateResponse::Tip(Some((height, _))))) => height.0,
         other => return (false, format!("staking replay: no verdict, the tip request answered {other:?}")),
     };
     let mut blocks: Vec<Arc<Block>> = Vec::with_capacity(tip as usize + 1);
     for height in 0..=tip {
         let request = zebra_state::ReadRequest::Block(zebra_chain::block::Height(height).into());
-        match tokio::time::timeout(NODE_ANSWER_WAIT, (internal_handle.call.read_state)(request)).await {
+        match tokio::time::timeout(NODE_ANSWER_WAIT, internal_handle.call.read_state(request)).await {
             Ok(Ok(zebra_state::ReadResponse::Block(Some(block)))) => blocks.push(block),
             other => return (false, format!("staking replay: no verdict, block {height} answered {other:?}")),
         }
     }
 
-    let slashfork_schedule = zebra_chain::parameters::SlashForkSchedule::from_canonical(internal_handle.config.slashforks.clone());
+    let slashfork_schedule = zebra_chain::parameters::SlashForkSchedule::from_canonical(internal_handle.slashforks.clone());
     let mut replay = StakingReplay::new(&slashfork_schedule, internal_handle.params.staking.slash_analysis_window());
     for (height, block) in blocks.iter().enumerate() {
         // Every block pays issuance: variable reward is disabled in Chain::push, and the stake
@@ -2578,7 +2579,7 @@ async fn staking_replay_matches(internal_handle: &TFLServiceHandle) -> (bool, St
         let replayed_bond_txid = bond.current_bond_txid(|created_at| {
             TxId::from(blocks[created_at.height.0 as usize].transactions[created_at.index.as_usize()].hash())
         });
-        let answer = tokio::time::timeout(NODE_ANSWER_WAIT, (internal_handle.call.state)(StateRequest::BondInfo(*key))).await;
+        let answer = tokio::time::timeout(NODE_ANSWER_WAIT, internal_handle.call.state(StateRequest::BondInfo(*key))).await;
         match answer {
             Ok(Ok(StateResponse::BondInfo(Some(info)))) => {
                 if info.amount != bond.amount
@@ -2602,7 +2603,7 @@ async fn staking_replay_matches(internal_handle: &TFLServiceHandle) -> (bool, St
         }
     }
 
-    let node_banks = match tokio::time::timeout(NODE_ANSWER_WAIT, (internal_handle.call.state)(StateRequest::FinalizerRewardBalances)).await {
+    let node_banks = match tokio::time::timeout(NODE_ANSWER_WAIT, internal_handle.call.state(StateRequest::FinalizerRewardBalances)).await {
         Ok(Ok(StateResponse::FinalizerRewardBalances(banks))) => banks,
         other => return (false, format!("staking replay: no verdict, the banks request answered {other:?}")),
     };
@@ -2660,14 +2661,14 @@ fn roster_index(roster: &[tenderlink::SortedRosterMember], key: &ed25519_zebra::
     roster.iter().position(|member| member.pub_key == pub_key)
 }
 
-fn node_roster_index(internal_handle: &TFLServiceHandle, view: &tenderlink::EngineView) -> Option<usize> {
+fn node_roster_index(internal_handle: &NodeHandle, view: &tenderlink::EngineView) -> Option<usize> {
     roster_index(&view.roster, &finalizer_key_from_node_secret(&test_node_finalizer_secret(internal_handle)).0)
 }
 
 /// The node's finalizer secret: its config's, or [TEST_NODE_FINALIZER_SEED]'s as the test
 /// harness configures by default.
-fn test_node_finalizer_secret(internal_handle: &TFLServiceHandle) -> [u8; 32] {
-    internal_handle.config.bft_key_secret().unwrap_or_else(|| test_finalizer_secret(TEST_NODE_FINALIZER_SEED.as_bytes()))
+fn test_node_finalizer_secret(internal_handle: &NodeHandle) -> [u8; 32] {
+    internal_handle.bft_key_secret.unwrap_or_else(|| test_finalizer_secret(TEST_NODE_FINALIZER_SEED.as_bytes()))
 }
 
 fn view_proposer(view: &tenderlink::EngineView, height: u64, round: u32) -> Option<usize> {
@@ -2688,7 +2689,7 @@ fn view_at_height(view: &tenderlink::EngineView, height: u64) -> Option<tenderli
 }
 
 /// Whether the node was the proposer of `height` and `round`.
-fn node_proposes(internal_handle: &TFLServiceHandle, view: &tenderlink::EngineView, height: u64, round: u32) -> bool {
+fn node_proposes(internal_handle: &NodeHandle, view: &tenderlink::EngineView, height: u64, round: u32) -> bool {
     view_at_height(view, height).is_some_and(|at| {
         node_roster_index(internal_handle, &at).is_some_and(|node_i| view_proposer(&at, height, round) == Some(node_i))
     })
@@ -2697,7 +2698,7 @@ fn node_proposes(internal_handle: &TFLServiceHandle, view: &tenderlink::EngineVi
 /// The id of the proposal the node sent at `height` and `round`, when it was that round's proposer.
 /// Only then: the node also relays other proposers' chunks, but no one else can sign a chunk for a
 /// round it proposes.
-fn node_proposal_id(internal_handle: &TFLServiceHandle, view: &tenderlink::EngineView, height: u64, round: u32) -> Option<tenderlink::ValueId> {
+fn node_proposal_id(internal_handle: &NodeHandle, view: &tenderlink::EngineView, height: u64, round: u32) -> Option<tenderlink::ValueId> {
     if !node_proposes(internal_handle, view, height, round) {
         return None;
     }
@@ -2716,14 +2717,14 @@ fn bft_engine_running() -> bool {
 /// height, waits for it to start; the bound is for a node that never starts it, which the
 /// instruction then reports. Below the activation height BFT is not due, so nothing waits: a wait
 /// there would only let the clock driver move the clock for the instruction.
-async fn bft_await_start(internal_handle: &TFLServiceHandle) {
+async fn bft_await_start(internal_handle: &NodeHandle) {
     let Some(activation_height) = internal_handle.params.bootstrap.activation_height() else {
         return;
     };
     if bft_engine_running() {
         return;
     }
-    let tip = tokio::time::timeout(NODE_ANSWER_WAIT, (internal_handle.call.state)(StateRequest::Tip)).await;
+    let tip = tokio::time::timeout(NODE_ANSWER_WAIT, internal_handle.call.state(StateRequest::Tip)).await;
     if !matches!(tip, Ok(Ok(StateResponse::Tip(Some((height, _))))) if height.0 >= activation_height) {
         return;
     }
@@ -2960,13 +2961,13 @@ async fn drive_clock() {
 /// So a tip the instruction moved is shown to it as the instruction ends. This does not settle the
 /// sync loop first: a commit that trails the instruction's verdict is shown with the next one, and
 /// settling here cost two-thirds more time per input with no difference measured.
-async fn mempool_follow_tip(internal_handle: &TFLServiceHandle, last: &mut Option<zebra_chain::block::Hash>) {
+async fn mempool_follow_tip(internal_handle: &NodeHandle, last: &mut Option<zebra_chain::block::Hash>) {
     use std::sync::atomic::Ordering;
     if TEST_MEMPOOL_LAG.load(Ordering::Acquire) > 0 {
         TEST_MEMPOOL_LAG.fetch_sub(1, Ordering::AcqRel);
         return;
     }
-    let tip = match tokio::time::timeout(NODE_ANSWER_WAIT, (internal_handle.call.state)(StateRequest::Tip)).await {
+    let tip = match tokio::time::timeout(NODE_ANSWER_WAIT, internal_handle.call.state(StateRequest::Tip)).await {
         Ok(Ok(StateResponse::Tip(Some((_, hash))))) => hash,
         _ => return,
     };
@@ -2974,7 +2975,7 @@ async fn mempool_follow_tip(internal_handle: &TFLServiceHandle, last: &mut Optio
         *last = Some(tip);
         let _ = tokio::time::timeout(
             NODE_ANSWER_WAIT,
-            (internal_handle.call.mempool)(zebra_node_services::mempool::Request::TransactionIds),
+            internal_handle.call.mempool(zebra_node_services::mempool::Request::TransactionIds),
         )
         .await;
     }
@@ -3168,7 +3169,7 @@ async fn deliver_stp_packet(stp: &mut HarnessStpPeer, packet: Vec<u8>) -> (bool,
 /// A kill is a rejection: the node refused the peer, and the block with it. `Err` is a delivery
 /// that never reached a verdict.
 async fn serve_block(
-    internal_handle: &TFLServiceHandle,
+    internal_handle: &NodeHandle,
     stp: &mut HarnessStpPeer,
     wire_block: &[u8],
     claim: Option<StpClaim>,
@@ -3199,7 +3200,7 @@ async fn serve_block(
 
     let already_known = match tokio::time::timeout(
         NODE_ANSWER_WAIT,
-        (internal_handle.call.state)(StateRequest::KnownBlock(hash)),
+        internal_handle.call.state(StateRequest::KnownBlock(hash)),
     )
     .await
     {
@@ -3268,12 +3269,12 @@ async fn serve_block(
                 {
                     continue;
                 }
-                let finalized = (internal_handle.call.read_state)(zebra_state::ReadRequest::FinalizedTip).await;
+                let finalized = internal_handle.call.read_state(zebra_state::ReadRequest::FinalizedTip).await;
                 let finalized_height = match finalized {
                     Ok(zebra_state::ReadResponse::Tip(Some((finalized_height, _)))) => finalized_height.0,
                     _ => 0,
                 };
-                let tip = (internal_handle.call.state)(StateRequest::Tip).await;
+                let tip = internal_handle.call.state(StateRequest::Tip).await;
                 let window_start = match tip {
                     Ok(StateResponse::Tip(Some((tip_height, _)))) => {
                         tip_height.0.saturating_sub(zebra_state::new_network::NEAR_TIP_CHAIN_LEN - 1)
@@ -3314,7 +3315,7 @@ const TX_RELIST_EVERY: Duration = Duration::from_secs(30);
 /// not while the peers that told it their tips put it more than a few blocks behind; so a peer that
 /// said nothing of its tip left the node behind whenever another peer claimed a higher one. The
 /// node judges relay once a tick, so the listing goes once the tick after the STATUS is done.
-async fn serve_tx(internal_handle: &TFLServiceHandle, stp: &mut HarnessStpPeer, wire_tx: &[u8]) -> (bool, String) {
+async fn serve_tx(internal_handle: &NodeHandle, stp: &mut HarnessStpPeer, wire_tx: &[u8]) -> (bool, String) {
     use zebra_chain::transaction::UnminedTxId;
     use zebra_state::new_network::tx_relay::{parse_tx_req, tx_packets, tx_status_packet};
     use zebra_state::new_network::{status_packet, NearTipChains, ShadowBlock, SyntheticPeerEvent};
@@ -3328,10 +3329,10 @@ async fn serve_tx(internal_handle: &TFLServiceHandle, stp: &mut HarnessStpPeer, 
         return (false, format!("peer {index} was already killed: {reason}"));
     }
     if let Ok(Ok(StateResponse::Tip(Some((height, hash))))) =
-        tokio::time::timeout(NODE_ANSWER_WAIT, (internal_handle.call.state)(StateRequest::Tip)).await
+        tokio::time::timeout(NODE_ANSWER_WAIT, internal_handle.call.state(StateRequest::Tip)).await
     {
         if let Ok(Ok(StateResponse::Block(Some(block)))) =
-            tokio::time::timeout(NODE_ANSWER_WAIT, (internal_handle.call.state)(StateRequest::Block(hash.into()))).await
+            tokio::time::timeout(NODE_ANSWER_WAIT, internal_handle.call.state(StateRequest::Block(hash.into()))).await
         {
             let mut chains = NearTipChains::default();
             chains.push_chain_unchecked(vec![ShadowBlock { this_hash: hash, parent_hash: block.header.previous_block_hash, this_height: height.0 }]);
@@ -3406,13 +3407,13 @@ fn synthetic_peer(index: u64) -> std::net::SocketAddr {
 
 /// Submits `transaction` locally, as the wallet and RPC do, and returns the mempool's verdict:
 /// accepted, or rejected with its reason.
-async fn submit_tx(internal_handle: &TFLServiceHandle, transaction: Transaction) -> (bool, String) {
+async fn submit_tx(internal_handle: &NodeHandle, transaction: Transaction) -> (bool, String) {
     use zebra_node_services::mempool::{Gossip, Request, Response, Verdict};
 
     let txid = transaction.hash();
     let queued = tokio::time::timeout(
         NODE_ANSWER_WAIT,
-        (internal_handle.call.mempool)(Request::Queue(vec![Gossip::Tx(transaction.into())])),
+        internal_handle.call.mempool(Request::Queue(vec![Gossip::Tx(transaction.into())])),
     )
     .await;
     let verdict = match queued {
@@ -3443,7 +3444,7 @@ enum MempoolExpect {
 /// Peer-sent transactions are downloaded and verified asynchronously, so a single read would race
 /// the verification.
 async fn await_mempool(
-    internal_handle: &TFLServiceHandle,
+    internal_handle: &NodeHandle,
     transaction: &Transaction,
     expect: MempoolExpect,
 ) -> (bool, String) {
@@ -3487,13 +3488,13 @@ async fn await_mempool(
 }
 
 /// Whether `transaction` is resident in the mempool, rejected by it, and mined on the best chain.
-async fn mempool_tx_state(internal_handle: &TFLServiceHandle, transaction: &Transaction) -> Result<(bool, bool, bool), String> {
+async fn mempool_tx_state(internal_handle: &NodeHandle, transaction: &Transaction) -> Result<(bool, bool, bool), String> {
     use zebra_node_services::mempool::{Request, Response};
 
     let id = UnminedTxId::from(transaction);
     let txid = transaction.hash();
     let ask = |request: Request| {
-        tokio::time::timeout(NODE_ANSWER_WAIT, (internal_handle.call.mempool)(request))
+        tokio::time::timeout(NODE_ANSWER_WAIT, internal_handle.call.mempool(request))
     };
     let resident = match ask(Request::TransactionIds).await {
         Ok(Ok(Response::TransactionIds(ids))) => ids.contains(&id),
@@ -3505,7 +3506,7 @@ async fn mempool_tx_state(internal_handle: &TFLServiceHandle, transaction: &Tran
     };
     // The mempool files a mined transaction under its rejected ids too (as Mined), and does not
     // say which reason applies, so the best chain decides: mined is not rejected.
-    let mined = match tokio::time::timeout(NODE_ANSWER_WAIT, (internal_handle.call.state)(StateRequest::Transaction(txid))).await {
+    let mined = match tokio::time::timeout(NODE_ANSWER_WAIT, internal_handle.call.state(StateRequest::Transaction(txid))).await {
         Ok(Ok(StateResponse::Transaction(found))) => found.is_some(),
         other => return Err(format!("mempool {txid}: the mined transaction request answered {other:?}")),
     };
@@ -3547,7 +3548,7 @@ async fn await_stp_tx_outcome(stp: &mut HarnessStpPeer, transaction: &Transactio
 /// Waits, within a bound, for the mempool's verdict on a transaction that reached it from a peer:
 /// accepted once it is resident or mined, rejected once it is in the rejected set. Peer-sent
 /// transactions are downloaded and verified asynchronously, so the delivery alone says nothing.
-async fn await_tx_verdict(internal_handle: &TFLServiceHandle, transaction: &Transaction, label: &str) -> (bool, String) {
+async fn await_tx_verdict(internal_handle: &NodeHandle, transaction: &Transaction, label: &str) -> (bool, String) {
     use zebra_node_services::mempool::{Request, Response};
     let id = UnminedTxId::from(transaction);
     let deadline = tokio::time::Instant::now() + NODE_ANSWER_WAIT;
@@ -3560,7 +3561,7 @@ async fn await_tx_verdict(internal_handle: &TFLServiceHandle, transaction: &Tran
             // The mempool takes a finished transaction out of flight and stores or rejects it in
             // one step, so one in none of the four states was refused when it was queued.
             Ok(_) => {
-                let in_flight = tokio::time::timeout(NODE_ANSWER_WAIT, (internal_handle.call.mempool)(Request::InFlightTransactionIds)).await;
+                let in_flight = tokio::time::timeout(NODE_ANSWER_WAIT, internal_handle.call.mempool(Request::InFlightTransactionIds)).await;
                 match in_flight {
                     Ok(Ok(Response::TransactionIds(ids))) if !ids.contains(&id) => {
                         // The states were read before the in-flight ids, so it may have finished
@@ -3585,7 +3586,7 @@ async fn await_tx_verdict(internal_handle: &TFLServiceHandle, transaction: &Tran
     }
 }
 
-pub async fn read_instrs(internal_handle: TFLServiceHandle, bytes: &[u8], instrs: &[TFInstr], options: ReadOptions) {
+pub async fn read_instrs(internal_handle: NodeHandle, bytes: &[u8], instrs: &[TFInstr], options: ReadOptions) {
     // A failed deserialize is a hard error for a normal test but an expected input rejection
     // for the fuzzer; `uhh_option` decides which via TEST_ON_FAIL (PANIC vs recover).
     let on_fail = *TEST_ON_FAIL.lock().unwrap();
@@ -3713,7 +3714,7 @@ pub async fn read_instrs(internal_handle: TFLServiceHandle, bytes: &[u8], instrs
             *TEST_PREV_OUTCOME.lock().unwrap() = outcome.clone();
             let failed = TEST_FAILED_INSTR_IDXS.lock().unwrap().len() > failed_before;
             let test = *TEST_NAME.lock().unwrap();
-            crate::test_timing::record_instr(
+            record_instr(
                 test,
                 instr_i,
                 TFInstr::str_from_kind(instrs[instr_i].kind),
@@ -3868,7 +3869,7 @@ fn resume_life() {
     *TEST_INSTR_C.lock().unwrap() = carry.next_instr;
 }
 
-pub(crate) async fn instr_reader(internal_handle: TFLServiceHandle) {
+pub(crate) async fn instr_reader(internal_handle: NodeHandle) {
     use zebra_chain::serialization::{ZcashDeserialize, ZcashSerialize};
     let call = internal_handle.call.clone();
     println!("waiting for tip before starting the test...");
@@ -3876,7 +3877,7 @@ pub(crate) async fn instr_reader(internal_handle: TFLServiceHandle) {
     loop {
         // A node on stored state, as after a RESTART, has a tip before its sync thread takes
         // anything, so both are waited for.
-        let tip = matches!((call.state)(StateRequest::Tip).await, Ok(StateResponse::Tip(Some(_))));
+        let tip = matches!(call.state(StateRequest::Tip).await, Ok(StateResponse::Tip(Some(_))));
         if tip && zebra_state::new_network::sync_thread_open() {
             break;
         } else {
@@ -3911,7 +3912,7 @@ pub(crate) async fn instr_reader(internal_handle: TFLServiceHandle) {
     resume_life();
 
     let params = internal_handle.params;
-    let options = *crate::TEST_READ_OPTIONS.lock().unwrap();
+    let options = *TEST_READ_OPTIONS.lock().unwrap();
     tokio::spawn(drive_clock());
     read_instrs(internal_handle, &bytes, &tf.instrs, options).await;
 
@@ -3926,7 +3927,7 @@ pub(crate) async fn instr_reader(internal_handle: TFLServiceHandle) {
 
     // Before the asserts, so a failing test still gets its timing row.
     let passed = failed_instrs.is_empty() && completed_instrs == tf.instrs.len();
-    crate::test_timing::record_test_end(test, &params, passed);
+    record_test_end(test, &params, passed);
 
     assert_eq!(completed_instrs, tf.instrs.len(), "didn't complete test {test}");
     // The (instruction index, message) pairs make a red test self-describing.

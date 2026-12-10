@@ -1004,8 +1004,8 @@ where
     let mempool = MockService::build().for_prop_tests();
     let crosslink = MockService::build().for_prop_tests();
     // let typed_crosslink: MockService<
-    //     zebra_crosslink::service::TFLServiceRequest,
-    //     zebra_crosslink::service::TFLServiceResponse,
+    //     zebra_state::crosslink::TFLServiceRequest,
+    //     zebra_state::crosslink::TFLServiceResponse,
     //     _
     // > = crosslink;
     let state = MockService::build().for_prop_tests();

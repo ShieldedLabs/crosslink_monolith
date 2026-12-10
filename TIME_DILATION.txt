@@ -167,7 +167,7 @@ deserializing, before the node's shortened calendar is available:
     staking_day_window = 48
     staking_action_delay = 49
 
-    [[crosslink.slashforks]]
+    [[state.slashforks]]
     pow_activation_height  = 20736
     bft_certificate_height = 30
     terminated_finalizers  = ["12db8198060e969700d35e6a7bfacfb76cab2e5fe1423245241d799bd1f85221"]

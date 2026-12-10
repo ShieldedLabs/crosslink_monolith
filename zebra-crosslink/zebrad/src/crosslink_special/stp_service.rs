@@ -4,17 +4,19 @@
 //! Chain data for wallets stays on lightwalletd gRPC; this endpoint only tells a wallet where
 //! and how to reach that (port, TLS certificate to pin) and carries what gRPC has no call for.
 //!
-//! - Identity: the node's STP keypair comes from seed text (`crosslink.stp_seed`, else a
+//! - Identity: the node's STP keypair comes from seed text (`stp.seed`, else a
 //!   random seed persisted in the state directory, see [load_or_create_seed]), hashed to the
 //!   32-byte STP seed by [seed_from_text]. The resulting STP address is printed at startup.
 //! - Viewing (`Hello`, `Discover`, `Viz`) is open to any STP peer. `Control` is only for
-//!   peers whose static public key is in `crosslink.stp_control_keys`; the key is the one
+//!   peers whose static public key is in `stp.control_keys`; the key is the one
 //!   the Noise IK handshake proved (`Event::Connected { address.key }`, set from the
 //!   initiator's static key, shielded_transport_pigeon-6.0.0 src/stp.rs:8527, 8687, 4949).
 //! - STP messages are unordered and best-effort: a client resends a request that got no
 //!   answer, with the same id. Requests of one peer are handled in arrival order by that
 //!   peer's task, and control answers are cached by id, so a resent control call is answered
 //!   from the cache and never runs twice.
+
+use super::*;
 
 use std::collections::{HashMap, VecDeque};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -36,8 +38,6 @@ use shielded_transport_pigeon::stp::{
 use tokio::sync::mpsc;
 use tracing::{error, info, warn};
 
-use crate::viz2::VizResponder;
-use crate::TFLServiceHandle;
 
 /// The blake3 `derive_key` context that turns the seed text into the 32-byte STP seed.
 pub const SEED_HASH_CONTEXT: &str = "crosslink zebrad STP identity seed v1";
@@ -50,6 +50,24 @@ const CONTROL_CACHE_LEN: usize = 64;
 
 /// Replies waiting for room in STP's send queue, per service; the oldest go first when full.
 const MAX_PENDING_SENDS: usize = 1024;
+
+/// The `[stp]` section: the node's STP endpoint for wallets (discovery of the gRPC server,
+/// the visualizer feed and control calls).
+#[derive(Clone, Debug, Default, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct StpConfig {
+    /// The address and UDP port of the endpoint. Unset: loopback (or every interface with
+    /// `lightwalletd.public`) on the P2P port + 10002.
+    pub listen_addr: Option<std::net::SocketAddr>,
+    /// Seed text of the node's STP identity (any text; hashed with blake3 `derive_key`,
+    /// context "crosslink zebrad STP identity seed v1"). Unset: a random seed is generated
+    /// once and kept in the state directory as `crosslink_stp_seed.txt`.
+    pub seed: Option<zebra_state::RedactedString>,
+    /// Wallets allowed to make control calls (pause BFT, mining, load a test, export the
+    /// chain, finalizer signatures): each an STP address, or its base64 public key, or that key
+    /// as hex. Any STP peer may discover and view.
+    pub control_keys: Vec<String>,
+}
 
 /// Hashes the configured seed text to the STP identity seed:
 /// `blake3::derive_key(SEED_HASH_CONTEXT, text.trim().as_bytes())`.
@@ -105,7 +123,7 @@ pub fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     file.sync_all()
 }
 
-/// Reads one `stp_control_keys` entry: a client's whole STP address
+/// Reads one `stp.control_keys` entry: a client's whole STP address
 /// (`[ip]:port:<b64 magic1>:<b64 key>`), its base64 public key alone (the last field of the
 /// address), or the key as 64 hex characters.
 pub fn parse_client_key(text: &str) -> Result<Vec<u8>, String> {
@@ -172,7 +190,7 @@ impl StpService {
 
 /// Starts the endpoint on `setup.listen`: a thread runs STP's pump, another its endpoint, and
 /// each connected peer gets a task on the current tokio runtime.
-pub fn spawn(handle: TFLServiceHandle, setup: StpSetup) -> std::io::Result<StpService> {
+pub fn spawn(handle: NodeHandle, setup: StpSetup) -> std::io::Result<StpService> {
     let address = stp_address(setup.listen, &setup.keypair);
     // STP 6.0 binds one address only on Linux (elsewhere new_pump_with_options panics
     // "binding a specific address ... is only supported on Linux"); other systems listen on
@@ -278,7 +296,7 @@ pub fn spawn(handle: TFLServiceHandle, setup: StpSetup) -> std::io::Result<StpSe
 }
 
 struct Shared {
-    handle: TFLServiceHandle,
+    handle: NodeHandle,
     control_keys: Vec<Vec<u8>>,
     discovery: Discovery,
     finalizer_key: Option<ed25519_zebra::SigningKey>,
@@ -378,7 +396,7 @@ async fn control(shared: &Shared, cmd: ControlCmd) -> ControlResult {
             ControlResult::Done
         }
         ControlCmd::LoadTestFormat(bytes) => {
-            match crate::viz2::load_test_format(shared.handle.clone(), bytes) {
+            match load_test_format(shared.handle.clone(), bytes) {
                 Ok(()) => ControlResult::Done,
                 Err(err) => ControlResult::Failed(err),
             }
@@ -386,10 +404,10 @@ async fn control(shared: &Shared, cmd: ControlCmd) -> ControlResult {
         ControlCmd::ExportChainPrefix => {
             let call = shared.handle.call.clone();
             let params = shared.handle.params;
-            match (call.read_state)(zebra_state::ReadRequest::CrosslinkChainPrefix(None)).await {
+            match call.read_state(zebra_state::ReadRequest::CrosslinkChainPrefix(None)).await {
                 Ok(zebra_state::ReadResponse::CrosslinkChainPrefix(Ok(prefix))) => {
                     let bytes = tokio::task::spawn_blocking(move || {
-                        crate::chain_prefix::prefix_tf(&params, &prefix, zebra_state::BftCutoff::Supported)
+                        prefix_tf(&params, &prefix, zebra_state::BftCutoff::Supported)
                             .write_to_bytes()
                     })
                     .await;

@@ -50,11 +50,6 @@ pub struct EntryPoint {
                 then exit"
     )]
     fixup_db_stake: bool,
-
-    /// Accepted and ignored: zebrad has no window any more (the wallet app shows the
-    /// visualizer). Kept so existing scripts that pass it still work.
-    #[clap(long, global = true, hide = true)]
-    pub headless: bool,
 }
 
 impl EntryPoint {

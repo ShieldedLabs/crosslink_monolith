@@ -158,6 +158,10 @@ zebra-checkpoints = [
 # The gRPC tests also need an installed lightwalletd binary
 lightwalletd-grpc-tests = ["tonic-prost-build"]
 
+# The `total_issuance_from_key` RPC (Andrew's payouts scan). Links the wallet crate's
+# scanner; a build without it answers that RPC with an error.
+issuance-scan = ["dep:wallet"]
+
 # tokio-console support
 #
 # To activate this feature, run:
@@ -197,9 +201,28 @@ zebra-state = { path = "../zebra-state", version = "12.0.1" }
 zebra-script = { path = "../zebra-script", version = "10.1.2" }
 zebra-debug-time = { workspace = true, features = ["timers"] }
 zcash_script = { workspace = true }
-zebra-crosslink = { path = "../zebra-crosslink", version = "1.0.0-beta.46" }
 # The finalizer key derivation (zcash_primitives::bft).
 zcash_primitives = { workspace = true }
+# The default miner address (a P2PKH key derived from the node seed).
+zcash_keys = { workspace = true }
+zcash_protocol = { workspace = true }
+zcash_transparent = { workspace = true, features = ["transparent-inputs"] }
+zip32 = { workspace = true }
+bip39 = "2.2.0"
+
+# The Crosslink test harness and STP endpoint (src/crosslink_special).
+tenderlink = { workspace = true }
+crosslink-link = { path = "../../crosslink-link" }
+shielded_transport_pigeon = "6.0"
+ed25519-zebra = { workspace = true }
+blake3 = "1.8.2"
+zerocopy = "=0.8.31"
+zerocopy-derive = "=0.8.31"
+static_assertions = { workspace = true }
+async-trait = "0.1"
+
+# feature issuance-scan only: the wallet scanner behind the TotalIssuanceFromKey RPC.
+wallet = { path = "../../wallet", optional = true }
 
 # Vendored, statically-linked HTTP/2 C library for the handmade lightwallet_server gRPC server
 libnghttp2-sys = "=0.1.13"
@@ -367,7 +390,9 @@ ripemd = { workspace = true }
 
 # test feature lightwalletd-grpc-tests
 prost = { workspace = true }
-tonic = { workspace = true, features = ["tls-ring"] }
+tonic = { workspace = true, features = ["transport", "tls-ring"] }
+# examples/stp_probe.rs: the gRPC call over TLS pinned from STP discovery.
+zcash_client_backend = { path = "../../librustzcash/zcash_client_backend", features = ["lightwalletd-tonic"] }
 tonic-prost = { workspace = true }
 
 proptest = { workspace = true }

@@ -21,7 +21,7 @@ use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 
 /// The TLS server name of the node's self-signed certificate.
-pub use zebra_crosslink::crosslink_link::DEFAULT_TLS_SERVER_NAME;
+pub use crosslink_link::DEFAULT_TLS_SERVER_NAME;
 
 /// The directory in the state directory holding the self-signed certificate and its key.
 pub const SELF_SIGNED_DIR: &str = "lightwallet_server_tls";
@@ -53,7 +53,7 @@ pub fn self_signed(state_dir: &Path) -> Result<GrpcTls, String> {
         let key = rcgen::KeyPair::generate().map_err(|e| format!("self-signed certificate key: {e}"))?;
         let cert = params.self_signed(&key).map_err(|e| format!("self-signed certificate: {e}"))?;
         std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-        zebra_crosslink::stp_service::write_private(&key_path, key.serialize_pem().as_bytes())
+        crate::crosslink_special::write_private(&key_path, key.serialize_pem().as_bytes())
             .map_err(|e| format!("{}: {e}", key_path.display()))?;
         std::fs::write(&cert_path, cert.pem()).map_err(|e| format!("{}: {e}", cert_path.display()))?;
         tracing::info!("lightwallet_server: generated a self-signed TLS certificate for {DEFAULT_TLS_SERVER_NAME} in {}",
@@ -94,13 +94,12 @@ pub fn configured(
         (None, None) => self_signed(state_dir),
         (Some(cert), Some(key)) => {
             let name = server_name.ok_or(
-                "crosslink.lightwallet_server_tls_cert_file needs crosslink.lightwallet_server_tls_server_name: \
+                "lightwalletd.tls_cert_file needs lightwalletd.tls_server_name: \
                  the DNS name the certificate is for, which wallets check it against",
             )?;
             from_files(cert, key, name)
         }
-        _ => Err("set both crosslink.lightwallet_server_tls_cert_file and \
-                  crosslink.lightwallet_server_tls_key_file, or neither"
+        _ => Err("set both lightwalletd.tls_cert_file and lightwalletd.tls_key_file, or neither"
             .to_owned()),
     }
 }
