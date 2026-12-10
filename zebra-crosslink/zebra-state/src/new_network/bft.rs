@@ -660,6 +660,7 @@ pub(super) fn tfc_from_canonical_bytes(bytes: &[u8]) -> Option<TFC> {
 /// Everything BFT needs from outside the state: the node's finalizer identity, where it listens,
 /// and who to connect to. The decided chain is persisted in the finalized database.
 pub struct BftLaunch {
+    pub max_bft_addresses: usize,
     pub signing_key: ed25519_zebra::SigningKey,
     /// `ip:port`. Once `network` is set, tenderlink speaks with the node's key on the node's
     /// port, and this matters only in that it must parse: tenderlink uses its endpoint's port
@@ -3296,6 +3297,7 @@ impl BftRunner {
             Some(endpoint),
             roster,
             self.params.active_roster_max_n,
+            launch.max_bft_addresses,
             finalizer_peer_addresses,
             None,
             tenderlink::ClosureToProposeNewBlock(Arc::new(move || {

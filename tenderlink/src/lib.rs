@@ -2282,7 +2282,7 @@ async fn instance(
     let roster2 = roster.clone();
     let pub_key = PubKeyID(VerificationKeyBytes::from(&my_root_private_key.clone()).into());
 
-    entry_point(my_root_private_key, None, my_stp_keypair, my_endpoint, roster, zcash_primitives::bft::PROTOTYPE_PARAMETERS.active_roster_max_n, finalizer_peer_addresses, maybe_seed,
+    entry_point(my_root_private_key, None, my_stp_keypair, my_endpoint, roster, zcash_primitives::bft::PROTOTYPE_PARAMETERS.active_roster_max_n, DEFAULT_MAX_BFT_ADDRESSES, finalizer_peer_addresses, maybe_seed,
         ClosureToProposeNewBlock(Arc::new(move || {
             let block_rng = Arc::clone(&block_rng);
             Box::pin(async move {
@@ -2376,16 +2376,25 @@ pub fn addr_string_to_stuff(addr: &str) -> (IdentityKeyPair, STPAddress) {
 
 
 // Stopgap budget counted in distinct STP endpoints, shared across all identities.
-const MAX_BFT_ADDRESSES: usize = 1024;
+pub const DEFAULT_MAX_BFT_ADDRESSES: usize = 4096;
 
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Clone)]
 pub struct BftAddressMap {
+    max_addresses: usize,
     pub by_key:  HashMap<PubKeyID, HashMap<STPAddress, Option<PeerAttestation>>>,
     pub by_addr: HashMap<STPAddress, PubKeyID>,
     pub last_packet_utcs: HashMap<PubKeyID, i64>,
 }
+impl Default for BftAddressMap {
+    fn default() -> Self { Self::with_limit(DEFAULT_MAX_BFT_ADDRESSES) }
+}
 impl BftAddressMap {
     pub fn new() -> Self { Self::default() }
+
+    fn with_limit(max_addresses: usize) -> Self {
+        Self { max_addresses, by_key: HashMap::new(), by_addr: HashMap::new(), last_packet_utcs: HashMap::new() }
+    }
+
     fn remove_route(&mut self, key: PubKeyID, addr: &STPAddress) {
         self.by_addr.remove(addr);
         let routes = self.by_key.get_mut(&key).expect("reverse index has a forward route");
@@ -2404,7 +2413,7 @@ impl BftAddressMap {
                 }
                 self.remove_route(owner, addr);
             }
-        } else if self.by_addr.len() >= MAX_BFT_ADDRESSES {
+        } else if self.by_addr.len() >= self.max_addresses {
             // Spend eviction work only on the first route for a roster identity.
             if self.by_key.contains_key(key) || !roster.contains(key) {
                 return;
@@ -2450,27 +2459,32 @@ fn full_address_map_prioritizes_roster_coverage() {
         magic1: CRYPTO_MAGIC,
         key: vec![0; 32],
     };
-    let mut map = BftAddressMap::new();
-    for port in 0..MAX_BFT_ADDRESSES {
+    let mut disabled = BftAddressMap::with_limit(0);
+    disabled.insert(&roster, &voter, &endpoint(0), None);
+    assert!(disabled.by_addr.is_empty() && disabled.by_key.is_empty());
+
+    let limit = 4;
+    let mut map = BftAddressMap::with_limit(limit);
+    for port in 0..limit {
         map.insert(&roster, &voter, &endpoint(port), None);
     }
-    let extra = endpoint(MAX_BFT_ADDRESSES);
+    let extra = endpoint(limit);
     map.insert(&roster, &ordinary, &extra, None);
     assert!(map.get_key(&extra).is_none());
     map.insert(&roster, &reserve, &extra, None);
     assert_eq!(map.get_key(&extra), Some(&reserve));
-    assert_eq!(map.get_addrs(&voter).count(), MAX_BFT_ADDRESSES - 1);
+    assert_eq!(map.get_addrs(&voter).count(), limit - 1);
     map.insert(&roster, &ordinary, &extra, None);
     assert_eq!(map.get_key(&extra), Some(&reserve));
 
     // Once the host drops the reserve, a newly rostered identity gets its slot.
     let rotated = HashSet::from([voter, ordinary]);
     map.last_packet_utcs.insert(reserve, 1);
-    map.insert(&rotated, &ordinary, &endpoint(MAX_BFT_ADDRESSES + 1), None);
+    map.insert(&rotated, &ordinary, &endpoint(limit + 1), None);
     assert!(!map.contains_key(&reserve));
     assert!(!map.last_packet_utcs.contains_key(&reserve));
     assert!(map.get_key(&extra).is_none());
-    assert_eq!(map.by_addr.len(), MAX_BFT_ADDRESSES);
+    assert_eq!(map.by_addr.len(), limit);
     for (key, routes) in &map.by_key {
         for addr in routes.keys() {
             assert_eq!(map.get_key(addr), Some(key));
@@ -3568,6 +3582,7 @@ pub async fn entry_point(my_root_private_key: SigningKey,
                          roster: Vec<SortedRosterMember>,
                          // The network's roster cap: only the first this-many members vote.
                          active_roster_max_n: usize,
+                         max_bft_addresses: usize,
                          finalizer_peer_addresses: Vec<FinalizerPeerAddress>,
                          maybe_seed: Option<u128>,
                          propose_closure: ClosureToProposeNewBlock,
@@ -3624,7 +3639,7 @@ pub async fn entry_point(my_root_private_key: SigningKey,
     let mut peers = HashMap::<ConnectionKey, Peer>::new();
     let mut synthetic_bft_peers: Vec<SyntheticBftPeerLink> = Vec::new();
     let mut roster_keys: HashSet<_> = roster.iter().map(|m| m.pub_key).collect();
-    let mut bft_address_map = BftAddressMap::new();
+    let mut bft_address_map = BftAddressMap::with_limit(max_bft_addresses);
 
     for FinalizerPeerAddress { bft_pk, address } in &finalizer_peer_addresses {
         bft_address_map.insert(&roster_keys, bft_pk, address, None);
