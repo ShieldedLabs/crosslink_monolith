@@ -79,6 +79,11 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 
 ### Fixed
 
+- Tenderlink signs nothing below the highest height in its WAL at a height it holds no record of.
+  The WAL keeps only its last 64 heights, so a node resumed with its key and WAL while its chain
+  is behind, as `import-chain --keep-identity` leaves it, could otherwise sign again at a height
+  its key signed long ago. It follows the others there until it passes that height.
+
 - `export-chain` recovers the valid round of a re-proposed TFC signed before BFT applied the
   slashfork schedule, and writes a TFC whose round it cannot recover with its certificate only,
   which `import-chain` admits on a verified quorum with its round's proposer in the active

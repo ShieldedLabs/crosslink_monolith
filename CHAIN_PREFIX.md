@@ -144,7 +144,10 @@ configured node first. A seed still in the legacy place inside the state must be
 The key's signing history comes with it. The import reads the configured node's tenderlink WAL,
 the record of every height and round its key signed, and the rebuilt node writes it into its
 own state before tenderlink starts. So the rebuilt node never signs a height and round its key
-already signed with another value, which a finalizer can be slashed for. A configured node last
+already signed with another value, which a finalizer can be slashed for. The WAL keeps only its
+last 64 heights, and an import starts tenderlink far below them, so tenderlink also signs nothing
+below the highest height in its WAL at a height it holds no record of. It follows the others
+there, and fetches the decided TFCs up to that height from any peer that holds them. A configured node last
 run by a release of the previous major format is read where its database lies, without moving
 it. `--keep-identity` refuses if the WAL cannot be read, including when the configured node has
 no state at all: with no WAL, what its key signed is unknown.

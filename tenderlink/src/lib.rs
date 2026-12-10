@@ -257,6 +257,13 @@ impl std::fmt::Debug for ClosureToReadDecidedTip {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("ClosureToReadDecidedTip(..)") }
 }
 
+/// One WAL per signing key: every signature the key has made is in this node's WAL, up to what
+/// the WAL prunes. The node relies on it never to sign a height twice: it resumes each height it
+/// holds a record of, and signs nothing below the highest height it holds a record of where it
+/// holds none. A key that signs from another machine, or from another WAL, defeats every local
+/// rule; run each finalizer key in one place.
+pub(crate) const ASSUME_ONE_WAL_PER_KEY: () = ();
+
 /// Store this node's WAL record for a BFT height (`Wal::encode`), replacing the one stored for
 /// that height before, and answer `true` once it would survive a crash. The engine sends nothing
 /// it signed until the record holding it is stored, and signs nothing more while this answers
@@ -965,6 +972,12 @@ pub struct TMState {
     wal_ahead: Vec<Wal>,
     /// The heights, from the current one up, whose stored record cannot be read.
     wal_unreadable: Vec<BftHeight64>,
+    /// The highest height of any WAL record this node was started with, readable or not: its key
+    /// has signed there. Below it, at a height it holds no readable record of, the node signs
+    /// nothing ([ASSUME_ONE_WAL_PER_KEY]).
+    wal_highest: Option<BftHeight64>,
+    /// The heights, from the current one up, whose stored record was read at start.
+    wal_held: Vec<BftHeight64>,
 
     pub rounds_data: Vec<RoundData>,
 
@@ -1019,6 +1032,8 @@ impl TMState {
             own_msgs: Vec::new(),
             wal_ahead: Vec::new(),
             wal_unreadable: Vec::new(),
+            wal_highest: None,
+            wal_held: Vec::new(),
 
             rounds_data: Vec::new(),
             recent_commit_round_cache: Vec::new(),
@@ -1080,6 +1095,13 @@ impl TMState {
 
     async fn write_wal(&mut self, roster: &[SortedRosterMember]) -> bool {
         if self.wal_unreadable.contains(&self.height) { return false; }
+        // Below the highest height its key signed at, a height with no record is one it may have
+        // signed at and pruned, or never reached; either way it cannot know what it signed, so it
+        // signs nothing there and follows the others.
+        let () = ASSUME_ONE_WAL_PER_KEY;
+        if self.wal_highest.is_some_and(|highest| self.height <= highest) && !self.wal_held.contains(&self.height) {
+            return false;
+        }
         let stored = (self.write_wal_closure.0)(self.height, self.wal_record().encode()).await;
         if !stored {
             eprintln!("{} {ANSI_RED}BFT ERROR{ANSI_RST}: could not store this node's WAL record; signing nothing until it can", self.ctx_str(roster));
@@ -1158,6 +1180,7 @@ impl TMState {
     fn take_wal_for_height(&mut self, roster: &[SortedRosterMember]) -> u32 {
         self.wal_ahead.retain(|wal| wal.height >= self.height);
         self.wal_unreadable.retain(|&height| height >= self.height);
+        self.wal_held.retain(|&height| height >= self.height);
         match self.wal_ahead.iter().position(|wal| wal.height == self.height) {
             Some(i) => { let wal = self.wal_ahead.remove(i); self.apply_wal(roster, wal) }
             None => 0,
@@ -1171,10 +1194,18 @@ impl TMState {
     pub async fn start(&mut self, roster: &[SortedRosterMember], decided_rounds: Vec<RoundData>, wal_records: &[(BftHeight64, Vec<u8>)], now: Instant) {
         self.height = startup_height(&decided_rounds);
         self.ingest_decided_rounds(decided_rounds);
+        self.wal_highest = wal_records.iter().map(|(height, _)| *height).max();
+        if let Some(highest) = self.wal_highest.filter(|&highest| highest > self.height) {
+            eprintln!("{} BFT: this node's WAL reaches BFT height {highest}, above the height it starts at; it signs nothing below that at a height it holds no record of",
+                self.ctx_str(roster));
+        }
         for (height, record) in wal_records {
             if *height < self.height { continue; }
             match Wal::decode(record) {
-                Some(wal) if wal.height == *height => self.wal_ahead.push(wal),
+                Some(wal) if wal.height == *height => {
+                    self.wal_held.push(*height);
+                    self.wal_ahead.push(wal);
+                }
                 _ => {
                     eprintln!("{} {ANSI_RED}BFT ERROR{ANSI_RST}: the stored WAL record of {} bytes for height {height} cannot be read; this node signs nothing at that height",
                         self.ctx_str(roster), record.len());
@@ -7884,6 +7915,39 @@ mod tests {
                     cov.lost_decisions > 0 && cov.late_rounds > 0 && cov.failed_writes > 0 && cov.votes_checked > 0 && wal_features,
                 "a feature went unexercised: {cov:?}");
         }
+    }
+
+    /// A node started below the highest height its WAL holds a record of, as one rebuilt from a
+    /// chain prefix with its key kept is, signs nothing at a lower height it holds no record of:
+    /// its key may have signed there, and the record been pruned (ASSUME_ONE_WAL_PER_KEY). It still
+    /// resumes a height it holds a record of, and signs above the highest as before.
+    #[test]
+    fn a_node_signs_nothing_below_its_highest_wal_height_where_it_holds_no_record() {
+        let (keys, roster) = sim_finalizers(4);
+        let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        let store: Arc<Mutex<SimStore>> = Arc::default();
+        let mut node = sim_restartable_engine(&keys, &roster, 0, vec![PROPOSAL_CHUNK_DATA_SIZE; 4], false, &store, true);
+        let records = vec![
+            (BftHeight64(2), Wal::new(BftHeight64(2)).encode()),
+            (BftHeight64(5), Wal::new(BftHeight64(5)).encode()),
+        ];
+        rt.block_on(node.start(&roster, Vec::new(), &records, zebra_debug_time::instant_now()));
+        let signs_at = |node: &mut TMState, height: u64| {
+            node.height = BftHeight64(height);
+            rt.block_on(node.write_wal(&roster))
+        };
+        assert!(!signs_at(&mut node, 0), "below the highest record, with no record of its own");
+        assert!(!signs_at(&mut node, 1), "below the highest record, with no record of its own");
+        assert!(signs_at(&mut node, 2), "a height it holds a record of resumes");
+        assert!(!signs_at(&mut node, 3), "below the highest record, with no record of its own");
+        assert!(signs_at(&mut node, 5), "the highest record's own height resumes");
+        assert!(signs_at(&mut node, 6), "above the highest record, as before");
+
+        // Control: with no records at all, it signs at every height as before.
+        let fresh: Arc<Mutex<SimStore>> = Arc::default();
+        let mut node = sim_restartable_engine(&keys, &roster, 0, vec![PROPOSAL_CHUNK_DATA_SIZE; 4], false, &fresh, true);
+        rt.block_on(node.start(&roster, Vec::new(), &[], zebra_debug_time::instant_now()));
+        assert!(signs_at(&mut node, 0) && signs_at(&mut node, 3));
     }
 
     /// Every record survives its encoding, and no truncation, extra byte or flipped bit of one

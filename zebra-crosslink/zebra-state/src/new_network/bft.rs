@@ -3375,7 +3375,9 @@ impl BftRunner {
         };
         let finalizer_peer_addresses: Vec<FinalizerPeerAddress> =
             seeds.into_iter().map(|address| FinalizerPeerAddress { bft_pk: PubKeyID::NIL, address }).collect();
-        let wal_records = stored_tenderlink_wal(height_after(&ingest));
+        // Every record, not only those from the start height up: tenderlink takes the highest
+        // height its key signed at from all of them (at most TENDERLINK_WAL_HEIGHTS_KEPT + 1).
+        let wal_records = stored_tenderlink_wal(BftHeight64(0));
         let task = self.rt.spawn(tenderlink::entry_point(
             launch.signing_key,
             shared_transport,
