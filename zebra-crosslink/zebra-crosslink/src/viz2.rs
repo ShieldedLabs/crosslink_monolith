@@ -457,6 +457,9 @@ pub async fn service_viz_requests(
         let request_queue = zebra_gui::REQUESTS_TO_ZEBRA.lock().unwrap();
         let response_queue = zebra_gui::RESPONSES_FROM_ZEBRA.lock().unwrap();
         if request_queue.is_none() || response_queue.is_none() {
+            // The GUI has not made the channels yet (or there is no GUI): wait, do not spin.
+            drop((request_queue, response_queue));
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
             continue;
         }
         let request_queue = request_queue.as_ref().unwrap();
