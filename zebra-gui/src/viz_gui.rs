@@ -12,8 +12,25 @@ use crate::{keys::*, BTN_LEFT, BTN_MIDDLE, BTN_RIGHT};
 use super::*;
 pub use crosslink_link::viz::*;
 
-pub static REQUESTS_TO_ZEBRA: Mutex<Option<std::sync::mpsc::Receiver<RequestToZebra>>> = Mutex::new(None);
-pub static RESPONSES_FROM_ZEBRA: Mutex<Option<std::sync::mpsc::SyncSender<ResponseFromZebra>>> = Mutex::new(None);
+/// The GUI's ends of the visualizer feed.
+pub struct VizGuiEnds {
+    send_to_zebra: std::sync::mpsc::SyncSender<RequestToZebra>,
+    receive_from_zebra: std::sync::mpsc::Receiver<ResponseFromZebra>,
+}
+
+/// The far ends of the visualizer feed, for whatever answers the GUI's requests (the wallet's
+/// node link).
+pub struct VizFeed {
+    pub requests: std::sync::mpsc::Receiver<RequestToZebra>,
+    pub responses: std::sync::mpsc::SyncSender<ResponseFromZebra>,
+}
+
+/// A connected pair: give the first to [crate::main_thread_run_program_ex], serve the second.
+pub fn viz_channels() -> (VizGuiEnds, VizFeed) {
+    let (send_to_zebra, requests) = std::sync::mpsc::sync_channel(128);
+    let (responses, receive_from_zebra) = std::sync::mpsc::sync_channel(128);
+    (VizGuiEnds { send_to_zebra, receive_from_zebra }, VizFeed { requests, responses })
+}
 
 
 
@@ -109,7 +126,17 @@ const COLOR_BFT_LINK:   u32 = 0x9a2d37;
 const COLOR_CROSS_LINK: u32 = 0x4e7b73;
 const COLOR_NBC_LINK:   u32 = 0x4f4f4f;
 
+/// `bft_recency_status.now_utc` while the viz feed is off: no report, so no one's recency is known.
+pub const RECENCY_UNKNOWN_UTC: i64 = i64::MIN;
+
 pub struct VizState {
+    /// The node's viz feed reaches this GUI. Always true for zebrad's in-process GUI and the
+    /// dev harness; the standalone wallet sets it from its link. While false, the wallet's
+    /// own gRPC view fills in what it can (PoW tip, roster) and the rest shows N/A.
+    pub feed_live: bool,
+    /// The finalizer this wallet's node runs, for its commission and identity rows.
+    pub my_finalizer_pk: wallet::PubKeyID,
+    pub my_finalizer_address: Option<wallet::bft::FinalizerAddress>,
     pub camera_x: f32,
     pub camera_y: f32,
     pub zoom: f32,
@@ -192,6 +219,25 @@ pub struct VizState {
 }
 
 impl VizState {
+    /// Called every frame after viz answers are taken in: with the feed off, the PoW tip and
+    /// roster come from the wallet's gRPC view, and finality is unknown (0).
+    pub fn apply_wallet_view(&mut self, wallet: &wallet::WalletState) {
+        self.feed_live = !wallet.node.managed || wallet.node.viz_live;
+        // The node told the wallet over STP; its address is the roster's.
+        self.my_finalizer_pk = wallet.node.finalizer.unwrap_or(wallet::PubKeyID([0; 32]));
+        self.my_finalizer_address = wallet.node.finalizer
+            .and_then(|pk| self.bc_tip_roster.iter().chain(wallet.roster.iter()).find(|m| m.pub_key == pk))
+            .and_then(|m| m.finalizer_address);
+        if !self.feed_live {
+            self.bc_tip_height = wallet.wallets_tip_h;
+            self.bc_finalized_tip_height = 0;
+            self.bft_recency_status = wallet::TFLRecencyStatus { now_utc: RECENCY_UNKNOWN_UTC, ..Default::default() };
+            if self.bc_tip_roster != wallet.roster {
+                self.bc_tip_roster = wallet.roster.clone();
+            }
+        }
+    }
+
     pub fn pos_at_height(&self, height: BlockHeight) -> (f32, f32, bool) {
         if height.is_in_block() {
             (0.0, y_for_height(height.0 as f32), true) // @todo: should handle sidechain x-axis, maybe this should take a hash instead
@@ -418,19 +464,19 @@ pub enum FakeChain {
 pub const FAKE_STALL_BASE: u64 = 3 * 10_368;
 pub const FAKE_STALL_LAG: u64 = 4_000;
 
-pub fn viz_gui_init(fake_chain: FakeChain, same_every_run: bool) -> VizState {
+pub fn viz_gui_init(fake_chain: FakeChain, same_every_run: bool, feed: Option<VizGuiEnds>) -> VizState {
     let fake_data = fake_chain != FakeChain::None;
     let fake_base = if fake_chain == FakeChain::Stalled { FAKE_STALL_BASE } else { 0 };
     // Blocks are drawn in the maps' own order, so a run that must repeat exactly needs fixed keys.
     // A node keeps random ones: peers pick the hashes they announce.
     let block_hasher = if same_every_run { ahash::RandomState::with_seeds(1, 2, 3, 4) } else { ahash::RandomState::new() };
-    let (me_send, zebra_receive) = std::sync::mpsc::sync_channel(128);
-    let (zebra_send, me_receive) = std::sync::mpsc::sync_channel(128);
-
-    *REQUESTS_TO_ZEBRA.lock().unwrap() = Some(zebra_receive);
-    *RESPONSES_FROM_ZEBRA.lock().unwrap() = Some(zebra_send);
+    // With no feed, requests go nowhere: the far ends are dropped, so sends fail and nothing arrives.
+    let VizGuiEnds { send_to_zebra: me_send, receive_from_zebra: me_receive } = feed.unwrap_or_else(|| viz_channels().0);
 
     let mut viz_state = VizState {
+        feed_live: true,
+        my_finalizer_pk: wallet::PubKeyID([0; 32]),
+        my_finalizer_address: None,
         camera_x: 0.0,
         camera_y: 0.0,
         zoom: 0.0,

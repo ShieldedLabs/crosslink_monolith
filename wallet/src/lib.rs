@@ -126,23 +126,6 @@ pub mod app;
 
 use zcash_protocol::consensus::{NetworkType, Parameters, MAIN_NETWORK, TEST_NETWORK};
 
-#[derive(Clone)]
-pub struct FaucetRequestClosure(pub Arc<dyn Fn(String) -> Result<u64, String> + Sync + Send + 'static>);
-pub static FAUCET_REQUEST: Mutex<Option<FaucetRequestClosure>> = Mutex::new(None);
-pub static USER_UFVK_STRING: Mutex<Option<String>> = Mutex::new(None);
-pub static GUI_ENABLE_MINE: Mutex<bool> = Mutex::new(true);
-
-pub static STAKING_STAGE: Mutex<Option<(StakingActionRequest, tokio::sync::oneshot::Sender<Result<WalletStakingActionReply, String>>)>> = Mutex::new(None);
-
-/// Staged basic send requested over RPC: (value in zatoshis, unified address string, result channel).
-pub static BASIC_SEND_STAGE: Mutex<Option<(u64, String, tokio::sync::oneshot::Sender<Result<WalletSendReply, String>>)>> = Mutex::new(None);
-
-/// Explicit, user-approved RPC consolidation. Returns the submitted transaction id.
-pub static MERGE_NOTES_STAGE: Mutex<Option<tokio::sync::oneshot::Sender<Result<String, String>>>> = Mutex::new(None);
-pub fn take_staged_merge_notes() -> Option<tokio::sync::oneshot::Sender<Result<String, String>>> {
-    MERGE_NOTES_STAGE.lock().unwrap().take().filter(|sender| !sender.is_closed())
-}
-
 fn take_ready_staged_merge_notes(rpc: &WalletRpcState, merge_in_progress: bool, awaiting_confirmations: bool, shield_in_progress: bool) -> Option<tokio::sync::oneshot::Sender<Result<String, String>>> {
     let sender = rpc.take_merge_notes()?;
     // Consume busy requests now, never leave an explicit action queued for a later round.
@@ -156,26 +139,6 @@ fn take_ready_staged_merge_notes(rpc: &WalletRpcState, merge_in_progress: bool, 
     let _ = sender.send(Err(reason.to_string()));
     None
 }
-
-/// Takes the staged RPC staking request for the wallet to build, unless its caller has gone (an RPC
-/// client that timed out): nobody would be told about it, and the caller may well have sent it again.
-pub fn take_staged_staking_action() -> Option<(StakingActionRequest, tokio::sync::oneshot::Sender<Result<WalletStakingActionReply, String>>)> {
-    STAKING_STAGE.lock().unwrap().take().filter(|(_, sender)| !sender.is_closed())
-}
-
-/// Takes the staged RPC send for the wallet to build, unless its caller has gone, as with staking.
-pub fn take_staged_basic_send() -> Option<(u64, String, tokio::sync::oneshot::Sender<Result<WalletSendReply, String>>)> {
-    BASIC_SEND_STAGE.lock().unwrap().take().filter(|(_, _, sender)| !sender.is_closed())
-}
-
-pub static STAKING_POSITIONS: Mutex<zcash_primitives::bft::WalletStakingPositions> = Mutex::new((BTreeMap::new(), Vec::new()));
-/// Read by the `wallet_spendable_funds` RPC; kept fresh by `wallet_main` beside the balances
-/// it already computes for the GUI.
-pub static SPENDABLE_FUNDS: Mutex<Option<zcash_primitives::bft::WalletSpendableFunds>> = Mutex::new(None);
-
-#[derive(Clone)]
-pub struct RecencyRequestClosure(pub Arc<dyn Fn() -> Option<String> + Sync + Send + 'static>);
-pub static RECENCY_REQUEST: Mutex<Option<RecencyRequestClosure>> = Mutex::new(None);
 
 type StakingReplyTx = tokio::sync::oneshot::Sender<Result<WalletStakingActionReply, String>>;
 type SendReplyTx = tokio::sync::oneshot::Sender<Result<WalletSendReply, String>>;
@@ -192,14 +155,10 @@ pub struct WalletRpcState {
     pub staking_positions: Mutex<zcash_primitives::bft::WalletStakingPositions>,
     pub spendable_funds: Mutex<Option<zcash_primitives::bft::WalletSpendableFunds>>,
     pub ufvk: Mutex<Option<String>>,
-    /// Also serve and update the old process-global slots, for zebrad's in-process wallet.
-    // @todo remove with the in-process host (xl-node N3).
-    legacy_globals: bool,
 }
 
 impl WalletRpcState {
     pub fn new() -> Arc<WalletRpcState> { Arc::new(WalletRpcState::default()) }
-    fn legacy() -> Arc<WalletRpcState> { Arc::new(WalletRpcState { legacy_globals: true, ..Default::default() }) }
 
     /// Puts `item` in `slot` unless an earlier request is still waiting for the engine.
     fn stage<T>(slot: &Mutex<Option<T>>, item: T, is_closed: impl Fn(&T) -> bool) -> Result<(), T> {
@@ -223,26 +182,20 @@ impl WalletRpcState {
 
     fn take_staking(&self) -> Option<(StakingActionRequest, StakingReplyTx)> {
         self.staking.lock().unwrap().take().filter(|(_, tx)| !tx.is_closed())
-            .or_else(|| if self.legacy_globals { take_staged_staking_action() } else { None })
     }
     fn take_basic_send(&self) -> Option<(u64, String, SendReplyTx)> {
         self.basic_send.lock().unwrap().take().filter(|(_, _, tx)| !tx.is_closed())
-            .or_else(|| if self.legacy_globals { take_staged_basic_send() } else { None })
     }
     fn take_merge_notes(&self) -> Option<MergeReplyTx> {
         self.merge_notes.lock().unwrap().take().filter(|tx| !tx.is_closed())
-            .or_else(|| if self.legacy_globals { take_staged_merge_notes() } else { None })
     }
     fn publish_staking_positions(&self, positions: zcash_primitives::bft::WalletStakingPositions) {
-        if self.legacy_globals { *STAKING_POSITIONS.lock().unwrap() = positions.clone(); }
         *self.staking_positions.lock().unwrap() = positions;
     }
     fn publish_spendable_funds(&self, funds: zcash_primitives::bft::WalletSpendableFunds) {
-        if self.legacy_globals { *SPENDABLE_FUNDS.lock().unwrap() = Some(funds.clone()); }
         *self.spendable_funds.lock().unwrap() = Some(funds);
     }
     fn publish_ufvk(&self, ufvk: String) {
-        if self.legacy_globals { *USER_UFVK_STRING.lock().unwrap() = Some(ufvk.clone()); }
         *self.ufvk.lock().unwrap() = Some(ufvk);
     }
 }
@@ -263,18 +216,6 @@ impl FinalizerSigner for SigningKey {
     }
     fn sign_reward_conversion(&self, bond_key: &BondKey, amount_zats: u64) -> Result<bft::TMSig, String> {
         Ok(bft::sign_finalizer_reward_conversion(self, bond_key, amount_zats))
-    }
-}
-
-/// zebrad's in-process finalizer key, read when needed.
-// @todo remove with the in-process host (xl-node N3).
-struct LegacyFinalizerKey;
-impl FinalizerSigner for LegacyFinalizerKey {
-    fn finalizer(&self) -> Result<bft::PubKeyID, String> {
-        TENDERLINK_SIGNING_KEY.lock().unwrap().ok_or_else(|| "This node's finalizer key is unavailable.".to_string())?.finalizer()
-    }
-    fn sign_reward_conversion(&self, bond_key: &BondKey, amount_zats: u64) -> Result<bft::TMSig, String> {
-        TENDERLINK_SIGNING_KEY.lock().unwrap().ok_or_else(|| "This node's finalizer key is unavailable.".to_string())?.sign_reward_conversion(bond_key, amount_zats)
     }
 }
 
@@ -762,23 +703,6 @@ impl ProposedTx {
 
 const CHEAT_UNSTAKING: bool = false;
 
-pub static GLOBAL_SEED: Mutex<Option<[u8; 32]>> = Mutex::new(None);
-
-pub static TENDERLINK_PUBLIC_KEY: Mutex<bft::PubKeyID> = Mutex::new(bft::PubKeyID([0;32]));
-
-/// Self-certifying address for this node's finalizer key; None until the crosslink service starts.
-pub static TENDERLINK_ADDRESS: Mutex<Option<bft::FinalizerAddress>> = Mutex::new(None);
-
-/// This node's finalizer signing key, so the in-process wallet can authorize converting the
-/// finalizer's own commission into a bond. None until the crosslink service starts.
-pub static TENDERLINK_SIGNING_KEY: Mutex<Option<SigningKey>> = Mutex::new(None);
-
-pub fn get_tfl_recency_status_str() -> Option<String> {
-    let lock = RECENCY_REQUEST.lock().unwrap();
-    let closure = lock.as_ref()?;
-    closure.0()
-}
-
 const LIGHTWALLET_RPC_TIMEOUT: Duration = Duration::from_secs(30);
 
 // Bound the entire call, including readiness, response headers, and unary bodies/trailers.
@@ -813,42 +737,6 @@ async fn next_stream_message<T>(stream: &mut tonic::Streaming<T>) -> Result<Opti
     }
 }
 
-async fn wait_for_lightwalletd() {
-    let mut interval = tokio::time::interval(tokio::time::Duration::from_millis(500));
-    for _ in 0..10 {
-        let ready_port = *wallet_main_lightwalletd_ready_port.lock().unwrap();
-        if ready_port == 0 {
-            interval.tick().await;
-            continue;
-        }
-        let client = reqwest::Client::builder()
-            .connect_timeout(std::time::Duration::from_secs(2))
-            .timeout(std::time::Duration::from_secs(5))
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .unwrap();
-
-        let request_body = r#"{"jsonrpc":"2.0","method":"getinfo","params":[],"id":1}"#;
-        let request_builder = client
-            .post(format!("http://localhost:{ready_port}"))
-            .header("Content-Type", "application/json")
-            .body(request_body);
-
-        if let Ok(res) = request_builder.send().await {
-            if res.status().is_success() {
-                // A body cut short, by a server that went away while answering, is no more ready
-                // than no answer: try again rather than take the process down.
-                if let Ok(body) = res.text().await {
-                    println!("LIGHTWALLET_SERVER IS READY: {body}");
-                    return;
-                }
-            }
-        }
-
-
-        interval.tick().await;
-    }
-}
 
 pub const TIMERS_LOUD: bool = false;
 
@@ -1383,8 +1271,8 @@ pub enum SeedSetup {
 /// The standalone wallet program's connection to its node, as the GUI shows and steers it.
 #[derive(Default, Debug, Clone)]
 pub struct NodeConnection {
-    /// Set by the standalone wallet program. Off for zebrad's in-process GUI and for the dev
-    /// harness, whose viz feed is always live and whose MINING toggle is the in-process one.
+    /// Set by the standalone wallet program. Off for the dev harness, whose viz feed is always
+    /// live and whose MINING toggle drives nothing.
     pub managed: bool,
     /// One line for the GUI: "No node configured", "Connecting to ...", "Connected to ...".
     pub status: String,
@@ -1403,6 +1291,8 @@ pub struct NodeConnection {
     pub control_error: String,
     /// This wallet's STP public key, for the node operator's control allowlist.
     pub client_key: String,
+    /// The finalizer the node runs, once it told us (needs control authorization).
+    pub finalizer: Option<bft::PubKeyID>,
 }
 
 #[derive(Default, Debug, Clone)]
@@ -1670,10 +1560,6 @@ impl<'a> Default for TxOptions<'a> {
         }
     }
 }
-
-pub static wallet_main_lightwalletd_port : Mutex<u16> = Mutex::new(0);
-/// The port of lightwallet_server's readiness endpoint on loopback, 0 until the server starts.
-pub static wallet_main_lightwalletd_ready_port : Mutex<u16> = Mutex::new(0);
 
 pub enum TxPool<'a> {
     Transparent,
@@ -3885,34 +3771,6 @@ fn stake_positions(txs: &[WalletTx]) -> (Vec<(ScanBond, PubKeyID, u64)>, Vec<(Sc
         }
     }
     (stake_positions_bonded, stake_positions_unbonded)
-}
-
-/// zebrad's in-process wallet: seed, gRPC port, finalizer key and RPC slots come from process
-/// globals the node fills in.
-// @todo remove with the in-process host (xl-node N3).
-pub async fn wallet_main(wallet_state: Arc<Mutex<WalletState>>) {
-    let seed = loop {
-        if let Some(global_seed) = *GLOBAL_SEED.lock().unwrap() {
-            break global_seed;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
-    };
-    *FAUCET_REQUEST.lock().unwrap() = Some(FaucetRequestClosure(Arc::new(faucet_request)));
-
-    println!("waiting for lightwallet_server to be ready...");
-    wait_for_lightwalletd().await;
-    let lightwalletd_port = loop {
-        let port = *wallet_main_lightwalletd_port.lock().unwrap();
-        if port != 0 { break port; }
-        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
-    };
-    let grpc = Channel::from_shared(format!("http://localhost:{}", lightwalletd_port)).unwrap();
-    wallet_main_env(wallet_state, WalletEnv {
-        seed,
-        grpc,
-        finalizer: Some(Arc::new(LegacyFinalizerKey)),
-        rpc: WalletRpcState::legacy(),
-    }).await
 }
 
 /// Queues a faucet donation of [FAUCET_VALUE] to `ua_str`, paid by the faucet (miner) wallet

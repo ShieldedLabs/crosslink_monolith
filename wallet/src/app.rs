@@ -229,8 +229,26 @@ async fn grpc_endpoint(config: &WalletConfig, link: Option<&NodeLink>, wallet_st
 
 /// Keeps the GUI's view of the link current and carries out its toggles.
 async fn follow_node_controls(link: NodeLink, wallet_state: Arc<Mutex<WalletState>>) {
+    let mut next_finalizer_ask = std::time::Instant::now();
     loop {
         let connected = link.status() == LinkStatus::Connected;
+        if connected && std::time::Instant::now() >= next_finalizer_ask && wallet_state.lock().unwrap().node.finalizer.is_none() {
+            // For the GUI's "your finalizer" rows; also tells the user early if not allowlisted.
+            next_finalizer_ask = std::time::Instant::now() + Duration::from_secs(60);
+            let l = link.clone();
+            let result = tokio::task::spawn_blocking(move || l.control(ControlCmd::FinalizerPubKey, CONTROL_TIMEOUT)).await.expect("control task");
+            let mut lock = wallet_state.lock().unwrap();
+            match result {
+                Ok(ControlResult::FinalizerPubKey(key)) => lock.node.finalizer = Some(key),
+                Ok(_) => {}
+                Err(e) => {
+                    if lock.node.control_error != e {
+                        println!("wallet: node control: {e}");
+                    }
+                    lock.node.control_error = e;
+                }
+            }
+        }
         let (viz_wanted, mining_request) = {
             let mut lock = wallet_state.lock().unwrap();
             lock.node.link_connected = connected;
