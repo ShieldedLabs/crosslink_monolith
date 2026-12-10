@@ -844,13 +844,9 @@ fn spawn_server(
                                                                 .transaction
                                                                 .zcash_serialize_to_vec()
                                                                 .map_err(internal)?;
-                                                            let height = c
-                                                                .tip
-                                                                .best_tip_height()
-                                                                .map(|h| h.0 as u64)
-                                                                .unwrap_or(0);
+                                                            // Height 0 means the mempool (service.proto).
                                                             return Ok(Work::Items(
-                                                                [enc(&RawTransaction { data, height })].into(),
+                                                                [enc(&RawTransaction { data, height: 0 })].into(),
                                                             ));
                                                         }
                                                     }

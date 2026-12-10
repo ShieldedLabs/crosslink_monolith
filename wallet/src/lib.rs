@@ -3583,6 +3583,168 @@ pub fn string_from_t_addr<P: Parameters>(params: P, t_addr: TransparentAddress) 
     t_addr.encode(&params)
 }
 
+/// Undoes everything `wallet` learned at `block_h` and above: the notes received and spent
+/// there, and the txs mined there or waiting in the mempool, which become soft failures until
+/// a block or the mempool shows them again. Returns the txs it failed.
+fn rewind_wallet(wallet: &mut ManualWallet, block_h: BlockHeight, network_tip_h: BlockHeight) -> Vec<TxId> {
+    let last_block_h = block_h.sat_sub(1);
+
+    //-- INVALIDATE SYNC >= NEW BLOCKS HEIGHT
+    for strm in &mut wallet.strms {
+        strm.sync_h = strm.sync_h.min(last_block_h);
+    }
+
+    //-- INVALIDATE TXS >= NEW BLOCKS HEIGHT
+    for account in &mut wallet.accounts {
+        account.fully_detected_h = account.fully_detected_h.min(last_block_h);
+        account.fully_decoded_h = account.fully_decoded_h.min(last_block_h);
+
+        // TODO: do we want to track balance changes or keep balances updated as chain changes occur?
+        let truncate_to_i = account.balance_changes.partition_point(|(b,_)| *b < block_h);
+        account.balance_changes.truncate(truncate_to_i);
+
+        //- UNRECEIVE NOTES
+        {
+            let utxos_at_h_start = account.utxos.partition_point(|txo| txo.recv_h < block_h);
+            account.utxos.truncate(utxos_at_h_start);
+            let recv_txos_at_h_start = account.recv_txos.partition_point(|txo| txo.recv_h < block_h);
+
+            #[cfg(debug_assertions)]
+            for txo in &account.recv_txos[recv_txos_at_h_start..] {
+                let mut g_log = NOTE_LOG.lock().unwrap();
+                if let Some((tx_log, seq)) = g_log.get_expected(wallet.name, &txo.txid(), "unreceive") {
+                    tx_log.push(DevNoteAction{
+                        seq,
+                        kind: DevNoteActionKind::Unrecv,
+                        note: DevNote::Txo(txo.clone()),
+                        action_h: block_h,
+                        tip_h: network_tip_h,
+                    });
+                }
+            }
+
+            account.recv_txos.truncate(recv_txos_at_h_start);
+        }
+
+        {
+            let unspent_orchard_notes_at_h_start = account.unspent_orchard_notes.partition_point(|txo| txo.recv_h < block_h);
+            account.unspent_orchard_notes.truncate(unspent_orchard_notes_at_h_start);
+            let recv_orchard_notes_at_h_start = account.recv_orchard_notes.partition_point(|txo| txo.recv_h < block_h);
+            #[cfg(debug_assertions)]
+            for note in &account.recv_orchard_notes[recv_orchard_notes_at_h_start..] {
+                let mut g_log = NOTE_LOG.lock().unwrap();
+                if let Some((tx_log, seq)) = g_log.get_expected(wallet.name, &note.txid, "unreceive") {
+                    tx_log.push(DevNoteAction{
+                        seq,
+                        kind: DevNoteActionKind::Unrecv,
+                        note: DevNote::OrchardNote(note.clone()),
+                        action_h: block_h,
+                        tip_h: network_tip_h,
+                    });
+                }
+            }
+            account.recv_orchard_notes.truncate(recv_orchard_notes_at_h_start);
+        }
+
+        //- UNSPEND NOTES
+        // NOTE: spent notes are in spend_h order, NOT recv_h order
+        {
+            let stxos_at_h_start = account.stxos.partition_point(|txo| txo.spent_h < block_h);
+            for stxo in &account.stxos[stxos_at_h_start..] {
+                #[cfg(debug_assertions)]
+                {
+                    let mut g_log = NOTE_LOG.lock().unwrap();
+                    if let Some((tx_log, seq)) = g_log.get_expected(wallet.name, &stxo.txid(), "unspend") {
+                        tx_log.push(DevNoteAction{
+                            seq,
+                            kind: DevNoteActionKind::Unspend,
+                            note: DevNote::Txo(stxo.clone()),
+                            action_h: block_h,
+                            tip_h: network_tip_h,
+                        });
+                    }
+                }
+
+                if stxo.recv_h < block_h {
+                    txo_recv_h_insert(&mut account.utxos, Txo{ spent_h: BlockHeight(0), ..stxo.clone() });
+                }
+            }
+            account.stxos.truncate(stxos_at_h_start);
+        }
+
+        {
+            let spent_orchard_notes_at_h_start = account.spent_orchard_notes.partition_point(|note| note.spent_h < block_h);
+            for note in &account.spent_orchard_notes[spent_orchard_notes_at_h_start..] {
+                #[cfg(debug_assertions)]
+                {
+                    let mut g_log = NOTE_LOG.lock().unwrap();
+                    if let Some((tx_log, seq)) = g_log.get_expected(wallet.name, &note.txid, "unspend") {
+                        tx_log.push(DevNoteAction{
+                            seq,
+                            kind: DevNoteActionKind::Unspend,
+                            note: DevNote::OrchardNote(note.clone()),
+                            action_h: block_h,
+                            tip_h: network_tip_h,
+                        });
+                    }
+                }
+
+                if note.recv_h < block_h {
+                    orchard_recv_h_insert(&mut account.unspent_orchard_notes, OrchardNote{ spent_h: BlockHeight(0), ..note.clone() });
+                }
+            }
+            account.spent_orchard_notes.truncate(spent_orchard_notes_at_h_start);
+        }
+    }
+
+    //  higher blocks & mempool
+    let mut failed = Vec::new();
+    let invalidate_from_i = wallet.txs.partition_point(|tx| tx.h < block_h);
+    for tx in &mut wallet.txs[invalidate_from_i..] {
+        if tx.h > BlockHeight::MEMPOOL {
+            // mid-construction items aren't auto-invalidated
+            // (sent ones are handled by the expiry sweep after the block scan)
+            break;
+        }
+        if !tx.is_on_bc() {
+            continue; // already failed: keep its fail height and reason
+        }
+        // N.B. these may get revalidated later if the same txs are found in the new blocks
+        // The status keeps where it fell from (its block, or MEMPOOL); the record
+        // is pinned at the last block still believed in, not the network tip: the
+        // tip can be far above the scan front and the entry would float above every
+        // real tx (and be re-invalidated, and climb, every batch).
+        failed.push(tx.txid);
+        tx.status = TxStatus::SoftFail(tx.h);
+        tx.h = last_block_h;
+        wallet.tx_h_map.insert(tx.txid, tx.h);
+    }
+    // skipped entries keep heights >= block_h while the rest dropped to
+    // last_block_h; restore the h order the position lookups depend on
+    wallet.txs[invalidate_from_i..].sort_by_key(|tx| tx.h);
+    failed
+}
+
+/// Whether `rewind_wallet` failed `txid` and no block or mempool copy read since has put it back,
+/// so the node should be asked about it. Coinbase txs are left to the block scan.
+fn awaits_restore(wallet: &ManualWallet, txid: &TxId) -> bool {
+    tx_position(wallet, txid).is_some_and(|i| {
+        let tx = &wallet.txs[i];
+        !tx.is_coinbase && matches!(tx.status, TxStatus::SoftFail(h) if h == BlockHeight::MEMPOOL || h.is_in_block())
+    })
+}
+
+/// Puts `tx`, which `rewind_wallet` failed, back as waiting at MEMPOOL if the node, asked after
+/// this pass's block scan, still holds it in its mempool or best chain (`raw_h` is not the
+/// side-chain marker). Returns whether it did. The block scan moves it to its block on reaching it.
+///
+/// A height at or below the scan front is no reason to leave it failed: the scan would have put
+/// it at that block, so the node has moved on since (a reorg the next pass reads), or it is an
+/// older node that answers a mempool hit with its tip height.
+fn restore_pending_tx(wallet: &mut ManualWallet, keys: &PreparedKeys, raw_h: u64, tx: &Transaction) -> bool {
+    awaits_restore(wallet, &tx.txid()) && raw_h != u64::MAX && read_full_tx(wallet, 0, keys, BlockHeight::MEMPOOL, tx, &mut 0, TxStatus::OnBc).is_some()
+}
+
 /// NOTE: this *must* only be called in sequential order without gaps (including after reorg/truncate)
 fn read_compact_tx(wallet: &mut ManualWallet, account_i: usize, keys: &PreparedKeys, block_h: BlockHeight, tx: &CompactTx, next_orchard_pos: &mut u64, insert_i: &mut usize, orchard_tree: &mut OrchardShardTree) -> (TxId, bool/*ours*/, bool/*ok*/) {
     let txid = TxId::from_bytes(<[u8;32]>::try_from(&tx.txid[..]).expect("successfully converted above"));
@@ -4792,6 +4954,7 @@ pub async fn wallet_main(wallet_state: Arc<Mutex<WalletState>>) {
 
         //-- REORG
         // TODO: double check mempool invalidation sequences correctly with async read (account for tip height on downloaded tx)
+        let mut reorg_failed: Vec<(usize, TxId)> = Vec::new();
         if let Some(start_block_i) = sync_from_i {
             // the regime is basically "always reorg", but that's often a no-op
             // truncate wallet for everything below height
@@ -4805,137 +4968,9 @@ pub async fn wallet_main(wallet_state: Arc<Mutex<WalletState>>) {
             }
 
             for (wallet_i, wallet) in [&mut miner_wallet, &mut user_wallet].into_iter().enumerate() {
-                //-- INVALIDATE SYNC >= NEW BLOCKS HEIGHT
-                for strm in &mut wallet.strms {
-                    strm.sync_h = strm.sync_h.min(last_block_h);
+                for txid in rewind_wallet(wallet, block_h, network_tip_h) {
+                    reorg_failed.push((wallet_i, txid));
                 }
-
-                //-- INVALIDATE TXS >= NEW BLOCKS HEIGHT
-                for account in &mut wallet.accounts {
-                    account.fully_detected_h = account.fully_detected_h.min(last_block_h);
-                    account.fully_decoded_h = account.fully_decoded_h.min(last_block_h);
-
-                    // TODO: do we want to track balance changes or keep balances updated as chain changes occur?
-                    let truncate_to_i = account.balance_changes.partition_point(|(b,_)| *b < block_h);
-                    account.balance_changes.truncate(truncate_to_i);
-
-                    //- UNRECEIVE NOTES
-                    {
-                        let utxos_at_h_start = account.utxos.partition_point(|txo| txo.recv_h < block_h);
-                        account.utxos.truncate(utxos_at_h_start);
-                        let recv_txos_at_h_start = account.recv_txos.partition_point(|txo| txo.recv_h < block_h);
-
-                        #[cfg(debug_assertions)]
-                        for txo in &account.recv_txos[recv_txos_at_h_start..] {
-                            let mut g_log = NOTE_LOG.lock().unwrap();
-                            if let Some((tx_log, seq)) = g_log.get_expected(wallet.name, &txo.txid(), "unreceive") {
-                                tx_log.push(DevNoteAction{
-                                    seq,
-                                    kind: DevNoteActionKind::Unrecv,
-                                    note: DevNote::Txo(txo.clone()),
-                                    action_h: block_h,
-                                    tip_h: network_tip_h,
-                                });
-                            }
-                        }
-
-                        account.recv_txos.truncate(recv_txos_at_h_start);
-                    }
-
-                    {
-                        let unspent_orchard_notes_at_h_start = account.unspent_orchard_notes.partition_point(|txo| txo.recv_h < block_h);
-                        account.unspent_orchard_notes.truncate(unspent_orchard_notes_at_h_start);
-                        let recv_orchard_notes_at_h_start = account.recv_orchard_notes.partition_point(|txo| txo.recv_h < block_h);
-                        #[cfg(debug_assertions)]
-                        for note in &account.recv_orchard_notes[recv_orchard_notes_at_h_start..] {
-                            let mut g_log = NOTE_LOG.lock().unwrap();
-                            if let Some((tx_log, seq)) = g_log.get_expected(wallet.name, &note.txid, "unreceive") {
-                                tx_log.push(DevNoteAction{
-                                    seq,
-                                    kind: DevNoteActionKind::Unrecv,
-                                    note: DevNote::OrchardNote(note.clone()),
-                                    action_h: block_h,
-                                    tip_h: network_tip_h,
-                                });
-                            }
-                        }
-                        account.recv_orchard_notes.truncate(recv_orchard_notes_at_h_start);
-                    }
-
-                    //- UNSPEND NOTES
-                    // NOTE: spent notes are in spend_h order, NOT recv_h order
-                    {
-                        let stxos_at_h_start = account.stxos.partition_point(|txo| txo.spent_h < block_h);
-                        for stxo in &account.stxos[stxos_at_h_start..] {
-                            #[cfg(debug_assertions)]
-                            {
-                                let mut g_log = NOTE_LOG.lock().unwrap();
-                                if let Some((tx_log, seq)) = g_log.get_expected(wallet.name, &stxo.txid(), "unspend") {
-                                    tx_log.push(DevNoteAction{
-                                        seq,
-                                        kind: DevNoteActionKind::Unspend,
-                                        note: DevNote::Txo(stxo.clone()),
-                                        action_h: block_h,
-                                        tip_h: network_tip_h,
-                                    });
-                                }
-                            }
-
-                            if stxo.recv_h < block_h {
-                                txo_recv_h_insert(&mut account.utxos, Txo{ spent_h: BlockHeight(0), ..stxo.clone() });
-                            }
-                        }
-                        account.stxos.truncate(stxos_at_h_start);
-                    }
-
-                    {
-                        let spent_orchard_notes_at_h_start = account.spent_orchard_notes.partition_point(|note| note.spent_h < block_h);
-                        for note in &account.spent_orchard_notes[spent_orchard_notes_at_h_start..] {
-                            #[cfg(debug_assertions)]
-                            {
-                                let mut g_log = NOTE_LOG.lock().unwrap();
-                                if let Some((tx_log, seq)) = g_log.get_expected(wallet.name, &note.txid, "unspend") {
-                                    tx_log.push(DevNoteAction{
-                                        seq,
-                                        kind: DevNoteActionKind::Unspend,
-                                        note: DevNote::OrchardNote(note.clone()),
-                                        action_h: block_h,
-                                        tip_h: network_tip_h,
-                                    });
-                                }
-                            }
-
-                            if note.recv_h < block_h {
-                                orchard_recv_h_insert(&mut account.unspent_orchard_notes, OrchardNote{ spent_h: BlockHeight(0), ..note.clone() });
-                            }
-                        }
-                        account.spent_orchard_notes.truncate(spent_orchard_notes_at_h_start);
-                    }
-                }
-
-                //  higher blocks & mempool
-                let invalidate_from_i = wallet.txs.partition_point(|tx| tx.h < block_h);
-                for tx in &mut wallet.txs[invalidate_from_i..] {
-                    if tx.h > BlockHeight::MEMPOOL {
-                        // mid-construction items aren't auto-invalidated
-                        // (sent ones are handled by the expiry sweep after the block scan)
-                        break;
-                    }
-                    if !tx.is_on_bc() {
-                        continue; // already failed: keep its fail height and reason
-                    }
-                    // N.B. these may get revalidated later if the same txs are found in the new blocks
-                    // The status keeps where it fell from (its block, or MEMPOOL); the record
-                    // is pinned at the last block still believed in, not the network tip: the
-                    // tip can be far above the scan front and the entry would float above every
-                    // real tx (and be re-invalidated, and climb, every batch).
-                    tx.status = TxStatus::SoftFail(tx.h);
-                    tx.h = last_block_h;
-                    wallet.tx_h_map.insert(tx.txid, tx.h);
-                }
-                // skipped entries keep heights >= block_h while the rest dropped to
-                // last_block_h; restore the h order the position lookups depend on
-                wallet.txs[invalidate_from_i..].sort_by_key(|tx| tx.h);
             }
         }
 
@@ -5121,6 +5156,32 @@ pub async fn wallet_main(wallet_state: Arc<Mutex<WalletState>>) {
                 }
             }
             if DUMP_SYNC { println!("after  reading, there are {} in flight tx downloads", in_flight_tx_requests.len()); }
+        }
+
+        //-- PUT BACK THE TXS THE REORG PASS FAILED THAT THE NODE STILL HOLDS
+        // The reorg pass fails every tx at MEMPOOL on each new block, and counts on the mempool
+        // stream to deliver the ones still waiting again. The stream starts over only once the
+        // node has the new tip, so that copy mostly lands a pass late, and meanwhile the user sees
+        // the send fail and its change vanish. A reorg rewinds REWIND_DISTANCE blocks, and a batch
+        // cut short leaves mined txs above it showing as on a side chain. So ask the node about
+        // each one neither the block scan nor the mempool stream has put back.
+        if !reorg_failed.is_empty() {
+            let mut lookups = tokio::task::JoinSet::new();
+            let wallets = [&miner_wallet, &user_wallet];
+            for (wallet_i, txid) in reorg_failed {
+                if !awaits_restore(wallets[wallet_i], &txid) { continue; }
+                let mut client = client.clone();
+                let filter = TxFilter{ hash: txid.as_ref().to_vec(), ..Default::default() };
+                lookups.spawn(async move { (wallet_i, lightwallet_rpc(client.get_transaction(filter)).await) });
+            }
+            let wallets = [&mut miner_wallet, &mut user_wallet];
+            while let Some(lookup) = lookups.join_next().await {
+                let Ok((wallet_i, Ok(raw_tx))) = lookup else { continue; };
+                let raw_tx = raw_tx.into_inner();
+                let Ok(tx) = Transaction::read(&raw_tx.data[..], BranchId::for_height(network, LRZBlockHeight::from_u32(network_tip_h.0 + 1))) else { continue; };
+                let keys = PreparedKeys::from_ufvk_all(&wallets[wallet_i].accounts[0].ufvk);
+                restore_pending_tx(wallets[wallet_i], &keys, raw_tx.height, &tx);
+            }
         }
 
         //-- EXPIRE UNMINED TXS
@@ -6414,6 +6475,245 @@ mod tests {
         spend_note(&mut wallet, &keys, note, unknown_tree_position());
         assert_eq!(wallet.accounts[0].spent_orchard_notes.len(), 1);
         assert_eq!(wallet.accounts[0].spent_orchard_notes[0].position, 0.into());
+    }
+
+    /// An Ironwood transaction spending our `note`, at tree position 0, that pays `sent` to a
+    /// stranger and the rest less the fee back to us, and its compact form. It carries no real
+    /// proof or signatures: the wallet reads transactions and never verifies them.
+    fn unproven_send(keys: &PreparedKeys, note: orchard::Note, sent: u64, rng: &mut rand_chacha::ChaCha20Rng) -> (Transaction, CompactTx) {
+        use incrementalmerkletree::Hashable;
+        use orchard::primitives::redpallas;
+        let fvk = keys.orchard_fvk.clone().unwrap();
+        let ours = fvk.address_at(0u32, orchard::keys::Scope::External);
+        let stranger = loop {
+            if let Some(sk) = orchard::keys::SpendingKey::from_bytes(rng.gen()).into_option() {
+                break orchard::keys::FullViewingKey::from(&sk).address_at(0u32, orchard::keys::Scope::External);
+            }
+        };
+        let cmx = orchard::note::ExtractedNoteCommitment::from(note.commitment());
+        let path = orchard::tree::MerklePath::from_parts(0, [orchard::tree::MerkleHashOrchard::empty_leaf(); 32]);
+        let version = orchard::bundle::BundleVersion::ironwood_v3();
+        let mut builder = orchard::builder::Builder::new(orchard::builder::BundleType::DEFAULT, version, version.default_flags(), path.root(cmx)).unwrap();
+        builder.add_spend(fvk.clone(), note, path).unwrap();
+        let change = note.value().inner() - sent - 2 * zip317::MARGINAL_FEE.into_u64();
+        let ovk = Some(fvk.to_ovk(orchard::keys::Scope::External));
+        builder.add_output(ovk.clone(), stranger, orchard::value::NoteValue::from_raw(sent), [0; 512]).unwrap();
+        builder.add_output(ovk, ours, orchard::value::NoteValue::from_raw(change), [0; 512]).unwrap();
+        let (bundle, _) = builder.build::<ZatBalance>(&mut *rng).unwrap().unwrap();
+        let actions = bundle.actions().len();
+        let bundle = bundle.map_authorization(
+            &mut (),
+            |_, _, _| redpallas::Signature::<redpallas::SpendAuth>::from([0; 64]),
+            |_, _| orchard::bundle::Authorized::from_parts(
+                orchard::Proof::new(vec![0; orchard::Proof::expected_proof_size(actions)]),
+                redpallas::Signature::<redpallas::Binding>::from([0; 64]),
+            ),
+        );
+        let branch = BranchId::for_height(&TEST_NETWORK, LRZBlockHeight::from_u32(1_000_000));
+        let tx = TransactionData::<Authorized>::from_parts_v6(branch, 0, LRZBlockHeight::from_u32(1_000_000), None, None, None, Some(bundle)).freeze().unwrap();
+        let mut bytes = Vec::new();
+        tx.write(&mut bytes).unwrap();
+        let tx = Transaction::read(&bytes[..], branch).unwrap();
+        let compact = CompactTx {
+            txid: tx.txid().as_ref().to_vec(),
+            ironwood_actions: tx.ironwood_bundle().unwrap().actions().iter().map(|action| CompactOrchardAction {
+                nullifier: action.nullifier().to_bytes().to_vec(),
+                cmx: action.cmx().to_bytes().to_vec(),
+                ephemeral_key: action.encrypted_note().epk_bytes.to_vec(),
+                ciphertext: action.encrypted_note().enc_ciphertext[..52].to_vec(),
+            }).collect(),
+            ..CompactTx::default()
+        };
+        (tx, compact)
+    }
+
+    /// A send of ours waits in the mempool while blocks without it arrive, gets mined, and may
+    /// lose its block to a reorg, while the mempool stream's copies land late or stale and block
+    /// ranges come back short or empty. After every wallet pass, a send the node still holds, or
+    /// has mined above the scan front, shows as waiting with its spend and change in place; one
+    /// mined at or below the front shows at its block; and the record always agrees with the notes.
+    #[test]
+    fn mempool_send_stays_pending_across_blocks() {
+        use rand_chacha::ChaCha20Rng;
+        let seed: u64 = std::env::var("WALLET_FUZZ_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or_else(|| thread_rng().gen());
+        println!("mempool_send_stays_pending_across_blocks seed {seed} (rerun with WALLET_FUZZ_SEED={seed})");
+        let mut rng = ChaCha20Rng::seed_from_u64(seed);
+        // How often each path ran: restored from the mempool, restored as mined above the front,
+        // left failed as gone, stale stream copies, sends lost to a reorg, sends found by the
+        // block scan, and restores after failing from a block.
+        let mut seen = [0usize; 7];
+        // Deriving keys and building a send are slow in a debug build, so the campaigns share them.
+        let (empty_wallet, keys, _, addr) = note_fixture();
+        let sends: Vec<_> = (0..6).map(|_| {
+            let value = rng.gen_range(100_000..10_000_000_000u64);
+            let note = loop {
+                let Some(rho) = orchard::note::Rho::from_bytes(&rng.gen()).into_option() else { continue; };
+                let Some(rseed) = orchard::note::RandomSeed::from_bytes(rng.gen(), &rho).into_option() else { continue; };
+                if let Some(note) = orchard::Note::from_parts(addr, orchard::value::NoteValue::from_raw(value), rho, rseed, orchard::note::NoteVersion::V3).into_option() {
+                    break note;
+                }
+            };
+            let sent = rng.gen_range(1..value - 2 * zip317::MARGINAL_FEE.into_u64());
+            let (tx, compact) = unproven_send(&keys, note, sent, &mut rng);
+            (note, tx, compact)
+        }).collect();
+        for campaign in 0..150 {
+            let mut wallet = empty_wallet.clone();
+            let (note, tx, compact) = &sends[rng.gen_range(0..sends.len())];
+            let (note, txid) = (*note, tx.txid());
+            let nf = note.nullifier(keys.orchard_fvk.as_ref().unwrap());
+            receive_note(&mut wallet, &keys, note, addr, BlockHeight(10), 0.into());
+            let mut tree = OrchardShardTree::new(shardtree::store::memory::MemoryShardStore::empty(), 100);
+            let cmx = orchard::note::ExtractedNoteCommitment::from(note.commitment());
+            tree.append(orchard::tree::MerkleHashOrchard::from_cmx(&cmx), incrementalmerkletree::Retention::Marked).unwrap();
+            tree.checkpoint(BlockHeight(10)).unwrap();
+
+            // The node: its tip, the send's place, and the first height it replaced since the
+            // wallet last read blocks. `lost` holds from a reorg dropping the send until the
+            // wallet next reads a copy of it.
+            let (mut tip, mut front, mut fork) = (10u32, 10u32, None::<u32>);
+            let (mut sent_yet, mut in_mempool, mut mined_at, mut lost) = (false, false, None::<u32>, false);
+            let mut copies: Vec<usize> = Vec::new(); // The pass that reads each copy in flight.
+            let mine_p = rng.gen_range(0.05..0.7);
+            let delay = rng.gen_range(0..4);
+            let rounds = rng.gen_range(4..40);
+            for round in 0..=rounds {
+                let pass = round;
+                let event = if round == rounds { 9 } else { rng.gen_range(0..10) };
+                match event {
+                    0 | 1 if !sent_yet => {
+                        sent_yet = true;
+                        in_mempool = true;
+                        copies.push(pass + rng.gen_range(0..=delay));
+                    }
+                    2 | 3 | 4 => {
+                        for _ in 0..rng.gen_range(1..=3) {
+                            tip += 1;
+                            if in_mempool && rng.gen_bool(mine_p) {
+                                in_mempool = false;
+                                mined_at = Some(tip);
+                            }
+                            // The stream starts over at every new tip with the whole mempool.
+                            if in_mempool { copies.push(pass + rng.gen_range(0..=delay)); }
+                        }
+                    }
+                    5 if tip > 11 => {
+                        let depth = rng.gen_range(1..=(tip - 10).min(5));
+                        let replaced = tip - depth + 1;
+                        fork = Some(fork.map_or(replaced, |f| f.min(replaced)));
+                        if mined_at.is_some_and(|h| h >= replaced) {
+                            // Zebra drops the txs of a block that lost; another node may relay it.
+                            mined_at = None;
+                            in_mempool = rng.gen_bool(0.4);
+                            lost = true;
+                            seen[4] += 1;
+                        }
+                        tip = replaced - 1 + depth + rng.gen_range(0..=1);
+                        for h in replaced..=tip {
+                            if in_mempool && rng.gen_bool(mine_p) {
+                                in_mempool = false;
+                                mined_at = Some(h);
+                            }
+                        }
+                        if in_mempool { copies.push(pass + rng.gen_range(0..=delay)); }
+                    }
+                    _ => {
+                        // One pass of the wallet loop, in its order: rewind, mempool, blocks, restore.
+                        let start = match fork {
+                            // The wallet rewinds well below a fork it finds (REWIND_DISTANCE).
+                            Some(f) if f <= front => f.saturating_sub(rng.gen_range(0..=8)).max(11),
+                            _ => front + 1,
+                        };
+                        // A batch is cut short when its stream breaks or a reorg lands inside it.
+                        let end = if fork.is_some() && rng.gen_bool(0.7) {
+                            rng.gen_range(start - 1..=tip.min(start + 2))
+                        } else if rng.gen_bool(0.3) {
+                            rng.gen_range(start - 1..=tip)
+                        } else {
+                            tip
+                        };
+                        let mut undone = Vec::new();
+                        if end >= start {
+                            fork = None;
+                            undone = rewind_wallet(&mut wallet, BlockHeight(start), BlockHeight(tip));
+                            assert!(tree.truncate_to_checkpoint(&BlockHeight(start - 1)).unwrap());
+                        }
+
+                        let due = copies.iter().filter(|&&p| p <= pass).count();
+                        copies.retain(|&p| p > pass);
+                        for _ in 0..due {
+                            seen[3] += usize::from(!in_mempool);
+                            lost = false;
+                            read_full_tx(&mut wallet, 0, &keys, BlockHeight::MEMPOOL, &tx, &mut 0, TxStatus::OnBc);
+                        }
+
+                        if end >= start {
+                            let mut pos = shard_tree_size(&tree);
+                            let mut insert_i = 0;
+                            for h in start..=end {
+                                update_insert_i(&wallet.txs, &mut insert_i, BlockHeight(h));
+                                if mined_at == Some(h) {
+                                    read_compact_tx(&mut wallet, 0, &keys, BlockHeight(h), &compact, &mut pos, &mut insert_i, &mut tree);
+                                    seen[5] += 1;
+                                }
+                                tree.checkpoint(BlockHeight(h)).unwrap();
+                            }
+                            front = end;
+                        }
+
+                        for undone_txid in undone {
+                            assert_eq!(undone_txid, txid);
+                            if !awaits_restore(&wallet, &txid) { continue; }
+                            // Older nodes answer a mempool hit with their tip height.
+                            let raw_h = if in_mempool { Some(if rng.gen() { 0 } else { u64::from(tip) }) } else { mined_at.map(u64::from) };
+                            let Some(raw_h) = raw_h else { seen[2] += 1; continue; };
+                            let from_block = tx_position(&wallet, &txid).is_some_and(|i| matches!(wallet.txs[i].status, TxStatus::SoftFail(h) if h.is_in_block()));
+                            if restore_pending_tx(&mut wallet, &keys, raw_h, &tx) {
+                                seen[usize::from(!in_mempool)] += 1;
+                                seen[6] += usize::from(from_block);
+                            }
+                        }
+
+                        let ctx = format!("seed {seed}, campaign {campaign}, pass {pass}: tip {tip}, front {front}, mined {mined_at:?}, mempool {in_mempool}, lost {lost}");
+                        let account = &wallet.accounts[0];
+                        let spent: Vec<BlockHeight> = account.spent_orchard_notes.iter().filter(|n| n.nf == nf).map(|n| n.spent_h).collect();
+                        let unspent = account.unspent_orchard_notes.iter().filter(|n| n.nf == nf).count();
+                        let change: Vec<BlockHeight> = account.unspent_orchard_notes.iter().filter(|n| n.txid == txid).map(|n| n.recv_h).collect();
+                        assert_eq!(spent.len() + unspent, 1, "{ctx}: one copy of the spent note");
+                        assert!(account.spent_orchard_notes.iter().all(|n| n.txid != txid), "{ctx}: the change is never spent");
+                        assert!(wallet.txs.windows(2).all(|w| w[0].h <= w[1].h), "{ctx}: txs out of height order");
+                        let record = tx_position(&wallet, &txid).map(|i| (wallet.txs[i].h, wallet.txs[i].status));
+                        match record {
+                            Some((h, TxStatus::OnBc)) => {
+                                assert_eq!((spent.as_slice(), change.as_slice()), ([h].as_slice(), [h].as_slice()), "{ctx}: the send at {h} disagrees with its notes");
+                            }
+                            Some((_, TxStatus::SoftFail(_))) | None => {
+                                assert_eq!((unspent, change.len()), (1, 0), "{ctx}: an undone send keeps its spend or change");
+                            }
+                            Some(other) => panic!("{ctx}: unexpected record {other:?}"),
+                        }
+                        // Until a pass reads the blocks a reorg replaced, the wallet rightly
+                        // believes the old ones.
+                        if fork.is_some_and(|f| f <= front) { continue; }
+                        let known = wallet.tx_h_map.contains_key(&txid);
+                        match (mined_at, in_mempool) {
+                            (Some(h), _) if h <= front => {
+                                assert_eq!(record, Some((BlockHeight(h), TxStatus::OnBc)), "{ctx}: a scanned send shows at its block");
+                            }
+                            (Some(_), _) | (None, true) if known && !lost => {
+                                assert_eq!(record, Some((BlockHeight::MEMPOOL, TxStatus::OnBc)), "{ctx}: a send the node holds shows as waiting");
+                            }
+                            _ => {
+                                assert!(!matches!(record, Some((h, TxStatus::OnBc)) if h.is_in_block()), "{ctx}: a send off the chain shows at a block");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        println!("restored from the mempool {}, mined above the front {}, left failed {}, stale copies {}, lost to reorgs {}, scanned {}, restored from a block {}",
+            seen[0], seen[1], seen[2], seen[3], seen[4], seen[5], seen[6]);
+        assert!(seen.iter().all(|&n| n >= 5), "a path went unexercised: {seen:?}");
     }
 
     #[test]
