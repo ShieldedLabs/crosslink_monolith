@@ -141,6 +141,15 @@ fn format_upgrades(
 
 /// Returns a list of all the major db format versions that can restored from the
 /// previous major database format.
+/// The major format of a database this release opens in place, by moving its directory on its
+/// first normal start: the one before the format in code, when the upgrade to it is reusable.
+/// `None` when the previous format needs a resync. The rule
+/// `DiskDb::try_reusing_previous_db_after_major_upgrade` applies.
+pub fn previous_reusable_major() -> Option<u64> {
+    let current = crate::constants::state_database_format_version_in_code().major;
+    restorable_db_versions().contains(&current).then(|| current.checked_sub(1)).flatten()
+}
+
 pub fn restorable_db_versions() -> Vec<u64> {
     format_upgrades(None)
         .filter_map(|upgrade| {

@@ -39,6 +39,7 @@ use super::ReadState;
 use crate::service::check::{self, difficulty::POW_ADJUSTMENT_BLOCK_SPAN, AdjustedDifficulty};
 use crate::service::finalized_state::bft::StoredDecision;
 use crate::service::finalized_state::ZebraDb;
+use crate::service::finalized_state::zebra_db::bft::ASSUME_WAL_KEEPS_ITS_NEWEST_RECORD;
 use crate::service::write::WriteBlockWorkerTask;
 use crate::CrosslinkVerdict;
 
@@ -1553,10 +1554,13 @@ pub(super) struct BftRunner {
     /// Tenderlink was due to start while catching up. It starts from the stored chain once the
     /// node has caught up.
     pub(super) spawn_deferred: bool,
-    /// This node held tenderlink WAL records when it started: what it signed at every height it
-    /// may pass while catching up is in them, so tenderlink starts at once, never held back.
-    /// Without them (a new node, one that never signed, or one whose state was wiped while its
-    /// key was kept) it is held back while catching up.
+    /// This node held tenderlink WAL records when it started, so tenderlink starts at once, never
+    /// held back. The records do not cover every height it passes while catching up: the WAL keeps
+    /// only its last heights, and one carried by `import-chain --keep-identity` sits far above
+    /// where the import starts. Tenderlink signs nothing at a height up to the highest record
+    /// where it holds none (`ASSUME_ONE_WAL_PER_KEY` in tenderlink), which is what makes starting
+    /// at once safe. Without records (a new node, one that never signed, or one whose state was
+    /// wiped while its key was kept) it is held back while catching up.
     has_wal: bool,
     /// The height `restore` stopped at, below stored rows it could not take in because this
     /// state lacked a snapshot: `feed_stored` takes them in, one by one, as they become the next
@@ -1918,7 +1922,7 @@ pub fn read_tenderlink_wal(config: &crate::Config, network: &Network) -> Result<
         Ok(state) => return Ok(state.db.tenderlink_wal(BftHeight(0))),
         Err(err) => err,
     };
-    let Some(previous) = crate::constants::state_database_format_version_in_code().major.checked_sub(1) else {
+    let Some(previous) = crate::service::finalized_state::disk_format::upgrade::previous_reusable_major() else {
         return Err(err.to_string());
     };
     let Ok(Some(version)) = crate::config::database_format_version_on_disk(config, crate::constants::STATE_DATABASE_KIND, previous, network)
@@ -2023,6 +2027,7 @@ impl BftRunner {
         }
         // The WAL keeps its newest record whatever it prunes, so a node that has signed in this
         // state holds at least one.
+        let () = ASSUME_WAL_KEEPS_ITS_NEWEST_RECORD;
         runner.has_wal = !block_writer.finalized_state.db.tenderlink_wal(BftHeight(0)).is_empty();
         if runner.launch.is_some() {
             // A chain-bootstrapped node restarting with a stored chain and no WAL holds tenderlink
@@ -3330,8 +3335,8 @@ impl BftRunner {
             self.launch = None;
             return;
         }
-        // A node with a WAL is never held back: at every height it passes on the way to the tip,
-        // the WAL holds whatever it signed there.
+        // A node with a WAL is never held back: up to its highest record, tenderlink signs nothing
+        // at a height it holds no record of (see `has_wal`).
         if self.catching_up && !self.has_wal {
             if !self.spawn_deferred {
                 tracing::info!("holding tenderlink back until the decided BFT chain is caught up with peers");
@@ -3369,6 +3374,7 @@ impl BftRunner {
             seeds.into_iter().map(|address| FinalizerPeerAddress { bft_pk: PubKeyID::NIL, address }).collect();
         // Every record, not only those from the start height up: tenderlink takes the highest
         // height its key signed at from all of them (at most TENDERLINK_WAL_HEIGHTS_KEPT + 1).
+        let () = ASSUME_WAL_KEEPS_ITS_NEWEST_RECORD;
         let wal_records = stored_tenderlink_wal(BftHeight64(0));
         let task = self.rt.spawn(tenderlink::entry_point(
             launch.signing_key,

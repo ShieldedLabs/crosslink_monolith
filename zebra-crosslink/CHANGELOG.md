@@ -105,10 +105,15 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 - TFC decisions keep the valid round their proposal signatures were made in: the database stores
   it (format 32, which opens a format 31 database without a resync, though an older release then
   needs a full resync), and peers that advertise it send it with the decisions they serve, so a
-  node that synced a re-proposed TFC from peers keeps its signatures and can re-serve its
-  proposal. Before, the proposal signatures of a re-proposal fetched from peers were dropped,
-  since checking them needs the valid round they cover
+  node that syncs a re-proposed TFC decided after the upgrade keeps its signatures and can
+  re-serve its proposal. Decisions stored before the upgrade have no stored round and are still
+  served without one, so a re-proposal among them still reaches a syncing node with its
+  certificate only. Before, the proposal signatures of every re-proposal fetched from peers were
+  dropped, since checking them needs the valid round they cover
   ([#469](https://github.com/ShieldedLabs/crosslink_monolith/issues/469)).
+
+- `import-chain --keep-identity` refuses when the configured node has no state to read its
+  tenderlink WAL from: with no WAL, what its key signed is unknown.
 
 - `getinfo.connections`, `getnetworkinfo.connections`, `getpeerinfo`, and health checks now
   report the same connected STP peers as the GUI, rather than the disabled legacy network.

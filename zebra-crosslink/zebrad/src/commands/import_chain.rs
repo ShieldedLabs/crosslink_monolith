@@ -89,16 +89,13 @@ pub struct ImportChainCmd {
 static CONFIGURED_NODE: OnceLock<ZebradConfig> = OnceLock::new();
 
 impl ImportChainCmd {
-    /// Copies the configured node's durable seed into `target`, or says why it cannot.
     /// Copies the configured node's durable seed into `target`, and carries its tenderlink WAL,
     /// the record of every height and round its key signed, into the new state, or says why it
     /// cannot. Without the WAL the rebuilt node could sign a height its key already signed, with
     /// another value.
     fn keep_identity(&self, target: &Path) -> Result<(), String> {
         let configured = CONFIGURED_NODE.get().expect("override_config runs before run");
-        if configured.state.state_database_in_use(&configured.network.network) {
-            return Err("stop the configured node before copying its identity".to_string());
-        }
+        // `copy_for_import` refuses while the configured node runs, before anything is carried.
         let records = zebra_state::new_network::bft::read_tenderlink_wal(&configured.state, &configured.network.network)
             .map_err(|err| format!("cannot read the configured node's tenderlink WAL, the record of what its key signed: {err}"))?;
         crate::seed::copy_for_import(configured, target).map_err(|err| format!("{err:#}"))?;

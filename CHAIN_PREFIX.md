@@ -159,7 +159,9 @@ Every import also holds tenderlink back from the heights the file decides. Befor
 starts, the import reads the file and finds the last TFC it loads, after any `--height` cut. Up
 to that height, tenderlink signs nothing at a height it holds no WAL record of, as if its WAL
 reached there. So it never decides a TFC of its own that races the one the file is about to
-load. Above that height it signs as usual. If the file fails to load part of the way up, the
+load. Above that height it signs as usual. At a height where the node holds a WAL record, as
+one carried by `--keep-identity` can be, it resumes from the record instead, under the lock the
+record holds, as after any restart. If the file fails to load part of the way up, the
 node follows the others up to that height; a lone finalizer with no peers waits there for its
 operator. [FINALIZER_RECOVERY.md](FINALIZER_RECOVERY.md) says what to do then.
 

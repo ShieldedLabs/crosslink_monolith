@@ -311,7 +311,8 @@ impl Config {
         let mut options = rocksdb::Options::default();
         options.set_db_log_dir(&log_dir);
         let current = state_database_format_version_in_code().major;
-        let in_use = (current.saturating_sub(1)..=current).any(|version| {
+        let previous = crate::service::finalized_state::disk_format::upgrade::previous_reusable_major();
+        let in_use = previous.into_iter().chain([current]).any(|version| {
             let path = self.db_path(STATE_DATABASE_KIND, version, network);
             path.exists() && rocksdb::DB::open(&options, path).is_err_and(|err| crate::constants::LOCK_FILE_ERROR.is_match(&err.to_string()))
         });

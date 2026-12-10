@@ -3634,7 +3634,8 @@ pub async fn entry_point(my_root_private_key: SigningKey,
                          read_tip_closure: ClosureToReadDecidedTip,
                          ingest_startup_data: Vec<RoundData>,
                          // The WAL records `write_wal_closure` stored, each with the height it was
-                         // stored at, of the startup height and any above it; older ones are ignored.
+                         // stored at: every one held. Those from the startup height up are resumed;
+                         // the highest of all of them, older ones included, sets `signed_up_to`.
                          wal_records: Vec<(BftHeight64, Vec<u8>)>,
                          // Vote-namespacing domain separator for the startup height
                          // (one after the last ingested round, or 0 when none); `[0; 32]` when no slashforks are in effect.

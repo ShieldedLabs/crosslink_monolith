@@ -36,6 +36,13 @@ pub const BFT_CONFLICTING_CERTIFICATES: &str = "bft_conflicting_certificates";
 /// state lost, and there the record is what keeps this node to the lock it held.
 pub const TENDERLINK_WAL_HEIGHTS_KEPT: u32 = 64;
 
+/// Pruning never drops the WAL's newest record: `write_tenderlink_wal` deletes only rows more
+/// than [`TENDERLINK_WAL_HEIGHTS_KEPT`] heights below the one it writes, and tenderlink writes
+/// only at heights within that many of its newest. Relied on for double-signing safety, not
+/// only bookkeeping: tenderlink signs nothing up to the highest record's height where it holds
+/// none, and a node with any record starts tenderlink without holding it back while catching up.
+pub(crate) const ASSUME_WAL_KEEPS_ITS_NEWEST_RECORD: () = ();
+
 /// The type for reading this node's tenderlink WAL records.
 pub type TenderlinkWalByHeightCf<'cf> = TypedColumnFamily<'cf, BftHeight, TenderlinkWalRecord>;
 
@@ -129,6 +136,7 @@ impl ZebraDb {
     /// disk, past the drive's cache, before it returns: tenderlink sends what it signed only once
     /// it holds this.
     pub fn write_tenderlink_wal(&self, height: BftHeight, record: Vec<u8>) -> Result<(), rocksdb::Error> {
+        let () = ASSUME_WAL_KEEPS_ITS_NEWEST_RECORD;
         let keep_from = height.saturating_sub(TENDERLINK_WAL_HEIGHTS_KEPT);
         let cf = self.tenderlink_wal_by_height_cf();
         // Only when there is a row to drop: a range delete leaves a tombstone, and one per vote
