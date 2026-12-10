@@ -21,7 +21,7 @@ use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 
 /// The TLS server name of the node's self-signed certificate.
-pub use crosslink_link::DEFAULT_TLS_SERVER_NAME;
+pub use crosslink_visualizer_link::DEFAULT_TLS_SERVER_NAME;
 
 /// The directory in the state directory holding the self-signed certificate and its key.
 pub const SELF_SIGNED_DIR: &str = "lightwallet_server_tls";

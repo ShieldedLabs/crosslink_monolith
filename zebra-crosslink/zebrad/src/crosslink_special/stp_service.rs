@@ -1,5 +1,5 @@
 //! The node's STP endpoint: discovery of its lightwalletd gRPC server, the visualizer feed
-//! and authorized control calls, in the `crosslink_link` protocol.
+//! and authorized control calls, in the `crosslink_visualizer_link` protocol.
 //!
 //! Chain data for wallets stays on lightwalletd gRPC; this endpoint only tells a wallet where
 //! and how to reach that (port, TLS certificate to pin) and carries what gRPC has no call for.
@@ -25,7 +25,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use crosslink_link::{
+use crosslink_visualizer_link::{
     ClientMsg, ControlCmd, ControlResult, Discovery, FromNode, NodeMsg, ToNode,
     MAX_MESSAGE_SIZE, PROTOCOL_VERSION, STP_APP_PROTOCOL,
 };
@@ -315,7 +315,7 @@ fn spawn_peer(
         let mut viz = VizResponder::new(shared.handle.clone(), shared.handle.params);
         let mut answered: VecDeque<(u64, Vec<u8>)> = VecDeque::new();
         while let Some(data) = rx.recv().await {
-            let request: ToNode = match crosslink_link::decode(&data) {
+            let request: ToNode = match crosslink_visualizer_link::decode(&data) {
                 Ok(request) => request,
                 Err(err) => {
                     send(&out, peer, 0, NodeMsg::Error(format!("undecodable request: {err:?}")));
@@ -365,7 +365,7 @@ fn spawn_peer(
 }
 
 fn encode(id: u64, msg: NodeMsg) -> Option<Vec<u8>> {
-    match crosslink_link::encode(&FromNode { id, msg }) {
+    match crosslink_visualizer_link::encode(&FromNode { id, msg }) {
         Ok(bytes) => Some(bytes),
         Err(err) => {
             error!("STP reply {id} not sent: {err:?}");

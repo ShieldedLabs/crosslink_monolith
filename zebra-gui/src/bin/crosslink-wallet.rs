@@ -100,7 +100,7 @@ fn main() {
 /// (ControlCmd::ExportChainPrefix) and writes it locally. Viewing a file still goes by path, so
 /// it works only with a node on this machine.
 fn bridge_viz(link: wallet::link::NodeLink, feed: zebra_gui::VizFeed) {
-    use crosslink_link::{ControlCmd, ControlResult};
+    use crosslink_visualizer_link::{ControlCmd, ControlResult};
     std::thread::Builder::new()
         .name("wallet-viz-bridge".into())
         .spawn(move || {
@@ -142,7 +142,7 @@ fn bridge_viz(link: wallet::link::NodeLink, feed: zebra_gui::VizFeed) {
 /// One node control call from the command line, with this wallet's STP identity: for
 /// checking the node's allowlist, and for scripts.
 fn run_control(config: &WalletConfig, words: &[String]) {
-    use crosslink_link::ControlCmd;
+    use crosslink_visualizer_link::ControlCmd;
     let cmd = match words.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
         ["set-mining", "on"] => ControlCmd::SetMining(true),
         ["set-mining", "off"] => ControlCmd::SetMining(false),
@@ -155,7 +155,7 @@ fn run_control(config: &WalletConfig, words: &[String]) {
     let link = wallet::link::NodeLink::start(address, wallet::link::client_identity(&identity_seed));
     println!("wallet STP client key: {}", link.client_key());
     match link.control(cmd, std::time::Duration::from_secs(20)) {
-        Ok(crosslink_link::ControlResult::FinalizerPubKey(key)) => println!("finalizer: {key}"),
+        Ok(crosslink_visualizer_link::ControlResult::FinalizerPubKey(key)) => println!("finalizer: {key}"),
         Ok(result) => println!("{result:?}"),
         Err(e) => fail(e),
     }

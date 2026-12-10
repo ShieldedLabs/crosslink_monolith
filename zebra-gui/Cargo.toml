@@ -13,7 +13,7 @@ rustybuzz = "0.20.1"
 swash = "0.2.6"
 clay-layout = { path = "../clay-rs" }
 wallet = { path = "../wallet" }
-crosslink-link = { path = "../crosslink-link" }
+crosslink-visualizer-link = { path = "../crosslink-visualizer-link" }
 chrono = "0.4.44"
 
 # Not used directly. indexmap 1.x decides whether `std` exists by probing the

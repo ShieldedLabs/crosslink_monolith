@@ -1,4 +1,4 @@
-//! The wallet's STP client to a Crosslink node's wallet endpoint (the `crosslink-link`
+//! The wallet's STP client to a Crosslink node's wallet endpoint (the `crosslink-visualizer-link`
 //! protocol): discovery of the node's gRPC endpoint, the visualizer feed, and control calls.
 //!
 //! Chain data does not travel here; it stays on lightwalletd gRPC. STP carries unordered,
@@ -17,7 +17,7 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use crosslink_link::{
+use crosslink_visualizer_link::{
     ClientMsg, ControlCmd, ControlResult, Discovery, FromNode, NodeMsg, RequestToZebra, ResponseFromZebra,
     ToNode, MAX_MESSAGE_SIZE, PROTOCOL_VERSION, STP_APP_PROTOCOL,
 };
@@ -255,7 +255,7 @@ impl ClientLoop {
     }
 
     fn send(&mut self, id: u64, msg: ClientMsg) -> Option<Vec<u8>> {
-        let bytes = crosslink_link::encode(&ToNode { id, msg }).ok()?;
+        let bytes = crosslink_visualizer_link::encode(&ToNode { id, msg }).ok()?;
         if let Some(peer) = self.peer {
             let mut copy = bytes.clone();
             let _ = self.endpoint.try_send(peer, 0, Dscp::BestEffort, &mut copy);
@@ -293,7 +293,7 @@ impl ClientLoop {
                     Cmd::Request { msg, timeout, reply } => {
                         let id = self.id();
                         let connected = self.greeted;
-                        let Some(bytes) = (if connected { self.send(id, msg) } else { crosslink_link::encode(&ToNode { id, msg }).ok() }) else {
+                        let Some(bytes) = (if connected { self.send(id, msg) } else { crosslink_visualizer_link::encode(&ToNode { id, msg }).ok() }) else {
                             let _ = reply.send(Err("could not encode the request".into()));
                             continue;
                         };
@@ -330,7 +330,7 @@ impl ClientLoop {
                     Event::Message { peer, data } => {
                         if Some(peer) != self.peer { continue; }
                         self.last_heard = now;
-                        let Ok(FromNode { id, msg }) = crosslink_link::decode::<FromNode>(&data) else {
+                        let Ok(FromNode { id, msg }) = crosslink_visualizer_link::decode::<FromNode>(&data) else {
                             continue;
                         };
                         match msg {

@@ -1229,8 +1229,8 @@ impl WalletTx {
 //     }
 }
 
-// Defined in crosslink-link: the node sends it to the visualizer.
-pub use crosslink_link::WalletRosterMember;
+// Defined in crosslink-visualizer-link: the node sends it to the visualizer.
+pub use crosslink_visualizer_link::WalletRosterMember;
 
 fn decode_roster_bytes(bytes: &[u8]) -> std::io::Result<Vec<RosterMember>> {
     let mut reader = std::io::Cursor::new(bytes);

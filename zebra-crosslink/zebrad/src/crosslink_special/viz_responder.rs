@@ -1,7 +1,7 @@
 
 use super::*;
 
-use crosslink_link::{
+use crosslink_visualizer_link::{
     TFCInspection, BftPowHeaderInspection, BlockId, BlockInspection, PowBlockInspection,
     TxInspection,
 };
@@ -56,7 +56,7 @@ fn bft_inspection(b: &zcash_primitives::bft::TFC) -> BlockInspection {
         previous_hash: b.previous_block_hash(),
         finalization_candidate_height: 0,
         do_not_include_until_bc_height: b.do_not_include_until_bc_height,
-        slashforks: b.slashforks.iter().map(|hf| crosslink_link::SlashForkInspection {
+        slashforks: b.slashforks.iter().map(|hf| crosslink_visualizer_link::SlashForkInspection {
             pow_activation_height: hf.pow_activation_height,
             bft_certificate_height: hf.bft_certificate_height,
             terminated_finalizers: hf.terminated_finalizers.iter().map(|id| *id).collect(),
@@ -93,8 +93,8 @@ fn work_from_difficulty(difficulty: zebra_chain::work::difficulty::CompactDiffic
 /// that flag says what the node does with a block, not whether the block can be drawn.
 #[allow(dead_code)] // Viewing a .zeccltf file without the node; only its tests use it now.
 struct VizScene {
-    bc_blocks: Vec<crosslink_link::BcBlock>,
-    tfcs: Vec<crosslink_link::TFC>,
+    bc_blocks: Vec<crosslink_visualizer_link::BcBlock>,
+    tfcs: Vec<crosslink_visualizer_link::TFC>,
     bc_tip_height: u64,
     bc_finalized_tip_height: u64,
     bft_tip_height: u64,
@@ -221,18 +221,18 @@ impl VizScene {
             .flat_map(|b| b.slashforks.iter().map(|hf| hf.pow_activation_height.0))
             .collect();
 
-        let mut bc_blocks: Vec<crosslink_link::BcBlock> = Vec::new();
+        let mut bc_blocks: Vec<crosslink_visualizer_link::BcBlock> = Vec::new();
         for b in &pow {
             let this_hash = BlockHash(b.hash().0);
             let this_height = height_of.get(&this_hash).copied().unwrap_or(0);
-            bc_blocks.push(crosslink_link::BcBlock {
+            bc_blocks.push(crosslink_visualizer_link::BcBlock {
                 this_hash,
                 parent_hash: BlockHash(b.header.previous_block_hash.0),
                 this_height,
                 txs_n: b.transactions.len(),
                 is_best_chain: best_chain.contains(&this_hash),
                 is_finalized: finalized_chain.contains(&this_hash),
-                knowledge: crosslink_link::BcKnowledge::FullBlock,
+                knowledge: crosslink_visualizer_link::BcKnowledge::FullBlock,
                 points_at_tfc: b.header.fat_pointer_to_tfc.points_at_block_hash(),
                 pointed_at_by_bft_height: pointed_at_by
                     .get(&this_hash)
@@ -250,7 +250,7 @@ impl VizScene {
             .filter(|b| !b.slashforks.is_empty())
             .map(|b| BftHeight64::from(b.height).0)
             .collect();
-        let mut tfcs: Vec<crosslink_link::TFC> = Vec::new();
+        let mut tfcs: Vec<crosslink_visualizer_link::TFC> = Vec::new();
         let mut bft_by_hash: HashMap<zcash_primitives::bft::TFCHash, zcash_primitives::bft::TFC> = HashMap::new();
         for b in &bft {
             if b.headers.is_empty() {
@@ -259,7 +259,7 @@ impl VizScene {
             let candidate_hash = b.snapshot_block_hash();
             let this_hash = b.blake3_hash();
             bft_by_hash.insert(this_hash, b.clone());
-            tfcs.push(crosslink_link::TFC {
+            tfcs.push(crosslink_visualizer_link::TFC {
                 this_hash,
                 parent_hash: b.previous_block_hash(),
                 this_height: BftHeight64::from(b.height).0,
@@ -270,7 +270,7 @@ impl VizScene {
                 proving_blocks: b
                     .headers
                     .iter()
-                    .map(|x| crosslink_link::ProvingHeader {
+                    .map(|x| crosslink_visualizer_link::ProvingHeader {
                         hash: BlockHash::from_header_data(x),
                         parent_hash: x.prev_block,
                         utc: x.time as i64,
@@ -297,10 +297,10 @@ impl VizScene {
 
     fn response(
         &self,
-        request: &crosslink_link::RequestToZebra,
+        request: &crosslink_visualizer_link::RequestToZebra,
         reset_blocks: bool,
-    ) -> crosslink_link::ResponseFromZebra {
-        let mut response = crosslink_link::ResponseFromZebra::_0();
+    ) -> crosslink_visualizer_link::ResponseFromZebra {
+        let mut response = crosslink_visualizer_link::ResponseFromZebra::_0();
         response.view_mode = true;
         response.reset_blocks = reset_blocks;
         // The whole scene every cycle: these files are tens of blocks, so none of the
@@ -384,7 +384,7 @@ pub struct VizResponder {
     live_reset: bool,
     // Stake and fat-pointer signers at the PoW tip. Refreshed when that tip's hash changes;
     // an unchanged tip cannot have grown a new validator set.
-    bc_tip_roster: Vec<crosslink_link::WalletRosterMember>,
+    bc_tip_roster: Vec<crosslink_visualizer_link::WalletRosterMember>,
     bc_tip_signers: Vec<zcash_primitives::bft::PubKeyID>,
     bc_tip_roster_hash: Option<ZebBlockHash>,
 }
@@ -418,7 +418,7 @@ impl VizResponder {
     /// The request's file paths (load, view, serialize) and `bft_pause` belonged to the
     /// in-process window and are ignored: a remote client loads, exports and pauses through
     /// authorized control calls (see `stp_service`).
-    pub async fn respond(&mut self, request: &crosslink_link::RequestToZebra) -> Option<crosslink_link::ResponseFromZebra> {
+    pub async fn respond(&mut self, request: &crosslink_visualizer_link::RequestToZebra) -> Option<crosslink_visualizer_link::ResponseFromZebra> {
         let call = self.tfl_handle.call.clone();
         let params = self.params;
 
@@ -621,7 +621,7 @@ impl VizResponder {
             {
                 self.bc_tip_roster = roster
                     .into_iter()
-                    .map(|member| crosslink_link::WalletRosterMember {
+                    .map(|member| crosslink_visualizer_link::WalletRosterMember {
                         pub_key: member.pub_key,
                         voting_power: member.voting_power,
                         txids: Vec::new(),
@@ -635,7 +635,7 @@ impl VizResponder {
 
         let mut response = {
         let internal = zebra_state::new_network::bft::bft_chain().read().unwrap();
-        let mut response = crosslink_link::ResponseFromZebra::_0();
+        let mut response = crosslink_visualizer_link::ResponseFromZebra::_0();
         response.reset_blocks = self.live_reset;
         self.live_reset = false;
         response.bc_attested = bc_attested.clone();
@@ -684,7 +684,7 @@ impl VizResponder {
         // window onto the tip block itself.
         self.bc_ack_height = self.bc_ack_height.max(request.bc_ack_height).min(bc_tip_height);
 
-        let push_bc_block = |response: &mut crosslink_link::ResponseFromZebra,
+        let push_bc_block = |response: &mut crosslink_visualizer_link::ResponseFromZebra,
                              height: &ZebBlockHeight,
                              hash: &ZebBlockHash,
                              bc: &Block,
@@ -700,14 +700,14 @@ impl VizResponder {
             // that state, but a viewed file can.
             let is_finalized =
                 is_best_chain && height.0 as u64 <= response.bc_finalized_tip_height;
-            response.bc_blocks.push(crosslink_link::BcBlock {
+            response.bc_blocks.push(crosslink_visualizer_link::BcBlock {
                 this_hash,
                 parent_hash: BlockHash(bc.header.previous_block_hash.0),
                 this_height: height.0 as u64,
                 txs_n: bc.transactions.len(),
                 is_best_chain,
                 is_finalized,
-                knowledge: crosslink_link::BcKnowledge::FullBlock,
+                knowledge: crosslink_visualizer_link::BcKnowledge::FullBlock,
                 points_at_tfc: bc.header.fat_pointer_to_tfc.points_at_block_hash(),
                 pointed_at_by_bft_height: self.bft_pointing_heights.get(&this_hash).copied().unwrap_or(u64::MAX),
                 work: bc.header.difficulty_threshold.to_work()
@@ -819,14 +819,14 @@ impl VizResponder {
                 response.what_block_it_is = BlockId::Bft(this_hash);
                 response.block_inspection = bft_inspection(b);
             }
-            response.tfcs.push(crosslink_link::TFC {
+            response.tfcs.push(crosslink_visualizer_link::TFC {
                 this_hash: this_hash,
                 parent_hash: b.previous_block_hash(),
                 this_height: i as u64,
                 points_at_bc_block: candidate_hash,
                 points_at_bc_height: candidate_height,
                 // full header data, so the GUI can show proven blocks it never received
-                proving_blocks: b.headers.iter().skip(1).map(|x| crosslink_link::ProvingHeader {
+                proving_blocks: b.headers.iter().skip(1).map(|x| crosslink_visualizer_link::ProvingHeader {
                     hash: BlockHash::from_header_data(x),
                     parent_hash: x.prev_block,
                     utc: x.time as i64,
@@ -883,7 +883,7 @@ mod scene_tests {
         VizScene::from_tf(&bytes, &tf.instrs)
     }
 
-    fn at_height(scene: &VizScene, height: u64) -> Vec<&crosslink_link::BcBlock> {
+    fn at_height(scene: &VizScene, height: u64) -> Vec<&crosslink_visualizer_link::BcBlock> {
         scene.bc_blocks.iter().filter(|b| b.this_height == height).collect()
     }
 

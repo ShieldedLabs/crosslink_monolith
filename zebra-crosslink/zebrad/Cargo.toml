@@ -212,7 +212,7 @@ bip39 = "2.2.0"
 
 # The Crosslink test harness and STP endpoint (src/crosslink_special).
 tenderlink = { workspace = true }
-crosslink-link = { path = "../../crosslink-link" }
+crosslink-visualizer-link = { path = "../../crosslink-visualizer-link" }
 shielded_transport_pigeon = "6.0"
 ed25519-zebra = { workspace = true }
 blake3 = "1.8.2"

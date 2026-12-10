@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
 
-use crosslink_link::{ControlCmd, ControlResult, RequestToZebra};
+use crosslink_visualizer_link::{ControlCmd, ControlResult, RequestToZebra};
 
 use crate::config::{self, GrpcEndpoint, SeedSource, WalletConfig};
 use crate::link::{self, LinkStatus, NodeLink};

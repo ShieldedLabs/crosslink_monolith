@@ -11,7 +11,7 @@
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
-use crosslink_link::{ClientMsg, ControlCmd, FromNode, NodeMsg, ToNode, PROTOCOL_VERSION};
+use crosslink_visualizer_link::{ClientMsg, ControlCmd, FromNode, NodeMsg, ToNode, PROTOCOL_VERSION};
 use shielded_transport_pigeon::pump::Event;
 use shielded_transport_pigeon::stp::{new_pump_with_options, Dscp, NetworkThreadOptions, STPAddress};
 
@@ -33,9 +33,9 @@ fn main() {
         0,
         None,
         (1_000_000, 512 * 1024, 256 * 1024 * 1024),
-        crosslink_link::MAX_MESSAGE_SIZE,
+        crosslink_visualizer_link::MAX_MESSAGE_SIZE,
         NetworkThreadOptions {
-            application_protocols: vec![crosslink_link::STP_APP_PROTOCOL],
+            application_protocols: vec![crosslink_visualizer_link::STP_APP_PROTOCOL],
             send_queue_count: 1,
             ..Default::default()
         },
@@ -61,7 +61,7 @@ fn main() {
     };
     println!("connected");
 
-    let mut viz = crosslink_link::viz::RequestToZebra::_0();
+    let mut viz = crosslink_visualizer_link::viz::RequestToZebra::_0();
     viz.bft_want_height = u64::MAX;
     let mut outstanding: BTreeMap<u64, ClientMsg> = BTreeMap::from([
         (1, ClientMsg::Hello { protocol_version: PROTOCOL_VERSION }),
@@ -78,14 +78,14 @@ fn main() {
         assert!(Instant::now() < deadline, "unanswered: {:?}", outstanding.keys());
         if last_send.elapsed() > Duration::from_secs(2) {
             for (&id, msg) in &outstanding {
-                let mut bytes = crosslink_link::encode(&ToNode { id, msg: msg.clone() }).unwrap();
+                let mut bytes = crosslink_visualizer_link::encode(&ToNode { id, msg: msg.clone() }).unwrap();
                 endpoint.try_send(peer, 0, Dscp::BestEffort, &mut bytes);
             }
             last_send = Instant::now();
         }
         match endpoint.try_recv() {
             Some(Event::Message { data, .. }) => {
-                let reply: FromNode = crosslink_link::decode(&data).expect("undecodable reply");
+                let reply: FromNode = crosslink_visualizer_link::decode(&data).expect("undecodable reply");
                 let text = match &reply.msg {
                     NodeMsg::Viz(response) => format!(
                         "Viz: {} PoW blocks, {} TFCs, bc_tip_height {}, bft_tip_height {}",

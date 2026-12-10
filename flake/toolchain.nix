@@ -5,7 +5,7 @@
 # `cargo metadata` install step, both look for `Cargo.toml`/`Cargo.lock`
 # right at `${src}`, with no way to point them at a nested manifest). So
 # `crateSrc` here is rooted at `zebra-crosslink/` itself. But zebrad depends
-# on sibling directories (`wallet`, `crosslink-link`, `librustzcash`,
+# on sibling directories (`wallet`, `crosslink-visualizer-link`, `librustzcash`,
 # `tenderlink`) that live *outside* that workspace. `postUnpack`
 # copies those into place next to the unpacked source before cargo ever
 # runs, so `../wallet` etc. resolve exactly as they do in the working
@@ -50,7 +50,7 @@
       # `../`, copied into place next to the unpacked workspace source.
       siblingSrcs = {
         "wallet" = ../wallet;
-        "crosslink-link" = ../crosslink-link;
+        "crosslink-visualizer-link" = ../crosslink-visualizer-link;
         "librustzcash" = ../librustzcash;
         "tenderlink" = ../tenderlink;
       };

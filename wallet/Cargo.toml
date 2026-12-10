@@ -9,7 +9,7 @@ edition = "2021"
 # to inherit from. Keep the shared crates in step with zebra-crosslink/Cargo.toml.
 
 [dependencies]
-crosslink-link = { path = "../crosslink-link" }
+crosslink-visualizer-link = { path = "../crosslink-visualizer-link" }
 secp256k1 = "0.29"
 bip39 = "2.2.0"
 

@@ -1205,7 +1205,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "61803da095bee82a81bb1a452ecc25d3b2f1416d1897eb86430c6159ef717c17"
 
 [[package]]
-name = "crosslink-link"
+name = "crosslink-visualizer-link"
 version = "0.1.0"
 dependencies = [
  "chrono",
@@ -7015,7 +7015,7 @@ name = "wallet"
 version = "1.0.0-beta.1"
 dependencies = [
  "bip39",
- "crosslink-link",
+ "crosslink-visualizer-link",
  "incrementalmerkletree",
  "orchard",
  "prost",
@@ -8181,7 +8181,7 @@ dependencies = [
  "console-subscriber",
  "cosmo-build",
  "cosmo-compat",
- "crosslink-link",
+ "crosslink-visualizer-link",
  "derive-new",
  "dirs",
  "ed25519-zebra",

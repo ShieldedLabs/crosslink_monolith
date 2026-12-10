@@ -10,7 +10,7 @@ use wallet::BlockHash;
 use crate::{keys::*, BTN_LEFT, BTN_MIDDLE, BTN_RIGHT};
 
 use super::*;
-pub use crosslink_link::viz::*;
+pub use crosslink_visualizer_link::viz::*;
 
 /// The GUI's ends of the visualizer feed.
 pub struct VizGuiEnds {

@@ -247,11 +247,11 @@ impl StartCmd {
         let control_keys = stp.control_keys.iter()
             .map(|key| stp_service::parse_client_key(key).map_err(|err| format!("stp.control_keys: {err}")))
             .collect::<Result<Vec<_>, _>>()?;
-        let discovery = crosslink_link::Discovery {
+        let discovery = crosslink_visualizer_link::Discovery {
             // The port wallets reach: a forwarded one when the operator advertises it.
             grpc_port: config.lightwalletd.advertised_port.unwrap_or(grpc_port),
             tls_cert_der: grpc_tls.map(|tls| tls.pinned_cert_der.clone()),
-            tls_server_name: grpc_tls.map_or(crosslink_link::DEFAULT_TLS_SERVER_NAME.to_owned(),
+            tls_server_name: grpc_tls.map_or(crosslink_visualizer_link::DEFAULT_TLS_SERVER_NAME.to_owned(),
                                              |tls| tls.server_name.clone()),
             network: config.network.network.to_string(),
             node_version: env!("CARGO_PKG_VERSION").to_owned(),

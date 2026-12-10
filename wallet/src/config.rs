@@ -205,7 +205,7 @@ pub struct GrpcEndpoint {
 impl GrpcEndpoint {
     /// From a node's STP discovery: the gRPC host is the STP address's IP, the port and the
     /// certificate to pin come from the node.
-    pub fn from_discovery(stp: &STPAddress, d: &crosslink_link::Discovery) -> Result<GrpcEndpoint, String> {
+    pub fn from_discovery(stp: &STPAddress, d: &crosslink_visualizer_link::Discovery) -> Result<GrpcEndpoint, String> {
         let ip = canonical_ip(IpAddr::V6(stp.ip));
         let target = GrpcTarget { tls: d.tls_cert_der.is_some(), host: ip.to_string(), port: d.grpc_port };
         if !target.tls && !target.is_loopback() {
@@ -217,7 +217,7 @@ impl GrpcEndpoint {
             target,
             trust: d.tls_cert_der.clone(),
             tls_server_name: d.tls_cert_der.as_ref().map(|_| {
-                if d.tls_server_name.is_empty() { crosslink_link::DEFAULT_TLS_SERVER_NAME.to_string() } else { d.tls_server_name.clone() }
+                if d.tls_server_name.is_empty() { crosslink_visualizer_link::DEFAULT_TLS_SERVER_NAME.to_string() } else { d.tls_server_name.clone() }
             }),
         })
     }
