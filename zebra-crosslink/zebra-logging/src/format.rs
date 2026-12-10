@@ -111,6 +111,35 @@ struct Fields {
     log_target: Option<String>,
 }
 
+impl Fields {
+    fn from_event(event: &Event<'_>) -> Self {
+        let mut fields = Self {
+            is_event: true,
+            ..Default::default()
+        };
+        event.record(&mut fields);
+        fields
+    }
+
+    fn event_name<'a>(&'a self, meta: &'a tracing::Metadata<'_>) -> &'a str {
+        self.event_name
+            .as_deref()
+            .unwrap_or_else(|| match meta.name() {
+                "log event" => "log.message",
+                name if name.starts_with("event ") => "tracing.message",
+                name => name,
+            })
+    }
+}
+
+/// Describe a field-only event for consumers such as the `getinfo` RPC.
+pub fn event_with_fields(event: &Event<'_>) -> String {
+    let fields = Fields::from_event(event);
+    let mut summary = fields.event_name(event.metadata()).to_owned();
+    summary.push_str(&fields.payload);
+    summary
+}
+
 fn write_field(out: &mut String, key: &str, value: &str, is_event: bool) -> fmt::Result {
     if is_event {
         out.push(' ');
@@ -202,19 +231,8 @@ where
         event: &Event<'_>,
     ) -> fmt::Result {
         let meta = event.metadata();
-        let mut fields = Fields {
-            is_event: true,
-            ..Default::default()
-        };
-        event.record(&mut fields);
-        let name = fields
-            .event_name
-            .as_deref()
-            .unwrap_or_else(|| match meta.name() {
-                "log event" => "log.message",
-                name if name.starts_with("event ") => "tracing.message",
-                name => name,
-            });
+        let fields = Fields::from_event(event);
+        let name = fields.event_name(meta);
         let use_color = writer.has_ansi_escapes();
         header(&mut writer, meta.level(), name, use_color)?;
 

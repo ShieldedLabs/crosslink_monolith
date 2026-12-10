@@ -6,7 +6,7 @@
 //! target, message and fields. Parent spans are numbered from the root.
 
 mod format;
-pub use format::{Logfmt, LogfmtFields};
+pub use format::{event_with_fields, Logfmt, LogfmtFields};
 
 use std::{
     error::Error,

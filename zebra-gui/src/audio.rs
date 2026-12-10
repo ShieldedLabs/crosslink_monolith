@@ -751,6 +751,7 @@ mod coreaudio {
 
     use std::ffi::c_void;
     use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+    use std::sync::OnceLock;
     use std::time::Instant;
     use super::{AUDIO, mix_into, skip_output};
 
@@ -833,6 +834,7 @@ mod coreaudio {
         fn AudioOutputUnitStop(unit: *mut c_void) -> OSStatus;
     }
 
+    static AUDIO_EPOCH: OnceLock<Instant> = OnceLock::new();
     static CB_PREV_ENTRY_NS: AtomicU64 = AtomicU64::new(0); // 0 = no callback yet this session
     static CB_QUANTUM_NS:    AtomicU64 = AtomicU64::new(0);
     static CB_PENDING_NS:    AtomicU64 = AtomicU64::new(0); // Measured gap not yet applied to the voices
@@ -862,7 +864,7 @@ mod coreaudio {
     // on past a bound of one further quantum, the device's own period rather than an invented
     // number. Real stalls measure hundreds of milliseconds to seconds and clear that easily.
     unsafe extern "C" fn render(_ref_con: *mut c_void, _flags: *mut u32, _timestamp: *const c_void, _bus_i: u32, frames_n: u32, io_data: *mut AudioBufferList) -> OSStatus { unsafe {
-        let now_ns     = super::AUDIO_EPOCH.get_or_init(Instant::now).elapsed().as_nanos() as u64;
+        let now_ns     = AUDIO_EPOCH.get_or_init(Instant::now).elapsed().as_nanos() as u64;
         let prev_ns    = CB_PREV_ENTRY_NS.swap(now_ns, Ordering::Relaxed);
         let quantum_ns = CB_QUANTUM_NS.load(Ordering::Relaxed);
         // A zero-frame ask, however unlikely, must not become the bound the next measurement leans on
@@ -899,7 +901,7 @@ mod coreaudio {
     } }
 
     pub fn thread_main() {
-        super::AUDIO_EPOCH.get_or_init(Instant::now); // Done here so the render callback never takes the one-time init lock
+        AUDIO_EPOCH.get_or_init(Instant::now); // Done here so the render callback never takes the one-time init lock
 
         // A mac with no output device at all fails here twice a second forever, so a failed
         // attempt is described once and then repeats quietly until some attempt gets as far as

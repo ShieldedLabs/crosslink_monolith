@@ -529,9 +529,42 @@ where
             event.record(&mut visitor);
             let message = visitor
                 .message
-                .unwrap_or_else(|| event.metadata().name().to_owned());
+                .unwrap_or_else(|| zebra_logging::event_with_fields(event));
             self.last_warn_error_sender
                 .send_replace(Some((message, level, chrono::Utc::now())));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn getinfo_preserves_warning_details() {
+        let (sender, receiver) = watch::channel(None);
+        let subscriber = tracing_subscriber::registry().with(LastWarnErrorLayer {
+            last_warn_error_sender: sender,
+        });
+
+        tracing::subscriber::with_default(subscriber, || {
+            let peer: std::net::SocketAddr = "127.0.0.1:8233".parse().unwrap();
+            let reason = "connection timed out";
+            tracing::warn!(name: "network.peer_dropped", peer = ?peer, %reason);
+            tracing::info!("peer cleanup finished");
+
+            let (summary, level, _) = receiver.borrow().clone().unwrap();
+            assert_eq!(
+                summary,
+                r#"network.peer_dropped peer=127.0.0.1:8233 reason="connection timed out""#
+            );
+            assert_eq!(level, Level::WARN);
+
+            tracing::error!(height = 42, "could not commit block");
+            assert_eq!(
+                receiver.borrow().as_ref().unwrap().0,
+                "could not commit block"
+            );
+        });
     }
 }

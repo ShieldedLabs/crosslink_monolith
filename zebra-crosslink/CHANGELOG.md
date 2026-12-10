@@ -68,6 +68,8 @@ and this project adheres to [Semantic Versioning](https://semver.org).
   over the last sampling window (normally ten seconds). It includes `bft_height` once the
   node has a decided BFT block. Set `filter = "info,zebra_state::new_network=debug"` in
   `[tracing]` to include per-block events such as `block.committed` in release builds.
+  For warnings and errors without a message, the `getinfo` RPC reports the event name
+  and fields, including the peer address and reason for a dropped connection.
 
 - Batch PoW sync progress announcements to peers far ahead of the local chain,
   reducing overlapping historical hash windows and upload traffic during catch-up
