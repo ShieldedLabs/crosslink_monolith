@@ -38,7 +38,7 @@ pub struct ExportChainCmd {
 
 impl Runnable for ExportChainCmd {
     /// `export-chain` sub-command entrypoint.
-    #[allow(clippy::print_stdout, clippy::print_stderr)]
+    #[allow(clippy::print_stdout)]
     fn run(&self) {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
@@ -56,8 +56,11 @@ impl Runnable for ExportChainCmd {
                 export.bytes,
             ),
             Err(error) => {
-                eprintln!("export-chain failed: {error}");
-                std::process::exit(1);
+                super::exit_with_error(
+                    1,
+                    "chain.export_failed",
+                    format_args!("export-chain failed: {error}"),
+                );
             }
         }
     }

@@ -1656,7 +1656,7 @@ fn finalizer_is_online_ex(f: &FinalizerRecencyStatus, bft_status: &wallet::TFLRe
         };
 
         if bft_status.now_utc < last_direct_connection_utc {
-            println!("Saw direct connection in future: now: {}; seen: {}", bft_status.now_utc, last_direct_connection_utc);
+            tracing::debug!(name: "gui.future_peer_timestamp", now = %bft_status.now_utc, seen = %last_direct_connection_utc);
             return false;
         }
 
@@ -3602,7 +3602,7 @@ pub fn ui_left_pane(ui: &mut Context,
                                         } else if tx_h == BlockHeight::PROPOSED {
                                             (grey, grey, ICON_WRENCH, "This transaction is in the queue and will be built soon.")
                                         } else { // INVALID
-                                            println!("UI saw tx at {tx_h:?} ({:?}, {:?})", tx.h, tx.status);
+                                            tracing::debug!(name: "gui.transaction_seen", seen_height = ?tx_h, height = %tx.h, status = ?tx.status);
                                             (grey, grey, ICON_CANCEL, "This transaction has encountered an error.")
                                         }
                                     }

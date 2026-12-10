@@ -61,6 +61,14 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 
 ### Changed
 
+- Zebra and Crosslink write structured logfmt diagnostics, one event per line. Console
+  logs still go to stdout by default, and `tracing.log_file` selects a file. Terminals
+  show severity in colour. Pipes and configured log files use plain logfmt by default. During sync,
+  `event=sync.progress` reports height, connected peers, and committed blocks per minute
+  over the last sampling window (normally ten seconds). It includes `bft_height` once the
+  node has a decided BFT block. Set `filter = "info,zebra_state::new_network=debug"` in
+  `[tracing]` to include per-block events such as `block.committed` in release builds.
+
 - Batch PoW sync progress announcements to peers far ahead of the local chain,
   reducing overlapping historical hash windows and upload traffic during catch-up
   (#471).

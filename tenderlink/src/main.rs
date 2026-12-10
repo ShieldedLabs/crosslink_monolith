@@ -1,6 +1,7 @@
-fn main() {
+fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    zebra_logging::init(std::io::stdout)?;
     std::panic::set_hook(Box::new(|info| {
-        eprintln!("panic: {info}");
+        let _ = zebra_logging::write_diagnostic(std::io::stderr(), tracing::Level::ERROR, "bft.panic", &info.to_string());
         #[cfg(all(windows, debug_assertions))] unsafe { unsafe extern "system" { fn DebugBreak(); } DebugBreak(); }
         // #[cfg(all(unix, debug_assertions))]    unsafe { libc::raise(libc::SIGTRAP); }
     }));
@@ -13,7 +14,7 @@ fn main() {
     if args.len() > 1 {
         i = args[1].parse().unwrap_or(usize::MAX);
     }
-    println!("Command line: {:?}", args);
     tenderlink::run_instances(i);
+    Ok(())
 }
 

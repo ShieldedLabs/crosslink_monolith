@@ -9,16 +9,14 @@ use abscissa_core::{Component, FrameworkError, Shutdown};
 
 use tokio::sync::watch;
 use tracing::{field::Visit, Level};
-use tracing_appender::non_blocking::{NonBlocking, NonBlockingBuilder, WorkerGuard};
 use tracing_error::ErrorLayer;
 use tracing_subscriber::{
-    fmt::{format, Formatter},
-    layer::SubscriberExt,
-    reload::Handle,
-    util::SubscriberInitExt,
-    EnvFilter, Layer,
+    fmt::Formatter, layer::SubscriberExt, reload::Handle, util::SubscriberInitExt, EnvFilter, Layer,
 };
 use zebra_chain::parameters::Network;
+use zebra_logging::{
+    buffered_writer, write_diagnostic, Logfmt, LogfmtFields, NonBlocking, WorkerGuard,
+};
 
 use crate::{application::build_version, components::tracing::Config};
 
@@ -54,12 +52,7 @@ pub struct Tracing {
     /// The installed filter reloading handle, if enabled.
     //
     // TODO: when fmt::Subscriber supports per-layer filtering, remove the Option
-    filter_handle: Option<
-        Handle<
-            EnvFilter,
-            Formatter<format::DefaultFields, format::Format<format::Full>, NonBlocking>,
-        >,
-    >,
+    filter_handle: Option<Handle<EnvFilter, Formatter<LogfmtFields, Logfmt, NonBlocking>>>,
 
     /// The originally configured filter.
     initial_filter: String,
@@ -85,16 +78,14 @@ impl Tracing {
     /// If `uses_intro` is true, show a welcome message, the `network`,
     /// and the Zebra logo on startup. (If the terminal supports it.)
     //
-    // This method should only print to stderr, because stdout is for tracing logs.
-    #[allow(clippy::print_stdout, clippy::print_stderr, clippy::unwrap_in_result)]
+    // The operator greeting goes to stderr.
+    #[allow(clippy::print_stderr, clippy::unwrap_in_result)]
     pub fn new(
         network: &Network,
         config: Config,
         uses_intro: bool,
     ) -> Result<Self, FrameworkError> {
-        // Only use color if tracing output is being sent to a terminal or if it was explicitly
-        // forced to.
-        let use_color = config.use_color_stdout();
+        let use_color = config.log_file.is_none() && config.use_color_stdout();
         let use_color_stderr = config.use_color_stderr();
 
         let filter = config.filter.clone().unwrap_or_default();
@@ -138,35 +129,28 @@ impl Tracing {
             // its parent directories.
             //
             // This avoids a TOCTOU security issue in the Rust filesystem API.
-            let log_file_dir = log_file.parent();
-            if let Some(log_file_dir) = log_file_dir {
-                if !log_file_dir.exists() {
-                    eprintln!("Directory for log file {log_file:?} does not exist, trying to create it...");
-
-                    if let Err(create_dir_error) = fs::create_dir_all(log_file_dir) {
-                        eprintln!("Failed to create directory for log file: {create_dir_error}");
-                        eprintln!("Trying log file anyway...");
-                    }
+            if let Some(parent) = log_file.parent() {
+                if !parent.as_os_str().is_empty() {
+                    fs::create_dir_all(parent)?;
                 }
             }
 
+            let file = File::options().append(true).create(true).open(log_file)?;
             if uses_intro {
-                // We want this to appear on stdout instead of the usual log messages.
-                println!("Sending logs to {log_file:?}...");
+                write_diagnostic(
+                    std::io::stdout(),
+                    Level::INFO,
+                    "logging.file",
+                    &format!("Sending logs to {}", log_file.display()),
+                )?;
             }
-            let log_file = File::options().append(true).create(true).open(log_file)?;
-            Box::new(log_file) as BoxWrite
+            Box::new(file) as BoxWrite
         } else {
             let stdout = std::io::stdout();
             Box::new(stdout) as BoxWrite
         };
 
-        // Builds a lossy NonBlocking logger with a default line limit of 128_000 or an explicit buffer_limit.
-        // The write method queues lines down a bounded channel with this capacity to a worker thread that writes to stdout.
-        // Increments error_counter and drops lines when the buffer is full.
-        let (non_blocking, worker_guard) = NonBlockingBuilder::default()
-            .buffered_lines_limit(config.buffer_limit.max(100))
-            .finish(writer);
+        let (non_blocking, worker_guard) = buffered_writer(writer, config.buffer_limit);
 
         // Construct a format subscriber with the supplied global logging filter,
         // and optionally enable reloading.
@@ -174,12 +158,7 @@ impl Tracing {
         // TODO: when fmt::Subscriber supports per-layer filtering, always enable this code
         #[cfg(not(all(feature = "tokio-console", tokio_unstable)))]
         let (subscriber, filter_handle) = {
-            use tracing_subscriber::FmtSubscriber;
-
-            let logger = FmtSubscriber::builder()
-                .with_ansi(use_color)
-                .with_writer(non_blocking)
-                .with_env_filter(&filter);
+            let logger = zebra_logging::filtered_subscriber(non_blocking, &filter, use_color);
 
             // Enable reloading if that feature is selected.
             #[cfg(feature = "filter-reload")]
@@ -220,6 +199,8 @@ impl Tracing {
             // Using `registry` as the base subscriber, the logs from most other functions get filtered.
             // Using `FmtSubscriber` as the base subscriber, all the logs get filtered.
             let logger = fmt::Layer::new()
+                .fmt_fields(LogfmtFields)
+                .event_format(Logfmt)
                 .with_ansi(use_color)
                 .with_writer(non_blocking)
                 .with_filter(EnvFilter::from(&filter));
@@ -299,10 +280,12 @@ impl Tracing {
             match super::otel::layer(endpoint.as_deref(), service_name.as_deref(), sample_percent) {
                 Ok((layer, provider)) => (layer, provider, resolved_config),
                 Err(e) => {
-                    tracing::warn!(
-                        ?e,
-                        "failed to initialize OpenTelemetry, traces will not be exported"
-                    );
+                    write_diagnostic(
+                        std::io::stderr(),
+                        Level::WARN,
+                        "logging.opentelemetry_init_failed",
+                        &format!("OpenTelemetry export initialization failed: {e}"),
+                    )?;
                     (None, None, resolved_config)
                 }
             }
@@ -320,7 +303,8 @@ impl Tracing {
 
         // Log the tracing stack we just created
         tracing::info!(
-            ?filter,
+            name: "logging.started",
+            %filter,
             TRACING_STATIC_MAX_LEVEL = ?tracing::level_filters::STATIC_MAX_LEVEL,
             LOG_STATIC_MAX_LEVEL = ?log::STATIC_MAX_LEVEL,
             "started tracing component",
@@ -540,17 +524,14 @@ where
         _ctx: tracing_subscriber::layer::Context<'_, S>,
     ) {
         let level = *event.metadata().level();
-        let timestamp = chrono::Utc::now();
-
         if level == Level::WARN || level == Level::ERROR {
             let mut visitor = MessageVisitor { message: None };
             event.record(&mut visitor);
-
-            if let Some(message) = visitor.message {
-                let _ = self
-                    .last_warn_error_sender
-                    .send(Some((message, level, timestamp)));
-            }
+            let message = visitor
+                .message
+                .unwrap_or_else(|| event.metadata().name().to_owned());
+            self.last_warn_error_sender
+                .send_replace(Some((message, level, chrono::Utc::now())));
         }
     }
 }

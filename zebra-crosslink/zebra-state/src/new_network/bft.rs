@@ -3095,13 +3095,15 @@ impl BftRunner {
         let () = ASSUME_TIP_PUBLISHED_AFTER_ROW;
         publish_tip(&tip);
         if matches!(source, Source::Stored(_)) {
-            tracing::debug!("took in the stored BFT decision at height {}", block.height);
+            tracing::debug!(name: "bft.certificate_restored", height = block.height.0);
             return Ok(Stored::Decided);
         }
-        tracing::info!(
-            "Successfully decided TFC at height {} finalizing {}",
-            block.height, tip.final_snapshot.map_or_else(|| "nothing".to_string(), |(_, hash)| hash.to_string()),
-        );
+        let finalized_hash = tip.final_snapshot.map(|(_, hash)| tracing::field::display(hash));
+        if matches!(source, Source::Tenderlink(_)) {
+            tracing::info!(name: "bft.certificate_committed", height = block.height.0, finalized_hash);
+        } else {
+            tracing::debug!(name: "bft.certificate_committed", height = block.height.0, finalized_hash);
+        }
         if let Some(reply) = reply {
             let _ = reply.send(Ok(()));
         }

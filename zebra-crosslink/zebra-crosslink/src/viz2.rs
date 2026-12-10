@@ -27,13 +27,19 @@ pub fn run_node(headless: bool, node: impl FnOnce() + Send + 'static) {
             std::thread::sleep(std::time::Duration::from_millis(100));
         }
         std::thread::sleep(std::time::Duration::from_secs(20));
-        eprintln!("Zebra did not shut down within 20s; exiting anyway");
+        let _ = zebra_logging::write_diagnostic(
+            std::io::stderr().lock(), tracing::Level::ERROR, "shutdown.timeout",
+            "Zebra did not shut down within 20s; exiting anyway",
+        );
         std::process::exit(0);
     });
     let window = if headless { None } else { open_window() };
     let Some(window) = window else {
         if !headless {
-            eprintln!("no display to open the visualizer on; running headless (--headless skips the attempt)");
+            let _ = zebra_logging::write_diagnostic(
+                std::io::stderr().lock(), tracing::Level::INFO, "gui.headless",
+                "No display available; starting the headless node",
+            );
         }
         // Keep RocksDB's thread-local state off the final-exit thread in both
         // modes. C++ TLS cleanup runs when this joined node thread returns.

@@ -8,7 +8,6 @@ use std::{env, fmt::Write as _, io::Write as _, process, sync::Arc};
 use abscissa_core::{
     application,
     config::CfgCell,
-    status_err,
     terminal::{component::Terminal, stderr, stdout, ColorChoice},
     Application, Component, Configurable, FrameworkError, Shutdown, StandardPaths,
 };
@@ -30,7 +29,12 @@ use crate::{
 /// See <https://docs.rs/abscissa_core/latest/src/abscissa_core/application/exit.rs.html#7-10>
 /// Print a fatal error message and exit
 fn fatal_error(app_name: String, err: &dyn std::error::Error) -> ! {
-    status_err!("{} fatal error: {}", app_name, err);
+    let _ = zebra_logging::write_diagnostic(
+        std::io::stderr(),
+        tracing::Level::ERROR,
+        "node.fatal",
+        &format!("{app_name} fatal error: {err}"),
+    );
     process::exit(1)
 }
 
@@ -321,7 +325,7 @@ impl Application for ZebradApp {
         //       of the `color_eyre::install` part of `Terminal::new` without
         //       ColorChoice::Never?
 
-        // The Tracing component uses stdout directly and will apply colors automatically.
+        // The tracing component writes directly to its configured output.
         //
         // Note: It's important to use `ColorChoice::Never` here to avoid panicking in
         //       `register_components()` below if `color_eyre::install()` is called
@@ -352,14 +356,15 @@ impl Application for ZebradApp {
             // Ignore errors loading the config for some commands.
             Err(_e) if command.cmd().should_ignore_load_config_error() => Default::default(),
             Err(e) => {
-                status_err!(
-                    "Zebra could not load the provided configuration file and/or environment variables.\
-                     This might mean you are using a deprecated format of the file, or are attempting to
-                     configure deprecated or unknown fields via environment variables.\
-                     You can generate a valid config by running \"zebrad generate\", \
-                     and diff it against yours to examine any format inconsistencies."
+                let _ = zebra_logging::write_diagnostic(
+                    std::io::stderr(),
+                    tracing::Level::ERROR,
+                    "config.load_failed",
+                    &format!(
+                        "Zebra could not load the provided configuration file and/or environment variables: {e}. \
+                         Run `zebrad generate` to compare the current format with your config."
+                    ),
                 );
-                println!("Error: {e}");
                 // Convert config::ConfigError to FrameworkError using a generic IO error
                 let io_error = std::io::Error::new(
                     std::io::ErrorKind::InvalidData,
@@ -404,7 +409,7 @@ impl Application for ZebradApp {
                 state_database_format_version_in_code().to_string(),
             ),
             // state disk file, doesn't open database
-            ("initial disk state version", disk_db_version),
+            ("initial disk state version", disk_db_version.clone()),
             // build-time constant
             ("features", option_env!("VERGEN_CARGO_FEATURES").unwrap_or("unknown").to_string()),
         ];
@@ -453,7 +458,7 @@ impl Application for ZebradApp {
 
         builder = builder
             .theme(theme)
-            .panic_section(metadata_section.clone())
+            .panic_section(metadata_section)
             .issue_url(concat!(env!("CARGO_PKG_REPOSITORY"), "/issues/new"))
             .issue_filter(|kind| match kind {
                 color_eyre::ErrorKind::NonRecoverable(error) => {
@@ -564,12 +569,31 @@ impl Application for ZebradApp {
 
         // Log git metadata and platform info when zebrad starts up
         if is_server {
-            info!("{metadata_section}");
+            info!(
+                name: "node.started",
+                version = %build_version(),
+                network = %config.network.network,
+                commit = Self::git_commit(),
+                state_version = %state_database_format_version_in_code(),
+                disk_version = %disk_db_version,
+                "Starting zebrad",
+            );
+            debug!(
+                name: "node.build",
+                features = option_env!("VERGEN_CARGO_FEATURES"),
+                branch = option_env!("VERGEN_GIT_BRANCH"),
+                commit_timestamp = option_env!("VERGEN_GIT_COMMIT_TIMESTAMP"),
+                target_triple = option_env!("VERGEN_CARGO_TARGET_TRIPLE"),
+                rust_version = option_env!("VERGEN_RUSTC_SEMVER"),
+                rust_release_date = option_env!("VERGEN_RUSTC_COMMIT_DATE"),
+                optimization = option_env!("VERGEN_CARGO_OPT_LEVEL"),
+                debug_checks = option_env!("VERGEN_CARGO_DEBUG"),
+            );
 
-            if command.config_path().is_some() {
-                info!("Using config file at: {:?}", command.config_path().unwrap());
+            if let Some(path) = command.config_path() {
+                info!(name: "config.loaded", path = %path.display(), "Using config file");
             } else {
-                info!("No config file provided, using default configuration");
+                info!(name: "config.default", "No config file provided, using default configuration");
             }
 
             // Explicitly log the configured miner address so CI can assert env override

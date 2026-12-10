@@ -119,49 +119,71 @@ impl ImportChainCmd {
 }
 
 impl Runnable for ImportChainCmd {
-    #[allow(clippy::print_stderr)]
     fn run(&self) {
         // `override_config` has already pointed the state at the target.
         let config = APPLICATION.config();
         let target = config.state.cache_dir.clone();
         let seed = match crate::seed::path(&config) {
             Ok(path) => path,
-            Err(err) => { eprintln!("import-chain: {err:#}"); std::process::exit(2); }
+            Err(err) => super::exit_with_error(
+                2,
+                "chain.import_failed",
+                format_args!("import-chain: {err:#}"),
+            ),
         };
         let mut source_config = CONFIGURED_NODE.get().expect("override_config runs before run").clone();
         source_config.crosslink.seed_file = Some(seed.clone());
         if let Err(err) = crate::seed::path(&source_config) {
-            eprintln!("import-chain: {err:#}");
-            std::process::exit(2);
+            super::exit_with_error(
+                2,
+                "chain.import_failed",
+                format_args!("import-chain: {err:#}"),
+            );
         }
-        if !matches!(std::fs::symlink_metadata(&seed), Err(err) if err.kind() == std::io::ErrorKind::NotFound) {
-            eprintln!("import-chain: seed destination {} must be absent and accessible", seed.display());
-            std::process::exit(2);
+        if !matches!(std::fs::symlink_metadata(&seed), Err(err) if err.kind() == std::io::ErrorKind::NotFound)
+        {
+            super::exit_with_error(
+                2,
+                "chain.import_failed",
+                format_args!(
+                    "import-chain: seed destination {} must be absent and accessible",
+                    seed.display()
+                ),
+            );
         }
         let occupied =
             std::fs::read_dir(&target).map_or(false, |mut entries| entries.next().is_some());
         if occupied {
-            eprintln!(
-                "import-chain: {} is not empty. A chain prefix is imported into a new state; \
-                 delete it or choose another directory with --cache-dir. To keep the configured \
-                 node's identity, use --keep-identity rather than copying its secret.seed in.",
-                target.display(),
+            super::exit_with_error(
+                2,
+                "chain.import_failed",
+                format_args!(
+                    "import-chain: {} is not empty. A chain prefix is imported into a new state; \
+                     delete it or choose another directory with --cache-dir. To keep the configured \
+                     node's identity, use --keep-identity rather than copying its secret.seed in.",
+                    target.display(),
+                ),
             );
-            std::process::exit(2);
         }
         // Read before anything else is copied, and before the node starts: tenderlink takes the
         // last TFC it loads as its signing floor.
         let import = match zebra_crosslink::chain_prefix::ChainImport::read(self.input.clone(), self.trusted, self.height, self.exit) {
             Ok(import) => import,
             Err(err) => {
-                eprintln!("import-chain: {err}");
-                std::process::exit(if self.exit { 1 } else { 2 });
+                super::exit_with_error(
+                    if self.exit { 1 } else { 2 },
+                    "chain.import_failed",
+                    format_args!("import-chain: {err}"),
+                );
             }
         };
         if self.keep_identity {
             if let Err(why) = self.keep_identity(&seed) {
-                eprintln!("import-chain: --keep-identity: {why}.");
-                std::process::exit(2);
+                super::exit_with_error(
+                    2,
+                    "chain.import_failed",
+                    format_args!("import-chain: --keep-identity: {why}."),
+                );
             }
             tracing::info!("import-chain: running as the configured node, with its secret.seed");
         }

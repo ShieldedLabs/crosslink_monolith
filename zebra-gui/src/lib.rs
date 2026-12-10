@@ -590,7 +590,11 @@ impl DrawCtx {
                 glyph_bitmap_run_count += 1;
                 acc_x += px_advance as isize;
 
-                if *self.glyph_bitmap_run_allocator_position + glyph_bitmap_run_count >= GLYPH_RUN_MAX { println!("WARNING, overflowing GLYPH_RUN_MAX."); return; }
+                if *self.glyph_bitmap_run_allocator_position + glyph_bitmap_run_count >= GLYPH_RUN_MAX {
+                    static REPORTED: std::sync::Once = std::sync::Once::new();
+                    REPORTED.call_once(|| tracing::warn!(name: "gui.glyph_capacity", limit = GLYPH_RUN_MAX));
+                    return;
+                }
             }
 
             *self.glyph_bitmap_run_allocator_position += glyph_bitmap_run_count;
@@ -1862,7 +1866,10 @@ pub fn main_thread_run_program_ex(mut gui: Window, wallet_state: Arc<Mutex<walle
 
                         assert!(*draw_ctx.glyph_bitmap_run_allocator_position < GLYPH_RUN_MAX);
                         assert!(*draw_ctx.draw_command_count <= DRAW_CALL_MAX);
-                        if *draw_ctx.draw_command_count == DRAW_CALL_MAX { println!("WARNING, we are at max capacity for draw commands."); }
+                        if *draw_ctx.draw_command_count == DRAW_CALL_MAX {
+                            static REPORTED: std::sync::Once = std::sync::Once::new();
+                            REPORTED.call_once(|| tracing::warn!(name: "gui.draw_capacity", limit = DRAW_CALL_MAX));
+                        }
                         prev_frame_time_single_threaded_us = begin_frame_instant.elapsed().as_micros() as usize;
 
                         // Note(Sam): We want to do this earlier but we are too slow. See comment above.

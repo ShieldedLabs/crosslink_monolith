@@ -295,7 +295,7 @@ def main():
     finally:
         if proc is not None and proc.poll() is not None:
             say(f"note: zebrad exited early with status {proc.returncode}")
-        errs = [l for l in node_log().splitlines() if " ERROR " in l or "panicked" in l]
+        errs = [l for l in node_log().splitlines() if " level=ERROR " in l or "panicked" in l]
         if errs:
             say(f"node logged {len(errs)} ERROR/panic line(s); first: {errs[0][:200]}")
         cleanup(success=ok, keep=a.keep)
@@ -335,7 +335,7 @@ def run(zebrad):
     f = wait_for("the wallet's first sync pass", up, step=2, limit=180)
     ua = f["address"]
     fin = wait_for("the finalizer address line",
-                   lambda: (re.search(r"finalizer address: (zfinv1[A-Za-z0-9_-]+)", node_log()) or [None, None])[1])
+                   lambda: (re.search(r" event=finalizer\.address [^\n]*?\baddress=(zfinv1[A-Za-z0-9_-]+)", node_log()) or [None, None])[1])
     say(f"wallet {ua[:24]}... finalizer {fin[:24]}...")
     for k in ("spendable_zats", "pending_zats", "committed_zats", "max_send_zats", "max_stake_zats",
               "eligible_note_count", "max_notes_per_tx"):

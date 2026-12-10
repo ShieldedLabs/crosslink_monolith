@@ -100,8 +100,6 @@ impl CopyStateCmd {
             .map(|app_config| app_config.state)
             .unwrap_or_else(new_zs::Config::ephemeral);
 
-        info!(?base_config, "state copy base config");
-
         self.copy(&base_config.network.network, source_config, target_config)
             .await
             .map_err(|e| eyre!(e))
@@ -116,8 +114,11 @@ impl CopyStateCmd {
         target_config: new_zs::Config,
     ) -> Result<(), BoxError> {
         info!(
-            ?source_config,
-            "initializing source state service (old format)"
+            name: "state.copy_source",
+            %network,
+            cache_dir = %source_config.cache_dir.display(),
+            ephemeral = source_config.ephemeral,
+            "initializing source state service (old format)",
         );
 
         let source_start_time = Instant::now();
@@ -130,8 +131,10 @@ impl CopyStateCmd {
         info!(?elapsed, "finished initializing source state service");
 
         info!(
-            ?target_config, target_config_path = ?self.target_config_path,
-            "initializing target state service (new format)"
+            name: "state.copy_target",
+            cache_dir = %target_config.cache_dir.display(),
+            ephemeral = target_config.ephemeral,
+            "initializing target state service (new format)",
         );
 
         let target_start_time = Instant::now();

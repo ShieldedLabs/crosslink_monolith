@@ -4,6 +4,8 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+tracing = "0.1.41"
+zebra-logging = { path = "../zebra-crosslink/zebra-logging" }
 softer_gui = "7.0.0"
 num_cpus = "1.17.0"
 ahash = "0.8.12"

@@ -1,15 +1,8 @@
 // Shared mixer core with per-OS leaf output threads.
 
-const PRINT_AUDIO:        bool = 1 == 1;
-const PRINT_AUDIO_TIMING: bool = 0 == 1; // @Debug: Wall-clock trace of voice add/retire and underruns
 
 use std::sync::Mutex;
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Instant;
-
-static AUDIO_EPOCH: OnceLock<Instant> = OnceLock::new();
-fn tms() -> u128 { AUDIO_EPOCH.get_or_init(Instant::now).elapsed().as_millis() }
 
 const VOICES_MAX: usize = 64;  // Oldest gets dropped; also bounds pile-up when no backend ever comes up
 const FADE_IN_N:  usize = 200; // Ramp back in after a silent gap, same length play_sine bakes into its own edges
@@ -51,7 +44,7 @@ static AUDIO_STARTED: AtomicBool = AtomicBool::new(false);
 pub fn setup_audio() {
     if AUDIO_STARTED.swap(true, Ordering::Relaxed) { return; }
     let spawned = std::thread::Builder::new().name("audio".into()).spawn(audio_thread_main);
-    if spawned.is_err() && PRINT_AUDIO { eprintln!("audio: couldn't spawn thread"); }
+    if spawned.is_err() { tracing::warn!(name: "gui.audio.thread_failed", "Could not start the audio thread"); }
 }
 
 // @Todo: Perceptual volume. Perceived loudness goes roughly with amplitude squared, so an
@@ -80,7 +73,7 @@ fn free_if_owned(sounds: &mut [Sound], sound_free: &mut Vec<usize>, v: &Voice) {
 }
 
 fn add_voice(audio: &mut AudioState, voice: Voice) {
-    if PRINT_AUDIO_TIMING { eprintln!("[{}ms] add voice: sound_i {} speed {}", tms(), voice.sound_i, voice.speed); }
+    tracing::debug!(name: "gui.audio.voice_added", sound = voice.sound_i, speed = voice.speed);
     if audio.voices.len() >= VOICES_MAX {
         let evicted = audio.voices.remove(0);
         free_if_owned(&mut audio.sounds, &mut audio.sound_free, &evicted);
@@ -205,7 +198,7 @@ fn mix_into(audio: &mut AudioState, buf: &mut [f32], ch_n: usize) {
         for out_i in 0..out_frames_n {
             let i = v.cursor as usize;
             if i + 1 >= sound.frames.len() {
-                if PRINT_AUDIO_TIMING { eprintln!("[{}ms] retire voice: sound_i {}", tms(), v.sound_i); }
+                tracing::debug!(name: "gui.audio.voice_retired", sound = v.sound_i);
                 free_if_owned(sounds, sound_free, v);
                 return false;
             }
@@ -237,7 +230,7 @@ fn skip_output(audio: &mut AudioState, gap_secs: f64) {
         let sound = &sounds[v.sound_i];
         v.cursor += gap_secs * sound.rate as f64 * v.speed as f64;
         if (v.cursor as usize) + 1 >= sound.frames.len() {
-            if PRINT_AUDIO_TIMING { eprintln!("[{}ms] retire voice: sound_i {} (skipped past end)", tms(), v.sound_i); }
+            tracing::debug!(name: "gui.audio.voice_retired", sound = v.sound_i);
             free_if_owned(sounds, sound_free, v);
             return false;
         }
@@ -247,7 +240,7 @@ fn skip_output(audio: &mut AudioState, gap_secs: f64) {
 
 #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
 fn audio_thread_main() {
-    if PRINT_AUDIO { eprintln!("audio: no backend for this OS yet"); }
+    tracing::debug!(name: "gui.audio.unsupported", "Audio output unavailable on this platform");
 }
 
 #[cfg(target_os = "windows")]
@@ -266,7 +259,7 @@ mod wasapi {
 
     use std::ffi::c_void;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use super::{mix_into, AUDIO, PRINT_AUDIO};
+    use super::{mix_into, AUDIO};
 
     type HRESULT = i32;
 
@@ -365,7 +358,7 @@ mod wasapi {
         ($hr:expr, $what:expr) => { try_hr!($hr, $what, ()) };
         ($hr:expr, $what:expr, $ret:expr) => {
             let hr = $hr;
-            if hr < 0 { if PRINT_AUDIO { eprintln!("audio: {} failed (hr={:#010x})", $what, hr as u32); } return $ret; }
+            if hr < 0 { tracing::warn!(name: "gui.audio.device_error", operation = $what, status = hr); return $ret; }
         };
     }
 
@@ -409,7 +402,7 @@ mod wasapi {
         try_hr!(CoInitializeEx(std::ptr::null_mut(), COINIT_MULTITHREADED), "CoInitializeEx");
 
         let done = CreateEventW(std::ptr::null_mut(), 0, 0, std::ptr::null());
-        if done.is_null() { if PRINT_AUDIO { eprintln!("audio: CreateEventW failed"); } return; }
+        if done.is_null() { tracing::warn!(name: "gui.audio.device_error", operation = "CreateEventW"); return; }
         ACTIVATE_DONE.store(done as usize, Ordering::Relaxed);
 
         loop {
@@ -471,14 +464,14 @@ mod wasapi {
                     || (tag == WAVE_FORMAT_EXTENSIBLE
                         && *((fmt_ptr as *const u8).add(24) as *const Guid) == KSDATAFORMAT_SUBTYPE_IEEE_FLOAT);
         if !is_float || bits != 32 { // Shared-mode mix format is f32 on everything since Vista; not worth a converter
-            if PRINT_AUDIO { eprintln!("audio: mix format not f32 (tag={tag:#x} bits={bits}), no sound"); }
+            tracing::warn!(name: "gui.audio.unsupported_format", tag, bits);
             return false;
         }
 
         try_hr!((vt::<AudioClientVtbl>(client).Initialize)(client, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_EVENTCALLBACK, BUFFER_DUR_100NS, 0, fmt_ptr, std::ptr::null()), "Initialize", false);
 
         let event = CreateEventW(std::ptr::null_mut(), 0, 0, std::ptr::null());
-        if event.is_null() { if PRINT_AUDIO { eprintln!("audio: CreateEventW failed"); } return false; }
+        if event.is_null() { tracing::warn!(name: "gui.audio.device_error", operation = "CreateEventW"); return false; }
         *event_out = event;
         try_hr!((vt::<AudioClientVtbl>(client).SetEventHandle)(client, event), "SetEventHandle", false);
 
@@ -489,14 +482,14 @@ mod wasapi {
         try_hr!((vt::<AudioClientVtbl>(client).GetService)(client, &IID_IAudioRenderClient, &mut render), "GetService(IAudioRenderClient)", false);
         *render_out = render;
 
-        if super::PRINT_AUDIO_TIMING { eprintln!("[{}ms] calling Start", super::tms()); }
+        tracing::debug!(name: "gui.audio.device_starting", backend = "wasapi");
         try_hr!((vt::<AudioClientVtbl>(client).Start)(client), "Start", false);
-        if super::PRINT_AUDIO_TIMING { eprintln!("[{}ms] Start returned", super::tms()); }
+        tracing::debug!(name: "gui.audio.device_started", backend = "wasapi");
 
         // Only now is the stream actually rolling; readiness before this point would make
         // sounds queue behind Start's variable internal setup and come out bunched.
         AUDIO.lock().unwrap().device_rate = rate;
-        if PRINT_AUDIO { eprintln!("audio: wasapi up, {rate}hz {ch_n}ch, {buf_frames_n} frame buffer"); }
+        tracing::debug!(name: "gui.audio.device_ready", backend = "wasapi", sample_rate_hz = rate, channels = ch_n, buffer_frames = buf_frames_n);
 
         let mut started = false;
         let mut last_fill = std::time::Instant::now();
@@ -506,7 +499,7 @@ mod wasapi {
             let mut pad: u32 = 0;
             let hr = (vt::<AudioClientVtbl>(client).GetCurrentPadding)(client, &mut pad);
             if hr < 0 {
-                if PRINT_AUDIO { eprintln!("audio: device lost (hr={:#010x}), reopening", hr as u32); }
+                tracing::warn!(name: "gui.audio.device_lost", backend = "wasapi", status = hr);
                 return true;
             }
             if started && pad == 0 {
@@ -514,7 +507,7 @@ mod wasapi {
                 // and anything past that is time spent with nothing to play. A buffer that arrives
                 // empty on schedule comes out at or below zero, so no threshold is needed here.
                 let starved_secs = last_fill.elapsed().as_secs_f64() - buf_frames_n as f64 / rate as f64;
-                if super::PRINT_AUDIO_TIMING { eprintln!("[{}ms] underrun (buffer drained, starved {:.0}ms)", super::tms(), f64::max(starved_secs, 0.0) * 1000.0); }
+                tracing::debug!(name: "gui.audio.underrun", backend = "wasapi", starved_ms = starved_secs.max(0.0) * 1000.0);
                 if starved_secs > 0.0 { super::skip_output(&mut AUDIO.lock().unwrap(), starved_secs); }
             }
 
@@ -542,7 +535,7 @@ mod alsa {
     // Never open hw:N, which would take a card away from the server.
 
     use std::ffi::{CStr, c_char, c_int, c_uint, c_void};
-    use super::{AUDIO, PRINT_AUDIO, mix_into, skip_output};
+    use super::{AUDIO, mix_into, skip_output};
 
     const SND_PCM_STREAM_PLAYBACK:       c_int = 0;
     const SND_PCM_ACCESS_RW_INTERLEAVED: c_int = 3;
@@ -589,7 +582,7 @@ mod alsa {
     macro_rules! sym {
         ($lib:expr, $name:literal) => { {
             let f = dlsym($lib, concat!($name, "\0").as_ptr() as *const c_char);
-            if f.is_null() { if PRINT_AUDIO { eprintln!("audio: libasound.so.2 has no {}, no sound", $name); } return None; }
+            if f.is_null() { tracing::warn!(name: "gui.audio.symbol_missing", library = "libasound.so.2", symbol = $name); return None; }
             std::mem::transmute(f)
         } };
     }
@@ -597,7 +590,7 @@ mod alsa {
     macro_rules! try_snd {
         ($a:expr, $report:expr, $err:expr, $what:expr, $ret:expr) => {
             let err = $err;
-            if err < 0 { if PRINT_AUDIO && $report { eprintln!("audio: {} failed ({})", $what, err_text($a, err)); } return $ret; }
+            if err < 0 { if $report { tracing::warn!(name: "gui.audio.device_error", operation = $what, error = %err_text($a, err)); } return $ret; }
         };
     }
 
@@ -608,7 +601,7 @@ mod alsa {
     unsafe fn load() -> Option<Alsa> {
         let lib = dlopen(c"libasound.so.2".as_ptr(), RTLD_NOW);
         if lib.is_null() {
-            if PRINT_AUDIO { eprintln!("audio: no libasound.so.2 on this machine, no sound"); }
+            tracing::warn!(name: "gui.audio.library_unavailable", library = "libasound.so.2");
             return None;
         }
         Some(Alsa {
@@ -647,7 +640,7 @@ mod alsa {
         let mut pcm: *mut c_void = std::ptr::null_mut();
         let err = (a.open)(&mut pcm, c"default".as_ptr(), SND_PCM_STREAM_PLAYBACK, 0);
         if err < 0 {
-            if PRINT_AUDIO && report { eprintln!("audio: snd_pcm_open(default) failed ({})", err_text(a, err)); }
+            if report { tracing::warn!(name: "gui.audio.device_error", operation = "snd_pcm_open", error = %err_text(a, err)); }
             return false;
         }
 
@@ -669,7 +662,7 @@ mod alsa {
             }
         }
         if rate == 0 {
-            if PRINT_AUDIO && report { eprintln!("audio: no usable pcm format, no sound"); }
+            if report { tracing::warn!(name: "gui.audio.unsupported_format", backend = "alsa"); }
             return false;
         }
 
@@ -677,7 +670,7 @@ mod alsa {
         let mut period_n: usize = 0;
         try_snd!(a, report, (a.get_params)(pcm, &mut buffer_n, &mut period_n), "snd_pcm_get_params", false);
         if period_n == 0 {
-            if PRINT_AUDIO && report { eprintln!("audio: pcm reports a zero-frame period, no sound"); }
+            if report { tracing::warn!(name: "gui.audio.invalid_period", backend = "alsa", period_frames = 0); }
             return false;
         }
         try_snd!(a, report, (a.prepare)(pcm), "snd_pcm_prepare", false);
@@ -685,9 +678,9 @@ mod alsa {
         // Only now is the stream ready to take frames; readiness before this point would let sounds
         // queue up against setup and come out bunched.
         AUDIO.lock().unwrap().device_rate = rate;
-        if PRINT_AUDIO {
+        {
             let fmt_name = if fmt == SND_PCM_FORMAT_FLOAT_LE { "f32" } else { "s16" };
-            eprintln!("audio: alsa up, {rate}hz {CH_N}ch {fmt_name}, {period_n} frame period, {buffer_n} frame buffer");
+            tracing::debug!(name: "gui.audio.device_ready", backend = "alsa", sample_rate_hz = rate, channels = CH_N, format = fmt_name, period_frames = period_n, buffer_frames = buffer_n);
         }
 
         let mut mix = vec![0f32; period_n * CH_N];
@@ -722,7 +715,7 @@ mod alsa {
                 if n == 0 {
                     // A blocking write waits for room rather than taking nothing, so this cannot
                     // happen; going round again on the assumption that it can would spin forever.
-                    if PRINT_AUDIO { eprintln!("audio: pcm took no frames, reopening"); }
+                    tracing::warn!(name: "gui.audio.no_frames", backend = "alsa");
                     return true;
                 }
 
@@ -731,12 +724,12 @@ mod alsa {
                 // time the device spent with nothing to play. No threshold is needed: a stream that
                 // never starved comes out at or below zero here.
                 let starved_secs = epoch.elapsed().as_secs_f64() - written_n as f64 / rate as f64;
-                if super::PRINT_AUDIO_TIMING { eprintln!("[{}ms] xrun: {} (starved {:.0}ms)", super::tms(), err_text(a, n as c_int), f64::max(starved_secs, 0.0) * 1000.0); }
+                tracing::debug!(name: "gui.audio.underrun", backend = "alsa", error = %err_text(a, n as c_int), starved_ms = starved_secs.max(0.0) * 1000.0);
                 if starved_secs > 0.0 { skip_output(&mut AUDIO.lock().unwrap(), starved_secs); }
 
                 let recovered = (a.recover)(pcm, n as c_int, 1);
                 if recovered < 0 {
-                    if PRINT_AUDIO { eprintln!("audio: device lost ({}), reopening", err_text(a, recovered)); }
+                    tracing::warn!(name: "gui.audio.device_lost", backend = "alsa", error = %err_text(a, recovered));
                     return true;
                 }
                 written_n = 0;
@@ -759,7 +752,7 @@ mod coreaudio {
     use std::ffi::c_void;
     use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
     use std::time::Instant;
-    use super::{AUDIO, PRINT_AUDIO, mix_into, skip_output};
+    use super::{AUDIO, mix_into, skip_output};
 
     type OSStatus = i32;
 
@@ -849,7 +842,7 @@ mod coreaudio {
     macro_rules! try_os {
         ($status:expr, $report:expr, $what:expr, $ret:expr) => {
             let status = $status;
-            if status != 0 { if PRINT_AUDIO && $report { eprintln!("audio: {} failed (status {})", $what, status); } return $ret; }
+            if status != 0 { if $report { tracing::warn!(name: "gui.audio.device_error", operation = $what, status); } return $ret; }
         };
     }
 
@@ -932,7 +925,7 @@ mod coreaudio {
         };
         let comp = AudioComponentFindNext(std::ptr::null_mut(), &desc);
         if comp.is_null() {
-            if PRINT_AUDIO && report { eprintln!("audio: no default output unit, no sound"); }
+            if report { tracing::warn!(name: "gui.audio.device_unavailable", backend = "coreaudio"); }
             return false;
         }
         let mut unit: *mut c_void = std::ptr::null_mut();
@@ -978,7 +971,7 @@ mod coreaudio {
         // Only now is the stream actually rolling; readiness before this point would let sounds
         // queue up against setup and come out bunched.
         AUDIO.lock().unwrap().device_rate = RATE;
-        if PRINT_AUDIO { eprintln!("audio: coreaudio up, {RATE}hz {CH_N}ch f32"); }
+        tracing::debug!(name: "gui.audio.device_ready", backend = "coreaudio", sample_rate_hz = RATE, channels = CH_N, format = "f32");
 
         // The unit renders on its own thread from here; this one only relays what the callback
         // parked in atomics and watches for the unit stopping so the outer loop can reopen it.
@@ -987,20 +980,20 @@ mod coreaudio {
         loop {
             std::thread::sleep(std::time::Duration::from_millis(500));
 
-            if super::PRINT_AUDIO_TIMING {
+            if tracing::enabled!(tracing::Level::DEBUG) {
                 let skip_us = CB_SKIP_US.load(Ordering::Relaxed);
-                if skip_us != skip_seen_us { eprintln!("[{}ms] gap: {}ms skipped so far", super::tms(), skip_us / 1000); skip_seen_us = skip_us; }
+                if skip_us != skip_seen_us { tracing::debug!(name: "gui.audio.skipped_audio", total_skipped_us = skip_us); skip_seen_us = skip_us; }
             }
             if !odd_reported && CB_ODD_LIST_N.load(Ordering::Relaxed) != 0 {
                 odd_reported = true;
-                if PRINT_AUDIO { eprintln!("audio: render callback got a buffer list shape it never asked for, no sound"); }
+                tracing::warn!(name: "gui.audio.unexpected_buffer_shape", backend = "coreaudio");
             }
 
             let mut running: u32 = 0;
             let mut size:    u32 = 4;
             let got = AudioUnitGetProperty(unit, kAudioOutputUnitProperty_IsRunning, kAudioUnitScope_Global, 0, &mut running as *mut u32 as *mut c_void, &mut size);
             if got != 0 || running == 0 {
-                if PRINT_AUDIO { eprintln!("audio: output unit stopped, reopening"); }
+                tracing::warn!(name: "gui.audio.device_stopped", backend = "coreaudio");
                 return true;
             }
         }

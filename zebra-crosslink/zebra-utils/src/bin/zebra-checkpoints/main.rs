@@ -148,16 +148,19 @@ where
 #[tokio::main]
 #[allow(clippy::print_stdout, clippy::print_stderr, clippy::unwrap_in_result)]
 async fn main() -> Result<()> {
-    eprintln!("zebra-checkpoints launched");
-
     // initialise
     init_tracing();
     color_eyre::install()?;
 
     let args = args::Args::parse();
 
-    eprintln!("Command-line arguments: {args:?}");
-    eprintln!("Fetching block info and calculating checkpoints...\n\n");
+    tracing::info!(
+        name: "checkpoints.started",
+        backend = ?args.backend,
+        transport = ?args.transport,
+        last_checkpoint = ?args.last_checkpoint,
+        "fetching blocks for checkpoint generation"
+    );
 
     // get the current block count
     let get_block_chain_info = rpc_output(&args, "getblockchaininfo", None)

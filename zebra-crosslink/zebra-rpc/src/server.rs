@@ -152,16 +152,17 @@ impl RpcServer {
             HttpRequestMiddlewareLayer::new(Some(cookie), max_request_body_size)
         } else {
             let warning = format!(
-                "\n\
-                 ************************************************************************\n\
-                 *  WARNING: RPC COOKIE AUTH IS DISABLED (rpc.enable_cookie_auth = false)\n\
-                 *  Any local process, or any web page open in a browser on this\n\
-                 *  machine, can call {listen_addr} and spend this node's funds.\n\
-                 *  Set rpc.enable_cookie_auth = true unless you need it off.\n\
-                 ************************************************************************"
+                "RPC cookie authentication is disabled. A local process or web page can call {listen_addr} \
+                 and spend this node's funds. Enable rpc.enable_cookie_auth to require authentication."
             );
-            eprintln!("{warning}");
-            warn!("{warning}");
+            // Keep this operator warning visible on stderr even when logs are filtered or sent to a file.
+            let _ = zebra_logging::write_diagnostic(
+                std::io::stderr().lock(),
+                tracing::Level::WARN,
+                "rpc.auth_disabled",
+                &warning,
+            );
+            warn!(name: "rpc.auth_disabled", %listen_addr, message = %warning);
             HttpRequestMiddlewareLayer::new(None, max_request_body_size)
         };
 
@@ -185,7 +186,8 @@ impl RpcServer {
             .build(listen_addr)
             .await?;
 
-        info!("{OPENED_RPC_ENDPOINT_MSG}{}", server.local_addr()?);
+        let addr = server.local_addr()?;
+        info!(name: "rpc.listening", %addr, "{OPENED_RPC_ENDPOINT_MSG}{addr}");
 
         Ok(tokio::spawn(async move {
             server.start(rpc.into_rpc()).stopped().await;

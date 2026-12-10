@@ -201,7 +201,6 @@ impl ZebradConfig {
         // Build the configuration
         let raw_config = builder.build()?;
 
-        // println!("raw config: {raw_config:#?}");
         // Deserialize into our struct, which will use defaults for any missing fields
         let mut config: Self = raw_config.clone().try_deserialize()?;
 
@@ -210,7 +209,12 @@ impl ZebradConfig {
             ("crosslink.disable_shipped_hardforks", "crosslink.disable_shipped_slashforks"),
         ] {
             if raw_config.get::<config::Value>(old).is_ok() {
-                eprintln!("warning: config key `{old}` was renamed to `{new}`; the old name will stop working in a future release");
+                let _ = zebra_logging::write_diagnostic(
+                    std::io::stderr(),
+                    tracing::Level::WARN,
+                    "config.renamed_key",
+                    &format!("Config key `{old}` was renamed to `{new}`; the old name will stop working in a future release"),
+                );
             }
         }
 
@@ -269,11 +273,16 @@ impl ZebradConfig {
         zebra_debug_time::install(&config.debug_time_dilation);
         if zebra_debug_time::is_active() {
             let cfg = &config.debug_time_dilation;
-            eprintln!(
-                "DEBUG TIME DILATION: {}x from unix time {} -- apparent time is now {}",
-                cfg.multiplier,
-                cfg.start_unix_time,
-                zebra_debug_time::now(),
+            let _ = zebra_logging::write_diagnostic(
+                std::io::stderr(),
+                tracing::Level::WARN,
+                "config.time_dilation",
+                &format!(
+                    "DEBUG TIME DILATION: {}x from unix time {} -- apparent time is now {}",
+                    cfg.multiplier,
+                    cfg.start_unix_time,
+                    zebra_debug_time::now(),
+                ),
             );
         }
 

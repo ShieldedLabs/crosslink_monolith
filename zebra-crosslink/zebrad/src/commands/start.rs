@@ -711,7 +711,7 @@ impl StartCmd {
             let (bft_signing_key, bft_public_key) = wallet::bft::finalizer_key_from_seed(bft_key_seed.as_bytes());
             *wallet::TENDERLINK_PUBLIC_KEY.lock().unwrap() = bft_public_key;
             let finalizer_address = wallet::bft::FinalizerAddress::create(&bft_signing_key);
-            info!("finalizer address: {}", finalizer_address.encode());
+            info!(name: "finalizer.address", address = %finalizer_address.encode());
             *wallet::TENDERLINK_ADDRESS.lock().unwrap() = Some(finalizer_address);
             *wallet::TENDERLINK_SIGNING_KEY.lock().unwrap() = Some(bft_signing_key.clone());
             let public_address = config.crosslink.public_address.clone().unwrap_or_else(|| {
@@ -1299,7 +1299,6 @@ impl StartCmd {
 impl Runnable for StartCmd {
     /// Start the application.
     fn run(&self) {
-        info!("Starting zebrad");
         let rt = APPLICATION
             .state()
             .components_mut()

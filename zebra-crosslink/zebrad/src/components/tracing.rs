@@ -101,8 +101,8 @@ pub struct InnerConfig {
     /// and more details on the syntax can be found there or in the examples
     /// below.
     ///
-    /// If no filter is specified (`None`), the filter is set to `info` if the
-    /// `-v` flag is given and `warn` if it is not given.
+    /// Server commands default to `info`, or `debug` with `-v`. Short-lived
+    /// utility commands use `warn`, or `info` with `-v`.
     ///
     /// # Examples
     ///
@@ -171,7 +171,7 @@ pub struct InnerConfig {
     /// This config field is ignored unless the `progress-bar` feature is enabled.
     pub progress_bar: Option<ProgressConfig>,
 
-    /// If set to a path, write the tracing logs to that path.
+    /// If set to a path, append one logfmt event per line to that file.
     ///
     /// By default, logs are sent to the terminal standard output.
     /// But if the `progress_bar` config is activated, logs are sent to the standard log file path:

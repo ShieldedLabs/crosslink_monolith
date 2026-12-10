@@ -13,26 +13,6 @@
 // rand 0.9 renamed thread_rng to rng. The old name still works; the call sites are
 // not worth a behavior-adjacent rename in this crate.
 #![allow(deprecated)]
-const PRINT_PROTOCOL:       bool = 1 == 1;
-const PRINT_PROTOCOL_TAG:   bool = 0 == 1;
-const PRINT_ROSTER:         bool = 0 == 1;
-const PRINT_NETWORK_STATS:  bool = 1 == 1;
-const PRINT_PEERS:          bool = 0 == 1;
-const PRINT_VALID_INCOMING: bool = 0 == 1;
-const PRINT_SENDS:          bool = 0 == 1;
-const PRINT_SEND_CS:        bool = 0 == 1;
-const PRINT_RNGS:           bool = 0 == 1;
-const PRINT_SIGN:           bool = 0 == 1;
-const PRINT_BLOCK_NEEDED:   bool = 0 == 1;
-const PRINT_BFT_PROPOSAL:   bool = 0 == 1;
-const PRINT_BFT_VOTE:       bool = 1 == 1;
-const PRINT_BFT_UPDATE:     bool = 1 == 1;
-const PRINT_BFT_STATE:      bool = 0 == 1;
-const PRINT_BFT_CONDITIONS: bool = 1 == 1;
-// Invalid-signature BFT FAULT prints. Off by default: with vote namespacing these are common and
-// expected (e.g. peers signing under a different slashfork namespace), so they're just noise.
-const PRINT_BFT_SIG_FAULT:  bool = 0 == 1;
-const PRINT_BFT_TIMEOUTS:   bool = 0 == 1;
 
 /// Whether debug builds stop on dbg_break/dbg_panic/dbg_verify. Tests that feed a node bad peer
 /// data turn this off: there, rejecting the data and killing the peer is the behaviour under
@@ -71,12 +51,6 @@ pub fn verify<T>(t: Option<T>) -> T {
 }
 
 
-const ANSI_GRY: &'static str = "\x1b[90m";
-const ANSI_RED: &'static str = "\x1b[91m";
-const ANSI_GRN: &'static str = "\x1b[92m";
-const ANSI_YLW: &'static str = "\x1b[93m";
-const ANSI_BLU: &'static str = "\x1b[34m";
-const ANSI_RST: &'static str = "\x1b[0m";
 
 // Signed application format, also persisted with proposal signatures: STP 0.2 used
 // 1184 UDP bytes - 22 crypto bytes - 8 framing bytes = 1154 application bytes.
@@ -623,7 +597,7 @@ impl RoundData {
     /// touching its bytes, and once those are the real ones every honest chunk is a repeat, so the
     /// chunk path never revisits the flag. Once certified, the bytes are whatever hashes to the id:
     /// keep them if they do and fetch them again if they do not.
-    fn settle_faulty_if_certified(&mut self, roster: &[SortedRosterMember], hash_keys: &HashKeys, ctx_str: &str) {
+    fn settle_faulty_if_certified(&mut self, roster: &[SortedRosterMember], hash_keys: &HashKeys) {
         if !self.proposal_is_faulty || !self.has_full_proposal() || !self.proposal_is_certified(roster) {
             return;
         }
@@ -631,8 +605,7 @@ impl RoundData {
             self.proposal_is_faulty        = false;
             self.proposal_checked_validity = (TMStatus::Indeterminate, TMStatusReason::None);
         } else {
-            eprintln!("{ctx_str} {ANSI_YLW}BFT{ANSI_RST} at {}.{}: what we hold of the decided value {} does not hash to it. Starting it again...",
-                self.height, self.round, self.proposal_id);
+            tracing::warn!(name: "bft.proposal_hash_mismatch", height = self.height.0, round = self.round, proposal = %self.proposal_id, "Restarting decided proposal assembly");
             self.restart_proposal_assembly();
         }
     }
@@ -644,7 +617,7 @@ impl RoundData {
     /// has is never given up for another. Under `2f+1` that holds only when the stake is `3f+1`:
     /// otherwise `f` equivocators can bring two values to `2f+1`, which is why the strict quorum
     /// replaces it from FeaturenetUpgrade2.
-    fn adopt_if_certified(&mut self, value_id: ValueId, roster: &[SortedRosterMember], ctx_str: &str) -> bool {
+    fn adopt_if_certified(&mut self, value_id: ValueId, roster: &[SortedRosterMember]) -> bool {
         if self.proposal_id == ValueId::NIL || self.proposal_id == value_id || self.proposal_is_certified(roster) {
             return false;
         }
@@ -652,8 +625,7 @@ impl RoundData {
         if big_threshold == 0 || self.stake_voting_for(1, value_id) < big_threshold {
             return false;
         }
-        eprintln!("{ctx_str} {ANSI_YLW}BFT{ANSI_RST} at {}.{}: {} has a quorum of precommits and is not the proposal we hold ({}). Taking it...",
-            self.height, self.round, value_id, self.proposal_id);
+        tracing::debug!(name: "bft.certified_proposal_adopted", height = self.height.0, round = self.round, proposal = %value_id, previous = %self.proposal_id);
         self.prefer_votes_for(value_id);
         self.restart_proposal_assembly();
         self.proposal_id          = value_id;
@@ -664,10 +636,10 @@ impl RoundData {
 
     /// The same question asked of every value we hold a precommit for, for when the proposal has
     /// only just become known and the precommits were already here.
-    fn adopt_any_certified(&mut self, roster: &[SortedRosterMember], ctx_str: &str) -> bool {
+    fn adopt_any_certified(&mut self, roster: &[SortedRosterMember]) -> bool {
         for roster_i in 0..self.msg_val_sigs.len() {
             for (value_id, sig) in [self.msg_val_sigs[roster_i][1], self.other_vote(roster_i, 1)] {
-                if sig != TMSig::NIL && self.adopt_if_certified(value_id, roster, ctx_str) {
+                if sig != TMSig::NIL && self.adopt_if_certified(value_id, roster) {
                     return true;
                 }
             }
@@ -1110,7 +1082,7 @@ impl TMState {
         }
         let stored = (self.write_wal_closure.0)(self.height, self.wal_record().encode()).await;
         if !stored {
-            eprintln!("{} {ANSI_RED}BFT ERROR{ANSI_RST}: could not store this node's WAL record; signing nothing until it can", self.ctx_str(roster));
+            tracing::error!(name: "bft.wal_write_failed", height = self.height.0, round = self.round, "Signing paused until the WAL record can be stored");
         }
         stored
     }
@@ -1123,8 +1095,8 @@ impl TMState {
         let round = self.rounds_data[round_i].round;
         let msg = |value_id| if is_precommit { TMMsgData::Precommit(value_id) } else { TMMsgData::Prevote(value_id) };
         if let Some(signed) = self.own_vote(round, is_precommit) {
-            if signed != value_id && PRINT_BFT_VOTE {
-                println!("{} {ANSI_GRY}BFT_VOTE{ANSI_RST}: already signed {} in this step; sending it again instead of {}", self.ctx_str(roster), signed, value_id);
+            if signed != value_id {
+                tracing::debug!(name: "bft.vote_repeated", height = self.height.0, round = self.round, signed = %signed, proposed = %value_id);
             }
             return self.broadcast(roster, round_i, msg(signed));
         }
@@ -1202,8 +1174,7 @@ impl TMState {
         self.ingest_decided_rounds(decided_rounds);
         self.signed_up_to = wal_records.iter().map(|(height, _)| *height).max().max(self.signing_floor);
         if let Some(highest) = self.signed_up_to.filter(|&highest| highest >= self.height) {
-            eprintln!("{} BFT: up to BFT height {highest}, which its WAL or an import reaches, this node signs nothing at a height it holds no WAL record of",
-                self.ctx_str(roster));
+            tracing::warn!(name: "bft.signing_floor", height = highest.0, "Missing WAL records below this height prevent signing");
         }
         for (height, record) in wal_records {
             if *height < self.height { continue; }
@@ -1213,8 +1184,7 @@ impl TMState {
                     self.wal_ahead.push(wal);
                 }
                 _ => {
-                    eprintln!("{} {ANSI_RED}BFT ERROR{ANSI_RST}: the stored WAL record of {} bytes for height {height} cannot be read; this node signs nothing at that height",
-                        self.ctx_str(roster), record.len());
+                    tracing::error!(name: "bft.wal_unreadable", height = height.0, size_bytes = record.len(), "Signing paused for this height");
                     self.wal_unreadable.push(*height);
                 }
             }
@@ -1231,9 +1201,9 @@ impl TMState {
         // TODO: send to (some) others
         let height   = self.rounds_data[round_i].height;
         let round    = self.rounds_data[round_i].round;
-        let ctx_str = self.ctx_str(roster);
+
         let Some(roster_i) = roster_i_from_pub_key(&roster[..active_roster_len(roster, self.active_roster_max_n)], self.my_pub_key) else {
-            eprintln!("{ctx_str} {ANSI_RED}BFT ERROR{ANSI_RST}: failed to find my own public key in the roster");
+            tracing::error!(name: "bft.own_key_missing", height = self.height.0, public_key = %self.my_pub_key, "Local validator key is absent from the roster");
             return self.step;
         };
         match msg {
@@ -1256,7 +1226,7 @@ impl TMState {
                     // NOTE: we *DON'T* want to write it immediately to our proper store because it
                     // will confuse check_and_incorporate_msg
                     let sig = TMSig(sign_with_namespace(&self.my_signing_key, &buf[..o], &self.vote_namespace));
-                    if PRINT_SIGN { println!("{ctx_str} {ANSI_GRY}SIGN{ANSI_RST}: signed proposal with {:?}", sig) };
+                    tracing::debug!(name: "bft.signed", height = self.height.0, round = self.round, kind = "proposal");
 
                     // NOTE: we're faulty if we give our pub key for this if it's not our proposal
                     self.check_and_incorporate_msg(
@@ -1270,11 +1240,11 @@ impl TMState {
 
             TMMsgData::Prevote(value_id) | TMMsgData::Precommit(value_id) => {
                 let is_precommit: u8 = if let TMMsgData::Precommit(..) = msg { 1 } else { 0 };
-                if PRINT_BFT_VOTE { println!("{ctx_str} {ANSI_GRY}BFT_VOTE{ANSI_RST}: {} on {}", ["prevoting", "precommitting"][is_precommit as usize], value_id); }
+                tracing::debug!(name: "bft.vote", height = self.height.0, round = self.round, phase = ["prevote", "precommit"][is_precommit as usize], value = %value_id);
                 let packet_type = PACKET_TYPE_PREVOTE_SIGNATURES + is_precommit;
                 let signed_data = make_vote_sign_datas(roster[roster_i].pub_key, is_precommit != 0, height, round, value_id)[1];
                 let sig         = TMSig(sign_with_namespace(&self.my_signing_key, &signed_data, &self.vote_namespace));
-                if PRINT_SIGN { println!("{ctx_str} {ANSI_GRY}SIGN{ANSI_RST}: signed {} with {:?}", ["prevote", "precommit"][is_precommit as usize], sig) };
+                tracing::debug!(name: "bft.signed", height = self.height.0, round = self.round, kind = ["prevote", "precommit"][is_precommit as usize]);
 
                 self.check_and_incorporate_msg(
                     height, round, 0, value_id, -2,
@@ -1289,7 +1259,7 @@ impl TMState {
     /// Deterministic weighted round robin (hash & mod total zec on cumulative list)
     fn proposer_from_height_round(hash_keys: &HashKeys, roster: &[SortedRosterMember], active_roster_max_n: usize, height: BftHeight64, round: u32) -> (Option<usize>, PubKeyID) {
         if roster.len() == 0 {
-            eprintln!("{ANSI_RED}BFT ERROR{ANSI_RST}: trying to get proposer from empty roster");
+            tracing::error!(name: "bft.empty_roster", "Cannot select a proposer from an empty roster");
             return (None, PubKeyID::NIL); // TODO: is a fixed value here exploitable? Presumably nobody can sign for it?
         }
 
@@ -1303,7 +1273,7 @@ impl TMState {
         let last_included_i = active_roster_len(roster, active_roster_max_n) - 1;
         let total_included_stake = roster[last_included_i].cumulative_stake;
         if total_included_stake == 0 {
-            eprintln!("{ANSI_RED}BFT ERROR{ANSI_RST}: all roster members have no stake");
+            tracing::error!(name: "bft.zero_stake", "Cannot select a proposer with zero active stake");
             return (None, PubKeyID::NIL); // TODO: is a fixed value here exploitable? Presumably nobody can sign for it?
         }
 
@@ -1413,7 +1383,7 @@ impl TMState {
         let Some(tip) = (self.read_tip_closure.0)(self.height).filter(|tip| tip.height >= self.height) else { return };
         let from = self.height;
         self.enter_height_after(roster, &tip, None);
-        if PRINT_ROSTER { println!("{} {ANSI_GRY}ROSTER{ANSI_RST}: took decided heights {}..{}; new roster: {:?}", self.ctx_str(roster), from, self.height, roster); }
+        tracing::debug!(name: "bft.roster", from_height = from.0, height = self.height.0, members = roster.len());
         let round = self.take_wal_for_height(roster);
         self.start_round(roster, zebra_debug_time::instant_now(), round).await;
     }
@@ -1428,7 +1398,7 @@ impl TMState {
         };
 
         if Self::proposer_from_height_round(&self.hash_keys, roster, self.active_roster_max_n, self.height, round).1 == self.my_pub_key {
-            let ctx_str = self.ctx_str(roster);
+
             let proposal = if let Some(signed) = self.own_proposal(round) {
                 Some(signed)
             } else {
@@ -1436,7 +1406,7 @@ impl TMState {
                     Some(valid_value)
                 } else {
                     let ret = self.propose_closure.0().await;
-                    if PRINT_BFT_PROPOSAL { if ret.is_none() { println!("{ctx_str} {ANSI_GRY}BFT_PROPOSAL{ANSI_RST}: propose closure returned None."); } }
+                    if ret.is_none() { tracing::debug!(name: "bft.proposal", height = self.height.0, round, "No proposal available"); }
                     ret
                 };
                 match value {
@@ -1453,7 +1423,7 @@ impl TMState {
                     None => None,
                 }
             };
-            if PRINT_BFT_PROPOSAL { if let Some((proposal, _)) = &proposal { println!("{ctx_str} {ANSI_GRY}BFT_PROPOSAL{ANSI_RST}: about to propose with status '{:?}': {:?}", self.validate_closure.0(&proposal).await, proposal); } }
+            if let Some((proposal, _)) = &proposal { tracing::debug!(name: "bft.proposal", height = self.height.0, round, proposal_bytes = proposal.0.len()); }
 
             if let Some((proposal, valid_round)) = proposal {
                 self.step = self.broadcast(roster, round_i, TMMsgData::Proposal(proposal, valid_round));
@@ -1472,9 +1442,9 @@ impl TMState {
 
     fn check_and_incorporate_msg(&mut self, height: BftHeight64, round: u32, chunk_i: usize, value_id: ValueId, valid_round: i64, roster: &[SortedRosterMember], roster_i: usize, packet_type: u8, signed_data: &[u8], sig: TMSig) -> TMStatus {
         if height != self.height {
-            // let ctx_str  = self.ctx_str(roster);
-            // let pkt_str = format!("{:20} {}.{}.{}", packet_name_from_tag(packet_type), height, round, chunk_i);
-            // eprintln!("{ctx_str} {ANSI_GRY}BFT{ANSI_RST}: received [{}] when we're at height {}", pkt_str, self.height);
+
+
+
             return TMStatus::Fail;
         }
 
@@ -1486,9 +1456,9 @@ impl TMState {
 
         // check if in (active) roster
         if roster_i >= active_roster_len(roster, self.active_roster_max_n) {
-            let ctx_str  = self.ctx_str(roster);
-            let pkt_str = format!("{:20} {}.{}.{}", packet_name_from_tag(packet_type), height, round, chunk_i);
-            eprintln!("{ctx_str} ({}): {ANSI_RED}BFT FAULT{ANSI_RST}: {} is not in the active roster.", pkt_str, roster_i);
+
+
+            tracing::warn!(name: "bft.inactive_validator", height = height.0, round, chunk = chunk_i, signer_index = roster_i, kind = packet_name_from_tag(packet_type));
             return TMStatus::Fail;
         }
 
@@ -1525,21 +1495,17 @@ impl TMState {
             }
         }
 
-        let pkt_str = format!("{:20} {}.{}.{}", packet_name_from_tag(packet_type), height, round, chunk_i);
-        // pkt_str += &format!(" from {} ({})", roster_i, from_pub_key);
-        let ctx_str = format!("{} [{} from {} {:?}]", self.ctx_str(roster), pkt_str, roster_i, from_pub_key);
-
         // check if data was signed by pub key. Vote namespacing: mix in this height's
         // namespace (nil -> unchanged). `height == self.height` is guaranteed above, so
         // `self.vote_namespace` is the correct namespace for `signed_data`.
         match sig.verify_with_namespace(from_pub_key, signed_data, &self.vote_namespace) { Ok(())=>{}, Err((err, _str))=> {
-            // Always-on, rate-limited: sig failures are the silent killer in roster-divergence
+            // Signature failures can be the only evidence of roster-divergence
             // bugs -- votes are addressed by roster index, so an order/membership mismatch
             // verifies against the wrong key with no other symptom. Trial-verify against the
             // whole roster to name the actual signer: "verifies as roster_i N" = index shift
             // (roster divergence); "verifies as nobody" = namespace divergence or garbage.
-            // Dead votes are re-delivered forever by catchup, hence the 1/s cap.
-            if self.sig_fault_printed.insert((height, round, roster_i, packet_type)) {
+            // Catchup may redeliver a vote. Diagnose each height, round, signer and packet kind once.
+            if tracing::enabled!(tracing::Level::DEBUG) && self.sig_fault_printed.insert((height, round, roster_i, packet_type)) {
                 // The vote payload embeds the signer's pub key in bytes 0..32, so naming a
                 // shifted signer requires rebuilding the payload per candidate key -- swapping
                 // only the verification key can never match. Proposal chunk payloads don't
@@ -1558,18 +1524,15 @@ impl TMState {
                 let nil_ns_ok = self.vote_namespace != VoteNamespace::NIL &&
                     sig.verify_with_namespace(from_pub_key, signed_data, &VoteNamespace::NIL).is_ok();
                 match (actual, nil_ns_ok) {
-                    (Some(i), _) => eprintln!("{ctx_str} {ANSI_RED}SIG FAULT{ANSI_RST}: claimed roster_i {} {:?} but verifies as roster_i {} {:?} (stake {}) -- roster order/membership divergence",
-                                              roster_i, from_pub_key, i, roster[i].pub_key, roster[i].stake),
-                    (None, true) => eprintln!("{ctx_str} {ANSI_RED}SIG FAULT{ANSI_RST}: claimed roster_i {} {:?} verifies under the NIL namespace -- sender did not apply this height's vote namespace",
-                                              roster_i, from_pub_key),
-                    (None, false) => eprintln!("{ctx_str} {ANSI_RED}SIG FAULT{ANSI_RST}: claimed roster_i {} {:?}, verifies as nobody on the roster (key absent from our roster, or garbage): {}",
-                                               roster_i, from_pub_key, err),
+                    (Some(i), _) => tracing::debug!(name: "bft.signature_mismatch", height = height.0, round, signer_index = roster_i, expected_key = %from_pub_key, actual_index = i, actual_key = %roster[i].pub_key, stake = roster[i].stake, reason = "roster_divergence"),
+                    (None, true) => tracing::debug!(name: "bft.signature_mismatch", height = height.0, round, signer_index = roster_i, expected_key = %from_pub_key, reason = "unscoped_vote"),
+                    (None, false) => tracing::debug!(name: "bft.signature_mismatch", height = height.0, round, signer_index = roster_i, expected_key = %from_pub_key, reason = "unknown_signer", error = %err),
                 }
             }
             return TMStatus::Fail;
         }};
 
-        if PRINT_VALID_INCOMING { eprintln!("{ctx_str} {ANSI_GRY}VALID_INCOMING{ANSI_RST}: valid signature for value id: {}", value_id); }
+        tracing::debug!(name: "bft.signature_valid", height = height.0, round, signer_index = roster_i, value = %value_id);
 
         // TODO: other checks
         // - data size check if we're doing network stuff
@@ -1614,8 +1577,7 @@ impl TMState {
                 let proposal_size = hdr.proposal_size as usize;
                 let chunks_n      = proposal_size.div_ceil(PROPOSAL_CHUNK_DATA_SIZE);
                 if proposal_size > PROPOSAL_MAX_SIZE || chunk_i >= chunks_n {
-                    eprintln!("{ctx_str} {ANSI_RED}BFT FAULT{ANSI_RST} at {}.{}.{}: proposer {} sent chunk {} of a {}-byte value (at most {} bytes). Ignoring...",
-                        height, round, chunk_i, roster_i, chunk_i, proposal_size, PROPOSAL_MAX_SIZE);
+                    tracing::warn!(name: "bft.chunk_out_of_bounds", height = height.0, round, chunk = chunk_i, signer_index = roster_i, proposal_bytes = proposal_size, max_bytes = PROPOSAL_MAX_SIZE);
                     return TMStatus::Fail;
                 }
 
@@ -1641,8 +1603,7 @@ impl TMState {
                         if round_data.proposal_is_faulty ||
                            round_data.proposal.0.len() != proposal_size || round_data.proposal_valid_round != valid_round ||
                            (round_data.proposal_sigs[chunk_i] != TMSig::NIL && round_data.proposal_sigs[chunk_i] != sig) {
-                            eprintln!("{ctx_str} {ANSI_YLW}BFT{ANSI_RST} at {}.{}.{}: chunk does not fit what we have of the decided value {}. Starting it again...",
-                                height, round, chunk_i, round_data.proposal_id);
+                            tracing::warn!(name: "bft.chunk_conflict", height = height.0, round, chunk = chunk_i, proposal = %round_data.proposal_id, "Restarting assembly of the certified proposal");
                             round_data.restart_proposal_assembly();
                         }
                     } else if is_my_proposal &&
@@ -1650,23 +1611,20 @@ impl TMState {
                        round_data.proposal_id != value_id ||
                        round_data.proposal_valid_round != valid_round) { // Amnesiac Proposer's Dilemma
                         round_data.flush_for_amnesiac_proposer(value_id, valid_round, roster, hdr.proposal_size);
-                        eprintln!("{ctx_str} {ANSI_YLW}AMNESIAC PROPOSER{ANSI_RST} at {}.{}.{}: Flushing proposal...", height, round, chunk_i);
+                        tracing::warn!(name: "bft.proposal_restarted", height = height.0, round, chunk = chunk_i);
                     } else {
                         if round_data.proposal.0.len() != hdr.proposal_size as usize {
-                            eprintln!("{ctx_str} {ANSI_RED}BFT FAULT{ANSI_RST} at {}.{}.{}: proposer {} proposed 2 different-size values ({:?}, {:?}). Ignoring latest...",
-                            height, round, chunk_i, roster_i, round_data.proposal.0.len(), hdr.proposal_size);
+                            tracing::warn!(name: "bft.proposal_equivocation", height = height.0, round, chunk = chunk_i, signer_index = roster_i, previous_bytes = round_data.proposal.0.len(), received_bytes = hdr.proposal_size);
                             return TMStatus::Fail;
                         }
                         if round_data.proposal_id != value_id {
                             // TODO: immediately class both as invalid?
-                            eprintln!("{ctx_str} {ANSI_RED}BFT FAULT{ANSI_RST} at {}.{}.{}: proposer {} proposed 2 different values ({:?}, {:?}). Ignoring latest...",
-                            height, round, chunk_i, roster_i, round_data.proposal_id, value_id);
+                            tracing::warn!(name: "bft.proposal_equivocation", height = height.0, round, chunk = chunk_i, signer_index = roster_i, previous = %round_data.proposal_id, received = %value_id);
                             return TMStatus::Fail;
                         }
                         if round_data.proposal_valid_round != valid_round {
                             // TODO: immediately class both as invalid
-                            eprintln!("{ctx_str} {ANSI_RED}BFT FAULT{ANSI_RST} at {}.{}.{}: proposer {} proposed 2 different valid rounds ({}, {}). Ignoring latest...",
-                            height, round, chunk_i, roster_i, round_data.proposal_valid_round, valid_round);
+                            tracing::warn!(name: "bft.proposal_equivocation", height = height.0, round, chunk = chunk_i, signer_index = roster_i, previous_valid_round = round_data.proposal_valid_round, received_valid_round = valid_round);
                             return TMStatus::Fail;
                         }
                     }
@@ -1698,7 +1656,7 @@ impl TMState {
                         round_data.recount(roster);
                         // The precommits may have got here first, and for another value: nothing looked
                         // for a certificate while there was no proposal to compare against.
-                        if round_data.adopt_any_certified(roster, &ctx_str) {
+                        if round_data.adopt_any_certified(roster) {
                             return TMStatus::Fail; // this chunk was for the value just given up
                         }
                         certified = round_data.proposal_is_certified(roster);
@@ -1707,8 +1665,7 @@ impl TMState {
                     if round_data.proposal_sigs_n == round_data.proposal_sigs.len() {
                         let check_value_id = round_data.proposal.id_from_value(&self.hash_keys);
                         if round_data.proposal_id != check_value_id {
-                            eprintln!("{ctx_str} {ANSI_RED}BFT FAULT{ANSI_RST}: proposer's value_id does not match our calculation: {} != {}",
-                                round_data.proposal_id, check_value_id);
+                            tracing::warn!(name: "bft.proposal_hash_mismatch", height = height.0, round, claimed = %round_data.proposal_id, calculated = %check_value_id);
                             if certified {
                                 round_data.restart_proposal_assembly();
                             } else {
@@ -1718,17 +1675,17 @@ impl TMState {
                         }
                     }
 
-                    if PRINT_BFT_UPDATE { println!("{ctx_str} {ANSI_GRY}BFT_UPDATE{ANSI_RST}: update to {}/{} proposal chunks on {}", round_data.proposal_sigs_n, round_data.proposal_sigs.len(), round_data.proposal_id); }
+                    tracing::debug!(name: "bft.proposal_chunks", height = height.0, round, received = round_data.proposal_sigs_n, total = round_data.proposal_sigs.len(), proposal = %round_data.proposal_id);
 
                     // TODO: include signed prevote & precommit for self?
                 } else if round_data.proposal_sigs[chunk_i] != sig { // TODO: check value/sig conformance
                     if is_my_proposal { // Amnesiac Proposer's Dilemma
                         round_data.flush_for_amnesiac_proposer(value_id, valid_round, roster, hdr.proposal_size);
-                        eprintln!("{ctx_str} {ANSI_YLW}AMNESIAC PROPOSER{ANSI_RST} at {}.{}.{}: Flushing proposal...", height, round, chunk_i);
+                        tracing::warn!(name: "bft.proposal_restarted", height = height.0, round, chunk = chunk_i);
                     } else {
                         // TODO: treat this as a failed is_valid & early out before awaiting full proposal
                         round_data.proposal_is_faulty = true;
-                        eprintln!("{ctx_str} {ANSI_RED}BFT FAULT{ANSI_RST}: proposer signed 2 different values. Ignoring latest...");
+                        tracing::warn!(name: "bft.proposal_equivocation", height = height.0, round, chunk = chunk_i, signer_index = roster_i, "Conflicting proposer signatures");
                         return TMStatus::Fail;
                     }
                 } else {
@@ -1774,7 +1731,7 @@ impl TMState {
                         let is_for_held_proposal = round_data.proposal_id != ValueId::NIL && value_id == round_data.proposal_id;
                         let other = round_data.other_vote(roster_i, is_precommit);
                         if other.1 == TMSig::NIL {
-                            eprintln!("{ctx_str} {ANSI_RED}BFT FAULT{ANSI_RST} at {}.{}: finalizer {} voted on 2 different values ({:?}, {:?}). Keeping both...", height, round, roster_i, (value_id, sig), old_val_sig);
+                            tracing::warn!(name: "bft.vote_equivocation", height = height.0, round, signer_index = roster_i, previous = %old_val_sig.0, received = %value_id);
                         }
                         if !is_for_held_proposal {
                             // Its second value goes beside the first, the newest replacing any earlier one.
@@ -1782,7 +1739,7 @@ impl TMState {
                                 return TMStatus::Pass; // already have it
                             }
                             round_data.set_other_vote(roster_i, is_precommit, (value_id, sig));
-                            if is_precommit == 1 { round_data.adopt_if_certified(value_id, roster, &ctx_str); }
+                            if is_precommit == 1 { round_data.adopt_if_certified(value_id, roster); }
                             return TMStatus::Pass;
                         }
                         round_data.set_other_vote(roster_i, is_precommit, old_val_sig);
@@ -1800,16 +1757,16 @@ impl TMState {
                 let new_cs = ConsensusCounts::from(&(round_data.msg_val_sigs[roster_i], round_data.msg_nil_sigs[roster_i], roster[roster_i].stake, round_data.proposal_id));
                 let d = new_cs - old_cs; // add 1 to counts that have been updated by this message
                 round_data.counts = round_data.counts + d;
-                if is_precommit == 1 && value_id != ValueId::NIL { round_data.adopt_if_certified(value_id, roster, &ctx_str); }
+                if is_precommit == 1 && value_id != ValueId::NIL { round_data.adopt_if_certified(value_id, roster); }
 
-                if PRINT_BFT_UPDATE && (
+                if tracing::enabled!(tracing::Level::DEBUG) && (
                     d.anys           |
                     d.prevotes       |
                     d.precommits     |
                     d.yes_prevotes   |
                     d.yes_precommits |
                     d.nil_prevotes) != 0 {
-                    println!("{ctx_str} {ANSI_GRY}BFT_UPDATE{ANSI_RST}: update to {:?} (d: {:?})", round_data.counts, d);
+                    tracing::debug!(name: "bft.vote_counts", height = height.0, round, counts = ?round_data.counts, change = ?d);
                 }
 
                 #[cfg(debug_assertions)]
@@ -1819,7 +1776,7 @@ impl TMState {
                         check_counts = check_counts + ConsensusCounts::from(&(*sig, round_data.msg_nil_sigs[i], roster[i].stake, round_data.proposal_id));
                     }
                     if check_counts != round_data.counts {
-                        eprintln!("{ctx_str} {ANSI_RED}BFT ERROR{ANSI_RST}: counts don't match: incremental: {:?}, absolute: {:?}", round_data.counts, check_counts);
+                        tracing::error!(name: "bft.vote_counts_mismatch", height = height.0, round, incremental = ?round_data.counts, calculated = ?check_counts);
                     }
                 }
 
@@ -1828,7 +1785,7 @@ impl TMState {
 
 
             _ => {
-                eprintln!("{ctx_str} {ANSI_RED}BFT ERROR{ANSI_RST}: unexpected case: {}", packet_type);
+                tracing::error!(name: "bft.unexpected_packet", height = height.0, round, packet_type);
                 TMStatus::Fail
             }
         }
@@ -1839,18 +1796,6 @@ impl TMState {
         todo!();
     }
 
-    fn ctx_str(&self, roster: &[SortedRosterMember]) -> String {
-        // format!("{:?} {:05}-{:?}-{:?}.{:3}.{:3}.{:9}", roster.into_iter().map(|m| m.pub_key).collect::<Vec<_>>(), self.my_port, self.my_pub_key, roster_i_from_pub_key(roster, self.my_pub_key), self.height, self.round, format!("{:?}", self.step))
-        // format!("{:05}-{:?}-{:>8}.{:3}.{:3}.{:9}", self.my_port, self.my_pub_key, format!("{:?}", roster_i_from_pub_key(roster, self.my_pub_key)), self.height, self.round, format!("{:?}", self.step))
-        let pk = self.my_pub_key;
-        let roster_i = roster_i_from_pub_key(roster, pk);
-        // let pk_str = if roster_i.is_some() { format!("{pk:?} ") } else { "          ".to_string() };
-        format!("{pk:?}{:>2}:{:2}.{:2}.{:>9}",
-                roster_i.map(|i| format!("{i}")).unwrap_or(Default::default()),
-                self.height,
-                self.round,
-                format!("{:?}", self.step))
-    }
     fn name_str_other(roster: &[SortedRosterMember], bft_key: PubKeyID, address: Option<&STPAddress>) -> String {
         let port = address.map_or(0, |a| a.port);
         format!("{:05}-{:?}-{:?}", port, bft_key, roster_i_from_pub_key(roster, bft_key))
@@ -1875,26 +1820,21 @@ impl TMState {
             big_threshold = decision_threshold(total_active_stake, self.strict_quorum);
             small_threshold = f+1;
         }
-        let ctx_str = self.ctx_str(roster);
+
 
         // NOTE: binary search to {current height, round 0} to avoid looping through data for unneeded decided heights
         let current_height_start_i = self.rounds_data.binary_search_by_key(&(self.height, 0), |el| (el.height, el.round)).unwrap_or(0);
 
         for i in current_height_start_i..self.rounds_data.len() {
             let on_roster = roster_i_from_pub_key(&roster[..active_roster_len(roster, self.active_roster_max_n)], self.my_pub_key).is_some();
-            self.rounds_data[i].settle_faulty_if_certified(roster, &self.hash_keys, &ctx_str);
+            self.rounds_data[i].settle_faulty_if_certified(roster, &self.hash_keys);
             let counts = self.rounds_data[i].counts.clone();
             let has_enough_info_to_determine_validity = self.rounds_data[i].has_enough_info_to_determine_validity();
 
             // TODO: don't spam "while" messages repeatedly
             let is_current_height_and_round = (self.height, self.round) == (self.rounds_data[i].height, self.rounds_data[i].round);
             // println!("{:#?}", self);
-            if PRINT_BFT_STATE { println!("{ctx_str} {ANSI_GRY}BFT_STATE{ANSI_RST}: {}={}.{}, {}/{}, {}",
-                    ["!","="][is_current_height_and_round as usize],
-                    self.rounds_data[i].height, self.rounds_data[i].round,
-                    self.rounds_data[i].proposal_sigs_n, self.rounds_data[i].proposal_sigs.len(),
-                    self.rounds_data[i].proposal_valid_round
-            ); }
+            tracing::debug!(name: "bft.round_state", current = is_current_height_and_round, height = self.rounds_data[i].height.0, round = self.rounds_data[i].round, received_chunks = self.rounds_data[i].proposal_sigs_n, total_chunks = self.rounds_data[i].proposal_sigs.len(), valid_round = self.rounds_data[i].proposal_valid_round);
 
             // line 11: init proposal period
             // (done elsewhere)
@@ -1915,10 +1855,10 @@ impl TMState {
                     self.locked_value_round.1 == -1 ||
                     self.locked_value_round.0 == Some(self.rounds_data[i].proposal.clone())) // TODO(perf): use (previously-checked) ids for easier comparison?
                 {
-                    if PRINT_BFT_CONDITIONS { println!("{ctx_str} {ANSI_GRY}BFT_CONDITIONS{ANSI_RST}: in condition 22-0: receive first proposal this height"); }
+                    tracing::debug!(name: "bft.condition", height = self.height.0, round = self.round, condition = "22-0", "receive first proposal this height");
                     self.step = self.vote(roster, i, false, self.rounds_data[i].proposal_id, None).await;
                 } else {
-                    if PRINT_BFT_CONDITIONS { println!("{ctx_str} {ANSI_GRY}BFT_CONDITIONS{ANSI_RST}: in condition 22-1: receive first proposal this height"); }
+                    tracing::debug!(name: "bft.condition", height = self.height.0, round = self.round, condition = "22-1", "receive first proposal this height");
                     self.step = self.vote(roster, i, false, ValueId::NIL, None).await;
                 }
             }
@@ -1937,10 +1877,10 @@ impl TMState {
                     self.locked_value_round.1 <= self.rounds_data[i].proposal_valid_round ||
                     self.locked_value_round.0 == Some(self.rounds_data[i].proposal.clone()))
                 {
-                    if PRINT_BFT_CONDITIONS { println!("{ctx_str} {ANSI_GRY}BFT_CONDITIONS{ANSI_RST}: in condition 28-0: received 2f+1 prevotes"); }
+                    tracing::debug!(name: "bft.condition", height = self.height.0, round = self.round, condition = "28-0", "received 2f+1 prevotes");
                     self.step = self.vote(roster, i, false, self.rounds_data[i].proposal_id, None).await;
                 } else {
-                    if PRINT_BFT_CONDITIONS { println!("{ctx_str} {ANSI_GRY}BFT_CONDITIONS{ANSI_RST}: in condition 28-1: received 2f+1 prevotes"); }
+                    tracing::debug!(name: "bft.condition", height = self.height.0, round = self.round, condition = "28-1", "received 2f+1 prevotes");
                     self.step = self.vote(roster, i, false, ValueId::NIL, None).await;
                 }
             }
@@ -1958,7 +1898,7 @@ impl TMState {
                 // end the round once the step moves on to precommit.
                 !self.rounds_data[i].timeout_triggered[1])
             {
-                if PRINT_BFT_CONDITIONS { println!("{ctx_str} {ANSI_GRY}BFT_CONDITIONS{ANSI_RST}: in condition 34: last orders on prevote period"); }
+                tracing::debug!(name: "bft.condition", height = self.height.0, round = self.round, condition = "34", "last orders on prevote period");
                 self.rounds_data[i].timeout_triggered[0] = true;
                 self.rounds_data[i].active_timeout = Some(Timeout::new(now, self.height, self.round, TMStep::Prevote));
             }
@@ -1973,13 +1913,13 @@ impl TMState {
                 self.rounds_data[i].proposal_is_valid(self.validate_closure.clone()).await == TMStatus::Pass &&
                 (self.step == TMStep::Prevote || self.step == TMStep::Precommit)) // TODO: "for the first time"
             {
-                if PRINT_BFT_CONDITIONS { println!("{ctx_str} {ANSI_GRY}BFT_CONDITIONS{ANSI_RST}: in condition 36: seen 2f+1 valid prevotes"); }
+                tracing::debug!(name: "bft.condition", height = self.height.0, round = self.round, condition = "36", "seen 2f+1 valid prevotes");
                 // The valid value is set first so that the record the precommit is stored in holds it.
                 let proposal = self.rounds_data[i].proposal.clone();
                 let valid_moved = self.valid_value_round.1 != self.round as i64 || self.valid_value_round.0.as_ref() != Some(&proposal);
                 self.valid_value_round = (Some(proposal.clone()), self.round as i64);
                 if self.step == TMStep::Prevote {
-                    if PRINT_BFT_CONDITIONS { println!("{ctx_str} {ANSI_GRY}BFT_CONDITIONS{ANSI_RST}: in condition 36-0: seen 2f+1 valid prevotes"); }
+                    tracing::debug!(name: "bft.condition", height = self.height.0, round = self.round, condition = "36-0", "seen 2f+1 valid prevotes");
                     self.step = self.vote(roster, i, true, self.rounds_data[i].proposal_id, Some(proposal)).await;
                 } else if valid_moved {
                     self.write_wal(roster).await;
@@ -1994,7 +1934,7 @@ impl TMState {
                 big_threshold <= counts.nil_prevotes &&
                 self.step == TMStep::Prevote)
             {
-                if PRINT_BFT_CONDITIONS { println!("{ctx_str} {ANSI_GRY}BFT_CONDITIONS{ANSI_RST}: in condition 44: seen 2f+1 nil prevotes"); }
+                tracing::debug!(name: "bft.condition", height = self.height.0, round = self.round, condition = "44", "seen 2f+1 nil prevotes");
                 self.step = self.vote(roster, i, true, ValueId::NIL, None).await;
             }
 
@@ -2005,7 +1945,7 @@ impl TMState {
                 big_threshold <= counts.precommits &&
                 !self.rounds_data[i].timeout_triggered[1])
             {
-                if PRINT_BFT_CONDITIONS { println!("{ctx_str} {ANSI_GRY}BFT_CONDITIONS{ANSI_RST}: in condition 47: last orders on precommit period"); }
+                tracing::debug!(name: "bft.condition", height = self.height.0, round = self.round, condition = "47", "last orders on precommit period");
                 self.rounds_data[i].timeout_triggered[1] = true;
                 self.rounds_data[i].active_timeout = Some(Timeout::new(now, self.height, self.round, TMStep::Precommit));
             }
@@ -2019,10 +1959,10 @@ impl TMState {
                 big_threshold <= counts.yes_precommits &&
                 self.rounds_data[i].proposal_is_valid(self.validate_closure.clone()).await == TMStatus::Pass)
             {
-                if PRINT_BFT_CONDITIONS { println!("{ctx_str} {ANSI_GRY}BFT_CONDITIONS{ANSI_RST}: in condition 49: value decided"); }
+                tracing::info!(name: "bft.decided", height = self.rounds_data[i].height.0, round = self.rounds_data[i].round, proposal = %self.rounds_data[i].proposal_id, precommit_stake = counts.yes_precommits);
                 let decided = &self.rounds_data[i];
                 let tip = self.push_block_closure.0(decided.proposal.clone(), round_data_to_fat_pointer(decided, roster), decided.proposal_sigs.clone(), decided.proposal_valid_round).await;
-                if PRINT_ROSTER { println!("{ctx_str} {ANSI_GRY}ROSTER{ANSI_RST}: decided tip {}; new roster: {:?}", tip.height, tip.next_roster); }
+                tracing::debug!(name: "bft.roster", height = tip.height.0, members = tip.next_roster.len());
                 let decided = self.rounds_data[i].clone();
                 self.enter_height_after(roster, &tip, Some(decided));
                 let round = self.take_wal_for_height(roster);
@@ -2037,7 +1977,7 @@ impl TMState {
                 self.round    <  self.rounds_data[i].round  &&
                 small_threshold <= counts.anys)
             {
-                if PRINT_BFT_CONDITIONS { println!("{ctx_str} {ANSI_GRY}BFT_CONDITIONS{ANSI_RST}: in condition 55: round catchup"); }
+                tracing::debug!(name: "bft.condition", height = self.height.0, round = self.round, condition = "55", "round catchup");
                 self.start_round(roster, now, self.rounds_data[i].round).await
             }
 
@@ -2051,15 +1991,15 @@ impl TMState {
                 // TODO(code): can we just use *our* step or is there a possible sequence issue? (from the presence of step checks, probably not)
                 match timeout.step {
                     TMStep::Propose => if self.step == TMStep::Propose {
-                        if PRINT_BFT_TIMEOUTS { println!("{ctx_str} {ANSI_GRY}BFT_TIMEOUTS{ANSI_RST}: hit timeout propose"); }
+                        tracing::debug!(name: "bft.timeout", height = self.height.0, round = self.round, phase = "propose");
                         self.step = self.vote(roster, i, false, ValueId::NIL, None).await;
                     },
                     TMStep::Prevote => if self.step == TMStep::Prevote {
-                        if PRINT_BFT_TIMEOUTS { println!("{ctx_str} {ANSI_GRY}BFT_TIMEOUTS{ANSI_RST}: hit timeout prevote"); }
+                        tracing::debug!(name: "bft.timeout", height = self.height.0, round = self.round, phase = "prevote");
                         self.step = self.vote(roster, i, true, ValueId::NIL, None).await;
                     },
                     TMStep::Precommit => {
-                        if PRINT_BFT_TIMEOUTS { println!("{ctx_str} {ANSI_GRY}BFT_TIMEOUTS{ANSI_RST}: hit timeout precommit"); }
+                        tracing::debug!(name: "bft.timeout", height = self.height.0, round = self.round, phase = "precommit");
                         self.start_round(roster, now, self.round + 1).await
                     },
                 }
@@ -2074,7 +2014,7 @@ impl TMState {
             {
                 match self.rounds_data[i].proposal_checked_validity.1 {
                     TMStatusReason::NeedsBlock { hash } => {
-                        if PRINT_BLOCK_NEEDED { println!("{ctx_str} {ANSI_YLW}BLOCK NEEDED{ANSI_RST} hash: {:?}...", hash); }
+                        tracing::debug!(name: "bft.block_needed", height = self.height.0, round = self.round, hash = ?hash);
                     },
                     _ => {
                     }
@@ -2827,7 +2767,7 @@ pub fn sent_consensus(packet: &[u8]) -> Vec<SentConsensus> {
 /// Serialize the signed application chunk, including restored proposal signatures. The outer
 /// packet header/status are not signed and are written by the caller.
 fn write_signed_proposal_chunk(round_data: &RoundData, chunk_i: usize,
-                               proposer_pub_key: PubKeyID, ctx_str: &str, buf: &mut [u8]) -> Option<usize> {
+                               proposer_pub_key: PubKeyID, buf: &mut [u8]) -> Option<usize> {
     let chunk_hdr = PacketProposalChunkHeader {
         height: round_data.height, round: round_data.round,
         chunk_i: chunk_i.try_into().unwrap(),
@@ -2844,10 +2784,10 @@ fn write_signed_proposal_chunk(round_data: &RoundData, chunk_i: usize,
     #[cfg(debug_assertions)] // self-check signatures as sanity check
     match round_data.proposal_sigs[chunk_i].verify_with_namespace(proposer_pub_key, &buf[..sig_o], &round_data.vote_namespace) {
         Ok(_) => {}
-        Err((err, str)) => {
-            if PRINT_BFT_SIG_FAULT {
-                eprintln!("{ctx_str}: {ANSI_RED}BFT FAULT{ANSI_RST}: {str} [..{}): for proposal from {proposer_pub_key:?} {}.{}.{chunk_i}: {} {err}", sig_o-1, round_data.height, round_data.round, chunk_hdr.proposal_id);
-            }
+        Err((err, _)) => {
+            tracing::debug!(name: "bft.proposal_signature_invalid",
+                height = round_data.height.0, round = round_data.round, chunk = chunk_i,
+                proposer = %proposer_pub_key, proposal = %chunk_hdr.proposal_id, error = %err);
             return None;
         }
     }
@@ -3121,7 +3061,7 @@ fn next_have_seq() -> u64 {
 fn write_gossip_header(packet_type: u8, bft_state: &TMState, buf: &mut [u8]) -> usize {
     let mut header = PacketHeader::new_(packet_type);
     header.tag |= PACKET_TAG_STATUS_FLAG as u64;
-    print_packet_tag_send(header);
+    trace_packet_tag_send(header);
     let mut o = header.write_to(buf);
     o += PacketStatus { height: bft_state.height, round: bft_state.round, ..Default::default() }.write_to(&mut buf[o..]);
     o
@@ -3233,7 +3173,7 @@ fn gossip_rounds_of(bft_state: &TMState) -> GossipRounds {
     let rds   = &bft_state.rounds_data[start..end];
     if rds.iter().any(|rd| active_roster_len(&rd.roster, rd.active_roster_max_n) > VOTE_BITS_MAX) &&
        !ROSTER_PAST_VOTE_BITS_PRINTED.swap(true, std::sync::atomic::Ordering::Relaxed) {
-        eprintln!("{ANSI_RED}BFT ERROR{ANSI_RST}: the active roster has more than {VOTE_BITS_MAX} finalizers; votes of the rest are not gossiped");
+        tracing::error!(name: "bft.roster_capacity_exceeded", max_finalizers = VOTE_BITS_MAX, "Active roster exceeds gossip capacity");
     }
     let vote_bits_n = rds.iter().map(round_voters_n).max().unwrap_or(0);
     let mut buf = [0u8; HAVE_ROUND_MAX_SIZE];
@@ -3355,7 +3295,6 @@ struct GossipSent {
 
 struct GossipWriter<'a> {
     bft_state: &'a TMState,
-    ctx_str:   &'a str,
     tick:      u64,
     budget:    usize,
     out:       &'a mut Vec<Vec<u8>>,
@@ -3380,7 +3319,7 @@ fn send_votes(w: &mut GossipWriter, rd: &RoundData, view: &mut PeerRoundView, is
     let mut o = write_gossip_header(PACKET_TYPE_PREVOTE_SIGNATURES + is_precommit as u8, w.bft_state, &mut buf);
     o += packet.write_to(&mut buf[o..]);
     debug_assert_eq!(o, size);
-    if PRINT_SENDS { println!("{} {ANSI_GRY}SENDS{ANSI_RST}: {} {} {}s at {}.{} for {}", w.ctx_str, no.len(), yes.len(), ["prevote", "precommit"][is_precommit], rd.height, rd.round, value_id); }
+    tracing::debug!(name: "bft.gossip_send", height = rd.height.0, round = rd.round, phase = ["prevote", "precommit"][is_precommit], nil_votes = no.len(), value_votes = yes.len(), value = %value_id);
     w.out.push(buf[..o].to_vec());
     w.budget                     -= size;
     w.sent.data_bytes            += size;
@@ -3438,10 +3377,10 @@ fn gossip_chunks(w: &mut GossipWriter, rd: &RoundData, view: &mut PeerRoundView)
         if size > w.budget { return false; }
         let mut buf = [0u8; PROPOSAL_PACKET_SIZE];
         let mut o = write_gossip_header(PACKET_TYPE_PROPOSAL_CHUNK, w.bft_state, &mut buf);
-        let Some(n) = write_signed_proposal_chunk(rd, chunk_i, proposer_pub_key, w.ctx_str, &mut buf[o..]) else { continue; };
+        let Some(n) = write_signed_proposal_chunk(rd, chunk_i, proposer_pub_key, &mut buf[o..]) else { continue; };
         o += n;
         debug_assert_eq!(o, size);
-        if PRINT_SENDS { println!("{} {ANSI_GRY}SENDS{ANSI_RST}: proposal chunk {} at {}.{}", w.ctx_str, chunk_i, rd.height, rd.round); }
+        tracing::debug!(name: "bft.gossip_send", height = rd.height.0, round = rd.round, chunk = chunk_i);
         w.out.push(buf[..o].to_vec());
         w.budget          -= size;
         w.sent.data_bytes += size;
@@ -3466,14 +3405,14 @@ fn gossip_round(w: &mut GossipWriter, rd: &RoundData, peer: &mut Peer, kind: Gos
 /// precommits that decided its height, which are all it needs from that height; a peer ahead
 /// gets only HAVEs, from which it catches this node up.
 fn gossip_to_peer(bft_state: &mut TMState, roster: &[SortedRosterMember], rounds: &GossipRounds, peer: &mut Peer, peer_bft_key: PubKeyID,
-                  ctx_str: &str, tick: u64, backlog: u64, out: &mut Vec<Vec<u8>>) -> GossipSent {
+                  tick: u64, backlog: u64, out: &mut Vec<Vec<u8>>) -> GossipSent {
     if let Some(height) = peer.have_height_round.map(|hr| hr.0).or_else(|| peer.latest_status.map(|status| status.height)) {
         bft_state.fetch_decided_round(height);
     }
     let mut buf = [0u8; PROPOSAL_PACKET_SIZE];
     let have_bytes = write_have_for_peer(bft_state, rounds, peer, tick, &mut buf).unwrap_or(0);
     if have_bytes > 0 { out.push(buf[..have_bytes].to_vec()); }
-    let mut w = GossipWriter { bft_state, ctx_str, tick, budget: 0, out, sent: GossipSent { have_bytes, ..Default::default() } };
+    let mut w = GossipWriter { bft_state, tick, budget: 0, out, sent: GossipSent { have_bytes, ..Default::default() } };
 
     let first_tick = *peer.first_tick.get_or_insert(tick);
     let (peer_height, peer_round) = match (peer.have_height_round, peer.latest_status) {
@@ -3547,7 +3486,7 @@ fn take_consensus_packet(bft_state: &mut TMState, roster: &[SortedRosterMember],
     match packet_type {
         PACKET_TYPE_PROPOSAL_CHUNK => {
             let Some(hdr) = PacketProposalChunkHeader::read_from(&mut &body[..]) else {
-                eprintln!("{:05}: couldn't read proposal header", my_port);
+                tracing::debug!(name: "bft.invalid_packet", port = my_port, kind = "proposal_header");
                 return true;
             };
             let proposal_size = hdr.proposal_size as usize;
@@ -3555,13 +3494,13 @@ fn take_consensus_packet(bft_state: &mut TMState, roster: &[SortedRosterMember],
             // Nothing is verified yet: these two fields are whatever the peer wrote.
             let chunks_n = proposal_size.div_ceil(PROPOSAL_CHUNK_DATA_SIZE);
             if proposal_size > PROPOSAL_MAX_SIZE || chunk_i >= chunks_n {
-                eprintln!("{:05}: couldn't read proposal chunk: chunk {} of a {}-byte value", my_port, chunk_i, proposal_size);
+                tracing::debug!(name: "bft.invalid_packet", port = my_port, kind = "proposal_chunk", chunk = chunk_i, proposal_bytes = proposal_size);
                 return true;
             }
             let chunk_size = usize::min(PROPOSAL_CHUNK_DATA_SIZE, proposal_size - chunk_i * PROPOSAL_CHUNK_DATA_SIZE);
             let sig_o = PacketProposalChunkHeader::SERIALIZED_SIZE + chunk_size;
             if body.len() != sig_o + 64 {
-                eprintln!("{:05}: couldn't read proposal chunk: incorrect size {}", my_port, body.len());
+                tracing::debug!(name: "bft.invalid_packet", port = my_port, kind = "proposal_chunk", size_bytes = body.len());
                 return true;
             }
             if let (Some(roster_i), _) = TMState::proposer_from_height_round(&bft_state.hash_keys, roster, bft_state.active_roster_max_n, hdr.height, hdr.round) {
@@ -3576,7 +3515,7 @@ fn take_consensus_packet(bft_state: &mut TMState, roster: &[SortedRosterMember],
 
         PACKET_TYPE_PREVOTE_SIGNATURES | PACKET_TYPE_PRECOMMIT_SIGNATURES => {
             let Some(packet) = PacketVotes::read_from(&mut &body[..]) else {
-                eprintln!("{:05}: couldn't read {}", my_port, packet_name_from_tag(packet_type));
+                tracing::debug!(name: "bft.invalid_packet", port = my_port, kind = packet_name_from_tag(packet_type));
                 return true;
             };
             let is_precommit = packet_type - PACKET_TYPE_PREVOTE_SIGNATURES;
@@ -3602,7 +3541,7 @@ fn take_consensus_packet(bft_state: &mut TMState, roster: &[SortedRosterMember],
         PACKET_TYPE_HAVE => {
             match PacketHave::read_from(&mut &body[..]) {
                 Some(have) => take_have(bft_state, peer, have),
-                None       => eprintln!("{:05}: couldn't read HAVE", my_port),
+                None       => tracing::debug!(name: "bft.invalid_packet", port = my_port, kind = "have"),
             }
             true
         }
@@ -3659,7 +3598,7 @@ pub async fn entry_point(my_root_private_key: SigningKey,
     };
 
     let my_root_public_bft_key = VerificationKeyBytes::from(&my_root_private_key);
-    println!("My root public key is \"{}\"", PubKeyID(<[u8; 32]>::from(my_root_public_bft_key)));
+    tracing::info!(name: "bft.identity", public_key = %PubKeyID(<[u8; 32]>::from(my_root_public_bft_key)));
 
     let my_stp_keypair = my_stp_keypair.unwrap_or(new_keypair_from_connect_magic1(CRYPTO_MAGIC).unwrap());
 
@@ -3698,7 +3637,7 @@ pub async fn entry_point(my_root_private_key: SigningKey,
         }
     }
 
-    if PRINT_PROTOCOL { println!("socket port={:05}, peers endpoints={:?}", my_port, bft_address_map.by_key); }
+    tracing::debug!(name: "bft.listening", port = my_port, peer_count = bft_address_map.by_key.len());
 
     // TODO: only convert private to public in 1 location
     let mut bft_state = TMState::init(
@@ -3737,7 +3676,7 @@ pub async fn entry_point(my_root_private_key: SigningKey,
     let mut gossip_tick: u64 = 0;
     loop {
         let pass_start = std::time::Instant::now();
-        let ctx_str = bft_state.ctx_str(&roster);
+
 
         {
             let mut peers = peers.iter().map(|(ck, p)| {
@@ -3757,7 +3696,7 @@ pub async fn entry_point(my_root_private_key: SigningKey,
             let buf = &mut &msg[..];
             let header = PacketHeader::read_from(buf)?;
 
-            print_packet_tag_recv(header);
+            trace_packet_tag_recv(header);
 
             let mut status = None;
             if header.has_status() {
@@ -3774,7 +3713,7 @@ pub async fn entry_point(my_root_private_key: SigningKey,
                                          roster: &[SortedRosterMember],
                                          send_buf1: &mut [u8],
                                          peer_random: u64) -> usize {
-            let ctx_str = bft_state.ctx_str(roster);
+
 
             let mut header = header_;
             header.tag |= if include_status { PACKET_TAG_STATUS_FLAG as u64 } else { 0 };
@@ -3809,7 +3748,7 @@ pub async fn entry_point(my_root_private_key: SigningKey,
                             // TODO: "with removal"
                         }
                     }
-                    if PRINT_RNGS { println!("{ctx_str} {ANSI_GRY}RNGS{ANSI_RST}: request proposal  chunks {:?} from {:?}", status.need_proposal_chunk_rngs, proposal_chunk_rngs); }
+                    tracing::debug!(name: "bft.chunks_requested", "request proposal  chunks {:?} from {:?}", status.need_proposal_chunk_rngs, proposal_chunk_rngs);
 
                     for is_precommit in 0..2 {
                         let vote_rngs = gen_mostly_empty_rngs(active_roster_len(roster, bft_state.active_roster_max_n), |i| round_data.msg_val_sigs[i][is_precommit].1 == TMSig::NIL);
@@ -3822,7 +3761,7 @@ pub async fn entry_point(my_root_private_key: SigningKey,
                                 // TODO: "with removal"
                             }
                         }
-                        if PRINT_RNGS { println!("{ctx_str} {ANSI_GRY}RNGS{ANSI_RST}: request {:9} chunks {:?} from {:?}", ["prevote", "precommit"][is_precommit], status.need_vote_rngs[is_precommit], vote_rngs); }
+                        tracing::debug!(name: "bft.chunks_requested", "request {:9} chunks {:?} from {:?}", ["prevote", "precommit"][is_precommit], status.need_vote_rngs[is_precommit], vote_rngs);
                     }
 
                 }
@@ -3845,14 +3784,12 @@ pub async fn entry_point(my_root_private_key: SigningKey,
             // During a flood this is the service rate the receive queue has to beat the arrival rate with.
             if net_stats.messages_processed >= 10_000 {
                 let secs = net_stats.process_time.as_secs_f64();
-                println!("{my_port}: receive loop processed {} messages in {:.3}s busy over the last 10s = {:.0} messages/s",
-                         net_stats.messages_processed, secs, net_stats.messages_processed as f64 / secs.max(1e-9));
+                tracing::debug!(name: "bft.receive_loop", port = my_port, messages = net_stats.messages_processed, busy_secs = secs, messages_per_busy_sec = net_stats.messages_processed as f64 / secs.max(1e-9));
             }
             net_stats = NetworkStats::default();
             net_stats_window_start = tokio::time::Instant::now();
         }
 
-        // if PRINT_PROTOCOL { println!("{ctx_str} {ANSI_GRY}PROTOCOL{ANSI_RST}: Connected to {} peers", current_connections.len()); }
 
         let was_now = zebra_debug_time::instant_now();
         // At or past, not only past: on a supplied clock the first pass reads exactly the instant
@@ -3863,7 +3800,7 @@ pub async fn entry_point(my_root_private_key: SigningKey,
                 // TICK CODE
                 peers.retain(|connection_key, peer| {
                     if current_connections.iter().position(|(x, _)| x.connection_key() == *connection_key).is_none() {
-                        println!("{:05}: Disconnected from peer {:?}.", my_port, connection_key);
+                        tracing::debug!(name: "bft.peer_disconnected", port = my_port, peer_ip = %connection_key.ip, peer_port = connection_key.port);
                         false
                     } else {
                         true
@@ -3886,7 +3823,7 @@ pub async fn entry_point(my_root_private_key: SigningKey,
                     roster_keys = roster.iter().map(|m| m.pub_key).collect();
                 }
 
-                if PRINT_PEERS { println!("{ctx_str} {ANSI_GRY}PEERS{ANSI_RST}: {:?}", peers.iter().map(|(ck, p)| {
+                tracing::debug!(name: "bft.peer_status", peers = ?peers.iter().map(|(ck, p)| {
                     let mut bft_key = PubKeyID::NIL;
                     for (c, _) in &current_connections {
                         if c.connection_key() == *ck {
@@ -3895,7 +3832,7 @@ pub async fn entry_point(my_root_private_key: SigningKey,
                         }
                     }
                     (bft_key, p.latest_status.clone())
-                }).collect::<Vec<_>>()); }
+                }).collect::<Vec<_>>());
 
                 let gossip_rounds = gossip_rounds_of(&bft_state);
                 let mut gossip_out: Vec<Vec<u8>> = Vec::new();
@@ -3908,10 +3845,9 @@ pub async fn entry_point(my_root_private_key: SigningKey,
                         }
                     }
                     let backlog = network_thread_handle.send_backlog_bytes(*connection_key, transport::Channel::BftLive).unwrap_or(0);
-                    let sent = gossip_to_peer(&mut bft_state, &roster, &gossip_rounds, peer, peer_bft_key, &ctx_str, gossip_tick, backlog, &mut gossip_out);
-                    if PRINT_SEND_CS && sent.data_bytes > 0 {
-                        eprintln!("{ctx_str} {ANSI_GRY}SEND_CS{ANSI_RST}: to {:?}: {} proposal chunks, {} prevotes, {} precommits; {} bytes, {} of them HAVE, {} queued before",
-                            peer_bft_key, sent.chunks, sent.votes[0], sent.votes[1], sent.have_bytes + sent.data_bytes, sent.have_bytes, backlog);
+                    let sent = gossip_to_peer(&mut bft_state, &roster, &gossip_rounds, peer, peer_bft_key, gossip_tick, backlog, &mut gossip_out);
+                    if sent.data_bytes > 0 {
+                        tracing::debug!(name: "bft.gossip_batch", peer = %peer_bft_key, chunks = sent.chunks, prevotes = sent.votes[0], precommits = sent.votes[1], payload_bytes = sent.data_bytes, have_bytes = sent.have_bytes, backlog_bytes = backlog);
                     }
                     for msg in gossip_out.drain(..) {
                         net_stats.packets_sent += 1;
@@ -3963,7 +3899,7 @@ pub async fn entry_point(my_root_private_key: SigningKey,
                             o += attestation_len;
                         }
 
-                        print_packet_tag_send(header);
+                        trace_packet_tag_send(header);
                         send_stp_msg(&mut messages_to_send, &connection_key, &send_buf1[..o], &mut net_stats);
                     }
 
@@ -4001,9 +3937,9 @@ pub async fn entry_point(my_root_private_key: SigningKey,
                         o += address.connection_key().write_to(&mut send_buf1[o..]);
 
                         for (conn_address, _) in current_connections.iter().choose_multiple(rng, PEERS_TO_ASK_PUNCH) {
-                            // if PRINT_PROTOCOL { println!("{ctx_str} {ANSI_GRY}PROTOCOL{ANSI_RST}: Requesting hole punch to address {:?} via random peer: {:?}...", address, conn_address); }
 
-                            print_packet_tag_send(header);
+
+                            trace_packet_tag_send(header);
                             send_stp_msg(&mut messages_to_send, &conn_address.connection_key(), &send_buf1[..o], &mut net_stats);
                         }
 
@@ -4014,7 +3950,7 @@ pub async fn entry_point(my_root_private_key: SigningKey,
                     next_peer_connect = std::time::Instant::now() + PEER_CONNECT_DURATION;
                 }
 
-                if PRINT_NETWORK_STATS {
+                if tracing::enabled!(tracing::Level::DEBUG) {
                     let elapsed = net_stats_window_start.elapsed();
                     let nonzero_elapsed_sec = elapsed.as_secs_f32().max(1.0);
 
@@ -4027,8 +3963,7 @@ pub async fn entry_point(my_root_private_key: SigningKey,
                     let  bpp =  bpp as u32;
 
                     if kbps != 0 {
-                        println!("{ctx_str} {ANSI_GRN}NET{ANSI_RST}: {} KB/s | {} packets/s | {} bytes/packet",
-                                 kbps, pps, bpp);
+                        tracing::debug!(name: "bft.network_rate", port = my_port, sent_kb_per_sec = kbps, packets_per_sec = pps, bytes_per_packet = bpp);
                     }
                 }
 
@@ -4036,8 +3971,8 @@ pub async fn entry_point(my_root_private_key: SigningKey,
                 // normally decides within a tick, so at this sampling cadence the line only
                 // ever appears when completion is wedged -- cert short of the threshold, or
                 // validity unresolved. Shows the exact numbers needed to tell which. Silent
-                // in healthy operation, so it can stay on permanently.
-                {
+                // in healthy operation. Build the roster detail only for DEBUG subscribers.
+                if tracing::enabled!(tracing::Level::DEBUG) {
                     let mut total_active_stake = 0;
                     for i in 0..active_roster_len(&roster, bft_state.active_roster_max_n) { total_active_stake += roster[i].stake; }
                     if total_active_stake > 0 {
@@ -4057,19 +3992,18 @@ pub async fn entry_point(my_root_private_key: SigningKey,
                                         rd.msg_nil_sigs[i][0]   != TMSig::NIL { 'p' }
                                 else                                          { '.' }
                             }).collect();
-                            println!("{ctx_str} {ANSI_YLW}DECIDE_WAIT{ANSI_RST} {}.{}: yc:{}/{} (yv:{} total:{} f:{}) proposal:{}/{} votes:{} validity:{:?}",
-                                     rd.height, rd.round,
-                                     rd.counts.yes_precommits, big_threshold,
-                                     rd.counts.yes_prevotes, total_active_stake, f,
-                                     rd.proposal_sigs_n, rd.proposal_sigs.len(),
-                                     fill,
-                                     rd.proposal_checked_validity);
+                            tracing::debug!(name: "bft.decision_pending",
+                                height = rd.height.0, round = rd.round,
+                                precommit_stake = rd.counts.yes_precommits, required_stake = big_threshold,
+                                prevote_stake = rd.counts.yes_prevotes, total_stake = total_active_stake,
+                                tolerated_faulty_stake = f, received_chunks = rd.proposal_sigs_n,
+                                total_chunks = rd.proposal_sigs.len(), votes = %fill, validity = ?rd.proposal_checked_validity);
                             // Index -> (key, stake) legend for the fill string, once per wedged round.
                             if decide_wait_roster_printed != (rd.height, rd.round) {
                                 decide_wait_roster_printed = (rd.height, rd.round);
                                 let members: Vec<String> = rd.roster[..n].iter().enumerate()
                                     .map(|(i, m)| format!("{}:{:?}={}", i, m.pub_key, m.stake)).collect();
-                                println!("{ctx_str} {ANSI_YLW}DECIDE_WAIT{ANSI_RST} {}.{} roster: [{}]", rd.height, rd.round, members.join(", "));
+                                tracing::debug!(name: "bft.decision_roster", height = rd.height.0, round = rd.round, roster = %members.join(", "));
                             }
                         }
                     }
@@ -4119,7 +4053,7 @@ pub async fn entry_point(my_root_private_key: SigningKey,
             let peer = peers.get_mut(&key).expect("peer_for_new_session leaves a Peer for the session");
             let now = std::time::Instant::now();
             match new_session {
-                Some(true)  => println!("{:05}: Peer {:?} has a new STP session; verifying it again.", my_port, key),
+                Some(true)  => tracing::info!(name: "bft.peer_reconnected", port = my_port, peer_ip = %key.ip, peer_port = key.port),
                 Some(false) => {}
                 // A live session: its attestations are only renewed by another ID_HELLO.
                 None => if !peer.next_id_hello.is_some_and(|due| now >= due) { continue; },
@@ -4149,7 +4083,7 @@ pub async fn entry_point(my_root_private_key: SigningKey,
             o += write_header_and_maybe_status(header, true, &bft_state, &roster, &mut send_buf1[o..], peer.index_counter); peer.index_counter += 1;
             o += verification.write_to(&mut send_buf1[o..]);
 
-            print_packet_tag_send(header);
+            trace_packet_tag_send(header);
             send_stp_msg(&mut messages_to_send, &key, &send_buf1[..o], &mut net_stats);
         }
 
@@ -4192,7 +4126,7 @@ pub async fn entry_point(my_root_private_key: SigningKey,
                 let chunks = msg[read_o..].chunks(PEER_ATTESTATION_SERIALIZED_SIZE);
                 for chunk in chunks {
                     let Some(peer_attestation) = PeerAttestation::read_from(&mut &chunk[..]) else {
-                        if PRINT_PROTOCOL { println!("{ctx_str} {ANSI_RED}PROTOCOL{ANSI_RST}: Peer sent invalid peer attestation: Failed to read peer attestation"); }
+                        tracing::warn!(name: "bft.attestation_invalid", peer_ip = %connection_key.ip, peer_port = connection_key.port, "Peer sent invalid peer attestation: Failed to read peer attestation");
                         connection_keys_to_disconnect.push(connection_key);
                         continue 'process_packets;
                     };
@@ -4205,11 +4139,11 @@ pub async fn entry_point(my_root_private_key: SigningKey,
                     match judge_attestation_time(peer_attestation.issued, peer_attestation.expiry, now, 0) {
                         AttestationTime::Live => {}
                         AttestationTime::Stale => {
-                            if PRINT_PROTOCOL { println!("{ctx_str} {ANSI_YLW}PROTOCOL{ANSI_RST}: Ignoring expired peer attestation. Current time is {now}, expiry is {}.", peer_attestation.expiry); }
+                            tracing::debug!(name: "bft.attestation_expired", peer_ip = %connection_key.ip, peer_port = connection_key.port, now, expiry = peer_attestation.expiry);
                             continue;
                         }
                         AttestationTime::Malformed => {
-                            if PRINT_PROTOCOL { println!("{ctx_str} {ANSI_RED}PROTOCOL{ANSI_RST}: Peer sent invalid peer attestation: Expires less than 60 seconds after issued. Issued at {}, expiry is {}.", peer_attestation.issued, peer_attestation.expiry); }
+                            tracing::warn!(name: "bft.attestation_invalid", peer_ip = %connection_key.ip, peer_port = connection_key.port, issued = peer_attestation.issued, expiry = peer_attestation.expiry, "Attestation validity period is too short");
                             connection_keys_to_disconnect.push(connection_key);
                             continue;
                         }
@@ -4232,7 +4166,7 @@ pub async fn entry_point(my_root_private_key: SigningKey,
                             let keyed_hash_of_one_party_signed_attestation = hasher.finalize();
 
                             match peer_attestation.attester_sig.verify(peer_attestation.attester_bft_pk, &keyed_hash_of_one_party_signed_attestation.as_bytes()[..]) { Ok(()) => {}, Err((err, str)) => {
-                                if PRINT_PROTOCOL { println!("{ctx_str} {ANSI_RED}PROTOCOL{ANSI_RST}: Peer sent invalid peer attestation: Attester signature invalid"); }
+                                tracing::warn!(name: "bft.attestation_invalid", peer_ip = %connection_key.ip, peer_port = connection_key.port, "Peer sent invalid peer attestation: Attester signature invalid");
                                 connection_keys_to_disconnect.push(connection_key);
                                 continue 'process_packets;
                             } };
@@ -4244,7 +4178,7 @@ pub async fn entry_point(my_root_private_key: SigningKey,
                         let hash_key_for_attestation = HashKey(blake3::Hasher::new_derive_key("Tenderlink Two Party Signed Peer Attestation").finalize().into());
                         let keyed_hash_of_two_party_signed_attestation = hash_key_for_attestation.hash(&peer_attestation.attester_sig.0[..]);
                         match peer_attestation.attestee_sig.verify(peer_attestation.attestee_bft_pk, &keyed_hash_of_two_party_signed_attestation[..]) { Ok(()) => {}, Err((err, str)) => {
-                            if PRINT_PROTOCOL { println!("{ctx_str} {ANSI_RED}PROTOCOL{ANSI_RST}: Peer sent invalid peer attestation: Attestee signature invalid"); }
+                            tracing::warn!(name: "bft.attestation_invalid", peer_ip = %connection_key.ip, peer_port = connection_key.port, "Peer sent invalid peer attestation: Attestee signature invalid");
                             connection_keys_to_disconnect.push(connection_key);
                             continue 'process_packets;
                         } };
@@ -4257,7 +4191,7 @@ pub async fn entry_point(my_root_private_key: SigningKey,
             else if packet_type == PACKET_TYPE_ID_HELLO {
 
                 let Some(their_verification) = PacketIdVerification::read_from(&mut &msg[read_o..]) else {
-                    if PRINT_PROTOCOL { println!("{ctx_str} {ANSI_RED}PROTOCOL{ANSI_RST}: Peer failed ID verification: Failed to read ID Hello packet"); }
+                    tracing::warn!(name: "bft.handshake_invalid", peer_ip = %connection_key.ip, peer_port = connection_key.port, "Peer failed ID verification: Failed to read ID Hello packet");
                     connection_keys_to_disconnect.push(connection_key);
                     continue;
                 };
@@ -4268,8 +4202,8 @@ pub async fn entry_point(my_root_private_key: SigningKey,
                     let keyed_hash_of_stp_handshake_hash = hash_key_for_stp_handshake_hash.hash(&peer.stp_handshake_hash[..]);
 
                     match their_verification.sig.verify(their_verification.pk, &keyed_hash_of_stp_handshake_hash[..]) { Ok(()) => {}, Err((err, str)) => {
-                        if PRINT_PROTOCOL { println!("{ctx_str} {ANSI_RED}PROTOCOL{ANSI_RST}: Peer failed ID verification: Handshake hash signature invalid"); }
-                        // if PRINT_PROTOCOL { println!("{ctx_str} {ANSI_RED}PROTOCOL{ANSI_RST}: Handshake hash is: {:?}", peer.stp_handshake_hash); }
+                        tracing::warn!(name: "bft.handshake_invalid", peer_ip = %connection_key.ip, peer_port = connection_key.port, "Peer failed ID verification: Handshake hash signature invalid");
+
                         connection_keys_to_disconnect.push(connection_key);
                         continue;
                     } };
@@ -4336,7 +4270,7 @@ pub async fn entry_point(my_root_private_key: SigningKey,
                 o += my_verification.write_to(&mut send_buf1[o..]);
                 o += attestation    .write_to(&mut send_buf1[o..]);
 
-                print_packet_tag_send(header);
+                trace_packet_tag_send(header);
                 send_stp_msg(&mut messages_to_send, &connection_key, &send_buf1[..o], &mut net_stats);
             }
             else if packet_type == PACKET_TYPE_ID_HELLO_ACK {
@@ -4344,7 +4278,7 @@ pub async fn entry_point(my_root_private_key: SigningKey,
                 let msg = &mut &msg[read_o..];
 
                 let Some(their_verification) = PacketIdVerification::read_from(msg) else {
-                    if PRINT_PROTOCOL { println!("{ctx_str} {ANSI_RED}PROTOCOL{ANSI_RST}: Peer failed ID verification: Failed to read ID Hello Ack packet: Failed to read verification"); }
+                    tracing::warn!(name: "bft.handshake_invalid", peer_ip = %connection_key.ip, peer_port = connection_key.port, "Peer failed ID verification: Failed to read ID Hello Ack packet: Failed to read verification");
                     connection_keys_to_disconnect.push(connection_key);
                     continue;
                 };
@@ -4355,7 +4289,7 @@ pub async fn entry_point(my_root_private_key: SigningKey,
                     let keyed_hash_of_stp_handshake_hash = hash_key_for_stp_handshake_hash.hash(&peer.stp_handshake_hash[..]);
 
                     match their_verification.sig.verify(their_verification.pk, &keyed_hash_of_stp_handshake_hash[..]) { Ok(()) => {}, Err((err, str)) => {
-                        if PRINT_PROTOCOL { println!("{ctx_str} {ANSI_RED}PROTOCOL{ANSI_RST}: Peer failed ID verification: Handshake hash signature invalid"); }
+                        tracing::warn!(name: "bft.handshake_invalid", peer_ip = %connection_key.ip, peer_port = connection_key.port, "Peer failed ID verification: Handshake hash signature invalid");
                         connection_keys_to_disconnect.push(connection_key);
                         continue;
                     } };
@@ -4368,26 +4302,15 @@ pub async fn entry_point(my_root_private_key: SigningKey,
                 peer.bft_pk = their_verification.pk;
 
                 let Some(attestation) = PacketIdAttestation::read_from(msg) else {
-                    if PRINT_PROTOCOL { println!("{ctx_str} {ANSI_RED}PROTOCOL{ANSI_RST}: Peer failed ID verification: Failed to read ID Hello Ack packet: Failed to read attestation"); }
+                    tracing::warn!(name: "bft.attestation_invalid", peer_ip = %connection_key.ip, peer_port = connection_key.port, "Peer failed ID verification: Failed to read ID Hello Ack packet: Failed to read attestation");
                     connection_keys_to_disconnect.push(connection_key);
                     continue;
                 };
 
-                #[cfg(debug_assertions)]
-                if false
-                {
-                    eprintln!("attestation:            {:?}",  attestation);
-                    eprintln!("attestation.addr:       {:?}",  attestation.addr);
-                    eprintln!("attestation.addr.magic: {:x?}", attestation.addr.magic1);
-                    eprintln!("attestation.addr.key:   {:?}",  attestation.addr.key);
-                    eprintln!("my_stp_keypair:         {:?}",  my_stp_keypair);
-                    eprintln!("my_stp_keypair.magic1:  {:x?}", my_stp_keypair.magic1);
-                    eprintln!("my_stp_keypair.key:     {:?}",  my_stp_keypair.public);
-                }
                 // @Todo: list of multiple listen keypairs
                 if attestation.addr.magic1 != my_stp_keypair.magic1 ||
                    attestation.addr.key    != my_stp_keypair.public {
-                    if PRINT_PROTOCOL { println!("{ctx_str} {ANSI_RED}PROTOCOL{ANSI_RST}: Peer failed ID attestation: STP address is not my address"); }
+                    tracing::warn!(name: "bft.attestation_invalid", peer_ip = %connection_key.ip, peer_port = connection_key.port, "Peer failed ID attestation: STP address is not my address");
                     connection_keys_to_disconnect.push(connection_key);
                     continue;
                 }
@@ -4395,11 +4318,11 @@ pub async fn entry_point(my_root_private_key: SigningKey,
                 match judge_attestation_time(attestation.issued, attestation.expiry, now, 0) {
                     AttestationTime::Live => {}
                     AttestationTime::Stale => {
-                        if PRINT_PROTOCOL { println!("{ctx_str} {ANSI_YLW}PROTOCOL{ANSI_RST}: Ignoring ID attestation that has already expired by our clock"); }
+                        tracing::debug!(name: "bft.attestation_expired", peer_ip = %connection_key.ip, peer_port = connection_key.port, "Ignoring ID attestation that has already expired by our clock");
                         continue;
                     }
                     AttestationTime::Malformed => {
-                        if PRINT_PROTOCOL { println!("{ctx_str} {ANSI_RED}PROTOCOL{ANSI_RST}: Peer failed ID attestation: Expires less than 60 seconds after issued"); }
+                        tracing::warn!(name: "bft.attestation_invalid", peer_ip = %connection_key.ip, peer_port = connection_key.port, "Peer failed ID attestation: Expires less than 60 seconds after issued");
                         connection_keys_to_disconnect.push(connection_key);
                         continue;
                     }
@@ -4424,7 +4347,7 @@ pub async fn entry_point(my_root_private_key: SigningKey,
                         let keyed_hash_of_one_party_signed_attestation = hasher.finalize();
 
                         match attestation.sig.verify(their_verification.pk, &keyed_hash_of_one_party_signed_attestation.as_bytes()[..]) { Ok(()) => {}, Err((err, str)) => {
-                            if PRINT_PROTOCOL { println!("{ctx_str} {ANSI_RED}PROTOCOL{ANSI_RST}: Peer failed ID attestation: Attestation signature invalid"); }
+                            tracing::warn!(name: "bft.attestation_invalid", peer_ip = %connection_key.ip, peer_port = connection_key.port, "Peer failed ID attestation: Attestation signature invalid");
                             connection_keys_to_disconnect.push(connection_key);
                             continue;
                         } };
@@ -4461,7 +4384,7 @@ pub async fn entry_point(my_root_private_key: SigningKey,
                     let attestation_len = peer_attestation.write_to(&mut send_buf1[o..]);
                     assert!(attestation_len == PEER_ATTESTATION_SERIALIZED_SIZE);
                     o += attestation_len;
-                    print_packet_tag_send(header);
+                    trace_packet_tag_send(header);
                     send_stp_msg(&mut messages_to_send, &connection_key, &send_buf1[..o], &mut net_stats);
                 }
             }
@@ -4472,7 +4395,7 @@ pub async fn entry_point(my_root_private_key: SigningKey,
                 let msg = &mut &msg[read_o..];
 
                 let Some(relay_to_connection_key) = ConnectionKey::read_from(msg) else {
-                    if PRINT_PROTOCOL { println!("{ctx_str} {ANSI_RED}PROTOCOL{ANSI_RST}: Disconnecting from peer: Connection key read failed"); } // @Todo: better error message.
+                    tracing::warn!(name: "bft.peer_protocol_error", peer_ip = %connection_key.ip, peer_port = connection_key.port, "Disconnecting from peer: Connection key read failed"); // @Todo: better error message.
                     connection_keys_to_disconnect.push(connection_key);
                     continue 'process_packets;
                 };
@@ -4483,8 +4406,8 @@ pub async fn entry_point(my_root_private_key: SigningKey,
                     o += write_header_and_maybe_status(header, true, &bft_state, &roster, &mut send_buf1[o..], peer.index_counter); peer.index_counter += 1;
                     o += peer.stp_address.write_to(&mut send_buf1[o..]);
 
-                    if PRINT_PROTOCOL { println!("{ctx_str} {ANSI_GRY}PROTOCOL{ANSI_RST}: Relaying hole punch request from {:?} to {:?}...", peer.stp_address, relay_to_connection_key); }
-                    print_packet_tag_send(header);
+                    tracing::debug!(name: "bft.hole_punch", peer_ip = %connection_key.ip, peer_port = connection_key.port, "Relaying hole punch request from {:?} to {:?}...", peer.stp_address, relay_to_connection_key);
+                    trace_packet_tag_send(header);
                     send_stp_msg(&mut messages_to_send, &relay_to_connection_key, &send_buf1[..o], &mut net_stats);
                 }
 
@@ -4494,13 +4417,13 @@ pub async fn entry_point(my_root_private_key: SigningKey,
                 let msg = &mut &msg[read_o..];
 
                 let Some(address_to_punch_to) = STPAddress::read_from(msg) else {
-                    if PRINT_PROTOCOL { println!("{ctx_str} {ANSI_RED}PROTOCOL{ANSI_RST}: Disconnecting from peer: Address read failed"); } // @Todo: better error message.
+                    tracing::warn!(name: "bft.peer_protocol_error", peer_ip = %connection_key.ip, peer_port = connection_key.port, "Disconnecting from peer: Address read failed"); // @Todo: better error message.
                     connection_keys_to_disconnect.push(connection_key);
                     continue 'process_packets;
                 };
 
                 if !current_connections.iter().any(|(addr, _)| *addr == address_to_punch_to) {
-                    if PRINT_PROTOCOL { println!("{ctx_str} {ANSI_GRY}PROTOCOL{ANSI_RST}: Attempting hole punch to {:?}, requested by {:?}...", address_to_punch_to, peer.stp_address); }
+                    tracing::debug!(name: "bft.hole_punch", peer_ip = %connection_key.ip, peer_port = connection_key.port, "Attempting hole punch to {:?}, requested by {:?}...", address_to_punch_to, peer.stp_address);
                     initiate_connections.push(address_to_punch_to);
                 }
             }
@@ -4602,11 +4525,11 @@ const PACKET_TYPE_NAMES: [[&str; 2]; PACKET_TYPE_COUNT as usize] = {
 fn packet_name_from_tag(packet_tag: u8) -> &'static str {
     PACKET_TYPE_NAMES.get((packet_tag & PACKET_TYPE_MASK) as usize).unwrap_or(&["<UNKNOWN>", "STATUS+<UNKNOWN>"])[(packet_tag >> PACKET_TAG_STATUS_SHIFT & 1) as usize]
 }
-fn print_packet_tag_send(header: PacketHeader) {
-    if PRINT_PROTOCOL_TAG { println!("PROTOCOL_TAG: PACKET_{} (0x{:X}) ->", packet_name_from_tag(header.tag()), header.tag()); }
+fn trace_packet_tag_send(header: PacketHeader) {
+    tracing::debug!(name: "bft.packet_tag", direction = "send", kind = packet_name_from_tag(header.tag()), tag = header.tag());
 }
-fn print_packet_tag_recv(header: PacketHeader) {
-    if PRINT_PROTOCOL_TAG { println!("PROTOCOL_TAG: <- PACKET_{} (0x{:X})", packet_name_from_tag(header.tag()), header.tag()); }
+fn trace_packet_tag_recv(header: PacketHeader) {
+    tracing::debug!(name: "bft.packet_tag", direction = "receive", kind = packet_name_from_tag(header.tag()), tag = header.tag());
 }
 
 // NOTE(azmr): could add packet sizes so we can check all sizes in 1 location
@@ -4936,97 +4859,12 @@ use std::collections::{HashMap, HashSet};
 
 fn hook_fail_on_panic() {
     std::panic::set_hook(Box::new(|panic_info| {
-        #[allow(clippy::print_stderr)]
-        {
-            use std::backtrace::*;
-            let bt = Backtrace::force_capture();
-
-            eprintln!("\n\n{panic_info}\n");
-
-            // hacky formatting - BacktraceFmt not working for some reason...
-            let str = format!("{bt}");
-            let splits: Vec<_> = str.split("\n").collect();
-
-            // skip over the internal backtrace unwind steps
-            let mut start_i = 0;
-            let mut i = 0;
-            while i < splits.len() {
-                if splits[i].ends_with("rust_begin_unwind") {
-                    i += 1;
-                    if i < splits.len() && splits[i].trim().starts_with("at ") {
-                        i += 1;
-                    }
-                    start_i = i;
-                }
-                if splits[i].ends_with("core::panicking::panic_fmt") {
-                    i += 1;
-                    if i < splits.len() && splits[i].trim().starts_with("at ") {
-                        i += 1;
-                    }
-                    start_i = i;
-                    break;
-                }
-                i += 1;
-            }
-
-            // print backtrace
-            let mut i = start_i;
-            let n = 80;
-            while i < n {
-                let proc = if let Some(val) = splits.get(i) {
-                    val.trim()
-                } else {
-                    break;
-                };
-                i += 1;
-
-                let file_loc = if let Some(val) = splits.get(i) {
-                    let val = val.trim();
-                    if val.starts_with("at ") {
-                        i += 1;
-                        val
-                    } else {
-                        ""
-                    }
-                } else {
-                    break;
-                };
-
-                eprintln!(
-                    "  {}{}    {}",
-                    if i < 20 { " " } else { "" },
-                    proc,
-                    file_loc
-                );
-            }
-
-///////////////////////////////////////////////////////////
-//   ____       _      _   _   ___    ____   _   _   _   //
-//  |  _ \     / \    | \ | | |_ _|  / ___| | | | | | |  //
-//  | |_) |   / _ \   |  \| |  | |  | |     | | | | | |  //
-//  |  __/   / ___ \  | |\  |  | |  | |___  |_| |_| |_|  //
-//  |_|     /_/   \_\ |_| \_| |___|  \____| (_) (_) (_)  //
-//                                                       //
-///////////////////////////////////////////////////////////
-
-// The code panicked. Look down the call stack to see where!
-
-            if i == n {
-                eprintln!("...");
-            }
-
-            std::process::abort();
-
-///////////////////////////////////////////////////////////
-//   ____       _      _   _   ___    ____   _   _   _   //
-//  |  _ \     / \    | \ | | |_ _|  / ___| | | | | | |  //
-//  | |_) |   / _ \   |  \| |  | |  | |     | | | | | |  //
-//  |  __/   / ___ \  | |\  |  | |  | |___  |_| |_| |_|  //
-//  |_|     /_/   \_\ |_| \_| |___|  \____| (_) (_) (_)  //
-//                                                       //
-///////////////////////////////////////////////////////////
-        }
-    }))
+        let trace = std::backtrace::Backtrace::force_capture();
+        let _ = zebra_logging::write_diagnostic(
+            std::io::stderr(), tracing::Level::ERROR, "bft.panic", &format!("{panic_info}\n{trace}"),
+        );
+        std::process::abort();
+    }));
 }
 
 /// Run instance `i` of a local network of `N` finalizers, or all of them when `i` is `usize::MAX`,
@@ -5068,7 +4906,7 @@ fn spawn_instances(rt: &tokio::runtime::Runtime, i: usize) -> Vec<Arc<std::sync:
     }).collect();
     assert!(roster.is_sorted_by(|a,b| a.stake >= b.stake)); // descending
 
-    if PRINT_ROSTER { println!("Roster: {:?}", roster); }
+    tracing::debug!(name: "bft.roster", ?roster);
 
     let stp_keys: Vec<_> = (0..N).map(|_| {
         let mut seed = [0u8; 32];
@@ -5204,7 +5042,7 @@ mod tests {
             header.tag |= PACKET_TAG_STATUS_FLAG as u64;
             let mut o = header.write_to(&mut packet);
             o += PacketStatus::default().write_to(&mut packet[o..]);
-            if let Some(n) = write_signed_proposal_chunk(&restored, chunk_i, roster[0].pub_key, "restored regression", &mut packet[o..]) {
+            if let Some(n) = write_signed_proposal_chunk(&restored, chunk_i, roster[0].pub_key, &mut packet[o..]) {
                 o += n;
                 push.send_unreliable.push((to_b, packet[..o].to_vec()));
             }
@@ -6558,7 +6396,7 @@ mod tests {
         let mut peer = Peer { have_height_round: Some((accepted.height, accepted.round)), ..Peer::default() };
         let rounds = gossip_rounds_of(&node);
         let mut packets = Vec::new();
-        gossip_to_peer(&mut node, &roster, &rounds, &mut peer, roster[1].pub_key, "recovered", 0, 0, &mut packets);
+        gossip_to_peer(&mut node, &roster, &rounds, &mut peer, roster[1].pub_key, 0, 0, &mut packets);
         let mut votes_seen = 0;
         for packet in packets {
             let mut bytes = &packet[..];
@@ -6726,10 +6564,10 @@ mod tests {
             for tick in 0..100 {
                 let mut out = Vec::new();
                 let rounds = gossip_rounds_of(&behind);
-                gossip_to_peer(&mut behind, &roster, &rounds, &mut behind_peer, roster[0].pub_key, "", tick, 0, &mut out);
+                gossip_to_peer(&mut behind, &roster, &rounds, &mut behind_peer, roster[0].pub_key, tick, 0, &mut out);
                 for packet in out.drain(..) { sim_deliver(&mut ahead, &roster, &mut ahead_peer, tick, &packet); }
                 let rounds = gossip_rounds_of(&ahead);
-                gossip_to_peer(&mut ahead, &roster, &rounds, &mut ahead_peer, roster[1].pub_key, "", tick, 0, &mut out);
+                gossip_to_peer(&mut ahead, &roster, &rounds, &mut ahead_peer, roster[1].pub_key, tick, 0, &mut out);
                 for packet in out.drain(..) { sim_deliver(&mut behind, &roster, &mut behind_peer, tick, &packet); }
                 rt.block_on(behind.bft_update(&mut roster.clone()));
                 if available && behind.height == ahead.height { break; }
@@ -7235,12 +7073,12 @@ mod tests {
         for i in 0..n {
             if sim.down[i] { continue; }
             let rounds = gossip_rounds_of(&sim.nodes[i]);
-            let ctx_str = sim.nodes[i].ctx_str(&sim.roster);
+
             for j in 0..n {
                 let Some(link) = sim.links[i][j].as_mut() else { continue; };
                 let backlog = link.outbox_bytes;
                 if backlog >= PROPOSAL_PACKET_SIZE { sim.cov.gated += 1; }
-                let sent = gossip_to_peer(&mut sim.nodes[i], &sim.roster, &rounds, &mut sim.peers[i][j], sim.roster[j].pub_key, &ctx_str, sim.tick, backlog as u64, &mut out);
+                let sent = gossip_to_peer(&mut sim.nodes[i], &sim.roster, &rounds, &mut sim.peers[i][j], sim.roster[j].pub_key, sim.tick, backlog as u64, &mut out);
                 assert!(sent.have_bytes <= PROPOSAL_PACKET_SIZE);
                 assert!(sent.data_bytes <= GOSSIP_BYTES_PER_PEER_TICK.saturating_sub(backlog + sent.have_bytes),
                     "tick {}: {i} sent {j} {} bytes with {backlog} queued and a {}-byte HAVE", sim.tick, sent.data_bytes, sent.have_bytes);

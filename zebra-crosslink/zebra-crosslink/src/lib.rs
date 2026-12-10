@@ -869,120 +869,15 @@ async fn tfl_block_sequence(
     }
 }
 
-fn dump_hash_highlight_lo(hash: &ZebBlockHash, highlight_chars_n: usize) {
-    let hash_string = hash.to_string();
-    let hash_str = hash_string.as_bytes();
-    let bgn_col_str = "\x1b[90m".as_bytes(); // "bright black" == grey
-    let end_col_str = "\x1b[0m".as_bytes(); // "reset"
-    let grey_len = hash_str.len() - highlight_chars_n;
-
-    let mut buf: [u8; 64 + 9] = [0; 73];
-    let mut at = 0;
-    buf[at..at + bgn_col_str.len()].copy_from_slice(bgn_col_str);
-    at += bgn_col_str.len();
-
-    buf[at..at + grey_len].copy_from_slice(&hash_str[..grey_len]);
-    at += grey_len;
-
-    buf[at..at + end_col_str.len()].copy_from_slice(end_col_str);
-    at += end_col_str.len();
-
-    buf[at..at + highlight_chars_n].copy_from_slice(&hash_str[grey_len..]);
-    at += highlight_chars_n;
-
-    let s = std::str::from_utf8(&buf[..at]).expect("invalid utf-8 sequence");
-    print!("{}", s);
-}
-
-trait HasBlockHash {
-    fn get_hash(&self) -> Option<ZebBlockHash>;
-}
-impl HasBlockHash for ZebBlockHash {
-    fn get_hash(&self) -> Option<ZebBlockHash> {
-        Some(*self)
-    }
-}
-impl HasBlockHash for (ZebBlockHeight, ZebBlockHash) {
-    fn get_hash(&self) -> Option<ZebBlockHash> {
-        Some(self.1)
-    }
-}
-impl HasBlockHash for (ZebBlockHeight, ZebBlockHash, Arc<Block>) {
-    fn get_hash(&self) -> Option<ZebBlockHash> {
-        Some(self.1)
-    }
-}
-
-/// "How many little-endian chars are needed to uniquely identify any of the blocks in the given
-/// slice"
-fn block_hash_unique_chars_n<T>(hashes: &[T]) -> usize
-where
-    T: HasBlockHash,
-{
-    let is_unique = |prefix_len: usize, hashes: &[T]| -> bool {
-        let mut prefixes = HashSet::<ZebBlockHash>::with_capacity(hashes.len());
-
-        // NOTE: characters correspond to nibbles
-        let bytes_n = prefix_len / 2;
-        let is_nib = (prefix_len % 2) != 0;
-
-        for hash in hashes {
-            if let Some(hash) = hash.get_hash() {
-                let mut subhash = ZebBlockHash([0; 32]);
-                subhash.0[..bytes_n].clone_from_slice(&hash.0[..bytes_n]);
-
-                if is_nib {
-                    subhash.0[bytes_n] = hash.0[bytes_n] & 0xf;
-                }
-
-                if !prefixes.insert(subhash) {
-                    return false;
-                }
-            }
-        }
-
-        true
-    };
-
-    let mut unique_chars_n: usize = 1;
-    while !is_unique(unique_chars_n, hashes) {
-        unique_chars_n += 1;
-        assert!(unique_chars_n <= 64);
-    }
-
-    unique_chars_n
-}
-
 fn tfl_dump_blocks(blocks: &[(ZebBlockHeight, ZebBlockHash, Arc<Block>)]) {
-    let highlight_chars_n = block_hash_unique_chars_n(blocks);
-
-    let print_color = true;
-
-    for (_, hash, block) in blocks.iter() {
-        print!("  ");
-        if print_color {
-            dump_hash_highlight_lo(hash, highlight_chars_n);
-        } else {
-            print!("{}", hash);
-        }
-
-        {
-            let shielded_c = block
-                .transactions
-                .iter()
-                .filter(|tx| tx.has_shielded_data())
-                .count();
-            print!(
-                " - {}, height: {}, work: {:?}, {:3} transactions ({} shielded)",
-                block.header.time,
-                block.coinbase_height().unwrap_or(ZebBlockHeight(0)).0,
-                block.header.difficulty_threshold.to_work().unwrap(),
-                block.transactions.len(),
-                shielded_c
-            );
-        }
-
-        println!();
+    for (height, hash, block) in blocks {
+        tracing::debug!(
+            name: "crosslink.block_detail",
+            height = height.0, %hash, time = %block.header.time,
+            work = ?block.header.difficulty_threshold.to_work(),
+            transactions = block.transactions.len(),
+            shielded_transactions = block.transactions.iter().filter(|tx| tx.has_shielded_data()).count(),
+        );
     }
 }
 

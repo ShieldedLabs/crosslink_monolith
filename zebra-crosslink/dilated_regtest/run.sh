@@ -37,7 +37,7 @@ fail() { echo "FAIL: $*"; FAIL=1; }
 sample() {
   for n in 0 1; do
     L=$(logs $n)
-    echo "$(date +%T) node$n tip=$(tip $n) fin=$(rpc $n get_tfl_final_block_height_and_hash | jq -r '.result.height // "-"') decided=$(echo "$L" | grep -c 'Successfully decided TFC') payouts=$(echo "$L" | grep -c 'PoS payout decision.*payout=true') advanced=$(echo "$L" | grep -c 'cert_advanced=true') errors=$(echo "$L" | grep -c ' ERROR ')"
+    echo "$(date +%T) node$n tip=$(tip $n) fin=$(rpc $n get_tfl_final_block_height_and_hash | jq -r '.result.height // "-"') decided=$(echo "$L" | grep -c 'event=bft\.certificate_committed ') payouts=$(echo "$L" | grep -c 'PoS payout decision.*payout=true') advanced=$(echo "$L" | grep -c 'cert_advanced=true') errors=$(echo "$L" | grep -c ' level=ERROR ')"
   done
 }
 stop_nodes() {
@@ -70,7 +70,7 @@ for n in 0 1; do start_node $n; done
 
 # The finalizer addresses come from each node's own startup line.
 for n in 0 1; do
-  until FIN[$n]=$(logs $n | grep -o 'finalizer address: zfinv1[A-Za-z0-9_-]*' | head -1 | cut -d' ' -f3) && [ -n "${FIN[$n]}" ]; do sleep 2; done
+  until FIN[$n]=$(logs $n | sed -n 's/.* event=finalizer\.address .* address=\(zfinv1[A-Za-z0-9_-]*\).*/\1/p' | head -1) && [ -n "${FIN[$n]}" ]; do sleep 2; done
   echo "node$n finalizer ${FIN[$n]:0:24}..."
 done
 
@@ -97,7 +97,7 @@ staked=$(tip 0); log "positions: $(rpc 0 wallet_staking_positions | jq -c '.resu
 
 #-- mine to the restart point, restart both nodes against the same state, then mine on to TARGET
 restart_nodes() {
-  for k in 0 1; do DEC_BEFORE[$k]=$(logs $k | grep -c "Successfully decided TFC"); done
+  for k in 0 1; do DEC_BEFORE[$k]=$(logs $k | grep -c "event=bft\.certificate_committed "); done
   BEFORE=$(tip 0); echo "$(date +%T) restart: stopping both nodes at tip $BEFORE"
   stop_nodes
   for p in "${PID[@]}"; do
@@ -155,7 +155,7 @@ for k in 0 1; do
   else
     [ -z "$h" ] || [ "$h" -ge $(( ${DEC_BEFORE[$k]} - 1 )) ] || fail "node$k resumed BFT at height $h, behind the ${DEC_BEFORE[$k]} blocks it had decided"
   fi
-  after=$(echo "$P" | grep -c "Successfully decided TFC")
+  after=$(echo "$P" | grep -c "event=bft\.certificate_committed ")
   [ "$after" -ge 1 ] || fail "node$k decided no TFCs after the restart"
 done
 [ -z "$(find "$OUT" -name pos.chain 2>/dev/null)" ] || fail "a PoS store file still exists under $OUT"
@@ -163,9 +163,9 @@ for k in 0 1; do
   L=$(logs $k)
   echo "$L" | grep -q "panicked" && fail "node$k panicked"
   echo "$L" | grep -q "empty roster" && fail "node$k has an empty bootstrap roster"
-  bad=$(echo "$L" | grep -c ' ERROR ')
+  bad=$(echo "$L" | grep -c ' level=ERROR ')
   [ "$bad" = 0 ] || fail "node$k logged $bad unexpected ERROR lines"
-  dec=$(echo "$L" | grep -c 'Successfully decided TFC'); need=$(( (TARGET - ACTIVATION_HEIGHT) / 4 ))
+  dec=$(echo "$L" | grep -c 'event=bft\.certificate_committed '); need=$(( (TARGET - ACTIVATION_HEIGHT) / 4 ))
   [ "$dec" -ge "$need" ] || fail "node$k decided $dec TFCs, expected at least $need"
   fin=$(rpc $k get_tfl_final_block_height_and_hash | jq -r '.result.height // 0')
   [ $((T0 - fin)) -le 40 ] || fail "node$k final height $fin lags tip $T0 by more than 40"
