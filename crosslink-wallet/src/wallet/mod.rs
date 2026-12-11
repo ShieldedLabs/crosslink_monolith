@@ -4252,7 +4252,12 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
         };
         // Say why once per distinct failure, and retry calmly rather than spinning.
         if error != last_connect_error {
-            println!("wallet: cannot connect to gRPC {}: {error}; retrying", endpoint.uri());
+            let hint = if error.contains("not valid for name") {
+                " (connect by a name the certificate is valid for, or give one with --tls-server-name)"
+            } else {
+                ""
+            };
+            println!("wallet: cannot connect to gRPC {}: {error}{hint}; retrying", endpoint.uri());
             last_connect_error = error;
         }
         tokio::time::sleep(std::time::Duration::from_secs(2)).await;

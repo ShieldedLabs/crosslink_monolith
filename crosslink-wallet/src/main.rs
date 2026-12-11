@@ -18,6 +18,8 @@ usage: crosslink-wallet [--headless] [--config FILE] [options]
   --stp ADDRESS       node's STP wallet endpoint, [ip]:port:<b64 magic1>:<b64 key>  (server.stp)
   --grpc URL          node's lightwalletd gRPC, https://host:port or http://127.0.0.1:port (server.grpc)
   --ca-cert FILE      certificate (PEM or DER) to trust for --grpc instead of system roots (server.ca_cert)
+  --tls-server-name NAME
+                      name to check --grpc's certificate against, if not the URL's host (server.tls_server_name)
   --viz / --no-viz    visualizer feed from the node over STP on/off (visualizer.enabled)
   --rpc-listen ADDR   JSON-RPC listen address (rpc.listen; headless default 127.0.0.1:18237)
   --faucet            serve requestfaucetdonation from the built-in faucet wallet (rpc.faucet)
@@ -43,6 +45,7 @@ fn main() {
             "--stp" => { let v = value("--stp"); overrides.push(Box::new(move |c| c.server.stp = Some(v))) }
             "--grpc" => { let v = value("--grpc"); overrides.push(Box::new(move |c| c.server.grpc = Some(v))) }
             "--ca-cert" => { let v = value("--ca-cert"); overrides.push(Box::new(move |c| c.server.ca_cert = Some(v.into()))) }
+            "--tls-server-name" => { let v = value("--tls-server-name"); overrides.push(Box::new(move |c| c.server.tls_server_name = Some(v))) }
             "--viz" => overrides.push(Box::new(|c| c.visualizer.enabled = true)),
             "--no-viz" => overrides.push(Box::new(|c| c.visualizer.enabled = false)),
             "--rpc-listen" => {

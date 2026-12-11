@@ -194,7 +194,7 @@ async fn obtain_seed(config: &WalletConfig, wallet_state: &Arc<Mutex<WalletState
 
 async fn grpc_endpoint(config: &WalletConfig, link: Option<&NodeLink>, wallet_state: &Arc<Mutex<WalletState>>) -> Option<GrpcEndpoint> {
     if let Some(grpc) = &config.server.grpc {
-        return match GrpcEndpoint::from_config(grpc, config.server.ca_cert.as_deref()) {
+        return match GrpcEndpoint::from_config(grpc, config.server.ca_cert.as_deref(), config.server.tls_server_name.as_deref()) {
             Ok(e) => {
                 set_status(wallet_state, format!("Syncing from {}", e.target.uri()));
                 Some(e)

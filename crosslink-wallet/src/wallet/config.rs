@@ -14,6 +14,8 @@
 //! # http (no TLS) is accepted only for a loopback host.
 //! # grpc = "https://lightwalletd.example.com:9067"
 //! # ca_cert = "/path/to/ca.pem"
+//! # tls_server_name = "node.example.com"  # the name to check the certificate against,
+//! #                                       # when it is not the grpc host
 //! # Both may be set: chain data then comes from `grpc`, and `stp` is used for the visualizer
 //! # and for control calls only.
 //!
@@ -57,6 +59,7 @@ pub struct ServerConfig {
     pub stp: Option<String>,
     pub grpc: Option<String>,
     pub ca_cert: Option<PathBuf>,
+    pub tls_server_name: Option<String>,
 }
 
 #[derive(Debug, Default, Clone, Deserialize)]
@@ -115,6 +118,9 @@ impl WalletConfig {
         }
         if self.server.ca_cert.is_some() && self.server.grpc.is_none() {
             return Err("server.ca_cert applies to server.grpc; with only server.stp the node's certificate is pinned from discovery".into());
+        }
+        if self.server.tls_server_name.is_some() && self.server.grpc.is_none() {
+            return Err("server.tls_server_name applies to server.grpc; with only server.stp the node tells the name in discovery".into());
         }
         if self.visualizer.enabled && self.server.stp.is_none() {
             return Err("visualizer.enabled needs server.stp: the viz feed comes over the node's STP endpoint".into());
@@ -222,7 +228,7 @@ impl GrpcEndpoint {
         })
     }
 
-    pub fn from_config(grpc: &str, ca_cert: Option<&Path>) -> Result<GrpcEndpoint, String> {
+    pub fn from_config(grpc: &str, ca_cert: Option<&Path>, tls_server_name: Option<&str>) -> Result<GrpcEndpoint, String> {
         let target = GrpcTarget::parse(grpc)?;
         let trust = match ca_cert {
             Some(p) => Some(std::fs::read(p).map_err(|e| format!("cannot read ca_cert {}: {e}", p.display()))?),
@@ -231,7 +237,11 @@ impl GrpcEndpoint {
         if trust.is_some() && !target.tls {
             return Err("ca_cert given for a plain http:// gRPC endpoint".into());
         }
-        Ok(GrpcEndpoint { target, trust, tls_server_name: None })
+        let tls_server_name = tls_server_name.map(str::trim).filter(|n| !n.is_empty()).map(str::to_owned);
+        if tls_server_name.is_some() && !target.tls {
+            return Err("tls_server_name given for a plain http:// gRPC endpoint".into());
+        }
+        Ok(GrpcEndpoint { target, trust, tls_server_name })
     }
 
     /// A tonic endpoint with the TLS settings applied (not yet connected).
@@ -365,6 +375,13 @@ mod tests {
         assert!(c.validate().is_err(), "viz needs stp");
         assert!(toml::from_str::<WalletConfig>("bogus = 1\n").is_err());
         assert!(WalletConfig::load(None).is_ok() || true);
+        let c: WalletConfig = toml::from_str("[server]\ngrpc = \"https://127.0.0.1:1\"\ntls_server_name = \"crosslink-node\"\n").unwrap();
+        c.validate().unwrap();
+        let e = GrpcEndpoint::from_config("https://127.0.0.1:1", None, c.server.tls_server_name.as_deref()).unwrap();
+        assert_eq!(e.tls_server_name.as_deref(), Some("crosslink-node"));
+        assert!(GrpcEndpoint::from_config("http://127.0.0.1:1", None, Some("x")).is_err());
+        let c: WalletConfig = toml::from_str("[server]\ntls_server_name = \"x\"\n").unwrap();
+        assert!(c.validate().is_err(), "tls_server_name needs grpc");
     }
 
     #[test]
