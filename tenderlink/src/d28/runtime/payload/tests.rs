@@ -855,7 +855,7 @@ fn one_source_rotates_pending_interests_and_repairs_the_body_it_retains() {
     let a = body(1);
     let mut block = super::super::BftBlock::zcash_deserialize(&mut &a[..]).unwrap();
     block.version = 2;
-    block.do_not_include_until_bc_height = 1;
+    block.do_not_include_until_bc_height = zcash_primitives::bft::BlockHeight64(1);
     let b = block.zcash_serialize_to_vec().unwrap();
     assert!(canonical_body(&a, 1, receiver.config.max_body));
     assert!(canonical_body(&b, 1, receiver.config.max_body));

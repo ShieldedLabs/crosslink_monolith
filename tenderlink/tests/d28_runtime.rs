@@ -147,11 +147,11 @@ fn value(height: u32) -> BlockValue {
     BlockValue(
         BftBlock {
             version: 1,
-            height,
+            height: zcash_primitives::bft::BftHeight(height),
             previous_block_fat_ptr: FatPointerToBftBlock::null(),
             headers: vec![],
             slashforks: vec![],
-            do_not_include_until_bc_height: 0,
+            do_not_include_until_bc_height: zcash_primitives::bft::BlockHeight64(0),
         }
         .zcash_serialize_to_vec()
         .unwrap(),
@@ -159,10 +159,10 @@ fn value(height: u32) -> BlockValue {
 }
 fn host(roster: Vec<SortedRosterMember>, pushed: Arc<AtomicUsize>) -> HostCallbacks {
     let tip = HostTip {
-        height: 0,
-        block_id: ValueId::NIL,
+        height: zcash_primitives::bft::BftHeight64(0),
+        certificate: zcash_primitives::bft::FatPointerToTFC::null(),
         next_roster: roster,
-        next_vote_namespace: [11; 32],
+        next_vote_namespace: zcash_primitives::bft::VoteNamespace([11; 32]),
         next_strict_quorum: true,
     };
     HostCallbacks {
@@ -171,7 +171,7 @@ fn host(roster: Vec<SortedRosterMember>, pushed: Arc<AtomicUsize>) -> HostCallba
             Box::pin(async { (TMStatus::Pass, TMStatusReason::None) })
         })),
         push_decided: ClosureToPushDecidedBlock(Arc::new(move |_, pointer, chunks| {
-            assert_eq!(pointer.get_vote_template().height, 1);
+            assert_eq!(pointer.get_vote_template().height, zcash_primitives::bft::BftHeight64(1));
             assert!(
                 chunks.is_empty(),
                 "D28 exports collected PC signatures, no legacy proposal-signing phase"
@@ -304,10 +304,10 @@ fn durable_height_ahead_of_host_does_not_recover_or_write_until_caught_up() {
         let height = tip_height.clone();
         callbacks.read_tip = ClosureToReadDecidedTip(Arc::new(move |_| {
             Some(HostTip {
-                height: height.load(Ordering::SeqCst),
-                block_id: ValueId::NIL,
+                height: zcash_primitives::bft::BftHeight64(height.load(Ordering::SeqCst)),
+                certificate: zcash_primitives::bft::FatPointerToTFC::null(),
                 next_roster: roster(1),
-                next_vote_namespace: [11; 32],
+                next_vote_namespace: zcash_primitives::bft::VoteNamespace([11; 32]),
                 next_strict_quorum: true,
             })
         }));
@@ -849,10 +849,10 @@ fn unrepresentable_chain_height_is_refused_without_signing() {
             if !initial {
                 callbacks.read_tip = ClosureToReadDecidedTip(Arc::new(|_| {
                     Some(HostTip {
-                        height: u32::MAX as u64,
-                        block_id: ValueId::NIL,
+                        height: zcash_primitives::bft::BftHeight64(u32::MAX as u64),
+                        certificate: zcash_primitives::bft::FatPointerToTFC::null(),
                         next_roster: roster(1),
-                        next_vote_namespace: [11; 32],
+                        next_vote_namespace: zcash_primitives::bft::VoteNamespace([11; 32]),
                         next_strict_quorum: true,
                     })
                 }));
@@ -921,10 +921,10 @@ fn completed_acquisition_rechecks_host_tip_before_any_old_height_proposal_or_vot
             let height = host_height.clone();
             callbacks.read_tip = ClosureToReadDecidedTip(Arc::new(move |_| {
                 Some(HostTip {
-                    height: height.load(Ordering::SeqCst),
-                    block_id: ValueId::NIL,
+                    height: zcash_primitives::bft::BftHeight64(height.load(Ordering::SeqCst)),
+                    certificate: zcash_primitives::bft::FatPointerToTFC::null(),
                     next_roster: roster(1),
-                    next_vote_namespace: [11; 32],
+                    next_vote_namespace: zcash_primitives::bft::VoteNamespace([11; 32]),
                     next_strict_quorum: true,
                 })
             }));
@@ -982,10 +982,10 @@ fn completed_decision_is_published_before_host_acknowledgment_retires_height() {
         callbacks.push_decided = ClosureToPushDecidedBlock(Arc::new(|_, _, _| {
             Box::pin(async {
                 HostTip {
-                    height: 1,
-                    block_id: ValueId::NIL,
+                    height: zcash_primitives::bft::BftHeight64(1),
+                    certificate: zcash_primitives::bft::FatPointerToTFC::null(),
                     next_roster: roster(1),
-                    next_vote_namespace: [11; 32],
+                    next_vote_namespace: zcash_primitives::bft::VoteNamespace([11; 32]),
                     next_strict_quorum: true,
                 }
             })
@@ -1026,10 +1026,10 @@ fn passive_fullnode_follows_host_and_resumes_after_roster_readdition() {
         let config = config(transport, passive_roster.clone(), vec![]);
         let disk = Disk::new(&config);
         let host_tip = Arc::new(Mutex::new(HostTip {
-            height: 0,
-            block_id: ValueId::NIL,
+            height: zcash_primitives::bft::BftHeight64(0),
+            certificate: zcash_primitives::bft::FatPointerToTFC::null(),
             next_roster: passive_roster.clone(),
-            next_vote_namespace: [11; 32],
+            next_vote_namespace: zcash_primitives::bft::VoteNamespace([11; 32]),
             next_strict_quorum: true,
         }));
         let seen_height = Arc::new(AtomicU64::new(0));
@@ -1062,7 +1062,7 @@ fn passive_fullnode_follows_host_and_resumes_after_roster_readdition() {
             let before = proposed.load(Ordering::SeqCst);
             {
                 let mut tip = host_tip.lock().unwrap();
-                tip.height = height;
+                tip.height = zcash_primitives::bft::BftHeight64(height);
                 tip.next_roster = next_roster;
             }
             until(|| seen_height.load(Ordering::SeqCst) == height + 1).await;

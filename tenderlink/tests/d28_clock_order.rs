@@ -119,10 +119,10 @@ fn core_config(config: &RuntimeConfig) -> Config {
 }
 fn host(config: &RuntimeConfig) -> HostCallbacks {
     let tip = HostTip {
-        height: 0,
-        block_id: ValueId::NIL,
+        height: zcash_primitives::bft::BftHeight64(0),
+        certificate: zcash_primitives::bft::FatPointerToTFC::null(),
         next_roster: config.initial_roster.clone(),
-        next_vote_namespace: config.vote_namespace,
+        next_vote_namespace: zcash_primitives::bft::VoteNamespace(config.vote_namespace),
         next_strict_quorum: true,
     };
     HostCallbacks {
@@ -150,11 +150,11 @@ fn seed_indeterminate_proposal(config: &RuntimeConfig, disk: Disk) {
     let body = BlockValue(
         BftBlock {
             version: 1,
-            height: 1,
+            height: zcash_primitives::bft::BftHeight(1),
             previous_block_fat_ptr: FatPointerToBftBlock::null(),
             headers: vec![],
             slashforks: vec![],
-            do_not_include_until_bc_height: 0,
+            do_not_include_until_bc_height: zcash_primitives::bft::BlockHeight64(0),
         }
         .zcash_serialize_to_vec()
         .unwrap(),

@@ -66,7 +66,7 @@ fn canonical_body(bytes: &[u8], height: u64, max_body: usize) -> bool {
         return false;
     };
     remaining.is_empty()
-        && u64::from(block.height) == height
+        && u64::from(block.height.0) == height
         && block
             .zcash_serialize_to_vec()
             .is_ok_and(|encoded| encoded == bytes)
@@ -738,7 +738,7 @@ impl HostWork {
                 let tip = poll_work(&mut self.decision, cx);
                 poll_work(&mut self.peers, cx);
                 if let (Some(tip), Some(height)) = (&tip, self.decision_height) {
-                    if tip.height < height {
+                    if tip.height.0 < height {
                         return Err(invalid("host acknowledged decision below its height"));
                     }
                 }
@@ -760,17 +760,17 @@ fn completion_tip<S: Storage>(
     config: &RuntimeConfig,
     host: &HostCallbacks,
 ) -> io::Result<Option<HostTip>> {
-    let Some(tip) = (host.read_tip.0)(0) else {
+    let Some(tip) = (host.read_tip.0)(zcash_primitives::bft::BftHeight64(0)) else {
         return Ok(None);
     };
-    let successor = chain_height(next(tip.height)?)?;
+    let successor = chain_height(next(tip.height.0)?)?;
     let height = engine.view().expect("initialized").height;
     if successor > height {
         return Ok(Some(tip));
     }
     if successor == height
         && config
-            .chain_config(&tip.next_roster, tip.next_vote_namespace)?
+            .chain_config(&tip.next_roster, tip.next_vote_namespace.0)?
             .as_ref()
             != Some(engine.c())
     {
@@ -1573,7 +1573,7 @@ impl Network {
                 p.public.map(|public| PeerInfo {
                     connected: true,
                     root_public_bft_key: Some(public),
-                    latest_status_request_height: p.last_height,
+                    latest_status_request_height: zcash_primitives::bft::BftHeight64(p.last_height),
                 })
             })
             .collect()
@@ -1715,13 +1715,13 @@ pub async fn run<B: AtomicBlockStore + Send + 'static>(
         let now = millis(start.elapsed())?;
         // Request zero to observe the current trusted tip even while a saved
         // signing height is ahead of the reconstructed chain. No peer supplies it.
-        let read_tip = (host.read_tip.0)(0);
+        let read_tip = (host.read_tip.0)(zcash_primitives::bft::BftHeight64(0));
         let tip = match (read_tip, acknowledged.take()) {
             (Some(a), Some(b)) => Some(if a.height >= b.height { a } else { b }),
             (a, b) => a.or(b),
         };
         if let Some(tip) = tip {
-            let successor = chain_height(next(tip.height)?)?;
+            let successor = chain_height(next(tip.height.0)?)?;
             if successor >= height {
                 if successor > height {
                     // Export pending/conflicting evidence with its OLD roster
@@ -1744,12 +1744,12 @@ pub async fn run<B: AtomicBlockStore + Send + 'static>(
                     }
                     height = successor;
                     roster = tip.next_roster;
-                    namespace = tip.next_vote_namespace;
+                    namespace = tip.next_vote_namespace.0;
                 } else {
                     // At the same height configuration is immutable. The host
                     // may finish reconstructing the exact configuration we need.
                     let expected =
-                        config.chain_config(&tip.next_roster, tip.next_vote_namespace)?;
+                        config.chain_config(&tip.next_roster, tip.next_vote_namespace.0)?;
                     let current = config.chain_config(&roster, namespace)?;
                     if expected != current {
                         return Err(invalid("host changed D28 configuration at the same height"));
@@ -2079,11 +2079,11 @@ mod tests {
         use zcash_primitives::bft::FatPointerToBftBlock;
         BftBlock {
             version: 1,
-            height,
+            height: zcash_primitives::bft::BftHeight(height),
             previous_block_fat_ptr: FatPointerToBftBlock::null(),
             headers: vec![],
             slashforks: vec![],
-            do_not_include_until_bc_height: 0,
+            do_not_include_until_bc_height: zcash_primitives::bft::BlockHeight64(0),
         }
         .zcash_serialize_to_vec()
         .unwrap()
@@ -2280,10 +2280,10 @@ mod tests {
             })),
             read_tip: ClosureToReadDecidedTip(Arc::new(move |_| {
                 Some(HostTip {
-                    height: read_height.load(Ordering::SeqCst),
-                    block_id: crate::ValueId::NIL,
+                    height: zcash_primitives::bft::BftHeight64(read_height.load(Ordering::SeqCst)),
+                    certificate: zcash_primitives::bft::FatPointerToTFC::null(),
                     next_roster: roster.clone(),
-                    next_vote_namespace: [11; 32],
+                    next_vote_namespace: zcash_primitives::bft::VoteNamespace([11; 32]),
                     next_strict_quorum: true,
                 })
             })),
@@ -2300,7 +2300,7 @@ mod tests {
             .block_on(work.poll(&mut engine, &mut events, 0, &config, &host))
             .unwrap()
             .unwrap();
-        assert_eq!(acknowledged.height, 1);
+        assert_eq!(acknowledged.height, zcash_primitives::bft::BftHeight64(1));
         assert_eq!(
             engine.storage().writes,
             writes,

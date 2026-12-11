@@ -171,8 +171,8 @@ impl DistributedConfig {
             return Err(invalid("duplicate peer endpoint"));
         }
         let mut parent = FatPointerToBftBlock::from_parts(
-            zcash_primitives::bft::Blake3Hash([1; 32]),
-            1,
+            zcash_primitives::bft::TFCHash([1; 32]),
+            zcash_primitives::bft::BftHeight64(1),
             0,
             &vec![
                 zcash_primitives::bft::FatPointerSignature {
@@ -290,13 +290,13 @@ fn body(
     let value = BlockValue(
         BftBlock {
             version: 2,
-            height,
+            height: zcash_primitives::bft::BftHeight(height),
             previous_block_fat_ptr: parent,
             headers: lengths.into_iter().enumerate()
                 .map(|(i, bytes)| padded_header(height, i, bytes))
                 .collect(),
             slashforks: vec![],
-            do_not_include_until_bc_height: 0,
+            do_not_include_until_bc_height: zcash_primitives::bft::BlockHeight64(0),
         }
         .zcash_serialize_to_vec()?,
     );
@@ -350,12 +350,12 @@ fn checked_body_payload(
     let lengths = solution_lengths(&block.previous_block_fat_ptr, c).ok()?;
     if !bytes.is_empty()
         || block.version != 2
-        || u64::from(block.height) != height
+        || u64::from(block.height.0) != height
         || !block.slashforks.is_empty()
-        || block.do_not_include_until_bc_height != 0
+        || block.do_not_include_until_bc_height != zcash_primitives::bft::BlockHeight64(0)
         || block.headers.len() != c.headers
         || !block.headers.iter().zip(lengths).enumerate()
-            .all(|(i, (h, length))| *h == padded_header(block.height, i, length))
+            .all(|(i, (h, length))| *h == padded_header(block.height.0, i, length))
         || block.zcash_serialize_to_vec().ok().as_deref() != Some(value.0.as_slice())
     {
         return None;
@@ -620,10 +620,10 @@ struct LocalState {
 impl LocalState {
     fn tip(&self) -> HostTip {
         HostTip {
-            height: self.committed,
-            block_id: self.id,
+            height: zcash_primitives::bft::BftHeight64(self.committed),
+            certificate: zcash_primitives::bft::FatPointerToTFC::from_parts(zcash_primitives::bft::TFCHash(self.id.0), zcash_primitives::bft::BftHeight64(self.committed), 0, &[]),
             next_roster: self.members.clone(),
-            next_vote_namespace: self.config.namespace(),
+            next_vote_namespace: zcash_primitives::bft::VoteNamespace(self.config.namespace()),
             next_strict_quorum: true,
         }
     }
@@ -700,7 +700,7 @@ fn host(state: Arc<Mutex<LocalState>>) -> HostCallbacks {
         })),
         read_tip: ClosureToReadDecidedTip(Arc::new(move |height| {
             let c = state.lock().unwrap();
-            (height <= c.committed).then(|| c.tip())
+            (height.0 <= c.committed).then(|| c.tip())
         })),
         update_peers: ClosureToUpdatePeers(Arc::new(|_| Box::pin(async {}))),
         access: AccessD28(Arc::new(|_, _| {})),
@@ -1076,7 +1076,7 @@ mod tests {
             assert!(valid_body(&value, 2, id, &c, &roster(4)));
             let state = LocalState { config: c.clone(), members: roster(4), committed: 1, id, parent,
                 origin: Instant::now(), height_start: Instant::now(), reports: vec![], pending: None, failure: None };
-            assert_eq!(state.tip().next_vote_namespace, c.namespace());
+            assert_eq!(state.tip().next_vote_namespace, zcash_primitives::bft::VoteNamespace(c.namespace()));
             assert_eq!(c.base().namespace(), c.namespace());
             if mode != "inline" {
                 assert!(!valid_body(&value, 2, id, &legacy, &roster(4)));

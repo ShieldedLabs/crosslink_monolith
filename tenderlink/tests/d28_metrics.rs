@@ -125,10 +125,10 @@ fn real_stp_runtime_metrics_are_shared_monotonic_and_count_encoded_app_bytes() {
                 };
                 let pushed = decisions[i].clone();
                 let tip = HostTip {
-                    height: 0,
-                    block_id: ValueId::NIL,
+                    height: zcash_primitives::bft::BftHeight64(0),
+                    certificate: zcash_primitives::bft::FatPointerToTFC::null(),
                     next_roster: roster.clone(),
-                    next_vote_namespace: [11; 32],
+                    next_vote_namespace: zcash_primitives::bft::VoteNamespace([11; 32]),
                     next_strict_quorum: true,
                 };
                 let host = HostCallbacks {
@@ -137,11 +137,11 @@ fn real_stp_runtime_metrics_are_shared_monotonic_and_count_encoded_app_bytes() {
                             Some(BlockValue(
                                 BftBlock {
                                     version: 1,
-                                    height: 1,
+                                    height: zcash_primitives::bft::BftHeight(1),
                                     previous_block_fat_ptr: FatPointerToBftBlock::null(),
                                     headers: vec![],
                                     slashforks: vec![],
-                                    do_not_include_until_bc_height: 0,
+                                    do_not_include_until_bc_height: zcash_primitives::bft::BlockHeight64(0),
                                 }
                                 .zcash_serialize_to_vec()
                                 .unwrap(),
@@ -152,7 +152,7 @@ fn real_stp_runtime_metrics_are_shared_monotonic_and_count_encoded_app_bytes() {
                         Box::pin(async { (TMStatus::Pass, TMStatusReason::None) })
                     })),
                     push_decided: ClosureToPushDecidedBlock(Arc::new(move |_, pointer, chunks| {
-                        assert_eq!(pointer.get_vote_template().height, 1);
+                        assert_eq!(pointer.get_vote_template().height, zcash_primitives::bft::BftHeight64(1));
                         assert!(chunks.is_empty());
                         pushed.fetch_add(1, Ordering::SeqCst);
                         Box::pin(pending())

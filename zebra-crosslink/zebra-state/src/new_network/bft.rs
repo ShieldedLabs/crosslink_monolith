@@ -3468,7 +3468,7 @@ impl BftRunner {
             return;
         }
         let config = tenderlink::d28::runtime::RuntimeConfig::new(
-            initial_height, roster, vote_namespace, self.params.active_roster_max_n,
+            initial_height.0, roster, vote_namespace.0, self.params.active_roster_max_n,
             network.transport, network.seeds,
         );
         let backend = match D28BlockStore::new(
@@ -3583,11 +3583,12 @@ fn publish_d28_status(snapshot: &tenderlink::d28::runtime::Snapshot<'_>, address
         (member.pub_key, status)
     }).collect();
     if let Some(pending) = &snapshot.pending {
+        let pending_height = BftHeight64(pending.height);
         // This is retained, fully verified decision evidence, not an untrusted
         // status or an incomplete certificate. Reuse the existing missing-block path.
         if let (Status::Indeterminate, TMStatusReason::NeedsBlock { hash }) = (pending.validity, &pending.reason) {
-            if !bft_is_dropped() && MISSING_POW_BLOCKS.lock().unwrap().contains_key(&Hash(*hash)) {
-                DECIDED_MISSING_POW_BLOCKS.lock().unwrap().insert(Hash(*hash));
+            if !bft_is_dropped() && MISSING_POW_BLOCKS.lock().unwrap().contains_key(&Hash(hash.0)) {
+                DECIDED_MISSING_POW_BLOCKS.lock().unwrap().insert(Hash(hash.0));
             }
         }
         let stored = {
@@ -3605,20 +3606,20 @@ fn publish_d28_status(snapshot: &tenderlink::d28::runtime::Snapshot<'_>, address
                 }).collect();
                 if let Some(signatures) = signatures {
                     let certificate = FatPointerToTFC::from_parts(
-                        TFCHash(pending.id), pending.height, round, &signatures,
+                        TFCHash(pending.id), pending_height, round, &signatures,
                     );
                     let voting = VotingRoster {
-                        roster: active.to_vec(), vote_namespace: snapshot.namespace, strict_quorum: true,
+                        roster: active.to_vec(), vote_namespace: VoteNamespace(snapshot.namespace), strict_quorum: true,
                     };
-                    if certificate_is_valid(&certificate, pending.height, &voting) {
-                        report_conflicting_quorum(pending.height, stored, &certificate, "D28 retains a decision quorum for");
+                    if certificate_is_valid(&certificate, pending_height, &voting) {
+                        report_conflicting_quorum(pending_height, stored, &certificate, "D28 retains a decision quorum for");
                     }
                 }
             }
         }
     }
     RECENCY_STATUS.send_replace(TFLRecencyStatus {
-        now_utc, my_height: snapshot.height,
+        now_utc, my_height: BftHeight64(snapshot.height),
         my_round: u32::try_from(snapshot.round).unwrap_or(u32::MAX),
         my_step: match snapshot.step {
             Step::PreRound | Step::Propose => 0,
@@ -3767,7 +3768,7 @@ mod tests {
         }).collect();
         let block = test_block(2);
         let body = block.zcash_serialize_to_vec().unwrap();
-        let height = u64::from(block.height);
+        let height = u64::from(block.height.0);
         for namespace in [[0; 32], [31; 32]] {
             let config = d28::Config::crosslink(namespace, members.clone(), tenderlink::PROPOSAL_MAX_SIZE,
                 500, Timeouts { propose: 30, prevote: 10, precommit: 20,
@@ -3784,26 +3785,26 @@ mod tests {
             let proposal = Proposal { header: &header, body: &body };
             let certificate = Group { kind: CertKind::Decision { round: 0, id }, votes: Votes::Dense(&votes) };
             let pointer = d28::chain::decision_fat_pointer(&config, height, proposal, certificate).unwrap();
-            let mut voting = VotingRoster { roster: roster.clone(), vote_namespace: namespace, strict_quorum: true };
-            assert!(certificate_is_valid(&pointer, height, &voting));
+            let mut voting = VotingRoster { roster: roster.clone(), vote_namespace: VoteNamespace(namespace), strict_quorum: true };
+            assert!(certificate_is_valid(&pointer, BftHeight64(height), &voting));
             voting.strict_quorum = false;
-            assert!(certificate_is_valid(&pointer, height, &voting));
+            assert!(certificate_is_valid(&pointer, BftHeight64(height), &voting));
             assert_eq!(pointer.signatures[0].vote_signature, votes[0].signature);
             assert_eq!(pointer.signatures[1].vote_signature, votes[1].signature);
             let mut unordered = pointer.clone();
             unordered.signatures.reverse();
-            assert!(!certificate_is_valid(&unordered, height, &voting));
+            assert!(!certificate_is_valid(&unordered, BftHeight64(height), &voting));
             // The old chain rule accepts 7/12; D28 deliberately insists on >2/3.
             // This does not change either chain rule or the supplied namespace.
             let mut legacy = pointer.clone();
             legacy.signatures.truncate(1);
-            assert!(certificate_is_valid(&legacy, height, &voting));
+            assert!(certificate_is_valid(&legacy, BftHeight64(height), &voting));
             voting.strict_quorum = true;
-            assert!(!certificate_is_valid(&legacy, height, &voting));
+            assert!(!certificate_is_valid(&legacy, BftHeight64(height), &voting));
             let weak = Group { kind: certificate.kind, votes: Votes::Dense(&votes[..1]) };
             assert!(d28::chain::decision_fat_pointer(&config, height, proposal, weak).is_err());
-            voting.vote_namespace[0] ^= 1;
-            assert!(!certificate_is_valid(&pointer, height, &voting));
+            voting.vote_namespace.0[0] ^= 1;
+            assert!(!certificate_is_valid(&pointer, BftHeight64(height), &voting));
         }
     }
 
@@ -3902,7 +3903,7 @@ mod tests {
     }
 
     /// Isolated lookup rows only: no network, votes, or full decision history is exercised.
-    fn snapshot_test_writer(height: Option<Height>, stakes: Option<Vec<([u8; 32], u64)>>) -> WriteBlockWorkerTask {
+    fn snapshot_test_writer(height: Option<Height>, stakes: Option<Vec<(PubKeyID, u64)>>) -> WriteBlockWorkerTask {
         use crate::service::{chain_tip::ChainTipSender, finalized_state::TypedColumnFamily, non_finalized_state::NonFinalizedState};
         use crate::service::finalized_state::disk_format::AggregatedStakes;
 
@@ -3940,13 +3941,13 @@ mod tests {
         let writer = snapshot_test_writer(Some(Height(10)), None);
         assert_eq!(snapshot_height(&writer, hash(1)), Some(Height(10)));
         let mut chain = BftChain::new();
-        chain.roster = vec![RosterMember { pub_key: [9; 32], voting_power: 10, ..Default::default() }];
+        chain.roster = vec![RosterMember { pub_key: PubKeyID([9; 32]), voting_power: 10, ..Default::default() }];
         let refusal = apply_snapshot_fixture(&mut chain, &writer).err().expect("an absent aggregate is unavailable, not empty");
         assert!(matches!(refusal.kind, RefusalKind::NotYet));
         assert!(refusal.why.contains("no available stake aggregate"));
         assert!(chain.blocks.is_empty() && chain.voting_rosters.is_empty() && chain.hash_to_height.is_empty());
         assert!(chain.tip.is_none());
-        assert_eq!((chain.roster[0].pub_key, chain.roster[0].voting_power), ([9; 32], 10));
+        assert_eq!((chain.roster[0].pub_key, chain.roster[0].voting_power), (PubKeyID([9; 32]), 10));
     }
 
     #[test]
@@ -3964,11 +3965,11 @@ mod tests {
         let _init_guard = zebra_test::init();
         let writer = snapshot_test_writer(Some(Height(10)), Some(Vec::new()));
         let mut chain = BftChain::new();
-        chain.roster = vec![RosterMember { pub_key: [9; 32], voting_power: 10, ..Default::default() }];
+        chain.roster = vec![RosterMember { pub_key: PubKeyID([9; 32]), voting_power: 10, ..Default::default() }];
         let tip = apply_snapshot_fixture(&mut chain, &writer).unwrap_or_else(|refusal| panic!("{}", refusal.why));
         assert_eq!(chain.blocks.len(), 1);
         assert_eq!(tip.final_snapshot, Some((Height(10), hash(1))));
-        assert_eq!((chain.roster[0].pub_key, chain.roster[0].voting_power), ([9; 32], 10));
+        assert_eq!((chain.roster[0].pub_key, chain.roster[0].voting_power), (PubKeyID([9; 32]), 10));
         assert_eq!(tip.next_roster.len(), 1);
         assert_eq!((tip.next_roster[0].pub_key.0, tip.next_roster[0].stake), ([9; 32], 10));
         assert!(Arc::ptr_eq(chain.tip.as_ref().unwrap(), &tip));
@@ -4026,7 +4027,7 @@ mod tests {
             Self { runner, writer, read, latest_tip, runtime }
         }
 
-        fn aggregate(&self, height: u32, stakes: Option<Vec<([u8; 32], u64)>>) {
+        fn aggregate(&self, height: u32, stakes: Option<Vec<(PubKeyID, u64)>>) {
             use crate::service::finalized_state::disk_format::AggregatedStakes;
             let hash = host_pow_block(height).hash();
             let cf = self.writer.finalized_state.db.aggregated_stakes_by_hash_cf();
@@ -4036,30 +4037,30 @@ mod tests {
             }.unwrap();
         }
 
-        fn block(&self, height: u32, snapshot: u32) -> BftBlock {
+        fn block(&self, height: u32, snapshot: u32) -> TFC {
             let sigma = u32::try_from(self.runner.params.bc_confirmation_depth_sigma).unwrap();
-            BftBlock::new(&self.runner.params, BFT_BLOCK_VERSION_LATEST, height,
+            TFC::new(&self.runner.params, TFC_VERSION_LATEST, BftHeight(height),
                 BFT_CHAIN.read().unwrap().fat_pointer_to_tip(),
                 (snapshot + 1..=snapshot + sigma).map(|h| bc_hdr_to_lrz(&host_pow_block(h).header)).collect(),
-                Vec::new(), 0).unwrap()
+                Vec::new(), BlockHeight64(0)).unwrap()
         }
 
-        fn decision(&self, height: u32, snapshot: u32) -> (BftBlock, FatPointerToBftBlock, Vec<TMSig>) {
+        fn decision(&self, height: u32, snapshot: u32) -> (TFC, FatPointerToTFC, Vec<TMSig>) {
             let block = self.block(height, snapshot);
-            let mut pointer = FatPointerToBftBlock::from_parts(block.blake3_hash(), u64::from(height), 0, &[]);
+            let mut pointer = FatPointerToTFC::from_parts(block.blake3_hash(), BftHeight64(u64::from(height)), 0, &[]);
             let mut proposal_sigs = Vec::new();
             if height > 0 {
                 let voting = self.runner.next_voting_roster(&BFT_CHAIN.read().unwrap());
                 let key = test_bft_launch().signing_key;
                 pointer = certificate(pointer.vote_for_block_without_finalizer_public_key, &[key.clone()], &[0], &voting.vote_namespace);
                 proposal_sigs = tenderlink::proposal_chunk_sigs(&key, &block.zcash_serialize_to_vec().unwrap(),
-                    ValueId(block.blake3_hash().0), u64::from(height), 0, -1, &voting.vote_namespace);
-                assert!(certificate_is_valid(&pointer, u64::from(height), &voting));
+                    ValueId(block.blake3_hash().0), BftHeight64(u64::from(height)), 0, -1, &voting.vote_namespace);
+                assert!(certificate_is_valid(&pointer, BftHeight64(u64::from(height)), &voting));
             }
             (block, pointer, proposal_sigs)
         }
 
-        fn store(&mut self, source: Source, decision: &(BftBlock, FatPointerToBftBlock, Vec<TMSig>)) -> Result<Stored, Refusal> {
+        fn store(&mut self, source: Source, decision: &(TFC, FatPointerToTFC, Vec<TMSig>)) -> Result<Stored, Refusal> {
             self.runner.store_decision(source, &decision.0, &decision.1, &decision.2, None, &self.read, &mut self.writer)
         }
 
@@ -4145,8 +4146,8 @@ mod tests {
             .to_network().unwrap()
     }
 
-    fn host_stakes(weight: u64) -> Vec<([u8; 32], u64)> {
-        vec![(ed25519_zebra::VerificationKeyBytes::from(&test_bft_launch().signing_key).into(), weight)]
+    fn host_stakes(weight: u64) -> Vec<(PubKeyID, u64)> {
+        vec![(PubKeyID(ed25519_zebra::VerificationKeyBytes::from(&test_bft_launch().signing_key).into()), weight)]
     }
 
     #[test]
@@ -4161,14 +4162,14 @@ mod tests {
                 assert_eq!(fixture.runner.validate(&BFT_CHAIN.read().unwrap(), &fixture.read, &decision.0).0, TMStatus::Pass);
                 fixture.aggregate(1, None);
                 if source == Source::Stored {
-                    fixture.writer.finalized_state.db.write_bft_decision(1, &decision.0, &decision.1, &decision.2).unwrap();
-                    fixture.runner.stored_from = Some(1);
+                    fixture.writer.finalized_state.db.write_bft_decision(BftHeight(1), &decision.0, &decision.1, &decision.2).unwrap();
+                    fixture.runner.stored_from = Some(BftHeight64(1));
                 }
                 let previous = BFT_CHAIN.read().unwrap().tip.clone().unwrap();
                 let before_rows = fixture.writer.finalized_state.db.d28_test_sequence_number();
                 if source == Source::Stored {
                     assert_eq!(fixture.runner.feed_stored(&fixture.read, &mut fixture.writer), 0);
-                    assert_eq!(fixture.runner.stored_from, Some(1));
+                    assert_eq!(fixture.runner.stored_from, Some(BftHeight64(1)));
                 } else {
                     match fixture.store(source, &decision) {
                         Ok(Stored::Parked) => assert_eq!(source, Source::Tenderlink),
@@ -4208,8 +4209,8 @@ mod tests {
                 }
                 assert_eq!(decided_len(), 2);
                 assert_eq!(BFT_CHAIN.read().unwrap().tip.as_ref().unwrap().next_roster[0].stake, 23);
-                assert_eq!(DECIDED_TIP.borrow().as_ref().unwrap().height, 1);
-                assert!(fixture.writer.finalized_state.db.bft_decision(1).is_some());
+                assert_eq!(DECIDED_TIP.borrow().as_ref().unwrap().height, BftHeight64(1));
+                assert!(fixture.writer.finalized_state.db.bft_decision(BftHeight(1)).is_some());
                 if source == Source::Tenderlink {
                     fixture.runner.tick(&fixture.read, &mut fixture.writer);
                 } else if source == Source::Stored {
@@ -4242,8 +4243,8 @@ mod tests {
                 fixture.aggregate(1, Some(Vec::new()));
                 let decision = fixture.decision(1, 1);
                 if source == Source::Stored {
-                    fixture.writer.finalized_state.db.write_bft_decision(1, &decision.0, &decision.1, &decision.2).unwrap();
-                    fixture.runner.stored_from = Some(1);
+                    fixture.writer.finalized_state.db.write_bft_decision(BftHeight(1), &decision.0, &decision.1, &decision.2).unwrap();
+                    fixture.runner.stored_from = Some(BftHeight64(1));
                     assert_eq!(fixture.runner.feed_stored(&fixture.read, &mut fixture.writer), 1);
                     assert_eq!(fixture.runner.stored_from, None);
                 } else {
@@ -4276,7 +4277,7 @@ mod tests {
                 let mut fixture = HostFixture::with_bootstrap(host_bootstrap().activation_height().unwrap(), host_bootstrap());
                 fixture.aggregate(1, Some(host_stakes(10)));
                 let (genesis, pointer) = fixture.runner.build_bootstrap_genesis(&fixture.read).unwrap();
-                fixture.writer.finalized_state.db.write_bft_decision(0, &genesis, &pointer, &[]).unwrap();
+                fixture.writer.finalized_state.db.write_bft_decision(BftHeight(0), &genesis, &pointer, &[]).unwrap();
                 if has_signer_state {
                     d28_test_v2_image(&fixture.writer.finalized_state.db,
                         tenderlink::d28::durable::Limits { max_members: 4, max_body: 128 });
@@ -4333,8 +4334,8 @@ mod tests {
                 assert!(DECIDED_TIP.borrow().is_none());
                 assert!(fixture.runner.pending_bootstrap.is_some());
                 assert!(fixture.runner.parked_decision.is_some());
-                assert_eq!(*PARKED_DECISION_HEIGHT.lock().unwrap(), Some(0));
-                assert!(fixture.writer.finalized_state.db.bft_decision(0).is_none());
+                assert_eq!(*PARKED_DECISION_HEIGHT.lock().unwrap(), Some(BftHeight64(0)));
+                assert!(fixture.writer.finalized_state.db.bft_decision(BftHeight(0)).is_none());
                 assert_eq!(fixture.writer.finalized_state.db.d28_test_sequence_number(), before_rows);
             }
             fixture.aggregate(1, Some(host_stakes(37)));
@@ -4345,7 +4346,7 @@ mod tests {
             let tip = DECIDED_TIP.borrow().clone().unwrap();
             assert_eq!(tip.next_roster[0].stake, 37);
             assert_eq!(tip.final_snapshot, Some((Height(1), host_pow_block(1).hash())));
-            assert!(fixture.writer.finalized_state.db.bft_decision(0).is_some());
+            assert!(fixture.writer.finalized_state.db.bft_decision(BftHeight(0)).is_some());
             fixture.runner.tick(&fixture.read, &mut fixture.writer);
             assert_eq!(decided_len(), 1);
             assert!(fixture.runner.pending_bootstrap.is_none());
@@ -4385,7 +4386,7 @@ mod tests {
             assert_eq!(fixture.writer.finalized_state.db.height(snapshot), Some(Height(1)));
             let decision = fixture.decision(2, 1);
             assert!(matches!(fixture.store(Source::Fetched, &decision), Ok(Stored::Decided)));
-            assert_eq!(DECIDED_TIP.borrow().as_ref().unwrap().height, 2);
+            assert_eq!(DECIDED_TIP.borrow().as_ref().unwrap().height, BftHeight64(2));
         });
     }
 
@@ -4422,7 +4423,7 @@ mod tests {
             assert!(Arc::ptr_eq(BFT_CHAIN.read().unwrap().tip.as_ref().unwrap(), &previous));
             assert!(Arc::ptr_eq(DECIDED_TIP.borrow().as_ref().unwrap(), &previous));
             assert_eq!(fixture.writer.finalized_state.db.d28_test_sequence_number(), before_rows);
-            assert!(fixture.writer.finalized_state.db.bft_decision(1).is_none());
+            assert!(fixture.writer.finalized_state.db.bft_decision(BftHeight(1)).is_none());
 
             fixture.aggregate(1, Some(Vec::new()));
             assert!(matches!(fixture.runner.store_decision(Source::Fetched, &decision.0, &decision.1,

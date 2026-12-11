@@ -302,15 +302,15 @@ fn body(headers: usize) -> Vec<u8> {
         bits: 0,
         nonce: [7; 32],
         solution: vec![0; (headers / 1500).saturating_sub(1) * 144],
-        fat_pointer_to_bft_block: FatPointerToBftBlock::null(),
+        fat_pointer_to_tfc: FatPointerToBftBlock::null(),
     };
     BftBlock {
         version: 2,
-        height: 1,
+        height: zcash_primitives::bft::BftHeight(1),
         previous_block_fat_ptr: FatPointerToBftBlock::null(),
         headers: vec![h; headers.min(1500)],
         slashforks: vec![],
-        do_not_include_until_bc_height: 0,
+        do_not_include_until_bc_height: zcash_primitives::bft::BlockHeight64(0),
     }
     .zcash_serialize_to_vec()
     .unwrap()

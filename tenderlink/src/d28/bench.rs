@@ -173,8 +173,8 @@ impl BenchConfig {
         let worst = mock_body(
             2,
             FatPointerToBftBlock::from_parts(
-                zcash_primitives::bft::Blake3Hash([1; 32]),
-                1,
+                zcash_primitives::bft::TFCHash([1; 32]),
+                zcash_primitives::bft::BftHeight64(1),
                 0,
                 &vec![
                     zcash_primitives::bft::FatPointerSignature {
@@ -446,7 +446,7 @@ fn header(height: u32, index: usize) -> BlockHeaderData {
         bits: 0,
         nonce: tag,
         solution: vec![],
-        fat_pointer_to_bft_block: FatPointerToBftBlock::null(),
+        fat_pointer_to_tfc: FatPointerToBftBlock::null(),
     }
 }
 fn payload_size(headers: usize) -> io::Result<u64> {
@@ -458,11 +458,11 @@ fn mock_body(height: u32, parent: FatPointerToBftBlock, headers: usize) -> io::R
     Ok(BlockValue(
         BftBlock {
             version: 2,
-            height,
+            height: zcash_primitives::bft::BftHeight(height),
             previous_block_fat_ptr: parent,
             headers: (0..headers).map(|i| header(height, i)).collect(),
             slashforks: vec![],
-            do_not_include_until_bc_height: 0,
+            do_not_include_until_bc_height: zcash_primitives::bft::BlockHeight64(0),
         }
         .zcash_serialize_to_vec()?,
     ))
@@ -475,7 +475,7 @@ fn verify_pointer(
     namespace: &[u8; 32],
 ) -> bool {
     let vote = pointer.get_vote_template();
-    if vote.height != height || vote.value.0 != id.0 || !vote.typ {
+    if vote.height.0 != height || vote.value.0 != id.0 || !vote.typ {
         return false;
     }
     let mut last = None;
@@ -491,7 +491,7 @@ fn verify_pointer(
         stake += members[index].stake;
     }
     stake >= crate::decision_threshold(members.len() as u64, true)
-        && pointer.validate_signatures(namespace)
+        && pointer.validate_signatures(&zcash_primitives::bft::VoteNamespace(*namespace))
 }
 fn validate_body(
     value: &BlockValue,
@@ -509,15 +509,15 @@ fn validate_body(
     };
     if !bytes.is_empty()
         || block.version != 2
-        || u64::from(block.height) != height
+        || u64::from(block.height.0) != height
         || !block.slashforks.is_empty()
-        || block.do_not_include_until_bc_height != 0
+        || block.do_not_include_until_bc_height != zcash_primitives::bft::BlockHeight64(0)
         || block.headers.len() != config.headers
         || !block
             .headers
             .iter()
             .enumerate()
-            .all(|(i, h)| *h == header(block.height, i))
+            .all(|(i, h)| *h == header(block.height.0, i))
         || block.zcash_serialize_to_vec().ok().as_deref() != Some(value.0.as_slice())
     {
         return false;
@@ -1009,10 +1009,15 @@ impl Cohort {
     }
     fn tip(&self) -> HostTip {
         HostTip {
-            height: self.committed,
-            block_id: self.committed_id,
+            height: zcash_primitives::bft::BftHeight64(self.committed),
+            certificate: zcash_primitives::bft::FatPointerToTFC::from_parts(
+                zcash_primitives::bft::TFCHash(self.committed_id.0),
+                zcash_primitives::bft::BftHeight64(self.committed),
+                0,
+                &[],
+            ),
             next_roster: self.members.clone(),
-            next_vote_namespace: self.config.namespace(),
+            next_vote_namespace: zcash_primitives::bft::VoteNamespace(self.config.namespace()),
             next_strict_quorum: true,
         }
     }
@@ -1228,9 +1233,9 @@ fn callbacks(cohort: Arc<Mutex<Cohort>>, node: usize) -> HostCallbacks {
                 loop {
                     let ready = {
                         let mut c = cohort.lock().unwrap();
-                        if c.committed >= height {
+                        if c.committed >= height.0 {
                             let at = c.now();
-                            if let Some(d) = c.reports[height as usize - 1]
+                            if let Some(d) = c.reports[height.0 as usize - 1]
                                 .nodes
                                 .iter_mut()
                                 .find(|d| d.node == node)
@@ -1251,7 +1256,7 @@ fn callbacks(cohort: Arc<Mutex<Cohort>>, node: usize) -> HostCallbacks {
         })),
         read_tip: ClosureToReadDecidedTip(Arc::new(move |height| {
             let c = tip.lock().unwrap();
-            (height <= c.committed).then(|| c.tip())
+            (height.0 <= c.committed).then(|| c.tip())
         })),
         update_peers: ClosureToUpdatePeers(Arc::new(|_| Box::pin(async {}))),
         access: AccessD28(Arc::new(move |snapshot, _| {
@@ -1637,7 +1642,7 @@ async fn run_inner(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use zcash_primitives::bft::{Blake3Hash, FatPointerSignature, Vote};
+    use zcash_primitives::bft::{TFCHash, FatPointerSignature, Vote};
     pub(super) fn pointer(n: usize, signers: &[usize], height: u64, id: ValueId) -> FatPointerToBftBlock {
         pointer_with_namespace(n, signers, height, id, &NAMESPACE)
     }
@@ -1649,8 +1654,8 @@ mod tests {
             .map(|&i| {
                 let vote = Vote {
                     validator_address: roster(n)[i].pub_key,
-                    value: Blake3Hash(id.0),
-                    height,
+                    value: TFCHash(id.0),
+                    height: zcash_primitives::bft::BftHeight64(height),
                     typ: true,
                     round: 0,
                 };
@@ -1659,12 +1664,12 @@ mod tests {
                     vote_signature: crate::sign_with_namespace(
                         &key(i),
                         &vote.to_bytes(),
-                        namespace,
+                        &zcash_primitives::bft::VoteNamespace(*namespace),
                     ),
                 }
             })
             .collect();
-        FatPointerToBftBlock::from_parts(Blake3Hash(id.0), height, 0, &signatures)
+        FatPointerToBftBlock::from_parts(TFCHash(id.0), zcash_primitives::bft::BftHeight64(height), 0, &signatures)
     }
     #[test]
     fn payload_modes_bind_namespace_and_parent_certificates() {
@@ -2084,7 +2089,7 @@ mod tests {
                 i as f64 + 1.,
                 true,
             );
-            assert_eq!(c.tip().height, 0);
+            assert_eq!(c.tip().height, zcash_primitives::bft::BftHeight64(0));
         }
         let mut partial = c.reports[0].clone();
         partial.measured = true;
@@ -2098,7 +2103,7 @@ mod tests {
         assert!(latencies.all.is_none());
         assert!(c.measured_start.is_none());
         c.decision(3, body, pointer(4, &[0, 2, 3], 1, id), 4., true);
-        assert_eq!(c.tip().height, 1);
+        assert_eq!(c.tip().height, zcash_primitives::bft::BftHeight64(1));
         assert!(c.measured_start.is_some());
         assert_eq!(c.reports[0].quorum_latency_ms, Some(3.));
         assert_eq!(c.reports[0].all_latency_ms, Some(4.));

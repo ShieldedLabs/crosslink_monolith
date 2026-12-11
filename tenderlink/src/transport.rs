@@ -1503,7 +1503,7 @@ mod tests {
         a.limits.peer_outbox_messages = 2;
         a.limits.max_inbound_connections = 2;
         a.handle_event(Event::Connected {
-            peer, address, handshake_hash: [2; 64],
+            peer, address, handshake_hash: [2; 64], magic2: shielded_transport_pigeon::stp::MAGIC2_APP_CROSSLINK,
         }, &mut VecDeque::new(), Instant::now());
         let other_key = new_keypair_from_connect_magic1(
             CONNECT_MAGIC1_Noise_IK_25519_ChaChaPoly_BLAKE2b,
@@ -1511,7 +1511,7 @@ mod tests {
         let other_address = STPAddress::from(Ipv6Addr::LOCALHOST, free_port(), &other_key);
         let other = other_address.connection_key();
         a.handle_event(Event::Connected {
-            peer: other, address: other_address, handshake_hash: [3; 64],
+            peer: other, address: other_address, handshake_hash: [3; 64], magic2: shielded_transport_pigeon::stp::MAGIC2_APP_CROSSLINK,
         }, &mut VecDeque::new(), Instant::now());
         // No consumer or BFT authentication filter: a base-only peer counts too.
         a.enqueue(peer, Channel::Bulk, vec![1; 6]);

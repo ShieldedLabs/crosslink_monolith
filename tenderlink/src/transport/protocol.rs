@@ -339,7 +339,7 @@ mod tests {
         for i in 0..PEER_CAP + 2 {
             let address = STPAddress::from(Ipv6Addr::LOCALHOST, 40000 + i as u16, &remote);
             let peer = address.connection_key();
-            handle.handle_event(Event::Connected { peer, address, handshake_hash: [1; 64] },
+            handle.handle_event(Event::Connected { peer, address, handshake_hash: [1; 64], magic2: shielded_transport_pigeon::stp::MAGIC2_APP_CROSSLINK },
                 &mut VecDeque::new(), origin);
             handle.enqueue(peer, Channel::Bulk, vec![1; 17]);
             pull.connection_stats.push((peer, ConnectionStats { rtt_us: 123456,

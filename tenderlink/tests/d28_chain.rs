@@ -5,7 +5,7 @@ use tenderlink::d28::{
     *,
 };
 use zcash_primitives::bft::{
-    BftBlock, Blake3Hash, FatPointerToBftBlock, HashKeys, PubKeyID, Vote as ChainVote,
+    BftBlock, TFCHash, FatPointerToBftBlock, HashKeys, PubKeyID, Vote as ChainVote,
 };
 
 fn key(i: usize) -> SigningKey {
@@ -48,11 +48,11 @@ fn native(c: &Config) -> Config {
 fn block(version: u32, height: u32) -> BftBlock {
     BftBlock {
         version,
-        height,
+        height: zcash_primitives::bft::BftHeight(height),
         previous_block_fat_ptr: FatPointerToBftBlock::null(),
         headers: vec![],
         slashforks: vec![],
-        do_not_include_until_bc_height: 0,
+        do_not_include_until_bc_height: zcash_primitives::bft::BlockHeight64(0),
     }
 }
 fn header(c: &Config, height: u64, round: Round, body: &[u8]) -> Header {
@@ -138,8 +138,8 @@ fn chain_votes_match_existing_bytes_parser_and_namespaces() {
                     let v = vote(&c, 2, 0x0102_0304_0506_0708, round, kind, id);
                     let canonical = ChainVote {
                         validator_address: PubKeyID(c.members()[2].public_key),
-                        value: Blake3Hash(id.unwrap_or([0; 32])),
-                        height: v.content.height,
+                        value: TFCHash(id.unwrap_or([0; 32])),
+                        height: zcash_primitives::bft::BftHeight64(v.content.height),
                         typ: kind == VoteKind::Precommit,
                         round: i32::try_from(round).unwrap(),
                     };
@@ -230,7 +230,7 @@ fn exported_decisions_validate_and_roundtrip_without_resigning_or_reordering() {
                     let pointer =
                         decision_fat_pointer(&c, u64::from(height), p, decision(&h, &votes))
                             .unwrap();
-                    assert!(pointer.validate_signatures(&namespace));
+                    assert!(pointer.validate_signatures(&zcash_primitives::bft::VoteNamespace(namespace)));
                     assert_eq!(pointer.points_at_block_hash(), b.blake3_hash());
                     // certificate_is_valid in zebra-state requires strictly
                     // increasing active-roster positions, not just valid sigs.
@@ -247,7 +247,7 @@ fn exported_decisions_validate_and_roundtrip_without_resigning_or_reordering() {
                     assert!(positions.windows(2).all(|pair| pair[0] < pair[1]));
                     let template = pointer.get_vote_template();
                     assert!(template.typ);
-                    assert_eq!(template.height, u64::from(height));
+                    assert_eq!(template.height, zcash_primitives::bft::BftHeight64(u64::from(height)));
                     assert_eq!(u64::try_from(template.round).unwrap(), round);
                     for (signature, vote) in pointer.signatures.iter().zip(&votes) {
                         assert_eq!(
@@ -272,7 +272,7 @@ fn exported_decisions_validate_and_roundtrip_without_resigning_or_reordering() {
                         decision_fat_pointer(&c, u64::from(height), p, g).unwrap(),
                         pointer
                     );
-                    assert!(!pointer.validate_signatures(&[20; 32]));
+                    assert!(!pointer.validate_signatures(&zcash_primitives::bft::VoteNamespace([20; 32])));
                 }
             }
         }
@@ -599,7 +599,7 @@ fn engine_decisions_and_recovery_use_keyed_bodies_and_original_signatures() {
         assert_eq!(e.view().unwrap().step, Step::Decided);
         assert_eq!(s.decisions.len(), 1);
         let pointer = s.decisions[0].clone();
-        assert!(pointer.validate_signatures(&namespace));
+        assert!(pointer.validate_signatures(&zcash_primitives::bft::VoteNamespace(namespace)));
         let last_write = e.storage().writes;
         let mut out = Recorder {
             config: Some(c.clone()),
@@ -710,7 +710,7 @@ fn received_chain_decision_retains_keyed_body_across_pending_recovery() {
     assert_eq!(e.view().unwrap().step, Step::Decided);
     assert_eq!(out.decisions.len(), 1);
     let pointer = &out.decisions[0];
-    assert!(pointer.validate_signatures(&c.domain()));
+    assert!(pointer.validate_signatures(&zcash_primitives::bft::VoteNamespace(c.domain())));
     assert_eq!(pointer.points_at_block_hash().0, c.body_id(&bytes));
     assert_eq!(
         pointer

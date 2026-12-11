@@ -843,11 +843,11 @@ fn holder_attestation_binds_every_manifest_and_bft_context_field() {
 fn valid_root_and_attestations_do_not_replace_existing_keyed_chain_id() {
     let block = BftBlock {
         version: 1,
-        height: 9,
+        height: zcash_primitives::bft::BftHeight(9),
         previous_block_fat_ptr: FatPointerToBftBlock::null(),
         headers: vec![],
         slashforks: vec![],
-        do_not_include_until_bc_height: 0,
+        do_not_include_until_bc_height: zcash_primitives::bft::BlockHeight64(0),
     };
     let body = block.zcash_serialize_to_vec().unwrap();
     let original_chain_id = HashKeys::default().value_id.hash(&body);

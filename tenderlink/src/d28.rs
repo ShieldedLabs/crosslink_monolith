@@ -295,7 +295,7 @@ impl Vote {
                     signature: crate::sign_with_namespace(
                         key,
                         &chain::vote_bytes(config, content)?,
-                        &config.domain,
+                        &zcash_primitives::bft::VoteNamespace(config.domain),
                     ),
                 });
             }
@@ -321,7 +321,7 @@ impl Vote {
                 .verify_with_namespace(
                     zcash_primitives::bft::PubKeyID(c.members[v.signer as usize].public_key),
                     &bytes,
-                    &c.domain,
+                    &zcash_primitives::bft::VoteNamespace(c.domain),
                 )
                 .is_ok();
         }

@@ -7,7 +7,7 @@
 //! ENTER and proposal headers remain config-bound internal D28 messages.
 use super::*;
 use zcash_primitives::bft::{
-    BftBlock, Blake3Hash, FAT_POINTER_SIGNATURES_MAX, FatPointerSignature, FatPointerToBftBlock,
+    BftBlock, TFCHash, FAT_POINTER_SIGNATURES_MAX, FatPointerSignature, FatPointerToBftBlock,
     PubKeyID, Vote as ChainVote,
 };
 
@@ -26,8 +26,8 @@ pub(super) fn vote_bytes(config: &Config, content: VoteContent) -> Result<[u8; 7
         .ok_or(Error::Invalid)?;
     Ok(ChainVote {
         validator_address: PubKeyID(member.public_key),
-        value: Blake3Hash(content.id.unwrap_or([0; 32])),
-        height: content.height,
+        value: TFCHash(content.id.unwrap_or([0; 32])),
+        height: zcash_primitives::bft::BftHeight64(content.height),
         typ: content.kind == VoteKind::Precommit,
         round,
     }
@@ -69,7 +69,7 @@ pub fn decision_fat_pointer(
     let mut remaining = proposal.body;
     let block = BftBlock::zcash_deserialize(&mut remaining).map_err(|_| Error::Invalid)?;
     if !remaining.is_empty()
-        || u64::from(block.height) != height
+        || u64::from(block.height.0) != height
         || block.zcash_serialize_to_vec().map_err(|_| Error::Invalid)? != proposal.body
     {
         return Err(Error::Invalid);
@@ -102,8 +102,8 @@ pub fn decision_fat_pointer(
     }
     let round = u32::try_from(p.round).map_err(|_| Error::Invalid)?;
     Ok(FatPointerToBftBlock::from_parts(
-        Blake3Hash(p.id),
-        height,
+        TFCHash(p.id),
+        zcash_primitives::bft::BftHeight64(height),
         round,
         &signatures,
     ))
