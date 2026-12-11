@@ -90,8 +90,8 @@ fn kat_vote_packet() {
     let [_, yes] = make_vote_sign_datas(kat_pub_key(&key), true, KAT_HEIGHT, 5, value_id);
     kat("vote sig, nil namespace", &sign_with_namespace(&key, &yes, &VoteNamespace::NIL), "8274ca5fb890503849ca265c3a85db3f22760eceb5208c5ba727b0facb5b387094eebc8305822abcf2652c142a000deb5c20c4eb0601e516a368751e2a574e08");
     kat("vote sig, namespace [9;32]", &sign_with_namespace(&key, &yes, &KAT_NAMESPACE), "fce080381c24da00084e28505a5e823b57a6567c6a25b112bac86444a3bbf3de53d117d4266c2d7f5a889a9e1c139a03a091b35abe9d1fe798fdc8206329d00e");
-    kat("vote packet precommit yes", &vote_packet(&key, 3, true, KAT_HEIGHT, 5, value_id, &KAT_NAMESPACE), "89000000000000000000000000000000000105000000080706050403020102020202020202020202020202020202020202020202020202020202020202020300fce080381c24da00084e28505a5e823b57a6567c6a25b112bac86444a3bbf3de53d117d4266c2d7f5a889a9e1c139a03a091b35abe9d1fe798fdc8206329d00e");
-    kat("vote packet prevote nil", &vote_packet(&key, 3, false, KAT_HEIGHT, 5, ValueId::NIL, &KAT_NAMESPACE), "88000000000000000000000000000000010005000000080706050403020100000000000000000000000000000000000000000000000000000000000000000300d0df7c78e102af88c08f6e957f0be4c0dd21623b72d52249706bb8b91e934163b2407b845a864a143406f96a8c5b74a1dc5d506e2ae82a6ff03f86ecf907bd0e");
+    kat("vote packet precommit yes", &vote_packet(&key, 3, true, KAT_HEIGHT, 5, value_id, &KAT_NAMESPACE), "89000105000000080706050403020102020202020202020202020202020202020202020202020202020202020202020300fce080381c24da00084e28505a5e823b57a6567c6a25b112bac86444a3bbf3de53d117d4266c2d7f5a889a9e1c139a03a091b35abe9d1fe798fdc8206329d00e");
+    kat("vote packet prevote nil", &vote_packet(&key, 3, false, KAT_HEIGHT, 5, ValueId::NIL, &KAT_NAMESPACE), "88010005000000080706050403020100000000000000000000000000000000000000000000000000000000000000000300d0df7c78e102af88c08f6e957f0be4c0dd21623b72d52249706bb8b91e934163b2407b845a864a143406f96a8c5b74a1dc5d506e2ae82a6ff03f86ecf907bd0e");
 }
 
 /// K7: the keys every node derives its hashes from. A changed key moves every proposer choice and
@@ -211,7 +211,10 @@ fn kat_proposal_chunks() {
 
     let packets = proposal_chunk_packets(&key, &value, value_id, KAT_HEIGHT, 7, 3, &KAT_NAMESPACE, 4);
     assert_eq!(packets.len(), 2);
-    kat("chunk packet 1", &packets[1], "c70000000000000000000000000000000807060504030201070000000000000024040000000004000000040001000000e8030000070000000300000008070605040302014a6e4817981bf9ba20a8f8aa436c9a14cc49e15db482cccac6490878f98d42baedeeeff0f1f2f3f4f5f6118ec1c274aecc967dfa964f0af586bfbdf737582134c7e9d072ba61e6457fe72aae081e8caa1b701e213f788de0354b3c19a2e78ac96e64efa73d6b3e73a40e");
+    kat("chunk packet 1", &packets[1], "c708070605040302010700000001000000e8030000070000000300000008070605040302014a6e4817981bf9ba20a8f8aa436c9a14cc49e15db482cccac6490878f98d42baedeeeff0f1f2f3f4f5f6118ec1c274aecc967dfa964f0af586bfbdf737582134c7e9d072ba61e6457fe72aae081e8caa1b701e213f788de0354b3c19a2e78ac96e64efa73d6b3e73a40e");
+    let head = PACKET_HEADER_SIZE + PACKET_STATUS_SIZE;
+    assert_eq!(packets[0][..head], packets[1][..head]);
+    assert_eq!(packets[0][head..], [&chunk_0[..], &sigs[0].0[..]].concat());
     kat("chunk packet 0, blake3", blake3::hash(&packets[0]).as_bytes(), "7572785823e62319cfaa5fcb257ad2367631620b1b87cf8f7e68ba6ab8dcb201");
 }
 
@@ -255,23 +258,26 @@ fn kat_packet_votes() {
 fn kat_packet_header_and_status() {
     let mut buf = [0u8; 128];
     let mut header = PacketHeader::new::<PACKET_TYPE_PROPOSAL_CHUNK>();
-    header.tag |= PACKET_TAG_STATUS_FLAG as u64;
+    header.tag |= PACKET_TAG_STATUS_FLAG;
     let mut o = header.write_to(&mut buf);
-    o += needing_everything(KAT_HEIGHT, 5, 4).write_to(&mut buf[o..]);
+    let status = PacketStatus { height: KAT_HEIGHT, round: 5 };
+    o += status.write_to(&mut buf[o..]);
     assert_eq!(o, PACKET_HEADER_SIZE + PACKET_STATUS_SIZE);
-    kat("header + needing_everything status", &buf[..o], "c700000000000000000000000000000008070605040302010500000000000000240400000000040000000400");
+    kat("header + status", &buf[..o], "c7080706050403020105000000");
+    assert_eq!(PacketStatus::read_from(&mut &buf[PACKET_HEADER_SIZE..o]), Some(status));
 }
 
-/// The HAVE a test sends to ask a node for everything, less its clock-derived sequence number.
+/// The HAVE a test sends to ask a node for everything, less its clock-derived sequence number. A
+/// HAVE names its own height and round, so it carries no status.
 #[test]
 fn kat_status_packet_needing_everything() {
-    let seq_o = PACKET_HEADER_SIZE + PACKET_STATUS_SIZE;
+    let seq_o = PACKET_HEADER_SIZE;
     for (roster_n, expected) in [
-        (4usize, "ca00000000000000000000000000000008070605040302010500000000000000000000000000000000000000000000000000000008070605040302010500000004000000"),
-        (300,    "ca00000000000000000000000000000008070605040302010500000000000000000000000000000000000000000000000000000008070605040302010500000000010000"),
+        (4usize, "8a000000000000000008070605040302010500000004000000"),
+        (300,    "8a000000000000000008070605040302010500000000010000"),
     ] {
         let mut packet = status_packet_needing_everything(KAT_HEIGHT, 5, roster_n);
-        assert_eq!(packet.len(), PACKET_HEADER_SIZE + PACKET_STATUS_SIZE + HAVE_FIXED_SIZE);
+        assert_eq!(packet.len(), PACKET_HEADER_SIZE + HAVE_FIXED_SIZE);
         assert_ne!(u64::from_le_bytes(packet[seq_o..seq_o + 8].try_into().unwrap()), 0);
         packet[seq_o..seq_o + 8].fill(0);
         kat(&format!("status_packet_needing_everything roster_n={roster_n}"), &packet, expected);
@@ -313,7 +319,7 @@ fn kat_id_hello() {
     kat("ID_HELLO hash",     &kat_id_hello_hash(&handshake_hash),     "f667f0e651ed395011acf122722432374d11c272ec1829c367381112ddef4e5f");
     kat("ID_HELLO_ACK hash", &kat_id_hello_ack_hash(&handshake_hash), "bf5c6d19b8d544d6ebd23ae43fe814bc5f0bdbe13bc8813d472102c7da57e60f");
     let packet = id_hello_packet(&key, &handshake_hash);
-    kat("id_hello_packet", &packet, "81000000000000000000000000000000ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c7edc9302cf6e3a10199ffad4307d692b52827d5f572f9c66a9682ace434dd5101f800b97a6c94794812bb7993a921a14f5e7beedae6c6ef440001c973a11fb0a");
+    kat("id_hello_packet", &packet, "81ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c7edc9302cf6e3a10199ffad4307d692b52827d5f572f9c66a9682ace434dd5101f800b97a6c94794812bb7993a921a14f5e7beedae6c6ef440001c973a11fb0a");
     let verification = PacketIdVerification::read_from(&mut &packet[PACKET_HEADER_SIZE..]).unwrap();
     assert_eq!(verification.pk, kat_pub_key(&key));
     assert!(verification.sig.verify(verification.pk, &kat_id_hello_hash(&handshake_hash)).is_ok());

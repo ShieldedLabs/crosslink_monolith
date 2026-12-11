@@ -21,7 +21,6 @@ const PRINT_PEERS:          bool = 0 == 1;
 const PRINT_VALID_INCOMING: bool = 0 == 1;
 const PRINT_SENDS:          bool = 0 == 1;
 const PRINT_SEND_CS:        bool = 0 == 1;
-const PRINT_RNGS:           bool = 0 == 1;
 const PRINT_SIGN:           bool = 0 == 1;
 const PRINT_BLOCK_NEEDED:   bool = 0 == 1;
 const PRINT_BFT_PROPOSAL:   bool = 0 == 1;
@@ -2050,7 +2049,6 @@ impl TMState {
 pub struct Peer {
     pub latest_status_request_height: Option<BftHeight64>,
     pub latest_status: Option<PacketStatus>,
-    pub index_counter: u64,           // for some peer randomness
     pub bft_pk: PubKeyID,             // for convenience // @Todo: @Remove! @@@!!! Don't replicate state like this; look it up from canonical unique sources.
     pub stp_address: STPAddress,      // for convenience // @Todo: @Remove! @@@!!! Don't replicate state like this; look it up from canonical unique sources.
     pub stp_handshake_hash: [u8; 64], // for convenience // @Todo: @Remove! @@@!!! Don't replicate state like this; look it up from canonical unique sources.
@@ -2094,7 +2092,6 @@ impl Default for Peer {
     fn default() -> Self { Self {
         latest_status_request_height: Default::default(),
         latest_status:                Default::default(),
-        index_counter:                Default::default(),
         bft_pk:                       Default::default(),
         stp_address:                  Default::default(),
         stp_handshake_hash:           [0u8; 64],
@@ -2226,35 +2223,6 @@ fn make_vote_sign_datas(pub_key: PubKeyID, is_precommit: bool, height: BftHeight
     let mut sign_data_yes = sign_data_no;
     value_id.0.write_to(&mut sign_data_yes[32..64]);
     [sign_data_no, sign_data_yes]
-}
-
-pub fn gen_mostly_empty_rngs<F: Fn(usize) -> bool>(n: usize, f: F) -> Vec<[usize; 2]> {
-    let mut rngs: Vec<[usize;2]> = Vec::with_capacity(n);
-    let mut filled_c = 0; // consecutive fills
-    let mut rng = [0, 0];
-    // TODO(perf): these can be split arbitrarily & merged if we wanted to go wide
-    for i in 0..n {
-        if f(i) {
-            rng[1] = i+1;
-            filled_c = 0; // consecutive only, could also consider occupancy
-        } else if rng[0] == rng[1] { // skip over leading fills
-            rng[0] = i+1;
-            rng[1] = i+1;
-        } else {
-            filled_c += 1;
-            if filled_c > 1 { // 2 in a row
-                rngs.push(rng);
-                filled_c = 0;
-                rng[0] = i+1;
-                rng[1] = i+1;
-            }
-        }
-    }
-    if rng[0] != rng[1] {
-        rngs.push(rng);
-    }
-
-    rngs
 }
 
 async fn instance(
@@ -2561,23 +2529,10 @@ pub fn value_id_of(hash_keys: &HashKeys, value: &[u8]) -> ValueId {
 /// A HAVE saying the sender is at `height` and `round` and holds none of its proposal or votes,
 /// so the node sends it everything it has for them that it has not sent it lately.
 pub fn status_packet_needing_everything(height: BftHeight64, round: u32, roster_n: usize) -> Vec<u8> {
-    let mut buf = [0u8; PACKET_HEADER_SIZE + PACKET_STATUS_SIZE + HAVE_FIXED_SIZE];
-    let mut header = PacketHeader::new::<PACKET_TYPE_HAVE>();
-    header.tag |= PACKET_TAG_STATUS_FLAG as u64;
-    let mut o = header.write_to(&mut buf);
-    o += PacketStatus { height, round, ..Default::default() }.write_to(&mut buf[o..]);
+    let mut buf = [0u8; PACKET_HEADER_SIZE + HAVE_FIXED_SIZE];
+    let mut o = PacketHeader::new::<PACKET_TYPE_HAVE>().write_to(&mut buf);
     o += write_have_fixed(next_have_seq(), height, round, roster_n.min(VOTE_BITS_MAX), 0, &mut buf[o..]);
     buf[..o].to_vec()
-}
-
-fn needing_everything(height: BftHeight64, round: u32, roster_n: usize) -> PacketStatus {
-    let roster_n = u16::try_from(roster_n).unwrap_or(u16::MAX);
-    PacketStatus {
-        height,
-        round,
-        need_proposal_chunk_rngs: [[0, (PROPOSAL_MAX_SIZE / PROPOSAL_CHUNK_DATA_SIZE + 1) as u32]],
-        need_vote_rngs: [[[0, roster_n]]; 2],
-    }
 }
 
 /// A prevote or precommit packet carrying one vote, by the finalizer holding `signing_key` at
@@ -2641,9 +2596,9 @@ pub fn first_bad_proposal_chunk_sig(proposer: PubKeyID, value: &[u8], value_id: 
 }
 
 /// The proposal chunk packets for `value`, signed by the proposer holding `signing_key`, each
-/// with a status at `height` and `round` that needs everything. `value_id` is what the chunks
-/// claim to be a part of, normally [`value_id_of`] the value.
-pub fn proposal_chunk_packets(signing_key: &SigningKey, value: &[u8], value_id: ValueId, height: BftHeight64, round: u32, valid_round: i64, vote_namespace: &VoteNamespace, roster_n: usize) -> Vec<Vec<u8>> {
+/// with a status at `height` and `round`. `value_id` is what the chunks claim to be a part of,
+/// normally [`value_id_of`] the value.
+pub fn proposal_chunk_packets(signing_key: &SigningKey, value: &[u8], value_id: ValueId, height: BftHeight64, round: u32, valid_round: i64, vote_namespace: &VoteNamespace, _roster_n: usize) -> Vec<Vec<u8>> {
     let sigs = proposal_chunk_sigs(signing_key, value, value_id, height, round, valid_round, vote_namespace);
     let value = BlockValue(value.to_vec());
     (0..value.chunks_n()).map(|chunk_i| {
@@ -2651,9 +2606,9 @@ pub fn proposal_chunk_packets(signing_key: &SigningKey, value: &[u8], value_id: 
         // construction: a chunk holds at most PROPOSAL_CHUNK_DATA_SIZE bytes.
         let mut buf = vec![0u8; PROPOSAL_PACKET_SIZE];
         let mut header = PacketHeader::new::<PACKET_TYPE_PROPOSAL_CHUNK>();
-        header.tag |= PACKET_TAG_STATUS_FLAG as u64;
+        header.tag |= PACKET_TAG_STATUS_FLAG;
         let mut o = header.write_to(&mut buf);
-        o += needing_everything(height, round, roster_n).write_to(&mut buf[o..]);
+        o += PacketStatus { height, round }.write_to(&mut buf[o..]);
         let signed = proposal_chunk_signed_bytes(&value, value_id, height, round, valid_round, chunk_i);
         buf[o..o + signed.len()].copy_from_slice(&signed);
         o += signed.len();
@@ -2758,7 +2713,7 @@ const PACKET_VOTE_SIZE:             usize = 2 + 64;
 const VOTES_PER_PACKET:             usize = (PROPOSAL_PACKET_SIZE - PACKET_HEADER_SIZE - PACKET_STATUS_SIZE - PACKET_VOTES_FIXED_SIZE) / PACKET_VOTE_SIZE;
 const_assert!(VOTES_PER_PACKET <= 18);
 const HAVE_FIXED_SIZE:              usize = 8 + 8 + 4 + 2 + 2;
-const HAVE_ROUND_MAX_SIZE:          usize = PROPOSAL_PACKET_SIZE - PACKET_HEADER_SIZE - PACKET_STATUS_SIZE - HAVE_FIXED_SIZE;
+const HAVE_ROUND_MAX_SIZE:          usize = PROPOSAL_PACKET_SIZE - PACKET_HEADER_SIZE - HAVE_FIXED_SIZE;
 
 fn bits_get(bits: &[u64], i: usize) -> bool { bits.get(i / 64).is_some_and(|&word| word >> (i % 64) & 1 != 0) }
 fn bits_set(bits: &mut [u64], i: usize) { bits[i / 64] |= 1 << (i % 64); }
@@ -2992,14 +2947,14 @@ fn next_have_seq() -> u64 {
     HAVE_SEQ.fetch_add(1, Ordering::Relaxed) + 1
 }
 
-/// The header and status every consensus packet goes out with. The status asks for nothing: a
-/// node without HAVE reads only its height and round, and a node with it reads HAVEs instead.
+/// The header and status every vote and chunk packet goes out with. A HAVE carries its own height
+/// and round, so it goes out without a status.
 fn write_gossip_header(packet_type: u8, bft_state: &TMState, buf: &mut [u8]) -> usize {
     let mut header = PacketHeader::new_(packet_type);
-    header.tag |= PACKET_TAG_STATUS_FLAG as u64;
+    header.tag |= PACKET_TAG_STATUS_FLAG;
     print_packet_tag_send(header);
     let mut o = header.write_to(buf);
-    o += PacketStatus { height: bft_state.height, round: bft_state.round, ..Default::default() }.write_to(&mut buf[o..]);
+    o += PacketStatus { height: bft_state.height, round: bft_state.round }.write_to(&mut buf[o..]);
     o
 }
 
@@ -3143,7 +3098,7 @@ fn put_have_round(gr: &GossipRound, buf: &mut [u8], o: &mut usize, have_sent: &m
 /// The HAVE for `peer` this tick, if it is owed one: rounds whose holdings changed since the
 /// peer was last told, ours and the peer's current rounds first, then on every refresh as many
 /// of the rest as fit, taken in turn. A HAVE that lists no rounds says this node holds none.
-fn write_have_for_peer(bft_state: &TMState, rounds: &GossipRounds, peer: &mut Peer, tick: u64, buf: &mut [u8]) -> Option<usize> {
+fn write_have_for_peer(rounds: &GossipRounds, peer: &mut Peer, tick: u64, buf: &mut [u8]) -> Option<usize> {
     let fresh = peer.have_sent_tick.is_none() || peer.have_sent_height != rounds.height;
     if peer.have_sent_height != rounds.height {
         peer.have_sent.clear();
@@ -3155,7 +3110,9 @@ fn write_have_for_peer(bft_state: &TMState, rounds: &GossipRounds, peer: &mut Pe
     let rotate = peer.have_rotate_tick.is_none_or(|t| tick >= t + HAVE_REFRESH_TICKS);
     if !fresh && !rotate && !dirty.contains(&true) { return None; }
 
-    let mut o = write_gossip_header(PACKET_TYPE_HAVE, bft_state, buf);
+    let header = PacketHeader::new::<PACKET_TYPE_HAVE>();
+    print_packet_tag_send(header);
+    let mut o = header.write_to(buf);
     let fixed_o = o;
     o += HAVE_FIXED_SIZE;
     let mut written = vec![false; rounds.rounds.len()];
@@ -3199,6 +3156,7 @@ fn take_have(bft_state: &mut TMState, peer: &mut Peer, have: PacketHave) {
     bft_state.fetch_decided_round(have.height);
     peer.have_seq = have.seq;
     peer.have_height_round = Some((have.height, have.round));
+    peer.latest_status = Some(PacketStatus { height: have.height, round: have.round });
     peer.latest_status_request_height = Some(have.height);
     set_peer_view_height(peer, have.height);
     if have.rounds.is_empty() {
@@ -3347,7 +3305,7 @@ fn gossip_to_peer(bft_state: &mut TMState, roster: &[SortedRosterMember], rounds
         bft_state.fetch_decided_round(height);
     }
     let mut buf = [0u8; PROPOSAL_PACKET_SIZE];
-    let have_bytes = write_have_for_peer(bft_state, rounds, peer, tick, &mut buf).unwrap_or(0);
+    let have_bytes = write_have_for_peer(rounds, peer, tick, &mut buf).unwrap_or(0);
     if have_bytes > 0 { out.push(buf[..have_bytes].to_vec()); }
     let mut w = GossipWriter { bft_state, ctx_str, tick, budget: 0, out, sent: GossipSent { have_bytes, ..Default::default() } };
 
@@ -3630,74 +3588,17 @@ pub async fn entry_point(my_root_private_key: SigningKey,
 
             let mut status = None;
             if header.has_status() {
-                // TODO: scope down required ranges
                 status = Some(PacketStatus::read_from(buf)?);
             }
             let bytes_read = msg.len() - buf.len();
             Some((header, status, bytes_read))
         }
 
-        fn write_header_and_maybe_status(header_: PacketHeader,
-                                         include_status: bool,
-                                         bft_state: &TMState,
-                                         roster: &[SortedRosterMember],
-                                         send_buf1: &mut [u8],
-                                         peer_random: u64) -> usize {
-            let ctx_str = bft_state.ctx_str(roster);
-
+        fn write_header_and_status(header_: PacketHeader, bft_state: &TMState, send_buf1: &mut [u8]) -> usize {
             let mut header = header_;
-            header.tag |= if include_status { PACKET_TAG_STATUS_FLAG as u64 } else { 0 };
-
-            let mut o = 0;
-            o += header.write_to(&mut send_buf1[o..]);
-
-            if include_status {
-                let mut status = PacketStatus {
-                    height: bft_state.height,
-                    round: bft_state.round,
-                    need_proposal_chunk_rngs: [[0, 0]],
-                    need_vote_rngs: [[[0, active_roster_len(roster, bft_state.active_roster_max_n) as u16]]; 2],
-                };
-
-
-                // TODO: scope down required ranges
-                // TODO: probably generate these ranges once per tick/incrementally update & pull from it
-                // TODO: weight by stake? (easily determined by cumulative stake)
-                if let Ok(current_round_i) = bft_state.rounds_data.binary_search_by_key(&(status.height, status.round), |el| (el.height, el.round))
-                {
-
-                    let round_data = &bft_state.rounds_data[current_round_i];
-
-                    let proposal_chunk_rngs = gen_mostly_empty_rngs(round_data.proposal_sigs.len(), |i| round_data.proposal_sigs[i] == TMSig::NIL);
-                    if proposal_chunk_rngs.len() > 0 {
-                        let mut random_i = peer_random;
-                        for dst_rng in &mut status.need_proposal_chunk_rngs {
-                            let rng = proposal_chunk_rngs[random_i as usize % proposal_chunk_rngs.len()];
-                            *dst_rng = [rng[0].try_into().unwrap(), rng[1].try_into().unwrap()];
-                            random_i = random_i.wrapping_add(1610612741); // large prime
-                            // TODO: "with removal"
-                        }
-                    }
-                    if PRINT_RNGS { println!("{ctx_str} {ANSI_GRY}RNGS{ANSI_RST}: request proposal  chunks {:?} from {:?}", status.need_proposal_chunk_rngs, proposal_chunk_rngs); }
-
-                    for is_precommit in 0..2 {
-                        let vote_rngs = gen_mostly_empty_rngs(active_roster_len(roster, bft_state.active_roster_max_n), |i| round_data.msg_val_sigs[i][is_precommit].1 == TMSig::NIL);
-                        if vote_rngs.len() > 0 {
-                            let mut random_i = peer_random;
-                            for dst_rng in &mut status.need_vote_rngs[is_precommit] {
-                                let rng = vote_rngs[random_i as usize % vote_rngs.len()];
-                                *dst_rng = [rng[0].try_into().unwrap(), rng[1].try_into().unwrap()];
-                                random_i = random_i.wrapping_add(1610612741); // large prime
-                                // TODO: "with removal"
-                            }
-                        }
-                        if PRINT_RNGS { println!("{ctx_str} {ANSI_GRY}RNGS{ANSI_RST}: request {:9} chunks {:?} from {:?}", ["prevote", "precommit"][is_precommit], status.need_vote_rngs[is_precommit], vote_rngs); }
-                    }
-
-                }
-
-                o += status.write_to(&mut send_buf1[o..]);
-            }
+            header.tag |= PACKET_TAG_STATUS_FLAG;
+            let mut o = header.write_to(send_buf1);
+            o += PacketStatus { height: bft_state.height, round: bft_state.round }.write_to(&mut send_buf1[o..]);
             o
         }
         fn send_stp_msg(messages_to_send: &mut Vec<(ConnectionKey, Vec<u8>)>,
@@ -3818,7 +3719,7 @@ pub async fn entry_point(my_root_private_key: SigningKey,
                     for (connection_key, peer) in &mut peers {
                         let mut o = 0;
                         let header = PacketHeader::new::<PACKET_TYPE_PEER_ATTESTATIONS>();
-                        o += write_header_and_maybe_status(header, true, &bft_state, &roster, &mut send_buf1[o..], peer.index_counter); peer.index_counter += 1;
+                        o += write_header_and_status(header, &bft_state, &mut send_buf1[o..]);
 
                         for peer_attestation in &peer_attestations {
                             let attestation_len = peer_attestation.write_to(&mut send_buf1[o..]);
@@ -3860,7 +3761,7 @@ pub async fn entry_point(my_root_private_key: SigningKey,
                         // Coordinate hole punch through connected peers
                         let mut o = 0;
                         let header = PacketHeader::new::<PACKET_TYPE_WANT_HOLE_PUNCH>();
-                        o += write_header_and_maybe_status(header, true, &bft_state, &roster, &mut send_buf1[o..], 0);
+                        o += write_header_and_status(header, &bft_state, &mut send_buf1[o..]);
                         o += address.connection_key().write_to(&mut send_buf1[o..]);
 
                         for (conn_address, _) in current_connections.iter().choose_multiple(rng, PEERS_TO_ASK_PUNCH) {
@@ -4009,7 +3910,7 @@ pub async fn entry_point(my_root_private_key: SigningKey,
 
             // send hello to start verifying identity
             let header = PacketHeader::new::<PACKET_TYPE_ID_HELLO>();
-            o += write_header_and_maybe_status(header, true, &bft_state, &roster, &mut send_buf1[o..], peer.index_counter); peer.index_counter += 1;
+            o += write_header_and_status(header, &bft_state, &mut send_buf1[o..]);
             o += verification.write_to(&mut send_buf1[o..]);
 
             print_packet_tag_send(header);
@@ -4195,7 +4096,7 @@ pub async fn entry_point(my_root_private_key: SigningKey,
 
                 // send hello to start verifying identity
                 let header = PacketHeader::new::<PACKET_TYPE_ID_HELLO_ACK>();
-                o += write_header_and_maybe_status(header, true, &bft_state, &roster, &mut send_buf1[o..], peer.index_counter); peer.index_counter += 1;
+                o += write_header_and_status(header, &bft_state, &mut send_buf1[o..]);
                 o += my_verification.write_to(&mut send_buf1[o..]);
                 o += attestation    .write_to(&mut send_buf1[o..]);
 
@@ -4320,7 +4221,7 @@ pub async fn entry_point(my_root_private_key: SigningKey,
                 {
                     let mut o = 0;
                     let header = PacketHeader::new::<PACKET_TYPE_PEER_ATTESTATIONS>();
-                    o += write_header_and_maybe_status(header, true, &bft_state, &roster, &mut send_buf1[o..], peer.index_counter); peer.index_counter += 1;
+                    o += write_header_and_status(header, &bft_state, &mut send_buf1[o..]);
                     let attestation_len = peer_attestation.write_to(&mut send_buf1[o..]);
                     assert!(attestation_len == PEER_ATTESTATION_SERIALIZED_SIZE);
                     o += attestation_len;
@@ -4343,7 +4244,7 @@ pub async fn entry_point(my_root_private_key: SigningKey,
                 if current_connections.iter().any(|(addr, _)| addr.connection_key() == relay_to_connection_key) {
                     let mut o = 0;
                     let header = PacketHeader::new::<PACKET_TYPE_TRY_HOLE_PUNCH>();
-                    o += write_header_and_maybe_status(header, true, &bft_state, &roster, &mut send_buf1[o..], peer.index_counter); peer.index_counter += 1;
+                    o += write_header_and_status(header, &bft_state, &mut send_buf1[o..]);
                     o += peer.stp_address.write_to(&mut send_buf1[o..]);
 
                     if PRINT_PROTOCOL { println!("{ctx_str} {ANSI_GRY}PROTOCOL{ANSI_RST}: Relaying hole punch request from {:?} to {:?}...", peer.stp_address, relay_to_connection_key); }
@@ -4474,62 +4375,33 @@ fn print_packet_tag_recv(header: PacketHeader) {
 
 // NOTE(azmr): could add packet sizes so we can check all sizes in 1 location
 
-// ALT: if we limit to u16 chunk indexes & have ~1KB chunk data per packet, we could have block sizes up to ~65MB
-// N.B. with ranges like this, we either want to be half-exclusive & not allow type::MAX values, or use a special value for empty (e.g. hi < lo)
-type ProposalRng = [u32; 2]; // [lo, hi)
-type VoteRng     = [u16; 2];
-const STATUS_PROPOSAL_RNGS_N: usize = 1;
-const STATUS_VOTE_RNGS_N: usize = 1; // ALT: split prevote/precommit numbers
+/// The sender's height and round.
 #[derive(Debug, Default, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct PacketStatus {
     height: BftHeight64,
-    round:  u32, // as context for following request ranges
-    need_proposal_chunk_rngs: [ProposalRng; STATUS_PROPOSAL_RNGS_N],
-    need_vote_rngs: [[VoteRng; STATUS_VOTE_RNGS_N]; 2], // 1 for prevote, 1 for precommi
+    round:  u32,
 }
 impl PacketStatus {
     pub fn write_to(&self, buf: &mut[u8]) -> usize {
         let mut o = 0;
         o += self.height.write_to(&mut buf[o..]);
         o += self.round .write_to(&mut buf[o..]);
-        for chunk_rng in &self.need_proposal_chunk_rngs {
-            o += chunk_rng[0].write_to(&mut buf[o..]);
-            o += chunk_rng[1].write_to(&mut buf[o..]);
-        }
-        for is_precommit in 0..2 {
-            for vote_rng in &self.need_vote_rngs[is_precommit] {
-                o += vote_rng[0].write_to(&mut buf[o..]);
-                o += vote_rng[1].write_to(&mut buf[o..]);
-            }
-        }
         o
     }
 
     pub fn read_from(buf: &mut &[u8]) -> Option<Self> {
-        let mut packet = PacketStatus {
+        Some(PacketStatus {
             height: BftHeight64::read_from(buf)?,
             round:  u32::read_from(buf)?,
-            ..Default::default()
-        };
-        for chunk_rng in &mut packet.need_proposal_chunk_rngs {
-            chunk_rng[0] = u32::read_from(buf)?;
-            chunk_rng[1] = u32::read_from(buf)?;
-        }
-        for is_precommit in 0..2 {
-            for vote_rng in &mut packet.need_vote_rngs[is_precommit] {
-                vote_rng[0] = u16::read_from(buf)?;
-                vote_rng[1] = u16::read_from(buf)?;
-            }
-        }
-        Some(packet)
+        })
     }
 }
 
-const PACKET_HEADER_SIZE: usize = 8 + 8; // 16
-const PACKET_STATUS_SIZE: usize = 8 /*height*/ + 4 /*round*/ + STATUS_PROPOSAL_RNGS_N * 8 + 2 * STATUS_VOTE_RNGS_N * 4; // 28
+const PACKET_HEADER_SIZE: usize = 1;
+const PACKET_STATUS_SIZE: usize = 8 /*height*/ + 4 /*round*/;
 #[derive(Debug, Clone, Copy)]
 pub struct PacketHeader {
-    tag: u64,
+    tag: u8,
 }
 impl PacketHeader {
     const fn assert_valid_tag<const TAG: u8>() {
@@ -4541,25 +4413,21 @@ impl PacketHeader {
         Self::new_(TAG)
     }
     pub fn new_(tag: u8) -> PacketHeader {
-        PacketHeader { tag: (transport::MESSAGE_FAMILY_BFT | tag) as u64 }
+        PacketHeader { tag: transport::MESSAGE_FAMILY_BFT | tag }
     }
 
-    pub fn has_status(&self) -> bool { (self.tag as u8) & PACKET_TAG_STATUS_FLAG != 0 }
-    pub fn type_     (&self) -> u8   { (self.tag as u8) & PACKET_TYPE_MASK            }
-    pub fn tag       (&self) -> u8   { (self.tag as u8) & PACKET_TAG_MASK             }
+    pub fn has_status(&self) -> bool { self.tag & PACKET_TAG_STATUS_FLAG != 0 }
+    pub fn type_     (&self) -> u8   { self.tag & PACKET_TYPE_MASK            }
+    pub fn tag       (&self) -> u8   { self.tag & PACKET_TAG_MASK             }
 
     pub fn write_to(&self, buf: &mut [u8]) -> usize {
-        let mut o = 0;
-        o += self.tag.write_to(&mut buf[o..]);
-        o += 0u64.write_to(&mut buf[o..]);
-        o
+        self.tag.write_to(buf)
     }
 
     pub fn read_from(buf: &mut &[u8]) -> Option<Self> {
-        let tag = u64::read_from(buf)?;
-        let _   = u64::read_from(buf)?;
+        let tag = u8::read_from(buf)?;
         // Not a BFT message (a base-family message, or an older node's).
-        if transport::message_family(tag as u8) != transport::MESSAGE_FAMILY_BFT { return None; }
+        if transport::message_family(tag) != transport::MESSAGE_FAMILY_BFT { return None; }
         Some(Self { tag })
     }
 }
@@ -4744,7 +4612,11 @@ pub const PEER_ATTESTATION_SERIALIZED_SIZE: usize = // @Volatile.
 
 
 pub const PROPOSAL_PACKET_EXTRA:    usize = (PACKET_HEADER_SIZE + PACKET_STATUS_SIZE + 56 + 64);
-pub const PROPOSAL_CHUNK_DATA_SIZE: usize = PROPOSAL_PACKET_SIZE - PROPOSAL_PACKET_EXTRA;
+// Decided heights store one proposer signature per chunk of this size (zebra-state's bft_sync
+// checks their count against it), so changing it voids every stored one. It was the room a packet
+// left when the header took 16 bytes and the status 28; chunk packets now end 31 bytes short.
+pub const PROPOSAL_CHUNK_DATA_SIZE: usize = 990;
+const_assert!(PROPOSAL_PACKET_EXTRA + PROPOSAL_CHUNK_DATA_SIZE <= PROPOSAL_PACKET_SIZE);
 /// The largest value a proposer may propose. A node allocates the size the first chunk's header
 /// names before it has any of the bytes, so the header must not be able to name an arbitrary one.
 pub const PROPOSAL_MAX_SIZE:        usize = 1 << 20;
@@ -4993,16 +4865,16 @@ mod tests {
         let (peer, replaced) = peer_for_new_session(&mut peers, &address, [1; 64]).expect("a new key is a new session");
         assert!(!replaced);
         assert_eq!(peer.stp_handshake_hash, [1; 64]);
-        peer.index_counter = 7;
+        peer.have_seq = 7;
         peer.latest_status_request_height = Some(BftHeight64(3));
 
         assert!(peer_for_new_session(&mut peers, &address, [1; 64]).is_none(), "the same session is left alone");
-        assert_eq!(peers[&address.connection_key()].index_counter, 7);
+        assert_eq!(peers[&address.connection_key()].have_seq, 7);
 
         let (peer, replaced) = peer_for_new_session(&mut peers, &address, [2; 64]).expect("a new hash is a new session");
         assert!(replaced);
         assert_eq!(peer.stp_handshake_hash, [2; 64]);
-        assert_eq!((peer.index_counter, peer.latest_status_request_height), (0, None), "nothing kept from the old session");
+        assert_eq!((peer.have_seq, peer.latest_status_request_height), (0, None), "nothing kept from the old session");
         assert_eq!(peers.len(), 1);
     }
 
@@ -5064,7 +4936,7 @@ mod tests {
         for chunk_i in 0..restored.proposal_sigs.len() {
             let mut packet = [0; 2048];
             let mut header = PacketHeader::new::<PACKET_TYPE_PROPOSAL_CHUNK>();
-            header.tag |= PACKET_TAG_STATUS_FLAG as u64;
+            header.tag |= PACKET_TAG_STATUS_FLAG;
             let mut o = header.write_to(&mut packet);
             o += PacketStatus::default().write_to(&mut packet[o..]);
             if let Some(n) = write_signed_proposal_chunk(&restored, chunk_i, roster[0].pub_key, "restored regression", &mut packet[o..]) {
@@ -6814,28 +6686,6 @@ mod tests {
         // println!("BFT Proposer at {}.{}: {}", 2, 2, i);
     }
 
-    #[test]
-    fn check_gen_rngs() {
-        pub struct Test {
-            arr: &'static[u8],
-            rngs: &'static[[usize; 2]],
-        }
-        let tests = [
-            Test { arr: b"00000000",  rngs: &[[0,8]] },
-            Test { arr: b"00010000",  rngs: &[[0,8]] },
-            Test { arr: b"10010000",  rngs: &[[1,8]] },
-            Test { arr: b"10010001",  rngs: &[[1,7]] },
-            Test { arr: b"10011001",  rngs: &[[1,3], [5,7]] },
-            Test { arr: b"101101100", rngs: &[[1,2], [4,5], [7,9]] },
-            Test { arr: b"101111100", rngs: &[[1,2],        [7,9]] },
-        ];
-
-        for (test_i, test) in tests.iter().enumerate() {
-            let rngs = gen_mostly_empty_rngs(test.arr.len(), |i| test.arr[i] == b'0');
-            assert_eq!(test.rngs, &rngs, "index {}", test_i);
-        }
-    }
-
     // Gossip fuzzing. CROSSLINK_FUZZ_SEED replays a run; unset, each run takes a fresh seed and
     // prints it. CROSSLINK_FUZZ_CASES sets how many cases a run tries.
 
@@ -7076,6 +6926,7 @@ mod tests {
     fn sim_deliver(node: &mut TMState, roster: &[SortedRosterMember], peer: &mut Peer, tick: u64, packet: &[u8]) {
         let mut body = packet;
         let header = PacketHeader::read_from(&mut body).expect("a BFT packet");
+        assert_eq!(header.has_status(), header.type_() != PACKET_TYPE_HAVE, "{} with a status: {}", packet_name_from_tag(header.type_()), header.has_status());
         if header.has_status() {
             let status = PacketStatus::read_from(&mut body).expect("a status");
             peer.latest_status_request_height = Some(status.height);

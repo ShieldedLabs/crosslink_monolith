@@ -76,9 +76,13 @@ All of it is in the gossip section of `tenderlink/src/lib.rs`, from `GOSSIP_BYTE
   its height, from `recent_commit_round_cache`. One ahead gets only HAVEs, from which it catches this
   node up. A peer outside the active roster at our height gets only HAVEs, as before.
 - **Packets.** A vote packet holds at most `VOTES_PER_PACKET` (16) votes, so it fits one datagram,
-  and votes for one value plus nil votes. Every consensus packet keeps its status header, with the
-  need-ranges zeroed, since peers read heights and rounds from it. A peer that sends no HAVE within
+  and votes for one value plus nil votes. A packet starts with a 1-byte tag. Vote, chunk and control
+  packets follow it with a 12-byte status, the sender's height and round. A HAVE names its own height
+  and round, so it carries no status. A peer that sends no HAVE within
   `GOSSIP_FIRST_HAVE_WAIT_TICKS` (8) ticks is served from its status as if it held nothing.
+  `PROPOSAL_CHUNK_DATA_SIZE` stays 990, the room left when the tag took 16 bytes and the status 28
+  with its need-ranges, because decided heights store one proposer signature per chunk of that
+  size.
 
 `tenderlink::status_packet_needing_everything`, which the test harness sends its synthetic peers,
 is now a HAVE listing no rounds.
@@ -92,7 +96,7 @@ is now a HAVE listing no rounds.
 3. **Decisive votes and status before chunks and repair:** the priority order.
 4. **Back off per item:** HAVE bitmaps and the sent marks are per item. The retry timer is per peer
    and round.
-5. **Need-ranges are hints:** nothing reads them, and the statuses nodes send now carry none.
+5. **Need-ranges are hints:** they are gone from the status; nothing read them.
 6. **A transport ACK is not application receipt:** nothing uses ACKs.
 
 ### Tests
