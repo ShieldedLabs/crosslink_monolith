@@ -128,7 +128,10 @@ fn client_messages_roundtrip() {
     let msgs = vec![
         ClientMsg::Hello { protocol_version: PROTOCOL_VERSION },
         ClientMsg::Discover,
-        ClientMsg::Viz(RequestToZebra::_0()),
+        ClientMsg::VizSubscribe { request: RequestToZebra::_0(), stream: 7, seq: 9 },
+        ClientMsg::VizAck { stream: 7, seq: 10 },
+        ClientMsg::VizUnsubscribe,
+        ClientMsg::Disconnect,
         ClientMsg::Control(ControlCmd::SetBftPause(true)),
         ClientMsg::Control(ControlCmd::SetMining(false)),
         ClientMsg::Control(ControlCmd::LoadTestFormat(vec![0, 1, 2, 255])),
@@ -163,7 +166,7 @@ fn node_messages_roundtrip() {
     let mut msgs = vec![
         NodeMsg::Hello { protocol_version: PROTOCOL_VERSION },
         NodeMsg::Discovery(disc.clone()),
-        NodeMsg::Viz(full_response()),
+        NodeMsg::VizUpdate(DeltaEncoder::new(5).encode(&full_response(), &[], false, Instant::now()).unwrap()),
         NodeMsg::Error("bad".into()),
     ];
     msgs.extend(results.iter().cloned().map(NodeMsg::ControlResult));
@@ -174,7 +177,11 @@ fn node_messages_roundtrip() {
         match (i, back.msg) {
             (0, NodeMsg::Hello { protocol_version }) => assert_eq!(protocol_version, PROTOCOL_VERSION),
             (1, NodeMsg::Discovery(d)) => assert_eq!(d, disc),
-            (2, NodeMsg::Viz(r)) => assert_response_eq(&r, &full_response()),
+            (2, NodeMsg::VizUpdate(u)) => {
+                let mut want = full_response();
+                want.reset_blocks = false; // not carried: nothing sets it since viewing went client-side
+                assert_response_eq(&VizMirror::default().apply(u).unwrap(), &want);
+            }
             (3, NodeMsg::Error(e)) => assert_eq!(e, "bad"),
             (i, NodeMsg::ControlResult(r)) if i >= 4 => assert_eq!(r, results[i - 4]),
             (i, _) => panic!("message {i} decoded as another variant"),

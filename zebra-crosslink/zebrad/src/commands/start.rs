@@ -231,6 +231,7 @@ impl StartCmd {
         finalizer_key: Option<crosslink_special::FinalizerKey>,
         grpc_port: u16,
         grpc_tls: Option<&crate::grpc_tls::GrpcTls>,
+        latest_chain_tip: zebra_state::LatestChainTip,
     ) -> Result<crosslink_special::StpService, String> {
         use crate::crosslink_special as stp_service;
         let stp = &config.stp;
@@ -265,6 +266,7 @@ impl StartCmd {
             control_keys,
             discovery,
             finalizer_key,
+            latest_chain_tip,
         }).map_err(|err| format!("STP endpoint on {listen}: {err}"))?;
         for line in printed {
             info!("{line}");
@@ -1105,7 +1107,7 @@ impl StartCmd {
 
         // The STP endpoint for wallets: discovery of the gRPC server above, the visualizer
         // feed and authorized control calls.
-        let stp_service = Self::start_stp_service(&config, stp_node_handle, stp_finalizer_key, lwd_port, grpc_tls.as_ref())
+        let stp_service = Self::start_stp_service(&config, stp_node_handle, stp_finalizer_key, lwd_port, grpc_tls.as_ref(), latest_chain_tip.clone())
             .map_err(|err| eyre!(err))?;
 
         // Wait for tasks to finish

@@ -7,7 +7,7 @@
 //! - Identity: the node's STP keypair comes from seed text (`stp.seed`, else a
 //!   random seed persisted in the state directory, see [load_or_create_seed]), hashed to the
 //!   32-byte STP seed by [seed_from_text]. The resulting STP address is printed at startup.
-//! - Viewing (`Hello`, `Discover`, `Viz`) is open to any STP peer. `Control` is only for
+//! - Viewing (`Hello`, `Discover`, `VizSubscribe`) is open to any STP peer. `Control` is only for
 //!   peers whose static public key is in `stp.control_keys`; the key is the one
 //!   the Noise IK handshake proved (`Event::Connected { address.key }`, set from the
 //!   initiator's static key, shielded_transport_pigeon-6.0.0 src/stp.rs:8527, 8687, 4949).
@@ -15,6 +15,14 @@
 //!   answer, with the same id. Requests of one peer are handled in arrival order by that
 //!   peer's task, and control answers are cached by id, so a resent control call is answered
 //!   from the cache and never runs twice.
+//! - The visualizer feed is pushed ([serve_peer]): a subscribed peer gets a
+//!   [crosslink_visualizer_link::VizUpdate] of what changed when the best chain tip, the BFT
+//!   decided tip, finality or the PoW peers change, re-read every
+//!   [crosslink_visualizer_link::VIZ_REFRESH] for what has no notification, coalesced to one
+//!   update per [crosslink_visualizer_link::VIZ_MIN_INTERVAL] and held back while its
+//!   unacknowledged updates fill [crosslink_visualizer_link::VIZ_IN_FLIGHT_BUDGET]. A peer has
+//!   one update slot: no new update is made while the last one waits for room in STP's queue,
+//!   so a slow peer gets fewer, larger updates and never a backlog.
 
 use super::*;
 
@@ -200,6 +208,8 @@ pub struct StpSetup {
     pub discovery: Discovery,
     /// The node's finalizer (tenderlink signing) key; it never leaves the node.
     pub finalizer_key: Option<ed25519_zebra::SigningKey>,
+    /// The best chain tip, whose changes push visualizer updates.
+    pub latest_chain_tip: zebra_state::LatestChainTip,
 }
 
 /// The running STP service. Dropping it does not stop it; call [StpService::stop].
@@ -267,6 +277,7 @@ pub fn spawn(handle: NodeHandle, setup: StpSetup) -> std::io::Result<StpService>
         control_keys: setup.control_keys,
         discovery: setup.discovery,
         finalizer_key: setup.finalizer_key,
+        latest_chain_tip: setup.latest_chain_tip,
     });
     let service_thread = {
         let stop = stop.clone();
@@ -330,6 +341,17 @@ pub fn spawn(handle: NodeHandle, setup: StpSetup) -> std::io::Result<StpService>
                             break;
                         }
                     }
+                    if outbox.is_empty() {
+                        let mut slot = state.queues.viz_out.lock().expect("unpoisoned");
+                        if let Some(bytes) = slot.as_mut() {
+                            if endpoint.try_send(*peer, 0, Dscp::BestEffort, bytes) {
+                                *slot = None;
+                                busy = true;
+                                // the worker may be waiting for the slot
+                                state.queues.wake.notify_one();
+                            }
+                        }
+                    }
                 }
                 if !busy {
                     std::thread::sleep(Duration::from_millis(2));
@@ -348,6 +370,17 @@ struct Shared {
     control_keys: Vec<Vec<u8>>,
     discovery: Discovery,
     finalizer_key: Option<ed25519_zebra::SigningKey>,
+    latest_chain_tip: zebra_state::LatestChainTip,
+}
+
+/// The visualizer subscription messages of one peer not yet taken by its worker. Each says
+/// what the peer wants now, so only the newest of a kind matters.
+#[derive(Default)]
+struct VizInbox {
+    /// The newest `VizSubscribe` (`Some`) or `VizUnsubscribe` (`None`).
+    subscription: Option<Option<(crosslink_visualizer_link::RequestToZebra, u64, u64)>>,
+    /// The newest acknowledgement, (stream, seq).
+    ack: Option<(u64, u64)>,
 }
 
 /// Requests of one peer waiting for its worker.
@@ -355,41 +388,34 @@ struct Shared {
 struct Inbox {
     /// Hello, Discover and Control, in arrival order, at most [MAX_QUEUED_CALLS].
     calls: VecDeque<ToNode>,
-    /// The newest viz request not yet taken. Each viz reply is a whole snapshot, so a newer
-    /// request makes an older pending one pointless and replaces it.
-    viz: Option<ToNode>,
+    viz: VizInbox,
 }
 
 impl Inbox {
     fn push(&mut self, request: ToNode) {
         match request.msg {
-            ClientMsg::Viz(_) => {
-                // A request that also asks for an action (load, view, export a file) must
-                // not be lost: it moves to the calls, which are served first.
-                if let Some(older) = self.viz.replace(request) {
-                    if matches!(&older.msg, ClientMsg::Viz(r) if asks_for_action(r)) {
-                        self.calls.push_back(older);
-                    }
-                }
+            ClientMsg::VizSubscribe { request, stream, seq } => {
+                self.viz.subscription = Some(Some((request, stream, seq)));
+                self.note_ack(stream, seq);
             }
+            ClientMsg::VizUnsubscribe => self.viz.subscription = Some(None),
+            ClientMsg::VizAck { stream, seq } => self.note_ack(stream, seq),
             _ if self.calls.len() >= MAX_QUEUED_CALLS => {}
             _ => self.calls.push_back(request),
         }
     }
 
-    /// The next request: the calls first, as they are quick and a greeting must not wait
-    /// behind a snapshot; then the pending viz request.
-    fn pop(&mut self) -> Option<ToNode> {
-        self.calls.pop_front().or_else(|| self.viz.take())
+    fn note_ack(&mut self, stream: u64, seq: u64) {
+        match self.viz.ack {
+            Some((s, newest)) if s == stream && newest >= seq => {}
+            _ => self.viz.ack = Some((stream, seq)),
+        }
     }
-}
 
-/// Whether a viz request carries a one-shot action besides asking for a snapshot.
-fn asks_for_action(request: &crosslink_visualizer_link::RequestToZebra) -> bool {
-    !request.load_instrs_path.is_empty()
-        || !request.serialize_instrs_path.is_empty()
-        || !request.view_instrs_path.is_empty()
-        || request.view_exit
+    /// The next call, in arrival order.
+    fn pop(&mut self) -> Option<ToNode> {
+        self.calls.pop_front()
+    }
 }
 
 /// What a peer's worker and the service loop share.
@@ -399,6 +425,9 @@ struct PeerQueues {
     wake: Notify,
     /// Encoded replies waiting for room in STP's send queue, at most [MAX_QUEUED_REPLIES].
     outbox: Mutex<VecDeque<Vec<u8>>>,
+    /// The visualizer update waiting for room in STP's send queue, sent after the replies.
+    /// The worker makes the next one only once this is taken.
+    viz_out: Mutex<Option<Vec<u8>>>,
 }
 
 impl PeerQueues {
@@ -407,15 +436,12 @@ impl PeerQueues {
         self.wake.notify_one();
     }
 
-    async fn next(&self) -> ToNode {
-        loop {
-            let request = self.inbox.lock().expect("unpoisoned").pop();
-            if let Some(request) = request {
-                return request;
-            }
-            // A push since the pop above left a permit, so this returns at once.
-            self.wake.notified().await;
-        }
+    fn pop_call(&self) -> Option<ToNode> {
+        self.inbox.lock().expect("unpoisoned").pop()
+    }
+
+    fn take_viz(&self) -> VizInbox {
+        std::mem::take(&mut self.inbox.lock().expect("unpoisoned").viz)
     }
 
     fn reply_bytes(&self, bytes: Vec<u8>) {
@@ -455,53 +481,207 @@ impl Peer {
     }
 }
 
-/// Answers one peer's requests, one at a time, until its [Peer] is dropped.
+/// A peer's visualizer subscription.
+struct Subscription {
+    request: crosslink_visualizer_link::RequestToZebra,
+    encoder: crosslink_visualizer_link::DeltaEncoder,
+    pacer: crosslink_visualizer_link::PushPacer,
+    /// Send the inspection even if unchanged: the client asked for it again.
+    resend_inspection: bool,
+}
+
+/// What a subscription is pushed on: the node's change notifications.
+struct VizChanges {
+    tip: zebra_state::LatestChainTip,
+    decided: tokio::sync::watch::Receiver<Option<Arc<zebra_state::new_network::bft::DecidedTip>>>,
+    fin: tokio::sync::watch::Receiver<Option<(ZebBlockHeight, ZebBlockHash)>>,
+    peers: tokio::sync::watch::Receiver<Vec<SocketAddr>>,
+}
+
+impl VizChanges {
+    fn new(shared: &Shared) -> Self {
+        VizChanges {
+            tip: shared.latest_chain_tip.clone(),
+            decided: zebra_state::new_network::bft::decided_tip_rx(),
+            fin: zebra_state::new_network::fin::fin_change_rx(),
+            peers: zebra_state::new_network::POW_PEERS.subscribe(),
+        }
+    }
+
+    /// Returns at the next change. A closed channel never returns.
+    async fn changed(&mut self) {
+        use zebra_chain::chain_tip::ChainTip;
+        async fn watch<T>(rx: &mut tokio::sync::watch::Receiver<T>) {
+            if rx.changed().await.is_err() {
+                std::future::pending::<()>().await;
+            }
+        }
+        tokio::select! {
+            result = self.tip.best_tip_changed() => {
+                if result.is_err() {
+                    std::future::pending::<()>().await;
+                }
+            }
+            () = watch(&mut self.decided) => {}
+            () = watch(&mut self.fin) => {}
+            () = watch(&mut self.peers) => {}
+        }
+    }
+
+    /// Marks everything seen, so only later changes wake.
+    fn mark_seen(&mut self) {
+        use zebra_chain::chain_tip::ChainTip;
+        self.tip.mark_best_tip_seen();
+        self.decided.mark_unchanged();
+        self.fin.mark_unchanged();
+        self.peers.mark_unchanged();
+    }
+}
+
+/// Answers one peer's calls in arrival order and pushes its visualizer subscription, until its
+/// [Peer] is dropped.
 async fn serve_peer(shared: Arc<Shared>, key: Vec<u8>, queues: Arc<PeerQueues>) {
+    use crosslink_visualizer_link::{DeltaEncoder, PushPacer, PushStep, INSPECTION_KEY};
     let authorized = shared.control_keys.iter().any(|allowed| *allowed == key);
     let mut viz = VizResponder::new(shared.handle.clone(), shared.handle.params);
     let mut answered: VecDeque<(u64, Vec<u8>)> = VecDeque::new();
+    let mut subscription: Option<Subscription> = None;
+    let mut changes = VizChanges::new(&shared);
     loop {
-        let request = queues.next().await;
-        let id = request.id;
-        let msg = match request.msg {
-            ClientMsg::Hello { protocol_version } => {
-                if protocol_version != PROTOCOL_VERSION {
-                    NodeMsg::Error(format!(
-                        "protocol version {protocol_version} unsupported; this node speaks {PROTOCOL_VERSION}"
-                    ))
-                } else {
-                    NodeMsg::Hello { protocol_version: PROTOCOL_VERSION }
+        while let Some(request) = queues.pop_call() {
+            answer_call(&shared, authorized, &queues, &mut answered, request).await;
+        }
+
+        let inbox = queues.take_viz();
+        match inbox.subscription {
+            Some(None) => subscription = None,
+            Some(Some((request, stream, seq))) => match subscription.as_mut() {
+                Some(sub) => {
+                    if format!("{:?}", sub.request) != format!("{request:?}") {
+                        sub.resend_inspection = request.want_to_inspect_block != sub.request.want_to_inspect_block
+                            || sub.resend_inspection;
+                        sub.request = request;
+                        sub.pacer.mark_dirty();
+                    }
+                    // A client that holds less than it acknowledged (nothing, or another
+                    // stream) restarts from a full snapshot. One that has acknowledged nothing
+                    // yet gets one anyway: a resubscription while the first, large update is
+                    // still on its way must not send a second.
+                    if sub.encoder.acked_holds().is_some() && (stream != sub.encoder.stream() || seq == 0) {
+                        sub.encoder.reset();
+                        sub.pacer.mark_dirty();
+                    }
                 }
-            }
-            ClientMsg::Discover => NodeMsg::Discovery(shared.discovery.clone()),
-            ClientMsg::Viz(request) => match viz.respond(&request).await {
-                Some(response) => NodeMsg::Viz(response),
-                None => NodeMsg::Error("no visualizer data yet; ask again".to_owned()),
+                None => {
+                    changes.mark_seen();
+                    subscription = Some(Subscription {
+                        request,
+                        encoder: DeltaEncoder::new(rand::random::<u64>() | 1),
+                        pacer: PushPacer::new(),
+                        resend_inspection: false,
+                    });
+                }
             },
-            // The service loop handles it; it never reaches a worker.
-            ClientMsg::Disconnect => continue,
-            ClientMsg::Control(cmd) => {
-                if let Some((_, bytes)) = answered.iter().find(|(done, _)| *done == id) {
-                    queues.reply_bytes(bytes.clone());
+            None => {}
+        }
+        if let (Some((stream, seq)), Some(sub)) = (inbox.ack, subscription.as_mut()) {
+            // An acknowledgement of another stream is from before this subscription: the
+            // client holds nothing of this one, which is what the encoder assumes until it
+            // acknowledges an update of it.
+            if stream == sub.encoder.stream() {
+                sub.encoder.on_ack(stream, seq);
+            }
+        }
+
+        let mut wait_until = None;
+        if let Some(sub) = subscription.as_mut() {
+            let now = Instant::now();
+            let slot_busy = queues.viz_out.lock().expect("unpoisoned").is_some();
+            match sub.pacer.next(now, sub.encoder.in_flight_bytes(now)) {
+                // the service loop wakes the worker when it takes the slot
+                PushStep::Snapshot { .. } if slot_busy => {}
+                PushStep::Snapshot { always } => {
+                    changes.mark_seen();
+                    viz.set_client_holds(sub.encoder.acked_holds());
+                    let snapshot = viz.respond(&sub.request).await;
+                    let now = Instant::now();
+                    let mut sent = false;
+                    if let Some(snapshot) = snapshot {
+                        let force: &[_] = if sub.resend_inspection { &[INSPECTION_KEY] } else { &[] };
+                        if let Some(update) = sub.encoder.encode(&snapshot, force, always, now) {
+                            let seq = update.seq;
+                            if let Some(bytes) = encode(0, NodeMsg::VizUpdate(update)) {
+                                sub.encoder.note_sent(seq, bytes.len(), now);
+                                *queues.viz_out.lock().expect("unpoisoned") = Some(bytes);
+                                sent = true;
+                            }
+                        }
+                        sub.resend_inspection = false;
+                    }
+                    sub.pacer.did_read(now, sent);
                     continue;
                 }
-                let result = if authorized {
-                    control(&shared, cmd).await
-                } else {
-                    ControlResult::Unauthorized
-                };
-                if let Some(bytes) = encode(id, NodeMsg::ControlResult(result)) {
-                    if answered.len() >= CONTROL_CACHE_LEN {
-                        answered.pop_front();
-                    }
-                    answered.push_back((id, bytes.clone()));
-                    queues.reply_bytes(bytes);
-                }
-                continue;
+                PushStep::WaitUntil(at) => wait_until = Some(at),
             }
-        };
-        queues.reply(id, msg);
+        }
+
+        let subscribed = subscription.is_some();
+        let sleep = tokio::time::sleep_until(wait_until.unwrap_or_else(Instant::now).into());
+        tokio::select! {
+            // a push since the checks above left a permit, so this returns at once
+            () = queues.wake.notified() => {}
+            () = changes.changed(), if subscribed => {
+                if let Some(sub) = subscription.as_mut() {
+                    sub.pacer.mark_dirty();
+                }
+            }
+            () = sleep, if wait_until.is_some() => {}
+        }
     }
+}
+
+/// Answers one Hello, Discover or Control call.
+async fn answer_call(
+    shared: &Shared,
+    authorized: bool,
+    queues: &PeerQueues,
+    answered: &mut VecDeque<(u64, Vec<u8>)>,
+    request: ToNode,
+) {
+    let id = request.id;
+    let msg = match request.msg {
+        ClientMsg::Hello { protocol_version } => {
+            if protocol_version != PROTOCOL_VERSION {
+                NodeMsg::Error(format!(
+                    "protocol version {protocol_version} unsupported; this node speaks {PROTOCOL_VERSION}"
+                ))
+            } else {
+                NodeMsg::Hello { protocol_version: PROTOCOL_VERSION }
+            }
+        }
+        ClientMsg::Discover => NodeMsg::Discovery(shared.discovery.clone()),
+        // The service loop handles Disconnect and the inbox the subscription messages; they
+        // never reach here.
+        ClientMsg::Disconnect | ClientMsg::VizSubscribe { .. } | ClientMsg::VizAck { .. } | ClientMsg::VizUnsubscribe => {
+            return
+        }
+        ClientMsg::Control(cmd) => {
+            if let Some((_, bytes)) = answered.iter().find(|(done, _)| *done == id) {
+                queues.reply_bytes(bytes.clone());
+                return;
+            }
+            let result = if authorized { control(shared, cmd).await } else { ControlResult::Unauthorized };
+            if let Some(bytes) = encode(id, NodeMsg::ControlResult(result)) {
+                if answered.len() >= CONTROL_CACHE_LEN {
+                    answered.pop_front();
+                }
+                answered.push_back((id, bytes.clone()));
+                queues.reply_bytes(bytes);
+            }
+            return;
+        }
+    };
+    queues.reply(id, msg);
 }
 
 fn encode(id: u64, msg: NodeMsg) -> Option<Vec<u8>> {
@@ -639,28 +819,31 @@ mod tests {
         ToNode { id, msg }
     }
 
-    #[test]
-    fn inbox_keeps_only_the_newest_viz_request() {
-        let mut inbox = Inbox::default();
-        for id in 1..=100 {
-            inbox.push(request(id, ClientMsg::Viz(crosslink_visualizer_link::RequestToZebra::_0())));
-        }
-        inbox.push(request(200, ClientMsg::Discover));
-        inbox.push(request(201, ClientMsg::Hello { protocol_version: PROTOCOL_VERSION }));
-        let order: Vec<u64> = std::iter::from_fn(|| inbox.pop()).map(|r| r.id).collect();
-        assert_eq!(order, vec![200, 201, 100], "calls in order, then only the newest viz");
+    fn subscribe(stream: u64, seq: u64) -> ClientMsg {
+        ClientMsg::VizSubscribe { request: crosslink_visualizer_link::RequestToZebra::_0(), stream, seq }
     }
 
     #[test]
-    fn inbox_keeps_a_replaced_viz_request_with_an_action() {
+    fn inbox_keeps_only_the_newest_subscription_and_ack() {
         let mut inbox = Inbox::default();
-        let mut load = crosslink_visualizer_link::RequestToZebra::_0();
-        load.load_instrs_path = "x.zeccltf".to_owned();
-        inbox.push(request(1, ClientMsg::Viz(load)));
-        inbox.push(request(2, ClientMsg::Viz(crosslink_visualizer_link::RequestToZebra::_0())));
-        inbox.push(request(3, ClientMsg::Viz(crosslink_visualizer_link::RequestToZebra::_0())));
+        for seq in 1..=100 {
+            inbox.push(request(0, subscribe(5, seq)));
+            inbox.push(request(0, ClientMsg::VizAck { stream: 5, seq: seq + 1 }));
+        }
+        // an older acknowledgement arriving late does not move it back
+        inbox.push(request(0, ClientMsg::VizAck { stream: 5, seq: 7 }));
+        inbox.push(request(200, ClientMsg::Discover));
+        inbox.push(request(201, ClientMsg::Hello { protocol_version: PROTOCOL_VERSION }));
         let order: Vec<u64> = std::iter::from_fn(|| inbox.pop()).map(|r| r.id).collect();
-        assert_eq!(order, vec![1, 3]);
+        assert_eq!(order, vec![200, 201], "calls in order; the subscription messages are not calls");
+        let viz = std::mem::take(&mut inbox.viz);
+        assert!(matches!(viz.subscription, Some(Some((_, 5, 100)))));
+        assert_eq!(viz.ack, Some((5, 101)));
+        // an unsubscription after the subscription wins; another stream's ack replaces
+        inbox.push(request(0, subscribe(6, 0)));
+        inbox.push(request(0, ClientMsg::VizUnsubscribe));
+        assert!(matches!(inbox.viz.subscription, Some(None)));
+        assert_eq!(inbox.viz.ack, Some((6, 0)));
     }
 
     #[test]
@@ -688,11 +871,15 @@ mod tests {
     async fn worker_wakes_for_a_request_pushed_before_it_waits() {
         let queues = Arc::new(PeerQueues::default());
         queues.push(request(7, ClientMsg::Discover));
-        let next = tokio::time::timeout(Duration::from_secs(1), queues.next()).await.unwrap();
-        assert_eq!(next.id, 7);
+        assert_eq!(queues.pop_call().unwrap().id, 7);
+        // the push left a permit: the wait after the pop returns at once
+        tokio::time::timeout(Duration::from_secs(1), queues.wake.notified()).await.unwrap();
         let waiter = tokio::spawn({
             let queues = queues.clone();
-            async move { queues.next().await.id }
+            async move {
+                queues.wake.notified().await;
+                queues.pop_call().unwrap().id
+            }
         });
         tokio::task::yield_now().await;
         queues.push(request(8, ClientMsg::Discover));

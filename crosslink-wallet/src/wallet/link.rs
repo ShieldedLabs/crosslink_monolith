@@ -4,10 +4,14 @@
 //! Chain data does not travel here; it stays on lightwalletd gRPC. STP carries unordered,
 //! best-effort messages, so every request has an id and a request that got no answer is sent
 //! again until it is answered or times out. The node answers a repeated id from its cache, so
-//! a resent control call runs once. Viz requests are not resent: the GUI asks for a fresh one
-//! every frame. At most one is in flight; while it is, newer ones replace each other and the
-//! newest goes out when the reply arrives (or [VIZ_REPLY_TIMEOUT] passes), so a node that
-//! answers slowly never builds up a backlog.
+//! a resent control call runs once.
+//!
+//! The visualizer feed is pushed (`crosslink_visualizer_link::delta`): while viz is on, the
+//! client subscribes with the GUI's newest request and the node sends updates of what changed.
+//! A [VizMirror] applies them in order and acknowledges each; the GUI gets each as a
+//! [ResponseFromZebra] to merge. The subscription is resent when the request changes, and every
+//! [KEEPALIVE_EVERY] with the client's position, which also covers a lost subscription or
+//! acknowledgement. Turning viz off unsubscribes.
 //!
 //! STP has no close message, so [NodeLink::disconnect] tells the node with
 //! [ClientMsg::Disconnect] before the process goes.
@@ -24,7 +28,7 @@ use std::time::{Duration, Instant};
 
 use crosslink_visualizer_link::{
     ClientMsg, ControlCmd, ControlResult, Discovery, FromNode, NodeMsg, RequestToZebra, ResponseFromZebra,
-    ToNode, MAX_MESSAGE_SIZE, PROTOCOL_VERSION, STP_APP_PROTOCOL,
+    ToNode, VizMirror, MAX_MESSAGE_SIZE, PROTOCOL_VERSION, STP_APP_PROTOCOL,
 };
 use shielded_transport_pigeon::pump::{Event, LockfreeEndpoint};
 use shielded_transport_pigeon::stp::{
@@ -39,8 +43,8 @@ const REDIAL_EVERY: Duration = Duration::from_secs(2);
 /// A connection on which nothing at all arrives for this long is assumed dead and redialled.
 /// The client's own Hello, resent while idle, keeps a healthy connection busy.
 const KEEPALIVE_EVERY: Duration = Duration::from_secs(5);
-/// A viz request unanswered for this long no longer holds back the next one.
-const VIZ_REPLY_TIMEOUT: Duration = Duration::from_secs(3);
+/// A subscription that brought no update for this long is sent again.
+const VIZ_RESUBSCRIBE: Duration = Duration::from_millis(1500);
 /// How long [NodeLink::disconnect] lets the pump carry the goodbye before stopping it.
 const GOODBYE_GRACE: Duration = Duration::from_millis(150);
 
@@ -197,8 +201,8 @@ impl NodeLink {
         *self.shared.viz_out.lock().unwrap() = Some(responses);
     }
 
-    /// Sends one viz request to the node, unanswered ones are not resent: the GUI sends a new
-    /// one every frame. Dropped while viz is off, so nothing leaves the wallet then.
+    /// Sets what the visualizer subscription asks for; the GUI sends it every frame, and only a
+    /// change goes to the node. Dropped while viz is off, so nothing leaves the wallet then.
     pub fn send_viz(&self, request: RequestToZebra) {
         if self.shared.viz_enabled.load(Ordering::Relaxed) {
             let _ = self.cmds.send(Cmd::Viz(request));
@@ -222,7 +226,7 @@ fn msg_kind(msg: &NodeMsg) -> &'static str {
     match msg {
         NodeMsg::Hello { .. } => "Hello",
         NodeMsg::Discovery(_) => "Discovery",
-        NodeMsg::Viz(_) => "Viz",
+        NodeMsg::VizUpdate(_) => "VizUpdate",
         NodeMsg::ControlResult(_) => "ControlResult",
         NodeMsg::Error(_) => "Error",
     }
@@ -243,26 +247,31 @@ struct ClientLoop {
     next_id: u64,
     hello_id: u64,
     pending: HashMap<u64, Pending>,
-    /// The newest viz request not sent yet.
-    viz_next: Option<RequestToZebra>,
-    /// The viz request awaiting its reply: its id and when it was sent.
-    viz_in_flight: Option<(u64, Instant)>,
+    /// What the subscription should ask for: the GUI's newest request.
+    viz_want: Option<RequestToZebra>,
+    /// The subscription last sent, and when; `None` when not subscribed.
+    viz_sent: Option<(RequestToZebra, Instant)>,
+    /// When the last update arrived.
+    viz_heard: Instant,
+    /// The updates applied so far.
+    viz_mirror: VizMirror,
+    /// Applied updates the GUI's channel had no room for yet, folded into one.
+    viz_backlog: Option<ResponseFromZebra>,
 }
 
-/// The request to send instead of `older` and `newer`: `newer`, keeping the actions (view a
-/// file, leave view mode, load or write one) `older` asked for that `newer` does not.
-fn coalesce_viz(older: RequestToZebra, mut newer: RequestToZebra) -> RequestToZebra {
-    for (new, old) in [
-        (&mut newer.load_instrs_path, older.load_instrs_path),
-        (&mut newer.serialize_instrs_path, older.serialize_instrs_path),
-        (&mut newer.view_instrs_path, older.view_instrs_path),
-    ] {
-        if new.is_empty() {
-            *new = old;
-        }
-    }
-    newer.view_exit |= older.view_exit;
-    newer
+/// `request` as a subscription: without the one-shot file actions, which the node ignores
+/// (the bridge handles loading and exporting), so they do not count as a change.
+fn subscription_of(mut request: RequestToZebra) -> RequestToZebra {
+    request.load_instrs_path.clear();
+    request.serialize_instrs_path.clear();
+    request.view_instrs_path.clear();
+    request.view_exit = false;
+    request
+}
+
+/// Whether two subscriptions ask for the same thing.
+fn same_subscription(a: &RequestToZebra, b: &RequestToZebra) -> bool {
+    format!("{a:?}") == format!("{b:?}")
 }
 
 impl ClientLoop {
@@ -273,7 +282,8 @@ impl ClientLoop {
             peer: None, greeted: false, dialling: false,
             next_dial: now, last_heard: now, last_hello: now,
             next_id: 1, hello_id: 0, pending: HashMap::new(),
-            viz_next: None, viz_in_flight: None,
+            viz_want: None, viz_sent: None, viz_heard: now,
+            viz_mirror: VizMirror::default(), viz_backlog: None,
         }
     }
 
@@ -312,7 +322,8 @@ impl ClientLoop {
         }
         self.greeted = false;
         self.dialling = false;
-        self.viz_in_flight = None;
+        // A new connection is a new subscription on the node.
+        self.viz_sent = None;
         self.next_dial = Instant::now() + REDIAL_EVERY;
         // The node's answers to anything in flight are gone; resend after the redial.
         for p in self.pending.values_mut() { p.sent_at = None; }
@@ -341,14 +352,7 @@ impl ClientLoop {
                         };
                         self.pending.insert(id, Pending { bytes, sent_at: connected.then_some(now), deadline: now + timeout, reply });
                     }
-                    Cmd::Viz(req) => {
-                        if self.greeted {
-                            self.viz_next = Some(match self.viz_next.take() {
-                                Some(older) => coalesce_viz(older, req),
-                                None => req,
-                            });
-                        }
-                    }
+                    Cmd::Viz(req) => self.viz_want = Some(subscription_of(req)),
                     Cmd::Disconnect(done) => {
                         self.say_goodbye();
                         let _ = done.send(());
@@ -400,18 +404,22 @@ impl ClientLoop {
                                     }
                                 }
                             }
-                            NodeMsg::Viz(resp) => {
-                                self.viz_in_flight = None;
-                                if self.shared.viz_enabled.load(Ordering::Relaxed) {
-                                    if let Some(out) = self.shared.viz_out.lock().unwrap().as_ref() {
-                                        let _ = out.try_send(resp);
+                            NodeMsg::VizUpdate(update) => {
+                                if self.viz_sent.is_none() {
+                                    continue; // a late one after unsubscribing
+                                }
+                                self.viz_heard = now;
+                                if let Some(response) = self.viz_mirror.apply(update) {
+                                    match self.viz_backlog.as_mut() {
+                                        Some(backlog) => backlog.absorb(response),
+                                        None => self.viz_backlog = Some(response),
                                     }
                                 }
+                                // Also when not applied: tells the node what this client holds.
+                                let (stream, seq) = self.viz_mirror.position();
+                                self.send(0, ClientMsg::VizAck { stream, seq });
                             }
                             other => {
-                                if self.viz_in_flight.is_some_and(|(viz_id, _)| viz_id == id) {
-                                    self.viz_in_flight = None; // "no visualizer data yet"
-                                }
                                 if let Some(p) = self.pending.remove(&id) {
                                     let _ = p.reply.send(Ok(other));
                                 }
@@ -431,17 +439,7 @@ impl ClientLoop {
                 }
             }
 
-            if self.greeted && self.viz_next.is_some()
-                && self.viz_in_flight.map_or(true, |(_, sent)| now.duration_since(sent) >= VIZ_REPLY_TIMEOUT)
-            {
-                if let Some(req) = self.viz_next.take() {
-                    if self.shared.viz_enabled.load(Ordering::Relaxed) {
-                        let id = self.id();
-                        self.send(id, ClientMsg::Viz(req));
-                        self.viz_in_flight = Some((id, now));
-                    }
-                }
-            }
+            self.drive_viz(now);
 
             let mut expired = Vec::new();
             let mut due = Vec::new();
@@ -488,6 +486,44 @@ impl ClientLoop {
         self.endpoint.close();
     }
 
+    /// Subscribes, resubscribes or unsubscribes as needed, and hands applied updates to the GUI.
+    fn drive_viz(&mut self, now: Instant) {
+        if !self.shared.viz_enabled.load(Ordering::Relaxed) {
+            if self.viz_sent.take().is_some() {
+                self.send(0, ClientMsg::VizUnsubscribe);
+            }
+            self.viz_want = None;
+            self.viz_mirror.clear();
+            self.viz_backlog = None;
+            return;
+        }
+        if self.greeted {
+            if let Some(want) = &self.viz_want {
+                let due = match &self.viz_sent {
+                    None => true,
+                    Some((sent, at)) => {
+                        !same_subscription(sent, want)
+                            || now.duration_since(*at) >= KEEPALIVE_EVERY
+                            || (self.viz_heard < *at && now.duration_since(*at) >= VIZ_RESUBSCRIBE)
+                    }
+                };
+                if due {
+                    let request = want.clone();
+                    let (stream, seq) = self.viz_mirror.position();
+                    self.send(0, ClientMsg::VizSubscribe { request: request.clone(), stream, seq });
+                    self.viz_sent = Some((request, now));
+                }
+            }
+        }
+        if let Some(response) = self.viz_backlog.take() {
+            if let Some(out) = self.shared.viz_out.lock().unwrap().as_ref() {
+                if let Err(mpsc::TrySendError::Full(response)) = out.try_send(response) {
+                    self.viz_backlog = Some(response);
+                }
+            }
+        }
+    }
+
     fn resend(&mut self, id: u64, mut bytes: Vec<u8>, now: Instant) {
         if let Some(peer) = self.peer {
             let _ = self.endpoint.try_send(peer, 0, Dscp::BestEffort, &mut bytes);
@@ -503,16 +539,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn coalescing_keeps_the_newest_state_and_every_action() {
+    fn a_subscription_ignores_the_one_shot_actions() {
         let mut older = RequestToZebra::_0();
-        older.view_instrs_path = "a.zeccltf".into();
-        older.bft_pause = true;
         older.bc_want_below = 10;
         let mut newer = RequestToZebra::_0();
+        newer.bc_want_below = 10;
+        newer.view_instrs_path = "a.zeccltf".into();
+        newer.load_instrs_path = "b.zeccltf".into();
+        assert!(same_subscription(&subscription_of(older), &subscription_of(newer.clone())));
         newer.bc_want_below = 20;
-        let merged = coalesce_viz(older, newer);
-        assert_eq!(merged.view_instrs_path, "a.zeccltf");
-        assert!(!merged.bft_pause, "state comes from the newer request");
-        assert_eq!(merged.bc_want_below, 20);
+        assert!(!same_subscription(&RequestToZebra::_0(), &subscription_of(newer)));
     }
 }

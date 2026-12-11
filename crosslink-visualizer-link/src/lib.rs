@@ -76,7 +76,10 @@ pub use delta::*;
 pub use viz::*;
 
 /// The version of this protocol. Bump on any change to a message's encoding.
-pub const PROTOCOL_VERSION: u32 = 1;
+///
+/// 2: the visualizer feed is pushed as changes ([delta]): `VizSubscribe`, `VizAck` and
+/// `VizUnsubscribe` replace the polled `Viz` request, and `VizUpdate` its snapshot reply.
+pub const PROTOCOL_VERSION: u32 = 2;
 
 /// The `max_message_size` both ends give their STP pump. Fits a whole .zeccltf chain
 /// prefix or test file and a block inspection of the largest block.
@@ -122,22 +125,31 @@ pub enum ClientMsg {
     Hello { protocol_version: u32 },
     /// Where and how to reach this node's gRPC endpoint.
     Discover,
-    /// One visualizer request.
-    Viz(RequestToZebra),
+    /// Starts or changes this connection's visualizer subscription: the node pushes
+    /// [NodeMsg::VizUpdate]s while the picture changes, plus one at least every
+    /// [VIZ_KEEPALIVE]. `stream` and `seq` are what the client holds ([VizMirror::position]),
+    /// (0, 0) for nothing. A client resends it every few seconds; an unchanged one only
+    /// refreshes the acknowledgement. The ID is unused: updates answer with id 0.
+    VizSubscribe { request: RequestToZebra, stream: u64, seq: u64 },
     /// A control call; only from an authorized client.
     Control(ControlCmd),
     /// The client is closing this connection; the node drops it and answers nothing.
     Disconnect,
+    /// The client applied update `seq` of `stream` ([delta]). Not answered.
+    VizAck { stream: u64, seq: u64 },
+    /// Ends the visualizer subscription. Not answered.
+    VizUnsubscribe,
 }
 
-/// The longest a subscribed client goes without a visualizer update.
+/// The longest a subscribed client goes without a [NodeMsg::VizUpdate].
 pub const VIZ_KEEPALIVE: std::time::Duration = std::time::Duration::from_secs(5);
 
 #[derive(Serialize, Deserialize)]
 pub enum NodeMsg {
     Hello { protocol_version: u32 },
     Discovery(Discovery),
-    Viz(ResponseFromZebra),
+    /// A pushed visualizer update, with id 0.
+    VizUpdate(VizUpdate),
     ControlResult(ControlResult),
     Error(String),
 }

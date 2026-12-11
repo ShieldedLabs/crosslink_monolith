@@ -359,7 +359,9 @@ pub fn load_test_format(tfl_handle: NodeHandle, bytes: Vec<u8>) -> Result<(), St
 pub struct VizResponder {
     tfl_handle: NodeHandle,
     params: ZcashCrosslinkParameters,
-    bc_ack_height: u64,
+    /// What the subscribed client is known to hold ([crosslink_visualizer_link::DeltaEncoder]):
+    /// the window starts there instead of a page below the tip.
+    client_holds: Option<crosslink_visualizer_link::ClientHolds>,
     skipped_windows_n: u64,
     // Finalization-candidate info per TFC, checked exactly once per block:
     // bft_candidate_hashes[i] caches the candidate hash of tfcs[i] for all
@@ -397,7 +399,7 @@ impl VizResponder {
         Self {
             tfl_handle,
             params,
-            bc_ack_height: 0,
+            client_holds: None,
             skipped_windows_n: 0,
             bft_checked_n: 0,
             bft_candidate_hashes: Vec::new(),
@@ -410,6 +412,13 @@ impl VizResponder {
             bc_tip_signers: Vec::new(),
             bc_tip_roster_hash: None,
         }
+    }
+
+    /// Tells the responder what the client holds, `None` for nothing known. Set before each
+    /// [respond](Self::respond); the client is sent only changes, so a window from what it
+    /// holds is enough.
+    pub fn set_client_holds(&mut self, holds: Option<crosslink_visualizer_link::ClientHolds>) {
+        self.client_holds = holds;
     }
 
     /// The answer to one request, or `None` when there is none this time (the node's state is
@@ -476,7 +485,34 @@ impl VizResponder {
         // `fin` a whole chain below the tip, and an unbounded window
         // would then serve everything down to ~0 every cycle.
         let sanity_lo = (bc_tip_height + 1).saturating_sub(4 * BC_PAGE_SIZE);
-        let req_lo_height = ZebBlockHeight(self.bc_ack_height.max(page_lo).min(finalized_lo).max(sanity_lo).min(bc_tip_height) as u32);
+        //
+        // A client known to hold a best chain that is still the best chain up to its tip has
+        // every block below that tip: only what changed must be in the window. That is the
+        // new blocks above its tip and the blocks finalized since its finalized height, so the
+        // window starts at the lower of the two. A tip that left the best chain falls back to
+        // the window down to `fin`, which holds the fork point, as forks root above finality.
+        let mut ack = 0;
+        let mut delta_lo = None;
+        if let Some(holds) = self.client_holds {
+            ack = holds.bc_tip_height;
+            // a client more than a page behind gets the page below the tip, as a new one
+            if let Some(hash) = holds.bc_tip_hash.filter(|_| holds.bc_tip_height >= page_lo) {
+                if let Ok(StateResponse::Depth(Some(_))) = call.state(StateRequest::Depth(ZebBlockHash(hash))).await {
+                    let changed_from = if holds.bc_finalized_tip_height > 0 {
+                        holds.bc_finalized_tip_height.min(holds.bc_tip_height)
+                    } else {
+                        holds.bc_tip_height
+                    };
+                    // finality that lags by more than a page still gets its flags updated,
+                    // within the same bound as below
+                    delta_lo = Some(changed_from.max(sanity_lo).min(bc_tip_height));
+                }
+            }
+        }
+        let req_lo_height = ZebBlockHeight(match delta_lo {
+            Some(lo) => lo,
+            None => ack.max(page_lo).min(finalized_lo).max(sanity_lo).min(bc_tip_height),
+        } as u32);
 
         // Anchored on the same tip hash this response reports, so every block in it
         // belongs to the one chain the GUI is being told about. A tip that flipped in
@@ -679,10 +715,6 @@ impl VizResponder {
         response.finalizer_banks = finalizer_banks.clone();
 
         response.start_bc_height = lo_height.0 as u64; // actual window start, may be below ack
-        // Clamped to the tip: the GUI derives its ack from on-screen block
-        // heights, and a bogus one above the tip would otherwise collapse the
-        // window onto the tip block itself.
-        self.bc_ack_height = self.bc_ack_height.max(request.bc_ack_height).min(bc_tip_height);
 
         let push_bc_block = |response: &mut crosslink_visualizer_link::ResponseFromZebra,
                              height: &ZebBlockHeight,
