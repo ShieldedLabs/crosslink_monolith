@@ -13,7 +13,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 SOURCE = ROOT / "retention.qnt"
 OUTPUT = ROOT / "retention_permissive.qnt"
-SOURCE_SHA256 = "ee3a5f1340e8833a28662fc1596150cef2f2c892411554fe1a8add4d9106018c"
+SOURCE_SHA256 = "97a46172b4182017b2cc23e5330afa0b862ca75e3a607082414e463b3237f102"
 OLD = "(status == yes and valid.contains(v)) or (status == no and not(valid.contains(v)))"
 NEW = "(status == yes and valid.contains(v)) or status == no"
 NOTICE = (

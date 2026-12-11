@@ -70,7 +70,8 @@ All paths below are relative to `tenderlink/`, on baseline `e1ccfcd53`.
   escape must first fence the referenced body/header/generation/next-generation
   image. Do not infer this obligation merely from the tag's type.
 * `core.rs:748–781`, `periodic`: publication checkpoint precedes `Sink::retry`;
-  retries only indeterminate SLOT/PEND and deduplicates their exact shared ref.
+  retries every SLOT/PEND that is not Valid (#521; formerly only
+  indeterminate ones) and deduplicates their exact shared ref.
 * `runtime.rs:588–604,636–675`, `HostWork::schedule`: publication checkpoint
   precedes direct tag creation (`643`) and owned validation-body copies. The
   asynchronous result later calls `validity` with the frozen tag (`726–735`).
@@ -120,8 +121,8 @@ from `e1ccfcd53`; the worktree started at formal-only commit `8e27c651f`.
 | Body-pool induction | **PASS**, initialization + preservation + implication of `safety`; 3 positions, 3 active roles plus one reserved unpublished intent, four symbolic content IDs `{0,1,2,3}`; working and latest committed image. Arbitrarily long executions within the domain. |
 | Certificate-pool induction | **PASS**, same three obligations; 4 positions, 3 roles, four symbolic content IDs; snapshot coherence plus at least one free region when no intent is reserved. Actual certificate allocation has no intent reservation, so that condition always holds. |
 | Callback anti-ABA induction | **PASS**, same three obligations; working/committed images, heights `{0,1}`, up to 4 generation allocations per height, up to 5 total allocation events, three exact-header IDs, three validity states, one arbitrary persistent sampled tag. NoTag is separate from that tag's fields. |
-| Detailed combined model | **PASS sampling only**, 10,000 traces, each up to 150 transitions, requested seed `2811`, two evaluator workers. 3 bodies/4 regions; heights `{0,1}`, rounds `{0,1}`, IDs `{1,2,3}` with `{1,2}` valid, two exact-header salts, up to 4 generations/height and 6 total allocation events. Checks reference/certificate/lock coherence, callback ABA monitor, validity of semantic outputs, and local non-equivocation. |
-| Typechecking and deterministic tests | **PASS**, all four model/test files; **33 tests**: 24 detailed traces and 9 modular/control traces. Reachable PC publication, pending decision, slot reuse, crash, exact alias, old-round DEC, and stale callback rejection prevent a solely-vacuous safety result. |
+| Detailed combined model | **PASS sampling only** (re-run for #521 on 2026-12-11), 10,000 traces, each up to 150 transitions, requested seed `2811`, two evaluator workers. 3 bodies/4 regions; heights `{0,1}`, rounds `{0,1}`, IDs `{1,2,3}` with `{1,2}` valid, two exact-header salts, up to 4 generations/height and 6 total allocation events. Checks reference/certificate/lock coherence, callback ABA monitor, validity of semantic outputs, and local non-equivocation. |
+| Typechecking and deterministic tests | **PASS** (re-run for #521 on 2026-12-11 with the two-answer callback guard; same counts), all four model/test files; **33 tests**: 24 detailed traces and 9 modular/control traces. Reachable PC publication, pending decision, slot reuse, crash, exact alias, old-round DEC, and stale callback rejection prevent a solely-vacuous safety result. |
 | Toy negative controls | **PASS**, expected bad states reached after independently removing intent reservation, generation matching, height matching in a context-free-header abstraction, or callback publication fencing. These are abstract model variants, not real-system reproductions. |
 
 `results/retention-induction.log` contains all three obligation sets (10.4s,

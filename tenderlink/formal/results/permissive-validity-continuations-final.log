@@ -1,16 +1,15 @@
-2026-11-29T15:39:18Z
-Concrete replayed decision + two locks prefix; 200 seeded continuations/config, 100 unfiltered fullStep transitions each, check stutter/assert after every boundary. MaxRound=4. Explicit helper exports share prefix state.
-CONTINUATIONS_TYPECHECK_PASS
+# Re-run for #521 on 2026-12-11T17:13Z
+$ quint test tenderlink/formal/permissive_validity_continuations.qnt --main permissiveContinuationsEqual --match certifiedRandomContinuationTest$ --max-samples 200 --seed 292901 --verbosity 2
 
   permissiveContinuationsEqual
     ok permissiveContinuationsEqual::permissiveValidityContinuationCases::certifiedRandomContinuationTest passed 200 test(s)
 
-  1 passing (47039ms)
+  1 passing (16019ms)
+exit=0
+$ quint test tenderlink/formal/permissive_validity_continuations.qnt --main permissiveContinuationsWeighted --match certifiedRandomContinuationTest$ --max-samples 200 --seed 292902 --verbosity 2
 
   permissiveContinuationsWeighted
     ok permissiveContinuationsWeighted::permissiveValidityContinuationCases::certifiedRandomContinuationTest passed 200 test(s)
 
-  1 passing (45764ms)
-CONTINUATIONS_PASS
-EXIT=0
-2026-11-29T15:41:05Z
+  1 passing (15684ms)
+exit=0

@@ -34,8 +34,12 @@ module retention_permissive_tests {
   run falseInvalidCallbackAdmittedTest = init.then(installSlot(a, unknown, 0))
     .then(checkpoint).then(exportTag(0)).then(callback(tag(a, 1, 1), no, 0))
     .then(check(vol.bodies.get(0).status == no and inductive))
-  run contradictoryCallbackRemainsRejectedTest = falseInvalidCallbackAdmittedTest
-    .then(callback(tag(a, 1, 1), yes, 0)).fail()
+  // #521: a no is not final; asking again may answer yes. Yes stays final.
+  run reaskedCallbackUpgradesNoTest = falseInvalidCallbackAdmittedTest
+    .then(callback(tag(a, 1, 1), yes, 0))
+    .then(check(vol.bodies.get(0).status == yes and inductive))
+  run validCallbackCannotBecomeNoTest = reaskedCallbackUpgradesNoTest
+    .then(callback(tag(a, 1, 1), no, 0)).fail()
   run freshValidAfterNegativeCallbackTest = falseInvalidCallbackAdmittedTest
     .then(freshCopy(1, yes)).then(check(vol.bodies.get(0).status == yes and inductive))
 

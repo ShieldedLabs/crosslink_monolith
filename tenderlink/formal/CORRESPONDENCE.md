@@ -57,6 +57,10 @@ the resulting slices, and the printed hashes make the reviewed inputs explicit.
 | Mixed-round jump choice/ties | 81 weights, four signers each absent or at one of four rounds, four local indices, three current rounds: **607,500** | PASS; excludes self and uses strict distinct-signer witness weight |
 
 Observed log: [`correspondence-guards-retry.log`](results/correspondence-guards-retry.log).
+Re-run for #521 on 2026-12-11 against the two-answer source. The case counts are
+unchanged. The three statuses in the PV and PC tables are now Invalid with
+the install-time check in flight (`asking`, the old Indeterminate row: no
+choice), Invalid (nil now), and Valid.
 The jump guard test intentionally allows more accepted records than an admitted
 frame to stress deduplication; it is a function-level check, not a claim that
 those larger abstract lists can reach `receive_inner`.
@@ -224,13 +228,14 @@ reachable-state invariant; inventing initial descriptors is outside the claim.
   (`595–615`) has the same pending-validity gate.
 - Runtime `HostWork::schedule` calls `push_decided` only at `Step::Decided`
   (`runtime.rs:678–690`). However its public snapshot exposes a pending body,
-  certificate **and validity status** even while Indeterminate
+  certificate **and validity status** even while it is not Valid
   (`1635–1645`); `chain::decision_fat_pointer` is an authenticated certificate
   conversion, explicitly not chain-state validation (`chain.rs:37–49`). External
   consumers must not mistake this availability for host finalization authority.
 - A validity callback must match current height, exact header identity, and body
   generation in a live slot or pending slot (`core.rs:517–551`); nonmatching
-  events return Stale. A determinate callback cannot change its latch. A fresh
+  events return Stale. Since #521 only Valid latches: a callback may change
+  Invalid to Valid, never Valid to Invalid. A fresh
   independently Valid same-ID copy may resolve retained copies (`493–515`),
   which is deliberately different from accepting an old callback.
 - Proposal callback matching is height+round plus current proposer/phase and

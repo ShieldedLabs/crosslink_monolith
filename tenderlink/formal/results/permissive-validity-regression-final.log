@@ -1,10 +1,19 @@
-2026-11-29T15:41:20Z
-THREE_TYPECHECKS_PASS
+# Re-run for #521 (two-answer validity) on 2026-12-11T17:12Z, 0.35.0
+$ quint typecheck tenderlink/formal/permissive_validity.qnt
+exit=0
+$ quint typecheck tenderlink/formal/permissive_validity_tests.qnt
+exit=0
+$ quint typecheck tenderlink/formal/permissive_validity_continuations.qnt
+exit=0
+$ quint test tenderlink/formal/permissive_validity_tests.qnt --main permissiveValidityTests --max-samples 1 --seed 1 --verbosity 2
 
   permissiveValidityTests
     ok permissiveValidityTests::permissiveValidityCases::falseInvalidInitialReceiptVotesNilTest passed 1 test(s)
     ok permissiveValidityTests::permissiveValidityCases::falseInvalidSlotCallbackVotesNilTest passed 1 test(s)
-    ok permissiveValidityTests::permissiveValidityCases::determinateSlotCallbackCannotOverrideTest passed 1 test(s)
+    ok permissiveValidityTests::permissiveValidityCases::reaskedSlotCallbackUpgradesNoTest passed 1 test(s)
+    ok permissiveValidityTests::permissiveValidityCases::nilOnNoThenReaskedValidLocksTest passed 1 test(s)
+    ok permissiveValidityTests::permissiveValidityCases::nilOnNoThenReaskedValidLocksAfterCallbackTest passed 1 test(s)
+    ok permissiveValidityTests::permissiveValidityCases::callbackCannotAnswerUnansweredTest passed 1 test(s)
     ok permissiveValidityTests::permissiveValidityCases::determinateValidSlotCallbackCannotInvalidateTest passed 1 test(s)
     ok permissiveValidityTests::permissiveValidityCases::exactDifferentHeaderUpgradesWithoutAdoptionTest passed 1 test(s)
     ok permissiveValidityTests::permissiveValidityCases::futureHeaderUpgradesWithoutAdoptionTest passed 1 test(s)
@@ -12,7 +21,8 @@ THREE_TYPECHECKS_PASS
     ok permissiveValidityTests::permissiveValidityCases::noCertificateDECIsDisabledTest passed 1 test(s)
     ok permissiveValidityTests::permissiveValidityCases::falseInvalidPendingReceiptBlocksDecisionTest passed 1 test(s)
     ok permissiveValidityTests::permissiveValidityCases::falseInvalidPendingCallbackBlocksDecisionTest passed 1 test(s)
-    ok permissiveValidityTests::permissiveValidityCases::determinatePendingCallbackCannotOverrideTest passed 1 test(s)
+    ok permissiveValidityTests::permissiveValidityCases::noPendingBlocksDecisionUntilReaskedTest passed 1 test(s)
+    ok permissiveValidityTests::permissiveValidityCases::reaskedPendingCallbackThenDecidesTest passed 1 test(s)
     ok permissiveValidityTests::permissiveValidityCases::falseInvalidPendingThenSeparateValidCopyDecidesTest passed 1 test(s)
     ok permissiveValidityTests::permissiveValidityCases::invalidPendingReceiptThenSeparateValidCopyDecidesTest passed 1 test(s)
     ok permissiveValidityTests::permissiveValidityCases::existingPendingDECResolvesSlotWithoutAdoptingHeaderTest passed 1 test(s)
@@ -29,12 +39,17 @@ THREE_TYPECHECKS_PASS
     ok permissiveValidityTests::permissiveValidityCases::exactDECInstallValidCopyResolvesInvalidSlotTest passed 1 test(s)
     ok permissiveValidityTests::permissiveValidityCases::falseInvalidAfterValidCannotDowngradeTest passed 1 test(s)
 
-  26 passing (3848ms)
+  30 passing (1411ms)
+exit=0
+$ quint test tenderlink/formal/permissive_validity_tests.qnt --main permissiveValidityWeightedTests --max-samples 1 --seed 1 --verbosity 2
 
   permissiveValidityWeightedTests
     ok permissiveValidityWeightedTests::permissiveValidityCases::falseInvalidInitialReceiptVotesNilTest passed 1 test(s)
     ok permissiveValidityWeightedTests::permissiveValidityCases::falseInvalidSlotCallbackVotesNilTest passed 1 test(s)
-    ok permissiveValidityWeightedTests::permissiveValidityCases::determinateSlotCallbackCannotOverrideTest passed 1 test(s)
+    ok permissiveValidityWeightedTests::permissiveValidityCases::reaskedSlotCallbackUpgradesNoTest passed 1 test(s)
+    ok permissiveValidityWeightedTests::permissiveValidityCases::nilOnNoThenReaskedValidLocksTest passed 1 test(s)
+    ok permissiveValidityWeightedTests::permissiveValidityCases::nilOnNoThenReaskedValidLocksAfterCallbackTest passed 1 test(s)
+    ok permissiveValidityWeightedTests::permissiveValidityCases::callbackCannotAnswerUnansweredTest passed 1 test(s)
     ok permissiveValidityWeightedTests::permissiveValidityCases::determinateValidSlotCallbackCannotInvalidateTest passed 1 test(s)
     ok permissiveValidityWeightedTests::permissiveValidityCases::exactDifferentHeaderUpgradesWithoutAdoptionTest passed 1 test(s)
     ok permissiveValidityWeightedTests::permissiveValidityCases::futureHeaderUpgradesWithoutAdoptionTest passed 1 test(s)
@@ -42,7 +57,8 @@ THREE_TYPECHECKS_PASS
     ok permissiveValidityWeightedTests::permissiveValidityCases::noCertificateDECIsDisabledTest passed 1 test(s)
     ok permissiveValidityWeightedTests::permissiveValidityCases::falseInvalidPendingReceiptBlocksDecisionTest passed 1 test(s)
     ok permissiveValidityWeightedTests::permissiveValidityCases::falseInvalidPendingCallbackBlocksDecisionTest passed 1 test(s)
-    ok permissiveValidityWeightedTests::permissiveValidityCases::determinatePendingCallbackCannotOverrideTest passed 1 test(s)
+    ok permissiveValidityWeightedTests::permissiveValidityCases::noPendingBlocksDecisionUntilReaskedTest passed 1 test(s)
+    ok permissiveValidityWeightedTests::permissiveValidityCases::reaskedPendingCallbackThenDecidesTest passed 1 test(s)
     ok permissiveValidityWeightedTests::permissiveValidityCases::falseInvalidPendingThenSeparateValidCopyDecidesTest passed 1 test(s)
     ok permissiveValidityWeightedTests::permissiveValidityCases::invalidPendingReceiptThenSeparateValidCopyDecidesTest passed 1 test(s)
     ok permissiveValidityWeightedTests::permissiveValidityCases::existingPendingDECResolvesSlotWithoutAdoptingHeaderTest passed 1 test(s)
@@ -59,7 +75,5 @@ THREE_TYPECHECKS_PASS
     ok permissiveValidityWeightedTests::permissiveValidityCases::exactDECInstallValidCopyResolvesInvalidSlotTest passed 1 test(s)
     ok permissiveValidityWeightedTests::permissiveValidityCases::falseInvalidAfterValidCannotDowngradeTest passed 1 test(s)
 
-  26 passing (4084ms)
-REGRESSION_PASS
-EXIT=0
-2026-11-29T15:41:49Z
+  30 passing (1416ms)
+exit=0

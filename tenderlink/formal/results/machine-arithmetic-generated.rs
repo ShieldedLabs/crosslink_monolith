@@ -110,13 +110,17 @@ pub struct VoteContent {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct PubKeyID([u8; 32]);
+// dev renamed Blake3Hash to TFCHash and wrapped the vote height in BftHeight64.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Blake3Hash([u8; 32]);
+struct TFCHash([u8; 32]);
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BftHeight64(pub u64);
+mod zcash_primitives { pub mod bft { pub use super::super::BftHeight64; } }
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Vote {
     validator_address: PubKeyID,
-    value: Blake3Hash,
-    height: u64,
+    value: TFCHash,
+    height: BftHeight64,
     typ: bool,
     round: i32,
 }
@@ -126,7 +130,7 @@ pub fn to_bytes(&self) -> [u8; 76] {
         let mut buf = [0_u8; 76];
         buf[0..32].copy_from_slice(self.validator_address.0.as_ref());
         buf[32..64].copy_from_slice(&self.value.0);
-        buf[64..72].copy_from_slice(&self.height.to_le_bytes());
+        buf[64..72].copy_from_slice(&self.height.0.to_le_bytes());
 
         let mut merged_round_val: u32 = (self.round & 0x7fff_ffff) as u32;
         if self.typ {
@@ -137,7 +141,7 @@ pub fn to_bytes(&self) -> [u8; 76] {
     }
 pub fn from_bytes(bytes: &[u8; 76]) -> Vote {
         let value_hash_bytes = bytes[32..64].try_into().unwrap();
-        let height = u64::from_le_bytes(bytes[64..72].try_into().unwrap());
+        let height = BftHeight64(u64::from_le_bytes(bytes[64..72].try_into().unwrap()));
 
         let merged_round_val = u32::from_le_bytes(bytes[72..76].try_into().unwrap());
 
@@ -146,7 +150,7 @@ pub fn from_bytes(bytes: &[u8; 76]) -> Vote {
 
         Vote {
             validator_address: PubKeyID(bytes[0..32].try_into().unwrap()),
-            value: Blake3Hash(value_hash_bytes),
+            value: TFCHash(value_hash_bytes),
             height,
             typ,
             round,
@@ -168,8 +172,8 @@ pub(super) fn vote_bytes(config: &Config, content: VoteContent) -> Result<[u8; 7
         .ok_or(Error::Invalid)?;
     Ok(ChainVote {
         validator_address: PubKeyID(member.public_key),
-        value: Blake3Hash(content.id.unwrap_or([0; 32])),
-        height: content.height,
+        value: TFCHash(content.id.unwrap_or([0; 32])),
+        height: zcash_primitives::bft::BftHeight64(content.height),
         typ: content.kind == VoteKind::Precommit,
         round,
     }
@@ -359,8 +363,8 @@ fn round_guard_all_u64() {
 fn chain_codec_roundtrip_all_bits() {
     let r: u32 = kani::any();
     kani::assume(r <= 0x7fff_ffff);
-    let v = Vote { validator_address: PubKeyID(kani::any()), value: Blake3Hash(kani::any()),
-                   height: kani::any(), typ: kani::any(), round: r as i32 };
+    let v = Vote { validator_address: PubKeyID(kani::any()), value: TFCHash(kani::any()),
+                   height: BftHeight64(kani::any()), typ: kani::any(), round: r as i32 };
     assert_eq!(Vote::from_bytes(&v.to_bytes()), v);
 }
 
@@ -372,8 +376,8 @@ fn chain_round_kind_injective() {
     let ka: bool = kani::any();
     let kb: bool = kani::any();
     kani::assume(a <= 0x7fff_ffff && b <= 0x7fff_ffff);
-    let va = Vote { validator_address: PubKeyID([0; 32]), value: Blake3Hash([0; 32]),
-                    height: 0, typ: ka, round: a as i32 };
+    let va = Vote { validator_address: PubKeyID([0; 32]), value: TFCHash([0; 32]),
+                    height: BftHeight64(0), typ: ka, round: a as i32 };
     let vb = Vote { round: b as i32, typ: kb, ..va.clone() };
     assert_eq!(va.to_bytes() == vb.to_bytes(), a == b && ka == kb);
 }
@@ -392,7 +396,7 @@ fn chain_admitted_vote_exact_fields() {
     assert_eq!(result.is_ok(), round <= 0x7fff_ffff && id != Some([0; 32]));
     if let Ok(bytes) = result {
         let decoded = Vote::from_bytes(&bytes);
-        assert_eq!(decoded.height, height);
+        assert_eq!(decoded.height.0, height);
         assert_eq!(decoded.round as u64, round);
         assert_eq!(decoded.typ, is_pc);
         assert_eq!(decoded.value.0, id.unwrap_or([0; 32]));
@@ -510,7 +514,6 @@ mod vote_guard_boundary {
     use super::group_boundary::CertKind;
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub enum Status {
-    Indeterminate,
     Valid,
     Invalid,
 }
@@ -547,6 +550,8 @@ mod vote_guard_boundary {
     struct Engine {
         config: Config, descriptor: Descriptor, header: Header,
         row_weight: u64, me: usize, emitted: Option<VoteContent>,
+        // Volatile install-time host check in flight (#521); any value.
+        asking: [u8; 1],
     }
     impl Engine {
         fn c(&self) -> &Config { &self.config }
@@ -563,8 +568,15 @@ mod vote_guard_boundary {
         fn choice(&self) -> Option<Option<Id>> {
             let choice = self.d().slot.and_then(|s| {
                     let p = self.proposal(s).header.content;
+                    if self.asking[s.index] != 0 {
+                        // The host check this body's install started is in
+                        // flight; its answer casts the vote (validity below).
+                        return None;
+                    }
                     match self.d().statuses[s.index] {
-                        Status::Indeterminate => None,
+                        // "No", whatever the reason: prevote nil at once (lines
+                        // 22/28), as the old engine does. Not final: the body is
+                        // asked again and lines 36/49 use a later Valid.
                         Status::Invalid => Some(None),
                         Status::Valid => {
                             if p.valid_round.is_some() && !self.d().justified {
@@ -636,9 +648,7 @@ mod vote_guard_boundary {
     }
     fn header_round_valid(p: Content) -> bool { p.valid_round.is_none_or(|r| r < p.round) }
     fn status() -> Status {
-        let s: u8 = kani::any();
-        kani::assume(s < 3);
-        match s { 0 => Status::Indeterminate, 1 => Status::Invalid, _ => Status::Valid }
+        if kani::any() { Status::Invalid } else { Status::Valid }
     }
     fn engine() -> Engine {
         let round: u64 = kani::any();
@@ -653,7 +663,7 @@ mod vote_guard_boundary {
                 vc: None, intents: [None; 3],
             },
             header: Header { content: Content { round, valid_round: kani::any(), id: kani::any() } },
-            row_weight: 0, me: 0, emitted: None,
+            row_weight: 0, me: 0, emitted: None, asking: [kani::any()],
         }
     }
 

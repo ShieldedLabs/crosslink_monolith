@@ -1,6 +1,4 @@
-2026-11-29T18:44:53Z
-TYPECHECK retention_permissive.qnt
-TYPECHECK retention_permissive_tests.qnt
-TYPECHECK retention_permissive_continuations.qnt
-PASS all three one-sided-retention Quint files
-2026-11-29T18:45:05Z
+# Re-run for #521 on 2026-12-11T17:18Z, quint 0.35.0
+typecheck retention_permissive.qnt exit=0
+typecheck retention_permissive_tests.qnt exit=0
+typecheck retention_permissive_continuations.qnt exit=0

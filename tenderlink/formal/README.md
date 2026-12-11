@@ -20,6 +20,43 @@ minimal structural premises, operational requirements, and remaining duties.
 line references and source hashes for that baseline. Neither audit demonstrated
 a complete consensus fork or conflicting signatures.
 
+## Two-answer validity — issue #521
+
+D28's validity is now yes/no (`Status::{Valid, Invalid}`). Only Valid is
+final. An Invalid ("no") is asked again on later ticks, and a node holding the
+whole proposal votes on the answer at once. The only wait is the install-time
+host check, a volatile mark (`Engine::asking`) that the answer ends, at most 2
+rho. Old Indeterminate durable records read as Invalid. See
+`../D28-PROOF.md` for the changed validity premises (re-asked STRONG M9c, new
+M9e) and the weakened termination statement without M9e.
+
+Re-run against the changed source on 2026-12-11 (macOS arm64; Quint 0.35.0,
+Lean 4.19.0, Kani 0.68.0). The models and templates that encoded three
+statuses were updated first, and the logs were replaced:
+
+* Correspondence guard slices (`correspondence_check.py`): PASS, same counts.
+* Receive/timeout slices (`rx_timeout_check.py`): PASS. Two counts moved, see
+  RX_TIMEOUT.md.
+* Machine arithmetic: extraction tests and 13/13 Kani harnesses PASS.
+* Permissive validity (Quint): typecheck, 60 deterministic cases, 2x1,000
+  sampled traces and 2x200 continuations PASS.
+* Retention (`retention_run.sh test`, 10,000-trace sampling) and permissive
+  retention: prepare/transform, tests, sampling, continuations and the Lean
+  oracle PASS.
+
+**Not re-run after #521.** Every other result in `results/` was produced
+against the earlier source and models, and its source pins name those older
+hashes. That includes the frozen base model `d28.qnt`, `detail_refinement.qnt`
+and `correspondence.qnt` (which still model the old Invalid latch), the
+retention combined/direct/monitor family (which imports `retention.qnt`, now
+changed), the durability, composition, validity, signing-order, storage-layout,
+adversary and unbounded Lean results, and the static/historical pin
+integration checks. Treat them as evidence about the earlier revision. The
+change only adds callback transitions (no → yes, which 36/49 then use) and a
+bounded hold on one propose-step nil, and safety does not depend on voting for
+values, so none is expected to fail. That expectation is argued, not checked.
+`results/issue-521-SHA256SUMS` pins exactly what was re-run.
+
 ## Host remediation — issue #428
 
 Tracking: [Build and test bounded Tendermint](https://github.com/ShieldedLabs/crosslink_monolith/issues/428).

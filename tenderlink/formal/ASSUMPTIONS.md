@@ -198,8 +198,9 @@ A correct `Valid` verdict must concern the **exact retained canonical body** and
 mean that it satisfies the application rules against the agreed parent/configuration.
 Its validity must remain sound while that verdict is reused. Soundness is enough
 for safety; eventual completion of validation is a progress condition. An `Invalid`
-verdict need not mean objective invalidity: false negatives and indefinite
-`Indeterminate` are allowed. Nonnil PC and decision authorization still require
+verdict need not mean objective invalidity: false negatives are allowed, and
+since #521 an `Invalid` ("no") is not final and is asked again on later ticks,
+so a temporary "not known yet" is an `Invalid`. There is no `Indeterminate`. Nonnil PC and decision authorization still require
 an appropriately bound `Valid` judgment; neither other status is a substitute.
 The older finite `d28.qnt` and `retention.qnt` oracles imposed the stronger
 restriction that `Invalid` also be correct; their historical results retain that

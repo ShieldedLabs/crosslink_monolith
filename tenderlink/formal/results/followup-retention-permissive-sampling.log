@@ -1,5 +1,8 @@
-2026-11-29T18:35:03Z
-Quint sampled one-sided-retention safety; 10000 traces,150 steps,seed292930,2 workers
-[ok] No violation found (154701ms at 65 traces/second).
-Use --seed=0x1825a12 --backend=rust to reproduce.
-2026-11-29T18:37:41Z
+# Re-run for #521 on 2026-12-11T17:18Z, quint 0.35.0
+[ok] No violation found (46749ms at 214 traces/second).
+Use --seed=0x18156a7 --backend=rust to reproduce.
+
+real	0m47.396s
+user	0m47.931s
+sys	0m0.230s
+exit=0

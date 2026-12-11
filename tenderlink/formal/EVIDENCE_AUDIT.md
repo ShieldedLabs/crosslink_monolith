@@ -53,7 +53,8 @@ provide an operational reproduction.
 The public `Engine::receive(frame, status, sink)` calls the full admission path
 (`src/d28/core.rs:165–172,194–248`). `status` is a trusted host judgment, not a
 signed property or a field decoded from the wire. The ordinary runtime passes
-`Status::Indeterminate` (`src/d28/runtime/payload.rs:604–606`). A direct library
+no status (`None`, #521; `src/d28/runtime/payload.rs`): the body is stored
+`Invalid` and its install-time host check marked in flight. A direct library
 caller that supplies `Valid` assumes the host-validity responsibility.
 
 Wire decoding is structural only. Its first pass bounds group count, per-group
@@ -101,7 +102,7 @@ Construction checks size and configured body hash, stores config/height/ID, and
 exposes only immutable bytes (`src/d28/checked_body.rs:25–59`). Runtime's private
 `VerifiedBody` additionally checks canonical chain encoding
 (`runtime/payload.rs:15–29`). `receive_checked_body` substitutes the token's
-allocation for the frame's separate body slice and forces `Indeterminate`
+allocation for the frame's separate body slice and passes no status (#521)
 (`core.rs:173–192`). Receive still verifies the proposal header, current height,
 and token's config/height/ID match, then validates all evidence groups
 (`:230–248`). The token is neither serialized nor used in recovery, where body
@@ -257,9 +258,10 @@ finalization. Correct-certificate agreement comes from authentic history and the
 kernel, not from comparing a newly arrived certificate's value with local PEND.
 
 Callbacks require current height, exact header identity, and matching body
-acquisition generation in live SLOT/PEND; a determinate callback cannot flip its
-latch (`core.rs:517–551`). A **fresh independently evaluated body copy** may
-resolve a same-ID retained Invalid/Indeterminate copy to Valid (`:493–515`).
+acquisition generation in live SLOT/PEND; since #521 only a Valid latch is
+final, and a re-asked callback may turn Invalid into Valid (`validity_inner`). A
+**fresh independently evaluated body copy** may resolve a same-ID retained
+Invalid copy to Valid (`resolve_id`).
 Those are deliberately distinct authorization paths.
 
 ## 5. Exact model coverage and undercoverage
@@ -315,7 +317,7 @@ header cannot replace the current slot can nevertheless validate that slot.
 leaves the current slot status unchanged. `receiveDecision:242–248` likewise
 omits same-ID current-slot resolution. A later abstract `validate` action can
 imitate some effects, but this is not an established source-level simulation of
-the same call, especially for a previously determinate Invalid latch. The generic
+the same call. (Since #521 an Invalid is no longer a latch.) The generic
 retention model is separate evidence, not a fix to this action relation.
 
 The coordinator is handling a **new** permissive-oracle wrapper/test artifact.

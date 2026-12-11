@@ -14,8 +14,9 @@ It changes one verdict expression and the module/import names. The six Python
 transform tests include an exact inverse and fail-closed source-drift checks.
 The existing `yes` guards on VC, locks and decisions remain. A fresh `Valid`
 copy can resolve same-ID retained bodies without replacing their exact headers;
-a fresh `Invalid` never propagates. A determinate callback latch still rejects
-a contradictory callback. A later separately evaluated fresh `Valid` copy may
+a fresh `Invalid` never propagates. Since #521 only a `Valid` callback latch
+rejects a contradictory callback (`yes` -> `no`); a re-asked `no` may become
+`yes`, and no callback answers `unknown`. A later separately evaluated fresh `Valid` copy may
 repair a false negative. Soundness of that `Valid`, exact identity binding and
 the agreed parent/configuration remain required.
 
@@ -28,11 +29,18 @@ not proposed implementation storage.
 
 ## Completed checks
 
+Re-run for #521 on 2026-12-11 (Quint 0.35.0, Lean 4.19.0): the callback guard in
+`retention.qnt`, and so in the generated model, now lets a `no` be asked again
+and become `yes`; `yes` stays final and no callback answers `unknown`. The
+prepare/transform tests, typecheck, deterministic tests, 10,000-trace sampling,
+1,000 continuations and the Lean oracle (whose latch lemma now states the
+two-answer latch) all passed again, and their logs were replaced.
+
 | Check | Observed result and scope |
 |---|---|
 | Exact transform | Six Python tests pass; generated output reverses to the original bytes after undoing only the named edits. |
 | Quint typecheck | All three new model/test files pass with Quint 0.35.0. |
-| Deterministic Quint witnesses | **25 pass**: 22 one-sided cases and three controls confirming that the original model really excludes the added false-negative behaviors. Includes reachable lock/PC and decision publication, old-round pending evidence, crash, callback fencing/generation/height, same-ID repair, exact aliases, and body-pool exhaustion. |
+| Deterministic Quint witnesses | **26 pass** after #521 (25 before): 23 one-sided cases and three controls confirming that the original model really excludes the added false-negative behaviors. Includes reachable lock/PC and decision publication, old-round pending evidence, crash, callback fencing/generation/height, same-ID repair, exact aliases, and body-pool exhaustion. |
 | Unconditioned sampling | **10,000 traces**, up to 150 transitions, requested seed 292930, two workers; `safety` has no violation. Model instance: heights 0–1, rounds 0–1, four generations/height, six total acquisitions, values 1–3 with 1–2 valid, two header salts. The log does not count decisions; do not infer decision coverage from it. |
 | Prefix continuations | **1,000 samples**, two runs of 500 with requested seed 292931 and 100 random transitions each. One prefix actually repairs, decides and publishes before sampling; the other actually admits a false-negative callback. Every subsequent transition is followed by an `inductive` assertion, never filtered by it. These use rounds 0–2, six generations/height and eight total acquisitions; the other domains are unchanged. |
 | Lean oracle algebra | **15 theorem/witness statements pass** with Lean 4.19.0, `--trust=0`, `import Std` only. Printed closures use at most `propext` and `Quot.sound`; no `sorry`, custom axiom or native-decision oracle. |

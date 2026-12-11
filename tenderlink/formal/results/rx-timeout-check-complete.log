@@ -1,46 +1,47 @@
-source tenderlink/src/d28.rs sha256=6f4327316b86f5080aa06d1d97b037a99550f527995abb8b834f632145cc276c
-source tenderlink/src/d28/core.rs sha256=74ff512da6e706038f0edf568d6db76523612d4e50ea21e772f7fd68f1cd75e8
-slice VOTES_ENUM tenderlink/src/d28.rs:429-432 sha256=9b3572c23c0d886b69d8eb8de89499760f92b04210b6344cd1cdb3fe60f8b533
-slice VOTES_IMPL tenderlink/src/d28.rs:433-456 sha256=2f1a0617f50116cfed02c136180f851f9e68bba1b51d0f225e09bfc1c1fb3080
+source tenderlink/src/d28.rs sha256=139e7245a1bb65b7ad8a7e1220dea1f2856767e7f77980c3b52e7730ff1261d1
+source tenderlink/src/d28/core.rs sha256=b94840c3fcd70034ebc14eaab17cf79592703c766497e3e793f666dd28a78de1
+slice VOTES_ENUM tenderlink/src/d28.rs:434-437 sha256=9b3572c23c0d886b69d8eb8de89499760f92b04210b6344cd1cdb3fe60f8b533
+slice VOTES_IMPL tenderlink/src/d28.rs:438-461 sha256=2f1a0617f50116cfed02c136180f851f9e68bba1b51d0f225e09bfc1c1fb3080
 slice QUORUM tenderlink/src/d28.rs:223-225 sha256=7726aae156aad7e1fe944604ad20e939d2e768d8aa9f758d9468d866939d6c68
-slice GROUP_VALID tenderlink/src/d28/core.rs:9-48 sha256=579afb103b7cb2cec74b57f9bb1790bfae7e963a876e4b1afab5006929c04ce7
-slice ACCEPTED_VOTE tenderlink/src/d28/core.rs:49-61 sha256=32de2045181de1897cffb11bdd5d6feb0e7588625a23e57c1f5c56f6b3a62387
-slice CLEAR_RX tenderlink/src/d28/core.rs:65-71 sha256=ebdd84c78d9b4398cd03385627c0c635df0c507a040a5c5f60f5b80642f4588b
-slice INDEX_FRAME tenderlink/src/d28/core.rs:74-101 sha256=8354d21f778d1ea328b1df98f754b873d5737dcd97611fc3404fd34008793d29
-slice RX_WEIGHT tenderlink/src/d28/core.rs:107-138 sha256=3f7e454b5d18e3834f2820ffd1984feae1fe8355749842f274be556d80baa9a1
-slice INDEX_TIMEOUT tenderlink/src/d28/core.rs:141-154 sha256=1625257447cc9bc33cd5d0ed36f54e0ceed5bb4616a5b4ebec3847f49dc42876
-slice TIMEOUT_VOTE tenderlink/src/d28/core.rs:155-158 sha256=7a344a225c945faee840a09e0a0fe20b559b11b4d6bd1b056ba7296eb9a1afcf
-slice TIMEOUT_WEIGHT tenderlink/src/d28/core.rs:159-164 sha256=0207d8cf17599818c1e9c440c73f33bdf9027b18dfeb5734e8e81996a53612ba
-slice ROW_MERGE tenderlink/src/d28/core.rs:280-307 sha256=e56c95ecc7c01a8c717e770236565b55771f9fa68bec9e30a2151690a79678f1
-slice POST_TIMEOUT tenderlink/src/d28/core.rs:367-386 sha256=f6020736ae36cd23660b448e170eeafe202645e663e3cf5eddd0630b730deeb4
-slice DRIVE tenderlink/src/d28/core.rs:580-747 sha256=f6a1fb7c05b42d2beba6e801e3fa6e3e571c399cc2c92121033e26c619801fc6
-slice START tenderlink/src/d28.rs:1409-1456 sha256=285c711c1d374280eba99c3f69a14488d0d612fd24f7d207498cde730df8d8dd
-slice ARM tenderlink/src/d28/core.rs:553-566 sha256=91e51ce67295d545e16ebe9855b0b57bbd60b615a1389cf200d704124194a5ce
-slice EXPIRED tenderlink/src/d28/core.rs:567-569 sha256=7267cc8c5ede678174399fd5e911cb9d393a548279d3b87ef92953bf9a6eb480
+slice GROUP_VALID tenderlink/src/d28/core.rs:15-54 sha256=579afb103b7cb2cec74b57f9bb1790bfae7e963a876e4b1afab5006929c04ce7
+slice ACCEPTED_VOTE tenderlink/src/d28/core.rs:55-67 sha256=32de2045181de1897cffb11bdd5d6feb0e7588625a23e57c1f5c56f6b3a62387
+slice CLEAR_RX tenderlink/src/d28/core.rs:71-77 sha256=ebdd84c78d9b4398cd03385627c0c635df0c507a040a5c5f60f5b80642f4588b
+slice INDEX_FRAME tenderlink/src/d28/core.rs:80-107 sha256=8354d21f778d1ea328b1df98f754b873d5737dcd97611fc3404fd34008793d29
+slice RX_WEIGHT tenderlink/src/d28/core.rs:113-144 sha256=3f7e454b5d18e3834f2820ffd1984feae1fe8355749842f274be556d80baa9a1
+slice INDEX_TIMEOUT tenderlink/src/d28/core.rs:147-160 sha256=1625257447cc9bc33cd5d0ed36f54e0ceed5bb4616a5b4ebec3847f49dc42876
+slice TIMEOUT_VOTE tenderlink/src/d28/core.rs:161-164 sha256=7a344a225c945faee840a09e0a0fe20b559b11b4d6bd1b056ba7296eb9a1afcf
+slice TIMEOUT_WEIGHT tenderlink/src/d28/core.rs:165-170 sha256=0207d8cf17599818c1e9c440c73f33bdf9027b18dfeb5734e8e81996a53612ba
+slice ROW_MERGE tenderlink/src/d28/core.rs:288-315 sha256=e56c95ecc7c01a8c717e770236565b55771f9fa68bec9e30a2151690a79678f1
+slice POST_TIMEOUT tenderlink/src/d28/core.rs:373-392 sha256=f6020736ae36cd23660b448e170eeafe202645e663e3cf5eddd0630b730deeb4
+slice DRIVE tenderlink/src/d28/core.rs:598-776 sha256=799ffa047b88def68ac9b5446621357f4462f7eeb28dc0d5bf5eeb512c200395
+slice START tenderlink/src/d28.rs:1424-1471 sha256=285c711c1d374280eba99c3f69a14488d0d612fd24f7d207498cde730df8d8dd
+slice ARM tenderlink/src/d28/core.rs:571-584 sha256=91e51ce67295d545e16ebe9855b0b57bbd60b615a1389cf200d704124194a5ce
+slice EXPIRED tenderlink/src/d28/core.rs:585-587 sha256=7267cc8c5ede678174399fd5e911cb9d393a548279d3b87ef92953bf9a6eb480
 slice AT tenderlink/src/d28.rs:60-68 sha256=9df2e47db65949d74340121a16ac53dd8f2407f02e8f717d8556430f057bb4b9
-slice ROW_WEIGHT tenderlink/src/d28.rs:1151-1162 sha256=3ad5637e361bd2afbe0a0962eab177f18805e60ad8c1365fa2a31cab20f77f08
-slice INSERT_OWN tenderlink/src/d28.rs:1163-1172 sha256=20fcf0b204f8dbf762eda4476c01da77b873d0713057367b0116e96efd368af8
-slice VOTE tenderlink/src/d28.rs:1204-1243 sha256=f4826a2b0ca0ee9812ed39b5c5d92582691e264197595f8ee968012c1f4af984
-slice CLEAR_VOLATILE tenderlink/src/d28.rs:1101-1107 sha256=492b3787578976e84ef11a6b563e32df691d0f25c9f84f6243fd4fd110b1334c
-rustc 1.94.0 (4a4ef493e 2026-03-02)
+slice ROW_WEIGHT tenderlink/src/d28.rs:1166-1177 sha256=3ad5637e361bd2afbe0a0962eab177f18805e60ad8c1365fa2a31cab20f77f08
+slice INSERT_OWN tenderlink/src/d28.rs:1178-1187 sha256=20fcf0b204f8dbf762eda4476c01da77b873d0713057367b0116e96efd368af8
+slice VOTE tenderlink/src/d28.rs:1219-1258 sha256=f4826a2b0ca0ee9812ed39b5c5d92582691e264197595f8ee968012c1f4af984
+slice CLEAR_VOLATILE tenderlink/src/d28.rs:1115-1122 sha256=2927d3d6f265b692f87099d6f384b44e3b9defbd0f67d5ab895f02964110671e
+rustc 1.94.0-nightly (f52090008 2025-12-10)
 warning: unnecessary parentheses around block return value
-   --> /var/tmp/d28-correspondence-20261129/tenderlink/formal/rx-timeout-build-qdm6gs5k/check.rs:572:33
+   --> /Users/sam/crosslink_wt_bfold/tenderlink/formal/rx-timeout-build-c7i09opb/check.rs:582:33
     |
-572 | ...                   (self.d().locked_round.is_none_or(|lr| lr <= vr)
+582 | ...                   (self.d().locked_round.is_none_or(|lr| lr <= vr)
     |                       ^
-573 | ...                       || self.d().locked_id == Some(p.id))
+583 | ...                       || self.d().locked_id == Some(p.id))
     |                                                              ^
     |
     = note: `#[warn(unused_parens)]` (part of `#[warn(unused)]`) on by default
 help: remove these parentheses
     |
-572 ~                                 self.d().locked_round.is_none_or(|lr| lr <= vr)
-573 ~                                     || self.d().locked_id == Some(p.id) 
+582 ~                                 self.d().locked_round.is_none_or(|lr| lr <= vr)
+583 ~                                     || self.d().locked_id == Some(p.id) 
     |
 
 warning: 1 warning emitted
 
 merge_coverage_cases=559872 merge_drive_post_timeout_compositions=1679616 PASS
 duration_boundary_cases=343 PASS
-drive_cases=1916928 round_advanced_nonterminal=224820 expired_nonterminal_exits=211317 recursive_supply_calls=50273 PASS
+drive_cases=1916928 round_advanced_nonterminal=223104 expired_nonterminal_exits=211503 recursive_supply_calls=50273 PASS
 missing_OWN_occupancy_negative_control=PASS (unreachable fixture, not a source witness)
+exit=0

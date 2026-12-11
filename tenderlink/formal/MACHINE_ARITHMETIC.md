@@ -91,6 +91,11 @@ premises, never as replacements for the checked production operations.
 ## Exact domains and results
 
 **PASS: 13/13 harnesses, zero failures**, in the final coherent 109-second run.
+Re-run for #521 on 2026-12-11 (macOS arm64, Kani 0.68.0, 45 s): 13/13, zero
+failures, against the two-answer source. `Status` is Valid/Invalid and the
+PV-choice harness takes an arbitrary `asking` value. The harness shim also
+follows dev's `TFCHash`/`BftHeight64` vote types, which had already stopped
+the previous generated file from compiling.
 The retained final Kani log is `results/machine-arithmetic-proofs.log`; the four
 extraction-integrity tests also pass. These are source-slice proofs with exactly
 the finite structural bounds and interface premises below, not whole-node safety.

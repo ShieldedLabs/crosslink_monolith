@@ -1,16 +1,16 @@
 Source-extracted Rust guard conformance (not whole-engine refinement)
-source tenderlink/src/d28.rs sha256=6f4327316b86f5080aa06d1d97b037a99550f527995abb8b834f632145cc276c
-source tenderlink/src/d28/core.rs sha256=74ff512da6e706038f0edf568d6db76523612d4e50ea21e772f7fd68f1cd75e8
+source tenderlink/src/d28.rs sha256=139e7245a1bb65b7ad8a7e1220dea1f2856767e7f77980c3b52e7730ff1261d1
+source tenderlink/src/d28/core.rs sha256=b94840c3fcd70034ebc14eaab17cf79592703c766497e3e793f666dd28a78de1
 slice QUORUM tenderlink/src/d28.rs:223-225 sha256=7726aae156aad7e1fe944604ad20e939d2e768d8aa9f758d9468d866939d6c68
 slice WITNESS tenderlink/src/d28.rs:226-228 sha256=3ff17bd356d96fc8f59314a40a5f3343d1036d0c0d4a7cc35480fe085ad8b2ac
 slice HEADER_ROUND tenderlink/src/d28.rs:392-392 sha256=e392e51c7386eeb466c5717bab577a87a4bb181282d23737609b289065eeb64a
-slice OWN_PROTECTED tenderlink/src/d28/core.rs:289-289 sha256=bfcaa0a9fc46a40491c8fc120eb926e344ffc828cec226211606c5b6f4c5c4e3
-slice ROW_INELIGIBLE tenderlink/src/d28/core.rs:285-285 sha256=894082e1d5d9f1ceb7fec93730f99606ba79948593dcaf309fde38d9f38fefa6
-slice POLKA_BRANCH tenderlink/src/d28/core.rs:672-716 sha256=378205bb20fc8ee94d00d9182aa8657065ae46b78889d31f001d1921d5b61000
-slice GROUP_VALID tenderlink/src/d28/core.rs:9-48 sha256=579afb103b7cb2cec74b57f9bb1790bfae7e963a876e4b1afab5006929c04ce7
-slice JUMP tenderlink/src/d28/core.rs:405-454 sha256=47a626adcc042eb973cdc567e437ab7d796d8d0eccf57a3d921d9cd4bbcf9b2c
-slice PV_CHOICE tenderlink/src/d28/core.rs:644-663 sha256=0a30c9245cdb8f8c68807eedd51a60992f29020eac756965516f4e059cf02605
-rustc 1.94.0 (4a4ef493e 2026-03-02)
+slice OWN_PROTECTED tenderlink/src/d28/core.rs:297-297 sha256=bfcaa0a9fc46a40491c8fc120eb926e344ffc828cec226211606c5b6f4c5c4e3
+slice ROW_INELIGIBLE tenderlink/src/d28/core.rs:293-293 sha256=894082e1d5d9f1ceb7fec93730f99606ba79948593dcaf309fde38d9f38fefa6
+slice POLKA_BRANCH tenderlink/src/d28/core.rs:701-745 sha256=378205bb20fc8ee94d00d9182aa8657065ae46b78889d31f001d1921d5b61000
+slice GROUP_VALID tenderlink/src/d28/core.rs:15-54 sha256=579afb103b7cb2cec74b57f9bb1790bfae7e963a876e4b1afab5006929c04ce7
+slice JUMP tenderlink/src/d28/core.rs:411-460 sha256=47a626adcc042eb973cdc567e437ab7d796d8d0eccf57a3d921d9cd4bbcf9b2c
+slice PV_CHOICE tenderlink/src/d28/core.rs:662-688 sha256=ad12d5a780e7d614f1c7dfea7522b5de221edf02360d32ef673621137e4ba0f1
+rustc 1.94.0-nightly (f52090008 2025-12-10)
 threshold_cases=2215
 prevote_cases=64512 admitted_nonnil=1824 missing_provenance_negative_controls=732
 precommit_cases=77760 nonnil_transitions=339 late_vc_without_relock=339
@@ -18,3 +18,4 @@ group_cases=1049760
 row_guard_cases=288
 jump_cases=607500
 PASS: extracted Rust guard tables; shim assumptions remain explicit
+exit=0

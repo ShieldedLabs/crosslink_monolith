@@ -33,6 +33,8 @@ mod vote_guard_boundary {
     struct Engine {
         config: Config, descriptor: Descriptor, header: Header,
         row_weight: u64, me: usize, emitted: Option<VoteContent>,
+        // Volatile install-time host check in flight (#521); any value.
+        asking: [u8; 1],
     }
     impl Engine {
         fn c(&self) -> &Config { &self.config }
@@ -60,9 +62,7 @@ mod vote_guard_boundary {
     }
     fn header_round_valid(p: Content) -> bool { /* EXTRACT:HEADER_ROUND */ }
     fn status() -> Status {
-        let s: u8 = kani::any();
-        kani::assume(s < 3);
-        match s { 0 => Status::Indeterminate, 1 => Status::Invalid, _ => Status::Valid }
+        if kani::any() { Status::Invalid } else { Status::Valid }
     }
     fn engine() -> Engine {
         let round: u64 = kani::any();
@@ -77,7 +77,7 @@ mod vote_guard_boundary {
                 vc: None, intents: [None; 3],
             },
             header: Header { content: Content { round, valid_round: kani::any(), id: kani::any() } },
-            row_weight: 0, me: 0, emitted: None,
+            row_weight: 0, me: 0, emitted: None, asking: [kani::any()],
         }
     }
 

@@ -197,7 +197,8 @@ module retention_permissive {
       tags.contains(t), Set(0, 2).contains(role), callbackMatches(vol, s, t),
       not(present(vol.intent)), verdict(t.hdr.v, status),
       val b = vol.bodies.get(s.i)
-      b.status == unknown or b.status == status,
+      // #521: an answer is yes or no; only yes latches, a no may become yes.
+      status != unknown, b.status != yes or status == yes,
       vol' = resolve({ ...vol, bodies: vol.bodies.set(s.i, { ...b, status: status }) }, s.hdr.v, status),
       callbackOK' = (callbackOK and (vol.h == t.h and s.birth == t.birth and s.hdr == t.hdr)),
       dur' = dur, birth' = birth, tags' = tags, outputs' = outputs,

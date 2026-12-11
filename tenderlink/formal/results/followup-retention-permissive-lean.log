@@ -1,9 +1,10 @@
+# Re-run for #521 on 2026-12-11T17:18Z: lean --trust=0 retention_permissive_oracle.lean, Lean (version 4.19.0, arm64-apple-darwin23.6.0, commit 6caaee842e94, Release)
 'RetentionPermissiveOracle.erase_valid_iff' depends on axioms: [propext]
 'RetentionPermissiveOracle.erase_idempotent' does not depend on any axioms
 'RetentionPermissiveOracle.erasure_satisfies_strong_oracle' depends on axioms: [propext]
 'RetentionPermissiveOracle.two_sided_is_included' does not depend on any axioms
 'RetentionPermissiveOracle.strong_verdict_unchanged' depends on axioms: [propext]
-'RetentionPermissiveOracle.callback_guard_preserved' does not depend on any axioms
+'RetentionPermissiveOracle.callback_guard_preserved' depends on axioms: [propext]
 'RetentionPermissiveOracle.eraseBody_identity' does not depend on any axioms
 'RetentionPermissiveOracle.body_valid_guard_preserved' depends on axioms: [propext]
 'RetentionPermissiveOracle.callback_update_commutes' does not depend on any axioms
@@ -13,3 +14,4 @@
 'RetentionPermissiveOracle.false_negative_is_genuinely_added' depends on axioms: [propext]
 'RetentionPermissiveOracle.invalid_body_cannot_get_valid' depends on axioms: [propext]
 'RetentionPermissiveOracle.repaired_valid_is_not_erased' does not depend on any axioms
+exit=0

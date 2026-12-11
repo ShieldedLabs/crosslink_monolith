@@ -4,6 +4,7 @@ test_missing_and_duplicate_markers_rejected (__main__.ExtractionIntegrity.test_m
 test_nested_brace_block (__main__.ExtractionIntegrity.test_nested_brace_block) ... ok
 
 ----------------------------------------------------------------------
-Ran 4 tests in 0.011s
+Ran 4 tests in 0.008s
 
 OK
+exit=0

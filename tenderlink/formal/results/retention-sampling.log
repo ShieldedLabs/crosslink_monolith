@@ -1,4 +1,8 @@
-[ok] No violation found (125284ms at 80 traces/second).
-Use --seed=0x19b16f7 --backend=rust to reproduce.
+# Re-run for #521 on 2026-12-11T17:18Z, quint 0.35.0
+[ok] No violation found (54006ms at 185 traces/second).
+Use --seed=0x19b0b57 --backend=rust to reproduce.
 
-EXIT=0
+real	0m54.657s
+user	0m55.165s
+sys	0m0.247s
+exit=0

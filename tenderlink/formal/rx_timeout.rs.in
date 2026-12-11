@@ -49,7 +49,7 @@ impl Timeouts { @AT@ }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Step { PreRound, Propose, Prevote, Precommit, Decided }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Status { Indeterminate, Invalid, Valid }
+enum Status { Invalid, Valid }
 #[derive(Clone, Copy)]
 struct Timer { active: bool, remaining: u64, height: u64, round: Round }
 impl Timer { fn off(height: u64, round: Round) -> Self { Self { active: false, remaining: 0, height, round } } }
@@ -84,6 +84,8 @@ struct Engine {
     pv: Vec<Option<Vote>>, pc: Vec<Option<Vote>>, own: [Option<Vote>; 3],
     rx_positions: Vec<(usize, usize)>, rx_weights: Vec<u64>, selected: Vec<Option<usize>>,
     outer_ok: bool, group_ok: Vec<bool>, replied: Vec<bool>, acquiring: bool,
+    // Volatile install-time host check in flight (#521); see `Engine::asking`.
+    asking: [u8; 3],
     proposals: [Proposal; 3], rx_timeout_stages: usize, supplies: usize,
 }
 impl Engine {
@@ -159,12 +161,12 @@ fn engine(weights: [u64; 4], r: Round) -> Engine {
         config: Config { total: weights.iter().sum(), members: weights.into_iter().map(|weight| Member { weight }).collect(),
             timeouts: Timeouts { propose: 0, prevote: 0, precommit: 0, inc_propose: 3, inc_prevote: 1, inc_precommit: 2 }, proposer: 0 },
         descriptor: Descriptor { height: 7, round: r, step: Step::Propose, timers: [Timer::off(7, r); 4], height_remaining: 0,
-            slot: None, statuses: [Status::Indeterminate; 3], pending: None, vc: None,
+            slot: None, statuses: [Status::Invalid; 3], pending: None, vc: None,
             locked_round: None, locked_id: None, valid_round: None, justified: false,
             intents: [None; 3], proposal_intent: None, proposal_published: false, entry: None },
         me: 0, pv: vec![None; 4], pc: vec![None; 4], own: [None; 3],
         rx_positions: Vec::new(), rx_weights: Vec::new(), selected: vec![None; 4], outer_ok: false, group_ok: vec![false; 5],
-        replied: vec![false; 4], acquiring: false,
+        replied: vec![false; 4], acquiring: false, asking: [0; 3],
         proposals: [Proposal { header: Header { content: ProposalContent { id: 1, valid_round: None } } }; 3],
         rx_timeout_stages: 0, supplies: 0,
     }
@@ -239,7 +241,9 @@ fn check_drive() -> (usize, usize, usize, usize) {
                 }
                 if slot != 0 {
                     e.descriptor.slot = Some(SlotRef { index: 0 });
-                    e.descriptor.statuses[0] = match slot % 3 { 0 => Status::Indeterminate, 1 => Status::Invalid, _ => Status::Valid };
+                    // #521: the old Indeterminate case is a stored Invalid with its check in flight.
+                    e.descriptor.statuses[0] = match slot % 3 { 0 | 1 => Status::Invalid, _ => Status::Valid };
+                    if slot % 3 == 0 { e.asking[0] = 2; }
                     if slot >= 4 { e.proposals[0].header.content.valid_round = r.checked_sub(1); e.descriptor.justified = slot % 2 == 0; }
                     if slot == 7 { e.descriptor.vc = Some(Certified { proposal: SlotRef { index: 0 }, certificate: CertKind::Polka { round: r.saturating_sub(1), id: 1 } }); e.descriptor.valid_round = r.checked_sub(1); }
                 }

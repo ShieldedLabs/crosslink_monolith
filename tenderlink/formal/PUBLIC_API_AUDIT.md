@@ -87,7 +87,7 @@ It does not imply a successful physical commit; that is the backend contract.
 
 Runtime-only `receive_checked_body` (C:176–193) routes through exactly the same
 receive wrapper/finish. Its immutable hash token does not grant header,
-certificate or validity authority; it supplies Indeterminate status and replaces
+certificate or validity authority; it supplies no status (#521: stored Invalid, check in flight) and replaces
 the separate body slice. Runtime-only `elapse_coalesced` (C:796–799) finish-wraps
 its checked inner path (801); it additionally requires Guided emission (802–804).
 `drive` is `pub(super)` but the complete caller inventory below, including runtime
@@ -207,7 +207,7 @@ mean every such error rolls back every earlier successful write/output in a
 compound operation, nor that retrying guarantees progress.
 
 * Incoming shape/header/body/DEC rejection returns Invalid (C:223–267);
-  opposite determinate validity is Invalid (541–542); oversized local candidate
+  Valid -> Invalid validity is Invalid (`validity_inner`; since #521 Invalid -> Valid is accepted); oversized local candidate
   is Invalid (D:1512–1513); callback mismatch is Stale (C:530–539;
   D:1506–1507). These need not poison a healthy engine.
 * Primitive signer Invalid is not classified terminal. Actual crosslink signer

@@ -38,7 +38,7 @@ impl Config {
     @WITNESS@
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Status { Indeterminate, Invalid, Valid }
+enum Status { Invalid, Valid }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Step { PreRound, Propose, Prevote, Precommit, Decided }
 #[derive(Clone, Copy)]
@@ -67,6 +67,8 @@ struct Engine {
     config: Config, descriptor: Descriptor, header: Header, me: usize,
     pv: Vec<Option<Vote>>, own: [Option<Vote>; 3], selected: Vec<Option<usize>>,
     rx_positions: Vec<usize>, emitted: Vec<VoteContent>, staged: Vec<Vote>,
+    // Volatile install-time host check in flight (#521); see `Engine::asking`.
+    asking: [u8; 1],
 }
 impl Engine {
     fn c(&self) -> &Config { &self.config }
@@ -125,6 +127,7 @@ fn engine(weights: &[u64], me: usize, round: Round) -> Engine {
             statuses: [Status::Valid], justified: false, locked_round: None, locked_id: None,
             valid_round: None, vc: None, intents: [None; 3] },
         header: Header { content: ProposalContent { round, valid_round: None, id: 1 } },
+        asking: [0],
         me, pv: vec![None; weights.len()], own: [None; 3], selected: vec![None; weights.len()],
         rx_positions: Vec::new(), emitted: Vec::new(), staged: Vec::new(),
     }
@@ -161,13 +164,14 @@ fn check_prevotes() -> (usize, usize, usize) {
     let mut provenance_required = 0;
     for round in 0..=3u64 { for lock in -1..=round as i64 { for lock_id in 1..=2 {
         for id in 1..=2 { for vr in -1..=4 { for justified in [false, true] {
-            for status in [Status::Indeterminate, Status::Invalid, Status::Valid] {
+            for (status, asking) in [(Status::Invalid, 2u8), (Status::Invalid, 0), (Status::Valid, 0)] {
                 for present in [false, true] { for evidence_mask in 0..16u64 {
                     let mut e = engine(&[1; 4], 0, round);
                     e.descriptor.locked_round = (lock >= 0).then_some(lock as u64);
                     e.descriptor.locked_id = (lock >= 0).then_some(lock_id);
                     e.descriptor.justified = justified;
                     e.descriptor.statuses = [status];
+                    e.asking = [asking];
                     e.descriptor.slot = present.then_some(SlotRef { index: 0 });
                     e.header.content.id = id;
                     e.header.content.valid_round = (vr >= 0).then_some(vr as u64);
@@ -184,7 +188,7 @@ fn check_prevotes() -> (usize, usize, usize) {
                     }
                     // Independent truth table for ready/choice. Older vr is
                     // intentionally NOT rechecked in choice; Header::verify owns it.
-                    let expected = if !present || status == Status::Indeterminate ||
+                    let expected = if !present || asking != 0 ||
                         (status == Status::Valid && vr >= 0 && !justified) { None }
                     else if status == Status::Invalid { Some(None) }
                     else { Some((lock < 0 || lock_id == id || (vr >= 0 && lock <= vr)).then_some(id)) };
@@ -202,12 +206,13 @@ fn check_precommits() -> (usize, usize, usize) {
     let mut nonnil = 0;
     let mut late = 0;
     for code in 0..81 { for mask in 0..16 { for step in [Step::PreRound, Step::Propose, Step::Prevote, Step::Precommit, Step::Decided] {
-        for status in [Status::Indeterminate, Status::Invalid, Status::Valid] {
+        for (status, asking) in [(Status::Invalid, 2u8), (Status::Invalid, 0), (Status::Valid, 0)] {
             for present in [false, true] { for already_current in [false, true] {
                 let weights = all_weights(code);
                 let mut e = engine(&weights, 0, 2);
                 e.descriptor.step = step;
                 e.descriptor.statuses = [status];
+                e.asking = [asking];
                 e.descriptor.slot = present.then_some(SlotRef { index: 0 });
                 e.descriptor.locked_round = Some(0);
                 e.descriptor.locked_id = Some(2);

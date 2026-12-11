@@ -47,17 +47,16 @@ theorem strong_verdict_unchanged (truth : Bool) (s : Verdict)
     (h : twoSided truth s) : erase truth s = s := by
   cases truth <;> cases s <;> simp_all [twoSided, erase]
 
+-- #521: only Valid latches; a no may be asked again and become Valid. (The
+-- Quint guard also rejects an Unknown answer; that conjunct is not erased
+-- and is not part of this latch lemma.)
 def latchAllows (old requested : Verdict) : Prop :=
-  old = .unknown ∨ old = requested
+  old ≠ .valid ∨ requested = .valid
 
 theorem callback_guard_preserved (truth : Bool) (old requested : Verdict)
     (h : latchAllows old requested) :
     latchAllows (erase truth old) (erase truth requested) := by
-  rcases h with h | h
-  · subst old
-    exact Or.inl rfl
-  · subst old
-    exact Or.inr rfl
+  cases truth <;> cases old <;> cases requested <;> simp_all [latchAllows, erase]
 
 -- Payload stands for all unchanged identity/generation/header/body fields.
 structure Body (Value Payload : Type) where

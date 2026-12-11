@@ -1,20 +1,21 @@
-Extracted /var/tmp/d28-rust-arithmetic-20261129/tenderlink/formal/results/machine-arithmetic-generated.rs
-Command: /var/tmp/d28-rust-arithmetic-20261129/tenderlink/formal/results/machine-arithmetic-toolchain/kani-0.68.0/bin/kani-driver /var/tmp/d28-rust-arithmetic-20261129/tenderlink/formal/results/machine-arithmetic-generated.rs --output-format terse -j 2 -Z unstable-options --harness-timeout 240s
+# Re-run for #521 on 2026-12-11T17:17Z, macOS arm64, kani 0.68.0
+Extracted /Users/sam/crosslink_wt_bfold/tenderlink/formal/results/machine-arithmetic-generated.rs
+Command: /Users/sam/.kani/kani-0.68.0/bin/kani-driver /Users/sam/crosslink_wt_bfold/tenderlink/formal/results/machine-arithmetic-generated.rs --output-format terse -j 2 -Z unstable-options --harness-timeout 240s
 Kani Rust Verifier 0.68.0 (standalone)
 CBMC 6.11.0
 warning: unnecessary parentheses around block return value
-   --> /var/tmp/d28-rust-arithmetic-20261129/tenderlink/formal/results/machine-arithmetic-generated.rs:574:33
+   --> /Users/sam/crosslink_wt_bfold/tenderlink/formal/results/machine-arithmetic-generated.rs:586:33
     |
-574 | ...                   (self.d().locked_round.is_none_or(|lr| lr <= vr)
+586 | ...                   (self.d().locked_round.is_none_or(|lr| lr <= vr)
     |                       ^
-575 | ...                       || self.d().locked_id == Some(p.id))
+587 | ...                       || self.d().locked_id == Some(p.id))
     |                                                              ^
     |
     = note: `#[warn(unused_parens)]` (part of `#[warn(unused)]`) on by default
 help: remove these parentheses
     |
-574 ~                                 self.d().locked_round.is_none_or(|lr| lr <= vr)
-575 ~                                     || self.d().locked_id == Some(p.id)
+586 ~                                 self.d().locked_round.is_none_or(|lr| lr <= vr)
+587 ~                                     || self.d().locked_id == Some(p.id)
     |
 
 warning: use of an unstable feature
@@ -41,7 +42,7 @@ VERIFICATION RESULT:
  ** 0 of 309 failed (5 unreachable)
 
 VERIFICATION:- SUCCESSFUL
-Verification Time: 1.8765614s
+Verification Time: 0.93385196s
 
 Thread 1: Checking harness chain_round_kind_injective...
 Thread 1: 
@@ -49,7 +50,7 @@ VERIFICATION RESULT:
  ** 0 of 95 failed (4 unreachable)
 
 VERIFICATION:- SUCCESSFUL
-Verification Time: 0.5354808s
+Verification Time: 0.2349958s
 
 Thread 1: Checking harness chain_codec_roundtrip_all_bits...
 Thread 1: 
@@ -57,7 +58,7 @@ VERIFICATION RESULT:
  ** 0 of 153 failed (4 unreachable)
 
 VERIFICATION:- SUCCESSFUL
-Verification Time: 1.0696535s
+Verification Time: 0.45939365s
 
 Thread 1: Checking harness round_guard_all_u64...
 Thread 1: 
@@ -65,7 +66,7 @@ VERIFICATION RESULT:
  ** 0 of 141 failed (2 unreachable)
 
 VERIFICATION:- SUCCESSFUL
-Verification Time: 0.1635202s
+Verification Time: 0.08190042s
 
 Thread 1: Checking harness unique_subset_inductive_step_all_u64...
 Thread 1: 
@@ -73,7 +74,7 @@ VERIFICATION RESULT:
  ** 0 of 7 failed
 
 VERIFICATION:- SUCCESSFUL
-Verification Time: 0.09322219s
+Verification Time: 0.044425625s
 
 Thread 1: Checking harness constructor_four_members_all_u64...
 Thread 1: 
@@ -81,7 +82,7 @@ VERIFICATION RESULT:
  ** 0 of 542 failed (5 unreachable)
 
 VERIFICATION:- SUCCESSFUL
-Verification Time: 3.8053472s
+Verification Time: 1.7916577s
 
 Thread 1: Checking harness quorum_and_witness_all_u64...
 Thread 1: 
@@ -89,7 +90,7 @@ VERIFICATION RESULT:
  ** 0 of 158 failed (2 unreachable)
 
 VERIFICATION:- SUCCESSFUL
-Verification Time: 0.5206809s
+Verification Time: 0.3019946s
 
 Thread 1: Checking harness timeout_all_u64...
 Thread 0: 
@@ -97,15 +98,15 @@ VERIFICATION RESULT:
  ** 0 of 578 failed (2 unreachable)
 
 VERIFICATION:- SUCCESSFUL
-Verification Time: 33.126892s
+Verification Time: 12.331115s
 
 Thread 0: Checking harness vote_guard_boundary::pv_choice_implies_kernel_may_pv_all_u64...
 Thread 0: 
 VERIFICATION RESULT:
- ** 0 of 304 failed (2 unreachable)
+ ** 0 of 318 failed (2 unreachable)
 
 VERIFICATION:- SUCCESSFUL
-Verification Time: 2.1387093s
+Verification Time: 0.96075296s
 
 Thread 0: Checking harness group_duplicate_guard_no_weight_wrap_four_members...
 Thread 1: 
@@ -113,7 +114,7 @@ VERIFICATION RESULT:
  ** 0 of 17 failed
 
 VERIFICATION:- SUCCESSFUL
-Verification Time: 27.805622s
+Verification Time: 11.371718s
 
 Thread 1: Checking harness checked_round_generation_step_all_u64...
 Thread 1: 
@@ -121,7 +122,7 @@ VERIFICATION RESULT:
  ** 0 of 201 failed (2 unreachable)
 
 VERIFICATION:- SUCCESSFUL
-Verification Time: 0.42679623s
+Verification Time: 0.21064441s
 
 Thread 1: Checking harness chain_nil_distinct_from_every_admitted_nonnil...
 Thread 1: 
@@ -129,14 +130,19 @@ VERIFICATION RESULT:
  ** 0 of 253 failed (5 unreachable)
 
 VERIFICATION:- SUCCESSFUL
-Verification Time: 1.3727717s
+Verification Time: 0.64965427s
 
 Thread 0: 
 VERIFICATION RESULT:
  ** 0 of 1310 failed (16 unreachable)
 
 VERIFICATION:- SUCCESSFUL
-Verification Time: 67.00479s
+Verification Time: 28.631012s
 
 Manual Harness Summary:
 Complete - 13 successfully verified harnesses, 0 failures, 13 total.
+
+real	0m44.838s
+user	1m3.944s
+sys	0m1.927s
+exit=0

@@ -61,7 +61,10 @@ module permissiveValidity {
     val n = detail::nodes.get(p)
     val updated = resolveBody({ ...n, status: status }, n.slot.value, status)
     all {
-      n.phase != detail::decided, n.hasSlot, n.status == 0, verdictOK(n.slot.value, status),
+      // #521: an answer is yes (1) or no (2), never "unanswered" (0). Only
+      // Valid is final; a no (or an unanswered install) may be asked again.
+      n.phase != detail::decided, n.hasSlot, n.status != 1, status != 0,
+      verdictOK(n.slot.value, status),
       detail::nodes' = detail::nodes.set(p, updated),
       detail::signed' = detail::signed, detail::headers' = detail::headers,
     }
@@ -70,7 +73,7 @@ module permissiveValidity {
     val n = detail::nodes.get(p)
     val updated = resolveBody({ ...n, pendingStatus: status }, n.pending.value, status)
     all {
-      n.phase != detail::decided, n.hasPending, n.pendingStatus == 0,
+      n.phase != detail::decided, n.hasPending, n.pendingStatus != 1, status != 0,
       verdictOK(n.pending.value, status),
       detail::nodes' = detail::nodes.set(p, updated),
       detail::signed' = detail::signed, detail::headers' = detail::headers,

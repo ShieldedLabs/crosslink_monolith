@@ -36,13 +36,17 @@ impl Config {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct PubKeyID([u8; 32]);
+// dev renamed Blake3Hash to TFCHash and wrapped the vote height in BftHeight64.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Blake3Hash([u8; 32]);
+struct TFCHash([u8; 32]);
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BftHeight64(pub u64);
+mod zcash_primitives { pub mod bft { pub use super::super::BftHeight64; } }
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Vote {
     validator_address: PubKeyID,
-    value: Blake3Hash,
-    height: u64,
+    value: TFCHash,
+    height: BftHeight64,
     typ: bool,
     round: i32,
 }
@@ -165,8 +169,8 @@ fn round_guard_all_u64() {
 fn chain_codec_roundtrip_all_bits() {
     let r: u32 = kani::any();
     kani::assume(r <= 0x7fff_ffff);
-    let v = Vote { validator_address: PubKeyID(kani::any()), value: Blake3Hash(kani::any()),
-                   height: kani::any(), typ: kani::any(), round: r as i32 };
+    let v = Vote { validator_address: PubKeyID(kani::any()), value: TFCHash(kani::any()),
+                   height: BftHeight64(kani::any()), typ: kani::any(), round: r as i32 };
     assert_eq!(Vote::from_bytes(&v.to_bytes()), v);
 }
 
@@ -178,8 +182,8 @@ fn chain_round_kind_injective() {
     let ka: bool = kani::any();
     let kb: bool = kani::any();
     kani::assume(a <= 0x7fff_ffff && b <= 0x7fff_ffff);
-    let va = Vote { validator_address: PubKeyID([0; 32]), value: Blake3Hash([0; 32]),
-                    height: 0, typ: ka, round: a as i32 };
+    let va = Vote { validator_address: PubKeyID([0; 32]), value: TFCHash([0; 32]),
+                    height: BftHeight64(0), typ: ka, round: a as i32 };
     let vb = Vote { round: b as i32, typ: kb, ..va.clone() };
     assert_eq!(va.to_bytes() == vb.to_bytes(), a == b && ka == kb);
 }
@@ -198,7 +202,7 @@ fn chain_admitted_vote_exact_fields() {
     assert_eq!(result.is_ok(), round <= 0x7fff_ffff && id != Some([0; 32]));
     if let Ok(bytes) = result {
         let decoded = Vote::from_bytes(&bytes);
-        assert_eq!(decoded.height, height);
+        assert_eq!(decoded.height.0, height);
         assert_eq!(decoded.round as u64, round);
         assert_eq!(decoded.typ, is_pc);
         assert_eq!(decoded.value.0, id.unwrap_or([0; 32]));

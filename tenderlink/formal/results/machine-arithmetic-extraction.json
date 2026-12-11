@@ -38,28 +38,28 @@
     {
       "source": "tenderlink/src/d28.rs",
       "marker": "pub enum Status {",
-      "line": 415,
-      "lines": 5,
-      "sha256": "92f679673360c1a820c6ed1d8b3f374598a9c60c24d85f730482e4531a73b287"
+      "line": 421,
+      "lines": 4,
+      "sha256": "83b6353c569c02cec1e2268a664897afbd17c5ca6c26a2e4fc29cdaf1cda1786"
     },
     {
       "source": "tenderlink/src/d28.rs",
       "marker": "pub enum Step {",
-      "line": 505,
+      "line": 510,
       "lines": 7,
       "sha256": "d8bfa6dfd7baf60c0c93796ff0e489aa8c754c69c216b70f271c6b72a9c46864"
     },
     {
       "source": "tenderlink/src/d28/core.rs",
       "marker": "let choice = self.d().slot.and_then(|s|",
-      "line": 644,
-      "lines": 19,
-      "sha256": "b2854e555d3508646d0c8869d79822a4295fad3ccf490ac4c389dc604d7a5e0d"
+      "line": 662,
+      "lines": 26,
+      "sha256": "4fb1d23f0d75b383afb76b71ef9dab1c4178bca19f90f70067180e4a3a740765"
     },
     {
       "source": "tenderlink/src/d28/core.rs",
       "marker": "if matches!(step, Step::Prevote | Step::Precommit)",
-      "line": 672,
+      "line": 701,
       "lines": 45,
       "sha256": "378205bb20fc8ee94d00d9182aa8657065ae46b78889d31f001d1921d5b61000"
     },
@@ -110,54 +110,54 @@
       "marker": "pub(super) fn vote_bytes(",
       "line": 17,
       "lines": 19,
-      "sha256": "8072d892ec72d555dbf1645ae4b2692b56120a7e20fee49374a6ed8174ae91a0"
+      "sha256": "3c9630d17bb689203579a3aeca6bead8b1d74381f93b2067420c4f22b2452dfc"
     },
     {
       "source": "librustzcash/zcash_primitives/src/bft.rs",
       "marker": "pub fn to_bytes(&self) -> [u8; 76]",
-      "line": 1372,
+      "line": 1452,
       "lines": 13,
-      "sha256": "c7096685feaffcaea534b8d35360715c51e7d6e23def57c5d6ba30e77d69abd8"
+      "sha256": "f4fb8289fd2b2bb372fb8ba29b6318bb53b2720bf667c3aef8fcc466c4ca6f61"
     },
     {
       "source": "librustzcash/zcash_primitives/src/bft.rs",
       "marker": "pub fn from_bytes(bytes: &[u8; 76]) -> Vote",
-      "line": 1386,
+      "line": 1466,
       "lines": 17,
-      "sha256": "88fa59c442c95ba4c9fe47b1899609a790f48178ea4d3200f4790223f6fa351d"
+      "sha256": "5c20772283d1392ab92cb7df7a859a1c5ccf2f76f100a5215e25be231c40869a"
     },
     {
       "source": "tenderlink/src/d28.rs",
       "marker": "pub enum CertKind {",
-      "line": 421,
+      "line": 426,
       "lines": 7,
       "sha256": "24981a9e78c8720a87e682b38635583f6c6d7ce94e23da301f1db916603b0393"
     },
     {
       "source": "tenderlink/src/d28.rs",
       "marker": "pub enum Votes<'a> {",
-      "line": 429,
+      "line": 434,
       "lines": 4,
       "sha256": "9b3572c23c0d886b69d8eb8de89499760f92b04210b6344cd1cdb3fe60f8b533"
     },
     {
       "source": "tenderlink/src/d28.rs",
       "marker": "impl<'a> Votes<'a> {",
-      "line": 433,
+      "line": 438,
       "lines": 24,
       "sha256": "2f1a0617f50116cfed02c136180f851f9e68bba1b51d0f225e09bfc1c1fb3080"
     },
     {
       "source": "tenderlink/src/d28.rs",
       "marker": "pub struct Group<'a> {",
-      "line": 458,
+      "line": 463,
       "lines": 4,
       "sha256": "81c0f68294e5a138d139660a0af3ef879f5aea361eb39fa703fbeb10cd200dea"
     },
     {
       "source": "tenderlink/src/d28/core.rs",
       "marker": "fn group_valid_with_outer(",
-      "line": 9,
+      "line": 15,
       "lines": 40,
       "sha256": "579afb103b7cb2cec74b57f9bb1790bfae7e963a876e4b1afab5006929c04ce7"
     },
@@ -172,28 +172,28 @@
       "source": "tenderlink/src/d28/core.rs",
       "snippet": "r.checked_add(1).ok_or(Error::Exhausted)?",
       "occurrences": 2,
-      "line": 380,
+      "line": 386,
       "sha256": "050c4a24c0595b009f45b4ff4bdad1effbd2b6d34773bb2f5a0c538958961ba7"
     },
     {
       "source": "tenderlink/src/d28/core.rs",
       "snippet": "d.next_generation = d.next_generation.checked_add(1).ok_or(Error::Exhausted)?;",
       "occurrences": 1,
-      "line": 472,
+      "line": 482,
       "sha256": "b08598d2663e10330883e6659f78681e0230366fb3535b36edcc207444000216"
     }
   ],
   "constructor_prefix_sha256": "a5506b5b095ee6c0a133f300ec87e225cd7a511dc65d29fdc3573f4505a1a601",
   "template_sha256": {
-    "machine_arithmetic_harness.rs": "667cb2e7c1e1b50e664e29031dfb32a01cfa707c26b581fba1557dc3403ff60d",
-    "machine_arithmetic_guards.rs": "a73b87085457dae68f07290aa5a52332b602e9f24fbfd6f1b11d6325009aacad"
+    "machine_arithmetic_harness.rs": "8f2ef47375b1063e9dfe20c8da5bc8b4a3b04c62209cb2f4eea12d58f4b14575",
+    "machine_arithmetic_guards.rs": "bda82db5c086763a7c4133ae315da13363aa6664025f540aa92082fd023d3d8f"
   },
   "source_sha256": {
-    "tenderlink/src/d28.rs": "6f4327316b86f5080aa06d1d97b037a99550f527995abb8b834f632145cc276c",
-    "tenderlink/src/d28/chain.rs": "8454022c053fb8a4bef1972a655ce487206ab891ec5c0a2a9a61a364125977f2",
-    "librustzcash/zcash_primitives/src/bft.rs": "ab315924a641a2bd8455fd542c52c8fc4cc2567db11b47848bbe678526d05bae",
-    "tenderlink/src/d28/core.rs": "74ff512da6e706038f0edf568d6db76523612d4e50ea21e772f7fd68f1cd75e8"
+    "tenderlink/src/d28.rs": "139e7245a1bb65b7ad8a7e1220dea1f2856767e7f77980c3b52e7730ff1261d1",
+    "tenderlink/src/d28/chain.rs": "380c7ee2b9593e8dd632d55a58df006d6d58464d0e9671cf61b3bed16b61f881",
+    "librustzcash/zcash_primitives/src/bft.rs": "732665ee369ec81786e866eaa64e811306dd646c2cfe975d772e01d57b14e8ac",
+    "tenderlink/src/d28/core.rs": "b94840c3fcd70034ebc14eaab17cf79592703c766497e3e793f666dd28a78de1"
   },
-  "generated_sha256": "a203f4ce5e694853d682196c0f813f4657acd203096d63508a371854f38c8b5a",
+  "generated_sha256": "114cd51bdc33faf0e1e6f4ad000f72b90156c609b254ac5dc921ab412584522d",
   "glue": "machine_arithmetic_harness.rs; constructor truncated after checks; key validation overapproximated"
 }

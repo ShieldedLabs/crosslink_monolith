@@ -26,9 +26,33 @@ module permissiveValidityCases {
     .then(pv(3, false)).then(check(checked))
     .then(check(nodes.get(3).status == 2 and nodes.get(3).ownPV == nil))
 
-  run determinateSlotCallbackCannotOverrideTest = init
+  // #521: a no is not final. Asking again may answer Valid.
+  run reaskedSlotCallbackUpgradesNoTest = init
+    .then(header(3, makeHeader(0, 1, -1), false, 2)).then(check(checked))
+    .then(callback(3, 2)).then(check(checked))
+    .then(callback(3, 1)).then(check(checked))
+    .then(check(nodes.get(3).status == 1))
+
+  // #521: nil prevote on an early no; the re-asked Valid still locks (line 36).
+  run nilOnNoThenReaskedValidLocksTest = supportReady
+    .then(header(3, makeHeader(0, 1, -1), false, 2)).then(check(checked))
+    .then(pv(3, false)).then(check(checked))
+    .then(check(nodes.get(3).ownPV == nil))
+    .then(cert(3, 0, prevote, 1)).then(check(checked))
+    .then(polka(3)).fail()
+
+  run nilOnNoThenReaskedValidLocksAfterCallbackTest = supportReady
+    .then(header(3, makeHeader(0, 1, -1), false, 2)).then(check(checked))
+    .then(pv(3, false)).then(check(checked))
+    .then(cert(3, 0, prevote, 1)).then(check(checked))
+    .then(callback(3, 1)).then(check(checked))
+    .then(polka(3)).then(check(checked))
+    .then(check(nodes.get(3).lockRound == 0 and nodes.get(3).lockValue == 1 and
+      nodes.get(3).ownPC == 1))
+
+  run callbackCannotAnswerUnansweredTest = init
     .then(header(3, makeHeader(0, 1, -1), false, 2))
-    .then(callback(3, 1)).fail()
+    .then(callback(3, 0)).fail()
 
   run determinateValidSlotCallbackCannotInvalidateTest = init
     .then(header(3, makeHeader(0, 1, -1), false, 1))
@@ -66,9 +90,15 @@ module permissiveValidityCases {
     .then(check(nodes.get(3).pendingStatus == 2))
     .then(decide(3)).fail()
 
-  run determinatePendingCallbackCannotOverrideTest = decisionReady
-    .then(receiveDEC(3, makeHeader(0, 1, -1), 2))
-    .then(pendingCallback(3, 1)).fail()
+  run noPendingBlocksDecisionUntilReaskedTest = decisionReady
+    .then(receiveDEC(3, makeHeader(0, 1, -1), 2)).then(check(checked))
+    .then(decide(3)).fail()
+
+  run reaskedPendingCallbackThenDecidesTest = decisionReady
+    .then(receiveDEC(3, makeHeader(0, 1, -1), 2)).then(check(checked))
+    .then(pendingCallback(3, 1)).then(check(checked))
+    .then(decide(3)).then(check(checked))
+    .then(check(nodes.get(3).decision == 1))
 
   run falseInvalidPendingThenSeparateValidCopyDecidesTest = decisionReady
     .then(receiveDEC(3, makeHeader(0, 1, -1), 0)).then(check(checked))

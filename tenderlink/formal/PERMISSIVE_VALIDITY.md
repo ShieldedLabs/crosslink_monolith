@@ -6,25 +6,43 @@ refinement proof. No production source, frozen model, existing report, or
 manifest is changed. The extension is `permissive_validity.qnt`; its deterministic
 witnesses are `permissive_validity_tests.qnt`.
 
+## Re-run after the two-answer validity change (#521)
+
+Validity now has two answers (see `tenderlink/D28-PROOF.md`): only Valid (1) is
+final, and Invalid (2, "no") may be asked again and become Valid. Abstract
+status 0 is no longer an answer. It is the install-time host check in flight
+(`Engine::asking`), which Rust stores as Invalid. `validate` and
+`validatePending` now accept a no or an unanswered reference (status != 1), and
+they reject an answer of 0. The deterministic suite gained four cases and lost
+two, now 30 per configuration. The counts below are from re-running every
+command in "Reproduction" on 2026-12-11 with Quint 0.35.0 against the changed
+model and source. `results/permissive-validity-static-check.log` was **not**
+re-run: it records the earlier unchanged-file check. The re-run replaced
+`permissive-validity-regression-final.log`, `-sampling-equal-detailed.log`,
+`-sampling-weighted.log` and `-continuations-final.log`. Every other
+`results/permissive-validity-*.log` is pre-#521 history of the three-state model.
+
 ## Observed checks
 
 * **PASS:** all three new Quint files typecheck with Quint 0.35.0.
-* **PASS:** 26 deterministic cases under equal weights and the same 26 under
-  unequal weights: **52 passing cases**, seed 1, one sample per case. This
+* **PASS:** 30 deterministic cases under equal weights and the same 30 under
+  unequal weights: **60 passing cases**, seed 1, one sample per case. This
   includes reachable decisions, not just disabled-action controls. Complete
   final output is `results/permissive-validity-regression-final.log`.
 * **PASS:** original safety **and** transition-correspondence assertions on
   **2,000 sampled traces**, 1,000 per configuration, each exactly 150 transitions
   (151 states). Equal seed `292801`; unequal seed `292802`. No violation found.
   This is bounded random sampling, not exhaustive verification or induction.
-* **PASS:** normalized transition-monitor predicate text matches the frozen
-  correspondence monitor; all tracked files were unchanged and the three
-  source pins matched (`results/permissive-validity-static-check.log`).
+* **Before #521 only (not re-run):** normalized transition-monitor predicate
+  text matched the frozen correspondence monitor; all tracked files were
+  unchanged and the three source pins matched
+  (`results/permissive-validity-static-check.log`). The source pins are now
+  re-recorded for the changed source.
 
 | Sampling configuration | False-negative SLOT/PEND observed | Invalid→Valid unchanged SLOT observed | Decision observed |
 |---|---:|---:|---:|
-| Equal `[1,1,1,1]` | 652 / 1,000 | 634 / 1,000 | **0 / 1,000** |
-| Unequal `[2,3,2,2]` | 628 / 1,000 | 617 / 1,000 | **0 / 1,000** |
+| Equal `[1,1,1,1]` | 627 / 1,000 | 620 / 1,000 | **0 / 1,000** |
+| Unequal `[2,3,2,2]` | 574 / 1,000 | 572 / 1,000 | **0 / 1,000** |
 
 The random runs **did not reach a decision**; their warning is preserved, not
 counted as a decision-coverage pass. Actual decisions are reached by the
@@ -82,7 +100,8 @@ The new predicate is exactly:
 status == 0 or status == 2 or (status == 1 and detail::VALID.contains(v))
 ```
 
-`0` is Indeterminate, `1` Valid, `2` Invalid. IDs `1,2` are objectively valid;
+`0` is an unanswered install (its check is in flight), `1` Valid, `2` Invalid
+("no", not final). IDs `1,2` are objectively valid;
 ID `3` is objectively invalid. Nil (`0`) is not a body ID.
 
 ## Additive construction and guards
@@ -111,13 +130,12 @@ the original is.
 |---|---|
 | `receive` | Uses the one-way predicate. Resolves matching retained SLOT/PEND on fresh Valid **before** jump/merge, following `src/d28/core.rs:272–279,493–515`; then delegates to the unchanged `mergePacket` and `mergeHeader`. A different exact signature, old round, or future round may resolve a body without being adopted. Invalid does not propagate by body ID. |
 | `receiveDecision` | Uses the one-way predicate. Existing PEND causes `pin` to call `resolve_id` for matching SLOT/PEND (`:479–482`). With no PEND, exact retained SLOT reuse follows `install` (`:455–476`): a fresh Valid can upgrade it, but a fresh Invalid cannot overwrite its determinate status. Otherwise PEND is installed with the fresh status. |
-| `validate` | An abstract current-slot callback can resolve Indeterminate to Invalid even for valid body IDs. A successful Valid also resolves matching PEND. The existing `status == 0` guard prevents contradictory callbacks on a determinate reference (`:528–550`). |
-| `validatePending` | Same rule for an Indeterminate PEND; a successful Valid also resolves matching SLOT. Fresh-copy resolution, unlike contradictory direct callback, can upgrade a previous Invalid. |
+| `validate` | An abstract current-slot callback answers 1 or 2; it can answer Invalid even for valid body IDs. A successful Valid also resolves matching PEND. The `status != 1` guard (only Valid is final, #521) lets a no be asked again and upgraded to Valid, and still rejects Valid → Invalid (`validity_inner`). |
+| `validatePending` | Same rule for a PEND that is unanswered or no; a successful Valid also resolves matching SLOT. |
 
-`validity_inner` permits a repeated callback with the *same* determinate verdict;
-that has no new abstract effect and is represented by the existing stutter.
-The negative callback tests exercise only contradictory attempts, not those
-idempotent repetitions.
+`validity_inner` permits a repeated callback with the same verdict (a repeated
+no is now also a legal re-ask); that has no new abstract effect. The negative
+callback tests exercise Valid → Invalid and an answer of 0.
 
 ## Assertions and observations
 
@@ -217,3 +235,4 @@ sha256sum -c tenderlink/formal/results/permissive-validity-source.sha256
 ```
 
 Only new extension evidence is added; existing frozen manifests stay unchanged.
+The #521 re-run re-recorded both of this extension's manifests.

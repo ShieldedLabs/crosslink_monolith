@@ -1,3 +1,4 @@
+# Re-run for #521 on 2026-12-11T17:20Z, quint 0.35.0
 TYPECHECK retention
 TYPECHECK retention_tests
 TYPECHECK retention_pool
@@ -30,60 +31,59 @@ TEST retention_tests --main retention_tests
     ok cannotReissuePCFromReusedSlotTest passed 1 test(s)
     ok decisionStaysPinnedAcrossSlotReplacementTest passed 1 test(s)
 
-  24 passing (2353ms)
+  24 passing (830ms)
 TEST retention_tests --main retention_generation_control
 
   retention_generation_control
     ok removingGenerationExposesToyABA_Test passed 1 test(s)
 
-  1 passing (109ms)
+  1 passing (39ms)
 TEST retention_tests --main retention_fence_control
 
   retention_fence_control
     ok removingPublicationFenceExposesToyABA_Test passed 1 test(s)
 
-  1 passing (131ms)
+  1 passing (40ms)
 TEST retention_pool --main retention_body_pool
 
   retention_body_pool
     ok arbitraryReusePreservesPinnedTest passed 1 test(s)
 
-  1 passing (30ms)
+  1 passing (11ms)
 TEST retention_pool --main retention_cert_pool
 
   retention_cert_pool
     ok threeRolesLeaveFourthRegionTest passed 1 test(s)
 
-  1 passing (27ms)
+  1 passing (11ms)
 TEST retention_pool --main retention_unreserved_control
 
   retention_unreserved_control
     ok losingIntentReservationBreaksSnapshotTest passed 1 test(s)
 
-  1 passing (31ms)
+  1 passing (11ms)
 TEST retention_callbacks --main retention_callback_ok
 
   retention_callback_ok
     ok sameLifetimeAfterCrashTest passed 1 test(s)
 
-  1 passing (37ms)
+  1 passing (14ms)
 TEST retention_callbacks --main retention_callback_generation_control
 
   retention_callback_generation_control
     ok missingGenerationDetectedTest passed 1 test(s)
 
-  1 passing (35ms)
+  1 passing (14ms)
 TEST retention_callbacks --main retention_callback_height_control
 
   retention_callback_height_control
     ok missingHeightDetectedTest passed 1 test(s)
 
-  1 passing (40ms)
+  1 passing (13ms)
 TEST retention_callbacks --main retention_callback_fence_control
 
   retention_callback_fence_control
     ok missingFenceDetectedTest passed 1 test(s)
 
-  1 passing (34ms)
-
-EXIT=0
+  1 passing (13ms)
+exit=0

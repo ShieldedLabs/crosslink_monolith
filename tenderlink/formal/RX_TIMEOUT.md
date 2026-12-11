@@ -102,9 +102,12 @@ Observed with Rust 1.94.0:
   five steps (PreRound restricted to round zero); four timer/startup variants;
   member and observer. They check preserved same-round PC occupancy and row
   alignment, disabled retained-PC timeout at nonterminal exit, and unexpired
-  PC timer after round advance. Observed **224,820** round-advanced nonterminal
-  exits, **211,317** expired nonterminal exits (with no row quorum), and
-  **50,273** nested self-supply calls: PASS. These metadata fixtures include
+  PC timer after round advance. Observed **223,104** round-advanced nonterminal
+  exits, **211,503** expired nonterminal exits (with no row quorum), and
+  **50,273** nested self-supply calls: PASS. (Re-run for #521 on 2026-12-11.
+  The old Indeterminate slot variant is now a stored Invalid with its
+  install-time check in flight (`Engine::asking`), which holds the propose
+  timeout's nil. That shifts the first two counts from 224,820 and 211,317.) These metadata fixtures include
   unreachable combinations; they are not reachable-state enumeration.
 - **343 full-width boundary arithmetic cases** compare checked PC duration
   against `u128` multiply/add, for all base/inc/round triples in
