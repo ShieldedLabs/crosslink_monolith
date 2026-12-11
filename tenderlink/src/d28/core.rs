@@ -862,6 +862,14 @@ impl<S: Storage> Engine<S> {
                 }
             }
             let grid = self.d().grid_remaining;
+            // An outstanding `asking` mark lapses after ASKING_TICKS rho ticks,
+            // and its lapse can cast the propose-step prevote: a deadline too.
+            // Stop at each tick until no mark is left (at most ASKING_TICKS
+            // splits). grid == 0 replays its pending tick and then runs one
+            // full rho period, so the interval always advances.
+            if self.asking.iter().any(|&a| a != 0) {
+                delta = delta.min(if grid == 0 { self.c().rho } else { grid });
+            }
             let crossed = delta >= grid;
             let remainder = if crossed {
                 (delta - grid) % self.c().rho

@@ -4717,6 +4717,13 @@ use std::collections::HashMap;
 
 
 fn hook_fail_on_panic() {
+    // The hook is process-wide and aborts. In the unit-test binary a test that
+    // starts a node would install it for every other test, turning any later
+    // failing assertion (even one under catch_unwind) into a SIGABRT of the
+    // whole binary instead of a failed test.
+    if cfg!(test) {
+        return;
+    }
     std::panic::set_hook(Box::new(|panic_info| {
         #[allow(clippy::print_stderr)]
         {
