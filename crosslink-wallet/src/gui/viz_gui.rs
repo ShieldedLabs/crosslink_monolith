@@ -148,6 +148,8 @@ pub struct VizState {
     /// Freeze ingestion from zebra so a moving chain can be inspected. The sync
     /// channel back-pressures harmlessly while set.
     pub pause_incoming: bool,
+    /// What arrived while paused, folded into one message, merged on resume.
+    pub paused_backlog: Option<ResponseFromZebra>,
     pub bft_paused: bool,
     /// Path the user asked zebra to load a test-format file from; sent once, then cleared.
     pub load_instrs_path_pending: String,
@@ -484,6 +486,7 @@ pub fn viz_gui_init(fake_chain: FakeChain, same_every_run: bool, feed: Option<Vi
         zoom: 0.0,
         follow_tip: false,
         pause_incoming: false,
+        paused_backlog: None,
         bft_paused: false,
         load_instrs_path_pending: String::new(),
         serialize_instrs_path_pending: String::new(),
@@ -629,7 +632,17 @@ pub fn viz_gui_anything_happened_at_all(viz_state: &mut VizState) -> bool {
         || viz_state.bft_wanted_fill != u64::MAX;
 
     let mut new_blocks_n = 0usize;
-    while let Ok(message) = viz_state.receive_from_zebra.try_recv() {
+    // Messages are changes since the previous one, so none may be dropped: while paused they
+    // are folded into one and merged on resume.
+    let mut resumed = if viz_state.pause_incoming { None } else { viz_state.paused_backlog.take() };
+    loop {
+        let message = match resumed.take() {
+            Some(message) => message,
+            None => match viz_state.receive_from_zebra.try_recv() {
+                Ok(message) => message,
+                Err(_) => break,
+            },
+        };
         if viz_state.pause_incoming {
             // Block ingestion frozen; only serve inspection so clicked blocks still resolve.
             if message.what_block_it_is == viz_state.inspecting_block_hash
@@ -637,7 +650,11 @@ pub fn viz_gui_anything_happened_at_all(viz_state: &mut VizState) -> bool {
             {
                 anything_happened = true;
                 viz_state.should_reset_clay_text_cache = true;
-                viz_state.block_inspection = Some(message.block_inspection);
+                viz_state.block_inspection = Some(message.block_inspection.clone());
+            }
+            match viz_state.paused_backlog.as_mut() {
+                Some(backlog) => backlog.absorb(message),
+                None => viz_state.paused_backlog = Some(message),
             }
             continue;
         }
