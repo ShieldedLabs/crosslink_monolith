@@ -6,18 +6,20 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::constants;
+use crate::{constants, protocol::external::connection_limit_key};
 
 #[cfg(test)]
 mod tests;
 
 #[derive(Debug)]
-/// Stores IPs of recently attempted inbound connections.
+/// Tracks recently attempted inbound connections, keyed per IPv4 address and
+/// per IPv6 `/64` subnet: one machine with a `/64` can originate many IPv6
+/// addresses, and every address it uses must count against a single limit.
 pub struct RecentByIp {
-    /// The list of IPs in decreasing connection age order.
+    /// The list of connection limit keys in decreasing connection age order.
     pub by_time: VecDeque<(IpAddr, Instant)>,
 
-    /// Stores IPs for recently attempted inbound connections.
+    /// Stores the number of recently attempted inbound connections per connection limit key.
     pub by_ip: HashMap<IpAddr, usize>,
 
     /// The maximum number of peer connections Zebra will keep for a given IP address
@@ -47,33 +49,34 @@ impl RecentByIp {
         }
     }
 
-    /// Prunes outdated entries, checks if there's a recently attempted inbound connection with
-    /// this IP, and adds the entry to `by_time`, and `by_ip` if needed.
+    /// Prunes outdated entries, checks if there's a recent inbound connection
+    /// attempt from the same IPv4 address or IPv6 `/64` subnet, and adds the
+    /// entry to `by_time` and `by_ip` if needed.
     ///
     /// Returns true if the recently attempted inbound connection count is past the configured limit.
     pub fn is_past_limit_or_add(&mut self, ip: IpAddr) -> bool {
         let now = Instant::now();
         self.prune_by_time(now);
 
-        let count = self.by_ip.entry(ip).or_default();
+        let limit_key = connection_limit_key(ip);
+        let count = self.by_ip.entry(limit_key).or_default();
         if *count >= self.max_connections_per_ip {
             true
         } else {
             *count += 1;
-            self.by_time.push_back((ip, now));
+            self.by_time.push_back((limit_key, now));
             false
         }
     }
 
     /// Prunes entries older than `time_limit`, decrementing or removing their counts in `by_ip`.
     fn prune_by_time(&mut self, now: Instant) {
-        // Currently saturates to zero:
-        // <https://doc.rust-lang.org/std/time/struct.Instant.html#monotonicity>
-        //
-        // This discards the whole structure if the time limit is very large,
-        // which is unexpected, but stops this list growing without limit.
-        // After the handshake, the peer set will remove any duplicate connections over the limit.
-        let age_limit = now - self.time_limit;
+        // `Instant - Duration` panics when the result is out of range, for example
+        // within `time_limit` of boot on Windows, so use `checked_sub`.
+        // If there is no cutoff, nothing recorded can be older than `time_limit`.
+        let Some(age_limit) = now.checked_sub(self.time_limit) else {
+            return;
+        };
 
         // `by_time` must be sorted for this to work.
         let split_off_idx = self.by_time.partition_point(|&(_, time)| time <= age_limit);
