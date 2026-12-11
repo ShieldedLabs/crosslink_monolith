@@ -119,7 +119,6 @@ fn node_holds_an_exclusive_seed_lock() {
     let config = config(root.path());
     let first = load(&config).unwrap();
     assert!(load(&config).is_err());
-    assert!(copy_for_import(&config, &root.path().join("import/seed")).is_err());
     let bytes = first.bytes;
     drop(first);
     assert_eq!(load(&config).unwrap().bytes, bytes);
@@ -212,27 +211,6 @@ fn seeds_are_owner_only_and_symlinks_are_refused() {
     symlink(&config.state.cache_dir, root.path().join("cache-link")).unwrap();
     config.crosslink.seed_file = Some(root.path().join("cache-link/new/seed"));
     assert!(path(&config).is_err());
-}
-
-#[test]
-fn import_copies_only_an_existing_seed_to_an_unused_path() {
-    let root = tempfile::tempdir().unwrap();
-    let config = config(root.path());
-    let destination = root.path().join("import/seed");
-    assert!(copy_for_import(&config, &destination).is_err());
-    assert!(!path(&config).unwrap().exists());
-    let bytes = load(&config).unwrap().bytes;
-    copy_for_import(&config, &destination).unwrap();
-    assert_eq!(fs::read(&destination).unwrap(), bytes);
-    assert!(copy_for_import(&config, &destination).is_err());
-    assert_eq!(fs::read(destination).unwrap(), bytes);
-    legacy(&config, &bytes);
-    let another = root.path().join("another-import/seed");
-    assert!(copy_for_import(&config, &another).is_err());
-    assert!(
-        !another.exists(),
-        "finish an interrupted migration before copying the identity"
-    );
 }
 
 #[test]

@@ -247,36 +247,6 @@ fn rename_cache(old: &Path, new: &Path, destination: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Copy a stopped node's existing durable identity to a new import's seed file.
-/// This never initializes the source or overwrites the destination.
-pub(crate) fn copy_for_import(config: &ZebradConfig, destination: &Path) -> Result<()> {
-    if config.state.state_database_in_use(&config.network.network) {
-        bail!("stop the configured node before copying its identity");
-    }
-    let source = path(config)?;
-    if old_cache(config)?.is_some() {
-        bail!("run migrate-seed for the configured node before copying its identity");
-    }
-    match fs::symlink_metadata(legacy_path(config)) {
-        Ok(_) => bail!("run migrate-seed for the configured node before copying its identity"),
-        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
-        Err(err) => return Err(err).wrap_err("cannot inspect the configured legacy seed"),
-    }
-    let (file, bytes) = read(&source)?.ok_or_else(|| {
-        eyre!(
-            "no durable seed at {}; run migrate-seed for a legacy node first",
-            source.display()
-        )
-    })?;
-    file.try_lock().wrap_err("configured seed is in use")?;
-    write_new(destination, &bytes).wrap_err_with(|| {
-        format!(
-            "cannot copy seed to {}; destination must be unused",
-            destination.display()
-        )
-    })
-}
-
 /// Read exactly one raw seed, refusing symlinks, special files and trailing bytes.
 fn read(path: &Path) -> io::Result<Option<(File, [u8; SEED_LEN])>> {
     match fs::symlink_metadata(path) {
@@ -462,6 +432,12 @@ pub(crate) fn load(config: &ZebradConfig) -> Result<Seed> {
     let (file, bytes) = match existing {
         Some(seed) => seed,
         None => {
+            // The tenderlink WAL here records what the missing seed's key signed: restore that
+            // seed rather than start a new key beside it.
+            let wal = zebra_state::new_network::tenderlink_wal::wal_path_for_seed(&path);
+            if fs::symlink_metadata(&wal).is_ok() {
+                bail!("seed {} is missing but the tenderlink WAL {} is present; restore the seed from backup, not a new identity", path.display(), wal.display());
+            }
             match fs::read_dir(&config.state.cache_dir) {
                 Ok(mut entries) => {
                     if entries.next().transpose()?.is_some() {

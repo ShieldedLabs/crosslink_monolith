@@ -6,20 +6,28 @@ Each case starts from what the node logs.
 ## Run each finalizer key in one place
 
 Every guard against signing a height twice relies on one rule: a finalizer key signs from one
-node, with one WAL (the record, kept in the node's state, of every height and round the key
-signed). Two nodes with one key, or one key resumed with another node's WAL, can sign two
-values at a height, and a finalizer can be slashed for that. Nothing in the node can catch it
-(`ASSUME_ONE_WAL_PER_KEY` in `tenderlink/src/lib.rs`).
+node, with one WAL (the record of every height and round the key signed). Two nodes with one
+key, or one key resumed with another node's WAL, can sign two values at a height, and a
+finalizer can be slashed for that. Nothing in the node can catch it (`ASSUME_ONE_WAL_PER_KEY`
+in `tenderlink/src/lib.rs`).
 
-- Stop the old node before you start another with its seed.
+The WAL is a file in the seed's directory, `tenderlink.wal`. It is not secret, but it belongs
+to the key: deleting or rebuilding the state, as a resync does, keeps it, and the node refuses to
+open it for any other key.
+
+- Stop the old node before you start another with its seed. The seed's lock refuses a second
+  node on the same machine; nothing can refuse one on another machine.
+- To move a node, move its seed and `tenderlink.wal` together, and never start the old one
+  again.
 - To rebuild a node as itself, use `import-chain --keep-identity` (see
-  [CHAIN_PREFIX.md](CHAIN_PREFIX.md)). It carries the WAL across. Copying `secret.seed` by hand
-  does not.
+  [CHAIN_PREFIX.md](CHAIN_PREFIX.md)). It runs on the seed and its WAL in place.
+- Never delete `tenderlink.wal` to make a node sign: that is how a key signs a height twice.
 
 ## The node lost chain data but kept its WAL
 
-The node's WAL reaches a height its chain no longer does. It signs nothing at a height it holds
-no WAL record of, up to its WAL's highest height, and logs that height at start:
+The node's WAL reaches a height its chain no longer does, as after its state was deleted to
+resync. It signs nothing at a height it holds no WAL record of, up to its WAL's highest height,
+and logs that height at start:
 
 ```text
 BFT: up to BFT height N, which its WAL or an import reaches, this node signs nothing at a height it holds no WAL record of

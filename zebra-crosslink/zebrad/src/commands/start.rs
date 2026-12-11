@@ -148,6 +148,20 @@ pub struct StartCmd {
     unsafe_low_specs: bool,
 }
 
+/// What a node with `config` and seed `global_seed` derives its finalizer key from: the seed its
+/// config names, or one made from the node seed.
+// @Todo: On the next featurenet's new chain, derive the default identity with
+// `finalizer_key_from_node_secret(&global_seed)` (#254). Doing it on a live chain moves every
+// default-identity finalizer to a new address.
+pub(crate) fn finalizer_key_seed(config: &ZebradConfig, global_seed: &[u8; 32]) -> String {
+    config
+        .crosslink
+        .explicit_bft_key_seed
+        .as_ref()
+        .map(|seed| seed.as_str().to_string())
+        .unwrap_or_else(|| format!("Crosslink default finalizer identity seed {:?}", global_seed))
+}
+
 /// Warns if Linux TCP slow-start-after-idle is enabled, which significantly
 /// reduces single-peer throughput for block propagation.
 ///
@@ -703,12 +717,7 @@ impl StartCmd {
                 "genesis hash does not match the configured network genesis; consider editing your config");
             let _sync_block_verifier = block_verifier_router.clone();
 
-            // The finalizer identity: derived from the node seed unless the config names one.
-            // @Todo: On the next featurenet's new chain, derive the default identity with
-            // `finalizer_key_from_node_secret(&global_seed)` (#254). Doing it on a live chain
-            // moves every default-identity finalizer to a new address.
-            let bft_key_seed = config.crosslink.explicit_bft_key_seed.as_ref().map(|seed| seed.as_str().to_string()).unwrap_or_else(|| format!("Crosslink default finalizer identity seed {:?}", global_seed));
-            let (bft_signing_key, bft_public_key) = wallet::bft::finalizer_key_from_seed(bft_key_seed.as_bytes());
+            let (bft_signing_key, bft_public_key) = wallet::bft::finalizer_key_from_seed(finalizer_key_seed(&config, &global_seed).as_bytes());
             *wallet::TENDERLINK_PUBLIC_KEY.lock().unwrap() = bft_public_key;
             let finalizer_address = wallet::bft::FinalizerAddress::create(&bft_signing_key);
             info!(name: "finalizer.address", address = %finalizer_address.encode());
@@ -726,6 +735,7 @@ impl StartCmd {
                 peer_addresses: config.crosslink.bft_peers.clone(),
                 // new_network::sync fills this in with the node's shared transport.
                 network: None,
+                wal_path: zebra_state::new_network::tenderlink_wal::wal_path_for_seed(&crate::seed::path(&config)?),
             };
             // Transactions relay over the node's own connections, through the mempool.
             let tx_relay_launch = zebra_state::new_network::tx_relay::TxRelayLaunch {

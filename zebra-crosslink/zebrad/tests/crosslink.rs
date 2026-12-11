@@ -66,7 +66,7 @@ pub fn test_start() {
             }
         };
         if zebra_crosslink::test_format::bytes_restart(&bytes) && zebra_crosslink::test_format::test_life_dir().is_none() {
-            run_lives();
+            run_lives(&bytes);
         }
         let crosslink = crosslink_parameters_for_test(&bytes);
         // A life after a RESTART that carried a node config runs with it instead of the file's.
@@ -173,7 +173,7 @@ const BOOTSTRAP_HARNESS_PARAMETERS: zcash_primitives::bft::ZcashCrosslinkParamet
 /// a new process for each life, on one directory, until a life ends other than at a RESTART, whose
 /// exit code is the test's. With CROSSLINK_FUZZ_COVERAGE, each life writes its own edges and the
 /// test's are all of them; an aborting life writes them just before it aborts (TEST_BEFORE_ABORT).
-fn run_lives() -> ! {
+fn run_lives(bytes: &[u8]) -> ! {
     use zebra_crosslink::test_format::{read_life_carry, TEST_LIFE_DIR_ENV};
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_nanos());
     let dir = std::env::temp_dir().join(format!("crosslink-lives-{}-{nanos}", std::process::id()));
@@ -198,6 +198,17 @@ fn run_lives() -> ! {
         }
         let carry = read_life_carry(&dir);
         if carry.restarts > restarts {
+            if carry.wipe_state {
+                std::fs::remove_dir_all(dir.join("state")).expect("the state deletes");
+            }
+            if carry.wal_to_state {
+                let node_config = carry.node_config.clone().unwrap_or_else(|| node_config_for_test(bytes));
+                let network = test_network(&crosslink_parameters_for_test(bytes), &node_config);
+                let state = zebra_state::Config { cache_dir: dir.join("state"), ephemeral: false, ..zebra_state::Config::default() };
+                let wal = dir.join("identity").join(zebra_state::new_network::tenderlink_wal::WAL_FILE_NAME);
+                let put = zebra_state::new_network::bft::put_wal_back_in_state(&state, &network, &wal);
+                println!("RESTART: put {put} WAL records back in the state, where a release before the WAL moved kept them");
+            }
             if let Some(height) = carry.lose_from {
                 lose_backed_up_blocks(&dir.join("state"), height);
             }
@@ -6149,6 +6160,100 @@ fn crosslink_bft_restarted_finalizer_with_a_wal_is_not_held_back() {
 #[test]
 fn crosslink_bft_restarted_finalizer_with_a_wal_is_not_held_back_control() {
     restarted_finalizer_scene(function_name!(), false);
+}
+
+/// A finalizer whose state is deleted and its seed kept, as an operator who resyncs leaves it,
+/// still holds its WAL, which lives in the seed's directory. It prevoted the proposal for 1.0; its state
+/// goes, the chain comes back as it first came, and 1.0 runs again with no proposal. It knows it
+/// prevoted, so it does not prevote again: a node that had lost the record would prevote nil
+/// after the propose timeout, a second prevote at 1.0, which the harness reports as an
+/// equivocation. When the WAL lived in the state, deleting it lost the record.
+#[test]
+fn crosslink_bft_finalizer_whose_state_is_deleted_keeps_its_wal() {
+    deleted_state_scene(function_name!(), true);
+}
+
+/// As crosslink_bft_finalizer_whose_state_is_deleted_keeps_its_wal, but the node saw no proposal
+/// before its state went, so it signed nothing: afterwards it prevotes nil at 1.0. Shows the scene
+/// reaches the prevote the test above must not see.
+#[test]
+fn crosslink_bft_finalizer_whose_state_is_deleted_keeps_its_wal_control() {
+    deleted_state_scene(function_name!(), false);
+}
+
+/// A finalizer upgrading from a release that kept its WAL in the state moves the records to the
+/// WAL file on its first start, and keeps to them. It prevoted the proposal for 1.0 under the old
+/// layout; after the upgrade, 1.0 runs on with no proposal, and it does not prevote again. Had the
+/// move lost the record, it would prevote nil after the propose timeout, which the harness
+/// reports as an equivocation.
+#[test]
+fn crosslink_bft_finalizer_upgrading_moves_its_wal_out_of_the_state() {
+    upgrading_finalizer_scene(function_name!(), true);
+}
+
+/// As crosslink_bft_finalizer_upgrading_moves_its_wal_out_of_the_state, but the node saw no
+/// proposal, so there was nothing to move: afterwards it prevotes nil at 1.0. Shows the scene
+/// reaches the prevote the test above must not see.
+#[test]
+fn crosslink_bft_finalizer_upgrading_moves_its_wal_out_of_the_state_control() {
+    upgrading_finalizer_scene(function_name!(), false);
+}
+
+fn upgrading_finalizer_scene(test_name: &'static str, prevoted: bool) {
+    set_test_name(test_name);
+    let mut tf = TF::new(&BFT_ROUNDS_PARAMETERS);
+    let scene = bft_rounds_scene(&mut tf, &[false]);
+    let proposer = u16::try_from(scene.proposer(1, 0)).expect("the node does not propose 1.0");
+    let value = bft_proposal_value(&bft_rounds_decisions(&scene, 20, 1)[0].1);
+    let id = bft_value_id(&value);
+
+    tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+    if prevoted {
+        tf.push_instr_bft_recv_proposal(proposer, 1, 0, -1, 0, &value, 0);
+        tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+        tf.push_instr_expect_bft_sent(0, 1, 0, Some(&id), 0);
+    }
+    tf.push_instr_restart_with_wal_in_state(false);
+    // Past 1.0's propose timeout, after which a node that holds no prevote there prevotes nil.
+    for _ in 0..40 {
+        tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+    }
+    tf.push_instr_expect_bft_sent(0, 1, 0, None, if prevoted { SHOULD_FAIL } else { 0 });
+    tf.push_instr_expect_node_alive(0);
+
+    test_bytes(tf.write_to_bytes());
+}
+
+fn deleted_state_scene(test_name: &'static str, prevoted: bool) {
+    set_test_name(test_name);
+    let mut tf = TF::new(&BFT_ROUNDS_PARAMETERS);
+    let scene_from = tf.instrs.len();
+    let scene = bft_rounds_scene(&mut tf, &[false]);
+    let scene_to = tf.instrs.len();
+    let proposer = u16::try_from(scene.proposer(1, 0)).expect("the node does not propose 1.0");
+    let value = bft_proposal_value(&bft_rounds_decisions(&scene, 20, 1)[0].1);
+    let id = bft_value_id(&value);
+
+    tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+    if prevoted {
+        tf.push_instr_bft_recv_proposal(proposer, 1, 0, -1, 0, &value, 0);
+        tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+        tf.push_instr_expect_bft_sent(0, 1, 0, Some(&id), 0);
+    }
+    tf.push_instr_restart_wiping_state(false);
+    // The chain comes back as it first came: the scene's own loads, run again.
+    for i in scene_from..scene_to {
+        let instr = tf.instrs[i];
+        tf.instrs.push(instr);
+    }
+    // Past 1.0's propose timeout, after which a node that holds no prevote there prevotes nil.
+    for _ in 0..40 {
+        tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+    }
+    tf.push_instr_expect_bft_sent(0, 1, 0, None, if prevoted { SHOULD_FAIL } else { 0 });
+    tf.push_instr_expect_node_alive(0);
+
+    test_bytes(tf.write_to_bytes());
 }
 
 /// The node decides heights 1 to 3, then restarts having lost the PoW blocks from height 3's

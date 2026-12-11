@@ -138,23 +138,25 @@ replay or investigate on beside the original. The seed does not set the node's n
 identity: as for any node, that comes from `state.network_identity_seed_string`, or is new at
 each start without it.
 
-To rebuild a node as itself, as in a rollback, pass `--keep-identity`. The import copies the
-configured node's seed to `--seed-file`, so the rebuilt node has the same wallet and finalizer
-key. It refuses while the configured node is running, which it tells by that node's state
-database being held open, because two nodes with one seed vote as the same finalizer. Stop the
+To rebuild a node as itself, as in a rollback, pass `--keep-identity` and no `--seed-file`.
+The import runs on the configured node's seed in place, so the rebuilt node has the same wallet
+and finalizer key, and nothing is copied. It refuses while the configured node is running, which
+holds the seed locked, because two nodes with one seed vote as the same finalizer. Stop the
 configured node first. A seed still in the legacy place inside the state must be migrated first
 (`zebrad migrate-seed`).
 
-The key's signing history comes with it. The import reads the configured node's tenderlink WAL,
-the record of every height and round its key signed, and the rebuilt node writes it into its
-own state before tenderlink starts. So the rebuilt node never signs a height and round its key
-already signed with another value, which a finalizer can be slashed for. The WAL keeps only its
+The key's signing history comes with it: the rebuilt node runs on the configured node's
+tenderlink WAL, `tenderlink.wal` in the seed's directory, the record of every height and round
+its key signed. So it never signs a height and round its key already signed with another value,
+which a finalizer can be slashed for. The WAL keeps only its
 last 64 heights, and an import starts tenderlink far below them, so tenderlink also signs nothing
 below the highest height in its WAL at a height it holds no record of. It follows the others
-there, and fetches the decided TFCs up to that height from any peer that holds them. A configured node last
-run by a release of the previous major format is read where its database lies, without moving
-it. `--keep-identity` refuses if the WAL cannot be read, including when the configured node has
-no state at all: with no WAL, what its key signed is unknown.
+there, and fetches the decided TFCs up to that height from any peer that holds them. A
+configured node last run by a release that kept the WAL in its state has those records moved
+into `tenderlink.wal` first, read from its state without moving its database, under the
+previous major format if that is where it lies. A height the two places hold different records
+for is one the rebuilt node signs nothing at. `--keep-identity` refuses if there is no WAL file
+and the state cannot be read for one: with no WAL, what its key signed is unknown.
 
 Every import also holds tenderlink back from the heights the file decides. Before the node
 starts, the import reads the file and finds the last TFC it loads, after any `--height` cut. Up

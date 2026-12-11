@@ -33,6 +33,7 @@ pub mod tx_relay;
 mod tx_relay_bridge;
 mod tx_relay_state;
 pub mod fin;
+pub mod tenderlink_wal;
 mod serialized_blocks;
 use checkpoint::Checkpoint;
 use serialized_blocks::SerializedBlocks;

@@ -75,6 +75,19 @@ and this project adheres to [Semantic Versioning](https://semver.org).
   reducing overlapping historical hash windows and upload traffic during catch-up
   (#471).
 
+- Tenderlink's WAL, the record of what a finalizer's key signed at each recent height, moves from
+  the state to a file in the seed's directory, `tenderlink.wal`, with each record unchanged.
+  Deleting or rebuilding the state, as a resync does, no longer loses it, so a finalizer whose
+  state was deleted can no longer sign again at a height it signed before. The file names the
+  key it records and is locked while its node runs. The first start of this release moves a
+  node's records out of its state and clears them there; a height where both places already held
+  different records is one the node signs nothing at. A finalizer must not go back to an earlier
+  release afterwards: an earlier release reads the WAL from the state, which is now empty. A node
+  no longer generates a new seed beside an existing WAL.
+
+- `import-chain --keep-identity` runs on the configured node's seed and its WAL in place, and
+  takes no `--seed-file`; it copied the seed before, which left two WALs for one key.
+
 - `wallet_staking_action` returns a JSON object, `{"txid", "kind", "bond_key"}`, and
   `wallet_basic_send` returns `{"txid"}`, in place of strings that were not valid JSON. Txids
   and bond keys are byte-reversed hex, as `wallet_staking_positions` shows them
@@ -111,10 +124,10 @@ and this project adheres to [Semantic Versioning](https://semver.org).
   the TFCs written each way (Koh Wei Jie, PR #472;
   [#469](https://github.com/ShieldedLabs/crosslink_monolith/issues/469)).
 
-- `import-chain --keep-identity` carries the configured node's tenderlink WAL, the record of
-  what its key signed, into the rebuilt node's state, so the rebuilt node cannot sign a height
-  and round its key already signed with another value. It copied only the seed, and a rebuilt
-  node could vote again at the height the old one was signing when it stopped.
+- `import-chain --keep-identity` runs on the configured node's tenderlink WAL, the record of
+  what its key signed, so the rebuilt node cannot sign a height and round its key already signed
+  with another value. It copied only the seed, and a rebuilt node could vote again at the height
+  the old one was signing when it stopped.
 
 - TFC decisions keep the valid round their proposal signatures were made in: the database stores
   it (format 32, which opens a format 31 database without a resync, though an older release then
@@ -126,8 +139,8 @@ and this project adheres to [Semantic Versioning](https://semver.org).
   checking them needs the valid round they cover
   ([#469](https://github.com/ShieldedLabs/crosslink_monolith/issues/469)).
 
-- `import-chain --keep-identity` refuses when the configured node has no state to read its
-  tenderlink WAL from: with no WAL, what its key signed is unknown.
+- `import-chain --keep-identity` refuses when the configured node has neither a tenderlink WAL
+  file nor a state to read one from: with no WAL, what its key signed is unknown.
 
 - `getinfo.connections`, `getnetworkinfo.connections`, `getpeerinfo`, and health checks now
   report the same connected STP peers as the GUI, rather than the disabled legacy network.

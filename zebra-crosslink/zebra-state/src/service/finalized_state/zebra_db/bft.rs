@@ -31,18 +31,6 @@ pub const TENDERLINK_WAL_BY_HEIGHT: &str = "tenderlink_wal_by_height";
 /// one it decided at that height. Kept as evidence of who signed both.
 pub const BFT_CONFLICTING_CERTIFICATES: &str = "bft_conflicting_certificates";
 
-/// How many BFT heights below the newest WAL record keep theirs. Not only the height being
-/// decided needs its record: `restore` resumes BFT below a stored decision whose snapshot this
-/// state lost, and there the record is what keeps this node to the lock it held.
-pub const TENDERLINK_WAL_HEIGHTS_KEPT: u32 = 64;
-
-/// Pruning never drops the WAL's newest record: `write_tenderlink_wal` deletes only rows more
-/// than [`TENDERLINK_WAL_HEIGHTS_KEPT`] heights below the one it writes, and tenderlink writes
-/// only at heights within that many of its newest. Relied on for double-signing safety, not
-/// only bookkeeping: tenderlink signs nothing up to the highest record's height where it holds
-/// none, and a node with any record starts tenderlink without holding it back while catching up.
-pub(crate) const ASSUME_WAL_KEEPS_ITS_NEWEST_RECORD: () = ();
-
 /// The type for reading this node's tenderlink WAL records.
 pub type TenderlinkWalByHeightCf<'cf> = TypedColumnFamily<'cf, BftHeight, TenderlinkWalRecord>;
 
@@ -120,9 +108,9 @@ impl ZebraDb {
             .collect()
     }
 
-    /// This node's tenderlink WAL records from BFT height `from` up, ascending. Durable: those
-    /// from before the database opened are synced when it opens (`ZebraDb::new`), and later ones
-    /// as they are written.
+    /// The tenderlink WAL records a node kept in its state from BFT height `from` up, ascending,
+    /// before the WAL moved in its seed's directory (`new_network::tenderlink_wal`). The first start that
+    /// keeps it there moves them out and clears them here.
     pub fn tenderlink_wal(&self, from: BftHeight) -> Vec<(BftHeight, Vec<u8>)> {
         self.tenderlink_wal_by_height_cf()
             .zs_items_in_range_ordered(from..)
@@ -131,24 +119,26 @@ impl ZebraDb {
             .collect()
     }
 
-    /// Store this node's tenderlink WAL record for `height`, replacing the one stored before, and
-    /// drop the records more than [`TENDERLINK_WAL_HEIGHTS_KEPT`] heights below it. Synced to
-    /// disk, past the drive's cache, before it returns: tenderlink sends what it signed only once
-    /// it holds this.
-    pub fn write_tenderlink_wal(&self, height: BftHeight, record: Vec<u8>) -> Result<(), rocksdb::Error> {
-        let () = ASSUME_WAL_KEEPS_ITS_NEWEST_RECORD;
-        let keep_from = height.saturating_sub(TENDERLINK_WAL_HEIGHTS_KEPT);
-        let cf = self.tenderlink_wal_by_height_cf();
-        // Only when there is a row to drop: a range delete leaves a tombstone, and one per vote
-        // would pile up faster than compaction clears them.
-        let has_old_rows = cf.zs_first_key_value().is_some_and(|(first, _)| first < keep_from);
+    /// Drops every tenderlink WAL record kept in the state, once they have moved to the WAL file.
+    /// Synced to disk before it returns.
+    pub fn clear_tenderlink_wal(&self) -> Result<(), rocksdb::Error> {
         let mut batch = DiskWriteBatch::new();
-        // zs_insert and zs_delete_range write into the batch and return it; it is committed below.
-        let writer = cf.with_batch_for_writing(&mut batch).zs_insert(&height, &TenderlinkWalRecord(record));
-        if has_old_rows {
-            let _ = writer.zs_delete_range(&BftHeight(0), &keep_from);
-        }
+        // zs_delete_range and zs_delete write into the batch and return it; it is committed below.
+        let _ = self
+            .tenderlink_wal_by_height_cf()
+            .with_batch_for_writing(&mut batch)
+            .zs_delete_range(&BftHeight(0), &BftHeight(u32::MAX))
+            .zs_delete(&BftHeight(u32::MAX));
         self.db.write_synced(batch)
+    }
+
+    /// Stores a WAL record in the state, as a node did before the WAL moved in its seed's directory: for
+    /// tests of moving it out.
+    #[cfg(any(test, feature = "proptest-impl"))]
+    pub fn insert_tenderlink_wal(&self, height: BftHeight, record: Vec<u8>) {
+        let mut batch = DiskWriteBatch::new();
+        let _ = self.tenderlink_wal_by_height_cf().with_batch_for_writing(&mut batch).zs_insert(&height, &TenderlinkWalRecord(record));
+        self.db.write_synced(batch).expect("the write succeeds");
     }
 
     /// The decided BFT chain, ascending from height 0. Stops at the first gap: a crash before
@@ -268,108 +258,5 @@ impl ZebraDb {
             .with_batch_for_writing(&mut batch)
             .zs_insert(&FinKey, &FinMarker { height, hash });
         self.db.write(batch)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::collections::BTreeMap;
-
-    use rand::{Rng, RngCore, SeedableRng};
-    use rand_chacha::ChaCha20Rng;
-    use zebra_chain::parameters::Network;
-
-    use super::{BftHeight, TENDERLINK_WAL_HEIGHTS_KEPT};
-    use crate::{service::finalized_state::FinalizedState, Config};
-
-    /// Tenderlink's WAL records read back as last written, from any height up, and a record is
-    /// dropped only once one is written more than `TENDERLINK_WAL_HEIGHTS_KEPT` heights above it.
-    /// Heights mostly climb, by one or by a jump as after catching up; some are written again,
-    /// some lower, as after a restart that resumes below a stored decision, and some lie at the
-    /// ends of the range.
-    /// Tenderlink's WAL records written to a persistent database, which on macOS flushes the
-    /// drive's write cache after each write and syncs the records again when it opens, read back
-    /// as written once the database is closed and opened again.
-    #[test]
-    fn tenderlink_wal_records_read_back_after_reopening_a_persistent_database() {
-        let _init_guard = zebra_test::init();
-        let dir = tempfile::tempdir().expect("a temporary directory");
-        let config = Config { cache_dir: dir.path().to_path_buf(), ephemeral: false, ..Config::default() };
-        let open = || {
-            FinalizedState::new(&config, &Network::Mainnet, #[cfg(feature = "elasticsearch")] false)
-                .expect("a persistent database opens")
-        };
-        let written: Vec<(BftHeight, Vec<u8>)> = (5..12).map(|height| (BftHeight(height), vec![height as u8; 300])).collect();
-        {
-            let state = open();
-            for (height, record) in &written {
-                state.db.write_tenderlink_wal(*height, record.clone()).expect("the write succeeds");
-            }
-        }
-        let state = open();
-        assert_eq!(state.db.tenderlink_wal(BftHeight(0)), written);
-    }
-
-    #[test]
-    fn tenderlink_wal_rows_read_back_and_drop_only_far_below_the_newest() {
-        let _init_guard = zebra_test::init();
-        let seed: u64 = std::env::var("CROSSLINK_FUZZ_SEED")
-            .ok()
-            .and_then(|s| s.parse().ok())
-            .unwrap_or_else(|| rand::thread_rng().next_u64());
-        eprintln!("CROSSLINK_FUZZ_SEED={seed}");
-        let cases: u64 = std::env::var("CROSSLINK_FUZZ_CASES").ok().and_then(|s| s.parse().ok()).unwrap_or(8);
-
-        let (mut total_dropped, mut total_lowered) = (0, 0);
-        for case in 0..cases {
-            let mut rng = ChaCha20Rng::seed_from_u64(seed ^ case.wrapping_mul(0x9E37_79B9_7F4A_7C15));
-            let state = FinalizedState::new(
-                &Config::ephemeral(),
-                &Network::Mainnet,
-                #[cfg(feature = "elasticsearch")]
-                false,
-            )
-            .expect("an ephemeral database opens");
-            let db = &state.db;
-
-            let mut model: BTreeMap<u32, Vec<u8>> = BTreeMap::new();
-            let mut height: u32 = match rng.gen_range(0..3) {
-                0 => rng.gen_range(0..TENDERLINK_WAL_HEIGHTS_KEPT * 2),
-                1 => u32::MAX - rng.gen_range(0..TENDERLINK_WAL_HEIGHTS_KEPT * 4),
-                _ => rng.gen(),
-            };
-            let (mut dropped, mut lowered) = (0, 0);
-            for step in 0..rng.gen_range(50..400) {
-                height = match rng.gen_range(0..10) {
-                    0..=4 => height.saturating_add(1),
-                    5 => height,
-                    6 | 7 => height.saturating_add(rng.gen_range(2..3 * TENDERLINK_WAL_HEIGHTS_KEPT)),
-                    _ => { lowered += 1; height.saturating_sub(rng.gen_range(1..TENDERLINK_WAL_HEIGHTS_KEPT)) }
-                };
-                let mut record = vec![0u8; rng.gen_range(0..2048)];
-                rng.fill_bytes(&mut record);
-                db.write_tenderlink_wal(BftHeight(height), record.clone()).expect("the write succeeds");
-
-                let keep_from = height.saturating_sub(TENDERLINK_WAL_HEIGHTS_KEPT);
-                let before = model.len();
-                model.retain(|&h, _| h >= keep_from);
-                dropped += before - model.len();
-                model.insert(height, record);
-
-                let from = match rng.gen_range(0..3) {
-                    0 => 0,
-                    1 => *model.keys().next().unwrap(),
-                    _ => rng.gen_range(keep_from..=height),
-                };
-                let expected: Vec<(BftHeight, Vec<u8>)> = model.range(from..).map(|(&h, r)| (BftHeight(h), r.clone())).collect();
-                assert_eq!(db.tenderlink_wal(BftHeight(from)), expected, "seed {seed} case {case} step {step}: height {height}, from {from}");
-            }
-            eprintln!("case {case}: {} rows kept, {dropped} dropped, {lowered} writes lower than the last", model.len());
-            total_dropped += dropped;
-            total_lowered += lowered;
-        }
-        if cases >= 4 {
-            assert!(total_dropped > 0 && total_lowered > 0, "seed {seed}: {total_dropped} rows dropped, {total_lowered} writes lower than the last");
-        }
     }
 }

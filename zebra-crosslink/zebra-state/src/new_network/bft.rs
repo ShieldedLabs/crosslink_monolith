@@ -39,7 +39,7 @@ use super::ReadState;
 use crate::service::check::{self, difficulty::POW_ADJUSTMENT_BLOCK_SPAN, AdjustedDifficulty};
 use crate::service::finalized_state::bft::StoredDecision;
 use crate::service::finalized_state::ZebraDb;
-use crate::service::finalized_state::zebra_db::bft::ASSUME_WAL_KEEPS_ITS_NEWEST_RECORD;
+use super::tenderlink_wal::{TenderlinkWal, ASSUME_WAL_KEEPS_ITS_NEWEST_RECORD};
 use crate::service::write::WriteBlockWorkerTask;
 use crate::CrosslinkVerdict;
 
@@ -677,6 +677,9 @@ pub struct BftLaunch {
     /// base protocol. Filled in by `new_network::sync`; `None` gives tenderlink a transport of
     /// its own, keyed by `public_address` as before.
     pub network: Option<BftNetwork>,
+    /// This node's tenderlink WAL file, in its seed's directory
+    /// (`tenderlink_wal::wal_path_for_seed`), so the record of what the key signed stays with it.
+    pub wal_path: std::path::PathBuf,
 }
 
 pub struct BftNetwork {
@@ -1581,6 +1584,8 @@ pub(super) struct BftRunner {
     /// at once safe. Without records (a new node, one that never signed, or one whose state was
     /// wiped while its key was kept) it is held back while catching up.
     has_wal: bool,
+    /// This node's tenderlink WAL, in its seed's directory; `None` without a launch.
+    wal: Option<Arc<TenderlinkWal>>,
     /// The height `restore` stopped at, below stored rows it could not take in because this
     /// state lacked a snapshot: `feed_stored` takes them in, one by one, as they become the next
     /// height with their snapshot held. `None` once no stored row is left above the chain.
@@ -1909,26 +1914,20 @@ fn note_conflicting_quorum(bft_state: &TMState) {
     }
 }
 
-/// Tenderlink WAL records `import-chain --keep-identity` carries from the configured node's state.
-/// They are written into this state before tenderlink starts, so a node rebuilt with the same key
-/// knows every height and round that key signed and never signs one of them differently. Taken
-/// once, at start.
-pub static CARRIED_TENDERLINK_WAL: Mutex<Option<Vec<(BftHeight, Vec<u8>)>>> = Mutex::new(None);
-
 /// The last TFC height an `import-chain` loads, set before the node starts. Up to it, tenderlink
 /// signs nothing at a height it holds no WAL record of (`TMState::signing_floor`): the import
 /// decides those heights, and a TFC of this node's own there would race the file's. Read at each
 /// tenderlink launch, not taken, so a relaunch keeps it.
 pub static IMPORT_SIGNING_FLOOR: Mutex<Option<BftHeight>> = Mutex::new(None);
 
-/// This node's tenderlink WAL records in the state at `config`, read without writing to it. For
-/// `import-chain --keep-identity`, which reads them from the configured node's state while that
-/// node is stopped.
+/// The tenderlink WAL records a node kept in the state at `config`, before the WAL moved beside
+/// its seed, read without writing to it. For `import-chain --keep-identity`, which carries them
+/// from a configured node last run by a release that kept them there.
 ///
 /// A node last run by a release of the previous major format still holds its database under
 /// that format's directory: a read-only open never moves it, as the first normal start does. Its
 /// records are read there, in place, under the format it was written in.
-pub fn read_tenderlink_wal(config: &crate::Config, network: &Network) -> Result<Vec<(BftHeight, Vec<u8>)>, String> {
+pub fn read_tenderlink_wal(config: &crate::Config, network: &Network) -> Result<Vec<(BftHeight64, Vec<u8>)>, String> {
     let current = crate::service::finalized_state::FinalizedState::new_with_debug(
         config,
         network,
@@ -1938,7 +1937,7 @@ pub fn read_tenderlink_wal(config: &crate::Config, network: &Network) -> Result<
         true,
     );
     let err = match current {
-        Ok(state) => return Ok(state.db.tenderlink_wal(BftHeight(0))),
+        Ok(state) => return Ok(state_wal(&state.db)),
         Err(err) => err,
     };
     let Some(previous) = crate::service::finalized_state::disk_format::upgrade::previous_reusable_major() else {
@@ -1958,36 +1957,48 @@ pub fn read_tenderlink_wal(config: &crate::Config, network: &Network) -> Result<
         true,
     )
     .map_err(|previous_err| format!("{err}; and under the previous format {version}: {previous_err}"))?;
-    Ok(db.tenderlink_wal(BftHeight(0)))
+    Ok(state_wal(&db))
 }
 
-/// This node's tenderlink WAL records from BFT height `from` up, each with its height, as
-/// tenderlink stored them.
-fn stored_tenderlink_wal(from: BftHeight64) -> Vec<(BftHeight64, Vec<u8>)> {
-    let db = BFT_DB.read().unwrap();
-    let Some(db) = db.as_ref() else {
-        tracing::error!("there is no database to read tenderlink's WAL records from");
-        return Vec::new();
-    };
-    let Ok(from) = BftHeight::try_from(from) else { return Vec::new() };
-    db.tenderlink_wal(from).into_iter().map(|(height, record)| (BftHeight64::from(height), record)).collect()
+/// The WAL records kept in `db`'s state, each with its height.
+fn state_wal(db: &ZebraDb) -> Vec<(BftHeight64, Vec<u8>)> {
+    db.tenderlink_wal(BftHeight(0)).into_iter().map(|(height, record)| (BftHeight64::from(height), record)).collect()
 }
 
-/// Stores tenderlink's WAL record for `height`, synced to disk. `false` when it is not stored,
-/// which keeps tenderlink from sending what the record holds.
-fn write_tenderlink_wal(height: BftHeight64, record: Vec<u8>) -> bool {
-    let db = BFT_DB.read().unwrap();
-    let (Some(db), Ok(height)) = (db.as_ref(), BftHeight::try_from(height)) else {
-        tracing::error!("there is no database to store tenderlink's WAL record for BFT height {height} in");
-        return false;
-    };
-    match db.write_tenderlink_wal(height, record) {
-        Ok(()) => true,
-        Err(err) => {
-            tracing::error!("could not store tenderlink's WAL record for BFT height {height}: {err}");
-            false
-        }
+/// Puts the records of the stopped node's WAL file at `wal_path` into its state at `config`, as a
+/// release from before the WAL moved kept them, and deletes the file: the state and WAL that
+/// release leaves, for tests of the first start that moves them out. Returns how many it put.
+#[cfg(any(test, feature = "proptest-impl"))]
+pub fn put_wal_back_in_state(config: &crate::Config, network: &Network, wal_path: &std::path::Path) -> usize {
+    let key = super::tenderlink_wal::key_of(wal_path).expect("the node left a WAL file");
+    let records = TenderlinkWal::open(wal_path, key).and_then(|wal| wal.records()).expect("the WAL file reads");
+    let state = crate::service::finalized_state::FinalizedState::new(
+        config,
+        network,
+        #[cfg(feature = "elasticsearch")]
+        false,
+    )
+    .expect("the stopped node's state opens");
+    for (height, record) in &records {
+        state.db.insert_tenderlink_wal(BftHeight::try_from(*height).expect("a test's heights fit"), record.clone());
     }
+    std::fs::remove_file(wal_path).expect("the WAL file deletes");
+    records.len()
+}
+
+/// Moves the WAL records a node kept in its state, before the WAL moved in its seed's directory, into
+/// `wal`, then clears them from the state. Each is in `wal`, synced, before any is cleared, so a
+/// start stopped part way moves them again, and finds those it already moved the same. Returns
+/// how many there were, and the heights where `wal` already held a different record, which
+/// `TenderlinkWal::take_in` leaves this node signing nothing at.
+fn move_state_wal(db: &ZebraDb, wal: &TenderlinkWal) -> Result<(usize, Vec<BftHeight64>), String> {
+    let records = state_wal(db);
+    if records.is_empty() {
+        return Ok((0, Vec::new()));
+    }
+    let conflicts = wal.take_in(&records).map_err(|err| err.to_string())?;
+    db.clear_tenderlink_wal().map_err(|err| err.to_string())?;
+    Ok((records.len(), conflicts))
 }
 
 pub(super) struct ParkedDecision {
@@ -2027,27 +2038,42 @@ impl BftRunner {
             catching_up: false,
             spawn_deferred: false,
             has_wal: false,
+            wal: None,
             stored_from: None,
             screened_certificate: None,
         };
         metrics::gauge!("state.crosslink.bft_dropped").set(0.0);
         *BFT_DB.write().unwrap() = Some(block_writer.finalized_state.db.clone());
         crate::new_network::fin::load(&block_writer.finalized_state.db);
-        // A node rebuilt as the configured one takes that node's record of what its key signed
-        // before tenderlink can sign anything here.
-        if let Some(records) = CARRIED_TENDERLINK_WAL.lock().unwrap().take() {
-            let carried = records.len();
-            for (height, record) in records {
-                block_writer.finalized_state.db.write_tenderlink_wal(height, record).expect(
-                    "a new state takes the WAL records carried into it; a key without them must not sign",
-                );
+        if let Some(launch) = runner.launch.as_ref() {
+            let dir = &launch.wal_path;
+            let key = <[u8; 32]>::from(ed25519_zebra::VerificationKeyBytes::from(&launch.signing_key));
+            let wal = TenderlinkWal::open(dir, key).unwrap_or_else(|err| {
+                panic!("cannot open this node's tenderlink WAL at {}: {err}; a key without its WAL must not sign", dir.display())
+            });
+            // A node last run by a release that kept the WAL in its state moves it here first.
+            match move_state_wal(&block_writer.finalized_state.db, &wal) {
+                Ok((0, _)) => {}
+                Ok((moved, conflicts)) => {
+                    tracing::info!("moved {moved} tenderlink WAL records from the state to {}, in the seed's directory", dir.display());
+                    if !conflicts.is_empty() {
+                        tracing::error!(
+                            "the state and {} held different WAL records for BFT heights {conflicts:?}; this node signs nothing at those heights",
+                            dir.display(),
+                        );
+                    }
+                }
+                Err(err) => panic!("cannot move this node's tenderlink WAL from the state to {}: {err}", dir.display()),
             }
-            tracing::info!("carried {carried} tenderlink WAL records from the configured node's state");
+            // The WAL keeps its newest record whatever it prunes, so a node whose key has signed
+            // holds at least one.
+            let () = ASSUME_WAL_KEEPS_ITS_NEWEST_RECORD;
+            let records = wal.records().unwrap_or_else(|err| {
+                panic!("cannot read this node's tenderlink WAL at {}: {err}; a key without its WAL must not sign", dir.display())
+            });
+            runner.has_wal = !records.is_empty();
+            runner.wal = Some(Arc::new(wal));
         }
-        // The WAL keeps its newest record whatever it prunes, so a node that has signed in this
-        // state holds at least one.
-        let () = ASSUME_WAL_KEEPS_ITS_NEWEST_RECORD;
-        runner.has_wal = !block_writer.finalized_state.db.tenderlink_wal(BftHeight(0)).is_empty();
         if runner.launch.is_some() {
             // A chain-bootstrapped node restarting with a stored chain and no WAL holds tenderlink
             // back until the sync loop has heard from peers whether it is behind
@@ -3406,7 +3432,14 @@ impl BftRunner {
         // Every record, not only those from the start height up: tenderlink takes the highest
         // height its key signed at from all of them (at most TENDERLINK_WAL_HEIGHTS_KEPT + 1).
         let () = ASSUME_WAL_KEEPS_ITS_NEWEST_RECORD;
-        let wal_records = stored_tenderlink_wal(BftHeight64(0));
+        let wal = Arc::clone(self.wal.as_ref().expect("a launch opens the WAL"));
+        let wal_records = match wal.records() {
+            Ok(records) => records,
+            Err(err) => {
+                tracing::error!("cannot read this node's tenderlink WAL: {err}; tenderlink does not start, since a key without its WAL must not sign");
+                return;
+            }
+        };
         let task = self.rt.spawn(tenderlink::entry_point(
             launch.signing_key,
             shared_transport,
@@ -3489,8 +3522,15 @@ impl BftRunner {
                 let active_roster_max_n = self.params.active_roster_max_n;
                 move |height| fetch_decided_round(height, active_roster_max_n)
             })),
+            // `false` when the record is not stored, which keeps tenderlink from sending what it holds.
             tenderlink::ClosureToWriteWal(Arc::new(move |height, record| {
-                let stored = write_tenderlink_wal(height, record);
+                let stored = match wal.write(height, &record) {
+                    Ok(()) => true,
+                    Err(err) => {
+                        tracing::error!("could not store tenderlink's WAL record for BFT height {height}: {err}");
+                        false
+                    }
+                };
                 Box::pin(async move { stored })
             })),
             tenderlink::ClosureToReadDecidedTip(Arc::new(host_tip)),
@@ -3573,7 +3613,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let config = crate::Config { cache_dir: dir.path().to_owned(), ephemeral: false, ..crate::Config::default() };
         let network = Network::new_regtest(Default::default());
-        let records = vec![(BftHeight(3), vec![1, 2, 3]), (BftHeight(4), vec![4, 5])];
+        let records = vec![(BftHeight64(3), vec![1, 2, 3]), (BftHeight64(4), vec![4, 5])];
         {
             let state = FinalizedState::new_with_debug(
                 &config,
@@ -3585,10 +3625,29 @@ mod tests {
             )
             .unwrap();
             for (height, record) in records.clone() {
-                state.db.write_tenderlink_wal(height, record).unwrap();
+                state.db.insert_tenderlink_wal(BftHeight::try_from(height).unwrap(), record);
             }
         }
         assert_eq!(super::read_tenderlink_wal(&config, &network), Ok(records));
+    }
+
+    /// A node last run by a release that kept the WAL in its state has its records moved to the
+    /// WAL file in its seed's directory and cleared from the state. A height the two disagree on is left signing nothing,
+    /// and a second start moves nothing.
+    #[test]
+    fn the_wal_a_state_kept_moves_beside_the_seed() {
+        use crate::service::finalized_state::FinalizedState;
+        let state = FinalizedState::new(&crate::Config::ephemeral(), &Network::new_regtest(Default::default()), #[cfg(feature = "elasticsearch")] false).unwrap();
+        state.db.insert_tenderlink_wal(BftHeight(3), vec![3]);
+        state.db.insert_tenderlink_wal(BftHeight(4), vec![4]);
+        let dir = tempfile::tempdir().unwrap();
+        let wal = super::TenderlinkWal::open(&dir.path().join(super::super::tenderlink_wal::WAL_FILE_NAME), [5; 32]).unwrap();
+        wal.write(BftHeight64(4), &[44]).unwrap();
+
+        assert_eq!(super::move_state_wal(&state.db, &wal).unwrap(), (2, vec![BftHeight64(4)]));
+        assert_eq!(wal.records().unwrap(), vec![(BftHeight64(3), vec![3]), (BftHeight64(4), Vec::new())]);
+        assert!(state.db.tenderlink_wal(BftHeight(0)).is_empty(), "the state keeps none");
+        assert_eq!(super::move_state_wal(&state.db, &wal).unwrap(), (0, Vec::new()));
     }
 
     use super::*;
