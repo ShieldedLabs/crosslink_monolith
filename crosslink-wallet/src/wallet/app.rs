@@ -164,7 +164,7 @@ async fn run(config: WalletConfig, wallet_state: Arc<Mutex<WalletState>>, gui: b
     };
 
     let finalizer: Option<Arc<dyn FinalizerSigner>> = link.clone().map(|link| Arc::new(NodeFinalizer::new(link)) as _);
-    crate::wallet::wallet_main_env(wallet_state, WalletEnv { seed, grpc, finalizer, rpc }).await;
+    crate::wallet::wallet_main_env(wallet_state, WalletEnv { seed, grpc, finalizer, rpc, faucet: config.rpc.faucet }).await;
 }
 
 async fn obtain_seed(config: &WalletConfig, wallet_state: &Arc<Mutex<WalletState>>, gui: bool) -> Result<[u8; 32], String> {

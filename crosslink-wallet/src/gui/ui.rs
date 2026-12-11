@@ -4514,6 +4514,8 @@ pub fn ui_right_pane(ui: &mut Context,
         }
         if waiting && ui.hovered(id) {
             set_tooltip_text!(data, "The faucet is sending you cTAZ. Your history lists it as Receiving... until a block holds it.");
+        } else if !can && !wallet_state.lock().unwrap().is_faucet && ui.hovered(id) {
+            set_tooltip_text!(data, "Only the wallet started with --faucet pays from the faucet.");
         } else if !can && ui.hovered(id) {
             set_tooltip_text!(data, "The faucet is mining more funds.");
         }

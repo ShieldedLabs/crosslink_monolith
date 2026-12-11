@@ -226,6 +226,10 @@ pub struct WalletEnv {
     /// Signs finalizer-reward conversions; None when no node will (the action then fails with a reason).
     pub finalizer: Option<Arc<dyn FinalizerSigner>>,
     pub rpc: Arc<WalletRpcState>,
+    /// This instance is the faucet: it syncs the built-in miner wallet, shields its coinbase and
+    /// pays faucet requests from it. Exactly one wallet on a network should be; every other one
+    /// would spend the same coins and conflict with it.
+    pub faucet: bool,
 }
 
 // NOTE: this has slightly different semantics from the protocol version, hence the different type
@@ -1303,6 +1307,8 @@ pub struct WalletState {
     pub node: NodeConnection,
     pub wallet_is_init: bool,
     pub miner_seen_h: u32,
+    /// This wallet runs the built-in faucet (--faucet); the miner figures stay zero otherwise.
+    pub is_faucet: bool,
     pub miner_unshielded_funds: u64,
     pub miner_shielded_pending_funds: u64,
     pub miner_shielded_spendable_funds: u64,
@@ -4135,7 +4141,7 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
     //     }
     // };
 
-    let WalletEnv { seed: global_seed, grpc: endpoint, finalizer: finalizer_signer, rpc: rpc_state } = env;
+    let WalletEnv { seed: global_seed, grpc: endpoint, finalizer: finalizer_signer, rpc: rpc_state, faucet: run_faucet } = env;
     let network = &TEST_NETWORK;
 
 
@@ -4159,9 +4165,13 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
         let (miner_t_addr, miner_p2sh, miner_ua) = addrs_from_account(&miner_account, 0).unwrap();
         let miner_t_addr_str = miner_t_addr.encode(network);
         let (miner_pubkey, miner_privkey) = transparent_keys_from_usk(&miner_usk, 0).unwrap();
-        miner_wallet.strms.push(ManualStream{ account_id: 0, sync_h: BlockHeight(0), t_addr: miner_t_addr });
-        if TEST_P2SH {
-            miner_wallet.strms.push(ManualStream{ account_id: 0, sync_h: BlockHeight(0), t_addr: miner_p2sh });
+        // Only the faucet follows the miner's transparent coinbase; elsewhere the miner wallet stays
+        // empty and costs nothing to sync.
+        if run_faucet {
+            miner_wallet.strms.push(ManualStream{ account_id: 0, sync_h: BlockHeight(0), t_addr: miner_t_addr });
+            if TEST_P2SH {
+                miner_wallet.strms.push(ManualStream{ account_id: 0, sync_h: BlockHeight(0), t_addr: miner_p2sh });
+            }
         }
         (miner_wallet, miner_account, seed, miner_usk, miner_pubkey, miner_privkey, miner_t_addr, miner_ua, HashMap::<TxId, (Option<StakingAction>, Vec<String>)>::new(), HashMap::<TxId, (Option<StakingAction>, Vec<String>)>::new())
     };
@@ -4220,6 +4230,7 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
     {
         let mut state = wallet_state.lock().unwrap();
         state.user_recv_ua = user_ua_str.clone();
+        state.is_faucet = run_faucet;
         state.user_seed_mnemonic = user_mnemonic.to_string();
         state.user_ufvk = user_account.ufvk.encode(network);
         rpc_state.publish_ufvk(state.user_ufvk.clone());
@@ -5074,7 +5085,7 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
                         // invalid ones without skipping the rest
                     }
                     Ok(tx) => {
-                        for i in 0..2 {
+                        for i in (if run_faucet { 0 } else { 1 })..2 {
                             read_full_tx(wallets[i], 0, &keys[i], BlockHeight::MEMPOOL, &tx, insert_idxs[i], TxStatus::OnBc);
                         }
                     }
@@ -5093,7 +5104,10 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
 
             let rng_start_orchard_tree_size = shard_tree_size(&orchard_tree);
 
-            for (wallet_i, wallet) in [&mut miner_wallet, &mut user_wallet].into_iter().enumerate() {
+            // A wallet that is not the faucet skips trial-decrypting for the miner wallet; the
+            // user wallet then appends the tree's leaves.
+            let first_wallet_i = if run_faucet { 0 } else { 1 };
+            for (wallet_i, wallet) in [&mut miner_wallet, &mut user_wallet].into_iter().enumerate().skip(first_wallet_i) {
                 let mut next_orchard_pos = rng_start_orchard_tree_size;
                 let keys = PreparedKeys::from_ufvk_ivks(&wallet.accounts[0].ufvk); // NOTE: can't use ovk for CompactTx
                 let mut insert_i = 0;
@@ -5118,7 +5132,7 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
                     if next_orchard_pos == shard_tree_size(&orchard_tree) {
                         orchard_tree.checkpoint(block_h);
                         // println!("checkpoint: orchard root at {:?} tree: size={} {:?}", block_h, shard_tree_size(&orchard_tree), shard_tree_root(&orchard_tree));
-                    } else if wallet_i == 0 {
+                    } else if wallet_i == first_wallet_i {
                         // Only the first wallet scanned appends leaves. By the time the later ones
                         // walk the same blocks the tree already holds the whole range, so being
                         // unequal here is normal for them and means nothing. On the appending pass
@@ -5493,7 +5507,7 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
             // The spendable coins, so a coinbase coming of age retries a shield it was too young for.
             let values = spendable_utxo_values(&miner_wallet.accounts[0].utxos, &miner_wallet.t_spends_in_flight(), BlockHeight(miner_wallet.chain_tip_h.0 + 1));
             let utxo_state = (values.iter().filter(|&&v| v > 0).count(), values.iter().sum::<u64>());
-            if failed_shield_utxos != Some(utxo_state) {
+            if run_faucet && failed_shield_utxos != Some(utxo_state) {
                 let memo = MemoBytes::from_bytes("shielding notes".as_bytes()).unwrap();
                 let ok = miner_wallet.shield_transparent_zats(network, &mut proposed_miner_shield, &mut client, &miner_usk, 1000000000, &orchard_tree, memo).is_ok();
                 if DUMP_TX_BUILD { println!("Try miner shield {ok:?}"); }
@@ -5538,7 +5552,7 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
             }
         }
 
-        if AUTO_SPEND {
+        if AUTO_SPEND && run_faucet {
             if /*user_wallet.accounts[0].unspent_orchard_notes.len() == 0 &&*/ !proposed_faucet.is_in_progress() {
                 // the user needs money, try to send some (doesn't matter if we fail until we've mined some)
                 let ok = miner_wallet.send_ironwood_to_ironwood_zats(network, &mut proposed_faucet, &mut client, &miner_usk, FAUCET_VALUE, &orchard_tree, *user_ua.orchard().unwrap(),
@@ -5648,7 +5662,7 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
                     // A request waits in the queue until the faucet can pay it: right after start
                     // its coinbase is still being shielded, and a build that cannot afford the
                     // payment would drop the request.
-                    if ! proposed_faucet.is_in_progress() && wallet_state.miner_shielded_spendable_funds >= FAUCET_VALUE + FAUCET_MIN_FEE {
+                    if run_faucet && ! proposed_faucet.is_in_progress() && wallet_state.miner_shielded_spendable_funds >= FAUCET_VALUE + FAUCET_MIN_FEE {
                         let mut q = FAUCET_Q.lock().unwrap();
                         if DUMP_FAUCET { println!("faucet Q read_o: {}, write_o: {}", q.read_o, q.write_o); }
                         if q.len() > 0 {
@@ -5690,7 +5704,7 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
             let ok: bool = match &action {
                 &WalletAction::RequestFromFaucet => {
                     let memo = MemoBytes::from_bytes("With love from your favourite faucet... Don't spend it all at once!".as_bytes()).unwrap();
-                    let ok = miner_wallet.send_ironwood_to_ironwood_zats(network, &mut proposed_faucet, &mut client, &miner_usk, FAUCET_VALUE, &orchard_tree, *user_ua.orchard().unwrap(), memo).is_ok();
+                    let ok = run_faucet && miner_wallet.send_ironwood_to_ironwood_zats(network, &mut proposed_faucet, &mut client, &miner_usk, FAUCET_VALUE, &orchard_tree, *user_ua.orchard().unwrap(), memo).is_ok();
                     proposed_faucet.is_user_faucet = true;
                     just_init_new_tx |= ok;
                     if DUMP_ACTIONS { println!("Try miner send: {ok:?}"); }
