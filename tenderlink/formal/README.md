@@ -57,6 +57,16 @@ bounded hold on one propose-step nil, and safety does not depend on voting for
 values, so none is expected to fail. That expectation is argued, not checked.
 `results/issue-521-SHA256SUMS` pins exactly what was re-run.
 
+Validator channel (after #521): host validation now runs on a validator thread
+behind a one-slot channel (`src/d28/validator.rs`, used by `runtime.rs`; zebra
+validates there instead of on its sync thread). `core.rs` and its validity
+behaviour, including the hold and its lapse, are unchanged, and no model here
+covers the runtime or host plumbing. `d28.rs` gained one module line outside
+every extracted slice, so only the correspondence guards (PASS, same counts and
+slice hashes) and the machine-arithmetic extraction (generated harness input
+byte-identical, extraction tests PASS) were re-run; the 13 Kani harnesses were
+not, since their input did not change. Nothing else was re-run for this change.
+
 ## Host remediation — issue #428
 
 Tracking: [Build and test bounded Tendermint](https://github.com/ShieldedLabs/crosslink_monolith/issues/428).

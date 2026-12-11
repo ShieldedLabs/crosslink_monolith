@@ -1674,6 +1674,7 @@ pub mod durable;
 pub mod gossip;
 pub mod merkle;
 pub mod runtime;
+pub mod validator;
 pub mod wire;
 pub use atomic::AtomicBlockStore;
 mod checked_body;

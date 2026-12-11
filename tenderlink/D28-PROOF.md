@@ -155,9 +155,13 @@ wait is for that one in-flight call. It is volatile (`Engine::asking`): the
 answer ends it, a restart drops it (the copy is stored as F), and if the call
 is lost it lapses at its second periodic tick, at most 2 rho after the install.
 The propose timeout never ends it. The host answers without waiting: a missing
-block is an immediate F(NeedsBlock), and having no free host slot or no
-validating thread is an immediate F. Keep the source's remaining validity
-premises in this form:
+block is an immediate F(NeedsBlock), and a validator that has gone is an
+immediate F. Host checks run on one validator thread connected by a one-slot
+channel, so at most one check is outstanding; the round's body goes before the
+pending decision's. A body that finds the channel busy is not asked yet and
+stays F; it is asked once the channel frees, and its install-time hold still
+lapses as above. An answer for a body no longer retained only frees the
+channel. Keep the source's remaining validity premises in this form:
 
 * STRONG M9c (re-asked): after acquisition at t, if a correct holder already
   has T, the copy's latest answer is T by max(t,s)+d. Here s replaces the
@@ -165,7 +169,8 @@ premises in this form:
   re-ask pacing and host latency.
 * M9e (first answer; new, see below): after s, the check started at the
   install of a copy of a body that is T at a correct holder answers T within
-  d0 <= rho of the install, so within its hold. In particular, every input the
+  d0 <= rho of the install, so within its hold. d0 includes any wait for the
+  one-slot validator channel (at most the one check ahead of it). In particular, every input the
   host reads to validate such a body reaches every correct node before that
   node installs the body.
 * M9d for a correct fresh candidate, and soundness (T is never returned for an

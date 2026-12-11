@@ -47,6 +47,7 @@ use std::{
 use zcash_primitives::bft::{BftBlock, PubKeyID};
 
 use super::metrics::{AtomicWallTime, measure};
+use super::validator::{Answer, Refused, ValidationPort};
 pub use super::metrics::WallTimeSnapshot;
 
 mod payload;
@@ -559,19 +560,69 @@ struct Validation {
     // Immutable bytes belong to this live generation, not to one Host attempt.
     // Retrying Host validity must not copy the full body again or cache its verdict.
     value: Arc<BlockValue>,
-    work: Option<Work<(TMStatus, TMStatusReason)>>,
     reason: TMStatusReason,
+    /// Due for a request: new, or retried since its last request went out.
     ready: bool,
 }
 struct Acquisition {
     tag: ProposalTag,
-    work: Option<Work<Option<(BlockValue, TMStatus)>>>,
+    work: Option<Work<Option<BlockValue>>>,
+    /// The canonical body the host proposed, waiting for or under its check.
+    body: Option<Arc<BlockValue>>,
+}
+/// What the one outstanding validity request is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Asked {
+    /// The body this node's host proposed for the round.
+    Own(ProposalTag),
+    /// A retained received body: the round's slot or the pending decision.
+    Body(BodyTag),
+}
+/// The runtime's end of the validity channel (`validator`): host validation
+/// runs on the validator thread, one request out at a time, nothing queued.
+#[derive(Default)]
+struct Asker {
+    port: Option<ValidationPort>,
+    asked: Option<(Asked, Instant)>,
+}
+impl Asker {
+    /// Hand `value` to the validator for `asked`, unless a request is out.
+    fn ask(&mut self, host: &HostCallbacks, asked: Asked, value: &Arc<BlockValue>) -> io::Result<bool> {
+        if self.asked.is_some() {
+            return Ok(false);
+        }
+        if self.port.is_none() {
+            self.port = Some(ValidationPort::spawn(host.validate.clone())?);
+        }
+        let port = self.port.as_mut().expect("spawned above");
+        match port.submit(value.clone()) {
+            Ok(()) => {
+                self.asked = Some((asked, Instant::now()));
+                Ok(true)
+            }
+            Err(Refused::Busy) => Ok(false),
+            Err(Refused::Closed) => Err(invalid("D28 validator thread ended")),
+        }
+    }
+    /// The answer to the outstanding request, freeing the channel.
+    fn poll(&mut self, cx: &mut Context<'_>, metrics: Option<&AtomicWallTime>) -> Option<(Asked, Answer)> {
+        let (asked, start) = self.asked?;
+        let Poll::Ready(answer) = self.port.as_mut()?.poll_answer(cx) else {
+            return None;
+        };
+        self.asked = None;
+        if let Some(metrics) = metrics {
+            metrics.record(start.elapsed());
+        }
+        Some((asked, answer))
+    }
 }
 #[derive(Default)]
 struct HostWork {
     acquisition: Option<Acquisition>,
     acquire_after: u64,
     validations: Vec<Validation>,
+    asker: Asker,
     decision: Option<Work<HostTip>>,
     decision_height: Option<u64>,
     peers: Option<Work<()>>,
@@ -580,12 +631,21 @@ impl HostWork {
     fn retire(&mut self) {
         // Futures are not detached tasks: dropping these also drops their body
         // ownership. The host must make its side of callbacks cancellation-safe.
+        // A validity request already out stays out until it answers; nothing
+        // it was for is retained any more, so that answer is dropped.
         self.acquisition = None;
         self.acquire_after = 0;
         self.validations.clear();
         self.decision = None;
         self.decision_height = None;
         self.peers = None;
+    }
+    /// Request the check of this node's own proposal once the host has it.
+    fn ask_own(&mut self, host: &HostCallbacks) -> io::Result<()> {
+        if let Some(Acquisition { tag, body: Some(body), .. }) = &self.acquisition {
+            self.asker.ask(host, Asked::Own(*tag), body)?;
+        }
+        Ok(())
     }
     fn schedule<S: Storage>(
         &mut self,
@@ -613,7 +673,6 @@ impl HostWork {
         if self.acquisition.is_none() && now >= self.acquire_after {
             if let Some(tag) = tag {
                 let propose = host.propose.clone();
-                let validate = host.validate.clone();
                 let metrics = config.metrics.clone();
                 self.acquisition = Some(Acquisition {
                     tag,
@@ -627,15 +686,17 @@ impl HostWork {
                         }) {
                             return None;
                         }
-                        let (status, _) = observe_completion(
-                            metrics.as_ref().map(|m| &m.host_validate_completed),
-                            async { (validate.0)(&body).await },
-                        ).await;
-                        Some((body, status))
+                        Some(body)
                     })),
+                    body: None,
                 });
             }
         }
+        // One validity request is out at a time. The round's proposal goes
+        // first, this node's own and then the received slot, since its prevote
+        // waits on the answer; the pending decision comes after. A body not
+        // asked now stays "no" and is asked once the request ahead answers.
+        self.ask_own(host)?;
         let d = engine.view().expect("initialized");
         let refs = [d.slot, d.pending.map(|p| p.proposal)];
         let tags: Vec<_> = refs
@@ -653,7 +714,6 @@ impl HostWork {
                 self.validations.push(Validation {
                     tag,
                     value: Arc::new(BlockValue(engine.storage().body(slot.index).to_vec())),
-                    work: None,
                     reason: TMStatusReason::None,
                     ready: true,
                 });
@@ -663,17 +723,8 @@ impl HostWork {
             if events.retries.contains(&Some(tag)) {
                 validation.ready = true;
             }
-            if validation.work.is_none() && validation.ready {
+            if validation.ready && self.asker.ask(host, Asked::Body(tag), &validation.value)? {
                 validation.ready = false;
-                let validate = host.validate.clone();
-                let value = validation.value.clone();
-                let metrics = config.metrics.clone();
-                validation.work = Some(Box::pin(async move {
-                    observe_completion(
-                        metrics.as_ref().map(|m| &m.host_validate_completed),
-                        async { (validate.0)(&value).await },
-                    ).await
-                }));
             }
         }
         events.retries = [None; 2];
@@ -704,6 +755,9 @@ impl HostWork {
         poll_fn(|cx| {
             let _timer = config.metrics.as_ref().map(|m| m.host_poll.start());
             let result = (|| {
+                let acquire_after = |now: u64| now
+                    .checked_add(config.rho)
+                    .ok_or_else(|| core_error(Error::Exhausted));
                 if let Some(acquire) = &mut self.acquisition {
                     if let Some(body) = poll_work(&mut acquire.work, cx) {
                         // A callback can complete after chain sync has already
@@ -711,30 +765,45 @@ impl HostWork {
                         if let Some(tip) = completion_tip(engine, config, host)? {
                             return Ok(Some(tip));
                         }
-                        if engine.proposal_tag() == Some(acquire.tag) {
-                            if let Some((body, status)) = body {
+                        match body {
+                            Some(body) if engine.proposal_tag() == Some(acquire.tag) => {
+                                acquire.body = Some(Arc::new(body));
+                            }
+                            _ => {
+                                self.acquisition = None;
+                                self.acquire_after = acquire_after(now)?;
+                            }
+                        }
+                    }
+                }
+                self.ask_own(host)?;
+                let metrics = config.metrics.as_ref().map(|m| &m.host_validate_completed);
+                if let Some((asked, (status, reason))) = self.asker.poll(cx, metrics) {
+                    if let Some(tip) = completion_tip(engine, config, host)? {
+                        return Ok(Some(tip));
+                    }
+                    // An answer for a body no longer retained is dropped.
+                    match asked {
+                        Asked::Own(tag) => {
+                            if let Some(acquire) = self.acquisition.take_if(|a| a.tag == tag) {
+                                if let (Some(body), true) = (acquire.body, engine.proposal_tag() == Some(tag)) {
+                                    tolerate_stale(measure(
+                                        config.metrics.as_ref().map(|m| &m.core_host_completion),
+                                        || engine.supply_proposal(tag, &body.0, status_of(status), events),
+                                    ))?;
+                                }
+                                self.acquire_after = acquire_after(now)?;
+                            }
+                        }
+                        Asked::Body(tag) => {
+                            if let Some(validation) = self.validations.iter_mut().find(|v| v.tag == tag) {
+                                validation.reason = reason;
                                 tolerate_stale(measure(
                                     config.metrics.as_ref().map(|m| &m.core_host_completion),
-                                    || engine.supply_proposal(acquire.tag, &body.0, status_of(status), events),
+                                    || engine.validity(tag, status_of(status), events),
                                 ))?;
                             }
                         }
-                        self.acquisition = None;
-                        self.acquire_after = now
-                            .checked_add(config.rho)
-                            .ok_or_else(|| core_error(Error::Exhausted))?;
-                    }
-                }
-                for validation in &mut self.validations {
-                    if let Some((status, reason)) = poll_work(&mut validation.work, cx) {
-                        validation.reason = reason;
-                        if let Some(tip) = completion_tip(engine, config, host)? {
-                            return Ok(Some(tip));
-                        }
-                        tolerate_stale(measure(
-                            config.metrics.as_ref().map(|m| &m.core_host_completion),
-                            || engine.validity(validation.tag, status_of(status), events),
-                        ))?;
                     }
                 }
                 let tip = poll_work(&mut self.decision, cx);
@@ -2296,6 +2365,7 @@ mod tests {
         work.schedule(&mut engine, &host, &mut events, 0, &config)
             .unwrap();
         let writes = engine.storage().writes;
+        await_validator(&work);
         let acknowledged = tokio::runtime::Builder::new_current_thread()
             .build()
             .unwrap()
@@ -3121,6 +3191,17 @@ mod tests {
         assert_eq!(disk.writes.load(Ordering::SeqCst), initial + 2);
     }
 
+    /// Wait until the validator thread has answered the outstanding request.
+    fn await_validator(work: &HostWork) {
+        for _ in 0..10_000 {
+            if work.asker.asked.is_none() || work.asker.port.as_ref().is_some_and(|p| p.is_answered()) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        panic!("the validator did not answer");
+    }
+
     #[test]
     fn host_retries_share_immutable_body_but_recheck_validity_and_retire_it() {
         use std::sync::atomic::{AtomicUsize, Ordering};
@@ -3161,15 +3242,17 @@ mod tests {
         assert_eq!(work.validations.len(), 1);
         let allocation = Arc::downgrade(&work.validations[0].value);
         let tag = work.validations[0].tag;
+        await_validator(&work);
         rt.block_on(work.poll(&mut engine, &mut events, 0, &config, &host)).unwrap();
         assert_eq!(calls.load(Ordering::SeqCst), 1);
         assert_eq!(engine.view().unwrap().step, Step::Propose);
         work.schedule(&mut engine, &host, &mut events, 1, &config).unwrap();
-        assert!(work.validations[0].work.is_none(), "no retry without a retry event");
+        assert!(work.asker.asked.is_none() && !work.validations[0].ready, "no retry without a retry event");
         events.retries[0] = Some(tag);
         work.schedule(&mut engine, &host, &mut events, 2, &config).unwrap();
         assert!(std::ptr::eq(allocation.as_ptr(), Arc::as_ptr(&work.validations[0].value)),
                 "retry reuses the exact immutable allocation");
+        await_validator(&work);
         rt.block_on(work.poll(&mut engine, &mut events, 2, &config, &host)).unwrap();
         assert_eq!(calls.load(Ordering::SeqCst), 2, "Host verdict is not cached");
         assert_eq!(engine.view().unwrap().step, Step::Decided);
@@ -3185,6 +3268,69 @@ mod tests {
         assert_eq!(phases.core_host_completion.calls, 2);
         assert_eq!(phases.host_propose_completed.calls, 0);
         assert!(phases.host_poll.wall_ns >= phases.core_host_completion.wall_ns);
+    }
+
+    #[test]
+    fn one_validity_request_is_out_and_a_stale_answer_only_frees_the_channel() {
+        use std::sync::{Mutex, atomic::{AtomicUsize, Ordering}, mpsc};
+        let (config, key) = fixture();
+        let c = config
+            .chain_config(&config.initial_roster, config.vote_namespace)
+            .unwrap()
+            .unwrap();
+        let mut engine = Engine::boot(super::super::MemoryStore::default(), key, c.clone()).unwrap();
+        let mut events = Events::default();
+        engine.set_emission(Emission::Guided);
+        engine.init(&c, 1, 0, &mut events).unwrap();
+        let packet = decision_packet(&c, &body(1), config.limits());
+        wire::decode_frame(&packet, config.limits()).unwrap().with_frame(|frame| {
+            engine.receive(frame, None, &mut events).unwrap()
+        });
+        // Each check blocks the validator thread until the test releases it.
+        let (release, gate) = mpsc::channel::<()>();
+        let gate = Mutex::new(gate);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let observed_calls = calls.clone();
+        let host = HostCallbacks {
+            propose: ClosureToProposeNewBlock(Arc::new(|| Box::pin(std::future::pending()))),
+            validate: ClosureToValidateProposedBlock(Arc::new(move |_| {
+                observed_calls.fetch_add(1, Ordering::SeqCst);
+                gate.lock().unwrap().recv().unwrap();
+                Box::pin(async { (TMStatus::Pass, TMStatusReason::None) })
+            })),
+            push_decided: ClosureToPushDecidedBlock(Arc::new(|_, _, _| Box::pin(std::future::pending()))),
+            read_tip: ClosureToReadDecidedTip(Arc::new(|_| None)),
+            update_peers: ClosureToUpdatePeers(Arc::new(|_| Box::pin(async {}))),
+            access: AccessD28::default(),
+        };
+        let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        let mut work = HostWork::default();
+        work.schedule(&mut engine, &host, &mut events, 0, &config).unwrap();
+        let tag = work.validations[0].tag;
+        assert_eq!(work.asker.asked.map(|(asked, _)| asked), Some(Asked::Body(tag)));
+        // A retry while the request is out waits for the channel: nothing is queued.
+        events.retries[0] = Some(tag);
+        work.schedule(&mut engine, &host, &mut events, 1, &config).unwrap();
+        assert!(work.validations[0].ready, "the retry is due, not submitted");
+        // A restart of this height's work drops what the request was for, not the request.
+        work.retire();
+        assert!(work.validations.is_empty());
+        assert!(work.asker.asked.is_some(), "the request stays out until it answers");
+        release.send(()).unwrap();
+        await_validator(&work);
+        rt.block_on(work.poll(&mut engine, &mut events, 1, &config, &host)).unwrap();
+        assert!(work.asker.asked.is_none(), "the answer frees the channel");
+        assert_eq!(engine.view().unwrap().step, Step::Propose, "a stale answer is dropped");
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        // The body is retained again and asked afresh; this answer applies.
+        events.retries = [None; 2];
+        work.schedule(&mut engine, &host, &mut events, 2, &config).unwrap();
+        assert_eq!(work.asker.asked.map(|(asked, _)| asked), Some(Asked::Body(tag)));
+        release.send(()).unwrap();
+        await_validator(&work);
+        rt.block_on(work.poll(&mut engine, &mut events, 2, &config, &host)).unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        assert_eq!(engine.view().unwrap().step, Step::Decided);
     }
 
     #[test]

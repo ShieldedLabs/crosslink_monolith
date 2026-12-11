@@ -3588,7 +3588,7 @@ pub fn sync(
         if !request_fresh && !bft::bft_is_dropped() && network_thread_handle.may_download() {
             let our_len = bft::decided_len();
             // On a chain-bootstrapped network genesis is derived, never fetched.
-            let mut want = our_len.max(if bft_runner.fetches_genesis() { 0 } else { 1 });
+            let mut want = our_len.max(if bft_runner.rules.fetches_genesis() { 0 } else { 1 });
             while bft_fetched.contains_key(&want) {
                 want += 1;
             }
@@ -4367,7 +4367,7 @@ pub fn sync(
                     continue 'process_packets;
                 }
                 let next = bft::decided_len();
-                let first_fetchable = if bft_runner.fetches_genesis() { 0 } else { 1 };
+                let first_fetchable = if bft_runner.rules.fetches_genesis() { 0 } else { 1 };
                 let requested = bft_requests.iter().position(|&(key, from, ..)| key == connection_key && decisions.first().is_some_and(|d| d.height == from));
                 if let Some((_, from, count, _)) = requested.map(|i| bft_requests.swap_remove(i)) {
                     // The answer to a request still open, however late: keep the heights asked

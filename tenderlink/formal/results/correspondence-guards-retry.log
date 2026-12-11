@@ -1,5 +1,5 @@
 Source-extracted Rust guard conformance (not whole-engine refinement)
-source tenderlink/src/d28.rs sha256=139e7245a1bb65b7ad8a7e1220dea1f2856767e7f77980c3b52e7730ff1261d1
+source tenderlink/src/d28.rs sha256=df5ae756269e564c285cdbb199a937c6ddd7d5b5464be673375378bafeab8f35
 source tenderlink/src/d28/core.rs sha256=b94840c3fcd70034ebc14eaab17cf79592703c766497e3e793f666dd28a78de1
 slice QUORUM tenderlink/src/d28.rs:223-225 sha256=7726aae156aad7e1fe944604ad20e939d2e768d8aa9f758d9468d866939d6c68
 slice WITNESS tenderlink/src/d28.rs:226-228 sha256=3ff17bd356d96fc8f59314a40a5f3343d1036d0c0d4a7cc35480fe085ad8b2ac
