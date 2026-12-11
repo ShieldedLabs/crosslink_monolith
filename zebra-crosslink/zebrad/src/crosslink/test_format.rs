@@ -287,8 +287,9 @@ impl TFInstr {
     /// slot 0, nothing is finalized yet.
     pub const EXPECT_FINALIZED_TIP: TFInstrKind = 22;
     /// Whether the PoS block in the data (a LOAD_POS payload) is valid on the node's current BFT
-    /// chain: the check a proposal gets, answered at once, with nothing stored or decided. An
-    /// indeterminate answer (a PoW block it needs is missing) is pending, as for SHOULD_DEFER.
+    /// chain: the check a proposal gets, answered at once, with nothing stored or decided. A Fail
+    /// whose reason may pass later (a PoW block it needs is missing, BFT dropped, ...) is pending,
+    /// as for SHOULD_DEFER; a Fail with no such reason is rejected.
     pub const CHECK_POS: TFInstrKind = 24;
     /// The node's clock reads `val[0]` (UNIX seconds) from now on, and does not advance; 0
     /// returns it to the real clock. Covers the clock reads that go through zebra_debug_time
@@ -1821,11 +1822,11 @@ pub(crate) async fn handle_instr(
             let answer = tokio::time::timeout(NODE_ANSWER_WAIT, zebra_state::new_network::bft::validate_tfc(block)).await;
             match answer {
                 Ok(Ok((TMStatus::Pass, _))) => test_check_outcome(true, expect_accepted, "CHECK_POS: accepted"),
+                Ok(Ok((TMStatus::Fail, reason))) if reason.may_pass_later() => {
+                    test_check_outcome(false, expect_pending, &format!("CHECK_POS: pending: {reason:?}"))
+                }
                 Ok(Ok((TMStatus::Fail, reason))) => {
                     test_check_outcome(false, expect_rejected, &format!("CHECK_POS: rejected: {reason:?}"))
-                }
-                Ok(Ok((TMStatus::Indeterminate, reason))) => {
-                    test_check_outcome(false, expect_pending, &format!("CHECK_POS: pending: {reason:?}"))
                 }
                 Ok(Err(msg)) => test_check_outcome(false, false, &format!("CHECK_POS: no verdict: {msg}")),
                 Err(_) => test_check_outcome(false, false, &format!("CHECK_POS: no verdict within {NODE_ANSWER_WAIT:?}")),

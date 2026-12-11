@@ -991,7 +991,7 @@ it departs from.
   block's through an ancestry read. It enforces the Book's non-strict form, not Zebra
   Crosslink's Strict Linearity (§3.4): a block whose snapshot equals its parent's skips the
   ancestry read and is accepted. A snapshot either check cannot resolve yet returns
-  `Indeterminate` with the hash it needs; the sync loop requests such hashes from peers directly
+  `Fail` with the reason `NeedsBlock` and the hash it needs, and is asked again later; the sync loop requests such hashes from peers directly
   (`bft::missing_pow_blocks`), since they may lie outside every peer's near-tip window.
 - **The confirmation depth is enforced on inclusion.** A PoW block at height `P` may carry a
   fat pointer to a BFT block whose snapshot is at height `F` only when `P ≥ F + σ + 1`: the
@@ -1122,7 +1122,7 @@ chain, and it stays where it is. It reaches its host through the arguments of
 | argument | what the host answers with |
 |---|---|
 | `propose_closure` | a bft-proposal built from the host's `bc_best`, or nothing (§3.4) |
-| `validate_closure` | a verdict on a proposed bft-block, or `Indeterminate` with the block it still needs |
+| `validate_closure` | `Pass` or `Fail` on a proposed bft-block; a `Fail` names the block it still needs, if any |
 | `push_block_closure` | acceptance of a decision, answered with the roster and vote namespace for the next height |
 | `peer_cmd_closure` | the peer addresses of the current roster |
 | `bft_access_closure` | a copy of round state for display; it decides nothing |

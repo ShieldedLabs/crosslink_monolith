@@ -9,7 +9,7 @@ Everything outstanding on the BFT engine (`tenderlink/src/lib.rs`) and its trans
 | 2 | Gossip by HAVE bitmaps under a per-peer byte budget, replacing the resend storm | committed; fuzz tests pass; not measured on a network |
 | 3 | Receive-side overload and backpressure | hard cap and duplicate skip shipped; the rest waits on a measurement |
 | 4 | Line 28 checks the cited round | fixed and deployed (`b150bec0`); expert review not recorded |
-| 5 | Validity, `Indeterminate`, and a vote check that differs between nodes | open (#521; #315 with PR #346 unmerged) |
+| 5 | Validity (`Pass`/`Fail`), and a vote check that differs between nodes | open (#521; #315 with PR #346 unmerged) |
 
 ## 1. An out-of-range proposal chunk index crashes the receiver
 
@@ -303,7 +303,7 @@ other-value votes, later ones are rejected, and a second proposal value is a fau
 forgets a node's lock and signed votes breaks the locked-honest-node assumption for every Tendermint
 rule, not only this one; the amnesiac-proposer flush is that known limitation.
 
-## 5. Validity and `Indeterminate`
+## 5. Validity: `Pass` and `Fail`
 
 Issue #521 sets out Tendermint's rules, what each of its guarantees rests on, and how tenderlink
 answers `valid()`. In short:
@@ -320,20 +320,26 @@ answers `valid()`. In short:
 
 ### How tenderlink answers it
 
-`RoundData::proposal_is_valid` keeps the validate closure's `Pass` or `Fail` for the round, and asks
-again every tick while the answer is `Indeterminate`, which the host gives while it lacks a block
-validation reads (`needs_pow_block` in `new_network/bft.rs`). Lines 22 and 28 prevote nil on
-`Indeterminate` as on `Fail`. Lines 36 and 49 wait for `Pass`, so a node that prevoted nil for want
-of the block still precommits and decides once it arrives. `store_decision` parks a decision on
-`Indeterminate`, since the next roster is the stake at the snapshot.
+The validate closure answers `Pass` or `Fail`, with a `TMStatusReason`. Only `Pass` is final:
+`RoundData::proposal_is_valid` keeps it for the round. A `Fail` holds for the rest of one
+`bft_update` pass, so the closure is asked at most once a pass, and the next pass asks again. That is
+safe because agreement never reads `valid()`, and needed because a `Fail` may pass later: every
+reason but `None` names a cause that may go away (`TMStatusReason::may_pass_later`). They are
+`NeedsBlock { hash }`, which the host gives while it lacks a block validation reads
+(`needs_pow_block` in `new_network/bft.rs`) and which drives `MISSING_POW_BLOCKS` fetching;
+`BftDropped`; `ValidatorUnreachable`, when the closure cannot reach the sync thread; and
+`GenesisNotDerivable`, before the bootstrap genesis can be derived. Lines 22 and 28 prevote nil on
+any `Fail`. Lines 36 and 49 wait for `Pass`, so a node that prevoted nil for want of the block still
+precommits and decides once it arrives. `store_decision` parks a decision on a `Fail` that may pass
+later, since the next roster is the stake at the snapshot.
 
-`check_and_incorporate_msg` also returns `Indeterminate`, with another meaning: a value vote stored
-before any chunk of the round's proposal. Only tests read that return value.
+`check_and_incorporate_msg` returns its own `MsgStatus`, whose `StoredBeforeProposal` is a value
+vote stored before any chunk of the round's proposal. Only tests read that return value.
 
 ### Open
 
-- **Wait rather than prevote nil.** The paper's nearest model of `Indeterminate` is a proposal not
-  yet received: the node waits at line 22 or 28, and the propose timeout prevotes nil if the
+- **Wait rather than prevote nil.** The paper's nearest model of a `Fail` that may pass later is a
+  proposal not yet received: the node waits at line 22 or 28, and the propose timeout prevotes nil if the
   proposal never comes. Tenderlink prevotes nil at once, so a block arriving just after its proposal
   costs that node's prevote. Waiting keeps agreement; its effect on decision time is unmeasured.
 - **Line 49's `valid(v)`** follows from line 36 with at most f faulty, since 2f+1 precommits include

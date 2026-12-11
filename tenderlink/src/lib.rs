@@ -442,17 +442,45 @@ pub fn round_data_to_fat_pointer(round_data: &RoundData, roster: &[SortedRosterM
 
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub enum TMStatus {
-    Indeterminate,
     Pass, // 2f+1 yes
+    /// Not valid as far as this node can tell now. Only `Pass` is final: a proposal that got `Fail`
+    /// is asked again on later ticks, since its reason may be one that goes away (see
+    /// `TMStatusReason::may_pass_later`). Agreement never relies on a node voting for a value, so
+    /// asking again is safe; lines 36 and 49 need it once a missing block arrives.
     Fail, // f+1 no
 }
 
+/// Why validation answered as it did. Every reason but `None` is a cause that may go away, so
+/// the same proposal may pass later.
 #[derive(Copy, Clone, PartialEq, Eq, Debug, Default)]
 pub enum TMStatusReason {
     #[default] None,
+    /// A PoW block validation reads is missing here; the host fetches it.
     NeedsBlock {
         hash: zcash_primitives::block::BlockHash
     },
+    /// BFT is dropped on this node, so it answers no proposal.
+    BftDropped,
+    /// The validate closure could not reach the thread that validates.
+    ValidatorUnreachable,
+    /// This node cannot derive the bootstrap genesis from its own chain yet.
+    GenesisNotDerivable,
+}
+impl TMStatusReason {
+    /// Whether a `Fail` with this reason may become `Pass` for the same proposal later on this node.
+    pub fn may_pass_later(&self) -> bool { *self != TMStatusReason::None }
+}
+
+/// What `check_and_incorporate_msg` did with a message.
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub enum MsgStatus {
+    /// Taken, or already held.
+    Pass,
+    /// Refused.
+    Fail,
+    /// A value vote stored before any chunk of the round's proposal arrived, so whether it is for
+    /// the proposal is not known yet.
+    StoredBeforeProposal,
 }
 
 #[derive(Default, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -476,7 +504,12 @@ pub struct RoundData {
     pub proposal_sigs: Vec<TMSig>,
     pub proposal_sigs_n: usize, // filling sigs with random-access
     pub proposal_id: ValueId,
+    /// The latest answer on the proposal's validity. Only `Pass` is kept for good; any other answer
+    /// is asked again on the next `bft_update` (see `proposal_is_valid`).
     pub proposal_checked_validity: (TMStatus, TMStatusReason),
+    /// Whether `proposal_checked_validity` was answered in the current `bft_update` pass, so the
+    /// conditions of one pass ask the closure at most once.
+    pub proposal_validity_asked_this_pass: bool,
     // TODO: handle early outs because of this
     pub proposal_is_faulty: bool,
 
@@ -523,7 +556,8 @@ impl RoundData {
         proposal_sigs: Vec::new(),
         proposal_sigs_n: 0,
         proposal_id: ValueId::NIL,
-        proposal_checked_validity: (TMStatus::Indeterminate, TMStatusReason::None),
+        proposal_checked_validity: (TMStatus::Fail, TMStatusReason::None),
+        proposal_validity_asked_this_pass: false,
         proposal_is_faulty: false,
         // TODO: probably put both step messages next to each other
         msg_val_sigs: Vec::new(),
@@ -607,7 +641,8 @@ impl RoundData {
         self.proposal                  = BlockValue(Vec::new());
         self.proposal_sigs             = Vec::new();
         self.proposal_sigs_n           = 0;
-        self.proposal_checked_validity = (TMStatus::Indeterminate, TMStatusReason::None);
+        self.proposal_checked_validity = (TMStatus::Fail, TMStatusReason::None);
+        self.proposal_validity_asked_this_pass = false;
         self.proposal_is_faulty        = false;
     }
 
@@ -621,7 +656,8 @@ impl RoundData {
         }
         if self.proposal.id_from_value(hash_keys) == self.proposal_id {
             self.proposal_is_faulty        = false;
-            self.proposal_checked_validity = (TMStatus::Indeterminate, TMStatusReason::None);
+            self.proposal_checked_validity = (TMStatus::Fail, TMStatusReason::None);
+            self.proposal_validity_asked_this_pass = false;
         } else {
             eprintln!("{ctx_str} {ANSI_YLW}BFT{ANSI_RST} at {}.{}: what we hold of the decided value {} does not hash to it. Starting it again...",
                 self.height, self.round, self.proposal_id);
@@ -719,17 +755,26 @@ impl RoundData {
     fn has_enough_info_to_determine_validity(&self) -> bool {
         self.proposal_is_faulty || self.has_full_proposal()
     }
-    // auto-caching
+    /// Whether the proposal is valid. `Pass` is kept for good. Any other answer holds for the rest
+    /// of this `bft_update` pass only, and the next pass asks again: a `Fail` may turn into a
+    /// `Pass` once, say, a missing PoW block arrives, and lines 36 and 49 must see that.
     async fn proposal_is_valid(&mut self, validate_closure: ClosureToValidateProposedBlock) -> TMStatus {
         // TODO: may want to start doing some of these on < proposal_chunks_n, i.e. shortcut known-invalid
-        if self.proposal_checked_validity.0 == TMStatus::Indeterminate {
+        if self.proposal_checked_validity.0 != TMStatus::Pass && !self.proposal_validity_asked_this_pass {
             if self.proposal_is_faulty {
                 self.proposal_checked_validity = (TMStatus::Fail, TMStatusReason::None);
+                self.proposal_validity_asked_this_pass = true;
             } else if self.has_full_proposal() {
                 self.proposal_checked_validity = validate_closure.0(&self.proposal).await;
+                self.proposal_validity_asked_this_pass = true;
             }
         }
         self.proposal_checked_validity.0
+    }
+
+    /// Starts a new `bft_update` pass: an answer other than `Pass` is asked again.
+    fn forget_unsettled_validity(&mut self) {
+        self.proposal_validity_asked_this_pass = false;
     }
 }
 
@@ -1432,18 +1477,18 @@ impl TMState {
         (n - 1) / 3
     }
 
-    fn check_and_incorporate_msg(&mut self, height: BftHeight64, round: u32, chunk_i: usize, value_id: ValueId, valid_round: i64, roster: &[SortedRosterMember], roster_i: usize, packet_type: u8, signed_data: &[u8], sig: TMSig) -> TMStatus {
+    fn check_and_incorporate_msg(&mut self, height: BftHeight64, round: u32, chunk_i: usize, value_id: ValueId, valid_round: i64, roster: &[SortedRosterMember], roster_i: usize, packet_type: u8, signed_data: &[u8], sig: TMSig) -> MsgStatus {
         if height != self.height {
             // let ctx_str  = self.ctx_str(roster);
             // let pkt_str = format!("{:20} {}.{}.{}", packet_name_from_tag(packet_type), height, round, chunk_i);
             // eprintln!("{ctx_str} {ANSI_GRY}BFT{ANSI_RST}: received [{}] when we're at height {}", pkt_str, self.height);
-            return TMStatus::Fail;
+            return MsgStatus::Fail;
         }
 
         // No honest node ever reaches a round with this bit set, and a vote signed for one would
         // count as a vote of the other kind in another round (see `PRECOMMIT_ROUND_BIT`).
         if round & PRECOMMIT_ROUND_BIT != 0 {
-            return TMStatus::Fail;
+            return MsgStatus::Fail;
         }
 
         // check if in (active) roster
@@ -1451,7 +1496,7 @@ impl TMState {
             let ctx_str  = self.ctx_str(roster);
             let pkt_str = format!("{:20} {}.{}.{}", packet_name_from_tag(packet_type), height, round, chunk_i);
             eprintln!("{ctx_str} ({}): {ANSI_RED}BFT FAULT{ANSI_RST}: {} is not in the active roster.", pkt_str, roster_i);
-            return TMStatus::Fail;
+            return MsgStatus::Fail;
         }
 
         let from_pub_key = roster[roster_i].pub_key;
@@ -1466,9 +1511,9 @@ impl TMState {
                 if is_vote {
                     let is_precommit = (packet_type == PACKET_TYPE_PRECOMMIT_SIGNATURES) as usize;
                     if value_id == ValueId::NIL {
-                        if round_data.msg_nil_sigs[roster_i][is_precommit] == sig { return TMStatus::Pass; }
+                        if round_data.msg_nil_sigs[roster_i][is_precommit] == sig { return MsgStatus::Pass; }
                     } else if round_data.msg_val_sigs[roster_i][is_precommit] == (value_id, sig) {
-                        return TMStatus::Pass;
+                        return MsgStatus::Pass;
                     }
                 } else if chunk_i < round_data.proposal_sigs.len() && round_data.proposal_sigs[chunk_i] == sig &&
                           round_data.proposal_id == value_id && round_data.proposal_valid_round == valid_round {
@@ -1481,7 +1526,7 @@ impl TMState {
                     let (chunk_o, chunk_size) = round_data.proposal.chunk_o_size(chunk_i);
                     if signed_data.len() == hdr_buf.len() + chunk_size && signed_data[..hdr_buf.len()] == hdr_buf &&
                        signed_data[hdr_buf.len()..] == round_data.proposal.0[chunk_o..chunk_o + chunk_size] {
-                        return TMStatus::Pass;
+                        return MsgStatus::Pass;
                     }
                 }
             }
@@ -1528,7 +1573,7 @@ impl TMState {
                                                roster_i, from_pub_key, err),
                 }
             }
-            return TMStatus::Fail;
+            return MsgStatus::Fail;
         }};
 
         if PRINT_VALID_INCOMING { eprintln!("{ctx_str} {ANSI_GRY}VALID_INCOMING{ANSI_RST}: valid signature for value id: {}", value_id); }
@@ -1570,7 +1615,7 @@ impl TMState {
         match packet_type {
             PACKET_TYPE_PROPOSAL_CHUNK => {
                 let Some(hdr) = PacketProposalChunkHeader::read_from(&mut &signed_data[..])
-                else { return TMStatus::Fail; };
+                else { return MsgStatus::Fail; };
 
                 // The header is the proposer's word for how much to allocate and where this chunk goes.
                 let proposal_size = hdr.proposal_size as usize;
@@ -1578,7 +1623,7 @@ impl TMState {
                 if proposal_size > PROPOSAL_MAX_SIZE || chunk_i >= chunks_n {
                     eprintln!("{ctx_str} {ANSI_RED}BFT FAULT{ANSI_RST} at {}.{}.{}: proposer {} sent chunk {} of a {}-byte value (at most {} bytes). Ignoring...",
                         height, round, chunk_i, roster_i, chunk_i, proposal_size, PROPOSAL_MAX_SIZE);
-                    return TMStatus::Fail;
+                    return MsgStatus::Fail;
                 }
 
                 // A proposal with 2f+1 precommits is decided: it is the round's proposal whatever else
@@ -1588,7 +1633,7 @@ impl TMState {
                 let mut certified = round_data.proposal_is_certified(roster);
                 if round_data.proposal_id != ValueId::NIL && round_data.proposal_id != value_id &&
                    (certified || round_data.proposal_sigs_n == 0) {
-                    return TMStatus::Fail;
+                    return MsgStatus::Fail;
                 }
 
                 // "have they previously proposed a different value?"
@@ -1598,7 +1643,7 @@ impl TMState {
                             // Whole, and it hashed to its id when it was completed: these are the bytes.
                             // A chunk that disagrees is not part of the value and must not cost us it.
                             let is_ours = round_data.proposal.0.len() == proposal_size && round_data.proposal_sigs[chunk_i] == sig;
-                            return if is_ours { TMStatus::Pass } else { TMStatus::Fail };
+                            return if is_ours { MsgStatus::Pass } else { MsgStatus::Fail };
                         }
                         if round_data.proposal_is_faulty ||
                            round_data.proposal.0.len() != proposal_size || round_data.proposal_valid_round != valid_round ||
@@ -1617,19 +1662,19 @@ impl TMState {
                         if round_data.proposal.0.len() != hdr.proposal_size as usize {
                             eprintln!("{ctx_str} {ANSI_RED}BFT FAULT{ANSI_RST} at {}.{}.{}: proposer {} proposed 2 different-size values ({:?}, {:?}). Ignoring latest...",
                             height, round, chunk_i, roster_i, round_data.proposal.0.len(), hdr.proposal_size);
-                            return TMStatus::Fail;
+                            return MsgStatus::Fail;
                         }
                         if round_data.proposal_id != value_id {
                             // TODO: immediately class both as invalid?
                             eprintln!("{ctx_str} {ANSI_RED}BFT FAULT{ANSI_RST} at {}.{}.{}: proposer {} proposed 2 different values ({:?}, {:?}). Ignoring latest...",
                             height, round, chunk_i, roster_i, round_data.proposal_id, value_id);
-                            return TMStatus::Fail;
+                            return MsgStatus::Fail;
                         }
                         if round_data.proposal_valid_round != valid_round {
                             // TODO: immediately class both as invalid
                             eprintln!("{ctx_str} {ANSI_RED}BFT FAULT{ANSI_RST} at {}.{}.{}: proposer {} proposed 2 different valid rounds ({}, {}). Ignoring latest...",
                             height, round, chunk_i, roster_i, round_data.proposal_valid_round, valid_round);
-                            return TMStatus::Fail;
+                            return MsgStatus::Fail;
                         }
                     }
                 }
@@ -1643,7 +1688,7 @@ impl TMState {
                 // TODO: check expected proposer here if not above
                 let (chunk_o, chunk_size) = round_data.proposal.chunk_o_size(chunk_i);
                 let packet_chunk_o        = PacketProposalChunkHeader::SERIALIZED_SIZE;
-                if signed_data.len() < packet_chunk_o + chunk_size { return TMStatus::Fail; }
+                if signed_data.len() < packet_chunk_o + chunk_size { return MsgStatus::Fail; }
                 let chunk_data            = &signed_data[packet_chunk_o..packet_chunk_o + chunk_size];
 
                 if round_data.proposal_sigs[chunk_i] == TMSig::NIL { // value chunk not seen before
@@ -1661,7 +1706,7 @@ impl TMState {
                         // The precommits may have got here first, and for another value: nothing looked
                         // for a certificate while there was no proposal to compare against.
                         if round_data.adopt_any_certified(roster, &ctx_str) {
-                            return TMStatus::Fail; // this chunk was for the value just given up
+                            return MsgStatus::Fail; // this chunk was for the value just given up
                         }
                         certified = round_data.proposal_is_certified(roster);
                     }
@@ -1676,7 +1721,7 @@ impl TMState {
                             } else {
                                 round_data.proposal_is_faulty = true;
                             }
-                            return TMStatus::Fail;
+                            return MsgStatus::Fail;
                         }
                     }
 
@@ -1691,13 +1736,13 @@ impl TMState {
                         // TODO: treat this as a failed is_valid & early out before awaiting full proposal
                         round_data.proposal_is_faulty = true;
                         eprintln!("{ctx_str} {ANSI_RED}BFT FAULT{ANSI_RST}: proposer signed 2 different values. Ignoring latest...");
-                        return TMStatus::Fail;
+                        return MsgStatus::Fail;
                     }
                 } else {
-                    return TMStatus::Pass; // already good
+                    return MsgStatus::Pass; // already good
                 }
 
-                TMStatus::Pass
+                MsgStatus::Pass
             }
 
 
@@ -1706,13 +1751,13 @@ impl TMState {
                 let is_precommit = (packet_type - PACKET_TYPE_PREVOTE_SIGNATURES) as usize;
 
                 let status = if value_id == ValueId::NIL { // always legal (except for duplicate checked later)
-                    TMStatus::Pass
+                    MsgStatus::Pass
                 } else if round_data.proposal_sigs_n == 0 {
                     // if we don't have a real proposal yet we can't check for validity
-                    TMStatus::Indeterminate
+                    MsgStatus::StoredBeforeProposal
                 } else {
                     // Including a vote for a value other than the proposal we hold: see ConsensusCounts.
-                    TMStatus::Pass
+                    MsgStatus::Pass
                 };
 
                 // TODO: check if specified valid_round had a different value_id
@@ -1721,13 +1766,13 @@ impl TMState {
                 // finalizer is not a conflict; only two different *value* votes are a fault.
                 if value_id == ValueId::NIL {
                     if round_data.msg_nil_sigs[roster_i][is_precommit] != TMSig::NIL {
-                        return TMStatus::Pass; // already have it
+                        return MsgStatus::Pass; // already have it
                     }
                 } else {
                     let old_val_sig = round_data.msg_val_sigs[roster_i][is_precommit];
                     if old_val_sig.1 != TMSig::NIL {
                         if old_val_sig.0 == value_id {
-                            return TMStatus::Pass; // already have it
+                            return MsgStatus::Pass; // already have it
                         }
                         // The slot holds one value vote. A vote for the proposal we hold takes it from a
                         // vote for any other value: otherwise whichever of a finalizer's two votes arrived
@@ -1741,11 +1786,11 @@ impl TMState {
                         if !is_for_held_proposal {
                             // Its second value goes beside the first, the newest replacing any earlier one.
                             if other.0 == value_id && other.1 != TMSig::NIL {
-                                return TMStatus::Pass; // already have it
+                                return MsgStatus::Pass; // already have it
                             }
                             round_data.set_other_vote(roster_i, is_precommit, (value_id, sig));
                             if is_precommit == 1 { round_data.adopt_if_certified(value_id, roster, &ctx_str); }
-                            return TMStatus::Pass;
+                            return MsgStatus::Pass;
                         }
                         round_data.set_other_vote(roster_i, is_precommit, old_val_sig);
                     }
@@ -1791,7 +1836,7 @@ impl TMState {
 
             _ => {
                 eprintln!("{ctx_str} {ANSI_RED}BFT ERROR{ANSI_RST}: unexpected case: {}", packet_type);
-                TMStatus::Fail
+                MsgStatus::Fail
             }
         }
     }
@@ -1844,6 +1889,7 @@ impl TMState {
 
         for i in current_height_start_i..self.rounds_data.len() {
             let on_roster = roster_i_from_pub_key(&roster[..active_roster_len(roster, self.active_roster_max_n)], self.my_pub_key).is_some();
+            self.rounds_data[i].forget_unsettled_validity();
             self.rounds_data[i].settle_faulty_if_certified(roster, &self.hash_keys, &ctx_str);
             let counts = self.rounds_data[i].counts.clone();
             let has_enough_info_to_determine_validity = self.rounds_data[i].has_enough_info_to_determine_validity();
@@ -1871,7 +1917,9 @@ impl TMState {
                 self.rounds_data[i].proposal_valid_round == -1 &&
                 self.step == TMStep::Propose)
             {
-                // TODO: do we want to prevote NIL on currently-indeterminate?
+                // TODO: a Fail that may pass later (a block still missing, see TMStatusReason)
+                // prevotes nil at once, as a definite Fail does. The paper would wait for the
+                // propose timeout, as for a proposal not received yet; waiting keeps agreement.
                 // ALT: send NIL then later override with time-tagged message
                 if self.rounds_data[i].proposal_is_valid(self.validate_closure.clone()).await == TMStatus::Pass && (
                     self.locked_value_round.1 == -1 ||
@@ -2031,7 +2079,7 @@ impl TMState {
             if (self.height == self.rounds_data[i].height &&
                 self.rounds_data[i].has_full_proposal() && // has_enough_info_to_determine_validity &&
                 big_threshold <= counts.yes_precommits &&
-                self.rounds_data[i].proposal_checked_validity.0 == TMStatus::Indeterminate)
+                self.rounds_data[i].proposal_checked_validity.0 == TMStatus::Fail)
             {
                 match self.rounds_data[i].proposal_checked_validity.1 {
                     TMStatusReason::NeedsBlock { hash } => {
@@ -2267,7 +2315,6 @@ async fn instance(
 
                 // if block.0.len() == 0 { (TMStatus::Fail, TMStatusReason::None) }
                 // else if block.0[0] % 2 == 0 { (TMStatus::Pass, TMStatusReason::None) }
-                // //else if block.0[0] % 3 == 1 { (TMStatus::Indeterminate, TMStatusReason::None) }
                 // else { (TMStatus::Fail, TMStatusReason::None) }
             })
         })),
@@ -4963,7 +5010,7 @@ mod tests {
                 // Authenticate exactly the serialized header+chunk, as the receive path does.
                 assert_eq!(receiver.check_and_incorporate_msg(hdr.height, hdr.round,
                     hdr.chunk_i as usize, hdr.proposal_id, hdr.valid_round, &roster, 0,
-                    PACKET_TYPE_PROPOSAL_CHUNK, &signed_data[..signed_data.len() - 64], sig), TMStatus::Pass);
+                    PACKET_TYPE_PROPOSAL_CHUNK, &signed_data[..signed_data.len() - 64], sig), MsgStatus::Pass);
                 received += 1;
             }
             std::thread::sleep(std::time::Duration::from_millis(2));
@@ -5019,16 +5066,16 @@ mod tests {
         assert_eq!(precommit, replayed, "the replay this guards against: same signed bytes, other round");
         let sig = TMSig(sign_with_namespace(&state.my_signing_key, &precommit, &state.vote_namespace));
         assert_eq!(state.check_and_incorporate_msg(BftHeight64(0), replay_round, 0, value_id, -2, &roster, 0,
-            PACKET_TYPE_PRECOMMIT_SIGNATURES, &replayed, sig), TMStatus::Fail);
+            PACKET_TYPE_PRECOMMIT_SIGNATURES, &replayed, sig), MsgStatus::Fail);
 
         let prevote = make_vote_sign_datas(roster[0].pub_key, false, BftHeight64(0), replay_round | 5, value_id)[1];
         let prevote_sig = TMSig(sign_with_namespace(&state.my_signing_key, &prevote, &state.vote_namespace));
         assert_eq!(state.check_and_incorporate_msg(BftHeight64(0), replay_round | 5, 0, value_id, -2, &roster, 0,
-            PACKET_TYPE_PREVOTE_SIGNATURES, &prevote, prevote_sig), TMStatus::Fail);
+            PACKET_TYPE_PREVOTE_SIGNATURES, &prevote, prevote_sig), MsgStatus::Fail);
 
         assert!(state.rounds_data.iter().all(|r| r.round & PRECOMMIT_ROUND_BIT == 0));
         assert_eq!(state.check_and_incorporate_msg(BftHeight64(0), 0, 0, value_id, -2, &roster, 0,
-            PACKET_TYPE_PRECOMMIT_SIGNATURES, &precommit, sig), TMStatus::Indeterminate);
+            PACKET_TYPE_PRECOMMIT_SIGNATURES, &precommit, sig), MsgStatus::StoredBeforeProposal);
     }
 
     #[test]
@@ -5038,18 +5085,18 @@ mod tests {
         let signed_data = make_vote_sign_datas(roster[0].pub_key, false, BftHeight64(0), 0, value_id)[1];
         let sig = TMSig(sign_with_namespace(&state.my_signing_key, &signed_data, &state.vote_namespace));
         assert_eq!(state.check_and_incorporate_msg(BftHeight64(0), 0, 0, value_id, -2, &roster, 0,
-            PACKET_TYPE_PREVOTE_SIGNATURES, &signed_data, sig), TMStatus::Indeterminate);
+            PACKET_TYPE_PREVOTE_SIGNATURES, &signed_data, sig), MsgStatus::StoredBeforeProposal);
         let counts = state.rounds_data[0].counts;
         assert_eq!(state.check_and_incorporate_msg(BftHeight64(0), 0, 0, value_id, -2, &roster, 0,
-            PACKET_TYPE_PREVOTE_SIGNATURES, &signed_data, sig), TMStatus::Pass);
+            PACKET_TYPE_PREVOTE_SIGNATURES, &signed_data, sig), MsgStatus::Pass);
         assert!(state.rounds_data[0].counts == counts);
     }
 
     #[test]
     fn dup_different_value_is_kept_beside_the_first() {
         let (mut state, roster) = dup_state();
-        for (value_id, expected) in [(ValueId([1; 32]), TMStatus::Indeterminate),
-                                     (ValueId([2; 32]), TMStatus::Pass)] {
+        for (value_id, expected) in [(ValueId([1; 32]), MsgStatus::StoredBeforeProposal),
+                                     (ValueId([2; 32]), MsgStatus::Pass)] {
             let signed_data = make_vote_sign_datas(roster[0].pub_key, false, BftHeight64(0), 0, value_id)[1];
             let sig = TMSig(sign_with_namespace(&state.my_signing_key, &signed_data, &state.vote_namespace));
             assert_eq!(state.check_and_incorporate_msg(BftHeight64(0), 0, 0, value_id, -2, &roster, 0,
@@ -5084,9 +5131,9 @@ mod tests {
     fn dup_chunk_preserves_state() {
         let (mut state, roster, proposal, proposal_id) = dup_chunk_state();
         let (data, sig) = chunk_msg(&state.my_signing_key, &state.vote_namespace, &proposal, proposal_id, 0, -1, 1);
-        assert_ne!(state.check_and_incorporate_msg(BftHeight64(0), 0, 1, proposal_id, -1, &roster, 0, PACKET_TYPE_PROPOSAL_CHUNK, &data, sig), TMStatus::Fail);
+        assert_ne!(state.check_and_incorporate_msg(BftHeight64(0), 0, 1, proposal_id, -1, &roster, 0, PACKET_TYPE_PROPOSAL_CHUNK, &data, sig), MsgStatus::Fail);
         let stored = state.rounds_data[0].proposal.0.clone();
-        assert_eq!(state.check_and_incorporate_msg(BftHeight64(0), 0, 1, proposal_id, -1, &roster, 0, PACKET_TYPE_PROPOSAL_CHUNK, &data, sig), TMStatus::Pass);
+        assert_eq!(state.check_and_incorporate_msg(BftHeight64(0), 0, 1, proposal_id, -1, &roster, 0, PACKET_TYPE_PROPOSAL_CHUNK, &data, sig), MsgStatus::Pass);
         assert_eq!(state.rounds_data[0].proposal_sigs_n, 1);
         assert!(state.rounds_data[0].proposal.0 == stored);
     }
@@ -5095,16 +5142,16 @@ mod tests {
     fn dup_chunk_copied_sig_on_other_bytes_is_verified() {
         let (mut state, roster, proposal, proposal_id) = dup_chunk_state();
         let (data, sig) = chunk_msg(&state.my_signing_key, &state.vote_namespace, &proposal, proposal_id, 0, -1, 0);
-        assert_ne!(state.check_and_incorporate_msg(BftHeight64(0), 0, 0, proposal_id, -1, &roster, 0, PACKET_TYPE_PROPOSAL_CHUNK, &data, sig), TMStatus::Fail);
+        assert_ne!(state.check_and_incorporate_msg(BftHeight64(0), 0, 0, proposal_id, -1, &roster, 0, PACKET_TYPE_PROPOSAL_CHUNK, &data, sig), MsgStatus::Fail);
         let stored = state.rounds_data[0].proposal.0.clone();
 
         let mut other = data.clone();
         *other.last_mut().unwrap() ^= 1;
-        assert_eq!(state.check_and_incorporate_msg(BftHeight64(0), 0, 0, proposal_id, -1, &roster, 0, PACKET_TYPE_PROPOSAL_CHUNK, &other, sig), TMStatus::Fail);
+        assert_eq!(state.check_and_incorporate_msg(BftHeight64(0), 0, 0, proposal_id, -1, &roster, 0, PACKET_TYPE_PROPOSAL_CHUNK, &other, sig), MsgStatus::Fail);
 
         let mut other = data.clone();
         other.push(0);
-        assert_eq!(state.check_and_incorporate_msg(BftHeight64(0), 0, 0, proposal_id, -1, &roster, 0, PACKET_TYPE_PROPOSAL_CHUNK, &other, sig), TMStatus::Fail);
+        assert_eq!(state.check_and_incorporate_msg(BftHeight64(0), 0, 0, proposal_id, -1, &roster, 0, PACKET_TYPE_PROPOSAL_CHUNK, &other, sig), MsgStatus::Fail);
 
         assert!(state.rounds_data[0].proposal.0 == stored);
         assert_eq!(state.rounds_data[0].proposal_sigs[0], sig);
@@ -5115,11 +5162,11 @@ mod tests {
     fn dup_chunk_other_header_is_not_shortcut() {
         let (mut state, roster, proposal, proposal_id) = dup_chunk_state();
         let (data, sig) = chunk_msg(&state.my_signing_key, &state.vote_namespace, &proposal, proposal_id, 0, -1, 0);
-        assert_ne!(state.check_and_incorporate_msg(BftHeight64(0), 0, 0, proposal_id, -1, &roster, 0, PACKET_TYPE_PROPOSAL_CHUNK, &data, sig), TMStatus::Fail);
+        assert_ne!(state.check_and_incorporate_msg(BftHeight64(0), 0, 0, proposal_id, -1, &roster, 0, PACKET_TYPE_PROPOSAL_CHUNK, &data, sig), MsgStatus::Fail);
 
         let mut other = data.clone();
         PacketProposalChunkHeader { chunk_i: 0, proposal_size: proposal.0.len() as u32, round: 0, valid_round: 0, height: BftHeight64(0), proposal_id }.write_to(&mut other);
-        assert_eq!(state.check_and_incorporate_msg(BftHeight64(0), 0, 0, proposal_id, 0, &roster, 0, PACKET_TYPE_PROPOSAL_CHUNK, &other, sig), TMStatus::Fail);
+        assert_eq!(state.check_and_incorporate_msg(BftHeight64(0), 0, 0, proposal_id, 0, &roster, 0, PACKET_TYPE_PROPOSAL_CHUNK, &other, sig), MsgStatus::Fail);
         assert_eq!(state.rounds_data[0].proposal_valid_round, -1);
     }
 
@@ -5184,7 +5231,7 @@ mod tests {
             let proposal_id = proposal.id_from_value(&state.hash_keys);
             for chunk_i in 0..CHUNKS_N {
                 let (data, sig) = chunk_msg(&keys[proposer], &namespace, &proposal, proposal_id, r, -1, chunk_i);
-                assert_ne!(state.check_and_incorporate_msg(BftHeight64(0), r, chunk_i, proposal_id, -1, &roster, proposer, PACKET_TYPE_PROPOSAL_CHUNK, &data, sig), TMStatus::Fail);
+                assert_ne!(state.check_and_incorporate_msg(BftHeight64(0), r, chunk_i, proposal_id, -1, &roster, proposer, PACKET_TYPE_PROPOSAL_CHUNK, &data, sig), MsgStatus::Fail);
                 chunks.push(Msg { r, i: proposer, chunk_i, pt: PACKET_TYPE_PROPOSAL_CHUNK, v: proposal_id, valid_round: -1, data, sig });
             }
             for i in 0..ROSTER_N {
@@ -5193,7 +5240,7 @@ mod tests {
                     let data = make_vote_sign_datas(roster[i].pub_key, is_precommit, BftHeight64(0), r, v)[(v != ValueId::NIL) as usize].to_vec();
                     let sig = TMSig(sign_with_namespace(&keys[i], &data, &namespace));
                     let pt = if is_precommit { PACKET_TYPE_PRECOMMIT_SIGNATURES } else { PACKET_TYPE_PREVOTE_SIGNATURES };
-                    assert_ne!(state.check_and_incorporate_msg(BftHeight64(0), r, 0, v, -2, &roster, i, pt, &data, sig), TMStatus::Fail);
+                    assert_ne!(state.check_and_incorporate_msg(BftHeight64(0), r, 0, v, -2, &roster, i, pt, &data, sig), MsgStatus::Fail);
                     votes.push(Msg { r, i, chunk_i: 0, pt, v, valid_round: -2, data, sig });
                 }
             }
@@ -5203,7 +5250,7 @@ mod tests {
         let counts: Vec<_> = state.rounds_data.iter().map(|rd| (rd.counts, rd.proposal_sigs_n)).collect();
 
         for (kind, msgs) in [("votes", &votes), ("proposal chunks", &chunks)] {
-            let call = |state: &mut TMState, m: &Msg| -> TMStatus {
+            let call = |state: &mut TMState, m: &Msg| -> MsgStatus {
                 black_box(state).check_and_incorporate_msg(BftHeight64(0), m.r, m.chunk_i, m.v, m.valid_round, &roster, m.i, m.pt, black_box(&m.data[..]), black_box(m.sig))
             };
             let verify = |m: &Msg| -> bool {
@@ -5212,7 +5259,7 @@ mod tests {
             let run = |state: &mut TMState, shortcut: bool| -> f64 {
                 let t = ticks();
                 for m in msgs.iter() {
-                    if shortcut { assert_eq!(call(state, m), TMStatus::Pass); } else { assert!(verify(m)); }
+                    if shortcut { assert_eq!(call(state, m), MsgStatus::Pass); } else { assert!(verify(m)); }
                 }
                 (ticks() - t) as f64 * ns_per_tick / msgs.len() as f64
             };
@@ -5231,7 +5278,7 @@ mod tests {
                 for j in (0..evict.len()).step_by(64) { evict[j] = evict[j].wrapping_add(1); evict_sum += evict[j] as u64; }
                 let m = &msgs[(k / 2 * 7) % msgs.len()];
                 let t = ticks();
-                let ok = if shortcut { call(&mut state, m) == TMStatus::Pass } else { verify(m) };
+                let ok = if shortcut { call(&mut state, m) == MsgStatus::Pass } else { verify(m) };
                 let dt = (ticks() - t) as f64 * ns_per_tick;
                 assert!(ok);
                 if shortcut { cold_on.push(dt) } else { cold_off.push(dt) }
@@ -5258,7 +5305,7 @@ mod tests {
         let (mut state, roster) = dup_state();
         let signed_data = make_vote_sign_datas(roster[0].pub_key, false, BftHeight64(0), 0, ValueId::NIL)[0];
         assert_eq!(state.check_and_incorporate_msg(BftHeight64(0), 0, 0, ValueId::NIL, -2, &roster, 0,
-            PACKET_TYPE_PREVOTE_SIGNATURES, &signed_data, TMSig::NIL), TMStatus::Fail);
+            PACKET_TYPE_PREVOTE_SIGNATURES, &signed_data, TMSig::NIL), MsgStatus::Fail);
         assert_eq!(state.rounds_data[0].msg_nil_sigs[0][0], TMSig::NIL);
     }
 
@@ -5406,12 +5453,12 @@ mod tests {
             let data = make_vote_sign_datas(roster[i].pub_key, false, BftHeight64(0), 1, proposal_id)[1];
             let sig = TMSig(sign_with_namespace(&keys[i], &data, &state.vote_namespace));
             assert_eq!(state.check_and_incorporate_msg(BftHeight64(0), 1, 0, proposal_id, -2, &roster, i,
-                PACKET_TYPE_PREVOTE_SIGNATURES, &data, sig), TMStatus::Indeterminate);
+                PACKET_TYPE_PREVOTE_SIGNATURES, &data, sig), MsgStatus::StoredBeforeProposal);
         }
         for chunk_i in 0..proposal.chunks_n() {
             let (data, sig) = chunk_msg(&keys[1], &state.vote_namespace, &proposal, proposal_id, 2, 1, chunk_i);
             assert_eq!(state.check_and_incorporate_msg(BftHeight64(0), 2, chunk_i, proposal_id, 1, &roster, 1,
-                PACKET_TYPE_PROPOSAL_CHUNK, &data, sig), TMStatus::Pass);
+                PACKET_TYPE_PROPOSAL_CHUNK, &data, sig), MsgStatus::Pass);
         }
 
         tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(state.bft_update(&mut roster));
@@ -5548,7 +5595,7 @@ mod tests {
                 for chunk_i in 0..value_b.chunks_n() {
                     let (data, sig) = chunk_msg(&keys[proposer], &nodes[proposer].vote_namespace, &value_b, id_b, 0, -1, chunk_i);
                     assert_eq!(nodes[others[2]].check_and_incorporate_msg(BftHeight64(0), 0, chunk_i, id_b, -1, &roster, proposer,
-                        PACKET_TYPE_PROPOSAL_CHUNK, &data, sig), TMStatus::Pass);
+                        PACKET_TYPE_PROPOSAL_CHUNK, &data, sig), MsgStatus::Pass);
                 }
             }
         }
@@ -5650,7 +5697,7 @@ mod tests {
         }
     }
 
-    fn split_vote(node: &mut TMState, keys: &[SigningKey], roster: &[SortedRosterMember], i: usize, is_precommit: bool, value_id: ValueId) -> TMStatus {
+    fn split_vote(node: &mut TMState, keys: &[SigningKey], roster: &[SortedRosterMember], i: usize, is_precommit: bool, value_id: ValueId) -> MsgStatus {
         let data = make_vote_sign_datas(roster[i].pub_key, is_precommit, BftHeight64(0), 0, value_id)[1];
         let sig = TMSig(sign_with_namespace(&keys[i], &data, &node.vote_namespace));
         node.check_and_incorporate_msg(BftHeight64(0), 0, 0, value_id, -2, roster, i, PACKET_TYPE_PREVOTE_SIGNATURES + is_precommit as u8, &data, sig)
@@ -5715,6 +5762,93 @@ mod tests {
         split_chunks(&mut node, &keys, &roster, proposer, &value_a, id_a, None);
         tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(node.bft_update(&mut roster.clone()));
         assert_eq!(node.height, BftHeight64(1));
+    }
+
+    const MISSING_BLOCK: zcash_primitives::block::BlockHash = zcash_primitives::block::BlockHash([7; 32]);
+
+    // An engine of `split_finalizers` whose validation fails for want of `MISSING_BLOCK` until
+    // `has_block` is set, then passes. `asks` counts the times it is asked.
+    fn split_engine_missing_block(keys: &[SigningKey], roster: &[SortedRosterMember], i: usize)
+        -> (TMState, Arc<std::sync::atomic::AtomicBool>, Arc<std::sync::atomic::AtomicUsize>)
+    {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        let (has_block, asks) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicUsize::new(0)));
+        let (has, n) = (has_block.clone(), asks.clone());
+        let mut node = split_engine(keys, roster, i, None);
+        node.validate_closure = ClosureToValidateProposedBlock(Arc::new(move |_| {
+            n.fetch_add(1, Ordering::SeqCst);
+            let answer = if has.load(Ordering::SeqCst) { (TMStatus::Pass, TMStatusReason::None) }
+                         else { (TMStatus::Fail, TMStatusReason::NeedsBlock { hash: MISSING_BLOCK }) };
+            Box::pin(async move { answer })
+        }));
+        node.insert_round(0, 0, &roster);
+        (node, has_block, asks)
+    }
+
+    // Line 49: a node holding the proposal and 2f+1 precommits for it, but not a block validation
+    // reads, does not decide. Its Fail is not final: it asks again on every pass, once a pass, and
+    // decides on the first pass after the block arrives.
+    #[test]
+    fn line49_a_fail_for_a_missing_block_decides_once_the_block_arrives() {
+        use std::sync::atomic::Ordering;
+        let (keys, roster, proposer, others) = split_finalizers();
+        let value = BlockValue((0..2 * PROPOSAL_CHUNK_DATA_SIZE).map(|i| i as u8).collect());
+        let (mut node, has_block, asks) = split_engine_missing_block(&keys, &roster, others[2]);
+        let id = value.id_from_value(&node.hash_keys);
+        split_chunks(&mut node, &keys, &roster, proposer, &value, id, None);
+        for i in [proposer, others[0], others[1]] { split_vote(&mut node, &keys, &roster, i, true, id); }
+        let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+
+        for pass in 1..=3 {
+            rt.block_on(node.bft_update(&mut roster.clone()));
+            assert_eq!(node.height, BftHeight64(0), "pass {pass}");
+            assert_eq!(node.rounds_data[0].proposal_checked_validity,
+                       (TMStatus::Fail, TMStatusReason::NeedsBlock { hash: MISSING_BLOCK }), "pass {pass}");
+            assert_eq!(asks.load(Ordering::SeqCst), pass, "asked once on each pass");
+        }
+
+        has_block.store(true, Ordering::SeqCst);
+        rt.block_on(node.bft_update(&mut roster.clone()));
+        assert_eq!(node.height, BftHeight64(1));
+    }
+
+    // Line 36: a node that prevoted nil for want of a block, and is still in the prevote step, locks
+    // and precommits the value once the block arrives and the value has 2f+1 prevotes.
+    #[test]
+    fn line36_a_node_that_prevoted_nil_for_a_missing_block_precommits_once_it_arrives() {
+        use std::sync::atomic::Ordering;
+        let (keys, roster, proposer, others) = split_finalizers();
+        let me = others[2];
+        let value = BlockValue((0..2 * PROPOSAL_CHUNK_DATA_SIZE).map(|i| i as u8).collect());
+        let (mut node, has_block, asks) = split_engine_missing_block(&keys, &roster, me);
+        let id = value.id_from_value(&node.hash_keys);
+        split_chunks(&mut node, &keys, &roster, proposer, &value, id, None);
+        let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+
+        // Line 22 prevotes nil at once: no waiting for the propose timeout.
+        assert_eq!(node.step, TMStep::Propose);
+        rt.block_on(node.bft_update(&mut roster.clone()));
+        assert_eq!(node.step, TMStep::Prevote);
+        assert_ne!(node.rounds_data[0].msg_nil_sigs[me][0], TMSig::NIL, "prevoted nil");
+        assert_eq!(asks.load(Ordering::SeqCst), 1);
+
+        for i in [proposer, others[0], others[1]] { split_vote(&mut node, &keys, &roster, i, false, id); }
+        rt.block_on(node.bft_update(&mut roster.clone()));
+        assert_eq!(node.step, TMStep::Prevote, "line 36 needs Pass");
+        assert_eq!(node.rounds_data[0].msg_val_sigs[me][1].1, TMSig::NIL);
+        assert_eq!(asks.load(Ordering::SeqCst), 2);
+
+        has_block.store(true, Ordering::SeqCst);
+        rt.block_on(node.bft_update(&mut roster.clone()));
+        assert_eq!(node.step, TMStep::Precommit);
+        assert_eq!(node.rounds_data[0].msg_val_sigs[me][1].0, id, "precommitted the value");
+        assert_eq!(node.locked_value_round, (Some(value.clone()), 0), "locked it");
+        assert_eq!(node.valid_value_round, (Some(value), 0));
+        assert_eq!(asks.load(Ordering::SeqCst), 3);
+
+        // Pass is final: later passes do not ask again.
+        rt.block_on(node.bft_update(&mut roster.clone()));
+        assert_eq!(asks.load(Ordering::SeqCst), 3);
     }
 
     // A node that has the whole decided value keeps it: a chunk the proposer signed with other bytes
@@ -5808,7 +5942,7 @@ mod tests {
             data.extend_from_slice(&[0u8; PROPOSAL_CHUNK_DATA_SIZE]);
             let sig = TMSig(sign_with_namespace(&keys[proposer], &data, &node.vote_namespace));
             assert_eq!(node.check_and_incorporate_msg(BftHeight64(0), 0, chunk_i as usize, id, -1, &roster, proposer,
-                PACKET_TYPE_PROPOSAL_CHUNK, &data, sig), TMStatus::Fail, "size {proposal_size}, chunk {chunk_i}");
+                PACKET_TYPE_PROPOSAL_CHUNK, &data, sig), MsgStatus::Fail, "size {proposal_size}, chunk {chunk_i}");
             assert!(node.rounds_data[0].proposal.0.is_empty(), "size {proposal_size}, chunk {chunk_i}");
         }
     }
@@ -6193,7 +6327,7 @@ mod tests {
             for chunk_i in 0..value.chunks_n() {
                 let (data, sig) = signed_chunk(&keys[proposer], &VoteNamespace::NIL, &value, id, height, round, valid_round, chunk_i);
                 assert_eq!(node.check_and_incorporate_msg(BftHeight64(height), round, chunk_i, id, valid_round, roster, proposer,
-                    PACKET_TYPE_PROPOSAL_CHUNK, &data, sig), TMStatus::Pass);
+                    PACKET_TYPE_PROPOSAL_CHUNK, &data, sig), MsgStatus::Pass);
             }
             for voter in 0..roster.len() {
                 let data = make_vote_sign_datas(roster[voter].pub_key, true, BftHeight64(height), round, id)[1];
@@ -6549,7 +6683,7 @@ mod tests {
                 for chunk_i in 0..value.chunks_n() {
                     let (data, sig) = signed_chunk(&keys[proposer], &namespace, &value, id, height, round, valid_round, chunk_i);
                     assert_eq!(decider.check_and_incorporate_msg(BftHeight64(height), round, chunk_i, id, valid_round, &roster, proposer,
-                        PACKET_TYPE_PROPOSAL_CHUNK, &data, sig), TMStatus::Pass, "{case}");
+                        PACKET_TYPE_PROPOSAL_CHUNK, &data, sig), MsgStatus::Pass, "{case}");
                 }
                 for &voter in &voters {
                     let data = make_vote_sign_datas(roster[voter].pub_key, true, BftHeight64(height), round, id)[1];
@@ -6842,7 +6976,7 @@ mod tests {
     fn sim_put(node: &mut TMState, roster: &[SortedRosterMember], item: &SimItem) {
         let status = node.check_and_incorporate_msg(BftHeight64(0), item.round, item.chunk_i, item.value_id, item.valid_round, roster,
             item.signer, item.packet_type, &item.data, item.sig);
-        assert_ne!(status, TMStatus::Fail, "{} of round {} by {} was refused", packet_name_from_tag(item.packet_type), item.round, item.signer);
+        assert_ne!(status, MsgStatus::Fail, "{} of round {} by {} was refused", packet_name_from_tag(item.packet_type), item.round, item.signer);
     }
 
     fn sim_holdings(node: &TMState) -> Vec<HaveRound> {

@@ -2298,9 +2298,9 @@ fn crosslink_dropping_bft_at_the_reorg_depth_records_it_and_keeps_pow_running() 
     tf.push_instr_load_pow(&gen.next_block(&miner_addr), 0);
     tf.push_instr_expect_bft_dropped(true, Some(&decided_snapshot), 0);
 
-    // Indeterminate, and with no block named: nothing on the dropped branch can arrive.
+    // Pending because BFT is dropped, with no block named: nothing on the dropped branch can arrive.
     tf.push_instr_check_pos(&next, SHOULD_DEFER);
-    tf.push_instr_expect_rejection_reason("pending: None", 0);
+    tf.push_instr_expect_rejection_reason("pending: BftDropped", 0);
     push_decided_pos(&mut tf, &next, SHOULD_FAIL);
     tf.push_instr_expect_rejection_reason("BFT is dropped", 0);
     tf.push_instr_expect_node_alive(0);
@@ -6389,7 +6389,7 @@ fn crosslink_bft_node_given_another_value_decides_what_the_rest_precommitted() {
 
 /// The decide race: the node validates a proposal as Pass, then a depth commit drops the side
 /// chain holding its snapshot, then the rest of the roster precommits it. Tenderlink decides on the
-/// Pass it cached, and the node's re-validation is now indeterminate. The decision is parked, not
+/// Pass it cached, and the node's re-validation now fails for the missing block. The decision is parked, not
 /// asserted on, so the node stays up; fetching the snapshot then shows it conflicts with the
 /// committed chain, and BFT is dropped with the record naming that block.
 #[test]

@@ -291,7 +291,7 @@ pub fn bft_chain() -> &'static RwLock<BftChain> {
 ///
 /// Any proposer names any hash here, so the set is bounded: an entry expires unless a validation
 /// asks for it again within `MISSING_POW_BLOCK_FRESHNESS`, and it never holds more than
-/// `MAX_MISSING_POW_BLOCKS`. Tenderlink re-validates an indeterminate proposal on every tick while
+/// `MAX_MISSING_POW_BLOCKS`. Tenderlink re-validates a proposal that failed on every tick while
 /// the network is still voting on it, so a hash stays wanted exactly as long as that. Blocks on
 /// the decided chain are kept in `DECIDED_MISSING_POW_BLOCKS` instead, which neither expires nor
 /// evicts.
@@ -308,10 +308,10 @@ const MAX_MISSING_POW_BLOCKS: usize = 16;
 
 fn needs_pow_block(hash: Hash) -> (TMStatus, TMStatusReason) {
     if bft_is_dropped() {
-        return (TMStatus::Indeterminate, TMStatusReason::None);
+        return (TMStatus::Fail, TMStatusReason::BftDropped);
     }
     note_missing_pow_block(&mut MISSING_POW_BLOCKS.lock().unwrap(), hash, super::clock());
-    (TMStatus::Indeterminate, TMStatusReason::NeedsBlock { hash: zcash_primitives::block::BlockHash(hash.0) })
+    (TMStatus::Fail, TMStatusReason::NeedsBlock { hash: zcash_primitives::block::BlockHash(hash.0) })
 }
 
 /// Ask for `hash` as of `now`, evicting the least recently asked-for other hash past the cap.
@@ -494,7 +494,7 @@ fn note_decided_missing_pow_blocks(bft_state: &TMState) {
         if round.height != bft_state.height {
             continue;
         }
-        let (TMStatus::Indeterminate, TMStatusReason::NeedsBlock { hash }) = round.proposal_checked_validity else {
+        let (TMStatus::Fail, TMStatusReason::NeedsBlock { hash }) = round.proposal_checked_validity else {
             continue;
         };
         if round.proposal_sigs_n == 0 || round.proposal_sigs_n != round.proposal_sigs.len() {
@@ -1492,7 +1492,7 @@ enum RefusalKind {
     /// Refused here, but the reason depends on this node's own state (its decided chain, roster,
     /// slashfork schedule), so the sender may be honest and this node the odd one out.
     Refused,
-    /// Cannot be settled yet (BFT dropped, a decision parked, validation indeterminate).
+    /// Cannot be settled yet (BFT dropped, a decision parked, validation failed for a reason that may pass later).
     NotYet,
 }
 
@@ -1538,7 +1538,7 @@ pub(super) struct BftRunner {
     /// tenderlink cannot be started from it. Waiting on the reply here would freeze the sync
     /// thread, which is the only thread that can retry the commit.
     pending_bootstrap: Option<PendingBootstrap>,
-    /// A decision whose re-validation came back indeterminate: its snapshot was here when
+    /// A decision whose re-validation failed for a missing block (a reason that may pass later): its snapshot was here when
     /// tenderlink validated the proposal and has been dropped from the non-finalized state since.
     /// The decision is final either way, so it is retried at the start of every tick until the
     /// snapshot is back, and answered only then.
@@ -2162,7 +2162,7 @@ impl BftRunner {
             }
             BftRequest::Validate { block, reply } => {
                 if bft_is_dropped() {
-                    let _ = reply.send((TMStatus::Indeterminate, TMStatusReason::None));
+                    let _ = reply.send((TMStatus::Fail, TMStatusReason::BftDropped));
                     return;
                 }
                 let chain = BFT_CHAIN.read().unwrap();
@@ -2358,7 +2358,7 @@ impl BftRunner {
         // a different height-0 block from it.
         if new_block.height == BftHeight(0) && !self.fetches_genesis() {
             match self.build_bootstrap_genesis(read_state) {
-                None => return (TMStatus::Indeterminate, TMStatusReason::None),
+                None => return (TMStatus::Fail, TMStatusReason::GenesisNotDerivable),
                 Some((genesis, _)) if genesis.blake3_hash() != new_block_hash => {
                     tracing::warn!("refusing a BFT genesis {} that is not this chain's {}", new_block_hash, genesis.blake3_hash());
                     return fail;
@@ -2794,7 +2794,8 @@ impl BftRunner {
                     // state since. The decision is final regardless; it is recorded once that block is
                     // back. Recording it now with the last roster would guess the next height's
                     // validator set, which is the stake at a snapshot this node does not hold.
-                    TMStatus::Indeterminate if does(PARK_UNSETTLED) => {
+                    // `may_pass_later` tells such a Fail from one the block rules settle.
+                    TMStatus::Fail if reason.may_pass_later() && does(PARK_UNSETTLED) => {
                         // Its height is published while it is parked, so a retry says so quietly.
                         if *PARKED_DECISION_HEIGHT.lock().unwrap() == Some(height) {
                             tracing::debug!("decided TFC {} at height {} is still parked: {reason:?}", block_hash, block.height);
@@ -2818,7 +2819,7 @@ impl BftRunner {
                         return Ok(Stored::Parked);
                     }
                     // A fetched decision waits in the fetch window; an import is answered at once.
-                    TMStatus::Indeterminate => {
+                    TMStatus::Fail if reason.may_pass_later() => {
                         break 'admit Err(Refusal::not_yet(format!("PoS validation = {status:?}: {reason:?}")));
                     }
                     TMStatus::Fail => {
@@ -3316,9 +3317,9 @@ impl BftRunner {
                     };
                     let (reply, rx) = tokio::sync::oneshot::channel();
                     if !send_request(BftRequest::Validate { block, reply }) {
-                        return (TMStatus::Indeterminate, TMStatusReason::None);
+                        return (TMStatus::Fail, TMStatusReason::ValidatorUnreachable);
                     }
-                    rx.await.unwrap_or((TMStatus::Indeterminate, TMStatusReason::None))
+                    rx.await.unwrap_or((TMStatus::Fail, TMStatusReason::ValidatorUnreachable))
                 })
             })),
             tenderlink::ClosureToPushDecidedBlock(Arc::new(move |block, fat_pointer, proposal_sigs| {
