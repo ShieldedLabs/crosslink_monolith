@@ -1,0 +1,60 @@
+# Rendered by net4.sh for node @N@: @OUT@ is its out directory, @START@ the launch unix time,
+# @MULT@ the time dilation (the internal miner makes a block per 25/@MULT@ real seconds),
+# @MINE@ whether the internal miner runs, @PEERS@ the other three nodes' peer strings.
+# Ports, node n = 0..3: RPC 9232+10n, P2P 9233+10n, lightwalletd ready/gRPC 19233+10n/19234+10n,
+# STP 19235+10n (the P2P port + 10000/10001/10002), crosslink network 13001+n, BFT 13301+n.
+[debug_time_dilation]
+start_unix_time = @START@
+multiplier = @MULT@
+
+[consensus]
+checkpoint_sync = true
+
+[mempool]
+eviction_memory_time = "1h"
+tx_cost_limit = 80000000
+
+[mining]
+internal_miner = @MINE@
+miner_address = "@MINER@"
+
+[network]
+cache_dir = true
+initial_mainnet_peers = []
+initial_testnet_peers = []
+listen_addr = "[::]:@P2P@"
+max_connections_per_ip = 1
+network = "Regtest"
+peerset_initial_target_size = 25
+
+# The same short staking calendar as run.sh's node0.toml.in.
+[network.testnet_parameters.crosslink]
+bootstrap_staking_height = 150
+bootstrap_roster_height = 300
+bootstrap_activation_height = 450
+staking_period = 150
+staking_day_window = 70
+staking_action_delay = 75
+
+[rpc]
+cookie_dir = "@OUT@/state@N@"
+enable_cookie_auth = false
+listen_addr = "127.0.0.1:@RPC@"
+
+[state]
+cache_dir = "@OUT@/state@N@"
+delete_old_database = true
+ephemeral = false
+seed_file = "@OUT@/state@N@.seed"
+bft_public_address = "127.0.0.1:@BFT@"
+disable_shipped_slashforks = true
+network_identity_seed_string = "@SEED@"
+network_local_port = @NET@
+network_initial_peers = [@PEERS@]
+
+[state.network_checkpoint]
+height = 0
+hash = ""
+
+[tracing]
+use_color = false
