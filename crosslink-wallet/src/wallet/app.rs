@@ -182,6 +182,8 @@ async fn obtain_seed(config: &WalletConfig, wallet_state: &Arc<Mutex<WalletState
         };
         match config::write_seed_file(&seed_path, &seed) {
             Ok(()) => {
+                // Closes the GUI's setup screen; nothing else leaves `Saving`.
+                wallet_state.lock().unwrap().seed_setup = crate::wallet::SeedSetup::Inactive;
                 println!("wallet: saved the new wallet seed to {}", seed_path.display());
                 return Ok(seed);
             }
