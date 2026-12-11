@@ -156,6 +156,30 @@ pub fn stp_address(listen: SocketAddr, keypair: &IdentityKeyPair) -> STPAddress 
     STPAddress::from(ip, listen.port(), keypair)
 }
 
+/// The STP address lines zebrad prints at startup, for a node listening on `listen` with
+/// `keypair`. A wildcard `listen` IP is no address a wallet can dial, so then the first line has
+/// `public_ip` (`network.external_addr`'s IP) in its place, or a `[<public-ip>]` placeholder and
+/// a hint when that is unset, and a second line gives the loopback form for wallets on this host.
+pub fn printed_addresses(listen: SocketAddr, public_ip: Option<IpAddr>, keypair: &IdentityKeyPair) -> Vec<String> {
+    if !listen.ip().is_unspecified() {
+        return vec![format!("Crosslink STP address: {:?}", stp_address(listen, keypair))];
+    }
+    let port = listen.port();
+    let local = format!("{:?}", stp_address(SocketAddr::new(Ipv4Addr::LOCALHOST.into(), port), keypair));
+    let public = match public_ip.filter(|ip| !ip.is_unspecified()) {
+        Some(ip) => format!("{:?}", stp_address(SocketAddr::new(ip, port), keypair)),
+        None => {
+            let (_, rest) = local.split_once(']').expect("an STP address starts with [ip]");
+            format!("[<public-ip>]{rest} (replace <public-ip> with this host's public IP address, \
+                     or set network.external_addr)")
+        }
+    };
+    vec![
+        format!("Crosslink STP address: {public}"),
+        format!("Crosslink STP address on this host: {local}"),
+    ]
+}
+
 /// The node's finalizer (tenderlink) signing key.
 pub type FinalizerKey = ed25519_zebra::SigningKey;
 
@@ -478,6 +502,27 @@ mod tests {
         assert_eq!(parse_client_key(b64_key).unwrap(), kp.public);
         assert_eq!(parse_client_key(&hex::encode(&kp.public)).unwrap(), kp.public);
         assert!(parse_client_key("nonsense").is_err());
+    }
+
+    #[test]
+    fn printed_addresses_for_wildcard_listen() {
+        let kp = identity_from_text("node");
+        let key = format!("{:?}", stp_address("127.0.0.1:1".parse().unwrap(), &kp));
+        let tail = key.split_once("]:1").unwrap().1;
+        assert_eq!(printed_addresses("10.0.0.5:18235".parse().unwrap(), None, &kp),
+                   vec![format!("Crosslink STP address: [::ffff:10.0.0.5]:18235{tail}")]);
+        let local = format!("Crosslink STP address on this host: [::ffff:127.0.0.1]:18235{tail}");
+        for (public, shown) in [("203.0.113.7", "::ffff:203.0.113.7"), ("2001:db8::7", "2001:db8::7")] {
+            let lines = printed_addresses("[::]:18235".parse().unwrap(), Some(public.parse().unwrap()), &kp);
+            assert_eq!(lines, vec![format!("Crosslink STP address: [{shown}]:18235{tail}"), local.clone()]);
+            let printed = lines[0].strip_prefix("Crosslink STP address: ").unwrap();
+            assert_eq!(STPAddress::parse(printed).unwrap().key, kp.public);
+        }
+        let lines = printed_addresses("0.0.0.0:18235".parse().unwrap(), Some("0.0.0.0".parse().unwrap()), &kp);
+        assert!(lines[0].starts_with(&format!("Crosslink STP address: [<public-ip>]:18235{tail} (replace <public-ip>")),
+                "{lines:?}");
+        assert_eq!(lines[1], local);
+        assert!(STPAddress::parse(lines[1].rsplit(' ').next().unwrap()).is_some());
     }
 
     #[test]

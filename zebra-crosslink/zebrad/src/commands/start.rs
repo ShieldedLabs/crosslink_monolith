@@ -256,15 +256,20 @@ impl StartCmd {
             network: config.network.network.to_string(),
             node_version: env!("CARGO_PKG_VERSION").to_owned(),
         };
+        let keypair = stp_service::identity_from_text(&seed);
+        let printed = stp_service::printed_addresses(
+            listen, config.network.external_addr.map(|addr| addr.ip()), &keypair);
         let service = stp_service::spawn(node_handle, stp_service::StpSetup {
-            keypair: stp_service::identity_from_text(&seed),
+            keypair,
             listen,
             control_keys,
             discovery,
             finalizer_key,
         }).map_err(|err| format!("STP endpoint on {listen}: {err}"))?;
-        info!("Crosslink STP address: {:?}", service.address);
-        println!("Crosslink STP address: {:?}", service.address);
+        for line in printed {
+            info!("{line}");
+            println!("{line}");
+        }
         Ok(service)
     }
 

@@ -133,8 +133,15 @@ impl WalletConfig {
     }
 }
 
+/// Parses `[ip]:port:<b64 magic1>:<b64 key>`. STP writes an IPv4 IP IPv4-mapped
+/// (`[::ffff:1.2.3.4]`); a plain `[1.2.3.4]`, as an operator writes a public IPv4 address into
+/// the `[<public-ip>]` placeholder zebrad prints, is read as that.
 pub fn parse_stp_address(text: &str) -> Result<STPAddress, String> {
-    STPAddress::parse(text.trim()).ok_or_else(|| {
+    let text = text.trim();
+    let mapped = text.strip_prefix('[')
+        .and_then(|rest| rest.split_once(']'))
+        .and_then(|(ip, rest)| Some(format!("[{}]{rest}", ip.parse::<std::net::Ipv4Addr>().ok()?.to_ipv6_mapped())));
+    STPAddress::parse(mapped.as_deref().unwrap_or(text)).ok_or_else(|| {
         format!("not an STP address: {text:?} (expected [ip]:port:<b64 magic1>:<b64 key>, as the node prints it)")
     })
 }
@@ -353,6 +360,16 @@ pub fn load_or_migrate_seed(wallet_seed: &Path, node_seed: Option<&Path>) -> Res
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stp_address_with_plain_ipv4() {
+        let key = "A".repeat(43);
+        let full = parse_stp_address(&format!("[::ffff:127.0.0.1]:18235:-fCmrBqp:{key}")).unwrap();
+        let plain = parse_stp_address(&format!(" [127.0.0.1]:18235:-fCmrBqp:{key}\n")).unwrap();
+        assert_eq!(format!("{full:?}"), format!("{plain:?}"));
+        assert!(parse_stp_address(&format!("[2001:db8::7]:18235:-fCmrBqp:{key}")).is_ok());
+        assert!(parse_stp_address(&format!("127.0.0.1:18235:-fCmrBqp:{key}")).is_err());
+    }
 
     #[test]
     fn grpc_targets() {
