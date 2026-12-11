@@ -1125,6 +1125,10 @@ impl TMState {
         for round in [self.locked_value_round.1, self.valid_value_round.1] {
             if let Ok(round) = u32::try_from(round) { resume_round = resume_round.max(round); }
         }
+        for msg in &wal.msgs { resume_round = resume_round.max(msg.round()); }
+        // The record's votes go through the check that refuses rounds `MAX_ROUNDS_AHEAD` above the
+        // node's own, so the node must already be at the round it resumes in.
+        self.round = resume_round;
         if let (Some(valid), valid_round) = &self.valid_value_round && let Ok(valid_round) = u32::try_from(*valid_round) {
             let valid_id = valid.id_from_value(&self.hash_keys);
             for &(roster_i, sig) in &wal.valid_prevotes {
@@ -1137,7 +1141,6 @@ impl TMState {
         self.own_msgs = wal.msgs;
         for msg in self.own_msgs.clone() {
             let round = msg.round();
-            resume_round = resume_round.max(round);
             let round_i = match self.rounds_data.binary_search_by_key(&(self.height, round), |rd| (rd.height, rd.round)) {
                 Ok(round_i)  => round_i,
                 Err(round_i) => self.insert_round(round_i, round, roster),
@@ -1451,6 +1454,10 @@ impl TMState {
         // No honest node ever reaches a round with this bit set, and a vote signed for one would
         // count as a vote of the other kind in another round (see `PRECOMMIT_ROUND_BIT`).
         if round & PRECOMMIT_ROUND_BIT != 0 {
+            return TMStatus::Fail;
+        }
+
+        if round > self.round.saturating_add(MAX_ROUNDS_AHEAD) {
             return TMStatus::Fail;
         }
 
@@ -2195,6 +2202,12 @@ fn sign_with_namespace(key: &SigningKey, data: &[u8], namespace: &VoteNamespace)
 // honest votes could replay them as votes of another kind and round, and the round-catchup rule
 // would move every finalizer to a round whose timeouts last decades.
 const PRECOMMIT_ROUND_BIT: u32 = 0x8000_0000;
+
+// Each round a vote names costs a node a RoundData until the height ends, so one faulty finalizer
+// naming rounds at will could fill memory; votes further ahead than this are refused. Keep it far
+// above how many rounds honest finalizers can get apart: a node that refuses its peers' rounds
+// cannot jump to them (line 55) and must time out through each round on its own.
+const MAX_ROUNDS_AHEAD: u32 = 1000;
 
 fn make_vote_sign_datas(pub_key: PubKeyID, is_precommit: bool, height: BftHeight64, round: u32, value_id: ValueId) -> [[u8; 76]; 2] {
     let mut sign_data_no = [0; 76];
@@ -7362,6 +7375,8 @@ mod tests {
         late_rounds: usize,
         undecided_at_gst: usize,
         most_ticks_after_gst: u64,
+        flood_kept: usize,
+        flood_refused: usize,
     }
 
     const LIVE_HEIGHTS: u64 = 3;
@@ -7377,9 +7392,48 @@ mod tests {
         sim_step(sim);
     }
 
+    /// Votes a silent finalizer signs for rounds of its choosing at a running node's height: up to
+    /// `MAX_ROUNDS_AHEAD` above the node's round, just past that, and anywhere beyond. Those past it
+    /// are refused and leave no round behind; the rest are taken in and gossiped like any vote. No
+    /// node ever holds a round of its height further ahead of its own than that.
+    fn sim_flood(sim: &mut Sim, keys: &[SigningKey], rosters: &[Vec<SortedRosterMember>], members: &[usize], flooder: usize, cov: &mut LiveCoverage) {
+        if sim.rng.random_bool(0.1) {
+            for _ in 0..sim.rng.random_range(1..=3) {
+                let i = members[sim.rng.random_range(0..members.len())];
+                let node = &mut sim.nodes[i];
+                let (height, edge) = (node.height, node.round.saturating_add(MAX_ROUNDS_AHEAD));
+                let round = match sim.rng.random_range(0..4) {
+                    0 => sim.rng.random_range(node.round + 1..=edge),
+                    1 => edge,
+                    2 => edge + 1 + sim.rng.random_range(0..4),
+                    _ => sim.rng.random_range(edge + 1..=u32::MAX),
+                };
+                let is_precommit = sim.rng.random_bool(0.5);
+                let value_id = if sim.rng.random_bool(0.5) { ValueId::NIL } else { ValueId([sim.rng.random_range(1..=255u8); 32]) };
+                let data = make_vote_sign_datas(rosters[i][flooder].pub_key, is_precommit, height, round, value_id)[(value_id != ValueId::NIL) as usize];
+                let sig = TMSig(sign_with_namespace(&keys[flooder], &data, &node.vote_namespace));
+                let rounds_n = node.rounds_data.len();
+                let status = node.check_and_incorporate_msg(height, round, 0, value_id, -2, &rosters[i], flooder,
+                    PACKET_TYPE_PREVOTE_SIGNATURES + is_precommit as u8, &data, sig);
+                if round > edge {
+                    assert_eq!((status, node.rounds_data.len()), (TMStatus::Fail, rounds_n), "node {i} at round {} took a vote for round {round}", node.round);
+                    cov.flood_refused += 1;
+                } else {
+                    cov.flood_kept += 1;
+                }
+            }
+        }
+        for &i in members {
+            let node = &sim.nodes[i];
+            let furthest = node.rounds_data.iter().filter(|rd| rd.height == node.height).map(|rd| rd.round).max().unwrap_or(0);
+            assert!(furthest <= node.round.saturating_add(MAX_ROUNDS_AHEAD), "node {i} at round {}.{} holds round {furthest}", node.height, node.round);
+        }
+    }
+
     /// One case of `gossip_lets_the_state_machine_decide_heights`. Feature 0 is a full mesh, 1 a
     /// partial one, 2 slow links, 3 heavy loss before GST, 4 a partition before GST with no quorum
-    /// on either side; any case may have finalizers that never run.
+    /// on either side; any case may have finalizers that never run, and the first of those floods the
+    /// others with votes for rounds far ahead (`sim_flood`).
     fn gossip_live_case(seed: u64, case: u64, cov: &mut LiveCoverage) {
         let mut rng = SimRng::seed_from_u64(seed ^ case.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0x11FE);
         let feature = case % 5;
@@ -7429,7 +7483,12 @@ mod tests {
         let mut sim = sim_new(nodes, &roster, links, loss, gst, rng);
         sim.side = side;
 
-        while sim.tick < gst { sim_live_tick(&mut sim, &rt, &members, &mut rosters, &mut deadlines); }
+        let flooder = order[..silent_n].first().copied();
+        let tick = |sim: &mut Sim, rosters: &mut Vec<Vec<SortedRosterMember>>, deadlines: &mut Vec<HashMap<(u64, u32, u8), u64>>, cov: &mut LiveCoverage| {
+            sim_live_tick(sim, &rt, &members, rosters, deadlines);
+            if let Some(flooder) = flooder { sim_flood(sim, &keys, rosters, &members, flooder, cov); }
+        };
+        while sim.tick < gst { tick(&mut sim, &mut rosters, &mut deadlines, &mut *cov); }
         let at_gst = members.iter().map(|&i| sim.nodes[i].height).max().unwrap();
         if at_gst == BftHeight64(0) { cov.undecided_at_gst += 1; }
         let target = BftHeight64(at_gst.0 + LIVE_HEIGHTS);
@@ -7437,7 +7496,7 @@ mod tests {
         while !members.iter().all(|&i| sim.nodes[i].height >= target) {
             assert!(sim.tick <= deadline, "{case_str}: at tick {} the running finalizers are at heights {:?}, rounds {:?}, short of {target}",
                 sim.tick, members.iter().map(|&i| sim.nodes[i].height).collect::<Vec<_>>(), members.iter().map(|&i| sim.nodes[i].round).collect::<Vec<_>>());
-            sim_live_tick(&mut sim, &rt, &members, &mut rosters, &mut deadlines);
+            tick(&mut sim, &mut rosters, &mut deadlines, &mut *cov);
         }
 
         for h in 0..target.index() {
@@ -7467,7 +7526,8 @@ mod tests {
         for case in 0..cases { gossip_live_case(seed, case, &mut cov); }
         eprintln!("gossip live coverage: {cov:?}");
         if cases >= 8 {
-            assert!(cov.strict > 0 && cov.strict < cases as usize && cov.silent > 0 && cov.partial > 0 && cov.losses > 0 && cov.cuts > 0 && cov.gated > 0 && cov.late_rounds > 0 && cov.undecided_at_gst > 0,
+            assert!(cov.strict > 0 && cov.strict < cases as usize && cov.silent > 0 && cov.partial > 0 && cov.losses > 0 && cov.cuts > 0 && cov.gated > 0 && cov.late_rounds > 0 && cov.undecided_at_gst > 0 &&
+                cov.flood_kept > 0 && cov.flood_refused > 0,
                 "a feature went unexercised: {cov:?}");
         }
     }
