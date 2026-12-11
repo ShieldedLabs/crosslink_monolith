@@ -4229,13 +4229,33 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
     // @todo(judah): investigate why requests get randomly dropped in a strange way:
     // transport error, service not ready, etc.
     let endpoint = endpoint.connect_timeout(LIGHTWALLET_RPC_TIMEOUT);
+    let mut last_connect_error = String::new();
     let mut client = loop {
         // Include the whole connection attempt, not just opening its TCP socket.
-        if let Ok(Ok(channel)) = tokio::time::timeout(LIGHTWALLET_RPC_TIMEOUT, endpoint.connect()).await {
-            break CompactTxStreamerClient::new(channel);
+        let error = match tokio::time::timeout(LIGHTWALLET_RPC_TIMEOUT, endpoint.connect()).await {
+            Ok(Ok(channel)) => break CompactTxStreamerClient::new(channel),
+            Ok(Err(e)) => {
+                // tonic's Display says only "transport error"; the cause (a refused
+                // connection, a certificate that does not name the host) is in the chain.
+                let mut text = e.to_string();
+                let mut source = std::error::Error::source(&e);
+                while let Some(s) = source {
+                    let s_text = s.to_string();
+                    if !text.contains(&s_text) {
+                        text = format!("{text}: {s_text}");
+                    }
+                    source = s.source();
+                }
+                text
+            }
+            Err(_) => format!("no answer in {} s", LIGHTWALLET_RPC_TIMEOUT.as_secs()),
+        };
+        // Say why once per distinct failure, and retry calmly rather than spinning.
+        if error != last_connect_error {
+            println!("wallet: cannot connect to gRPC {}: {error}; retrying", endpoint.uri());
+            last_connect_error = error;
         }
-
-        tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
     };
 
     if TEST_FAUCET {
