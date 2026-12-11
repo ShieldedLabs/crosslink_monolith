@@ -41,7 +41,7 @@ use tonic::transport::{Certificate, Channel, ClientTlsConfig, Endpoint};
 use tonic::IntoRequest;
 use zcash_client_backend::data_api::chain::{BlockCache, CommitmentTreeRoot};
 use zcash_client_backend::data_api::wallet::{ConfirmationsPolicy, TargetHeight, create_proposed_transactions, propose_shielding, shield_transparent_funds};
-use zcash_client_backend::proto::service::{GetSubtreeRootsArg, RawTransaction, FaucetRequest, TreeState, TxFilter};
+use zcash_client_backend::proto::service::{GetSubtreeRootsArg, RawTransaction, SendResponse, FaucetRequest, TreeState, TxFilter};
 use zcash_client_backend::wallet::WalletTransparentOutput;
 use zcash_client_sqlite::error::SqliteClientError;
 use zcash_client_sqlite::util::SystemClock;
@@ -1958,7 +1958,26 @@ impl ManualWallet {
         } else {
             let tx_size = raw_tx.data.len();
             let data = raw_tx.data.clone();
-            let res = lightwallet_rpc(client.send_transaction(raw_tx)).await;
+            let mut res = lightwallet_rpc(client.send_transaction(raw_tx.clone())).await;
+            // A node answers "verification cancelled" when a new tip resets its mempool while
+            // the transaction is being verified, and "timeout waiting for verification result"
+            // when verification outlasts its wait: neither judged the transaction, and on a fast
+            // chain both are common. Send it again; a resend the node refuses as already held
+            // (in its mempool, its verification queue or its chain) means it has the transaction.
+            for _ in 0..3 {
+                match &res {
+                    Err(status) if matches!(status.message(), "verification cancelled" | "timeout waiting for verification result") => {}
+                    _ => break,
+                }
+                println!("sending transaction {:?} again: {}", tx.txid(), res.as_ref().err().map_or("", |s| s.message()));
+                res = lightwallet_rpc(client.send_transaction(raw_tx.clone())).await;
+                if let Err(status) = &res {
+                    if matches!(status.message(), "transaction already exists in mempool or best chain"
+                        | "transaction is already in the mempool or queued for verification") {
+                        res = Ok(tonic::Response::new(SendResponse { error_code: 0, error_message: String::new() }));
+                    }
+                }
+            }
             if DUMP_TX_SEND { println!("******* res for {:?} ({} B): {:?}", tx.txid(), tx_size, res); }
             // Transport/gRPC failures come back as Err; a node *rejection* comes back as Ok
             // with a non-zero error_code (stock lightwalletd/zaino). The bundled zebrad server
