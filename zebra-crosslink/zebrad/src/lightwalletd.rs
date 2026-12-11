@@ -58,13 +58,15 @@ pub struct Config {
     pub plaintext: bool,
     /// The operator's TLS certificate chain for gRPC (PEM, leaf first; e.g. Let's Encrypt's
     /// fullchain.pem), with `tls_key_file` and `tls_server_name`. Unset: a self-signed
-    /// certificate for "crosslink-node", generated once into the state directory
-    /// (`lightwallet_server_tls/`), which wallets pin from STP discovery.
+    /// certificate generated into the state directory (`lightwallet_server_tls/cert.pem`),
+    /// which wallets pin from STP discovery, or are given to trust (`--ca-cert`). It names
+    /// "crosslink-node", "localhost", 127.0.0.1, ::1, the configured listen and external
+    /// addresses and `tls_server_name`, and is made again when that list changes.
     pub tls_cert_file: Option<std::path::PathBuf>,
     /// The private key (PEM) of `tls_cert_file`.
     pub tls_key_file: Option<std::path::PathBuf>,
     /// The DNS name `tls_cert_file` is for; wallets discovering the node over STP check the
-    /// certificate against it.
+    /// certificate against it. Without `tls_cert_file`, one more name for the self-signed one.
     pub tls_server_name: Option<String>,
     /// The gRPC port wallets should use, when it differs from the one listened on (port
     /// forwarding). Told to wallets in STP discovery.
@@ -2518,13 +2520,15 @@ mod tests {
     /// counted.
     /// Over TLS with the node's self-signed certificate, a client that pins it and checks the
     /// name `crosslink-node` (as a wallet does after STP discovery) is answered; the certificate is
-    /// made once and reused; a plain-text client and one checking another name are not answered.
+    /// made once and reused; a client given the certificate file that checks the URL's host
+    /// (127.0.0.1) or `localhost` is answered too; a plain-text client and one checking another
+    /// name are not answered; another configured address makes a new certificate naming it.
     #[tokio::test(flavor = "multi_thread")]
     async fn tls_with_the_pinned_self_signed_certificate() {
         use tonic::transport::{Certificate, Channel, ClientTlsConfig};
         let dir = tempfile::tempdir().expect("a temporary directory");
-        let tls = crate::grpc_tls::self_signed(dir.path()).expect("a certificate");
-        let again = crate::grpc_tls::self_signed(dir.path()).expect("the same certificate");
+        let tls = crate::grpc_tls::self_signed(dir.path(), &[]).expect("a certificate");
+        let again = crate::grpc_tls::self_signed(dir.path(), &[]).expect("the same certificate");
         assert_eq!(tls.pinned_cert_der, again.pinned_cert_der);
         assert_eq!(tls.server_name, crate::grpc_tls::DEFAULT_TLS_SERVER_NAME);
         let pem = std::fs::read(dir.path().join(crate::grpc_tls::SELF_SIGNED_DIR).join("cert.pem")).expect("cert.pem");
@@ -2555,7 +2559,24 @@ mod tests {
         let info = CompactTxStreamerClient::new(pinned).get_lightd_info(Empty {}).await.expect("answered over TLS");
         assert!(!info.into_inner().chain_name.is_empty());
 
+        assert!(connect("localhost").await.is_ok(), "the certificate names localhost");
+        let by_url = Channel::from_shared(format!("https://127.0.0.1:{port}"))
+            .expect("a URL")
+            .tls_config(ClientTlsConfig::new().ca_certificate(Certificate::from_pem(pem.clone())))
+            .expect("TLS config")
+            .connect()
+            .await
+            .expect("a TLS connection checking the URL's IP, 127.0.0.1");
+        CompactTxStreamerClient::new(by_url).get_lightd_info(Empty {}).await.expect("answered by URL");
         assert!(connect("other-name").await.is_err(), "a certificate for another name is refused");
+
+        let names = vec!["0.0.0.0".to_owned(), "::ffff:192.0.2.7".to_owned(), "Node.Example.org".to_owned()];
+        assert_eq!(crate::grpc_tls::self_signed_names(&names),
+                   ["crosslink-node", "localhost", "127.0.0.1", "::1", "192.0.2.7", "node.example.org"]);
+        let renamed = crate::grpc_tls::self_signed(dir.path(), &names).expect("a new certificate");
+        assert_ne!(renamed.pinned_cert_der, tls.pinned_cert_der, "made again for the new names");
+        let kept = crate::grpc_tls::self_signed(dir.path(), &names).expect("the same certificate");
+        assert_eq!(renamed.pinned_cert_der, kept.pinned_cert_der);
         let plain = Channel::from_shared(format!("http://127.0.0.1:{port}")).expect("a URL").connect().await;
         if let Ok(plain) = plain {
             let answered = tokio::time::timeout(
@@ -2587,11 +2608,11 @@ mod tests {
         std::fs::write(&cert_path, format!("{}{}", leaf.pem(), ca.pem())).expect("written");
         std::fs::write(&key_path, leaf_key.serialize_pem()).expect("written");
         let name = "node.example.org".to_owned();
-        let tls = crate::grpc_tls::configured(Some(&cert_path), Some(&key_path), Some(&name), dir.path()).expect("loaded");
+        let tls = crate::grpc_tls::configured(Some(&cert_path), Some(&key_path), Some(&name), dir.path(), &[]).expect("loaded");
         assert_eq!(tls.pinned_cert_der, ca.der().to_vec());
         assert_eq!(tls.server_name, name);
-        assert!(crate::grpc_tls::configured(Some(&cert_path), Some(&key_path), None, dir.path()).is_err());
-        assert!(crate::grpc_tls::configured(Some(&cert_path), None, Some(&name), dir.path()).is_err());
+        assert!(crate::grpc_tls::configured(Some(&cert_path), Some(&key_path), None, dir.path(), &[]).is_err());
+        assert!(crate::grpc_tls::configured(Some(&cert_path), None, Some(&name), dir.path(), &[]).is_err());
 
         let server = serve_with_tls(true, Some(tls.server_config.clone())).await;
         let config = ClientTlsConfig::new().ca_certificate(Certificate::from_pem(ca.pem())).domain_name(name);

@@ -268,6 +268,17 @@ impl StartCmd {
         Ok(service)
     }
 
+    /// The addresses the node is configured with, which its self-signed gRPC certificate names
+    /// beside the defaults (see `crate::grpc_tls::self_signed_names`): where gRPC listens, where
+    /// the STP endpoint and P2P listen, and the P2P external address.
+    fn self_signed_tls_names(config: &ZebradConfig, listen: &crate::lightwalletd::Listen) -> Vec<String> {
+        [Some(listen.grpc), config.stp.listen_addr, Some(config.network.listen_addr), config.network.external_addr]
+            .into_iter()
+            .flatten()
+            .map(|addr| addr.ip().to_string())
+            .collect()
+    }
+
     fn lightwallet_server_listen(config: &ZebradConfig) -> Result<crate::lightwalletd::Listen, String> {
         let lwd = &config.lightwalletd;
         let p2p_port = config.network.listen_addr.port();
@@ -1069,6 +1080,7 @@ impl StartCmd {
                     lwd.tls_key_file.as_ref(),
                     lwd.tls_server_name.as_ref(),
                     &config.state.cache_dir,
+                    &Self::self_signed_tls_names(&config, &listen),
                 ).map_err(|err| eyre!(err))?)
             };
             listen.tls = grpc_tls.as_ref().map(|tls| tls.server_config.clone());

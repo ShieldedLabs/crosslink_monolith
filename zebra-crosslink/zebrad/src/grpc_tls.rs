@@ -1,9 +1,11 @@
 //! TLS for lightwallet_server's gRPC.
 //!
 //! By default the node serves gRPC over TLS with a self-signed certificate for
-//! [`DEFAULT_TLS_SERVER_NAME`], generated on first start and kept in the state directory. The node
-//! does not know its public IP, so the certificate names no address: wallets get it, and the name
-//! to check it against, over STP discovery and pin it.
+//! [`DEFAULT_TLS_SERVER_NAME`], generated on first start and kept in the state directory. Wallets
+//! get it, and the name to check it against, over STP discovery and pin it. The certificate also
+//! names `localhost`, the loopback addresses and every address or name the node is configured
+//! with (see [`self_signed_names`]), so a wallet given the certificate file can connect by URL to
+//! any of them. The node does not know a public IP it is not configured with.
 //!
 //! An operator can configure their own certificate chain and key instead (e.g. Let's Encrypt).
 //! Standard wallets then connect the usual way, by host name, trusting the system's roots.
@@ -39,13 +41,40 @@ pub struct GrpcTls {
     pub server_name: String,
 }
 
-/// The node's self-signed certificate and key in `state_dir/SELF_SIGNED_DIR`, made on first use.
-pub fn self_signed(state_dir: &Path) -> Result<GrpcTls, String> {
+/// The names the self-signed certificate carries: [`DEFAULT_TLS_SERVER_NAME`], `localhost`, the
+/// loopback addresses, then each of `configured` (addresses and host names the node is
+/// configured with) once. Unspecified addresses (`0.0.0.0`, `::`) name nothing and are left out;
+/// an IPv4-mapped IPv6 address is named as IPv4, which is how wallets dial it.
+pub fn self_signed_names(configured: &[String]) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    let defaults = [DEFAULT_TLS_SERVER_NAME, "localhost", "127.0.0.1", "::1"];
+    for name in defaults.iter().map(|n| n.to_string()).chain(configured.iter().cloned()) {
+        let name = name.trim().trim_start_matches('[').trim_end_matches(']').to_owned();
+        let name = match name.parse::<std::net::IpAddr>() {
+            Ok(ip) if ip.is_unspecified() => continue,
+            Ok(std::net::IpAddr::V6(v6)) => v6.to_ipv4_mapped().map_or(v6.to_string(), |v4| v4.to_string()),
+            Ok(ip) => ip.to_string(),
+            Err(_) => name.to_ascii_lowercase(),
+        };
+        if !name.is_empty() && !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    names
+}
+
+/// The node's self-signed certificate and key in `state_dir/SELF_SIGNED_DIR`, made on first use
+/// and made again when [`self_signed_names`] of `configured` changes (`names` there records them).
+pub fn self_signed(state_dir: &Path, configured: &[String]) -> Result<GrpcTls, String> {
     let dir = state_dir.join(SELF_SIGNED_DIR);
     let cert_path = dir.join("cert.pem");
     let key_path = dir.join("key.pem");
-    if !cert_path.exists() || !key_path.exists() {
-        let mut params = rcgen::CertificateParams::new(vec![DEFAULT_TLS_SERVER_NAME.to_owned()])
+    let names_path = dir.join("names");
+    let names = self_signed_names(configured);
+    let names_text = names.join("\n") + "\n";
+    let names_on_disk = std::fs::read_to_string(&names_path).ok();
+    if !cert_path.exists() || !key_path.exists() || names_on_disk.as_deref() != Some(names_text.as_str()) {
+        let mut params = rcgen::CertificateParams::new(names.clone())
             .map_err(|e| format!("self-signed certificate parameters: {e}"))?;
         params.distinguished_name = rcgen::DistinguishedName::new();
         params.distinguished_name.push(rcgen::DnType::CommonName, DEFAULT_TLS_SERVER_NAME);
@@ -56,8 +85,9 @@ pub fn self_signed(state_dir: &Path) -> Result<GrpcTls, String> {
         crate::crosslink_special::write_private(&key_path, key.serialize_pem().as_bytes())
             .map_err(|e| format!("{}: {e}", key_path.display()))?;
         std::fs::write(&cert_path, cert.pem()).map_err(|e| format!("{}: {e}", cert_path.display()))?;
-        tracing::info!("lightwallet_server: generated a self-signed TLS certificate for {DEFAULT_TLS_SERVER_NAME} in {}",
-                       dir.display());
+        std::fs::write(&names_path, &names_text).map_err(|e| format!("{}: {e}", names_path.display()))?;
+        tracing::info!("lightwallet_server: generated a self-signed TLS certificate for {} in {}",
+                       names.join(", "), dir.display());
     }
     from_files(&cert_path, &key_path, DEFAULT_TLS_SERVER_NAME)
 }
@@ -73,6 +103,14 @@ pub fn from_files(cert_path: &Path, key_path: &Path, server_name: &str) -> Resul
         .to_vec();
     let key = PrivateKeyDer::from_pem_file(key_path).map_err(|e| format!("TLS key {}: {e}", key_path.display()))?;
     let provider = Arc::new(rustls::crypto::ring::default_provider());
+    if let Err(e) = check_as_pinned(&chain, &pinned_cert_der, server_name, provider.clone()) {
+        tracing::warn!(
+            "lightwallet_server: wallets discovering this node over STP trust the last certificate in {} \
+             and check the server's for {server_name:?}, and that fails ({e}); when the file holds only \
+             the server's certificate, append its issuer's (a full chain)",
+            cert_path.display()
+        );
+    }
     let mut config = rustls::ServerConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
         .map_err(|e| format!("TLS: {e}"))?
@@ -83,15 +121,42 @@ pub fn from_files(cert_path: &Path, key_path: &Path, server_name: &str) -> Resul
     Ok(GrpcTls { server_config: Arc::new(config), pinned_cert_der, server_name: server_name.to_owned() })
 }
 
-/// The operator's files as configured, or the self-signed default.
+/// Whether `chain` passes the check a wallet that pinned `pinned` from discovery makes.
+fn check_as_pinned(
+    chain: &[CertificateDer<'static>],
+    pinned: &[u8],
+    server_name: &str,
+    provider: Arc<rustls::crypto::CryptoProvider>,
+) -> Result<(), String> {
+    use rustls::client::danger::ServerCertVerifier;
+    let mut roots = rustls::RootCertStore::empty();
+    roots.add(CertificateDer::from(pinned.to_vec())).map_err(|e| e.to_string())?;
+    let verifier = rustls::client::WebPkiServerVerifier::builder_with_provider(Arc::new(roots), provider)
+        .build()
+        .map_err(|e| e.to_string())?;
+    let name = rustls::pki_types::ServerName::try_from(server_name.to_owned()).map_err(|e| e.to_string())?;
+    let (leaf, intermediates) = chain.split_first().ok_or("no certificate")?;
+    verifier
+        .verify_server_cert(leaf, intermediates, &name, &[], rustls::pki_types::UnixTime::now())
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+/// The operator's files as configured, or the self-signed default for `self_signed_names` (with
+/// `server_name`, when set) beside the defaults.
 pub fn configured(
     cert: Option<&PathBuf>,
     key: Option<&PathBuf>,
     server_name: Option<&String>,
     state_dir: &Path,
+    self_signed_names: &[String],
 ) -> Result<GrpcTls, String> {
     match (cert, key) {
-        (None, None) => self_signed(state_dir),
+        (None, None) => {
+            let mut names = self_signed_names.to_vec();
+            names.extend(server_name.cloned());
+            self_signed(state_dir, &names)
+        }
         (Some(cert), Some(key)) => {
             let name = server_name.ok_or(
                 "lightwalletd.tls_cert_file needs lightwalletd.tls_server_name: \
