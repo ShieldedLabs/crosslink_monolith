@@ -229,7 +229,7 @@ mod barrier_errors {
             Err(Error::Inactive)
         );
         assert_eq!(
-            e.receive(ordinary(None, None, &[]), Status::Valid, &mut out),
+            e.receive(ordinary(None, None, &[]), Some(Status::Valid), &mut out),
             Err(Error::Inactive)
         );
         assert_eq!(e.store.inner.writes, writes);
@@ -335,14 +335,14 @@ mod barrier_errors {
                 let result = if use_checked {
                     e.receive_checked_body(frame, &checked, &mut out)
                 } else {
-                    e.receive(frame, Status::Indeterminate, &mut out)
+                    e.receive(frame, None, &mut out)
                 };
                 assert_eq!(result, Err(Error::Storage));
                 let slot = e.view().unwrap().slot.unwrap();
                 assert_eq!(e.storage().body(slot.index), bytes);
                 assert_eq!(
                     e.view().unwrap().statuses[slot.index],
-                    Status::Indeterminate
+                    Status::Invalid
                 );
                 assert!(e.store.own(VoteKind::Prevote).is_none());
                 no_callbacks(&out);
@@ -353,7 +353,7 @@ mod barrier_errors {
 }
 
 #[test]
-fn checked_receive_uses_only_token_bytes_and_preserves_indeterminate_validity() {
+fn checked_receive_uses_only_token_bytes_and_leaves_validity_unanswered() {
     let c = config([1; 4]);
     let bytes = b"checked immutable body";
     let h = header(&c, 0, None, bytes);
@@ -381,7 +381,7 @@ fn checked_receive_uses_only_token_bytes_and_preserves_indeterminate_validity() 
                 }),
                 &[],
             ),
-            Status::Indeterminate,
+            None,
             &mut ordinary_out,
         )
         .unwrap();
@@ -390,12 +390,12 @@ fn checked_receive_uses_only_token_bytes_and_preserves_indeterminate_validity() 
     assert_eq!(cached.storage().body(slot.index), bytes);
     assert_eq!(
         cached.view().unwrap().statuses[slot.index],
-        Status::Indeterminate
+        Status::Invalid
     );
     assert!(cached.storage().own(VoteKind::Prevote).is_none());
     // Public receive still hashes the actual borrowed bytes, not a prior token.
     assert_eq!(
-        cached.receive(incoming, Status::Valid, &mut out),
+        cached.receive(incoming, Some(Status::Valid), &mut out),
         Err(Error::Invalid)
     );
 }
@@ -519,7 +519,7 @@ fn packaged_jump_weighted_max_and_self_exclusion() {
     ];
     e.receive(
         ordinary(Some(&outer), None, &g),
-        Status::Indeterminate,
+        None,
         &mut o,
     )
     .unwrap();
@@ -528,7 +528,7 @@ fn packaged_jump_weighted_max_and_self_exclusion() {
     let own = vote(&c, 0, 99, VoteKind::Enter, None);
     e.receive(
         ordinary(Some(&own), None, &[]),
-        Status::Indeterminate,
+        None,
         &mut o,
     )
     .unwrap();
@@ -540,7 +540,7 @@ fn separate_frames_do_not_accumulate_future() {
     let (mut e, mut o) = engine(&c, 0, 4, 0);
     for s in 1..4 {
         let v = vote(&c, s, 20, VoteKind::Enter, None);
-        e.receive(ordinary(Some(&v), None, &[]), Status::Indeterminate, &mut o)
+        e.receive(ordinary(Some(&v), None, &[]), None, &mut o)
             .unwrap();
         assert_eq!(e.d().round, 0);
     }
@@ -558,7 +558,7 @@ fn heavy_future_and_same_frame_rows() {
         },
         votes: Votes::Dense(std::slice::from_ref(&v)),
     }];
-    e.receive(ordinary(Some(&v), None, &g), Status::Indeterminate, &mut o)
+    e.receive(ordinary(Some(&v), None, &g), None, &mut o)
         .unwrap();
     assert_eq!(e.d().round, 17);
     assert_eq!(e.pv[3], Some(v));
@@ -602,7 +602,7 @@ fn any_round_dec_pending_exact_header_and_local_event() {
             }),
             groups: &groups,
         },
-        Status::Indeterminate,
+        None,
         &mut o,
     )
     .unwrap();
@@ -638,7 +638,7 @@ fn preround_raw_zero_decides_without_signing() {
             }),
             &groups,
         ),
-        Status::Valid,
+        Some(Status::Valid),
         &mut o,
     )
     .unwrap();
@@ -659,7 +659,7 @@ fn malformed_group_does_not_poison_outer() {
         },
         votes: Votes::Dense(&bad),
     }];
-    e.receive(ordinary(Some(&v), None, &g), Status::Indeterminate, &mut o)
+    e.receive(ordinary(Some(&v), None, &g), None, &mut o)
         .unwrap();
     assert_eq!(e.pv[1], Some(v));
 }
@@ -677,7 +677,7 @@ fn propose_quorum_fallback_and_ordinary_resend() {
         },
         votes: Votes::Dense(&vs),
     }];
-    e.receive(ordinary(None, None, &g), Status::Indeterminate, &mut o)
+    e.receive(ordinary(None, None, &g), None, &mut o)
         .unwrap();
     assert!(e.d().timers[1].active);
     e.elapse(5, &mut o).unwrap();
@@ -698,14 +698,14 @@ fn sticky_expired_pc_requires_actual_evidence_after_recovery() {
         },
         votes: Votes::Dense(&vs),
     }];
-    e.receive(ordinary(None, None, &g), Status::Indeterminate, &mut o)
+    e.receive(ordinary(None, None, &g), None, &mut o)
         .unwrap();
     let mut st = e.into_storage();
     st.descriptor.as_mut().unwrap().timers[3].remaining = 0;
     let mut e = Engine::recover(st, keys()[0].clone(), &mut o).unwrap();
     assert_eq!(e.d().round, 0);
     assert_eq!(e.d().timers[3].remaining, 0);
-    e.receive(ordinary(None, None, &g), Status::Indeterminate, &mut o)
+    e.receive(ordinary(None, None, &g), None, &mut o)
         .unwrap();
     assert_eq!(e.d().round, 1);
     assert_eq!(
@@ -864,7 +864,7 @@ fn same_id_different_header_pending_never_aliases() {
             }),
             &[],
         ),
-        Status::Indeterminate,
+        None,
         &mut o,
     )
     .unwrap();
@@ -889,7 +889,7 @@ fn same_id_different_header_pending_never_aliases() {
             }),
             groups: &g,
         },
-        Status::Indeterminate,
+        None,
         &mut o,
     )
     .unwrap();
@@ -918,7 +918,7 @@ fn form_b_waits_then_late_polka_updates_valid_without_second_precommit() {
     }];
     e.receive(
         ordinary(Some(&enter), None, &g),
-        Status::Indeterminate,
+        None,
         &mut o,
     )
     .unwrap();
@@ -943,7 +943,7 @@ fn form_b_waits_then_late_polka_updates_valid_without_second_precommit() {
             }),
             &g,
         ),
-        Status::Valid,
+        Some(Status::Valid),
         &mut o,
     )
     .unwrap();
@@ -965,7 +965,7 @@ fn complete_group_repairs_conflict_but_never_own_row() {
     let stale = vote(&c, 0, 0, VoteKind::Prevote, None);
     e.receive(
         ordinary(Some(&stale), None, &[]),
-        Status::Indeterminate,
+        None,
         &mut o,
     )
     .unwrap();
@@ -979,7 +979,7 @@ fn complete_group_repairs_conflict_but_never_own_row() {
         kind: CertKind::Polka { round: 0, id },
         votes: Votes::Dense(&votes),
     }];
-    e.receive(ordinary(None, None, &groups), Status::Indeterminate, &mut o)
+    e.receive(ordinary(None, None, &groups), None, &mut o)
         .unwrap();
     assert_eq!(e.pv[0].unwrap().content.id, Some(id));
     assert_eq!(e.pv[3], Some(own));
@@ -1007,7 +1007,7 @@ fn jump_deterministic_phase_then_nil_first_ties() {
             votes: Votes::Dense(std::slice::from_ref(&low)),
         },
     ];
-    e.receive(ordinary(None, None, &groups), Status::Indeterminate, &mut o)
+    e.receive(ordinary(None, None, &groups), None, &mut o)
         .unwrap();
     let entry = e.group(e.d().entry.unwrap());
     assert_eq!(entry.votes.len(), 1);
@@ -1023,7 +1023,7 @@ fn jump_deterministic_phase_then_nil_first_ties() {
     }];
     e.receive(
         ordinary(Some(&low_phase), None, &groups),
-        Status::Indeterminate,
+        None,
         &mut o,
     )
     .unwrap();
@@ -1045,18 +1045,18 @@ fn stale_validity_event_cannot_resolve_reacquired_copy() {
         }),
         &[],
     );
-    e.receive(f, Status::Indeterminate, &mut o).unwrap();
+    e.receive(f, None, &mut o).unwrap();
     let old = e.body_tag(e.d().slot.unwrap());
     let mut d = e.d().clone();
     d.slot = None;
     e.commit(d).unwrap();
-    e.receive(f, Status::Indeterminate, &mut o).unwrap();
+    e.receive(f, None, &mut o).unwrap();
     let new = e.body_tag(e.d().slot.unwrap());
     assert_ne!(old, new);
     assert_eq!(e.validity(old, Status::Valid, &mut o), Err(Error::Stale));
     assert_eq!(
         e.d().statuses[e.d().slot.unwrap().index],
-        Status::Indeterminate
+        Status::Invalid
     );
 }
 #[test]
@@ -1068,7 +1068,7 @@ fn exact_alias_fresh_valid_dec_resolves_retained_bottom() {
         header: &h,
         body: b"alias",
     };
-    e.receive(ordinary(None, Some(p), &[]), Status::Indeterminate, &mut o)
+    e.receive(ordinary(None, Some(p), &[]), None, &mut o)
         .unwrap();
     let slot = e.d().slot.unwrap();
     let votes = (0..3)
@@ -1088,7 +1088,7 @@ fn exact_alias_fresh_valid_dec_resolves_retained_bottom() {
             proposal: Some(p),
             groups: &groups,
         },
-        Status::Valid,
+        Some(Status::Valid),
         &mut o,
     )
     .unwrap();
@@ -1108,7 +1108,7 @@ fn oversized_sparse_rows_rejected_before_scan() {
         votes: Votes::Rows(&sparse),
     }];
     assert_eq!(
-        e.receive(ordinary(None, None, &groups), Status::Indeterminate, &mut o),
+        e.receive(ordinary(None, None, &groups), None, &mut o),
         Err(Error::Invalid)
     );
 }
@@ -1129,7 +1129,7 @@ fn round_time_arithmetic_exhaustion_fails_closed() {
         votes: Votes::Dense(&future),
     }];
     assert_eq!(
-        e.receive(ordinary(None, None, &groups), Status::Indeterminate, &mut o),
+        e.receive(ordinary(None, None, &groups), None, &mut o),
         Err(Error::Exhausted)
     );
     assert!(!e.is_active());
@@ -1332,7 +1332,7 @@ fn indexed_receive_matches_slow_scans_and_row_order() {
                 row[signer] = Some(*v);
             }
         }
-        e.receive(f, Status::Indeterminate, &mut out).unwrap();
+        e.receive(f, None, &mut out).unwrap();
         assert_eq!(e.pv, pv, "case={case}");
         assert_eq!(e.pc, pc, "case={case}");
         assert!(e.rx_positions.is_empty());
@@ -1371,7 +1371,7 @@ fn rx_quorum_deduplicates_across_groups_and_excludes_whole_malformed_group() {
     ];
     e.receive(
         ordinary(Some(&outer), None, &groups),
-        Status::Indeterminate,
+        None,
         &mut out,
     )
     .unwrap();
@@ -1389,7 +1389,7 @@ fn rx_quorum_deduplicates_across_groups_and_excludes_whole_malformed_group() {
     ];
     e.receive(
         ordinary(Some(&outer), None, &groups),
-        Status::Indeterminate,
+        None,
         &mut out,
     )
     .unwrap();
@@ -1398,7 +1398,7 @@ fn rx_quorum_deduplicates_across_groups_and_excludes_whole_malformed_group() {
     e.pv[1] = Some(old);
     e.receive(
         ordinary(Some(&repeated[1]), None, &[]),
-        Status::Indeterminate,
+        None,
         &mut out,
     )
     .unwrap();
@@ -1438,7 +1438,7 @@ fn same_frame_jump_preserves_sparse_positions_and_sequential_conflict_choices() 
     ];
     e.receive(
         ordinary(Some(&first), None, &groups),
-        Status::Indeterminate,
+        None,
         &mut out,
     )
     .unwrap();
@@ -1538,7 +1538,7 @@ fn indexed_jump_matches_original_max_cut_and_ties() {
                 c.witness(weight)
             })
             .max();
-        e.receive(f, Status::Indeterminate, &mut out).unwrap();
+        e.receive(f, None, &mut out).unwrap();
         assert_eq!(e.d().round, target.unwrap_or(0), "case={case}");
         if let Some(round) = target {
             let expected = selected
@@ -1595,7 +1595,7 @@ fn timeout_index_keeps_first_matching_vote_and_rx_scratch_is_not_evidence() {
         votes: Votes::Rows(&oversized),
     }];
     assert_eq!(
-        e.receive(ordinary(None, None, &bad), Status::Indeterminate, &mut out),
+        e.receive(ordinary(None, None, &bad), None, &mut out),
         Err(Error::Invalid)
     );
     assert!(e.rx_positions.is_empty());
@@ -1718,6 +1718,7 @@ mod coalesced {
             rx_positions: e.rx_positions.clone(),
             rx_weights: e.rx_weights.clone(),
             acquiring: e.acquiring,
+            asking: e.asking,
         }
     }
     fn assert_same(a: &Engine<MemoryStore>, b: &Engine<MemoryStore>) {
@@ -1734,6 +1735,7 @@ mod coalesced {
         assert_eq!(a.pc, b.pc);
         assert_eq!(a.replied, b.replied);
         assert_eq!(a.acquiring, b.acquiring);
+        assert_eq!(a.asking, b.asking);
         assert_eq!(a.active, b.active);
     }
     fn compare_elapsed(base: &Engine<MemoryStore>, online: u64) {
@@ -1774,7 +1776,7 @@ mod coalesced {
         }];
         e.receive(
             ordinary(None, None, &groups),
-            Status::Indeterminate,
+            None,
             &mut Out::default(),
         )
         .unwrap();
@@ -1806,7 +1808,7 @@ mod coalesced {
                     }),
                     &[],
                 ),
-                Status::Indeterminate,
+                None,
                 &mut Events::default(),
             )
             .unwrap();
@@ -1831,11 +1833,11 @@ mod coalesced {
             groups: &groups,
         };
         retry
-            .receive(pending, Status::Indeterminate, &mut Events::default())
+            .receive(pending, None, &mut Events::default())
             .unwrap();
         let mut pre_retry = clone_engine(&pre);
         pre_retry
-            .receive(pending, Status::Indeterminate, &mut Events::default())
+            .receive(pending, None, &mut Events::default())
             .unwrap();
 
         // Carry a locked body into the next round, where this node is proposer:
@@ -1853,7 +1855,7 @@ mod coalesced {
                     }),
                     &[],
                 ),
-                Status::Valid,
+                Some(Status::Valid),
                 &mut Events::default(),
             )
             .unwrap();
@@ -2147,7 +2149,7 @@ mod coalesced {
                 }),
                 &[],
             ),
-            Status::Valid,
+            Some(Status::Valid),
             &mut out,
         )
         .unwrap();
@@ -2162,7 +2164,7 @@ mod coalesced {
             }];
             e.receive(
                 ordinary(None, None, &groups),
-                Status::Indeterminate,
+                None,
                 &mut out,
             )
             .unwrap();
@@ -2232,5 +2234,222 @@ mod coalesced {
             baseline.elapse_coalesced(online, &mut out).unwrap();
             assert_eq!(out.disk.0.borrow().writes - before, 1);
         }
+    }
+}
+
+// Folded validity (issue #521): two host answers. `Invalid` ("no") prevotes nil
+// at once but is not final and is asked again; only `Valid` is final.
+mod folded_validity {
+    use super::*;
+
+    fn proposal_frame<'a>(h: &'a Header, body: &'a [u8]) -> Frame<'a> {
+        ordinary(None, Some(Proposal { header: h, body }), &[])
+    }
+    fn group(kind: CertKind, votes: &[Vote]) -> Group<'_> {
+        Group {
+            kind,
+            votes: Votes::Dense(votes),
+        }
+    }
+
+    /// `config` with a propose timeout shorter than one rho period.
+    fn short_propose_config() -> Config {
+        let k = keys();
+        Config::new(
+            [42; 32],
+            k.iter()
+                .map(|k| Member {
+                    public_key: VerificationKeyBytes::from(k).into(),
+                    weight: 1,
+                })
+                .collect(),
+            1024,
+            10,
+            Timeouts {
+                propose: 3,
+                prevote: 5,
+                precommit: 10,
+                inc_propose: 3,
+                inc_prevote: 1,
+                inc_precommit: 2,
+            },
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn valid_answer_prevotes_the_value_at_once() {
+        let c = config([1; 4]);
+        let (mut e, mut o) = engine(&c, 1, 4, 0);
+        let h = header(&c, 0, None, b"yes");
+        e.receive(proposal_frame(&h, b"yes"), None, &mut o).unwrap();
+        assert!(e.own_current(VoteKind::Prevote).is_none());
+        e.validity(e.body_tag(e.d().slot.unwrap()), Status::Valid, &mut o).unwrap();
+        assert_eq!(e.own_current(VoteKind::Prevote).unwrap().content.id, Some(h.content.id));
+    }
+
+    #[test]
+    fn propose_timeout_does_not_end_the_in_flight_check() {
+        let c = short_propose_config();
+        let (mut e, mut o) = engine(&c, 1, 4, 0);
+        let h = header(&c, 0, None, b"slow");
+        // Install just after a tick, so two ticks lie 10 and 20 ahead.
+        e.elapse(1, &mut o).unwrap();
+        e.receive(proposal_frame(&h, b"slow"), None, &mut o).unwrap();
+        e.elapse(5, &mut o).unwrap();
+        assert!(
+            e.own_current(VoteKind::Prevote).is_none(),
+            "the propose timeout passed, but the node holding the whole proposal votes on the answer"
+        );
+        e.validity(e.body_tag(e.d().slot.unwrap()), Status::Valid, &mut o).unwrap();
+        assert_eq!(e.own_current(VoteKind::Prevote).unwrap().content.id, Some(h.content.id));
+    }
+
+    #[test]
+    fn a_lost_check_lapses_to_no_within_two_ticks() {
+        let c = short_propose_config();
+        let (mut e, mut o) = engine(&c, 1, 4, 0);
+        let h = header(&c, 0, None, b"lost");
+        e.elapse(1, &mut o).unwrap();
+        e.receive(proposal_frame(&h, b"lost"), None, &mut o).unwrap();
+        e.elapse(9, &mut o).unwrap(); // first tick
+        assert!(e.own_current(VoteKind::Prevote).is_none());
+        e.elapse(10, &mut o).unwrap(); // second tick: lapsed, "no"
+        assert_eq!(e.own_current(VoteKind::Prevote).unwrap().content.id, None);
+        // The late answer still counts for lines 36/49.
+        e.validity(e.body_tag(e.d().slot.unwrap()), Status::Valid, &mut o).unwrap();
+        assert_eq!(e.d().statuses[e.d().slot.unwrap().index], Status::Valid);
+    }
+
+    #[test]
+    fn a_restart_does_not_restore_the_in_flight_check() {
+        let c = config([1; 4]);
+        let (mut e, mut o) = engine(&c, 1, 4, 0);
+        let h = header(&c, 0, None, b"restart");
+        e.receive(proposal_frame(&h, b"restart"), None, &mut o).unwrap();
+        assert!(e.own_current(VoteKind::Prevote).is_none());
+        let e = Engine::recover(e.into_storage(), keys()[1].clone(), &mut o).unwrap();
+        assert_eq!(e.own_current(VoteKind::Prevote).unwrap().content.id, None);
+    }
+
+    #[test]
+    fn unanswered_waits_and_no_prevotes_nil_at_once() {
+        let c = config([1; 4]);
+        let (mut e, mut o) = engine(&c, 1, 4, 0);
+        let h = header(&c, 0, None, b"body");
+        e.receive(proposal_frame(&h, b"body"), None, &mut o).unwrap();
+        assert_eq!(e.d().step, Step::Propose);
+        assert!(e.own_current(VoteKind::Prevote).is_none(), "no answer yet: wait");
+        let tag = e.body_tag(e.d().slot.unwrap());
+        e.validity(tag, Status::Invalid, &mut o).unwrap();
+        assert_eq!(e.d().step, Step::Prevote);
+        assert_eq!(e.own_current(VoteKind::Prevote).unwrap().content.id, None);
+        assert_eq!(e.d().statuses[e.d().slot.unwrap().index], Status::Invalid);
+    }
+
+    #[test]
+    fn no_is_asked_again_on_the_grid() {
+        let c = config([1; 4]);
+        let (mut e, mut o) = engine(&c, 1, 4, 0);
+        let h = header(&c, 0, None, b"again");
+        e.receive(proposal_frame(&h, b"again"), None, &mut o).unwrap();
+        let slot = e.d().slot.unwrap();
+        e.validity(e.body_tag(slot), Status::Invalid, &mut o).unwrap();
+        // One ask per retained body per periodic tick, not a hot loop.
+        let before = o.retries;
+        e.elapse(c.rho, &mut o).unwrap();
+        assert_eq!(o.retries, before + 1, "an Invalid body is asked again");
+        e.elapse(c.rho, &mut o).unwrap();
+        assert_eq!(o.retries, before + 2);
+        // A Valid body is final and no longer asked.
+        e.validity(e.body_tag(slot), Status::Valid, &mut o).unwrap();
+        let before = o.retries;
+        e.elapse(c.rho, &mut o).unwrap();
+        assert_eq!(o.retries, before);
+    }
+
+    #[test]
+    fn no_is_reasked_then_valid_locks_and_decides() {
+        let c = config([1; 4]);
+        let (mut e, mut o) = engine(&c, 1, 4, 0);
+        let h = header(&c, 0, None, b"late");
+        let id = h.content.id;
+        e.receive(proposal_frame(&h, b"late"), None, &mut o).unwrap();
+        let tag = e.body_tag(e.d().slot.unwrap());
+        e.validity(tag, Status::Invalid, &mut o).unwrap();
+        assert_eq!(e.own_current(VoteKind::Prevote).unwrap().content.id, None);
+
+        // A value polka arrives while this node still says "no": line 36 must
+        // not lock on it.
+        let pv = [0, 2, 3].map(|s| vote(&c, s, 0, VoteKind::Prevote, Some(id)));
+        let g = [group(CertKind::Polka { round: 0, id }, &pv)];
+        e.receive(ordinary(None, None, &g), None, &mut o).unwrap();
+        assert_eq!(e.d().locked_id, None);
+        assert!(e.own_current(VoteKind::Precommit).is_none());
+
+        // The re-asked answer (see `no_is_asked_again_on_the_grid`) is Valid,
+        // still within the prevote step: lock and precommit (line 36), then
+        // decide on 2f+1 precommits (line 49).
+        e.validity(tag, Status::Valid, &mut o).unwrap();
+        assert_eq!(e.d().locked_id, Some(id));
+        assert_eq!(e.own_current(VoteKind::Precommit).unwrap().content.id, Some(id));
+        let pc = [0, 2, 3].map(|s| vote(&c, s, 0, VoteKind::Precommit, Some(id)));
+        let g = [group(CertKind::Decision { round: 0, id }, &pc)];
+        e.receive(ordinary(None, None, &g), None, &mut o).unwrap();
+        assert_eq!(e.d().step, Step::Decided);
+        assert_eq!(o.decisions, vec![h]);
+    }
+
+    #[test]
+    fn earlier_no_does_not_block_a_pending_decision() {
+        let c = config([1; 4]);
+        let (mut e, mut o) = engine(&c, 1, 4, 100);
+        let h = header(&c, 12, Some(3), b"pending");
+        let vs = (0..3)
+            .map(|s| vote(&c, s, 12, VoteKind::Precommit, Some(h.content.id)))
+            .collect::<Vec<_>>();
+        let groups = [group(CertKind::Decision { round: 12, id: h.content.id }, &vs)];
+        e.receive(
+            Frame {
+                message: Message::Dec,
+                outer: None,
+                proposal: Some(Proposal { header: &h, body: b"pending" }),
+                groups: &groups,
+            },
+            None,
+            &mut o,
+        )
+        .unwrap();
+        let tag = e.body_tag(e.d().pending.unwrap().proposal);
+        e.validity(tag, Status::Invalid, &mut o).unwrap();
+        assert!(o.decisions.is_empty());
+        e.validity(tag, Status::Invalid, &mut o).unwrap();
+        e.validity(tag, Status::Valid, &mut o).unwrap();
+        assert_eq!(o.decisions, vec![h]);
+    }
+
+    #[test]
+    fn valid_is_final() {
+        let c = config([1; 4]);
+        let (mut e, mut o) = engine(&c, 1, 4, 0);
+        let h = header(&c, 0, None, b"final");
+        e.receive(proposal_frame(&h, b"final"), None, &mut o).unwrap();
+        let tag = e.body_tag(e.d().slot.unwrap());
+        e.validity(tag, Status::Valid, &mut o).unwrap();
+        e.validity(tag, Status::Valid, &mut o).unwrap();
+        assert_eq!(e.validity(tag, Status::Invalid, &mut o), Err(Error::Invalid));
+    }
+
+    #[test]
+    fn repeated_no_is_not_rewritten() {
+        let c = config([1; 4]);
+        let (mut e, mut o) = engine(&c, 1, 4, 0);
+        let h = header(&c, 0, None, b"quiet");
+        e.receive(proposal_frame(&h, b"quiet"), None, &mut o).unwrap();
+        let tag = e.body_tag(e.d().slot.unwrap());
+        e.validity(tag, Status::Invalid, &mut o).unwrap();
+        let writes = e.storage().writes;
+        e.validity(tag, Status::Invalid, &mut o).unwrap();
+        assert_eq!(e.storage().writes, writes, "an unchanged answer costs no write");
     }
 }

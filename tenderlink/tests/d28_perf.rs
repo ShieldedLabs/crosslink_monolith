@@ -177,7 +177,7 @@ impl Fixture {
                     proposal: None,
                     groups: &[],
                 },
-                Status::Indeterminate,
+                None,
                 &mut s,
             )
             .unwrap();
@@ -212,7 +212,7 @@ impl Fixture {
                 proposal: None,
                 groups: &groups,
             },
-            Status::Indeterminate,
+            None,
             &mut e.1,
         )
         .unwrap();

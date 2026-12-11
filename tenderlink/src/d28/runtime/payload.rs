@@ -603,7 +603,7 @@ pub(super) fn complete<S: Storage>(
     }
     record_conflicts(engine, frame, conflicts, config.max_members);
     let result = measure(config.metrics.as_ref().map(|m| &m.core_receive), || {
-        engine.receive(frame, Status::Indeterminate, events)
+        engine.receive(frame, None, events)
     });
     let processed = result.is_ok();
     tolerate_stale(result)?;

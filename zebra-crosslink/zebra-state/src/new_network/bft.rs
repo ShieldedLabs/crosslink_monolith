@@ -3501,7 +3501,13 @@ impl BftRunner {
                 Box::pin(async move {
                     // The parsing allocation is also behind admission; cancelled
                     // futures cannot leave unlimited parsed blocks in the sync queue.
-                    let permit = Arc::clone(&D28_HOST_REQUESTS).acquire_owned().await.expect("D28 host budget is never closed");
+                    // Validity answers at once, yes or no (#521): with no free
+                    // host slot it is "no" now, and D28 asks again on a later tick.
+                    // D28 itself holds at most 4 host requests (2 validations, 1
+                    // proposal, 1 decision), so this needs leaked queued requests.
+                    let Ok(permit) = Arc::clone(&D28_HOST_REQUESTS).try_acquire_owned() else {
+                        return (TMStatus::Fail, TMStatusReason::ValidatorUnreachable);
+                    };
                     let Some(block) = tfc_from_canonical_bytes(&block.0) else {
                         tracing::error!("D28 payload is not a canonically encoded TFC.");
                         return (TMStatus::Fail, TMStatusReason::None);
@@ -3586,7 +3592,7 @@ fn publish_d28_status(snapshot: &tenderlink::d28::runtime::Snapshot<'_>, address
         let pending_height = BftHeight64(pending.height);
         // This is retained, fully verified decision evidence, not an untrusted
         // status or an incomplete certificate. Reuse the existing missing-block path.
-        if let (Status::Indeterminate, TMStatusReason::NeedsBlock { hash }) = (pending.validity, &pending.reason) {
+        if let (Status::Invalid, TMStatusReason::NeedsBlock { hash }) = (pending.validity, &pending.reason) {
             if !bft_is_dropped() && MISSING_POW_BLOCKS.lock().unwrap().contains_key(&Hash(hash.0)) {
                 DECIDED_MISSING_POW_BLOCKS.lock().unwrap().insert(Hash(hash.0));
             }

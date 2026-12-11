@@ -1,4 +1,10 @@
 use super::*;
+/// Periodic ticks an unanswered install-time host check may hold the propose
+/// step's vote: the install falls between two ticks, so the hold lasts more
+/// than one and at most two rho periods (500-1000 ms by default; the default
+/// propose timeout is 2000 ms). A host answers in far less (#521).
+const ASKING_TICKS: u8 = 2;
+
 impl<S: Storage> Engine<S> {
     pub(super) fn group_valid(&self, g: Group<'_>) -> bool {
         self.group_valid_with_outer(g, None)
@@ -162,17 +168,19 @@ impl<S: Storage> Engine<S> {
             .map(|i| self.c().members[i].weight)
             .sum()
     }
+    /// `status` is a validity answer the caller already holds for the frame's
+    /// body, or `None` when the host has not been asked yet.
     pub fn receive(
         &mut self,
         frame: Frame<'_>,
-        status: Status,
+        status: Option<Status>,
         sink: &mut impl Sink,
     ) -> Result<()> {
         self.receive_body(frame, status, None, sink)
     }
     /// Runtime-only ingress for immutable bytes whose configured hash was
     /// checked at assembly. The token is not header/certificate or validity
-    /// authority: all other receive checks run, with Indeterminate validity.
+    /// authority: all other receive checks run, with no validity answer yet (`None`).
     pub(super) fn receive_checked_body(
         &mut self,
         frame: Frame<'_>,
@@ -189,12 +197,12 @@ impl<S: Storage> Engine<S> {
             }),
             ..frame
         };
-        self.receive_body(frame, Status::Indeterminate, Some(body), sink)
+        self.receive_body(frame, None, Some(body), sink)
     }
     fn receive_body(
         &mut self,
         frame: Frame<'_>,
-        status: Status,
+        status: Option<Status>,
         checked: Option<&checked_body::CheckedBody>,
         sink: &mut impl Sink,
     ) -> Result<()> {
@@ -214,7 +222,7 @@ impl<S: Storage> Engine<S> {
     fn receive_inner(
         &mut self,
         f: Frame<'_>,
-        status: Status,
+        status: Option<Status>,
         checked: Option<&checked_body::CheckedBody>,
         sink: &mut impl Sink,
     ) -> Result<()> {
@@ -340,13 +348,11 @@ impl<S: Storage> Engine<S> {
                         d.justified = false;
                         self.commit(d)?;
                     } else {
-                        if status == Status::Invalid {
+                        // A "no" supplied with an exact copy answers a check
+                        // still in flight; the stored status is Invalid already.
+                        if status == Some(Status::Invalid) {
                             if let Some(slot) = self.d().slot {
-                                if self.d().statuses[slot.index] == Status::Indeterminate {
-                                    let mut d = self.d().clone();
-                                    d.statuses[slot.index] = status;
-                                    self.commit(d)?;
-                                }
+                                self.asking[slot.index] = 0;
                             }
                         }
                         self.resolve_id(id, status)?;
@@ -452,7 +458,10 @@ impl<S: Storage> Engine<S> {
         }
         Ok(())
     }
-    fn install(&mut self, p: Proposal<'_>, status: Status) -> Result<SlotRef> {
+    /// `status: None` means no answer came with the body: it is stored as
+    /// Invalid ("no") and marked `asking` until the host check started for it
+    /// answers (or the next periodic tick).
+    fn install(&mut self, p: Proposal<'_>, status: Option<Status>) -> Result<SlotRef> {
         let identity = p.header.identity(self.c());
         for i in 0..3 {
             if self.slot_used(i) && self.store.header(i) == Some(p.header) {
@@ -467,7 +476,8 @@ impl<S: Storage> Engine<S> {
         self.store.write_body(index, p.body)?;
         self.store.write_header(index, *p.header)?;
         let mut d = self.d().clone();
-        d.statuses[index] = status;
+        d.statuses[index] = status.unwrap_or(Status::Invalid);
+        self.asking[index] = if status.is_none() { ASKING_TICKS } else { 0 };
         d.body_generations[index] = d.next_generation;
         d.next_generation = d.next_generation.checked_add(1).ok_or(Error::Exhausted)?;
         self.commit(d)?;
@@ -476,7 +486,7 @@ impl<S: Storage> Engine<S> {
             header: identity,
         })
     }
-    fn pin(&mut self, p: Proposal<'_>, g: Group<'_>, status: Status) -> Result<()> {
+    fn pin(&mut self, p: Proposal<'_>, g: Group<'_>, status: Option<Status>) -> Result<()> {
         if self.d().pending.is_some() {
             self.resolve_id(p.header.content.id, status)?;
             return Ok(());
@@ -490,8 +500,8 @@ impl<S: Storage> Engine<S> {
         });
         self.commit(d)
     }
-    fn resolve_id(&mut self, id: Id, status: Status) -> Result<()> {
-        if status != Status::Valid {
+    fn resolve_id(&mut self, id: Id, status: Option<Status>) -> Result<()> {
+        if status != Some(Status::Valid) {
             return Ok(());
         }
         let mut d = self.d().clone();
@@ -506,6 +516,7 @@ impl<S: Storage> Engine<S> {
         {
             if self.proposal(s).header.content.id == id && d.statuses[s.index] != Status::Valid {
                 d.statuses[s.index] = Status::Valid;
+                self.asking[s.index] = 0;
                 changed = true;
             }
         }
@@ -537,16 +548,23 @@ impl<S: Storage> Engine<S> {
                 s.header == tag.header && self.d().body_generations[s.index] == tag.generation
             })
             .ok_or(Error::Stale)?;
+        // Only Valid is final. An Invalid ("no") answer may later become Valid
+        // when the host is asked again (for example once a missing block has
+        // arrived); a Valid body can never become Invalid.
         let old = self.d().statuses[found.index];
-        if old != Status::Indeterminate && status != old {
+        if old == Status::Valid && status != Status::Valid {
             return Err(Error::Invalid);
         }
-        let mut d = self.d().clone();
-        d.statuses[found.index] = status;
-        self.commit(d)?;
+        // This is the answer the propose step votes on (drive below).
+        self.asking[found.index] = 0;
+        if old != status {
+            let mut d = self.d().clone();
+            d.statuses[found.index] = status;
+            self.commit(d)?;
+        }
         if status == Status::Valid {
             let id = self.proposal(found).header.content.id;
-            self.resolve_id(id, status)?;
+            self.resolve_id(id, Some(status))?;
         }
         self.drive(sink)
     }
@@ -643,8 +661,15 @@ impl<S: Storage> Engine<S> {
                 }
                 let choice = self.d().slot.and_then(|s| {
                     let p = self.proposal(s).header.content;
+                    if self.asking[s.index] != 0 {
+                        // The host check this body's install started is in
+                        // flight; its answer casts the vote (validity below).
+                        return None;
+                    }
                     match self.d().statuses[s.index] {
-                        Status::Indeterminate => None,
+                        // "No", whatever the reason: prevote nil at once (lines
+                        // 22/28), as the old engine does. Not final: the body is
+                        // asked again and lines 36/49 use a later Valid.
                         Status::Invalid => Some(None),
                         Status::Valid => {
                             if p.valid_round.is_some() && !self.d().justified {
@@ -664,7 +689,11 @@ impl<S: Storage> Engine<S> {
                     self.vote(VoteKind::Prevote, id, sink)?;
                     continue;
                 }
-                if self.expired(0) || self.expired(1) {
+                // The node holding the whole proposal votes on the host's
+                // answer, never on the timeout, while that one check is in
+                // flight (the next periodic tick ends it at the latest).
+                let asking = self.d().slot.is_some_and(|s| self.asking[s.index] != 0);
+                if !asking && (self.expired(0) || self.expired(1)) {
                     self.vote(VoteKind::Prevote, None, sink)?;
                     continue;
                 }
@@ -770,17 +799,33 @@ impl<S: Storage> Engine<S> {
             self.emit_replay(VoteKind::Prevote, sink)?;
             self.emit_replay(VoteKind::Precommit, sink)?;
         }
+        // Backstop: a host check still unanswered at its second tick (a full
+        // rho period after the install) no longer holds the vote. The body
+        // counts as the "no" it is stored as and the propose step prevotes nil;
+        // the check itself stays outstanding and may still pass (lines 36/49).
+        let mut lapsed = false;
+        for a in &mut self.asking {
+            if *a != 0 {
+                *a -= 1;
+                lapsed |= *a == 0;
+            }
+        }
         for (i, s) in [self.d().slot, self.d().pending.map(|p| p.proposal)]
             .into_iter()
             .enumerate()
         {
             if let Some(s) = s {
-                if self.d().statuses[s.index] == Status::Indeterminate
+                // Ask again for every retained body that is not Valid yet
+                // ("no"). At most one per retained ref per tick.
+                if self.d().statuses[s.index] != Status::Valid
                     && !(i == 1 && self.d().slot == Some(s))
                 {
                     sink.retry(self.body_tag(s), self.proposal(s));
                 }
             }
+        }
+        if lapsed {
+            self.drive(sink)?;
         }
         Ok(())
     }

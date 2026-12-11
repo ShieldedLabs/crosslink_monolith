@@ -256,7 +256,7 @@ impl Node {
                     }),
                     groups: &[],
                 },
-                Status::Indeterminate,
+                None,
                 &mut self.events,
             )
             .unwrap();
@@ -276,7 +276,7 @@ impl Node {
         let d = self.engine.view().unwrap();
         assert_ne!(d.step, Step::Decided);
         let slot = d.pending.unwrap().proposal;
-        assert_eq!(d.statuses[slot.index], Status::Indeterminate);
+        assert_eq!(d.statuses[slot.index], Status::Invalid);
         let tag = BodyTag {
             height: d.height,
             header: slot.header,
@@ -351,7 +351,7 @@ fn independent_shuffled_push_discovers_without_outline_and_keeps_normal_host_gat
     );
     let d = n.engine.view().unwrap();
     let slot = d.slot.unwrap();
-    assert_eq!(d.statuses[slot.index], Status::Indeterminate);
+    assert_eq!(d.statuses[slot.index], Status::Invalid);
     let old_identity = slot.header;
     let (fresh, outline) = n.outline(&b, 1);
     assert!(n.inject(1, outline, 100));
@@ -359,7 +359,7 @@ fn independent_shuffled_push_discovers_without_outline_and_keeps_normal_host_gat
     let fresh_slot = d.pending.unwrap().proposal;
     assert_eq!(n.engine.storage().header(fresh_slot.index), Some(&fresh));
     assert_ne!(fresh_slot.header, old_identity);
-    assert_eq!(d.statuses[fresh_slot.index], Status::Indeterminate);
+    assert_eq!(d.statuses[fresh_slot.index], Status::Invalid);
     n.finish();
 }
 #[test]
@@ -671,7 +671,7 @@ fn partial_and_complete_ownership_survive_expiry_round_rebind_and_fresh_host_tag
     let d = n.engine.view().unwrap();
     let slot = d.pending.unwrap().proposal;
     assert_eq!(n.engine.storage().header(slot.index), Some(&fresh));
-    assert_eq!(d.statuses[slot.index], Status::Indeterminate);
+    assert_eq!(d.statuses[slot.index], Status::Invalid);
     let old_tag = BodyTag {
         height: 1,
         header: slot.header,
@@ -685,7 +685,7 @@ fn partial_and_complete_ownership_survive_expiry_round_rebind_and_fresh_host_tag
     // override that rule or mark its existing Host tag Valid.
     assert_eq!(n.engine.storage().header(slot.index), Some(&fresh));
     assert_eq!(slot.header, old_tag.header);
-    assert_eq!(d.statuses[slot.index], Status::Indeterminate);
+    assert_eq!(d.statuses[slot.index], Status::Invalid);
     assert!(
         n.config
             .metrics
@@ -926,7 +926,7 @@ fn newer_local_source_replaces_expired_partial_but_same_round_refresh_does_not_c
     metadata
         .with_body(&newer, |frame| {
             n.engine
-                .receive(frame, Status::Indeterminate, &mut n.events)
+                .receive(frame, None, &mut n.events)
         })
         .unwrap();
     let (first, _) = n.poll(expiry + 3);
@@ -1005,7 +1005,7 @@ fn completed_owner_moves_allocation_and_repeated_certificates_do_no_body_work() 
     assert_eq!(n.network.payload.merkle.owned.len(), 1);
     assert_eq!(n.network.payload.merkle.owned[0].bytes().as_ptr(), allocation);
     let d = n.engine.view().unwrap();
-    assert_eq!(d.statuses[d.pending.unwrap().proposal.index], Status::Indeterminate);
+    assert_eq!(d.statuses[d.pending.unwrap().proposal.index], Status::Invalid);
     assert_ne!(d.step, Step::Decided, "hash/canonical proofs never supply Host validity");
     n.finish();
 
@@ -1055,7 +1055,7 @@ fn deferred_completed_owner_uses_checked_delivery_and_keeps_rx_budget() {
     assert_eq!(hash_work(), hashes);
     assert_eq!(super::super::CANONICAL_BYTES.with(std::cell::Cell::get), canonical);
     let d = n.engine.view().unwrap();
-    assert_eq!(d.statuses[d.pending.unwrap().proposal.index], Status::Indeterminate);
+    assert_eq!(d.statuses[d.pending.unwrap().proposal.index], Status::Invalid);
 }
 
 #[test]

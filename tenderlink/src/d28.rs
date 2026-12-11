@@ -411,9 +411,14 @@ impl Header {
 pub fn body_id(body: &[u8]) -> Id {
     *blake3::hash(body).as_bytes()
 }
+/// A host validity answer: yes or no. `Valid` is final for a body generation.
+/// `Invalid` means "no" for any reason, including "not known yet" (a missing
+/// block): the propose step prevotes nil on it at once, but it is not final, and
+/// the body is asked again on later ticks so lines 36 and 49 can use a later
+/// `Valid`. A body installed without an answer is stored as `Invalid` while the
+/// host check that the install started is in flight (see `Engine::asking`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Status {
-    Indeterminate,
     Valid,
     Invalid,
 }
@@ -899,6 +904,14 @@ pub struct Engine<S: Storage> {
     rx_positions: Vec<(usize, usize)>,
     rx_weights: Vec<u64>,
     acquiring: bool,
+    /// Volatile, never stored: nonzero while the slot's body was installed
+    /// without an answer and the host check that install started has not
+    /// answered yet. Only the propose step looks at it, to vote on that one
+    /// answer instead of on the stored `Invalid`. The answer, a restart and a new
+    /// body in the slot clear it; it is never ended by the propose timeout. As a
+    /// backstop for a lost call it counts periodic ticks down from
+    /// `ASKING_TICKS`, so it cannot outlast two rho periods.
+    asking: [u8; 3],
 }
 impl<S: Storage> Engine<S> {
     /// Attach a sealed or empty store. Use `recover` for an existing DESC;
@@ -934,6 +947,7 @@ impl<S: Storage> Engine<S> {
             rx_positions: Vec::with_capacity(n + 1),
             rx_weights: Vec::with_capacity(n + 1),
             acquiring: false,
+            asking: [0; 3],
         })
     }
     pub fn emission(&self) -> Emission {
@@ -1054,7 +1068,7 @@ impl<S: Storage> Engine<S> {
             vc: None,
             entry: None,
             pending: None,
-            statuses: [Status::Indeterminate; 3],
+            statuses: [Status::Invalid; 3],
             body_generations: [0; 3],
             next_generation: 1,
             timers: [Timer::off(height, 0); 4],
@@ -1104,6 +1118,7 @@ impl<S: Storage> Engine<S> {
         self.replied.fill(false);
         self.selected.fill(None);
         self.acquiring = false;
+        self.asking = [0; 3];
     }
     fn proposal(&self, s: SlotRef) -> Proposal<'_> {
         Proposal {

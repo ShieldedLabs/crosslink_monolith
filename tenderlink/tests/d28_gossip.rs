@@ -81,7 +81,7 @@ impl Packet {
                     .map(|(header, body)| Proposal { header, body }),
                 groups: &groups,
             },
-            Status::Valid,
+            Some(Status::Valid),
             s,
         )
     }
@@ -149,7 +149,7 @@ fn with_proposal(c: &Config, k: u8, body: &[u8]) -> (Engine<MemoryStore>, Record
     let h = header(c, c.proposer(0, 0) as u8, 0, 0, None, body);
     e.receive(
         ordinary(None, Some(Proposal { header: &h, body }), &[]),
-        Status::Valid,
+        Some(Status::Valid),
         &mut s,
     )
     .unwrap();
@@ -249,7 +249,7 @@ fn decision_package_decides_receiver_and_decided_claims_get_nothing() {
             proposal: Some(p),
             groups: &groups,
         },
-        Status::Valid,
+        Some(Status::Valid),
         &mut s,
     )
     .unwrap();
@@ -292,7 +292,7 @@ fn round_entry_package_catches_up_lower_round() {
     }];
     e.receive(
         ordinary(Some(&future[0]), None, &jump),
-        Status::Indeterminate,
+        None,
         &mut s,
     )
     .unwrap();
@@ -320,7 +320,7 @@ fn polka_package_repairs_polluted_rows_and_moves_lock() {
         kind: CertKind::Polka { round: 0, id },
         votes: Votes::Dense(&votes),
     }];
-    e.receive(ordinary(Some(&votes[0]), None, &g), Status::Valid, &mut s)
+    e.receive(ordinary(Some(&votes[0]), None, &g), Some(Status::Valid), &mut s)
         .unwrap();
     assert_eq!(e.view().unwrap().locked_round, Some(0));
     s.packets.clear();
@@ -328,12 +328,12 @@ fn polka_package_repairs_polluted_rows_and_moves_lock() {
     let (mut r, mut rs) = engine(&c, 2, 0);
     r.receive(
         ordinary(None, Some(Proposal { header: &h, body }), &[]),
-        Status::Valid,
+        Some(Status::Valid),
         &mut rs,
     )
     .unwrap();
     let polluted = vote(&c, 1, 1, 0, 0, VoteKind::Prevote, Some([7; 32]));
-    r.receive(ordinary(Some(&polluted), None, &[]), Status::Valid, &mut rs)
+    r.receive(ordinary(Some(&polluted), None, &[]), Some(Status::Valid), &mut rs)
         .unwrap();
     assert_eq!(r.prevotes()[1].unwrap().content.id, Some([7; 32]));
     assert_eq!(
@@ -494,7 +494,7 @@ fn round1_with_polka() -> (Config, Engine<MemoryStore>, Recorder, Id) {
         kind: CertKind::Polka { round: 0, id },
         votes: Votes::Dense(&votes),
     }];
-    e.receive(ordinary(Some(&votes[0]), None, &g), Status::Valid, &mut s)
+    e.receive(ordinary(Some(&votes[0]), None, &g), Some(Status::Valid), &mut s)
         .unwrap();
     let future = [
         vote(&c, 0, 0, 0, 1, VoteKind::Prevote, None),
@@ -509,7 +509,7 @@ fn round1_with_polka() -> (Config, Engine<MemoryStore>, Recorder, Id) {
     }];
     e.receive(
         ordinary(Some(&future[0]), None, &jump),
-        Status::Indeterminate,
+        None,
         &mut s,
     )
     .unwrap();
@@ -531,7 +531,7 @@ fn form_b_proposal_is_served_with_its_justifying_polka_and_after_vc_advanced() {
     }];
     e.receive(
         ordinary(None, Some(Proposal { header: &h, body }), &g0),
-        Status::Valid,
+        Some(Status::Valid),
         &mut s,
     )
     .unwrap();
@@ -563,7 +563,7 @@ fn form_b_proposal_is_served_with_its_justifying_polka_and_after_vc_advanced() {
     }];
     r.receive(
         ordinary(Some(&rj[0]), None, &rg),
-        Status::Indeterminate,
+        None,
         &mut rs,
     )
     .unwrap();
@@ -582,7 +582,7 @@ fn form_b_proposal_is_served_with_its_justifying_polka_and_after_vc_advanced() {
         kind: CertKind::Polka { round: 1, id },
         votes: Votes::Dense(&current_votes),
     }];
-    e.receive(ordinary(None, None, &current), Status::Valid, &mut s)
+    e.receive(ordinary(None, None, &current), Some(Status::Valid), &mut s)
         .unwrap();
     assert_eq!(e.view().unwrap().valid_round, Some(1));
     s.packets.clear();
@@ -590,7 +590,7 @@ fn form_b_proposal_is_served_with_its_justifying_polka_and_after_vc_advanced() {
     let (mut b, mut bs) = engine(&c, 2, 0);
     b.receive(
         ordinary(Some(&rj[0]), None, &rg),
-        Status::Indeterminate,
+        None,
         &mut bs,
     )
     .unwrap();
@@ -625,7 +625,7 @@ fn form_b_body_with_unrelated_vc_is_still_served_alone() {
     let h = header(&c, c.proposer(0, 1) as u8, 0, 1, Some(0), body);
     e.receive(
         ordinary(None, Some(Proposal { header: &h, body }), &[]),
-        Status::Valid,
+        Some(Status::Valid),
         &mut s,
     )
     .unwrap();
@@ -655,7 +655,7 @@ fn certified_conflict_is_repaired_not_nogap() {
         kind: CertKind::Polka { round: 0, id },
         votes: Votes::Dense(&votes),
     }];
-    e.receive(ordinary(Some(&votes[0]), None, &g), Status::Valid, &mut s)
+    e.receive(ordinary(Some(&votes[0]), None, &g), Some(Status::Valid), &mut s)
         .unwrap();
     let lag = StatusSnapshot {
         proposal: Some([9; 32]),
@@ -684,9 +684,9 @@ fn same_step_peer_lacking_prevote_quorum_gets_full_row_and_arms_timer() {
     let (mut r, mut rs, _) = with_proposal(&c, 2, b"x");
     let a = vote(&c, 0, 0, 0, 0, VoteKind::Prevote, None);
     let b = vote(&c, 1, 1, 0, 0, VoteKind::Prevote, None);
-    e.receive(ordinary(Some(&a), None, &[]), Status::Valid, &mut s)
+    e.receive(ordinary(Some(&a), None, &[]), Some(Status::Valid), &mut s)
         .unwrap();
-    e.receive(ordinary(Some(&b), None, &[]), Status::Valid, &mut s)
+    e.receive(ordinary(Some(&b), None, &[]), Some(Status::Valid), &mut s)
         .unwrap();
     s.packets.clear();
     assert!(st(&e).prevote_quorum);
@@ -720,7 +720,7 @@ fn high_priority_churn_cannot_starve_lower_gap() {
     let h = header(&c, c.proposer(0, 1) as u8, 0, 1, None, body);
     e.receive(
         ordinary(None, Some(Proposal { header: &h, body }), &[]),
-        Status::Valid,
+        Some(Status::Valid),
         &mut s,
     )
     .unwrap();
@@ -796,12 +796,12 @@ fn guided_automatic_emissions_are_only_bare_votes_and_serve_is_explicit() {
     // Reactive reply to another member's ENTER stays silent.
     let others: Vec<usize> = (0..4).filter(|i| *i != p).collect();
     let enter = vote(&c, others[0], others[0] as u8, 0, 0, VoteKind::Enter, None);
-    e.receive(ordinary(Some(&enter), None, &[]), Status::Valid, &mut s)
+    e.receive(ordinary(Some(&enter), None, &[]), Some(Status::Valid), &mut s)
         .unwrap();
     // Two more prevotes: polka, own precommit.
     for &i in &others[..2] {
         let v = vote(&c, i, i as u8, 0, 0, VoteKind::Prevote, Some(id));
-        e.receive(ordinary(Some(&v), None, &[]), Status::Valid, &mut s)
+        e.receive(ordinary(Some(&v), None, &[]), Some(Status::Valid), &mut s)
             .unwrap();
     }
     assert_eq!(st(&e).step, Step::Precommit);
@@ -819,7 +819,7 @@ fn guided_automatic_emissions_are_only_bare_votes_and_serve_is_explicit() {
     // Decide, then no DEC replay.
     for &i in &others[..2] {
         let v = vote(&c, i, i as u8, 0, 0, VoteKind::Precommit, Some(id));
-        e.receive(ordinary(Some(&v), None, &[]), Status::Valid, &mut rs)
+        e.receive(ordinary(Some(&v), None, &[]), Some(Status::Valid), &mut rs)
             .unwrap();
     }
     assert_eq!(rs.decisions, [(0, id)]);
@@ -873,14 +873,14 @@ fn held_unjustified_form_b_body_gets_exact_vr_witness_and_progresses() {
     }];
     r.receive(
         ordinary(Some(&rj[0]), None, &rg),
-        Status::Indeterminate,
+        None,
         &mut rs,
     )
     .unwrap();
     // Held body, no justification.
     r.receive(
         ordinary(None, Some(Proposal { header: &h, body }), &[]),
-        Status::Valid,
+        Some(Status::Valid),
         &mut rs,
     )
     .unwrap();
@@ -895,7 +895,7 @@ fn held_unjustified_form_b_body_gets_exact_vr_witness_and_progresses() {
     }];
     e.receive(
         ordinary(None, Some(Proposal { header: &h, body }), &g0),
-        Status::Valid,
+        Some(Status::Valid),
         &mut s,
     )
     .unwrap();
@@ -964,7 +964,7 @@ fn recovered_late_polka_bridges_lower_round_despite_nil_own_precommit() {
     }];
     e.receive(
         ordinary(Some(&entrants[0]), None, &entry),
-        Status::Valid,
+        Some(Status::Valid),
         &mut s,
     )
     .unwrap();
@@ -974,7 +974,7 @@ fn recovered_late_polka_bridges_lower_round_despite_nil_own_precommit() {
     let id = h.content.id;
     e.receive(
         ordinary(None, Some(Proposal { header: &h, body }), &[]),
-        Status::Valid,
+        Some(Status::Valid),
         &mut s,
     )
     .unwrap();
@@ -983,7 +983,7 @@ fn recovered_late_polka_bridges_lower_round_despite_nil_own_precommit() {
     let nil = vote(&c, 0, 0, 0, 1, VoteKind::Prevote, None);
     let yes = vote(&c, 1, 1, 0, 1, VoteKind::Prevote, Some(id));
     for v in [&nil, &yes] {
-        e.receive(ordinary(Some(v), None, &[]), Status::Valid, &mut s)
+        e.receive(ordinary(Some(v), None, &[]), Some(Status::Valid), &mut s)
             .unwrap();
     }
     assert!(e.view().unwrap().timers[2].active);
@@ -998,7 +998,7 @@ fn recovered_late_polka_bridges_lower_round_despite_nil_own_precommit() {
         kind: CertKind::Polka { round: 1, id },
         votes: Votes::Dense(&votes),
     }];
-    e.receive(ordinary(None, None, &polka), Status::Valid, &mut s)
+    e.receive(ordinary(None, None, &polka), Some(Status::Valid), &mut s)
         .unwrap();
     assert_eq!(st(&e).polka, Some((1, id)));
     let mut e =
@@ -1038,11 +1038,11 @@ fn guided_suppression_does_not_consume_a_later_reference_reply() {
     e.set_emission(Emission::Guided);
     s.packets.clear();
     let enter = vote(&c, 1, 1, 0, 0, VoteKind::Enter, None);
-    e.receive(ordinary(Some(&enter), None, &[]), Status::Valid, &mut s)
+    e.receive(ordinary(Some(&enter), None, &[]), Some(Status::Valid), &mut s)
         .unwrap();
     assert!(s.packets.is_empty());
     e.set_emission(Emission::CompactLive);
-    e.receive(ordinary(Some(&enter), None, &[]), Status::Valid, &mut s)
+    e.receive(ordinary(Some(&enter), None, &[]), Some(Status::Valid), &mut s)
         .unwrap();
     assert_eq!(s.packets.len(), 1);
     assert_eq!(s.packets[0].target, Target::Peer(1));

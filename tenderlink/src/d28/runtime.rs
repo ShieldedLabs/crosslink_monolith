@@ -127,7 +127,7 @@ pub struct PhaseMetricsSnapshot {
     /// One nonblocking poll of owned Host futures plus completion handling.
     pub host_poll: WallTimeSnapshot,
     /// Callback invocation through ready result, including waits BETWEEN polls.
-    /// Only completed callbacks count (None/Indeterminate included); cancelled
+    /// Only completed callbacks count (None/Fail included); cancelled
     /// futures have no sample. Not active work; may cross sample/height windows.
     pub host_propose_completed: WallTimeSnapshot,
     /// Same semantics as host_propose_completed; includes own-body validation.
@@ -482,6 +482,7 @@ pub struct PendingDecision<'a> {
     pub id: Id,
     pub body: &'a [u8],
     pub validity: Status,
+    /// The reason from the host's latest answer, if any.
     pub reason: TMStatusReason,
     pub certificate: Group<'a>,
 }
@@ -500,11 +501,12 @@ fn next(value: u64) -> io::Result<u64> {
 fn millis(d: Duration) -> io::Result<u64> {
     u64::try_from(d.as_millis()).map_err(|_| core_error(Error::Exhausted))
 }
+/// Two answers: only Pass is "yes". Any other answer is "no" (Invalid), which
+/// prevotes nil at once and is asked again while the body is retained.
 fn status_of(status: TMStatus) -> Status {
     match status {
         TMStatus::Pass => Status::Valid,
         TMStatus::Fail => Status::Invalid,
-        TMStatus::Indeterminate => Status::Indeterminate,
     }
 }
 // Completed callback latency includes pending intervals; cancellation records
@@ -639,7 +641,7 @@ impl HostWork {
         let tags: Vec<_> = refs
             .into_iter()
             .flatten()
-            .filter(|s| d.statuses[s.index] == Status::Indeterminate)
+            .filter(|s| d.statuses[s.index] != Status::Valid)
             .map(|s| (engine.body_tag(s), s))
             .collect();
         self.validations
@@ -2315,7 +2317,7 @@ mod tests {
             &network.conflicts,
         );
         let pending = view.pending.unwrap();
-        assert_eq!(pending.validity, Status::Indeterminate);
+        assert_eq!(pending.validity, Status::Invalid);
         assert_eq!(pending.body, body(1));
         assert_eq!(pending.certificate.votes.len(), 2);
         assert_eq!(view.conflicts.len(), 1);
@@ -3135,7 +3137,7 @@ mod tests {
         let bytes = body(1);
         let packet = decision_packet(&c, &bytes, config.limits());
         wire::decode_frame(&packet, config.limits()).unwrap().with_frame(|frame| {
-            engine.receive(frame, Status::Indeterminate, &mut events).unwrap()
+            engine.receive(frame, None, &mut events).unwrap()
         });
         let calls = Arc::new(AtomicUsize::new(0));
         let observed_calls = calls.clone();
@@ -3145,7 +3147,7 @@ mod tests {
                 assert_eq!(value.0, bytes);
                 let call = observed_calls.fetch_add(1, Ordering::SeqCst);
                 Box::pin(async move {
-                    (if call == 0 { TMStatus::Indeterminate } else { TMStatus::Pass }, TMStatusReason::None)
+                    if call == 0 { (TMStatus::Fail, TMStatusReason::ValidatorUnreachable) } else { (TMStatus::Pass, TMStatusReason::None) }
                 })
             })),
             push_decided: ClosureToPushDecidedBlock(Arc::new(|_, _, _| Box::pin(std::future::pending()))),

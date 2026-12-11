@@ -1,22 +1,21 @@
 //! Runtime tick ordering through real recovery, host polling and durable storage.
 use ed25519_zebra::{SigningKey, VerificationKeyBytes};
 use std::{
-    future::{pending, poll_fn},
+    future::pending,
     net::{Ipv6Addr, UdpSocket},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
-    task::Poll,
     time::Duration,
 };
 use tenderlink::{
     BlockValue, CONNECT_MAGIC1_Noise_IK_25519_ChaChaPoly_BLAKE2b, ClosureToProposeNewBlock,
     ClosureToPushDecidedBlock, ClosureToReadDecidedTip, ClosureToUpdatePeers,
-    ClosureToValidateProposedBlock, HostTip, SortedRosterMember, TMStatus, TMStatusReason, ValueId,
+    ClosureToValidateProposedBlock, HostTip, SortedRosterMember,
     d28::{
         self, AtomicBlockStore, Config, Emission, Engine, Frame, Header, Member, Message, Proposal,
-        ProposalContent, Sink, Status, Step, Target, Timeouts, Vote, VoteKind,
+        ProposalContent, Sink, Step, Target, Timeouts, Vote,
         durable::{DurableStore, Limits},
         runtime::{self, AccessD28, HostCallbacks, RuntimeConfig, Snapshot},
     },
@@ -139,7 +138,7 @@ impl Sink for Quiet {
     fn send(&mut self, _: Target, _: Frame<'_>) {}
     fn decided(&mut self, _: u64, _: Proposal<'_>, _: d28::Group<'_>) {}
 }
-fn seed_indeterminate_proposal(config: &RuntimeConfig, disk: Disk) {
+fn seed_unanswered_proposal(config: &RuntimeConfig, disk: Disk) {
     let c = core_config(config);
     assert_eq!(c.proposer(1, 0), 1);
     assert!(c.quorum(c.members()[0].weight));
@@ -181,7 +180,7 @@ fn seed_indeterminate_proposal(config: &RuntimeConfig, disk: Disk) {
                 }),
                 groups: &[],
             },
-            Status::Indeterminate,
+            None,
             &mut Quiet,
         )
         .unwrap();
@@ -252,43 +251,40 @@ async fn first_snapshot_after_pause(
         .expect("runtime dropped the observation channel")
 }
 
+// Before #521 a recovered body was Indeterminate and its first validity answer
+// could arrive after a scheduling gap; this file then checked that the gap was
+// not charged to the precommit timer that answer armed. Validity now has two
+// answers and an unanswered check does not survive a restart: the recovered
+// body reads as "no" and the node votes nil at once, before any gap, without
+// waiting on the host.
 #[test]
-fn elapsed_before_validation_does_not_expire_new_precommit_timer() {
+fn recovered_unanswered_body_is_no_without_waiting_for_validation() {
     executor().block_on(async {
         let config = config();
         let disk = Disk::new(&config);
-        seed_indeterminate_proposal(&config, disk.clone());
-        let gate = Arc::new(AtomicBool::new(false));
-        let validated = Arc::new(AtomicBool::new(false));
+        seed_unanswered_proposal(&config, disk.clone());
         let mut callbacks = host(&config);
-        let (ready, completed) = (gate.clone(), validated.clone());
-        callbacks.validate = ClosureToValidateProposedBlock(Arc::new(move |_| {
-            let (ready, completed) = (ready.clone(), completed.clone());
-            Box::pin(poll_fn(move |_| {
-                if ready.load(Ordering::SeqCst) {
-                    completed.store(true, Ordering::SeqCst);
-                    Poll::Ready((TMStatus::Fail, TMStatusReason::None))
-                } else {
-                    // HostWork polls this owned future again on each tick.
-                    Poll::Pending
-                }
-            }))
+        // The host never answers; the nil votes must not depend on it.
+        callbacks.validate = ClosureToValidateProposedBlock(Arc::new(|_| Box::pin(pending())));
+        let (send, receive) = tokio::sync::oneshot::channel();
+        let send = Mutex::new(Some(send));
+        callbacks.access = AccessD28(Arc::new(move |snapshot, _| {
+            if let Some(send) = send.lock().unwrap().take() {
+                let _ = send.send(Observed::from(snapshot));
+            }
         }));
-        let observed = first_snapshot_after_pause(config, disk, callbacks, gate).await;
-        assert!(validated.load(Ordering::SeqCst));
+        let task = tokio::spawn(runtime::run(key(0), disk, config, callbacks));
+        let observed = tokio::time::timeout(Duration::from_secs(5), receive).await;
+        task.abort();
+        let _ = task.await;
+        let observed = observed.expect("first snapshot").expect("channel");
         assert_eq!(
             (observed.height, observed.round, observed.step),
             (1, 0, Step::Precommit),
-            "elapsed before validation must not be charged to its newly armed timer: {observed:?}"
+            "a recovered unanswered body is \"no\": nil PV, then nil PC on our own quorum: {observed:?}"
         );
-        let vote = observed
-            .own_precommit
-            .expect("local nil PC after failed validation");
-        assert_eq!(
-            (vote.content.height, vote.content.round, vote.content.signer),
-            (1, 0, 0)
-        );
-        assert_eq!(vote.content.kind, VoteKind::Precommit);
+        let vote = observed.own_precommit.expect("local nil PC");
+        assert_eq!((vote.content.height, vote.content.round, vote.content.signer), (1, 0, 0));
         assert_eq!(vote.content.id, None);
     });
 }

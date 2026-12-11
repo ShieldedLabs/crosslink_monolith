@@ -81,7 +81,7 @@ impl Packet {
                     .map(|(header, body)| Proposal { header, body }),
                 groups: &groups,
             },
-            Status::Valid,
+            Some(Status::Valid),
             s,
         )
     }
@@ -158,7 +158,7 @@ fn future_fragments_do_not_accumulate_but_one_package_jumps() {
     let a = vote(&c, 1, 1, 0, 9, VoteKind::Prevote, None);
     let b = vote(&c, 2, 2, 0, 9, VoteKind::Prevote, None);
     for v in [&a, &b] {
-        e.receive(ordinary(Some(v), None, &[]), Status::Indeterminate, &mut s)
+        e.receive(ordinary(Some(v), None, &[]), None, &mut s)
             .unwrap();
     }
     assert_eq!(e.view().unwrap().round, 0);
@@ -172,7 +172,7 @@ fn future_fragments_do_not_accumulate_but_one_package_jumps() {
     }];
     e.receive(
         ordinary(Some(&a), None, &groups),
-        Status::Indeterminate,
+        None,
         &mut s,
     )
     .unwrap();
@@ -198,7 +198,7 @@ fn mixed_round_jump_chooses_the_greatest_weighted_cut() {
     }];
     e.receive(
         ordinary(Some(&votes[0]), None, &groups),
-        Status::Indeterminate,
+        None,
         &mut s,
     )
     .unwrap();
@@ -221,7 +221,7 @@ fn malformed_group_does_not_discard_valid_outer_vote() {
     }];
     e.receive(
         ordinary(Some(&a), None, &groups),
-        Status::Indeterminate,
+        None,
         &mut s,
     )
     .unwrap();
@@ -235,7 +235,7 @@ fn complete_quorum_repairs_conflicting_cached_rows() {
     let polluted = vote(&c, 1, 1, 0, 0, VoteKind::Prevote, Some([7; 32]));
     e.receive(
         ordinary(Some(&polluted), None, &[]),
-        Status::Indeterminate,
+        None,
         &mut s,
     )
     .unwrap();
@@ -249,7 +249,7 @@ fn complete_quorum_repairs_conflicting_cached_rows() {
     }];
     e.receive(
         ordinary(Some(&votes[0]), None, &groups),
-        Status::Indeterminate,
+        None,
         &mut s,
     )
     .unwrap();
@@ -274,14 +274,14 @@ fn valid_round_proposal_waits_for_exact_form_a() {
     }];
     e.receive(
         ordinary(Some(&future[0]), None, &jump),
-        Status::Indeterminate,
+        None,
         &mut s,
     )
     .unwrap();
     let body = b"authorized";
     let h = header(&c, 1, 0, 1, Some(0), body);
     let p = Proposal { header: &h, body };
-    e.receive(ordinary(None, Some(p), &[]), Status::Valid, &mut s)
+    e.receive(ordinary(None, Some(p), &[]), Some(Status::Valid), &mut s)
         .unwrap();
     assert_eq!(e.view().unwrap().step, Step::Propose);
     assert!(e.prevotes()[2].is_none());
@@ -296,19 +296,19 @@ fn valid_round_proposal_waits_for_exact_form_a() {
         },
         votes: Votes::Dense(&polka),
     }];
-    e.receive(ordinary(None, Some(p), &groups), Status::Valid, &mut s)
+    e.receive(ordinary(None, Some(p), &groups), Some(Status::Valid), &mut s)
         .unwrap();
     assert!(e.view().unwrap().justified);
     assert_eq!(e.prevotes()[2].unwrap().content.id, Some(h.content.id));
 }
 #[test]
-fn fresh_valid_decision_resolves_exact_indeterminate_slot_before_start() {
+fn fresh_valid_decision_resolves_exact_unanswered_slot_before_start() {
     let c = config(&[0, 1, 2, 3], &[1; 4]);
     let (mut e, mut s) = engine(&c, 3, 1000);
     let body = b"pending dependencies";
     let h = header(&c, 0, 0, 0, None, body);
     let p = Proposal { header: &h, body };
-    e.receive(ordinary(None, Some(p), &[]), Status::Indeterminate, &mut s)
+    e.receive(ordinary(None, Some(p), &[]), None, &mut s)
         .unwrap();
     let pcs: Vec<_> = (0..3)
         .map(|i| {
@@ -337,7 +337,7 @@ fn fresh_valid_decision_resolves_exact_indeterminate_slot_before_start() {
             proposal: Some(p),
             groups: &groups,
         },
-        Status::Valid,
+        Some(Status::Valid),
         &mut s,
     )
     .unwrap();
@@ -382,7 +382,7 @@ fn roster_removal_disables_signing_but_preserves_decision_adoption() {
             proposal: Some(Proposal { header: &h, body }),
             groups: &groups,
         },
-        Status::Valid,
+        Some(Status::Valid),
         &mut s,
     )
     .unwrap();
@@ -542,12 +542,12 @@ fn old_round_fresh_valid_copy_resolves_pending_without_another_dec_packet() {
             proposal: Some(p),
             groups: &groups,
         },
-        Status::Indeterminate,
+        None,
         &mut s,
     )
     .unwrap();
     assert!(s.decisions.is_empty());
-    e.receive(ordinary(None, Some(p), &[]), Status::Valid, &mut s)
+    e.receive(ordinary(None, Some(p), &[]), Some(Status::Valid), &mut s)
         .unwrap();
     assert_eq!(s.decisions, [(0, h.content.id)]);
     assert_eq!(
@@ -608,7 +608,7 @@ fn review_regression_new_height_honors_smaller_retransmission_period() {
             proposal: Some(Proposal { header: &h, body }),
             groups: &groups,
         },
-        Status::Valid,
+        Some(Status::Valid),
         &mut s,
     )
     .unwrap();
@@ -654,7 +654,7 @@ fn review_regression_no_proposal_reply_after_decision() {
     let enter = vote(&c, 1, 1, 0, 0, VoteKind::Enter, None);
     e.receive(
         ordinary(Some(&enter), Some(Proposal { header: &h, body }), &groups),
-        Status::Valid,
+        Some(Status::Valid),
         &mut s,
     )
     .unwrap();
@@ -762,9 +762,9 @@ fn deterministic_mixed_evidence_trace() {
         let proposer = c.proposer(height, current);
         let h = header(&c, proposer as u8, height, current, None, body);
         let status = if step % 3 == 0 {
-            Status::Indeterminate
+            None
         } else {
-            Status::Valid
+            Some(Status::Valid)
         };
         let result = e.receive(
             ordinary(
@@ -799,10 +799,15 @@ fn deterministic_mixed_evidence_trace() {
     }
     assert!(e.is_active());
     // Captured from the unoptimised e36a3ac70 core; includes every state/effect
-    // snapshot, not just the final decision or current vote rows.
+    // snapshot, not just the final decision or current vote rows. Re-captured
+    // for #521: a body received without an answer (every third step here) no
+    // longer waits for the propose timeout as Indeterminate did. It holds the
+    // propose step's vote for its in-flight host check, and since this trace
+    // never answers, the check lapses at its second periodic tick and the body
+    // is "no" (nil prevote) from then on, so the trace changes.
     assert_eq!(
         digest.finalize().to_hex().as_str(),
-        "bcd574186d9d0438b36872e4d3d351c16c0a65f53032804a0bce4480a2e6a506"
+        "0343bc4319c9922da28a23b001639db0b3f010a638565cdd14c8bfa3126fb928"
     );
 }
 

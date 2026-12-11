@@ -935,7 +935,7 @@ fn signatures_survive_but_duplicate_signers_and_bad_signatures_remain_core_check
             if valid {
                 assert!(frame.groups[0].votes.iter().all(|v| v.verify(&c)));
             }
-            engine.receive(frame, Status::Valid, &mut sink)
+            engine.receive(frame, Some(Status::Valid), &mut sink)
         });
         if valid {
             assert_eq!(result, Ok(()));

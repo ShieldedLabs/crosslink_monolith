@@ -453,7 +453,7 @@ fn bounds_and_nil_alias_fail_before_signing_and_invalid_peers_do_not_panic() {
             assert!(!bad.verify(&c));
             e.receive(
                 ordinary(Some(&bad), None, &[]),
-                Status::Indeterminate,
+                None,
                 &mut s,
             )
             .unwrap();
@@ -474,7 +474,7 @@ fn bounds_and_nil_alias_fail_before_signing_and_invalid_peers_do_not_panic() {
             assert!(!bad.verify(&c));
             e.receive(
                 ordinary(Some(&bad), None, &[]),
-                Status::Indeterminate,
+                None,
                 &mut s,
             )
             .unwrap();
@@ -512,7 +512,7 @@ fn bounds_and_nil_alias_fail_before_signing_and_invalid_peers_do_not_panic() {
                     }),
                     &[]
                 ),
-                Status::Valid,
+                Some(Status::Valid),
                 &mut s
             ),
             Err(Error::Invalid)
@@ -542,7 +542,7 @@ fn bounds_and_nil_alias_fail_before_signing_and_invalid_peers_do_not_panic() {
                 }),
                 &[]
             ),
-            Status::Valid,
+            Some(Status::Valid),
             &mut s
         ),
         Err(Error::Invalid)
@@ -561,7 +561,7 @@ fn maximum_round_exhaustion_never_signs_or_publishes_a_truncated_round() {
         kind: CertKind::Jump { round: MAX_ROUND },
         votes: Votes::Dense(&enters),
     }];
-    e.receive(ordinary(None, None, &groups), Status::Indeterminate, &mut s)
+    e.receive(ordinary(None, None, &groups), None, &mut s)
         .unwrap();
     assert_eq!(e.view().unwrap().round, MAX_ROUND);
     let pcs: Vec<_> = (1..4)
@@ -571,7 +571,7 @@ fn maximum_round_exhaustion_never_signs_or_publishes_a_truncated_round() {
         kind: CertKind::Timeout { round: MAX_ROUND },
         votes: Votes::Dense(&pcs),
     }];
-    e.receive(ordinary(None, None, &groups), Status::Indeterminate, &mut s)
+    e.receive(ordinary(None, None, &groups), None, &mut s)
         .unwrap();
     let before = s.votes.clone();
     let duration = c.timeouts().precommit + c.timeouts().inc_precommit * MAX_ROUND;
@@ -697,7 +697,7 @@ fn received_chain_decision_retains_keyed_body_across_pending_recovery() {
         }),
         groups: &groups,
     };
-    e.receive(frame, Status::Indeterminate, &mut sink).unwrap();
+    e.receive(frame, None, &mut sink).unwrap();
     assert!(e.view().unwrap().pending.is_some());
     assert!(sink.decisions.is_empty());
     let mut out = Recorder {
@@ -706,7 +706,7 @@ fn received_chain_decision_retains_keyed_body_across_pending_recovery() {
     };
     let mut e = Engine::recover(e.into_storage(), key(0), &mut out).unwrap();
     assert!(out.decisions.is_empty());
-    e.receive(frame, Status::Valid, &mut out).unwrap();
+    e.receive(frame, Some(Status::Valid), &mut out).unwrap();
     assert_eq!(e.view().unwrap().step, Step::Decided);
     assert_eq!(out.decisions.len(), 1);
     let pointer = &out.decisions[0];

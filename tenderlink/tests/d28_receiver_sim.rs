@@ -134,7 +134,7 @@ impl Packet {
                         .map(|(header, body)| Proposal { header, body }),
                     groups: &groups,
                 },
-                Status::Valid,
+                Some(Status::Valid),
                 rec,
             )
             .unwrap();

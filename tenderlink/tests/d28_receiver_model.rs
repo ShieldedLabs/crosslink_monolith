@@ -517,7 +517,7 @@ fn proposal_source() -> Engine<MemoryStore> {
                 }),
                 groups: &[],
             },
-            Status::Valid,
+            Some(Status::Valid),
             &mut Discard,
         )
         .unwrap();

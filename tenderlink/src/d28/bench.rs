@@ -1968,7 +1968,7 @@ mod tests {
             height: 1, config: config.hash(), round: 0, step: Step::Propose,
             locked_round: None, locked_id: None, valid_round: None, slot: None,
             justified: false, vc: None, entry: None, pending: None,
-            statuses: [Status::Indeterminate; 3], body_generations: [0; 3],
+            statuses: [Status::Invalid; 3], body_generations: [0; 3],
             next_generation: 1,
             timers: [Timer { active: true, remaining: 100, height: 1, round: 0 }; 4],
             height_remaining: 100, grid_remaining: 10,

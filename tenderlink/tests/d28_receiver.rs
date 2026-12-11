@@ -50,7 +50,7 @@ impl Packet {
     fn deliver(
         &self,
         engine: &mut Engine<MemoryStore>,
-        validity: Status,
+        validity: Option<Status>,
         out: &mut Recorder,
     ) -> Result<()> {
         let groups: Vec<_> = self
@@ -160,7 +160,7 @@ fn decision_packet(c: &Config) -> Packet {
 fn decided(c: &Config, member: usize) -> (Engine<MemoryStore>, Recorder) {
     let (mut engine, mut out) = engine(c, member);
     decision_packet(c)
-        .deliver(&mut engine, Status::Valid, &mut out)
+        .deliver(&mut engine, Some(Status::Valid), &mut out)
         .unwrap();
     assert_eq!(out.decisions, [(0, body_id(BODY))]);
     out.packets.clear();
@@ -222,7 +222,7 @@ fn complete_evidence_still_needs_core_validation_and_external_validity() {
             _ => unreachable!(),
         }
         assert_eq!(
-            packet.deliver(&mut receiver, Status::Valid, &mut out),
+            packet.deliver(&mut receiver, Some(Status::Valid), &mut out),
             Err(Error::Invalid),
             "mutation={mutation}"
         );
@@ -235,7 +235,7 @@ fn complete_evidence_still_needs_core_validation_and_external_validity() {
 
     let (mut receiver, mut out) = engine(&c, 3);
     complete
-        .deliver(&mut receiver, Status::Indeterminate, &mut out)
+        .deliver(&mut receiver, None, &mut out)
         .unwrap();
     assert!(out.decisions.is_empty());
     assert_ne!(receiver.status().unwrap().step, Step::Decided);
@@ -611,7 +611,7 @@ fn cancelled_receive_ownership_survives_reconnect_and_late_evidence_is_admissibl
     assert!(!chooser.is_current(late.0, 1));
     if current_session(late.0) {
         late.1
-            .deliver(&mut engine, Status::Valid, &mut out)
+            .deliver(&mut engine, Some(Status::Valid), &mut out)
             .unwrap();
     }
     assert_eq!(out.decisions, [(0, body_id(BODY))]);
@@ -717,7 +717,7 @@ fn latest_request_snapshot_serves_current_polka_without_asserting_body_validity(
     proposal.message = Message::Ordinary;
     proposal.groups.clear();
     proposal
-        .deliver(&mut source, Status::Valid, &mut source_out)
+        .deliver(&mut source, Some(Status::Valid), &mut source_out)
         .unwrap();
     // A quorum of OTHER members: the receiving member (2) has not voted yet.
     let votes = [0, 1, 3]
@@ -744,7 +744,7 @@ fn latest_request_snapshot_serves_current_polka_without_asserting_body_validity(
         groups: vec![(CertKind::Polka { round: 0, id }, votes)],
     };
     polka
-        .deliver(&mut source, Status::Valid, &mut source_out)
+        .deliver(&mut source, Some(Status::Valid), &mut source_out)
         .unwrap();
     assert_eq!(source.status().unwrap().polka, Some((0, id)));
 
@@ -787,7 +787,7 @@ fn latest_request_snapshot_serves_current_polka_without_asserting_body_validity(
     let rx = AdmissionBudget::new(1);
     let permit = rx.try_acquire().unwrap();
     packet
-        .deliver(&mut receiver, Status::Indeterminate, &mut out)
+        .deliver(&mut receiver, None, &mut out)
         .unwrap();
     assert!(out.decisions.is_empty());
     assert!(out.packets.iter().all(|p| {
@@ -801,7 +801,7 @@ fn latest_request_snapshot_serves_current_polka_without_asserting_body_validity(
         .expect("retained pending body");
     assert_eq!(
         receiver.view().unwrap().statuses[slot.index],
-        Status::Indeterminate
+        Status::Invalid
     );
     let tag = receiver.body_tag(slot);
     receiver.validity(tag, Status::Valid, &mut out).unwrap();

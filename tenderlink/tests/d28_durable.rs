@@ -219,7 +219,7 @@ fn receive(e: &mut Engine<DurableStore<Disk>>, v: &Vote, out: &mut Out) {
             proposal: None,
             groups: &[],
         },
-        Status::Valid,
+        Some(Status::Valid),
         out,
     )
     .unwrap();

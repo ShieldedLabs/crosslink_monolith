@@ -732,7 +732,7 @@ fn write_descriptor(w: &mut Writer<'_>, d: &Descriptor) -> Result<()> {
     w.optional(&d.entry, write_region)?;
     w.optional(&d.pending, write_certified)?;
     for s in d.statuses {
-        w.byte(s as u8)?;
+        w.byte(status_code(s))?;
     }
     for g in d.body_generations {
         w.u64(g)?;
@@ -755,6 +755,23 @@ fn write_descriptor(w: &mut Writer<'_>, d: &Descriptor) -> Result<()> {
     })?;
     w.flag(d.proposal_published)
 }
+/// On-disk validity codes. Writes use 1 (Valid) and 2 (Invalid), the same
+/// values as the old three-state encoding. Code 0 was `Indeterminate`; an old
+/// record holding it reads as Invalid ("no"), which is asked again on later
+/// ticks, as Indeterminate was. A restart never restores a check in flight.
+fn status_code(s: Status) -> u8 {
+    match s {
+        Status::Valid => 1,
+        Status::Invalid => 2,
+    }
+}
+fn status_from_code(code: u8) -> Result<Status> {
+    match code {
+        0 | 2 => Ok(Status::Invalid),
+        1 => Ok(Status::Valid),
+        _ => Err(Error::Corrupt),
+    }
+}
 fn read_descriptor(r: &mut Reader<'_>) -> Result<Descriptor> {
     let height = r.u64()?;
     let config = r.array()?;
@@ -775,14 +792,9 @@ fn read_descriptor(r: &mut Reader<'_>) -> Result<Descriptor> {
     let vc = r.optional(read_certified)?;
     let entry = r.optional(read_region)?;
     let pending = r.optional(read_certified)?;
-    let mut statuses = [Status::Indeterminate; 3];
+    let mut statuses = [Status::Invalid; 3];
     for status in &mut statuses {
-        *status = match r.byte()? {
-            0 => Status::Indeterminate,
-            1 => Status::Valid,
-            2 => Status::Invalid,
-            _ => return Err(Error::Corrupt),
-        };
+        *status = status_from_code(r.byte()?)?;
     }
     let mut body_generations = [0; 3];
     for g in &mut body_generations {
@@ -1504,7 +1516,7 @@ mod tests {
             vc: Some(certified),
             entry: Some(region),
             pending: Some(certified),
-            statuses: [Status::Indeterminate, Status::Valid, Status::Invalid],
+            statuses: [Status::Invalid, Status::Valid, Status::Invalid],
             body_generations: [1, 2, 3],
             next_generation: 4,
             timers: std::array::from_fn(|i| Timer {
@@ -1549,6 +1561,52 @@ mod tests {
         encode_v1(&reopened, limits, &mut original).unwrap();
         assert!(image == original, "reopened image changed");
         end
+    }
+
+    #[test]
+    fn validity_codes_keep_old_indeterminate_records_readable() {
+        // The three-state encoding wrote `Status as u8`: Indeterminate=0,
+        // Valid=1, Invalid=2. Code 0 now reads as Invalid ("no", asked again).
+        assert_eq!(status_from_code(0), Ok(Status::Invalid));
+        assert_eq!(status_from_code(1), Ok(Status::Valid));
+        assert_eq!(status_from_code(2), Ok(Status::Invalid));
+        assert_eq!(status_from_code(3), Err(Error::Corrupt));
+        for s in [Status::Valid, Status::Invalid] {
+            assert_eq!(status_from_code(status_code(s)), Ok(s));
+        }
+        let limits = Limits {
+            max_members: 4,
+            max_body: 1024,
+        };
+        let m = populated(limits);
+        let d = m.descriptor().unwrap().clone();
+        assert_eq!(d.statuses, [Status::Invalid, Status::Valid, Status::Invalid]);
+        let mut buf = vec![0; 1 << 16];
+        let mut w = Writer {
+            bytes: &mut buf,
+            at: 0,
+        };
+        write_descriptor(&mut w, &d).unwrap();
+        let n = w.at;
+        let mut r = Reader {
+            bytes: &buf[..n],
+            at: 0,
+        };
+        assert_eq!(read_descriptor(&mut r).unwrap(), d);
+        assert_eq!(r.at, n);
+        // The same record as an old writer stored it, with slot 0 Indeterminate:
+        // only that status byte differs, and it reads back as Invalid.
+        let new_bytes = buf[..n].to_vec();
+        let at = (0..n)
+            .find(|&i| new_bytes[i..].starts_with(&[2, 1, 2]))
+            .expect("status bytes");
+        let mut old = new_bytes.clone();
+        old[at] = 0;
+        let mut r = Reader {
+            bytes: &old,
+            at: 0,
+        };
+        assert_eq!(read_descriptor(&mut r).unwrap(), d);
     }
 
     #[test]

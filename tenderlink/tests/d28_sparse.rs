@@ -370,7 +370,7 @@ fn supply(e: &mut Node, body: &[u8], out: &mut Out) -> Result<()> {
     e.supply_proposal(e.proposal_tag().unwrap(), body, Status::Valid, out)
 }
 fn receive_vote(e: &mut Node, vote: &Vote, out: &mut Out) {
-    e.receive(ordinary(Some(vote), None, &[]), Status::Valid, out)
+    e.receive(ordinary(Some(vote), None, &[]), Some(Status::Valid), out)
         .unwrap();
 }
 fn assert_history(disk: &Disk, me: usize, emission: Emission) {
@@ -508,7 +508,7 @@ fn received_complete_body_is_durable_but_partial_peer_rows_are_not() {
                 }),
                 &[],
             ),
-            Status::Indeterminate,
+            None,
             &mut out,
         )
         .unwrap();
@@ -528,16 +528,16 @@ fn received_complete_body_is_durable_but_partial_peer_rows_are_not() {
         assert!(e.prevotes()[1].is_some());
         assert_eq!(disk.count(), count);
         let mut e = recover(e.into_storage().into_backend(), 3, emission, &mut out);
-        assert!(e.prevotes().iter().all(Option::is_none));
+        // Peer rows are gone. The recovered body has no Valid answer, so it is
+        // "no" (#521): the node prevotes nil at once instead of waiting.
+        assert!(only_own_nil_prevote(&e, 3));
         assert_eq!(e.storage().body(slot.index), body);
         e.elapse(c.rho(), &mut out).unwrap();
-        assert!(out.retries > 0);
+        assert!(out.retries > 0, "a no is asked again");
         e.validity(e.body_tag(slot), Status::Valid, &mut out)
             .unwrap();
-        assert_eq!(
-            e.storage().own(VoteKind::Prevote).unwrap().content.id,
-            Some(h.content.id)
-        );
+        assert_eq!(e.view().unwrap().statuses[slot.index], Status::Valid);
+        assert_eq!(e.storage().own(VoteKind::Prevote).unwrap().content.id, None);
         assert_history(&disk, 3, emission);
     }
 }
@@ -595,7 +595,7 @@ fn recovered_lock_rejects_unproved_conflicting_proposal_in_later_round() {
             },
             votes: Votes::Dense(&future),
         }];
-        e.receive(ordinary(None, None, &groups), Status::Valid, &mut out)
+        e.receive(ordinary(None, None, &groups), Some(Status::Valid), &mut out)
             .unwrap();
         assert_eq!(e.view().unwrap().round, 1);
         let h = header(&c, 1, b"conflicting");
@@ -608,7 +608,7 @@ fn recovered_lock_rejects_unproved_conflicting_proposal_in_later_round() {
                 }),
                 &[],
             ),
-            Status::Valid,
+            Some(Status::Valid),
             &mut out,
         )
         .unwrap();
@@ -644,7 +644,7 @@ fn reproposal_copies_complete_retained_body_before_new_header_intent() {
                 }),
                 &[],
             ),
-            Status::Valid,
+            Some(Status::Valid),
             &mut out,
         )
         .unwrap();
@@ -706,7 +706,7 @@ fn serve_flushes_staged_publication_and_fails_closed_before_callback() {
         let h = header(&c, 0, body);
         e.receive(
             ordinary(None, Some(Proposal { header: &h, body }), &[]),
-            Status::Indeterminate,
+            None,
             &mut out,
         )
         .unwrap();
@@ -722,7 +722,7 @@ fn serve_flushes_staged_publication_and_fails_closed_before_callback() {
             },
             votes: Votes::Dense(&votes),
         }];
-        e.receive(ordinary(None, None, &groups), Status::Valid, &mut out)
+        e.receive(ordinary(None, None, &groups), Some(Status::Valid), &mut out)
             .unwrap();
         assert_eq!(out.calls, calls);
         assert!(e.view().unwrap().timers[1].active);
@@ -751,8 +751,17 @@ fn serve_flushes_staged_publication_and_fails_closed_before_callback() {
             e.storage().body(e.view().unwrap().slot.unwrap().index),
             body
         );
-        assert!(e.prevotes().iter().all(Option::is_none));
+        assert!(only_own_nil_prevote(&e, 3));
     }
+}
+
+/// After recovery no peer prevote row survives, and a retained body without a
+/// Valid answer has been answered "no" with our own nil prevote.
+fn only_own_nil_prevote(e: &Node, me: usize) -> bool {
+    e.prevotes().iter().enumerate().all(|(i, v)| match v {
+        None => i != me,
+        Some(v) => i == me && v.content.id.is_none(),
+    })
 }
 
 fn assert_inactive(e: &mut Node, c: &Config, out: &mut Out) {
@@ -762,7 +771,7 @@ fn assert_inactive(e: &mut Node, c: &Config, out: &mut Out) {
     assert!(e.storage().is_poisoned());
     assert_eq!(e.elapse(100, out), Err(Error::Inactive));
     assert_eq!(
-        e.receive(ordinary(None, None, &[]), Status::Valid, out),
+        e.receive(ordinary(None, None, &[]), Some(Status::Valid), out),
         Err(Error::Inactive)
     );
     assert_eq!(
