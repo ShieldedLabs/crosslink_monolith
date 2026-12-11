@@ -69,8 +69,10 @@ use zcash_primitives::bft::{FinalizerAddress, PubKeyID};
 use zcash_primitives::bft::TFLRecencyStatus;
 use zcash_primitives::transaction::StakeTxId;
 
+pub mod delta;
 pub mod raw;
 pub mod viz;
+pub use delta::*;
 pub use viz::*;
 
 /// The version of this protocol. Bump on any change to a message's encoding.
@@ -127,6 +129,9 @@ pub enum ClientMsg {
     /// The client is closing this connection; the node drops it and answers nothing.
     Disconnect,
 }
+
+/// The longest a subscribed client goes without a visualizer update.
+pub const VIZ_KEEPALIVE: std::time::Duration = std::time::Duration::from_secs(5);
 
 #[derive(Serialize, Deserialize)]
 pub enum NodeMsg {
