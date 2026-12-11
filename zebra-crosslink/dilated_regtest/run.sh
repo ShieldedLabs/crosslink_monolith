@@ -163,7 +163,8 @@ restart_nodes() {
 
 mine_to() {
   n=0
-  while [ "$(tip 0)" -lt "$1" ]; do
+  while t=$(tip 0) && [ "$t" -lt "$1" ]; do
+    [ -z "${ACTIVATED_AT:-}" ] && [ "$t" -ge "$ACTIVATION_HEIGHT" ] && ACTIVATED_AT=$(date +%s)
     rpc 0 generate "[1]" >/dev/null; n=$((n + 1)); [ $((n % 50)) = 0 ] && sample
   done
 }
@@ -206,8 +207,14 @@ for k in 0 1; do
   echo "$L" | grep -q "empty roster" && fail "node$k has an empty bootstrap roster"
   bad=$(echo "$L" | grep -c ' ERROR ')
   [ "$bad" = 0 ] || fail "node$k logged $bad unexpected ERROR lines"
-  dec=$(echo "$L" | grep -c 'Successfully decided TFC'); need=$(( (TARGET - ACTIVATION_HEIGHT) / 4 ))
-  [ "$dec" -ge "$need" ] || fail "node$k decided $dec TFCs, expected at least $need"
+  # Throughput is judged against wall-clock time, not blocks. BFT decides about one to two
+  # TFCs a second here whatever the block rate, while mine_to's back-to-back `generate` sets the
+  # block rate (35/s on a fast machine, a few per second on a slow one), so a per-block quota
+  # passes or fails on the machine's RPC latency. Half a decision a second still fails a stalled
+  # or much slower BFT; the final-height check below keeps finalization up with the tip.
+  dec=$(echo "$L" | grep -c 'Successfully decided TFC'); secs=$(( $(date +%s) - ${ACTIVATED_AT:-$START} ))
+  need=$(( secs / 2 ))
+  [ "$dec" -ge "$need" ] || fail "node$k decided $dec TFCs in the $secs s since activation, expected at least $need"
   fin=$(rpc $k get_tfl_final_block_height_and_hash | jq -r '.result.height // 0')
   [ $((T0 - fin)) -le 40 ] || fail "node$k final height $fin lags tip $T0 by more than 40"
 done
