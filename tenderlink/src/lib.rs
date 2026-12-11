@@ -942,8 +942,6 @@ pub struct TMState {
     /// The stored records of heights above the current one, taken in as the node reaches them.
     /// Only a start whose decided chain ended below heights it had voted at has any.
     wal_ahead: Vec<Wal>,
-    /// The heights, from the current one up, whose stored record cannot be read.
-    wal_unreadable: Vec<BftHeight64>,
     /// The height up to which this node signs nothing where it holds no readable WAL record: the
     /// highest height of any WAL record it was started with, readable or not, since its key has
     /// signed there ([ASSUME_ONE_WAL_PER_KEY]), or the host's [TMState::signing_floor] if higher.
@@ -1008,7 +1006,6 @@ impl TMState {
             locked_value_round: (None, -1),
             own_msgs: Vec::new(),
             wal_ahead: Vec::new(),
-            wal_unreadable: Vec::new(),
             signed_up_to: None,
             signing_floor: None,
             wal_held: Vec::new(),
@@ -1072,7 +1069,6 @@ impl TMState {
     }
 
     async fn write_wal(&mut self, roster: &[SortedRosterMember]) -> bool {
-        if self.wal_unreadable.contains(&self.height) { return false; }
         // Below the highest height its key signed at, a height with no record is one it may have
         // signed at and pruned, or never reached; either way it cannot know what it signed, so it
         // signs nothing there and follows the others.
@@ -1160,7 +1156,6 @@ impl TMState {
     /// The round to start the current height at: where a stored record of it left off, or 0.
     fn take_wal_for_height(&mut self, roster: &[SortedRosterMember]) -> u32 {
         self.wal_ahead.retain(|wal| wal.height >= self.height);
-        self.wal_unreadable.retain(|&height| height >= self.height);
         self.wal_held.retain(|&height| height >= self.height);
         match self.wal_ahead.iter().position(|wal| wal.height == self.height) {
             Some(i) => { let wal = self.wal_ahead.remove(i); self.apply_wal(roster, wal) }
@@ -1187,8 +1182,8 @@ impl TMState {
                     self.wal_ahead.push(wal);
                 }
                 _ => {
+                    // Its height still counts toward `signed_up_to`, so `write_wal` refuses it.
                     tracing::error!(name: "bft.wal_unreadable", height = height.0, size_bytes = record.len(), "Signing paused for this height");
-                    self.wal_unreadable.push(*height);
                 }
             }
         }
