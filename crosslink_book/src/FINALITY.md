@@ -932,7 +932,7 @@ migrated or re-bootstrapped. A decision whose snapshot the database does not hol
 replay stops: BFT resumes at that height and decides it again once PoW sync has the snapshot. A
 recorded drop starts the node with BFT dropped (§5.2).
 
-`force_feed_bft_block` injects a decided bft-block without `Π_bft`, as a message to the `sync`
+`force_feed_tfc` injects a decided bft-block without `Π_bft`, as a message to the `sync`
 thread. Its only caller is `test_format.rs`.
 
 `fin::block_finality` answers block status inside one read request, against `fin` and the best
@@ -1145,7 +1145,7 @@ Finality state is chain state, and there is one chain state. When the depth comm
 second (§4.3).
 
 **By fate.** What the Crosslink service crate held is four kinds of thing, and only the first is
-irreducible. The moves marked "moved" are done (§5.5); the rest are ahead:
+irreducible. Every move below is done, and the crate is gone (§5.5):
 
 | current tree | fate |
 |---|---|
@@ -1154,10 +1154,10 @@ irreducible. The moves marked "moved" are done (§5.5); the rest are ahead:
 | `latest_final_block` | gone: split into `BftChain::bft_final_snapshot` and `fin` in `new_network::fin`, the latter with one writer, the §3.2 update rule and a database row (§5.1) |
 | `propose_new_bft_block`, `BftRunner::validate`, `handle_new_decided_bft_block`, `call_from_state_to_crosslink_to_ask_about_fat_pointers` | moved: `BftRunner::{propose, validate, decide}` and `admit_fat_pointer`, each reading one consistent view on the writer thread |
 | the PoS store file | gone; its records are database rows keyed by BFT height, and the roster is recomputed from bonds rather than stored |
-| `TFLServiceInternal`, `tfl_service_main_loop`, `TFLServiceHandle`, the tower service over `TFLServiceRequest`, and the reentrancy constraint it imposes | the reentrancy constraint is gone; the rest die; every finality arm is answered by the state service or by a channel it publishes |
-| the wallet, faucet and staking arms | survive as calls rather than as a service: they relay to the `wallet` crate and read no finality quantity |
-| `viz2.rs` | survives as a view over the state service and a published diagnostic snapshot, holding no state of its own; where it lives is a packaging question |
-| `test_format.rs` and `force_feed_pos` | survive as test support beside the tests they drive; injection is a message to the block writer |
+| `TFLServiceInternal`, `tfl_service_main_loop`, `TFLServiceHandle`, the tower service over `TFLServiceRequest`, and the reentrancy constraint it imposes | gone, with the reentrancy constraint; every finality arm is answered by the state service or by a channel it publishes |
+| the wallet, faucet and staking arms | gone from the node: the `crosslink-wallet` program does them |
+| `viz2.rs` | moved: `viz_responder.rs` in `zebrad::crosslink`, a view over the state service and a published diagnostic snapshot, holding no state of its own, served over STP |
+| `test_format.rs` and `force_feed_pos` | moved: `test_format.rs` in `zebrad::crosslink`, beside the tests it drives; injection is `force_feed_tfc`, a message to the block writer |
 
 Once the moves above are done, what remains holds no finality state and sits on no consensus
 path, so where it lives is a packaging question and not a finality one. The GUI feed is the
@@ -1259,8 +1259,8 @@ stored, or consumed.
 - **The derivation has one accessor.** `BftBlock::snapshot_block_hash` is the only place
   `parent(headers[0])` is computed. `BftRunner::decide`, the BFT validation path,
   the restore path and its replay watermark `prev_finalized_bc_height`,
-  `test_format.rs`, and `viz2.rs` (both the live viz response and `VizScene`) read it, and the
-  finality-diagram tests in `zebrad/tests/crosslink.rs` and `viz2::scene_tests` assert marker
+  `test_format.rs`, and `viz_responder.rs` (both the live viz response and `VizScene`) read it, and the
+  finality-diagram tests in `zebrad/tests/crosslink.rs` and `viz_responder::scene_tests` assert marker
   positions derived from it. A second derivation makes the node, the GUI, and the tests
   disagree about which block is final.
 - **The roster is a function of a block, not of committing it.** `BftChain::roster`

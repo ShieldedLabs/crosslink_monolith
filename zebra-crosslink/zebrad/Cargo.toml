@@ -80,7 +80,6 @@ default-release-binaries = ["release_max_level_info", "progress-bar", "prometheu
 # Build a fat x86-64 + arm64 Actually Portable Executable instead of a native
 # binary. build.rs runs the whole build once more per architecture and fuses the
 # halves with apelink; the result lands in target/cosmo/<profile>/zebrad.com.
-# The GUI is in every build, this one included; see `viz2::run_node`.
 ape = ["dep:cosmo-build"]
 
 

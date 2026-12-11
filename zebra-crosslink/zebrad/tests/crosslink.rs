@@ -4313,7 +4313,7 @@ fn diagram_scene_1(bonded: bool) -> (TF, Vec<Arc<Block>>) {
 
 // NOTE: the diagram scenes are built UNBONDED (`bonded == false`) for two readers only:
 // - `crosslink_write_finality_diagram_scenes`: the files are pictures for the GUI's "View (no
-//   consensus)" path and for viz2's tests, which assert the diagram's own heights (P1 at 1, fin
+//   consensus)" path and for `viz_responder::scene_tests`, which assert the diagram's own heights (P1 at 1, fin
 //   at 5); bonding would put six blocks under P1.
 // - `crosslink_block_hashes_without_featurenet_upgrade_2_are_unchanged`: it pins scene 1's hashes
 //   as recorded before the fat pointer was bound into the header (commit 32a059c6), when the

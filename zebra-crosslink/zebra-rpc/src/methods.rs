@@ -1395,7 +1395,7 @@ where
         }
     }
 
-    /// Answers `export_chain_prefix` and `get_total_issuance_from_key` with the node's tooling.
+    /// Answers `export_chain_prefix` and `get_total_issuance` with the node's tooling.
     pub fn with_crosslink_tooling(mut self, tooling: CrosslinkTooling) -> Self {
         self.crosslink_tooling = Some(tooling);
         self

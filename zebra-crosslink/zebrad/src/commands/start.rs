@@ -698,10 +698,10 @@ impl StartCmd {
         crate::crosslink::start(crosslink_node.clone());
         let stp_node_handle = crosslink_node.clone();
 
-        // Retain the sole writer's handle: shutdown must wait for its current
-        // commit to finish before releasing state or shutting down the runtime.
         // The finalizer key, for finalizer signatures made through the STP control channel.
         let mut stp_finalizer_key = None;
+        // Retain the sole writer's handle: shutdown must wait for its current
+        // commit to finish before releasing state or shutting down the runtime.
         let new_network_task_handle = {
 
             let config = Arc::clone(&config);

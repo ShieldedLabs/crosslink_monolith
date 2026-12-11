@@ -1,4 +1,5 @@
-//! Internal Zebra service for managing the Crosslink consensus protocol
+//! Crosslink tooling outside consensus: the test driver, chain prefix export and import, the
+//! issuance scan, and the STP endpoint with its visualizer feed.
 
 #![allow(clippy::print_stdout)]
 #![allow(unexpected_cfgs, unused, missing_docs)]

@@ -39,7 +39,7 @@ file's `LOAD_POW` and `LOAD_POS` instructions, indexes the blocks against each o
 picks the heaviest chain the way fork choice would, and derives the finalized marker the
 way this node derives it. It draws every load instruction, `SHOULD_FAIL` ones included:
 that flag says what the node does with a block, not whether the block can be drawn.
-`viz2::scene_tests` checks each scene file against the picture it produces.
+`viz_responder::scene_tests` checks each scene file against the picture it produces.
 
 ### Scene 3 needs the view path
 
@@ -113,14 +113,14 @@ demonstrate both.
 
 `apply_viz_op` uses `const TMP_SIGMA: u64 = 3`. It happens to equal
 `PROTOTYPE_PARAMETERS.bc_confirmation_depth_sigma`, so nothing is wrong today, but the
-parameters already reach `service_viz_requests` and should reach the GUI.
+parameters already reach `VizResponder` and should reach the GUI.
 
 ### 2.4 `fin` is missing
 
 `fin` is in the enum, commented out. It is not a function of a block: it is node-local
 monotone memory updated from `candidate(bc_best)` on each best-chain change
 (FINALITY.md §3.2), so an operator can only surface the value the node already sends. That
-value is `bc_finalized_tip_height`, which `viz2.rs` fills from `new_network::fin::fin()`,
+value is `bc_finalized_tip_height`, which `viz_responder.rs` fills from `new_network::fin::fin()`,
 so the operator has only to highlight the block at that height.
 
 ### 2.5 `origbft_last_final` is `todo!()`
