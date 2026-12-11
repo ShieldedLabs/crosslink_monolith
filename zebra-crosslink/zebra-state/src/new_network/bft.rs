@@ -1594,6 +1594,12 @@ fn fetch_decided_round(height: BftHeight64, active_roster_max_n: usize) -> Optio
 static DECIDED_TIP: LazyLock<tokio::sync::watch::Sender<Option<Arc<DecidedTip>>>> =
     LazyLock::new(|| tokio::sync::watch::channel(None).0);
 
+/// Notified at each published decided tip: how the STP visualizer feed learns of a new BFT
+/// decision without polling.
+pub fn decided_tip_rx() -> tokio::sync::watch::Receiver<Option<Arc<DecidedTip>>> {
+    DECIDED_TIP.subscribe()
+}
+
 /// Publishes `tip` once its decision's row is written, unless a higher tip is published already.
 fn publish_tip(tip: &Arc<DecidedTip>) {
     let () = ASSUME_TIP_PUBLISHED_AFTER_ROW;
