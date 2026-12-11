@@ -23,7 +23,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crosslink_visualizer_link::{
     ClientMsg, ControlCmd, ControlResult, Discovery, FromNode, NodeMsg, ToNode,
@@ -35,7 +35,7 @@ use shielded_transport_pigeon::stp::{
     IdentityKeyPair, NetworkThreadOptions, STPAddress,
     CONNECT_MAGIC1_Noise_IK_25519_ChaChaPoly_BLAKE2b,
 };
-use tokio::sync::mpsc;
+use tokio::sync::Notify;
 use tracing::{error, info, warn};
 
 
@@ -48,8 +48,15 @@ pub const SEED_FILE_NAME: &str = "crosslink_stp_seed.txt";
 /// Answered control calls remembered per peer, for resends.
 const CONTROL_CACHE_LEN: usize = 64;
 
-/// Replies waiting for room in STP's send queue, per service; the oldest go first when full.
-const MAX_PENDING_SENDS: usize = 1024;
+/// Hello, Discover and Control requests waiting for one peer's worker. Further ones are
+/// dropped until it catches up; the client resends what gets no answer.
+const MAX_QUEUED_CALLS: usize = 64;
+
+/// Replies waiting for room in one peer's STP send queue; the oldest go first when full.
+const MAX_QUEUED_REPLIES: usize = 64;
+
+/// A peer heard nothing from for this long is dropped. Clients greet every 5 s.
+const PEER_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// The `[stp]` section: the node's STP endpoint for wallets (discovery of the gRPC server,
 /// the visualizer feed and control calls).
@@ -264,9 +271,10 @@ pub fn spawn(handle: NodeHandle, setup: StpSetup) -> std::io::Result<StpService>
     let service_thread = {
         let stop = stop.clone();
         std::thread::Builder::new().name("stp-service".into()).spawn(move || {
-            let (out_tx, mut out_rx) = mpsc::unbounded_channel::<(ConnectionKey, Vec<u8>)>();
-            let mut peers: HashMap<ConnectionKey, mpsc::UnboundedSender<Vec<u8>>> = HashMap::new();
-            let mut pending: VecDeque<(ConnectionKey, Vec<u8>)> = VecDeque::new();
+            // Each peer has its own queues and worker, so a slow or vanished peer holds up
+            // only itself. Dropping a Peer stops its worker.
+            let mut peers: HashMap<ConnectionKey, Peer> = HashMap::new();
+            let mut last_sweep = Instant::now();
             while !stop.load(Ordering::Acquire) && !zebra_chain::shutdown::is_shutting_down() {
                 let mut busy = false;
                 for _ in 0..256 {
@@ -275,43 +283,59 @@ pub fn spawn(handle: NodeHandle, setup: StpSetup) -> std::io::Result<StpService>
                     match event {
                         Event::Connected { peer, address, .. } => {
                             info!("STP client connected: {address:?}");
-                            peers.insert(peer, spawn_peer(&rt, shared.clone(), peer, address.key, out_tx.clone()));
+                            peers.insert(peer, Peer::spawn(&rt, shared.clone(), address.key));
                         }
-                        Event::Disconnected { peer, .. } => {
-                            peers.remove(&peer);
-                        }
-                        Event::Message { peer, data } => match peers.get(&peer) {
-                            Some(tx) => {
-                                let _ = tx.send(data);
+                        Event::Disconnected { peer, reason } => {
+                            if peers.remove(&peer).is_some() {
+                                info!("STP client disconnected: {reason:?}");
                             }
-                            None => warn!("STP message from an unknown connection, dropped"),
-                        },
+                        }
+                        Event::Message { peer, data } => {
+                            let Some(state) = peers.get_mut(&peer) else {
+                                warn!("STP message from an unknown connection, dropped");
+                                continue;
+                            };
+                            state.last_heard = Instant::now();
+                            match crosslink_visualizer_link::decode::<ToNode>(&data) {
+                                Ok(ToNode { msg: ClientMsg::Disconnect, .. }) => {
+                                    peers.remove(&peer);
+                                    endpoint.try_disconnect(peer);
+                                    info!("STP client disconnected: it said goodbye");
+                                }
+                                Ok(request) => state.queues.push(request),
+                                Err(err) => state.queues.reply(0, NodeMsg::Error(format!("undecodable request: {err:?}"))),
+                            }
+                        }
                         Event::ConnectFailed { .. } => {}
                     }
                 }
-                while let Ok(item) = out_rx.try_recv() {
-                    busy = true;
-                    if pending.len() >= MAX_PENDING_SENDS {
-                        pending.pop_front();
-                    }
-                    pending.push_back(item);
+                if last_sweep.elapsed() >= Duration::from_secs(1) {
+                    last_sweep = Instant::now();
+                    peers.retain(|peer, state| {
+                        let alive = state.last_heard.elapsed() < PEER_IDLE_TIMEOUT;
+                        if !alive {
+                            endpoint.try_disconnect(*peer);
+                            info!("STP client disconnected: silent for {} s", PEER_IDLE_TIMEOUT.as_secs());
+                        }
+                        alive
+                    });
                 }
-                while let Some((peer, bytes)) = pending.front_mut() {
-                    if !peers.contains_key(peer) {
-                        pending.pop_front();
-                        continue;
-                    }
-                    if endpoint.try_send(*peer, 0, Dscp::BestEffort, bytes) {
-                        pending.pop_front();
-                        busy = true;
-                    } else {
-                        break;
+                for (peer, state) in &peers {
+                    let mut outbox = state.queues.outbox.lock().expect("unpoisoned");
+                    while let Some(bytes) = outbox.front_mut() {
+                        if endpoint.try_send(*peer, 0, Dscp::BestEffort, bytes) {
+                            outbox.pop_front();
+                            busy = true;
+                        } else {
+                            break;
+                        }
                     }
                 }
                 if !busy {
                     std::thread::sleep(Duration::from_millis(2));
                 }
             }
+            drop(peers);
             endpoint.close();
         })?
     };
@@ -326,66 +350,158 @@ struct Shared {
     finalizer_key: Option<ed25519_zebra::SigningKey>,
 }
 
-fn spawn_peer(
-    rt: &tokio::runtime::Handle,
-    shared: Arc<Shared>,
-    peer: ConnectionKey,
-    key: Vec<u8>,
-    out: mpsc::UnboundedSender<(ConnectionKey, Vec<u8>)>,
-) -> mpsc::UnboundedSender<Vec<u8>> {
-    let (tx, mut rx) = mpsc::unbounded_channel::<Vec<u8>>();
-    let authorized = shared.control_keys.iter().any(|allowed| *allowed == key);
-    rt.spawn(async move {
-        let mut viz = VizResponder::new(shared.handle.clone(), shared.handle.params);
-        let mut answered: VecDeque<(u64, Vec<u8>)> = VecDeque::new();
-        while let Some(data) = rx.recv().await {
-            let request: ToNode = match crosslink_visualizer_link::decode(&data) {
-                Ok(request) => request,
-                Err(err) => {
-                    send(&out, peer, 0, NodeMsg::Error(format!("undecodable request: {err:?}")));
-                    continue;
-                }
-            };
-            let id = request.id;
-            let msg = match request.msg {
-                ClientMsg::Hello { protocol_version } => {
-                    if protocol_version != PROTOCOL_VERSION {
-                        NodeMsg::Error(format!(
-                            "protocol version {protocol_version} unsupported; this node speaks {PROTOCOL_VERSION}"
-                        ))
-                    } else {
-                        NodeMsg::Hello { protocol_version: PROTOCOL_VERSION }
+/// Requests of one peer waiting for its worker.
+#[derive(Default)]
+struct Inbox {
+    /// Hello, Discover and Control, in arrival order, at most [MAX_QUEUED_CALLS].
+    calls: VecDeque<ToNode>,
+    /// The newest viz request not yet taken. Each viz reply is a whole snapshot, so a newer
+    /// request makes an older pending one pointless and replaces it.
+    viz: Option<ToNode>,
+}
+
+impl Inbox {
+    fn push(&mut self, request: ToNode) {
+        match request.msg {
+            ClientMsg::Viz(_) => {
+                // A request that also asks for an action (load, view, export a file) must
+                // not be lost: it moves to the calls, which are served first.
+                if let Some(older) = self.viz.replace(request) {
+                    if matches!(&older.msg, ClientMsg::Viz(r) if asks_for_action(r)) {
+                        self.calls.push_back(older);
                     }
                 }
-                ClientMsg::Discover => NodeMsg::Discovery(shared.discovery.clone()),
-                ClientMsg::Viz(request) => match viz.respond(&request).await {
-                    Some(response) => NodeMsg::Viz(response),
-                    None => NodeMsg::Error("no visualizer data yet; ask again".to_owned()),
-                },
-                ClientMsg::Control(cmd) => {
-                    if let Some((_, bytes)) = answered.iter().find(|(done, _)| *done == id) {
-                        let _ = out.send((peer, bytes.clone()));
-                        continue;
-                    }
-                    let result = if authorized {
-                        control(&shared, cmd).await
-                    } else {
-                        ControlResult::Unauthorized
-                    };
-                    if let Some(bytes) = encode(id, NodeMsg::ControlResult(result)) {
-                        if answered.len() >= CONTROL_CACHE_LEN {
-                            answered.pop_front();
-                        }
-                        answered.push_back((id, bytes.clone()));
-                        let _ = out.send((peer, bytes));
-                    }
-                    continue;
-                }
-            };
-            send(&out, peer, id, msg);
+            }
+            _ if self.calls.len() >= MAX_QUEUED_CALLS => {}
+            _ => self.calls.push_back(request),
         }
-    });
-    tx
+    }
+
+    /// The next request: the calls first, as they are quick and a greeting must not wait
+    /// behind a snapshot; then the pending viz request.
+    fn pop(&mut self) -> Option<ToNode> {
+        self.calls.pop_front().or_else(|| self.viz.take())
+    }
+}
+
+/// Whether a viz request carries a one-shot action besides asking for a snapshot.
+fn asks_for_action(request: &crosslink_visualizer_link::RequestToZebra) -> bool {
+    !request.load_instrs_path.is_empty()
+        || !request.serialize_instrs_path.is_empty()
+        || !request.view_instrs_path.is_empty()
+        || request.view_exit
+}
+
+/// What a peer's worker and the service loop share.
+#[derive(Default)]
+struct PeerQueues {
+    inbox: Mutex<Inbox>,
+    wake: Notify,
+    /// Encoded replies waiting for room in STP's send queue, at most [MAX_QUEUED_REPLIES].
+    outbox: Mutex<VecDeque<Vec<u8>>>,
+}
+
+impl PeerQueues {
+    fn push(&self, request: ToNode) {
+        self.inbox.lock().expect("unpoisoned").push(request);
+        self.wake.notify_one();
+    }
+
+    async fn next(&self) -> ToNode {
+        loop {
+            let request = self.inbox.lock().expect("unpoisoned").pop();
+            if let Some(request) = request {
+                return request;
+            }
+            // A push since the pop above left a permit, so this returns at once.
+            self.wake.notified().await;
+        }
+    }
+
+    fn reply_bytes(&self, bytes: Vec<u8>) {
+        let mut outbox = self.outbox.lock().expect("unpoisoned");
+        if outbox.len() >= MAX_QUEUED_REPLIES {
+            outbox.pop_front();
+        }
+        outbox.push_back(bytes);
+    }
+
+    fn reply(&self, id: u64, msg: NodeMsg) {
+        if let Some(bytes) = encode(id, msg) {
+            self.reply_bytes(bytes);
+        }
+    }
+}
+
+/// A connected peer: its queues, its worker task and when it was last heard from.
+struct Peer {
+    queues: Arc<PeerQueues>,
+    worker: tokio::task::JoinHandle<()>,
+    last_heard: Instant,
+}
+
+impl Drop for Peer {
+    /// A peer that is gone gets no more work done: whatever it had queued is dropped with it.
+    fn drop(&mut self) {
+        self.worker.abort();
+    }
+}
+
+impl Peer {
+    fn spawn(rt: &tokio::runtime::Handle, shared: Arc<Shared>, key: Vec<u8>) -> Peer {
+        let queues = Arc::new(PeerQueues::default());
+        let worker = rt.spawn(serve_peer(shared, key, queues.clone()));
+        Peer { queues, worker, last_heard: Instant::now() }
+    }
+}
+
+/// Answers one peer's requests, one at a time, until its [Peer] is dropped.
+async fn serve_peer(shared: Arc<Shared>, key: Vec<u8>, queues: Arc<PeerQueues>) {
+    let authorized = shared.control_keys.iter().any(|allowed| *allowed == key);
+    let mut viz = VizResponder::new(shared.handle.clone(), shared.handle.params);
+    let mut answered: VecDeque<(u64, Vec<u8>)> = VecDeque::new();
+    loop {
+        let request = queues.next().await;
+        let id = request.id;
+        let msg = match request.msg {
+            ClientMsg::Hello { protocol_version } => {
+                if protocol_version != PROTOCOL_VERSION {
+                    NodeMsg::Error(format!(
+                        "protocol version {protocol_version} unsupported; this node speaks {PROTOCOL_VERSION}"
+                    ))
+                } else {
+                    NodeMsg::Hello { protocol_version: PROTOCOL_VERSION }
+                }
+            }
+            ClientMsg::Discover => NodeMsg::Discovery(shared.discovery.clone()),
+            ClientMsg::Viz(request) => match viz.respond(&request).await {
+                Some(response) => NodeMsg::Viz(response),
+                None => NodeMsg::Error("no visualizer data yet; ask again".to_owned()),
+            },
+            // The service loop handles it; it never reaches a worker.
+            ClientMsg::Disconnect => continue,
+            ClientMsg::Control(cmd) => {
+                if let Some((_, bytes)) = answered.iter().find(|(done, _)| *done == id) {
+                    queues.reply_bytes(bytes.clone());
+                    continue;
+                }
+                let result = if authorized {
+                    control(&shared, cmd).await
+                } else {
+                    ControlResult::Unauthorized
+                };
+                if let Some(bytes) = encode(id, NodeMsg::ControlResult(result)) {
+                    if answered.len() >= CONTROL_CACHE_LEN {
+                        answered.pop_front();
+                    }
+                    answered.push_back((id, bytes.clone()));
+                    queues.reply_bytes(bytes);
+                }
+                continue;
+            }
+        };
+        queues.reply(id, msg);
+    }
 }
 
 fn encode(id: u64, msg: NodeMsg) -> Option<Vec<u8>> {
@@ -395,12 +511,6 @@ fn encode(id: u64, msg: NodeMsg) -> Option<Vec<u8>> {
             error!("STP reply {id} not sent: {err:?}");
             None
         }
-    }
-}
-
-fn send(out: &mpsc::UnboundedSender<(ConnectionKey, Vec<u8>)>, peer: ConnectionKey, id: u64, msg: NodeMsg) {
-    if let Some(bytes) = encode(id, msg) {
-        let _ = out.send((peer, bytes));
     }
 }
 
@@ -523,6 +633,70 @@ mod tests {
                 "{lines:?}");
         assert_eq!(lines[1], local);
         assert!(STPAddress::parse(lines[1].rsplit(' ').next().unwrap()).is_some());
+    }
+
+    fn request(id: u64, msg: ClientMsg) -> ToNode {
+        ToNode { id, msg }
+    }
+
+    #[test]
+    fn inbox_keeps_only_the_newest_viz_request() {
+        let mut inbox = Inbox::default();
+        for id in 1..=100 {
+            inbox.push(request(id, ClientMsg::Viz(crosslink_visualizer_link::RequestToZebra::_0())));
+        }
+        inbox.push(request(200, ClientMsg::Discover));
+        inbox.push(request(201, ClientMsg::Hello { protocol_version: PROTOCOL_VERSION }));
+        let order: Vec<u64> = std::iter::from_fn(|| inbox.pop()).map(|r| r.id).collect();
+        assert_eq!(order, vec![200, 201, 100], "calls in order, then only the newest viz");
+    }
+
+    #[test]
+    fn inbox_keeps_a_replaced_viz_request_with_an_action() {
+        let mut inbox = Inbox::default();
+        let mut load = crosslink_visualizer_link::RequestToZebra::_0();
+        load.load_instrs_path = "x.zeccltf".to_owned();
+        inbox.push(request(1, ClientMsg::Viz(load)));
+        inbox.push(request(2, ClientMsg::Viz(crosslink_visualizer_link::RequestToZebra::_0())));
+        inbox.push(request(3, ClientMsg::Viz(crosslink_visualizer_link::RequestToZebra::_0())));
+        let order: Vec<u64> = std::iter::from_fn(|| inbox.pop()).map(|r| r.id).collect();
+        assert_eq!(order, vec![1, 3]);
+    }
+
+    #[test]
+    fn inbox_bounds_calls() {
+        let mut inbox = Inbox::default();
+        for id in 0..(MAX_QUEUED_CALLS as u64 + 10) {
+            inbox.push(request(id, ClientMsg::Discover));
+        }
+        assert_eq!(inbox.calls.len(), MAX_QUEUED_CALLS);
+        assert_eq!(inbox.pop().unwrap().id, 0, "the oldest calls stay; the overflow is dropped");
+    }
+
+    #[test]
+    fn outbox_drops_the_oldest_replies() {
+        let queues = PeerQueues::default();
+        for n in 0..(MAX_QUEUED_REPLIES + 5) {
+            queues.reply_bytes(vec![n as u8]);
+        }
+        let outbox = queues.outbox.lock().unwrap();
+        assert_eq!(outbox.len(), MAX_QUEUED_REPLIES);
+        assert_eq!(outbox.front().unwrap()[0], 5);
+    }
+
+    #[tokio::test]
+    async fn worker_wakes_for_a_request_pushed_before_it_waits() {
+        let queues = Arc::new(PeerQueues::default());
+        queues.push(request(7, ClientMsg::Discover));
+        let next = tokio::time::timeout(Duration::from_secs(1), queues.next()).await.unwrap();
+        assert_eq!(next.id, 7);
+        let waiter = tokio::spawn({
+            let queues = queues.clone();
+            async move { queues.next().await.id }
+        });
+        tokio::task::yield_now().await;
+        queues.push(request(8, ClientMsg::Discover));
+        assert_eq!(tokio::time::timeout(Duration::from_secs(1), waiter).await.unwrap().unwrap(), 8);
     }
 
     #[test]

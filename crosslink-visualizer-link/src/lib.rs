@@ -13,6 +13,12 @@
 //! [ClientMsg::Hello]; the node answers [NodeMsg::Hello] with its [PROTOCOL_VERSION], and
 //! either side drops a connection whose version it does not speak.
 //!
+//! STP has no close message: disconnecting is local, and the far end only notices by timeout
+//! (shielded_transport_pigeon-6.0.0 src/stp.rs `disconnect`). A client that quits therefore
+//! sends [ClientMsg::Disconnect] first, so the node frees that connection at once. It was
+//! appended without a version bump: older encodings are unchanged, and an older node answers
+//! it with [NodeMsg::Error] as an undecodable request.
+//!
 //! # Codec: MessagePack (rmp-serde), structs as arrays
 //!
 //! Compact like postcard or bincode (a struct is its fields in order, no names), but
@@ -118,6 +124,8 @@ pub enum ClientMsg {
     Viz(RequestToZebra),
     /// A control call; only from an authorized client.
     Control(ControlCmd),
+    /// The client is closing this connection; the node drops it and answers nothing.
+    Disconnect,
 }
 
 #[derive(Serialize, Deserialize)]
