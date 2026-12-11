@@ -6,7 +6,7 @@ use zebra_gui::{
 use zebra_chain::value_balance::ValueBalance;
 use std::cmp::max;
 
-use crate::*;
+use crate::crosslink::*;
 use wallet::bft::{BftHeight64, BlockHeight64};
 
 /// Run the node with the visualizer window when there is a display for one, and as a plain CLI
@@ -415,8 +415,8 @@ pub async fn finish_service() {
 }
 
 pub async fn service_viz_requests(
-    tfl_handle: crate::TFLServiceHandle,
-    params: crate::ZcashCrosslinkParameters,
+    tfl_handle: crate::crosslink::NodeHandle,
+    params: crate::crosslink::ZcashCrosslinkParameters,
 ) {
     let call = tfl_handle.clone().call;
 
@@ -702,7 +702,7 @@ pub async fn service_viz_requests(
                                 }
                             };
                             let written = tokio::task::spawn_blocking(move || {
-                                crate::chain_prefix::write_prefix_file(&params, &prefix, cutoff, std::path::Path::new(&path_string))
+                                crate::crosslink::chain_prefix::write_prefix_file(&params, &prefix, cutoff, std::path::Path::new(&path_string))
                             }).await;
                             match written {
                                 Ok(Ok(export)) => info!("serialized {} PoW and {} TFCs to {} ({} bytes)",
@@ -998,7 +998,7 @@ pub async fn service_viz_requests(
                         drop(internal);
                         match want {
                             BlockId::None => {}
-                            BlockId::Pow(hash) => if let Some(bc) = crate::block_from_hash(&call, ZebBlockHash(hash.0)).await {
+                            BlockId::Pow(hash) => if let Some(bc) = crate::crosslink::block_from_hash(&call, ZebBlockHash(hash.0)).await {
                                 response.what_block_it_is = want;
                                 response.block_inspection = pow_inspection(bc.as_ref());
                             },

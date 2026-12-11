@@ -55,3 +55,5 @@ shardtree = "0.6.1"
 [dev-dependencies]
 http-body = "1"
 tokio = { version = "1.44", features = ["test-util"] }
+# The wallet RPC fuzz test draws its seed from the OS.
+rand = "0.8"

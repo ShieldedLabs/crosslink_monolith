@@ -1152,12 +1152,7 @@ const MAX_BANDWIDTH_BLOCKS_PER_RES: usize = 2 * (MAX_BANDWIDTH_BYTES_PER_RES / z
 const MAX_TFCS_PER_RES: usize = MAX_BANDWIDTH_BLOCKS_PER_RES / 4;
 
 
-// use crate::crosslink::TFLServiceRequest;
-// use crate::crosslink::TFLServiceResponse;
-// use crate::crosslink::TFLServiceError;
-
 type ReadState = crate::service::ReadStateService;
-// type TFLService = tower::buffer::Buffer<tower::util::BoxService<TFLServiceRequest, TFLServiceResponse, TFLServiceError>, TFLServiceRequest>;
 
 pub fn get_tips_blocking(read_state: &ReadState) -> ((Height, Hash), (Height, Hash)) {
     loop {
@@ -2349,7 +2344,6 @@ fn eviction_index(blocks_to_commit: &[(Hash, std::sync::Arc<Block>)], read_state
 pub fn sync(
     config: &crate::config::Config,
     read_state: ReadState,
-    // tfl_service: TFLService, // no TFLServiceHandle. Sadge!
     rt: tokio::runtime::Handle,
     verify_fns: VerifyFns,
     // The finalizer identity and BFT peers; `None` runs no BFT at all (every non-null fat

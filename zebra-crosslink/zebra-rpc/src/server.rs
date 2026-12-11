@@ -23,7 +23,6 @@ use zebra_consensus::router::service_trait::BlockVerifierService;
 use zebra_network::AddressBookPeers;
 use zebra_node_services::mempool::MempoolService;
 use zebra_state::{ReadState as ReadStateService, State as StateService};
-use zebra_state::crosslink::{TFLServiceRequest, TFLServiceResponse};
 
 use crate::{
     config,
@@ -99,7 +98,6 @@ impl RpcServer {
     #[allow(clippy::too_many_arguments)]
     pub async fn start<
         Mempool,
-        TFLService,
         State,
         ReadState,
         Tip,
@@ -109,7 +107,6 @@ impl RpcServer {
     >(
         rpc: RpcImpl<
             Mempool,
-            TFLService,
             State,
             ReadState,
             Tip,
@@ -121,15 +118,6 @@ impl RpcServer {
     ) -> Result<ServerTask, tower::BoxError>
     where
         Mempool: MempoolService,
-    TFLService: Service<
-            TFLServiceRequest,
-            Response = TFLServiceResponse,
-            Error = zebra_node_services::BoxError,
-        > + Clone
-        + Send
-        + Sync
-        + 'static,
-    TFLService::Future: Send,
         State: StateService,
         ReadState: ReadStateService,
         Tip: ChainTip + Clone + Send + Sync + 'static,

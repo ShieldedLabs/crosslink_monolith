@@ -23,7 +23,7 @@ use zebra_chain::{
     transaction::{LockTime, Transaction},
     work::{self, difficulty::CompactDifficulty},
 };
-use zebra_crosslink::test_format::*;
+use zebrad::crosslink::test_format::*;
 use zebra_state::crosslink::*;
 use zebrad::application::CROSSLINK_TEST_CONFIG_OVERRIDE;
 use zebrad::config::ZebradConfig;
@@ -47,31 +47,31 @@ macro_rules! function_name {
 pub fn set_test_name(name: &'static str) {
     // Every test body calls this first, before building any blocks, so the time from here to
     // `test_start` is the scenario's setup.
-    zebra_crosslink::test_timing::mark_setup_begin();
-    *zebra_crosslink::TEST_NAME.lock().unwrap() = name;
+    zebrad::crosslink::test_timing::mark_setup_begin();
+    *zebrad::crosslink::TEST_NAME.lock().unwrap() = name;
 }
 
 /// Crosslink Test entrypoint
 pub fn test_start() {
-    zebra_crosslink::test_timing::mark_boot_begin();
+    zebrad::crosslink::test_timing::mark_boot_begin();
     // init globals
     {
         // Consensus parameters are fixed when the network is built, so they are read from the test
         // file here, before the node boots.
         let bytes = {
-            let path = zebra_crosslink::TEST_INSTR_PATH.lock().unwrap().clone();
+            let path = zebrad::crosslink::TEST_INSTR_PATH.lock().unwrap().clone();
             match path {
                 Some(path) => std::fs::read(path).unwrap_or_default(),
-                None => zebra_crosslink::TEST_INSTR_BYTES.lock().unwrap().clone(),
+                None => zebrad::crosslink::TEST_INSTR_BYTES.lock().unwrap().clone(),
             }
         };
-        if zebra_crosslink::test_format::bytes_restart(&bytes) && zebra_crosslink::test_format::test_life_dir().is_none() {
+        if zebrad::crosslink::test_format::bytes_restart(&bytes) && zebrad::crosslink::test_format::test_life_dir().is_none() {
             run_lives();
         }
         let crosslink = crosslink_parameters_for_test(&bytes);
         // A life after a RESTART that carried a node config runs with it instead of the file's.
-        let node_config = zebra_crosslink::test_format::test_life_dir()
-            .and_then(|dir| zebra_crosslink::test_format::read_life_carry(&dir).node_config)
+        let node_config = zebrad::crosslink::test_format::test_life_dir()
+            .and_then(|dir| zebrad::crosslink::test_format::read_life_carry(&dir).node_config)
             .unwrap_or_else(|| node_config_for_test(&bytes));
         *CROSSLINK_TEST_CONFIG_OVERRIDE.lock().unwrap() = {
             let mut base = ZebradConfig::default();
@@ -88,7 +88,7 @@ pub fn test_start() {
             // A finalizer identity the test knows, so a scenario can bond to the node and the BFT
             // instructions can find it on the roster.
             if base.crosslink.explicit_bft_key_secret.is_none() {
-                let secret = zebra_crosslink::test_format::test_finalizer_secret(zebra_crosslink::test_format::TEST_NODE_FINALIZER_SEED.as_bytes());
+                let secret = zebrad::crosslink::test_format::test_finalizer_secret(zebrad::crosslink::test_format::TEST_NODE_FINALIZER_SEED.as_bytes());
                 base.crosslink.explicit_bft_key_secret = Some(hex::encode(secret).into());
             }
             base.state.ephemeral = true;
@@ -104,12 +104,12 @@ pub fn test_start() {
                 }
             }
             // Never read or create the operator's real wallet seed from a test node.
-            let seed_root = zebra_crosslink::test_format::test_life_dir().unwrap_or_else(|| {
+            let seed_root = zebrad::crosslink::test_format::test_life_dir().unwrap_or_else(|| {
                 tempfile::Builder::new().prefix("crosslink-test-identity-").tempdir().unwrap().keep()
             });
             base.crosslink.seed_file = Some(seed_root.join("identity/secret.seed"));
             base.state.cache_dir = seed_root.join("state");
-            if let Some(dir) = zebra_crosslink::test_format::test_life_dir() {
+            if let Some(dir) = zebrad::crosslink::test_format::test_life_dir() {
                 // A restarting test's lives share one state, and the node keeps one identity, as
                 // across a restart.
                 base.state.ephemeral = false;
@@ -133,12 +133,12 @@ pub fn test_start() {
 
             Some(std::sync::Arc::new(base))
         };
-        *zebra_crosslink::TEST_MODE.lock().unwrap() = true;
-        *zebra_crosslink::TEST_CHECK_ASSERT.lock().unwrap() = 0;
-        *zebra_crosslink::TEST_SHUTDOWN_FN.lock().unwrap() = || {
-            zebra_crosslink::dump_test_instrs();
+        *zebrad::crosslink::TEST_MODE.lock().unwrap() = true;
+        *zebrad::crosslink::TEST_CHECK_ASSERT.lock().unwrap() = 0;
+        *zebrad::crosslink::TEST_SHUTDOWN_FN.lock().unwrap() = || {
+            zebrad::crosslink::dump_test_instrs();
             // APPLICATION.shutdown(abscissa_core::Shutdown::Graceful);
-            std::process::exit(*zebra_crosslink::TEST_FAILED.lock().unwrap());
+            std::process::exit(*zebrad::crosslink::TEST_FAILED.lock().unwrap());
         }
     }
 
@@ -158,7 +158,7 @@ pub fn test_start() {
     // Any non-empty ZEBRA_TEST_GUI opens the window, and then a failed test stays on screen
     // instead of aborting.
     let headless = std::env::var_os("ZEBRA_TEST_GUI").map_or(true, |v| v.is_empty());
-    zebra_crosslink::viz2::run_node(headless, move || ZebradApp::run_command(&APPLICATION, args));
+    zebrad::crosslink::viz2::run_node(headless, move || ZebradApp::run_command(&APPLICATION, args));
 }
 
 /// The harness parameters with the prototype's from-chain bootstrap instead of `Supplied`, for
@@ -175,7 +175,7 @@ const BOOTSTRAP_HARNESS_PARAMETERS: zcash_primitives::bft::ZcashCrosslinkParamet
 /// exit code is the test's. With CROSSLINK_FUZZ_COVERAGE, each life writes its own edges and the
 /// test's are all of them; an aborting life writes them just before it aborts (TEST_BEFORE_ABORT).
 fn run_lives() -> ! {
-    use zebra_crosslink::test_format::{read_life_carry, TEST_LIFE_DIR_ENV};
+    use zebrad::crosslink::test_format::{read_life_carry, TEST_LIFE_DIR_ENV};
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_nanos());
     let dir = std::env::temp_dir().join(format!("crosslink-lives-{}-{nanos}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("the lives directory creates");
@@ -260,13 +260,13 @@ fn watch_the_driver() {
 
 /// Run a Crosslink Test from a dynamic byte array.
 pub fn test_bytes(bytes: Vec<u8>) {
-    *zebra_crosslink::TEST_INSTR_BYTES.lock().unwrap() = bytes;
+    *zebrad::crosslink::TEST_INSTR_BYTES.lock().unwrap() = bytes;
     test_start();
 }
 
 /// Run a Crosslink Test from a file path.
 pub fn test_path(path: PathBuf) {
-    *zebra_crosslink::TEST_INSTR_PATH.lock().unwrap() = Some(path);
+    *zebrad::crosslink::TEST_INSTR_PATH.lock().unwrap() = Some(path);
     test_start();
 }
 
@@ -926,7 +926,7 @@ fn crosslink_kat_signed_featurenet_upgrade_2_scene() {
     let bond_block_hash = pow[0].header.previous_block_hash;
 
     let seed = synthetic_finalizer_seed(SUPPLIED_FINALIZER);
-    let signing_key = zebra_crosslink::test_format::test_finalizer_key(seed.as_bytes()).0;
+    let signing_key = zebrad::crosslink::test_format::test_finalizer_key(seed.as_bytes()).0;
     let decide = |block: TFC, namespace: &VoteNamespace| {
         let height = BftHeight64::from(block.height).0;
         let fat_ptr = signed_fat_pointer(&block, height, 0, &[seed.as_bytes()], namespace);
@@ -1711,7 +1711,7 @@ fn pos_from_headers(
         previous_block_fat_ptr: parent_fat_ptr,
         headers: pow_blocks
             .iter()
-            .map(|b| zebra_crosslink::bc_hdr_to_lrz(b.header.as_ref()))
+            .map(|b| zebrad::crosslink::bc_hdr_to_lrz(b.header.as_ref()))
             .collect(),
         slashforks: Vec::new(),
         do_not_include_until_bc_height: BlockHeight64(0),
@@ -1944,7 +1944,7 @@ fn configured_slashfork_scene(configured: bool) {
         block.slashforks = slashforks;
         let seed = synthetic_finalizer_seed(SUPPLIED_FINALIZER);
         let fat_ptr = signed_fat_pointer(&block, height, 1, &[seed.as_bytes()], &namespace);
-        let signing_key = zebra_crosslink::test_format::test_finalizer_key(seed.as_bytes()).0;
+        let signing_key = zebrad::crosslink::test_format::test_finalizer_key(seed.as_bytes()).0;
         let sigs = bft_proposal_sigs(&signing_key, &block, 1, -1, &namespace);
         (TFCAndFatPointerToItWrap(TFCAndFatPointerToIt { block, fat_ptr }), sigs)
     };
@@ -2317,7 +2317,7 @@ fn crosslink_dropping_bft_at_the_reorg_depth_records_it_and_keeps_pow_running() 
 /// that no chain holds, with every header's difficulty set to `bits`.
 fn pos_on_a_snapshot_nobody_holds(tail: &[Arc<Block>], snapshot: [u8; 32], bits: Option<u32>) -> TFCAndFatPointerToItWrap {
     use zcash_primitives::block::BlockHash as BcBlockHash;
-    let mut headers: Vec<_> = tail.iter().map(|b| zebra_crosslink::bc_hdr_to_lrz(b.header.as_ref())).collect();
+    let mut headers: Vec<_> = tail.iter().map(|b| zebrad::crosslink::bc_hdr_to_lrz(b.header.as_ref())).collect();
     for i in 0..headers.len() {
         if let Some(bits) = bits {
             headers[i].bits = bits;
@@ -3243,7 +3243,7 @@ fn crosslink_mempool_and_staking_state_instructions() {
     // before any bond the staking pools and the target's bank are empty; a funded bond makes
     // the bonded pool non-empty. The amounts after it depend on the issuance rules, which pay a
     // new bond in its own block, so this checks only that the pool moved.
-    let target_key = zebra_crosslink::test_format::test_finalizer_key(b"staking-target").0;
+    let target_key = zebrad::crosslink::test_format::test_finalizer_key(b"staking-target").0;
     let target = zcash_primitives::bft::FinalizerAddress::create(&target_key);
     let target_pub_key = target.pub_key.0;
     let input = mature(&mut gen, &mut tf);
@@ -3700,7 +3700,7 @@ fn signed_tx(
             })
             .collect();
         let staking_action = staking.map(|(bond_seed, action)| {
-            let bond_pub_key = zebra_crosslink::test_format::test_finalizer_key(bond_seed).1;
+            let bond_pub_key = zebrad::crosslink::test_format::test_finalizer_key(bond_seed).1;
             action(zcash_primitives::bft::BondKey(bond_pub_key.0), staking_signature)
         });
         Arc::new(Transaction::VCrosslink {
@@ -3723,7 +3723,7 @@ fn signed_tx(
     // sighash.rs), so signing what the unsigned transaction hashes to leaves that hash unchanged.
     let staking_signature = match staking {
         Some((bond_seed, _)) => {
-            let bond_signing_key = zebra_crosslink::test_format::test_finalizer_key(bond_seed).0;
+            let bond_signing_key = zebrad::crosslink::test_format::test_finalizer_key(bond_seed).0;
             let sighash = build(&blank_scripts, zcash_primitives::bft::BondSignature::NIL)
                 .sighash(network_upgrade, HashType::ALL, previous_outputs.clone(), None)
                 .expect("a VCrosslink transaction has a sighash");
@@ -3870,7 +3870,7 @@ fn crosslink_pow_block_with_staking_tx() {
 
     // A validly-minted finalizer target (its embedded signature must verify in consensus).
     let target = zcash_primitives::bft::FinalizerAddress::create(
-        &zebra_crosslink::test_format::test_finalizer_key(b"staking-target").0,
+        &zebrad::crosslink::test_format::test_finalizer_key(b"staking-target").0,
     );
 
     // height 2 is the first height whose commitment is the ZIP-244 hashBlockCommitments
@@ -3929,7 +3929,7 @@ fn create_pos_and_ptr_to_finalize_pow_at_round(
     for pow_block in pow_blocks {
         // TFC::new takes BcBlockHeader (zcash_primitives), not zebra's
         // Header; convert via the same helper production code uses (lib.rs).
-        hdrs.push(zebra_crosslink::bc_hdr_to_lrz(pow_block.header.as_ref()));
+        hdrs.push(zebrad::crosslink::bc_hdr_to_lrz(pow_block.header.as_ref()));
     }
 
     // The `snapshot` -- the block this TFC finalizes -- is the PARENT of the deepest
@@ -3994,7 +3994,7 @@ fn bft_proposal(
     parent_do_not_include: u64,
     tail: &[Arc<Block>],
 ) -> TFC {
-    let headers = tail.iter().map(|b| zebra_crosslink::bc_hdr_to_lrz(b.header.as_ref())).collect();
+    let headers = tail.iter().map(|b| zebrad::crosslink::bc_hdr_to_lrz(b.header.as_ref())).collect();
     TFC::new(params, 2, BftHeight(bft_height), parent, headers, Vec::new(), BlockHeight64(parent_do_not_include)).expect("a proposal over sigma linked headers")
 }
 
@@ -4026,7 +4026,7 @@ fn certificate_over(template: [u8; 44], finalizer_seeds: &[&[u8]], vote_namespac
     let signatures: Vec<FatPointerSignature> = finalizer_seeds
         .iter()
         .map(|seed| {
-            let (key, pub_key) = zebra_crosslink::test_format::test_finalizer_key(seed);
+            let (key, pub_key) = zebrad::crosslink::test_format::test_finalizer_key(seed);
             let mut signed = pub_key.0.to_vec();
             signed.extend_from_slice(&template);
             if *vote_namespace != VoteNamespace::NIL {
@@ -4136,7 +4136,7 @@ fn crosslink_add_newcomer_to_roster_via_pow() {
     let miner_addr = Address::decode(&network, "t27eWDgjFYJGVXmzrXeVjnb5J3uXDM9xH9v").unwrap();
 
     let (prv_key, pub_key) =
-        zebra_crosslink::test_format::test_finalizer_key("some_pub_key".as_bytes());
+        zebrad::crosslink::test_format::test_finalizer_key("some_pub_key".as_bytes());
     // The roster is keyed on the finalizer address's pub_key (target_finalizer_pk), which is
     // pub_key here, so EXPECT_ROSTER_INCLUDES(pub_key) below matches.
     let target = zcash_primitives::bft::FinalizerAddress::create(&prv_key);
@@ -4594,7 +4594,7 @@ fn diagram_scene_2_chain_prefix() -> zebra_state::ChainPrefix {
 /// memory is not part of the chain.
 fn chain_prefix_of_scene_2_loads(cutoff: zebra_state::BftCutoff, trusted: bool) {
     let prefix = diagram_scene_2_chain_prefix();
-    let mut tf = zebra_crosslink::chain_prefix::prefix_tf(&HARNESS_PARAMETERS, &prefix, cutoff);
+    let mut tf = zebrad::crosslink::chain_prefix::prefix_tf(&HARNESS_PARAMETERS, &prefix, cutoff);
     let (_, tip) = prefix.tip().expect("the prefix has blocks");
     let p4 = prefix.blocks[4 + BONDED_SHIFT].hash();
     let p5 = prefix.blocks[5 + BONDED_SHIFT].hash();
@@ -4607,7 +4607,7 @@ fn chain_prefix_of_scene_2_loads(cutoff: zebra_state::BftCutoff, trusted: bool) 
     tf.push_instr_expect_pow_block_finality(&p5, Some(TFLBlockFinality::NotYetFinalized), 0);
 
     let trusted_before = if trusted { tf.instrs.len() } else { 0 };
-    *zebra_crosslink::TEST_READ_OPTIONS.lock().unwrap() = zebra_crosslink::test_format::ReadOptions { trusted_before, race: false };
+    *zebrad::crosslink::TEST_READ_OPTIONS.lock().unwrap() = zebrad::crosslink::test_format::ReadOptions { trusted_before, race: false };
     test_bytes(tf.write_to_bytes());
 }
 
@@ -4671,13 +4671,13 @@ fn exported_reproposal_scene(proposer_signs_certificate: bool) -> TF {
     // The node and the two other synthetic finalizers hold more than two-thirds of the stake: the
     // node's is at least each synthetic finalizer's (`bft_rounds_scene`).
     let fat_pointer = signed_fat_pointer(&block, 1, 1, &signer_seeds, &VoteNamespace::NIL);
-    let proposer_key = zebra_crosslink::test_format::test_finalizer_key(proposer_seed.as_bytes()).0;
+    let proposer_key = zebrad::crosslink::test_format::test_finalizer_key(proposer_seed.as_bytes()).0;
     let proposal_sigs = bft_proposal_sigs(&proposer_key, &block, 1, 0, &VoteNamespace::NIL);
 
     // What the exporter writes: the valid round it can recover, else -1 (and a warning).
     let staked: Vec<zcash_primitives::bft::PubKeyID> = std::iter::once(TEST_NODE_FINALIZER_SEED.to_string())
         .chain(scene.finalizers.iter().map(|&k| synthetic_finalizer_seed(u64::from(k))))
-        .map(|seed| zebra_crosslink::test_format::test_finalizer_key(seed.as_bytes()).1)
+        .map(|seed| zebrad::crosslink::test_format::test_finalizer_key(seed.as_bytes()).1)
         .collect();
     let mut decision = zebra_state::BftDecision { block, fat_pointer, proposal_sigs, valid_round: -1 };
     if let Some(valid_round) = decision
@@ -4755,7 +4755,7 @@ fn crosslink_reject_pow_block_with_oversized_staking_amount() {
     tf.push_instr_load_pow(&gen.tip, 0);
 
     let target = zcash_primitives::bft::FinalizerAddress::create(
-        &zebra_crosslink::test_format::test_finalizer_key(b"staking-target").0,
+        &zebrad::crosslink::test_format::test_finalizer_key(b"staking-target").0,
     );
     let oversized = zebra_chain::amount::MAX_MONEY as u64 + 1;
     let block = gen.next_block_with_txs(
@@ -4782,7 +4782,7 @@ fn coinbase_creating_bond(
     use zebra_chain::transaction::HashType;
     use zcash_primitives::transaction::StakingAction;
 
-    let (bond_signing_key, bond_pub_key) = zebra_crosslink::test_format::test_finalizer_key(bond_seed);
+    let (bond_signing_key, bond_pub_key) = zebrad::crosslink::test_format::test_finalizer_key(bond_seed);
     let build = |signature: zcash_primitives::bft::BondSignature| Transaction::VCrosslink {
         network_upgrade: upgrade,
         lock_time: LockTime::unlocked(),
@@ -4822,7 +4822,7 @@ fn crosslink_reject_pow_block_with_staking_action_in_coinbase() {
     tf.push_instr_load_pow(&gen.tip, 0);
 
     let target = zcash_primitives::bft::FinalizerAddress::create(
-        &zebra_crosslink::test_format::test_finalizer_key(b"staking-target").0,
+        &zebrad::crosslink::test_format::test_finalizer_key(b"staking-target").0,
     );
     const BOND_ZATS: u64 = 1_000_000_000_000;
     let upgrade = gen.next_upgrade();
@@ -4858,7 +4858,7 @@ fn crosslink_reject_action_on_a_bond_after_it_unbonds_or_withdraws_in_the_block(
     let network = regtest_network(&params);
     let miner_addr = Address::decode(&network, "t27eWDgjFYJGVXmzrXeVjnb5J3uXDM9xH9v").unwrap();
     let finalizer = |seed: &[u8]| {
-        zcash_primitives::bft::FinalizerAddress::create(&zebra_crosslink::test_format::test_finalizer_key(seed).0)
+        zcash_primitives::bft::FinalizerAddress::create(&zebrad::crosslink::test_format::test_finalizer_key(seed).0)
     };
     let (target, other) = (finalizer(b"finalizer-a"), finalizer(b"finalizer-b"));
 
@@ -5024,7 +5024,7 @@ fn withdrawal_finality_scene(finalized_before_withdrawal: bool, upgrade_4: bool)
         gen.next_block_with_txs(&miner, txs);
         point_tip_at_bft(gen, fat_ptr)
     };
-    let signing_key = zebra_crosslink::test_format::test_finalizer_key(synthetic_finalizer_seed(SUPPLIED_FINALIZER).as_bytes()).0;
+    let signing_key = zebrad::crosslink::test_format::test_finalizer_key(synthetic_finalizer_seed(SUPPLIED_FINALIZER).as_bytes()).0;
     let target = zcash_primitives::bft::FinalizerAddress::create(&signing_key);
 
     // Decides the next TFC, finalizing `snapshot`: it carries the sigma blocks above it.
@@ -5056,11 +5056,11 @@ fn withdrawal_finality_scene(finalized_before_withdrawal: bool, upgrade_4: bool)
     // A bond earns from the block that creates it to the one before it unbonds, and withdraws
     // exactly what it then holds. `bonded_start` bonded the supplied finalizer at BONDED_SHIFT.
     const BONDED: u64 = 10_000_000;
-    let bond_key = zebra_crosslink::test_format::test_finalizer_key(BOND).1 .0;
+    let bond_key = zebrad::crosslink::test_format::test_finalizer_key(BOND).1 .0;
     let withdrawn = {
         let upgrade_1 = NetworkUpgrade::FeaturenetUpgrade1.activation_height(&network).map(|height| height.0);
         let mut model = PayoutModel {
-            bonds: vec![(zebra_crosslink::test_format::test_finalizer_key(b"supplied-bond").1 .0, SUPPLIED_STAKE, target.pub_key.0)],
+            bonds: vec![(zebrad::crosslink::test_format::test_finalizer_key(b"supplied-bond").1 .0, SUPPLIED_STAKE, target.pub_key.0)],
             banks: Default::default(),
             active_roster_max_n: params.active_roster_max_n,
         };
@@ -5181,7 +5181,7 @@ fn crosslink_spend_matured_coinbase_with_a_fee() {
         tf.push_instr_load_pow(&gen.next_block(&miner), 0);
     }
     let target = zcash_primitives::bft::FinalizerAddress::create(
-        &zebra_crosslink::test_format::test_finalizer_key(b"staking-target").0,
+        &zebrad::crosslink::test_format::test_finalizer_key(b"staking-target").0,
     );
     let bond_seed = b"funded-bond";
     let bond = staking_tx_create_bond_funded(
@@ -5200,7 +5200,7 @@ fn crosslink_spend_matured_coinbase_with_a_fee() {
     tf.push_instr_expect_mempool_absent(&bond, 0);
     // Stakers are paid every block, so the bond's amount moves on from the one bonded; the block
     // being accepted is what shows the value balanced.
-    let bond_key = zebra_crosslink::test_format::test_finalizer_key(bond_seed).1 .0;
+    let bond_key = zebrad::crosslink::test_format::test_finalizer_key(bond_seed).1 .0;
     tf.push_instr_expect_bond(bond_key, TF_BOND_ACTIVE, TEST_STAKE_IGNORED, 0);
 
     test_bytes(tf.write_to_bytes());
@@ -5401,7 +5401,7 @@ fn crosslink_payout_changes_rule_at_featurenet_upgrade_1() {
     let mut bonds = Vec::new();
     for (index, input) in inputs.into_iter().enumerate() {
         let finalizer = zcash_primitives::bft::FinalizerAddress::create(
-            &zebra_crosslink::test_format::test_finalizer_key(format!("payout-finalizer-{index}").as_bytes()).0,
+            &zebrad::crosslink::test_format::test_finalizer_key(format!("payout-finalizer-{index}").as_bytes()).0,
         );
         let amount = if index + 1 == FINALIZERS { 10_000_000 } else { 100_000_000 };
         let bond = staking_tx_create_bond_funded(
@@ -5456,7 +5456,7 @@ fn crosslink_new_bonds_must_be_a_power_of_10_from_featurenet_upgrade_1() {
         tf.push_instr_load_pow(&gen.next_block(&miner), 0);
     }
     let target = zcash_primitives::bft::FinalizerAddress::create(
-        &zebra_crosslink::test_format::test_finalizer_key(b"power-of-10-target").0,
+        &zebrad::crosslink::test_format::test_finalizer_key(b"power-of-10-target").0,
     );
     let mut bond = |gen: &BlockGen, seed: &[u8], amount: u64| {
         staking_tx_create_bond_funded(gen.next_upgrade(), seed, target, amount, &key, inputs.next().expect("three inputs matured"))
@@ -5505,7 +5505,7 @@ fn bft_rounds_scene_loading_to(tf: &mut TF, node_proposes: &[bool], last_loaded:
     let mut gen = BlockGen::init_at_genesis_plus_1(network, BlockGen::REGTEST_GENESIS_HASH, &miner);
     tf.push_instr_load_pow(&gen.tip, 0);
 
-    let node = zebra_crosslink::test_format::test_finalizer_key(TEST_NODE_FINALIZER_SEED.as_bytes());
+    let node = zebrad::crosslink::test_format::test_finalizer_key(TEST_NODE_FINALIZER_SEED.as_bytes());
     // Within the indices the harness connects by itself.
     let n = SYNTHETIC_FINALIZERS_MAX_N;
     let pub_keys: Vec<[u8; 32]> = (0..n).map(|k| synthetic_finalizer_pub_key(k.into())).collect();
@@ -5523,7 +5523,7 @@ fn bft_rounds_scene_loading_to(tf: &mut TF, node_proposes: &[bool], last_loaded:
         .expect("some stakes and three synthetic finalizers put the proposer where asked");
 
     let members = std::iter::once((node.0, node_stake)).chain(finalizers.iter().map(|&k| {
-        (zebra_crosslink::test_format::test_finalizer_key(synthetic_finalizer_seed(k.into()).as_bytes()).0, STAKE)
+        (zebrad::crosslink::test_format::test_finalizer_key(synthetic_finalizer_seed(k.into()).as_bytes()).0, STAKE)
     }));
     let inputs = matured_coinbases(tf, &mut gen, &key, 4);
     let bonds: Vec<Arc<Transaction>> = inputs
@@ -5737,7 +5737,7 @@ fn bft_rounds_decisions(scene: &BftRoundsScene, first_snapshot: u32, n: u64) -> 
             TF_BFT_THE_NODE => TEST_NODE_FINALIZER_SEED.to_string(),
             k => synthetic_finalizer_seed(k),
         };
-        let proposer_key = zebra_crosslink::test_format::test_finalizer_key(proposer_seed.as_bytes()).0;
+        let proposer_key = zebrad::crosslink::test_format::test_finalizer_key(proposer_seed.as_bytes()).0;
         let sigs = bft_proposal_sigs(&proposer_key, &block, 0, -1, &VoteNamespace::NIL);
         parent = fat_ptr.clone();
         decided.push((height, block, fat_ptr, sigs));
@@ -6582,7 +6582,7 @@ fn twelve_seats_scene(tf: &mut TF, network: Network, node_proposes: &[((u64, u32
     let mut gen = BlockGen::init_at_genesis_plus_1(network, BlockGen::REGTEST_GENESIS_HASH, &miner);
     tf.push_instr_load_pow(&gen.tip, 0);
 
-    let node = zebra_crosslink::test_format::test_finalizer_key(TEST_NODE_FINALIZER_SEED.as_bytes());
+    let node = zebrad::crosslink::test_format::test_finalizer_key(TEST_NODE_FINALIZER_SEED.as_bytes());
     let members_with = |finalizers: &[u16]| -> Vec<([u8; 32], u64)> {
         std::iter::once((node.1 .0, SEAT_STAKE))
             .chain(finalizers.iter().map(|&k| (synthetic_finalizer_pub_key(k.into()), SEAT_STAKE)))
@@ -6613,7 +6613,7 @@ fn twelve_seats_scene(tf: &mut TF, network: Network, node_proposes: &[((u64, u32
     finalizers.sort_by_key(|&k| roster_order.iter().position(|pub_key| *pub_key == synthetic_finalizer_pub_key(k.into())));
 
     let signing_keys = std::iter::once(node.0).chain(finalizers.iter().map(|&k| {
-        zebra_crosslink::test_format::test_finalizer_key(synthetic_finalizer_seed(k.into()).as_bytes()).0
+        zebrad::crosslink::test_format::test_finalizer_key(synthetic_finalizer_seed(k.into()).as_bytes()).0
     }));
     let inputs = matured_coinbases(tf, &mut gen, &key, 12);
     let bonds: Vec<Arc<Transaction>> = inputs
@@ -7017,7 +7017,7 @@ fn signed_decision_scene(signer: Option<SignerOf>, signed_valid_round: i64, vali
                 SignerOf::Proposer => proposer,
                 SignerOf::Another => scene.finalizers.iter().map(|&k| u64::from(k)).find(|&k| k != proposer).unwrap(),
             };
-            let key = zebra_crosslink::test_format::test_finalizer_key(synthetic_finalizer_seed(k).as_bytes()).0;
+            let key = zebrad::crosslink::test_format::test_finalizer_key(synthetic_finalizer_seed(k).as_bytes()).0;
             bft_proposal_sigs(&key, &block, 0, signed_valid_round, &VoteNamespace::NIL)
         }
     };
@@ -7085,7 +7085,7 @@ fn crosslink_load_pos_refuses_a_certificate_with_a_bad_signature() {
     let seeds: Vec<&[u8]> = seeds.iter().map(|seed| seed.as_bytes()).collect();
     let mut fat_ptr = signed_fat_pointer(&block, 1, 0, &seeds, &VoteNamespace::NIL);
     fat_ptr.signatures[0].vote_signature[0] ^= 1;
-    let key = zebra_crosslink::test_format::test_finalizer_key(synthetic_finalizer_seed(proposer).as_bytes()).0;
+    let key = zebrad::crosslink::test_format::test_finalizer_key(synthetic_finalizer_seed(proposer).as_bytes()).0;
     let sigs = bft_proposal_sigs(&key, &block, 0, -1, &VoteNamespace::NIL);
 
     let data = TFCAndFatPointerToItWrap(TFCAndFatPointerToIt { block, fat_ptr });
@@ -7109,7 +7109,7 @@ fn crosslink_load_pos_of_an_already_decided_height_is_refused_as_decided() {
     let seeds: Vec<String> = scene.finalizers.iter().map(|&k| synthetic_finalizer_seed(k.into())).collect();
     let seeds: Vec<&[u8]> = seeds.iter().map(|seed| seed.as_bytes()).collect();
     let fat_ptr = signed_fat_pointer(&block, 1, 0, &seeds, &VoteNamespace::NIL);
-    let key = zebra_crosslink::test_format::test_finalizer_key(synthetic_finalizer_seed(proposer).as_bytes()).0;
+    let key = zebrad::crosslink::test_format::test_finalizer_key(synthetic_finalizer_seed(proposer).as_bytes()).0;
     let sigs = bft_proposal_sigs(&key, &block, 0, -1, &VoteNamespace::NIL);
     let data = TFCAndFatPointerToItWrap(TFCAndFatPointerToIt { block, fat_ptr });
 
@@ -7186,7 +7186,7 @@ fn bonded_start(tf: &mut TF, network: Network) -> BlockGen {
     let mut gen = BlockGen::init_at_genesis_plus_1(network, BlockGen::REGTEST_GENESIS_HASH, &miner);
     tf.push_instr_load_pow(&gen.tip, 0);
     let [input] = <[_; 1]>::try_from(matured_coinbases(tf, &mut gen, &key, 1)).expect("one matured coinbase");
-    let signing_key = zebra_crosslink::test_format::test_finalizer_key(synthetic_finalizer_seed(SUPPLIED_FINALIZER).as_bytes()).0;
+    let signing_key = zebrad::crosslink::test_format::test_finalizer_key(synthetic_finalizer_seed(SUPPLIED_FINALIZER).as_bytes()).0;
     let finalizer = zcash_primitives::bft::FinalizerAddress::create(&signing_key);
     let bond = staking_tx_create_bond_funded(gen.next_upgrade(), b"supplied-bond", finalizer, SUPPLIED_STAKE, &key, input);
     tf.push_instr_load_pow(&gen.next_block_with_txs(&miner, &[bond]), 0);
@@ -7229,7 +7229,7 @@ fn push_decided_pos(tf: &mut TF, bft: &TFCAndFatPointerToItWrap, flags: u32) {
         BftHeight(0) => Vec::new(),
         _ => {
             let round = u32::try_from(bft.0.fat_ptr.get_vote_template().round).expect("a decided round is not negative");
-            let signing_key = zebra_crosslink::test_format::test_finalizer_key(synthetic_finalizer_seed(SUPPLIED_FINALIZER).as_bytes()).0;
+            let signing_key = zebrad::crosslink::test_format::test_finalizer_key(synthetic_finalizer_seed(SUPPLIED_FINALIZER).as_bytes()).0;
             bft_proposal_sigs(&signing_key, &bft.0.block, round, -1, &VoteNamespace::NIL)
         }
     };

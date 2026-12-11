@@ -97,7 +97,7 @@ use zebra_state::{
     AnyTx, HashOrHeight, OutputLocation, ReadRequest, ReadResponse, ReadState as ReadStateService,
     State as StateService, TransactionLocation,
 };
-use zebra_state::crosslink::{TFLBlockFinality, TFLServiceRequest, TFLServiceResponse, WalletSendReply, WalletStakingActionReply};
+use zebra_state::crosslink::{ChainPrefixExport, TFLBlockFinality, WalletSendReply, WalletStakingActionReply};
 
 use crate::{
     client::TransactionTemplate,
@@ -1243,7 +1243,6 @@ pub trait Rpc {
 #[derive(Clone)]
 pub struct RpcImpl<
     Mempool,
-    TFLService,
     State,
     ReadState,
     Tip,
@@ -1253,15 +1252,6 @@ pub struct RpcImpl<
 >
 where
     Mempool: MempoolService,
-    TFLService: Service<
-            TFLServiceRequest,
-            Response = TFLServiceResponse,
-            Error = zebra_node_services::BoxError,
-        > + Clone
-        + Send
-        + Sync
-        + 'static,
-    TFLService::Future: Send,
     State: StateService,
     ReadState: ReadStateService,
     Tip: ChainTip + Clone + Send + Sync + 'static,
@@ -1293,7 +1283,8 @@ where
     /// A handle to the mempool service.
     mempool: Mempool,
 
-    tfl_service: TFLService,
+    /// The node's Crosslink tooling, for the RPCs it answers. `None` answers them with an error.
+    crosslink_tooling: Option<CrosslinkTooling>,
 
     /// A handle to the state service. Reads go through `read_state`; this is kept so the
     /// constructor still takes the same service the rest of the node is wired with.
@@ -1327,11 +1318,29 @@ where
 /// A type alias for the last event logged by the server.
 pub type LoggedLastEvent = watch::Receiver<Option<(String, tracing::Level, chrono::DateTime<Utc>)>>;
 
-impl<Mempool, TFLService, State, ReadState, Tip, AddressBook, BlockVerifierRouter, SyncStatus>
+/// The RPCs that need what only `zebrad` has: the test format's writer, and the node's
+/// configured slashfork schedule.
+#[derive(Clone)]
+pub struct CrosslinkTooling {
+    /// Writes the best chain from genesis to a height (the best tip if `None`) to a chain prefix
+    /// file in this node's export directory, with the TFCs the cutoff selects.
+    pub export_chain_prefix: Arc<
+        dyn Fn(Option<Height>, zebra_state::BftCutoff) -> futures::future::BoxFuture<'static, std::result::Result<ChainPrefixExport, String>>
+            + Send
+            + Sync,
+    >,
+    /// Replays the chain over the heights, from the first to the last, for what each key was paid.
+    pub total_issuance_from_key: Arc<
+        dyn Fn(Vec<zcash_keys::keys::UnifiedFullViewingKey>, Height, Height) -> futures::future::BoxFuture<'static, std::result::Result<Vec<ScanInfo>, String>>
+            + Send
+            + Sync,
+    >,
+}
+
+impl<Mempool, State, ReadState, Tip, AddressBook, BlockVerifierRouter, SyncStatus>
     fmt::Debug
     for RpcImpl<
         Mempool,
-        TFLService,
         State,
         ReadState,
         Tip,
@@ -1341,15 +1350,6 @@ impl<Mempool, TFLService, State, ReadState, Tip, AddressBook, BlockVerifierRoute
     >
 where
     Mempool: MempoolService,
-    TFLService: Service<
-            TFLServiceRequest,
-            Response = TFLServiceResponse,
-            Error = zebra_node_services::BoxError,
-        > + Clone
-        + Send
-        + Sync
-        + 'static,
-    TFLService::Future: Send,
     State: StateService,
     ReadState: ReadStateService,
     Tip: ChainTip + Clone + Send + Sync + 'static,
@@ -1369,10 +1369,9 @@ where
     }
 }
 
-impl<Mempool, TFLService, State, ReadState, Tip, AddressBook, BlockVerifierRouter, SyncStatus>
+impl<Mempool, State, ReadState, Tip, AddressBook, BlockVerifierRouter, SyncStatus>
     RpcImpl<
         Mempool,
-        TFLService,
         State,
         ReadState,
         Tip,
@@ -1382,15 +1381,6 @@ impl<Mempool, TFLService, State, ReadState, Tip, AddressBook, BlockVerifierRoute
     >
 where
     Mempool: MempoolService,
-    TFLService: Service<
-            TFLServiceRequest,
-            Response = TFLServiceResponse,
-            Error = zebra_node_services::BoxError,
-        > + Clone
-        + Send
-        + Sync
-        + 'static,
-    TFLService::Future: Send,
     State: StateService,
     ReadState: ReadStateService,
     Tip: ChainTip + Clone + Send + Sync + 'static,
@@ -1410,7 +1400,6 @@ where
         build_version: VersionString,
         user_agent: UserAgentString,
         mempool: Mempool,
-        tfl_service: TFLService,
         state: State,
         read_state: ReadState,
         block_verifier_router: BlockVerifierRouter,
@@ -1449,7 +1438,7 @@ where
             debug_force_finished_sync,
             end_of_support_height: None,
             mempool: mempool.clone(),
-            tfl_service,
+            crosslink_tooling: None,
             state: state.clone(),
             read_state: read_state.clone(),
             latest_chain_tip: latest_chain_tip.clone(),
@@ -1486,6 +1475,12 @@ where
             Some(peers) => peers.borrow().len(),
             None => self.address_book.recently_live_peers(Utc::now()).len(),
         }
+    }
+
+    /// Answers `export_chain_prefix` and `get_total_issuance_from_key` with the node's tooling.
+    pub fn with_crosslink_tooling(mut self, tooling: CrosslinkTooling) -> Self {
+        self.crosslink_tooling = Some(tooling);
+        self
     }
 
     /// Sets the estimated end of support height reported by the `getdeprecationinfo` RPC.
@@ -1580,11 +1575,10 @@ where
 }
 
 #[async_trait]
-impl<Mempool, TFLService, State, ReadState, Tip, AddressBook, BlockVerifierRouter, SyncStatus>
+impl<Mempool, State, ReadState, Tip, AddressBook, BlockVerifierRouter, SyncStatus>
     RpcServer
     for RpcImpl<
         Mempool,
-        TFLService,
         State,
         ReadState,
         Tip,
@@ -1594,15 +1588,6 @@ impl<Mempool, TFLService, State, ReadState, Tip, AddressBook, BlockVerifierRoute
     >
 where
     Mempool: MempoolService,
-    TFLService: Service<
-            TFLServiceRequest,
-            Response = TFLServiceResponse,
-            Error = zebra_node_services::BoxError,
-        > + Clone
-        + Send
-        + Sync
-        + 'static,
-    TFLService::Future: Send,
     State: StateService,
     ReadState: ReadStateService,
     Tip: ChainTip + Clone + Send + Sync + 'static,
@@ -1901,31 +1886,13 @@ where
     async fn request_faucet_donation(&self, ua: FaucetRequest) -> Result<FaucetResponse> {
         let ua_str = ua.address;
 
-        let ret = self
-            .tfl_service
-            .clone()
-            .ready()
-            .await
-            .unwrap()
-            .call(TFLServiceRequest::Faucet(ua_str.clone()))
-            .await;
-
-        match ret {
-            Ok(TFLServiceResponse::Faucet(Ok(amount))) => Ok(FaucetResponse{ amount }),
-            Ok(TFLServiceResponse::Faucet(Err(err))) => Err(ErrorObject::owned(
+        match wallet::node_rpc::faucet(ua_str.clone()) {
+            Ok(amount) => Ok(FaucetResponse{ amount }),
+            Err(err) => Err(ErrorObject::owned(
                     server::error::LegacyCode::Verify.into(),
                     format!("Faucet request for \"{ua_str}\" failed: {err}"),
                     None::<()>,
             )),
-            Err(err) => {
-                // tracing::error!(?ret, "Bad tfl service return.");
-                Err(ErrorObject::owned(
-                        server::error::LegacyCode::Verify.into(),
-                        format!("Faucet request for \"{ua_str}\" failed: {err}"),
-                        None::<()>,
-                ))
-            }
-            _ => unreachable!(""),
         }
 
         // let request = zebra_state::ReadRequest::BondInfo(bond_key_bytes);
@@ -2535,156 +2502,65 @@ where
     }
 
     async fn get_wallet_ufvk(&self) -> Option<String> {
-        let res = self
-            .tfl_service
-            .clone()
-            .ready()
-            .await
-            .unwrap()
-            .call(TFLServiceRequest::WalletUfvk)
-            .await;
-        match res {
-            Ok(TFLServiceResponse::WalletUfvk(ufvk_str)) => ufvk_str,
-            _ => None
-        }
+        wallet::node_rpc::ufvk()
     }
 
     async fn wallet_staking_action(&self, staking_action: StakingActionParam) -> Result<WalletStakingActionReply> {
-        let res = self
-            .tfl_service
-            .clone()
-            .ready()
-            .await
-            .unwrap()
-            .call(TFLServiceRequest::WalletStakingAction(staking_action.0))
-            .await;
-
         // The request is not echoed back: one variant carries a finalizer key seed.
-        match res {
-            Ok(TFLServiceResponse::WalletStakingAction(Ok(res))) => Ok(res),
-            Ok(TFLServiceResponse::WalletStakingAction(Err(err))) => Err(ErrorObject::owned(
-                    server::error::LegacyCode::Verify.into(),
-                    format!("Staking action failed: {err}"),
-                    None::<()>,
-            )),
-            Err(err) => Err(ErrorObject::owned(
-                    server::error::LegacyCode::Verify.into(),
-                    format!("Staking action failed: {err}"),
-                    None::<()>,
-            )),
-            _ => unreachable!(""),
-        }
+        wallet::node_rpc::staking_action(staking_action.0).await.map_err(|err| ErrorObject::owned(
+                server::error::LegacyCode::Verify.into(),
+                format!("Staking action failed: {err}"),
+                None::<()>,
+        ))
     }
 
     async fn wallet_staking_positions(&self) -> Result<serde_json::Value> {
-        let res = self
-            .tfl_service
-            .clone()
-            .ready()
-            .await
-            .unwrap()
-            .call(TFLServiceRequest::WalletStakingPositions)
-            .await;
+        let (active, withdrawable) = wallet::node_rpc::staking_positions();
 
-        match res {
-            Ok(TFLServiceResponse::WalletStakingPositions((active, withdrawable))) => {
-                // present each (bond, latest value) pair as one flat JSON object
-                let position = |(bond, latest_zats): &(zebra_state::crosslink::ScanBond, u64)| {
-                    let mut val = serde_json::to_value(bond).expect("ScanBond serializes to an object");
-                    val.as_object_mut().unwrap().insert("latest_val".to_string(), (*latest_zats).into());
-                    val
-                };
+        // present each (bond, latest value) pair as one flat JSON object
+        let position = |(bond, latest_zats): &(zebra_state::crosslink::ScanBond, u64)| {
+            let mut val = serde_json::to_value(bond).expect("ScanBond serializes to an object");
+            val.as_object_mut().unwrap().insert("latest_val".to_string(), (*latest_zats).into());
+            val
+        };
 
-                let active_json: serde_json::Map<String, serde_json::Value> = active.iter()
-                    .map(|(finalizer, positions)| (finalizer.to_string(), positions.iter().map(position).collect()))
-                    .collect();
-                let finalizer_addresses = self.finalizer_address_map(active.keys().copied().collect()).await?;
+        let active_json: serde_json::Map<String, serde_json::Value> = active.iter()
+            .map(|(finalizer, positions)| (finalizer.to_string(), positions.iter().map(position).collect()))
+            .collect();
+        let finalizer_addresses = self.finalizer_address_map(active.keys().copied().collect()).await?;
 
-                Ok(serde_json::json!({
-                    "active": active_json,
-                    "finalizer_addresses": finalizer_addresses,
-                    "withdrawable": withdrawable.iter().map(position).collect::<Vec<_>>(),
-                }))
-            }
-            Ok(_) => unreachable!("unmatched response to a WalletStakingPositions request"),
-            Err(err) => Err(ErrorObject::owned(
-                    server::error::LegacyCode::Verify.into(),
-                    format!("Staking positions query failed: {err}"),
-                    None::<()>,
-            )),
-        }
+        Ok(serde_json::json!({
+            "active": active_json,
+            "finalizer_addresses": finalizer_addresses,
+            "withdrawable": withdrawable.iter().map(position).collect::<Vec<_>>(),
+        }))
     }
 
     async fn wallet_spendable_funds(&self) -> Result<serde_json::Value> {
-        let res = self
-            .tfl_service
-            .clone()
-            .ready()
-            .await
-            .unwrap()
-            .call(TFLServiceRequest::WalletSpendableFunds)
-            .await;
-
-        match res {
-            Ok(TFLServiceResponse::WalletSpendableFunds(Some(funds))) => {
-                Ok(serde_json::to_value(funds).expect("WalletSpendableFunds serializes"))
-            }
+        match wallet::node_rpc::spendable_funds() {
+            Some(funds) => Ok(serde_json::to_value(funds).expect("WalletSpendableFunds serializes")),
             // The wallet loop has not completed a pass yet, so no answer would be truthful.
-            Ok(TFLServiceResponse::WalletSpendableFunds(None)) => Err(ErrorObject::owned(
+            None => Err(ErrorObject::owned(
                     server::error::LegacyCode::InWarmup.into(),
                     "Wallet has not finished its first sync pass".to_string(),
-                    None::<()>,
-            )),
-            Ok(_) => unreachable!("unmatched response to a WalletSpendableFunds request"),
-            Err(err) => Err(ErrorObject::owned(
-                    server::error::LegacyCode::Verify.into(),
-                    format!("Spendable funds query failed: {err}"),
                     None::<()>,
             )),
         }
     }
 
     async fn wallet_basic_send(&self, value_zats: u64, dst_address: String) -> Result<WalletSendReply> {
-        let res = self
-            .tfl_service
-            .clone()
-            .ready()
-            .await
-            .unwrap()
-            .call(TFLServiceRequest::WalletBasicSend(value_zats, dst_address.clone()))
-            .await;
-
-        match res {
-            Ok(TFLServiceResponse::WalletBasicSend(Ok(res))) => Ok(res),
-            Ok(TFLServiceResponse::WalletBasicSend(Err(err))) => Err(ErrorObject::owned(
-                    server::error::LegacyCode::Verify.into(),
-                    format!("Send of {value_zats} zats to \"{dst_address}\" failed: {err}"),
-                    None::<()>,
-            )),
-            Ok(_) => unreachable!("unmatched response to a WalletBasicSend request"),
-            Err(err) => Err(ErrorObject::owned(
-                    server::error::LegacyCode::Verify.into(),
-                    format!("Send of {value_zats} zats to \"{dst_address}\" failed: {err}"),
-                    None::<()>,
-            )),
-        }
+        wallet::node_rpc::basic_send(value_zats, dst_address.clone()).await.map_err(|err| ErrorObject::owned(
+                server::error::LegacyCode::Verify.into(),
+                format!("Send of {value_zats} zats to \"{dst_address}\" failed: {err}"),
+                None::<()>,
+        ))
     }
 
     async fn wallet_merge_notes(&self) -> Result<String> {
-        let res = self.tfl_service.clone().ready().await.unwrap()
-            .call(TFLServiceRequest::WalletMergeNotes).await;
-        match res {
-            Ok(TFLServiceResponse::WalletMergeNotes(Ok(txid))) => Ok(txid),
-            Ok(TFLServiceResponse::WalletMergeNotes(Err(err))) => Err(ErrorObject::owned(
-                server::error::LegacyCode::Verify.into(),
-                format!("Merge notes failed: {err}"), None::<()>,
-            )),
-            Err(err) => Err(ErrorObject::owned(
-                server::error::LegacyCode::Verify.into(),
-                format!("Merge notes failed: {err}"), None::<()>,
-            )),
-            Ok(_) => unreachable!("unmatched response to a WalletMergeNotes request"),
-        }
+        wallet::node_rpc::merge_notes().await.map_err(|err| ErrorObject::owned(
+            server::error::LegacyCode::Verify.into(),
+            format!("Merge notes failed: {err}"), None::<()>,
+        ))
     }
 
     async fn get_block_header(
@@ -2868,22 +2744,11 @@ where
             Some(bft) => bft.parse().map_err(failed)?,
             None => zebra_state::BftCutoff::default(),
         };
-        let res = self
-            .tfl_service
-            .clone()
-            .ready()
-            .await
-            .map_err(|err| failed(err.to_string()))?
-            .call(TFLServiceRequest::ExportChainPrefix { max_height: max_height.map(Height), bft })
-            .await;
-        match res {
-            Ok(TFLServiceResponse::ExportChainPrefix(Ok(export))) => {
-                serde_json::to_value(export).map_err(|err| failed(err.to_string()))
-            }
-            Ok(TFLServiceResponse::ExportChainPrefix(Err(err))) => Err(failed(err)),
-            Ok(other) => Err(failed(format!("unexpected response {other:?}"))),
-            Err(err) => Err(failed(err.to_string())),
-        }
+        let Some(tooling) = &self.crosslink_tooling else {
+            return Err(failed("this node has no chain prefix export".to_string()));
+        };
+        let export = (tooling.export_chain_prefix)(max_height.map(Height), bft).await.map_err(failed)?;
+        serde_json::to_value(export).map_err(|err| failed(err.to_string()))
     }
 
     async fn get_total_issuance(&self, ufvk_strs: UfvkList, first_height: u32, last_height: u32) -> Result<Vec<ScanInfo>> {
@@ -2902,17 +2767,12 @@ where
             ufvks.push(ufvk);
         }
 
-        let res = self
-            .tfl_service
-            .clone()
-            .oneshot(TFLServiceRequest::TotalIssuanceFromKey(ufvks, Height(first_height), Height(last_height)))
-            .await;
-        if let Ok(TFLServiceResponse::TotalIssuanceFromKey(res)) = res {
-            res.map_error(server::error::LegacyCode::InvalidAddressOrKey)
-        } else {
-            tracing::error!(?res, "Bad tfl service return.");
-            Err("invalid call").map_error(server::error::LegacyCode::InvalidParameter)
-        }
+        let Some(tooling) = &self.crosslink_tooling else {
+            return Err("this node has no issuance scan").map_error(server::error::LegacyCode::InvalidParameter);
+        };
+        (tooling.total_issuance_from_key)(ufvks, Height(first_height), Height(last_height))
+            .await
+            .map_error(server::error::LegacyCode::InvalidAddressOrKey)
     }
 
     async fn get_raw_mempool(&self, verbose: Option<bool>) -> Result<GetRawMempoolResponse> {

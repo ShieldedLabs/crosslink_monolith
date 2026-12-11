@@ -693,13 +693,13 @@ pub fn boot(app_cell: &'static ZebradAppCell) -> ! {
     // free its already-freed TLS data again. Keep DB work off final-exit main.
     let run_command = move || ZebradApp::run_command(app_cell, args);
     if is_start {
-        zebra_crosslink::viz2::run_node(headless, run_command);
+        crate::crosslink::viz2::run_node(headless, run_command);
     } else {
         std::thread::spawn(run_command).join().expect("command thread panicked");
     }
 
     let shutdown = if COMMAND_FAILED.load(std::sync::atomic::Ordering::SeqCst)
-        || zebra_crosslink::chain_prefix::CHAIN_IMPORT_FAILED.load(std::sync::atomic::Ordering::SeqCst)
+        || crate::crosslink::chain_prefix::CHAIN_IMPORT_FAILED.load(std::sync::atomic::Ordering::SeqCst)
     {
         Shutdown::Forced
     } else {

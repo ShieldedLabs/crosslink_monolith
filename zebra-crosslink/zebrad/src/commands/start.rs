@@ -343,7 +343,7 @@ impl StartCmd {
         let config = APPLICATION.config();
         // Keep the GUI wallet on this runtime as well: an independent wallet
         // must not keep calling services on a runtime already being torn down.
-        let gui = zebra_crosslink::viz2::gui_wallet_state();
+        let gui = crate::crosslink::viz2::gui_wallet_state();
         if let Some(gui) = gui.as_ref() {
             if crate::seed::is_new(&config)? {
                 tokio::select! {
@@ -358,14 +358,15 @@ impl StartCmd {
         let global_seed = seed.bytes;
         *wallet::GLOBAL_SEED.lock().unwrap() = Some(global_seed);
         let wallet_task_handle = if let Some(wallet_state) = gui {
-            Some(tokio::spawn(zebra_crosslink::wallet::wallet_main(wallet_state)))
+            Some(tokio::spawn(wallet::wallet_main(wallet_state)))
         } else if !config.crosslink.disable_the_headless_wallet {
             let wallet_state = Arc::new(std::sync::Mutex::new(wallet::WalletState::new()));
-            Some(tokio::spawn(zebra_crosslink::wallet::wallet_main(wallet_state)))
+            Some(tokio::spawn(wallet::wallet_main(wallet_state)))
         } else {
             None
         };
-        *zebra_crosslink::wallet::GUI_ENABLE_MINE.lock().unwrap() = config.mining.internal_miner;
+        wallet::node_rpc::RUNS_A_WALLET_LOOP.store(wallet_task_handle.is_some(), std::sync::atomic::Ordering::SeqCst);
+        *wallet::GUI_ENABLE_MINE.lock().unwrap() = config.mining.internal_miner;
 
         let is_regtest = config.network.network.is_regtest();
 
@@ -630,29 +631,28 @@ impl StartCmd {
         let block_from_template = Arc::new(std::sync::OnceLock::new());
         let rpc_call = Arc::new(std::sync::OnceLock::new());
         // Where the `export_chain_prefix` RPC writes, beside the state it exports.
-        *zebra_crosslink::chain_prefix::CHAIN_PREFIX_DIR.lock().unwrap() =
+        *crate::crosslink::chain_prefix::CHAIN_PREFIX_DIR.lock().unwrap() =
             Some(config.state.cache_dir.join("chain_prefixes"));
 
-        info!("spawning tfl service task");
-        let (tfl_handle, tfl_service_task_handle) = {
+        let crosslink_node = {
             let state = state.clone();
             let read_only_state_service = read_only_state_service.clone();
-            zebra_crosslink::service::spawn_new_tfl_service(
-                Arc::new(move |req| {
-                    let state = state.clone();
-                    Box::pin(async move { state.clone().ready().await?.call(req).await })
-                }),
-                Arc::new(move |req| {
-                    let read_only_state_service = read_only_state_service.clone();
-                    Box::pin(async move { read_only_state_service.clone().ready().await?.call(req).await })
-                }),
-                Arc::new(move |req| {
-                    let mempool = mempool2.clone();
-                    Box::pin(async move { mempool.clone().ready().await?.call(req).await })
-                }),
-                {
-                    let network = config.network.network.clone();
-                    Arc::new(move |sender: std::net::SocketAddr, wire: Vec<u8>| {
+            let network = config.network.network.clone();
+            crate::crosslink::node::NodeHandle {
+                call: crate::crosslink::node::NodeCalls {
+                    state: Arc::new(move |req| {
+                        let state = state.clone();
+                        Box::pin(async move { state.clone().ready().await?.call(req).await })
+                    }),
+                    read_state: Arc::new(move |req| {
+                        let read_only_state_service = read_only_state_service.clone();
+                        Box::pin(async move { read_only_state_service.clone().ready().await?.call(req).await })
+                    }),
+                    mempool: Arc::new(move |req| {
+                        let mempool = mempool2.clone();
+                        Box::pin(async move { mempool.clone().ready().await?.call(req).await })
+                    }),
+                    inbound_wire: Arc::new(move |sender: std::net::SocketAddr, wire: Vec<u8>| {
                         let inbound = inbound_for_crosslink.clone();
                         let network = network.clone();
                         Box::pin(async move {
@@ -664,17 +664,16 @@ impl StartCmd {
                             inbound.oneshot(request).await?;
                             Ok(())
                         })
-                    })
+                    }),
+                    block_from_template: block_from_template.clone(),
+                    rpc_call: rpc_call.clone(),
                 },
-                block_from_template.clone(),
-                rpc_call.clone(),
-                config.crosslink.clone(),
-                config.network.network.crosslink_parameters(),
-                config.network.network.clone(),
-            )
+                config: config.crosslink.clone(),
+                params: config.network.network.crosslink_parameters(),
+                network: config.network.network.clone(),
+            }
         };
-        let tfl_service = BoxService::new(tfl_handle);
-        let tfl_service = ServiceBuilder::new().buffer(1).service(tfl_service);
+        crate::crosslink::start(crosslink_node.clone());
 
         // Retain the sole writer's handle: shutdown must wait for its current
         // commit to finish before releasing state or shutting down the runtime.
@@ -748,7 +747,6 @@ impl StartCmd {
             build_version(),
             user_agent(),
             mempool.clone(),
-            tfl_service.clone(),
             state.clone(),
             read_only_state_service.clone(),
             block_verifier_router.clone(),
@@ -762,7 +760,21 @@ impl StartCmd {
             .with_pow_peers(zebra_state::new_network::POW_PEERS.subscribe())
             .with_end_of_support_height(sync::end_of_support::end_of_support_height(
                 &config.network.network,
-            ));
+            ))
+            .with_crosslink_tooling({
+                let export_node = crosslink_node.clone();
+                let issuance_node = crosslink_node.clone();
+                zebra_rpc::methods::CrosslinkTooling {
+                    export_chain_prefix: Arc::new(move |max_height, cutoff| {
+                        let node = export_node.clone();
+                        Box::pin(async move { crate::crosslink::chain_prefix::export_from_node(&node, max_height, cutoff).await })
+                    }),
+                    total_issuance_from_key: Arc::new(move |ufvks, first_height, last_height| {
+                        let node = issuance_node.clone();
+                        Box::pin(async move { crate::crosslink::total_issuance_from_key(&node, ufvks, first_height, last_height).await })
+                    }),
+                }
+            });
 
         // The internal miner's template-to-block step, without the solver: PoW is disabled on
         // every network the test harness runs.
@@ -1004,7 +1016,7 @@ impl StartCmd {
         // With the window up the miner always runs, and the GUI's mining toggle
         // (`GUI_ENABLE_MINE`) decides whether it does anything.
         #[cfg(feature = "internal-miner")]
-        let miner_task_handle = if zebra_crosslink::gui_active()
+        let miner_task_handle = if crate::crosslink::gui_active()
             || config.mining.is_internal_miner_enabled()
         {
             info!("spawning Zcash miner");
@@ -1037,7 +1049,6 @@ impl StartCmd {
         pin!(mempool_crawler_task_handle);
         pin!(mempool_queue_checker_task_handle);
         pin!(tx_gossip_task_handle);
-        pin!(tfl_service_task_handle);
         pin!(progress_task_handle);
         pin!(end_of_support_task_handle);
         pin!(miner_task_handle);
@@ -1064,14 +1075,13 @@ impl StartCmd {
                 rt: tokio::runtime::Handle::current(),
                 read_state: read_only_state_service.clone(),
                 mempool: mempool.clone(),
-                tfl: tfl_service.clone(),
                 tip: latest_chain_tip.clone(),
                 mempool_events: mempool_transaction_subscriber.clone(),
                 network: config.network.network.clone(),
             };
             let thread = crate::lightwalletd::lightwalletd_spawn(lwd_ctx, listen);
-            *zebra_crosslink::wallet::wallet_main_lightwalletd_port.lock().unwrap() = lwd_port;
-            *zebra_crosslink::wallet::wallet_main_lightwalletd_ready_port.lock().unwrap() = lwd_ready_port;
+            *wallet::wallet_main_lightwalletd_port.lock().unwrap() = lwd_port;
+            *wallet::wallet_main_lightwalletd_ready_port.lock().unwrap() = lwd_ready_port;
             thread
         };
 
@@ -1130,11 +1140,6 @@ impl StartCmd {
                 tx_gossip_result = &mut tx_gossip_task_handle => tx_gossip_result
                     .expect("unexpected panic in the transaction gossip task")
                     .map(|_| info!("transaction gossip task exited"))
-                    .map_err(|e| eyre!(e)),
-
-                tfl_service_result = &mut tfl_service_task_handle => tfl_service_result
-                    .expect("unexpected panic in the tfl service task")
-                    .map(|_| info!("tfl service task exited"))
                     .map_err(|e| eyre!(e)),
 
                 // The progress task runs forever, unless it panics.
@@ -1216,11 +1221,7 @@ impl StartCmd {
         mempool_crawler_task_handle.abort();
         mempool_queue_checker_task_handle.abort();
         tx_gossip_task_handle.abort();
-        tfl_service_task_handle.abort();
-        if !tfl_service_task_handle.is_finished() {
-            let _ = tfl_service_task_handle.await;
-        }
-        zebra_crosslink::viz2::finish_service().await;
+        crate::crosslink::viz2::finish_service().await;
         progress_task_handle.abort();
         end_of_support_task_handle.abort();
         miner_task_handle.abort();

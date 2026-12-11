@@ -32,16 +32,11 @@ use zebra_chain::transparent;
 
 use zebra_node_services::mempool;
 use zebra_node_services::mempool::{MempoolChange, MempoolChangeKind, MempoolTxSubscriber};
-use zebra_state::crosslink::{TFLServiceError, TFLServiceRequest, TFLServiceResponse};
 use zebra_state::{HashOrHeight, LatestChainTip, ReadRequest, ReadResponse, ReadStateService};
 
 type BoxError = Box<dyn std::error::Error + Send + Sync>;
 type MempoolSvc =
     tower::buffer::Buffer<BoxService<mempool::Request, mempool::Response, BoxError>, mempool::Request>;
-type TflSvc = tower::buffer::Buffer<
-    BoxService<TFLServiceRequest, TFLServiceResponse, TFLServiceError>,
-    TFLServiceRequest,
->;
 
 /// Everything the handlers need. All handles are cheap clones.
 #[derive(Clone)]
@@ -50,7 +45,6 @@ pub struct Ctx {
     pub rt: tokio::runtime::Handle,
     pub read_state: ReadStateService,
     pub mempool: MempoolSvc,
-    pub tfl: TflSvc,
     pub tip: LatestChainTip,
     pub mempool_events: MempoolTxSubscriber,
     pub network: Network,
@@ -1238,22 +1232,10 @@ fn spawn_server(
                                             Method::RequestFaucetDonation => {
                                                 // request_faucet_donation
                                                 let req: FaucetRequest = dec(one_msg(&body)?)?;
-                                                let c = ctx.clone();
                                                 s.work = Work::Pending(ctx.rt.spawn(async move {
-                                                    match c
-                                                        .tfl
-                                                        .clone()
-                                                        .oneshot(TFLServiceRequest::Faucet(req.address))
-                                                        .await
-                                                        .map_err(internal)?
-                                                    {
-                                                        TFLServiceResponse::Faucet(Ok(amount)) => {
-                                                            Ok(Work::Items([enc(&FaucetResponse { amount })].into()))
-                                                        }
-                                                        TFLServiceResponse::Faucet(Err(msg)) => {
-                                                            Err((GRPC_INTERNAL, msg))
-                                                        }
-                                                        _ => Err((GRPC_INTERNAL, "unexpected TFL response".into())),
+                                                    match wallet::node_rpc::faucet(req.address) {
+                                                        Ok(amount) => Ok(Work::Items([enc(&FaucetResponse { amount })].into())),
+                                                        Err(msg) => Err((GRPC_INTERNAL, msg)),
                                                     }
                                                 }));
                                             }
@@ -2365,20 +2347,11 @@ mod tests {
             })),
             8,
         );
-        let tfl: TflSvc = tower::buffer::Buffer::new(
-            BoxService::new(tower::service_fn(|request: TFLServiceRequest| async move {
-                match request {
-                    TFLServiceRequest::Faucet(_) => Ok(TFLServiceResponse::Faucet(Ok(42))),
-                    _ => Err(TFLServiceError::NotImplemented),
-                }
-            })),
-            8,
-        );
+        *wallet::FAUCET_REQUEST.lock().unwrap() = Some(wallet::FaucetRequestClosure(std::sync::Arc::new(|_| Ok(42))));
         let ctx = Ctx {
             rt: tokio::runtime::Handle::current(),
             read_state,
             mempool,
-            tfl,
             tip,
             mempool_events: MempoolTxSubscriber::new(tokio::sync::broadcast::channel(8).0),
             network,

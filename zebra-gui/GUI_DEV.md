@@ -380,7 +380,7 @@ Say these are unchecked unless a person looked, or you ran a real window and say
 
 - The pointer's shape on screen, the window title and icon, the clipboard, sound.
 - macOS and Linux. The scripted run is the same code on each, but only Windows has run it.
-- The GUI inside zebrad. `zebra-crosslink/zebra-crosslink/src/viz2.rs` feeds it real blocks;
+- The GUI inside zebrad. `zebra-crosslink/zebrad/src/crosslink/viz2.rs` feeds it real blocks;
   after changing a type or function that file uses, also run `pheck.bat zebra-crosslink Release`.
 - Whether it feels right: animation speed, timing, the look of a design.
 

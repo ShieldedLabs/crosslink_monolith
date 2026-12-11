@@ -18,9 +18,7 @@ served by the node, and what a client of it may ask for.
   statement as **Book**, **Zebra Crosslink**, or **current tree**. Zebra Crosslink statements
   are requirements, Book statements are requirements wherever FINALITY.md does not record a
   Zebra Crosslink departure, and current-tree statements describe code that changes.
-- Nothing new is written in `zebra-crosslink/zebra-crosslink`. Work that would land there lands
-  in `zebra-state` instead, even where the crate's existing structure would take it
-  (FINALITY.md §7.1). That a change fits the TFL service's main loop is an argument against it.
+- Finality work lands in `zebra-state`, never in `zebrad::crosslink` (FINALITY.md §7.1).
 - `σ` and the staking reward and payout code belong to other work. Nothing here changes
   `bc_confirmation_depth_sigma`, `pos_subsidy`, `update_bonds_with_pos_issuance`,
   `fixup_aggregated_stakes`, or the wallet reward projection.
@@ -72,6 +70,13 @@ To decide: whether FINALITY.md §7.1 states the requirement in that form. If it 
 in Part 1 are written against it rather than against the sync loop.
 
 ## Part 1: What moves
+
+Done in part (#162): the crate and the TFL service are gone. The wallet, faucet and staking
+arms call `wallet::node_rpc`; `config::Config`, `viz2.rs`, `test_format.rs`, `chain_prefix.rs`
+and the issuance scan sit in the module `zebrad::crosslink`, and zebra-rpc reaches the export
+and the scan through functions `zebrad start` passes it. Still open from the list below: the
+feed's move out of zebrad to the `Indexer` surface, the message types' shared crate, and the
+`test_format.rs` split; these belong to the GUI separation (#520).
 
 - `viz2.rs` moves to the node side, not into `zebra-gui`. It is the answering half of a protocol
   that already exists: `zebra-gui/src/viz_gui.rs` defines `RequestToZebra` and `ResponseFromZebra`

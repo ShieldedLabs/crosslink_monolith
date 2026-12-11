@@ -90,7 +90,7 @@ impl ExportChainCmd {
             zebra_state::init(state_config, network, max_checkpoint_height, 0).await;
 
         let prefix = read_state.chain_prefix(self.height.map(Height))?;
-        zebra_crosslink::chain_prefix::write_prefix_file(
+        crate::crosslink::chain_prefix::write_prefix_file(
             &network.crosslink_parameters(),
             &prefix,
             self.bft,

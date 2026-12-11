@@ -149,8 +149,8 @@ impl Runnable for ImportChainCmd {
         }
         tracing::info!("import-chain: building a new state at {}", target.display());
 
-        *zebra_crosslink::chain_prefix::CHAIN_IMPORT.lock().unwrap() =
-            Some(zebra_crosslink::chain_prefix::ChainImport {
+        *crate::crosslink::chain_prefix::CHAIN_IMPORT.lock().unwrap() =
+            Some(crate::crosslink::chain_prefix::ChainImport {
                 path: self.input.clone(),
                 trusted: self.trusted,
                 height: self.height,

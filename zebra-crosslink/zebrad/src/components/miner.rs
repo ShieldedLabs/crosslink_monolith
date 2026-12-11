@@ -69,7 +69,6 @@ pub const BLOCK_MINING_WAIT_TIME: Duration = Duration::from_secs(3);
 /// See [`run_mining_solver()`] for more details.
 pub fn spawn_init<
     Mempool,
-    TFLService,
     State,
     ReadState,
     Tip,
@@ -81,7 +80,6 @@ pub fn spawn_init<
     mining_config: &MiningConfig,
     rpc: RpcImpl<
         Mempool,
-        TFLService,
         State,
         ReadState,
         Tip,
@@ -101,15 +99,6 @@ where
         + Sync
         + 'static,
     Mempool::Future: Send,
-    TFLService: Service<
-            zebra_state::crosslink::TFLServiceRequest,
-            Response = zebra_state::crosslink::TFLServiceResponse,
-            Error = zebra_state::BoxError,
-        > + Clone
-        + Send
-        + Sync
-        + 'static,
-    TFLService::Future: Send,
     State: Service<
             zebra_state::Request,
             Response = zebra_state::Response,
@@ -150,7 +139,6 @@ where
 /// See [`run_mining_solver()`] for more details.
 pub async fn init<
     Mempool,
-    TFLService,
     State,
     ReadState,
     Tip,
@@ -162,7 +150,6 @@ pub async fn init<
     mining_config: MiningConfig,
     rpc: RpcImpl<
         Mempool,
-        TFLService,
         State,
         ReadState,
         Tip,
@@ -181,15 +168,6 @@ where
         + Sync
         + 'static,
     Mempool::Future: Send,
-    TFLService: Service<
-            zebra_state::crosslink::TFLServiceRequest,
-            Response = zebra_state::crosslink::TFLServiceResponse,
-            Error = zebra_state::BoxError,
-        > + Clone
-        + Send
-        + Sync
-        + 'static,
-    TFLService::Future: Send,
     State: Service<
             zebra_state::Request,
             Response = zebra_state::Response,
@@ -310,7 +288,6 @@ where
 //#[instrument(skip(rpc, template_sender))]
 pub async fn generate_block_templates<
     Mempool,
-    TFLService,
     State,
     ReadState,
     Tip,
@@ -321,7 +298,6 @@ pub async fn generate_block_templates<
     _network: Network,
     rpc: RpcImpl<
         Mempool,
-        TFLService,
         State,
         ReadState,
         Tip,
@@ -341,15 +317,6 @@ where
         + Sync
         + 'static,
     Mempool::Future: Send,
-    TFLService: Service<
-            zebra_state::crosslink::TFLServiceRequest,
-            Response = zebra_state::crosslink::TFLServiceResponse,
-            Error = zebra_state::BoxError,
-        > + Clone
-        + Send
-        + Sync
-        + 'static,
-    TFLService::Future: Send,
     State: Service<
             zebra_state::Request,
             Response = zebra_state::Response,
@@ -387,7 +354,7 @@ where
 
     // Shut down the task when all the template receivers are dropped, or Zebra shuts down.
     while !template_sender.is_closed() && !is_shutting_down() {
-        if let Ok(is_mining) = zebra_crosslink::wallet::GUI_ENABLE_MINE.try_lock() {
+        if let Ok(is_mining) = wallet::GUI_ENABLE_MINE.try_lock() {
             cached_is_mining = *is_mining;
         }
         if !cached_is_mining {
@@ -487,7 +454,6 @@ where
 #[instrument(skip(template_receiver, rpc))]
 pub async fn run_mining_solver<
     Mempool,
-    TFLService,
     State,
     ReadState,
     Tip,
@@ -501,7 +467,6 @@ pub async fn run_mining_solver<
     mut template_receiver: WatchReceiver<Option<Arc<Block>>>,
     rpc: RpcImpl<
         Mempool,
-        TFLService,
         State,
         ReadState,
         Tip,
@@ -520,15 +485,6 @@ where
         + Sync
         + 'static,
     Mempool::Future: Send,
-    TFLService: Service<
-            zebra_state::crosslink::TFLServiceRequest,
-            Response = zebra_state::crosslink::TFLServiceResponse,
-            Error = zebra_state::BoxError,
-        > + Clone
-        + Send
-        + Sync
-        + 'static,
-    TFLService::Future: Send,
     State: Service<
             zebra_state::Request,
             Response = zebra_state::Response,

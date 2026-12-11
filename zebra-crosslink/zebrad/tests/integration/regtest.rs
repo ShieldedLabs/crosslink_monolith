@@ -497,7 +497,6 @@ async fn nu6_funding_streams_and_coinbase_balance() -> Result<()> {
 
     let (_tx, rx) = tokio::sync::watch::channel(None);
 
-    let tfl_service: MockService<_, _, _, BoxError> = MockService::build().for_unit_tests();
 
     let (rpc, _) = RpcImpl::new(
         network.clone(),
@@ -862,7 +861,6 @@ async fn nu6_3_block_template_proposal() -> Result<()> {
 
     let (_tx, rx) = tokio::sync::watch::channel(None);
 
-    let tfl_service: MockService<_, _, _, BoxError> = MockService::build().for_unit_tests();
 
     let (rpc, _) = RpcImpl::new(
         network.clone(),

@@ -58,7 +58,6 @@ async fn rpc_getinfo() {
     let mut mempool: MockService<_, _, _, BoxError> = MockService::build().for_unit_tests();
     let state: MockService<_, _, _, BoxError> = MockService::build().for_unit_tests();
     let mut read_state: MockService<_, _, _, BoxError> = MockService::build().for_unit_tests();
-    let tfl_service: MockService<_, _, _, BoxError> = MockService::build().for_unit_tests();
 
     // A nonempty legacy book must not leak into STP reporting, including when STP is empty.
     let mut address_book = MockAddressBookPeers::default();
@@ -72,7 +71,6 @@ async fn rpc_getinfo() {
         "0.0.1",
         "RPC test",
         Buffer::new(mempool.clone(), 1),
-        Buffer::new(tfl_service.clone(), 1),
         Buffer::new(state.clone(), 1),
         Buffer::new(read_state.clone(), 1),
         MockService::build().for_unit_tests(),
@@ -157,7 +155,6 @@ async fn rpc_getdeprecationinfo() {
     let _init_guard = zebra_test::init();
 
     let mempool: MockService<_, _, _, BoxError> = MockService::build().for_unit_tests();
-    let tfl_service: MockService<_, _, _, BoxError> = MockService::build().for_unit_tests();
     let state: MockService<_, _, _, BoxError> = MockService::build().for_unit_tests();
     let read_state: MockService<_, _, _, BoxError> = MockService::build().for_unit_tests();
 
@@ -169,7 +166,6 @@ async fn rpc_getdeprecationinfo() {
         "0.0.1",
         "RPC test",
         Buffer::new(mempool.clone(), 1),
-        Buffer::new(tfl_service.clone(), 1),
         Buffer::new(state.clone(), 1),
         Buffer::new(read_state.clone(), 1),
         MockService::build().for_unit_tests(),
@@ -211,7 +207,6 @@ async fn rpc_getdeprecationinfo_estimates_time_from_tip_with_safety_margin() {
     let _init_guard = zebra_test::init();
 
     let mempool: MockService<_, _, _, BoxError> = MockService::build().for_unit_tests();
-    let tfl_service: MockService<_, _, _, BoxError> = MockService::build().for_unit_tests();
     let state: MockService<_, _, _, BoxError> = MockService::build().for_unit_tests();
     let read_state: MockService<_, _, _, BoxError> = MockService::build().for_unit_tests();
 
@@ -227,7 +222,6 @@ async fn rpc_getdeprecationinfo_estimates_time_from_tip_with_safety_margin() {
         "0.0.1",
         "RPC test",
         Buffer::new(mempool.clone(), 1),
-        Buffer::new(tfl_service.clone(), 1),
         Buffer::new(state.clone(), 1),
         Buffer::new(read_state.clone(), 1),
         MockService::build().for_unit_tests(),
@@ -269,7 +263,6 @@ async fn rpc_getdeprecationinfo_omits_end_of_service_on_regtest() {
     let _init_guard = zebra_test::init();
 
     let mempool: MockService<_, _, _, BoxError> = MockService::build().for_unit_tests();
-    let tfl_service: MockService<_, _, _, BoxError> = MockService::build().for_unit_tests();
     let state: MockService<_, _, _, BoxError> = MockService::build().for_unit_tests();
     let read_state: MockService<_, _, _, BoxError> = MockService::build().for_unit_tests();
 
@@ -281,7 +274,6 @@ async fn rpc_getdeprecationinfo_omits_end_of_service_on_regtest() {
         "0.0.1",
         "RPC test",
         Buffer::new(mempool.clone(), 1),
-        Buffer::new(tfl_service.clone(), 1),
         Buffer::new(state.clone(), 1),
         Buffer::new(read_state.clone(), 1),
         MockService::build().for_unit_tests(),
@@ -307,7 +299,6 @@ async fn rpc_getdeprecationinfo_estimated_time_is_never_negative() {
     let _init_guard = zebra_test::init();
 
     let mempool: MockService<_, _, _, BoxError> = MockService::build().for_unit_tests();
-    let tfl_service: MockService<_, _, _, BoxError> = MockService::build().for_unit_tests();
     let state: MockService<_, _, _, BoxError> = MockService::build().for_unit_tests();
     let read_state: MockService<_, _, _, BoxError> = MockService::build().for_unit_tests();
 
@@ -323,7 +314,6 @@ async fn rpc_getdeprecationinfo_estimated_time_is_never_negative() {
         "0.0.1",
         "RPC test",
         Buffer::new(mempool.clone(), 1),
-        Buffer::new(tfl_service.clone(), 1),
         Buffer::new(state.clone(), 1),
         Buffer::new(read_state.clone(), 1),
         MockService::build().for_unit_tests(),
@@ -434,7 +424,6 @@ async fn rpc_getblock() {
         .collect();
 
     let mut mempool: MockService<_, _, _, BoxError> = MockService::build().for_unit_tests();
-    let tfl_service: MockService<_, _, _, BoxError> = MockService::build().for_unit_tests();
     // Create a populated state service
     let (state, read_state, tip, _) = zebra_state::populated_state(blocks.clone(), &Mainnet).await;
 
@@ -447,7 +436,6 @@ async fn rpc_getblock() {
         "0.0.1",
         "RPC test",
         Buffer::new(mempool.clone(), 1),
-        Buffer::new(tfl_service.clone(), 1),
         Buffer::new(state.clone(), 1),
         Buffer::new(read_state.clone(), 1),
         MockService::build().for_unit_tests(),
@@ -962,7 +950,6 @@ async fn rpc_getblock_parse_error() {
     let _init_guard = zebra_test::init();
 
     let mut mempool: MockService<_, _, _, BoxError> = MockService::build().for_unit_tests();
-    let tfl_service: MockService<_, _, _, BoxError> = MockService::build().for_unit_tests();
     let state: MockService<_, _, _, BoxError> = MockService::build().for_unit_tests();
     let mut read_state: MockService<_, _, _, BoxError> = MockService::build().for_unit_tests();
 
@@ -975,7 +962,6 @@ async fn rpc_getblock_parse_error() {
         "0.0.1",
         "RPC test",
         Buffer::new(mempool.clone(), 1),
-        Buffer::new(tfl_service.clone(), 1),
         Buffer::new(state.clone(), 1),
         Buffer::new(read_state.clone(), 1),
         MockService::build().for_unit_tests(),
@@ -1017,7 +1003,6 @@ async fn rpc_getblock_missing_error() {
     let mut mempool: MockService<_, _, _, BoxError> = MockService::build().for_unit_tests();
     let state: MockService<zebra_state::Request, zebra_state::Response, _, BoxError> =
         MockService::build().for_unit_tests();
-    let tfl_service: MockService<_, _, _, BoxError> = MockService::build().for_unit_tests();
     let mut read_state: MockService<_, _, _, BoxError> = MockService::build().for_unit_tests();
 
     let (_tx, rx) = tokio::sync::watch::channel(None);
@@ -1028,7 +1013,6 @@ async fn rpc_getblock_missing_error() {
         "0.0.1",
         "RPC test",
         Buffer::new(mempool.clone(), 1),
-        Buffer::new(tfl_service.clone(), 1),
         Buffer::new(state.clone(), 1),
         Buffer::new(read_state.clone(), 1),
         MockService::build().for_unit_tests(),
@@ -1098,7 +1082,6 @@ async fn rpc_getblock_side_chain_verbosity2_does_not_panic() {
     let previous_block_hash = block.header.previous_block_hash;
 
     let mempool: MockService<_, _, _, BoxError> = MockService::build().for_unit_tests();
-    let tfl_service: MockService<_, _, _, BoxError> = MockService::build().for_unit_tests();
     let state: MockService<_, _, _, BoxError> = MockService::build().for_unit_tests();
     let mut read_state: MockService<_, _, _, BoxError> = MockService::build()
         .with_max_request_delay(std::time::Duration::from_secs(5))
@@ -1112,7 +1095,6 @@ async fn rpc_getblock_side_chain_verbosity2_does_not_panic() {
         "0.0.1",
         "RPC test",
         Buffer::new(mempool.clone(), 1),
-        Buffer::new(tfl_service.clone(), 1),
         Buffer::new(state.clone(), 1),
         Buffer::new(read_state.clone(), 1),
         MockService::build().for_unit_tests(),
@@ -1204,7 +1186,6 @@ async fn rpc_getblockheader() {
         .collect();
 
     let mut mempool: MockService<_, _, _, BoxError> = MockService::build().for_unit_tests();
-    let tfl_service: MockService<_, _, _, BoxError> = MockService::build().for_unit_tests();
     let (_, _read_state, _tip, _) = zebra_state::populated_state(blocks.clone(), &Mainnet).await;
     let (state, read_state, tip, _) = zebra_state::populated_state(blocks.clone(), &Mainnet).await;
 
@@ -1217,7 +1198,6 @@ async fn rpc_getblockheader() {
         "0.0.1",
         "RPC test",
         Buffer::new(mempool.clone(), 1),
-        Buffer::new(tfl_service.clone(), 1),
         Buffer::new(state.clone(), 1),
         Buffer::new(read_state.clone(), 1),
         MockService::build().for_unit_tests(),
@@ -1339,7 +1319,6 @@ async fn rpc_getbestblockhash() {
 
     // Get a mempool handle
     let mut mempool: MockService<_, _, _, BoxError> = MockService::build().for_unit_tests();
-    let tfl_service: MockService<_, _, _, BoxError> = MockService::build().for_unit_tests();
     // Create a populated state service, the tip will be in `NUMBER_OF_BLOCKS`.
     let (state, read_state, tip, _) = zebra_state::populated_state(blocks.clone(), &Mainnet).await;
 
@@ -1352,7 +1331,6 @@ async fn rpc_getbestblockhash() {
         "0.0.1",
         "RPC test",
         Buffer::new(mempool.clone(), 1),
-        Buffer::new(tfl_service.clone(), 1),
         Buffer::new(state.clone(), 1),
         Buffer::new(read_state.clone(), 1),
         MockService::build().for_unit_tests(),
@@ -1390,7 +1368,6 @@ async fn rpc_getrawtransaction() {
         .collect();
 
     let mut mempool: MockService<_, _, _, BoxError> = MockService::build().for_unit_tests();
-    let tfl_service: MockService<_, _, _, BoxError> = MockService::build().for_unit_tests();
     let (state, read_state, _, _) = zebra_state::populated_state(blocks.clone(), &Mainnet).await;
 
     let (tip, tip_sender) = MockChainTip::new();
@@ -1405,7 +1382,6 @@ async fn rpc_getrawtransaction() {
         "0.0.1",
         "RPC test",
         Buffer::new(mempool.clone(), 1),
-        Buffer::new(tfl_service.clone(), 1),
         Buffer::new(state.clone(), 1),
         Buffer::new(read_state.clone(), 1),
         MockService::build().for_unit_tests(),
@@ -1575,7 +1551,6 @@ async fn rpc_getaddresstxids_invalid_arguments() {
     let _init_guard = zebra_test::init();
 
     let mut mempool: MockService<_, _, _, BoxError> = MockService::build().for_unit_tests();
-    let tfl_service: MockService<_, _, _, BoxError> = MockService::build().for_unit_tests();
 
     // Create a continuous chain of mainnet blocks from genesis
     let blocks: Vec<Arc<Block>> = zebra_test::vectors::CONTINUOUS_MAINNET_BLOCKS
@@ -1594,7 +1569,6 @@ async fn rpc_getaddresstxids_invalid_arguments() {
         "0.0.1",
         "RPC test",
         Buffer::new(mempool.clone(), 1),
-        Buffer::new(tfl_service.clone(), 1),
         Buffer::new(state.clone(), 1),
         Buffer::new(read_state.clone(), 1),
         MockService::build().for_unit_tests(),
@@ -1776,7 +1750,6 @@ async fn rpc_getaddresstxids_response_with(
     expected_response_len: usize,
 ) {
     let mut mempool: MockService<_, _, _, BoxError> = MockService::build().for_unit_tests();
-    let tfl_service: MockService<_, _, _, BoxError> = MockService::build().for_unit_tests();
     let state: MockService<_, _, _, BoxError> = MockService::build().for_unit_tests();
 
     let (_tx, rx) = tokio::sync::watch::channel(None);
@@ -1787,7 +1760,6 @@ async fn rpc_getaddresstxids_response_with(
         "0.0.1",
         "RPC test",
         Buffer::new(mempool.clone(), 1),
-        Buffer::new(tfl_service.clone(), 1),
         state,
         Buffer::new(read_state.clone(), 1),
         MockService::build().for_unit_tests(),
@@ -1853,7 +1825,6 @@ async fn getaddresstxids_single_equals_object_full_range() {
 
     let mut mempool: MockService<_, _, _, BoxError> = MockService::build().for_unit_tests();
     let state: MockService<_, _, _, BoxError> = MockService::build().for_unit_tests();
-    let tfl_service: MockService<_, _, _, BoxError> = MockService::build().for_unit_tests();
 
     let (_tx, rx) = tokio::sync::watch::channel(None);
 
@@ -1864,7 +1835,6 @@ async fn getaddresstxids_single_equals_object_full_range() {
         "0.0.1",
         "RPC test",
         Buffer::new(mempool.clone(), 1),
-        Buffer::new(tfl_service.clone(), 1),
         Buffer::new(state, 1),
         Buffer::new(read_state.clone(), 1),
         MockService::build().for_unit_tests(),
@@ -1909,7 +1879,6 @@ async fn rpc_getaddressutxos_invalid_arguments() {
     let mut mempool: MockService<_, _, _, BoxError> = MockService::build().for_unit_tests();
     let state: MockService<_, _, _, BoxError> = MockService::build().for_unit_tests();
     let mut read_state: MockService<_, _, _, BoxError> = MockService::build().for_unit_tests();
-    let tfl_service: MockService<_, _, _, BoxError> = MockService::build().for_unit_tests();
 
     let (_tx, rx) = tokio::sync::watch::channel(None);
     let (rpc, _) = RpcImpl::new(
@@ -1919,7 +1888,6 @@ async fn rpc_getaddressutxos_invalid_arguments() {
         "0.0.1",
         "RPC test",
         Buffer::new(mempool.clone(), 1),
-        Buffer::new(tfl_service.clone(), 1),
         Buffer::new(state, 1),
         Buffer::new(read_state.clone(), 1),
         MockService::build().for_unit_tests(),
@@ -1968,7 +1936,6 @@ async fn rpc_getaddressutxos_response() {
         .unwrap();
 
     let mut mempool: MockService<_, _, _, BoxError> = MockService::build().for_unit_tests();
-    let tfl_service: MockService<_, _, _, BoxError> = MockService::build().for_unit_tests();
     // Create a populated state service
     let (state, read_state, tip, _) = zebra_state::populated_state(blocks.clone(), &Mainnet).await;
 
@@ -1980,7 +1947,6 @@ async fn rpc_getaddressutxos_response() {
         "0.0.1",
         "RPC test",
         Buffer::new(mempool.clone(), 1),
-        Buffer::new(tfl_service.clone(), 1),
         state.clone(),
         Buffer::new(read_state.clone(), 1),
         MockService::build().for_unit_tests(),
@@ -2065,7 +2031,6 @@ async fn rpc_getblockcount() {
     )
     .await;
 
-    let tfl_service: MockService<_, _, _, BoxError> = MockService::build().for_unit_tests();
 
     // Init RPC
     let (_tx, rx) = tokio::sync::watch::channel(None);
@@ -2076,7 +2041,6 @@ async fn rpc_getblockcount() {
         "0.0.1",
         "RPC test",
         Buffer::new(mempool.clone(), 1),
-        Buffer::new(tfl_service.clone(), 1),
         state.clone(),
         Buffer::new(read_state.clone(), 1),
         block_verifier_router,
@@ -2112,7 +2076,6 @@ async fn rpc_getblockcount_empty_state() {
     )
     .await;
 
-    let tfl_service: MockService<_, _, _, BoxError> = MockService::build().for_unit_tests();
 
     // Init RPC
     let (_tx, rx) = tokio::sync::watch::channel(None);
@@ -2123,7 +2086,6 @@ async fn rpc_getblockcount_empty_state() {
         "0.0.1",
         "RPC test",
         Buffer::new(mempool.clone(), 1),
-        Buffer::new(tfl_service.clone(), 1),
         state.clone(),
         Buffer::new(read_state.clone(), 1),
         block_verifier_router,
@@ -2156,7 +2118,6 @@ async fn rpc_getpeerinfo() {
 
     let mut mempool: MockService<_, _, _, BoxError> = MockService::build().for_unit_tests();
     let (state, read_state, tip, _) = zebra_state::init_test_services(&Mainnet).await;
-    let tfl_service: MockService<_, _, _, BoxError> = MockService::build().for_unit_tests();
 
     let (block_verifier_router, _, _, _) = zebra_consensus::router::init_test(
         zebra_consensus::Config::default(),
@@ -2227,7 +2188,6 @@ async fn rpc_getpeerinfo() {
         "0.0.1",
         "RPC test",
         Buffer::new(mempool.clone(), 1),
-        Buffer::new(tfl_service.clone(), 1),
         state.clone(),
         Buffer::new(read_state.clone(), 1),
         block_verifier_router,
@@ -2278,7 +2238,6 @@ async fn rpc_getblockhash() {
         .collect();
 
     let mut mempool: MockService<_, _, _, BoxError> = MockService::build().for_unit_tests();
-    let tfl_service: MockService<_, _, _, BoxError> = MockService::build().for_unit_tests();
     let (state, read_state, tip, _) = zebra_state::populated_state(blocks.clone(), &Mainnet).await;
 
     let (block_verifier_router, _, _, _) = zebra_consensus::router::init_test(
@@ -2297,7 +2256,6 @@ async fn rpc_getblockhash() {
         "0.0.1",
         "RPC test",
         Buffer::new(mempool.clone(), 1),
-        Buffer::new(tfl_service.clone(), 1),
         state.clone(),
         Buffer::new(read_state.clone(), 1),
         block_verifier_router,
@@ -2463,7 +2421,6 @@ async fn gbt_with(net: Network, addr: ZcashAddress) {
     let mut mempool: MockService<_, _, _, BoxError> = MockService::build().for_unit_tests();
     let state: MockService<_, _, _, BoxError> = MockService::build().for_unit_tests();
     let read_state: MockService<_, _, _, BoxError> = MockService::build().for_unit_tests();
-    let tfl_service: MockService<_, _, _, BoxError> = MockService::build().for_unit_tests();
 
     let mut mock_sync_status = MockSyncStatus::default();
     mock_sync_status.set_is_close_to_tip(true);
@@ -2506,7 +2463,6 @@ async fn gbt_with(net: Network, addr: ZcashAddress) {
         "0.0.1",
         "RPC test",
         Buffer::new(mempool.clone(), 1),
-        Buffer::new(tfl_service.clone(), 1),
         state.clone(),
         Buffer::new(read_state.clone(), 1),
         MockService::build().for_unit_tests(),
@@ -2776,7 +2732,6 @@ async fn rpc_submitblock_errors() {
         .collect();
 
     let mut mempool: MockService<_, _, _, BoxError> = MockService::build().for_unit_tests();
-    let tfl_service: MockService<_, _, _, BoxError> = MockService::build().for_unit_tests();
     // Create a populated state service
     let (state, read_state, tip, _) = zebra_state::populated_state(blocks, &Mainnet).await;
 
@@ -2797,7 +2752,6 @@ async fn rpc_submitblock_errors() {
         "0.0.1",
         "RPC test",
         Buffer::new(mempool.clone(), 1),
-        Buffer::new(tfl_service.clone(), 1),
         state.clone(),
         Buffer::new(read_state.clone(), 1),
         block_verifier_router,
@@ -3466,7 +3420,6 @@ async fn rpc_addnode() {
 
     // Init RPC
     let (_tx, rx) = tokio::sync::watch::channel(None);
-    let tfl_service: MockService<_, _, _, BoxError> = MockService::build().for_unit_tests();
     let (rpc, _) = RpcImpl::new(
         network,
         Default::default(),
@@ -3474,7 +3427,6 @@ async fn rpc_addnode() {
         "0.0.1",
         "RPC test",
         Buffer::new(mempool.clone(), 1),
-        Buffer::new(tfl_service.clone(), 1),
         Buffer::new(state.clone(), 1),
         Buffer::new(read_state.clone(), 1),
         block_verifier_router,
@@ -3529,7 +3481,6 @@ async fn rpc_gettxout() {
         .collect();
 
     let mempool: MockService<_, _, _, BoxError> = MockService::build().for_unit_tests();
-    let tfl_service: MockService<_, _, _, BoxError> = MockService::build().for_unit_tests();
     let (state, read_state, _, _) = zebra_state::populated_state(blocks.clone(), &Mainnet).await;
 
     let (tip, tip_sender) = MockChainTip::new();
@@ -3544,7 +3495,6 @@ async fn rpc_gettxout() {
         "0.0.1",
         "RPC test",
         Buffer::new(mempool.clone(), 1),
-        Buffer::new(tfl_service.clone(), 1),
         Buffer::new(state.clone(), 1),
         Buffer::new(read_state.clone(), 1),
         MockService::build().for_unit_tests(),
@@ -3609,7 +3559,6 @@ async fn rpc_get_standard_fee() {
     let _init_guard = zebra_test::init();
 
     let mempool: MockService<_, _, _, BoxError> = MockService::build().for_unit_tests();
-    let tfl_service: MockService<_, _, _, BoxError> = MockService::build().for_unit_tests();
     let state: MockService<_, _, _, BoxError> = MockService::build().for_unit_tests();
     let read_state: MockService<_, _, _, BoxError> = MockService::build().for_unit_tests();
 
@@ -3623,7 +3572,6 @@ async fn rpc_get_standard_fee() {
         "0.0.1",
         "RPC test",
         Buffer::new(mempool.clone(), 1),
-        Buffer::new(tfl_service.clone(), 1),
         Buffer::new(state.clone(), 1),
         Buffer::new(read_state.clone(), 1),
         MockService::build().for_unit_tests(),
@@ -3655,7 +3603,6 @@ async fn rpc_getblocksubsidy_major_grants_metadata_across_nu6_boundary() {
     let _init_guard = zebra_test::init();
 
     let mempool: MockService<_, _, _, BoxError> = MockService::build().for_unit_tests();
-    let tfl_service: MockService<_, _, _, BoxError> = MockService::build().for_unit_tests();
     let state: MockService<_, _, _, BoxError> = MockService::build().for_unit_tests();
     let read_state: MockService<_, _, _, BoxError> = MockService::build().for_unit_tests();
 
@@ -3667,7 +3614,6 @@ async fn rpc_getblocksubsidy_major_grants_metadata_across_nu6_boundary() {
         "0.0.1",
         "RPC test",
         Buffer::new(mempool.clone(), 1),
-        Buffer::new(tfl_service.clone(), 1),
         Buffer::new(state.clone(), 1),
         Buffer::new(read_state.clone(), 1),
         MockService::build().for_unit_tests(),
@@ -3736,7 +3682,6 @@ async fn rpc_bond_and_reward_queries_take_keys_as_rpcs_print_them() {
     let mut mempool: MockService<_, _, _, BoxError> = MockService::build().for_unit_tests();
     let state: MockService<_, _, _, BoxError> = MockService::build().for_unit_tests();
     let mut read_state: MockService<_, _, _, BoxError> = MockService::build().for_unit_tests();
-    let tfl_service: MockService<_, _, _, BoxError> = MockService::build().for_unit_tests();
 
     let (_tx, rx) = tokio::sync::watch::channel(None);
     let (rpc, _) = RpcImpl::new(
@@ -3746,7 +3691,6 @@ async fn rpc_bond_and_reward_queries_take_keys_as_rpcs_print_them() {
         "0.0.1",
         "RPC test",
         Buffer::new(mempool.clone(), 1),
-        Buffer::new(tfl_service.clone(), 1),
         Buffer::new(state, 1),
         Buffer::new(read_state.clone(), 1),
         MockService::build().for_unit_tests(),
@@ -3826,7 +3770,6 @@ async fn rpc_getfinalizerrewardbalance_takes_a_verified_finalizer_address() {
     let mut mempool: MockService<_, _, _, BoxError> = MockService::build().for_unit_tests();
     let state: MockService<_, _, _, BoxError> = MockService::build().for_unit_tests();
     let mut read_state: MockService<_, _, _, BoxError> = MockService::build().for_unit_tests();
-    let tfl_service: MockService<_, _, _, BoxError> = MockService::build().for_unit_tests();
 
     let (_tx, rx) = tokio::sync::watch::channel(None);
     let (rpc, _) = RpcImpl::new(
@@ -3836,7 +3779,6 @@ async fn rpc_getfinalizerrewardbalance_takes_a_verified_finalizer_address() {
         "0.0.1",
         "RPC test",
         Buffer::new(mempool.clone(), 1),
-        Buffer::new(tfl_service.clone(), 1),
         Buffer::new(state, 1),
         Buffer::new(read_state.clone(), 1),
         MockService::build().for_unit_tests(),
@@ -3916,7 +3858,6 @@ async fn rpc_finalizer_naming_rpcs_show_addresses_beside_keys() {
     let mut mempool: MockService<_, _, _, BoxError> = MockService::build().for_unit_tests();
     let state: MockService<_, _, _, BoxError> = MockService::build().for_unit_tests();
     let mut read_state: MockService<_, _, _, BoxError> = MockService::build().for_unit_tests();
-    let mut tfl_service: MockService<_, _, _, BoxError> = MockService::build().for_unit_tests();
 
     let (_tx, rx) = tokio::sync::watch::channel(None);
     let (rpc, _) = RpcImpl::new(
@@ -3926,7 +3867,6 @@ async fn rpc_finalizer_naming_rpcs_show_addresses_beside_keys() {
         "0.0.1",
         "RPC test",
         Buffer::new(mempool.clone(), 1),
-        Buffer::new(tfl_service.clone(), 1),
         Buffer::new(state, 1),
         Buffer::new(read_state.clone(), 1),
         MockService::build().for_unit_tests(),
@@ -3976,17 +3916,14 @@ async fn rpc_finalizer_naming_rpcs_show_addresses_beside_keys() {
     let position = |byte: u8| {
         serde_json::json!({ "pk": hex::encode([byte; 32]), "initial_val": 100, "create_height": 9, "create_txid": "77".repeat(32), "latest_val": 90 })
     };
+    *wallet::STAKING_POSITIONS.lock().unwrap() = (
+        BTreeMap::from([(revealed, vec![bond(0x11)]), (unrevealed, vec![bond(0x22)])]),
+        vec![bond(0x33)],
+    );
     let positions = tokio::spawn({
         let rpc = rpc.clone();
         async move { rpc.wallet_staking_positions().await }
     });
-    tfl_service
-        .expect_request_that(|request| matches!(request, TFLServiceRequest::WalletStakingPositions))
-        .await
-        .respond(TFLServiceResponse::WalletStakingPositions((
-            BTreeMap::from([(revealed, vec![bond(0x11)]), (unrevealed, vec![bond(0x22)])]),
-            vec![bond(0x33)],
-        )));
     read_state
         .expect_request(ReadRequest::FinalizerAddresses(vec![revealed, unrevealed]))
         .await
@@ -4001,14 +3938,11 @@ async fn rpc_finalizer_naming_rpcs_show_addresses_beside_keys() {
     );
 
     // No active bond: an empty map, and no address lookup.
+    *wallet::STAKING_POSITIONS.lock().unwrap() = (BTreeMap::new(), Vec::new());
     let positions = tokio::spawn({
         let rpc = rpc.clone();
         async move { rpc.wallet_staking_positions().await }
     });
-    tfl_service
-        .expect_request_that(|request| matches!(request, TFLServiceRequest::WalletStakingPositions))
-        .await
-        .respond(TFLServiceResponse::WalletStakingPositions((BTreeMap::new(), Vec::new())));
     assert_eq!(
         positions.await.unwrap().unwrap(),
         serde_json::json!({ "active": {}, "finalizer_addresses": {}, "withdrawable": [] })
@@ -4041,5 +3975,4 @@ async fn rpc_finalizer_naming_rpcs_show_addresses_beside_keys() {
 
     mempool.expect_no_requests().await;
     read_state.expect_no_requests().await;
-    tfl_service.expect_no_requests().await;
 }

@@ -25,8 +25,8 @@ use zcash_primitives::bft::{TFCAndFatPointerToIt, ZcashCrosslinkParameters};
 use zebra_state::crosslink::ChainPrefixExport;
 use zebra_state::{BftCutoff, BftDecision, ChainPrefix, ChainPrefixItem};
 
-use crate::service::TFLServiceHandle;
-use crate::test_format::{self, tf_read_instr, TFCAndFatPointerToItWrap, ReadOptions, TFInstr, TestInstr, TF};
+use crate::crosslink::node::NodeHandle;
+use crate::crosslink::test_format::{self, tf_read_instr, TFCAndFatPointerToItWrap, ReadOptions, TFInstr, TestInstr, TF};
 use zebra_chain::block::Block;
 use zebra_chain::serialization::ZcashDeserialize;
 
@@ -101,7 +101,7 @@ pub fn prefix_file_name(
 
 /// Export the running node's best chain up to `max_height` into [`CHAIN_PREFIX_DIR`].
 pub(crate) async fn export_from_node(
-    handle: &TFLServiceHandle,
+    handle: &NodeHandle,
     max_height: Option<zebra_chain::block::Height>,
     cutoff: BftCutoff,
 ) -> Result<ChainPrefixExport, String> {
@@ -179,7 +179,7 @@ pub static CHAIN_IMPORT: Mutex<Option<ChainImport>> = Mutex::new(None);
 /// Runs the file through the test format's instruction reader, so any instruction a scenario
 /// appended after the prefix runs too. Nothing here panics: a failed instruction is logged, and
 /// the node keeps running on whatever the file built, unless the import asked to stop it.
-pub(crate) async fn run_import(handle: TFLServiceHandle, import: ChainImport) {
+pub(crate) async fn run_import(handle: NodeHandle, import: ChainImport) {
     let exit = import.exit;
     // On its own task, so a panic while loading reaches `--exit` below as a failed import. A
     // release build aborts the process on a panic anyway; a dev build unwinds, and would
@@ -202,7 +202,7 @@ pub(crate) async fn run_import(handle: TFLServiceHandle, import: ChainImport) {
 }
 
 /// [`run_import`]'s work: whether the import ran and every instruction did what the file expects.
-async fn load_import(handle: TFLServiceHandle, import: ChainImport) -> bool {
+async fn load_import(handle: NodeHandle, import: ChainImport) -> bool {
     use zebra_state::{Request, Response};
 
     let started = std::time::Instant::now();
@@ -252,11 +252,11 @@ async fn load_import(handle: TFLServiceHandle, import: ChainImport) -> bool {
     // A failed check is logged rather than fatal, an instruction that does not parse is
     // skipped and counted as failed, and no timing rows are written: this is a node, not a test
     // run.
-    *crate::TEST_CHECK_ASSERT.lock().unwrap() = 1;
-    *crate::TEST_ON_FAIL.lock().unwrap() = crate::uhh::LOG;
-    *crate::TEST_INSTR_C.lock().unwrap() = 0;
-    crate::TEST_FAILED_INSTR_IDXS.lock().unwrap().clear();
-    crate::test_timing::RECORD.store(false, Relaxed);
+    *crate::crosslink::TEST_CHECK_ASSERT.lock().unwrap() = 1;
+    *crate::crosslink::TEST_ON_FAIL.lock().unwrap() = crate::crosslink::uhh::LOG;
+    *crate::crosslink::TEST_INSTR_C.lock().unwrap() = 0;
+    crate::crosslink::TEST_FAILED_INSTR_IDXS.lock().unwrap().clear();
+    crate::crosslink::test_timing::RECORD.store(false, Relaxed);
 
     let instrs = match import.height {
         Some(height) => &tf.instrs[..instrs_through_height(&bytes, &tf.instrs, height)],
@@ -288,7 +288,7 @@ async fn load_import(handle: TFLServiceHandle, import: ChainImport) -> bool {
         Ok(Response::Tip(Some((height, hash)))) => format!("{} ({hash})", height.0),
         _ => "unknown".to_string(),
     };
-    let failed = crate::TEST_FAILED_INSTR_IDXS.lock().unwrap().clone();
+    let failed = crate::crosslink::TEST_FAILED_INSTR_IDXS.lock().unwrap().clone();
     if failed.is_empty() {
         info!(
             "chain import: done in {:.1?}; {} instructions, all as the file expects; best tip {tip}",

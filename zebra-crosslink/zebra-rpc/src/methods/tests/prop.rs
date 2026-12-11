@@ -52,7 +52,7 @@ proptest! {
 
         let (runtime, _init_guard) = zebra_test::init_async();
         let _guard = runtime.enter();
-        let (mut mempool, _crosslink, mut state, rpc, mempool_tx_queue) = mock_services(network, NoChainTip);
+        let (mut mempool, mut state, rpc, mempool_tx_queue) = mock_services(network, NoChainTip);
 
         // CORRECTNESS: Nothing in this test depends on real time, so we can speed it up.
         tokio::time::pause();
@@ -99,7 +99,7 @@ proptest! {
 
         let (runtime, _init_guard) = zebra_test::init_async();
         let _guard = runtime.enter();
-        let (mut mempool, _crosslink, mut state, rpc, mempool_tx_queue) = mock_services(network, NoChainTip);
+        let (mut mempool, mut state, rpc, mempool_tx_queue) = mock_services(network, NoChainTip);
 
         // CORRECTNESS: Nothing in this test depends on real time, so we can speed it up.
         tokio::time::pause();
@@ -155,7 +155,7 @@ proptest! {
 
         let (runtime, _init_guard) = zebra_test::init_async();
         let _guard = runtime.enter();
-        let (mut mempool, _crosslink, mut state, rpc, mempool_tx_queue) = mock_services(network, NoChainTip);
+        let (mut mempool, mut state, rpc, mempool_tx_queue) = mock_services(network, NoChainTip);
 
         // CORRECTNESS: Nothing in this test depends on real time, so we can speed it up.
         tokio::time::pause();
@@ -188,7 +188,7 @@ proptest! {
     fn non_hex_string_is_error(non_hex_string in ".*[^0-9A-Fa-f].*", network in any::<Network>()) {
         let (runtime, _init_guard) = zebra_test::init_async();
         let _guard = runtime.enter();
-        let (mut mempool, _crosslink, mut state, rpc, mempool_tx_queue) = mock_services(network, NoChainTip);
+        let (mut mempool, mut state, rpc, mempool_tx_queue) = mock_services(network, NoChainTip);
 
         // CORRECTNESS: Nothing in this test depends on real time, so we can speed it up.
         tokio::time::pause();
@@ -217,7 +217,7 @@ proptest! {
     fn invalid_tx_results_in_an_error(random_bytes in any::<Vec<u8>>(), network in any::<Network>()) {
         let (runtime, _init_guard) = zebra_test::init_async();
         let _guard = runtime.enter();
-        let (mut mempool, _crosslink, mut state, rpc, mempool_tx_queue) = mock_services(network, NoChainTip);
+        let (mut mempool, mut state, rpc, mempool_tx_queue) = mock_services(network, NoChainTip);
 
         // CORRECTNESS: Nothing in this test depends on real time, so we can speed it up.
         tokio::time::pause();
@@ -249,7 +249,7 @@ proptest! {
                                                verbose in any::<Option<bool>>()) {
         let (runtime, _init_guard) = zebra_test::init_async();
         let _guard = runtime.enter();
-        let (mut mempool, _crosslink, mut state, rpc, mempool_tx_queue) = mock_services(network, NoChainTip);
+        let (mut mempool, mut state, rpc, mempool_tx_queue) = mock_services(network, NoChainTip);
 
         // CORRECTNESS: Nothing in this test depends on real time, so we can speed it up.
         tokio::time::pause();
@@ -334,7 +334,7 @@ proptest! {
                                          network: Network) {
         let (runtime, _init_guard) = zebra_test::init_async();
         let _guard = runtime.enter();
-        let (mut mempool, _crosslink, mut state, rpc, mempool_tx_queue) = mock_services(network, NoChainTip);
+        let (mut mempool, mut state, rpc, mempool_tx_queue) = mock_services(network, NoChainTip);
 
         // CORRECTNESS: Nothing in this test depends on real time, so we can speed it up.
         tokio::time::pause();
@@ -376,7 +376,7 @@ proptest! {
     fn get_blockchain_info_response_without_a_chain_tip(network in any::<Network>()) {
         let (runtime, _init_guard) = zebra_test::init_async();
         let _guard = runtime.enter();
-        let (mut mempool, _crosslink, mut state, rpc, mempool_tx_queue) = mock_services(network.clone(), NoChainTip);
+        let (mut mempool, mut state, rpc, mempool_tx_queue) = mock_services(network.clone(), NoChainTip);
 
         // CORRECTNESS: Nothing in this test depends on real time, so we can speed it up.
         tokio::time::pause();
@@ -441,7 +441,7 @@ proptest! {
     ) {
         let (runtime, _init_guard) = zebra_test::init_async();
         let _guard = runtime.enter();
-        let (mut mempool, _crosslink, mut state, rpc, mempool_tx_queue) =
+        let (mut mempool, mut state, rpc, mempool_tx_queue) =
             mock_services(network.clone(), NoChainTip);
 
         // CORRECTNESS: Nothing in this test depends on real time, so we can speed it up.
@@ -542,7 +542,7 @@ proptest! {
     fn get_blockchain_info_returns_genesis_when_tip_pool_fails(network in any::<Network>()) {
         let (runtime, _init_guard) = zebra_test::init_async();
         let _guard = runtime.enter();
-        let (mut mempool, _crosslink, mut state, rpc, mempool_tx_queue) = mock_services(network.clone(), NoChainTip);
+        let (mut mempool, mut state, rpc, mempool_tx_queue) = mock_services(network.clone(), NoChainTip);
 
         // CORRECTNESS: Nothing in this test depends on real time, so we can speed it up.
         tokio::time::pause();
@@ -633,7 +633,7 @@ proptest! {
         let (runtime, _init_guard) = zebra_test::init_async();
         let _guard = runtime.enter();
         let (chain_tip, _mock_chain_tip_sender) = MockChainTip::new();
-        let (mut mempool, _crosslink, mut state, rpc, mempool_tx_queue) = mock_services(network, chain_tip);
+        let (mut mempool, mut state, rpc, mempool_tx_queue) = mock_services(network, chain_tip);
 
         // CORRECTNESS: Nothing in this test depends on real time, so we can speed it up.
         tokio::time::pause();
@@ -690,7 +690,7 @@ proptest! {
         let (runtime, _init_guard) = zebra_test::init_async();
         let _guard = runtime.enter();
         let (chain_tip, _mock_chain_tip_sender) = MockChainTip::new();
-        let (mut mempool, _crosslink, mut state, rpc, mempool_tx_queue) = mock_services(network, chain_tip);
+        let (mut mempool, mut state, rpc, mempool_tx_queue) = mock_services(network, chain_tip);
 
         // CORRECTNESS: Nothing in this test depends on real time, so we can speed it up.
         tokio::time::pause();
@@ -728,7 +728,7 @@ proptest! {
 
         let (runtime, _init_guard) = zebra_test::init_async();
         let _guard = runtime.enter();
-        let (mut mempool, _crosslink, mut state, rpc, mempool_tx_queue) = mock_services(network, NoChainTip);
+        let (mut mempool, mut state, rpc, mempool_tx_queue) = mock_services(network, NoChainTip);
 
         // CORRECTNESS: Nothing in this test depends on real time, so we can speed it up.
         tokio::time::pause();
@@ -807,7 +807,7 @@ proptest! {
         prop_assume!(txs.iter().all(|tx| !(tx.is_coinbase() && tx.sapling_spends_per_anchor().count() > 0)));
         let (runtime, _init_guard) = zebra_test::init_async();
         let _guard = runtime.enter();
-        let (mut mempool, _crosslink, mut state, rpc, mempool_tx_queue) = mock_services(network, NoChainTip);
+        let (mut mempool, mut state, rpc, mempool_tx_queue) = mock_services(network, NoChainTip);
 
         // CORRECTNESS: Nothing in this test depends on real time, so we can speed it up.
         tokio::time::pause();
@@ -943,11 +943,6 @@ fn mock_services<Tip>(
         zebra_test::mock_service::PropTestAssertion,
     >,
     zebra_test::mock_service::MockService<
-        zebra_state::crosslink::TFLServiceRequest,
-        zebra_state::crosslink::TFLServiceResponse,
-        zebra_test::mock_service::PropTestAssertion,
-    >,
-    zebra_test::mock_service::MockService<
         zebra_state::ReadRequest,
         zebra_state::ReadResponse,
         zebra_test::mock_service::PropTestAssertion,
@@ -956,11 +951,6 @@ fn mock_services<Tip>(
         zebra_test::mock_service::MockService<
             zebra_node_services::mempool::Request,
             zebra_node_services::mempool::Response,
-            zebra_test::mock_service::PropTestAssertion,
-        >,
-        zebra_test::mock_service::MockService<
-            zebra_state::crosslink::TFLServiceRequest,
-            zebra_state::crosslink::TFLServiceResponse,
             zebra_test::mock_service::PropTestAssertion,
         >,
         tower::buffer::Buffer<
@@ -1002,12 +992,6 @@ where
     Tip: ChainTip + Clone + Send + Sync + 'static,
 {
     let mempool = MockService::build().for_prop_tests();
-    let crosslink = MockService::build().for_prop_tests();
-    // let typed_crosslink: MockService<
-    //     zebra_crosslink::service::TFLServiceRequest,
-    //     zebra_crosslink::service::TFLServiceResponse,
-    //     _
-    // > = crosslink;
     let state = MockService::build().for_prop_tests();
     let read_state = MockService::build().for_prop_tests();
     let block_verifier_router = MockService::build().for_prop_tests();
@@ -1020,7 +1004,6 @@ where
         "0.0.1",
         "RPC test",
         mempool.clone(),
-        crosslink.clone(),
         Buffer::new(state.clone(), 1),
         Buffer::new(read_state.clone(), 1),
         block_verifier_router,
@@ -1031,5 +1014,5 @@ where
         None,
     );
 
-    (mempool, crosslink, read_state, rpc, mempool_tx_queue)
+    (mempool, read_state, rpc, mempool_tx_queue)
 }

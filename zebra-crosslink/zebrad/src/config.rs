@@ -102,7 +102,7 @@ pub struct ZebradConfig {
     /// zcashd-compat mode configuration.
     pub zcashd_compat: crate::components::zcashd_compat::Config,
     /// CrossLink configuration
-    pub crosslink: zebra_crosslink::config::Config,
+    pub crosslink: crate::crosslink::config::Config,
 
     /// Debug-only wall-clock dilation, for fast-forwarding a test network.
     ///
@@ -313,7 +313,7 @@ impl ZebradConfig {
         Self {
             // No bft_peers: BFT runs over the node's own connections, seeded from
             // state.network_initial_peers below.
-            crosslink: zebra_crosslink::config::Config::default(),
+            crosslink: crate::crosslink::config::Config::default(),
 
             state: zebra_state::config::Config {
                 // Nightly builds reach the nightly nodes and use the nightly network magic below: a

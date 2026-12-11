@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use zcash_primitives::bft::{BftHeight64, FinalizerAddress, PubKeyID};
-use zebra_crosslink::test_format::test_finalizer_key;
+use zebrad::crosslink::test_format::test_finalizer_key;
 use zebra_chain::parameters::{SlashForkConfig, SlashForkSchedule};
 use zebrad::config::ZebradConfig;
 

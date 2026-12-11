@@ -82,12 +82,11 @@ TIER 3 — CEILING.  As tier 2, multiplier above 100.
     Measured: 0.276 s/block at 400x, i.e. about 90x.
 
     What is in that 0.28 s, for whoever picks this up next: `getblocktemplate`
-    is bimodal, 3 ms or 300 ms and nothing between.  The 300 ms is waiting on
-    the crosslink mutex `internal_handle.internal`, which `tfl_service_main_loop`
-    (zebra-crosslink/src/lib.rs) takes every MAIN_LOOP_SLEEP_INTERVAL (125 ms)
-    and holds *across* StateRequest::BlockHeader / ::Block awaits.  The same
-    lock is taken with `blocking_lock()` by the fat-pointer gate inside every
-    block commit.  Moving those state reads out of the lock is the next ~1.5x.
+    was bimodal, 3 ms or 300 ms and nothing between.  The 300 ms was waiting on
+    the crosslink mutex `internal_handle.internal`, which the TFL service's main
+    loop took every 125 ms and held *across* StateRequest::BlockHeader / ::Block
+    awaits.  That mutex and the service are gone (#162); remeasure before
+    assuming the ~1.5x is still there.
     Do NOT "fix" this by caching a fat-pointer snapshot: the gate permanently
     rejects a pointer older than its parent's (child_rank >= parent_rank), so a
     stale one silently loses blocks.  Second, smaller lever: IDLE_MS = 100 in

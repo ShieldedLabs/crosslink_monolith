@@ -6,7 +6,7 @@ holds the node's chain from genesis to some height, and the decided BFT blocks t
 Exporting writes the file; importing loads it into a fresh state through the node's normal
 admission paths (#241).
 
-The file is ordinary `.zeccltf` test format (`zebra-crosslink/src/test_format.rs`):
+The file is ordinary `.zeccltf` test format (`zebra-crosslink/zebrad/src/crosslink/test_format.rs`):
 
 - `SET_PARAMS` with the network's Crosslink parameters;
 - `LOAD_POW` for every PoW block from genesis to the height, in the Zcash wire encoding;
