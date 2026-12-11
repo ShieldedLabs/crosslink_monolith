@@ -970,8 +970,14 @@ impl TxParts {
 }
 
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct ErrBuf(pub [u8; 256]); // fits a consensus error with its bond key and heights
+// The text, not 256 byte values: TxStatus's Debug output reaches RPC replies and logs.
+impl std::fmt::Debug for ErrBuf {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:?}", self.to_string())
+    }
+}
 impl ErrBuf {
     pub fn from_str(err_str: &str) -> ErrBuf {
         let mut buf = ErrBuf([0;256]);
