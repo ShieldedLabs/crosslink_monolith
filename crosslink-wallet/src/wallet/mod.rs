@@ -113,7 +113,6 @@ use zcash_client_backend::{
 
 // @TODO (Giovanni): Move to better location
 pub mod scanner;
-pub mod node_rpc;
 
 /// The crosslink-wallet program: STP link to a node, config and seed, headless JSON-RPC.
 pub mod link;
