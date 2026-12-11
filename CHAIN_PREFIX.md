@@ -16,8 +16,7 @@ The file is ordinary `.zeccltf` test format (`zebra-crosslink/zebrad/src/crossli
 
 Because the file is plain test format, it can be:
 
-- read without a node: `viz_gui` can view it, and `CRATE_REMOVAL.md` describes reading it
-  client-side;
+- read without a node: `viz_gui` can view it;
 - converted to another node's storage by anything that can read those three instructions;
 - extended with scenario instructions. That is how a network oddity is replayed in context:
   export the chain just before the oddity, append `RECV_POW`, `BFT_RECV_*` and the other
