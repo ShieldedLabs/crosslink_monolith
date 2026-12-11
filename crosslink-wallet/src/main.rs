@@ -86,6 +86,7 @@ fn main() {
         }
     }
 
+    let link = handle.link.clone();
     let viz_feed = handle.link.map(|link| {
         let (gui_ends, feed) = gui::viz_channels();
         bridge_viz(link, feed);
@@ -96,6 +97,10 @@ fn main() {
         fail("could not open a window (use --headless to run without one)");
     };
     gui::main_thread_run_program_ex(window, wallet_state, gui::FakeChain::None, viz_feed, || false);
+    // The window closed: let the node free this connection now.
+    if let Some(link) = link {
+        link.disconnect();
+    }
 }
 
 /// Serves the GUI's visualizer channels from the node link. Test
@@ -158,7 +163,9 @@ fn run_control(config: &WalletConfig, words: &[String]) {
     let identity_seed = wallet::app::load_or_create_stp_identity(&wallet::app::stp_identity_path(config)).unwrap_or_else(|e| fail(e));
     let link = wallet::link::NodeLink::start(address, wallet::link::client_identity(&identity_seed));
     println!("wallet STP client key: {}", link.client_key());
-    match link.control(cmd, std::time::Duration::from_secs(20)) {
+    let result = link.control(cmd, std::time::Duration::from_secs(20));
+    link.disconnect();
+    match result {
         Ok(crosslink_visualizer_link::ControlResult::FinalizerPubKey(key)) => println!("finalizer: {key}"),
         Ok(result) => println!("{result:?}"),
         Err(e) => fail(e),

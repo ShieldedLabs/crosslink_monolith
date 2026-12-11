@@ -4,8 +4,13 @@
 //! Chain data does not travel here; it stays on lightwalletd gRPC. STP carries unordered,
 //! best-effort messages, so every request has an id and a request that got no answer is sent
 //! again until it is answered or times out. The node answers a repeated id from its cache, so
-//! a resent control call runs once. Viz requests are not resent: the GUI sends a fresh one
-//! every frame.
+//! a resent control call runs once. Viz requests are not resent: the GUI asks for a fresh one
+//! every frame. At most one is in flight; while it is, newer ones replace each other and the
+//! newest goes out when the reply arrives (or [VIZ_REPLY_TIMEOUT] passes), so a node that
+//! answers slowly never builds up a backlog.
+//!
+//! STP has no close message, so [NodeLink::disconnect] tells the node with
+//! [ClientMsg::Disconnect] before the process goes.
 //!
 //! Everything runs on two plain threads (the STP pump and this client's own loop), so the
 //! blocking [NodeLink::request] works from any thread; async code wraps it in
@@ -34,6 +39,10 @@ const REDIAL_EVERY: Duration = Duration::from_secs(2);
 /// A connection on which nothing at all arrives for this long is assumed dead and redialled.
 /// The client's own Hello, resent while idle, keeps a healthy connection busy.
 const KEEPALIVE_EVERY: Duration = Duration::from_secs(5);
+/// A viz request unanswered for this long no longer holds back the next one.
+const VIZ_REPLY_TIMEOUT: Duration = Duration::from_secs(3);
+/// How long [NodeLink::disconnect] lets the pump carry the goodbye before stopping it.
+const GOODBYE_GRACE: Duration = Duration::from_millis(150);
 
 /// The x25519 identity the wallet presents to nodes, derived from the wallet's seed so it is
 /// the same on every run. A node operator allowlists its public key ([NodeLink::client_key])
@@ -72,6 +81,8 @@ struct Pending {
 enum Cmd {
     Request { msg: ClientMsg, timeout: Duration, reply: mpsc::Sender<Result<NodeMsg, String>> },
     Viz(RequestToZebra),
+    /// Say goodbye to the node and stop; answered once done.
+    Disconnect(mpsc::Sender<()>),
 }
 
 struct Shared {
@@ -194,6 +205,15 @@ impl NodeLink {
         }
     }
 
+    /// Tells the node this wallet is leaving, so it frees the connection at once instead of
+    /// waiting for it to time out, and stops the link. Blocks briefly; for quitting.
+    pub fn disconnect(&self) {
+        let (done, rx) = mpsc::channel();
+        if self.cmds.send(Cmd::Disconnect(done)).is_ok() {
+            let _ = rx.recv_timeout(GOODBYE_GRACE * 4);
+        }
+    }
+
     pub fn set_viz_enabled(&self, on: bool) { self.shared.viz_enabled.store(on, Ordering::Relaxed); }
     pub fn viz_enabled(&self) -> bool { self.shared.viz_enabled.load(Ordering::Relaxed) }
 }
@@ -223,6 +243,26 @@ struct ClientLoop {
     next_id: u64,
     hello_id: u64,
     pending: HashMap<u64, Pending>,
+    /// The newest viz request not sent yet.
+    viz_next: Option<RequestToZebra>,
+    /// The viz request awaiting its reply: its id and when it was sent.
+    viz_in_flight: Option<(u64, Instant)>,
+}
+
+/// The request to send instead of `older` and `newer`: `newer`, keeping the actions (view a
+/// file, leave view mode, load or write one) `older` asked for that `newer` does not.
+fn coalesce_viz(older: RequestToZebra, mut newer: RequestToZebra) -> RequestToZebra {
+    for (new, old) in [
+        (&mut newer.load_instrs_path, older.load_instrs_path),
+        (&mut newer.serialize_instrs_path, older.serialize_instrs_path),
+        (&mut newer.view_instrs_path, older.view_instrs_path),
+    ] {
+        if new.is_empty() {
+            *new = old;
+        }
+    }
+    newer.view_exit |= older.view_exit;
+    newer
 }
 
 impl ClientLoop {
@@ -233,6 +273,7 @@ impl ClientLoop {
             peer: None, greeted: false, dialling: false,
             next_dial: now, last_heard: now, last_hello: now,
             next_id: 1, hello_id: 0, pending: HashMap::new(),
+            viz_next: None, viz_in_flight: None,
         }
     }
 
@@ -271,6 +312,7 @@ impl ClientLoop {
         }
         self.greeted = false;
         self.dialling = false;
+        self.viz_in_flight = None;
         self.next_dial = Instant::now() + REDIAL_EVERY;
         // The node's answers to anything in flight are gone; resend after the redial.
         for p in self.pending.values_mut() { p.sent_at = None; }
@@ -301,9 +343,16 @@ impl ClientLoop {
                     }
                     Cmd::Viz(req) => {
                         if self.greeted {
-                            let id = self.id();
-                            self.send(id, ClientMsg::Viz(req));
+                            self.viz_next = Some(match self.viz_next.take() {
+                                Some(older) => coalesce_viz(older, req),
+                                None => req,
+                            });
                         }
+                    }
+                    Cmd::Disconnect(done) => {
+                        self.say_goodbye();
+                        let _ = done.send(());
+                        return;
                     }
                 }
             }
@@ -352,6 +401,7 @@ impl ClientLoop {
                                 }
                             }
                             NodeMsg::Viz(resp) => {
+                                self.viz_in_flight = None;
                                 if self.shared.viz_enabled.load(Ordering::Relaxed) {
                                     if let Some(out) = self.shared.viz_out.lock().unwrap().as_ref() {
                                         let _ = out.try_send(resp);
@@ -359,6 +409,9 @@ impl ClientLoop {
                                 }
                             }
                             other => {
+                                if self.viz_in_flight.is_some_and(|(viz_id, _)| viz_id == id) {
+                                    self.viz_in_flight = None; // "no visualizer data yet"
+                                }
                                 if let Some(p) = self.pending.remove(&id) {
                                     let _ = p.reply.send(Ok(other));
                                 }
@@ -375,6 +428,18 @@ impl ClientLoop {
                     self.last_hello = now;
                     self.hello_id = self.id();
                     self.send(self.hello_id, ClientMsg::Hello { protocol_version: PROTOCOL_VERSION });
+                }
+            }
+
+            if self.greeted && self.viz_next.is_some()
+                && self.viz_in_flight.map_or(true, |(_, sent)| now.duration_since(sent) >= VIZ_REPLY_TIMEOUT)
+            {
+                if let Some(req) = self.viz_next.take() {
+                    if self.shared.viz_enabled.load(Ordering::Relaxed) {
+                        let id = self.id();
+                        self.send(id, ClientMsg::Viz(req));
+                        self.viz_in_flight = Some((id, now));
+                    }
                 }
             }
 
@@ -405,6 +470,24 @@ impl ClientLoop {
         self.endpoint.close();
     }
 
+    /// Tells the node this connection is over, gives the pump a moment to carry it, then
+    /// drops the connection and stops the pump.
+    fn say_goodbye(&mut self) {
+        if let Some(peer) = self.peer.take() {
+            let id = self.id();
+            // Twice, as a message can be lost; the node ignores the second.
+            for _ in 0..2 {
+                if let Ok(mut bytes) = crosslink_visualizer_link::encode(&ToNode { id, msg: ClientMsg::Disconnect }) {
+                    let _ = self.endpoint.try_send(peer, 0, Dscp::BestEffort, &mut bytes);
+                }
+            }
+            std::thread::sleep(GOODBYE_GRACE);
+            let _ = self.endpoint.try_disconnect(peer);
+        }
+        self.shared.stop.store(true, Ordering::Release);
+        self.endpoint.close();
+    }
+
     fn resend(&mut self, id: u64, mut bytes: Vec<u8>, now: Instant) {
         if let Some(peer) = self.peer {
             let _ = self.endpoint.try_send(peer, 0, Dscp::BestEffort, &mut bytes);
@@ -412,5 +495,24 @@ impl ClientLoop {
         if let Some(p) = self.pending.get_mut(&id) {
             p.sent_at = Some(now);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn coalescing_keeps_the_newest_state_and_every_action() {
+        let mut older = RequestToZebra::_0();
+        older.view_instrs_path = "a.zeccltf".into();
+        older.bft_pause = true;
+        older.bc_want_below = 10;
+        let mut newer = RequestToZebra::_0();
+        newer.bc_want_below = 20;
+        let merged = coalesce_viz(older, newer);
+        assert_eq!(merged.view_instrs_path, "a.zeccltf");
+        assert!(!merged.bft_pause, "state comes from the newer request");
+        assert_eq!(merged.bc_want_below, 20);
     }
 }

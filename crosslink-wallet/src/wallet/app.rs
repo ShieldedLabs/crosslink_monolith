@@ -103,9 +103,27 @@ pub fn start(config: WalletConfig, wallet_state: Arc<Mutex<WalletState>>, gui: b
     Ok(handle)
 }
 
+/// On SIGINT or SIGTERM, says goodbye to the node (so a restarted wallet is served at once
+/// rather than after the node times the old connection out), then exits as the signal would.
+#[cfg(unix)]
+async fn disconnect_on_signal(link: NodeLink) {
+    use tokio::signal::unix::{signal, SignalKind};
+    let (Ok(mut int), Ok(mut term)) = (signal(SignalKind::interrupt()), signal(SignalKind::terminate())) else {
+        return;
+    };
+    let code = tokio::select! {
+        _ = int.recv() => 130,
+        _ = term.recv() => 143,
+    };
+    let _ = tokio::task::spawn_blocking(move || link.disconnect()).await;
+    std::process::exit(code);
+}
+
 async fn run(config: WalletConfig, wallet_state: Arc<Mutex<WalletState>>, gui: bool, link: Option<NodeLink>, rpc: Arc<WalletRpcState>) {
     if let Some(link) = &link {
         tokio::spawn(follow_node_controls(link.clone(), wallet_state.clone()));
+        #[cfg(unix)]
+        tokio::spawn(disconnect_on_signal(link.clone()));
     }
 
     if let Some(listen) = config.rpc.listen.or_else(|| (!gui).then(|| config::DEFAULT_RPC_LISTEN.parse().unwrap())) {
