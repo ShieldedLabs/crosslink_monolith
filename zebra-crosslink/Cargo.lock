@@ -616,9 +616,9 @@ dependencies = [
 
 [[package]]
 name = "bytemuck_derive"
-version = "1.12.0"
+version = "1.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fc0e56a716f1e132ff6bf4bdac1c944a3fcdc1cae65f70a4a2a1ac3b401d2d1f"
+checksum = "6a1f896587b6f2c069c73d2f0913e2d590c3990285cd2f0b6aa02b786b4c679c"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -1235,6 +1235,74 @@ name = "crossbeam-utils"
 version = "0.8.22"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "61803da095bee82a81bb1a452ecc25d3b2f1416d1897eb86430c6159ef717c17"
+
+[[package]]
+name = "crosslink-visualizer-link"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "rmp-serde",
+ "serde",
+ "zcash_primitives",
+]
+
+[[package]]
+name = "crosslink-wallet"
+version = "1.0.0-beta.1"
+dependencies = [
+ "ahash",
+ "bip39",
+ "chrono",
+ "clay-layout",
+ "cosmo-compat",
+ "crosslink-visualizer-link",
+ "dirs",
+ "embed-resource",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "incrementalmerkletree",
+ "indexmap 1.9.3",
+ "num_cpus",
+ "orchard",
+ "png",
+ "prost",
+ "rand 0.8.7",
+ "rand_chacha 0.3.1",
+ "rand_core 0.6.4",
+ "rand_distr",
+ "reqwest 0.12.28",
+ "ripemd 0.1.3",
+ "rusqlite",
+ "rustls",
+ "rustybuzz",
+ "sapling-crypto",
+ "secp256k1",
+ "secrecy",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "shardtree 0.6.2",
+ "shielded_transport_pigeon",
+ "softer_gui",
+ "swash",
+ "tokio",
+ "tokio-rustls",
+ "tokio-stream",
+ "toml 1.1.4+spec-1.1.0",
+ "tonic",
+ "zcash_address",
+ "zcash_client_backend",
+ "zcash_client_sqlite",
+ "zcash_keys",
+ "zcash_note_encryption",
+ "zcash_primitives",
+ "zcash_proofs",
+ "zcash_protocol",
+ "zcash_script",
+ "zcash_transparent",
+ "zip32",
+]
 
 [[package]]
 name = "crunchy"
@@ -1889,9 +1957,9 @@ checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 
 [[package]]
 name = "font-types"
-version = "0.12.3"
+version = "0.12.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "75382bc7392ef10aad10935f92fc3db36d2d4dad0e5d96d8d65e04f89a07ec39"
+checksum = "b8eb065f3251655b3c90e22e5e363f310fc5332fb3402e37bbc94752283248f6"
 dependencies = [
  "bytemuck",
 ]
@@ -3118,16 +3186,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "lewton"
-version = "0.10.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "777b48df9aaab155475a83a7df3070395ea1ac6902f5cd062b8f2b028075c030"
-dependencies = [
- "byteorder",
- "tinyvec",
-]
-
-[[package]]
 name = "libc"
 version = "0.2.189"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4024,6 +4082,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "pem"
+version = "3.0.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1d30c53c26bc5b31a98cd02d20f25a7c8567146caf63ed593a9d87b2775291be"
+dependencies = [
+ "base64 0.22.1",
+ "serde_core",
+]
+
+[[package]]
 name = "pem-rfc7468"
 version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4771,6 +4839,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "rcgen"
+version = "0.13.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "75e669e5202259b5314d1ea5397316ad400819437857b90861765f24c4cf80a2"
+dependencies = [
+ "pem",
+ "ring",
+ "rustls-pki-types",
+ "time",
+ "yasna",
+]
+
+[[package]]
 name = "read-fonts"
 version = "0.41.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5010,6 +5091,25 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7043b63bd0cd1aaa628e476b80e6d4023a3b50eb32789f2728908107bd0c793a"
 dependencies = [
  "libc",
+]
+
+[[package]]
+name = "rmp"
+version = "0.8.15"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4ba8be72d372b2c9b35542551678538b562e7cf86c3315773cae48dfbfe7790c"
+dependencies = [
+ "num-traits",
+]
+
+[[package]]
+name = "rmp-serde"
+version = "1.3.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "72f81bee8c8ef9b577d1681a70ebbc962c232461e397b22c208c43c04b67a155"
+dependencies = [
+ "rmp",
+ "serde",
 ]
 
 [[package]]
@@ -6375,6 +6475,7 @@ dependencies = [
  "hyper-util",
  "percent-encoding",
  "pin-project",
+ "rustls-native-certs",
  "socket2",
  "sync_wrapper",
  "tokio",
@@ -7121,44 +7222,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "wallet"
-version = "1.0.0-beta.1"
-dependencies = [
- "bip39",
- "incrementalmerkletree",
- "orchard",
- "prost",
- "rand 0.8.7",
- "rand_chacha 0.3.1",
- "rand_core 0.6.4",
- "rand_distr",
- "reqwest 0.12.28",
- "ripemd 0.1.3",
- "rusqlite",
- "rustls",
- "sapling-crypto",
- "secp256k1",
- "secrecy",
- "sha2 0.10.9",
- "shardtree 0.6.2",
- "tokio",
- "tokio-rustls",
- "tokio-stream",
- "tonic",
- "zcash_address",
- "zcash_client_backend",
- "zcash_client_sqlite",
- "zcash_keys",
- "zcash_note_encryption",
- "zcash_primitives",
- "zcash_proofs",
- "zcash_protocol",
- "zcash_script",
- "zcash_transparent",
- "zip32",
-]
-
-[[package]]
 name = "want"
 version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7538,6 +7601,15 @@ name = "xdg"
 version = "3.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2fb433233f2df9344722454bc7e96465c9d03bff9d77c248f9e7523fe79585b5"
+
+[[package]]
+name = "yasna"
+version = "0.5.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e17bb3549cc1321ae1296b9cdc2698e2b6cb1992adfa19a8c72e5b7a738f44cd"
+dependencies = [
+ "time",
+]
 
 [[package]]
 name = "yazi"
@@ -8020,25 +8092,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "zebra-gui"
-version = "0.1.0"
-dependencies = [
- "ahash",
- "chrono",
- "clay-layout",
- "cosmo-compat",
- "embed-resource",
- "indexmap 1.9.3",
- "lewton",
- "num_cpus",
- "png",
- "rustybuzz",
- "softer_gui",
- "swash",
- "wallet",
-]
-
-[[package]]
 name = "zebra-network"
 version = "11.0.0"
 dependencies = [
@@ -8143,7 +8196,6 @@ dependencies = [
  "tonic-reflection",
  "tower 0.4.13",
  "tracing",
- "wallet",
  "which",
  "zcash_address",
  "zcash_keys",
@@ -8296,6 +8348,8 @@ version = "6.2.3"
 dependencies = [
  "abscissa_core",
  "anyhow",
+ "async-trait",
+ "bip39",
  "blake3",
  "bytes",
  "chrono",
@@ -8305,6 +8359,8 @@ dependencies = [
  "console-subscriber",
  "cosmo-build",
  "cosmo-compat",
+ "crosslink-visualizer-link",
+ "crosslink-wallet",
  "derive-new",
  "dirs",
  "ed25519-zebra",
@@ -8341,15 +8397,18 @@ dependencies = [
  "prost",
  "rand 0.8.7",
  "rayon",
+ "rcgen",
  "regex",
  "reqwest 0.12.28",
  "ripemd 0.1.3",
+ "rustls",
  "secp256k1",
  "semver",
  "sentry",
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "shielded_transport_pigeon",
  "static_assertions",
  "strum",
  "strum_macros",
@@ -8375,7 +8434,6 @@ dependencies = [
  "tracing-subscriber",
  "tracing-test",
  "vergen-git2",
- "wallet",
  "windows-sys 0.61.2",
  "zcash_address",
  "zcash_client_backend",
@@ -8387,7 +8445,6 @@ dependencies = [
  "zebra-chain",
  "zebra-consensus",
  "zebra-debug-time",
- "zebra-gui",
  "zebra-network",
  "zebra-node-services",
  "zebra-rpc",
@@ -8397,6 +8454,7 @@ dependencies = [
  "zebra-utils",
  "zerocopy",
  "zerocopy-derive",
+ "zip32",
 ]
 
 [[package]]

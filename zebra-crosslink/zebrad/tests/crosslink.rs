@@ -78,18 +78,18 @@ pub fn test_start() {
             base.network.network = test_network(&crosslink, &node_config);
             if !node_config.is_empty() {
                 let file: ZebradConfig = toml::from_str(&node_config).expect("a test file's node config parses as zebrad.toml");
-                base.crosslink.slashforks = file.crosslink.slashforks;
-                base.crosslink.disable_shipped_slashforks = file.crosslink.disable_shipped_slashforks;
+                base.state.slashforks = file.state.slashforks;
+                base.state.disable_shipped_slashforks = file.state.disable_shipped_slashforks;
                 base.state.network_checkpoint = file.state.network_checkpoint;
-                base.crosslink.explicit_bft_key_secret = file.crosslink.explicit_bft_key_secret;
+                base.state.explicit_bft_key_secret = file.state.explicit_bft_key_secret;
             }
             // As ZebradConfig::load does, which this config skips.
             base.resolve_slashforks();
             // A finalizer identity the test knows, so a scenario can bond to the node and the BFT
             // instructions can find it on the roster.
-            if base.crosslink.explicit_bft_key_secret.is_none() {
-                let secret = zebrad::crosslink::test_format::test_finalizer_secret(zebrad::crosslink::test_format::TEST_NODE_FINALIZER_SEED.as_bytes());
-                base.crosslink.explicit_bft_key_secret = Some(hex::encode(secret).into());
+            if base.state.explicit_bft_key_secret.is_none() {
+                let secret = zebrad::crosslink::test_finalizer_secret(zebrad::crosslink::TEST_NODE_FINALIZER_SEED.as_bytes());
+                base.state.explicit_bft_key_secret = Some(hex::encode(secret).into());
             }
             base.state.ephemeral = true;
             // lightwallet_server's ports default to the P2P port + 10001 and + 10000, the same in
@@ -99,15 +99,20 @@ pub fn test_start() {
             let free = (std::net::TcpListener::bind("[::1]:0"), std::net::TcpListener::bind("[::1]:0"));
             if let (Ok(grpc), Ok(ready)) = free {
                 if let (Ok(grpc), Ok(ready)) = (grpc.local_addr(), ready.local_addr()) {
-                    base.crosslink.lightwallet_server_listen_addr = Some(grpc);
-                    base.crosslink.lightwallet_server_ready_port = Some(ready.port());
+                    base.lightwalletd.listen_addr = Some(grpc);
+                    base.lightwalletd.ready_port = Some(ready.port());
                 }
             }
+            // The STP endpoint's default port (P2P + 10002) is shared the same way; STP cannot bind
+            // a taken UDP port.
+            if let Ok(Ok(stp)) = std::net::UdpSocket::bind("127.0.0.1:0").map(|socket| socket.local_addr()) {
+                base.stp.listen_addr = Some(stp);
+            }
             // Never read or create the operator's real wallet seed from a test node.
-            let seed_root = zebrad::crosslink::test_format::test_life_dir().unwrap_or_else(|| {
+            let seed_root = zebrad::crosslink::test_life_dir().unwrap_or_else(|| {
                 tempfile::Builder::new().prefix("crosslink-test-identity-").tempdir().unwrap().keep()
             });
-            base.crosslink.seed_file = Some(seed_root.join("identity/secret.seed"));
+            base.state.seed_file = Some(seed_root.join("identity/secret.seed"));
             base.state.cache_dir = seed_root.join("state");
             if let Some(dir) = zebrad::crosslink::test_format::test_life_dir() {
                 // A restarting test's lives share one state, and the node keeps one identity, as
@@ -153,12 +158,8 @@ pub fn test_start() {
     ];
     // println!("args: {:?}", args);
 
-    // Mirrors `zebrad::application::boot`, except that tests are headless unless asked: they
-    // run unattended, several at once, and a test thread is not the main thread macOS wants.
-    // Any non-empty ZEBRA_TEST_GUI opens the window, and then a failed test stays on screen
-    // instead of aborting.
-    let headless = std::env::var_os("ZEBRA_TEST_GUI").map_or(true, |v| v.is_empty());
-    zebrad::crosslink::viz2::run_node(headless, move || ZebradApp::run_command(&APPLICATION, args));
+    // Mirrors `zebrad::application::boot`.
+    zebrad::application::run_node(move || ZebradApp::run_command(&APPLICATION, args));
 }
 
 /// The harness parameters with the prototype's from-chain bootstrap instead of `Supplied`, for
@@ -902,7 +903,7 @@ fn crosslink_kat_signed_featurenet_upgrade_2_scene() {
         terminated_finalizers: vec![PubKeyID([0x5a; 32])],
     };
     let node_config = format!(
-        "{}\n[[crosslink.slashforks]]\npow_activation_height = {}\nbft_certificate_height = {}\nterminated_finalizers = [\"{}\"]\n",
+        "{}\n[[state.slashforks]]\npow_activation_height = {}\nbft_certificate_height = {}\nterminated_finalizers = [\"{}\"]\n",
         node_config_with_activation_heights(ConfiguredActivationHeights {
             featurenet_upgrade_2: Some(ACTIVATION),
             ..Default::default()
@@ -1918,7 +1919,7 @@ fn configured_slashfork_scene(configured: bool) {
     let mut tf = if configured {
         // Regtest with no parameters of its own is the harness's network, as `TF::new` builds it.
         let node_config = format!(
-            "[network]\nnetwork = \"Regtest\"\n\n[[crosslink.slashforks]]\npow_activation_height = {}\nbft_certificate_height = {}\nterminated_finalizers = [\"{}\"]\n",
+            "[network]\nnetwork = \"Regtest\"\n\n[[state.slashforks]]\npow_activation_height = {}\nbft_certificate_height = {}\nterminated_finalizers = [\"{}\"]\n",
             rule.pow_activation_height,
             rule.bft_certificate_height,
             "5a".repeat(32),
@@ -3271,7 +3272,8 @@ fn crosslink_mempool_and_staking_state_instructions() {
 /// RPC methods exist with the parameters clients send. A method that no longer exists answers
 /// "Method not found", and one that exists but gets malformed parameters answers "Invalid
 /// params", so a method can be checked for existence without its arguments being valid.
-/// wallet_staking_action went missing in a merge and nothing failed for two months.
+/// (wallet_staking_action, since moved to the wallet app, once went missing in a merge and nothing
+/// failed for two months.)
 #[test]
 fn crosslink_rpc_methods_exist() {
     set_test_name(function_name!());
@@ -3287,7 +3289,7 @@ fn crosslink_rpc_methods_exist() {
     tf.push_instr_call_rpc("getbestblockhash", "[]", 0);
     tf.push_instr_call_rpc("no_such_method", "[]", SHOULD_FAIL);
     tf.push_instr_expect_rejection_reason("Method not found", 0);
-    tf.push_instr_call_rpc("wallet_staking_action", "[]", SHOULD_FAIL);
+    tf.push_instr_call_rpc("getfinalizerrewardbalance", "[]", SHOULD_FAIL);
     tf.push_instr_expect_rejection_reason("Invalid params", 0);
     tf.push_instr_expect_node_alive(0);
 

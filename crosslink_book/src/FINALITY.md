@@ -888,17 +888,16 @@ smallest key on a tie), and adds rewards to bond principal. Rewards therefore co
 The decided bft-chain, the `tenderlink` engine and every reader of them live in `zebra-state`,
 in `zebra-crosslink/zebra-state/src/new_network/bft.rs`. There is no Crosslink service and no
 `zebra-crosslink` crate. What sits outside consensus is the module `zebrad::crosslink`
-(`zebra-crosslink/zebrad/src/crosslink/`): `viz2.rs`, the GUI feed; `test_format.rs`, the
-`.zeccltf` test driver; `chain_prefix.rs`, chain prefix export and import; and in `mod.rs` the
-issuance scan behind `get_total_issuance` and `crosslink::start`, which `zebrad start` calls once
-to start the visualizer feed, the test driver and an import.
+(`zebra-crosslink/zebrad/src/crosslink/`): `test_format.rs`, the `.zeccltf` test driver;
+`chain_prefix.rs`, chain prefix export and import; `stp_service.rs` and `viz_responder.rs`, the
+node's STP endpoint and its visualizer feed; `issuance_scan.rs`, the issuance scan behind
+`get_total_issuance`, only with zebrad's `issuance-scan` feature; and in `node.rs`
+`crosslink::start`, which `zebrad start` calls once to start the test driver and an import.
 
 Nothing on a consensus path calls that module, and nothing calls into it from `zebra-state`.
-The wallet, faucet and staking RPCs in `zebra-crosslink/zebra-rpc/src/methods.rs`, and the
-faucet in `zebra-crosslink/zebrad/src/lightwalletd.rs`, call `wallet::node_rpc` in the `wallet`
-crate; the chain prefix export and issuance scan RPCs reach `zebrad::crosslink` through the
-functions `zebrad start` hands `RpcImpl` as `CrosslinkTooling`. No finality answer reaches any
-of them. The roster, the block template's fat pointer,
+The chain prefix export and issuance scan RPCs reach `zebrad::crosslink` through the
+functions `zebrad start` hands `RpcImpl` as `CrosslinkTooling`. No finality answer reaches
+either of them. The roster, the block template's fat pointer,
 the recency status, activation, and every finality answer are `ReadStateService` requests
 (`CrosslinkRoster`, `CrosslinkFatPointerToBftChainTip`, `CrosslinkRecencyStatus`,
 `CrosslinkIsActivated`, `CrosslinkFinalizedTip`, `CrosslinkFinalizedTipChange`,
@@ -1370,10 +1369,8 @@ stored, or consumed.
   `crosslink_reject_pos_block_that_regresses_the_snapshot`,
   `crosslink_reject_pos_block_with_lt_sigma_headers` and
   `crosslink_reject_pos_block_with_unlinked_headers`.
-- **Crosslink node tests and the visualizer.** Every `zebrad` build carries the GUI and opens
-  its window when there is a display, unless `--headless` is passed. The node tests in
-  `zebrad/tests/crosslink.rs` run headless unless `ZEBRA_TEST_GUI` is set to something
-  non-empty.
+- **Crosslink node tests and the visualizer.** `zebrad` has no window; the wallet app shows the
+  visualizer, fed over the node's STP endpoint.
 
 ## 9. Source appendix
 

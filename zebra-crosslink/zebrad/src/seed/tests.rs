@@ -4,7 +4,7 @@ fn config(root: &Path) -> ZebradConfig {
     let mut config = ZebradConfig::default();
     config.state.cache_dir = root.join("cache");
     config.state.ephemeral = true; // The file tests do not open a database.
-    config.crosslink.seed_file = Some(root.join("identity/secret.seed"));
+    config.state.seed_file = Some(root.join("identity/secret.seed"));
     config
 }
 
@@ -158,20 +158,20 @@ fn concurrent_creation_publishes_one_complete_seed() {
 fn custom_nodes_need_distinct_explicit_paths_outside_the_cache() {
     let root = tempfile::tempdir().unwrap();
     let mut config = config(root.path());
-    config.crosslink.seed_file = None;
+    config.state.seed_file = None;
     assert!(path(&config).is_err());
-    config.crosslink.seed_file = Some(PathBuf::from("relative.seed"));
+    config.state.seed_file = Some(PathBuf::from("relative.seed"));
     assert!(path(&config).is_err());
-    config.crosslink.seed_file = Some(config.state.cache_dir.join("keys/seed"));
+    config.state.seed_file = Some(config.state.cache_dir.join("keys/seed"));
     assert!(path(&config).is_err());
     #[cfg(windows)]
     {
-        config.crosslink.seed_file = Some(root.path().join("CACHE/keys/seed"));
+        config.state.seed_file = Some(root.path().join("CACHE/keys/seed"));
         assert!(path(&config).is_err());
     }
-    config.crosslink.seed_file = Some(root.path().join("identity/../cache/seed"));
+    config.state.seed_file = Some(root.path().join("identity/../cache/seed"));
     assert!(path(&config).is_err());
-    config.crosslink.seed_file = Some(root.path().join("identity/seed"));
+    config.state.seed_file = Some(root.path().join("identity/seed"));
     assert!(path(&config).is_ok());
 }
 
@@ -206,11 +206,11 @@ fn seeds_are_owner_only_and_symlinks_are_refused() {
     );
     let link = root.path().join("linked.seed");
     symlink(&destination, &link).unwrap();
-    config.crosslink.seed_file = Some(link);
+    config.state.seed_file = Some(link);
     assert!(load(&config).is_err());
     fs::create_dir_all(&config.state.cache_dir).unwrap();
     symlink(&config.state.cache_dir, root.path().join("cache-link")).unwrap();
-    config.crosslink.seed_file = Some(root.path().join("cache-link/new/seed"));
+    config.state.seed_file = Some(root.path().join("cache-link/new/seed"));
     assert!(path(&config).is_err());
 }
 

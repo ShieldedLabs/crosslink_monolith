@@ -72,11 +72,12 @@ in Part 1 are written against it rather than against the sync loop.
 ## Part 1: What moves
 
 Done in part (#162): the crate and the TFL service are gone. The wallet, faucet and staking
-arms call `wallet::node_rpc`; `config::Config`, `viz2.rs`, `test_format.rs`, `chain_prefix.rs`
-and the issuance scan sit in the module `zebrad::crosslink`, and zebra-rpc reaches the export
-and the scan through functions `zebrad start` passes it. Still open from the list below: the
-feed's move out of zebrad to the `Indexer` surface, the message types' shared crate, and the
-`test_format.rs` split; these belong to the GUI separation (#520).
+arms left zebrad for the `crosslink-wallet` program. `test_format.rs`, `chain_prefix.rs`, the
+issuance scan, and the STP endpoint with its visualizer feed (`viz_responder.rs`, speaking the
+`crosslink-visualizer-link` types) sit in the module `zebrad::crosslink`, and zebra-rpc reaches
+the export and the scan through functions `zebrad start` passes it. Still open from the list
+below: the feed's move out of zebrad to the `Indexer` surface and the `test_format.rs` split;
+these belong to the GUI separation (#520).
 
 - `viz2.rs` moves to the node side, not into `zebra-gui`. It is the answering half of a protocol
   that already exists: `zebra-gui/src/viz_gui.rs` defines `RequestToZebra` and `ResponseFromZebra`

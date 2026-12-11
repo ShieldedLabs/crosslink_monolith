@@ -119,8 +119,6 @@ zebra-node-services = { path = "../zebra-node-services", version = "9.1.2", feat
 zebra-script = { path = "../zebra-script", version = "10.1.2" }
 zebra-debug-time = { workspace = true, features = ["timers"] }
 zebra-state = { path = "../zebra-state", version = "12.0.1" }
-# The wallet RPCs talk to the wallet running in the node's process.
-wallet = { path = "../../wallet" }
 
 [build-dependencies]
 openrpsee = { workspace = true }

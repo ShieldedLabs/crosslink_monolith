@@ -20,7 +20,7 @@
 *.DS_Store
 
 # Developer tooling artifacts for fonts.
-zebra-gui/icon-font/fontello-*/
+crosslink-wallet/icon-font/fontello-*/
 
 # Developer testing configs and database directories.
 *.local.toml

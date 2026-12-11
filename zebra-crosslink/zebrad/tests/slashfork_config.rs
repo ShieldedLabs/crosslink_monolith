@@ -172,13 +172,13 @@ fn slashfork_signed_config_loads_and_merges_like_legacy() {
     let mut loaded = Vec::new();
     for entry in [address.encode(), address.pub_key.to_string()] {
         std::fs::write(&path, format!(
-            "[[crosslink.slashforks]]\npow_activation_height = {ACTIVATION_HEIGHT}\nbft_certificate_height = {CERTIFICATE_HEIGHT}\nterminated_finalizers = [{entry:?}]\n",
+            "[[state.slashforks]]\npow_activation_height = {ACTIVATION_HEIGHT}\nbft_certificate_height = {CERTIFICATE_HEIGHT}\nterminated_finalizers = [{entry:?}]\n",
         )).unwrap();
         loaded.push(ZebradConfig::load(Some(path.clone())).unwrap());
     }
     assert_eq!(
-        loaded[0].crosslink.slashforks,
-        loaded[1].crosslink.slashforks
+        loaded[0].state.slashforks,
+        loaded[1].state.slashforks
     );
 }
 

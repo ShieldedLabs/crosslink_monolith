@@ -158,6 +158,11 @@ zebra-checkpoints = [
 # The gRPC tests also need an installed lightwalletd binary
 lightwalletd-grpc-tests = ["tonic-prost-build"]
 
+# The `total_issuance_from_key` RPC (Andrew's payouts scan). Links the crosslink-wallet crate
+# (its GUI too, never run) for the wallet scanner; a build without it answers that RPC with an
+# error.
+issuance-scan = ["dep:crosslink-wallet"]
+
 # tokio-console support
 #
 # To activate this feature, run:
@@ -176,7 +181,6 @@ tokio-console = ["console-subscriber"]
 comparison-interpreter = ["zebra-script/comparison-interpreter"]
 
 [dependencies]
-wallet = { path = "../../wallet" }
 
 # Not used directly, and renamed only because the workspace already depends on
 # indexmap 2.x: this reaches the separate 1.x copy that halo2_proofs pulls in.
@@ -198,19 +202,35 @@ zebra-state = { path = "../zebra-state", version = "12.0.1" }
 zebra-script = { path = "../zebra-script", version = "10.1.2" }
 zebra-debug-time = { workspace = true, features = ["timers"] }
 zcash_script = { workspace = true }
-tenderlink = { workspace = true }
-zebra-gui = { workspace = true, features = ["audio"] }
+# The finalizer key derivation (zcash_primitives::bft).
 zcash_primitives = { workspace = true }
-zcash_protocol = { workspace = true }
+# The default miner address (a P2PKH key derived from the node seed).
 zcash_keys = { workspace = true }
-zerocopy = "=0.8.31"
-zerocopy-derive = "=0.8.31"
+zcash_protocol = { workspace = true }
+zcash_transparent = { workspace = true, features = ["transparent-inputs"] }
+zip32 = { workspace = true }
+bip39 = "2.2.0"
+
+# The Crosslink test harness and STP endpoint (src/crosslink).
+tenderlink = { workspace = true }
+crosslink-visualizer-link = { path = "../../crosslink-visualizer-link" }
+shielded_transport_pigeon = "6.0"
 ed25519-zebra = { workspace = true }
 blake3 = "1.8.2"
+zerocopy = "=0.8.31"
+zerocopy-derive = "=0.8.31"
 static_assertions = { workspace = true }
+async-trait = "0.1"
+
+# feature issuance-scan only: the wallet scanner behind the TotalIssuanceFromKey RPC.
+crosslink-wallet = { path = "../../crosslink-wallet", optional = true }
 
 # Vendored, statically-linked HTTP/2 C library for the handmade lightwallet_server gRPC server
 libnghttp2-sys = "=0.1.13"
+# TLS for lightwallet_server (driven by hand over its nonblocking sockets), and the node's
+# self-signed certificate. ring only, as the rest of the tree uses.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "logging", "tls12"] }
+rcgen = { version = "0.13", default-features = false, features = ["crypto", "pem", "ring"] }
 # Message types (only) for the lightwalletd protocol; the wallet client uses these same structs
 zcash_client_backend = { path = "../../librustzcash/zcash_client_backend" }
 prost = { workspace = true }
@@ -371,7 +391,9 @@ ripemd = { workspace = true }
 
 # test feature lightwalletd-grpc-tests
 prost = { workspace = true }
-tonic = { workspace = true }
+tonic = { workspace = true, features = ["transport", "tls-ring"] }
+# examples/stp_probe.rs: the gRPC call over TLS pinned from STP discovery.
+zcash_client_backend = { path = "../../librustzcash/zcash_client_backend", features = ["lightwalletd-tonic"] }
 tonic-prost = { workspace = true }
 
 proptest = { workspace = true }

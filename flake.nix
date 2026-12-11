@@ -12,7 +12,7 @@
 # ```
 #
 # This produces the default package's outputs in `./result`, including the
-# GUI binary at `./result/bin/`.
+# node binary at `./result/bin/`.
 #
 # # Check
 #
@@ -34,7 +34,7 @@
 # Everything beyond this file lives under `./flake/`, so people unfamiliar
 # with `nix` only need to know about `./flake{/,.nix,.lock}`.
 {
-  description = "crosslink_monolith: zebra-crosslink node + wallet + GUI workspace";
+  description = "crosslink_monolith: zebra-crosslink node workspace";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";

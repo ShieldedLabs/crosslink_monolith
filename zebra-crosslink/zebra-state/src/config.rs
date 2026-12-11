@@ -20,7 +20,7 @@ use crate::{
     service::finalized_state::restorable_db_versions,
     state_database_format_version_in_code, BoxError,
 };
-use zebra_chain::parameters::SlashForkSchedule;
+use zebra_chain::parameters::{SlashForkConfig, SlashForkSchedule};
 
 use std::sync::Arc;
 
@@ -67,7 +67,7 @@ pub struct Config {
     /// the network, including the best chain, blocks, the UTXO set, and other indexes.
     /// Any state that can be rolled back is only stored in memory.
     ///
-    /// Crosslink stores its wallet/default-finalizer seed separately (`crosslink.seed_file`).
+    /// Crosslink stores its wallet/default-finalizer seed separately (`seed_file`).
     /// Older releases stored `secret.seed` here: back it up and run `zebrad migrate-seed`
     /// before deleting a legacy cache. Chain data cannot recover lost private keys.
     ///
@@ -227,7 +227,34 @@ pub struct Config {
     #[serde(with = "network_checkpoint_toml")]
     pub network_checkpoint: Option<NetworkCheckpoint>,
 
-    /// Slashfork rules for this network. Not read from the config file; filled in by the caller.
+    /// Absolute path to this node's 32-byte wallet/default-finalizer seed. Must be outside
+    /// `cache_dir`. Unset: `secret.seed` in the chain's directory under the local data directory.
+    pub seed_file: Option<PathBuf>,
+
+    /// BFT's public address, e.g. "/ip4/127.0.0.1/udp/24834/quic-v1" if testing internally, or
+    /// the public IP address if using externally. BFT runs over the node's own connections and
+    /// port; only the IP of this address is used. Unset: the node's public IP, looked up.
+    pub bft_public_address: Option<String>,
+
+    /// Development only: derive the finalizer key from this 32-byte secret, written as 64 hex
+    /// characters, instead of from the seed (`seed_file`).
+    pub explicit_bft_key_secret: Option<RedactedString>,
+
+    /// User-led slashfork rules, as supplied in the config file. These are merged with
+    /// [`zebra_chain::parameters::slashfork::shipped_slashforks`] and validated by building a
+    /// [`SlashForkSchedule`] into `slashfork_schedule`; after loading, this holds the canonical,
+    /// merged list. `terminated_finalizers` accepts legacy 64-character hex keys or verified
+    /// 134-character `zfinv1` addresses. Signatures are checked at config load; consensus retains
+    /// only the keys.
+    pub slashforks: Vec<SlashForkConfig>,
+
+    /// Ignore the slashfork rules shipped in the executable and use only `slashforks`. Lets a
+    /// testnet operator specify the entire slashfork schedule manually instead of inheriting the
+    /// built-in (mainnet) assumed past.
+    pub disable_shipped_slashforks: bool,
+
+    /// Slashfork rules for this network. Not read from the config file; built from `slashforks`
+    /// and `disable_shipped_slashforks` by the caller.
     #[serde(skip)]
     pub slashfork_schedule: Arc<SlashForkSchedule>,
 }
@@ -406,8 +433,29 @@ impl Default for Config {
             network_max_upload_bytes_per_second: 0,
             network_max_download_bytes_per_second: 0,
             network_checkpoint: Some(featurenet_checkpoint()),
+            seed_file: None,
+            bft_public_address: None,
+            explicit_bft_key_secret: None,
+            slashforks: Vec::new(),
+            disable_shipped_slashforks: false,
             slashfork_schedule: Default::default(),
         }
+    }
+}
+
+impl Config {
+    /// `explicit_bft_key_secret` as bytes.
+    ///
+    /// # Panics
+    ///
+    /// If `explicit_bft_key_secret` is set but is not 64 hex characters.
+    pub fn bft_key_secret(&self) -> Option<[u8; 32]> {
+        self.explicit_bft_key_secret.as_ref().map(|hex_secret| {
+            let mut secret = [0u8; 32];
+            hex::decode_to_slice(hex_secret.as_str(), &mut secret)
+                .expect("state.explicit_bft_key_secret must be 64 hex characters");
+            secret
+        })
     }
 }
 

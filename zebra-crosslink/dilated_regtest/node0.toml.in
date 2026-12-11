@@ -6,10 +6,6 @@ multiplier = 90
 [consensus]
 checkpoint_sync = true
 
-[crosslink]
-public_address = "127.0.0.1:12301"
-disable_shipped_slashforks = true
-
 [mempool]
 eviction_memory_time = "1h"
 tx_cost_limit = 80000000
@@ -45,6 +41,10 @@ listen_addr = "127.0.0.1:8232"
 cache_dir = "@ROOT@/dilated_regtest/out/state0"
 delete_old_database = true
 ephemeral = false
+# Own seed per node (required with a custom cache_dir); created on first start.
+seed_file = "@ROOT@/dilated_regtest/out/state0.seed"
+bft_public_address = "127.0.0.1:12301"
+disable_shipped_slashforks = true
 network_identity_seed_string = "This is node one."
 network_local_port = 12001
 network_initial_peers = ["[::ffff:127.0.0.1]:12002:-fCmrBqp:kadD12IIrFqeXeftIyVA3mgLY4WovpjYK7dgWlVjR0g"]

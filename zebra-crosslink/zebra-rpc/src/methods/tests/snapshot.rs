@@ -228,8 +228,6 @@ async fn test_rpc_response_data_for_network(network: &Network) {
         .with_max_request_delay(Duration::from_secs(2))
         .for_unit_tests();
 
-    let crosslink: MockService<_, _, _, zebra_node_services::BoxError> =
-        MockService::build().for_unit_tests();
     // Create a populated state service
     let (state, read_state, tip, _) = zebra_state::populated_state(blocks.clone(), network).await;
 
@@ -263,7 +261,6 @@ async fn test_rpc_response_data_for_network(network: &Network) {
         "0.0.1",
         "RPC test",
         Buffer::new(mempool.clone(), 1),
-        Buffer::new(crosslink.clone(), 1),
         state,
         read_state,
         block_verifier_router,

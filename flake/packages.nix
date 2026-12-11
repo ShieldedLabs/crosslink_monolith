@@ -1,8 +1,7 @@
 # `nix build` outputs.
 #
-# The default package is a unix-like tree: `./result/bin/` holds the GUI
-# binary (`zebrad`, which opens the visualizer unless run `--headless`), and `./result/doc/`
-# holds the rendered book.
+# The default package is a unix-like tree: `./result/bin/` holds the
+# headless node binary (`zebrad`), and `./result/doc/` holds the rendered book.
 { ... }: {
   perSystem =
     {
@@ -14,8 +13,8 @@
     let
       zebrad-meta = craneLib.crateNameFromCargoToml { cargoToml = ../zebra-crosslink/zebrad/Cargo.toml; };
 
-      # The GUI binary: every `zebrad` embeds the visualizer and opens it when
-      # there is a display; `--headless` runs it as a plain node.
+      # The node binary: a headless full node. Wallets (and the visualizer)
+      # connect to it over lightwalletd gRPC and its STP endpoint.
       zebrad = craneLib.buildPackage (
         crateCommonArgs
         // {

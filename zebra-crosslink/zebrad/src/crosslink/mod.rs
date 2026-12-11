@@ -1,8 +1,39 @@
-//! The node's Crosslink tooling: the visualizer's feed, the test format and its driver, chain
-//! prefix files, and the issuance scan.
+//! Internal Zebra service for managing the Crosslink consensus protocol
 
 #![allow(clippy::print_stdout)]
 #![allow(unexpected_cfgs, unused, missing_docs)]
+
+
+// One namespace, C unity-build style: every file here starts with `use super::*;` and each is
+// glob re-exported below, so the files see each other as if they were one file. Shared
+// imports go here.
+
+pub mod chain_prefix;
+pub use chain_prefix::*;
+pub mod debug_dump;
+pub use debug_dump::*;
+#[cfg(feature = "issuance-scan")]
+pub mod issuance_scan;
+#[cfg(feature = "issuance-scan")]
+pub use issuance_scan::*;
+pub mod node;
+pub use node::*;
+pub mod stp_service;
+pub use stp_service::*;
+pub mod test_format;
+pub use test_format::*;
+pub mod test_timing;
+pub use test_timing::*;
+pub mod viz_responder;
+pub use viz_responder::*;
+
+use std::fmt;
+use std::future::Future;
+use std::pin::Pin;
+use tower::ServiceExt;
+use zebra_chain::parameters::SlashForkConfig;
+type BoxError = Box<dyn std::error::Error + Send + Sync + 'static>;
+use async_trait::async_trait;
 
 use zebra_chain::serialization::ZcashSerialize;
 use zcash_primitives::block::BlockHash;
@@ -19,7 +50,6 @@ use tracing::{error, info, warn};
 use zcash_primitives::bft::*;
 use zcash_protocol::consensus::{BlockHeight, TEST_NETWORK};
 
-pub use wallet;
 
 use std::sync::Mutex;
 use tokio::sync::Mutex as TokioMutex;
@@ -36,14 +66,6 @@ pub static TEST_READ_OPTIONS: Mutex<test_format::ReadOptions> = Mutex::new(test_
 pub static TEST_INSTRS: Mutex<Vec<test_format::TFInstr>> = Mutex::new(Vec::new());
 pub static TEST_SHUTDOWN_FN: Mutex<fn()> = Mutex::new(|| ());
 pub static TEST_NAME: Mutex<&'static str> = Mutex::new("‰‰TEST_NAME_NOT_SET‰‰");
-/// Whether this process has the visualizer window. Decided once, by `viz2::run_node`, before the
-/// node starts, and never changed after: every binary carries the GUI, and whether it shows
-/// depends on `--headless` and on there being a display to open a window on.
-pub static GUI_ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-/// See `GUI_ACTIVE`.
-pub fn gui_active() -> bool {
-    GUI_ACTIVE.load(std::sync::atomic::Ordering::SeqCst)
-}
 /// The last check the running instruction made: (condition, message). Read after each
 /// instruction for its timing row and outcome.
 pub static TEST_LAST_CHECK: Mutex<Option<(bool, String)>> = Mutex::new(None);
@@ -92,170 +114,7 @@ pub fn uhh_option<T>(option: Option<T>, on_fail: u32) -> Option<T> {
 /// grinding.
 pub static TEST_ON_FAIL: Mutex<u32> = Mutex::new(uhh::PANIC);
 
-/// Locks a test global from the shutdown or panic path, where the thread doing the locking may
-/// be the one that already holds it: a panic raised under a guard runs the panic hook before
-/// unwinding drops the guard, and std mutexes are not reentrant, so a plain `lock()` there hangs
-/// the test forever instead of failing it. A brief hold by another thread is waited out; one that
-/// outlasts the wait is reported and the caller skips its work.
-fn lock_for_dump<'a, T>(mutex: &'a Mutex<T>, name: &str) -> Option<std::sync::MutexGuard<'a, T>> {
-    #![allow(clippy::print_stderr)]
-    for _ in 0..50 {
-        match mutex.try_lock() {
-            Ok(guard) => return Some(guard),
-            Err(std::sync::TryLockError::Poisoned(poisoned)) => return Some(poisoned.into_inner()),
-            Err(std::sync::TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(10)),
-        }
-    }
-    eprintln!(
-        "\x1b[91mtest harness: {name} is still locked after 500 ms, almost certainly by the thread that \
-         panicked while holding it; skipping rather than hanging\x1b[0m"
-    );
-    None
-}
 
-pub fn dump_test_instrs() {
-    #![allow(clippy::print_stderr)]
-
-    let Some(failed_instr_idxs) = lock_for_dump(&TEST_FAILED_INSTR_IDXS, "TEST_FAILED_INSTR_IDXS") else {
-        return;
-    };
-    if failed_instr_idxs.is_empty() {
-        eprintln!(
-            "no failed instructions recorded. We should have at least 1 failed instruction here"
-        );
-    }
-
-    let Some(done_instr_c) = lock_for_dump(&TEST_INSTR_C, "TEST_INSTR_C").map(|count| *count) else {
-        return;
-    };
-
-    let mut failed_instr_idx_i = 0;
-    let Some(instrs_lock) = lock_for_dump(&TEST_INSTRS, "TEST_INSTRS") else {
-        return;
-    };
-    let instrs: &Vec<test_format::TFInstr> = instrs_lock.as_ref();
-    let Some(bytes_lock) = lock_for_dump(&TEST_INSTR_BYTES, "TEST_INSTR_BYTES") else {
-        return;
-    };
-    let bytes = bytes_lock.as_ref();
-    for instr_i in 0..instrs.len() {
-        let (col, msg) = if failed_instr_idx_i < failed_instr_idxs.len()
-            && instr_i == failed_instr_idxs[failed_instr_idx_i].0
-        {
-            let msg = Some(failed_instr_idxs[failed_instr_idx_i].1.clone());
-            failed_instr_idx_i += 1;
-            ("\x1b[91m F  ", msg) // red
-        } else if instr_i < done_instr_c {
-            ("\x1b[92m P  ", None) // green
-        } else {
-            ("\x1b[37m    ", None) // grey
-        };
-        eprintln!(
-            "  {}{}\x1b[0;0m",
-            col,
-            &test_format::TFInstr::string_from_instr(bytes, &instrs[instr_i])
-        );
-        if let Some(msg) = msg {
-            eprintln!("      {}", msg);
-        }
-    }
-}
-
-pub mod chain_prefix;
-pub mod node;
-/// Configuration for the state service.
-pub mod config {
-    use serde::{Deserialize, Serialize};
-
-    // The canonical slashfork types live in `zebra-chain` so that zebra-state and
-    // zebra-consensus can share them.
-    pub use zebra_chain::parameters::slashfork::{
-        shipped_slashforks, SlashForkConfig, SlashForkSchedule,
-    };
-
-    /// Configuration for the state service.
-    #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
-    #[serde(deny_unknown_fields, default)]
-    pub struct Config {
-        /// Public address for this node, e.g. "/ip4/127.0.0.1/udp/24834/quic-v1" if testing
-        /// internally, or the public IP address if using externally.
-        pub public_address: Option<String>,
-        /// Development only: derive the finalizer key from this 32-byte secret, written as 64 hex
-        /// characters, instead of from `secret.seed`.
-        pub explicit_bft_key_secret: Option<zebra_state::RedactedString>,
-        /// Absolute path to this node's 32-byte wallet/default-finalizer seed.
-        pub seed_file: Option<std::path::PathBuf>,
-        /// Ignored (a warning is logged if set). BFT runs over the node's own connections, on its
-        /// key and port, seeded from `state.network_initial_peers`. Kept so older configs load.
-        pub bft_peers: Vec<String>,
-        /// Disable the headless wallet.
-        pub disable_the_headless_wallet: bool,
-        /// Serve lightwallet_server to other hosts: every caller may use every method, the faucet
-        /// included. Unless `lightwallet_server_listen_addr` is set, it listens on every interface
-        /// (`[::]` on the default port) instead of loopback only. Off by default, and a
-        /// `lightwallet_server_listen_addr` other hosts can reach is refused without it.
-        pub public_lightwallet_server: bool,
-        /// The address and port lightwallet_server's gRPC server listens on. Loopback on the
-        /// same port is always served too, for the node's own wallet. Unset: loopback only (or
-        /// every interface with `public_lightwallet_server`), on the P2P port + 10001.
-        pub lightwallet_server_listen_addr: Option<std::net::SocketAddr>,
-        /// The loopback port of lightwallet_server's readiness endpoint. Unset: the P2P port +
-        /// 10000.
-        pub lightwallet_server_ready_port: Option<u16>,
-        /// User-led slashfork rules, as supplied in the config file. These are
-        /// merged with [`shipped_slashforks`] and validated by building a
-        /// [`SlashForkSchedule`]; after loading, this holds the canonical, merged
-        /// list (see `ZebradConfig::load`). `terminated_finalizers` accepts legacy
-        /// 64-character hex keys or verified 134-character `zfinv1` addresses.
-        /// Signatures are checked at config load; consensus retains only the keys.
-        #[serde(alias = "hardforks")]
-        pub slashforks: Vec<SlashForkConfig>,
-        /// Ignore the slashfork rules shipped in the executable
-        /// ([`shipped_slashforks`]) and use only `slashforks`. Lets a testnet
-        /// operator specify the entire slashfork schedule manually instead of
-        /// inheriting the built-in (mainnet) assumed past. Defaults to `false`.
-        #[serde(alias = "disable_shipped_hardforks")]
-        pub disable_shipped_slashforks: bool,
-    }
-    impl Default for Config {
-        fn default() -> Self {
-            Self {
-                public_address: None,
-                bft_peers: Vec::new(),
-                explicit_bft_key_secret: None,
-                seed_file: None,
-                disable_the_headless_wallet: false,
-                public_lightwallet_server: false,
-                lightwallet_server_listen_addr: None,
-                lightwallet_server_ready_port: None,
-                slashforks: Vec::new(),
-                disable_shipped_slashforks: false,
-            }
-        }
-    }
-    impl Config {
-        /// `explicit_bft_key_secret` as bytes.
-        ///
-        /// # Panics
-        ///
-        /// If `explicit_bft_key_secret` is set but is not 64 hex characters.
-        pub fn bft_key_secret(&self) -> Option<[u8; 32]> {
-            self.explicit_bft_key_secret.as_ref().map(|hex_secret| {
-                let mut secret = [0u8; 32];
-                hex::decode_to_slice(hex_secret.as_str(), &mut secret)
-                    .expect("crosslink.explicit_bft_key_secret must be 64 hex characters");
-                secret
-            })
-        }
-    }
-}
-
-pub mod test_format;
-pub mod test_timing;
-
-pub mod viz2;
-
-use node::{NodeCalls, NodeHandle};
 
 // TODO: do we want to start differentiating BCHeight/PoWHeight, MalHeight/PoSHeigh etc?
 use zebra_chain::block::{
@@ -266,10 +125,11 @@ use zebra_state::{crosslink::*, Request as StateRequest, Response as StateRespon
 
 pub use zebra_state::new_network::bft::bc_hdr_to_lrz;
 
+
 // TODO: Result?
 async fn block_height_from_hash(call: &NodeCalls, hash: ZebBlockHash) -> Option<ZebBlockHeight> {
     if let Ok(StateResponse::KnownBlock(Some(known_block))) =
-        (call.state)(StateRequest::KnownBlock(hash.into())).await
+        call.state(StateRequest::KnownBlock(hash.into())).await
     {
         Some(known_block.height)
     } else {
@@ -281,7 +141,7 @@ async fn block_from_hash(
     call: &NodeCalls,
     hash: ZebBlockHash,
 ) -> Option<Arc<Block>> {
-    if let Ok(StateResponse::Block(Some(block))) = (call.state)(StateRequest::Block(zebra_state::HashOrHeight::Hash(hash.into()))).await {
+    if let Ok(StateResponse::Block(Some(block))) = call.state(StateRequest::Block(zebra_state::HashOrHeight::Hash(hash.into()))).await {
         let check_hash = block.as_ref().hash();
         assert_eq!(hash, check_hash);
         Some(block)
@@ -292,7 +152,7 @@ async fn block_from_hash(
 
 async fn _block_prev_hash_from_hash(call: &NodeCalls, hash: ZebBlockHash) -> Option<ZebBlockHash> {
     if let Ok(StateResponse::BlockHeader { header, .. }) =
-        (call.state)(StateRequest::BlockHeader(hash.into())).await
+        call.state(StateRequest::BlockHeader(hash.into())).await
     {
         Some(header.previous_block_hash)
     } else {
@@ -384,253 +244,13 @@ pub fn run_test(internal_handle: NodeHandle) {
             eprintln!("\n\nInstruction sequence:");
             dump_test_instrs();
 
-            // With a window, a failed test stays on screen to be looked at.
-            if !gui_active() {
-                std::process::abort();
-            }
+            std::process::abort();
         }
     }));
 
     tokio::task::spawn(test_format::instr_reader(internal_handle));
 }
 
-/// Starts what the node runs for Crosslink besides consensus: the visualizer's feed, the test
-/// driver, and a chain import.
-pub fn start(node: NodeHandle) {
-    if gui_active() {
-        let rt = tokio::runtime::Handle::current();
-        let viz_node = node.clone();
-        let params = node.params;
-        let task = tokio::task::spawn_blocking(move || {
-            rt.block_on(viz2::service_viz_requests(viz_node, params))
-        });
-        *viz2::VIZ_SERVICE_TASK.lock().unwrap() = Some(task);
-
-        *wallet::RECENCY_REQUEST.lock().unwrap() = Some(wallet::RecencyRequestClosure(Arc::new(move || {
-            serde_json::to_string_pretty(&zebra_state::new_network::bft::bft_recency_status()).ok()
-        })));
-    }
-
-    if *TEST_MODE.lock().unwrap() {
-        run_test(node.clone());
-    }
-
-    if let Some(import) = chain_prefix::CHAIN_IMPORT.lock().unwrap().take() {
-        tokio::task::spawn(chain_prefix::run_import(node, import));
-    }
-}
-
-pub async fn total_issuance_from_key(
-    internal_handle: &NodeHandle,
-    ufvks: Vec<zcash_keys::keys::UnifiedFullViewingKey>,
-    first_height: ZebBlockHeight,
-    last_height: ZebBlockHeight,
-) -> Result<Vec<ScanInfo>, String> {
-    use std::sync::atomic::Ordering::Relaxed;
-    use futures::StreamExt;
-    use wallet::scanner::{PROF, timed};
-
-    let call = internal_handle.call.clone();
-    let t_wall = std::time::Instant::now();
-    PROF.reset();
-
-    let slashfork_schedule = zebra_chain::parameters::SlashForkSchedule::from_canonical(internal_handle.config.slashforks.clone());
-    let slash_analysis_window = internal_handle.params.staking.slash_analysis_window();
-    let mut staking = zebra_state::StakingReplay::new(&slashfork_schedule, slash_analysis_window);
-    // The certificate carried by the previously scanned block, to tell whether the next one
-    // advances it. `None` until the first block of the range, whose parent is outside it.
-    // let mut prev_fat_pointer: Option<FatPointerToTFC> = None; // variable reward disabled
-    let mut utxos_per_ufvk = vec![HashSet::<(zcash_primitives::transaction::TxId, u32)>::new(); ufvks.len()]; // NOTE: hashsets here are grow-only
-    let mut t_spend_per_ufvk = vec![false; ufvks.len()];
-
-    let mut scan_infos = Vec::<ScanInfo>::with_capacity(ufvks.len());
-    let mut scan_ctxs = Vec::<wallet::scanner::ScanCtx>::with_capacity(ufvks.len());
-    for ufvk in &ufvks {
-        scan_infos.push(ScanInfo { ufvk: ufvk.encode(&TEST_NETWORK), ..ScanInfo::default() });
-
-        let external_keys = wallet::PreparedKeys::from_ufvk_all(&ufvk);
-        let internal_keys = wallet::PreparedKeys::from_ufvk_all_internal(&ufvk);
-        let (Some(orchard_external_ovk), Some(orchard_internal_ovk)) = (external_keys.orchard_ovk, internal_keys.orchard_ovk) else {
-            return Err("could not create orchard ovks".to_owned());
-        };
-
-        let Some((t_addr, t_addr_p2sh, _ua)) = wallet::addrs_from_ufvk(ufvk, 0) else{
-            return Err("Could not get an address".to_owned());
-        };
-
-        scan_ctxs.push(wallet::scanner::ScanCtx::new(ufvk.clone(), t_addr, t_addr_p2sh, orchard_external_ovk, orchard_internal_ovk));
-    }
-
-    // Blocks are requested PREFETCH ahead through the concurrent ReadStateService, so the rocksdb
-    // reads and zebra deserialization of the next blocks overlap with scanning this one. The
-    // fetch bucket then measures the stall waiting for a block, not the read itself.
-    const PREFETCH: usize = 16;
-    let read_state = call.read_state.clone();
-    let mut blocks = std::pin::pin!(futures::stream::iter(first_height.0..=last_height.0)
-        .map(move |height| {
-            let read_state = read_state.clone();
-            async move { (height, (read_state)(StateReadRequest::Block(ZebBlockHeight(height).into())).await) }
-        })
-        .buffered(PREFETCH));
-
-    loop {
-        let t_fetch = std::time::Instant::now();
-        let Some((height, res)) = blocks.next().await else { break };
-        PROF.fetch_ns.fetch_add(t_fetch.elapsed().as_nanos() as u64, Relaxed);
-        PROF.blocks.fetch_add(1, Relaxed);
-        if height % 1000 == 0 {
-            tracing::debug!(height, "scanning issuance");
-        }
-        let block = match res {
-            Ok(StateReadResponse::Block(Some(block))) => block,
-            Ok(StateReadResponse::Block(None)) => return Err(format!("failed to get block at height {height}")),
-            _ => return Err(format!("unexpectedly failed to get block at height {height}: {res:?}")),
-        };
-
-        if block.transactions.len() == 0 {
-            return Err(format!("block at height {height} had 0 transactions"));
-        }
-
-        // The live path burns before the activation block's staking actions.
-        if height != 0 && staking.slash_activates_at(ZebBlockHeight(height)) {
-            let mut window_blocks = Vec::new();
-            for window_height in zebra_state::slash_window(ZebBlockHeight(height), slash_analysis_window) {
-                match (call.read_state)(StateReadRequest::Block(window_height.into())).await {
-                    Ok(StateReadResponse::Block(Some(window_block))) => window_blocks.push(window_block),
-                    _ => return Err(format!("failed to get block at height {} in the slash window", window_height.0)),
-                }
-            }
-            if let Some(slash) = timed(&PROF.replay_ns, || staking.apply_slash_burns(ZebBlockHeight(height), window_blocks)) {
-                tracing::debug!(height, burned_bonds = slash.burned.len(), terminated_finalizers = slash.finalizers.len(), "replayed slashfork burns during issuance scan");
-            }
-        }
-
-        for (tx_i, tx) in block.transactions.iter().enumerate() {
-            PROF.txs.fetch_add(1, Relaxed);
-            let is_coinbase = tx.is_coinbase();
-            if tx_i == 0 && ! is_coinbase {
-                return Err(format!("no coinbase found at height {height}"));
-            }
-
-            // The transparent pass reads zebra's already-decoded inputs and outputs. The txid is
-            // hashed only when an output is ours, at most once per tx across the ufvks.
-            let mut txid_memo: Option<[u8; 32]> = None;
-            let mut txid = || *txid_memo.get_or_insert_with(|| timed(&PROF.txid_ns, || tx.hash().0));
-            for (ufvk_i, scan_ctx) in scan_ctxs.iter().enumerate() {
-                let inputs = tx.inputs().iter().filter_map(|input| match input {
-                    zebra_chain::transparent::Input::PrevOut { outpoint, .. } => Some((outpoint.hash.0, outpoint.index)),
-                    _ => None,
-                });
-                let outputs = tx.outputs().iter().map(|output| output.lock_script.as_raw_bytes());
-                let scan_info = &mut scan_infos[ufvk_i];
-                let utxos = &mut utxos_per_ufvk[ufvk_i];
-                match timed(&PROF.transparent_ns, || wallet::scanner::scan_tx_transparent(scan_info, utxos, scan_ctx, height, is_coinbase, inputs, outputs, &mut txid)) {
-                    Ok((_, contains_my_t_spend)) => {
-                        t_spend_per_ufvk[ufvk_i] = contains_my_t_spend;
-                    }
-                    Err(err) => return Err(format!("failed to scan tx {tx_i} at height {height}: {err}")),
-                }
-            }
-
-            // Only staking txs need the librustzcash view (bond terms, Orchard trial decryption).
-            let staking_action = tx.staking_action();
-            let parsed = if staking_action.is_some() {
-                PROF.staking.fetch_add(1, Relaxed);
-                let tx_bytes = match timed(&PROF.serialize_ns, || tx.zcash_serialize_to_vec()) {
-                    Ok(bytes) => bytes,
-                    Err(err) => return Err(format!("failed to serialize tx {tx_i} at height {height}: {err:?}")),
-                };
-                match timed(&PROF.parse_ns, || wallet::scanner::parse_tx(&tx_bytes, height)) {
-                    Ok(parsed) => Some(parsed),
-                    Err(err) => return Err(format!("failed to parse tx {tx_i} at height {height}: {err}")),
-                }
-            } else {
-                None
-            };
-
-            if let (Some(staking_action), Some((_, txid_lrz))) = (staking_action, &parsed) {
-                debug_assert_eq!(*txid_lrz, tx.hash().0, "txids from zebra/librustzcash disagree");
-                // Note(Sam): It seems weird that the bonds never get deleted. I don't know what I was
-                // thinking when I did that. But it makes this code easy.
-                let location = zebra_state::TransactionLocation {
-                    height: ZebBlockHeight(height),
-                    index: zebra_state::TransactionIndex::from_index(tx_i.try_into().unwrap()),
-                };
-                let replayed = timed(&PROF.replay_ns, || staking.apply_staking_action(staking_action, &zebra_chain::transaction::Hash(*txid_lrz), location));
-                if let Err(err) = replayed {
-                    return Err(format!("failed to replay the staking action of tx {tx_i} at height {height}: {err}"));
-                }
-            }
-
-            if let Some((tx_lrz, txid_lrz)) = &parsed {
-                for (ufvk_i, scan_ctx) in scan_ctxs.iter().enumerate() {
-                    let scan_info = &mut scan_infos[ufvk_i];
-                    wallet::scanner::scan_tx_staking(scan_info, tx_lrz, *txid_lrz, t_spend_per_ufvk[ufvk_i], height, scan_ctx);
-                }
-            }
-        }
-
-        // PoS issuance is applied once per block, after that block's staking actions, exactly as
-        // the live commit path does. VARIABLE REWARD DISABLED: every non-genesis block pays.
-        if height != 0 {
-            timed(&PROF.replay_ns, || staking.apply_block_reward(&internal_handle.network, ZebBlockHeight(height)));
-        }
-
-        // Disabled variable-payout replay (re-enable together with `admit_fat_pointer`):
-        // // PoS issuance is applied once per block, after that block's staking actions, exactly as
-        // // the live commit path does -- and only for blocks that pay under the variable payout
-        // // rule. `block_pays_pos_issuance` replays that decision.
-        // let fat_pointer = block.header.fat_pointer_to_tfc.clone();
-        // let parent_fat_pointer = match &prev_fat_pointer {
-        //     Some(fat_pointer) => fat_pointer.clone(),
-        //     None if height == 0 => FatPointerToTFC::null(),
-        //     None => {
-        //         // First block of the range: its parent was not scanned, so read its header.
-        //         match (call.read_state)(StateReadRequest::Block(ZebBlockHeight(height - 1).into())).await {
-        //             Ok(StateReadResponse::Block(Some(parent))) => parent.header.fat_pointer_to_tfc.clone(),
-        //             _ => return Err(format!("failed to get block at height {} to read its certificate", height - 1)),
-        //         }
-        //     }
-        // };
-        // if height != 0
-        //     && block_pays_pos_issuance(&internal_handle, ZebBlockHeight(height), &fat_pointer, &parent_fat_pointer).await?
-        // {
-        //     timed(&PROF.replay_ns, || staking.apply_block_reward(&internal_handle.network, ZebBlockHeight(height)));
-        // }
-        //
-        // prev_fat_pointer = Some(fat_pointer);
-    }
-
-    for scan_info in &mut scan_infos {
-        let mut bonds_value = 0;
-        let mut kept_bonds = Vec::with_capacity(scan_info.bonds.len());
-        for bond in std::mem::take(&mut scan_info.bonds) {
-            let Some((bond_state, status)) = staking.delegation_bonds.get(&bond.pk) else {
-                return Err(format!("couldn't find bond {:?}", bond));
-            };
-            let initial_val: u64 = bond.initial_val;
-            let final_val = u64::from(bond_state.amount);
-            let issuance_gained = final_val - initial_val;
-            let burned = *status == zebra_state::BondStatusInChain::Burned;
-            if burned {
-                scan_info.burned_bonds_initial_value += initial_val;
-                scan_info.burned_bonds_value += issuance_gained;
-                scan_info.burned_bonds.push(bond);
-            } else {
-                bonds_value += issuance_gained;
-                kept_bonds.push(bond);
-            }
-        }
-
-        scan_info.bonds = kept_bonds;
-        scan_info.bonds_value = bonds_value;
-        scan_info.total_value = scan_info.coinbases_value + scan_info.bonds_value;
-    }
-
-    tracing::debug!(elapsed = ?t_wall.elapsed(), "finished issuance scan");
-    PROF.report(t_wall.elapsed());
-    Ok(scan_infos)
-}
 
 trait SatSubAffine<D> {
     fn sat_sub(&self, d: D) -> Self;
@@ -661,7 +281,7 @@ async fn tfl_block_sequence(
     lo_height: ZebBlockHeight,
     max_len: u32,
 ) -> Vec<(ZebBlockHeight, ZebBlockHash, Arc<Block>)> {
-    if let Ok(StateReadResponse::BlockSequence(seq)) = (call.read_state)(
+    if let Ok(StateReadResponse::BlockSequence(seq)) = call.read_state(
         StateReadRequest::BlockSequence { anchor, hi_height, lo_height, max_len },
     )
     .await
@@ -672,130 +292,14 @@ async fn tfl_block_sequence(
     }
 }
 
-fn dump_hash_highlight_lo(hash: &ZebBlockHash, highlight_chars_n: usize) {
-    let hash_string = hash.to_string();
-    let hash_str = hash_string.as_bytes();
-    let bgn_col_str = "\x1b[90m".as_bytes(); // "bright black" == grey
-    let end_col_str = "\x1b[0m".as_bytes(); // "reset"
-    let grey_len = hash_str.len() - highlight_chars_n;
 
-    let mut buf: [u8; 64 + 9] = [0; 73];
-    let mut at = 0;
-    buf[at..at + bgn_col_str.len()].copy_from_slice(bgn_col_str);
-    at += bgn_col_str.len();
-
-    buf[at..at + grey_len].copy_from_slice(&hash_str[..grey_len]);
-    at += grey_len;
-
-    buf[at..at + end_col_str.len()].copy_from_slice(end_col_str);
-    at += end_col_str.len();
-
-    buf[at..at + highlight_chars_n].copy_from_slice(&hash_str[grey_len..]);
-    at += highlight_chars_n;
-
-    let s = std::str::from_utf8(&buf[..at]).expect("invalid utf-8 sequence");
-    print!("{}", s);
-}
-
-trait HasBlockHash {
-    fn get_hash(&self) -> Option<ZebBlockHash>;
-}
-impl HasBlockHash for ZebBlockHash {
-    fn get_hash(&self) -> Option<ZebBlockHash> {
-        Some(*self)
-    }
-}
-impl HasBlockHash for (ZebBlockHeight, ZebBlockHash) {
-    fn get_hash(&self) -> Option<ZebBlockHash> {
-        Some(self.1)
-    }
-}
-impl HasBlockHash for (ZebBlockHeight, ZebBlockHash, Arc<Block>) {
-    fn get_hash(&self) -> Option<ZebBlockHash> {
-        Some(self.1)
-    }
-}
-
-/// "How many little-endian chars are needed to uniquely identify any of the blocks in the given
-/// slice"
-fn block_hash_unique_chars_n<T>(hashes: &[T]) -> usize
-where
-    T: HasBlockHash,
-{
-    let is_unique = |prefix_len: usize, hashes: &[T]| -> bool {
-        let mut prefixes = HashSet::<ZebBlockHash>::with_capacity(hashes.len());
-
-        // NOTE: characters correspond to nibbles
-        let bytes_n = prefix_len / 2;
-        let is_nib = (prefix_len % 2) != 0;
-
-        for hash in hashes {
-            if let Some(hash) = hash.get_hash() {
-                let mut subhash = ZebBlockHash([0; 32]);
-                subhash.0[..bytes_n].clone_from_slice(&hash.0[..bytes_n]);
-
-                if is_nib {
-                    subhash.0[bytes_n] = hash.0[bytes_n] & 0xf;
-                }
-
-                if !prefixes.insert(subhash) {
-                    return false;
-                }
-            }
-        }
-
-        true
-    };
-
-    let mut unique_chars_n: usize = 1;
-    while !is_unique(unique_chars_n, hashes) {
-        unique_chars_n += 1;
-        assert!(unique_chars_n <= 64);
-    }
-
-    unique_chars_n
-}
-
-fn tfl_dump_blocks(blocks: &[(ZebBlockHeight, ZebBlockHash, Arc<Block>)]) {
-    let highlight_chars_n = block_hash_unique_chars_n(blocks);
-
-    let print_color = true;
-
-    for (_, hash, block) in blocks.iter() {
-        print!("  ");
-        if print_color {
-            dump_hash_highlight_lo(hash, highlight_chars_n);
-        } else {
-            print!("{}", hash);
-        }
-
-        {
-            let shielded_c = block
-                .transactions
-                .iter()
-                .filter(|tx| tx.has_shielded_data())
-                .count();
-            print!(
-                " - {}, height: {}, work: {:?}, {:3} transactions ({} shielded)",
-                block.header.time,
-                block.coinbase_height().unwrap_or(ZebBlockHeight(0)).0,
-                block.header.difficulty_threshold.to_work().unwrap(),
-                block.transactions.len(),
-                shielded_c
-            );
-        }
-
-        println!();
-    }
-}
-
-async fn _tfl_dump_block_sequence(
-    call: &NodeCalls,
-    anchor: ZebBlockHash,
-    hi_height: ZebBlockHeight,
-    lo_height: ZebBlockHeight,
-    max_len: u32,
-) {
-    let blocks = tfl_block_sequence(call, anchor, hi_height, lo_height, max_len).await;
-    tfl_dump_blocks(&blocks[..]);
+/// Without the `issuance-scan` feature, zebrad does not link the wallet scanner.
+#[cfg(not(feature = "issuance-scan"))]
+pub(crate) async fn total_issuance_from_key(
+    _handle: NodeHandle,
+    _ufvks: Vec<zcash_keys::keys::UnifiedFullViewingKey>,
+    _first_height: ZebBlockHeight,
+    _last_height: ZebBlockHeight,
+) -> Result<Vec<ScanInfo>, String> {
+    Err("this zebrad was built without the issuance-scan feature".to_owned())
 }

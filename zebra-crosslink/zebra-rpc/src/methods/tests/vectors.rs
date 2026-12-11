@@ -3845,8 +3845,7 @@ async fn rpc_getfinalizerrewardbalance_takes_a_verified_finalizer_address() {
 
 /// The RPCs that name a finalizer show its verified `zfinv1` address beside its raw key, null where
 /// the chain has not revealed one: each `get_tfl_roster_zats` (and `get_tfl_roster_with_addresses`)
-/// member's `finalizer_address`, and the `finalizer_addresses` map of `wallet_staking_positions` and
-/// `get_tfl_recency_status`. Existing fields keep their shapes.
+/// member's `finalizer_address`, and the `finalizer_addresses` map of `get_tfl_recency_status`. Existing fields keep their shapes.
 #[tokio::test(flavor = "multi_thread")]
 async fn rpc_finalizer_naming_rpcs_show_addresses_beside_keys() {
     use std::collections::BTreeMap;
@@ -3909,44 +3908,6 @@ async fn rpc_finalizer_naming_rpcs_show_addresses_beside_keys() {
             "with_addresses: {with_addresses}"
         );
     }
-
-    // wallet_staking_positions: `active` and `withdrawable` as before, and `finalizer_addresses`
-    // for each key `active` is keyed by.
-    let bond = |byte| (ScanBond { pk: BondKey([byte; 32]), initial_val: 100, create_height: 9, create_txid: TxId::from_bytes([0x77; 32]) }, 90);
-    let position = |byte: u8| {
-        serde_json::json!({ "pk": hex::encode([byte; 32]), "initial_val": 100, "create_height": 9, "create_txid": "77".repeat(32), "latest_val": 90 })
-    };
-    *wallet::STAKING_POSITIONS.lock().unwrap() = (
-        BTreeMap::from([(revealed, vec![bond(0x11)]), (unrevealed, vec![bond(0x22)])]),
-        vec![bond(0x33)],
-    );
-    let positions = tokio::spawn({
-        let rpc = rpc.clone();
-        async move { rpc.wallet_staking_positions().await }
-    });
-    read_state
-        .expect_request(ReadRequest::FinalizerAddresses(vec![revealed, unrevealed]))
-        .await
-        .respond(ReadResponse::FinalizerAddresses(vec![Some(address), None]));
-    assert_eq!(
-        positions.await.unwrap().unwrap(),
-        serde_json::json!({
-            "active": { revealed_hex.as_str(): [position(0x11)], unrevealed_hex.as_str(): [position(0x22)] },
-            "finalizer_addresses": addresses.clone(),
-            "withdrawable": [position(0x33)],
-        })
-    );
-
-    // No active bond: an empty map, and no address lookup.
-    *wallet::STAKING_POSITIONS.lock().unwrap() = (BTreeMap::new(), Vec::new());
-    let positions = tokio::spawn({
-        let rpc = rpc.clone();
-        async move { rpc.wallet_staking_positions().await }
-    });
-    assert_eq!(
-        positions.await.unwrap().unwrap(),
-        serde_json::json!({ "active": {}, "finalizer_addresses": {}, "withdrawable": [] })
-    );
 
     // get_tfl_recency_status: the snapshot's fields unchanged, plus `finalizer_addresses` for each
     // key in `finalizer_statuses`.

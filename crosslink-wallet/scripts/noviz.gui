@@ -1,0 +1,23 @@
+# scene noviz
+# The standalone wallet (crosslink-wallet) linked to a node with its visualizer off. The
+# Network Info card has MINING and VISUALIZER toggles and a Node row; what only the node's
+# viz feed knows reads N/A, and the PoW height is the wallet's own gRPC view of the tip.
+settle 300
+expect "VISUALIZER"
+expect "MINING"
+shot noviz_main
+click "Network Info"
+expect "N/A"
+expect "Connected"
+expect "9001"
+shot noviz_network
+size minspec
+shot noviz_network_minspec
+size mainline
+pinned noviz_network
+scales noviz_network
+click "Network Info"
+# Turning the visualizer on asks the program to start the feed; the scripted run has no node,
+# so the figures stay N/A.
+click "VISUALIZER"
+shot noviz_viz_wanted

@@ -9,6 +9,8 @@
 //! Rows go to `$CROSSLINK_TEST_TIMINGS` when set (a file path, or `off`), otherwise to
 //! `target/crosslink-timings/<$CROSSLINK_TEST_RUN_ID, or "adhoc">.jsonl` in the workspace.
 
+use super::*;
+
 use std::{
     io::Write,
     path::PathBuf,

@@ -30,16 +30,16 @@ pub(crate) struct Seed {
 pub(crate) fn path(config: &ZebradConfig) -> Result<PathBuf> {
     #[cfg(cosmo)]
     check_cosmo_host()?;
-    let seed = match &config.crosslink.seed_file {
+    let seed = match &config.state.seed_file {
         Some(path) => path.clone(),
         None => {
             let default_cache = zebra_chain::common::default_cache_dir().join(CHAIN_DIRECTORY);
             if normalized(&config.state.cache_dir)? != normalized(&default_cache)? {
-                bail!("custom state.cache_dir requires an absolute crosslink.seed_file outside the chain cache; give each node its own seed file");
+                bail!("custom state.cache_dir requires an absolute state.seed_file outside the chain cache; give each node its own seed file");
             }
             dirs::data_local_dir()
                 .ok_or_else(|| {
-                    eyre!("no local data directory; set crosslink.seed_file explicitly")
+                    eyre!("no local data directory; set state.seed_file explicitly")
                 })?
                 .join("crosslink")
                 .join(CHAIN_DIRECTORY)
@@ -48,7 +48,7 @@ pub(crate) fn path(config: &ZebradConfig) -> Result<PathBuf> {
     };
     if !seed.is_absolute() {
         bail!(
-            "crosslink.seed_file must be an absolute path: {}",
+            "state.seed_file must be an absolute path: {}",
             seed.display()
         );
     }
@@ -75,7 +75,7 @@ pub(crate) fn path(config: &ZebradConfig) -> Result<PathBuf> {
     let in_cache = windows::is_within(&resolved_seed, &resolved_cache);
     if in_cache {
         bail!(
-            "crosslink.seed_file must be outside the chain cache: {}",
+            "state.seed_file must be outside the chain cache: {}",
             seed.display()
         );
     }
@@ -96,7 +96,7 @@ fn check_container_volume(seed: &Path) -> Result<()> {
     };
     if mount_point(&mountinfo, seed).is_some_and(|point| point == Path::new("/")) {
         bail!(
-            "seed {} would be inside this container and lost with it. Mount a volume at {}, or set crosslink.seed_file to a path on a mounted volume. No seed was changed",
+            "seed {} would be inside this container and lost with it. Mount a volume at {}, or set state.seed_file to a path on a mounted volume. No seed was changed",
             seed.display(),
             seed.parent().unwrap_or(seed).display()
         );

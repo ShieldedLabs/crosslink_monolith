@@ -34,7 +34,7 @@ node's chains are not what is on screen. Go back to the live chain first.
 Switching between the two sources clears the screen first: they describe unrelated chains,
 and the GUI keys blocks by hash, so merging them would interleave two pictures.
 
-The view path is `VizScene` in `zebra-crosslink/zebrad/src/crosslink/viz2.rs`. It reads the
+The view path is `VizScene` in `zebra-crosslink/zebrad/src/crosslink/viz_responder.rs`. It reads the
 file's `LOAD_POW` and `LOAD_POS` instructions, indexes the blocks against each other,
 picks the heaviest chain the way fork choice would, and derives the finalized marker the
 way this node derives it. It draws every load instruction, `SHOULD_FAIL` ones included:
@@ -76,9 +76,9 @@ Three of the drawing's details cannot be built as drawn.
 
 ## 2. Deferred: the F8 operators
 
-<kbd>F8</kbd> cycles `InteractiveVizOp` (`zebra-gui/src/lib.rs`) through
+<kbd>F8</kbd> cycles `InteractiveVizOp` (`crosslink-wallet/src/gui/mod.rs`) through
 `LF → bft_last_final → snapshot → candidate → tip`, and hovering a block highlights that
-operator's result (`apply_viz_op` in `zebra-gui/src/viz_gui.rs`).
+operator's result (`apply_viz_op` in `crosslink-wallet/src/gui/viz_gui.rs`).
 
 `tip` and `snapshot` are correct. `proving_blocks` carries all `σ` of a BFT block's
 `headers_bc`, so `proving_blocks.last()` is the tail of the bc-chain the block confirms, and

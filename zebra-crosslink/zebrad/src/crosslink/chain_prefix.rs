@@ -16,6 +16,8 @@
 //! keeps those paths but skips the proof, signature and script checks, for files this node
 //! exported itself.
 
+use super::*;
+
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::Mutex;
@@ -112,7 +114,7 @@ pub(crate) async fn export_from_node(
         .unwrap()
         .clone()
         .ok_or_else(|| "this node has no chain prefix directory".to_string())?;
-    let prefix = match (handle.call.read_state)(ReadRequest::CrosslinkChainPrefix(max_height)).await
+    let prefix = match handle.call.read_state(ReadRequest::CrosslinkChainPrefix(max_height)).await
     {
         Ok(ReadResponse::CrosslinkChainPrefix(prefix)) => prefix?,
         Ok(other) => return Err(format!("unexpected state response {other:?}")),
@@ -207,7 +209,7 @@ async fn load_import(handle: NodeHandle, import: ChainImport) -> bool {
 
     let started = std::time::Instant::now();
     loop {
-        if let Ok(Response::Tip(Some((height, _)))) = (handle.call.state)(Request::Tip).await {
+        if let Ok(Response::Tip(Some((height, _)))) = handle.call.state(Request::Tip).await {
             if height.0 > 0 {
                 warn!(
                     "chain import: the state already holds blocks up to height {}. The file's blocks \
@@ -284,7 +286,7 @@ async fn load_import(handle: NodeHandle, import: ChainImport) -> bool {
     let start = std::time::Instant::now();
     test_format::read_instrs(handle.clone(), &bytes, instrs, options).await;
 
-    let tip = match (handle.call.state)(Request::Tip).await {
+    let tip = match handle.call.state(Request::Tip).await {
         Ok(Response::Tip(Some((height, hash)))) => format!("{} ({hash})", height.0),
         _ => "unknown".to_string(),
     };

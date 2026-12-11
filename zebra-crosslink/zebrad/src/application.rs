@@ -666,6 +666,26 @@ impl Application for ZebradApp {
     }
 }
 
+/// Runs `node`, the node's whole life, on a thread of its own and waits for it.
+///
+/// Abscissa's default run() exits on the command thread. Join it first: Cosmopolitan runs
+/// pthread TLS destructors before C++ atexit handlers, and RocksDB's atexit handler would
+/// otherwise free its already-freed TLS data again. Keep DB work off final-exit main.
+///
+/// Once Zebra is asked to stop, its shutdown drain gets a bounded grace period, then the
+/// process leaves regardless: a wedged task must never keep it alive.
+pub fn run_node(node: impl FnOnce() + Send + 'static) {
+    std::thread::spawn(|| {
+        while !zebra_chain::shutdown::is_shutting_down() {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        std::thread::sleep(std::time::Duration::from_secs(20));
+        eprintln!("Zebra did not shut down within 20s; exiting anyway");
+        std::process::exit(0);
+    });
+    std::thread::spawn(node).join().expect("node thread panicked");
+}
+
 /// Boot the given application, parsing subcommand and options from
 /// command-line arguments, and terminating when complete.
 // <https://docs.rs/abscissa_core/0.7.0/src/abscissa_core/application.rs.html#174-178>
@@ -674,26 +694,14 @@ pub fn boot(app_cell: &'static ZebradAppCell) -> ! {
 
     use clap::Parser;
 
-    // The visualization owns the main thread, so it only opens for the `start`
-    // command; utility commands (generate, tip-height, fixup-db-stake,
-    // copy-state) run headless. `process_cli_args` already exited on
-    // unparseable args, and always appends the subcommand.
-    let (is_start, headless) = EntryPoint::try_parse_from(&args)
-        .map(|entry_point| {
-            (
-                matches!(entry_point.cmd, Some(crate::commands::ZebradCmd::Start(_))),
-                entry_point.headless,
-            )
-        })
-        .unwrap_or((false, true));
+    // `process_cli_args` already exited on unparseable args, and always appends the subcommand.
+    let is_start = EntryPoint::try_parse_from(&args)
+        .map(|entry_point| matches!(entry_point.cmd, Some(crate::commands::ZebradCmd::Start(_))))
+        .unwrap_or(false);
 
-    // Abscissa's default run() exits on the command thread. Join it first:
-    // GUI workers must finish, and Cosmopolitan runs pthread TLS destructors
-    // before C++ atexit handlers. RocksDB's atexit handler would otherwise
-    // free its already-freed TLS data again. Keep DB work off final-exit main.
     let run_command = move || ZebradApp::run_command(app_cell, args);
     if is_start {
-        crate::crosslink::viz2::run_node(headless, run_command);
+        run_node(run_command);
     } else {
         std::thread::spawn(run_command).join().expect("command thread panicked");
     }

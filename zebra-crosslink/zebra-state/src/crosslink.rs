@@ -1,6 +1,6 @@
 //! Types & commands for crosslink
 
-pub use zcash_primitives::bft::{FinalizerRecencyStatus, TFLRecencyStatus, ScanBond, ScanInfo, WalletSendReply, WalletSpendableFunds, WalletStakingActionReply, WalletStakingPositions};
+pub use zcash_primitives::bft::{FinalizerRecencyStatus, TFLRecencyStatus, ScanBond, ScanInfo};
 
 /// The finality status of a block
 #[derive(Debug, PartialEq, Eq, Clone, serde::Serialize, serde::Deserialize)]

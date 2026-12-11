@@ -59,7 +59,7 @@ use tracing::Instrument;
 
 use zcash_address::{unified::Encoding, TryFromAddress};
 use zcash_protocol::consensus::{self, Parameters};
-use zcash_primitives::transaction::{RosterMember, StakingActionRequest};
+use zcash_primitives::transaction::RosterMember;
 use zcash_primitives::bft::{BlockHeight64, FatPointerToTFC, FinalizerAddress, PubKeyID, ScanInfo};
 
 use zebra_chain::{
@@ -97,7 +97,7 @@ use zebra_state::{
     AnyTx, HashOrHeight, OutputLocation, ReadRequest, ReadResponse, ReadState as ReadStateService,
     State as StateService, TransactionLocation,
 };
-use zebra_state::crosslink::{ChainPrefixExport, TFLBlockFinality, WalletSendReply, WalletStakingActionReply};
+use zebra_state::crosslink::{ChainPrefixExport, TFLBlockFinality};
 
 use crate::{
     client::TransactionTemplate,
@@ -157,12 +157,6 @@ pub(super) const PARAM_START_INDEX_DESC: &str =
     "The index of the first 2^16-leaf subtree to return.";
 pub(super) const PARAM_LIMIT_DESC: &str = "The maximum number of subtrees to return.";
 pub(super) const PARAM_REQUEST_DESC: &str = "The request object containing the parameters.";
-pub(super) const PARAM_STAKING_ACTION_DESC: &str =
-    "The staking action to submit from the attached wallet.";
-pub(super) const PARAM_VALUE_ZATS_DESC: &str =
-    "The exact value to send, in zatoshis.";
-pub(super) const PARAM_DST_ADDRESS_DESC: &str =
-    "The unified address to send to; it must have an Ironwood receiver.";
 pub(super) const PARAM_BOND_KEY_DESC: &str = "The 32-byte delegation bond key, hex-encoded.";
 pub(super) const PARAM_FINALIZER_DESC: &str =
     "The finalizer's zfinv1 address; its 32-byte public key in byte-reversed hex is deprecated.";
@@ -312,20 +306,6 @@ pub trait Rpc {
     ///   `wallet_staking_positions` groups bonds by).
     #[method(name = "getfinalizerrewardbalance")]
     async fn get_finalizer_reward_balance(&self, finalizer: String) -> Result<u64>;
-
-    /// Requests a donation from an attached faucet
-    ///
-    /// # Parameters
-    ///
-    /// - `bond_key`: (object, required) `{"address": string}`: the transparent or unified address
-    ///   the faucet should pay. Not a bond key, despite the parameter's name, which stays for
-    ///   callers that pass parameters by name.
-    ///
-    /// # Returns
-    ///
-    /// `{"amount": number}`: the zatoshis sent to the address.
-    #[method(name = "requestfaucetdonation")]
-    async fn request_faucet_donation(&self, bond_key: FaucetRequest) -> Result<FaucetResponse>;
 
     /// Sends the raw bytes of a signed transaction to the local node's mempool, if the transaction is valid.
     /// Returns the [`SentTransactionHash`] for the transaction, as a JSON string.
@@ -640,68 +620,6 @@ pub trait Rpc {
     /// *(The `address:port` matches the value in `zebrad.toml > [rpc] > listen_addr`)*
     #[method(name = "get_tfl_recency_status")]
     async fn get_tfl_recency_status(&self) -> Option<TFLRecencyStatusResponse>;
-
-    /// Get the UFVK for the attached wallet
-    #[method(name = "get_wallet_ufvk")]
-    async fn get_wallet_ufvk(&self) -> Option<String>;
-
-    /// Send a staking action from the given wallet. Blocks until the transaction is built and
-    /// submitted, then returns an object:
-    /// `{"txid": "<hex>", "kind": "<action kind, e.g. CreateNewDelegationBond>", "bond_key": "<hex>"}`.
-    /// The txid is byte-reversed hex, as txids are shown, and `bond_key` is the bond's key in the
-    /// form `wallet_staking_positions` shows as `pk` and the next action on the bond takes.
-    #[method(name = "wallet_staking_action")]
-    async fn wallet_staking_action(&self, staking_action: StakingActionParam) -> Result<WalletStakingActionReply>;
-
-    /// Get all staking positions for the wallet: active bonds grouped by target
-    /// finalizer, withdrawable bonds as a flat list.
-    ///
-    /// Returns `{"active": {"<finalizer key>": [position, ...]}, "finalizer_addresses":
-    /// {"<finalizer key>": "zfinv1..." | null}, "withdrawable": [position, ...]}`. `active` is
-    /// keyed by each target finalizer's raw public key, byte-reversed hex (to be deprecated);
-    /// `finalizer_addresses` maps each of those keys to the finalizer's verified `zfinv1` address,
-    /// the form staking actions take, or to null where the chain has not revealed one. Each
-    /// position is a bond (`pk`, `initial_val`, `create_height`, `create_txid`) with its
-    /// `latest_val`.
-    #[method(name = "wallet_staking_positions")]
-    async fn wallet_staking_positions(&self) -> Result<serde_json::Value>;
-
-    /// What the wallet can spend now, what is still maturing, and its own address.
-    ///
-    /// `spendable_zats` totals eligible shielded notes with 3 confirmations, excluding dust,
-    /// unknown tree positions and notes reserved by our transactions. `max_send_zats` and
-    /// `max_stake_zats` also apply the input cap and fee. Newer notes are in `pending_zats`,
-    /// and notes reserved by our transactions are in `committed_zats`.
-    ///
-    /// ## Example Usage
-    /// ```shell
-    /// curl -X POST -H "Content-Type: application/json" -d \
-    /// '{ "jsonrpc": "2.0", "method": "wallet_spendable_funds", "params": [], "id": 1 }' \
-    /// http://127.0.0.1:8232
-    /// ```
-    #[method(name = "wallet_spendable_funds")]
-    async fn wallet_spendable_funds(&self) -> Result<serde_json::Value>;
-
-    /// Send `value_zats` zatoshis from the wallet to a unified address, returning
-    /// `{"txid": "<hex>"}` with the txid byte-reversed, as txids are shown.
-    ///
-    /// Unlike the GUI's send buttons the value is not quantized; it is an exact zatoshi amount.
-    /// Blocks until the transaction is built and submitted.
-    ///
-    /// ## Example Usage
-    /// ```shell
-    /// curl -X POST -H "Content-Type: application/json" -d \
-    /// '{ "jsonrpc": "2.0", "method": "wallet_basic_send", "params": [12345678, "utest1..."], "id": 1 }' \
-    /// http://127.0.0.1:8232
-    /// ```
-    #[method(name = "wallet_basic_send")]
-    async fn wallet_basic_send(&self, value_zats: u64, dst_address: String) -> Result<WalletSendReply>;
-
-    /// Explicitly merge up to 20 eligible shielded notes into one note owned by this wallet.
-    /// Pays a network fee and returns the submitted transaction id. The merged note needs
-    /// 3 confirmations before it can fund a send or bond; neither is retried automatically.
-    #[method(name = "wallet_merge_notes")]
-    async fn wallet_merge_notes(&self) -> Result<String>;
 
     /// Returns the requested block header by hash or height, as a [`GetBlockHeader`] JSON string.
     /// If the block is not in Zebra's state,
@@ -1882,38 +1800,6 @@ where
         }
     }
 
-    // async fn request_faucet_donation(&self, ua_str: String) -> Result<FaucetResponse> {
-    async fn request_faucet_donation(&self, ua: FaucetRequest) -> Result<FaucetResponse> {
-        let ua_str = ua.address;
-
-        match wallet::node_rpc::faucet(ua_str.clone()) {
-            Ok(amount) => Ok(FaucetResponse{ amount }),
-            Err(err) => Err(ErrorObject::owned(
-                    server::error::LegacyCode::Verify.into(),
-                    format!("Faucet request for \"{ua_str}\" failed: {err}"),
-                    None::<()>,
-            )),
-        }
-
-        // let request = zebra_state::ReadRequest::BondInfo(bond_key_bytes);
-        // let response = self
-        //     .read_state
-        //     .clone()
-        //     .oneshot(request)
-        //     .await
-        //     .map_misc_error()?;
-
-        // match response {
-        //     zebra_state::ReadResponse::BondInfo(Some(info)) => {
-        //         Ok(Some(GetBondInfoResponse {
-        //             amount: u64::from(info.amount),
-        //             status: info.status,
-        //         }))
-        //     }
-        //     zebra_state::ReadResponse::BondInfo(None) => Ok(None),
-        //     _ => unreachable!("Unexpected response from state service: {response:?}"),
-        // }
-    }
 
     // TODO: use HexData or GetRawTransaction::Bytes to handle the transaction data argument
     async fn send_raw_transaction(
@@ -2499,68 +2385,6 @@ where
             }
             _ => unreachable!("invalid enum: {res:?}"),
         }
-    }
-
-    async fn get_wallet_ufvk(&self) -> Option<String> {
-        wallet::node_rpc::ufvk()
-    }
-
-    async fn wallet_staking_action(&self, staking_action: StakingActionParam) -> Result<WalletStakingActionReply> {
-        // The request is not echoed back: one variant carries a finalizer key seed.
-        wallet::node_rpc::staking_action(staking_action.0).await.map_err(|err| ErrorObject::owned(
-                server::error::LegacyCode::Verify.into(),
-                format!("Staking action failed: {err}"),
-                None::<()>,
-        ))
-    }
-
-    async fn wallet_staking_positions(&self) -> Result<serde_json::Value> {
-        let (active, withdrawable) = wallet::node_rpc::staking_positions();
-
-        // present each (bond, latest value) pair as one flat JSON object
-        let position = |(bond, latest_zats): &(zebra_state::crosslink::ScanBond, u64)| {
-            let mut val = serde_json::to_value(bond).expect("ScanBond serializes to an object");
-            val.as_object_mut().unwrap().insert("latest_val".to_string(), (*latest_zats).into());
-            val
-        };
-
-        let active_json: serde_json::Map<String, serde_json::Value> = active.iter()
-            .map(|(finalizer, positions)| (finalizer.to_string(), positions.iter().map(position).collect()))
-            .collect();
-        let finalizer_addresses = self.finalizer_address_map(active.keys().copied().collect()).await?;
-
-        Ok(serde_json::json!({
-            "active": active_json,
-            "finalizer_addresses": finalizer_addresses,
-            "withdrawable": withdrawable.iter().map(position).collect::<Vec<_>>(),
-        }))
-    }
-
-    async fn wallet_spendable_funds(&self) -> Result<serde_json::Value> {
-        match wallet::node_rpc::spendable_funds() {
-            Some(funds) => Ok(serde_json::to_value(funds).expect("WalletSpendableFunds serializes")),
-            // The wallet loop has not completed a pass yet, so no answer would be truthful.
-            None => Err(ErrorObject::owned(
-                    server::error::LegacyCode::InWarmup.into(),
-                    "Wallet has not finished its first sync pass".to_string(),
-                    None::<()>,
-            )),
-        }
-    }
-
-    async fn wallet_basic_send(&self, value_zats: u64, dst_address: String) -> Result<WalletSendReply> {
-        wallet::node_rpc::basic_send(value_zats, dst_address.clone()).await.map_err(|err| ErrorObject::owned(
-                server::error::LegacyCode::Verify.into(),
-                format!("Send of {value_zats} zats to \"{dst_address}\" failed: {err}"),
-                None::<()>,
-        ))
-    }
-
-    async fn wallet_merge_notes(&self) -> Result<String> {
-        wallet::node_rpc::merge_notes().await.map_err(|err| ErrorObject::owned(
-            server::error::LegacyCode::Verify.into(),
-            format!("Merge notes failed: {err}"), None::<()>,
-        ))
     }
 
     async fn get_block_header(
@@ -5049,41 +4873,6 @@ pub struct GetBondInfoResponse {
     last_action_height: u32,
 }
 
-#[derive(
-    Clone,
-    Debug,
-    Eq,
-    PartialEq,
-    Hash,
-    serde::Serialize,
-    serde::Deserialize,
-    // Getters,
-    // new,
-    schemars::JsonSchema,
-)]
-/// Request for the regtest faucet: the address to pay.
-pub struct FaucetRequest {
-    /// Transparent or unified address the faucet should pay.
-    pub address: String,
-}
-
-#[derive(
-    Clone,
-    Debug,
-    Eq,
-    PartialEq,
-    Hash,
-    serde::Serialize,
-    serde::Deserialize,
-    // Getters,
-    // new,
-)]
-/// What the faucet paid, in zatoshis.
-pub struct FaucetResponse {
-    /// Zatoshis sent to the requested address.
-    pub amount: u64,
-}
-
 /// A hex-encoded [`ConsensusBranchId`] string.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct ConsensusBranchIdHex(#[serde(with = "hex")] ConsensusBranchId);
@@ -5559,15 +5348,6 @@ impl GetBlockHashResponse {
 #[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize, schemars::JsonSchema)]
 #[serde(transparent)]
 pub struct UfvkList(pub Vec<String>);
-
-/// A staking action for the attached wallet, in [`StakingActionRequest`]'s own JSON form.
-///
-/// A newtype because the OpenRPC schema generator needs `JsonSchema` on every parameter type, and
-/// `StakingActionRequest` lives in librustzcash, which does not depend on `schemars`. The schema
-/// is left open (any JSON value).
-#[derive(Clone, Debug, serde::Deserialize, serde::Serialize, schemars::JsonSchema)]
-#[serde(transparent)]
-pub struct StakingActionParam(#[schemars(with = "serde_json::Value")] pub StakingActionRequest);
 
 /// Hex-encoded hash of a specific transaction.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]

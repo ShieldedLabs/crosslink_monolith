@@ -101,8 +101,12 @@ pub struct ZebradConfig {
 
     /// zcashd-compat mode configuration.
     pub zcashd_compat: crate::components::zcashd_compat::Config,
-    /// CrossLink configuration
-    pub crosslink: crate::crosslink::config::Config,
+
+    /// The lightwallet_server gRPC endpoint for wallets.
+    pub lightwalletd: crate::lightwalletd::Config,
+
+    /// The node's STP endpoint for wallets: discovery, the visualizer feed and control calls.
+    pub stp: crate::crosslink::StpConfig,
 
     /// Debug-only wall-clock dilation, for fast-forwarding a test network.
     ///
@@ -205,15 +209,6 @@ impl ZebradConfig {
         // Deserialize into our struct, which will use defaults for any missing fields
         let mut config: Self = raw_config.clone().try_deserialize()?;
 
-        for (old, new) in [
-            ("crosslink.hardforks", "crosslink.slashforks"),
-            ("crosslink.disable_shipped_hardforks", "crosslink.disable_shipped_slashforks"),
-        ] {
-            if raw_config.get::<config::Value>(old).is_ok() {
-                eprintln!("warning: config key `{old}` was renamed to `{new}`; the old name will stop working in a future release");
-            }
-        }
-
         // set crosslink testnet defaults based on whether they were *specified*, which is slightly
         // more precise than whether they are currently Some/None
         {
@@ -227,9 +222,6 @@ impl ZebradConfig {
                 _ => {}
             }
 
-            if let Err(config::ConfigError::NotFound(_)) = raw_config.get_array("crosslink.bft_peers") {
-                config.crosslink.bft_peers = defaults.crosslink.bft_peers;
-            }
             if let Err(config::ConfigError::NotFound(_)) = raw_config.get_array("network.initial_testnet_peers") {
                 config.network.initial_testnet_peers = defaults.network.initial_testnet_peers;
             }
@@ -293,13 +285,13 @@ impl ZebradConfig {
     pub fn resolve_slashforks(&mut self) {
         use zebra_chain::parameters::SlashForkSchedule;
 
-        let user_slashforks = self.crosslink.slashforks.clone();
-        let schedule = if self.crosslink.disable_shipped_slashforks {
+        let user_slashforks = self.state.slashforks.clone();
+        let schedule = if self.state.disable_shipped_slashforks {
             SlashForkSchedule::new_without_shipped(user_slashforks)
         } else {
             SlashForkSchedule::new(user_slashforks)
         };
-        self.crosslink.slashforks = schedule.rules().to_vec();
+        self.state.slashforks = schedule.rules().to_vec();
         self.state.slashfork_schedule = std::sync::Arc::new(schedule);
     }
 
@@ -311,10 +303,6 @@ impl ZebradConfig {
         };
 
         Self {
-            // No bft_peers: BFT runs over the node's own connections, seeded from
-            // state.network_initial_peers below.
-            crosslink: crate::crosslink::config::Config::default(),
-
             state: zebra_state::config::Config {
                 // Nightly builds reach the nightly nodes and use the nightly network magic below: a
                 // build uses either every @Nightly line or every @Featurenet line.
