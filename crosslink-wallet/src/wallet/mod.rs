@@ -5837,6 +5837,10 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
 
             let is_user_faucet = proposed_faucet.is_user_faucet; // continue_proposed_tx resets the slot on completion
             let faucet_tx = continue_proposed_tx(&mut miner_wallet, network, &mut proposed_faucet, &mut client, "faucet send",  DUMP_TX_SEND).await;
+            // The donation reply carries no txid, so a headless run finds its transaction here.
+            if faucet_tx.h == BlockHeight::SENT && faucet_tx.status == TxStatus::OnBc {
+                println!("faucet: sent tx {}", faucet_tx.txid);
+            }
             if is_user_faucet && faucet_tx.txid != TxId::from_bytes([0;32]) {
                 let user_faucet_tx = user_view_of_faucet_tx(&faucet_tx);
                 let mut insert_i = 0;
