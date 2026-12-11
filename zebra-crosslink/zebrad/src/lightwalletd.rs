@@ -1136,11 +1136,24 @@ fn spawn_server(
                                                     } else {
                                                         String::new()
                                                     };
+                                                    // Ironwood has its own note commitment tree;
+                                                    // wallets track their notes in it, so they need
+                                                    // its frontier, not Orchard's.
+                                                    let ironwood_tree = match c
+                                                        .read_state
+                                                        .clone()
+                                                        .oneshot(ReadRequest::IronwoodTree(hash.into()))
+                                                        .await
+                                                        .map_err(internal)?
+                                                    {
+                                                        ReadResponse::IronwoodTree(Some(t)) => {
+                                                            hex::encode(t.to_rpc_bytes())
+                                                        }
+                                                        _ => String::new(),
+                                                    };
                                                     Ok(Work::Items(
                                                         [enc(&TreeState {
-                                                            // Crosslink does not build Ironwood
-                                                            // bundles yet, so its tree is empty.
-                                                            ironwood_tree: String::new(),
+                                                            ironwood_tree,
                                                             network: c.network.bip70_network_name(),
                                                             height: height.0 as u64,
                                                             // display-order hex, what the wallet parses

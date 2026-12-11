@@ -4958,13 +4958,14 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
         }
 
         // Cross-check our commitment tree against the node's own, at the height just
-        // before the downloaded range. Silent while healthy; prints every iteration once
+        // before the downloaded range. `orchard_tree` holds Ironwood actions (see
+        // read_compact_tx), so it is compared with the node's Ironwood tree. Silent while healthy; prints every iteration once
         // the tree has diverged (e.g. after a rewind deeper than checkpoint retention).
         if sync_from_i.is_some() {
             let check_h = req_rng.0.saturating_sub(1);
             if (u32::from(prev_tip_chain_state.block_height()) as u64) == check_h {
                 if let Ok(Some(wallet_root)) = orchard_tree.root_at_checkpoint_id_caching(&BlockHeight(check_h as u32)) {
-                    let node_root = prev_tip_chain_state.final_orchard_tree().root();
+                    let node_root = prev_tip_chain_state.final_ironwood_tree().root();
                     if wallet_root.to_bytes() != node_root.to_bytes() {
                         println!("****** WALLET TREE ROOT MISMATCH at {check_h}: wallet {wallet_root:?} vs node {node_root:?} (tree size {})",
                             shard_tree_size(&orchard_tree));
