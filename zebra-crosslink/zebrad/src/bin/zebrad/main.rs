@@ -43,7 +43,12 @@ mod cosmo_missing {
 fn main() {
     #[cfg(cosmo)]
     if let Err(error) = zebrad::components::tokio::install_portable_signal_handlers() {
-        eprintln!("failed to install shutdown signal handlers: {error}");
+        let _ = zebra_logging::write_diagnostic(
+            std::io::stderr(),
+            tracing::Level::ERROR,
+            "node.signal_setup_failed",
+            &error.to_string(),
+        );
         std::process::exit(1);
     }
 

@@ -65,7 +65,7 @@ where
     let tcp_listener = tokio::net::TcpListener::bind(listen_addr).await?;
 
     let listen_addr = tcp_listener.local_addr()?;
-    tracing::info!("{OPENED_RPC_ENDPOINT_MSG}{}", listen_addr);
+    tracing::info!(name: "indexer.listening", addr = %listen_addr, "{OPENED_RPC_ENDPOINT_MSG}{listen_addr}");
 
     let server_task: JoinHandle<Result<(), BoxError>> = tokio::spawn(async move {
         Server::builder()

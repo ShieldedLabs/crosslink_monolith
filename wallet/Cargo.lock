@@ -3394,6 +3394,7 @@ dependencies = [
  "tokio-rustls",
  "tokio-stream",
  "tonic",
+ "tracing",
  "zcash_address",
  "zcash_client_backend",
  "zcash_client_sqlite",

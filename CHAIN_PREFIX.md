@@ -65,17 +65,29 @@ That rule puts BFT genesis on a chain-bootstrapped network ahead of the activati
 which a live node derives it. A node importing the file therefore stores the file's genesis
 before it would derive the same block itself, and the two cannot race.
 
-The database stores each decision's proposal signatures but not the valid round they were made
-in, which is part of what they sign. The exporter reads it back from the signatures. It tries the
-certificate's signers as the proposer, under the one or two vote namespaces the height can have,
-for each round below the decided round, and keeps the valid round that verifies. At round 0
-there is nothing to try. A proposer who re-proposed a locked value need not have signed the
-certificate, so when no signer verifies, the exporter tries every key staked at the parent
-decision's snapshot, which holds the height's roster and so its proposer. If nothing verifies
-even then, the decision is written with -1 and the export logs a warning; a node loading it
-refuses it if -1 is wrong. That still happens when the signatures were made under a vote
-namespace other than the one the exporter computes for the height (#421), or when no earlier
-snapshot's stakes can be read.
+Database format 32 stores each decision's proposal signatures with the valid round they were
+made in, which is part of what they sign, and peers that advertise it send that round with each
+decision they serve; the exporter writes a stored round as it is. A re-proposal stored by
+format 31 has its round read back from its signatures and written into its row the first time
+the node starts on format 32. A row still without one keeps the signatures but not the round,
+and the exporter reads it back from the signatures. It tries the
+certificate's signers as the proposer, under the vote namespaces the height can have (with or
+without FeaturenetUpgrade2's strict quorum, and with or without the slashfork schedule, which BFT
+did not apply before #420), for each round below the decided round, and keeps the valid round
+that verifies. At round 0 there is nothing to try. A proposer who re-proposed a locked value
+need not have signed the certificate, so when no signer verifies, the exporter tries every key
+staked at the parent decision's snapshot, which holds the height's roster and so its proposer.
+If nothing verifies even then, it is written with its certificate only, and the export logs a
+warning. A decision the node holds without signatures is written with its certificate only too,
+without a warning. The export ends by counting the TFCs decided after round 0 that carry their
+proposal signatures and those that carry only their certificate, both kinds included.
+
+A node importing the file admits a TFC that carries only its certificate on that certificate: a
+quorum of the height's active roster, with the roster's stake checked, and a proposer for its
+round that is a member of that active roster holding stake. That is stricter than a TFC fetched
+from a peer, which is admitted on its certificate without the proposer check. Its proposal is
+not checked, since nothing signed it, and the rebuilt node cannot re-serve that proposal to
+peers still deciding its height.
 
 ## Importing
 
@@ -133,6 +145,27 @@ database being held open, because two nodes with one seed vote as the same final
 configured node first. A seed still in the legacy place inside the state must be migrated first
 (`zebrad migrate-seed`).
 
+The key's signing history comes with it. The import reads the configured node's tenderlink WAL,
+the record of every height and round its key signed, and the rebuilt node writes it into its
+own state before tenderlink starts. So the rebuilt node never signs a height and round its key
+already signed with another value, which a finalizer can be slashed for. The WAL keeps only its
+last 64 heights, and an import starts tenderlink far below them, so tenderlink also signs nothing
+below the highest height in its WAL at a height it holds no record of. It follows the others
+there, and fetches the decided TFCs up to that height from any peer that holds them. A configured node last
+run by a release of the previous major format is read where its database lies, without moving
+it. `--keep-identity` refuses if the WAL cannot be read, including when the configured node has
+no state at all: with no WAL, what its key signed is unknown.
+
+Every import also holds tenderlink back from the heights the file decides. Before the node
+starts, the import reads the file and finds the last TFC it loads, after any `--height` cut. Up
+to that height, tenderlink signs nothing at a height it holds no WAL record of, as if its WAL
+reached there. So it never decides a TFC of its own that races the one the file is about to
+load. Above that height it signs as usual. At a height where the node holds a WAL record, as
+one carried by `--keep-identity` can be, it resumes from the record instead, under the lock the
+record holds, as after any restart. If the file fails to load part of the way up, the
+node follows the others up to that height; a lone finalizer with no peers waits there for its
+operator. [FINALIZER_RECOVERY.md](FINALIZER_RECOVERY.md) says what to do then.
+
 `--trusted` skips only the proof, signature and script checks (`verify_expensive`) for the
 file's PoW blocks. Everything else above still runs. Use it for files from a node you trust,
 typically your own export. The saving grows with the shielded transactions a chain holds. A
@@ -151,10 +184,6 @@ the node's own rules for their heights.
 
 - **Only the canonical chain.** The database holds one best chain, so side branches, arrival
   order and timing are not in the file. Append them as scenario instructions when they matter.
-- **A rebuilt node does not keep valid rounds.** The file carries them and loading checks them,
-  but the database has no place for them, so a restart rebuilds every decided round with -1. A
-  restarted node re-serves the chunks of a re-proposed value with signatures that do not match.
-  This holds for any node, not just an imported one (see `TF_PROPOSAL_SIGS.md`).
 - **`supported` and `N` can include BFT blocks no PoW block in the prefix cites.** A node
   importing them holds decisions that the PoW chain has not yet acknowledged. That is the
   intent, but it is a different state from a node stopped at height `H` under `cited`.

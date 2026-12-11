@@ -83,7 +83,10 @@ pub fn init() -> impl Drop {
     // Globals
 
     INIT.call_once(|| {
-        let fmt_layer = fmt::layer().with_target(false);
+        let fmt_layer = fmt::layer()
+            .fmt_fields(zebra_logging::LogfmtFields)
+            .event_format(zebra_logging::Logfmt)
+            .with_ansi(false);
         // Use the RUST_LOG env var, or by default:
         //  - warn for most tests, and
         //  - for some modules, hide expected warn logs

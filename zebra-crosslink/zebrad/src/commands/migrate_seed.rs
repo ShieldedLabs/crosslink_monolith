@@ -38,8 +38,11 @@ impl Runnable for MigrateSeedCmd {
                 }
             }
             Err(error) => {
-                eprintln!("migrate-seed failed: {error:#}");
-                std::process::exit(1);
+                super::exit_with_error(
+                    1,
+                    "seed.migration_failed",
+                    format_args!("migrate-seed failed: {error:#}"),
+                );
             }
         }
     }

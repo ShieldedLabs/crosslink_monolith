@@ -7,6 +7,7 @@ sends input to another window. Run GUI cases on an otherwise idle desktop.
 """
 import argparse
 import ctypes
+import json
 import os
 from pathlib import Path
 import re
@@ -14,6 +15,16 @@ import signal
 import subprocess
 import tempfile
 import time
+
+
+def verifier_running(pid):
+    for comm in Path(f"/proc/{pid}/task").glob("*/comm"):
+        try:
+            if comm.read_text().rstrip() == "block-verifier":
+                return True
+        except (FileNotFoundError, ProcessLookupError):
+            pass  # The thread exited after the directory was listed.
+    return False
 
 
 def close_window(pid):
@@ -72,28 +83,39 @@ def main():
         text = text.replace('listen_addr = "[::]:8233"', 'listen_addr = "127.0.0.1:38233"')
         text = text.replace('listen_addr = "127.0.0.1:8232"', 'listen_addr = "127.0.0.1:38232"')
         text = re.sub(r'bft_peers = \[[^\]]*\]', 'bft_peers = []', text)
+        # A custom state cache needs its own durable seed outside the chain cache.
+        text = text.replace("[crosslink]\n", f'[crosslink]\nseed_file = {json.dumps(str(root / "secret.seed"))}\n', 1)
         config.write_text(text)
         persisted_tip = 0
         for boot in [1, 2]:  # second boot verifies released locks and persisted state
             log = root / f"boot-{boot}.log"
             with log.open("w") as output:
                 child = subprocess.Popen(command + ["-c", str(config), "--filters",
-                                         "info,zebra_state::service::finalized_state::disk_db=debug"] + ([] if args.gui else ["--headless"]),
+                                         "info,zebra_state::service::finalized_state::disk_db=debug,zebra_state::new_network=debug"] + ([] if args.gui else ["--headless"]),
                                          cwd=root, stdout=output, stderr=output, start_new_session=True)
                 try:
                     deadline = time.monotonic() + 45
-                    while "NewNet: Starting at height=" not in log.read_text():
+                    while "event=sync.started " not in log.read_text():
                         assert child.poll() is None, log.read_text()[-6000:]
                         assert time.monotonic() < deadline, "startup timed out: " + log.read_text()[-6000:]
                         time.sleep(0.02)
                     if args.sync and boot == 1:
                         deadline = time.monotonic() + 60
-                        pattern = r"Committing: @ 6," if args.during_verification else r"committed!: @ [1-9]\d*,"
-                        while not re.search(pattern, log.read_text()):
-                            assert child.poll() is None, log.read_text()[-6000:]
-                            assert time.monotonic() < deadline, "no peer blocks: " + log.read_text()[-6000:]
+                        while True:
+                            contents = log.read_text()
+                            heights = re.findall(r"event=block\.committed\b[^\n]*?\bheight=(\d+)\b", contents)
+                            if args.during_verification:
+                                # The next verification after block 5 initializes the shielded keys.
+                                assert "6" not in heights, "missed block 6 verification"
+                                if "5" in heights and verifier_running(child.pid):
+                                    break
+                            elif any(int(height) > 0 for height in heights):
+                                break
+                            assert child.poll() is None, contents[-6000:]
+                            assert time.monotonic() < deadline, "timed out waiting for peer blocks: " + contents[-6000:]
                             time.sleep(0.02)
-                    time.sleep(0.05 if args.during_verification and boot == 1 else 2)
+                    if boot != 1 or not args.during_verification:
+                        time.sleep(2)
                     start = time.monotonic()
                     if args.window_close:
                         close_window(child.pid)
@@ -106,16 +128,15 @@ def main():
                     assert "panicked" not in result, result[-6000:]
                     assert "writer stopped after completing in-flight commits" in result, result[-6000:]
                     assert "non-finalized backup saved latest committed state" in result, result[-6000:]
-                    # Release builds compile out the DEBUG flush message. Completion
-                    # is checked through backup drain, no flush errors, and exact-tip reopen.
+                    # Confirm completion through backup drain, flush status, and exact-tip reopen.
                     assert "unexpected error flushing database" not in result, result[-6000:]
                     assert "stopping zebrad" in result, result[-6000:]
                     if args.gui:
-                        assert "running headless" not in result, result[-6000:]
-                    tip = re.findall(r"NewNet: Starting at height=(\d+)", result)
+                        assert "event=gui.headless " not in result, result[-6000:]
+                    tip = re.findall(r"event=sync\.started\b[^\n]*?\bheight=(\d+)\b", result)
                     if args.sync and boot == 2:
                         assert int(tip[-1]) >= persisted_tip > 0, "latest commits were not preserved on shutdown"
-                    committed = re.findall(r"committed!: @ (\d+),", result)
+                    committed = re.findall(r"event=block\.committed\b[^\n]*?\bheight=(\d+)\b", result)
                     if boot == 1 and committed:
                         persisted_tip = max(map(int, committed))
                     print(f"boot {boot}: reopened tip={tip[-1]}, last commit={committed[-1] if committed else 'none'}, shutdown={elapsed:.3f}s, exit={code}, no panics", flush=True)

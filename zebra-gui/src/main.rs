@@ -9,7 +9,8 @@ extern crate cosmo_compat as _;
 
 use wallet::{WalletRosterMember, WalletTx, WalletTxKind};
 
-fn main() {
+fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    zebra_logging::init(std::io::stderr)?;
     // zebra-gui diff <dir> <dir> compares two scripted runs' screenshots; zebra-gui --scene empty
     // starts with no mock data. GUI_DEV.md covers both.
     let args: Vec<String> = std::env::args().collect();
@@ -20,7 +21,7 @@ fn main() {
     if args.len() >= 3 && args[1] == "dup" {
         let min = args[2].parse::<usize>().ok();
         zebra_gui::script::duplicates(&args[if min.is_some() { 3 } else { 2 }..], min.unwrap_or(8));
-        return;
+        return Ok(());
     }
     let pace = args.iter().position(|a| a == "--pace").and_then(|i| args.get(i + 1)).and_then(|s| s.parse::<f64>().ok());
     let scene = args.iter().position(|a| a == "--scene").and_then(|i| args.get(i + 1)).map(|s| s.as_str()).unwrap_or("default");
@@ -149,7 +150,7 @@ fn main() {
     }
 
     let Some(window) = zebra_gui::open_window() else {
-        eprintln!("could not open a window");
+        tracing::error!(name: "gui.window_open_failed", "Could not open a window");
         std::process::exit(1);
     };
     let started = std::time::Instant::now();

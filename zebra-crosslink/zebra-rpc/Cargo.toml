@@ -80,6 +80,7 @@ tonic-prost = { workspace = true }
 tokio-stream = { workspace = true }
 
 tracing = { workspace = true }
+zebra-logging = { workspace = true }
 
 # Metrics collection
 metrics = { workspace = true }

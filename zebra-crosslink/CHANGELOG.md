@@ -61,6 +61,20 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 
 ### Changed
 
+- Zebra and Crosslink write structured logfmt diagnostics, one event per line. Console
+  logs still go to stdout by default, and `tracing.log_file` selects a file. Terminals
+  show severity in colour. Pipes and configured log files use plain logfmt by default. During sync,
+  `event=sync.progress` reports height, connected peers, and committed blocks per minute
+  over the last sampling window (normally ten seconds). It includes `bft_height` once the
+  node has a decided BFT block. Set `filter = "info,zebra_state::new_network=debug"` in
+  `[tracing]` to include per-block events such as `block.committed` in release builds.
+  For warnings and errors without a message, the `getinfo` RPC reports the event name
+  and fields, including the peer address and reason for a dropped connection.
+
+- Batch PoW sync progress announcements to peers far ahead of the local chain,
+  reducing overlapping historical hash windows and upload traffic during catch-up
+  (#471).
+
 - `wallet_staking_action` returns a JSON object, `{"txid", "kind", "bond_key"}`, and
   `wallet_basic_send` returns `{"txid"}`, in place of strings that were not valid JSON. Txids
   and bond keys are byte-reversed hex, as `wallet_staking_positions` shows them
@@ -78,6 +92,42 @@ and this project adheres to [Semantic Versioning](https://semver.org).
   and Testnet values no longer overwrite each other in processes that run both networks.
 
 ### Fixed
+
+- Tenderlink signs nothing below the highest height in its WAL at a height it holds no record of.
+  The WAL keeps only its last 64 heights, so a node resumed with its key and WAL while its chain
+  is behind, as `import-chain --keep-identity` leaves it, could otherwise sign again at a height
+  its key signed long ago. It follows the others there until it passes that height.
+
+- `import-chain` reads the file before the node starts, and up to the last TFC the file loads
+  tenderlink signs nothing at a height it holds no WAL record of. A node with its key could
+  otherwise decide a TFC of its own at a height the file was about to load. A file that cannot be
+  read now stops `import-chain` before the node starts, with status 1 under `--exit` and 2
+  otherwise.
+
+- `export-chain` recovers the valid round of a re-proposed TFC signed before BFT applied the
+  slashfork schedule, and writes a TFC whose round it cannot recover with its certificate only,
+  which `import-chain` admits on a verified quorum with its round's proposer in the active
+  roster. Both were refused on import, with everything after them. The export ends by counting
+  the TFCs written each way (Koh Wei Jie, PR #472;
+  [#469](https://github.com/ShieldedLabs/crosslink_monolith/issues/469)).
+
+- `import-chain --keep-identity` carries the configured node's tenderlink WAL, the record of
+  what its key signed, into the rebuilt node's state, so the rebuilt node cannot sign a height
+  and round its key already signed with another value. It copied only the seed, and a rebuilt
+  node could vote again at the height the old one was signing when it stopped.
+
+- TFC decisions keep the valid round their proposal signatures were made in: the database stores
+  it (format 32, which opens a format 31 database without a resync, though an older release then
+  needs a full resync), and peers that advertise it send it with the decisions they serve, so a
+  node that syncs a re-proposed TFC decided after the upgrade keeps its signatures and can
+  re-serve its proposal. A re-proposal stored before the upgrade gets its round written back the
+  first time the node starts on format 32, read from its signatures, so it is served with it too.
+  Before, the proposal signatures of every re-proposal fetched from peers were dropped, since
+  checking them needs the valid round they cover
+  ([#469](https://github.com/ShieldedLabs/crosslink_monolith/issues/469)).
+
+- `import-chain --keep-identity` refuses when the configured node has no state to read its
+  tenderlink WAL from: with no WAL, what its key signed is unknown.
 
 - `getinfo.connections`, `getnetworkinfo.connections`, `getpeerinfo`, and health checks now
   report the same connected STP peers as the GUI, rather than the disabled legacy network.

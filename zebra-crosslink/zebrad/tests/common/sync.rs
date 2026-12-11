@@ -38,7 +38,7 @@ pub const STOP_AT_HEIGHT_REGEX: &str = "stopping at configured height";
 /// The trailing `\.` is required, so the regex finds the fractional percentage,
 /// and the other integers on that line are ignored.
 pub const SYNC_FINISHED_REGEX: &str =
-    r"finished initial sync to chain tip, using gossiped blocks .*sync_percent.*=.*100\.";
+    r"finished initial sync to chain tip, using gossiped blocks.*sync_percent=100\.";
 
 /// The text that should be logged every time Zebra checks the sync progress.
 #[cfg(feature = "lightwalletd-grpc-tests")]
@@ -220,7 +220,7 @@ pub fn sync_until(
 
     let child = tempdir.spawn_child(args!["start"])?.with_timeout(timeout);
 
-    let network_log = format!("network: {network},");
+    let network_log = format!("network={network}");
 
     if mempool_behavior.require_activation() {
         // require that the mempool activated,
@@ -306,7 +306,7 @@ pub fn check_sync_logs_until(
     mempool_behavior: MempoolBehavior,
     check_legacy_chain: bool,
 ) -> Result<TestChild<TempDir>> {
-    zebrad.expect_stdout_line_matches(format!("network: {network},"))?;
+    zebrad.expect_stdout_line_matches(format!("network={network}"))?;
 
     if check_legacy_chain {
         zebrad.expect_stdout_line_matches("starting legacy chain check")?;
@@ -397,7 +397,7 @@ pub fn create_cached_database_height(
         .with_timeout(FINISH_FULL_SYNC_TIMEOUT)
         .bypass_test_capture(true);
 
-    let network = format!("network: {network},");
+    let network = format!("network={network}");
     child.expect_stdout_line_matches(network)?;
 
     child.expect_stdout_line_matches("starting legacy chain check")?;

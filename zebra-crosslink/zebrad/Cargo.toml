@@ -74,8 +74,8 @@ path = "tests/bft_history_scan.rs"
 
 [features]
 
-# In release builds, don't compile debug logging code, to improve performance.
-default-release-binaries = ["release_max_level_info", "progress-bar", "prometheus", "sentry", "opentelemetry"]
+# Keep DEBUG available to runtime filters in release builds.
+default-release-binaries = ["release_max_level_debug", "progress-bar", "prometheus", "sentry", "opentelemetry"]
 
 # Build a fat x86-64 + arm64 Actually Portable Executable instead of a native
 # binary. build.rs runs the whole build once more per architecture and fuses the
@@ -85,7 +85,7 @@ ape = ["dep:cosmo-build"]
 
 
 # Default features for official ZF binary release builds
-default = ["release_max_level_info", "progress-bar", "internal-miner"]
+default = ["release_max_level_debug", "progress-bar", "internal-miner"]
 
 # Production features that activate extra dependencies, or extra features in dependencies
 
@@ -132,7 +132,7 @@ error-debug = ["color-eyre/track-caller", "color-eyre/capture-spantrace"]
 # https://docs.rs/tracing/latest/tracing/level_filters/index.html#compile-time-filters
 release_max_level_warn = ["tracing/release_max_level_warn"]
 release_max_level_info = ["tracing/release_max_level_info", "log/release_max_level_info"]
-release_max_level_debug = ["tracing/release_max_level_debug"]
+release_max_level_debug = ["tracing/release_max_level_debug", "log/release_max_level_debug"]
 
 max_level_warn = ["tracing/max_level_warn"]
 max_level_info = ["tracing/max_level_info"]
@@ -231,7 +231,7 @@ color-eyre = { workspace = true, features = ["issue-url"] }
 thiserror = { workspace = true }
 
 tracing-subscriber = { workspace = true, features = ["env-filter"] }
-tracing-appender = { workspace = true }
+zebra-logging = { workspace = true, features = ["buffered"] }
 tracing-error = { workspace = true }
 tracing-futures = { workspace = true }
 tracing = { workspace = true }
@@ -286,7 +286,7 @@ bytes = { workspace = true }
 # prod feature prometheus
 metrics-exporter-prometheus = { workspace = true, features = ["http-listener"], optional = true }
 
-# prod feature release_max_level_info
+# prod features release_max_level_*
 #
 # zebrad uses tracing for logging,
 # we only use `log` to set and print the static log levels in transitive dependencies

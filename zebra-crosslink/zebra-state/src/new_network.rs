@@ -74,7 +74,8 @@ const TX_STATUS_CONTROL_HEADROOM: u64 = 32 << 10;
 const PROTOCOL_VERSION: u16 = 1;
 /// Speaks Crosslink's extensions to the base protocol (types 0x40..=0x7F).
 const CAPABILITY_CROSSLINK: u64 = 1 << 0;
-const OUR_CAPABILITIES: u64 = CAPABILITY_CROSSLINK;
+const CAPABILITY_BFT_VALID_ROUND: u64 = 1 << 1;
+const OUR_CAPABILITIES: u64 = CAPABILITY_CROSSLINK | CAPABILITY_BFT_VALID_ROUND;
 
 fn hello_packet() -> Vec<u8> {
     let mut out = vec![PACKET_TYPE_HELLO];
@@ -202,113 +203,31 @@ impl Default for ShadowBlock {
     fn default() -> Self { Self { this_hash: Hash([0u8; 32]), parent_hash: Hash([0u8; 32]), this_height: 0 } }
 }
 
-const PRINT_H_1: usize = 1;
 pub fn print_shadow_block_slice(indent_start_h: u32, blocks: &[ShadowBlock], bytes_n: usize) {
-    const INCLUDE_PARENT: usize = 0;
-    const INCLUDE_PARENT_1: usize = 1 & (1-INCLUDE_PARENT);
-    const PRINT_H: usize = 0;
-    const PARENS: usize = INCLUDE_PARENT | PRINT_H;
-
-    if blocks.len() == 0 {
-        return;
+    if let Some(first) = blocks.first() {
+        let hashes = blocks.iter().map(|block| block.this_hash);
+        tracing::debug!(name: "sync.shadow_chain", base_height = indent_start_h, height = first.this_height,
+            parent = %first.parent_hash, hashes = %short_hashes(hashes, bytes_n));
     }
+}
 
-    if PRINT_H_1 == 1 {
-        eprint!("{:3}: ", blocks[0].this_height); // NOTE: NOT the parent height, even when that's prepended
-    }
-
-    {
-        // indent for alignment
-        let w_base   = bytes_n * 2 + ", ".len();
-        let w_parent = INCLUDE_PARENT * (" ".len() + bytes_n * 2);
-        let w_parens = PARENS * 2;
-        let w_h      = PRINT_H * 4;
-        let w_per    = w_base + w_parent + w_parens + w_h;
-        let w = (blocks[0].this_height - indent_start_h) as usize * w_per;
-        eprint!("{:w$}", "");
-    }
-
-    fn print_block(block: &ShadowBlock, bytes_n: usize) {
-        if PARENS == 1 { eprint!("("); }
-
-        if INCLUDE_PARENT == 1 {
-            for byte in &block.parent_hash.0[..bytes_n] {
-                eprint!("{:02x}", byte);
-            }
-            eprint!(" ");
-        }
-
-        for byte in &block.this_hash.0[..bytes_n] {
-            eprint!("{:02x}", byte);
-        }
-
-        if PRINT_H == 1 {
-            eprint!(" {:3}", block.this_height);
-        }
-        if PARENS == 1 { eprint!(")"); }
-    }
-
-    if INCLUDE_PARENT_1 == 1 {
-        print_block(&ShadowBlock{ parent_hash: Hash([0;32]), this_hash: blocks[0].parent_hash, this_height: blocks[0].this_height.wrapping_sub(1)}, bytes_n);
-        eprint!("| ");
-    }
-
-    for block in blocks {
-        print_block(block, bytes_n);
-        eprint!(", ");
-    }
-    eprintln!("");
+fn short_hashes(hashes: impl Iterator<Item = Hash>, bytes_n: usize) -> String {
+    hashes.map(|hash| hex::encode(&hash.0[..bytes_n.min(hash.0.len())])).collect::<Vec<_>>().join(",")
 }
 
 pub fn print_hash_slice(indent_start_h: u32, h: u32, parent: Option<Hash>, hashes: &[Hash], bytes_n: usize) {
-    if hashes.len() == 0 {
-        return;
-    }
-
-    if PRINT_H_1 == 1 {
-        eprint!("{:3}: ", h); // NOTE: NOT the parent height, even when that's prepended
-    }
-
-    {
-        // indent for alignment
-        let w_base   = bytes_n * 2 + ", ".len();
-        let w_per    = w_base;
-        let w = (h - indent_start_h) as usize * w_per;
-        eprint!("{:w$}", "");
-    }
-
-    fn print_hash(hash: &Hash, bytes_n: usize) {
-        for byte in &hash.0[..bytes_n] {
-            eprint!("{:02x}", byte);
-        }
-    }
-
-    if let Some(parent) = parent {
-        print_hash(&parent, bytes_n);
-        eprint!("| ");
-    }
-
-    for hash in hashes {
-        print_hash(hash, bytes_n);
-        eprint!(", ");
-    }
-    eprintln!("");
+    tracing::debug!(name: "sync.hash_slice", base_height = indent_start_h, height = h,
+        ?parent, hashes = %short_hashes(hashes.iter().copied(), bytes_n));
 }
 
 pub fn print_shadow_block_intersection(a: &[ShadowBlock], b: &[ShadowBlock], bytes_n: usize) {
-    if a.len() == 0 || b.len() == 0 {
-        eprintln!("empty slice: no intersection");
-        return;
+    if let (Some(first_a), Some(first_b)) = (a.first(), b.first()) {
+        let min = first_a.this_height.min(first_b.this_height);
+        print_shadow_block_slice(min, a, bytes_n);
+        print_shadow_block_slice(min, chain_intersect_prefix(a, b), bytes_n);
+        print_shadow_block_slice(min, b, bytes_n);
     }
-
-    eprintln!("Intersection:");
-    let min = a[0].this_height.min(b[0].this_height);
-    let prefix = chain_intersect_prefix(a, b);
-    print_shadow_block_slice(min, a, bytes_n);
-    print_shadow_block_slice(min, prefix, bytes_n);
-    print_shadow_block_slice(min, b, bytes_n);
 }
-
 
 /// How many heights below its tip the node's near-tip chains reach. A peer's branch is downloaded
 /// only where it links into them, so a block whose parent is below them is never requested.
@@ -428,7 +347,7 @@ impl NearTipChains {
             for chain in &self.chains {
                 min_h = min_h.min(chain.blocks[0].this_height);
             }
-            if DUMP_NEAR_TIP_CHAINS { eprintln!("{} chains:", self.chains.len()) };
+            if DUMP_NEAR_TIP_CHAINS { tracing::debug!(name: "sync.chain_count", count = self.chains.len()); }
             for chain in &self.chains {
                 print_shadow_block_slice(min_h, &chain.blocks, hash_bytes_n);
             }
@@ -440,7 +359,7 @@ impl NearTipChains {
 
         let branches = NearTipBranches::read_from(&mut &buf[..res]).unwrap();
         if hash_bytes_n > 0 {
-            if DUMP_NEAR_TIP_CHAINS { eprintln!("\n{} branches:", branches.branches.len()); }
+            if DUMP_NEAR_TIP_CHAINS { tracing::debug!(name: "sync.branch_count", count = branches.branches.len()); }
             branches.dump(hash_bytes_n);
         }
     }
@@ -503,7 +422,7 @@ impl NearTipChains {
                 min_h = min_h.min(run.1);
             }
             for (i, run) in runs.iter().enumerate() {
-                eprintln!("run {i}");
+                tracing::debug!(name: "sync.branch_run", index = i);
                 print_hash_slice(min_h, run.1, Some(hashes[run.0.parent_hash_idx as usize]), &hashes[run.2..run.0.branch_end_idx as usize], 1);
             }
         }
@@ -587,7 +506,7 @@ impl SliceRead for NearTipBranches {
         let hdr_len = full_buf.len() - buf.len(); // @Todo: better way to do this.
         let hashes_start = hdr.hashes_start_offset as usize;
         if hashes_start < hdr_len || hashes_start > full_buf.len() {
-            println!("received invalid Hash Tree packet (hashes start offset)");
+            tracing::debug!(name: "network.invalid_hash_tree", reason = "hashes start offset");
             dbg_panic!("received invalid Hash Tree packet (hashes start offset)");
             return None;
         }
@@ -602,12 +521,12 @@ impl SliceRead for NearTipBranches {
                 (branch.parent_hash_idx as usize, branch.branch_end_idx as usize)
             };
             if end_i.saturating_mul(32) > buf_hashes.len() {
-                println!("received invalid Hash Tree packet (branch end)");
+                tracing::debug!(name: "network.invalid_hash_tree", reason = "branch end");
                 dbg_panic!("received invalid Hash Tree packet (branch end)");
                 return None;
             }
             if parent_i.saturating_add(1).saturating_mul(32) > buf_hashes.len() {
-                println!("received invalid Hash Tree packet (parent hash)");
+                tracing::debug!(name: "network.invalid_hash_tree", reason = "parent hash");
                 dbg_panic!("received invalid Hash Tree packet (parent hash)");
                 return None;
             }
@@ -1107,34 +1026,37 @@ impl SyncProfile {
         }
     }
 
-    /// `lock_times` is asked only when the report is due, and resets the transport's maxima.
-    fn report_if_due(&mut self, tip_height: u32, bft_height: usize, bft_waiting: usize, queued: usize, downloads: u32, peers: usize, lock_times: impl FnOnce() -> [tenderlink::transport::LockTimes; 2]) {
+    /// Close a sample window, resetting both the sync counters and the transport's maxima.
+    fn report(
+        &mut self,
+        catching_up: bool,
+        tip_height: u32,
+        bft_height: Option<u64>,
+        bft_waiting: usize,
+        queued: usize,
+        downloads: u32,
+        peers: usize,
+        lock_times: impl FnOnce() -> [tenderlink::transport::LockTimes; 2],
+    ) {
         let elapsed = self.since.elapsed();
-        if elapsed < SYNC_PROFILE_INTERVAL {
-            return;
-        }
         let [base, bft] = lock_times();
-        tracing::info!(
-            "NewNet: sync profile: seconds={:.1} tip={tip_height} bft_height={bft_height} committed={} blocks_per_s={:.2} \
-             ticks={} committing={} queue_empty={} parent_missing={} bft_gate={} deferred_other={} failed={} \
-             bft_parked={} commit_ms={} queued={queued} downloads={downloads} peers={peers} bft_waiting={bft_waiting} \
-             lock_wait_us_base={} lock_hold_us_base={} lock_wait_us_bft={} lock_hold_us_bft={}",
-            elapsed.as_secs_f64(),
-            self.committed,
-            self.committed as f64 / elapsed.as_secs_f64(),
-            self.ticks,
-            self.ticks_committing,
-            self.ticks_queue_empty,
-            self.ticks_parent_missing,
-            self.ticks_bft_gate,
-            self.ticks_deferred_other,
-            self.ticks_failed,
-            self.ticks_bft_parked,
-            self.commit_time.as_millis(),
-            base.wait_max.as_micros(),
-            base.hold_max.as_micros(),
-            bft.wait_max.as_micros(),
-            bft.hold_max.as_micros(),
+        if self.committed > 0 || catching_up || queued > 0 || downloads > 0 {
+            tracing::info!(
+                name: "sync.progress",
+                height = tip_height, bft_height, peers,
+                blocks_per_min = %format_args!("{:.0}", self.committed as f64 * 60.0 / elapsed.as_secs_f64()),
+            );
+        }
+        tracing::debug!(
+            name: "sync.profile",
+            height = tip_height, bft_height, peers, interval_ms = elapsed.as_millis(),
+            committed = self.committed, ticks = self.ticks, committing = self.ticks_committing,
+            queue_empty = self.ticks_queue_empty, parent_missing = self.ticks_parent_missing,
+            bft_gate = self.ticks_bft_gate, deferred_other = self.ticks_deferred_other,
+            failed = self.ticks_failed, bft_parked = self.ticks_bft_parked,
+            commit_ms = self.commit_time.as_millis(), queued, downloads, bft_waiting,
+            lock_wait_base_us = base.wait_max.as_micros(), lock_hold_base_us = base.hold_max.as_micros(),
+            lock_wait_bft_us = bft.wait_max.as_micros(), lock_hold_bft_us = bft.hold_max.as_micros(),
         );
         *self = Self::new();
     }
@@ -1173,6 +1095,19 @@ pub fn get_tips_blocking(read_state: &ReadState) -> ((Height, Hash), (Height, Ha
 /// The heights we advertise: the last [`NEAR_TIP_CHAIN_LEN`] ending at `tip_h`.
 fn near_tip_start_height(tip_h: u32) -> u32 {
     tip_h.saturating_sub(NEAR_TIP_CHAIN_LEN - 1)
+}
+
+// A peer far ahead supplies historical windows of up to 100 hashes. Advertise
+// progress halfway through a window so the next can arrive while blocks remain.
+// New peers, near-tip peers and changes at or below the last advertised height
+// still get immediate updates. The heartbeat covers shorter or missed windows.
+fn should_announce_tip(our_height: u32, peer_tip: u32, last_advertised: Option<u32>) -> bool {
+    let Some(last) = last_advertised else {
+        return true;
+    };
+    our_height >= near_tip_start_height(peer_tip)
+        || our_height <= last
+        || our_height.saturating_sub(last) >= NEAR_TIP_CHAIN_LEN / 2
 }
 
 /// Materialize one run of blocks over `[bgn_h ..= tip_h]`.
@@ -1763,6 +1698,9 @@ pub struct Peer {
     // historical window on the next tick rather than at the heartbeat
     history_wanted: bool,
 
+    // The local tip height in the last PoW STATUS we queued to this peer.
+    last_advertised_height: Option<u32>,
+
     // how many decided BFT heights they hold, from their last BFT_STATUS
     their_bft_len: u64,
 
@@ -2309,7 +2247,7 @@ fn kill_peer(
     address: &STPAddress,
     reason: String,
 ) {
-    tracing::error!("NewNet: Killing peer {:?}: {}", address, reason);
+    tracing::warn!(name: "network.peer_dropped", peer = ?address, %reason);
     let key = address.connection_key();
     // Leaving it out of the next wanted list is how the shared transport hears of the kill.
     let () = tenderlink::transport::ASSUME_WANTED_OMITS_ONLY_KILLS;
@@ -2394,7 +2332,7 @@ pub fn sync(
 
     {
         let ((tip_height, tip_hash), (finalized_tip_height, finalized_tip_hash)) = get_tips_blocking(&read_state);
-        tracing::info!("NewNet: Starting at height={} hash={:?} finalized_height={} finalized_hash={}", tip_height.0, tip_hash, finalized_tip_height.0, finalized_tip_hash);
+        tracing::info!(name: "sync.started", height = tip_height.0, hash = %tip_hash, finalized_height = finalized_tip_height.0, finalized_hash = %finalized_tip_hash);
         assert!(finalized_tip_height <= tip_height);
     }
 
@@ -2410,7 +2348,6 @@ pub fn sync(
     else {
         network_keypair = new_keypair_from_connect_magic1(CRYPTO_MAGIC).unwrap();
     }
-    tracing::info!("NewNet: KEYPAIR: {}", network_keypair);
 
     // STP networking setup
     socket_setup();
@@ -2473,7 +2410,7 @@ pub fn sync(
     // A fresh peer string for other nodes' network_initial_peers (replace the IP with this
     // node's reachable one). 1.x and 0.x configs name peers with older selectors, which
     // `initial_peer` replaces with this one.
-    tracing::info!("NewNet: PEER ADDRESS: {:?}", STPAddress::from(std::net::Ipv6Addr::LOCALHOST, actual_network_local_port, &network_keypair));
+    tracing::info!(name: "network.listening", address = ?STPAddress::from(std::net::Ipv6Addr::LOCALHOST, actual_network_local_port, &network_keypair));
 
     let mut current_connections = Vec::<(STPAddress, [u8; 64])>::new();
     let mut initiate_connections = Vec::<STPAddress>::new();
@@ -2566,7 +2503,6 @@ pub fn sync(
     let mut next_peer_gossip  = clock();
     let mut next_peer_connect = clock();
     let mut next_peer_request = clock();
-    let mut next_console_status_print = clock();
     let mut next_attested_publish = clock();
 
 
@@ -2587,12 +2523,6 @@ pub fn sync(
             }
         }
     }
-
-    let stp_address_get_short_string = |address| {
-        let addr = format!("{:?}", address);
-        let short = &addr[addr.len().saturating_sub(6)..]; // 6 base64 chars -> 4 bytes -> probably unique up to 65536 connections
-        short.to_string()
-    };
 
     let mut sync_profile = SyncProfile::new();
 
@@ -2621,22 +2551,6 @@ pub fn sync(
         bft_runner.tick(&read_state, &mut block_writer);
         sync_wakes.drain(&mut bft_runner, &read_state, &mut block_writer);
         feed_ready_decisions(&mut bft_fetched, &mut bft_runner, &read_state, &mut block_writer, &mut peers_to_kill, &mut bft_peer_rejections);
-
-        if loop_start > next_console_status_print {
-            let mut my_peers_to_print = Vec::new();
-            for (address, _) in &current_connections {
-                let key = address.connection_key();
-                if let Some(peer) = peers.get(&key) {
-                    my_peers_to_print.push(format!("{}@{}/{}", stp_address_get_short_string(address.clone()), peer.their_tree.finalized_height, peer.their_tree.tip_height));
-                }
-            }
-
-            tracing::info!("tip height: {:?}, finalized height: {:?}, peers: {:?}",
-                           read_state.best_tip().map(|(h, _)| h.0),
-                           read_state.finalized_tip().map(|(h, _)| h.0),
-                           my_peers_to_print);
-            next_console_status_print = loop_start + std::time::Duration::from_secs(2);
-        }
 
         // Publish the blocks peers claim that we don't have ourselves (see
         // PEER_ATTESTED_BLOCKS). Display-facing housekeeping on its own timer, kept
@@ -2984,8 +2898,10 @@ pub fn sync(
             if decisions.is_empty() {
                 continue;
             }
-            let packet = bft_sync::bft_decisions_packet(decisions.iter().enumerate().map(|(i, d)| {
-                (from + i as u64, &d.block, &d.fat_pointer, d.proposal_sigs.as_slice())
+            let with_round = peer.capabilities & CAPABILITY_BFT_VALID_ROUND != 0;
+            let packet = bft_sync::bft_decisions_with_rounds(decisions.iter().enumerate().map(|(i, d)| {
+                let valid_round = if with_round { d.valid_round.unwrap_or(-1) } else { -1 };
+                (from + i as u64, &d.block, &d.fat_pointer, d.proposal_sigs.as_slice(), valid_round)
             }));
             *reserved_send_bytes.entry(connection_key).or_insert(0) += packet.len() as u64;
             bulk_packets_to_send.push((connection_key, packet));
@@ -2999,25 +2915,21 @@ pub fn sync(
         }
         blocks_to_send.clear();
 
-        // A new tip is news: tell peers now rather than at the next heartbeat. STATUS is the
-        // only thing that advertises our tip, so on a fast chain a peer spent up to
-        // `status_interval` mining a fork it could not know was already lost -- we measured
-        // three wasted blocks per height on a sub-second chain. The heartbeat stays as the
-        // floor for *re-*announcing an unchanged tip, and the tick rate bounds how often this
-        // can fire, so it cannot become a flood.
-        let tip_for_status = read_state.best_tip().map(|(_, hash)| hash);
-        let tip_is_news = tip_for_status.is_some() && tip_for_status != last_status_tip;
+        // At the chain tip every new block matters to miners. Far-ahead peers serving our
+        // historical sync need occasional progress reports to advance their windows.
+        let tip_hash = read_state.best_tip().map(|(_, hash)| hash);
+        let tip_is_news = tip_hash.is_some() && tip_hash != last_status_tip;
 
         // Peers catching up from far behind get their next historical window as soon as they
         // report progress; everyone else waits for news or the heartbeat.
-        let heartbeat_due = tip_is_news || clock() >= next_status;
+        let heartbeat_due = clock() >= next_status;
         let history_due = peers.values().any(|peer| peer.history_wanted);
 
-        if heartbeat_due || history_due { 'send_status: {
+        if heartbeat_due || tip_is_news || history_due { 'send_status: {
             if heartbeat_due {
                 next_status = clock() + status_interval;
-                last_status_tip = tip_for_status;
             }
+            last_status_tip = tip_hash;
 
             // Our chain tree, as of right now. Built here and dropped at the end of the block, so
             // it cannot go stale and nothing has to keep it up to date.
@@ -3028,6 +2940,7 @@ pub fn sync(
 
             let queued: Vec<Hash> = blocks_to_commit.iter().take(MAX_BLOCKS_TO_QUEUE_TO_COMMIT).map(|(hash, _)| *hash).collect();
             let status = status_packet(&queued, &near_tip_chains, None);
+            let our_height = near_tip_chains.tip_height().expect("near_tip_chains_from_state returns at least one chain");
 
             for (address, _) in &current_connections {
                 let key = address.connection_key();
@@ -3036,14 +2949,18 @@ pub fn sync(
                     if TRACE { tracing::info!("Trying to send a STATUS to {:?} but they haven't finished being created", address); }
                     continue;
                 };
-                if !heartbeat_due && !peer.history_wanted {
+                if heartbeat_due || tip_is_news {
+                    packets_to_send.push((key, bft_sync::bft_status_packet(bft::decided_len())));
+                }
+                let announce_tip = tip_is_news && should_announce_tip(
+                    our_height, peer.their_tree.tip_height, peer.last_advertised_height,
+                );
+                if !heartbeat_due && !peer.history_wanted && !announce_tip {
                     continue;
                 }
                 peer.history_wanted = false;
+                peer.last_advertised_height = Some(our_height);
                 let peer = &*peer;
-                if heartbeat_due {
-                    packets_to_send.push((key, bft_sync::bft_status_packet(bft::decided_len())));
-                }
 
                 let mut send_tip_chains = near_tip_chains.finalized_height < peer.their_tree.finalized_height;
                 if ! send_tip_chains {
@@ -3810,7 +3727,7 @@ pub fn sync(
             // Skip processing packets from now-disconnected peers
             let connection_address = {
                 let Some((addr, _)) = current_connections.iter().find(|(addr, _)| addr.connection_key() == connection_key) else {
-                    tracing::info!("NewNet: Dropping message from disconnected peer: {connection_key:?}");
+                    tracing::debug!(name: "network.disconnected_peer_message", peer = ?connection_key);
                     continue 'process_packets;
                 };
                 addr.clone()
@@ -3826,8 +3743,7 @@ pub fn sync(
 
             macro_rules! warning {
                 ($($arg:tt)*) => {{
-                    // let msg = format!("Peer {:?}: {}", connection_address, format!($($arg)*));
-                    tracing::warn!("{}", format!("NewNet: Peer {:?}: {}", connection_address, format!($($arg)*)).to_string());
+                    tracing::warn!(name: "network.peer_warning", peer = ?connection_address, message = %format_args!($($arg)*));
                 }};
             }
             macro_rules! kill {
@@ -3973,7 +3889,7 @@ pub fn sync(
                 }
 
                 // A far-behind peer learns what to fetch only from historical windows, 100 hashes
-                // at a time. It sends a STATUS whenever its tip moves, so answering each one with
+                // at a time. It sends a STATUS as it advances, so answering each one with
                 // the next window moves it on once per round trip instead of once per heartbeat.
                 let their_height = peer.their_tree.branches.iter().filter_map(|b| b.last()).map(|b| b.this_height).max().unwrap_or(peer.their_tree.finalized_height);
                 let our_height = read_state.best_tip().map_or(0, |(h, _)| h.0);
@@ -4295,7 +4211,7 @@ pub fn sync(
                     }
                 }
 
-                println!("Queueing for commit: {}", hash);
+                tracing::debug!(name: "block.queued", %hash);
                 blocks_to_commit.push((hash, std::sync::Arc::new(block)));
                 fates.insert(hash, BlockFate { delivered_by: Some(connection_key), ..Default::default() });
             } else if packet_type == PACKET_TYPE_HELLO {
@@ -4303,7 +4219,7 @@ pub fn sync(
                     continue 'process_packets;
                 };
                 if version != PROTOCOL_VERSION {
-                    tracing::info!("NewNet: Peer {connection_address:?} speaks protocol version {version} (ours is {PROTOCOL_VERSION}), capabilities {capabilities:#x}");
+                    tracing::debug!(name: "network.peer_version", peer = ?connection_address, version, local_version = PROTOCOL_VERSION, capabilities);
                 }
                 peer.protocol_version = Some(version);
                 peer.capabilities = capabilities;
@@ -4508,7 +4424,6 @@ pub fn sync(
             let height = block_arc.coinbase_height().expect("all blocks in the commit queue should already have been confirmed to have a height").0;
             // a deferred block gets retried every tick; only narrate the first attempt
             let first_attempt = fate.cheap_checks.is_none();
-            if first_attempt { println!("Committing: @ {height}, {hash}"); }
             // Verify synchronously, immediately before committing. This must NOT run at
             // packet-receipt time: the block that created the outputs this one spends may still
             // be sitting in this queue rather than committed, and the UTXO load would fail for a
@@ -4643,7 +4558,7 @@ pub fn sync(
             // can retry it, instead of dropping it and paying for another download.
             if let Err((phase, err, true)) = &verdict {
                 commit_head.get_or_insert(if *phase == "crosslink" { CommitHead::BftGate } else { CommitHead::DeferredOther });
-                if first_attempt { println!("Deferring: @ {height}, {hash}: {phase}: {}", err.msg); }
+                if first_attempt { tracing::debug!(name: "block.deferred", height, %hash, phase, reason = %err.msg); }
                 fate.warn_if_stalled(height, hash, format_args!("{phase}: {}", err.msg));
                 fate.tell_pending(&synthetic_peers, hash, format_args!("{phase}: {}", err.msg));
                 return true; // keep
@@ -4673,11 +4588,25 @@ pub fn sync(
                             if known_outcome(&read_state, hash).is_some() {
                                 BlockCommitError::Duplicate
                             } else {
+                                use crate::ValidateContextError;
+                                match &err {
+                                    ValidateContextError::CommitTaskExited => {
+                                        tracing::error!(name: "block.commit_failed", height, %hash, error = %err);
+                                    }
+                                    ValidateContextError::HistoryTreeError(cause)
+                                        if matches!(cause.as_ref(), zebra_chain::history_tree::HistoryTreeError::IOError(_)) => {
+                                        tracing::error!(name: "block.commit_failed", height, %hash, error = %err);
+                                    }
+                                    _ => tracing::warn!(name: "block.rejected", height, %hash, phase = "contextual", reason = %err),
+                                }
                                 BlockCommitError::Other(format!("{err:?}"))
                             }
                         })
                 }
-                Err((phase, err, _)) => Err(BlockCommitError::Other(format!("{phase}: {}", err.msg))),
+                Err((phase, err, _)) => {
+                    tracing::warn!(name: "block.rejected", height, %hash, phase, reason = %err.msg);
+                    Err(BlockCommitError::Other(format!("{phase}: {}", err.msg)))
+                }
             };
 
             let outcome = match (&verdict, &res) {
@@ -4722,32 +4651,29 @@ pub fn sync(
                     // handle_commit() already published the new chain state through the tip and
                     // non-finalized-state channels, on this thread, before returning. Anything
                     // that wants the chain view reads it back out of the state.
-                    println!("committed!: @ {height}, {hash}");
-                    false // remove
+                    tracing::debug!(name: "block.committed", height, %hash);
                 }
-                Err(BlockCommitError::Duplicate) => {
-                    println!("Already was committed: {}", hash);
-                    false // remove
-                }
-                Err(BlockCommitError::Other(description)) => {
-                    // @Todo: detect request timeout and keep the block if it merely timed out.
-                    println!("Failed to commit {}: {}", hash, description);
-                    false // remove
-                }
+                Err(BlockCommitError::Duplicate) => tracing::debug!(name: "block.already_committed", height, %hash),
+                Err(BlockCommitError::Other(_)) => {}
             }
+            false // remove
         });
 
         feed_ready_decisions(&mut bft_fetched, &mut bft_runner, &read_state, &mut block_writer, &mut peers_to_kill, &mut bft_peer_rejections);
         sync_profile.record_tick(commit_head, committed_this_tick, commit_start.elapsed(), bft_runner.parked_decision.is_some());
-        sync_profile.report_if_due(
-            read_state.best_tip().map_or(0, |(h, _)| h.0),
-            bft::bft_chain().read().unwrap().blocks.len(),
-            bft_fetched.len(),
-            blocks_to_commit.len(),
-            peers.iter().map(|(_, peer)| peer.block_downloads.used_flags.count_ones()).sum(),
-            current_connections.len(),
-            || network_thread_handle.take_lock_times(),
-        );
+        if sync_profile.since.elapsed() >= SYNC_PROFILE_INTERVAL {
+            let height = read_state.best_tip().map_or(0, |(h, _)| h.0);
+            sync_profile.report(
+                catching_up || peers.values().any(|p| p.their_tree.tip_height > height),
+                height,
+                bft::decided_len().checked_sub(1),
+                bft_fetched.len(),
+                blocks_to_commit.len(),
+                peers.iter().map(|(_, peer)| peer.block_downloads.used_flags.count_ones()).sum(),
+                current_connections.len(),
+                || network_thread_handle.take_lock_times(),
+            );
+        }
 
         // Blocks at or below the finalized height can never commit, so holding them is pure
         // waste. This replaces a blanket clear() that used to throw away the whole cache --
@@ -4813,6 +4739,24 @@ pub fn sync(
 mod tests {
     #[allow(unused_imports)]
     use super::*;
+
+    #[test]
+    fn historical_progress_is_batched_only_for_far_ahead_peers() {
+        let window = NEAR_TIP_CHAIN_LEN;
+        let last = 200;
+        let far = last + 3 * window;
+        assert!(should_announce_tip(last, far, None));
+        assert!(!should_announce_tip(last + 1, far, Some(last)));
+        assert!(!should_announce_tip(last + window / 2 - 1, far, Some(last)));
+        assert!(should_announce_tip(last + window / 2, far, Some(last)));
+        // A replacement at the last announced height or a rollback.
+        assert!(should_announce_tip(last, far, Some(last)));
+        assert!(should_announce_tip(last - 1, far, Some(last)));
+        // Peers at our tip, behind us, or within the advertised window.
+        for peer_tip in [0, last + 1, last + window] {
+            assert!(should_announce_tip(last + 1, peer_tip, Some(last)));
+        }
+    }
 
     #[cfg(test)]
     fn bft_peer(port: u16, their_bft_len: u64, answered_ago: Option<std::time::Duration>, now: std::time::Instant) -> (ConnectionKey, Peer) {

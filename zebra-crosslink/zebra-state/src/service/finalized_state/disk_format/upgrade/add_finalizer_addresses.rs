@@ -122,10 +122,14 @@ mod tests {
 
     #[test]
     fn validate_rejects_forged_or_misfiled_addresses() {
-        let state = FinalizedState::new(
+        // No format checks of its own: the test plants invalid addresses and validates them
+        // itself, and the check a shutdown runs would panic on what it leaves behind.
+        let state = FinalizedState::new_with_debug(
             &Config::ephemeral(),
             &Network::Mainnet,
+            true,
             #[cfg(feature = "elasticsearch")]
+            false,
             false,
         )
         .expect("opening an ephemeral database should succeed");

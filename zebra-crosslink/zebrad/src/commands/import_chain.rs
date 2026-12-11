@@ -89,10 +89,19 @@ pub struct ImportChainCmd {
 static CONFIGURED_NODE: OnceLock<ZebradConfig> = OnceLock::new();
 
 impl ImportChainCmd {
-    /// Copies the configured node's durable seed into `target`, or says why it cannot.
+    /// Copies the configured node's durable seed into `target`, and carries its tenderlink WAL,
+    /// the record of every height and round its key signed, into the new state, or says why it
+    /// cannot. Without the WAL the rebuilt node could sign a height its key already signed, with
+    /// another value.
     fn keep_identity(&self, target: &Path) -> Result<(), String> {
         let configured = CONFIGURED_NODE.get().expect("override_config runs before run");
-        crate::seed::copy_for_import(configured, target).map_err(|err| format!("{err:#}"))
+        // `copy_for_import` refuses while the configured node runs, before anything is carried.
+        let records = zebra_state::new_network::bft::read_tenderlink_wal(&configured.state, &configured.network.network)
+            .map_err(|err| format!("cannot read the configured node's tenderlink WAL, the record of what its key signed: {err}"))?;
+        crate::seed::copy_for_import(configured, target).map_err(|err| format!("{err:#}"))?;
+        tracing::info!("import-chain: carrying {} tenderlink WAL records from the configured node", records.len());
+        *zebra_state::new_network::bft::CARRIED_TENDERLINK_WAL.lock().unwrap() = Some(records);
+        Ok(())
     }
 
     /// The state directory the import builds, given the configured one.
@@ -110,52 +119,83 @@ impl ImportChainCmd {
 }
 
 impl Runnable for ImportChainCmd {
-    #[allow(clippy::print_stderr)]
     fn run(&self) {
         // `override_config` has already pointed the state at the target.
         let config = APPLICATION.config();
         let target = config.state.cache_dir.clone();
         let seed = match crate::seed::path(&config) {
             Ok(path) => path,
-            Err(err) => { eprintln!("import-chain: {err:#}"); std::process::exit(2); }
+            Err(err) => super::exit_with_error(
+                2,
+                "chain.import_failed",
+                format_args!("import-chain: {err:#}"),
+            ),
         };
         let mut source_config = CONFIGURED_NODE.get().expect("override_config runs before run").clone();
         source_config.crosslink.seed_file = Some(seed.clone());
         if let Err(err) = crate::seed::path(&source_config) {
-            eprintln!("import-chain: {err:#}");
-            std::process::exit(2);
+            super::exit_with_error(
+                2,
+                "chain.import_failed",
+                format_args!("import-chain: {err:#}"),
+            );
         }
-        if !matches!(std::fs::symlink_metadata(&seed), Err(err) if err.kind() == std::io::ErrorKind::NotFound) {
-            eprintln!("import-chain: seed destination {} must be absent and accessible", seed.display());
-            std::process::exit(2);
+        if !matches!(std::fs::symlink_metadata(&seed), Err(err) if err.kind() == std::io::ErrorKind::NotFound)
+        {
+            super::exit_with_error(
+                2,
+                "chain.import_failed",
+                format_args!(
+                    "import-chain: seed destination {} must be absent and accessible",
+                    seed.display()
+                ),
+            );
         }
         let occupied =
             std::fs::read_dir(&target).map_or(false, |mut entries| entries.next().is_some());
         if occupied {
-            eprintln!(
-                "import-chain: {} is not empty. A chain prefix is imported into a new state; \
-                 delete it or choose another directory with --cache-dir. To keep the configured \
-                 node's identity, use --keep-identity rather than copying its secret.seed in.",
-                target.display(),
+            super::exit_with_error(
+                2,
+                "chain.import_failed",
+                format_args!(
+                    "import-chain: {} is not empty. A chain prefix is imported into a new state; \
+                     delete it or choose another directory with --cache-dir. To keep the configured \
+                     node's identity, use --keep-identity rather than copying its secret.seed in.",
+                    target.display(),
+                ),
             );
-            std::process::exit(2);
         }
+        // Read before anything else is copied, and before the node starts: tenderlink takes the
+        // last TFC it loads as its signing floor.
+        let import = match zebra_crosslink::chain_prefix::ChainImport::read(self.input.clone(), self.trusted, self.height, self.exit) {
+            Ok(import) => import,
+            Err(err) => {
+                super::exit_with_error(
+                    if self.exit { 1 } else { 2 },
+                    "chain.import_failed",
+                    format_args!("import-chain: {err}"),
+                );
+            }
+        };
         if self.keep_identity {
             if let Err(why) = self.keep_identity(&seed) {
-                eprintln!("import-chain: --keep-identity: {why}.");
-                std::process::exit(2);
+                super::exit_with_error(
+                    2,
+                    "chain.import_failed",
+                    format_args!("import-chain: --keep-identity: {why}."),
+                );
             }
             tracing::info!("import-chain: running as the configured node, with its secret.seed");
         }
         tracing::info!("import-chain: building a new state at {}", target.display());
-
-        *zebra_crosslink::chain_prefix::CHAIN_IMPORT.lock().unwrap() =
-            Some(zebra_crosslink::chain_prefix::ChainImport {
-                path: self.input.clone(),
-                trusted: self.trusted,
-                height: self.height,
-                exit: self.exit,
-            });
+        if let Some(last_tfc) = import.last_tfc {
+            tracing::info!(
+                "import-chain: up to BFT height {}, the last TFC the file loads, tenderlink signs nothing \
+                 at a height this node holds no WAL record of",
+                last_tfc.0,
+            );
+        }
+        zebra_crosslink::chain_prefix::schedule_import(import);
         StartCmd::default().run();
     }
 }

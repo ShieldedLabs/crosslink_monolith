@@ -38,7 +38,7 @@ pub struct ExportChainCmd {
 
 impl Runnable for ExportChainCmd {
     /// `export-chain` sub-command entrypoint.
-    #[allow(clippy::print_stdout, clippy::print_stderr)]
+    #[allow(clippy::print_stdout)]
     fn run(&self) {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
@@ -56,8 +56,11 @@ impl Runnable for ExportChainCmd {
                 export.bytes,
             ),
             Err(error) => {
-                eprintln!("export-chain failed: {error}");
-                std::process::exit(1);
+                super::exit_with_error(
+                    1,
+                    "chain.export_failed",
+                    format_args!("export-chain failed: {error}"),
+                );
             }
         }
     }
@@ -90,11 +93,32 @@ impl ExportChainCmd {
             zebra_state::init(state_config, network, max_checkpoint_height, 0).await;
 
         let prefix = read_state.chain_prefix(self.height.map(Height))?;
-        zebra_crosslink::chain_prefix::write_prefix_file(
+        let export = zebra_crosslink::chain_prefix::write_prefix_file(
             &network.crosslink_parameters(),
             &prefix,
             self.bft,
             &self.output,
-        )
+        )?;
+
+        // What a node importing the file meets: a TFC decided after round 0 is checked against its
+        // proposal signatures, or, written with its certificate only, admitted on that quorum.
+        let written = &prefix.decisions[..export.tfcs.min(prefix.decisions.len())];
+        let (signed, certificate_only) = written
+            .iter()
+            .filter(|decision| decision.fat_pointer.get_vote_template().round > 0)
+            .fold((0, 0), |(signed, bare), decision| {
+                if decision.proposal_sigs.is_empty() { (signed, bare + 1) } else { (signed + 1, bare) }
+            });
+        println!(
+            "TFCs decided after round 0: {signed} with their proposal signatures, \
+             {certificate_only} with their certificate only"
+        );
+        if certificate_only > 0 {
+            println!(
+                "note: import-chain admits a TFC that carries only its certificate on that quorum, \
+                 but a node rebuilt from the file cannot re-serve its proposal"
+            );
+        }
+        Ok(export)
     }
 }

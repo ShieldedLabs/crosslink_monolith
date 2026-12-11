@@ -119,6 +119,10 @@ pub struct StartCmd {
     #[clap(help = "tracing filters which override the zebrad.toml config")]
     filters: Vec<String>,
 
+    /// Maximum distinct endpoints in the BFT address cache (default: 4096, zero disables caching).
+    #[clap(long)]
+    max_bft_addresses: Option<usize>,
+
     /// Maximum inbound STP sessions (default: 64).
     #[clap(long)]
     max_stp_inbound_connections: Option<usize>,
@@ -707,7 +711,7 @@ impl StartCmd {
             let (bft_signing_key, bft_public_key) = wallet::bft::finalizer_key_from_seed(bft_key_seed.as_bytes());
             *wallet::TENDERLINK_PUBLIC_KEY.lock().unwrap() = bft_public_key;
             let finalizer_address = wallet::bft::FinalizerAddress::create(&bft_signing_key);
-            info!("finalizer address: {}", finalizer_address.encode());
+            info!(name: "finalizer.address", address = %finalizer_address.encode());
             *wallet::TENDERLINK_ADDRESS.lock().unwrap() = Some(finalizer_address);
             *wallet::TENDERLINK_SIGNING_KEY.lock().unwrap() = Some(bft_signing_key.clone());
             let public_address = config.crosslink.public_address.clone().unwrap_or_else(|| {
@@ -716,6 +720,7 @@ impl StartCmd {
             });
             info!("public IP: {}", public_address);
             let bft_launch = zebra_state::new_network::bft::BftLaunch {
+                max_bft_addresses: config.state.network_max_bft_addresses,
                 signing_key: bft_signing_key,
                 public_address,
                 peer_addresses: config.crosslink.bft_peers.clone(),
@@ -1294,7 +1299,6 @@ impl StartCmd {
 impl Runnable for StartCmd {
     /// Start the application.
     fn run(&self) {
-        info!("Starting zebrad");
         let rt = APPLICATION
             .state()
             .components_mut()
@@ -1319,6 +1323,9 @@ impl config::Override<ZebradConfig> for StartCmd {
             config.tracing.filter = Some(self.filters.join(","));
         }
 
+        if let Some(limit) = self.max_bft_addresses {
+            config.state.network_max_bft_addresses = limit;
+        }
         if let Some(limit) = self.max_stp_inbound_connections {
             config.state.network_max_stp_inbound_connections = limit;
         }
@@ -1559,6 +1566,8 @@ mod tests {
         use clap::Parser;
 
         let mut config = ZebradConfig::default();
+        assert_eq!(config.state.network_max_bft_addresses, 4096);
+        config.state.network_max_bft_addresses = 512;
         assert_eq!(config.state.network_max_stp_inbound_connections, 64);
         assert_eq!(config.state.network_max_stp_outbound_connections, 32);
         assert_eq!(config.state.network_stp_upload_pps, Some(10_000));
@@ -1573,12 +1582,14 @@ mod tests {
         assert_eq!(config.state.network_max_stp_outbound_connections, 32);
         assert_eq!(config.state.network_stp_upload_pps, Some(450));
         assert_eq!(config.state.network_stp_download_pps, Some(600));
+        assert_eq!(config.state.network_max_bft_addresses, 512);
 
         let cmd = StartCmd::try_parse_from([
-            "start", "--max-stp-inbound-connections", "48", "--max-stp-outbound-connections", "16",
+            "start", "--max-bft-addresses", "2048", "--max-stp-inbound-connections", "48", "--max-stp-outbound-connections", "16",
             "--stp-download-pps", "2000",
         ]).unwrap();
         let config = cmd.override_config(config).unwrap();
+        assert_eq!(config.state.network_max_bft_addresses, 2048);
         assert_eq!(config.state.network_max_stp_inbound_connections, 48);
         assert_eq!(config.state.network_max_stp_outbound_connections, 16);
         assert_eq!(config.state.network_stp_upload_pps, Some(450));

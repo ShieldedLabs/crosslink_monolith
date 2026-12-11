@@ -36,6 +36,13 @@ pub const BFT_CONFLICTING_CERTIFICATES: &str = "bft_conflicting_certificates";
 /// state lost, and there the record is what keeps this node to the lock it held.
 pub const TENDERLINK_WAL_HEIGHTS_KEPT: u32 = 64;
 
+/// Pruning never drops the WAL's newest record: `write_tenderlink_wal` deletes only rows more
+/// than [`TENDERLINK_WAL_HEIGHTS_KEPT`] heights below the one it writes, and tenderlink writes
+/// only at heights within that many of its newest. Relied on for double-signing safety, not
+/// only bookkeeping: tenderlink signs nothing up to the highest record's height where it holds
+/// none, and a node with any record starts tenderlink without holding it back while catching up.
+pub(crate) const ASSUME_WAL_KEEPS_ITS_NEWEST_RECORD: () = ();
+
 /// The type for reading this node's tenderlink WAL records.
 pub type TenderlinkWalByHeightCf<'cf> = TypedColumnFamily<'cf, BftHeight, TenderlinkWalRecord>;
 
@@ -59,6 +66,7 @@ pub struct StoredDecision {
     pub block: TFC,
     pub fat_pointer: FatPointerToTFC,
     pub proposal_sigs: Vec<TMSig>,
+    pub valid_round: Option<i64>,
 }
 
 impl ZebraDb {
@@ -128,6 +136,7 @@ impl ZebraDb {
     /// disk, past the drive's cache, before it returns: tenderlink sends what it signed only once
     /// it holds this.
     pub fn write_tenderlink_wal(&self, height: BftHeight, record: Vec<u8>) -> Result<(), rocksdb::Error> {
+        let () = ASSUME_WAL_KEEPS_ITS_NEWEST_RECORD;
         let keep_from = height.saturating_sub(TENDERLINK_WAL_HEIGHTS_KEPT);
         let cf = self.tenderlink_wal_by_height_cf();
         // Only when there is a row to drop: a range delete leaves a tombstone, and one per vote
@@ -158,10 +167,12 @@ impl ZebraDb {
                 break;
             }
             let Some(fat_pointer) = fat_pointers.get(&height) else { break; };
+            let ProposalSignatures(proposal_sigs, valid_round) = sigs.get(&height).cloned().unwrap_or_default();
             chain.push(StoredDecision {
                 block: block.0,
                 fat_pointer: fat_pointer.0.clone(),
-                proposal_sigs: sigs.get(&height).map(|s| s.0.clone()).unwrap_or_default(),
+                proposal_sigs,
+                valid_round,
             });
         }
         chain
@@ -173,8 +184,8 @@ impl ZebraDb {
     pub fn bft_decision(&self, height: BftHeight) -> Option<StoredDecision> {
         let block = self.tfc_by_height_cf().zs_get(&height)?;
         let fat_pointer = self.bft_fat_pointer_by_height_cf().zs_get(&height)?;
-        let proposal_sigs = self.bft_proposal_sigs_by_height_cf().zs_get(&height).map(|s| s.0).unwrap_or_default();
-        Some(StoredDecision { block: block.0, fat_pointer: fat_pointer.0, proposal_sigs })
+        let ProposalSignatures(proposal_sigs, valid_round) = self.bft_proposal_sigs_by_height_cf().zs_get(&height).unwrap_or_default();
+        Some(StoredDecision { block: block.0, fat_pointer: fat_pointer.0, proposal_sigs, valid_round })
     }
 
     /// Up to `count` decided heights from `from` on, ascending, stopping at the first gap like
@@ -203,12 +214,12 @@ impl ZebraDb {
                 break;
             }
             let (Some(block), Some(fat_pointer)) = (blocks.zs_get(&height), fat_pointers.zs_get(&height)) else { break };
-            let proposal_sigs = sigs.zs_get(&height).map(|s| s.0).unwrap_or_default();
+            let ProposalSignatures(proposal_sigs, valid_round) = sigs.zs_get(&height).unwrap_or_default();
             let mut size = ByteCount(proposal_sigs.len() * std::mem::size_of::<TMSig>());
             block.0.zcash_serialize(&mut size).expect("counting bytes cannot fail");
             fat_pointer.0.zcash_serialize(&mut size).expect("counting bytes cannot fail");
             bytes += size.0;
-            decisions.push(StoredDecision { block: block.0, fat_pointer: fat_pointer.0, proposal_sigs });
+            decisions.push(StoredDecision { block: block.0, fat_pointer: fat_pointer.0, proposal_sigs, valid_round });
         }
         decisions
     }
@@ -221,6 +232,7 @@ impl ZebraDb {
         block: &TFC,
         fat_pointer: &FatPointerToTFC,
         proposal_sigs: &[TMSig],
+        valid_round: i64,
     ) -> Result<(), rocksdb::Error> {
         let mut batch = DiskWriteBatch::new();
         // zs_insert writes into the batch and returns it; the batch is committed below.
@@ -232,7 +244,7 @@ impl ZebraDb {
             .zs_insert(&height, &StoredFatPointer(fat_pointer.clone()));
         let _ = self.bft_proposal_sigs_by_height_cf()
             .with_batch_for_writing(&mut batch)
-            .zs_insert(&height, &ProposalSignatures(proposal_sigs.to_vec()));
+            .zs_insert(&height, &ProposalSignatures(proposal_sigs.to_vec(), Some(valid_round)));
         self.db.write(batch)
     }
 

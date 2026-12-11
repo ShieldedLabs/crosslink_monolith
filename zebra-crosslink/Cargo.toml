@@ -23,6 +23,7 @@ members = [
         "zebra-utils",
         "zebra-crosslink",
         "zebra-debug-time",
+        "zebra-logging",
         "tower-batch-control",
         "tower-fallback",
 ]
@@ -48,6 +49,7 @@ zcash_protocol = { path = "../librustzcash/components/zcash_protocol" }
 
 tenderlink = { path = "../tenderlink" }
 zebra-debug-time = { path = "zebra-debug-time" }
+zebra-logging = { path = "zebra-logging", version = "0.1.0" }
 zebra-gui = { path = "../zebra-gui" }
 
 incrementalmerkletree = { version = "0.8.2", features = ["legacy-api"] }
@@ -254,6 +256,9 @@ debug = true
 debug = true
 
 [profile.dev.package.zebra-debug-time]
+debug = true
+
+[profile.dev.package.zebra-logging]
 debug = true
 
 [profile.dev.package.tower-batch-control]

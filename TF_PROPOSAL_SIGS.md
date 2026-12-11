@@ -1,8 +1,9 @@
 # Proposal: decided BFT blocks with their proposal signatures in the test format
 
 Status: implemented in ef17e7ea ("test_format: LOAD_POS carries the proposer's chunk
-signatures"), except that the database still does not store `valid_round` (below). Chain
-prefix exports use it; see `CHAIN_PREFIX.md`. Kept as the record of the requirements.
+signatures"). The database stores `valid_round` from format 32 (#469), which closed the gap
+below. Chain prefix exports use it; see `CHAIN_PREFIX.md`. Kept as the record of the
+requirements.
 
 ## The gap
 
@@ -27,7 +28,11 @@ Nothing else differs. Validation, storage, rosters, staking and `fin` never read
 `proposal_sigs`. That is why the chain prefix work does not block on this, but a replay
 meant to reproduce network behaviour ecologically needs it.
 
-## A related gap already in the database
+## A related gap already in the database (closed by format 32)
+
+Database format 32 stores `valid_round` beside `proposal_sigs`, and `decided_round_data` uses
+the stored round; peers that advertise it send it in `BFT_DECISIONS`. What follows describes
+format 31.
 
 The signed bytes of a proposal chunk include `valid_round` (`PacketProposalChunkHeader`).
 The database does not store it, and `decided_round_data` leaves

@@ -113,15 +113,11 @@ impl ScanProf {
                              ("transparent", &self.transparent_ns), ("orchard", &self.orchard_ns)] {
             let ns = g(slot);
             sum += ns;
-            println!("scanprof {name:>12}: {:10.1} ms  {:5.1}%  {:9.2} us/tx",
-                     ns as f64 / 1e6, 100.0 * ns as f64 / wall_ns.max(1) as f64, ns as f64 / 1e3 / txs as f64);
+            tracing::debug!(name: "wallet.scan_profile", stage = name, elapsed_ns = ns, wall_pct = 100.0 * ns as f64 / wall_ns.max(1) as f64, us_per_tx = ns as f64 / 1e3 / txs as f64);
         }
         let rest = wall_ns.saturating_sub(sum);
-        println!("scanprof  unaccounted: {:10.1} ms  {:5.1}%  {:9.2} us/tx",
-                 rest as f64 / 1e6, 100.0 * rest as f64 / wall_ns.max(1) as f64, rest as f64 / 1e3 / txs as f64);
-        println!("scanprof counts: blocks {} txs {} staking {} vouts {} trial_decrypts {} wall {:.1} ms",
-                 g(&self.blocks), g(&self.txs), g(&self.staking), g(&self.vouts), g(&self.trial_decrypts),
-                 wall_ns as f64 / 1e6);
+        tracing::debug!(name: "wallet.scan_profile", stage = "unaccounted", elapsed_ns = rest, wall_pct = 100.0 * rest as f64 / wall_ns.max(1) as f64, us_per_tx = rest as f64 / 1e3 / txs as f64);
+        tracing::debug!(name: "wallet.scan_counts", blocks = g(&self.blocks), transactions = g(&self.txs), staking = g(&self.staking), outputs = g(&self.vouts), trial_decrypts = g(&self.trial_decrypts), elapsed_ns = wall_ns);
     }
 }
 
@@ -195,7 +191,7 @@ pub fn scan_tx_staking(info: &mut ScanInfo, tx: &Transaction, txid: [u8; 32], co
     let Some((_target, amount_zats, _salt)) = staking_action.bond_terms() else { return false };
     let unique_pubkey = staking_action.unique_pubkey();
     if contains_my_t_spend {
-        println!("found staking action paid for by our transparent: {}", unique_pubkey);
+        tracing::debug!(name: "wallet.staking_payment", pool = "transparent", public_key = %unique_pubkey);
     }
     let mut is_my_staking_action = contains_my_t_spend;
 
@@ -215,7 +211,7 @@ pub fn scan_tx_staking(info: &mut ScanInfo, tx: &Transaction, txid: [u8; 32], co
                             action.cv_net(),
                             &action.encrypted_note().out_ciphertext
                         ) {
-                            println!("found staking action paid for by our orchard: {}", unique_pubkey);
+                            tracing::debug!(name: "wallet.staking_payment", pool = "orchard", public_key = %unique_pubkey);
                             return true;
                         }
                     }

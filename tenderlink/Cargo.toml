@@ -14,6 +14,7 @@ split-debuginfo = "unpacked"  # produce separate .pdb files
 lto = false
 
 [dependencies]
+zebra-logging = { path = "../zebra-crosslink/zebra-logging", version = "0.1.0" }
 shielded_transport_pigeon = "6.0"
 blake3 = "1.8.2"
 byteorder = "1.5.0"

@@ -55,4 +55,6 @@ height = 0
 hash = ""
 
 [tracing]
+# Count both local decisions and certificates fetched from the other node.
+filter = "info,zebra_state::new_network::bft=debug"
 use_color = false
