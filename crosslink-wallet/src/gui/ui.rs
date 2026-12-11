@@ -1700,6 +1700,8 @@ pub fn finalizer_ratio_bar(ui: &mut Context, data: &mut UiData, bft_status: &wal
     }) {
         let mut rem = 0; // TODO: online_rem & offline_rem (or show %mixed)
         let mut done_once = false; // need for the left pill rad
+        // Disconnected, or the visualizer feed off: nobody is known online, so nothing claims it.
+        let status_known = !recency_unknown(bft_status);
         let mut seen_voting_power = 0;
         for (i, finalizer) in finalizers.iter().enumerate() {
             seen_voting_power += finalizer.voting_power;
@@ -1721,6 +1723,8 @@ pub fn finalizer_ratio_bar(ui: &mut Context, data: &mut UiData, bft_status: &wal
             let final_decl = Decl {
                 colour: if is_real_finalizers {
                     colour_from_hash(&finalizer.pub_key.0, is_online)
+                } else if !status_known {
+                    (0, 0, 64, 0xff).rgba() // grey: neither online nor offline
                 } else {
                     // ALT: (0xff, 0xaf, 0x0e, 0xff)
                     [(160, 64, 128, 0xff), (5, 64, 32, 0xff)][i].rgba() // [online, offline]
@@ -1762,8 +1766,9 @@ pub fn finalizer_ratio_bar(ui: &mut Context, data: &mut UiData, bft_status: &wal
                     });
                 }
 
-                let icon = [ICON_ATTENTION_1, ICON_WIFI][is_online as usize];
-                let text_col = [WHITE.mul(0.5), WHITE][is_online as usize];
+                let shown_online = is_online && status_known;
+                let icon = [ICON_ATTENTION_1, ICON_WIFI][shown_online as usize];
+                let text_col = [WHITE.mul(0.5), WHITE][(shown_online || !status_known) as usize];
 
                 let text_decl = TextDecl { h: ui.scale(TEXT_BODY), /*font: Mono,*/ wrap: Wrap::None, colour: text_col, align: AlignX::Left, ..TextDecl };
                 let icon_decl = TextDecl { font: Icons, ..text_decl };
@@ -1772,7 +1777,7 @@ pub fn finalizer_ratio_bar(ui: &mut Context, data: &mut UiData, bft_status: &wal
                     ui.text(icon, icon_decl);
 
                     if ! is_real_finalizers {
-                        ui.text([" Offline ", " Online"][is_online as usize], text_decl);
+                        ui.text(if status_known { [" Offline ", " Online"][is_online as usize] } else { " Status N/A" }, text_decl);
                     }
                 }
 
@@ -3467,8 +3472,13 @@ pub fn ui_left_pane(ui: &mut Context,
                     (state.miner_txs.clone(), state.miner_local_txs, state.miner_local_txs_n)
                 }
             };
+            // A local (proposed) transaction the wallet's own list already holds, as a faucet
+            // receive does once the mempool shows it, is one transaction: list it once.
             for i in 0..local_n {
-                txs.push(locals[i]);
+                let unbuilt = locals[i].txid == zcash_protocol::TxId::from_bytes([0; 32]);
+                if unbuilt || !txs.iter().any(|tx| tx.txid == locals[i].txid) {
+                    txs.push(locals[i]);
+                }
             }
             txs.reverse();
             txs
