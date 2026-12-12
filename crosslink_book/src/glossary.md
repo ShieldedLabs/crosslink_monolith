@@ -1,0 +1,37 @@
+# Glossary
+
+Crosslink's terms, as the [ZIPs](./zips.md) use them. "Code" gives the name the
+reference implementation uses where it differs; it appears nowhere else in the book's prose.
+[Writing the ZIPs](./editing/zips.md#terms) says how this list is kept.
+
+| Term | Meaning | Defined in | Code |
+|---|---|---|---|
+| Activation stages ($h_0$, $h_1$, $h_2$) | The heights from which staking actions are valid ($h_0$), whose stake selects the first roster ($h_1$), and above which blocks may carry a fat pointer ($h_2$). | [Deployment § Activation stages](./zips/draft-shieldedlabs-crosslink-deployment.md#activation-stages) | `staking_height`, `roster_height`, `activation_height` |
+| BFT chain | The chain of trailing finality certificates that finalizers decide with Tenderlink. | [Trailing Finality § Overview](./zips/draft-shieldedlabs-crosslink-finality.md#overview) | |
+| BFT-final snapshot | The snapshot of the newest trailing finality certificate a node knows to be decided. | [Trailing Finality § Finality](./zips/draft-shieldedlabs-crosslink-finality.md#finality) | `bft_final_snapshot` |
+| BFT height | A trailing finality certificate's position in the BFT chain, counted from 0. | [Trailing Finality § Trailing finality certificates](./zips/draft-shieldedlabs-crosslink-finality.md#trailing-finality-certificates) | `BftHeight` |
+| Bond | An amount locked and delegated to one finalizer, adding to its voting power and earning staking rewards. Also "delegation bond". | [Staking § Delegation bonds](./zips/draft-shieldedlabs-crosslink-staking.md#delegation-bonds) | `DelegationBond` |
+| Bond key | The key whose signature authorizes staking actions on a bond. | [Keys § Bond keys](./zips/draft-shieldedlabs-crosslink-keys.md#bond-keys) | `BondKey` |
+| Bond state | Where a bond is in its life: active, unbonding, withdrawn or burned. | [Staking § Bond states](./zips/draft-shieldedlabs-crosslink-staking.md#bond-states) | `BondStatus` |
+| Confirmation depth ($\sigma$) | The number of proof-of-work headers a trailing finality certificate carries above its snapshot. | [Trailing Finality § Snapshots and confirmation depth](./zips/draft-shieldedlabs-crosslink-finality.md#snapshots-and-confirmation-depth) | `bc_confirmation_depth_sigma` |
+| Fat pointer | The field of a proof-of-work block header that names a trailing finality certificate and carries the finalizer signatures that decided it. | [Block Format § Fat pointer](./zips/draft-shieldedlabs-crosslink-block-format.md#fat-pointer) | `FatPointerToTFC` |
+| Finalizer | A participant that votes in Tenderlink, with voting power equal to the stake delegated to it. | [Staking § Finalizers](./zips/draft-shieldedlabs-crosslink-staking.md#finalizers) | validator, in Tenderlink |
+| Finalizer address | A finalizer's public key with its signature consenting to act as a finalizer; bonds are delegated to it. | [Keys § Finalizer keys and addresses](./zips/draft-shieldedlabs-crosslink-keys.md#finalizer-keys-and-addresses) | `FinalizerAddress` |
+| Finalizer commission | The share of staking rewards paid to roster finalizers rather than to bonds. | [Rewards § Finalizer commission](./zips/draft-shieldedlabs-crosslink-rewards.md#finalizer-commission) | `FINALIZER_COMMISSION_DIVISOR` |
+| Inclusion Depth rule | A proof-of-work block may name a trailing finality certificate only if it lies at least $\sigma + 1$ blocks above that certificate's snapshot. | [Trailing Finality § Validity of proof-of-work blocks](./zips/draft-shieldedlabs-crosslink-finality.md#validity-of-proof-of-work-blocks) | |
+| Last Final Snapshot rule | The snapshot of the certificate a proof-of-work block's fat pointer names is an ancestor of that block. | [Trailing Finality § Validity of proof-of-work blocks](./zips/draft-shieldedlabs-crosslink-finality.md#validity-of-proof-of-work-blocks) | |
+| Linearity rule | Each trailing finality certificate's snapshot is its parent certificate's snapshot or a descendant of it. | [Trailing Finality § Validity of trailing finality certificates](./zips/draft-shieldedlabs-crosslink-finality.md#validity-of-trailing-finality-certificates) | |
+| Local finality ($\mathsf{fin}$) | The block a node treats as final; it moves only forward, along the node's best chain. | [Fork Choice § Local finality](./zips/draft-shieldedlabs-crosslink-fork-choice.md#local-finality) | `fin` |
+| Lockbox | A finalizer's ledger balance of earned commission, which a staking action turns into a bond. | [Rewards § Finalizer lockboxes](./zips/draft-shieldedlabs-crosslink-rewards.md#finalizer-lockboxes) | bank |
+| Proposer | The finalizer chosen, weighted by stake, to propose the certificate for one round of Tenderlink. | [Tenderlink § Proposer selection](./zips/draft-shieldedlabs-crosslink-tenderlink.md#proposer-selection) | |
+| Roster | The finalizers whose votes count at a BFT height, with their stake: the largest by stake, up to a fixed number. | [Staking § Rosters](./zips/draft-shieldedlabs-crosslink-staking.md#rosters) | `VotingRoster`, `active_roster_max_n` |
+| Slash fork | A rule set users adopt that terminates named finalizers from a given height and burns the bonds delegated to them. | [Social Slashing § Slash forks](./zips/draft-shieldedlabs-crosslink-slashing.md#slash-forks) | `SlashForkConfig` |
+| Snapshot | The proof-of-work block a trailing finality certificate finalizes: the parent of the first header it carries. | [Trailing Finality § Snapshots and confirmation depth](./zips/draft-shieldedlabs-crosslink-finality.md#snapshots-and-confirmation-depth) | `snapshot_block_hash` |
+| Staking action | The part of a transaction that creates, unbonds, withdraws or retargets a bond, or turns lockbox balance into a bond. | [Staking § Staking actions](./zips/draft-shieldedlabs-crosslink-staking.md#staking-actions) | `StakingAction` |
+| Staking day | The window at the start of each staking period in which bonds can be created, unbonded and withdrawn. | [Staking § Staking days](./zips/draft-shieldedlabs-crosslink-staking.md#staking-days) | `STAKING_DAY_WINDOW` |
+| Staking period | The fixed number of blocks from one staking day to the next. | [Staking § Staking days](./zips/draft-shieldedlabs-crosslink-staking.md#staking-days) | `STAKING_PERIOD` |
+| STP | Shielded Transport Protocol: the encrypted transport over which Crosslink nodes and finalizers talk. | [Network Protocol § Transport](./zips/draft-shieldedlabs-crosslink-networking.md#transport) | `shielded_transport_pigeon` |
+| Tail Confirmation rule | The headers a trailing finality certificate carries are the $\sigma$-block tail of a valid proof-of-work chain. | [Trailing Finality § Validity of trailing finality certificates](./zips/draft-shieldedlabs-crosslink-finality.md#validity-of-trailing-finality-certificates) | |
+| Tenderlink | Crosslink's BFT protocol, derived from Tendermint. | [Tenderlink BFT Protocol](./zips/draft-shieldedlabs-crosslink-tenderlink.md) | `tenderlink` |
+| Trailing finality certificate (TFC) | A block of the BFT chain. Decided by the finalizers, it finalizes one snapshot. | [Trailing Finality § Trailing finality certificates](./zips/draft-shieldedlabs-crosslink-finality.md#trailing-finality-certificates) | `TFC`, `BftBlock` |
+| Vote namespace | Bytes appended to each vote before signing, so that a vote cast under one set of slash forks does not count under another. | [Tenderlink § Votes](./zips/draft-shieldedlabs-crosslink-tenderlink.md#votes) | `VoteNamespace` |

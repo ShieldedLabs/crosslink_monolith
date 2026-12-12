@@ -39,9 +39,10 @@ The scripts perform the required sequence:
 4. Push the extracted subtree history to `crosslink_book-upstream/code`.
 5. Push the resulting monolith history to `origin/main`.
 
-The subtree mirrors `code`: after a commit that changes `crosslink_book/` on
-`main`, run the sync, so neither copy drifts from the other. The two drifted
-apart from September to December 2026 while the script still synced `dev`.
+The subtree mirrors `code`. Push `main` with the sync script, never a bare
+`git push`, so that every push carries the book both ways and neither copy
+drifts from the other. The two drifted apart from September to December 2026
+while the script still synced `dev`.
 
 Subtree pushes intentionally do not use `--rejoin` or create rejoin checkpoint
 commits. A rejoin makes the extracted book commit a parent of a monolith
@@ -53,8 +54,8 @@ Do not replace this sequence with an ordinary topology-flattening rebase while
 subtree merge commits are local-only. If the monolith remote advances after a
 subtree operation, merge it with `git pull --no-rebase`.
 
-The synchronization scripts intentionally refuse tracked or staged changes
-outside `crosslink_book/`. Commit or stash those changes separately first.
+The synchronization scripts refuse staged changes outside `crosslink_book/`,
+and leave unstaged ones alone, so they run while others have work in progress.
 
 For individual operations, the canonical commands are:
 
@@ -62,6 +63,33 @@ For individual operations, the canonical commands are:
 bash subtree pull crosslink_book code
 bash subtree push crosslink_book code
 ```
+
+## ZIPs
+
+`crosslink_book/src/zips/` specifies the Crosslink protocol as drafts for the
+zcash/zips repository; `crosslink_book/src/zips.md` says which draft covers
+what. The protocol is whatever a second, independent implementation would have
+to match to agree with this one: consensus rules, block, transaction and
+message formats, parameters, fork choice, staking, rewards, the network
+protocol, and the RPC and light-client behaviour wallets rely on. Refactors,
+speed, storage, the GUI, tests and tooling are not the protocol.
+
+A commit that changes the protocol, on `main` or `dev`, fixes the ZIP text it
+makes false, in the same commit, as part of the work, without asking anyone
+whether to. Most changes need a few lines or none.
+
+- Leave `TODO` lines alone: each waits for a full write-up by the part's
+  designer. For a protocol part that no section covers, add only a heading and
+  a `TODO` line naming the code, in the right ZIP.
+- Replace what became false; don't append. State the protocol as it is: no
+  history, no "now" or "no longer", no contrast with an older design, no
+  denial of something nobody wrote. A rejected alternative goes under
+  Rationale, once.
+- Bring each paragraph you touch, and only those, into the form that
+  `crosslink_book/src/editing/zips.md` sets out; read it before your first ZIP
+  edit in a session.
+- Use the terms in `crosslink_book/src/glossary.md`. A term's code name
+  appears only in its entry there. A new term gets an entry.
 
 ## Commit titles
 
