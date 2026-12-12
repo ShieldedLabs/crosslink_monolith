@@ -20,7 +20,7 @@
   - [Rewards Distribution](./spec/rewards-distribution.md)
   - [Bond Actions and States](./spec/bond-actions-and-states.md)
   - [Zebra Crosslink: Design Overview 2026-09-14](crosslink-design-overview-20260914.md)
-- [ZIPs](./zips.md)
+- [ZIP Drafts (Work in Progress)](./zips.md)
   - [Trailing Finality](./zips/draft-shieldedlabs-crosslink-finality.md)
   - [Block Format](./zips/draft-shieldedlabs-crosslink-block-format.md)
   - [Fork Choice](./zips/draft-shieldedlabs-crosslink-fork-choice.md)

@@ -1,3 +1,8 @@
+<div class="draft-bar"><strong><span class="yellow">Unofficial draft.</span> <span class="red">WORK IN PROGRESS.</span> <span class="yellow">Not a proposal.</span></strong></div>
+<div class="draft-notice">
+<p>This page is written and rewritten automatically, largely by AI coding agents, as Crosslink develops. It changes often and may be incomplete, out of date or wrong. It has not been submitted to the Zcash ZIP process or reviewed by the ZIP Editors, and it is not an official statement or commitment by Shielded Labs. Do not rely on it.</p>
+</div>
+
     ZIP: Unassigned
     Title: Crosslink: Tenderlink BFT Protocol
     Owners: Shielded Labs

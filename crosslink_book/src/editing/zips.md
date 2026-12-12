@@ -17,10 +17,12 @@ it does not yet do as specified.
 
 Each file is named as its draft would be in zcash/zips, `draft-shieldedlabs-crosslink-<part>.md`,
 and follows [ZIP 0](https://zips.z.cash/zip-0000) and that repository's
-[Markdown template](https://github.com/zcash/zips/blob/main/zips/zip-template.md), so that it
-can be copied there unchanged.
+[Markdown template](https://github.com/zcash/zips/blob/main/zips/zip-template.md), so that a
+copy for zcash/zips needs only the two edits noted below.
 
-- The preamble opens the file, indented four spaces: `ZIP: Unassigned`, `Title`, `Owners`,
+- The file opens with the notice that it is an unofficial, automatically maintained draft.
+  Keep it word for word, and give a new ZIP the same one. A copy for zcash/zips drops it.
+- The preamble follows, indented four spaces: `ZIP: Unassigned`, `Title`, `Owners`,
   `Status: Draft`, `Category`, `Created`, `License: MIT`, then `Discussions-To` and
   `Pull-Request` once they exist.
 - The top-level sections are `#` headings in this order: Terminology, Abstract, Motivation,

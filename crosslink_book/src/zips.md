@@ -1,4 +1,9 @@
-# ZIPs
+# ZIP Drafts (Work in Progress)
+
+<div class="draft-bar"><strong><span class="yellow">Unofficial drafts.</span> <span class="red">WORK IN PROGRESS.</span> <span class="yellow">Not proposals.</span></strong></div>
+<div class="draft-notice">
+<p>These pages are written and rewritten automatically, largely by AI coding agents, as Crosslink develops. They change often, many sections are still empty, and what is written may be incomplete, out of date or wrong. None of them has been submitted to the Zcash ZIP process or reviewed by the ZIP Editors, and none is an official statement or commitment by Shielded Labs. Do not rely on them.</p>
+</div>
 
 These drafts specify Crosslink, one part of the protocol each, in the form of the
 [zcash/zips](https://github.com/zcash/zips) repository. [Writing the ZIPs](./editing/zips.md)
