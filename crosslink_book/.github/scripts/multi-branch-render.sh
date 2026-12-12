@@ -6,7 +6,12 @@ SCRIPT_NAME="$(basename "$0")"
 PAGES_BRANCH='gh-pages'
 PAGES_DIR='docs'
 PAGES_INDEX="${PAGES_DIR}/index.html"
-PAGES_BRANCHES="${PAGES_DIR}/branches"
+PAGES_BRANCHES_NAME='branches'
+PAGES_BRANCHES="${PAGES_DIR}/${PAGES_BRANCHES_NAME}"
+PAGES_BRANCHES_INDEX="${PAGES_BRANCHES}/index.html"
+
+# The rendering of this branch is also published at the site root:
+ROOT_BRANCH='main'
 
 RENDERED_DIR="rendered"
 
@@ -21,14 +26,14 @@ function main
   switch-to-pages-branch "$to_render"
   commit-spliced-merge "$to_render"
   render-latest-branch "$to_render"
-  generate-index > "$PAGES_INDEX"
+  generate-branches-index > "$PAGES_BRANCHES_INDEX"
 
   git add "$PAGES_DIR"
   if git diff --cached --quiet
   then
     echo "The rendered output is unchanged; no render commit is needed."
   else
-    git commit -m "Update multi-branch index with \"$to_render\" rendering."
+    git commit -m "Update multi-branch renderings with \"$to_render\" rendering."
   fi
   git-show-tip
 
@@ -168,19 +173,52 @@ function render-latest-branch
 
   local render_path="$PAGES_BRANCHES/$to_render"
 
+  [[ "$render_path" != "$PAGES_BRANCHES_INDEX" ]] \
+    || usage-error "branch \"$to_render\" collides with the branches index \"$PAGES_BRANCHES_INDEX\""
+
+  if [[ "$to_render" == "$ROOT_BRANCH" ]]
+  then
+    publish-root-rendering
+  fi
+
   rmdir-recursive-if-there "$render_path"
   mkdir -p "$(dirname "$render_path")"
   mv "$RENDERED_DIR" "$render_path"
 }
 
-function generate-index
+function publish-root-rendering
+{
+  # The root rendering shares "$PAGES_DIR" with "$PAGES_BRANCHES", so it must not contain that path:
+  if [[ -e "$RENDERED_DIR/$PAGES_BRANCHES_NAME" || -L "$RENDERED_DIR/$PAGES_BRANCHES_NAME" ]]
+  then
+    echo "error: the \"$ROOT_BRANCH\" rendering contains \"$PAGES_BRANCHES_NAME\", which collides with \"$PAGES_BRANCHES\"" >&2
+    exit 1
+  fi
+
+  echo "Publishing the \"$ROOT_BRANCH\" rendering at the \"$PAGES_DIR\" root..."
+
+  # Replace everything in "$PAGES_DIR" except "$PAGES_BRANCHES":
+  find "$PAGES_DIR" \
+    -mindepth 1 \
+    -maxdepth 1 \
+    ! -name "$PAGES_BRANCHES_NAME" \
+    -exec rm -r {} +
+
+  cp -a "$RENDERED_DIR/." "$PAGES_DIR/"
+}
+
+function generate-branches-index
 {
   sed 's/^    //' <<__EOF
+    <!DOCTYPE html>
     <html>
       <head>
-        <title>multi-branch renders</title>
+        <meta charset="utf-8">
+        <title>branch renderings</title>
       </head>
       <body>
+        <h1>branch renderings</h1>
+        <p>The <a href="../index.html">site root</a> shows the <code>${ROOT_BRANCH}</code> rendering.</p>
         <ul>
 __EOF
 
@@ -192,7 +230,7 @@ __EOF
     local encoded_branch
     escaped_branch="$(html-escape "$b")"
     encoded_branch="$(url-encode-path "$b")"
-    echo "      <li><a href=\"./branches/${encoded_branch}/index.html\">${escaped_branch}</a></li>"
+    echo "      <li><a href=\"./${encoded_branch}/index.html\">${escaped_branch}</a></li>"
   done < <(
     find "$PAGES_BRANCHES" \
       -mindepth 2 \
