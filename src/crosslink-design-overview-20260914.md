@@ -71,7 +71,7 @@ Most specific choices below are downstream of one of those five goals.
 
 ## 2. THE ONE-PARAGRAPH VERSION
 
-There are two chains. The PoW chain gets a new field, the "fat pointer", that names a BFT certificate by hash and carries signatures attesting to it. The BFT chain is a sequence of certificates, each of which finalizes one PoW block and carries a few PoW headers above it as evidence of work. Each chain therefore points at the other. Nodes follow the "sticky choice" rule: most-work still picks the best chain, but once a finalized block is on your best chain you never reorg past it, so finality is a ratchet rather than an override. BFT participants are "finalizers"; anyone can delegate stake to them by creating anonymous, fixed-denomination bonds from shielded funds. Rewards are paid uniformly and only while the system is working; there is no in-protocol slashing. Instead, slashing is a user-coordinated hard fork that burns all stake delegated to a named finalizer and jails it. All ledger state lives on the PoW chain, and every economic effect is computed from what the PoW chain can see through the fat pointer.
+There are two chains. The PoW chain gets a new field, the "fat pointer", that names a BFT certificate by hash and carries signatures attesting to it. The BFT chain is a sequence of certificates, each of which finalizes one PoW block and carries a few PoW headers above it as evidence of work. Each chain therefore points at the other. Nodes follow the "sticky choice" rule: most-work still picks the best chain, but once a finalized block is on your best chain you never reorg past it, so finality is a ratchet rather than an override. BFT participants are "finalizers"; anyone can delegate stake to them by creating anonymous, fixed-denomination bonds from shielded funds. Rewards are paid on every block; there is no in-protocol slashing. Instead, slashing is a user-coordinated hard fork that burns all stake delegated to a named finalizer and jails it. All ledger state lives on the PoW chain, and every economic effect is computed from what the PoW chain can see through the fat pointer.
 
 <details>
 <summary><strong>Rationale</strong>: why there is no in-protocol slashing</summary>
@@ -216,7 +216,7 @@ This rolling window is how the construction already works; it does not depend on
 <details>
 <summary><strong>Implementation detail</strong>: deviations from the <em>TFL Book</em>'s honest proposer</summary>
 
-- Our proposer clamps the snapshot to at most 40 blocks above the previous final snapshot. When the clamp binds, the proposal is a window ending below the tip. That still satisfies Tail Confirmation. The clamp is a heuristic, not part of Crosslink 2.
+- Our proposer clamps the snapshot to at most 40 blocks above the previous final snapshot. When the clamp binds, the proposal is a window ending below the tip. That still satisfies Tail Confirmation. The clamp is a proposer heuristic, not part of Crosslink 2 and not a validity rule.
 - Where the honest proposer would repeat its parent's headers, ours makes no proposal. It declines when the tail would break Linearity, when the candidate would not improve on the last final snapshot, and when a PoW reorg lands between reading the tip and reading the tail. How often a proposer should repeat instead is not yet decided. Both are proposer behavior, not validity rules: a validator cannot tell whether the headers were the proposer's best-chain tail.
 
 </details>
@@ -352,22 +352,26 @@ This section records how, since the safety argument otherwise lives only in code
 
 ### Heights
 
-`h1` (`BOOTSTRAP_ROSTER_HEIGHT`): The PoW block whose staking state supplies the roster that votes on BFT height 0.
+`h0` (`BOOTSTRAP_STAKING_HEIGHT`): The first PoW block that may carry a staking action, and the start of the first enabled staking day. Any staking action in a block below `h0` is invalid. `h0` must be a multiple of `STAKING_PERIOD`, so that it opens a staking day on the calendar (which is anchored at genesis).
 
-`h2` (`BOOTSTRAP_ACTIVATION_HEIGHT`): The PoW height at which a node walks back, finalizes `h1`, and starts BFT. Every PoW block at or below `h2` must carry a nil fat pointer; the first non-nil pointer can appear only above `h2`.
+`h1` (`BOOTSTRAP_ROSTER_HEIGHT`): The first PoW block after the staking window beginning at `3 * STAKING_PERIOD` has closed. Its staking state supplies the roster that votes on BFT height 0, so every bond from that complete window counts.
 
-`h2` - `h1` > `MAX_BLOCK_REORG_HEIGHT`.
+`h2` (`BOOTSTRAP_ACTIVATION_HEIGHT`): The PoW height halfway through the period beginning at `3 * STAKING_PERIOD`. At this height a node walks back, finalizes `h1`, and starts BFT. Every PoW block at or below `h2` must carry a nil fat pointer; the first non-nil pointer can appear only above `h2`.
+
+`h0` <= `h1`, and `h2` - `h1` > `MAX_BLOCK_REORG_HEIGHT`.
 
 At activation every block in [0, `h1`] becomes de facto finalized.
 
 <details>
 <summary><strong>Implementation detail</strong>: heights as implemented</summary>
 
-`BOOTSTRAP_ROSTER_HEIGHT = STAKING_PERIOD / 2` (call it `h1`)
+`BOOTSTRAP_STAKING_HEIGHT = 2 * STAKING_PERIOD` (call it `h0`)
 
-`BOOTSTRAP_ACTIVATION_HEIGHT = h1 + 200` (call it `h2`)
+`BOOTSTRAP_ROSTER_HEIGHT = 3 * STAKING_PERIOD + STAKING_DAY_WINDOW` (call it `h1`)
 
-There is a compile-time assertion that `h2` - `h1` > `MAX_BLOCK_REORG_HEIGHT`.
+`BOOTSTRAP_ACTIVATION_HEIGHT = 7 * STAKING_PERIOD / 2` (call it `h2`)
+
+There is a compile-time assertion that `h0` is a multiple of the period, `h0 <= h1`, and `h2` - `h1` > `MAX_BLOCK_REORG_HEIGHT`.
 
 </details>
 
@@ -383,7 +387,7 @@ This is the bootstrap instance of the general rule in section 16: the roster is 
 <details>
 <summary><strong>Other details</strong>: relation to the three-height plan in the notes, and BFT genesis</summary>
 
-The rewards notes describe three heights: `H1` (staking transactions activate), `H2` (roster is determined), `H3` (first block that may point at a certificate), with `H2` and `H3` fixed in one governance decision and `H2` perhaps `H3` minus 100,000. The code's `h1` corresponds to the notes' `H2` and the code's `h2` to the notes' `H3`; the notes' `H1` (activation of staking actions) is not a separate constant in the code as described. [TBC: reconcile naming, and confirm whether the 200-block gap is a development value versus the ~100,000 suggested for mainnet.]
+The rewards notes describe three heights: `H1` (staking transactions activate), `H2` (roster is determined), `H3` (first block that may point at a certificate), with `H2` and `H3` fixed in one governance decision and `H2` perhaps `H3` minus 100,000. The code's `h0`, `h1`, `h2` are the notes' `H1`, `H2`, `H3`. [TBC: confirm whether the half-day gap between `h1` and `h2` is a development value versus the ~100,000 blocks suggested for mainnet.]
 
 Whether BFT genesis should point at the PoW genesis or at `h1` remains open.
 
@@ -616,7 +620,7 @@ A possible built-in feature: since finalizers already have keys, they could sign
 
 ### Uniformity, and no automatic slashing
 
-There is no automatic slashing, and all active finalizers are paid uniformly at the same time. Punishment is a social process (section 16).
+There is no automatic slashing, and all active finalizers are paid together on every block, by stake. Punishment is a social process (section 16).
 
 <details>
 <summary><strong>Rationale</strong>: why uniform, and why no automatic slashing</summary>
@@ -670,7 +674,7 @@ Slashing depends on this.
 
 ### Withdrawing: unbond, then withdraw
 
-Two actions on two different staking days (section 13), so minimum exit is two weeks.
+Two actions on two different staking days (section 13), so exiting spans successive staking periods.
 
 1. Unbond. Value depends on which block it lands in; once landed, the bond has a fixed numeric value.
 2. Withdraw. The transaction must state that value explicitly and match the chain exactly, or it is invalid.
@@ -686,15 +690,15 @@ Two reasons. Accounting clarity: before funds re-enter ordinary Zcash transactio
 
 ## 13. STAKING DAYS
 
-One day per week is a staking day. Bond creation, unbond and withdraw are quantized to staking days.
+One 24-hour window every three days is a staking day. Bond creation, unbond and withdraw are quantized to staking days.
 
 The slash window (section 16) is also measured in staking days.
 
 <details>
 <summary><strong>Rationale</strong>: why staking days</summary>
 
-- Privacy: batching activity into one day per week removes timing information that could link actions to users.
-- Security: unbond and withdraw on successive staking days gives the two-week minimum exit.
+- Privacy: batching activity into one window every three days removes timing information that could link actions to users.
+- Security: unbond and withdraw must land on successive staking days.
 
 </details>
 
@@ -703,9 +707,9 @@ The slash window (section 16) is also measured in staking days.
 ## 14. REWARDS
 
 <details>
-<summary><strong>Rationale</strong>: design stance — smooth enforcement</summary>
+<summary><strong>Rationale</strong>: design stance</summary>
 
-The economic design leans on withheld income rather than destroyed funds. Uniform, conditional payouts make staking feel like mining: put money in, earn while the system works, and if the system is attacked or stalls you lose income, not principal. Missed income is a far smoother enforcement mechanism than burning, and it means stakers are rewarded or not for the mechanism as a whole working — never for particular finalizer or miner behaviour. Destruction of funds is reserved for the case where users identify a staker as having aided or been totally negligent in an attack, via a slash fork (Part V).
+Every PoW block pays the staking reward, so staking feels like mining: put money in and earn. Stakers are rewarded for the mechanism as a whole — never for particular finalizer or miner behaviour. Destruction of funds is reserved for the case where users identify a staker as having aided or been totally negligent in an attack, via a slash fork (Part V).
 
 </details>
 
@@ -713,39 +717,15 @@ The economic design leans on withheld income rather than destroyed funds. Unifor
 
 Of post-dev-fund issuance (ignoring the initial 20% deduction):
 
-- 48% — miner subsidy
-- 48% — staking rewards (finalizers and stakers)
-- 4% — miner bounty for including a new finality
+- 50% — miner subsidy
+- 50% — staking rewards (finalizers and stakers)
 
-Within the 48% staking share, the split is 90/10:
+Within the 50% staking share, the split is 90/10:
 
 - 90% — to bonds, pro rata by size against total stake
-- 10% — to active finalizers, uniformly
+- 10% — to active finalizers, pro rata by their stake
 
 The 90% includes finalizers staking to themselves. Rewards come from a fixed pool; there is no guaranteed percentage yield.
-
-### Proposed issuance rule
-
-IF a PoW block points at a new certificate, AND that certificate finalizes a PoW block close to the tip, THEN stakers and finalizers receive the 48% staking reward and the miner receives the 4% bounty; OTHERWISE the 52% is NSM-burned.
-
-"Close to the tip" is measured entirely on the PoW chain: this block points to a certificate, which points to a PoW block; the delta between those two PoW heights is the distance.
-
-<details>
-<summary><strong>Rationale</strong>: the purposes this one rule serves</summary>
-
-- First-inclusion miner bounty: miners are paid to advance finality monotonically rather than reuse a stale pointer (audit item R2).
-- Anti-jackpot: rewards cannot accumulate while finality is stalled (R4). Because the reward is single-shot per block, nothing is ever accrued or recalculated; accumulated values need not be stored anywhere. Bounty sniping is not an issue in steady state and at most a flaky-finalizer concern.
-- Certificate aging by another route: instead of expiring old certificates, catch-up is incentivized by withholding rewards from finalizations far behind the tip (R6). During catch-up the current heuristic is roughly 40 blocks per certificate; finalizers are incentivized to coordinate quickly on a known shared prefix rather than skip ahead to unshared tips, because otherwise they earn nothing. This is an incentive, not a consensus constraint.
-- Slash forks suspend payouts for their duration, since the pointer stops advancing. This does not disincentivize spring-cleaning forks: their BFT activation is `u32::MAX`, so they are a single point of cremation rather than a stall.
-
-</details>
-
-<details>
-<summary><strong>Other details</strong>: FlyClient aside</summary>
-
-FlyClient-style proofs might help finalizers establish a shared prefix fast.
-
-</details>
 
 ### Bonds always earn
 
@@ -770,9 +750,7 @@ Open: is delegating to a non-active finalizer a "vote of no confidence" in the a
 The 10% goes into a per-finalizer lockbox balance on the ledger. A staking action turns lockbox balance into a bond. The lockbox itself also behaves as a virtual bond delegated to its finalizer, so it accrues from both sources: from the 90% like any bond (per total), and from the 10% (per total, or per active-roster member on each new block — open). Ordinary bonds accrue only from the 90%.
 
 <details>
-<summary><strong>Implementation detail</strong>: burns and acceleration for lockboxes</summary>
-
-Burns are an extra complication: normal burns come from transactions, whereas these would be implicit or a new data member, and different burn designs have different complexity costs.
+<summary><strong>Implementation detail</strong>: acceleration for lockboxes</summary>
 
 Because the active roster is bounded, lockboxes should not need the acceleration structure of section 15, though computing "active" as well as "total" stake is a small addition that is needed for Tenderlink anyway.
 
@@ -796,7 +774,7 @@ Integer zatoshis divided by an arbitrary total stake guarantee some rounding err
 <details>
 <summary><strong>Implementation detail</strong>: defer everything</summary>
 
-Bond creation is cheap; ongoing work is per-finalizer and global; an individual bond's value is computed only on query or at unbond. Single-shot rewards (section 14) help here: nothing accumulates.
+Bond creation is cheap; ongoing work is per-finalizer and global; an individual bond's value is computed only on query or at unbond.
 
 </details>
 
@@ -940,17 +918,15 @@ No stall, but the stake-weighted share actually voting drifts down toward two th
 
 - Timeout/abandonment rule for "not yet determinable" (section 5).
 - Whether BFT genesis points at PoW genesis or `h1` (section 8).
-- Reconcile the notes' `H1`/`H2`/`H3` with the code's `h1`/`h2`, and the 200-block gap versus ~100,000 (section 8).
+- Confirm the one-period bootstrap gaps versus ~100,000 for mainnet (section 8).
 - How the active roster is selected (section 11).
 - Other anti-tail-thrashing mechanisms (section 1).
-- Precise definition of "close to the tip" (section 14).
 - 10% denominator: active-roster stake or total (section 14).
 - Lockbox accrual from the 10%: per total or per active (section 14).
-- Burn representation for withheld rewards (section 14).
-- Acceleration structure design once payouts are fixed (section 15).
+- Acceleration structure design (section 15).
 - Non-liveness misbehaviour slashing should cover (section 16).
 - Certificates produced between slash-config creation and application (section 16).
-- Why the parameters are what they are: `σ` = 3, 48/48/4, 90/10, weekly cadence, two-staking-day window, power-of-ten sizes.
+- Why the parameters are what they are: `σ` = 4, 50/50, 90/10, weekly cadence, two-staking-day window, power-of-ten sizes.
 
 ### Networking
 

@@ -8,7 +8,8 @@ It keeps three layers apart:
 
 - **Book**: Crosslink 2 as the pinned TFL Book specifies it (§1).
 - **Zebra Crosslink**: the behavior this tree implements. It is the Book's construction without
-  Stalled Mode, with sticky fork choice, persisted `fin`, and every remaining CL2 validity rule.
+  Stalled Mode, with sticky fork choice, persisted `fin`, and every remaining CL2 validity rule,
+  Linearity made strict (§3.4).
   Statements in this layer are requirements, including where the code does not meet them yet.
 - **Current tree**: the code at this revision of the repository. Statements in this layer
   describe code that the implementation changes, and are not requirements.
@@ -25,12 +26,8 @@ It keeps three layers apart:
 | §6 Divergences | current tree, measured against Zebra Crosslink |
 | §7 Names and consumer contracts | Zebra Crosslink |
 | §8 Implementation status and pitfalls | current-tree facts that constrain the implementation |
-| §9 Open decisions | outside this document's implementation work |
 
-Where a section mixes layers, a paragraph opens with its layer in bold. The ordered
-implementation work, and the questions that still need a design pass, are in
-[`IMPLEMENTATION.md`](../../IMPLEMENTATION.md).
-
+Where a section mixes layers, a paragraph opens with its layer in bold.
 A companion visual explanation is in
 [`FINALITY_DIAGRAM.html`](../../FINALITY_DIAGRAM.html).
 
@@ -118,9 +115,8 @@ advances, so the two quantities coincide (§5.2).
 as its own block hash, and the database's finalized tip, which is the higher of `fin` and the
 block Zebra commits at reorg depth. The finalized tip equals `fin` while finality lags the
 best tip by less than about `MAX_BLOCK_REORG_HEIGHT` blocks. Past that lag the depth commit
-runs ahead of `fin`, and if it comes to lie on a branch that excludes `bft_final_snapshot`, the
-node opens a second chain state of the same shape for the BFT branch (§4.3, §7.1). `fin` is one
-quantity across both: every branch the node records contains it.
+runs ahead of `fin`. If it comes to lie on a branch that excludes `bft_final_snapshot`, the node
+can no longer follow `Π_bft` and drops BFT (§4.3).
 
 A fourth quantity is objective rather than node-local:
 
@@ -312,13 +308,22 @@ The separately stated
 add:
 
 - **Linearity:** `snapshot(parent(B)) ⪯bc snapshot(B)`.
-- **Tail Confirmation:** `B.headers_bc` form the `σ`-block tail of a bc-valid chain.
+- **Tail Confirmation:** `B.headers_bc` form a `σ`-header proof-of-work tail on `snapshot(B)`.
 
-**Zebra Crosslink** enforces all five rules above, and so does the **current tree** (§6.2).
+**Zebra Crosslink** enforces all five rules above, with Linearity in a strict form:
 
-Tail Confirmation is objective: `σ` consecutive headers ending at a bc-valid block are the tail
-of the chain that ends at that block, whatever the validator's own best chain. The Book
-separately defines what an honest proposer puts in that field.
+- **Strict Linearity:** `snapshot(parent(B)) ≺bc snapshot(B)`, unless `parent(B)` is the
+  genesis bft-block. A bft-block cannot repeat its parent's snapshot. The exemption keeps the
+  first bft-block valid when its snapshot is the bc genesis block, which the Book defines as the
+  genesis bft-block's snapshot.
+
+The **current tree** enforces the other four rules and the Book's non-strict Linearity (§6.2).
+
+Tail Confirmation is objective: `σ` consecutive headers, each with valid proof of work, whose
+deepest extends a block the validator holds, whatever the validator's own best chain. Only the
+snapshot has to be held; the blocks behind the headers are never required, because a tail is the
+proposer's `bc_best` at proposal time and bc may orphan it afterwards, after which no node can
+serve it. The Book separately defines what an honest proposer puts in that field.
 
 **Honest proposal.** An
 [honest proposer](https://github.com/daira/tfl-book/blob/fe6e1d6f403f62da46c64e8f5a7db3cb188ffae2/src/design/crosslink/construction.md#L625-L633)
@@ -338,16 +343,35 @@ carried tail was the proposer's best chain. An
 [honest validator](https://github.com/daira/tfl-book/blob/fe6e1d6f403f62da46c64e8f5a7db3cb188ffae2/src/design/crosslink/construction.md#L639-L643)
 first downloads the bc-blocks for `P.headers_bc` and checks their bc-block validity.
 
-**Zebra Crosslink.** A proposer clamps its candidate height to at most 40 blocks above the
+**Zebra Crosslink: no repeated snapshots.** Zebra Crosslink departs from the Book's honest
+proposal here
+([#235](https://github.com/ShieldedLabs/crosslink_monolith/issues/235)). A proposer
+proposes only when the `σ`-block tail of its `bc_best` satisfies Strict Linearity against `P`'s
+parent. Otherwise it makes no proposal, and starts no proposal timeouts, until a new bc-block
+makes a proposal possible. It never repeats its parent's `headers_bc`, and Strict Linearity
+makes a proposal that does invalid.
+
+The Book allows the repeat because the underlying BFT protocol might need a minimum proposal
+rate. Tendermint does not: its nodes can all wait while none of them holds a valid proposal.
+`Π_bc` is proof of work and does not stop, so the wait ends with the next bc-block on a chain
+that contains the parent's snapshot. Repeating would not end it sooner: a repeated snapshot
+finalizes nothing new, so the Book's rule makes no finality progress in any case where Zebra
+Crosslink waits (see Linearity and bc reorganizations below). Strict Linearity also rate-limits
+`Π_bft`: it decides at most one bft-block per new bc-block snapshot, and anything a bft-block
+carries, such as `do_not_include_until_bc_height`, waits for the bc chain to advance.
+
+**Zebra Crosslink: candidate clamp.** A proposer clamps its candidate height to at most 40 blocks above the
 previous final snapshot. When the clamp binds, `P.headers_bc` is a window of `bc_best` ending
 below its tip rather than its tail, which breaks honest proposal. The clamp is a design
-heuristic, not part of the Crosslink 2 specification. The window still satisfies Tail
+heuristic, not part of the Crosslink 2 specification and not a validity rule: no validator
+checks it, so a proposal that advances further is still valid. The window still satisfies Tail
 Confirmation.
 
 **Linearity and bc reorganizations.** Let `B` be the newest final bft-block. Linearity requires
 every later final snapshot to extend `snapshot(B)`. When a node's `bc_best` reorganizes onto a
-branch that forks below `snapshot(B)`, the tail of that branch fails Linearity, so honest
-proposers repeat `B.headers_bc`. Last Final Snapshot admits a block `H` on that branch only if
+branch that forks below `snapshot(B)`, the tail of that branch fails Linearity, so under the
+Book's honest proposal proposers repeat `B.headers_bc`, and in Zebra Crosslink they make no
+proposal. Last Final Snapshot admits a block `H` on that branch only if
 `snapshot(LF(H))` lies on the branch, so `H` cannot cite `B` or any later final bft-block, and
 `candidate(H)` stays at or below the fork point. Finality for nodes on that branch resumes when
 a chain containing `snapshot(B)` becomes their best chain again. Under honest proposal at every
@@ -565,7 +589,7 @@ The Book makes three statements that bear on a change of this kind:
 #### Properties
 
 These follow from the definitions of `candidate` and `fin` (§3.1, §3.2) and the switch
-condition, and hold in Zebra Crosslink. The current tree does not compute `fin` (§6.1).
+condition, and hold in Zebra Crosslink.
 
 - `fin ⪯ bc_best` holds on the node at all times. The raw-CL2 state in which `fin` stays fixed
   on a branch that `bc_best` no longer contains (§4.1) does not arise.
@@ -622,9 +646,9 @@ describe it. Statements under *Without Linearity* show what the rule prevents.
   - *With Linearity:* later final snapshots stay on A's branch, so B-side `fin` never passes the
     fork point and B-side nodes can always still switch to A. Under raw fork choice, if B is
     heavier, finality stays stalled until B's branch is abandoned. A partition lasting more than
-    `MAX_BLOCK_REORG_HEIGHT` blocks puts the fork point below the B-side depth commit, which is
-    the case the second finalized state of the implementation below exists to serve: the B-side
-    node records both branches and switches without an operator.
+    `MAX_BLOCK_REORG_HEIGHT` blocks puts the fork point below the B-side depth commit. The B-side
+    node then cannot switch: it drops BFT and stays on B's branch until its operator resyncs it
+    (implementation below).
   - *Without Linearity:* if `Π_bft` later finalizes a snapshot on B's branch, B-side nodes
     advance `fin` past the fork point on B. From then on neither side switches, whatever the
     work, and neither records a hazard, because each side's candidate from the other branch is
@@ -637,7 +661,14 @@ describe it. Statements under *Without Linearity* show what the rule prevents.
   the heavier branch first keeps `fin` at or below the fork and does not switch to the lighter
   branch until it has more work. Under raw fork choice both nodes end on the heavier branch.
   - *With Linearity:* the premise persists: no later final snapshot can move onto the heavier
-    branch past the fork point.
+    branch past the fork point. The two nodes stay on different branches until the finalized
+    branch has more work; miners whose nodes follow the heavier branch keep extending it. The
+    node that processed the heavier branch first then switches to the finalized branch, which
+    contains its `fin`. If its best chain runs more than `MAX_BLOCK_REORG_HEIGHT` blocks past
+    the fork point first, the fork point falls below its depth commit, and it drops BFT and
+    stays on the heavier branch until its operator resyncs it (implementation below). That
+    takes a branch that out-mines the finalized one across `MAX_BLOCK_REORG_HEIGHT` blocks: a
+    hash-rate majority, or a partition with most hash rate on the heavier side.
   - *Without Linearity:* the heavier branch can later gain final snapshots past the fork point
     as well. A node that processed it first then advances `fin` into it, and the two nodes stay
     on different branches whatever the work.
@@ -673,8 +704,8 @@ finalized database rather than as a separate chain filter:
 - A BFT decision does not change the finalized state. It advances `bft_final_snapshot` (§2),
   which can lie on a chain that is not `bc_best`. Only a later `bc_best` change moves `fin`, and
   only by the rule above.
-- The node syncs the chain leading to `bft_final_snapshot` whether or not it is `bc_best`, and
-  it never needs a resync to do so. While that chain forks above the depth-committed block it is
+- The node syncs the chain leading to `bft_final_snapshot` whether or not it is `bc_best`, as
+  long as that chain forks above the depth-committed block. It is then
   a chain of the non-finalized state, exempt from the pruning that drops the lowest-work chains
   past `MAX_NON_FINALIZED_CHAIN_FORKS`, and it survives a restart through the non-finalized
   backup. Every chain carries its aggregated stakes per block, beside the per-block
@@ -691,40 +722,32 @@ finalized database rather than as a separate chain filter:
   Chains forking below that point are no longer in view of that database.
   On a Zebra node the effective floor is the higher of `fin` and that depth-committed block.
 
-  The depth commit is never held back indefinitely. A node whose BFT has stalled, for any length
-  of time or forever, keeps committing its PoW best chain and remains a working PoW node with a
-  frozen `fin`. If `bc_best` then runs more than that depth past the point where the chain to
-  `bft_final_snapshot` forks from it, the depth commit writes a block that conflicts with
-  `bft_final_snapshot`, and one finalized database cannot be rewound to take the other branch.
-  The node must nevertheless keep syncing and recording both branches for as long as both grow,
-  validating bft-blocks and computing rosters along the BFT branch, and switch its served best
-  chain to that branch when the rule above says to. That is a second finalized state:
+  The depth commit is never held back. A node whose BFT has stalled, for any length of time or
+  forever, keeps committing its PoW best chain and remains a working PoW node with a frozen
+  `fin`.
 
-  - The PoW state **P** is today's Zebra: raw work fork choice and the depth commit. Its
-    finalized state keeps, at a height at or below `fin`, a snapshot of itself from which an
-    independent, writable copy can be opened while P keeps writing. The snapshot is retaken as
-    `fin` advances, and during a stall it stays valid, only staler. Every chain containing `fin`
-    forks at or above it.
-  - When a bc-block arrives that forks below P's finalized tip but above `fin`, the node opens
-    the Crosslink state **C** from that snapshot, replays P's own stored blocks from the
-    snapshot height to the fork point into it, and from there feeds C the conflicting chain from
-    peers. C's fork-choice floor is `bft_final_snapshot` and C never depth-commits. Both states
-    keep syncing and committing; the served best chain is chosen across both by the switch rule
-    above. C is dropped once `fin` passes the fork, and P's branch is recorded for as long as
-    blocks arrive on it.
-  - How the snapshot is taken belongs to the storage engine, and it sets the cost of a conflict
-    rather than whether the node survives one: a hard-linked checkpoint or a filesystem reflink
-    clone is milliseconds, a persistent savepoint plus a file clone needs P's writer paused for
-    the copy, and a logical copy into a fresh database costs a full database of time and disk.
-    The last is the portable floor and is acceptable, because what it pays for is a network
-    partition deeper than `MAX_BLOCK_REORG_HEIGHT`.
+  `MAX_BLOCK_REORG_HEIGHT` is therefore also the limit on what `Π_bft` can make a node follow.
+  One finalized database cannot be rewound to take another branch, so a decision whose chain
+  forks below the node's committed tip cannot be followed. The node then drops BFT: it stops
+  proposing, validating and fetching blocks for `Π_bft`, ends its BFT task and closes that
+  task's socket, keeps running on its own chain as proof of work with `fin` frozen, and reports
+  the condition as an error, repeatedly. Peers are sent nothing; they see the node go quiet. Its operator
+  deletes the database and resyncs to rejoin. There are two cases:
 
-  Until the second state exists, the node holds P's depth commit at the fork point while a
-  conflict is live, up to `CONFLICT_HOLD_DEPTH` blocks past the fork, then commits and reports on
-  stdout that it can no longer follow `bft_final_snapshot`; that path carries an `@Todo` naming
-  the second state. The hold is an interim and never the design, because under a permanent
-  conflict it is the same wall `CONFLICT_HOLD_DEPTH` blocks later. A node never requires a resync
-  to resume bft-block validation.
+  - `bc_best` forks below `bft_final_snapshot` and runs the reorg depth past the fork, so the
+    depth commit writes a block that conflicts with `bft_final_snapshot`. If every node follows
+    that branch, `Π_bft` stops for the whole network (§3.4, Linearity and bc reorganizations).
+  - A block on a decided chain conflicts with a block the node has already committed, as after
+    a partition longer than the reorg depth. A block counts as on a decided chain only when it
+    is the snapshot of a proposal holding a decision's worth of precommits from the node's own
+    roster, or an ancestor of one, so a single proposer cannot make a node drop BFT.
+
+  A stall alone never does this. When `Π_bft` resumes on the chain the node committed, the
+  snapshot is a committed block, however deep, and its roster is read from the database.
+
+  Whether a node should stop, rather than ignore a chain that forks below its committed tip, is
+  a policy choice, and it is the same choice whether that chain is only heavier or also decided.
+  Zebra Crosslink ignores it in both cases.
 
 Sticky fork choice and Linearity constrain different points. Sticky fork choice keeps `fin` on
 `bc_best`; Linearity keeps each final snapshot on or after the previous one. `fin` lies at or
@@ -734,13 +757,17 @@ reorganizations).
 
 #### Current tree
 
-- The rule needs protocol `fin`, which the current tree does not compute (§6.1). Its collapse
-  onto a BFT-decided branch (§4.2, §6.3) is a related rule with a different floor: the stored
-  marker, taken directly from a decided BFT block when it is decided rather than from
-  `candidate(bc_best)`. With that floor, the invariant above does not follow: the marker need not
-  lie on the node's best chain when it advances, and a known side-chain hash becomes canonical
-  (§5.2).
+- It computes `fin` where the best chain changes and commits up to it, which discards the
+  non-finalized branches that do not hold it (§4.2, §6.3). A decision alone moves nothing.
 - It enforces Linearity and Last Final Snapshot (§6.2).
+- Both orders of observation are tested on a single node. The test
+  `crosslink_pow_follows_the_heaviest_chain_until_fin_moves_to_the_decided_branch` keeps the node
+  on the heavier branch while `fin` is below the fork point, switches it to the decided branch
+  once that branch has more work, and then has it refuse the other branch. The test
+  `crosslink_reject_pow_chain_fork_that_is_competing_against_a_shorter_finalized_pow_chain`
+  delivers a heavier branch after `fin` has passed the fork point, and the node refuses it. No
+  test runs a node more than `MAX_BLOCK_REORG_HEIGHT` blocks past the fork point on the heavier
+  branch, so dropping BFT in that case is untested.
 
 ## 5. Current tree: implementation inventory
 
@@ -759,9 +786,9 @@ where a commit changes the best chain.
 
 `zebra-crosslink/zebra-state/src/new_network/bft.rs` holds the other marker,
 `BftChain::bft_final_snapshot`: the snapshot of the last decided bft-block, which is what
-`Π_bft` has finalized rather than what this node has (§3.2). `BftRunner::decide` assigns it, and
+`Π_bft` has finalized rather than what this node has (§3.2). `BftRunner::store_decision` assigns it, and
 `BftRunner::restore` replays it from the stored chain. Its readers are the BFT proposal path,
-the `+40` clamp, the reorg-depth conflict hold, and the non-finalized pruning exemption — all
+the `+40` clamp, the reorg-depth commit's conflict check, and the non-finalized pruning exemption — all
 inside `zebra-state`, because a block it names is not final for this node until `fin` reaches
 it (§2).
 
@@ -781,7 +808,7 @@ was written during startup restore and read nowhere, has been deleted.
 
 ### 5.2 Irreversible commitment and ordering
 
-`BftRunner::decide` assigns `bft_final_snapshot` and stores the decision. It commits nothing:
+`BftRunner::store_decision` assigns `bft_final_snapshot` and stores the decision. It commits nothing:
 the finalized state follows `fin`, which `WriteBlockWorkerTask::handle_commit` advances where
 the best chain changes. Tenderlink therefore no longer waits on a finalized-state write to
 start the next round, and no reader can observe a `fin` whose block is not committed, because
@@ -797,10 +824,12 @@ The state behavior depends on whether the hash is known:
 - a hash the state does not know never reaches the finalize call: `candidate` answers `None`
   while the snapshot is a block this node does not hold, and the bft-block naming it is refused
   by `validate` for the same reason.
-- the restore path makes a `KnownBlock` lookup for the last decided BFT block. The decided chain
-  and the blocks it finalizes are rows of one database, written together, so a database that
-  cannot resolve that block is damaged rather than merely behind: restore says so and ends the
-  process instead of panicking. The replay-watermark loop just above it tolerates the case.
+- the restore path makes a `KnownBlock` lookup for each stored decision's snapshot. A decision's
+  row can outlive its snapshot, which may have been only in the non-finalized state when the
+  node stopped. Restore replays the stored chain up to the first decision whose snapshot it
+  cannot resolve, resumes BFT at that height, and fetches the snapshot as a decided-chain block.
+  If that block conflicts with a committed one, BFT is dropped when it arrives (§4.3). A database
+  that records an earlier drop starts with BFT dropped, whatever its stored chain holds.
 
 The stored `fin` row is therefore both a `fin` implementation and a lower bound on the finalized
 database's tip: it is written only after the commit it names has succeeded, so a crash leaves it
@@ -816,8 +845,9 @@ at or below that tip and never naming a block the database lacks.
 - the notification subscribers of `fin::fin_change_rx`, reached through
   `CrosslinkFinalizedTipChange`.
 
-`bft_final_snapshot` reaches irreversible state commitment only indirectly, through the conflict
-hold that delays it (§4.3). Its other readers are the BFT proposal path's `+40` clamp, the
+`bft_final_snapshot` never reaches irreversible state commitment: the reorg-depth commit only
+checks whether it is about to leave that block behind, and drops BFT if so (§4.3). Its other
+readers are the BFT proposal path's `+40` clamp, the
 pruning exemption, and the GUI's terminated-finalizer display, which passes it to
 `terminated_finalizers_at` as the finalized bc-height so that the display and the consensus
 roster share one derivation.
@@ -838,69 +868,20 @@ wants the latest value and nothing else.
 At the end of `Chain::push` in
 `zebra-crosslink/zebra-state/src/service/non_finalized_state/chain.rs`:
 
-- a block that does not pay (see the payout rule below) pushes empty `bond_rewards` and
-  `finalizer_commissions` entries and mints nothing; the empty entries keep positional reorg
-  reversal aligned;
-- if no bond is active, the same empty entries are pushed and no staking reward is minted; and
-- otherwise it distributes the fixed `POS_BLOCK_REWARD_ZATS` for that PoW block, increases
-  `staking_bonded_amount` by the same total, and records the per-bond rewards for exact reorg
-  reversal.
+- if no bond is active, empty `bond_rewards` and `finalizer_commissions` entries are pushed and
+  no staking reward is minted; the empty entries keep positional reorg reversal aligned; and
+- otherwise every block distributes its `pos_subsidy` (the staking share of the block subsidy:
+  50 % of post-dev-fund issuance from the Crosslink activation height on, which
+  `miner_fees_are_valid` withholds from the coinbase; the miner keeps the other 50 % plus all
+  transaction fees). From FeaturenetUpgrade1, 90 % goes to active bonds pro rata by stake and
+  10 % (`FINALIZER_COMMISSION_DIVISOR`) goes to the reward banks of the active roster's
+  finalizers, weighted by their stake. Pools and the per-bond
+  and per-finalizer amounts are recorded for exact reorg reversal. Issuance is conserved: when
+  nothing is staked the share is burned, the miner never gets it.
 
 `update_bonds_with_pos_issuance` in `zebra-crosslink/zebra-state/src/service.rs` allocates the
 total pro rata with integer division, gives the remainder to the largest active bond (then
 smallest key on a tie), and adds rewards to bond principal. Rewards therefore compound.
-
-#### The variable payout rule
-
-Issuance is not paid per PoW block. A block `P` pays exactly when it *advances* finality and
-does so *promptly*:
-
-```text
-payout(P)  iff  cert(P) != cert(parent(P))  and  height(P) - F <= σ + FINALITY_LIVENESS_ALLOWANCE
-```
-
-where `cert(P)` is the BFT block named by `P.context_bft` (compared by BFT block hash, not by
-the whole fat pointer: two honest nodes can carry different signature sets for the same
-decision) and `F` is the height of the PoW block that certificate finalizes — its snapshot.
-`FINALITY_LIVENESS_ALLOWANCE = 3`, in `librustzcash/zcash_primitives/src/bft.rs`.
-
-Both inputs are objective functions of committed chain data, so every node computes the same
-answer for the same block, as §9.1 requires. The fat-pointer check (§6.2) already refuses any
-`P` below `F + σ + 1`, so `height(P) − F` is at least `σ + 1`: with σ = 4 the paying gaps are 5,
-6 and 7, i.e. 4, 5 or 6 blocks strictly between `F` and `P`, and a seventh earns nothing.
-
-The decision is made in `new_network::bft::admit_fat_pointer`
-(`zebra-crosslink/zebra-state/src/new_network/bft.rs`), which is the one place that can resolve both
-facts, and travels with the block as `SemanticallyVerifiedBlock::pos_payout` →
-`ContextuallyVerifiedBlock::pos_payout` → `Chain::push`. Paths that never run that check
-(checkpoint sync, tests, blocks rebuilt from raw bytes) carry `pos_payout: false` and mint
-nothing.
-
-Because the verdict cannot be recovered from the block bytes, it is **persisted in the
-non-finalized state backup** alongside the deferred pool change
-(`zebra-state/src/service/non_finalized_state/backup.rs`), and restored with the block. Without
-that, a node that restarts re-enters its non-finalized blocks through
-`SemanticallyVerifiedBlock::from(Arc<Block>)`, which defaults to `pos_payout: false`: the
-restarted node mints nothing for blocks every other node has already paid. That is not a local
-accounting slip. It changes the bonded stake, the bonded stake is the voting power, and the
-roster derived from it then differs between nodes — which in a two-node roster is enough to
-make both nodes believe they are the proposer, prevote different values forever and stall
-finality permanently. This was observed on a dilated two-node testnet: node two restarted,
-restored 4 backed-up blocks, and came back exactly `4 × POS_BLOCK_REWARD_ZATS` short, after
-which BFT never decided another block.
-
-The same per-block calculation is replayed by the wallet projection path in
-`zebra-crosslink/zebra-crosslink/src/lib.rs`, which recomputes the rule from committed data in
-`block_pays_pos_issuance`, and by `fixup_aggregated_stakes` in
-`zebra-crosslink/zebra-state/src/service/stake_fixup.rs` (reached through the `--fixup-db-stake`
-entry point). Any future consensus change must keep all three paths identical.
-
-The repair tool is the one path that cannot evaluate the rule in full: it has the PoW database
-and nothing else, and `F` lives inside the BFT block. It applies the half it can see — a block
-that does not advance the certificate pays nothing — and assumes an advancing block was
-prompt. That is correct whenever BFT kept up. When it did not, the replay disagrees with the
-rows already stored and its existing cross-check refuses to write anything, so the failure mode
-is a repair that declines, never a repair that corrupts.
 
 ### 5.5 The Crosslink service crate
 
@@ -928,30 +909,33 @@ the recency status, activation, and every finality answer are `ReadStateService`
 bft-block — `bft_final_snapshot`, the marker of §5.1, and `is_activated`. It
 sits behind one `RwLock`; the `new_network::sync` thread is its only writer, and every reader
 outside that thread takes the read lock without an asynchronous call. Recency status is a
-`tokio::sync::watch` the `bft_access` closure publishes.
+`tokio::sync::watch`, `RECENCY_STATUS` in `new_network::bft`.
 
 `BftRunner`, owned by the `sync` loop, holds the `tenderlink` side. The five closures of
 `tenderlink::entry_point` each send one `BftRequest` and await one reply; the loop drains that
-channel where it used to sleep, so `propose`, `validate` and `decide` run on the thread that
+channel where it used to sleep, so `propose`, `validate` and `store_decision` run on the thread that
 holds the best chain, the non-finalized state, the finalized database and the commit path. A
 decision commits nothing, so nothing on that path can reject one or hold up the round (§5.2).
 
-`admit_fat_pointer` answers the Extension, Last Final Snapshot and σ-confirmation verdicts and
-the `pos_payout` flag (§5.4, §6.2) as a pure function of the `BftChain` and a `ReadStateService`,
+`admit_fat_pointer` answers the Extension, Last Final Snapshot and σ-confirmation verdicts
+(§6.2) as a pure function of the `BftChain` and a `ReadStateService`,
 called under the read lock from the retain loop that filters blocks about to be committed.
 
 The decided bft-chain is persisted in the finalized database, in three column families keyed by
 BFT height: `bft_block_by_height`, `bft_fat_pointer_by_height` and `bft_proposal_sigs_by_height`.
-`BftRunner::finish_decision` writes all three in one batch once the decision's snapshot has
-committed, so a crash in between leaves the chain one height short and that height is decided
+`BftRunner::store_decision` writes all three in one batch once the decision's snapshot is held,
+in the non-finalized state or the database, and before it applies the decision to the chain in
+memory. A crash before the write leaves the chain one height short, and that height is decided
 again on the next run. `BftRunner::restore` reads them back at startup to rebuild the chain and
 `tenderlink`'s `ingest_startup_data`, recomputing each height's roster from the bonds at its
 snapshot and the watermark `prev_finalized_bc_height` from the same lookup. A database past the
-activation height holding no decided chain, or a decided chain whose snapshot the database does
-not hold, ends the process with a message rather than being migrated or re-bootstrapped (§5.2).
+activation height holding no decided chain ends the process with a message rather than being
+migrated or re-bootstrapped. A decision whose snapshot the database does not hold is where
+replay stops: BFT resumes at that height and decides it again once PoW sync has the snapshot. A
+recorded drop starts the node with BFT dropped (§5.2).
 
-`force_feed_bft_block` injects a decided bft-block without `Π_bft`, as a message to the `sync`
-thread. Its only caller is `test_format.rs`, through `TFLServiceCalls::force_feed_pos`.
+`force_feed_tfc` injects a decided bft-block without `Π_bft`, as a message to the `sync`
+thread. Its only caller is `test_format.rs`.
 
 `fin::block_finality` answers block status inside one read request, against `fin` and the best
 chain taken from the same state snapshot, so the answer cannot straddle a reorganization. A
@@ -971,9 +955,8 @@ it departs from.
   `headers[0]` carries the snapshot's hash in its parent field, and a validator must hold the
   snapshot block to validate the certificate anyway. `BftRunner::validate` enforces that order
   as part of Tail Confirmation, rejecting a block whose headers do not each name the one below
-  as parent (§6.2). The type does not: `BftBlock::try_from` checks only the header count and
-  logs that its documented validations are unimplemented, and the deserialization path used
-  for network and stored blocks does not call `try_from` at all. The snapshot is named by hash only; a consumer that needs
+  as parent (§6.2). The type does not: `BftBlock::new` checks only the header count, and
+  deserialization of network and stored blocks checks nothing. The snapshot is named by hash only; a consumer that needs
   its height asks the chain, and the fat-pointer check is handed a height lookup for that
   purpose (§6.2).
 - **The candidate height is clamped, and the clamp is not `prune_σ`.** The proposal path
@@ -1002,12 +985,16 @@ it departs from.
 - The Finality Depth rule and Stalled Mode are omitted by design (§3.3). The 512-block log
   threshold is diagnostic, not consensus.
 - BFT validation enforces Linearity and Tail Confirmation in `BftRunner::validate`. Tail
-  Confirmation is checked as the three things it is: exactly `σ` headers, each naming the one
-  below it, and the block at the topmost header known to this state — which, given the linkage,
-  carries the bc-validity of the whole tail, since a block the state holds has been validated
-  along with its ancestry. Linearity compares the parent bft-block's snapshot against this
-  block's through the same ancestry read. A block either check cannot resolve yet returns
-  `Indeterminate` with the hash it needs, as a missing snapshot already did.
+  Confirmation is checked as the four things it is: exactly `σ` headers, each naming the one
+  below it, the snapshot (the deepest header's parent) known to this state, and each header's
+  own proof of work — a well-formed difficulty threshold within PoWLimit, a hash under it, and a
+  valid Equihash solution (`header_pow_is_valid`). The blocks behind the headers are not
+  required and never requested. Linearity compares the parent bft-block's snapshot against this
+  block's through an ancestry read. It enforces the Book's non-strict form, not Zebra
+  Crosslink's Strict Linearity (§3.4): a block whose snapshot equals its parent's skips the
+  ancestry read and is accepted. A snapshot either check cannot resolve yet returns
+  `Indeterminate` with the hash it needs; the sync loop requests such hashes from peers directly
+  (`bft::missing_pow_blocks`), since they may lie outside every peer's near-tip window.
 - **The confirmation depth is enforced on inclusion.** A PoW block at height `P` may carry a
   fat pointer to a BFT block whose snapshot is at height `F` only when `P ≥ F + σ + 1`: the
   `σ` carried headers `F+1 ..= F+σ`, then the carrier. Admitting a PoW block therefore
@@ -1019,18 +1006,17 @@ it departs from.
   applies the same test, so a miner is never handed a certificate that could not be committed.
   The inequality bounds depth only; whether `F` is an ancestor of `P` is the Last Final
   Snapshot rule, which the same read answers.
-- The proposal path departs from honest proposal (§3.4) in two ways. When the `+40` candidate
-  clamp in §6.1 binds, `headers_bc` is a window ending at `marker + 40 + σ`, not the tail of the
-  proposer's `bc_best`; the window still satisfies Tail Confirmation. The clamp is a Zebra
-  Crosslink design heuristic (§3.4). Where honest proposal repeats the parent's `headers_bc`,
-  the path makes no proposal instead: when `is_improved_final` fails, when the candidate's
-  snapshot would fail Linearity against the parent bft-block's, and when the tail the chain
-  returns is short or does not link to the candidate. The two reads behind the tail run on the
-  writer thread, so no commit falls between them. How often a node should repeat its
-  parent's headers is an open implementation question, so declining is what it does until
-  that is settled.
+- The proposal path departs from the Book's honest proposal (§3.4) in two ways. When the `+40`
+  candidate clamp in §6.1 binds, `headers_bc` is a window ending at `marker + 40 + σ`, not the
+  tail of the proposer's `bc_best`; the window still satisfies Tail Confirmation. The clamp is a
+  Zebra Crosslink design heuristic (§3.4). Where the Book's honest proposal repeats the parent's
+  `headers_bc`, the path makes no proposal instead, as Zebra Crosslink requires (§3.4): when
+  `is_improved_final` fails, and when the candidate's snapshot would fail Linearity against the
+  parent bft-block's. It also declines when the tail the chain returns is short or does not link
+  to the candidate. The two reads behind the tail run on the writer thread, so no commit falls
+  between them.
 - Bc-block production follows the honest context-selection procedure (§3.4) as far as validity
-  requires: the block template's `FatPointerToBFTChainTip` request cites the newest decided
+  requires: the block template's `CrosslinkFatPointerToBftChainTip` request cites the newest decided
   bft-block whose `do_not_include_until_bc_height` admits the proposed height, whose snapshot is
   deep enough for the σ-confirmation rule, and whose snapshot lies on the chain the template
   extends. It does not implement the Book's longest-chain-then-score-then-hash tie-break, which
@@ -1057,8 +1043,7 @@ Zebra Crosslink names separately:
 
 - protocol `local_finalized_tip` (`fin`), which under sticky fork choice is also the Zebra
   policy floor `canonical_finalized_tip` (§2, §4.3); and
-- the finalized tip of the PoW state's database, the higher of `fin` and the reorg-depth commit;
-  a second state opened for a conflicting BFT branch (§4.3) has its own.
+- the finalized tip of the database, the higher of `fin` and the reorg-depth commit.
 
 ### 6.4 Unbounded finality gap
 
@@ -1157,12 +1142,9 @@ reply, and every chain read behind that reply is local and synchronous. There is
 out, so there is no lock ordering to respect (§6.7). **Current tree:** this is how the five
 closures are built, in `BftRunner`.
 
-Finality state is chain state, and there can be two chain states at once. When the depth commit
-and `bft_final_snapshot` come to lie on different branches, the BFT branch is a second finalized
-database plus non-finalized state of the same shape as the first, opened from a snapshot of the
-first at or below `fin` (§4.3). `zebra-state` routes blocks and reads between the two and chooses
-the served best chain across both. How that snapshot is taken belongs to the storage engine, not
-to the protocol.
+Finality state is chain state, and there is one chain state. When the depth commit and
+`bft_final_snapshot` come to lie on different branches, the node drops BFT rather than open a
+second (§4.3).
 
 **By fate.** What the Crosslink service crate held is four kinds of thing, and only the first is
 irreducible. The moves marked "moved" are done (§5.5); the rest are ahead:
@@ -1172,7 +1154,7 @@ irreducible. The moves marked "moved" are done (§5.5); the rest are ahead:
 | `tenderlink` and its `entry_point` interface | unchanged; `zebra-state` constructs the five closures |
 | `bft_blocks`, `bft_block_hash_to_height`, `fat_pointer_to_tip`, `finalizers_at_current_height` | moved: `BftChain` in `new_network::bft`, still in memory rather than in the database |
 | `latest_final_block` | gone: split into `BftChain::bft_final_snapshot` and `fin` in `new_network::fin`, the latter with one writer, the §3.2 update rule and a database row (§5.1) |
-| `propose_new_bft_block`, `BftRunner::validate`, `handle_new_decided_bft_block`, `call_from_state_to_crosslink_to_ask_about_fat_pointers` | moved: `BftRunner::{propose, validate, decide}` and `admit_fat_pointer`, each reading one consistent view on the writer thread |
+| `propose_new_bft_block`, `BftRunner::validate`, `handle_new_decided_bft_block`, `call_from_state_to_crosslink_to_ask_about_fat_pointers` | moved: `BftRunner::{propose, validate, store_decision}` and `admit_fat_pointer`, each reading one consistent view on the writer thread |
 | the PoS store file | gone; its records are database rows keyed by BFT height, and the roster is recomputed from bonds rather than stored |
 | `TFLServiceInternal`, `tfl_service_main_loop`, `TFLServiceHandle`, the tower service over `TFLServiceRequest`, and the reentrancy constraint it imposes | the reentrancy constraint is gone; the rest die; every finality arm is answered by the state service or by a channel it publishes |
 | the wallet, faucet and staking arms | survive as calls rather than as a service: they relay to the `wallet` crate and read no finality quantity |
@@ -1201,9 +1183,9 @@ default for "confirmed" presentation. Each consumer needs a contract:
 | finality-change notifications | `local_finalized_tip` transitions | sent after `fin` is persisted; the exposure condition of §3.5 is an `@Todo` |
 | visualization paging | operational paging cursor | do not overload a finality value merely to bound a window |
 | canonical state activation | `fin` | sticky fork choice floor (§4.3) |
-| physical database status | database finalized tip | higher of `fin` and the reorg-depth commit, in the PoW state; a second state for a conflicting BFT branch has its own; never reported as Crosslink finality |
-| staking rewards | objective per-block source | never use node-local `fin`; see §9.1 |
-| validator roster and hardfork membership | bonds at `snapshot(B_{H−1})` | objective; see below |
+| physical database status | database finalized tip | higher of `fin` and the reorg-depth commit; never reported as Crosslink finality |
+| staking rewards | every PoW block | paid on every block; never depends on `fin` |
+| validator roster and slashfork membership | bonds at `snapshot(B_{H−1})` | objective; see below |
 | block-template BFT context | newest qualifying decided bft-block | the σ-confirmation and Last Final Snapshot tests are the ones bc-block admission runs, so a template never carries a certificate its own chain would refuse (§6.2) |
 | BFT round diagnostics | `tenderlink` round state | display only; a published snapshot, never an input to consensus |
 | visualization feed | `bc_best_tip`, `local_finalized_tip`, the decided bft-chain, round diagnostics | a view: it holds no state and decides nothing |
@@ -1219,9 +1201,9 @@ request, except the GUI's, which still reaches `fin` as a crate-level import (§
 finality RPCs return no value while `fin` is unset. `TFLBlockFinality` carries no confirmation
 count with its middle state, because the count would change the test format.
 
-### 7.3 Consensus-sensitive roster and hardfork inputs
+### 7.3 Consensus-sensitive roster and slashfork inputs
 
-The validator roster, voting power, and hardfork-driven membership changes are
+The validator roster, voting power, and slashfork-driven membership changes are
 consensus-sensitive. They must not read node-local `fin` unless there is a proof that every
 validator derives the same value at the same BFT height. Prefix compatibility between honest
 `fin` values is insufficient.
@@ -1229,7 +1211,7 @@ validator derives the same value at the same BFT height. Prefix compatibility be
 The two quantities are separate:
 
 - **Canonical ledger state** is selected by sticky fork choice with floor `fin` (§4.3).
-- **The validator set for BFT height `H`** (roster, voting power, and hardfork-driven
+- **The validator set for BFT height `H`** (roster, voting power, and slashfork-driven
   membership) is read from the bonds at `snapshot(B_{H−1})`, where `B_{H−1}` is the decided
   bft-block at height `H − 1`. `Π_bft` agreement fixes `B_{H−1}`, its snapshot is a function of
   its `headers_bc`, and the bonds at a bc-block are a function of that block's ancestry, so every
@@ -1238,10 +1220,11 @@ The two quantities are separate:
 
 `snapshot(B_{H−1})` generally lies above `fin`, because `candidate(H) ⪯ snapshot(LF(H))` and
 `fin` advances only once a bc-block citing the bft-block is best. It need not lie on `bc_best`
-at all, and can stay off it for any length of time (§2, §4.3). Its bonds are therefore read from
-the chain leading to `bft_final_snapshot`, which the node syncs and stores independently of its
-best chain: as a non-finalized chain carrying its aggregated stakes per block, or, once it forks
-below the depth commit, as the second state of §4.3. The aggregate at a block is the same function
+at all, and can stay off it until `bc_best` reaches the reorg depth past the fork (§2, §4.3). Its
+bonds are therefore read from the chain leading to `bft_final_snapshot`, which the node syncs and
+stores independently of its best chain, as a non-finalized chain carrying its aggregated stakes
+per block. Once that chain forks below the depth commit the node drops BFT and reads no further
+roster (§4.3). The aggregate at a block is the same function
 whichever side of a finalized tip the block is on, so a block committed later yields the
 identical row. An honest validator has downloaded that chain while validating `B_{H−1}` (§3.4).
 
@@ -1253,8 +1236,7 @@ headers, satisfies every dependency.
 
 ## 8. Implementation status and pitfalls
 
-The ordered implementation work is in [`IMPLEMENTATION.md`](../../IMPLEMENTATION.md). This section
-records the current-tree facts that work starts from.
+This section records the current-tree facts that further work starts from.
 
 **Current tree.** The final-block accessor returns only the stored Crosslink value and never
 substitutes the legacy reorg-depth marker; `tfl_reorg_final_block_height_hash` and
@@ -1277,7 +1259,7 @@ These are current-tree facts, and they hold for any change to how the marker is 
 stored, or consumed.
 
 - **The derivation has one accessor.** `BftBlock::snapshot_block_hash` is the only place
-  `parent(headers[0])` is computed. `BftRunner::decide`, the BFT validation path,
+  `parent(headers[0])` is computed. `BftRunner::store_decision`, the BFT validation path,
   the restore path and its replay watermark `prev_finalized_bc_height`,
   `test_format.rs`, and `viz2.rs` (both the live viz response and `VizScene`) read it, and the
   finality-diagram tests in `zebrad/tests/crosslink.rs` and `viz2::scene_tests` assert marker
@@ -1292,10 +1274,11 @@ stored, or consumed.
   block, appended by `Chain::push` beside `bond_rewards` and `finalizer_commissions` and popped
   with them, from the same function `prepare_aggregated_stakes_batch` uses, so a block held only
   in the non-finalized state yields the row the database will hold once it commits. A block on
-  no chain the node holds is the case the second state of §4.3 removes.
-- **The BFT genesis snapshot is below the bootstrap roster height.** Bootstrap genesis
-  carries headers starting at `BOOTSTRAP_ROSTER_HEIGHT`, so its snapshot, and the roster for
-  BFT height 1, is the block below that height.
+  no chain the node holds is the case in which the node drops BFT (§4.3).
+- **The BFT genesis snapshot is the bootstrap roster height.** `build_bootstrap_genesis` gives
+  the genesis bft-block the `σ` headers above `BftBootstrap::FromChain`'s `roster_height`, so
+  the one derivation every bft-block uses puts its snapshot at `roster_height`, and the roster
+  for BFT height 1 is the aggregated stakes there.
 - **A derivation change is a network-wide consensus change.** Nodes running two derivations
   disagree on the finalized block and on the roster. Databases written under the old derivation
   are deleted, not migrated. A stored decision holds the `BftBlock`, the fat pointer and the
@@ -1314,37 +1297,37 @@ stored, or consumed.
   reorg-depth commit. RPC, GUI, and notification readers take the persisted `fin`.
 - **Last Final Snapshot constrains block templates.** A template must cite a bft-block whose
   snapshot lies on the template's parent chain, or the mined block is invalid (§6.2).
-- **Tail Confirmation needs the whole tail.** Validation checks all `σ` carried headers and the
-  bc-validity of their blocks, which a validator may first have to download (§3.4).
-- **A `σ` window is a chain, and its top must be present.** Enforcing Tail Confirmation
-  invalidated two fixtures in `crosslink_test_basic_finality` that predate it: a window taken as
-  a slice of a block list that holds a fork carried two siblings rather than a chain, and the
-  last window's topmost header named a block the test never loaded, which now defers with
-  `NeedsBlock` instead of validating. Any test that builds a certificate from a slice has to
-  take its blocks from one branch and load the block at the top of the window.
+- **Tail Confirmation needs the headers, not the blocks.** Validation checks all `σ` carried
+  headers' linkage and proof of work, and requires only the snapshot to be held (§3.4).
+  Requiring the top block was a sync deadlock: a decided bft-block whose tail bc later orphaned
+  could never be validated by a catching-up node once every peer had pruned the orphan, and every
+  bc-block citing it stayed deferred.
+- **A `σ` window is a chain.** Enforcing Tail Confirmation invalidated a fixture in
+  `crosslink_test_basic_finality` that predates it: a window taken as a slice of a block list
+  that holds a fork carried two siblings rather than a chain. Any test that builds a certificate
+  from a slice has to take its blocks from one branch.
 - **Reward logic has three copies.** `Chain::push` with `update_bonds_with_pos_issuance`,
   `fixup_aggregated_stakes` in `stake_fixup.rs`, and the wallet projection in `lib.rs` must
   change together (§5.4).
-- **Header order is a property of the honest producer.** `BftBlock::try_from` checks only the
-  header count, and the network and stored-block deserialization path does not call it. Code that
-  reads `headers[0]` as the deepest header relies on the producer, not on validation.
+- **Header order is enforced by validation, not by the type.** `BftBlock::new` checks only the
+  header count, and deserialization checks nothing. Code that reads `headers[0]` as the deepest
+  header is sound only for a block that `BftRunner::validate` has passed.
 - **`NonFinalizedState` holds less than the finalized chain needs.** It lives in memory, it drops
   the lowest-work chain past `MAX_NON_FINALIZED_CHAIN_FORKS` (10), and it drops chains that do
   not contain the finalized tip, including those forking below a reorg-depth commit. The chain to
-  `bft_final_snapshot` must survive all three. Its BFT decisions are database rows beside the
-  bc-chain (§7.1); the chain holding `bft_final_snapshot` is exempt from the lowest-work pruning
-  and is restored by the non-finalized backup; and a fork below the depth commit is the second
-  state of §4.3, never a reason to stop following the chain.
-- **A conflict below the depth commit is a second database, not a resync.** The Wall of Death
-  (`410d99ed`) was this failure with no conflict in it: a decision's snapshot lay on the
-  committed chain, deep, and the roster could not be read there, so a node that had mined past it
-  could never resume BFT. Storing aggregated stakes per committed block fixed that, and the
-  resyncs it had forced on feature-testnet operators are what the fix existed to end. The
-  conflict case is the same failure one branch over, and the same answer applies: the node
-  recovers from what it already holds, without an operator.
-- **Switching to the BFT branch can be a reorganization deeper than `MAX_BLOCK_REORG_HEIGHT`.**
-  The wallet's `REWIND_DISTANCE` and `CHECKPOINTS_N` derive from that constant, so a client of a
-  node that can switch to a second state needs checkpoints back to `fin`.
+  `bft_final_snapshot` must survive the first two. Its BFT decisions are database rows beside the
+  bc-chain (§7.1), and the chain holding `bft_final_snapshot` is exempt from the lowest-work
+  pruning and is restored by the non-finalized backup. A fork below the depth commit is where the
+  node drops BFT (§4.3).
+- **A conflict below the depth commit is a resync; a deep snapshot with no conflict is not.** The
+  Wall of Death (`410d99ed`) was the second: a decision's snapshot lay on the committed chain,
+  deep, and the roster could not be read there, so a node that had mined past it could never
+  resume BFT. Storing aggregated stakes per committed block fixed that. A snapshot on a branch
+  that forks below the committed tip is different: the node does not hold that branch and cannot
+  take it, so it drops BFT and its operator resyncs (§4.3).
+- **No switch is deeper than `MAX_BLOCK_REORG_HEIGHT`.** The wallet's `REWIND_DISTANCE` and
+  `CHECKPOINTS_N` derive from that constant, and the node drops BFT rather than reorganize past
+  it (§4.3).
 - **A switch onto the finalized chain replaces bond state.** Bonds tracked along that chain while
   it was a side chain must agree with what the chain produces once it becomes `bc_best`; one
   implementation of the bond update serves both (§5.4).
@@ -1356,24 +1339,25 @@ stored, or consumed.
 - **`MAX_BLOCK_REORG_HEIGHT` is asserted against the bootstrap gap.**
   `ZcashCrosslinkParameters::bootstrap_is_valid` requires
   `activation_height − roster_height > MAX_BLOCK_REORG_HEIGHT`, and a `const _: () = assert!` on
-  `PROTOTYPE_PARAMETERS` checks it while compiling. The prototype gap is 200 blocks, so raising
-  the constant past that stops the workspace building until the bootstrap heights move with it.
+  `PROTOTYPE_PARAMETERS` checks it while compiling. The prototype gap is 1,728 blocks, so raising
+  the constant to that or beyond stops the workspace building until the bootstrap heights move with it.
 - **Aborts kill the node.** The build uses `panic=abort`. The decide path unwraps
   `block_height_from_hash` on the decided header, so a decided block whose header is unknown to
   state terminates the process, as does every `assert!` on that path.
 - **`fin` is a time series, not a function of the tip (§3.2).** Recomputing it from
   `candidate(bc_best)` after a restart reproduces only the current candidate, which is why `fin`
   is persisted.
-- **Zebra's depth commit is a second floor, per state.** Blocks deeper than
-  `MAX_BLOCK_REORG_HEIGHT` on the best chain are written to the PoW state's finalized database
+- **Zebra's depth commit is a second floor.** Blocks deeper than
+  `MAX_BLOCK_REORG_HEIGHT` on the best chain are written to the finalized database
   regardless of `fin` (§4.3, Implementation in Zebra), and a fork-choice rule above `fin`
-  operates only within that window in one database. A second state is what lets the rule reach
-  past it; holding the commit back is not, because the hold has to end.
+  operates only within that window. Nothing reaches past it: a decision that would need to is
+  the one the node drops BFT over.
 - **The `+40` candidate clamp breaks honest proposal (§6.2).** It stays, as a design heuristic
-  outside the specification (§3.4). With it, one bft-block's snapshot advances by at most 40 bc-blocks; the commit, the
-  roster lookup, and `terminated_finalizers_at` handle steps of any size regardless.
+  outside the specification (§3.4). With it, this node's own proposals advance the snapshot by at most 40 bc-blocks; other
+  proposers may advance it further, and the commit, the roster lookup, and
+  `terminated_finalizers_at` handle steps of any size.
 - **Block status never reports `bft_final_snapshot` as finalized.** A block at or below
-  `bft_final_snapshot` but above `local_finalized_tip` is `InBestChain` or `NotInBestChain`,
+  `bft_final_snapshot` but above `local_finalized_tip` is `NotYetFinalized` or `CantBeFinalized`,
   because `fin` is the view Assured Finality covers (§2).
 - **`σ` comes from `ZcashCrosslinkParameters`.** The GUI's `apply_viz_op` hardcodes it as
   `TMP_SIGMA`, which matches only while `PROTOTYPE_PARAMETERS` is unchanged.
@@ -1388,67 +1372,12 @@ stored, or consumed.
   `crosslink_reject_pos_block_that_regresses_the_snapshot`,
   `crosslink_reject_pos_block_with_lt_sigma_headers` and
   `crosslink_reject_pos_block_with_unlinked_headers`.
-- **Crosslink node tests and `viz_gui`.** Tests run through `phest.bat zebra-crosslink`, and
-  `phargo.bat` enables `viz_gui` for that project, which puts winit on the main thread. The
-  node tests in `zebrad/tests/crosslink.rs` run headless, so they run with `PH_NO_VIZ_GUI` set,
-  which leaves the feature out of an otherwise identical build.
+- **Crosslink node tests and the visualizer.** Every `zebrad` build carries the GUI and opens
+  its window when there is a display, unless `--headless` is passed. The node tests in
+  `zebrad/tests/crosslink.rs` run headless unless `ZEBRA_TEST_GUI` is set to something
+  non-empty.
 
-## 9. Open decisions
-
-Payout design belongs to separate work, recorded here for context. Implementation questions
-that need a design pass are in [`IMPLEMENTATION.md`](../../IMPLEMENTATION.md).
-
-### 9.1 Objective reward trigger and reward economics
-
-Consensus issuance cannot depend on node-local `fin`. Honest nodes can reach the same chain
-through different best-chain and reorg histories, so they need not observe the same sequence
-of `fin` transitions. They must nevertheless compute identical value pools for the same
-chain.
-
-An objective per-block event can instead be derived from block data, for example:
-
-```text
-payout boundary at H  iff  candidate(H) != candidate(parent(H))
-```
-
-**Implemented.** The prototype now takes this trigger, with a liveness bound added to it:
-a block pays iff its certificate differs from its parent's *and* the certificate is at most
-`σ + FINALITY_LIVENESS_ALLOWANCE` blocks behind it. §5.4 states the rule and where each path
-evaluates it. The consequences listed below under "payout amount" are the ones this choice
-accepts: a flat reward per advance, so a BFT stall lowers issuance for as long as it lasts and
-never pays the missed blocks back.
-
-This is not literally the event "local `fin` advanced." It is a block-local event that would
-permit `fin` to advance if `H` were observed as best and its candidate were ahead of that
-node's current `fin`. `snapshot(LF(H))` is another objective candidate source. The selected
-function must be monotone along a chain under the enforced validity rules. Extension makes
-`LF(H)` monotone along a chain; Linearity then makes `snapshot(LF(H))` monotone, and
-`candidate(H)` follows because `prune_σ(H)` is monotone and an lca of two monotone arguments is
-monotone. The current tree enforces both Extension and Linearity (§6.2). Without a Finality
-Depth rule, a bc-block producer can also keep a stale `context_bft` at no validity cost (§3.3), so an
-objective advance trigger lets whoever dominates `bc_best` delay payouts while `Π_bft` is live.
-
-Payout amount is a separate decision:
-
-- A flat `POS_BLOCK_REWARD_ZATS` per objective advance lowers issuance during a BFT stall and
-  can leave it permanently lower if advances never resume.
-- A deferred amount based on elapsed PoW height can catch up only when a later payout occurs
-  and only under an explicit accrual rule. Issuance is still lower at intermediate heights,
-  remains lower after a permanent stall, and intervals with no active bonds need a rule: drop,
-  burn, or carry their nominal reward.
-- Current rewards increase bond principal every rewarded block. A lump delays that
-  compounding and allocates the whole amount among bonds active at payout time. Individual
-  allocations therefore change, even if aggregate eventual base issuance is preserved under
-  stated assumptions.
-- Non-payout blocks must still append empty `bond_rewards` entries so positional reorg reversal
-  remains aligned.
-
-The choice of objective trigger does not depend on resolving the amount formula. Conversely,
-the amount decision must not obscure the already-settled requirement that a consensus trigger
-be replayable from the chain alone. Detailed reward economics should live in a separate
-decision document once a concrete policy is proposed.
-
-## 10. Source appendix
+## 9. Source appendix
 
 - [Original TFL Book: `candidate`, `fin`, and syncing](https://github.com/daira/tfl-book/blob/fe6e1d6f403f62da46c64e8f5a7db3cb188ffae2/src/design/crosslink/construction.md#L423-L562);
   the same range defines the omitted `ba_μ`
