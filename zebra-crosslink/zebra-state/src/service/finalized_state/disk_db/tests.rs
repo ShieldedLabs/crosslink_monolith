@@ -201,3 +201,136 @@ mod wal_fuzz {
         assert!(peak <= cap + 512 * MIB, "{} MiB of logs at the peak; {case}", peak / MIB);
     }
 }
+
+#[cfg(test)]
+mod reuse_fuzz {
+    use std::path::{Path, PathBuf};
+
+    use rand::{seq::SliceRandom, Rng, RngCore, SeedableRng};
+    use rand_chacha::ChaCha20Rng;
+    use semver::Version;
+    use zebra_chain::parameters::Network;
+
+    use crate::{
+        constants::{state_database_format_version_in_code, STATE_DATABASE_KIND},
+        service::finalized_state::{disk_db::DiskDb, restorable_db_versions},
+        Config,
+    };
+
+    const FAMILY: &str = "reuse_fuzz_rows";
+
+    fn open_options() -> rocksdb::Options {
+        let mut opts = rocksdb::Options::default();
+        opts.create_if_missing(true);
+        opts.create_missing_column_families(true);
+        opts
+    }
+
+    fn write_db(path: &Path, rows: &[(Vec<u8>, Vec<u8>)]) {
+        std::fs::create_dir_all(path).unwrap();
+        let db = rocksdb::DB::open_cf(&open_options(), path, [FAMILY]).unwrap();
+        let cf = db.cf_handle(FAMILY).unwrap();
+        for (key, value) in rows {
+            db.put_cf(&cf, key, value).unwrap();
+        }
+    }
+
+    fn read_db(path: &Path) -> Vec<(Vec<u8>, Vec<u8>)> {
+        let db = rocksdb::DB::open_cf_for_read_only(&rocksdb::Options::default(), path, [FAMILY], false).unwrap();
+        let cf = db.cf_handle(FAMILY).unwrap();
+        db.iterator_cf(&cf, rocksdb::IteratorMode::Start)
+            .map(|row| row.unwrap())
+            .map(|(key, value)| (key.to_vec(), value.to_vec()))
+            .collect()
+    }
+
+    /// A node's first start on a release whose format is a reusable major upgrade moves the
+    /// previous format's database into the new format's directory, keeping every row. It moves
+    /// nothing when there is no previous database or the new one already holds one.
+    ///
+    /// Every run draws a fresh seed (set `CROSSLINK_FUZZ_SEED` to replay one): whether each
+    /// database is there, the old one's rows and version, and whether the configured cache
+    /// directory has `.` and `..` components. Windows hands back a canonical path as `\\?\C:\...`,
+    /// which the move once gave RocksDB, which cannot open it, so the move never happened there.
+    #[test]
+    fn a_previous_format_database_moves_to_the_current_format_whole() {
+        let _init_guard = zebra_test::init();
+        let seed: u64 = std::env::var("CROSSLINK_FUZZ_SEED")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or_else(|| rand::thread_rng().next_u64());
+        eprintln!("CROSSLINK_FUZZ_SEED={seed}");
+        let mut rng = ChaCha20Rng::seed_from_u64(seed);
+
+        let current = state_database_format_version_in_code();
+        assert!(restorable_db_versions().contains(&current.major), "this test checks the move to a reusable major format");
+        let network = Network::Mainnet;
+        let mut moved_cases = 0;
+        for case in 0..24 {
+            let temp = tempfile::tempdir().unwrap();
+            let base = temp.path().to_owned();
+            let cache_dir: PathBuf = match rng.gen_range(0..2) {
+                0 => base.clone(),
+                _ => {
+                    std::fs::create_dir_all(base.join("sub")).unwrap();
+                    base.join(".").join("sub").join("..")
+                }
+            };
+            let config = Config { cache_dir: cache_dir.clone(), ..Config::default() };
+            let old_path = config.db_path(STATE_DATABASE_KIND, current.major - 1, &network);
+            let new_path = config.db_path(STATE_DATABASE_KIND, current.major, &network);
+
+            let old_version = Version::new(current.major - 1, rng.gen_range(0..8), rng.gen_range(0..3));
+            let mut old_rows: Vec<(Vec<u8>, Vec<u8>)> = (0..rng.gen_range(0..64))
+                .map(|_| {
+                    let key: Vec<u8> = (0..rng.gen_range(1..=16)).map(|_| rng.gen::<u8>()).collect();
+                    let value: Vec<u8> = (0..rng.gen_range(0..=256)).map(|_| rng.gen::<u8>()).collect();
+                    (key, value)
+                })
+                .collect();
+            old_rows.sort();
+            old_rows.dedup_by(|a, b| a.0 == b.0);
+            let old_there = rng.gen_bool(0.75);
+            if old_there {
+                write_db(&old_path, &old_rows);
+                let version_path = config.version_file_path(STATE_DATABASE_KIND, current.major - 1, &network);
+                std::fs::write(version_path, old_version.to_string()).unwrap();
+            }
+            let new_state = *["absent", "empty directory", "database"].choose(&mut rng).unwrap();
+            let new_rows = vec![(b"new".to_vec(), b"database".to_vec())];
+            match new_state {
+                "empty directory" => std::fs::create_dir_all(&new_path).unwrap(),
+                "database" => write_db(&new_path, &new_rows),
+                _ => {}
+            }
+
+            let result = DiskDb::try_reusing_previous_db_after_major_upgrade(
+                &restorable_db_versions(),
+                &current,
+                &config,
+                STATE_DATABASE_KIND,
+                &network,
+            );
+
+            let what = format!(
+                "seed {seed} case {case}: cache {cache_dir:?}, old there {old_there} with {} rows at {old_version}, new {new_state}",
+                old_rows.len()
+            );
+            if old_there && new_state != "database" {
+                moved_cases += 1;
+                assert_eq!(result.as_ref(), Some(&old_version), "the old database was not moved; {what}");
+                assert!(!old_path.exists(), "the old database is still there; {what}");
+                assert_eq!(read_db(&new_path), old_rows, "the moved database lost rows; {what}");
+            } else {
+                assert_eq!(result, None, "{what}");
+                if old_there {
+                    assert_eq!(read_db(&old_path), old_rows, "the old database changed; {what}");
+                }
+                if new_state == "database" {
+                    assert_eq!(read_db(&new_path), new_rows, "the new database changed; {what}");
+                }
+            }
+        }
+        assert!(moved_cases > 0, "seed {seed}: no case moved a database");
+    }
+}
