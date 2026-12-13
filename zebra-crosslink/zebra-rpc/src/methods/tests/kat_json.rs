@@ -136,8 +136,8 @@ fn kat_json_wallet_replies() {
 
     let txid = TxId::from_bytes(std::array::from_fn(|i| 0x20 + i as u8));
     let bond_key = BondKey(std::array::from_fn(|i| i as u8));
-    let unbond = StakingAction::BeginDelegationUnbonding { unique_pubkey: bond_key, signature: BondSignature::NIL, spends: None };
-    assert_eq!(serde_json::to_string(&WalletStakingActionReply::new(txid, &unbond)).unwrap(), r#"{"txid":"3f3e3d3c3b3a393837363534333231302f2e2d2c2b2a29282726252423222120","kind":"BeginDelegationUnbonding","bond_key":"1f1e1d1c1b1a191817161514131211100f0e0d0c0b0a09080706050403020100"}"#);
+    let unbond = StakingAction::WithdrawDelegationBond { amount_zats: 1, unique_pubkey: bond_key, signature: BondSignature::NIL, spends: txid };
+    assert_eq!(serde_json::to_string(&WalletStakingActionReply::new(txid, &unbond)).unwrap(), r#"{"txid":"3f3e3d3c3b3a393837363534333231302f2e2d2c2b2a29282726252423222120","kind":"WithdrawDelegationBond","bond_key":"1f1e1d1c1b1a191817161514131211100f0e0d0c0b0a09080706050403020100"}"#);
     assert_eq!(serde_json::to_string(&WalletSendReply { txid }).unwrap(), r#"{"txid":"3f3e3d3c3b3a393837363534333231302f2e2d2c2b2a29282726252423222120"}"#);
 
     // The bond key reads back as the key `wallet_staking_positions` would list.
@@ -150,7 +150,6 @@ fn kat_json_wallet_replies() {
     use zcash_primitives::transaction::StakingActionKind::*;
     for (kind, name) in [
         (CreateNewDelegationBond, "CreateNewDelegationBond"),
-        (BeginDelegationUnbonding, "BeginDelegationUnbonding"),
         (WithdrawDelegationBond, "WithdrawDelegationBond"),
         (RetargetDelegationBond, "RetargetDelegationBond"),
         (ConvertFinalizerRewardToDelegationBond, "ConvertFinalizerRewardToDelegationBond"),

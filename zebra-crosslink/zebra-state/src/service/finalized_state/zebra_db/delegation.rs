@@ -1,14 +1,15 @@
 //! Delegation bond database access and write methods.
 
-use std::collections::{HashMap, HashSet};
+use std::{collections::{HashMap, HashSet}, sync::Arc};
 
 use zcash_primitives::{bft::{FinalizerAddress, PubKeyID}, transaction::StakingAction};
-use zebra_chain::{amount::{Amount, NonNegative}, block, block::Height};
+use zebra_chain::{amount::{Amount, NonNegative}, block, block::Height, transaction::Transaction};
 
 use crate::{
     request::FinalizedBlock,
+    service::withdrawal_release::{self, PendingWithdrawal},
     service::finalized_state::{
-        disk_db::{DiskDb, DiskWriteBatch, WriteDisk},
+        disk_db::{DiskDb, DiskWriteBatch, ReadDisk, WriteDisk},
         disk_format::{AggregatedStakes, BondKey, BondStatus, DelegationBond, TransactionLocation},
         zebra_db::ZebraDb,
         TypedColumnFamily,
@@ -54,6 +55,14 @@ pub const FINALIZER_ADDRESS_BY_KEY: &str = "finalizer_address_by_key";
 /// The type for reading finalizer addresses from the database.
 pub type FinalizerAddressByKeyCf<'cf> = TypedColumnFamily<'cf, PubKeyID, FinalizerAddress>;
 
+/// The name of the released withdrawal column family: the k-th withdrawal a block releases, as
+/// the location (block height, k) -> the location of the unbond that carries it. Lightwalletd
+/// reads it to show the released notes in the block whose tree they enter.
+pub const RELEASED_WITHDRAWAL_BY_LOCATION: &str = "released_withdrawal_by_location";
+
+/// The type for reading released withdrawals from the database.
+pub type ReleasedWithdrawalByLocationCf<'cf> = TypedColumnFamily<'cf, TransactionLocation, TransactionLocation>;
+
 /// The finalizer addresses a staking action carries: Create's target, and Retarget's
 /// destination and source. Consensus verifies every one of them, but they are unverified data
 /// here; callers verify before trusting one.
@@ -94,6 +103,29 @@ impl ZebraDb {
     pub(crate) fn finalizer_address_by_key_cf(&self) -> FinalizerAddressByKeyCf<'_> {
         FinalizerAddressByKeyCf::new(&self.db, FINALIZER_ADDRESS_BY_KEY)
             .expect("column family was created when database was created")
+    }
+
+    /// Returns a typed handle to the released withdrawal column family.
+    pub(crate) fn released_withdrawal_by_location_cf(&self) -> ReleasedWithdrawalByLocationCf<'_> {
+        ReleasedWithdrawalByLocationCf::new(&self.db, RELEASED_WITHDRAWAL_BY_LOCATION)
+            .expect("column family was created when database was created")
+    }
+
+    /// The locations of the unbonds whose withdrawals the finalized block at `height` releases,
+    /// in release order.
+    pub fn released_withdrawals(&self, height: Height) -> Vec<TransactionLocation> {
+        self.released_withdrawal_by_location_cf()
+            .zs_items_in_range_ordered(
+                TransactionLocation::from_usize(height, 0)..=withdrawal_release::release_location(height),
+            )
+            .into_values()
+            .collect()
+    }
+
+    /// The finalized transaction at `location`, if there is one.
+    pub fn transaction_at(&self, location: TransactionLocation) -> Option<Arc<Transaction>> {
+        let tx_by_loc = self.db.cf_handle("tx_by_loc").unwrap();
+        self.db.zs_get(&tx_by_loc, &location)
     }
 
     /// The verified [`FinalizerAddress`] for a finalizer public key, if a finalized staking
@@ -188,6 +220,27 @@ impl ZebraDb {
                 let bond = delegation_bond_cf.zs_get(&key)?;
                 Some((key, bond, status))
             })
+    }
+
+    /// The withdrawals unbonds in the finalized state carry that no finalized block has released,
+    /// in release order. A burned bond's withdrawal is not among them: it is never released.
+    pub fn pending_withdrawals(&self) -> Vec<PendingWithdrawal> {
+        let mut pending: Vec<PendingWithdrawal> = self
+            .all_bonds()
+            .filter_map(|(_key, _bond, status)| match status {
+                BondStatus::Unbonding { unbonded_at } => Some(unbonded_at),
+                _ => None,
+            })
+            .map(|unbonded_at| {
+                let transaction = self
+                    .transaction_at(unbonded_at)
+                    .expect("a finalized bond's unbond transaction is in the finalized state");
+                PendingWithdrawal::of_transaction(&transaction, unbonded_at)
+                    .expect("every unbond is a withdrawal, which carries its outputs")
+            })
+            .collect();
+        pending.sort_by_key(|withdrawal| withdrawal.unbonded_at);
+        pending
     }
 
     /// Returns the aggregated stakes snapshot for a finalized block hash, if available.
@@ -298,6 +351,22 @@ impl DiskWriteBatch {
             finalized.block.transactions.iter().filter_map(|tx| tx.staking_action()),
         );
 
+        let released_withdrawal_by_location_cf = db.db.cf_handle(RELEASED_WITHDRAWAL_BY_LOCATION).unwrap();
+        for (k, withdrawal) in finalized.released_withdrawals.iter().enumerate() {
+            self.zs_insert(
+                &released_withdrawal_by_location_cf,
+                TransactionLocation::from_usize(*height, k),
+                withdrawal.unbonded_at,
+            );
+            self.prepare_withdrawn_delegation_bond(
+                &db.db,
+                db,
+                withdrawal.bond_key,
+                withdrawal_release::release_location(*height),
+                &mut overlay,
+            )?;
+        }
+
         // Iterate through all transactions in the block
         for (transaction_index, transaction) in finalized.block.transactions.iter().enumerate() {
             // Check if transaction has a staking action
@@ -318,13 +387,9 @@ impl DiskWriteBatch {
                         // Insert new bond
                         self.prepare_new_delegation_bond(&db.db, bond_key, bond, &mut overlay);
                     }
-                    StakingActionKind::BeginDelegationUnbonding => {
-                        // Mark bond as unbonding
-                        self.prepare_unbonding_delegation_bond(&db.db, db, bond_key, transaction_location, &mut overlay)?;
-                    }
                     StakingActionKind::WithdrawDelegationBond => {
-                        // Mark bond as withdrawn
-                        self.prepare_withdrawn_delegation_bond(&db.db, db, bond_key, transaction_location, &mut overlay)?;
+                        // Mark bond as unbonding; the block that releases it marks it withdrawn.
+                        self.prepare_unbonding_delegation_bond(&db.db, db, bond_key, transaction_location, &mut overlay)?;
                     }
                     StakingActionKind::RetargetDelegationBond => {
                         // Update the bond's target_finalizer
@@ -707,7 +772,12 @@ mod finalizer_address_tests {
         batch.prepare_finalizer_addresses_batch(
             db,
             &[
-                StakingAction::BeginDelegationUnbonding { unique_pubkey: BondKey([1; 32]), signature: BondSignature::NIL, spends: None },
+                StakingAction::WithdrawDelegationBond {
+                    amount_zats: 1,
+                    unique_pubkey: BondKey([1; 32]),
+                    signature: BondSignature::NIL,
+                    spends: zcash_primitives::transaction::TxId::from_bytes([1; 32]),
+                },
                 StakingAction::ConvertFinalizerRewardToDelegationBond {
                     this_finalizer: address(b"raw").pub_key,
                     amount_zats: 1,

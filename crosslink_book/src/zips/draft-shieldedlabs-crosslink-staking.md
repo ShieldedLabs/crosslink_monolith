@@ -74,6 +74,10 @@ TODO: Sources: [Design Overview §13](../crosslink-design-overview-20260914.md#s
 
 TODO: Sources: `STAKING_AUDIT.md`; `zebra-crosslink/zebra-state/src/service/check/delegation.rs`.
 
+## Withdrawal release
+
+TODO: Sources: `zebra-crosslink/zebra-state/src/service/withdrawal_release.rs`; `zebra-crosslink/zebra-consensus/src/transaction.rs` (`check_staking_withdraw_form`); `zebra-crosslink/zebra-chain/src/parallel/tree.rs`.
+
 ## Rosters
 
 TODO: Sources: [Design Overview §11](../crosslink-design-overview-20260914.md#section-11); [Ledger State](../concepts/ledger-state.md); `zebra-crosslink/zebra-state/src/new_network/bft.rs`.

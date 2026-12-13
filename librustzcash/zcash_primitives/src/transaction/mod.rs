@@ -1399,7 +1399,6 @@ impl CommandBuf {
 pub enum StakingActionKind {
     Null,
     CreateNewDelegationBond,
-    BeginDelegationUnbonding,
     WithdrawDelegationBond,
     RetargetDelegationBond,
 
@@ -1410,7 +1409,6 @@ impl From<StakingActionKind> for u8 {
         match v {
             StakingActionKind::Null => 0,
             StakingActionKind::CreateNewDelegationBond => 1,
-            StakingActionKind::BeginDelegationUnbonding => 2,
             StakingActionKind::WithdrawDelegationBond => 3,
             StakingActionKind::RetargetDelegationBond => 4,
             StakingActionKind::ConvertFinalizerRewardToDelegationBond => 5,
@@ -1423,7 +1421,6 @@ impl TryFrom<u8> for StakingActionKind {
         match v {
             0 => Ok(StakingActionKind::Null),
             1 => Ok(StakingActionKind::CreateNewDelegationBond),
-            2 => Ok(StakingActionKind::BeginDelegationUnbonding),
             3 => Ok(StakingActionKind::WithdrawDelegationBond),
             4 => Ok(StakingActionKind::RetargetDelegationBond),
             5 => Ok(StakingActionKind::ConvertFinalizerRewardToDelegationBond),
@@ -1587,22 +1584,18 @@ pub const STAKING_ACTION_DELAY: u32 = STAKING_DAY_WINDOW + 1;
 // A slash activating at `A` burns every bond delegated to a slashed finalizer at the end
 // of any block in `[A - W, A)`, and burns it before block `A`'s staking actions. Config
 // validation puts `A` at the first block of a staking day, so `A - W` is the first
-// block after the staking day at `A - 2 * STAKING_PERIOD`. Withdrawal needs
-// `STAKING_ACTION_DELAY` (more than one day window) after unbonding, so it always falls
-// in a later staking day than the unbond. A bond still delegated at the end of `A - W`
-// therefore unbonds no earlier than the day at `A - STAKING_PERIOD` and withdraws no
-// earlier than `A`, where it is already burned.
+// block after the staking day at `A - 2 * STAKING_PERIOD`. A withdrawal's notes are released
+// no earlier than `STAKING_PERIOD` after the withdrawal's own block. A bond still delegated at
+// the end of `A - W` therefore withdraws no earlier than the day at `A - STAKING_PERIOD` and is
+// released no earlier than `A`, where it is already burned.
 pub const SLASH_ANALYSIS_WINDOW: u32 = 2 * STAKING_PERIOD - STAKING_DAY_WINDOW;
 
 /// Blake2b-256 personalization for the staking-action leaf of the transaction
 /// hash tree (also used by the txid/auth digests in `txid.rs`).
 pub const ZCASH_CROSSLINK_HASH_PERSONALIZATION: &[u8; 16] = b"ZTxCrosslinkHash"; // ALT: "Stake"
 
-/// The wire tag of a [StakingAction::BeginDelegationUnbonding] that carries
-/// [StakingAction::spends]. Its body is the old one followed by the 32-byte spent bond txid.
-pub const SPENDING_UNBOND_TAG: u8 = 6;
-/// The wire tag of a [StakingAction::WithdrawDelegationBond] that carries
-/// [StakingAction::spends]. Its body is the old one followed by the 32-byte spent bond txid.
+/// The wire tag of a [StakingAction::WithdrawDelegationBond], which always carries
+/// [StakingAction::spends].
 pub const SPENDING_WITHDRAW_TAG: u8 = 7;
 /// The wire tag of a [StakingAction::RetargetDelegationBond] that carries
 /// [StakingAction::spends]. Its body is the old one followed by the 32-byte spent bond txid.
@@ -1651,22 +1644,20 @@ pub enum StakingAction {
         #[serde(serialize_with = "staking_action_json::array64")]
         signature: BondSignature,
     },
-    BeginDelegationUnbonding {
-        unique_pubkey: BondKey,
-        #[serde(serialize_with = "staking_action_json::array64")]
-        signature: BondSignature,
-        /// See [StakingAction::spends].
-        #[serde(with = "crate::bft::serde_as::opt_txid_reversed_hex")]
-        spends: Option<TxId>,
-    },
+    // Ends the bond: unbonds it and withdraws it in one transaction. The transaction's only other
+    // part is an Ironwood bundle with spends disabled, whose outputs are the withdrawal:
+    // `amount_zats` pays for them and the fee. Their note commitments enter the Ironwood tree not
+    // in this transaction's block but in the block that releases the withdrawal, once the staking
+    // action delay and finality have passed, so no anchor reaches them before then, and a slash
+    // before then burns them. The bond signature signs the sighash, which commits to the outputs.
     WithdrawDelegationBond {
         amount_zats: u64,
         unique_pubkey: BondKey,
         #[serde(serialize_with = "staking_action_json::array64")]
         signature: BondSignature,
         /// See [StakingAction::spends].
-        #[serde(with = "crate::bft::serde_as::opt_txid_reversed_hex")]
-        spends: Option<TxId>,
+        #[serde(with = "crate::bft::serde_as::txid_reversed_hex")]
+        spends: TxId,
     },
     // Retarget names both endpoints, and consensus validates `from_finalizer`
     // against the bond's current target. With both ends in the transaction, the
@@ -1718,7 +1709,6 @@ impl StakingAction {
     pub fn kind(&self) -> StakingActionKind {
         match self {
             StakingAction::CreateNewDelegationBond { .. } => StakingActionKind::CreateNewDelegationBond,
-            StakingAction::BeginDelegationUnbonding { .. } => StakingActionKind::BeginDelegationUnbonding,
             StakingAction::WithdrawDelegationBond { .. } => StakingActionKind::WithdrawDelegationBond,
             StakingAction::RetargetDelegationBond { .. } => StakingActionKind::RetargetDelegationBond,
             StakingAction::ConvertFinalizerRewardToDelegationBond { .. } => StakingActionKind::ConvertFinalizerRewardToDelegationBond,
@@ -1729,7 +1719,6 @@ impl StakingAction {
     pub fn bond_key(&self) -> BondKey {
         match self {
             StakingAction::CreateNewDelegationBond { unique_pubkey, .. }
-            | StakingAction::BeginDelegationUnbonding { unique_pubkey, .. }
             | StakingAction::WithdrawDelegationBond { unique_pubkey, .. }
             | StakingAction::RetargetDelegationBond { unique_pubkey, .. }
             | StakingAction::ConvertFinalizerRewardToDelegationBond { unique_pubkey, .. } => *unique_pubkey,
@@ -1741,12 +1730,9 @@ impl StakingAction {
     pub fn unique_pubkey(&self) -> BondKey {
         match self {
             StakingAction::CreateNewDelegationBond { unique_pubkey, .. }
-            | StakingAction::BeginDelegationUnbonding { unique_pubkey, .. }
             | StakingAction::WithdrawDelegationBond { unique_pubkey, .. }
             | StakingAction::RetargetDelegationBond { unique_pubkey, .. }
-            | StakingAction::ConvertFinalizerRewardToDelegationBond { unique_pubkey, .. } => {
-                *unique_pubkey
-            }
+            | StakingAction::ConvertFinalizerRewardToDelegationBond { unique_pubkey, .. } => *unique_pubkey,
         }
     }
 
@@ -1783,7 +1769,6 @@ impl StakingAction {
     pub fn signature(&self) -> BondSignature {
         match self {
             StakingAction::CreateNewDelegationBond { signature, .. }
-            | StakingAction::BeginDelegationUnbonding { signature, .. }
             | StakingAction::WithdrawDelegationBond { signature, .. }
             | StakingAction::RetargetDelegationBond { signature, .. }
             | StakingAction::ConvertFinalizerRewardToDelegationBond { signature, .. } => *signature,
@@ -1794,12 +1779,9 @@ impl StakingAction {
     pub fn set_signature(&mut self, sig: BondSignature) {
         match self {
             StakingAction::CreateNewDelegationBond { signature, .. }
-            | StakingAction::BeginDelegationUnbonding { signature, .. }
             | StakingAction::WithdrawDelegationBond { signature, .. }
             | StakingAction::RetargetDelegationBond { signature, .. }
-            | StakingAction::ConvertFinalizerRewardToDelegationBond { signature, .. } => {
-                *signature = sig
-            }
+            | StakingAction::ConvertFinalizerRewardToDelegationBond { signature, .. } => *signature = sig,
         }
     }
 
@@ -1860,16 +1842,15 @@ impl StakingAction {
     /// The bond txid this action spends, for an action on an existing bond.
     ///
     /// From [`NetworkUpgrade::FeaturenetUpgrade3`] a bond is a single unspent output: an
-    /// unbond, withdraw or retarget must name the bond's txid, and its own txid becomes the
+    /// withdraw or retarget must name the bond's txid, and its own txid becomes the
     /// bond's. The bond's txid is that of the last action that spent the bond, or of the
     /// transaction that created it when no action has. Each bond txid can be spent once, so an
     /// action can never be mined twice, as a Zcash spend can't. Before the upgrade the field
     /// must be absent, and the action is carried under its old wire tag.
     pub fn spends(&self) -> Option<TxId> {
         match self {
-            StakingAction::BeginDelegationUnbonding { spends, .. }
-            | StakingAction::WithdrawDelegationBond { spends, .. }
-            | StakingAction::RetargetDelegationBond { spends, .. } => *spends,
+            StakingAction::RetargetDelegationBond { spends, .. } => *spends,
+            StakingAction::WithdrawDelegationBond { spends, .. } => Some(*spends),
             StakingAction::CreateNewDelegationBond { .. }
             | StakingAction::ConvertFinalizerRewardToDelegationBond { .. } => None,
         }
@@ -1880,10 +1861,19 @@ impl StakingAction {
     pub fn acts_on_existing_bond(&self) -> bool {
         matches!(
             self,
-            StakingAction::BeginDelegationUnbonding { .. }
-                | StakingAction::WithdrawDelegationBond { .. }
-                | StakingAction::RetargetDelegationBond { .. }
+            StakingAction::WithdrawDelegationBond { .. } | StakingAction::RetargetDelegationBond { .. }
         )
+    }
+
+    /// Whether this action unbonds the bond, which only a withdrawal does.
+    pub fn unbonds(&self) -> bool {
+        matches!(self, StakingAction::WithdrawDelegationBond { .. })
+    }
+
+    /// Whether the transaction's Ironwood note commitments wait for this action's withdrawal to
+    /// be released, instead of entering the tree in the transaction's own block.
+    pub fn defers_ironwood_outputs(&self) -> bool {
+        matches!(self, StakingAction::WithdrawDelegationBond { .. })
     }
 
     /// The wire tag: the kind's tag, or the spending form's tag when the action carries
@@ -1891,7 +1881,6 @@ impl StakingAction {
     pub fn wire_tag(&self) -> u8 {
         match (self.kind(), self.spends()) {
             (kind, None) => u8::from(kind),
-            (StakingActionKind::BeginDelegationUnbonding, Some(_)) => SPENDING_UNBOND_TAG,
             (StakingActionKind::WithdrawDelegationBond, Some(_)) => SPENDING_WITHDRAW_TAG,
             (StakingActionKind::RetargetDelegationBond, Some(_)) => SPENDING_RETARGET_TAG,
             (kind, Some(_)) => unreachable!("{kind:?} carries no spent version"),
@@ -1920,16 +1909,11 @@ impl StakingAction {
                 target_finalizer.write(&mut writer)?;
                 writer.write_u64_le(*amount_zats)
             }
-            StakingAction::BeginDelegationUnbonding { unique_pubkey, signature, spends } => {
-                writer.write_all(&unique_pubkey.0)?;
-                writer.write_all(&signature.0)?;
-                write_spends(&mut writer, spends)
-            }
             StakingAction::WithdrawDelegationBond { amount_zats, unique_pubkey, signature, spends } => {
                 writer.write_all(&unique_pubkey.0)?;
                 writer.write_all(&signature.0)?;
                 writer.write_u64_le(*amount_zats)?;
-                write_spends(&mut writer, spends)
+                writer.write_all(spends.as_ref())
             }
             StakingAction::RetargetDelegationBond { unique_pubkey, signature, from_finalizer, to_finalizer, spends } => {
                 writer.write_all(&unique_pubkey.0)?;
@@ -1970,12 +1954,11 @@ impl StakingAction {
         }
 
         let (kind, is_spending) = match tag {
-            SPENDING_UNBOND_TAG => (StakingActionKind::BeginDelegationUnbonding, true),
             SPENDING_WITHDRAW_TAG => (StakingActionKind::WithdrawDelegationBond, true),
             SPENDING_RETARGET_TAG => (StakingActionKind::RetargetDelegationBond, true),
             _ => match StakingActionKind::try_from(tag) {
-                Ok(kind) => (kind, false),
-                Err(()) => {
+                Ok(kind) if kind != StakingActionKind::WithdrawDelegationBond => (kind, false),
+                _ => {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidInput,
                         format!("unexpected staking action tag: {tag}"),
@@ -2008,15 +1991,9 @@ impl StakingAction {
                     amount_zats, unique_pubkey: b32_0, bond_salt: BondSalt(bond_salt), target_finalizer, signature: b64_0,
                 }))
             }
-            StakingActionKind::BeginDelegationUnbonding => {
-                let spends = read_spends(&mut reader)?;
-                Ok(Some(StakingAction::BeginDelegationUnbonding {
-                    unique_pubkey: b32_0, signature: b64_0, spends,
-                }))
-            }
             StakingActionKind::WithdrawDelegationBond => {
                 let amount_zats = reader.read_u64_le()?;
-                let spends = read_spends(&mut reader)?;
+                let spends = read_spends(&mut reader)?.expect("the withdraw tag always spends");
                 Ok(Some(StakingAction::WithdrawDelegationBond {
                     amount_zats, unique_pubkey: b32_0, signature: b64_0, spends,
                 }))
@@ -2077,18 +2054,12 @@ impl std::fmt::Display for StakingAction {
                 fmter.field("target_finalizer", &target_finalizer.encode());
                 fmter.field("amount_zats", amount_zats);
             }
-            StakingAction::BeginDelegationUnbonding { unique_pubkey, signature, spends } => {
-                fmter.field("kind", &"BeginDelegationUnbonding");
-                fmter.field("unique_public_key", &Shown(unique_pubkey));
-                fmter.field("signature", &Shown(signature));
-                if let Some(spends) = spends { fmter.field("spends", &Shown(spends)); }
-            }
             StakingAction::WithdrawDelegationBond { amount_zats, unique_pubkey, signature, spends } => {
                 fmter.field("kind", &"WithdrawDelegationBond");
                 fmter.field("unique_public_key", &Shown(unique_pubkey));
                 fmter.field("signature", &Shown(signature));
                 fmter.field("amount_zats", amount_zats);
-                if let Some(spends) = spends { fmter.field("spends", &Shown(spends)); }
+                fmter.field("spends", &Shown(spends));
             }
             StakingAction::RetargetDelegationBond { unique_pubkey, signature, from_finalizer, to_finalizer, spends } => {
                 fmter.field("kind", &"RetargetDelegationBond");
@@ -2118,7 +2089,6 @@ impl std::fmt::Display for StakingAction {
 pub enum StakingActionRequest {
     CreateNewDelegationBond{ amount_zats: u64, target_finalizer: FinalizerAddress },
     RetargetDelegationBond{ bond_key: BondKey, target_finalizer: FinalizerAddress },
-    BeginDelegationUnbonding{ bond_key: BondKey },
     WithdrawDelegationBond{ bond_key: BondKey },
     /// `finalizer_key_seed` is the finalizer's `explicit_bft_key_seed` config string; the
     /// wallet derives the finalizer signing key from it exactly as the node does

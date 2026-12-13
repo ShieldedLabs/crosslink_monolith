@@ -274,14 +274,10 @@ impl DiskWriteBatch {
                 }
             })?;
 
-        let mut new_value_pool = value_pool
-            .add_chain_value_pool_change(block_value_pool_change)
-            .map_err(|value_balance_error| ValidateContextError::AddValuePool {
-                value_balance_error,
-                chain_value_pools: Box::new(value_pool),
-                block_value_pool_change: Box::new(block_value_pool_change),
-                height: Some(finalized.height),
-            })?;
+        // The block's own change comes last: an unbond that carries its withdrawal pays its
+        // fee out of the unbonded pool, which holds that bond's value only after the unbonding
+        // below moves it there. The non-finalized state applies the block's change last too.
+        let mut new_value_pool = value_pool;
 
         // Crosslink: apply bond rewards to the staking_bonded tally FIRST, before unbonding
         // moves value between pools, to match the order the non-finalized state uses.
@@ -306,7 +302,7 @@ impl DiskWriteBatch {
             new_value_pool.set_finalizer_rewards_amount(new_amount);
         }
 
-        // Crosslink: BeginDelegationUnbonding moves value from staking_bonded to
+        // Crosslink: WithdrawDelegationBond moves value from staking_bonded to
         // staking_unbonded. `chain_value_pool_change` only accounts for value entering or
         // leaving the chain, not transfers between pools, so it is applied here using the
         // pre-computed unbonding amounts (which already include rewards).
@@ -324,6 +320,25 @@ impl DiskWriteBatch {
                 (current_unbonded + bond_amount).expect("staking_unbonded pool should not overflow");
             new_value_pool.set_staking_unbonded_amount(new_unbonded);
         }
+
+        for withdrawal in &finalized.released_withdrawals {
+            let new_unbonded: Amount<NonNegative> = (new_value_pool.staking_unbonded_amount() - withdrawal.value)
+                .expect("staking_unbonded pool should not underflow");
+            new_value_pool.set_staking_unbonded_amount(new_unbonded);
+            let new_ironwood: Amount<NonNegative> = (new_value_pool.ironwood_amount() + withdrawal.value)
+                .expect("ironwood pool should not overflow");
+            new_value_pool.set_ironwood_value_balance(ValueBalance::from_ironwood_amount(new_ironwood));
+        }
+
+        let pools_before_block = new_value_pool;
+        let new_value_pool = pools_before_block
+            .add_chain_value_pool_change(block_value_pool_change)
+            .map_err(|value_balance_error| ValidateContextError::AddValuePool {
+                value_balance_error,
+                chain_value_pools: Box::new(pools_before_block),
+                block_value_pool_change: Box::new(block_value_pool_change),
+                height: Some(finalized.height),
+            })?;
 
         // Update value pool metrics for observability (ZIP-209 compliance monitoring)
         value_pool_metrics(&new_value_pool);

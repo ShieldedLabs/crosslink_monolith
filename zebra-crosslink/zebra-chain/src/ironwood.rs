@@ -15,6 +15,10 @@ use crate::orchard;
 #[cfg(any(test, feature = "proptest-impl"))]
 mod arbitrary;
 
+/// An Ironwood note commitment, as the Ironwood note commitment tree holds it: the x-coordinate
+/// of the commitment point.
+pub type NoteCommitmentX = halo2::pasta::pallas::Base;
+
 /// An Ironwood nullifier.
 ///
 /// Wraps [`orchard::Nullifier`] (Ironwood reuses the Orchard nullifier construction). The Ironwood

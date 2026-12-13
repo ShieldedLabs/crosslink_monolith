@@ -42,6 +42,7 @@ use crate::{
     request::Treestate,
     service::{
         check,
+        withdrawal_release::{self, PendingWithdrawal},
         finalized_state::disk_format::{
             self, BondKey,
         },
@@ -200,6 +201,11 @@ pub struct ChainInner {
     /// Pre-burn (key, status) per bond burned at each block height, to restore on revert.
     /// Indexed by block position in the chain (0 = first non-finalized block).
     pub(crate) bond_burns: Vec<Vec<(disk_format::BondKey, BondStatusInChain)>>,
+
+    /// The withdrawals unbonds have carried and no block has released yet, on this chain and in
+    /// the finalized state below it, in release order. A burned bond's withdrawal stays here and
+    /// is never released.
+    pub(crate) pending_withdrawals: BTreeMap<TransactionLocation, PendingWithdrawal>,
 
     // Note commitment trees
     //
@@ -394,6 +400,7 @@ impl Chain {
             bond_retargets: Vec::new(),
             bond_txids: Vec::new(),
             bond_burns: Vec::new(),
+            pending_withdrawals: BTreeMap::new(),
             sprout_anchors: MultiSet::new(),
             sprout_anchors_by_height: Default::default(),
             sprout_trees_by_anchor: Default::default(),
@@ -434,6 +441,84 @@ impl Chain {
         chain.add_history_tree(finalized_tip_height, history_tree);
 
         chain
+    }
+
+    /// This chain, with the withdrawals still pending in the finalized state it starts from.
+    pub(crate) fn with_pending_withdrawals(mut self, pending: impl IntoIterator<Item = PendingWithdrawal>) -> Self {
+        self.inner.pending_withdrawals = pending.into_iter().map(|withdrawal| (withdrawal.unbonded_at, withdrawal)).collect();
+        self
+    }
+
+    /// The withdrawals the block at `height` releases if it extends this chain, in release order:
+    /// every pending one that is due, unless its bond was burned.
+    pub(crate) fn withdrawals_released_at(
+        &self,
+        finalized_state: &crate::service::finalized_state::ZebraDb,
+        height: Height,
+    ) -> Vec<PendingWithdrawal> {
+        let finalized_height = std::cell::OnceCell::new();
+        self.pending_withdrawals
+            .values()
+            .filter(|withdrawal| {
+                matches!(
+                    self.delegation_bonds.get(&withdrawal.bond_key),
+                    Some((_, BondStatusInChain::Unbonding { .. }))
+                )
+            })
+            .filter(|withdrawal| {
+                withdrawal_release::is_due(&self.network, height, withdrawal.unbonded_at.height, || {
+                    *finalized_height.get_or_init(|| check::delegation::chain_finalized_height(Some(self), finalized_state))
+                })
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// Releases `released` at the start of the block at `height`: each bond is withdrawn, and its
+    /// value moves from the unbonded pool to the Ironwood pool. The note commitments enter the
+    /// tree with the block's own.
+    fn release_withdrawals(&mut self, released: &[PendingWithdrawal], height: Height) -> Result<(), ValidateContextError> {
+        for withdrawal in released {
+            self.pending_withdrawals
+                .remove(&withdrawal.unbonded_at)
+                .expect("a released withdrawal is pending");
+            let (_bond, status) = self.inner.delegation_bonds
+                .get_mut(&withdrawal.bond_key)
+                .expect("a released withdrawal's bond is in the chain");
+            *status = BondStatusInChain::Withdrawn {
+                withdrawn_at: withdrawal_release::release_location(height),
+                unbonded_at: Some(withdrawal.unbonded_at),
+            };
+
+            let pools = &mut self.inner.chain_value_pools;
+            let unbonded = (pools.staking_unbonded_amount() - withdrawal.value)
+                .map_err(|e| ValidateContextError::InvalidDelegationBond(format!("staking_unbonded pool underflow releasing a withdrawal: {e:?}")))?;
+            let ironwood = (pools.ironwood_amount() + withdrawal.value)
+                .map_err(|e| ValidateContextError::InvalidDelegationBond(format!("ironwood pool overflow releasing a withdrawal: {e:?}")))?;
+            pools.set_staking_unbonded_amount(unbonded);
+            pools.set_ironwood_value_balance(ValueBalance::from_ironwood_amount(ironwood));
+        }
+        Ok(())
+    }
+
+    /// Undoes [`Self::release_withdrawals`] for a block popped from the tip.
+    fn unrelease_withdrawals(&mut self, released: &[PendingWithdrawal]) {
+        for withdrawal in released {
+            let (_bond, status) = self.inner.delegation_bonds
+                .get_mut(&withdrawal.bond_key)
+                .expect("a released withdrawal's bond is in the chain");
+            *status = BondStatusInChain::Unbonding { unbonded_at: withdrawal.unbonded_at };
+
+            let pools = &mut self.inner.chain_value_pools;
+            let unbonded = (pools.staking_unbonded_amount() + withdrawal.value)
+                .expect("reverting a release should not overflow the unbonded pool");
+            let ironwood = (pools.ironwood_amount() - withdrawal.value)
+                .expect("reverting a release should not underflow the ironwood pool");
+            pools.set_staking_unbonded_amount(unbonded);
+            pools.set_ironwood_value_balance(ValueBalance::from_ironwood_amount(ironwood));
+
+            self.pending_withdrawals.insert(withdrawal.unbonded_at, withdrawal.clone());
+        }
     }
 
     /// Is the internal state of `self` the same as `other`?
@@ -555,7 +640,7 @@ impl Chain {
         let mut unbonding_amounts: Vec<(BondKey, u64)> = Vec::new();
         for tx in block.block.transactions.iter() {
             if let Some(staking_action) = tx.staking_action() {
-                if staking_action.kind() == StakingActionKind::BeginDelegationUnbonding {
+                if staking_action.unbonds() {
                     let bond_key = staking_action.bond_key();
                     let (bond, _status) = self.delegation_bonds.get(&bond_key)
                         .expect("bond must exist when unbonding");
@@ -1878,7 +1963,12 @@ impl Chain {
         // - the rest of the Chain updates
         rayon::in_place_scope_fifo(|scope| {
             // Spawns a separate rayon task for each note commitment tree
-            tree_result = Some(nct.update_trees_parallel(&contextually_valid.block.clone()));
+            let released: Vec<_> = contextually_valid
+                .released_withdrawals
+                .iter()
+                .flat_map(|withdrawal| withdrawal.note_commitments.iter().copied())
+                .collect();
+            tree_result = Some(nct.update_trees_parallel_with_released(&contextually_valid.block.clone(), &released));
 
             scope.spawn_fifo(|_scope| {
                 partial_result =
@@ -1936,9 +2026,9 @@ impl Chain {
     ///
     /// Updates the chain's delegation bond state based on the staking action kind:
     /// - CreateNewDelegationBond: creates new bond
-    /// - BeginDelegationUnbonding: looks up bond from self.delegation_bonds, updates status,
-    ///   decreases staking_bonded pool, increases staking_unbonded pool
-    /// - WithdrawDelegationBond: looks up bond from self.delegation_bonds and updates status
+    /// - WithdrawDelegationBond: looks up bond from self.delegation_bonds, marks it unbonding,
+    ///   decreases staking_bonded pool, increases staking_unbonded pool; the block that releases
+    ///   the withdrawal marks it withdrawn
     fn update_chain_tip_with_delegation_bond(
         &mut self,
         staking_action: &zcash_primitives::transaction::StakingAction,
@@ -1970,8 +2060,7 @@ impl Chain {
     ///
     /// This reverses the state changes made by `update_chain_tip_with_delegation_bond`:
     /// - CreateNewDelegationBond: removes bond from delegation_bonds
-    /// - BeginDelegationUnbonding: changes status back from Unbonding to Active
-    /// - WithdrawDelegationBond: changes status back from Withdrawn to Unbonding
+    /// - WithdrawDelegationBond: changes status back from Unbonding to Active
     /// - RetargetDelegationBond: handled at block level via bond_retargets, not here
     fn revert_delegation_bond(
         &mut self,
@@ -1991,7 +2080,7 @@ impl Chain {
                     "bond must be present if it was added to chain"
                 );
             }
-            StakingActionKind::BeginDelegationUnbonding => {
+            StakingActionKind::WithdrawDelegationBond => {
                 // Change status back from Unbonding to Active
                 let (bond, status) = self.delegation_bonds.get_mut(&bond_key).expect(
                     "bond must be present if unbonding was added to chain"
@@ -2011,16 +2100,6 @@ impl Chain {
                 let new_unbonded = (current_unbonded - bond_amount)
                     .expect("reverting unbonding should not underflow unbonded pool");
                 self.chain_value_pools.set_staking_unbonded_amount(new_unbonded);
-            }
-            StakingActionKind::WithdrawDelegationBond => {
-                // Change status back from Withdrawn to Unbonding
-                let (_bond, status) = self.delegation_bonds.get_mut(&bond_key).expect(
-                    "bond must be present if withdrawal was added to chain"
-                );
-                let BondStatusInChain::Withdrawn { unbonded_at: Some(unbonded_at), .. } = *status else {
-                    panic!("bond should be withdrawn, with a known unbonding location, if withdrawal was added to chain");
-                };
-                *status = BondStatusInChain::Unbonding { unbonded_at };
             }
             StakingActionKind::ConvertFinalizerRewardToDelegationBond => {
                 // Remove the bond and refund the bank; pools revert through the
@@ -2081,6 +2160,10 @@ impl Chain {
         self.bond_retargets.push(HashMap::new());
         self.bond_txids.push(HashMap::new());
         self.bond_burns.push(Vec::new());
+
+        // Released withdrawals come before the block's transactions, as their notes come before
+        // the transactions' notes in the tree.
+        self.release_withdrawals(&contextually_valid.released_withdrawals, height)?;
 
         // for each transaction in block
         for (transaction_index, (transaction, transaction_hash)) in block
@@ -2219,6 +2302,9 @@ impl Chain {
                     &transaction_hash,
                     transaction_location,
                 )?;
+            }
+            if let Some(withdrawal) = PendingWithdrawal::of_transaction(transaction, transaction_location) {
+                self.pending_withdrawals.insert(transaction_location, withdrawal);
             }
 
         }
@@ -2457,6 +2543,12 @@ impl UpdateWith<ContextuallyVerifiedBlock> for Chain {
             .expect("work has already been validated");
         self.partial_cumulative_work -= block_work;
 
+        // Revert in the reverse of the order the push applied, so no pool goes negative midway:
+        // an unbond that carries its withdrawal pays its fee out of the unbonded pool, which held
+        // that bond's value only once the unbond moved it there.
+        // Note that size is 0 because it isn't needed for reverting.
+        self.revert_chain_with(&(*chain_value_pool_change, height, 0), position);
+
         // for each transaction in block
         for (transaction, transaction_hash) in
             block.transactions.iter().zip(transaction_hashes.iter())
@@ -2549,6 +2641,18 @@ impl UpdateWith<ContextuallyVerifiedBlock> for Chain {
             if let Some(staking_action) = transaction.staking_action() {
                 self.revert_delegation_bond(staking_action, position);
             }
+            // A finalized block's withdrawal stays pending: the chain still covers the state the
+            // block was finalized into.
+            if position == RevertPosition::Tip && transaction.defers_ironwood_outputs() {
+                let transaction_location = *self
+                    .tx_loc_by_hash
+                    .get(transaction_hash)
+                    .expect("transactions must be present if block was added to chain");
+                assert!(
+                    self.pending_withdrawals.remove(&transaction_location).is_some(),
+                    "an unbond's withdrawal is pending until a later block releases it"
+                );
+            }
 
             // TODO: move this to the history tree UpdateWith.revert...()?
             // remove `transaction.hash` from `tx_loc_by_hash`
@@ -2579,6 +2683,10 @@ impl UpdateWith<ContextuallyVerifiedBlock> for Chain {
             self.revert_chain_with(&(ironwood_shielded_data, transaction_hash), position);
         }
 
+        if position == RevertPosition::Tip {
+            self.unrelease_withdrawals(&contextually_valid.released_withdrawals);
+        }
+
         // TODO: move these to the shielded UpdateWith.revert...()?
         self.remove_sprout_tree_and_anchor(position, height);
         self.remove_sapling_tree_and_anchor(position, height);
@@ -2587,10 +2695,6 @@ impl UpdateWith<ContextuallyVerifiedBlock> for Chain {
 
         // TODO: move this to the history tree UpdateWith.revert...()?
         self.remove_history_tree(position, height);
-
-        // revert the chain value pool balances, if needed
-        // note that size is 0 because it isn't need for reverting
-        self.revert_chain_with(&(*chain_value_pool_change, height, 0), position);
     }
 }
 
@@ -3220,21 +3324,15 @@ mod bond_status_tests {
             std::iter::empty(),
         );
 
-        let unbond = StakingAction::BeginDelegationUnbonding { unique_pubkey: key, signature: BondSignature::NIL, spends: None };
-        let withdraw = StakingAction::WithdrawDelegationBond { amount_zats: 1000, unique_pubkey: key, signature: BondSignature::NIL, spends: None };
+        let withdraw = StakingAction::WithdrawDelegationBond { amount_zats: 1000, unique_pubkey: key, signature: BondSignature::NIL, spends: TxId::from_bytes([1; 32]) };
         let hash = transaction::Hash([0; 32]);
 
-        chain.update_chain_tip_with_delegation_bond(&unbond, &hash, loc(200)).unwrap();
-        chain.update_chain_tip_with_delegation_bond(&withdraw, &hash, loc(300)).unwrap();
-        assert_eq!(
-            chain.delegation_bonds[&key],
-            (bond, BondStatusInChain::Withdrawn { withdrawn_at: loc(300), unbonded_at: Some(loc(200)) })
-        );
-
-        chain.revert_delegation_bond(&withdraw, RevertPosition::Tip);
+        // A withdrawal spends its bond, so the block's bond txid map must exist.
+        chain.inner.bond_txids.push(Default::default());
+        chain.update_chain_tip_with_delegation_bond(&withdraw, &hash, loc(200)).unwrap();
         assert_eq!(chain.delegation_bonds[&key], (bond, BondStatusInChain::Unbonding { unbonded_at: loc(200) }));
 
-        chain.revert_delegation_bond(&unbond, RevertPosition::Tip);
+        chain.revert_delegation_bond(&withdraw, RevertPosition::Tip);
         assert_eq!(chain.delegation_bonds[&key], (bond, BondStatusInChain::Active));
     }
 }

@@ -476,7 +476,8 @@ impl NonFinalizedState {
             finalized_state.finalized_value_pool(),
             finalized_state.all_bonds(),
             finalized_state.all_finalizer_rewards(),
-        );
+        )
+        .with_pending_withdrawals(finalized_state.pending_withdrawals());
 
         let (height, hash) = (prepared.height, prepared.hash);
 
@@ -562,7 +563,7 @@ impl NonFinalizedState {
         );
 
         // Quick check that doesn't read from disk
-        let contextual = ContextuallyVerifiedBlock::with_block_and_spent_utxos(
+        let mut contextual = ContextuallyVerifiedBlock::with_block_and_spent_utxos(
             prepared.clone(),
             spent_utxos.clone(),
             calculate_deferred_pool_balance_change(prepared.height, &self.network),
@@ -576,6 +577,9 @@ impl NonFinalizedState {
                 spent_utxo_count: spent_utxos.len(),
             }
         })?;
+
+        // After the slash burns, so that a burned bond's withdrawal is not released.
+        contextual.released_withdrawals = new_chain.withdrawals_released_at(finalized_state, height);
 
         let mut chain =
             Self::validate_and_update_parallel(new_chain, contextual, sprout_final_treestates)?;

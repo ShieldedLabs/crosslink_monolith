@@ -69,10 +69,21 @@ impl NoteCommitmentTrees {
     ///
     /// If any of the tree updates cause an error,
     /// it will be returned at the end of the parallel batches.
-    #[allow(clippy::unwrap_in_result)]
     pub fn update_trees_parallel(
         &mut self,
         block: &Arc<Block>,
+    ) -> Result<(), NoteCommitmentTreeError> {
+        self.update_trees_parallel_with_released(block, &[])
+    }
+
+    /// [`Self::update_trees_parallel`], with `released` Ironwood note commitments appended
+    /// before the block's own: the outputs of the withdrawals this block releases, in release
+    /// order.
+    #[allow(clippy::unwrap_in_result)]
+    pub fn update_trees_parallel_with_released(
+        &mut self,
+        block: &Arc<Block>,
+        released: &[halo2::pasta::pallas::Base],
     ) -> Result<(), NoteCommitmentTreeError> {
         let block = block.clone();
         let height = block
@@ -91,8 +102,11 @@ impl NoteCommitmentTrees {
         let sprout_note_commitments: Vec<_> = block.sprout_note_commitments().cloned().collect();
         let sapling_note_commitments: Vec<_> = block.sapling_note_commitments().cloned().collect();
         let orchard_note_commitments: Vec<_> = block.orchard_note_commitments().cloned().collect();
-        let ironwood_note_commitments: Vec<_> =
-            block.ironwood_note_commitments().cloned().collect();
+        let ironwood_note_commitments: Vec<_> = released
+            .iter()
+            .chain(block.ironwood_note_commitments())
+            .cloned()
+            .collect();
 
         let mut sprout_result = None;
         let mut sapling_result = None;

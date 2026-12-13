@@ -514,6 +514,33 @@ impl Parameters for MainNetwork {
 /// The Crosslink testnet activation height of [`NetworkUpgrade::FeaturenetUpgrade1`].
 pub const TESTNET_FEATURENET_UPGRADE_1_HEIGHT: u32 = 55_296;
 
+/// The featurenet upgrade heights [`TestNetwork`] reports once a node has set them with
+/// [`set_testnet_featurenet_upgrade_heights`], one per upgrade from FeaturenetUpgrade1. Zero
+/// means not set, and `u32::MAX` unscheduled.
+static TESTNET_FEATURENET_UPGRADE_HEIGHTS: [core::sync::atomic::AtomicU32; 5] =
+    [const { core::sync::atomic::AtomicU32::new(0) }; 5];
+
+/// Makes [`TestNetwork`] report the featurenet upgrade heights a node runs with, FeaturenetUpgrade1
+/// to FeaturenetUpgrade5, in place of the defaults. A wallet builds its transactions against
+/// [`TestNetwork`], so a node whose configuration moves these heights sets them before it starts
+/// its wallet, or every transaction the wallet makes carries a branch ID the node refuses.
+pub fn set_testnet_featurenet_upgrade_heights(heights: [Option<u32>; 5]) {
+    for (slot, height) in TESTNET_FEATURENET_UPGRADE_HEIGHTS.iter().zip(heights) {
+        let height = height.unwrap_or(u32::MAX);
+        assert!(height != 0, "no upgrade activates at genesis");
+        slot.store(height, core::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// The height [`TestNetwork`] reports for featurenet upgrade `index` (0 for FeaturenetUpgrade1).
+fn testnet_featurenet_upgrade_height(index: usize, default: Option<u32>) -> Option<BlockHeight> {
+    match TESTNET_FEATURENET_UPGRADE_HEIGHTS[index].load(core::sync::atomic::Ordering::Relaxed) {
+        0 => default.map(BlockHeight),
+        u32::MAX => None,
+        height => Some(BlockHeight(height)),
+    }
+}
+
 /// The Crosslink testnet activation height of [`NetworkUpgrade::FeaturenetUpgrade2`].
 pub const TESTNET_FEATURENET_UPGRADE_2_HEIGHT: Option<u32> = Some(165_000);
 
@@ -573,19 +600,19 @@ impl Parameters for TestNetwork {
             #[cfg(zcash_unstable = "nu7")]
             NetworkUpgrade::Nu7 => None,
             NetworkUpgrade::FeaturenetUpgrade1 => {
-                Some(BlockHeight(TESTNET_FEATURENET_UPGRADE_1_HEIGHT))
+                testnet_featurenet_upgrade_height(0, Some(TESTNET_FEATURENET_UPGRADE_1_HEIGHT))
             }
             NetworkUpgrade::FeaturenetUpgrade2 => {
-                TESTNET_FEATURENET_UPGRADE_2_HEIGHT.map(BlockHeight)
+                testnet_featurenet_upgrade_height(1, TESTNET_FEATURENET_UPGRADE_2_HEIGHT)
             }
             NetworkUpgrade::FeaturenetUpgrade3 => {
-                TESTNET_FEATURENET_UPGRADE_3_HEIGHT.map(BlockHeight)
+                testnet_featurenet_upgrade_height(2, TESTNET_FEATURENET_UPGRADE_3_HEIGHT)
             }
             NetworkUpgrade::FeaturenetUpgrade4 => {
-                TESTNET_FEATURENET_UPGRADE_4_HEIGHT.map(BlockHeight)
+                testnet_featurenet_upgrade_height(3, TESTNET_FEATURENET_UPGRADE_4_HEIGHT)
             }
             NetworkUpgrade::FeaturenetUpgrade5 => {
-                TESTNET_FEATURENET_UPGRADE_5_HEIGHT.map(BlockHeight)
+                testnet_featurenet_upgrade_height(4, TESTNET_FEATURENET_UPGRADE_5_HEIGHT)
             }
         }
     }

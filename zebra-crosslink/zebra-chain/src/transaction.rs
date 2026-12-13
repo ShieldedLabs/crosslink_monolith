@@ -1286,6 +1286,12 @@ impl Transaction {
             .map(|nullifier| ironwood::Nullifier::from(*nullifier))
     }
 
+    /// Whether this transaction's Ironwood note commitments wait for its staking action's
+    /// withdrawal to be released, instead of entering the Ironwood tree in its own block.
+    pub fn defers_ironwood_outputs(&self) -> bool {
+        self.staking_action().is_some_and(|staking_action| staking_action.defers_ironwood_outputs())
+    }
+
     /// Access the Ironwood note commitments in this transaction, if there are any,
     /// regardless of version.
     pub fn ironwood_note_commitments(&self) -> impl Iterator<Item = &pallas::Base> {
@@ -1663,12 +1669,6 @@ impl Transaction {
                 let amount = amount(ValueBalanceError::StakingBonded)?;
                 Ok(ValueBalance::from_staking_bonded_amount(amount.neg()))
             }
-            StakingActionKind::WithdrawDelegationBond => {
-                let amount = amount(ValueBalanceError::StakingUnbonded)?;
-                Ok(ValueBalance::from_staking_unbonded_amount(
-                    amount.constrain().expect("a non-negative amount is a valid signed amount"),
-                ))
-            }
             StakingActionKind::ConvertFinalizerRewardToDelegationBond => {
                 // Unlike unbonding, the amount is in the action, so the pool-to-pool
                 // move can be expressed here: the finalizer bank pays out (positive,
@@ -1679,6 +1679,19 @@ impl Transaction {
                     amount.constrain().expect("a non-negative amount is a valid signed amount"),
                 );
                 vb.set_staking_bonded_amount(amount.neg());
+                Ok(vb)
+            }
+            StakingActionKind::WithdrawDelegationBond => {
+                // The amount leaves the unbonded pool, but the Ironwood
+                // outputs it pays for are not in the Ironwood pool until their withdrawal is
+                // released, so their value goes back into the unbonded pool instead, and the
+                // release moves it across. The transaction's total, and so its fee, is unchanged.
+                let amount = amount(ValueBalanceError::StakingUnbonded)?;
+                let ironwood = self.ironwood_value_balance().ironwood_amount();
+                let unbonded = (amount.constrain::<NegativeAllowed>().expect("a non-negative amount is a valid signed amount") + ironwood)
+                    .map_err(ValueBalanceError::StakingUnbonded)?;
+                let mut vb: ValueBalance<NegativeAllowed> = ValueBalance::from_staking_unbonded_amount(unbonded);
+                vb.set_ironwood_value_balance(ValueBalance::from_ironwood_amount(ironwood.neg()));
                 Ok(vb)
             }
             // Note(Sam): I would have liked to have the transfer between bonded and unbonded pools to occur here but I do not think it is possible.

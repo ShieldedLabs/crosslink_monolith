@@ -806,9 +806,10 @@ fn spawn_server(
                                                         .await
                                                         .map_err(internal)?
                                                     {
-                                                        ReadResponse::Block(Some(b)) => Ok(Work::Items(
-                                                            [enc(&compact_block(&b, nulls))].into(),
-                                                        )),
+                                                        ReadResponse::Block(Some(b)) => {
+                                                            let released = released_withdrawals(&c, &b).await?;
+                                                            Ok(Work::Items([enc(&compact_block(&b, nulls, &released))].into()))
+                                                        }
                                                         ReadResponse::Block(None) => Err((
                                                             GRPC_OUT_OF_RANGE,
                                                             "block not in best chain".into(),
@@ -1710,7 +1711,8 @@ fn spawn_server(
                                                                 .map_err(internal)?
                                                             {
                                                                 ReadResponse::Block(Some(b)) => {
-                                                                    frames.push(enc(&compact_block(&b, nulls)))
+                                                                    let released = released_withdrawals(&c, &b).await?;
+                                                                    frames.push(enc(&compact_block(&b, nulls, &released)))
                                                                 }
                                                                 ReadResponse::Block(None) => return Ok((frames, true)),
                                                                 _ => {
@@ -2219,9 +2221,59 @@ fn hash_or_height(b: &BlockId) -> Result<HashOrHeight, Grr> {
 // -------------------------------------------------------------------------
 // Block -> CompactBlock
 
-fn compact_block(b: &Block, nulls: bool) -> CompactBlock {
+/// The withdrawal transactions whose outputs `b` releases, in release order.
+async fn released_withdrawals(c: &Ctx, b: &Block) -> Result<Vec<std::sync::Arc<Transaction>>, Grr> {
+    match c
+        .read_state
+        .clone()
+        .oneshot(ReadRequest::ReleasedWithdrawals(b.hash()))
+        .await
+        .map_err(internal)?
+    {
+        ReadResponse::ReleasedWithdrawals(Some(released)) => Ok(released),
+        // The block left the best chain between the two reads.
+        ReadResponse::ReleasedWithdrawals(None) => Err((GRPC_OUT_OF_RANGE, "block not in best chain".into())),
+        _ => Err((GRPC_INTERNAL, "unexpected state response".into())),
+    }
+}
+
+fn compact_ironwood_action(a: &zebra_chain::orchard::Action, nulls: bool) -> CompactOrchardAction {
+    if nulls {
+        CompactOrchardAction {
+            nullifier: <[u8; 32]>::from(a.nullifier).to_vec(),
+            cmx: Vec::new(),
+            ephemeral_key: Vec::new(),
+            ciphertext: Vec::new(),
+        }
+    } else {
+        CompactOrchardAction {
+            nullifier: <[u8; 32]>::from(a.nullifier).to_vec(),
+            cmx: <[u8; 32]>::from(a.cm_x).to_vec(),
+            ephemeral_key: <[u8; 32]>::from(a.ephemeral_key).to_vec(),
+            ciphertext: <[u8; 580]>::from(a.enc_ciphertext)[..52].to_vec(),
+        }
+    }
+}
+
+/// `b` as a light client scans it. A light client puts each Ironwood note in the tree in the
+/// order the compact block lists it, so a withdrawal an unbond carries is listed in the block
+/// that releases it, ahead of that block's own transactions, as the unbond again with its
+/// Ironwood outputs only. In the unbond's own block the transaction lists no Ironwood action.
+/// A release's index is the largest a light client parses, which no transaction in a block has.
+fn compact_block(b: &Block, nulls: bool, released: &[std::sync::Arc<Transaction>]) -> CompactBlock {
     let height = b.coinbase_height().map(|h| h.0 as u64).unwrap_or(0);
-    let vtx = b
+    let released_vtx = released.iter().map(|tx| CompactTx {
+        index: u64::from(u16::MAX),
+        txid: tx.hash().0.to_vec(),
+        fee: 0,
+        spends: Vec::new(),
+        outputs: Vec::new(),
+        vin: Vec::new(),
+        vout: Vec::new(),
+        ironwood_actions: tx.ironwood_actions().map(|a| compact_ironwood_action(a, nulls)).collect(),
+        actions: Vec::new(),
+    });
+    let vtx = released_vtx.chain(b
         .transactions
         .iter()
         .enumerate()
@@ -2272,26 +2324,11 @@ fn compact_block(b: &Block, nulls: bool) -> CompactBlock {
                 outputs.len()
             };
             // See the note above: Ironwood is where NU6.3 cross-address transfers live.
-            let ironwood_actions: Vec<CompactOrchardAction> = tx
-                .ironwood_actions()
-                .map(|a| {
-                    if nulls {
-                        CompactOrchardAction {
-                            nullifier: <[u8; 32]>::from(a.nullifier).to_vec(),
-                            cmx: Vec::new(),
-                            ephemeral_key: Vec::new(),
-                            ciphertext: Vec::new(),
-                        }
-                    } else {
-                        CompactOrchardAction {
-                            nullifier: <[u8; 32]>::from(a.nullifier).to_vec(),
-                            cmx: <[u8; 32]>::from(a.cm_x).to_vec(),
-                            ephemeral_key: <[u8; 32]>::from(a.ephemeral_key).to_vec(),
-                            ciphertext: <[u8; 580]>::from(a.enc_ciphertext)[..52].to_vec(),
-                        }
-                    }
-                })
-                .collect();
+            let ironwood_actions: Vec<CompactOrchardAction> = if tx.defers_ironwood_outputs() {
+                Vec::new()
+            } else {
+                tx.ironwood_actions().map(|a| compact_ironwood_action(a, nulls)).collect()
+            };
             if spends.is_empty() && sapling_output_count == 0 && actions.is_empty()
                 && ironwood_actions.is_empty() {
                 return None;
@@ -2307,7 +2344,7 @@ fn compact_block(b: &Block, nulls: bool) -> CompactBlock {
                 ironwood_actions,
                 actions,
             })
-        })
+        }))
         .collect();
     CompactBlock {
         height,

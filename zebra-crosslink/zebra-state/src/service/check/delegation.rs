@@ -18,11 +18,8 @@ use crate::{
 ///
 /// This function:
 /// - Validates that CreateNewDelegationBond doesn't create duplicate bonds
-/// - Validates that BeginDelegationUnbonding references existing active bonds created at least
-///   the network's staking action delay earlier
-/// - Validates that WithdrawDelegationBond references existing unbonding bonds unbonded at least
-///   the network's staking action delay earlier, and from FeaturenetUpgrade3 (once a withdrawal
-///   finality rule is selected) on a chain that has finalized far enough past the unbonding
+/// - Validates that WithdrawDelegationBond references existing active bonds created at least
+///   the network's staking action delay earlier, for no more than the bond holds
 /// - Validates that RetargetDelegationBond references existing active bonds
 pub fn validate_delegation_bonds(
     semantically_verified: &SemanticallyVerifiedBlock,
@@ -78,8 +75,6 @@ struct InBlockBonds {
     // bond_key -> bond txid after in-block creates and spends, so an action on a
     // bond created or spent earlier in the block must name that transaction
     bond_txids: HashMap<BondKey, TxId>,
-    // the extended chain's finalized height, read at the block's first withdrawal
-    chain_finalized_height: std::cell::OnceCell<Option<zebra_chain::block::Height>>,
 }
 
 /// The finalized height of the chain `chain` ends, or of the finalized state when `chain` is
@@ -173,13 +168,12 @@ impl InBlockBonds {
             }
         }
 
-        // Once a bond unbonds or withdraws, no later action on it in the same block can be valid:
-        // retarget and unbond need an active bond, withdrawal needs STAKING_ACTION_DELAY blocks
-        // after the unbond, and the key already exists for a create. The per-kind checks below
-        // read the chain, which doesn't show this block's earlier actions, so this is checked once
-        // for every kind. Without it, retarget after unbond was accepted (STAKING_AUDIT S3), and a
-        // second withdrawal of the same bond was accepted and then panicked the commit, which
-        // expects every withdrawal to find its bond unbonding.
+        // Once a bond withdraws, no later action on it in the same block can be valid: retarget
+        // and withdraw need an active bond, and the key already exists for a create. The per-kind
+        // checks below read the chain, which doesn't show this block's earlier actions, so this is
+        // checked once for every kind. Without it, retarget after unbond was accepted
+        // (STAKING_AUDIT S3), and a second withdrawal of the same bond was accepted and then
+        // panicked the commit.
         if self.unbonded_or_withdrawn.contains(&bond_key) {
             return Err(ValidateContextError::InvalidDelegationBond(format!(
                 "delegation bond already unbonded or withdrawn earlier in this block: {:?}",
@@ -245,8 +239,7 @@ impl InBlockBonds {
                 self.new_bonds.insert(bond_key, bond);
                 self.bond_txids.insert(bond_key, TxId::from(transaction_hash));
             }
-            StakingActionKind::BeginDelegationUnbonding => {
-                // Check that bond exists and is active
+            StakingActionKind::WithdrawDelegationBond => {
                 validate_bond_for_unbonding(
                     bond_key,
                     height,
@@ -254,35 +247,22 @@ impl InBlockBonds {
                     non_finalized_chain,
                     finalized_state,
                 )?;
-
-                self.unbonded_or_withdrawn.insert(bond_key);
-            }
-            StakingActionKind::WithdrawDelegationBond => {
-                // From FeaturenetUpgrade4, once a rule is selected, a withdrawal also waits for the
-                // chain the block extends to finalize past its unbonding, so it cannot happen while
-                // finality is stalled. The extended chain, not the block, so the mempool's check at
-                // the tip is exactly the next block's.
-                let finality = zcash_primitives::bft::WITHDRAWAL_FINALITY
-                    .filter(|_| {
-                        NetworkUpgrade::FeaturenetUpgrade4
-                            .activation_height(&non_finalized_chain.network())
-                            .is_some_and(|activation_height| height >= activation_height)
-                    })
-                    .map(|rule| ChainFinality {
-                        rule,
-                        finalized_height: *self
-                            .chain_finalized_height
-                            .get_or_init(|| chain_finalized_height(Some(non_finalized_chain), finalized_state)),
-                    });
-
-                // Check that bond exists, is unbonding, and withdrawal amount matches bond amount
-                validate_bond_for_withdrawal(
-                    bond_key,
-                    height,
-                    staking_action.amount_zats(),
-                    finality,
-                    non_finalized_chain,
-                )?;
+                // An active bond's value only grows, so a withdrawal the bond covered when its
+                // owner built the transaction still fits. What it leaves over stays in the
+                // unbonded pool, out of everyone's reach.
+                let bond_amount: u64 = non_finalized_chain
+                    .delegation_bonds
+                    .get(&bond_key)
+                    .map(|(bond, _status)| bond.amount)
+                    .or_else(|| finalized_state.delegation_bond(&bond_key).map(|bond| bond.amount))
+                    .expect("an unbondable bond is in the chain")
+                    .into();
+                if staking_action.amount_zats() > bond_amount {
+                    return Err(ValidateContextError::InvalidDelegationBond(format!(
+                        "withdrawal amount {} exceeds bond amount {}: {:?}",
+                        staking_action.amount_zats(), bond_amount, bond_key
+                    )));
+                }
 
                 self.unbonded_or_withdrawn.insert(bond_key);
             }
@@ -439,7 +419,7 @@ fn validate_staking_action_delay(
     Ok(())
 }
 
-/// Validates BeginDelegationUnbonding: ensures the bond exists, is active, and was created at least
+/// Validates WithdrawDelegationBond: ensures the bond exists, is active, and was created at least
 /// the network's staking action delay before `height`.
 fn validate_bond_for_unbonding(
     bond_key: BondKey,
@@ -494,94 +474,6 @@ fn validate_bond_for_unbonding(
     }
 
     // Bond not found anywhere
-    Err(ValidateContextError::InvalidDelegationBond(format!(
-        "delegation bond not found: {:?}",
-        bond_key
-    )))
-}
-
-/// The withdrawal finality rule in force and what the chain a block extends has finalized.
-#[derive(Clone, Copy, Debug)]
-struct ChainFinality {
-    rule: zcash_primitives::bft::WithdrawalFinality,
-    /// `None` while the chain finalizes nothing.
-    finalized_height: Option<zebra_chain::block::Height>,
-}
-
-/// Rejects a withdrawal of a bond unbonded at `unbonded_at` unless the chain it extends has
-/// finalized the height `rule` requires. A chain that finalizes nothing, because BFT has not
-/// started or its pointer names no snapshot, holds every withdrawal.
-fn validate_withdrawal_finality(
-    bond_key: BondKey,
-    unbonded_at: zebra_chain::block::Height,
-    ChainFinality { rule, finalized_height }: ChainFinality,
-    non_finalized_chain: &Chain,
-) -> Result<(), ValidateContextError> {
-    let staking = non_finalized_chain.network().crosslink_parameters().staking;
-    let required = zebra_chain::block::Height(staking.withdrawal_required_finalized(rule, unbonded_at.0));
-
-    match finalized_height {
-        Some(finalized_height) if finalized_height >= required => Ok(()),
-        _ => Err(ValidateContextError::InvalidDelegationBond(format!(
-            "withdrawal waits for finality: unbonded at height {}, the chain has finalized {:?}, and must finalize {} ({:?}): {:?}",
-            unbonded_at.0, finalized_height.map(|height| height.0), required.0, rule, bond_key
-        ))),
-    }
-}
-
-/// Validates WithdrawDelegationBond: ensures the bond exists, is unbonding, was unbonded at least
-/// the network's staking action delay before `height`, and the amount matches. With `finality`
-/// given (from FeaturenetUpgrade3, once a rule is selected), the chain must also have finalized
-/// far enough past the unbonding; see [`validate_withdrawal_finality`].
-fn validate_bond_for_withdrawal(
-    bond_key: BondKey,
-    height: zebra_chain::block::Height,
-    withdrawal_amount: u64,
-    finality: Option<ChainFinality>,
-    non_finalized_chain: &Chain,
-) -> Result<(), ValidateContextError> {
-    // Check if bond exists in non-finalized state
-    if let Some((bond, status)) = non_finalized_chain.delegation_bonds.get(&bond_key) {
-        use crate::service::non_finalized_state::BondStatusInChain;
-
-        match status {
-            BondStatusInChain::Unbonding { unbonded_at } => {
-                // Validate that withdrawal amount matches bond amount
-                let bond_amount: u64 = bond.amount.into();
-                if withdrawal_amount != bond_amount {
-                    return Err(ValidateContextError::InvalidDelegationBond(format!(
-                        "withdrawal amount {} does not match bond amount {}: {:?}",
-                        withdrawal_amount, bond_amount, bond_key
-                    )));
-                }
-                validate_staking_action_delay(bond_key, height, unbonded_at.height, non_finalized_chain)?;
-                if let Some(finality) = finality {
-                    validate_withdrawal_finality(bond_key, unbonded_at.height, finality, non_finalized_chain)?;
-                }
-                return Ok(());
-            }
-            BondStatusInChain::Active => {
-                return Err(ValidateContextError::InvalidDelegationBond(format!(
-                    "delegation bond must be unbonded before withdrawal: {:?}",
-                    bond_key
-                )));
-            }
-            BondStatusInChain::Withdrawn { .. } => {
-                return Err(ValidateContextError::InvalidDelegationBond(format!(
-                    "delegation bond is already withdrawn: {:?}",
-                    bond_key
-                )));
-            }
-            BondStatusInChain::Burned => {
-                return Err(ValidateContextError::InvalidDelegationBond(format!(
-                    "delegation bond is burned: {:?}",
-                    bond_key
-                )));
-            }
-        }
-    }
-
-    // Bond not found in non-finalized state
     Err(ValidateContextError::InvalidDelegationBond(format!(
         "delegation bond not found: {:?}",
         bond_key
@@ -686,6 +578,32 @@ mod tests {
             Default::default(),
             ValueBalance::zero(),
             [(KEY, bond(), status)],
+            std::iter::empty(),
+        )
+    }
+
+    /// The bond txid every withdrawal in these tests spends.
+    fn spent() -> TxId {
+        TxId::from_bytes([0xaa; 32])
+    }
+
+    /// A chain where FeaturenetUpgrade3 is active, as a withdrawal must spend its bond's txid,
+    /// holding the bond with a txid already known.
+    fn chain_with_spent_bond(status: BondStatus) -> Chain {
+        use zebra_chain::parameters::testnet::{ConfiguredActivationHeights, RegtestParameters};
+
+        let network = Network::new_regtest(RegtestParameters::from(ConfiguredActivationHeights {
+            featurenet_upgrade_3: Some(1),
+            ..Default::default()
+        }));
+        let bond = DelegationBond { bond_txid: Some(spent()), ..bond() };
+        Chain::new(
+            &network,
+            Height(CREATED),
+            NoteCommitmentTrees::default(),
+            Default::default(),
+            ValueBalance::zero(),
+            [(KEY, bond, status)],
             std::iter::empty(),
         )
     }
@@ -842,13 +760,12 @@ mod tests {
     }
 
     #[test]
-    fn withdrawal_waits_for_the_delay_after_unbonding() {
+    fn withdrawal_of_an_unbonding_bond_is_rejected() {
+        let finalized_state = finalized_state();
         let unbonded = CREATED + 400;
         let chain = chain_with(BondStatus::Unbonding { unbonded_at: loc(unbonded) });
-        let withdraw_at = |height| validate_bond_for_withdrawal(KEY, Height(height), 1000, None, &chain);
 
-        assert!(withdraw_at(unbonded + STAKING_ACTION_DELAY - 1).is_err());
-        assert!(withdraw_at(unbonded + STAKING_ACTION_DELAY).is_ok());
+        assert!(validate_bond_for_unbonding(KEY, Height(unbonded + STAKING_ACTION_DELAY), &HashMap::new(), &chain, &finalized_state.db).is_err());
     }
 
     /// A template keeps only the staking actions its block accepts. Actions are applied in order
@@ -858,16 +775,17 @@ mod tests {
         use zcash_primitives::transaction::StakingAction;
 
         let finalized_state = finalized_state();
-        let chain = chain_with(BondStatus::Active);
-        let unbond = |key| StakingAction::BeginDelegationUnbonding { unique_pubkey: key, signature: BondSignature::NIL, spends: None };
-        let height = Height(CREATED + STAKING_ACTION_DELAY);
+        let chain = chain_with_spent_bond(BondStatus::Active);
+        let delay = chain.network().crosslink_parameters().staking.action_delay;
+        let unbond = |key| StakingAction::WithdrawDelegationBond { amount_zats: 1000, unique_pubkey: key, signature: BondSignature::NIL, spends: spent() };
+        let height = Height(CREATED + delay);
 
-        // An unknown bond, then a valid unbond, then the same bond unbonding a second time.
+        // An unknown bond, then a valid withdrawal, then the same bond withdrawn a second time.
         let actions = [unbond(BondKey([9; 32])), unbond(KEY), unbond(KEY)];
         assert_eq!(invalid_in_order(&actions, height, &chain, &finalized_state.db), vec![0, 2]);
 
         // The staking action delay applies here too.
-        let early = Height(CREATED + STAKING_ACTION_DELAY - 1);
+        let early = Height(CREATED + delay - 1);
         assert_eq!(invalid_in_order(&[unbond(KEY)], early, &chain, &finalized_state.db), vec![0]);
     }
 
@@ -879,24 +797,16 @@ mod tests {
 
         let from = FinalizerAddress::create(&finalizer_key_from_seed(b"from").0);
         let to = FinalizerAddress::create(&finalizer_key_from_seed(b"to").0);
-        let bond = DelegationBond::new(Amount::try_from(1000u64).unwrap(), from.pub_key, loc(CREATED));
-        let chain = Chain::new(
-            &Network::Mainnet,
-            Height(CREATED),
-            NoteCommitmentTrees::default(),
-            Default::default(),
-            ValueBalance::zero(),
-            [(KEY, bond, BondStatus::Active)],
-            std::iter::empty(),
-        );
+        let mut chain = chain_with_spent_bond(BondStatus::Active);
+        chain.delegation_bonds.get_mut(&KEY).unwrap().0.target_finalizer = from.pub_key;
         let finalized_state = finalized_state();
-        let height = Height(CREATED + STAKING_ACTION_DELAY);
+        let height = Height(CREATED + chain.network().crosslink_parameters().staking.action_delay);
 
-        let retarget = StakingAction::RetargetDelegationBond { unique_pubkey: KEY, signature: BondSignature::NIL, from_finalizer: from, to_finalizer: to, spends: None };
-        let unbond = StakingAction::BeginDelegationUnbonding { unique_pubkey: KEY, signature: BondSignature::NIL, spends: None };
+        let retarget = |spends| StakingAction::RetargetDelegationBond { unique_pubkey: KEY, signature: BondSignature::NIL, from_finalizer: from, to_finalizer: to, spends: Some(spends) };
+        let unbond = StakingAction::WithdrawDelegationBond { amount_zats: 1000, unique_pubkey: KEY, signature: BondSignature::NIL, spends: spent() };
 
-        assert_eq!(invalid_in_order(&[retarget], height, &chain, &finalized_state.db), Vec::<usize>::new());
-        assert_eq!(invalid_in_order(&[unbond, retarget], height, &chain, &finalized_state.db), vec![1]);
+        assert_eq!(invalid_in_order(&[retarget(spent())], height, &chain, &finalized_state.db), Vec::<usize>::new());
+        assert_eq!(invalid_in_order(&[unbond, retarget(TxId::from(tx_hash(0)))], height, &chain, &finalized_state.db), vec![1]);
     }
 
     /// From the rule's activation height on, a new bond must be a power of 10 zats.
@@ -1003,17 +913,19 @@ mod tests {
     }
 
     /// A second withdrawal of one bond in a block must be rejected here: the commit expects each
-    /// withdrawal to find its bond unbonding, and panics on the second.
+    /// withdrawal to find its bond active, and panics on the second.
     #[test]
     fn second_withdrawal_in_the_same_block_is_rejected() {
         use zcash_primitives::transaction::StakingAction;
 
-        let unbonded = CREATED + 400;
-        let chain = chain_with(BondStatus::Unbonding { unbonded_at: loc(unbonded) });
+        let chain = chain_with_spent_bond(BondStatus::Active);
         let finalized_state = finalized_state();
-        let height = Height(unbonded + STAKING_ACTION_DELAY);
+        let height = Height(CREATED + chain.network().crosslink_parameters().staking.action_delay);
 
-        let withdraw = StakingAction::WithdrawDelegationBond { amount_zats: 1000, unique_pubkey: KEY, signature: BondSignature::NIL, spends: None };
+        let withdraw = StakingAction::WithdrawDelegationBond { amount_zats: 1000, unique_pubkey: KEY, signature: BondSignature::NIL, spends: spent() };
         assert_eq!(invalid_in_order(&[withdraw, withdraw], height, &chain, &finalized_state.db), vec![1]);
+
+        let too_much = StakingAction::WithdrawDelegationBond { amount_zats: 1001, unique_pubkey: KEY, signature: BondSignature::NIL, spends: spent() };
+        assert_eq!(invalid_in_order(&[too_much], height, &chain, &finalized_state.db), vec![0]);
     }
 }

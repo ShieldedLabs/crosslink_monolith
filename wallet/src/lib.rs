@@ -53,6 +53,7 @@ use zcash_primitives::transaction::txid::TxIdDigester;
 use zcash_primitives::transaction::{Authorized, Transaction, TransactionData, TxVersion, Unauthorized};
 pub use zcash_primitives::transaction::{RosterMember, StakingAction, StakingActionKind, StakingActionRequest, StakeTxId, TxId};
 pub use zcash_primitives::transaction::{STAKING_DAY_WINDOW, STAKING_PERIOD};
+pub use zcash_protocol::consensus::set_testnet_featurenet_upgrade_heights;
 use zcash_proofs::prover::LocalTxProver;
 use zcash_protocol::consensus::{BlockHeight as LRZBlockHeight, BranchId, MAX_BLOCK_REORG_HEIGHT};
 use zcash_protocol::memo::MemoBytes;
@@ -815,7 +816,7 @@ impl WalletTxPart {
                     b.recv(Zatoshis::from_u64(staking_action.amount_zats()).expect("already converted"), true).unwrap();
                 },
 
-                StakingActionKind::BeginDelegationUnbonding | StakingActionKind::RetargetDelegationBond => {},
+                StakingActionKind::RetargetDelegationBond => {},
 
                 StakingActionKind::WithdrawDelegationBond => {
                     b.spent(Zatoshis::from_u64(staking_action.amount_zats()).expect("already converted"), true).unwrap();
@@ -1155,9 +1156,8 @@ impl WalletTx {
         if let Some(staking_action) = &self.staking_action {
             return match staking_action {
                 StakingAction::CreateNewDelegationBond { .. } => WalletTxKind::Stake,
-                StakingAction::BeginDelegationUnbonding { .. } => WalletTxKind::BeginUnstake,
-                StakingAction::RetargetDelegationBond { .. } => WalletTxKind::Retarget,
                 StakingAction::WithdrawDelegationBond { .. } => WalletTxKind::ClaimUnstake,
+                StakingAction::RetargetDelegationBond { .. } => WalletTxKind::Retarget,
                 StakingAction::ConvertFinalizerRewardToDelegationBond { .. } => WalletTxKind::ConvertReward,
             };
         }
@@ -1986,6 +1986,14 @@ impl ManualWallet {
             }
         }
 
+        // Before the Ironwood spends and outputs: an unbond that carries its withdrawal makes
+        // the builder disable the bundle's spends, which it can do only while the bundle is empty.
+        if let Some(staking_action) = staking_action {
+            if let Err(err) = txb.put_staking_action(staking_action) {
+                return Err(format!("Could not construct staking action: {err:?}"));
+            }
+        }
+
         for ProposedOrchardSpend{ fvk, note, witness_merkle_path } in o_inputs {
             if let Err(err) = txb.add_ironwood_spend::<zip317::FeeError>(fvk, note.note, witness_merkle_path) {
                 return Err(format!("Could not construct orchard spend: {err:?}"));
@@ -1995,12 +2003,6 @@ impl ManualWallet {
         for ProposedOrchardOutput{ ovk, dst, zats, memo: spend_memo } in o_outputs {
             if let Err(err) = txb.add_ironwood_output::<zip317::FeeError>(ovk, dst, zats, spend_memo) {
                 return Err(format!("Could not construct orchard output: {err:?}"));
-            }
-        }
-
-        if let Some(staking_action) = staking_action {
-            if let Err(err) = txb.put_staking_action(staking_action) {
-                return Err(format!("Could not construct staking action: {err:?}"));
             }
         }
 
@@ -2159,13 +2161,6 @@ impl ManualWallet {
                 tracing::debug!(name: "wallet.bond_action", action = "stake", %amount_zats);
             },
 
-            Some(StakingAction::BeginDelegationUnbonding { .. }) => {
-                // TODO: check it hasn't already been unstaked
-                // no direct send - fee for transitioning between 2 pools we don't touch directly
-                // TODO: (fallback to) pay for fee from bond?
-                tracing::debug!(name: "wallet.bond_action", action = "unstake");
-            },
-
             Some(StakingAction::RetargetDelegationBond { .. }) => {
                 // TODO: check it hasn't already been unstaked
                 // no direct send - fee for transitioning between 2 pools we don't touch directly
@@ -2173,17 +2168,9 @@ impl ManualWallet {
                 tracing::debug!(name: "wallet.bond_action", action = "retarget");
             },
 
-            Some(StakingAction::WithdrawDelegationBond { amount_zats, unique_pubkey, .. }) => {
-                let bond_key = &unique_pubkey; // TODO is this always true?
-                // TODO: check it hasn't already been unbonded
-                let Some(bond_tx) = self.txs.iter().find(|t| t.staking_action.filter(|s| s.kind() == StakingActionKind::BeginDelegationUnbonding).map(|s| s.bond_key()).unwrap_or_default() == *bond_key) else {
-                    tracing::warn!(name: "wallet.claimable_bond_missing", "Could not find bond {} that was ready to claim.", bond_key);
-                    return Err("Could not find the unbonding action for this bond; it is not ready to claim.".to_string());
-                };
-
-                // fee comes from bond itself
-                // TODO: does this now have the correct amount?
-                b.spent(to_zats_or_dump_err("tx build: new bond", amount_zats).ok_or_else(|| "Amount is outside the monetary range.".to_string())?, true).ok_or_else(|| "Transaction value exceeds the monetary range.".to_string())?;
+            Some(StakingAction::WithdrawDelegationBond { amount_zats, .. }) => {
+                // The withdrawal pays out of the bond, with nothing left over for a fee.
+                b.spent(to_zats_or_dump_err("tx build: withdraw", amount_zats).ok_or_else(|| "Amount is outside the monetary range.".to_string())?, true).ok_or_else(|| "Transaction value exceeds the monetary range.".to_string())?;
                 tracing::debug!(name: "wallet.bond_action", action = "withdraw", %amount_zats);
             },
 
@@ -2582,26 +2569,6 @@ impl ManualWallet {
         }
     }
 
-    pub fn begin_unbonding_using_ironwood<P: Parameters>(
-        &mut self, network: P, tx: &mut ProposedTx, client: &mut CompactTxStreamerClient<Channel>,
-        src_usk: &UnifiedSpendingKey, orchard_tree: &OrchardShardTree, bond_key: BondKey,
-    ) -> Result<(), String>
-    {
-        let tz = Timer::scope("begin_unbonding_using_ironwood");
-        let signing_key = self.bond_signing_key(bond_key, src_usk.bond())?;
-        let account = &self.accounts[0];
-        let opts = &TxOptions{
-            src_pools: &[TxPool::Ironwood(orchard_tree), TxPool::Transparent],
-            staking_action: Some(StakingAction::BeginDelegationUnbonding {
-                unique_pubkey: bond_key,
-                signature: bft::BondSignature::NIL,
-                spends: self.bond_spends(&network, bond_key),
-            }),
-            staking_signing_key: Some(signing_key),
-        };
-        self.send_zats(network, tx, client, &[], src_usk, opts)
-    }
-
     /// The bond's current target as a full capability, replayed from this
     /// wallet's own mined transactions (the latest Create/Retarget for the bond
     /// carries the address). Consensus validates a retarget's `from` against the
@@ -2685,58 +2652,57 @@ impl ManualWallet {
         self.send_zats(network, tx, client, &[], src_usk, opts)
     }
 
-    pub async fn claim_bond_using_ironwood<P: Parameters>(
+    /// Leaves the stake in one transaction, which unbonds the bond and carries its value to this
+    /// wallet's own Ironwood address; the chain releases those notes once the withdrawal is due.
+    pub async fn withdraw_bond_using_ironwood<P: Parameters>(
         &mut self, network: P, tx: &mut ProposedTx, client: &mut CompactTxStreamerClient<Channel>,
         src_usk: &UnifiedSpendingKey, orchard_tree: &OrchardShardTree, bond_key: BondKey,
     ) -> Result<(), String>
     {
-        let tz = Timer::scope("claim_bond_using_ironwood");
+        let tz = Timer::scope("withdraw_bond_using_ironwood");
         let signing_key = self.bond_signing_key(bond_key, src_usk.bond())?;
         let account = &self.accounts[0];
         let keys = PreparedKeys::from_ufvk_all(&account.ufvk);
         let (_t_addr, _p2sh, ua) = addrs_from_account(account, 0).unwrap(); // @Hack
-        // the payout arrives as change, which needs an ovk and our own Ironwood address
-        if let (Some(_ovk), Some(&_dst)) = (keys.orchard_ovk, ua.orchard()) {
-            let amount_zats = match lightwallet_rpc(client.get_bond_info(zcash_client_backend::proto::service::BondInfoRequest { bond_key: bond_key.0.to_vec(), })).await {
-                Ok(response) => {
-                    let info = response.into_inner();
-                    if let Ok(bond_txid) = <[u8; 32]>::try_from(info.version.as_slice()) {
-                        self.seen_bond_txids.insert(bond_key, TxId::from_bytes(bond_txid));
-                    }
-                    // Refuse a withdrawal the node would reject on the calendar (#248): it must be
-                    // in a staking day, at least the action delay after the unbonding (status 1).
-                    let s = bft::PROTOTYPE_STAKING;
-                    let next_h = self.chain_tip_h.0.saturating_add(1);
-                    let from = next_h.max(info.last_action_height.saturating_add(s.action_delay));
-                    let from = if from % s.period < s.day_window { from } else { (from / s.period + 1) * s.period };
-                    if info.status == 1 && from > next_h {
-                        return Err(format!("Bond {bond_key} cannot be withdrawn yet: a withdrawal must be in a Staking Day after the unbonding's, so from height {from}."));
-                    }
-                    info.amount
+        // The withdrawal arrives as change, which needs an ovk and our own Ironwood address: a
+        // transparent change output would make the node refuse the transaction.
+        let (Some(_ovk), Some(&_dst)) = (keys.orchard_ovk, ua.orchard()) else {
+            return Err("Ironwood spending keys or self address are unavailable.".to_string());
+        };
+        let amount_zats = match lightwallet_rpc(client.get_bond_info(zcash_client_backend::proto::service::BondInfoRequest { bond_key: bond_key.0.to_vec(), })).await {
+            Ok(response) => {
+                let info = response.into_inner();
+                if let Ok(bond_txid) = <[u8; 32]>::try_from(info.version.as_slice()) {
+                    self.seen_bond_txids.insert(bond_key, TxId::from_bytes(bond_txid));
                 }
-                Err(e) => {
-                    return Err(format!("Could not query bond {bond_key}: {e}"));
+                if info.status != 0 {
+                    return Err(format!("Bond {bond_key} is not staked, so it cannot be unstaked."));
                 }
-            };
-            self.seen_bond_values.insert(bond_key, amount_zats);
+                info.amount
+            }
+            Err(e) => {
+                return Err(format!("Could not query bond {bond_key}: {e}"));
+            }
+        };
+        self.seen_bond_values.insert(bond_key, amount_zats);
+        let Some(spends) = self.bond_spends(&network, bond_key) else {
+            return Err(format!("The transaction that last acted on bond {bond_key} is unknown."));
+        };
 
-            // No explicit output: the withdrawal is the sole spend, so the builder's change
-            // path pays the bond (less fee) back to our own Ironwood address. An explicit
-            // output of the full amount would fail as unaffordable once the fee is added.
-            let opts = &TxOptions{
-                src_pools: &[],
-                staking_action: Some(StakingAction::WithdrawDelegationBond {
-                    amount_zats,
-                    unique_pubkey: bond_key,
-                    signature: bft::BondSignature::NIL,
-                    spends: self.bond_spends(&network, bond_key),
-                }),
-                staking_signing_key: Some(signing_key),
-            };
-            self.send_zats(network, tx, client, &[], src_usk, opts)
-        } else {
-            Err("Ironwood spending keys or self address are unavailable.".to_string())
-        }
+        // No explicit output and no other source: the withdrawal is the sole input, so the
+        // builder's change path pays it to our own Ironwood address, and that output is all the
+        // Ironwood bundle holds.
+        let opts = &TxOptions{
+            src_pools: &[],
+            staking_action: Some(StakingAction::WithdrawDelegationBond {
+                amount_zats,
+                unique_pubkey: bond_key,
+                signature: bft::BondSignature::NIL,
+                spends,
+            }),
+            staking_signing_key: Some(signing_key),
+        };
+        self.send_zats(network, tx, client, &[], src_usk, opts)
     }
 
     pub fn audit_tx(&self, tx: &WalletTx) {
@@ -3858,24 +3824,10 @@ fn stake_positions(txs: &[WalletTx]) -> (Vec<(ScanBond, PubKeyID, u64)>, Vec<(Sc
                     *finalizer = to_finalizer.pub_key;
                 }
             }
-            Some(&StakingAction::BeginDelegationUnbonding { unique_pubkey, .. }) => {
-                if let Some(existing_i) = stake_positions_bonded.iter().position(|(bond, _, _)| bond.pk == unique_pubkey) {
-                    let (bond, _finalizer, latest) = stake_positions_bonded.remove(existing_i);
-                    stake_positions_unbonded.push((bond, latest, tx.h.0));
-                } else {
-                    // unbonding whose create-bond tx we haven't seen: value unknown,
-                    // marked with u64::MAX until seen_bond_values can correct it
-                    stake_positions_unbonded.push((ScanBond {
-                        pk: unique_pubkey,
-                        initial_val: u64::MAX,
-                        create_height: 0,
-                        create_txid: TxId::NULL,
-                    }, u64::MAX, tx.h.0));
-                }
-            }
+            // Nothing is left to claim: the chain releases the withdrawal by itself.
             Some(&StakingAction::WithdrawDelegationBond { unique_pubkey, .. }) => {
-                if let Some(existing_i) = stake_positions_unbonded.iter().position(|(bond, _, _)| bond.pk == unique_pubkey) {
-                    stake_positions_unbonded.remove(existing_i);
+                if let Some(existing_i) = stake_positions_bonded.iter().position(|(bond, _, _)| bond.pk == unique_pubkey) {
+                    stake_positions_bonded.remove(existing_i);
                 }
             }
             _ => {}
@@ -5535,10 +5487,8 @@ pub async fn wallet_main(wallet_state: Arc<Mutex<WalletState>>) {
                         user_wallet.stake_ironwood_to_finalizer(network, &mut tx, &mut client, &user_usk, amount_zats, &orchard_tree, target_finalizer),
                     StakingActionRequest::RetargetDelegationBond{ bond_key, target_finalizer } =>
                         user_wallet.retarget_bond_using_ironwood(network, &mut tx, &mut client, &user_usk, &orchard_tree, bond_key, target_finalizer),
-                    StakingActionRequest::BeginDelegationUnbonding{ bond_key } =>
-                        user_wallet.begin_unbonding_using_ironwood(network, &mut tx, &mut client, &user_usk, &orchard_tree, bond_key),
-                    StakingActionRequest::WithdrawDelegationBond{ bond_key  } =>
-                        user_wallet.claim_bond_using_ironwood(network, &mut tx, &mut client, &user_usk, &orchard_tree, bond_key).await,
+                    StakingActionRequest::WithdrawDelegationBond{ bond_key } =>
+                        user_wallet.withdraw_bond_using_ironwood(network, &mut tx, &mut client, &user_usk, &orchard_tree, bond_key).await,
                     StakingActionRequest::ConvertFinalizerRewardToDelegationBond{ amount_zats, finalizer_key_seed } => {
                         let (finalizer_key, _) = bft::finalizer_key_from_seed(finalizer_key_seed.as_bytes());
                         user_wallet.convert_finalizer_reward_using_ironwood(network, &mut tx, &mut client, &user_usk, &orchard_tree, amount_zats, &finalizer_key)
@@ -5674,7 +5624,7 @@ pub async fn wallet_main(wallet_state: Arc<Mutex<WalletState>>) {
                 }
 
                 &WalletAction::UnstakeFromFinalizer(bond_key) => {
-                    let ok = gui_build_result(user_wallet.begin_unbonding_using_ironwood(network, &mut proposed_stake, &mut client, &user_usk, &orchard_tree, bond_key), &wallet_state, true);
+                    let ok = gui_build_result(user_wallet.withdraw_bond_using_ironwood(network, &mut proposed_stake, &mut client, &user_usk, &orchard_tree, bond_key).await, &wallet_state, true);
                     just_init_new_tx |= ok;
                     tracing::debug!(name: "wallet.action_attempt", action = "unstake", ok);
                     ok
@@ -5699,7 +5649,7 @@ pub async fn wallet_main(wallet_state: Arc<Mutex<WalletState>>) {
                 }
 
                 &WalletAction::ClaimBond(bond_key) => {
-                    let ok = gui_build_result(user_wallet.claim_bond_using_ironwood(network, &mut proposed_stake, &mut client, &user_usk, &orchard_tree, bond_key).await, &wallet_state, true);
+                    let ok = gui_build_result(Err(format!("Bond {bond_key} needs no claim: its unstake releases its value by itself.")), &wallet_state, true);
                     just_init_new_tx |= ok;
                     tracing::debug!(name: "wallet.action_attempt", action = "withdraw stake", ok);
                     ok
@@ -6934,14 +6884,14 @@ mod tests {
     fn prepared_ironwood_builder_fee(prep: &BuildPrep) -> u64 {
         assert!(prep.t_inputs.is_empty() && prep.t_outputs.is_empty());
         let mut txb = TxBuilder::new(TEST_NETWORK, LRZBlockHeight::from_u32(prep.block_h), prep.build_config.clone());
+        if let Some(action) = prep.staking_action {
+            txb.put_staking_action(action).unwrap();
+        }
         for spend in &prep.o_inputs {
             txb.add_ironwood_spend::<zip317::FeeError>(spend.fvk.clone(), spend.note.note, spend.witness_merkle_path.clone()).unwrap();
         }
         for output in &prep.o_outputs {
             txb.add_ironwood_output::<zip317::FeeError>(output.ovk.clone(), output.dst, output.zats, output.memo.clone()).unwrap();
-        }
-        if let Some(action) = prep.staking_action {
-            txb.put_staking_action(action).unwrap();
         }
         txb.get_fee(&zip317::FeeRule::standard()).unwrap().into_u64()
     }
@@ -7181,17 +7131,8 @@ mod tests {
         let target = bft::FinalizerAddress::create(&key);
         let mut tx = ProposedTx::EMPTY;
         let key = BondKey([9; 32]);
-        assert!(wallet.begin_unbonding_using_ironwood(TEST_NETWORK, &mut tx, &mut client, &usk, &tree, key).unwrap_err().contains("create action for bond"));
         assert!(wallet.retarget_bond_using_ironwood(TEST_NETWORK, &mut tx, &mut client, &usk, &tree, key, target).unwrap_err().contains("create action for bond"));
-        assert!(wallet.claim_bond_using_ironwood(TEST_NETWORK, &mut tx, &mut client, &usk, &tree, key).await.unwrap_err().contains("create action for bond"));
-        let withdrawal = TxOptions {
-            staking_action: Some(StakingAction::WithdrawDelegationBond {
-                amount_zats: 50_000_000, unique_pubkey: key, signature: bft::BondSignature([0; 64]), spends: None,
-            }),
-            ..TxOptions::default()
-        };
-        assert_eq!(wallet.send_zats_no_insert(TEST_NETWORK, &mut tx, &mut client, &[], &usk, &withdrawal).unwrap_err(),
-            "Could not find the unbonding action for this bond; it is not ready to claim.");
+        assert!(wallet.withdraw_bond_using_ironwood(TEST_NETWORK, &mut tx, &mut client, &usk, &tree, key).await.unwrap_err().contains("create action for bond"));
         wallet.branch_mismatch = Some((1, 2));
         assert!(wallet.send_ironwood_to_ironwood_zats(TEST_NETWORK, &mut tx, &mut client, &usk, 100_000, &tree, addr, MemoBytes::empty()).unwrap_err().contains("consensus branch"));
         assert!(wallet.reserved_orchard_nfs.is_empty());
@@ -7248,7 +7189,7 @@ mod tests {
         // A claim spends none of our notes: its only proof of ownership is change we can open.
         let (fin, amount, salt) = bond.bond_terms().unwrap();
         let withdraw = StakingAction::WithdrawDelegationBond {
-            amount_zats: amount, unique_pubkey: bond.unique_pubkey(), signature: bft::BondSignature::NIL, spends: None,
+            amount_zats: amount, unique_pubkey: bond.unique_pubkey(), signature: bft::BondSignature::NIL, spends: bond_tx.txid(),
         };
         let mut claim = BuildPrep {
             block_h: 102, build_config, t_keys: TransparentSigningSet::new(), s_keys: vec![], o_keys: vec![],

@@ -10,11 +10,11 @@ graph TD
 
   Liquid_ZEC -->|"Create Bond"| Staked_Bond
 
-  Staked_Bond -->|"Unstake Bond"| Unstaked_Bond
+  Staked_Bond -->|"Withdraw Bond"| Unstaked_Bond
 
   Staked_Bond -->|"Redelegate Bond"| Staked_Bond
 
-  Unstaked_Bond -->|"Withdraw Bond"| Liquid_ZEC
+  Unstaked_Bond -->|"Release"| Liquid_ZEC
   
   Finalizer_Commissions_Bucket -->|"Convert Rewards"| Staked_Bond
 
@@ -44,21 +44,17 @@ Assumption: "contextual" txn verification has access to a subset of "most recent
 
 Nuance / Subtle: This does _not_ have a staking day blockheight restriction.
 
-### `Unstake Bond` action 
-
-- Must refer to an existing `Staked_Bond` which is at least one staking cycle old
-- The block height must be a `staking day` block height
-
 ### `Withdraw Bond` action 
 
-- Must refer to an existing `Unstaked_Bond` which is at least one staking cycle old
-- The block height must be a `staking day` block height
-- (provisional C) The "most recent finalized PoW Height" is > N staking cycles from the height of the `Unstake Bond` action.
-
-#### Alternatives Considered to Provisional C:
-
-- (provisional A) There are no restrictions based on finality.
-- (provisional B) The "most recent finalized PoW Height" is > the height of the `Unstake Bond` action.  
+- Always names the bond transaction it spends, which must be a `Staked_Bond` at least the staking action delay after the bond's last action.
+- The block height must be a `staking day` block height.
+- The amount must not exceed the bond's value.
+- The transaction carries the payout as an Ironwood bundle with outputs enabled and spends disabled, and has no transparent, Sprout, Sapling or Orchard parts. Its value balance takes the amount from the unbonded pool; the fee is the amount minus the outputs' total.
+- The whole bond value moves from the bonded pool to the unbonded pool, and the bond becomes `Unstaked_Bond`.
+- The bundle's note commitments are not added to the Ironwood note commitment tree in the withdraw's block T. They are appended at the release block R, before the commitments of R's own transactions, so no anchor reaches the notes before R.
+- R is the first block h with h at least T plus one staking period and, from FeaturenetUpgrade4, the finalized height of h's chain (from the tip's own TFC pointer) at least T + 1. Every due withdrawal is released in withdraw order.
+- At R the outputs' total moves from the unbonded pool to the Ironwood pool, and the bond becomes withdrawn. A bond burned by slashing while unbonding never releases.
+- The part of the bond's value above the amount stays in the unbonded pool.
 
 ### `Convert Rewards` action 
 

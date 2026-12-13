@@ -198,10 +198,13 @@ impl Block {
             .flat_map(|transaction| transaction.orchard_note_commitments())
     }
 
-    /// Access the [ironwood note commitments](pallas::Base) from all transactions in this block.
+    /// Access the [ironwood note commitments](pallas::Base) this block appends to the Ironwood
+    /// tree from its own transactions: every transaction's, except those a staking action defers
+    /// to the block that releases its withdrawal.
     pub fn ironwood_note_commitments(&self) -> impl Iterator<Item = &pallas::Base> {
         self.transactions
             .iter()
+            .filter(|transaction| !transaction.defers_ironwood_outputs())
             .flat_map(|transaction| transaction.ironwood_note_commitments())
     }
 

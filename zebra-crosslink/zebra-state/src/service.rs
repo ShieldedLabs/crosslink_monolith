@@ -63,6 +63,7 @@ pub mod block_iter;
 pub mod chain_prefix;
 pub mod chain_tip;
 pub mod watch_receiver;
+pub mod withdrawal_release;
 
 pub mod check;
 
@@ -1700,6 +1701,36 @@ impl Service<ReadRequest> for ReadStateService {
                 Ok(ReadResponse::BondInfo(bond_info.map(|info| bond_info_response(info, chain.as_deref(), &state.db))))
             }
 
+            ReadRequest::ReleasedWithdrawals(hash) => {
+                let chain = state.latest_best_chain();
+                let released = match chain.as_deref().and_then(|chain| chain.block(hash.into()).map(|block| (chain, block))) {
+                    Some((chain, block)) => Some(
+                        block
+                            .released_withdrawals
+                            .iter()
+                            .map(|withdrawal| {
+                                let at = withdrawal.unbonded_at;
+                                chain
+                                    .blocks
+                                    .get(&at.height)
+                                    .map(|unbond_block| unbond_block.block.transactions[at.index.as_usize()].clone())
+                                    .or_else(|| state.db.transaction_at(at))
+                                    .expect("an unbond the chain releases is in the chain or the finalized state")
+                            })
+                            .collect(),
+                    ),
+                    None => state.db.height(hash).map(|height| {
+                        state
+                            .db
+                            .released_withdrawals(height)
+                            .into_iter()
+                            .map(|at| state.db.transaction_at(at).expect("a finalized release's unbond is finalized"))
+                            .collect()
+                    }),
+                };
+                Ok(ReadResponse::ReleasedWithdrawals(released))
+            }
+
             ReadRequest::BondInfoForBlock { bond_key, height } => {
                 let chain = state.chain_for_block_at(height);
                 let bond_info = read::delegation::delegation_bond(&state.db, chain.as_deref(), &bond_key);
@@ -1933,9 +1964,9 @@ pub async fn init_test_services(
 ///
 /// Updates the chain's delegation bond state based on the staking action kind:
 /// - CreateNewDelegationBond: creates new bond
-/// - BeginDelegationUnbonding: looks up bond from self.delegation_bonds, updates status,
-///   decreases staking_bonded pool, increases staking_unbonded pool
-/// - WithdrawDelegationBond: looks up bond from self.delegation_bonds and updates status
+/// - WithdrawDelegationBond: looks up bond from self.delegation_bonds, marks it unbonding,
+///   decreases staking_bonded pool, increases staking_unbonded pool; the block that releases
+///   the withdrawal marks it withdrawn
 ///
 /// expects a non-empty bond_retargets
 pub fn update_chain_tip_with_delegation_bond(
@@ -1973,7 +2004,7 @@ pub fn update_chain_tip_with_delegation_bond(
                 "duplicate delegation bond should have been rejected during validation"
             );
         }
-        StakingActionKind::BeginDelegationUnbonding => {
+        StakingActionKind::WithdrawDelegationBond => {
             let (bond, status) = delegation_bonds.get_mut(&bond_key)
                 .expect("bond must exist in chain (should have been validated)");
             *status = non_finalized_state::BondStatusInChain::Unbonding { unbonded_at: transaction_location };
@@ -1994,17 +2025,6 @@ pub fn update_chain_tip_with_delegation_bond(
                         format!("staking_unbonded pool overflow when unbonding: {:?}", e)
                 ))?;
             chain_value_pools.set_staking_unbonded_amount(new_unbonded);
-        }
-        StakingActionKind::WithdrawDelegationBond => {
-            let (_bond, status) = delegation_bonds.get_mut(&bond_key)
-                .expect("bond must exist in chain (should have been validated)");
-            let non_finalized_state::BondStatusInChain::Unbonding { unbonded_at } = *status else {
-                panic!("withdrawn bond should have been validated to be unbonding");
-            };
-            *status = non_finalized_state::BondStatusInChain::Withdrawn {
-                withdrawn_at: transaction_location,
-                unbonded_at: Some(unbonded_at),
-            };
         }
         StakingActionKind::RetargetDelegationBond => {
             // Get the old target first (immutable borrow)

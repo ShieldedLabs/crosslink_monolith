@@ -412,10 +412,10 @@ def run(zebrad):
     check(err is not None and re.search(r"power|bond|amount|invalid", err, re.I) is not None,
           f"a bond of 12345678 zats (not a power of 10) is refused with a bond/amount error ({err})")
     missing = "00" * 31 + "01"
-    _, err = try_rpc("wallet_staking_action", [{"BeginDelegationUnbonding": {"bond_key": missing}}])
+    _, err = try_rpc("wallet_staking_action", [{"WithdrawDelegationBond": {"bond_key": missing}}])
     check(err is not None and re.search(r"bond", err, re.I) is not None
           and re.search(r"not find|not have|missing", err, re.I) is not None,
-          f"unbonding a bond the wallet does not have is refused with a missing-bond error ({err})")
+          f"withdrawing a bond the wallet does not have is refused with a missing-bond error ({err})")
     check(mempool() == [], "the invalid requests left nothing in the mempool")
 
     # ---- 3. 21 notes: over the cap

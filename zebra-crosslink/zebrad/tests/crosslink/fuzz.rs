@@ -866,17 +866,8 @@ fn fuzz_spends(g: &FuzzGen, c: &mut Choices, bond: &FuzzBond) -> (Option<TxId>, 
     (wrong, wrong == required)
 }
 
-/// An unbond of the bond `bond_seed` names, spending `spends`.
-fn fuzz_unbond(g: &FuzzGen, bond_seed: &[u8], spends: Option<TxId>) -> Arc<Transaction> {
-    use zcash_primitives::transaction::StakingAction;
-
-    signed_staking_tx(g.tip().next_upgrade(), bond_seed, 0, |unique_pubkey, signature| {
-        StakingAction::BeginDelegationUnbonding { unique_pubkey, signature, spends }
-    })
-}
-
 /// A withdrawal of `amount_zats` from the bond `bond_seed` names, spending `spends`.
-fn fuzz_withdraw(g: &FuzzGen, bond_seed: &[u8], amount_zats: u64, spends: Option<TxId>) -> Arc<Transaction> {
+fn fuzz_withdraw(g: &FuzzGen, bond_seed: &[u8], amount_zats: u64, spends: TxId) -> Arc<Transaction> {
     use zcash_primitives::transaction::StakingAction;
 
     signed_staking_tx(g.tip().next_upgrade(), bond_seed, 0, |unique_pubkey, signature| {
@@ -897,9 +888,9 @@ fn new_fuzz_bond(g: &mut FuzzGen) -> usize {
     g.bonds.len() - 1
 }
 
-/// A bond action in the next block: create, unbond, withdraw or retarget, on a new bond or one
+/// A bond action in the next block: create, withdraw or retarget, on a new bond or one
 /// made before, valid or not. Whether it is valid follows from the bond's state and the staking
-/// calendar, the rules the node applies: create, unbond and withdraw only on staking days, each at
+/// calendar, the rules the node applies: create and withdraw only on staking days, each at
 /// least `action_delay` after the bond's last one, and a retarget only from the bond's current
 /// target. Sometimes first mines up to the next height where that action could be valid, so
 /// valid actions are common rather than rare.
@@ -908,18 +899,16 @@ fn move_staking(g: &mut FuzzGen, c: &mut Choices) {
     let staking = g.params.staking;
     // Mostly an action on a bond in the state it needs, so bonds move through their whole life;
     // sometimes a bond in any state, or one never created, for the refusals.
-    let needs = |action: usize| [FuzzBondState::Absent, FuzzBondState::Active, FuzzBondState::Unbonding, FuzzBondState::Active][action];
+    let needs = |action: usize| [FuzzBondState::Absent, FuzzBondState::Active, FuzzBondState::Active][action];
     let fitting = |g: &FuzzGen, action: usize| -> Vec<usize> {
         (0..g.bonds.len()).filter(|&i| g.bonds[i].known && g.bonds[i].state == needs(action)).collect()
     };
-    // Advancing a bond that exists is the ordinary choice: a whole life takes three actions, and
+    // Advancing a bond that exists is the ordinary choice: a whole life takes two actions, and
     // staking is one move in nine. An active bond is retargeted some of the time instead.
-    let mut action = if !fitting(g, 2).is_empty() && !c.unusual(128) {
-        2
-    } else if !fitting(g, 1).is_empty() && !c.unusual(128) {
-        if c.unusual(96) { 3 } else { 1 }
+    let mut action = if !fitting(g, 1).is_empty() && !c.unusual(128) {
+        if c.unusual(96) { 2 } else { 1 }
     } else {
-        c.below(4)
+        c.below(3)
     };
     if action != 0 && fitting(g, action).is_empty() && !c.unusual(64) {
         action = 0;
@@ -936,7 +925,7 @@ fn move_staking(g: &mut FuzzGen, c: &mut Choices) {
     let is_staking_day = |h: u32| h % staking.period < staking.day_window;
     let bond = g.bonds[bond_i].clone();
     // A retarget is exempt from the calendar, so it has nothing to wait for.
-    if action != 3 && !c.unusual(96) {
+    if action != 2 && !c.unusual(96) {
         let earliest = if bond.at.0 == 0 { 0 } else { bond.at.0 + staking.action_delay };
         while g.height() + 1 < earliest || !is_staking_day(g.height() + 1) {
             mine(g, c, &[]);
@@ -945,7 +934,7 @@ fn move_staking(g: &mut FuzzGen, c: &mut Choices) {
 
     let h = g.height() + 1;
     let upgrade = g.tip().next_upgrade();
-    let wrong_amount = action == 2 && c.unusual(32);
+    let wrong_amount = action == 1 && c.unusual(32);
     let (spends, spends_right) = fuzz_spends(g, c, &bond);
     let mut retarget = None;
     let (tx, valid, after, target) = match action {
@@ -958,11 +947,12 @@ fn move_staking(g: &mut FuzzGen, c: &mut Choices) {
                 target,
             )
         }
-        1 => (fuzz_unbond(g, &bond.seed, spends), bond.state == FuzzBondState::Active && spends_right, FuzzBondState::Unbonding, bond.target),
-        2 => (
-            fuzz_withdraw(g, &bond.seed, u64::from(wrong_amount), spends),
-            bond.state == FuzzBondState::Unbonding && !wrong_amount && spends_right,
-            FuzzBondState::Withdrawn,
+        // A withdrawal always spends a bond txid, so it is refused before FeaturenetUpgrade3, and
+        // it may take at most what the bond holds, which is nothing here.
+        1 => (
+            fuzz_withdraw(g, &bond.seed, u64::from(wrong_amount), spends.unwrap_or(TxId::from_bytes([0xee; 32]))),
+            bond.state == FuzzBondState::Active && !wrong_amount && spends_right && spends_bond_txids(g),
+            FuzzBondState::Unbonding,
             bond.target,
         ),
         _ => {
@@ -979,14 +969,7 @@ fn move_staking(g: &mut FuzzGen, c: &mut Choices) {
         }
     };
     let delay_met = bond.at.0 == 0 || h >= bond.at.0 + staking.action_delay;
-    let valid = valid && (action == 3 || (delay_met && is_staking_day(h)));
-    // From FeaturenetUpgrade4 a withdrawal waits until the chain it extends has finalized past the
-    // unbonding (zcash_primitives::bft::WITHDRAWAL_FINALITY, #287). The fuzz inputs that stake
-    // run no BFT, so their chain finalizes nothing and every withdrawal there is refused.
-    let withdrawal_held = action == 2
-        && zcash_primitives::bft::WITHDRAWAL_FINALITY.is_some()
-        && NetworkUpgrade::FeaturenetUpgrade4.activation_height(&g.network).is_some_and(|activation| BlockHeight(h) >= activation);
-    let valid = valid && !withdrawal_held;
+    let valid = valid && (action == 2 || (delay_met && is_staking_day(h)));
 
     if !bond.known {
         // The node may hold this bond in another state: the action may or may not apply. If it
@@ -2329,7 +2312,7 @@ pub(crate) fn generate(c: &mut Choices) -> Vec<u8> {
     if c.unusual(64) {
         return generate_engine(c);
     }
-    // The short staking calendar, so bonds can unbond and withdraw within one input.
+    // The short staking calendar, so bonds can withdraw within one input.
     let params = zcash_primitives::bft::ZcashCrosslinkParameters { staking: short_staking(&HARNESS_PARAMETERS), ..HARNESS_PARAMETERS };
     // A third of the inputs bond under FeaturenetUpgrade3's spent versions and a third refuse
     // finalized repeats under FeaturenetUpgrade2, from early in the run or after some bonds act
@@ -2341,8 +2324,7 @@ pub(crate) fn generate(c: &mut Choices) -> Vec<u8> {
         1 => {
             let featurenet_upgrade_3 = FUZZ_UTXO_UPGRADE_FROM + c.below(FUZZ_UTXO_UPGRADE_SPAN) as u32;
             // Half of those also schedule FeaturenetUpgrade4: everything FeaturenetUpgrade3
-            // switches on must hold on past it, under the new branch ID, and withdrawals then wait
-            // for finality (see move_staking).
+            // switches on must hold on past it, under the new branch ID.
             let featurenet_upgrade_4 = c.unusual(128).then(|| featurenet_upgrade_3 + 1 + c.below(FUZZ_UTXO_UPGRADE_SPAN) as u32);
             node_config_with_activation_heights(ConfiguredActivationHeights {
                 featurenet_upgrade_3: Some(featurenet_upgrade_3),

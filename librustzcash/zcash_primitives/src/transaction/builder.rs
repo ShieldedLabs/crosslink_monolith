@@ -1282,6 +1282,31 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
         &mut self,
         staking_action: StakingAction,
     ) -> Result<(), transparent::builder::Error> {
+        // The withdrawal an unbond carries is public: its bundle disables spends, so the
+        // bundle's value balance is exactly what the outputs pay. The flags are fixed when the
+        // Ironwood builder is made, so it is made again here, before anything is added to it.
+        if staking_action.defers_ironwood_outputs() {
+            if let BuildConfig::Standard {
+                ironwood_anchor: Some(anchor),
+                ironwood_padding,
+                ..
+            } = &self.build_config
+            {
+                assert!(
+                    !self.ironwood_in_use(),
+                    "an unbond that carries its withdrawal is put before any Ironwood spend or output"
+                );
+                self.ironwood_builder = Some(
+                    orchard::builder::Builder::new(
+                        ironwood_padding.bundle_type(),
+                        orchard::bundle::BundleVersion::ironwood_v3(),
+                        orchard::bundle::Flags::SPENDS_DISABLED,
+                        *anchor,
+                    )
+                    .expect("spends-disabled flags are valid for an Ironwood bundle"),
+                );
+            }
+        }
         self.staking_action = Some(staking_action);
         Ok(())
     }

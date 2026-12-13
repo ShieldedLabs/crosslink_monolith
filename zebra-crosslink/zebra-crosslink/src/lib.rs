@@ -937,7 +937,7 @@ mod wallet_rpc_tests {
         if kind == 0 {
             let mut bond_key = [0u8; 32];
             bond_key[..8].copy_from_slice(&id.to_le_bytes());
-            TFLServiceRequest::WalletStakingAction(StakingActionRequest::BeginDelegationUnbonding { bond_key: zcash_primitives::bft::BondKey(bond_key) })
+            TFLServiceRequest::WalletStakingAction(StakingActionRequest::WithdrawDelegationBond { bond_key: zcash_primitives::bft::BondKey(bond_key) })
         } else {
             TFLServiceRequest::WalletBasicSend(id, "utest1notparsedhere".to_string())
         }
@@ -956,11 +956,11 @@ mod wallet_rpc_tests {
     fn wallet_take(kind: usize) -> Option<(u64, WalletAnswerer)> {
         if kind == 0 {
             wallet::take_staged_staking_action().map(|(request, sender)| match request {
-                StakingActionRequest::BeginDelegationUnbonding { bond_key } => {
+                StakingActionRequest::WithdrawDelegationBond { bond_key } => {
                     let answer: WalletAnswerer = Box::new(move |id| {
                         let _ = sender.send(Ok(zebra_state::crosslink::WalletStakingActionReply {
                             txid: txid_for(id),
-                            kind: Some(zcash_primitives::transaction::StakingActionKind::BeginDelegationUnbonding),
+                            kind: Some(zcash_primitives::transaction::StakingActionKind::WithdrawDelegationBond),
                             bond_key: Some(bond_key),
                         }));
                     });

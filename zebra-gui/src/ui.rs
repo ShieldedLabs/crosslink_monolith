@@ -6170,16 +6170,13 @@ mod claim_lookup_tests {
         let f = wallet::bft::FinalizerAddress::create(&key);
         let (a, b) = (wallet::bft::BondKey([0xaa; 32]), wallet::bft::BondKey([0xbb; 32]));
         let stake    = |k, amount_zats, h| tx(StakingAction::CreateNewDelegationBond { amount_zats, unique_pubkey: k, bond_salt: wallet::bft::BondSalt([0; 32]), target_finalizer: f, signature: wallet::bft::BondSignature::NIL }, h);
-        let unstake  = |k, h| tx(StakingAction::BeginDelegationUnbonding { unique_pubkey: k, signature: wallet::bft::BondSignature::NIL, spends: None }, h);
-        let withdraw = |k, amount_zats, h| tx(StakingAction::WithdrawDelegationBond { amount_zats, unique_pubkey: k, signature: wallet::bft::BondSignature::NIL, spends: None }, h);
+        let withdraw = |k, amount_zats, h| tx(StakingAction::WithdrawDelegationBond { amount_zats, unique_pubkey: k, signature: wallet::bft::BondSignature::NIL, spends: wallet::TxId::from_bytes([0; 32]) }, h);
 
         // Newest first, as the history shows it: bond A's whole life, then bond B's.
         let mut txs = vec![
             withdraw(b, 1_030_000_000, 600),
-            unstake(b, 520),
             stake(b, 1_000_000_000, 400),
             withdraw(a, 102_000_000, 300),
-            unstake(a, 200),
             stake(a, 100_000_000, 100),
         ];
 
@@ -6188,7 +6185,7 @@ mod claim_lookup_tests {
         let (part, h) = claim_for_bond(&txs, a).unwrap();
         assert_eq!((h, part.spent_zats.into_u64()), (BlockHeight(300), 102_000_000));
 
-        // B unstaked but not yet withdrawn must not borrow A's claim.
+        // B not yet withdrawn must not borrow A's claim.
         txs.remove(0);
         assert!(claim_for_bond(&txs, b).is_none());
         assert_eq!(claim_for_bond(&txs, a).unwrap().0.spent_zats.into_u64(), 102_000_000);

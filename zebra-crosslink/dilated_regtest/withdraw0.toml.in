@@ -1,0 +1,70 @@
+# Rendered by withdraw.sh: @ROOT@ is the zebra-crosslink directory, @OUT@ the output directory, @START@
+# the launch unix time, and the other @NAME@ values the calendar and upgrade heights it chose.
+[debug_time_dilation]
+start_unix_time = @START@
+multiplier = 90
+
+[consensus]
+checkpoint_sync = true
+
+[crosslink]
+public_address = "127.0.0.1:12301"
+explicit_bft_key_seed = "127.0.0.1:12301"
+disable_shipped_slashforks = true
+
+[mempool]
+eviction_memory_time = "1h"
+tx_cost_limit = 80000000
+
+[mining]
+internal_miner = true
+miner_address = "tmRB9AEVsxNAQsqtJPqJUje9KCaAijpS77z"
+
+[network]
+cache_dir = true
+initial_mainnet_peers = []
+initial_testnet_peers = []
+listen_addr = "[::]:8233"
+max_connections_per_ip = 1
+network = "Regtest"
+peerset_initial_target_size = 25
+
+# Every featurenet upgrade the protocol uses activates just after genesis, as on a new chain. The
+# node passes these heights to its wallet. Distinct heights, because equal ones collapse into one
+# upgrade.
+[network.testnet_parameters.activation_heights]
+FeaturenetUpgrade1 = @FNU1@
+FeaturenetUpgrade2 = @FNU2@
+FeaturenetUpgrade3 = @FNU3@
+FeaturenetUpgrade4 = @FNU4@
+
+# One staking day is the first @WINDOW@ blocks of each @PERIOD@. The action delay must exceed the
+# day window, and BFT activates 100 blocks after the roster height at the earliest.
+[network.testnet_parameters.crosslink]
+bootstrap_staking_height = @STAKING_HEIGHT@
+bootstrap_roster_height = @ROSTER_HEIGHT@
+bootstrap_activation_height = @ACTIVATION_HEIGHT@
+staking_period = @PERIOD@
+staking_day_window = @WINDOW@
+staking_action_delay = @DELAY@
+
+[rpc]
+cookie_dir = "@OUT@/state0"
+enable_cookie_auth = false
+listen_addr = "127.0.0.1:8232"
+
+[state]
+cache_dir = "@OUT@/state0"
+delete_old_database = true
+ephemeral = false
+network_identity_seed_string = "This is node one."
+network_local_port = 12001
+network_initial_peers = []
+
+[state.network_checkpoint]
+height = 0
+hash = ""
+
+[tracing]
+filter = "info,zebra_state::new_network::bft=debug"
+use_color = false

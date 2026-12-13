@@ -116,6 +116,7 @@ impl ContextuallyVerifiedBlock {
             transaction_hashes,
             chain_value_pool_change: ValueBalance::zero(),
             pos_payout,
+            released_withdrawals: Vec::new(),
         }
     }
 }

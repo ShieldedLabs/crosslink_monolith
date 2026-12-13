@@ -4945,8 +4945,7 @@ mod staking_signature {
         let unique_pubkey = create.unique_pubkey();
         let actions = [
             create,
-            StakingAction::BeginDelegationUnbonding { unique_pubkey, signature: BondSignature::NIL, spends: None },
-            StakingAction::WithdrawDelegationBond { amount_zats: AMOUNT, unique_pubkey, signature: BondSignature::NIL, spends: None },
+            StakingAction::WithdrawDelegationBond { amount_zats: AMOUNT, unique_pubkey, signature: BondSignature::NIL, spends: TxId::from_bytes([1; 32]) },
         ];
 
         for action in actions {
@@ -4997,42 +4996,26 @@ mod staking_signature {
         };
         let ready = Height(LAST_ACTION + STAKING.action_delay);
         let early = Height(LAST_ACTION + STAKING.action_delay - 1);
-        let check = |kind, amount, bond_info, height| check_staking_action_bond_state(kind, KEY, amount, None, 0, bond_info, height, STAKING, None);
+        let check = |kind, amount, bond_info, height| check_staking_action_bond_state(kind, KEY, amount, None, 0, bond_info, height, STAKING);
         let retarget = |from, bond_info, height| {
-            check_staking_action_bond_state(RetargetDelegationBond, KEY, 0, from, 0, bond_info, height, STAKING, None)
+            check_staking_action_bond_state(RetargetDelegationBond, KEY, 0, from, 0, bond_info, height, STAKING)
         };
         let convert = |amount, bank, bond_info| {
-            check_staking_action_bond_state(ConvertFinalizerRewardToDelegationBond, KEY, amount, None, bank, bond_info, ready, STAKING, None)
+            check_staking_action_bond_state(ConvertFinalizerRewardToDelegationBond, KEY, amount, None, bank, bond_info, ready, STAKING)
         };
 
         assert!(check(CreateNewDelegationBond, 500, None, ready).is_ok());
         assert!(check(CreateNewDelegationBond, 500, bond(active), ready).is_err());
 
-        assert!(check(BeginDelegationUnbonding, 0, None, ready).is_err());
-        assert!(check(BeginDelegationUnbonding, 0, bond(active), ready).is_ok());
-        assert!(check(BeginDelegationUnbonding, 0, bond(active), early).is_err());
-        assert!(check(BeginDelegationUnbonding, 0, bond(unbonding), ready).is_err());
-
-        assert!(check(WithdrawDelegationBond, 500, bond(unbonding), ready).is_ok());
-        assert!(check(WithdrawDelegationBond, 500, bond(unbonding), early).is_err());
-        assert!(check(WithdrawDelegationBond, 499, bond(unbonding), ready).is_err());
-        assert!(check(WithdrawDelegationBond, 500, bond(active), ready).is_err());
+        // A withdrawal ends an active bond in one transaction, for at most the bond's value.
+        assert!(check(WithdrawDelegationBond, 500, None, ready).is_err());
+        assert!(check(WithdrawDelegationBond, 500, bond(active), ready).is_ok());
+        assert!(check(WithdrawDelegationBond, 499, bond(active), ready).is_ok());
+        assert!(check(WithdrawDelegationBond, 501, bond(active), ready).is_err());
+        assert!(check(WithdrawDelegationBond, 500, bond(active), early).is_err());
+        assert!(check(WithdrawDelegationBond, 500, bond(unbonding), ready).is_err());
         assert!(check(WithdrawDelegationBond, 500, bond(withdrawn), ready).is_err());
-
-        // Under a withdrawal finality rule (from FeaturenetUpgrade4, once one is selected), a
-        // withdrawal also needs the chain to have finalized the height the rule requires, and is
-        // held while it finalizes nothing. Each rule is checked, as none is selected yet.
-        use zcash_primitives::bft::WithdrawalFinality::*;
-        for rule in [PastUnbonding, PeriodsPastUnbonding(1), NextStakingPeriod] {
-            let finalized = |finalized_height| {
-                let info = bond(unbonding).map(|info| BondInfoResponse { chain_finalized_height: finalized_height, ..info });
-                check_staking_action_bond_state(WithdrawDelegationBond, KEY, 500, None, 0, info, ready, STAKING, Some(rule))
-            };
-            let required = STAKING.withdrawal_required_finalized(rule, LAST_ACTION);
-            assert!(finalized(Some(Height(required))).is_ok(), "{rule:?}");
-            assert!(finalized(Some(Height(required - 1))).is_err(), "{rule:?}");
-            assert!(finalized(None).is_err(), "{rule:?}");
-        }
+        assert!(check(WithdrawDelegationBond, 500, bond(burned), ready).is_err());
 
         // A retarget must name the bond's current target, as block validation requires.
         assert!(retarget(Some(TARGET), bond(active), early).is_ok());

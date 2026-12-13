@@ -94,7 +94,7 @@ impl DelegationBond {
 pub enum BondStatus {
     /// Bond is active and can be unbonded
     Active,
-    /// Bond is unbonding (BeginDelegationUnbonding called)
+    /// Bond is withdrawn and waits for the block that releases its payout.
     Unbonding {
         /// The transaction location where unbonding began
         unbonded_at: TransactionLocation,

@@ -375,6 +375,18 @@ impl StartCmd {
         let seed = crate::seed::load(&config)?;
         let global_seed = seed.bytes;
         *wallet::GLOBAL_SEED.lock().unwrap() = Some(global_seed);
+        if config.network.network.is_a_test_network() {
+            use zebra_chain::parameters::NetworkUpgrade::*;
+            let network = &config.network.network;
+            let height = |upgrade: zebra_chain::parameters::NetworkUpgrade| upgrade.activation_height(network).map(|height| height.0);
+            wallet::set_testnet_featurenet_upgrade_heights([
+                height(FeaturenetUpgrade1),
+                height(FeaturenetUpgrade2),
+                height(FeaturenetUpgrade3),
+                height(FeaturenetUpgrade4),
+                height(FeaturenetUpgrade5),
+            ]);
+        }
         let wallet_task_handle = if let Some(wallet_state) = gui {
             Some(tokio::spawn(zebra_crosslink::wallet::wallet_main(wallet_state)))
         } else if !config.crosslink.disable_the_headless_wallet {

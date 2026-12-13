@@ -342,6 +342,11 @@ pub struct ContextuallyVerifiedBlock {
 
     /// Whether this block pays PoS issuance; see [`SemanticallyVerifiedBlock::pos_payout`].
     pub(crate) pos_payout: bool,
+
+    /// The withdrawals this block releases into the Ironwood tree before its own transactions'
+    /// notes, in release order. The chain it extends decides them, so they are set when the block
+    /// is validated against that chain; see [`crate::service::withdrawal_release`].
+    pub(crate) released_withdrawals: Vec<crate::service::withdrawal_release::PendingWithdrawal>,
 }
 
 /// Wraps note commitment trees and the history tree together.
@@ -420,6 +425,8 @@ pub struct FinalizedBlock {
     pub(super) bond_burns: Vec<BondKey>,
     /// Bond amounts for bonds being unbonded in this block: (bond_key, full_amount_with_rewards)
     pub(super) unbonding_amounts: Vec<(BondKey, u64)>,
+    /// The withdrawals this block releases; see [`ContextuallyVerifiedBlock::released_withdrawals`].
+    pub(super) released_withdrawals: Vec<crate::service::withdrawal_release::PendingWithdrawal>,
 }
 
 impl FinalizedBlock {
@@ -454,7 +461,8 @@ impl FinalizedBlock {
         bond_burns: Vec<BondKey>,
         unbonding_amounts: Vec<(BondKey, u64)>,
     ) -> Self {
-        Self::from_semantically_verified(
+        let released_withdrawals = block.released_withdrawals.clone();
+        let mut finalized = Self::from_semantically_verified(
             SemanticallyVerifiedBlock::from(block),
             treestate,
             deferred_pool_balance_change,
@@ -462,7 +470,9 @@ impl FinalizedBlock {
             finalizer_rewards,
             bond_burns,
             unbonding_amounts,
-        )
+        );
+        finalized.released_withdrawals = released_withdrawals;
+        finalized
     }
 
     /// Constructs [`FinalizedBlock`] from [`SemanticallyVerifiedBlock`] and [`Treestate`].
@@ -487,6 +497,7 @@ impl FinalizedBlock {
             finalizer_rewards,
             bond_burns,
             unbonding_amounts,
+            released_withdrawals: Vec::new(),
         }
     }
 }
@@ -584,6 +595,7 @@ impl ContextuallyVerifiedBlock {
                 deferred_pool_balance_change,
             )?,
             pos_payout,
+            released_withdrawals: Vec::new(),
         })
     }
 }
@@ -1646,6 +1658,12 @@ pub enum ReadRequest {
     /// Returns [`ReadResponse::FinalizerRewardBalances`].
     FinalizerRewardBalances,
 
+    /// The unbond transactions whose withdrawals the block with this hash releases, in release
+    /// order, on the best chain or in the finalized state.
+    ///
+    /// Returns [`ReadResponse::ReleasedWithdrawals`]: `None` if the block is in neither.
+    ReleasedWithdrawals(block::Hash),
+
     /// The verified finalizer address the chain has revealed for each public key, in the order
     /// given: `None` for a key no committed staking action (finalized, or in a retained
     /// non-finalized block) has carried an address for. A raw public key is never converted into
@@ -1764,6 +1782,7 @@ impl ReadRequest {
             ReadRequest::BondInfoForBlock { .. } => "bond_info_for_block",
             ReadRequest::FinalizerRewardBalance(_) => "finalizer_reward_balance",
             ReadRequest::FinalizerRewardBalances => "finalizer_reward_balances",
+            ReadRequest::ReleasedWithdrawals(_) => "released_withdrawals",
             ReadRequest::FinalizerAddresses(_) => "finalizer_addresses",
             ReadRequest::InvalidStakingActions { .. } => "invalid_staking_actions",
             ReadRequest::SidechainForks => "sidechain_forks",

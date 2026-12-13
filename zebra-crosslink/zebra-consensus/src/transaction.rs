@@ -521,20 +521,15 @@ where
             let staking = params.staking;
             check_staking_day_window(&tx, height, &params)?;
             check_staking_target_capability(&tx, height, &network)?;
+            check_staking_withdraw_form(&tx, height)?;
 
             tracing::trace!(?tx_id, "passed quick checks");
 
-            // FeaturenetUpgrade3 brings bond txids, and FeaturenetUpgrade4 the selected
-            // withdrawal finality rule.
+            // FeaturenetUpgrade3 brings bond txids.
             let spends_bond_txids = NetworkUpgrade::FeaturenetUpgrade3
                 .activation_height(&network)
                 .is_some_and(|activation_height| height >= activation_height);
-            let withdrawal_finality = zcash_primitives::bft::WITHDRAWAL_FINALITY.filter(|_| {
-                NetworkUpgrade::FeaturenetUpgrade4
-                    .activation_height(&network)
-                    .is_some_and(|activation_height| height >= activation_height)
-            });
-            Self::check_mempool_staking_action_bond_state(&tx, height, staking, spends_bond_txids, withdrawal_finality, state.clone()).await?;
+            Self::check_mempool_staking_action_bond_state(&tx, height, staking, spends_bond_txids, state.clone()).await?;
 
             // Mempool transactions are checked against the next median-time-past from state.
             Self::verify_mempool_lock_time(tx.as_ref(), height, state.clone()).await?;
@@ -658,7 +653,6 @@ where
         height: block::Height,
         staking: StakingParameters,
         spends_bond_txids: bool,
-        withdrawal_finality: Option<zcash_primitives::bft::WithdrawalFinality>,
         state: Timeout<ZS>,
     ) -> Result<(), TransactionError> {
         use zcash_primitives::transaction::StakingActionKind;
@@ -706,7 +700,6 @@ where
             bond_info,
             height,
             staking,
-            withdrawal_finality,
         )
     }
 
@@ -867,9 +860,6 @@ where
 /// mempool admits an action that spoils every block template carrying it: the mined block is
 /// rejected, and the action stays pending, so the next template carries it again.
 /// `finalizer_bank` is the target finalizer's reward bank at the tip, read only for a conversion.
-/// `withdrawal_finality`, given from FeaturenetUpgrade4 once a rule is selected, also holds a
-/// withdrawal until the chain `bond_info` was read from has finalized the height that rule
-/// requires.
 fn check_staking_action_bond_state(
     kind: zcash_primitives::transaction::StakingActionKind,
     bond_key: BondKey,
@@ -879,7 +869,6 @@ fn check_staking_action_bond_state(
     bond_info: Option<zs::BondInfoResponse>,
     height: block::Height,
     staking: StakingParameters,
-    withdrawal_finality: Option<zcash_primitives::bft::WithdrawalFinality>,
 ) -> Result<(), TransactionError> {
     use zcash_primitives::transaction::StakingActionKind;
 
@@ -901,25 +890,16 @@ fn check_staking_action_bond_state(
             invalid("the bond key already exists")
         }
         (_, None) => Err(TransactionError::StakingActionBondNotFound { bond_key }),
-        (StakingActionKind::BeginDelegationUnbonding, Some(info)) => {
+        (StakingActionKind::WithdrawDelegationBond, Some(info)) => {
             if !matches!(info.status, zs::BondStatus::Active) {
                 return invalid("the bond is not active");
             }
+            // A bond only gains value while it is active, so an amount the bond covers at the
+            // tip is covered in every later block too.
+            if u64::from(info.amount) < amount_zats {
+                return invalid("the withdrawal amount is more than the bond holds");
+            }
             check_staking_action_delay(bond_key, height, info.last_action_height, staking.action_delay)
-        }
-        (StakingActionKind::WithdrawDelegationBond, Some(info)) => {
-            if !matches!(info.status, zs::BondStatus::Unbonding { .. }) {
-                return invalid("the bond is not unbonding");
-            }
-            if u64::from(info.amount) != amount_zats {
-                return invalid("the withdrawal amount does not match the bond");
-            }
-            check_staking_action_delay(bond_key, height, info.last_action_height, staking.action_delay)?;
-            if let Some(rule) = withdrawal_finality {
-                let required = block::Height(staking.withdrawal_required_finalized(rule, info.last_action_height.0));
-                check_staking_withdrawal_finality(bond_key, info.last_action_height, info.chain_finalized_height, required)?;
-            }
-            Ok(())
         }
         (StakingActionKind::RetargetDelegationBond, Some(info)) => {
             if !matches!(info.status, zs::BondStatus::Active) {
@@ -970,26 +950,6 @@ fn check_staking_action_delay(
         });
     }
     Ok(())
-}
-
-/// Rejects a withdrawal of a bond unbonded at `unbonded_at` unless `finalized_height`, the
-/// finalized height of the chain the next block extends, has reached `required_height`, as
-/// `validate_delegation_bonds` applies the withdrawal finality rule.
-fn check_staking_withdrawal_finality(
-    bond_key: BondKey,
-    unbonded_at: block::Height,
-    finalized_height: Option<block::Height>,
-    required_height: block::Height,
-) -> Result<(), TransactionError> {
-    match finalized_height {
-        Some(finalized_height) if finalized_height >= required_height => Ok(()),
-        _ => Err(TransactionError::StakingWithdrawalNotFinalized {
-            bond_key,
-            unbonded_at,
-            finalized_height,
-            required_height,
-        }),
-    }
 }
 
 /// Checks that a staking action's target finalizer address, when it carries one,
@@ -1097,6 +1057,42 @@ fn check_staking_day_window(
     Ok(())
 }
 
+/// Checks the form of a withdrawal, which unbonds a bond and carries its value out.
+///
+/// The transaction has nothing but the action and an Ironwood bundle with spends disabled and at
+/// least one action. The bundle's outputs are the withdrawal, and wait for its release; any other
+/// output would let the bond's value out before then, and a spend would make the outputs' total
+/// private, which the release must move into the Ironwood pool.
+fn check_staking_withdraw_form(tx: &Transaction, height: block::Height) -> Result<(), TransactionError> {
+    use zcash_primitives::transaction::StakingActionKind;
+    use zebra_chain::orchard;
+
+    let Some(staking_action) = tx.staking_action() else {
+        return Ok(());
+    };
+    if staking_action.kind() != StakingActionKind::WithdrawDelegationBond {
+        return Ok(());
+    }
+    let invalid = |reason: &str| {
+        Err(TransactionError::StakingWithdrawFormInvalid { block_height: height.0, reason: reason.to_string() })
+    };
+    if tx.has_transparent_inputs_or_outputs()
+        || tx.joinsplit_count() > 0
+        || tx.sapling_spends_per_anchor().count() > 0
+        || tx.sapling_outputs().count() > 0
+        || tx.orchard_shielded_data().is_some()
+    {
+        return invalid("the transaction has parts besides the action and its Ironwood bundle");
+    }
+    let Some(flags) = tx.ironwood_flags() else {
+        return invalid("the transaction has no Ironwood bundle for the withdrawal");
+    };
+    if flags.contains(orchard::Flags::ENABLE_SPENDS) || !flags.contains(orchard::Flags::ENABLE_OUTPUTS) {
+        return invalid("the withdrawal's Ironwood bundle must enable outputs and disable spends");
+    }
+    Ok(())
+}
+
 /// Checks the rules a block applies to each of its transactions that need neither the chain state
 /// nor the outputs the transaction spends. `height` and `time` are those of the block.
 pub fn check_block_transaction(
@@ -1113,6 +1109,8 @@ pub fn check_block_transaction(
     // The target finalizer address must be a valid capability (its embedded
     // signature verifies); the state contextual check enforces the same rule on blocks.
     check_staking_target_capability(tx, height, network)?;
+
+    check_staking_withdraw_form(tx, height)?;
 
     check_structure_and_network_rules(tx, height, network)?;
 

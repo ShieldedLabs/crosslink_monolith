@@ -305,20 +305,6 @@ pub enum TransactionError {
         required_delay: u32,
     },
 
-    #[error(
-        "withdrawal waits for finality: bond {bond_key} unbonded at height {}, the chain has \
-         finalized {:?}, and must finalize {}",
-        .unbonded_at.0, .finalized_height.map(|height| height.0), .required_height.0
-    )]
-    #[non_exhaustive]
-    StakingWithdrawalNotFinalized {
-        #[cfg_attr(any(test, feature = "proptest-impl"), proptest(strategy = "proptest::strategy::Strategy::prop_map(proptest::prelude::any::<[u8; 32]>(), BondKey)"))]
-        bond_key: BondKey,
-        unbonded_at: block::Height,
-        finalized_height: Option<block::Height>,
-        required_height: block::Height,
-    },
-
     #[error("staking action on non-existent bond: {bond_key}")]
     StakingActionBondNotFound {
         #[cfg_attr(any(test, feature = "proptest-impl"), proptest(strategy = "proptest::strategy::Strategy::prop_map(proptest::prelude::any::<[u8; 32]>(), BondKey)"))]
@@ -360,6 +346,13 @@ pub enum TransactionError {
     StakingActionBeforeActivation {
         block_height: u32,
         staking_height: u32,
+    },
+
+    #[error("withdrawal not allowed in this form at block {block_height}: {reason}")]
+    #[non_exhaustive]
+    StakingWithdrawFormInvalid {
+        block_height: u32,
+        reason: String,
     },
 
     #[error("coinbase transaction MUST NOT have a staking action")]
@@ -573,11 +566,11 @@ impl TransactionError {
             | DisabledAddToSproutPool
             | NegativeOrchardValueBalance
             | StakingActionDelayNotMet { .. }
-            | StakingWithdrawalNotFinalized { .. }
             | StakingActionBondNotFound { .. }
             | StakingActionBondStateInvalid { .. }
             | StakingActionOutsideWindow { .. }
             | StakingActionBeforeActivation { .. }
+            | StakingWithdrawFormInvalid { .. }
             | StakingActionAmountNotPowerOf10 { .. }
             // Spent outputs, nullifiers and anchors in our best chain and mempool.
             | TransparentInputNotFound
