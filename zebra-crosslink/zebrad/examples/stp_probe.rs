@@ -1,5 +1,5 @@
-//! Connects to a node's STP endpoint as a wallet would: Hello, Discover, one visualizer
-//! response and a control call (FinalizerPubKey), resending unanswered requests. Then calls
+//! Connects to a node's STP endpoint as a wallet would: Hello, Discover, a visualizer
+//! subscription's first update and a control call (FinalizerPubKey), resending unanswered requests. Then calls
 //! GetLightdInfo on the discovered gRPC port, over TLS pinned to the discovered certificate.
 //!
 //! cargo run -p zebrad --example stp_probe -- '<node STP address>' [client seed text] [mine|nomine]
@@ -66,7 +66,7 @@ fn main() {
     let mut outstanding: BTreeMap<u64, ClientMsg> = BTreeMap::from([
         (1, ClientMsg::Hello { protocol_version: PROTOCOL_VERSION }),
         (2, ClientMsg::Discover),
-        (3, ClientMsg::Viz(viz)),
+        (3, ClientMsg::VizSubscribe { request: viz, stream: 0, seq: 0 }),
         (4, ClientMsg::Control(ControlCmd::FinalizerPubKey)),
     ]);
     if let Some(on) = set_mining {
@@ -86,13 +86,17 @@ fn main() {
         match endpoint.try_recv() {
             Some(Event::Message { data, .. }) => {
                 let reply: FromNode = crosslink_visualizer_link::decode(&data).expect("undecodable reply");
+                // Visualizer updates are pushed with id 0, so the first one answers the subscription.
+                let id = if matches!(reply.msg, NodeMsg::VizUpdate(_)) { 3 } else { reply.id };
                 let text = match &reply.msg {
-                    NodeMsg::Viz(response) => format!(
-                        "Viz: {} PoW blocks, {} TFCs, bc_tip_height {}, bft_tip_height {}",
-                        response.bc_blocks.len(),
-                        response.tfcs.len(),
-                        response.bc_tip_height,
-                        response.bft_tip_height
+                    NodeMsg::VizUpdate(update) => format!(
+                        "VizUpdate: stream {}, seq {}, base {}, {} PoW blocks, {} TFCs, {} parts",
+                        update.stream,
+                        update.seq,
+                        update.base,
+                        update.bc_blocks.len(),
+                        update.tfcs.len(),
+                        update.parts.len()
                     ),
                     NodeMsg::Error(err) if reply.id == 3 => {
                         println!("{}: Error {err} (asking again)", reply.id);
@@ -113,8 +117,8 @@ fn main() {
                     NodeMsg::ControlResult(result) => format!("{result:?}"),
                     NodeMsg::Error(err) => format!("Error {err}"),
                 };
-                if outstanding.remove(&reply.id).is_some() {
-                    println!("{}: {text}", reply.id);
+                if outstanding.remove(&id).is_some() {
+                    println!("{id}: {text}");
                 }
             }
             Some(Event::Disconnected { reason, .. }) => panic!("disconnected: {reason:?}"),

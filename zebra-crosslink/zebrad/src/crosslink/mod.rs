@@ -34,7 +34,6 @@ use std::pin::Pin;
 use tower::ServiceExt;
 use zebra_chain::parameters::SlashForkConfig;
 type BoxError = Box<dyn std::error::Error + Send + Sync + 'static>;
-use async_trait::async_trait;
 
 use zebra_chain::serialization::ZcashSerialize;
 use zcash_primitives::block::BlockHash;
@@ -49,11 +48,10 @@ use tokio::time::Instant;
 use tracing::{error, info, warn};
 
 use zcash_primitives::bft::*;
-use zcash_protocol::consensus::{BlockHeight, TEST_NETWORK};
+use zcash_protocol::consensus::TEST_NETWORK;
 
 
 use std::sync::Mutex;
-use tokio::sync::Mutex as TokioMutex;
 
 pub static TEST_INSTR_C: Mutex<usize> = Mutex::new(0);
 pub static TEST_MODE: Mutex<bool> = Mutex::new(false);
@@ -118,11 +116,9 @@ pub static TEST_ON_FAIL: Mutex<u32> = Mutex::new(uhh::PANIC);
 
 
 // TODO: do we want to start differentiating BCHeight/PoWHeight, MalHeight/PoSHeigh etc?
-use zebra_chain::block::{
-    Block, CountedHeader, Hash as ZebBlockHash, Header as ZebBlockHeader, Height as ZebBlockHeight,
-};
+use zebra_chain::block::{Block, Hash as ZebBlockHash, Height as ZebBlockHeight};
 use zebra_node_services::mempool::{Request as MempoolRequest, Response as MempoolResponse};
-use zebra_state::{crosslink::*, Request as StateRequest, Response as StateResponse, ReadRequest as StateReadRequest, ReadResponse as StateReadResponse};
+use zebra_state::{Request as StateRequest, Response as StateResponse, ReadRequest as StateReadRequest, ReadResponse as StateReadResponse};
 
 pub use zebra_state::new_network::bft::bc_hdr_to_lrz;
 
@@ -252,19 +248,6 @@ pub fn run_test(internal_handle: NodeHandle) {
     tokio::task::spawn(test_format::instr_reader(internal_handle));
 }
 
-
-trait SatSubAffine<D> {
-    fn sat_sub(&self, d: D) -> Self;
-}
-
-/// Saturating subtract: goes to 0 if self < d
-impl SatSubAffine<i32> for ZebBlockHeight {
-    fn sat_sub(&self, d: i32) -> ZebBlockHeight {
-        use std::ops::Sub;
-        use zebra_chain::block::HeightDiff as BlockHeightDiff;
-        self.sub(BlockHeightDiff::from(d)).unwrap_or(ZebBlockHeight(0))
-    }
-}
 
 /// Blocks in `[lo_height ..= hi_height]` on `anchor`'s chain as one chain, ascending by
 /// height, at most `max_len` of them counting down. `hi_height` is clamped to `anchor`'s own

@@ -8365,7 +8365,6 @@ version = "6.2.3"
 dependencies = [
  "abscissa_core",
  "anyhow",
- "async-trait",
  "bip39",
  "blake3",
  "bytes",

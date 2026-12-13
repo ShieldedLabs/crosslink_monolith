@@ -219,7 +219,6 @@ blake3 = "1.8.2"
 zerocopy = "=0.8.31"
 zerocopy-derive = "=0.8.31"
 static_assertions = { workspace = true }
-async-trait = "0.1"
 
 # feature issuance-scan only: the wallet scanner behind the TotalIssuanceFromKey RPC.
 crosslink-wallet = { path = "../../crosslink-wallet", optional = true }

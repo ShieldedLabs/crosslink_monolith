@@ -155,7 +155,6 @@ async fn test_z_get_treestate() {
         "0.0.1",
         "RPC test",
         Buffer::new(MockService::build().for_unit_tests::<_, _, BoxError>(), 1),
-        Buffer::new(MockService::build().for_unit_tests::<_, _, BoxError>(), 1),
         state,
         read_state,
         Buffer::new(MockService::build().for_unit_tests::<_, _, BoxError>(), 1),
