@@ -4,7 +4,7 @@ In [The Five Component Model](./five-component-model.md) we describe that a key 
 
 In the context of Crosslink, we believe it's beneficial to gain community agreement on a norm for when such emergency hardforks are called for. Having an up-front agreement can help reduce confusion, debate, or contention during specific kinds of emergencies.
 
-The current Crosslink design relies on this capability directly: there is no in-protocol slashing, and instead punishment of stake behind misbehaving finalizers is a user-coordinated hard fork driven by a node configuration. See [Social Slashing](../crosslink-design-overview-20260914.md#section-16) in the Design Overview for its mechanics. The proposed norm below is intended to bound when such a fork, or any other emergency user-led hard fork, is legitimate.
+The current Crosslink design relies on this capability directly: there is no in-protocol slashing, and instead punishment of stake behind misbehaving finalizers is a user-coordinated hard fork driven by a node configuration. See [Social Slashing](../crosslink-design-overview-20260914/16-social-slashing.md) in the Design Overview for its mechanics. The proposed norm below is intended to bound when such a fork, or any other emergency user-led hard fork, is legitimate.
 
 **TODO:** Reconcile this norm with the slash fork scenarios in the Design Overview. In particular, a "spring cleaning" slash fork (removing permanently absent finalizers when there is no stall) may not clearly fall within the layer-1 security failure grounds below.
 

@@ -7,7 +7,7 @@
     Title: Crosslink: Staking
     Owners: Shielded Labs
     Status: Draft
-    Category: Consensus
+    Category: Consensus / Wallet
     Created: 2026-12-12
     License: MIT
 
@@ -49,48 +49,98 @@ TODO
 
 ## Finalizers
 
-TODO: Sources: [Design Overview §11](../crosslink-design-overview-20260914.md#section-11); [Ledger State](../concepts/ledger-state.md).
-
-## Delegation bonds
-
-TODO: Sources: [Design Overview §12](../crosslink-design-overview-20260914.md#section-12); [Bond Actions and States](../spec/bond-actions-and-states.md).
-
-## Bond states
-
-TODO: Sources: [Bond Actions and States](../spec/bond-actions-and-states.md); `zebra-crosslink/zebra-state/src/service/check/delegation.rs`.
-
-## Staking actions
-
-TODO: Sources: [Bond Actions and States](../spec/bond-actions-and-states.md); [Design Overview §12](../crosslink-design-overview-20260914.md#section-12); `zebra-crosslink/zebra-consensus/src/transaction.rs`; `zebra-crosslink/zebra-state/src/service/check/delegation.rs`.
-
-## Transaction encoding
-
-TODO: Sources: `librustzcash/zcash_primitives/src/transaction/mod.rs`.
-
-## Transaction digests
-
-TODO: Sources: `librustzcash/zcash_primitives/src/transaction/txid.rs`; `librustzcash/zcash_primitives/src/transaction/sighash_vcrosslink.rs`.
-
-## Staking days
-
-TODO: Sources: [Design Overview §13](../crosslink-design-overview-20260914.md#section-13); `librustzcash/zcash_primitives/src/transaction/mod.rs`.
-
-## Withdrawal finality
-
-TODO: Sources: `STAKING_AUDIT.md`; `zebra-crosslink/zebra-state/src/service/check/delegation.rs`.
+TODO: Sources: `crosslink_book/src/crosslink-design-overview-20260914/11-finalizers-and-rosters.md`; `crosslink_book/src/concepts/ledger-state.md`.
 
 ## Rosters
 
-TODO: Sources: [Design Overview §11](../crosslink-design-overview-20260914.md#section-11); [Ledger State](../concepts/ledger-state.md); `zebra-crosslink/zebra-state/src/new_network/bft.rs`.
+TODO: Sources: `crosslink_book/src/crosslink-design-overview-20260914/11-finalizers-and-rosters.md`; `crosslink_book/src/concepts/ledger-state.md`; `zebra-crosslink/zebra-state/src/new_network/bft.rs`.
 
-## Fees
+## Bonds
 
-TODO: Sources: ZIP 317, <https://zips.z.cash/zip-0317>.
+### Delegation bonds
+
+TODO: Sources: `crosslink_book/src/crosslink-design-overview-20260914/12-delegation-bonds.md`; `crosslink_book/src/spec/bond-actions-and-states.md`.
+
+### Bond states
+
+TODO: Sources: `crosslink_book/src/spec/bond-actions-and-states.md`; `zebra-crosslink/zebra-state/src/service/check/delegation.rs`.
+
+### Bond keys
+
+TODO: Sources: `librustzcash/zcash_keys/src/keys/bond.rs`.
+
+## Staking actions
+
+TODO: Sources: `crosslink_book/src/spec/bond-actions-and-states.md`; `crosslink_book/src/crosslink-design-overview-20260914/12-delegation-bonds.md`; `zebra-crosslink/zebra-consensus/src/transaction.rs`; `zebra-crosslink/zebra-state/src/service/check/delegation.rs`.
+
+### Transaction encoding
+
+TODO: Sources: `librustzcash/zcash_primitives/src/transaction/mod.rs`.
+
+### Transaction digests
+
+TODO: Sources: `librustzcash/zcash_primitives/src/transaction/txid.rs`; `librustzcash/zcash_primitives/src/transaction/sighash_vcrosslink.rs`.
+
+### Staking days
+
+TODO: Sources: `crosslink_book/src/crosslink-design-overview-20260914/13-staking-days.md`; `librustzcash/zcash_primitives/src/transaction/mod.rs`.
+
+### Withdrawal finality
+
+TODO: Sources: `STAKING_AUDIT.md`; `zebra-crosslink/zebra-state/src/service/check/delegation.rs`.
+
+### Fees
+
+TODO: Sources: ZIP 317 [^zip-0317].
+
+## Rewards
+
+### Issuance split
+
+TODO: Sources: `crosslink_book/src/crosslink-design-overview-20260914/14-rewards.md`; `crosslink_book/src/spec/rewards-distribution.md`; `zebra-crosslink/zebra-chain/src/parameters/network/subsidy.rs`.
+
+### Distribution to bonds
+
+TODO: Sources: `crosslink_book/src/crosslink-design-overview-20260914/14-rewards.md`; `zebra-crosslink/zebra-state/src/service.rs`.
+
+### Finalizer commission
+
+TODO: Sources: `crosslink_book/src/crosslink-design-overview-20260914/14-rewards.md`; `zebra-crosslink/zebra-state/src/service.rs`.
+
+### Finalizer lockboxes
+
+TODO: Sources: `crosslink_book/src/crosslink-design-overview-20260914/14-rewards.md`; `zebra-crosslink/zebra-state/src/service.rs`.
+
+### Accounting
+
+TODO: Sources: `crosslink_book/src/crosslink-design-overview-20260914/15-accounting.md`.
+
+## Slashing
+
+### Slash forks
+
+TODO: Sources: `crosslink_book/src/crosslink-design-overview-20260914/16-social-slashing.md`; `zebra-crosslink/zebra-chain/src/parameters/slashfork.rs`.
+
+### Burning bonds
+
+TODO: Sources: `STAKING_AUDIT.md`; `zebra-crosslink/zebra-state/src/service/finalized_state/zebra_db/slashing.rs`.
+
+### Slash forks in trailing finality certificates
+
+TODO: Sources: `crosslink_book/src/crosslink-design-overview-20260914/16-social-slashing.md`; `librustzcash/zcash_primitives/src/bft.rs`.
+
+### Triggering a slash
+
+TODO: Sources: `crosslink_book/src/crosslink-design-overview-20260914/16-social-slashing.md`.
+
+## Staking from wallets
+
+TODO: Sources: `librustzcash/zcash_keys/src/keys/bond.rs`; `zebra-crosslink/zebra-rpc/src`.
 
 
 # Rationale
 
-TODO
+TODO: Sources: `crosslink_book/src/concepts/incentives-model.md`; `crosslink_book/src/concepts/incentive-estimates.md`; `crosslink_book/src/concepts/finality-and-incentives.md`; `crosslink_book/src/concepts/penalty-for-failure-to-defend.md`; `crosslink_book/src/concepts/user-led-emergency-hardforks.md`.
 
 
 # Deployment
@@ -98,12 +148,12 @@ TODO
 TODO
 
 
-# Reference Implementation
+# Reference implementation
 
 TODO
 
 
-# Open Issues
+# Open issues
 
 TODO
 
@@ -111,3 +161,5 @@ TODO
 # References
 
 [^BCP14]: [Information on BCP 14 — "RFC 2119: Key words for use in RFCs to Indicate Requirement Levels" and "RFC 8174: Ambiguity of Uppercase vs Lowercase in RFC 2119 Key Words"](https://www.rfc-editor.org/info/bcp14)
+
+[^zip-0317]: [ZIP 317: Proportional Transfer Fee Mechanism](https://zips.z.cash/zip-0317)

@@ -49,15 +49,19 @@ TODO
 
 ## Transport
 
-TODO: Sources: [Design Overview §7](../crosslink-design-overview-20260914.md#section-7); `PROTOCOL.md` in shielded_transport_pigeon; `tenderlink/src/transport.rs`.
+TODO: Sources: `crosslink_book/src/crosslink-design-overview-20260914/07-networking-and-sync.md`; `PROTOCOL.md` in shielded_transport_pigeon; `tenderlink/src/transport.rs`.
+
+## Peer identity and handshake
+
+TODO: Sources: `zebra-crosslink/zebra-state/src/new_network.rs`; `tenderlink/src/lib.rs`.
 
 ## Peer addresses and discovery
 
 TODO: Sources: `zebra-crosslink/zebra-state/src/new_network.rs`; `tenderlink/src/lib.rs`.
 
-## Handshake and capabilities
+## BFT messages
 
-TODO: Sources: `zebra-crosslink/zebra-state/src/new_network.rs`.
+TODO: Sources: `tenderlink/src/lib.rs`; [tenderlink/src/d28/](https://github.com/ShieldedLabs/crosslink_monolith/tree/bounded_tenderlink/tenderlink/src/d28/) on the bounded_tenderlink branch.
 
 ## Block and transaction relay
 
@@ -69,7 +73,7 @@ TODO: Sources: `zebra-crosslink/zebra-state/src/new_network/bft_sync.rs`.
 
 ## Coexistence with the Zcash peer-to-peer protocol
 
-TODO: Sources: [Design Overview §7](../crosslink-design-overview-20260914.md#section-7).
+TODO: Sources: `crosslink_book/src/crosslink-design-overview-20260914/07-networking-and-sync.md`.
 
 
 # Rationale
@@ -82,12 +86,12 @@ TODO
 TODO
 
 
-# Reference Implementation
+# Reference implementation
 
 TODO
 
 
-# Open Issues
+# Open issues
 
 TODO
 

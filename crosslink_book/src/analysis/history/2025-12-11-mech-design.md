@@ -14,6 +14,6 @@ See the precommitted [Proposal](./2025-12-11-mech-design/proposal.md) for this a
 
 ## Results
 
-The audit report is referenced by the [Crosslink Design Overview](../../crosslink-design-overview-20260914.md) as *Nikete's Mechanism Design Audit of Crosslink Zebra*, and several design choices there cite its recommendations (for example, items R2, R4, and R6 in [§14 Rewards](../../crosslink-design-overview-20260914.md#section-14)).
+The audit report is referenced by the [Crosslink Design Overview](../../crosslink-design-overview-20260914.md) as *Nikete's Mechanism Design Audit of Crosslink Zebra*, and several design choices there cite its recommendations (for example, items R2, R4, and R6 in [§14 Rewards](../../crosslink-design-overview-20260914/14-rewards.md)).
 
 **TODO:** Link the published report, executive summary, and outreach materials.

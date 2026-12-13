@@ -10,7 +10,7 @@ A ZIP specifies what every implementation must do to agree with the others: cons
 encodings, parameters, and the network, RPC and light-client protocols that other software
 relies on. It says enough for a second, independent implementation, and nothing about how
 Zebra Crosslink is built: storage, threads, caching and module layout stay out. Zebra
-Crosslink appears only under Reference Implementation, which also lists, one line each, what
+Crosslink appears only under Reference implementation, which also lists, one line each, what
 it does not yet do as specified.
 
 ## Form
@@ -27,7 +27,8 @@ copy for zcash/zips needs only the two edits noted below.
   `Pull-Request` once they exist.
 - The top-level sections are `#` headings in this order: Terminology, Abstract, Motivation,
   Privacy Implications, Requirements, Non-requirements, Specification, Rationale, Deployment,
-  Reference Implementation, Open Issues, References. Parts of a section use `##` and below.
+  Reference implementation, Open issues, References, written as here. Parts of a section use
+  `##` and below.
 - Citations are footnotes, `[^zip-0200]`, defined under References. Cite a ZIP or the Zcash
   Protocol Specification by its absolute URL, `https://zips.z.cash/zip-0200` or
   `https://zips.z.cash/protocol/protocol.pdf#networks`; a copy for zcash/zips drops the

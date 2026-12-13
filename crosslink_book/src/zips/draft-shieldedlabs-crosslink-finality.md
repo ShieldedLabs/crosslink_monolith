@@ -7,7 +7,7 @@
     Title: Crosslink: Trailing Finality
     Owners: Shielded Labs
     Status: Draft
-    Category: Consensus
+    Category: Consensus / RPC
     Created: 2026-12-12
     License: MIT
 
@@ -49,49 +49,119 @@ TODO
 
 ## Overview
 
-TODO: Sources: [Design Overview §2](../crosslink-design-overview-20260914.md#section-2), [Design Overview §5](../crosslink-design-overview-20260914.md#section-5); [The Five Component Model](../concepts/five-component-model.md).
+TODO: Sources: `crosslink_book/src/crosslink-design-overview-20260914/02-one-paragraph-version.md`, `crosslink_book/src/crosslink-design-overview-20260914/05-mutual-reference.md`; `crosslink_book/src/concepts/five-component-model.md`.
 
 ## Trailing finality certificates
 
-TODO: Sources: [Design Overview §4](../crosslink-design-overview-20260914.md#section-4); `librustzcash/zcash_primitives/src/bft.rs`.
+TODO: Sources: `crosslink_book/src/crosslink-design-overview-20260914/04-bft-side.md`; `librustzcash/zcash_primitives/src/bft.rs`.
 
-## Snapshots and confirmation depth
+### Snapshots and confirmation depth
 
-TODO: Sources: [Design Overview §4](../crosslink-design-overview-20260914.md#section-4); `FINALITY.md` §3.1.
+TODO: Sources: `crosslink_book/src/crosslink-design-overview-20260914/04-bft-side.md`; `crosslink_book/src/FINALITY.md` §3.1.
 
-## Validity of trailing finality certificates
+### Finalizer keys and signatures
 
-TODO: Sources: [Design Overview §4](../crosslink-design-overview-20260914.md#section-4), [Design Overview §5](../crosslink-design-overview-20260914.md#section-5); `FINALITY.md` §3.4; `zebra-crosslink/zebra-state/src/new_network/bft.rs`.
+TODO: Sources: `crosslink_book/src/crosslink-design-overview-20260914/open-questions.md`; `librustzcash/components/zcash_protocol/src/bft.rs`; `tenderlink/src/lib.rs`.
 
-## Validity of proof-of-work blocks
+### Validity of trailing finality certificates
 
-TODO: Sources: [Design Overview §4](../crosslink-design-overview-20260914.md#section-4), [Design Overview §5](../crosslink-design-overview-20260914.md#section-5); `FINALITY.md` §3.4; `zebra-crosslink/zebra-state/src/new_network/bft.rs`.
+TODO: Sources: `crosslink_book/src/crosslink-design-overview-20260914/04-bft-side.md`, `crosslink_book/src/crosslink-design-overview-20260914/05-mutual-reference.md`; `crosslink_book/src/FINALITY.md` §3.4; `zebra-crosslink/zebra-state/src/new_network/bft.rs`.
+
+## Block format
+
+### Fat pointer
+
+TODO: Sources: `crosslink_book/src/crosslink-design-overview-20260914/03-proof-of-work-side.md`; `zebra-crosslink/zebra-chain/src/block/header.rs`.
+
+### Block header encoding
+
+TODO: Sources: `crosslink_book/src/crosslink-design-overview-20260914/03-proof-of-work-side.md`; `zebra-crosslink/zebra-chain/src/block/serialize.rs`.
+
+### Proof-of-work input
+
+TODO: Sources: `zebra-crosslink/zebra-chain/src/block/header.rs`.
+
+### Block commitments
+
+TODO: Sources: `zebra-crosslink/zebra-chain/src/block/commitment.rs`.
+
+### Block hashes
+
+TODO: Sources: `zebra-crosslink/zebra-chain/src/block/header.rs`.
+
+### Validity of proof-of-work blocks
+
+TODO: Sources: `crosslink_book/src/crosslink-design-overview-20260914/04-bft-side.md`, `crosslink_book/src/crosslink-design-overview-20260914/05-mutual-reference.md`; `crosslink_book/src/FINALITY.md` §3.4; `zebra-crosslink/zebra-state/src/new_network/bft.rs`.
+
+## Fork choice
+
+### Best chain
+
+TODO: Sources: `crosslink_book/src/crosslink-design-overview-20260914/09-sticky-fork-choice.md`; `crosslink_book/src/FINALITY.md` §4; `crosslink_book/src/guides/finality-and-fork-choice.md`.
+
+### Local finality
+
+TODO: Sources: `crosslink_book/src/crosslink-design-overview-20260914/09-sticky-fork-choice.md`, `crosslink_book/src/crosslink-design-overview-20260914/10-kinds-of-finality.md`; `crosslink_book/src/FINALITY.md` §3.2; `zebra-crosslink/zebra-state/src/new_network/fin.rs`.
+
+### Reorganization limit
+
+TODO: Sources: `crosslink_book/src/FINALITY.md` §4.2; `zebra-crosslink/zebra-state/src/service/write.rs`.
 
 ## Finality
 
-TODO: Sources: [Design Overview §10](../crosslink-design-overview-20260914.md#section-10); `FINALITY.md` §2, §3; `zebra-crosslink/zebra-state/src/new_network/fin.rs`.
+### BFT finality
 
-## Ledger state
+TODO: Sources: `crosslink_book/src/crosslink-design-overview-20260914/10-kinds-of-finality.md`; `crosslink_book/src/FINALITY.md` §2, §3; `zebra-crosslink/zebra-state/src/new_network/fin.rs`.
 
-TODO: Sources: [Ledger State](../concepts/ledger-state.md); [Design Overview §10](../crosslink-design-overview-20260914.md#section-10).
+### Ledger state
+
+TODO: Sources: `crosslink_book/src/concepts/ledger-state.md`; `crosslink_book/src/crosslink-design-overview-20260914/10-kinds-of-finality.md`.
+
+## Wallets and light clients
+
+### Finality for wallets
+
+TODO: Sources: `crosslink_book/src/crosslink-design-overview-20260914/10-kinds-of-finality.md`; `crosslink_book/src/FINALITY.md` §3.5, §7.2.
+
+### Node RPC methods
+
+TODO: Sources: `zebra-crosslink/zebra-rpc/src`.
+
+### Light client protocol
+
+TODO: Sources: `librustzcash/zcash_client_backend/proto/service.proto`.
 
 
 # Rationale
 
-TODO: Sources: [Consensus & Verifiability](../concepts/consensus-verifiability.md), [Security Properties](../concepts/security-properties.md); `FINALITY.md` §3.3.
+TODO: Sources: `crosslink_book/src/concepts/consensus-verifiability.md`; `crosslink_book/src/concepts/security-properties.md`; `crosslink_book/src/FINALITY.md` §3.3.
 
 
 # Deployment
 
+## Network upgrade
+
+TODO: Sources: `librustzcash/components/zcash_protocol/src/consensus.rs`; `zebra-crosslink/zebra-chain/src/parameters/network_upgrade.rs`.
+
+## Activation stages
+
+TODO: Sources: `crosslink_book/src/crosslink-design-overview-20260914/08-bootstrap-and-activation.md`; `librustzcash/zcash_primitives/src/bft.rs`.
+
+## BFT genesis
+
+TODO: Sources: `crosslink_book/src/crosslink-design-overview-20260914/08-bootstrap-and-activation.md`; `zebra-crosslink/zebra-state/src/new_network/bft.rs`.
+
+## Parameters
+
+TODO: Sources: `librustzcash/zcash_primitives/src/bft.rs`; `librustzcash/zcash_primitives/src/transaction/mod.rs`; `zebra-crosslink/zebra-chain/src/parameters/constants.rs`.
+
+
+# Reference implementation
+
 TODO
 
 
-# Reference Implementation
-
-TODO
-
-
-# Open Issues
+# Open issues
 
 TODO
 
