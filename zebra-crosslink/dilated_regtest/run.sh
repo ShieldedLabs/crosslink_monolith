@@ -2,7 +2,7 @@
 # Time-dilated two-node regtest: funds node 0's wallet, bonds stake to both finalizers before the
 # bootstrap roster height, mines flat out to TARGET, and checks that BFT bootstrapped, decides
 # blocks and keeps the final height near the tip. Needs a built zebrad (phuild.bat zebra-crosslink
-# Debug Win64 -p zebrad), curl and jq. See DILATED_REGTEST.md at the repository root.
+# Release Win64 -p zebrad), curl and jq. See DILATED_REGTEST.md at the repository root.
 #
 #   dilated_regtest/run.sh [TARGET=650]
 #
@@ -17,7 +17,7 @@ TARGET=${1:-650}
 LOSE_BACKUP=${LOSE_BACKUP:-}
 HERE=$(cd "$(dirname "$0")" && pwd); ROOT=$(cd "$HERE/.." && pwd); OUT=$HERE/out
 case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) WIN=1; ROOT_TOML=$(cd "$ROOT" && pwd -W);; *) WIN=0; ROOT_TOML=$ROOT;; esac
-ZEBRAD=$ROOT/target/debug/zebrad; [ $WIN = 1 ] && ZEBRAD=$ZEBRAD.exe
+ZEBRAD=$ROOT/target/release-iter/zebrad; [ $WIN = 1 ] && ZEBRAD=$ZEBRAD.exe
 [ -x "$ZEBRAD" ] || { echo "no zebrad at $ZEBRAD"; exit 2; }
 BOND=10000000; STAKING_HEIGHT=150; ROSTER_HEIGHT=300; ACTIVATION_HEIGHT=450
 PORT=(8232 8242); PID=(); FAIL=0

@@ -73,7 +73,7 @@ For this "Core Policy", the above are the only requirements, and _how_ a reviewe
 
 ### Other Policies
 
-**Trunk-Dev Review Policy:** Currently we operate with a rapid-prototyping orientation and do trunk development, pushing code changes directly to `dev` branches. The "completion" criteria for reviewing code-related tickets thus relies on using the latest `dev` branch for review.
+**Trunk-Dev Review Policy:** Currently we operate with a rapid-prototyping orientation and do trunk development, pushing code changes directly to `main`. Only fully network-breaking changes go on `dev`, which goes onto `main` only after a check shows it does not break the live network. The "completion" criteria for reviewing code-related tickets thus relies on using the latest `main` branch for review.
 
 **Release Review Policy:** Each release must have an owner/reviewer, which we track with a "capstone ticket", which aims to be the last "catch-all" ticket to ensure a release succeeds. The reviewer is responsible for checking three things at minimum:
 

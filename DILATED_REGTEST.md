@@ -10,8 +10,8 @@ remains practical.
 
     zebra-crosslink/dilated_regtest/run.sh [TARGET]
 
-Runs from Git Bash on Windows or a Linux shell; needs `curl`, `jq` and a debug `zebrad` built
-with `phuild.bat zebra-crosslink Debug Win64 -p zebrad`. Everything it writes goes to
+Runs from Git Bash on Windows or a Linux shell; needs `curl`, `jq` and a `zebrad` built
+with `phuild.bat zebra-crosslink Release Win64 -p zebrad`. Everything it writes goes to
 `zebra-crosslink/dilated_regtest/out/` (ignored by git): the rendered node configs, both
 state directories and both nodes' logs, with the pre-restart logs kept beside them as
 `node<n>.log.1`. Exit status 0 is a pass. A run that has not finished after two minutes of wall

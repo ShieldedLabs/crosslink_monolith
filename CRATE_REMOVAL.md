@@ -28,20 +28,19 @@ served by the node, and what a client of it may ask for.
   loads them.
 - A change to code FINALITY.md describes as current tree updates those FINALITY.md statements
   in the same commit (FINALITY.md §§5, 6, 8).
-- `VIZ_GUI_FINALITY_RULES.md` is untracked on purpose and is never committed.
 - One agent at a time in one tree, and nothing is pushed.
 - Tests run through `phest.bat zebra-crosslink`, with a test-name filter as the fourth
-  argument: `phest.bat zebra-crosslink Debug Win64 <filter>`. Never call `cargo` directly.
+  argument: `phest.bat zebra-crosslink Release Win64 <filter>`. Never call `cargo` directly.
   The node tests in `zebrad/tests/crosslink.rs` run headless (FINALITY.md §8.1); a non-empty
   `ZEBRA_TEST_GUI` opens the visualizer window for them instead.
   Each node test boots a zebrad in the test process and ends it with `process::exit`, so a
   test run is one process per test, and the harness's capture is turned off so the
   runner's per-instruction dump survives an abort:
-  `$env:RUST_TEST_THREADS=1; $env:RUST_TEST_NOCAPTURE=1; .\phest.bat zebra-crosslink Debug Win64 -p zebrad --test crosslink <test name>`.
+  `$env:RUST_TEST_THREADS=1; $env:RUST_TEST_NOCAPTURE=1; .\phest.bat zebra-crosslink Release Win64 -p zebrad --test crosslink <test name>`.
   Both settings are environment variables because `phargo.bat` forwards `%4` through
   `%9` and splits `--test-threads=1` at the `=`, so a trailing `-- --nocapture
   --test-threads=1` never reaches the harness.
-- After a change is committed, `zebra-crosslink/dilated_regtest/run.sh` runs against a debug
+- After a change is committed, `zebra-crosslink/dilated_regtest/run.sh` runs against a Release
   build of the commit and must print `PASS` (DILATED_REGTEST.md). It is the system test the
   node tests are not: wallet, staking, BFT bootstrap and finality under 90x time dilation.
   No `PASS` is recorded against the tree since finality state moved into `zebra-state`.
@@ -104,14 +103,15 @@ in Part 1 are written against it rather than against the sync loop.
   `TFInstr`, `TF` — and the projection of a stored chain into drawable blocks go to the shared
   crate, so that a client can read a `.zeccltf` without a node. Execution against a node —
   `read_instrs`, `test_check`, the bootstrap and parameter conversions — stays node-side beside
-  the tests it drives, and `force_feed_pos` becomes a message that injects a decided bft-block
-  into the block writer. The split is bounded by the consensus types the format embeds
+  the tests it drives, and `force_feed_tfc`, which injects a decided TFC into the block writer,
+  already lives in `zebra-state` (`new_network::bft`) and is called from there. The split is bounded by the consensus types the format embeds
   (`BftBlockAndFatPointerToIt`, `BftBootstrap`, `ZcashCrosslinkParameters`): the shared half
   reads what is drawn, not what is validated (part 2, `view_instrs_path`).
 - The wallet, faucet and staking arms move to their callers in `zebra-rpc` and
-  `zebrad/src/lightwalletd.rs`, which call the `wallet` crate directly. The wallet's copy of the
-  payout rule, `block_pays_pos_issuance`, travels with them and reads the bft-chain through a
-  read request; it stays identical to the other two copies (FINALITY.md §5.4).
+  `zebrad/src/lightwalletd.rs`, which call the `wallet` crate directly. The wallet's issuance
+  projection, `total_issuance_from_key`, travels with them; it replays staking with
+  `StakingReplay` and stays identical to the other two copies of the reward logic (FINALITY.md
+  §8.1).
 - `zebra_crosslink::config::Config` moves to the node configuration. The slashfork types it
   re-exports already live in `zebra-chain`, where `zebra-state` can reach them.
 
@@ -132,9 +132,9 @@ remote client the ability to disrupt the node it is inspecting.
 
 ### What the tree already provides
 
-- `zebra-gui` builds its own binary. `zebra-gui/src/main.rs` runs `main_thread_run_program` with
-  a synthetic wallet state, and `viz_gui_init(fake_data: bool)` already has a mode that draws
-  without a node behind it. The separate application is not a new target; it exists and runs.
+- `zebra-gui` builds its own binary. `zebra-gui/src/main.rs` runs `main_thread_run_program_ex`
+  with a synthetic wallet state, and `viz_gui_init(fake_chain: FakeChain, same_every_run: bool)`
+  already has a mode that draws without a node behind it. The separate application is not a new target; it exists and runs.
 - The seam is two statics. `viz_gui.rs` puts the channel ends in `REQUESTS_TO_ZEBRA` and
   `RESPONSES_FROM_ZEBRA`, and `viz2.rs` takes them. Which transport is in use is decided entirely
   by who holds the other end, and nothing above that point knows the difference.
@@ -158,7 +158,7 @@ the same request.
 
 ### Transport
 
-Remote messages go over STP (`tenderlink/src/stp.rs`), the transport the node already runs for
+Remote messages go over STP (the `shielded_transport_pigeon` crate, re-exported as `tenderlink::stp`), the transport the node already runs for
 bc-block propagation. The connection is encrypted, and each end has an identity keypair, so a
 node knows which key it is talking to rather than which address. A node serves the feed to the
 client keys in a whitelist it is configured with, and to no others; an empty whitelist serves
