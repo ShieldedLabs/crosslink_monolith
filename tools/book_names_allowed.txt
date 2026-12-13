@@ -2,8 +2,8 @@
 # One per line: the name as backticked (call arguments and line numbers dropped), then why.
 # A name listed here is skipped everywhere in the book, so list only names no code is meant to have.
 
-canonical_finalized_tip Zebra's policy point in FINALITY §2 and §4.2; under sticky fork choice it is `fin`.
-is_stalled_block The TFL Book's function, cited in FINALITY §3.3 to explain what Zebra drops.
+canonical_finalized_tip Zebra's policy point in FINALITY §2; under sticky fork choice it is `fin`.
+is_stalled_block The TFL Book's function, cited in the Specification's section 10 to explain what Zebra drops.
 current_bc_final Deleted; FINALITY §5.1 says so.
 bc_best_tip Zebra Crosslink's name for `bc_best`, proposed in FINALITY §7.
 BcBestTip Zebra Crosslink's newtype, proposed in FINALITY §7.

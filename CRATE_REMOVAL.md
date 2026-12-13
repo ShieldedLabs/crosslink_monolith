@@ -28,9 +28,9 @@ open question about the writer thread, and the rules for any change that settles
   Both settings are environment variables because `phargo.bat` forwards `%4` through
   `%9` and splits `--test-threads=1` at the `=`, so a trailing `-- --nocapture
   --test-threads=1` never reaches the harness.
-- After a change is committed, `zebra-crosslink/dilated_regtest/run.sh` runs against a build
-  of the commit and must print `PASS` (DILATED_REGTEST.md). It is the system test the node
-  tests are not: wallet, staking, BFT bootstrap and finality under 90x time dilation.
+- After a change is committed, `zebra-crosslink/dilated_regtest/run.sh` runs against a Release
+  build of the commit and must print `PASS` (DILATED_REGTEST.md). It is the system test the
+  node tests are not: wallet, staking, BFT bootstrap and finality under 90x time dilation.
 - A block loaded with `SHOULD_FAIL` costs the harness's full 30-second submission deadline:
   a rejected block never gets an answer from the ingest queue. The fork-rejection tests and
   diagram scene 3 therefore take minutes, not seconds.

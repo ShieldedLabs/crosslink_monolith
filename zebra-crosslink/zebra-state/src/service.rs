@@ -188,7 +188,8 @@ pub(crate) struct StateService {
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum CrosslinkVerdict {
     /// Permanently invalid (e.g. `do_not_include_until_bc_height` violated, or the certificate
-    /// is carried fewer than sigma + 1 blocks above what it finalizes).
+    /// finalizes a block that is not an ancestor of the carrying block's parent, or, before
+    /// FeaturenetUpgrade5, is carried fewer than sigma + 1 blocks above what it finalizes).
     Reject,
     /// Admit the block.
     Accept {

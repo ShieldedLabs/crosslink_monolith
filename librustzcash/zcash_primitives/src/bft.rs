@@ -718,10 +718,10 @@ const _: () = assert!(
 /// payout(P)  iff  cert(P) != cert(parent(P))  and  height(P) - F <= σ + FINALITY_LIVENESS_ALLOWANCE
 /// ```
 ///
-/// The fat-pointer check already refuses any `P` below `F + σ + 1`, so `height(P) - F` is at
-/// least `σ + 1`: the σ carried headers plus the carrier itself. This allowance is the slack
-/// above that floor: at `3`, the gaps `σ + 1`, `σ + 2` and `σ + 3` pay, and a certificate
-/// carried any later than that does not.
+/// Before FeaturenetUpgrade5 the fat-pointer check refuses any `P` below `F + σ + 1`, so
+/// `height(P) - F` is at least `σ + 1`: the σ carried headers plus the carrier itself. This
+/// allowance is the slack above that floor: at `3`, the gaps `σ + 1`, `σ + 2` and `σ + 3` pay,
+/// and a certificate carried any later than that does not.
 ///
 /// So issuance tracks finality liveness: a stalled or lagging BFT layer mints nothing, and
 /// minting resumes only once certificates are both fresh and arriving.
