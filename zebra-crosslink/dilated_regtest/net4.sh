@@ -55,11 +55,11 @@ funds() { wrpc "$1" wallet_spendable_funds | jq -c '.result|del(.tip_height)' 2>
 # The height a node has the transaction at, 0 while it is unmined or unknown.
 tx_height() { num "$(rpc "$1" getrawtransaction "[\"$2\",1]" | jq -r '.result.height // 0' 2>/dev/null)"; }
 logs() { cat "$OUT"/node$1.log* "$OUT"/node$1.err* 2>/dev/null; }
-decided() { logs "$1" | grep -c 'Successfully decided TFC'; }
+decided() { logs "$1" | grep -c 'event=bft\.certificate_committed '; }
 say() { echo "$(date +%T) $*"; }
 fail() { echo "FAIL: $*"; FAIL=1; }
 sample() {
-  for n in $NODES; do say "node$n tip=$(tip $n) fin=$(fin $n) decided=$(decided $n) errors=$(logs $n | grep -c ' ERROR ')"; done
+  for n in $NODES; do say "node$n tip=$(tip $n) fin=$(fin $n) decided=$(decided $n) errors=$(logs $n | grep -c ' level=ERROR ')"; done
 }
 
 stop_pidfiles() {
@@ -145,7 +145,7 @@ setup() {
   START=$(date +%s)
   for n in $NODES; do start_node $n; done
   for n in $NODES; do
-    until FIN[$n]=$(logs $n | grep -o 'finalizer address: zfinv1[A-Za-z0-9_-]*' | head -1 | cut -d' ' -f3) && [ -n "${FIN[$n]}" ] \
+    until FIN[$n]=$(logs $n | sed -n 's/.* event=finalizer\.address .* address=\(zfinv1[A-Za-z0-9_-]*\).*/\1/p' | head -1) && [ -n "${FIN[$n]}" ] \
           && STP[$n]=$(node_stp $n) && [ -n "${STP[$n]}" ]; do
       logs $n | grep -q 'shutting down Zebra due to an error' && { echo "FAIL: node$n did not start; see $OUT/node$n.err"; exit 1; }
       [ "$(date +%s)" -lt "$DEADLINE" ] || { echo "FAIL: node$n printed no STP address"; exit 1; }
@@ -254,11 +254,11 @@ check() {
   start_node $RN
   until [ "$(tip $RN)" -gt 0 ]; do [ "$(date +%s)" -lt "$DEADLINE" ] || break; sleep 2; done
   until [ $(( $(tip 0) - $(tip $RN) )) -le 2 ] && [ "$(fin $RN)" -gt "$FB" ] \
-        && [ "$(cat "$OUT/node$RN.log" "$OUT/node$RN.err" | grep -c 'Successfully decided TFC')" -ge 1 ]; do
+        && [ "$(cat "$OUT/node$RN.log" "$OUT/node$RN.err" | grep -c 'event=bft\.certificate_committed ')" -ge 1 ]; do
     [ "$(date +%s)" -lt "$DEADLINE" ] || { fail "node$RN did not rejoin: tip $(tip $RN) vs $(tip 0), fin $(fin $RN) vs $FB before"; break; }
     sleep 2
   done
-  say "restart: node$RN back at tip $(tip $RN) fin $(fin $RN), $(cat "$OUT/node$RN.log" "$OUT/node$RN.err" | grep -c 'Successfully decided TFC') decisions since"
+  say "restart: node$RN back at tip $(tip $RN) fin $(fin $RN), $(cat "$OUT/node$RN.log" "$OUT/node$RN.err" | grep -c 'event=bft\.certificate_committed ') decisions since"
   cat "$OUT/node$RN.log" "$OUT/node$RN.err" | grep -q "crosslink bootstrap: PoW reached height" && fail "node$RN re-bootstrapped BFT after the restart"
   # Wallet 3 follows its node through the restart.
   # Wallet 3 redials its node and follows it again.
@@ -296,7 +296,7 @@ check() {
     [ "${H[$n]}" = "${H[0]}" ] || fail "node$n has ${H[$n]} at final height $lo, node0 ${H[0]}"
     L=$(logs $n)
     echo "$L" | grep -q panicked && fail "node$n panicked"
-    bad=$(echo "$L" | grep -c ' ERROR '); [ "$bad" = 0 ] || fail "node$n logged $bad ERROR lines"
+    bad=$(echo "$L" | grep -c ' level=ERROR '); [ "$bad" = 0 ] || fail "node$n logged $bad ERROR lines"
   done
   say "agreement: tips ${T[*]}, final heights ${F[*]}, block at $lo ${H[0]:0:16}... on all four"
   if [ $FAIL = 0 ]; then echo "PASS: 4-node net to tip ${T[0]}, final ${F[0]}, in $(( $(date +%s) - START )) s"; else echo "FAILED after $(( $(date +%s) - START )) s; logs in $OUT"; fi

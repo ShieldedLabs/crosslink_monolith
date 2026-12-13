@@ -524,8 +524,14 @@ impl TFInstr {
             Some(TestInstr::RecvTxStp { tx, peer }) => str += &format!("{} via STP peer {peer}", tx.hash()),
             Some(TestInstr::ClockStepDuring { millis, ticks }) => str += &format!("{millis} ms after {ticks} tick(s)"),
             Some(TestInstr::MempoolLag { tips }) => str += &format!("{tips} tip(s)"),
-            Some(TestInstr::Restart { abort, lose_from, node_config }) => {
+            Some(TestInstr::Restart { abort, wipe_state, wal_to_state, lose_from, node_config }) => {
                 str += if abort { "abort" } else { "exit" };
+                if wipe_state {
+                    str += ", deleting the state";
+                }
+                if wal_to_state {
+                    str += ", putting the WAL back in the state";
+                }
                 if let Some(height) = lose_from {
                     str += &format!(", losing non-finalized blocks from {height}");
                 }
@@ -622,6 +628,13 @@ pub const TF_TX_STP_PEER: u64 = 2;
 
 // Flags
 pub const SHOULD_FAIL: u32 = 1 << 0;
+
+/// RESTART's `val[0]` bit for a restart that deletes the state, beside bit 0 for an abort.
+pub const TF_RESTART_WIPE_STATE: u64 = 1 << 1;
+/// RESTART's `val[0]` bit for a restart that puts the node's WAL back in its state, where a
+/// release from before the WAL moved kept it, so the next life starts as the first start after
+/// an upgrade does.
+pub const TF_RESTART_WAL_TO_STATE: u64 = 1 << 2;
 /// The block is held pending (an unknown parent, or a wait on BFT) rather than accepted or
 /// rejected. Overrides SHOULD_FAIL.
 pub const SHOULD_DEFER: u32 = 1 << 1;
@@ -679,11 +692,14 @@ pub struct ReadOptions {
     /// each other and the node's pipelines, and the expectations after them check where it settled.
     /// EXPECT_REJECTION_REASON, which reads the instruction before it, is skipped.
     pub race: bool,
+    /// The file is a chain prefix being imported (`chain_prefix`): a TFC it carries with no
+    /// proposal signatures is admitted on its certificate (`force_feed_tfc`).
+    pub importing_prefix: bool,
 }
 
 impl ReadOptions {
     /// Every check runs.
-    pub const UNTRUSTED: ReadOptions = ReadOptions { trusted_before: 0, race: false };
+    pub const UNTRUSTED: ReadOptions = ReadOptions { trusted_before: 0, race: false, importing_prefix: false };
 }
 
 /// The file magic this build writes. Version 1 always writes the staking calendar in SET_PARAMS
@@ -1044,6 +1060,18 @@ impl TF {
     /// `abort`: the node aborts, as a crash does, rather than exiting once the sync loop settles.
     pub fn push_instr_restart(&mut self, abort: bool) {
         self.push_instr_ex(TFInstr::RESTART, 0, &[0; 0], [u64::from(abort), 0])
+    }
+
+    /// As `push_instr_restart`, the node coming back with its state deleted and its seed kept, as
+    /// an operator who deletes the state to resync leaves it.
+    pub fn push_instr_restart_wiping_state(&mut self, abort: bool) {
+        self.push_instr_ex(TFInstr::RESTART, 0, &[0; 0], [u64::from(abort) | TF_RESTART_WIPE_STATE, 0])
+    }
+
+    /// As `push_instr_restart`, the node coming back with its WAL in its state, as a release from
+    /// before the WAL moved left it.
+    pub fn push_instr_restart_with_wal_in_state(&mut self, abort: bool) {
+        self.push_instr_ex(TFInstr::RESTART, 0, &[0; 0], [u64::from(abort) | TF_RESTART_WAL_TO_STATE, 0])
     }
 
     /// As `push_instr_restart`, losing the non-finalized blocks at `lose_from` and above.
@@ -1635,8 +1663,10 @@ pub(crate) fn tf_read_instr(bytes: &[u8], instr: &TFInstr) -> Option<TestInstr> 
             },
         }),
         TFInstr::RESTART => match instr.val[0] {
-            0 | 1 => Some(TestInstr::Restart {
-                abort: instr.val[0] == 1,
+            0..=7 => Some(TestInstr::Restart {
+                abort: instr.val[0] & 1 != 0,
+                wipe_state: instr.val[0] & TF_RESTART_WIPE_STATE != 0,
+                wal_to_state: instr.val[0] & TF_RESTART_WAL_TO_STATE != 0,
                 lose_from: (instr.val[1] != 0).then(|| u32::try_from(instr.val[1]).ok()).flatten(),
                 node_config: match instr.data_slice(bytes) {
                     [] => None,
@@ -1704,7 +1734,7 @@ pub(crate) enum TestInstr {
     ExpectBftConflicts { count: u64 },
     ClockStepDuring { millis: u64, ticks: u64 },
     MempoolLag { tips: u64 },
-    Restart { abort: bool, lose_from: Option<u32>, node_config: Option<String> },
+    Restart { abort: bool, wipe_state: bool, wal_to_state: bool, lose_from: Option<u32>, node_config: Option<String> },
     ExpectBftRestores { restores: u32, held: Option<bool> },
     RosterForceInclude([u8; 32], u64),   // public address
     ExpectRosterIncludes([u8; 32], u64), // public address
@@ -1716,7 +1746,7 @@ pub(crate) async fn handle_instr(
     instr: TestInstr,
     flags: u32,
     instr_i: usize,
-    trusted: bool,
+    options: ReadOptions,
 ) {
     let is_bft = matches!(
         instr,
@@ -1758,7 +1788,7 @@ pub(crate) async fn handle_instr(
 
             // Through new_network's ingest queue, the doorway submitblock uses, so blocks take
             // the production admission path rather than a parallel one.
-            let outcome = if trusted {
+            let outcome = if instr_i < options.trusted_before {
                 zebra_state::new_network::submit_trusted_block_to_new_network(Arc::new(block), NODE_ANSWER_WAIT).await
             } else {
                 zebra_state::new_network::submit_block_to_new_network(Arc::new(block), NODE_ANSWER_WAIT).await
@@ -2086,7 +2116,7 @@ pub(crate) async fn handle_instr(
             let expect_accepted = flags & SHOULD_DEFER == 0 && !expect_rejected;
             let answer = tokio::time::timeout(
                 NODE_ANSWER_WAIT,
-                zebra_state::new_network::bft::force_feed_tfc(Arc::new(block), fat_ptr, proposal_sigs, valid_round),
+                zebra_state::new_network::bft::force_feed_tfc(Arc::new(block), fat_ptr, proposal_sigs, valid_round, options.importing_prefix),
             )
             .await;
             match answer {
@@ -3617,9 +3647,9 @@ pub async fn read_instrs(internal_handle: NodeHandle, bytes: &[u8], instrs: &[TF
                 );
             }
         }
-        if let Some(TestInstr::Restart { abort, lose_from, node_config }) = parsed {
+        if let Some(TestInstr::Restart { abort, wipe_state, wal_to_state, lose_from, node_config }) = parsed {
             futures::future::join_all(racing.drain(..)).await;
-            restart(instr_i, abort, lose_from, node_config).await;
+            restart(instr_i, abort, wipe_state, wal_to_state, lose_from, node_config).await;
             continue;
         }
         if options.race {
@@ -3642,8 +3672,7 @@ pub async fn read_instrs(internal_handle: NodeHandle, bytes: &[u8], instrs: &[TF
                 }
                 if is_delivery {
                     racing_peers.extend(peer);
-                    let trusted = instr_i < options.trusted_before;
-                    racing.push(Box::pin(handle_instr(handle, bytes, instr, ANY_OUTCOME, instr_i, trusted)));
+                    racing.push(Box::pin(handle_instr(handle, bytes, instr, ANY_OUTCOME, instr_i, options)));
                     *TEST_INSTR_C.lock().unwrap() = instr_i + 1;
                     continue;
                 }
@@ -3692,7 +3721,7 @@ pub async fn read_instrs(internal_handle: NodeHandle, bytes: &[u8], instrs: &[TF
                 instr,
                 instrs[instr_i].flags,
                 instr_i,
-                instr_i < options.trusted_before,
+                options,
             );
             let step = TEST_CLOCK_STEP_DURING_NEXT.lock().unwrap().take();
             match step {
@@ -3778,6 +3807,13 @@ pub struct LifeCarry {
     /// The height from which the driver drops the non-finalized backup's blocks before the next
     /// life starts.
     pub lose_from: Option<u32>,
+    /// The driver deletes the state before the next life starts, keeping the seed and what lies
+    /// beside it.
+    #[serde(default)]
+    pub wipe_state: bool,
+    /// The driver puts the node's WAL back in its state before the next life starts.
+    #[serde(default)]
+    pub wal_to_state: bool,
     /// The node's own votes so far, which those it sends after the restart must not conflict with.
     #[serde(default)]
     node_votes: Vec<NodeVote>,
@@ -3811,7 +3847,7 @@ static TEST_LIFE_START: std::sync::atomic::AtomicUsize = std::sync::atomic::Atom
 
 /// Ends this life at the RESTART at `instr_i`: hands the next one what it needs and exits or
 /// aborts. Outside a restarting test there is no next life, which is a failure of the file's.
-async fn restart(instr_i: usize, abort: bool, lose_from: Option<u32>, node_config: Option<String>) {
+async fn restart(instr_i: usize, abort: bool, wipe_state: bool, wal_to_state: bool, lose_from: Option<u32>, node_config: Option<String>) {
     let Some(dir) = test_life_dir() else {
         test_check_outcome(false, false, "RESTART: this test does not run as lives (test_start runs a file with a RESTART that way)");
         *TEST_INSTR_C.lock().unwrap() = instr_i + 1;
@@ -3831,6 +3867,8 @@ async fn restart(instr_i: usize, abort: bool, lose_from: Option<u32>, node_confi
         // u128 nanoseconds to u64: the supplied clock is kept in u64 nanoseconds.
         instant_advanced_nanos: zebra_debug_time::instant_advanced().map(|by| by.as_nanos() as u64),
         lose_from,
+        wipe_state,
+        wal_to_state,
         node_votes: TEST_NODE_VOTES.lock().unwrap().clone(),
         node_config: node_config.or(before.node_config),
     };

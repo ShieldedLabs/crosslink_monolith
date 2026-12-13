@@ -161,8 +161,9 @@ pub fn read_listen_addr_from_logs(
     expected_msg: &str,
 ) -> Result<SocketAddr> {
     let line = child.expect_stdout_line_matches(expected_msg)?;
-    let rpc_addr_position =
-        line.find(expected_msg).expect("already checked for match") + expected_msg.len();
-    let rpc_addr = line[rpc_addr_position..].trim().to_string();
-    Ok(rpc_addr.parse()?)
+    let address = line
+        .split_ascii_whitespace()
+        .find_map(|field| field.strip_prefix("addr="))
+        .ok_or_else(|| color_eyre::eyre::eyre!("listener log is missing addr: {line}"))?;
+    Ok(address.parse()?)
 }

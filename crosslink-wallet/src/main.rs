@@ -32,6 +32,9 @@ fn fail(message: impl std::fmt::Display) -> ! {
 }
 
 fn main() {
+    if let Err(e) = zebra_logging::init(std::io::stderr) {
+        fail(format!("cannot start logging: {e}"));
+    }
     let mut args = std::env::args().skip(1);
     let mut headless = false;
     let mut config_path: Option<PathBuf> = None;

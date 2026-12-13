@@ -2,17 +2,6 @@
 #![allow(warnings)]
 
 const AUTO_SPEND:     bool = false; // automatically make spends without requiring GUI interaction
-const DUMP_ACTIONS:   bool = false;
-const DUMP_CACHE_TIP: bool = false;
-const DUMP_FAUCET:    bool = false;
-const DUMP_NOTES:     bool = false;
-const DUMP_ODD_FEE:   bool = false;
-const DUMP_ROSTER:    bool = false;
-const DUMP_SYNC:      bool = false;
-const DUMP_TREES:     bool = false;
-const DUMP_TX_BUILD:  bool = false;
-const DUMP_TX_RECV:   bool = false;
-const DUMP_TX_SEND:   bool = false;
 const AUDIT_TXS:      bool = false;
 
 // const PUSH_GUI_NOTES: bool = true;
@@ -562,7 +551,7 @@ impl OrchardNote {
             if (self.position < unknown_tree_position() &&
                 self.position != new_note.position)
             {
-                println!("ERROR: orchard note has 2 different valid positions: {:?} vs {:?}", self.position, new_note.position);
+                tracing::error!(name: "wallet.note_position_mismatch", "ERROR: orchard note has 2 different valid positions: {:?} vs {:?}", self.position, new_note.position);
             }
             // println!("updating note position at {:?} {:?} => {:?}", self.recv_h, self.position, new_note.position);
             self.position = new_note.position;
@@ -571,7 +560,7 @@ impl OrchardNote {
         }
 
         if self != &new_note {
-            println!("ERROR: orchard_note mismatch:\n  {:?} vs\n  {:?}", self, new_note);
+            tracing::error!(name: "wallet.note_mismatch", "Stored Orchard note differs from the scanned note");
         }
     }
 
@@ -745,19 +734,19 @@ pub struct Timer<'a> { t_bgn: std::time::Instant, name: &'a str, loud: bool }
 impl<'a> Timer<'a> {
     pub fn scope_(name: &'a str, loud: bool) -> Self {
         if loud {
-            println!("started {}", name);
+            tracing::debug!(name: "wallet.operation_started", operation = name);
         }
         Self { name, t_bgn: std::time::Instant::now(), loud }
     }
 
     pub fn scope(name: &'a str) -> Self {
-        Timer::scope_(name, TIMERS_LOUD)
+        Timer::scope_(name, TIMERS_LOUD || tracing::enabled!(tracing::Level::DEBUG))
     }
 }
 impl Drop for Timer<'_> {
     fn drop(&mut self) {
         if self.loud {
-            println!("{} took {}us", self.name, self.t_bgn.elapsed().as_micros());
+            tracing::debug!(name: "wallet.operation_finished", operation = self.name, elapsed_us = %self.t_bgn.elapsed().as_micros());
         }
     }
 }
@@ -904,7 +893,7 @@ impl WalletTxPart {
             }
             None => {
                 if loud {
-                    println!("note spend error: couldn't add {:?} to {:?}", self.spent_zats, zats);
+                    tracing::error!(name: "wallet.amount_overflow", "note spend error: couldn't add {:?} to {:?}", self.spent_zats, zats);
                 }
                 None
             }
@@ -920,7 +909,7 @@ impl WalletTxPart {
             }
             None => {
                 if loud {
-                    println!("note send error: couldn't add {:?} to {:?}", self.sent_zats, zats);
+                    tracing::error!(name: "wallet.amount_overflow", "note send error: couldn't add {:?} to {:?}", self.sent_zats, zats);
                 }
                 None
             }
@@ -936,7 +925,7 @@ impl WalletTxPart {
             }
             None => {
                 if loud {
-                    println!("note receive error: couldn't add {:?} to {:?}", self.recv_zats, zats);
+                    tracing::error!(name: "wallet.amount_overflow", "note receive error: couldn't add {:?} to {:?}", self.recv_zats, zats);
                 }
                 None
             }
@@ -951,7 +940,7 @@ impl WalletTxPart {
             }
             None => {
                 if loud {
-                    println!("note receive error: couldn't add {:?} to {:?}", self.recv_zats, zats);
+                    tracing::error!(name: "wallet.amount_overflow", "note receive error: couldn't add {:?} to {:?}", self.recv_zats, zats);
                 }
                 None
             }
@@ -1159,10 +1148,10 @@ impl WalletTx {
         if spent >= sent {
             let fee = spent - sent;
 
-            if DUMP_ODD_FEE {
+            if tracing::enabled!(tracing::Level::DEBUG) {
                 let recv = all.recv_zats.into_u64();
                 if 0 < recv  && recv < fee {
-                    println!("Suspicious fees: {fee} for {}: (flags: {}){:?}, {:?}", self.txid, self.part_flags, self.parts, WalletTxPart::from_staking_action(self.staking_action));
+                    tracing::debug!(name: "wallet.unexpected_fee", txid = %self.txid, fee = %fee);
                 }
             }
 
@@ -1323,7 +1312,7 @@ pub struct WalletState {
     pub withdrawable_balance:  u64, // in zats
 
     // @Todo: note view — expose received, unspent, and spent transparent and shielded
-    // notes through WalletState so the GUI can render them; DUMP_NOTES is console-only.
+    // notes through WalletState so the GUI can render them.
     // pub debug_user_account: Option<ManualAccount>,
 
     pub user_local_txs_n: usize,
@@ -1667,13 +1656,13 @@ fn update_with_tx(wallet: &mut ManualWallet, mut new_tx: WalletTx, insert_i: &mu
     // TODO: more specifics on the staking action check
     // debug_assert!(new_totals.sent_zats == Zatoshis::const_from_u64(0) || new_totals.sent_zats < new_totals.spent_zats, "must spend for send");
     if !(new_totals.sent_zats == Zatoshis::const_from_u64(0) || new_totals.sent_zats < new_totals.spent_zats) {
-        println!("TX ERROR: no spend seen for send {new_totals:?}")
+        tracing::error!(name: "wallet.missing_spend", "TX ERROR: no spend seen for send {new_totals:?}")
     }
 
-    if DUMP_ODD_FEE && new_tx.is_coinbase {
+    if tracing::enabled!(tracing::Level::DEBUG) && new_tx.is_coinbase {
         let all = new_tx.totals(true);
         if all.recv_zats.into_u64() > 10 * 100_000_000 {
-            println!("Suspicious coinbase: {new_tx:?}");
+            tracing::debug!(name: "wallet.unexpected_coinbase", txid = %new_tx.txid);
         }
     }
 
@@ -1683,13 +1672,11 @@ fn update_with_tx(wallet: &mut ManualWallet, mut new_tx: WalletTx, insert_i: &mu
             if old_tx != &new_tx {
                 if new_tx.h >= BlockHeight::MEMPOOL && old_tx.h.is_in_block() && old_tx.is_on_bc() {
                     // NOTE: mempool fetch is not synced to chain reading
-                    println!("transient tx already in best chain; skipping");
+                    tracing::debug!(name: "wallet.transaction_known", "transient tx already in best chain; skipping");
                     return;
                 }
 
-                if DUMP_TX_RECV {
-                    println!("{} wallet updated existing transaction {txid} {:?} => {:?}", wallet.name, old_tx.h, new_tx.h);
-                }
+                tracing::debug!(name: "wallet.transaction_updated", wallet = wallet.name, %txid, previous_height = %old_tx.h, height = %new_tx.h);
                 // println!("{} wallet updated existing transaction {txid} {old_tx:?} => {new_tx:?}", wallet.name);
 
                 // leave the tx-parts from the components not provided here
@@ -1737,7 +1724,7 @@ fn update_with_tx(wallet: &mut ManualWallet, mut new_tx: WalletTx, insert_i: &mu
         } else {
             // The map and the vector disagree; leaving the orphan in place would duplicate
             // the tx (and the orphan could never be found again).
-            println!("ERROR: {txid:?} not found at associated height {tx_h:?}");
+            tracing::error!(name: "wallet.transaction_missing", %txid, height = ?tx_h);
             let mut orphan_i = None;
             for (i, tx) in wallet.txs.iter().enumerate() {
                 if tx.txid == txid {
@@ -1746,7 +1733,7 @@ fn update_with_tx(wallet: &mut ManualWallet, mut new_tx: WalletTx, insert_i: &mu
                 }
             }
             if let Some(tx_i) = orphan_i {
-                println!("ERROR: {txid:?} was actually at {:?}; removing before re-insert", wallet.txs[tx_i].h);
+                tracing::warn!(name: "wallet.transaction_height_corrected", %txid, height = %wallet.txs[tx_i].h);
                 if tx_i < *insert_i {
                     *insert_i -= 1;
                 }
@@ -1756,9 +1743,7 @@ fn update_with_tx(wallet: &mut ManualWallet, mut new_tx: WalletTx, insert_i: &mu
         *tx_h = new_tx.h;
     } else {
         wallet.tx_h_map.insert(txid, new_tx.h);
-        if DUMP_TX_RECV {
-            println!("{} wallet inserted new transaction {txid} at {:?}", wallet.name, new_tx.h);
-        }
+        tracing::debug!(name: "wallet.transaction_inserted", wallet = wallet.name, %txid, height = %new_tx.h);
     }
 
     if AUDIT_TXS { wallet.audit_tx(&new_tx); } // post-edit
@@ -1772,7 +1757,7 @@ fn to_zats_or_dump_err(src: &str, z: u64) -> Option<Zatoshis> {
     match Zatoshis::from_u64(z) {
         Ok(zats) => Some(zats),
         Err(err) => {
-            println!("{src} error: couldn't convert {z} to Zatoshis: {err:?}");
+            tracing::error!(name: "wallet.invalid_amount", "{src} error: couldn't convert {z} to Zatoshis: {err:?}");
             None
         }
     }
@@ -1828,7 +1813,7 @@ impl NoteLog {
         if let Some(log) = self.0.as_mut().unwrap().get_mut(&(*txid, wallet_name)) {
             Some((log, seq))
         } else {
-            println!("TX LOG ERROR: trying to {action} notes with no matching tx: {txid:?}");
+            tracing::error!(name: "wallet.note_transaction_missing", action, %txid, "Missing transaction for note operation");
             None
         }
     }
@@ -1946,7 +1931,7 @@ impl ManualWallet {
 
     // TODO: always return full tx if created
     async fn send_built_tx<P: Parameters>(&mut self, network: P, client: &mut CompactTxStreamerClient<Channel>, wallet_tx: &mut WalletTx, tx: &Transaction) -> bool {
-        let tz = Timer::scope_("send_built_tx", DUMP_TX_SEND);
+        let tz = Timer::scope_("send_built_tx", tracing::enabled!(tracing::Level::DEBUG));
 
         //-- EXPENSIVE NETWORK SEND
         // TODO: don't block, maybe return a future?
@@ -1958,7 +1943,7 @@ impl ManualWallet {
         let fail_h = self.sync_h;
         let mut raw_tx = RawTransaction{ data: Vec::new(), height: 0 };
         if let Err(err) = tx.write(&mut raw_tx.data) {
-            println!("couldn't serialize transaction for network send: {err:?}");
+            tracing::error!(name: "wallet.serialization_failed", error = ?err);
             let err_buf = ErrBuf::from_str(&format!("couldn't serialize: {err:?}"));
             wallet_tx.status = TxStatus::HardFail(fail_stage, err_buf);
             wallet_tx.h = fail_h;
@@ -1976,7 +1961,7 @@ impl ManualWallet {
                     Err(status) if matches!(status.message(), "verification cancelled" | "timeout waiting for verification result") => {}
                     _ => break,
                 }
-                println!("sending transaction {:?} again: {}", tx.txid(), res.as_ref().err().map_or("", |s| s.message()));
+                tracing::info!(name: "wallet.send_retry", txid = %tx.txid(), reason = res.as_ref().err().map_or("", |s| s.message()));
                 res = lightwallet_rpc(client.send_transaction(raw_tx.clone())).await;
                 if let Err(status) = &res {
                     if matches!(status.message(), "transaction already exists in mempool or best chain"
@@ -1985,7 +1970,7 @@ impl ManualWallet {
                     }
                 }
             }
-            if DUMP_TX_SEND { println!("******* res for {:?} ({} B): {:?}", tx.txid(), tx_size, res); }
+            tracing::debug!(name: "wallet.send_completed", txid = %tx.txid(), size_bytes = tx_size);
             // Transport/gRPC failures come back as Err; a node *rejection* comes back as Ok
             // with a non-zero error_code (stock lightwalletd/zaino). The bundled zebrad server
             // maps rejections to a gRPC status instead and puts the txid in error_message on
@@ -2006,14 +1991,14 @@ impl ManualWallet {
                                 .flat_map(|bundle| bundle.actions().iter().map(|action| *action.nullifier())).collect(),
                         });
                     } else {
-                        println!("node rejected transaction {:?} ({}): {}", tx.txid(), resp.error_code, resp.error_message);
+                        tracing::warn!(name: "wallet.transaction_rejected", txid = %tx.txid(), code = resp.error_code, error = %resp.error_message);
                         let err_buf = ErrBuf::from_str(&format!("rejected ({}): {}", resp.error_code, resp.error_message));
                         wallet_tx.status = TxStatus::HardFail(fail_stage, err_buf);
                         wallet_tx.h = fail_h;
                     }
                 }
                 Err(status) => {
-                    println!("failed to send transaction {:?}: {status}", tx.txid());
+                    tracing::warn!(name: "wallet.transaction_send_failed", txid = %tx.txid(), error = %status);
                     wallet_tx.status = send_failure_status(fail_stage, &status);
                     wallet_tx.h = fail_h;
                 }
@@ -2034,7 +2019,7 @@ impl ManualWallet {
     }
 
     fn build_tx_from_prep<P: Parameters>(network: P, prep: BuildPrep) -> Result<TxBuildResult, String> {
-        let tz = Timer::scope_("build_tx_from_prep", DUMP_TX_SEND | DUMP_TX_BUILD);
+        let tz = Timer::scope_("build_tx_from_prep", tracing::enabled!(tracing::Level::DEBUG));
         let prep_fee = prep.fee_required();
 
         let BuildPrep{
@@ -2079,7 +2064,7 @@ impl ManualWallet {
 
         if let Ok(txb_fee) = txb.get_fee(&zip317::FeeRule::standard()) {
             if prep_fee.is_err() || &txb_fee != prep_fee.as_ref().unwrap() {
-                println!("WARNING: fees calculated in 2 ways don't match: {txb_fee:?} vs {prep_fee:?}");
+                tracing::warn!(name: "wallet.fee_mismatch", "WARNING: fees calculated in 2 ways don't match: {txb_fee:?} vs {prep_fee:?}");
             }
         }
 
@@ -2141,7 +2126,7 @@ impl ManualWallet {
             match pool {
                 TxPool::Transparent => {
                     if has_transparent_src {
-                        println!("build error: repeated transparent source pool (can only have 1)");
+                        tracing::error!(name: "wallet.source_pool_repeated", "build error: repeated transparent source pool (can only have 1)");
                         // ALT: ignore the latter ones?
                         return Err("Repeated source pool in transaction options.".to_string());
                     }
@@ -2150,7 +2135,7 @@ impl ManualWallet {
 
                 TxPool::Ironwood(shardtree) => {
                     if has_orchard_src {
-                        println!("build error: repeated orchard source pool (can only have 1)");
+                        tracing::error!(name: "wallet.source_pool_repeated", "build error: repeated orchard source pool (can only have 1)");
                         // ALT: ignore the latter ones (maybe iff they have the same anchor)?
                         return Err("Repeated source pool in transaction options.".to_string());
                     }
@@ -2229,40 +2214,40 @@ impl ManualWallet {
             Some(StakingAction::CreateNewDelegationBond { amount_zats, .. }) => {
                 b.sent(to_zats_or_dump_err("tx build: new bond", amount_zats).ok_or_else(|| "Amount is outside the monetary range.".to_string())?, true).ok_or_else(|| "Transaction value exceeds the monetary range.".to_string())?;
                 b.recv(to_zats_or_dump_err("tx build: new bond", amount_zats).ok_or_else(|| "Amount is outside the monetary range.".to_string())?, true).ok_or_else(|| "Transaction value exceeds the monetary range.".to_string())?;
-                if DUMP_TX_BUILD { println!("  added new staking position: {}", amount_zats); }
+                tracing::debug!(name: "wallet.bond_action", action = "stake", %amount_zats);
             },
 
             Some(StakingAction::BeginDelegationUnbonding { .. }) => {
                 // TODO: check it hasn't already been unstaked
                 // no direct send - fee for transitioning between 2 pools we don't touch directly
                 // TODO: (fallback to) pay for fee from bond?
-                if DUMP_TX_BUILD { println!("  unstaking bond"); }
+                tracing::debug!(name: "wallet.bond_action", action = "unstake");
             },
 
             Some(StakingAction::RetargetDelegationBond { .. }) => {
                 // TODO: check it hasn't already been unstaked
                 // no direct send - fee for transitioning between 2 pools we don't touch directly
                 // TODO: (fallback to) pay for fee from bond?
-                if DUMP_TX_BUILD { println!("  retargeting bond"); }
+                tracing::debug!(name: "wallet.bond_action", action = "retarget");
             },
 
             Some(StakingAction::WithdrawDelegationBond { amount_zats, unique_pubkey, .. }) => {
                 let bond_key = &unique_pubkey; // TODO is this always true?
                 // TODO: check it hasn't already been unbonded
                 let Some(bond_tx) = self.txs.iter().find(|t| t.staking_action.filter(|s| s.kind() == StakingActionKind::BeginDelegationUnbonding).map(|s| s.bond_key()).unwrap_or_default() == *bond_key) else {
-                    println!("Could not find bond {} that was ready to claim.", bond_key);
+                    tracing::warn!(name: "wallet.claimable_bond_missing", "Could not find bond {} that was ready to claim.", bond_key);
                     return Err("Could not find the unbonding action for this bond; it is not ready to claim.".to_string());
                 };
 
                 // fee comes from bond itself
                 // TODO: does this now have the correct amount?
                 b.spent(to_zats_or_dump_err("tx build: new bond", amount_zats).ok_or_else(|| "Amount is outside the monetary range.".to_string())?, true).ok_or_else(|| "Transaction value exceeds the monetary range.".to_string())?;
-                if DUMP_TX_BUILD { println!("  withdrawing bond: {}", amount_zats); }
+                tracing::debug!(name: "wallet.bond_action", action = "withdraw", %amount_zats);
             },
 
             Some(StakingAction::ConvertFinalizerRewardToDelegationBond { amount_zats, .. }) => {
                 b.recv(to_zats_or_dump_err("tx build: convert finalizer reward", amount_zats).ok_or_else(|| "Amount is outside the monetary range.".to_string())?, true).ok_or_else(|| "Transaction value exceeds the monetary range.".to_string())?;
-                if DUMP_TX_BUILD { println!("  converting finalizer reward into a bond: {}", amount_zats); }
+                tracing::debug!(name: "wallet.bond_action", action = "convert_reward", %amount_zats);
             },
         }
 
@@ -2289,7 +2274,7 @@ impl ManualWallet {
                         return Err(format!("tx build error: {err:?}"));
                     }
                     prep.t_outputs.push(ProposedTransparentOutput{ dst, zats });
-                    if DUMP_TX_BUILD { println!("  added transparent output: {}", zats.into_u64()); }
+                    tracing::debug!(name: "wallet.output_added", pool = "transparent", amount_zats = zats.into_u64());
                 }
                 &TxOutput::Ironwood{ ref ovk, dst, zats, memo: ref note_memo } => {
                     s.sent(zats, true).ok_or_else(|| "Transaction value exceeds the monetary range.".to_string())?;
@@ -2303,7 +2288,7 @@ impl ManualWallet {
                         return Err(format!("tx build error: {err:?}"));
                     }
                     prep.o_outputs.push(ProposedOrchardOutput{ ovk: ovk.clone(), dst: dst.clone(), zats, memo: note_memo.clone() });
-                    if DUMP_TX_BUILD { println!("  added orchard output: {}", zats.into_u64()); }
+                    tracing::debug!(name: "wallet.output_added", pool = "orchard", amount_zats = zats.into_u64());
                 }
             }
         }
@@ -2324,14 +2309,14 @@ impl ManualWallet {
                 let agree = (prep_fee.is_err() && txb_fee.is_err()) ||
                     (prep_fee.as_ref().ok() == txb_fee.as_ref().ok());
                 if !agree {
-                    println!("fee estimate mismatch (expected with P2SH inputs): prep_fee {prep_fee:?}, txb_fee {txb_fee:?}");
+                    tracing::debug!(name: "wallet.fee_estimate_mismatch", "fee estimate mismatch (expected with P2SH inputs): prep_fee {prep_fee:?}, txb_fee {txb_fee:?}");
                 }
             }
 
             match prep_fee {
                 Ok(zats) => Some(zats.into_u64()),
                 Err(err) => {
-                    println!("tx build fee calc error: {err:?}");
+                    tracing::warn!(name: "wallet.fee_calculation_failed", error = ?err);
                     None
                 }
             }
@@ -2378,7 +2363,7 @@ impl ManualWallet {
                             return Err(format!("tx build: transparent/UTXO spend failed: {err:?}, {:?}", utxo.t_addr));
                         }
                         t.spent(utxo.value, true).ok_or_else(|| "Transaction value exceeds the monetary range.".to_string())?;
-                        if DUMP_TX_BUILD { println!("  added transparent spend: {}", utxo.value.into_u64()); }
+                        tracing::debug!(name: "wallet.spend_added", pool = "transparent", amount_zats = utxo.value.into_u64());
 
                         prep.t_inputs = txb.transparent_inputs().to_vec(); // ALT: do something *not* bad
 
@@ -2419,7 +2404,7 @@ impl ManualWallet {
                         let note_val = note.note.value().inner();
 
                         s.spent(to_zats_or_dump_err("tx build orchard note", note_val).ok_or_else(|| "Amount is outside the monetary range.".to_string())?, true).ok_or_else(|| "Transaction value exceeds the monetary range.".to_string())?;
-                        if DUMP_TX_BUILD { println!("  added orchard spend: {}", note_val); }
+                        tracing::debug!(name: "wallet.spend_added", pool = "orchard", amount_zats = %note_val);
 
                         prep.o_inputs.push(ProposedOrchardSpend{ fvk: fvk.clone(), note, witness_merkle_path: merkle_path });
 
@@ -2434,9 +2419,9 @@ impl ManualWallet {
         let change = match total_spend.cmp(&min_spend) {
             std::cmp::Ordering::Less => {
                 if prep.o_inputs.len() >= MAX_IRONWOOD_SPENDS || txb.transparent_inputs().len() >= MAX_TRANSPARENT_SPENDS {
-                    println!("tx build error: can't afford {min_spend} within {MAX_IRONWOOD_SPENDS} Ironwood and {MAX_TRANSPARENT_SPENDS} transparent inputs; only {total_spend} available from the largest; send a smaller amount to yourself first to merge notes");
+                    tracing::warn!(name: "wallet.insufficient_funds", "tx build error: can't afford {min_spend} within {MAX_IRONWOOD_SPENDS} Ironwood and {MAX_TRANSPARENT_SPENDS} transparent inputs; only {total_spend} available from the largest; send a smaller amount to yourself first to merge notes");
                 } else {
-                    println!("tx build error: can't afford {min_spend}; only {total_spend} available from given sources");
+                    tracing::warn!(name: "wallet.insufficient_funds", "tx build error: can't afford {min_spend}; only {total_spend} available from given sources");
                 }
                 return Err(self.funding(target_send, opts.staking_action.is_some()).err().map(|why| why.to_string()).unwrap_or_else(|| format!("Insufficient funds: need {min_spend} zats including fee; only {total_spend} available.")))
             }, // can't afford
@@ -2451,7 +2436,7 @@ impl ManualWallet {
                         return Err(format!("tx build: failed to add change: {err:?}"));
                     };
                     prep.o_outputs.push(ProposedOrchardOutput{ ovk: Some(ovk), dst: orchard_addr.clone(), zats: change, memo: MemoBytes::empty() });
-                    if DUMP_TX_BUILD { println!("  added orchard change: {}", change.into_u64()); }
+                    tracing::debug!(name: "wallet.change_added", pool = "orchard", amount_zats = change.into_u64());
                 } else {
                     t.sent(change, true).ok_or_else(|| "Transaction value exceeds the monetary range.".to_string())?;
                     t.recv(change, true).ok_or_else(|| "Transaction value exceeds the monetary range.".to_string())?;
@@ -2459,7 +2444,7 @@ impl ManualWallet {
                         return Err(format!("tx build: failed to add change: {err:?}"));
                     };
                     prep.t_outputs.push(ProposedTransparentOutput{ dst: t_addr, zats: change });
-                    if DUMP_TX_BUILD { println!("  added transparent change: {}", change.into_u64()); }
+                    tracing::debug!(name: "wallet.change_added", pool = "transparent", amount_zats = change.into_u64());
                 }
                 change
             }
@@ -2869,19 +2854,19 @@ impl ManualWallet {
                 // ok &= tx_parts[i].sent_zats == checks[i].sent_zats;
                 // ok &= tx_parts[i].sent_note_count == checks[i].sent_note_count;
                 if !ok {
-                    println!("TX SYNC ERROR in {}/{} {} part mismatches check:\n  {:?} vs\n  {:?}", self.name, tx.txid, part_strs[i], tx_parts[i], checks[i]);
+                    tracing::error!(name: "wallet.transaction_totals_mismatch", "TX SYNC ERROR in {}/{} {} part mismatches check:\n  {:?} vs\n  {:?}", self.name, tx.txid, part_strs[i], tx_parts[i], checks[i]);
                     #[cfg(debug_assertions)]
                     {
                         let mut g_log = NOTE_LOG.lock().unwrap();
                         if let Some((tx_log, seq)) = g_log.get_expected(self.name, &tx.txid, "read") {
-                            println!("Note log: {:?}", NL(&tx_log));
+                            tracing::debug!(name: "wallet.note_history", wallet = self.name, txid = %tx.txid, entries = tx_log.len());
                         }
                     }
                 }
                 ok = true; // breakpoint
             }
         } else {
-            println!("TX SYNC ERROR in {}/{}: invalid sum for [{t:?}, {s:?}, {b:?}]", self.name, tx.txid);
+            tracing::error!(name: "wallet.transaction_totals_mismatch", "TX SYNC ERROR in {}/{}: invalid sum for [{t:?}, {s:?}, {b:?}]", self.name, tx.txid);
         }
     }
 
@@ -2911,7 +2896,7 @@ impl PoWCache {
         }
     }
     pub fn push_new_tip(&mut self, h: u64, hash: [u8; 32]) {
-        if DUMP_CACHE_TIP { println!("wallet cache: pushed tip at {h}: {}", zcash_primitives::block::BlockHash(hash)); }
+        tracing::debug!(name: "wallet.cache_tip", height = %h, hash = %zcash_primitives::block::BlockHash(hash));
         assert!(h <= self.next_tip_h as u64);
         if h < self.next_tip_h as u64 {
             self.hashes.truncate(h as usize + 1);
@@ -3053,7 +3038,7 @@ fn txo_recv_h_update(notes: &mut Vec<Txo>, i: usize, new_txo: &Txo) -> bool {
     };
     let expected = Txo { recv_h: notes[i].recv_h, ..new_txo.clone() };
     if notes[i] != expected {
-        println!("ERROR: UTXO mismatch: {:?} vs {:?}", notes[i], new_txo);
+        tracing::error!(name: "wallet.utxo_mismatch", "Stored UTXO differs from the scanned output");
     }
     moved
 }
@@ -3137,7 +3122,7 @@ fn bc_h_from_raw_tx_h(height: u64) -> Option<Option<BlockHeight>> {
         return Some(None);
     }
     let Ok(height) = <u32>::try_from(height) else {
-        println!("transparent tx's height can't be represented in 32 bits: {}", height);
+        tracing::warn!(name: "wallet.invalid_height", "transparent tx's height can't be represented in 32 bits: {}", height);
         return None;
     };
 
@@ -3295,7 +3280,7 @@ fn handle_orchard_action(wallet: &mut ManualWallet, account_i: usize, keys: &Pre
                 if saved.position == unknown_tree_position() {
                     saved.position = orchard_note.position;
                 } else if saved.position != orchard_note.position {
-                    println!("ERROR: spent orchard note has 2 different valid positions: {:?} vs {:?}", saved.position, orchard_note.position);
+                    tracing::error!(name: "wallet.note_position_mismatch", "ERROR: spent orchard note has 2 different valid positions: {:?} vs {:?}", saved.position, orchard_note.position);
                 }
             }
         }
@@ -3309,7 +3294,7 @@ fn t_addr_belongs_to_ufvk_index(ufvk: &UnifiedFullViewingKey, index: u32, t_addr
     if let Some((p2pkh, p2sh, _ua)) = addrs_from_ufvk(ufvk, index) {
         t_addr == p2pkh || t_addr == p2sh
     } else {
-        println!("Couldn't determine account t-addresses");
+        tracing::error!(name: "wallet.address_derivation_failed", "Couldn't determine account t-addresses");
         false
     }
 }
@@ -3490,7 +3475,7 @@ fn read_full_tx(wallet: &mut ManualWallet, account_i: usize, keys: &PreparedKeys
             s = if let Some(s) = s.checked_add(&part) {
                 s
             } else {
-                println!("invalid addition in orchard action");
+                tracing::error!(name: "wallet.amount_overflow", "invalid addition in orchard action");
                 // TODO: can we validly continue at all?
                 continue;
             };
@@ -3647,6 +3632,168 @@ pub fn string_from_t_addr<P: Parameters>(params: P, t_addr: TransparentAddress) 
     t_addr.encode(&params)
 }
 
+/// Undoes everything `wallet` learned at `block_h` and above: the notes received and spent
+/// there, and the txs mined there or waiting in the mempool, which become soft failures until
+/// a block or the mempool shows them again. Returns the txs it failed.
+fn rewind_wallet(wallet: &mut ManualWallet, block_h: BlockHeight, network_tip_h: BlockHeight) -> Vec<TxId> {
+    let last_block_h = block_h.sat_sub(1);
+
+    //-- INVALIDATE SYNC >= NEW BLOCKS HEIGHT
+    for strm in &mut wallet.strms {
+        strm.sync_h = strm.sync_h.min(last_block_h);
+    }
+
+    //-- INVALIDATE TXS >= NEW BLOCKS HEIGHT
+    for account in &mut wallet.accounts {
+        account.fully_detected_h = account.fully_detected_h.min(last_block_h);
+        account.fully_decoded_h = account.fully_decoded_h.min(last_block_h);
+
+        // TODO: do we want to track balance changes or keep balances updated as chain changes occur?
+        let truncate_to_i = account.balance_changes.partition_point(|(b,_)| *b < block_h);
+        account.balance_changes.truncate(truncate_to_i);
+
+        //- UNRECEIVE NOTES
+        {
+            let utxos_at_h_start = account.utxos.partition_point(|txo| txo.recv_h < block_h);
+            account.utxos.truncate(utxos_at_h_start);
+            let recv_txos_at_h_start = account.recv_txos.partition_point(|txo| txo.recv_h < block_h);
+
+            #[cfg(debug_assertions)]
+            for txo in &account.recv_txos[recv_txos_at_h_start..] {
+                let mut g_log = NOTE_LOG.lock().unwrap();
+                if let Some((tx_log, seq)) = g_log.get_expected(wallet.name, &txo.txid(), "unreceive") {
+                    tx_log.push(DevNoteAction{
+                        seq,
+                        kind: DevNoteActionKind::Unrecv,
+                        note: DevNote::Txo(txo.clone()),
+                        action_h: block_h,
+                        tip_h: network_tip_h,
+                    });
+                }
+            }
+
+            account.recv_txos.truncate(recv_txos_at_h_start);
+        }
+
+        {
+            let unspent_orchard_notes_at_h_start = account.unspent_orchard_notes.partition_point(|txo| txo.recv_h < block_h);
+            account.unspent_orchard_notes.truncate(unspent_orchard_notes_at_h_start);
+            let recv_orchard_notes_at_h_start = account.recv_orchard_notes.partition_point(|txo| txo.recv_h < block_h);
+            #[cfg(debug_assertions)]
+            for note in &account.recv_orchard_notes[recv_orchard_notes_at_h_start..] {
+                let mut g_log = NOTE_LOG.lock().unwrap();
+                if let Some((tx_log, seq)) = g_log.get_expected(wallet.name, &note.txid, "unreceive") {
+                    tx_log.push(DevNoteAction{
+                        seq,
+                        kind: DevNoteActionKind::Unrecv,
+                        note: DevNote::OrchardNote(note.clone()),
+                        action_h: block_h,
+                        tip_h: network_tip_h,
+                    });
+                }
+            }
+            account.recv_orchard_notes.truncate(recv_orchard_notes_at_h_start);
+        }
+
+        //- UNSPEND NOTES
+        // NOTE: spent notes are in spend_h order, NOT recv_h order
+        {
+            let stxos_at_h_start = account.stxos.partition_point(|txo| txo.spent_h < block_h);
+            for stxo in &account.stxos[stxos_at_h_start..] {
+                #[cfg(debug_assertions)]
+                {
+                    let mut g_log = NOTE_LOG.lock().unwrap();
+                    if let Some((tx_log, seq)) = g_log.get_expected(wallet.name, &stxo.txid(), "unspend") {
+                        tx_log.push(DevNoteAction{
+                            seq,
+                            kind: DevNoteActionKind::Unspend,
+                            note: DevNote::Txo(stxo.clone()),
+                            action_h: block_h,
+                            tip_h: network_tip_h,
+                        });
+                    }
+                }
+
+                if stxo.recv_h < block_h {
+                    txo_recv_h_insert(&mut account.utxos, Txo{ spent_h: BlockHeight(0), ..stxo.clone() });
+                }
+            }
+            account.stxos.truncate(stxos_at_h_start);
+        }
+
+        {
+            let spent_orchard_notes_at_h_start = account.spent_orchard_notes.partition_point(|note| note.spent_h < block_h);
+            for note in &account.spent_orchard_notes[spent_orchard_notes_at_h_start..] {
+                #[cfg(debug_assertions)]
+                {
+                    let mut g_log = NOTE_LOG.lock().unwrap();
+                    if let Some((tx_log, seq)) = g_log.get_expected(wallet.name, &note.txid, "unspend") {
+                        tx_log.push(DevNoteAction{
+                            seq,
+                            kind: DevNoteActionKind::Unspend,
+                            note: DevNote::OrchardNote(note.clone()),
+                            action_h: block_h,
+                            tip_h: network_tip_h,
+                        });
+                    }
+                }
+
+                if note.recv_h < block_h {
+                    orchard_recv_h_insert(&mut account.unspent_orchard_notes, OrchardNote{ spent_h: BlockHeight(0), ..note.clone() });
+                }
+            }
+            account.spent_orchard_notes.truncate(spent_orchard_notes_at_h_start);
+        }
+    }
+
+    //  higher blocks & mempool
+    let mut failed = Vec::new();
+    let invalidate_from_i = wallet.txs.partition_point(|tx| tx.h < block_h);
+    for tx in &mut wallet.txs[invalidate_from_i..] {
+        if tx.h > BlockHeight::MEMPOOL {
+            // mid-construction items aren't auto-invalidated
+            // (sent ones are handled by the expiry sweep after the block scan)
+            break;
+        }
+        if !tx.is_on_bc() {
+            continue; // already failed: keep its fail height and reason
+        }
+        // N.B. these may get revalidated later if the same txs are found in the new blocks
+        // The status keeps where it fell from (its block, or MEMPOOL); the record
+        // is pinned at the last block still believed in, not the network tip: the
+        // tip can be far above the scan front and the entry would float above every
+        // real tx (and be re-invalidated, and climb, every batch).
+        failed.push(tx.txid);
+        tx.status = TxStatus::SoftFail(tx.h);
+        tx.h = last_block_h;
+        wallet.tx_h_map.insert(tx.txid, tx.h);
+    }
+    // skipped entries keep heights >= block_h while the rest dropped to
+    // last_block_h; restore the h order the position lookups depend on
+    wallet.txs[invalidate_from_i..].sort_by_key(|tx| tx.h);
+    failed
+}
+
+/// Whether `rewind_wallet` failed `txid` and no block or mempool copy read since has put it back,
+/// so the node should be asked about it. Coinbase txs are left to the block scan.
+fn awaits_restore(wallet: &ManualWallet, txid: &TxId) -> bool {
+    tx_position(wallet, txid).is_some_and(|i| {
+        let tx = &wallet.txs[i];
+        !tx.is_coinbase && matches!(tx.status, TxStatus::SoftFail(h) if h == BlockHeight::MEMPOOL || h.is_in_block())
+    })
+}
+
+/// Puts `tx`, which `rewind_wallet` failed, back as waiting at MEMPOOL if the node, asked after
+/// this pass's block scan, still holds it in its mempool or best chain (`raw_h` is not the
+/// side-chain marker). Returns whether it did. The block scan moves it to its block on reaching it.
+///
+/// A height at or below the scan front is no reason to leave it failed: the scan would have put
+/// it at that block, so the node has moved on since (a reorg the next pass reads), or it is an
+/// older node that answers a mempool hit with its tip height.
+fn restore_pending_tx(wallet: &mut ManualWallet, keys: &PreparedKeys, raw_h: u64, tx: &Transaction) -> bool {
+    awaits_restore(wallet, &tx.txid()) && raw_h != u64::MAX && read_full_tx(wallet, 0, keys, BlockHeight::MEMPOOL, tx, &mut 0, TxStatus::OnBc).is_some()
+}
+
 /// NOTE: this *must* only be called in sequential order without gaps (including after reorg/truncate)
 fn read_compact_tx(wallet: &mut ManualWallet, account_i: usize, keys: &PreparedKeys, block_h: BlockHeight, tx: &CompactTx, next_orchard_pos: &mut u64, insert_i: &mut usize, orchard_tree: &mut OrchardShardTree) -> (TxId, bool/*ours*/, bool/*ok*/) {
     let txid = TxId::from_bytes(<[u8;32]>::try_from(&tx.txid[..]).expect("successfully converted above"));
@@ -3660,7 +3807,7 @@ fn read_compact_tx(wallet: &mut ManualWallet, account_i: usize, keys: &PreparedK
             Err(err) => {
                 // TODO: we can't keep position updated if we fail here
                 // TODO: should we fail validation for the entire block above if we can't do this?
-                println!("couldn't convert CompactOrchardAction to orchard::CompactAction: {err:?}");
+                tracing::warn!(name: "wallet.invalid_compact_action", error = ?err);
                 continue;
             }
         };
@@ -3694,9 +3841,7 @@ fn read_compact_tx(wallet: &mut ManualWallet, account_i: usize, keys: &PreparedK
         if *next_orchard_pos >= shard_tree_size(&orchard_tree) {
             assert_eq!(*next_orchard_pos, shard_tree_size(&orchard_tree), "should be appending sequentially");
             orchard_tree.append(orchard::tree::MerkleHashOrchard::from_cmx(&action.cmx()), retention).expect("Infallible Memory Store");
-            if DUMP_TREES {
-                println!("new orchard root at {:?} tree size={:02} {:?}", block_h, shard_tree_size(orchard_tree), shard_tree_root(orchard_tree));
-            }
+            tracing::debug!(name: "wallet.orchard_root", "new orchard root at {:?} tree size={:02} {:?}", block_h, shard_tree_size(orchard_tree), shard_tree_root(orchard_tree));
             // let position = orchard_tree.max_leaf_position(None).expect("Infallible Memory Store").expect("just appended");
         }
         *next_orchard_pos += 1;
@@ -3709,7 +3854,7 @@ fn read_compact_tx(wallet: &mut ManualWallet, account_i: usize, keys: &PreparedK
         shielded_part = if let Some(shielded_part) = shielded_part.checked_add(&part) {
             shielded_part
         } else {
-            println!("invalid addition in orchard action");
+            tracing::error!(name: "wallet.amount_overflow", "invalid addition in orchard action");
             // TODO: can we validly continue at all?
             continue;
         };
@@ -3831,7 +3976,7 @@ pub fn faucet_request(ua_str: String) -> Result<u64, String> {
                 return Err(format!("the last request for this address is still pending, come back later"));
             }
         } else {
-            println!("Faucet Q error: got None result where there should be valid data");
+            tracing::error!(name: "wallet.faucet_queue_inconsistent", "Expected an entry at the faucet queue's read position");
         }
     }
 
@@ -4219,14 +4364,12 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
 
     let miner_ua_str = miner_ua.encode(network);
     let user_ua_str = user_ua.encode(network);
-    println!("*************************");
-    println!("MINER WALLET T-ADDRESS: {}", miner_t_address.encode(network));
-    println!("MINER WALLET P2SH:      {}", p2sh_from_p2pkh(&miner_t_address).0.encode(network));
-    println!("MINER WALLET ADDRESS:   {}", miner_ua_str);
-    println!("USER WALLET T-ADDRESS:  {}", user_t_address.encode(network));
-    println!("USER WALLET P2SH:       {}", p2sh_from_p2pkh(&user_t_address).0.encode(network));
-    println!("USER WALLET ADDRESS:    {}", user_ua_str);
-    println!("*************************");
+    tracing::info!(name: "wallet.addresses", wallet = "miner",
+        transparent = %miner_t_address.encode(network), p2sh = %p2sh_from_p2pkh(&miner_t_address).0.encode(network),
+        unified = %miner_ua_str);
+    tracing::info!(name: "wallet.addresses", wallet = "user",
+        transparent = %user_t_address.encode(network), p2sh = %p2sh_from_p2pkh(&user_t_address).0.encode(network),
+        unified = %user_ua_str);
 
     {
         let mut state = wallet_state.lock().unwrap();
@@ -4276,11 +4419,15 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
     };
 
     if TEST_FAUCET {
-        println!("faucet: {:?}", lightwallet_rpc(client.request_faucet_donation(FaucetRequest{ address: user_ua_str.clone() })).await);
-        println!("faucet: {:?}", lightwallet_rpc(client.request_faucet_donation(FaucetRequest{ address: "arosienarsoienaroisetn".to_owned() })).await);
-        println!("faucet: {:?}", lightwallet_rpc(client.request_faucet_donation(FaucetRequest{ address: user_ua_str.clone() })).await);
+        let response = lightwallet_rpc(client.request_faucet_donation(FaucetRequest{ address: user_ua_str.clone() })).await;
+        tracing::debug!(name: "wallet.faucet_result", success = response.is_ok());
+        let response = lightwallet_rpc(client.request_faucet_donation(FaucetRequest{ address: "arosienarsoienaroisetn".to_owned() })).await;
+        tracing::debug!(name: "wallet.faucet_result", success = response.is_ok());
+        let response = lightwallet_rpc(client.request_faucet_donation(FaucetRequest{ address: user_ua_str.clone() })).await;
+        tracing::debug!(name: "wallet.faucet_result", success = response.is_ok());
         FAUCET_Q.lock().unwrap().read_o += 1; // fake read
-        println!("faucet: {:?}", lightwallet_rpc(client.request_faucet_donation(FaucetRequest{ address: user_ua_str.clone() })).await);
+        let response = lightwallet_rpc(client.request_faucet_donation(FaucetRequest{ address: user_ua_str.clone() })).await;
+        tracing::debug!(name: "wallet.faucet_result", success = response.is_ok());
     }
 
     const MAX_BLOCKS_TO_DOWNLOAD_AT_TIME: u64 = 1024;
@@ -4299,7 +4446,7 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
     let genesis_hash = loop {
         match lightwallet_rpc(client.get_block(BlockId { height: 0, hash: Vec::new() })).await {
             Ok(block) => { break <[u8;32]>::try_from(&block.into_inner().hash[..]).unwrap() },
-            Err(err) => { print!("failed to get genesis block") },
+            Err(err) => { tracing::warn!(name: "wallet.genesis_fetch_failed", error = %err) },
         }
         tokio::time::sleep(tokio::time::Duration::from_secs(1)).await;
     };
@@ -4337,7 +4484,7 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
                             Ok(Some(tx)) => {
                                 // println!("MEMPOOL: got new message");
                                 if let Err(err) = mempool_send.send(tx).await {
-                                    println!("MEMPOOL ERROR: can't send message to channel: {err:?}");
+                                    tracing::warn!(name: "wallet.mempool_channel_closed", "Wallet mempool receiver closed");
                                     break;
                                 }
                             }
@@ -4346,7 +4493,7 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
                                 break;
                             }
                             Err(err) => {
-                                println!("MEMPOOL: failed to get message tx: {err:?} (will reconnect shortly)");
+                                tracing::warn!(name: "wallet.mempool_stream_failed", error = %err);
                                 break; // we can still update with the blocks we got, we don't need to fully reset
                             }
                         }
@@ -4354,7 +4501,7 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
                 }
 
                 Err(err) => {
-                    println!("MEMPOOL stream connection error: {err:?}");
+                    tracing::warn!(name: "wallet.mempool_stream_failed", error = %err);
                 }
             }
             tokio::time::sleep(tokio::time::Duration::from_millis(250)).await;
@@ -4409,8 +4556,10 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
     let mut resync_c = 0;
     'outer_sync: loop {
         if TEST_FAUCET {
-            println!("faucet: {:?}", lightwallet_rpc(client.request_faucet_donation(FaucetRequest{ address: user_ua_str.clone() })).await);
-            println!("faucet: {:?}", lightwallet_rpc(client.request_faucet_donation(FaucetRequest{ address: miner_ua_str.clone() })).await);
+            let response = lightwallet_rpc(client.request_faucet_donation(FaucetRequest{ address: user_ua_str.clone() })).await;
+            tracing::debug!(name: "wallet.faucet_result", success = response.is_ok());
+            let response = lightwallet_rpc(client.request_faucet_donation(FaucetRequest{ address: miner_ua_str.clone() })).await;
+            tracing::debug!(name: "wallet.faucet_result", success = response.is_ok());
         }
 
         if !just_init_new_tx && resync_c > 0 {
@@ -4427,7 +4576,7 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
             if req_start_h > at {
                 forced_rewind_at = None;
                 req_start_h = req_start_h.saturating_sub(REWIND_DISTANCE);
-                println!("****** FORCING {REWIND_DISTANCE}-block rewind at scan front {} (debug)", pow_cache.next_tip_h - 1);
+                tracing::debug!(name: "wallet.rewind_forced", blocks = REWIND_DISTANCE, height = pow_cache.next_tip_h - 1);
             }
         }
 
@@ -4460,20 +4609,20 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
             //- ROSTER
             // TODO: batch
             match lightwallet_rpc(client.get_roster(Empty{})).await {
-                Err(err) => println!("Get roster error: {err:?}"),
+                Err(err) => tracing::warn!(name: "wallet.roster_fetch_failed", error = %err),
                 Ok(res) => {
                     let roster_bytes = res.into_inner().data;
                     match decode_roster_bytes(&roster_bytes) {
                         Ok(new_roster) => {
                             for member in &new_roster {
                                 let voting_power_check: u64 = member.txids.iter().map(|txid| txid.zats).sum();
-                                if member.voting_power != voting_power_check && DUMP_ROSTER {
-                                    println!("******* RECEIVED ROSTER VOTING POWER INACCURATE: {} vs {}", member.voting_power, voting_power_check);
+                                if member.voting_power != voting_power_check {
+                                    tracing::warn!(name: "wallet.voting_power_mismatch", reported = member.voting_power, computed = voting_power_check);
                                 }
                             }
                             roster = new_roster;
                         }
-                        Err(err) => println!("******* ROSTER DESERIALIZE ERROR: {err:?}"),
+                        Err(err) => tracing::warn!(name: "wallet.roster_decode_failed", error = ?err),
                     }
 
                     let wallet_roster = roster
@@ -4485,11 +4634,10 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
                             finalizer_address: member.finalizer_address
                         })
                     .collect::<Vec<WalletRosterMember>>();
-                    if DUMP_ROSTER { println!("*********** WALLET ROSTER: {wallet_roster:?}"); }
+                    tracing::debug!(name: "wallet.roster", members = wallet_roster.len());
                     wallet_state.lock().unwrap().roster = wallet_roster;
                 }
             }
-            if DUMP_ROSTER { println!("*********** ROSTER: {roster:?}"); }
 
 
             // NETWORK TIP HEIGHT
@@ -4499,7 +4647,7 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
                     let info = info.into_inner();
                     let h = info.block_height;
                     let Ok(network_tip_h) = <u32>::try_from(h) else {
-                        println!("lightd network tip height not representable in 32 bits: {h}");
+                        tracing::warn!(name: "wallet.invalid_height", "lightd network tip height not representable in 32 bits: {h}");
                         continue 'outer_sync; // TODO: don't continue if it's not actually critical
                     };
 
@@ -4511,8 +4659,8 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
                     });
                     if branch_mismatch != user_wallet.branch_mismatch {
                         match branch_mismatch {
-                            Some((node_branch, wallet_branch)) => println!("CONSENSUS BRANCH MISMATCH at height {network_tip_h}: node {node_branch:08x}, wallet {wallet_branch:08x}; refusing to build transactions"),
-                            None => println!("consensus branch IDs of node and wallet agree again at height {network_tip_h}"),
+                            Some((node_branch, wallet_branch)) => tracing::error!(name: "wallet.branch_mismatch", height = %network_tip_h, node_branch = %format_args!("{node_branch:08x}"), wallet_branch = %format_args!("{wallet_branch:08x}"), "Transaction building suspended"),
+                            None => tracing::info!(name: "wallet.branch_recovered", height = %network_tip_h),
                         }
                     }
 
@@ -4524,7 +4672,7 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
                     }
                 },
                 Err(err) => {
-                    println!("Failed to get lightd info: {err:?}");
+                    tracing::warn!(name: "wallet.server_info_failed", error = %err);
                     continue 'outer_sync; // TODO: don't continue if it's not actually critical
                 }
             }
@@ -4537,7 +4685,7 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
                 let tree_state = match tree_state_res {
                     Ok(tree_state) => tree_state.into_inner(),
                     Err(err) => {
-                        println!("Failed to get tree state: {err:?}");
+                        tracing::warn!(name: "wallet.tree_state_fetch_failed", error = %err);
                         continue 'outer_sync;
                     }
                 };
@@ -4545,7 +4693,7 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
                 match tree_state.to_chain_state() {
                     Ok(chain_state) => chain_state,
                     Err(err) => {
-                        println!("Failed to convert tree state to chain state at {req_start_h:?}: {err:?}");
+                        tracing::warn!(name: "wallet.tree_state_invalid", height = ?req_start_h, error = ?err);
                         continue 'outer_sync;
                     }
                 }
@@ -4578,7 +4726,7 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
                                 wallet_i,
                                 match lightwallet_rpc(client.get_transaction(filter)).await {
                                     Err(err) => {
-                                        println!("get transaction: {err:?}");
+                                        tracing::warn!(name: "wallet.transaction_fetch_failed", error = %err);
                                         None
                                     }
                                     Ok(v) => Some(v.into_inner())
@@ -4602,7 +4750,7 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
                             Ok(None) => break,
                             Err(err) => {
                                 if err.code() != tonic::Code::OutOfRange {
-                                    println!("Failed to get block: {err:?}");
+                                    tracing::warn!(name: "wallet.block_fetch_failed", error = %err);
                                 }
                                 break; // we can still update with the blocks we got, we don't need to fully reset
                             }
@@ -4610,7 +4758,7 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
                     }
                 }
                 Err(err) => {
-                    println!("Failed to get block range: {err:?}");
+                    tracing::warn!(name: "wallet.block_range_failed", error = %err);
                     continue 'outer_sync;
                 }
             };
@@ -4629,7 +4777,7 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
                     // TODO: determine whether we actually need tree/chain state (commitment trees etc) for syncing
                     // for i in 0..new_blocks.len()
                     let Ok(prev_hash) = <[u8;32]>::try_from(&new_blocks[i].prev_hash[..]) else {
-                        println!("invalid prev_hash for compact block at height {}: {} bytes, {:02x?}", new_blocks[i].height, new_blocks[i].prev_hash.len(), new_blocks[i].prev_hash);
+                        tracing::warn!(name: "wallet.invalid_parent_hash", height = new_blocks[i].height, length = new_blocks[i].prev_hash.len());
                         continue 'outer_sync;
                     };
 
@@ -4637,15 +4785,15 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
                     if i == 0 {
                         let mut needs_resync = false;
                         if prev_hash != prev_tip_chain_state.block_hash().0 {
-                            println!("non-atomic API meant block range & chain-state are torn reads: {} vs {}", zcash_primitives::block::BlockHash(prev_hash), prev_tip_chain_state.block_hash());
+                            tracing::debug!(name: "wallet.reorg_detected", "non-atomic API meant block range & chain-state are torn reads: {} vs {}", zcash_primitives::block::BlockHash(prev_hash), prev_tip_chain_state.block_hash());
                             needs_resync = true;
                         }
                         if Some(prev_hash) != expected_prev_hash {
-                            if DUMP_SYNC { println!("reorg occurred before height {}; hash mismatch {prev_hash:?} vs {expected_prev_hash:?}", new_blocks[0].height); }
+                            tracing::debug!(name: "wallet.reorg_detected", height = new_blocks[0].height, received = %zcash_primitives::block::BlockHash(prev_hash), expected = ?expected_prev_hash.map(zcash_primitives::block::BlockHash));
                             needs_resync = true;
                         }
                         if needs_resync {
-                            if DUMP_SYNC { println!("hit discontinuity; handling reorg!"); }
+                            tracing::debug!(name: "wallet.reorg_detected", "Restarting scan after a chain discontinuity");
                             req_start_h = req_start_h.saturating_sub(REWIND_DISTANCE);
                             continue 'sync_find_continuation_point;
                         }
@@ -4666,18 +4814,18 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
                     let hash = if let Ok(hash) = <[u8;32]>::try_from(&new_blocks[block_i].hash[..]) {
                         hash
                     } else {
-                        println!("invalid hash for compact block at height {}: {} bytes, {:02x?}", new_blocks[block_i].height, new_blocks[block_i].hash.len(), new_blocks[block_i].hash);
+                        tracing::warn!(name: "wallet.invalid_block_hash", height = new_blocks[block_i].height, length = new_blocks[block_i].hash.len());
                         data_is_invalid = true;
                         [0;32]
                     };
                     if <u32>::try_from(new_blocks[block_i].height).is_err() {
-                        println!("block height cannot be stored in 32 bits: {}", new_blocks[block_i].height);
+                        tracing::warn!(name: "wallet.invalid_height", "block height cannot be stored in 32 bits: {}", new_blocks[block_i].height);
                         data_is_invalid = true;
                     }
                     for tx in &new_blocks[block_i].vtx {
                         if <[u8;32]>::try_from(&new_blocks[block_i].hash[..]).is_err() {
                             // TODO: are TxIds LE or BE?
-                            println!("invalid hash for compact tx at height {}: {:?}", new_blocks[block_i].height, tx.txid);
+                            tracing::warn!(name: "wallet.invalid_transaction_hash", height = new_blocks[block_i].height, length = tx.txid.len());
                             data_is_invalid = true;
                             break;
                         }
@@ -4696,7 +4844,7 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
                             // invalid res   ##--------
                             // valid 1       ##########
                             // valid 2       ----------
-                            if DUMP_SYNC { println!("reorg occurred in the middle of the returned blocks, caching up to the reorg, then we'll update to the other chain on the next iteration"); }
+                            tracing::debug!(name: "wallet.reorg_detected", "reorg occurred in the middle of the returned blocks, caching up to the reorg, then we'll update to the other chain on the next iteration");
                             data_is_invalid = true;
                         }
                     }
@@ -4716,7 +4864,7 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
                 // println!("nothing to sync");
                 break (Vec::new(), Vec::new(), None, req_rng, ChainState::empty(LRZBlockHeight::from_u32(0), zcash_primitives::block::BlockHash([0; 32])));
             }
-            if DUMP_SYNC { println!("downloaded compact blocks {}-{}", new_blocks.first().unwrap().height, new_blocks.last().unwrap().height); }
+            tracing::debug!(name: "wallet.blocks_downloaded", from_height = new_blocks.first().unwrap().height, to_height = new_blocks.last().unwrap().height);
 
             let compact_block_max_h = new_blocks.last().expect("non-empty vector").height;
 
@@ -4749,7 +4897,7 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
                     let (mut min_t_h, mut max_t_h) = (u64::MAX, 0);
                     match t_txs_res {
                         Ok(t_txs) => {
-                            println!("Downloading t txs in {}-{} for {wallet_i}.{strm_i}/{t_addr_str}", t_req_rng.0, t_req_rng.1);
+                            tracing::debug!(name: "wallet.transparent_scan", "Downloading t txs in {}-{} for {wallet_i}.{strm_i}/{t_addr_str}", t_req_rng.0, t_req_rng.1);
                             let mut tx_stream = t_txs.into_inner();
                             loop {
                                 match next_stream_message(&mut tx_stream).await { // TODO: bulk await these?
@@ -4761,7 +4909,7 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
                                     Ok(None) => break,
                                     Err(err) => {
                                         if err.code() != tonic::Code::OutOfRange {
-                                            println!("failed to get transparent tx: {err:?}");
+                                            tracing::warn!(name: "wallet.transaction_fetch_failed", error = %err);
                                             // NOTE: this is overly conservative
                                             t_failed_at_h = Some(new_raw_t_txs.last().map_or(0, |tx| tx.height+1));
                                         }
@@ -4771,12 +4919,12 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
                             }
                         }
                         Err(err) => {
-                            println!("Failed to get block range: {err:?}");
+                            tracing::warn!(name: "wallet.block_range_failed", error = %err);
                             continue 'strms_t_sync;
                         }
                     };
                     if new_raw_t_txs.len() > 0 {
-                        if DUMP_SYNC { println!("downloaded transparent txs for {} at heights {}-{} (fail: {:?})", t_addr_str, min_t_h, max_t_h, t_failed_at_h); }
+                        tracing::debug!(name: "wallet.transparent_scan", "downloaded transparent txs for {} at heights {}-{} (fail: {:?})", t_addr_str, min_t_h, max_t_h, t_failed_at_h);
                     }
 
                     // convert from RawTransactions to Transactions
@@ -4794,7 +4942,7 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
 
                         let h = match bc_h_from_raw_tx_h(raw_tx.height) {
                             Some(None) => {
-                                if DUMP_SYNC { println!("found sidechain transparent tx that we don't have height for, skipping..."); }
+                                tracing::debug!(name: "wallet.sidechain_transaction_skipped", "found sidechain transparent tx that we don't have height for, skipping...");
                                 continue;
                             }
                             Some(Some(h)) => h,
@@ -4811,7 +4959,7 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
                         let tx = match Transaction::read(&raw_tx.data[..], BranchId::for_height(network, LRZBlockHeight::from_u32(h.0))) {
                             Ok(tx) => tx,
                             Err(err) => {
-                                println!("failed to read transparent tx at height {h}");
+                                tracing::warn!(name: "wallet.transaction_decode_failed", height = %h);
                                 t_failed_at_h = Some(raw_tx.height); // this will be < the previous val
                                                                      // @in_step_sync
                                                                      // remove everything at the failed height
@@ -4838,7 +4986,6 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
 
             // truncate compact blocks to match transparent // @in_step_sync
             // if let Some(h) = t_failed_at_h {
-            //     if DUMP_SYNC { println!("truncating compact blocks to match transparent at {h}"); }
             //     // ALT: partition_point then truncate
             //     while new_blocks.len() > 0 {
             //         if new_blocks.last().unwrap().height < h {
@@ -4872,6 +5019,7 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
 
         //-- REORG
         // TODO: double check mempool invalidation sequences correctly with async read (account for tip height on downloaded tx)
+        let mut reorg_failed: Vec<(usize, TxId)> = Vec::new();
         if let Some(start_block_i) = sync_from_i {
             // the regime is basically "always reorg", but that's often a no-op
             // truncate wallet for everything below height
@@ -4881,141 +5029,13 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
 
             match orchard_tree.truncate_to_checkpoint(&last_block_h) { // N.B. checkpoints are at the *end* of their block
                 Ok(true) => (),
-                res => println!("****** WALLET TREE DESYNC: truncate_to_checkpoint({last_block_h}) = {res:?} with tree size {}; the rewind passed checkpoint retention, so spends will be invalid until restart", shard_tree_size(&orchard_tree)),
+                res => tracing::error!(name: "wallet.checkpoint_rewind_failed", height = %last_block_h, result = ?res, tree_size = shard_tree_size(&orchard_tree), "Rewind exceeded checkpoint retention; spends will be invalid until restart"),
             }
 
             for (wallet_i, wallet) in [&mut miner_wallet, &mut user_wallet].into_iter().enumerate() {
-                //-- INVALIDATE SYNC >= NEW BLOCKS HEIGHT
-                for strm in &mut wallet.strms {
-                    strm.sync_h = strm.sync_h.min(last_block_h);
+                for txid in rewind_wallet(wallet, block_h, network_tip_h) {
+                    reorg_failed.push((wallet_i, txid));
                 }
-
-                //-- INVALIDATE TXS >= NEW BLOCKS HEIGHT
-                for account in &mut wallet.accounts {
-                    account.fully_detected_h = account.fully_detected_h.min(last_block_h);
-                    account.fully_decoded_h = account.fully_decoded_h.min(last_block_h);
-
-                    // TODO: do we want to track balance changes or keep balances updated as chain changes occur?
-                    let truncate_to_i = account.balance_changes.partition_point(|(b,_)| *b < block_h);
-                    account.balance_changes.truncate(truncate_to_i);
-
-                    //- UNRECEIVE NOTES
-                    {
-                        let utxos_at_h_start = account.utxos.partition_point(|txo| txo.recv_h < block_h);
-                        account.utxos.truncate(utxos_at_h_start);
-                        let recv_txos_at_h_start = account.recv_txos.partition_point(|txo| txo.recv_h < block_h);
-
-                        #[cfg(debug_assertions)]
-                        for txo in &account.recv_txos[recv_txos_at_h_start..] {
-                            let mut g_log = NOTE_LOG.lock().unwrap();
-                            if let Some((tx_log, seq)) = g_log.get_expected(wallet.name, &txo.txid(), "unreceive") {
-                                tx_log.push(DevNoteAction{
-                                    seq,
-                                    kind: DevNoteActionKind::Unrecv,
-                                    note: DevNote::Txo(txo.clone()),
-                                    action_h: block_h,
-                                    tip_h: network_tip_h,
-                                });
-                            }
-                        }
-
-                        account.recv_txos.truncate(recv_txos_at_h_start);
-                    }
-
-                    {
-                        let unspent_orchard_notes_at_h_start = account.unspent_orchard_notes.partition_point(|txo| txo.recv_h < block_h);
-                        account.unspent_orchard_notes.truncate(unspent_orchard_notes_at_h_start);
-                        let recv_orchard_notes_at_h_start = account.recv_orchard_notes.partition_point(|txo| txo.recv_h < block_h);
-                        #[cfg(debug_assertions)]
-                        for note in &account.recv_orchard_notes[recv_orchard_notes_at_h_start..] {
-                            let mut g_log = NOTE_LOG.lock().unwrap();
-                            if let Some((tx_log, seq)) = g_log.get_expected(wallet.name, &note.txid, "unreceive") {
-                                tx_log.push(DevNoteAction{
-                                    seq,
-                                    kind: DevNoteActionKind::Unrecv,
-                                    note: DevNote::OrchardNote(note.clone()),
-                                    action_h: block_h,
-                                    tip_h: network_tip_h,
-                                });
-                            }
-                        }
-                        account.recv_orchard_notes.truncate(recv_orchard_notes_at_h_start);
-                    }
-
-                    //- UNSPEND NOTES
-                    // NOTE: spent notes are in spend_h order, NOT recv_h order
-                    {
-                        let stxos_at_h_start = account.stxos.partition_point(|txo| txo.spent_h < block_h);
-                        for stxo in &account.stxos[stxos_at_h_start..] {
-                            #[cfg(debug_assertions)]
-                            {
-                                let mut g_log = NOTE_LOG.lock().unwrap();
-                                if let Some((tx_log, seq)) = g_log.get_expected(wallet.name, &stxo.txid(), "unspend") {
-                                    tx_log.push(DevNoteAction{
-                                        seq,
-                                        kind: DevNoteActionKind::Unspend,
-                                        note: DevNote::Txo(stxo.clone()),
-                                        action_h: block_h,
-                                        tip_h: network_tip_h,
-                                    });
-                                }
-                            }
-
-                            if stxo.recv_h < block_h {
-                                txo_recv_h_insert(&mut account.utxos, Txo{ spent_h: BlockHeight(0), ..stxo.clone() });
-                            }
-                        }
-                        account.stxos.truncate(stxos_at_h_start);
-                    }
-
-                    {
-                        let spent_orchard_notes_at_h_start = account.spent_orchard_notes.partition_point(|note| note.spent_h < block_h);
-                        for note in &account.spent_orchard_notes[spent_orchard_notes_at_h_start..] {
-                            #[cfg(debug_assertions)]
-                            {
-                                let mut g_log = NOTE_LOG.lock().unwrap();
-                                if let Some((tx_log, seq)) = g_log.get_expected(wallet.name, &note.txid, "unspend") {
-                                    tx_log.push(DevNoteAction{
-                                        seq,
-                                        kind: DevNoteActionKind::Unspend,
-                                        note: DevNote::OrchardNote(note.clone()),
-                                        action_h: block_h,
-                                        tip_h: network_tip_h,
-                                    });
-                                }
-                            }
-
-                            if note.recv_h < block_h {
-                                orchard_recv_h_insert(&mut account.unspent_orchard_notes, OrchardNote{ spent_h: BlockHeight(0), ..note.clone() });
-                            }
-                        }
-                        account.spent_orchard_notes.truncate(spent_orchard_notes_at_h_start);
-                    }
-                }
-
-                //  higher blocks & mempool
-                let invalidate_from_i = wallet.txs.partition_point(|tx| tx.h < block_h);
-                for tx in &mut wallet.txs[invalidate_from_i..] {
-                    if tx.h > BlockHeight::MEMPOOL {
-                        // mid-construction items aren't auto-invalidated
-                        // (sent ones are handled by the expiry sweep after the block scan)
-                        break;
-                    }
-                    if !tx.is_on_bc() {
-                        continue; // already failed: keep its fail height and reason
-                    }
-                    // N.B. these may get revalidated later if the same txs are found in the new blocks
-                    // The status keeps where it fell from (its block, or MEMPOOL); the record
-                    // is pinned at the last block still believed in, not the network tip: the
-                    // tip can be far above the scan front and the entry would float above every
-                    // real tx (and be re-invalidated, and climb, every batch).
-                    tx.status = TxStatus::SoftFail(tx.h);
-                    tx.h = last_block_h;
-                    wallet.tx_h_map.insert(tx.txid, tx.h);
-                }
-                // skipped entries keep heights >= block_h while the rest dropped to
-                // last_block_h; restore the h order the position lookups depend on
-                wallet.txs[invalidate_from_i..].sort_by_key(|tx| tx.h);
             }
         }
 
@@ -5029,8 +5049,7 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
                 if let Ok(Some(wallet_root)) = orchard_tree.root_at_checkpoint_id_caching(&BlockHeight(check_h as u32)) {
                     let node_root = prev_tip_chain_state.final_ironwood_tree().root();
                     if wallet_root.to_bytes() != node_root.to_bytes() {
-                        println!("****** WALLET TREE ROOT MISMATCH at {check_h}: wallet {wallet_root:?} vs node {node_root:?} (tree size {})",
-                            shard_tree_size(&orchard_tree));
+                        tracing::error!(name: "wallet.tree_mismatch", height = check_h, wallet_root = ?wallet_root, node_root = ?node_root, tree_size = shard_tree_size(&orchard_tree));
                     }
                 }
             }
@@ -5075,13 +5094,11 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
             let insert_idxs = [&mut 0, &mut 0];
 
             while let Ok(raw_tx) = mempool_recv.try_recv() {
-                if DUMP_SYNC {
-                    println!("got mempool tx with tip height: {} vs chain tip {}", raw_tx.height, wallets[0].chain_tip_h.0);
-                }
+                tracing::debug!(name: "wallet.mempool_transaction_received", height = raw_tx.height, tip_height = wallets[0].chain_tip_h.0);
                 // NOTE: expected LRZ height different from abstract mempool height
                 match Transaction::read(&raw_tx.data[..], BranchId::for_height(network, LRZBlockHeight::from_u32(network_tip_h.0 + 1))) {
                     Err(err) => {
-                        println!("invalid mempool tx: {err:?}");
+                        tracing::warn!(name: "wallet.mempool_transaction_invalid", error = ?err);
                         // NOTE: as mempool txs are not sequenced, it seems reasonable to just ignore
                         // invalid ones without skipping the rest
                     }
@@ -5098,10 +5115,7 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
         //-- ADD/REVALIDATE SHIELDED TXS FROM NEW BLOCKS -- CANONICAL "SPINE"
         if let Some(start_block_i) = sync_from_i {
             let sync_start_h = <u32>::try_from(new_blocks[start_block_i].height).expect("successfully converted above");
-            if DUMP_SYNC {
-                println!("cache at {}, new blocks: {}-{}; updating wallets...",
-                    pow_cache.next_tip_h-1, new_blocks.first().unwrap().height, new_blocks.last().unwrap().height);
-            }
+            tracing::debug!(name: "wallet.scan_range", cache_height = pow_cache.next_tip_h - 1, from_height = new_blocks.first().unwrap().height, to_height = new_blocks.last().unwrap().height);
 
             let rng_start_orchard_tree_size = shard_tree_size(&orchard_tree);
 
@@ -5141,7 +5155,7 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
                         // means the tree holds leaves this scan did not put there. That block then
                         // gets no checkpoint, checkpoint ids stop being consecutive, and a reorg
                         // rewind can no longer find the exact id it truncates to.
-                        println!("****** WALLET TREE DESYNC: no checkpoint at {block_h}; scan is at position {next_orchard_pos} but tree size is {}; the rewind target may not exist, so spends will be invalid until restart", shard_tree_size(&orchard_tree));
+                        tracing::error!(name: "wallet.checkpoint_missing", height = %block_h, position = %next_orchard_pos, tree_size = shard_tree_size(&orchard_tree), "Rewind target may be missing; spends will be invalid until restart");
                     }
                 }
             }
@@ -5150,13 +5164,13 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
 
         //-- READ ANY DOWNLOADED FULL TXS
         if in_flight_tx_requests.len() > 0 {
-            if DUMP_SYNC { println!("before reading, there are {} in flight tx downloads", in_flight_tx_requests.len()); }
+            tracing::debug!(name: "wallet.downloads_in_flight", count = in_flight_tx_requests.len());
             let wallets = [&mut miner_wallet, &mut user_wallet];
             while let Some(tx_completion) = in_flight_tx_join_set.try_join_next() {
                 let (txid, wallet_i, dl_result): (TxId, usize, Option<RawTransaction>) = match tx_completion {
                     Ok(v) => v,
                     Err(err) => {
-                        println!("tx completion join error: {err:?}");
+                        tracing::warn!(name: "wallet.download_join_failed", error = ?err);
                         continue
                     }
                 };
@@ -5169,7 +5183,7 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
                 //   * Choosing this because currently block-reading is the only way we detect
                 //     inconsistency around reorg; we don't want to add stale data here that never
                 //     gets fixed
-                if DUMP_SYNC { println!("download finished for {txid:?}"); }
+                tracing::debug!(name: "wallet.transaction_downloaded", %txid);
                 in_flight_tx_requests.remove(&txid);
                 if let (Some(raw_tx), Some(existing_tx_i)) = (dl_result, tx_position(&wallets[wallet_i], &txid)) {
                     let existing_tx = &wallets[wallet_i].txs[existing_tx_i];
@@ -5178,7 +5192,7 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
                         Some(None) => existing_tx.h, // on sidechain: use previously-spec'd height
                         Some(Some(h)) => {
                             if h != existing_tx.h {
-                                println!("requested tx {txid:?} has moved from {:?} to {h:?}", existing_tx.h);
+                                tracing::debug!(name: "wallet.transaction_moved", %txid, from_height = %existing_tx.h, to_height = %h);
                             }
                             h
                         },
@@ -5191,12 +5205,12 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
                     let tx = match Transaction::read(&raw_tx.data[..], BranchId::for_height(network, lrz_h)) {
                         Ok(tx) => tx,
                         Err(err) => {
-                            println!("failed to read tx at height {:?}/{found_h:?}/{lrz_h:?}", existing_tx.h);
+                            tracing::warn!(name: "wallet.transaction_unreadable", "failed to read tx at height {:?}/{found_h:?}/{lrz_h:?}", existing_tx.h);
                             continue;
                         }
                     };
 
-                    if DUMP_SYNC { println!("reading downloaded full tx for {txid:?}"); }
+                    tracing::debug!(name: "wallet.transaction_downloaded", %txid);
                     let keys = PreparedKeys::from_ufvk_all(&wallets[wallet_i].accounts[0].ufvk);
 
                     // read at the height the node reports, not the stale one we requested at:
@@ -5204,7 +5218,33 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
                     read_full_tx(wallets[wallet_i], 0, &keys, found_h, &tx, &mut 0, existing_tx.status);
                 }
             }
-            if DUMP_SYNC { println!("after  reading, there are {} in flight tx downloads", in_flight_tx_requests.len()); }
+            tracing::debug!(name: "wallet.downloads_in_flight", count = in_flight_tx_requests.len());
+        }
+
+        //-- PUT BACK THE TXS THE REORG PASS FAILED THAT THE NODE STILL HOLDS
+        // The reorg pass fails every tx at MEMPOOL on each new block, and counts on the mempool
+        // stream to deliver the ones still waiting again. The stream starts over only once the
+        // node has the new tip, so that copy mostly lands a pass late, and meanwhile the user sees
+        // the send fail and its change vanish. A reorg rewinds REWIND_DISTANCE blocks, and a batch
+        // cut short leaves mined txs above it showing as on a side chain. So ask the node about
+        // each one neither the block scan nor the mempool stream has put back.
+        if !reorg_failed.is_empty() {
+            let mut lookups = tokio::task::JoinSet::new();
+            let wallets = [&miner_wallet, &user_wallet];
+            for (wallet_i, txid) in reorg_failed {
+                if !awaits_restore(wallets[wallet_i], &txid) { continue; }
+                let mut client = client.clone();
+                let filter = TxFilter{ hash: txid.as_ref().to_vec(), ..Default::default() };
+                lookups.spawn(async move { (wallet_i, lightwallet_rpc(client.get_transaction(filter)).await) });
+            }
+            let wallets = [&mut miner_wallet, &mut user_wallet];
+            while let Some(lookup) = lookups.join_next().await {
+                let Ok((wallet_i, Ok(raw_tx))) = lookup else { continue; };
+                let raw_tx = raw_tx.into_inner();
+                let Ok(tx) = Transaction::read(&raw_tx.data[..], BranchId::for_height(network, LRZBlockHeight::from_u32(network_tip_h.0 + 1))) else { continue; };
+                let keys = PreparedKeys::from_ufvk_all(&wallets[wallet_i].accounts[0].ufvk);
+                restore_pending_tx(wallets[wallet_i], &keys, raw_tx.height, &tx);
+            }
         }
 
         //-- EXPIRE UNMINED TXS
@@ -5229,7 +5269,7 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
             }
             for (txid, expiry_h) in expired {
                 let Some(tx_i) = tx_position(wallet, &txid) else { continue; };
-                println!("{} wallet: tx {txid} expired unmined at {expiry_h}", wallet.name);
+                tracing::info!(name: "wallet.transaction_expired", wallet = wallet.name, %txid, expiry_height = %expiry_h);
                 let mut tx = wallet.txs[tx_i];
                 // keep the stage it died from (SENT/MEMPOOL, or an earlier soft-fail's stage)
                 let fail_stage = tx.status.to_any_fail().unwrap_or(tx.h);
@@ -5260,9 +5300,9 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
         }
         for (name, txid, data) in resends {
             match lightwallet_rpc(client.send_transaction(RawTransaction { data, height: 0 })).await {
-                Ok(resp) if resp.get_ref().error_code == 0 => println!("{name} wallet: resent tx {txid}, which a reorg dropped"),
-                Ok(resp) => println!("{name} wallet: the node refused tx {txid}, which a reorg dropped: {}", resp.get_ref().error_message),
-                Err(status) => println!("{name} wallet: failed to resend tx {txid}, which a reorg dropped: {status}"),
+                Ok(resp) if resp.get_ref().error_code == 0 => tracing::info!(name: "wallet.transaction_resent", wallet = name, %txid),
+                Ok(resp) => tracing::warn!(name: "wallet.resend_rejected", wallet = name, %txid, error = %resp.get_ref().error_message),
+                Err(status) => tracing::warn!(name: "wallet.resend_failed", wallet = name, %txid, error = %status),
             }
         }
 
@@ -5317,15 +5357,6 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
 
         //-- SEND DATA TO UI
         {
-            if DUMP_NOTES {
-                // println!("miner unspent UTXOs {:#?}", NL(&*miner_wallet.accounts[0].utxos));
-                // println!("miner spent   UTXOs {:#?}", NL(&*miner_wallet.accounts[0].stxos));
-                println!("miner unspent notes {:#?}", NL(&*miner_wallet.accounts[0].unspent_orchard_notes));
-                println!("miner spent   notes {:#?}", NL(&*miner_wallet.accounts[0].spent_orchard_notes));
-                println!("user  unspent notes {:#?}", NL(&*user_wallet.accounts[0].unspent_orchard_notes));
-                println!("user  spent   notes {:#?}", NL(&*user_wallet.accounts[0].spent_orchard_notes));
-            }
-
             let mut miner_unshielded_funds = 0;
             let mut miner_shielded_pending_funds = 0;
             let mut miner_shielded_spendable_funds = 0;
@@ -5511,7 +5542,7 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
             if run_faucet && failed_shield_utxos != Some(utxo_state) {
                 let memo = MemoBytes::from_bytes("shielding notes".as_bytes()).unwrap();
                 let ok = miner_wallet.shield_transparent_zats(network, &mut proposed_miner_shield, &mut client, &miner_usk, 1000000000, &orchard_tree, memo).is_ok();
-                if DUMP_TX_BUILD { println!("Try miner shield {ok:?}"); }
+                tracing::debug!(name: "wallet.action_attempt", action = "miner shield", ok);
                 failed_shield_utxos = if ok { None } else { Some(utxo_state) };
             }
 
@@ -5529,7 +5560,7 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
                     if failed_user_shield_utxos != Some(utxo_state) {
                         let memo = MemoBytes::from_bytes("shielding notes".as_bytes()).unwrap();
                         let ok = user_wallet.shield_transparent_zats(network, &mut proposed_user_shield, &mut client, &user_usk, zats, &orchard_tree, memo).is_ok();
-                        if DUMP_TX_BUILD { println!("Try user shield {ok:?}"); }
+                        tracing::debug!(name: "wallet.action_attempt", action = "user shield", ok);
                         failed_user_shield_utxos = if ok { None } else { Some(utxo_state) };
                     }
                 }
@@ -5547,7 +5578,7 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
                         }
                     }
                     Err(e) => {
-                        println!("Failed to get bond info: {:?}", e);
+                        tracing::warn!(name: "wallet.bond_info_failed", error = %e);
                     }
                 };
             }
@@ -5605,7 +5636,7 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
                         let _ = sender.send(Err(reason));
                     }
                     Ok(()) => {
-                        println!("prepared notes for RPC-requested staking action");
+                        tracing::debug!(name: "wallet.notes_prepared", "prepared notes for RPC-requested staking action");
                         just_init_new_tx = true;
                         rpc_stake = Some((tx, sender));
                     }
@@ -5627,7 +5658,7 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
                         let result = user_wallet.send_ironwood_to_ironwood_zats(network, &mut tx, &mut client, &user_usk,
                                                                            value_zats, &orchard_tree, dst, MemoBytes::empty());
                         if result.is_ok() {
-                            println!("prepared notes for RPC-requested send of {value_zats} zats");
+                            tracing::debug!(name: "wallet.notes_prepared", "prepared notes for RPC-requested send of {value_zats} zats");
                             just_init_new_tx = true;
                             rpc_send = Some((tx, sender));
                         } else {
@@ -5646,7 +5677,7 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
             if wallet_state.try_lock().is_err() {
                 if retries_this_round > 0 {
                     retries_this_round -= 1;
-                    println!("wallet lock retry ({retries_this_round} attempts remaining)");
+                    tracing::debug!(name: "wallet.lock_retry", retries_remaining = retries_this_round);
                     tokio::time::sleep(tokio::time::Duration::from_millis(9)).await;
                     continue;
                 } else {
@@ -5657,7 +5688,7 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
             let action: WalletAction = {
                 let mut wallet_state = wallet_state.lock().unwrap();
 
-                if DUMP_ACTIONS { println!("*** wallet has {:?} actions in flight", wallet_state.actions_in_flight.len()); }
+                tracing::debug!(name: "wallet.actions_in_flight", count = wallet_state.actions_in_flight.len());
                 let Some(action) = wallet_state.actions_in_flight.front() else {
                     // if we're not doing anything else, process a faucet RPC request
                     // A request waits in the queue until the faucet can pay it: right after start
@@ -5665,19 +5696,19 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
                     // payment would drop the request.
                     if run_faucet && ! proposed_faucet.is_in_progress() && wallet_state.miner_shielded_spendable_funds >= FAUCET_VALUE + FAUCET_MIN_FEE {
                         let mut q = FAUCET_Q.lock().unwrap();
-                        if DUMP_FAUCET { println!("faucet Q read_o: {}, write_o: {}", q.read_o, q.write_o); }
+                        tracing::debug!(name: "wallet.faucet_queue", read_index = q.read_o, write_index = q.write_o);
                         if q.len() > 0 {
                             let i = q.read_o as usize % q.data.len();
-                            if DUMP_FAUCET { println!("faucet Q new element at {i}: {:?}", q.data[i]); }
+                            tracing::debug!(name: "wallet.faucet_request", index = i);
                             if let Some(orchard_addr) = q.data[i] {
                                 let memo = MemoBytes::from_bytes("With love from your favourite faucet... Don't spend it all at once!".as_bytes()).unwrap();
                                 let ok = miner_wallet.send_ironwood_to_ironwood_zats(network, &mut proposed_faucet, &mut client, &miner_usk, FAUCET_VALUE, &orchard_tree, orchard_addr, memo).is_ok();
                                 proposed_faucet.is_user_faucet = false;
-                                if DUMP_ACTIONS { println!("Try RPC faucet send: {ok:?}"); }
+                                tracing::debug!(name: "wallet.action_attempt", action = "rpc faucet send", ok);
                                 just_init_new_tx |= ok;
                                 q.read_o += 1;
                             } else {
-                                println!("Faucet Q error: got None result where there should be valid data");
+                                tracing::error!(name: "wallet.faucet_queue_inconsistent", "Expected an entry at the faucet queue's read position");
                             }
                         }
                     }
@@ -5708,13 +5739,13 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
                     let ok = run_faucet && miner_wallet.send_ironwood_to_ironwood_zats(network, &mut proposed_faucet, &mut client, &miner_usk, FAUCET_VALUE, &orchard_tree, *user_ua.orchard().unwrap(), memo).is_ok();
                     proposed_faucet.is_user_faucet = true;
                     just_init_new_tx |= ok;
-                    if DUMP_ACTIONS { println!("Try miner send: {ok:?}"); }
+                    tracing::debug!(name: "wallet.action_attempt", action = "miner send", ok);
                     true // ALT ok
                 }
 
                 &WalletAction::StakeToFinalizer(amount, target_finalizer) => {
                     let ok = gui_build_result(user_wallet.stake_ironwood_to_finalizer(network, &mut proposed_stake, &mut client, &user_usk, amount.into_u64(), &orchard_tree, target_finalizer), &wallet_state, true);
-                    println!("Try stake: {ok:?}");
+                    tracing::debug!(name: "wallet.action_attempt", action = "stake", ok);
                     just_init_new_tx |= ok;
                     ok
                 }
@@ -5724,7 +5755,7 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
                         let memo = MemoBytes::from_bytes("send from user wallet".as_bytes()).unwrap();
                         let ok = gui_build_result(user_wallet.send_ironwood_to_ironwood_zats(network, &mut proposed_send, &mut client, &user_usk, amount.into_u64(), &orchard_tree, *orchard_address, memo), &wallet_state, false);
                         just_init_new_tx |= ok;
-                        if DUMP_ACTIONS { println!("Try user send: {ok:?}"); }
+                        tracing::debug!(name: "wallet.action_attempt", action = "user send", ok);
                         true // ALT ok
                     } else {
                         false
@@ -5734,14 +5765,14 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
                 &WalletAction::UnstakeFromFinalizer(bond_key) => {
                     let ok = gui_build_result(user_wallet.begin_unbonding_using_ironwood(network, &mut proposed_stake, &mut client, &user_usk, &orchard_tree, bond_key), &wallet_state, true);
                     just_init_new_tx |= ok;
-                    if DUMP_ACTIONS { println!("Try unstake: {ok:?}"); }
+                    tracing::debug!(name: "wallet.action_attempt", action = "unstake", ok);
                     ok
                 }
 
                 &WalletAction::RetargetBond(bond_key, new_target) => {
                     let ok = gui_build_result(user_wallet.retarget_bond_using_ironwood(network, &mut proposed_stake, &mut client, &user_usk, &orchard_tree, bond_key, new_target), &wallet_state, true);
                     just_init_new_tx |= ok;
-                    if DUMP_ACTIONS { println!("Try retarget: {ok:?}"); }
+                    tracing::debug!(name: "wallet.action_attempt", action = "retarget", ok);
                     ok
                 }
 
@@ -5751,14 +5782,14 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
                         None => gui_build_result(Err(NO_FINALIZER_SIGNER.to_string()), &wallet_state, true)
                     };
                     just_init_new_tx |= ok;
-                    println!("Try convert finalizer reward: {ok:?}");
+                    tracing::debug!(name: "wallet.action_attempt", action = "convert finalizer reward", ok);
                     ok
                 }
 
                 &WalletAction::ClaimBond(bond_key) => {
                     let ok = gui_build_result(user_wallet.claim_bond_using_ironwood(network, &mut proposed_stake, &mut client, &user_usk, &orchard_tree, bond_key).await, &wallet_state, true);
                     just_init_new_tx |= ok;
-                    if DUMP_ACTIONS { println!("Try withdraw stake: {ok:?}"); }
+                    tracing::debug!(name: "wallet.action_attempt", action = "withdraw stake", ok);
                     ok
                 }
 
@@ -5779,7 +5810,7 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
             };
 
             if !ok {
-                println!("** Failed to process action: {:?}", &action);
+                tracing::warn!(name: "wallet.action_failed", "Could not process wallet action");
             }
 
             wallet_state.lock().unwrap().actions_in_flight.pop_front();
@@ -5789,7 +5820,7 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
         //-- INCREMENTALLY SEND TXS
         // (we want to skip this slow work to send tx data to UI while this is still single-threaded to show the started tx immediately)
         if ! just_init_new_tx {
-            async fn continue_proposed_tx<P: Parameters + Send + 'static>(wallet: &mut ManualWallet, network: P, tx: &mut ProposedTx, client: &mut CompactTxStreamerClient<Channel>, desc: &str, loud: bool) -> WalletTx {
+            async fn continue_proposed_tx<P: Parameters + Send + 'static>(wallet: &mut ManualWallet, network: P, tx: &mut ProposedTx, client: &mut CompactTxStreamerClient<Channel>, desc: &str) -> WalletTx {
                 let pre_mined_h = tx.tx.h;
                 match tx.tx.h {
                     BlockHeight::PROPOSED => {
@@ -5799,7 +5830,7 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
                             .checked_add(&tx.tx.parts[1])
                             .and_then(|a| a.checked_add(&WalletTxPart::from_staking_action(tx.tx.staking_action)))
                         {
-                            println!("tx build error: total values are too large to be represented by Zatoshis");
+                            tracing::error!(name: "wallet.amount_overflow", "Transaction total exceeds the monetary range");
                         } else if let Some(prep) = tx.prep.take() {
                             match ManualWallet::build_tx_from_prep_async(network, prep).await {
                                 Err(reason) => { build_error = reason; }
@@ -5835,9 +5866,7 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
                         }
                         let result = tx.tx;
 
-                        if loud {
-                            println!("tried to build {desc}: ({ok}) was {pre_mined_h}, now {} ({:?})", tx.tx.h, tx.tx.status);
-                        }
+                        tracing::debug!(name: "wallet.transaction_progress", operation = desc, phase = "build", ok, previous_height = %pre_mined_h, height = %tx.tx.h, status = ?tx.tx.status);
                         if ! ok {
                             *tx = ProposedTx::EMPTY; // Meaningless to retry
                         }
@@ -5849,12 +5878,10 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
                         let mut ok = false;
                         if let Some(tx_res) = &tx.tx_res {
                             ok = wallet.send_built_tx(network, client, &mut tx.tx, tx_res.transaction()).await;
-                            if loud {
-                                println!("tried to send {desc}: ({ok}) was {pre_mined_h}, now {} ({:?})", tx.tx.h, tx.tx.status);
-                            }
+                            tracing::debug!(name: "wallet.transaction_progress", operation = desc, phase = "send", ok, previous_height = %pre_mined_h, height = %tx.tx.h, status = ?tx.tx.status);
                         } else {
                             *tx = ProposedTx::EMPTY; // not enough info to retry; bail
-                            println!("unexpectedly no tx_res ready for send");
+                            tracing::error!(name: "wallet.built_transaction_missing", "Missing built transaction at send time");
                         }
 
                         let mut insert_i = 0;
@@ -5876,7 +5903,7 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
             }
 
             let is_user_faucet = proposed_faucet.is_user_faucet; // continue_proposed_tx resets the slot on completion
-            let faucet_tx = continue_proposed_tx(&mut miner_wallet, network, &mut proposed_faucet, &mut client, "faucet send",  DUMP_TX_SEND).await;
+            let faucet_tx = continue_proposed_tx(&mut miner_wallet, network, &mut proposed_faucet, &mut client, "faucet send").await;
             // The donation reply carries no txid, so a headless run finds its transaction here.
             if faucet_tx.h == BlockHeight::SENT && faucet_tx.status == TxStatus::OnBc {
                 println!("faucet: sent tx {}", faucet_tx.txid);
@@ -5888,12 +5915,12 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
                 update_with_tx(&mut user_wallet, user_faucet_tx, &mut insert_i);
             }
 
-            continue_proposed_tx(&mut miner_wallet, network, &mut proposed_miner_shield, &mut client, "miner shield", DUMP_TX_SEND && false).await;
-            continue_proposed_tx(&mut user_wallet,  network, &mut proposed_user_shield, &mut client, "user shield",  DUMP_TX_SEND && false).await;
+            continue_proposed_tx(&mut miner_wallet, network, &mut proposed_miner_shield, &mut client, "miner shield").await;
+            continue_proposed_tx(&mut user_wallet,  network, &mut proposed_user_shield, &mut client, "user shield").await;
             let stake_was_in_progress = proposed_stake.is_in_progress();
             let send_was_in_progress = proposed_send.is_in_progress();
-            let stake_progress = continue_proposed_tx(&mut user_wallet, network, &mut proposed_stake, &mut client, "stake", DUMP_TX_SEND).await;
-            let send_progress = continue_proposed_tx(&mut user_wallet, network, &mut proposed_send, &mut client, "send", DUMP_TX_SEND).await;
+            let stake_progress = continue_proposed_tx(&mut user_wallet, network, &mut proposed_stake, &mut client, "stake").await;
+            let send_progress = continue_proposed_tx(&mut user_wallet, network, &mut proposed_send, &mut client, "send").await;
             {
                 let mut state = wallet_state.lock().unwrap();
                 state.record_proposal_progress(stake_was_in_progress, true, stake_progress);
@@ -5901,7 +5928,7 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
             }
 
             if proposed_merge.is_in_progress() {
-                let progress = continue_proposed_tx(&mut user_wallet, network, &mut proposed_merge, &mut client, "merge notes", DUMP_TX_SEND).await;
+                let progress = continue_proposed_tx(&mut user_wallet, network, &mut proposed_merge, &mut client, "merge notes").await;
                 if progress.h == BlockHeight::SENT && progress.status == TxStatus::OnBc {
                     merge_txid = Some(progress.txid);
                     if let Some(sender) = merge_sender.take() { let _ = sender.send(Ok(progress.txid.to_string())); }
@@ -5916,7 +5943,7 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
             }
 
             if let Some((mut tx, sender)) = rpc_stake.take() {
-                let tx_progress = continue_proposed_tx(&mut user_wallet, network, &mut tx, &mut client, "rpc stake", DUMP_TX_SEND || true).await;
+                let tx_progress = continue_proposed_tx(&mut user_wallet, network, &mut tx, &mut client, "rpc stake").await;
                 match tx_progress.h {
                     _ if !tx.is_in_progress() && tx_progress.h != BlockHeight::SENT => {
                         sender.send(Err(format!("Staking transaction failed: {:?}", tx_progress.status)));
@@ -5935,14 +5962,14 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
                     }
 
                     _ => {
-                        println!("RPC staking progress: {}, {:?}", tx_progress.h, tx.tx_res);
+                        tracing::debug!(name: "wallet.rpc_transaction_progress", height = %tx_progress.h);
                         rpc_stake = Some((tx, sender))
                     }
                 }
             }
 
             if let Some((mut tx, sender)) = rpc_send.take() {
-                let tx_progress = continue_proposed_tx(&mut user_wallet, network, &mut tx, &mut client, "rpc send", DUMP_TX_SEND).await;
+                let tx_progress = continue_proposed_tx(&mut user_wallet, network, &mut tx, &mut client, "rpc send").await;
                 match tx_progress.h {
                     _ if !tx.is_in_progress() && tx_progress.h != BlockHeight::SENT => {
                         let _ = sender.send(Err(format!("Send transaction failed: {:?}", tx_progress.status)));
@@ -5952,7 +5979,7 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
                     }
 
                     _ => {
-                        println!("RPC send progress: {}, {:?}", tx_progress.h, tx.tx_res);
+                        tracing::debug!(name: "wallet.rpc_transaction_progress", height = %tx_progress.h);
                         rpc_send = Some((tx, sender))
                     }
                 }
@@ -6506,6 +6533,245 @@ mod tests {
         spend_note(&mut wallet, &keys, note, unknown_tree_position());
         assert_eq!(wallet.accounts[0].spent_orchard_notes.len(), 1);
         assert_eq!(wallet.accounts[0].spent_orchard_notes[0].position, 0.into());
+    }
+
+    /// An Ironwood transaction spending our `note`, at tree position 0, that pays `sent` to a
+    /// stranger and the rest less the fee back to us, and its compact form. It carries no real
+    /// proof or signatures: the wallet reads transactions and never verifies them.
+    fn unproven_send(keys: &PreparedKeys, note: orchard::Note, sent: u64, rng: &mut rand_chacha::ChaCha20Rng) -> (Transaction, CompactTx) {
+        use incrementalmerkletree::Hashable;
+        use orchard::primitives::redpallas;
+        let fvk = keys.orchard_fvk.clone().unwrap();
+        let ours = fvk.address_at(0u32, orchard::keys::Scope::External);
+        let stranger = loop {
+            if let Some(sk) = orchard::keys::SpendingKey::from_bytes(rng.gen()).into_option() {
+                break orchard::keys::FullViewingKey::from(&sk).address_at(0u32, orchard::keys::Scope::External);
+            }
+        };
+        let cmx = orchard::note::ExtractedNoteCommitment::from(note.commitment());
+        let path = orchard::tree::MerklePath::from_parts(0, [orchard::tree::MerkleHashOrchard::empty_leaf(); 32]);
+        let version = orchard::bundle::BundleVersion::ironwood_v3();
+        let mut builder = orchard::builder::Builder::new(orchard::builder::BundleType::DEFAULT, version, version.default_flags(), path.root(cmx)).unwrap();
+        builder.add_spend(fvk.clone(), note, path).unwrap();
+        let change = note.value().inner() - sent - 2 * zip317::MARGINAL_FEE.into_u64();
+        let ovk = Some(fvk.to_ovk(orchard::keys::Scope::External));
+        builder.add_output(ovk.clone(), stranger, orchard::value::NoteValue::from_raw(sent), [0; 512]).unwrap();
+        builder.add_output(ovk, ours, orchard::value::NoteValue::from_raw(change), [0; 512]).unwrap();
+        let (bundle, _) = builder.build::<ZatBalance>(&mut *rng).unwrap().unwrap();
+        let actions = bundle.actions().len();
+        let bundle = bundle.map_authorization(
+            &mut (),
+            |_, _, _| redpallas::Signature::<redpallas::SpendAuth>::from([0; 64]),
+            |_, _| orchard::bundle::Authorized::from_parts(
+                orchard::Proof::new(vec![0; orchard::Proof::expected_proof_size(actions)]),
+                redpallas::Signature::<redpallas::Binding>::from([0; 64]),
+            ),
+        );
+        let branch = BranchId::for_height(&TEST_NETWORK, LRZBlockHeight::from_u32(1_000_000));
+        let tx = TransactionData::<Authorized>::from_parts_v6(branch, 0, LRZBlockHeight::from_u32(1_000_000), None, None, None, Some(bundle)).freeze().unwrap();
+        let mut bytes = Vec::new();
+        tx.write(&mut bytes).unwrap();
+        let tx = Transaction::read(&bytes[..], branch).unwrap();
+        let compact = CompactTx {
+            txid: tx.txid().as_ref().to_vec(),
+            ironwood_actions: tx.ironwood_bundle().unwrap().actions().iter().map(|action| CompactOrchardAction {
+                nullifier: action.nullifier().to_bytes().to_vec(),
+                cmx: action.cmx().to_bytes().to_vec(),
+                ephemeral_key: action.encrypted_note().epk_bytes.to_vec(),
+                ciphertext: action.encrypted_note().enc_ciphertext[..52].to_vec(),
+            }).collect(),
+            ..CompactTx::default()
+        };
+        (tx, compact)
+    }
+
+    /// A send of ours waits in the mempool while blocks without it arrive, gets mined, and may
+    /// lose its block to a reorg, while the mempool stream's copies land late or stale and block
+    /// ranges come back short or empty. After every wallet pass, a send the node still holds, or
+    /// has mined above the scan front, shows as waiting with its spend and change in place; one
+    /// mined at or below the front shows at its block; and the record always agrees with the notes.
+    #[test]
+    fn mempool_send_stays_pending_across_blocks() {
+        use rand_chacha::ChaCha20Rng;
+        let seed: u64 = std::env::var("WALLET_FUZZ_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or_else(|| thread_rng().gen());
+        println!("mempool_send_stays_pending_across_blocks seed {seed} (rerun with WALLET_FUZZ_SEED={seed})");
+        let mut rng = ChaCha20Rng::seed_from_u64(seed);
+        // How often each path ran: restored from the mempool, restored as mined above the front,
+        // left failed as gone, stale stream copies, sends lost to a reorg, sends found by the
+        // block scan, and restores after failing from a block.
+        let mut seen = [0usize; 7];
+        // Deriving keys and building a send are slow in a debug build, so the campaigns share them.
+        let (empty_wallet, keys, _, addr) = note_fixture();
+        let sends: Vec<_> = (0..6).map(|_| {
+            let value = rng.gen_range(100_000..10_000_000_000u64);
+            let note = loop {
+                let Some(rho) = orchard::note::Rho::from_bytes(&rng.gen()).into_option() else { continue; };
+                let Some(rseed) = orchard::note::RandomSeed::from_bytes(rng.gen(), &rho).into_option() else { continue; };
+                if let Some(note) = orchard::Note::from_parts(addr, orchard::value::NoteValue::from_raw(value), rho, rseed, orchard::note::NoteVersion::V3).into_option() {
+                    break note;
+                }
+            };
+            let sent = rng.gen_range(1..value - 2 * zip317::MARGINAL_FEE.into_u64());
+            let (tx, compact) = unproven_send(&keys, note, sent, &mut rng);
+            (note, tx, compact)
+        }).collect();
+        for campaign in 0..150 {
+            let mut wallet = empty_wallet.clone();
+            let (note, tx, compact) = &sends[rng.gen_range(0..sends.len())];
+            let (note, txid) = (*note, tx.txid());
+            let nf = note.nullifier(keys.orchard_fvk.as_ref().unwrap());
+            receive_note(&mut wallet, &keys, note, addr, BlockHeight(10), 0.into());
+            let mut tree = OrchardShardTree::new(shardtree::store::memory::MemoryShardStore::empty(), 100);
+            let cmx = orchard::note::ExtractedNoteCommitment::from(note.commitment());
+            tree.append(orchard::tree::MerkleHashOrchard::from_cmx(&cmx), incrementalmerkletree::Retention::Marked).unwrap();
+            tree.checkpoint(BlockHeight(10)).unwrap();
+
+            // The node: its tip, the send's place, and the first height it replaced since the
+            // wallet last read blocks. `lost` holds from a reorg dropping the send until the
+            // wallet next reads a copy of it.
+            let (mut tip, mut front, mut fork) = (10u32, 10u32, None::<u32>);
+            let (mut sent_yet, mut in_mempool, mut mined_at, mut lost) = (false, false, None::<u32>, false);
+            let mut copies: Vec<usize> = Vec::new(); // The pass that reads each copy in flight.
+            let mine_p = rng.gen_range(0.05..0.7);
+            let delay = rng.gen_range(0..4);
+            let rounds = rng.gen_range(4..40);
+            for round in 0..=rounds {
+                let pass = round;
+                let event = if round == rounds { 9 } else { rng.gen_range(0..10) };
+                match event {
+                    0 | 1 if !sent_yet => {
+                        sent_yet = true;
+                        in_mempool = true;
+                        copies.push(pass + rng.gen_range(0..=delay));
+                    }
+                    2 | 3 | 4 => {
+                        for _ in 0..rng.gen_range(1..=3) {
+                            tip += 1;
+                            if in_mempool && rng.gen_bool(mine_p) {
+                                in_mempool = false;
+                                mined_at = Some(tip);
+                            }
+                            // The stream starts over at every new tip with the whole mempool.
+                            if in_mempool { copies.push(pass + rng.gen_range(0..=delay)); }
+                        }
+                    }
+                    5 if tip > 11 => {
+                        let depth = rng.gen_range(1..=(tip - 10).min(5));
+                        let replaced = tip - depth + 1;
+                        fork = Some(fork.map_or(replaced, |f| f.min(replaced)));
+                        if mined_at.is_some_and(|h| h >= replaced) {
+                            // Zebra drops the txs of a block that lost; another node may relay it.
+                            mined_at = None;
+                            in_mempool = rng.gen_bool(0.4);
+                            lost = true;
+                            seen[4] += 1;
+                        }
+                        tip = replaced - 1 + depth + rng.gen_range(0..=1);
+                        for h in replaced..=tip {
+                            if in_mempool && rng.gen_bool(mine_p) {
+                                in_mempool = false;
+                                mined_at = Some(h);
+                            }
+                        }
+                        if in_mempool { copies.push(pass + rng.gen_range(0..=delay)); }
+                    }
+                    _ => {
+                        // One pass of the wallet loop, in its order: rewind, mempool, blocks, restore.
+                        let start = match fork {
+                            // The wallet rewinds well below a fork it finds (REWIND_DISTANCE).
+                            Some(f) if f <= front => f.saturating_sub(rng.gen_range(0..=8)).max(11),
+                            _ => front + 1,
+                        };
+                        // A batch is cut short when its stream breaks or a reorg lands inside it.
+                        let end = if fork.is_some() && rng.gen_bool(0.7) {
+                            rng.gen_range(start - 1..=tip.min(start + 2))
+                        } else if rng.gen_bool(0.3) {
+                            rng.gen_range(start - 1..=tip)
+                        } else {
+                            tip
+                        };
+                        let mut undone = Vec::new();
+                        if end >= start {
+                            fork = None;
+                            undone = rewind_wallet(&mut wallet, BlockHeight(start), BlockHeight(tip));
+                            assert!(tree.truncate_to_checkpoint(&BlockHeight(start - 1)).unwrap());
+                        }
+
+                        let due = copies.iter().filter(|&&p| p <= pass).count();
+                        copies.retain(|&p| p > pass);
+                        for _ in 0..due {
+                            seen[3] += usize::from(!in_mempool);
+                            lost = false;
+                            read_full_tx(&mut wallet, 0, &keys, BlockHeight::MEMPOOL, &tx, &mut 0, TxStatus::OnBc);
+                        }
+
+                        if end >= start {
+                            let mut pos = shard_tree_size(&tree);
+                            let mut insert_i = 0;
+                            for h in start..=end {
+                                update_insert_i(&wallet.txs, &mut insert_i, BlockHeight(h));
+                                if mined_at == Some(h) {
+                                    read_compact_tx(&mut wallet, 0, &keys, BlockHeight(h), &compact, &mut pos, &mut insert_i, &mut tree);
+                                    seen[5] += 1;
+                                }
+                                tree.checkpoint(BlockHeight(h)).unwrap();
+                            }
+                            front = end;
+                        }
+
+                        for undone_txid in undone {
+                            assert_eq!(undone_txid, txid);
+                            if !awaits_restore(&wallet, &txid) { continue; }
+                            // Older nodes answer a mempool hit with their tip height.
+                            let raw_h = if in_mempool { Some(if rng.gen() { 0 } else { u64::from(tip) }) } else { mined_at.map(u64::from) };
+                            let Some(raw_h) = raw_h else { seen[2] += 1; continue; };
+                            let from_block = tx_position(&wallet, &txid).is_some_and(|i| matches!(wallet.txs[i].status, TxStatus::SoftFail(h) if h.is_in_block()));
+                            if restore_pending_tx(&mut wallet, &keys, raw_h, &tx) {
+                                seen[usize::from(!in_mempool)] += 1;
+                                seen[6] += usize::from(from_block);
+                            }
+                        }
+
+                        let ctx = format!("seed {seed}, campaign {campaign}, pass {pass}: tip {tip}, front {front}, mined {mined_at:?}, mempool {in_mempool}, lost {lost}");
+                        let account = &wallet.accounts[0];
+                        let spent: Vec<BlockHeight> = account.spent_orchard_notes.iter().filter(|n| n.nf == nf).map(|n| n.spent_h).collect();
+                        let unspent = account.unspent_orchard_notes.iter().filter(|n| n.nf == nf).count();
+                        let change: Vec<BlockHeight> = account.unspent_orchard_notes.iter().filter(|n| n.txid == txid).map(|n| n.recv_h).collect();
+                        assert_eq!(spent.len() + unspent, 1, "{ctx}: one copy of the spent note");
+                        assert!(account.spent_orchard_notes.iter().all(|n| n.txid != txid), "{ctx}: the change is never spent");
+                        assert!(wallet.txs.windows(2).all(|w| w[0].h <= w[1].h), "{ctx}: txs out of height order");
+                        let record = tx_position(&wallet, &txid).map(|i| (wallet.txs[i].h, wallet.txs[i].status));
+                        match record {
+                            Some((h, TxStatus::OnBc)) => {
+                                assert_eq!((spent.as_slice(), change.as_slice()), ([h].as_slice(), [h].as_slice()), "{ctx}: the send at {h} disagrees with its notes");
+                            }
+                            Some((_, TxStatus::SoftFail(_))) | None => {
+                                assert_eq!((unspent, change.len()), (1, 0), "{ctx}: an undone send keeps its spend or change");
+                            }
+                            Some(other) => panic!("{ctx}: unexpected record {other:?}"),
+                        }
+                        // Until a pass reads the blocks a reorg replaced, the wallet rightly
+                        // believes the old ones.
+                        if fork.is_some_and(|f| f <= front) { continue; }
+                        let known = wallet.tx_h_map.contains_key(&txid);
+                        match (mined_at, in_mempool) {
+                            (Some(h), _) if h <= front => {
+                                assert_eq!(record, Some((BlockHeight(h), TxStatus::OnBc)), "{ctx}: a scanned send shows at its block");
+                            }
+                            (Some(_), _) | (None, true) if known && !lost => {
+                                assert_eq!(record, Some((BlockHeight::MEMPOOL, TxStatus::OnBc)), "{ctx}: a send the node holds shows as waiting");
+                            }
+                            _ => {
+                                assert!(!matches!(record, Some((h, TxStatus::OnBc)) if h.is_in_block()), "{ctx}: a send off the chain shows at a block");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        println!("restored from the mempool {}, mined above the front {}, left failed {}, stale copies {}, lost to reorgs {}, scanned {}, restored from a block {}",
+            seen[0], seen[1], seen[2], seen[3], seen[4], seen[5], seen[6]);
+        assert!(seen.iter().all(|&n| n >= 5), "a path went unexercised: {seen:?}");
     }
 
     #[test]

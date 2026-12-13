@@ -51,13 +51,15 @@ search-issue-refs = [
 ]
 
 [dependencies]
+zebra-logging.workspace = true
 color-eyre = { workspace = true }
 
 clap = { workspace = true, features = ["derive"] }
 hex = { workspace = true }
 serde_json = { workspace = true }
+tracing = { workspace = true }
 tracing-error = { workspace = true }
-tracing-subscriber = { workspace = true }
+tracing-subscriber = { workspace = true, features = ["env-filter"] }
 thiserror = { workspace = true }
 
 zebra-node-services = { path = "../zebra-node-services", version = "9.1.2" }

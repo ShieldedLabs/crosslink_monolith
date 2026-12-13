@@ -1,5 +1,5 @@
 [book]
-title = "Zcash Crosslink: A Visual Tour"
+title = "Shielded Labs Crosslink"
 authors = ["nobody"]
 language = "en"
 
@@ -15,3 +15,4 @@ trust = true
 
 [output.html]
 additional-js = ["mermaid.min.js", "mermaid-init.js", "mermaid-common-styles.js"]
+additional-css = ["draft-notice.css"]

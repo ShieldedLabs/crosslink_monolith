@@ -35,6 +35,17 @@ use ZebradCmd::*;
 /// Zebrad Configuration Filename
 pub const CONFIG_FILE: &str = "crosslink_s1_v2_zebrad.toml";
 
+/// Write a command failure synchronously because an immediate exit skips the logging worker.
+fn exit_with_error(code: i32, event: &str, message: std::fmt::Arguments<'_>) -> ! {
+    let _ = zebra_logging::write_diagnostic(
+        std::io::stderr(),
+        tracing::Level::ERROR,
+        event,
+        &message.to_string(),
+    );
+    std::process::exit(code)
+}
+
 /// Zebrad Subcommands
 #[derive(Command, Debug, clap::Subcommand)]
 pub enum ZebradCmd {

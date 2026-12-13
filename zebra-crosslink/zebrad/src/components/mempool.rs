@@ -660,8 +660,9 @@ impl Service<Request> for Mempool {
         };
 
         if let Some(reset_tip_action) = reset_tip_action {
-            info!(
-                tip_height = ?reset_tip_action.best_tip_height(),
+            debug!(
+                name: "mempool.reset",
+                height = reset_tip_action.best_tip_height().0,
                 "resetting mempool: switched best chain, skipped blocks, or activated network upgrade"
             );
 

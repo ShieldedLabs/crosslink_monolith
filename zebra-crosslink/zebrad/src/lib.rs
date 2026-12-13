@@ -86,7 +86,8 @@
 //! * `error-debug`: enable extra debugging in release builds.
 //! * `tokio-console`: enable tokio's `console-subscriber` (needs [specific compiler flags])
 //! * A set of features that [skip verbose tracing].
-//!   The default features ignore `debug` and `trace` logs in release builds.
+//!   Standard release builds retain DEBUG events. Select them using `-v` on the node
+//!   or the `tracing.filter` configuration. TRACE requires a build with a higher cap.
 //!
 //! Read the [tracing](https://zebra.zfnd.org/user/tracing.html) section of the book
 //! for more details.

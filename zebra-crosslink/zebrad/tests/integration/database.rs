@@ -219,8 +219,11 @@ fn delete_old_databases() -> Result<()> {
     child.expect_stdout_line_matches("checking for old database versions".to_string())?;
 
     // inside dir was deleted
+    // deleted_db is a Debug path, so its surrounding quotes are escaped in logfmt.
+    let encoded_path = serde_json::to_string(&format!("{canonicalized_inside_dir:?}"))?;
     child.expect_stdout_line_matches(format!(
-        "deleted outdated state database directory.*deleted_db.*=.*{canonicalized_inside_dir:?}"
+        "deleted outdated state database directory.*deleted_db={}",
+        regex::escape(&encoded_path),
     ))?;
     assert!(!inside_dir.as_path().exists());
 

@@ -289,24 +289,24 @@ to create a github token."
 
     while let Some(res) = github_api_requests.join_next().await {
         let Ok((res, id, issue_refs)) = res else {
-            println!("warning: failed to join api request thread/task");
+            tracing::warn!(name: "issue_lookup.task_failed", "failed to join API request task");
             continue;
         };
 
         let Ok(res) = res else {
-            println!("warning: no response from github api about issue #{id}");
+            tracing::warn!(name: "issue_lookup.failed", issue = %id, stage = "request", "could not read issue from GitHub");
             PossibleIssueRef::print_paths(&issue_refs);
             continue;
         };
 
         let Ok(text) = res.text().await else {
-            println!("warning: no response from github api about issue #{id}");
+            tracing::warn!(name: "issue_lookup.failed", issue = %id, stage = "body", "could not read issue from GitHub");
             PossibleIssueRef::print_paths(&issue_refs);
             continue;
         };
 
         let Ok(json): Result<serde_json::Value, _> = serde_json::from_str(&text) else {
-            println!("warning: no response from github api about issue #{id}");
+            tracing::warn!(name: "issue_lookup.failed", issue = %id, stage = "json", "could not read issue from GitHub");
             PossibleIssueRef::print_paths(&issue_refs);
             continue;
         };

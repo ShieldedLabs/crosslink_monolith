@@ -1271,7 +1271,11 @@ impl DiskDb {
 
             let new_path = config.db_path(db_kind, major_db_ver, network);
 
-            let old_path = match fs::canonicalize(&old_path) {
+            // On Windows `fs::canonicalize` returns a `\\?\C:\...` path, which RocksDB cannot
+            // open: it appends `/CURRENT` and such, and Windows takes a verbatim path literally.
+            // So the canonical path only checks where the database is, and RocksDB and the move
+            // get the configured one.
+            let canonical_old_path = match fs::canonicalize(&old_path) {
                 Ok(canonicalized_old_path) => canonicalized_old_path,
                 Err(e) => {
                     warn!("could not canonicalize {old_path:?}: {e}");
@@ -1296,7 +1300,7 @@ impl DiskDb {
             //
             // We don't attempt to guard against malicious symlinks created by attackers
             // (TOCTOU attacks). Zebra should not be run with elevated privileges.
-            if !old_path.starts_with(&cache_path) {
+            if !canonical_old_path.starts_with(&cache_path) {
                 info!("skipped reusing previous state cache: state is outside cache directory");
                 return None;
             }

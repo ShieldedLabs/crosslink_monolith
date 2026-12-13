@@ -24,6 +24,57 @@ const BC_PAGE_SIZE: u64 = 1024;
 /// PoW span references an absurd number of TFCs.
 const BFT_PAGE_SIZE: usize = 2048;
 
+/// TFCs served above the newest one a served PoW block points at, so just-decided ones (not yet
+/// referenced by any PoW block) still appear.
+const BFT_TIP_MARGIN: usize = 16;
+
+/// The TFC indices one response serves, from the fat pointers of the PoW blocks it serves. Each
+/// pointer is the index of the TFC it names, or None for one the chain (`chain_len` long) does
+/// not hold yet; null pointers are left out.
+///
+/// The [min..max] index extent over a served PoW span covers exactly the TFCs decided over it.
+/// Two extents, not one: the near-tip one (window and frontier pages) and the jump one (backfill
+/// and PoS-jump pages, plus the wanted height, which may sit arbitrarily deep below the tip). A
+/// single extent over both would cover the whole range in between, and its page cap, which cuts
+/// the oldest indices, would cut exactly the era that was jumped to. Each is widened by
+/// `BFT_TIP_MARGIN` above and cut to `BFT_PAGE_SIZE` from below, so under pressure the tip lane
+/// keeps moving and a jumped-to era shows the era asked for.
+///
+/// Nothing else is served. The newest TFCs stand in for the near-tip extent only when no served
+/// block points at a TFC at all, as on a fresh chain. Pointers to TFCs the chain does not hold
+/// yet mean it is being restored at startup or caught up from peers: serving its newest TFCs each
+/// cycle then would send every TFC in the chain to the GUI as it arrives.
+fn served_tfc_indices(
+    near_tip: &[Option<usize>],
+    jump: &[Option<usize>],
+    want: Option<usize>,
+    chain_len: usize,
+) -> std::collections::BTreeSet<usize> {
+    fn extent(pointers: &[Option<usize>]) -> Option<(usize, usize)> {
+        let lo = pointers.iter().flatten().min()?;
+        let hi = pointers.iter().flatten().max()?;
+        Some((*lo, *hi))
+    }
+    let mut near_tip_extent = extent(near_tip);
+    if near_tip.is_empty() && chain_len > 0 {
+        near_tip_extent = Some((chain_len.saturating_sub(BFT_TIP_MARGIN), chain_len - 1));
+    }
+    let mut jump_extent = extent(jump);
+    if let Some(want) = want.filter(|&want| want < chain_len) {
+        jump_extent = Some(jump_extent.map_or((want, want), |(lo, hi)| (lo.min(want), hi.max(want))));
+    }
+    let mut indices = std::collections::BTreeSet::new();
+    if chain_len == 0 {
+        return indices;
+    }
+    for (lo, hi) in [near_tip_extent, jump_extent].into_iter().flatten() {
+        let hi = (hi + BFT_TIP_MARGIN).min(chain_len - 1);
+        let lo = lo.max((hi + 1).saturating_sub(BFT_PAGE_SIZE));
+        indices.extend(lo..=hi);
+    }
+    indices
+}
+
 fn pow_inspection(block: &Block) -> BlockInspection {
     use zebra_chain::{transaction::Transaction, transparent};
     BlockInspection::Pow(PowBlockInspection {
@@ -381,6 +432,12 @@ pub struct VizResponder {
     bft_candidate_heights: std::collections::HashMap<zcash_primitives::block::BlockHash, u64>,
     bft_unresolved_heights: std::collections::HashSet<zcash_primitives::block::BlockHash>,
     bft_resolved_at_tip: u64, // PoW tip at the last resolution round
+    // TFCs a response would have served but held back, because the GUI could not place them
+    // without their candidate's height. Those heights are looked up first in the next cycle,
+    // each at most once per PoW tip.
+    bft_held_back: Vec<zcash_primitives::block::BlockHash>,
+    bft_held_back_tried: std::collections::HashSet<zcash_primitives::block::BlockHash>,
+    bft_held_back_tried_at_tip: u64,
     // Makes the client's screen start empty. Set when the picture's source changes; nothing
     // sets it now that viewing a file happens client-side.
     live_reset: bool,
@@ -407,6 +464,9 @@ impl VizResponder {
             bft_candidate_heights: std::collections::HashMap::new(),
             bft_unresolved_heights: std::collections::HashSet::new(),
             bft_resolved_at_tip: u64::MAX,
+            bft_held_back: Vec::new(),
+            bft_held_back_tried: std::collections::HashSet::new(),
+            bft_held_back_tried_at_tip: u64::MAX,
             live_reset: false,
             bc_tip_roster: Vec::new(),
             bc_tip_signers: Vec::new(),
@@ -564,6 +624,21 @@ impl VizResponder {
                         self.bft_unresolved_heights.insert(hash);
                     }
                     self.bft_checked_n += 1;
+                }
+            }
+            if bc_tip_height != self.bft_held_back_tried_at_tip {
+                self.bft_held_back_tried_at_tip = bc_tip_height;
+                self.bft_held_back_tried.clear();
+            }
+            for hash in std::mem::take(&mut self.bft_held_back).into_iter().take(BFT_PAGE_SIZE) {
+                if self.bft_candidate_heights.contains_key(&hash) || !self.bft_held_back_tried.insert(hash) {
+                    continue;
+                }
+                if let Ok(StateResponse::BlockHeader { height, .. }) =
+                    call.state(StateRequest::BlockHeader(zebra_state::HashOrHeight::Hash(ZebBlockHash(hash.0).into()))).await
+                {
+                    self.bft_candidate_heights.insert(hash, height.0 as u64);
+                    self.bft_unresolved_heights.remove(&hash);
                 }
             }
             // retry a bounded batch; the set drains as candidates sync into the
@@ -767,64 +842,21 @@ impl VizResponder {
             push_bc_block(&mut response, height, hash, bc, false);
         }
 
-        // TFCs strictly in sync with the PoW blocks served: each PoW block's
-        // fat pointer names a TFC, so the [min..max] index extent over a
-        // served PoW span covers exactly the TFCs decided over it, plus a
-        // small margin above the newest pointer so just-decided blocks (not yet
-        // referenced by any PoW block) still appear. Two extents, not one: the
-        // near-tip extent (window + frontier pages) and the jump extent (backfill +
-        // PoS-jump pages, which may sit arbitrarily deep below the tip). A single
-        // extent over both spans would cover the whole index range in between, and
-        // its page cap — which cuts the oldest indices — would cut exactly the era
-        // that was jumped to. Nothing else is served: a BFT catch-up burst past
-        // the margin stays hidden until PoW blocks referencing it exist.
+        // Each non-null fat pointer of a served PoW block, as the index of the TFC it
+        // names, or None for one this chain does not hold yet.
         let bft_hash_to_height = &internal.hash_to_height;
-        let extent_over = |lists: &[&Vec<(ZebBlockHeight, ZebBlockHash, Arc<Block>)>]| -> Option<(usize, usize)> {
-            let mut extent: Option<(usize, usize)> = None;
-            for list in lists {
-                for (_, _, bc) in list.iter() {
-                    let ptr = bc.header.fat_pointer_to_tfc.points_at_block_hash();
-                    if let Some(&h) = bft_hash_to_height.get(&ptr) {
-                        let h = h.index();
-                        extent = Some(match extent {
-                            None => (h, h),
-                            Some((lo, hi)) => (lo.min(h), hi.max(h)),
-                        });
-                    }
-                }
-            }
-            extent
+        let pointers = |lists: &[&Vec<(ZebBlockHeight, ZebBlockHash, Arc<Block>)>]| -> Vec<Option<usize>> {
+            lists.iter().flat_map(|list| list.iter()).filter_map(|(_, _, bc)| {
+                let ptr = bc.header.fat_pointer_to_tfc.points_at_block_hash();
+                (ptr.0 != [0u8; 32]).then(|| bft_hash_to_height.get(&ptr).map(|h| h.index()))
+            }).collect()
         };
-
-        const BFT_TIP_MARGIN: usize = 16;
-        // No served PoW block names any TFC yet (fat pointers are null
-        // until the first decided block gets referenced, e.g. a fresh chain):
-        // the just-decided tail is still news, same as the margin above the
-        // newest pointer.
-        let near_tip_extent = extent_over(&[&seq_blocks, &frontier_blocks]).or_else(|| {
-            let n = internal.blocks.len();
-            (n > 0).then(|| (n.saturating_sub(BFT_TIP_MARGIN), n - 1))
-        });
-        let mut jump_extent = extent_over(&[&backfill_blocks, &pos_jump_blocks]);
-        // the asked-for TFC itself, in case the era's fat pointers just miss it
-        if request.bft_want_height != u64::MAX && (request.bft_want_height as usize) < internal.blocks.len() {
-            let want = request.bft_want_height as usize;
-            jump_extent = Some(match jump_extent {
-                None => (want, want),
-                Some((lo, hi)) => (lo.min(want), hi.max(want)),
-            });
-        }
-        let mut bft_indices: std::collections::BTreeSet<usize> = std::collections::BTreeSet::new();
-        for extent in [near_tip_extent, jump_extent] {
-            if let Some((lo, hi)) = extent {
-                // each extent's page cap cuts its oldest indices, never the newest:
-                // under pressure (catch-up, deep scrolling) the tip lane must keep
-                // moving, and a jumped-to era must show the era that was asked for
-                let hi = (hi + BFT_TIP_MARGIN).min(internal.blocks.len().saturating_sub(1));
-                let lo = lo.max((hi + 1).saturating_sub(BFT_PAGE_SIZE));
-                bft_indices.extend(lo..=hi);
-            }
-        }
+        let bft_indices = served_tfc_indices(
+            &pointers(&[&seq_blocks, &frontier_blocks]),
+            &pointers(&[&backfill_blocks, &pos_jump_blocks]),
+            (request.bft_want_height != u64::MAX).then_some(request.bft_want_height as usize),
+            internal.blocks.len(),
+        );
 
         for i in bft_indices {
             // a block older than the ones held in memory is read from the database
@@ -843,9 +875,12 @@ impl VizResponder {
             if !self.bft_candidate_heights.contains_key(&candidate_hash) {
                 self.bft_unresolved_heights.insert(candidate_hash);
             }
-            // extent membership already proves this block's PoW span is served;
-            // the height is for GUI positioning only (0 = not yet resolved)
-            let candidate_height = self.bft_candidate_heights.get(&candidate_hash).copied().unwrap_or(0);
+            // The GUI places a TFC at its candidate's height, and one sent without it
+            // would fly in from the top of the screen and sit there.
+            let Some(candidate_height) = self.bft_candidate_heights.get(&candidate_hash).copied() else {
+                self.bft_held_back.push(candidate_hash);
+                continue;
+            };
             let this_hash = b.blake3_hash();
             if request.want_to_inspect_block == BlockId::Bft(this_hash) {
                 response.what_block_it_is = BlockId::Bft(this_hash);
@@ -1026,5 +1061,86 @@ mod scene_tests {
             );
         }
         assert!(at_height(&scene, 3)[0].is_best_chain, "the branches meet at P3");
+    }
+
+    /// Draws fat pointers the way a node sees them: clustered near some era, with any share of
+    /// them naming TFCs the chain does not hold yet (startup restore, catch-up from peers), and
+    /// checks what `served_tfc_indices` sends against what the PoW blocks justify.
+    #[test]
+    fn fuzz_served_tfc_indices() {
+        use rand::{Rng, RngCore, SeedableRng};
+        let seed: u64 = std::env::var("CROSSLINK_FUZZ_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or_else(|| rand::thread_rng().next_u64());
+        eprintln!("CROSSLINK_FUZZ_SEED={seed}");
+        let mut rng = rand_chacha::ChaCha20Rng::seed_from_u64(seed);
+
+        fn draw_pointers(rng: &mut rand_chacha::ChaCha20Rng, chain_len: usize, full_len: usize) -> Vec<Option<usize>> {
+            let n = match rng.gen_range(0..4) { 0 => 0, 1 => rng.gen_range(1..8), _ => rng.gen_range(1..3000) };
+            let unknown_share = match rng.gen_range(0..4) { 0 => 0.0, 1 => 1.0, _ => rng.gen::<f64>() };
+            let center = rng.gen_range(0..full_len.max(1));
+            let spread = match rng.gen_range(0..3) { 0 => 1, 1 => rng.gen_range(1..64), _ => rng.gen_range(1..6000) };
+            (0..n).map(|_| {
+                let i = (center + rng.gen_range(0..spread)).saturating_sub(spread / 2).min(full_len.saturating_sub(1));
+                // A TFC past the held chain is never known; below it, it may still be unknown
+                // when the pointer names a TFC on a fork this node never decided.
+                (i < chain_len && !rng.gen_bool(unknown_share)).then_some(i)
+            }).collect()
+        }
+
+        let (mut restoring, mut fresh, mut cut, mut wanted) = (0, 0, 0, 0);
+        for case_i in 0..3000 {
+            let full_len = match rng.gen_range(0..3) { 0 => rng.gen_range(0..40), 1 => rng.gen_range(0..3000), _ => rng.gen_range(0..40_000) };
+            // Mid-restore, the held chain is a prefix of the one the PoW blocks point into.
+            let chain_len = if rng.gen_bool(0.4) { rng.gen_range(0..=full_len) } else { full_len };
+            let near_tip = draw_pointers(&mut rng, chain_len, full_len);
+            let jump = if rng.gen_bool(0.5) { Vec::new() } else { draw_pointers(&mut rng, chain_len, full_len) };
+            let want = match rng.gen_range(0..4) { 0 => Some(rng.gen_range(0..full_len + 10)), _ => None };
+            let served = served_tfc_indices(&near_tip, &jump, want, chain_len);
+            let ctx = format!("case {case_i}: chain_len {chain_len}, near_tip {} pointers, jump {}, want {want:?}", near_tip.len(), jump.len());
+
+            assert!(served.iter().all(|&i| i < chain_len), "{ctx}: an index past the chain");
+            assert!(served.len() <= 2 * BFT_PAGE_SIZE, "{ctx}: {} served", served.len());
+
+            let want = want.filter(|&w| w < chain_len);
+            let known = |p: &[Option<usize>]| p.iter().flatten().copied().collect::<Vec<_>>();
+            let (near_known, jump_known) = (known(&near_tip), known(&jump));
+
+            // Each extent's own span, widened by the margin and clipped to the chain.
+            let mut spans: Vec<(usize, usize)> = Vec::new();
+            if near_tip.is_empty() && chain_len > 0 {
+                fresh += 1;
+                let tail: Vec<usize> = (chain_len.saturating_sub(BFT_TIP_MARGIN)..chain_len).collect();
+                assert!(tail.iter().all(|i| served.contains(i)), "{ctx}: a fresh chain's newest TFCs not served");
+                spans.push((tail[0], chain_len - 1));
+            }
+            if !near_tip.is_empty() && near_known.is_empty() && jump_known.is_empty() && want.is_none() {
+                restoring += 1;
+                assert!(served.is_empty(), "{ctx}: served {} TFCs no served block points at", served.len());
+            }
+            let mut jump_all = jump_known.clone();
+            jump_all.extend(want);
+            for group in [&near_known, &jump_all] {
+                let (Some(&lo), Some(&hi)) = (group.iter().min(), group.iter().max()) else { continue };
+                let top = (hi + BFT_TIP_MARGIN).min(chain_len - 1);
+                if top + 1 - lo > BFT_PAGE_SIZE { cut += 1; }
+                for i in hi..=top {
+                    assert!(served.contains(&i), "{ctx}: {i} between the newest pointer {hi} and the margin not served");
+                }
+                for &p in group.iter() {
+                    if p + BFT_PAGE_SIZE > top {
+                        assert!(served.contains(&p), "{ctx}: pointed-at {p} within a page of {top} not served");
+                    }
+                }
+                spans.push((lo, top));
+            }
+            if let Some(w) = want {
+                wanted += 1;
+                assert!(served.contains(&w), "{ctx}: wanted {w} not served");
+            }
+            for &i in &served {
+                assert!(spans.iter().any(|&(lo, hi)| lo <= i && i <= hi), "{ctx}: {i} served outside every extent");
+            }
+        }
+        eprintln!("restoring {restoring}, fresh {fresh}, page-cut {cut}, wanted {wanted}");
+        assert!(restoring > 50 && fresh > 50 && cut > 50 && wanted > 50, "the campaign missed a case");
     }
 }

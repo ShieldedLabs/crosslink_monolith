@@ -386,10 +386,10 @@ pub fn lwd_integration_test(test_type: TestType) -> Result<()> {
 
     if test_type.needs_zebra_cached_state() {
         zebrad
-            .expect_stdout_line_matches(r"loaded Zebra state cache .*tip.*=.*Height\([0-9]{7}\)")?;
+            .expect_stdout_line_matches(r"loaded Zebra state cache.*chain_tip=.*Height\([0-9]{7}\)")?;
     } else {
         // Timeout the test if we're somehow accidentally using a cached state
-        zebrad.expect_stdout_line_matches("loaded Zebra state cache .*tip.*=.*None")?;
+        zebrad.expect_stdout_line_matches("loaded Zebra state cache.*chain_tip=.*None")?;
     }
 
     // Wait for the state to upgrade and the RPC port, if the upgrade is short.
@@ -433,7 +433,7 @@ pub fn lwd_integration_test(test_type: TestType) -> Result<()> {
         // Wait for zebrad to commit the genesis block to the state.
         // Use the syncer's state tip log message, as the specific commit log might not appear reliably.
         zebrad.expect_stdout_line_matches(
-            "starting sync, obtaining new tips state_tip=Some\\(Height\\(0\\)\\)",
+            "starting sync, obtaining new tips.*state_tip=Some\\(Height\\(0\\)\\)",
         )?;
     }
 

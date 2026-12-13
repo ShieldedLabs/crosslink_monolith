@@ -363,7 +363,7 @@ impl PumpThread {
         self.cancel.store(true, Ordering::Release);
         if let Some(join) = self.join.take() {
             if join.join().is_err() {
-                eprintln!("STP network thread panicked");
+                tracing::error!(name: "network.transport_thread_panicked", "STP network thread panicked");
             }
         }
     }

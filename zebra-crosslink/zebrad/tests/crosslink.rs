@@ -10,7 +10,7 @@ use zcash_primitives::bft::{BftHeight, BftHeight64, BlockHeight64, VoteNamespace
 use zcash_primitives::transaction::TxId;
 use zebra_chain::{
     block::{
-        merkle, Block, TFC, TFCAndFatPointerToIt, ChainHistoryBlockTxAuthCommitmentHash,
+        merkle, Block, TFC, TFCAndFatPointerToIt,
         FatPointerSignature, FatPointerToTFC, PROTOTYPE_PARAMETERS, PubKeyID,
         Hash as BlockHash, Header as BlockHeader, Height as BlockHeight,
     },
@@ -66,7 +66,7 @@ pub fn test_start() {
             }
         };
         if zebrad::crosslink::test_format::bytes_restart(&bytes) && zebrad::crosslink::test_format::test_life_dir().is_none() {
-            run_lives();
+            run_lives(&bytes);
         }
         let crosslink = crosslink_parameters_for_test(&bytes);
         // A life after a RESTART that carried a node config runs with it instead of the file's.
@@ -175,7 +175,7 @@ const BOOTSTRAP_HARNESS_PARAMETERS: zcash_primitives::bft::ZcashCrosslinkParamet
 /// a new process for each life, on one directory, until a life ends other than at a RESTART, whose
 /// exit code is the test's. With CROSSLINK_FUZZ_COVERAGE, each life writes its own edges and the
 /// test's are all of them; an aborting life writes them just before it aborts (TEST_BEFORE_ABORT).
-fn run_lives() -> ! {
+fn run_lives(bytes: &[u8]) -> ! {
     use zebrad::crosslink::test_format::{read_life_carry, TEST_LIFE_DIR_ENV};
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_nanos());
     let dir = std::env::temp_dir().join(format!("crosslink-lives-{}-{nanos}", std::process::id()));
@@ -200,6 +200,17 @@ fn run_lives() -> ! {
         }
         let carry = read_life_carry(&dir);
         if carry.restarts > restarts {
+            if carry.wipe_state {
+                std::fs::remove_dir_all(dir.join("state")).expect("the state deletes");
+            }
+            if carry.wal_to_state {
+                let node_config = carry.node_config.clone().unwrap_or_else(|| node_config_for_test(bytes));
+                let network = test_network(&crosslink_parameters_for_test(bytes), &node_config);
+                let state = zebra_state::Config { cache_dir: dir.join("state"), ephemeral: false, ..zebra_state::Config::default() };
+                let wal = dir.join("identity").join(zebra_state::new_network::tenderlink_wal::WAL_FILE_NAME);
+                let put = zebra_state::new_network::bft::put_wal_back_in_state(&state, &network, &wal);
+                println!("RESTART: put {put} WAL records back in the state, where a release before the WAL moved kept them");
+            }
             if let Some(height) = carry.lose_from {
                 lose_backed_up_blocks(&dir.join("state"), height);
             }
@@ -1032,6 +1043,36 @@ fn crosslink_template_commits_to_its_fat_pointer_from_featurenet_upgrade_2() {
     tf.push_instr_expect_pow_chain_length(9 + BONDED_SHIFT, 0);
     tf.push_instr_expect_node_alive(0);
 
+    test_bytes(tf.write_to_bytes());
+}
+
+/// The generator, validator, and mining template agree on a non-null pointer across Upgrade 5.
+#[test]
+fn crosslink_template_and_validator_use_bft_first_from_featurenet_upgrade_5() {
+    use zebra_chain::parameters::testnet::ConfiguredActivationHeights;
+
+    set_test_name(function_name!());
+    let activation = 7 + BONDED_SHIFT as u32;
+    let config = node_config_with_activation_heights(ConfiguredActivationHeights {
+        featurenet_upgrade_2: Some(FAT_POINTER_BINDING_UPGRADE),
+        featurenet_upgrade_5: Some(activation),
+        ..Default::default()
+    });
+    let network = test_network(&HARNESS_PARAMETERS, &config);
+    let mut tf = TF::new_with_node_config(&HARNESS_PARAMETERS, &config);
+    let (honest, _) = fat_pointer_binding_scene(&mut tf, network.clone());
+    assert_eq!(honest.coinbase_height(), Some(BlockHeight(activation)));
+    assert!(zebra_chain::block::uses_bft_info_commitment(
+        &network,
+        BlockHeight(activation),
+        &honest.header.fat_pointer_to_tfc,
+    ));
+
+    tf.push_instr_load_pow(&honest, 0);
+    tf.push_instr_expect_pow_tip(&honest.hash(), 0);
+    tf.push_instr_mine_from_template_into(1, 0);
+    tf.push_instr_expect_pow_tip_slot(1, 0);
+    tf.push_instr_expect_pow_chain_length(activation as usize + 2, 0);
     test_bytes(tf.write_to_bytes());
 }
 
@@ -2726,7 +2767,8 @@ impl BlockGen {
     /// (state service check::block_commitment_is_valid_for_chain_history): the Heartwood
     /// activation block carries the reserved all-zero commitment, Heartwood/Canopy carry the raw
     /// history MMR root, and NU5 onward carries the ZIP-244 hashBlockCommitments, which also
-    /// commits to the auth data of every transaction and, from FeaturenetUpgrade2, to the pointer.
+    /// commits to the auth data of every transaction and, from FeaturenetUpgrade2, to the pointer
+    /// (from FeaturenetUpgrade5, as BftFirst).
     fn commitment_bytes(
         network: &Network,
         height: BlockHeight,
@@ -2743,12 +2785,14 @@ impl BlockGen {
             }
             _ => {
                 let auth_data_root: merkle::AuthDataRoot = transactions.iter().collect();
-                ChainHistoryBlockTxAuthCommitmentHash::from_commitments(
+                zebra_chain::block::block_commitments_at(
+                    network,
+                    height,
                     &history_tree
                         .hash()
                         .expect("history tree is non-empty after the Heartwood activation block"),
                     &auth_data_root,
-                    &zebra_chain::block::fat_pointer_digest_at(network, height, fat_pointer),
+                    fat_pointer,
                 )
                 .bytes_in_serialized_order()
             }
@@ -4609,7 +4653,7 @@ fn chain_prefix_of_scene_2_loads(cutoff: zebra_state::BftCutoff, trusted: bool) 
     tf.push_instr_expect_pow_block_finality(&p5, Some(TFLBlockFinality::NotYetFinalized), 0);
 
     let trusted_before = if trusted { tf.instrs.len() } else { 0 };
-    *zebrad::crosslink::TEST_READ_OPTIONS.lock().unwrap() = zebrad::crosslink::test_format::ReadOptions { trusted_before, race: false };
+    *zebrad::crosslink::TEST_READ_OPTIONS.lock().unwrap() = zebrad::crosslink::test_format::ReadOptions { trusted_before, race: false, importing_prefix: true };
     test_bytes(tf.write_to_bytes());
 }
 
@@ -4637,16 +4681,31 @@ fn crosslink_chain_prefix_trusted_loads() {
     chain_prefix_of_scene_2_loads(zebra_state::BftCutoff::Cited, true);
 }
 
+/// How the exporting node holds a re-proposed decision, in [exported_reproposal_scene].
+#[derive(Clone, Copy, Default)]
+struct HeldReproposal {
+    /// Round 1's proposer is among the precommit signatures of the certificate.
+    proposer_signs_certificate: bool,
+    /// The exporter applies a slashfork schedule that covers the height, while the network signed
+    /// without it, as it did before BFT applied the schedule (#420).
+    signed_before_schedule: bool,
+    /// The row holds no proposal signatures, as a node holds a re-proposal it fetched from peers
+    /// that did not send the valid round they cover.
+    stored_without_signatures: bool,
+}
+
 /// A chain prefix carrying a decision of height 1 that was decided on a re-proposal: round 1's
 /// proposer re-proposed the value locked in round 0, so its chunk signatures cover valid round 0.
-/// The database does not store the valid round, so the exporter reads it back from the signatures,
-/// as `chain_prefix` in zebra-state's read service does: under each certificate signer as the
-/// proposer (`BftDecision::recover_valid_round`), then under each key staked at the parent's
-/// snapshot (`recover_valid_round_under`), which here are the node's and the synthetic
-/// finalizers'. It writes the decision as `export-chain` does (`push_decision`: LOAD_POS with
-/// those signatures and that valid round). `proposer_signs_certificate` picks whether round 1's proposer is among the
-/// precommit signatures of the certificate; the other signers are a two-thirds quorum either way.
-fn exported_reproposal_scene(proposer_signs_certificate: bool) -> TF {
+/// The database does not store the valid round, so the exporter readies the row as `chain_prefix`
+/// in zebra-state's read service does
+/// (`BftDecision::recover_for_export`, with the keys staked at the parent's snapshot, which here
+/// are the node's and the synthetic finalizers'), and writes it as `export-chain` does
+/// (`push_decision`: LOAD_POS with those signatures and that valid round). The other signers of
+/// the certificate are a two-thirds quorum whether the proposer signs it or not. The file is read
+/// as `import-chain` reads one.
+fn exported_reproposal_scene(held: HeldReproposal) -> TF {
+    use zebra_chain::parameters::SlashForkConfig;
+
     let mut tf = TF::new(&BFT_ROUNDS_PARAMETERS);
     // A synthetic finalizer proposes both rounds, so the test can sign as either.
     let scene = bft_rounds_scene(&mut tf, &[false, false]);
@@ -4667,31 +4726,46 @@ fn exported_reproposal_scene(proposer_signs_certificate: bool) -> TF {
     let mut signer_seeds: Vec<&[u8]> = std::iter::once(TEST_NODE_FINALIZER_SEED.as_bytes())
         .chain(other_seeds.iter().map(|seed| seed.as_bytes()))
         .collect();
-    if proposer_signs_certificate {
+    if held.proposer_signs_certificate {
         signer_seeds.push(proposer_seed.as_bytes());
     }
     // The node and the two other synthetic finalizers hold more than two-thirds of the stake: the
-    // node's is at least each synthetic finalizer's (`bft_rounds_scene`).
+    // node's is at least each synthetic finalizer's (`bft_rounds_scene`). The node configures no
+    // slashfork, so the network signs, and the importing node verifies, under the nil namespace.
     let fat_pointer = signed_fat_pointer(&block, 1, 1, &signer_seeds, &VoteNamespace::NIL);
     let proposer_key = zebrad::crosslink::test_format::test_finalizer_key(proposer_seed.as_bytes()).0;
-    let proposal_sigs = bft_proposal_sigs(&proposer_key, &block, 1, 0, &VoteNamespace::NIL);
+    let signed = bft_proposal_sigs(&proposer_key, &block, 1, 0, &VoteNamespace::NIL);
+    let proposal_sigs = if held.stored_without_signatures { Vec::new() } else { signed };
 
-    // What the exporter writes: the valid round it can recover, else -1 (and a warning).
-    let staked: Vec<zcash_primitives::bft::PubKeyID> = std::iter::once(TEST_NODE_FINALIZER_SEED.to_string())
+    // A slashfork from BFT height 1 on, terminating a finalizer no scene bonds: the namespace the
+    // exporter computes for height 1 under it is not the one the network signed under.
+    let schedule: Vec<SlashForkConfig> = if held.signed_before_schedule {
+        vec![SlashForkConfig {
+            pow_activation_height: BlockHeight64(0),
+            bft_certificate_height: BftHeight64(1),
+            terminated_finalizers: vec![PubKeyID([0x5a; 32])],
+        }]
+    } else {
+        Vec::new()
+    };
+    let staked: Vec<PubKeyID> = std::iter::once(TEST_NODE_FINALIZER_SEED.to_string())
         .chain(scene.finalizers.iter().map(|&k| synthetic_finalizer_seed(u64::from(k))))
         .map(|seed| zebrad::crosslink::test_format::test_finalizer_key(seed.as_bytes()).1)
         .collect();
     let mut decision = zebra_state::BftDecision { block, fat_pointer, proposal_sigs, valid_round: -1 };
-    if let Some(valid_round) = decision
-        .recover_valid_round(&[])
-        .or_else(|| decision.recover_valid_round_under(&[], staked.iter().copied()))
-    {
-        decision.valid_round = valid_round;
+    assert!(decision.recover_for_export(&schedule, || Some(staked)), "the exporter keeps every signature it is given");
+    if held.stored_without_signatures {
+        // Nothing to recover: the TFC travels on its certificate.
+        assert!(decision.proposal_sigs.is_empty());
+        assert_eq!(decision.valid_round, -1);
+    } else {
+        assert_eq!(decision.valid_round, 0, "the exporter recovers the valid round the proposer signed");
     }
     let zebra_state::BftDecision { block, fat_pointer, proposal_sigs, valid_round } = decision;
     let data = TFCAndFatPointerToItWrap(TFCAndFatPointerToIt { block, fat_ptr: fat_pointer });
     tf.push_instr_load_pos_signed(&data, &proposal_sigs, valid_round, 0);
     tf.push_instr_expect_pos_chain_length(2, 0);
+    zebrad::crosslink::TEST_READ_OPTIONS.lock().unwrap().importing_prefix = true;
     tf
 }
 
@@ -4700,7 +4774,8 @@ fn exported_reproposal_scene(proposer_signs_certificate: bool) -> TF {
 #[test]
 fn crosslink_chain_prefix_keeps_a_reproposal_its_proposer_certified() {
     set_test_name(function_name!());
-    test_bytes(exported_reproposal_scene(true).write_to_bytes());
+    let held = HeldReproposal { proposer_signs_certificate: true, ..Default::default() };
+    test_bytes(exported_reproposal_scene(held).write_to_bytes());
 }
 
 /// A re-proposed decision whose proposer did not sign the certificate survives export and import
@@ -4711,7 +4786,46 @@ fn crosslink_chain_prefix_keeps_a_reproposal_its_proposer_certified() {
 #[test]
 fn crosslink_chain_prefix_keeps_a_reproposal_its_proposer_did_not_certify() {
     set_test_name(function_name!());
-    test_bytes(exported_reproposal_scene(false).write_to_bytes());
+    test_bytes(exported_reproposal_scene(HeldReproposal::default()).write_to_bytes());
+}
+
+/// A re-proposed decision signed before BFT applied the slashfork schedule survives export and
+/// import with its signatures, though the exporter applies the schedule: it also tries the
+/// namespace without slashforks. When it tried only the scheduled one, it recovered no valid
+/// round from the featurenet's slashfork height on, wrote -1, and the import refused BFT 2,272
+/// and everything after it (#469, first case). `_control` is the same decision exported with no
+/// schedule, where the two namespaces are one.
+#[test]
+fn crosslink_chain_prefix_keeps_a_reproposal_signed_before_the_slashfork_schedule() {
+    set_test_name(function_name!());
+    // As at the featurenet's BFT 2,272, the proposer signed the certificate.
+    let held = HeldReproposal { proposer_signs_certificate: true, signed_before_schedule: true, ..Default::default() };
+    test_bytes(exported_reproposal_scene(held).write_to_bytes());
+}
+
+#[test]
+fn crosslink_chain_prefix_keeps_a_reproposal_signed_before_the_slashfork_schedule_control() {
+    set_test_name(function_name!());
+    let held = HeldReproposal { proposer_signs_certificate: true, ..Default::default() };
+    test_bytes(exported_reproposal_scene(held).write_to_bytes());
+}
+
+/// A re-proposed TFC the exporting node holds without its proposal signatures survives export
+/// and import: the exporter writes its certificate alone, and the import takes it on that quorum,
+/// with its round's proposer in the active roster holding stake. When the import required the
+/// proposer's signatures it refused it ("0 proposal signatures for a proposal of N chunks"), and
+/// everything after it (#469, second case). `_control` is the same TFC held with its signatures.
+#[test]
+fn crosslink_chain_prefix_imports_a_reproposal_stored_without_proposal_signatures() {
+    set_test_name(function_name!());
+    let held = HeldReproposal { stored_without_signatures: true, ..Default::default() };
+    test_bytes(exported_reproposal_scene(held).write_to_bytes());
+}
+
+#[test]
+fn crosslink_chain_prefix_imports_a_reproposal_stored_without_proposal_signatures_control() {
+    set_test_name(function_name!());
+    test_bytes(exported_reproposal_scene(HeldReproposal::default()).write_to_bytes());
 }
 
 // TODO:
@@ -5753,6 +5867,55 @@ fn push_scene_decision(tf: &mut TF, (_, block, fat_ptr, sigs): &SceneDecision, f
     tf.push_instr_load_pos_signed(&data, sigs, -1, flags);
 }
 
+/// #469: a node importing a chain prefix with its finalizer key signs nothing at the heights the
+/// file decides. The node proposes 1.0; the file decides height 1 as an import, a little after
+/// tenderlink starts. Read the way `import-chain` reads it, the file holds tenderlink's signing to
+/// its last TFC, so the node never proposes a value of its own that races the file's.
+#[test]
+fn crosslink_chain_prefix_import_signs_nothing_at_the_heights_it_loads() {
+    import_signing_floor_scene(function_name!(), true);
+}
+
+/// As crosslink_chain_prefix_import_signs_nothing_at_the_heights_it_loads, but the file is run
+/// without `import-chain`'s hold. The node proposes 1.0 before the file's TFC arrives, which shows
+/// the scene reaches the race the hold prevents.
+#[test]
+fn crosslink_chain_prefix_import_signs_nothing_at_the_heights_it_loads_control() {
+    import_signing_floor_scene(function_name!(), false);
+}
+
+fn import_signing_floor_scene(test_name: &'static str, held: bool) {
+    set_test_name(test_name);
+    let mut tf = TF::new(&BFT_ROUNDS_PARAMETERS);
+    let scene = bft_rounds_scene(&mut tf, &[true]);
+    let decided = bft_rounds_decisions(&scene, 20, 1);
+
+    // Tenderlink runs at height 1, where the node proposes round 0, before the file's TFC loads.
+    tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+    tf.push_instr_expect_bft_proposer(TF_BFT_THE_NODE, 1, 0, 0);
+    tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+    // Any proposal of the node's at 1.0: signing it goes through the WAL, as every vote does.
+    tf.push_instr_expect_bft_sent(2, 1, 0, None, if held { SHOULD_FAIL } else { 0 });
+
+    push_scene_decision(&mut tf, &decided[0], 0);
+    tf.push_instr_expect_pos_chain_length(2, 0);
+    tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+    tf.push_instr_expect_bft_step(2, 0, None, 0);
+    tf.push_instr_expect_node_alive(0);
+
+    let bytes = tf.write_to_bytes();
+    if held {
+        let dir = tempfile::Builder::new().prefix("crosslink-import-floor-").tempdir().unwrap();
+        let path = dir.path().join("prefix.zeccltf");
+        std::fs::write(&path, &bytes).unwrap();
+        let import = zebrad::crosslink::chain_prefix::ChainImport::read(path, false, None, false).expect("the scene reads as an import");
+        assert_eq!(import.last_tfc, Some(BftHeight(1)), "the file's last TFC");
+        zebrad::crosslink::chain_prefix::hold_signing_for(&import);
+    }
+    *zebrad::crosslink::TEST_READ_OPTIONS.lock().unwrap() = zebrad::crosslink::test_format::ReadOptions { trusted_before: 0, race: false, importing_prefix: true };
+    test_bytes(bytes);
+}
+
 /// #422: a tenderlink in the middle of a round takes the heights the node stores as decided. The
 /// node has the proposal for 1.0 and the three synthetic finalizers' prevotes, so it has
 /// precommitted it; then heights 1 to 3 arrive decided, as an import, height 1 with that value.
@@ -6048,6 +6211,100 @@ fn crosslink_bft_restarted_finalizer_with_a_wal_is_not_held_back() {
 #[test]
 fn crosslink_bft_restarted_finalizer_with_a_wal_is_not_held_back_control() {
     restarted_finalizer_scene(function_name!(), false);
+}
+
+/// A finalizer whose state is deleted and its seed kept, as an operator who resyncs leaves it,
+/// still holds its WAL, which lives in the seed's directory. It prevoted the proposal for 1.0; its state
+/// goes, the chain comes back as it first came, and 1.0 runs again with no proposal. It knows it
+/// prevoted, so it does not prevote again: a node that had lost the record would prevote nil
+/// after the propose timeout, a second prevote at 1.0, which the harness reports as an
+/// equivocation. When the WAL lived in the state, deleting it lost the record.
+#[test]
+fn crosslink_bft_finalizer_whose_state_is_deleted_keeps_its_wal() {
+    deleted_state_scene(function_name!(), true);
+}
+
+/// As crosslink_bft_finalizer_whose_state_is_deleted_keeps_its_wal, but the node saw no proposal
+/// before its state went, so it signed nothing: afterwards it prevotes nil at 1.0. Shows the scene
+/// reaches the prevote the test above must not see.
+#[test]
+fn crosslink_bft_finalizer_whose_state_is_deleted_keeps_its_wal_control() {
+    deleted_state_scene(function_name!(), false);
+}
+
+/// A finalizer upgrading from a release that kept its WAL in the state moves the records to the
+/// WAL file on its first start, and keeps to them. It prevoted the proposal for 1.0 under the old
+/// layout; after the upgrade, 1.0 runs on with no proposal, and it does not prevote again. Had the
+/// move lost the record, it would prevote nil after the propose timeout, which the harness
+/// reports as an equivocation.
+#[test]
+fn crosslink_bft_finalizer_upgrading_moves_its_wal_out_of_the_state() {
+    upgrading_finalizer_scene(function_name!(), true);
+}
+
+/// As crosslink_bft_finalizer_upgrading_moves_its_wal_out_of_the_state, but the node saw no
+/// proposal, so there was nothing to move: afterwards it prevotes nil at 1.0. Shows the scene
+/// reaches the prevote the test above must not see.
+#[test]
+fn crosslink_bft_finalizer_upgrading_moves_its_wal_out_of_the_state_control() {
+    upgrading_finalizer_scene(function_name!(), false);
+}
+
+fn upgrading_finalizer_scene(test_name: &'static str, prevoted: bool) {
+    set_test_name(test_name);
+    let mut tf = TF::new(&BFT_ROUNDS_PARAMETERS);
+    let scene = bft_rounds_scene(&mut tf, &[false]);
+    let proposer = u16::try_from(scene.proposer(1, 0)).expect("the node does not propose 1.0");
+    let value = bft_proposal_value(&bft_rounds_decisions(&scene, 20, 1)[0].1);
+    let id = bft_value_id(&value);
+
+    tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+    if prevoted {
+        tf.push_instr_bft_recv_proposal(proposer, 1, 0, -1, 0, &value, 0);
+        tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+        tf.push_instr_expect_bft_sent(0, 1, 0, Some(&id), 0);
+    }
+    tf.push_instr_restart_with_wal_in_state(false);
+    // Past 1.0's propose timeout, after which a node that holds no prevote there prevotes nil.
+    for _ in 0..40 {
+        tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+    }
+    tf.push_instr_expect_bft_sent(0, 1, 0, None, if prevoted { SHOULD_FAIL } else { 0 });
+    tf.push_instr_expect_node_alive(0);
+
+    test_bytes(tf.write_to_bytes());
+}
+
+fn deleted_state_scene(test_name: &'static str, prevoted: bool) {
+    set_test_name(test_name);
+    let mut tf = TF::new(&BFT_ROUNDS_PARAMETERS);
+    let scene_from = tf.instrs.len();
+    let scene = bft_rounds_scene(&mut tf, &[false]);
+    let scene_to = tf.instrs.len();
+    let proposer = u16::try_from(scene.proposer(1, 0)).expect("the node does not propose 1.0");
+    let value = bft_proposal_value(&bft_rounds_decisions(&scene, 20, 1)[0].1);
+    let id = bft_value_id(&value);
+
+    tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+    if prevoted {
+        tf.push_instr_bft_recv_proposal(proposer, 1, 0, -1, 0, &value, 0);
+        tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+        tf.push_instr_expect_bft_sent(0, 1, 0, Some(&id), 0);
+    }
+    tf.push_instr_restart_wiping_state(false);
+    // The chain comes back as it first came: the scene's own loads, run again.
+    for i in scene_from..scene_to {
+        let instr = tf.instrs[i];
+        tf.instrs.push(instr);
+    }
+    // Past 1.0's propose timeout, after which a node that holds no prevote there prevotes nil.
+    for _ in 0..40 {
+        tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+    }
+    tf.push_instr_expect_bft_sent(0, 1, 0, None, if prevoted { SHOULD_FAIL } else { 0 });
+    tf.push_instr_expect_node_alive(0);
+
+    test_bytes(tf.write_to_bytes());
 }
 
 /// The node decides heights 1 to 3, then restarts having lost the PoW blocks from height 3's

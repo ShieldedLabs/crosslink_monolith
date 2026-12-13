@@ -6178,6 +6178,7 @@ dependencies = [
  "windows-sys 0.61.2",
  "zcash_primitives",
  "zebra-debug-time",
+ "zebra-logging",
 ]
 
 [[package]]
@@ -8206,6 +8207,7 @@ dependencies = [
  "zebra-chain",
  "zebra-consensus",
  "zebra-debug-time",
+ "zebra-logging",
  "zebra-network",
  "zebra-node-services",
  "zebra-script",
@@ -8318,6 +8320,7 @@ dependencies = [
  "tracing",
  "tracing-error",
  "tracing-subscriber",
+ "zebra-logging",
 ]
 
 [[package]]
@@ -8333,11 +8336,13 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.20",
  "tokio",
+ "tracing",
  "tracing-error",
  "tracing-subscriber",
  "zcash_primitives",
  "zcash_protocol",
  "zebra-chain",
+ "zebra-logging",
  "zebra-node-services",
  "zebra-rpc",
 ]
@@ -8425,7 +8430,6 @@ dependencies = [
  "tonic-prost-build",
  "tower 0.4.13",
  "tracing",
- "tracing-appender",
  "tracing-error",
  "tracing-flame",
  "tracing-futures",
@@ -8445,6 +8449,7 @@ dependencies = [
  "zebra-chain",
  "zebra-consensus",
  "zebra-debug-time",
+ "zebra-logging",
  "zebra-network",
  "zebra-node-services",
  "zebra-rpc",

@@ -235,6 +235,6 @@ fn kat_bft_decisions_packet_one() {
     assert_eq!(hex::encode(block.blake3_hash().0), "292e0b2c18577fb55707adc89ae2d5f7aa0cdaf1c6f99361a0a7d7b05540e31e");
     assert_eq!(
         read_bft_decisions(&packet[1..]),
-        Some(vec![WireDecision { height: 10, block, fat_pointer, proposal_sigs: sigs.to_vec() }])
+        Some(vec![WireDecision { height: 10, block, fat_pointer, proposal_sigs: sigs.to_vec(), valid_round: -1 }])
     );
 }

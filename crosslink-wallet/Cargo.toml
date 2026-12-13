@@ -17,6 +17,8 @@ default-run = "crosslink-wallet"
 
 [dependencies]
 crosslink-visualizer-link = { path = "../crosslink-visualizer-link" }
+tracing = "0.1.41"
+zebra-logging = { path = "../zebra-crosslink/zebra-logging", version = "0.1.0" }
 secp256k1 = "0.29"
 bip39 = "2.2.0"
 
