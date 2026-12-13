@@ -1026,6 +1026,71 @@ fn crosslink_template_and_validator_use_bft_first_from_featurenet_upgrade_5() {
     test_bytes(tf.write_to_bytes());
 }
 
+/// A block one above its snapshot cites a TFC whose carried headers sit on another branch, so the
+/// citing block is `1 < sigma + 1` above what the TFC finalizes. The snapshot is on the block's own
+/// chain, so Last Final Snapshot passes, and only the depth rule that applies before
+/// FeaturenetUpgrade5 can refuse it. `upgrade_5` is where the scene schedules that upgrade.
+fn shallow_citation_scene(upgrade_5: u32) -> (TF, Arc<Block>, Arc<Block>) {
+    use zebra_chain::parameters::testnet::ConfiguredActivationHeights;
+
+    let config = node_config_with_activation_heights(ConfiguredActivationHeights {
+        featurenet_upgrade_2: Some(FAT_POINTER_BINDING_UPGRADE),
+        featurenet_upgrade_5: Some(upgrade_5),
+        ..Default::default()
+    });
+    let network = test_network(&HARNESS_PARAMETERS, &config);
+    let mut tf = TF::new_with_node_config(&HARNESS_PARAMETERS, &config);
+    let miner = Address::decode(&network, "t27eWDgjFYJGVXmzrXeVjnb5J3uXDM9xH9v").unwrap();
+    let mut gen = bonded_start(&mut tf, network);
+    let mut snapshot = gen.tip.clone();
+    for _ in 1..5 {
+        snapshot = gen.next_block(&miner);
+        tf.push_instr_load_pow(&snapshot, 0);
+    }
+
+    let mut fork_gen = gen.clone();
+    let fork_miner = diagram_fork_miner();
+    let headers: Vec<Arc<Block>> = (0..HARNESS_PARAMETERS.bc_confirmation_depth_sigma).map(|_| fork_gen.next_block(&fork_miner)).collect();
+    let (pos_h, fat_ptr) = (&mut 0, &mut FatPointerToTFC::null());
+    let bft0 = next_signed_pos_at_round(pos_h, fat_ptr, &headers, 0);
+    assert_eq!(bft0.0.block.snapshot_block_hash().0, snapshot.hash().0, "the TFC finalizes the main chain's block");
+    push_decided_pos(&mut tf, &bft0, 0);
+
+    gen.next_block(&miner);
+    let carrier = point_tip_at_bft(&mut gen, &bft0.0.fat_ptr);
+    (tf, snapshot, carrier)
+}
+
+/// From FeaturenetUpgrade5 a block may cite a TFC whose snapshot is fewer than sigma + 1 blocks
+/// below it.
+#[test]
+fn crosslink_shallow_citation_is_accepted_from_featurenet_upgrade_5() {
+    set_test_name(function_name!());
+    let (mut tf, _snapshot, carrier) = shallow_citation_scene(carrier_height());
+    assert_eq!(carrier.coinbase_height(), Some(BlockHeight(carrier_height())));
+    tf.push_instr_load_pow(&carrier, 0);
+    tf.push_instr_expect_pow_tip(&carrier.hash(), 0);
+    tf.push_instr_expect_pow_chain_length(carrier_height() as usize + 1, 0);
+    test_bytes(tf.write_to_bytes());
+}
+
+/// Before FeaturenetUpgrade5 the same block is refused for good.
+#[test]
+fn crosslink_shallow_citation_is_refused_before_featurenet_upgrade_5() {
+    set_test_name(function_name!());
+    let (mut tf, snapshot, carrier) = shallow_citation_scene(carrier_height() + 1);
+    tf.push_instr_load_pow(&carrier, SHOULD_FAIL);
+    tf.push_instr_expect_pow_tip(&snapshot.hash(), 0);
+    tf.push_instr_expect_pow_chain_length(carrier_height() as usize, 0);
+    test_bytes(tf.write_to_bytes());
+}
+
+/// The height of `shallow_citation_scene`'s citing block: bonded_start's last block is at
+/// `1 + BONDED_SHIFT`, four more follow it, and the citing block comes after those.
+fn carrier_height() -> u32 {
+    (1 + BONDED_SHIFT + 5) as u32
+}
+
 /// Rewrite the checked-in binaries in `crosslink-test-data` from the current block format.
 ///
 /// A tool rather than a test, so it is `#[ignore]`d and runs only when named. The checked-in files predate Ironwood v6: the PoS blocks no longer deserialize and
@@ -3929,8 +3994,8 @@ fn create_pos_and_ptr_to_finalize_pow_at_round(
 
     // The `snapshot` -- the block this TFC finalizes -- is the PARENT of the deepest
     // carried header: the sigma carried headers are the confirmations built on top of it, and
-    // the snapshot is not carried. The PoW-side fat-pointer check resolves its height from the
-    // chain to enforce `pow_height >= snapshot + sigma + 1`.
+    // the snapshot is not carried. Before FeaturenetUpgrade5 the PoW-side fat-pointer check
+    // resolves its height from the chain to enforce `pow_height >= snapshot + sigma + 1`.
     let block = TFC::new(
         &HARNESS_PARAMETERS,
         1,
@@ -4241,10 +4306,10 @@ fn diagram_fork_miner() -> Address {
 /// ```
 ///
 /// Each TFC finalizes the PARENT of its deepest header -- the carried headers are the
-/// sigma confirmations above it -- so bft2 over [P6,P7,P8] is what puts the marker on P5. A
-/// certificate may only be carried by a PoW block at `snapshot + sigma + 1` or above (bft0's
-/// earliest legal carrier is P7); the interleave cites each one in the first block built after
-/// it, which is exactly that minimum.
+/// sigma confirmations above it -- so bft2 over [P6,P7,P8] is what puts the marker on P5. Before
+/// FeaturenetUpgrade5 a certificate may only be carried by a PoW block at `snapshot + sigma + 1`
+/// or above (bft0's earliest legal carrier is P7); the interleave cites each one in the first
+/// block built after it, which is exactly that minimum.
 ///
 /// A TFC can only carry headers of PoW blocks that already exist, and a PoW block
 /// can only point at a TFC that already exists, so the two chains have to be
@@ -4459,8 +4524,8 @@ fn diagram_scene_3(bonded: bool, fork_flags: u32) -> (TF, Vec<Arc<Block>>, Vec<A
     pow.push(point_tip_at_bft(&mut gen, &bft2.0.fat_ptr));
     tf.push_instr_load_pow(pow.last().unwrap(), 0);
 
-    // C4..C6 carry no BFT pointer: bft0's snapshot is P3, and the sigma-confirmation rule in
-    // the fat-pointer check lets nothing below P3 + sigma + 1 = 7 carry that certificate.
+    // C4..C6 carry no BFT pointer: bft0's snapshot is P3, and the depth rule in the fat-pointer
+    // check lets nothing below P3 + sigma + 1 = 7 carry that certificate.
     // C7..C10 then cite bft0, whose headers sit on the branch this one conflicts with -- the
     // point of the scene.
     let mut fork: Vec<Arc<Block>> = Vec::new();

@@ -1230,13 +1230,10 @@ pub fn admit_fat_pointer(
     // no longer decides it. The field stays so the gate can be re-enabled by uncommenting below.
     let pos_payout = true;
     if let Some(snapshot_hash) = snapshot_hash {
-        // The sigma-confirmation rule. A certificate finalizing PoW height F may only be carried
+        // Before FeaturenetUpgrade5, a certificate finalizing PoW height F may only be carried
         // by a PoW block at F + sigma + 1 or above: the sigma carried headers F+1 ..= F+sigma,
-        // then the carrier. The carried headers are evidence nobody checks to be on this chain,
-        // so without this rule a block at F + 1 could carry a certificate whose "confirmations"
-        // are headers from another branch entirely, and the chain would call F final with one
-        // block of work above it. Whether F is an ancestor of the carrier is a separate question
-        // (the Last Final Snapshot rule); this check only bounds the depth.
+        // then the carrier. From FeaturenetUpgrade5 a block may carry a certificate of any
+        // depth, and the rules that read the snapshot never rely on that depth.
         //
         // PERMANENT once resolved, from immutable data: which PoW block a TFC finalizes is
         // fixed by its bytes, that block's height is fixed by its own coinbase, and so is the
@@ -1246,14 +1243,12 @@ pub fn admit_fat_pointer(
         let snapshot_height = read_state.known_block(snapshot_hash)?.height;
         let sigma = params.bc_confirmation_depth_sigma;
         let gap = (pow_block_height.0 as u64).saturating_sub(snapshot_height.0 as u64);
-        if gap < sigma + 1 {
+        if !read_state.network().is_nu_active(NetworkUpgrade::FeaturenetUpgrade5, pow_block_height.0.into()) && gap < sigma + 1 {
             return Some(CrosslinkVerdict::Reject);
         }
 
-        // The Last Final Snapshot rule: `snapshot(LF(H)) ⪯bc H` (FINALITY.md §3.4). The depth
-        // check above bounds only how far below the carrier the snapshot sits; this is what
-        // makes those sigma confirmations confirmations of THIS chain. Without it a block at
-        // F + sigma + 1 can carry a certificate finalizing a block on another branch, and the
+        // The Last Final Snapshot rule: `snapshot(LF(H)) ⪯bc H` (FINALITY.md §3.4). Without it
+        // a block could carry a certificate finalizing a block on another branch, and the
         // chain would call final a block it does not even contain.
         //
         // PERMANENT once answered: a block's ancestry is fixed by its own bytes, so a `false`
@@ -1270,8 +1265,8 @@ pub fn admit_fat_pointer(
         // // needs. A block pays only when it ADVANCES finality (its certificate is a different BFT
         // // block than its parent's -- compared by the cert's identity, the TFC hash, since
         // // two honest nodes can carry different signature sets for the same decision) and does so
-        // // PROMPTLY (`gap <= sigma + FINALITY_LIVENESS_ALLOWANCE`; the check above already put
-        // // `gap >= sigma + 1`, so the payable window is exactly those few heights).
+        // // PROMPTLY (`gap <= sigma + FINALITY_LIVENESS_ALLOWANCE`; before FeaturenetUpgrade5 the
+        // // check above puts `gap >= sigma + 1`, so the payable window is exactly those few heights).
         // //
         // // Both facts are objective functions of committed chain data, so every node reaches the
         // // same answer for the same block. See `FINALITY_LIVENESS_ALLOWANCE`.
@@ -1319,14 +1314,15 @@ pub fn admit_fat_pointer(
 /// best tip.
 ///
 /// Walks back from the tip to the highest TFC this PoW height may carry: one whose
-/// `do_not_include_until_bc_height` allows it, AND whose snapshot is deep enough to satisfy the
-/// sigma-confirmation rule admission enforces. The second condition belongs here as much as in
-/// admission: admission rejects a violation PERMANENTLY, so handing the miner a too-new
-/// certificate produces a block that can never be committed and is re-mined forever. Being one
-/// PoW block behind the proposer is enough to reach that state -- this node can hold a decided
-/// TFC whose snapshot sits sigma below a tip it has not seen yet.
+/// `do_not_include_until_bc_height` allows it, AND whose snapshot block is known here, AND, before
+/// FeaturenetUpgrade5, whose snapshot is deep enough to satisfy the depth rule admission
+/// enforces. The depth condition belongs here as much as in admission: admission rejects a
+/// violation PERMANENTLY, so handing the miner a too-new certificate produces a block that can
+/// never be committed and is re-mined forever. Being one PoW block behind the proposer is enough
+/// to reach that state -- this node can hold a decided TFC whose snapshot sits sigma below a tip
+/// it has not seen yet.
 ///
-/// Honest context selection (FINALITY.md §3.4) adds the third condition: the cited block's
+/// Honest context selection (FINALITY.md §3.4) adds the further condition: the cited block's
 /// snapshot has to lie on the chain the template extends, or Last Final Snapshot rejects the
 /// block built from it.
 ///
@@ -1341,6 +1337,8 @@ pub fn fat_pointer_for_template(
     proposed_pow_height: BlockHeight64,
 ) -> FatPointerToTFC {
     let sigma = params.bc_confirmation_depth_sigma;
+    let depth_required = !zcash_protocol::consensus::BlockHeight::try_from(proposed_pow_height)
+        .is_ok_and(|height| read_state.network().is_nu_active(NetworkUpgrade::FeaturenetUpgrade5, height));
     let parent_hash = read_state.best_tip().map(|(_, hash)| hash);
     // Admission checks certificates from FeaturenetUpgrade2 on. A pointer handed out for a block
     // that is not the tip is the next block's previous-block pointer, which was checked only if
@@ -1356,7 +1354,7 @@ pub fn fat_pointer_for_template(
         }
         let snapshot_hash = Hash(b.snapshot_block_hash().0);
         let Some(known) = read_state.known_block(snapshot_hash) else { continue; };
-        if known.height.0 as u64 + sigma + 1 > proposed_pow_height.0 {
+        if depth_required && known.height.0 as u64 + sigma + 1 > proposed_pow_height.0 {
             continue;
         }
         let on_the_template_chain = match parent_hash {

@@ -35,11 +35,9 @@ reference implementation uses where it differs; it appears nowhere else in the b
 
 **Finalizer commission.** The share of staking rewards paid to roster finalizers rather than to bonds. Defined in [Staking § Finalizer commission](./zips/draft-shieldedlabs-crosslink-staking.md#finalizer-commission). Code: `FINALIZER_COMMISSION_DIVISOR`.
 
-**Inclusion Depth rule.** A proof-of-work block may name a trailing finality certificate only if it lies at least $\sigma + 1$ blocks above that certificate's snapshot. Defined in [Trailing Finality § Validity of proof-of-work blocks](./zips/draft-shieldedlabs-crosslink-finality.md#validity-of-proof-of-work-blocks).
-
 **Last Final Snapshot rule.** The snapshot of the certificate a proof-of-work block's fat pointer names is an ancestor of that block. Defined in [Trailing Finality § Validity of proof-of-work blocks](./zips/draft-shieldedlabs-crosslink-finality.md#validity-of-proof-of-work-blocks).
 
-**Linearity rule.** Each trailing finality certificate's snapshot is its parent certificate's snapshot or a descendant of it. Defined in [Trailing Finality § Validity of trailing finality certificates](./zips/draft-shieldedlabs-crosslink-finality.md#validity-of-trailing-finality-certificates).
+**Linearity rule.** Each trailing finality certificate's snapshot is a descendant of its parent certificate's snapshot, never the same block, unless the parent is the genesis certificate. Defined in [Trailing Finality § Validity of trailing finality certificates](./zips/draft-shieldedlabs-crosslink-finality.md#validity-of-trailing-finality-certificates).
 
 **Local finality ($\mathsf{fin}$).** The block a node treats as final; it moves only forward, along the node's best chain. Defined in [Trailing Finality § Local finality](./zips/draft-shieldedlabs-crosslink-finality.md#local-finality). Code: `fin`.
 
@@ -63,7 +61,7 @@ reference implementation uses where it differs; it appears nowhere else in the b
 
 **STP.** Shielded Transport Protocol: the encrypted transport over which Crosslink nodes and finalizers talk. Defined in [Network Protocol § Transport](./zips/draft-shieldedlabs-crosslink-networking.md#transport). Code: `shielded_transport_pigeon`.
 
-**Tail Confirmation rule.** The headers a trailing finality certificate carries are the $\sigma$-block tail of a valid proof-of-work chain. Defined in [Trailing Finality § Validity of trailing finality certificates](./zips/draft-shieldedlabs-crosslink-finality.md#validity-of-trailing-finality-certificates).
+**Tail Confirmation rule.** The headers a trailing finality certificate carries are $\sigma$ consecutive proof-of-work headers, each with valid proof of work, the deepest naming as its parent a block the validator holds. Defined in [Trailing Finality § Validity of trailing finality certificates](./zips/draft-shieldedlabs-crosslink-finality.md#validity-of-trailing-finality-certificates).
 **Trailing finality certificate (TFC).** A block of the BFT chain. Decided by the finalizers, it finalizes one snapshot. Defined in [Trailing Finality § Trailing finality certificates](./zips/draft-shieldedlabs-crosslink-finality.md#trailing-finality-certificates). Code: `TFC`, `BftBlock`.
 
 **Vote namespace.** Bytes appended to each vote before signing, so that a vote cast under one set of slash forks does not count under another. Defined in [Bounded Tendermint § Votes](./zips/draft-shieldedlabs-crosslink-bounded-tendermint.md#votes). Code: `VoteNamespace`.
