@@ -107,6 +107,10 @@ TODO: Sources: `crosslink_book/src/crosslink-design-overview-20260914/09-sticky-
 
 TODO: Sources: `crosslink_book/src/FINALITY.md` §4.2; `zebra-crosslink/zebra-state/src/service/write.rs`.
 
+### Conflicting trailing finality certificates
+
+TODO: Sources: https://github.com/ShieldedLabs/crosslink_monolith/issues/537; `zebra-crosslink/zebra-state/src/new_network/bft.rs`, `zebra-crosslink/zebra-state/src/new_network.rs`.
+
 ## Finality
 
 ### BFT finality
