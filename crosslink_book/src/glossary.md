@@ -55,6 +55,8 @@ reference implementation uses where it differs; it appears nowhere else in the b
 
 **Staking action.** The part of a transaction that creates, unbonds, withdraws or retargets a bond, or turns lockbox balance into a bond. Defined in [Staking § Staking actions](./zips/draft-shieldedlabs-crosslink-staking.md#staking-actions). Code: `StakingAction`.
 
+**Staking action delay.** The blocks that must pass between a bond's creation and its unbond, and between its unbond and its withdrawal: one more than a staking day's length, so the later action falls on a later staking day. Defined in [Staking § Staking days](./zips/draft-shieldedlabs-crosslink-staking.md#staking-days). Code: `STAKING_ACTION_DELAY`.
+
 **Staking day.** The window at the start of each staking period in which bonds can be created, unbonded and withdrawn. Defined in [Staking § Staking days](./zips/draft-shieldedlabs-crosslink-staking.md#staking-days). Code: `STAKING_DAY_WINDOW`.
 
 **Staking period.** The fixed number of blocks from one staking day to the next. Defined in [Staking § Staking days](./zips/draft-shieldedlabs-crosslink-staking.md#staking-days). Code: `STAKING_PERIOD`.

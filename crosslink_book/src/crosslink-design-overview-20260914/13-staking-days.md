@@ -10,6 +10,6 @@ The slash window (section 16) is also measured in staking days.
 <summary><strong>Rationale</strong>: why staking days</summary>
 
 - Privacy: batching activity into one window every three days removes timing information that could link actions to users.
-- Security: unbond and withdraw must land on successive staking days.
+- Security: unbond and withdraw must land on different staking days.
 
 </details>
