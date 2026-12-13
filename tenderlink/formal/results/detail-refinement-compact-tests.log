@@ -1,0 +1,10 @@
+PASS pinned output and exact inverse text replacement; every other byte unchanged
+PASS all 65536 independent PV/PC maps and all 16 independent ENTER subsets round-trip
+PASS missing faulty vote, equivocation, nonnil ENTER, and out-of-round rejection
+PASS exact output, raw preservation, idempotent rerun
+PASS refused changed weight
+PASS refused changed generator
+PASS refused changed fullStep
+PASS refused changed proof
+PASS changed output overwrite refused
+All compact-generator tests passed; isolated fixtures removed

@@ -1,0 +1,52 @@
+INPUT b48ca2dde2657dd8be551e4536c8454d16ac0fab840e635b9aaa3d7ba38776f0  /var/tmp/d28-rust-arithmetic-20261129/tenderlink/formal/machine_arithmetic.py
+INPUT 95ef556bd8532a59cf4ab06b758c1c72df0baee8bcaf3945d198cbaef4a015dd  /var/tmp/d28-rust-arithmetic-20261129/tenderlink/formal/machine_arithmetic_test.py
+INPUT 667cb2e7c1e1b50e664e29031dfb32a01cfa707c26b581fba1557dc3403ff60d  /var/tmp/d28-rust-arithmetic-20261129/tenderlink/formal/machine_arithmetic_harness.rs
+INPUT a73b87085457dae68f07290aa5a52332b602e9f24fbfd6f1b11d6325009aacad  /var/tmp/d28-rust-arithmetic-20261129/tenderlink/formal/machine_arithmetic_guards.rs
+INPUT 6f4327316b86f5080aa06d1d97b037a99550f527995abb8b834f632145cc276c  /var/tmp/d28-rust-arithmetic-20261129/tenderlink/src/d28.rs
+INPUT 74ff512da6e706038f0edf568d6db76523612d4e50ea21e772f7fd68f1cd75e8  /var/tmp/d28-rust-arithmetic-20261129/tenderlink/src/d28/core.rs
+INPUT 8454022c053fb8a4bef1972a655ce487206ab891ec5c0a2a9a61a364125977f2  /var/tmp/d28-rust-arithmetic-20261129/tenderlink/src/d28/chain.rs
+INPUT ab315924a641a2bd8455fd542c52c8fc4cc2567db11b47848bbe678526d05bae  /var/tmp/d28-rust-arithmetic-20261129/librustzcash/zcash_primitives/src/bft.rs
+INPUT ec35de15cd55c5d2a1730f78a48c6f94a67de94b07802cdfaa6583baa7945024  /var/tmp/d28-rust-arithmetic-20261129/tenderlink/formal/MACHINE_ARITHMETIC.md
+INPUT a203f4ce5e694853d682196c0f813f4657acd203096d63508a371854f38c8b5a  /var/tmp/d28-rust-arithmetic-20261129/tenderlink/formal/results/machine-arithmetic-generated.rs
+INPUT e2ecc235a7754083c4bcbd2e5809a4e9dc346b9b67333d18ae96bb2601730ccd  /var/tmp/d28-rust-arithmetic-20261129/tenderlink/formal/results/machine-arithmetic-extraction.json
+INPUT 1d58c9cadb16c3eaa2dd40d51ff1bda3298f3a7a2b69ea99ab9e4e257004ec60  /var/tmp/d28-rust-arithmetic-20261129/tenderlink/formal/results/machine-arithmetic-proofs.log
+INPUT b824b092fafd52c2efcfb17a3b6d0809d326e6a14ecf77f5ad346b0702374d46  /var/tmp/d28-rust-arithmetic-20261129/tenderlink/formal/results/machine-arithmetic-tool-provenance.json
+COMMIT /var/tmp/d28-rust-arithmetic-20261129 9296135dc7b0a305eec5c75516a532819013b8aa
+INPUT ee77a0277797040931524875ed4d35847c03515891ed082041429217031640a4  /var/tmp/d28-retention-20261129/tenderlink/formal/retention_unbounded_pool.lean
+INPUT f6ab91d5fe0057b63145dbb64d257c3733a1be3dcb5793fadcf2c4a063c8a111  /var/tmp/d28-retention-20261129/tenderlink/formal/retention_unbounded_callbacks.lean
+INPUT c1c602f15bd3ccae77ce9eaa30ab92a2eb70d00381eebb1f1730101c17084f06  /var/tmp/d28-retention-20261129/tenderlink/formal/RETENTION.md
+INPUT 9f1cb4f9ed2d29cd433c677c246139d337783d1cdc9e8991d5917d1eb43a3065  /var/tmp/d28-retention-20261129/tenderlink/formal/results/retention-unbounded-pool.log
+INPUT 3d553585187272250fce74f6c4dd3e7c7d417917467dbad7ac55163d995d84aa  /var/tmp/d28-retention-20261129/tenderlink/formal/results/retention-unbounded-callbacks.log
+COMMIT /var/tmp/d28-retention-20261129 18b7e86d3e1d8b2174ac393018485d51864042be
+COMMAND /usr/bin/python3 /var/tmp/d28-proof-review-20261129/.boundary-review-work/tenderlink/formal/machine_arithmetic_test.py
+test_generated_methods_are_exact_source (__main__.ExtractionIntegrity.test_generated_methods_are_exact_source) ... ok
+test_manifest_pins_generated_and_all_sources (__main__.ExtractionIntegrity.test_manifest_pins_generated_and_all_sources) ... ok
+test_missing_and_duplicate_markers_rejected (__main__.ExtractionIntegrity.test_missing_and_duplicate_markers_rejected) ... ok
+test_nested_brace_block (__main__.ExtractionIntegrity.test_nested_brace_block) ... ok
+
+----------------------------------------------------------------------
+Ran 4 tests in 0.012s
+
+OK
+COMMAND /usr/bin/python3 /var/tmp/d28-proof-review-20261129/.boundary-review-work/tenderlink/formal/machine_arithmetic.py
+Extracted /var/tmp/d28-proof-review-20261129/.boundary-review-work/tenderlink/formal/results/machine-arithmetic-generated.rs
+EXACT_REGEN_PASS machine-arithmetic-generated.rs a203f4ce5e694853d682196c0f813f4657acd203096d63508a371854f38c8b5a
+EXACT_REGEN_PASS machine-arithmetic-extraction.json e2ecc235a7754083c4bcbd2e5809a4e9dc346b9b67333d18ae96bb2601730ccd
+INDEPENDENT_EXACT_SLICE_PASS tenderlink/src/d28.rs:60-68
+INDEPENDENT_EXACT_SLICE_PASS tenderlink/src/d28.rs:116-144
+INDEPENDENT_EXACT_SLICE_PASS tenderlink/src/d28.rs:195-201
+INDEPENDENT_EXACT_SLICE_PASS tenderlink/src/d28.rs:202-204
+INDEPENDENT_EXACT_SLICE_PASS tenderlink/src/d28.rs:223-225
+INDEPENDENT_EXACT_SLICE_PASS tenderlink/src/d28.rs:226-228
+INDEPENDENT_EXACT_SLICE_PASS tenderlink/src/d28.rs:421-427
+INDEPENDENT_EXACT_SLICE_PASS tenderlink/src/d28.rs:429-432
+INDEPENDENT_EXACT_SLICE_PASS tenderlink/src/d28.rs:433-456
+INDEPENDENT_EXACT_SLICE_PASS tenderlink/src/d28.rs:458-461
+INDEPENDENT_EXACT_SLICE_PASS tenderlink/src/d28/core.rs:9-48
+INDEPENDENT_EXACT_SLICE_PASS tenderlink/src/d28/core.rs:644-662
+INDEPENDENT_EXACT_SLICE_PASS tenderlink/src/d28/core.rs:672-716
+INDEPENDENT_EXACT_SLICE_PASS tenderlink/src/d28/chain.rs:15-15
+INDEPENDENT_EXACT_SLICE_PASS tenderlink/src/d28/chain.rs:17-35
+INDEPENDENT_EXACT_SLICE_PASS librustzcash/zcash_primitives/src/bft.rs:1372-1384
+INDEPENDENT_EXACT_SLICE_PASS librustzcash/zcash_primitives/src/bft.rs:1386-1402
+PREPARE_AND_EXTRACTION_PASS

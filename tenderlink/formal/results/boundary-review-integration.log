@@ -1,0 +1,9 @@
+'BoundaryReview.Callback.all_future_exported_watermarks' depends on axioms: [propext, Classical.choice, Quot.sound]
+'BoundaryReview.Callback.all_future_matches_same_birth' depends on axioms: [propext, Classical.choice, Quot.sound]
+'BoundaryReview.Callback.heightRollback_reachable' depends on axioms: [propext]
+'BoundaryReview.Callback.heightRollback_accepts_original' depends on axioms: [propext]
+'BoundaryReview.Callback.aliases_reachable' depends on axioms: [propext]
+'BoundaryReview.Callback.aliases_accept_original' depends on axioms: [propext]
+'BoundaryReview.Pool.fullWithIntent_coherent' depends on axioms: [propext]
+'BoundaryReview.Pool.fullWithIntent_no_spare' depends on axioms: [propext, Quot.sound]
+BOUNDARY_REVIEW_INTEGRATION_PASS

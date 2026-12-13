@@ -1,0 +1,53 @@
+{
+  "start_utc": "2026-11-29T18:31:08Z",
+  "end_utc": "2026-11-29T18:34:49Z",
+  "result": "PASS",
+  "exit": 0,
+  "reported_ms": 207105,
+  "admission": [
+    "flock",
+    "-s",
+    "-w120",
+    "/home/sam/.cache/serenum_release/memory-perf.lock"
+  ],
+  "budget": [
+    "timeout",
+    "-k10s",
+    "590s"
+  ],
+  "command": [
+    "tenderlink/formal/node_modules/.bin/quint",
+    "verify",
+    "tenderlink/formal/retention_combined_monitor.qnt",
+    "--main",
+    "retention_combined_monitor_small",
+    "--init",
+    "monitorInit",
+    "--step",
+    "monitorStutter",
+    "--invariant",
+    "projectionAtom",
+    "--max-steps",
+    "0",
+    "--server-endpoint",
+    "localhost:8942",
+    "--verbosity",
+    "2"
+  ],
+  "environment": {
+    "JAVA_HOME": "/usr/lib/jvm/java-25-openjdk",
+    "TMPDIR": "/var/tmp",
+    "JVM_ARGS": "-Xmx3g -XX:ActiveProcessorCount=2",
+    "JAVA_TOOL_OPTIONS": "-XX:ActiveProcessorCount=2"
+  },
+  "sha256": {
+    "tenderlink/formal/retention.qnt": "ee3a5f1340e8833a28662fc1596150cef2f2c892411554fe1a8add4d9106018c",
+    "tenderlink/formal/retention_combined_monitor.qnt": "71a80734b60d1aa7626b89cbc85cdea1c5f370d7c660ded2ef52be668f282151",
+    "tenderlink/formal/retention_combined_small.qnt": "9105ebbf03a562c35674027db0e74faff5a4aa909a5d9ef152295f6c555a2eee",
+    "tenderlink/formal/node_modules/.bin/quint": "4e8e20625162401e2934d8c7e8789a53c057fb578a8f0f47d2883a5e44b4d009",
+    "/home/sam/.quint/apalache-dist-0.62.4/apalache/bin/apalache-mc": "f8d4643705369d0642d9345a479e7cc8b7929710dc966e7f9a374bf03e526fe4",
+    "/home/sam/.quint/apalache-dist-0.62.4/apalache/lib/apalache.jar": "e5223915507b65cc5f1638bd037ede60f8a4fc1644aff46355779f9b05df9262"
+  },
+  "server_exit": 143,
+  "owned_rss": "Not sampled for this first run; subsequent runner records owned-group RSS"
+}

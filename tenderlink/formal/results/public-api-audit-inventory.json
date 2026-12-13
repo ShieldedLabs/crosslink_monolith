@@ -1,0 +1,2781 @@
+{
+  "scope": "static inventory and textual drift assertions, NOT a control-flow proof",
+  "public_method_count": 24,
+  "checks": "PASS",
+  "source_sha256": {
+    "tenderlink/src/d28.rs": "6f4327316b86f5080aa06d1d97b037a99550f527995abb8b834f632145cc276c",
+    "tenderlink/src/d28/core.rs": "74ff512da6e706038f0edf568d6db76523612d4e50ea21e772f7fd68f1cd75e8",
+    "tenderlink/src/d28/recovery.rs": "fa8eb4bc75c29cb4ba088e36f73b707591013b266d3bec3e826d4e3cd2b8159e",
+    "tenderlink/src/d28/gossip.rs": "b33a46e3ea92fb38b81b27713a1b73b8d0b76631814e6e19f8e07ee842e29f8a",
+    "tenderlink/src/d28/runtime.rs": "c71920ee580776ec3ae38cb69b75e1e65147eceb8d2ed1ba5bbdfd2900ca14f9",
+    "tenderlink/src/d28/durable.rs": "ddb69c8fc64914668d4fa89dcf9ee1cbcf5b62911ec93bf2e89b8e8ed8d70aa3",
+    "tenderlink/src/d28/atomic.rs": "9c356bcd58b82d623d05b58b462823dfe037b601268b851917d057189570b7b2",
+    "tenderlink/src/d28/chain.rs": "8454022c053fb8a4bef1972a655ce487206ab891ec5c0a2a9a61a364125977f2",
+    "tenderlink/src/d28/runtime/payload.rs": "cdecf26ffdb28f2199b5ad0d88fe3cc273c340450d5826c7f1171fe5afa77dc9"
+  },
+  "reviewed_callers": {
+    "start": [
+      "drive",
+      "elapse_coalesced_inner",
+      "elapse_inner",
+      "init_inner",
+      "jump",
+      "receive_inner"
+    ],
+    "vote": [
+      "drive"
+    ],
+    "materialize": [
+      "drive",
+      "recover_inner",
+      "start",
+      "vote"
+    ],
+    "complete_proposal": [
+      "recover_inner",
+      "supply_inner"
+    ],
+    "drive": [
+      "elapse_coalesced_inner",
+      "elapse_inner",
+      "init_inner",
+      "receive_inner",
+      "recover_inner",
+      "supply_inner",
+      "validity_inner"
+    ]
+  },
+  "methods": {
+    "boot": {
+      "file": "tenderlink/src/d28.rs",
+      "line": 906,
+      "end_line": 912,
+      "visibility": "pub",
+      "sha256": "66c5fdff15aa3ece554e8924abc9ed84e2a88adb78c402844ac1c2a44a69606f",
+      "calls": []
+    },
+    "attach": {
+      "file": "tenderlink/src/d28.rs",
+      "line": 913,
+      "end_line": 938,
+      "visibility": "private",
+      "sha256": "3a94e49e8ab4615dd01369104450bed077fe7864e75f6708f0b4f2dc839edb7e",
+      "calls": []
+    },
+    "emission": {
+      "file": "tenderlink/src/d28.rs",
+      "line": 939,
+      "end_line": 941,
+      "visibility": "pub",
+      "sha256": "9c7bc87873e785fd08baecc55171638c259783b82d275db102ea13ff3789b260",
+      "calls": []
+    },
+    "set_emission": {
+      "file": "tenderlink/src/d28.rs",
+      "line": 942,
+      "end_line": 944,
+      "visibility": "pub",
+      "sha256": "d90f8165195f5555ef03c448a6c39707eb58c6017ae234cd76986bcda6f193f3",
+      "calls": []
+    },
+    "storage": {
+      "file": "tenderlink/src/d28.rs",
+      "line": 945,
+      "end_line": 947,
+      "visibility": "pub",
+      "sha256": "c2075d78a1824506aaeac054b8d51ec4b77037ffff9fa330c9130551df8aec2a",
+      "calls": []
+    },
+    "into_storage": {
+      "file": "tenderlink/src/d28.rs",
+      "line": 951,
+      "end_line": 953,
+      "visibility": "pub",
+      "sha256": "55eb7eff7eea088c2ffe362644c02721e6cf5da00db7d070644b30ede54020d0",
+      "calls": []
+    },
+    "view": {
+      "file": "tenderlink/src/d28.rs",
+      "line": 954,
+      "end_line": 956,
+      "visibility": "pub",
+      "sha256": "8ed4d5af21aa4936e8661d855116d1d3c5445754abcef30865e730e888a6ffa4",
+      "calls": []
+    },
+    "prevotes": {
+      "file": "tenderlink/src/d28.rs",
+      "line": 957,
+      "end_line": 959,
+      "visibility": "pub",
+      "sha256": "558a5a1df09be6d23de50768c3016db212a0a9dafd2816ee67f2d927a40c71fd",
+      "calls": []
+    },
+    "precommits": {
+      "file": "tenderlink/src/d28.rs",
+      "line": 960,
+      "end_line": 962,
+      "visibility": "pub",
+      "sha256": "f6ad5c6215c6a82a4a8125a603134bc58c67f7d157408340e1e72915b58b410e",
+      "calls": []
+    },
+    "is_active": {
+      "file": "tenderlink/src/d28.rs",
+      "line": 963,
+      "end_line": 965,
+      "visibility": "pub",
+      "sha256": "4ce1e35ce2d701f72db7e67617c4ab2ca37a97435219fdc5fda9896085134790",
+      "calls": []
+    },
+    "local_index": {
+      "file": "tenderlink/src/d28.rs",
+      "line": 966,
+      "end_line": 968,
+      "visibility": "pub",
+      "sha256": "66f540183fb9c43cdc319590286f178bf0553317646c6249428e9bc1b5111ffc",
+      "calls": []
+    },
+    "c": {
+      "file": "tenderlink/src/d28.rs",
+      "line": 969,
+      "end_line": 971,
+      "visibility": "private",
+      "sha256": "27fc8daf560707078b5690a97294ffe35586076817e4ba5970bf5fc67e49368f",
+      "calls": []
+    },
+    "d": {
+      "file": "tenderlink/src/d28.rs",
+      "line": 972,
+      "end_line": 974,
+      "visibility": "private",
+      "sha256": "f46910f8923c0dbe0fb0c949357204c6a8a0978f308070b7bccf913097907d8f",
+      "calls": []
+    },
+    "check": {
+      "file": "tenderlink/src/d28.rs",
+      "line": 975,
+      "end_line": 983,
+      "visibility": "private",
+      "sha256": "bf5754919645b2f69c857aa3188c250985476f78e0ee6a12bce24bba433ed8a1",
+      "calls": []
+    },
+    "checkpoint": {
+      "file": "tenderlink/src/d28.rs",
+      "line": 986,
+      "end_line": 992,
+      "visibility": "pub",
+      "sha256": "9cbe6344297dade89fb9cc8e91d117a92f3f00058dc986d100d474bc3599f94f",
+      "calls": [
+        {
+          "callee": "finish",
+          "line": 991
+        }
+      ]
+    },
+    "publication_checkpoint": {
+      "file": "tenderlink/src/d28.rs",
+      "line": 995,
+      "end_line": 1001,
+      "visibility": "pub",
+      "sha256": "dd4bef380a1bfaa695380f5561a0e4c575613796caec06b65642a8ca1c1eb58f",
+      "calls": [
+        {
+          "callee": "finish",
+          "line": 1000
+        }
+      ]
+    },
+    "commit": {
+      "file": "tenderlink/src/d28.rs",
+      "line": 1002,
+      "end_line": 1004,
+      "visibility": "private",
+      "sha256": "179d940c76f95c6a48f94461526f7ce2b90ac168af6e0a9f63c5c2125b5fd6f0",
+      "calls": []
+    },
+    "commit_progress": {
+      "file": "tenderlink/src/d28.rs",
+      "line": 1005,
+      "end_line": 1007,
+      "visibility": "private",
+      "sha256": "352fbbec27ff03a642ba2d3e88cd1055025cebdb8e54b547b085fbfcd0494cc0",
+      "calls": []
+    },
+    "finish": {
+      "file": "tenderlink/src/d28.rs",
+      "line": 1008,
+      "end_line": 1013,
+      "visibility": "private",
+      "sha256": "4a929894057d28ca87343e518becfecd076b059cc2b0b44842df79347a7c240b",
+      "calls": []
+    },
+    "init": {
+      "file": "tenderlink/src/d28.rs",
+      "line": 1014,
+      "end_line": 1023,
+      "visibility": "pub",
+      "sha256": "8f200d38f4e623655f2e480fb6f5d844222cd77fb64e16ec8cdad5201c08303f",
+      "calls": [
+        {
+          "callee": "init_inner",
+          "line": 1021
+        },
+        {
+          "callee": "finish",
+          "line": 1022
+        }
+      ]
+    },
+    "init_inner": {
+      "file": "tenderlink/src/d28.rs",
+      "line": 1024,
+      "end_line": 1100,
+      "visibility": "private",
+      "sha256": "b1404bb7195c3ffeca44ff045d06c3d7c0b44ca77eb5e7cbd66889721967b989",
+      "calls": [
+        {
+          "callee": "commit",
+          "line": 1067
+        },
+        {
+          "callee": "c",
+          "line": 1075
+        },
+        {
+          "callee": "clear_volatile",
+          "line": 1086
+        },
+        {
+          "callee": "clear_rx",
+          "line": 1087
+        },
+        {
+          "callee": "start",
+          "line": 1094
+        },
+        {
+          "callee": "drive",
+          "line": 1096
+        },
+        {
+          "callee": "checkpoint",
+          "line": 1098
+        }
+      ]
+    },
+    "clear_volatile": {
+      "file": "tenderlink/src/d28.rs",
+      "line": 1101,
+      "end_line": 1107,
+      "visibility": "private",
+      "sha256": "ee464d484626697855dfd3125a3114bedb2a803b314756d12da4302a394e6507",
+      "calls": []
+    },
+    "proposal": {
+      "file": "tenderlink/src/d28.rs",
+      "line": 1108,
+      "end_line": 1113,
+      "visibility": "private",
+      "sha256": "915166ec1e03acc10548c5541b8e8387167661dd9eaab950037141c33befb004",
+      "calls": []
+    },
+    "group": {
+      "file": "tenderlink/src/d28.rs",
+      "line": 1114,
+      "end_line": 1123,
+      "visibility": "private",
+      "sha256": "21ebbdf182dfe030271f374bc398525e6d48c234c43d14f1ea5cac7c41ecaa1e",
+      "calls": []
+    },
+    "slot_free": {
+      "file": "tenderlink/src/d28.rs",
+      "line": 1124,
+      "end_line": 1126,
+      "visibility": "private",
+      "sha256": "cdfc1792b7610b616457887ac61f97563f25e48e21d039ee6c7b3d61eb30763e",
+      "calls": [
+        {
+          "callee": "slot_used",
+          "line": 1125
+        }
+      ]
+    },
+    "slot_used": {
+      "file": "tenderlink/src/d28.rs",
+      "line": 1127,
+      "end_line": 1133,
+      "visibility": "private",
+      "sha256": "47331676c4ef761141bca1867ace4b7d0945b994b4cc9f5ca3d1046f31f8dd8d",
+      "calls": [
+        {
+          "callee": "d",
+          "line": 1128
+        }
+      ]
+    },
+    "region_free": {
+      "file": "tenderlink/src/d28.rs",
+      "line": 1134,
+      "end_line": 1143,
+      "visibility": "private",
+      "sha256": "44416e38e15bc01aa43511351a704b0ac35af36b9145ca5132ecd0a83fc87968",
+      "calls": [
+        {
+          "callee": "d",
+          "line": 1135
+        }
+      ]
+    },
+    "current": {
+      "file": "tenderlink/src/d28.rs",
+      "line": 1144,
+      "end_line": 1147,
+      "visibility": "private",
+      "sha256": "291f9fbd04b385b008636bce0caa223240907400c289525cbf72518166832da6",
+      "calls": [
+        {
+          "callee": "d",
+          "line": 1145
+        }
+      ]
+    },
+    "own_current": {
+      "file": "tenderlink/src/d28.rs",
+      "line": 1148,
+      "end_line": 1150,
+      "visibility": "private",
+      "sha256": "5d4f61c7f8460d2bd13294ea95976c06398723e725c15f3e07d69ec51572fe64",
+      "calls": [
+        {
+          "callee": "current",
+          "line": 1149
+        }
+      ]
+    },
+    "row_weight": {
+      "file": "tenderlink/src/d28.rs",
+      "line": 1151,
+      "end_line": 1162,
+      "visibility": "private",
+      "sha256": "02cc770cef68e2f4cefe955fc03abfdc0d8a1c4c702c2ef4506ec732d11453c6",
+      "calls": [
+        {
+          "callee": "c",
+          "line": 1160
+        }
+      ]
+    },
+    "insert_own": {
+      "file": "tenderlink/src/d28.rs",
+      "line": 1163,
+      "end_line": 1172,
+      "visibility": "private",
+      "sha256": "40b7916a43462f9956e651da8b3592ae6f58e452fc82fc23a2406b6f4980ea83",
+      "calls": []
+    },
+    "materialize": {
+      "file": "tenderlink/src/d28.rs",
+      "line": 1173,
+      "end_line": 1203,
+      "visibility": "private",
+      "sha256": "e30e78d2acc8113a9cf68f7ad78d021c6b274209c6b7dfbedb672c5159d10092",
+      "calls": [
+        {
+          "callee": "publication_checkpoint",
+          "line": 1176
+        },
+        {
+          "callee": "d",
+          "line": 1178
+        },
+        {
+          "callee": "d",
+          "line": 1181
+        },
+        {
+          "callee": "d",
+          "line": 1182
+        },
+        {
+          "callee": "own_current",
+          "line": 1189
+        },
+        {
+          "callee": "checkpoint",
+          "line": 1195
+        },
+        {
+          "callee": "c",
+          "line": 1196
+        },
+        {
+          "callee": "insert_own",
+          "line": 1201
+        }
+      ]
+    },
+    "vote": {
+      "file": "tenderlink/src/d28.rs",
+      "line": 1204,
+      "end_line": 1243,
+      "visibility": "private",
+      "sha256": "cb2798b925632aa29ae015ee87e0eff41f926b50d5b020ec15ec73adf7c6bc5b",
+      "calls": [
+        {
+          "callee": "d",
+          "line": 1205
+        },
+        {
+          "callee": "d",
+          "line": 1205
+        },
+        {
+          "callee": "d",
+          "line": 1209
+        },
+        {
+          "callee": "commit",
+          "line": 1215
+        },
+        {
+          "callee": "d",
+          "line": 1218
+        },
+        {
+          "callee": "d",
+          "line": 1224
+        },
+        {
+          "callee": "commit",
+          "line": 1232
+        },
+        {
+          "callee": "materialize",
+          "line": 1233
+        },
+        {
+          "callee": "d",
+          "line": 1234
+        },
+        {
+          "callee": "commit",
+          "line": 1240
+        },
+        {
+          "callee": "emit_vote",
+          "line": 1241
+        }
+      ]
+    },
+    "emit_vote": {
+      "file": "tenderlink/src/d28.rs",
+      "line": 1245,
+      "end_line": 1263,
+      "visibility": "private",
+      "sha256": "0c0b48a34819d62d4f91d3cc95e8f4f51968494c83bc55c3e6e7d3f0770754a2",
+      "calls": [
+        {
+          "callee": "publication_checkpoint",
+          "line": 1246
+        },
+        {
+          "callee": "own_current",
+          "line": 1248
+        },
+        {
+          "callee": "emit_vote_complete",
+          "line": 1262
+        }
+      ]
+    },
+    "emit_replay": {
+      "file": "tenderlink/src/d28.rs",
+      "line": 1266,
+      "end_line": 1272,
+      "visibility": "private",
+      "sha256": "2c11a66639eb3daa19b539bb5a2decca1130908dc3c914f71b8bc71eb9a5fa74",
+      "calls": [
+        {
+          "callee": "emit_vote",
+          "line": 1268
+        },
+        {
+          "callee": "emit_vote_complete",
+          "line": 1270
+        }
+      ]
+    },
+    "emit_vote_complete": {
+      "file": "tenderlink/src/d28.rs",
+      "line": 1275,
+      "end_line": 1338,
+      "visibility": "private",
+      "sha256": "3ac97629e2720a4cca4bc96235b11fe1f5a23e1173172dc04a090e39212d5d1e",
+      "calls": [
+        {
+          "callee": "publication_checkpoint",
+          "line": 1281
+        },
+        {
+          "callee": "own_current",
+          "line": 1282
+        },
+        {
+          "callee": "d",
+          "line": 1287
+        },
+        {
+          "callee": "group",
+          "line": 1287
+        },
+        {
+          "callee": "d",
+          "line": 1289
+        },
+        {
+          "callee": "proposal",
+          "line": 1290
+        },
+        {
+          "callee": "proposal",
+          "line": 1291
+        },
+        {
+          "callee": "d",
+          "line": 1296
+        },
+        {
+          "callee": "d",
+          "line": 1304
+        },
+        {
+          "callee": "d",
+          "line": 1304
+        },
+        {
+          "callee": "proposal",
+          "line": 1305
+        },
+        {
+          "callee": "d",
+          "line": 1306
+        },
+        {
+          "callee": "d",
+          "line": 1306
+        },
+        {
+          "callee": "proposal",
+          "line": 1308
+        },
+        {
+          "callee": "group",
+          "line": 1309
+        },
+        {
+          "callee": "d",
+          "line": 1319
+        }
+      ]
+    },
+    "emit_proposal": {
+      "file": "tenderlink/src/d28.rs",
+      "line": 1339,
+      "end_line": 1370,
+      "visibility": "private",
+      "sha256": "0a7a9ac17c6c637d706535107bda6e73c1c38abba7043c9ee7ca96df1a7afbb3",
+      "calls": [
+        {
+          "callee": "c",
+          "line": 1343
+        },
+        {
+          "callee": "d",
+          "line": 1343
+        },
+        {
+          "callee": "d",
+          "line": 1343
+        },
+        {
+          "callee": "d",
+          "line": 1346
+        },
+        {
+          "callee": "publication_checkpoint",
+          "line": 1349
+        },
+        {
+          "callee": "proposal",
+          "line": 1350
+        },
+        {
+          "callee": "proposal",
+          "line": 1357
+        },
+        {
+          "callee": "group",
+          "line": 1358
+        }
+      ]
+    },
+    "stage_selected": {
+      "file": "tenderlink/src/d28.rs",
+      "line": 1371,
+      "end_line": 1408,
+      "visibility": "private",
+      "sha256": "cc81527e843664b7a87e17037814256d9d109524e156a6eef549d3d5d335ae2b",
+      "calls": [
+        {
+          "callee": "region_free",
+          "line": 1372
+        },
+        {
+          "callee": "c",
+          "line": 1373
+        },
+        {
+          "callee": "accepted_vote",
+          "line": 1383
+        },
+        {
+          "callee": "timeout_vote",
+          "line": 1390
+        }
+      ]
+    },
+    "start": {
+      "file": "tenderlink/src/d28.rs",
+      "line": 1409,
+      "end_line": 1456,
+      "visibility": "private",
+      "sha256": "b2f29a7f1fcbd50913238ca16a741268c92b405cc1d005a7c75164aa90cfd26f",
+      "calls": [
+        {
+          "callee": "c",
+          "line": 1416
+        },
+        {
+          "callee": "d",
+          "line": 1417
+        },
+        {
+          "callee": "c",
+          "line": 1437
+        },
+        {
+          "callee": "commit",
+          "line": 1445
+        },
+        {
+          "callee": "clear_volatile",
+          "line": 1447
+        },
+        {
+          "callee": "materialize",
+          "line": 1452
+        },
+        {
+          "callee": "emit_vote",
+          "line": 1453
+        },
+        {
+          "callee": "request_proposal",
+          "line": 1454
+        }
+      ]
+    },
+    "request_proposal": {
+      "file": "tenderlink/src/d28.rs",
+      "line": 1457,
+      "end_line": 1473,
+      "visibility": "private",
+      "sha256": "d4a957b4cda0031b30198e66376b54041bab918ed8c41775996935324774fa89",
+      "calls": [
+        {
+          "callee": "d",
+          "line": 1458
+        },
+        {
+          "callee": "c",
+          "line": 1459
+        },
+        {
+          "callee": "d",
+          "line": 1459
+        },
+        {
+          "callee": "d",
+          "line": 1459
+        },
+        {
+          "callee": "d",
+          "line": 1460
+        },
+        {
+          "callee": "d",
+          "line": 1461
+        },
+        {
+          "callee": "own_current",
+          "line": 1462
+        },
+        {
+          "callee": "publication_checkpoint",
+          "line": 1465
+        },
+        {
+          "callee": "d",
+          "line": 1468
+        },
+        {
+          "callee": "d",
+          "line": 1469
+        }
+      ]
+    },
+    "proposal_tag": {
+      "file": "tenderlink/src/d28.rs",
+      "line": 1474,
+      "end_line": 1487,
+      "visibility": "pub",
+      "sha256": "63ed01a7c864367f70a6e2871fa05c83c08a2179c223e1148e28598d304c476b",
+      "calls": [
+        {
+          "callee": "c",
+          "line": 1480
+        }
+      ]
+    },
+    "supply_proposal": {
+      "file": "tenderlink/src/d28.rs",
+      "line": 1488,
+      "end_line": 1497,
+      "visibility": "pub",
+      "sha256": "314c48f193e4a8349a45be9462d4522e06229e1b98b6f3ea2e653a61281eda41",
+      "calls": [
+        {
+          "callee": "supply_inner",
+          "line": 1495
+        },
+        {
+          "callee": "finish",
+          "line": 1496
+        }
+      ]
+    },
+    "supply_inner": {
+      "file": "tenderlink/src/d28.rs",
+      "line": 1498,
+      "end_line": 1539,
+      "visibility": "private",
+      "sha256": "0e37102583ef2bac03d1071e83124c3934d4d5271e23398359ed52585b2eeb07",
+      "calls": [
+        {
+          "callee": "check",
+          "line": 1505
+        },
+        {
+          "callee": "proposal_tag",
+          "line": 1506
+        },
+        {
+          "callee": "own_current",
+          "line": 1506
+        },
+        {
+          "callee": "c",
+          "line": 1512
+        },
+        {
+          "callee": "slot_free",
+          "line": 1515
+        },
+        {
+          "callee": "d",
+          "line": 1516
+        },
+        {
+          "callee": "proposal",
+          "line": 1519
+        },
+        {
+          "callee": "d",
+          "line": 1520
+        },
+        {
+          "callee": "c",
+          "line": 1524
+        },
+        {
+          "callee": "d",
+          "line": 1533
+        },
+        {
+          "callee": "commit",
+          "line": 1535
+        },
+        {
+          "callee": "complete_proposal",
+          "line": 1536
+        },
+        {
+          "callee": "emit_proposal",
+          "line": 1537
+        },
+        {
+          "callee": "drive",
+          "line": 1538
+        }
+      ]
+    },
+    "complete_proposal": {
+      "file": "tenderlink/src/d28.rs",
+      "line": 1540,
+      "end_line": 1604,
+      "visibility": "private",
+      "sha256": "de10d7058ae4feff80eb72a0bdfec102ded68ec2295039a1a37752e653a377a9",
+      "calls": [
+        {
+          "callee": "d",
+          "line": 1541
+        },
+        {
+          "callee": "d",
+          "line": 1544
+        },
+        {
+          "callee": "d",
+          "line": 1548
+        },
+        {
+          "callee": "d",
+          "line": 1548
+        },
+        {
+          "callee": "d",
+          "line": 1551
+        },
+        {
+          "callee": "c",
+          "line": 1558
+        },
+        {
+          "callee": "checkpoint",
+          "line": 1568
+        },
+        {
+          "callee": "c",
+          "line": 1569
+        },
+        {
+          "callee": "d",
+          "line": 1576
+        },
+        {
+          "callee": "group",
+          "line": 1579
+        },
+        {
+          "callee": "d",
+          "line": 1588
+        },
+        {
+          "callee": "c",
+          "line": 1591
+        },
+        {
+          "callee": "commit",
+          "line": 1598
+        },
+        {
+          "callee": "publication_checkpoint",
+          "line": 1601
+        }
+      ]
+    },
+    "group_valid": {
+      "file": "tenderlink/src/d28/core.rs",
+      "line": 3,
+      "end_line": 5,
+      "visibility": "pub(super)",
+      "sha256": "5076a0eab37f8dae3ccc2f91bc360a1d5441b55ea83bf3fd547ffa79a72ec718",
+      "calls": [
+        {
+          "callee": "group_valid_with_outer",
+          "line": 4
+        }
+      ]
+    },
+    "group_valid_with_outer": {
+      "file": "tenderlink/src/d28/core.rs",
+      "line": 9,
+      "end_line": 48,
+      "visibility": "private",
+      "sha256": "48db1e1039ba0e6788eb2c1f7629ec45c31bb85c7b0b81038ba0cb70efcfffd6",
+      "calls": [
+        {
+          "callee": "c",
+          "line": 10
+        },
+        {
+          "callee": "d",
+          "line": 17
+        },
+        {
+          "callee": "c",
+          "line": 18
+        },
+        {
+          "callee": "c",
+          "line": 39
+        },
+        {
+          "callee": "c",
+          "line": 43
+        },
+        {
+          "callee": "c",
+          "line": 45
+        }
+      ]
+    },
+    "accepted_vote": {
+      "file": "tenderlink/src/d28/core.rs",
+      "line": 49,
+      "end_line": 61,
+      "visibility": "pub(super)",
+      "sha256": "adb85e985ad3848af5bae09c108f3dba79e55bf5d1f23f6ae306565b96dbd090",
+      "calls": []
+    },
+    "positions": {
+      "file": "tenderlink/src/d28/core.rs",
+      "line": 62,
+      "end_line": 64,
+      "visibility": "private",
+      "sha256": "5786433c1b9803f19ea8bcbe0fd50a362678b171ce15e0feada015a1a22aff92",
+      "calls": []
+    },
+    "clear_rx": {
+      "file": "tenderlink/src/d28/core.rs",
+      "line": 65,
+      "end_line": 71,
+      "visibility": "pub(super)",
+      "sha256": "12fd0fd69e8ac3a8371af63c878b8c404752fa53b686ce982d022b5f02be98cd",
+      "calls": []
+    },
+    "index_frame": {
+      "file": "tenderlink/src/d28/core.rs",
+      "line": 74,
+      "end_line": 101,
+      "visibility": "pub(super)",
+      "sha256": "e73975780167bfac31f2bde96cdb3a9dcdbf46228b48367b4467bebf66b69307",
+      "calls": [
+        {
+          "callee": "clear_rx",
+          "line": 75
+        },
+        {
+          "callee": "d",
+          "line": 78
+        },
+        {
+          "callee": "c",
+          "line": 78
+        },
+        {
+          "callee": "group_valid_with_outer",
+          "line": 84
+        }
+      ]
+    },
+    "rx_weight": {
+      "file": "tenderlink/src/d28/core.rs",
+      "line": 107,
+      "end_line": 138,
+      "visibility": "pub(super)",
+      "sha256": "77df6871a76a6f9fcd918793b2c92b5cf24e4a618d2102254d866d59a64b830b",
+      "calls": [
+        {
+          "callee": "accepted_vote",
+          "line": 118
+        },
+        {
+          "callee": "c",
+          "line": 124
+        },
+        {
+          "callee": "accepted_vote",
+          "line": 130
+        }
+      ]
+    },
+    "index_timeout": {
+      "file": "tenderlink/src/d28/core.rs",
+      "line": 141,
+      "end_line": 154,
+      "visibility": "pub(super)",
+      "sha256": "238d38323535fc1372a0f1a5bbd640e011fd7493ed2266ce3d6a023b709d27ed",
+      "calls": [
+        {
+          "callee": "accepted_vote",
+          "line": 144
+        },
+        {
+          "callee": "d",
+          "line": 146
+        }
+      ]
+    },
+    "timeout_vote": {
+      "file": "tenderlink/src/d28/core.rs",
+      "line": 155,
+      "end_line": 158,
+      "visibility": "pub(super)",
+      "sha256": "20e0d3e46a5f49a68d97d5baebfdf9b8f39159c4fb4de65b5fef94d6b0d25a11",
+      "calls": [
+        {
+          "callee": "accepted_vote",
+          "line": 157
+        }
+      ]
+    },
+    "timeout_weight": {
+      "file": "tenderlink/src/d28/core.rs",
+      "line": 159,
+      "end_line": 164,
+      "visibility": "private",
+      "sha256": "7ca42782b03dc7e05126a9dd0afc45c352912ee44884b723f2c2cea0c8a6b937",
+      "calls": [
+        {
+          "callee": "c",
+          "line": 160
+        },
+        {
+          "callee": "timeout_vote",
+          "line": 161
+        },
+        {
+          "callee": "c",
+          "line": 162
+        }
+      ]
+    },
+    "receive": {
+      "file": "tenderlink/src/d28/core.rs",
+      "line": 165,
+      "end_line": 172,
+      "visibility": "pub",
+      "sha256": "3d02304587015cf9f4a23c45d2b9e565c52f16549ac29d5a7e62cd9db27cf444",
+      "calls": [
+        {
+          "callee": "receive_body",
+          "line": 171
+        }
+      ]
+    },
+    "receive_checked_body": {
+      "file": "tenderlink/src/d28/core.rs",
+      "line": 176,
+      "end_line": 193,
+      "visibility": "pub(super)",
+      "sha256": "84903ca1267d3eacd598c1114213b2bfe3f4b347415f106afd8a0588da85f140",
+      "calls": [
+        {
+          "callee": "receive_body",
+          "line": 192
+        }
+      ]
+    },
+    "receive_body": {
+      "file": "tenderlink/src/d28/core.rs",
+      "line": 194,
+      "end_line": 213,
+      "visibility": "private",
+      "sha256": "1b646bfb35e50c6d7791063fc97a4b9561a891a662a73cc9fd45dfeef353a2cc",
+      "calls": [
+        {
+          "callee": "publication_checkpoint",
+          "line": 207
+        },
+        {
+          "callee": "clear_rx",
+          "line": 211
+        },
+        {
+          "callee": "finish",
+          "line": 212
+        }
+      ]
+    },
+    "receive_inner": {
+      "file": "tenderlink/src/d28/core.rs",
+      "line": 214,
+      "end_line": 404,
+      "visibility": "private",
+      "sha256": "23f470bbaee4d784ba4ddabcc7982a51fef0c8259c87adab3d7f507e33ac946f",
+      "calls": [
+        {
+          "callee": "check",
+          "line": 221
+        },
+        {
+          "callee": "c",
+          "line": 222
+        },
+        {
+          "callee": "c",
+          "line": 226
+        },
+        {
+          "callee": "d",
+          "line": 231
+        },
+        {
+          "callee": "c",
+          "line": 231
+        },
+        {
+          "callee": "c",
+          "line": 235
+        },
+        {
+          "callee": "d",
+          "line": 235
+        },
+        {
+          "callee": "c",
+          "line": 241
+        },
+        {
+          "callee": "index_frame",
+          "line": 248
+        },
+        {
+          "callee": "d",
+          "line": 259
+        },
+        {
+          "callee": "pin",
+          "line": 260
+        },
+        {
+          "callee": "drive",
+          "line": 261
+        },
+        {
+          "callee": "d",
+          "line": 269
+        },
+        {
+          "callee": "resolve_id",
+          "line": 275
+        },
+        {
+          "callee": "d",
+          "line": 277
+        },
+        {
+          "callee": "jump",
+          "line": 278
+        },
+        {
+          "callee": "accepted_vote",
+          "line": 282
+        },
+        {
+          "callee": "d",
+          "line": 285
+        },
+        {
+          "callee": "own_current",
+          "line": 289
+        },
+        {
+          "callee": "rx_weight",
+          "line": 298
+        },
+        {
+          "callee": "c",
+          "line": 299
+        },
+        {
+          "callee": "d",
+          "line": 309
+        },
+        {
+          "callee": "d",
+          "line": 311
+        },
+        {
+          "callee": "proposal",
+          "line": 312
+        },
+        {
+          "callee": "c",
+          "line": 313
+        },
+        {
+          "callee": "row_weight",
+          "line": 316
+        },
+        {
+          "callee": "row_weight",
+          "line": 319
+        },
+        {
+          "callee": "row_weight",
+          "line": 322
+        },
+        {
+          "callee": "c",
+          "line": 323
+        },
+        {
+          "callee": "row_weight",
+          "line": 324
+        },
+        {
+          "callee": "c",
+          "line": 331
+        },
+        {
+          "callee": "d",
+          "line": 333
+        },
+        {
+          "callee": "commit",
+          "line": 336
+        },
+        {
+          "callee": "install",
+          "line": 337
+        },
+        {
+          "callee": "d",
+          "line": 338
+        },
+        {
+          "callee": "commit",
+          "line": 341
+        },
+        {
+          "callee": "d",
+          "line": 344
+        },
+        {
+          "callee": "d",
+          "line": 345
+        },
+        {
+          "callee": "d",
+          "line": 346
+        },
+        {
+          "callee": "commit",
+          "line": 348
+        },
+        {
+          "callee": "resolve_id",
+          "line": 352
+        },
+        {
+          "callee": "d",
+          "line": 359
+        },
+        {
+          "callee": "commit",
+          "line": 361
+        },
+        {
+          "callee": "drive",
+          "line": 366
+        },
+        {
+          "callee": "d",
+          "line": 367
+        },
+        {
+          "callee": "d",
+          "line": 368
+        },
+        {
+          "callee": "d",
+          "line": 369
+        },
+        {
+          "callee": "d",
+          "line": 370
+        },
+        {
+          "callee": "index_timeout",
+          "line": 374
+        },
+        {
+          "callee": "c",
+          "line": 375
+        },
+        {
+          "callee": "timeout_weight",
+          "line": 375
+        },
+        {
+          "callee": "d",
+          "line": 376
+        },
+        {
+          "callee": "stage_selected",
+          "line": 378
+        },
+        {
+          "callee": "start",
+          "line": 379
+        },
+        {
+          "callee": "d",
+          "line": 387
+        },
+        {
+          "callee": "current",
+          "line": 391
+        },
+        {
+          "callee": "d",
+          "line": 395
+        },
+        {
+          "callee": "c",
+          "line": 396
+        },
+        {
+          "callee": "d",
+          "line": 396
+        },
+        {
+          "callee": "d",
+          "line": 396
+        },
+        {
+          "callee": "emit_proposal",
+          "line": 398
+        },
+        {
+          "callee": "drive",
+          "line": 403
+        }
+      ]
+    },
+    "jump": {
+      "file": "tenderlink/src/d28/core.rs",
+      "line": 405,
+      "end_line": 454,
+      "visibility": "private",
+      "sha256": "8c7d3bf8cb81bdeb939a5c7c692918ab1a51dc044a31088644a27e237e747801",
+      "calls": [
+        {
+          "callee": "d",
+          "line": 407
+        },
+        {
+          "callee": "accepted_vote",
+          "line": 409
+        },
+        {
+          "callee": "accepted_vote",
+          "line": 418
+        },
+        {
+          "callee": "accepted_vote",
+          "line": 428
+        },
+        {
+          "callee": "accepted_vote",
+          "line": 434
+        },
+        {
+          "callee": "c",
+          "line": 436
+        },
+        {
+          "callee": "c",
+          "line": 438
+        },
+        {
+          "callee": "accepted_vote",
+          "line": 445
+        },
+        {
+          "callee": "stage_selected",
+          "line": 450
+        },
+        {
+          "callee": "start",
+          "line": 451
+        }
+      ]
+    },
+    "install": {
+      "file": "tenderlink/src/d28/core.rs",
+      "line": 455,
+      "end_line": 478,
+      "visibility": "private",
+      "sha256": "308504c42e8a272c5ee90b212c5f6c3d62220bb2991fc2018161272bf8df7869",
+      "calls": [
+        {
+          "callee": "c",
+          "line": 456
+        },
+        {
+          "callee": "slot_used",
+          "line": 458
+        },
+        {
+          "callee": "resolve_id",
+          "line": 459
+        },
+        {
+          "callee": "slot_free",
+          "line": 466
+        },
+        {
+          "callee": "d",
+          "line": 469
+        },
+        {
+          "callee": "commit",
+          "line": 473
+        }
+      ]
+    },
+    "pin": {
+      "file": "tenderlink/src/d28/core.rs",
+      "line": 479,
+      "end_line": 492,
+      "visibility": "private",
+      "sha256": "44ce45a5775992eb9c29c78fcfb6cc23b91c6c51b54972d33dbcccf44f2f2b6b",
+      "calls": [
+        {
+          "callee": "d",
+          "line": 480
+        },
+        {
+          "callee": "resolve_id",
+          "line": 481
+        },
+        {
+          "callee": "install",
+          "line": 484
+        },
+        {
+          "callee": "stage_selected",
+          "line": 485
+        },
+        {
+          "callee": "d",
+          "line": 486
+        },
+        {
+          "callee": "commit",
+          "line": 491
+        }
+      ]
+    },
+    "resolve_id": {
+      "file": "tenderlink/src/d28/core.rs",
+      "line": 493,
+      "end_line": 516,
+      "visibility": "private",
+      "sha256": "f39fe9dcff02cbf2d27ededfa0fb96e80da8c2abeee01fb402123f6d6c8d69af",
+      "calls": [
+        {
+          "callee": "d",
+          "line": 497
+        },
+        {
+          "callee": "proposal",
+          "line": 507
+        },
+        {
+          "callee": "commit",
+          "line": 513
+        }
+      ]
+    },
+    "body_tag": {
+      "file": "tenderlink/src/d28/core.rs",
+      "line": 517,
+      "end_line": 523,
+      "visibility": "pub",
+      "sha256": "469dd51e833c002909c1b4d57efbd779d805feac028513ec461d6b71274252ea",
+      "calls": [
+        {
+          "callee": "d",
+          "line": 519
+        },
+        {
+          "callee": "d",
+          "line": 521
+        }
+      ]
+    },
+    "validity": {
+      "file": "tenderlink/src/d28/core.rs",
+      "line": 524,
+      "end_line": 527,
+      "visibility": "pub",
+      "sha256": "26b322427d850eba72f45a370331c6e6161c6f2460723caa940bcc22bd33ecdb",
+      "calls": [
+        {
+          "callee": "validity_inner",
+          "line": 525
+        },
+        {
+          "callee": "finish",
+          "line": 526
+        }
+      ]
+    },
+    "validity_inner": {
+      "file": "tenderlink/src/d28/core.rs",
+      "line": 528,
+      "end_line": 552,
+      "visibility": "private",
+      "sha256": "752a46351a2119dd44c231076ee95c8b985d206ba994a9e05cb94ae6d633ebaf",
+      "calls": [
+        {
+          "callee": "check",
+          "line": 529
+        },
+        {
+          "callee": "d",
+          "line": 530
+        },
+        {
+          "callee": "d",
+          "line": 533
+        },
+        {
+          "callee": "d",
+          "line": 533
+        },
+        {
+          "callee": "d",
+          "line": 537
+        },
+        {
+          "callee": "d",
+          "line": 540
+        },
+        {
+          "callee": "d",
+          "line": 544
+        },
+        {
+          "callee": "commit",
+          "line": 546
+        },
+        {
+          "callee": "proposal",
+          "line": 548
+        },
+        {
+          "callee": "resolve_id",
+          "line": 549
+        },
+        {
+          "callee": "drive",
+          "line": 551
+        }
+      ]
+    },
+    "arm": {
+      "file": "tenderlink/src/d28/core.rs",
+      "line": 553,
+      "end_line": 566,
+      "visibility": "private",
+      "sha256": "5cb9fff414adc2680d29302f9c5f1792d7eb55fbb9626f4cef7a674e5f25e0ed",
+      "calls": [
+        {
+          "callee": "d",
+          "line": 554
+        },
+        {
+          "callee": "d",
+          "line": 557
+        },
+        {
+          "callee": "c",
+          "line": 560
+        },
+        {
+          "callee": "commit",
+          "line": 564
+        }
+      ]
+    },
+    "expired": {
+      "file": "tenderlink/src/d28/core.rs",
+      "line": 567,
+      "end_line": 569,
+      "visibility": "private",
+      "sha256": "4604d6bed7f9095e33ecabfcb49283c6fd55cf504a4531d34fef8204b8f867e5",
+      "calls": [
+        {
+          "callee": "d",
+          "line": 568
+        },
+        {
+          "callee": "d",
+          "line": 568
+        }
+      ]
+    },
+    "decide_output": {
+      "file": "tenderlink/src/d28/core.rs",
+      "line": 570,
+      "end_line": 579,
+      "visibility": "private",
+      "sha256": "32b46dcb552beeab3bcf7576bc6309537f14765a9cc737186760896c1f68b4c3",
+      "calls": [
+        {
+          "callee": "publication_checkpoint",
+          "line": 571
+        },
+        {
+          "callee": "d",
+          "line": 572
+        },
+        {
+          "callee": "d",
+          "line": 574
+        },
+        {
+          "callee": "proposal",
+          "line": 575
+        },
+        {
+          "callee": "group",
+          "line": 576
+        }
+      ]
+    },
+    "drive": {
+      "file": "tenderlink/src/d28/core.rs",
+      "line": 580,
+      "end_line": 747,
+      "visibility": "pub(super)",
+      "sha256": "10de5501833fd0dd27e2bed8121865647efb80a09e3da7b35c9480b56d6b3049",
+      "calls": [
+        {
+          "callee": "d",
+          "line": 582
+        },
+        {
+          "callee": "d",
+          "line": 585
+        },
+        {
+          "callee": "d",
+          "line": 586
+        },
+        {
+          "callee": "d",
+          "line": 587
+        },
+        {
+          "callee": "commit",
+          "line": 589
+        },
+        {
+          "callee": "decide_output",
+          "line": 591
+        },
+        {
+          "callee": "d",
+          "line": 595
+        },
+        {
+          "callee": "proposal",
+          "line": 596
+        },
+        {
+          "callee": "row_weight",
+          "line": 599
+        },
+        {
+          "callee": "d",
+          "line": 600
+        },
+        {
+          "callee": "stage_selected",
+          "line": 602
+        },
+        {
+          "callee": "d",
+          "line": 604
+        },
+        {
+          "callee": "d",
+          "line": 609
+        },
+        {
+          "callee": "commit",
+          "line": 614
+        },
+        {
+          "callee": "d",
+          "line": 618
+        },
+        {
+          "callee": "d",
+          "line": 619
+        },
+        {
+          "callee": "start",
+          "line": 620
+        },
+        {
+          "callee": "request_proposal",
+          "line": 625
+        },
+        {
+          "callee": "d",
+          "line": 626
+        },
+        {
+          "callee": "d",
+          "line": 627
+        },
+        {
+          "callee": "c",
+          "line": 628
+        },
+        {
+          "callee": "d",
+          "line": 628
+        },
+        {
+          "callee": "d",
+          "line": 628
+        },
+        {
+          "callee": "d",
+          "line": 629
+        },
+        {
+          "callee": "own_current",
+          "line": 630
+        },
+        {
+          "callee": "d",
+          "line": 633
+        },
+        {
+          "callee": "d",
+          "line": 634
+        },
+        {
+          "callee": "supply_inner",
+          "line": 636
+        },
+        {
+          "callee": "d",
+          "line": 639
+        },
+        {
+          "callee": "c",
+          "line": 641
+        },
+        {
+          "callee": "row_weight",
+          "line": 641
+        },
+        {
+          "callee": "arm",
+          "line": 642
+        },
+        {
+          "callee": "d",
+          "line": 644
+        },
+        {
+          "callee": "proposal",
+          "line": 645
+        },
+        {
+          "callee": "d",
+          "line": 646
+        },
+        {
+          "callee": "d",
+          "line": 650
+        },
+        {
+          "callee": "d",
+          "line": 654
+        },
+        {
+          "callee": "d",
+          "line": 655
+        },
+        {
+          "callee": "d",
+          "line": 657
+        },
+        {
+          "callee": "d",
+          "line": 657
+        },
+        {
+          "callee": "vote",
+          "line": 664
+        },
+        {
+          "callee": "expired",
+          "line": 667
+        },
+        {
+          "callee": "expired",
+          "line": 667
+        },
+        {
+          "callee": "vote",
+          "line": 668
+        },
+        {
+          "callee": "d",
+          "line": 673
+        },
+        {
+          "callee": "proposal",
+          "line": 674
+        },
+        {
+          "callee": "d",
+          "line": 675
+        },
+        {
+          "callee": "row_weight",
+          "line": 678
+        },
+        {
+          "callee": "d",
+          "line": 679
+        },
+        {
+          "callee": "d",
+          "line": 679
+        },
+        {
+          "callee": "stage_selected",
+          "line": 681
+        },
+        {
+          "callee": "d",
+          "line": 683
+        },
+        {
+          "callee": "d",
+          "line": 688
+        },
+        {
+          "callee": "commit",
+          "line": 708
+        },
+        {
+          "callee": "materialize",
+          "line": 710
+        },
+        {
+          "callee": "emit_vote",
+          "line": 711
+        },
+        {
+          "callee": "c",
+          "line": 718
+        },
+        {
+          "callee": "row_weight",
+          "line": 718
+        },
+        {
+          "callee": "arm",
+          "line": 718
+        },
+        {
+          "callee": "emit_vote",
+          "line": 719
+        },
+        {
+          "callee": "row_weight",
+          "line": 723
+        },
+        {
+          "callee": "expired",
+          "line": 724
+        },
+        {
+          "callee": "vote",
+          "line": 726
+        },
+        {
+          "callee": "c",
+          "line": 730
+        },
+        {
+          "callee": "row_weight",
+          "line": 730
+        },
+        {
+          "callee": "arm",
+          "line": 731
+        },
+        {
+          "callee": "expired",
+          "line": 733
+        },
+        {
+          "callee": "c",
+          "line": 733
+        },
+        {
+          "callee": "row_weight",
+          "line": 733
+        },
+        {
+          "callee": "d",
+          "line": 734
+        },
+        {
+          "callee": "stage_selected",
+          "line": 736
+        },
+        {
+          "callee": "start",
+          "line": 737
+        }
+      ]
+    },
+    "periodic": {
+      "file": "tenderlink/src/d28/core.rs",
+      "line": 748,
+      "end_line": 786,
+      "visibility": "private",
+      "sha256": "3af00f99cce7e735fc22a91618f1d1b5614d35ed7ae220509b44d417c9976f1d",
+      "calls": [
+        {
+          "callee": "publication_checkpoint",
+          "line": 749
+        },
+        {
+          "callee": "d",
+          "line": 750
+        },
+        {
+          "callee": "d",
+          "line": 754
+        },
+        {
+          "callee": "group",
+          "line": 755
+        },
+        {
+          "callee": "proposal",
+          "line": 761
+        },
+        {
+          "callee": "d",
+          "line": 767
+        },
+        {
+          "callee": "emit_replay",
+          "line": 768
+        },
+        {
+          "callee": "emit_proposal",
+          "line": 769
+        },
+        {
+          "callee": "emit_replay",
+          "line": 770
+        },
+        {
+          "callee": "emit_replay",
+          "line": 771
+        },
+        {
+          "callee": "d",
+          "line": 773
+        },
+        {
+          "callee": "d",
+          "line": 773
+        },
+        {
+          "callee": "d",
+          "line": 778
+        },
+        {
+          "callee": "d",
+          "line": 779
+        },
+        {
+          "callee": "body_tag",
+          "line": 781
+        },
+        {
+          "callee": "proposal",
+          "line": 781
+        }
+      ]
+    },
+    "elapse": {
+      "file": "tenderlink/src/d28/core.rs",
+      "line": 787,
+      "end_line": 790,
+      "visibility": "pub",
+      "sha256": "2fc2b8d1dc7305d4a549896dc5f25e614f212b6f20bc01aef5b10210eee1f702",
+      "calls": [
+        {
+          "callee": "elapse_inner",
+          "line": 788
+        },
+        {
+          "callee": "finish",
+          "line": 789
+        }
+      ]
+    },
+    "elapse_coalesced": {
+      "file": "tenderlink/src/d28/core.rs",
+      "line": 796,
+      "end_line": 799,
+      "visibility": "pub(super)",
+      "sha256": "c2dfba4de8df5f76b0dce34cff7e57893a780dc2287c792e4bfcd609cf3a367b",
+      "calls": [
+        {
+          "callee": "elapse_coalesced_inner",
+          "line": 797
+        },
+        {
+          "callee": "finish",
+          "line": 798
+        }
+      ]
+    },
+    "elapse_coalesced_inner": {
+      "file": "tenderlink/src/d28/core.rs",
+      "line": 800,
+      "end_line": 862,
+      "visibility": "private",
+      "sha256": "ccf3b3a72ae8ff109fac3e8f05b6ea30f0adb91740c79b4d5de18b5054f18a7d",
+      "calls": [
+        {
+          "callee": "check",
+          "line": 801
+        },
+        {
+          "callee": "drive",
+          "line": 805
+        },
+        {
+          "callee": "d",
+          "line": 810
+        },
+        {
+          "callee": "d",
+          "line": 811
+        },
+        {
+          "callee": "d",
+          "line": 812
+        },
+        {
+          "callee": "d",
+          "line": 813
+        },
+        {
+          "callee": "d",
+          "line": 819
+        },
+        {
+          "callee": "c",
+          "line": 822
+        },
+        {
+          "callee": "d",
+          "line": 826
+        },
+        {
+          "callee": "c",
+          "line": 831
+        },
+        {
+          "callee": "commit_progress",
+          "line": 844
+        },
+        {
+          "callee": "periodic",
+          "line": 850
+        },
+        {
+          "callee": "d",
+          "line": 852
+        },
+        {
+          "callee": "d",
+          "line": 852
+        },
+        {
+          "callee": "start",
+          "line": 853
+        },
+        {
+          "callee": "drive",
+          "line": 855
+        },
+        {
+          "callee": "periodic",
+          "line": 858
+        }
+      ]
+    },
+    "elapse_inner": {
+      "file": "tenderlink/src/d28/core.rs",
+      "line": 863,
+      "end_line": 902,
+      "visibility": "private",
+      "sha256": "e684df2c8bc9d8183e1d832c3ed28ecf6b9cb3575efec72d5831b7f31383072c",
+      "calls": [
+        {
+          "callee": "check",
+          "line": 864
+        },
+        {
+          "callee": "drive",
+          "line": 865
+        },
+        {
+          "callee": "d",
+          "line": 867
+        },
+        {
+          "callee": "d",
+          "line": 868
+        },
+        {
+          "callee": "d",
+          "line": 869
+        },
+        {
+          "callee": "d",
+          "line": 870
+        },
+        {
+          "callee": "d",
+          "line": 871
+        },
+        {
+          "callee": "d",
+          "line": 877
+        },
+        {
+          "callee": "commit_progress",
+          "line": 888
+        },
+        {
+          "callee": "d",
+          "line": 890
+        },
+        {
+          "callee": "d",
+          "line": 890
+        },
+        {
+          "callee": "start",
+          "line": 891
+        },
+        {
+          "callee": "drive",
+          "line": 893
+        },
+        {
+          "callee": "d",
+          "line": 894
+        },
+        {
+          "callee": "d",
+          "line": 895
+        },
+        {
+          "callee": "c",
+          "line": 896
+        },
+        {
+          "callee": "commit_progress",
+          "line": 897
+        },
+        {
+          "callee": "periodic",
+          "line": 898
+        }
+      ]
+    },
+    "recover": {
+      "file": "tenderlink/src/d28/core.rs",
+      "line": 903,
+      "end_line": 905,
+      "visibility": "pub",
+      "sha256": "a0691019f464080c99eb81abb10bf6a7fdf3d18561e18f3fb9e109cf1ea5adfe",
+      "calls": []
+    },
+    "recover_with_emission": {
+      "file": "tenderlink/src/d28/core.rs",
+      "line": 908,
+      "end_line": 919,
+      "visibility": "pub",
+      "sha256": "9c449009628ea48c667cb5046718e5623c84c9f74b8bcb4deeb95e64bd4a6289",
+      "calls": []
+    },
+    "recover_inner": {
+      "file": "tenderlink/src/d28/core.rs",
+      "line": 920,
+      "end_line": 1066,
+      "visibility": "private",
+      "sha256": "6dd6b3a96762188c53c799d1c93f0c5fb31265c5d39ab8c48fa8995284644852",
+      "calls": [
+        {
+          "callee": "check",
+          "line": 921
+        },
+        {
+          "callee": "d",
+          "line": 922
+        },
+        {
+          "callee": "c",
+          "line": 922
+        },
+        {
+          "callee": "c",
+          "line": 925
+        },
+        {
+          "callee": "validate_descriptor",
+          "line": 939
+        },
+        {
+          "callee": "d",
+          "line": 941
+        },
+        {
+          "callee": "d",
+          "line": 942
+        },
+        {
+          "callee": "d",
+          "line": 943
+        },
+        {
+          "callee": "c",
+          "line": 952
+        },
+        {
+          "callee": "d",
+          "line": 953
+        },
+        {
+          "callee": "c",
+          "line": 954
+        },
+        {
+          "callee": "c",
+          "line": 955
+        },
+        {
+          "callee": "c",
+          "line": 956
+        },
+        {
+          "callee": "d",
+          "line": 962
+        },
+        {
+          "callee": "d",
+          "line": 963
+        },
+        {
+          "callee": "d",
+          "line": 964
+        },
+        {
+          "callee": "group",
+          "line": 973
+        },
+        {
+          "callee": "group_valid",
+          "line": 974
+        },
+        {
+          "callee": "d",
+          "line": 985
+        },
+        {
+          "callee": "proposal",
+          "line": 986
+        },
+        {
+          "callee": "d",
+          "line": 986
+        },
+        {
+          "callee": "d",
+          "line": 990
+        },
+        {
+          "callee": "d",
+          "line": 991
+        },
+        {
+          "callee": "d",
+          "line": 992
+        },
+        {
+          "callee": "group",
+          "line": 993
+        },
+        {
+          "callee": "d",
+          "line": 995
+        },
+        {
+          "callee": "proposal",
+          "line": 996
+        },
+        {
+          "callee": "d",
+          "line": 1001
+        },
+        {
+          "callee": "d",
+          "line": 1004
+        },
+        {
+          "callee": "proposal",
+          "line": 1005
+        },
+        {
+          "callee": "group",
+          "line": 1006
+        },
+        {
+          "callee": "clear_volatile",
+          "line": 1015
+        },
+        {
+          "callee": "clear_rx",
+          "line": 1016
+        },
+        {
+          "callee": "d",
+          "line": 1017
+        },
+        {
+          "callee": "d",
+          "line": 1018
+        },
+        {
+          "callee": "decide_output",
+          "line": 1021
+        },
+        {
+          "callee": "d",
+          "line": 1024
+        },
+        {
+          "callee": "complete_proposal",
+          "line": 1025
+        },
+        {
+          "callee": "materialize",
+          "line": 1027
+        },
+        {
+          "callee": "own_current",
+          "line": 1030
+        },
+        {
+          "callee": "c",
+          "line": 1031
+        },
+        {
+          "callee": "insert_own",
+          "line": 1034
+        },
+        {
+          "callee": "d",
+          "line": 1035
+        },
+        {
+          "callee": "commit",
+          "line": 1041
+        },
+        {
+          "callee": "d",
+          "line": 1044
+        },
+        {
+          "callee": "c",
+          "line": 1053
+        },
+        {
+          "callee": "commit",
+          "line": 1058
+        },
+        {
+          "callee": "request_proposal",
+          "line": 1059
+        },
+        {
+          "callee": "emit_replay",
+          "line": 1061
+        },
+        {
+          "callee": "emit_proposal",
+          "line": 1063
+        },
+        {
+          "callee": "drive",
+          "line": 1065
+        }
+      ]
+    },
+    "validate_descriptor": {
+      "file": "tenderlink/src/d28/recovery.rs",
+      "line": 6,
+      "end_line": 144,
+      "visibility": "pub(super)",
+      "sha256": "663aa6d2d65ff482bb1328f24423d4e13567dd3de2c3297d392a24f51b64a051",
+      "calls": [
+        {
+          "callee": "d",
+          "line": 7
+        },
+        {
+          "callee": "c",
+          "line": 8
+        },
+        {
+          "callee": "c",
+          "line": 9
+        },
+        {
+          "callee": "c",
+          "line": 39
+        },
+        {
+          "callee": "own_current",
+          "line": 57
+        },
+        {
+          "callee": "c",
+          "line": 58
+        },
+        {
+          "callee": "c",
+          "line": 72
+        },
+        {
+          "callee": "c",
+          "line": 74
+        },
+        {
+          "callee": "c",
+          "line": 79
+        },
+        {
+          "callee": "c",
+          "line": 80
+        },
+        {
+          "callee": "c",
+          "line": 89
+        }
+      ]
+    },
+    "status": {
+      "file": "tenderlink/src/d28/gossip.rs",
+      "line": 111,
+      "end_line": 129,
+      "visibility": "pub",
+      "sha256": "3ced8de6f5eca6113ea078e5680cbdba0cdcbb7de48abbdcc84c4b9bc9c137f1",
+      "calls": [
+        {
+          "callee": "view",
+          "line": 112
+        },
+        {
+          "callee": "proposal",
+          "line": 114
+        },
+        {
+          "callee": "proposal",
+          "line": 122
+        },
+        {
+          "callee": "c",
+          "line": 124
+        },
+        {
+          "callee": "row_weight",
+          "line": 124
+        },
+        {
+          "callee": "proposal",
+          "line": 126
+        }
+      ]
+    },
+    "round_plan": {
+      "file": "tenderlink/src/d28/gossip.rs",
+      "line": 134,
+      "end_line": 164,
+      "visibility": "private",
+      "sha256": "10f9fdc0501b65fd805e838cf280fe7457475531981f08618892de7ceb063606",
+      "calls": [
+        {
+          "callee": "d",
+          "line": 135
+        },
+        {
+          "callee": "c",
+          "line": 136
+        },
+        {
+          "callee": "row_weight",
+          "line": 136
+        },
+        {
+          "callee": "own_current",
+          "line": 137
+        },
+        {
+          "callee": "proposal",
+          "line": 139
+        },
+        {
+          "callee": "proposal",
+          "line": 142
+        },
+        {
+          "callee": "own_current",
+          "line": 153
+        }
+      ]
+    },
+    "plan": {
+      "file": "tenderlink/src/d28/gossip.rs",
+      "line": 165,
+      "end_line": 256,
+      "visibility": "private",
+      "sha256": "7696f5e56af9336c57a1d8f9b9e17de57f7e5a342ec2fce76e932455bd2c8101",
+      "calls": [
+        {
+          "callee": "d",
+          "line": 166
+        },
+        {
+          "callee": "own_current",
+          "line": 187
+        },
+        {
+          "callee": "round_plan",
+          "line": 190
+        },
+        {
+          "callee": "proposal",
+          "line": 195
+        },
+        {
+          "callee": "proposal",
+          "line": 200
+        },
+        {
+          "callee": "own_current",
+          "line": 202
+        },
+        {
+          "callee": "c",
+          "line": 214
+        },
+        {
+          "callee": "row_weight",
+          "line": 214
+        },
+        {
+          "callee": "own_current",
+          "line": 215
+        },
+        {
+          "callee": "proposal",
+          "line": 229
+        },
+        {
+          "callee": "own_current",
+          "line": 239
+        },
+        {
+          "callee": "own_current",
+          "line": 242
+        },
+        {
+          "callee": "c",
+          "line": 250
+        },
+        {
+          "callee": "row_weight",
+          "line": 250
+        },
+        {
+          "callee": "own_current",
+          "line": 251
+        }
+      ]
+    },
+    "proposal_group": {
+      "file": "tenderlink/src/d28/gossip.rs",
+      "line": 262,
+      "end_line": 274,
+      "visibility": "private",
+      "sha256": "06d18a6f5d06cb7e62c4ad04a50c4c2e34c3480c600f3d2de74226d656119b3c",
+      "calls": [
+        {
+          "callee": "d",
+          "line": 263
+        },
+        {
+          "callee": "proposal",
+          "line": 265
+        },
+        {
+          "callee": "group",
+          "line": 270
+        }
+      ]
+    },
+    "gap_for": {
+      "file": "tenderlink/src/d28/gossip.rs",
+      "line": 276,
+      "end_line": 281,
+      "visibility": "pub",
+      "sha256": "e0c8b63a2a8b924b5ca37065db25f1433d744cc7b532bd08ace00f79297e2099",
+      "calls": [
+        {
+          "callee": "check",
+          "line": 277
+        },
+        {
+          "callee": "plan",
+          "line": 280
+        }
+      ]
+    },
+    "serve": {
+      "file": "tenderlink/src/d28/gossip.rs",
+      "line": 285,
+      "end_line": 293,
+      "visibility": "pub",
+      "sha256": "979c463a3b711f04092c0f8ff2e60c1617f485f84eb6ec26b54bd4b2f27a1d7f",
+      "calls": [
+        {
+          "callee": "serve_inner",
+          "line": 291
+        },
+        {
+          "callee": "finish",
+          "line": 292
+        }
+      ]
+    },
+    "serve_inner": {
+      "file": "tenderlink/src/d28/gossip.rs",
+      "line": 294,
+      "end_line": 359,
+      "visibility": "private",
+      "sha256": "c3962bc5dc88fd7dac88ee63032e62d0176216b10a45a9b12fc40dd05cd938f6",
+      "calls": [
+        {
+          "callee": "check",
+          "line": 300
+        },
+        {
+          "callee": "plan",
+          "line": 301
+        },
+        {
+          "callee": "publication_checkpoint",
+          "line": 305
+        },
+        {
+          "callee": "d",
+          "line": 309
+        },
+        {
+          "callee": "group",
+          "line": 310
+        },
+        {
+          "callee": "proposal",
+          "line": 316
+        },
+        {
+          "callee": "emit_vote_complete",
+          "line": 321
+        },
+        {
+          "callee": "emit_vote_complete",
+          "line": 322
+        },
+        {
+          "callee": "emit_vote_complete",
+          "line": 323
+        },
+        {
+          "callee": "d",
+          "line": 325
+        },
+        {
+          "callee": "proposal",
+          "line": 326
+        },
+        {
+          "callee": "d",
+          "line": 327
+        },
+        {
+          "callee": "proposal",
+          "line": 328
+        },
+        {
+          "callee": "proposal",
+          "line": 329
+        },
+        {
+          "callee": "group",
+          "line": 332
+        },
+        {
+          "callee": "d",
+          "line": 344
+        },
+        {
+          "callee": "proposal",
+          "line": 345
+        },
+        {
+          "callee": "proposal_group",
+          "line": 346
+        }
+      ]
+    }
+  }
+}

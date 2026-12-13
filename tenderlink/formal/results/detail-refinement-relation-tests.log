@@ -1,0 +1,16 @@
+
+  detail_refinement_tests
+    ok oldDecisionAfterRecoveryTest passed 1 test(s)
+    ok nilRetainsLockTest passed 1 test(s)
+    ok lateVCWithoutLockTest passed 1 test(s)
+    ok otherValueDecisionTest passed 1 test(s)
+    ok secondPVRejectedTest passed 1 test(s)
+    ok pcWithoutPVRejectedTest passed 1 test(s)
+    ok nonnilPCWithoutPolkaRejectedTest passed 1 test(s)
+    ok lockedConflictWithoutOlderPolkaRejectedTest passed 1 test(s)
+    ok fiveOfEightWeightIsNotAQuorumTest passed 1 test(s)
+    ok nilPCMustRetainLockTest passed 1 test(s)
+    ok simultaneousRoundAndPVRejectedTest passed 1 test(s)
+    ok roundRegressionRejectedTest passed 1 test(s)
+
+  12 passing (1416ms)

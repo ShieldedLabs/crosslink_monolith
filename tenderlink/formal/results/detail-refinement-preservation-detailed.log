@@ -1,0 +1,74 @@
+2026-11-29T16:38:51,054 [main] INFO  a.f.a.t.Tool$ - # APALACHE version: 0.62.4 | build: 7954daf
+2026-11-29T16:38:51,068 [main] INFO  a.f.a.t.t.o.CheckCmd - Tuning: 
+2026-11-29T16:38:51,382 [main] INFO  a.f.a.i.p.PassChainExecutor - PASS #0: SanyParser
+2026-11-29T16:38:52,409 [main] DEBUG a.f.a.i.p.PassChainExecutor - PASS #0: SanyParser [OK]
+2026-11-29T16:38:52,410 [main] INFO  a.f.a.i.p.PassChainExecutor - PASS #1: TypeCheckerSnowcat
+2026-11-29T16:38:52,411 [main] INFO  a.f.a.t.p.t.EtcTypeCheckerPassImpl -  > Running Snowcat .::.
+2026-11-29T16:38:59,461 [main] INFO  a.f.a.t.p.t.EtcTypeCheckerPassImpl -  > Your types are purrfect!
+2026-11-29T16:38:59,462 [main] INFO  a.f.a.t.p.t.EtcTypeCheckerPassImpl -  > All expressions are typed
+2026-11-29T16:38:59,462 [main] DEBUG a.f.a.i.p.PassChainExecutor - PASS #1: TypeCheckerSnowcat [OK]
+2026-11-29T16:38:59,462 [main] INFO  a.f.a.i.p.PassChainExecutor - PASS #2: ConfigurationPass
+2026-11-29T16:38:59,469 [main] INFO  a.f.a.t.p.p.ConfigurationPassImpl -   > Set the initialization predicate to arbitraryInit
+2026-11-29T16:38:59,469 [main] INFO  a.f.a.t.p.p.ConfigurationPassImpl -   > Set the transition predicate to step
+2026-11-29T16:38:59,470 [main] INFO  a.f.a.t.p.p.ConfigurationPassImpl -   > Set an invariant to proofAtom
+2026-11-29T16:38:59,479 [main] DEBUG a.f.a.i.p.PassChainExecutor - PASS #2: ConfigurationPass [OK]
+2026-11-29T16:38:59,480 [main] INFO  a.f.a.i.p.PassChainExecutor - PASS #3: DesugarerPass
+2026-11-29T16:38:59,480 [main] INFO  a.f.a.t.p.p.DesugarerPassImpl -   > Desugaring...
+2026-11-29T16:38:59,508 [main] DEBUG a.f.a.i.p.PassChainExecutor - PASS #3: DesugarerPass [OK]
+2026-11-29T16:38:59,508 [main] INFO  a.f.a.i.p.PassChainExecutor - PASS #4: InlinePass
+2026-11-29T16:38:59,509 [main] INFO  a.f.a.t.p.p.InlinePassImpl - Leaving only relevant operators: CInitPrimed, arbitraryInit, arbitraryInitPrimed, proofAtom, step
+2026-11-29T16:39:00,009 [main] DEBUG a.f.a.i.p.PassChainExecutor - PASS #4: InlinePass [OK]
+2026-11-29T16:39:00,009 [main] INFO  a.f.a.i.p.PassChainExecutor - PASS #5: TemporalPass
+2026-11-29T16:39:00,009 [main] INFO  a.f.a.t.p.p.TemporalPassImpl -   > Rewriting temporal operators...
+2026-11-29T16:39:00,009 [main] INFO  a.f.a.t.p.p.TemporalPassImpl -   > No temporal property specified, nothing to encode
+2026-11-29T16:39:00,009 [main] DEBUG a.f.a.i.p.PassChainExecutor - PASS #5: TemporalPass [OK]
+2026-11-29T16:39:00,009 [main] INFO  a.f.a.i.p.PassChainExecutor - PASS #6: InlinePass
+2026-11-29T16:39:00,010 [main] INFO  a.f.a.t.p.p.InlinePassImpl - Leaving only relevant operators: CInitPrimed, arbitraryInit, arbitraryInitPrimed, proofAtom, step
+2026-11-29T16:39:00,141 [main] DEBUG a.f.a.i.p.PassChainExecutor - PASS #6: InlinePass [OK]
+2026-11-29T16:39:00,141 [main] INFO  a.f.a.i.p.PassChainExecutor - PASS #7: PrimingPass
+2026-11-29T16:39:00,144 [main] INFO  a.f.a.t.p.a.PrimingPassImpl -   > Introducing arbitraryInitPrimed for arbitraryInit'
+2026-11-29T16:39:00,416 [main] DEBUG a.f.a.i.p.PassChainExecutor - PASS #7: PrimingPass [OK]
+2026-11-29T16:39:00,416 [main] INFO  a.f.a.i.p.PassChainExecutor - PASS #8: VCGen
+2026-11-29T16:39:00,417 [main] INFO  a.f.a.t.b.p.VCGenPassImpl -   > Producing verification conditions from the invariant proofAtom
+2026-11-29T16:39:00,430 [main] INFO  a.f.a.t.b.VCGenerator -   > VCGen produced 1 verification condition(s)
+2026-11-29T16:39:00,440 [main] DEBUG a.f.a.i.p.PassChainExecutor - PASS #8: VCGen [OK]
+2026-11-29T16:39:00,441 [main] INFO  a.f.a.i.p.PassChainExecutor - PASS #9: PreprocessingPass
+2026-11-29T16:39:00,441 [main] INFO  a.f.a.t.p.p.PreproPassImpl -   > Before preprocessing: unique renaming
+2026-11-29T16:39:00,450 [main] INFO  a.f.a.t.p.p.PreproPassImpl -  > Applying standard transformations:
+2026-11-29T16:39:00,451 [main] INFO  a.f.a.t.p.p.PreproPassImpl -   > PrimePropagation
+2026-11-29T16:39:00,478 [main] INFO  a.f.a.t.p.p.PreproPassImpl -   > Desugarer
+2026-11-29T16:39:00,550 [main] INFO  a.f.a.t.p.p.PreproPassImpl -   > UniqueRenamer
+2026-11-29T16:39:00,727 [main] INFO  a.f.a.t.p.p.PreproPassImpl -   > Normalizer
+2026-11-29T16:39:00,777 [main] INFO  a.f.a.t.p.p.PreproPassImpl -   > SetMembershipSimplifier
+2026-11-29T16:39:00,826 [main] INFO  a.f.a.t.p.p.PreproPassImpl -   > Keramelizer
+2026-11-29T16:39:00,929 [main] INFO  a.f.a.t.p.p.PreproPassImpl -   > After preprocessing: UniqueRenamer
+2026-11-29T16:39:01,107 [main] DEBUG a.f.a.i.p.PassChainExecutor - PASS #9: PreprocessingPass [OK]
+2026-11-29T16:39:01,107 [main] INFO  a.f.a.i.p.PassChainExecutor - PASS #10: TransitionFinderPass
+2026-11-29T16:39:01,184 [main] INFO  a.f.a.t.p.a.TransitionPassImpl -   > Found 1 initializing transitions
+2026-11-29T16:39:01,224 [main] INFO  a.f.a.t.p.a.TransitionPassImpl -   > Found 18 transitions
+2026-11-29T16:39:01,226 [main] INFO  a.f.a.t.p.a.TransitionPassImpl -   > No constant initializer
+2026-11-29T16:39:01,228 [main] INFO  a.f.a.t.p.a.TransitionPassImpl -   > Applying unique renaming
+2026-11-29T16:39:01,335 [main] DEBUG a.f.a.i.p.PassChainExecutor - PASS #10: TransitionFinderPass [OK]
+2026-11-29T16:39:01,335 [main] INFO  a.f.a.i.p.PassChainExecutor - PASS #11: OptimizationPass
+2026-11-29T16:39:01,341 [main] INFO  a.f.a.t.p.p.OptPassImpl -  > Applying optimizations:
+2026-11-29T16:39:01,342 [main] INFO  a.f.a.t.p.p.OptPassImpl -   > ConstSimplifier
+2026-11-29T16:39:01,526 [main] INFO  a.f.a.t.p.p.OptPassImpl -   > ExprOptimizer
+2026-11-29T16:39:01,667 [main] INFO  a.f.a.t.p.p.OptPassImpl -   > SetMembershipSimplifier
+2026-11-29T16:39:01,694 [main] INFO  a.f.a.t.p.p.OptPassImpl -   > ConstSimplifier
+2026-11-29T16:39:01,857 [main] DEBUG a.f.a.i.p.PassChainExecutor - PASS #11: OptimizationPass [OK]
+2026-11-29T16:39:01,858 [main] INFO  a.f.a.i.p.PassChainExecutor - PASS #12: AnalysisPass
+2026-11-29T16:39:01,861 [main] INFO  a.f.a.t.b.p.AnalysisPassImpl -  > Marking skolemizable existentials and sets to be expanded...
+2026-11-29T16:39:01,862 [main] INFO  a.f.a.t.b.p.AnalysisPassImpl -   > Skolemization
+2026-11-29T16:39:01,871 [main] INFO  a.f.a.t.b.p.AnalysisPassImpl -   > Expansion
+2026-11-29T16:39:01,920 [main] INFO  a.f.a.t.b.p.AnalysisPassImpl -   > Remove unused let-in defs
+2026-11-29T16:39:01,956 [main] INFO  a.f.a.t.b.p.AnalysisPassImpl -  > Running analyzers...
+2026-11-29T16:39:01,966 [main] INFO  a.f.a.t.b.p.AnalysisPassImpl -   > Introduced expression grades
+2026-11-29T16:39:01,966 [main] DEBUG a.f.a.i.p.PassChainExecutor - PASS #12: AnalysisPass [OK]
+2026-11-29T16:39:01,966 [main] INFO  a.f.a.i.p.PassChainExecutor - PASS #13: BoundedChecker
+2026-11-29T16:39:02,004 [main] DEBUG a.f.a.t.b.s.Z3SolverContext - Creating Z3 solver context 0
+2026-11-29T16:39:02,376 [main] DEBUG a.f.a.t.b.t.TransitionExecutorImpl - Step #0, transition #0
+2026-11-29T16:39:02,377 [main] DEBUG a.f.a.t.b.t.TransitionExecutorImpl - Translating to SMT
+2026-11-29T16:41:39,355 [main] DEBUG a.f.a.t.b.SeqModelChecker - Step 0: Transition #0. Is it enabled?
+2026-11-29T16:41:59,652 [main] DEBUG a.f.a.t.b.SeqModelChecker - Step 0: Transition #0 is enabled
+2026-11-29T16:41:59,652 [main] INFO  a.f.a.t.b.SeqModelChecker - State 0: Checking 1 state invariants
+2026-11-29T16:41:59,655 [main] DEBUG a.f.a.t.b.SeqModelChecker - State 0: Checking state invariant 0

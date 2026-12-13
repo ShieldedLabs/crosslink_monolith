@@ -1,0 +1,78 @@
+
+ Error [QNT404]: Type alias 'd::Vote' not found
+
+  at /var/tmp/crosslink-428-followup-20261129-detail/tenderlink/formal/detail_refinement_encoding_tests.qnt:6:35
+  6:   pure def membershipCert(ss: Set[d::Vote], r: int, k: int, v: int): bool =
+                                       ^^^^^^^
+
+
+ Error [QNT404]: Name 'd::vote' not found
+
+  at /var/tmp/crosslink-428-followup-20261129-detail/tenderlink/formal/detail_refinement_encoding_tests.qnt:7:27
+  7:     3 * ((if (ss.contains(d::vote(0, r, k, v))) 3 else 0) +
+                               ^^^^^^^^^^^^^^^^^^^
+
+
+ Error [QNT404]: Name 'd::vote' not found
+
+  at /var/tmp/crosslink-428-followup-20261129-detail/tenderlink/formal/detail_refinement_encoding_tests.qnt:8:27
+  8:          (if (ss.contains(d::vote(1, r, k, v))) 3 else 0) +
+                               ^^^^^^^^^^^^^^^^^^^
+
+
+ Error [QNT404]: Name 'd::vote' not found
+
+  at /var/tmp/crosslink-428-followup-20261129-detail/tenderlink/formal/detail_refinement_encoding_tests.qnt:9:27
+  9:          (if (ss.contains(d::vote(2, r, k, v))) 1 else 0) +
+                               ^^^^^^^^^^^^^^^^^^^
+
+
+ Error [QNT404]: Name 'd::vote' not found
+
+  at /var/tmp/crosslink-428-followup-20261129-detail/tenderlink/formal/detail_refinement_encoding_tests.qnt:10:27
+  10:          (if (ss.contains(d::vote(3, r, k, v))) 1 else 0)) > 16
+                                ^^^^^^^^^^^^^^^^^^^
+
+
+ Error [QNT404]: Name 'd::vote' not found
+
+  at /var/tmp/crosslink-428-followup-20261129-detail/tenderlink/formal/detail_refinement_encoding_tests.qnt:15:37
+  15:     val matching = members.map(p => d::vote(p, r, k, v))
+                                          ^^^^^^^^^^^^^^^^^^^
+
+
+ Error [QNT404]: Name 'd::vote' not found
+
+  at /var/tmp/crosslink-428-followup-20261129-detail/tenderlink/formal/detail_refinement_encoding_tests.qnt:35:26
+  35:     val sufficient = Set(d::vote(0, 0, 1, v), d::vote(1, 0, 1, v))
+                               ^^^^^^^^^^^^^^^^^^^
+
+
+ Error [QNT404]: Name 'd::vote' not found
+
+  at /var/tmp/crosslink-428-followup-20261129-detail/tenderlink/formal/detail_refinement_encoding_tests.qnt:35:47
+  35:     val sufficient = Set(d::vote(0, 0, 1, v), d::vote(1, 0, 1, v))
+                                                    ^^^^^^^^^^^^^^^^^^^
+
+
+ Error [QNT404]: Name 'd::vote' not found
+
+  at /var/tmp/crosslink-428-followup-20261129-detail/tenderlink/formal/detail_refinement_encoding_tests.qnt:36:28
+  36:     val insufficient = Set(d::vote(0, 0, 1, v), d::vote(2, 0, 1, v), d::vote(3, 0, 1, v))
+                                 ^^^^^^^^^^^^^^^^^^^
+
+
+ Error [QNT404]: Name 'd::vote' not found
+
+  at /var/tmp/crosslink-428-followup-20261129-detail/tenderlink/formal/detail_refinement_encoding_tests.qnt:36:49
+  36:     val insufficient = Set(d::vote(0, 0, 1, v), d::vote(2, 0, 1, v), d::vote(3, 0, 1, v))
+                                                      ^^^^^^^^^^^^^^^^^^^
+
+
+ Error [QNT404]: Name 'd::vote' not found
+
+  at /var/tmp/crosslink-428-followup-20261129-detail/tenderlink/formal/detail_refinement_encoding_tests.qnt:36:70
+  36:     val insufficient = Set(d::vote(0, 0, 1, v), d::vote(2, 0, 1, v), d::vote(3, 0, 1, v))
+                                                                           ^^^^^^^^^^^^^^^^^^^
+
+error: parsing failed

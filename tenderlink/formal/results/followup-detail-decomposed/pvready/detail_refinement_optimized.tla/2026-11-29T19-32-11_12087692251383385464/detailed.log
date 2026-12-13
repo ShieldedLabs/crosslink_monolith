@@ -1,0 +1,46 @@
+2026-11-29T19:32:11,718 [main] INFO  a.f.a.t.Tool$ - # APALACHE version: 0.62.4 | build: 7954daf
+2026-11-29T19:32:11,736 [main] INFO  a.f.a.t.t.o.CheckCmd - Tuning: 
+2026-11-29T19:32:12,081 [main] INFO  a.f.a.i.p.PassChainExecutor - PASS #0: SanyParser
+2026-11-29T19:32:13,131 [main] DEBUG a.f.a.i.p.PassChainExecutor - PASS #0: SanyParser [OK]
+2026-11-29T19:32:13,132 [main] INFO  a.f.a.i.p.PassChainExecutor - PASS #1: TypeCheckerSnowcat
+2026-11-29T19:32:13,132 [main] INFO  a.f.a.t.p.t.EtcTypeCheckerPassImpl -  > Running Snowcat .::.
+2026-11-29T19:32:21,686 [main] INFO  a.f.a.t.p.t.EtcTypeCheckerPassImpl -  > Your types are purrfect!
+2026-11-29T19:32:21,687 [main] INFO  a.f.a.t.p.t.EtcTypeCheckerPassImpl -  > All expressions are typed
+2026-11-29T19:32:21,688 [main] DEBUG a.f.a.i.p.PassChainExecutor - PASS #1: TypeCheckerSnowcat [OK]
+2026-11-29T19:32:21,689 [main] INFO  a.f.a.i.p.PassChainExecutor - PASS #2: ConfigurationPass
+2026-11-29T19:32:21,697 [main] INFO  a.f.a.t.p.p.ConfigurationPassImpl -   > Set the initialization predicate to optimizedInit
+2026-11-29T19:32:21,699 [main] INFO  a.f.a.t.p.p.ConfigurationPassImpl -   > Set the transition predicate to DRPVReady
+2026-11-29T19:32:21,701 [main] DEBUG a.f.a.i.p.PassChainExecutor - Adapted exception intercepted: 
+at.forsyte.apalache.io.ConfigurationError: Operator DRPVReady not found (used as the transition predicate)
+	at at.forsyte.apalache.tla.passes.pp.ConfigurationPassImpl.assertDecl$1(ConfigurationPassImpl.scala:227)
+	at at.forsyte.apalache.tla.passes.pp.ConfigurationPassImpl.ensureDeclarationsArePresent(ConfigurationPassImpl.scala:234)
+	at at.forsyte.apalache.tla.passes.pp.ConfigurationPassImpl.execute(ConfigurationPassImpl.scala:109)
+	at at.forsyte.apalache.infra.passes.PassChainExecutor.exec(PassChainExecutor.scala:70)
+	at at.forsyte.apalache.infra.passes.PassChainExecutor.$anonfun$runPassOnModule$3(PassChainExecutor.scala:59)
+	at scala.util.Either.flatMap(Either.scala:360)
+	at at.forsyte.apalache.infra.passes.PassChainExecutor.$anonfun$runPassOnModule$1(PassChainExecutor.scala:57)
+	at scala.collection.LinearSeqOps.foldLeft(LinearSeq.scala:183)
+	at scala.collection.LinearSeqOps.foldLeft$(LinearSeq.scala:179)
+	at scala.collection.immutable.List.foldLeft(List.scala:79)
+	at at.forsyte.apalache.infra.passes.PassChainExecutor.runOnPasses(PassChainExecutor.scala:50)
+	at at.forsyte.apalache.infra.passes.PassChainExecutor.run(PassChainExecutor.scala:41)
+	at at.forsyte.apalache.tla.tooling.opt.CheckCmd.$anonfun$run$1(CheckCmd.scala:195)
+	at at.forsyte.apalache.tla.tooling.opt.ApalacheCommand.runWithOptions(ApalacheCommand.scala:190)
+	at at.forsyte.apalache.tla.tooling.opt.CheckCmd.run(CheckCmd.scala:191)
+	at at.forsyte.apalache.tla.Tool$.runCommand(Tool.scala:169)
+	at at.forsyte.apalache.tla.Tool$.runInScope(Tool.scala:148)
+	at at.forsyte.apalache.tla.Tool$.$anonfun$run$1(Tool.scala:102)
+	at scala.runtime.java8.JFunction0$mcI$sp.apply(JFunction0$mcI$sp.scala:17)
+	at at.forsyte.apalache.io.OutputManager$.$anonfun$withState$1(OutputManager.scala:280)
+	at java.base/jdk.internal.vm.ScopedValueContainer.runWithoutScope(ScopedValueContainer.java:112)
+	at java.base/jdk.internal.vm.ScopedValueContainer.run(ScopedValueContainer.java:98)
+	at java.base/java.lang.ScopedValue$Carrier.run(ScopedValue.java:466)
+	at at.forsyte.apalache.io.OutputManager$.at$forsyte$apalache$io$OutputManager$$withState(OutputManager.scala:280)
+	at at.forsyte.apalache.io.OutputManager$Scope.run(OutputManager.scala:253)
+	at at.forsyte.apalache.io.OutputManager$.withScope(OutputManager.scala:259)
+	at at.forsyte.apalache.tla.Tool$.run(Tool.scala:102)
+	at at.forsyte.apalache.tla.Tool$.main(Tool.scala:38)
+	at at.forsyte.apalache.tla.Tool.main(Tool.scala)
+2026-11-29T19:32:21,704 [main] ERROR a.f.a.t.Tool$ - Configuration error (see the manual): Operator DRPVReady not found (used as the transition predicate)
+2026-11-29T19:32:21,704 [main] INFO  a.f.a.t.Tool$ - It took me 0 days  0 hours  0 min  9 sec
+2026-11-29T19:32:21,705 [main] INFO  a.f.a.t.Tool$ - Total time: 9.981 sec

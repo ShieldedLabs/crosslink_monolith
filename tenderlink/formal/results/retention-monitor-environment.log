@@ -1,0 +1,26 @@
+RECORDED_UTC=2026-11-29T16:04:59Z
+CWD=/var/tmp/d28-retention-20261129
+START_COMMIT=f55c7b7008831e7c7461ff7ffea52439198b4ea6
+BRANCH=verify/d28-retention
+JVM_ARGS=-Xmx3g -XX:ActiveProcessorCount=2
+JAVA_TOOL_OPTIONS=-XX:ActiveProcessorCount=2
+JAVA_HOME=/usr/lib/jvm/java-25-openjdk
+TMPDIR=/var/tmp
+ADMISSION=flock -s -w120 /home/sam/.cache/serenum_release/memory-perf.lock
+PROOF_TIMEOUT=timeout -k10s 590s
+0.35.0
+v25.8.1
+OpenJDK 64-Bit Server VM warning: Insufficient space for shared memory file:
+   3970685
+Try using the -Djava.io.tmpdir= option to select an alternate temp location.
+
+openjdk version "25.0.2" 2026-01-20
+OpenJDK Runtime Environment (build 25.0.2)
+OpenJDK 64-Bit Server VM (build 25.0.2, mixed mode, sharing)
+e5223915507b65cc5f1638bd037ede60f8a4fc1644aff46355779f9b05df9262  /home/sam/.quint/apalache-dist-0.62.4/apalache/lib/apalache.jar
+f8d4643705369d0642d9345a479e7cc8b7929710dc966e7f9a374bf03e526fe4  /home/sam/.quint/apalache-dist-0.62.4/apalache/bin/apalache-mc
+4e8e20625162401e2934d8c7e8789a53c057fb578a8f0f47d2883a5e44b4d009  /home/sam/dev/crosslink_monolith/tenderlink/formal/node_modules/@informalsystems/quint/dist/src/cli.js
+OWNED_SERVER_CWD=/var/tmp/d28-retention-20261129
+java --sun-misc-unsafe-memory-access=allow -Xmx3g -XX:ActiveProcessorCount=2 -XX:+UseG1GC -XX:G1PeriodicGCInterval=600000 -XX:+G1PeriodicGCInvokesConcurrent -Djava.io.tmpdir=/var/tmp/SANYXbNrWUongs -jar /home/sam/.quint/apalache-dist-0.62.4/apalache/bin/../lib/apalache.jar --out-dir=tenderlink/formal/results/retention-monitor-diagnostics server --port=8922 
+State  Recv-Q Send-Q Local Address:Port Peer Address:PortProcess                            
+LISTEN 0      4096               *:8922            *:*    users:(("java",pid=3966515,fd=15))

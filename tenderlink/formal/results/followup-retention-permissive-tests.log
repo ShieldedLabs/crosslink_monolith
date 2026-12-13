@@ -1,0 +1,44 @@
+# Re-run for #521 on 2026-12-11T17:18Z, quint 0.35.0
+source_sha256=97a46172b4182017b2cc23e5330afa0b862ca75e3a607082414e463b3237f102
+model_sha256=61fd4cdfafeacab734b55c96be47aa5c940e0bcfee6ea71b0cb5faa04b12dd2f
+PASS: exact generated model; only oracle expression and module names changed
+......
+----------------------------------------------------------------------
+Ran 6 tests in 0.001s
+
+OK
+
+  retention_permissive_tests
+    ok oneSidedOracleTableTest passed 1 test(s)
+    ok falseInvalidSlotAdmittedTest passed 1 test(s)
+    ok falseInvalidSlotCannotPinVCTest passed 1 test(s)
+    ok falseInvalidSlotRevalidatedBeforeLockTest passed 1 test(s)
+    ok falseInvalidPendingAdmittedTest passed 1 test(s)
+    ok falseInvalidPendingCannotDecideTest passed 1 test(s)
+    ok falseInvalidPendingPersistsAcrossCrashTest passed 1 test(s)
+    ok freshValidRepairsPendingAndPublishesTest passed 1 test(s)
+    ok falseInvalidCallbackAdmittedTest passed 1 test(s)
+    ok reaskedCallbackUpgradesNoTest passed 1 test(s)
+    ok validCallbackCannotBecomeNoTest passed 1 test(s)
+    ok freshValidAfterNegativeCallbackTest passed 1 test(s)
+    ok oldRoundNegativePendingRevalidatesTest passed 1 test(s)
+    ok freshInvalidDoesNotPoisonValidVCTest passed 1 test(s)
+    ok negativeExactAliasPreservesValidatedBodyTest passed 1 test(s)
+    ok freshValidResolvesDistinctHeadersSameIDTest passed 1 test(s)
+    ok negativeVerdictOnOtherIDDoesNotResolveTest passed 1 test(s)
+    ok actualInvalidNeverGetsValidTest passed 1 test(s)
+    ok actualInvalidPendingCannotDecideTest passed 1 test(s)
+    ok negativeCallbackDoesNotBypassGenerationTest passed 1 test(s)
+    ok negativeCallbackDoesNotBypassHeightTest passed 1 test(s)
+    ok falseNegativeDoesNotBypassPublicationFenceTest passed 1 test(s)
+    ok falseNegativeDoesNotConsumeAnExtraBodyTest passed 1 test(s)
+
+  23 passing (935ms)
+
+  retention_original_negative_controls
+    ok originalExcludesFalseInvalidInstallTest passed 1 test(s)
+    ok originalExcludesFalseInvalidPendingTest passed 1 test(s)
+    ok originalExcludesFalseInvalidCallbackTest passed 1 test(s)
+
+  3 passing (128ms)
+exit=0

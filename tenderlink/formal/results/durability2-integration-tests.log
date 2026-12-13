@@ -1,0 +1,47 @@
+
+  durability_ok
+    ok resignAfterCrashTest passed 1 test(s)
+    ok noSignBeforeCheckpointTest passed 1 test(s)
+    ok forgetUnsignedIntentTest passed 1 test(s)
+    ok noRollbackTest passed 1 test(s)
+    ok noLateLockTest passed 1 test(s)
+    ok noRevivalTest passed 1 test(s)
+    ok competingRelockTest passed 1 test(s)
+    ok nilPreservesLockTest passed 1 test(s)
+    ok committedChoiceCannotChangeTest passed 1 test(s)
+    ok publishBeforeOwnCheckpointTest passed 1 test(s)
+    ok retiredRoundReplayTest passed 1 test(s)
+    ok retiredHeightReplayTest passed 1 test(s)
+
+  12 passing (560ms)
+
+  durability_nowbs
+    ok equivocationTest passed 1 test(s)
+
+  1 passing (59ms)
+
+  durability_rollback
+    ok rollbackTest passed 1 test(s)
+
+  1 passing (53ms)
+
+  durability_splitlock
+    ok lockLossTest passed 1 test(s)
+
+  1 passing (56ms)
+
+  durability2
+    ok threeRoundRecoveryTest passed 1 test(s)
+    ok preparedRetirementOverapproxTest passed 1 test(s)
+
+  2 passing (206ms)
+
+  durability2_authority
+    ok lockBeforeSignatureTest passed 1 test(s)
+    ok signatureSubsetTest passed 1 test(s)
+    ok preparedCrashStuttersTest passed 1 test(s)
+    ok pendingIntentMustFenceTest passed 1 test(s)
+    ok boundedRetirementKeepsAuthorityTest passed 1 test(s)
+    ok unfencedLockOriginCounterexampleTest passed 1 test(s)
+
+  6 passing (372ms)

@@ -1,0 +1,12 @@
+2026-11-29T14:26:33+00:00
+
+  durability2_authority
+    ok lockBeforeSignatureTest passed 1 test(s)
+    ok signatureSubsetTest passed 1 test(s)
+    ok preparedCrashStuttersTest passed 1 test(s)
+    ok pendingIntentMustFenceTest passed 1 test(s)
+    ok boundedRetirementKeepsAuthorityTest passed 1 test(s)
+    ok unfencedLockOriginCounterexampleTest passed 1 test(s)
+
+  6 passing (414ms)
+EXIT=0

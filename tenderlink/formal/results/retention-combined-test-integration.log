@@ -1,0 +1,56 @@
+2026-11-29T15:58:18Z
+3e3c2af4c7171e24457e64cce204efa54a744e4f67133f6fb6623bb19165d0a6  retention_combined.qnt
+9b1d382786a47a477373878d57737018ba8747c2c02748022681a657eaa38530  retention_combined_tests.qnt
+fb8136024243e6ba70cb60730488340deab2230bab8e580b7ac22fcc1cda152a  retention_combined_leaf.qnt
+58da3c95a0369a300ff638010b6cafc58b2f3026290fbf2432e7992b4f13bd41  retention_combined_leaf_tests.qnt
+9105ebbf03a562c35674027db0e74faff5a4aa909a5d9ef152295f6c555a2eee  retention_combined_small.qnt
+99870720df8e273823b9abc4b3250ea5f9b5667d9deb5917cbab9ea935e4bd0b  retention_combined_small_tests.qnt
+
+  retention_combined_tests
+    ok allThreeBodyRolesTest passed 1 test(s)
+    ok oldPendingCallbackAfterRoundAndCrashTest passed 1 test(s)
+    ok reusedExactHeaderGetsNewLifetimeTest passed 1 test(s)
+    ok delayedOldCallbackRejectedTest passed 1 test(s)
+    ok pcPublicationThenCompetingCurrentSlotTest passed 1 test(s)
+    ok stagedIntentCheckpointCrashCompletionTest passed 1 test(s)
+
+  6 passing (499ms)
+
+  retention_combined_candidate_controls
+    ok missingOutputImageLinkTest passed 1 test(s)
+    ok missingIntentBirthBoundTest passed 1 test(s)
+
+  2 passing (166ms)
+
+  retention_combined_leaf_tests
+    ok allThreeBodyRolesTest passed 1 test(s)
+    ok oldPendingCallbackAfterRoundAndCrashTest passed 1 test(s)
+    ok reusedExactHeaderGetsNewLifetimeTest passed 1 test(s)
+    ok delayedOldCallbackRejectedTest passed 1 test(s)
+    ok pcPublicationThenCompetingCurrentSlotTest passed 1 test(s)
+    ok stagedIntentCheckpointCrashCompletionTest passed 1 test(s)
+
+  6 passing (505ms)
+
+  retention_combined_leaf_candidate_controls
+    ok missingOutputImageLinkTest passed 1 test(s)
+    ok missingIntentBirthBoundTest passed 1 test(s)
+
+  2 passing (185ms)
+
+  retention_combined_small_tests
+    ok allThreeBodyRolesTest passed 1 test(s)
+    ok oldPendingCallbackAfterRoundAndCrashTest passed 1 test(s)
+    ok reusedExactHeaderGetsNewLifetimeTest passed 1 test(s)
+    ok delayedOldCallbackRejectedTest passed 1 test(s)
+    ok pcPublicationThenCompetingCurrentSlotTest passed 1 test(s)
+    ok stagedIntentCheckpointCrashCompletionTest passed 1 test(s)
+
+  6 passing (515ms)
+
+  retention_combined_small_candidate_controls
+    ok missingOutputImageLinkTest passed 1 test(s)
+    ok missingIntentBirthBoundTest passed 1 test(s)
+
+  2 passing (179ms)
+RETENTION_COMBINED_TEST_INTEGRATION_PASS

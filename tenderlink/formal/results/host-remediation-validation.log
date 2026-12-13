@@ -1,0 +1,55 @@
+Issue #428 host remediation validation ledger
+Original integrated investigation: 0ddcf67ab35fcf1aae03de4a4be4e9fedb00a686
+Persistent-authority fix: bc390faaef3ba09d642ef24e5517e0f1d8337f3a
+Coherent-roster fix: e7df7d615a37adc4ee29843ee4d7a2fe127b512d
+Merge: 9946996e42022527a2bbb0e2fdf269846b6c13af
+Test-import correction / tested production: 3aa3c7e89a323f33186eb3bbefb5a35609ecccac
+Rust: 1.94.0 (4a4ef493e 2026-03-02)
+Builds/tests used the shared memory-perf.lock in shared mode, bounded command deadlines and CARGO_BUILD_JOBS=2. These are functional checks, not performance measurements.
+
+PASS: baseline host BFT tests, 21 passed, zero failed.
+Command in zebra-crosslink: cargo test --locked -p zebra-state --lib new_network::bft::tests -- --test-threads=1
+Raw: host-baseline-bft-tests.log
+
+PASS: persistent-authority patch, 25 host BFT tests passed, zero failed.
+Raw: host-persistent-authority-tests.log
+
+FAILED INITIAL COMPILE: combined patch's new fixture imported private service::ChainTipSender.
+Corrected to service::chain_tip::ChainTipSender; no production semantic correction was needed.
+Raw: host-roster-initial-compile.log
+
+PASS AFTER CORRECTION: 28 host BFT tests plus 1 state-publication test, zero failed.
+Commands in zebra-crosslink:
+  cargo test --locked -p zebra-state --lib new_network::bft::tests -- --test-threads=1
+  cargo test --locked -p zebra-state --lib service::write::tests -- --test-threads=1
+Raw: host-roster-focused-tests.log
+New coverage is helper/application-boundary behavior and empty-state publication, not full store_decision/pruning integration or a network execution. See host-fixes-review.log for exact source-review/test distinctions.
+
+PASS: npm test in tenderlink/formal, 28 distinct model files typechecked and 195 deterministic case executions passed; elaboration/compact-generator self-tests passed. Four retention files are typechecked a second time by their runner; 32 TYPECHECK lines are not 32 distinct files.
+Raw: host-quint-regression.log
+
+FAIL, NOT A CLEAN SUITE: cargo test --locked -p zebra-state -- --test-threads=2
+277 passed, 7 failed, 16 ignored in the library target. Cargo stopped before later targets. The chained zebrad check did not run in this attempt.
+Raw: host-state-suite.log
+All seven failing names were rerun in a separate detached worktree at original commit 0ddcf67ab35fcf1aae03de4a4be4e9fedb00a686 and all seven failed there too. The nullifier regression seed generated in the current run was reused; it is retained in host-state-nullifier-seed.txt. The same seven-name failure sets were compared programmatically and matched.
+Raw baseline comparison: host-state-baseline-failures.log
+These baseline failures remain unresolved; they are not converted into passes or silently skipped in the current suite result.
+
+PASS, separate command after the suite failure: cargo check --locked -p zebrad
+Raw: host-zebrad-check.log
+
+PASS, historical provenance: all 52 entries in host-audit-source.sha256 and host-review-source.sha256 matched Git bytes at 0ddcf67ab35fcf1aae03de4a4be4e9fedb00a686. Historical audit source pins were not rewritten to pretend the old audit checked the fixes.
+PASS, unchanged-input comparison: no changes since 0ddcf67ab in tenderlink/src, tenderlink/tests, Tenderlink Cargo files, formal Quint/Lean files, Rust proof templates or formal package manifests. Host changes do not silently enlarge the scope of the old machine-checked proofs.
+
+INCOMPLETE FIRST TENDERLINK COMMAND: the 600-second deadline expired after eight targets had completed, while d28_guided was running. Completed-target summaries recorded 283 passed, zero failed, 3 ignored; partial d28_guided output is not counted. This timeout is not a pass.
+Command: cargo test --offline --locked --manifest-path tenderlink/Cargo.toml -- --test-threads=2 --skip tests::single_rt
+Raw: host-tenderlink-timeout.log
+
+PASS, resumed at target boundaries: all eleven remaining Tenderlink integration targets and documentation tests completed, 106 passed, zero failed, 5 ignored. The interrupted d28_guided target was rerun in full, not merely continued after its partial output.
+Command: cargo test --offline --locked --manifest-path tenderlink/Cargo.toml --test d28_guided --test d28_merkle --test d28_metrics --test d28_perf --test d28_public --test d28_receiver --test d28_receiver_model --test d28_receiver_sim --test d28_runtime --test d28_sparse --test d28_wire -- --test-threads=2
+Then: cargo test --offline --locked --manifest-path tenderlink/Cargo.toml --doc -- --test-threads=2
+Raw: host-tenderlink-remaining-targets.log
+COMBINED COMPLETED-TARGET RESULT: 389 passed, zero failed, 8 existing ignored, 1 explicitly filtered legacy demonstration (tests::single_rt). This covers the two unit targets, all seventeen default-feature integration targets and documentation tests. It is not a successful exit of the original timed-out command, nor an all-features or release benchmark run.
+
+No production node, cloud resource or device was launched for these host fixes. No full network-fork reproduction, physical power-loss test, full workspace test, or fresh Lean/Apalache/TLC/Kani proof run is claimed. Those proof inputs are unchanged; the fresh formal run here is the Quint typecheck/test command above.
+

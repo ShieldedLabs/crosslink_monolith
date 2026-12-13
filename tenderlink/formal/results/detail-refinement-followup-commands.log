@@ -1,0 +1,40 @@
+Dedicated worktree: /var/tmp/d28-detail-refinement-20261129
+Inherited commit: 84d4eb117667c177169942ee59e846cd6df3ca06
+Follow-up cutoff: 2026-11-29T16:30:00Z; commit/report/cleanup by16:33Z.
+No original Quint source, production Rust, shared config, network, nodes, databases, or keys changed/exercised.
+
+Q=/home/sam/dev/crosslink_monolith/tenderlink/formal/node_modules/.bin/quint
+A=/home/sam/.quint/apalache-dist-0.62.4/apalache/bin/apalache-mc
+LOCK=/home/sam/.cache/serenum_release/memory-perf.lock
+export JAVA_HOME=/usr/lib/jvm/java-25-openjdk
+export PATH="$JAVA_HOME/bin:$PATH"
+export JVM_ARGS='-Xmx3g -XX:ActiveProcessorCount=2'
+export TMPDIR=/var/tmp
+
+# Inherited pins independently checked before any report edit (38 entries PASS):
+sha256sum -c tenderlink/formal/results/detail-refinement-pins.sha256
+# Output: detail-refinement-followup-inherited-pins.log
+
+# One generator-only follow-up optimization; exact input hash is checked first:
+python3 tenderlink/formal/detail_refinement_compact_prepare.py
+# Output: detail-refinement-compact-prepare.log + elaboration JSON + compact TLA.
+python3 tenderlink/formal/detail_refinement_compact_test.py
+# Output: detail-refinement-compact-tests.log; no temporary fixtures remain.
+flock -s -w 120 "$LOCK" timeout -k 10s 90s "$A" typecheck tenderlink/formal/results/detail-refinement-compact/detail_refinement_optimized.tla
+# Output: detail-refinement-compact-typecheck.log, shell exit0.
+
+# Exact full-preservation command; harness timeout750s, shell cap590+10s,
+# admission wait <=120s. START_UTC, SHELL_EXIT and END_UTC saved by the shell.
+flock -s -w 120 "$LOCK" timeout -k 10s 590s "$A" check --init=optimizedInit --next=optimizedStep --inv=optimizedProof --length=1 tenderlink/formal/results/detail-refinement-compact/detail_refinement_optimized.tla
+# Output: detail-refinement-compact-preservation.log. Job25386.
+# Input SHA256e941c7f139ca454160fadc10715750d5d9ef1f46e888d24be6d4d2d7c75e14c7.
+# Owned shell3975193/flock3975195/timeout3975196/Java3975197 (PGID3975196).
+
+# Original detailed-action/relation controls rerun (all 12; not fullStep closure):
+flock -s -w 120 "$LOCK" timeout -k 10s 120s sh -c 'Q=/home/sam/dev/crosslink_monolith/tenderlink/formal/node_modules/.bin/quint; "$Q" typecheck tenderlink/formal/detail_refinement_tests.qnt && "$Q" test tenderlink/formal/detail_refinement_tests.qnt --main detail_refinement_tests --max-samples 1 --seed 1 --verbosity 2'
+# Output: detail-refinement-followup-tests.log.
+
+# Original elaboration fail-closed tests and optimized preparer idempotency:
+python3 tenderlink/formal/detail_refinement_prepare_test.py
+python3 tenderlink/formal/detail_refinement_optimized_prepare.py tenderlink/formal/results/detail-refinement-optimized-compile.log
+# Output: detail-refinement-followup-elaboration-tests.log.

@@ -1,0 +1,72 @@
+HARNESS reachable_flush_success_and_each_failure: 629 checks; statuses={'SUCCESS': 628, 'UNREACHABLE': 1}
+UNREACHABLE STDLIB ONLY: std::fmt::Arguments::<'_>::from_str.assertion.1: "attempt to shift left with overflow": ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/fmt/mod.rs:820:38 in function std::fmt::Arguments::<'_>::from_str
+SEMANTIC reachable_flush_success_and_each_failure #42: SUCCESS: flush witness target is production x86_64 usize
+SEMANTIC reachable_flush_success_and_each_failure #43: SUCCESS: constructed arbitrary deployment is admissible without assumptions
+SEMANTIC reachable_flush_success_and_each_failure #44: SUCCESS: reachable success and both independent failure stages
+SEMANTIC reachable_flush_success_and_each_failure #45: SUCCESS: source poisoning derived for every error variant
+SEMANTIC reachable_flush_success_and_each_failure #46: SUCCESS: each selected scenario reaches encoder
+SEMANTIC reachable_flush_success_and_each_failure #47: SUCCESS: only encode failure prevents replacement invocation
+SEMANTIC reachable_flush_success_and_each_failure #48: SUCCESS: noncanonical first encoding selects all four regions
+SEMANTIC reachable_flush_success_and_each_failure #49: SUCCESS: only success clears both dirt flags
+SEMANTIC reachable_flush_success_and_each_failure #50: SUCCESS: success clean no-op or poisoned error persists
+SEMANTIC reachable_flush_success_and_each_failure #51: SUCCESS: no backend retry after failure or clean success
+HARNESS flush_control_and_snapshot_all_usize: 672 checks; statuses={'SUCCESS': 671, 'UNREACHABLE': 1}
+SEMANTIC flush_control_and_snapshot_all_usize #43: SUCCESS: flush proof target is production x86_64 usize
+SEMANTIC flush_control_and_snapshot_all_usize #51: SUCCESS: flush derives exact error from control and interface outcomes
+SEMANTIC flush_control_and_snapshot_all_usize #52: SUCCESS: flush error poisons regardless of error variant
+SEMANTIC flush_control_and_snapshot_all_usize #53: SUCCESS: layout checked before encode; clean and poisoned do no work
+SEMANTIC flush_control_and_snapshot_all_usize #54: SUCCESS: replacement only after successful encoding
+SEMANTIC flush_control_and_snapshot_all_usize #55: SUCCESS: dirty cleared only on successful replacement
+SEMANTIC flush_control_and_snapshot_all_usize #56: SUCCESS: publication dirt cleared only on successful replacement
+SEMANTIC flush_control_and_snapshot_all_usize #61: SUCCESS: metadata selected on every replacement
+SEMANTIC flush_control_and_snapshot_all_usize #70: SUCCESS: body selection uses pre-encode dirt and lengths in physical order
+SEMANTIC flush_control_and_snapshot_all_usize #72: SUCCESS: exact bounded region count
+SEMANTIC flush_control_and_snapshot_all_usize #73: SUCCESS: flush continuation rejects poisoned or accepts clean state
+SEMANTIC flush_control_and_snapshot_all_usize #74: SUCCESS: poisoned or already clean continuation performs no encode or replacement
+UNREACHABLE STDLIB ONLY: std::fmt::Arguments::<'_>::from_str.assertion.1: "attempt to shift left with overflow": ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/fmt/mod.rs:820:38 in function std::fmt::Arguments::<'_>::from_str
+HARNESS poison_monotone_and_error_mapping: 228 checks; statuses={'SUCCESS': 227, 'UNREACHABLE': 1}
+UNREACHABLE STDLIB ONLY: std::fmt::Arguments::<'_>::from_str.assertion.1: "attempt to shift left with overflow": ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/fmt/mod.rs:820:38 in function std::fmt::Arguments::<'_>::from_str
+SEMANTIC poison_monotone_and_error_mapping #33: SUCCESS: initial ready matches poison
+SEMANTIC poison_monotone_and_error_mapping #34: SUCCESS: all mutation errors map to Storage
+SEMANTIC poison_monotone_and_error_mapping #35: SUCCESS: first error poisons without assuming outcome
+SEMANTIC poison_monotone_and_error_mapping #36: SUCCESS: poisoned ready fails closed
+SEMANTIC poison_monotone_and_error_mapping #37: SUCCESS: second error classification
+SEMANTIC poison_monotone_and_error_mapping #38: SUCCESS: poison monotonic over two arbitrary results
+SEMANTIC poison_monotone_and_error_mapping #39: SUCCESS: success never clears poison
+SEMANTIC poison_monotone_and_error_mapping #40: SUCCESS: continuation ready rejects every poisoned state
+HARNESS body_cache_predicate_all_usize: 15 checks; statuses={'SUCCESS': 15}
+SEMANTIC body_cache_predicate_all_usize #1: SUCCESS: reuse iff canonical clean same length
+SEMANTIC body_cache_predicate_all_usize #2: SUCCESS: same-length explicit dirt still invalidates
+SEMANTIC body_cache_predicate_all_usize #3: SUCCESS: noncanonical always invalidates
+HARNESS reachable_layout_boundaries: 141 checks; statuses={'SUCCESS': 141}
+SEMANTIC reachable_layout_boundaries #4: SUCCESS: proof target is production x86_64 usize
+SEMANTIC reachable_layout_boundaries #11: SUCCESS: every admitted member count has a reachable maximal body
+SEMANTIC reachable_layout_boundaries #12: SUCCESS: maximal body layout reachable
+SEMANTIC reachable_layout_boundaries #13: SUCCESS: next body size rejected at isize ceiling
+SEMANTIC reachable_layout_boundaries #14: SUCCESS: minimum layout accepted
+SEMANTIC reachable_layout_boundaries #15: SUCCESS: zero members rejected
+SEMANTIC reachable_layout_boundaries #16: SUCCESS: zero body rejected
+SEMANTIC reachable_layout_boundaries #18: SUCCESS: first unrepresentable member count rejected
+SEMANTIC reachable_layout_boundaries #19: SUCCESS: maximum machine inputs rejected without panic
+HARNESS image_regions_exact_all_usize: 129 checks; statuses={'SUCCESS': 128, 'UNREACHABLE': 1}
+UNREACHABLE STDLIB ONLY: std::fmt::Arguments::<'_>::from_str.assertion.1: "attempt to shift left with overflow": ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/fmt/mod.rs:820:38 in function std::fmt::Arguments::<'_>::from_str
+SEMANTIC image_regions_exact_all_usize #25: SUCCESS: proof target is production x86_64 usize
+SEMANTIC image_regions_exact_all_usize #26: SUCCESS: regions reject exactly invalid limits
+SEMANTIC image_regions_exact_all_usize #27: SUCCESS: invalid regions fail with Config
+SEMANTIC image_regions_exact_all_usize #31: SUCCESS: coverage starts at zero
+SEMANTIC image_regions_exact_all_usize #33: SUCCESS: exact metadata allowance
+SEMANTIC image_regions_exact_all_usize #35: SUCCESS: coverage ends at exact image size
+SEMANTIC image_regions_exact_all_usize #39: SUCCESS: nonempty ordered region
+SEMANTIC image_regions_exact_all_usize #41: SUCCESS: every region inside image
+SEMANTIC image_regions_exact_all_usize #45: SUCCESS: adjacency implies no gaps or overlap
+SEMANTIC image_regions_exact_all_usize #49: SUCCESS: three equal full body regions
+SEMANTIC image_regions_exact_all_usize #54: SUCCESS: exact widened body offset
+HARNESS image_size_exact_all_usize: 54 checks; statuses={'SUCCESS': 54}
+SEMANTIC image_size_exact_all_usize #14: SUCCESS: proof target is production x86_64 usize
+SEMANTIC image_size_exact_all_usize #15: SUCCESS: exact layout acceptance iff mathematical bounds
+SEMANTIC image_size_exact_all_usize #17: SUCCESS: invalid layout fails with Config
+SEMANTIC image_size_exact_all_usize #18: SUCCESS: exact widened image size
+SEMANTIC image_size_exact_all_usize #19: SUCCESS: allocation-size ceiling
+ALL 58 explicit template assertion sites match log descriptions as a multiset: SUCCESS
+ALL CHECK STATUSES: {'SUCCESS': 1864, 'UNREACHABLE': 4}; total=1868
+Healthy wrapper exit=0 and complete 7/7 harness receipt: PASS

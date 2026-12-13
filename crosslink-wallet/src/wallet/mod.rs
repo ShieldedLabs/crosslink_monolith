@@ -102,7 +102,6 @@ use zcash_client_backend::{
 
 // @TODO (Giovanni): Move to better location
 pub mod scanner;
-pub mod node_rpc;
 
 /// The crosslink-wallet program: STP link to a node, config and seed, headless JSON-RPC.
 pub mod link;
@@ -6544,7 +6543,7 @@ mod tests {
         let fvk = keys.orchard_fvk.clone().unwrap();
         let ours = fvk.address_at(0u32, orchard::keys::Scope::External);
         let stranger = loop {
-            if let Some(sk) = orchard::keys::SpendingKey::from_bytes(rng.gen()).into_option() {
+            if let Some(sk) = orchard::keys::SpendingKey::from_bytes(rng.r#gen()).into_option() {
                 break orchard::keys::FullViewingKey::from(&sk).address_at(0u32, orchard::keys::Scope::External);
             }
         };
@@ -6593,7 +6592,7 @@ mod tests {
     #[test]
     fn mempool_send_stays_pending_across_blocks() {
         use rand_chacha::ChaCha20Rng;
-        let seed: u64 = std::env::var("WALLET_FUZZ_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or_else(|| thread_rng().gen());
+        let seed: u64 = std::env::var("WALLET_FUZZ_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or_else(|| thread_rng().r#gen());
         println!("mempool_send_stays_pending_across_blocks seed {seed} (rerun with WALLET_FUZZ_SEED={seed})");
         let mut rng = ChaCha20Rng::seed_from_u64(seed);
         // How often each path ran: restored from the mempool, restored as mined above the front,
@@ -6605,8 +6604,8 @@ mod tests {
         let sends: Vec<_> = (0..6).map(|_| {
             let value = rng.gen_range(100_000..10_000_000_000u64);
             let note = loop {
-                let Some(rho) = orchard::note::Rho::from_bytes(&rng.gen()).into_option() else { continue; };
-                let Some(rseed) = orchard::note::RandomSeed::from_bytes(rng.gen(), &rho).into_option() else { continue; };
+                let Some(rho) = orchard::note::Rho::from_bytes(&rng.r#gen()).into_option() else { continue; };
+                let Some(rseed) = orchard::note::RandomSeed::from_bytes(rng.r#gen(), &rho).into_option() else { continue; };
                 if let Some(note) = orchard::Note::from_parts(addr, orchard::value::NoteValue::from_raw(value), rho, rseed, orchard::note::NoteVersion::V3).into_option() {
                     break note;
                 }
@@ -6723,7 +6722,7 @@ mod tests {
                             assert_eq!(undone_txid, txid);
                             if !awaits_restore(&wallet, &txid) { continue; }
                             // Older nodes answer a mempool hit with their tip height.
-                            let raw_h = if in_mempool { Some(if rng.gen() { 0 } else { u64::from(tip) }) } else { mined_at.map(u64::from) };
+                            let raw_h = if in_mempool { Some(if rng.r#gen() { 0 } else { u64::from(tip) }) } else { mined_at.map(u64::from) };
                             let Some(raw_h) = raw_h else { seen[2] += 1; continue; };
                             let from_block = tx_position(&wallet, &txid).is_some_and(|i| matches!(wallet.txs[i].status, TxStatus::SoftFail(h) if h.is_in_block()));
                             if restore_pending_tx(&mut wallet, &keys, raw_h, &tx) {

@@ -1,0 +1,32 @@
+2026-11-29T15:14:56Z
+7075ce78d5e68b8246c269c456d382785334131953f4855790b2694b4170dd19  tenderlink/formal/durability_unbounded.lean
+8334bf8b4a01ce93df9953d7dc2e307b80e957ac7a46d42b29aca0875898a5fe  tenderlink/formal/durable_review.lean
+92c3d35b5bfaa5e0fea413a775d504cf46cd95e1345df61c2274f76779e7e023  /var/tmp/d28-unbounded-20261129/tenderlink/formal/results/unbounded-toolchain/lean-4.19.0-linux/bin/lean
+'D28.Durability.initial_invariant' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Durability.invariant_step' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Durability.reachable_invariant' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Durability.reachable_safety' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Durability.execution_safety' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Durability.Witness.pending_not_ready' does not depend on any axioms
+'D28.Durability.Witness.unfenced_loses_origin' does not depend on any axioms
+'D28.Durability.step_history_monotone' does not depend on any axioms
+'D28.Durability.Path.durable_monotone' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Durability.retired_never_current' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Durability.checkpoint_no_recreation' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Durability.Witness.prepared_crash' depends on axioms: [propext]
+'D28.Durability.Witness.lock_before_signature' depends on axioms: [propext]
+'D28.Durability.Witness.resign_same' depends on axioms: [propext, Quot.sound]
+'D28.Durability.Witness.nil_and_relock' depends on axioms: [propext]
+'D28.Durability.Witness.retirement_forgets' depends on axioms: [propext]
+'D28.Durability.Witness.publication' depends on axioms: [propext]
+'D28.Durability.Witness.arbitrary_frontier' depends on axioms: [propext, Quot.sound]
+'D28.Durability.Witness.arbitrary_signature' depends on axioms: [propext, Quot.sound]
+'D28.Durability.Review.ready_iff_slots' does not depend on any axioms
+'D28.Durability.Review.empty_slots_allow_jump' does not depend on any axioms
+'D28.Durability.Review.path_histories' does not depend on any axioms
+'D28.Durability.Review.publication_vs_future_signature' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Durability.Review.published_future_lock' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Durability.Review.arbitrary_publication' depends on axioms: [propext, Quot.sound]
+'D28.Durability.Review.signed_volatile_retirement_rollback' depends on axioms: [propext]
+'D28.Durability.Review.unfenced_expression_unreachable' depends on axioms: [propext, Classical.choice, Quot.sound]
+DURABLE_REVIEW_INTEGRATION_PASS

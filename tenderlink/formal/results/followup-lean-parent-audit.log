@@ -1,0 +1,5 @@
+Fresh trust-0 Lean rebuild: 20 current modules; source hashes matched every CHECK.
+Printed dependency closures: 163; union=['Classical.choice', 'Quot.sound', 'propext']; no nonstandard axiom reported.
+No old project oleans were imported; isolated output directory and topological build order.
+All20 modules completed, including the15 local one-sided-retention lemmas/witnesses.
+This audits the stated printed theorem closures, not every possible future declaration.

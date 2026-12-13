@@ -1,0 +1,6 @@
+'RetentionPool.reachable_safe' depends on axioms: [propext, Classical.choice, Quot.sound]
+'RetentionPool.write_preserves' depends on axioms: [propext, Classical.choice, Quot.sound]
+'RetentionPool.certificate_spare' depends on axioms: [propext, Classical.choice, Quot.sound]
+'RetentionPool.write_saved' depends on axioms: [propext, Classical.choice, Quot.sound]
+'RetentionPool.witness_reachable' depends on axioms: [propext, Classical.choice, Quot.sound]
+'RetentionPool.witness_contents' depends on axioms: [propext, Classical.choice, Quot.sound]

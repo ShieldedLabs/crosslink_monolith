@@ -1,0 +1,7 @@
+COMMAND: timeout -k5s 60s tenderlink/formal/node_modules/.bin/quint test tenderlink/formal/detail_refinement_encoding_tests.qnt --main detail_refinement_encoding_tests --match constructorDomainTest --max-samples 1 --seed 1 --verbosity 2
+
+  detail_refinement_encoding_tests
+    ok constructorDomainTest passed 1 test(s)
+
+  1 passing (141ms)
+SHELL_EXIT=0

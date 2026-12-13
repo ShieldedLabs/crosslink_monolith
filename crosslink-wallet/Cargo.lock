@@ -679,6 +679,7 @@ dependencies = [
  "tokio-stream",
  "toml",
  "tonic",
+ "tracing",
  "zcash_address",
  "zcash_client_backend",
  "zcash_client_sqlite",
@@ -689,6 +690,7 @@ dependencies = [
  "zcash_protocol",
  "zcash_script",
  "zcash_transparent",
+ "zebra-logging",
  "zip32",
 ]
 
@@ -4614,6 +4616,15 @@ dependencies = [
  "zcash_script",
  "zcash_spec",
  "zip32",
+]
+
+[[package]]
+name = "zebra-logging"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]

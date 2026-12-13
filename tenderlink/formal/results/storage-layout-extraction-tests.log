@@ -1,0 +1,9 @@
+test_all_blocks_unchanged_and_deterministic (__main__.ExtractionTests.test_all_blocks_unchanged_and_deterministic) ... ok
+test_exact_balanced_block_and_line (__main__.ExtractionTests.test_exact_balanced_block_and_line) ... ok
+test_missing_duplicate_unbalanced_markers (__main__.ExtractionTests.test_missing_duplicate_unbalanced_markers) ... ok
+test_template_fail_closed (__main__.ExtractionTests.test_template_fail_closed) ... ok
+
+----------------------------------------------------------------------
+Ran 4 tests in 0.012s
+
+OK

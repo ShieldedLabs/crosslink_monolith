@@ -1139,6 +1139,12 @@ impl DiskDb {
         self.db.path()
     }
 
+    /// Counts row operations, not disk bytes, for tests with a single writer.
+    #[cfg(test)]
+    pub(crate) fn test_sequence_number(&self) -> u64 {
+        self.db.latest_sequence_number()
+    }
+
     /// Returns the low-level rocksdb inner database.
     #[allow(dead_code)]
     fn inner(&self) -> &Arc<DB> {

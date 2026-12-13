@@ -1,0 +1,230 @@
+Baseline: 0ddcf67ab35fcf1aae03de4a4be4e9fedb00a686
+Reuses nullifier regression seed produced by the current-state full suite.
+   Compiling zcash_protocol v0.10.4 (/var/tmp/crosslink-428-host-baseline/librustzcash/components/zcash_protocol)
+   Compiling f4jumble v0.1.1 (/var/tmp/crosslink-428-host-baseline/librustzcash/components/f4jumble)
+   Compiling equihash v0.3.0 (/var/tmp/crosslink-428-host-baseline/librustzcash/components/equihash)
+   Compiling zcash_address v0.13.0 (/var/tmp/crosslink-428-host-baseline/librustzcash/components/zcash_address)
+   Compiling zcash_transparent v0.10.0 (/var/tmp/crosslink-428-host-baseline/librustzcash/zcash_transparent)
+   Compiling zebra-debug-time v0.1.0 (/var/tmp/crosslink-428-host-baseline/zebra-crosslink/zebra-debug-time)
+   Compiling zcash_encoding v0.5.0 (/var/tmp/crosslink-428-host-baseline/librustzcash/components/zcash_encoding)
+   Compiling zebra-test v4.0.0 (/var/tmp/crosslink-428-host-baseline/zebra-crosslink/zebra-test)
+   Compiling zcash_primitives v0.30.0 (/var/tmp/crosslink-428-host-baseline/librustzcash/zcash_primitives)
+   Compiling zcash_history v0.6.0 (/var/tmp/crosslink-428-host-baseline/librustzcash/zcash_history)
+   Compiling zebra-chain v11.3.0 (/var/tmp/crosslink-428-host-baseline/zebra-crosslink/zebra-chain)
+   Compiling tenderlink v0.1.0 (/var/tmp/crosslink-428-host-baseline/tenderlink)
+   Compiling zcash_keys v0.16.1 (/var/tmp/crosslink-428-host-baseline/librustzcash/zcash_keys)
+   Compiling zebra-node-services v9.1.2 (/var/tmp/crosslink-428-host-baseline/zebra-crosslink/zebra-node-services)
+   Compiling zebra-state v12.0.1 (/var/tmp/crosslink-428-host-baseline/zebra-crosslink/zebra-state)
+warning: function `note_decided_missing_pow_blocks` is never used
+   --> zebra-state/src/new_network/bft.rs:491:4
+    |
+491 | fn note_decided_missing_pow_blocks(bft_state: &TMState) {
+    |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `fetch_decided_round` is never used
+    --> zebra-state/src/new_network/bft.rs:1568:4
+     |
+1568 | fn fetch_decided_round(height: u64, active_roster_max_n: usize) -> Option<RoundData> {
+     |    ^^^^^^^^^^^^^^^^^^^
+
+warning: function `note_conflicting_quorum` is never used
+    --> zebra-state/src/new_network/bft.rs:1835:4
+     |
+1835 | fn note_conflicting_quorum(bft_state: &TMState) {
+     |    ^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `recency_status_from` is never used
+    --> zebra-state/src/new_network/bft.rs:3477:4
+     |
+3477 | fn recency_status_from(bft_state: &TMState, bft_key_address_map: &BftAddressMap) -> TFLRecencyStatus {
+     |    ^^^^^^^^^^^^^^^^^^^
+
+warning: variable `ACTIVATION` should have a snake case name
+   --> zebra-state/src/service/check/delegation.rs:911:13
+    |
+911 |         let ACTIVATION = u32::from(network.activation_height(NetworkUpgrade::FeaturenetUpgrade1).unwrap());
+    |             ^^^^^^^^^^ help: convert the identifier to snake case: `activation`
+    |
+    = note: `-W non-snake-case` implied by `-W nonstandard-style`
+    = help: to override `-W nonstandard-style` add `#[allow(non_snake_case)]`
+
+warning: `zebra-state` (lib test) generated 5 warnings
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 43.00s
+     Running unittests src/lib.rs (/home/sam/dev/crosslink_monolith/zebra-crosslink/target/debug/deps/zebra_state-ac3497287f41757d)
+
+running 7 tests
+test service::finalized_state::tests::prop::all_upgrades_and_wrong_commitments_with_fake_activation_heights ... FAILED
+test service::finalized_state::zebra_db::block::tests::vectors::test_block_db_round_trip ... FAILED
+test service::read::difficulty::tests::eager_window_stays_standard_difficulty_and_is_not_future_dated ... FAILED
+test service::read::difficulty::tests::past_the_threshold_switches_to_minimum_difficulty ... FAILED
+test service::read::difficulty::tests::threshold_is_inclusive_for_standard_difficulty ... FAILED
+test service::read::find::tests::vectors::test_block_locator_heights ... FAILED
+test service::check::tests::nullifier::reject_block_containing_sapling_tx_already_in_non_finalized_chain ... FAILED
+
+failures:
+
+---- service::finalized_state::tests::prop::all_upgrades_and_wrong_commitments_with_fake_activation_heights stdout ----
+[31m
+The application panicked (crashed).[39m
+Message:  [36mTest failed: assertion failed: `(left == right)` 
+  left: `0`,
+ right: `4` at zebra-state/src/service/finalized_state/tests/prop.rs:138.
+minimal failing input: (chain, _count, network, _history_tree) = (
+    alloc::vec::Vec<zebra_state::request::SemanticallyVerifiedBlock><zebra_state::request::SemanticallyVerifiedBlock>, len=6,
+    2,
+    ConfiguredTestnet {
+        network_name: "UnknownTestnet",
+        network_magic: Magic(
+            "fa1af9bf",
+        ),
+        genesis_hash: block::Hash(
+            "05a60a92d99d85997cce3b87616c089f6124d7342af37106edc76126334a2c38",
+        ),
+        activation_heights: {
+            Height(
+                0,
+            ): Genesis,
+            Height(
+                1,
+            ): BeforeOverwinter,
+            Height(
+                10,
+            ): Overwinter,
+            Height(
+                15,
+            ): Sapling,
+            Height(
+                20,
+            ): Blossom,
+            Height(
+                25,
+            ): Heartwood,
+            Height(
+                30,
+            ): Canopy,
+            Height(
+                35,
+            ): Nu5,
+            Height(
+                40,
+            ): Nu6,
+            Height(
+                45,
+            ): Nu6_1,
+            Height(
+                47,
+            ): Nu6_2,
+            Height(
+                48,
+            ): Nu6_3,
+            Height(
+                50,
+            ): Nu7,
+        },
+        target_difficulty_limit: ExpandedDifficulty(
+            "07ffff0000000000000000000000000000000000000000000000000000000000",
+        ),
+        disable_pow: false,
+        funding_streams: 3,
+        lockbox_disbursements: 0,
+        checkpoints: 10596 up to Height(4238000),
+        ..
+    },
+    HistoryTree(
+        None,
+    ),
+)
+	successes: 0
+	local rejects: 0
+	global rejects: 0
+[39m
+Location: [35mzebra-state/src/service/finalized_state/tests/prop.rs[39m:[35m92[39m
+
+Backtrace omitted. Run with RUST_BACKTRACE=1 environment variable to display it.
+Run with RUST_BACKTRACE=full to include source snippets.
+
+---- service::finalized_state::zebra_db::block::tests::vectors::test_block_db_round_trip stdout ----
+[31m
+The application panicked (crashed).[39m
+Message:  [36mcalled `Result::unwrap()` on an `Err` value: Io(Error { kind: UnexpectedEof, message: "failed to fill whole buffer" })[39m
+Location: [35mzebra-state/src/service/finalized_state/zebra_db/block/tests/vectors.rs[39m:[35m45[39m
+
+Backtrace omitted. Run with RUST_BACKTRACE=1 environment variable to display it.
+Run with RUST_BACKTRACE=full to include source snippets.
+
+---- service::read::difficulty::tests::eager_window_stays_standard_difficulty_and_is_not_future_dated stdout ----
+[31m
+The application panicked (crashed).[39m
+Message:  [36massertion `left == right` failed
+  left: DateTime32 { timestamp: 1600005400, calendar: 2020-09-13T13:56:40Z }
+ right: DateTime32 { timestamp: 1600000150, calendar: 2020-09-13T12:29:10Z }[39m
+Location: [35mzebra-state/src/service/read/difficulty.rs[39m:[35m465[39m
+
+Backtrace omitted. Run with RUST_BACKTRACE=1 environment variable to display it.
+Run with RUST_BACKTRACE=full to include source snippets.
+
+---- service::read::difficulty::tests::past_the_threshold_switches_to_minimum_difficulty stdout ----
+[31m
+The application panicked (crashed).[39m
+Message:  [36massertion `left == right` failed
+  left: CompactDifficulty(0x00000000, None)
+ right: CompactDifficulty(0x2007ffff, Some(ExpandedDifficulty("07ffff0000000000000000000000000000000000000000000000000000000000")))[39m
+Location: [35mzebra-state/src/service/read/difficulty.rs[39m:[35m483[39m
+
+Backtrace omitted. Run with RUST_BACKTRACE=1 environment variable to display it.
+Run with RUST_BACKTRACE=full to include source snippets.
+
+---- service::read::difficulty::tests::threshold_is_inclusive_for_standard_difficulty stdout ----
+[31m
+The application panicked (crashed).[39m
+Message:  [36massertion `left == right` failed
+  left: CompactDifficulty(0x00000000, None)
+ right: CompactDifficulty(0x2007ffff, Some(ExpandedDifficulty("07ffff0000000000000000000000000000000000000000000000000000000000")))[39m
+Location: [35mzebra-state/src/service/read/difficulty.rs[39m:[35m516[39m
+
+Backtrace omitted. Run with RUST_BACKTRACE=1 environment variable to display it.
+Run with RUST_BACKTRACE=full to include source snippets.
+
+---- service::read::find::tests::vectors::test_block_locator_heights stdout ----
+[31m
+The application panicked (crashed).[39m
+Message:  [36massertion `left == right` failed: locators must end with the specified final height
+  left: Height(1)
+ right: Height(0)[39m
+Location: [35mzebra-state/src/service/read/find/tests/vectors.rs[39m:[35m143[39m
+
+Backtrace omitted. Run with RUST_BACKTRACE=1 environment variable to display it.
+Run with RUST_BACKTRACE=full to include source snippets.
+
+---- service::check::tests::nullifier::reject_block_containing_sapling_tx_already_in_non_finalized_chain stdout ----
+proptest: Aborting shrinking after the PROPTEST_MAX_SHRINK_ITERS environment variable or ProptestConfig.max_shrink_iters iterations (set 8 to a large(r) value to shrink more; current configuration: 8 iterations)
+[31m
+The application panicked (crashed).[39m
+Message:  [36mTest failed: assertion failed: `(left == right)` 
+  left: `Err(DuplicateTransaction { transaction_hash: transaction::Hash("9d37f40b27d5e394f2a891122fb8f05e0918898965cd0828e3d0050250d5cf12"), prior_height: Height(1), in_finalized_state: false })`,
+ right: `Err(DuplicateSaplingNullifier { nullifier: Nullifier([u8; 32]("5bf216f1fa70f870062e7988f3b21e65229011441c62bd69621db8c338f11a32")), in_finalized_state: false })` at zebra-state/src/service/check/tests/nullifier.rs:1195.
+minimal failing input: spend = zebra_chain::sapling::spend::Spend<zebra_chain::sapling::shielded_data::PerSpendAnchor>, sapling_shielded_data = zebra_chain::sapling::shielded_data::ShieldedData<zebra_chain::sapling::shielded_data::PerSpendAnchor>
+	successes: 0
+	local rejects: 0
+	global rejects: 0
+[39m
+Location: [35mzebra-state/src/service/check/tests/nullifier.rs[39m:[35m42[39m
+
+Backtrace omitted. Run with RUST_BACKTRACE=1 environment variable to display it.
+Run with RUST_BACKTRACE=full to include source snippets.
+
+
+failures:
+    service::check::tests::nullifier::reject_block_containing_sapling_tx_already_in_non_finalized_chain
+    service::finalized_state::tests::prop::all_upgrades_and_wrong_commitments_with_fake_activation_heights
+    service::finalized_state::zebra_db::block::tests::vectors::test_block_db_round_trip
+    service::read::difficulty::tests::eager_window_stays_standard_difficulty_and_is_not_future_dated
+    service::read::difficulty::tests::past_the_threshold_switches_to_minimum_difficulty
+    service::read::difficulty::tests::threshold_is_inclusive_for_standard_difficulty
+    service::read::find::tests::vectors::test_block_locator_heights
+
+test result: FAILED. 0 passed; 7 failed; 0 ignored; 0 measured; 285 filtered out; finished in 0.84s
+
+error: test failed, to rerun pass `-p zebra-state --lib`

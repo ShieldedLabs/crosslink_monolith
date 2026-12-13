@@ -128,7 +128,7 @@ fn replay(entries: Vec<(BftHeight64, Vec<u8>)>) -> BTreeMap<u64, Vec<u8>> {
     records
 }
 
-fn sync_directory(path: &Path) -> io::Result<()> {
+pub(super) fn sync_directory(path: &Path) -> io::Result<()> {
     #[cfg(unix)]
     if let Some(dir) = path.parent() {
         File::open(dir)?.sync_all()?;

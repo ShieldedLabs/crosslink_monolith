@@ -1,0 +1,221 @@
+Checking harness reachable_flush_success_and_each_failure...
+Check 15: reachable_flush_success_and_each_failure.assertion.1
+	 - Status: SUCCESS
+	 - Description: ""reachable success and both independent failure stages""
+Checking harness reachable_flush_success_and_each_failure...
+Check 16: reachable_flush_success_and_each_failure.assertion.2
+	 - Status: SUCCESS
+	 - Description: ""source poisoning derived for every error variant""
+Checking harness reachable_flush_success_and_each_failure...
+Check 17: reachable_flush_success_and_each_failure.assertion.3
+	 - Status: SUCCESS
+	 - Description: ""each selected scenario reaches encoder""
+Checking harness reachable_flush_success_and_each_failure...
+Check 18: reachable_flush_success_and_each_failure.assertion.4
+	 - Status: SUCCESS
+	 - Description: ""only encode failure prevents replacement invocation""
+Checking harness reachable_flush_success_and_each_failure...
+Check 19: reachable_flush_success_and_each_failure.assertion.5
+	 - Status: SUCCESS
+	 - Description: ""noncanonical first encoding selects all four regions""
+Checking harness reachable_flush_success_and_each_failure...
+Check 20: reachable_flush_success_and_each_failure.assertion.6
+	 - Status: SUCCESS
+	 - Description: ""only success clears both dirt flags""
+Checking harness reachable_flush_success_and_each_failure...
+Check 21: reachable_flush_success_and_each_failure.assertion.7
+	 - Status: SUCCESS
+	 - Description: ""success clean no-op or poisoned error persists""
+Checking harness reachable_flush_success_and_each_failure...
+Check 22: reachable_flush_success_and_each_failure.assertion.8
+	 - Status: SUCCESS
+	 - Description: ""no backend retry after failure or clean success""
+Checking harness flush_control_and_snapshot_fixed_layout...
+Check 52: flush_control_and_snapshot_fixed_layout.assertion.8
+	 - Status: SUCCESS
+	 - Description: ""flush derives exact error from control and interface outcomes""
+Checking harness flush_control_and_snapshot_fixed_layout...
+Check 53: flush_control_and_snapshot_fixed_layout.assertion.9
+	 - Status: SUCCESS
+	 - Description: ""flush error poisons regardless of error variant""
+Checking harness flush_control_and_snapshot_fixed_layout...
+Check 54: flush_control_and_snapshot_fixed_layout.assertion.10
+	 - Status: SUCCESS
+	 - Description: ""layout checked before encode; clean and poisoned do no work""
+Checking harness flush_control_and_snapshot_fixed_layout...
+Check 55: flush_control_and_snapshot_fixed_layout.assertion.11
+	 - Status: SUCCESS
+	 - Description: ""replacement only after successful encoding""
+Checking harness flush_control_and_snapshot_fixed_layout...
+Check 56: flush_control_and_snapshot_fixed_layout.assertion.12
+	 - Status: SUCCESS
+	 - Description: ""dirty cleared only on successful replacement""
+Checking harness flush_control_and_snapshot_fixed_layout...
+Check 57: flush_control_and_snapshot_fixed_layout.assertion.13
+	 - Status: SUCCESS
+	 - Description: ""publication dirt cleared only on successful replacement""
+Checking harness flush_control_and_snapshot_fixed_layout...
+Check 62: flush_control_and_snapshot_fixed_layout.assertion.18
+	 - Status: SUCCESS
+	 - Description: ""metadata selected on every replacement""
+Checking harness flush_control_and_snapshot_fixed_layout...
+Check 71: flush_control_and_snapshot_fixed_layout.assertion.26
+	 - Status: SUCCESS
+	 - Description: ""body selection uses pre-encode dirt and lengths in physical order""
+Checking harness flush_control_and_snapshot_fixed_layout...
+Check 73: flush_control_and_snapshot_fixed_layout.assertion.28
+	 - Status: SUCCESS
+	 - Description: ""exact bounded region count""
+Checking harness flush_control_and_snapshot_fixed_layout...
+Check 74: flush_control_and_snapshot_fixed_layout.assertion.29
+	 - Status: SUCCESS
+	 - Description: ""flush continuation rejects poisoned or accepts clean state""
+Checking harness flush_control_and_snapshot_fixed_layout...
+Check 75: flush_control_and_snapshot_fixed_layout.assertion.30
+	 - Status: SUCCESS
+	 - Description: ""poisoned or already clean continuation performs no encode or replacement""
+Checking harness poison_monotone_and_error_mapping...
+Check 9: poison_monotone_and_error_mapping.assertion.1
+	 - Status: SUCCESS
+	 - Description: ""initial ready matches poison""
+Checking harness poison_monotone_and_error_mapping...
+Check 10: poison_monotone_and_error_mapping.assertion.2
+	 - Status: SUCCESS
+	 - Description: ""all mutation errors map to Storage""
+Checking harness poison_monotone_and_error_mapping...
+Check 11: poison_monotone_and_error_mapping.assertion.3
+	 - Status: SUCCESS
+	 - Description: ""first error poisons without assuming outcome""
+Checking harness poison_monotone_and_error_mapping...
+Check 12: poison_monotone_and_error_mapping.assertion.4
+	 - Status: SUCCESS
+	 - Description: ""poisoned ready fails closed""
+Checking harness poison_monotone_and_error_mapping...
+Check 13: poison_monotone_and_error_mapping.assertion.5
+	 - Status: SUCCESS
+	 - Description: ""second error classification""
+Checking harness poison_monotone_and_error_mapping...
+Check 14: poison_monotone_and_error_mapping.assertion.6
+	 - Status: SUCCESS
+	 - Description: ""poison monotonic over two arbitrary results""
+Checking harness poison_monotone_and_error_mapping...
+Check 15: poison_monotone_and_error_mapping.assertion.7
+	 - Status: SUCCESS
+	 - Description: ""success never clears poison""
+Checking harness poison_monotone_and_error_mapping...
+Check 16: poison_monotone_and_error_mapping.assertion.8
+	 - Status: SUCCESS
+	 - Description: ""continuation ready rejects every poisoned state""
+Checking harness body_cache_predicate_all_usize...
+Check 1: body_cache_predicate_all_usize.assertion.1
+	 - Status: SUCCESS
+	 - Description: ""reuse iff canonical clean same length""
+Checking harness body_cache_predicate_all_usize...
+Check 2: body_cache_predicate_all_usize.assertion.2
+	 - Status: SUCCESS
+	 - Description: ""same-length explicit dirt still invalidates""
+Checking harness body_cache_predicate_all_usize...
+Check 3: body_cache_predicate_all_usize.assertion.3
+	 - Status: SUCCESS
+	 - Description: ""noncanonical always invalidates""
+Checking harness reachable_layout_boundaries...
+Check 19: reachable_layout_boundaries.assertion.1
+	 - Status: SUCCESS
+	 - Description: ""proof target is production x86_64 usize""
+Checking harness reachable_layout_boundaries...
+Check 26: reachable_layout_boundaries.assertion.7
+	 - Status: SUCCESS
+	 - Description: ""every admitted member count has a reachable maximal body""
+Checking harness reachable_layout_boundaries...
+Check 27: reachable_layout_boundaries.assertion.8
+	 - Status: SUCCESS
+	 - Description: ""maximal body layout reachable""
+Checking harness reachable_layout_boundaries...
+Check 28: reachable_layout_boundaries.assertion.9
+	 - Status: SUCCESS
+	 - Description: ""next body size rejected at isize ceiling""
+Checking harness reachable_layout_boundaries...
+Check 29: reachable_layout_boundaries.assertion.10
+	 - Status: SUCCESS
+	 - Description: ""minimum layout accepted""
+Checking harness reachable_layout_boundaries...
+Check 30: reachable_layout_boundaries.assertion.11
+	 - Status: SUCCESS
+	 - Description: ""zero members rejected""
+Checking harness reachable_layout_boundaries...
+Check 31: reachable_layout_boundaries.assertion.12
+	 - Status: SUCCESS
+	 - Description: ""zero body rejected""
+Checking harness reachable_layout_boundaries...
+Check 33: reachable_layout_boundaries.assertion.14
+	 - Status: SUCCESS
+	 - Description: ""first unrepresentable member count rejected""
+Checking harness reachable_layout_boundaries...
+Check 34: reachable_layout_boundaries.assertion.15
+	 - Status: SUCCESS
+	 - Description: ""maximum machine inputs rejected without panic""
+Checking harness image_regions_exact_all_usize...
+Check 26: image_regions_exact_all_usize.assertion.1
+	 - Status: SUCCESS
+	 - Description: ""proof target is production x86_64 usize""
+Checking harness image_regions_exact_all_usize...
+Check 27: image_regions_exact_all_usize.assertion.2
+	 - Status: SUCCESS
+	 - Description: ""regions reject exactly invalid limits""
+Checking harness image_regions_exact_all_usize...
+Check 28: image_regions_exact_all_usize.assertion.3
+	 - Status: SUCCESS
+	 - Description: ""invalid regions fail with Config""
+Checking harness image_regions_exact_all_usize...
+Check 32: image_regions_exact_all_usize.assertion.7
+	 - Status: SUCCESS
+	 - Description: ""coverage starts at zero""
+Checking harness image_regions_exact_all_usize...
+Check 34: image_regions_exact_all_usize.assertion.9
+	 - Status: SUCCESS
+	 - Description: ""exact metadata allowance""
+Checking harness image_regions_exact_all_usize...
+Check 36: image_regions_exact_all_usize.assertion.11
+	 - Status: SUCCESS
+	 - Description: ""coverage ends at exact image size""
+Checking harness image_regions_exact_all_usize...
+Check 40: image_regions_exact_all_usize.assertion.14
+	 - Status: SUCCESS
+	 - Description: ""nonempty ordered region""
+Checking harness image_regions_exact_all_usize...
+Check 42: image_regions_exact_all_usize.assertion.16
+	 - Status: SUCCESS
+	 - Description: ""every region inside image""
+Checking harness image_regions_exact_all_usize...
+Check 46: image_regions_exact_all_usize.assertion.20
+	 - Status: SUCCESS
+	 - Description: ""adjacency implies no gaps or overlap""
+Checking harness image_regions_exact_all_usize...
+Check 50: image_regions_exact_all_usize.assertion.24
+	 - Status: SUCCESS
+	 - Description: ""three equal full body regions""
+Checking harness image_regions_exact_all_usize...
+Check 55: image_regions_exact_all_usize.assertion.29
+	 - Status: SUCCESS
+	 - Description: ""exact widened body offset""
+Checking harness image_size_exact_all_usize...
+Check 14: image_size_exact_all_usize.assertion.1
+	 - Status: SUCCESS
+	 - Description: ""proof target is production x86_64 usize""
+Checking harness image_size_exact_all_usize...
+Check 15: image_size_exact_all_usize.assertion.2
+	 - Status: SUCCESS
+	 - Description: ""exact layout acceptance iff mathematical bounds""
+Checking harness image_size_exact_all_usize...
+Check 17: image_size_exact_all_usize.assertion.3
+	 - Status: SUCCESS
+	 - Description: ""invalid layout fails with Config""
+Checking harness image_size_exact_all_usize...
+Check 18: image_size_exact_all_usize.assertion.4
+	 - Status: SUCCESS
+	 - Description: ""exact widened image size""
+Checking harness image_size_exact_all_usize...
+Check 19: image_size_exact_all_usize.assertion.5
+	 - Status: SUCCESS
+	 - Description: ""allocation-size ceiling""
+Semantic assertions: 55; non-SUCCESS: 0

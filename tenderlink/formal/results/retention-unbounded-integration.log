@@ -1,0 +1,31 @@
+
+CHECK retention_unbounded_pool
+ee77a0277797040931524875ed4d35847c03515891ed082041429217031640a4  retention_unbounded_pool.lean
+'RetentionPool.reachable_safe' depends on axioms: [propext, Classical.choice, Quot.sound]
+'RetentionPool.write_preserves' depends on axioms: [propext, Classical.choice, Quot.sound]
+'RetentionPool.certificate_spare' depends on axioms: [propext, Classical.choice, Quot.sound]
+'RetentionPool.write_saved' depends on axioms: [propext, Classical.choice, Quot.sound]
+'RetentionPool.witness_reachable' depends on axioms: [propext, Classical.choice, Quot.sound]
+'RetentionPool.witness_contents' depends on axioms: [propext, Classical.choice, Quot.sound]
+
+CHECK retention_unbounded_callbacks
+f6ab91d5fe0057b63145dbb64d257c3733a1be3dcb5793fadcf2c4a063c8a111  retention_unbounded_callbacks.lean
+'RetentionCallbacks.reachable_inv' depends on axioms: [propext, Classical.choice, Quot.sound]
+'RetentionCallbacks.fresh_rejects_old_exports' depends on axioms: [propext, Classical.choice, Quot.sound]
+'RetentionCallbacks.export_history_monotone' does not depend on any axioms
+'RetentionCallbacks.overlap_reachable' depends on axioms: [propext]
+'RetentionCallbacks.overlap_accepts_old' depends on axioms: [propext]
+'RetentionCallbacks.missing_fence_control' depends on axioms: [propext]
+'RetentionCallbacks.missing_fence_unreachable' depends on axioms: [propext, Classical.choice, Quot.sound]
+'RetentionCallbacks.callback_same_acquisition' depends on axioms: [propext, Classical.choice, Quot.sound]
+'RetentionCallbacks.callback_same_birth' depends on axioms: [propext, Classical.choice, Quot.sound]
+'RetentionCallbacks.fresh_birth_after_all_exports' depends on axioms: [propext, Classical.choice, Quot.sound]
+'RetentionCallbacks.afterCrash_reachable' depends on axioms: [propext, Quot.sound]
+'RetentionCallbacks.afterCrash_accepts' depends on axioms: [propext]
+'RetentionCallbacks.reused_reachable' depends on axioms: [propext, Quot.sound]
+'RetentionCallbacks.reused_rejects' depends on axioms: [propext]
+'RetentionCallbacks.higher_reachable' depends on axioms: [propext]
+'RetentionCallbacks.higher_rejects' depends on axioms: [propext]
+'RetentionCallbacks.unpublishedReused_reachable' does not depend on any axioms
+'RetentionCallbacks.unpublished_rollback' depends on axioms: [propext]
+RETENTION_LEAN_PASS

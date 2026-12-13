@@ -1,0 +1,344 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.36s
+     Running unittests src/lib.rs (tenderlink/target/debug/deps/tenderlink-b46aad8397eeed13)
+
+running 231 tests
+test d28::atomic::tests::region_default_matches_whole_image_replacement ... ok
+test d28::atomic::tests::malformed_regions_fail_before_default_replacement ... ok
+test d28::checked_body::tests::checked_body_moves_and_shares_only_the_verified_allocation ... ok
+test d28::checked_body::tests::checked_body_requires_actual_bytes_hash_and_configured_bound ... ok
+test d28::durable::tests::buffered_batches_mutations_and_drops_without_io ... ok
+test d28::durable::tests::buffered_progress_needs_full_checkpoint_and_never_clears_publication_dirty ... ok
+test d28::durable::tests::buffered_mutation_encode_and_ambiguous_replace_errors_poison ... ok
+test d28::durable::tests::buffered_progress_rejects_authority_and_countdown_changes ... ok
+test d28::durable::tests::encode_matches_original_through_shrinking_banks_bodies_and_optional_records ... ok
+test d28::durable::tests::image_regions_cover_fixed_v2_layout_and_reject_invalid_bounds ... ok
+test d28::durable::tests::metrics_count_encode_checksum_and_replace_in_order ... ok
+test d28::durable::tests::metrics_failed_encode_skips_checksum_and_replace_and_failed_replace_counts ... ok
+test d28::durable::tests::region_batches_all_dirty_masks_fail_as_one_old_or_new_transaction ... ok
+test d28::durable::tests::region_batches_initialize_all_regions_and_reopen_after_old_or_new_failure ... ok
+test d28::durable::tests::region_batches_preserve_same_length_copy_shrink_clear_and_eager_barriers ... ok
+test d28::durable::tests::region_batches_track_transitive_dirty_copy_and_preserve_publication_dirt ... ok
+test d28::durable::tests::region_batches_v1_conversion_and_v2_match_legacy_whole_image_fallback ... ok
+test d28::durable::tests::v1_migrates_only_at_required_fence_and_failed_migration_recovers_old_or_new ... ok
+test d28::durable::tests::v1_remains_strict_with_resealed_corruption_and_unknown_versions ... ok
+test d28::durable::tests::v2_cached_matches_independent_cold_after_every_mutation_category ... ok
+test d28::durable::tests::encode_matches_original_for_empty_and_three_bodies_in_dirty_images ... ok
+test d28::durable::tests::v2_dirty_copy_chains_and_source_rewrites_use_current_bytes_not_cached_digest ... ok
+test d28::durable::tests::v2_metadata_fences_reuse_body_bytes_and_only_zero_shrunk_spans ... ok
+test d28::durable::tests::v2_uninitialized_dirty_load_is_canonicalized_and_optional_metrics_are_identical ... ok
+test d28::gossip::receiver::tests::budgets_share_capacity_and_outlive_handles ... ok
+test d28::gossip::receiver::tests::ended_tokens_cannot_be_resurrected_by_newer_statuses ... ok
+test d28::gossip::receiver::tests::heartbeats_expire_and_all_sources_get_fair_attempts ... ok
+test d28::gossip::receiver::tests::local_progress_and_reconnect_cancel_only_metadata ... ok
+test d28::gossip::receiver::tests::replayed_closed_token_also_retires_the_newer_live_token ... ok
+test d28::gossip::receiver::tests::sequence_clock_and_finite_arithmetic_fail_closed ... ok
+test d28::metrics::tests::wall_metrics_default_zero_and_saturate_without_wrapping ... ok
+test d28::metrics::tests::wall_metrics_record_on_scope_exit_including_errors ... ok
+test d28::runtime::payload::merkle::tests::authentication_and_index_tampering_rejected_before_ownership_allocation ... ok
+test d28::runtime::payload::merkle::tests::checked_cache_hits_still_reject_fresh_bad_headers_certificates_and_scope ... ok
+test d28::runtime::payload::merkle::tests::completed_cache_eviction_and_scope_retirement_are_bounded ... ok
+test d28::runtime::payload::merkle::tests::completed_owner_moves_allocation_and_repeated_certificates_do_no_body_work ... ok
+test d28::runtime::payload::merkle::tests::deferred_completed_owner_uses_checked_delivery_and_keeps_rx_budget ... ok
+test d28::runtime::payload::merkle::tests::every_geometry_duplicate_drop_reorder_and_no_ack_needed ... ok
+test d28::runtime::payload::merkle::tests::full_size_leaf_outgoing_one_and_nonzero_backlog_still_admits ... ok
+test d28::runtime::payload::merkle::tests::global_encoded_budget_is_fixed_across_geometries_counts_pending_and_non_bft_backlog ... ok
+test d28::runtime::payload::merkle::tests::independent_shuffled_push_discovers_without_outline_and_keeps_normal_host_gate ... ok
+test d28::runtime::payload::merkle::tests::matching_partial_is_upgraded_in_place_when_core_has_local_body ... ok
+test d28::runtime::payload::merkle::tests::newer_local_source_replaces_expired_partial_but_same_round_refresh_does_not_churn ... ok
+test d28::durable::tests::v2_cold_roundtrip_matches_independent_encoder_at_tiny_and_full_bounds ... ok
+test d28::runtime::payload::merkle::tests::nonresponsive_advertiser_does_not_pin_body_and_late_shards_remain_useful ... ok
+test d28::runtime::payload::merkle::tests::partial_and_complete_ownership_survive_expiry_round_rebind_and_fresh_host_tags ... ok
+test d28::runtime::payload::merkle::tests::proposer_initial_pass_covers_all_peers_without_replacement_or_receipts ... ok
+test d28::runtime::payload::merkle::tests::rebind_clears_old_proposer_push_authority_and_cached_have_completes_fresh_header ... ok
+test d28::runtime::payload::merkle::tests::repeated_old_pulls_cannot_starve_initial_coverage ... ok
+test d28::runtime::payload::merkle::tests::retired_connection_generation_cannot_allocate_but_current_session_can_relay_old_leaf ... ok
+test d28::runtime::payload::merkle::tests::staged_message_cap_and_preexisting_over_budget_work_refuse_new_allocations ... ok
+test d28::runtime::payload::merkle::tests::trusted_config_change_retires_owners_even_at_same_synthetic_height ... ok
+test d28::runtime::payload::merkle::tests::retained_background_source_cannot_evict_needed_partial_with_one_slot ... ok
+test d28::runtime::payload::merkle::tests::verified_partial_relay_preserves_original_proposer_proof_and_never_pushes ... ok
+test d28::runtime::payload::merkle::tests::unrelated_trickle_progress_cannot_postpone_an_existing_leaf_retry ... ok
+test d28::runtime::payload::merkle_wire::tests::geometry_and_optional_header_fields_are_canonical ... ok
+test d28::runtime::payload::merkle_wire::tests::have_exact_padding_bounds_and_borrowed_inventory ... ok
+test d28::runtime::payload::merkle::tests::wrong_body_identity_and_noncanonical_complete_content_never_gain_core_roles ... ok
+test d28::runtime::payload::merkle_wire::tests::missing_index_lists_are_bounded_unique_and_not_ack_records ... ok
+test d28::runtime::payload::tests::body_leases_survive_handoff_are_global_and_prevent_duplicate_queued_offers ... ok
+test d28::runtime::payload::tests::cache_hit_uses_new_exact_header_and_certificate_without_body_response ... ok
+test d28::runtime::payload::merkle_wire::tests::index_is_first_field_and_every_independent_leaf_has_exact_auth_and_path ... ok
+test d28::runtime::payload::tests::cache_miss_fetch_materializes_complete_frame_then_normal_validation_decides ... ok
+test d28::runtime::payload::tests::canonical_wrapper_does_not_confuse_a_matching_hash_with_chain_encoding ... ok
+test d28::runtime::payload::tests::cached_weaker_outline_cannot_discard_pending_decision ... ok
+test d28::runtime::payload::tests::deferred_cached_body_completes_without_new_metadata_or_unnecessary_fetch ... ok
+test d28::runtime::payload::tests::header_signature_scope_and_actual_body_are_checked_before_core_mutation ... ok
+test d28::runtime::payload::tests::invalid_outline_metadata_cannot_replace_a_pending_decision ... ok
+test d28::runtime::payload::tests::one_source_rotates_pending_interests_and_repairs_the_body_it_retains ... ok
+test d28::runtime::payload::tests::pending_is_global_bounded_coalesced_and_decision_does_not_lose_to_proposal ... ok
+test d28::runtime::payload::tests::production_default_stays_inline_and_merkle_checks_leaf_geometry ... ok
+test d28::runtime::payload::tests::retained_core_only_cache_hits_still_copy_and_fully_validate ... ok
+test d28::runtime::payload::tests::retired_height_reset_and_reconnect_cannot_resurrect_old_body_requests ... ok
+test d28::runtime::payload::tests::four_nodes_route_outline_requests_bodies_and_acks_with_bounded_leases ... ok
+test d28::runtime::payload::tests::retry_rotates_sources_and_late_authenticated_body_still_completes ... ok
+test d28::runtime::payload::tests::same_source_retry_accepts_late_issued_tokens_for_existing_interest ... ok
+test d28::runtime::payload::tests::wrong_canonical_height_and_noncanonical_bodies_never_gain_a_core_role ... ok
+test d28::runtime::payload::tests::two_pending_bodies_can_exchange_sources_after_attempt_deadlines ... ok
+test d28::runtime::tests::candidates_rotate_without_evicting_roster_or_dropping_shared_sessions ... ok
+test d28::runtime::tests::hello_admission_requires_a_distinct_remote_identity_and_current_session ... ok
+test d28::runtime::tests::completed_validation_fences_new_signing_and_preserves_pending_and_conflicting_evidence ... ok
+test d28::runtime::tests::host_retries_share_immutable_body_but_recheck_validity_and_retire_it ... ok
+test d28::runtime::tests::metrics_default_zero_length_and_saturation ... ok
+test d28::runtime::tests::metrics_frame_classifier_uses_structure_not_size_or_request_token ... ok
+test d28::runtime::tests::metrics_host_completion_excludes_pending_and_cancelled_futures ... ok
+test d28::runtime::tests::metrics_body_check_precedes_core_receive_and_deltas_remain_separate ... ok
+test d28::runtime::tests::metrics_offers_count_recipients_only_at_handoff_and_keep_permits ... ok
+test d28::runtime::tests::metrics_offers_exclude_pre_handoff_failure_but_include_failed_service ... ok
+test d28::runtime::tests::metrics_receive_outcomes_include_zero_length_rejection_and_budget_surplus ... ok
+test d28::runtime::tests::progress_checkpoint_is_fixed_age_despite_continuous_service ... ok
+test d28::runtime::tests::metrics_receive_rejections_follow_existing_admission_results ... ok
+test d28::runtime::tests::receive_carry_borrows_byte_reservations_for_large_whole_frames ... ok
+test d28::runtime::tests::receive_carry_count_and_byte_caps_reclaim_both_classes_without_copying_fifo_heads ... ok
+test d28::runtime::tests::receive_carry_does_not_pre_authenticate_stale_or_invalid_input ... ok
+test d28::runtime::tests::receive_carry_global_reclaim_skips_protected_peers_and_rotates_donors ... ok
+test d28::runtime::tests::receive_carry_releases_on_replacement_retirement_rotation_and_scope_reset ... ok
+test d28::runtime::tests::receive_carry_survives_multiple_full_processing_budgets_without_scheduler_loss ... ok
+test d28::runtime::tests::receive_carry_whole_tail_granularity_rejects_without_partial_evictions ... ok
+test d28::runtime::tests::receive_carry_tiny_limits_never_round_up_or_accumulate_uncharged_bytes ... ok
+test d28::runtime::tests::saturated_receive_budget_rotates_sources_and_classes_and_leaves_timers_online ... ok
+test d28::runtime::tests::received_body_is_checked_before_pinning_or_validation_even_with_a_certificate ... ok
+test d28::tests::barrier_errors::checkpoints_normalize_every_error_and_never_retry ... ok
+test d28::tests::barrier_errors::init_and_materialize_barriers_stop_signers_and_observers ... ok
+test d28::tests::barrier_errors::proposal_barriers_stop_before_signing_or_publication ... ok
+test d28::tests::any_round_dec_pending_exact_header_and_local_event ... ok
+test d28::tests::barrier_errors::received_body_barrier_stops_public_and_checked_ingress ... ok
+test d28::tests::checked_receive_rechecks_scope_header_and_required_proposal ... ok
+test d28::tests::checked_receive_uses_only_token_bytes_and_preserves_indeterminate_validity ... ok
+test d28::tests::coalesced::differential_multiple_rounds_heights_and_configurations ... ok
+test d28::tests::coalesced::durable_every_elapsed_cut_keeps_publication_and_fails_closed ... ok
+test d28::tests::coalesced::full_elapsed_and_write_bound_independent_of_missed_grid_ticks ... ok
+test d28::tests::coalesced::guarded_policy_and_extreme_grid_arithmetic ... ok
+test d28::tests::complete_group_repairs_conflict_but_never_own_row ... ok
+test d28::tests::config_rotation_retires_authority_and_preserves_grid ... ok
+test d28::tests::corrupted_published_intent_fails_closed_without_output ... ok
+test d28::tests::crash_cut_every_proposal_lock_and_decision_write ... ok
+test d28::tests::crash_cut_height_entry_never_loses_enter_intent ... ok
+test d28::tests::crash_cut_roster_staging_keeps_old_or_new_whole_authority ... ok
+test d28::tests::exact_alias_fresh_valid_dec_resolves_retained_bottom ... ok
+test d28::tests::form_b_waits_then_late_polka_updates_valid_without_second_precommit ... ok
+test d28::tests::heavy_future_and_same_frame_rows ... ok
+test d28::tests::indexed_jump_matches_original_max_cut_and_ties ... ok
+test d28::tests::indexed_receive_matches_slow_scans_and_row_order ... ok
+test d28::tests::jump_deterministic_phase_then_nil_first_ties ... ok
+test d28::tests::lone_heavy_self_insertion_decides ... ok
+test d28::tests::malformed_group_does_not_poison_outer ... ok
+test d28::tests::oversized_sparse_rows_rejected_before_scan ... ok
+test d28::tests::packaged_jump_weighted_max_and_self_exclusion ... ok
+test d28::tests::preround_raw_zero_decides_without_signing ... ok
+test d28::tests::propose_quorum_fallback_and_ordinary_resend ... ok
+test d28::tests::round_time_arithmetic_exhaustion_fails_closed ... ok
+test d28::tests::rx_quorum_deduplicates_across_groups_and_excludes_whole_malformed_group ... ok
+test d28::tests::same_frame_jump_preserves_sparse_positions_and_sequential_conflict_choices ... ok
+test d28::tests::same_id_different_header_pending_never_aliases ... ok
+test d28::tests::separate_frames_do_not_accumulate_future ... ok
+test d28::tests::signed_header_binds_every_field ... ok
+test d28::tests::stale_validity_event_cannot_resolve_reacquired_copy ... ok
+test d28::tests::sticky_expired_pc_requires_actual_evidence_after_recovery ... ok
+test d28::tests::strict_weight_boundaries ... ok
+test d28::tests::timeout_index_keeps_first_matching_vote_and_rx_scratch_is_not_evidence ... ok
+test d28::tests::verified_outer_reuse_requires_exact_bytes_and_all_group_guards ... ok
+test d28::wire::payload_tests::body_records_are_borrowed_exact_and_bounded ... ok
+test d28::wire::payload_tests::outlined_preserves_exact_header_and_metadata_without_body ... ok
+test tests::a_jump_to_the_host_tip_keeps_only_the_tips_round ... ok
+test tests::a_new_stp_session_on_a_known_key_starts_the_peer_over ... ok
+test tests::a_precommit_timeout_scheduled_before_the_prevote_timeout_still_ends_the_round ... ok
+test d28::tests::coalesced::differential_all_steps_grid_phases_expiries_and_recovery has been running for over 60 seconds
+test tests::a_restarted_node_serves_every_decision_it_restored_to_a_peer_that_is_behind ... ok
+test d28::tests::coalesced::differential_all_steps_grid_phases_expiries_and_recovery ... ok
+test tests::an_own_decision_is_kept_only_if_the_host_stored_that_block ... ok
+test tests::check_gen_rngs ... ok
+test tests::check_proposer_from_height_round ... ignored
+test tests::dup_chunk_copied_sig_on_other_bytes_is_verified ... ok
+test tests::dup_chunk_other_header_is_not_shortcut ... ok
+test tests::dup_chunk_preserves_state ... ok
+test tests::dup_different_value_is_kept_beside_the_first ... ok
+test tests::dup_vote_bench ... ignored
+test tests::dup_vote_preserves_counts ... ok
+test tests::dup_zero_signature_does_not_match_empty_slot ... ok
+test tests::engines_either_side_of_the_namespace_flip_do_not_count_each_others_votes ... ok
+test tests::gossip_brings_a_node_behind_the_decision_and_then_goes_quiet ... ok
+test tests::gossip_have_rounds_read_back_as_written ... ok
+test tests::a_round_with_2f_plus_1_precommits_always_ends_whatever_order_its_messages_arrive_in has been running for over 60 seconds
+test tests::a_round_with_2f_plus_1_precommits_always_ends_whatever_order_its_messages_arrive_in ... ok
+test tests::gossip_lets_the_state_machine_decide_heights has been running for over 60 seconds
+test tests::gossip_reaches_every_node_within_budget_and_then_goes_quiet ... ok
+test tests::line28_bft_update_prevotes_cited_value ... ok
+test tests::line28_bft_update_without_certificate_waits ... ok
+test tests::line28_certificate_for_other_value ... ok
+test tests::line28_certificate_with_no_current_round_prevotes ... ok
+test tests::line28_current_round_quorum_is_not_a_certificate ... ok
+test tests::line28_inactive_roster_members_ignored ... ok
+test tests::line28_missing_cited_round ... ok
+test tests::line28_nil_and_value_from_one_signer_count_once ... ok
+test tests::line28_out_of_range_vr ... ok
+test tests::line28_precommits_are_not_prevotes ... ok
+test tests::line28_unequal_weights ... ok
+test tests::line34_two_and_two_over_a_restarted_proposers_values_starts_the_prevote_timeout ... ok
+test tests::line36_vote_for_the_held_proposal_counts_whatever_else_its_signer_voted ... ok
+test tests::line49_a_conflicting_chunk_does_not_cost_a_node_the_decided_value_it_has ... ok
+test tests::line49_decided_value_counts_a_finalizer_that_also_precommitted_ours ... ok
+test tests::line49_node_given_another_value_decides_what_the_rest_decided ... ok
+test tests::line49_precommits_that_came_before_any_proposal_still_decide ... ok
+test tests::line49_wrong_bytes_before_the_certificate_do_not_condemn_correct_bytes ... ok
+test tests::line49_wrong_bytes_under_a_decided_id_do_not_condemn_it ... ok
+test tests::one_equivocator_of_five_cannot_certify_two_values_under_the_strict_quorum ... ok
+test tests::proposal_chunk_header_cannot_name_an_arbitrary_size_or_index ... ok
+test tests::recent_decided_round_cache_keeps_only_the_window_by_absolute_height ... ok
+test tests::recent_decided_round_fetch_brings_a_peer_all_the_way_from_zero ... ok
+test tests::recent_decided_round_fetch_memo_bounds_reads_and_retries_misses ... ok
+test tests::recent_decided_round_startup_uses_the_last_height_of_a_nonzero_run ... ok
+test tests::gossip_lets_the_state_machine_decide_heights ... ok
+test tests::restored_legacy_proposal_chunks_cross_stp1_and_authenticate ... ok
+test tests::split_network_with_one_proposal_decides ... ok
+test tests::strict_quorum_is_the_least_stake_above_two_thirds_and_2f_plus_1_is_not ... ok
+test tests::vote_packet_with_more_votes_than_slots_is_refused ... ok
+test tests::vote_sign_data_matches_the_canonical_vote_encoding ... ok
+test tests::votes_in_a_round_with_the_precommit_bit_are_refused ... ok
+test tests::wal_records_read_back_as_written_and_damaged_ones_do_not_read ... ok
+test transport::tests::a_consumer_attached_late_does_not_kill_what_it_was_never_handed ... ok
+test transport::tests::a_flooding_peer_fills_only_its_own_share_of_an_inbox ... ok
+test transport::tests::a_kill_by_either_consumer_closes_the_connection_and_backs_off_redials ... ok
+test transport::tests::a_message_arriving_between_services_wakes_its_consumer ... ok
+test transport::tests::a_peer_restarted_on_the_same_key_and_port_is_a_new_session_not_a_kill ... ok
+test transport::tests::a_replaced_handle_services_nothing_and_does_not_detach_its_successor ... ok
+test transport::tests::a_stalled_consumers_inbox_stays_bounded_while_the_other_services ... ok
+test transport::tests::automatic_reconnect_preserves_outbound_intent_and_drops_old_outbox ... ok
+test transport::tests::built_in_peer_configs_use_current_stp_selector ... ok
+test transport::tests::completed_connected_event_remains_valid_after_accepted_local_cancellation ... ok
+test transport::tests::connect_intents_stay_bounded_across_timeouts_with_the_control_ring_full ... ok
+test transport::tests::connect_send_receive_and_keep_wanted ... ok
+test transport::tests::control_overtakes_unfinished_bulk_to_the_same_peer ... ok
+test transport::tests::disconnect_intents_stay_bounded_while_the_control_ring_is_full ... ok
+test transport::tests::dropping_a_shared_transport_frees_it_despite_its_dispatch_thread ... ok
+test transport::tests::each_consumer_gets_only_its_family_over_one_connection ... ok
+test transport::tests::explicit_loopback_bind_is_not_a_wildcard_listener ... ok
+test transport::tests::failed_reconnect_clears_hold_and_retries_only_when_requested ... ok
+test transport::tests::fresh_addresses_round_trip_and_the_0x_selector_fails_closed ... ok
+test transport::tests::high_water_never_exceeds_the_core_queue_floor ... ok
+test transport::tests::inbound_connections_past_the_cap_are_closed ... ok
+test transport::tests::late_connect_failure_does_not_remove_a_live_replacement_session ... ok
+test transport::tests::messages_for_an_unattached_consumer_are_dropped_and_counted ... ok
+test transport::tests::messages_from_a_replaced_session_never_reach_a_consumer ... ok
+test transport::tests::outbox_is_bounded_and_budget_reports_backpressure ... ok
+test transport::tests::reconnecting_peer_coalesces_requests_without_losing_inbound_admission ... ok
+test transport::tests::self_connect_is_skipped_and_drop_joins_promptly ... ok
+test transport::tests::send_capacity_snapshot_counts_all_connected_peers_and_local_slots ... ok
+test transport::tests::sends_made_for_a_replaced_session_are_not_queued_on_its_successor ... ok
+test transport::tests::silent_close_cleans_reconnect_even_with_full_control_ring ... ok
+test transport::tests::slow_peer_bulk_does_not_block_healthy_peer ... ok
+test transport::tests::terminal_events_clear_an_ordinary_queued_request ... ok
+test transport::tests::unwanted_connection_is_closed_after_grace ... ok
+test transport::tests::with_dial_only_set_no_consumer_dials_another_key ... ok
+test tests::restarted_finalizers_never_decide_two_values_at_a_height has been running for over 60 seconds
+test tests::restarted_finalizers_never_decide_two_values_at_a_height ... ok
+
+test result: ok. 229 passed; 0 failed; 2 ignored; 0 measured; 1 filtered out; finished in 447.88s
+
+     Running unittests src/main.rs (tenderlink/target/debug/deps/tenderlink-40bdbcd0e829ac41)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/d28_bandwidth.rs (tenderlink/target/debug/deps/d28_bandwidth-6f7f27880e5471bd)
+
+running 10 tests
+test bandwidth_benchmark ... ignored
+test compact_healthy_reduction_with_reordering_and_weights ... ok
+test compact_live_initial_votes_are_bare_and_replay_is_complete ... ok
+test default_emission_is_reference_and_recover_restores_it ... ok
+test directed_late_catchup_sends_one_decision_only_to_the_information_gap ... ok
+test all_live_effects_dropped_still_decides_through_periodic_replay ... ok
+test late_joiner_recovers_from_periodic_offers_under_total_live_loss ... ok
+test roster_rotation_recovers_under_compact_live_and_total_live_loss ... ok
+test weighted_offline_proposer_node0_silent_until_tick_120 ... ok
+test healthy_round0_reduction_is_exact_and_needs_no_timer_wait has been running for over 60 seconds
+test healthy_round0_reduction_is_exact_and_needs_no_timer_wait ... ok
+
+test result: ok. 9 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 120.93s
+
+     Running tests/d28_chain.rs (tenderlink/target/debug/deps/d28_chain-0fe962bfd7dbe297)
+
+running 9 tests
+test bounds_and_nil_alias_fail_before_signing_and_invalid_peers_do_not_panic ... ok
+test configuration_banks_rebuild_the_mode_and_recovery_rejects_invalid_rounds ... ok
+test chain_votes_match_existing_bytes_parser_and_namespaces ... ok
+test engine_decisions_and_recovery_use_keyed_bodies_and_original_signatures ... ok
+test exporter_rejects_bad_certificates_and_noncanonical_or_wrong_height_bodies ... ok
+test maximum_round_exhaustion_never_signs_or_publishes_a_truncated_round ... ok
+test modes_and_internal_signatures_are_separate ... ok
+test exported_decisions_validate_and_roundtrip_without_resigning_or_reordering ... ok
+test received_chain_decision_retains_keyed_body_across_pending_recovery ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.79s
+
+     Running tests/d28_clock_order.rs (tenderlink/target/debug/deps/d28_clock_order-4990a6680781b2ca)
+
+running 2 tests
+test elapsed_gap_is_consumed_in_full_by_already_active_timers ... ok
+test elapsed_before_validation_does_not_expire_new_precommit_timer ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.58s
+
+     Running tests/d28_distributed.rs (tenderlink/target/debug/deps/d28_distributed-1dcf2ffd76b36e33)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/d28_durable.rs (tenderlink/target/debug/deps/d28_durable-69a90bf29f740c8d)
+
+running 11 tests
+test corrupt_body_and_region_lengths_are_rejected_before_vector_allocation ... ok
+test corrupt_truncated_oversized_and_forged_lengths_never_become_empty_storage ... ok
+test durable_live_lock_roundtrip_and_decision_replay_in_both_signing_modes ... ok
+test every_acknowledged_write_can_be_reopened_even_during_staging ... ok
+test every_failed_replace_old_or_new_poison_and_no_double_signing_after_reload ... ok
+test full_sized_physical_roles_fit_and_reopen_without_any_height_history ... ok
+test image_size_stays_constant_through_rounds_and_roster_shrink ... ok
+test immutable_limits_reject_growth_without_writing_and_invalid_indices_do_not_panic ... ok
+test poisoned_store_cannot_acknowledge_even_an_already_sealed_config ... ok
+test v2_checks_actual_unreferenced_bodies_digests_and_all_physical_padding ... ok
+test failed_configuration_publication_keeps_exactly_old_or_new_signing_authority ... ok
+
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.93s
+
+     Running tests/d28_gossip.rs (tenderlink/target/debug/deps/d28_gossip-a2280999efe90404)
+
+running 23 tests
+test bounded_grants_timeout_and_fair_ties ... ok
+test configuration_and_height_are_separated_and_fail_closed ... ok
+test certified_conflict_is_repaired_not_nogap ... ok
+test director_checked_constructor_rejects_degenerate_config ... ok
+test equal_information_gaps_do_not_make_every_holder_aim_at_one_peer ... ok
+test decision_package_decides_receiver_and_decided_claims_get_nothing ... ok
+test form_b_body_with_unrelated_vc_is_still_served_alone ... ok
+test guided_automatic_emissions_are_only_bare_votes_and_serve_is_explicit ... ok
+test guided_suppression_does_not_consume_a_later_reference_reply ... ok
+test form_b_proposal_is_served_with_its_justifying_polka_and_after_vc_advanced ... ok
+test high_priority_churn_cannot_starve_lower_gap ... ok
+test lagging_peer_is_served_one_proposal_and_uptodate_peer_is_not ... ok
+test held_unjustified_form_b_body_gets_exact_vr_witness_and_progresses ... ok
+test latest_status_wins_and_old_or_duplicate_are_rejected ... ok
+test lagging_round_receiver_jumps_directly_on_self_carrying_prevote_row ... ok
+test poll_on_healthy_engine_with_no_peers_is_empty ... ok
+test polka_package_repairs_polluted_rows_and_moves_lock ... ok
+test reference_recovery_still_replays_full_frames ... ok
+test round_entry_package_catches_up_lower_round ... ok
+test recovered_late_polka_bridges_lower_round_despite_nil_own_precommit ... ok
+test state_changing_gap_has_priority_and_progress_releases_grant ... ok
+test status_justification_reports_when_no_round_witness_is_required ... ok
+test same_step_peer_lacking_prevote_quorum_gets_full_row_and_arms_timer ... ok
+
+test result: ok. 23 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.86s
+
+     Running tests/d28_guided.rs (tenderlink/target/debug/deps/d28_guided-9a97d3254de268e4)
+
+running 10 tests
+test future_bare_votes_are_not_banked_and_laggard_needs_complete_entry ... ok

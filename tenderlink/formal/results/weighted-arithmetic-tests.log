@@ -1,0 +1,7 @@
+
+  weighted_arithmetic
+    ok oneThirdSafetyButNotAvailabilityTest passed 1 test(s)
+    ok integralGranularitySafetyTest passed 1 test(s)
+    ok absentFaultBoundControlTest passed 1 test(s)
+
+  3 passing (44ms)

@@ -1,0 +1,4 @@
+2026-11-29T18:46:50+00:00
+PASS: no Kani/CBMC descendants for this worktree after final wrapper exit
+2026-11-29T18:48:17+00:00
+PASS: no matching proof/build descendants (Kani/CBMC/compiler/goto tools/solver/Python driver)

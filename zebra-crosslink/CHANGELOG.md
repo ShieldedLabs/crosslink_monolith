@@ -101,6 +101,12 @@ and this project adheres to [Semantic Versioning](https://semver.org).
   release afterwards: an earlier release reads the WAL from the state, which is now empty. A node
   no longer generates a new seed beside an existing WAL.
 
+- Finalizers run D28, a BFT engine with bounded memory, in place of tenderlink's earlier engine,
+  and every finalizer of a network must run it. D28 keeps what its key signed in
+  `tenderlink_d28.img` and `tenderlink_d28.journal`, beside `tenderlink.wal`, so deleting or
+  rebuilding the state keeps them too. It starts only above the highest height in the WAL and
+  above the heights an `import-chain` is loading.
+
 - `import-chain --keep-identity` runs on the configured node's seed and its WAL in place, and
   takes no `--seed-file`; it copied the seed before, which left two WALs for one key.
 
@@ -207,6 +213,9 @@ and this project adheres to [Semantic Versioning](https://semver.org).
   logged, and BFT can resume when a valid decision arrives from peers. Recovery uses the
   accepted certificate rather than retaining rejected signatures for the same block
   ([#441](https://github.com/ShieldedLabs/crosslink_monolith/issues/441)).
+- Crosslink BFT now resolves snapshot height and stakes coherently after pruning,
+  refusing unavailable state rather than guessing the next roster
+  ([#428](https://github.com/ShieldedLabs/crosslink_monolith/issues/428)).
 - Crosslink node shutdown now stops new work, drains in-flight database writes, and
   joins node, wallet, lightwallet server, and GUI workers before exiting. Ctrl-C and
   window close share this path in native and APE builds.

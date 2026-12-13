@@ -1,0 +1,475 @@
+
+> tenderlink-d28-formal@0.1.0 test
+> npm run test:core && npm run test:boundaries && npm run test:validity && npm run test:retention-combined && npm run test:retention-monitor && npm run test:refinement
+
+
+> tenderlink-d28-formal@0.1.0 test:core
+> npm run typecheck && quint test d28_tests.qnt --main d28_tests --max-samples 1 --seed 1 --verbosity 1 && quint test d28_tests.qnt --main heavy_tests --max-samples 1 --seed 1 --verbosity 1 && quint test boundary_tests.qnt --max-samples 1 --seed 1 --verbosity 1 && quint test quorums.qnt --max-samples 1 --seed 1 --verbosity 1 && quint test kernel.qnt --main kernel --max-samples 1 --seed 1 --verbosity 1 && quint test kernel.qnt --main justifiedKernel --max-samples 1 --seed 1 --verbosity 1 && quint test kernel.qnt --main brokenLockKernel --max-samples 1 --seed 1 --verbosity 1 && quint test durability.qnt --main durability_ok --max-samples 1 --seed 1 --verbosity 1 && quint test durability.qnt --main durability_nowbs --max-samples 1 --seed 1 --verbosity 1 && quint test durability.qnt --main durability_rollback --max-samples 1 --seed 1 --verbosity 1 && quint test durability.qnt --main durability_splitlock --max-samples 1 --seed 1 --verbosity 1
+
+
+> tenderlink-d28-formal@0.1.0 typecheck
+> for model in *.qnt; do printf '\nTYPECHECK %s\n' "$model"; quint typecheck "$model" || exit; done
+
+
+TYPECHECK boundary_tests.qnt
+
+TYPECHECK composition.qnt
+
+TYPECHECK correspondence.qnt
+
+TYPECHECK d28.qnt
+
+TYPECHECK d28_tests.qnt
+
+TYPECHECK detail_refinement_optimized.qnt
+
+TYPECHECK detail_refinement.qnt
+
+TYPECHECK detail_refinement_tests.qnt
+
+TYPECHECK durability2-authority.qnt
+
+TYPECHECK durability2.qnt
+
+TYPECHECK durability.qnt
+
+TYPECHECK kernel.qnt
+
+TYPECHECK permissive_validity_continuations.qnt
+
+TYPECHECK permissive_validity.qnt
+
+TYPECHECK permissive_validity_tests.qnt
+
+TYPECHECK quorums.qnt
+
+TYPECHECK retention_callbacks.qnt
+
+TYPECHECK retention_combined_leaf.qnt
+
+TYPECHECK retention_combined_leaf_tests.qnt
+
+TYPECHECK retention_combined_monitor.qnt
+
+TYPECHECK retention_combined.qnt
+
+TYPECHECK retention_combined_small.qnt
+
+TYPECHECK retention_combined_small_tests.qnt
+
+TYPECHECK retention_combined_tests.qnt
+
+TYPECHECK retention_pool.qnt
+
+TYPECHECK retention.qnt
+
+TYPECHECK retention_tests.qnt
+
+TYPECHECK weighted_arithmetic.qnt
+
+  d28_tests
+    ok allDecideTest passed 1 test(s)
+    ok decidedFrameIsDisabledTest passed 1 test(s)
+    ok oldDecisionAfterAdvanceAndCrashTest passed 1 test(s)
+    ok latePolkaAfterNilPrecommitTest passed 1 test(s)
+    ok pendingDoesNotDecideUntilValidTest passed 1 test(s)
+    ok sameFrameJumpThenMergeTest passed 1 test(s)
+    ok futureFragmentsDoNotAccumulateTest passed 1 test(s)
+    ok equivocationReplacementRequiresSamePacketSupportTest passed 1 test(s)
+    ok duplicateSignerIsNotAQuorumTest passed 1 test(s)
+    ok crashKeepsOwnColumnsAndLockTest passed 1 test(s)
+    ok nilDoesNotUnlockTest passed 1 test(s)
+    ok formAAuthorizationSurvivesNewerVCAndCrashTest passed 1 test(s)
+    ok formBCanLockAfterNilPrevoteWithoutOldJustificationTest passed 1 test(s)
+    ok formBDoesNotJustifyOlderRoundTest passed 1 test(s)
+    ok weightedCutAndOwnExclusionTest passed 1 test(s)
+    ok mixedValuePrecommitsAreNotADecisionTest passed 1 test(s)
+    ok supportedReplacementNegativeControlTest passed 1 test(s)
+
+  17 passing (1754ms)
+
+  heavy_tests
+    ok loneCorrectHeavySignerDecidesTest passed 1 test(s)
+
+  1 passing (137ms)
+
+  boundary_tests
+    ok byzantineProposerViewsReachableTest passed 1 test(s)
+    ok exactThresholdsTest passed 1 test(s)
+    ok byzantineProposalCanStillDecideTest passed 1 test(s)
+    ok signatureByteIdentityIsNotSemanticIdentityTest passed 1 test(s)
+    ok invalidBodyNeverGetsHonestNonnilVoteTest passed 1 test(s)
+
+  5 passing (323ms)
+
+  quorums
+    ok strictThresholdTest passed 1 test(s)
+    ok inclusiveThresholdDistinguishedTest passed 1 test(s)
+
+  2 passing (27ms)
+
+  kernel
+    ok decisionReachableTest passed 1 test(s)
+    ok otherDecisionReachableTest passed 1 test(s)
+    ok laterDecisionReachableTest passed 1 test(s)
+    ok nilRetainsLockTest passed 1 test(s)
+    ok lockedConflictRejectedTest passed 1 test(s)
+
+  5 passing (195ms)
+
+  justifiedKernel
+    ok olderJustificationReachableTest passed 1 test(s)
+    ok currentPolkaIsNotOlderJustificationTest passed 1 test(s)
+
+  2 passing (97ms)
+
+  brokenLockKernel
+    ok brokenLockDetectedTest passed 1 test(s)
+
+  1 passing (54ms)
+
+  durability_ok
+    ok resignAfterCrashTest passed 1 test(s)
+    ok noSignBeforeCheckpointTest passed 1 test(s)
+    ok forgetUnsignedIntentTest passed 1 test(s)
+    ok noRollbackTest passed 1 test(s)
+    ok noLateLockTest passed 1 test(s)
+    ok noRevivalTest passed 1 test(s)
+    ok competingRelockTest passed 1 test(s)
+    ok nilPreservesLockTest passed 1 test(s)
+    ok committedChoiceCannotChangeTest passed 1 test(s)
+    ok publishBeforeOwnCheckpointTest passed 1 test(s)
+    ok retiredRoundReplayTest passed 1 test(s)
+    ok retiredHeightReplayTest passed 1 test(s)
+
+  12 passing (654ms)
+
+  durability_nowbs
+    ok equivocationTest passed 1 test(s)
+
+  1 passing (65ms)
+
+  durability_rollback
+    ok rollbackTest passed 1 test(s)
+
+  1 passing (60ms)
+
+  durability_splitlock
+    ok lockLossTest passed 1 test(s)
+
+  1 passing (59ms)
+
+> tenderlink-d28-formal@0.1.0 test:boundaries
+> quint test durability2.qnt --main durability2 --max-samples 1 --seed 1 --verbosity 1 && quint test durability2-authority.qnt --main durability2_authority --max-samples 1 --seed 1 --verbosity 1 && quint test composition.qnt --main composition --max-samples 1 --seed 1 --verbosity 1 && quint test composition.qnt --main compositionUntrusted --max-samples 1 --seed 1 --verbosity 1 && quint test composition.qnt --main compositionUnsound --max-samples 1 --seed 1 --verbosity 1 && quint test composition.qnt --main compositionWeights --max-samples 1 --seed 1 --verbosity 1 && quint test correspondence.qnt --main correspondence --max-samples 1 --seed 1 --verbosity 1 && quint test weighted_arithmetic.qnt --main weighted_arithmetic --max-samples 1 --seed 1 --verbosity 1 && sh retention_run.sh test
+
+
+  durability2
+    ok threeRoundRecoveryTest passed 1 test(s)
+    ok preparedRetirementOverapproxTest passed 1 test(s)
+
+  2 passing (207ms)
+
+  durability2_authority
+    ok lockBeforeSignatureTest passed 1 test(s)
+    ok signatureSubsetTest passed 1 test(s)
+    ok preparedCrashStuttersTest passed 1 test(s)
+    ok pendingIntentMustFenceTest passed 1 test(s)
+    ok boundedRetirementKeepsAuthorityTest passed 1 test(s)
+    ok unfencedLockOriginCounterexampleTest passed 1 test(s)
+
+  6 passing (466ms)
+
+  composition
+    ok disjointRosterCompositionTest passed 1 test(s)
+    ok eitherParentReachableTest passed 1 test(s)
+
+  2 passing (63ms)
+
+  compositionUntrusted
+    ok unauthorizedForkDetectedTest passed 1 test(s)
+
+  1 passing (32ms)
+
+  compositionUnsound
+    ok invalidDecisionWithoutDisagreementTest passed 1 test(s)
+
+  1 passing (36ms)
+
+  compositionWeights
+    ok sameKeysDifferentWeightsTest passed 1 test(s)
+
+  1 passing (32ms)
+
+  correspondence
+    ok decisionAndOldDECAfterRoundAndRecoveryTest passed 1 test(s)
+    ok nilPrecommitThenLateVCRefinesStutterTest passed 1 test(s)
+    ok nilRetainsLockTest passed 1 test(s)
+    ok missingJustificationIsDetectedTest passed 1 test(s)
+
+  4 passing (384ms)
+
+  weighted_arithmetic
+    ok oneThirdSafetyButNotAvailabilityTest passed 1 test(s)
+    ok integralGranularitySafetyTest passed 1 test(s)
+    ok absentFaultBoundControlTest passed 1 test(s)
+
+  3 passing (46ms)
+TYPECHECK retention
+TYPECHECK retention_tests
+TYPECHECK retention_pool
+TYPECHECK retention_callbacks
+TEST retention_tests --main retention_tests
+
+  retention_tests
+    ok reusedBodySameHeaderNewLifetimeTest passed 1 test(s)
+    ok staleGenerationRejectedTest passed 1 test(s)
+    ok validCallbackResolvesExactLifetimeTest passed 1 test(s)
+    ok exactHeaderSaltCannotAliasTest passed 1 test(s)
+    ok freshCopyCannotMakeInvalidBodyValidTest passed 1 test(s)
+    ok invalidPendingDoesNotDecideTest passed 1 test(s)
+    ok pendingUnknownDoesNotDecideTest passed 1 test(s)
+    ok pendingOldRoundSurvivesAdvanceCrashTest passed 1 test(s)
+    ok sameIDFreshCopyResolvesPendingWithoutReplacingHeaderTest passed 1 test(s)
+    ok exactAliasSharesOneBodyTest passed 1 test(s)
+    ok vcRetainedWithoutSlotTest passed 1 test(s)
+    ok onlyVCNotCallbackTargetTest passed 1 test(s)
+    ok threeDistinctBodiesFillPoolTest passed 1 test(s)
+    ok bodyExhaustionFailsClosedTest passed 1 test(s)
+    ok fourthRegionAlwaysScratchTest passed 1 test(s)
+    ok callbackCannotChangeDeterminateLatchTest passed 1 test(s)
+    ok publishedGenerationNotRolledBackByCrashTest passed 1 test(s)
+    ok publicationFenceDisallowsUncommittedTagTest passed 1 test(s)
+    ok heightResetCannotAcceptOldTagTest passed 1 test(s)
+    ok proposalIntentReservesBodyTest passed 1 test(s)
+    ok lateVCDoesNotRelockTest passed 1 test(s)
+    ok publishedPCSurvivesSlotReuseTest passed 1 test(s)
+    ok cannotReissuePCFromReusedSlotTest passed 1 test(s)
+    ok decisionStaysPinnedAcrossSlotReplacementTest passed 1 test(s)
+
+  24 passing (2415ms)
+TEST retention_tests --main retention_generation_control
+
+  retention_generation_control
+    ok removingGenerationExposesToyABA_Test passed 1 test(s)
+
+  1 passing (116ms)
+TEST retention_tests --main retention_fence_control
+
+  retention_fence_control
+    ok removingPublicationFenceExposesToyABA_Test passed 1 test(s)
+
+  1 passing (116ms)
+TEST retention_pool --main retention_body_pool
+
+  retention_body_pool
+    ok arbitraryReusePreservesPinnedTest passed 1 test(s)
+
+  1 passing (28ms)
+TEST retention_pool --main retention_cert_pool
+
+  retention_cert_pool
+    ok threeRolesLeaveFourthRegionTest passed 1 test(s)
+
+  1 passing (30ms)
+TEST retention_pool --main retention_unreserved_control
+
+  retention_unreserved_control
+    ok losingIntentReservationBreaksSnapshotTest passed 1 test(s)
+
+  1 passing (34ms)
+TEST retention_callbacks --main retention_callback_ok
+
+  retention_callback_ok
+    ok sameLifetimeAfterCrashTest passed 1 test(s)
+
+  1 passing (35ms)
+TEST retention_callbacks --main retention_callback_generation_control
+
+  retention_callback_generation_control
+    ok missingGenerationDetectedTest passed 1 test(s)
+
+  1 passing (35ms)
+TEST retention_callbacks --main retention_callback_height_control
+
+  retention_callback_height_control
+    ok missingHeightDetectedTest passed 1 test(s)
+
+  1 passing (38ms)
+TEST retention_callbacks --main retention_callback_fence_control
+
+  retention_callback_fence_control
+    ok missingFenceDetectedTest passed 1 test(s)
+
+  1 passing (37ms)
+
+> tenderlink-d28-formal@0.1.0 test:validity
+> quint test permissive_validity_tests.qnt --main permissiveValidityTests --max-samples 1 --seed 1 --verbosity 1 && quint test permissive_validity_tests.qnt --main permissiveValidityWeightedTests --max-samples 1 --seed 1 --verbosity 1
+
+
+  permissiveValidityTests
+    ok permissiveValidityTests::permissiveValidityCases::falseInvalidInitialReceiptVotesNilTest passed 1 test(s)
+    ok permissiveValidityTests::permissiveValidityCases::falseInvalidSlotCallbackVotesNilTest passed 1 test(s)
+    ok permissiveValidityTests::permissiveValidityCases::determinateSlotCallbackCannotOverrideTest passed 1 test(s)
+    ok permissiveValidityTests::permissiveValidityCases::determinateValidSlotCallbackCannotInvalidateTest passed 1 test(s)
+    ok permissiveValidityTests::permissiveValidityCases::exactDifferentHeaderUpgradesWithoutAdoptionTest passed 1 test(s)
+    ok permissiveValidityTests::permissiveValidityCases::futureHeaderUpgradesWithoutAdoptionTest passed 1 test(s)
+    ok permissiveValidityTests::permissiveValidityCases::futureHeaderDoesNotInventFormATest passed 1 test(s)
+    ok permissiveValidityTests::permissiveValidityCases::noCertificateDECIsDisabledTest passed 1 test(s)
+    ok permissiveValidityTests::permissiveValidityCases::falseInvalidPendingReceiptBlocksDecisionTest passed 1 test(s)
+    ok permissiveValidityTests::permissiveValidityCases::falseInvalidPendingCallbackBlocksDecisionTest passed 1 test(s)
+    ok permissiveValidityTests::permissiveValidityCases::determinatePendingCallbackCannotOverrideTest passed 1 test(s)
+    ok permissiveValidityTests::permissiveValidityCases::falseInvalidPendingThenSeparateValidCopyDecidesTest passed 1 test(s)
+    ok permissiveValidityTests::permissiveValidityCases::invalidPendingReceiptThenSeparateValidCopyDecidesTest passed 1 test(s)
+    ok permissiveValidityTests::permissiveValidityCases::existingPendingDECResolvesSlotWithoutAdoptingHeaderTest passed 1 test(s)
+    ok permissiveValidityTests::permissiveValidityCases::exactRetainedSlotInstallDoesNotDowngradeTest passed 1 test(s)
+    ok permissiveValidityTests::permissiveValidityCases::pendingValidCallbackResolvesInvalidSlotTest passed 1 test(s)
+    ok permissiveValidityTests::permissiveValidityCases::slotValidCallbackResolvesInvalidPendingTest passed 1 test(s)
+    ok permissiveValidityTests::permissiveValidityCases::falseInvalidRetainsLockThroughNilAndRecoveryTest passed 1 test(s)
+    ok permissiveValidityTests::permissiveValidityCases::oldHeaderUpgradesCurrentSlotWithoutAdoptionTest passed 1 test(s)
+    ok permissiveValidityTests::permissiveValidityCases::unrelatedValidBodyDoesNotResolveTest passed 1 test(s)
+    ok permissiveValidityTests::permissiveValidityCases::objectivelyInvalidBodyCannotReceiveValidTest passed 1 test(s)
+    ok permissiveValidityTests::permissiveValidityCases::objectivelyInvalidBodyCannotCallbackValidTest passed 1 test(s)
+    ok permissiveValidityTests::permissiveValidityCases::objectivelyInvalidBodyVotesNilAndCannotDecideTest passed 1 test(s)
+    ok permissiveValidityTests::permissiveValidityCases::futureAuthenticatedFormAResolvesButDoesNotAuthorizeSlotTest passed 1 test(s)
+    ok permissiveValidityTests::permissiveValidityCases::exactDECInstallValidCopyResolvesInvalidSlotTest passed 1 test(s)
+    ok permissiveValidityTests::permissiveValidityCases::falseInvalidAfterValidCannotDowngradeTest passed 1 test(s)
+
+  26 passing (3296ms)
+
+  permissiveValidityWeightedTests
+    ok permissiveValidityWeightedTests::permissiveValidityCases::falseInvalidInitialReceiptVotesNilTest passed 1 test(s)
+    ok permissiveValidityWeightedTests::permissiveValidityCases::falseInvalidSlotCallbackVotesNilTest passed 1 test(s)
+    ok permissiveValidityWeightedTests::permissiveValidityCases::determinateSlotCallbackCannotOverrideTest passed 1 test(s)
+    ok permissiveValidityWeightedTests::permissiveValidityCases::determinateValidSlotCallbackCannotInvalidateTest passed 1 test(s)
+    ok permissiveValidityWeightedTests::permissiveValidityCases::exactDifferentHeaderUpgradesWithoutAdoptionTest passed 1 test(s)
+    ok permissiveValidityWeightedTests::permissiveValidityCases::futureHeaderUpgradesWithoutAdoptionTest passed 1 test(s)
+    ok permissiveValidityWeightedTests::permissiveValidityCases::futureHeaderDoesNotInventFormATest passed 1 test(s)
+    ok permissiveValidityWeightedTests::permissiveValidityCases::noCertificateDECIsDisabledTest passed 1 test(s)
+    ok permissiveValidityWeightedTests::permissiveValidityCases::falseInvalidPendingReceiptBlocksDecisionTest passed 1 test(s)
+    ok permissiveValidityWeightedTests::permissiveValidityCases::falseInvalidPendingCallbackBlocksDecisionTest passed 1 test(s)
+    ok permissiveValidityWeightedTests::permissiveValidityCases::determinatePendingCallbackCannotOverrideTest passed 1 test(s)
+    ok permissiveValidityWeightedTests::permissiveValidityCases::falseInvalidPendingThenSeparateValidCopyDecidesTest passed 1 test(s)
+    ok permissiveValidityWeightedTests::permissiveValidityCases::invalidPendingReceiptThenSeparateValidCopyDecidesTest passed 1 test(s)
+    ok permissiveValidityWeightedTests::permissiveValidityCases::existingPendingDECResolvesSlotWithoutAdoptingHeaderTest passed 1 test(s)
+    ok permissiveValidityWeightedTests::permissiveValidityCases::exactRetainedSlotInstallDoesNotDowngradeTest passed 1 test(s)
+    ok permissiveValidityWeightedTests::permissiveValidityCases::pendingValidCallbackResolvesInvalidSlotTest passed 1 test(s)
+    ok permissiveValidityWeightedTests::permissiveValidityCases::slotValidCallbackResolvesInvalidPendingTest passed 1 test(s)
+    ok permissiveValidityWeightedTests::permissiveValidityCases::falseInvalidRetainsLockThroughNilAndRecoveryTest passed 1 test(s)
+    ok permissiveValidityWeightedTests::permissiveValidityCases::oldHeaderUpgradesCurrentSlotWithoutAdoptionTest passed 1 test(s)
+    ok permissiveValidityWeightedTests::permissiveValidityCases::unrelatedValidBodyDoesNotResolveTest passed 1 test(s)
+    ok permissiveValidityWeightedTests::permissiveValidityCases::objectivelyInvalidBodyCannotReceiveValidTest passed 1 test(s)
+    ok permissiveValidityWeightedTests::permissiveValidityCases::objectivelyInvalidBodyCannotCallbackValidTest passed 1 test(s)
+    ok permissiveValidityWeightedTests::permissiveValidityCases::objectivelyInvalidBodyVotesNilAndCannotDecideTest passed 1 test(s)
+    ok permissiveValidityWeightedTests::permissiveValidityCases::futureAuthenticatedFormAResolvesButDoesNotAuthorizeSlotTest passed 1 test(s)
+    ok permissiveValidityWeightedTests::permissiveValidityCases::exactDECInstallValidCopyResolvesInvalidSlotTest passed 1 test(s)
+    ok permissiveValidityWeightedTests::permissiveValidityCases::falseInvalidAfterValidCannotDowngradeTest passed 1 test(s)
+
+  26 passing (3244ms)
+
+> tenderlink-d28-formal@0.1.0 test:retention-combined
+> quint test retention_combined_tests.qnt --main retention_combined_tests --max-samples 1 --seed 1 --verbosity 1 && quint test retention_combined_tests.qnt --main retention_combined_candidate_controls --max-samples 1 --seed 1 --verbosity 1 && quint test retention_combined_leaf_tests.qnt --main retention_combined_leaf_tests --max-samples 1 --seed 1 --verbosity 1 && quint test retention_combined_leaf_tests.qnt --main retention_combined_leaf_candidate_controls --max-samples 1 --seed 1 --verbosity 1 && quint test retention_combined_small_tests.qnt --main retention_combined_small_tests --max-samples 1 --seed 1 --verbosity 1 && quint test retention_combined_small_tests.qnt --main retention_combined_small_candidate_controls --max-samples 1 --seed 1 --verbosity 1
+
+
+  retention_combined_tests
+    ok allThreeBodyRolesTest passed 1 test(s)
+    ok oldPendingCallbackAfterRoundAndCrashTest passed 1 test(s)
+    ok reusedExactHeaderGetsNewLifetimeTest passed 1 test(s)
+    ok delayedOldCallbackRejectedTest passed 1 test(s)
+    ok pcPublicationThenCompetingCurrentSlotTest passed 1 test(s)
+    ok stagedIntentCheckpointCrashCompletionTest passed 1 test(s)
+
+  6 passing (545ms)
+
+  retention_combined_candidate_controls
+    ok missingOutputImageLinkTest passed 1 test(s)
+    ok missingIntentBirthBoundTest passed 1 test(s)
+
+  2 passing (209ms)
+
+  retention_combined_leaf_tests
+    ok allThreeBodyRolesTest passed 1 test(s)
+    ok oldPendingCallbackAfterRoundAndCrashTest passed 1 test(s)
+    ok reusedExactHeaderGetsNewLifetimeTest passed 1 test(s)
+    ok delayedOldCallbackRejectedTest passed 1 test(s)
+    ok pcPublicationThenCompetingCurrentSlotTest passed 1 test(s)
+    ok stagedIntentCheckpointCrashCompletionTest passed 1 test(s)
+
+  6 passing (592ms)
+
+  retention_combined_leaf_candidate_controls
+    ok missingOutputImageLinkTest passed 1 test(s)
+    ok missingIntentBirthBoundTest passed 1 test(s)
+
+  2 passing (205ms)
+
+  retention_combined_small_tests
+    ok allThreeBodyRolesTest passed 1 test(s)
+    ok oldPendingCallbackAfterRoundAndCrashTest passed 1 test(s)
+    ok reusedExactHeaderGetsNewLifetimeTest passed 1 test(s)
+    ok delayedOldCallbackRejectedTest passed 1 test(s)
+    ok pcPublicationThenCompetingCurrentSlotTest passed 1 test(s)
+    ok stagedIntentCheckpointCrashCompletionTest passed 1 test(s)
+
+  6 passing (567ms)
+
+  retention_combined_small_candidate_controls
+    ok missingOutputImageLinkTest passed 1 test(s)
+    ok missingIntentBirthBoundTest passed 1 test(s)
+
+  2 passing (201ms)
+
+> tenderlink-d28-formal@0.1.0 test:retention-monitor
+> quint test retention_combined_monitor.qnt --main retention_combined_monitor_full --max-samples 1 --seed 1 --verbosity 1 && quint test retention_combined_monitor.qnt --main retention_combined_monitor_small --max-samples 1 --seed 1 --verbosity 1
+
+
+  retention_combined_monitor_full
+    ok phaseStartsFalseTest passed 1 test(s)
+    ok originalStepSetsPhaseTest passed 1 test(s)
+    ok badSuccessorDetectedTest passed 1 test(s)
+
+  3 passing (337ms)
+
+  retention_combined_monitor_small
+    ok phaseStartsFalseTest passed 1 test(s)
+    ok originalStepSetsPhaseTest passed 1 test(s)
+    ok badSuccessorDetectedTest passed 1 test(s)
+
+  3 passing (411ms)
+
+> tenderlink-d28-formal@0.1.0 test:refinement
+> quint test detail_refinement_tests.qnt --main detail_refinement_tests --max-samples 1 --seed 1 --verbosity 1 && python3 detail_refinement_prepare_test.py && python3 detail_refinement_compact_test.py
+
+
+  detail_refinement_tests
+    ok oldDecisionAfterRecoveryTest passed 1 test(s)
+    ok nilRetainsLockTest passed 1 test(s)
+    ok lateVCWithoutLockTest passed 1 test(s)
+    ok otherValueDecisionTest passed 1 test(s)
+    ok secondPVRejectedTest passed 1 test(s)
+    ok pcWithoutPVRejectedTest passed 1 test(s)
+    ok nonnilPCWithoutPolkaRejectedTest passed 1 test(s)
+    ok lockedConflictWithoutOlderPolkaRejectedTest passed 1 test(s)
+    ok fiveOfEightWeightIsNotAQuorumTest passed 1 test(s)
+    ok nilPCMustRetainLockTest passed 1 test(s)
+    ok simultaneousRoundAndPVRejectedTest passed 1 test(s)
+    ok roundRegressionRejectedTest passed 1 test(s)
+
+  12 passing (1136ms)
+PASS exact output digest, raw preservation, identical rerun
+PASS refused weight: expected exactly one frozen definition: 'detailRefinement_d_WEIGHTS ==\n  SetAsFun({ <<0, 3>>, <<1, 3>>, <<2, 1>>, <<3, 1>> })'
+PASS refused site-count: expected six cardinality sites, found 5
+PASS refused fullStep: expected exactly one frozen definition: 'step == capture /\\ detailRefinement_d_fullStep'
+PASS refused interval: finite-header-round audit requires the exact reviewed raw module
+PASS refused unreviewed-extra-guard: finite-header-round audit requires the exact reviewed raw module
+PASS changed artifact preserved and overwrite refused
+All elaboration self-tests passed; temporary fixtures removed
+PASS pinned output and exact inverse text replacement; every other byte unchanged
+PASS all 65536 independent PV/PC maps and all 16 independent ENTER subsets round-trip
+PASS missing faulty vote, equivocation, nonnil ENTER, and out-of-round rejection
+PASS exact output, raw preservation, idempotent rerun
+PASS refused changed weight
+PASS refused changed generator
+PASS refused changed fullStep
+PASS refused changed proof
+PASS changed output overwrite refused
+All compact-generator tests passed; isolated fixtures removed

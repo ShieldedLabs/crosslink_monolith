@@ -1,0 +1,16 @@
+2026-11-29T16:26:29Z
+
+  retention_combined_monitor_full
+    ok phaseStartsFalseTest passed 1 test(s)
+    ok originalStepSetsPhaseTest passed 1 test(s)
+    ok badSuccessorDetectedTest passed 1 test(s)
+
+  3 passing (335ms)
+
+  retention_combined_monitor_small
+    ok phaseStartsFalseTest passed 1 test(s)
+    ok originalStepSetsPhaseTest passed 1 test(s)
+    ok badSuccessorDetectedTest passed 1 test(s)
+
+  3 passing (350ms)
+RETENTION_MONITOR_INTEGRATION_PASS

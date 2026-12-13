@@ -1,0 +1,46 @@
+Extracted /var/tmp/d28-rust-arithmetic-20261129/tenderlink/formal/results/machine-arithmetic-generated.rs
+Command: /var/tmp/d28-rust-arithmetic-20261129/tenderlink/formal/results/machine-arithmetic-toolchain/kani-0.68.0/bin/kani-driver /var/tmp/d28-rust-arithmetic-20261129/tenderlink/formal/results/machine-arithmetic-generated.rs --output-format terse -j 2 -Z unstable-options --harness-timeout 240s --harness vote_guard_boundary::pc_emission_implies_current_polka_and_lock_all_u64 --exact
+Kani Rust Verifier 0.68.0 (standalone)
+CBMC 6.11.0
+warning: unnecessary parentheses around block return value
+   --> /var/tmp/d28-rust-arithmetic-20261129/tenderlink/formal/results/machine-arithmetic-generated.rs:574:33
+    |
+574 | ...                   (self.d().locked_round.is_none_or(|lr| lr <= vr)
+    |                       ^
+575 | ...                       || self.d().locked_id == Some(p.id))
+    |                                                              ^
+    |
+    = note: `#[warn(unused_parens)]` (part of `#[warn(unused)]`) on by default
+help: remove these parentheses
+    |
+574 ~                                 self.d().locked_round.is_none_or(|lr| lr <= vr)
+575 ~                                     || self.d().locked_id == Some(p.id)
+    |
+
+warning: use of an unstable feature
+ --> <crate attribute>:1:12
+  |
+1 | #![feature(register_tool)]
+  |            ^^^^^^^^^^^^^
+  |
+  = note: requested on the command line with `--force-warn unstable-features`
+
+warning: Found the following unsupported constructs:
+             - caller_location (1)
+             - foreign function (2)
+         
+         Verification will fail if one or more of these constructs is reachable.
+         See https://model-checking.github.io/kani/rust-feature-support.html for more details.
+
+warning: 3 warnings emitted
+
+Thread 1: Checking harness vote_guard_boundary::pc_emission_implies_current_polka_and_lock_all_u64...
+Thread 1: 
+VERIFICATION RESULT:
+ ** 0 of 578 failed (2 unreachable)
+
+VERIFICATION:- SUCCESSFUL
+Verification Time: 31.533182s
+
+Manual Harness Summary:
+Complete - 1 successfully verified harnesses, 0 failures, 1 total.

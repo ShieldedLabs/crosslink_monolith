@@ -1,0 +1,38 @@
+INPUT 931602e32da9e4738a47bbf8e5b6e8c50c4f62d2 7075ce78d5e68b8246c269c456d382785334131953f4855790b2694b4170dd19 tenderlink/formal/durability_unbounded.lean
+INPUT 931602e32da9e4738a47bbf8e5b6e8c50c4f62d2 1b18cc350e76336f82c55476c5106f3b50be9ddf6f095fc469b5493b5279e014 tenderlink/formal/DURABILITY_UNBOUNDED.md
+INPUT 8e1e0f584ec7e2368f1087977e8b3b3566e5acf9 6f4327316b86f5080aa06d1d97b037a99550f527995abb8b834f632145cc276c tenderlink/src/d28.rs
+INPUT 8e1e0f584ec7e2368f1087977e8b3b3566e5acf9 e28c4f5577384895bb2e059f45c0a44f50cf6513ce01c0c44cbc97e3de00941e tenderlink/formal/signing_order.py
+INPUT 8e1e0f584ec7e2368f1087977e8b3b3566e5acf9 f4b7f9617a28f7afd906ffb97c73c8dcfa6bb6dc0aa07e5b8af1dcb79fa7fd24 tenderlink/formal/signing_order.rs.in
+INPUT 8e1e0f584ec7e2368f1087977e8b3b3566e5acf9 f01158127b0d90b89034d0410a1f0773280da9dbcfcb1bd8b278d18ffaf6a28d tenderlink/formal/SIGNING_ORDER.md
+INPUT 8e1e0f584ec7e2368f1087977e8b3b3566e5acf9 6b4b9e2bdc1b72822d4f13e673514f49d22ead0b030e8d99391ae8bce81a576f tenderlink/formal/results/signing-order-generated.rs
+INPUT 8e1e0f584ec7e2368f1087977e8b3b3566e5acf9 ecdc87726c8e6698ad83220161766de7144aaacd6fa0a4229e8d04cacd689224 tenderlink/formal/results/signing-order-extraction.json
+INPUT 8e1e0f584ec7e2368f1087977e8b3b3566e5acf9 b824b092fafd52c2efcfb17a3b6d0809d326e6a14ecf77f5ad346b0702374d46 tenderlink/formal/results/machine-arithmetic-tool-provenance.json
+REVIEW_WORKTREE_SOURCE_IDENTICAL
+COMMAND /usr/bin/python3 /var/tmp/d28-proof-review-20261129/tenderlink/formal/results/durable-review-work/tenderlink/formal/signing_order.py --self-test
+test_all_source_slices_unchanged (__main__.ExtractionTests.test_all_source_slices_unchanged) ... ok
+test_exact_and_line (__main__.ExtractionTests.test_exact_and_line) ... ok
+test_missing_and_duplicate (__main__.ExtractionTests.test_missing_and_duplicate) ... ok
+
+----------------------------------------------------------------------
+Ran 3 tests in 0.003s
+
+OK
+COMMAND /usr/bin/python3 /var/tmp/d28-proof-review-20261129/tenderlink/formal/results/durable-review-work/tenderlink/formal/signing_order.py
+Extracted /var/tmp/d28-proof-review-20261129/tenderlink/formal/results/durable-review-work/tenderlink/formal/results/signing-order-generated.rs
+BYTE_IDENTICAL_REGEN 6b4b9e2bdc1b72822d4f13e673514f49d22ead0b030e8d99391ae8bce81a576f signing-order-generated.rs
+BYTE_IDENTICAL_REGEN ecdc87726c8e6698ad83220161766de7144aaacd6fa0a4229e8d04cacd689224 signing-order-extraction.json
+INDEPENDENT_EXACT_SLICE_PASS tenderlink/src/d28.rs:82-90 643085b8b6cfc05540341983f30cbdfbc5f2086c120a2816fd15fe23658ebb32
+INDEPENDENT_EXACT_SLICE_PASS tenderlink/src/d28.rs:235-239 51bc63214cc25721901ee77084863128b977b607476d639f9da54b5ad52a2f5c
+INDEPENDENT_EXACT_SLICE_PASS tenderlink/src/d28.rs:240-244 c506f09bb92d8e27fce93bda429d7739cedaf6fa4cc39a04607bd85760afdd26
+INDEPENDENT_EXACT_SLICE_PASS tenderlink/src/d28.rs:246-252 484139c1724abd399ad9fdc3c94a41c354dd5a07c3296965b82ed219f7d94c92
+INDEPENDENT_EXACT_SLICE_PASS tenderlink/src/d28.rs:505-511 d8bfa6dfd7baf60c0c93796ff0e489aa8c754c69c216b70f271c6b72a9c46864
+INDEPENDENT_EXACT_SLICE_PASS tenderlink/src/d28.rs:975-983 66f73d6d56dde051b6f1362a4e302a1abdbc576642ee430edf37685bf4ec0b29
+INDEPENDENT_EXACT_SLICE_PASS tenderlink/src/d28.rs:986-992 171a72ac3418d550ce2a8e264ad27a6bf344c9adac566f23228467b5f9b0f57e
+INDEPENDENT_EXACT_SLICE_PASS tenderlink/src/d28.rs:995-1001 849750a86725aa7479ce55852a1a34a3cc3dc038582f1fc7189522c646cbba99
+INDEPENDENT_EXACT_SLICE_PASS tenderlink/src/d28.rs:1002-1004 aa6a262c1d4b7ee21a784d830ba6d71c8e7627f2524340b5a0e269e1be75b4e8
+INDEPENDENT_EXACT_SLICE_PASS tenderlink/src/d28.rs:1008-1013 4c2c0981afdd1da58fb80945eb9ff8443de6247273d1b4be4b3efb96b39d6d39
+INDEPENDENT_EXACT_SLICE_PASS tenderlink/src/d28.rs:1144-1147 2065c16f429936821205da75bda15555a06f6e6b2e4f439a629bec1ecac85b82
+INDEPENDENT_EXACT_SLICE_PASS tenderlink/src/d28.rs:1148-1150 5285ad544dca9ff40c3a12c8aab88684f5415616ba96f2ae951d6b164a3c09ad
+INDEPENDENT_EXACT_SLICE_PASS tenderlink/src/d28.rs:1173-1203 603f19bf13e7f312d4f09d7f0c5581f90b1e8b6822f6e5c333408f567077cf83
+INDEPENDENT_EXACT_SLICE_PASS tenderlink/src/d28.rs:1204-1243 f4826a2b0ca0ee9812ed39b5c5d92582691e264197595f8ee968012c1f4af984
+PREPARE_AND_EXTRACTION_PASS

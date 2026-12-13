@@ -1,0 +1,2519 @@
+Extracted /var/tmp/d28-storage-layout-20261129/tenderlink/formal/results/storage-layout-generated.rs
+Command: /var/tmp/d28-rust-arithmetic-20261129/tenderlink/formal/results/machine-arithmetic-toolchain/kani-0.68.0/bin/kani-driver /var/tmp/d28-storage-layout-20261129/tenderlink/formal/results/storage-layout-generated.rs --output-format regular -Z unstable-options --harness-timeout 240s
+Kani Rust Verifier 0.68.0 (standalone)
+CBMC 6.11.0
+warning: use of an unstable feature
+ --> <crate attribute>:1:12
+  |
+1 | #![feature(register_tool)]
+  |            ^^^^^^^^^^^^^
+  |
+  = note: requested on the command line with `--force-warn unstable-features`
+
+warning: Found the following unsupported constructs:
+             - caller_location (1)
+             - foreign function (1)
+         
+         Verification will fail if one or more of these constructs is reachable.
+         See https://model-checking.github.io/kani/rust-feature-support.html for more details.
+
+warning: 2 warnings emitted
+
+Checking harness poison_monotone_and_error_mapping...
+CBMC 6.11.0 (cbmc-6.11.0)
+CBMC version 6.11.0 (cbmc-6.11.0) 64-bit x86_64 linux
+Reading GOTO program from file /var/tmp/d28-storage-layout-20261129/tenderlink/formal/results/storage_layout_generated__RNvCsiBl0DaEqMi3_24storage_layout_generated33poison_monotone_and_error_mapping.out
+Generating GOTO Program
+Adding CPROVER library (x86_64)
+Removal of function pointers and virtual functions
+Generic Property Instrumentation
+Running with 16 object bits, 48 offset bits (user-specified)
+Starting Bounded Model Checking
+aborting path on assume(false) at file /home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs line 594 column 5 function std::result::Result::<(), Error>::is_ok thread 0
+aborting path on assume(false) at file /home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs line 594 column 5 function std::result::Result::<(), Error>::is_ok thread 0
+aborting path on assume(false) at file /home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs line 594 column 5 function std::result::Result::<(), Error>::is_ok thread 0
+aborting path on assume(false) at file /var/tmp/d28-storage-layout-20261129/tenderlink/formal/results/storage-layout-generated.rs line 0 column 0 function <std::result::Result<(), Error> as std::cmp::PartialEq>::eq thread 0
+aborting path on assume(false) at file /home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs line 594 column 5 function std::result::Result::<(), Error>::is_ok thread 0
+aborting path on assume(false) at file /var/tmp/d28-storage-layout-20261129/tenderlink/formal/results/storage-layout-generated.rs line 0 column 0 function <std::result::Result<(), Error> as std::cmp::PartialEq>::eq thread 0
+aborting path on assume(false) at file /home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs line 594 column 5 function std::result::Result::<(), Error>::is_ok thread 0
+aborting path on assume(false) at file /home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs line 594 column 5 function std::result::Result::<(), Error>::is_ok thread 0
+aborting path on assume(false) at file /var/tmp/d28-storage-layout-20261129/tenderlink/formal/results/storage-layout-generated.rs line 0 column 0 function <std::result::Result<(), Error> as std::cmp::PartialEq>::eq thread 0
+aborting path on assume(false) at file /home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs line 594 column 5 function std::result::Result::<(), Error>::is_ok thread 0
+aborting path on assume(false) at file /home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs line 594 column 5 function std::result::Result::<(), Error>::is_ok thread 0
+aborting path on assume(false) at file /home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs line 594 column 5 function std::result::Result::<(), Error>::is_ok thread 0
+Runtime Symex: 0.0660561s
+size of program expression: 2807 steps
+slicing removed 1652 assignments
+Generated 320 VCC(s), 28 remaining after simplification
+Runtime Postprocess Equation: 0.00126596s
+Passing problem to propositional reduction
+converting SSA
+Runtime Convert SSA: 0.00660449s
+Running propositional reduction
+Post-processing
+Runtime Post-process: 7.753e-06s
+Solving with CaDiCaL 3.0.0
+3965 variables, 5634 clauses
+SAT checker: instance is SATISFIABLE
+Runtime Solver: 0.000186129s
+Runtime decision procedure: 0.00699421s
+Running propositional reduction
+Solving with CaDiCaL 3.0.0
+3966 variables, 5635 clauses
+SAT checker: instance is UNSATISFIABLE
+Runtime Solver: 0.000694511s
+Runtime decision procedure: 0.000771128s
+
+RESULTS:
+Check 1: poison_monotone_and_error_mapping.assertion.1
+	 - Status: SUCCESS
+	 - Description: ""initial ready matches poison""
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:190:5 in function poison_monotone_and_error_mapping
+
+Check 2: poison_monotone_and_error_mapping.assertion.2
+	 - Status: SUCCESS
+	 - Description: ""all mutation errors map to Storage""
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:192:5 in function poison_monotone_and_error_mapping
+
+Check 3: poison_monotone_and_error_mapping.assertion.3
+	 - Status: SUCCESS
+	 - Description: ""first error poisons without assuming outcome""
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:193:5 in function poison_monotone_and_error_mapping
+
+Check 4: poison_monotone_and_error_mapping.assertion.4
+	 - Status: SUCCESS
+	 - Description: ""poisoned ready fails closed""
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:194:5 in function poison_monotone_and_error_mapping
+
+Check 5: poison_monotone_and_error_mapping.assertion.5
+	 - Status: SUCCESS
+	 - Description: ""second error classification""
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:197:5 in function poison_monotone_and_error_mapping
+
+Check 6: poison_monotone_and_error_mapping.assertion.6
+	 - Status: SUCCESS
+	 - Description: ""poison monotonic over two arbitrary results""
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:198:5 in function poison_monotone_and_error_mapping
+
+Check 7: poison_monotone_and_error_mapping.assertion.7
+	 - Status: SUCCESS
+	 - Description: ""success never clears poison""
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:199:5 in function poison_monotone_and_error_mapping
+
+Check 8: poison_monotone_and_error_mapping.assertion.8
+	 - Status: SUCCESS
+	 - Description: ""continuation ready rejects every poisoned state""
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:200:5 in function poison_monotone_and_error_mapping
+
+Check 9: std::result::Result::<(), Error>::is_ok.unreachable.1
+	 - Status: SUCCESS
+	 - Description: "unreachable code"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:594:5 in function std::result::Result::<(), Error>::is_ok
+
+Check 10: <std::result::Result<(), Error> as std::cmp::PartialEq>::eq.unreachable.1
+	 - Status: SUCCESS
+	 - Description: "unreachable code"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:0:0 in function <std::result::Result<(), Error> as std::cmp::PartialEq>::eq
+
+Check 11: poison_monotone_and_error_mapping.pointer_dereference.1
+	 - Status: SUCCESS
+	 - Description: "dereference failure: dead object"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:192:72 in function poison_monotone_and_error_mapping
+
+Check 12: poison_monotone_and_error_mapping.pointer_dereference.2
+	 - Status: SUCCESS
+	 - Description: "dereference failure: dead object"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:194:79 in function poison_monotone_and_error_mapping
+
+Check 13: poison_monotone_and_error_mapping.pointer_dereference.3
+	 - Status: SUCCESS
+	 - Description: "dereference failure: dead object"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:197:73 in function poison_monotone_and_error_mapping
+
+Check 14: std::result::Result::<(), Error>::is_ok.pointer_dereference.1
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer NULL"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:595:18 in function std::result::Result::<(), Error>::is_ok
+
+Check 15: std::result::Result::<(), Error>::is_ok.pointer_dereference.2
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer invalid"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:595:18 in function std::result::Result::<(), Error>::is_ok
+
+Check 16: std::result::Result::<(), Error>::is_ok.pointer_dereference.3
+	 - Status: SUCCESS
+	 - Description: "dereference failure: deallocated dynamic object"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:595:18 in function std::result::Result::<(), Error>::is_ok
+
+Check 17: std::result::Result::<(), Error>::is_ok.pointer_dereference.4
+	 - Status: SUCCESS
+	 - Description: "dereference failure: dead object"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:595:18 in function std::result::Result::<(), Error>::is_ok
+
+Check 18: std::result::Result::<(), Error>::is_ok.pointer_dereference.5
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer outside object bounds"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:595:18 in function std::result::Result::<(), Error>::is_ok
+
+Check 19: std::result::Result::<(), Error>::is_ok.pointer_dereference.6
+	 - Status: SUCCESS
+	 - Description: "dereference failure: invalid integer address"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:595:18 in function std::result::Result::<(), Error>::is_ok
+
+Check 20: DurableStore::mutation_result.pointer_dereference.1
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer NULL"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:79:13 in function DurableStore::mutation_result
+
+Check 21: DurableStore::mutation_result.pointer_dereference.2
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer invalid"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:79:13 in function DurableStore::mutation_result
+
+Check 22: DurableStore::mutation_result.pointer_dereference.3
+	 - Status: SUCCESS
+	 - Description: "dereference failure: deallocated dynamic object"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:79:13 in function DurableStore::mutation_result
+
+Check 23: DurableStore::mutation_result.pointer_dereference.4
+	 - Status: SUCCESS
+	 - Description: "dereference failure: dead object"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:79:13 in function DurableStore::mutation_result
+
+Check 24: DurableStore::mutation_result.pointer_dereference.5
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer outside object bounds"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:79:13 in function DurableStore::mutation_result
+
+Check 25: DurableStore::mutation_result.pointer_dereference.6
+	 - Status: SUCCESS
+	 - Description: "dereference failure: invalid integer address"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:79:13 in function DurableStore::mutation_result
+
+Check 26: DurableStore::mutation_result.pointer_dereference.7
+	 - Status: SUCCESS
+	 - Description: "dereference failure: dead object"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:84:13 in function DurableStore::mutation_result
+
+Check 27: DurableStore::ready.pointer_dereference.1
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer NULL"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:71:12 in function DurableStore::ready
+
+Check 28: DurableStore::ready.pointer_dereference.2
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer invalid"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:71:12 in function DurableStore::ready
+
+Check 29: DurableStore::ready.pointer_dereference.3
+	 - Status: SUCCESS
+	 - Description: "dereference failure: deallocated dynamic object"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:71:12 in function DurableStore::ready
+
+Check 30: DurableStore::ready.pointer_dereference.4
+	 - Status: SUCCESS
+	 - Description: "dereference failure: dead object"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:71:12 in function DurableStore::ready
+
+Check 31: DurableStore::ready.pointer_dereference.5
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer outside object bounds"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:71:12 in function DurableStore::ready
+
+Check 32: DurableStore::ready.pointer_dereference.6
+	 - Status: SUCCESS
+	 - Description: "dereference failure: invalid integer address"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:71:12 in function DurableStore::ready
+
+Check 33: DurableStore::ready.pointer_dereference.7
+	 - Status: SUCCESS
+	 - Description: "dereference failure: dead object"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:74:13 in function DurableStore::ready
+
+Check 34: <std::result::Result<(), Error> as kani::Arbitrary>::any.pointer_dereference.1
+	 - Status: SUCCESS
+	 - Description: "dereference failure: dead object"
+	 - Location: library/kani_core/src/arbitrary.rs:149:34 in function <std::result::Result<(), Error> as kani::Arbitrary>::any
+
+Check 35: <Error as std::cmp::PartialEq>::eq.pointer_dereference.1
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer NULL"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:6:30 in function <Error as std::cmp::PartialEq>::eq
+
+Check 36: <Error as std::cmp::PartialEq>::eq.pointer_dereference.2
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer invalid"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:6:30 in function <Error as std::cmp::PartialEq>::eq
+
+Check 37: <Error as std::cmp::PartialEq>::eq.pointer_dereference.3
+	 - Status: SUCCESS
+	 - Description: "dereference failure: deallocated dynamic object"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:6:30 in function <Error as std::cmp::PartialEq>::eq
+
+Check 38: <Error as std::cmp::PartialEq>::eq.pointer_dereference.4
+	 - Status: SUCCESS
+	 - Description: "dereference failure: dead object"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:6:30 in function <Error as std::cmp::PartialEq>::eq
+
+Check 39: <Error as std::cmp::PartialEq>::eq.pointer_dereference.5
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer outside object bounds"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:6:30 in function <Error as std::cmp::PartialEq>::eq
+
+Check 40: <Error as std::cmp::PartialEq>::eq.pointer_dereference.6
+	 - Status: SUCCESS
+	 - Description: "dereference failure: invalid integer address"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:6:30 in function <Error as std::cmp::PartialEq>::eq
+
+Check 41: <Error as std::cmp::PartialEq>::eq.pointer_dereference.7
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer NULL"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:6:30 in function <Error as std::cmp::PartialEq>::eq
+
+Check 42: <Error as std::cmp::PartialEq>::eq.pointer_dereference.8
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer invalid"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:6:30 in function <Error as std::cmp::PartialEq>::eq
+
+Check 43: <Error as std::cmp::PartialEq>::eq.pointer_dereference.9
+	 - Status: SUCCESS
+	 - Description: "dereference failure: deallocated dynamic object"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:6:30 in function <Error as std::cmp::PartialEq>::eq
+
+Check 44: <Error as std::cmp::PartialEq>::eq.pointer_dereference.10
+	 - Status: SUCCESS
+	 - Description: "dereference failure: dead object"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:6:30 in function <Error as std::cmp::PartialEq>::eq
+
+Check 45: <Error as std::cmp::PartialEq>::eq.pointer_dereference.11
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer outside object bounds"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:6:30 in function <Error as std::cmp::PartialEq>::eq
+
+Check 46: <Error as std::cmp::PartialEq>::eq.pointer_dereference.12
+	 - Status: SUCCESS
+	 - Description: "dereference failure: invalid integer address"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:6:30 in function <Error as std::cmp::PartialEq>::eq
+
+Check 47: std::cmp::impls::<impl std::cmp::PartialEq for &Error>::eq.pointer_dereference.1
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer NULL"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs:2399:27 in function std::cmp::impls::<impl std::cmp::PartialEq for &Error>::eq
+
+Check 48: std::cmp::impls::<impl std::cmp::PartialEq for &Error>::eq.pointer_dereference.2
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer invalid"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs:2399:27 in function std::cmp::impls::<impl std::cmp::PartialEq for &Error>::eq
+
+Check 49: std::cmp::impls::<impl std::cmp::PartialEq for &Error>::eq.pointer_dereference.3
+	 - Status: SUCCESS
+	 - Description: "dereference failure: deallocated dynamic object"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs:2399:27 in function std::cmp::impls::<impl std::cmp::PartialEq for &Error>::eq
+
+Check 50: std::cmp::impls::<impl std::cmp::PartialEq for &Error>::eq.pointer_dereference.4
+	 - Status: SUCCESS
+	 - Description: "dereference failure: dead object"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs:2399:27 in function std::cmp::impls::<impl std::cmp::PartialEq for &Error>::eq
+
+Check 51: std::cmp::impls::<impl std::cmp::PartialEq for &Error>::eq.pointer_dereference.5
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer outside object bounds"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs:2399:27 in function std::cmp::impls::<impl std::cmp::PartialEq for &Error>::eq
+
+Check 52: std::cmp::impls::<impl std::cmp::PartialEq for &Error>::eq.pointer_dereference.6
+	 - Status: SUCCESS
+	 - Description: "dereference failure: invalid integer address"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs:2399:27 in function std::cmp::impls::<impl std::cmp::PartialEq for &Error>::eq
+
+Check 53: std::cmp::impls::<impl std::cmp::PartialEq for &Error>::eq.pointer_dereference.7
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer NULL"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs:2399:34 in function std::cmp::impls::<impl std::cmp::PartialEq for &Error>::eq
+
+Check 54: std::cmp::impls::<impl std::cmp::PartialEq for &Error>::eq.pointer_dereference.8
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer invalid"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs:2399:34 in function std::cmp::impls::<impl std::cmp::PartialEq for &Error>::eq
+
+Check 55: std::cmp::impls::<impl std::cmp::PartialEq for &Error>::eq.pointer_dereference.9
+	 - Status: SUCCESS
+	 - Description: "dereference failure: deallocated dynamic object"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs:2399:34 in function std::cmp::impls::<impl std::cmp::PartialEq for &Error>::eq
+
+Check 56: std::cmp::impls::<impl std::cmp::PartialEq for &Error>::eq.pointer_dereference.10
+	 - Status: SUCCESS
+	 - Description: "dereference failure: dead object"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs:2399:34 in function std::cmp::impls::<impl std::cmp::PartialEq for &Error>::eq
+
+Check 57: std::cmp::impls::<impl std::cmp::PartialEq for &Error>::eq.pointer_dereference.11
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer outside object bounds"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs:2399:34 in function std::cmp::impls::<impl std::cmp::PartialEq for &Error>::eq
+
+Check 58: std::cmp::impls::<impl std::cmp::PartialEq for &Error>::eq.pointer_dereference.12
+	 - Status: SUCCESS
+	 - Description: "dereference failure: invalid integer address"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs:2399:34 in function std::cmp::impls::<impl std::cmp::PartialEq for &Error>::eq
+
+Check 59: std::cmp::impls::<impl std::cmp::PartialEq for &()>::eq.pointer_dereference.1
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer NULL"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs:2399:27 in function std::cmp::impls::<impl std::cmp::PartialEq for &()>::eq
+
+Check 60: std::cmp::impls::<impl std::cmp::PartialEq for &()>::eq.pointer_dereference.2
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer invalid"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs:2399:27 in function std::cmp::impls::<impl std::cmp::PartialEq for &()>::eq
+
+Check 61: std::cmp::impls::<impl std::cmp::PartialEq for &()>::eq.pointer_dereference.3
+	 - Status: SUCCESS
+	 - Description: "dereference failure: deallocated dynamic object"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs:2399:27 in function std::cmp::impls::<impl std::cmp::PartialEq for &()>::eq
+
+Check 62: std::cmp::impls::<impl std::cmp::PartialEq for &()>::eq.pointer_dereference.4
+	 - Status: SUCCESS
+	 - Description: "dereference failure: dead object"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs:2399:27 in function std::cmp::impls::<impl std::cmp::PartialEq for &()>::eq
+
+Check 63: std::cmp::impls::<impl std::cmp::PartialEq for &()>::eq.pointer_dereference.5
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer outside object bounds"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs:2399:27 in function std::cmp::impls::<impl std::cmp::PartialEq for &()>::eq
+
+Check 64: std::cmp::impls::<impl std::cmp::PartialEq for &()>::eq.pointer_dereference.6
+	 - Status: SUCCESS
+	 - Description: "dereference failure: invalid integer address"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs:2399:27 in function std::cmp::impls::<impl std::cmp::PartialEq for &()>::eq
+
+Check 65: std::cmp::impls::<impl std::cmp::PartialEq for &()>::eq.pointer_dereference.7
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer NULL"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs:2399:34 in function std::cmp::impls::<impl std::cmp::PartialEq for &()>::eq
+
+Check 66: std::cmp::impls::<impl std::cmp::PartialEq for &()>::eq.pointer_dereference.8
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer invalid"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs:2399:34 in function std::cmp::impls::<impl std::cmp::PartialEq for &()>::eq
+
+Check 67: std::cmp::impls::<impl std::cmp::PartialEq for &()>::eq.pointer_dereference.9
+	 - Status: SUCCESS
+	 - Description: "dereference failure: deallocated dynamic object"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs:2399:34 in function std::cmp::impls::<impl std::cmp::PartialEq for &()>::eq
+
+Check 68: std::cmp::impls::<impl std::cmp::PartialEq for &()>::eq.pointer_dereference.10
+	 - Status: SUCCESS
+	 - Description: "dereference failure: dead object"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs:2399:34 in function std::cmp::impls::<impl std::cmp::PartialEq for &()>::eq
+
+Check 69: std::cmp::impls::<impl std::cmp::PartialEq for &()>::eq.pointer_dereference.11
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer outside object bounds"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs:2399:34 in function std::cmp::impls::<impl std::cmp::PartialEq for &()>::eq
+
+Check 70: std::cmp::impls::<impl std::cmp::PartialEq for &()>::eq.pointer_dereference.12
+	 - Status: SUCCESS
+	 - Description: "dereference failure: invalid integer address"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs:2399:34 in function std::cmp::impls::<impl std::cmp::PartialEq for &()>::eq
+
+Check 71: <std::result::Result<(), Error> as std::cmp::PartialEq>::eq.pointer_dereference.1
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer NULL"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:554:16 in function <std::result::Result<(), Error> as std::cmp::PartialEq>::eq
+
+Check 72: <std::result::Result<(), Error> as std::cmp::PartialEq>::eq.pointer_dereference.2
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer invalid"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:554:16 in function <std::result::Result<(), Error> as std::cmp::PartialEq>::eq
+
+Check 73: <std::result::Result<(), Error> as std::cmp::PartialEq>::eq.pointer_dereference.3
+	 - Status: SUCCESS
+	 - Description: "dereference failure: deallocated dynamic object"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:554:16 in function <std::result::Result<(), Error> as std::cmp::PartialEq>::eq
+
+Check 74: <std::result::Result<(), Error> as std::cmp::PartialEq>::eq.pointer_dereference.4
+	 - Status: SUCCESS
+	 - Description: "dereference failure: dead object"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:554:16 in function <std::result::Result<(), Error> as std::cmp::PartialEq>::eq
+
+Check 75: <std::result::Result<(), Error> as std::cmp::PartialEq>::eq.pointer_dereference.5
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer outside object bounds"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:554:16 in function <std::result::Result<(), Error> as std::cmp::PartialEq>::eq
+
+Check 76: <std::result::Result<(), Error> as std::cmp::PartialEq>::eq.pointer_dereference.6
+	 - Status: SUCCESS
+	 - Description: "dereference failure: invalid integer address"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:554:16 in function <std::result::Result<(), Error> as std::cmp::PartialEq>::eq
+
+Check 77: <std::result::Result<(), Error> as std::cmp::PartialEq>::eq.pointer_dereference.7
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer NULL"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:554:16 in function <std::result::Result<(), Error> as std::cmp::PartialEq>::eq
+
+Check 78: <std::result::Result<(), Error> as std::cmp::PartialEq>::eq.pointer_dereference.8
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer invalid"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:554:16 in function <std::result::Result<(), Error> as std::cmp::PartialEq>::eq
+
+Check 79: <std::result::Result<(), Error> as std::cmp::PartialEq>::eq.pointer_dereference.9
+	 - Status: SUCCESS
+	 - Description: "dereference failure: deallocated dynamic object"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:554:16 in function <std::result::Result<(), Error> as std::cmp::PartialEq>::eq
+
+Check 80: <std::result::Result<(), Error> as std::cmp::PartialEq>::eq.pointer_dereference.10
+	 - Status: SUCCESS
+	 - Description: "dereference failure: dead object"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:554:16 in function <std::result::Result<(), Error> as std::cmp::PartialEq>::eq
+
+Check 81: <std::result::Result<(), Error> as std::cmp::PartialEq>::eq.pointer_dereference.11
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer outside object bounds"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:554:16 in function <std::result::Result<(), Error> as std::cmp::PartialEq>::eq
+
+Check 82: <std::result::Result<(), Error> as std::cmp::PartialEq>::eq.pointer_dereference.12
+	 - Status: SUCCESS
+	 - Description: "dereference failure: invalid integer address"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:554:16 in function <std::result::Result<(), Error> as std::cmp::PartialEq>::eq
+
+Check 83: <std::result::Result<(), Error> as std::cmp::PartialEq>::eq.pointer_dereference.13
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer NULL"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:554:16 in function <std::result::Result<(), Error> as std::cmp::PartialEq>::eq
+
+Check 84: <std::result::Result<(), Error> as std::cmp::PartialEq>::eq.pointer_dereference.14
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer invalid"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:554:16 in function <std::result::Result<(), Error> as std::cmp::PartialEq>::eq
+
+Check 85: <std::result::Result<(), Error> as std::cmp::PartialEq>::eq.pointer_dereference.15
+	 - Status: SUCCESS
+	 - Description: "dereference failure: deallocated dynamic object"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:554:16 in function <std::result::Result<(), Error> as std::cmp::PartialEq>::eq
+
+Check 86: <std::result::Result<(), Error> as std::cmp::PartialEq>::eq.pointer_dereference.16
+	 - Status: SUCCESS
+	 - Description: "dereference failure: dead object"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:554:16 in function <std::result::Result<(), Error> as std::cmp::PartialEq>::eq
+
+Check 87: <std::result::Result<(), Error> as std::cmp::PartialEq>::eq.pointer_dereference.17
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer outside object bounds"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:554:16 in function <std::result::Result<(), Error> as std::cmp::PartialEq>::eq
+
+Check 88: <std::result::Result<(), Error> as std::cmp::PartialEq>::eq.pointer_dereference.18
+	 - Status: SUCCESS
+	 - Description: "dereference failure: invalid integer address"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:554:16 in function <std::result::Result<(), Error> as std::cmp::PartialEq>::eq
+
+Check 89: <std::result::Result<(), Error> as std::cmp::PartialEq>::eq.pointer_dereference.19
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer NULL"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:554:16 in function <std::result::Result<(), Error> as std::cmp::PartialEq>::eq
+
+Check 90: <std::result::Result<(), Error> as std::cmp::PartialEq>::eq.pointer_dereference.20
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer invalid"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:554:16 in function <std::result::Result<(), Error> as std::cmp::PartialEq>::eq
+
+Check 91: <std::result::Result<(), Error> as std::cmp::PartialEq>::eq.pointer_dereference.21
+	 - Status: SUCCESS
+	 - Description: "dereference failure: deallocated dynamic object"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:554:16 in function <std::result::Result<(), Error> as std::cmp::PartialEq>::eq
+
+Check 92: <std::result::Result<(), Error> as std::cmp::PartialEq>::eq.pointer_dereference.22
+	 - Status: SUCCESS
+	 - Description: "dereference failure: dead object"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:554:16 in function <std::result::Result<(), Error> as std::cmp::PartialEq>::eq
+
+Check 93: <std::result::Result<(), Error> as std::cmp::PartialEq>::eq.pointer_dereference.23
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer outside object bounds"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:554:16 in function <std::result::Result<(), Error> as std::cmp::PartialEq>::eq
+
+Check 94: <std::result::Result<(), Error> as std::cmp::PartialEq>::eq.pointer_dereference.24
+	 - Status: SUCCESS
+	 - Description: "dereference failure: invalid integer address"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:554:16 in function <std::result::Result<(), Error> as std::cmp::PartialEq>::eq
+
+Check 95: <std::result::Result<(), Error> as std::cmp::PartialEq>::eq.pointer_dereference.25
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer NULL"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:554:16 in function <std::result::Result<(), Error> as std::cmp::PartialEq>::eq
+
+Check 96: <std::result::Result<(), Error> as std::cmp::PartialEq>::eq.pointer_dereference.26
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer invalid"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:554:16 in function <std::result::Result<(), Error> as std::cmp::PartialEq>::eq
+
+Check 97: <std::result::Result<(), Error> as std::cmp::PartialEq>::eq.pointer_dereference.27
+	 - Status: SUCCESS
+	 - Description: "dereference failure: deallocated dynamic object"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:554:16 in function <std::result::Result<(), Error> as std::cmp::PartialEq>::eq
+
+Check 98: <std::result::Result<(), Error> as std::cmp::PartialEq>::eq.pointer_dereference.28
+	 - Status: SUCCESS
+	 - Description: "dereference failure: dead object"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:554:16 in function <std::result::Result<(), Error> as std::cmp::PartialEq>::eq
+
+Check 99: <std::result::Result<(), Error> as std::cmp::PartialEq>::eq.pointer_dereference.29
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer outside object bounds"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:554:16 in function <std::result::Result<(), Error> as std::cmp::PartialEq>::eq
+
+Check 100: <std::result::Result<(), Error> as std::cmp::PartialEq>::eq.pointer_dereference.30
+	 - Status: SUCCESS
+	 - Description: "dereference failure: invalid integer address"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:554:16 in function <std::result::Result<(), Error> as std::cmp::PartialEq>::eq
+
+
+SUMMARY:
+ ** 0 of 100 failed
+
+VERIFICATION:- SUCCESSFUL
+Verification Time: 0.17845224s
+
+Checking harness body_cache_predicate_all_usize...
+CBMC 6.11.0 (cbmc-6.11.0)
+CBMC version 6.11.0 (cbmc-6.11.0) 64-bit x86_64 linux
+Reading GOTO program from file /var/tmp/d28-storage-layout-20261129/tenderlink/formal/results/storage_layout_generated__RNvCsiBl0DaEqMi3_24storage_layout_generated30body_cache_predicate_all_usize.out
+Generating GOTO Program
+Adding CPROVER library (x86_64)
+Removal of function pointers and virtual functions
+Generic Property Instrumentation
+Running with 16 object bits, 48 offset bits (user-specified)
+Starting Bounded Model Checking
+Runtime Symex: 0.0088773s
+size of program expression: 588 steps
+slicing removed 283 assignments
+Generated 30 VCC(s), 5 remaining after simplification
+Runtime Postprocess Equation: 9.3449e-05s
+Passing problem to propositional reduction
+converting SSA
+Runtime Convert SSA: 0.000847187s
+Running propositional reduction
+Post-processing
+Runtime Post-process: 5.657e-06s
+Solving with CaDiCaL 3.0.0
+743 variables, 1433 clauses
+SAT checker: instance is SATISFIABLE
+Runtime Solver: 8.4858e-05s
+Runtime decision procedure: 0.000989735s
+Running propositional reduction
+Solving with CaDiCaL 3.0.0
+744 variables, 1434 clauses
+SAT checker: instance is UNSATISFIABLE
+Runtime Solver: 0.00439168s
+Runtime decision procedure: 0.00443771s
+
+RESULTS:
+Check 1: body_cache_predicate_all_usize.assertion.1
+	 - Status: SUCCESS
+	 - Description: ""reuse iff canonical clean same length""
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:179:5 in function body_cache_predicate_all_usize
+
+Check 2: body_cache_predicate_all_usize.assertion.2
+	 - Status: SUCCESS
+	 - Description: ""same-length explicit dirt still invalidates""
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:180:5 in function body_cache_predicate_all_usize
+
+Check 3: body_cache_predicate_all_usize.assertion.3
+	 - Status: SUCCESS
+	 - Description: ""noncanonical always invalidates""
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:181:5 in function body_cache_predicate_all_usize
+
+Check 4: BodyCache::needs_update.pointer_dereference.1
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer NULL"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:64:23 in function BodyCache::needs_update
+
+Check 5: BodyCache::needs_update.pointer_dereference.2
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer invalid"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:64:23 in function BodyCache::needs_update
+
+Check 6: BodyCache::needs_update.pointer_dereference.3
+	 - Status: SUCCESS
+	 - Description: "dereference failure: deallocated dynamic object"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:64:23 in function BodyCache::needs_update
+
+Check 7: BodyCache::needs_update.pointer_dereference.4
+	 - Status: SUCCESS
+	 - Description: "dereference failure: dead object"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:64:23 in function BodyCache::needs_update
+
+Check 8: BodyCache::needs_update.pointer_dereference.5
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer outside object bounds"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:64:23 in function BodyCache::needs_update
+
+Check 9: BodyCache::needs_update.pointer_dereference.6
+	 - Status: SUCCESS
+	 - Description: "dereference failure: invalid integer address"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:64:23 in function BodyCache::needs_update
+
+Check 10: BodyCache::needs_update.pointer_dereference.7
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer NULL"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:64:37 in function BodyCache::needs_update
+
+Check 11: BodyCache::needs_update.pointer_dereference.8
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer invalid"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:64:37 in function BodyCache::needs_update
+
+Check 12: BodyCache::needs_update.pointer_dereference.9
+	 - Status: SUCCESS
+	 - Description: "dereference failure: deallocated dynamic object"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:64:37 in function BodyCache::needs_update
+
+Check 13: BodyCache::needs_update.pointer_dereference.10
+	 - Status: SUCCESS
+	 - Description: "dereference failure: dead object"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:64:37 in function BodyCache::needs_update
+
+Check 14: BodyCache::needs_update.pointer_dereference.11
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer outside object bounds"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:64:37 in function BodyCache::needs_update
+
+Check 15: BodyCache::needs_update.pointer_dereference.12
+	 - Status: SUCCESS
+	 - Description: "dereference failure: invalid integer address"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:64:37 in function BodyCache::needs_update
+
+
+SUMMARY:
+ ** 0 of 15 failed
+
+VERIFICATION:- SUCCESSFUL
+Verification Time: 0.050374854s
+
+Checking harness reachable_layout_boundaries...
+CBMC 6.11.0 (cbmc-6.11.0)
+CBMC version 6.11.0 (cbmc-6.11.0) 64-bit x86_64 linux
+Reading GOTO program from file /var/tmp/d28-storage-layout-20261129/tenderlink/formal/results/storage_layout_generated__RNvCsiBl0DaEqMi3_24storage_layout_generated27reachable_layout_boundaries.out
+Generating GOTO Program
+Adding CPROVER library (x86_64)
+Removal of function pointers and virtual functions
+Generic Property Instrumentation
+Running with 16 object bits, 48 offset bits (user-specified)
+Starting Bounded Model Checking
+aborting path on assume(false) at file /home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/option.rs line 1334 column 15 function std::option::Option::<usize>::ok_or::<Error> thread 0
+aborting path on assume(false) at file /home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs line 2177 column 15 function <std::result::Result<usize, Error> as std::ops::Try>::branch thread 0
+aborting path on assume(false) at file /home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/option.rs line 1334 column 15 function std::option::Option::<usize>::ok_or::<Error> thread 0
+aborting path on assume(false) at file /home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs line 2177 column 15 function <std::result::Result<usize, Error> as std::ops::Try>::branch thread 0
+aborting path on assume(false) at file /home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/option.rs line 1541 column 15 function std::option::Option::<usize>::and_then::<usize, {closure@/var/tmp/d28-storage-layout-20261129/tenderlink/formal/results/storage-layout-generated.rs:39:19: 39:22}> thread 0
+aborting path on assume(false) at file /home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/option.rs line 1334 column 15 function std::option::Option::<usize>::ok_or::<Error> thread 0
+aborting path on assume(false) at file /home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs line 2177 column 15 function <std::result::Result<usize, Error> as std::ops::Try>::branch thread 0
+aborting path on assume(false) at file /var/tmp/d28-storage-layout-20261129/tenderlink/formal/results/storage-layout-generated.rs line 0 column 0 function image_size thread 0
+aborting path on assume(false) at file /home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs line 594 column 5 function std::result::Result::<usize, Error>::is_ok thread 0
+aborting path on assume(false) at file /home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/option.rs line 1334 column 15 function std::option::Option::<usize>::ok_or::<Error> thread 0
+aborting path on assume(false) at file /home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs line 2177 column 15 function <std::result::Result<usize, Error> as std::ops::Try>::branch thread 0
+aborting path on assume(false) at file /home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/option.rs line 1334 column 15 function std::option::Option::<usize>::ok_or::<Error> thread 0
+aborting path on assume(false) at file /home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs line 2177 column 15 function <std::result::Result<usize, Error> as std::ops::Try>::branch thread 0
+aborting path on assume(false) at file /home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/option.rs line 1541 column 15 function std::option::Option::<usize>::and_then::<usize, {closure@/var/tmp/d28-storage-layout-20261129/tenderlink/formal/results/storage-layout-generated.rs:39:19: 39:22}> thread 0
+aborting path on assume(false) at file /home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/option.rs line 1334 column 15 function std::option::Option::<usize>::ok_or::<Error> thread 0
+aborting path on assume(false) at file /home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs line 2177 column 15 function <std::result::Result<usize, Error> as std::ops::Try>::branch thread 0
+aborting path on assume(false) at file /var/tmp/d28-storage-layout-20261129/tenderlink/formal/results/storage-layout-generated.rs line 0 column 0 function image_size thread 0
+aborting path on assume(false) at file /home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs line 2177 column 15 function <std::result::Result<usize, Error> as std::ops::Try>::branch thread 0
+aborting path on assume(false) at file /var/tmp/d28-storage-layout-20261129/tenderlink/formal/results/storage-layout-generated.rs line 47 column 16 function image_regions thread 0
+aborting path on assume(false) at file /home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs line 594 column 5 function std::result::Result::<[std::ops::Range<usize>; 4], Error>::is_ok thread 0
+aborting path on assume(false) at file /home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/option.rs line 1334 column 15 function std::option::Option::<usize>::ok_or::<Error> thread 0
+aborting path on assume(false) at file /home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs line 2177 column 15 function <std::result::Result<usize, Error> as std::ops::Try>::branch thread 0
+aborting path on assume(false) at file /home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/option.rs line 1334 column 15 function std::option::Option::<usize>::ok_or::<Error> thread 0
+aborting path on assume(false) at file /home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs line 2177 column 15 function <std::result::Result<usize, Error> as std::ops::Try>::branch thread 0
+aborting path on assume(false) at file /home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/option.rs line 1541 column 15 function std::option::Option::<usize>::and_then::<usize, {closure@/var/tmp/d28-storage-layout-20261129/tenderlink/formal/results/storage-layout-generated.rs:39:19: 39:22}> thread 0
+aborting path on assume(false) at file /home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/option.rs line 1334 column 15 function std::option::Option::<usize>::ok_or::<Error> thread 0
+aborting path on assume(false) at file /home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs line 2177 column 15 function <std::result::Result<usize, Error> as std::ops::Try>::branch thread 0
+aborting path on assume(false) at file /var/tmp/d28-storage-layout-20261129/tenderlink/formal/results/storage-layout-generated.rs line 0 column 0 function image_size thread 0
+aborting path on assume(false) at file /var/tmp/d28-storage-layout-20261129/tenderlink/formal/results/storage-layout-generated.rs line 0 column 0 function <std::result::Result<usize, Error> as std::cmp::PartialEq>::eq thread 0
+Runtime Symex: 0.348476s
+size of program expression: 13936 steps
+slicing removed 11114 assignments
+Generated 462 VCC(s), 85 remaining after simplification
+Runtime Postprocess Equation: 0.00689448s
+Passing problem to propositional reduction
+converting SSA
+Runtime Convert SSA: 0.0416318s
+Running propositional reduction
+Post-processing
+Runtime Post-process: 8.172e-06s
+Solving with CaDiCaL 3.0.0
+25907 variables, 58211 clauses
+SAT checker: instance is SATISFIABLE
+Runtime Solver: 0.0933271s
+Runtime decision procedure: 0.136839s
+Running propositional reduction
+Solving with CaDiCaL 3.0.0
+25908 variables, 58212 clauses
+SAT checker: instance is UNSATISFIABLE
+Runtime Solver: 3.43423s
+Runtime decision procedure: 3.43443s
+
+RESULTS:
+Check 1: image_size.assertion.1
+	 - Status: SUCCESS
+	 - Description: "attempt to multiply with overflow"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:34:22 in function image_size
+
+Check 2: image_size.assertion.2
+	 - Status: SUCCESS
+	 - Description: "attempt to multiply with overflow"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:34:41 in function image_size
+
+Check 3: image_size.assertion.3
+	 - Status: SUCCESS
+	 - Description: "attempt to add with overflow"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:34:22 in function image_size
+
+Check 4: image_size.unreachable.1
+	 - Status: SUCCESS
+	 - Description: "unreachable code"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:0:0 in function image_size
+
+Check 5: std::option::Option::<usize>::ok_or::<Error>.unreachable.1
+	 - Status: SUCCESS
+	 - Description: "unreachable code"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/option.rs:1334:15 in function std::option::Option::<usize>::ok_or::<Error>
+
+Check 6: image_regions.unreachable.1
+	 - Status: SUCCESS
+	 - Description: "unreachable code"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:47:16 in function image_regions
+
+Check 7: image_regions.assertion.1
+	 - Status: SUCCESS
+	 - Description: "attempt to multiply with overflow"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:48:27 in function image_regions
+
+Check 8: image_regions.assertion.2
+	 - Status: SUCCESS
+	 - Description: "attempt to subtract with overflow"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:48:20 in function image_regions
+
+Check 9: image_regions.assertion.3
+	 - Status: SUCCESS
+	 - Description: "attempt to add with overflow"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:51:19 in function image_regions
+
+Check 10: image_regions.assertion.4
+	 - Status: SUCCESS
+	 - Description: "attempt to add with overflow"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:52:9 in function image_regions
+
+Check 11: image_regions.assertion.5
+	 - Status: SUCCESS
+	 - Description: "attempt to multiply with overflow"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:52:48 in function image_regions
+
+Check 12: image_regions.assertion.6
+	 - Status: SUCCESS
+	 - Description: "attempt to add with overflow"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:52:37 in function image_regions
+
+Check 13: image_regions.assertion.7
+	 - Status: SUCCESS
+	 - Description: "attempt to multiply with overflow"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:53:20 in function image_regions
+
+Check 14: image_regions.assertion.8
+	 - Status: SUCCESS
+	 - Description: "attempt to add with overflow"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:53:9 in function image_regions
+
+Check 15: std::option::Option::<usize>::and_then::<usize, {closure@/var/tmp/d28-storage-layout-20261129/tenderlink/formal/results/storage-layout-generated.rs:39:19: 39:22}>.unreachable.1
+	 - Status: SUCCESS
+	 - Description: "unreachable code"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/option.rs:1541:15 in function std::option::Option::<usize>::and_then::<usize, {closure@/var/tmp/d28-storage-layout-20261129/tenderlink/formal/results/storage-layout-generated.rs:39:19: 39:22}>
+
+Check 16: <std::result::Result<usize, Error> as std::ops::FromResidual<std::result::Result<std::convert::Infallible, Error>>>::from_residual.unreachable.1
+	 - Status: SUCCESS
+	 - Description: "unreachable code"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:2192:15 in function <std::result::Result<usize, Error> as std::ops::FromResidual<std::result::Result<std::convert::Infallible, Error>>>::from_residual
+
+Check 17: std::result::Result::<u64, std::num::TryFromIntError>::is_ok.unreachable.1
+	 - Status: SUCCESS
+	 - Description: "unreachable code"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:594:5 in function std::result::Result::<u64, std::num::TryFromIntError>::is_ok
+
+Check 18: core::num::<impl usize>::checked_add.arithmetic_overflow.1
+	 - Status: SUCCESS
+	 - Description: "attempt to compute `unchecked_add` which would overflow"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/num/uint_macros.rs:942:31 in function core::num::<impl usize>::checked_add
+
+Check 19: reachable_layout_boundaries.assertion.1
+	 - Status: SUCCESS
+	 - Description: ""proof target is production x86_64 usize""
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:150:5 in function reachable_layout_boundaries
+
+Check 20: reachable_layout_boundaries.assertion.2
+	 - Status: SUCCESS
+	 - Description: "attempt to multiply with overflow"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:154:32 in function reachable_layout_boundaries
+
+Check 21: reachable_layout_boundaries.assertion.3
+	 - Status: SUCCESS
+	 - Description: "attempt to add with overflow"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:154:20 in function reachable_layout_boundaries
+
+Check 22: reachable_layout_boundaries.assertion.4
+	 - Status: SUCCESS
+	 - Description: "attempt to subtract with overflow"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:155:24 in function reachable_layout_boundaries
+
+Check 23: reachable_layout_boundaries.assertion.5
+	 - Status: SUCCESS
+	 - Description: "attempt to divide by zero"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:155:24 in function reachable_layout_boundaries
+
+Check 24: reachable_layout_boundaries.arithmetic_overflow.1
+	 - Status: SUCCESS
+	 - Description: "attempt to divide by zero"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:155:24 in function reachable_layout_boundaries
+
+Check 25: reachable_layout_boundaries.assertion.6
+	 - Status: SUCCESS
+	 - Description: "attempt to add with overflow"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:157:58 in function reachable_layout_boundaries
+
+Check 26: reachable_layout_boundaries.assertion.7
+	 - Status: SUCCESS
+	 - Description: ""every admitted member count has a reachable maximal body""
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:158:5 in function reachable_layout_boundaries
+
+Check 27: reachable_layout_boundaries.assertion.8
+	 - Status: SUCCESS
+	 - Description: ""maximal body layout reachable""
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:159:5 in function reachable_layout_boundaries
+
+Check 28: reachable_layout_boundaries.assertion.9
+	 - Status: SUCCESS
+	 - Description: ""next body size rejected at isize ceiling""
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:160:5 in function reachable_layout_boundaries
+
+Check 29: reachable_layout_boundaries.assertion.10
+	 - Status: SUCCESS
+	 - Description: ""minimum layout accepted""
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:161:5 in function reachable_layout_boundaries
+
+Check 30: reachable_layout_boundaries.assertion.11
+	 - Status: SUCCESS
+	 - Description: ""zero members rejected""
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:162:5 in function reachable_layout_boundaries
+
+Check 31: reachable_layout_boundaries.assertion.12
+	 - Status: SUCCESS
+	 - Description: ""zero body rejected""
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:163:5 in function reachable_layout_boundaries
+
+Check 32: reachable_layout_boundaries.assertion.13
+	 - Status: SUCCESS
+	 - Description: "attempt to add with overflow"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:164:46 in function reachable_layout_boundaries
+
+Check 33: reachable_layout_boundaries.assertion.14
+	 - Status: SUCCESS
+	 - Description: ""first unrepresentable member count rejected""
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:164:5 in function reachable_layout_boundaries
+
+Check 34: reachable_layout_boundaries.assertion.15
+	 - Status: SUCCESS
+	 - Description: ""maximum machine inputs rejected without panic""
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:166:5 in function reachable_layout_boundaries
+
+Check 35: <std::result::Result<usize, Error> as std::cmp::PartialEq>::eq.unreachable.1
+	 - Status: SUCCESS
+	 - Description: "unreachable code"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:0:0 in function <std::result::Result<usize, Error> as std::cmp::PartialEq>::eq
+
+Check 36: std::result::Result::<[std::ops::Range<usize>; 4], Error>::is_ok.unreachable.1
+	 - Status: SUCCESS
+	 - Description: "unreachable code"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:594:5 in function std::result::Result::<[std::ops::Range<usize>; 4], Error>::is_ok
+
+Check 37: std::result::Result::<usize, Error>::is_ok.unreachable.1
+	 - Status: SUCCESS
+	 - Description: "unreachable code"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:594:5 in function std::result::Result::<usize, Error>::is_ok
+
+Check 38: <std::result::Result<[std::ops::Range<usize>; 4], Error> as std::ops::FromResidual<std::result::Result<std::convert::Infallible, Error>>>::from_residual.unreachable.1
+	 - Status: SUCCESS
+	 - Description: "unreachable code"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:2192:15 in function <std::result::Result<[std::ops::Range<usize>; 4], Error> as std::ops::FromResidual<std::result::Result<std::convert::Infallible, Error>>>::from_residual
+
+Check 39: <std::result::Result<usize, Error> as std::ops::Try>::branch.unreachable.1
+	 - Status: SUCCESS
+	 - Description: "unreachable code"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:2177:15 in function <std::result::Result<usize, Error> as std::ops::Try>::branch
+
+Check 40: image_size::{closure#0}.pointer_dereference.1
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer NULL"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:39:37 in function image_size::{closure#0}
+
+Check 41: image_size::{closure#0}.pointer_dereference.2
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer invalid"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:39:37 in function image_size::{closure#0}
+
+Check 42: image_size::{closure#0}.pointer_dereference.3
+	 - Status: SUCCESS
+	 - Description: "dereference failure: deallocated dynamic object"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:39:37 in function image_size::{closure#0}
+
+Check 43: image_size::{closure#0}.pointer_dereference.4
+	 - Status: SUCCESS
+	 - Description: "dereference failure: dead object"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:39:37 in function image_size::{closure#0}
+
+Check 44: image_size::{closure#0}.pointer_dereference.5
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer outside object bounds"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:39:37 in function image_size::{closure#0}
+
+Check 45: image_size::{closure#0}.pointer_dereference.6
+	 - Status: SUCCESS
+	 - Description: "dereference failure: invalid integer address"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:39:37 in function image_size::{closure#0}
+
+Check 46: std::result::Result::<[std::ops::Range<usize>; 4], Error>::is_ok.pointer_dereference.1
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer NULL"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:595:18 in function std::result::Result::<[std::ops::Range<usize>; 4], Error>::is_ok
+
+Check 47: std::result::Result::<[std::ops::Range<usize>; 4], Error>::is_ok.pointer_dereference.2
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer invalid"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:595:18 in function std::result::Result::<[std::ops::Range<usize>; 4], Error>::is_ok
+
+Check 48: std::result::Result::<[std::ops::Range<usize>; 4], Error>::is_ok.pointer_dereference.3
+	 - Status: SUCCESS
+	 - Description: "dereference failure: deallocated dynamic object"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:595:18 in function std::result::Result::<[std::ops::Range<usize>; 4], Error>::is_ok
+
+Check 49: std::result::Result::<[std::ops::Range<usize>; 4], Error>::is_ok.pointer_dereference.4
+	 - Status: SUCCESS
+	 - Description: "dereference failure: dead object"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:595:18 in function std::result::Result::<[std::ops::Range<usize>; 4], Error>::is_ok
+
+Check 50: std::result::Result::<[std::ops::Range<usize>; 4], Error>::is_ok.pointer_dereference.5
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer outside object bounds"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:595:18 in function std::result::Result::<[std::ops::Range<usize>; 4], Error>::is_ok
+
+Check 51: std::result::Result::<[std::ops::Range<usize>; 4], Error>::is_ok.pointer_dereference.6
+	 - Status: SUCCESS
+	 - Description: "dereference failure: invalid integer address"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:595:18 in function std::result::Result::<[std::ops::Range<usize>; 4], Error>::is_ok
+
+Check 52: std::result::Result::<usize, Error>::is_ok.pointer_dereference.1
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer NULL"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:595:18 in function std::result::Result::<usize, Error>::is_ok
+
+Check 53: std::result::Result::<usize, Error>::is_ok.pointer_dereference.2
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer invalid"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:595:18 in function std::result::Result::<usize, Error>::is_ok
+
+Check 54: std::result::Result::<usize, Error>::is_ok.pointer_dereference.3
+	 - Status: SUCCESS
+	 - Description: "dereference failure: deallocated dynamic object"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:595:18 in function std::result::Result::<usize, Error>::is_ok
+
+Check 55: std::result::Result::<usize, Error>::is_ok.pointer_dereference.4
+	 - Status: SUCCESS
+	 - Description: "dereference failure: dead object"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:595:18 in function std::result::Result::<usize, Error>::is_ok
+
+Check 56: std::result::Result::<usize, Error>::is_ok.pointer_dereference.5
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer outside object bounds"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:595:18 in function std::result::Result::<usize, Error>::is_ok
+
+Check 57: std::result::Result::<usize, Error>::is_ok.pointer_dereference.6
+	 - Status: SUCCESS
+	 - Description: "dereference failure: invalid integer address"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:595:18 in function std::result::Result::<usize, Error>::is_ok
+
+Check 58: std::result::Result::<u64, std::num::TryFromIntError>::is_ok.pointer_dereference.1
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer NULL"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:595:18 in function std::result::Result::<u64, std::num::TryFromIntError>::is_ok
+
+Check 59: std::result::Result::<u64, std::num::TryFromIntError>::is_ok.pointer_dereference.2
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer invalid"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:595:18 in function std::result::Result::<u64, std::num::TryFromIntError>::is_ok
+
+Check 60: std::result::Result::<u64, std::num::TryFromIntError>::is_ok.pointer_dereference.3
+	 - Status: SUCCESS
+	 - Description: "dereference failure: deallocated dynamic object"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:595:18 in function std::result::Result::<u64, std::num::TryFromIntError>::is_ok
+
+Check 61: std::result::Result::<u64, std::num::TryFromIntError>::is_ok.pointer_dereference.4
+	 - Status: SUCCESS
+	 - Description: "dereference failure: dead object"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:595:18 in function std::result::Result::<u64, std::num::TryFromIntError>::is_ok
+
+Check 62: std::result::Result::<u64, std::num::TryFromIntError>::is_ok.pointer_dereference.5
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer outside object bounds"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:595:18 in function std::result::Result::<u64, std::num::TryFromIntError>::is_ok
+
+Check 63: std::result::Result::<u64, std::num::TryFromIntError>::is_ok.pointer_dereference.6
+	 - Status: SUCCESS
+	 - Description: "dereference failure: invalid integer address"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:595:18 in function std::result::Result::<u64, std::num::TryFromIntError>::is_ok
+
+Check 64: <Error as std::cmp::PartialEq>::eq.pointer_dereference.1
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer NULL"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:6:30 in function <Error as std::cmp::PartialEq>::eq
+
+Check 65: <Error as std::cmp::PartialEq>::eq.pointer_dereference.2
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer invalid"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:6:30 in function <Error as std::cmp::PartialEq>::eq
+
+Check 66: <Error as std::cmp::PartialEq>::eq.pointer_dereference.3
+	 - Status: SUCCESS
+	 - Description: "dereference failure: deallocated dynamic object"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:6:30 in function <Error as std::cmp::PartialEq>::eq
+
+Check 67: <Error as std::cmp::PartialEq>::eq.pointer_dereference.4
+	 - Status: SUCCESS
+	 - Description: "dereference failure: dead object"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:6:30 in function <Error as std::cmp::PartialEq>::eq
+
+Check 68: <Error as std::cmp::PartialEq>::eq.pointer_dereference.5
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer outside object bounds"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:6:30 in function <Error as std::cmp::PartialEq>::eq
+
+Check 69: <Error as std::cmp::PartialEq>::eq.pointer_dereference.6
+	 - Status: SUCCESS
+	 - Description: "dereference failure: invalid integer address"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:6:30 in function <Error as std::cmp::PartialEq>::eq
+
+Check 70: <Error as std::cmp::PartialEq>::eq.pointer_dereference.7
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer NULL"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:6:30 in function <Error as std::cmp::PartialEq>::eq
+
+Check 71: <Error as std::cmp::PartialEq>::eq.pointer_dereference.8
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer invalid"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:6:30 in function <Error as std::cmp::PartialEq>::eq
+
+Check 72: <Error as std::cmp::PartialEq>::eq.pointer_dereference.9
+	 - Status: SUCCESS
+	 - Description: "dereference failure: deallocated dynamic object"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:6:30 in function <Error as std::cmp::PartialEq>::eq
+
+Check 73: <Error as std::cmp::PartialEq>::eq.pointer_dereference.10
+	 - Status: SUCCESS
+	 - Description: "dereference failure: dead object"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:6:30 in function <Error as std::cmp::PartialEq>::eq
+
+Check 74: <Error as std::cmp::PartialEq>::eq.pointer_dereference.11
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer outside object bounds"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:6:30 in function <Error as std::cmp::PartialEq>::eq
+
+Check 75: <Error as std::cmp::PartialEq>::eq.pointer_dereference.12
+	 - Status: SUCCESS
+	 - Description: "dereference failure: invalid integer address"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:6:30 in function <Error as std::cmp::PartialEq>::eq
+
+Check 76: std::cmp::impls::<impl std::cmp::PartialEq for &Error>::eq.pointer_dereference.1
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer NULL"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs:2399:27 in function std::cmp::impls::<impl std::cmp::PartialEq for &Error>::eq
+
+Check 77: std::cmp::impls::<impl std::cmp::PartialEq for &Error>::eq.pointer_dereference.2
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer invalid"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs:2399:27 in function std::cmp::impls::<impl std::cmp::PartialEq for &Error>::eq
+
+Check 78: std::cmp::impls::<impl std::cmp::PartialEq for &Error>::eq.pointer_dereference.3
+	 - Status: SUCCESS
+	 - Description: "dereference failure: deallocated dynamic object"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs:2399:27 in function std::cmp::impls::<impl std::cmp::PartialEq for &Error>::eq
+
+Check 79: std::cmp::impls::<impl std::cmp::PartialEq for &Error>::eq.pointer_dereference.4
+	 - Status: SUCCESS
+	 - Description: "dereference failure: dead object"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs:2399:27 in function std::cmp::impls::<impl std::cmp::PartialEq for &Error>::eq
+
+Check 80: std::cmp::impls::<impl std::cmp::PartialEq for &Error>::eq.pointer_dereference.5
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer outside object bounds"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs:2399:27 in function std::cmp::impls::<impl std::cmp::PartialEq for &Error>::eq
+
+Check 81: std::cmp::impls::<impl std::cmp::PartialEq for &Error>::eq.pointer_dereference.6
+	 - Status: SUCCESS
+	 - Description: "dereference failure: invalid integer address"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs:2399:27 in function std::cmp::impls::<impl std::cmp::PartialEq for &Error>::eq
+
+Check 82: std::cmp::impls::<impl std::cmp::PartialEq for &Error>::eq.pointer_dereference.7
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer NULL"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs:2399:34 in function std::cmp::impls::<impl std::cmp::PartialEq for &Error>::eq
+
+Check 83: std::cmp::impls::<impl std::cmp::PartialEq for &Error>::eq.pointer_dereference.8
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer invalid"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs:2399:34 in function std::cmp::impls::<impl std::cmp::PartialEq for &Error>::eq
+
+Check 84: std::cmp::impls::<impl std::cmp::PartialEq for &Error>::eq.pointer_dereference.9
+	 - Status: SUCCESS
+	 - Description: "dereference failure: deallocated dynamic object"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs:2399:34 in function std::cmp::impls::<impl std::cmp::PartialEq for &Error>::eq
+
+Check 85: std::cmp::impls::<impl std::cmp::PartialEq for &Error>::eq.pointer_dereference.10
+	 - Status: SUCCESS
+	 - Description: "dereference failure: dead object"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs:2399:34 in function std::cmp::impls::<impl std::cmp::PartialEq for &Error>::eq
+
+Check 86: std::cmp::impls::<impl std::cmp::PartialEq for &Error>::eq.pointer_dereference.11
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer outside object bounds"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs:2399:34 in function std::cmp::impls::<impl std::cmp::PartialEq for &Error>::eq
+
+Check 87: std::cmp::impls::<impl std::cmp::PartialEq for &Error>::eq.pointer_dereference.12
+	 - Status: SUCCESS
+	 - Description: "dereference failure: invalid integer address"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs:2399:34 in function std::cmp::impls::<impl std::cmp::PartialEq for &Error>::eq
+
+Check 88: std::cmp::impls::<impl std::cmp::PartialEq for &usize>::eq.pointer_dereference.1
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer NULL"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs:2399:27 in function std::cmp::impls::<impl std::cmp::PartialEq for &usize>::eq
+
+Check 89: std::cmp::impls::<impl std::cmp::PartialEq for &usize>::eq.pointer_dereference.2
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer invalid"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs:2399:27 in function std::cmp::impls::<impl std::cmp::PartialEq for &usize>::eq
+
+Check 90: std::cmp::impls::<impl std::cmp::PartialEq for &usize>::eq.pointer_dereference.3
+	 - Status: SUCCESS
+	 - Description: "dereference failure: deallocated dynamic object"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs:2399:27 in function std::cmp::impls::<impl std::cmp::PartialEq for &usize>::eq
+
+Check 91: std::cmp::impls::<impl std::cmp::PartialEq for &usize>::eq.pointer_dereference.4
+	 - Status: SUCCESS
+	 - Description: "dereference failure: dead object"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs:2399:27 in function std::cmp::impls::<impl std::cmp::PartialEq for &usize>::eq
+
+Check 92: std::cmp::impls::<impl std::cmp::PartialEq for &usize>::eq.pointer_dereference.5
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer outside object bounds"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs:2399:27 in function std::cmp::impls::<impl std::cmp::PartialEq for &usize>::eq
+
+Check 93: std::cmp::impls::<impl std::cmp::PartialEq for &usize>::eq.pointer_dereference.6
+	 - Status: SUCCESS
+	 - Description: "dereference failure: invalid integer address"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs:2399:27 in function std::cmp::impls::<impl std::cmp::PartialEq for &usize>::eq
+
+Check 94: std::cmp::impls::<impl std::cmp::PartialEq for &usize>::eq.pointer_dereference.7
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer NULL"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs:2399:34 in function std::cmp::impls::<impl std::cmp::PartialEq for &usize>::eq
+
+Check 95: std::cmp::impls::<impl std::cmp::PartialEq for &usize>::eq.pointer_dereference.8
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer invalid"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs:2399:34 in function std::cmp::impls::<impl std::cmp::PartialEq for &usize>::eq
+
+Check 96: std::cmp::impls::<impl std::cmp::PartialEq for &usize>::eq.pointer_dereference.9
+	 - Status: SUCCESS
+	 - Description: "dereference failure: deallocated dynamic object"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs:2399:34 in function std::cmp::impls::<impl std::cmp::PartialEq for &usize>::eq
+
+Check 97: std::cmp::impls::<impl std::cmp::PartialEq for &usize>::eq.pointer_dereference.10
+	 - Status: SUCCESS
+	 - Description: "dereference failure: dead object"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs:2399:34 in function std::cmp::impls::<impl std::cmp::PartialEq for &usize>::eq
+
+Check 98: std::cmp::impls::<impl std::cmp::PartialEq for &usize>::eq.pointer_dereference.11
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer outside object bounds"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs:2399:34 in function std::cmp::impls::<impl std::cmp::PartialEq for &usize>::eq
+
+Check 99: std::cmp::impls::<impl std::cmp::PartialEq for &usize>::eq.pointer_dereference.12
+	 - Status: SUCCESS
+	 - Description: "dereference failure: invalid integer address"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs:2399:34 in function std::cmp::impls::<impl std::cmp::PartialEq for &usize>::eq
+
+Check 100: std::cmp::impls::<impl std::cmp::PartialEq for usize>::eq.pointer_dereference.1
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer NULL"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs:2153:54 in function std::cmp::impls::<impl std::cmp::PartialEq for usize>::eq
+
+Check 101: std::cmp::impls::<impl std::cmp::PartialEq for usize>::eq.pointer_dereference.2
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer invalid"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs:2153:54 in function std::cmp::impls::<impl std::cmp::PartialEq for usize>::eq
+
+Check 102: std::cmp::impls::<impl std::cmp::PartialEq for usize>::eq.pointer_dereference.3
+	 - Status: SUCCESS
+	 - Description: "dereference failure: deallocated dynamic object"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs:2153:54 in function std::cmp::impls::<impl std::cmp::PartialEq for usize>::eq
+
+Check 103: std::cmp::impls::<impl std::cmp::PartialEq for usize>::eq.pointer_dereference.4
+	 - Status: SUCCESS
+	 - Description: "dereference failure: dead object"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs:2153:54 in function std::cmp::impls::<impl std::cmp::PartialEq for usize>::eq
+
+Check 104: std::cmp::impls::<impl std::cmp::PartialEq for usize>::eq.pointer_dereference.5
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer outside object bounds"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs:2153:54 in function std::cmp::impls::<impl std::cmp::PartialEq for usize>::eq
+
+Check 105: std::cmp::impls::<impl std::cmp::PartialEq for usize>::eq.pointer_dereference.6
+	 - Status: SUCCESS
+	 - Description: "dereference failure: invalid integer address"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs:2153:54 in function std::cmp::impls::<impl std::cmp::PartialEq for usize>::eq
+
+Check 106: std::cmp::impls::<impl std::cmp::PartialEq for usize>::eq.pointer_dereference.7
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer NULL"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs:2153:63 in function std::cmp::impls::<impl std::cmp::PartialEq for usize>::eq
+
+Check 107: std::cmp::impls::<impl std::cmp::PartialEq for usize>::eq.pointer_dereference.8
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer invalid"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs:2153:63 in function std::cmp::impls::<impl std::cmp::PartialEq for usize>::eq
+
+Check 108: std::cmp::impls::<impl std::cmp::PartialEq for usize>::eq.pointer_dereference.9
+	 - Status: SUCCESS
+	 - Description: "dereference failure: deallocated dynamic object"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs:2153:63 in function std::cmp::impls::<impl std::cmp::PartialEq for usize>::eq
+
+Check 109: std::cmp::impls::<impl std::cmp::PartialEq for usize>::eq.pointer_dereference.10
+	 - Status: SUCCESS
+	 - Description: "dereference failure: dead object"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs:2153:63 in function std::cmp::impls::<impl std::cmp::PartialEq for usize>::eq
+
+Check 110: std::cmp::impls::<impl std::cmp::PartialEq for usize>::eq.pointer_dereference.11
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer outside object bounds"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs:2153:63 in function std::cmp::impls::<impl std::cmp::PartialEq for usize>::eq
+
+Check 111: std::cmp::impls::<impl std::cmp::PartialEq for usize>::eq.pointer_dereference.12
+	 - Status: SUCCESS
+	 - Description: "dereference failure: invalid integer address"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs:2153:63 in function std::cmp::impls::<impl std::cmp::PartialEq for usize>::eq
+
+Check 112: <std::result::Result<usize, Error> as std::cmp::PartialEq>::eq.pointer_dereference.1
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer NULL"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:554:16 in function <std::result::Result<usize, Error> as std::cmp::PartialEq>::eq
+
+Check 113: <std::result::Result<usize, Error> as std::cmp::PartialEq>::eq.pointer_dereference.2
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer invalid"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:554:16 in function <std::result::Result<usize, Error> as std::cmp::PartialEq>::eq
+
+Check 114: <std::result::Result<usize, Error> as std::cmp::PartialEq>::eq.pointer_dereference.3
+	 - Status: SUCCESS
+	 - Description: "dereference failure: deallocated dynamic object"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:554:16 in function <std::result::Result<usize, Error> as std::cmp::PartialEq>::eq
+
+Check 115: <std::result::Result<usize, Error> as std::cmp::PartialEq>::eq.pointer_dereference.4
+	 - Status: SUCCESS
+	 - Description: "dereference failure: dead object"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:554:16 in function <std::result::Result<usize, Error> as std::cmp::PartialEq>::eq
+
+Check 116: <std::result::Result<usize, Error> as std::cmp::PartialEq>::eq.pointer_dereference.5
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer outside object bounds"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:554:16 in function <std::result::Result<usize, Error> as std::cmp::PartialEq>::eq
+
+Check 117: <std::result::Result<usize, Error> as std::cmp::PartialEq>::eq.pointer_dereference.6
+	 - Status: SUCCESS
+	 - Description: "dereference failure: invalid integer address"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:554:16 in function <std::result::Result<usize, Error> as std::cmp::PartialEq>::eq
+
+Check 118: <std::result::Result<usize, Error> as std::cmp::PartialEq>::eq.pointer_dereference.7
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer NULL"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:554:16 in function <std::result::Result<usize, Error> as std::cmp::PartialEq>::eq
+
+Check 119: <std::result::Result<usize, Error> as std::cmp::PartialEq>::eq.pointer_dereference.8
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer invalid"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:554:16 in function <std::result::Result<usize, Error> as std::cmp::PartialEq>::eq
+
+Check 120: <std::result::Result<usize, Error> as std::cmp::PartialEq>::eq.pointer_dereference.9
+	 - Status: SUCCESS
+	 - Description: "dereference failure: deallocated dynamic object"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:554:16 in function <std::result::Result<usize, Error> as std::cmp::PartialEq>::eq
+
+Check 121: <std::result::Result<usize, Error> as std::cmp::PartialEq>::eq.pointer_dereference.10
+	 - Status: SUCCESS
+	 - Description: "dereference failure: dead object"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:554:16 in function <std::result::Result<usize, Error> as std::cmp::PartialEq>::eq
+
+Check 122: <std::result::Result<usize, Error> as std::cmp::PartialEq>::eq.pointer_dereference.11
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer outside object bounds"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:554:16 in function <std::result::Result<usize, Error> as std::cmp::PartialEq>::eq
+
+Check 123: <std::result::Result<usize, Error> as std::cmp::PartialEq>::eq.pointer_dereference.12
+	 - Status: SUCCESS
+	 - Description: "dereference failure: invalid integer address"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:554:16 in function <std::result::Result<usize, Error> as std::cmp::PartialEq>::eq
+
+Check 124: <std::result::Result<usize, Error> as std::cmp::PartialEq>::eq.pointer_dereference.13
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer NULL"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:554:16 in function <std::result::Result<usize, Error> as std::cmp::PartialEq>::eq
+
+Check 125: <std::result::Result<usize, Error> as std::cmp::PartialEq>::eq.pointer_dereference.14
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer invalid"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:554:16 in function <std::result::Result<usize, Error> as std::cmp::PartialEq>::eq
+
+Check 126: <std::result::Result<usize, Error> as std::cmp::PartialEq>::eq.pointer_dereference.15
+	 - Status: SUCCESS
+	 - Description: "dereference failure: deallocated dynamic object"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:554:16 in function <std::result::Result<usize, Error> as std::cmp::PartialEq>::eq
+
+Check 127: <std::result::Result<usize, Error> as std::cmp::PartialEq>::eq.pointer_dereference.16
+	 - Status: SUCCESS
+	 - Description: "dereference failure: dead object"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:554:16 in function <std::result::Result<usize, Error> as std::cmp::PartialEq>::eq
+
+Check 128: <std::result::Result<usize, Error> as std::cmp::PartialEq>::eq.pointer_dereference.17
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer outside object bounds"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:554:16 in function <std::result::Result<usize, Error> as std::cmp::PartialEq>::eq
+
+Check 129: <std::result::Result<usize, Error> as std::cmp::PartialEq>::eq.pointer_dereference.18
+	 - Status: SUCCESS
+	 - Description: "dereference failure: invalid integer address"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:554:16 in function <std::result::Result<usize, Error> as std::cmp::PartialEq>::eq
+
+Check 130: <std::result::Result<usize, Error> as std::cmp::PartialEq>::eq.pointer_dereference.19
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer NULL"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:554:16 in function <std::result::Result<usize, Error> as std::cmp::PartialEq>::eq
+
+Check 131: <std::result::Result<usize, Error> as std::cmp::PartialEq>::eq.pointer_dereference.20
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer invalid"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:554:16 in function <std::result::Result<usize, Error> as std::cmp::PartialEq>::eq
+
+Check 132: <std::result::Result<usize, Error> as std::cmp::PartialEq>::eq.pointer_dereference.21
+	 - Status: SUCCESS
+	 - Description: "dereference failure: deallocated dynamic object"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:554:16 in function <std::result::Result<usize, Error> as std::cmp::PartialEq>::eq
+
+Check 133: <std::result::Result<usize, Error> as std::cmp::PartialEq>::eq.pointer_dereference.22
+	 - Status: SUCCESS
+	 - Description: "dereference failure: dead object"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:554:16 in function <std::result::Result<usize, Error> as std::cmp::PartialEq>::eq
+
+Check 134: <std::result::Result<usize, Error> as std::cmp::PartialEq>::eq.pointer_dereference.23
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer outside object bounds"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:554:16 in function <std::result::Result<usize, Error> as std::cmp::PartialEq>::eq
+
+Check 135: <std::result::Result<usize, Error> as std::cmp::PartialEq>::eq.pointer_dereference.24
+	 - Status: SUCCESS
+	 - Description: "dereference failure: invalid integer address"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:554:16 in function <std::result::Result<usize, Error> as std::cmp::PartialEq>::eq
+
+Check 136: <std::result::Result<usize, Error> as std::cmp::PartialEq>::eq.pointer_dereference.25
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer NULL"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:554:16 in function <std::result::Result<usize, Error> as std::cmp::PartialEq>::eq
+
+Check 137: <std::result::Result<usize, Error> as std::cmp::PartialEq>::eq.pointer_dereference.26
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer invalid"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:554:16 in function <std::result::Result<usize, Error> as std::cmp::PartialEq>::eq
+
+Check 138: <std::result::Result<usize, Error> as std::cmp::PartialEq>::eq.pointer_dereference.27
+	 - Status: SUCCESS
+	 - Description: "dereference failure: deallocated dynamic object"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:554:16 in function <std::result::Result<usize, Error> as std::cmp::PartialEq>::eq
+
+Check 139: <std::result::Result<usize, Error> as std::cmp::PartialEq>::eq.pointer_dereference.28
+	 - Status: SUCCESS
+	 - Description: "dereference failure: dead object"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:554:16 in function <std::result::Result<usize, Error> as std::cmp::PartialEq>::eq
+
+Check 140: <std::result::Result<usize, Error> as std::cmp::PartialEq>::eq.pointer_dereference.29
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer outside object bounds"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:554:16 in function <std::result::Result<usize, Error> as std::cmp::PartialEq>::eq
+
+Check 141: <std::result::Result<usize, Error> as std::cmp::PartialEq>::eq.pointer_dereference.30
+	 - Status: SUCCESS
+	 - Description: "dereference failure: invalid integer address"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:554:16 in function <std::result::Result<usize, Error> as std::cmp::PartialEq>::eq
+
+
+SUMMARY:
+ ** 0 of 141 failed
+
+VERIFICATION:- SUCCESSFUL
+Verification Time: 4.657767s
+
+Checking harness image_regions_exact_all_usize...
+CBMC 6.11.0 (cbmc-6.11.0)
+CBMC version 6.11.0 (cbmc-6.11.0) 64-bit x86_64 linux
+Reading GOTO program from file /var/tmp/d28-storage-layout-20261129/tenderlink/formal/results/storage_layout_generated__RNvCsiBl0DaEqMi3_24storage_layout_generated29image_regions_exact_all_usize.out
+Generating GOTO Program
+Adding CPROVER library (x86_64)
+Removal of function pointers and virtual functions
+Generic Property Instrumentation
+Running with 16 object bits, 48 offset bits (user-specified)
+Starting Bounded Model Checking
+aborting path on assume(false) at file /home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/option.rs line 1334 column 15 function std::option::Option::<usize>::ok_or::<Error> thread 0
+aborting path on assume(false) at file /home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs line 2177 column 15 function <std::result::Result<usize, Error> as std::ops::Try>::branch thread 0
+aborting path on assume(false) at file /home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/option.rs line 1334 column 15 function std::option::Option::<usize>::ok_or::<Error> thread 0
+aborting path on assume(false) at file /home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs line 2177 column 15 function <std::result::Result<usize, Error> as std::ops::Try>::branch thread 0
+aborting path on assume(false) at file /home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/option.rs line 1541 column 15 function std::option::Option::<usize>::and_then::<usize, {closure@/var/tmp/d28-storage-layout-20261129/tenderlink/formal/results/storage-layout-generated.rs:39:19: 39:22}> thread 0
+aborting path on assume(false) at file /home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/option.rs line 1334 column 15 function std::option::Option::<usize>::ok_or::<Error> thread 0
+aborting path on assume(false) at file /home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs line 2177 column 15 function <std::result::Result<usize, Error> as std::ops::Try>::branch thread 0
+aborting path on assume(false) at file /var/tmp/d28-storage-layout-20261129/tenderlink/formal/results/storage-layout-generated.rs line 0 column 0 function image_size thread 0
+aborting path on assume(false) at file /home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs line 2177 column 15 function <std::result::Result<usize, Error> as std::ops::Try>::branch thread 0
+aborting path on assume(false) at file /var/tmp/d28-storage-layout-20261129/tenderlink/formal/results/storage-layout-generated.rs line 47 column 16 function image_regions thread 0
+aborting path on assume(false) at file /home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs line 594 column 5 function std::result::Result::<[std::ops::Range<usize>; 4], Error>::is_ok thread 0
+aborting path on assume(false) at file /home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/option.rs line 1334 column 15 function std::option::Option::<usize>::ok_or::<Error> thread 0
+aborting path on assume(false) at file /home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs line 2177 column 15 function <std::result::Result<usize, Error> as std::ops::Try>::branch thread 0
+aborting path on assume(false) at file /home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/option.rs line 1334 column 15 function std::option::Option::<usize>::ok_or::<Error> thread 0
+aborting path on assume(false) at file /home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs line 2177 column 15 function <std::result::Result<usize, Error> as std::ops::Try>::branch thread 0
+aborting path on assume(false) at file /home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/option.rs line 1541 column 15 function std::option::Option::<usize>::and_then::<usize, {closure@/var/tmp/d28-storage-layout-20261129/tenderlink/formal/results/storage-layout-generated.rs:39:19: 39:22}> thread 0
+aborting path on assume(false) at file /home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/option.rs line 1334 column 15 function std::option::Option::<usize>::ok_or::<Error> thread 0
+aborting path on assume(false) at file /home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs line 2177 column 15 function <std::result::Result<usize, Error> as std::ops::Try>::branch thread 0
+aborting path on assume(false) at file /var/tmp/d28-storage-layout-20261129/tenderlink/formal/results/storage-layout-generated.rs line 0 column 0 function image_size thread 0
+aborting path on assume(false) at file /home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs line 1230 column 15 function std::result::Result::<usize, Error>::unwrap thread 0
+aborting path on assume(false) at file /home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs line 1871 column 5 function std::result::unwrap_failed thread 0
+aborting path on assume(false) at file /home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs line 1232 column 23 function std::result::Result::<usize, Error>::unwrap thread 0
+aborting path on assume(false) at file /var/tmp/d28-storage-layout-20261129/tenderlink/formal/results/storage-layout-generated.rs line 0 column 0 function image_regions_exact_all_usize thread 0
+Unwinding loop _RNvCsiBl0DaEqMi3_24storage_layout_generated29image_regions_exact_all_usize.0 iteration 1 file /var/tmp/d28-storage-layout-20261129/tenderlink/formal/results/storage-layout-generated.rs line 133 column 13 function image_regions_exact_all_usize thread 0
+Unwinding loop _RNvCsiBl0DaEqMi3_24storage_layout_generated29image_regions_exact_all_usize.0 iteration 2 file /var/tmp/d28-storage-layout-20261129/tenderlink/formal/results/storage-layout-generated.rs line 133 column 13 function image_regions_exact_all_usize thread 0
+Unwinding loop _RNvCsiBl0DaEqMi3_24storage_layout_generated29image_regions_exact_all_usize.0 iteration 3 file /var/tmp/d28-storage-layout-20261129/tenderlink/formal/results/storage-layout-generated.rs line 133 column 13 function image_regions_exact_all_usize thread 0
+Unwinding loop _RNvCsiBl0DaEqMi3_24storage_layout_generated29image_regions_exact_all_usize.0 iteration 4 file /var/tmp/d28-storage-layout-20261129/tenderlink/formal/results/storage-layout-generated.rs line 133 column 13 function image_regions_exact_all_usize thread 0
+Runtime Symex: 0.260516s
+size of program expression: 11107 steps
+slicing removed 8166 assignments
+Generated 393 VCC(s), 159 remaining after simplification
+Runtime Postprocess Equation: 0.00461036s
+Passing problem to propositional reduction
+converting SSA
+Runtime Convert SSA: 0.0358222s
+Running propositional reduction
+Post-processing
+Runtime Post-process: 7.613e-06s
+Solving with CaDiCaL 3.0.0
+23289 variables, 66090 clauses
+SAT checker: instance is SATISFIABLE
+Runtime Solver: 0.00562412s
+Runtime decision procedure: 0.042738s
+Running propositional reduction
+Solving with CaDiCaL 3.0.0
+23290 variables, 66091 clauses
+SAT checker: instance is SATISFIABLE
+Runtime Solver: 0.0187221s
+Runtime decision procedure: 0.0191389s
+Running propositional reduction
+Solving with CaDiCaL 3.0.0
+23291 variables, 66092 clauses
+SAT checker: instance is UNSATISFIABLE
+Runtime Solver: 22.648s
+Runtime decision procedure: 22.6483s
+
+RESULTS:
+Check 1: core::panicking::panic_nounwind_fmt::runtime.unsupported_construct.1
+	 - Status: SUCCESS
+	 - Description: "call to foreign "Rust" function `_RNvCskSgPeDzUGbv_7___rustc17rust_begin_unwind` is not currently supported by Kani. Please post your example at https://github.com/model-checking/kani/issues/new/choose"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/panicking.rs:110:17 in function core::panicking::panic_nounwind_fmt::runtime
+
+Check 2: image_regions_exact_all_usize.assertion.1
+	 - Status: SUCCESS
+	 - Description: ""proof target is production x86_64 usize""
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:122:5 in function image_regions_exact_all_usize
+
+Check 3: image_regions_exact_all_usize.assertion.2
+	 - Status: SUCCESS
+	 - Description: ""regions reject exactly invalid limits""
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:125:5 in function image_regions_exact_all_usize
+
+Check 4: image_regions_exact_all_usize.assertion.3
+	 - Status: SUCCESS
+	 - Description: ""invalid regions fail with Config""
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:144:23 in function image_regions_exact_all_usize
+
+Check 5: image_regions_exact_all_usize.assertion.4
+	 - Status: SUCCESS
+	 - Description: "attempt to multiply with overflow"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:129:39 in function image_regions_exact_all_usize
+
+Check 6: image_regions_exact_all_usize.assertion.5
+	 - Status: SUCCESS
+	 - Description: "attempt to add with overflow"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:129:28 in function image_regions_exact_all_usize
+
+Check 7: image_regions_exact_all_usize.assertion.6
+	 - Status: SUCCESS
+	 - Description: "index out of bounds: the length is less than or equal to the given index"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:130:21 in function image_regions_exact_all_usize
+
+Check 8: image_regions_exact_all_usize.assertion.7
+	 - Status: SUCCESS
+	 - Description: ""coverage starts at zero""
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:130:13 in function image_regions_exact_all_usize
+
+Check 9: image_regions_exact_all_usize.assertion.8
+	 - Status: SUCCESS
+	 - Description: "index out of bounds: the length is less than or equal to the given index"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:131:21 in function image_regions_exact_all_usize
+
+Check 10: image_regions_exact_all_usize.assertion.9
+	 - Status: SUCCESS
+	 - Description: ""exact metadata allowance""
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:131:13 in function image_regions_exact_all_usize
+
+Check 11: image_regions_exact_all_usize.assertion.10
+	 - Status: SUCCESS
+	 - Description: "index out of bounds: the length is less than or equal to the given index"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:132:21 in function image_regions_exact_all_usize
+
+Check 12: image_regions_exact_all_usize.assertion.11
+	 - Status: SUCCESS
+	 - Description: ""coverage ends at exact image size""
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:132:13 in function image_regions_exact_all_usize
+
+Check 13: image_regions_exact_all_usize.unreachable.1
+	 - Status: SUCCESS
+	 - Description: "unreachable code"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:0:0 in function image_regions_exact_all_usize
+
+Check 14: image_regions_exact_all_usize.assertion.12
+	 - Status: SUCCESS
+	 - Description: "index out of bounds: the length is less than or equal to the given index"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:134:25 in function image_regions_exact_all_usize
+
+Check 15: image_regions_exact_all_usize.assertion.13
+	 - Status: SUCCESS
+	 - Description: "index out of bounds: the length is less than or equal to the given index"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:134:44 in function image_regions_exact_all_usize
+
+Check 16: image_regions_exact_all_usize.assertion.14
+	 - Status: SUCCESS
+	 - Description: ""nonempty ordered region""
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:134:17 in function image_regions_exact_all_usize
+
+Check 17: image_regions_exact_all_usize.assertion.15
+	 - Status: SUCCESS
+	 - Description: "index out of bounds: the length is less than or equal to the given index"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:135:25 in function image_regions_exact_all_usize
+
+Check 18: image_regions_exact_all_usize.assertion.16
+	 - Status: SUCCESS
+	 - Description: ""every region inside image""
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:135:17 in function image_regions_exact_all_usize
+
+Check 19: image_regions_exact_all_usize.assertion.17
+	 - Status: SUCCESS
+	 - Description: "attempt to subtract with overflow"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:137:37 in function image_regions_exact_all_usize
+
+Check 20: image_regions_exact_all_usize.assertion.18
+	 - Status: SUCCESS
+	 - Description: "index out of bounds: the length is less than or equal to the given index"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:137:29 in function image_regions_exact_all_usize
+
+Check 21: image_regions_exact_all_usize.assertion.19
+	 - Status: SUCCESS
+	 - Description: "index out of bounds: the length is less than or equal to the given index"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:137:51 in function image_regions_exact_all_usize
+
+Check 22: image_regions_exact_all_usize.assertion.20
+	 - Status: SUCCESS
+	 - Description: ""adjacency implies no gaps or overlap""
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:137:21 in function image_regions_exact_all_usize
+
+Check 23: image_regions_exact_all_usize.assertion.21
+	 - Status: SUCCESS
+	 - Description: "index out of bounds: the length is less than or equal to the given index"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:138:29 in function image_regions_exact_all_usize
+
+Check 24: image_regions_exact_all_usize.assertion.22
+	 - Status: SUCCESS
+	 - Description: "index out of bounds: the length is less than or equal to the given index"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:138:46 in function image_regions_exact_all_usize
+
+Check 25: image_regions_exact_all_usize.assertion.23
+	 - Status: SUCCESS
+	 - Description: "attempt to subtract with overflow"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:138:29 in function image_regions_exact_all_usize
+
+Check 26: image_regions_exact_all_usize.assertion.24
+	 - Status: SUCCESS
+	 - Description: ""three equal full body regions""
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:138:21 in function image_regions_exact_all_usize
+
+Check 27: image_regions_exact_all_usize.assertion.25
+	 - Status: SUCCESS
+	 - Description: "index out of bounds: the length is less than or equal to the given index"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:139:29 in function image_regions_exact_all_usize
+
+Check 28: image_regions_exact_all_usize.assertion.26
+	 - Status: SUCCESS
+	 - Description: "attempt to subtract with overflow"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:139:68 in function image_regions_exact_all_usize
+
+Check 29: image_regions_exact_all_usize.assertion.27
+	 - Status: SUCCESS
+	 - Description: "attempt to multiply with overflow"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:139:68 in function image_regions_exact_all_usize
+
+Check 30: image_regions_exact_all_usize.assertion.28
+	 - Status: SUCCESS
+	 - Description: "attempt to add with overflow"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:139:57 in function image_regions_exact_all_usize
+
+Check 31: image_regions_exact_all_usize.assertion.29
+	 - Status: SUCCESS
+	 - Description: ""exact widened body offset""
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:139:21 in function image_regions_exact_all_usize
+
+Check 32: std::result::Result::<u64, std::num::TryFromIntError>::is_ok.unreachable.1
+	 - Status: SUCCESS
+	 - Description: "unreachable code"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:594:5 in function std::result::Result::<u64, std::num::TryFromIntError>::is_ok
+
+Check 33: std::panic::Location::<'_>::caller.unsupported_construct.1
+	 - Status: SUCCESS
+	 - Description: "caller_location is not currently supported by Kani. Please post your example at https://github.com/model-checking/kani/issues/374"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/panic/location.rs:181:9 in function std::panic::Location::<'_>::caller
+
+Check 34: std::result::unwrap_failed.assertion.1
+	 - Status: SUCCESS
+	 - Description: "This is a placeholder message; Kani doesn't support message formatted at runtime"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:1871:5 in function std::result::unwrap_failed
+
+Check 35: image_size.assertion.1
+	 - Status: SUCCESS
+	 - Description: "attempt to multiply with overflow"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:34:22 in function image_size
+
+Check 36: image_size.assertion.2
+	 - Status: SUCCESS
+	 - Description: "attempt to multiply with overflow"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:34:41 in function image_size
+
+Check 37: image_size.assertion.3
+	 - Status: SUCCESS
+	 - Description: "attempt to add with overflow"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:34:22 in function image_size
+
+Check 38: image_size.unreachable.1
+	 - Status: SUCCESS
+	 - Description: "unreachable code"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:0:0 in function image_size
+
+Check 39: std::option::Option::<usize>::and_then::<usize, {closure@/var/tmp/d28-storage-layout-20261129/tenderlink/formal/results/storage-layout-generated.rs:39:19: 39:22}>.unreachable.1
+	 - Status: SUCCESS
+	 - Description: "unreachable code"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/option.rs:1541:15 in function std::option::Option::<usize>::and_then::<usize, {closure@/var/tmp/d28-storage-layout-20261129/tenderlink/formal/results/storage-layout-generated.rs:39:19: 39:22}>
+
+Check 40: core::num::<impl usize>::checked_add.arithmetic_overflow.1
+	 - Status: SUCCESS
+	 - Description: "attempt to compute `unchecked_add` which would overflow"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/num/uint_macros.rs:942:31 in function core::num::<impl usize>::checked_add
+
+Check 41: <std::result::Result<usize, Error> as std::ops::FromResidual<std::result::Result<std::convert::Infallible, Error>>>::from_residual.unreachable.1
+	 - Status: SUCCESS
+	 - Description: "unreachable code"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:2192:15 in function <std::result::Result<usize, Error> as std::ops::FromResidual<std::result::Result<std::convert::Infallible, Error>>>::from_residual
+
+Check 42: <std::result::Result<usize, Error> as std::ops::Try>::branch.unreachable.1
+	 - Status: SUCCESS
+	 - Description: "unreachable code"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:2177:15 in function <std::result::Result<usize, Error> as std::ops::Try>::branch
+
+Check 43: std::option::Option::<usize>::ok_or::<Error>.unreachable.1
+	 - Status: SUCCESS
+	 - Description: "unreachable code"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/option.rs:1334:15 in function std::option::Option::<usize>::ok_or::<Error>
+
+Check 44: std::result::Result::<usize, Error>::unwrap.unreachable.1
+	 - Status: SUCCESS
+	 - Description: "unreachable code"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:1230:15 in function std::result::Result::<usize, Error>::unwrap
+
+Check 45: expected_size.assertion.1
+	 - Status: SUCCESS
+	 - Description: "attempt to multiply with overflow"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:95:48 in function expected_size
+
+Check 46: expected_size.assertion.2
+	 - Status: SUCCESS
+	 - Description: "attempt to multiply with overflow"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:95:61 in function expected_size
+
+Check 47: expected_size.assertion.3
+	 - Status: SUCCESS
+	 - Description: "attempt to add with overflow"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:95:47 in function expected_size
+
+Check 48: expected_size.assertion.4
+	 - Status: SUCCESS
+	 - Description: "attempt to multiply with overflow"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:95:16 in function expected_size
+
+Check 49: expected_size.assertion.5
+	 - Status: SUCCESS
+	 - Description: "attempt to add with overflow"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:95:5 in function expected_size
+
+Check 50: expected_size.assertion.6
+	 - Status: SUCCESS
+	 - Description: "attempt to multiply with overflow"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:96:11 in function expected_size
+
+Check 51: expected_size.assertion.7
+	 - Status: SUCCESS
+	 - Description: "attempt to add with overflow"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:95:5 in function expected_size
+
+Check 52: core::num::<impl usize>::unchecked_add.arithmetic_overflow.1
+	 - Status: SUCCESS
+	 - Description: "attempt to compute `unchecked_add` which would overflow"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/num/uint_macros.rs:1013:17 in function core::num::<impl usize>::unchecked_add
+
+Check 53: std::fmt::Arguments::<'_>::from_str.assertion.1
+	 - Status: UNREACHABLE
+	 - Description: "attempt to shift left with overflow"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/fmt/mod.rs:820:38 in function std::fmt::Arguments::<'_>::from_str
+
+Check 54: <std::result::Result<[std::ops::Range<usize>; 4], Error> as std::ops::FromResidual<std::result::Result<std::convert::Infallible, Error>>>::from_residual.unreachable.1
+	 - Status: SUCCESS
+	 - Description: "unreachable code"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:2192:15 in function <std::result::Result<[std::ops::Range<usize>; 4], Error> as std::ops::FromResidual<std::result::Result<std::convert::Infallible, Error>>>::from_residual
+
+Check 55: std::result::Result::<[std::ops::Range<usize>; 4], Error>::is_ok.unreachable.1
+	 - Status: SUCCESS
+	 - Description: "unreachable code"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:594:5 in function std::result::Result::<[std::ops::Range<usize>; 4], Error>::is_ok
+
+Check 56: image_regions.unreachable.1
+	 - Status: SUCCESS
+	 - Description: "unreachable code"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:47:16 in function image_regions
+
+Check 57: image_regions.assertion.1
+	 - Status: SUCCESS
+	 - Description: "attempt to multiply with overflow"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:48:27 in function image_regions
+
+Check 58: image_regions.assertion.2
+	 - Status: SUCCESS
+	 - Description: "attempt to subtract with overflow"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:48:20 in function image_regions
+
+Check 59: image_regions.assertion.3
+	 - Status: SUCCESS
+	 - Description: "attempt to add with overflow"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:51:19 in function image_regions
+
+Check 60: image_regions.assertion.4
+	 - Status: SUCCESS
+	 - Description: "attempt to add with overflow"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:52:9 in function image_regions
+
+Check 61: image_regions.assertion.5
+	 - Status: SUCCESS
+	 - Description: "attempt to multiply with overflow"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:52:48 in function image_regions
+
+Check 62: image_regions.assertion.6
+	 - Status: SUCCESS
+	 - Description: "attempt to add with overflow"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:52:37 in function image_regions
+
+Check 63: image_regions.assertion.7
+	 - Status: SUCCESS
+	 - Description: "attempt to multiply with overflow"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:53:20 in function image_regions
+
+Check 64: image_regions.assertion.8
+	 - Status: SUCCESS
+	 - Description: "attempt to add with overflow"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:53:9 in function image_regions
+
+Check 65: image_size::{closure#0}.pointer_dereference.1
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer NULL"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:39:37 in function image_size::{closure#0}
+
+Check 66: image_size::{closure#0}.pointer_dereference.2
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer invalid"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:39:37 in function image_size::{closure#0}
+
+Check 67: image_size::{closure#0}.pointer_dereference.3
+	 - Status: SUCCESS
+	 - Description: "dereference failure: deallocated dynamic object"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:39:37 in function image_size::{closure#0}
+
+Check 68: image_size::{closure#0}.pointer_dereference.4
+	 - Status: SUCCESS
+	 - Description: "dereference failure: dead object"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:39:37 in function image_size::{closure#0}
+
+Check 69: image_size::{closure#0}.pointer_dereference.5
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer outside object bounds"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:39:37 in function image_size::{closure#0}
+
+Check 70: image_size::{closure#0}.pointer_dereference.6
+	 - Status: SUCCESS
+	 - Description: "dereference failure: invalid integer address"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:39:37 in function image_size::{closure#0}
+
+Check 71: image_regions_exact_all_usize.array_bounds.1
+	 - Status: SUCCESS
+	 - Description: "index out of bounds: the length is less than or equal to the given index"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:130:21 in function image_regions_exact_all_usize
+
+Check 72: image_regions_exact_all_usize.array_bounds.2
+	 - Status: SUCCESS
+	 - Description: "index out of bounds: the length is less than or equal to the given index"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:131:21 in function image_regions_exact_all_usize
+
+Check 73: image_regions_exact_all_usize.array_bounds.3
+	 - Status: SUCCESS
+	 - Description: "index out of bounds: the length is less than or equal to the given index"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:132:21 in function image_regions_exact_all_usize
+
+Check 74: image_regions_exact_all_usize.array_bounds.4
+	 - Status: SUCCESS
+	 - Description: "index out of bounds: the length is less than or equal to the given index"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:134:25 in function image_regions_exact_all_usize
+
+Check 75: image_regions_exact_all_usize.array_bounds.5
+	 - Status: SUCCESS
+	 - Description: "index out of bounds: the length is less than or equal to the given index"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:134:44 in function image_regions_exact_all_usize
+
+Check 76: image_regions_exact_all_usize.array_bounds.6
+	 - Status: SUCCESS
+	 - Description: "index out of bounds: the length is less than or equal to the given index"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:135:25 in function image_regions_exact_all_usize
+
+Check 77: image_regions_exact_all_usize.array_bounds.7
+	 - Status: SUCCESS
+	 - Description: "index out of bounds: the length is less than or equal to the given index"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:137:29 in function image_regions_exact_all_usize
+
+Check 78: image_regions_exact_all_usize.array_bounds.8
+	 - Status: SUCCESS
+	 - Description: "index out of bounds: the length is less than or equal to the given index"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:137:51 in function image_regions_exact_all_usize
+
+Check 79: image_regions_exact_all_usize.array_bounds.9
+	 - Status: SUCCESS
+	 - Description: "index out of bounds: the length is less than or equal to the given index"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:138:29 in function image_regions_exact_all_usize
+
+Check 80: image_regions_exact_all_usize.array_bounds.10
+	 - Status: SUCCESS
+	 - Description: "index out of bounds: the length is less than or equal to the given index"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:138:46 in function image_regions_exact_all_usize
+
+Check 81: image_regions_exact_all_usize.array_bounds.11
+	 - Status: SUCCESS
+	 - Description: "index out of bounds: the length is less than or equal to the given index"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:139:29 in function image_regions_exact_all_usize
+
+Check 82: std::result::Result::<[std::ops::Range<usize>; 4], Error>::is_ok.pointer_dereference.1
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer NULL"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:595:18 in function std::result::Result::<[std::ops::Range<usize>; 4], Error>::is_ok
+
+Check 83: std::result::Result::<[std::ops::Range<usize>; 4], Error>::is_ok.pointer_dereference.2
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer invalid"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:595:18 in function std::result::Result::<[std::ops::Range<usize>; 4], Error>::is_ok
+
+Check 84: std::result::Result::<[std::ops::Range<usize>; 4], Error>::is_ok.pointer_dereference.3
+	 - Status: SUCCESS
+	 - Description: "dereference failure: deallocated dynamic object"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:595:18 in function std::result::Result::<[std::ops::Range<usize>; 4], Error>::is_ok
+
+Check 85: std::result::Result::<[std::ops::Range<usize>; 4], Error>::is_ok.pointer_dereference.4
+	 - Status: SUCCESS
+	 - Description: "dereference failure: dead object"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:595:18 in function std::result::Result::<[std::ops::Range<usize>; 4], Error>::is_ok
+
+Check 86: std::result::Result::<[std::ops::Range<usize>; 4], Error>::is_ok.pointer_dereference.5
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer outside object bounds"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:595:18 in function std::result::Result::<[std::ops::Range<usize>; 4], Error>::is_ok
+
+Check 87: std::result::Result::<[std::ops::Range<usize>; 4], Error>::is_ok.pointer_dereference.6
+	 - Status: SUCCESS
+	 - Description: "dereference failure: invalid integer address"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:595:18 in function std::result::Result::<[std::ops::Range<usize>; 4], Error>::is_ok
+
+Check 88: std::result::Result::<u64, std::num::TryFromIntError>::is_ok.pointer_dereference.1
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer NULL"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:595:18 in function std::result::Result::<u64, std::num::TryFromIntError>::is_ok
+
+Check 89: std::result::Result::<u64, std::num::TryFromIntError>::is_ok.pointer_dereference.2
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer invalid"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:595:18 in function std::result::Result::<u64, std::num::TryFromIntError>::is_ok
+
+Check 90: std::result::Result::<u64, std::num::TryFromIntError>::is_ok.pointer_dereference.3
+	 - Status: SUCCESS
+	 - Description: "dereference failure: deallocated dynamic object"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:595:18 in function std::result::Result::<u64, std::num::TryFromIntError>::is_ok
+
+Check 91: std::result::Result::<u64, std::num::TryFromIntError>::is_ok.pointer_dereference.4
+	 - Status: SUCCESS
+	 - Description: "dereference failure: dead object"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:595:18 in function std::result::Result::<u64, std::num::TryFromIntError>::is_ok
+
+Check 92: std::result::Result::<u64, std::num::TryFromIntError>::is_ok.pointer_dereference.5
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer outside object bounds"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:595:18 in function std::result::Result::<u64, std::num::TryFromIntError>::is_ok
+
+Check 93: std::result::Result::<u64, std::num::TryFromIntError>::is_ok.pointer_dereference.6
+	 - Status: SUCCESS
+	 - Description: "dereference failure: invalid integer address"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:595:18 in function std::result::Result::<u64, std::num::TryFromIntError>::is_ok
+
+Check 94: <std::ops::Range<usize> as std::iter::range::RangeIteratorImpl>::spec_next.pointer_dereference.1
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer NULL"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/iter/range.rs:1101:23 in function <std::ops::Range<usize> as std::iter::range::RangeIteratorImpl>::spec_next
+
+Check 95: <std::ops::Range<usize> as std::iter::range::RangeIteratorImpl>::spec_next.pointer_dereference.2
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer invalid"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/iter/range.rs:1101:23 in function <std::ops::Range<usize> as std::iter::range::RangeIteratorImpl>::spec_next
+
+Check 96: <std::ops::Range<usize> as std::iter::range::RangeIteratorImpl>::spec_next.pointer_dereference.3
+	 - Status: SUCCESS
+	 - Description: "dereference failure: deallocated dynamic object"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/iter/range.rs:1101:23 in function <std::ops::Range<usize> as std::iter::range::RangeIteratorImpl>::spec_next
+
+Check 97: <std::ops::Range<usize> as std::iter::range::RangeIteratorImpl>::spec_next.pointer_dereference.4
+	 - Status: SUCCESS
+	 - Description: "dereference failure: dead object"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/iter/range.rs:1101:23 in function <std::ops::Range<usize> as std::iter::range::RangeIteratorImpl>::spec_next
+
+Check 98: <std::ops::Range<usize> as std::iter::range::RangeIteratorImpl>::spec_next.pointer_dereference.5
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer outside object bounds"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/iter/range.rs:1101:23 in function <std::ops::Range<usize> as std::iter::range::RangeIteratorImpl>::spec_next
+
+Check 99: <std::ops::Range<usize> as std::iter::range::RangeIteratorImpl>::spec_next.pointer_dereference.6
+	 - Status: SUCCESS
+	 - Description: "dereference failure: invalid integer address"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/iter/range.rs:1101:23 in function <std::ops::Range<usize> as std::iter::range::RangeIteratorImpl>::spec_next
+
+Check 100: <std::ops::Range<usize> as std::iter::range::RangeIteratorImpl>::spec_next.pointer_dereference.7
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer NULL"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/iter/range.rs:1103:13 in function <std::ops::Range<usize> as std::iter::range::RangeIteratorImpl>::spec_next
+
+Check 101: <std::ops::Range<usize> as std::iter::range::RangeIteratorImpl>::spec_next.pointer_dereference.8
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer invalid"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/iter/range.rs:1103:13 in function <std::ops::Range<usize> as std::iter::range::RangeIteratorImpl>::spec_next
+
+Check 102: <std::ops::Range<usize> as std::iter::range::RangeIteratorImpl>::spec_next.pointer_dereference.9
+	 - Status: SUCCESS
+	 - Description: "dereference failure: deallocated dynamic object"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/iter/range.rs:1103:13 in function <std::ops::Range<usize> as std::iter::range::RangeIteratorImpl>::spec_next
+
+Check 103: <std::ops::Range<usize> as std::iter::range::RangeIteratorImpl>::spec_next.pointer_dereference.10
+	 - Status: SUCCESS
+	 - Description: "dereference failure: dead object"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/iter/range.rs:1103:13 in function <std::ops::Range<usize> as std::iter::range::RangeIteratorImpl>::spec_next
+
+Check 104: <std::ops::Range<usize> as std::iter::range::RangeIteratorImpl>::spec_next.pointer_dereference.11
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer outside object bounds"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/iter/range.rs:1103:13 in function <std::ops::Range<usize> as std::iter::range::RangeIteratorImpl>::spec_next
+
+Check 105: <std::ops::Range<usize> as std::iter::range::RangeIteratorImpl>::spec_next.pointer_dereference.12
+	 - Status: SUCCESS
+	 - Description: "dereference failure: invalid integer address"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/iter/range.rs:1103:13 in function <std::ops::Range<usize> as std::iter::range::RangeIteratorImpl>::spec_next
+
+Check 106: <Error as std::cmp::PartialEq>::eq.pointer_dereference.1
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer NULL"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:6:30 in function <Error as std::cmp::PartialEq>::eq
+
+Check 107: <Error as std::cmp::PartialEq>::eq.pointer_dereference.2
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer invalid"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:6:30 in function <Error as std::cmp::PartialEq>::eq
+
+Check 108: <Error as std::cmp::PartialEq>::eq.pointer_dereference.3
+	 - Status: SUCCESS
+	 - Description: "dereference failure: deallocated dynamic object"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:6:30 in function <Error as std::cmp::PartialEq>::eq
+
+Check 109: <Error as std::cmp::PartialEq>::eq.pointer_dereference.4
+	 - Status: SUCCESS
+	 - Description: "dereference failure: dead object"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:6:30 in function <Error as std::cmp::PartialEq>::eq
+
+Check 110: <Error as std::cmp::PartialEq>::eq.pointer_dereference.5
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer outside object bounds"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:6:30 in function <Error as std::cmp::PartialEq>::eq
+
+Check 111: <Error as std::cmp::PartialEq>::eq.pointer_dereference.6
+	 - Status: SUCCESS
+	 - Description: "dereference failure: invalid integer address"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:6:30 in function <Error as std::cmp::PartialEq>::eq
+
+Check 112: <Error as std::cmp::PartialEq>::eq.pointer_dereference.7
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer NULL"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:6:30 in function <Error as std::cmp::PartialEq>::eq
+
+Check 113: <Error as std::cmp::PartialEq>::eq.pointer_dereference.8
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer invalid"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:6:30 in function <Error as std::cmp::PartialEq>::eq
+
+Check 114: <Error as std::cmp::PartialEq>::eq.pointer_dereference.9
+	 - Status: SUCCESS
+	 - Description: "dereference failure: deallocated dynamic object"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:6:30 in function <Error as std::cmp::PartialEq>::eq
+
+Check 115: <Error as std::cmp::PartialEq>::eq.pointer_dereference.10
+	 - Status: SUCCESS
+	 - Description: "dereference failure: dead object"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:6:30 in function <Error as std::cmp::PartialEq>::eq
+
+Check 116: <Error as std::cmp::PartialEq>::eq.pointer_dereference.11
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer outside object bounds"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:6:30 in function <Error as std::cmp::PartialEq>::eq
+
+Check 117: <Error as std::cmp::PartialEq>::eq.pointer_dereference.12
+	 - Status: SUCCESS
+	 - Description: "dereference failure: invalid integer address"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:6:30 in function <Error as std::cmp::PartialEq>::eq
+
+Check 118: std::cmp::impls::<impl std::cmp::PartialOrd for usize>::lt.pointer_dereference.1
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer NULL"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs:2192:50 in function std::cmp::impls::<impl std::cmp::PartialOrd for usize>::lt
+
+Check 119: std::cmp::impls::<impl std::cmp::PartialOrd for usize>::lt.pointer_dereference.2
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer invalid"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs:2192:50 in function std::cmp::impls::<impl std::cmp::PartialOrd for usize>::lt
+
+Check 120: std::cmp::impls::<impl std::cmp::PartialOrd for usize>::lt.pointer_dereference.3
+	 - Status: SUCCESS
+	 - Description: "dereference failure: deallocated dynamic object"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs:2192:50 in function std::cmp::impls::<impl std::cmp::PartialOrd for usize>::lt
+
+Check 121: std::cmp::impls::<impl std::cmp::PartialOrd for usize>::lt.pointer_dereference.4
+	 - Status: SUCCESS
+	 - Description: "dereference failure: dead object"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs:2192:50 in function std::cmp::impls::<impl std::cmp::PartialOrd for usize>::lt
+
+Check 122: std::cmp::impls::<impl std::cmp::PartialOrd for usize>::lt.pointer_dereference.5
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer outside object bounds"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs:2192:50 in function std::cmp::impls::<impl std::cmp::PartialOrd for usize>::lt
+
+Check 123: std::cmp::impls::<impl std::cmp::PartialOrd for usize>::lt.pointer_dereference.6
+	 - Status: SUCCESS
+	 - Description: "dereference failure: invalid integer address"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs:2192:50 in function std::cmp::impls::<impl std::cmp::PartialOrd for usize>::lt
+
+Check 124: std::cmp::impls::<impl std::cmp::PartialOrd for usize>::lt.pointer_dereference.7
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer NULL"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs:2192:59 in function std::cmp::impls::<impl std::cmp::PartialOrd for usize>::lt
+
+Check 125: std::cmp::impls::<impl std::cmp::PartialOrd for usize>::lt.pointer_dereference.8
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer invalid"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs:2192:59 in function std::cmp::impls::<impl std::cmp::PartialOrd for usize>::lt
+
+Check 126: std::cmp::impls::<impl std::cmp::PartialOrd for usize>::lt.pointer_dereference.9
+	 - Status: SUCCESS
+	 - Description: "dereference failure: deallocated dynamic object"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs:2192:59 in function std::cmp::impls::<impl std::cmp::PartialOrd for usize>::lt
+
+Check 127: std::cmp::impls::<impl std::cmp::PartialOrd for usize>::lt.pointer_dereference.10
+	 - Status: SUCCESS
+	 - Description: "dereference failure: dead object"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs:2192:59 in function std::cmp::impls::<impl std::cmp::PartialOrd for usize>::lt
+
+Check 128: std::cmp::impls::<impl std::cmp::PartialOrd for usize>::lt.pointer_dereference.11
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer outside object bounds"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs:2192:59 in function std::cmp::impls::<impl std::cmp::PartialOrd for usize>::lt
+
+Check 129: std::cmp::impls::<impl std::cmp::PartialOrd for usize>::lt.pointer_dereference.12
+	 - Status: SUCCESS
+	 - Description: "dereference failure: invalid integer address"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs:2192:59 in function std::cmp::impls::<impl std::cmp::PartialOrd for usize>::lt
+
+
+SUMMARY:
+ ** 0 of 129 failed (1 unreachable)
+
+VERIFICATION:- SUCCESSFUL
+Verification Time: 24.468706s
+
+Checking harness image_size_exact_all_usize...
+CBMC 6.11.0 (cbmc-6.11.0)
+CBMC version 6.11.0 (cbmc-6.11.0) 64-bit x86_64 linux
+Reading GOTO program from file /var/tmp/d28-storage-layout-20261129/tenderlink/formal/results/storage_layout_generated__RNvCsiBl0DaEqMi3_24storage_layout_generated26image_size_exact_all_usize.out
+Generating GOTO Program
+Adding CPROVER library (x86_64)
+Removal of function pointers and virtual functions
+Generic Property Instrumentation
+Running with 16 object bits, 48 offset bits (user-specified)
+Starting Bounded Model Checking
+aborting path on assume(false) at file /home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/option.rs line 1334 column 15 function std::option::Option::<usize>::ok_or::<Error> thread 0
+aborting path on assume(false) at file /home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs line 2177 column 15 function <std::result::Result<usize, Error> as std::ops::Try>::branch thread 0
+aborting path on assume(false) at file /home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/option.rs line 1334 column 15 function std::option::Option::<usize>::ok_or::<Error> thread 0
+aborting path on assume(false) at file /home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs line 2177 column 15 function <std::result::Result<usize, Error> as std::ops::Try>::branch thread 0
+aborting path on assume(false) at file /home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/option.rs line 1541 column 15 function std::option::Option::<usize>::and_then::<usize, {closure@/var/tmp/d28-storage-layout-20261129/tenderlink/formal/results/storage-layout-generated.rs:39:19: 39:22}> thread 0
+aborting path on assume(false) at file /home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/option.rs line 1334 column 15 function std::option::Option::<usize>::ok_or::<Error> thread 0
+aborting path on assume(false) at file /home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs line 2177 column 15 function <std::result::Result<usize, Error> as std::ops::Try>::branch thread 0
+aborting path on assume(false) at file /var/tmp/d28-storage-layout-20261129/tenderlink/formal/results/storage-layout-generated.rs line 0 column 0 function image_size thread 0
+aborting path on assume(false) at file /home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs line 594 column 5 function std::result::Result::<usize, Error>::is_ok thread 0
+aborting path on assume(false) at file /var/tmp/d28-storage-layout-20261129/tenderlink/formal/results/storage-layout-generated.rs line 110 column 11 function image_size_exact_all_usize thread 0
+Runtime Symex: 0.101963s
+size of program expression: 4220 steps
+slicing removed 3117 assignments
+Generated 86 VCC(s), 46 remaining after simplification
+Runtime Postprocess Equation: 0.00148436s
+Passing problem to propositional reduction
+converting SSA
+Runtime Convert SSA: 0.0131111s
+Running propositional reduction
+Post-processing
+Runtime Post-process: 7.682e-06s
+Solving with CaDiCaL 3.0.0
+10054 variables, 29189 clauses
+SAT checker: instance is SATISFIABLE
+Runtime Solver: 0.00229418s
+Runtime decision procedure: 0.0157276s
+Running propositional reduction
+Solving with CaDiCaL 3.0.0
+10055 variables, 29190 clauses
+SAT checker: instance is SATISFIABLE
+Runtime Solver: 0.00523901s
+Runtime decision procedure: 0.00542332s
+Running propositional reduction
+Solving with CaDiCaL 3.0.0
+10056 variables, 29191 clauses
+SAT checker: instance is SATISFIABLE
+Runtime Solver: 0.00717825s
+Runtime decision procedure: 0.00738589s
+Running propositional reduction
+Solving with CaDiCaL 3.0.0
+10057 variables, 29192 clauses
+SAT checker: instance is UNSATISFIABLE
+Runtime Solver: 6.90837s
+Runtime decision procedure: 6.90852s
+
+RESULTS:
+Check 1: <std::result::Result<usize, Error> as std::ops::Try>::branch.unreachable.1
+	 - Status: SUCCESS
+	 - Description: "unreachable code"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:2177:15 in function <std::result::Result<usize, Error> as std::ops::Try>::branch
+
+Check 2: <std::result::Result<usize, Error> as std::ops::FromResidual<std::result::Result<std::convert::Infallible, Error>>>::from_residual.unreachable.1
+	 - Status: SUCCESS
+	 - Description: "unreachable code"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:2192:15 in function <std::result::Result<usize, Error> as std::ops::FromResidual<std::result::Result<std::convert::Infallible, Error>>>::from_residual
+
+Check 3: expected_size.assertion.1
+	 - Status: SUCCESS
+	 - Description: "attempt to multiply with overflow"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:95:48 in function expected_size
+
+Check 4: expected_size.assertion.2
+	 - Status: SUCCESS
+	 - Description: "attempt to multiply with overflow"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:95:61 in function expected_size
+
+Check 5: expected_size.assertion.3
+	 - Status: SUCCESS
+	 - Description: "attempt to add with overflow"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:95:47 in function expected_size
+
+Check 6: expected_size.assertion.4
+	 - Status: SUCCESS
+	 - Description: "attempt to multiply with overflow"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:95:16 in function expected_size
+
+Check 7: expected_size.assertion.5
+	 - Status: SUCCESS
+	 - Description: "attempt to add with overflow"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:95:5 in function expected_size
+
+Check 8: expected_size.assertion.6
+	 - Status: SUCCESS
+	 - Description: "attempt to multiply with overflow"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:96:11 in function expected_size
+
+Check 9: expected_size.assertion.7
+	 - Status: SUCCESS
+	 - Description: "attempt to add with overflow"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:95:5 in function expected_size
+
+Check 10: core::num::<impl usize>::checked_add.arithmetic_overflow.1
+	 - Status: SUCCESS
+	 - Description: "attempt to compute `unchecked_add` which would overflow"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/num/uint_macros.rs:942:31 in function core::num::<impl usize>::checked_add
+
+Check 11: std::option::Option::<usize>::ok_or::<Error>.unreachable.1
+	 - Status: SUCCESS
+	 - Description: "unreachable code"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/option.rs:1334:15 in function std::option::Option::<usize>::ok_or::<Error>
+
+Check 12: std::result::Result::<u64, std::num::TryFromIntError>::is_ok.unreachable.1
+	 - Status: SUCCESS
+	 - Description: "unreachable code"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:594:5 in function std::result::Result::<u64, std::num::TryFromIntError>::is_ok
+
+Check 13: std::option::Option::<usize>::and_then::<usize, {closure@/var/tmp/d28-storage-layout-20261129/tenderlink/formal/results/storage-layout-generated.rs:39:19: 39:22}>.unreachable.1
+	 - Status: SUCCESS
+	 - Description: "unreachable code"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/option.rs:1541:15 in function std::option::Option::<usize>::and_then::<usize, {closure@/var/tmp/d28-storage-layout-20261129/tenderlink/formal/results/storage-layout-generated.rs:39:19: 39:22}>
+
+Check 14: image_size_exact_all_usize.assertion.1
+	 - Status: SUCCESS
+	 - Description: ""proof target is production x86_64 usize""
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:106:5 in function image_size_exact_all_usize
+
+Check 15: image_size_exact_all_usize.assertion.2
+	 - Status: SUCCESS
+	 - Description: ""exact layout acceptance iff mathematical bounds""
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:109:5 in function image_size_exact_all_usize
+
+Check 16: image_size_exact_all_usize.unreachable.1
+	 - Status: SUCCESS
+	 - Description: "unreachable code"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:110:11 in function image_size_exact_all_usize
+
+Check 17: image_size_exact_all_usize.assertion.3
+	 - Status: SUCCESS
+	 - Description: ""invalid layout fails with Config""
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:115:23 in function image_size_exact_all_usize
+
+Check 18: image_size_exact_all_usize.assertion.4
+	 - Status: SUCCESS
+	 - Description: ""exact widened image size""
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:112:13 in function image_size_exact_all_usize
+
+Check 19: image_size_exact_all_usize.assertion.5
+	 - Status: SUCCESS
+	 - Description: ""allocation-size ceiling""
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:113:13 in function image_size_exact_all_usize
+
+Check 20: std::result::Result::<usize, Error>::is_ok.unreachable.1
+	 - Status: SUCCESS
+	 - Description: "unreachable code"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:594:5 in function std::result::Result::<usize, Error>::is_ok
+
+Check 21: image_size.assertion.1
+	 - Status: SUCCESS
+	 - Description: "attempt to multiply with overflow"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:34:22 in function image_size
+
+Check 22: image_size.assertion.2
+	 - Status: SUCCESS
+	 - Description: "attempt to multiply with overflow"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:34:41 in function image_size
+
+Check 23: image_size.assertion.3
+	 - Status: SUCCESS
+	 - Description: "attempt to add with overflow"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:34:22 in function image_size
+
+Check 24: image_size.unreachable.1
+	 - Status: SUCCESS
+	 - Description: "unreachable code"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:0:0 in function image_size
+
+Check 25: image_size::{closure#0}.pointer_dereference.1
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer NULL"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:39:37 in function image_size::{closure#0}
+
+Check 26: image_size::{closure#0}.pointer_dereference.2
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer invalid"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:39:37 in function image_size::{closure#0}
+
+Check 27: image_size::{closure#0}.pointer_dereference.3
+	 - Status: SUCCESS
+	 - Description: "dereference failure: deallocated dynamic object"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:39:37 in function image_size::{closure#0}
+
+Check 28: image_size::{closure#0}.pointer_dereference.4
+	 - Status: SUCCESS
+	 - Description: "dereference failure: dead object"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:39:37 in function image_size::{closure#0}
+
+Check 29: image_size::{closure#0}.pointer_dereference.5
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer outside object bounds"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:39:37 in function image_size::{closure#0}
+
+Check 30: image_size::{closure#0}.pointer_dereference.6
+	 - Status: SUCCESS
+	 - Description: "dereference failure: invalid integer address"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:39:37 in function image_size::{closure#0}
+
+Check 31: std::result::Result::<usize, Error>::is_ok.pointer_dereference.1
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer NULL"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:595:18 in function std::result::Result::<usize, Error>::is_ok
+
+Check 32: std::result::Result::<usize, Error>::is_ok.pointer_dereference.2
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer invalid"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:595:18 in function std::result::Result::<usize, Error>::is_ok
+
+Check 33: std::result::Result::<usize, Error>::is_ok.pointer_dereference.3
+	 - Status: SUCCESS
+	 - Description: "dereference failure: deallocated dynamic object"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:595:18 in function std::result::Result::<usize, Error>::is_ok
+
+Check 34: std::result::Result::<usize, Error>::is_ok.pointer_dereference.4
+	 - Status: SUCCESS
+	 - Description: "dereference failure: dead object"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:595:18 in function std::result::Result::<usize, Error>::is_ok
+
+Check 35: std::result::Result::<usize, Error>::is_ok.pointer_dereference.5
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer outside object bounds"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:595:18 in function std::result::Result::<usize, Error>::is_ok
+
+Check 36: std::result::Result::<usize, Error>::is_ok.pointer_dereference.6
+	 - Status: SUCCESS
+	 - Description: "dereference failure: invalid integer address"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:595:18 in function std::result::Result::<usize, Error>::is_ok
+
+Check 37: std::result::Result::<u64, std::num::TryFromIntError>::is_ok.pointer_dereference.1
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer NULL"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:595:18 in function std::result::Result::<u64, std::num::TryFromIntError>::is_ok
+
+Check 38: std::result::Result::<u64, std::num::TryFromIntError>::is_ok.pointer_dereference.2
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer invalid"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:595:18 in function std::result::Result::<u64, std::num::TryFromIntError>::is_ok
+
+Check 39: std::result::Result::<u64, std::num::TryFromIntError>::is_ok.pointer_dereference.3
+	 - Status: SUCCESS
+	 - Description: "dereference failure: deallocated dynamic object"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:595:18 in function std::result::Result::<u64, std::num::TryFromIntError>::is_ok
+
+Check 40: std::result::Result::<u64, std::num::TryFromIntError>::is_ok.pointer_dereference.4
+	 - Status: SUCCESS
+	 - Description: "dereference failure: dead object"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:595:18 in function std::result::Result::<u64, std::num::TryFromIntError>::is_ok
+
+Check 41: std::result::Result::<u64, std::num::TryFromIntError>::is_ok.pointer_dereference.5
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer outside object bounds"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:595:18 in function std::result::Result::<u64, std::num::TryFromIntError>::is_ok
+
+Check 42: std::result::Result::<u64, std::num::TryFromIntError>::is_ok.pointer_dereference.6
+	 - Status: SUCCESS
+	 - Description: "dereference failure: invalid integer address"
+	 - Location: ../../../home/runner/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/result.rs:595:18 in function std::result::Result::<u64, std::num::TryFromIntError>::is_ok
+
+Check 43: <Error as std::cmp::PartialEq>::eq.pointer_dereference.1
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer NULL"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:6:30 in function <Error as std::cmp::PartialEq>::eq
+
+Check 44: <Error as std::cmp::PartialEq>::eq.pointer_dereference.2
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer invalid"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:6:30 in function <Error as std::cmp::PartialEq>::eq
+
+Check 45: <Error as std::cmp::PartialEq>::eq.pointer_dereference.3
+	 - Status: SUCCESS
+	 - Description: "dereference failure: deallocated dynamic object"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:6:30 in function <Error as std::cmp::PartialEq>::eq
+
+Check 46: <Error as std::cmp::PartialEq>::eq.pointer_dereference.4
+	 - Status: SUCCESS
+	 - Description: "dereference failure: dead object"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:6:30 in function <Error as std::cmp::PartialEq>::eq
+
+Check 47: <Error as std::cmp::PartialEq>::eq.pointer_dereference.5
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer outside object bounds"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:6:30 in function <Error as std::cmp::PartialEq>::eq
+
+Check 48: <Error as std::cmp::PartialEq>::eq.pointer_dereference.6
+	 - Status: SUCCESS
+	 - Description: "dereference failure: invalid integer address"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:6:30 in function <Error as std::cmp::PartialEq>::eq
+
+Check 49: <Error as std::cmp::PartialEq>::eq.pointer_dereference.7
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer NULL"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:6:30 in function <Error as std::cmp::PartialEq>::eq
+
+Check 50: <Error as std::cmp::PartialEq>::eq.pointer_dereference.8
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer invalid"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:6:30 in function <Error as std::cmp::PartialEq>::eq
+
+Check 51: <Error as std::cmp::PartialEq>::eq.pointer_dereference.9
+	 - Status: SUCCESS
+	 - Description: "dereference failure: deallocated dynamic object"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:6:30 in function <Error as std::cmp::PartialEq>::eq
+
+Check 52: <Error as std::cmp::PartialEq>::eq.pointer_dereference.10
+	 - Status: SUCCESS
+	 - Description: "dereference failure: dead object"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:6:30 in function <Error as std::cmp::PartialEq>::eq
+
+Check 53: <Error as std::cmp::PartialEq>::eq.pointer_dereference.11
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer outside object bounds"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:6:30 in function <Error as std::cmp::PartialEq>::eq
+
+Check 54: <Error as std::cmp::PartialEq>::eq.pointer_dereference.12
+	 - Status: SUCCESS
+	 - Description: "dereference failure: invalid integer address"
+	 - Location: tenderlink/formal/results/storage-layout-generated.rs:6:30 in function <Error as std::cmp::PartialEq>::eq
+
+
+SUMMARY:
+ ** 0 of 54 failed
+
+VERIFICATION:- SUCCESSFUL
+Verification Time: 7.2128487s
+
+Manual Harness Summary:
+Complete - 5 successfully verified harnesses, 0 failures, 5 total.

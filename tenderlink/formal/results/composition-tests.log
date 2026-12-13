@@ -1,0 +1,21 @@
+
+  composition
+    ok disjointRosterCompositionTest passed 1 test(s)
+    ok eitherParentReachableTest passed 1 test(s)
+
+  2 passing (61ms)
+
+  compositionUntrusted
+    ok unauthorizedForkDetectedTest passed 1 test(s)
+
+  1 passing (44ms)
+
+  compositionUnsound
+    ok invalidDecisionWithoutDisagreementTest passed 1 test(s)
+
+  1 passing (45ms)
+
+  compositionWeights
+    ok sameKeysDifferentWeightsTest passed 1 test(s)
+
+  1 passing (27ms)

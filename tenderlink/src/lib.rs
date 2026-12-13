@@ -4781,6 +4781,13 @@ use std::collections::{HashMap, HashSet};
 
 
 fn hook_fail_on_panic() {
+    // The hook is process-wide and aborts. In the unit-test binary a test that
+    // starts a node would install it for every other test, turning any later
+    // failing assertion (even one under catch_unwind) into a SIGABRT of the
+    // whole binary instead of a failed test.
+    if cfg!(test) {
+        return;
+    }
     std::panic::set_hook(Box::new(|panic_info| {
         let trace = std::backtrace::Backtrace::force_capture();
         let _ = zebra_logging::write_diagnostic(
@@ -4866,6 +4873,8 @@ fn spawn_instances(rt: &tokio::runtime::Runtime, i: usize) -> Vec<Arc<std::sync:
 
 pub use shielded_transport_pigeon::{stp, native_sockets};
 pub mod transport;
+/// Deterministic bounded-memory weighted consensus reference core.
+pub mod d28;
 pub mod helpers;
 
 use helpers::*;

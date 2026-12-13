@@ -1,0 +1,40 @@
+Issue #428: final additional-verification integration audit
+UTC: 2026-11-29T19:33:41.115632+00:00
+Audit checkout: 2a1b48287a7d833f4b8bf4e2d3b45909465f1290
+This is receipt/source-integrity verification, not a new proof run.
+
+QUINT PASS: 39 distinct .qnt files; 261 deterministic case executions across 51 completed suites.
+Four additional TYPECHECK labels in the retention runner repeat already-counted files.
+Cases across configurations/imported modules are executions, not unique definitions; no exhaustive claim.
+All chained Python generator/transform checks completed; unittest receipts: [('6', '0.002s'), ('7', '0.860s'), ('5', '11.471s')]
+Quint/model/transform inputs unchanged since test checkout: 594bf795dd99bfb0f76894f5f617b6353a250f28
+Package commands were uncommitted at launch; the recorded package.json hash matches current: fc0eca33b189e125773b2154203a12faf4d720ccc83b3d1db3577e6d86975179
+Terminal: ['QUINT_FOLLOWUP_INTEGRATION_EXIT=0', '2026-11-29T19:29:25Z']
+
+RUST PASS: 20 completed default-feature library/integration/doc-test targets.
+Totals passed/failed/ignored/measured/filtered: (389, 0, 8, 0, 1)
+The same tests::single_rt legacy demo is the sole explicit exclusion; no new test exclusion.
+Source/tests/Cargo inputs unchanged since test checkout: f075dffc140b1243ffffb484707af3ff50efbf7e
+Terminal: ['TENDERLINK_SERIAL_EXIT=0', '2026-11-29T19:28:23Z']
+Retained original failed invocation: exit101, socket bind failed; NOT included in successful totals.
+Retained exact-test retry: one passed, exit0; also NOT included in successful totals.
+Original error, diagnostic limits and successful recovery: followup-tenderlink-recovery.log.
+
+Retained prior independent receipt: followup-host-review.log SHA256=adfc37c8e2edd2c5311f5cbe0934ed6a3dea396249372535d24ce0f2c249510c
+Retained prior independent receipt: followup-host-parent.log SHA256=67b036c54fae3673206de06493e636fa7e534aa73f69f063b412e9a3e54731e4
+Retained prior independent receipt: followup-storage-parent-audit.log SHA256=328d3c1e9154959023e6f2c2ad0e8bbbd49306ec0a8ddd822746ee4af91f3e23
+Retained prior independent receipt: followup-lean-parent-audit.log SHA256=ac8766dbadeb8f411212c8f6de870bb8da2955b4f3c4386eecdf0f65b8ac432e
+Retained prior independent receipt: followup-independent-reviews.log SHA256=2341099383b1988725886607f818ea05249308fd232bdf32be7a2dd6c29d8604
+
+Scope unchanged: four detailed voting alternatives and conditional retention callback preservation only;
+whole detailed/combined-retention induction and whole-node Rust refinement remain unproved.
+Final frame attempt remains timeout124, not a proof or demonstrated protocol counterexample.
+Broad Zebra-state suite remains 283 passed/7 failed/16 ignored; see the baseline-name comparison receipt.
+No STP proof or physical storage/durable-crash proof is claimed.
+
+Prior integrated manifest: 893 entries; only expected README change needs reconciliation.
+Historical manifests/logs are not rewritten. All newly integrated evidence is added to current manifest.
+Aggregation note: the initial audit counted unqualified internal TYPECHECK labels as file names and refused;
+the corrected distinct-file check uses anchored .qnt names, exact current-file set equality and uniqueness.
+Initial counting failure was not a test/prover failure and is not counted as a completed check.
+FOLLOWUP_FINAL_AUDIT=PASS

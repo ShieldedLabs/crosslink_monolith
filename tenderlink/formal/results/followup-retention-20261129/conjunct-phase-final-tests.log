@@ -1,0 +1,24 @@
++ PYTHONDONTWRITEBYTECODE=1
++ python3 tenderlink/formal/retention_combined_direct_prepare_test.py
+test_candidate_unchanged_except_exact_membership_factorization (__main__.DirectEncoding.test_candidate_unchanged_except_exact_membership_factorization) ... ok
+test_hash_pins_fail_closed (__main__.DirectEncoding.test_hash_pins_fail_closed) ... ok
+test_regeneration_and_independent_scalar_coverage (__main__.DirectEncoding.test_regeneration_and_independent_scalar_coverage) ... full: 190 independent scalar fields; exact domains/one reconstruction use each
+small: 190 independent scalar fields; exact domains/one reconstruction use each
+ok
+test_semantic_filter_is_exact_remaining_conjunction (__main__.DirectEncoding.test_semantic_filter_is_exact_remaining_conjunction) ... ok
+test_six_part_decomposition_has_exact_candidate_conjuncts (__main__.DirectEncoding.test_six_part_decomposition_has_exact_candidate_conjuncts) ... ok
+test_wf_is_frozen_wellformed (__main__.DirectEncoding.test_wf_is_frozen_wellformed) ... ok
+
+----------------------------------------------------------------------
+Ran 6 tests in 0.887s
+
+OK
++ tenderlink/formal/node_modules/.bin/quint typecheck tenderlink/formal/retention_combined_direct_conjunct.qnt
++ tenderlink/formal/node_modules/.bin/quint test tenderlink/formal/retention_combined_direct_conjunct.qnt --main retention_combined_direct_conjunct_full --backend typescript --max-samples 1 --seed 1 --verbosity 2
+
+  retention_combined_direct_conjunct_full
+    ok decompositionAtRealInitTest passed 1 test(s)
+    ok unchangedStepKeepsDecompositionIdentityTest passed 1 test(s)
+    ok phaseRejectsBadSuccessorTest passed 1 test(s)
+
+  3 passing (73ms)

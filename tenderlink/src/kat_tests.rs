@@ -215,7 +215,7 @@ fn kat_proposal_chunks() {
     let head = PACKET_HEADER_SIZE + PACKET_STATUS_SIZE;
     assert_eq!(packets[0][..head], packets[1][..head]);
     assert_eq!(packets[0][head..], [&chunk_0[..], &sigs[0].0[..]].concat());
-    kat("chunk packet 0, blake3", blake3::hash(&packets[0]).as_bytes(), "7572785823e62319cfaa5fcb257ad2367631620b1b87cf8f7e68ba6ab8dcb201");
+    kat("chunk packet 0, blake3", blake3::hash(&packets[0]).as_bytes(), "05fb5297d8dbfcf7813c203d17938ea74c11b38996e503c186be523ce3b63c09");
 }
 
 /// K9: a WAL record with a prevote, a precommit and a proposal, a lock, a valid value and its

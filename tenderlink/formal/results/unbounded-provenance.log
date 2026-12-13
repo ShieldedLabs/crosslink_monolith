@@ -1,0 +1,73 @@
+Unbounded D28 Lean proof provenance
+Recorded 2026-11-29 (UTC)
+Source baseline: 8e27c651f2f5e62a3b6d6bdad14cc30acd4d6f36
+Worktree branch: verify/d28-unbounded
+
+Toolchain installation was explicitly approved by parent session 4478.
+No global installation, manifest edit, Veil build, mathlib checkout, or SMT solver was used.
+
+Official release archive:
+https://github.com/leanprover/lean4/releases/download/v4.19.0/lean-4.19.0-linux.tar.zst
+Downloaded with:
+curl -fL --retry 1 --max-time 180 -o tenderlink/formal/results/unbounded-toolchain/lean-4.19.0-linux.tar.zst https://github.com/leanprover/lean4/releases/download/v4.19.0/lean-4.19.0-linux.tar.zst
+sha256sum tenderlink/formal/results/unbounded-toolchain/lean-4.19.0-linux.tar.zst
+tar --zstd -xf tenderlink/formal/results/unbounded-toolchain/lean-4.19.0-linux.tar.zst -C tenderlink/formal/results/unbounded-toolchain
+
+Observed archive SHA-256 (local hash pin, not a separate upstream signature verification):
+6fe3ce97a58f44e2b3567d455b994eacec5bfe9ae7774f2a573444480ba813fe  lean-4.19.0-linux.tar.zst
+Observed archive transfer size: 327.9 MiB
+Observed archive+expanded toolchain disk use: 1.9 GiB
+Observed version:
+Lean (version 4.19.0, x86_64-unknown-linux-gnu, commit 6caaee842e94, Release)
+
+Final full run: results/unbounded-lean.log
+UTC start: 2026-11-29T14:27:36Z
+UTC finish: 2026-11-29T14:27:47Z
+Exit status: 0
+All seven source files were compiled from source in dependency order.
+No preexisting project .olean files were used: LEAN_PATH pointed at the new results/unbounded-build directory.
+The official core/Std/Lean imports and locally generated imports were rechecked with -t 0.
+Two Lean workers, ulimit -v 4194304, timeout 600 for each file.
+Every main theorem axiom report contains only propext, Classical.choice and Quot.sound, or a subset.
+The complete commands, results and all seven source hashes are in the final run log.
+
+Exact outer command shape (run from tenderlink/formal):
+flock -s -w 120 /home/sam/.cache/serenum_release/memory-perf.lock sh -c '
+  set -eu
+  ulimit -v 4194304
+  L="$PWD/results/unbounded-toolchain/lean-4.19.0-linux/bin/lean"
+  B="$PWD/results/unbounded-build"
+  mkdir -p "$B"
+  export LEAN_PATH="$B"
+  date -u +%FT%TZ
+  "$L" --version
+  for name in unbounded unbounded_protocol unbounded_tests unbounded_refinement unbounded_refinement_tests unbounded_local_refinement unbounded_local_refinement_tests; do
+    timeout 600 "$L" -j 2 -t 0 -o "$B/$name.olean" "$name.lean"
+  done
+  sha256sum unbounded.lean unbounded_protocol.lean unbounded_tests.lean unbounded_refinement.lean unbounded_refinement_tests.lean unbounded_local_refinement.lean unbounded_local_refinement_tests.lean
+  date -u +%FT%TZ
+' > results/unbounded-lean.log 2>&1
+(The actual run also printed each command and PASS marker, as seen in the raw log.)
+
+Failed tool invocation, not a proof pass (development transcript excerpt):
+flock -s -w 120 /home/sam/.cache/serenum_release/memory-perf.lock timeout 120 tenderlink/formal/results/unbounded-toolchain/lean-4.19.0-linux/bin/lean -M 2048 tenderlink/formal/unbounded.lean
+Exit status: 1
+<input>:1:0: error: invalid -D parameter, unknown configuration option 'max_memory'
+
+If the option is defined in this library, use '-Dweak.max_memory' to set it conditionally
+
+The final run removed -M and used the OS address-space limit. Intermediate Lean
+development files also had ordinary syntax/elaboration errors while tactics were
+being written. None of those failed elaborations is counted as a theorem. No
+admitted/sorry declaration is present in the final sources or audited dependency
+closure, and no verifier timeout is counted as success.
+
+Unmodified source pins, observed with sha256sum:
+6f4327316b86f5080aa06d1d97b037a99550f527995abb8b834f632145cc276c  tenderlink/src/d28.rs
+74ff512da6e706038f0edf568d6db76523612d4e50ea21e772f7fd68f1cd75e8  tenderlink/src/d28/core.rs
+a4bd426a55b7bff9c63a6392f56ac0720207720c68a6d5421b0a669c368ed006  tenderlink/formal/kernel.qnt
+9e676ddcd195d6beee1ae8d79e565fa864375835626c7335c6b0423e40c13c73  tenderlink/formal/quorums.qnt
+
+No production source, npm manifest, shared result checksum file, or existing model was edited.
+No STP experiment, network consensus experiment, or Rust suite was run by this investigation.
+Downloaded toolchain and .olean artifacts are deliberately not committed.

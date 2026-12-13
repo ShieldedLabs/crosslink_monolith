@@ -1,0 +1,30 @@
+
+  retention_combined_candidate_controls
+    1) missingOutputImageLinkTest failed after 1 test(s)
+    2) missingIntentBirthBoundTest failed after 1 test(s)
+
+  2 failed
+
+  1) missingOutputImageLinkTest:
+       Error [QNT500]: Uninitialized const MAX_H. Use: import <moduleName>(MAX_H=<value>).*
+        at /var/tmp/d28-retention-20261129/tenderlink/formal/retention_combined.qnt:33:25
+        33:     0 <= x.h and x.h <= MAX_H, 0 <= x.r and x.r <= MAX_R,
+                                    ^^^^^
+          at wf(x, clock) (/var/tmp/d28-retention-20261129/tenderlink/formal/retention_combined.qnt:79:5)
+          at invAt(vol, dur, birth, tags, outputs, callbackOK) (/var/tmp/d28-retention-20261129/tenderlink/formal/retention_combined.qnt:85:15)
+    Use --seed=0x1 --match=missingOutputImageLinkTest to repeat.
+  2) missingIntentBirthBoundTest:
+       Error [QNT500]: Uninitialized const MAX_H. Use: import <moduleName>(MAX_H=<value>).*
+        at /var/tmp/d28-retention-20261129/tenderlink/formal/retention_combined.qnt:33:25
+        33:     0 <= x.h and x.h <= MAX_H, 0 <= x.r and x.r <= MAX_R,
+                                    ^^^^^
+          at wf(x, clock) (/var/tmp/d28-retention-20261129/tenderlink/formal/retention_combined.qnt:79:5)
+          at invAt(vol, dur, birth, tags, outputs, callbackOK) (/var/tmp/d28-retention-20261129/tenderlink/formal/retention_combined.qnt:85:15)
+    Use --seed=0x1 --match=missingIntentBirthBoundTest to repeat.
+
+
+  Use --verbosity=3 to show executions.
+  Further debug with: quint test --verbosity=3 tenderlink/formal/retention_combined_tests.qnt
+error: Tests failed
+
+EXIT=1

@@ -1,0 +1,7 @@
+'D28.Composition.weighted_behavior_agreement' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Composition.System.context_unique' depends on axioms: [propext]
+'D28.Composition.System.agreement' depends on axioms: [propext]
+'D28.Composition.System.predecessor' depends on axioms: [propext]
+'D28.Composition.System.parent_binding' depends on axioms: [propext]
+'D28.Composition.weighted_local_agreement' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Composition.weighted_agreement' depends on axioms: [propext, Classical.choice, Quot.sound]

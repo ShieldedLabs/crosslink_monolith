@@ -1,0 +1,13 @@
++ python3 tenderlink/formal/retention_combined_direct_prepare.py --check
+Traceback (most recent call last):
+  File "/var/tmp/crosslink-428-followup-20261129-retention/tenderlink/formal/retention_combined_direct_prepare.py", line 158, in <module>
+    main()
+    ~~~~^^
+  File "/var/tmp/crosslink-428-followup-20261129-retention/tenderlink/formal/retention_combined_direct_prepare.py", line 150, in main
+    generated = generate(kind)
+  File "/var/tmp/crosslink-428-followup-20261129-retention/tenderlink/formal/retention_combined_direct_prepare.py", line 92, in generate
+    require(len(list(pattern.finditer(image))) == 1, 'expected one generated field ' + field)
+    ~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/var/tmp/crosslink-428-followup-20261129-retention/tenderlink/formal/retention_combined_direct_prepare.py", line 23, in require
+    raise ValueError(message)
+ValueError: expected one generated field refs

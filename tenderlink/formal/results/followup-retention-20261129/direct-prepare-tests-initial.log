@@ -1,0 +1,21 @@
+test_candidate_unchanged_except_exact_membership_factorization (__main__.DirectEncoding.test_candidate_unchanged_except_exact_membership_factorization) ... ERROR
+test_regeneration_and_independent_scalar_coverage (__main__.DirectEncoding.test_regeneration_and_independent_scalar_coverage) ... full: 190 independent scalar fields; exact domains/one reconstruction use each
+small: 190 independent scalar fields; exact domains/one reconstruction use each
+ok
+test_wf_is_frozen_wellformed (__main__.DirectEncoding.test_wf_is_frozen_wellformed) ... ok
+
+======================================================================
+ERROR: test_candidate_unchanged_except_exact_membership_factorization (__main__.DirectEncoding.test_candidate_unchanged_except_exact_membership_factorization)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/var/tmp/crosslink-428-followup-20261129-retention/tenderlink/formal/retention_combined_direct_prepare_test.py", line 69, in test_candidate_unchanged_except_exact_membership_factorization
+    after = definition(generated, start, end)
+  File "/var/tmp/crosslink-428-followup-20261129-retention/tenderlink/formal/retention_combined_direct_prepare_test.py", line 17, in definition
+    return text[text.index(name):text.index(following, text.index(name))]
+                                 ~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+ValueError: substring not found
+
+----------------------------------------------------------------------
+Ran 3 tests in 0.119s
+
+FAILED (errors=1)

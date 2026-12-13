@@ -1,0 +1,47 @@
+UTC observation: 2026-11-29T14:37:16Z
+Source baseline: 92e5734912246276d018d977c8251afad3a29277
+Lean (version 4.19.0, x86_64-unknown-linux-gnu, commit 6caaee842e94, Release)
+
+Toolchain identity pins (executable, shared libraries, root Init/Std; not the entire import closure):
+92c3d35b5bfaa5e0fea413a775d504cf46cd95e1345df61c2274f76779e7e023  /var/tmp/d28-unbounded-20261129/tenderlink/formal/results/unbounded-toolchain/lean-4.19.0-linux/bin/lean
+2ab605c74c78f9ba4431a7b5305a4b28a9071d8a826f223eb14fe5530f78e14d  /var/tmp/d28-unbounded-20261129/tenderlink/formal/results/unbounded-toolchain/lean-4.19.0-linux/lib/lean/libleanshared.so
+44bc5837306f8e24a5db0db56d56ca3114415bd65e3b107426d3c93e21d20098  /var/tmp/d28-unbounded-20261129/tenderlink/formal/results/unbounded-toolchain/lean-4.19.0-linux/lib/lean/libleanshared_1.so
+f14f6c9ea0d9eb2a6fe7bdad84a6610657db3d006805708c1a62ac72b676e944  /var/tmp/d28-unbounded-20261129/tenderlink/formal/results/unbounded-toolchain/lean-4.19.0-linux/lib/lean/Init.olean
+7d3771da25b893da62564bf8198487ff28f01af5cbd410be88d493a4921b2bb1  /var/tmp/d28-unbounded-20261129/tenderlink/formal/results/unbounded-toolchain/lean-4.19.0-linux/lib/lean/Std.olean
+/var/tmp/d28-unbounded-20261129/tenderlink/formal/results/unbounded-toolchain/lean-4.19.0-linux/bin/lean: OK
+/var/tmp/d28-unbounded-20261129/tenderlink/formal/results/unbounded-toolchain/lean-4.19.0-linux/lib/lean/libleanshared.so: OK
+/var/tmp/d28-unbounded-20261129/tenderlink/formal/results/unbounded-toolchain/lean-4.19.0-linux/lib/lean/libleanshared_1.so: OK
+/var/tmp/d28-unbounded-20261129/tenderlink/formal/results/unbounded-toolchain/lean-4.19.0-linux/lib/lean/Init.olean: OK
+/var/tmp/d28-unbounded-20261129/tenderlink/formal/results/unbounded-toolchain/lean-4.19.0-linux/lib/lean/Std.olean: OK
+
+Historical report at original retention commit:
+3a6edf72593f429bfa1f1711e986c76bbb46842efb02084e360d3dab8ecf227f  -
+
+Unchanged previous retention artifacts and reviewed source (historical report entry excluded):
+retention.qnt: OK
+retention_tests.qnt: OK
+retention_pool.qnt: OK
+retention_callbacks.qnt: OK
+retention_run.sh: OK
+results/retention-body-induction.log: OK
+results/retention-callback-induction.log: OK
+results/retention-cert-induction.log: OK
+results/retention-environment.log: OK
+results/retention-induction-initial.log: OK
+results/retention-induction.log: OK
+results/retention-sampling-initial.log: OK
+results/retention-sampling.log: OK
+results/retention-tests-initial.log: OK
+results/retention-tests.log: OK
+results/retention-tests-typecheck.log: OK
+results/retention-typecheck.log: OK
+../src/d28.rs: OK
+../src/d28/core.rs: OK
+../src/d28/recovery.rs: OK
+../src/d28/durable.rs: OK
+../src/d28/runtime.rs: OK
+../D28-PROOF.md: OK
+
+Exact checks, run serially with a shared admission lock, each limited to 60 seconds:
+timeout 180 flock -s -w 120 /home/sam/.cache/serenum_release/memory-perf.lock timeout 60 /var/tmp/d28-unbounded-20261129/tenderlink/formal/results/unbounded-toolchain/lean-4.19.0-linux/bin/lean retention_unbounded_pool.lean
+timeout 180 flock -s -w 120 /home/sam/.cache/serenum_release/memory-perf.lock timeout 60 /var/tmp/d28-unbounded-20261129/tenderlink/formal/results/unbounded-toolchain/lean-4.19.0-linux/bin/lean retention_unbounded_callbacks.lean

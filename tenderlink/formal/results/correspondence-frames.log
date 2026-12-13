@@ -1,0 +1,56 @@
+source tenderlink/src/d28.rs sha256=6f4327316b86f5080aa06d1d97b037a99550f527995abb8b834f632145cc276c
+source tenderlink/src/d28/core.rs sha256=74ff512da6e706038f0edf568d6db76523612d4e50ea21e772f7fd68f1cd75e8
+slice VOTES_ENUM tenderlink/src/d28.rs:429-432 sha256=9b3572c23c0d886b69d8eb8de89499760f92b04210b6344cd1cdb3fe60f8b533
+slice VOTES_IMPL tenderlink/src/d28.rs:433-456 sha256=2f1a0617f50116cfed02c136180f851f9e68bba1b51d0f225e09bfc1c1fb3080
+slice QUORUM tenderlink/src/d28.rs:223-225 sha256=7726aae156aad7e1fe944604ad20e939d2e768d8aa9f758d9468d866939d6c68
+slice WITNESS tenderlink/src/d28.rs:226-228 sha256=3ff17bd356d96fc8f59314a40a5f3343d1036d0c0d4a7cc35480fe085ad8b2ac
+slice GROUP_VALID tenderlink/src/d28/core.rs:9-48 sha256=579afb103b7cb2cec74b57f9bb1790bfae7e963a876e4b1afab5006929c04ce7
+slice ACCEPTED_VOTE tenderlink/src/d28/core.rs:49-61 sha256=32de2045181de1897cffb11bdd5d6feb0e7588625a23e57c1f5c56f6b3a62387
+slice CLEAR_RX tenderlink/src/d28/core.rs:65-71 sha256=ebdd84c78d9b4398cd03385627c0c635df0c507a040a5c5f60f5b80642f4588b
+slice INDEX_FRAME tenderlink/src/d28/core.rs:74-101 sha256=8354d21f778d1ea328b1df98f754b873d5737dcd97611fc3404fd34008793d29
+slice RX_WEIGHT tenderlink/src/d28/core.rs:107-138 sha256=3f7e454b5d18e3834f2820ffd1984feae1fe8355749842f274be556d80baa9a1
+slice JUMP tenderlink/src/d28/core.rs:405-454 sha256=47a626adcc042eb973cdc567e437ab7d796d8d0eccf57a3d921d9cd4bbcf9b2c
+slice ROW_MERGE tenderlink/src/d28/core.rs:280-307 sha256=e56c95ecc7c01a8c717e770236565b55771f9fa68bec9e30a2151690a79678f1
+source_order=jump_before_row_merge
+rustc 1.94.0 (4a4ef493e 2026-03-02)
+warning: type `Vote` is more private than the item `Votes::Dense::0`
+  --> /var/tmp/d28-correspondence-20261129/tenderlink/formal/correspondence-frames-build-dvr1jrye/frames.rs:26:11
+   |
+26 |     Dense(&'a [Vote]),
+   |           ^^^^^^^^^^ field `Votes::Dense::0` is reachable at visibility `pub(crate)`
+   |
+note: but type `Vote` is only usable at visibility `pub(self)`
+  --> /var/tmp/d28-correspondence-20261129/tenderlink/formal/correspondence-frames-build-dvr1jrye/frames.rs:12:1
+   |
+12 | struct Vote { content: VoteContent, authenticated: bool }
+   | ^^^^^^^^^^^
+   = note: `#[warn(private_interfaces)]` on by default
+
+warning: type `Vote` is more private than the item `Votes::Rows::0`
+  --> /var/tmp/d28-correspondence-20261129/tenderlink/formal/correspondence-frames-build-dvr1jrye/frames.rs:27:10
+   |
+27 |     Rows(&'a [Option<Vote>]),
+   |          ^^^^^^^^^^^^^^^^^^ field `Votes::Rows::0` is reachable at visibility `pub(crate)`
+   |
+note: but type `Vote` is only usable at visibility `pub(self)`
+  --> /var/tmp/d28-correspondence-20261129/tenderlink/formal/correspondence-frames-build-dvr1jrye/frames.rs:12:1
+   |
+12 | struct Vote { content: VoteContent, authenticated: bool }
+   | ^^^^^^^^^^^
+
+warning: type `Vote` is more private than the item `Votes::<'a>::iter`
+  --> /var/tmp/d28-correspondence-20261129/tenderlink/formal/correspondence-frames-build-dvr1jrye/frames.rs:45:5
+   |
+45 |     pub fn iter(self) -> impl Iterator<Item = &'a Vote> {
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ method `Votes::<'a>::iter` is reachable at visibility `pub(crate)`
+   |
+note: but type `Vote` is only usable at visibility `pub(self)`
+  --> /var/tmp/d28-correspondence-20261129/tenderlink/formal/correspondence-frames-build-dvr1jrye/frames.rs:12:1
+   |
+12 | struct Vote { content: VoteContent, authenticated: bool }
+   | ^^^^^^^^^^^
+
+warning: 3 warnings emitted
+
+frame_cases=898776 with_rejected_groups=883634 with_jump=33232
+PASS: actual indexing, tuple support, jump-before-merge, protected own row and current-row isolation

@@ -1,0 +1,10 @@
+'D28EvidenceAudit.empty_wellFormed' does not depend on any axioms
+'D28EvidenceAudit.put_wellFormed' depends on axioms: [propext]
+'D28EvidenceAudit.prune_wellFormed' does not depend on any axioms
+'D28EvidenceAudit.row_history_mono' does not depend on any axioms
+'D28EvidenceAudit.row_quorum_is_historical' depends on axioms: [propext]
+'D28EvidenceAudit.packet_quorum_is_historical' does not depend on any axioms
+'D28EvidenceAudit.certificate_history_mono' does not depend on any axioms
+'D28EvidenceAudit.justified_history_mono' does not depend on any axioms
+'D28EvidenceAudit.exact_latch_or_fresh_formA' does not depend on any axioms
+'D28EvidenceAudit.pv_branch_with_provenance' depends on axioms: [propext]

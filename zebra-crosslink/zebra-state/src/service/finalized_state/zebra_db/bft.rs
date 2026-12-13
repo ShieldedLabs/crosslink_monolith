@@ -259,4 +259,10 @@ impl ZebraDb {
             .zs_insert(&FinKey, &FinMarker { height, hash });
         self.db.write(batch)
     }
+
+    /// Counts row operations, not disk bytes, for tests with a single writer.
+    #[cfg(test)]
+    pub(crate) fn test_sequence_number(&self) -> u64 {
+        self.db.test_sequence_number()
+    }
 }

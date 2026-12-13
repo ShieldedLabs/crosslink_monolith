@@ -1,0 +1,49 @@
+2026-11-29T16:14:08Z
+
+MANIFEST results/retention-sha256.txt
+retention.qnt: OK
+retention_tests.qnt: OK
+retention_pool.qnt: OK
+retention_callbacks.qnt: OK
+retention_run.sh: OK
+RETENTION.md: FAILED
+results/retention-body-induction.log: OK
+results/retention-callback-induction.log: OK
+results/retention-cert-induction.log: OK
+results/retention-environment.log: OK
+results/retention-induction-initial.log: OK
+results/retention-induction.log: OK
+results/retention-sampling-initial.log: OK
+results/retention-sampling.log: OK
+results/retention-tests-initial.log: OK
+results/retention-tests.log: OK
+results/retention-tests-typecheck.log: OK
+results/retention-typecheck.log: OK
+../src/d28.rs: OK
+../src/d28/core.rs: OK
+../src/d28/recovery.rs: OK
+../src/d28/durable.rs: OK
+../src/d28/runtime.rs: OK
+../D28-PROOF.md: OK
+sha256sum: WARNING: 1 computed checksum did NOT match
+
+MANIFEST results/retention-unbounded-sha256.txt
+retention_unbounded_pool.lean: OK
+retention_unbounded_callbacks.lean: OK
+RETENTION.md: OK
+results/retention-unbounded-pool.log: OK
+results/retention-unbounded-callbacks.log: OK
+results/retention-unbounded-environment.log: OK
+results/retention-unbounded-toolchain-sha256.txt: OK
+results/retention-sha256.txt: OK
+
+MANIFEST results/weighted-arithmetic-sha256.txt
+weighted_arithmetic.qnt: OK
+WEIGHTED_ARITHMETIC.md: OK
+results/weighted-arithmetic-unbounded.log: OK
+results/weighted-arithmetic-withoutFaultControl.log: OK
+results/weighted-arithmetic-strictAvailabilityControl.log: OK
+results/weighted-arithmetic-unboundedDomainControl.log: OK
+results/weighted-arithmetic-tests.log: OK
+
+MANIFEST_RESULTS passed=2 failed=1

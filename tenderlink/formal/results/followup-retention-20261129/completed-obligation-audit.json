@@ -1,0 +1,38 @@
+[
+  {
+    "label": "direct-full-base",
+    "verified_raw_vcgen": 1,
+    "state1_checks_held": 0,
+    "terminal": "NoError",
+    "client_exit": 0,
+    "client_text": "[ok] No violation found (54912ms).\nYou may increase --max-steps.\nUse --verbosity to produce more (or less) output.",
+    "historical_runner_sha256": "ae540438c621856730ab9ee19539ee554fb4ef21e057ed20de8b0ef662453ad4"
+  },
+  {
+    "label": "direct-small-base",
+    "verified_raw_vcgen": 1,
+    "state1_checks_held": 0,
+    "terminal": "NoError",
+    "client_exit": 0,
+    "client_text": "[ok] No violation found (63495ms).\nYou may increase --max-steps.\nUse --verbosity to produce more (or less) output.",
+    "historical_runner_sha256": "ae540438c621856730ab9ee19539ee554fb4ef21e057ed20de8b0ef662453ad4"
+  },
+  {
+    "label": "direct-full-projection",
+    "verified_raw_vcgen": 1,
+    "state1_checks_held": 0,
+    "terminal": "NoError",
+    "client_exit": 0,
+    "client_text": "[ok] No violation found (597453ms).\nYou may increase --max-steps.\nUse --verbosity to produce more (or less) output.",
+    "historical_runner_sha256": "ae540438c621856730ab9ee19539ee554fb4ef21e057ed20de8b0ef662453ad4"
+  },
+  {
+    "label": "direct-full-callback-part",
+    "verified_raw_vcgen": 1,
+    "state1_checks_held": 19,
+    "terminal": "NoError",
+    "client_exit": 0,
+    "client_text": "[ok] No violation found (261861ms).\nYou may increase --max-steps.\nUse --verbosity to produce more (or less) output.",
+    "historical_runner_sha256": "a24acef48e8afbd9bb973dae19a2fa88dce1fee31f9959b4668171c40fde542f"
+  }
+]

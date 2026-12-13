@@ -1,0 +1,86 @@
+{
+  "utc": "2026-11-29T19:19:53.068980+00:00",
+  "owned_groups_and_batch_pids": [
+    {
+      "group_or_pid": 4078412,
+      "leader_proc_exists": false,
+      "remaining_live_group_members": []
+    },
+    {
+      "group_or_pid": 4082017,
+      "leader_proc_exists": false,
+      "remaining_live_group_members": []
+    },
+    {
+      "group_or_pid": 4082078,
+      "leader_proc_exists": false,
+      "remaining_live_group_members": []
+    },
+    {
+      "group_or_pid": 4095777,
+      "leader_proc_exists": false,
+      "remaining_live_group_members": []
+    },
+    {
+      "group_or_pid": 4095845,
+      "leader_proc_exists": false,
+      "remaining_live_group_members": []
+    },
+    {
+      "group_or_pid": 4097686,
+      "leader_proc_exists": false,
+      "remaining_live_group_members": []
+    },
+    {
+      "group_or_pid": 4097770,
+      "leader_proc_exists": false,
+      "remaining_live_group_members": []
+    },
+    {
+      "group_or_pid": 4099480,
+      "leader_proc_exists": false,
+      "remaining_live_group_members": []
+    },
+    {
+      "group_or_pid": 4099540,
+      "leader_proc_exists": false,
+      "remaining_live_group_members": []
+    },
+    {
+      "group_or_pid": 4115994,
+      "leader_proc_exists": false,
+      "remaining_live_group_members": []
+    },
+    {
+      "group_or_pid": 4115995,
+      "leader_proc_exists": false,
+      "remaining_live_group_members": []
+    },
+    {
+      "group_or_pid": 4116015,
+      "leader_proc_exists": false,
+      "remaining_live_group_members": []
+    },
+    {
+      "group_or_pid": 4116066,
+      "leader_proc_exists": false,
+      "remaining_live_group_members": []
+    },
+    {
+      "group_or_pid": 4122617,
+      "leader_proc_exists": false,
+      "remaining_live_group_members": []
+    },
+    {
+      "group_or_pid": 4122689,
+      "leader_proc_exists": false,
+      "remaining_live_group_members": []
+    }
+  ],
+  "dedicated_port_8942_ss": "State Recv-Q Send-Q Local Address:Port Peer Address:PortProcess\n",
+  "all_recorded_owned_pids_absent": true,
+  "all_owned_groups_empty": true,
+  "no_additional_heavy_launch_planned": true,
+  "peak_sampled_owned_rss_kib_all_runs": 2808096,
+  "historical_first_projection_rss_not_sampled": true
+}

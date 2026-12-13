@@ -1,0 +1,20 @@
+'D28.Durability.initial_invariant' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Durability.invariant_step' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Durability.reachable_invariant' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Durability.reachable_safety' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Durability.execution_safety' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Durability.Witness.pending_not_ready' does not depend on any axioms
+'D28.Durability.Witness.unfenced_loses_origin' does not depend on any axioms
+'D28.Durability.step_history_monotone' does not depend on any axioms
+'D28.Durability.Path.durable_monotone' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Durability.retired_never_current' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Durability.checkpoint_no_recreation' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Durability.Witness.prepared_crash' depends on axioms: [propext]
+'D28.Durability.Witness.lock_before_signature' depends on axioms: [propext]
+'D28.Durability.Witness.resign_same' depends on axioms: [propext, Quot.sound]
+'D28.Durability.Witness.nil_and_relock' depends on axioms: [propext]
+'D28.Durability.Witness.retirement_forgets' depends on axioms: [propext]
+'D28.Durability.Witness.publication' depends on axioms: [propext]
+'D28.Durability.Witness.arbitrary_frontier' depends on axioms: [propext, Quot.sound]
+'D28.Durability.Witness.arbitrary_signature' depends on axioms: [propext, Quot.sound]
+DURABILITY_UNBOUNDED_INTEGRATION_PASS
