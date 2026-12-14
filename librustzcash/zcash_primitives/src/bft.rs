@@ -257,6 +257,9 @@ pub struct TFC {
     /// Exactly σ headers, deepest first: the confirmations built on top of the snapshot
     /// (see [snapshot_block_hash](TFC::snapshot_block_hash)). The snapshot is not among
     /// them; it is `headers[0]`'s parent, named by hash.
+    ///
+    /// A carried header is serialized without its fat pointer, so the field is null on every
+    /// TFC that was read or built with [TFC::new], and is never hashed or signed.
     // @Zooko: PoPoW?
     pub headers: Vec<BcBlockHeader>,
     /// The user-led slashfork rules activated by this block, in canonical schedule
@@ -298,8 +301,9 @@ impl TFC {
         writer.write_u32::<LittleEndian>(0)?;
         writer.write_u32::<LittleEndian>(self.headers.len().try_into().unwrap())?;
         for header in &self.headers {
-            // header_data.zcash_serialize(&mut writer)?;
-            BcBlockHeaderWrap::write_data(header, &mut writer)?;
+            // A carried header leaves out its fat pointer (#540): its hash does too, so the
+            // bytes here are all that the header's proof of work and linkage need.
+            BcBlockHeaderWrap::write_data_without_fat_pointer(header, &mut writer)?;
         }
         // Version 2 tail. Earlier versions end here, so their serialization (and
         // hence hash and signatures) is unchanged.
@@ -349,8 +353,7 @@ impl TFC {
         }
         let mut array = Vec::new();
         for _ in 0..header_count {
-            // array.push(zebra_chain::block::Header::zcash_deserialize(&mut reader)?);
-            array.push(BcBlockHeaderWrap::read_data(&mut reader)?);
+            array.push(BcBlockHeaderWrap::read_data_without_fat_pointer(&mut reader)?);
         }
 
         // Version 2 tail; see zcash_serialize. Earlier versions default to NIL.
@@ -420,6 +423,10 @@ impl TFC {
             return Err(InvalidTFC::IncorrectConfirmationDepth { expected, actual });
         }
         assert!(version >= 2 || (slashforks.is_empty() && do_not_include_until_bc_height == BlockHeight64(0)));
+        let mut headers = headers;
+        for header in &mut headers {
+            header.fat_pointer_to_tfc = FatPointerToTFC::null();
+        }
         Ok(TFC {
             version,
             height,

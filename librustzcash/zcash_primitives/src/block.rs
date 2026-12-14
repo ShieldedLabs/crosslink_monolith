@@ -179,7 +179,16 @@ impl BlockHeader {
         self.hash
     }
 
-    pub fn read_data<R: Read>(mut reader: R) -> io::Result<BlockHeaderData> {
+    pub fn read_data<R: Read>(reader: R) -> io::Result<BlockHeaderData> {
+        Self::read_data_with(reader, true)
+    }
+
+    /// Reads what [`Self::write_data_without_fat_pointer`] wrote; the fat pointer comes back null.
+    pub fn read_data_without_fat_pointer<R: Read>(reader: R) -> io::Result<BlockHeaderData> {
+        Self::read_data_with(reader, false)
+    }
+
+    fn read_data_with<R: Read>(mut reader: R, with_fat_pointer: bool) -> io::Result<BlockHeaderData> {
         let version = reader.read_i32_le()?;
 
         let mut prev_block = BlockHash([0; 32]);
@@ -199,7 +208,11 @@ impl BlockHeader {
 
         let solution = Vector::read(&mut reader, |r| r.read_u8())?;
 
-        let fat_pointer_to_tfc = bft::FatPointerToTFC::zcash_deserialize(&mut reader)?;
+        let fat_pointer_to_tfc = if with_fat_pointer {
+            bft::FatPointerToTFC::zcash_deserialize(&mut reader)?
+        } else {
+            bft::FatPointerToTFC::null()
+        };
 
         Ok(BlockHeaderData {
             version,

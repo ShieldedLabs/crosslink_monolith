@@ -142,7 +142,13 @@ fn kat_tfc_bytes_and_hash() {
         let bytes = serialized(&block);
         assert_eq!(hex::encode(&bytes), expected_bytes);
         assert_eq!(hex::encode(block.blake3_hash().0), expected_hash);
-        assert_eq!(TFC::zcash_deserialize(&bytes[..]).expect("parses"), block);
+        // The carried headers' fat pointers are not in the bytes, so they read back null.
+        let mut without_pointers = block.clone();
+        for header in &mut without_pointers.headers {
+            header.fat_pointer_to_tfc = FatPointerToTFC::null();
+        }
+        assert_eq!(TFC::zcash_deserialize(&bytes[..]).expect("parses"), without_pointers);
+        assert_eq!(serialized(&without_pointers), bytes);
     }
 }
 

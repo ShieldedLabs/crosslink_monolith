@@ -721,10 +721,11 @@ pub struct BftNetwork {
     pub seeds: Vec<tenderlink::stp::STPAddress>,
 }
 
+/// `header` as a TFC carries it: without its fat pointer (#540), which reads back as null.
 pub fn bc_hdr_to_lrz(header: &Header) -> BcBlockHeader {
     let mut bytes = Vec::new();
-    header.zcash_serialize(&mut bytes).unwrap();
-    BcBlockHeaderWrap::read_data(&*bytes).unwrap()
+    header.zcash_serialize_without_fat_pointer(&mut bytes).unwrap();
+    BcBlockHeaderWrap::read_data_without_fat_pointer(&*bytes).unwrap()
 }
 
 /// The context-free proof-of-work checks for a carried bc-header: a well-formed difficulty
