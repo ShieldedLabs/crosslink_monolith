@@ -9,6 +9,7 @@ checkpoint_sync = true
 [crosslink]
 public_address = "127.0.0.1:12302"
 explicit_bft_key_seed = "127.0.0.1:12302"
+seed_file = "@ROOT@/dilated_regtest/out/node1.id/secret.seed"
 disable_shipped_slashforks = true
 
 [mempool]

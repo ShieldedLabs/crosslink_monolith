@@ -2,7 +2,7 @@
 # Time-dilated two-node regtest: funds node 0's wallet, bonds stake to both finalizers before the
 # bootstrap roster height, mines flat out to TARGET, and checks that BFT bootstrapped, decides
 # blocks and keeps the final height near the tip. Needs a built zebrad (phuild.bat zebra-crosslink
-# Release Win64 -p zebrad), curl and jq. See DILATED_REGTEST.md at the repository root.
+# Release Win64 -p zebrad) and curl. See DILATED_REGTEST.md at the repository root.
 #
 #   dilated_regtest/run.sh [TARGET=650]
 #
@@ -30,14 +30,16 @@ trap 'echo "FAILED: timed out after $TIMEOUT s; logs in $OUT"; exit 1' TERM
 rpc() { curl -s -m $(( DEADLINE - $(date +%s) + 1 )) -X POST "http://127.0.0.1:${PORT[$1]}" -H 'content-type: application/json' -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"$2\",\"params\":${3:-[]}}"; }
 # Never empty: an RPC that times out or answers unparseably reports 0, so a `-lt` against it
 # stays a comparison instead of erroring out and ending the loop that made it.
-tip() { t=$(rpc "$1" getblockchaininfo | jq -r '.result.blocks // 0' 2>/dev/null); case "$t" in ''|*[!0-9]*) t=0;; esac; echo "$t"; }
+# The first value of a field in an RPC answer, without its quotes; empty when absent or null.
+field() { grep -o "\"$1\": *\"\{0,1\}[^\",}]*" | head -1 | sed 's/^[^:]*: *"\{0,1\}//; s/^null$//'; }
+tip() { t=$(rpc "$1" getblockchaininfo | field blocks); case "$t" in ''|*[!0-9]*) t=0;; esac; echo "$t"; }
 logs() { cat "$OUT"/node$1.log* "$OUT"/node$1.err* 2>/dev/null | tr -d '\r'; }
 log() { echo "$(date +%T) tip=$(tip 0) $*"; }
 fail() { echo "FAIL: $*"; FAIL=1; }
 sample() {
   for n in 0 1; do
     L=$(logs $n)
-    echo "$(date +%T) node$n tip=$(tip $n) fin=$(rpc $n get_tfl_final_block_height_and_hash | jq -r '.result.height // "-"') decided=$(echo "$L" | grep -c 'event=bft\.certificate_committed ') payouts=$(echo "$L" | grep -c 'PoS payout decision.*payout=true') advanced=$(echo "$L" | grep -c 'cert_advanced=true') errors=$(echo "$L" | grep -c ' level=ERROR ')"
+    echo "$(date +%T) node$n tip=$(tip $n) fin=$(f=$(rpc $n get_tfl_final_block_height_and_hash | field height); echo "${f:--}") decided=$(echo "$L" | grep -c 'event=bft\.certificate_committed ') payouts=$(echo "$L" | grep -c 'PoS payout decision.*payout=true') advanced=$(echo "$L" | grep -c 'cert_advanced=true') errors=$(echo "$L" | grep -c ' level=ERROR ')"
   done
 }
 stop_nodes() {
@@ -50,6 +52,9 @@ trap 'stop_nodes; kill $WATCHDOG 2>/dev/null' EXIT
 start_node() {
   n=$1
   sed "s|@ROOT@|$ROOT_TOML|g; s|@START@|$START|g" "$HERE/node$n.toml.in" > "$OUT/node$n.toml"
+  # A throwaway seed, so the node does not open the wallet's first-run setup and wait on it. It
+  # has a directory to itself because the node keeps its BFT log beside its seed.
+  mkdir -p "$OUT/node$n.id"; [ -f "$OUT/node$n.id/secret.seed" ] || printf '%032d' "$n" > "$OUT/node$n.id/secret.seed"
   if [ $WIN = 1 ]; then
     # The pid goes through a file rather than a `$(...)` capture: the node inherits PowerShell's
     # standard output, so when that is the capture's pipe the node holds it open for the whole
@@ -64,7 +69,7 @@ start_node() {
   echo "node$n pid=${PID[$n]}"
 }
 
-mkdir -p "$OUT"; rm -rf "$OUT/state0" "$OUT/state1"; rm -f "$OUT"/node?.log* "$OUT"/node?.err*
+mkdir -p "$OUT"; rm -rf "$OUT/state0" "$OUT/state1" "$OUT/node0.id" "$OUT/node1.id"; rm -f "$OUT"/node?.log* "$OUT"/node?.err*
 START=$(date +%s)
 for n in 0 1; do start_node $n; done
 
@@ -75,24 +80,29 @@ for n in 0 1; do
 done
 
 #-- fund and stake, mining only as much as each step needs
-until ua=$(rpc 0 wallet_spendable_funds | jq -r '.result.address // empty') && [ -n "$ua" ]; do log "waiting for the wallet"; sleep 3; done
+until ua=$(rpc 0 wallet_spendable_funds | field address) && [ -n "$ua" ]; do log "waiting for the wallet"; sleep 3; done
 [ "$(tip 0)" -lt 4 ] && rpc 0 generate '[4]' >/dev/null
-log "faucet: $(rpc 0 requestfaucetdonation "[{\"address\":\"$ua\"}]" | jq -c '.result // .error')"
+# The faucet pays from coinbase its own wallet has shielded, which it starts some seconds after
+# the coinbase matures. It answers with the amount either way and forgets a request it cannot
+# pay, so ask until the money is here.
+until s=$(rpc 0 wallet_spendable_funds | field spendable_zats) && [ -n "$s" ] && [ "$s" -ge $((2 * BOND + 1000000)) ]; do
+  log "faucet: $(rpc 0 requestfaucetdonation "[{\"address\":\"$ua\"}]" | cut -c1-200)"; rpc 0 generate '[2]' >/dev/null; sleep 2
+done
+rpc 0 generate '[2]' >/dev/null
 settle() { # wait for the wallet's tx to reach the mempool, mine it in, mine until $1 zats are spendable
-  until [ "$(rpc 0 getrawmempool | jq -r '.result|length')" != 0 ]; do sleep 2; done
+  until rpc 0 getrawmempool | grep -q '"result": *\["'; do sleep 2; done
   rpc 0 generate '[2]' >/dev/null
-  until s=$(rpc 0 wallet_spendable_funds | jq -r '.result.spendable_zats // empty') && [ -n "$s" ] && [ "$s" -ge "$1" ]; do rpc 0 generate '[1]' >/dev/null; sleep 2; done
+  until s=$(rpc 0 wallet_spendable_funds | field spendable_zats) && [ -n "$s" ] && [ "$s" -ge "$1" ]; do rpc 0 generate '[1]' >/dev/null; sleep 2; done
 }
-settle $((2 * BOND + 1000000))
 # Staking actions are illegal below the staking height, the first staking day.
 while [ "$(tip 0)" -lt "$STAKING_HEIGHT" ]; do rpc 0 generate "[$(( STAKING_HEIGHT - $(tip 0) ))]" >/dev/null; sleep 1; done
 for n in 0 1; do
-  cmd=$(jq -cn --arg f "${FIN[$n]}" --argjson a "$BOND" '{CreateNewDelegationBond:{amount_zats:$a,target_finalizer:$f}}')
-  log "bond -> node$n: $(rpc 0 wallet_staking_action "[$cmd]" | jq -c 'if .error then .error else "submitted" end')"
+  cmd="{\"CreateNewDelegationBond\":{\"amount_zats\":$BOND,\"target_finalizer\":\"${FIN[$n]}\"}}"
+  log "bond -> node$n: $(r=$(rpc 0 wallet_staking_action "[$cmd]"); if echo "$r" | grep -q '"error": *{'; then echo "$r" | cut -c1-200; else echo submitted; fi)"
   if [ $n = 0 ]; then settle $((BOND + 1000000)); else settle 0; fi
 done
 rpc 0 generate '[1]' >/dev/null
-staked=$(tip 0); log "positions: $(rpc 0 wallet_staking_positions | jq -c '.result.active | map_values(length)')"
+staked=$(tip 0); log "positions: $(rpc 0 wallet_staking_positions | cut -c1-200)"
 [ "$staked" -lt "$ROSTER_HEIGHT" ] || fail "bonds landed at height $staked, at or past the roster height $ROSTER_HEIGHT"
 
 #-- mine to the restart point, restart both nodes against the same state, then mine on to TARGET
@@ -121,9 +131,9 @@ restart_nodes() {
 }
 
 mine_to() {
-  n=0
-  while [ "$(tip 0)" -lt "$1" ]; do
-    rpc 0 generate "[1]" >/dev/null; n=$((n + 1)); [ $((n % 50)) = 0 ] && sample
+  while h=$(tip 0) && [ "$h" -lt "$1" ]; do
+    n=$(( $1 - h )); [ $n -gt 100 ] && n=100
+    rpc 0 generate "[$n]" >/dev/null; sample
   done
 }
 RESTART_HEIGHT=$(( (ACTIVATION_HEIGHT + TARGET) / 2 ))
@@ -167,7 +177,7 @@ for k in 0 1; do
   [ "$bad" = 0 ] || fail "node$k logged $bad unexpected ERROR lines"
   dec=$(echo "$L" | grep -c 'event=bft\.certificate_committed '); need=$(( (TARGET - ACTIVATION_HEIGHT) / 4 ))
   [ "$dec" -ge "$need" ] || fail "node$k decided $dec TFCs, expected at least $need"
-  fin=$(rpc $k get_tfl_final_block_height_and_hash | jq -r '.result.height // 0')
+  fin=$(rpc $k get_tfl_final_block_height_and_hash | field height); fin=${fin:-0}
   [ $((T0 - fin)) -le 40 ] || fail "node$k final height $fin lags tip $T0 by more than 40"
 done
 if [ $FAIL = 0 ]; then echo "PASS: dilated regtest to height $T0 in $(( $(date +%s) - START )) s"; else echo "FAILED after $(( $(date +%s) - START )) s; logs in $OUT"; fi

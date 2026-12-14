@@ -9,6 +9,7 @@ checkpoint_sync = true
 [crosslink]
 public_address = "127.0.0.1:12301"
 explicit_bft_key_seed = "127.0.0.1:12301"
+seed_file = "@ROOT@/dilated_regtest/out/node0.id/secret.seed"
 disable_shipped_slashforks = true
 
 [mempool]
@@ -16,7 +17,7 @@ eviction_memory_time = "1h"
 tx_cost_limit = 80000000
 
 [mining]
-internal_miner = true
+internal_miner = false
 miner_address = "tmRB9AEVsxNAQsqtJPqJUje9KCaAijpS77z"
 
 [network]
