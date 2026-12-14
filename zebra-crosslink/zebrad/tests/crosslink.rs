@@ -717,21 +717,27 @@ fn fat_pointer_binding_scene(tf: &mut TF, network: Network) -> (Arc<Block>, Vec<
 /// From FeaturenetUpgrade2 the block commitment binds the fat pointer, so a block whose pointer
 /// was changed after its commitment was computed is refused. Here the pointer names another
 /// admissible TFC, bft0 in place of bft1, so the copy passes the certificate check and every
-/// other rule and fails only the commitment. Without the binding this is a free re-roll of the
-/// block hash after one Equihash solve. The honest block commits, and the chain neither grows nor
-/// moves for the copy.
+/// other rule and fails only the commitment. The copy has the honest block's hash, which leaves
+/// out the pointer (#417). The honest block then commits, and once the node holds it the chain
+/// neither grows nor moves for the copy.
 #[test]
 fn crosslink_fat_pointer_changed_after_the_commitment_is_refused_from_featurenet_upgrade_2() {
     set_test_name(function_name!());
     let (mut tf, network) = fat_pointer_binding_node(Some(FAT_POINTER_BINDING_UPGRADE));
     let (honest, tampered) = fat_pointer_binding_scene(&mut tf, network);
 
+    for block in &tampered {
+        assert_ne!(block.header.fat_pointer_to_tfc, honest.header.fat_pointer_to_tfc);
+        assert_eq!(block.hash(), honest.hash());
+        tf.push_instr_load_pow(block, SHOULD_FAIL);
+        tf.push_instr_expect_rejection_reason("InvalidChainHistoryBlockTxAuthCommitment", 0);
+        tf.push_instr_expect_pow_chain_length(7 + BONDED_SHIFT, 0);
+    }
     tf.push_instr_load_pow(&honest, 0);
     tf.push_instr_expect_pow_chain_length(8 + BONDED_SHIFT, 0);
     tf.push_instr_expect_pow_tip(&honest.hash(), 0);
     for block in &tampered {
-        tf.push_instr_load_pow(block, SHOULD_FAIL);
-        tf.push_instr_expect_rejection_reason("InvalidChainHistoryBlockTxAuthCommitment", 0);
+        tf.push_instr_load_pow(block, ANY_OUTCOME);
         tf.push_instr_expect_pow_chain_length(8 + BONDED_SHIFT, 0);
         tf.push_instr_expect_pow_tip(&honest.hash(), 0);
     }
@@ -767,9 +773,10 @@ fn crosslink_fat_pointer_changed_after_the_commitment_is_refused_before_transact
     tf.push_instr_load_pow(&honest, 0);
     tf.push_instr_expect_pow_chain_length(8 + BONDED_SHIFT, 0);
     tf.push_instr_expect_pow_tip(&honest.hash(), 0);
+    // The node now holds a block with this hash, so a copy changes nothing.
     for block in &copies {
-        tf.push_instr_load_pow(block, SHOULD_FAIL);
-        tf.push_instr_expect_rejection_reason(EARLY_COMMITMENT_REFUSAL, 0);
+        tf.push_instr_load_pow(block, ANY_OUTCOME);
+        tf.push_instr_expect_pow_chain_length(8 + BONDED_SHIFT, 0);
         tf.push_instr_expect_pow_tip(&honest.hash(), 0);
     }
     tf.push_instr_expect_node_alive(0);
@@ -778,8 +785,8 @@ fn crosslink_fat_pointer_changed_after_the_commitment_is_refused_before_transact
 }
 
 /// The other side of the upgrade boundary: below FeaturenetUpgrade2 the commitment binds no
-/// pointer, so the same changed copy is a valid sibling of the honest block, accepted as it is
-/// today.
+/// pointer, and the block hash leaves it out, so the changed copy is the honest block by hash and
+/// the chain does not grow for it.
 #[test]
 fn crosslink_fat_pointer_changed_after_the_commitment_is_accepted_without_featurenet_upgrade_2() {
     set_test_name(function_name!());
@@ -789,40 +796,27 @@ fn crosslink_fat_pointer_changed_after_the_commitment_is_accepted_without_featur
     tf.push_instr_load_pow(&honest, 0);
     tf.push_instr_expect_pow_chain_length(8 + BONDED_SHIFT, 0);
     for block in &tampered {
-        tf.push_instr_load_pow(block, 0);
+        assert_eq!(block.hash(), honest.hash());
+        tf.push_instr_load_pow(block, ANY_OUTCOME);
         tf.push_instr_expect_pow_chain_length(8 + BONDED_SHIFT, 0);
+        tf.push_instr_expect_pow_tip(&honest.hash(), 0);
     }
     tf.push_instr_expect_node_alive(0);
 
     test_bytes(tf.write_to_bytes());
 }
 
-/// From FeaturenetUpgrade5 a block's hash leaves out its fat pointer (#417), so a copy with a
-/// swapped pointer has the honest block's hash. The copy is still refused, and the honest block
-/// commits when another peer serves it.
+/// A block's hash leaves out its fat pointer (#417), so a copy with a swapped pointer has the
+/// honest block's hash. A peer's copy is still refused, and the honest block commits when another
+/// peer serves it.
 #[test]
-fn crosslink_fat_pointer_changed_after_the_commitment_keeps_the_block_hash_from_featurenet_upgrade_5() {
-    use zebra_chain::parameters::testnet::ConfiguredActivationHeights;
+fn crosslink_fat_pointer_changed_after_the_commitment_keeps_the_block_hash() {
     const EARLY_COMMITMENT_REFUSAL: &str = "commitment: InvalidBlockCommitment(InvalidChainHistoryBlockTxAuthCommitment";
 
     set_test_name(function_name!());
-    let params = HARNESS_PARAMETERS;
-    // One block above FeaturenetUpgrade2, so the BFT blocks carry headers of both versions.
-    let activation = FAT_POINTER_BINDING_UPGRADE + 1;
-    let node_config = node_config_with_activation_heights(ConfiguredActivationHeights {
-        featurenet_upgrade_2: Some(FAT_POINTER_BINDING_UPGRADE),
-        featurenet_upgrade_5: Some(activation),
-        ..Default::default()
-    });
-    let network = test_network(&params, &node_config);
-    assert_eq!(
-        NetworkUpgrade::FeaturenetUpgrade5.activation_height(&network),
-        Some(zebra_chain::block::Height(activation)),
-    );
-    let mut tf = TF::new_with_node_config(&params, &node_config);
+    let (mut tf, network) = fat_pointer_binding_node(Some(FAT_POINTER_BINDING_UPGRADE));
     let (honest, copies) = fat_pointer_binding_scene(&mut tf, network);
 
-    assert_eq!(honest.header.version, 7);
     for copy in &copies {
         assert_ne!(copy.header.fat_pointer_to_tfc, honest.header.fat_pointer_to_tfc);
         assert_eq!(copy.hash(), honest.hash());
@@ -2812,7 +2806,7 @@ impl BlockGen {
 
         Arc::new(Block {
             header: Arc::new(BlockHeader {
-                version: BlockHeader::version_for_height(network, height),
+                version: 6,
                 previous_block_hash,
                 merkle_root,
                 commitment_bytes: HexDebug(commitment_bytes),

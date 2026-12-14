@@ -94,64 +94,12 @@ proptest! {
     }
 
     /// The header bytes before the fat pointer are a standard Zcash header, what a standard
-    /// Equihash miner hashes. From FeaturenetUpgrade2 the proof-of-work hash is their `sha256d`,
-    /// so the pointer moves the block hash but not the proof-of-work hash; below it the
-    /// proof-of-work hash is the block hash. A header without a pointer, such as any version 4
-    /// header, has the two hashes agree.
+    /// Equihash miner hashes, and the block hash is their `sha256d` at every version. A swapped
+    /// pointer therefore keeps the hash, and the wallet's hash agrees with the node's.
     #[test]
-    fn proof_of_work_hash_omits_the_fat_pointer_from_featurenet_upgrade_2(
+    fn block_hash_omits_the_fat_pointer(
         header in any::<Header>(),
-        version in prop_oneof![Just(4u32), 5u32..(i32::MAX as u32)],
-        pointer in any_fat_pointer(),
-        other_pointer in any_fat_pointer(),
-        height in 0u32..20,
-    ) {
-        let _init_guard = zebra_test::init();
-
-        let network = Network::new_regtest(RegtestParameters::from(ConfiguredActivationHeights {
-            nu5: Some(1),
-            featurenet_upgrade_2: Some(10),
-            ..Default::default()
-        }));
-        let mut header = header;
-        header.version = version;
-        header.fat_pointer_to_tfc = pointer;
-        let mut moved = header.clone();
-        moved.fat_pointer_to_tfc = other_pointer;
-
-        let mut prefix = Vec::new();
-        header.zcash_serialize_without_fat_pointer(&mut prefix)?;
-        let bytes = header.zcash_serialize_to_vec()?;
-        prop_assert_eq!(prefix.len(), Solution::INPUT_LENGTH + 32 + Solution::SERIALIZED_SIZE);
-        prop_assert!(bytes.starts_with(&prefix));
-
-        let mut writer = sha256d::Writer::default();
-        writer.write_all(&prefix)?;
-        prop_assert_eq!(header.hash_without_fat_pointer(), Hash(writer.finish()));
-        prop_assert_eq!(header.hash_without_fat_pointer(), moved.hash_without_fat_pointer());
-        if version == 4 {
-            prop_assert_eq!(bytes.len(), prefix.len());
-        }
-        if bytes.len() == prefix.len() || header.hash_omits_fat_pointer() {
-            prop_assert_eq!(header.hash(), header.hash_without_fat_pointer());
-        } else {
-            prop_assert_ne!(header.hash(), header.hash_without_fat_pointer());
-        }
-
-        let expected = if height >= 10 {
-            header.hash_without_fat_pointer()
-        } else {
-            header.hash()
-        };
-        prop_assert_eq!(header.proof_of_work_hash(&network, Height(height)), expected);
-    }
-
-    /// From version 7 the block hash leaves out the fat pointer, so a swapped pointer keeps the
-    /// hash. Below version 7 the swap changes it, and the wallet's hash agrees in both cases.
-    #[test]
-    fn block_hash_omits_the_fat_pointer_from_version_7(
-        header in any::<Header>(),
-        version in prop_oneof![5u32..7, Just(7u32), 8u32..0x1_0000],
+        version in prop_oneof![Just(4u32), 5u32..0x1_0000],
         pointer in any_fat_pointer(),
         other_pointer in any_fat_pointer(),
     ) {
@@ -163,48 +111,21 @@ proptest! {
         let mut swapped = header.clone();
         swapped.fat_pointer_to_tfc = other_pointer;
 
-        prop_assert_eq!(header.hash_omits_fat_pointer(), version >= 7);
-        if version >= 7 {
-            prop_assert_eq!(header.hash(), header.hash_without_fat_pointer());
-            prop_assert_eq!(header.hash(), swapped.hash());
-        } else if header.fat_pointer_to_tfc != swapped.fat_pointer_to_tfc {
-            prop_assert_ne!(header.hash(), swapped.hash());
-        }
-
+        let mut prefix = Vec::new();
+        header.zcash_serialize_without_fat_pointer(&mut prefix)?;
         let bytes = header.zcash_serialize_to_vec()?;
+        prop_assert_eq!(prefix.len(), Solution::INPUT_LENGTH + 32 + Solution::SERIALIZED_SIZE);
+        prop_assert!(bytes.starts_with(&prefix));
+        prop_assert_eq!(bytes.len() == prefix.len(), version == 4);
+
+        let mut writer = sha256d::Writer::default();
+        writer.write_all(&prefix)?;
+        prop_assert_eq!(header.hash(), Hash(writer.finish()));
+        prop_assert_eq!(header.hash(), swapped.hash());
+
         let wallet_header = zcash_primitives::block::BlockHeader::read(&bytes[..])
             .expect("the wallet reads a header the node wrote");
         prop_assert_eq!(wallet_header.hash().0, header.hash().0);
-    }
-
-    /// A version is allowed at a height when its hash omits the fat pointer from
-    /// FeaturenetUpgrade5 and covers it before. Templates use version 7 from the upgrade.
-    #[test]
-    fn header_version_follows_featurenet_upgrade_5(
-        header in any::<Header>(),
-        version in prop_oneof![4u32..7, Just(7u32), 8u32..0x1_0000],
-        height in 0u32..20,
-    ) {
-        let _init_guard = zebra_test::init();
-
-        let network = Network::new_regtest(RegtestParameters::from(ConfiguredActivationHeights {
-            nu5: Some(1),
-            featurenet_upgrade_4: Some(5),
-            featurenet_upgrade_5: Some(10),
-            ..Default::default()
-        }));
-        let mut header = header;
-        header.version = version;
-        let upgraded = height >= 10;
-
-        prop_assert_eq!(
-            header.version_is_valid_for_height(&network, Height(height)),
-            (version >= 7) == upgraded
-        );
-        prop_assert_eq!(
-            Header::version_for_height(&network, Height(height)),
-            if upgraded { 7 } else { 6 }
-        );
     }
 }
 

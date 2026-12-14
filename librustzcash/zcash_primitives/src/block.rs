@@ -113,13 +113,14 @@ impl BlockHash {
 
     pub fn from_header_data(data: &BlockHeaderData) -> Self {
         let mut hash_writer = sha256d_writer::Writer::default();
-        BlockHeader::write_hashed_data(data, &mut hash_writer)
+        // The hash leaves out the fat pointer, which the block commitment binds (#417).
+        BlockHeader::write_data_without_fat_pointer(data, &mut hash_writer)
             .expect("Sha256dWriter is infallible");
         let res = BlockHash(hash_writer.finish());
 
         { // check against prev method @Temporary
             let mut raw = vec![];
-            BlockHeader::write_hashed_data(data, &mut raw).unwrap();
+            BlockHeader::write_data_without_fat_pointer(data, &mut raw).unwrap();
             let check = BlockHash(Sha256::digest(Sha256::digest(&raw)).into());
             debug_assert_eq!(check, res);
         }
@@ -157,22 +158,9 @@ pub struct BlockHeaderData {
     pub fat_pointer_to_tfc: bft::FatPointerToTFC,
 }
 
-/// The first block version whose block hash leaves out the fat pointer (#417).
-pub const BLOCK_VERSION_HASH_OMITS_FAT_POINTER: u32 = 7;
-
 impl BlockHeaderData {
     pub fn freeze(self) -> io::Result<BlockHeader> {
         Ok(BlockHeader::from_data(self))
-    }
-
-    /// Whether the block hash leaves out the fat pointer, as it does from version 7. A version
-    /// with any of its upper 16 bits set is read bit-reversed, as the node reads it.
-    pub fn hash_omits_fat_pointer(&self) -> bool {
-        // The cast keeps the bits: the version is a u32 on the wire.
-        let version = self.version as u32;
-        let logical_version =
-            if version & 0xffff_0000 != 0 { version.reverse_bits() } else { version };
-        logical_version >= BLOCK_VERSION_HASH_OMITS_FAT_POINTER
     }
 }
 
@@ -248,15 +236,6 @@ impl BlockHeader {
         data.fat_pointer_to_tfc.zcash_serialize(writer)?;
 
         Ok(())
-    }
-
-    /// Writes the bytes the block hash covers, which leave out the fat pointer from version 7.
-    fn write_hashed_data<W: Write>(data: &BlockHeaderData, writer: W) -> io::Result<()> {
-        if data.hash_omits_fat_pointer() {
-            Self::write_data_without_fat_pointer(data, writer)
-        } else {
-            Self::write_data(data, writer)
-        }
     }
 
     pub fn read<R: Read>(reader: R) -> io::Result<Self> {

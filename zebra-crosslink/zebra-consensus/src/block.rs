@@ -252,7 +252,6 @@ where
                 check::difficulty_is_valid(&block.header, &network, &height, &hash)?;
                 check::equihash_solution_is_valid(&block.header)?;
             }
-            check::version_is_valid(&block.header, &network, &height, &hash)?;
 
             // Next, check the Merkle root validity, to ensure that
             // the header binds to the transactions in the blocks.

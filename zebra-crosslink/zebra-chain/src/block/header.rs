@@ -165,7 +165,8 @@ impl Header {
         Commitment::from_bytes(*self.commitment_bytes, network, height)
     }
 
-    /// Compute the hash of this header.
+    /// Compute the hash of this header: `sha256d` over the header without its fat pointer, the
+    /// hash a standard Equihash miner computes and the one the difficulty filter compares.
     pub fn hash(&self) -> Hash {
         Hash::from(self)
     }
@@ -176,57 +177,6 @@ impl Header {
             self.version.reverse_bits()
         } else {
             self.version
-        }
-    }
-
-    /// Whether the block hash leaves out the fat pointer, as it does from version 7 (#417).
-    /// One proof of work then has one block hash, whatever pointer is served with it.
-    pub fn hash_omits_fat_pointer(&self) -> bool {
-        self.logical_version() >= HASH_OMITS_FAT_POINTER_BLOCK_VERSION
-    }
-
-    /// The version a block template uses at `height`: 7 from FeaturenetUpgrade5, 6 before it.
-    pub fn version_for_height(network: &Network, height: Height) -> u32 {
-        use zcash_protocol::consensus::{NetworkUpgrade, Parameters};
-        if network.is_nu_active(NetworkUpgrade::FeaturenetUpgrade5, height.0.into()) {
-            HASH_OMITS_FAT_POINTER_BLOCK_VERSION
-        } else {
-            ZCASH_BLOCK_VERSION + 2
-        }
-    }
-
-    /// Whether this header's version is allowed at `height`. From FeaturenetUpgrade5 the hash
-    /// must omit the fat pointer, and before it the hash must cover it.
-    pub fn version_is_valid_for_height(&self, network: &Network, height: Height) -> bool {
-        use zcash_protocol::consensus::{NetworkUpgrade, Parameters};
-        let upgraded = network.is_nu_active(NetworkUpgrade::FeaturenetUpgrade5, height.0.into());
-        self.hash_omits_fat_pointer() == upgraded
-    }
-
-    /// `sha256d` over the header without its fat pointer: the hash a standard Equihash miner
-    /// computes, since its firmware knows nothing past the solution.
-    pub fn hash_without_fat_pointer(&self) -> Hash {
-        let mut writer = sha256d::Writer::default();
-        self.zcash_serialize_without_fat_pointer(&mut writer)
-            .expect("Sha256dWriter is infallible");
-        Hash(writer.finish())
-    }
-
-    /// Whether the difficulty filter at `height` compares [`Self::hash_without_fat_pointer`]
-    /// instead of the block hash. It does from FeaturenetUpgrade2, where the block commitment
-    /// binds the fat pointer (`fat_pointer_digest_at`): the pointer is then inside the Equihash
-    /// input, so leaving it out of the filter's hash frees no grinding.
-    pub fn proof_of_work_omits_fat_pointer(network: &Network, height: Height) -> bool {
-        use zcash_protocol::consensus::{NetworkUpgrade, Parameters};
-        network.is_nu_active(NetworkUpgrade::FeaturenetUpgrade2, height.0.into())
-    }
-
-    /// The hash the difficulty filter compares with this header's threshold at `height`.
-    pub fn proof_of_work_hash(&self, network: &Network, height: Height) -> Hash {
-        if Self::proof_of_work_omits_fat_pointer(network, height) {
-            self.hash_without_fat_pointer()
-        } else {
-            self.hash()
         }
     }
 
@@ -291,10 +241,6 @@ pub const FAT_POINTER_MAX_SERIALIZED_SIZE: usize = (76 - 32) + 2 + 128;
 /// The consensus rules do not force the block version to be this value but just equal or greater than it.
 /// However, it is suggested that submitted block versions to be of this exact value.
 pub const ZCASH_BLOCK_VERSION: u32 = 4;
-
-/// The first block version whose block hash leaves out the fat pointer (#417).
-pub const HASH_OMITS_FAT_POINTER_BLOCK_VERSION: u32 =
-    zcash_primitives::block::BLOCK_VERSION_HASH_OMITS_FAT_POINTER;
 
 impl TrustedPreallocate for CountedHeader {
     /// Cap `CountedHeader` preallocation at the existing protocol-level

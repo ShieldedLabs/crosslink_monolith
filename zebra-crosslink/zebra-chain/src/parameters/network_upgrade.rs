@@ -86,8 +86,7 @@ pub enum NetworkUpgrade {
     FeaturenetUpgrade4,
     /// The Zcash protocol after the fifth Crosslink featurenet upgrade.
     ///
-    /// Requires header version 7 or later so the block ID uses the proof-of-work hash, and
-    /// switches `hashBlockCommitments` to BftFirst. Schedule FeaturenetUpgrade4 at or below it.
+    /// Switches `hashBlockCommitments` to BftFirst. Schedule FeaturenetUpgrade4 at or below it.
     FeaturenetUpgrade5,
     /// The Zcash protocol after the NU7 upgrade.
     #[serde(rename = "NU7")]

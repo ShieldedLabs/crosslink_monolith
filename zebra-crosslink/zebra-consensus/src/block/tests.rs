@@ -896,15 +896,15 @@ mod proof_of_work_hash {
     use crate::block::check;
 
     proptest! {
-        /// The verifier's difficulty filter passes a header with a fat pointer exactly when the
-        /// header's hash without the pointer meets the threshold from FeaturenetUpgrade2, and
-        /// when its block hash does below it. The threshold is Regtest's PoWLimit, which about
-        /// one hash in seventeen meets, so many cases have one hash pass and the other fail.
+        /// The verifier's difficulty filter passes a header exactly when its block hash, which
+        /// leaves out the fat pointer, meets the threshold, whatever pointer it carries. The
+        /// threshold is Regtest's PoWLimit, which about one hash in seventeen meets.
         #[test]
-        fn difficulty_filter_compares_the_hash_without_the_fat_pointer_from_featurenet_upgrade_2(
+        fn difficulty_filter_compares_the_hash_without_the_fat_pointer(
             header in any::<Header>(),
             version in 5u32..0x1_0000,
             pointer in any_fat_pointer(),
+            other_pointer in any_fat_pointer(),
             height in 0u32..20,
         ) {
             let _init_guard = zebra_test::init();
@@ -921,8 +921,11 @@ mod proof_of_work_hash {
             let threshold = network.target_difficulty_limit();
             let height = Height(height);
             let hash = header.hash();
+            let compared = hash;
+            let mut swapped = header.clone();
+            swapped.fat_pointer_to_tfc = other_pointer;
+            prop_assert_eq!(swapped.hash(), hash);
 
-            let compared = if height.0 >= 10 { header.hash_without_fat_pointer() } else { hash };
             let result = check::difficulty_is_valid(&header, &network, &height, &hash);
             prop_assert_eq!(result.is_ok(), compared <= threshold, "{:?}", result);
         }

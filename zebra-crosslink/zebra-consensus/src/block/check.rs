@@ -106,8 +106,7 @@ pub fn difficulty_threshold_is_valid(
 ///   - the target difficulty limit for `network` (PoWLimit), and
 ///   - the difficulty filter,
 ///
-/// based on the fields in `header`. From FeaturenetUpgrade2 the filter compares
-/// `header.hash_without_fat_pointer()` instead of `hash` (`Header::proof_of_work_omits_fat_pointer`).
+/// based on the fields in `header`.
 ///
 /// If the block is invalid, returns an error containing `height` and `hash`.
 pub fn difficulty_is_valid(
@@ -128,36 +127,12 @@ pub fn difficulty_is_valid(
     // https://zips.z.cash/protocol/protocol.pdf#blockheader
     //
     // The difficulty filter is also context-free.
-    let proof_of_work_hash = if Header::proof_of_work_omits_fat_pointer(network, *height) {
-        header.hash_without_fat_pointer()
-    } else {
-        *hash
-    };
-    if proof_of_work_hash > difficulty_threshold {
+    if hash > &difficulty_threshold {
         Err(BlockError::DifficultyFilter(
             *height,
             *hash,
             difficulty_threshold,
             network.clone(),
-        ))?;
-    }
-
-    Ok(())
-}
-
-/// Returns `Ok(())` if the header's version is the kind `height` allows. From FeaturenetUpgrade5
-/// the block hash must omit the fat pointer (version 7 and up), and before it must cover it.
-pub fn version_is_valid(
-    header: &Header,
-    network: &Network,
-    height: &Height,
-    hash: &Hash,
-) -> Result<(), BlockError> {
-    if !header.version_is_valid_for_height(network, *height) {
-        Err(BlockError::VersionNotAllowedAtHeight(
-            *height,
-            *hash,
-            header.version,
         ))?;
     }
 
