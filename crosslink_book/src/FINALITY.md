@@ -112,7 +112,7 @@ selection are in the Specification's
 [section 4](crosslink-design-overview-20260914/04-bft-side.md).
 
 **Current tree.** It enforces Valid Context, Extension, Last Final Snapshot, Tail Confirmation,
-and the Book's non-strict Linearity rather than Strict Linearity (§6.2).
+and Strict Linearity (§6.2).
 
 ### 3.5 Prefix Consistency and client exposure
 
@@ -448,10 +448,9 @@ it departs from.
   below it, the snapshot (the deepest header's parent) known to this state, and each header's
   own proof of work — a well-formed difficulty threshold within PoWLimit, a hash under it, and a
   valid Equihash solution (`header_pow_is_valid`). The blocks behind the headers are not
-  required and never requested. Linearity compares the parent bft-block's snapshot against this
-  block's through an ancestry read. It enforces the Book's non-strict form, not Zebra
-  Crosslink's Strict Linearity (§3.4): a block whose snapshot equals its parent's skips the
-  ancestry read and is accepted. A snapshot either check cannot resolve yet returns
+  required and never requested. Strict Linearity (§3.4) compares the parent bft-block's snapshot
+  against this block's through an ancestry read. A block whose snapshot equals its parent's is
+  rejected without the read, unless its parent is the genesis bft-block. A snapshot either check cannot resolve yet returns
   `Fail` with the reason `NeedsBlock` and the hash it needs, and is asked again later; the sync loop requests such hashes from peers directly
   (`bft::missing_pow_blocks`), since they may lie outside every peer's near-tip window.
 - The proposal path departs from the Book's honest proposal (§3.4) in two ways. When the `+40`

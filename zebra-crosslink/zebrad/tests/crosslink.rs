@@ -1906,7 +1906,7 @@ fn crosslink_reject_pos_block_with_unlinked_headers() {
     test_bytes(tf.write_to_bytes());
 }
 
-/// Linearity (FINALITY.md §3.4): `snapshot(parent(B)) ⪯bc snapshot(B)`. The second block carries
+/// Strict Linearity (FINALITY.md §3.4): `snapshot(parent(B)) ≺bc snapshot(B)`. The second block carries
 /// the window one block lower than the first, so its snapshot is the first snapshot's parent --
 /// below it on the same chain rather than above it.
 #[test]

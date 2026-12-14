@@ -1885,10 +1885,19 @@ impl BftRules {
             }
         }
 
-        // Linearity (FINALITY.md §3.4): `snapshot(parent(B)) ⪯bc snapshot(B)`. With BFT Final
-        // Agreement this is what makes the snapshots of final bft-blocks bc-linear.
+        // Strict Linearity (FINALITY.md §3.4): `snapshot(parent(B)) ≺bc snapshot(B)`. With BFT
+        // Final Agreement this is what makes the snapshots of final bft-blocks bc-linear. The
+        // block on the genesis TFC is exempt from the strictness: its snapshot may be genesis's.
         if let Some(parent_snapshot_hash) = parent_snapshot_hash {
-            if parent_snapshot_hash != new_final_hash {
+            if parent_snapshot_hash == new_final_hash {
+                if bft_height.index() != 1 {
+                    tracing::warn!(
+                        "TFC violates Strict Linearity: it repeats its parent's snapshot {}",
+                        parent_snapshot_hash,
+                    );
+                    return fail;
+                }
+            } else {
                 match read_state.is_ancestor_of(parent_snapshot_hash, new_final_hash) {
                     Some(true) => {}
                     Some(false) => {
@@ -2743,19 +2752,17 @@ impl BftRunner {
             return None;
         };
 
-        // Linearity (FINALITY.md §3.4): a proposal whose snapshot does not extend the parent
-        // bft-block's snapshot is invalid, so there is no point proposing it. Honest proposal
-        // says to repeat the parent's `headers_bc` instead of declining; how often a node should
-        // repeat them is undecided, so this keeps declining until
-        // that is settled. The common cause is a bc reorganization onto a branch that forks
-        // below the parent's snapshot, which resolves on its own once a chain containing that
-        // snapshot is best again.
+        // Strict Linearity (FINALITY.md §3.4): a proposal whose snapshot is not above the parent
+        // bft-block's snapshot on its chain is invalid, so there is no point proposing it. The
+        // common cause is a bc reorganization onto a branch that forks below the parent's
+        // snapshot, which resolves on its own once a chain containing that snapshot is best
+        // again.
         if let Some(parent_snapshot_hash) = parent_snapshot_hash {
-            if parent_snapshot_hash != candidate_hash
-                && read_state.is_ancestor_of(parent_snapshot_hash, candidate_hash) != Some(true)
+            if parent_snapshot_hash == candidate_hash
+                || read_state.is_ancestor_of(parent_snapshot_hash, candidate_hash) != Some(true)
             {
                 tracing::info!(
-                    "not proposing: candidate snapshot {} does not extend the parent bft-block's snapshot {}",
+                    "not proposing: candidate snapshot {} is not above the parent bft-block's snapshot {}",
                     candidate_hash, parent_snapshot_hash,
                 );
                 return None;

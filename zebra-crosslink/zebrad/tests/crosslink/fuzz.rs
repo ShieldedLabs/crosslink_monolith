@@ -1316,8 +1316,8 @@ fn bft_fuzz_step(f: &mut BftFuzz, c: &mut Choices) {
     use zebra_state::new_network::bft::TFC_VERSION_LATEST as LATEST;
 
     let sigma = HARNESS_PARAMETERS.bc_confirmation_depth_sigma as usize;
-    // Linearity lets the snapshot stay where the parent's is, but not go below it.
-    let (lo, hi) = (if f.decided == 0 { 0 } else { f.tip_from }, f.pow.len() - sigma);
+    // Strict Linearity puts the snapshot above the parent's, or at it on the genesis TFC.
+    let (lo, hi) = (if f.decided <= 1 { f.tip_from } else { f.tip_from + 1 }, f.pow.len() - sigma);
     let from = lo + c.below(hi - lo + 1);
     let headers = f.pow[from..from + sigma].to_vec();
     let lowest_version = f.tip_version.max(1);
@@ -1330,7 +1330,8 @@ fn bft_fuzz_step(f: &mut BftFuzz, c: &mut Choices) {
             _ => LATEST + 1 + c.below(1000) as u32,
         };
         let (parent, h) = (&f.tip_ptr, f.decided);
-        let bad = match c.below(5) {
+        let bad = match c.below(6) {
+            5 if h > 1 => bft_fuzz_block(parent, h, &f.pow[f.tip_from..f.tip_from + sigma], version, 0),
             1 if h > 0 => bft_fuzz_block(parent, h, &headers, c.below(f.tip_version as usize) as u32, 0),
             2 => {
                 let claimed = if h > 0 && c.unusual(128) { h - 1 } else { h + 1 + c.below(3) as u32 };
