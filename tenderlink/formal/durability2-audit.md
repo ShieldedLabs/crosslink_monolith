@@ -59,16 +59,15 @@ filesystem/device proof. Formal results are in [DURABILITY.md](DURABILITY.md).
 | Exact bounds/layout/version, canonical padding, metadata checksum and actual body digests checked on cold load | `durable.rs:169–179,1140–1198` |
 | Descriptor lock/intent pairing, round bounds, PC/VC/slot relations, signer/kind/current own vote signatures and proposal intent | `recovery.rs:6–143` |
 | Config hash rebuilt; retained header/body identity/signature checked; referenced certificate kind/signatures/digest checked before materializing intents | `core.rs:918–1028` |
-| Four-row consistent snapshot; exact root/body lengths, identity prefix, version envelope, missing/orphan/mixed legacy rows rejected | `zebra-state/src/new_network/bft.rs:1887–1938` |
-| Fresh/monolithic conversion writes all bodies; later commits root plus changed full body rows in one batch | `zebra-state/src/new_network/bft.rs:1945–1966`; `zebra_db/bft.rs:192–207` |
-| Snapshot pinned reads and trusted maximum lengths before application-owned copies | `disk_db.rs:1160–1174` |
-| Durable acknowledgement requests RocksDB sync | `disk_db.rs:1207–1212` |
-| Every D28 key counts as existing signer state; read failures cannot bootstrap fresh authority | `zebra-state/src/new_network/bft.rs:2013–2020`; `zebra_db/bft.rs:173–183` |
+| Image file read whole; exact size, magic and finalizer key checked; an image absent beside a journal, or of the wrong size or key, is corrupt, not fresh | `new_network/d28_image.rs:279–301` |
+| A journal that fails its checksum or is shorter than it says is torn and ignored; a whole one is applied again on load and before the next replacement; a whole journal for another key or size is corrupt | `new_network/d28_image.rs:77–120,305–312` |
+| Creation writes and syncs a temporary file, renames it to the image and syncs the directory; a replacement writes and syncs the checksummed journal of changed ranges, then writes and syncs those ranges in the image | `new_network/d28_image.rs:202–216,262–271` |
+| Any failed read or write stops signing: the store goes to `Failed` and returns `Storage` | `new_network/d28_image.rs:284–289,322–337` |
+| Either D28 file counts as existing signer state, whatever it holds; a failure to tell counts as state, so it cannot bootstrap fresh authority | `new_network/d28_image.rs:38–41`; `new_network/bft.rs:2463` |
 
-The last three shortened paths are beneath
-`zebra-crosslink/zebra-state/src/service/finalized_state/` (with
-`zebra_db/bft.rs` a child). Core/adapter paths are beneath `tenderlink/src/d28/`;
-`d28.rs` is `tenderlink/src/d28.rs`.
+Paths in the last five rows are beneath
+`zebra-crosslink/zebra-state/src/`. Core/adapter paths are beneath
+`tenderlink/src/d28/`; `d28.rs` is `tenderlink/src/d28.rs`.
 
 ### No stale-image detection claim
 
@@ -78,7 +77,7 @@ matching identity/configuration can satisfy all those checks. Generation numbers
 inside that same image do not detect rollback of the whole image. Identity
 binding prevents accidentally loading another key's image, not restoring an
 older image for the same key. This is a required storage/deployment contract,
-not an observed violation by the synced RocksDB adapter.
+not an observed violation by the synced file adapter.
 
 ### Same-process continuation after an error
 
@@ -211,7 +210,7 @@ a fresh execution result here. No full Rust suite was run for this audit.
 ## Remaining boundary
 
 No source defect was demonstrated by this audit. The proof does not validate
-RocksDB/WAL/filesystem/device semantics, identity-key provisioning, exclusive
+filesystem and device semantics (file sync, rename, in-place writes), identity-key provisioning, exclusive
 writer deployment, snapshots/backups/operator rollback policy, process/compiler
 correctness, or the entirety of runtime host publication. A backend satisfying
 only per-row atomicity, or a restore of an acknowledged stale signer image,

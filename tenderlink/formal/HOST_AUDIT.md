@@ -3,10 +3,8 @@
 ## Result and scope
 
 **The fixed-host premises are not established by the current host in every ordinary
-path.** Static inspection identified (1) a stale read-view/live stake-view mismatch
-across normal depth finalization, and (2) acceptance of an ephemeral state database
-for an otherwise active, persistent finalizer identity. Neither is a reproduced
-fork or equivocation. No production Rust, network, transport implementation, live
+path.** Static inspection identified a stale read-view/live stake-view mismatch
+across normal depth finalization. It is not a reproduced fork or equivocation. No production Rust, network, transport implementation, live
 node, database, or deployment was changed or exercised.
 
 This LOCAL source audit supplements `COMPOSITION.md`, not the fixed-height quorum
@@ -22,8 +20,8 @@ read-only check results are in `results/host-audit-source.sha256` and
 | Rank / classification | Observed fact | Safety qualification |
 |---|---|---|
 | 1 — **Genuine host consistency failure, source-level** | A successful depth-finalizing commit can leave `ReadState` advertising a pruned side-chain snapshot while `stakes_at` reads only the writer's newer state. Missing aggregate becomes the ghost roster. | Ordinary current control flow violates the implied “known snapshot has its corresponding stakes” precondition. Applying a next decision during that interval additionally needs a valid certificate/body for that snapshot. No complete consensus fork was constructed or proved. |
-| 2 — **Concrete configuration hardening failure** | Ephemeral state gets a new signing database while the default/configured finalizer identity survives; startup does not force observation or refuse signing. | If that identity is in the active roster, it is a signer, not merely an observer. Restart can lose its authority history. This is incompatible with the durable-authority theorem, not observed conflicting signatures. Default persistent-state operation is not implicated by this configuration alone. |
-| 3 — **Contract / proof gap** | One BFT task and one RocksDB directory do not provide exclusive authority for the physical key across independent engines, stores, protocols, or deployments. | Raw signers and the legacy engine are not mediated by a common authority service. Correct operation needs key/scope ownership beyond Rust ownership of one `Engine`. |
+| 2 — **Verified placement** | D28's signing image is the file `tenderlink_d28.img`, with its journal `tenderlink_d28.journal`, beside `secret.seed` and `tenderlink.wal`. It is not in the state database, so an ephemeral state, or one deleted and resynced, keeps the key's signing history. | The image and the seed share one directory and the WAL's lock. A key whose seed survives finds its image. A host that copies the seed without the image, or restores an old image, is outside this placement (finding 3). |
+| 3 — **Contract / proof gap** | One BFT task and one WAL lock do not provide exclusive authority for the physical key across independent engines, stores, protocols, or deployments. | Raw signers and the legacy engine are not mediated by a common authority service. Correct operation needs key/scope ownership beyond Rust ownership of one `Engine`. |
 | 4 — **Hardening / remaining proof gap** | `None` and `Some(empty)` are collapsed; there is no automatic stake census in the reviewed format-upgrade path. | The current ordinary write/replay paths otherwise maintain aggregate rows. Historical pre-atomic writes are real, but their old format alone does not establish a supported migration to today's format. |
 
 ## 1. Current ordinary pruning can split the two host views
@@ -118,13 +116,15 @@ weights. Merely adding a runtime config hash comparison does not repair the host
 * There is one `BftRunner` in the ordinary sync loop
   (`new_network.rs:2489`). `spawn_tenderlink` consumes `self.launch.take()`
   (`BFT:3288`); later ticks do not manufacture another launch.
-* `D28BlockStore` is not `Clone`, but owns a cloneable `ZebraDb` handle
-  (`BFT:1868–1881`). Root and changed body regions commit in one synced batch
-  (`service/finalized_state/zebra_db/bft.rs:192–207`). Identity is checked on
-  load (`BFT:1906–1937`), including rejection of orphan bodies/malformed state.
-* A normal primary uses RocksDB's directory-level ownership
-  (`service/finalized_state/disk_db.rs:1072–1080`;
-  `config.rs:269–286` documents the lock). This is not a physical-key lock.
+* The signing image is `D28ImageFile` (`new_network/d28_image.rs`), opened in
+  `spawn_tenderlink` for the key's public bytes and the runtime's size limits. A
+  replacement first writes and syncs a checksummed journal of the changed ranges,
+  then writes those ranges into the image in place and syncs it. Loading finds the
+  whole old image or the whole new one: a torn journal beside the old image is
+  ignored, and a whole journal beside a half-written image is applied again. A
+  journal or image for another key or size is corrupt, not fresh.
+* The node takes the tenderlink WAL's lock when it starts, and the image lives
+  under that lock. This is not a physical-key lock.
 * The core checks intent/lock durability before signing (`tenderlink/src/d28.rs:
   1193–1197,1567–1570`), deactivates on storage/corrupt/exhaustion failures
   (`:984–1012`), and runtime propagates those failures rather than retrying a
@@ -145,42 +145,28 @@ weights. Merely adding a runtime config hash comparison does not repair the host
   chooses that policy before replay (`core.rs:903–918`); changing Guided versus
   Reference does not reset the authority image.
 
-### Ephemeral state is not fenced from active signing
+### Ephemeral state and resync keep the signing image
 
-`config.rs:106–118,303–305` explicitly permits ephemeral state and selects a new
-temporary DB. It deliberately does not restore nonfinalized backups
-(`:316–320`). Shutdown removes the ephemeral database
+`config.rs:106–118,303–305` permits ephemeral state and selects a new temporary
+database. Shutdown removes that database
 (`service/finalized_state/disk_db.rs:1726–1747`).
+`zebra-crosslink/zebrad/src/commands/start.rs:327–349` reads or creates
+`secret.seed` under the configured cache directory, with no ephemeral branch. The
+tenderlink WAL and D28's image sit beside the seed
+(`d28_image::image_path_for_wal`). Nothing the state holds is part of the signing
+history, so an ephemeral state restores and starts like a persistent one, and the
+same seed on a new state finds its image.
 
-In contrast, `zebra-crosslink/zebrad/src/commands/start.rs:327–349` reads or creates
-`secret.seed` under **configured cache_dir**, with no ephemeral branch. The same
-file or explicit seed produces the same finalizer key (`:682–699`), which is
-always put in `BftLaunch`. The spawn guards (`BFT:3264–3330`) require nonempty
-roster, non-dropped BFT, catch-up completion, shared transport, a DB, and no active
-legacy WAL; none checks whether the DB survives the next startup.
+Either D28 file counts as signing history, whatever it holds
+(`d28_image::exists`): a damaged image is not a fresh key. D28 starts only above
+the old WAL's highest record and above `IMPORT_SIGNING_FLOOR`. Below those heights
+it is held back, not refused, and `tick` starts it once the decided chain passes
+them. If the WAL cannot be read, D28 does not start.
 
-This is not limited to test observers. `runtime.rs:420–427` builds the actual
-active-prefix roster. `Engine::attach` (`d28.rs:915–920`) and higher INIT
-(`:1068–1074`) select the local signing seat by this derived public key. If the
-key has positive stake and lies in that active prefix, it signs normally;
-`usize::MAX` observation applies only when the key is absent. The normal
-bootstrap/start-from-tip routes reach this same spawn (`BFT:3149,3257`).
-
-Thus a real active identity can have a fresh authority store on its next ordinary
-start while retaining the same key and namespace. Catch-up does not reconstruct
-uncommitted signing choices from peer decisions. This does not prove that every
-such restart repeats a height or equivocates, but it defeats the universal
-nonrollback premise. **Fail closed for ephemeral active signers**, or provide a
-separate persistent, identity/scope-bound authority store. A disposable observer
-can remain a supported configuration. Default `ephemeral=false` is unchanged.
-
-A related **operator-recovery guidance** problem is the built-in BFT-drop message
-(`BFT:475–480`): it recommends deleting `db.path()` and resyncing. The D28 authority
-rows live inside that DB, whereas `secret.seed` is outside it. Following that
-instruction can therefore discard authority while preserving the key. This is
-not an automatic prefix rewind and was not performed here. Recovery guidance
-must preserve a separate signer store or permanently retire the identity; a
-chain resync alone is not recovery of uncommitted signing choices.
+The built-in BFT-drop message (`BFT:475–480`) tells the operator to delete the
+state directory and resync. That removes no signing history, because the image is
+outside the state directory. If D28 stops, the log says to keep the image with the
+seed.
 
 ### Key ownership beyond one instance and legacy compatibility
 

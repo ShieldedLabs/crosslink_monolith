@@ -147,10 +147,10 @@ separates committed semantic authorization, actual signatures and publication.
 Unkeyed checksums and a generation counter stored inside the same image cannot
 detect restoring an older, otherwise valid whole image. Filesystem/device sync
 semantics, malicious storage modification, backups and operator restore policy are
-not proved by the models. Ephemeral active signing and recovery that discards the
-signing store while retaining its key violate this requirement. The host now
-suppresses BFT launch with ephemeral storage and warns against destructive signer
-recovery. It does not detect every rollback or loss of an entire persistent store.
+not proved by the models. Recovery that discards the signing image while retaining
+its key violates this requirement. The host keeps D28's image in a file beside the
+seed, outside the state, so ephemeral state and a state resync do not discard it.
+It does not detect every rollback or loss of the image file.
 
 **Operational axiom for a correct signer:** throughout the lifetime of an accepted
 signing scope, its physical key is used only through the latest acknowledged
@@ -171,7 +171,7 @@ storage loss cannot occur or that operator instructions mechanically prevent it.
 
 All uses of a key in an overlapping vote scope must share the same nonrollbackable
 authority or be provably disjoint. Rust ownership of one `Engine`, a non-Clone store,
-and RocksDB's directory lock do not fence a second independent database, raw signer,
+and the WAL's lock do not fence a second independent image, raw signer,
 legacy engine, or deployment using the same physical key. Ordinary startup was not
 found to launch duplicate engines, but global key/scope exclusivity remains an
 operational requirement. The chain namespace alone is not network/genesis isolation.

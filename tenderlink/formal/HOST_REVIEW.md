@@ -2,10 +2,9 @@
 
 ## Verdict and scope
 
-**Neither finding was falsified by the reviewed source guards.** The stale-view
-mechanism is supported, and ephemeral active signing is accepted. These are host
-precondition failures / hardening findings, **not a reproduced consensus fork or
-conflicting signature**. In particular, obtaining an admissible certified next
+**The stale-view finding was not falsified by the reviewed source guards.** The
+mechanism is supported. It is a host precondition failure, **not a reproduced
+consensus fork or conflicting signature**. In particular, obtaining an admissible certified next
 decision in the stale interval remains an explicit condition, not an observed
 execution. The fixed-configuration D28 theorem is not refuted.
 
@@ -89,7 +88,7 @@ chain (`BFT:2305–2308`), so this review does not claim it necessarily originat
 proposal for the discarded side chain. The finding establishes an availability /
 aggregate contract gap and its conditional consequence, not inevitable divergence.
 
-## 2. Ephemeral state with a persistent active identity
+## 2. Ephemeral state with a persistent active identity keeps its signing image
 
 **Verified acceptance path.** `ZS/config.rs:248–253,303–305` generates a new
 temporary database path in ephemeral mode, and `:316–320` disables nonfinalized
@@ -104,40 +103,31 @@ ephemeral branch. `START:682–704` deterministically derives the default finali
 key, or uses the explicit configured seed, and passes it to `BftLaunch`.
 The cache-directory chain suffix is applied independently of ephemeral mode
 (`zebra-crosslink/zebrad/src/config.rs:245–255`). Thus a stable cache directory /
-explicit seed can preserve the identity while authority storage is replaced.
+explicit seed preserves the identity while the state is replaced.
 
-`BFT:1988–2027` detects signer state in the selected DB and sets catch-up policy;
-it does not reject ephemeral signing. `:3264–3322` checks roster, dropped status,
-catch-up, transport, DB existence, and legacy WAL, but not DB persistence.
-`D28BlockStore` returns uninitialized when all four signer rows are absent
-(`:1905–1909`). Runtime's saved-height/configuration fences apply when a descriptor
-exists; otherwise it boots a fresh engine (`runtime.rs:1760–1791`). Catch-up is
-not recovery of unpublished local signing choices.
+D28's signing image is not in that database. It is the file `tenderlink_d28.img`
+with its journal `tenderlink_d28.journal`, beside the seed and `tenderlink.wal`
+under the WAL's lock (`ZS/new_network/d28_image.rs`). The same seed on a fresh or
+ephemeral state finds the image, so a preserved active key keeps its signing
+history. `d28_image::exists` counts either file as signing history, whatever it
+holds (`BFT:2463`).
 
-There is no forced observer seat for this setting. The active roster prefix
-becomes the D28 Config (`runtime.rs:413–428`); the engine selects its signing seat
-by matching the public key (`tenderlink/src/d28.rs:915–920,1068–1074`). Only an
-absent key gets the `usize::MAX` observer behavior (`:1173–1177`). **Conditional
-implication:** if the preserved key is an active roster member, disposable ledger
-storage also disposes of that signer's authority history, without retiring its
-identity/scope. This configuration fails the durable, nonrollback-authority
-premise. It is not a claim that every restart repeats a height or equivocates.
-The default `ephemeral=false` is not itself implicated (`ZS/config.rs:355`).
+D28 starts only above the old WAL's highest record and above
+`IMPORT_SIGNING_FLOOR`; below them it is held back, not refused, and `tick`
+starts it once the decided chain passes them (`BFT:3515–3540`). The default and
+the ephemeral setting are alike in this (`ZS/config.rs:355`).
 
-**Recovery guidance is independently problematic.** `stop_bft` tells the operator
-to delete `db.path()` and resync (`BFT:475–480`). D28 rows live in that database's
-WAL column family (`ZS/service/finalized_state/zebra_db/bft.rs:173–207`), whereas
-the key seed is in the parent configured cache directory. Following this guidance
-can erase authority while retaining identity. It is operator advice, not an
-automatic rewind; no deletion/resync was performed in this review.
+**Recovery guidance.** `stop_bft` tells the operator to delete `db.path()` and
+resync (`BFT:475–480`). The image is outside that directory, so this keeps the
+signing history while the key seed stays. It is operator advice, not an automatic
+rewind; no deletion/resync was performed in this review.
 
 ## 3. Physical-key and signing-scope exclusivity
 
 The narrow guarantee is one ordinary host BFT task / one backend, not globally
 exclusive authority over a physical signing key. `spawn_tenderlink` consumes
-`self.launch.take()` (`BFT:3288`); the RocksDB primary opens its own directory
-(`ZS/service/finalized_state/disk_db.rs:1078–1080`). Those do not lock a key across
-different stores. `AtomicBlockStore` specifies one writer **per store**
+`self.launch.take()` (`BFT:3288`); the node's WAL lock covers the image beside it.
+That does not lock a key across different seed directories. `AtomicBlockStore` specifies one writer **per store**
 (`tenderlink/src/d28/atomic.rs:25–49`). Runtime clones the signing key
 (`runtime.rs:1778,1784`), and public `Vote::try_sign` signs without an authority
 store (`tenderlink/src/d28.rs:276–306`). These are API/deployment boundaries, not
@@ -160,10 +150,8 @@ No such deployment or cross-protocol replay was exercised.
   snapshot availability, height, ancestry and aggregate from one coherent source.
   Preserve `None` through stake lookup and park/refuse on it; reserve ghost
   carry-forward for positively established `Some(empty)`.
-* Refuse active signing with ephemeral authority storage, or separate signer
-  authority into persistent identity/scope-bound storage. A truly non-signing
-  observer may remain disposable. Never recommend deleting the only signer store
-  while retaining the active identity; preserve/migrate authority or retire it.
+* Keep the signing image beside the seed, outside the state, and never recommend
+  deleting it while the key is retained.
 * Require exclusive physical-key/signing-domain ownership across stores, engines
   and deployments; use distinct keys/domains where authority is independent.
 

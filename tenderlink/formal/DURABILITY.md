@@ -4,7 +4,7 @@
 discipline D28 uses so that one honest signer can crash at any point without
 equivocating or losing a lock. It is an abstraction *above* storage and STP. It
 says nothing about transport, quorums, gossip, Tendermint agreement, or the
-bytes/codec/RocksDB behaviour of `AtomicBlockStore`.
+bytes/codec/file behaviour of `AtomicBlockStore`.
 
 ## What is modelled
 
@@ -264,7 +264,7 @@ and does not prove Rust/storage/cryptographic or whole-agreement refinement.
 
 ## Limits (read before citing)
 
-* Not a refinement proof of `AtomicBlockStore`, `DurableStore`, RocksDB,
+* Not a refinement proof of `AtomicBlockStore`, `DurableStore`, the image file,
   filesystems or devices: atomic whole-image replacement is an **assumption**.
 * No transport, STP, gossip, quorum, or agreement claims.
 * Hand-written correspondence to the Rust code; not extracted or checked

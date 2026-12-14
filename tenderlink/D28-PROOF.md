@@ -1365,25 +1365,22 @@ atomic replacement, not on open or drop. Failed conversion can leave either a
 complete v1 or complete v2 image. PoW/ledger formats, chain-facing BFT encodings,
 signatures and consensus rules are unchanged.
 
-Zebra stores the metadata and three bodies under four fixed D28-only keys, outside
-the legacy four-byte height-key range. The existing monolith key becomes the
-metadata root with a new `D28KEY02` envelope and the same 40-byte signer-identity
-prefix. A consistent RocksDB snapshot reads the four rows, checking pinned
-value lengths against trusted limits before making application-owned copies.
-This does not bound RocksDB's internal cache/decompression allocations. Missing,
-mixed, orphaned, wrong-size or wrong-identity state is an error, not fresh storage.
-Presence detection includes every D28 key without copying its value, and read
-errors cannot authorize bootstrap. Existing `D28KEY01` monoliths load without a write, provided no split
-body rows coexist. The first required split commit writes metadata and **all
-three bodies**, even when a legacy v2 image has clean body caches. Later commits
-write metadata plus only changed full body rows, in one synced `WriteBatch`.
+Zebra stores the whole image in the file `tenderlink_d28.img`, beside the seed
+and `tenderlink.wal` under the WAL's lock, not in the state database. A header
+names the finalizer key and the image's size. A replacement writes and syncs a
+checksummed journal `tenderlink_d28.journal` of the changed ranges, then writes
+those ranges into the image in place and syncs it. A torn journal beside the old
+image is ignored; a whole journal beside a half-written image is applied again on
+load. Loading therefore finds the whole old image or the whole new one, and a
+replacement writes only the metadata and the changed body regions. Missing,
+mixed, wrong-size or wrong-key state is an error, not fresh storage. Either file
+counts as signing history, whatever it holds, and a failure to read it cannot
+authorize bootstrap.
 
-The new root envelope makes older executables fail closed rather than recover a
-stale monolith or mistake its absence for permission to start fresh. This is not
-downgrade compatibility. Split storage changes private backend representation,
-not the logical v2 image. It adds no body history or independently committed
-intermediate signing state. Reduced submitted row bytes are not a claim about
-RocksDB's physical WAL, SST, compaction or device write amplification.
+Split storage changes the private backend representation, not the logical v2
+image. It adds no body history or independently committed intermediate signing
+state. Reduced written bytes are not a claim about the filesystem's or device's
+physical write amplification.
 
 `DurableStore::open` retains eager per-mutation durability and its reference crash
 cuts. Explicit `open_buffered`, used by the runtime, stages logical writes in the
@@ -1405,10 +1402,10 @@ halts the engine before further output. Pending logical/publication dirt clears
 only after successful replacement. Encoder-cache updates made while preparing
 an unsuccessful commit cannot be reused: recovery discards the working copy and
 reloads the backend, checking limits, identity, checksum and semantic publication
-invariants before signing. Drop does not flush. D28's synced batches remain
-separate from decided-chain rows. `MemoryStore` and the benchmark's RAM-backed
+invariants before signing. Drop does not flush. D28's image is separate from
+decided-chain rows. `MemoryStore` and the benchmark's RAM-backed
 region copies do not implement physical durability; power-loss guarantees depend
-on RocksDB and the filesystem/device.
+on the filesystem/device.
 
 Core roles are bounded independently of the number of elapsed rounds. The runtime
 separates bounded application frame permits, per-tick receive work, queued host
