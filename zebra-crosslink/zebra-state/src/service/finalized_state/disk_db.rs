@@ -115,6 +115,22 @@ pub struct DiskDb {
     /// (see [`DiskDb::full_sync`]). Only for a persistent database on macOS, where RocksDB's sync
     /// stops at that cache, and only where the volume supports the flush.
     full_sync_dir: Option<Arc<std::fs::File>>,
+
+    /// Removes an ephemeral database's directory once the database is closed. Windows refuses to
+    /// delete a file that is still open, so the removal in [`DiskDb::delete_ephemeral`], which
+    /// runs before the close, leaves the directory behind there. Fields drop in declaration
+    /// order, so every clone lets go of `db` before this, and the last one to go removes the
+    /// directory after the last one closed the database. It has to stay below `db`.
+    ephemeral_dir: Option<Arc<RemoveDirOnDrop>>,
+}
+
+#[derive(Debug)]
+struct RemoveDirOnDrop(std::path::PathBuf);
+
+impl Drop for RemoveDirOnDrop {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
 }
 
 /// Wrapper struct to ensure low-level database writes go through the correct API.
@@ -1084,6 +1100,7 @@ impl DiskDb {
                 // An ephemeral database is deleted when this process ends, so a power loss takes
                 // nothing it could keep; a secondary never writes.
                 let full_sync_dir = if mode == DbMode::Persistent { DiskDb::open_full_sync_dir(&path) } else { None };
+                let ephemeral_dir = mode.deletes_files_on_drop().then(|| Arc::new(RemoveDirOnDrop(path.clone())));
                 let db = DiskDb {
                     db_kind: db_kind.to_string(),
                     format_version_in_code: format_version_in_code.clone(),
@@ -1092,6 +1109,7 @@ impl DiskDb {
                     db: Arc::new(db),
                     finished_format_upgrades: Arc::new(AtomicBool::new(false)),
                     full_sync_dir,
+                    ephemeral_dir,
                 };
 
                 db.assert_default_cf_is_empty();
