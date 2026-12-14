@@ -36,6 +36,7 @@ pub mod block;
 pub mod chain;
 pub mod delegation;
 pub mod fin;
+pub mod flyclient;
 pub mod metrics;
 pub mod shielded;
 pub mod slashing;

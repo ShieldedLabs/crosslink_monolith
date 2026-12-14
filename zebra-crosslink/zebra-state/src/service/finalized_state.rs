@@ -128,6 +128,8 @@ pub const STATE_COLUMN_FAMILIES_IN_CODE: &[&str] = &[
     "tenderlink_wal_by_height",
     // The certificates of conflicting BFT quorums this node has seen, kept as evidence.
     "bft_conflicting_certificates",
+    // Every perfect subtree of the ZIP 221 history trees, for FlyClient proofs.
+    "flyclient_node_by_end_height",
     // Legacy slash-index column families, empty and unused since Retarget actions
     // began carrying their `from` finalizer (burn sets are computed lazily at
     // activation now); still registered so existing databases open.

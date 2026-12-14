@@ -33,6 +33,7 @@ pub mod tx_relay;
 mod tx_relay_bridge;
 mod tx_relay_state;
 pub mod fin;
+pub mod flyclient;
 pub mod tenderlink_wal;
 mod serialized_blocks;
 use checkpoint::Checkpoint;
@@ -76,7 +77,9 @@ const PROTOCOL_VERSION: u16 = 1;
 /// Speaks Crosslink's extensions to the base protocol (types 0x40..=0x7F).
 const CAPABILITY_CROSSLINK: u64 = 1 << 0;
 const CAPABILITY_BFT_VALID_ROUND: u64 = 1 << 1;
-const OUR_CAPABILITIES: u64 = CAPABILITY_CROSSLINK | CAPABILITY_BFT_VALID_ROUND;
+/// Answers FLY_TIP_REQ and FLY_PROOF_REQ.
+const CAPABILITY_FLYCLIENT: u64 = 1 << 2;
+const OUR_CAPABILITIES: u64 = CAPABILITY_CROSSLINK | CAPABILITY_BFT_VALID_ROUND | CAPABILITY_FLYCLIENT;
 
 fn hello_packet() -> Vec<u8> {
     let mut out = vec![PACKET_TYPE_HELLO];
@@ -97,8 +100,12 @@ const PACKET_TYPE_CROSSLINK_FIRST:   u8 = 0x40;
 const PACKET_TYPE_BFT_STATUS:        u8 = 0x40;
 const PACKET_TYPE_BFT_REQ:           u8 = 0x41;
 const PACKET_TYPE_BFT_DECISIONS:     u8 = 0x42;
+const PACKET_TYPE_FLY_TIP_REQ:       u8 = 0x43;
+const PACKET_TYPE_FLY_TIP:           u8 = 0x44;
+const PACKET_TYPE_FLY_PROOF_REQ:     u8 = 0x45;
+const PACKET_TYPE_FLY_PROOF:         u8 = 0x46;
 const_assert!(PACKET_TYPE_BFT_DECISIONS >= PACKET_TYPE_CROSSLINK_FIRST);
-const_assert!(PACKET_TYPE_BFT_DECISIONS & tenderlink::transport::MESSAGE_FAMILY_MASK == tenderlink::transport::MESSAGE_FAMILY_BASE);
+const_assert!(PACKET_TYPE_FLY_PROOF & tenderlink::transport::MESSAGE_FAMILY_MASK == tenderlink::transport::MESSAGE_FAMILY_BASE);
 
 // Indexed by the whole type byte, so every byte has an entry.
 #[allow(dead_code)] // looked up by the commented packet-type log in the recv loop
@@ -118,6 +125,10 @@ const PACKET_TYPE_NAMES: [&str; 256] = {
     names[PACKET_TYPE_BFT_STATUS        as usize] = "BFT_STATUS";
     names[PACKET_TYPE_BFT_REQ           as usize] = "BFT_REQ";
     names[PACKET_TYPE_BFT_DECISIONS     as usize] = "BFT_DECISIONS";
+    names[PACKET_TYPE_FLY_TIP_REQ       as usize] = "FLY_TIP_REQ";
+    names[PACKET_TYPE_FLY_TIP           as usize] = "FLY_TIP";
+    names[PACKET_TYPE_FLY_PROOF_REQ     as usize] = "FLY_PROOF_REQ";
+    names[PACKET_TYPE_FLY_PROOF         as usize] = "FLY_PROOF";
     names
 };
 #[allow(dead_code)] // looked up by the commented packet-type log in the recv loop
@@ -2419,6 +2430,7 @@ pub fn sync(
     // Whole-block responses travel on the transport's bulk channel, so this node's status and
     // requests to the same peer are not queued behind them.
     let mut bulk_packets_to_send: Vec<(ConnectionKey, Vec<u8>)> = Vec::new();
+    let mut fly_peers: HashMap<ConnectionKey, flyclient::PeerState> = HashMap::new();
     let mut synthetic_peers: Vec<SyntheticPeerLink> = Vec::new();
     // Sessions (key, handshake hash) that have had our HELLO.
     let mut hello_sent: HashSet<(ConnectionKey, [u8; 64])> = HashSet::new();
@@ -3060,6 +3072,7 @@ pub fn sync(
 
         // Discard statuses of disconnected peers
         peers.retain(|connection_key, _| current_connections.iter().any(|(addr, _)| addr.connection_key() == *connection_key));
+        fly_peers.retain(|connection_key, _| peers.contains_key(connection_key));
 
         let dl_init_floor_passed = std::time::Instant::now() >= last_dl_init + std::time::Duration::from_millis(DL_INIT_WOKEN_MIN_MS);
         if clock() >= next_dl_init || (dl_init_wanted && dl_init_floor_passed) { 'init_dls: {
@@ -3124,6 +3137,25 @@ pub fn sync(
             }
             let prev_active_block_dls = active_block_dls;
             let missing_bft_pow_blocks = bft::missing_pow_blocks(&read_state);
+
+            // FlyClient: ask each peer that is far ahead to prove its chain's work, and start no
+            // download from a peer the proofs rule out (`flyclient::download_sources`).
+            let fly_excluded: HashSet<ConnectionKey> = {
+                let our_finalized_height = near_tip_chains.finalized_height;
+                let views: Vec<(ConnectionKey, flyclient::PeerView)> = peers.iter().map(|(key, peer)| (*key, flyclient::PeerView {
+                    offers_proofs: peer.capabilities & CAPABILITY_FLYCLIENT != 0,
+                    tip_height: peer.their_tree.tip_height,
+                    finalized_height: peer.their_tree.finalized_height,
+                })).collect();
+                for (key, view) in &views {
+                    if fly_peers.entry(*key).or_default().ask(view, our_finalized_height, std::time::Instant::now()) {
+                        packets_to_send.push((*key, vec![PACKET_TYPE_FLY_TIP_REQ]));
+                    }
+                }
+                let states: Vec<(Option<&flyclient::PeerState>, flyclient::PeerView)> = views.iter().map(|(key, view)| (fly_peers.get(key), *view)).collect();
+                let sources = flyclient::download_sources(our_finalized_height, &states);
+                views.iter().zip(sources).filter(|(_, is_source)| !is_source).map(|((key, _), _)| *key).collect()
+            };
 
             // TODO: weight peers by observed quality
             const MAX_PEERS_TO_INIT_DLS_FROM: usize = 16;
@@ -3426,7 +3458,9 @@ pub fn sync(
                     // }
                 };
 
-                queue_blocks_to_request();
+                if !fly_excluded.contains(&connection_key) {
+                    queue_blocks_to_request();
+                }
 
                 // active_block_dls only advances inside queue_blocks_to_request, so a bump
                 // means this peer started at least one download.
@@ -4267,6 +4301,50 @@ pub fn sync(
                 if tx_bridge.is_some() {
                     tx_outs.extend(tx_state.on_mempool_req(connection_key, clock()));
                 }
+            } else if packet_type == PACKET_TYPE_FLY_TIP_REQ {
+                if !msg.is_empty() {
+                    kill!("Malformed FLY_TIP_REQ");
+                    continue 'process_packets;
+                }
+                packets_to_send.push((connection_key, flyclient::serve_tip(&block_writer.finalized_state.db, PACKET_TYPE_FLY_TIP)));
+
+            } else if packet_type == PACKET_TYPE_FLY_PROOF_REQ {
+                if fly_peers.entry(connection_key).or_default().serve(std::time::Instant::now()) {
+                    let Some(packet) = some_or_kill!(flyclient::serve_proof(&block_writer.finalized_state.db, PACKET_TYPE_FLY_PROOF, msg), "Malformed FLY_PROOF_REQ") else {
+                        continue 'process_packets;
+                    };
+                    bulk_packets_to_send.push((connection_key, packet));
+                }
+
+            } else if packet_type == PACKET_TYPE_FLY_TIP {
+                let uniform = || rand::Rng::gen::<f64>(&mut rand::thread_rng());
+                match fly_peers.entry(connection_key).or_default().on_tip(&read_state.network(), PACKET_TYPE_FLY_PROOF_REQ, msg, uniform) {
+                    Ok(Some(packet)) => packets_to_send.push((connection_key, packet)),
+                    Ok(None) => {}
+                    Err(reason) => {
+                        kill!("{reason}");
+                        continue 'process_packets;
+                    }
+                }
+
+            } else if packet_type == PACKET_TYPE_FLY_PROOF {
+                // @Speed: Verified here on the sync loop: one Equihash check per sample.
+                match fly_peers.entry(connection_key).or_default().on_proof(&read_state.network(), msg) {
+                    Ok(Some((proven, shown))) => {
+                        tracing::info!(name: "flyclient.proven", peer = ?connection_address, tip_height = proven.tip_height, work = proven.work);
+                        if let Some(fork_height) = flyclient::heavier_fork_below_finality(&block_writer.finalized_state.db, &proven, &shown) {
+                            tracing::error!(name: "flyclient.heavier_fork", peer = ?connection_address, fork_height, tip_height = proven.tip_height, work = proven.work,
+                                "a peer proved a chain with more work than ours that leaves ours below our finalized tip; this node cannot follow it");
+                        }
+                        dl_init_wanted = true;
+                    }
+                    Ok(None) => {}
+                    Err(reason) => {
+                        kill!("FLY_PROOF refused: {reason}");
+                        continue 'process_packets;
+                    }
+                }
+
             } else if packet_type == PACKET_TYPE_BFT_STATUS {
                 let Some(their_bft_len) = some_or_kill!(bft_sync::read_bft_status(msg), "Malformed BFT_STATUS") else {
                     continue 'process_packets;
