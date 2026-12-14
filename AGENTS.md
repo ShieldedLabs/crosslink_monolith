@@ -78,6 +78,11 @@ A commit that changes the protocol, on `main` or `dev`, fixes the ZIP text it
 makes false, in the same commit, as part of the work, without asking anyone
 whether to. Most changes need a few lines or none.
 
+The same holds for the book's design prose, and for both the test is whether
+an existing sentence became false. A change that contradicts no sentence
+needs no edit: add no sentence, clause or aside to record it. If the only
+edit you can think of is an addition, make none.
+
 - Leave `TODO` lines alone: each waits for a full write-up by the part's
   designer. For a protocol part that no section covers, add only a heading and
   a `TODO` line naming the code, in the right ZIP.
