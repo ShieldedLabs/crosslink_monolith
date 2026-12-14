@@ -3515,10 +3515,11 @@ impl BftRunner {
             tracing::error!("D28 requires the node's shared STP transport; BFT was not started");
             return;
         };
-        let config = tenderlink::d28::runtime::RuntimeConfig::new(
+        let mut config = tenderlink::d28::runtime::RuntimeConfig::new(
             initial_height.0, roster, vote_namespace.0, self.rules.params.active_roster_max_n,
             network.transport, network.seeds,
         );
+        config.max_bft_addresses = launch.max_bft_addresses;
         let image_path = super::d28_image::image_path_for_wal(&launch.wal_path);
         let backend = match super::d28_image::D28ImageFile::open(
             &image_path,
@@ -4241,11 +4242,7 @@ mod tests {
                 assert_eq!(decided_len(), 2, "retry must not append twice");
                 let path = fixture.writer.finalized_state.db.path().to_path_buf();
                 drop(fixture);
-                // Windows refuses to delete the files RocksDB still holds open when the last owner
-                // removes them (os error 32), so there the directory stays behind.
-                if cfg!(unix) {
-                    assert!(!path.exists(), "temporary database was removed");
-                }
+                assert!(!path.exists(), "temporary database was removed");
             }
         });
     }

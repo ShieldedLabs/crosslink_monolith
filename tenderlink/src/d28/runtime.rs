@@ -11,8 +11,9 @@
 //! `TransportLimits`/STP budgets. A handoff is NOT a delivery acknowledgement and
 //! does NOT make an STP-held copy count as a released end-to-end K_tx slot.
 use super::{
-    BodyTag, Config, Emission, Engine, Error, Frame, Group, Id, Member, Message, Proposal,
-    ProposalTag, Sink, Status, Step, Storage, Target, Timeouts, Vote, VoteKind,
+    BodyTag, Config, Emission, Engine, Error, Frame, Group, Header, Id, Member, Message, Proposal,
+    ProposalContent, ProposalTag, Sink, Status, Step, Storage, Target, Timeouts, Vote, VoteContent,
+    VoteKind,
     atomic::AtomicBlockStore,
     chain, durable,
     gossip::{
@@ -357,6 +358,8 @@ pub struct RuntimeConfig {
     /// Upper bound on authenticated message processing (including signature
     /// checks) per tick. Sources and control/body classes get round-robin turns.
     pub max_receive_per_tick: usize,
+    /// The most finalizer addresses the published address map holds. Zero publishes none.
+    pub max_bft_addresses: usize,
     /// Optional shared cumulative application counters; disabled by default.
     pub metrics: Option<Arc<RuntimeMetrics>>,
 }
@@ -397,6 +400,7 @@ impl RuntimeConfig {
             max_outgoing: 2,
             max_incoming: 1,
             max_receive_per_tick: 32,
+            max_bft_addresses: crate::DEFAULT_MAX_BFT_ADDRESSES,
             metrics: None,
         }
     }
@@ -1068,6 +1072,7 @@ struct Network {
     addresses: BftAddressMap,
     conflicts: Vec<VoteConflict>,
     conflict_scope: Option<(u64, u64)>,
+    synthetic: Vec<crate::SyntheticBftPeerLink>,
 }
 impl Network {
     fn new(config: &RuntimeConfig) -> io::Result<Self> {
@@ -1136,6 +1141,7 @@ impl Network {
             addresses: BftAddressMap::new(),
             conflicts: Vec::new(),
             conflict_scope: None,
+            synthetic: Vec::new(),
         })
     }
     fn reset_scope(&mut self, config: &RuntimeConfig) {
@@ -1614,9 +1620,28 @@ impl Network {
             metrics.offer(counts);
             metrics.payload.offer(payload_offered);
         }
+        // Synthetic peers sit on this side of the transport: their packets bypass it both ways,
+        // and the transport is never asked to keep a connection to them.
+        self.synthetic.extend(crate::SYNTHETIC_BFT_PEERS_TO_ATTACH.lock().unwrap().drain(..));
+        if !self.synthetic.is_empty() {
+            let synthetic = &self.synthetic;
+            for messages in [&mut push.send_unreliable, &mut push.send_bulk] {
+                messages.retain(|(key, packet)| {
+                    let Some(peer) = synthetic.iter().find(|p| p.address.connection_key() == *key) else { return true };
+                    let _ = peer.outbound.send(packet.clone());
+                    false
+                });
+            }
+            push.wanted_connections.retain(|(address, _)| !synthetic.iter().any(|p| p.address == *address));
+        }
         self.pull = measure(config.metrics.as_ref().map(|m| &m.transport_service), || {
             self.handle.service(push)
         }).ok_or_else(|| io::Error::other("D28 shared transport stopped"))?;
+        for peer in &self.synthetic {
+            let key = peer.address.connection_key();
+            self.pull.current_connections.push((peer.address.clone(), peer.handshake_hash));
+            self.pull.received_unreliable_messages.extend(peer.inbound.try_iter().map(|packet| (key, packet)));
+        }
         // App buffers were MOVED, not cloned, into the separately bounded
         // transport owner. Keep permits through the handoff, not a fake ACK.
         drop(handoff_permits);
@@ -1626,7 +1651,7 @@ impl Network {
             }
         }
         self.sessions(config, now)?;
-        self.addresses = BftAddressMap::new();
+        self.addresses = BftAddressMap::with_limit(config.max_bft_addresses);
         let connected: std::collections::HashSet<PubKeyID> = self.peers.iter().filter_map(|peer| peer.public).collect();
         for peer in &self.peers {
             if let Some(public) = peer.public {
@@ -1746,6 +1771,98 @@ fn checkpoint_progress<S: Storage>(engine: &mut Engine<S>, now: u64, due: &mut u
     Ok(())
 }
 
+/// What the engine held at the end of its last pass. Only kept once a test sets
+/// [`crate::PUBLISH_ENGINE_VIEW`], so a node pays one load per pass for it.
+#[derive(Clone, Debug)]
+pub struct EngineView {
+    pub height: u64,
+    pub round: u64,
+    pub step: Step,
+    /// What votes and proposals at this height are signed under.
+    pub config: Config,
+    pub roster: Vec<SortedRosterMember>,
+    pub active_roster_max_n: usize,
+    pub limits: wire::Limits,
+}
+static ENGINE_VIEW: std::sync::Mutex<Option<EngineView>> = std::sync::Mutex::new(None);
+
+/// The engine as of its last pass, once [`crate::PUBLISH_ENGINE_VIEW`] is set and it has run one.
+pub fn engine_view() -> Option<EngineView> {
+    ENGINE_VIEW.lock().unwrap().clone()
+}
+fn publish_engine_view<S: Storage>(engine: &Engine<S>, config: &RuntimeConfig, roster: &[SortedRosterMember]) {
+    if !crate::PUBLISH_ENGINE_VIEW.load(Ordering::Relaxed) {
+        return;
+    }
+    let Some(d) = engine.view() else { return };
+    *ENGINE_VIEW.lock().unwrap() = Some(EngineView {
+        height: d.height,
+        round: d.round,
+        step: d.step,
+        config: engine.c().clone(),
+        roster: roster.to_vec(),
+        active_roster_max_n: config.active_roster_max_n,
+        limits: config.limits(),
+    });
+}
+
+/// A frame carrying one bare vote by member `signer`, as a finalizer broadcasts it.
+pub fn vote_packet(view: &EngineView, key: &SigningKey, kind: VoteKind, height: u64, round: u64, id: Option<Id>, signer: u32) -> io::Result<Vec<u8>> {
+    let vote = Vote::try_sign(&view.config, key, VoteContent { height, round, kind, id, signer }).map_err(core_error)?;
+    wire::encode_frame(Frame { message: Message::Ordinary, outer: Some(&vote), proposal: None, groups: &[] }, None, view.limits).map_err(core_error)
+}
+
+/// A frame carrying member `signer`'s proposal of `body`, with no certificate, and the id it goes by.
+pub fn proposal_packet(view: &EngineView, key: &SigningKey, height: u64, round: u64, valid_round: Option<u64>, body: &[u8], signer: u32) -> io::Result<(Vec<u8>, Id)> {
+    let id = view.config.body_id(body);
+    let header = Header::try_sign(&view.config, key, ProposalContent { height, round, valid_round, id, signer }).map_err(core_error)?;
+    let frame = Frame { message: Message::Ordinary, outer: None, proposal: Some(Proposal { header: &header, body }), groups: &[] };
+    Ok((wire::encode_frame(frame, None, view.limits).map_err(core_error)?, id))
+}
+
+/// A status from a peer in `height` and `round` that holds no proposal there and asks for one
+/// frame. `prevote_quorum` is set so the node serves its proposal ahead of its prevote row.
+pub fn status_packet_wanting_the_proposal(view: &EngineView, height: u64, round: u64, sequence: u64) -> io::Result<Vec<u8>> {
+    wire::encode_status(wire::WireStatus {
+        sequence,
+        request: Some(sequence),
+        snapshot: StatusSnapshot { config: view.config.hash(), height, round, step: Step::Propose, proposal: None, polka: None, prevote_quorum: true, justified: false },
+    })
+    .map_err(core_error)
+}
+
+/// What one packet a node sent carries, as far as consensus goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SentConsensus {
+    Vote(VoteContent),
+    Proposal(ProposalContent),
+}
+
+/// The votes and the proposal in a frame a node sent, its certificates' votes included; nothing
+/// for any other packet.
+pub fn sent_consensus(packet: &[u8], limits: wire::Limits) -> Vec<SentConsensus> {
+    if packet.first() != Some(&wire::FRAME_TAG) {
+        return Vec::new();
+    }
+    let Ok(decoded) = wire::decode_frame(packet, limits) else { return Vec::new() };
+    decoded.with_frame(|frame| {
+        let mut sent: Vec<SentConsensus> = frame.outer.iter().map(|vote| SentConsensus::Vote(vote.content)).collect();
+        sent.extend(frame.proposal.iter().map(|proposal| SentConsensus::Proposal(proposal.header.content)));
+        for group in frame.groups {
+            sent.extend(group.votes.iter().map(|vote| SentConsensus::Vote(vote.content)));
+        }
+        sent
+    })
+}
+
+/// Ends a loop pass: counts it, then idles until the next is due or [`crate::wake_engine`] asks
+/// for one. A wake comes only for input that goes around the transport, such as a synthetic
+/// peer's packets.
+async fn end_pass(poll_interval: Duration) {
+    crate::LOOP_PASSES.fetch_add(1, Ordering::Release);
+    let _ = tokio::time::timeout(poll_interval, crate::ENGINE_WAKE.notified()).await;
+}
+
 /// Run until transport/storage/finite-domain failure or cancellation. The host
 /// must refuse unimportable active legacy WAL before calling this function and
 /// must bind the durable backend to this signing public key.
@@ -1777,14 +1894,14 @@ pub async fn run<B: AtomicBlockStore + Send + 'static>(
     let public_key = PubKeyID(VerificationKeyBytes::from(&key).into());
     let mut work = HostWork::default();
     let mut events = Events::default();
-    let start = Instant::now();
+    let start = zebra_debug_time::std_instant_now();
     let mut last_tick = 0;
     let mut checkpoint_at = 1_000;
     let mut peers_at = 0;
     let mut acknowledged: Option<HostTip> = None;
     eprintln!("D28 bounded engine: starting at height {height}; guided receiver-selected STP");
     loop {
-        let now = millis(start.elapsed())?;
+        let now = millis(zebra_debug_time::std_instant_now().saturating_duration_since(start))?;
         // Request zero to observe the current trusted tip even while a saved
         // signing height is ahead of the reconstructed chain. No peer supplies it.
         let read_tip = (host.read_tip.0)(zcash_primitives::bft::BftHeight64(0));
@@ -1896,7 +2013,7 @@ pub async fn run<B: AtomicBlockStore + Send + 'static>(
                     now,
                 )?;
                 last_tick = now;
-                tokio::time::sleep(config.poll_interval).await;
+                end_pass(config.poll_interval).await;
                 continue;
             }
         }
@@ -1915,7 +2032,7 @@ pub async fn run<B: AtomicBlockStore + Send + 'static>(
                     now,
                 )?;
                 last_tick = now;
-                tokio::time::sleep(config.poll_interval).await;
+                end_pass(config.poll_interval).await;
                 continue;
             };
             work.retire();
@@ -1963,7 +2080,8 @@ pub async fn run<B: AtomicBlockStore + Send + 'static>(
                 .ok_or_else(|| core_error(Error::Exhausted))?;
         }
         network.exchange(Some(engine), &config, &key, &mut events, now)?;
-        tokio::time::sleep(config.poll_interval).await;
+        publish_engine_view(engine, &config, &roster);
+        end_pass(config.poll_interval).await;
     }
 }
 

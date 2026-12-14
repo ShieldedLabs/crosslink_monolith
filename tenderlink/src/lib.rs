@@ -907,7 +907,7 @@ impl Timeout {
 
 
 /// How many of `roster` vote: the first `active_roster_max_n`, the network's roster cap.
-fn active_roster_len(roster: &[SortedRosterMember], active_roster_max_n: usize) -> usize { usize::min(active_roster_max_n, roster.len()) }
+pub fn active_roster_len(roster: &[SortedRosterMember], active_roster_max_n: usize) -> usize { usize::min(active_roster_max_n, roster.len()) }
 fn total_roster_len(roster: &[SortedRosterMember])  -> usize { roster.len() }
 
 // Tendermint line 28 needs 2f+1 prevotes for the value in the round the proposal cites, vr, not in the

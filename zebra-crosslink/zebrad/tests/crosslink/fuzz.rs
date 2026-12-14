@@ -1556,8 +1556,8 @@ impl EngineFuzz {
     }
 
     /// A tenderlink packet from a synthetic finalizer on no roster, mostly a real kind of packet
-    /// mangled: a status, a vote or a proposal chunk signed under no namespace, a second
-    /// ID_HELLO, or bytes at random. Whether the node keeps the sender is its call; it must stay
+    /// mangled: a status, a vote or a proposal signed under another namespace, a second
+    /// hello, or bytes at random. Whether the node keeps the sender is its call; it must stay
     /// up and go on deciding, which the next decision checks.
     fn garbage_packet(&mut self, c: &mut Choices) {
         let k = self.next_stranger;
@@ -1567,19 +1567,34 @@ impl EngineFuzz {
         let noise_seed = (c.below(1 << 16) as u64) << 16 | c.below(1 << 16) as u64;
         let mut noise = Choices::from_seed(noise_seed, 4096);
         let roster_n = self.scene.member_pub_keys.len();
+        // The writer cannot know the namespace the node's roster signs under, so these are real
+        // packets of a roster with the same members under another one.
+        let members: Vec<tenderlink::d28::Member> = self.scene.member_pub_keys.iter().map(|key| tenderlink::d28::Member { public_key: key.0, weight: 1 }).collect();
+        let timeouts = tenderlink::d28::Timeouts { propose: 3000, prevote: 1000, precommit: 1000, inc_propose: 3, inc_prevote: 1, inc_precommit: 2 };
+        let max_body = tenderlink::PROPOSAL_MAX_SIZE;
+        let view = tenderlink::d28::runtime::EngineView {
+            height: self.height,
+            round: self.round.into(),
+            step: tenderlink::d28::Step::Propose,
+            config: tenderlink::d28::Config::crosslink(std::array::from_fn(|_| noise.byte()), members, max_body, 1, timeouts).expect("a roster with members is a configuration"),
+            roster: Vec::new(),
+            active_roster_max_n: self.scene.active_roster_max_n,
+            limits: tenderlink::d28::wire::Limits { max_members: roster_n, max_body },
+        };
+        // usize to u32: a roster index.
+        let signer = c.below(roster_n) as u32;
         let mut packet = match c.below(5) {
-            0 => status_packet_needing_everything(BftHeight64(self.height), self.round, roster_n),
+            0 => tenderlink::d28::runtime::status_packet_wanting_the_proposal(&view, self.height, self.round.into(), c.below(1 << 16) as u64).expect("a status encodes"),
             1 => {
-                let value_id = if c.below(2) == 0 { ValueId::NIL } else { ValueId(std::array::from_fn(|_| noise.byte())) };
-                vote_packet(&key, c.below(roster_n) as u16, c.below(2) == 0, BftHeight64(self.height), self.round, value_id, &VoteNamespace::NIL)
+                let id = (c.below(2) == 0).then(|| std::array::from_fn(|_| noise.byte()));
+                let kind = [tenderlink::d28::VoteKind::Enter, tenderlink::d28::VoteKind::Prevote, tenderlink::d28::VoteKind::Precommit][c.below(3)];
+                tenderlink::d28::runtime::vote_packet(&view, &key, kind, self.height, self.round.into(), id, signer).expect("a vote encodes")
             }
             2 => {
                 let value: Vec<u8> = (0..1 + c.below(3000)).map(|_| noise.byte()).collect();
-                let value_id = ValueId(bft_value_id(&value));
-                let mut chunks = proposal_chunk_packets(&key, &value, value_id, BftHeight64(self.height), self.round, -1, &VoteNamespace::NIL, roster_n);
-                chunks.swap_remove(c.below(chunks.len()))
+                tenderlink::d28::runtime::proposal_packet(&view, &key, self.height, self.round.into(), None, &value, signer).expect("a proposal encodes").0
             }
-            3 => id_hello_packet(&key, &[0x5f; 64]),
+            3 => tenderlink::d28::runtime::hello_packet(&key, &[0x5f; 64]),
             _ => (0..c.below(1500)).map(|_| noise.byte()).collect(),
         };
         match c.below(5) {

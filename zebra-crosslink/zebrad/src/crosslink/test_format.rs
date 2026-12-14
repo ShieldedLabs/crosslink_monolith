@@ -13,6 +13,22 @@ pub use tenderlink::TMStep;
 /// For writers of BFT_RECV_PACKET payloads and of expectations that turn on the quorum.
 pub use tenderlink::{decision_threshold, id_hello_packet, proposal_chunk_packets, status_packet_needing_everything, vote_packet, ValueId};
 
+/// The engine as the harness reads it: where it is, and what it signs under there.
+#[derive(Clone, Debug)]
+pub struct BftView {
+    pub height: BftHeight64,
+    pub round: u32,
+    pub step: tenderlink::d28::Step,
+    pub roster: Vec<tenderlink::SortedRosterMember>,
+    pub d28: tenderlink::d28::runtime::EngineView,
+}
+
+fn engine_view() -> Option<BftView> {
+    let d28 = tenderlink::d28::runtime::engine_view()?;
+    // u64 to u32: a chain round has 31 bits.
+    Some(BftView { height: BftHeight64(d28.height), round: d28.round as u32, step: d28.step, roster: d28.roster.clone(), d28 })
+}
+
 pub struct TFCAndFatPointerToItWrap(pub TFCAndFatPointerToIt);
 impl ZcashDeserialize for TFCAndFatPointerToItWrap {
     fn zcash_deserialize<R: std::io::Read>(mut reader: R) -> Result<Self, SerializationError> { // SerializationError> {
@@ -135,8 +151,12 @@ pub fn bft_proposer(members: &[([u8; 32], u64)], active_roster_max_n: usize, hei
         .map(|&(pub_key, voting_power)| zcash_primitives::transaction::RosterMember { pub_key: PubKeyID(pub_key), voting_power, ..Default::default() })
         .collect();
     let roster = zebra_state::new_network::bft::tenderlink_roster_from_internal(&members, &Default::default());
-    let proposer_i = tenderlink::proposer_index(&HashKeys::default(), &roster, active_roster_max_n, BftHeight64(height), round)?;
-    Some(roster[proposer_i].pub_key.0)
+    let n = tenderlink::active_roster_len(&roster, active_roster_max_n) as u64;
+    if n == 0 {
+        return None;
+    }
+    // As `tenderlink::d28::Config::proposer` rotates.
+    Some(roster[((height % n + u64::from(round) % n) % n) as usize].pub_key.0)
 }
 
 /// The public key of synthetic finalizer `k`.
@@ -1899,10 +1919,10 @@ pub(crate) async fn handle_instr(
                 let roster_i = roster_index(&view.roster, &key)
                     .ok_or_else(|| format!("synthetic finalizer {finalizer} is not on the engine's roster"))?;
                 let value_id = if bits & TF_BFT_NIL != 0 {
-                    tenderlink::ValueId::NIL
+                    None
                 } else if bits & TF_BFT_FOR_NODE_PROPOSAL != 0 {
-                    node_proposal_id(internal_handle, &view, height, round)
-                        .ok_or_else(|| format!("the node has sent no proposal at {height}.{round}"))?
+                    Some(node_proposal_id(internal_handle, &view, height, round)
+                        .ok_or_else(|| format!("the node has sent no proposal at {height}.{round}"))?)
                 } else if bits & TF_BFT_FOR_DELIVERED_PROPOSAL != 0 {
                     TEST_BFT_DELIVERED
                         .lock()
@@ -1910,16 +1930,23 @@ pub(crate) async fn handle_instr(
                         .iter()
                         .rev()
                         .find(|(at, _)| *at == (height, round))
-                        .map(|(_, id)| *id)
+                        .map(|(_, id)| Some(*id))
                         .ok_or_else(|| format!("no proposal was delivered at {height}.{round}"))?
                 } else {
-                    value_id.map_or(tenderlink::ValueId::NIL, tenderlink::ValueId)
+                    value_id
                 };
-                let mut namespace = view.vote_namespace;
+                let mut signs_under = view.d28.clone();
                 if bits & TF_BFT_WRONG_NAMESPACE != 0 {
-                    namespace.0[0] ^= 1;
+                    let config = &view.d28.config;
+                    let mut namespace = config.domain();
+                    namespace[0] ^= 1;
+                    signs_under.config = tenderlink::d28::Config::crosslink(namespace, config.members().to_vec(), config.max_body(), config.rho(), config.timeouts())
+                        .map_err(|err| format!("no D28 configuration under another namespace: {err:?}"))?;
                 }
-                Ok(tenderlink::vote_packet(&key, roster_i as u16, is_precommit, BftHeight64(height), round, value_id, &namespace))
+                let kind = if is_precommit { tenderlink::d28::VoteKind::Precommit } else { tenderlink::d28::VoteKind::Prevote };
+                // usize to u32: a roster index.
+                tenderlink::d28::runtime::vote_packet(&signs_under, &key, kind, height, u64::from(round), value_id, roster_i as u32)
+                    .map_err(|err| format!("the vote cannot be signed: {err}"))
             });
             match packet {
                 Err(err) => test_check_outcome(false, false, &format!("BFT_RECV_VOTE: {err}")),
@@ -1946,18 +1973,22 @@ pub(crate) async fn handle_instr(
                     } else {
                         value
                     };
-                    let value_id = tenderlink::value_id_of(&view.hash_keys, &value);
-                    TEST_BFT_DELIVERED.lock().unwrap().push(((height, round), value_id));
-                    let packets: Vec<Vec<u8>> = tenderlink::proposal_chunk_packets(
-                        &key, &value, value_id, BftHeight64(height), round, valid_round, &view.vote_namespace, view.roster.len(),
-                    )
-                    .into_iter()
-                    .enumerate()
-                    .filter(|(chunk_i, _)| chunk_mask == 0 || (*chunk_i < 32 && chunk_mask & (1 << chunk_i) != 0))
-                    .map(|(_, packet)| packet)
-                    .collect();
-                    let (survived, message) = bft_deliver(finalizer, packets).await;
-                    test_check(flags, survived, &format!("BFT_RECV_PROPOSAL: {message}"));
+                    TEST_BFT_DELIVERED.lock().unwrap().push(((height, round), view.d28.config.body_id(&value)));
+                    // A D28 proposal travels whole, so one that a chunk mask leaves short of a
+                    // chunk does not arrive.
+                    let chunks_n = tenderlink::proposal_chunks_n(value.len());
+                    let whole = chunk_mask == 0 || (0..chunks_n).all(|chunk_i| chunk_i < 32 && chunk_mask & (1 << chunk_i) != 0);
+                    let signer = roster_index(&view.roster, &key).unwrap_or(usize::MAX);
+                    // i64 to u64: no valid round is negative.
+                    let valid_round = (valid_round >= 0).then_some(valid_round as u64);
+                    // usize to u32: a roster index, or none, which signs as no member.
+                    match tenderlink::d28::runtime::proposal_packet(&view.d28, &key, height, u64::from(round), valid_round, &value, signer as u32) {
+                        Err(err) => test_check_outcome(false, false, &format!("BFT_RECV_PROPOSAL: the proposal cannot be signed: {err}")),
+                        Ok((packet, _)) => {
+                            let (survived, message) = bft_deliver(finalizer, if whole { vec![packet] } else { Vec::new() }).await;
+                            test_check(flags, survived, &format!("BFT_RECV_PROPOSAL: {message}"));
+                        }
+                    }
                 }
             }
         }
@@ -1968,19 +1999,8 @@ pub(crate) async fn handle_instr(
             // engine takes the connections and statuses in before the clock moves: a tick that
             // ran first would answer peers it does not have yet.
             let mut settled = Ok(());
-            if let Ok(view) = bft_engine_view() {
-                let status = tenderlink::status_packet_needing_everything(view.height, view.round, view.roster.len());
-                {
-                    let mut peers = TEST_BFT_PEERS.lock().unwrap();
-                    for k in 0..SYNTHETIC_FINALIZERS_MAX_N {
-                        if roster_index(&view.roster, &synthetic_finalizer_key(k.into())).is_some() {
-                            bft_peer_index(&mut peers, k);
-                        }
-                    }
-                    for peer in peers.iter() {
-                        let _ = peer.link.inbound.send(status.clone());
-                    }
-                }
+            if bft_engine_view().is_ok() {
+                bft_connect_and_ask();
                 settled = bft_settle().await;
             }
             zebra_debug_time::advance_instant(Duration::from_millis(millis));
@@ -1989,7 +2009,14 @@ pub(crate) async fn handle_instr(
             if !bft_engine_running() {
                 test_check(flags, true, &format!("ADVANCE_TIME: the clock moved {millis} ms; BFT is not running"));
             } else {
-                match settled.and(bft_settle().await) {
+                // The engine serves a proposal only to a peer whose status says it is in the
+                // proposal's round and lacks it, and the round is known only once the tick ran.
+                let mut caught_up = settled.and(bft_settle().await);
+                if caught_up.is_ok() {
+                    bft_connect_and_ask();
+                    caught_up = bft_settle().await;
+                }
+                match caught_up {
                     Ok(()) => test_check(flags, true, &format!("ADVANCE_TIME: the clock moved {millis} ms and the engine caught up")),
                     Err(err) => test_check(flags, false, &format!("ADVANCE_TIME: {err}")),
                 }
@@ -2000,9 +2027,11 @@ pub(crate) async fn handle_instr(
             Err(err) => test_check_outcome(false, false, &format!("BFT step: {err}")),
             Ok(view) => {
                 let actual_step = match view.step {
-                    tenderlink::TMStep::Propose => 0,
-                    tenderlink::TMStep::Prevote => 1,
-                    tenderlink::TMStep::Precommit => 2,
+                    tenderlink::d28::Step::Propose => 0,
+                    tenderlink::d28::Step::Prevote => 1,
+                    tenderlink::d28::Step::Precommit => 2,
+                    // Named by no EXPECT_BFT_STEP, so only any step matches them.
+                    tenderlink::d28::Step::PreRound | tenderlink::d28::Step::Decided => TF_BFT_ANY_STEP - 1,
                 };
                 let holds = view.height == BftHeight64(height) && view.round == round && (step == TF_BFT_ANY_STEP || step == actual_step);
                 test_check(flags, holds, &format!(
@@ -2019,18 +2048,23 @@ pub(crate) async fn handle_instr(
                 Ok(view) => {
                     let node_i = view_at_height(&view, height).and_then(|at| node_roster_index(internal_handle, &at));
                     let node_proposes = node_proposes(internal_handle, &view, height, round);
-                    let wanted = value_id.map_or(tenderlink::ValueId::NIL, tenderlink::ValueId);
+                    use tenderlink::d28::{runtime::SentConsensus, VoteKind};
                     let sent = TEST_BFT_SENT.lock().unwrap().iter().any(|sent| match *sent {
-                        tenderlink::SentConsensus::Vote { is_precommit, height: h, round: r, value_id, roster_i } => {
-                            kind == u64::from(is_precommit)
-                                && (h, r) == (BftHeight64(height), round)
-                                && value_id == wanted
-                                && node_i == Some(usize::from(roster_i))
+                        SentConsensus::Vote(vote) => {
+                            let vote_kind = match vote.kind {
+                                VoteKind::Prevote => 0,
+                                VoteKind::Precommit => 1,
+                                VoteKind::Enter => return false,
+                            };
+                            kind == vote_kind
+                                && (vote.height, vote.round) == (height, u64::from(round))
+                                && vote.id == value_id
+                                && node_i == Some(vote.signer as usize)
                         }
-                        tenderlink::SentConsensus::ProposalChunk { height: h, round: r, proposal_id, .. } => {
+                        SentConsensus::Proposal(proposal) => {
                             kind == 2
-                                && (h, r) == (BftHeight64(height), round)
-                                && (value_id.is_none() || proposal_id == wanted)
+                                && (proposal.height, proposal.round) == (height, u64::from(round))
+                                && (value_id.is_none() || Some(proposal.id) == value_id)
                                 && node_proposes
                         }
                     });
@@ -2680,9 +2714,9 @@ static TEST_BFT_PEERS: Mutex<Vec<HarnessBftPeer>> = Mutex::new(Vec::new());
 
 /// The votes and proposal chunks the node has sent any synthetic finalizer during the test, each
 /// once. The node resends what a peer's status asks for on every tick, so most arrive many times.
-static TEST_BFT_SENT: Mutex<Vec<tenderlink::SentConsensus>> = Mutex::new(Vec::new());
+static TEST_BFT_SENT: Mutex<Vec<tenderlink::d28::runtime::SentConsensus>> = Mutex::new(Vec::new());
 /// The value id of every proposal BFT_RECV_PROPOSAL delivered, by height and round, as sent.
-static TEST_BFT_DELIVERED: Mutex<Vec<((u64, u32), tenderlink::ValueId)>> = Mutex::new(Vec::new());
+static TEST_BFT_DELIVERED: Mutex<Vec<((u64, u32), [u8; 32])>> = Mutex::new(Vec::new());
 
 fn synthetic_finalizer_key(k: u64) -> ed25519_zebra::SigningKey {
     test_finalizer_key(synthetic_finalizer_seed(k).as_bytes()).0
@@ -2693,7 +2727,7 @@ fn roster_index(roster: &[tenderlink::SortedRosterMember], key: &ed25519_zebra::
     roster.iter().position(|member| member.pub_key == pub_key)
 }
 
-fn node_roster_index(internal_handle: &NodeHandle, view: &tenderlink::EngineView) -> Option<usize> {
+fn node_roster_index(internal_handle: &NodeHandle, view: &BftView) -> Option<usize> {
     roster_index(&view.roster, &finalizer_key_from_node_secret(&test_node_finalizer_secret(internal_handle)).0)
 }
 
@@ -2703,17 +2737,17 @@ fn test_node_finalizer_secret(internal_handle: &NodeHandle) -> [u8; 32] {
     internal_handle.bft_key_secret.unwrap_or_else(|| test_finalizer_secret(TEST_NODE_FINALIZER_SEED.as_bytes()))
 }
 
-fn view_proposer(view: &tenderlink::EngineView, height: u64, round: u32) -> Option<usize> {
-    tenderlink::proposer_index(&view.hash_keys, &view.roster, view.active_roster_max_n, BftHeight64(height), round)
+fn view_proposer(view: &BftView, height: u64, round: u32) -> Option<usize> {
+    Some(view.d28.config.proposer(height, u64::from(round)))
 }
 
 /// The last engine view the harness saw at each height. A round's proposer, and a finalizer's
 /// roster index, are what its height's roster says, and the engine holds only the current height's.
-static TEST_BFT_HEIGHT_VIEWS: Mutex<Vec<tenderlink::EngineView>> = Mutex::new(Vec::new());
+static TEST_BFT_HEIGHT_VIEWS: Mutex<Vec<BftView>> = Mutex::new(Vec::new());
 
 /// The engine view for `height`: `view` when it is at that height, otherwise the last one the
 /// harness saw there.
-fn view_at_height(view: &tenderlink::EngineView, height: u64) -> Option<tenderlink::EngineView> {
+fn view_at_height(view: &BftView, height: u64) -> Option<BftView> {
     if view.height == BftHeight64(height) {
         return Some(view.clone());
     }
@@ -2721,7 +2755,7 @@ fn view_at_height(view: &tenderlink::EngineView, height: u64) -> Option<tenderli
 }
 
 /// Whether the node was the proposer of `height` and `round`.
-fn node_proposes(internal_handle: &NodeHandle, view: &tenderlink::EngineView, height: u64, round: u32) -> bool {
+fn node_proposes(internal_handle: &NodeHandle, view: &BftView, height: u64, round: u32) -> bool {
     view_at_height(view, height).is_some_and(|at| {
         node_roster_index(internal_handle, &at).is_some_and(|node_i| view_proposer(&at, height, round) == Some(node_i))
     })
@@ -2730,12 +2764,12 @@ fn node_proposes(internal_handle: &NodeHandle, view: &tenderlink::EngineView, he
 /// The id of the proposal the node sent at `height` and `round`, when it was that round's proposer.
 /// Only then: the node also relays other proposers' chunks, but no one else can sign a chunk for a
 /// round it proposes.
-fn node_proposal_id(internal_handle: &NodeHandle, view: &tenderlink::EngineView, height: u64, round: u32) -> Option<tenderlink::ValueId> {
+fn node_proposal_id(internal_handle: &NodeHandle, view: &BftView, height: u64, round: u32) -> Option<[u8; 32]> {
     if !node_proposes(internal_handle, view, height, round) {
         return None;
     }
     TEST_BFT_SENT.lock().unwrap().iter().find_map(|sent| match *sent {
-        tenderlink::SentConsensus::ProposalChunk { height: h, round: r, proposal_id, .. } if (h, r) == (BftHeight64(height), round) => Some(proposal_id),
+        tenderlink::d28::runtime::SentConsensus::Proposal(proposal) if (proposal.height, proposal.round) == (height, u64::from(round)) => Some(proposal.id),
         _ => None,
     })
 }
@@ -2768,11 +2802,11 @@ async fn bft_await_start(internal_handle: &NodeHandle) {
     .await;
 }
 
-fn bft_engine_view() -> Result<tenderlink::EngineView, String> {
+fn bft_engine_view() -> Result<BftView, String> {
     if !bft_engine_running() {
         return Err("BFT is not running (it starts at a FromChain bootstrap's activation height)".to_string());
     }
-    let view = tenderlink::engine_view().ok_or_else(|| "the BFT engine has not ticked yet; ADVANCE_TIME makes it".to_string())?;
+    let view = engine_view().ok_or_else(|| "the BFT engine has not ticked yet; ADVANCE_TIME makes it".to_string())?;
     let mut seen = TEST_BFT_HEIGHT_VIEWS.lock().unwrap();
     match seen.iter_mut().find(|seen| seen.height == view.height) {
         Some(at) => *at = view.clone(),
@@ -2788,9 +2822,31 @@ fn bft_peer_index(peers: &mut Vec<HarnessBftPeer>, k: u16) -> usize {
         return peer_i;
     }
     let link = tenderlink::attach_synthetic_bft_peer(k);
-    let _ = link.inbound.send(tenderlink::id_hello_packet(&synthetic_finalizer_key(k.into()), &link.handshake_hash));
+    let _ = link.inbound.send(tenderlink::d28::runtime::hello_packet(&synthetic_finalizer_key(k.into()), &link.handshake_hash));
     peers.push(HarnessBftPeer { index: k.into(), link });
     peers.len() - 1
+}
+
+/// A status's sequence number, which a peer's must rise by.
+static TEST_BFT_STATUS_SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Connects every synthetic finalizer on the roster, so whatever the node sends a finalizer
+/// reaches the record whether or not the test has used that one yet, and has each ask the node for
+/// the proposal of the round it is in. The engine takes the connections and statuses in before
+/// the clock moves: a tick that ran first would answer peers it does not have yet.
+fn bft_connect_and_ask() {
+    let Ok(view) = bft_engine_view() else { return };
+    let sequence = TEST_BFT_STATUS_SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+    let Ok(status) = tenderlink::d28::runtime::status_packet_wanting_the_proposal(&view.d28, view.d28.height, view.d28.round, sequence) else { return };
+    let mut peers = TEST_BFT_PEERS.lock().unwrap();
+    for k in 0..SYNTHETIC_FINALIZERS_MAX_N {
+        if roster_index(&view.roster, &synthetic_finalizer_key(k.into())).is_some() {
+            bft_peer_index(&mut peers, k);
+        }
+    }
+    for peer in peers.iter() {
+        let _ = peer.link.inbound.send(status.clone());
+    }
 }
 
 /// Synthetic finalizers are looked for on the roster up to this index.
@@ -2849,7 +2905,7 @@ async fn bft_settle() -> Result<(), String> {
     let parked = || zebra_state::new_network::bft::bft_recency_status().parked_decision_height;
     let seen = || {
         record_bft_sent();
-        let view = tenderlink::engine_view().map(|view| (view.height, view.round, view.step));
+        let view = engine_view().map(|view| (view.height, view.round, view.step));
         let decided = zebra_state::new_network::bft::bft_chain().read().unwrap().blocks.len();
         (view, decided, TEST_BFT_SENT.lock().unwrap().len())
     };
@@ -3029,15 +3085,22 @@ async fn sync_settle() {
 
 /// Records what the node has sent the synthetic finalizers since the last call.
 fn record_bft_sent() {
+    use tenderlink::d28::{runtime::SentConsensus, VoteKind};
+    // A frame is read under its height's limits, which the engine publishes with its first pass.
+    let Some(limits) = tenderlink::d28::runtime::engine_view().map(|view| view.limits) else { return };
     let mut votes = Vec::new();
     {
         let mut sent = TEST_BFT_SENT.lock().unwrap();
         for peer in TEST_BFT_PEERS.lock().unwrap().iter() {
             while let Ok(packet) = peer.link.outbound.try_recv() {
-                for item in tenderlink::sent_consensus(&packet) {
+                for item in tenderlink::d28::runtime::sent_consensus(&packet, limits) {
                     if !sent.contains(&item) {
-                        if let tenderlink::SentConsensus::Vote { is_precommit, height, round, value_id, roster_i } = item {
-                            votes.push((NodeVote { is_precommit, height, round, value_id: value_id.0 }, roster_i));
+                        if let SentConsensus::Vote(vote) = item {
+                            if vote.kind != VoteKind::Enter {
+                                // u64 to u32: a chain round has 31 bits. u32 to u16: a roster index.
+                                let node_vote = NodeVote { is_precommit: vote.kind == VoteKind::Precommit, height: BftHeight64(vote.height), round: vote.round as u32, value_id: vote.id.unwrap_or([0; 32]) };
+                                votes.push((node_vote, vote.signer as u16));
+                            }
                         }
                         sent.push(item);
                     }
