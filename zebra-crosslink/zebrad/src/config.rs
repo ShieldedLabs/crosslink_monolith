@@ -299,7 +299,7 @@ impl ZebradConfig {
         self.state.slashfork_schedule = std::sync::Arc::new(schedule);
     }
 
-    /// Config used by the crosslink testnet: known peers, a local RPC, and the internal miner on.
+    /// Config used by the crosslink testnet: known peers, a local RPC, and the internal miner off.
     pub fn crosslink_default() -> Self {
         use zebra_chain::{
             block::Height,
@@ -370,7 +370,7 @@ impl ZebradConfig {
             },
 
             mining: zebra_rpc::config::mining::Config {
-                internal_miner: true,
+                internal_miner: false,
                 ..Default::default()
             },
 

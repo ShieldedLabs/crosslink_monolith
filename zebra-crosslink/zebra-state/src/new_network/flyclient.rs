@@ -15,6 +15,27 @@
 //! The tree's shape is ZIP 221's: the leaves split into perfect subtrees ("peaks") of falling
 //! size, and the root folds the peaks together from the left. The node store holds the perfect
 //! subtrees only; everything else is folded from them.
+//!
+//! # Difficulty adjustment is not checked
+//!
+//! Nothing checks that a sampled block's target is the one the difficulty adjustment gives it. A
+//! miner may therefore put its work into one block of very high declared difficulty. Its
+//! expected work is unchanged, but its luck is not: with a third of the honest hash rate it
+//! shows more work than the honest chain about 28% of the time (the difficulty-raising attack,
+//! FlyClient section 6.1). More connected honest peers do not help against it, because one
+//! connection is enough to show the proof.
+//!
+//! The check is left out on purpose. A sound one needs the 28 leaves before each sample proven
+//! against the same root, which about triples a proof, and it would buy little. A proof here
+//! only chooses where block downloads start; it never makes a block valid. Full validation
+//! refuses the forged block and the node drops the peer that sent it. So the most a forged proof
+//! can do is keep lighter peers out for a time, and `download_sources` and `fork_below_finality`
+//! bound that: never the peers near this node's own tip, and never by a chain that differs from
+//! what this node has finalized. What is left is a node far behind the tip, held up by a forger
+//! that proves its work and then serves nothing, until the honest chain outgrows the claim.
+//!
+//! @Todo: Stop counting the proof of a peer that is asked for blocks and delivers none, if that
+//! delay is ever seen.
 
 use std::{
     sync::Arc,
@@ -38,13 +59,6 @@ use crate::{constants::MAX_BLOCK_REORG_HEIGHT, service::finalized_state::ZebraDb
 /// `k = log(n / SLACK_BLOCKS) / log(1 / c)`. At 200,000 blocks that is about 1 in 300 for
 /// `c = 1/2` and 1 in 100,000 for `c = 1/4`; at 3,500,000 blocks, 1 in 60 and 1 in 4,000. A
 /// failed try costs the peer its connection.
-///
-/// @Todo: Nothing checks that a sampled block's target is the one the difficulty adjustment
-/// gives it, so a miner may put its work into a few blocks of very high declared difficulty. Its
-/// expected work is unchanged, but its luck is not: with a third of the honest work it shows a
-/// heavier chain about 28% of the time (the difficulty-raising attack, FlyClient section 6.1).
-/// ZIP 221's nodes carry no next-target field to check this from; it needs the headers of the
-/// averaging window before each sample.
 pub const SAMPLES: usize = 60;
 /// The most offsets one request may name: the samples, and one forced for each tree after the
 /// first. Every tree starts at a network upgrade's activation height.
@@ -789,6 +803,13 @@ impl PeerState {
         self.unanswered > ASKS_BEFORE_GIVING_UP
     }
 
+    /// Forgets the peer's proof and counts the peer as having none to give.
+    pub fn disown(&mut self) {
+        self.proven = None;
+        self.pending = None;
+        self.unanswered = ASKS_BEFORE_GIVING_UP + 1;
+    }
+
     /// Whether to send the peer a TIP_REQ now. Counts the ask when it says yes.
     pub fn ask(&mut self, view: &PeerView, our_finalized_height: u32, now: Instant) -> bool {
         let wait = ASK_INTERVAL * (1 << self.unanswered.min(4));
@@ -860,26 +881,31 @@ impl PeerState {
     }
 }
 
-/// Whether a proof shows a chain that leaves ours below our finalized tip and has clearly more
-/// work than ours has there: the lowest height at which the two differ, if so. This node cannot
-/// reorg onto such a chain, so it says so and stays where it is.
-///
-/// @Todo: This is Crosslink's open case, not an error in the peer. The canonical chain is the
-/// one with trailing finality certificates, which need not be the one with the most work, and
-/// the download filter ranks by work alone: a node syncing from scratch beside both chains
-/// downloads the heavier one. Rank peers by finalized chain first once a certificate chain can
-/// be proven as cheaply as work can.
-pub fn heavier_fork_below_finality(db: &ZebraDb, proven: &Proven, shown: &[(u32, block::Hash)]) -> Option<u32> {
+/// The lowest height at which a proof's blocks differ from ours at or below our finalized tip.
+/// This node cannot reorg onto such a chain, so the proof says nothing about where to download
+/// from: the caller forgets it, or it would keep our own chain's peers out.
+pub fn fork_below_finality(db: &ZebraDb, shown: &[(u32, block::Hash)]) -> Option<u32> {
     let finalized_height = db.finalized_tip_height()?.0;
-    let fork_height = shown
+    shown
         .iter()
         .filter(|(height, hash)| *height <= finalized_height && db.hash(Height(*height)).is_some_and(|ours| ours != *hash))
         .map(|(height, _)| *height)
-        .min()?;
-    let ours = tip_from_db(db, finalized_height)?;
+        .min()
+}
+
+/// Whether a proof shows clearly more work than our chain has at its finalized tip.
+///
+/// @Todo: With a fork below our finalized tip this is Crosslink's open case, not an error in the
+/// peer. The canonical chain is the one with trailing finality certificates, which need not be
+/// the one with the most work, and the download filter ranks by work alone: a node syncing from
+/// scratch beside both chains downloads the heavier one. Rank peers by finalized chain first
+/// once a certificate chain can be proven as cheaply as work can.
+pub fn outweighs_ours(db: &ZebraDb, proven: &Proven) -> bool {
+    let Some(ours) = db.finalized_tip_height().and_then(|height| tip_from_db(db, height.0)) else {
+        return false;
+    };
     let tip_work = ours.header.difficulty_threshold.to_work().map_or(0, |work| work.as_u128());
-    let our_work = ours.work().saturating_add(tip_work.saturating_mul(u128::from(SLACK_BLOCKS)));
-    (proven.work > our_work).then_some(fork_height)
+    proven.work > ours.work().saturating_add(tip_work.saturating_mul(u128::from(SLACK_BLOCKS)))
 }
 
 /// Whether block downloads may start from each peer, in the order given.
@@ -887,7 +913,10 @@ pub fn heavier_fork_below_finality(db: &ZebraDb, proven: &Proven, shown: &[(u32,
 /// A peer whose proof shows clearly less work than another connected peer's is left out: its
 /// chain is a shorter fork or an older tip, and following it far enough finalizes blocks that no
 /// later reorg can undo. A peer far enough ahead to need a proof is left out until it gives one.
-/// A peer that cannot give one is used only while no connected peer can.
+/// A peer that cannot give one is used only while no connected peer can. A peer whose tip is
+/// near our finalized tip is always used, whatever any proof says: its blocks finalize nothing
+/// here that a reorg could not undo, so no proof, true or forged, can turn this node away from
+/// the peers at its own tip.
 pub fn download_sources(our_finalized_height: u32, peers: &[(Option<&PeerState>, PeerView)]) -> Vec<bool> {
     #[derive(PartialEq)]
     enum Standing {
@@ -902,9 +931,9 @@ pub fn download_sources(our_finalized_height: u32, peers: &[(Option<&PeerState>,
         .map(|(state, view)| {
             let current = state.and_then(|state| state.current_proof(view));
             match current {
+                _ if !view.needs_proof(our_finalized_height) => Standing::Fine,
                 Some(proven) if best.is_some_and(|best| proven.work.saturating_add(proven.slack) < best) => Standing::Lighter,
                 Some(_) => Standing::Fine,
-                None if !view.needs_proof(our_finalized_height) => Standing::Fine,
                 None if view.offers_proofs && !state.is_some_and(PeerState::gave_up) => Standing::Waiting,
                 None => Standing::Unprovable,
             }
@@ -982,8 +1011,13 @@ mod tests {
         // A short fork beside a long chain is left out; alone, it is all there is.
         assert_eq!(download_sources(0, &[(Some(&long), view(true, 300)), (Some(&short), view(true, 150))]), [true, false]);
         assert_eq!(download_sources(0, &[(Some(&short), view(true, 150))]), [true]);
-        // It stays out once we are close to its tip, and a peer near our tip needs no proof.
-        assert_eq!(download_sources(120, &[(Some(&long), view(true, 300)), (Some(&short), view(true, 150)), (None, view(true, 225))]), [true, false, true]);
+        // A peer near our finalized tip is used whatever the proofs say.
+        assert_eq!(download_sources(120, &[(Some(&long), view(true, 300)), (Some(&short), view(true, 150)), (None, view(true, 225))]), [true, true, true]);
+        assert_eq!(download_sources(41, &[(Some(&long), view(true, 300)), (Some(&short), view(true, 150))]), [true, false]);
+        // A proof that was disowned stands for nothing, and its peer is not waited on.
+        let mut disowned = proven(9000, 300);
+        disowned.disown();
+        assert_eq!(download_sources(0, &[(Some(&disowned), view(true, 300)), (Some(&short), view(true, 150))]), [false, true]);
         // A peer far ahead waits for its proof; one that cannot give any is used only while
         // nobody can.
         assert_eq!(download_sources(0, &[(Some(&unasked), view(true, 300)), (None, view(false, 300))]), [false, false]);
@@ -1035,5 +1069,39 @@ mod tests {
                 assert!(differs(root_from_path(n, other_k, &leaf, &path)));
             }
         }
+    }
+
+    /// Mainnet's first Heartwood block, proven under the block after it: real proof of work and
+    /// a real header commitment.
+    #[test]
+    fn a_proof_of_mainnet_blocks_verifies() {
+        use zebra_chain::{sapling, serialization::ZcashDeserializeInto};
+        use zebra_test::vectors::{BLOCK_MAINNET_903000_BYTES, BLOCK_MAINNET_903001_BYTES, MAINNET_FINAL_SAPLING_ROOTS};
+
+        let network = Network::Mainnet;
+        let first: Arc<Block> = BLOCK_MAINNET_903000_BYTES.zcash_deserialize_into().unwrap();
+        let second: Arc<Block> = BLOCK_MAINNET_903001_BYTES.zcash_deserialize_into().unwrap();
+        let sapling = sapling::tree::Root::try_from(**MAINNET_FINAL_SAPLING_ROOTS.get(&903_000).unwrap()).unwrap();
+        let no_root = Default::default();
+        let roots = BlockCommitmentTreeRoots { sapling: &sapling, orchard: &no_root, ironwood: &no_root };
+        let leaf = Node::from_block(&network, first.clone(), roots).unwrap();
+
+        let tip = Tip { height: 903_001, header: (*second.header).clone(), auth_data_root: second.auth_data_root().into(), roots: vec![leaf.clone()] };
+        assert!(tip_is_plausible(&network, &tip));
+        let sample = Sample { height: 903_000, header: (*first.header).clone(), auth_data_root: first.auth_data_root().into(), leaf, path: vec![] };
+        assert_eq!(verify(&network, &tip, &[0], &[sample.clone()]), Ok(tip.work()));
+
+        // A header whose proof of work no longer holds is refused, as the sample and as the tip.
+        let mut forged = sample.clone();
+        forged.header.nonce.0[0] ^= 1;
+        let Node::V1(data) = &mut forged.leaf else { unreachable!() };
+        data.subtree_commitment = forged.header.hash().0;
+        let forged_tip = Tip { roots: vec![forged.leaf.clone()], ..tip.clone() };
+        assert_eq!(verify(&network, &forged_tip, &[0], &[forged]), Err("sampled header has no valid proof of work"));
+        let mut forged_tip = tip.clone();
+        forged_tip.header.nonce.0[0] ^= 1;
+        assert!(!tip_is_plausible(&network, &forged_tip));
+        // A sample from another chain's tree is refused too.
+        assert!(verify(&network, &tip, &[0], &[Sample { height: 903_000, header: (*second.header).clone(), ..sample }]).is_err());
     }
 }
