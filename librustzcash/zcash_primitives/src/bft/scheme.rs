@@ -1,0 +1,431 @@
+//! Signature schemes for Crosslink's finalizer keys, behind one interface (post-quantum plan,
+//! phase 0). Nothing in the chain signs through this module yet: today's keys sign with
+//! `ed25519_zebra` directly, and moving them here comes with the formats that carry the new
+//! schemes.
+//!
+//! A key or a signature carries its scheme as a one-byte tag ahead of its fixed-size bytes, so a
+//! verifier takes the scheme from the tag and never tries another one on failure. Bonsai's own
+//! wire format names no revision, so its tag names the revision too: a later Bonsai revision gets
+//! a new tag, never this one.
+//!
+//! Every signature binds a context, as FIPS 205 does, so that one key's signatures for one purpose
+//! are never signatures for another. Bonsai encodes the context itself; for Ed25519 the bytes
+//! signed are `0 || len(context) || context || message`, the same encoding.
+
+use std::boxed::Box;
+use std::vec::Vec;
+
+use blake2b_simd::Params;
+
+/// A signature scheme, as tagged on the wire.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[repr(u8)]
+pub enum Scheme {
+    /// Ed25519, as `ed25519_zebra` implements it.
+    Ed25519 = 1,
+    /// Bonsai `ZPQ-B2SB-160` (ZIP 274), as `zpq-blake2-160` 0.4.0 defines it.
+    Bonsai040 = 2,
+}
+
+/// Bonsai 0.4.0's public key and signature sizes; `zpq-blake2-160` asserts them below.
+const BONSAI_PUBLIC_KEY_BYTES: usize = 40;
+const BONSAI_SIGNATURE_BYTES: usize = 7812;
+#[cfg(feature = "bonsai")]
+const _: () = assert!(
+    zpq_blake2_160::PUBLIC_KEY_BYTES == BONSAI_PUBLIC_KEY_BYTES
+        && zpq_blake2_160::SIGNATURE_BYTES == BONSAI_SIGNATURE_BYTES
+);
+
+/// The longest context a signature binds, as FIPS 205 allows.
+pub const MAX_CONTEXT_BYTES: usize = 255;
+
+impl Scheme {
+    pub fn from_tag(tag: u8) -> Option<Scheme> {
+        match tag {
+            1 => Some(Scheme::Ed25519),
+            2 => Some(Scheme::Bonsai040),
+            _ => None,
+        }
+    }
+
+    pub const fn public_key_len(self) -> usize {
+        match self {
+            Scheme::Ed25519 => 32,
+            Scheme::Bonsai040 => BONSAI_PUBLIC_KEY_BYTES,
+        }
+    }
+
+    pub const fn signature_len(self) -> usize {
+        match self {
+            Scheme::Ed25519 => 64,
+            Scheme::Bonsai040 => BONSAI_SIGNATURE_BYTES,
+        }
+    }
+}
+
+/// Why a key could not be made or could not sign.
+#[derive(Debug)]
+pub enum Error {
+    /// The context is longer than [`MAX_CONTEXT_BYTES`].
+    ContextTooLong,
+    /// This build has no signer for the scheme (Bonsai needs the `bonsai` feature).
+    SchemeUnavailable(Scheme),
+    #[cfg(feature = "bonsai")]
+    Bonsai(zpq_blake2_160::Error),
+}
+
+/// The bytes an Ed25519 signature covers: the context bound as FIPS 205 binds it.
+fn context_message(context: &[u8], message: &[u8]) -> Option<Vec<u8>> {
+    let len = u8::try_from(context.len()).ok()?;
+    let mut bytes = Vec::with_capacity(2 + context.len() + message.len());
+    bytes.extend_from_slice(&[0, len]);
+    bytes.extend_from_slice(context);
+    bytes.extend_from_slice(message);
+    Some(bytes)
+}
+
+/// A public key and its scheme.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub enum PublicKey {
+    Ed25519([u8; 32]),
+    Bonsai040([u8; BONSAI_PUBLIC_KEY_BYTES]),
+}
+
+/// A signature and its scheme. Bonsai's is boxed: at 7,812 bytes it is too large to move about
+/// by value.
+#[derive(Clone, PartialEq, Eq)]
+pub enum Signature {
+    Ed25519([u8; 64]),
+    Bonsai040(Box<[u8; BONSAI_SIGNATURE_BYTES]>),
+}
+
+fn tagged(scheme: Scheme, body: &[u8]) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(1 + body.len());
+    bytes.push(scheme as u8);
+    bytes.extend_from_slice(body);
+    bytes
+}
+
+/// The scheme and body of tagged bytes, if the tag names a scheme and the body is its length.
+fn untagged(bytes: &[u8], len: fn(Scheme) -> usize) -> Option<(Scheme, &[u8])> {
+    let (&tag, body) = bytes.split_first()?;
+    let scheme = Scheme::from_tag(tag)?;
+    (body.len() == len(scheme)).then_some((scheme, body))
+}
+
+impl PublicKey {
+    pub fn scheme(&self) -> Scheme {
+        match self {
+            PublicKey::Ed25519(_) => Scheme::Ed25519,
+            PublicKey::Bonsai040(_) => Scheme::Bonsai040,
+        }
+    }
+
+    /// The tag, then the key.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        match self {
+            PublicKey::Ed25519(key) => tagged(Scheme::Ed25519, key),
+            PublicKey::Bonsai040(key) => tagged(Scheme::Bonsai040, key),
+        }
+    }
+
+    pub fn from_bytes(bytes: &[u8]) -> Option<PublicKey> {
+        let (scheme, body) = untagged(bytes, Scheme::public_key_len)?;
+        Some(match scheme {
+            Scheme::Ed25519 => PublicKey::Ed25519(body.try_into().ok()?),
+            Scheme::Bonsai040 => PublicKey::Bonsai040(body.try_into().ok()?),
+        })
+    }
+
+    /// Whether `signature` is this key's, of its scheme, over `message` in `context`. A signature
+    /// of another scheme never verifies, and a build without the `bonsai` feature verifies no
+    /// Bonsai signature.
+    pub fn verify(&self, context: &[u8], message: &[u8], signature: &Signature) -> bool {
+        if context.len() > MAX_CONTEXT_BYTES {
+            return false;
+        }
+        match (self, signature) {
+            (PublicKey::Ed25519(key), Signature::Ed25519(sig)) => {
+                let (Ok(key), Some(bytes)) = (
+                    ed25519_zebra::VerificationKey::try_from(*key),
+                    context_message(context, message),
+                ) else {
+                    return false;
+                };
+                key.verify(&ed25519_zebra::Signature::from(*sig), &bytes).is_ok()
+            }
+            #[cfg(feature = "bonsai")]
+            (PublicKey::Bonsai040(key), Signature::Bonsai040(sig)) => {
+                zpq_blake2_160::verify(key, message, context, &sig[..])
+            }
+            _ => false,
+        }
+    }
+}
+
+impl Signature {
+    pub fn scheme(&self) -> Scheme {
+        match self {
+            Signature::Ed25519(_) => Scheme::Ed25519,
+            Signature::Bonsai040(_) => Scheme::Bonsai040,
+        }
+    }
+
+    /// The tag, then the signature.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        match self {
+            Signature::Ed25519(sig) => tagged(Scheme::Ed25519, sig),
+            Signature::Bonsai040(sig) => tagged(Scheme::Bonsai040, &sig[..]),
+        }
+    }
+
+    pub fn from_bytes(bytes: &[u8]) -> Option<Signature> {
+        let (scheme, body) = untagged(bytes, Scheme::signature_len)?;
+        Some(match scheme {
+            Scheme::Ed25519 => Signature::Ed25519(body.try_into().ok()?),
+            Scheme::Bonsai040 => Signature::Bonsai040(Box::new(body.try_into().ok()?)),
+        })
+    }
+}
+
+impl core::fmt::Debug for Signature {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let bytes = self.to_bytes();
+        write!(f, "Signature({:?}, {} bytes, ", self.scheme(), bytes.len() - 1)?;
+        for byte in &bytes[1..9] {
+            write!(f, "{byte:02x}")?;
+        }
+        write!(f, "..)")
+    }
+}
+
+impl core::fmt::Debug for PublicKey {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "PublicKey({:?}, ", self.scheme())?;
+        for byte in &self.to_bytes()[1..] {
+            write!(f, "{byte:02x}")?;
+        }
+        write!(f, ")")
+    }
+}
+
+/// How large a Bonsai key's signing budget is. Both modes share the verifier and the public key
+/// format; a custody key prepares far more one-time keys, so it is slower to make and holds more.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BonsaiMode {
+    /// About 2^21 signatures.
+    Regular,
+    /// About 2^28 signatures.
+    Custody,
+}
+
+/// Which kind of secret key to derive.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeySpec {
+    Ed25519,
+    Bonsai040(BonsaiMode),
+}
+
+impl KeySpec {
+    pub fn scheme(self) -> Scheme {
+        match self {
+            KeySpec::Ed25519 => Scheme::Ed25519,
+            KeySpec::Bonsai040(_) => Scheme::Bonsai040,
+        }
+    }
+
+    /// The byte that tells the derivation's modes apart (0 for a scheme without modes).
+    fn mode_byte(self) -> u8 {
+        match self {
+            KeySpec::Ed25519 | KeySpec::Bonsai040(BonsaiMode::Regular) => 0,
+            KeySpec::Bonsai040(BonsaiMode::Custody) => 1,
+        }
+    }
+}
+
+/// A secret key and its scheme.
+pub enum SecretKey {
+    Ed25519(ed25519_zebra::SigningKey),
+    #[cfg(feature = "bonsai")]
+    Bonsai040(Box<zpq_blake2_160::SigningKey>),
+}
+
+impl SecretKey {
+    /// Derives the `key_index`-th key of kind `spec` from a 32-byte seed. The scheme's tag, the
+    /// mode and the index all enter the derivation, so every (scheme revision, mode, index) gives
+    /// an unrelated key, as Bonsai asks of a public seed ("derive it on a path unique to the
+    /// revision, mode and key index"). Deterministic: the seed and these alone recover the key.
+    pub fn derive(spec: KeySpec, seed: &[u8; 32], key_index: u32) -> Result<SecretKey, Error> {
+        let mut input = [0u8; 2 + 4 + 32];
+        input[0] = spec.scheme() as u8;
+        input[1] = spec.mode_byte();
+        input[2..6].copy_from_slice(&key_index.to_le_bytes());
+        input[6..].copy_from_slice(seed);
+        let derived = Params::new().hash_length(64).personal(b"CrosslinkKeyDrv1").hash(&input);
+        let derived = derived.as_bytes();
+        match spec {
+            KeySpec::Ed25519 => {
+                let secret: [u8; 32] = derived[..32].try_into().expect("32 of 64 bytes");
+                Ok(SecretKey::Ed25519(ed25519_zebra::SigningKey::from(secret)))
+            }
+            #[cfg(feature = "bonsai")]
+            KeySpec::Bonsai040(mode) => {
+                let mut secret: [u8; 40] = derived[..40].try_into().expect("40 of 64 bytes");
+                let pk_seed: [u8; 20] = derived[40..60].try_into().expect("20 of 64 bytes");
+                let mode = match mode {
+                    BonsaiMode::Regular => zpq_blake2_160::KeyMode::Regular,
+                    BonsaiMode::Custody => zpq_blake2_160::KeyMode::Custody,
+                };
+                // `from_seed` wipes `secret` once it has derived the key's own secrets from it.
+                Ok(SecretKey::Bonsai040(Box::new(zpq_blake2_160::SigningKey::from_seed(mode, &mut secret, pk_seed))))
+            }
+            #[cfg(not(feature = "bonsai"))]
+            KeySpec::Bonsai040(_) => Err(Error::SchemeUnavailable(Scheme::Bonsai040)),
+        }
+    }
+
+    pub fn scheme(&self) -> Scheme {
+        match self {
+            SecretKey::Ed25519(_) => Scheme::Ed25519,
+            #[cfg(feature = "bonsai")]
+            SecretKey::Bonsai040(_) => Scheme::Bonsai040,
+        }
+    }
+
+    pub fn public_key(&self) -> PublicKey {
+        match self {
+            SecretKey::Ed25519(key) => {
+                PublicKey::Ed25519(ed25519_zebra::VerificationKeyBytes::from(key).into())
+            }
+            #[cfg(feature = "bonsai")]
+            SecretKey::Bonsai040(key) => PublicKey::Bonsai040(key.public_key()),
+        }
+    }
+
+    /// Signs `message` in `context`. A Bonsai key is stateless and does not count what it signs:
+    /// keeping within its budget (see [`BonsaiMode`]) is the caller's job.
+    pub fn sign(&self, context: &[u8], message: &[u8]) -> Result<Signature, Error> {
+        if context.len() > MAX_CONTEXT_BYTES {
+            return Err(Error::ContextTooLong);
+        }
+        match self {
+            SecretKey::Ed25519(key) => {
+                let bytes = context_message(context, message).ok_or(Error::ContextTooLong)?;
+                Ok(Signature::Ed25519(key.sign(&bytes).into()))
+            }
+            #[cfg(feature = "bonsai")]
+            SecretKey::Bonsai040(key) => {
+                key.sign(message, context).map(|sig| Signature::Bonsai040(Box::new(sig))).map_err(Error::Bonsai)
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{eprintln, format, vec};
+
+    use super::*;
+
+    const SEED: [u8; 32] = [7; 32];
+
+    fn specs() -> Vec<KeySpec> {
+        let mut specs = vec![KeySpec::Ed25519];
+        if cfg!(feature = "bonsai") {
+            specs.push(KeySpec::Bonsai040(BonsaiMode::Regular));
+        }
+        specs
+    }
+
+    #[test]
+    fn a_signature_verifies_only_for_its_key_message_and_context() {
+        for spec in specs() {
+            let key = SecretKey::derive(spec, &SEED, 0).unwrap();
+            let other = SecretKey::derive(spec, &SEED, 1).unwrap();
+            let public = key.public_key();
+            let sig = key.sign(b"vote", b"height 5").unwrap();
+            assert_eq!(sig.scheme(), spec.scheme());
+            assert!(public.verify(b"vote", b"height 5", &sig), "{spec:?}");
+            assert!(!public.verify(b"vote", b"height 6", &sig), "{spec:?}: another message");
+            assert!(!public.verify(b"proposal", b"height 5", &sig), "{spec:?}: another context");
+            assert!(!other.public_key().verify(b"vote", b"height 5", &sig), "{spec:?}: another key");
+            assert!(key.sign(&[0; MAX_CONTEXT_BYTES + 1], b"x").is_err());
+        }
+    }
+
+    #[test]
+    fn keys_and_signatures_read_back_from_their_tagged_bytes_and_nothing_else_does() {
+        for spec in specs() {
+            let key = SecretKey::derive(spec, &SEED, 0).unwrap();
+            let public = key.public_key();
+            let sig = key.sign(b"c", b"m").unwrap();
+            let (public_bytes, sig_bytes) = (public.to_bytes(), sig.to_bytes());
+            assert_eq!(public_bytes.len(), 1 + spec.scheme().public_key_len());
+            assert_eq!(sig_bytes.len(), 1 + spec.scheme().signature_len());
+            assert_eq!(PublicKey::from_bytes(&public_bytes), Some(public.clone()));
+            assert_eq!(Signature::from_bytes(&sig_bytes), Some(sig.clone()));
+            assert_eq!(Signature::from_bytes(&sig_bytes[..sig_bytes.len() - 1]), None, "short");
+            let mut long = sig_bytes.clone();
+            long.push(0);
+            assert_eq!(Signature::from_bytes(&long), None, "long");
+            let mut unknown = public_bytes.clone();
+            unknown[0] = 0xff;
+            assert_eq!(PublicKey::from_bytes(&unknown), None, "unknown tag");
+        }
+    }
+
+    #[test]
+    fn a_signature_of_one_scheme_never_verifies_under_another() {
+        let ed = SecretKey::derive(KeySpec::Ed25519, &SEED, 0).unwrap();
+        let sig = ed.sign(b"c", b"m").unwrap();
+        // A Bonsai key of any bytes, against an Ed25519 signature.
+        assert!(!PublicKey::Bonsai040([0; BONSAI_PUBLIC_KEY_BYTES]).verify(b"c", b"m", &sig));
+        let bonsai_sig = Signature::Bonsai040(Box::new([0; BONSAI_SIGNATURE_BYTES]));
+        assert!(!ed.public_key().verify(b"c", b"m", &bonsai_sig));
+    }
+
+    /// The derivation is pinned: a wallet recovers its keys from the seed alone, so a change to
+    /// it would lose them.
+    #[test]
+    fn derived_keys_are_pinned() {
+        let ed = SecretKey::derive(KeySpec::Ed25519, &SEED, 0).unwrap().public_key();
+        assert_eq!(format!("{ed:?}"), "PublicKey(Ed25519, 7e89d9fdf0b5e0bc6c0ac5ad4fdab739c52bce659cea2f08137f63b13387d925)");
+        #[cfg(feature = "bonsai")]
+        {
+            let bonsai = SecretKey::derive(KeySpec::Bonsai040(BonsaiMode::Regular), &SEED, 0).unwrap().public_key();
+            assert_eq!(format!("{bonsai:?}"), "PublicKey(Bonsai040, c00c1afbbb462fc79822eb98038f38277abd3534dce962acd8cebd482d31e7ece607253e1088e823)");
+        }
+    }
+
+    /// Times making a key, signing and verifying for each scheme. Run with
+    /// `cargo test --release -p zcash_primitives --features bonsai -- --ignored --nocapture bench_`.
+    #[test]
+    #[ignore]
+    fn bench_signature_schemes() {
+        use std::time::Instant;
+        let mut specs = specs();
+        if cfg!(feature = "bonsai") {
+            specs.push(KeySpec::Bonsai040(BonsaiMode::Custody));
+        }
+        for spec in specs {
+            let started = Instant::now();
+            let key = SecretKey::derive(spec, &SEED, 0).unwrap();
+            let keygen = started.elapsed();
+            let public = key.public_key();
+            const N: u32 = 20;
+            let started = Instant::now();
+            let sigs: Vec<Signature> = (0..N).map(|i| key.sign(b"bench", &i.to_le_bytes()).unwrap()).collect();
+            let sign = started.elapsed() / N;
+            let started = Instant::now();
+            for (i, sig) in (0..N).zip(&sigs) {
+                assert!(public.verify(b"bench", &i.to_le_bytes(), sig));
+            }
+            let verify = started.elapsed() / N;
+            eprintln!(
+                "{spec:?}: key {keygen:?}, sign {sign:?}, verify {verify:?}, public key {} B, signature {} B",
+                spec.scheme().public_key_len(),
+                spec.scheme().signature_len(),
+            );
+        }
+    }
+}
