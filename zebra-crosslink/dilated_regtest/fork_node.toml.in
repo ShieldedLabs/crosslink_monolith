@@ -35,6 +35,11 @@ staking_period = 150
 staking_day_window = 70
 staking_action_delay = 75
 
+# An upgrade inside the chains starts a second history tree, which a proof then has to span.
+[network.testnet_parameters.activation_heights]
+"NU6.3" = 1
+FeaturenetUpgrade1 = @UPGRADE@
+
 [rpc]
 cookie_dir = "@OUT@/fork@N@"
 enable_cookie_auth = false

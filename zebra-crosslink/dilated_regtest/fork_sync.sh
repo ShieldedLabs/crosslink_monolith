@@ -9,6 +9,7 @@
 #
 # Prints one line, `RESULT: long|short|none ...`, and exits 0 only for `long`.
 # ZEBRAD=<path> runs another build, to compare with one that has no FlyClient.
+# UPGRADE_AT=<height> activates a network upgrade there, inside both chains.
 # SLOT=<0..7> gives a run its own ports and output folder, so several can run at once.
 set -u
 LONG=${1:-300}; SHORT=${2:-150}; SLOT=${SLOT:-0}; RPC=$(( 2 + SLOT ))
@@ -43,7 +44,7 @@ PEERS=("" "" "" "$ADDR1, $ADDR2")
 
 start_node() {
   n=$1
-  sed "s|@ROOT@|$ROOT_TOML|g; s|@OUT@|$OUT_TOML|g; s|@SLOT@|$SLOT|g; s|@RPC@|$RPC|g; s|@START@|$START|g; s|@N@|$n|g; s|@SEED@|${SEED[$n]}|g; s|@MINER@|${MINER[$n]}|g; s|@PEERS@|${PEERS[$n]}|g" "$HERE/fork_node.toml.in" > "$OUT/fork$n.toml"
+  sed "s|@ROOT@|$ROOT_TOML|g; s|@OUT@|$OUT_TOML|g; s|@SLOT@|$SLOT|g; s|@RPC@|$RPC|g; s|@UPGRADE@|${UPGRADE_AT:-55296}|g; s|@START@|$START|g; s|@N@|$n|g; s|@SEED@|${SEED[$n]}|g; s|@MINER@|${MINER[$n]}|g; s|@PEERS@|${PEERS[$n]}|g" "$HERE/fork_node.toml.in" > "$OUT/fork$n.toml"
   # A throwaway seed, so the node does not open the wallet's first-run setup and wait on it.
   # It has a directory to itself because the node keeps its BFT log beside its seed.
   mkdir -p "$OUT/fork$n.id"; printf '%032d' "$n" > "$OUT/fork$n.id/secret.seed"
@@ -86,5 +87,6 @@ while [ $(( DEADLINE - $(date +%s) )) -gt 8 ]; do
   sleep 1
 done
 PROOFS=$(cat "$OUT/fork3.log" "$OUT/fork3.err" 2>/dev/null | grep -c 'flyclient\.proven')
-echo "RESULT: $CHOICE (node3 tip $(tip 3), proofs verified $PROOFS, $(( $(date +%s) - START )) s)"
+BYTES=$(cat "$OUT/fork3.log" "$OUT/fork3.err" 2>/dev/null | sed -n 's/.*flyclient\.proven.* bytes=\([0-9]*\).*/\1/p' | sort -n | tail -1)
+echo "RESULT: $CHOICE (node3 tip $(tip 3), proofs verified $PROOFS, largest ${BYTES:-0} bytes, $(( $(date +%s) - START )) s)"
 [ "$CHOICE" = long ]

@@ -4331,10 +4331,13 @@ pub fn sync(
                 // @Speed: Verified here on the sync loop: one Equihash check per sample.
                 match fly_peers.entry(connection_key).or_default().on_proof(&read_state.network(), msg) {
                     Ok(Some((proven, shown))) => {
-                        tracing::info!(name: "flyclient.proven", peer = ?connection_address, tip_height = proven.tip_height, work = proven.work);
-                        if let Some(fork_height) = flyclient::heavier_fork_below_finality(&block_writer.finalized_state.db, &proven, &shown) {
-                            tracing::error!(name: "flyclient.heavier_fork", peer = ?connection_address, fork_height, tip_height = proven.tip_height, work = proven.work,
-                                "a peer proved a chain with more work than ours that leaves ours below our finalized tip; this node cannot follow it");
+                        tracing::info!(name: "flyclient.proven", peer = ?connection_address, tip_height = proven.tip_height, work = proven.work, bytes = msg.len());
+                        if let Some(fork_height) = flyclient::fork_below_finality(&block_writer.finalized_state.db, &shown) {
+                            fly_peers.entry(connection_key).or_default().disown();
+                            if flyclient::outweighs_ours(&block_writer.finalized_state.db, &proven) {
+                                tracing::error!(name: "flyclient.heavier_fork", peer = ?connection_address, fork_height, tip_height = proven.tip_height, work = proven.work,
+                                    "a peer proved a chain with more work than ours that leaves ours below our finalized tip; this node cannot follow it");
+                            }
                         }
                         dl_init_wanted = true;
                     }
