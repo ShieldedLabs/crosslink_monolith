@@ -478,7 +478,7 @@ fn proof_of_work_is_valid(network: &Network, header: &Header, height: u32) -> bo
         return false;
     };
     threshold <= network.target_difficulty_limit()
-        && header.proof_of_work_hash(network, Height(height)) <= threshold
+        && header.hash() <= threshold
         && header.solution.check(header).is_ok()
 }
 
