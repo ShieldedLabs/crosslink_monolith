@@ -69,7 +69,7 @@ impl Header {
     /// Writes every field of the header but the fat pointer: the version through the Equihash
     /// solution, the bytes a standard Equihash miner hashes.
     #[allow(clippy::unwrap_in_result)]
-    pub(crate) fn zcash_serialize_without_fat_pointer<W: io::Write>(
+    pub fn zcash_serialize_without_fat_pointer<W: io::Write>(
         &self,
         mut writer: W,
     ) -> Result<(), io::Error> {
