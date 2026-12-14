@@ -839,15 +839,12 @@ fn crosslink_fat_pointer_changed_after_the_commitment_keeps_the_block_hash() {
     test_bytes(tf.write_to_bytes());
 }
 
-/// Below FeaturenetUpgrade2 a block's hash is what it was before the pointer was bound:
-/// the regtest genesis, and the ten blocks of finality diagram scene 1, the last four of which
-/// cite TFCs. The hashes were recorded from the scene as the node loaded it before the
-/// binding existed (commit 32a059c6). Needs no node.
+/// Pins the block hashes below FeaturenetUpgrade2: the regtest genesis, and the ten blocks of
+/// finality diagram scene 1, the last four of which cite TFCs. A block's hash leaves out its fat
+/// pointer. Needs no node.
 ///
-/// NOTE: this builds scene 1 UNBONDED (`diagram_scene_1(false)`), the shape it had when the hashes
-/// were recorded; every other user of the scene builds it bonded. Re-recording the hashes from
-/// `diagram_scene_1(true)` would let the unbonded path go, at the cost of no longer comparing
-/// against output from before the binding.
+/// NOTE: this builds scene 1 UNBONDED (`diagram_scene_1(false)`); every other user of the scene
+/// builds it bonded.
 #[test]
 fn crosslink_block_hashes_without_featurenet_upgrade_2_are_unchanged() {
     assert_featurenet_upgrade_2_beyond_scenarios(&regtest_network(&HARNESS_PARAMETERS));
@@ -859,16 +856,16 @@ fn crosslink_block_hashes_without_featurenet_upgrade_2_are_unchanged() {
 
     let (_, pow) = diagram_scene_1(false);
     let recorded = [
-        "cfb89d521721f3701f91e9694c2af5c771e824151f7c97b43be933fb48edc62f",
-        "fdfad1b116eedb950a10c390c90dadf9a1c51474c309e0c908b8bf950a21d0ba",
-        "e61f66d735a00551dff49bf1655317fdb6fb339e3e213f14a1e0be90f6c14d13",
-        "acddb611e758944eac867a216e35817c1e0dee5ffe59a42b3e94915fe4efe5a6",
-        "c94c501de9865044a242971f41384c239fa37edff2f38497e5b72385188429ec",
-        "8e675045103ad0a3dc0b53ccbe4db4e59f8b435af62f61490a5e5135470ae915",
-        "881a5e9cb5241ff0ded972912cbd82b1d4aeca6ed470a71c844b57774823a782",
-        "af5079db84a11e9e45bba032c2222fd1d6d4e218d1c4d6c1644f4b63097c20cd",
-        "1e144a99639c95a176252edb320aba4d8e951ea4122f9bb8e0b010bc99a1bd22",
-        "d8a09226dbe218be557c69b97badaec15b058cc0c78170fe13f52ac5095ed034",
+        "48d58c77a820cda25be60dc388224697e69502d7902c76f8663c0696dfcf0801",
+        "38f8fb27ec0cb7153de5175dd7af2eefb22b6cb0a30dc0fc4d499aa8f7a15a10",
+        "478ed228e999c07993e03e26f218378457ef59c799fd33b75b93f128f3e1632b",
+        "2cb6af6f08495d166e03a2513b01a3f38acf1f7a78db3845a044e225969b55e2",
+        "d5229709f70425a7b489f2911115f014bf9664e692ac6f7067138554ac1f3760",
+        "fd8c53453ef0379e1ab2d12f1c50507c6b61612e127253913f156000a6a8e2a1",
+        "2ed44c24fc02ee8b9d010dfc4ddc18fc45f5ce710d2d2eb8c5f4b8043ab330f2",
+        "680bc70962a95724b47ad4a4d0a366b6cf674e66326678d55b727141ce229d8c",
+        "92571d7320da17637f6f36b6e74fa9100d75140345158899fcef6684abd9beb7",
+        "0cc64ef3866c0f766dec059d29d3f9d52a2095174a0d8bb98bbe2dd9c652fd21",
     ];
     assert_eq!(pow.iter().map(|b| b.hash().to_string()).collect::<Vec<_>>(), recorded);
     assert!(pow[6..].iter().all(|b| b.header.fat_pointer_to_tfc != FatPointerToTFC::null()));
@@ -967,23 +964,23 @@ fn crosslink_kat_signed_featurenet_upgrade_2_scene() {
         hex(&sha2::Sha256::digest(sigs.iter().flat_map(|sig| sig.0).collect::<Vec<u8>>()))
     };
     // The block mining the bond, at height 3; every block below it is pinned through its hash.
-    assert_eq!(bond_block_hash.to_string(), "d65e2f103b41cadfc90176553815978e124021e673eeec524f10b1303146da71");
+    assert_eq!(bond_block_hash.to_string(), "4a7e9dc284f5c9f6ba1c50c5c72b8b8f3f2636d58d46e5940a912c168bac5af5");
     // Heights 4 to 10; the last is the block citing BFT height 1.
     let recorded_pow = [
-        "f134ff0f4857124f184e01cc0fbaa943c8310da2e3c15994c8a94de3f187f47a",
-        "b75a742064fcdc827a40d0064cad9f30446c63eb48c4560ca3f0eaf55058a5a8",
-        "f65638b762b48a33ed8834abc18c866efc3c262c8eb82854b20af02ab46bbba0",
-        "76f867fdd47f13be2b9d7aee3013e7c3774d78460dd3b2881ba28cf62f3da124",
-        "5149f04b779e54eab77c76ef29fbf3e99361d4c5ca8ce1a3d896e5ac277716b2",
-        "d3e7589a1bf48419e65bbfc616e86e68430fdc3434151b2a84a561e4fc96e7c8",
-        "37397867a84e4a5e05be7e319e152f0b360c446d9fa73a1ceb9e92e3d0d31b6d",
+        "dbe3cbf8614280a86c79cca2dcd0f4dec5cd22583fcb58d5fa8361bdcf5795b0",
+        "5ca7e39df4da206facd0cead8f179cd252f57139949948a29a78f154ad70df89",
+        "38652051eb2526caa62d9e602ce617a9046cbb897885a5b2f9791663220b36ee",
+        "5b2ef9e90866c574f2433ee44a1a6a9a3af2030b78ba09b90d4d115737502705",
+        "738a3161b716b79d9ff2cce62d8c710c11ff2757d188171b16b80dd4a711f2eb",
+        "da366dcb45fbfea1536717b4b682875f80de75f8e917eba1fb3096eb16561057",
+        "fcac5c9e41bde9cdb0314d0f1e450d4352082234920815c06b6905232b79abd7",
     ];
     assert_eq!(pow.iter().map(|b| b.hash().to_string()).collect::<Vec<_>>(), recorded_pow);
     // The TFCs' blake3 hashes, heights 0 to 2.
     let recorded_bft = [
-        "c5d2cdf3129bda0debcb4036e65f120222b98500d11f66b7d89ef0f8d8ad22ff",
-        "71ee2e5e1d72d7bdab0ea6c0b25727ecf3026083006eae3e387e81a6f6d01e0a",
-        "22e0fd15c8c14388177d479a095a97598f712ca6630cf0fc4597c989fdf1c619",
+        "d2611005434b636e248226fa246f5a5fba716543f5b78bdafbcf1ffe4eb7511b",
+        "90f65e8c7fb0186c8a0c36697edc2eac117f659c802ca8e100eada8e5c1fdb6d",
+        "08b36cf667838a7be21b33d82d38891dd0552cd9acb7008df4380cd55d198084",
     ];
     assert_eq!([&bft0, &bft1, &bft2].map(|bft| hex(&bft.0.block.blake3_hash().0)), recorded_bft);
     // The namespaces: height 1's is the FeaturenetUpgrade2 branch id alone (the slashfork's
@@ -993,19 +990,19 @@ fn crosslink_kat_signed_featurenet_upgrade_2_scene() {
     // The fat pointers whole: the vote template (hash, height, round with the commit bit), then
     // the signer count and each signer's key and signature.
     let recorded_fat_pointers = [
-        "c5d2cdf3129bda0debcb4036e65f120222b98500d11f66b7d89ef0f8d8ad22ff0000000000000000000000800000",
-        "71ee2e5e1d72d7bdab0ea6c0b25727ecf3026083006eae3e387e81a6f6d01e0a01000000000000000000008001009ec1cdbf37c48babd805f821ae1b9340a4a4da067768d01c77ab1d7ce52d17370fc5fb7f91ff89d58c43113a1b244442dd4cf063522172106f7df697d1cb76751bd60a7305f12c7cd1aff5889b32e84d5d314b3caf8f0c2aeaac1fb987431708",
-        "22e0fd15c8c14388177d479a095a97598f712ca6630cf0fc4597c989fdf1c61902000000000000000000008001009ec1cdbf37c48babd805f821ae1b9340a4a4da067768d01c77ab1d7ce52d1737b7c93184e7a79550c92e7eb6ceeb1619c4ecf76fba974f8bdc98ddd9aeee874a817630c6f95c892ce9805340477eaeb4f8f734828260ecffe969d5ffe8983b08",
+        "d2611005434b636e248226fa246f5a5fba716543f5b78bdafbcf1ffe4eb7511b0000000000000000000000800000",
+        "90f65e8c7fb0186c8a0c36697edc2eac117f659c802ca8e100eada8e5c1fdb6d01000000000000000000008001009ec1cdbf37c48babd805f821ae1b9340a4a4da067768d01c77ab1d7ce52d17377de3eb92515b28adc963db1b74781dc21346b4810ccdf866dab789e1db66ae1fcebe58d04a9f3f03ec5a804540be4035c670999e8d1938700c49ee1b25095605",
+        "08b36cf667838a7be21b33d82d38891dd0552cd9acb7008df4380cd55d19808402000000000000000000008001009ec1cdbf37c48babd805f821ae1b9340a4a4da067768d01c77ab1d7ce52d17378bda0cb3d6a1a5a6b0fd0471e48793ce590e69317ed464640d8c39cf18252433d849fc321a1f64e0b00026c56dde4087875e800b9bcd8836976466b515cffe0b",
     ];
     assert_eq!([&bft0, &bft1, &bft2].map(|bft| hex(&bft.0.fat_ptr.to_bytes())), recorded_fat_pointers);
     // SHA-256 of the proposer's chunk signatures for heights 1 and 2, concatenated.
-    assert_eq!(sigs_digest(&sigs1), "e0c9b3afcdc704a0f3d5f4088a997f1e75371ee34469cb6113c5183520ef9869");
-    assert_eq!(sigs_digest(&sigs2), "8249fad3718851561cabea3c75c8b5276f9996163f68d65c2c017d6e5cae6123");
+    assert_eq!(sigs_digest(&sigs1), "c8f8cdc8831002ca0ae1893f85be04253f020f78957d15a74bcfa1b622fefa48");
+    assert_eq!(sigs_digest(&sigs2), "78229a21bc5e958bba89046d6ac674ba58e37312fe9e94464317f1364dbc5c59");
     // The citing block's pointer digest, and the hashBlockCommitments that binds it.
     let height = honest.coinbase_height().expect("generated blocks have a height");
     let digest = zebra_chain::block::fat_pointer_digest_at(&network, height, &honest.header.fat_pointer_to_tfc);
-    assert_eq!(hex(&digest), "9fb2cb5cbb0b840a2b4e3400da6ddb131a43047d1b89889539a3687a41f4e6e7");
-    assert_eq!(hex(&honest.header.commitment_bytes.0), "06b5bc4cc2930469626cd2983758eb910d958a7ad879d693405783e2a5e2482c");
+    assert_eq!(hex(&digest), "5818454823cedb129059cd7f34d20ab90b61f612fe4a7ea9e65f7fd8ec99be80");
+    assert_eq!(hex(&honest.header.commitment_bytes.0), "74ac93a1c150cc38c8c47cb593a9c861ae1f700875fb50d855bfaff8a4bee940");
 
     tf.push_instr_load_pos_signed(&bft0, &[], -1, 0);
     tf.push_instr_load_pos_signed(&bft1, &sigs1, -1, 0);
@@ -7206,7 +7203,7 @@ fn crosslink_fat_pointer_certificates_are_hash_only_below_featurenet_upgrade_2()
 /// it passes the certificate check (`admit_fat_pointer`) and every other rule, and only the
 /// commitment check can refuse it: that is what makes these copies isolate the binding. With the
 /// upgrade below the scenario the honest block is accepted and each copy refused with the
-/// commitment error; with it above, all three are accepted as siblings.
+/// commitment error; with it above, a copy is the honest block by hash.
 fn fat_pointer_binding_on_a_roster_across_featurenet_upgrade_2(upgrade: Option<u32>) {
     let (network, node_config) = network_with_featurenet_upgrade_2_at(&TWELVE_SEATS_PARAMETERS, upgrade);
     let mut tf = TF::new_with_node_config(&TWELVE_SEATS_PARAMETERS, &node_config);
@@ -7247,21 +7244,27 @@ fn fat_pointer_binding_on_a_roster_across_featurenet_upgrade_2(upgrade: Option<u
             ..honest_block.as_ref().clone()
         })
     };
+    // A copy has the honest block's hash, which leaves out the pointer (#417), so the copies come
+    // first: once the node holds the honest block, a copy is a block it already has.
+    let copies: Vec<Arc<Block>> = other_signers.iter().map(|certificate| with_pointer(certificate.clone())).collect();
+    for (certificate, copy) in other_signers.iter().zip(&copies) {
+        assert_eq!(certificate.vote_for_block_without_finalizer_public_key, honest.vote_for_block_without_finalizer_public_key);
+        assert_ne!(certificate.signatures, honest.signatures);
+        assert_eq!(copy.header.commitment_bytes, honest_block.header.commitment_bytes);
+        assert_eq!(copy.hash(), honest_block.hash());
+        if strict {
+            tf.push_instr_load_pow(copy, SHOULD_FAIL);
+            tf.push_instr_expect_rejection_reason("InvalidChainHistoryBlockTxAuthCommitment", 0);
+            tf.push_instr_expect_pow_chain_length(122, 0);
+        }
+    }
     tf.push_instr_load_pow(&honest_block, 0);
     tf.push_instr_expect_pow_chain_length(123, 0);
     tf.push_instr_expect_pow_tip(&honest_block.hash(), 0);
-    for certificate in &other_signers {
-        assert_eq!(certificate.vote_for_block_without_finalizer_public_key, honest.vote_for_block_without_finalizer_public_key);
-        assert_ne!(certificate.signatures, honest.signatures);
-        let copy = with_pointer(certificate.clone());
-        assert_eq!(copy.header.commitment_bytes, honest_block.header.commitment_bytes);
-        assert_ne!(copy.hash(), honest_block.hash());
-        tf.push_instr_load_pow(&copy, if strict { SHOULD_FAIL } else { 0 });
-        if strict {
-            tf.push_instr_expect_rejection_reason("InvalidChainHistoryBlockTxAuthCommitment", 0);
-            tf.push_instr_expect_pow_tip(&honest_block.hash(), 0);
-        }
+    for copy in &copies {
+        tf.push_instr_load_pow(copy, ANY_OUTCOME);
         tf.push_instr_expect_pow_chain_length(123, 0);
+        tf.push_instr_expect_pow_tip(&honest_block.hash(), 0);
     }
     tf.push_instr_expect_node_alive(0);
 
