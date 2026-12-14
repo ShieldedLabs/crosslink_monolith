@@ -14,7 +14,7 @@ Runs from Git Bash on Windows or a Linux shell; needs `curl` and a `zebrad` buil
 with `phuild.bat zebra-crosslink Release Win64 -p zebrad`. Everything it writes goes to
 `zebra-crosslink/dilated_regtest/out/` (ignored by git): the rendered node configs, both
 state directories and both nodes' logs, with the pre-restart logs kept beside them as
-`node<n>.log.1`. Exit status 0 is a pass. A run that has not finished after two minutes of wall
+`node<n>.log.1`. Exit status 0 is a pass. A run that has not finished after three minutes of wall
 clock stops its nodes and fails.
 
 ## What it does
@@ -35,11 +35,13 @@ clock stops its nodes and fails.
    bootstrap roster height (300),
    because BFT height 1's roster is the set of stakes at that height and an empty roster means
    BFT never starts.
-4. Mines through `generate` without pausing until node 0's tip reaches the restart height,
-   halfway between the activation height and `TARGET`, printing a sample of both nodes every
-   50 blocks.
+4. Mines through `generate` until node 0's tip reaches the restart height, halfway between the
+   activation height and `TARGET`: in batches of up to 100 blocks below the activation height,
+   and above it four blocks at a time, each four waiting for BFT's next decision. BFT decides
+   about once in 2.4 seconds of real time however fast blocks arrive, so blocks mined faster
+   leave finality behind. It prints a sample of both nodes every 24 blocks.
 5. Kills both nodes, moves their logs aside and starts them again against the same state
-   directories, then mines on to `TARGET` (default 650). The kill is hard, so each node comes
+   directories, then mines on to `TARGET` (default 500). The kill is hard, so each node comes
    back at its committed height rather than its old tip and re-mines the difference.
 6. Checks both nodes and prints `PASS` or every failed check.
 

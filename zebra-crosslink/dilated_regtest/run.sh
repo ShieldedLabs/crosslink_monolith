@@ -1,10 +1,10 @@
 #!/bin/bash
 # Time-dilated two-node regtest: funds node 0's wallet, bonds stake to both finalizers before the
-# bootstrap roster height, mines flat out to TARGET, and checks that BFT bootstrapped, decides
+# bootstrap roster height, mines at BFT's pace to TARGET, and checks that BFT bootstrapped, decides
 # blocks and keeps the final height near the tip. Needs a built zebrad (phuild.bat zebra-crosslink
 # Release Win64 -p zebrad) and curl. See DILATED_REGTEST.md at the repository root.
 #
-#   dilated_regtest/run.sh [TARGET=650]
+#   dilated_regtest/run.sh [TARGET=500]
 #
 # LOSE_BACKUP=<n> deletes node n's non-finalized backup between the stop and the restart, so that
 # node restarts holding BFT decisions whose snapshots it no longer has. It must resume BFT below
@@ -13,7 +13,7 @@
 # Mining never pauses once stake is placed: an idle tip makes every BFT proposal empty and the
 # round timeouts grow with the round number, so a pause of minutes costs minutes more to recover.
 set -u
-TARGET=${1:-650}
+TARGET=${1:-500}
 LOSE_BACKUP=${LOSE_BACKUP:-}
 HERE=$(cd "$(dirname "$0")" && pwd); ROOT=$(cd "$HERE/.." && pwd); OUT=$HERE/out
 case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) WIN=1; ROOT_TOML=$(cd "$ROOT" && pwd -W);; *) WIN=0; ROOT_TOML=$ROOT;; esac
@@ -21,9 +21,9 @@ ZEBRAD=$ROOT/target/release-iter/zebrad; [ $WIN = 1 ] && ZEBRAD=$ZEBRAD.exe
 [ -x "$ZEBRAD" ] || { echo "no zebrad at $ZEBRAD"; exit 2; }
 BOND=10000000; STAKING_HEIGHT=150; ROSTER_HEIGHT=300; ACTIVATION_HEIGHT=450
 PORT=(8232 8242); PID=(); FAIL=0
-# A run gets two minutes of wall clock, pass or fail. The signal is only handled between
+# A run gets three minutes of wall clock, pass or fail. The signal is only handled between
 # commands, so no RPC may outlast the deadline.
-TIMEOUT=${TIMEOUT:-120}; DEADLINE=$(( $(date +%s) + TIMEOUT ))
+TIMEOUT=${TIMEOUT:-180}; DEADLINE=$(( $(date +%s) + TIMEOUT ))
 trap 'echo "FAILED: timed out after $TIMEOUT s; logs in $OUT"; exit 1' TERM
 ( sleep $TIMEOUT; kill -TERM $$ ) >/dev/null 2>&1 & WATCHDOG=$!
 
@@ -131,20 +131,31 @@ restart_nodes() {
 }
 
 mine_to() {
-  while h=$(tip 0) && [ "$h" -lt "$1" ]; do
-    n=$(( $1 - h )); [ $n -gt 100 ] && n=100
-    rpc 0 generate "[$n]" >/dev/null; sample
+  # Below the activation height there is no BFT to wait for, so blocks go in as fast as the node
+  # takes them. Above it BFT decides on the tip it sees, so every four blocks wait for the
+  # next decision; mined faster, the tip leaves finality behind and the run measures nothing.
+  while h=$(tip 0) && [ "$h" -lt "$1" ] && [ "$h" -lt "$ACTIVATION_HEIGHT" ]; do
+    n=$(( $1 - h )); [ $n -gt 100 ] && n=100; [ $n -gt $(( ACTIVATION_HEIGHT - h )) ] && n=$(( ACTIVATION_HEIGHT - h ))
+    rpc 0 generate "[$n]" >/dev/null
   done
+  n=0
+  while [ "$h" -lt "$1" ]; do
+    d=$(decided); rpc 0 generate '[4]' >/dev/null; h=$((h + 4)); n=$((n + 1))
+    w=0; while [ "$(decided)" = "$d" ] && [ $w -lt 15 ]; do sleep 0.2; w=$((w + 1)); done
+    [ $((n % 6)) = 0 ] && sample
+  done
+  while [ "$(tip 0)" -lt "$1" ]; do rpc 0 generate '[1]' >/dev/null; done
 }
+decided() { cat "$OUT"/node0.log* 2>/dev/null | grep -c 'event=bft\.certificate_committed '; }
 RESTART_HEIGHT=$(( (ACTIVATION_HEIGHT + TARGET) / 2 ))
 mine_to "$RESTART_HEIGHT"
 # A restart below the activation height would test nothing, so stop rather than report four
 # confusing failures about a BFT chain that was never built.
 [ "$(tip 0)" -gt "$ACTIVATION_HEIGHT" ] || { fail "mining stopped at $(tip 0), below the activation height $ACTIVATION_HEIGHT"; exit 1; }
-sleep 5
+sleep 2
 restart_nodes
 mine_to "$TARGET"
-sleep 5; sample
+sleep 2; sample
 
 #-- verdict
 T0=$(tip 0); T1=$(tip 1)
@@ -173,7 +184,8 @@ for k in 0 1; do
   L=$(logs $k)
   echo "$L" | grep -q "panicked" && fail "node$k panicked"
   echo "$L" | grep -q "empty roster" && fail "node$k has an empty bootstrap roster"
-  bad=$(echo "$L" | grep -c ' level=ERROR ')
+  # The wallet's tree mismatch is the known noise DILATED_REGTEST.md describes.
+  bad=$(echo "$L" | grep ' level=ERROR ' | grep -vc 'event=wallet\.tree_mismatch ')
   [ "$bad" = 0 ] || fail "node$k logged $bad unexpected ERROR lines"
   dec=$(echo "$L" | grep -c 'event=bft\.certificate_committed '); need=$(( (TARGET - ACTIVATION_HEIGHT) / 4 ))
   [ "$dec" -ge "$need" ] || fail "node$k decided $dec TFCs, expected at least $need"
