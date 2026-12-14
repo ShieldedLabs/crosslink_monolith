@@ -8298,6 +8298,7 @@ dependencies = [
  "toml 1.1.4+spec-1.1.0",
  "tower 0.4.13",
  "tracing",
+ "zcash_history",
  "zcash_keys",
  "zcash_primitives",
  "zcash_protocol",

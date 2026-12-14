@@ -79,6 +79,7 @@ tower = { workspace = true, features = ["buffer", "util"] }
 tracing = { workspace = true }
 
 sapling-crypto = { workspace = true }
+zcash_history = { workspace = true }
 zcash_primitives = { workspace = true }
 zcash_protocol = { workspace = true }
 

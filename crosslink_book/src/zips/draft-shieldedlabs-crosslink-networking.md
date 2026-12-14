@@ -71,6 +71,10 @@ TODO: Sources: `zebra-crosslink/zebra-state/src/new_network.rs`.
 
 TODO: Sources: `zebra-crosslink/zebra-state/src/new_network/bft_sync.rs`.
 
+## Proofs of chain work
+
+TODO: Sources: `zebra-crosslink/zebra-state/src/new_network/flyclient.rs`; `zebra-crosslink/zebra-state/src/new_network.rs`.
+
 ## Coexistence with the Zcash peer-to-peer protocol
 
 TODO: Sources: `crosslink_book/src/crosslink-design-overview-20260914/07-networking-and-sync.md`.

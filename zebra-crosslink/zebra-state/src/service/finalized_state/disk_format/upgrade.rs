@@ -23,6 +23,7 @@ use DbFormatChange::*;
 use crate::service::finalized_state::ZebraDb;
 
 pub(crate) mod add_finalizer_addresses;
+pub(crate) mod add_flyclient_nodes;
 pub(crate) mod add_ironwood_tree;
 pub(crate) mod add_subtrees;
 pub(crate) mod block_info_and_address_received;
@@ -134,7 +135,9 @@ fn format_upgrades(
             "store the valid round with BFT proposal signatures",
             Version::new(32, 0, 0),
         )),
-    ] as [Box<dyn DiskFormatUpgrade>; 12])
+        // Backfills the FlyClient history tree nodes of already-finalized blocks.
+        Box::new(add_flyclient_nodes::Upgrade),
+    ] as [Box<dyn DiskFormatUpgrade>; 13])
         .into_iter()
         .filter(move |upgrade| upgrade.version() > min_version())
 }
