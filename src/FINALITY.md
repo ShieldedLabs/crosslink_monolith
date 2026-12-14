@@ -1,63 +1,44 @@
-# Crosslink finality semantics and Zebra policy boundaries
+# Finality in Zebra Crosslink
 
-This document separates the three Crosslink 2 protocol quantities that Zebra's design retains
-from Zebra's irreversible state-commit boundary, legacy reorg-depth fallback, and
-consumer-specific meanings of "final".
+This document describes how Zebra Crosslink implements finality: the quantities it stores beside
+the protocol's, where each is computed and written, what each consumer may read, and where the
+code at this revision falls short. The protocol it implements is the Specification's: the BFT
+side and its validity rules in [section 4](crosslink-design-overview-20260914/04-bft-side.md),
+mutual reference in [section 5](crosslink-design-overview-20260914/05-mutual-reference.md),
+sticky fork choice and the update of `fin` in
+[section 9](crosslink-design-overview-20260914/09-sticky-fork-choice.md), and the kinds of
+finality in [section 10](crosslink-design-overview-20260914/10-kinds-of-finality.md). This
+document does not restate it.
 
-It keeps three layers apart:
+It keeps two layers apart:
 
-- **Book**: Crosslink 2 as the pinned TFL Book specifies it (§1).
-- **Zebra Crosslink**: the behavior this tree implements. It is the Book's construction without
-  Stalled Mode, with sticky fork choice, persisted `fin`, and every remaining CL2 validity rule,
-  Linearity made strict (§3.4).
-  Statements in this layer are requirements, including where the code does not meet them yet.
+- **Zebra Crosslink**: the behavior this tree implements. Statements in this layer are
+  requirements, including where the code does not meet them yet.
 - **Current tree**: the code at this revision of the repository. Statements in this layer
   describe code that the implementation changes, and are not requirements.
 
 | section | layer |
 |---|---|
-| §1 Scope | Book, with Zebra Crosslink's parameter and Stalled Mode choices |
+| §1 Scope | the current tree's parameters |
 | §2 Terminology | Zebra Crosslink; the Zebra-specific quantities note their current-tree form |
-| §3 Crosslink 2 model | Book, with the consequences for Zebra Crosslink |
-| §4.1 Raw fork choice | Book |
-| §4.2 Finalized-prefix policy | a general policy, and its current-tree form |
-| §4.3 Sticky fork choice | Zebra Crosslink, ending with the current tree |
+| §3 Crosslink 2 model | where the Specification defines each part, with what is specific to Zebra |
+| §4 Fork choice | where the Specification defines it; §4.3 ends with the implementation and the current tree |
 | §5 Implementation inventory | current tree |
 | §6 Divergences | current tree, measured against Zebra Crosslink |
 | §7 Names and consumer contracts | Zebra Crosslink |
 | §8 Implementation status and pitfalls | current-tree facts that constrain the implementation |
 
 Where a section mixes layers, a paragraph opens with its layer in bold.
-A companion visual explanation is in
-[`FINALITY_DIAGRAM.html`](../../FINALITY_DIAGRAM.html).
+[A Visual Guide to Finality and Fork Choice](guides/finality-and-fork-choice.md) draws the
+cases.
 
 ## 1. Scope and source maturity
 
-Crosslink 2 is parameterized by a best-chain protocol `Π_bc` and a BFT protocol `Π_bft`; it is
-not intrinsically a PoW/PoS protocol. This tree's Zebra prototype instantiates the best-chain
-side with PoW and the BFT side with a stake-based protocol. The generic model below therefore
-uses `bc` and `bft`; implementation observations use PoW and PoS/BFT.
-
-The primary design source is the original TFL Book at pinned revision
-[`daira/tfl-book@fe6e1d6`](https://github.com/daira/tfl-book/tree/fe6e1d6f403f62da46c64e8f5a7db3cb188ffae2).
-The adaptation in `ShieldedLabs/zebra-crosslink` is useful implementation context, but
-[describes itself as an almost-direct paste that may be incomplete, confusing, or
-inconsistent](https://github.com/ShieldedLabs/zebra-crosslink/blob/6d02a1b80f896d08f923e39b2505f0565efb5787/book/src/design/cl2-construction.md#L3-L7)
-and records Zebra-specific omissions such as Stalled Mode.
-
-The pinned construction currently defines
-[`candidate(H)` as written below](https://github.com/daira/tfl-book/blob/fe6e1d6f403f62da46c64e8f5a7db3cb188ffae2/src/design/crosslink/construction.md#L423-L438).
-Its rationale nevertheless ends with a TODO to choose between that clamp and a stronger Last
-Final Snapshot rule based on proof and latency results
-([lines 510–517](https://github.com/daira/tfl-book/blob/fe6e1d6f403f62da46c64e8f5a7db3cb188ffae2/src/design/crosslink/construction.md#L510-L517)).
-This document treats the formula as the current construction, not as a settled protocol
-decision beyond that source revision.
-
-Zebra Crosslink omits Stalled Mode. The Book builds bounded availability from three parts: the
-finalization gap bound `L`, the Finality Depth rule with its stalled-block exception, and the
-bounded-available client view `ba_μ` with its confirmation depth `μ`. This design has none of
-them; §3.3 derives why omitting Stalled Mode removes the other two, and what the remaining
-definitions guarantee.
+The Specification says how its protocol relates to Crosslink 2 as the pinned TFL Book specifies
+it ([Relation to Crosslink 2](crosslink-design-overview-20260914.md#relation-to-crosslink-2)),
+and defines the notation used here
+([Notation](crosslink-design-overview-20260914.md#notation)). This document writes `bc_best` for
+the node's best chain, bc-block for a PoW block, and bft-block for a TFC.
 
 **Current tree.** The prototype sets `σ = 4` in `librustzcash/zcash_primitives/src/bft.rs`
 (`PROTOTYPE_PARAMETERS`). The source code explicitly warns that this value has not been
@@ -65,33 +46,14 @@ verified as secure or performant. The Book's `L` is not a parameter of this desi
 from `ZcashCrosslinkParameters`, from the node configuration, and from the test format, whose
 parameter instruction writes a zero in its place.
 
-### Notation
-
-`prune_k(C)` means `C` with its last `k` blocks removed, with genesis as the floor. It is the
-plain-text spelling of the Book's `C ⌈bc^k`. `A ⪯ B` means that `A` is an ancestor of or equal
-to `B`; `A` and `B` conflict when neither is an ancestor of the other.
-
-The two chains have their own parent links. They also contain two cross-chain references:
-
-- each bc-block `H` has `H.context_bft`, which commits to a bft-block; and
-- each non-genesis bft-block has `headers_bc`, exactly `σ` bc-headers in deepest-first order;
-  the block it finalizes is the parent of the first, named by that header's parent hash (§6.1).
-
 ## 2. Terminology and layers
 
-The construction as adopted has one fork-choice input, one objective intermediate quantity, and
-one client view:
+The protocol quantities `bc_best`, `candidate(H)`, `fin` and `bft_final_snapshot`, and the
+invariants between them, are defined in the Specification's
+[section 10](crosslink-design-overview-20260914/10-kinds-of-finality.md). No protocol quantity
+lies between `bc_best` and `fin`.
 
-| quantity | definition | kind |
-|---|---|---|
-| `bc_best` / `χ` | highest-score bc-valid chain in the node's view | raw fork-choice view |
-| `candidate(H)` | `lca(snapshot(LF(H)), prune_σ(H))` | objective function of a block and its ancestry |
-| `fin` | monotone local state updated from `candidate(bc_best)` | locally finalized client view |
-
-The Book's fourth quantity, the bounded-available chain `ba_μ`, is not part of this design
-(§3.3). No CL2 quantity lies between `bc_best` and `fin`.
-
-Those three quantities do not exhaust the meanings carried by "final" in this tree. Zebra also
+Those quantities do not exhaust the meanings carried by "final" in this tree. Zebra also
 has:
 
 - a **canonical-finalized policy point**, `canonical_finalized_tip`, that makes only chains
@@ -102,10 +64,10 @@ has:
   in the current tree, whose finality RPCs no longer substitute it when no Crosslink marker
   exists. It is listed here so that it is not reintroduced under a Crosslink name.
 
-Protocol `fin` and these Zebra quantities must not share an undocumented storage slot. In raw
-CL2, `fin` can remain fixed on a branch that raw `bc_best` no longer contains. A
-finalized-prefix policy instead enforces `canonical_finalized_tip ⪯ canonical_tip` locally,
-which is an additional chain-activation and state policy (§4.2).
+Protocol `fin` and these Zebra quantities must not share an undocumented storage slot. Under
+raw Crosslink 2 fork choice, `fin` can remain fixed on a branch that `bc_best` no longer
+contains. A finalized-prefix policy instead enforces `canonical_finalized_tip ⪯ canonical_tip`
+locally, which is an additional chain-activation and state policy (§4.2).
 
 **Current tree.** The floor is `fin`, advanced where the best chain changes and committed as it
 advances, so the two quantities coincide (§5.2).
@@ -118,571 +80,76 @@ best tip by less than about `MAX_BLOCK_REORG_HEIGHT` blocks. Past that lag the d
 runs ahead of `fin`. If it comes to lie on a branch that excludes `bft_final_snapshot`, the node
 can no longer follow `Π_bft` and drops BFT (§4.3).
 
-A fourth quantity is objective rather than node-local:
-
-| quantity | definition | kind |
-|---|---|---|
-| `bft_final_snapshot` | `snapshot(B)` for the newest decided bft-block `B` in the node's view | the bc-block `Π_bft` has most recently finalized |
-
-A BFT decision finalizes `bft_final_snapshot` in the sense of `Π_bft`, and "Crosslink finalized"
-in conversation usually means this point. A node's `fin` reaches it only through the node's own
-best chain, by the update rule of §3.2. Under sticky fork choice, and after each update:
-
-```text
-candidate(bc_best) ⪯ fin ⪯ bc_best
-fin ⪯ bft_final_snapshot                       (under Linearity and Π_bft Final Agreement)
-```
-
-`fin` equals `candidate(bc_best)` except after a reorganization that moved the candidate back.
-`bft_final_snapshot` need not be on `bc_best`, and can stay off it for any length of time: it is
-on a chain the node switches to only when that chain has more work (§4.3). The first line holds
-exactly under fork-choice rules that keep `fin ⪯ bc_best`; under raw work-based fork choice both
-of its relations can fail.
-
 ## 3. Crosslink 2 model
 
 ### 3.1 `snapshot`, `LF`, and `candidate`
 
-```text
-snapshot(B)  := O_bc                         if B.headers_bc = ∅
-             := parent(B.headers_bc[0])      otherwise
-LF(H)        := bft-last-final(H.context_bft)
-candidate(H) := lca(snapshot(LF(H)), prune_σ(H))
-```
+`snapshot(B)` is defined in the Specification's
+[section 4](crosslink-design-overview-20260914/04-bft-side.md), `LF(H)` in
+[section 5](crosslink-design-overview-20260914/05-mutual-reference.md#pow-depends-on-bft), and
+`candidate(H)` in [section 9](crosslink-design-overview-20260914/09-sticky-fork-choice.md#how-fin-moves).
 
-The walk is `bc → bft → bft → bc`, followed by the last-common-ancestor clamp.
-
-`bft-last-final(B)` is the last final ancestor of `B`, `B` included. In Zebra, in the current
-tree and in Zebra Crosslink alike, `Π_bft` decides
-each bft-block individually, and a decided block is final. A bc-block's `context_bft` is a fat
-pointer, and a node resolves it only against the node's own store of decided bft-blocks; a
-pointer that does not resolve defers the bc-block (§6.2, Extension). Every context a node accepts
-is therefore final, and `bft-last-final` is the identity on them, so `LF(H)` is the bft-block
-that `H.context_bft` points at. Zebra Crosslink keeps that store in `zebra-state` beside the
-chain it is resolved against (§7.1); in the current tree it is
+**Zebra Crosslink** keeps the store of decided bft-blocks that `LF` resolves against in
+`zebra-state`, beside the chain it is resolved against (§7.1); in the current tree it is
 `BftChain::blocks` (§5.5).
-
-The clamp puts `candidate(H)` on `H`'s own chain and no later than `prune_σ(H)`. The Book says,
-“This ensures that the candidate is at least σ‑confirmed”
-([lines 510–517](https://github.com/daira/tfl-book/blob/fe6e1d6f403f62da46c64e8f5a7db3cb188ffae2/src/design/crosslink/construction.md#L510-L517)).
-The source immediately identifies a possible alternative rule, so this rationale is evidence
-for the current formula rather than evidence that the design choice is final.
 
 ### 3.2 `fin`: node-local monotone memory
 
-When a node's bc-best-chain view changes, it runs the
-[locally-finalized-chain update](https://github.com/daira/tfl-book/blob/fe6e1d6f403f62da46c64e8f5a7db3cb188ffae2/src/design/crosslink/construction.md#L471-L488):
-
-```text
-N := candidate(bc_best)
-if fin ⪯ N:
-    fin := N
-else:
-    keep fin
-    if N conflicts with fin:
-        record a finalization safety hazard
-```
-
-A candidate that moves behind `fin` during a reorg leaves `fin` unchanged and is not itself a
-hazard; the Book gives that
-[reorg case as the reason `fin` needs local state](https://github.com/daira/tfl-book/blob/fe6e1d6f403f62da46c64e8f5a7db3cb188ffae2/src/design/crosslink/construction.md#L497-L499).
-A candidate on a conflicting fork also leaves `fin` unchanged and must produce the specified
-hazard record, which carries `bc_best` and the `fin` history back to the last update that was
-an ancestor of `N`. `fin` is therefore a node-local time series, not a pure function of the
-current tip.
-
-The Book's
-[Local fin-depth lemma](https://github.com/daira/tfl-book/blob/fe6e1d6f403f62da46c64e8f5a7db3cb188ffae2/src/design/crosslink/construction.md#L490-L495)
-bounds where that series can be:
-
-```text
-for node i honest at time t, there is a time r ≤ t with fin_i^t ⪯ prune_σ(bc_best_i^r)
-```
-
-Take `r` as the last time `fin` changed, or genesis if it never has. At `r > 0`, `fin` was set
-to `candidate(bc_best^r)`, and `candidate(H) ⪯ prune_σ(H)` because an lca is an ancestor of
-both of its arguments. At genesis both sides are `O_bc`, since pruning `O_bc` yields `O_bc`. The
-Book combines the lemma with `Π_bc` Prefix Agreement at depth `σ` to argue Assured Finality; that
-use is why `candidate` clamps to `prune_σ(H)` rather than using `snapshot(LF(H))` alone
-([line 513](https://github.com/daira/tfl-book/blob/fe6e1d6f403f62da46c64e8f5a7db3cb188ffae2/src/design/crosslink/construction.md#L513)).
-
-**When the `prune_σ` clamp binds.** When the `σ` headers of `LF(H)` are all ancestors of `H`,
-the last of them is at or below `parent(H)`, so `snapshot(LF(H))` is at least `σ + 1` blocks
-below `H` and the clamp does not bind. It binds when the headers lie on another chain that extends past `H`'s own chain: for
-example a short side chain whose blocks sit just above `snapshot(B)` and cite a bft-block `B`
-whose `σ` headers continue on a different, longer chain. Last Final Snapshot admits such a block,
-since `snapshot(B)` is its ancestor. Without the clamp, a node whose best chain is that side
-chain would finalize `snapshot(B)` while its own chain buried that block only one or two deep.
-
-That matters only when `Π_bft` is subverted. A subverted `Π_bft` can decide a bft-block whose
-headers come from any chain with valid PoW, including one the adversary mined privately, and so
-can name as its snapshot a block that an honest node has seen only shallowly on a branch about to
-be abandoned. With the clamp, a node finalizes a block only once its own best chain has buried it
-`σ` deep, so under `Π_bc` Prefix Consistency every honest best chain keeps that block and honest
-`fin` values stay compatible without any assumption about `Π_bft`. Without it, a subverted
-`Π_bft` alone could give honest nodes conflicting `fin` values.
-
-Assured Finality requires honest nodes' `fin` values at arbitrary times to be
-prefix-compatible. It does not require those values to be equal at the same wall-clock time.
+The update of `fin`, the hazard record, the Local fin-depth lemma, and why the candidate is
+clamped to `prune_σ`, are in the Specification's
+[section 9](crosslink-design-overview-20260914/09-sticky-fork-choice.md#how-fin-moves).
 
 ### 3.3 No bounded availability
 
-The Book's bounded availability is one mechanism in three parts:
-
-- the [Finality Depth rule](https://github.com/daira/tfl-book/blob/fe6e1d6f403f62da46c64e8f5a7db3cb188ffae2/src/design/crosslink/construction.md#L691-L699)
-  admits a bc-block `H` with `height(H) − height(snapshot(LF(H))) > L` only if `H` is a stalled
-  block;
-- [Stalled Mode](https://github.com/daira/tfl-book/blob/fe6e1d6f403f62da46c64e8f5a7db3cb188ffae2/src/design/crosslink/construction.md#L401-L415)
-  defines stalled blocks (proposed for Zcash as coinbase-only), so that `Π_bc` keeps producing
-  blocks while no user transaction lands more than `L` blocks past the snapshot; and
-- the [bounded-available chain](https://github.com/daira/tfl-book/blob/fe6e1d6f403f62da46c64e8f5a7db3cb188ffae2/src/design/crosslink/construction.md#L520-L554)
-  `ba_μ := prune_μ(bc_best) if fin ⪯ prune_μ(bc_best), else fin` is the client view whose
-  distance ahead of `fin` that bound limits.
-
-Without Stalled Mode, the other two parts have no role:
-
-1. **Finality Depth.** With no stalled blocks the rule would reduce to
-   `height(H) − height(snapshot(LF(H))) ≤ L`. During a BFT stall no context can lower that
-   depth, so `Π_bc` would halt `L` blocks past the snapshot. That is still
-   bounded availability, in its strictest form. The Book also rejects it as a design: it calls
-   stopping the chain
-   [a naive approach with serious security problems under PoW](https://github.com/daira/tfl-book/blob/fe6e1d6f403f62da46c64e8f5a7db3cb188ffae2/src/design/crosslink/the-arguments-for-bounded-availability-and-finality-overrides.md#L19-L24),
-   and its liveness analysis says any loss of `Π_bc` liveness
-   [would be a bug because it allows tail-thrashing attacks](https://github.com/daira/tfl-book/blob/fe6e1d6f403f62da46c64e8f5a7db3cb188ffae2/src/design/crosslink/security-analysis.md#L7-L13).
-   `L` and `is_stalled_block` have no other use.
-2. **`ba_μ` and `μ`.** `ba_μ` differs from a plain confirmation depth only in its
-   fallback to `fin`, and that fallback exists to keep `fin ⪯ ba_μ`. Without a bound there is
-   nothing for that view to bound.
-
-The same liveness analysis states that the Finality Depth rule
-[is technically independent of the rest of Crosslink 2](https://github.com/daira/tfl-book/blob/fe6e1d6f403f62da46c64e8f5a7db3cb188ffae2/src/design/crosslink/security-analysis.md#L9-L11):
-without it, the protocol keeps its advantages over Snap-and-Chat, but the incentive to pull the
-finalization point forward is weaker. The concrete consequences for the remaining definitions
-are:
-
-- **`candidate(bc_best)` can lag without any validity cost.** The Extension rule permits
-  `LF(H) = LF(parent(H))`, and the Valid Context and Last Final Snapshot rules are always
-  satisfiable by reusing the parent's `context_bft`. With no depth bound, a chain that never
-  updates its context stays valid at any height. Progress of `fin` while `Π_bft` is live
-  therefore depends on bc-block producers following the honest context-selection procedure
-  (§3.4), which is not a validity rule. A producer with enough hash rate to dominate `bc_best`
-  can withhold finality progress; under bounded availability it would have been confined to
-  stalled blocks after `L`.
-- **The finality gap is unbounded.** During a finalization stall, `bc_best` keeps accepting
-  ordinary spending transactions at any distance past `fin`. The rollback exposure of those
-  transactions grows with the gap. This is the outcome the Book's bounded-availability argument
-  was written to avoid; omitting Stalled Mode accepts it.
-- **No client view is both available and guaranteed to extend `fin`.** An application that
-  does not want to stop with finality reads `bc_best` or a confirmation prefix
-  `prune_k(bc_best)`. Those are `Π_bc` views, not CL2 quantities, and their security is
-  `Π_bc`'s own Prefix Consistency. The Book's "Prefix Consistency of `ba`" theorem has no
-  subject. A prefix `prune_k(bc_best)` can be an ancestor of `fin` even when every assumption
-  holds; the Book gives difficulty adjustment after a reorg as the reason, which is why `ba_μ`
-  had its fallback. It can conflict with `fin` only if Prefix Consistency at `σ` has failed:
-  `fin ⪯ prune_σ(χ^r)` for some earlier `r`, so Prefix Consistency at `σ` gives `fin ⪯ bc_best`,
-  and every prefix of `bc_best` is then comparable with `fin`.
-- **The application choice changes.** The Book framed it as `fin` (stop immediately) versus
-  `ba_μ` (continue for at most `L` blocks). Here it is `fin` versus a `bc_best` view that never
-  stops and has no bound on how much can be rolled back to `fin`.
-
-In the current tree, the collapse onto each decided block (§4.2) locally forces
-`canonical_finalized_tip ⪯ canonical_tip`; in Zebra Crosslink, sticky fork choice (§4.3) keeps
-`fin ⪯ bc_best`. Either restores, as a chain-selection policy, a prefix relation that `ba_μ` provided by
-definition. Neither limits the finality gap, and both cost local liveness whenever the dominant
-chain excludes the floor (§4.3).
+What omitting Stalled Mode removes, and what it costs, is in the Specification's
+[section 10](crosslink-design-overview-20260914/10-kinds-of-finality.md#no-bounded-availability).
 
 ### 3.4 Validity rules and honest production
 
-In addition to inherited rules, the
-[bc-block validity rules](https://github.com/daira/tfl-book/blob/fe6e1d6f403f62da46c64e8f5a7db3cb188ffae2/src/design/crosslink/construction.md#L686-L693)
-are:
+The bc-block and bft-block validity rules, honest proposal, the proposer's 40-block clamp,
+Linearity under bc reorganizations, finality lag, the Book's safety argument, and BFT-context
+selection are in the Specification's
+[section 4](crosslink-design-overview-20260914/04-bft-side.md).
 
-- **Valid context:** `H.context_bft` is bft-block-valid.
-- **Extension:** `LF(parent(H)) ⪯bft LF(H)`.
-- **Last Final Snapshot:** `snapshot(LF(H)) ⪯bc H`.
-
-The Book's fourth rule, **Finality Depth**, is omitted with Stalled Mode (§3.3).
-
-The separately stated
-[bft-proposal and bft-block validity rules](https://github.com/daira/tfl-book/blob/fe6e1d6f403f62da46c64e8f5a7db3cb188ffae2/src/design/crosslink/construction.md#L568-L574)
-add:
-
-- **Linearity:** `snapshot(parent(B)) ⪯bc snapshot(B)`.
-- **Tail Confirmation:** `B.headers_bc` form a `σ`-header proof-of-work tail on `snapshot(B)`.
-
-**Zebra Crosslink** enforces all five rules above, with Linearity in a strict form:
-
-- **Strict Linearity:** `snapshot(parent(B)) ≺bc snapshot(B)`, unless `parent(B)` is the
-  genesis bft-block. A bft-block cannot repeat its parent's snapshot. The exemption keeps the
-  first bft-block valid when its snapshot is the bc genesis block, which the Book defines as the
-  genesis bft-block's snapshot.
-
-The **current tree** enforces the other four rules and the Book's non-strict Linearity (§6.2).
-
-Tail Confirmation is objective: `σ` consecutive headers, each with valid proof of work, whose
-deepest extends a block the validator holds, whatever the validator's own best chain. Only the
-snapshot has to be held; the blocks behind the headers are never required, because a tail is the
-proposer's `bc_best` at proposal time and bc may orphan it afterwards, after which no node can
-serve it. The Book separately defines what an honest proposer puts in that field.
-
-**Honest proposal.** An
-[honest proposer](https://github.com/daira/tfl-book/blob/fe6e1d6f403f62da46c64e8f5a7db3cb188ffae2/src/design/crosslink/construction.md#L625-L633)
-of a bft-proposal `P`:
-
-- sets `P.headers_bc` to the `σ`-block tail of its own `bc_best`, if that satisfies Linearity
-  against `P`'s parent;
-- otherwise sets `P.headers_bc` to its parent's `headers_bc`, repeating the parent's snapshot;
-  and
-- makes no proposals until its `bc_best` is at least `σ + 1` blocks long.
-
-A proposal is therefore always possible once the chain is long enough. The Linearity rationale
-[depends on that](https://github.com/daira/tfl-book/blob/fe6e1d6f403f62da46c64e8f5a7db3cb188ffae2/src/design/crosslink/construction.md#L610-L614):
-liveness of the underlying BFT protocol can require honest proposers to propose at a minimum
-rate. Honest proposal is a behavior, not a validity rule: a validator cannot tell whether the
-carried tail was the proposer's best chain. An
-[honest validator](https://github.com/daira/tfl-book/blob/fe6e1d6f403f62da46c64e8f5a7db3cb188ffae2/src/design/crosslink/construction.md#L639-L643)
-first downloads the bc-blocks for `P.headers_bc` and checks their bc-block validity.
-
-**Zebra Crosslink: no repeated snapshots.** Zebra Crosslink departs from the Book's honest
-proposal here
-([#235](https://github.com/ShieldedLabs/crosslink_monolith/issues/235)). A proposer
-proposes only when the `σ`-block tail of its `bc_best` satisfies Strict Linearity against `P`'s
-parent. Otherwise it makes no proposal, and starts no proposal timeouts, until a new bc-block
-makes a proposal possible. It never repeats its parent's `headers_bc`, and Strict Linearity
-makes a proposal that does invalid.
-
-The Book allows the repeat because the underlying BFT protocol might need a minimum proposal
-rate. Tendermint does not: its nodes can all wait while none of them holds a valid proposal.
-`Π_bc` is proof of work and does not stop, so the wait ends with the next bc-block on a chain
-that contains the parent's snapshot. Repeating would not end it sooner: a repeated snapshot
-finalizes nothing new, so the Book's rule makes no finality progress in any case where Zebra
-Crosslink waits (see Linearity and bc reorganizations below). Strict Linearity also rate-limits
-`Π_bft`: it decides at most one bft-block per new bc-block snapshot, and anything a bft-block
-carries, such as `do_not_include_until_bc_height`, waits for the bc chain to advance.
-
-**Zebra Crosslink: candidate clamp.** A proposer clamps its candidate height to at most 40 blocks above the
-previous final snapshot. When the clamp binds, `P.headers_bc` is a window of `bc_best` ending
-below its tip rather than its tail, which breaks honest proposal. The clamp is a design
-heuristic, not part of the Crosslink 2 specification and not a validity rule: no validator
-checks it, so a proposal that advances further is still valid. The window still satisfies Tail
-Confirmation.
-
-**Linearity and bc reorganizations.** Let `B` be the newest final bft-block. Linearity requires
-every later final snapshot to extend `snapshot(B)`. When a node's `bc_best` reorganizes onto a
-branch that forks below `snapshot(B)`, the tail of that branch fails Linearity, so under the
-Book's honest proposal proposers repeat `B.headers_bc`, and in Zebra Crosslink they make no
-proposal. Last Final Snapshot admits a block `H` on that branch only if
-`snapshot(LF(H))` lies on the branch, so `H` cannot cite `B` or any later final bft-block, and
-`candidate(H)` stays at or below the fork point. Finality for nodes on that branch resumes when
-a chain containing `snapshot(B)` becomes their best chain again. Under honest proposal at every
-bc-block, `snapshot(B)` sits about `σ` blocks below the proposer's tip, so a reorganization
-slightly deeper than `σ` reaches this case.
-
-**Finality lag under honest production.** This follows from the Book's honest proposal and
-applies to Zebra Crosslink. A proposer at tip `T` carries headers `T − σ + 1`
-through `T`, so the decided block's snapshot is `T − σ`. The first bc-block that can cite that
-decision is `T + 1`, and only if its template was built after the decision arrived; then
-`candidate(T + 1) = T − σ`. In steady state `fin` therefore trails the best tip by at least
-`σ + 1` blocks. Every bc-block built from a template that predates the latest decision cites an
-older bft-block and adds one more block of lag, and a decision that takes longer than a bc-block
-interval adds more.
-
-The Book's informal safety argument uses Linearity and Last Final Snapshot as follows:
-
-- **Linearity with `Π_bft` Final Agreement** makes the snapshots of final bft-blocks
-  bc-linear, which the Book says implies Assured Finality without any `Π_bc` safety assumption
-  ([lines 587–594](https://github.com/daira/tfl-book/blob/fe6e1d6f403f62da46c64e8f5a7db3cb188ffae2/src/design/crosslink/construction.md#L587-L594)).
-- **Last Final Snapshot with the `σ` carried headers** is the basis of the other half of that
-  sketch: each candidate final snapshot is a `σ`-confirmed prefix of the observer's best
-  chain, so `Π_bc` Prefix Agreement gives safety without any `Π_bft` assumption (same lines).
-- **The two together** remove the sanitization of ledgers that Snap-and-Chat and Crosslink 1
-  needed ([potential changes, lines 320–371](https://github.com/daira/tfl-book/blob/fe6e1d6f403f62da46c64e8f5a7db3cb188ffae2/src/design/crosslink/potential-changes.md#L320-L371)). That
-  section's security analysis starts from the observation that neither rule affects the
-  evolution of `Π_bc` unless its Prefix Consistency or Prefix Agreement would be violated, and
-  breaks off mid-sentence.
-
-The Book's safety section is
-[marked as not updated for Crosslink 2](https://github.com/daira/tfl-book/blob/fe6e1d6f403f62da46c64e8f5a7db3cb188ffae2/src/design/crosslink/security-analysis.md#L52-L54), and
-[a later edit](https://github.com/daira/tfl-book/blob/fe6e1d6f403f62da46c64e8f5a7db3cb188ffae2/src/design/crosslink/security-analysis.md#L281) says Linearity so far contributes to security
-only heuristically. These arguments are sketches, not proofs.
-
-Two facts used in §4.3 follow from the definitions:
-
-- `candidate(H) ⪯ snapshot(LF(H))` and `candidate(H) ⪯ prune_σ(H)` hold for every `H`,
-  because an lca is an ancestor of both of its arguments.
-- With Last Final Snapshot, `snapshot(LF(H))` and `prune_σ(H)` both lie on `H`, so
-  `candidate(H)` is the lower of the two. Without it, `snapshot(LF(H))` can lie on another
-  branch, and `candidate(H)` is then the lower of `prune_σ(H)` and the point where that
-  branch leaves `H`.
-
-Beyond satisfying validity rules, the explicit BFT-context selection procedure chooses
-`H.context_bft`: among eligible bft-valid tips it chooses a longest chain, then breaks ties by
-final-snapshot score and hash
-([lines 705–716](https://github.com/daira/tfl-book/blob/fe6e1d6f403f62da46c64e8f5a7db3cb188ffae2/src/design/crosslink/construction.md#L705-L716)).
-BFT-derived data therefore affects block validity as well as this selection procedure. With no
-Finality Depth rule, the procedure is the only thing that makes a producer advance its
-context (§3.3).
+**Current tree.** It enforces Valid Context, Extension, Last Final Snapshot, Tail Confirmation,
+and the Book's non-strict Linearity rather than Strict Linearity (§6.2).
 
 ### 3.5 Prefix Consistency and client exposure
 
-Prefix Consistency at depth `σ` is a property assumed of qualifying executions of the
-best-chain protocol:
+Prefix Consistency, confirmation prefixes, and the Book's sync-safety condition on exposing `fin`
+are in the Specification's
+[section 10](crosslink-design-overview-20260914/10-kinds-of-finality.md#client-views).
 
-```text
-prune_σ(χ_i^t) ⪯ χ_j^u    for honest observations at t ≤ u
-```
-
-It is not a Crosslink checkpoint rule and is not enforced by `fin`. If a later best chain
-displaces an earlier `σ`-confirmed prefix, an argument that assumes Prefix Consistency no
-longer applies to that execution.
-
-The Book [recommends baking in a BFT checkpoint and withholding `fin` from
-clients](https://github.com/daira/tfl-book/blob/fe6e1d6f403f62da46c64e8f5a7db3cb188ffae2/src/design/crosslink/construction.md#L557-L562)
-until the checkpoint precedes `LF(bc_best)`, its snapshot precedes `fin`, and `fin` is recent.
-This is a sync-safety recommendation, not a block-validity or consensus rule. The Book applies
-it to `fin` and `ba_μ`; here it covers `fin` only, and says nothing about exposing `bc_best`.
-Zebra Crosslink marks with an `@Todo` where the condition applies and does not implement it;
-the current tree has neither.
+**Zebra Crosslink** marks with an `@Todo` where the sync-safety condition applies and does not
+implement it; the current tree has neither.
 
 ## 4. Raw fork choice and finalized-prefix policy
 
 ### 4.1 What raw CL2 selects
 
-Raw CL2 leaves the underlying rule in place: choose a highest-score bc-valid chain. In the
-Zebra instantiation, score is accumulated PoW. Crosslink constrains individual blocks through
-the validity rules carried by their own BFT context; it does not require raw `bc_best` to
-contain the observer's current `fin`.
-
-The evidence chain is:
-
-1. The generic best-chain model chooses a highest-score bc-valid chain
-   ([construction lines 245–260](https://github.com/daira/tfl-book/blob/fe6e1d6f403f62da46c64e8f5a7db3cb188ffae2/src/design/crosslink/construction.md#L245-L260)).
-2. The CL2 validity rules constrain a block relative to the BFT context that block carries
-   ([lines 686–693](https://github.com/daira/tfl-book/blob/fe6e1d6f403f62da46c64e8f5a7db3cb188ffae2/src/design/crosslink/construction.md#L686-L693)).
-   A chain can retain an older, still-valid BFT context.
-3. Honest bc-block production says producers “must not use information from the BFT protocol”
-   beyond the specified consensus rules when selecting a bc-valid chain
-   ([lines 705–716](https://github.com/daira/tfl-book/blob/fe6e1d6f403f62da46c64e8f5a7db3cb188ffae2/src/design/crosslink/construction.md#L705-L716)).
-4. The Questions chapter analyzes the stronger rule requiring `bc_best` to extend the latest
-   final BFT snapshot in the node's view and says it breaks the current safety and liveness
-   arguments
-   ([lines 11–26](https://github.com/daira/tfl-book/blob/fe6e1d6f403f62da46c64e8f5a7db3cb188ffae2/src/design/crosslink/questions.md#L11-L26)).
-
-Its exact conclusion is:
-
-> “Probably not. I don’t know how to repair the safety and liveness arguments.”
->
-> — [Questions about Crosslink, lines 44–52](https://github.com/daira/tfl-book/blob/fe6e1d6f403f62da46c64e8f5a7db3cb188ffae2/src/design/crosslink/questions.md#L44-L52)
-
-The Questions page is partly historical. It
-[analyzes the Last Final Snapshot rule on its own](https://github.com/daira/tfl-book/blob/fe6e1d6f403f62da46c64e8f5a7db3cb188ffae2/src/design/crosslink/questions.md#L7-L9) and defers the
-combination with Linearity to the potential-changes section, which says the Questions argument
-against that rule
-[was made for a protocol without Linearity](https://github.com/daira/tfl-book/blob/fe6e1d6f403f62da46c64e8f5a7db3cb188ffae2/src/design/crosslink/potential-changes.md#L346). The fork-choice
-change and its "Probably not" belong to the same pre-Linearity discussion, and part of that
-discussion
-[relies on the Finality Depth rule and Stalled Mode](https://github.com/daira/tfl-book/blob/fe6e1d6f403f62da46c64e8f5a7db3cb188ffae2/src/design/crosslink/questions.md#L38), which this
-design omits. The Book does not revisit the fork-choice change with Linearity in place. The
-reason it gives for its conclusion is that an analysis that treats `Π_bft` as possibly
-subverted
-[can say nothing useful about `snapshot(B)`](https://github.com/daira/tfl-book/blob/fe6e1d6f403f62da46c64e8f5a7db3cb188ffae2/src/design/crosslink/questions.md#L48-L50).
-
-The per-block rule and the fork-choice constraint remain distinct. A block can satisfy
-`snapshot(LF(H)) ⪯ H` using stale BFT context; the fork-choice constraint would constrain the
-selected best chain by the newest final BFT snapshot in the observer's view. §4.3 compares that
-constraint with sticky fork choice.
+Raw Crosslink 2 fork choice, the Book's rule that the best chain extend the latest final
+snapshot, and how sticky fork choice relates to both, are in the Specification's
+[section 9](crosslink-design-overview-20260914/09-sticky-fork-choice.md).
 
 ### 4.2 The additional Zebra policy
 
-A finalized-prefix eligibility rule would be:
-
-```text
-eligible_i(C, t) := bc_valid(C) and local_finalized_tip_i^t ⪯ C
-bc_best_i^t      := highest_score({ C | eligible_i(C, t) })
-```
-
-This rule preserves the finalized prefix for each node that enforces it. It does not by itself
-prove global agreement, network progress, or Prefix Consistency for unfinalized blocks. If an
-enforcing node has no eligible progressing chain, local liveness must yield.
+A finalized-prefix eligibility rule takes the highest-score chain among the valid chains that
+contain `local_finalized_tip`. Sticky fork choice is that rule with `local_finalized_tip := fin`
+([section 9](crosslink-design-overview-20260914/09-sticky-fork-choice.md)).
 
 **Current tree.** The floor is `fin`, and the rule is sticky fork choice (§4.3): committing
 `fin` discards the non-finalized branches that do not hold it, which makes the policy physical.
 The CL2 construction does not mandate that.
 
-Omitting Stalled Mode changes what the policy constrains. The Book pairs raw fork choice with
-Stalled Mode, which confines a dominant unfinalizable branch to stalled blocks after `L`. Without
-it, raw fork choice lets that branch carry ordinary spends without limit, all of them past `fin`
-and unfinalizable under Linearity. A finalized-prefix policy keeps an enforcing node off such a
-branch, at the cost of that node's liveness whenever the dominant chain excludes its finalized
-point.
-
 ### 4.3 Sticky fork choice
 
-Sticky fork choice is the fork-choice rule Zebra Crosslink implements. It selects `bc_best` so
-that a node's best chain never excludes its own `fin`. It is temporal: the result depends on the node's current best chain and its
-current `fin`, which is node-local memory (§3.2), not only on the set of chains in view.
+The rule, its properties, and its behavior by situation are in the Specification's
+[section 9](crosslink-design-overview-20260914/09-sticky-fork-choice.md).
 
-A node holds `current`, its best chain, and `fin`. When a bc-valid chain `new` is in view, the
-node switches from `current` to `new` iff:
-
-```text
-fin ⪯ new
-and ( work(new) > work(current)
-      or ( work(new) = work(current) and tip_hash(new) > tip_hash(current) ) )
-```
-
-After every change of best chain, `fin` is updated from `candidate(bc_best)` by the rule in
-§3.2. Equal-work chains are ordered by tip hash, which is Zebra's existing tiebreak: `Chain::cmp` in
+Equal-work chains are ordered by tip hash, which is Zebra's existing tiebreak: `Chain::cmp` in
 `zebra-state/src/service/non_finalized_state/chain.rs` orders equal-work chains by tip hash
 bytes, and `NonFinalizedState::best_chain` takes the greatest. That doc comment records that the
 Zcash protocol specification instead prefers the block received first.
-
-**Relation to §4.2.** `fin` only ever advances to `candidate(bc_best)`, and
-`candidate(bc_best) ⪯ bc_best`, so the current chain always contains `fin`. A chain that contains
-`fin` now also contained every earlier `fin`, so it was eligible when it appeared and would have
-been switched to then if it were greater. The pairwise switch condition therefore selects the
-greatest chain, by work and then tip hash, among the chains that contain `fin`. That is the
-eligibility rule of §4.2 with `local_finalized_tip := fin`. The temporal behavior comes
-entirely from `fin`: the eligible set shrinks each time `fin` advances.
-
-#### Relation to the Book's fork-choice discussion
-
-The nearest relative of sticky fork choice in the Book is the fork-choice change on the
-Questions page (§4.1): `bc_best` must extend `snapshot(B)` for the newest final bft-block `B`
-in the node's view. The two rules differ in their floor:
-
-- The Questions rule uses `snapshot(B)`. That point need not lie on any chain the node has
-  selected, nor be `σ`-confirmed in one.
-- Sticky fork choice uses `fin`. It advances only to `candidate(bc_best)`, a point on the node's
-  own best chain at or below `prune_σ(bc_best)`.
-
-Under `Π_bft` Final Agreement and Linearity, `fin ⪯ snapshot(B)`: `fin` is at or below the
-snapshot of some final bft-block (§3.4), and the snapshots of final bft-blocks are bc-linear.
-Every chain containing `snapshot(B)` then contains `fin`, so sticky fork choice refuses a subset
-of the chains the Questions rule refuses. Without Linearity the two floors can conflict, and
-neither set of refused chains contains the other.
-
-If the Last Final Snapshot rule holds as well, every chain that sticky fork choice refuses ends
-in a block whose last final bft-block is strictly older than the one from which `fin` was last
-advanced. Suppose `fin` was advanced from a chain with last final bft-block `F`, so
-`fin ⪯ snapshot(F)`. A chain `new` with `F ⪯bft LF(new)` has `snapshot(F) ⪯ snapshot(LF(new))`
-by Linearity, and `snapshot(LF(new)) ⪯ new` by Last Final Snapshot, so `new` contains `fin`. The
-refused chains are therefore stale-context chains, as in the adversary strategy the Questions
-page describes.
-
-The Book makes three statements that bear on a change of this kind:
-
-- The honest-production instruction excludes using `Π_bft` information beyond the consensus
-  rules to choose among bc-valid chains (§4.1, item 3). Sticky fork choice uses `fin`.
-- The liveness analysis
-  [attributes its tractability to leaving `Π_bc` fork choice unmodified](https://github.com/daira/tfl-book/blob/fe6e1d6f403f62da46c64e8f5a7db3cb188ffae2/src/design/crosslink/security-analysis.md#L15-L23),
-  in contrast with Casper FFG, whose fork choice follows the justified checkpoint. Under sticky
-  fork choice a node never switches to a chain with less work, and an advance of `fin` never
-  causes a switch, because `fin` advances only along the current chain. A node can instead
-  refuse a switch. The Book has no liveness argument for that.
-- The reason given for "Probably not" is that nothing useful can be said about `snapshot(B)`
-  once `Π_bft` may be subverted. Under sticky fork choice a subverted `Π_bft` still cannot place
-  `fin` off the node's best chain or above `prune_σ(bc_best)`. It can choose when to finalize: a
-  `σ`-confirmed prefix finalized before a Prefix Consistency failure would displace it is the
-  branch the node keeps. The Book has no safety argument for that either.
-
-#### Properties
-
-These follow from the definitions of `candidate` and `fin` (§3.1, §3.2) and the switch
-condition, and hold in Zebra Crosslink.
-
-- `fin ⪯ bc_best` holds on the node at all times. The raw-CL2 state in which `fin` stays fixed
-  on a branch that `bc_best` no longer contains (§4.1) does not arise.
-- The conflicting-candidate case of the §3.2 update cannot occur: `candidate(bc_best)` and `fin`
-  both lie on `bc_best`, so they are comparable. The §3.2 hazard record is therefore never
-  written. Its observable counterpart is a refused switch, meaning a chain in view with more
-  work than `current` that excludes `fin`.
-- The rule selects a different chain from raw work-based fork choice only when a chain with
-  more work than `current` excludes `fin`. By the Local fin-depth lemma (§3.2), `fin` was part of
-  `prune_σ` of this node's best chain at some earlier time. The raw choice in that situation
-  would displace a prefix that was `σ`-confirmed in the node's own earlier best chain. Where no such chain is in view, the two
-  rules select the same chain.
-- `candidate(H) ⪯ prune_σ(H)` for every `H`, because an lca is an ancestor of both of its
-  arguments. `Π_bft` can therefore move `fin` only to blocks the node had already selected by
-  work and `σ`-confirmed; it cannot move the node onto a chain it did not select. While `Π_bft`
-  is stalled or withholding, `fin` is frozen and selection above it is the raw work rule.
-- The node never switches to a chain with less work than `current`.
-
-#### Behavior by situation
-
-Each case compares sticky fork choice with raw work-based fork choice. Statements under
-*With Linearity* assume `Π_bft` Final Agreement and enforcement of the Linearity rule, as the
-abstract outcome in FINALITY_DIAGRAM §4 does; Zebra Crosslink enforces Linearity, so they
-describe it. Statements under *Without Linearity* show what the rule prevents.
-
-- *Candidate regression with `fin` still on the heavier chain* (FINALITY_DIAGRAM §3). Both rules
-  switch to the heavier chain.
-- *Heavier chain forked below `fin`* (FINALITY_DIAGRAM §4). Under raw fork choice the node
-  follows the heavier chain and `fin` stays behind on the other branch. Under sticky fork choice
-  the node stays on the branch containing `fin`, and its tip advances only as fast as hash rate
-  on that branch extends it. No amount of work on the other branch changes this; only a change
-  to `fin` from outside the protocol would.
-  - *With Linearity:* no final snapshot can move onto the heavier branch past the branch point.
-    Under raw fork choice the node's `fin` stays frozen while that branch is its best chain.
-    Under sticky fork choice `fin` can keep advancing if `Π_bft` finalizes the branch the node
-    holds.
-  - *Without Linearity:* `Π_bft` can finalize snapshots on the heavier branch. Under raw fork
-    choice `candidate(bc_best)` then conflicts with `fin`, the node records the §3.2 hazard, and
-    `fin` stays frozen. Under sticky fork choice `candidate(bc_best)` is at or below the branch
-    point, so `fin` freezes without a hazard record; the event is visible only as the refused
-    switch.
-- *Partition while `fin` is frozen on every node.* Every chain extending the common `fin` is
-  eligible, so selection is by work on both sides. After the partition heals, nodes converge on
-  the heavier chain under either rule, provided no node's `fin` moved past the fork point.
-- *Partition in which one side advances `fin`.* Side A holds enough stake for `Π_bft` to decide
-  and advances `fin` past the fork point; side B does not. After the partition heals, A-side
-  nodes never switch to B's chain, whatever its work. B-side nodes switch to A's chain once it
-  has more work than theirs, since it contains their `fin`. While B's branch has more work, the
-  nodes stay split along the partition. B's blocks cannot advance B-side `fin` past the fork
-  point using A's decisions: with Last Final Snapshot they cannot carry that context, and
-  without it their candidate is clamped to the fork point. How often this arises, and how many
-  nodes land on each side, depends on how stake and hash rate are distributed across the
-  partition. Under raw fork choice all nodes follow the heavier branch.
-  - *With Linearity:* later final snapshots stay on A's branch, so B-side `fin` never passes the
-    fork point and B-side nodes can always still switch to A. Under raw fork choice, if B is
-    heavier, finality stays stalled until B's branch is abandoned. A partition lasting more than
-    `MAX_BLOCK_REORG_HEIGHT` blocks puts the fork point below the B-side depth commit. The B-side
-    node then cannot switch: it drops BFT and stays on B's branch until its operator resyncs it
-    (implementation below).
-  - *Without Linearity:* if `Π_bft` later finalizes a snapshot on B's branch, B-side nodes
-    advance `fin` past the fork point on B. From then on neither side switches, whatever the
-    work, and neither records a hazard, because each side's candidate from the other branch is
-    clamped below its own `fin`. Under raw fork choice every node follows the heavier branch, and
-    nodes whose `fin` lies on the other branch record the hazard once the candidate passes the
-    branch point.
-- *Order of observation.* Suppose a lighter branch carries final snapshots past the fork point
-  and a heavier branch does not. A node that processes the lighter branch first, for example
-  during sync, advances `fin` into it and then refuses the heavier branch. A node that processes
-  the heavier branch first keeps `fin` at or below the fork and does not switch to the lighter
-  branch until it has more work. Under raw fork choice both nodes end on the heavier branch.
-  - *With Linearity:* the premise persists: no later final snapshot can move onto the heavier
-    branch past the fork point. The two nodes stay on different branches until the finalized
-    branch has more work; miners whose nodes follow the heavier branch keep extending it. The
-    node that processed the heavier branch first then switches to the finalized branch, which
-    contains its `fin`. If its best chain runs more than `MAX_BLOCK_REORG_HEIGHT` blocks past
-    the fork point first, the fork point falls below its depth commit, and it drops BFT and
-    stays on the heavier branch until its operator resyncs it (implementation below). That
-    takes a branch that out-mines the finalized one across `MAX_BLOCK_REORG_HEIGHT` blocks: a
-    hash-rate majority, or a partition with most hash rate on the heavier side.
-  - *Without Linearity:* the heavier branch can later gain final snapshots past the fork point
-    as well. A node that processed it first then advances `fin` into it, and the two nodes stay
-    on different branches whatever the work.
-- *Conflicting finality.* Each `fin` lies on `prune_σ` of its own node's earlier best chain,
-  so two conflicting `fin` values require those best chains to have diverged at depth `σ`, a
-  Prefix Consistency failure. Under raw fork choice both nodes follow the heavier chain, and the
-  node whose `fin` it excludes records the §3.2 hazard once the candidate passes the branch
-  point. Under sticky fork choice each node keeps the branch containing its own `fin`, whatever
-  the work on the other, and neither records a hazard.
-  - *With Linearity:* conflicting `fin` values also require a Final Agreement failure, because
-    every `fin` is at or below the snapshot of a final bft-block (§3.4) and those snapshots are
-    bc-linear.
-  - *Without Linearity:* conflicting `fin` values need no Final Agreement failure; the
-    partition case above is an example.
 
 #### Implementation in Zebra Crosslink
 
@@ -696,7 +163,7 @@ finalized database rather than as a separate chain filter:
   (§7.1).
 - The commit discards every non-finalized chain that does not contain `N`, and Zebra rejects
   blocks that fork below its finalized tip. Chains that exclude `fin` therefore never enter the
-  node's view, which is the switch condition above. That rejection is the refused switch; the
+  node's view, which is the switch condition of the Specification's section 9. That rejection is the refused switch; the
   node reports it on stdout, and a persisted hazard record is an `@Todo`.
 - `fin` is stored in the finalized database as its own block hash, so the floor survives a
   restart. The database's finalized tip is the higher of `fin` and the reorg-depth commit (next
@@ -736,7 +203,7 @@ finalized database rather than as a separate chain filter:
 
   - `bc_best` forks below `bft_final_snapshot` and runs the reorg depth past the fork, so the
     depth commit writes a block that conflicts with `bft_final_snapshot`. If every node follows
-    that branch, `Π_bft` stops for the whole network (§3.4, Linearity and bc reorganizations).
+    that branch, `Π_bft` stops for the whole network (the Specification's section 4).
   - A block on a decided chain conflicts with a block the node has already committed, as after
     a partition longer than the reorg depth. A block counts as on a decided chain only when it
     is the snapshot of a proposal holding a decision's worth of precommits from the node's own
@@ -748,12 +215,6 @@ finalized database rather than as a separate chain filter:
   Whether a node should stop, rather than ignore a chain that forks below its committed tip, is
   a policy choice, and it is the same choice whether that chain is only heavier or also decided.
   Zebra Crosslink ignores it in both cases.
-
-Sticky fork choice and Linearity constrain different points. Sticky fork choice keeps `fin` on
-`bc_best`; Linearity keeps each final snapshot on or after the previous one. `fin` lies at or
-below the newest final snapshot, so a reorganization that forks between the two is admitted by
-sticky fork choice and then leaves finality on the new branch waiting (§3.4, Linearity and bc
-reorganizations).
 
 #### Current tree
 
@@ -917,7 +378,7 @@ channel where it used to sleep, so `propose`, `validate` and `store_decision` ru
 holds the best chain, the non-finalized state, the finalized database and the commit path. A
 decision commits nothing, so nothing on that path can reject one or hold up the round (§5.2).
 
-`admit_fat_pointer` answers the Extension, Last Final Snapshot and σ-confirmation verdicts
+`admit_fat_pointer` answers the Extension and Last Final Snapshot verdicts
 (§6.2) as a pure function of the `BftChain` and a `ReadStateService`,
 called under the read lock from the retain loop that filters blocks about to be committed.
 
@@ -957,8 +418,7 @@ it departs from.
   as part of Tail Confirmation, rejecting a block whose headers do not each name the one below
   as parent (§6.2). The type does not: `BftBlock::new` checks only the header count, and
   deserialization of network and stored blocks checks nothing. The snapshot is named by hash only; a consumer that needs
-  its height asks the chain, and the fat-pointer check is handed a height lookup for that
-  purpose (§6.2).
+  its height asks the chain.
 - **The candidate height is clamped, and the clamp is not `prune_σ`.** The proposal path
   computes `tip − σ` and then takes
   `min(tip − σ, bft_final_snapshot + 40)`. Only when that clamp does not bind is the stored
@@ -995,17 +455,6 @@ it departs from.
   ancestry read and is accepted. A snapshot either check cannot resolve yet returns
   `Indeterminate` with the hash it needs; the sync loop requests such hashes from peers directly
   (`bft::missing_pow_blocks`), since they may lie outside every peer's near-tip window.
-- **The confirmation depth is enforced on inclusion.** A PoW block at height `P` may carry a
-  fat pointer to a BFT block whose snapshot is at height `F` only when `P ≥ F + σ + 1`: the
-  `σ` carried headers `F+1 ..= F+σ`, then the carrier. Admitting a PoW block therefore
-  requires a PoW → PoS → PoW lookup: resolve the pointer to its BFT block, take that block's
-  snapshot hash, and ask the state for its height.
-  `new_network::bft::admit_fat_pointer` resolves the pointer in the decided chain it holds and
-  asks the `ReadStateService` beside it for the height, searching every chain the state holds,
-  and defers rather than rejects while the snapshot is unknown here. The block-template path
-  applies the same test, so a miner is never handed a certificate that could not be committed.
-  The inequality bounds depth only; whether `F` is an ancestor of `P` is the Last Final
-  Snapshot rule, which the same read answers.
 - The proposal path departs from the Book's honest proposal (§3.4) in two ways. When the `+40`
   candidate clamp in §6.1 binds, `headers_bc` is a window ending at `marker + 40 + σ`, not the
   tail of the proposer's `bc_best`; the window still satisfies Tail Confirmation. The clamp is a
@@ -1017,9 +466,8 @@ it departs from.
   between them.
 - Bc-block production follows the honest context-selection procedure (§3.4) as far as validity
   requires: the block template's `CrosslinkFatPointerToBftChainTip` request cites the newest decided
-  bft-block whose `do_not_include_until_bc_height` admits the proposed height, whose snapshot is
-  deep enough for the σ-confirmation rule, and whose snapshot lies on the chain the template
-  extends. It does not implement the Book's longest-chain-then-score-then-hash tie-break, which
+  bft-block whose `do_not_include_until_bc_height` admits the proposed height and whose snapshot
+  lies on the chain the template extends. It does not implement the Book's longest-chain-then-score-then-hash tie-break, which
   is a selection among bft-valid tips this tree does not hold: the decided chain is linear here.
   When no decided block qualifies, the template repeats the parent block's own `context_bft`,
   which always does; reverting to the null pointer would break the Extension rule.
@@ -1111,7 +559,7 @@ database and the non-finalized state, reachable without an asynchronous call:
   block it names (§8.1).
 - The decided bft-chain — its blocks, their fat pointers, and the proposal signatures that
   accompany them — is stored the way bc-blocks are stored, in the same database.
-- `LF(H)`, `snapshot(LF(H))`, `candidate(H)`, `bft_final_snapshot` and the σ-confirmation test
+- `LF(H)`, `snapshot(LF(H))`, `candidate(H)`, `bft_final_snapshot` and the Last Final Snapshot test
   are computed from those two by the code that also holds the chains they are compared against.
 - The validator set is derived from bonds on the chain the decided bft-block names, by the same
   function that computes the finalized aggregate (§7.3).
@@ -1186,7 +634,7 @@ default for "confirmed" presentation. Each consumer needs a contract:
 | physical database status | database finalized tip | higher of `fin` and the reorg-depth commit; never reported as Crosslink finality |
 | staking rewards | every PoW block | paid on every block; never depends on `fin` |
 | validator roster and slashfork membership | bonds at `snapshot(B_{H−1})` | objective; see below |
-| block-template BFT context | newest qualifying decided bft-block | the σ-confirmation and Last Final Snapshot tests are the ones bc-block admission runs, so a template never carries a certificate its own chain would refuse (§6.2) |
+| block-template BFT context | newest qualifying decided bft-block | the Last Final Snapshot test is the one bc-block admission runs, so a template never carries a certificate its own chain would refuse (§6.2) |
 | BFT round diagnostics | `tenderlink` round state | display only; a published snapshot, never an input to consensus |
 | visualization feed | `bc_best_tip`, `local_finalized_tip`, the decided bft-chain, round diagnostics | a view: it holds no state and decides nothing |
 | wallet, faucet and staking commands | none of the above | not finality; they relay to the `wallet` crate |

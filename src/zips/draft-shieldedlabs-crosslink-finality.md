@@ -57,7 +57,7 @@ TODO: Sources: `crosslink_book/src/crosslink-design-overview-20260914/04-bft-sid
 
 ### Snapshots and confirmation depth
 
-TODO: Sources: `crosslink_book/src/crosslink-design-overview-20260914/04-bft-side.md`; `crosslink_book/src/FINALITY.md` §3.1.
+TODO: Sources: `crosslink_book/src/crosslink-design-overview-20260914/04-bft-side.md`.
 
 ### Finalizer keys and signatures
 
@@ -65,7 +65,7 @@ TODO: Sources: `crosslink_book/src/crosslink-design-overview-20260914/open-quest
 
 ### Validity of trailing finality certificates
 
-TODO: Sources: `crosslink_book/src/crosslink-design-overview-20260914/04-bft-side.md`, `crosslink_book/src/crosslink-design-overview-20260914/05-mutual-reference.md`; `crosslink_book/src/FINALITY.md` §3.4; `zebra-crosslink/zebra-state/src/new_network/bft.rs`.
+TODO: Sources: `crosslink_book/src/crosslink-design-overview-20260914/04-bft-side.md`, `crosslink_book/src/crosslink-design-overview-20260914/05-mutual-reference.md`; `zebra-crosslink/zebra-state/src/new_network/bft.rs`.
 
 ## Block format
 
@@ -91,27 +91,31 @@ TODO: Sources: `zebra-crosslink/zebra-chain/src/block/header.rs`.
 
 ### Validity of proof-of-work blocks
 
-TODO: Sources: `crosslink_book/src/crosslink-design-overview-20260914/04-bft-side.md`, `crosslink_book/src/crosslink-design-overview-20260914/05-mutual-reference.md`; `crosslink_book/src/FINALITY.md` §3.4; `zebra-crosslink/zebra-state/src/new_network/bft.rs`.
+TODO: Sources: `crosslink_book/src/crosslink-design-overview-20260914/04-bft-side.md`, `crosslink_book/src/crosslink-design-overview-20260914/05-mutual-reference.md`; `zebra-crosslink/zebra-state/src/new_network/bft.rs`.
 
 ## Fork choice
 
 ### Best chain
 
-TODO: Sources: `crosslink_book/src/crosslink-design-overview-20260914/09-sticky-fork-choice.md`; `crosslink_book/src/FINALITY.md` §4; `crosslink_book/src/guides/finality-and-fork-choice.md`.
+TODO: Sources: `crosslink_book/src/crosslink-design-overview-20260914/09-sticky-fork-choice.md`; `crosslink_book/src/guides/finality-and-fork-choice.md`.
 
 ### Local finality
 
-TODO: Sources: `crosslink_book/src/crosslink-design-overview-20260914/09-sticky-fork-choice.md`, `crosslink_book/src/crosslink-design-overview-20260914/10-kinds-of-finality.md`; `crosslink_book/src/FINALITY.md` §3.2; `zebra-crosslink/zebra-state/src/new_network/fin.rs`.
+TODO: Sources: `crosslink_book/src/crosslink-design-overview-20260914/09-sticky-fork-choice.md`, `crosslink_book/src/crosslink-design-overview-20260914/10-kinds-of-finality.md`; `zebra-crosslink/zebra-state/src/new_network/fin.rs`.
 
 ### Reorganization limit
 
-TODO: Sources: `crosslink_book/src/FINALITY.md` §4.2; `zebra-crosslink/zebra-state/src/service/write.rs`.
+TODO: Sources: `crosslink_book/src/FINALITY.md` §4.3; `zebra-crosslink/zebra-state/src/service/write.rs`.
+
+### Conflicting trailing finality certificates
+
+TODO: Sources: https://github.com/ShieldedLabs/crosslink_monolith/issues/537; `zebra-crosslink/zebra-state/src/new_network/bft.rs`, `zebra-crosslink/zebra-state/src/new_network.rs`.
 
 ## Finality
 
 ### BFT finality
 
-TODO: Sources: `crosslink_book/src/crosslink-design-overview-20260914/10-kinds-of-finality.md`; `crosslink_book/src/FINALITY.md` §2, §3; `zebra-crosslink/zebra-state/src/new_network/fin.rs`.
+TODO: Sources: `crosslink_book/src/crosslink-design-overview-20260914/10-kinds-of-finality.md`; `zebra-crosslink/zebra-state/src/new_network/fin.rs`.
 
 ### Ledger state
 
@@ -121,7 +125,7 @@ TODO: Sources: `crosslink_book/src/concepts/ledger-state.md`; `crosslink_book/sr
 
 ### Finality for wallets
 
-TODO: Sources: `crosslink_book/src/crosslink-design-overview-20260914/10-kinds-of-finality.md`; `crosslink_book/src/FINALITY.md` §3.5, §7.2.
+TODO: Sources: `crosslink_book/src/crosslink-design-overview-20260914/10-kinds-of-finality.md`; `crosslink_book/src/FINALITY.md` §7.2.
 
 ### Node RPC methods
 
@@ -134,7 +138,7 @@ TODO: Sources: `librustzcash/zcash_client_backend/proto/service.proto`.
 
 # Rationale
 
-TODO: Sources: `crosslink_book/src/concepts/consensus-verifiability.md`; `crosslink_book/src/concepts/security-properties.md`; `crosslink_book/src/FINALITY.md` §3.3.
+TODO: Sources: `crosslink_book/src/concepts/consensus-verifiability.md`; `crosslink_book/src/concepts/security-properties.md`; `crosslink_book/src/crosslink-design-overview-20260914/10-kinds-of-finality.md`.
 
 
 # Deployment
