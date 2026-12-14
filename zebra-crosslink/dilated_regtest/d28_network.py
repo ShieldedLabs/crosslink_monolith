@@ -2,9 +2,9 @@
 """Isolated real-zebrad D28 acceptance network (Python 3.11+, standard library).
 
   python3 d28_network.py selftest
-  python3 d28_network.py check --binary /absolute/path/to/zebrad
-  python3 d28_network.py run --binary /absolute/path/to/zebrad --out /NEW/path \
-      --late-finalizer --offline-finalizer --crash-restart
+  python3 d28_network.py check --binary /absolute/path/to/zebrad --wallet /absolute/path/to/crosslink-wallet
+  python3 d28_network.py run --binary /absolute/path/to/zebrad --wallet /absolute/path/to/crosslink-wallet \
+      --out /NEW/path --late-finalizer --offline-finalizer --crash-restart
 
 run enters a NEW rootless Linux user+network namespace, enables only its loopback,
 and runs all nodes and RPC clients there. No host-network fallback or root is used.
@@ -13,8 +13,10 @@ check and selftest never start nodes, enter namespaces, or bind sockets.
 
 Every run owns a new private directory, preserved on success AND failure. No existing
 chain, config, process, or output directory is removed. Each node has fresh state,
-identity, ports and boot logs. Only node 0 mines (generate RPC); its wallet funds
-four equal finalizers using the existing faucet/staking RPCs. Peers form a static
+identity, ports and boot logs. Only node 0 mines (generate RPC). A headless
+crosslink-wallet with the built-in faucet, linked to node 0 over STP, funds four equal
+finalizers through its own wallet_* JSON-RPC (requestfaucetdonation,
+wallet_staking_action). Peers form a static
 full mesh. The short calendar and 90x clock come from node0.toml.in. Existing
 FeaturenetUpgrade2 rules activate at the roster snapshot (300), after wallet
 funding/bonding, so the first D28 height already uses the strict certificate gate.
@@ -35,9 +37,10 @@ Startup logs must contain --require-log (default D28), and the restarted boot mu
 restore its decided chain. This finite run is not a liveness or memory proof.
 
 A native debug build can need tens of minutes, including cold shielded-key/prover
-initialization. Default wall budget is one hour; release-iter is faster. Native
-build: cargo build --manifest-path zebra-crosslink/Cargo.toml --locked -p zebrad
---bin zebrad [--profile release-iter]. No build is performed here.
+initialization. Default wall budget is one hour; --timeout sets a shorter hard limit.
+Native build: cargo build --manifest-path zebra-crosslink/Cargo.toml --locked -p zebrad
+--bin zebrad [--profile release-iter], and cargo build --bin crosslink-wallet in
+crosslink-wallet/. No build is performed here.
 """
 from __future__ import annotations
 
@@ -62,8 +65,15 @@ import urllib.request
 HERE = Path(__file__).resolve().parent
 STAKING, ROSTER, ACTIVATION = 150, 300, 450
 BOND = 10_000_000
-FINALIZER = re.compile(r"finalizer address: (zfinv1[A-Za-z0-9_-]+)")
-IDENTITY = re.compile(r"NewNet: KEYPAIR: magic1: (\S+) sk: REDACTED pk: (\S+)")
+FINALIZER = re.compile(r" event=finalizer\.address [^\n]*?\baddress=(zfinv1[A-Za-z0-9_-]+)")
+WALLET_STP = re.compile(r"Crosslink STP address: (\S+)")
+# A node's transport key follows from its identity seed string alone (blake3, which the
+# standard library lacks), so these are the keys of the seeds dilated_regtest/net4.sh uses.
+TRANSPORT_MAGIC = "-fCmrBqp"
+TRANSPORT_SEEDS = ("This is node one.", "This is node two.", "This is node three.", "This is node four.")
+TRANSPORT_KEYS = ("t8f7oazO_pKnFzFX6kb-CcibEpND6vj2uYyEIcYKjxg", "kadD12IIrFqeXeftIyVA3mgLY4WovpjYK7dgWlVjR0g",
+                  "xdHapxyvT1llfqVcHJwsB6PFa1CZphmDWxG9Y5IDkxQ", "MlClWrJGdEkgBxEfO85JNLG2YcX4fSK3wQQZ9WaS410")
+PEER = re.compile(r"\[::ffff:127\.0\.0\.1\]:[0-9]+:[A-Za-z0-9_-]+:[A-Za-z0-9_-]+")
 # Do not inherit HTTP proxies for loopback RPC, even inside the isolated namespace.
 HTTP = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
@@ -99,9 +109,9 @@ def new_output(path):
     return path.resolve()
 
 
-def pin_binary(source, root):
+def pin_binary(source, root, name="zebrad"):
     """Run every boot from one owned copy, even if a build replaces the source."""
-    pinned = root / "zebrad"
+    pinned = root / name
     with source.open("rb") as src, pinned.open("xb") as dst:
         shutil.copyfileobj(src, dst)
     pinned.chmod(0o500)
@@ -144,25 +154,20 @@ def set_key(text, section, key, value):
 
 def ports(base, index):
     # Namespace is fresh, so deterministic distinct ports need no bind-and-release race.
-    return dict(zip(("rpc", "p2p", "stp", "grpc", "ready"),
-                    range(base + 10 * index, base + 10 * index + 5)))
+    return dict(zip(("rpc", "p2p", "stp", "grpc", "ready", "wallet_stp", "wallet_rpc"),
+                    range(base + 10 * index, base + 10 * index + 7)))
 
 
-def render(template, root, index, args, peers, discovery=False):
+def render(template, root, index, args, peers):
     node = root / f"node{index}"
     p = ports(args.port_base, index)
     text = template.replace("@ROOT@", str(root)).replace("@START@", str(args.start_unix))
     settings = {
         "debug_time_dilation": {"multiplier": args.dilation},
-        "crosslink": {
-            "public_address": f"127.0.0.1:{p['stp']}",
-            "explicit_bft_key_seed": f"{args.seed}:finalizer:{index}",
-            "bft_peers": [], "disable_shipped_slashforks": True,
-            "disable_the_headless_wallet": discovery or index != 0,
-            "public_lightwallet_server": False,
-            "lightwallet_server_listen_addr": f"[::1]:{p['grpc']}",
-            "lightwallet_server_ready_port": p["ready"],
-        },
+        "lightwalletd": {"public": False, "listen_addr": f"127.0.0.1:{p['grpc']}",
+                         "ready_port": p["ready"]},
+        "stp": {"listen_addr": f"127.0.0.1:{p['wallet_stp']}",
+                "seed": f"{args.seed}:wallet-stp:{index}"},
         "network": {
             "network": "Regtest", "cache_dir": False,
             "initial_mainnet_peers": [], "initial_testnet_peers": [],
@@ -175,7 +180,12 @@ def render(template, root, index, args, peers, discovery=False):
                 "cookie_dir": str(node / "state")},
         "state": {"cache_dir": str(node / "state"), "ephemeral": False,
                   "delete_old_database": False,
-                  "network_identity_seed_string": f"{args.seed}:transport:{index}",
+                  "seed_file": str(node / "node.seed"),
+                  "bft_public_address": f"127.0.0.1:{p['stp']}",
+                  "disable_shipped_slashforks": True,
+                  "explicit_bft_key_secret": hashlib.sha256(
+                      f"{args.seed}:finalizer:{index}".encode()).hexdigest(),
+                  "network_identity_seed_string": TRANSPORT_SEEDS[index],
                   "network_local_port": p["stp"], "network_initial_peers": peers,
                   "network_connect_only": True},
         "state.network_checkpoint": {"height": 0, "hash": ""},
@@ -194,8 +204,7 @@ def render(template, root, index, args, peers, discovery=False):
     require("@ROOT@" not in text and "@START@" not in text, "unrendered template")
     require("dilated_regtest/out/" not in text, "shared output path survived rendering")
     for peer in peers:
-        require(re.fullmatch(r"\[::1\]:[0-9]+:[A-Za-z0-9_-]+:[A-Za-z0-9_-]+", peer),
-                f"not a loopback STP peer: {peer}")
+        require(PEER.fullmatch(peer), f"not a loopback STP peer: {peer}")
     return text
 
 
@@ -276,6 +285,70 @@ def remember_decision(seen, cert):
         require(old == cert["hash"], f"conflicting certified hashes at BFT {cert['height']}")
 
 
+def rpc_call(port, who, method, params, timeout, deadline):
+    left = deadline - time.monotonic()
+    require(left > 0, "overall wall-clock timeout")
+    body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": method,
+                       "params": params or []}).encode()
+    request = urllib.request.Request(f"http://127.0.0.1:{port}", body,
+                                     {"content-type": "application/json"})
+    try:
+        with HTTP.open(request, timeout=min(timeout, left)) as response:
+            reply = json.load(response)
+    except urllib.error.HTTPError as error:
+        reply = json.loads(error.read())
+    if reply.get("error") is not None:
+        raise RpcError(f"{who} {method}: {reply['error']}")
+    require("result" in reply, f"{who} {method}: no RPC result")
+    return reply["result"]
+
+
+class Wallet:
+    """The headless crosslink-wallet linked to node 0; it serves wallet_* and the faucet."""
+
+    def __init__(self, root, args, deadline):
+        self.args, self.deadline = args, deadline
+        self.path = root / "wallet"
+        self.path.mkdir()
+        (self.path / "home").mkdir()
+        self.log = self.path / "wallet.log"
+        self.proc = None
+        self.rpc_port = ports(args.port_base, 0)["wallet_rpc"]
+
+    def start(self, stp):
+        require(self.proc is None, "wallet is already running")
+        # An explicit seed file is created fresh; the wallet never imports a node's seed for it.
+        with self.log.open("xb") as output:
+            self.proc = subprocess.Popen(
+                [str(self.args.wallet), "--headless", "--stp", stp, "--faucet",
+                 "--rpc-listen", f"127.0.0.1:{self.rpc_port}",
+                 "--seed-file", str(self.path / "wallet.seed")],
+                cwd=self.path, env=clean_env(self.path / "home"), stdin=subprocess.DEVNULL,
+                stdout=output, stderr=subprocess.STDOUT, start_new_session=True)
+        say(f"wallet pid={self.proc.pid} rpc={self.rpc_port} stp={stp}")
+
+    def alive(self):
+        return self.proc is not None and self.proc.poll() is None
+
+    def rpc(self, method, params=None, timeout=30):
+        require(self.alive(), f"wallet exited; see {self.log}")
+        return rpc_call(self.rpc_port, "wallet", method, params, timeout, self.deadline)
+
+    def stop(self):
+        proc, self.proc = self.proc, None
+        if proc is None or proc.poll() is not None:
+            return
+        try:
+            os.killpg(proc.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        try:
+            proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            os.killpg(proc.pid, signal.SIGKILL)
+            proc.wait(timeout=10)
+
+
 class Node:
     def __init__(self, index, root, args, deadline):
         self.index, self.args, self.deadline = index, args, deadline
@@ -288,7 +361,9 @@ class Node:
         self.logs = []
         self.exits = []
         self.rpc_port = ports(args.port_base, index)["rpc"]
-        self.finalizer = self.peer = None
+        self.finalizer = self.wallet_stp = None
+        self.peer = (f"[::ffff:127.0.0.1]:{ports(args.port_base, index)['stp']}:"
+                     f"{TRANSPORT_MAGIC}:{TRANSPORT_KEYS[index]}") if index < len(TRANSPORT_KEYS) else None
 
     def start(self, config):
         require(self.proc is None or self.proc.poll() is not None, "node is already running")
@@ -300,7 +375,7 @@ class Node:
         (self.path / f"boot{self.boot}.toml").write_text(config)
         with log.open("xb") as output:
             self.proc = subprocess.Popen(
-                [str(self.args.binary), "-c", str(self.config), "start", "--headless"],
+                [str(self.args.binary), "-c", str(self.config), "start"],
                 cwd=self.path, env=clean_env(self.path / "home"), stdin=subprocess.DEVNULL,
                 stdout=output, stderr=subprocess.STDOUT, start_new_session=True)
         say(f"node{self.index} boot{self.boot} pid={self.proc.pid} rpc={self.rpc_port}")
@@ -313,21 +388,7 @@ class Node:
 
     def rpc(self, method, params=None, timeout=30):
         require(self.alive(), f"node{self.index} exited; see {self.logs[-1]}")
-        left = self.deadline - time.monotonic()
-        require(left > 0, "overall wall-clock timeout")
-        body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": method,
-                           "params": params or []}).encode()
-        request = urllib.request.Request(f"http://127.0.0.1:{self.rpc_port}", body,
-                                         {"content-type": "application/json"})
-        try:
-            with HTTP.open(request, timeout=min(timeout, left)) as response:
-                reply = json.load(response)
-        except urllib.error.HTTPError as error:
-            reply = json.loads(error.read())
-        if reply.get("error") is not None:
-            raise RpcError(f"node{self.index} {method}: {reply['error']}")
-        require("result" in reply, f"node{self.index} {method}: no RPC result")
-        return reply["result"]
+        return rpc_call(self.rpc_port, f"node{self.index}", method, params, timeout, self.deadline)
 
     def ready(self):
         end = min(self.deadline, time.monotonic() + self.args.startup_timeout)
@@ -335,18 +396,16 @@ class Node:
         while time.monotonic() < end:
             require(self.alive(), f"node{self.index} startup failed: {self.logs[-1]}")
             text = self.text()
-            fin, identity = FINALIZER.search(text), IDENTITY.search(text)
+            fin, stp = FINALIZER.search(text), WALLET_STP.search(text)
             try:
                 height = self.rpc("getblockcount", timeout=2)
             except (OSError, ValueError, RpcError) as error:
                 last = str(error)
             else:
-                if fin and identity:
-                    address = fin.group(1)
-                    peer = f"[::1]:{ports(self.args.port_base, self.index)['stp']}:{identity[1]}:{identity[2]}"
-                    require(self.finalizer in (None, address), "finalizer identity changed on restart")
-                    require(self.peer in (None, peer), "transport identity changed on restart")
-                    self.finalizer, self.peer = address, peer
+                if fin and stp:
+                    require(self.finalizer in (None, fin[1]), "finalizer identity changed on restart")
+                    require(self.wallet_stp in (None, stp[1]), "wallet STP identity changed on restart")
+                    self.finalizer, self.wallet_stp = fin[1], stp[1]
                     return height
             time.sleep(0.2)
         raise Failure(f"node{self.index} startup timed out ({last}); see {self.logs[-1]}")
@@ -384,6 +443,7 @@ class Network:
         self.deadline = time.monotonic() + args.timeout
         self.nodes = [Node(i, root, args, self.deadline) for i in range(args.nodes)]
         self.source = self.nodes[0]
+        self.wallet = Wallet(root, args, self.deadline)
         self.seen = {}
         self.samples = 0
         self.last = []
@@ -391,7 +451,7 @@ class Network:
 
     def config(self, node, discovery=False):
         peers = [] if discovery else [n.peer for n in self.nodes if n is not node]
-        return render(self.template, self.root, node.index, self.args, peers, discovery)
+        return render(self.template, self.root, node.index, self.args, peers)
 
     def active(self):
         return [n for n in self.nodes if n.proc is not None]
@@ -402,6 +462,8 @@ class Network:
         while time.monotonic() < end:
             for node in self.active():
                 require(node.alive(), f"node{node.index} exited: {node.logs[-1]}")
+            if self.wallet.proc is not None:
+                require(self.wallet.alive(), f"wallet exited: {self.wallet.log}")
             try:
                 result = predicate()
             except (OSError, ValueError, RpcError) as error:
@@ -528,7 +590,9 @@ class Network:
         raise Failure("no recent accepted PoW carrier matches a retained post-restart BFT decision")
 
     def fund_and_bond(self):
-        wallet = self.wait("wallet's first sync", lambda: self.source.rpc("wallet_spendable_funds"))
+        wallet_rpc = self.wallet.rpc
+        self.wallet.start(self.source.wallet_stp)
+        wallet = self.wait("wallet's first sync", lambda: wallet_rpc("wallet_spendable_funds"))
         # The faucet spends shielded notes, not freshly mined coinbase. Follow
         # wallet_notes.py: mature one automatic 10 cTAZ shield before queuing a
         # donation, since an unfunded request can otherwise be consumed once.
@@ -536,36 +600,36 @@ class Network:
         self.wait("miner shield in mempool", lambda: self.source.rpc("getrawmempool"))
         self.mine_to(self.source.rpc("getblockcount") + 3)
         self.wait("wallet scans mature miner shield", lambda:
-                  self.source.rpc("wallet_spendable_funds")["tip_height"] >= self.source.rpc("getblockcount"))
+                  wallet_rpc("wallet_spendable_funds")["tip_height"] >= self.source.rpc("getblockcount"))
         time.sleep(2)
-        # One faucet payment is 0.5 cTAZ; support 4..8 nodes without changing bond sizes.
+        # One faucet payment is 0.5 cTAZ; four bonds of 0.1 cTAZ plus fees need two.
         for _ in range((self.args.nodes + 3) // 4):
-            before = self.source.rpc("wallet_spendable_funds")["spendable_zats"]
-            self.source.rpc("requestfaucetdonation", [{"address": wallet["address"]}],
-                            timeout=self.args.phase_timeout)
+            before = wallet_rpc("wallet_spendable_funds")["spendable_zats"]
+            wallet_rpc("requestfaucetdonation", [{"address": wallet["address"]}],
+                       timeout=self.args.phase_timeout)
             self.wait("faucet transaction in mempool", lambda:
-                      self.source.rpc("wallet_spendable_funds")["pending_zats"] >= 50_000_000
+                      wallet_rpc("wallet_spendable_funds")["pending_zats"] >= 50_000_000
                       and self.source.rpc("getrawmempool"))
-            self.wait("faucet funds mature", lambda: self.source.rpc("wallet_spendable_funds")["spendable_zats"] > before,
+            self.wait("faucet funds mature", lambda: wallet_rpc("wallet_spendable_funds")["spendable_zats"] > before,
                       mine=True, max_height=STAKING - 1)
-        self.wait("funds for all bonds and fees", lambda: self.source.rpc("wallet_spendable_funds")["spendable_zats"] >= self.args.nodes * BOND + 1_000_000)
+        self.wait("funds for all bonds and fees", lambda: wallet_rpc("wallet_spendable_funds")["spendable_zats"] >= self.args.nodes * BOND + 1_000_000)
         self.mine_to(STAKING)
         for node in self.nodes:
-            before = self.source.rpc("wallet_staking_positions")["active"]
+            before = wallet_rpc("wallet_staking_positions")["active"]
             count = sum(len(v) for v in before.values())
             command = {"CreateNewDelegationBond": {"amount_zats": BOND,
                                                     "target_finalizer": node.finalizer}}
-            self.source.rpc("wallet_staking_action", [command], timeout=self.args.phase_timeout)
+            wallet_rpc("wallet_staking_action", [command], timeout=self.args.phase_timeout)
             self.wait(f"node{node.index} bond enters mempool", lambda: self.source.rpc("getrawmempool"))
-            self.wait(f"node{node.index} bond confirmed", lambda: sum(len(v) for v in self.source.rpc("wallet_staking_positions")["active"].values()) > count,
+            self.wait(f"node{node.index} bond confirmed", lambda: sum(len(v) for v in wallet_rpc("wallet_staking_positions")["active"].values()) > count,
                       mine=True, max_height=STAKING + 65)
             # Wait for the change note to mature before the next bond, not just any mempool tx.
             left = self.args.nodes - node.index - 1
             if left:
-                self.wait("bond change spendable", lambda: self.source.rpc("wallet_spendable_funds")["spendable_zats"] >= left * BOND + 1_000_000,
+                self.wait("bond change spendable", lambda: wallet_rpc("wallet_spendable_funds")["spendable_zats"] >= left * BOND + 1_000_000,
                           mine=True, max_height=STAKING + 65)
         require(self.source.rpc("getblockcount") < ROSTER, "bonds missed bootstrap roster snapshot")
-        dump(self.root / "bonds.json", self.source.rpc("wallet_staking_positions"))
+        dump(self.root / "bonds.json", wallet_rpc("wallet_staking_positions"))
 
     def run(self):
         # No blocks are mined in discovery; the late finalizer's state stays at genesis.
@@ -679,9 +743,12 @@ def preflight(args):
     for tool in ("unshare", "ip"):
         require(shutil.which(tool), f"missing prerequisite: {tool}")
     require(args.binary is not None, "--binary is required for check/run")
+    require(args.wallet is not None, "--wallet is required for check/run")
     args.binary = args.binary.expanduser().resolve(strict=True)
     require(args.binary.is_file() and os.access(args.binary, os.X_OK), "binary is not executable")
-    require(4 <= args.nodes <= 8, "--nodes must be 4..8 (a stopped finalizer must leave >2/3 stake)")
+    args.wallet = args.wallet.expanduser().resolve(strict=True)
+    require(args.wallet.is_file() and os.access(args.wallet, os.X_OK), "wallet is not executable")
+    require(args.nodes == len(TRANSPORT_KEYS), f"--nodes must be {len(TRANSPORT_KEYS)}: only that many transport keys are known")
     require(1024 <= args.port_base and args.port_base + args.nodes * 10 <= 65535, "port range invalid")
     require(args.target >= ACTIVATION + 80, f"--target must be >= {ACTIVATION + 80}")
     require(args.dilation >= 1, "--dilation must be positive")
@@ -695,7 +762,7 @@ def preflight(args):
         require(args.out.parent.is_dir(), "--out parent must exist")
     args.start_unix = int(time.time())
     template = (HERE / "node0.toml.in").read_text()
-    render(template, args.out or Path("/NEW/d28-check"), 0, args, [], discovery=True)
+    render(template, args.out or Path("/NEW/d28-check"), 0, args, [])
     return template
 
 
@@ -703,8 +770,9 @@ def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("command", choices=("check", "run", "selftest"))
     parser.add_argument("--binary", type=Path, help="freshly built native zebrad; never builds or installs")
+    parser.add_argument("--wallet", type=Path, help="freshly built crosslink-wallet; never builds or installs")
     parser.add_argument("--out", type=Path, help="NEW directory (parent must exist); default new system-temp directory")
-    parser.add_argument("--nodes", type=int, default=4, help="4..8 equal-stake finalizers (default 4)")
+    parser.add_argument("--nodes", type=int, default=4, help="equal-stake finalizers (only 4 is supported)")
     parser.add_argument("--port-base", type=int, default=28000, help="five ports/node, stride 10, inside NEW namespace")
     parser.add_argument("--seed", default="d28-local", help="reproducible transport/finalizer identity seed prefix")
     parser.add_argument("--target", type=int, default=650, help="minimum final PoW height; may mine beyond it for catch-up")
@@ -735,17 +803,22 @@ def selftest():
                 self.assertFalse(all_ports.intersection(p.values()))
                 all_ports.update(p.values())
                 cfg = tomllib.loads(render(template, Path('/NEW/space and "quote'), i, args,
-                                          ["[::1]:28002:magic:key"]))
+                                          ["[::ffff:127.0.0.1]:28002:magic:key"]))
                 self.assertEqual(cfg["state"]["cache_dir"], f'/NEW/space and "quote/node{i}/state')
                 self.assertFalse(cfg["network"]["cache_dir"])
                 self.assertFalse(cfg["network"]["initial_testnet_peers"])
                 self.assertTrue(cfg["state"]["network_connect_only"])
                 self.assertFalse(cfg["mining"]["internal_miner"])
-                self.assertEqual(cfg["crosslink"]["disable_the_headless_wallet"], i != 0)
+                self.assertEqual(cfg["state"]["network_identity_seed_string"], TRANSPORT_SEEDS[i])
+                self.assertEqual(len(bytes.fromhex(cfg["state"]["explicit_bft_key_secret"])), 32)
+                self.assertTrue(cfg["state"]["disable_shipped_slashforks"])
+                self.assertEqual(cfg["stp"]["listen_addr"], f"127.0.0.1:{p['wallet_stp']}")
+                self.assertEqual(cfg["lightwalletd"]["ready_port"], p["ready"])
+                self.assertNotIn("crosslink", cfg)
                 self.assertEqual(cfg["network"]["testnet_parameters"]["activation_heights"]["FeaturenetUpgrade2"], ROSTER)
                 self.assertGreater(ROSTER, STAKING + 65)
             with self.assertRaises(Failure):
-                render(template, Path("/NEW"), 0, args, ["[2001:db8::1]:1:magic:key"])
+                render(template, Path("/NEW"), 0, args, ["[::1]:1:magic:key"])
 
         def test_sections(self):
             text = '[a]\nport = 1\n[b]\nport = 2\n'
@@ -891,7 +964,7 @@ def selftest():
                 proc.poll.return_value = None
                 with mock.patch("subprocess.Popen", return_value=proc) as launch, mock.patch("os.killpg") as kill:
                     node.start("first config")
-                    self.assertEqual(launch.call_args.args[0][-2:], ["start", "--headless"])
+                    self.assertEqual(launch.call_args.args[0][-1:], ["start"])
                     self.assertTrue(launch.call_args.kwargs["start_new_session"])
                     self.assertEqual(launch.call_args.kwargs["cwd"], node.path)
                     node.stop()
@@ -1026,16 +1099,21 @@ def main():
     say(f"evidence directory: {root} (always preserved)")
     source_binary = args.binary
     args.binary, binary_hash = pin_binary(source_binary, root)
+    source_wallet = args.wallet
+    args.wallet, wallet_hash = pin_binary(source_wallet, root, "crosslink-wallet")
     manifest = {"arguments": {k: str(v) if isinstance(v, Path) else v for k, v in vars(args).items()},
                 "source_binary": str(source_binary), "binary_sha256": binary_hash,
+                "source_wallet": str(source_wallet), "wallet_sha256": wallet_hash,
                 "network_namespace": netns_id(), "template_sha256": hashlib.sha256(template.encode()).hexdigest(),
                 "started": time.time()}
     dump(root / "manifest.json", manifest)
     network = Network(args, root, template)
     def interrupted(signum, _frame):
         raise Failure(f"interrupted by signal {signum}")
-    for sig in (signal.SIGINT, signal.SIGTERM):
+    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGALRM):
         signal.signal(sig, interrupted)
+    # Blocking waits are bounded by the deadline, but this stops a stuck one; cleanup then runs.
+    signal.alarm(args.timeout + 5)
     result = {"status": "FAIL"}
     try:
         result = network.run()
@@ -1044,8 +1122,13 @@ def main():
         say(result["error"])
     finally:
         # Ignore repeated interrupts during bounded child cleanup; never abandon live children.
-        for sig in (signal.SIGINT, signal.SIGTERM):
+        for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGALRM):
             signal.signal(sig, signal.SIG_IGN)
+        try:
+            network.wallet.stop()
+        except (OSError, subprocess.TimeoutExpired) as error:
+            result["status"] = "FAIL"
+            result.setdefault("cleanup_errors", []).append(str(error))
         for node in network.nodes:
             try:
                 node.stop(strict=False)

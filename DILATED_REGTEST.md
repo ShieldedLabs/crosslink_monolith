@@ -110,20 +110,23 @@ control/evidence messages are a new finalizer protocol. All finalizers in a test
 D28. The standalone `tenderlink` demonstration binary and legacy algorithm tests are not the node
 runtime.
 
-The harness below funds and bonds through the node's `wallet_*` RPCs, which zebrad no longer
-serves; it needs porting to the wallet app before it runs.
+The harness below funds and bonds through a headless `crosslink-wallet` (with `--faucet`) linked
+to node 0 over STP, which serves the `wallet_*` and `requestfaucetdonation` JSON-RPCs.
 
 Build and run the real four-node acceptance network from the repository root:
 
 ```sh
 cargo build --manifest-path zebra-crosslink/Cargo.toml --locked -p zebrad --bin zebrad --profile release-iter
+cargo build --manifest-path crosslink-wallet/Cargo.toml --release --bin crosslink-wallet
 python3 zebra-crosslink/dilated_regtest/d28_network.py selftest
 python3 zebra-crosslink/dilated_regtest/d28_network.py run \
   --binary "$PWD/zebra-crosslink/target/release-iter/zebrad" \
+  --wallet "$PWD/crosslink-wallet/target/release/crosslink-wallet" \
   --crash-restart
 # A separate fresh network also exercises late admission and a withholding/offline finalizer:
 python3 zebra-crosslink/dilated_regtest/d28_network.py run \
   --binary "$PWD/zebra-crosslink/target/release-iter/zebrad" \
+  --wallet "$PWD/crosslink-wallet/target/release/crosslink-wallet" \
   --late-finalizer --offline-finalizer --crash-restart
 ```
 
