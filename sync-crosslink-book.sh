@@ -4,7 +4,7 @@ set -euo pipefail
 MONOLITH_REMOTE='origin'
 MONOLITH_BRANCH='main'
 BOOK_REMOTE='crosslink_book-upstream'
-BOOK_BRANCH='code'
+BOOK_BRANCH='main'
 BOOK_PREFIX='crosslink_book'
 DEFAULT_COMMIT_MESSAGE='Sync crosslink book changes from monolith'
 

@@ -3,7 +3,7 @@
 ## Crosslink book subtree
 
 `crosslink_book/` is a bidirectional, squashed Git subtree of the
-`crosslink_book-upstream` remote's `code` branch. The expected remote is:
+`crosslink_book-upstream` remote's `main` branch. The expected remote is:
 
 ```text
 crosslink_book-upstream https://github.com/ShieldedLabs/crosslink_book.git
@@ -35,11 +35,11 @@ The scripts perform the required sequence:
 
 1. Synchronize `main` with `origin/main` using merge semantics.
 2. Commit uncommitted changes beneath `crosslink_book/` only.
-3. Pull `crosslink_book-upstream/code` into the subtree with `--squash`.
-4. Push the extracted subtree history to `crosslink_book-upstream/code`.
+3. Pull `crosslink_book-upstream/main` into the subtree with `--squash`.
+4. Push the extracted subtree history to `crosslink_book-upstream/main`.
 5. Push the resulting monolith history to `origin/main`.
 
-The subtree mirrors `code`. Push `main` with the sync script, never a bare
+The subtree mirrors `main`. Push `main` with the sync script, never a bare
 `git push`, so that every push carries the book both ways and neither copy
 drifts from the other. The two drifted apart from September to December 2026
 while the script still synced `dev`.
@@ -60,8 +60,8 @@ and leave unstaged ones alone, so they run while others have work in progress.
 For individual operations, the canonical commands are:
 
 ```text
-bash subtree pull crosslink_book code
-bash subtree push crosslink_book code
+bash subtree pull crosslink_book main
+bash subtree push crosslink_book main
 ```
 
 ## ZIPs
