@@ -4819,9 +4819,9 @@ fn layout_ui<'clay: 'render, 'render>(c: &mut clay::ClayLayoutScope<'clay, 'rend
 
 
                         let combo_id = id("Network Health Combo");
-                        // Closed, the card is as wide as its controls need. Open, it widens to the details
-                        // it drops down, and both keep that width while the window resizes until the room
-                        // between the height strips is narrower. Each row fills the width from one left edge.
+                        // The card is as wide open as closed, so pressing it moves nothing under the pointer,
+                        // and it keeps that width while the window resizes until the room between the height
+                        // strips is narrower. Each row fills the width from one left edge.
                         let base = BUTTON_GREY.mul(0.85);
                         let (net_activated, colour, net_text_colour) = ui.button_ex(true, base, combo_id, true, CursorIcon::Pointer);
                         let net_open = ui.openable(data, combo_id, net_activated, false);
@@ -4837,7 +4837,7 @@ fn layout_ui<'clay: 'render, 'render>(c: &mut clay::ClayLayoutScope<'clay, 'rend
                             direction: TopToBottom,
                             align: TopLeft,
                             child_gap: ui.scale(2.0),
-                            width: fixed!(if net_open { card_w } else { ui.scale(240.0) }),
+                            width: fixed!(card_w),
                             height: fit!(),
                             ..Decl
                         }) {
@@ -4921,7 +4921,7 @@ fn layout_ui<'clay: 'render, 'render>(c: &mut clay::ClayLayoutScope<'clay, 'rend
                                     }
                                     let _ = elem().decl(Decl { width: grow!(), ..Decl });
                                     if let Some((_, proven)) = sync_target {
-                                        ui.text(if proven { "proven" } else { "claimed" }, TextDecl { h: ui.scale(TEXT_SMALL), colour: WHITE.mul(0.75), align: AlignX::Right, ..TextDecl });
+                                        ui.text(if proven { "work proven" } else { "claimed" }, TextDecl { h: ui.scale(TEXT_SMALL), colour: WHITE.mul(0.75), align: AlignX::Right, ..TextDecl });
                                     }
                                     ui.text(if net_open { ICON_UP_OPEN_1 } else { ICON_DOWN_OPEN }, TextDecl { font: Icons, h: ui.scale(TEXT_SMALL), colour: WHITE.mul(0.6), align: AlignX::Center, ..TextDecl });
                                 }

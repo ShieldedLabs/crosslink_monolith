@@ -4,9 +4,11 @@
 # what the proof shows. A hovered opener shows no tooltip while it carries these lines.
 settle 300
 expect "Syncing to 262880"
-expect "proven"
+expect "work proven"
 shot syncing
+track "Syncing to 262880" 1
 click "Syncing to 262880"
+track "Syncing to 262880" 1
 expect_not "Click to collapse"
 expect "sampled"
 hover "Pool Balances"
