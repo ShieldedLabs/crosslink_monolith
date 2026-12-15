@@ -109,7 +109,7 @@ use zcash_protocol::consensus::{NetworkType, Parameters, MAIN_NETWORK, TEST_NETW
 pub struct FaucetRequestClosure(pub Arc<dyn Fn(String) -> Result<u64, String> + Sync + Send + 'static>);
 pub static FAUCET_REQUEST: Mutex<Option<FaucetRequestClosure>> = Mutex::new(None);
 pub static USER_UFVK_STRING: Mutex<Option<String>> = Mutex::new(None);
-pub static GUI_ENABLE_MINE: Mutex<bool> = Mutex::new(true);
+pub static GUI_ENABLE_MINE: Mutex<bool> = Mutex::new(false);
 
 pub static STAKING_STAGE: Mutex<Option<(StakingActionRequest, tokio::sync::oneshot::Sender<Result<WalletStakingActionReply, String>>)>> = Mutex::new(None);
 
