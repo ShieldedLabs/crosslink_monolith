@@ -5011,7 +5011,7 @@ fn layout_ui<'clay: 'render, 'render>(c: &mut clay::ClayLayoutScope<'clay, 'rend
                                         ..Decl
                                     }) {
                                         ui.text(ICON_ATTENTION_1, TextDecl { font: Icons, h: ui.scale(TEXT_BODY), colour: crate::gui::style::RED, align: AlignX::Left, ..TextDecl });
-                                        let headline = if below <= viz.bc_finalized_tip_height { "Fork would undo finality" } else { "Fork too deep to follow" };
+                                        let headline = if below <= viz.bc_finalized_tip_height { "Fork would undo finality" } else { "Stuck on a lighter chain" };
                                         ui.text(headline, TextDecl { h: ui.scale(TEXT_BODY), colour: net_text_colour, align: AlignX::Left, ..TextDecl });
                                     }
                                 }
@@ -5093,7 +5093,7 @@ fn layout_ui<'clay: 'render, 'render>(c: &mut clay::ClayLayoutScope<'clay, 'rend
                                                     "A peer proved more work on a chain that splits from ours at or below height {}, under blocks already final. Following it would undo final transactions, so this node stays on its own chain, and what is final here stays final.", below)
                                             } else {
                                                 frame_strf!(data,
-                                                    "A peer proved more work on a chain that splits from ours at or below height {}, deeper than this node rolls back, so it stays on its own chain. The blocks since then are not final, and this node may be the one on the losing side.", below)
+                                                    "A peer proved more work on a chain that splits from ours at or below height {}. That chain is the one to follow, but it splits deeper than this node rolls back, so this node is stuck on its own. Confirm it first: compare this node's tip with other nodes or a block explorer. If they side with the peer, resync this node from scratch or from a snapshot.", below)
                                             };
                                             ui.text(note, note_text_decl);
                                         }
