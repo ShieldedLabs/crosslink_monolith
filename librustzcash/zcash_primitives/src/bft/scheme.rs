@@ -1,7 +1,6 @@
-//! Signature schemes for Crosslink's finalizer keys, behind one interface (post-quantum plan,
-//! phase 0). Nothing in the chain signs through this module yet: today's keys sign with
-//! `ed25519_zebra` directly, and moving them here comes with the formats that carry the new
-//! schemes.
+//! Signature schemes for Crosslink's finalizer keys, behind one interface (post-quantum plan).
+//! D28's votes, proposals and hellos, and the certificates made of its precommits, sign and
+//! verify through it.
 //!
 //! A key or a signature carries its scheme as a one-byte tag ahead of its fixed-size bytes, so a
 //! verifier takes the scheme from the tag and never tries another one on failure. Bonsai's own
@@ -224,6 +223,36 @@ impl TaggedSignature {
 
     pub fn scheme(&self) -> Scheme {
         Scheme::from_tag(self.0[0]).expect("checked on parse")
+    }
+
+    /// The signature's bytes after its tag: a change to them leaves a signature of the same
+    /// scheme, which no longer verifies.
+    pub fn body_mut(&mut self) -> &mut [u8] {
+        &mut self.0[1..]
+    }
+
+    /// A signature of the longest scheme this build holds, all zero after its tag: for sizing.
+    pub fn longest() -> TaggedSignature {
+        let scheme = [Scheme::Ed25519, Scheme::Bonsai040]
+            .into_iter()
+            .find(|s| 1 + s.signature_len() == MAX_TAGGED_SIGNATURE_BYTES)
+            .expect("the longest is some scheme's");
+        let mut bytes = vec![0; MAX_TAGGED_SIGNATURE_BYTES];
+        bytes[0] = scheme as u8;
+        TaggedSignature(bytes)
+    }
+}
+
+impl serde::Serialize for TaggedSignature {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.0.serialize(serializer)
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for TaggedSignature {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<TaggedSignature, D::Error> {
+        let bytes = Vec::<u8>::deserialize(deserializer)?;
+        TaggedSignature::from_bytes(&bytes).ok_or_else(|| serde::de::Error::custom("not a tagged signature"))
     }
 }
 

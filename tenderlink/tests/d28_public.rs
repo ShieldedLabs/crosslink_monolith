@@ -9,10 +9,7 @@ fn config(ids: &[u8], weights: &[u64]) -> Config {
         [42; 32],
         ids.iter()
             .zip(weights)
-            .map(|(&i, &weight)| Member {
-                public_key: VerificationKeyBytes::from(&key(i)).into(),
-                weight,
-            })
+            .map(|(&i, &weight)| Member::legacy(VerificationKeyBytes::from(&key(i)).into(), weight))
             .collect(),
         1024,
         3,
@@ -1110,7 +1107,7 @@ fn deterministic_mixed_evidence_trace() {
     // is "no" (nil prevote) from then on, so the trace changes.
     assert_eq!(
         digest.finalize().to_hex().as_str(),
-        "0343bc4319c9922da28a23b001639db0b3f010a638565cdd14c8bfa3126fb928"
+        "f8ce46f620e8ce2e1e630aeaa5b74031957044ca7060880eeae6394738809ff2"
     );
 }
 
@@ -1122,10 +1119,7 @@ fn continuing_control_delivery_does_not_replace_proposal_service() {
     let c = Config::new(
         [42; 32],
         (0..4)
-            .map(|i| Member {
-                public_key: VerificationKeyBytes::from(&key(i)).into(),
-                weight: 1,
-            })
+            .map(|i| Member::legacy(VerificationKeyBytes::from(&key(i)).into(), 1))
             .collect(),
         1024,
         3,

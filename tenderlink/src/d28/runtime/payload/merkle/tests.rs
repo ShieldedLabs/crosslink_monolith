@@ -1,6 +1,7 @@
 use super::*;
 use crate::d28::runtime::PayloadMode;
-use crate::d28::wire;
+use crate::d28::{wire, HotKeys};
+use ed25519_zebra::SigningKey;
 use crate::d28::{
     BodyTag, CertKind, Emission, Group, MemoryStore, ProposalContent, Status, Step, Vote,
     VoteContent, VoteKind, Votes,
@@ -9,7 +10,7 @@ use std::collections::{HashMap, HashSet};
 
 struct Node {
     config: RuntimeConfig,
-    key: SigningKey,
+    key: HotKeys,
     engine: Engine<MemoryStore>,
     events: Events,
     network: Network,
@@ -35,7 +36,7 @@ impl Node {
         network.payload.merkle.rng = ChaCha20Rng::from_seed([37; 32]);
         Self {
             config,
-            key,
+            key: key.into(),
             engine,
             events,
             network,
@@ -43,7 +44,7 @@ impl Node {
     }
     fn proposer(leaf_bytes: usize) -> Self {
         let mut n = Self::new(leaf_bytes);
-        n.key = SigningKey::from([2; 32]); // height 1, round 0 proposer in this fixture
+        n.key = SigningKey::from([2; 32]).into(); // height 1, round 0 proposer in this fixture
         let c = n.engine.c().clone();
         n.engine = Engine::boot(MemoryStore::default(), n.key.clone(), c.clone()).unwrap();
         n.engine.init(&c, 1, 0, &mut n.events).unwrap();
@@ -122,6 +123,7 @@ impl Node {
             &context(&self.engine, 1),
             &reference.manifest,
             &SigningKey::from([header.content.signer as u8 + 1; 32]),
+             0,
             self.config.max_body,
         )
         .unwrap();
@@ -372,6 +374,7 @@ fn authentication_and_index_tampering_rejected_before_ownership_allocation() {
         &context(&n.engine, 1),
         &auth.reference.manifest,
         &SigningKey::from([1; 32]),
+         0,
         n.config.max_body,
     )
     .unwrap();

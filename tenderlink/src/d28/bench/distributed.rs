@@ -177,7 +177,7 @@ impl DistributedConfig {
             &vec![
                 zcash_primitives::bft::FatPointerSignature {
                     pub_key: PubKeyID([1; 32]),
-                    vote_signature: [0; 64],
+                    vote_signature: zcash_primitives::bft::scheme::TaggedSignature::longest(),
                 };
                 self.nodes
             ],
@@ -1307,7 +1307,7 @@ mod tests {
         decoded.headers[0].solution.pop();
         assert!(!valid_body(&BlockValue(decoded.zcash_serialize_to_vec().unwrap()), 2, id, &c, &members));
         let mut bad_parent = parent;
-        bad_parent.signatures[0].vote_signature[0] ^= 1;
+        bad_parent.signatures[0].vote_signature.body_mut()[0] ^= 1;
         assert!(!valid_body(&body(2, bad_parent, &c).unwrap(), 2, id, &c, &members));
         let short = pointer(7, &[0, 1, 2, 3], 1, id);
         assert!(!valid_body(&body(2, short, &c).unwrap(), 2, id, &c, &members));

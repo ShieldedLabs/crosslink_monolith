@@ -1,5 +1,6 @@
 use super::*;
 use crate::d28::merkle::{Bitmap, HolderContext, Tree};
+use crate::d28::{ProposalContent, Sig};
 use ed25519_zebra::SigningKey;
 
 fn fixture() -> (Vec<u8>, Tree, Authentication) {
@@ -18,6 +19,7 @@ fn fixture() -> (Vec<u8>, Tree, Authentication) {
         },
         &reference.manifest,
         &SigningKey::from([9; 32]),
+        0,
         body.len(),
     )
     .unwrap();
@@ -30,7 +32,8 @@ fn fixture() -> (Vec<u8>, Tree, Authentication) {
             id: [2; 32],
             signer: 0,
         },
-        signature: [8; 64],
+        signature: Sig::ed25519([8; 64]),
+        cosig: None,
     };
     (
         body,
@@ -55,11 +58,11 @@ fn have_exact_padding_bounds_and_borrowed_inventory() {
         body.len(),
     )
     .unwrap();
-    assert_eq!(bytes.len(), have_size(auth.reference, body.len()).unwrap());
+    assert_eq!(bytes.len(), have_size(&auth, body.len()).unwrap());
     let parsed = decode_have(&bytes, body.len()).unwrap();
     assert_eq!(parsed.auth, auth);
     assert_eq!(parsed.bitmap, &[0, 1]);
-    assert_eq!(parsed.bitmap.as_ptr(), bytes[HAVE_BYTES..].as_ptr());
+    assert_eq!(parsed.bitmap.as_ptr(), bytes[2 + auth_size(&auth)..].as_ptr());
     for end in 0..bytes.len() {
         assert!(decode_have(&bytes[..end], body.len()).is_err());
     }
@@ -70,7 +73,7 @@ fn have_exact_padding_bounds_and_borrowed_inventory() {
     *padding.last_mut().unwrap() = 2;
     assert!(decode_have(&padding, body.len()).is_err());
     let mut enormous = bytes.clone();
-    enormous[HEADER_BYTES + 106..HEADER_BYTES + 114].copy_from_slice(&u64::MAX.to_le_bytes());
+    enormous[wire::header_size(&auth.header) + 106..wire::header_size(&auth.header) + 114].copy_from_slice(&u64::MAX.to_le_bytes());
     assert!(decode_have(&enormous, body.len()).is_err());
     assert!(decode_have(&bytes, body.len() - 1).is_err());
     let mut old = bytes;
@@ -118,7 +121,7 @@ fn index_is_first_field_and_every_independent_leaf_has_exact_auth_and_path() {
         assert_eq!(&bytes[2..6], &(index as u32).to_le_bytes());
         assert_eq!(
             bytes.len(),
-            leaf_size(auth.reference, index as u32, body.len()).unwrap()
+            leaf_size(&auth, index as u32, body.len()).unwrap()
         );
         let leaf = decode_leaf(&bytes, body.len()).unwrap();
         assert_eq!(leaf.auth, auth);
@@ -126,7 +129,7 @@ fn index_is_first_field_and_every_independent_leaf_has_exact_auth_and_path() {
         assert_eq!(leaf.data, data);
         assert_eq!(
             leaf.data.as_ptr(),
-            bytes[LEAF_BYTES + proof.len() * 32..].as_ptr()
+            bytes[6 + auth_size(&auth) + proof.len() * 32..].as_ptr()
         );
         let (hashes, count) = leaf.proof_array();
         crate::d28::merkle::verify_leaf(

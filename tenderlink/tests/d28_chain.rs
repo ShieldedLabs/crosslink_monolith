@@ -17,10 +17,7 @@ fn config(namespace: Id, weights: &[u64]) -> Config {
         weights
             .iter()
             .enumerate()
-            .map(|(i, &weight)| Member {
-                public_key: VerificationKeyBytes::from(&key(i)).into(),
-                weight,
-            })
+            .map(|(i, &weight)| Member::legacy(VerificationKeyBytes::from(&key(i)).into(), weight))
             .collect(),
         4096,
         u64::MAX / 2,
@@ -137,7 +134,7 @@ fn chain_votes_match_existing_bytes_parser_and_namespaces() {
                 for id in [None, Some([73; 32])] {
                     let v = vote(&c, 2, 0x0102_0304_0506_0708, round, kind, id);
                     let canonical = ChainVote {
-                        validator_address: PubKeyID(c.members()[2].public_key),
+                        validator_address: PubKeyID(c.members()[2].identity),
                         value: TFCHash(id.unwrap_or([0; 32])),
                         height: zcash_primitives::bft::BftHeight64(v.content.height),
                         typ: kind == VoteKind::Precommit,
@@ -145,7 +142,7 @@ fn chain_votes_match_existing_bytes_parser_and_namespaces() {
                     };
                     let bytes = canonical.to_bytes();
                     assert_eq!(ChainVote::from_bytes(&bytes), canonical);
-                    assert_eq!(&bytes[..32], &c.members()[2].public_key);
+                    assert_eq!(&bytes[..32], &c.members()[2].identity);
                     assert_eq!(&bytes[32..64], &id.unwrap_or([0; 32]));
                     assert_eq!(&bytes[64..72], &v.content.height.to_le_bytes());
                     let encoded_round = u32::try_from(round).unwrap()
@@ -155,17 +152,21 @@ fn chain_votes_match_existing_bytes_parser_and_namespaces() {
                             0
                         };
                     assert_eq!(&bytes[72..], &encoded_round.to_le_bytes());
-                    let mut signed = bytes.to_vec();
-                    if namespace != [0; 32] {
-                        signed.extend_from_slice(&namespace);
-                    }
-                    assert_eq!(v.signature, key(2).sign(&signed).to_bytes());
+                    // The vote's bytes and its namespace, under the vote context as FIPS 205
+                    // binds one: 0, its length, then it.
+                    let context = zcash_primitives::bft::VOTE_SIGNATURE_CONTEXT;
+                    let mut signed = vec![0, context.len() as u8];
+                    signed.extend_from_slice(context);
+                    signed.extend_from_slice(&bytes);
+                    signed.extend_from_slice(&namespace);
+                    assert_eq!(v.signature, Sig::ed25519(key(2).sign(&signed).to_bytes()));
                     assert!(v.verify(&c));
                     let vk = VerificationKey::try_from(VerificationKeyBytes::from(
-                        c.members()[2].public_key,
+                        c.members()[2].identity,
                     ))
                     .unwrap();
-                    assert!(vk.verify(&Signature::from(v.signature), &signed).is_ok());
+                    let raw: [u8; 64] = v.signature.as_bytes()[1..].try_into().unwrap();
+                    assert!(vk.verify(&Signature::from(raw), &signed).is_ok());
                     assert!(!v.verify(&config([92; 32], &[1, 1, 1, 1])));
                 }
             }
@@ -240,7 +241,7 @@ fn exported_decisions_validate_and_roundtrip_without_resigning_or_reordering() {
                         .map(|signature| {
                             c.members()
                                 .iter()
-                                .position(|m| m.public_key == signature.pub_key.0)
+                                .position(|m| m.identity == signature.pub_key.0)
                                 .unwrap()
                         })
                         .collect();
@@ -252,9 +253,9 @@ fn exported_decisions_validate_and_roundtrip_without_resigning_or_reordering() {
                     for (signature, vote) in pointer.signatures.iter().zip(&votes) {
                         assert_eq!(
                             signature.pub_key.0,
-                            c.members()[vote.content.signer as usize].public_key
+                            c.members()[vote.content.signer as usize].identity
                         );
-                        assert_eq!(signature.vote_signature, vote.signature);
+                        assert_eq!(signature.vote_signature.as_bytes(), vote.signature.as_bytes());
                     }
                     let mut serialized = Vec::new();
                     pointer.zcash_serialize(&mut serialized).unwrap();
@@ -716,8 +717,8 @@ fn received_chain_decision_retains_keyed_body_across_pending_recovery() {
         pointer
             .signatures
             .iter()
-            .map(|s| s.vote_signature)
+            .map(|s| s.vote_signature.as_bytes().to_vec())
             .collect::<Vec<_>>(),
-        votes.iter().map(|v| v.signature).collect::<Vec<_>>()
+        votes.iter().map(|v| v.signature.as_bytes().to_vec()).collect::<Vec<_>>()
     );
 }

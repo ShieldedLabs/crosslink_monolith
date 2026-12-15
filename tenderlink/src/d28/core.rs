@@ -988,18 +988,18 @@ impl<S: Storage> Engine<S> {
         }
         Ok(())
     }
-    pub fn recover(store: S, key: SigningKey, sink: &mut impl Sink) -> Result<Self> {
+    pub fn recover(store: S, key: impl Into<HotKeys>, sink: &mut impl Sink) -> Result<Self> {
         Self::recover_with_emission(store, key, Emission::Reference, sink)
     }
     /// Recover with the emission policy selected BEFORE any recovery output,
     /// so a guided node never leaks a complete frame while restarting.
     pub fn recover_with_emission(
         store: S,
-        key: SigningKey,
+        key: impl Into<HotKeys>,
         emission: Emission,
         sink: &mut impl Sink,
     ) -> Result<Self> {
-        let mut e = Self::attach(store, key)?;
+        let mut e = Self::attach(store, key.into())?;
         e.emission = emission;
         let r = e.recover_inner(sink);
         e.finish(r)?;

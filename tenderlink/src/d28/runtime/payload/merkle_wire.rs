@@ -1,21 +1,27 @@
 //! BFT-only unordered shard transport, version 2. No application ACK or window.
 //! Decode borrows data/proofs/bitmaps and checks all lengths before allocation.
 use crate::d28::{
-    Error, Header, Id, ProposalContent, Result,
+    Error, Id, Result, Sig,
     merkle::{Layout, MIN_LEAF_BYTES, Manifest, ProposerAttestation},
+    wire::{self, MAX_HEADER_BYTES},
+    Header,
 };
+use zcash_primitives::bft::scheme::{MAX_TAGGED_SIGNATURE_BYTES, Scheme};
 
 pub(in crate::d28::runtime) const HAVE: u8 = 0xB7;
 pub(in crate::d28::runtime) const WANT: u8 = 0xB8;
 pub(in crate::d28::runtime) const LEAF: u8 = 0xB9;
 // An index-list encoding bound, NOT a receive/send window or completion gate.
 pub(super) const MAX_WANT: usize = 32;
-const VERSION: u8 = 2;
+const VERSION: u8 = 3;
 const REFERENCE_BYTES: usize = 148;
-const HEADER_BYTES: usize = 125;
-const AUTH_BYTES: usize = HEADER_BYTES + REFERENCE_BYTES + 96;
-const HAVE_BYTES: usize = 2 + AUTH_BYTES;
-const LEAF_BYTES: usize = 2 + 4 + AUTH_BYTES;
+// The signed header, the reference, then the proposer's identity and tagged signature.
+const MAX_AUTH_BYTES: usize = MAX_HEADER_BYTES + REFERENCE_BYTES + 32 + MAX_TAGGED_SIGNATURE_BYTES;
+const MAX_HAVE_BYTES: usize = 2 + MAX_AUTH_BYTES;
+const MAX_LEAF_BYTES: usize = 2 + 4 + MAX_AUTH_BYTES;
+pub(super) fn auth_size(auth: &Authentication) -> usize {
+    wire::header_size(&auth.header) + REFERENCE_BYTES + 32 + auth.proposer.signature.len()
+}
 pub(super) const MAX_DEPTH: usize = usize::BITS as usize;
 
 /// Fixed encoded-byte allowance across leaf-size experiments: K_tx complete
@@ -37,7 +43,7 @@ pub(in crate::d28::runtime) fn encoded_byte_limit(
     }
     .validate(max_body)
     .map_err(|_| Error::Invalid)?;
-    let envelope = LEAF_BYTES
+    let envelope = MAX_LEAF_BYTES
         .checked_add(geometry.proof_bytes())
         .ok_or(Error::Exhausted)?;
     let body = max_body
@@ -47,7 +53,7 @@ pub(in crate::d28::runtime) fn encoded_byte_limit(
                 .checked_mul(envelope)
                 .ok_or(Error::Exhausted)?,
         )
-        .and_then(|n| n.checked_add(HAVE_BYTES + geometry.bitmap_bytes() + want_size(MAX_WANT)))
+        .and_then(|n| n.checked_add(MAX_HAVE_BYTES + geometry.bitmap_bytes() + want_size(MAX_WANT)))
         .ok_or(Error::Exhausted)?;
     body.checked_mul(outgoing).ok_or(Error::Exhausted)
 }
@@ -153,29 +159,27 @@ fn put_reference(out: &mut Vec<u8>, reference: Reference) {
     out.extend_from_slice(&m.leaf_bytes.to_le_bytes());
     out.extend_from_slice(&m.root);
 }
-fn put_auth(out: &mut Vec<u8>, auth: Authentication) {
-    let p = auth.header.content;
-    out.extend_from_slice(&p.height.to_le_bytes());
-    out.extend_from_slice(&p.round.to_le_bytes());
-    out.push(u8::from(p.valid_round.is_some()));
-    out.extend_from_slice(&p.valid_round.unwrap_or(0).to_le_bytes());
-    out.extend_from_slice(&p.id);
-    out.extend_from_slice(&p.signer.to_le_bytes());
-    out.extend_from_slice(&auth.header.signature);
+fn put_auth(out: &mut Vec<u8>, auth: &Authentication) {
+    wire::put_header(out, &auth.header);
     put_reference(out, auth.reference);
     out.extend_from_slice(&auth.proposer.proposer);
-    out.extend_from_slice(&auth.proposer.signature);
+    out.extend_from_slice(auth.proposer.signature.as_bytes());
 }
-pub(super) fn have_size(reference: Reference, max_body: usize) -> Result<usize> {
-    HAVE_BYTES
+pub(super) fn have_size(auth: &Authentication, max_body: usize) -> Result<usize> {
+    (2 + auth_size(auth))
+        .checked_add(layout(auth.reference, max_body)?.bitmap_bytes())
+        .ok_or(Error::Exhausted)
+}
+fn max_have_size(reference: Reference, max_body: usize) -> Result<usize> {
+    MAX_HAVE_BYTES
         .checked_add(layout(reference, max_body)?.bitmap_bytes())
         .ok_or(Error::Exhausted)
 }
 pub(super) fn encode_have(have: Have<'_>, max_body: usize) -> Result<Vec<u8>> {
     valid_bitmap(have.bitmap, layout(have.auth.reference, max_body)?)?;
-    let mut out = reserved(have_size(have.auth.reference, max_body)?)?;
+    let mut out = reserved(have_size(&have.auth, max_body)?)?;
     out.extend_from_slice(&[HAVE, VERSION]);
-    put_auth(&mut out, have.auth);
+    put_auth(&mut out, &have.auth);
     out.extend_from_slice(have.bitmap);
     Ok(out)
 }
@@ -238,9 +242,15 @@ pub(super) fn decode_want(bytes: &[u8], max_body: usize) -> Result<Want> {
     valid_want(&want, max_body)?;
     Ok(want)
 }
-pub(super) fn leaf_size(reference: Reference, index: u32, max_body: usize) -> Result<usize> {
+pub(super) fn leaf_size(auth: &Authentication, index: u32, max_body: usize) -> Result<usize> {
+    envelope_size(6 + auth_size(auth), auth.reference, index, max_body)
+}
+fn max_leaf_size(reference: Reference, index: u32, max_body: usize) -> Result<usize> {
+    envelope_size(MAX_LEAF_BYTES, reference, index, max_body)
+}
+fn envelope_size(fixed: usize, reference: Reference, index: u32, max_body: usize) -> Result<usize> {
     let geometry = layout(reference, max_body)?;
-    LEAF_BYTES
+    fixed
         .checked_add(geometry.proof_bytes())
         .and_then(|n| n.checked_add(geometry.leaf_range(index as usize).ok()?.len()))
         .ok_or(Error::Invalid)
@@ -262,11 +272,11 @@ pub(super) fn encode_leaf(
     {
         return Err(Error::Invalid);
     }
-    let mut out = reserved(leaf_size(auth.reference, index, max_body)?)?;
+    let mut out = reserved(leaf_size(&auth, index, max_body)?)?;
     out.extend_from_slice(&[LEAF, VERSION]);
     // Position, not an arrival sequence: authenticated by the indexed leaf hash.
     out.extend_from_slice(&index.to_le_bytes());
-    put_auth(&mut out, auth);
+    put_auth(&mut out, &auth);
     for sibling in proof {
         out.extend_from_slice(sibling);
     }
@@ -309,8 +319,8 @@ pub(in crate::d28::runtime) fn max_frame_bytes(
     };
     let geometry = layout(reference, max_body)?;
     u32::try_from(geometry.leaf_count()).map_err(|_| Error::Invalid)?;
-    Ok(leaf_size(reference, 0, max_body)?
-        .max(have_size(reference, max_body)?)
+    Ok(max_leaf_size(reference, 0, max_body)?
+        .max(max_have_size(reference, max_body)?)
         .max(want_size(MAX_WANT)))
 }
 struct Reader<'a> {
@@ -347,31 +357,19 @@ impl<'a> Reader<'a> {
         })
     }
     fn auth(&mut self) -> Result<Authentication> {
-        let height = u64::from_le_bytes(self.array()?);
-        let round = u64::from_le_bytes(self.array()?);
-        let tag = self.array::<1>()?[0];
-        let valid = u64::from_le_bytes(self.array()?);
-        let valid_round = match (tag, valid) {
-            (0, 0) => None,
-            (1, n) => Some(n),
-            _ => return Err(Error::Invalid),
-        };
-        let header = Header {
-            content: ProposalContent {
-                height,
-                round,
-                valid_round,
-                id: self.array()?,
-                signer: u32::from_le_bytes(self.array()?),
-            },
-            signature: self.array()?,
-        };
+        let (header, len): (Header, usize) = wire::take_header(&self.bytes[self.offset..])?;
+        self.take(len)?;
+        let reference = self.reference()?;
+        let proposer = self.array()?;
+        let tag = *self.bytes.get(self.offset).ok_or(Error::Invalid)?;
+        let len = Scheme::tagged_signature_len(tag).ok_or(Error::Invalid)?;
+        let signature = Sig::from_tagged(self.take(len)?).ok_or(Error::Invalid)?;
         Ok(Authentication {
             header,
-            reference: self.reference()?,
+            reference,
             proposer: ProposerAttestation {
-                proposer: self.array()?,
-                signature: self.array()?,
+                proposer,
+                signature,
             },
         })
     }

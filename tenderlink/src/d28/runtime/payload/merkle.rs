@@ -15,7 +15,7 @@ use crate::d28::{
 };
 use crate::stp::ConnectionKey;
 use crate::transport::{SendCapacity, SendCapacitySnapshot};
-use ed25519_zebra::{SigningKey, VerificationKey};
+use crate::d28::HotKeys;
 use rand::{Rng, SeedableRng, seq::SliceRandom};
 use rand_chacha::ChaCha20Rng;
 use std::io;
@@ -204,7 +204,7 @@ fn authenticated<S: Storage>(
         .verify(
             &context(engine, r.height),
             &r.manifest,
-            &proposer.public_key,
+            proposer,
             config.max_body,
         )
         .is_ok()
@@ -456,22 +456,22 @@ impl MerkleState {
         engine: &Engine<S>,
         pending: &[Pending],
         config: &RuntimeConfig,
-        key: &SigningKey,
+        key: &HotKeys,
         leaf_bytes: usize,
         now: u64,
     ) -> io::Result<()> {
-        let public: [u8; 32] = VerificationKey::from(key).into();
         for (body_key, header) in retained_headers(engine) {
             // Only the original proposer can create a transport commitment.
             // Relays retain and forward the original authenticated commitment.
-            if engine
+            let Some(key_version) = engine
                 .c()
                 .members()
                 .get(header.content.signer as usize)
-                .is_none_or(|m| m.public_key != public)
-            {
+                .filter(|m| key.signs_as(m))
+                .map(|m| m.key_version)
+            else {
                 continue;
-            }
+            };
             if let Some(a) = self
                 .owned
                 .iter_mut()
@@ -486,6 +486,7 @@ impl MerkleState {
                     &context(engine, body_key.height),
                     &reference.manifest,
                     key,
+                    key_version,
                     config.max_body,
                 )
                 .map_err(error)?;
@@ -557,6 +558,7 @@ impl MerkleState {
                 &context(engine, body_key.height),
                 &reference.manifest,
                 key,
+                key_version,
                 config.max_body,
             )
             .map_err(error)?;
@@ -649,7 +651,7 @@ impl MerkleState {
                     continue;
                 }
                 let size =
-                    codec::have_size(a.auth.reference, config.max_body).map_err(core_error)?;
+                    codec::have_size(&a.auth, config.max_body).map_err(core_error)?;
                 if !admission.reserve(address, false, size) {
                     continue;
                 }
@@ -785,7 +787,7 @@ impl MerkleState {
                 continue;
             };
             let a = &self.owned[ai];
-            let size = codec::leaf_size(a.auth.reference, leaf as u32, config.max_body)
+            let size = codec::leaf_size(&a.auth, leaf as u32, config.max_body)
                 .map_err(core_error)?;
             // Admission is before proof or encoded-body allocation, and includes
             // earlier allocations in this push as well as existing STP backlog.
@@ -852,7 +854,7 @@ impl PayloadState {
         &mut self,
         engine: &Engine<S>,
         peers: &[Peer],
-        key: &SigningKey,
+        key: &HotKeys,
         capacity: &[SendCapacitySnapshot; 2],
         config: &RuntimeConfig,
         now: u64,

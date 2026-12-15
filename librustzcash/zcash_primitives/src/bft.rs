@@ -768,7 +768,19 @@ pub struct VoteNamespace(pub [u8; 32]);
 impl VoteNamespace {
     /// No slashfork and no strict quorum: votes sign their bytes alone.
     pub const NIL: Self = Self([0; 32]);
+
+    /// What a prevote or precommit signature covers, under [`VOTE_SIGNATURE_CONTEXT`] through
+    /// [`scheme`]: the vote's bytes, then this namespace, nil or not.
+    pub fn signed_vote_bytes(&self, vote: &[u8; 76]) -> [u8; 108] {
+        let mut bytes = [0; 108];
+        bytes[..76].copy_from_slice(vote);
+        bytes[76..].copy_from_slice(&self.0);
+        bytes
+    }
 }
+
+/// The context a finalizer's prevote and precommit signatures bind.
+pub const VOTE_SIGNATURE_CONTEXT: &[u8] = b"Crosslink/D28/vote/v1";
 
 impl std::fmt::Display for VoteNamespace {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
@@ -1252,26 +1264,36 @@ impl Default for HashKeys {
     }
 }
 
-/// A vote signature for a block
+/// A vote signature for a block: the signer's identity, then its tagged signature, whose tag
+/// gives its scheme and length.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub struct FatPointerSignature {
+    /// The signer's identity, which names its hot key in the roster.
     pub pub_key: PubKeyID,
-    #[serde(with = "serde_big_array::BigArray")]
-    pub vote_signature: [u8; 64], // TMSig
+    pub vote_signature: scheme::TaggedSignature,
 }
 
 impl FatPointerSignature {
-    pub fn to_bytes(&self) -> [u8; 32 + 64] {
-        let mut buf = [0_u8; 32 + 64];
-        buf[0..32].copy_from_slice(&self.pub_key.0);
-        buf[32..32 + 64].copy_from_slice(&self.vote_signature);
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut buf = Vec::with_capacity(32 + self.vote_signature.as_bytes().len());
+        buf.extend_from_slice(&self.pub_key.0);
+        buf.extend_from_slice(self.vote_signature.as_bytes());
         buf
     }
-    pub fn from_bytes(bytes: &[u8; 32 + 64]) -> FatPointerSignature {
-        Self {
-            pub_key: PubKeyID(bytes[0..32].try_into().unwrap()),
-            vote_signature: bytes[32..32 + 64].try_into().unwrap(),
-        }
+    pub fn read<R: std::io::Read>(mut reader: R) -> Result<FatPointerSignature, std::io::Error> {
+        let invalid = || std::io::Error::new(std::io::ErrorKind::InvalidData, "not a tagged signature");
+        let mut pub_key = [0u8; 32];
+        reader.read_exact(&mut pub_key)?;
+        let mut tag = [0u8; 1];
+        reader.read_exact(&mut tag)?;
+        let len = scheme::Scheme::tagged_signature_len(tag[0]).ok_or_else(invalid)?;
+        let mut signature = vec![0u8; len];
+        signature[0] = tag[0];
+        reader.read_exact(&mut signature[1..])?;
+        Ok(Self {
+            pub_key: PubKeyID(pub_key),
+            vote_signature: scheme::TaggedSignature::from_bytes(&signature).ok_or_else(invalid)?,
+        })
     }
 }
 
@@ -1300,10 +1322,7 @@ impl std::fmt::Display for FatPointerToTFC {
         write!(f, " signatures:[")?;
         for (i, s) in self.signatures.iter().enumerate() {
             write!(f, "{{pk:{}", s.pub_key)?;
-            write!(f, " sig:")?;
-            for b in s.vote_signature {
-                write!(f, "{:02x}", b)?;
-            }
+            write!(f, " sig:{:?}", s.vote_signature)?;
             write!(f, "}}")?;
             if i + 1 < self.signatures.len() {
                 write!(f, " ")?;
@@ -1359,14 +1378,14 @@ impl FatPointerToTFC {
         Vote::from_bytes(&vote_bytes)
     }
 
-    pub fn inflate(&self) -> Vec<(Vote, ed25519_zebra::ed25519::SignatureBytes)> {
+    pub fn inflate(&self) -> Vec<(Vote, &scheme::TaggedSignature)> {
         let vote_template = self.get_vote_template();
         self.signatures
             .iter()
             .map(|s| {
                 let mut vote = vote_template.clone();
                 vote.validator_address = s.pub_key;
-                (vote, s.vote_signature)
+                (vote, &s.vote_signature)
             })
             .collect()
     }
@@ -1376,31 +1395,34 @@ impl FatPointerToTFC {
         self.signatures.len() <= params.active_roster_max_n
     }
 
+    /// Whether every signature verifies, taking each signer's identity as its own legacy Ed25519
+    /// hot key (PoC shortcut S4). [`FatPointerToTFC::validate_signatures_with`] takes the hot keys
+    /// from a roster.
     pub fn validate_signatures(&self, vote_namespace: &VoteNamespace) -> bool {
+        self.validate_signatures_with(vote_namespace, |identity| Some(scheme::PublicKey::Ed25519(identity.0)))
+    }
+
+    /// Whether every signature verifies under the hot key `hot_key` names for its signer. Each
+    /// signs its vote's bytes and the namespace, under [`VOTE_SIGNATURE_CONTEXT`].
+    pub fn validate_signatures_with(
+        &self,
+        vote_namespace: &VoteNamespace,
+        hot_key: impl Fn(PubKeyID) -> Option<scheme::PublicKey>,
+    ) -> bool {
         // Only precommits certify a block. Prevotes for it sign the same bytes with the
         // precommit bit of the round clear, and would otherwise pass as a certificate.
         if !self.get_vote_template().typ {
             return false;
         }
-        let mut batch = ed25519_zebra::batch::Verifier::new();
-        for (vote, signature) in self.inflate() {
-            let vk_bytes = ed25519_zebra::VerificationKeyBytes::from(vote.validator_address.0);
-            let sig = ed25519_zebra::Signature::from_bytes(&signature);
-            let msg = vote.to_bytes();
-
-            // Vote namespacing: these precommit votes were signed over `msg || namespace`
-            // (a nil namespace appends nothing), so verify against the same bytes. Mirrors
-            // `sign_with_namespace` / `TMSig::verify_with_namespace`.
-            if *vote_namespace == VoteNamespace::NIL {
-                batch.queue((vk_bytes, sig, &msg[..]));
-            } else {
-                let mut buf = Vec::with_capacity(msg.len() + 32);
-                buf.extend_from_slice(&msg[..]);
-                buf.extend_from_slice(&vote_namespace.0);
-                batch.queue((vk_bytes, sig, buf.as_slice()));
-            }
-        }
-        batch.verify(rand::thread_rng()).is_ok()
+        self.inflate().into_iter().all(|(vote, signature)| {
+            hot_key(vote.validator_address).is_some_and(|key| {
+                key.verify_tagged(
+                    VOTE_SIGNATURE_CONTEXT,
+                    &vote_namespace.signed_vote_bytes(&vote.to_bytes()),
+                    signature.as_bytes(),
+                )
+            })
+        })
     }
     pub fn points_at_block_hash(&self) -> TFCHash {
         TFCHash(
@@ -1438,9 +1460,7 @@ impl FatPointerToTFC {
         }
         let mut signatures: Vec<FatPointerSignature> = Vec::with_capacity(len.into());
         for _ in 0..len {
-            let mut signature_bytes = [0u8; 32 + 64];
-            reader.read_exact(&mut signature_bytes)?;
-            signatures.push(FatPointerSignature::from_bytes(&signature_bytes));
+            signatures.push(FatPointerSignature::read(&mut reader)?);
         }
 
         Ok(FatPointerToTFC {

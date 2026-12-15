@@ -23,10 +23,7 @@ fn config(ids: &[usize], weights: &[u64]) -> Config {
         [0x28; 32],
         ids.iter()
             .zip(weights)
-            .map(|(&i, &weight)| Member {
-                public_key: VerificationKeyBytes::from(&key(i)).into(),
-                weight,
-            })
+            .map(|(&i, &weight)| Member::legacy(VerificationKeyBytes::from(&key(i)).into(), weight))
             .collect(),
         1 << 20,
         RHO,

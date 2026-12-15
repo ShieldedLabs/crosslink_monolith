@@ -26,10 +26,7 @@ fn config(n: usize) -> Config {
     Config::new(
         [28; 32],
         (0..n)
-            .map(|i| Member {
-                public_key: VerificationKeyBytes::from(&key(i)).into(),
-                weight: 1,
-            })
+            .map(|i| Member::legacy(VerificationKeyBytes::from(&key(i)).into(), 1))
             .collect(),
         1024,
         3,
@@ -231,7 +228,7 @@ impl Fixture {
                 let pv = e.0.prevotes();
                 for (i, v) in self.votes.iter().enumerate() {
                     assert_eq!(pv[i], Some(*v), "row {i} not repaired");
-                    mix(&v.signature);
+                    mix(v.signature.as_bytes());
                 }
                 // No fixture signer outside the quorum was cached.
                 for slot in &pv[self.votes.len()..self.n - 1] {

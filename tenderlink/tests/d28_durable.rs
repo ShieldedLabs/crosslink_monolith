@@ -102,10 +102,7 @@ fn config(weights: [u64; 4], crosslink: bool) -> Config {
     let members = keys()
         .iter()
         .zip(weights)
-        .map(|(key, weight)| Member {
-            public_key: VerificationKeyBytes::from(key).into(),
-            weight,
-        })
+        .map(|(key, weight)| Member::legacy(VerificationKeyBytes::from(key).into(), weight))
         .collect();
     let t = Timeouts {
         propose: 30,
@@ -460,10 +457,7 @@ fn immutable_limits_reject_growth_without_writing_and_invalid_indices_do_not_pan
     let mut store = e.into_storage();
     let count = disk.count();
     let mut members = c.members().to_vec();
-    members.push(Member {
-        public_key: VerificationKeyBytes::from(&SigningKey::from([99; 32])).into(),
-        weight: 1,
-    });
+    members.push(Member::legacy(VerificationKeyBytes::from(&SigningKey::from([99; 32])).into(), 1));
     let larger = Config::new(c.domain(), members, c.max_body(), c.rho(), c.timeouts()).unwrap();
     assert_eq!(store.seal_config(&larger), Err(Error::Config));
     assert_eq!(store.write_body(0, &[0; 129]), Err(Error::Invalid));
@@ -620,8 +614,8 @@ fn corrupt_body_and_region_lengths_are_rejected_before_vector_allocation() {
         .unwrap();
     // v2: prefix + bank flags + CONFIG scalar bytes/member rows + empty bank
     // flags + absent DESC. Each body metadata takes length + digest + absent-header.
-    assert_eq!(&disk.bytes()[..8], b"D28IMG02");
-    let first_body = 36 + 2 + 145 + 40 * LIMITS.max_members + 2 + 1;
+    assert_eq!(&disk.bytes()[..8], b"D28IMG03");
+    let first_body = 36 + 2 + 145 + 81 * LIMITS.max_members + 2 + 1;
     let first_region = first_body + 3 * (8 + 32 + 1);
     for offset in [first_body, first_region] {
         let mut bytes = disk.bytes();
@@ -687,9 +681,9 @@ fn v2_checks_actual_unreferenced_bodies_digests_and_all_physical_padding() {
     // No DESC references any body; physical bytes must still be authenticated.
     assert!(store.descriptor().is_none());
     let valid = disk.bytes();
-    assert_eq!(&valid[..8], b"D28IMG02");
+    assert_eq!(&valid[..8], b"D28IMG03");
     let head = valid.len() - 3 * LIMITS.max_body;
-    let first_body = 36 + 2 + 145 + 40 * LIMITS.max_members + 2 + 1;
+    let first_body = 36 + 2 + 145 + 81 * LIMITS.max_members + 2 + 1;
     assert_eq!(&valid[first_body..first_body + 8], &3u64.to_le_bytes());
     for offset in [
         head,

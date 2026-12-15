@@ -179,7 +179,7 @@ impl BenchConfig {
                 &vec![
                     zcash_primitives::bft::FatPointerSignature {
                         pub_key: PubKeyID([1; 32]),
-                        vote_signature: [0; 64]
+                        vote_signature: zcash_primitives::bft::scheme::TaggedSignature::longest()
                     };
                     self.nodes
                 ],
@@ -429,6 +429,8 @@ fn key(index: usize) -> SigningKey {
 fn roster(nodes: usize) -> Vec<SortedRosterMember> {
     (0..nodes)
         .map(|i| SortedRosterMember {
+            hot_key: None,
+            key_version: 0,
             pub_key: PubKeyID(VerificationKeyBytes::from(&key(i)).into()),
             stake: 1,
             cumulative_stake: i as u64 + 1,
@@ -1654,11 +1656,14 @@ mod tests {
                 };
                 FatPointerSignature {
                     pub_key: vote.validator_address,
-                    vote_signature: crate::sign_with_namespace(
-                        &key(i),
-                        &vote.to_bytes(),
-                        &zcash_primitives::bft::VoteNamespace(*namespace),
-                    ),
+                    vote_signature: (&zcash_primitives::bft::scheme::SecretKey::Ed25519(key(i))
+                        .sign(
+                            zcash_primitives::bft::VOTE_SIGNATURE_CONTEXT,
+                            &zcash_primitives::bft::VoteNamespace(*namespace)
+                                .signed_vote_bytes(&vote.to_bytes()),
+                        )
+                        .expect("Ed25519 signs"))
+                        .into(),
                 }
             })
             .collect();
@@ -1847,7 +1852,7 @@ mod tests {
         let short = pointer(4, &[0, 1], 1, id);
         assert!(!verify_pointer(&short, &members, 1, id, &NAMESPACE));
         let mut bad = pointer(4, &[0, 1, 2], 1, id);
-        bad.signatures[0].vote_signature[0] ^= 1;
+        bad.signatures[0].vote_signature.body_mut()[0] ^= 1;
         assert!(!verify_pointer(&bad, &members, 1, id, &NAMESPACE));
         let body = mock_body(1, FatPointerToBftBlock::null(), 1).unwrap();
         assert!(validate_body(&body, 1, ValueId::NIL, &c, &members));
@@ -1948,10 +1953,7 @@ mod tests {
         };
         let config = Config::new(
             [42; 32],
-            (0..4).map(|i| Member {
-                public_key: VerificationKeyBytes::from(&key(i)).into(),
-                weight: 1,
-            }).collect(),
+            (0..4).map(|i| Member::legacy(VerificationKeyBytes::from(&key(i)).into(), 1)).collect(),
             limits.max_body,
             10,
             Timeouts { propose: 100, prevote: 100, precommit: 100,

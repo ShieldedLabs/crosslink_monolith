@@ -32,7 +32,8 @@ use crate::{
     HostTip, PeerInfo, STPAddress, SortedRosterMember, TMStatus, TMStatusReason,
     transport::{Consumer, ConsumerHandle, NetworkThreadPull, NetworkThreadPush, SharedTransport},
 };
-use ed25519_zebra::{Signature, SigningKey, VerificationKey, VerificationKeyBytes};
+use super::{HotKeys, PublicKey, Sig};
+use zcash_primitives::bft::scheme::Scheme;
 use std::{
     collections::VecDeque,
     future::{Future, poll_fn},
@@ -430,7 +431,9 @@ impl RuntimeConfig {
             roster[..n]
                 .iter()
                 .map(|m| Member {
-                    public_key: m.pub_key.0,
+                    identity: m.pub_key.0,
+                    hot_key: m.hot_key(),
+                    key_version: m.key_version,
                     weight: m.stake,
                 })
                 .collect(),
@@ -880,32 +883,54 @@ fn tolerate_stale(result: super::Result<()>) -> io::Result<()> {
 
 /// Hello signs this transport session, not an address or an unauthenticated
 /// remote-supplied session id. Roster admission is a separate chain check.
-pub fn hello_packet(key: &SigningKey, handshake: &[u8; 64]) -> Vec<u8> {
-    let mut bytes = Vec::with_capacity(98);
+/// Signs with `key`'s newest key; a finalizer signs with the version its roster
+/// entry names ([`hello_packet_at`]).
+pub fn hello_packet(key: impl Into<HotKeys>, handshake: &[u8; 64]) -> Vec<u8> {
+    let key = key.into();
+    let version = key.newest();
+    hello_packet_at(&key, version, handshake).expect("hello signs with a held key")
+}
+/// The tags, the identity, the tagged hot key of `version`, then its tagged
+/// signature of the session and identity.
+pub fn hello_packet_at(key: &HotKeys, version: u64, handshake: &[u8; 64]) -> io::Result<Vec<u8>> {
+    let public = key
+        .public_key(version)
+        .ok_or_else(|| invalid("no hot key of the version to sign hello with"))?
+        .to_bytes();
+    let identity = key.identity();
+    let signature = key
+        .sign(version, super::context::HELLO, &hello_message(handshake, &identity))
+        .map_err(core_error)?;
+    let mut bytes = Vec::with_capacity(2 + 32 + public.len() + signature.len());
     bytes.extend_from_slice(&[wire::HELLO_TAG, wire::VERSION]);
-    bytes.extend_from_slice(&<[u8; 32]>::from(VerificationKeyBytes::from(key)));
-    bytes.extend_from_slice(&key.sign(&hello_message(handshake)).to_bytes());
-    bytes
+    bytes.extend_from_slice(&identity);
+    bytes.extend_from_slice(&public);
+    bytes.extend_from_slice(signature.as_bytes());
+    Ok(bytes)
 }
-fn hello_message(handshake: &[u8; 64]) -> [u8; 32] {
-    blake3::derive_key("Tenderlink D28 STP hello v1", handshake)
+// The identity is signed too: one hot key may serve two identities.
+fn hello_message(handshake: &[u8; 64], identity: &Id) -> [u8; 32] {
+    let mut h = blake3::Hasher::new_derive_key("Tenderlink D28 STP hello v2");
+    h.update(handshake);
+    h.update(identity);
+    *h.finalize().as_bytes()
 }
-fn verify_hello(bytes: &[u8], handshake: &[u8; 64], local: PubKeyID) -> Option<PubKeyID> {
-    if bytes.len() != 98 || bytes[..2] != [wire::HELLO_TAG, wire::VERSION] {
+fn verify_hello(bytes: &[u8], handshake: &[u8; 64], local: PubKeyID) -> Option<(PubKeyID, PublicKey)> {
+    if bytes.get(..2)? != [wire::HELLO_TAG, wire::VERSION] {
         return None;
     }
-    let public: [u8; 32] = bytes[2..34].try_into().ok()?;
+    let identity: Id = bytes.get(2..34)?.try_into().ok()?;
     // STP exposes a symmetric session hash. Never admit our own BFT
     // identity as its remote endpoint, even with a valid session signature.
-    if public == local.0 {
+    if identity == local.0 {
         return None;
     }
-    let signature: [u8; 64] = bytes[34..].try_into().ok()?;
-    VerificationKey::try_from(VerificationKeyBytes::from(public))
-        .ok()?
-        .verify(&Signature::from(signature), &hello_message(handshake))
-        .ok()?;
-    Some(PubKeyID(public))
+    let key_len = Scheme::tagged_public_key_len(*bytes.get(34)?)?;
+    let public = PublicKey::from_bytes(bytes.get(34..34 + key_len)?)?;
+    let signature = Sig::from_tagged(&bytes[34 + key_len..])?;
+    signature
+        .verify(&public, super::context::HELLO, &hello_message(handshake, &identity))
+        .then_some((PubKeyID(identity), public))
 }
 
 // Runtime carry has the same global AND per-peer byte/message bounds as one
@@ -978,6 +1003,9 @@ struct Peer {
     member: Option<u32>,
     public: Option<PubKeyID>,
     last_hello: Option<u64>,
+    /// This session's hello and the key version it was signed with, signed once and resent:
+    /// a Bonsai signature costs about 13 ms and a share of a finite signing budget.
+    hello: Option<(u64, Vec<u8>)>,
     last_sequence: Option<u64>,
     last_height: u64,
     last_packet_utc: i64,
@@ -1250,6 +1278,7 @@ impl Network {
                 member: None,
                 public: None,
                 last_hello: None,
+                hello: None,
                 last_sequence: None,
                 last_height: 0,
                 last_packet_utc: 0,
@@ -1393,12 +1422,12 @@ impl Network {
                 processed: false,
             };
             if bytes.first() == Some(&wire::HELLO_TAG) {
-                if let Some(public) = verify_hello(&bytes, &self.peers[index].handshake, local) {
+                if let Some((public, hot_key)) = verify_hello(&bytes, &self.peers[index].handshake, local) {
                     if let Some(member) = engine
                         .c()
                         .members()
                         .iter()
-                        .position(|m| m.public_key == public.0)
+                        .position(|m| m.identity == public.0 && m.hot_key == hot_key)
                     {
                         // One authenticated session per roster identity. A
                         // second connection cannot multiply source priority.
@@ -1487,11 +1516,16 @@ impl Network {
         &mut self,
         mut engine: Option<&mut Engine<S>>,
         config: &RuntimeConfig,
-        key: &SigningKey,
+        key: &HotKeys,
         events: &mut Events,
         now: u64,
     ) -> io::Result<()> {
         let _timer = config.metrics.as_ref().map(|m| m.network_exchange.start());
+        // Hello names the key the roster has for us, or our newest outside it.
+        let hello_version = engine
+            .as_deref()
+            .and_then(|e| e.local_index().map(|i| e.c().members()[i].key_version))
+            .unwrap_or_else(|| key.newest());
         // Status, evidence and Merkle attestations read Engine directly. Do not
         // sign/offer them from uncommitted publication state after a failure.
         if let Some(engine) = engine.as_deref_mut() {
@@ -1514,7 +1548,10 @@ impl Network {
                 .last_hello
                 .is_none_or(|old| now.saturating_sub(old) >= 1_000)
             {
-                let bytes = hello_packet(key, &peer.handshake);
+                if peer.hello.as_ref().is_none_or(|(version, _)| *version != hello_version) {
+                    peer.hello = Some((hello_version, hello_packet_at(key, hello_version, &peer.handshake)?));
+                }
+                let bytes = peer.hello.as_ref().expect("signed above").1.clone();
                 if let Some(counts) = &mut offered {
                     counts.hello.record(bytes.len());
                 }
@@ -1833,13 +1870,13 @@ fn publish_engine_view<S: Storage>(engine: &Engine<S>, config: &RuntimeConfig, r
 }
 
 /// A frame carrying one bare vote by member `signer`, as a finalizer broadcasts it.
-pub fn vote_packet(view: &EngineView, key: &SigningKey, kind: VoteKind, height: u64, round: u64, id: Option<Id>, signer: u32) -> io::Result<Vec<u8>> {
+pub fn vote_packet(view: &EngineView, key: impl Into<HotKeys>, kind: VoteKind, height: u64, round: u64, id: Option<Id>, signer: u32) -> io::Result<Vec<u8>> {
     let vote = Vote::try_sign(&view.config, key, VoteContent { height, round, kind, id, signer }).map_err(core_error)?;
     wire::encode_frame(Frame { message: Message::Ordinary, outer: Some(&vote), proposal: None, groups: &[] }, None, view.limits).map_err(core_error)
 }
 
 /// A frame carrying member `signer`'s proposal of `body`, with no certificate, and the id it goes by.
-pub fn proposal_packet(view: &EngineView, key: &SigningKey, height: u64, round: u64, valid_round: Option<u64>, body: &[u8], signer: u32) -> io::Result<(Vec<u8>, Id)> {
+pub fn proposal_packet(view: &EngineView, key: impl Into<HotKeys>, height: u64, round: u64, valid_round: Option<u64>, body: &[u8], signer: u32) -> io::Result<(Vec<u8>, Id)> {
     let id = view.config.body_id(body);
     let header = Header::try_sign(&view.config, key, ProposalContent { height, round, valid_round, id, signer }).map_err(core_error)?;
     let frame = Frame { message: Message::Ordinary, outer: None, proposal: Some(Proposal { header: &header, body }), groups: &[] };
@@ -1918,7 +1955,7 @@ async fn end_pass(poll_interval: Duration) {
 /// must bind the durable backend to this signing public key, and hold it for
 /// this node alone.
 pub async fn run<B: AtomicBlockStore + Send + 'static>(
-    key: SigningKey,
+    key: impl Into<HotKeys>,
     backend: B,
     config: RuntimeConfig,
     host: HostCallbacks,
@@ -1942,7 +1979,8 @@ pub async fn run<B: AtomicBlockStore + Send + 'static>(
     let mut height = config.initial_height;
     let mut roster = config.initial_roster.clone();
     let mut namespace = config.vote_namespace;
-    let public_key = PubKeyID(VerificationKeyBytes::from(&key).into());
+    let key: HotKeys = key.into();
+    let public_key = PubKeyID(key.identity());
     let mut work = HostWork::default();
     let mut events = Events { votes_for: host.votes_for.clone(), ..Events::default() };
     let start = zebra_debug_time::std_instant_now();
@@ -2139,6 +2177,7 @@ pub async fn run<B: AtomicBlockStore + Send + 'static>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ed25519_zebra::{SigningKey, VerificationKeyBytes};
     use std::net::Ipv6Addr;
 
     pub(super) fn fixture() -> (RuntimeConfig, SigningKey) {
@@ -2152,6 +2191,8 @@ mod tests {
             SharedTransport::new(vec![identity], 0, None, (1_000_000, 512 * 1024, 8 << 20));
         let roster = (1..=2)
             .map(|i| SortedRosterMember {
+                hot_key: None,
+                key_version: 0,
                 pub_key: PubKeyID(VerificationKeyBytes::from(&SigningKey::from([i; 32])).into()),
                 stake: 1,
                 cumulative_stake: u64::from(i),
@@ -2718,7 +2759,7 @@ mod tests {
                 wire::encode_frame(bare, request, config.limits())
                     .unwrap()
                     .len(),
-                140
+                142
             );
             assert_eq!(FrameClass::of(bare), FrameClass::BareVote);
         }
@@ -2767,7 +2808,7 @@ mod tests {
             assert_eq!(FrameClass::of(evidence), FrameClass::Evidence);
             wire::encode_frame(evidence, None, config.limits()).unwrap();
         }
-        assert_eq!(hello_packet(&key, &[0; 64]).len(), 98);
+        assert_eq!(hello_packet(&key, &[0; 64]).len(), 132);
         assert_eq!(wire::STATUS_BYTES, 144);
     }
 
@@ -3267,7 +3308,7 @@ mod tests {
         }
         assert_eq!(budget.in_use(), 2);
         network
-            .exchange(Some(&mut engine), &config, &key, &mut events, 0)
+            .exchange(Some(&mut engine), &config, &HotKeys::from(&key), &mut events, 0)
             .unwrap();
         assert_eq!(budget.in_use(), 0);
         let offered = config.metrics.as_ref().unwrap().snapshot().offered;
@@ -3275,7 +3316,7 @@ mod tests {
             offered.hello,
             MessageCounts {
                 messages: 2,
-                bytes: 196
+                bytes: 264
             }
         );
         assert_eq!(
@@ -3290,7 +3331,7 @@ mod tests {
             offered.bare_votes,
             MessageCounts {
                 messages: 4,
-                bytes: 560
+                bytes: 568
             }
         );
         assert_eq!(
@@ -3313,7 +3354,7 @@ mod tests {
         network.sequence = u64::MAX;
         assert!(
             network
-                .exchange(Some(&mut engine), &config, &key, &mut events, 0)
+                .exchange(Some(&mut engine), &config, &HotKeys::from(&key), &mut events, 0)
                 .is_err()
         );
         assert_eq!(
@@ -3327,14 +3368,14 @@ mod tests {
         let _replacement = config.transport.attach(Consumer::Bft);
         assert!(
             network
-                .exchange::<super::super::MemoryStore>(None, &config, &key, &mut events, 1_000)
+                .exchange::<super::super::MemoryStore>(None, &config, &HotKeys::from(&key), &mut events, 1_000)
                 .is_err()
         );
         assert_eq!(
             config.metrics.as_ref().unwrap().snapshot().offered.hello,
             MessageCounts {
                 messages: 2,
-                bytes: 196
+                bytes: 264
             }
         );
         let phases = config.metrics.as_ref().unwrap().snapshot().phases;
@@ -3556,7 +3597,7 @@ mod tests {
         );
         assert_eq!(
             verify_hello(&hello_packet(&remote, &[3; 64]), &[3; 64], public),
-            Some(remote_public)
+            Some((remote_public, PublicKey::Ed25519(remote_public.0)))
         );
         assert_eq!(
             verify_hello(&hello_packet(&remote, &[3; 64]), &[4; 64], public),

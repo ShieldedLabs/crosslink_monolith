@@ -15,6 +15,7 @@
 use super::metrics::AtomicWallTime;
 pub use super::metrics::WallTimeSnapshot;
 use super::*;
+use zcash_primitives::bft::scheme::{MAX_TAGGED_PUBLIC_KEY_BYTES, Scheme};
 use std::{
     sync::{
         Arc,
@@ -76,15 +77,20 @@ impl Metrics {
 }
 
 const V1_MAGIC: &[u8; 8] = b"D28IMG01";
-const MAGIC: &[u8; 8] = b"D28IMG02";
-const VERSION: u32 = 2;
+// Version 3 holds tagged signatures and members with an identity and a versioned hot key; it
+// keeps version 2's layout. Version 2 images are not read.
+const MAGIC: &[u8; 8] = b"D28IMG03";
+const VERSION: u32 = 3;
 const PREFIX: usize = 36; // magic, version, Nmax, Bmax, payload length
 const CHECKSUM: usize = 32;
 // All scalar records, option tags, length words, and headers fit below this
 // allowance (including both CONFIGs and the complete DESC). Unused bytes are zero.
-const SCALAR_BYTES: usize = 4096;
-const MEMBER_BYTES: usize = 40;
-const OPTIONAL_VOTE_BYTES: usize = 119;
+// The four headers (three slots and the own header) are counted apart, at their longest.
+const SCALAR_BYTES: usize = 4096 + 4 * super::wire::MAX_HEADER_BYTES;
+// Identity, tagged hot key, key version and weight.
+const MEMBER_BYTES: usize = 32 + MAX_TAGGED_PUBLIC_KEY_BYTES + 8 + 8;
+const MIN_MEMBER_BYTES: usize = 32 + 1 + 32 + 8 + 8;
+const OPTIONAL_VOTE_BYTES: usize = 1 + super::wire::MAX_VOTE_BYTES;
 
 /// Fixed deployment bounds, not the current height's roster/body lengths.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -652,14 +658,57 @@ fn read_vote_content(r: &mut Reader<'_>) -> Result<VoteContent> {
         signer: u32::from_le_bytes(r.array()?),
     })
 }
+fn write_signatures(w: &mut Writer<'_>, signature: &Sig, cosig: &Option<CoSig>) -> Result<()> {
+    w.put(signature.as_bytes())?;
+    w.optional(cosig, |w, c| {
+        w.u64(c.key_version)?;
+        w.put(c.signature.as_bytes())
+    })
+}
+fn read_signature(r: &mut Reader<'_>) -> Result<Sig> {
+    let tag = *r.bytes.get(r.at).ok_or(Error::Corrupt)?;
+    let len = Scheme::tagged_signature_len(tag).ok_or(Error::Corrupt)?;
+    Sig::from_tagged(r.take(len)?).ok_or(Error::Corrupt)
+}
+fn read_signatures(r: &mut Reader<'_>) -> Result<(Sig, Option<CoSig>)> {
+    let signature = read_signature(r)?;
+    let cosig = r.optional(|r| {
+        Ok(CoSig {
+            key_version: r.u64()?,
+            signature: read_signature(r)?,
+        })
+    })?;
+    Ok((signature, cosig))
+}
+fn write_member(w: &mut Writer<'_>, m: &Member) -> Result<()> {
+    w.put(&m.identity)?;
+    w.put(&m.hot_key.to_bytes())?;
+    w.u64(m.key_version)?;
+    w.u64(m.weight)
+}
+fn read_member(r: &mut Reader<'_>) -> Result<Member> {
+    let identity = r.array()?;
+    let tag = *r.bytes.get(r.at).ok_or(Error::Corrupt)?;
+    let len = Scheme::tagged_public_key_len(tag).ok_or(Error::Corrupt)?;
+    let hot_key = PublicKey::from_bytes(r.take(len)?).ok_or(Error::Corrupt)?;
+    Ok(Member {
+        identity,
+        hot_key,
+        key_version: r.u64()?,
+        weight: r.u64()?,
+    })
+}
 fn write_vote(w: &mut Writer<'_>, v: &Vote) -> Result<()> {
     write_vote_content(w, &v.content)?;
-    w.put(&v.signature)
+    write_signatures(w, &v.signature, &v.cosig)
 }
 fn read_vote(r: &mut Reader<'_>) -> Result<Vote> {
+    let content = read_vote_content(r)?;
+    let (signature, cosig) = read_signatures(r)?;
     Ok(Vote {
-        content: read_vote_content(r)?,
-        signature: r.array()?,
+        content,
+        signature,
+        cosig,
     })
 }
 fn write_content(w: &mut Writer<'_>, p: &ProposalContent) -> Result<()> {
@@ -680,12 +729,15 @@ fn read_content(r: &mut Reader<'_>) -> Result<ProposalContent> {
 }
 fn write_header(w: &mut Writer<'_>, h: &Header) -> Result<()> {
     write_content(w, &h.content)?;
-    w.put(&h.signature)
+    write_signatures(w, &h.signature, &h.cosig)
 }
 fn read_header(r: &mut Reader<'_>) -> Result<Header> {
+    let content = read_content(r)?;
+    let (signature, cosig) = read_signatures(r)?;
     Ok(Header {
-        content: read_content(r)?,
-        signature: r.array()?,
+        content,
+        signature,
+        cosig,
     })
 }
 fn write_slot(w: &mut Writer<'_>, s: &SlotRef) -> Result<()> {
@@ -1044,8 +1096,7 @@ fn encode_observed(
             w.put(&c.hash)?;
             w.usize(c.members.len())?;
             for member in &c.members {
-                w.put(&member.public_key)?;
-                w.u64(member.weight)?;
+                write_member(w, member)?;
             }
             Ok(())
         })?;
@@ -1063,10 +1114,10 @@ fn encode_observed(
         }
         w.optional(&m.region_headers[region], write_region_header)?;
     }
-    for own in &m.own {
+    for own in m.own.iter() {
         w.optional(own, write_vote)?;
     }
-    w.optional(&m.own_header, write_header)?;
+    w.optional(&*m.own_header, write_header)?;
     w.bytes[w.at..].fill(0);
     if let Some(metrics) = metrics {
         add_work(&metrics.metadata_bytes_zeroed, w.bytes.len() - w.at);
@@ -1109,8 +1160,7 @@ fn encode_v1(m: &MemoryStore, limits: Limits, image: &mut [u8]) -> Result<()> {
             w.put(&c.hash)?;
             w.usize(c.members.len())?;
             for member in &c.members {
-                w.put(&member.public_key)?;
-                w.u64(member.weight)?;
+                write_member(w, member)?;
             }
             Ok(())
         })?;
@@ -1134,10 +1184,10 @@ fn encode_v1(m: &MemoryStore, limits: Limits, image: &mut [u8]) -> Result<()> {
         }
         w.optional(&m.region_headers[region], write_region_header)?;
     }
-    for own in &m.own {
+    for own in m.own.iter() {
         w.optional(own, write_vote)?;
     }
-    w.optional(&m.own_header, write_header)?;
+    w.optional(&*m.own_header, write_header)?;
     // The writer overwrote the occupied prefix; clear only the unused tail.
     w.bytes[w.at..].fill(0);
     let payload = u64::try_from(w.at - PREFIX).map_err(|_| Error::Corrupt)?;
@@ -1203,15 +1253,12 @@ fn decode_cached(image: &[u8], limits: Limits) -> Result<(MemoryStore, ImageCach
             let crosslink = r.flag()?;
             let hash = r.array()?;
             let count = r.usize(limits.max_members)?;
-            if count == 0 || max_body == 0 || count > r.remaining() / MEMBER_BYTES {
+            if count == 0 || max_body == 0 || count > r.remaining() / MIN_MEMBER_BYTES {
                 return Err(Error::Corrupt);
             }
             let mut members = capacity(count)?;
             for _ in 0..count {
-                members.push(Member {
-                    public_key: r.array()?,
-                    weight: r.u64()?,
-                });
+                members.push(read_member(r)?);
             }
             // Unsealed banks may legitimately contain zero/unfinished roster rows
             // after any acknowledged staging write. Do not treat them as authority.
@@ -1282,10 +1329,10 @@ fn decode_cached(image: &[u8], limits: Limits) -> Result<(MemoryStore, ImageCach
         m.regions[region] = votes;
         m.region_headers[region] = r.optional(|r| read_region_header(r, limits))?;
     }
-    for own in &mut m.own {
+    for own in m.own.iter_mut() {
         *own = r.optional(read_vote)?;
     }
-    m.own_header = r.optional(read_header)?;
+    *m.own_header = r.optional(read_header)?;
     if r.remaining() != 0 {
         return Err(Error::Corrupt);
     }
@@ -1296,6 +1343,7 @@ fn decode_cached(image: &[u8], limits: Limits) -> Result<(MemoryStore, ImageCach
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ed25519_zebra::{SigningKey, VerificationKeyBytes};
 
     #[test]
     fn image_regions_cover_fixed_v2_layout_and_reject_invalid_bounds() {
@@ -1304,7 +1352,10 @@ mod tests {
             Limits { max_members: 19, max_body: 40 << 20 },
         ] {
             let regions = image_regions(limits).unwrap();
-            assert_eq!(regions[0], 0..SCALAR_BYTES + 556 * limits.max_members);
+            assert_eq!(
+                regions[0],
+                0..SCALAR_BYTES + (2 * MEMBER_BYTES + 4 * OPTIONAL_VOTE_BYTES) * limits.max_members
+            );
             for slot in 1..4 {
                 assert_eq!(regions[slot].len(), limits.max_body);
                 assert_eq!(regions[slot].start, regions[slot - 1].end);
@@ -1362,8 +1413,7 @@ mod tests {
                 w.put(&c.hash)?;
                 w.usize(c.members.len())?;
                 for member in &c.members {
-                    w.put(&member.public_key)?;
-                    w.u64(member.weight)?;
+                    write_member(w, member)?;
                 }
                 Ok(())
             })?;
@@ -1391,10 +1441,10 @@ mod tests {
             }
             w.optional(&m.region_headers[region], write_region_header)?;
         }
-        for own in &m.own {
+        for own in m.own.iter() {
             w.optional(own, write_vote)?;
         }
-        w.optional(&m.own_header, write_header)?;
+        w.optional(&*m.own_header, write_header)?;
         let payload = u64::try_from(w.at - PREFIX).map_err(|_| Error::Corrupt)?;
         image[PREFIX - 8..PREFIX].copy_from_slice(&payload.to_le_bytes());
         let checksum = blake3::hash(&image[..checksum_at]);
@@ -1410,9 +1460,11 @@ mod tests {
 
     fn config(count: usize, max_body: usize, crosslink: bool) -> Config {
         let members = (0..count)
-            .map(|i| Member {
-                public_key: VerificationKeyBytes::from(&SigningKey::from([i as u8 + 1; 32])).into(),
-                weight: i as u64 + 1,
+            .map(|i| {
+                Member::legacy(
+                    VerificationKeyBytes::from(&SigningKey::from([i as u8 + 1; 32])).into(),
+                    i as u64 + 1,
+                )
             })
             .collect();
         Config::build(
@@ -1455,10 +1507,11 @@ mod tests {
                     id: [slot as u8 + 11; 32],
                     signer: 0,
                 },
-                signature: [slot as u8 + 21; 64],
+                signature: Sig::ed25519([slot as u8 + 21; 64]),
+                cosig: None,
             });
         }
-        m.own = [VoteKind::Enter, VoteKind::Prevote, VoteKind::Precommit].map(|kind| {
+        *m.own = [VoteKind::Enter, VoteKind::Prevote, VoteKind::Precommit].map(|kind| {
             Some(Vote {
                 content: VoteContent {
                     height: 9,
@@ -1467,10 +1520,11 @@ mod tests {
                     id: (kind != VoteKind::Enter).then_some([11; 32]),
                     signer: 0,
                 },
-                signature: [kind as u8 + 31; 64],
+                signature: Sig::ed25519([kind as u8 + 31; 64]),
+                cosig: None,
             })
         });
-        m.own_header = m.headers[0];
+        *m.own_header = m.headers[0];
         let kinds = [
             CertKind::Polka {
                 round: 7,
@@ -1671,7 +1725,7 @@ mod tests {
         m.own[0] = None;
         m.own[1].as_mut().unwrap().content.id = None;
         m.own[2] = None;
-        m.own_header = None;
+        *m.own_header = None;
         m.regions = [vec![m.own[1]], vec![None], Vec::new(), Vec::new()];
         m.region_headers = [
             Some(RegionHeader {

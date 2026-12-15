@@ -1,0 +1,290 @@
+//! D28's signing keys and signatures, through `zcash_primitives::bft::scheme`.
+//!
+//! A roster member is an identity with one hot key of a stated version. A node holds its
+//! identity's hot keys ([`HotKeys`]): it signs with the version its roster entry names and, when
+//! it holds a newer one, co-signs with that too. Every signature binds a context naming what it
+//! signs, so a vote's signature is never a proposal's or a hello's.
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicU64, Ordering},
+};
+
+use ed25519_zebra::{SigningKey, VerificationKeyBytes};
+use zcash_primitives::bft::scheme::{
+    self, KeySpec, MAX_TAGGED_SIGNATURE_BYTES, PublicKey, Scheme, SecretKey,
+};
+
+use super::{Error, Id, Member, Result};
+
+/// What each D28 signature signs. A co-signature signs the same message under its context with
+/// `/cosign` appended, so neither can stand in for the other.
+pub mod context {
+    /// The chain verifies precommits under this context in certificates.
+    pub const VOTE: &[u8] = zcash_primitives::bft::VOTE_SIGNATURE_CONTEXT;
+    pub const VOTE_COSIGN: &[u8] = b"Crosslink/D28/vote/v1/cosign";
+    pub const ENTER: &[u8] = b"Crosslink/D28/enter/v1";
+    pub const ENTER_COSIGN: &[u8] = b"Crosslink/D28/enter/v1/cosign";
+    pub const PROPOSAL: &[u8] = b"Crosslink/D28/proposal/v1";
+    pub const PROPOSAL_COSIGN: &[u8] = b"Crosslink/D28/proposal/v1/cosign";
+    pub const MERKLE_PROPOSER: &[u8] = b"Crosslink/D28/merkle-proposer/v1";
+    pub const MERKLE_HOLDER: &[u8] = b"Crosslink/D28/merkle-holder/v1";
+    pub const HELLO: &[u8] = b"Crosslink/D28/hello/v1";
+}
+
+/// A tagged signature in a buffer as long as the longest this build can verify, zero after its
+/// end. Fixed-size so that votes and headers stay `Copy` and their durable slots stay bounded, at
+/// the cost of about 7.8 KB a signature with Bonsai (PoC shortcut S1).
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Sig([u8; MAX_TAGGED_SIGNATURE_BYTES]);
+
+impl Sig {
+    /// The signature in `bytes`, if they are exactly one tagged signature this build can hold.
+    pub fn from_tagged(bytes: &[u8]) -> Option<Sig> {
+        let len = Scheme::tagged_signature_len(*bytes.first()?)?;
+        if bytes.len() != len || len > MAX_TAGGED_SIGNATURE_BYTES {
+            return None;
+        }
+        let mut sig = [0; MAX_TAGGED_SIGNATURE_BYTES];
+        sig[..len].copy_from_slice(bytes);
+        Some(Sig(sig))
+    }
+
+    /// An Ed25519 signature of these bytes.
+    pub fn ed25519(bytes: [u8; 64]) -> Sig {
+        let mut sig = [0; MAX_TAGGED_SIGNATURE_BYTES];
+        sig[0] = Scheme::Ed25519 as u8;
+        sig[1..65].copy_from_slice(&bytes);
+        Sig(sig)
+    }
+
+    /// The tag, then the signature.
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.0[..self.len()]
+    }
+
+    pub fn len(&self) -> usize {
+        Scheme::tagged_signature_len(self.0[0]).expect("checked on construction")
+    }
+
+    pub fn is_empty(&self) -> bool {
+        false
+    }
+
+    pub fn scheme(&self) -> Scheme {
+        Scheme::from_tag(self.0[0]).expect("checked on construction")
+    }
+
+    /// Whether `key` signed `message` in `context`.
+    pub fn verify(&self, key: &PublicKey, context: &[u8], message: &[u8]) -> bool {
+        key.verify_tagged(context, message, self.as_bytes())
+    }
+}
+
+/// Indexes the signature's bytes after its tag, so changing one keeps it a signature of its
+/// scheme that fails to verify.
+impl std::ops::Index<usize> for Sig {
+    type Output = u8;
+    fn index(&self, i: usize) -> &u8 {
+        &self.as_bytes()[1..][i]
+    }
+}
+impl std::ops::IndexMut<usize> for Sig {
+    fn index_mut(&mut self, i: usize) -> &mut u8 {
+        let len = self.len();
+        &mut self.0[1..len][i]
+    }
+}
+
+impl std::fmt::Debug for Sig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Sig({:?}, {})", self.scheme(), hex::encode(&self.0[1..9]))
+    }
+}
+
+/// A co-signature by the signer's newest hot key, carried beside the signature its roster entry
+/// names while the roster has yet to name the newer key. Certificates never carry it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct CoSig {
+    pub key_version: u64,
+    pub signature: Sig,
+}
+
+struct Inner {
+    identity: Id,
+    /// Where keys of versions not yet held come from.
+    seed: Option<(KeySpec, [u8; 32])>,
+    /// Each version's secret key, derived on first use: deriving a Bonsai key takes about 28 ms.
+    keys: Mutex<Vec<(u64, Arc<SecretKey>, PublicKey)>>,
+    newest: AtomicU64,
+    signed: AtomicU64,
+    signing_nanos: AtomicU64,
+}
+
+/// One identity's hot keys, by version. Cheap to clone: clones share keys and counters.
+#[derive(Clone)]
+pub struct HotKeys(Arc<Inner>);
+
+impl HotKeys {
+    /// A legacy identity: the Ed25519 key's own bytes are the identity, and the key is its
+    /// version 0 (PoC shortcut S4).
+    pub fn legacy(key: SigningKey) -> HotKeys {
+        let public: [u8; 32] = VerificationKeyBytes::from(&key).into();
+        HotKeys::with_key(public, 0, SecretKey::Ed25519(key))
+    }
+
+    /// An identity holding one key, of version `key_version`.
+    pub fn with_key(identity: Id, key_version: u64, key: SecretKey) -> HotKeys {
+        let public = key.public_key();
+        HotKeys(Arc::new(Inner {
+            identity,
+            seed: None,
+            keys: Mutex::new(vec![(key_version, Arc::new(key), public)]),
+            newest: AtomicU64::new(key_version),
+            signed: AtomicU64::new(0),
+            signing_nanos: AtomicU64::new(0),
+        }))
+    }
+
+    /// An identity whose version-`v` key is `SecretKey::derive(spec, seed, v)`, derived when
+    /// first used. `newest` is the version it co-signs with.
+    pub fn derived(identity: Id, spec: KeySpec, seed: [u8; 32], newest: u64) -> HotKeys {
+        HotKeys(Arc::new(Inner {
+            identity,
+            seed: Some((spec, seed)),
+            keys: Mutex::new(Vec::new()),
+            newest: AtomicU64::new(newest),
+            signed: AtomicU64::new(0),
+            signing_nanos: AtomicU64::new(0),
+        }))
+    }
+
+    pub fn identity(&self) -> Id {
+        self.0.identity
+    }
+
+    /// The newest version this node holds, which co-signs while the roster names an older one.
+    pub fn newest(&self) -> u64 {
+        self.0.newest.load(Ordering::Acquire)
+    }
+
+    pub fn set_newest(&self, version: u64) {
+        self.0.newest.fetch_max(version, Ordering::AcqRel);
+    }
+
+    /// How many signatures these keys have made. Nothing enforces a Bonsai key's budget (PoC
+    /// shortcut S6); this is only counted.
+    pub fn signatures(&self) -> u64 {
+        self.0.signed.load(Ordering::Relaxed)
+    }
+
+    /// The wall time these keys have spent signing, deriving keys included.
+    pub fn signing_time(&self) -> std::time::Duration {
+        std::time::Duration::from_nanos(self.0.signing_nanos.load(Ordering::Relaxed))
+    }
+
+    fn key(&self, version: u64) -> Option<(Arc<SecretKey>, PublicKey)> {
+        let mut keys = self.0.keys.lock().unwrap();
+        if let Some((_, key, public)) = keys.iter().find(|(v, ..)| *v == version) {
+            return Some((key.clone(), public.clone()));
+        }
+        let (spec, seed) = self.0.seed?;
+        let key = SecretKey::derive(spec, &seed, u32::try_from(version).ok()?).ok()?;
+        let public = key.public_key();
+        let key = Arc::new(key);
+        keys.push((version, key.clone(), public.clone()));
+        Some((key, public))
+    }
+
+    pub fn public_key(&self, version: u64) -> Option<PublicKey> {
+        self.key(version).map(|(_, public)| public)
+    }
+
+    /// Whether these keys can sign as `member`: its identity, and the key its entry names.
+    pub fn signs_as(&self, member: &Member) -> bool {
+        member.identity == self.identity()
+            && self.public_key(member.key_version).as_ref() == Some(&member.hot_key)
+    }
+
+    pub fn sign(&self, version: u64, context: &[u8], message: &[u8]) -> Result<Sig> {
+        let started = std::time::Instant::now();
+        let (key, _) = self.key(version).ok_or(Error::Invalid)?;
+        let signature = key.sign(context, message).map_err(|_| Error::Invalid)?;
+        self.0.signed.fetch_add(1, Ordering::Relaxed);
+        let nanos = u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX);
+        self.0.signing_nanos.fetch_add(nanos, Ordering::Relaxed);
+        Sig::from_tagged(&signature.to_bytes()).ok_or(Error::Invalid)
+    }
+
+    /// Signs as `member` with the key its entry names, and co-signs with the newest key when that
+    /// is newer.
+    pub fn sign_as(
+        &self,
+        member: &Member,
+        context: &[u8],
+        cosign_context: &[u8],
+        message: &[u8],
+    ) -> Result<(Sig, Option<CoSig>)> {
+        if !self.signs_as(member) {
+            return Err(Error::Invalid);
+        }
+        let signature = self.sign(member.key_version, context, message)?;
+        let newest = self.newest();
+        let cosig = if newest > member.key_version {
+            Some(CoSig {
+                key_version: newest,
+                signature: self.sign(newest, cosign_context, message)?,
+            })
+        } else {
+            None
+        };
+        Ok((signature, cosig))
+    }
+}
+
+impl From<SigningKey> for HotKeys {
+    fn from(key: SigningKey) -> HotKeys {
+        HotKeys::legacy(key)
+    }
+}
+
+impl From<&SigningKey> for HotKeys {
+    fn from(key: &SigningKey) -> HotKeys {
+        HotKeys::legacy(key.clone())
+    }
+}
+
+impl From<&HotKeys> for HotKeys {
+    fn from(keys: &HotKeys) -> HotKeys {
+        keys.clone()
+    }
+}
+
+impl std::fmt::Debug for HotKeys {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "HotKeys({}, newest {})", hex::encode(self.identity()), self.newest())
+    }
+}
+
+impl Member {
+    /// A legacy member: its Ed25519 key is its identity and its version-0 hot key (PoC shortcut
+    /// S4).
+    pub fn legacy(public_key: [u8; 32], weight: u64) -> Member {
+        Member {
+            identity: public_key,
+            hot_key: PublicKey::Ed25519(public_key),
+            key_version: 0,
+            weight,
+        }
+    }
+}
+
+/// Whether `key` can verify anything: an Ed25519 key must be a valid point.
+pub(super) fn usable(key: &PublicKey) -> bool {
+    match key {
+        PublicKey::Ed25519(bytes) => {
+            ed25519_zebra::VerificationKey::try_from(VerificationKeyBytes::from(*bytes)).is_ok()
+        }
+        PublicKey::Bonsai040(_) => true,
+    }
+}
+

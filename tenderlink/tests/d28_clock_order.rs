@@ -80,6 +80,8 @@ fn config() -> RuntimeConfig {
         .into_iter()
         .enumerate()
         .map(|(i, (stake, cumulative_stake))| SortedRosterMember {
+            hot_key: None,
+            key_version: 0,
             pub_key: PubKeyID(VerificationKeyBytes::from(&key(i as u8)).into()),
             stake,
             cumulative_stake,
@@ -105,10 +107,7 @@ fn core_config(config: &RuntimeConfig) -> Config {
         config
             .initial_roster
             .iter()
-            .map(|m| Member {
-                public_key: m.pub_key.0,
-                weight: m.stake,
-            })
+            .map(|m| Member::legacy(m.pub_key.0, m.stake))
             .collect(),
         config.max_body,
         config.rho,

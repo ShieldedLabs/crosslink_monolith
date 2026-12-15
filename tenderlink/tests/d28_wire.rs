@@ -71,7 +71,8 @@ fn vote(kind: VoteKind, id: Option<Id>) -> Vote {
             id,
             signer: u32::MAX,
         },
-        signature: std::array::from_fn(|i| i as u8),
+        signature: Sig::ed25519(std::array::from_fn(|i| i as u8)),
+        cosig: None,
     }
 }
 fn header(valid_round: Option<u64>) -> Header {
@@ -83,7 +84,8 @@ fn header(valid_round: Option<u64>) -> Header {
             id: std::array::from_fn(|i| 255 - i as u8),
             signer: u32::MAX - 1,
         },
-        signature: std::array::from_fn(|i| 200 - i as u8),
+        signature: Sig::ed25519(std::array::from_fn(|i| 200 - i as u8)),
+        cosig: None,
     }
 }
 fn empty_frame() -> Frame<'static> {
@@ -123,7 +125,7 @@ fn roundtrip(frame: Frame<'_>, request: Option<u64>, limits: Limits) -> Vec<u8> 
             (Some(a), Some(b)) => {
                 assert_eq!(a.header, b.header);
                 assert_eq!(a.body, b.body);
-                let offset = 14 + usize::from(frame.outer.is_some()) * 118 + 125 + 8;
+                let offset = 14 + frame.outer.map_or(0, vote_size) + header_size(b.header) + 8;
                 assert_eq!(a.body.as_ptr(), bytes[offset..].as_ptr());
             }
             (None, None) => {}
@@ -330,7 +332,17 @@ fn maximum_package_and_outer_position_budget_roundtrip() {
         max_members: 8,
         max_body: 64,
     };
-    let v = vote(VoteKind::Prevote, Some([3; 32]));
+    // The longest signatures, each with a co-signature, make the longest frame.
+    let longest = Sig::from_tagged(
+        zcash_primitives::bft::scheme::TaggedSignature::longest().as_bytes(),
+    )
+    .unwrap();
+    let cosig = Some(CoSig {
+        key_version: 1,
+        signature: longest,
+    });
+    let mut v = vote(VoteKind::Prevote, Some([3; 32]));
+    (v.signature, v.cosig) = (longest, cosig);
     let votes = [v];
     let groups = vec![
         Group {
@@ -342,7 +354,8 @@ fn maximum_package_and_outer_position_budget_roundtrip() {
         };
         limits.max_members + 1
     ];
-    let h = header(Some(0));
+    let mut h = header(Some(0));
+    (h.signature, h.cosig) = (longest, cosig);
     let body = vec![5; limits.max_body];
     let bytes = roundtrip(
         Frame {
@@ -508,7 +521,7 @@ fn limit_and_count_overflow_fail_without_allocation() {
         LIMITS,
     )
     .unwrap();
-    frame[139..147].copy_from_slice(&u64::MAX.to_le_bytes());
+    frame[141..149].copy_from_slice(&u64::MAX.to_le_bytes());
     rejected_frame(&frame, LIMITS);
 }
 
@@ -773,8 +786,9 @@ fn malformed_last_group_is_rejected_before_allocating_valid_prefix_metadata() {
     )
     .unwrap();
     // Three complete groups precede the final vote: each group occupies
-    // 50 descriptor/count bytes and 118 vote bytes, following a 22-byte prefix.
-    let final_vote = 22 + 3 * (50 + 118) + 50;
+    // 50 descriptor/count bytes and 120 vote bytes (an Ed25519 signature and
+    // no co-signature), following a 22-byte prefix.
+    let final_vote = 22 + 3 * (50 + 120) + 50;
     for (offset, value) in [
         (final_vote + 16, 3),
         (final_vote + 17, 2),
@@ -822,10 +836,10 @@ fn dense_decode_backing_is_linear_and_does_not_copy_large_body() {
             calls, 2,
             "only dense votes and group metadata are allocated"
         );
-        assert!(allocated_bytes <= 256 * (n + 1));
+        assert!(allocated_bytes <= (std::mem::size_of::<Vote>() + 64) * (n + 1));
         let (_, calls, allocated_bytes) = allocations(|| {
             decoded.with_frame(|f| {
-                assert_eq!(f.proposal.unwrap().body.as_ptr(), bytes[147..].as_ptr());
+                assert_eq!(f.proposal.unwrap().body.as_ptr(), bytes[149..].as_ptr());
                 assert_eq!(f.groups.len(), n + 1);
                 assert!(f.groups.iter().all(|g| g.votes.storage_len() == 1));
             })
@@ -839,10 +853,7 @@ fn config() -> Config {
     Config::new(
         [42; 32],
         (0..4)
-            .map(|i| Member {
-                public_key: VerificationKeyBytes::from(&SigningKey::from([i + 1; 32])).into(),
-                weight: 1,
-            })
+            .map(|i| Member::legacy(VerificationKeyBytes::from(&SigningKey::from([i + 1; 32])).into(), 1))
             .collect(),
         64,
         3,

@@ -20,7 +20,7 @@ fn kat_roster(stakes: &[u64]) -> Vec<SortedRosterMember> {
     let mut cumulative_stake = 0;
     stakes.iter().enumerate().map(|(i, &stake)| {
         cumulative_stake += stake;
-        SortedRosterMember { pub_key: PubKeyID([i as u8 + 1; 32]), stake, cumulative_stake }
+        SortedRosterMember { hot_key: None, key_version: 0, pub_key: PubKeyID([i as u8 + 1; 32]), stake, cumulative_stake }
     }).collect()
 }
 
@@ -157,7 +157,7 @@ fn kat_round_data_to_fat_pointer() {
     let fat_pointer = round_data_to_fat_pointer(&rd, &roster);
     kat("fat pointer vote bytes", &fat_pointer.vote_for_block_without_finalizer_public_key, "0303030303030303030303030303030303030303030303030303030303030303080706050403020105000080");
     assert_eq!(fat_pointer.signatures.iter().map(|s| s.pub_key).collect::<Vec<_>>(), vec![roster[0].pub_key, roster[3].pub_key]);
-    kat("fat pointer bytes", &fat_pointer.to_bytes(), "030303030303030303030303030303030303030303030303030303030303030308070605040302010500008002000101010101010101010101010101010101010101010101010101010101010101d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d00404040404040404040404040404040404040404040404040404040404040404d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3");
+    kat("fat pointer bytes", &fat_pointer.to_bytes(), "03030303030303030303030303030303030303030303030303030303030303030807060504030201050000800200010101010101010101010101010101010101010101010101010101010101010101d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0040404040404040404040404040404040404040404040404040404040404040401d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3");
     let expected = FatPointerToTFC::from_parts(TFCHash::from(proposal_id), KAT_HEIGHT, 5, &fat_pointer.signatures);
     assert_eq!(fat_pointer.to_bytes(), expected.to_bytes(), "tenderlink and zcash_primitives disagree on a fat pointer");
     for (vote, _) in fat_pointer.inflate() {

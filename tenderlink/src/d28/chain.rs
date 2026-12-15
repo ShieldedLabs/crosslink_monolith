@@ -8,7 +8,7 @@
 use super::*;
 use zcash_primitives::bft::{
     BftBlock, TFCHash, FAT_POINTER_SIGNATURES_MAX, FatPointerSignature, FatPointerToBftBlock,
-    PubKeyID, Vote as ChainVote,
+    PubKeyID, Vote as ChainVote, scheme::TaggedSignature,
 };
 
 /// The chain's high round bit encodes PRECOMMIT, leaving 31 round bits.
@@ -25,7 +25,7 @@ pub(super) fn vote_bytes(config: &Config, content: VoteContent) -> Result<[u8; 7
         .get(content.signer as usize)
         .ok_or(Error::Invalid)?;
     Ok(ChainVote {
-        validator_address: PubKeyID(member.public_key),
+        validator_address: PubKeyID(member.identity),
         value: TFCHash(content.id.unwrap_or([0; 32])),
         height: zcash_primitives::bft::BftHeight64(content.height),
         typ: content.kind == VoteKind::Precommit,
@@ -93,8 +93,9 @@ pub fn decision_fat_pointer(
         let member = &config.members[v.signer as usize]; // verified membership
         weight = weight.checked_add(member.weight).ok_or(Error::Invalid)?;
         signatures.push(FatPointerSignature {
-            pub_key: PubKeyID(member.public_key),
-            vote_signature: vote.signature,
+            pub_key: PubKeyID(member.identity),
+            vote_signature: TaggedSignature::from_bytes(vote.signature.as_bytes())
+                .ok_or(Error::Invalid)?,
         });
     }
     if !config.quorum(weight) {

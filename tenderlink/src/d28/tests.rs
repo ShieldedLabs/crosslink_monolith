@@ -1,4 +1,5 @@
 use super::*;
+use ed25519_zebra::{SigningKey, VerificationKeyBytes};
 fn keys() -> [SigningKey; 4] {
     std::array::from_fn(|i| SigningKey::from([i as u8 + 1; 32]))
 }
@@ -8,10 +9,7 @@ fn config(weights: [u64; 4]) -> Config {
         [42; 32],
         k.iter()
             .enumerate()
-            .map(|(i, k)| Member {
-                public_key: VerificationKeyBytes::from(k).into(),
-                weight: weights[i],
-            })
+            .map(|(i, k)| Member::legacy(VerificationKeyBytes::from(k).into(), weights[i]))
             .collect(),
         1024,
         10,
@@ -99,6 +97,7 @@ fn ordinary<'a>(
 }
 mod barrier_errors {
     use super::*;
+use ed25519_zebra::{SigningKey, VerificationKeyBytes};
 
     // A public Storage implementation, deliberately without DurableStore's
     // normalization/poisoning. A failed barrier is one-shot: retrying the same
@@ -1669,6 +1668,7 @@ fn verified_outer_reuse_requires_exact_bytes_and_all_group_guards() {
 
 mod coalesced {
     use super::*;
+use ed25519_zebra::{SigningKey, VerificationKeyBytes};
 
     // The runtime's bounded Events reduction, including retry insertion order.
     // Consensus callbacks are not coalesced and must match exactly.
@@ -2241,6 +2241,7 @@ mod coalesced {
 // at once but is not final and is asked again; only `Valid` is final.
 mod folded_validity {
     use super::*;
+use ed25519_zebra::{SigningKey, VerificationKeyBytes};
 
     fn proposal_frame<'a>(h: &'a Header, body: &'a [u8]) -> Frame<'a> {
         ordinary(None, Some(Proposal { header: h, body }), &[])
@@ -2258,10 +2259,7 @@ mod folded_validity {
         Config::new(
             [42; 32],
             k.iter()
-                .map(|k| Member {
-                    public_key: VerificationKeyBytes::from(k).into(),
-                    weight: 1,
-                })
+                .map(|k| Member::legacy(VerificationKeyBytes::from(k).into(), 1))
                 .collect(),
             1024,
             10,

@@ -116,9 +116,20 @@ pub struct NetworkStats {
 
 #[derive(Clone, Debug)]
 pub struct SortedRosterMember {
+    /// The finalizer's identity.
     pub pub_key: PubKeyID,
+    /// The hot key it signs with at this height; `None` for a legacy identity, whose Ed25519 key
+    /// is its identity (PoC shortcut S4).
+    pub hot_key: Option<zcash_primitives::bft::scheme::PublicKey>,
+    pub key_version: u64,
     pub stake: u64,
     pub cumulative_stake: u64, // everyone in array prior to this point (used for determining proposer)
+}
+
+impl SortedRosterMember {
+    pub fn hot_key(&self) -> zcash_primitives::bft::scheme::PublicKey {
+        self.hot_key.clone().unwrap_or(zcash_primitives::bft::scheme::PublicKey::Ed25519(self.pub_key.0))
+    }
 }
 
 #[derive(PartialEq, Eq, Clone, Copy, Debug)]
@@ -428,7 +439,9 @@ pub fn round_data_to_fat_pointer(round_data: &RoundData, roster: &[SortedRosterM
                 if *value_id == round_data.proposal_id && *commit_signature != TMSig::NIL {
                     Some(FatPointerSignature {
                         pub_key: roster[roster_i].pub_key,
-                        vote_signature: commit_signature.0,
+                        // The legacy engine signs without a context, so its certificates verify
+                        // under no hot key (PoC shortcut S9).
+                        vote_signature: (&zcash_primitives::bft::scheme::Signature::Ed25519(commit_signature.0)).into(),
                     })
                 } else { None }
             })
@@ -4862,7 +4875,7 @@ fn spawn_instances(rt: &tokio::runtime::Runtime, i: usize) -> Vec<Arc<std::sync:
     let roster : Vec<SortedRosterMember> = bft_pks.iter().enumerate().map(|(i, pk)| {
         let stake = 2000 * (N - 1 - i) as u64;
         cumulative_stake += stake;
-        SortedRosterMember { pub_key: *pk, stake, cumulative_stake }
+        SortedRosterMember { hot_key: None, key_version: 0, pub_key: *pk, stake, cumulative_stake }
     }).collect();
     assert!(roster.is_sorted_by(|a,b| a.stake >= b.stake)); // descending
 
@@ -5044,7 +5057,7 @@ mod tests {
     fn dup_state() -> (TMState, [SortedRosterMember; 1]) {
         let key = SigningKey::from([7u8; 32]);
         let pub_key = PubKeyID(VerificationKeyBytes::from(&key).into());
-        let roster = [SortedRosterMember { pub_key, stake: 1, cumulative_stake: 1 }];
+        let roster = [SortedRosterMember { hot_key: None, key_version: 0, pub_key, stake: 1, cumulative_stake: 1 }];
         let mut state = TMState::init(
             key, pub_key, 0, ROSTER_MAX_N,
             ClosureToProposeNewBlock(Arc::new(|| Box::pin(async { None }))),
@@ -5227,6 +5240,8 @@ mod tests {
         let namespace = VoteNamespace([9; 32]);
         let keys: Vec<SigningKey> = (0..ROSTER_N).map(|i| { let mut b = [0u8; 32]; b[..8].copy_from_slice(&(i as u64 + 1).to_le_bytes()); SigningKey::from(b) }).collect();
         let roster: Vec<SortedRosterMember> = keys.iter().enumerate().map(|(i, k)| SortedRosterMember {
+            hot_key: None,
+            key_version: 0,
             pub_key: PubKeyID(VerificationKeyBytes::from(k).into()), stake: 1, cumulative_stake: i as u64 + 1 }).collect();
         let me = ROSTER_N / 2;
         let mut state = TMState::init(
@@ -5333,6 +5348,8 @@ mod tests {
 
     fn line28_round(round: u32, stakes: &[u64]) -> RoundData {
         let roster: Vec<SortedRosterMember> = stakes.iter().enumerate().map(|(i, &stake)| SortedRosterMember {
+            hot_key: None,
+            key_version: 0,
             pub_key: PubKeyID([i as u8 + 1; 32]), stake, cumulative_stake: stakes[..=i].iter().sum() }).collect();
         let roster_n = active_roster_len(&roster, ROSTER_MAX_N);
         RoundData {
@@ -5452,6 +5469,8 @@ mod tests {
     fn line28_bft_update_prevote(cited_voters: &[usize]) -> (TMStep, (ValueId, TMSig)) {
         let keys: Vec<SigningKey> = (0..4).map(|i| SigningKey::from([i as u8 + 1; 32])).collect();
         let mut roster: Vec<SortedRosterMember> = keys.iter().enumerate().map(|(i, k)| SortedRosterMember {
+            hot_key: None,
+            key_version: 0,
             pub_key: PubKeyID(VerificationKeyBytes::from(k).into()), stake: 1, cumulative_stake: i as u64 + 1 }).collect();
         let mut state = TMState::init(
             keys[0].clone(), roster[0].pub_key, 0, ROSTER_MAX_N,
@@ -5523,6 +5542,8 @@ mod tests {
     fn split_finalizers() -> (Vec<SigningKey>, Vec<SortedRosterMember>, usize, [usize; 3]) {
         let keys: Vec<SigningKey> = (0..4).map(|i| SigningKey::from([i as u8 + 1; 32])).collect();
         let roster: Vec<SortedRosterMember> = keys.iter().enumerate().map(|(i, k)| SortedRosterMember {
+            hot_key: None,
+            key_version: 0,
             pub_key: PubKeyID(VerificationKeyBytes::from(k).into()), stake: 1, cumulative_stake: i as u64 + 1 }).collect();
         let proposer = TMState::proposer_from_height_round(&HashKeys::default(), &roster, ROSTER_MAX_N, BftHeight64(0), 0).0.unwrap();
         (keys, roster, proposer, [(proposer + 1) % 4, (proposer + 2) % 4, (proposer + 3) % 4])
@@ -6016,6 +6037,8 @@ mod tests {
     fn equivocation_decisions(strict_quorum: bool) -> [Option<ValueId>; 2] {
         let keys: Vec<SigningKey> = (0..5).map(|i| SigningKey::from([i as u8 + 1; 32])).collect();
         let roster: Vec<SortedRosterMember> = keys.iter().enumerate().map(|(i, k)| SortedRosterMember {
+            hot_key: None,
+            key_version: 0,
             pub_key: PubKeyID(VerificationKeyBytes::from(k).into()), stake: 1, cumulative_stake: i as u64 + 1 }).collect();
         let proposer = TMState::proposer_from_height_round(&HashKeys::default(), &roster, ROSTER_MAX_N, BftHeight64(0), 0).0.unwrap();
         let others: Vec<usize> = (1..5).map(|o| (proposer + o) % 5).collect();
@@ -6168,7 +6191,7 @@ mod tests {
             let mut cumulative_stake = 0;
             let roster: Vec<SortedRosterMember> = (0..n).map(|i| {
                 cumulative_stake += stakes[i];
-                SortedRosterMember { pub_key: PubKeyID(VerificationKeyBytes::from(&keys[i]).into()), stake: stakes[i], cumulative_stake }
+                SortedRosterMember { hot_key: None, key_version: 0, pub_key: PubKeyID(VerificationKeyBytes::from(&keys[i]).into()), stake: stakes[i], cumulative_stake }
             }).collect();
             let total: u64 = stakes.iter().sum();
             let strict_quorum = rng.random_bool(0.5);
@@ -6711,7 +6734,7 @@ mod tests {
             let mut cumulative_stake = 0;
             let roster: Vec<SortedRosterMember> = (0..n).map(|i| {
                 cumulative_stake += stakes[i];
-                SortedRosterMember { pub_key: PubKeyID(VerificationKeyBytes::from(&keys[i]).into()), stake: stakes[i], cumulative_stake }
+                SortedRosterMember { hot_key: None, key_version: 0, pub_key: PubKeyID(VerificationKeyBytes::from(&keys[i]).into()), stake: stakes[i], cumulative_stake }
             }).collect();
             let active_n = active_roster_len(&roster, ROSTER_MAX_N);
             let me = rng.random_range(0..keys.len());
@@ -6849,21 +6872,21 @@ mod tests {
     #[test]
     fn check_proposer_from_height_round() {
         let roster_ = [
-            SortedRosterMember{ pub_key: PubKeyID([1;32]), stake: 2000, cumulative_stake: 2000 },
-            SortedRosterMember{ pub_key: PubKeyID([2;32]), stake: 1000, cumulative_stake: 3000 },
-            SortedRosterMember{ pub_key: PubKeyID([2;32]), stake: 1000, cumulative_stake: 4000 },
-            SortedRosterMember{ pub_key: PubKeyID([3;32]), stake: 0000, cumulative_stake: 4000 },
+            SortedRosterMember { hot_key: None, key_version: 0, pub_key: PubKeyID([1;32]), stake: 2000, cumulative_stake: 2000 },
+            SortedRosterMember { hot_key: None, key_version: 0, pub_key: PubKeyID([2;32]), stake: 1000, cumulative_stake: 3000 },
+            SortedRosterMember { hot_key: None, key_version: 0, pub_key: PubKeyID([2;32]), stake: 1000, cumulative_stake: 4000 },
+            SortedRosterMember { hot_key: None, key_version: 0, pub_key: PubKeyID([3;32]), stake: 0000, cumulative_stake: 4000 },
         ];
         let roster = [
-            SortedRosterMember{ pub_key: PubKeyID([1;32]), stake: 2, cumulative_stake: 2 },
-            SortedRosterMember{ pub_key: PubKeyID([2;32]), stake: 1, cumulative_stake: 3 },
-            SortedRosterMember{ pub_key: PubKeyID([2;32]), stake: 1, cumulative_stake: 4 },
-            SortedRosterMember{ pub_key: PubKeyID([3;32]), stake: 0, cumulative_stake: 4 },
+            SortedRosterMember { hot_key: None, key_version: 0, pub_key: PubKeyID([1;32]), stake: 2, cumulative_stake: 2 },
+            SortedRosterMember { hot_key: None, key_version: 0, pub_key: PubKeyID([2;32]), stake: 1, cumulative_stake: 3 },
+            SortedRosterMember { hot_key: None, key_version: 0, pub_key: PubKeyID([2;32]), stake: 1, cumulative_stake: 4 },
+            SortedRosterMember { hot_key: None, key_version: 0, pub_key: PubKeyID([3;32]), stake: 0, cumulative_stake: 4 },
         ];
         let roster0 = [
-            SortedRosterMember{ pub_key: PubKeyID([1;32]), stake: 0, cumulative_stake: 0 },
-            SortedRosterMember{ pub_key: PubKeyID([2;32]), stake: 0, cumulative_stake: 0 },
-            SortedRosterMember{ pub_key: PubKeyID([3;32]), stake: 0, cumulative_stake: 0 },
+            SortedRosterMember { hot_key: None, key_version: 0, pub_key: PubKeyID([1;32]), stake: 0, cumulative_stake: 0 },
+            SortedRosterMember { hot_key: None, key_version: 0, pub_key: PubKeyID([2;32]), stake: 0, cumulative_stake: 0 },
+            SortedRosterMember { hot_key: None, key_version: 0, pub_key: PubKeyID([3;32]), stake: 0, cumulative_stake: 0 },
         ];
         assert!((None, PubKeyID::NIL) == TMState::proposer_from_height_round(&HashKeys::default(), &[], ROSTER_MAX_N, BftHeight64(2), 1));
         for height in 0..8 {
@@ -6990,6 +7013,8 @@ mod tests {
     fn sim_finalizers(n: usize) -> (Vec<SigningKey>, Vec<SortedRosterMember>) {
         let keys: Vec<SigningKey> = (0..n).map(|i| SigningKey::from([i as u8 + 1; 32])).collect();
         let roster = keys.iter().enumerate().map(|(i, k)| SortedRosterMember {
+            hot_key: None,
+            key_version: 0,
             pub_key: PubKeyID(VerificationKeyBytes::from(k).into()), stake: 1, cumulative_stake: i as u64 + 1 }).collect();
         (keys, roster)
     }
