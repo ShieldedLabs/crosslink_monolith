@@ -2590,12 +2590,17 @@ impl BftRunner {
 
     /// Serves one of tenderlink's requests, on the sync thread (see `SyncWakes`).
     pub(super) fn handle(&mut self, request: BftRequest, read_state: &ReadState, block_writer: &mut WriteBlockWorkerTask) {
+        // `send_request` counted the request in once, wrapped or not, so it is taken off once.
+        // Handling the unwrapped request by calling `handle` again took it off twice, and the
+        // count wrapped to u32::MAX at D28's first proposal request.
         let _handled = RequestHandled;
+        // Queued capacity is released only after handling: `_permit` lives to the end.
+        let (request, _permit) = match request {
+            BftRequest::Bounded { request, permit } => (*request, Some(permit)),
+            request => (request, None),
+        };
         match request {
-            BftRequest::Bounded { request, permit } => {
-                self.handle(*request, read_state, block_writer);
-                drop(permit); // queued capacity is released only after handling
-            }
+            BftRequest::Bounded { .. } => unreachable!("bounded requests are not nested"),
             BftRequest::Propose { reply } => {
                 if !reply.is_closed() {
                     let _ = reply.send(if bft_is_dropped() { None } else { self.propose(read_state) });
