@@ -571,7 +571,7 @@ fn sample_fat_pointer() -> crate::block::FatPointerToTFC {
         vote_for_block_without_finalizer_public_key,
         signatures: vec![crate::block::FatPointerSignature {
             pub_key: crate::block::PubKeyID([1; 32]),
-            vote_signature: [2; 64],
+            vote_signature: zcash_primitives::bft::scheme::TaggedSignature::ed25519([2; 64]),
         }],
     }
 }

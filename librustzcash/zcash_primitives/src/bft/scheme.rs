@@ -221,6 +221,11 @@ impl TaggedSignature {
         &self.0
     }
 
+    /// These bytes as an Ed25519 signature.
+    pub fn ed25519(signature: [u8; 64]) -> TaggedSignature {
+        TaggedSignature(tagged(Scheme::Ed25519, &signature))
+    }
+
     pub fn scheme(&self) -> Scheme {
         Scheme::from_tag(self.0[0]).expect("checked on parse")
     }

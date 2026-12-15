@@ -1573,7 +1573,7 @@ impl EngineFuzz {
         // packets of a roster with the same members under another one, the stranger sitting in
         // the seat it claims: D28 signs only with the key of the member a vote names.
         let members: Vec<tenderlink::d28::Member> = self.scene.member_pub_keys.iter().enumerate()
-            .map(|(i, key)| tenderlink::d28::Member { public_key: if i == signer as usize { stranger.0 } else { key.0 }, weight: 1 })
+            .map(|(i, key)| tenderlink::d28::Member::legacy(if i == signer as usize { stranger.0 } else { key.0 }, 1))
             .collect();
         let timeouts = tenderlink::d28::Timeouts { propose: 3000, prevote: 1000, precommit: 1000, inc_propose: 3, inc_prevote: 1, inc_precommit: 2 };
         let max_body = tenderlink::PROPOSAL_MAX_SIZE;

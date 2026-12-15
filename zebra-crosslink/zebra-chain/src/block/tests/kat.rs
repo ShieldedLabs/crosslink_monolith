@@ -23,7 +23,7 @@ fn kat_fat_pointer() -> FatPointerToTFC {
             msg.extend_from_slice(&template.vote_for_block_without_finalizer_public_key);
             FatPointerSignature {
                 pub_key: PubKeyID(pub_key),
-                vote_signature: sk.sign(&msg).into(),
+                vote_signature: zcash_primitives::bft::scheme::TaggedSignature::ed25519(sk.sign(&msg).into()),
             }
         })
         .collect();
@@ -50,11 +50,11 @@ fn kat_fat_pointer_digest_two_signers() {
     fat_pointer.zcash_serialize(&mut bytes).unwrap();
     assert_eq!(
         hex::encode(&bytes),
-        "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a0900000000000000020000800200ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c7e4c80648642b87cd2faf835db28626eaff5047b574d416e1fb22bd19b9297bb7a8ee764fa4fba0963dcf162ffa3904204919d1189f89d319cbc4c1d34bd160b1398f62c6d1a457c51ba6a4b5f3dbd2f69fca93216218dc8997e416bd17d93cac1b5eb59f37051761888666f417028fa560553dee2c63a36a18eaab28d7e6d132659483bf5b4976108dadfdacaa92ad1cbb772d0d684b70db192171884e6bd04"
+        "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a0900000000000000020000800200ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c017e4c80648642b87cd2faf835db28626eaff5047b574d416e1fb22bd19b9297bb7a8ee764fa4fba0963dcf162ffa3904204919d1189f89d319cbc4c1d34bd160b1398f62c6d1a457c51ba6a4b5f3dbd2f69fca93216218dc8997e416bd17d93ca01c1b5eb59f37051761888666f417028fa560553dee2c63a36a18eaab28d7e6d132659483bf5b4976108dadfdacaa92ad1cbb772d0d684b70db192171884e6bd04"
     );
     assert_eq!(
         hex::encode(fat_pointer_digest(&fat_pointer)),
-        "f4c0ba2343b3ccb320c9c89de3da692a7804ec2861a8fd6888af1eeb6b507011"
+        "37f51f7c0d941658b252c3438f9793c9bd7ea0b01f0f936196a60bfe220e4bc8"
     );
 }
 
@@ -80,7 +80,7 @@ fn kat_hash_block_commitments() {
     );
     assert_eq!(
         hex::encode(<[u8; 32]>::from(two_signers)),
-        "d7cf4a7fe197960485428a0ce8d59066950c542f7d29602116aebc7fd96560fb"
+        "a3b2811823787d5643906ae39c5bdbad5623e009f83e165d7ae7fb499a29ec3a"
     );
 }
 

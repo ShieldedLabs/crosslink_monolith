@@ -164,7 +164,19 @@ impl PartialEq for VotingRoster {
         self.vote_namespace == other.vote_namespace
             && self.strict_quorum == other.strict_quorum
             && self.roster.len() == other.roster.len()
-            && self.roster.iter().zip(&other.roster).all(|(a, b)| (a.pub_key, a.stake) == (b.pub_key, b.stake))
+            && self.roster.iter().zip(&other.roster).all(|(a, b)| {
+                (a.pub_key, a.stake, a.key_version) == (b.pub_key, b.stake, b.key_version) && a.hot_key() == b.hot_key()
+            })
+    }
+}
+
+impl VotingRoster {
+    /// Whether every signature of `fat_pointer` verifies under the hot key this roster names for
+    /// its signer; a signer outside the roster fails.
+    pub fn signatures_are_valid(&self, fat_pointer: &FatPointerToTFC) -> bool {
+        fat_pointer.validate_signatures_with(&self.vote_namespace, |identity| {
+            self.roster.iter().find(|member| member.pub_key == identity).map(SortedRosterMember::hot_key)
+        })
     }
 }
 
@@ -942,7 +954,7 @@ pub fn certificate_is_valid(fat_pointer: &FatPointerToTFC, bft_height: BftHeight
     if signed_stake < tenderlink::decision_threshold(total_stake, voting.strict_quorum) {
         return false;
     }
-    fat_pointer.validate_signatures(&voting.vote_namespace)
+    voting.signatures_are_valid(fat_pointer)
 }
 
 /// Build the tenderlink consensus roster from the stored roster, excluding any finalizer in
@@ -955,6 +967,8 @@ pub fn tenderlink_roster_from_internal(
     let mut ret: Vec<SortedRosterMember> = vals
         .iter()
         .map(|v| SortedRosterMember {
+            hot_key: None,
+            key_version: 0,
             pub_key: v.pub_key,
             stake: v.voting_power,
             cumulative_stake: 0,
@@ -1010,7 +1024,8 @@ fn decided_round_data(
                 .signatures
                 .iter()
                 .find(|s| s.pub_key == v.pub_key)
-                .map(|s| s.vote_signature)
+                // The legacy engine's round data holds bare Ed25519 signatures (PoC shortcut S9).
+                .and_then(|s| s.vote_signature.as_bytes()[1..].try_into().ok())
                 .unwrap_or([0u8; 64])
         })
         .map(|s| {
@@ -2922,7 +2937,7 @@ impl BftRunner {
                 if !certificate_is_valid(fat_pointer, height, &voting) {
                     break 'admit Err(Refusal::refused(format!("the fat pointer is not a valid certificate for BFT height {height}")));
                 }
-            } else if does(CHECK_SIGNATURES) && !fat_pointer.validate_signatures(&voting.vote_namespace) {
+            } else if does(CHECK_SIGNATURES) && !voting.signatures_are_valid(fat_pointer) {
                 if does(FAULTS_ARE_BUGS) {
                     // Preserve the certificate and local context without accepting the decision.
                     // Tenderlink waits for a valid decided tip, as on a block-rule refusal.
@@ -3431,7 +3446,8 @@ fn publish_d28_status(snapshot: &tenderlink::d28::runtime::Snapshot<'_>, address
                 let signatures: Option<Vec<_>> = pending.certificate.votes.iter().map(|vote| {
                     let member = active.get(vote.content.signer as usize)?;
                     Some(zcash_primitives::bft::FatPointerSignature {
-                        pub_key: member.pub_key, vote_signature: vote.signature,
+                        pub_key: member.pub_key,
+                        vote_signature: zcash_primitives::bft::scheme::TaggedSignature::from_bytes(vote.signature.as_bytes())?,
                     })
                 }).collect();
                 if let Some(signatures) = signatures {
@@ -3553,12 +3569,12 @@ mod tests {
         use tenderlink::d28::{self, CertKind, Group, Header, Member, Proposal, ProposalContent,
             Timeouts, Vote, VoteContent, VoteKind, Votes};
         let keys = [SigningKey::from([1; 32]), SigningKey::from([2; 32])];
-        let members: Vec<_> = keys.iter().zip([7, 5]).map(|(key, weight)| Member {
-            public_key: VerificationKeyBytes::from(key).into(), weight,
+        let members: Vec<_> = keys.iter().zip([7, 5]).map(|(key, weight)| {
+            Member::legacy(VerificationKeyBytes::from(key).into(), weight)
         }).collect();
         let roster: Vec<_> = members.iter().scan(0, |cumulative, member| {
             *cumulative += member.weight;
-            Some(SortedRosterMember { pub_key: PubKeyID(member.public_key), stake: member.weight,
+            Some(SortedRosterMember { hot_key: None, key_version: 0, pub_key: PubKeyID(member.identity), stake: member.weight,
                 cumulative_stake: *cumulative })
         }).collect();
         let block = test_block(2);
@@ -3584,8 +3600,8 @@ mod tests {
             assert!(certificate_is_valid(&pointer, BftHeight64(height), &voting));
             voting.strict_quorum = false;
             assert!(certificate_is_valid(&pointer, BftHeight64(height), &voting));
-            assert_eq!(pointer.signatures[0].vote_signature, votes[0].signature);
-            assert_eq!(pointer.signatures[1].vote_signature, votes[1].signature);
+            assert_eq!(pointer.signatures[0].vote_signature.as_bytes(), votes[0].signature.as_bytes());
+            assert_eq!(pointer.signatures[1].vote_signature.as_bytes(), votes[1].signature.as_bytes());
             let mut unordered = pointer.clone();
             unordered.signatures.reverse();
             assert!(!certificate_is_valid(&unordered, BftHeight64(height), &voting));
@@ -4338,10 +4354,11 @@ mod tests {
                 let pub_key = PubKeyID(ed25519_zebra::VerificationKeyBytes::from(&keys[i]).into());
                 let mut signed = pub_key.0.to_vec();
                 signed.extend_from_slice(&template);
-                if *namespace != VoteNamespace::NIL {
-                    signed.extend_from_slice(&namespace.0);
-                }
-                zcash_primitives::bft::FatPointerSignature { pub_key, vote_signature: <[u8; 64]>::from(keys[i].sign(&signed)) }
+                signed.extend_from_slice(&namespace.0);
+                let signature = zcash_primitives::bft::scheme::SecretKey::Ed25519(keys[i].clone())
+                    .sign(zcash_primitives::bft::VOTE_SIGNATURE_CONTEXT, &signed)
+                    .unwrap();
+                zcash_primitives::bft::FatPointerSignature { pub_key, vote_signature: (&signature).into() }
             })
             .collect();
         FatPointerToTFC { vote_for_block_without_finalizer_public_key: template, signatures }
@@ -4369,7 +4386,7 @@ mod tests {
         let mut with_stranger = certificate(good, &keys, &[0, 1, 2], &namespace);
         with_stranger.signatures.push(certificate(good, &[stranger], &[0], &namespace).signatures[0].clone());
         let mut bad_signature = certificate(good, &keys, &[0, 1, 2], &namespace);
-        bad_signature.signatures[1].vote_signature[0] ^= 1;
+        bad_signature.signatures[1].vote_signature.body_mut()[0] ^= 1;
         let mut other_round = certificate(good, &keys, &[0, 1, 2], &namespace);
         other_round.vote_for_block_without_finalizer_public_key[40] ^= 1;
 

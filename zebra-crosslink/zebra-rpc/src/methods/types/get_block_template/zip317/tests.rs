@@ -28,18 +28,18 @@ fn reserves_header_and_transaction_count_bytes() {
     let empty = non_transaction_block_bytes(&FatPointerToTFC::null());
     assert_eq!(empty, 140 + 3 + 1344 + 44 + 2 + 3);
 
-    // Each signature adds a 32-byte key and a 64-byte signature.
+    // Each signature adds a 32-byte identity and a tagged signature: 65 bytes for Ed25519.
     let signed = FatPointerToTFC {
         vote_for_block_without_finalizer_public_key: [0; 44],
         signatures: vec![
             FatPointerSignature {
                 pub_key: PubKeyID([0; 32]),
-                vote_signature: [0; 64],
+                vote_signature: zcash_primitives::bft::scheme::TaggedSignature::ed25519([0; 64]),
             };
             12
         ],
     };
-    assert_eq!(non_transaction_block_bytes(&signed), empty + 12 * 96);
+    assert_eq!(non_transaction_block_bytes(&signed), empty + 12 * 97);
 }
 
 #[test]

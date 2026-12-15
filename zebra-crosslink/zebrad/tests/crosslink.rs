@@ -980,14 +980,14 @@ fn crosslink_kat_signed_featurenet_upgrade_2_scene() {
         "5b2ef9e90866c574f2433ee44a1a6a9a3af2030b78ba09b90d4d115737502705",
         "738a3161b716b79d9ff2cce62d8c710c11ff2757d188171b16b80dd4a711f2eb",
         "da366dcb45fbfea1536717b4b682875f80de75f8e917eba1fb3096eb16561057",
-        "fcac5c9e41bde9cdb0314d0f1e450d4352082234920815c06b6905232b79abd7",
+        "8ed2688cb7b8abeb1fd66230820b2304d33da9da15d7b43af9d5f2a38d3d0d37",
     ];
     assert_eq!(pow.iter().map(|b| b.hash().to_string()).collect::<Vec<_>>(), recorded_pow);
     // The TFCs' blake3 hashes, heights 0 to 2.
     let recorded_bft = [
         "d2611005434b636e248226fa246f5a5fba716543f5b78bdafbcf1ffe4eb7511b",
         "90f65e8c7fb0186c8a0c36697edc2eac117f659c802ca8e100eada8e5c1fdb6d",
-        "08b36cf667838a7be21b33d82d38891dd0552cd9acb7008df4380cd55d198084",
+        "7b824b9dd4e05b080fefc6992696e62309c6eb49ee61609e46ce41242cd2a7a2",
     ];
     assert_eq!([&bft0, &bft1, &bft2].map(|bft| hex(&bft.0.block.blake3_hash().0)), recorded_bft);
     // The namespaces: height 1's is the FeaturenetUpgrade2 branch id alone (the slashfork's
@@ -998,15 +998,15 @@ fn crosslink_kat_signed_featurenet_upgrade_2_scene() {
     // the signer count and each signer's key and signature.
     let recorded_fat_pointers = [
         "d2611005434b636e248226fa246f5a5fba716543f5b78bdafbcf1ffe4eb7511b0000000000000000000000800000",
-        "90f65e8c7fb0186c8a0c36697edc2eac117f659c802ca8e100eada8e5c1fdb6d01000000000000000000008001009ec1cdbf37c48babd805f821ae1b9340a4a4da067768d01c77ab1d7ce52d17377de3eb92515b28adc963db1b74781dc21346b4810ccdf866dab789e1db66ae1fcebe58d04a9f3f03ec5a804540be4035c670999e8d1938700c49ee1b25095605",
-        "08b36cf667838a7be21b33d82d38891dd0552cd9acb7008df4380cd55d19808402000000000000000000008001009ec1cdbf37c48babd805f821ae1b9340a4a4da067768d01c77ab1d7ce52d17378bda0cb3d6a1a5a6b0fd0471e48793ce590e69317ed464640d8c39cf18252433d849fc321a1f64e0b00026c56dde4087875e800b9bcd8836976466b515cffe0b",
+        "90f65e8c7fb0186c8a0c36697edc2eac117f659c802ca8e100eada8e5c1fdb6d01000000000000000000008001009ec1cdbf37c48babd805f821ae1b9340a4a4da067768d01c77ab1d7ce52d17370105dfdbcdac09fd3620f69df9e929c9ab8f6f6007f00564977cecbdfe43268c5074776c32a6101a37bc4a6c2a713eb8df8db554755d8d0e06c51981c7fbcf8c0b",
+        "7b824b9dd4e05b080fefc6992696e62309c6eb49ee61609e46ce41242cd2a7a202000000000000000000008001009ec1cdbf37c48babd805f821ae1b9340a4a4da067768d01c77ab1d7ce52d1737015af3f38951b1c40a8996a3aedc33901617fc52ac4ca6e5a2926949597c433afd1cde2384af0230464ff0c32315ce9ab75867ea135ba0f6c1b2fdc3a2c86e0208",
     ];
     assert_eq!([&bft0, &bft1, &bft2].map(|bft| hex(&bft.0.fat_ptr.to_bytes())), recorded_fat_pointers);
     // The citing block's pointer digest, and the hashBlockCommitments that binds it.
     let height = honest.coinbase_height().expect("generated blocks have a height");
     let digest = zebra_chain::block::fat_pointer_digest_at(&network, height, &honest.header.fat_pointer_to_tfc);
-    assert_eq!(hex(&digest), "5818454823cedb129059cd7f34d20ab90b61f612fe4a7ea9e65f7fd8ec99be80");
-    assert_eq!(hex(&honest.header.commitment_bytes.0), "74ac93a1c150cc38c8c47cb593a9c861ae1f700875fb50d855bfaff8a4bee940");
+    assert_eq!(hex(&digest), "4da7b4a759a172fa40b9885d9d77b40088d73c7235601b81362e73d589d1ba7b");
+    assert_eq!(hex(&honest.header.commitment_bytes.0), "fbe8c03a3720142b3d61069282c20b8d76600406be30369f66ed2542df1f0a8c");
 
     tf.push_instr_load_pos(&bft0, 0);
     tf.push_instr_load_pos(&bft1, 0);
@@ -2091,7 +2091,7 @@ fn crosslink_reject_fat_pointer_below_bootstrap_activation() {
             .fat_ptr
             .signatures
             .iter()
-            .map(|sig| FatPointerSignature { pub_key: sig.pub_key, vote_signature: sig.vote_signature })
+            .map(|sig| FatPointerSignature { pub_key: sig.pub_key, vote_signature: sig.vote_signature.clone() })
             .collect(),
     };
 
@@ -2140,7 +2140,7 @@ fn crosslink_test_pow_to_pos_link() {
                 .iter()
                 .map(|sig| FatPointerSignature {
                     pub_key: sig.pub_key,
-                    vote_signature: sig.vote_signature,
+                    vote_signature: sig.vote_signature.clone(),
                 })
         .collect(),
     };
@@ -2306,7 +2306,7 @@ fn crosslink_pow_follows_the_heaviest_chain_until_fin_moves_to_the_decided_branc
             .iter()
             .map(|sig| FatPointerSignature {
                 pub_key: sig.pub_key,
-                vote_signature: sig.vote_signature,
+                vote_signature: sig.vote_signature.clone(),
             })
             .collect(),
     };
@@ -2534,7 +2534,7 @@ fn crosslink_reject_pow_block_citing_a_snapshot_off_its_own_chain() {
             .iter()
             .map(|sig| FatPointerSignature {
                 pub_key: sig.pub_key,
-                vote_signature: sig.vote_signature,
+                vote_signature: sig.vote_signature.clone(),
             })
             .collect(),
     };
@@ -4054,7 +4054,7 @@ fn create_pos_and_ptr_to_finalize_pow_at_round(
     // TODO:
     let _sig = FatPointerSignature {
         pub_key: PubKeyID([0xabu8; 32]),
-        vote_signature: [0xbcu8; 64],
+        vote_signature: zcash_primitives::bft::scheme::TaggedSignature::ed25519([0xbcu8; 64]),
     };
 
     TFCAndFatPointerToItWrap(TFCAndFatPointerToIt::from_parts(block, BftHeight64::from(BftHeight(bft_height)), round, sigs))
@@ -4123,9 +4123,9 @@ fn signed_fat_pointer(
 }
 
 /// A fat pointer whose vote bytes are `template` (block hash, height, round with the commit bit),
-/// signed by the finalizers with these seeds in the order given, each over its key and the
-/// template, with the namespace appended unless it is nil. For certificates a node would not
-/// make: the template is taken as given.
+/// signed by the finalizers with these seeds in the order given, each over its key, the template
+/// and the namespace, under the vote context. For certificates a node would not make: the
+/// template is taken as given.
 fn certificate_over(template: [u8; 44], finalizer_seeds: &[&[u8]], vote_namespace: &VoteNamespace) -> FatPointerToTFC {
     let signatures: Vec<FatPointerSignature> = finalizer_seeds
         .iter()
@@ -4133,10 +4133,11 @@ fn certificate_over(template: [u8; 44], finalizer_seeds: &[&[u8]], vote_namespac
             let (key, pub_key) = zebrad::crosslink::test_format::test_finalizer_key(seed);
             let mut signed = pub_key.0.to_vec();
             signed.extend_from_slice(&template);
-            if *vote_namespace != VoteNamespace::NIL {
-                signed.extend_from_slice(&vote_namespace.0);
-            }
-            FatPointerSignature { pub_key, vote_signature: <[u8; 64]>::from(key.sign(&signed)) }
+            signed.extend_from_slice(&vote_namespace.0);
+            let signature = zcash_primitives::bft::scheme::SecretKey::Ed25519(key)
+                .sign(zcash_primitives::bft::VOTE_SIGNATURE_CONTEXT, &signed)
+                .expect("Ed25519 signs");
+            FatPointerSignature { pub_key, vote_signature: (&signature).into() }
         })
         .collect();
     FatPointerToTFC { vote_for_block_without_finalizer_public_key: template, signatures }
@@ -6022,7 +6023,7 @@ fn crosslink_bft_own_candidate_with_a_bad_signature_is_refused_without_a_crash()
     let (_, block, fat_ptr) = &decisions[0];
     assert!(fat_ptr.validate_signatures(&VoteNamespace::NIL));
     let mut bad = fat_ptr.clone();
-    bad.signatures[0].vote_signature[0] ^= 1;
+    bad.signatures[0].vote_signature.body_mut()[0] ^= 1;
     assert!(!bad.validate_signatures(&VoteNamespace::NIL));
     let candidate = TFCAndFatPointerToItWrap(TFCAndFatPointerToIt { block: block.clone(), fat_ptr: bad });
     tf.push_instr_bft_push_candidate(&candidate, 0);
@@ -6051,7 +6052,7 @@ fn crosslink_bft_own_candidate_with_a_bad_signature_is_refused_without_a_crash()
     let other = bft_rounds_decisions(&scene, 30, 1);
     let (_, block, fat_ptr) = &other[0];
     let mut bad = fat_ptr.clone();
-    bad.signatures[0].vote_signature[0] ^= 1;
+    bad.signatures[0].vote_signature.body_mut()[0] ^= 1;
     let candidate = TFCAndFatPointerToItWrap(TFCAndFatPointerToIt { block: block.clone(), fat_ptr: bad });
     tf.push_instr_bft_push_candidate(&candidate, 0);
     tf.push_instr_expect_pos_chain_length(2, 0);
@@ -6972,10 +6973,10 @@ fn fat_pointer_certificates_across_featurenet_upgrade_2(upgrade: Option<u32>) {
     let mut other_round = honest.clone();
     other_round.vote_for_block_without_finalizer_public_key[40] = 1;
     let mut bad_signature = honest.clone();
-    bad_signature.signatures[4].vote_signature[0] ^= 1;
+    bad_signature.signatures[4].vote_signature.body_mut()[0] ^= 1;
     let mut forged = honest.clone();
     for signature in &mut forged.signatures {
-        signature.vote_signature[0] ^= 1;
+        signature.vote_signature.body_mut()[0] ^= 1;
     }
 
     let malformed: [(&str, FatPointerToTFC); 10] = [
@@ -7166,7 +7167,7 @@ fn crosslink_load_pos_refuses_a_certificate_with_a_bad_signature() {
     let seeds: Vec<String> = scene.finalizers.iter().map(|&k| synthetic_finalizer_seed(k.into())).collect();
     let seeds: Vec<&[u8]> = seeds.iter().map(|seed| seed.as_bytes()).collect();
     let mut fat_ptr = signed_fat_pointer(&block, 1, 0, &seeds, &VoteNamespace::NIL);
-    fat_ptr.signatures[0].vote_signature[0] ^= 1;
+    fat_ptr.signatures[0].vote_signature.body_mut()[0] ^= 1;
 
     let data = TFCAndFatPointerToItWrap(TFCAndFatPointerToIt { block, fat_ptr });
     tf.push_instr_load_pos(&data, SHOULD_FAIL);

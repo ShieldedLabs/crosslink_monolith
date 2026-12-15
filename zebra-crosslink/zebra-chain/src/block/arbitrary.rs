@@ -834,7 +834,7 @@ pub fn any_fat_pointer() -> BoxedStrategy<FatPointerToTFC> {
                         vote_signature[32..].copy_from_slice(&high);
                         FatPointerSignature {
                             pub_key: PubKeyID(pub_key),
-                            vote_signature,
+                            vote_signature: zcash_primitives::bft::scheme::TaggedSignature::ed25519(vote_signature),
                         }
                     })
                     .collect(),

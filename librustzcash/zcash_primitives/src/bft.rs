@@ -1450,7 +1450,7 @@ impl FatPointerToTFC {
 
         let len = reader.read_u16::<LittleEndian>()?;
         // Checked before allocating: len comes off the wire, and unchecked it would reserve up to
-        // 65535 * 96 bytes (~6 MiB). The network's own, smaller cap is a consensus rule checked
+        // 65535 signatures' capacity, each up to 7.8 KB with Bonsai. The network's own, smaller cap is a consensus rule checked
         // where the network is known; see FAT_POINTER_SIGNATURES_MAX.
         if usize::from(len) > FAT_POINTER_SIGNATURES_MAX {
             return Err(std::io::Error::new(
@@ -1753,7 +1753,7 @@ mod tests {
         let pointer = signed_fat_pointer(true);
         let shown = format!("{}", pointer);
         for s in &pointer.signatures {
-            assert!(shown.contains(&format!("{{pk:{} sig:{}}}", s.pub_key, TMSig(s.vote_signature))));
+            assert!(shown.contains(&format!("{{pk:{} sig:{:?}}}", s.pub_key, s.vote_signature)));
         }
         assert_eq!(format!("{}", TMSig([0xab; 64])), "ab".repeat(64));
         let mut sig = [0u8; 64];
@@ -1865,7 +1865,10 @@ mod tests {
                 let key = SigningKey::from([i; 32]);
                 let pub_key = PubKeyID(<[u8; 32]>::from(VerificationKeyBytes::from(&key)));
                 let vote = Vote { validator_address: pub_key, ..template.clone() };
-                FatPointerSignature { pub_key, vote_signature: key.sign(&vote.to_bytes()).to_bytes() }
+                let signature = scheme::SecretKey::Ed25519(key)
+                    .sign(VOTE_SIGNATURE_CONTEXT, &VoteNamespace::NIL.signed_vote_bytes(&vote.to_bytes()))
+                    .unwrap();
+                FatPointerSignature { pub_key, vote_signature: (&signature).into() }
             })
             .collect();
         let mut fat_pointer = FatPointerToTFC::from_parts(template.value, template.height, template.round as u32, &signatures);
