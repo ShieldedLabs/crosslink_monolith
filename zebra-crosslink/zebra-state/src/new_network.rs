@@ -14,7 +14,7 @@ use std::collections::{HashMap, HashSet};
 
 use peer_networking::{
     initial_peer, InitialPeer, PeerAction, PeerManager, PeerProtocol, CRYPTO_MAGIC,
-    CAPABILITY_BFT_VALID_ROUND, CAPABILITY_FLYCLIENT,
+    CAPABILITY_FLYCLIENT,
     PACKET_TYPE_HELLO, PACKET_TYPE_PEER_ADDRESS_LIST, PACKET_TYPE_TRY_HOLE_PUNCH,
     PACKET_TYPE_WANT_HOLE_PUNCH, PROTOCOL_VERSION,
 };
@@ -2669,11 +2669,7 @@ pub fn sync(
             if decisions.is_empty() {
                 continue;
             }
-            let with_round = peer.protocol.capabilities() & CAPABILITY_BFT_VALID_ROUND != 0;
-            let packet = bft_sync::bft_decisions_with_rounds(decisions.iter().enumerate().map(|(i, d)| {
-                let valid_round = if with_round { d.valid_round.unwrap_or(-1) } else { -1 };
-                (from + i as u64, &d.block, &d.fat_pointer, d.proposal_sigs.as_slice(), valid_round)
-            }));
+            let packet = bft_sync::bft_decisions_packet(decisions.iter().enumerate().map(|(i, d)| (from + i as u64, &d.block, &d.fat_pointer)));
             *reserved_send_bytes.entry(connection_key).or_insert(0) += packet.len() as u64;
             bulk_packets_to_send.push((connection_key, packet));
             peer.queued_block_responses.bft_decisions_from = Some(from);

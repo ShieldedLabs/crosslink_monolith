@@ -127,7 +127,7 @@ fn host(config: &RuntimeConfig) -> HostCallbacks {
     HostCallbacks {
         propose: ClosureToProposeNewBlock(Arc::new(|| Box::pin(pending()))),
         validate: ClosureToValidateProposedBlock(Arc::new(|_| Box::pin(pending()))),
-        push_decided: ClosureToPushDecidedBlock(Arc::new(|_, _, _, _| Box::pin(pending()))),
+        push_decided: ClosureToPushDecidedBlock(Arc::new(|_, _| Box::pin(pending()))),
         read_tip: ClosureToReadDecidedTip(Arc::new(move |_| Some(tip.clone()))),
         update_peers: ClosureToUpdatePeers(Arc::new(|_| Box::pin(async {}))),
         votes_for: Default::default(),

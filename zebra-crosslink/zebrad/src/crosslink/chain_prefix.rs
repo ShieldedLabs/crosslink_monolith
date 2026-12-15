@@ -4,10 +4,9 @@
 //! The finalized database commits blocks and cannot take them back. A prefix file is the way
 //! back: export the chain up to the height to return to, start a node on an empty state, and
 //! import the file. The file is ordinary test format -- `SET_PARAMS`, then `LOAD_POW` for every
-//! PoW block from genesis and `LOAD_POS` for each decided TFC, with its proposal signatures,
-//! placed directly after the PoW block it was decided on -- so it is readable without a node, can
-//! be converted to another
-//! node's storage, and can have scenario instructions appended to replay something that
+//! PoW block from genesis and `LOAD_POS` for each decided TFC with its certificate, placed
+//! directly after the PoW block it was decided on -- so it is readable without a node, can be
+//! converted to another node's storage, and can have scenario instructions appended to replay something that
 //! happened on the network from the state the network was in.
 //!
 //! Importing replays the file through the production admission paths: PoW blocks through the
@@ -44,17 +43,14 @@ pub fn prefix_tf(params: &ZcashCrosslinkParameters, prefix: &ChainPrefix, cutoff
     tf
 }
 
-/// The one place a decided TFC enters a prefix file: with the proposer's chunk signatures
-/// and the valid round they cover, which a node loading it checks against the round's proposer,
-/// as it would a tenderlink decision.
+/// The one place a decided TFC enters a prefix file: its block and its certificate, which a node
+/// loading it admits on the certificate's quorum.
 fn push_decision(tf: &mut TF, decision: BftDecision) {
-    tf.push_instr_load_pos_signed(
+    tf.push_instr_load_pos(
         &TFCAndFatPointerToItWrap(TFCAndFatPointerToIt {
             block: decision.block,
             fat_ptr: decision.fat_pointer,
         }),
-        &decision.proposal_sigs,
-        decision.valid_round,
         0,
     );
 }
@@ -342,15 +338,8 @@ mod tests {
         let (bytes, tf) = TF::read_from_file(&path).expect("the stored scene reads");
         let (mut blocks, mut decisions) = (Vec::new(), Vec::new());
         for instr in &tf.instrs {
-            if let Some((block, fat_pointer, proposal_sigs, valid_round)) =
-                read_load_pos(&bytes, instr)
-            {
-                decisions.push(BftDecision {
-                    block,
-                    fat_pointer,
-                    proposal_sigs,
-                    valid_round,
-                });
+            if let Some((block, fat_pointer)) = read_load_pos(&bytes, instr) {
+                decisions.push(BftDecision { block, fat_pointer });
             } else if let Some(TestInstr::LoadPoW(block)) = tf_read_instr(&bytes, instr) {
                 blocks.push(Arc::new(block));
             }
@@ -486,29 +475,15 @@ mod tests {
 
     #[test]
     fn a_prefix_file_reads_back_as_the_same_chain() {
-        let mut prefix = scene_prefix(BFT_SCENES[0]);
-        // The scenes' rosters have no proposer, so they carry no proposal signatures; give one
-        // decision a full set, re-proposed in round 2, so the round trip covers them.
-        let decision = &mut prefix.decisions[1];
-        let chunks_n =
-            tenderlink::proposal_chunks_n(decision.block.zcash_serialize_to_vec().unwrap().len());
-        decision.proposal_sigs = vec![zcash_primitives::bft::TMSig([7; 64]); chunks_n];
-        decision.valid_round = 2;
+        let prefix = scene_prefix(BFT_SCENES[0]);
 
         let bytes = prefix_tf(&HARNESS_PARAMETERS, &prefix, BftCutoff::Cited).write_to_bytes();
         let tf = TF::read_from_bytes(&bytes).expect("a written prefix reads");
 
         let mut read = Vec::new();
         for instr in &tf.instrs[1..] {
-            if let Some((block, fat_pointer, proposal_sigs, valid_round)) =
-                read_load_pos(&bytes, instr)
-            {
-                read.push(ChainPrefixItem::Bft(BftDecision {
-                    block,
-                    fat_pointer,
-                    proposal_sigs,
-                    valid_round,
-                }));
+            if let Some((block, fat_pointer)) = read_load_pos(&bytes, instr) {
+                read.push(ChainPrefixItem::Bft(BftDecision { block, fat_pointer }));
                 continue;
             }
             match tf_read_instr(&bytes, instr) {

@@ -6,7 +6,6 @@ use std::collections::HashSet;
 
 use zcash_primitives::bft::{
     TFC, BftHeight, BftHeight64, TFCHash, BlockHeight64, FatPointerSignature, FatPointerToTFC, PubKeyID, SlashForkConfig,
-    TMSig,
 };
 use zcash_primitives::block::{BlockHash, BlockHeaderData as BcBlockHeader};
 use zcash_primitives::transaction::RosterMember;
@@ -144,10 +143,9 @@ fn kat_namespace_below_certificate_height() {
     );
 }
 
-/// The two namespaces valid-round recovery (`chain_prefix.rs`, `[false, true].map(..)`) tries are
-/// (a) and (b): a restored decision's proposal signatures verify only under one of them.
+/// The two namespaces a height has, (a) without and (b) with the strict quorum.
 #[test]
-fn kat_namespace_pair_for_valid_round_recovery() {
+fn kat_namespace_pair() {
     let slashforks = [kat_slashfork()];
     let namespaces = [false, true].map(|strict| namespace_for_bft_height(&slashforks, BftHeight64(5), strict));
     assert_eq!(
@@ -222,19 +220,18 @@ fn kat_bft_decisions_packet_empty() {
     assert_eq!(read_bft_decisions(&packet[1..]), Some(Vec::new()));
 }
 
-/// BFT_DECISIONS with one decision: height u64 LE, block and fat pointer each u32 LE
-/// length-prefixed, then the proposal signatures with a u16 LE count. This is also the order
-/// the block's own bytes hash in, so the block and pointer serializations are pinned with it.
+/// BFT_DECISIONS with one decision: height u64 LE, then block and fat pointer each u32 LE
+/// length-prefixed. This is also the order the block's own bytes hash in, so the block and
+/// pointer serializations are pinned with it.
 #[test]
 fn kat_bft_decisions_packet_one() {
     let block = kat_block();
     let fat_pointer = FatPointerToTFC::from_parts(block.blake3_hash(), BftHeight64(10), 0, &[]);
-    let sigs = [TMSig([0x33; 64])];
-    let packet = bft_decisions_packet([(10, &block, &fat_pointer, &sigs[..])]);
-    assert_eq!(hex::encode(&packet), "4201000a00000000000000f9010000020000000a0000005a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a0900000000000000020000800200ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c7e4c80648642b87cd2faf835db28626eaff5047b574d416e1fb22bd19b9297bb7a8ee764fa4fba0963dcf162ffa3904204919d1189f89d319cbc4c1d34bd160b1398f62c6d1a457c51ba6a4b5f3dbd2f69fca93216218dc8997e416bd17d93cac1b5eb59f37051761888666f417028fa560553dee2c63a36a18eaab28d7e6d132659483bf5b4976108dadfdacaa92ad1cbb772d0d684b70db192171884e6bd0400000000010000000400000001010101010101010101010101010101010101010101010101010101010101010202020202020202020202020202020202020202020202020202020202020202030303030303030303030303030303030303030303030303030303030303030300105e5fffff071f040404040404040404040404040404040404040404040404040404040404040403050505000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000100510000000000000500000000000000010000000303030303030303030303030303030303030303030303030303030303030303d2040000000000002e000000292e0b2c18577fb55707adc89ae2d5f7aa0cdaf1c6f99361a0a7d7b05540e31e0a00000000000000000000800000010033333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333");
-    assert_eq!(hex::encode(block.blake3_hash().0), "292e0b2c18577fb55707adc89ae2d5f7aa0cdaf1c6f99361a0a7d7b05540e31e");
+    let packet = bft_decisions_packet([(10, &block, &fat_pointer)]);
+    assert_eq!(hex::encode(&packet), "4201000a00000000000000cb010000020000000a0000005a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a0900000000000000020000800200ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c7e4c80648642b87cd2faf835db28626eaff5047b574d416e1fb22bd19b9297bb7a8ee764fa4fba0963dcf162ffa3904204919d1189f89d319cbc4c1d34bd160b1398f62c6d1a457c51ba6a4b5f3dbd2f69fca93216218dc8997e416bd17d93cac1b5eb59f37051761888666f417028fa560553dee2c63a36a18eaab28d7e6d132659483bf5b4976108dadfdacaa92ad1cbb772d0d684b70db192171884e6bd0400000000010000000400000001010101010101010101010101010101010101010101010101010101010101010202020202020202020202020202020202020202020202020202020202020202030303030303030303030303030303030303030303030303030303030303030300105e5fffff071f0404040404040404040404040404040404040404040404040404040404040404030505050100510000000000000500000000000000010000000303030303030303030303030303030303030303030303030303030303030303d2040000000000002e00000021b08013db6d5a70180f78d64267061d2dd52a9078f468d39b5a44a3a46c1dd20a00000000000000000000800000");
+    assert_eq!(hex::encode(block.blake3_hash().0), "21b08013db6d5a70180f78d64267061d2dd52a9078f468d39b5a44a3a46c1dd2");
     assert_eq!(
         read_bft_decisions(&packet[1..]),
-        Some(vec![WireDecision { height: 10, block, fat_pointer, proposal_sigs: sigs.to_vec(), valid_round: -1 }])
+        Some(vec![WireDecision { height: 10, block, fat_pointer }])
     );
 }

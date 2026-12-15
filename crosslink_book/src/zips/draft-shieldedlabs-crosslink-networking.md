@@ -432,18 +432,13 @@ one more than the one before, and none follows $2^{64} - 1$. Each decision is
 | TFC | variable | bytes | The TFC in its canonical encoding (see the encoding of a trailing finality certificate [^crosslink-finality-encoding-of-a-trailing-finality-certificate]). |
 | Fat pointer length | 4 | unsigned integer | The length of the fat pointer. |
 | Fat pointer | variable | bytes | The fat pointer to the TFC (see the fat pointer [^crosslink-finality-fat-pointer]). |
-| Trailer | 2 | unsigned integer | A sender MUST set it to 0. A receiver reads bits 0 to 14 as a count $s ⦂ \mathbb{N}$ and bit 15 as a flag, as below. |
-| Valid round | 8 | unsigned integer | Present only if bit 15 of the trailer is set. Read and ignored. |
-| Signatures | $64s$ | byte strings | $s$ signatures of 64 bytes each. Read and ignored. |
 
-The certificate of a decision is its fat pointer. A sender sends a trailer of 0, with no valid round
-and no signatures. A receiver MUST accept a trailer of 0, and MAY accept a larger one, in which case
-it ignores the valid round and the signatures. It MUST refuse a message in which any of these runs
-past the end of the message.
+The certificate of a decision is its fat pointer.
 
 A decision MUST have a TFC with at least one header, since the snapshot of a TFC is the parent of
-its first header. A receiver MUST refuse a message with bytes after its last decision, a TFC that is
-not in canonical encoding, and a TFC longer than $\mathsf{MAX\_PROPOSAL\_SIZE}$.
+its first header. A receiver MUST refuse a message with bytes after its last decision, a length that
+runs past the end of the message, a TFC that is not in canonical encoding, and a TFC longer than
+$\mathsf{MAX\_PROPOSAL\_SIZE}$.
 
 TODO: The encoding of the fat pointer under the post-quantum voting keys, whose signatures differ in size.
 
@@ -740,8 +735,6 @@ TODO: Are NewNet and STP in use before Crosslink's network upgrade, and for how 
 # Reference implementation
 
 TODO: Link the reference implementation.
-
-TODO: Zebra Crosslink sends valid rounds and proposer signatures in a BFT decision for some stored heights, and sets capability bit 1 of the hello; the specification has neither.
 
 TODO: Post-quantum voting keys are not implemented: the messages of the BFT family carry Ed25519 keys and signatures alone.
 

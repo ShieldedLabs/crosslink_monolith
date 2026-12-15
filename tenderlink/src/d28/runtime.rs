@@ -758,7 +758,7 @@ impl HostWork {
             )
             .map_err(core_error)?;
             let value = BlockValue(proposal.body.to_vec());
-            self.decision = Some((host.push_decided.0)(value, pointer, Vec::new(), -1));
+            self.decision = Some((host.push_decided.0)(value, pointer));
             self.decision_height = Some(d.height);
         }
         Ok(())
@@ -2522,7 +2522,7 @@ mod tests {
                     (TMStatus::Pass, TMStatusReason::None)
                 })
             })),
-            push_decided: ClosureToPushDecidedBlock(Arc::new(|_, _, _, _| {
+            push_decided: ClosureToPushDecidedBlock(Arc::new(|_, _| {
                 panic!("stale validation must not decide")
             })),
             read_tip: ClosureToReadDecidedTip(Arc::new(move |_| {
@@ -3408,7 +3408,7 @@ mod tests {
                     if call == 0 { (TMStatus::Fail, TMStatusReason::ValidatorUnreachable) } else { (TMStatus::Pass, TMStatusReason::None) }
                 })
             })),
-            push_decided: ClosureToPushDecidedBlock(Arc::new(|_, _, _, _| Box::pin(std::future::pending()))),
+            push_decided: ClosureToPushDecidedBlock(Arc::new(|_, _| Box::pin(std::future::pending()))),
             read_tip: ClosureToReadDecidedTip(Arc::new(|_| None)),
             update_peers: ClosureToUpdatePeers(Arc::new(|_| Box::pin(async {}))),
             votes_for: VotesFor::default(),
@@ -3476,7 +3476,7 @@ mod tests {
                 gate.lock().unwrap().recv().unwrap();
                 Box::pin(async { (TMStatus::Pass, TMStatusReason::None) })
             })),
-            push_decided: ClosureToPushDecidedBlock(Arc::new(|_, _, _, _| Box::pin(std::future::pending()))),
+            push_decided: ClosureToPushDecidedBlock(Arc::new(|_, _| Box::pin(std::future::pending()))),
             read_tip: ClosureToReadDecidedTip(Arc::new(|_| None)),
             update_peers: ClosureToUpdatePeers(Arc::new(|_| Box::pin(async {}))),
             votes_for: VotesFor::default(),

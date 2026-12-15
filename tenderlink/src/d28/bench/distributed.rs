@@ -652,7 +652,7 @@ fn host(state: Arc<Mutex<LocalState>>) -> HostCallbacks {
                 )
             })
         })),
-        push_decided: ClosureToPushDecidedBlock(Arc::new(move |body, pointer, chunks, _| {
+        push_decided: ClosureToPushDecidedBlock(Arc::new(move |body, pointer| {
             // True callback entry, before locking, full-body parsing or certificate verification.
             let entered = Instant::now();
             let (tx, rx) = oneshot::channel();
@@ -661,7 +661,6 @@ fn host(state: Arc<Mutex<LocalState>>) -> HostCallbacks {
             let id = ValueId(HashKeys::default().value_id.hash(&body.0));
             let payload = checked_body_payload(&body, height, c.id, &c.config, &c.members);
             if c.pending.is_some()
-                || !chunks.is_empty()
                 || payload.is_none()
                 || !verify_pointer(&pointer, &c.members, height, id, &c.config.namespace())
             {

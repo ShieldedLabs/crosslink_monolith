@@ -10,9 +10,9 @@ The file is ordinary `.zeccltf` test format (`zebra-crosslink/zebrad/src/crossli
 
 - `SET_PARAMS` with the network's Crosslink parameters;
 - `LOAD_POW` for every PoW block from genesis to the height, in the Zcash wire encoding;
-- `LOAD_POS` for each decided BFT block: the block, the fat pointer that decided it, and the
-  proposer's chunk signatures with the valid round they cover. These are what a node needs to
-  re-serve the decided proposal to a lagging finalizer, and what it checks when it loads one.
+- `LOAD_POS` for each decided BFT block: the block and the fat pointer (certificate) that
+  decided it. Older files follow these with the proposer's chunk signatures, which a reader
+  skips.
 
 Because the file is plain test format, it can be:
 
@@ -64,29 +64,8 @@ That rule puts BFT genesis on a chain-bootstrapped network ahead of the activati
 which a live node derives it. A node importing the file therefore stores the file's genesis
 before it would derive the same block itself, and the two cannot race.
 
-Database format 32 stores each decision's proposal signatures with the valid round they were
-made in, which is part of what they sign, and peers that advertise it send that round with each
-decision they serve; the exporter writes a stored round as it is. A re-proposal stored by
-format 31 has its round read back from its signatures and written into its row the first time
-the node starts on format 32. A row still without one keeps the signatures but not the round,
-and the exporter reads it back from the signatures. It tries the
-certificate's signers as the proposer, under the vote namespaces the height can have (with or
-without FeaturenetUpgrade2's strict quorum, and with or without the slashfork schedule, which BFT
-did not apply before #420), for each round below the decided round, and keeps the valid round
-that verifies. At round 0 there is nothing to try. A proposer who re-proposed a locked value
-need not have signed the certificate, so when no signer verifies, the exporter tries every key
-staked at the parent decision's snapshot, which holds the height's roster and so its proposer.
-If nothing verifies even then, it is written with its certificate only, and the export logs a
-warning. A decision the node holds without signatures is written with its certificate only too,
-without a warning. The export ends by counting the TFCs decided after round 0 that carry their
-proposal signatures and those that carry only their certificate, both kinds included.
-
-A node importing the file admits a TFC that carries only its certificate on that certificate: a
-quorum of the height's active roster, with the roster's stake checked, and a proposer for its
-round that is a member of that active roster holding stake. That is stricter than a TFC fetched
-from a peer, which is admitted on its certificate without the proposer check. Its proposal is
-not checked, since nothing signed it, and the rebuilt node cannot re-serve that proposal to
-peers still deciding its height.
+A node importing the file admits each TFC above the genesis on its certificate: a quorum of
+the height's active roster, every signature verifying, with the roster's stake checked.
 
 ## Importing
 

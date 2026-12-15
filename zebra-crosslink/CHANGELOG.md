@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 
 ### Breaking Changes
 
+- A decided TFC is stored, synced and exported as its block and its certificate (fat pointer)
+  only. The database no longer writes the `bft_proposal_sigs_by_height` column family (an existing
+  one is left in place, unused). `BFT_DECISIONS` items are the height, the block and the fat
+  pointer, without the proposal-signature count, the valid round or the signatures, and the
+  `CAPABILITY_BFT_VALID_ROUND` hello capability is gone. Chain prefix files no longer carry
+  proposal signatures; older files still load, their signatures ignored. An imported prefix TFC
+  above the genesis is admitted on its certificate's quorum. Merge only for a new chain.
 - lightwallet_server serves gRPC over TLS by default, with a self-signed certificate for
   `crosslink-node` that wallets pin from STP discovery. Use `crosslink.lightwallet_server_tls_cert_file`,
   `..._tls_key_file` and `..._tls_server_name` for your own certificate, or

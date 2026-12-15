@@ -182,12 +182,12 @@ impl std::fmt::Debug for ClosureToCheckVote {
 // later one when the host had decided past it. The engine then moves to the height after the tip,
 // with the roster, 32-byte vote-namespacing domain separator (the cumulative hash of slashforks in
 // effect; `[0; 32]` when there are none) and quorum rule (see `decision_threshold`) it carries.
-pub struct ClosureToPushDecidedBlock(pub Arc<dyn Fn(BlockValue, FatPointerToTFC, Vec<TMSig>, i64)-> core::pin::Pin<Box<dyn Future<Output = HostTip> + Send>> + Send + Sync + 'static>);
+pub struct ClosureToPushDecidedBlock(pub Arc<dyn Fn(BlockValue, FatPointerToTFC)-> core::pin::Pin<Box<dyn Future<Output = HostTip> + Send>> + Send + Sync + 'static>);
 impl ClosureToPushDecidedBlock {
     /// A host that stores every decision it is handed and answers with its height as the tip,
     /// the next height voting with `next_roster`: for engines run without a node.
     pub fn echo(next_roster: Vec<SortedRosterMember>, next_vote_namespace: VoteNamespace, next_strict_quorum: bool) -> Self {
-        Self(Arc::new(move |_, fat_pointer, _, _| {
+        Self(Arc::new(move |_, fat_pointer| {
             let tip = HostTip {
                 height: fat_pointer.get_vote_template().height,
                 certificate: fat_pointer,
@@ -2045,7 +2045,7 @@ impl TMState {
             {
                 tracing::info!(name: "bft.decided", height = self.rounds_data[i].height.0, round = self.rounds_data[i].round, proposal = %self.rounds_data[i].proposal_id, precommit_stake = counts.yes_precommits);
                 let decided = &self.rounds_data[i];
-                let tip = self.push_block_closure.0(decided.proposal.clone(), round_data_to_fat_pointer(decided, roster), decided.proposal_sigs.clone(), decided.proposal_valid_round).await;
+                let tip = self.push_block_closure.0(decided.proposal.clone(), round_data_to_fat_pointer(decided, roster)).await;
                 tracing::debug!(name: "bft.roster", height = tip.height.0, members = tip.next_roster.len());
                 let decided = self.rounds_data[i].clone();
                 self.enter_height_after(roster, &tip, Some(decided));
@@ -2340,7 +2340,7 @@ async fn instance(
             })
         })),
         ClosureToCheckVote(Arc::new(|_| Box::pin(async { true }))),
-        ClosureToPushDecidedBlock(Arc::new(move |block, fat_pointer, _tender_proposal_sigs, _| {
+        ClosureToPushDecidedBlock(Arc::new(move |block, fat_pointer| {
             let decisions = Arc::clone(&decisions);
             let roster2 = roster2.clone();
             let decided = Arc::clone(&decided);
@@ -2711,7 +2711,7 @@ pub fn vote_packet(signing_key: &SigningKey, roster_i: u16, is_precommit: bool, 
     buf[..o].to_vec()
 }
 
-/// How many chunks a proposal of `value_len` bytes is sent in, so how many signatures it has.
+/// How many chunks a proposal of `value_len` bytes is sent in.
 pub fn proposal_chunks_n(value_len: usize) -> usize {
     value_len.div_ceil(PROPOSAL_CHUNK_DATA_SIZE)
 }
@@ -2729,25 +2729,13 @@ fn proposal_chunk_signed_bytes(value: &BlockValue, value_id: ValueId, height: Bf
     bytes
 }
 
-/// The proposer's signature on each chunk of `value`, in chunk order: what a decided height
-/// stores as its proposal signatures.
-pub fn proposal_chunk_sigs(signing_key: &SigningKey, value: &[u8], value_id: ValueId, height: BftHeight64, round: u32, valid_round: i64, vote_namespace: &VoteNamespace) -> Vec<TMSig> {
+/// The proposer's signature on each chunk of `value`, in chunk order.
+fn proposal_chunk_sigs(signing_key: &SigningKey, value: &[u8], value_id: ValueId, height: BftHeight64, round: u32, valid_round: i64, vote_namespace: &VoteNamespace) -> Vec<TMSig> {
     let value = BlockValue(value.to_vec());
     (0..value.chunks_n()).map(|chunk_i| {
         let signed = proposal_chunk_signed_bytes(&value, value_id, height, round, valid_round, chunk_i);
         TMSig(sign_with_namespace(signing_key, &signed, vote_namespace))
     }).collect()
-}
-
-/// The first chunk of `value` whose signature in `sigs` was not made by `proposer`, or `None`
-/// when all were. `sigs` must hold one per chunk.
-pub fn first_bad_proposal_chunk_sig(proposer: PubKeyID, value: &[u8], value_id: ValueId, height: BftHeight64, round: u32, valid_round: i64, vote_namespace: &VoteNamespace, sigs: &[TMSig]) -> Option<usize> {
-    let value = BlockValue(value.to_vec());
-    debug_assert_eq!(sigs.len(), value.chunks_n());
-    (0..value.chunks_n()).find(|&chunk_i| {
-        let signed = proposal_chunk_signed_bytes(&value, value_id, height, round, valid_round, chunk_i);
-        sigs.get(chunk_i).is_none_or(|sig| sig.verify_with_namespace(proposer, &signed, vote_namespace).is_err())
-    })
 }
 
 /// The proposal chunk packets for `value`, signed by the proposer holding `signing_key`, each
@@ -6485,7 +6473,7 @@ mod tests {
             next_vote_namespace: accepted.vote_namespace, next_strict_quorum: false,
         };
         let namespace = accepted.vote_namespace;
-        node.push_block_closure = ClosureToPushDecidedBlock(Arc::new(move |_, candidate, _, _| {
+        node.push_block_closure = ClosureToPushDecidedBlock(Arc::new(move |_, candidate| {
             assert!(!candidate.validate_signatures(&namespace), "the host refuses the candidate");
             assert_eq!(candidate.get_vote_template().height, tip.height);
             assert_eq!(candidate.points_at_block_hash(), tip.certificate.points_at_block_hash());
@@ -6751,11 +6739,6 @@ mod tests {
                     citing valid round {valid_round}, precommits from {voters:?}, strict quorum {strict_quorum}", value.0.len());
 
                 let mut decider = engine_with_key(&keys[me], &roster, height, namespace, strict_quorum);
-                let host = decider.push_block_closure;
-                decider.push_block_closure = ClosureToPushDecidedBlock(Arc::new(move |block, certificate, sigs, stored_round| {
-                    assert_eq!(stored_round, valid_round);
-                    host.0(block, certificate, sigs, stored_round)
-                }));
                 decider.insert_round(0, 0, &roster);
                 let id = value.id_from_value(&decider.hash_keys);
                 for chunk_i in 0..value.chunks_n() {
@@ -7621,7 +7604,7 @@ mod tests {
         let mut node = sim_live_engine(keys, roster, i, sizes, strict_quorum);
         let decided_roster = roster.to_vec();
         let decisions = Arc::clone(store);
-        node.push_block_closure = ClosureToPushDecidedBlock(Arc::new(move |block, fat_pointer, _, _| {
+        node.push_block_closure = ClosureToPushDecidedBlock(Arc::new(move |block, fat_pointer| {
             let height = u64::from_le_bytes(fat_pointer.vote_for_block_without_finalizer_public_key[32..40].try_into().unwrap());
             decisions.lock().unwrap().decided.push((height, block.id_from_value(&HashKeys::default())));
             let roster = decided_roster.clone();

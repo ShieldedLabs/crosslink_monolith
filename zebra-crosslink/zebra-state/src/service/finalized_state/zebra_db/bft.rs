@@ -1,12 +1,12 @@
 //! Decided BFT chain database access and write methods.
 
-use zcash_primitives::bft::{TFC, BftHeight64, TFCHash, FatPointerToTFC, TMSig};
+use zcash_primitives::bft::{TFC, BftHeight64, TFCHash, FatPointerToTFC};
 
 use zebra_chain::block::{self, Height};
 
 use crate::service::finalized_state::{
     disk_db::DiskWriteBatch,
-    disk_format::bft::{BftConflictKey, BftHeight, ProposalSignatures, StoredTFC, StoredFatPointer, TenderlinkWalRecord},
+    disk_format::bft::{BftConflictKey, BftHeight, StoredTFC, StoredFatPointer, TenderlinkWalRecord},
     disk_format::fin::{FinKey, FinMarker},
     zebra_db::ZebraDb,
     TypedColumnFamily,
@@ -17,9 +17,6 @@ pub const BFT_BLOCK_BY_HEIGHT: &str = "bft_block_by_height";
 
 /// The name of the BFT fat pointer by BFT height column family.
 pub const BFT_FAT_POINTER_BY_HEIGHT: &str = "bft_fat_pointer_by_height";
-
-/// The name of the BFT proposal signatures by BFT height column family.
-pub const BFT_PROPOSAL_SIGS_BY_HEIGHT: &str = "bft_proposal_sigs_by_height";
 
 /// The name of the column family recording that this database dropped BFT.
 pub const CROSSLINK_BFT_DROPPED: &str = "crosslink_bft_dropped";
@@ -42,19 +39,14 @@ pub type TFCByHeightCf<'cf> = TypedColumnFamily<'cf, BftHeight, StoredTFC>;
 /// The type for reading BFT fat pointers from the database.
 pub type BftFatPointerByHeightCf<'cf> = TypedColumnFamily<'cf, BftHeight, StoredFatPointer>;
 
-/// The type for reading BFT proposal signatures from the database.
-pub type BftProposalSigsByHeightCf<'cf> = TypedColumnFamily<'cf, BftHeight, ProposalSignatures>;
-
 /// The type for reading the dropped-BFT record. It is one block, as for `fin`, so it reuses that
 /// row's key and value types.
 pub type CrosslinkBftDroppedCf<'cf> = TypedColumnFamily<'cf, FinKey, FinMarker>;
 
-/// One decided BFT height as the database holds it.
+/// One decided BFT height as the database holds it: its block and its certificate.
 pub struct StoredDecision {
     pub block: TFC,
     pub fat_pointer: FatPointerToTFC,
-    pub proposal_sigs: Vec<TMSig>,
-    pub valid_round: Option<i64>,
 }
 
 impl ZebraDb {
@@ -65,11 +57,6 @@ impl ZebraDb {
 
     fn bft_fat_pointer_by_height_cf(&self) -> BftFatPointerByHeightCf<'_> {
         BftFatPointerByHeightCf::new(&self.db, BFT_FAT_POINTER_BY_HEIGHT)
-            .expect("column family was created when database was created")
-    }
-
-    fn bft_proposal_sigs_by_height_cf(&self) -> BftProposalSigsByHeightCf<'_> {
-        BftProposalSigsByHeightCf::new(&self.db, BFT_PROPOSAL_SIGS_BY_HEIGHT)
             .expect("column family was created when database was created")
     }
 
@@ -149,7 +136,6 @@ impl ZebraDb {
     pub fn bft_chain(&self) -> Vec<StoredDecision> {
         let blocks = self.tfc_by_height_cf().zs_items_in_range_ordered(..);
         let fat_pointers = self.bft_fat_pointer_by_height_cf().zs_items_in_range_ordered(..);
-        let sigs = self.bft_proposal_sigs_by_height_cf().zs_items_in_range_ordered(..);
 
         let mut chain = Vec::with_capacity(blocks.len());
         for (i, (height, block)) in blocks.into_iter().enumerate() {
@@ -157,13 +143,7 @@ impl ZebraDb {
                 break;
             }
             let Some(fat_pointer) = fat_pointers.get(&height) else { break; };
-            let ProposalSignatures(proposal_sigs, valid_round) = sigs.get(&height).cloned().unwrap_or_default();
-            chain.push(StoredDecision {
-                block: block.0,
-                fat_pointer: fat_pointer.0.clone(),
-                proposal_sigs,
-                valid_round,
-            });
+            chain.push(StoredDecision { block: block.0, fat_pointer: fat_pointer.0.clone() });
         }
         chain
     }
@@ -174,8 +154,7 @@ impl ZebraDb {
     pub fn bft_decision(&self, height: BftHeight) -> Option<StoredDecision> {
         let block = self.tfc_by_height_cf().zs_get(&height)?;
         let fat_pointer = self.bft_fat_pointer_by_height_cf().zs_get(&height)?;
-        let ProposalSignatures(proposal_sigs, valid_round) = self.bft_proposal_sigs_by_height_cf().zs_get(&height).unwrap_or_default();
-        Some(StoredDecision { block: block.0, fat_pointer: fat_pointer.0, proposal_sigs, valid_round })
+        Some(StoredDecision { block: block.0, fat_pointer: fat_pointer.0 })
     }
 
     /// Up to `count` decided heights from `from` on, ascending, stopping at the first gap like
@@ -195,8 +174,7 @@ impl ZebraDb {
             }
         }
 
-        let (blocks, fat_pointers, sigs) =
-            (self.tfc_by_height_cf(), self.bft_fat_pointer_by_height_cf(), self.bft_proposal_sigs_by_height_cf());
+        let (blocks, fat_pointers) = (self.tfc_by_height_cf(), self.bft_fat_pointer_by_height_cf());
         let mut decisions = Vec::new();
         let mut bytes = 0usize;
         for height in (from.0..from.0.saturating_add(count)).map(BftHeight) {
@@ -204,26 +182,18 @@ impl ZebraDb {
                 break;
             }
             let (Some(block), Some(fat_pointer)) = (blocks.zs_get(&height), fat_pointers.zs_get(&height)) else { break };
-            let ProposalSignatures(proposal_sigs, valid_round) = sigs.zs_get(&height).unwrap_or_default();
-            let mut size = ByteCount(proposal_sigs.len() * std::mem::size_of::<TMSig>());
+            let mut size = ByteCount(0);
             block.0.zcash_serialize(&mut size).expect("counting bytes cannot fail");
             fat_pointer.0.zcash_serialize(&mut size).expect("counting bytes cannot fail");
             bytes += size.0;
-            decisions.push(StoredDecision { block: block.0, fat_pointer: fat_pointer.0, proposal_sigs, valid_round });
+            decisions.push(StoredDecision { block: block.0, fat_pointer: fat_pointer.0 });
         }
         decisions
     }
 
     /// Write one decided BFT height. The roster is not stored: it is recomputed from the bonds
     /// at the block's snapshot on every load.
-    pub fn write_bft_decision(
-        &self,
-        height: BftHeight,
-        block: &TFC,
-        fat_pointer: &FatPointerToTFC,
-        proposal_sigs: &[TMSig],
-        valid_round: i64,
-    ) -> Result<(), rocksdb::Error> {
+    pub fn write_bft_decision(&self, height: BftHeight, block: &TFC, fat_pointer: &FatPointerToTFC) -> Result<(), rocksdb::Error> {
         let mut batch = DiskWriteBatch::new();
         // zs_insert writes into the batch and returns it; the batch is committed below.
         let _ = self.tfc_by_height_cf()
@@ -232,9 +202,6 @@ impl ZebraDb {
         let _ = self.bft_fat_pointer_by_height_cf()
             .with_batch_for_writing(&mut batch)
             .zs_insert(&height, &StoredFatPointer(fat_pointer.clone()));
-        let _ = self.bft_proposal_sigs_by_height_cf()
-            .with_batch_for_writing(&mut batch)
-            .zs_insert(&height, &ProposalSignatures(proposal_sigs.to_vec(), Some(valid_round)));
         self.db.write(batch)
     }
 

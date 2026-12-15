@@ -111,13 +111,6 @@ pub const TF_BFT_FOR_DELIVERED_PROPOSAL: u64 = 1 << 36;
 pub const TF_BFT_THE_NODE: u64 = u64::MAX;
 /// EXPECT_BFT_STEP's step for any step.
 pub const TF_BFT_ANY_STEP: u64 = 0xff;
-/// The proposer's signature on each chunk of `block` decided at `round`, made with `signing_key`
-/// in `valid_round` under `vote_namespace`: what LOAD_POS carries for a decided height.
-pub fn bft_proposal_sigs(signing_key: &ed25519_zebra::SigningKey, block: &TFC, round: u32, valid_round: i64, vote_namespace: &VoteNamespace) -> Vec<TMSig> {
-    let value = block.zcash_serialize_to_vec().expect("a TFC serializes");
-    let value_id = tenderlink::ValueId::from(block.blake3_hash());
-    tenderlink::proposal_chunk_sigs(signing_key, &value, value_id, BftHeight64::from(block.height), round, valid_round, vote_namespace)
-}
 /// The fixture name of the node's own finalizer key, unless a test's node config names a secret.
 pub const TEST_NODE_FINALIZER_SEED: &str = "crosslink test node finalizer";
 
@@ -248,11 +241,9 @@ impl TFInstr {
     ///   coinbase), not the ones that need its ancestors. The message says which stage refused.
     pub const LOAD_POW: TFInstrKind = 0;
     /// A decided BFT height, force-fed as tenderlink would have decided it. The data is the
-    /// block and its fat pointer, then the proposer's chunk signatures, 64 bytes each in chunk
-    /// order. `val[0]` is the proposal's valid round plus one (0 for none), which the signatures
-    /// cover. The node refuses the block unless the signatures are the round's proposer's, one
-    /// per chunk; a round with no proposer (the genesis, a roster with no stake) has none. A
-    /// count that is neither none nor one per chunk does not parse.
+    /// block and its fat pointer; `val` is 0. An older file follows them with the proposer's chunk
+    /// signatures, 64 bytes each, and keeps a valid round in `val[0]`: both are read past and
+    /// ignored. Trailing bytes that are not whole signatures do not parse.
     pub const LOAD_POS: TFInstrKind = 1;
     pub const SET_PARAMS: TFInstrKind = 2;
     pub const EXPECT_POW_CHAIN_LENGTH: TFInstrKind = 3;
@@ -382,8 +373,7 @@ impl TFInstr {
     /// (see `mempool_follow_tip`), so it reads them only when its own callers call it, and may see
     /// several blocks at once and reset, as a node's mempool does.
     pub const MEMPOOL_LAG: TFInstrKind = 38;
-    /// A decided block and its certificate, with any proposal signatures (a `LOAD_POS` payload;
-    /// `val` unused), handed to the node as its own tenderlink hands over a decision it reached:
+    /// A decided block and its certificate (a `LOAD_POS` payload; `val` unused), handed to the node as its own tenderlink hands over a decision it reached:
     /// checked and stored as tenderlink's own. Nothing answers it, so it passes once the sync
     /// thread has taken it; what became of it is for the instructions after it to check. Fails
     /// when there is no sync thread to take it.
@@ -433,7 +423,7 @@ impl TFInstr {
             }
             Some(TestInstr::BftPushCandidate { block, .. }) => str += &format!("{} at BFT height {}", block.blake3_hash(), block.height),
             Some(TestInstr::BftFailDecisionWrites { count }) => str += &format!("the next {count} decision row write(s)"),
-            Some(TestInstr::LoadPoS { block, proposal_sigs, valid_round, .. }) => {
+            Some(TestInstr::LoadPoS { block, .. }) => {
                 match (block.headers.first(), block.headers.last()) {
                     (Some(first), Some(last)) => {
                         str += &format!(
@@ -446,7 +436,6 @@ impl TFInstr {
                     }
                     _ => str += &format!("{}, no headers", block.blake3_hash()),
                 }
-                str += &format!(", {} proposal signature(s), valid round {valid_round}", proposal_sigs.len());
             }
             Some(TestInstr::SetParams(params)) => {
                 str += &format!(
@@ -712,8 +701,8 @@ pub struct ReadOptions {
     /// each other and the node's pipelines, and the expectations after them check where it settled.
     /// EXPECT_REJECTION_REASON, which reads the instruction before it, is skipped.
     pub race: bool,
-    /// The file is a chain prefix being imported (`chain_prefix`): a TFC it carries with no
-    /// proposal signatures is admitted on its certificate (`force_feed_tfc`).
+    /// The file is a chain prefix being imported (`chain_prefix`): every TFC it carries past the
+    /// genesis is admitted on its certificate (`force_feed_tfc`).
     pub importing_prefix: bool,
 }
 
@@ -833,18 +822,12 @@ impl TF {
         self.push_instr_ex(TFInstr::LOAD_POW, flags, data, [0, TF_POW_DIRECT])
     }
 
-    /// A decision with no proposal signatures, for a round with no proposer. See `push_instr_load_pos_signed`.
+    /// A decided block and its fat pointer.
     pub fn push_instr_load_pos(&mut self, data: &TFCAndFatPointerToItWrap, flags: u32) {
-        self.push_instr_load_pos_signed(data, &[], -1, flags)
+        self.push_instr_serialize_ex(TFInstr::LOAD_POS, flags, data, [0, 0])
     }
     pub fn push_instr_load_pos_bytes(&mut self, data: &[u8], flags: u32) {
         self.push_instr_ex(TFInstr::LOAD_POS, flags, data, [0; 2])
-    }
-
-    /// `proposal_sigs` one per chunk (see [`bft_proposal_sigs`]), `valid_round` -1 for none.
-    pub fn push_instr_load_pos_signed(&mut self, data: &TFCAndFatPointerToItWrap, proposal_sigs: &[TMSig], valid_round: i64, flags: u32) {
-        let valid_round = u64::try_from(valid_round + 1).expect("a valid round of -1 or more");
-        self.push_instr_ex(TFInstr::LOAD_POS, flags, &decision_payload(data, proposal_sigs), [valid_round, 0])
     }
 
     /// `BFT_FAIL_DECISION_WRITES`: the node's next `count` decision row writes fail.
@@ -853,8 +836,8 @@ impl TF {
     }
 
     /// `BFT_PUSH_CANDIDATE`: `data` handed over as the node's own tenderlink hands a decision.
-    pub fn push_instr_bft_push_candidate(&mut self, data: &TFCAndFatPointerToItWrap, proposal_sigs: &[TMSig], flags: u32) {
-        self.push_instr_ex(TFInstr::BFT_PUSH_CANDIDATE, flags, &decision_payload(data, proposal_sigs), [0, 0])
+    pub fn push_instr_bft_push_candidate(&mut self, data: &TFCAndFatPointerToItWrap, flags: u32) {
+        self.push_instr_serialize_ex(TFInstr::BFT_PUSH_CANDIDATE, flags, data, [0, 0])
     }
 
     pub fn push_instr_expect_pow_chain_length(&mut self, length: usize, flags: u32) {
@@ -1463,35 +1446,23 @@ pub fn crosslink_parameters_for_test(bytes: &[u8]) -> ZcashCrosslinkParameters {
     }
 }
 
-/// The payload `LOAD_POS` and `BFT_PUSH_CANDIDATE` carry: a decided block and its fat pointer,
-/// then its proposal signatures, one per chunk or none.
-fn decision_payload(data: &TFCAndFatPointerToItWrap, proposal_sigs: &[TMSig]) -> Vec<u8> {
-    let mut bytes = data.zcash_serialize_to_vec().expect("a TFC and fat pointer serialize");
-    for sig in proposal_sigs {
-        bytes.extend_from_slice(&sig.0);
-    }
-    bytes
-}
-
-/// Reads `decision_payload`'s bytes back.
-fn read_decision_payload(data: &[u8]) -> Option<(TFC, FatPointerToTFC, Vec<TMSig>)> {
+/// Reads the decided block and fat pointer that `LOAD_POS` and `BFT_PUSH_CANDIDATE` carry.
+/// Older files follow them with the proposer's chunk signatures, 64 bytes each, and keep a valid
+/// round in `val[0]`; both are read past and ignored.
+fn read_decision_payload(data: &[u8]) -> Option<(TFC, FatPointerToTFC)> {
     let mut rest = data;
     let block_and_fat_ptr = TFCAndFatPointerToItWrap::zcash_deserialize(&mut rest).ok()?;
-    // The count comes from the block, never from the file: the chunk count, or none. Whether
-    // none is allowed at this height is the node's call.
-    let chunks_n = tenderlink::proposal_chunks_n(block_and_fat_ptr.0.block.zcash_serialize_to_vec().ok()?.len());
-    if !rest.is_empty() && rest.len() != 64 * chunks_n {
+    if rest.len() % 64 != 0 {
         return None;
     }
-    let proposal_sigs = rest.chunks_exact(64).map(|sig| TMSig(sig.try_into().expect("64 bytes"))).collect();
-    Some((block_and_fat_ptr.0.block, block_and_fat_ptr.0.fat_ptr, proposal_sigs))
+    Some((block_and_fat_ptr.0.block, block_and_fat_ptr.0.fat_ptr))
 }
 
-/// A `LOAD_POS` instruction's decided block, fat pointer, proposal signatures and valid round, or
-/// `None` for any other instruction or one that does not parse.
-pub fn read_load_pos(bytes: &[u8], instr: &TFInstr) -> Option<(TFC, FatPointerToTFC, Vec<TMSig>, i64)> {
+/// A `LOAD_POS` instruction's decided block and fat pointer, or `None` for any other instruction
+/// or one that does not parse.
+pub fn read_load_pos(bytes: &[u8], instr: &TFInstr) -> Option<(TFC, FatPointerToTFC)> {
     match tf_read_instr(bytes, instr)? {
-        TestInstr::LoadPoS { block, fat_ptr, proposal_sigs, valid_round } => Some((block, fat_ptr, proposal_sigs, valid_round)),
+        TestInstr::LoadPoS { block, fat_ptr } => Some((block, fat_ptr)),
         _ => None,
     }
 }
@@ -1515,13 +1486,13 @@ pub(crate) fn tf_read_instr(bytes: &[u8], instr: &TFInstr) -> Option<TestInstr> 
         }
 
         TFInstr::LOAD_POS => {
-            let (block, fat_ptr, proposal_sigs) = read_decision_payload(instr.data_slice(bytes))?;
-            Some(TestInstr::LoadPoS { block, fat_ptr, proposal_sigs, valid_round: i64::try_from(instr.val[0]).ok()? - 1 })
+            let (block, fat_ptr) = read_decision_payload(instr.data_slice(bytes))?;
+            Some(TestInstr::LoadPoS { block, fat_ptr })
         }
 
         TFInstr::BFT_PUSH_CANDIDATE => {
-            let (block, fat_ptr, proposal_sigs) = read_decision_payload(instr.data_slice(bytes))?;
-            Some(TestInstr::BftPushCandidate { block, fat_ptr, proposal_sigs })
+            let (block, fat_ptr) = read_decision_payload(instr.data_slice(bytes))?;
+            Some(TestInstr::BftPushCandidate { block, fat_ptr })
         }
 
         TFInstr::BFT_FAIL_DECISION_WRITES => Some(TestInstr::BftFailDecisionWrites { count: instr.val[0] }),
@@ -1705,9 +1676,9 @@ pub(crate) fn tf_read_instr(bytes: &[u8], instr: &TFInstr) -> Option<TestInstr> 
 #[derive(Clone)]
 pub(crate) enum TestInstr {
     LoadPoW(Block),
-    /// A decided BFT height, with the proposer's chunk signatures and the valid round they cover.
-    LoadPoS { block: TFC, fat_ptr: FatPointerToTFC, proposal_sigs: Vec<TMSig>, valid_round: i64 },
-    BftPushCandidate { block: TFC, fat_ptr: FatPointerToTFC, proposal_sigs: Vec<TMSig> },
+    /// A decided BFT height: its block and its certificate.
+    LoadPoS { block: TFC, fat_ptr: FatPointerToTFC },
+    BftPushCandidate { block: TFC, fat_ptr: FatPointerToTFC },
     BftFailDecisionWrites { count: u64 },
     SetParams(ZcashCrosslinkParameters),
     ExpectPoWChainLength(u32),
@@ -2129,16 +2100,16 @@ pub(crate) async fn handle_instr(
             test_check(flags, true, "BFT_FAIL_DECISION_WRITES");
         }
 
-        TestInstr::BftPushCandidate { block, fat_ptr, proposal_sigs } => {
+        TestInstr::BftPushCandidate { block, fat_ptr } => {
             let height = block.height;
-            let sent = zebra_state::new_network::bft::push_candidate(block, fat_ptr, proposal_sigs);
+            let sent = zebra_state::new_network::bft::push_candidate(block, fat_ptr);
             // Taken on the sync thread's next request pass; a settled tick has served it.
             sync_settle().await;
             sync_settle().await;
             test_check(flags, sent, &format!("BFT_PUSH_CANDIDATE: a decision at BFT height {height} handed to the sync thread"));
         }
 
-        TestInstr::LoadPoS { block, fat_ptr, proposal_sigs, valid_round } => {
+        TestInstr::LoadPoS { block, fat_ptr } => {
             // let path = format!("../crosslink-test-data/test_pos_block_{}.bin", instr_i);
             // info!("writing binary at {}", path);
             // let mut file = std::fs::File::create(&path).expect("valid file");
@@ -2150,7 +2121,7 @@ pub(crate) async fn handle_instr(
             let expect_accepted = flags & SHOULD_DEFER == 0 && !expect_rejected;
             let answer = tokio::time::timeout(
                 NODE_ANSWER_WAIT,
-                zebra_state::new_network::bft::force_feed_tfc(Arc::new(block), fat_ptr, proposal_sigs, valid_round, options.importing_prefix),
+                zebra_state::new_network::bft::force_feed_tfc(Arc::new(block), fat_ptr, options.importing_prefix),
             )
             .await;
             match answer {
@@ -4073,10 +4044,10 @@ mod tests {
         assert_eq!(serde_json::from_str::<NodeVote>(&old).unwrap(), vote);
     }
 
-    /// The signature count is the block's chunk count or nothing, whatever the file says: a
-    /// fuzzed file reaches this parser, and the node indexes signatures by chunk.
+    /// An older file's proposal signatures after the fat pointer, any whole number of them, and
+    /// its valid round are read past; a partial signature is malformed.
     #[test]
-    fn load_pos_takes_no_signatures_or_one_per_chunk() {
+    fn load_pos_reads_past_older_files_signatures() {
         let block = TFC {
             version: 0,
             height: BftHeight(1),
@@ -4085,30 +4056,25 @@ mod tests {
             slashforks: Vec::new(),
             do_not_include_until_bc_height: BlockHeight64(0),
         };
-        let chunks_n = tenderlink::proposal_chunks_n(block.zcash_serialize_to_vec().unwrap().len());
         let data = TFCAndFatPointerToItWrap(TFCAndFatPointerToIt { block, fat_ptr: FatPointerToTFC::null() });
-        let read = |sigs_n: usize, extra: &[u8]| {
+        let read = |extra: &[u8]| {
+            let mut payload = data.zcash_serialize_to_vec().unwrap();
+            payload.extend_from_slice(extra);
             let mut tf = TF::new(&HARNESS_PARAMETERS);
-            tf.push_instr_load_pos_signed(&data, &vec![TMSig([7; 64]); sigs_n], 2, 0);
-            let mut bytes = tf.write_to_bytes();
-            if !extra.is_empty() {
-                // Lengthen the last instruction's data in place: it is the last thing in the data.
-                let tf = TF::read_from_bytes(&bytes).unwrap();
-                let mut out = TF { instrs: tf.instrs.clone(), data: tf.data.clone() };
-                out.data.extend_from_slice(extra);
-                out.instrs.last_mut().unwrap().data.size += extra.len() as u64;
-                bytes = out.write_to_bytes();
-            }
+            // An older file's valid round of 1, stored plus one.
+            tf.push_instr_ex(TFInstr::LOAD_POS, 0, &payload, [2, 0]);
+            let bytes = tf.write_to_bytes();
             let tf = TF::read_from_bytes(&bytes).unwrap();
             match tf_read_instr(&bytes, tf.instrs.last().unwrap()) {
-                Some(TestInstr::LoadPoS { proposal_sigs, valid_round, .. }) => Some((proposal_sigs.len(), valid_round)),
+                Some(TestInstr::LoadPoS { block, fat_ptr }) => Some((block, fat_ptr)),
                 _ => None,
             }
         };
-        assert_eq!(read(0, &[]), Some((0, 2)));
-        assert_eq!(read(chunks_n, &[]), Some((chunks_n, 2)));
-        assert_eq!(read(chunks_n + 1, &[]), None);
-        assert_eq!(read(chunks_n, &[0; 3]), None, "a partial signature");
+        let decision = Some((data.0.block.clone(), data.0.fat_ptr.clone()));
+        assert_eq!(read(&[]), decision);
+        assert_eq!(read(&[7; 64]), decision);
+        assert_eq!(read(&[7; 3 * 64]), decision);
+        assert_eq!(read(&[7; 64 + 3]), None, "a partial signature");
     }
 
     #[test]
