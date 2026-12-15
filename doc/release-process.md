@@ -22,7 +22,7 @@ The "-or-Not" is important: we should always consider the option of "no, it's be
 
 ## Featurenet end of life
 
-We ship a release every week. Each release warns from 7 days after its release height and halts 14 days after it, so users must upgrade within a week of a new release to avoid downtime. Regtest is exempt.
+We ship a release every week. Each release warns from 14 days after its release height and halts 21 days after it, so users must upgrade within two weeks of a new release to avoid downtime. Regtest is exempt.
 
 ## Release Execution Checklist
 
