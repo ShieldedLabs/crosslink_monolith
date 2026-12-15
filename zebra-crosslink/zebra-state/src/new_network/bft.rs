@@ -3310,7 +3310,7 @@ impl BftRunner {
         };
         let size = tenderlink::d28::AtomicBlockStore::block_size(&backend);
         publish_tenderlink_held(false);
-        tracing::info!("starting D28 bounded engine at BFT height {initial_height} (durable image {size} bytes)");
+        tracing::info!("starting D28 bounded engine at BFT height {initial_height} (durable image {size} bytes, {:?} payloads)", config.payload_mode);
         BFT_CHAIN.write().unwrap().is_activated = true;
         let rules = self.rules.clone();
         let read_state = self.read_state.clone();
