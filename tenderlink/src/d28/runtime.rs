@@ -1858,20 +1858,22 @@ pub enum SentConsensus {
 }
 
 /// The votes and the proposal in a frame a node sent, its certificates' votes included; nothing
-/// for any other packet.
+/// for any other packet. An outlined frame, which outlined and Merkle nodes send in place of a
+/// whole proposal, yields its proposal's header without the body.
 pub fn sent_consensus(packet: &[u8], limits: wire::Limits) -> Vec<SentConsensus> {
-    if packet.first() != Some(&wire::FRAME_TAG) {
-        return Vec::new();
-    }
-    let Ok(decoded) = wire::decode_frame(packet, limits) else { return Vec::new() };
-    decoded.with_frame(|frame| {
+    let consensus = |frame: Frame<'_>| {
         let mut sent: Vec<SentConsensus> = frame.outer.iter().map(|vote| SentConsensus::Vote(vote.content)).collect();
         sent.extend(frame.proposal.iter().map(|proposal| SentConsensus::Proposal(proposal.header.content)));
         for group in frame.groups {
             sent.extend(group.votes.iter().map(|vote| SentConsensus::Vote(vote.content)));
         }
         sent
-    })
+    };
+    match packet.first() {
+        Some(&wire::FRAME_TAG) => wire::decode_frame(packet, limits).map_or(Vec::new(), |decoded| decoded.with_frame(consensus)),
+        Some(&wire::OUTLINED_TAG) => wire::decode_outlined(packet, limits).map_or(Vec::new(), |decoded| decoded.with_body(&[], consensus)),
+        _ => Vec::new(),
+    }
 }
 
 /// Ends a loop pass: counts it, then idles until the next is due or [`crate::wake_engine`] asks
