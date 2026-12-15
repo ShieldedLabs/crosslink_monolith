@@ -39,6 +39,18 @@ const _: () = assert!(
 /// The longest context a signature binds, as FIPS 205 allows.
 pub const MAX_CONTEXT_BYTES: usize = 255;
 
+/// The longest tagged public key and signature of any scheme this build can verify. Formats that
+/// reserve fixed space for a key or a signature reserve this much; a build without `bonsai` cannot
+/// hold a Bonsai signature, which it could not verify anyway.
+#[cfg(feature = "bonsai")]
+pub const MAX_TAGGED_PUBLIC_KEY_BYTES: usize = 1 + BONSAI_PUBLIC_KEY_BYTES;
+#[cfg(feature = "bonsai")]
+pub const MAX_TAGGED_SIGNATURE_BYTES: usize = 1 + BONSAI_SIGNATURE_BYTES;
+#[cfg(not(feature = "bonsai"))]
+pub const MAX_TAGGED_PUBLIC_KEY_BYTES: usize = 1 + 32;
+#[cfg(not(feature = "bonsai"))]
+pub const MAX_TAGGED_SIGNATURE_BYTES: usize = 1 + 64;
+
 impl Scheme {
     pub fn from_tag(tag: u8) -> Option<Scheme> {
         match tag {
@@ -60,6 +72,16 @@ impl Scheme {
             Scheme::Ed25519 => 64,
             Scheme::Bonsai040 => BONSAI_SIGNATURE_BYTES,
         }
+    }
+
+    /// The length of a tagged signature whose first byte is `tag`, if the tag names a scheme.
+    pub fn tagged_signature_len(tag: u8) -> Option<usize> {
+        Scheme::from_tag(tag).map(|scheme| 1 + scheme.signature_len())
+    }
+
+    /// The length of a tagged public key whose first byte is `tag`, if the tag names a scheme.
+    pub fn tagged_public_key_len(tag: u8) -> Option<usize> {
+        Scheme::from_tag(tag).map(|scheme| 1 + scheme.public_key_len())
     }
 }
 
@@ -141,25 +163,83 @@ impl PublicKey {
     /// of another scheme never verifies, and a build without the `bonsai` feature verifies no
     /// Bonsai signature.
     pub fn verify(&self, context: &[u8], message: &[u8], signature: &Signature) -> bool {
-        if context.len() > MAX_CONTEXT_BYTES {
+        match signature {
+            Signature::Ed25519(sig) => self.verify_body(context, message, Scheme::Ed25519, sig),
+            Signature::Bonsai040(sig) => self.verify_body(context, message, Scheme::Bonsai040, &sig[..]),
+        }
+    }
+
+    /// Like [`PublicKey::verify`], for a signature still in its tagged bytes, so a verifier need
+    /// not copy a Bonsai signature out of a frame first. Bytes that are no tagged signature never
+    /// verify.
+    pub fn verify_tagged(&self, context: &[u8], message: &[u8], tagged: &[u8]) -> bool {
+        untagged(tagged, Scheme::signature_len)
+            .is_some_and(|(scheme, body)| self.verify_body(context, message, scheme, body))
+    }
+
+    fn verify_body(&self, context: &[u8], message: &[u8], scheme: Scheme, body: &[u8]) -> bool {
+        if context.len() > MAX_CONTEXT_BYTES || body.len() != scheme.signature_len() {
             return false;
         }
-        match (self, signature) {
-            (PublicKey::Ed25519(key), Signature::Ed25519(sig)) => {
-                let (Ok(key), Some(bytes)) = (
+        match (self, scheme) {
+            (PublicKey::Ed25519(key), Scheme::Ed25519) => {
+                let (Ok(key), Ok(sig), Some(bytes)) = (
                     ed25519_zebra::VerificationKey::try_from(*key),
+                    <[u8; 64]>::try_from(body),
                     context_message(context, message),
                 ) else {
                     return false;
                 };
-                key.verify(&ed25519_zebra::Signature::from(*sig), &bytes).is_ok()
+                key.verify(&ed25519_zebra::Signature::from(sig), &bytes).is_ok()
             }
             #[cfg(feature = "bonsai")]
-            (PublicKey::Bonsai040(key), Signature::Bonsai040(sig)) => {
-                zpq_blake2_160::verify(key, message, context, &sig[..])
-            }
+            (PublicKey::Bonsai040(key), Scheme::Bonsai040) => zpq_blake2_160::verify(key, message, context, body),
             _ => false,
         }
+    }
+}
+
+/// A finalizer's identity: the hash of its tagged cold public key. Rosters, bonds and votes name
+/// the identity, never a signing key, so a new hot key leaves who the finalizer is unchanged. The
+/// scheme's tag is hashed with the key, so one key's bytes under two schemes are two identities.
+pub fn identity_of(cold_key: &PublicKey) -> [u8; 32] {
+    let hash = Params::new().hash_length(32).personal(b"Crosslink_FinId_").hash(&cold_key.to_bytes());
+    hash.as_bytes().try_into().expect("32-byte hash")
+}
+
+/// A signature in its tagged bytes, checked on parse to be a whole signature of a known scheme:
+/// for formats that carry a signature of any scheme in one field.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct TaggedSignature(Vec<u8>);
+
+impl TaggedSignature {
+    pub fn from_bytes(bytes: &[u8]) -> Option<TaggedSignature> {
+        untagged(bytes, Scheme::signature_len)?;
+        Some(TaggedSignature(bytes.to_vec()))
+    }
+
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.0
+    }
+
+    pub fn scheme(&self) -> Scheme {
+        Scheme::from_tag(self.0[0]).expect("checked on parse")
+    }
+}
+
+impl From<&Signature> for TaggedSignature {
+    fn from(signature: &Signature) -> TaggedSignature {
+        TaggedSignature(signature.to_bytes())
+    }
+}
+
+impl core::fmt::Debug for TaggedSignature {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "TaggedSignature({:?}, ", self.scheme())?;
+        for byte in &self.0[1..9] {
+            write!(f, "{byte:02x}")?;
+        }
+        write!(f, "..)")
     }
 }
 
@@ -371,7 +451,27 @@ mod tests {
             let mut unknown = public_bytes.clone();
             unknown[0] = 0xff;
             assert_eq!(PublicKey::from_bytes(&unknown), None, "unknown tag");
+            assert!(public_bytes.len() <= MAX_TAGGED_PUBLIC_KEY_BYTES && sig_bytes.len() <= MAX_TAGGED_SIGNATURE_BYTES);
+            assert_eq!(Scheme::tagged_signature_len(sig_bytes[0]), Some(sig_bytes.len()));
+            assert!(public.verify_tagged(b"c", b"m", &sig_bytes));
+            assert!(!public.verify_tagged(b"c", b"m", &sig_bytes[..sig_bytes.len() - 1]), "short");
+            assert!(!public.verify_tagged(b"c", b"m", &long), "long");
+            let tagged = TaggedSignature::from_bytes(&sig_bytes).unwrap();
+            assert_eq!(tagged.as_bytes(), &sig_bytes[..]);
+            assert_eq!(tagged, TaggedSignature::from(&sig));
+            assert_eq!(TaggedSignature::from_bytes(&long), None, "long");
         }
+    }
+
+    #[test]
+    fn identities_are_pinned_and_bind_the_scheme() {
+        let ed = SecretKey::derive(KeySpec::Ed25519, &SEED, 0).unwrap().public_key();
+        let PublicKey::Ed25519(bytes) = ed else { unreachable!() };
+        let mut as_bonsai = [0; BONSAI_PUBLIC_KEY_BYTES];
+        as_bonsai[..32].copy_from_slice(&bytes);
+        assert_ne!(identity_of(&ed), identity_of(&PublicKey::Bonsai040(as_bonsai)));
+        let hex: std::string::String = identity_of(&ed).iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(hex, "8b33a4bc4b300a7805ad67636e8fbcdc47ebfd640d6117ec615a4f466e8004a1");
     }
 
     #[test]

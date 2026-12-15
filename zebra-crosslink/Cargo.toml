@@ -315,6 +315,14 @@ opt-level = 3
 [profile.dev.package.ff]
 opt-level = 3
 
+# Bonsai signs in about 13 ms optimized; unoptimized, a D28 height's few signatures would outlast
+# its timeouts.
+[profile.dev.package.zpq-blake2-160]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3
+
 # The advisory
 # https://github.com/ZcashFoundation/zebra/security/advisories/GHSA-gq4h-3grw-2rhv
 # only reproduces reliably when the bundled libzcash_script C++ code is compiled
