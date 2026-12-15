@@ -1009,6 +1009,7 @@ struct Outgoing {
 struct Replies<'a> {
     peers: &'a [Peer],
     handle: &'a ConsumerHandle,
+    synthetic: &'a [crate::SyntheticBftPeerLink],
     limits: wire::Limits,
     mode: PayloadMode,
     config: Id,
@@ -1031,6 +1032,7 @@ impl ReplySink for Replies<'_> {
         if self
             .handle
             .send_backlog_bytes(peer.address.connection_key(), channel)
+            .or_else(|| synthetic_backlog(self.synthetic, peer.address.connection_key()))
             .unwrap_or(1)
             != 0
         {
@@ -1523,7 +1525,7 @@ impl Network {
             match config.payload_mode {
                 PayloadMode::Inline => {},
                 PayloadMode::Outlined => measure(config.metrics.as_ref().map(|m| &m.payload_offer), || {
-                    self.payload.offer(engine, &self.peers, |connection| self.handle.send_backlog_bytes(connection, Channel::Bulk) == Some(0), config, now, &mut push, &mut payload_offered)
+                    self.payload.offer(engine, &self.peers, |connection| self.handle.send_backlog_bytes(connection, Channel::Bulk).or_else(|| synthetic_backlog(&self.synthetic, connection)) == Some(0), config, now, &mut push, &mut payload_offered)
                 })?,
                 PayloadMode::Merkle { .. } => {}, // Shards reserve after all other staged offers below.
             }
@@ -1587,6 +1589,7 @@ impl Network {
             let mut sink = Replies {
                 peers: &self.peers,
                 handle: &self.handle,
+                synthetic: &self.synthetic,
                 limits: config.limits(),
                 mode: config.payload_mode,
                 config: engine.c().hash(),
@@ -1630,7 +1633,8 @@ impl Network {
             }
         }
         if let (Some(engine), PayloadMode::Merkle { leaf_bytes }) = (engine, config.payload_mode) {
-            let capacity = [self.handle.send_capacity_snapshot(Channel::BftLive), self.handle.send_capacity_snapshot(Channel::Bulk)];
+            let mut capacity = [self.handle.send_capacity_snapshot(Channel::BftLive), self.handle.send_capacity_snapshot(Channel::Bulk)];
+            add_synthetic_capacity(&mut capacity, &self.synthetic, &self.handle);
             measure(config.metrics.as_ref().map(|m| &m.payload_offer), || {
                 self.payload.offer_merkle(engine, &self.peers, key, &capacity, config, now, &mut push, &mut payload_offered, leaf_bytes)
             })?;
@@ -1873,6 +1877,29 @@ pub fn sent_consensus(packet: &[u8], limits: wire::Limits) -> Vec<SentConsensus>
         Some(&wire::FRAME_TAG) => wire::decode_frame(packet, limits).map_or(Vec::new(), |decoded| decoded.with_frame(consensus)),
         Some(&wire::OUTLINED_TAG) => wire::decode_outlined(packet, limits).map_or(Vec::new(), |decoded| decoded.with_body(&[], consensus)),
         _ => Vec::new(),
+    }
+}
+
+/// A synthetic peer's send backlog, which is always empty: what the node sends it is handed over
+/// within the same pass. The transport holds no session for it, so would answer `None`, and every
+/// reply and payload offer would wait on it forever. `None` for any other peer.
+fn synthetic_backlog(synthetic: &[crate::SyntheticBftPeerLink], connection: ConnectionKey) -> Option<u64> {
+    synthetic.iter().any(|peer| peer.address.connection_key() == connection).then_some(0)
+}
+
+/// Adds each synthetic peer to Merkle's capacity snapshots as an idle transport peer: no backlog,
+/// and the whole of a peer's outbox free.
+fn add_synthetic_capacity(capacity: &mut [crate::transport::SendCapacitySnapshot; 2], synthetic: &[crate::SyntheticBftPeerLink], handle: &ConsumerHandle) {
+    if synthetic.is_empty() {
+        return;
+    }
+    let limits = handle.limits();
+    for snapshot in capacity {
+        snapshot.peers.extend(synthetic.iter().map(|peer| (peer.address.connection_key(), crate::transport::SendCapacity {
+            backlog_bytes: 0,
+            available_bytes: limits.peer_outbox_bytes as u64,
+            outbox_slots: limits.peer_outbox_messages,
+        })));
     }
 }
 
