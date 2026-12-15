@@ -26,12 +26,17 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let pace = args.iter().position(|a| a == "--pace").and_then(|i| args.get(i + 1)).and_then(|s| s.parse::<f64>().ok());
     let scene = args.iter().position(|a| a == "--scene").and_then(|i| args.get(i + 1)).map(|s| s.as_str()).unwrap_or("default");
     // "stalled" is the default wallet on a chain whose finality has stopped a day and more ago.
+    // "syncing" and "syncing_claimed" are a node far behind its peers, with the target proven or
+    // only claimed; "forked" is a node at its tip that has seen a heavier fork.
     let fake_chain = match scene {
         "default" => zebra_gui::FakeChain::Short,
         "stalled" => zebra_gui::FakeChain::Stalled,
+        "syncing" => zebra_gui::FakeChain::SyncingProven,
+        "syncing_claimed" => zebra_gui::FakeChain::SyncingClaimed,
+        "forked" => zebra_gui::FakeChain::Forked,
         "empty" | "setup" => zebra_gui::FakeChain::None,
         _ => {
-            eprintln!("unknown scene {:?}: expected default, stalled, empty or setup", scene);
+            eprintln!("unknown scene {:?}: expected default, stalled, syncing, syncing_claimed, forked, empty or setup", scene);
             std::process::exit(2);
         }
     };

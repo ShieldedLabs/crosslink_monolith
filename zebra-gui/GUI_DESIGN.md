@@ -185,6 +185,7 @@ The vocabulary today:
 | Control size | `BUTTON_H` 32, `ACTION_D` 40, `TAB_H`, `HISTORY_ROW_H` 64, `ROSTER_ROW_H` 36, `SCROLLBAR_W` | A labelled button; a round action under the balance; a list row. |
 | | `SEED_PHRASE_LINES` 4 | Readable seed entry with room for all 24 words, wrapping at word boundaries. |
 | Size grip | `GRIP_DOT`, `GRIP`, `GRIP_LIT`: a triangle of six dots in a box's bottom right corner, in line with its scroll bars, brighter under the pointer | Resizes a floating box from that corner: the block inspector. |
+| Progress line | `PROGRESS_H`, `PROGRESS_TRACK`, `PROGRESS_FILL`: a thin dark line filling with light grey, not blue | How far a long job has come, under the words that name the job: the node's sync, in the network box. |
 | Pane width | `LEFT_PANE_W` 400, `RIGHT_PANE_W` 380, each with a `_MIN`, and `CENTRE_MIN_W` | Each side pane is as wide as its content needs; the block map takes what is left and gives up room first. |
 | Spacing, corner radius, timing | Literals in `ui.rs` | Not yet named. |
 

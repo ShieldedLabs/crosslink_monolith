@@ -9,6 +9,27 @@ use std::cmp::max;
 use crate::*;
 use wallet::bft::{BftHeight64, BlockHeight64};
 
+fn node_sync_for_gui(signal: zebra_state::new_network::flyclient::SyncSignal) -> zebra_gui::NodeSync {
+    use zebra_state::new_network::flyclient::{SyncTarget, Unproven};
+    zebra_gui::NodeSync {
+        our_tip_height: u64::from(signal.our_tip_height),
+        target: match signal.target {
+            SyncTarget::AtTip => zebra_gui::SyncTarget::AtTip,
+            SyncTarget::Proven { height, proven_tip_height } => zebra_gui::SyncTarget::Proven { height: u64::from(height), proven_tip_height: u64::from(proven_tip_height) },
+            SyncTarget::Claimed { height, why } => zebra_gui::SyncTarget::Claimed {
+                height: u64::from(height),
+                why: match why {
+                    Unproven::Near => zebra_gui::Unproven::Near,
+                    Unproven::NoMoreThanOurs => zebra_gui::Unproven::NoMoreThanOurs,
+                    Unproven::Unprovable => zebra_gui::Unproven::Unprovable,
+                    Unproven::Asking => zebra_gui::Unproven::Asking,
+                },
+            },
+        },
+        heavier_fork_below: signal.heavier_fork_height.map(u64::from),
+    }
+}
+
 /// Run the node with the visualizer window when there is a display for one, and as a plain CLI
 /// node when there is not.
 ///
@@ -890,6 +911,7 @@ pub async fn service_viz_requests(
                     response.bft_tip_height = (internal.blocks.len() as u64).saturating_sub(1);
                     response.peer_strings = zebra_state::new_network::bft::bft_peer_strings();
                     response.pow_peer_count = zebra_state::new_network::POW_PEERS.borrow().len();
+                    response.node_sync = node_sync_for_gui(*zebra_state::new_network::SYNC_SIGNAL.lock().unwrap());
                     response.mempool_tx_strings = mempool_tx_strings.clone();
                     response.pos_tip_signers = internal.fat_pointer_to_tip().signatures.iter()
                         .map(|sig| sig.pub_key)

@@ -1,0 +1,12 @@
+# scene forked
+# A node at its tip that has seen a heavier fork it cannot follow: the network box keeps its
+# name and adds one line.
+settle 300
+expect "Network Info"
+expect "Heavier fork found"
+expect_not "Syncing to"
+shot forked
+click "Network Info"
+expect "forks from ours"
+hover "Pool Balances"
+shot forked_open

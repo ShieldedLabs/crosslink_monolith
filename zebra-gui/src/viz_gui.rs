@@ -156,6 +156,53 @@ impl BlockInspection {
     }
 }
 
+/// Where the node's block downloads are headed, as its sync loop last saw. The node fills it
+/// from its FlyClient peer state.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct NodeSync {
+    pub our_tip_height: u64,
+    pub target: SyncTarget,
+    /// Set while a peer has proved a chain with clearly more work than ours that splits from ours
+    /// at this height or below, deeper than the node can roll back.
+    pub heavier_fork_below: Option<u64>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SyncTarget {
+    /// No peer the node downloads from, or waits on, is more than a block or two ahead.
+    #[default]
+    AtTip,
+    /// Toward the tip at `height` a peer states. The peer proved, by sampled blocks, that its
+    /// chain holds more work than ours, with the proven tip at `proven_tip_height`.
+    Proven { height: u64, proven_tip_height: u64 },
+    /// Toward the tip at `height` a peer states, with no proof of more work than ours behind it.
+    Claimed { height: u64, why: Unproven },
+}
+
+impl SyncTarget {
+    /// The height downloads head for, and whether a proof backs it; None at the tip.
+    pub fn height(&self) -> Option<(u64, bool)> {
+        match *self {
+            SyncTarget::AtTip => None,
+            SyncTarget::Proven { height, .. } => Some((height, true)),
+            SyncTarget::Claimed { height, .. } => Some((height, false)),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unproven {
+    /// The peers ahead are close enough to our tip that no proof is asked of them.
+    Near,
+    /// A peer ahead proved its chain's work, but not that it is more than ours: the proof shows no
+    /// more, or the node does not know its own chain's work yet.
+    NoMoreThanOurs,
+    /// No peer ahead can give a proof, so blocks come from peers that cannot.
+    Unprovable,
+    /// The peers ahead were asked for a proof and none has given one yet.
+    Asking,
+}
+
 pub struct ResponseFromZebra {
     pub bc_tip_height: u64,
     pub bc_finalized_tip_height: u64,
@@ -178,6 +225,7 @@ pub struct ResponseFromZebra {
     /// Peers this node is connected to on NewNet. The BFT peer count is
     /// `peer_strings.len()`.
     pub pow_peer_count: usize,
+    pub node_sync: NodeSync,
 
     /// One display line per mempool transaction: truncated txid plus any staking action.
     pub mempool_tx_strings: Vec<String>,
@@ -226,6 +274,7 @@ impl ResponseFromZebra {
             finalizer_banks: Vec::new(),
             peer_strings: Vec::new(),
             pow_peer_count: 0,
+            node_sync: NodeSync::default(),
             mempool_tx_strings: Vec::new(),
             instr_strings: Vec::new(),
             instr_done_n: 0,
@@ -495,6 +544,9 @@ pub struct VizState {
 
     pub peer_strings: Vec<String>,
     pub pow_peer_count: usize,
+    pub node_sync: NodeSync,
+    /// Our tip height when the node last started to sync, where its progress line starts.
+    pub sync_from: u64,
     pub mempool_tx_strings: Vec<String>,
     pub pos_tip_signers: Vec<PubKeyID>,
     /// Validator set at the current PoW tip. Not the BFT roster.
@@ -729,15 +781,28 @@ pub enum FakeChain {
     /// The same nine blocks from height `FAKE_STALL_BASE`, with finality stuck
     /// `FAKE_STALL_LAG` blocks below them.
     Stalled,
+    /// The same nine blocks from height `FAKE_SYNC_BASE`, final up to four above it, on a node
+    /// that syncs toward `FAKE_SYNC_TARGET`, which a peer proved.
+    SyncingProven,
+    /// The same, with the target only claimed, and a heavier fork seen below the chain.
+    SyncingClaimed,
+    /// The short chain, at its tip, with a heavier fork seen below it.
+    Forked,
 }
 
 /// A staking-day start, so the stalled chain's tip is in a staking day as the short one's is.
 pub const FAKE_STALL_BASE: u64 = 3 * 10_368;
 pub const FAKE_STALL_LAG: u64 = 4_000;
+pub const FAKE_SYNC_BASE: u64 = 160_000;
+pub const FAKE_SYNC_TARGET: u64 = 262_880;
 
 pub fn viz_gui_init(fake_chain: FakeChain, same_every_run: bool) -> VizState {
     let fake_data = fake_chain != FakeChain::None;
-    let fake_base = if fake_chain == FakeChain::Stalled { FAKE_STALL_BASE } else { 0 };
+    let fake_base = match fake_chain {
+        FakeChain::Stalled => FAKE_STALL_BASE,
+        FakeChain::SyncingProven | FakeChain::SyncingClaimed => FAKE_SYNC_BASE,
+        _ => 0,
+    };
     // Blocks are drawn in the maps' own order, so a run that must repeat exactly needs fixed keys.
     // A node keeps random ones: peers pick the hashes they announce.
     let block_hasher = if same_every_run { ahash::RandomState::with_seeds(1, 2, 3, 4) } else { ahash::RandomState::new() };
@@ -802,6 +867,8 @@ pub fn viz_gui_init(fake_chain: FakeChain, same_every_run: bool) -> VizState {
         finalizer_banks: Vec::new(),
         peer_strings: Vec::new(),
         pow_peer_count: 0,
+        node_sync: NodeSync::default(),
+        sync_from: 0,
         mempool_tx_strings: Vec::new(),
         pos_tip_signers: Vec::new(),
         bc_tip_roster: Vec::new(),
@@ -819,7 +886,7 @@ pub fn viz_gui_init(fake_chain: FakeChain, same_every_run: bool) -> VizState {
             } else {
                 fake_base
             };
-            let is_finalized = is_finalized && fake_chain == FakeChain::Short;
+            let is_finalized = is_finalized && fake_chain != FakeChain::Stalled;
 
             if is_best_chain {
                 viz_state.bc_tip_height = viz_state.bc_tip_height.max(this_height);
@@ -877,6 +944,19 @@ pub fn viz_gui_init(fake_chain: FakeChain, same_every_run: bool) -> VizState {
         if fake_chain == FakeChain::Stalled {
             viz_state.bc_finalized_tip_height = FAKE_STALL_BASE - FAKE_STALL_LAG;
         }
+        viz_state.node_sync = NodeSync {
+            our_tip_height: viz_state.bc_tip_height,
+            target: match fake_chain {
+                FakeChain::SyncingProven => SyncTarget::Proven { height: FAKE_SYNC_TARGET, proven_tip_height: FAKE_SYNC_TARGET - 99 },
+                FakeChain::SyncingClaimed => SyncTarget::Claimed { height: FAKE_SYNC_TARGET, why: Unproven::Asking },
+                _ => SyncTarget::AtTip,
+            },
+            heavier_fork_below: match fake_chain {
+                FakeChain::SyncingClaimed => Some(FAKE_SYNC_BASE - 1_800),
+                FakeChain::Forked => Some(3),
+                _ => None,
+            },
+        };
     }
 
     viz_state
@@ -955,6 +1035,12 @@ pub fn viz_gui_anything_happened_at_all(viz_state: &mut VizState) -> bool {
 
         anything_happened |= viz_state.pow_peer_count != message.pow_peer_count;
         viz_state.pow_peer_count = message.pow_peer_count;
+
+        if viz_state.node_sync.target.height().is_none() && message.node_sync.target.height().is_some() {
+            viz_state.sync_from = message.node_sync.our_tip_height;
+        }
+        anything_happened |= viz_state.node_sync != message.node_sync;
+        viz_state.node_sync = message.node_sync;
 
         anything_happened |= viz_state.mempool_tx_strings != message.mempool_tx_strings;
         viz_state.mempool_tx_strings = message.mempool_tx_strings;

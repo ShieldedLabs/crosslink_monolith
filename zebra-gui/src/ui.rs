@@ -4823,7 +4823,7 @@ fn layout_ui<'clay: 'render, 'render>(c: &mut clay::ClayLayoutScope<'clay, 'rend
                         // it drops down, and both keep that width while the window resizes until the room
                         // between the height strips is narrower. Each row fills the width from one left edge.
                         let base = BUTTON_GREY.mul(0.85);
-                        let (net_activated, colour, _) = ui.button_ex(true, base, combo_id, true, CursorIcon::Pointer);
+                        let (net_activated, colour, net_text_colour) = ui.button_ex(true, base, combo_id, true, CursorIcon::Pointer);
                         let net_open = ui.openable(data, combo_id, net_activated, false);
                         let between_strips = window_w - ui.left_pane_px - ui.right_pane_px - 4.0 * child_gap - 2.0 * ui.scale(HEIGHT_STRIP_W);
                         let card_w = ui.scale(296.0).min(between_strips).max(ui.scale(260.0));
@@ -4893,23 +4893,75 @@ fn layout_ui<'clay: 'render, 'render>(c: &mut clay::ClayLayoutScope<'clay, 'rend
                                 }
                             }
 
+                            let sync_target = viz.node_sync.target.height();
                             if let _ = elem().decl(Decl {
                                 id: combo_id,
                                 colour,
                                 radius: ui.scale(18.0).dup4(),
-                                child_gap: ui.scale(8.0),
+                                child_gap: ui.scale(6.0),
                                 padding: ui.scale(10.0).dup4(),
-                                direction: LeftToRight,
-                                align: Left,
+                                direction: TopToBottom,
+                                align: TopLeft,
                                 width: grow!(),
-                                height: fixed!(ui.scale(36.0)),
+                                height: fit!(),
                                 ..Decl
                             }) {
-                                ui.text("Network Info", TextDecl { h: ui.scale(TEXT_BODY), colour: WHITE.mul(0.75), align: AlignX::Left, ..TextDecl });
-                                let _ = elem().decl(Decl { width: grow!(), ..Decl });
-                                ui.text(if net_open { ICON_UP_OPEN_1 } else { ICON_DOWN_OPEN }, TextDecl { font: Icons, h: ui.scale(TEXT_SMALL), colour: WHITE.mul(0.6), align: AlignX::Center, ..TextDecl });
+                                if let _ = elem().decl(Decl {
+                                    child_gap: ui.scale(8.0),
+                                    direction: LeftToRight,
+                                    align: Left,
+                                    width: grow!(),
+                                    height: fixed!(ui.scale(36.0) - 2.0 * ui.scale(10.0)),
+                                    ..Decl
+                                }) {
+                                    if let Some((height, _)) = sync_target {
+                                        ui.text(frame_strf!(data, "Syncing to {}", height), TextDecl { h: ui.scale(TEXT_BODY), colour: net_text_colour, align: AlignX::Left, ..TextDecl });
+                                    } else {
+                                        ui.text("Network Info", TextDecl { h: ui.scale(TEXT_BODY), colour: WHITE.mul(0.75), align: AlignX::Left, ..TextDecl });
+                                    }
+                                    let _ = elem().decl(Decl { width: grow!(), ..Decl });
+                                    if let Some((_, proven)) = sync_target {
+                                        ui.text(if proven { "proven" } else { "claimed" }, TextDecl { h: ui.scale(TEXT_SMALL), colour: WHITE.mul(0.75), align: AlignX::Right, ..TextDecl });
+                                    }
+                                    ui.text(if net_open { ICON_UP_OPEN_1 } else { ICON_DOWN_OPEN }, TextDecl { font: Icons, h: ui.scale(TEXT_SMALL), colour: WHITE.mul(0.6), align: AlignX::Center, ..TextDecl });
+                                }
+                                if let Some((height, _)) = sync_target {
+                                    let ours = viz.node_sync.our_tip_height;
+                                    let from = viz.sync_from.min(ours);
+                                    let done = if height > from { (ours - from) as f32 / (height - from) as f32 } else { 1.0 };
+                                    if let _ = elem().decl(Decl {
+                                        colour: PROGRESS_TRACK,
+                                        radius: ui.scale(PROGRESS_H / 2.0).dup4(),
+                                        direction: LeftToRight,
+                                        width: grow!(),
+                                        height: fixed!(ui.scale(PROGRESS_H)),
+                                        ..Decl
+                                    }) {
+                                        let _ = elem().decl(Decl {
+                                            colour: PROGRESS_FILL,
+                                            radius: ui.scale(PROGRESS_H / 2.0).dup4(),
+                                            width: Sizing::Percent(done.clamp(0.0, 1.0)),
+                                            height: grow!(),
+                                            ..Decl
+                                        });
+                                    }
+                                }
+                                if viz.node_sync.heavier_fork_below.is_some() {
+                                    if let _ = elem().decl(Decl {
+                                        child_gap: ui.scale(6.0),
+                                        direction: LeftToRight,
+                                        align: Left,
+                                        width: grow!(),
+                                        height: fit!(),
+                                        ..Decl
+                                    }) {
+                                        ui.text(ICON_ATTENTION_1, TextDecl { font: Icons, h: ui.scale(TEXT_BODY), colour: crate::style::RED, align: AlignX::Left, ..TextDecl });
+                                        ui.text("Heavier fork found", TextDecl { h: ui.scale(TEXT_BODY), colour: net_text_colour, align: AlignX::Left, ..TextDecl });
+                                    }
+                                }
                             }
-                            if ui.hovered(combo_id) {
+                            // A tooltip hangs below the pointer, over the opener's own progress and fork lines.
+                            if ui.hovered(combo_id) && sync_target.is_none() && viz.node_sync.heavier_fork_below.is_none() {
                                 if net_open { set_tooltip_text!(data, "Click to collapse"); } else { set_tooltip_text!(data, "Click to expand"); }
                             }
 
@@ -4950,9 +5002,28 @@ fn layout_ui<'clay: 'render, 'render>(c: &mut clay::ClayLayoutScope<'clay, 'rend
                                         ..Decl
                                     };
                                     let hdr_text_decl = TextDecl { h: ui.scale(TEXT_BODY), colour: WHITE.mul(0.70), align: AlignX::Left, ..TextDecl };
+                                    let note_text_decl = TextDecl { h: ui.scale(TEXT_SMALL), colour: WHITE.mul(0.75), align: AlignX::Left, ..TextDecl };
 
                                     if let _ = elem().decl(group_decl) {
                                         ui.text("Network", hdr_text_decl);
+                                        let sync_note = match viz.node_sync.target {
+                                            SyncTarget::Proven { proven_tip_height, .. } => frame_strf!(data,
+                                                "A peer proved, from sampled blocks, that its chain to height {} has more work than ours. Each block is still checked in full.", proven_tip_height).as_str(),
+                                            SyncTarget::Claimed { why: Unproven::Near, .. } => "The peers ahead are near enough to our tip that no proof is asked of them.",
+                                            SyncTarget::Claimed { why: Unproven::NoMoreThanOurs, .. } => "A peer ahead proved its chain's work, but not that it is more than ours.",
+                                            SyncTarget::Claimed { why: Unproven::Unprovable, .. } => "No peer ahead can prove its chain's work, so blocks come unproven. Each is still checked in full.",
+                                            SyncTarget::Claimed { why: Unproven::Asking, .. } => "The peers ahead were asked to prove their chain's work. Until one does, blocks come only from peers near our tip.",
+                                            SyncTarget::AtTip => "",
+                                        };
+                                        if !sync_note.is_empty() {
+                                            ui.text(sync_note, note_text_decl);
+                                        }
+                                        if let Some(below) = viz.node_sync.heavier_fork_below && let _ = elem().decl(Decl { child_gap: ui.scale(6.0), direction: LeftToRight, align: TopLeft, width: grow!(), height: fit!(), ..Decl }) {
+                                            ui.text(ICON_ATTENTION_1, TextDecl { font: Icons, h: ui.scale(TEXT_SMALL), colour: crate::style::RED, align: AlignX::Left, ..TextDecl });
+                                            ui.text(frame_strf!(data,
+                                                "A peer proved more work on a chain that forks from ours at or below height {}, too deep for this node to roll back and follow.", below),
+                                                note_text_decl);
+                                        }
                                         row(ui, data, "PoS Height", &format!("{}", viz.bft_tip_height));
                                         row(ui, data, "PoW Height", &format!("{}", viz.bc_tip_height));
                                         row(ui, data, "PoW Finalized", &format!("{}", viz.bc_finalized_tip_height));
