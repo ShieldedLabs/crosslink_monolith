@@ -82,6 +82,12 @@ pub fn test_start() {
                 base.state.disable_shipped_slashforks = file.state.disable_shipped_slashforks;
                 base.state.network_checkpoint = file.state.network_checkpoint;
                 base.state.explicit_bft_key_secret = file.state.explicit_bft_key_secret;
+                base.state.bft_payload_mode = file.state.bft_payload_mode;
+            }
+            // Runs a scenario with the node sending its proposals in another D28 payload mode, as
+            // `state.bft_payload_mode` takes it, e.g. "outlined" or "merkle:102400".
+            if let Ok(mode) = std::env::var("CROSSLINK_TEST_PAYLOAD_MODE") {
+                base.state.bft_payload_mode = mode;
             }
             // As ZebradConfig::load does, which this config skips.
             base.resolve_slashforks();
