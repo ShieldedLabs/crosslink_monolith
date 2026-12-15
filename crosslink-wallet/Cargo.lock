@@ -850,7 +850,7 @@ dependencies = [
  "libc",
  "option-ext",
  "redox_users",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -3057,9 +3057,9 @@ dependencies = [
 
 [[package]]
 name = "shielded_transport_pigeon"
-version = "6.0.0"
+version = "7.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5b6943f19d0e0792e359515aa6fa54e3c46b162f8ea5fab7e62221af42ad29a4"
+checksum = "017dac8ffab60bea24fae17ff596b088488b98aa6531833cbe80d6e6ea6d898f"
 dependencies = [
  "blake2",
  "blake3",

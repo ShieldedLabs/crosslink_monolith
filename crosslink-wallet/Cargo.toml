@@ -63,7 +63,7 @@ incrementalmerkletree = { version = "0.8.2", features = ["legacy-api"] }
 shardtree = "0.6.1"
 
 # The node link, config file and headless JSON-RPC of the crosslink-wallet program.
-shielded_transport_pigeon = { version = "6.0" }
+shielded_transport_pigeon = { version = "7.0" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1" }
 toml = { version = "1" }
