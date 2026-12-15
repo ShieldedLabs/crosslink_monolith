@@ -510,6 +510,12 @@ where
                 return Err(TransactionError::NonCoinbaseHasCoinbaseInput);
             }
 
+            // A transaction larger than the next block may be is never mined (#457).
+            let limit = block::max_block_bytes_at(&network, height);
+            if unmined_tx.size as u64 > limit {
+                return Err(TransactionError::TooLargeForBlock { size: unmined_tx.size as u64, limit, height });
+            }
+
             // Validate `nExpiryHeight` consensus rules
             check::non_coinbase_expiry_height(&height, &tx)?;
 

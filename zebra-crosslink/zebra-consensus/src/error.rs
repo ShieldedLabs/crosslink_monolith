@@ -69,6 +69,13 @@ pub enum TransactionError {
     #[error("coinbase inputs MUST NOT exist in mempool")]
     CoinbaseInMempool,
 
+    #[error("transaction is {size} bytes, more than a block at height {height:?} may be ({limit} bytes), so no block can include it")]
+    TooLargeForBlock {
+        size: u64,
+        limit: u64,
+        height: zebra_chain::block::Height,
+    },
+
     #[error("non-coinbase transactions MUST NOT have coinbase inputs")]
     NonCoinbaseHasCoinbaseInput,
 
@@ -561,6 +568,7 @@ impl TransactionError {
 
             // Chain tip, clock, upgrade schedule, staking schedule and bond state.
             LockedUntilAfterBlockHeight(_)
+            | TooLargeForBlock { .. }
             | LockedUntilAfterBlockTime(_)
             | ValidateMempoolLockTimeError(_)
             | MaximumExpiryHeight { .. }
@@ -769,6 +777,14 @@ pub enum BlockError {
         cap: usize,
     },
 
+    #[error("block {hash:?} at height {height:?} is {size} bytes, more than the {limit} bytes a block there may be")]
+    TooLarge {
+        hash: zebra_chain::block::Hash,
+        height: zebra_chain::block::Height,
+        size: u64,
+        limit: u64,
+    },
+
     #[error("unexpected error occurred: {0}")]
     Other(String),
 }
@@ -806,7 +822,8 @@ impl BlockError {
             | BadMerkleRoot { .. }
             | WrongTransactionConsensusBranchId
             | TooManyTransparentSignatureOperations { .. }
-            | FatPointerExceedsActiveRoster { .. } => 100,
+            | FatPointerExceedsActiveRoster { .. }
+            | TooLarge { .. } => 100,
             Transaction(err) => err.mempool_misbehavior_score(),
             _other => 0,
         }
