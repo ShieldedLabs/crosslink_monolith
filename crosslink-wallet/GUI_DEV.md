@@ -137,7 +137,11 @@ gives the same pixels every time.
 time a response, use `down mouse`, `up mouse`, then `settle`.
 
 A script whose first lines include `# scene empty` runs on the empty wallet, and one with
-`# scene stalled` on the mock wallet with finality stopped 4,000 blocks below the tip.
+`# scene stalled` on the mock wallet with finality stopped 4,000 blocks below the tip. The
+scenes `syncing` and `syncing_claimed` are a node far behind its peers, toward a tip that is
+proven or only claimed. `forked` is one at its tip that has seen a heavier fork below
+finality, and `stalled_forked` one whose finality has stopped, with a heavier fork past the
+reorg limit.
 
 ## What the checks see
 
@@ -426,6 +430,7 @@ The tools find what is broken. These they cannot find; check them by reading you
 | `scripts/explore.gui` | | Everything on the main screen pressed, at `mainline`. |
 | `scripts/explore_minspec.gui` | | The same at `minspec`. |
 | `scripts/inspector.gui` | | The block inspector, opened and resized by its grip, also where a short window holds it up. |
+| `scripts/sync.gui`, `sync_claimed.gui`, `forked.gui`, `stalled_forked.gui` | | The network box while the node syncs toward a proven or a claimed tip, and with a heavier fork seen below finality or past the reorg limit. |
 | `scripts/bench.gui` | | What `bench` times. |
 
 Layout is by `clay` (`../clay-rs`); the window, input and pixels are by `softer_gui`, a

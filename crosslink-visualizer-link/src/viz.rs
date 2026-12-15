@@ -156,6 +156,54 @@ impl BlockInspection {
     }
 }
 
+/// Where the node's block downloads are headed, as its sync loop last saw. The node fills it
+/// from its FlyClient peer state.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NodeSync {
+    pub our_tip_height: u64,
+    pub target: SyncTarget,
+    /// Set while a peer has proved a chain with clearly more work than ours that splits from ours
+    /// at this height or below, deeper than the node rolls back: under the reorg limit or under
+    /// finality, whichever is higher. Compare it with `bc_finalized_tip_height` to tell which.
+    pub heavier_fork_below: Option<u64>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SyncTarget {
+    /// No peer the node downloads from, or waits on, is more than a block or two ahead.
+    #[default]
+    AtTip,
+    /// Toward the tip at `height` a peer states. The peer proved, by sampled blocks, that its
+    /// chain holds more work than ours, with the proven tip at `proven_tip_height`.
+    Proven { height: u64, proven_tip_height: u64 },
+    /// Toward the tip at `height` a peer states, with no proof of more work than ours behind it.
+    Claimed { height: u64, why: Unproven },
+}
+
+impl SyncTarget {
+    /// The height downloads head for, and whether a proof backs it; None at the tip.
+    pub fn height(&self) -> Option<(u64, bool)> {
+        match *self {
+            SyncTarget::AtTip => None,
+            SyncTarget::Proven { height, .. } => Some((height, true)),
+            SyncTarget::Claimed { height, .. } => Some((height, false)),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Unproven {
+    /// The peers ahead are close enough to our tip that no proof is asked of them.
+    Near,
+    /// A peer ahead proved its chain's work, but not that it is more than ours: the proof shows no
+    /// more, or the node does not know its own chain's work yet.
+    NoMoreThanOurs,
+    /// No peer ahead can give a proof, so blocks come from peers that cannot.
+    Unprovable,
+    /// The peers ahead were asked for a proof and none has given one yet.
+    Asking,
+}
+
 #[derive(Serialize, Deserialize)]
 pub struct ResponseFromZebra {
     pub bc_tip_height: u64,
@@ -180,6 +228,7 @@ pub struct ResponseFromZebra {
     /// Peers this node is connected to on NewNet. The BFT peer count is
     /// `peer_strings.len()`.
     pub pow_peer_count: usize,
+    pub node_sync: NodeSync,
 
     /// One display line per mempool transaction: truncated txid plus any staking action.
     pub mempool_tx_strings: Vec<String>,
@@ -228,6 +277,7 @@ impl ResponseFromZebra {
             finalizer_banks: Vec::new(),
             peer_strings: Vec::new(),
             pow_peer_count: 0,
+            node_sync: NodeSync::default(),
             mempool_tx_strings: Vec::new(),
             instr_strings: Vec::new(),
             instr_done_n: 0,

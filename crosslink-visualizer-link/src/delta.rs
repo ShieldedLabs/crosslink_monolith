@@ -68,6 +68,7 @@ pub enum VizPart {
     Roster { pos_tip_signers: Vec<PubKeyID>, bc_tip_roster: Vec<crate::WalletRosterMember>, bc_tip_signers: Vec<PubKeyID> },
     Recency(TFLRecencyStatus),
     Blacklist(Vec<PubKeyID>),
+    Sync(crate::NodeSync),
 }
 
 impl VizPart {
@@ -84,6 +85,7 @@ impl VizPart {
             VizPart::Roster { .. } => 7,
             VizPart::Recency(_) => 8,
             VizPart::Blacklist(_) => 9,
+            VizPart::Sync(_) => 10,
         }
     }
 
@@ -119,6 +121,7 @@ impl VizPart {
             },
             VizPart::Recency(s.bft_recency.clone()),
             VizPart::Blacklist(s.blacklisted_finalizers.clone()),
+            VizPart::Sync(s.node_sync),
         ];
         if s.what_block_it_is != BlockId::None {
             parts.push(VizPart::Inspection(s.what_block_it_is, s.block_inspection.clone()));
@@ -163,6 +166,7 @@ impl VizPart {
             }
             VizPart::Recency(recency) => r.bft_recency = recency,
             VizPart::Blacklist(ids) => r.blacklisted_finalizers = ids,
+            VizPart::Sync(sync) => r.node_sync = sync,
         }
     }
 }
@@ -451,6 +455,7 @@ impl ResponseFromZebra {
             finalizer_banks: self.finalizer_banks.clone(),
             peer_strings: self.peer_strings.clone(),
             pow_peer_count: self.pow_peer_count,
+            node_sync: self.node_sync,
             mempool_tx_strings: self.mempool_tx_strings.clone(),
             instr_strings: self.instr_strings.clone(),
             instr_done_n: self.instr_done_n,

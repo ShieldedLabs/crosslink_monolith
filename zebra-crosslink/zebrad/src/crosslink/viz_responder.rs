@@ -6,6 +6,28 @@ use crosslink_visualizer_link::{
     TxInspection,
 };
 use zebra_chain::value_balance::ValueBalance;
+
+fn node_sync_for_gui(signal: zebra_state::new_network::flyclient::SyncSignal) -> crosslink_visualizer_link::NodeSync {
+    use crosslink_visualizer_link as link;
+    use zebra_state::new_network::flyclient::{SyncTarget, Unproven};
+    link::NodeSync {
+        our_tip_height: u64::from(signal.our_tip_height),
+        target: match signal.target {
+            SyncTarget::AtTip => link::SyncTarget::AtTip,
+            SyncTarget::Proven { height, proven_tip_height } => link::SyncTarget::Proven { height: u64::from(height), proven_tip_height: u64::from(proven_tip_height) },
+            SyncTarget::Claimed { height, why } => link::SyncTarget::Claimed {
+                height: u64::from(height),
+                why: match why {
+                    Unproven::Near => link::Unproven::Near,
+                    Unproven::NoMoreThanOurs => link::Unproven::NoMoreThanOurs,
+                    Unproven::Unprovable => link::Unproven::Unprovable,
+                    Unproven::Asking => link::Unproven::Asking,
+                },
+            },
+        },
+        heavier_fork_below: signal.heavier_fork_height.map(u64::from),
+    }
+}
 use std::cmp::max;
 
 use zcash_primitives::bft::{BftHeight64, BlockHeight64};
@@ -774,6 +796,7 @@ impl VizResponder {
         response.bft_tip_height = (internal.blocks.len() as u64).saturating_sub(1);
         response.peer_strings = zebra_state::new_network::bft::bft_peer_strings();
         response.pow_peer_count = zebra_state::new_network::POW_PEERS.borrow().len();
+        response.node_sync = node_sync_for_gui(*zebra_state::new_network::SYNC_SIGNAL.lock().unwrap());
         response.mempool_tx_strings = mempool_tx_strings.clone();
         response.pos_tip_signers = internal.fat_pointer_to_tip().signatures.iter()
             .map(|sig| sig.pub_key)

@@ -49,6 +49,7 @@ fn full_response() -> ResponseFromZebra {
     r.ironwood_pool_balance = -5;
     r.finalizer_banks.push((PubKeyID(h(14)), 1000));
     r.peer_strings.push("peer".into());
+    r.node_sync = NodeSync { our_tip_height: 24, target: SyncTarget::Claimed { height: 25, why: Unproven::Asking }, heavier_fork_below: Some(26) };
     r.instr_failed.push((3, "bad".into()));
     r.pos_tip_signers.push(PubKeyID(h(15)));
     r.bc_tip_roster.push(WalletRosterMember {
@@ -84,6 +85,7 @@ fn assert_response_eq(a: &ResponseFromZebra, b: &ResponseFromZebra) {
     assert_eq!(a.ironwood_pool_balance, b.ironwood_pool_balance);
     assert_eq!(a.finalizer_banks, b.finalizer_banks);
     assert_eq!(a.peer_strings, b.peer_strings);
+    assert_eq!(a.node_sync, b.node_sync);
     assert_eq!(a.instr_failed, b.instr_failed);
     assert_eq!(a.pos_tip_signers, b.pos_tip_signers);
     assert_eq!(a.bc_tip_roster, b.bc_tip_roster);

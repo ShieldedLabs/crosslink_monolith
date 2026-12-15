@@ -1,0 +1,21 @@
+# scene syncing
+# A node far behind its peers, syncing toward a tip that a peer proved its chain's work up to.
+# The network box says where to, whether it is proven and how far it has come; opened, it says
+# what the proof shows. A hovered opener shows no tooltip while it carries these lines.
+settle 300
+expect "Syncing to 262880"
+expect "proven"
+shot syncing
+click "Syncing to 262880"
+expect_not "Click to collapse"
+expect "sampled"
+hover "Pool Balances"
+shot syncing_open
+scales syncing_open
+click "Syncing to 262880"
+
+# The smallest window, a step at a time, and everything on it pressed there.
+settle 300
+resize syncing minspec
+shot syncing_minspec
+explore syncing_minspec

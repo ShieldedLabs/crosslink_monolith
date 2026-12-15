@@ -1,0 +1,17 @@
+# scene syncing_claimed
+# A node far behind, syncing toward a tip that is only claimed, while a peer has proved a heavier
+# fork that splits below this node's chain. The network box carries both, and opened it has to
+# fit the smallest window.
+settle 300
+expect "Syncing to 262880"
+expect "claimed"
+expect "Fork would undo finality"
+shot claimed
+click "Syncing to 262880"
+expect "asked to prove"
+expect "158200"
+hover "Pool Balances"
+shot claimed_open
+scales claimed_open
+size minspec
+shot claimed_open_minspec

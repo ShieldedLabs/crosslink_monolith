@@ -1493,9 +1493,9 @@ dependencies = [
 
 [[package]]
 name = "shielded_transport_pigeon"
-version = "6.0.0"
+version = "6.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5b6943f19d0e0792e359515aa6fa54e3c46b162f8ea5fab7e62221af42ad29a4"
+checksum = "a531097f6eadeabb8426b834c4495974067ebaaabe1c03685e646519e70acf69"
 dependencies = [
  "blake2",
  "blake3",
