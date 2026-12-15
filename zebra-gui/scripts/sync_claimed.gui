@@ -5,7 +5,7 @@
 settle 300
 expect "Syncing to 262880"
 expect "claimed"
-expect "Heavier fork found"
+expect "Fork would undo finality"
 shot claimed
 click "Syncing to 262880"
 expect "asked to prove"

@@ -4956,7 +4956,7 @@ fn layout_ui<'clay: 'render, 'render>(c: &mut clay::ClayLayoutScope<'clay, 'rend
                                         ..Decl
                                     }) {
                                         ui.text(ICON_ATTENTION_1, TextDecl { font: Icons, h: ui.scale(TEXT_BODY), colour: crate::style::RED, align: AlignX::Left, ..TextDecl });
-                                        ui.text("Heavier fork found", TextDecl { h: ui.scale(TEXT_BODY), colour: net_text_colour, align: AlignX::Left, ..TextDecl });
+                                        ui.text("Fork would undo finality", TextDecl { h: ui.scale(TEXT_BODY), colour: net_text_colour, align: AlignX::Left, ..TextDecl });
                                     }
                                 }
                             }
@@ -5021,7 +5021,7 @@ fn layout_ui<'clay: 'render, 'render>(c: &mut clay::ClayLayoutScope<'clay, 'rend
                                         if let Some(below) = viz.node_sync.heavier_fork_below && let _ = elem().decl(Decl { child_gap: ui.scale(6.0), direction: LeftToRight, align: TopLeft, width: grow!(), height: fit!(), ..Decl }) {
                                             ui.text(ICON_ATTENTION_1, TextDecl { font: Icons, h: ui.scale(TEXT_SMALL), colour: crate::style::RED, align: AlignX::Left, ..TextDecl });
                                             ui.text(frame_strf!(data,
-                                                "A peer proved more work on a chain that forks from ours at or below height {}, too deep for this node to roll back and follow.", below),
+                                                "A peer proved more work on a chain that splits from ours at or below height {}, under blocks already final. Following it would undo final transactions, so this node stays on its own chain, and what is final here stays final.", below),
                                                 note_text_decl);
                                         }
                                         row(ui, data, "PoS Height", &format!("{}", viz.bft_tip_height));

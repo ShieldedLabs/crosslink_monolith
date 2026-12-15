@@ -163,7 +163,7 @@ pub struct NodeSync {
     pub our_tip_height: u64,
     pub target: SyncTarget,
     /// Set while a peer has proved a chain with clearly more work than ours that splits from ours
-    /// at this height or below, deeper than the node can roll back.
+    /// at this height or below, under our finalized tip.
     pub heavier_fork_below: Option<u64>,
 }
 
