@@ -684,6 +684,8 @@ pub(super) fn tfc_from_canonical_bytes(bytes: &[u8]) -> Option<TFC> {
 /// and who to connect to. The decided chain is persisted in the finalized database.
 pub struct BftLaunch {
     pub max_bft_addresses: usize,
+    /// How this node sends its proposals' bodies (`state.bft_payload_mode`).
+    pub payload_mode: tenderlink::d28::runtime::PayloadMode,
     pub signing_key: ed25519_zebra::SigningKey,
     /// `ip:port`. Once `network` is set, tenderlink speaks with the node's key on the node's
     /// port, and this matters only in that it must parse: tenderlink uses its endpoint's port
@@ -3293,6 +3295,7 @@ impl BftRunner {
             network.transport, network.seeds,
         );
         config.max_bft_addresses = launch.max_bft_addresses;
+        config.payload_mode = launch.payload_mode;
         let image_path = launch.image_path.clone();
         let backend = match super::d28_image::D28ImageFile::open(
             &image_path,
@@ -3536,6 +3539,7 @@ mod tests {
         std::mem::forget(seed_dir);
         BftLaunch {
             max_bft_addresses: 0,
+            payload_mode: Default::default(),
             signing_key: ed25519_zebra::SigningKey::from([19; 32]),
             public_address: "127.0.0.1:0".to_owned(),
             network: None,

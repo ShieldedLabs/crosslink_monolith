@@ -242,6 +242,12 @@ pub struct Config {
     /// characters, instead of from the seed (`seed_file`).
     pub explicit_bft_key_secret: Option<RedactedString>,
 
+    /// How BFT sends a proposal's body: "inline" in its frame, "outlined" as a header that peers
+    /// fetch the body for, or "merkle:<leaf_bytes>" as shards of that many bytes, 32768 to
+    /// 1048576. Defaults to "inline". An inline node ignores outlined and Merkle proposals, so
+    /// every finalizer must use the same mode.
+    pub bft_payload_mode: String,
+
     /// User-led slashfork rules, as supplied in the config file. These are merged with
     /// [`zebra_chain::parameters::slashfork::shipped_slashforks`] and validated by building a
     /// [`SlashForkSchedule`] into `slashfork_schedule`; after loading, this holds the canonical,
@@ -440,6 +446,7 @@ impl Default for Config {
             seed_file: None,
             bft_public_address: None,
             explicit_bft_key_secret: None,
+            bft_payload_mode: "inline".to_string(),
             slashforks: Vec::new(),
             disable_shipped_slashforks: false,
             slashfork_schedule: Default::default(),
@@ -460,6 +467,11 @@ impl Config {
                 .expect("state.explicit_bft_key_secret must be 64 hex characters");
             secret
         })
+    }
+
+    /// `bft_payload_mode` parsed, or why it does not parse.
+    pub fn bft_payload_mode(&self) -> Result<tenderlink::d28::runtime::PayloadMode, String> {
+        self.bft_payload_mode.parse().map_err(|err| format!("state.bft_payload_mode: {err}"))
     }
 }
 

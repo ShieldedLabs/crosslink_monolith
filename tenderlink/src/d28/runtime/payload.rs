@@ -77,6 +77,22 @@ pub enum PayloadMode {
         leaf_bytes: usize,
     },
 }
+/// `inline`, `outlined`, or `merkle:<leaf_bytes>` with a leaf size the Merkle layout accepts.
+impl std::str::FromStr for PayloadMode {
+    type Err = String;
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        use crate::d28::merkle::{MAX_LEAF_BYTES, MIN_LEAF_BYTES};
+        match s.split_once(':') {
+            None if s == "inline" => Ok(Self::Inline),
+            None if s == "outlined" => Ok(Self::Outlined),
+            Some(("merkle", leaf_bytes)) => match leaf_bytes.parse::<usize>() {
+                Ok(leaf_bytes) if (MIN_LEAF_BYTES..=MAX_LEAF_BYTES).contains(&leaf_bytes) => Ok(Self::Merkle { leaf_bytes }),
+                _ => Err(format!("merkle leaf size {leaf_bytes:?} is not a byte count from {MIN_LEAF_BYTES} to {MAX_LEAF_BYTES}")),
+            },
+            _ => Err(format!("payload mode {s:?} is not \"inline\", \"outlined\" or \"merkle:<leaf_bytes>\"")),
+        }
+    }
+}
 
 /// Cumulative application offers, not transport delivery or peer custody.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
