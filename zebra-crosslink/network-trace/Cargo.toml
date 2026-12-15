@@ -1,0 +1,17 @@
+[package]
+name = "network-trace"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[features]
+test-support = []
+
+[dependencies]
+shielded_transport_pigeon = "7.0"
+tracing = "0.1"
+
+[lints]
+workspace = true

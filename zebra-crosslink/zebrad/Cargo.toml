@@ -73,6 +73,7 @@ name = "bft_history_scan"
 path = "tests/bft_history_scan.rs"
 
 [features]
+seed-trace = ["zebra-state/seed-trace"]
 
 # Keep DEBUG available to runtime filters in release builds.
 default-release-binaries = ["release_max_level_debug", "progress-bar", "prometheus", "sentry", "opentelemetry"]

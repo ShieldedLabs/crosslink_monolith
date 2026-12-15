@@ -1,0 +1,56 @@
+# Directory and artifact paths start at the repository root.
+# Human review paths start at the property's directory.
+[[property]]
+id = "NET-S001"
+title = "Seed retry deadline"
+category = "Safety"
+directory = "zebra-crosslink/peer-networking/formal/seed_networking"
+requirement = """
+Within 90 seconds of observing a disconnect or sending a fresh handshake, send the first
+packet of another fresh handshake unless a live authenticated session has been established."""
+assumptions = [
+    "The node keeps running with a stable configured seed identity and address.",
+    "Unrelated work leaves enough capacity to dial. The seed may remain silent.",
+    "The reference policy allows one second of dispatch delay. Rust has its own timers.",
+]
+proof = "No general Rust proof. TLC explores the configured finite model."
+limitation = """
+STP is opaque. A command accepted by STP is not evidence of a fresh packet.
+The loopback check uses receive times as approximations of send times."""
+
+# An engineer MUST check every file below against the intended requirement.
+# Automated checks cannot establish that the formalization captures that intent.
+[property.human_review]
+"spec/SeedDeadline.tla" = """
+Check MaxGap, AfterEvent, Elapse and WithinDeadline. Does observed loss start a 90 s budget?
+Does only a fresh first packet renew it, with authentication in either direction ending it?
+Exactly 90 s must pass and one nanosecond more must fail, even on a callback."""
+"models/SeedReconnect.tla" = """
+Check Init, Tick, SendFresh, Next and RetryDeadline. Can the seed stay silent forever?
+Does time spent queued count? Is the deadline independent of the progress assumptions
+used for eventual recovery?"""
+"models/SeedReconnect.cfg" = """
+Check that TLC tests RetryDeadline as an invariant. Are the 89 s retry and 1 s dispatch
+bounds justified for this example policy? The requirement permits earlier retries."""
+"traces/TraceValidation.tla" = """
+Check Next, ValidEpisode and RetryDeadline. Does replay charge elapsed time before each
+event, including End? A repeated loss during an outage must never extend the budget."""
+"traces/TraceValidation.cfg" = """
+Check that TLC applies both ValidEpisode and RetryDeadline to the supplied observations."""
+
+# Supporting evidence includes a separate diagnostic for STP command acceptance.
+[property.artifacts]
+"Guide" = "zebra-crosslink/peer-networking/formal/seed_networking/README.md"
+"Node replay" = "zebra-crosslink/peer-networking/formal/seed_networking/traces/NodeTrace.tla"
+"Directed cases" = "zebra-crosslink/peer-networking/formal/seed_networking/scenarios/Directed.tla"
+"Mutations" = "zebra-crosslink/peer-networking/formal/seed_networking/mutations/cases.toml"
+"Peer selection" = "zebra-crosslink/peer-networking/src/discovery.rs"
+"Zebra sync" = "zebra-crosslink/zebra-state/src/new_network.rs"
+"D28 exchange" = "tenderlink/src/d28/runtime.rs"
+"Shared transport" = "tenderlink/src/transport.rs"
+"Recorder" = "zebra-crosslink/network-trace/src/lib.rs"
+"Trace tests" = "tenderlink/src/transport/trace_contract.rs"
+"Simulation" = "tenderlink/src/transport/simulation.rs"
+"Rust scenarios" = "zebra-crosslink/peer-networking/tests/seed_scenarios.rs"
+"Loopback" = "zebra-crosslink/peer-networking/tests/seed_reconnect.rs"
+"Regtest" = "zebra-crosslink/peer-networking/formal/seed_networking/traces/run_regtest.py"

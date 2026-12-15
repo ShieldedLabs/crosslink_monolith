@@ -1,0 +1,33 @@
+[package]
+name = "peer-networking"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[features]
+seed-simulation = ["seed-trace", "tenderlink/seed-simulation"]
+seed-trace = ["dep:network-trace", "tenderlink/seed-trace"]
+
+[dependencies]
+network-trace = { workspace = true, optional = true }
+blake3 = "1.8.2"
+rand = { workspace = true }
+static_assertions = { workspace = true }
+tenderlink = { workspace = true }
+
+[[test]]
+name = "seed_scenarios"
+required-features = ["seed-simulation"]
+
+[dev-dependencies]
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+network-trace = { workspace = true, features = ["test-support"] }
+tempfile = { workspace = true }
+proptest = { workspace = true }
+rand_chacha = { workspace = true }
+
+[lints]
+workspace = true

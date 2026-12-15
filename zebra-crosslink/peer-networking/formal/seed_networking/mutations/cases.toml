@@ -1,0 +1,39 @@
+# Apply one edit at a time, to a disposable source copy. Each edit must match exactly once.
+[[mutation]]
+name = "suppress-retry"
+source = "tenderlink/src/transport.rs"
+before = "now.duration_since(*started) < self.limits.connect_timeout"
+after = "now.duration_since(*started) <= Duration::MAX"
+case = "HungDial"
+failure = "handoff deadline mismatch"
+
+[[mutation]]
+name = "count-blocked-command"
+source = "tenderlink/src/transport.rs"
+before = "if !accepted {"
+after = """if !accepted {
+                if let Some(trace) = &self.seed_trace { trace.handed_off(address); }"""
+case = "QueueBoundary"
+failure = "handoff mismatch"
+
+[[mutation]]
+name = "ignore-callback"
+source = "tenderlink/src/transport.rs"
+before = "let inbound = self.connecting.remove(&peer).is_none();"
+after = """if self.connecting.contains_key(&peer) { return; }
+                let inbound = self.connecting.remove(&peer).is_none();"""
+case = "CallbackTwice"
+failure = "session mismatch"
+
+[[mutation]]
+name = "skip-first-seed"
+source = "zebra-crosslink/peer-networking/src/discovery.rs"
+before = """self.seeds
+                .iter()
+                .filter(|address| {"""
+after = """self.seeds
+                .iter()
+                .skip(1)
+                .filter(|address| {"""
+case = "Silent"
+failure = "selection mismatch"

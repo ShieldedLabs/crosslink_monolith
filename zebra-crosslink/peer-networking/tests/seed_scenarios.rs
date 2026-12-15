@@ -1,0 +1,153 @@
+//! Run TLC-derived inputs through the real seed selection and transport admission paths.
+//! A successful simulated command says nothing about STP sending a fresh packet.
+use std::collections::BTreeMap;
+use std::net::Ipv6Addr;
+use std::path::PathBuf;
+
+use network_trace::testing::TraceProbe;
+use peer_networking::{PeerManager, CRYPTO_MAGIC};
+use serde::Deserialize;
+use tenderlink::stp::{new_keypair_from_connect_magic1_with_seed, STPAddress};
+use tenderlink::transport::simulation::SeedSimulation;
+
+#[derive(Deserialize)]
+struct Corpus {
+    gap: u64,
+    cases: BTreeMap<String, Case>,
+}
+
+#[derive(Deserialize)]
+struct Case {
+    shared: bool,
+    late: bool,
+    steps: Vec<(u64, String)>,
+}
+
+fn address(id: u8) -> STPAddress {
+    let key = new_keypair_from_connect_magic1_with_seed(CRYPTO_MAGIC, [id; 32]).unwrap();
+    STPAddress::from(Ipv6Addr::LOCALHOST, 40_000 + u16::from(id), &key)
+}
+
+fn poll(manager: &PeerManager, sim: &mut SeedSimulation, shared: bool, bft_first: bool) {
+    if shared && bft_first {
+        sim.bft();
+    }
+    let mut requests = Vec::new();
+    manager.reconnect_seeds(sim.base_snapshot(), &mut requests);
+    sim.base(requests);
+    if shared && !bft_first {
+        sim.bft();
+    }
+}
+
+fn run(name: &str, case: &Case, gap: u64, trace: &mut String) -> Result<(), &'static str> {
+    let seed = address(2);
+    let probe = TraceProbe::new(&seed);
+    let mut manager = PeerManager::new(address(1), vec![seed.clone()], 0);
+    manager.set_seed_trace(probe.observer());
+    let mut sim = SeedSimulation::new(seed.clone(), probe.observer());
+    sim.authenticate();
+    sim.disconnect();
+    let mut since = Some(0);
+    let mut paused = false;
+    let mut full = false;
+    let mut late = false;
+    let mut steps = case.steps.iter().peekable();
+    let (end, last) = case.steps.last().ok_or("missing horizon")?;
+    assert_eq!(last, "End");
+    for now in 0..=*end {
+        // Charge time before processing any event, including a late callback or handoff.
+        late |= since.is_some_and(|start| now - start > gap);
+        sim.advance_to(now);
+        // A command and the resulting connection can share a timestamp.
+        // Observe each action before the next input changes session visibility.
+        loop {
+            let step = steps.next_if(|(at, _)| *at == now);
+            let event = step.map_or("Service", |(_, event)| event.as_str());
+            match event {
+                "Full" | "Free" => {
+                    full = event == "Full";
+                    sim.set_full(full);
+                }
+                "Pause" => paused = true,
+                "Resume" => paused = false,
+                "Poll" | "Service" if !paused => {
+                    poll(&manager, &mut sim, case.shared, now % 2 == 0)
+                }
+                "Service" => (),
+                "Failed" => sim.fail(),
+                "Callback" | "Success" => {
+                    sim.authenticate();
+                    since = None;
+                }
+                "Lost" => {
+                    assert!(sim.live());
+                    sim.disconnect();
+                    since = Some(now);
+                }
+                "End" => (),
+                other => panic!("{name}: unknown scenario event {other}"),
+            }
+            let rows = probe.take_events();
+            for row in &rows {
+                trace.push_str(&format!("{now}.000000000 {row}\n"));
+            }
+            let accepted = sim.take_commands();
+            if sim.live() != since.is_none() {
+                return Err("session mismatch");
+            }
+            if accepted.len() != rows.iter().filter(|r| *r == "HandedOff").count() {
+                return Err("handoff mismatch");
+            }
+            if rows
+                .iter()
+                .any(|r| matches!(r.as_str(), "Selection 0 0" | "Selection 1 1"))
+            {
+                return Err("selection mismatch");
+            }
+            if !accepted.is_empty() {
+                if accepted.len() != 1 || accepted[0] != seed || full || sim.live() {
+                    return Err("unexpected command");
+                }
+                since = Some(now);
+            }
+            if step.is_none() {
+                break;
+            }
+        }
+    }
+    assert!(steps.next().is_none(), "{name}: unordered inputs");
+    trace.push_str(&format!("{end}.000000000 End\n"));
+    if late != case.late {
+        return Err("handoff deadline mismatch");
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a generated SEED_CASES file and IPv6 loopback"]
+fn replay_seed_scenarios() {
+    let path = PathBuf::from(std::env::var_os("SEED_CASES").expect("run scenarios/generate.py"));
+    let corpus: Corpus = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let output = path.parent().unwrap().join("simulation");
+    std::fs::create_dir_all(&output).unwrap();
+    let only = std::env::var("SEED_CASE").ok();
+    let mut count = 0;
+    for (name, case) in corpus.cases {
+        if only.as_ref().is_some_and(|wanted| wanted != &name) {
+            continue;
+        }
+        assert!(name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'));
+        let mut trace = String::from("0.000000000 Start\n");
+        let result = run(&name, &case, corpus.gap, &mut trace);
+        if result.is_err() || !name.starts_with("graph_") || only.is_some() {
+            std::fs::write(output.join(format!("{name}.trace")), trace).unwrap();
+        }
+        if let Err(reason) = result {
+            panic!("scenario {name}: {reason}");
+        }
+        count += 1;
+    }
+    assert!(count > 0, "no matching seed scenarios");
+    std::fs::write(output.join("count"), count.to_string()).unwrap();
+}

@@ -16,6 +16,7 @@ keywords.workspace = true
 categories = ["asynchronous", "caching", "cryptography::cryptocurrencies"]
 
 [features]
+seed-trace = ["dep:network-trace", "peer-networking/seed-trace", "tenderlink/seed-trace"]
 
 # Production features that activate extra dependencies, or extra features in dependencies
 
@@ -42,7 +43,9 @@ elasticsearch = [
 ]
 
 [dependencies]
+network-trace = { workspace = true, optional = true }
 zcash_keys = { workspace = true }
+peer-networking = { path = "../peer-networking" }
 tenderlink = { workspace = true }
 ed25519-zebra = { workspace = true }
 static_assertions = "1.1.0"

@@ -397,6 +397,10 @@ impl PumpThread {
 
 /// The transport of one sync loop. See the module docs.
 pub struct NetworkThreadHandle {
+    #[cfg(feature = "seed-simulation")]
+    simulated: Option<simulation::Control>,
+    #[cfg(feature = "seed-trace")]
+    seed_trace: Option<network_trace::SeedTrace>,
     endpoint: LockfreeEndpoint,
     pump: PumpThread,
     my_public_keys: Vec<Vec<u8>>,
@@ -643,6 +647,15 @@ impl SharedTransport {
             .expect("failed to spawn the STP dispatch thread");
     }
 
+    /// Observe one configured seed on both consumers and the dispatcher.
+    #[cfg(feature = "seed-trace")]
+    pub fn set_seed_trace(&self, trace: network_trace::SeedTrace) {
+        let mut hub = lock(&self.0);
+        let handle = &mut hub.handle;
+        trace.session(&handle.peers, |s| s.is_connected().then_some(&s.address));
+        handle.seed_trace = Some(trace);
+    }
+
     /// Dial only `keys`, whichever consumer asks: addresses learned from peers, and hole-punch
     /// requests, are not dialled. Peers may still dial us. For fixed topologies (test networks,
     /// a node kept behind its own relays).
@@ -763,7 +776,17 @@ impl ConsumerHandle {
 
 impl Hub {
     fn service(&mut self, me: Consumer, push: NetworkThreadPush) -> NetworkThreadPull {
-        let now = Instant::now();
+        self.service_with_clock(me, push, Instant::now)
+    }
+
+    // Share a clock for redial backoff and local attempt expiry. STP times its own handshakes.
+    fn service_with_clock(
+        &mut self,
+        me: Consumer,
+        push: NetworkThreadPush,
+        clock: impl Fn() -> Instant,
+    ) -> NetworkThreadPull {
+        let now = clock();
         let NetworkThreadPush { mut initiate_connections, wanted_connections, send_unreliable, send_bulk, send_bft_live } = push;
 
         let wanted: HashSet<ConnectionKey> = wanted_connections.iter().map(|(a, _)| a.connection_key()).collect();
@@ -790,6 +813,14 @@ impl Hub {
         }
         self.consumers[me as usize].wanted = wanted_connections;
 
+        #[cfg(feature = "seed-trace")]
+        if let Some(trace) = &self.handle.seed_trace {
+            let caller = match me {
+                Consumer::Base => network_trace::Caller::Base,
+                Consumer::Bft => network_trace::Caller::Bft,
+            };
+            trace.requested(caller, &initiate_connections);
+        }
         let asked = initiate_connections.len();
         let redial = &self.redial;
         initiate_connections.retain(|a| redial.get(&a.connection_key()).is_none_or(|r| now >= r.retry_at));
@@ -811,7 +842,9 @@ impl Hub {
             Consumer::Base => inner.send_unreliable = send_unreliable,
             Consumer::Bft => inner.send_bft_live.extend(send_unreliable),
         }
-        let (current_connections, received) = self.handle.service_sessions(inner, &self.consumers[me as usize].offered);
+        let (current_connections, received) = self.handle.service_sessions(
+            inner, &self.consumers[me as usize].offered, clock(),
+        );
         self.route(received);
 
         let mine = &mut self.consumers[me as usize];
@@ -920,6 +953,10 @@ impl NetworkThreadHandle {
             },
         );
         let handle = Self {
+            #[cfg(feature = "seed-simulation")]
+            simulated: None,
+            #[cfg(feature = "seed-trace")]
+            seed_trace: None,
             endpoint,
             pump: PumpThread {
                 cancel: Arc::new(AtomicBool::new(false)),
@@ -1024,7 +1061,7 @@ impl NetworkThreadHandle {
     }
 
     pub fn service(&mut self, push: NetworkThreadPush) -> NetworkThreadPull {
-        let (current_connections, received) = self.service_sessions(push, &HashMap::new());
+        let (current_connections, received) = self.service_sessions(push, &HashMap::new(), Instant::now());
         NetworkThreadPull {
             received_unreliable_messages: self.current_session_messages(&current_connections, received),
             current_connections,
@@ -1065,8 +1102,8 @@ impl NetworkThreadHandle {
         &mut self,
         push: NetworkThreadPush,
         sent_for: &HashMap<ConnectionKey, [u8; 64]>,
+        now: Instant,
     ) -> (Vec<(STPAddress, [u8; 64])>, SessionMessages) {
-        let now = Instant::now();
         let mut received = SessionMessages::new();
 
         self.drain_events(&mut received, now);
@@ -1180,6 +1217,10 @@ impl NetworkThreadHandle {
                 if self.peers.get(&peer).is_some_and(|s| s.reconnecting) {
                     self.peers.remove(&peer);
                 }
+                #[cfg(feature = "seed-trace")]
+                if let Some(trace) = &self.seed_trace {
+                    trace.failed(&address);
+                }
                 self.stats.connects_failed += 1;
             }
             Event::Disconnected { peer, reason: DisconnectReason::NetworkChanged | DisconnectReason::Replaced } => {
@@ -1197,7 +1238,13 @@ impl NetworkThreadHandle {
                 if let Some(state) = self.peers.get(&peer).filter(|state| state.is_connected()) {
                     received.push_back((peer, state.handshake_hash, data));
                 }
+                #[cfg(feature = "seed-trace")]
+                return; // Messages never change session visibility.
             }
+        }
+        #[cfg(feature = "seed-trace")]
+        if let Some(trace) = &self.seed_trace {
+            trace.session(&self.peers, |s| s.is_connected().then_some(&s.address));
         }
     }
 
@@ -1217,6 +1264,10 @@ impl NetworkThreadHandle {
                 state.outboxes.iter_mut().for_each(Outbox::clear);
             }
         }
+        #[cfg(feature = "seed-trace")]
+        if let Some(trace) = &self.seed_trace {
+            trace.session(&self.peers, |s| s.is_connected().then_some(&s.address));
+        }
     }
 
     /// Close `peer` now, whatever the wanted list says. Idempotent, like `close_unwanted`.
@@ -1224,6 +1275,10 @@ impl NetworkThreadHandle {
         if let Some(state) = self.peers.get_mut(&peer) {
             state.closing = true;
             state.outboxes.iter_mut().for_each(Outbox::clear);
+        }
+        #[cfg(feature = "seed-trace")]
+        if let Some(trace) = &self.seed_trace {
+            trace.session(&self.peers, |s| s.is_connected().then_some(&s.address));
         }
     }
 
@@ -1247,6 +1302,10 @@ impl NetworkThreadHandle {
         }
         self.connecting.insert(peer, now);
         self.pending_connects.push_back(address);
+        #[cfg(feature = "seed-trace")]
+        if let Some(trace) = &self.seed_trace {
+            trace.queued(self.pending_connects.back().unwrap());
+        }
     }
 
     fn flush_controls(&mut self) {
@@ -1268,8 +1327,20 @@ impl NetworkThreadHandle {
             self.peers.remove(&peer);
         }
         while let Some(address) = self.pending_connects.front() {
-            if !self.endpoint.try_connect(address.clone()) {
+            // The simulated endpoint controls only the public command boundary.
+            #[cfg(feature = "seed-simulation")]
+            let accepted = match &mut self.simulated {
+                Some(control) => control.try_connect(address),
+                None => self.endpoint.try_connect(address.clone()),
+            };
+            #[cfg(not(feature = "seed-simulation"))]
+            let accepted = self.endpoint.try_connect(address.clone());
+            if !accepted {
                 return; // ring full: retry from here next service, order preserved
+            }
+            #[cfg(feature = "seed-trace")]
+            if let Some(trace) = &self.seed_trace {
+                trace.handed_off(address);
             }
             self.pending_connects.pop_front();
         }
@@ -1367,6 +1438,12 @@ impl NetworkThreadHandle {
         }
     }
 }
+
+#[cfg(feature = "seed-simulation")]
+pub mod simulation;
+
+#[cfg(all(test, feature = "seed-trace"))]
+mod trace_contract;
 
 #[cfg(test)]
 mod tests {
@@ -1570,6 +1647,50 @@ mod tests {
         assert_eq!(a.stats.inbound_refused, 0);
         a.initiate(address, now);
         assert!(a.connecting.is_empty() && a.pending_connects.is_empty());
+    }
+
+    #[test]
+    fn seed_redial_backoff_and_pending_attempt_are_shared_by_both_consumers() {
+        let (handle, _pump, address) = reconnecting_node();
+        let peer = address.connection_key();
+        let mut hub = Hub {
+            handle,
+            consumers: Default::default(),
+            redial: HashMap::new(),
+            lock_times: Default::default(),
+            dial_only: None,
+        };
+        let start = Instant::now();
+        let connected = Event::Connected {
+            peer, address: address.clone(), handshake_hash: [2; 64],
+            magic2: shielded_transport_pigeon::stp::MAGIC2_APP_CROSSLINK,
+        };
+        hub.handle.handle_event(connected, &mut SessionMessages::new(), start);
+        for consumer in [Consumer::Base, Consumer::Bft] {
+            hub.consumers[consumer as usize].attached = true;
+            let pull = hub.service_with_clock(consumer, NetworkThreadPush::default(), || start);
+            assert_eq!(pull.current_connections.len(), 1);
+        }
+
+        // Base drops the session. Both consumers request a dial, even before backoff ends.
+        let dial = || NetworkThreadPush {
+            initiate_connections: vec![address.clone()],
+            ..Default::default()
+        };
+        let retry_at = start + REDIAL_BACKOFF_MIN;
+        hub.service_with_clock(Consumer::Base, dial(), || start);
+        hub.service_with_clock(Consumer::Bft, dial(), || retry_at - Duration::from_nanos(1));
+        assert_eq!(hub.handle.stats.redials_skipped, 2);
+        assert!(hub.handle.connecting.is_empty());
+
+        // A request from either side shares the same local timeout. The pump stays paused
+        // so these assertions are about dial admission, not packets sent on the wire.
+        hub.service_with_clock(Consumer::Bft, dial(), || retry_at);
+        let expires = retry_at + hub.handle.limits.connect_timeout;
+        hub.service_with_clock(Consumer::Base, dial(), || expires - Duration::from_nanos(1));
+        assert_eq!(hub.handle.connecting[&peer], retry_at);
+        hub.service_with_clock(Consumer::Base, dial(), || expires);
+        assert_eq!(hub.handle.connecting[&peer], expires);
     }
 
     #[test]
@@ -2798,7 +2919,12 @@ mod tests {
         let b_key = new_keypair_from_connect_magic1(CONNECT_MAGIC1_Noise_IK_25519_ChaChaPoly_BLAKE2b).unwrap();
         let b_port = free_port();
         let to_b = STPAddress::from(Ipv6Addr::LOCALHOST, b_port, &b_key).connection_key();
-        let new_b = || SharedTransport::new(vec![b_key.clone()], b_port, None, (1_000_000, 512 * 1024, 32 << 20));
+        // The expected connection key includes ::1. A wildcard socket can select
+        // a different source address on a host with multiple IPv6 interfaces.
+        let new_b = || SharedTransport::with_bind_ip(
+            vec![b_key.clone()], b_port, None, (1_000_000, 512 * 1024, 32 << 20),
+            TransportLimits::default(), Ipv6Addr::LOCALHOST.into(),
+        );
         let mut a_base = Loop::new(&a, Consumer::Base);
         let hash_at_a = |a_base: &Loop| a_base.connections.iter().find(|(addr, _)| addr.connection_key() == to_b).map(|(_, hash)| *hash);
 
