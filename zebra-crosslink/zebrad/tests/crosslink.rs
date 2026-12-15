@@ -1039,7 +1039,7 @@ fn crosslink_template_commits_to_its_fat_pointer_from_featurenet_upgrade_2() {
 
 /// The generator, validator, and mining template agree on a non-null pointer across Upgrade 5.
 #[test]
-fn crosslink_template_and_validator_use_bft_first_from_featurenet_upgrade_5() {
+fn crosslink_template_and_validator_agree_on_a_fat_pointer_from_featurenet_upgrade_5() {
     use zebra_chain::parameters::testnet::ConfiguredActivationHeights;
 
     set_test_name(function_name!());
@@ -2824,7 +2824,7 @@ impl BlockGen {
     /// activation block carries the reserved all-zero commitment, Heartwood/Canopy carry the raw
     /// history MMR root, and NU5 onward carries the ZIP-244 hashBlockCommitments, which also
     /// commits to the auth data of every transaction and, from FeaturenetUpgrade2, to the pointer
-    /// (from FeaturenetUpgrade5, as BftFirst).
+    /// (from FeaturenetUpgrade5, beside ZIP 244's commitment).
     fn commitment_bytes(
         network: &Network,
         height: BlockHeight,

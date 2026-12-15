@@ -45,7 +45,8 @@ pub struct DefaultRoots {
     pub(crate) auth_data_root: AuthDataRoot,
 
     /// The block commitment for the new block's header.
-    /// This hash covers `chain_history_root`, `auth_data_root` and `fat_pointer_digest`.
+    /// This hash covers `chain_history_root`, `auth_data_root`, `fat_pointer_digest` and
+    /// `fat_pointer_commitment`.
     ///
     /// `merkle_root` has its own field in the block header.
     #[serde(rename = "blockcommitmentshash")]
@@ -53,18 +54,20 @@ pub struct DefaultRoots {
     #[getter(copy)]
     pub(crate) block_commitments_hash: ChainHistoryBlockTxAuthCommitmentHash,
 
-    /// The value in ZIP 244's terminator slot, in display order: zero before `FeaturenetUpgrade2`
-    /// or for a null pointer, `S` under BftFirst. Pools recomputing the commitment need it.
+    /// The value in ZIP 244's terminator slot, in display order: the fat pointer's digest from
+    /// `FeaturenetUpgrade2` until `FeaturenetUpgrade5`, else zero. Pools recomputing the
+    /// commitment need it.
     #[serde(rename = "fatpointerdigest")]
     #[serde(with = "hex")]
     #[getter(copy)]
     pub(crate) fat_pointer_digest: [u8; 32],
 
-    /// `bft_info` as hex, under BftFirst only. The commitment is then
-    /// `H(bftinfo ‖ H(chainhistoryroot ‖ authdataroot ‖ fatpointerdigest))`.
-    #[serde(rename = "bftinfo", default, skip_serializing_if = "Option::is_none")]
+    /// The fat pointer's half of the commitment, in display order, from `FeaturenetUpgrade5` for
+    /// a non-null pointer only. The commitment is then
+    /// `H(H(chainhistoryroot ‖ authdataroot ‖ fatpointerdigest) ‖ fatpointercommitment)`.
+    #[serde(rename = "fatpointercommitment", default, skip_serializing_if = "Option::is_none")]
     #[new(default)]
-    pub(crate) bft_info: Option<String>,
+    pub(crate) fat_pointer_commitment: Option<String>,
 }
 
 impl DefaultRoots {
@@ -99,7 +102,7 @@ impl DefaultRoots {
 
         let uses_bft_info = block::uses_bft_info_commitment(net, height, fat_pointer);
         let fat_pointer_digest = if uses_bft_info {
-            block::fat_pointer_signatures_digest(fat_pointer)
+            [0; 32]
         } else {
             block::fat_pointer_digest_at(net, height, fat_pointer)
         };
@@ -137,8 +140,11 @@ impl DefaultRoots {
                 display_order.reverse();
                 display_order
             },
-            bft_info: uses_bft_info
-                .then(|| hex::encode(fat_pointer.vote_for_block_without_finalizer_public_key)),
+            fat_pointer_commitment: uses_bft_info.then(|| {
+                let mut display_order = block::fat_pointer_commitment(fat_pointer);
+                display_order.reverse();
+                hex::encode(display_order)
+            }),
         }
     }
 }

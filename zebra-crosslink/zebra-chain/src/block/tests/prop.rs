@@ -130,6 +130,95 @@ proptest! {
             prop_assert_eq!(wallet_header.hash().0, header.hash().0);
         }
     }
+
+    /// From FeaturenetUpgrade5 a non-null pointer's commitment is a two-level tree: ZIP 244's
+    /// commitment, zero terminator and all, on the left, and `H(bft_info ‖ S)` on the right.
+    /// From FeaturenetUpgrade2 until then the whole pointer's digest is ZIP 244's terminator, and
+    /// a null pointer keeps ZIP 244's commitment at every height. Changing a root, `bft_info` or
+    /// a signature changes the commitment wherever the commitment covers it.
+    #[test]
+    fn block_commitments_pair_zip_244_with_the_fat_pointer(
+        history in any::<[u8; 32]>(),
+        auth in any::<[u8; 32]>(),
+        pointer in prop_oneof![1 => Just(FatPointerToTFC::null()), 9 => any_fat_pointer()],
+        other_pointer in any_fat_pointer(),
+        upgrade_2 in 2u32..20,
+        upgrade_5_gap in 1u32..20,
+        height in 1u32..60,
+        changed_byte in any::<prop::sample::Index>(),
+        changed_bit in 0u8..8,
+    ) {
+        let _init_guard = zebra_test::init();
+
+        let blake2b = |personal: &[u8; 16], input: &[u8]| -> [u8; 32] {
+            blake2b_simd::Params::new()
+                .hash_length(32)
+                .personal(personal)
+                .hash(input)
+                .as_bytes()
+                .try_into()
+                .expect("32 byte array")
+        };
+        let upgrade_5 = upgrade_2 + upgrade_5_gap;
+        let network = Network::new_regtest(RegtestParameters::from(ConfiguredActivationHeights {
+            nu5: Some(1),
+            featurenet_upgrade_2: Some(upgrade_2),
+            featurenet_upgrade_5: Some(upgrade_5),
+            ..Default::default()
+        }));
+        let commitment = |history: [u8; 32], auth: [u8; 32], pointer: &FatPointerToTFC| {
+            <[u8; 32]>::from(block_commitments_at(
+                &network,
+                Height(height),
+                &ChainHistoryMmrRootHash::from(history),
+                &merkle::AuthDataRoot::from(auth),
+                pointer,
+            ))
+        };
+
+        let serialized = pointer.to_bytes();
+        let zip_244 = |terminator: [u8; 32]| {
+            blake2b(b"ZcashBlockCommit", &[history, auth, terminator].concat())
+        };
+        let expected = if pointer == FatPointerToTFC::null() || height < upgrade_2 {
+            zip_244([0; 32])
+        } else if height < upgrade_5 {
+            zip_244(blake2b(b"ZcashCLFatPtrHsh", &serialized))
+        } else {
+            let signatures = blake2b(b"ZcashCLFatPtrSig", &serialized[BFT_INFO_SIZE..]);
+            let fat_pointer = blake2b(
+                b"ZcashCLFatPtrCmt",
+                &[&serialized[..BFT_INFO_SIZE], &signatures[..]].concat(),
+            );
+            blake2b(b"ZcashCLBlkCommit", &[zip_244([0; 32]), fat_pointer].concat())
+        };
+        prop_assert_eq!(commitment(history, auth, &pointer), expected);
+
+        let mut changed_history = history;
+        changed_history[changed_byte.index(32)] ^= 1 << changed_bit;
+        prop_assert_ne!(commitment(changed_history, auth, &pointer), expected);
+        let mut changed_auth = auth;
+        changed_auth[changed_byte.index(32)] ^= 1 << changed_bit;
+        prop_assert_ne!(commitment(history, changed_auth, &pointer), expected);
+
+        let mut changed_info = pointer.clone();
+        changed_info.vote_for_block_without_finalizer_public_key
+            [changed_byte.index(BFT_INFO_SIZE)] ^= 1 << changed_bit;
+        let mut changed_signatures = pointer.clone();
+        match changed_signatures.signatures.first_mut() {
+            Some(signature) => signature.vote_signature[changed_byte.index(64)] ^= 1 << changed_bit,
+            None => changed_signatures.signatures.push(FatPointerSignature {
+                pub_key: PubKeyID([0; 32]),
+                vote_signature: [0; 64],
+            }),
+        }
+        for changed in [changed_info, changed_signatures, other_pointer] {
+            prop_assert_eq!(
+                commitment(history, auth, &changed) == expected,
+                changed == pointer || height < upgrade_2,
+            );
+        }
+    }
 }
 
 proptest! {
