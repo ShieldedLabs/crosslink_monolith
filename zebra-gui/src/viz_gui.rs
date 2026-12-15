@@ -163,7 +163,8 @@ pub struct NodeSync {
     pub our_tip_height: u64,
     pub target: SyncTarget,
     /// Set while a peer has proved a chain with clearly more work than ours that splits from ours
-    /// at this height or below, under our finalized tip.
+    /// at this height or below, deeper than the node rolls back: under the reorg limit or under
+    /// finality, whichever is higher. Compare it with `bc_finalized_tip_height` to tell which.
     pub heavier_fork_below: Option<u64>,
 }
 
@@ -781,6 +782,8 @@ pub enum FakeChain {
     /// The same nine blocks from height `FAKE_STALL_BASE`, with finality stuck
     /// `FAKE_STALL_LAG` blocks below them.
     Stalled,
+    /// The stalled chain, with a heavier fork seen below the reorg limit but above finality.
+    StalledForked,
     /// The same nine blocks from height `FAKE_SYNC_BASE`, final up to four above it, on a node
     /// that syncs toward `FAKE_SYNC_TARGET`, which a peer proved.
     SyncingProven,
@@ -799,7 +802,7 @@ pub const FAKE_SYNC_TARGET: u64 = 262_880;
 pub fn viz_gui_init(fake_chain: FakeChain, same_every_run: bool) -> VizState {
     let fake_data = fake_chain != FakeChain::None;
     let fake_base = match fake_chain {
-        FakeChain::Stalled => FAKE_STALL_BASE,
+        FakeChain::Stalled | FakeChain::StalledForked => FAKE_STALL_BASE,
         FakeChain::SyncingProven | FakeChain::SyncingClaimed => FAKE_SYNC_BASE,
         _ => 0,
     };
@@ -886,7 +889,7 @@ pub fn viz_gui_init(fake_chain: FakeChain, same_every_run: bool) -> VizState {
             } else {
                 fake_base
             };
-            let is_finalized = is_finalized && fake_chain != FakeChain::Stalled;
+            let is_finalized = is_finalized && !matches!(fake_chain, FakeChain::Stalled | FakeChain::StalledForked);
 
             if is_best_chain {
                 viz_state.bc_tip_height = viz_state.bc_tip_height.max(this_height);
@@ -941,7 +944,7 @@ pub fn viz_gui_init(fake_chain: FakeChain, same_every_run: bool) -> VizState {
         let bc_8  = make_bc(seq, bc_7,  bft3,    5, /*bc*/true, /*final*/false);
         let bc_8a = make_bc(seq, bc_7,  bft3,    5, /*bc*/false, /*final*/false);
 
-        if fake_chain == FakeChain::Stalled {
+        if matches!(fake_chain, FakeChain::Stalled | FakeChain::StalledForked) {
             viz_state.bc_finalized_tip_height = FAKE_STALL_BASE - FAKE_STALL_LAG;
         }
         viz_state.node_sync = NodeSync {
@@ -954,6 +957,7 @@ pub fn viz_gui_init(fake_chain: FakeChain, same_every_run: bool) -> VizState {
             heavier_fork_below: match fake_chain {
                 FakeChain::SyncingClaimed => Some(FAKE_SYNC_BASE - 1_800),
                 FakeChain::Forked => Some(3),
+                FakeChain::StalledForked => Some(FAKE_STALL_BASE - 200),
                 _ => None,
             },
         };

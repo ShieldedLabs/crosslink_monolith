@@ -1,0 +1,14 @@
+# scene stalled_forked
+# A node whose finality has stopped, that has seen a heavier fork splitting past the reorg limit
+# but above its finalized tip: the fork line says it is too deep, not that it undoes finality.
+settle 300
+expect "Fork too deep to follow"
+expect_not "Fork would undo finality"
+shot stalled_forked
+click "Network Info"
+expect "losing side"
+hover "Pool Balances"
+shot stalled_forked_open
+scales stalled_forked_open
+size minspec
+shot stalled_forked_open_minspec

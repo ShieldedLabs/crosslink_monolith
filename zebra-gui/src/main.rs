@@ -27,10 +27,12 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let scene = args.iter().position(|a| a == "--scene").and_then(|i| args.get(i + 1)).map(|s| s.as_str()).unwrap_or("default");
     // "stalled" is the default wallet on a chain whose finality has stopped a day and more ago.
     // "syncing" and "syncing_claimed" are a node far behind its peers, with the target proven or
-    // only claimed; "forked" is a node at its tip that has seen a heavier fork.
+    // only claimed; "forked" is a node at its tip that has seen a heavier fork below finality, and
+    // "stalled_forked" one whose finality has stopped, with a heavier fork past the reorg limit.
     let fake_chain = match scene {
         "default" => zebra_gui::FakeChain::Short,
         "stalled" => zebra_gui::FakeChain::Stalled,
+        "stalled_forked" => zebra_gui::FakeChain::StalledForked,
         "syncing" => zebra_gui::FakeChain::SyncingProven,
         "syncing_claimed" => zebra_gui::FakeChain::SyncingClaimed,
         "forked" => zebra_gui::FakeChain::Forked,

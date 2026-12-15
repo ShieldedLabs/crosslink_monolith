@@ -4946,7 +4946,7 @@ fn layout_ui<'clay: 'render, 'render>(c: &mut clay::ClayLayoutScope<'clay, 'rend
                                         });
                                     }
                                 }
-                                if viz.node_sync.heavier_fork_below.is_some() {
+                                if let Some(below) = viz.node_sync.heavier_fork_below {
                                     if let _ = elem().decl(Decl {
                                         child_gap: ui.scale(6.0),
                                         direction: LeftToRight,
@@ -4956,7 +4956,8 @@ fn layout_ui<'clay: 'render, 'render>(c: &mut clay::ClayLayoutScope<'clay, 'rend
                                         ..Decl
                                     }) {
                                         ui.text(ICON_ATTENTION_1, TextDecl { font: Icons, h: ui.scale(TEXT_BODY), colour: crate::style::RED, align: AlignX::Left, ..TextDecl });
-                                        ui.text("Fork would undo finality", TextDecl { h: ui.scale(TEXT_BODY), colour: net_text_colour, align: AlignX::Left, ..TextDecl });
+                                        let headline = if below <= viz.bc_finalized_tip_height { "Fork would undo finality" } else { "Fork too deep to follow" };
+                                        ui.text(headline, TextDecl { h: ui.scale(TEXT_BODY), colour: net_text_colour, align: AlignX::Left, ..TextDecl });
                                     }
                                 }
                             }
@@ -5020,9 +5021,14 @@ fn layout_ui<'clay: 'render, 'render>(c: &mut clay::ClayLayoutScope<'clay, 'rend
                                         }
                                         if let Some(below) = viz.node_sync.heavier_fork_below && let _ = elem().decl(Decl { child_gap: ui.scale(6.0), direction: LeftToRight, align: TopLeft, width: grow!(), height: fit!(), ..Decl }) {
                                             ui.text(ICON_ATTENTION_1, TextDecl { font: Icons, h: ui.scale(TEXT_SMALL), colour: crate::style::RED, align: AlignX::Left, ..TextDecl });
-                                            ui.text(frame_strf!(data,
-                                                "A peer proved more work on a chain that splits from ours at or below height {}, under blocks already final. Following it would undo final transactions, so this node stays on its own chain, and what is final here stays final.", below),
-                                                note_text_decl);
+                                            let note = if below <= viz.bc_finalized_tip_height {
+                                                frame_strf!(data,
+                                                    "A peer proved more work on a chain that splits from ours at or below height {}, under blocks already final. Following it would undo final transactions, so this node stays on its own chain, and what is final here stays final.", below)
+                                            } else {
+                                                frame_strf!(data,
+                                                    "A peer proved more work on a chain that splits from ours at or below height {}, deeper than this node rolls back, so it stays on its own chain. The blocks since then are not final, and this node may be the one on the losing side.", below)
+                                            };
+                                            ui.text(note, note_text_decl);
                                         }
                                         row(ui, data, "PoS Height", &format!("{}", viz.bft_tip_height));
                                         row(ui, data, "PoW Height", &format!("{}", viz.bc_tip_height));
