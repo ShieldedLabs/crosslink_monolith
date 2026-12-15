@@ -1,0 +1,6 @@
+# The localhost runs that decide many heights with hot keys time real STP traffic and signing;
+# beside the rest of the suite, Bonsai's 13 ms signatures on a loaded machine outlast their
+# timeouts. They take the whole machine.
+[[profile.default.overrides]]
+filter = 'test(/hot_keys_in_each_payload_mode/)'
+threads-required = "num-cpus"

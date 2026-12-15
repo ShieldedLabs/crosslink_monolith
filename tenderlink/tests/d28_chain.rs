@@ -722,3 +722,88 @@ fn received_chain_decision_retains_keyed_body_across_pending_recovery() {
         votes.iter().map(|v| v.signature.as_bytes().to_vec()).collect::<Vec<_>>()
     );
 }
+
+/// A node holding a hot key newer than its roster entry names signs with the named one and
+/// co-signs with the newer; the co-signature verifies under the newer key in its own context, the
+/// vote still verifies against the roster, and the certificate carries the primary signature only.
+#[test]
+fn newer_hot_key_co_signs_and_the_certificate_drops_the_co_signature() {
+    use zcash_primitives::bft::scheme::KeySpec;
+    let keys: Vec<_> = (0..4u8)
+        .map(|i| HotKeys::derived([0x60 + i; 32], KeySpec::Ed25519, [0x70 + i; 32], 1))
+        .collect();
+    let members: Vec<_> = keys
+        .iter()
+        .map(|k| Member {
+            identity: k.identity(),
+            hot_key: k.public_key(0).unwrap(),
+            key_version: 0,
+            weight: 1,
+        })
+        .collect();
+    let c = Config::crosslink([5; 32], members, 4096, u64::MAX / 2, config([0; 32], &[1]).timeouts()).unwrap();
+    let b = block(2, 3);
+    let bytes = b.zcash_serialize_to_vec().unwrap();
+    let content = ProposalContent {
+        height: 3,
+        round: 0,
+        valid_round: None,
+        id: c.body_id(&bytes),
+        signer: c.proposer(3, 0) as u32,
+    };
+    let h = Header::try_sign(&c, &keys[content.signer as usize], content).unwrap();
+    assert!(h.verify(&c));
+    assert_eq!(h.cosig.map(|cosig| cosig.key_version), Some(1));
+    // Identity and equality leave the co-signature out.
+    let bare = Header { cosig: None, ..h };
+    assert_eq!(bare, h);
+    assert_eq!(bare.identity(&c), h.identity(&c));
+    let votes: Vec<_> = [0, 1, 2]
+        .into_iter()
+        .map(|signer| {
+            Vote::try_sign(
+                &c,
+                &keys[signer],
+                VoteContent {
+                    height: 3,
+                    round: 0,
+                    kind: VoteKind::Precommit,
+                    id: Some(content.id),
+                    signer: signer as u32,
+                },
+            )
+            .unwrap()
+        })
+        .collect();
+    for (signer, vote) in votes.iter().enumerate() {
+        assert!(vote.verify(&c));
+        let cosig = vote.cosig.expect("the newer key co-signs");
+        assert_eq!(cosig.key_version, 1);
+        let newer = keys[signer].public_key(1).unwrap();
+        let mut signed = zcash_primitives::bft::VoteNamespace(c.domain())
+            .signed_vote_bytes(&ChainVote {
+                validator_address: PubKeyID(keys[signer].identity()),
+                value: TFCHash(content.id),
+                height: zcash_primitives::bft::BftHeight64(3),
+                typ: true,
+                round: 0,
+            }.to_bytes())
+            .to_vec();
+        assert!(cosig.signature.verify(&newer, context::VOTE_COSIGN, &signed));
+        assert!(!cosig.signature.verify(&newer, context::VOTE, &signed));
+        signed[0] ^= 1;
+        assert!(!cosig.signature.verify(&newer, context::VOTE_COSIGN, &signed));
+    }
+    let pointer = decision_fat_pointer(&c, 3, Proposal { header: &h, body: &bytes }, decision(&h, &votes)).unwrap();
+    for (signature, vote) in pointer.signatures.iter().zip(&votes) {
+        assert_eq!(signature.vote_signature.as_bytes(), vote.signature.as_bytes());
+    }
+    assert!(pointer.validate_signatures_with(&zcash_primitives::bft::VoteNamespace(c.domain()), |identity| {
+        c.members().iter().find(|m| m.identity == identity.0).map(|m| m.hot_key.clone())
+    }));
+    // The same votes signed by keys whose newest is the named one carry no co-signature.
+    let same = HotKeys::derived([0x60; 32], KeySpec::Ed25519, [0x70; 32], 0);
+    let vote = Vote::try_sign(&c, &same, votes[0].content).unwrap();
+    assert_eq!(vote.cosig, None);
+    assert_eq!(vote.signature, votes[0].signature);
+}

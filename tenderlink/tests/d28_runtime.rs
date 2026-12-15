@@ -1150,8 +1150,9 @@ fn localhost_heights_with_hot_keys(
                 .filter(|(j, _)| *j != i)
                 .map(|(_, a)| a.clone())
                 .collect();
-            let mut config = config(transport, roster.clone(), peers);
-            config.max_body = 1 << 20;
+            // The node's own constants: the fast test ones replay every vote every 60 ms, which
+            // with 7.8 KB Bonsai votes floods loopback STP until messages take seconds.
+            let mut config = RuntimeConfig::new(1, roster.clone(), [11; 32], 4, transport, peers);
             config.payload_mode = mode;
             let disk = Disk::new(&config);
             let callbacks = HostCallbacks {
