@@ -171,7 +171,7 @@ storage loss cannot occur or that operator instructions mechanically prevent it.
 
 All uses of a key in an overlapping vote scope must share the same nonrollbackable
 authority or be provably disjoint. Rust ownership of one `Engine`, a non-Clone store,
-and the WAL's lock do not fence a second independent image, raw signer,
+and the image's lock do not fence a second independent image, raw signer,
 legacy engine, or deployment using the same physical key. Ordinary startup was not
 found to launch duplicate engines, but global key/scope exclusivity remains an
 operational requirement. The chain namespace alone is not network/genesis isolation.

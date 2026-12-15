@@ -432,11 +432,17 @@ pub(crate) fn load(config: &ZebradConfig) -> Result<Seed> {
     let (file, bytes) = match existing {
         Some(seed) => seed,
         None => {
-            // The tenderlink WAL here records what the missing seed's key signed: restore that
+            // D28's signing image here records what the missing seed's key signed: restore that
             // seed rather than start a new key beside it.
-            let wal = zebra_state::new_network::tenderlink_wal::wal_path_for_seed(&path);
-            if fs::symlink_metadata(&wal).is_ok() {
-                bail!("seed {} is missing but the tenderlink WAL {} is present; restore the seed from backup, not a new identity", path.display(), wal.display());
+            let image = zebra_state::new_network::d28_image::image_path_for_seed(&path);
+            if zebra_state::new_network::d28_image::exists(&image) {
+                let journal = image.with_file_name(zebra_state::new_network::d28_image::JOURNAL_FILE_NAME);
+                bail!(
+                    "seed {} is missing but D28's signing image ({} or {}) is present; restore the seed from backup, not a new identity",
+                    path.display(),
+                    image.display(),
+                    journal.display(),
+                );
             }
             match fs::read_dir(&config.state.cache_dir) {
                 Ok(mut entries) => {

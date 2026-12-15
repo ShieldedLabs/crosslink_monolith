@@ -1883,8 +1883,8 @@ async fn end_pass(poll_interval: Duration) {
 }
 
 /// Run until transport/storage/finite-domain failure or cancellation. The host
-/// must refuse unimportable active legacy WAL before calling this function and
-/// must bind the durable backend to this signing public key.
+/// must bind the durable backend to this signing public key, and hold it for
+/// this node alone.
 pub async fn run<B: AtomicBlockStore + Send + 'static>(
     key: SigningKey,
     backend: B,

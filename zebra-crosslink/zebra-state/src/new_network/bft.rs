@@ -39,7 +39,6 @@ use super::ReadState;
 use crate::service::check::{self, difficulty::POW_ADJUSTMENT_BLOCK_SPAN, AdjustedDifficulty};
 use crate::service::finalized_state::bft::StoredDecision;
 use crate::service::finalized_state::ZebraDb;
-use super::tenderlink_wal::{TenderlinkWal, ASSUME_WAL_KEEPS_ITS_NEWEST_RECORD};
 use crate::service::write::WriteBlockWorkerTask;
 use crate::CrosslinkVerdict;
 
@@ -694,10 +693,9 @@ pub struct BftLaunch {
     /// base protocol. Filled in by `new_network::sync`; `None` gives tenderlink a transport of
     /// its own, keyed by `public_address` as before.
     pub network: Option<BftNetwork>,
-    /// This node's tenderlink WAL file, in its seed's directory
-    /// (`tenderlink_wal::wal_path_for_seed`), so the record of what the key signed stays with it.
-    /// D28's signing image sits beside it (`d28_image::image_path_for_wal`).
-    pub wal_path: std::path::PathBuf,
+    /// This node's D28 signing image, in its seed's directory (`d28_image::image_path_for_seed`),
+    /// so the record of what the key signed stays with it.
+    pub image_path: std::path::PathBuf,
 }
 
 pub struct BftNetwork {
@@ -1485,17 +1483,15 @@ pub(super) struct BftRunner {
     /// Tenderlink was due to start while catching up, or at or below `start_floor`. It starts from
     /// the stored chain once neither holds.
     pub(super) spawn_deferred: bool,
-    /// The highest height this node's key signed at under the engine before D28, or that an
-    /// import is loading, when that held D28 back: it starts only above it.
+    /// The last height an import is loading, when that held D28 back: it starts only above it.
     start_floor: Option<BftHeight64>,
-    /// This node held signing state beside its seed when it started, a D28 signing image or
-    /// tenderlink WAL records, so it is never held back while catching up: D28 resumes from its
-    /// image, and starts only above the WAL's highest record. Without either (a new node, or one
-    /// whose key never signed) it is held back while catching up.
-    has_wal: bool,
-    /// This node's tenderlink WAL, in its seed's directory; `None` without a launch. Opening it
-    /// holds the seed's signing files locked for this node.
-    wal: Option<Arc<TenderlinkWal>>,
+    /// This node held a D28 signing image beside its seed when it started, so it is never held
+    /// back while catching up: D28 resumes from its image. Without one (a new node, or one whose
+    /// key never signed) it is held back while catching up.
+    has_signing_image: bool,
+    /// The lock on this node's D28 signing image (`d28_image::lock`), held from the start for as
+    /// long as the node runs; `None` without a launch.
+    image_lock: Option<std::fs::File>,
     /// The height `restore` stopped at, below stored rows it could not take in because this
     /// state lacked a snapshot: `feed_stored` takes them in, one by one, as they become the next
     /// height with their snapshot held. `None` once no stored row is left above the chain.
@@ -2238,92 +2234,10 @@ fn note_conflicting_quorum(bft_state: &TMState) {
     }
 }
 
-/// The last TFC height an `import-chain` loads, set before the node starts. Up to it, tenderlink
-/// signs nothing at a height it holds no WAL record of (`TMState::signing_floor`): the import
-/// decides those heights, and a TFC of this node's own there would race the file's. Read at each
-/// tenderlink launch, not taken, so a relaunch keeps it.
+/// The last TFC height an `import-chain` loads, set before the node starts. D28 starts only above
+/// it: the import decides those heights, and a TFC of this node's own there would race the
+/// file's. Read at each D28 launch, not taken, so a relaunch keeps it.
 pub static IMPORT_SIGNING_FLOOR: Mutex<Option<BftHeight>> = Mutex::new(None);
-
-/// The tenderlink WAL records a node kept in the state at `config`, before the WAL moved beside
-/// its seed, read without writing to it. For `import-chain --keep-identity`, which carries them
-/// from a configured node last run by a release that kept them there.
-///
-/// A node last run by a release of the previous major format still holds its database under
-/// that format's directory: a read-only open never moves it, as the first normal start does. Its
-/// records are read there, in place, under the format it was written in.
-pub fn read_tenderlink_wal(config: &crate::Config, network: &Network) -> Result<Vec<(BftHeight64, Vec<u8>)>, String> {
-    let current = crate::service::finalized_state::FinalizedState::new_with_debug(
-        config,
-        network,
-        true,
-        #[cfg(feature = "elasticsearch")]
-        false,
-        true,
-    );
-    let err = match current {
-        Ok(state) => return Ok(state_wal(&state.db)),
-        Err(err) => err,
-    };
-    let Some(previous) = crate::service::finalized_state::disk_format::upgrade::previous_reusable_major() else {
-        return Err(err.to_string());
-    };
-    let Ok(Some(version)) = crate::config::database_format_version_on_disk(config, crate::constants::STATE_DATABASE_KIND, previous, network)
-    else {
-        return Err(err.to_string());
-    };
-    let db = crate::service::finalized_state::ZebraDb::new(
-        config,
-        crate::constants::STATE_DATABASE_KIND,
-        &version,
-        network,
-        true,
-        crate::service::finalized_state::STATE_COLUMN_FAMILIES_IN_CODE.iter().map(ToString::to_string),
-        true,
-    )
-    .map_err(|previous_err| format!("{err}; and under the previous format {version}: {previous_err}"))?;
-    Ok(state_wal(&db))
-}
-
-/// The WAL records kept in `db`'s state, each with its height.
-fn state_wal(db: &ZebraDb) -> Vec<(BftHeight64, Vec<u8>)> {
-    db.tenderlink_wal(BftHeight(0)).into_iter().map(|(height, record)| (BftHeight64::from(height), record)).collect()
-}
-
-/// Puts the records of the stopped node's WAL file at `wal_path` into its state at `config`, as a
-/// release from before the WAL moved kept them, and deletes the file: the state and WAL that
-/// release leaves, for tests of the first start that moves them out. Returns how many it put.
-#[cfg(any(test, feature = "proptest-impl"))]
-pub fn put_wal_back_in_state(config: &crate::Config, network: &Network, wal_path: &std::path::Path) -> usize {
-    let key = super::tenderlink_wal::key_of(wal_path).expect("the node left a WAL file");
-    let records = TenderlinkWal::open(wal_path, key).and_then(|wal| wal.records()).expect("the WAL file reads");
-    let state = crate::service::finalized_state::FinalizedState::new(
-        config,
-        network,
-        #[cfg(feature = "elasticsearch")]
-        false,
-    )
-    .expect("the stopped node's state opens");
-    for (height, record) in &records {
-        state.db.insert_tenderlink_wal(BftHeight::try_from(*height).expect("a test's heights fit"), record.clone());
-    }
-    std::fs::remove_file(wal_path).expect("the WAL file deletes");
-    records.len()
-}
-
-/// Moves the WAL records a node kept in its state, before the WAL moved in its seed's directory, into
-/// `wal`, then clears them from the state. Each is in `wal`, synced, before any is cleared, so a
-/// start stopped part way moves them again, and finds those it already moved the same. Returns
-/// how many there were, and the heights where `wal` already held a different record, which
-/// `TenderlinkWal::take_in` leaves this node signing nothing at.
-fn move_state_wal(db: &ZebraDb, wal: &TenderlinkWal) -> Result<(usize, Vec<BftHeight64>), String> {
-    let records = state_wal(db);
-    if records.is_empty() {
-        return Ok((0, Vec::new()));
-    }
-    let conflicts = wal.take_in(&records).map_err(|err| err.to_string())?;
-    db.clear_tenderlink_wal().map_err(|err| err.to_string())?;
-    Ok((records.len(), conflicts))
-}
 
 pub(super) struct ParkedDecision {
     source: Source,
@@ -2364,8 +2278,8 @@ impl BftRunner {
             catching_up: false,
             spawn_deferred: false,
             start_floor: None,
-            has_wal: false,
-            wal: None,
+            has_signing_image: false,
+            image_lock: None,
             stored_from: None,
             screened_certificate: None,
         };
@@ -2373,42 +2287,20 @@ impl BftRunner {
         *BFT_DB.write().unwrap() = Some(block_writer.finalized_state.db.clone());
         crate::new_network::fin::load(&block_writer.finalized_state.db);
         if let Some(launch) = runner.launch.as_ref() {
-            let dir = &launch.wal_path;
-            let key = <[u8; 32]>::from(ed25519_zebra::VerificationKeyBytes::from(&launch.signing_key));
-            let wal = TenderlinkWal::open(dir, key).unwrap_or_else(|err| {
-                panic!("cannot open this node's tenderlink WAL at {}: {err}; a key without its WAL must not sign", dir.display())
-            });
-            // A node last run by a release that kept the WAL in its state moves it here first.
-            match move_state_wal(&block_writer.finalized_state.db, &wal) {
-                Ok((0, _)) => {}
-                Ok((moved, conflicts)) => {
-                    tracing::info!("moved {moved} tenderlink WAL records from the state to {}, in the seed's directory", dir.display());
-                    if !conflicts.is_empty() {
-                        tracing::error!(
-                            "the state and {} held different WAL records for BFT heights {conflicts:?}; this node signs nothing at those heights",
-                            dir.display(),
-                        );
-                    }
-                }
-                Err(err) => panic!("cannot move this node's tenderlink WAL from the state to {}: {err}", dir.display()),
-            }
-            // The WAL keeps its newest record whatever it prunes, so a node whose key has signed
-            // holds at least one.
-            let () = ASSUME_WAL_KEEPS_ITS_NEWEST_RECORD;
-            let records = wal.records().unwrap_or_else(|err| {
-                panic!("cannot read this node's tenderlink WAL at {}: {err}; a key without its WAL must not sign", dir.display())
+            let image_path = &launch.image_path;
+            let lock = super::d28_image::lock(image_path).unwrap_or_else(|err| {
+                panic!("cannot lock this node's D28 signing image at {}: {err}; two nodes on one image would sign a height twice", image_path.display())
             });
             // Either D28 file counts, whatever it holds: a damaged image is no fresh key.
-            let has_d28 = super::d28_image::exists(&super::d28_image::image_path_for_wal(dir));
-            runner.has_wal = has_d28 || !records.is_empty();
-            runner.wal = Some(Arc::new(wal));
+            runner.has_signing_image = super::d28_image::exists(image_path);
+            runner.image_lock = Some(lock);
         }
         if runner.launch.is_some() {
-            // A chain-bootstrapped node restarting with a stored chain and no WAL holds tenderlink
-            // back until the sync loop has heard from peers whether it is behind
-            // (`set_catching_up`); it is started by `tick` then. One with a WAL, and a
+            // A chain-bootstrapped node restarting with a stored chain and no signing image holds
+            // D28 back until the sync loop has heard from peers whether it is behind
+            // (`set_catching_up`); it is started by `tick` then. One with an image, and a
             // supplied-BFT network, starts it here.
-            runner.catching_up = !runner.rules.fetches_genesis() && !runner.has_wal;
+            runner.catching_up = !runner.rules.fetches_genesis() && !runner.has_signing_image;
             runner.restore(read_state, block_writer);
         }
         // Conflicting quorums seen before this start, from the certificates the state keeps.
@@ -3361,8 +3253,8 @@ impl BftRunner {
             self.launch = None;
             return;
         }
-        // A node with signing state beside its seed is never held back (see `has_wal`).
-        if self.catching_up && !self.has_wal {
+        // A node with a signing image beside its seed is never held back (see `has_signing_image`).
+        if self.catching_up && !self.has_signing_image {
             if !self.spawn_deferred {
                 tracing::info!("holding tenderlink back until the decided BFT chain is caught up with peers");
             }
@@ -3375,23 +3267,13 @@ impl BftRunner {
             return;
         }
         let initial_height = height_after(&ingest);
-        // D28 keeps no record of what the key signed under the engine before it (the tenderlink
-        // WAL), nor of the heights an `import-chain` is still loading (`IMPORT_SIGNING_FLOOR`): a
-        // vote of its own at one of those heights could contradict one the key gave, or race the
-        // import's. It starts only above both.
-        let () = ASSUME_WAL_KEEPS_ITS_NEWEST_RECORD;
-        let wal_floor = match self.wal.as_ref().expect("a launch opens the WAL").records() {
-            Ok(records) => records.iter().map(|(height, _)| *height).max(),
-            Err(err) => {
-                tracing::error!("cannot read this node's tenderlink WAL: {err}; D28 does not start, since a key without its WAL must not sign");
-                self.launch = None;
-                return;
-            }
-        };
+        // D28 does not know the heights an `import-chain` is still loading
+        // (`IMPORT_SIGNING_FLOOR`): a vote of its own at one of them could race the import's. It
+        // starts only above them.
         let import_floor = IMPORT_SIGNING_FLOOR.lock().unwrap().map(BftHeight64::from);
-        if let Some(floor) = wal_floor.max(import_floor).filter(|&floor| initial_height <= floor) {
+        if let Some(floor) = import_floor.filter(|&floor| initial_height <= floor) {
             if !self.spawn_deferred {
-                tracing::info!("holding D28 back until the decided BFT chain passes height {floor}, which this key signed at before D28 or an import loads");
+                tracing::info!("holding D28 back until the decided BFT chain passes height {floor}, the last an import loads");
             }
             // `tick` starts it from the decided tip once the chain is past it.
             self.spawn_deferred = true;
@@ -3411,7 +3293,7 @@ impl BftRunner {
             network.transport, network.seeds,
         );
         config.max_bft_addresses = launch.max_bft_addresses;
-        let image_path = super::d28_image::image_path_for_wal(&launch.wal_path);
+        let image_path = launch.image_path.clone();
         let backend = match super::d28_image::D28ImageFile::open(
             &image_path,
             ed25519_zebra::VerificationKeyBytes::from(&launch.signing_key).into(),
@@ -3643,66 +3525,21 @@ fn recency_status_from(bft_state: &TMState, bft_key_address_map: &BftAddressMap)
 
 #[cfg(test)]
 mod tests {
-    /// `import-chain --keep-identity` reads a stopped node's WAL records back exactly, opening its
-    /// state read-only.
-    #[test]
-    fn a_stopped_nodes_wal_records_are_read_back_for_keep_identity() {
-        use crate::service::finalized_state::FinalizedState;
-        let dir = tempfile::tempdir().unwrap();
-        let config = crate::Config { cache_dir: dir.path().to_owned(), ephemeral: false, ..crate::Config::default() };
-        let network = Network::new_regtest(Default::default());
-        let records = vec![(BftHeight64(3), vec![1, 2, 3]), (BftHeight64(4), vec![4, 5])];
-        {
-            let state = FinalizedState::new_with_debug(
-                &config,
-                &network,
-                true,
-                #[cfg(feature = "elasticsearch")]
-                false,
-                false,
-            )
-            .unwrap();
-            for (height, record) in records.clone() {
-                state.db.insert_tenderlink_wal(BftHeight::try_from(height).unwrap(), record);
-            }
-        }
-        assert_eq!(super::read_tenderlink_wal(&config, &network), Ok(records));
-    }
-
-    /// A node last run by a release that kept the WAL in its state has its records moved to the
-    /// WAL file in its seed's directory and cleared from the state. A height the two disagree on is left signing nothing,
-    /// and a second start moves nothing.
-    #[test]
-    fn the_wal_a_state_kept_moves_beside_the_seed() {
-        use crate::service::finalized_state::FinalizedState;
-        let state = FinalizedState::new(&crate::Config::ephemeral(), &Network::new_regtest(Default::default()), #[cfg(feature = "elasticsearch")] false).unwrap();
-        state.db.insert_tenderlink_wal(BftHeight(3), vec![3]);
-        state.db.insert_tenderlink_wal(BftHeight(4), vec![4]);
-        let dir = tempfile::tempdir().unwrap();
-        let wal = super::TenderlinkWal::open(&dir.path().join(super::super::tenderlink_wal::WAL_FILE_NAME), [5; 32]).unwrap();
-        wal.write(BftHeight64(4), &[44]).unwrap();
-
-        assert_eq!(super::move_state_wal(&state.db, &wal).unwrap(), (2, vec![BftHeight64(4)]));
-        assert_eq!(wal.records().unwrap(), vec![(BftHeight64(3), vec![3]), (BftHeight64(4), Vec::new())]);
-        assert!(state.db.tenderlink_wal(BftHeight(0)).is_empty(), "the state keeps none");
-        assert_eq!(super::move_state_wal(&state.db, &wal).unwrap(), (0, Vec::new()));
-    }
-
     use super::*;
 
     // Neutral fixture only: these tests never open storage, connect, or sign a vote.
     fn test_bft_launch() -> BftLaunch {
-        // Each launch has a directory of its own, kept to the end of the test process, since the
-        // open WAL locks its files.
+        // Each launch has a directory of its own, kept to the end of the test process, since a
+        // runner holds its signing image locked.
         let seed_dir = tempfile::tempdir().unwrap();
-        let wal_path = seed_dir.path().join(super::super::tenderlink_wal::WAL_FILE_NAME);
+        let image_path = seed_dir.path().join(super::super::d28_image::IMAGE_FILE_NAME);
         std::mem::forget(seed_dir);
         BftLaunch {
             max_bft_addresses: 0,
             signing_key: ed25519_zebra::SigningKey::from([19; 32]),
             public_address: "127.0.0.1:0".to_owned(),
             network: None,
-            wal_path,
+            image_path,
         }
     }
 
@@ -4180,26 +4017,23 @@ mod tests {
     fn host_integration_signing_files_beside_the_seed_decide_when_d28_starts() {
         isolated_host_test("host_integration_signing_files_beside_the_seed_decide_when_d28_starts", || {
             let _init = zebra_test::init();
-            for (d28_image, wal_height) in [(false, None), (true, None), (false, Some(1)), (false, Some(3))] {
+            for (d28_image, import_floor) in [(false, None), (true, None), (true, Some(1)), (true, Some(3))] {
                 let mut fixture = HostFixture::with_bootstrap(host_bootstrap().activation_height().unwrap(), host_bootstrap());
                 fixture.aggregate(1, Some(host_stakes(10)));
                 let (genesis, pointer) = fixture.runner.rules.build_bootstrap_genesis(&fixture.read).unwrap();
                 fixture.writer.finalized_state.db.write_bft_decision(BftHeight(0), &genesis, &pointer).unwrap();
                 let launch = test_bft_launch();
                 if d28_image {
-                    std::fs::write(super::super::d28_image::image_path_for_wal(&launch.wal_path), b"damaged").unwrap();
+                    std::fs::write(&launch.image_path, b"damaged").unwrap();
                 }
-                if let Some(height) = wal_height {
-                    let key = <[u8; 32]>::from(ed25519_zebra::VerificationKeyBytes::from(&launch.signing_key));
-                    TenderlinkWal::open(&launch.wal_path, key).unwrap().write(BftHeight64(height), &[1]).unwrap();
-                }
+                *IMPORT_SIGNING_FLOOR.lock().unwrap() = import_floor.map(BftHeight);
                 let restores = BFT_RESTORES.load(std::sync::atomic::Ordering::Relaxed);
                 // An ephemeral state restores and starts like a persistent one: what the key
                 // signed is beside its seed.
                 fixture.runner = BftRunner::new(Some(launch), &crate::Config::ephemeral(),
                     &fixture.read, &mut fixture.writer, fixture.runtime.handle().clone());
-                let has_signed = d28_image || wal_height.is_some();
-                assert_eq!(fixture.runner.has_wal, has_signed);
+                let has_signed = d28_image;
+                assert_eq!(fixture.runner.has_signing_image, has_signed);
                 assert_eq!(fixture.runner.catching_up, !has_signed);
                 assert_eq!(BFT_RESTORES.load(std::sync::atomic::Ordering::Relaxed), restores + 1);
                 assert_eq!(decided_len(), 1);
@@ -4207,12 +4041,12 @@ mod tests {
                 for _ in 0..2 {
                     fixture.runner.tick(&fixture.read, &mut fixture.writer);
                 }
-                // D28 starts at height 1, which only a WAL record at or above holds back. Started,
+                // D28 starts at height 1, which only an import floor at or above holds back. Started,
                 // it finds no transport in this fixture and gives up its launch.
-                let held = !has_signed || wal_height.is_some_and(|height| height >= 1);
+                let held = !has_signed || import_floor.is_some_and(|height| height >= 1);
                 assert_eq!(fixture.runner.launch.is_some(), held);
                 assert_eq!(fixture.runner.spawn_deferred, held);
-                assert_eq!(fixture.runner.start_floor, wal_height.map(BftHeight64));
+                assert_eq!(fixture.runner.start_floor, import_floor.map(|height| BftHeight64(u64::from(height))));
                 if !has_signed {
                     fixture.runner.catching_up = false;
                     fixture.runner.tick(&fixture.read, &mut fixture.writer);

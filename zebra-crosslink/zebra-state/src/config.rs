@@ -71,8 +71,8 @@ pub struct Config {
     /// Older releases stored `secret.seed` here: back it up and run `zebrad migrate-seed`
     /// before deleting a legacy cache. Chain data cannot recover lost private keys.
     ///
-    /// The finalizer's BFT signing history (its tenderlink WAL and D28 signing image) lives
-    /// beside the seed, not here, so deleting this directory keeps it. Deleting chain data
+    /// The finalizer's BFT signing history (its D28 signing image) lives beside the seed, not
+    /// here, so deleting this directory keeps it. Deleting chain data
     /// requires a re-sync.
     ///
     /// The default directory is platform dependent, based on

@@ -203,14 +203,6 @@ fn run_lives(bytes: &[u8]) -> ! {
             if carry.wipe_state {
                 std::fs::remove_dir_all(dir.join("state")).expect("the state deletes");
             }
-            if carry.wal_to_state {
-                let node_config = carry.node_config.clone().unwrap_or_else(|| node_config_for_test(bytes));
-                let network = test_network(&crosslink_parameters_for_test(bytes), &node_config);
-                let state = zebra_state::Config { cache_dir: dir.join("state"), ephemeral: false, ..zebra_state::Config::default() };
-                let wal = dir.join("identity").join(zebra_state::new_network::tenderlink_wal::WAL_FILE_NAME);
-                let put = zebra_state::new_network::bft::put_wal_back_in_state(&state, &network, &wal);
-                println!("RESTART: put {put} WAL records back in the state, where a release before the WAL moved kept them");
-            }
             if let Some(height) = carry.lose_from {
                 lose_backed_up_blocks(&dir.join("state"), height);
             }
@@ -5783,7 +5775,7 @@ fn import_signing_floor_scene(test_name: &'static str, held: bool) {
     tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
     tf.push_instr_expect_bft_proposer(TF_BFT_THE_NODE, 1, 0, 0);
     tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
-    // Any proposal of the node's at 1.0: signing it goes through the WAL, as every vote does.
+    // Any proposal of the node's at 1.0: signing it goes through the signing image, as every vote does.
     tf.push_instr_expect_bft_sent(2, 1, 0, None, if held { SHOULD_FAIL } else { 0 });
 
     push_scene_decision(&mut tf, &decided[0], 0);
@@ -6025,7 +6017,7 @@ fn crosslink_bft_own_candidate_with_a_bad_signature_is_refused_without_a_crash()
 }
 
 /// A finalizer that crashes after precommitting a value at 1.0 and restarts must not vote anything
-/// else at 1.0: it replays the votes its WAL holds instead of voting afresh. Time then runs past
+/// else at 1.0: it replays the votes its signing image holds instead of voting afresh. Time then runs past
 /// the round's timeouts, where a node that had forgotten its votes would prevote nil at 1.0. The
 /// harness fails the test if the node sends two different votes for one height, round and step,
 /// across the restart as well as within a life.
@@ -6070,13 +6062,13 @@ fn crosslink_bft_finalizer_restarting_mid_round_votes_nothing_else_at_that_round
     finalizer_restarting_mid_round_scene(function_name!(), false);
 }
 
-/// A finalizer that restarts starts tenderlink at once when it holds WAL records: whatever it
-/// signed at a height it passes while catching up is in them. One that has signed nothing is held
+/// A finalizer that restarts starts D28 at once when it holds a signing image: whatever it
+/// signed at a height it passes while catching up is in it. One that has signed nothing is held
 /// back while it catches up. Either way the node restores its decided chain once per start.
 fn restarted_finalizer_scene(test_name: &'static str, signed_before_restart: bool) {
     set_test_name(test_name);
     let mut tf = TF::new(&BFT_ROUNDS_PARAMETERS);
-    // The node proposes at 1.0 and prevotes it, which writes a WAL record before it is sent.
+    // The node proposes at 1.0 and prevotes it, which writes its signing image before it is sent.
     bft_rounds_scene(&mut tf, &[signed_before_restart]);
     if signed_before_restart {
         tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
@@ -6093,75 +6085,32 @@ fn restarted_finalizer_scene(test_name: &'static str, signed_before_restart: boo
 }
 
 #[test]
-fn crosslink_bft_restarted_finalizer_with_a_wal_is_not_held_back() {
+fn crosslink_bft_restarted_finalizer_with_a_signing_image_is_not_held_back() {
     restarted_finalizer_scene(function_name!(), true);
 }
 
 #[test]
-fn crosslink_bft_restarted_finalizer_with_a_wal_is_not_held_back_control() {
+fn crosslink_bft_restarted_finalizer_with_a_signing_image_is_not_held_back_control() {
     restarted_finalizer_scene(function_name!(), false);
 }
 
 /// A finalizer whose state is deleted and its seed kept, as an operator who resyncs leaves it,
-/// still holds its WAL, which lives in the seed's directory. It prevoted the proposal for 1.0; its state
-/// goes, the chain comes back as it first came, and 1.0 runs again with no proposal. It knows it
-/// prevoted, so it does not prevote again: a node that had lost the record would prevote nil
-/// after the propose timeout, a second prevote at 1.0, which the harness reports as an
-/// equivocation. When the WAL lived in the state, deleting it lost the record.
+/// still holds D28's signing image, which lives in the seed's directory. It prevoted the proposal
+/// for 1.0; its state goes, the chain comes back as it first came, and 1.0 runs again with no
+/// proposal. It knows it prevoted, so it does not prevote again: a node that had lost the record
+/// would prevote nil after the propose timeout, a second prevote at 1.0, which the harness reports
+/// as an equivocation.
 #[test]
-fn crosslink_bft_finalizer_whose_state_is_deleted_keeps_its_wal() {
+fn crosslink_bft_finalizer_whose_state_is_deleted_keeps_its_signing_image() {
     deleted_state_scene(function_name!(), true);
 }
 
-/// As crosslink_bft_finalizer_whose_state_is_deleted_keeps_its_wal, but the node saw no proposal
-/// before its state went, so it signed nothing: afterwards it prevotes nil at 1.0. Shows the scene
-/// reaches the prevote the test above must not see.
+/// As crosslink_bft_finalizer_whose_state_is_deleted_keeps_its_signing_image, but the node saw no
+/// proposal before its state went, so it signed nothing: afterwards it prevotes nil at 1.0. Shows
+/// the scene reaches the prevote the test above must not see.
 #[test]
-fn crosslink_bft_finalizer_whose_state_is_deleted_keeps_its_wal_control() {
+fn crosslink_bft_finalizer_whose_state_is_deleted_keeps_its_signing_image_control() {
     deleted_state_scene(function_name!(), false);
-}
-
-/// A finalizer upgrading from a release that kept its WAL in the state moves the records to the
-/// WAL file on its first start, and keeps to them. It prevoted the proposal for 1.0 under the old
-/// layout; after the upgrade, 1.0 runs on with no proposal, and it does not prevote again. Had the
-/// move lost the record, it would prevote nil after the propose timeout, which the harness
-/// reports as an equivocation.
-#[test]
-fn crosslink_bft_finalizer_upgrading_moves_its_wal_out_of_the_state() {
-    upgrading_finalizer_scene(function_name!(), true);
-}
-
-/// As crosslink_bft_finalizer_upgrading_moves_its_wal_out_of_the_state, but the node saw no
-/// proposal, so there was nothing to move: afterwards it prevotes nil at 1.0. Shows the scene
-/// reaches the prevote the test above must not see.
-#[test]
-fn crosslink_bft_finalizer_upgrading_moves_its_wal_out_of_the_state_control() {
-    upgrading_finalizer_scene(function_name!(), false);
-}
-
-fn upgrading_finalizer_scene(test_name: &'static str, prevoted: bool) {
-    set_test_name(test_name);
-    let mut tf = TF::new(&BFT_ROUNDS_PARAMETERS);
-    let scene = bft_rounds_scene(&mut tf, &[false]);
-    let proposer = u16::try_from(scene.proposer(1, 0)).expect("the node does not propose 1.0");
-    let value = bft_proposal_value(&bft_rounds_decisions(&scene, 20, 1)[0].1);
-    let id = bft_value_id(&value);
-
-    tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
-    if prevoted {
-        tf.push_instr_bft_recv_proposal(proposer, 1, 0, -1, 0, &value, 0);
-        tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
-        tf.push_instr_expect_bft_sent(0, 1, 0, Some(&id), 0);
-    }
-    tf.push_instr_restart_with_wal_in_state(false);
-    // Past 1.0's propose timeout, after which a node that holds no prevote there prevotes nil.
-    for _ in 0..40 {
-        tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
-    }
-    tf.push_instr_expect_bft_sent(0, 1, 0, None, if prevoted { SHOULD_FAIL } else { 0 });
-    tf.push_instr_expect_node_alive(0);
-
-    test_bytes(tf.write_to_bytes());
 }
 
 fn deleted_state_scene(test_name: &'static str, prevoted: bool) {

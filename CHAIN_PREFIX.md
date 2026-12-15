@@ -123,28 +123,18 @@ holds the seed locked, because two nodes with one seed vote as the same finalize
 configured node first. A seed still in the legacy place inside the state must be migrated first
 (`zebrad migrate-seed`).
 
-The key's signing history comes with it: the rebuilt node runs on the configured node's
-tenderlink WAL, `tenderlink.wal` in the seed's directory, the record of every height and round
-its key signed. So it never signs a height and round its key already signed with another value,
-which a finalizer can be slashed for. The WAL keeps only its
-last 64 heights, and an import starts tenderlink far below them, so tenderlink also signs nothing
-below the highest height in its WAL at a height it holds no record of. It follows the others
-there, and fetches the decided TFCs up to that height from any peer that holds them. A
-configured node last run by a release that kept the WAL in its state has those records moved
-into `tenderlink.wal` first, read from its state without moving its database, under the
-previous major format if that is where it lies. A height the two places hold different records
-for is one the rebuilt node signs nothing at. `--keep-identity` refuses if there is no WAL file
-and the state cannot be read for one: with no WAL, what its key signed is unknown.
+The key's signing history comes with it: the rebuilt node runs on the configured node's D28
+signing image, `tenderlink_d28.img` and `tenderlink_d28.journal` in the seed's directory, the
+record of what its key signed and may still sign. So it never signs a value its key already
+signed against, which a finalizer can be slashed for. Where the image holds a height above the
+imported chain, D28 signs nothing until the chain reaches it, and resumes from the image there.
 
-Every import also holds tenderlink back from the heights the file decides. Before the node
-starts, the import reads the file and finds the last TFC it loads, after any `--height` cut. Up
-to that height, tenderlink signs nothing at a height it holds no WAL record of, as if its WAL
-reached there. So it never decides a TFC of its own that races the one the file is about to
-load. Above that height it signs as usual. At a height where the node holds a WAL record, as
-one carried by `--keep-identity` can be, it resumes from the record instead, under the lock the
-record holds, as after any restart. If the file fails to load part of the way up, the
-node follows the others up to that height; a lone finalizer with no peers waits there for its
-operator. [FINALIZER_RECOVERY.md](FINALIZER_RECOVERY.md) says what to do then.
+Every import also holds D28 back from the heights the file decides. Before the node starts,
+the import reads the file and finds the last TFC it loads, after any `--height` cut. D28 does
+not start until the decided chain passes that height, so it never decides a TFC of its own that
+races the one the file is about to load. Above that height it signs as usual. If the file fails
+to load part of the way up, the node follows the others up to that height; a lone finalizer with
+no peers waits there for its operator. [FINALIZER_RECOVERY.md](FINALIZER_RECOVERY.md) says what to do then.
 
 `--trusted` skips only the proof, signature and script checks (`verify_expensive`) for the
 file's PoW blocks. Everything else above still runs. Use it for files from a node you trust,

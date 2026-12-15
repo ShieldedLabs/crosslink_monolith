@@ -47,7 +47,6 @@ mod tx_relay_bridge;
 mod tx_relay_state;
 pub mod fin;
 pub mod flyclient;
-pub mod tenderlink_wal;
 pub mod d28_image;
 mod serialized_blocks;
 use checkpoint::Checkpoint;

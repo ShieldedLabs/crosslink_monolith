@@ -71,11 +71,6 @@ impl FromDisk for StoredFatPointer {
     }
 }
 
-/// This node's tenderlink WAL record for one BFT height, in tenderlink's own encoding, which only
-/// tenderlink reads.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct TenderlinkWalRecord(pub Vec<u8>);
-
 /// The key of a conflicting certificate this node keeps: the BFT height, then the block the
 /// certificate is for. Heights sort first, big-endian.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -102,19 +97,5 @@ impl FromDisk for BftConflictKey {
             height: u32::from_be_bytes(bytes[..4].try_into().expect("a conflict key is 36 bytes")),
             other: bytes[4..36].try_into().expect("a conflict key is 36 bytes"),
         }
-    }
-}
-
-impl IntoDisk for TenderlinkWalRecord {
-    type Bytes = Vec<u8>;
-
-    fn as_bytes(&self) -> Self::Bytes {
-        self.0.clone()
-    }
-}
-
-impl FromDisk for TenderlinkWalRecord {
-    fn from_bytes(bytes: impl AsRef<[u8]>) -> Self {
-        TenderlinkWalRecord(bytes.as_ref().to_vec())
     }
 }

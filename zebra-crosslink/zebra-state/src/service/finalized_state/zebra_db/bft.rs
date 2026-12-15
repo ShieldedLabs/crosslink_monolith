@@ -6,7 +6,7 @@ use zebra_chain::block::{self, Height};
 
 use crate::service::finalized_state::{
     disk_db::DiskWriteBatch,
-    disk_format::bft::{BftConflictKey, BftHeight, StoredTFC, StoredFatPointer, TenderlinkWalRecord},
+    disk_format::bft::{BftConflictKey, BftHeight, StoredTFC, StoredFatPointer},
     disk_format::fin::{FinKey, FinMarker},
     zebra_db::ZebraDb,
     TypedColumnFamily,
@@ -21,15 +21,9 @@ pub const BFT_FAT_POINTER_BY_HEIGHT: &str = "bft_fat_pointer_by_height";
 /// The name of the column family recording that this database dropped BFT.
 pub const CROSSLINK_BFT_DROPPED: &str = "crosslink_bft_dropped";
 
-/// The name of this node's tenderlink WAL column family, by BFT height.
-pub const TENDERLINK_WAL_BY_HEIGHT: &str = "tenderlink_wal_by_height";
-
 /// The certificate of each conflicting quorum this node has seen: one for a block other than the
 /// one it decided at that height. Kept as evidence of who signed both.
 pub const BFT_CONFLICTING_CERTIFICATES: &str = "bft_conflicting_certificates";
-
-/// The type for reading this node's tenderlink WAL records.
-pub type TenderlinkWalByHeightCf<'cf> = TypedColumnFamily<'cf, BftHeight, TenderlinkWalRecord>;
 
 pub type BftConflictingCertificatesCf<'cf> = TypedColumnFamily<'cf, BftConflictKey, StoredFatPointer>;
 
@@ -65,11 +59,6 @@ impl ZebraDb {
             .expect("column family was created when database was created")
     }
 
-    fn tenderlink_wal_by_height_cf(&self) -> TenderlinkWalByHeightCf<'_> {
-        TenderlinkWalByHeightCf::new(&self.db, TENDERLINK_WAL_BY_HEIGHT)
-            .expect("column family was created when database was created")
-    }
-
     fn bft_conflicting_certificates_cf(&self) -> BftConflictingCertificatesCf<'_> {
         BftConflictingCertificatesCf::new(&self.db, BFT_CONFLICTING_CERTIFICATES)
             .expect("column family was created when database was created")
@@ -93,39 +82,6 @@ impl ZebraDb {
             .into_iter()
             .map(|(key, fat_pointer)| (BftHeight(key.height), TFCHash(key.other), fat_pointer.0))
             .collect()
-    }
-
-    /// The tenderlink WAL records a node kept in its state from BFT height `from` up, ascending,
-    /// before the WAL moved in its seed's directory (`new_network::tenderlink_wal`). The first start that
-    /// keeps it there moves them out and clears them here.
-    pub fn tenderlink_wal(&self, from: BftHeight) -> Vec<(BftHeight, Vec<u8>)> {
-        self.tenderlink_wal_by_height_cf()
-            .zs_items_in_range_ordered(from..)
-            .into_iter()
-            .map(|(height, record)| (height, record.0))
-            .collect()
-    }
-
-    /// Drops every tenderlink WAL record kept in the state, once they have moved to the WAL file.
-    /// Synced to disk before it returns.
-    pub fn clear_tenderlink_wal(&self) -> Result<(), rocksdb::Error> {
-        let mut batch = DiskWriteBatch::new();
-        // zs_delete_range and zs_delete write into the batch and return it; it is committed below.
-        let _ = self
-            .tenderlink_wal_by_height_cf()
-            .with_batch_for_writing(&mut batch)
-            .zs_delete_range(&BftHeight(0), &BftHeight(u32::MAX))
-            .zs_delete(&BftHeight(u32::MAX));
-        self.db.write_synced(batch)
-    }
-
-    /// Stores a WAL record in the state, as a node did before the WAL moved in its seed's directory: for
-    /// tests of moving it out.
-    #[cfg(any(test, feature = "proptest-impl"))]
-    pub fn insert_tenderlink_wal(&self, height: BftHeight, record: Vec<u8>) {
-        let mut batch = DiskWriteBatch::new();
-        let _ = self.tenderlink_wal_by_height_cf().with_batch_for_writing(&mut batch).zs_insert(&height, &TenderlinkWalRecord(record));
-        self.db.write_synced(batch).expect("the write succeeds");
     }
 
     /// The decided BFT chain, ascending from height 0. Stops at the first gap: a crash before

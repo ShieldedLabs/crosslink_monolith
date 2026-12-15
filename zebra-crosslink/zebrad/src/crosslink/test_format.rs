@@ -533,13 +533,10 @@ impl TFInstr {
             Some(TestInstr::RecvTxStp { tx, peer }) => str += &format!("{} via STP peer {peer}", tx.hash()),
             Some(TestInstr::ClockStepDuring { millis, ticks }) => str += &format!("{millis} ms after {ticks} tick(s)"),
             Some(TestInstr::MempoolLag { tips }) => str += &format!("{tips} tip(s)"),
-            Some(TestInstr::Restart { abort, wipe_state, wal_to_state, lose_from, node_config }) => {
+            Some(TestInstr::Restart { abort, wipe_state, lose_from, node_config }) => {
                 str += if abort { "abort" } else { "exit" };
                 if wipe_state {
                     str += ", deleting the state";
-                }
-                if wal_to_state {
-                    str += ", putting the WAL back in the state";
                 }
                 if let Some(height) = lose_from {
                     str += &format!(", losing non-finalized blocks from {height}");
@@ -640,10 +637,8 @@ pub const SHOULD_FAIL: u32 = 1 << 0;
 
 /// RESTART's `val[0]` bit for a restart that deletes the state, beside bit 0 for an abort.
 pub const TF_RESTART_WIPE_STATE: u64 = 1 << 1;
-/// RESTART's `val[0]` bit for a restart that puts the node's WAL back in its state, where a
-/// release from before the WAL moved kept it, so the next life starts as the first start after
-/// an upgrade does.
-pub const TF_RESTART_WAL_TO_STATE: u64 = 1 << 2;
+// RESTART's `val[0]` bit 2 is retired: it put the node's tenderlink WAL back in its state. A file
+// that sets it does not parse.
 /// The block is held pending (an unknown parent, or a wait on BFT) rather than accepted or
 /// rejected. Overrides SHOULD_FAIL.
 pub const SHOULD_DEFER: u32 = 1 << 1;
@@ -1069,12 +1064,6 @@ impl TF {
     /// an operator who deletes the state to resync leaves it.
     pub fn push_instr_restart_wiping_state(&mut self, abort: bool) {
         self.push_instr_ex(TFInstr::RESTART, 0, &[0; 0], [u64::from(abort) | TF_RESTART_WIPE_STATE, 0])
-    }
-
-    /// As `push_instr_restart`, the node coming back with its WAL in its state, as a release from
-    /// before the WAL moved left it.
-    pub fn push_instr_restart_with_wal_in_state(&mut self, abort: bool) {
-        self.push_instr_ex(TFInstr::RESTART, 0, &[0; 0], [u64::from(abort) | TF_RESTART_WAL_TO_STATE, 0])
     }
 
     /// As `push_instr_restart`, losing the non-finalized blocks at `lose_from` and above.
@@ -1654,10 +1643,9 @@ pub(crate) fn tf_read_instr(bytes: &[u8], instr: &TFInstr) -> Option<TestInstr> 
             },
         }),
         TFInstr::RESTART => match instr.val[0] {
-            0..=7 => Some(TestInstr::Restart {
+            0..=3 => Some(TestInstr::Restart {
                 abort: instr.val[0] & 1 != 0,
                 wipe_state: instr.val[0] & TF_RESTART_WIPE_STATE != 0,
-                wal_to_state: instr.val[0] & TF_RESTART_WAL_TO_STATE != 0,
                 lose_from: (instr.val[1] != 0).then(|| u32::try_from(instr.val[1]).ok()).flatten(),
                 node_config: match instr.data_slice(bytes) {
                     [] => None,
@@ -1725,7 +1713,7 @@ pub(crate) enum TestInstr {
     ExpectBftConflicts { count: u64 },
     ClockStepDuring { millis: u64, ticks: u64 },
     MempoolLag { tips: u64 },
-    Restart { abort: bool, wipe_state: bool, wal_to_state: bool, lose_from: Option<u32>, node_config: Option<String> },
+    Restart { abort: bool, wipe_state: bool, lose_from: Option<u32>, node_config: Option<String> },
     ExpectBftRestores { restores: u32, held: Option<bool> },
     RosterForceInclude([u8; 32], u64),   // public address
     ExpectRosterIncludes([u8; 32], u64), // public address
@@ -3681,9 +3669,9 @@ pub async fn read_instrs(internal_handle: NodeHandle, bytes: &[u8], instrs: &[TF
                 );
             }
         }
-        if let Some(TestInstr::Restart { abort, wipe_state, wal_to_state, lose_from, node_config }) = parsed {
+        if let Some(TestInstr::Restart { abort, wipe_state, lose_from, node_config }) = parsed {
             futures::future::join_all(racing.drain(..)).await;
-            restart(instr_i, abort, wipe_state, wal_to_state, lose_from, node_config).await;
+            restart(instr_i, abort, wipe_state, lose_from, node_config).await;
             continue;
         }
         if options.race {
@@ -3845,9 +3833,6 @@ pub struct LifeCarry {
     /// beside it.
     #[serde(default)]
     pub wipe_state: bool,
-    /// The driver puts the node's WAL back in its state before the next life starts.
-    #[serde(default)]
-    pub wal_to_state: bool,
     /// The node's own votes so far, which those it sends after the restart must not conflict with.
     #[serde(default)]
     node_votes: Vec<NodeVote>,
@@ -3881,7 +3866,7 @@ static TEST_LIFE_START: std::sync::atomic::AtomicUsize = std::sync::atomic::Atom
 
 /// Ends this life at the RESTART at `instr_i`: hands the next one what it needs and exits or
 /// aborts. Outside a restarting test there is no next life, which is a failure of the file's.
-async fn restart(instr_i: usize, abort: bool, wipe_state: bool, wal_to_state: bool, lose_from: Option<u32>, node_config: Option<String>) {
+async fn restart(instr_i: usize, abort: bool, wipe_state: bool, lose_from: Option<u32>, node_config: Option<String>) {
     let Some(dir) = test_life_dir() else {
         test_check_outcome(false, false, "RESTART: this test does not run as lives (test_start runs a file with a RESTART that way)");
         *TEST_INSTR_C.lock().unwrap() = instr_i + 1;
@@ -3902,7 +3887,6 @@ async fn restart(instr_i: usize, abort: bool, wipe_state: bool, wal_to_state: bo
         instant_advanced_nanos: zebra_debug_time::instant_advanced().map(|by| by.as_nanos() as u64),
         lose_from,
         wipe_state,
-        wal_to_state,
         node_votes: TEST_NODE_VOTES.lock().unwrap().clone(),
         node_config: node_config.or(before.node_config),
     };

@@ -14,7 +14,7 @@ use zebra_chain::{
 };
 
 use super::{
-    bft::{BftConflictKey, BftHeight, StoredTFC, StoredFatPointer, TenderlinkWalRecord},
+    bft::{BftConflictKey, BftHeight, StoredTFC, StoredFatPointer},
     fin::{FinKey, FinMarker},
     AggregatedStakes, BondKey, BondStatus, DelegationBond, FromDisk, IntoDisk,
     TransactionLocation,
@@ -113,12 +113,6 @@ fn kat_stored_tfc() {
 fn kat_stored_fat_pointer() {
     assert_disk_kat(StoredFatPointer(FatPointerToTFC::null()), "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000");
     assert_disk_kat(StoredFatPointer(kat_fat_pointer()), "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a0900000000000000020000800200ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c7e4c80648642b87cd2faf835db28626eaff5047b574d416e1fb22bd19b9297bb7a8ee764fa4fba0963dcf162ffa3904204919d1189f89d319cbc4c1d34bd160b1398f62c6d1a457c51ba6a4b5f3dbd2f69fca93216218dc8997e416bd17d93cac1b5eb59f37051761888666f417028fa560553dee2c63a36a18eaab28d7e6d132659483bf5b4976108dadfdacaa92ad1cbb772d0d684b70db192171884e6bd04");
-}
-
-/// The tenderlink WAL record is stored verbatim.
-#[test]
-fn kat_tenderlink_wal_record() {
-    assert_disk_kat(TenderlinkWalRecord(vec![0xde, 0xad, 0xbe, 0xef]), "deadbeef");
 }
 
 /// The single `fin` row: key `[0]`, value u32 BE height then the 32-byte hash.

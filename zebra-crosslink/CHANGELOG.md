@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 
 ### Breaking Changes
 
+- D28's signing image, `tenderlink_d28.img` and `tenderlink_d28.journal` beside the seed, is the
+  finalizer's only signing state; `tenderlink.wal` is no longer used, and its records are not
+  moved out of the state. A running node holds `tenderlink_d28.lock` beside them locked, so two
+  nodes cannot sign from one image. D28 is held back only by an `import-chain`'s last TFC, and a
+  node no longer generates a new seed beside a D28 image or journal.
+  `import-chain --keep-identity` runs on the configured seed and its signing image in place. The
+  database no longer opens the `tenderlink_wal_by_height` column family (an existing one is left
+  in place, unused). Merge only for a new chain.
 - A decided TFC is stored, synced and exported as its block and its certificate (fat pointer)
   only. The database no longer writes the `bft_proposal_sigs_by_height` column family (an existing
   one is left in place, unused). `BFT_DECISIONS` items are the height, the block and the fat

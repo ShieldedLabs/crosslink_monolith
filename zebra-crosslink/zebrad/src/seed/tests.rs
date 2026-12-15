@@ -82,6 +82,23 @@ fn missing_seed_with_existing_state_is_not_first_start() {
     assert!(!path(&config).unwrap().exists());
 }
 
+/// D28's signing image or journal beside a missing seed records what that seed's key signed: no
+/// new key starts beside it, whichever of the two is left.
+#[test]
+fn missing_seed_beside_a_signing_image_is_not_first_start() {
+    use zebra_state::new_network::d28_image::{IMAGE_FILE_NAME, JOURNAL_FILE_NAME};
+    for name in [IMAGE_FILE_NAME, JOURNAL_FILE_NAME] {
+        let root = tempfile::tempdir().unwrap();
+        let config = config(root.path());
+        let seed = path(&config).unwrap();
+        fs::create_dir_all(seed.parent().unwrap()).unwrap();
+        fs::write(seed.with_file_name(name), b"signed").unwrap();
+        let err = format!("{:#}", load(&config).err().expect("no new seed beside a signing image"));
+        assert!(err.contains(IMAGE_FILE_NAME) && err.contains(JOURNAL_FILE_NAME), "{err}");
+        assert!(!seed.exists());
+    }
+}
+
 #[test]
 fn migration_refuses_conflicts_and_resumes_an_identical_copy() {
     let root = tempfile::tempdir().unwrap();
