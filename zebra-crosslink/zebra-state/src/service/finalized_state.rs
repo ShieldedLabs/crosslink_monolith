@@ -116,6 +116,7 @@ pub const STATE_COLUMN_FAMILIES_IN_CODE: &[&str] = &[
     "aggregated_stakes_by_hash",
     "finalizer_reward_by_key",
     "finalizer_address_by_key",
+    "finalizer_hot_key_by_id",
     // The decided BFT chain, by BFT height.
     "bft_block_by_height",
     "bft_fat_pointer_by_height",

@@ -70,6 +70,7 @@ fn crypto_and_structural_failures_are_state_independent() {
         TransactionError::StakingActionSignatureInvalid { bond_key: BondKey([0; 32]) },
         TransactionError::StakingActionInvalidFinalizerAddress { pub_key: PubKeyID([0; 32]) },
         TransactionError::StakingActionFinalizerAuthorizationInvalid { finalizer: PubKeyID([0; 32]) },
+        TransactionError::StakingActionHotKeyCertificateInvalid { identity: PubKeyID([0; 32]), reason: "its cold signature does not verify".to_string() },
         TransactionError::BadBalance,
         TransactionError::NoInputs,
         TransactionError::NoOutputs,

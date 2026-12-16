@@ -79,14 +79,35 @@ fn kat_staking_action_tree_hashes() {
     ];
     for (action, (tag, len, signed, unsigned)) in actions().iter().zip(expected) {
         let mut wire = Vec::new();
-        StakingAction::write(&Some(*action), &mut wire).expect("writing to a Vec never fails");
+        StakingAction::write(&Some(action.clone()), &mut wire).expect("writing to a Vec never fails");
         assert_eq!(action.wire_tag(), tag);
         assert_eq!(wire[0], tag);
         assert_eq!(wire.len(), len);
         assert_eq!(hex::encode(action.tree_hash().as_bytes()), signed);
         assert_eq!(hex::encode(action.unsigned().tree_hash().as_bytes()), unsigned);
-        assert_eq!(StakingAction::read(&wire[..]).expect("parses"), Some(*action));
+        assert_eq!(StakingAction::read(&wire[..]).expect("parses"), Some(action.clone()));
     }
+}
+
+// K6 for tag 9: a hot-key certificate, which carries no bond signature, so its signed and unsigned
+// forms hash alike. Ed25519 signs deterministically, so the leaf is pinned whole.
+#[test]
+fn kat_publish_hot_key_tree_hash() {
+    use crate::bft::{hot_key::HotKeyCertificate, scheme::{KeySpec, SecretKey}};
+    let cold = SecretKey::derive(KeySpec::Ed25519, &[0x21; 32], 0).expect("an Ed25519 key derives");
+    let hot = SecretKey::derive(KeySpec::Ed25519, &[0x22; 32], 1).expect("an Ed25519 key derives").public_key();
+    let certificate = HotKeyCertificate::sign([0x23; 32], crate::bft::scheme::identity_of(&cold.public_key()), 1, hot, &cold)
+        .expect("Ed25519 signs");
+    let action = StakingAction::PublishHotKey(std::sync::Arc::new(certificate));
+    let mut wire = Vec::new();
+    StakingAction::write(&Some(action.clone()), &mut wire).expect("writing to a Vec never fails");
+    assert_eq!(action.wire_tag(), PUBLISH_HOT_KEY_TAG);
+    assert_eq!(wire[0], 9);
+    assert_eq!(wire.len(), 1 + 204);
+    assert_eq!(hex::encode(action.tree_hash().as_bytes()), "b0bd3dadf5714ccfe08b0a418cee0e72cc2bb9497e504ed536e811380bf26c40");
+    assert_eq!(action.unsigned().tree_hash(), action.tree_hash());
+    assert_eq!(StakingAction::read(&wire[..]).expect("parses"), Some(action.clone()));
+    assert!(!action.is_bond_signed());
 }
 
 // K6: the leaf a transaction without a staking action contributes to every auth digest, v5
@@ -103,9 +124,9 @@ fn kat_empty_crosslink_hash() {
 // txids name bonds, and auth digests feed the block commitment.
 #[test]
 fn kat_vcrosslink_transaction_digests() {
-    let create = actions()[0];
+    let create = actions()[0].clone();
     for (staking_action, expected_txid, expected_auth, expected_bytes) in [
-        (Some(create), "c74e22f33fb139fe95dd1aa242d137610124941584023ed68ccb07eb4663a7f5",
+        (Some(create.clone()), "c74e22f33fb139fe95dd1aa242d137610124941584023ed68ccb07eb4663a7f5",
             "09a665c1c8d35e40a5fbe199aab82965b47149816034b8e19aba6b15049d178e",
             "07000080feffffff5b16a5370000000005000000000000000000011111111111111111111111111111111111111111111111111111111111111111131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313131212121212121212121212121212121212121212121212121212121212121212ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c24c83b82f891b10281374eae19a79dfe272ebf05f8095f3e0aa597da885c9b427b44d4188c713109f191bf7a82c995a60e2bd313d7e87099b438873b25ed0a0b40420f0000000000"),
         (None, "c51ab551e5b4d58dc750ef7118077e709b824dd3a94bd183b6814ec8b7c30305",
@@ -121,7 +142,7 @@ fn kat_vcrosslink_transaction_digests() {
     }
 
     // Signing the action moves the auth digest but not the txid.
-    let mut signed = create;
+    let mut signed = create.clone();
     signed.set_signature(BondSignature([0x5c; 64]));
     let (unsigned_tx, signed_tx) = (tx(TxVersion::VCrosslink, BranchId::Nu6_3, Some(create)), tx(TxVersion::VCrosslink, BranchId::Nu6_3, Some(signed)));
     assert_eq!(unsigned_tx.txid(), signed_tx.txid());
@@ -154,7 +175,7 @@ fn kat_staking_json() {
     }
 
     let (_, address) = finalizer(7);
-    let member = |txids, finalizer_address| RosterMember { pub_key: address.pub_key, voting_power: AMOUNT, txids, finalizer_address };
+    let member = |txids, finalizer_address| RosterMember { pub_key: address.pub_key, voting_power: AMOUNT, txids, finalizer_address, hot_key: None };
     let stake = StakeTxId { txid: TxId::from_bytes([0x15; 32]), zats: AMOUNT };
     assert_eq!(json(&member(vec![], None)), r#"{"pub_key":"2cd2461469ea1e42927bbebeae764795f9c52e137b50f5be0a529ce2636c4aea","voting_power":1000000,"txids":[],"finalizer_address":null}"#);
     assert_eq!(json(&member(vec![stake.clone()], None)), r#"{"pub_key":"2cd2461469ea1e42927bbebeae764795f9c52e137b50f5be0a529ce2636c4aea","voting_power":1000000,"txids":[{"txid":"1515151515151515151515151515151515151515151515151515151515151515","zats":1000000}],"finalizer_address":null}"#);
@@ -165,7 +186,7 @@ fn kat_staking_json() {
 #[test]
 fn kat_roster_member_bytes() {
     let (_, address) = finalizer(7);
-    let member = RosterMember { pub_key: address.pub_key, voting_power: AMOUNT, txids: vec![StakeTxId { txid: TxId::from_bytes([0x15; 32]), zats: AMOUNT }], finalizer_address: Some(address) };
+    let member = RosterMember { pub_key: address.pub_key, voting_power: AMOUNT, txids: vec![StakeTxId { txid: TxId::from_bytes([0x15; 32]), zats: AMOUNT }], finalizer_address: Some(address), hot_key: None };
     let mut bytes = Vec::new();
     member.write_to_vec(&mut bytes);
     assert_eq!(hex::encode(&bytes), "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c40420f00000000000100000000000000151515151515151515151515151515151515151515151515151515151515151540420f00000000000124c83b82f891b10281374eae19a79dfe272ebf05f8095f3e0aa597da885c9b427b44d4188c713109f191bf7a82c995a60e2bd313d7e87099b438873b25ed0a0b");

@@ -54,12 +54,14 @@ fn kat_json_roster_members() {
             voting_power: 1_000_000_000,
             txids: vec![StakeTxId { txid: TxId::from_bytes(std::array::from_fn(|i| 0x20 + i as u8)), zats: 1_000_000_000 }],
             finalizer_address: None,
+            hot_key: None,
         },
         RosterMember {
             pub_key: PubKeyID([0x2d; 32]),
             voting_power: 500_000_000,
             txids: Vec::new(),
             finalizer_address: Some(FinalizerAddress { pub_key: PubKeyID([0x2d; 32]), sig: TMSig([0x3c; 64]) }),
+            hot_key: None,
         },
     ];
     assert_eq!(serde_json::to_string(&roster).unwrap(), r#"[{"pub_key":"1f1e1d1c1b1a191817161514131211100f0e0d0c0b0a09080706050403020100","voting_power":1000000000,"txids":[{"txid":"3f3e3d3c3b3a393837363534333231302f2e2d2c2b2a29282726252423222120","zats":1000000000}],"finalizer_address":null},{"pub_key":"2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d","voting_power":500000000,"txids":[],"finalizer_address":"zfinv1LS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS08PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8"}]"#);

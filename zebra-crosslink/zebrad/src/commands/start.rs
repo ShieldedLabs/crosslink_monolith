@@ -731,9 +731,21 @@ impl StartCmd {
             // The finalizer identity: derived from the node seed unless the config names a secret.
             let bft_key_secret = config.state.bft_key_secret().unwrap_or(global_seed);
             let (bft_signing_key, _) = zcash_primitives::bft::finalizer_key_from_node_secret(&bft_key_secret);
-            let finalizer_address = zcash_primitives::bft::FinalizerAddress::create(&bft_signing_key);
+            let legacy_identities = config.network.network.crosslink_parameters().legacy_identities;
+            let finalizer_keys = zebra_state::new_network::bft::NodeFinalizerKeys::from_secret(&bft_key_secret, legacy_identities).map_err(|err| eyre!(err))?;
+            // An identity that is the hash of a cold key has no Ed25519 key to sign an address
+            // with, so its address is the unsigned form (PoC shortcut S8).
+            let finalizer_address = if legacy_identities {
+                zcash_primitives::bft::FinalizerAddress::create(&bft_signing_key)
+            } else {
+                zcash_primitives::bft::FinalizerAddress::of_identity(finalizer_keys.identity())
+            };
             info!(name: "finalizer.address", address = %finalizer_address.encode());
-            stp_finalizer_key = Some(bft_signing_key.clone());
+            stp_finalizer_key = Some(crosslink::FinalizerKey {
+                signing_key: bft_signing_key.clone(),
+                keys: finalizer_keys.clone(),
+                chain_id: config.network.network.genesis_hash().0,
+            });
             let public_address = config.state.bft_public_address.clone().unwrap_or_else(|| {
                 use rand::RngCore;
                 format!("127.0.0.1:{}", rand::thread_rng().next_u32() % 45869 + 2000)
@@ -742,7 +754,7 @@ impl StartCmd {
             let bft_launch = zebra_state::new_network::bft::BftLaunch {
                 max_bft_addresses: config.state.network_max_bft_addresses,
                 payload_mode: bft_payload_mode,
-                signing_key: bft_signing_key,
+                hot_keys: finalizer_keys.hot_keys.clone(),
                 public_address,
                 // new_network::sync fills this in with the node's shared transport.
                 network: None,

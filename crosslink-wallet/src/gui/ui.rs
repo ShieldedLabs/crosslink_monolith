@@ -84,10 +84,10 @@ pub fn claim_for_bond(txs: &[wallet::WalletTx], bond_key: wallet::bft::BondKey) 
         if !(tx.is_on_bc() && tx.h.is_in_block()) {
             continue;
         }
-        let Some(staking_action) = tx.staking_action else { continue; };
+        let Some(staking_action) = &tx.staking_action else { continue; };
         if tx.kind() == WalletTxKind::ClaimUnstake && staking_action.bond_key() == bond_key {
             // NOTE: ignoring fee
-            return Some((WalletTxPart::from_staking_action(tx.staking_action), tx.h));
+            return Some((WalletTxPart::from_staking_action(&tx.staking_action), tx.h));
         }
     }
     None
@@ -1933,13 +1933,13 @@ pub fn ui_left_pane(ui: &mut Context,
         {
             let lock = wallet_state.lock().unwrap();
             for tx in lock.user_txs.iter().chain(lock.miner_txs.iter()) {
-                if let Some(action) = tx.staking_action {
+                if let Some(action) = &tx.staking_action {
                     if let Some(address) = action.target_finalizer_address() { address_candidates.push(address); }
                     if let Some(address) = action.from_finalizer_address() { address_candidates.push(address); }
                 }
             }
             for tx in lock.user_local_txs.iter().chain(lock.miner_local_txs.iter()) {
-                if let Some(action) = tx.staking_action {
+                if let Some(action) = &tx.staking_action {
                     if let Some(address) = action.target_finalizer_address() { address_candidates.push(address); }
                     if let Some(address) = action.from_finalizer_address() { address_candidates.push(address); }
                 }
@@ -3467,9 +3467,9 @@ pub fn ui_left_pane(ui: &mut Context,
             let (mut txs, locals, local_n) = {
                 let state = wallet_state.lock().unwrap();
                 if *tab_id == tab_id_user_wallet {
-                    (state.user_txs.clone(), state.user_local_txs, state.user_local_txs_n)
+                    (state.user_txs.clone(), state.user_local_txs.clone(), state.user_local_txs_n)
                 } else {
-                    (state.miner_txs.clone(), state.miner_local_txs, state.miner_local_txs_n)
+                    (state.miner_txs.clone(), state.miner_local_txs.clone(), state.miner_local_txs_n)
                 }
             };
             // A local (proposed) transaction the wallet's own list already holds, as a faucet
@@ -3477,7 +3477,7 @@ pub fn ui_left_pane(ui: &mut Context,
             for i in 0..local_n {
                 let unbuilt = locals[i].txid == zcash_protocol::TxId::from_bytes([0; 32]);
                 if unbuilt || !txs.iter().any(|tx| tx.txid == locals[i].txid) {
-                    txs.push(locals[i]);
+                    txs.push(locals[i].clone());
                 }
             }
             txs.reverse();
@@ -3676,7 +3676,7 @@ pub fn ui_left_pane(ui: &mut Context,
 
                                     WalletTxKind::Send  => (true, "-", all.sent_zats.into_u64().saturating_sub(all.recv_zats.into_u64())),
                                     // the bond value: for Convert it came from the bank, not from our notes
-                                    WalletTxKind::Stake | WalletTxKind::ConvertReward => (true, "",  WalletTxPart::from_staking_action(tx.staking_action).recv_zats.into_u64()), // aka bond.recv_zats
+                                    WalletTxKind::Stake | WalletTxKind::ConvertReward => (true, "",  WalletTxPart::from_staking_action(&tx.staking_action).recv_zats.into_u64()), // aka bond.recv_zats
 
                                     WalletTxKind::SelfSend     => (true, "",  all.recv_zats.into_u64()),
                                     WalletTxKind::Shield       => (true, "",  all.recv_zats.into_u64()),
@@ -3767,7 +3767,7 @@ pub fn ui_left_pane(ui: &mut Context,
                                 let label_str = 'get_label: {
                                     if tx_is_in_block {
                                         // NOTE: this assumes that objects maintain bond keys after retargeting
-                                        if let Some(staking_action) = tx.staking_action {
+                                        if let Some(staking_action) = &tx.staking_action {
                                             let sent_stake = (tx_kind == WalletTxKind::Stake || tx_kind == WalletTxKind::Retarget || tx_kind == WalletTxKind::ConvertReward);
                                             let target_name = shown_finalizer(&finalizer_addresses, &staking_action.target_finalizer_pk(), staking_action.target_finalizer_address());
 
@@ -3792,7 +3792,7 @@ pub fn ui_left_pane(ui: &mut Context,
                                             // TODO: compress
                                             if tx_kind == WalletTxKind::ClaimUnstake {
                                                 // NOTE: ignoring fee
-                                                let b = WalletTxPart::from_staking_action(tx.staking_action);
+                                                let b = WalletTxPart::from_staking_action(&tx.staking_action);
                                                 break 'get_label frame_strf!(data, "{} @ {}", label, tx_h.0);
                                             }
 

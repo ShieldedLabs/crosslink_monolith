@@ -472,6 +472,14 @@ pub enum ValidateContextError {
     #[error("invalid delegation bond operation: {0}")]
     #[non_exhaustive]
     InvalidDelegationBond(String),
+
+    #[error("hot-key certificate for {identity} has version {key_version}, not above version {in_force} in force")]
+    #[non_exhaustive]
+    StaleHotKeyCertificate {
+        identity: zcash_primitives::bft::PubKeyID,
+        key_version: u64,
+        in_force: u64,
+    },
 }
 
 impl From<sprout::tree::NoteCommitmentTreeError> for ValidateContextError {

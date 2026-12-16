@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use zcash_primitives::{bft::{FinalizerAddress, PubKeyID}, transaction::StakingAction};
+use zcash_primitives::{bft::{hot_key::PublishedHotKey, FinalizerAddress, PubKeyID}, transaction::StakingAction};
 use zebra_chain::{amount::{Amount, NonNegative}, block, block::Height};
 
 use crate::{
@@ -51,6 +51,14 @@ pub type FinalizerRewardByKeyCf<'cf> = TypedColumnFamily<'cf, PubKeyID, Amount<N
 /// is fixed), so the first one seen is kept and rows are never rewritten or deleted.
 pub const FINALIZER_ADDRESS_BY_KEY: &str = "finalizer_address_by_key";
 
+/// The name of the finalizer hot key column family: identity -> the hot key and version its
+/// newest published certificate names. Only identities that have published one have a row; a
+/// row is replaced only by a higher version, and never deleted.
+pub const FINALIZER_HOT_KEY_BY_ID: &str = "finalizer_hot_key_by_id";
+
+/// The type for reading finalizer hot keys from the database.
+pub type FinalizerHotKeyByIdCf<'cf> = TypedColumnFamily<'cf, PubKeyID, PublishedHotKey>;
+
 /// The type for reading finalizer addresses from the database.
 pub type FinalizerAddressByKeyCf<'cf> = TypedColumnFamily<'cf, PubKeyID, FinalizerAddress>;
 
@@ -94,6 +102,25 @@ impl ZebraDb {
     pub(crate) fn finalizer_address_by_key_cf(&self) -> FinalizerAddressByKeyCf<'_> {
         FinalizerAddressByKeyCf::new(&self.db, FINALIZER_ADDRESS_BY_KEY)
             .expect("column family was created when database was created")
+    }
+
+    /// Returns a typed handle to the finalizer hot key column family.
+    pub(crate) fn finalizer_hot_key_by_id_cf(&self) -> FinalizerHotKeyByIdCf<'_> {
+        FinalizerHotKeyByIdCf::new(&self.db, FINALIZER_HOT_KEY_BY_ID)
+            .expect("column family was created when database was created")
+    }
+
+    /// The hot key an identity's newest finalized certificate published, if any.
+    pub fn finalizer_hot_key(&self, identity: &PubKeyID) -> Option<PublishedHotKey> {
+        self.finalizer_hot_key_by_id_cf().zs_get(identity)
+    }
+
+    /// Every published hot key, used to seed a non-finalized chain.
+    pub fn all_finalizer_hot_keys(&self) -> Vec<(PubKeyID, PublishedHotKey)> {
+        self.finalizer_hot_key_by_id_cf()
+            .zs_items_in_range_ordered(..)
+            .into_iter()
+            .collect()
     }
 
     /// The verified [`FinalizerAddress`] for a finalizer public key, if a finalized staking
@@ -197,6 +224,11 @@ impl ZebraDb {
             .map(|a| a.0)
     }
 
+    /// The aggregated stakes snapshot for a finalized block hash with the hot keys it names.
+    pub fn aggregated_snapshot(&self, hash: &block::Hash) -> Option<AggregatedStakes> {
+        self.aggregated_stakes_by_hash_cf().zs_get(hash)
+    }
+
 }
 
 
@@ -223,6 +255,21 @@ pub(crate) fn aggregate_stakes(
     stakes_by_finalizer.into_iter().collect()
 }
 
+/// The hot key each finalizer in `stakes` has in force, by `hot_key_of`, in finalizer order: the
+/// hot-key part of a snapshot. Both sides of the finalized tip build it here, as they build the
+/// stakes with [`aggregate_stakes`].
+pub(crate) fn snapshot_hot_keys(
+    stakes: &[(PubKeyID, u64)],
+    hot_key_of: impl Fn(&PubKeyID) -> Option<PublishedHotKey>,
+) -> Vec<(PubKeyID, PublishedHotKey)> {
+    let mut hot_keys: Vec<(PubKeyID, PublishedHotKey)> = stakes
+        .iter()
+        .filter_map(|(finalizer, _)| Some((*finalizer, hot_key_of(finalizer)?)))
+        .collect();
+    hot_keys.sort_by_key(|(finalizer, _)| *finalizer);
+    hot_keys
+}
+
 /// The last value a block's batch writes per bond key, per bond column family.
 ///
 /// [`DiskWriteBatch::prepare_aggregated_stakes_batch`] lays these over the database's
@@ -235,6 +282,8 @@ pub struct BondBatchOverlay {
     statuses: HashMap<BondKey, BondStatus>,
     /// Post-block bank balance of every finalizer this block touched.
     banks: HashMap<PubKeyID, u64>,
+    /// The hot key each identity this block published a certificate for has after it.
+    hot_keys: HashMap<PubKeyID, PublishedHotKey>,
 }
 
 impl DiskWriteBatch {
@@ -350,6 +399,20 @@ impl DiskWriteBatch {
 
                         let bond = DelegationBond::new(Amount::try_from(amount_zats)?, finalizer, transaction_location);
                         self.prepare_new_delegation_bond(&db.db, bond_key, bond, &mut overlay);
+                    }
+                    StakingActionKind::PublishHotKey => {
+                        // Contextual validation refuses a version not above the one in force;
+                        // a checkpointed block is not checked, so a lower one is skipped here
+                        // rather than written over a higher one.
+                        let certificate = staking_action.hot_key_certificate().expect("the kind is PublishHotKey");
+                        let identity = PubKeyID(certificate.identity);
+                        let current = overlay.hot_keys.get(&identity).cloned().or_else(|| db.finalizer_hot_key(&identity));
+                        if current.is_none_or(|current| current.key_version < certificate.key_version) {
+                            let published = certificate.published();
+                            let cf = db.db.cf_handle(FINALIZER_HOT_KEY_BY_ID).unwrap();
+                            self.zs_insert(&cf, identity, published.clone());
+                            overlay.hot_keys.insert(identity, published);
+                        }
                     }
                     StakingActionKind::Null => {}
                 }
@@ -474,8 +537,11 @@ impl DiskWriteBatch {
         }
 
         let aggregated = aggregate_stakes(active_bonds, banks);
+        let hot_keys = snapshot_hot_keys(&aggregated, |finalizer| {
+            overlay.hot_keys.get(finalizer).cloned().or_else(|| db.finalizer_hot_key(finalizer))
+        });
         let cf = db.db.cf_handle(AGGREGATED_STAKES_BY_HASH).unwrap();
-        self.zs_insert(&cf, hash, AggregatedStakes(aggregated));
+        self.zs_insert(&cf, hash, AggregatedStakes(aggregated, hot_keys));
     }
 
     /// Insert a new delegation bond into the database batch.

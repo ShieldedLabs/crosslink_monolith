@@ -145,6 +145,23 @@ impl HotKeys {
         }))
     }
 
+    /// A legacy identity that may move to newer hot keys: version 0 is its Ed25519 key, whose
+    /// bytes are the identity (PoC shortcut S4), and version `v` from 1 is
+    /// `SecretKey::derive(spec, seed, v)`, derived when first used.
+    pub fn legacy_with_seed(key: SigningKey, spec: KeySpec, seed: [u8; 32]) -> HotKeys {
+        let identity: [u8; 32] = VerificationKeyBytes::from(&key).into();
+        let key = SecretKey::Ed25519(key);
+        let public = key.public_key();
+        HotKeys(Arc::new(Inner {
+            identity,
+            seed: Some((spec, seed)),
+            keys: Mutex::new(vec![(0, Arc::new(key), public)]),
+            newest: AtomicU64::new(0),
+            signed: AtomicU64::new(0),
+            signing_nanos: AtomicU64::new(0),
+        }))
+    }
+
     /// An identity whose version-`v` key is `SecretKey::derive(spec, seed, v)`, derived when
     /// first used. `newest` is the version it co-signs with.
     pub fn derived(identity: Id, spec: KeySpec, seed: [u8; 32], newest: u64) -> HotKeys {

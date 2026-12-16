@@ -237,7 +237,7 @@ fn scan_bft_history_against_featurenet_upgrade_2_rules() {
             if !stakes.is_empty() {
                 unsorted_roster = stakes
                     .into_iter()
-                    .map(|s| zcash_primitives::transaction::RosterMember { pub_key: s.0, voting_power: s.1, txids: Vec::new(), finalizer_address: None })
+                    .map(|s| zcash_primitives::transaction::RosterMember { pub_key: s.0, voting_power: s.1, txids: Vec::new(), finalizer_address: None, hot_key: None })
                     .collect();
             }
         }

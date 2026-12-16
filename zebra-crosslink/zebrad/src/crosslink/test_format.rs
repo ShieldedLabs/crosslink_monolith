@@ -750,12 +750,15 @@ impl TF {
             bootstrap,
             staking,
             active_roster_max_n,
+            legacy_identities,
         } = *params;
+        let cap = u64::try_from(active_roster_max_n).expect("a roster cap fits in a u64");
+        assert!(cap < TF_NO_LEGACY_IDENTITIES, "a roster cap fits below the flag bit");
         tf.push_instr_ex(
             TFInstr::SET_PARAMS,
             0,
             &params_to_bytes(bootstrap, staking, node_config),
-            [bc_confirmation_depth_sigma, u64::try_from(active_roster_max_n).expect("a roster cap fits in a u64")],
+            [bc_confirmation_depth_sigma, cap | if legacy_identities { 0 } else { TF_NO_LEGACY_IDENTITIES }],
         );
 
         tf
@@ -1345,6 +1348,10 @@ fn short_calendar(params: &ZcashCrosslinkParameters) -> StakingParameters {
 // `val[1]` is the active roster cap, always written. Files from before the cap was a parameter
 // hold 0 there, read as the prototype's cap. Long before that it carried the Book's `L`, which
 // Zebra Crosslink does not have; no file in the test data still does.
+// The flag in `val[1]` above the cap that turns legacy identities off (PoC shortcut S4); files
+// from before it, and every file that keeps them, hold the cap alone.
+const TF_NO_LEGACY_IDENTITIES: u64 = 1 << 32;
+
 const TF_BOOTSTRAP_SUPPLIED: u8 = 0;
 const TF_BOOTSTRAP_FROM_CHAIN: u8 = 1;
 
@@ -1503,7 +1510,7 @@ pub(crate) fn tf_read_instr(bytes: &[u8], instr: &TFInstr) -> Option<TestInstr> 
 
         TFInstr::SET_PARAMS => {
             let (bootstrap, staking, _node_config) = params_from_bytes(instr.data_slice(bytes), file_version(bytes))?;
-            let active_roster_max_n = match instr.val[1] {
+            let active_roster_max_n = match instr.val[1] & !TF_NO_LEGACY_IDENTITIES {
                 0 => PROTOTYPE_PARAMETERS.active_roster_max_n,
                 n => usize::try_from(n).ok()?,
             };
@@ -1512,6 +1519,7 @@ pub(crate) fn tf_read_instr(bytes: &[u8], instr: &TFInstr) -> Option<TestInstr> 
                 bootstrap,
                 staking,
                 active_roster_max_n,
+                legacy_identities: instr.val[1] & TF_NO_LEGACY_IDENTITIES == 0,
             }))
         }
 
@@ -2500,7 +2508,7 @@ pub(crate) async fn handle_instr(
                 .write()
                 .unwrap()
                 .roster
-                .push(RosterMember { pub_key: PubKeyID(pub_key), voting_power: stake, txids: Vec::new(), finalizer_address: None });
+                .push(RosterMember { pub_key: PubKeyID(pub_key), voting_power: stake, ..Default::default() });
         }
     }
 }

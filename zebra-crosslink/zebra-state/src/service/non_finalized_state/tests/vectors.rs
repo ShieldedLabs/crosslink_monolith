@@ -40,6 +40,7 @@ fn construct_empty() {
         ValueBalance::zero(),
         std::iter::empty(),
         std::iter::empty(),
+        std::iter::empty(),
     );
 }
 
@@ -55,6 +56,7 @@ fn construct_single() -> Result<()> {
         NoteCommitmentTrees::default(),
         Default::default(),
         ValueBalance::fake_populated_pool(),
+        std::iter::empty(),
         std::iter::empty(),
         std::iter::empty(),
     );
@@ -91,6 +93,7 @@ fn construct_many() -> Result<()> {
         ValueBalance::fake_populated_pool(),
         std::iter::empty(),
         std::iter::empty(),
+        std::iter::empty(),
     );
 
     for block in blocks {
@@ -118,6 +121,7 @@ fn ord_matches_work() -> Result<()> {
         ValueBalance::fake_populated_pool(),
         std::iter::empty(),
         std::iter::empty(),
+        std::iter::empty(),
     );
     lesser_chain = lesser_chain.push(less_block.prepare().test_with_zero_spent_utxos())?;
 
@@ -127,6 +131,7 @@ fn ord_matches_work() -> Result<()> {
         NoteCommitmentTrees::default(),
         Default::default(),
         ValueBalance::zero(),
+        std::iter::empty(),
         std::iter::empty(),
         std::iter::empty(),
     );
@@ -790,6 +795,7 @@ fn fork_drops_subtrees_above_fork_point() -> Result<()> {
         Default::default(),
         ValueBalance::fake_populated_pool(),
         Vec::new(),
+        std::iter::empty(),
         std::iter::empty(),
     );
     chain = chain.push(block1.clone().prepare().test_with_zero_spent_utxos())?;

@@ -5,7 +5,7 @@
 //! [`crate::constants::state_database_format_version_in_code()`] must be incremented
 //! each time the database format (column, serialization, etc) changes.
 
-use zcash_primitives::bft::{FinalizerAddress, PubKeyID};
+use zcash_primitives::bft::{hot_key::PublishedHotKey, FinalizerAddress, PubKeyID};
 use zcash_primitives::transaction::TxId;
 use zebra_chain::amount::{Amount, NonNegative};
 
@@ -335,22 +335,37 @@ impl FromDisk for FinalizerAddress {
     }
 }
 
-/// Aggregated stakes by finalizer, stored per finalized block hash.
+/// Aggregated stakes by finalizer, stored per finalized block hash, and the hot key each staked
+/// finalizer that has published one has in force at that block.
 ///
 /// This captures the bond aggregation at the moment a block is finalized,
-/// preserving information that would otherwise be lost as bond state changes.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct AggregatedStakes(pub Vec<(PubKeyID, u64)>);
+/// preserving information that would otherwise be lost as bond state changes. A roster is built
+/// from one of these alone, so the hot keys it names are those of its snapshot block: a new hot
+/// key takes effect at the first roster snapshot at or after the block that published it.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct AggregatedStakes(pub Vec<(PubKeyID, u64)>, pub Vec<(PubKeyID, PublishedHotKey)>);
 
 impl IntoDisk for AggregatedStakes {
     type Bytes = Vec<u8>;
 
+    /// The stakes: a u32 count, then each finalizer and its stake. Then, only when some finalizer
+    /// has a hot key, a u32 count and each finalizer with its [`PublishedHotKey`]'s length (u16)
+    /// and bytes. A row with no hot key is the format from before hot keys, byte for byte.
     fn as_bytes(&self) -> Self::Bytes {
         let mut bytes = Vec::with_capacity(4 + self.0.len() * 40);
         bytes.extend_from_slice(&(self.0.len() as u32).to_be_bytes());
         for (finalizer, stake) in &self.0 {
             bytes.extend_from_slice(&finalizer.0);
             bytes.extend_from_slice(&stake.to_be_bytes());
+        }
+        if !self.1.is_empty() {
+            bytes.extend_from_slice(&(self.1.len() as u32).to_be_bytes());
+            for (finalizer, hot_key) in &self.1 {
+                let hot_key = hot_key.to_bytes();
+                bytes.extend_from_slice(&finalizer.0);
+                bytes.extend_from_slice(&u16::try_from(hot_key.len()).expect("a tagged key is short").to_be_bytes());
+                bytes.extend_from_slice(&hot_key);
+            }
         }
         bytes
     }
@@ -364,9 +379,8 @@ impl FromDisk for AggregatedStakes {
             "AggregatedStakes needs at least 4 bytes for count"
         );
         let count = u32::from_be_bytes(bytes[0..4].try_into().unwrap()) as usize;
-        assert_eq!(
-            bytes.len(),
-            4 + count * 40,
+        assert!(
+            bytes.len() >= 4 + count * 40,
             "AggregatedStakes byte length mismatch"
         );
         let mut entries = Vec::with_capacity(count);
@@ -376,7 +390,38 @@ impl FromDisk for AggregatedStakes {
             let stake = u64::from_be_bytes(bytes[offset + 32..offset + 40].try_into().unwrap());
             entries.push((finalizer, stake));
         }
-        AggregatedStakes(entries)
+        let mut rest = &bytes[4 + count * 40..];
+        let mut hot_keys = Vec::new();
+        if !rest.is_empty() {
+            assert!(rest.len() >= 4, "AggregatedStakes hot-key section needs a count");
+            let count = u32::from_be_bytes(rest[..4].try_into().unwrap()) as usize;
+            rest = &rest[4..];
+            for _ in 0..count {
+                assert!(rest.len() >= 34, "AggregatedStakes hot-key entry is truncated");
+                let finalizer = PubKeyID(rest[..32].try_into().unwrap());
+                let len = u16::from_be_bytes(rest[32..34].try_into().unwrap()) as usize;
+                assert!(rest.len() >= 34 + len, "AggregatedStakes hot key is truncated");
+                let hot_key = PublishedHotKey::from_bytes(&rest[34..34 + len]).expect("a stored hot key is valid");
+                hot_keys.push((finalizer, hot_key));
+                rest = &rest[34 + len..];
+            }
+            assert!(rest.is_empty(), "AggregatedStakes byte length mismatch");
+        }
+        AggregatedStakes(entries, hot_keys)
+    }
+}
+
+impl IntoDisk for PublishedHotKey {
+    type Bytes = Vec<u8>;
+
+    fn as_bytes(&self) -> Self::Bytes {
+        self.to_bytes()
+    }
+}
+
+impl FromDisk for PublishedHotKey {
+    fn from_bytes(bytes: impl AsRef<[u8]>) -> Self {
+        PublishedHotKey::from_bytes(bytes.as_ref()).expect("a stored hot key is valid")
     }
 }
 

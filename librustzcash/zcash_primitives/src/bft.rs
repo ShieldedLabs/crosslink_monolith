@@ -581,6 +581,12 @@ pub struct ZcashCrosslinkParameters {
     /// never opens a reward bank. At most [`FAT_POINTER_SIGNATURES_MAX`], the bound fat
     /// pointers are parsed under.
     pub active_roster_max_n: usize,
+
+    /// Whether an identity that has published no hot-key certificate is a legacy finalizer key:
+    /// its own bytes are an Ed25519 key, which signs as its version-0 hot key and may certify
+    /// hot keys as its cold key (PoC shortcut S4). Without it, a staked identity with no hot key
+    /// has no roster seat, and a finalizer address may be an identity's unsigned form.
+    pub legacy_identities: bool,
 }
 
 /// The staking calendar of a network.
@@ -723,6 +729,7 @@ pub const PROTOTYPE_PARAMETERS: ZcashCrosslinkParameters = ZcashCrosslinkParamet
     },
     staking: PROTOTYPE_STAKING,
     active_roster_max_n: 12,
+    legacy_identities: true,
 };
 const _: () = assert!(PROTOTYPE_PARAMETERS.active_roster_is_valid(), "the prototype roster cap must fit a fat pointer");
 const _: () = assert!(
@@ -944,6 +951,7 @@ pub fn small_order_finalizer_keys_refused_at<P: zcash_protocol::consensus::Param
 /// Field serde, for `#[serde(with = "...")]`, for fields whose JSON is not their type's own:
 /// a typed field whose JSON predates its type, or bytes with no type to give them one.
 pub mod scheme;
+pub mod hot_key;
 
 pub mod serde_as {
     use super::{deserialize_hex32, deserialize_hex32_or_array, serialize_hex32};
@@ -1095,6 +1103,24 @@ impl FinalizerAddress {
     /// stake pointed at it could be voted with and its commission converted by anyone.
     pub fn verify_at<P: zcash_protocol::consensus::Parameters>(&self, params: &P, height: u32) -> bool {
         self.verify() && !(small_order_finalizer_keys_refused_at(params, height) && self.pub_key.is_small_order())
+    }
+
+    /// An identity's unsigned address (PoC shortcut S8). An identity that is the hash of a cold
+    /// key has no Ed25519 key to sign [FINALIZER_ADDRESS_MSG] with, so its address carries an
+    /// all-zero signature, which only a network without legacy identities accepts
+    /// ([FinalizerAddress::verify_on]).
+    pub fn of_identity(identity: PubKeyID) -> Self {
+        Self { pub_key: identity, sig: TMSig::NIL }
+    }
+
+    pub fn is_identity_form(&self) -> bool {
+        self.sig == TMSig::NIL
+    }
+
+    /// [FinalizerAddress::verify_at], or, on a network without legacy identities, an identity's
+    /// unsigned form.
+    pub fn verify_on<P: zcash_protocol::consensus::Parameters>(&self, params: &P, height: u32, legacy_identities: bool) -> bool {
+        self.verify_at(params, height) || (!legacy_identities && self.is_identity_form())
     }
 
     /// `zfinv1` + 128 base64url chars = 134 chars, always. The payload is 96 bytes:

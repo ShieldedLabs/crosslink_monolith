@@ -3875,7 +3875,7 @@ async fn rpc_finalizer_naming_rpcs_show_addresses_beside_keys() {
     let addresses = serde_json::json!({ revealed_hex.as_str(): address_str.as_str(), unrevealed_hex.as_str(): null });
 
     // get_tfl_roster_zats, and get_tfl_roster_with_addresses, which answers the same.
-    let member = |pub_key| RosterMember { pub_key, voting_power: 7, txids: Vec::new(), finalizer_address: None };
+    let member = |pub_key| RosterMember { pub_key, voting_power: 7, ..Default::default() };
     for with_addresses in [false, true] {
         let roster = tokio::spawn({
             let rpc = rpc.clone();

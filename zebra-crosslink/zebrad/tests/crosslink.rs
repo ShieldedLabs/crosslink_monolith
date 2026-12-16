@@ -5535,6 +5535,17 @@ fn bft_rounds_scene(tf: &mut TF, node_proposes: &[bool]) -> BftRoundsScene {
 /// As `bft_rounds_scene`, generating the same blocks up to BFT activation but loading those
 /// above the bonds only up to `last_loaded`. The rest are in `pow` for the scenario to load.
 fn bft_rounds_scene_loading_to(tf: &mut TF, node_proposes: &[bool], last_loaded: u32) -> BftRoundsScene {
+    bft_rounds_scene_with_txs(tf, node_proposes, last_loaded, &|_, _, _| Vec::new())
+}
+
+/// As `bft_rounds_scene_loading_to`, with the block at each height above the bonds carrying the
+/// transactions `txs_at(height, upgrade, finalizers)` gives for it.
+fn bft_rounds_scene_with_txs(
+    tf: &mut TF,
+    node_proposes: &[bool],
+    last_loaded: u32,
+    txs_at: &dyn Fn(u32, NetworkUpgrade, &[u16; 3]) -> Vec<Arc<Transaction>>,
+) -> BftRoundsScene {
     const STAKE: u64 = 100_000_000;
     let network = regtest_network(&BFT_ROUNDS_PARAMETERS);
     let key = TestKey::new(b"crosslink test miner");
@@ -5577,7 +5588,8 @@ fn bft_rounds_scene_loading_to(tf: &mut TF, node_proposes: &[bool], last_loaded:
     tf.push_instr_load_pow(&gen.next_block_with_txs(&miner, &bonds), 0);
     let mut pow = Vec::new();
     while height(&gen) < 111 {
-        let block = gen.next_block(&miner);
+        let txs = txs_at(height(&gen) + 1, gen.next_upgrade(), &finalizers);
+        let block = gen.next_block_with_txs(&miner, &txs);
         if height(&gen) <= last_loaded {
             tf.push_instr_load_pow(&block, 0);
         }
@@ -7432,4 +7444,287 @@ fn next_signed_pos(cur_bft_height: &mut u32, cur_fat_ptr: &mut FatPointerToTFC, 
 /// Loads `bft`, a decided TFC and its certificate.
 fn push_decided_pos(tf: &mut TF, bft: &TFCAndFatPointerToItWrap, flags: u32) {
     tf.push_instr_load_pos(bft, flags);
+}
+
+/// A transaction carrying `certificate` alone: a hot-key certificate authorizes itself, so it needs
+/// no input, output or bond signature, and moves no value.
+fn hot_key_tx(upgrade: NetworkUpgrade, certificate: zcash_primitives::bft::hot_key::HotKeyCertificate) -> Arc<Transaction> {
+    Arc::new(Transaction::VCrosslink {
+        network_upgrade: upgrade,
+        lock_time: LockTime::unlocked(),
+        expiry_height: BlockHeight(0),
+        inputs: Vec::new(),
+        outputs: Vec::new(),
+        sapling_shielded_data: None,
+        orchard_shielded_data: None,
+        ironwood_shielded_data: None,
+        staking_action: Some(zcash_primitives::transaction::StakingAction::PublishHotKey(Arc::new(certificate))),
+    })
+}
+
+/// The certificate a legacy identity's own Ed25519 key, named by `seed`, signs for its Ed25519 hot
+/// key of `key_version` on the chain `chain_id`: S4 lets that key stand as the identity's cold key.
+fn legacy_hot_key_certificate(seed: &[u8], chain_id: [u8; 32], key_version: u64) -> zcash_primitives::bft::hot_key::HotKeyCertificate {
+    use zcash_primitives::bft::scheme::{KeySpec, SecretKey};
+    let (cold, identity) = zebrad::crosslink::test_format::test_finalizer_key(seed);
+    let hot = SecretKey::derive(KeySpec::Ed25519, &[0x48; 32], u32::try_from(key_version).unwrap()).unwrap().public_key();
+    zcash_primitives::bft::hot_key::HotKeyCertificate::sign(chain_id, identity.0, key_version, hot, &SecretKey::Ed25519(cold)).unwrap()
+}
+
+/// What a scene's second hot-key certificate gets wrong.
+#[derive(Clone, Copy, PartialEq)]
+enum HotKeyDefect {
+    /// Its version is below the one in force (D5: a certificate must raise it).
+    StaleVersion,
+    /// A byte of its cold signature is flipped.
+    BadColdSignature,
+    /// It names another chain's genesis block.
+    WrongChain,
+}
+
+/// A PoW block publishes a certificate for a legacy identity's hot key of version 2, above the
+/// version 0 in force (S4: its own key; versions may skip). A second block publishes another
+/// certificate for the identity, with `defect`, and is refused for it; the control's second
+/// certificate is a sound version 3, and is accepted.
+fn hot_key_certificate_scene(name: &'static str, defect: HotKeyDefect, control: bool) {
+    set_test_name(name);
+    const SEED: &[u8] = b"hot-key finalizer";
+    let mut tf = TF::new(&HARNESS_PARAMETERS);
+    let network = regtest_network(&HARNESS_PARAMETERS);
+    let chain_id = network.genesis_hash().0;
+    let miner_addr = Address::decode(&network, "t27eWDgjFYJGVXmzrXeVjnb5J3uXDM9xH9v").unwrap();
+    let mut gen = BlockGen::init_at_genesis_plus_1(network, BlockGen::REGTEST_GENESIS_HASH, &miner_addr);
+    tf.push_instr_load_pow(&gen.tip, 0);
+
+    let first = legacy_hot_key_certificate(SEED, chain_id, 2);
+    tf.push_instr_load_pow(&gen.next_block_with_txs(&miner_addr, &[hot_key_tx(gen.next_upgrade(), first)]), 0);
+    tf.push_instr_expect_pow_chain_length(3, 0);
+
+    let second = if control {
+        legacy_hot_key_certificate(SEED, chain_id, 3)
+    } else {
+        match defect {
+            HotKeyDefect::StaleVersion => legacy_hot_key_certificate(SEED, chain_id, 1),
+            HotKeyDefect::BadColdSignature => {
+                let mut certificate = legacy_hot_key_certificate(SEED, chain_id, 3);
+                certificate.cold_signature.body_mut()[7] ^= 1;
+                certificate
+            }
+            HotKeyDefect::WrongChain => legacy_hot_key_certificate(SEED, [0xee; 32], 3),
+        }
+    };
+    let block = gen.next_block_with_txs(&miner_addr, &[hot_key_tx(gen.next_upgrade(), second)]);
+    if control {
+        tf.push_instr_load_pow(&block, 0);
+        tf.push_instr_expect_pow_chain_length(4, 0);
+    } else {
+        tf.push_instr_load_pow(&block, SHOULD_FAIL);
+        tf.push_instr_expect_rejection_reason(
+            match defect {
+                HotKeyDefect::StaleVersion => "StaleHotKeyCertificate { identity: Pub{2047}, key_version: 1, in_force: 2 }",
+                HotKeyDefect::BadColdSignature => "its cold signature does not verify",
+                HotKeyDefect::WrongChain => "it names another chain",
+            },
+            0,
+        );
+        tf.push_instr_expect_pow_chain_length(3, 0);
+    }
+    tf.push_instr_expect_node_alive(0);
+
+    test_bytes(tf.write_to_bytes());
+}
+
+#[test]
+fn crosslink_hot_key_certificate_of_a_stale_version_is_refused() {
+    hot_key_certificate_scene(function_name!(), HotKeyDefect::StaleVersion, false);
+}
+
+#[test]
+fn crosslink_hot_key_certificate_of_a_stale_version_is_refused_control() {
+    hot_key_certificate_scene(function_name!(), HotKeyDefect::StaleVersion, true);
+}
+
+#[test]
+fn crosslink_hot_key_certificate_with_a_bad_cold_signature_is_refused() {
+    hot_key_certificate_scene(function_name!(), HotKeyDefect::BadColdSignature, false);
+}
+
+#[test]
+fn crosslink_hot_key_certificate_with_a_bad_cold_signature_is_refused_control() {
+    hot_key_certificate_scene(function_name!(), HotKeyDefect::BadColdSignature, true);
+}
+
+#[test]
+fn crosslink_hot_key_certificate_for_another_chain_is_refused() {
+    hot_key_certificate_scene(function_name!(), HotKeyDefect::WrongChain, false);
+}
+
+#[test]
+fn crosslink_hot_key_certificate_for_another_chain_is_refused_control() {
+    hot_key_certificate_scene(function_name!(), HotKeyDefect::WrongChain, true);
+}
+
+/// The PoW height whose block publishes the rotating finalizer's certificate.
+const HOT_KEY_ROTATION_HEIGHT: u32 = 50;
+
+/// A fat pointer for `block` at `height`, round 0, signed by the scene's three synthetic finalizers
+/// in roster order, `rotated` signing with its version-1 Bonsai hot key and the others with their
+/// own keys (S4).
+fn scene_certificate_with_hot_key(scene: &BftRoundsScene, block: &TFC, height: u64, rotated: u16, hot: &zcash_primitives::bft::scheme::SecretKey) -> FatPointerToTFC {
+    let mut signers: Vec<u64> = scene.finalizers.iter().map(|&k| u64::from(k)).collect();
+    signers.sort_by_key(|&k| std::cmp::Reverse(synthetic_finalizer_pub_key(k)));
+    let unsigned = FatPointerToTFC::from_parts(block.blake3_hash(), BftHeight64(height), 0, &[]);
+    let template = unsigned.vote_for_block_without_finalizer_public_key;
+    let signatures = signers
+        .iter()
+        .map(|&k| {
+            let (key, pub_key) = zebrad::crosslink::test_format::test_finalizer_key(synthetic_finalizer_seed(k).as_bytes());
+            let mut signed = pub_key.0.to_vec();
+            signed.extend_from_slice(&template);
+            signed.extend_from_slice(&VoteNamespace::NIL.0);
+            let signature = if k == u64::from(rotated) {
+                hot.sign(zcash_primitives::bft::VOTE_SIGNATURE_CONTEXT, &signed)
+            } else {
+                zcash_primitives::bft::scheme::SecretKey::Ed25519(key).sign(zcash_primitives::bft::VOTE_SIGNATURE_CONTEXT, &signed)
+            }
+            .expect("the key signs");
+            FatPointerSignature { pub_key, vote_signature: (&signature).into() }
+        })
+        .collect();
+    FatPointerToTFC { vote_for_block_without_finalizer_public_key: template, signatures }
+}
+
+/// Validity per (identity, height): the PoW block at `HOT_KEY_ROTATION_HEIGHT` publishes a
+/// synthetic finalizer's certificate for a Bonsai hot key of version 1. Height h decides the block
+/// at 20 + h, so the roster for height 30 comes from block 49, before the certificate, and names
+/// the finalizer's own key (S4); the roster for height 31 comes from block 50 and names the new
+/// key. Height 30's certificate is refused with the new key and taken with the old; height 31's is
+/// refused with the old key. The control takes height 31 with the new key.
+fn hot_key_rotation_scene(name: &'static str, control: bool) {
+    set_test_name(name);
+    let mut tf = TF::new(&BFT_ROUNDS_PARAMETERS);
+    let chain_id = regtest_network(&BFT_ROUNDS_PARAMETERS).genesis_hash().0;
+    let hot = zcash_primitives::bft::scheme::SecretKey::derive(
+        zcash_primitives::bft::scheme::KeySpec::Bonsai040(zcash_primitives::bft::scheme::BonsaiMode::Regular),
+        &[0x52; 32],
+        1,
+    )
+    .expect("this build signs with Bonsai");
+    let hot_public = hot.public_key();
+    let certificate_tx = |height: u32, upgrade: NetworkUpgrade, finalizers: &[u16; 3]| {
+        if height != HOT_KEY_ROTATION_HEIGHT {
+            return Vec::new();
+        }
+        let (cold, identity) = zebrad::crosslink::test_format::test_finalizer_key(synthetic_finalizer_seed(finalizers[0].into()).as_bytes());
+        let certificate = zcash_primitives::bft::hot_key::HotKeyCertificate::sign(
+            chain_id,
+            identity.0,
+            1,
+            hot_public.clone(),
+            &zcash_primitives::bft::scheme::SecretKey::Ed25519(cold),
+        )
+        .unwrap();
+        vec![hot_key_tx(upgrade, certificate)]
+    };
+    let scene = bft_rounds_scene_with_txs(&mut tf, &[false], 111, &certificate_tx);
+    assert!(
+        3 * (scene.total_stake - scene.node_stake) >= 2 * scene.total_stake,
+        "the synthetic finalizers decide without the node",
+    );
+    let rotated = scene.finalizers[0];
+    let decided = bft_rounds_decisions(&scene, 21, 31);
+    assert_eq!(decided[29].1.snapshot_block_hash().0, scene.pow_at(HOT_KEY_ROTATION_HEIGHT).hash().0, "height 30 decides the rotation's block");
+
+    // The node decides the BFT genesis at activation, on a pass of its sync loop.
+    tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+    tf.push_instr_expect_pos_chain_length(1, 0);
+    for decision in &decided[..29] {
+        push_scene_decision(&mut tf, decision, 0);
+    }
+    tf.push_instr_expect_pos_chain_length(30, 0);
+
+    let (height_30, block_30, old_30) = &decided[29];
+    if !control {
+        let new_30 = scene_certificate_with_hot_key(&scene, block_30, *height_30, rotated, &hot);
+        push_scene_decision(&mut tf, &(*height_30, block_30.clone(), new_30), SHOULD_FAIL);
+        tf.push_instr_expect_rejection_reason("the fat pointer for BFT height 30 carries a signature that does not verify", 0);
+        tf.push_instr_expect_pos_chain_length(30, 0);
+    }
+    push_scene_decision(&mut tf, &(*height_30, block_30.clone(), old_30.clone()), 0);
+    tf.push_instr_expect_pos_chain_length(31, 0);
+
+    let (height_31, block_31, old_31) = &decided[30];
+    if control {
+        let new_31 = scene_certificate_with_hot_key(&scene, block_31, *height_31, rotated, &hot);
+        push_scene_decision(&mut tf, &(*height_31, block_31.clone(), new_31), 0);
+        tf.push_instr_expect_pos_chain_length(32, 0);
+    } else {
+        push_scene_decision(&mut tf, &(*height_31, block_31.clone(), old_31.clone()), SHOULD_FAIL);
+        tf.push_instr_expect_rejection_reason("the fat pointer for BFT height 31 carries a signature that does not verify", 0);
+        tf.push_instr_expect_pos_chain_length(31, 0);
+    }
+    tf.push_instr_expect_node_alive(0);
+
+    test_bytes(tf.write_to_bytes());
+}
+
+#[test]
+fn crosslink_hot_key_takes_effect_at_the_next_roster_snapshot() {
+    hot_key_rotation_scene(function_name!(), false);
+}
+
+#[test]
+fn crosslink_hot_key_takes_effect_at_the_next_roster_snapshot_control() {
+    hot_key_rotation_scene(function_name!(), true);
+}
+
+/// A reorg reverts a certificate: the main chain's block 2 publishes version 2, then a longer fork
+/// from block 1 that carries none becomes the best chain, so version 0 is in force again (S4) and
+/// a version-1 certificate on the fork is taken. The control publishes the same version-1
+/// certificate on the main chain, over version 2, and it is refused.
+fn hot_key_reorg_scene(name: &'static str, reorg: bool) {
+    set_test_name(name);
+    const SEED: &[u8] = b"hot-key finalizer";
+    let mut tf = TF::new(&HARNESS_PARAMETERS);
+    let network = regtest_network(&HARNESS_PARAMETERS);
+    let chain_id = network.genesis_hash().0;
+    let miner_addr = Address::decode(&network, "t27eWDgjFYJGVXmzrXeVjnb5J3uXDM9xH9v").unwrap();
+    let other_miner = zcash_keys::address::Address::Transparent(
+        zcash_transparent::address::TransparentAddress::PublicKeyHash([1u8; 20]),
+    );
+    let mut gen = BlockGen::init_at_genesis_plus_1(network, BlockGen::REGTEST_GENESIS_HASH, &miner_addr);
+    tf.push_instr_load_pow(&gen.tip, 0);
+    let mut fork = gen.clone();
+
+    let published = legacy_hot_key_certificate(SEED, chain_id, 2);
+    tf.push_instr_load_pow(&gen.next_block_with_txs(&miner_addr, &[hot_key_tx(gen.next_upgrade(), published)]), 0);
+    tf.push_instr_expect_pow_chain_length(3, 0);
+
+    let lower = legacy_hot_key_certificate(SEED, chain_id, 1);
+    if reorg {
+        for _ in 0..2 {
+            tf.push_instr_load_pow(&fork.next_block(&other_miner), 0);
+        }
+        tf.push_instr_expect_pow_chain_length(4, 0);
+        tf.push_instr_expect_pow_tip(&fork.tip.hash(), 0);
+        tf.push_instr_load_pow(&fork.next_block_with_txs(&other_miner, &[hot_key_tx(fork.next_upgrade(), lower)]), 0);
+        tf.push_instr_expect_pow_chain_length(5, 0);
+    } else {
+        tf.push_instr_load_pow(&gen.next_block_with_txs(&miner_addr, &[hot_key_tx(gen.next_upgrade(), lower)]), SHOULD_FAIL);
+        tf.push_instr_expect_rejection_reason("StaleHotKeyCertificate", 0);
+        tf.push_instr_expect_pow_chain_length(3, 0);
+    }
+    tf.push_instr_expect_node_alive(0);
+
+    test_bytes(tf.write_to_bytes());
+}
+
+#[test]
+fn crosslink_hot_key_certificate_reverted_by_a_reorg_is_no_longer_in_force() {
+    hot_key_reorg_scene(function_name!(), true);
+}
+
+#[test]
+fn crosslink_hot_key_certificate_reverted_by_a_reorg_is_no_longer_in_force_control() {
+    hot_key_reorg_scene(function_name!(), false);
 }

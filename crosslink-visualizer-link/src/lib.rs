@@ -192,6 +192,10 @@ pub enum ControlCmd {
         bond_key: [u8; 32],
         amount_zats: u64,
     },
+    /// Sign the certificate for the node's hot key of `key_version` with its cold key (PoC
+    /// shortcut S5: the cold key lives on the node), and co-sign with that key from now on
+    /// while the roster names an older one; answered by [ControlResult::HotKeyCertificate].
+    SignHotKeyCertificate { key_version: u64 },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -206,6 +210,8 @@ pub enum ControlResult {
         #[serde(with = "raw::bytes64")]
         signature: [u8; 64],
     },
+    /// A hot-key certificate's bytes (`zcash_primitives::bft::hot_key::HotKeyCertificate`).
+    HotKeyCertificate(Vec<u8>),
     /// The client may not make control calls.
     Unauthorized,
     Failed(String),

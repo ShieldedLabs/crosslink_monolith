@@ -375,4 +375,12 @@ impl FinalizerSigner for NodeFinalizer {
             _ => Err("the node answered SignFinalizerRewardConversion with something else".into()),
         }
     }
+
+    fn sign_hot_key_certificate(&self, key_version: u64) -> Result<bft::hot_key::HotKeyCertificate, String> {
+        match self.link.control(ControlCmd::SignHotKeyCertificate { key_version }, CONTROL_TIMEOUT)? {
+            ControlResult::HotKeyCertificate(bytes) => bft::hot_key::HotKeyCertificate::from_bytes(&bytes)
+                .ok_or_else(|| "the node's hot-key certificate does not parse".to_string()),
+            _ => Err("the node answered SignHotKeyCertificate with something else".into()),
+        }
+    }
 }

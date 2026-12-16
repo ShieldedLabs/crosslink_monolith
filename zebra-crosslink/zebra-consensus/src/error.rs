@@ -395,6 +395,13 @@ pub enum TransactionError {
         #[cfg_attr(any(test, feature = "proptest-impl"), proptest(strategy = "proptest::strategy::Strategy::prop_map(proptest::prelude::any::<[u8; 32]>(), PubKeyID)"))]
         finalizer: PubKeyID,
     },
+
+    #[error("hot-key certificate for {identity} is invalid: {reason}")]
+    StakingActionHotKeyCertificateInvalid {
+        #[cfg_attr(any(test, feature = "proptest-impl"), proptest(strategy = "proptest::strategy::Strategy::prop_map(proptest::prelude::any::<[u8; 32]>(), PubKeyID)"))]
+        identity: PubKeyID,
+        reason: String,
+    },
 }
 
 impl From<ValidateContextError> for TransactionError {
@@ -531,6 +538,8 @@ impl TransactionError {
             // Signatures over standalone messages, not the sighash.
             | StakingActionInvalidFinalizerAddress { .. }
             | StakingActionFinalizerAuthorizationInvalid { .. }
+            // A certificate's chain and cold signature, which no upgrade changes.
+            | StakingActionHotKeyCertificateInvalid { .. }
             // Structural rules on the transaction's own fields.
             | WrongVersion
             | NoInputs
@@ -679,6 +688,7 @@ impl TransactionError {
             | StakingActionAmountInvalid { .. }
             | StakingActionAmountNotPowerOf10 { .. }
             | StakingActionFinalizerAuthorizationInvalid { .. }
+            | StakingActionHotKeyCertificateInvalid { .. }
             | BothVPubsNonZero
             | DisabledAddToSproutPool
             | NegativeOrchardValueBalance

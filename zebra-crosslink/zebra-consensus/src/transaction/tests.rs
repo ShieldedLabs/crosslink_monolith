@@ -4880,7 +4880,7 @@ mod staking_signature {
     }
 
     fn signed_with(mut action: StakingAction, key: &SigningKey) -> Transaction {
-        let unsigned = tx_with(Some(action));
+        let unsigned = tx_with(Some(action.clone()));
         action.set_signature(BondSignature(key.sign(&sighash(&unsigned)).to_bytes()));
         tx_with(Some(action))
     }
@@ -4899,7 +4899,7 @@ mod staking_signature {
     #[test]
     fn filling_the_signature_does_not_move_the_sighash() {
         let (action, key) = create_action([0xa1; 32]);
-        assert_eq!(sighash(&tx_with(Some(action))), sighash(&signed_with(action, &key)));
+        assert_eq!(sighash(&tx_with(Some(action.clone()))), sighash(&signed_with(action, &key)));
     }
 
     #[test]
@@ -4944,7 +4944,7 @@ mod staking_signature {
         let (create, key) = create_action([0xa1; 32]);
         let unique_pubkey = create.unique_pubkey();
         let actions = [
-            create,
+            create.clone(),
             StakingAction::BeginDelegationUnbonding { unique_pubkey, signature: BondSignature::NIL, spends: None },
             StakingAction::WithdrawDelegationBond { amount_zats: AMOUNT, unique_pubkey, signature: BondSignature::NIL, spends: None },
         ];

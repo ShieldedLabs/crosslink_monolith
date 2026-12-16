@@ -38,7 +38,7 @@ use zebra_chain::work::difficulty::CompactDifficulty;
 use super::ReadState;
 use crate::service::check::{self, difficulty::POW_ADJUSTMENT_BLOCK_SPAN, AdjustedDifficulty};
 use crate::service::finalized_state::bft::StoredDecision;
-use crate::service::finalized_state::ZebraDb;
+use crate::service::finalized_state::{disk_format::AggregatedStakes, ZebraDb};
 use crate::service::write::WriteBlockWorkerTask;
 use crate::CrosslinkVerdict;
 
@@ -698,7 +698,9 @@ pub struct BftLaunch {
     pub max_bft_addresses: usize,
     /// How this node sends its proposals' bodies (`state.bft_payload_mode`).
     pub payload_mode: tenderlink::d28::runtime::PayloadMode,
-    pub signing_key: ed25519_zebra::SigningKey,
+    /// The node's hot keys, which name its identity: D28 signs with the version its roster seat
+    /// names and co-signs with the newest.
+    pub hot_keys: tenderlink::d28::HotKeys,
     /// `ip:port`. Once `network` is set, tenderlink speaks with the node's key on the node's
     /// port, and this matters only in that it must parse: tenderlink uses its endpoint's port
     /// alone.
@@ -710,6 +712,55 @@ pub struct BftLaunch {
     /// This node's D28 signing image, in its seed's directory (`d28_image::image_path_for_seed`),
     /// so the record of what the key signed stays with it.
     pub image_path: std::path::PathBuf,
+}
+
+/// A node's finalizer keys, from its secret (PoC shortcut S5: the cold key lives on the node).
+#[derive(Clone)]
+pub struct NodeFinalizerKeys {
+    /// What D28 signs with: the identity's hot keys, by version.
+    pub hot_keys: tenderlink::d28::HotKeys,
+    /// What certifies the hot keys: the Ed25519 finalizer key, whose bytes are the identity, on a
+    /// network with legacy identities; else a cold key whose hash is the identity.
+    pub cold_key: Arc<zcash_primitives::bft::scheme::SecretKey>,
+}
+
+impl NodeFinalizerKeys {
+    /// The keys a node derives from `secret`. On a network with legacy identities its identity
+    /// stays its Ed25519 finalizer key, version 0 of its hot keys; newer versions derive from the
+    /// secret. Without them its identity is the hash of a cold key derived from the secret.
+    pub fn from_secret(secret: &[u8; 32], legacy_identities: bool) -> Result<NodeFinalizerKeys, String> {
+        use zcash_primitives::bft::{hot_key, scheme};
+        let hot_seed = hot_key::node_hot_key_seed(secret);
+        if legacy_identities {
+            let (signing_key, _) = zcash_primitives::bft::finalizer_key_from_node_secret(secret);
+            Ok(NodeFinalizerKeys {
+                hot_keys: tenderlink::d28::HotKeys::legacy_with_seed(signing_key.clone(), hot_key::NODE_HOT_KEY_SPEC, hot_seed),
+                cold_key: Arc::new(scheme::SecretKey::Ed25519(signing_key)),
+            })
+        } else {
+            let cold_key = hot_key::node_cold_key(secret).map_err(|error| format!("the cold key does not derive: {error:?}"))?;
+            let identity = scheme::identity_of(&cold_key.public_key());
+            Ok(NodeFinalizerKeys {
+                hot_keys: tenderlink::d28::HotKeys::derived(identity, hot_key::NODE_HOT_KEY_SPEC, hot_seed, 0),
+                cold_key: Arc::new(cold_key),
+            })
+        }
+    }
+
+    pub fn identity(&self) -> PubKeyID {
+        PubKeyID(self.hot_keys.identity())
+    }
+
+    /// The certificate for this node's hot key of `key_version` on the chain whose genesis block
+    /// hash is `chain_id`, and that key is from now on the newest, which co-signs while the
+    /// roster names an older one.
+    pub fn certify(&self, chain_id: [u8; 32], key_version: u64) -> Result<zcash_primitives::bft::hot_key::HotKeyCertificate, String> {
+        let hot_key = self.hot_keys.public_key(key_version).ok_or_else(|| format!("no hot key of version {key_version}"))?;
+        let certificate = zcash_primitives::bft::hot_key::HotKeyCertificate::sign(chain_id, self.hot_keys.identity(), key_version, hot_key, &self.cold_key)
+            .map_err(|error| format!("the cold key did not sign: {error:?}"))?;
+        self.hot_keys.set_newest(key_version);
+        Ok(certificate)
+    }
 }
 
 pub struct BftNetwork {
@@ -908,7 +959,7 @@ pub fn roster_for_bft_height(
 ) -> (Vec<SortedRosterMember>, VotingRoster) {
     let watermark = roster_snapshot_height.map_or(BlockHeight64(0), BlockHeight64::from);
     let terminated = terminated_finalizers_at(slashforks, bft_height, watermark);
-    let roster = tenderlink_roster_from_internal(stakes, &terminated);
+    let roster = tenderlink_roster_for(stakes, &terminated, network.crosslink_parameters().legacy_identities);
     let strict_quorum = strict_quorum_at(network, roster_snapshot_height);
     let voting = VotingRoster {
         roster: roster[..roster.len().min(network.crosslink_parameters().active_roster_max_n)].to_vec(),
@@ -957,18 +1008,32 @@ pub fn certificate_is_valid(fat_pointer: &FatPointerToTFC, bft_height: BftHeight
     voting.signatures_are_valid(fat_pointer)
 }
 
-/// Build the tenderlink consensus roster from the stored roster, excluding any finalizer in
-/// `terminated` (terminated by a user-led slashfork; see [`terminated_finalizers_at`]). Pass an
-/// empty set to build the roster unfiltered.
+/// [`tenderlink_roster_for`] on a network with legacy identities.
 pub fn tenderlink_roster_from_internal(
     vals: &[RosterMember],
     terminated: &HashSet<PubKeyID>,
 ) -> Vec<SortedRosterMember> {
+    tenderlink_roster_for(vals, terminated, true)
+}
+
+/// Build the tenderlink consensus roster from the stored roster, excluding any finalizer in
+/// `terminated` (terminated by a user-led slashfork; see [`terminated_finalizers_at`]). Pass an
+/// empty set to build the roster unfiltered.
+///
+/// Each member signs with the hot key its snapshot names. A member with none signs with its
+/// identity's own Ed25519 key at version 0 where the network has `legacy_identities` (PoC
+/// shortcut S4), and has no seat where it does not (D7): nothing it signed could verify.
+pub fn tenderlink_roster_for(
+    vals: &[RosterMember],
+    terminated: &HashSet<PubKeyID>,
+    legacy_identities: bool,
+) -> Vec<SortedRosterMember> {
     let mut ret: Vec<SortedRosterMember> = vals
         .iter()
+        .filter(|v| legacy_identities || v.hot_key.is_some())
         .map(|v| SortedRosterMember {
-            hot_key: None,
-            key_version: 0,
+            hot_key: v.hot_key.as_ref().map(|hot_key| hot_key.hot_key.clone()),
+            key_version: v.hot_key.as_ref().map_or(0, |hot_key| hot_key.key_version),
             pub_key: v.pub_key,
             stake: v.voting_power,
             cumulative_stake: 0,
@@ -2127,17 +2192,23 @@ fn snapshot_roster(block_writer: &WriteBlockWorkerTask, snapshot: Hash) -> Resul
     let (height, stakes) = if let Some(chain) = block_writer.non_finalized_state
         .find_chain(|chain| chain.contains_block_hash(snapshot))
     {
-        (chain.height_by_hash(snapshot), chain.aggregated_stakes_at(snapshot))
+        (chain.height_by_hash(snapshot), chain.aggregated_snapshot_at(snapshot))
     } else {
         let db = &block_writer.finalized_state.db;
-        (db.height(snapshot), db.aggregated_stakes(&snapshot))
+        (db.height(snapshot), db.aggregated_snapshot(&snapshot))
     };
     let height = height.ok_or_else(|| Refusal::not_yet(format!("snapshot {snapshot} is not held by the writer")))?;
-    let stakes = stakes.ok_or_else(|| Refusal::not_yet(format!("snapshot {snapshot} has no available stake aggregate")))?;
+    let AggregatedStakes(stakes, hot_keys) = stakes.ok_or_else(|| Refusal::not_yet(format!("snapshot {snapshot} has no available stake aggregate")))?;
     Ok(SnapshotRoster {
         final_snapshot: (height, snapshot),
         stakes: stakes.into_iter()
-            .map(|s| RosterMember { pub_key: s.0, voting_power: s.1, txids: Vec::new(), finalizer_address: None })
+            .map(|(pub_key, voting_power)| RosterMember {
+                pub_key,
+                voting_power,
+                txids: Vec::new(),
+                finalizer_address: None,
+                hot_key: hot_keys.iter().find(|(finalizer, _)| *finalizer == pub_key).map(|(_, hot_key)| hot_key.clone()),
+            })
             .collect(),
     })
 }
@@ -3314,7 +3385,7 @@ impl BftRunner {
         let image_path = launch.image_path.clone();
         let backend = match super::d28_image::D28ImageFile::open(
             &image_path,
-            ed25519_zebra::VerificationKeyBytes::from(&launch.signing_key).into(),
+            launch.hot_keys.identity(),
             tenderlink::d28::durable::Limits { max_members: config.max_members, max_body: config.max_body },
         ) {
             Ok(backend) => backend,
@@ -3394,7 +3465,7 @@ impl BftRunner {
             read_tip: tenderlink::ClosureToReadDecidedTip(Arc::new(host_tip)),
         };
         let task = self.rt.spawn(async move {
-            if let Err(error) = tenderlink::d28::runtime::run(launch.signing_key, backend, config, host).await {
+            if let Err(error) = tenderlink::d28::runtime::run(launch.hot_keys, backend, config, host).await {
                 publish_tenderlink_held(true);
                 tracing::error!(
                     "D28 stopped without further signing: {error}; keep its signing image, {}, with the seed, since it is what keeps the key from signing twice",
@@ -3547,6 +3618,10 @@ mod tests {
     use super::*;
 
     // Neutral fixture only: these tests never open storage, connect, or sign a vote.
+    fn test_signing_key() -> ed25519_zebra::SigningKey {
+        ed25519_zebra::SigningKey::from([19; 32])
+    }
+
     fn test_bft_launch() -> BftLaunch {
         // Each launch has a directory of its own, kept to the end of the test process, since a
         // runner holds its signing image locked.
@@ -3556,7 +3631,7 @@ mod tests {
         BftLaunch {
             max_bft_addresses: 0,
             payload_mode: Default::default(),
-            signing_key: ed25519_zebra::SigningKey::from([19; 32]),
+            hot_keys: tenderlink::d28::HotKeys::legacy(test_signing_key()),
             public_address: "127.0.0.1:0".to_owned(),
             network: None,
             image_path,
@@ -3672,7 +3747,7 @@ mod tests {
     /// Isolated lookup rows only: no network, votes, or full decision history is exercised.
     fn snapshot_test_writer(height: Option<Height>, stakes: Option<Vec<(PubKeyID, u64)>>) -> WriteBlockWorkerTask {
         use crate::service::{chain_tip::ChainTipSender, finalized_state::TypedColumnFamily, non_finalized_state::NonFinalizedState};
-        use crate::service::finalized_state::disk_format::AggregatedStakes;
+
 
         let state = d28_test_state();
         if let Some(height) = height {
@@ -3681,7 +3756,7 @@ mod tests {
         }
         if let Some(stakes) = stakes {
             state.db.aggregated_stakes_by_hash_cf().new_batch_for_writing()
-                .zs_insert(&hash(1), &AggregatedStakes(stakes)).write_batch().unwrap();
+                .zs_insert(&hash(1), &AggregatedStakes(stakes, Vec::new())).write_batch().unwrap();
         }
         let non_finalized = NonFinalizedState::new(&Network::Mainnet, Default::default());
         let (sender, _) = tokio::sync::watch::channel(non_finalized.clone());
@@ -3795,11 +3870,11 @@ mod tests {
         }
 
         fn aggregate(&self, height: u32, stakes: Option<Vec<(PubKeyID, u64)>>) {
-            use crate::service::finalized_state::disk_format::AggregatedStakes;
+
             let hash = host_pow_block(height).hash();
             let cf = self.writer.finalized_state.db.aggregated_stakes_by_hash_cf();
             match stakes {
-                Some(stakes) => cf.new_batch_for_writing().zs_insert(&hash, &AggregatedStakes(stakes)).write_batch(),
+                Some(stakes) => cf.new_batch_for_writing().zs_insert(&hash, &AggregatedStakes(stakes, Vec::new())).write_batch(),
                 None => cf.new_batch_for_writing().zs_delete(&hash).write_batch(),
             }.unwrap();
         }
@@ -3817,7 +3892,7 @@ mod tests {
             let mut pointer = FatPointerToTFC::from_parts(block.blake3_hash(), BftHeight64(u64::from(height)), 0, &[]);
             if height > 0 {
                 let voting = self.runner.rules.next_voting_roster(&BFT_CHAIN.read().unwrap());
-                let key = test_bft_launch().signing_key;
+                let key = test_signing_key();
                 pointer = certificate(pointer.vote_for_block_without_finalizer_public_key, &[key.clone()], &[0], &voting.vote_namespace);
                 assert!(certificate_is_valid(&pointer, BftHeight64(u64::from(height)), &voting));
             }
@@ -3911,7 +3986,7 @@ mod tests {
     }
 
     fn host_stakes(weight: u64) -> Vec<(PubKeyID, u64)> {
-        vec![(PubKeyID(ed25519_zebra::VerificationKeyBytes::from(&test_bft_launch().signing_key).into()), weight)]
+        vec![(PubKeyID(ed25519_zebra::VerificationKeyBytes::from(&test_signing_key()).into()), weight)]
     }
 
     #[test]
@@ -4228,7 +4303,7 @@ mod tests {
             zebra_chain::parameters::testnet::ConfiguredActivationHeights { featurenet_upgrade_2: Some(50), ..Default::default() },
         ));
         let slashforks: &[SlashForkConfig] = &[];
-        let member = |k: u8, stake: u64| RosterMember { pub_key: PubKeyID([k; 32]), voting_power: stake, txids: Vec::new(), finalizer_address: None };
+        let member = |k: u8, stake: u64| RosterMember { pub_key: PubKeyID([k; 32]), voting_power: stake, ..Default::default() };
         let final_at = |height: u32| Some((Height(height), Hash([height as u8; 32])));
         let steps = vec![
             (vec![member(1, 10), member(2, 20)], final_at(40)),

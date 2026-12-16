@@ -80,6 +80,9 @@ struct InBlockBonds {
     bond_txids: HashMap<BondKey, TxId>,
     // the extended chain's finalized height, read at the block's first withdrawal
     chain_finalized_height: std::cell::OnceCell<Option<zebra_chain::block::Height>>,
+    // identity -> hot-key version after in-block certificates, so a second certificate for one
+    // identity in a block must be above the first
+    hot_key_versions: HashMap<PubKeyID, u64>,
 }
 
 /// The finalized height of the chain `chain` ends, or of the finalized state when `chain` is
@@ -121,6 +124,31 @@ impl InBlockBonds {
             .map(|bond| bond_txid(&bond, Some(non_finalized_chain), finalized_state))
     }
 
+    /// A hot-key certificate's version must be above the one in force for its identity (D5);
+    /// gaps are allowed. Under legacy identities an identity with no certificate has version 0
+    /// in force, its own Ed25519 key (S4). The certificate's own rules (chain, cold key, cold
+    /// signature) need no state and are checked with the transaction.
+    fn apply_hot_key_certificate(
+        &mut self,
+        certificate: &zcash_primitives::bft::hot_key::HotKeyCertificate,
+        non_finalized_chain: &Chain,
+        finalized_state: &ZebraDb,
+    ) -> Result<(), ValidateContextError> {
+        let identity = PubKeyID(certificate.identity);
+        let in_force = self
+            .hot_key_versions
+            .get(&identity)
+            .copied()
+            .or_else(|| non_finalized_chain.hot_keys.get(&identity).map(|hot_key| hot_key.key_version))
+            .or_else(|| finalized_state.finalizer_hot_key(&identity).map(|hot_key| hot_key.key_version))
+            .or_else(|| non_finalized_chain.network().crosslink_parameters().legacy_identities.then_some(0));
+        if let Some(in_force) = in_force.filter(|&in_force| certificate.key_version <= in_force) {
+            return Err(ValidateContextError::StaleHotKeyCertificate { identity, key_version: certificate.key_version, in_force });
+        }
+        self.hot_key_versions.insert(identity, certificate.key_version);
+        Ok(())
+    }
+
     fn apply(
         &mut self,
         staking_action: &zcash_primitives::transaction::StakingAction,
@@ -131,6 +159,11 @@ impl InBlockBonds {
     ) -> Result<(), ValidateContextError> {
         use zcash_primitives::transaction::StakingActionKind;
         use zebra_chain::parameters::NetworkUpgrade;
+
+        // A certificate names no bond, so none of the bond rules below apply to it.
+        if let Some(certificate) = staking_action.hot_key_certificate() {
+            return self.apply_hot_key_certificate(certificate, non_finalized_chain, finalized_state);
+        }
 
         let bond_key = staking_action.bond_key();
 
@@ -193,9 +226,10 @@ impl InBlockBonds {
         // stops stake being pointed at a key nobody controls, and from
         // FeaturenetUpgrade3 at a small-order key everybody can sign for.
         // Retarget's `from_finalizer` must verify too.
+        let legacy_identities = non_finalized_chain.network().crosslink_parameters().legacy_identities;
         for addr in [staking_action.target_finalizer_address(), staking_action.from_finalizer_address()] {
             if let Some(addr) = addr {
-                if !addr.verify_at(&non_finalized_chain.network(), height.0) {
+                if !addr.verify_on(&non_finalized_chain.network(), height.0, legacy_identities) {
                     return Err(ValidateContextError::InvalidDelegationBond(format!(
                         "invalid finalizer address capability: {:?}",
                         addr.pub_key
@@ -376,6 +410,7 @@ impl InBlockBonds {
                 self.bond_txids.insert(bond_key, TxId::from(transaction_hash));
             }
             StakingActionKind::Null => {}
+            StakingActionKind::PublishHotKey => unreachable!("a certificate returned above"),
         }
 
         if staking_action.spends().is_some() {
@@ -687,6 +722,7 @@ mod tests {
             ValueBalance::zero(),
             [(KEY, bond(), status)],
             std::iter::empty(),
+            std::iter::empty(),
         )
     }
 
@@ -711,7 +747,7 @@ mod tests {
         let staking_actions: Vec<_> = staking_actions
             .iter()
             .enumerate()
-            .map(|(i, staking_action)| (*staking_action, tx_hash(i)))
+            .map(|(i, staking_action)| (staking_action.clone(), tx_hash(i)))
             .collect();
         invalid_staking_actions(&staking_actions, height, chain, finalized_state)
     }
@@ -752,6 +788,7 @@ mod tests {
             ValueBalance::zero(),
             [(KEY, bond, BondStatus::Active)],
             std::iter::empty(),
+            std::iter::empty(),
         );
         let finalized_state = finalized_state();
         let db = &finalized_state.db;
@@ -775,13 +812,13 @@ mod tests {
         let create = StakingAction::CreateNewDelegationBond {
             amount_zats: 1000, unique_pubkey: NEW_KEY, bond_salt: BondSalt([0; 32]), target_finalizer: a, signature: BondSignature::NIL,
         };
-        assert_eq!(invalid_in_order(&[create, retarget_of(NEW_KEY, a, b, Some(TxId::from_bytes(NEW_KEY.0)))], at, &chain, db), vec![1]);
-        assert_eq!(invalid_in_order(&[create, retarget_of(NEW_KEY, a, b, Some(TxId::from(tx_hash(0))))], at, &chain, db), Vec::<usize>::new());
+        assert_eq!(invalid_in_order(&[create.clone(), retarget_of(NEW_KEY, a, b, Some(TxId::from_bytes(NEW_KEY.0)))], at, &chain, db), vec![1]);
+        assert_eq!(invalid_in_order(&[create.clone(), retarget_of(NEW_KEY, a, b, Some(TxId::from(tx_hash(0))))], at, &chain, db), Vec::<usize>::new());
 
         // In one block: there and back, each spending the last, and then the first one again.
         let there = retarget(a, b, Some(spent));
         let back = retarget(b, a, Some(TxId::from(tx_hash(0))));
-        assert_eq!(invalid_in_order(&[there, back, there], at, &chain, db), vec![2]);
+        assert_eq!(invalid_in_order(&[there.clone(), back, there.clone()], at, &chain, db), vec![2]);
 
         // Across blocks: once mined, the bond's txid is the retarget's txid, so the same
         // retarget is refused after the bond is moved back.
@@ -793,7 +830,7 @@ mod tests {
         mine(b, 0);
         mine(a, 1);
         assert_eq!(bond_txid(&chain.delegation_bonds[&KEY].0, Some(&chain), db), TxId::from(tx_hash(1)));
-        assert_eq!(invalid_in_order(&[there], Height(ACTIVATION + 2), &chain, db), vec![0]);
+        assert_eq!(invalid_in_order(&[there.clone()], Height(ACTIVATION + 2), &chain, db), vec![0]);
         assert_eq!(invalid_in_order(&[retarget(a, b, Some(TxId::from(tx_hash(1))))], Height(ACTIVATION + 2), &chain, db), Vec::<usize>::new());
     }
 
@@ -888,6 +925,7 @@ mod tests {
             ValueBalance::zero(),
             [(KEY, bond, BondStatus::Active)],
             std::iter::empty(),
+            std::iter::empty(),
         );
         let finalized_state = finalized_state();
         let height = Height(CREATED + STAKING_ACTION_DELAY);
@@ -895,7 +933,7 @@ mod tests {
         let retarget = StakingAction::RetargetDelegationBond { unique_pubkey: KEY, signature: BondSignature::NIL, from_finalizer: from, to_finalizer: to, spends: None };
         let unbond = StakingAction::BeginDelegationUnbonding { unique_pubkey: KEY, signature: BondSignature::NIL, spends: None };
 
-        assert_eq!(invalid_in_order(&[retarget], height, &chain, &finalized_state.db), Vec::<usize>::new());
+        assert_eq!(invalid_in_order(&[retarget.clone()], height, &chain, &finalized_state.db), Vec::<usize>::new());
         assert_eq!(invalid_in_order(&[unbond, retarget], height, &chain, &finalized_state.db), vec![1]);
     }
 
@@ -922,6 +960,7 @@ mod tests {
             Default::default(),
             ValueBalance::zero(),
             [(KEY, bond(), BondStatus::Active)],
+            std::iter::empty(),
             std::iter::empty(),
         );
         let target_finalizer = FinalizerAddress::create(&finalizer_key_from_node_secret(&[1; 32]).0);
@@ -992,6 +1031,7 @@ mod tests {
             ValueBalance::zero(),
             [(KEY, bond(), BondStatus::Active)],
             std::iter::empty(),
+            std::iter::empty(),
         );
         let create = |target_finalizer| StakingAction::CreateNewDelegationBond {
             amount_zats: 1000, unique_pubkey: BondKey([2; 32]), bond_salt: BondSalt([0; 32]), target_finalizer, signature: BondSignature::NIL,
@@ -1014,7 +1054,7 @@ mod tests {
         let height = Height(unbonded + STAKING_ACTION_DELAY);
 
         let withdraw = StakingAction::WithdrawDelegationBond { amount_zats: 1000, unique_pubkey: KEY, signature: BondSignature::NIL, spends: None };
-        assert_eq!(invalid_in_order(&[withdraw, withdraw], height, &chain, &finalized_state.db), vec![1]);
+        assert_eq!(invalid_in_order(&[withdraw.clone(), withdraw], height, &chain, &finalized_state.db), vec![1]);
     }
 
     /// A slashfork's activation empties each slashed finalizer's reward bank along with burning

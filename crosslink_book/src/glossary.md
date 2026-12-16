@@ -71,7 +71,9 @@ reference implementation uses where it differs; it appears nowhere else in the b
 
 **Honest at time $t$.** A node is honest at time $t$ if it has followed the protocol up to and including $t$; a node that an adversary cuts off from the network is not honest. Defined in [Trailing Finality § Terminology](zips/draft-shieldedlabs-crosslink-finality.md#terminology).
 
-**Hot key.** A finalizer's voting key: an Ed25519 key and an ML-DSA-44 key, both of which sign. Defined in [Trailing Finality § Finalizer keys and signatures](zips/draft-shieldedlabs-crosslink-finality.md#finalizer-keys-and-signatures).
+**Hot key.** A finalizer's voting key: an Ed25519 key and an ML-DSA-44 key, both of which sign. Defined in [Trailing Finality § Finalizer keys and signatures](zips/draft-shieldedlabs-crosslink-finality.md#finalizer-keys-and-signatures). Code: `HotKeys`, `hot_key`.
+
+**Hot-key certificate.** A cold key's signed statement that a hot key of a given version is its finalizer's, published as a staking action. Each must raise the version in force, and rosters name the new key from the first snapshot at or after the block that publishes it. Defined in [Trailing Finality § Hot keys](zips/draft-shieldedlabs-crosslink-finality.md#hot-keys). Code: `HotKeyCertificate`, `PublishHotKey`.
 
 **Key number.** The sequence number of a key rotation, exactly one more than the last. Defined in [Trailing Finality § Finalizer keys and signatures](zips/draft-shieldedlabs-crosslink-finality.md#finalizer-keys-and-signatures).
 
@@ -141,7 +143,7 @@ reference implementation uses where it differs; it appears nowhere else in the b
 
 **Staker.** A holder of a bond, who delegates its stake to a finalizer and may retarget or exit it. Also "delegator". See [The Five Component Model](concepts/five-component-model.md#stakers).
 
-**Staking action.** The part of a transaction that creates, unbonds, withdraws or retargets a bond, or turns lockbox balance into a bond. Defined in [Staking § Staking actions](zips/draft-shieldedlabs-crosslink-staking.md#staking-actions). Code: `StakingAction`.
+**Staking action.** The part of a transaction that creates, unbonds, withdraws or retargets a bond, turns lockbox balance into a bond, or publishes a hot-key certificate. Defined in [Staking § Staking actions](zips/draft-shieldedlabs-crosslink-staking.md#staking-actions). Code: `StakingAction`.
 
 **Staking action delay.** The blocks that must pass between a bond's creation and its unbond, and between its unbond and its withdrawal: one more than a staking day's length, so the later action falls on a later staking day. Defined in [Staking § Staking days](zips/draft-shieldedlabs-crosslink-staking.md#staking-days). Code: `STAKING_ACTION_DELAY`.
 

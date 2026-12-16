@@ -196,7 +196,16 @@ pub fn printed_addresses(listen: SocketAddr, public_ip: Option<IpAddr>, keypair:
 }
 
 /// The node's finalizer (tenderlink) signing key.
-pub type FinalizerKey = ed25519_zebra::SigningKey;
+#[derive(Clone)]
+pub struct FinalizerKey {
+    /// The Ed25519 finalizer key, which signs reward conversions; on a network with legacy
+    /// identities it is also the identity.
+    pub signing_key: ed25519_zebra::SigningKey,
+    /// The identity's hot keys and the cold key that certifies them.
+    pub keys: zebra_state::new_network::bft::NodeFinalizerKeys,
+    /// The network's genesis block hash, which a hot-key certificate names.
+    pub chain_id: [u8; 32],
+}
 
 /// What the STP service needs from zebrad.
 pub struct StpSetup {
@@ -206,8 +215,8 @@ pub struct StpSetup {
     pub control_keys: Vec<Vec<u8>>,
     /// Sent to every `Discover`.
     pub discovery: Discovery,
-    /// The node's finalizer (tenderlink signing) key; it never leaves the node.
-    pub finalizer_key: Option<ed25519_zebra::SigningKey>,
+    /// The node's finalizer keys; they never leave the node.
+    pub finalizer_key: Option<FinalizerKey>,
     /// The best chain tip, whose changes push visualizer updates.
     pub latest_chain_tip: zebra_state::LatestChainTip,
 }
@@ -369,7 +378,7 @@ struct Shared {
     handle: NodeHandle,
     control_keys: Vec<Vec<u8>>,
     discovery: Discovery,
-    finalizer_key: Option<ed25519_zebra::SigningKey>,
+    finalizer_key: Option<FinalizerKey>,
     latest_chain_tip: zebra_state::LatestChainTip,
 }
 
@@ -738,17 +747,35 @@ async fn control(shared: &Shared, cmd: ControlCmd) -> ControlResult {
             }
         }
         ControlCmd::FinalizerPubKey => match &shared.finalizer_key {
-            Some(key) => ControlResult::FinalizerPubKey(finalizer_pub_key(key)),
+            Some(key) => ControlResult::FinalizerPubKey(key.keys.identity()),
             None => ControlResult::Failed("this node has no finalizer key".to_owned()),
         },
+        // An identity that is the hash of a cold key has no Ed25519 key to sign with, so
+        // consensus refuses the conversion this signs for it (PoC shortcut S8).
         ControlCmd::SignFinalizerRewardConversion { bond_key, amount_zats } => match &shared.finalizer_key {
             Some(key) => {
-                let signature = bft::sign_finalizer_reward_conversion(key, &bft::BondKey(bond_key), amount_zats);
+                let signature = bft::sign_finalizer_reward_conversion(&key.signing_key, &bft::BondKey(bond_key), amount_zats);
                 ControlResult::FinalizerRewardConversionSignature {
-                    finalizer: finalizer_pub_key(key),
+                    finalizer: finalizer_pub_key(&key.signing_key),
                     signature: signature.0,
                 }
             }
+            None => ControlResult::Failed("this node has no finalizer key".to_owned()),
+        },
+        ControlCmd::SignHotKeyCertificate { key_version } => match &shared.finalizer_key {
+            Some(key) => match key.keys.certify(key.chain_id, key_version) {
+                Ok(certificate) => {
+                    tracing::info!(
+                        name: "finalizer.hot_key_certificate",
+                        identity = %key.keys.identity(),
+                        key_version,
+                        scheme = ?certificate.hot_key.scheme(),
+                        "signed a hot-key certificate; this node co-signs with that key until its roster names it",
+                    );
+                    ControlResult::HotKeyCertificate(certificate.to_bytes())
+                }
+                Err(error) => ControlResult::Failed(error),
+            },
             None => ControlResult::Failed("this node has no finalizer key".to_owned()),
         },
     }

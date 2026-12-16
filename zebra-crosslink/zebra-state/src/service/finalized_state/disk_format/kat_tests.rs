@@ -157,8 +157,19 @@ fn kat_bond_status() {
 /// without depending on that order.
 #[test]
 fn kat_aggregated_stakes() {
-    assert_disk_kat(AggregatedStakes(Vec::new()), "00000000");
-    assert_disk_kat(AggregatedStakes(vec![(PubKeyID([0x22; 32]), 0x0102_0304_0506)]), "0000000122222222222222222222222222222222222222222222222222222222222222220000010203040506");
+    assert_disk_kat(AggregatedStakes(Vec::new(), Vec::new()), "00000000");
+    assert_disk_kat(AggregatedStakes(vec![(PubKeyID([0x22; 32]), 0x0102_0304_0506)], Vec::new()), "0000000122222222222222222222222222222222222222222222222222222222222222220000010203040506");
+    // With a hot key, a section follows: its count, then the finalizer, the key's length, its
+    // version (big-endian) and its tagged bytes.
+    let hot_key = zcash_primitives::bft::hot_key::PublishedHotKey {
+        key_version: 3,
+        hot_key: zcash_primitives::bft::scheme::PublicKey::Ed25519([0x33; 32]),
+    };
+    assert_disk_kat(
+        AggregatedStakes(vec![(PubKeyID([0x22; 32]), 0x0102_0304_0506)], vec![(PubKeyID([0x22; 32]), hot_key.clone())]),
+        "000000012222222222222222222222222222222222222222222222222222222222222222000001020304050600000001222222222222222222222222222222222222222222222222222222222222222200290000000000000003013333333333333333333333333333333333333333333333333333333333333333",
+    );
+    assert_disk_kat(hot_key, "0000000000000003013333333333333333333333333333333333333333333333333333333333333333");
 }
 
 /// A finalizer address is its 96-byte wire form: public key, then its signature over the

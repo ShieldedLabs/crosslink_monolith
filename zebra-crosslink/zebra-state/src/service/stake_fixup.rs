@@ -219,7 +219,9 @@ pub fn fixup_aggregated_stakes(
                     }
                 }
             }
-            None => fills.push((height, hash, AggregatedStakes(computed))),
+            // The replay follows bonds and banks only, not hot-key certificates (PoC): a filled
+            // row names no hot key.
+            None => fills.push((height, hash, AggregatedStakes(computed, Vec::new()))),
         }
 
         if h % 10_000 == 0 && h != 0 {

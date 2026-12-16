@@ -660,6 +660,7 @@ struct DCrosslinkParameters {
     staking_day_window: Option<u32>,
     staking_action_delay: Option<u32>,
     active_roster_max_n: Option<usize>,
+    legacy_identities: Option<bool>,
 }
 
 impl DCrosslinkParameters {
@@ -688,6 +689,7 @@ impl DCrosslinkParameters {
                 action_delay: self.staking_action_delay.unwrap_or(prototype.staking.action_delay),
             },
             active_roster_max_n: self.active_roster_max_n.unwrap_or(prototype.active_roster_max_n),
+            legacy_identities: self.legacy_identities.unwrap_or(prototype.legacy_identities),
         }
     }
 }
@@ -708,6 +710,8 @@ impl From<ZcashCrosslinkParameters> for DCrosslinkParameters {
             // Likewise written only when it differs from the prototype's.
             active_roster_max_n: (params.active_roster_max_n != PROTOTYPE_PARAMETERS.active_roster_max_n)
                 .then_some(params.active_roster_max_n),
+            legacy_identities: (params.legacy_identities != PROTOTYPE_PARAMETERS.legacy_identities)
+                .then_some(params.legacy_identities),
         }
     }
 }

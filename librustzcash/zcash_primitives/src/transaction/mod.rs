@@ -1404,6 +1404,8 @@ pub enum StakingActionKind {
     RetargetDelegationBond,
 
     ConvertFinalizerRewardToDelegationBond,
+
+    PublishHotKey,
 }
 impl From<StakingActionKind> for u8 {
     fn from(v: StakingActionKind) -> u8 {
@@ -1414,6 +1416,7 @@ impl From<StakingActionKind> for u8 {
             StakingActionKind::WithdrawDelegationBond => 3,
             StakingActionKind::RetargetDelegationBond => 4,
             StakingActionKind::ConvertFinalizerRewardToDelegationBond => 5,
+            StakingActionKind::PublishHotKey => PUBLISH_HOT_KEY_TAG,
         }
     }
 }
@@ -1427,6 +1430,7 @@ impl TryFrom<u8> for StakingActionKind {
             3 => Ok(StakingActionKind::WithdrawDelegationBond),
             4 => Ok(StakingActionKind::RetargetDelegationBond),
             5 => Ok(StakingActionKind::ConvertFinalizerRewardToDelegationBond),
+            PUBLISH_HOT_KEY_TAG => Ok(StakingActionKind::PublishHotKey),
             _ => Err(()),
         }
     }
@@ -1471,6 +1475,10 @@ pub struct RosterMember {
     pub voting_power: u64,
     pub txids: std::vec::Vec<StakeTxId>,
     pub finalizer_address: Option<FinalizerAddress>,
+    /// The hot key the snapshot names for this finalizer, if it has published one. Carried
+    /// neither in JSON nor in the record below (PoC): only the node's roster reads it.
+    #[serde(skip)]
+    pub hot_key: Option<crate::bft::hot_key::PublishedHotKey>,
 }
 impl RosterMember {
     pub fn write_to_vec(&self, data: &mut std::vec::Vec<u8>) {
@@ -1512,7 +1520,7 @@ impl RosterMember {
             }
             _ => return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid roster address tag")),
         };
-        Ok(Self { pub_key, voting_power, txids, finalizer_address })
+        Ok(Self { pub_key, voting_power, txids, finalizer_address, hot_key: None })
     }
 }
 
@@ -1526,7 +1534,7 @@ mod roster_codec_tests {
         let (key, pk) = crate::bft::finalizer_key_from_node_secret(&[1; 32]);
         let address = FinalizerAddress::create(&key);
         assert_eq!(address.pub_key, pk);
-        let member = RosterMember { pub_key: pk, voting_power: 7, txids: vec![StakeTxId { txid: TxId::from_bytes([3; 32]), zats: 7 }], finalizer_address: Some(address) };
+        let member = RosterMember { pub_key: pk, voting_power: 7, txids: vec![StakeTxId { txid: TxId::from_bytes([3; 32]), zats: 7 }], finalizer_address: Some(address), hot_key: None };
         let mut bytes = Vec::new();
         member.write_to_vec(&mut bytes);
         assert_eq!(bytes[32 + 8 + 8 + 32 + 8], 1);
@@ -1607,6 +1615,8 @@ pub const SPENDING_WITHDRAW_TAG: u8 = 7;
 /// The wire tag of a [StakingAction::RetargetDelegationBond] that carries
 /// [StakingAction::spends]. Its body is the old one followed by the 32-byte spent bond txid.
 pub const SPENDING_RETARGET_TAG: u8 = 8;
+/// The wire tag of a [StakingAction::PublishHotKey]. Its body is the certificate's bytes.
+pub const PUBLISH_HOT_KEY_TAG: u8 = 9;
 
 fn write_spends<W: Write>(mut writer: W, spends: &Option<TxId>) -> io::Result<()> {
     match spends {
@@ -1628,6 +1638,10 @@ mod staking_action_json {
     pub(super) fn array64<T: Bytes64, S: Serializer>(value: &T, serializer: S) -> Result<S::Ok, S::Error> {
         serde_big_array::BigArray::serialize(value.bytes64(), serializer)
     }
+
+    pub(super) fn certificate<S: Serializer>(value: &std::sync::Arc<crate::bft::hot_key::HotKeyCertificate>, serializer: S) -> Result<S::Ok, S::Error> {
+        serde::Serialize::serialize(value.as_ref(), serializer)
+    }
 }
 
 // TODO(code org): should this be under zcash_protocol?
@@ -1638,7 +1652,7 @@ mod staking_action_json {
 // finalizer ever minted an address for.
 //
 // In JSON each key, salt and txid is its type's hex string, and each signature a byte array.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize)]
 pub enum StakingAction {
     CreateNewDelegationBond {
         amount_zats: u64,
@@ -1701,6 +1715,11 @@ pub enum StakingAction {
         #[serde(serialize_with = "staking_action_json::array64")]
         finalizer_signature: TMSig,
     },
+    // A finalizer's cold key names its hot key from a version on (post-quantum plan). The
+    // certificate authorizes itself, so this action names no bond and carries no bond signature,
+    // and moves no value. `bond_key` gives its identity, so the mempool holds one certificate
+    // per identity at a time.
+    PublishHotKey(#[serde(serialize_with = "staking_action_json::certificate")] std::sync::Arc<crate::bft::hot_key::HotKeyCertificate>),
 }
 
 /// Whether `n` is 1, 10, 100, and so on. Zero is not.
@@ -1722,10 +1741,13 @@ impl StakingAction {
             StakingAction::WithdrawDelegationBond { .. } => StakingActionKind::WithdrawDelegationBond,
             StakingAction::RetargetDelegationBond { .. } => StakingActionKind::RetargetDelegationBond,
             StakingAction::ConvertFinalizerRewardToDelegationBond { .. } => StakingActionKind::ConvertFinalizerRewardToDelegationBond,
+            StakingAction::PublishHotKey(_) => StakingActionKind::PublishHotKey,
         }
     }
 
-    /// The bond this action operates on: `unique_pubkey` in every variant.
+    /// The bond this action operates on: `unique_pubkey` in every variant that has one. A hot-key
+    /// certificate names no bond; its identity stands in, so two certificates for one identity
+    /// conflict as two actions on one bond do.
     pub fn bond_key(&self) -> BondKey {
         match self {
             StakingAction::CreateNewDelegationBond { unique_pubkey, .. }
@@ -1733,7 +1755,22 @@ impl StakingAction {
             | StakingAction::WithdrawDelegationBond { unique_pubkey, .. }
             | StakingAction::RetargetDelegationBond { unique_pubkey, .. }
             | StakingAction::ConvertFinalizerRewardToDelegationBond { unique_pubkey, .. } => *unique_pubkey,
+            StakingAction::PublishHotKey(certificate) => BondKey(certificate.identity),
         }
+    }
+
+    /// The certificate a [StakingAction::PublishHotKey] publishes.
+    pub fn hot_key_certificate(&self) -> Option<&crate::bft::hot_key::HotKeyCertificate> {
+        match self {
+            StakingAction::PublishHotKey(certificate) => Some(certificate),
+            _ => None,
+        }
+    }
+
+    /// Whether a bond key signs this action over the sighash: every kind but a hot-key
+    /// certificate, which its cold key signs.
+    pub fn is_bond_signed(&self) -> bool {
+        !matches!(self, StakingAction::PublishHotKey(_))
     }
 
     /// Zero for kinds that don't carry an amount.
@@ -1747,6 +1784,7 @@ impl StakingAction {
             | StakingAction::ConvertFinalizerRewardToDelegationBond { unique_pubkey, .. } => {
                 *unique_pubkey
             }
+            StakingAction::PublishHotKey(_) => self.bond_key(),
         }
     }
 
@@ -1787,6 +1825,7 @@ impl StakingAction {
             | StakingAction::WithdrawDelegationBond { signature, .. }
             | StakingAction::RetargetDelegationBond { signature, .. }
             | StakingAction::ConvertFinalizerRewardToDelegationBond { signature, .. } => *signature,
+            StakingAction::PublishHotKey(_) => BondSignature::NIL,
         }
     }
 
@@ -1800,6 +1839,7 @@ impl StakingAction {
             | StakingAction::ConvertFinalizerRewardToDelegationBond { signature, .. } => {
                 *signature = sig
             }
+            StakingAction::PublishHotKey(_) => {}
         }
     }
 
@@ -1810,7 +1850,7 @@ impl StakingAction {
     /// Only the bond signature is cleared: `finalizer_signature` signs a standalone message,
     /// not the sighash, so it stays inside the txid and remains tamper-evident.
     pub fn unsigned(&self) -> Self {
-        let mut unsigned = *self;
+        let mut unsigned = self.clone();
         unsigned.set_signature(BondSignature::NIL);
         unsigned
     }
@@ -1871,7 +1911,8 @@ impl StakingAction {
             | StakingAction::WithdrawDelegationBond { spends, .. }
             | StakingAction::RetargetDelegationBond { spends, .. } => *spends,
             StakingAction::CreateNewDelegationBond { .. }
-            | StakingAction::ConvertFinalizerRewardToDelegationBond { .. } => None,
+            | StakingAction::ConvertFinalizerRewardToDelegationBond { .. }
+            | StakingAction::PublishHotKey(_) => None,
         }
     }
 
@@ -1946,6 +1987,7 @@ impl StakingAction {
                 writer.write_u64_le(*amount_zats)?;
                 writer.write_all(&finalizer_signature.0)
             }
+            StakingAction::PublishHotKey(certificate) => certificate.write(writer),
         }
     }
 
@@ -1983,6 +2025,10 @@ impl StakingAction {
                 }
             },
         };
+        if kind == StakingActionKind::PublishHotKey {
+            let certificate = crate::bft::hot_key::HotKeyCertificate::read(&mut reader)?;
+            return Ok(Some(StakingAction::PublishHotKey(std::sync::Arc::new(certificate))));
+        }
         let read_spends = |reader: &mut R| -> io::Result<Option<TxId>> {
             if !is_spending {
                 return Ok(None);
@@ -2042,6 +2088,7 @@ impl StakingAction {
                 }))
             }
             StakingActionKind::Null => unreachable!("tag 0 returned above"),
+            StakingActionKind::PublishHotKey => unreachable!("read above"),
         }
     }
 
@@ -2107,6 +2154,13 @@ impl std::fmt::Display for StakingAction {
                 fmter.field("amount_zats", amount_zats);
                 fmter.field("finalizer_signature", &Shown(finalizer_signature));
             }
+            StakingAction::PublishHotKey(certificate) => {
+                fmter.field("kind", &"PublishHotKey");
+                fmter.field("identity", &Shown(&PubKeyID(certificate.identity)));
+                fmter.field("key_version", &certificate.key_version);
+                fmter.field("hot_key", &certificate.hot_key);
+                fmter.field("cold_key", &certificate.cold_key);
+            }
         }
         fmter.finish()
     }
@@ -2123,6 +2177,9 @@ pub enum StakingActionRequest {
     /// Converts the reward bank of the node's own finalizer; the wallet signs the conversion
     /// authorization with the node's finalizer key.
     ConvertFinalizerRewardToDelegationBond{ amount_zats: u64 },
+    /// Publishes the certificate the node's cold key signs for its hot key of `key_version`, and
+    /// makes that the newest key the node co-signs with.
+    PublishHotKey{ key_version: u64 },
 }
 
 #[cfg(any(test, feature = "test-dependencies"))]

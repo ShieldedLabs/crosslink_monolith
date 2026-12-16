@@ -205,6 +205,7 @@ mod tests {
             ValueBalance::zero(),
             [(key, bond(SLASHED, 100), BondStatus::Unbonding { unbonded_at: loc(INSIDE) })],
             std::iter::empty(),
+            std::iter::empty(),
         );
 
         assert_eq!(burn_set(&chain.delegation_bonds), BTreeSet::from([key]));

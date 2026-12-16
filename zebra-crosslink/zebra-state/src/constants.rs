@@ -69,6 +69,10 @@ const DATABASE_FORMAT_VERSION: u64 = 32;
 /// - breaking changes with compatibility code in all supported Zebra versions.
 ///
 /// Version history:
+/// - 32.2.0: Adds the `finalizer_hot_key_by_id` column family: each identity's published hot key
+///   and its version. An `aggregated_stakes_by_hash` row may end with a section naming the hot
+///   key of each staked identity that has one; a row without it reads as before. Created empty
+///   when the database is opened; no migration, since no earlier chain carries a certificate.
 /// - 32.1.0: Adds the `flyclient_node_by_end_height` column family: every perfect subtree of the
 ///   ZIP 221 history trees, which FlyClient proofs of the chain's work are cut from. Databases
 ///   from 32.0.0 and earlier are backfilled from the finalized blocks (`AddFlyclientNodes`
@@ -107,7 +111,7 @@ const DATABASE_FORMAT_VERSION: u64 = 32;
 ///   the current width). New CFs are created and the wider records are read in place when the
 ///   database is opened, so this is a major bump that is restorable from the previous major
 ///   database format version (no resync, no data migration).
-const DATABASE_FORMAT_MINOR_VERSION: u64 = 1;
+const DATABASE_FORMAT_MINOR_VERSION: u64 = 2;
 
 /// The database format patch version, incremented each time the on-disk database format has a
 /// significant format compatibility fix.

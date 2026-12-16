@@ -476,6 +476,7 @@ impl NonFinalizedState {
             finalized_state.finalized_value_pool(),
             finalized_state.all_bonds(),
             finalized_state.all_finalizer_rewards(),
+            finalized_state.all_finalizer_hot_keys(),
         );
 
         let (height, hash) = (prepared.height, prepared.hash);

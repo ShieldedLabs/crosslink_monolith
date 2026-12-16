@@ -534,6 +534,10 @@ TODO: Does a hot key have a maximum lifetime, so that a key that is never rotate
 
 TODO: How is a finalizer's identity written as an address under the post-quantum keys?
 
+### Hot keys
+
+TODO: Sources: `librustzcash/zcash_primitives/src/bft/hot_key.rs`; `librustzcash/zcash_primitives/src/bft/scheme.rs`; `zebra-crosslink/zebra-state/src/service/check/delegation.rs`; `zebra-crosslink/zebra-state/src/new_network/bft.rs`.
+
 ### Validity of trailing finality certificates
 
 Notation for a TFC $B$ with parent $P$: $\mathsf{ht}(B)$ is its BFT height, $\mathsf{ver}(B)$ its

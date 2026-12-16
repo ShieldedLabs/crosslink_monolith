@@ -1229,7 +1229,7 @@ mod staking_action {
     fn crosslink_digest(action: &StakingAction) -> [u8; 32] {
         let digest = <TxIdDigester as TransactionDigest<Authorized>>::digest_crosslink(
             &TxIdDigester,
-            &Some(*action),
+            &Some(action.clone()),
         );
 
         let mut bytes = [0u8; 32];
@@ -1240,7 +1240,7 @@ mod staking_action {
     fn block_commitment_digest(action: &StakingAction) -> [u8; 32] {
         let digest = <BlockTxCommitmentDigester as TransactionDigest<Authorized>>::digest_crosslink(
             &BlockTxCommitmentDigester,
-            &Some(*action),
+            &Some(action.clone()),
         );
 
         let mut bytes = [0u8; 32];
@@ -1254,7 +1254,7 @@ mod staking_action {
         let action = create_action(SALT);
 
         let mut bytes = Vec::new();
-        StakingAction::write(&Some(action), &mut bytes).expect("serializes");
+        StakingAction::write(&Some(action.clone()), &mut bytes).expect("serializes");
 
         let read = StakingAction::read(&mut bytes.as_slice())
             .expect("deserializes")
@@ -1302,7 +1302,7 @@ mod staking_action {
     #[test]
     fn signature_is_outside_the_txid_but_inside_the_block_commitment() {
         let unsigned = create_action(SALT);
-        let mut signed = unsigned;
+        let mut signed = unsigned.clone();
         signed.set_signature(BondSignature([0x5c; 64]));
 
         assert_eq!(crosslink_digest(&unsigned), crosslink_digest(&signed));

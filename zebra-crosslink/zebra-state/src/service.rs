@@ -815,6 +815,7 @@ impl ReadStateService {
                     self.db.finalized_value_pool(),
                     self.db.all_bonds(),
                     self.db.all_finalizer_rewards(),
+                    self.db.all_finalizer_hot_keys(),
                 ));
                 (chain, finalized_tip_height)
             }
@@ -2057,7 +2058,8 @@ pub fn update_chain_tip_with_delegation_bond(
                 "duplicate delegation bond should have been rejected during validation"
             );
         }
-        StakingActionKind::Null => {}
+        // A certificate touches no bond: `Chain` keeps hot keys itself.
+        StakingActionKind::PublishHotKey | StakingActionKind::Null => {}
     }
 
     if staking_action.spends().is_some() {

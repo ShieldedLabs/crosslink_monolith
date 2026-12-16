@@ -35,7 +35,7 @@ use zebra_chain::{
     work::difficulty::PartialCumulativeWork,
 };
 
-use zcash_primitives::bft::{PubKeyID};
+use zcash_primitives::bft::{hot_key::PublishedHotKey, PubKeyID};
 use zcash_primitives::transaction::TxId;
 
 use crate::{
@@ -192,9 +192,17 @@ pub struct ChainInner {
     pub(crate) finalizer_commissions: Vec<Vec<(PubKeyID, u64)>>,
 
     /// The validator set as of each block in this chain, indexed the same way, from the same
-    /// aggregation the finalized path uses. A roster read at a block this chain holds but the
-    /// finalized state does not answers from here.
-    pub(crate) aggregated_stakes: Vec<Vec<(PubKeyID, u64)>>,
+    /// aggregation the finalized path uses, with the hot keys it names. A roster read at a block
+    /// this chain holds but the finalized state does not answers from here.
+    pub(crate) aggregated_stakes: Vec<disk_format::AggregatedStakes>,
+
+    /// Each identity's hot key in force at this chain's tip: the newest published certificate's,
+    /// seeded from the finalized state and updated by `PublishHotKey` actions in this chain.
+    pub(crate) hot_keys: HashMap<PubKeyID, PublishedHotKey>,
+
+    /// The hot key each certificate replaced, at each block height, in block order, to restore
+    /// on revert. Indexed by block position in the chain (0 = first non-finalized block).
+    pub(crate) hot_key_reverts: Vec<Vec<(PubKeyID, Option<PublishedHotKey>)>>,
 
     /// Pre-block target finalizers for bonds that were retargeted at each block height.
     /// Indexed by block position in the chain (0 = first non-finalized block).
@@ -368,6 +376,7 @@ impl Chain {
         finalized_tip_chain_value_pools: ValueBalance<NonNegative>,
         finalized_bonds: impl IntoIterator<Item = (disk_format::BondKey, disk_format::DelegationBond, disk_format::BondStatus)>,
         finalized_finalizer_rewards: impl IntoIterator<Item = (PubKeyID, u64)>,
+        finalized_hot_keys: impl IntoIterator<Item = (PubKeyID, PublishedHotKey)>,
     ) -> Self {
         // Passing the trees in a named struct (rather than four adjacent positional arguments, two
         // of them the same `Arc<orchard::tree::NoteCommitmentTree>` type) makes an orchard/ironwood
@@ -404,6 +413,8 @@ impl Chain {
             finalizer_rewards: finalized_finalizer_rewards.into_iter().collect(),
             finalizer_commissions: Vec::new(),
             aggregated_stakes: Vec::new(),
+            hot_keys: finalized_hot_keys.into_iter().collect(),
+            hot_key_reverts: Vec::new(),
             bond_retargets: Vec::new(),
             bond_txids: Vec::new(),
             bond_burns: Vec::new(),
@@ -546,6 +557,9 @@ impl Chain {
 
         if !self.aggregated_stakes.is_empty() {
             self.aggregated_stakes.remove(0);
+        }
+        if !self.hot_key_reverts.is_empty() {
+            self.hot_key_reverts.remove(0);
         }
 
         // Discard bond retargets for this block (not needed for finalized state)
@@ -714,6 +728,11 @@ impl Chain {
     ///
     /// The per-block vector is indexed from this chain's root, the same way `bond_rewards` is.
     pub fn aggregated_stakes_at(&self, hash: block::Hash) -> Option<Vec<(PubKeyID, u64)>> {
+        self.aggregated_snapshot_at(hash).map(|snapshot| snapshot.0)
+    }
+
+    /// The validator set as of `hash` with the hot keys it names, if this chain holds that block.
+    pub fn aggregated_snapshot_at(&self, hash: block::Hash) -> Option<disk_format::AggregatedStakes> {
         let height = self.height_by_hash(hash)?;
         let root_height = *self.blocks.keys().next()?;
         let index = height.0.checked_sub(root_height.0)? as usize;
@@ -1966,7 +1985,15 @@ impl Chain {
         _transaction_hash: &transaction::Hash,
         transaction_location: disk_format::TransactionLocation,
     ) -> Result<(), ValidateContextError> {
-        let ChainInner { chain_value_pools, delegation_bonds, bond_retargets, bond_txids, finalizer_rewards, .. } = &mut self.inner;
+        let ChainInner { chain_value_pools, delegation_bonds, bond_retargets, bond_txids, finalizer_rewards, hot_keys, hot_key_reverts, .. } = &mut self.inner;
+        if let Some(certificate) = staking_action.hot_key_certificate() {
+            let identity = PubKeyID(certificate.identity);
+            let previous = hot_keys.insert(identity, certificate.published());
+            hot_key_reverts
+                .last_mut()
+                .expect("hot_key_reverts should have been initialized for this block")
+                .push((identity, previous));
+        }
         if staking_action.spends().is_some() {
             if let Some((bond, _status)) = delegation_bonds.get(&staking_action.bond_key()) {
                 bond_txids
@@ -2053,7 +2080,8 @@ impl Chain {
                 *self.finalizer_rewards.entry(staking_action.target_finalizer_pk()).or_insert(0)
                     += staking_action.amount_zats();
             }
-            StakingActionKind::RetargetDelegationBond | StakingActionKind::Null => {}
+            // Hot keys are restored at block level, via hot_key_reverts.
+            StakingActionKind::RetargetDelegationBond | StakingActionKind::PublishHotKey | StakingActionKind::Null => {}
         }
     }
 
@@ -2103,6 +2131,7 @@ impl Chain {
         self.bond_txids.push(HashMap::new());
         self.bond_burns.push(Vec::new());
         self.bank_burns.push(Vec::new());
+        self.hot_key_reverts.push(Vec::new());
 
         // for each transaction in block
         for (transaction_index, (transaction, transaction_hash)) in block
@@ -2291,7 +2320,10 @@ impl Chain {
                 .map(|(bond, _)| (bond.target_finalizer, u64::from(bond.amount))),
             self.finalizer_rewards.iter().map(|(finalizer, bank)| (*finalizer, *bank)),
         );
-        self.aggregated_stakes.push(stakes);
+        let hot_keys = crate::service::finalized_state::zebra_db::delegation::snapshot_hot_keys(&stakes, |finalizer| {
+            self.hot_keys.get(finalizer).cloned()
+        });
+        self.aggregated_stakes.push(disk_format::AggregatedStakes(stakes, hot_keys));
         Ok(())
     }
 
@@ -2396,6 +2428,15 @@ impl UpdateWith<ContextuallyVerifiedBlock> for Chain {
         } else {
             // Block being reverted from tip, reverse the rewards
             self.aggregated_stakes.pop();
+
+            // Revert hot keys - restore each one a certificate replaced, last first
+            let hot_key_reverts = self.hot_key_reverts.pop().expect("hot key reverts must exist for tip block");
+            for (identity, previous) in hot_key_reverts.into_iter().rev() {
+                match previous {
+                    Some(previous) => self.hot_keys.insert(identity, previous),
+                    None => self.hot_keys.remove(&identity),
+                };
+            }
             let rewards = self.bond_rewards.pop().expect("rewards must exist for tip block");
             for (bond_key, reward_amount) in rewards {
                 // Subtract reward from bond amount
@@ -3250,6 +3291,7 @@ mod bond_status_tests {
             Default::default(),
             pools,
             [(key, bond, disk_format::BondStatus::Active)],
+            std::iter::empty(),
             std::iter::empty(),
         );
 

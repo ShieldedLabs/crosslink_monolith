@@ -275,6 +275,7 @@ pub fn bc_tip_roster(
                 voting_power,
                 txids: Vec::new(),
                 finalizer_address,
+                hot_key: None,
             }
         })
         .collect();
@@ -407,6 +408,7 @@ mod finalizer_address_tests {
             NoteCommitmentTrees::default(),
             Default::default(),
             ValueBalance::zero(),
+            std::iter::empty(),
             std::iter::empty(),
             std::iter::empty(),
         );

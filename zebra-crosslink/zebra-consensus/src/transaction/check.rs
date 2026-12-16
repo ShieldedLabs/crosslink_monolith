@@ -948,6 +948,10 @@ pub fn staking_action_signature(
     let Some(action) = tx.staking_action() else {
         return Ok(());
     };
+    // A hot-key certificate is signed by its cold key, over the certificate, not the sighash.
+    if !action.is_bond_signed() {
+        return Ok(());
+    }
     let bond_key = action.unique_pubkey();
 
     let Ok(verification_key) = VerificationKey::try_from(bond_key.0) else {

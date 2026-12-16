@@ -672,7 +672,10 @@ where
         let Some(staking_action) = tx.staking_action() else {
             return Ok(());
         };
-        if staking_action.kind() == StakingActionKind::Null {
+        // A certificate names no bond. Whether its version is above the one in force is checked
+        // for the block it lands in, and by templates, not here (PoC): a stale one waits in the
+        // mempool until it expires.
+        if matches!(staking_action.kind(), StakingActionKind::Null | StakingActionKind::PublishHotKey) {
             return Ok(());
         }
         let bond_key = staking_action.bond_key();
@@ -892,7 +895,7 @@ fn check_staking_action_bond_state(
     let invalid = |reason: &str| Err(TransactionError::StakingActionBondStateInvalid { bond_key, reason: reason.to_string() });
 
     match (kind, bond_info) {
-        (StakingActionKind::Null, _) => Ok(()),
+        (StakingActionKind::Null | StakingActionKind::PublishHotKey, _) => Ok(()),
         (StakingActionKind::CreateNewDelegationBond, None) => Ok(()),
         (StakingActionKind::ConvertFinalizerRewardToDelegationBond, None) => {
             if amount_zats == 0 {
@@ -1007,14 +1010,27 @@ fn check_staking_target_capability(tx: &Transaction, height: block::Height, netw
         // Retarget's claimed current target must be a valid capability too;
         // whether it matches the bond's actual target is a contextual check
         // in zebra-state (validate_delegation_bonds).
+        let legacy_identities = network.crosslink_parameters().legacy_identities;
         for addr in [staking_action.target_finalizer_address(), staking_action.from_finalizer_address()] {
             if let Some(addr) = addr {
-                if !addr.verify_at(network, height.0) {
+                if !addr.verify_on(network, height.0, legacy_identities) {
                     return Err(TransactionError::StakingActionInvalidFinalizerAddress {
                         pub_key: addr.pub_key,
                     });
                 }
             }
+        }
+
+        // A hot-key certificate authorizes itself: it names this chain, its identity is its cold
+        // key's, its hot key is usable, and its cold key signed it. Whether its version is above
+        // the one in force is a contextual check in zebra-state.
+        if let Some(certificate) = staking_action.hot_key_certificate() {
+            certificate.check(&network.genesis_hash().0, legacy_identities).map_err(|error| {
+                TransactionError::StakingActionHotKeyCertificateInvalid {
+                    identity: zcash_primitives::bft::PubKeyID(certificate.identity),
+                    reason: error.to_string(),
+                }
+            })?;
         }
 
         // A reward conversion is the finalizer releasing its own bank value, so the
@@ -1074,8 +1090,12 @@ fn check_staking_day_window(
 
     // Retarget and finalizer reward conversion are exempt from staking day
     // restrictions: neither moves value into or out of the staking pools from
-    // outside (conversion only re-labels value already at stake).
-    if matches!(staking_action.kind(), StakingActionKind::RetargetDelegationBond | StakingActionKind::ConvertFinalizerRewardToDelegationBond) {
+    // outside (conversion only re-labels value already at stake). A hot-key certificate moves
+    // no value either, and a finalizer whose hot key leaked must not wait for a window (D6).
+    if matches!(
+        staking_action.kind(),
+        StakingActionKind::RetargetDelegationBond | StakingActionKind::ConvertFinalizerRewardToDelegationBond | StakingActionKind::PublishHotKey
+    ) {
         return Ok(());
     }
 
