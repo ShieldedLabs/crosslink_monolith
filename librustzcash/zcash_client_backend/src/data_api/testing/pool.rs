@@ -469,7 +469,7 @@ pub fn scan_full_block_detects_outputs<T: ShieldedPoolTester>(
         nonce: [0; 32],
         solution: vec![],
         fat_pointer_to_tfc: zcash_primitives::bft::FatPointerToTFC {
-            vote_for_block_without_finalizer_public_key: [0; 76 - 32],
+            vote_for_block_without_finalizer_public_key: [0; zcash_primitives::bft::BFT_INFO_SIZE],
             signatures: vec![],
         },
     }

@@ -1290,6 +1290,11 @@ impl Default for HashKeys {
     }
 }
 
+/// The size of a fat pointer's `bft_info`, what a PoW header carries of it: the 76-byte vote it
+/// certifies without the signer's 32-byte identity, so the TFC hash (32), height (8) and round
+/// (4).
+pub const BFT_INFO_SIZE: usize = 76 - 32;
+
 /// A vote signature for a block: the signer's identity, then its tagged signature, whose tag
 /// gives its scheme and length.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
@@ -1300,10 +1305,17 @@ pub struct FatPointerSignature {
 }
 
 impl FatPointerSignature {
+    /// The serialized size: the identity, then the tagged signature.
+    pub fn serialized_size(&self) -> usize {
+        32 + self.vote_signature.as_bytes().len()
+    }
+    pub fn write<W: std::io::Write>(&self, mut writer: W) -> Result<(), std::io::Error> {
+        writer.write_all(&self.pub_key.0)?;
+        writer.write_all(self.vote_signature.as_bytes())
+    }
     pub fn to_bytes(&self) -> Vec<u8> {
-        let mut buf = Vec::with_capacity(32 + self.vote_signature.as_bytes().len());
-        buf.extend_from_slice(&self.pub_key.0);
-        buf.extend_from_slice(self.vote_signature.as_bytes());
+        let mut buf = Vec::with_capacity(self.serialized_size());
+        self.write(&mut buf).expect("writing to a Vec does not fail");
         buf
     }
     pub fn read<R: std::io::Read>(mut reader: R) -> Result<FatPointerSignature, std::io::Error> {
@@ -1327,7 +1339,7 @@ impl FatPointerSignature {
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub struct FatPointerToTFC {
     #[serde(with = "serde_big_array::BigArray")]
-    pub vote_for_block_without_finalizer_public_key: [u8; 76 - 32],
+    pub vote_for_block_without_finalizer_public_key: [u8; BFT_INFO_SIZE],
     pub signatures: Vec<FatPointerSignature>,
 }
 
@@ -1361,12 +1373,8 @@ impl std::fmt::Display for FatPointerToTFC {
 
 impl FatPointerToTFC {
     pub fn to_bytes(&self) -> Vec<u8> {
-        let mut buf = Vec::new();
-        buf.extend_from_slice(&self.vote_for_block_without_finalizer_public_key);
-        buf.extend_from_slice(&(self.signatures.len() as u16).to_le_bytes());
-        for s in &self.signatures {
-            buf.extend_from_slice(&s.to_bytes());
-        }
+        let mut buf = Vec::with_capacity(BFT_INFO_SIZE + self.certificate_size());
+        self.zcash_serialize(&mut buf).expect("writing to a Vec does not fail");
         buf
     }
 
@@ -1381,7 +1389,7 @@ impl FatPointerToTFC {
     }
 
     pub fn from_parts(tfc_hash: TFCHash, height: BftHeight64, round: u32, signatures: &[FatPointerSignature]) -> Self {
-        let mut vote_for_block_without_finalizer_public_key = [0_u8; 76 - 32]; // 76-32 = 44
+        let mut vote_for_block_without_finalizer_public_key = [0_u8; BFT_INFO_SIZE];
         vote_for_block_without_finalizer_public_key[..32].copy_from_slice(&tfc_hash.0);
         vote_for_block_without_finalizer_public_key[32..40].copy_from_slice(&height.0.to_le_bytes());
         vote_for_block_without_finalizer_public_key[40..44].copy_from_slice(&(round | 0x80000000).to_le_bytes());
@@ -1393,7 +1401,7 @@ impl FatPointerToTFC {
 
     pub fn null() -> Self {
         Self {
-            vote_for_block_without_finalizer_public_key: [0_u8; 76 - 32],
+            vote_for_block_without_finalizer_public_key: [0_u8; BFT_INFO_SIZE],
             signatures: Vec::new(),
         }
     }
@@ -1469,7 +1477,7 @@ impl FatPointerToTFC {
     /// The serialized size of the certificate section [`FatPointerToTFC::write_certificate`]
     /// writes.
     pub fn certificate_size(&self) -> usize {
-        2 + self.signatures.iter().map(|s| 32 + s.vote_signature.as_bytes().len()).sum::<usize>()
+        2 + self.signatures.iter().map(FatPointerSignature::serialized_size).sum::<usize>()
     }
 
     /// Writes the certificate section a block carries between its header and its transactions:
@@ -1477,7 +1485,7 @@ impl FatPointerToTFC {
     pub fn write_certificate<W: std::io::Write>(&self, mut writer: W) -> Result<(), std::io::Error> {
         writer.write_u16::<LittleEndian>(self.signatures.len() as u16)?;
         for signature in &self.signatures {
-            writer.write_all(&signature.to_bytes())?;
+            signature.write(&mut writer)?;
         }
         Ok(())
     }
@@ -1491,7 +1499,7 @@ impl FatPointerToTFC {
 
 // impl ZcashDeserialize for FatPointerToTFC {
     pub fn zcash_deserialize<R: std::io::Read>(mut reader: R) -> Result<Self, std::io::Error> { // SerializationError> {
-        let mut vote_for_block_without_finalizer_public_key = [0u8; 76 - 32];
+        let mut vote_for_block_without_finalizer_public_key = [0u8; BFT_INFO_SIZE];
         reader.read_exact(&mut vote_for_block_without_finalizer_public_key)?;
         Ok(FatPointerToTFC {
             vote_for_block_without_finalizer_public_key,

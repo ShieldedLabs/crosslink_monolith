@@ -821,7 +821,7 @@ pub fn any_fat_pointer() -> BoxedStrategy<FatPointerToTFC> {
         proptest::collection::vec(any::<([u8; 32], [u8; 32], [u8; 32])>(), 0..4),
     )
         .prop_map(|(hash, height_and_round, signatures)| {
-            let mut vote_for_block_without_finalizer_public_key = [0; 44];
+            let mut vote_for_block_without_finalizer_public_key = [0; zcash_primitives::bft::BFT_INFO_SIZE];
             vote_for_block_without_finalizer_public_key[..32].copy_from_slice(&hash);
             vote_for_block_without_finalizer_public_key[32..].copy_from_slice(&height_and_round);
             FatPointerToTFC {
@@ -845,7 +845,7 @@ pub fn any_fat_pointer() -> BoxedStrategy<FatPointerToTFC> {
 
 /// A fat pointer to a made-up TFC with `n` made-up Ed25519 signatures, for size checks.
 pub fn fat_pointer_with_signatures(n: u8) -> FatPointerToTFC {
-    let mut vote_for_block_without_finalizer_public_key = [7; 44];
+    let mut vote_for_block_without_finalizer_public_key = [7; zcash_primitives::bft::BFT_INFO_SIZE];
     vote_for_block_without_finalizer_public_key[40..].copy_from_slice(&0x8000_0000u32.to_le_bytes());
     FatPointerToTFC {
         vote_for_block_without_finalizer_public_key,

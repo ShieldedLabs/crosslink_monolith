@@ -420,9 +420,9 @@ impl Wal {
 }
 
 pub fn round_data_to_fat_pointer(round_data: &RoundData, roster: &[SortedRosterMember]) -> FatPointerToTFC {
-    let vote_for_block_without_finalizer_public_key: [u8; 76 - 32];
+    let vote_for_block_without_finalizer_public_key: [u8; zcash_primitives::bft::BFT_INFO_SIZE];
     {
-        let mut sign_data = [0; 76 - 32];
+        let mut sign_data = [0; zcash_primitives::bft::BFT_INFO_SIZE];
         round_data.proposal_id.0.write_to(&mut sign_data[0..32]);
         round_data.height.write_to(&mut sign_data[32..]);
         (round_data.round | PRECOMMIT_ROUND_BIT).write_to(&mut sign_data[40..]);

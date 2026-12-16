@@ -30,7 +30,7 @@ fn reserves_header_and_transaction_count_bytes() {
 
     // Each signature adds a 32-byte identity and a tagged signature: 65 bytes for Ed25519.
     let signed = FatPointerToTFC {
-        vote_for_block_without_finalizer_public_key: [0; 44],
+        vote_for_block_without_finalizer_public_key: [0; zcash_primitives::bft::BFT_INFO_SIZE],
         signatures: vec![
             FatPointerSignature {
                 pub_key: PubKeyID([0; 32]),

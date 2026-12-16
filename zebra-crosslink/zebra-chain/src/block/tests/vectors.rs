@@ -569,7 +569,7 @@ fn time_check_fixed() {
 
 /// A pointer with one signature, for the fat pointer digest tests.
 fn sample_fat_pointer() -> crate::block::FatPointerToTFC {
-    let mut vote_for_block_without_finalizer_public_key = [0; 44];
+    let mut vote_for_block_without_finalizer_public_key = [0; zcash_primitives::bft::BFT_INFO_SIZE];
     vote_for_block_without_finalizer_public_key[..32].copy_from_slice(&[7; 32]);
     vote_for_block_without_finalizer_public_key[32..40].copy_from_slice(&3u64.to_le_bytes());
     vote_for_block_without_finalizer_public_key[40..].copy_from_slice(&0x8000_0000u32.to_le_bytes());

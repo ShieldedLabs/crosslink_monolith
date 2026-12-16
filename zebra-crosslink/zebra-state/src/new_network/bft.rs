@@ -4535,7 +4535,7 @@ mod tests {
 
     /// A certificate over the 44-byte `template`, signed by `signers` (indices into `keys`, in the
     /// order given) under `namespace`.
-    fn certificate(template: [u8; 44], keys: &[ed25519_zebra::SigningKey], signers: &[usize], namespace: &VoteNamespace) -> FatPointerToTFC {
+    fn certificate(template: [u8; zcash_primitives::bft::BFT_INFO_SIZE], keys: &[ed25519_zebra::SigningKey], signers: &[usize], namespace: &VoteNamespace) -> FatPointerToTFC {
         let signatures = signers
             .iter()
             .map(|&i| {
@@ -4552,8 +4552,8 @@ mod tests {
         FatPointerToTFC { vote_for_block_without_finalizer_public_key: template, signatures }
     }
 
-    fn template(height: u64, round_bits: u32) -> [u8; 44] {
-        let mut template = [7u8; 44];
+    fn template(height: u64, round_bits: u32) -> [u8; zcash_primitives::bft::BFT_INFO_SIZE] {
+        let mut template = [7u8; zcash_primitives::bft::BFT_INFO_SIZE];
         template[32..40].copy_from_slice(&height.to_le_bytes());
         template[40..44].copy_from_slice(&round_bits.to_le_bytes());
         template

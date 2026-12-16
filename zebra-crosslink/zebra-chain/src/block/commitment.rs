@@ -357,8 +357,7 @@ impl ChainHistoryBlockTxAuthCommitmentHash {
     }
 }
 
-/// Size of `bft_info`: BFT block hash, height and round.
-pub const BFT_INFO_SIZE: usize = 76 - 32;
+pub use zcash_primitives::bft::BFT_INFO_SIZE;
 
 /// The fat pointer's half of `hashBlockCommitments`: `H(bft_info ‖ S)`.
 pub fn fat_pointer_commitment(fat_pointer: &FatPointerToTFC) -> [u8; 32] {
