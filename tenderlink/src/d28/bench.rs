@@ -1259,6 +1259,7 @@ fn callbacks(cohort: Arc<Mutex<Cohort>>, node: usize) -> HostCallbacks {
             (height.0 <= c.committed).then(|| c.tip())
         })),
         update_peers: ClosureToUpdatePeers(Arc::new(|_| Box::pin(async {}))),
+        votes_for: Default::default(),
         access: AccessD28(Arc::new(move |snapshot, _| {
             let mut c = cohort.lock().unwrap();
             if snapshot.height == c.committed + 1 {

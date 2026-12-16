@@ -181,6 +181,7 @@ fn host(roster: Vec<SortedRosterMember>, pushed: Arc<AtomicUsize>) -> HostCallba
         })),
         read_tip: ClosureToReadDecidedTip(Arc::new(move |_| Some(tip.clone()))),
         update_peers: ClosureToUpdatePeers(Arc::new(|_| Box::pin(async {}))),
+        votes_for: Default::default(),
         access: AccessD28::default(),
     }
 }

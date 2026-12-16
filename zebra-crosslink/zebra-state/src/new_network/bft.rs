@@ -3618,6 +3618,15 @@ impl BftRunner {
                 // on the sync thread, not behind the sync queue.
                 Box::pin(std::future::ready(validate_d28_body(&rules, &read_state, &block.0)))
             })),
+            votes_for: tenderlink::d28::runtime::VotesFor(Arc::new({
+                let (rules, read_state) = (self.rules.clone(), self.read_state.clone());
+                let withheld_at = std::sync::Mutex::new(None);
+                move |bytes| {
+                    !bft_is_dropped()
+                        && tfc_from_canonical_bytes(bytes)
+                            .is_some_and(|block| rules.votes_for(&read_state, &block, &mut withheld_at.lock().unwrap()))
+                }
+            })),
             push_decided: tenderlink::ClosureToPushDecidedBlock(Arc::new(move |block, fat_pointer, proposal_sigs, valid_round| {
                 Box::pin(async move {
                     let permit = Arc::clone(&D28_HOST_REQUESTS).acquire_owned().await.expect("D28 host budget is never closed");

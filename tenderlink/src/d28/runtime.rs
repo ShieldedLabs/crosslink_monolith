@@ -450,9 +450,20 @@ impl Default for AccessD28 {
         Self(Arc::new(|_, _| {}))
     }
 }
+/// Whether this node votes for the valid proposal with these body bytes now
+/// (`Sink::votes_for`). Called synchronously, on every pass of the engine that
+/// would cast a vote for a value: read a bounded view, never wait on host I/O here.
+#[derive(Clone)]
+pub struct VotesFor(pub Arc<dyn Fn(&[u8]) -> bool + Send + Sync + 'static>);
+impl Default for VotesFor {
+    fn default() -> Self {
+        Self(Arc::new(|_| true))
+    }
+}
 pub struct HostCallbacks {
     pub propose: ClosureToProposeNewBlock,
     pub validate: ClosureToValidateProposedBlock,
+    pub votes_for: VotesFor,
     pub push_decided: ClosureToPushDecidedBlock,
     pub read_tip: ClosureToReadDecidedTip,
     pub update_peers: ClosureToUpdatePeers,
@@ -540,6 +551,7 @@ struct Events {
     // Guided automatic output is only three own bare votes, never bodies.
     votes: [Option<Vote>; 3],
     retries: [Option<BodyTag>; 2],
+    votes_for: VotesFor,
 }
 impl Sink for Events {
     fn send(&mut self, _: Target, frame: Frame<'_>) {
@@ -556,6 +568,9 @@ impl Sink for Events {
         if let Some(slot) = self.retries.iter_mut().find(|slot| slot.is_none()) {
             *slot = Some(tag);
         }
+    }
+    fn votes_for(&mut self, proposal: Proposal<'_>) -> bool {
+        (self.votes_for.0)(proposal.body)
     }
 }
 
@@ -1893,7 +1908,7 @@ pub async fn run<B: AtomicBlockStore + Send + 'static>(
     let mut namespace = config.vote_namespace;
     let public_key = PubKeyID(VerificationKeyBytes::from(&key).into());
     let mut work = HostWork::default();
-    let mut events = Events::default();
+    let mut events = Events { votes_for: host.votes_for.clone(), ..Events::default() };
     let start = zebra_debug_time::std_instant_now();
     let mut last_tick = 0;
     let mut checkpoint_at = 1_000;
@@ -2036,7 +2051,7 @@ pub async fn run<B: AtomicBlockStore + Send + 'static>(
                 continue;
             };
             work.retire();
-            events = Events::default();
+            events = Events { votes_for: host.votes_for.clone(), ..Events::default() };
             network.reset_scope(&config);
             engine
                 .init(agreed, height, 0, &mut events)
@@ -2478,6 +2493,7 @@ mod tests {
                 })
             })),
             update_peers: ClosureToUpdatePeers(Arc::new(|_| Box::pin(async {}))),
+            votes_for: VotesFor::default(),
             access: AccessD28::default(),
         };
         let mut work = HostWork::default();
@@ -3353,6 +3369,7 @@ mod tests {
             push_decided: ClosureToPushDecidedBlock(Arc::new(|_, _, _, _| Box::pin(std::future::pending()))),
             read_tip: ClosureToReadDecidedTip(Arc::new(|_| None)),
             update_peers: ClosureToUpdatePeers(Arc::new(|_| Box::pin(async {}))),
+            votes_for: VotesFor::default(),
             access: AccessD28::default(),
         };
         let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
@@ -3420,6 +3437,7 @@ mod tests {
             push_decided: ClosureToPushDecidedBlock(Arc::new(|_, _, _, _| Box::pin(std::future::pending()))),
             read_tip: ClosureToReadDecidedTip(Arc::new(|_| None)),
             update_peers: ClosureToUpdatePeers(Arc::new(|_| Box::pin(async {}))),
+            votes_for: VotesFor::default(),
             access: AccessD28::default(),
         };
         let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();

@@ -585,6 +585,30 @@ impl<S: Storage> Engine<S> {
     fn expired(&self, index: usize) -> bool {
         self.d().timers[index].active && self.d().timers[index].remaining == 0
     }
+    /// Whether the host withholds this node's vote for the round's proposal at
+    /// this moment (`Sink::votes_for`). An observer signs nothing and asks nothing.
+    fn withholds(&self, sink: &mut impl Sink) -> bool {
+        self.me != usize::MAX
+            && self
+                .d()
+                .slot
+                .is_some_and(|s| !sink.votes_for(self.proposal(s)))
+    }
+    /// Whether `drive` would act on Tendermint's line 36 now: the round's
+    /// proposal is valid, holds a quorum of prevotes and is not this round's
+    /// valid value yet. It repeats the guard of that branch, which `drive`
+    /// leaves untouched; `votes_for_a_value_only_on_a_yes` holds the two together.
+    fn polka_due(&self, step: Step) -> bool {
+        step != Step::Propose
+            && self.d().slot.is_some_and(|s| {
+                let id = self.proposal(s).header.content.id;
+                self.d().statuses[s.index] == Status::Valid
+                    && self
+                        .c()
+                        .quorum(self.row_weight(VoteKind::Prevote, Some(Some(id))))
+                    && self.d().valid_round != Some(self.d().round)
+            })
+    }
     fn decide_output(&mut self, sink: &mut impl Sink) -> Result<()> {
         self.publication_checkpoint()?;
         let p = self.d().pending.expect("decided package");
@@ -686,8 +710,13 @@ impl<S: Storage> Engine<S> {
                     }
                 });
                 if let Some(id) = choice {
-                    self.vote(VoteKind::Prevote, id, sink)?;
-                    continue;
+                    // A proposal the node does not vote for yet stays unanswered
+                    // (`Sink::votes_for`): the timeout below prevotes nil unless a
+                    // later pass finds the node voting for it.
+                    if id.is_none() || !self.withholds(sink) {
+                        self.vote(VoteKind::Prevote, id, sink)?;
+                        continue;
+                    }
                 }
                 // The node holding the whole proposal votes on the host's
                 // answer, never on the timeout, while that one check is in
@@ -698,7 +727,13 @@ impl<S: Storage> Engine<S> {
                     continue;
                 }
             }
-            if matches!(step, Step::Prevote | Step::Precommit) {
+            // Line 36 as a whole waits on the node voting for the proposal, the
+            // valid value too: a node that took a value it does not vote for as
+            // valid would propose it again. The prevote timeout below precommits
+            // nil meanwhile. The branch itself stays as the formal checks extract
+            // it, so the wait is a guard in front of it.
+            if self.polka_due(step) && self.withholds(sink) {
+            } else if matches!(step, Step::Prevote | Step::Precommit) {
                 if let Some(s) = self.d().slot {
                     let id = self.proposal(s).header.content.id;
                     if self.d().statuses[s.index] == Status::Valid
