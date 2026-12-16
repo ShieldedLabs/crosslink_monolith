@@ -119,6 +119,28 @@ fn kat_vote_signatures() {
     assert!(!verifies(&NAMESPACE, &nil_sig));
 }
 
+// K2, derived without the code under test: K2's namespaced precommit signature is plain Ed25519
+// over `0 || len(context) || context || message` (FIPS 205's context encoding, which
+// `bft::scheme` uses for Ed25519), the message being K1's precommit bytes then the namespace. The
+// vote bytes, context and namespace are written out here, and ed25519_zebra signs them, so this
+// holds K2 to the encoding rather than to whatever the code recorded.
+#[test]
+fn kat_vote_signature_derived_independently() {
+    let precommit = hex::decode("01010101010101010101010101010101010101010101010101010101010101010202020202020202020202020202020202020202020202020202020202020202080706050403020105000080").unwrap();
+    let context: &[u8] = b"Crosslink/D28/vote/v1";
+    let mut signed = vec![0u8, u8::try_from(context.len()).unwrap()];
+    signed.extend_from_slice(context);
+    signed.extend_from_slice(&precommit);
+    signed.extend_from_slice(&[9; 32]);
+    let key = SigningKey::from([7u8; 32]);
+    let mut tagged = vec![1u8];
+    tagged.extend_from_slice(&<[u8; 64]>::from(key.sign(&signed)));
+    assert_eq!(hex::encode(&tagged), "012afd7df37a42dfb8deed155e0e5c5be880489ec9b86c47c0f3a0b726b9edd3d57239b24df09f507121da1dfd356be3ca4b0b52fbd58cc09f389875596dbca601");
+    let precommit: [u8; 76] = precommit.try_into().unwrap();
+    assert_eq!(precommit, vote(true, VALUE).to_bytes());
+    assert_eq!(sign_vote(&key, &precommit, &NAMESPACE).as_bytes(), &tagged[..]);
+}
+
 // K3: a slashfork's bytes are hashed into a v2 TFC and so into finalizer signatures.
 #[test]
 fn kat_slashfork_bytes() {
