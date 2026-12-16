@@ -1,52 +1,41 @@
 # The Five Component Model
 
-There are five components of the system. Each component is responsible for preventing certain attacks, or for holding other components accountable.
+Crosslink has five components. Each is responsible for preventing certain attacks, or for holding another component accountable. The model gives a coarse way to ask which security property survives when an attacker controls a given share of each component.
 
 ## Wallets
 
-The job of the wallet is to protect a user’s funds and to enable sending or receiving funds safely.
+A wallet protects a user's funds and lets the user send and receive them safely.
 
-When receiving funds, the wallet verifies that the incoming funds total to a specific amount, safe against rollbacks, and available to be respent in the future. Additionally, wallets that prioritize user privacy often ensure all incoming funds become shielded to protect the user against unintentional on-chain privacy leaks.
+When receiving, a wallet verifies that the incoming funds total a specific amount, are safe against rollbacks, and can be spent again. A wallet that prioritizes privacy also makes sure incoming funds become shielded, so that the user does not leak information on chain by accident.
 
-When sending funds, the wallet minimizes all information leakage except those details a user explicitly requests to disclose to certain parties, or those details which must be disclosed. Zcash relies on strong encryption for all information where possible given a transaction type. Privacy is also a protection against censorship, since a censor must either identify specific transactions to censor, or perform blanket or probabilistic censorship in a less effective manner. However, some information disclosures or leakages are inevitable:
+When sending, a wallet discloses only what the user asks it to disclose and what the transaction needs. Zcash encrypts everything it can for the transaction type, and privacy is also a protection against censorship, since a censor must either identify specific transactions or censor blindly and less effectively. Some disclosure is unavoidable.
 
-- Some information disclosures are always necessary for certain transactions:
-  - The amount, timing, and memo always needs to be disclosed to the recipient.
-  - The recipient’s receiving address is always known to a sender.
-- Some other kinds of transactions require that some of the information is disclosed to specific parties or to the public in order to achieve certain kinds of desirable transparency. Examples include coin-voting, bridges/DEXes/L2’s, CEXes, turnstile migrations, t-addresses for backward compatibility, and staking actions such as creating, retargeting, unbonding, and withdrawing [delegation bonds](../design/staking/bonds.md).
-- Some information “leakage” occurs even when not theoretically necessary for a given kind of transaction, especially by correlation with off-chain activity, such as:
-  - The recipient will often know something about the sender’s relationship with them, may be able to learn the sender’s IP address, etc. Therefore if the recipient colludes with the attacker, encryption cannot entirely protect against censorship by itself.
+- Some transactions always disclose information: the recipient learns the amount, the timing and the memo, and the sender knows the recipient's address.
+- Some transactions disclose information to specific parties or to the public in order to be transparent, such as coin voting, bridges, exchanges, turnstile migrations, transparent addresses kept for compatibility, and staking actions that create, retarget, unbond or withdraw [delegation bonds](../design/staking/bonds.md).
+- Some information leaks even when no transaction requires it, mostly by correlation with activity off chain. A recipient often knows something about its relationship with the sender and may learn the sender's IP address, so if the recipient colludes with an attacker, encryption alone cannot prevent censorship.
 
-It is also the responsibility of the wallet to protect the user against censorship attacks that leverage network-level information leakage. Wallets can and should use network-level protections against information leakage such as Tor or Nym.
+A wallet also protects its user from censorship that uses information leaked at the network level, by using network-level protections such as Tor or Nym.
 
 ## Miners
 
-The job of the miners is to include transactions and advance the blockchain, which provides an additional kind of censorship-resistance, in addition to the kind of censorship-resistance provided by wallets encrypting the transaction contents when possible. This function of miners also provides liveness. However the miners cannot unilaterally violate finality, even if an attacker controls >½ of the hashpower, because the finalizers ensure finality regardless of the behavior of the miners. A majority of the miners (>½ of the hashpower) can violate censorship-resistance (except when it can be provided by the wallet with encryption).
+Miners include transactions and advance the chain. This gives liveness and a second kind of censorship resistance, beside the one that wallets give by encrypting transactions. Miners cannot violate finality unilaterally, even with more than half the hash power, because the finalizers ensure finality whatever the miners do. A majority of the hash power can violate censorship resistance, except where a wallet's encryption provides it.
 
 ## Finalizers
 
-The job of the finalizers is to ensure finality (i.e. to prevent rollback attacks) but finalizers cannot unilaterally compromise liveness or censorship-resistance (even if an attacker controls >⅔ of the stake-weighted votes) because miners ensure those properties. Also the finalizers cannot unilaterally execute rollback attacks even though they can prevent rollback attacks. A plurality of the finalizers (controlling >⅓ of the stake-weighted votes) could execute stall attacks (i.e. violate liveness).
+Finalizers ensure finality: they prevent rollback attacks. They cannot unilaterally compromise liveness or censorship resistance, even with more than two thirds of the stake-weighted votes, because miners ensure those. They cannot execute a rollback attack either, though they can prevent one. More than one third of the stake-weighted votes is enough to stall finality, which violates liveness of finality.
 
 ## Stakers
 
-It is the job of the stakers to hold the finalizers accountable by detecting and punishing misbehavior on the part of the finalizers by retargeting their [delegation bonds](../design/staking/bonds.md) away from ill-behaved finalizers to well-behaved finalizers.
+Stakers hold finalizers accountable. They detect misbehaviour, and they punish it by retargeting their [delegation bonds](../design/staking/bonds.md) from ill-behaved finalizers to well-behaved ones.
 
 ## Users
 
-It is the duty of the users, collectively, to hold the stakers accountable for doing their job. If the stakers fail in their duty to hold the finalizers accountable, they can be disempowered and punished for this failure by the users with an emergency user-led hard fork (which is what happened in the STEEM/HIVE hard fork). The current design specifies one such mechanism, a user-coordinated [social slashing](../design/slash-forks.md) hard fork, and we describe a proposed community norm for when emergency hard forks are legitimate in [User-Led Emergency Hardforks](../design/slash-forks.md).
+Users, collectively, hold stakers accountable. If stakers fail in that duty, users can disempower and punish them with an emergency user-led hard fork. Crosslink specifies one such mechanism, the [slash fork](../design/slash-forks.md), and the same page describes the norm for when an emergency hard fork is legitimate.
 
-## Attacker Resource Scenarios
+## Attacker resource scenarios
 
-When considering these components, it is useful to consider scenarios where an attacker has compromised some portion of each kind of component, as a coarse means of assessing the robustness of Crosslink in maintaining the security properties.
+- A collusion of more than half the hash power and more than two thirds of the stake-weighted votes can violate finality, execute rollback attacks and make the chain unavailable.
+- Stakers need censorship resistance to create, retarget, unbond and withdraw bonds, so they need it to hold finalizers accountable. An attacker that controls more than half the hash power can censor, and so can prevent stakers from holding finalizers accountable.
+- An attacker with some hash power but at most half of it cannot censor completely in a proof-of-work chain, but can delay transactions. What properties hold against such an attacker is not yet analysed.
 
-- A collusion that controlled both >½ of the hashpower and >⅔ of the stake...
-  - ...could violate finality.
-- A collusion that included both a majority of the miners (controlling >½ of the hashpower) and a supermajority of the finalizers (controlling >⅔ of the stake-weighted votes)...
-  - ...could execute rollback and unavailability attacks.
-
-Censorship-resistance is necessary for stakers to create, retarget, unbond, and withdraw bonds, which means censorship-resistance is necessary for stakers to be able to perform their duty of holding the finalizers accountable. Therefore, if an attacker controls >½ of the hashpower (and is thereby able to censor), then the attacker can prevent the stakers from holding the finalizers accountable.
-
-An important and under-investigated consideration is what security properties hold when an attacker controls a minority of the hashpower. In a pure-PoW system, an attacker that controls some hashpower but ≤½ of it can not completely censor transactions, but can force them to be delayed.
-
-- A collusion that controls >⅔ of the stake and <½ of the hashpower...
-  - **TODO:** Analyze this scenario.
+TODO: Analyse a collusion that controls more than two thirds of the stake and less than half of the hash power.

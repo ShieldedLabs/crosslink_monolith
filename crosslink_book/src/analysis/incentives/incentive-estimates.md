@@ -1,14 +1,14 @@
 # First-Order Incentive Estimates
 
-This chapter puts rough `ZEC` amounts on the choices listed in [Participant Behaviors by Scenario](participant-behaviors.md). For each choice it asks three questions:
+This page puts rough `ZEC` amounts on the choices listed in [Participant Behaviors by Scenario](participant-behaviors.md). For each choice it asks three questions:
 
 1. **How much?** What does the player gain or lose inside the protocol, in `ZEC` or `ZEC` per unit of time?
 2. **How uncertain?** Is the result fixed by the rules, or does it depend on chance or on other people?
 3. **How direct?** Does the player's own choice settle the result, or is it only one contribution among many?
 
-**Status:** This is a first draft. The amounts are first-order: each choice is considered alone, with everyone else's behavior held fixed. The assumptions and scenario names are those of the previous chapter.
+The amounts are first-order: each choice is considered alone, with everyone else's behavior held fixed. The assumptions and scenario names are those of Participant Behaviors.
 
-## What Counts as In-Band
+## What counts as in-band
 
 An incentive is _in-band_ if the protocol itself pays it, withholds it, or locks it. Three kinds appear:
 
@@ -22,7 +22,7 @@ The first two match the "rate" and "gauge" types in [Penalty for Failure to Defe
 
 Operating costs such as energy and servers are paid outside the protocol, so they are named but not estimated.
 
-## Reference Values
+## Reference values
 
 | Symbol | Meaning | Value used | Basis |
 |---|---|---|---|
@@ -37,7 +37,7 @@ Operating costs such as energy and servers are paid outside the protocol, so the
 
 We also assume that all bonded stake is on the rewards roster, and that finalizer commission is shared in proportion to stake.
 
-## Income by Scenario
+## Income by scenario
 
 The block subsidy after the dev fund is 0.5208 × 80% = 0.4166 `ZEC` per block, or 1,440 `ZEC` per day over 3,456 blocks. With the [issuance split](participant-behaviors.md#who-gets-paid-and-when), the reference values give these totals for each role as a whole:
 
@@ -69,7 +69,7 @@ These totals are the same in every base scenario: **Steady**, **Thin Quorum**, *
 
 Uncertainty and directness are separate questions. A miner who publishes a new block at once has a direct effect on their reward, even though chance decides whether they find one. A finalizer who skips a voting round has only a threshold effect, because finality continues if enough others vote and fails if they do not.
 
-### Estimating a Threshold Incentive
+### Estimating a threshold incentive
 
 For threshold choices, a rough expected value is:
 
@@ -87,7 +87,7 @@ For finality, a player is pivotal if voting stake is above 2/3 with them and not
 
 The "equally likely" assumption is only a placeholder. In _Steady_ the true chance is lower, because voting stake is well above 2/3. In _Thin Quorum_ it is higher, and it is near 1 for any finalizer larger than the remaining margin.
 
-## Estimates by Role
+## Estimates by role
 
 Each row compares one choice with its alternative. A positive amount means the protocol rewards the first choice. "Length unknown" means the rate is known, but nobody can say how long the scenario will last.
 
@@ -113,7 +113,7 @@ Each row compares one choice with its alternative. A positive amount means the p
 | `vote` rather than `withhold`, for as long as it matters | _Thin Quorum_, _Stall_ | 0 income either way, though the commission at stake is 3.6 `ZEC` per day at `w` = 5%, plus 3.2 `ZEC` per day per 10,000 `ZEC` of its own bonds. Voting keeps finality running, which protects the value of its holdings, and absence may lead delegators to leave. | Strategic, length unknown | Threshold, with a pivot chance up to 1 |
 | As above | _Stall_ | The finalizer's own bonds are also locked against withdrawal until finality resumes | Strategic, length unknown | Threshold |
 | Propose rather than `no-proposal` | _Steady_ | 0. Income does not depend on proposing. | Certain | None |
-| `propose-near-tip` rather than `propose-step` | _Catch-Up_ | 0 income. It saves time to finality, which releases waiting withdrawals sooner. A one-day _Stall_ leaves 3,456 blocks, or about 86 steps at the prototype's limit of 40 blocks. If steps take seconds, the time saved is minutes. | Strategic: depends on others agreeing | Threshold |
+| `propose-near-tip` rather than `propose-step` | _Catch-Up_ | 0 income. It saves time to finality, which releases waiting withdrawals sooner. A one-day _Stall_ leaves 3,456 blocks to finalize, and the saving is the number of steps that a larger step avoids. If steps take seconds, the time saved is minutes. | Strategic: depends on others agreeing | Threshold |
 | `split` rather than `single` | _Steady_ | 0. Commission is proportional to stake, so the total is the same. | Certain | Direct |
 | Honest voting rather than `equivocate` | _Finality Conflict_ | No in-band gain from equivocating. All of the finalizer's own bonds are at risk of being burned. | Unknown | Social |
 
@@ -127,7 +127,7 @@ Each row compares one choice with its alternative. A positive amount means the p
 | `pick-diligent` rather than `pick-careless` | Before a _Pending Slash Fork_ | The whole 100 `ZEC` if the chosen finalizer is slashed. Each percentage point of yearly slash risk costs 1 `ZEC` per year on average, or about 8% of the yearly return. | Unknown | Direct for the choice, Social for whether a slash happens |
 | `retarget` to a voting finalizer rather than `stay` | _Thin Quorum_ | No income depends on it. A one-week _Stall_ would lock a withdrawing 100 `ZEC` bond for 7 days. Multiplied by a 0.015% pivot chance, the expected lock avoided is about 0.1 `ZEC` × days. | Strategic | Threshold |
 | No choice available | _Stall_ | 0. Returns continue at 0.032 `ZEC` per day on a 100 `ZEC` bond. | Certain | None |
-| No choice available | _Stall_ | A missed withdrawal locks 100 `ZEC` for at least 7 days, because it must wait for the next staking day | Length unknown | None |
+| No choice available | _Stall_ | A missed withdrawal locks 100 `ZEC` until the next staking day, three days later on the Crosslink test network | Length unknown | None |
 | `retarget` before the burn window opens rather than `stay` | _Pending Slash Fork_ | +100 `ZEC` if the fork activates and succeeds | Unknown | Direct for the choice, Social for whether a slash happens |
 
 ### Wallets
@@ -144,29 +144,29 @@ The second row is really a coalition of a wallet and a finalizer. It is listed b
 | Choice | Scenario | Estimate | Uncertainty | Directness |
 |---|---|---|---|---|
 | Send a transaction | Any | -0.00002 `ZEC` at the minimum fee | Certain | Direct |
-| `wait-final` rather than `accept-confirmed` | _Steady_ | Locks the payment for about 2 minutes or more, with the prototype's `σ` = 4 | Random: block timing | Direct |
+| `wait-final` rather than `accept-confirmed` | _Steady_ | Locks the payment for about 2 minutes or more, with `σ` = 4 on the Crosslink test network | Random: block timing | Direct |
 | `wait-final` rather than `accept-confirmed` | _Stall_ | Locks the payment until finality resumes | Length unknown | Direct |
 | `accept-confirmed` rather than `wait-final` | _Unfinalized Rollback_ | Up to the whole payment is lost | Strategic | Direct for the choice, None for whether a rollback happens |
 | `adopt` rather than `decline` | _Pending Slash Fork_ | No protocol income. Funds received on a chain that loses support may be worthless. | Unknown | Social |
 
-## What the Estimates Suggest
+## What the estimates suggest
 
-As in the previous chapter, these are hypotheses to test rather than results.
+As in Participant Behaviors, these are hypotheses to test rather than results.
 
 1. **Production is rewarded directly, and oversight is not.** Publishing blocks and bonding stake pay directly. Citing certificates, voting and retargeting, which keep finality running, pay nothing directly. Voting and retargeting are threshold incentives.
 2. **Threshold incentives grow with the square of size.** Both the amount at stake and the pivot chance grow with the player's stake. Preventing a one-week _Stall_ avoids an expected lock of about 10.5 `ZEC` × days for a withdrawing 1,000 `ZEC` bond (1,000 × 7 × 0.15%), 0.1 for a 100 `ZEC` bond, and 0.001 for a 10 `ZEC` bond. No income is involved.
 3. **A finalizer's reasons to vote lie outside income.** A finalizer never loses income by being absent, so only the stake at risk of a slash fork, the value of finality to its holdings, and its delegators' willingness to leave remain. All are threshold effects, strongest for the largest finalizers, and with a pivot chance near 0 in _Steady_.
 4. **Censorship is almost free in-band.** Leaving out a minimum-fee transaction costs a miner about 1/26,000 of a block's income.
-5. **Citing certificates is unpaid.** A miner's income is the same whatever it cites, so these estimates give no in-band reason for miners to cite the newest certificate. TODO: Say what does, once the book's design says.
+5. **Citing certificates is unpaid.** A miner's income is the same whatever it cites, so these estimates give no in-band reason for miners to cite the newest certificate. TODO: Say what keeps miners citing the newest certificate.
 6. **A _Stall_ costs no income.** Its cost is delay: withdrawals of bonds whose unbond is not yet final wait, and the frozen roster leaves stakers with no staking action that ends it.
 
-These estimates also suggest one answer to the question in the [Incentives Model](../incentives.md) about how indirect is too indirect. A mechanism could count as reliable only if the amount at stake, multiplied by the pivot chance, is larger than the cost of acting. For retargeting, the amount at stake is locked funds, which the protocol does not price, so the test cannot be applied to it here.
+These estimates also suggest one answer to the question in [Incentives](../incentives.md) about how indirect is too indirect. A mechanism could count as reliable only if the amount at stake, multiplied by the pivot chance, is larger than the cost of acting. For retargeting, the amount at stake is locked funds, which the protocol does not price, so the test cannot be applied to it here.
 
-## Limits of These Estimates
+## Limits of these estimates
 
-- **Several inputs are guesses.** Total stake and finalizer sizes are not known yet. Returns per bond are inversely proportional to total stake.
+- **Several inputs are guesses.** Total stake and finalizer sizes are illustrative. Returns per bond are inversely proportional to total stake.
 - **The pivot chance is the weakest number here.** It assumes every level of voting stake is equally likely. It also ignores correlated failures, such as many finalizers sharing a hosting provider or a software bug.
 - **Everyone else is held fixed.** Over time, stakers may leave an absent finalizer, miners may respond to lower income, and stake may flow in or out as returns change. None of this is included.
 - **Waiting has no price.** Locked funds are reported as an amount and a time. The real cost depends on what the owner needed the funds for.
 - **Income halves at the next halving**, along with every income figure here. Compounding and the later reissue of `ZEC` burned by a slash fork are ignored.
-- **The reference values assume Crosslink launches on today's rules.** A change to block spacing, the dev fund, or fees would change the results.
+- **The reference values assume Zcash's block spacing, dev fund and fees.** A change to block spacing, the dev fund, or fees would change the results.

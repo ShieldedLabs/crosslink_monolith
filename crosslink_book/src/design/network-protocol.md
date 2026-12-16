@@ -1,69 +1,55 @@
-<a id="section-7"></a>
+# Network Protocol
 
-## 7. NETWORKING AND SYNC
+Crosslink nodes talk to each other over STP, an encrypted transport over UDP in which each node is identified by a public key, and run NewNet on top of it. This page explains what NewNet carries and why it is built as it is. The message formats and what a node owes a peer that sends one are in the [Network Protocol ZIP](../zips/draft-shieldedlabs-crosslink-networking.md).
 
-<details>
-<summary><strong>Rationale</strong>: what went wrong with the existing stack</summary>
+## Why Crosslink needs its own protocol
 
-Zcash's sync layer assumes one logical chain in which every block has one parent, so a suffix connecting to a known ancestor is enough to validate everything in it. It bulk-syncs infrequently, and any validation failure triggers a long timeout. Crosslink has two logical chains, each needing knowledge of the other to progress, which produces round-trips like:
+Crosslink adds a second chain, the chain of TFCs, to Zcash's block chain, and a second kind of node, the finalizer, whose votes must reach each other within seconds. The Zcash peer-to-peer protocol was built for one chain in which every block has one parent, so a suffix that connects to a known ancestor is enough to validate everything in it. It has no message for a vote, a decided TFC or a node's proof that it holds a finalizer key, and it runs over TCP, which suits long transfers and suits neither short, frequent messages nor nodes that must find each other across firewalls.
 
-receive a decided BFT block → query for its PoW blocks → header missing → PoWLink downloads the chain backwards by hash until Zebra recognises a block → submit PoW blocks in order, but they contain certificate changes that query PoS state → only now can the BFT block be processed.
+With two chains, each needs the other to make progress. A decided TFC names proof-of-work blocks, and blocks carry certificates that change the state a TFC is checked against. A node that is far behind needs to catch up on both chains, and to know which of its peers' claims about their chains are worth following. Syncing quickly is part of security, because a node that stays behind cannot judge confirmation depth.
 
-In workshops at an increased block rate, sync was too slow: people diverged by over a hundred blocks and could not recover without a reset, and a side channel had to be added. Mempool sync also appeared not to happen when the sender is a miner placing the transaction directly in a block.
+NewNet gives Crosslink nodes a transport and a message set designed for both chains. The Network Protocol ZIP is what a second implementation needs to interoperate: the bytes of each message and what the receiver checks. How often a node sends a message, how many peers it keeps and how much it caches are the node's own policy.
 
-`σ`-based security depends on sufficiently fast sync, so this is a security requirement, not just a usability one.
+## The transport
 
-</details>
+Nodes use STP: connections open with a Noise handshake, after which each side knows the other's key and both hold the same handshake hash. STP carries unordered, best-effort messages, with forward error correction and congestion control, and a node uses one endpoint, one key and one port for all its protocols. It gives each connection three channels: live BFT messages, small control messages, and bulk data such as blocks. A connection's bandwidth is shared between its busy channels, so a vote never waits behind a block, which matters because a vote that arrives late is of no use. Encryption and authentication belong to the transport, so the key a finalizer proves is bound to the connection.
 
-<details>
-<summary><strong>Implementation detail</strong>: interim solution — Tenderlink networking and PoWLink</summary>
+Every message starts with a byte that selects its family: the base protocol, which does not depend on BFT, Crosslink's extensions to it, or the BFT family. A node ignores a message whose type it does not know, so a node that runs only the base protocol ignores what it does not need, and a node can tell a message of a later version from a malformed one.
 
-Tenderlink networking is a custom, encrypted-from-the-ground-up (NOISE/Snow) datagram protocol. Keys rather than certificates provide identity and addressing. Packets are MTU-sized with application-level fragmentation and application-controlled (naive) resend and specific-peer targeting; there is no congestion control. Proposals span many packets, votes pack many into one, status messages are one-to-one.
+## Finding peers
 
-PoWLink is a reliable-stream side channel that downloads PoW blocks and submits them to PoW state. It exploits finality directly to linearise and find the required chain — in effect "more frequent checkpoints" — and is "always up" rather than periodic. Its gain is discovery speed more than raw download speed.
+A node starts from configured initial peers and learns more from the address lists that nodes exchange. An address is only a hint: it may be false, and a connection counts as one to a key only if the handshake shows that key. A node behind a firewall asks a peer that is connected to its target to arrange a hole punch, so that both sides send to each other and the connection opens.
 
-</details>
+A finalizer is found like any other peer. A peer is known to be a given finalizer only after it proves, on the connection, that it holds that finalizer's voting key.
 
-### The new networking stack
+## Relaying blocks and transactions
 
-Requirements: "little and often" and "high-bandwidth serial beaming"; reliable and unreliable transport; large datagrams; multiple streams per connection; forward and backward secrecy; connection migration and rekeying; upgradeable-but-not-downgradable crypto; high bandwidth, high ping and high jitter; identical API over Nym mixnet and direct connections; and the recognition that networking is CPU work, not just I/O waiting. It is not expected to be compatible with Bitcoin-style sync.
+Relay is by pull. A node tells its peers what it holds, and a peer asks for what it lacks. A peer never receives a block or transaction it already has, and a node never accepts more than it asked for. The status a node sends for blocks lists the blocks near its tip including competing branches, because Crosslink's fork choice depends on which branches exist. A node that is far behind a peer is sent a window of the peer's best chain, just past the last block they share, and the next window as it advances. Everything a status lists is a claim: a node validates a block fully before it relays it and drops a peer that sends an invalid one.
 
-<details>
-<summary><strong>Other details</strong>: coordination</summary>
+## Syncing the chain of TFCs
 
-Requirements are being coordinated with Nym, ZF and Tachyon.
+A decided TFC travels as data, together with its fat pointer. A node that is catching up asks for ranges of decided heights and checks each one itself against the voting roster of that height, so it trusts no peer and need not join the BFT protocol to follow the chain. Fetching ranges lets it catch up as fast as the blocks that cite the TFCs, rather than one height per round trip of the BFT protocol. A decided height is data, not a vote, and a node that receives one does not vote on it.
 
-</details>
+## Choosing whom to follow
 
-**Three layers:**
+A node that believes the peer with the highest claimed tip downloads forever from one that lies. A node therefore asks a peer to prove the total work of the chain it claims. Every block header commits to the root of a history tree of the blocks before it, and every node of the tree carries the total work beneath it, so the peer can show a sample of blocks at random offsets into the work, each with the path that joins it to the root. A chain padded with invented work fails the sampling in proportion to the padding, and the node never downloads the chain to find out.
 
-- **1. Transport** — use-case agnostic: congestion control (ECN, loss, bytes in flight), MTU discovery and BDP, bulk transfer with acking, minimally blocking. Data packets are all the same size for indistinguishability.
-- **2. P2P** — probably application-transparent: gossip, UDP hole punching via a third party. Hard-NAT clients (phone wallets) are expected to use a client-server model, which the protocol is designed to support well.
-- **3. Application** — sensitive-metadata announcements over Nym (tx announcements; optionally BFT messages and newly mined blocks), BFT and PoW block sync, BFT votes, lightwalletd traffic, bootstrap (DNS?).
+The proof only chooses where block downloads start. It never makes a block valid, because every block is validated fully when it arrives, and a peer whose proof or blocks do not verify is dropped. It does not check difficulty adjustment: a sound check needs the blocks before each sample proven against the same root, which roughly triples a proof and buys little, since a forged proof only delays a node's downloads from honest peers until the honest chain outgrows the claim. A node does not download from a peer that proves a chain conflicting with its own finalized chain, even a heavier one.
 
-**Non-goals for now:** multiple NICs, one logical client in multiple physical locations, rapid reopen of identical connections, symmetric-NAT traversal, local-endpoint discovery, packet relay.
+## BFT messages and finalizer identity
 
-<details>
-<summary><strong>Other details</strong>: possible later transport features</summary>
+A finalizer's votes, proposals and statuses travel as BFT-family messages, specified in the [Bounded Tendermint ZIP](../zips/draft-shieldedlabs-crosslink-bounded-tendermint.md#wire-encoding) and explained in [Bounded Tendermint](./bounded-tendermint.md). A proposal is at most about a megabyte, a few hundred times the size of a vote. It travels whole inside one frame on the bulk channel, so the receiver checks its hash once, and the proposer signs only its header, so a receiver can tell who proposed before reading the body.
 
-Possible later: opt-in RaptorQ-style loss recovery, compression, "packlet" framing for small items.
+To show that it holds a voting key, a finalizer signs the connection's handshake hash and sends the signature in a hello. A signature over a fresh handshake hash cannot be replayed on another connection and ties the voting key to the transport key of the connection. A receiver keeps at most one connection for each seat of the voting roster, and ignores every BFT message from a connection that has not proved a seat. The cost is a privacy one: the proof links the address of a connection to the voting key, for every peer of the connection, so a finalizer that wants its address hidden connects through a relay it controls.
 
-</details>
+A status that tells a peer where a finalizer is in the protocol is only a hint. A peer that sees one sends the single frame the finalizer lacks, and a false status costs the sender bandwidth and the receiver nothing, since every vote and certificate in a frame is checked on its own.
 
-<details>
-<summary><strong>Rationale</strong>: why not QUIC or libp2p</summary>
+BFT messages start once a node's best chain reaches the height whose stake selects the first roster (see [Activation](./trailing-finality/activation.md)). Before that, a node sends base-family messages only.
 
-**Why not QUIC:** no Nym path; TLS is redundant with NOISE and brings certificate authorities and downgrade concerns; complexity and audit surface.
+## Coexistence with Zcash's protocol
 
-**Why not libp2p:** misaligned goals (NAT-poor, relay-heavy, broadcast only), too modular to use effectively, large code volume, pub-sub is the wrong model since every message is globally relevant and should always be gossiped, DHT is unneeded, and it would be a heavy non-Zcash supply-chain dependency for a key component.
+NewNet carries only what Crosslink nodes understand. The blocks and transactions it carries are Zcash's, and what a node receives is validated by Zcash's rules unchanged. Whether NewNet replaces the Zcash peer-to-peer protocol on Mainnet or the two run side by side is open (see the ZIP's [coexistence section](../zips/draft-shieldedlabs-crosslink-networking.md#coexistence-with-the-zcash-peer-to-peer-protocol)).
 
-</details>
+## What is open
 
-### Interleaving
-
-<details>
-<summary><strong>Implementation detail</strong>: interleaving the two sync streams</summary>
-
-The two streams are currently handled separately. Interleaving them in a serializable order is planned but not done.
-
-</details>
+The wire specification of STP is to be cited, and whether it becomes a ZIP of its own is open. How nodes limit what they reveal about their mempool to peers they do not know is open. The encodings of voting keys and signatures under post-quantum keys, and the Mainnet limits, are not yet specified. The ZIP's TODO lines list them.

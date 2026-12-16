@@ -479,7 +479,7 @@ pub fn block_subsidy(height: Height, net: &Network) -> Result<Amount<NonNegative
 ///
 /// Post-dev-fund issuance is split 50/50 between the miner and the staking side; the staking half
 /// is then split 90/10 between bonds and their finalizers (`FINALIZER_COMMISSION_DIVISOR` in
-/// zebra-state). (The design overview's 48/48/4 split with a first-inclusion bounty is not used.)
+/// zebra-state).
 pub const POS_SUBSIDY_NUMERATOR: u64 = 50;
 /// Denominator of the staking share; see [`POS_SUBSIDY_NUMERATOR`].
 pub const POS_SUBSIDY_DENOMINATOR: u64 = 100;

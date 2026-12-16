@@ -1,55 +1,71 @@
-<a id="section-8"></a>
+# Activation
 
-## 8. BOOTSTRAP AND ACTIVATION
+The BFT chain has no external genesis. Every node starts it deterministically from proof-of-work
+state alone, and nothing about genesis is received from the network or agreed by a separate
+process. The ZIP defines this in [Activation
+stages](../../zips/draft-shieldedlabs-crosslink-finality.md#activation-stages) and [BFT
+genesis](../../zips/draft-shieldedlabs-crosslink-finality.md#bft-genesis).
 
-The BFT chain has no external genesis. It is started deterministically by every node from PoW state alone; nothing about genesis is received from the network or agreed by a separate process.
+## Three heights
 
-<details>
-<summary><strong>Other details</strong>: why this section exists</summary>
+Three heights, built on the staking period $P$ and the staking day window $D$ (see [Bonds](../staking/bonds.md)),
+bring the chain into being:
 
-This section records how, since the safety argument otherwise lives only in code.
+| Stage | Formula | Crosslink test network |
+|---|---|---|
+| $h_0$ | $2P$ | 20,736 |
+| $h_1$ | $3P + D$ | 34,560 |
+| $h_2$ | $7P / 2$ | 36,288 |
 
-</details>
+- **$h_0$** is the first block that may carry a staking action. It is a multiple of $P$, so it
+  opens a staking day.
+- **$h_1$** is the first block after the staking day that begins at $3P$ has ended, so every bond
+  created in that day counts in the stake at $h_1$. That stake selects the roster of BFT height 1.
+- **$h_2$** is halfway through the staking period that begins at $3P$. A block at height $h_2$ or
+  below has the null fat pointer, and a block above it may name a TFC. The block at $h_2$ is the
+  first to pay the staking subsidy (see [Rewards](../staking/rewards.md)).
 
-### Heights
+The gap from $h_1$ to $h_2$ is longer than the reorganization limit that Zcash nodes enforce. By
+the time any node reaches $h_2$, the block at $h_1$ is below the limit and so is the same on every
+chain the node can follow. Every node computes the same roster from it and the same genesis TFC,
+and bounded Tendermint's requirement that all finalizers share one view of the roster holds from
+the first round without coordination. This is the bootstrap case of the general rule that the
+roster is a function of objective proof-of-work state ([Finality and Ledger
+State](finality-and-ledger-state.md#ledger-state)). The Mainnet values of the heights are open; the
+ZIP leaves them as `TODO` lines under [Parameters](../../zips/draft-shieldedlabs-crosslink-finality.md#parameters).
 
-`h0` (`BOOTSTRAP_STAKING_HEIGHT`): The first PoW block that may carry a staking action, and the start of the first enabled staking day. Any staking action in a block below `h0` is invalid. `h0` must be a multiple of `STAKING_PERIOD`, so that it opens a staking day on the calendar (which is anchored at genesis).
+## Local finality at activation
 
-`h1` (`BOOTSTRAP_ROSTER_HEIGHT`): The first PoW block after the staking window beginning at `3 * STAKING_PERIOD` has closed. Its staking state supplies the roster that votes on BFT height 0, so every bond from that complete window counts.
+The first time a node's best chain contains a block at height $h_2$, the node sets its local
+finality to the ancestor of that block at height $h_1$, stores it, and starts the BFT chain. Every
+block at or below $h_1$ is then final for the node. A node that syncs from genesis does the same
+when it reaches $h_2$, and arrives at the same local finality as one that was running at the time.
+A reorganization of the block at $h_2$ can change that block but not the block at $h_1$, so it
+does not change this local finality. Before activation local finality has no value, and every chain
+contains it.
 
-`h2` (`BOOTSTRAP_ACTIVATION_HEIGHT`): The PoW height halfway through the period beginning at `3 * STAKING_PERIOD`. At this height a node walks back, finalizes `h1`, and starts BFT. Every PoW block at or below `h2` must carry a nil fat pointer; the first non-nil pointer can appear only above `h2`.
+## The genesis TFC
 
-`h0` <= `h1`, and `h2` - `h1` > `MAX_BLOCK_REORG_HEIGHT`.
+The genesis TFC is the same on every node. It has BFT height 0 and no parent, the $\sigma$ headers
+that follow $h_1$, and so the block at $h_1$ as its snapshot. It carries the slash forks that the
+network's configuration schedules at BFT height 0 and no key rotations. It is decided without votes:
+its fat pointer names it at height 0 and round 0 and carries no signatures.
 
-At activation every block in [0, `h1`] becomes de facto finalized.
+The first TFC the finalizers vote on is BFT height 1. Its roster is the roster at the block at
+$h_1$, and its voting keys come from the network's bootstrap configuration, a list that pairs each
+founding finalizer's cold key with the hot key in force at height 1. A finalizer the list does not
+name has no hot key in force and is not counted. The TFC at height 1 may name the block at $h_1$ as
+its snapshot again, which Linearity allows for a child of the genesis TFC.
 
-<details>
-<summary><strong>Implementation detail</strong>: heights as implemented</summary>
+If the roster of BFT height 1 is empty, because no stake is bonded to a finalizer with a hot key at
+the block at $h_1$, no TFC after the genesis TFC is ever decided. Nothing later changes the roster
+of height 1, so the chain continues as proof of work, with local finality at the block at $h_1$ and
+the genesis TFC the only one a block can name.
 
-`BOOTSTRAP_STAKING_HEIGHT = 2 * STAKING_PERIOD` (call it `h0`)
+## Upgrading
 
-`BOOTSTRAP_ROSTER_HEIGHT = 3 * STAKING_PERIOD + STAKING_DAY_WINDOW` (call it `h1`)
-
-`BOOTSTRAP_ACTIVATION_HEIGHT = 7 * STAKING_PERIOD / 2` (call it `h2`)
-
-There is a compile-time assertion that `h0` is a multiple of the period, `h0 <= h1`, and `h2` - `h1` > `MAX_BLOCK_REORG_HEIGHT`.
-
-</details>
-
-<details>
-<summary><strong>Rationale</strong>: safety argument</summary>
-
-By the time any node reaches `h2`, block `h1` is below the reorg limit and therefore identical on every chain a node could be following. So every node computes the same roster from `h1`, constructs the same BFT genesis, and the Tendermint requirement that all finalizers share one view of the roster (section 6) holds from the first round without any coordination.
-
-This is the bootstrap instance of the general rule in section 16: the roster is a pure function of finalized PoW state, and the finality in question here is reorg-depth finality rather than BFT finality.
-
-</details>
-
-<details>
-<summary><strong>Other details</strong>: relation to the three-height plan in the notes, and BFT genesis</summary>
-
-The rewards notes describe three heights: `H1` (staking transactions activate), `H2` (roster is determined), `H3` (first block that may point at a certificate), with `H2` and `H3` fixed in one governance decision and `H2` perhaps `H3` minus 100,000. The code's `h0`, `h1`, `h2` are the notes' `H1`, `H2`, `H3`. [TBC: confirm whether the half-day gap between `h1` and `h2` is a development value versus the ~100,000 blocks suggested for mainnet.]
-
-Whether BFT genesis should point at the PoW genesis or at `h1` remains open.
-
-</details>
+Crosslink is activated by a network upgrade, which also activates the transaction version that
+carries staking actions and the block header that carries a fat pointer. A node that has not
+upgraded does not parse a header with a fat pointer and rejects every block above $h_2$ that has
+one, so it stays on the chain that ends at $h_2$ and does not follow the upgraded network. The
+network upgrade's name and height are open; see [Deployment](../../zips/draft-shieldedlabs-crosslink-finality.md#deployment).

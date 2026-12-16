@@ -1,150 +1,173 @@
-<a id="section-4"></a>
-
-## 4. THE BFT SIDE: TFCs AND σ
-
-The unit of the BFT chain is a TFC. Each non-genesis TFC carries `headers_bc`: exactly `σ` PoW headers, deepest first. The block it finalizes (its "snapshot") is not among them. It is the parent of the first header, named by that header's parent hash. So the `σ` headers are the confirmations above the snapshot, and the snapshot is `σ`-confirmed by construction.
-
-```text
-snapshot(B) := the PoW genesis block      if B is the genesis TFC
-            := parent(B.headers_bc[0])    otherwise
-```
-
-`σ` is a protocol parameter.
-
-<details>
-<summary><strong>Implementation detail</strong>: the prototype's value of <code>σ</code></summary>
-
-The prototype sets `σ` = 4. This value has not been checked for security or performance.
-
-</details>
-
-### The genesis pair
-
-The genesis TFC carries no headers, and its snapshot is the PoW genesis block. The PoW genesis block names the genesis TFC as its context. Neither reference can be a hash, since each block would contain the other's hash, so the definition of `snapshot` fixes the genesis TFC's snapshot, and the genesis block's context is fixed by definition. Both sides know from the start that neither genesis block can be rolled back.
-
-### TFC validity rules
-
-Beside the BFT protocol's own rules, a TFC `B` is valid only if:
-
-- **Tail Confirmation:** `B.headers_bc` is `σ` consecutive PoW headers, each naming the one below it as its parent and each carrying valid proof of work, and the deepest names as its parent a block the validator holds.
-- **Strict Linearity:** `snapshot(parent(B)) ≺bc snapshot(B)`, unless `parent(B)` is the genesis TFC. Final snapshots move strictly forward along one PoW chain, so a TFC never repeats its parent's snapshot. The exemption keeps the first TFC valid when its snapshot is the PoW genesis block, which is also the genesis TFC's snapshot.
-
-Tail Confirmation is objective: every validator checks the same headers the same way, whatever its own best chain. A validator must hold the snapshot; it never needs the blocks behind the headers. A proposal whose snapshot it does not hold is not yet determinable (section 5).
-
-<details>
-<summary><strong>Rationale</strong>: why validators need the snapshot but not the blocks behind the headers</summary>
-
-The headers are the proposer's best chain at proposal time, and the PoW chain may orphan them afterwards, after which no node can serve their blocks. The headers' own proof of work is the evidence of work a TFC carries. The snapshot is what the TFC finalizes, so a validator must hold it, with its ancestry, to place it on a chain.
-
-An honest validator usually holds the snapshot already. If it does not, its best chain is more than `σ` blocks behind the honest proposer's, which Prefix Consistency (below) rules out for a well-connected node. The headers let a validator check the proof of work and the difficulty adjustment locally before it fetches any block, which limits what a flood of bogus proposals can cost it. A node need not store headers that overlap the ones its parent TFC carries.
-
-
-
-</details>
-
-<details>
-<summary><strong>Rationale</strong>: why Linearity is strict</summary>
-
-Strict Linearity costs Tendermint no liveness: its nodes can all wait while none of them holds a valid proposal. Proof of work does not stop, so the wait ends with the next PoW block on a chain that contains the parent's snapshot. A repeated snapshot finalizes nothing new, so repeating would not end the wait sooner.
-
-Strict Linearity also rate-limits the BFT chain: it decides at most one TFC per new PoW snapshot, and anything a TFC carries, such as `do_not_include_until_bc_height`, waits for the PoW chain to advance.
-
-TODO: A liveness argument for strict Linearity.
-
-</details>
-
-### PoW block validity rules
-
-Beside Zcash's existing rules, a PoW block `H` is valid only if:
-
-- **Valid Context:** the TFC that `H.context_bft` names is valid.
-- **Extension:** `LF(parent(H)) ⪯bft LF(H)`, where `LF(H)` is the TFC that `H.context_bft` points at (section 5). A block never cites an older TFC than its parent does.
-- **Last Final Snapshot:** `snapshot(LF(H)) ⪯bc H`. The snapshot of the TFC a block cites lies on the block's own chain.
-
-Checking Last Final Snapshot takes a PoW → PoS → PoW lookup: resolve the pointer to its TFC, take the TFC's snapshot, and place it on the chain. A block whose snapshot is not yet known is deferred, not rejected.
-
-<details>
-<summary><strong>Implementation detail</strong>: block templates</summary>
-
-Block templates apply the same tests, so a miner is never handed a TFC it could not include.
-
-</details>
-
-<details>
-<summary><strong>Rationale</strong>: what Linearity and Last Final Snapshot each contribute</summary>
-
-The two rules give safety by two independent routes (assumptions and goals below):
-
-- **Linearity, with the BFT protocol's Final Agreement,** puts the snapshots of decided TFCs on one PoW chain, because the snapshots along the BFT chain increase and Final Agreement puts every honest node's decided TFCs on that one BFT chain. Every local finality lies at or below one of those snapshots, so Assured Finality follows without any safety assumption about proof of work.
-- **Last Final Snapshot, with the `σ` carried headers,** makes each candidate final snapshot a `σ`-confirmed prefix of the observer's own best chain, so proof of work's Prefix Agreement gives Assured Finality without any assumption about the BFT protocol.
-- **Together** they make the finalized ledger a prefix of one PoW chain, unmodified, so every consensus rule on transactions applies unchanged and a finalized transaction is a transaction of the chain.
-
-Linearity also stops a proposal whose headers fork from a much earlier block, where the difficulty could have been far lower, and it limits the disruption a subverted BFT protocol can cause, since the finalized chain is a PoW chain and its safety is no worse than proof of work's own. It is relative to the parent TFC's snapshot, whether or not that TFC is final in any particular context, because it must hold whenever the parent becomes final.
-
-The arguments are in the Finality ZIP's [Security argument](../../zips/draft-shieldedlabs-crosslink-finality.md#security-argument).
-
-</details>
-
-### Which TFC a PoW block cites
-
-An honest miner chooses `H.context_bft` among the decided TFCs it holds that satisfy Extension against its parent: it takes one on a longest BFT chain. Which one it takes where two decided TFCs stand at one BFT height, which only a subverted BFT protocol allows, is open (GitHub issue #537). That is behaviour, not validity: reusing the parent's `context_bft` always satisfies the rules above. Because no rule bounds the distance to the snapshot, this procedure is the only thing that makes a miner advance its context (section 10).
-
-The miner chooses among valid chains by the rules above and by work, and by nothing else from the BFT protocol. Any further constraint on its choice would let an adversary that subverts the BFT protocol steer the best chain in ways the safety argument does not cover. Sticky fork choice (section 9) is the one place where finality enters chain selection, and only through `fin`, which advances along the node's own best chain.
-
-### Honest proposal
-
-An honest proposer carries the `σ`-block tail of its own best chain, if that tail satisfies Strict Linearity against the parent TFC. Otherwise it makes no proposal, and starts no proposal timeouts, until a new PoW block makes one possible. It makes no proposal at all until its best chain is at least `σ` + 1 blocks long, since a shorter chain cannot supply `σ` headers above a snapshot. At exactly `σ` + 1 blocks the snapshot is the PoW genesis block, which the genesis exemption of Strict Linearity admits.
-
-A decision at PoW tip T therefore finalizes T - `σ`. Each decision advances the snapshot by however many PoW blocks arrived since the last decision, and jumps several blocks when decisions are slow.
-
-Honest proposal is behaviour, not a validity rule: a validator cannot tell whether the carried headers were the proposer's best-chain tail.
-
-<details>
-<summary><strong>Other details</strong>: the rolling window is inherent</summary>
-
-This rolling window is how the construction already works; it does not depend on incentives.
-
-</details>
-
-<details>
-<summary><strong>Implementation detail</strong>: our proposer's clamp and when it declines</summary>
-
-- Our proposer clamps the snapshot to at most 40 blocks above the previous final snapshot. When the clamp binds, the proposal is a window of the best chain ending below its tip rather than its tail. The window still satisfies Tail Confirmation. The clamp is a proposer heuristic, not a validity rule: no validator checks it, so a proposal that advances further is still valid.
-- Beside the Strict Linearity case, it also makes no proposal when the candidate would not improve on the last final snapshot, and when a PoW reorganization lands between reading the tip and reading the tail.
-
-</details>
-
-### Honest voting
-
-A finalizer considering a proposal first takes the headers it carries into its view: it checks their proof of work and difficulty, then fetches and validates the blocks behind them. For each block it fetches, the TFC that block cites may need validating if it is new, and that TFC's own headers likewise. Three things keep this bounded. The checks that need no chain data come first. A header chain that does not connect to a chain the finalizer already validated, or lacks valid proof of work, is dropped before any block is fetched, so the work is limited by how fast the network finds proof of work. And Linearity means one PoW chain, with short side branches, covers a whole BFT chain.
-
-It then votes for the proposal only if:
-
-- **Valid proposal criterion.** The proposal is a valid TFC.
-- **Confirmed best-chain criterion.** `snapshot(P)` lies on its own best chain at least `σ` blocks below the tip.
-
-The headers above the snapshot need not all lie on its best chain: the chain may fork after the snapshot. They must still be valid blocks, or its vote would be invalid. A finalizer for which the criteria do not yet hold withholds its vote, and votes if they come to hold before the step ends.
-
-Validity is separate from voting because validity is objective and voting is not. A proposal that more than two thirds of the voting power signs is still not a valid TFC unless it meets the validity rules, and no honest node accepts it, even with a correct quorum certificate. That keeps the finalized chain safe against a flaw in the BFT protocol or its assumptions, even a complete break of the finalizer signature scheme, as long as proof of work holds.
-
-Including the headers in the proposal helps the proposer, because it does not have to guess which blocks the finalizers hold; and it gives finalizers what they need to fetch. That lowers finalization latency.
-
-### Linearity and PoW reorganizations
-
-Let `B` be the newest final TFC. Linearity requires every later final snapshot to extend `snapshot(B)`. When a node's best chain reorganizes onto a branch that forks below `snapshot(B)`, the tail of that branch fails Linearity, so proposers on that branch make no proposal. Last Final Snapshot admits a block `H` on that branch only if `snapshot(LF(H))` lies on the branch, so `H` cannot cite `B` or any later final TFC, and `candidate(H)` (section 9) stays at or below the fork point. Finality for nodes on that branch resumes when a chain containing `snapshot(B)` becomes their best chain again. Under honest proposal at every PoW block, `snapshot(B)` sits about `σ` blocks below the proposer's tip, so a reorganization slightly deeper than `σ` reaches this case.
-
-### Finality lag
-
-A proposer at tip T carries headers T - `σ` + 1 through T, so the decided TFC's snapshot is T - `σ`. On the proposer's chain, the first PoW block that can cite that decision is T + 1, and only if its template was built after the decision arrived; then `candidate(T + 1)` = T - `σ`. So local finality trails the best tip by at least `σ` + 1 blocks in steady state. Every PoW block built from a template that predates the latest decision cites an older TFC and adds one more block of lag, and a decision that takes longer than a PoW block interval adds more.
-
-### Assumptions and goals
-
-Safety is stated about executions in which certain properties hold. They are properties of an execution: the argument says that where they hold a bad outcome cannot happen, and whatever probability they fail with passes through to the outcome.
-
-- **Prefix Consistency at depth `σ`** (proof of work). For all times `t ≤ u` and nodes `i`, `j` honest at `t` and `u` respectively, `prune_σ(best_i^t) ⪯ best_j^u`. A node's `σ`-confirmed prefix is never contradicted by any honest node later, itself included. It holds when honest nodes find blocks faster than an adversary and communicate reliably enough to act as one network racing it, so a lasting partition between honest nodes violates it. A node that cannot reach the network is treated as not honest.
-- **Prefix Agreement at depth `σ`** (proof of work). For all times `t`, `u` and nodes `i`, `j` honest at `t` and `u`, `prune_σ(best_i^t)` and `prune_σ(best_j^u)` are comparable. Two honest nodes agree on their confirmed prefixes, whichever has seen more.
-- **Final Agreement** (BFT). The TFCs that honest nodes ever hold as decided lie on one BFT chain.
-- **One-third bound on non-honest voting** (BFT). For every BFT height, strictly fewer than one third of the voting power is ever cast non-honestly. Power is cast non-honestly if anyone but its holder casts it, if it is cast for two different proposals at one height, or if the holder's honest-voting rule forbids the vote. The bound counts every ballot of the whole execution, so a key compromised long after its height ended and used to vote for that height counts against it. Honest finalizers therefore keep their keys secret for good and delete a key when it is rotated out.
-- **Assured Finality** (the goal). For all times `t`, `u` and nodes `i`, `j` honest at `t` and `u`, `fin_i^t` and `fin_j^u` are comparable.
-
-Crosslink aims for Assured Finality under Prefix Agreement alone, and under Final Agreement alone. Final Agreement of the BFT protocol holds when the one-third bound does. The safety and liveness arguments are in the Finality ZIP's [Security argument](../../zips/draft-shieldedlabs-crosslink-finality.md#security-argument).
+# Chain Rules
+
+The two chains stay consistent through a few rules on what counts as a valid TFC and a valid
+proof-of-work block. This page states each rule informally, says what it is for, and links the ZIP
+rule that defines it: [Validity of trailing finality
+certificates](../../zips/draft-shieldedlabs-crosslink-finality.md#validity-of-trailing-finality-certificates)
+and [Validity of proof-of-work
+blocks](../../zips/draft-shieldedlabs-crosslink-finality.md#validity-of-proof-of-work-blocks). Both
+kinds of validity are objective: every validator that holds the same data reaches the same verdict,
+whatever its own best chain.
+
+## When a TFC is valid
+
+A TFC is valid, beside the rules of bounded Tendermint, when
+
+- its BFT height is one more than its parent's, and it names a valid fat pointer for the parent;
+- its version is not below its parent's, and no rotation appears before the version that defines
+  rotations;
+- it carries $\sigma$ consecutive proof-of-work headers, each with valid proof of work and the
+  difficulty and time its position requires, the deepest naming its snapshot as parent (the Tail
+  Confirmation rule);
+- its snapshot is strictly later on one proof-of-work chain than its parent's snapshot (the
+  Linearity rule); and
+- its key rotations are valid, its slash forks are the ones the network's schedule gives for its
+  height, and its encoding is canonical.
+
+The validator must hold the snapshot to judge a TFC. Until it does, the TFC is [not yet
+determinable](two-chains.md#not-yet-determinable).
+
+Tail Confirmation lets a validator check that the snapshot has $\sigma$ confirmations in the
+proposer's view, and check the work and difficulty of the tail before fetching a block. A proposal
+whose headers fork from a much earlier block, where the difficulty could have been far lower, links
+to no chain the validator holds and is dropped.
+
+Linearity is strict. A TFC that repeated its parent's snapshot would finalize nothing, so the next
+snapshot is always beyond the previous one. This costs bounded Tendermint no liveness: its nodes
+can wait while none of them holds a valid proposal, and proof of work does not stop, so the wait
+ends with the next block on a chain that contains the parent's snapshot. Strict Linearity also
+limits the BFT chain to one TFC per snapshot. The first TFC after the genesis TFC may repeat the
+genesis TFC's snapshot, because the genesis TFC finalizes the block that [activation](activation.md)
+fixes. Linearity compares with the parent's snapshot whether or not the parent is final in the
+context of any particular child, because the rule has to hold whichever descendant makes it final.
+
+## When a proof-of-work block is valid
+
+Beside Zcash's rules, a block $H$ with parent $P$ is valid when
+
+- if its height is at most the activation height $h_2$, its fat pointer is null (the Activation
+  rule);
+- if its fat pointer is not null, the pointer is valid for a decided TFC (the Valid Context rule);
+- the TFC it names is at least as late in the BFT chain as the one $P$ names, with the null
+  pointer below every TFC (the Extension rule);
+- the snapshot of the TFC it names is an ancestor of $H$ (the Last Final Snapshot rule); and
+- its height is at least the slash fork activation height of the TFC it names.
+
+Naming the same TFC as the parent satisfies every rule that depends on the parent, since the parent
+already did. A chain that never updates its citation stays valid at any height, which is why
+finality can fall arbitrarily far behind the tip (see [the finality
+gap](finality-and-ledger-state.md#the-finality-gap)) and why a stall of the BFT chain does not stop
+proof-of-work blocks, rewards or transactions.
+
+Extension means a block never names an earlier TFC than its parent does, so along one chain the
+cited TFCs only move forward. It also settles which TFC a block may name when two TFCs exist at one
+BFT height: a block whose parent names one of them names that one or a descendant of it. Last Final
+Snapshot places the snapshot on the block's own chain, so a node never finalizes a block that its
+chain does not contain. The check is a lookup from the block to its TFC and from the TFC to its snapshot, and the
+snapshot cannot arrive later and change the answer, since a block's ancestry is fixed by its bytes.
+The slash fork activation height keeps a block below a slash fork's activation from naming a TFC
+that carries it (see [Slash Forks](../slash-forks.md)).
+
+## Why these rules give safety
+
+The rules give safety by two independent routes.
+
+- **Linearity, with the agreement of the BFT chain.** If every honest node's decided TFCs lie on
+  one BFT chain, Linearity puts their snapshots on one proof-of-work chain, and every local finality
+  lies at or below one of those snapshots. Assured Finality then follows with nothing assumed of
+  proof of work. This holds while fewer than one third of the voting power is ever cast
+  non-honestly, the bound that bounded Tendermint needs. The bound counts every ballot of the whole
+  execution, so a finalizer keeps its voting keys secret for good and deletes a key when it retires
+  it.
+- **Last Final Snapshot, with the $\sigma$ carried headers.** Together with the way a node
+  finalizes (see [Fork Choice and Local Finality](fork-choice.md)), these make every block a node
+  finalizes a $\sigma$-confirmed prefix of its own best chain. Proof of work's own agreement on
+  such prefixes then gives Assured Finality with nothing assumed of the BFT protocol.
+
+Together they make the finalized ledger a prefix of one proof-of-work chain, unmodified: no
+transaction is reordered or dropped to make finalized chains fit together, and every consensus rule
+on transactions applies as Zcash defines it. They also limit what a subverted BFT protocol can do,
+since the finalized chain is a proof-of-work chain and its safety is no worse than proof of work's
+own.
+
+The assumptions and goals are in [Model and
+assumptions](../../zips/draft-shieldedlabs-crosslink-finality.md#model-and-assumptions) and
+[Security properties](../../zips/draft-shieldedlabs-crosslink-finality.md#security-properties). The
+argument is in the ZIP's [Security
+argument](../../zips/draft-shieldedlabs-crosslink-finality.md#security-argument) and in the
+[Analysis](../../analysis/security.md).
+
+## Proposing and voting
+
+Validity is the same for everyone. Whether a finalizer votes for a valid proposal depends on what it
+has seen, and the two are kept apart. A TFC that more than two thirds of the voting power signed is
+still not valid unless it meets the rules above, so no honest node accepts it, and the finalized
+chain stays safe against a flaw in the BFT protocol or its assumptions, even a complete break of
+the signature scheme, for as long as proof of work holds. Folding the voting condition into
+validity would make a proposal valid for one node and invalid for another for good, since best
+chains differ and move, and would invalidate a decision that a quorum made for nodes that have not
+yet seen the snapshot.
+
+An honest proposer carries the last $\sigma$ headers of its own best chain, so a decision at tip
+$T$ finalizes the block at height $T - \sigma$. It makes no proposal while that would violate
+Linearity, and waits for the next block. The proposer may instead propose a window of its best
+chain that ends below its tip. No validator can tell whether the headers were the tail of the
+proposer's best chain, so honest proposal is behaviour and not a rule.
+
+An honest finalizer votes for a proposal only if it is a valid TFC and its snapshot lies on the
+finalizer's own best chain at least $\sigma$ blocks below the tip (the voting rule). The headers
+above the snapshot need not lie on the finalizer's chain, since the chain may fork after the
+snapshot. The finalizer asks the question before every prevote and precommit for the proposal and
+before it adopts the proposal as its valid value. A finalizer for which the answer is no withholds
+its vote, and bounded Tendermint proceeds as if the message had not arrived: the timeout votes nil,
+and a later evaluation that finds the condition true still votes if the step has not ended. The
+question is not asked of a decision. A node accepts a decided TFC on its fat pointer wherever its
+snapshot lies.
+
+## Which TFC a block names
+
+An honest miner names, in each block, the latest decided TFC that satisfies the rules on the chain
+it extends. Which of two decided TFCs at one BFT height it names is open (see [Fork Choice and Local
+Finality](fork-choice.md#two-tfcs-at-one-bft-height)). Naming the parent's TFC is always valid, and
+no rule bounds the distance to the snapshot, so this behaviour is the only thing that makes a miner
+advance its citation. A miner that builds from a template made before the latest decision names an
+older TFC and adds a block of lag to finality.
+
+The miner chooses among valid chains by the rules above and by work, and by nothing else from the
+BFT protocol. Any further constraint would let an adversary that has subverted the BFT protocol
+steer the best chain in ways the safety argument does not cover. Finality enters chain selection in
+one place, through local finality, described on [Fork Choice and Local
+Finality](fork-choice.md).
+
+## Reorganizations below the newest snapshot
+
+Let $B$ be the newest decided TFC. Linearity requires every later snapshot to extend its snapshot.
+When a node's best chain reorganizes onto a branch that forks below $B$'s snapshot, no TFC after
+$B$ can be proposed from that branch, and no block on it can name $B$ or a later TFC, because Last
+Final Snapshot would need the snapshot to be an ancestor. Local finality on that branch stays at or
+below the fork point, and finality resumes when a chain that contains $B$'s snapshot is the node's
+best chain again. Under honest proposal at every block the newest snapshot sits about $\sigma$
+blocks below the proposer's tip, so a reorganization slightly deeper than $\sigma$ reaches this
+case.
+
+## Finalizer keys
+
+A finalizer is identified by a long-lived cold key under a hash-based signature scheme, which
+survives a break of the voting schemes and signs only key rotations. It votes with a hot key, a pair
+of an Ed25519 key and an ML-DSA-44 key whose signature is valid only if both parts are, so a break
+of one scheme alone forges no vote.
+
+A key rotation replaces the hot key. A finalizer signs it with its cold key and makes it available
+to proposers, which carry it in a TFC. It is in force from the next BFT height. A rotation in force
+at the height that carries it would make the key that signs a vote depend on which proposal the
+vote names, and a thief of the old key would still hold a valid key for every proposal that leaves
+the rotation out. Each rotation carries a key number exactly one greater than the last, which limits
+a thief of the cold key to the rotations it has already got signed. A finalizer with no hot key in
+force has no seat on the roster: otherwise stake retargeted to a new cold key could leave too little
+stake able to vote to decide the TFC that carries the key's first rotation, and the BFT chain would
+stop for good. A retired hot key keeps its force at every height at which it was in force, so a
+second vote signed with it is evidence of equivocation.
+
+The ZIP defines keys and rotations in [Finalizer keys and
+signatures](../../zips/draft-shieldedlabs-crosslink-finality.md#finalizer-keys-and-signatures).
+Its `TODO` lines list what is undecided, including the encoding of the cold key and signature.

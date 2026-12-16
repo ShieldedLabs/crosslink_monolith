@@ -1,131 +1,97 @@
-<a id="section-12"></a>
+# Bonds
 
-## 12. DELEGATION BONDS
+A bond is how stake is delegated: an amount of ZEC locked and delegated to one finalizer, earning rewards, and controlled by a key of its own. This page follows a bond through its life, explains the staking calendar that batches the actions on it, and says why leaving takes two transactions. The rules are in the [Bonds](../../zips/draft-shieldedlabs-crosslink-staking.md#bonds) and [Staking actions](../../zips/draft-shieldedlabs-crosslink-staking.md#staking-actions) sections of the Staking ZIP.
 
-Delegation of stake from anyone (including finalizers themselves) to a finalizer is a primitive construct, and the way essentially all stake is assigned.
+## The life of a bond
 
-### Creating a bond
+```mermaid
+graph TD
 
-A user spends shielded funds in a transaction carrying a staking action. "Create delegation bond" specifies:
+  Shielded_Funds["Shielded funds"] -->|"Create"| Active
+  Lockbox -->|"Convert lockbox balance"| Active
+  Active -->|"Retarget"| Active
+  Active -->|"Unbond"| Unbonding
+  Unbonding -->|"Withdraw, once the unbond is final"| Withdrawn
+  Withdrawn -.->|"value paid out"| Shielded_Funds
+  Active -->|"Slash fork"| Burned
+  Unbonding -->|"Slash fork"| Burned
+```
 
-- an amount, which must be a power of ten zats;
-- a target finalizer, via its consent capability.
+A bond is active, unbonding, withdrawn or burned. An active bond is delegated to its target finalizer, counts in that finalizer's stake and earns rewards. An unbonding bond is delegated to nobody and earns nothing while it waits to be withdrawn. Withdrawn and burned are final: a slash fork burns the bonds delegated to the finalizers it terminates, and no action acts on a withdrawn or burned bond.
 
-The result is a bond: a free-floating note controlled by an Ed25519 key. Holding the key is holding the bond. The key is derived from the create action plus a salt.
+Bonds are atomic. They are never split or merged, and retarget, unbond and withdraw act on the whole bond. The chain keeps a record of every bond for its whole life, in every state.
 
-The total staked to each finalizer is public.
+A transaction carries at most one staking action, and a coinbase transaction carries none. Staking transactions take and pay value only in the Ironwood pool, so that they share one anonymity set and the value a staking action moves is the only link to the rest of the holder's funds.
 
-<details>
-<summary><strong>Rationale</strong>: privacy properties of bonds</summary>
+## Creating a bond
 
-The power-of-ten amount is privacy quantization, so bonds cannot be fingerprinted by size.
+A holder spends shielded funds in a transaction that carries a create action. The action names an amount, which must be a power of ten zatoshi, and a target finalizer through its finalizer address. The result is an active bond controlled by an Ed25519 key.
 
-Because holding the key is holding the bond, it can be operated anonymously, decoupled from the funds that created it. Deriving the key with a salt means repeated identical delegations yield distinct, untangled bonds.
+The bond key is derived by the holder's wallet from a secret held for the account and from the terms of the creation: the target finalizer, the amount and a random salt that the action publishes. Three properties follow.
 
-The privacy trade-off: bonds are anonymous, but the total staked to each finalizer is public. That total is what voting weight is computed from, so it has to be.
+- Holding the key is holding the bond, so a bond can be operated anonymously, apart from the funds that created it.
+- The salt makes the key depend on the terms, so one account can create identical bonds that nobody can link.
+- A wallet restored from its seed alone finds its bonds by reading the create actions on the chain and testing whether each published key matches its own derivation.
 
-</details>
+The power-of-ten amount is privacy quantization: a bond cannot be recognised by its size. The value then grows with rewards, which every node computes. What stays public is the total delegated to each finalizer, because voting power is computed from it, and, at withdrawal, the bond's value.
 
-### Bonds are atomic
+A finalizer that wants to turn its commission into stake does so through its lockbox. A conversion turns lockbox balance into a new active bond targeting that finalizer. The finalizer signs the conversion offline, and the amount need not be a power of ten, since it only relabels value that is already at stake.
 
-Bonds cannot be split; retarget, unbond and withdraw act on the whole bond.
+## Retargeting
 
-### Retargeting
+A holder can retarget a bond to another finalizer at any time. A retarget moves no value into or out of the staking pools, and stake must be able to leave a finalizer whenever its holder loses faith in it, so it has no calendar condition and does not reset the delay below. The action names both the finalizer the bond leaves and the finalizer it joins, which lets anyone recover the target of every bond at any earlier block by playing retargets backwards. Slash forks rely on this to find the bonds they burn.
 
-A bond can be retargeted at any time. The transaction records both old and new target, so from the bond state at time t the retargets can be played backwards to recover the mapping at any earlier time.
+Every action on an existing bond names the bond's current transaction, the one that created it or last acted on it, in the manner of a spent output. Without this, a retarget from one finalizer to another and back would make the first retarget valid again.
 
-<details>
-<summary><strong>Rationale</strong>: why retargets record the old target</summary>
+## The staking calendar
 
-Slashing depends on this.
+Time is divided into staking periods, and the first window of each period is a staking day. On the test network a staking day is 24 hours and a period is three days. Creating, unbonding and withdrawing are valid only in a staking day. This batches them with all other staking activity, so the timing of an action says less about who made it.
 
-</details>
+The staking action delay is one block longer than a staking day. A bond cannot be unbonded until the delay has passed since its creation, and cannot be withdrawn until the delay has passed since its unbond. Because the delay is longer than a staking day, the earliest unbond of a bond created in a staking day is the next staking day, and the earliest withdrawal of an unbond is the staking day after that.
 
-### Exiting: unbond, then withdraw
+For example, on the test network a staking period is 10,368 blocks and a staking day its first 3,456. A bond created at height 20,740, in the staking day that began at height 20,736, can be unbonded from height 31,104, the start of the next staking day, and withdrawn from height 41,472.
 
-Exiting a bond takes two staking actions, each in its own transaction, on two different staking days (section 13). [Bond Actions and States](bonds.md) gives the full rules for each.
+The calendar exists to keep stake slashable. A slash fork burns the bonds that were delegated to the terminated finalizers at any time in a window of blocks before its activation (see [Slash Forks](../slash-forks.md)). The delay guarantees that a bond still delegated when that window opens cannot be unbonded and withdrawn before the activation block.
 
-1. **Unbond.** The bond stops being delegated and stops earning rewards, so its value is fixed at what it has accrued when the unbond lands. The chain computes that value from its own ledger state and moves it from the bonded value pool to the unbonded value pool. The unbond names no amount.
-2. **Withdraw.** On a later staking day, once the staking action delay has passed since the unbond and the chain has finalized the unbond's block, the withdraw pays the bond's value into a shielded pool through ordinary shielded outputs. It names that value, which must equal the value the unbond fixed.
+## Leaving: unbond, then withdraw
 
-<details>
-<summary><strong>Rationale</strong>: why the exit waits</summary>
+An exit takes two staking actions, each in its own transaction, on two different staking days.
 
-The wait keeps stake slashable for as long as a slash may still need it. A slash fork burns the bonds delegated to the slashed finalizers at any time in a window before its activation block (section 16). The staking action delay is one block longer than a staking day, so a withdraw falls on a later staking day than its unbond, and a bond still delegated when the slash window opens cannot be withdrawn before the activation block.
+1. **Unbond.** The bond stops being delegated and stops earning, so its value is fixed at what it has accrued when the unbond lands. The chain moves that value from the bonded pool to the unbonded pool. The unbond names no amount, because a bond earns in every block until its unbond lands and its value depends on which block that is.
+2. **Withdraw.** On a later staking day, once the delay has passed since the unbond and the chain has finalized a block after the unbond's block, the withdraw pays the bond's value into a shielded pool through ordinary shielded outputs. It names the value the unbond fixed, which the wallet reads from the chain.
 
-The finality condition carries this through finality stalls. A bond whose unbond the chain has not finalized cannot be withdrawn, so a stall holds back every exit begun after finality last advanced, and the stake behind a stalled roster stays slashable while users decide what to do about it. A withdraw also never rests on an unbond that a rollback could undo.
+The finality condition carries the guarantee of the calendar through finality stalls. A withdraw is judged against the newest TFC on the chain it extends, so a stall holds back every exit begun after finality last advanced, and the stake behind a stalled roster stays slashable while users decide what to do. A withdraw also never rests on an unbond that a rollback could undo. A chain that has finalized nothing holds every withdrawal.
 
-Staking days batch exits with all other staking activity, so an exit's timing says less about who made it (section 13).
+### Why an exit takes two transactions
 
-</details>
+A withdraw has to name an amount because it pays into a shielded pool, whose outputs commit to their value when the transaction is built. The unbond alone cannot name one, because the value is not yet known. The two steps are therefore a consequence of what an exit must achieve, and a single transaction that ends a bond and pays it out would be simpler for owners and wallets. No such design keeps all of the following properties.
 
-<details>
-<summary><strong>Rationale</strong>: why the withdraw names an amount and the unbond does not</summary>
+- **Tree order.** After each block, each shielded pool's note commitment tree is the tree after the previous block with the commitments of that block's own transactions' outputs appended, in transaction order. Light-wallet servers, scanners, explorers and indexers rely on it, and Zcash makes no exception to it.
+- **One transaction.** The owner exits by sending a single transaction.
+- **Finality.** The payout cannot be spent until the whole wait, finality included, has passed.
+- **Pool neutrality.** The protocol sets aside no block space for staking transactions ahead of those of other pools.
+- **Shielded payout.** The payout lands in a shielded pool.
+- **Locality.** An exit affects only its own bond and payout: no other user's funds become unspendable, and no bond is delegated without its key's signature.
+- **Miner neutrality.** Block producers build and prove nothing they did not choose to include, and carry nothing they are not paid for.
+- **Bounded blocks.** What a block must carry and check has a fixed bound, however long finality has stalled.
 
-A shielded output commits to its value: the note commitment, the proof and the transaction's value balance all fix the amount when the transaction is built. The withdraw pays into a shielded pool, so it has to name the amount. Because the unbond has already fixed the bond's value, the owner's wallet reads it from the chain and builds the withdraw to match exactly.
+The difficulty is when a shielded note becomes spendable. A spend proves its note's membership in a tree whose root is the final root of some earlier block, so a note is spendable from the first block whose final tree contains its commitment, and shielded pools have no maturity rule ([ZIP 213](https://zips.z.cash/zip-0213) declined one for shielded coinbase outputs to keep the consensus rules simple). If the exit lands in block T and the payout may first be spent in block R, the payout's commitment cannot enter the tree at T. That leaves four kinds of design, and each gives something up:
 
-The unbond moves value only between the chain's own staking pools, which the chain tracks itself, so it needs no amount. Nor could it name one exactly: a bond earns rewards in every block until its unbond lands, so its value depends on which block that is.
+- **The commitment enters the tree at R** with no transaction in R that creates it: this breaks tree order, and every tool that derives a pool's tree from block transactions needs a special case. After a long stall the releases that waited for finality all come due at once, so bounding blocks needs a cap on releases per block.
+- **A transaction in R creates the payout.** The owner can send it, which is the two-transaction design. The miner of R can build and prove it, which breaks miner neutrality and puts proving on the critical path of every block template. The chain can carry a complete release transaction prepared at T, but then a stall piles up releases that must either be unbounded, which breaks bounded blocks, or capped by setting aside block space, which breaks pool neutrality. Applying the release at a fixed time after T avoids the pile but breaks the finality property. Returning the bond to staking when finality has not arrived delegates it again without its owner's consent, to the finalizer it was leaving, during a stall, and breaks locality. In each of these designs the owner must also prove the payout before T is mined, when its exact value is unknown: it either names the value the bond would have in the next block and expires if the exit lands later, or names a lower bound and burns the rest.
+- **The payout is not a shielded note**, for instance a transparent output locked until R. This breaks the shielded payout, and moving it into a shielded pool takes a second transaction anyway.
+- **Every shielded spend waits for finality.** This breaks locality: during a stall every user's newly received shielded funds would freeze, where Crosslink keeps spending live through every stall.
 
-The amount is therefore a consequence of paying into a shielded pool, not a reason for two transactions. A payout built after the unbond lands, by anyone, can name the exact value. Only a payout proved before the unbond lands, inside a single exit transaction, needs an amount that nobody can know yet; the next rationale covers what that costs.
+Only two designs give up a single property: two transactions give up the single transaction, and deferred commitments with a cap give up tree order. Crosslink uses two transactions. The cost is one more transaction for the owner, which a wallet sends by itself once it becomes valid. After a stall, the withdraws that waited for finality become valid together, but as ordinary transactions they compete for block space and fees like any others, and no block has to carry them.
 
-</details>
+## Where a bond's value lives
 
-<details>
-<summary><strong>Rationale</strong>: why exiting is not a single transaction</summary>
+The chain tracks three staking pools. The bonded pool holds the value of active bonds, the unbonded pool the value of unbonding bonds, and the lockbox pool the lockbox balances. A create moves value from a transaction into the bonded pool, an unbond moves it to the unbonded pool, and a withdraw moves it out of the unbonded pool into the transaction's balance. A burn moves nothing: the burned value stays counted in the pool that held it, and no action can pay it out. [Rewards](./rewards.md) explains how value is added to the pools.
 
-A single transaction that ends a bond and pays it into a shielded pool, with the payout spendable only after the wait above, would be simpler for owners and wallets. No such design keeps every property we want of an exit:
+## Several actions in one block
 
-- **P1, Tree.** After each block, each shielded pool's note commitment tree is the tree after the previous block with the commitments of that block's own transactions' outputs appended, in transaction order. Light-wallet servers, wallet scanners, explorers and indexers all rely on this, and the Zcash protocol makes no exception to it.
-- **P2, One transaction.** The owner exits by sending a single transaction.
-- **P3, Finality.** The payout cannot be spent until the whole wait has passed, finality included.
-- **P4, Pool neutrality.** The protocol sets aside no block space for staking transactions ahead of the transactions of other pools.
-- **P5, Shielded payout.** The payout lands in a shielded pool.
-- **P6, Locality.** An exit affects only its own bond and payout. No other user's funds become unspendable, and no bond is delegated without its bond key's signature.
-- **P7, Miner neutrality.** Block producers build and prove nothing they did not choose to include, and carry nothing they are not paid for.
-- **P8, Bounded blocks.** What a block must carry and check has a fixed bound, however long finality has stalled.
+Actions are judged in block order against the state the earlier transactions leave. A bond can be created and retargeted in one block, but not created and unbonded, since the delay has not passed. After an unbond or a withdraw, no action in the same block acts on the bond. No staking action is valid before staking begins, at a height that opens a staking day (see [Activation](../trailing-finality/activation.md)). And a reorganization that removes a block removes its actions and restores each bond to the state of the new chain.
 
-The difficulty lies in when a shielded note becomes spendable. A spend proves its note's membership in a tree whose root is the final root of some earlier block, so a note is spendable from the first block whose final tree contains its commitment. Shielded pools have no maturity rule: [ZIP 213](https://zips.z.cash/zip-0213) declined one for shielded coinbase outputs, because singling out those notes in the tree would complicate the consensus rules. Call the exit's own block T and the first block in which the payout may be spent R. The payout's commitment cannot enter the tree at T, which leaves four kinds of design:
+## What is open
 
-1. The commitment enters the tree at R, though no transaction in R creates it. This gives up P1.
-2. A transaction in R creates the payout. Somebody must provide it: the owner, giving up P2; the miner of R, giving up P7; or the chain, from a transaction prepared earlier, which gives up P3, P4, P7 or P8 depending on when R falls and who prepared it.
-3. The payout is not a shielded note. This gives up P5.
-4. Every shielded spend waits for finality. This gives up P6.
-
-A design whose payout the owner proves before T is mined also meets the amount problem from the previous rationale. The payout either names the value the bond would have if the exit landed in the next block, and expires if it does not, so the wallet rebuilds and re-proves it for every block it misses; or it names a lower bound, and the rest of the bond's value is burned.
-
-| Design | How the payout becomes spendable at R | Gives up |
-|---|---|---|
-| Two transactions | The owner sends a withdraw | P2 |
-| Deferred note commitments | T carries the payout's outputs and proof; the chain appends their commitments at R | P1; P8 unless releases per block are capped |
-| Carried release | T carries a complete release transaction; the chain applies a copy of it once the wait has passed | P8, or P4 if block space is set aside |
-| Carried release at a fixed time | The same, exactly one staking period after T | P3 |
-| Return to staking | A carried release whose finality has not arrived returns its bond to active | P6 |
-| Miner-built payout | The miner of R builds and proves the payout | P7; P8 after a stall |
-| Prebuilt release | Any node proves the release during the wait and broadcasts it for R | P7; P8 or P4 after a stall |
-| Chain-created payout | Every node constructs the payout note at R | P1 |
-| Locked transparent payout | T pays a transparent output that cannot be spent before R | P5, and P2 to shield it |
-| Finalized anchors | Every shielded spend uses an anchor the chain has finalized | P6 |
-
-**Two transactions** (chosen). The owner sends the withdraw as an ordinary transaction once it is valid. This gives up P2 and nothing else. After a stall, the withdraws that waited for finality become valid together, but as ordinary transactions they compete for block space and fees like any others, and no block has to carry them.
-
-**Deferred note commitments.** The exit transaction at T carries the payout's shielded outputs and their proof, built by the owner's wallet. Nodes leave the outputs' commitments out of the tree at T and append them at R, ahead of the commitments of R's own transactions; since anchors are final roots of whole blocks, the payout cannot be spent before R. Consensus stays sound, because every node appends the same commitments at the same block. P1 fails, though, and every tool that derives a pool's tree from block transactions has to treat the release as a special case. Light-wallet servers must put T's outputs into R's compact block. Wallet scanners, which check each block's tree growth against the outputs they receive, must accept outputs from an earlier block's transaction. One transaction's outputs belong to two heights, mempool views show outputs that will not join the tree for a staking period, and the payout's confirmations count from R, not from its transaction's block. ZIP 213 declined to single out shielded coinbase notes in the tree in order to keep the consensus rules simple, which is one argument against deferring commitments. The design also meets the amount problem. Finally, after a long stall the releases that waited for finality all come due at once, with no bound on their number, so keeping P8 needs a cap on releases per block. The cap bounds computation, not block space, so P4 holds, but it spreads payouts over days after finality returns.
-
-**Carried release.** The exit transaction at T carries a complete second transaction, built and proved by the owner's wallet, that pays the bond's value into a shielded pool. At R the chain applies an exact copy of it as one of R's transactions, so R's tree holds its outputs in transaction order and P1 holds. If R waits for finality, a stall holds back the releases of every staking day it lasts, and when finality returns they all come due together. Postponing an unready release to a later staking day does not help, since releases from different days then land on the same height. Because a miner must include every release that is due, their number per block is either unbounded, which gives up P8, or capped by setting aside part of each block for them, which gives up P4: the size of that share is a judgement of how much staking matters next to every other pool, and after a long stall it crowds out other transactions for weeks. The design also meets the amount problem.
-
-**Carried release at a fixed time.** The same, with R exactly one staking period after T whether or not finality has reached T. Each block's releases are then the exits mined one staking period earlier, so one block's contents bound them and nothing piles up. This gives up P3. Without the finality condition, this design would keep every property, at the cost of the amount problem and of the space its releases take in R ahead of R's own transactions; the finality condition is what rules it out.
-
-**Return to staking.** A carried release whose finality has not arrived by R returns its bond to active instead. Releases then never pile up, but the bond is delegated again without its owner's consent, to the finalizer the owner was leaving, during a stall, when that finalizer is most likely at fault, and the bond is exposed to its slash. This gives up P6. Parking the bond until its owner acts again needs a second transaction instead, and gives up P2.
-
-**Miner-built payout.** The exit names a shielded address, and the miner of R builds and proves an output paying the bond's exact value to it, as a miner builds a shielded coinbase output under ZIP 213. This avoids the amount problem, but it puts proving on the critical path of every block template, a cost that is a likely reason few mining pools use shielded coinbase, and it favours miners who can prove quickly. It gives up P7, and P8 when releases pile up after a stall.
-
-**Prebuilt release.** Once T is mined the bond's value is known, so any node can build and prove the release during the wait and broadcast it for R. Its fee would be fixed a staking period before the fee market prices R's block space, so the release must be free and miners must carry it unpaid. This gives up P7, and P8 or P4 after a stall, as with the carried release.
-
-**Chain-created payout.** Every node constructs the payout note itself at R, deriving its commitment and encryption from data every node can reproduce, so no proof is needed. The commitments then enter the tree with no transaction in R that creates them, which gives up P1, and consensus takes on note construction, which shielded protocols otherwise leave to wallets.
-
-**Locked transparent payout.** The exit pays a transparent output that cannot be spent before R, as a transparent coinbase output cannot be spent for 100 blocks. This gives up P5. Moving the payout into a shielded pool then takes a second transaction, so it gives up P2 as well: it is a two-step exit by another name.
-
-**Finalized anchors.** Every shielded spend must use an anchor the chain has finalized, so no note, the payout included, can be spent until its block is final. This gives up P6: during a stall, every user's newly received shielded funds freeze, where Crosslink keeps spending live through every stall. It also gives the payout finality but not the rest of the wait, which would still need a rule of its own.
-
-Only two designs give up a single property: two transactions give up P2, and deferred note commitments with a cap on releases per block give up P1. Crosslink uses two transactions. Giving up P1 means every tool that derives a pool's tree from block transactions needs a special case for releases. Giving up P2 costs the owner one more transaction, which a wallet can send by itself once it becomes valid, and that is the smaller cost.
-
-</details>
+Whether a retarget should be limited by the calendar, since a holder can move a bond between finalizers in every block, and whether consensus should enforce a minimum fee on a staking action, are open (see the Open issues of the ZIP).

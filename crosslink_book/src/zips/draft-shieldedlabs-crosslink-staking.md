@@ -1299,6 +1299,8 @@ TODO: A slash fork burns bonds only, not the lockbox of a terminated finalizer, 
 
 # Open issues
 
+TODO: How does a wallet that is not running withdraw a bond, or send a staking action meant for a staking day, without a person present and without relying on the operating system to wake it?
+
 TODO: Should a retarget be limited by the staking day or the action delay, given that a holder can move a bond between finalizers in every block?
 
 TODO: Should a staking action have a minimum fee that consensus enforces, given that an unbond, retarget or conversion adds no value and the Ironwood bundle pays its fee (GitHub issue #515)?

@@ -1,53 +1,51 @@
-<a id="section-14"></a>
+# Rewards
 
-## 14. REWARDS
+Every block pays the staking reward, so staking feels like mining: put money in and earn. This page explains how a block's subsidy is split, who receives each part, and how every node comes to the same value for every bond. The rules are in the [Rewards](../../zips/draft-shieldedlabs-crosslink-staking.md#rewards) section of the Staking ZIP.
 
-<details>
-<summary><strong>Rationale</strong>: design stance</summary>
+## The ZEC supply policy
 
-Every PoW block pays the staking reward, so staking feels like mining: put money in and earn. Stakers are rewarded for the mechanism as a whole — never for particular finalizer or miner behaviour. Destruction of funds is reserved for the case where users identify a staker as having aided or been totally negligent in an attack, via a slash fork (Part V).
+Crosslink does not change how much ZEC is issued or when. The maximum supply, the issuance schedule that halves about every four years, and the funding streams are Zcash's, and every unit of ZEC stays accounted for by the consensus protocol. Crosslink only changes who receives the part of each block's subsidy that is left after the funding streams. Transaction fees are not part of that subsidy and are not shared: they go to the miner as before.
 
-</details>
+## The split
 
-### Proposed issuance split
+Call the part of the block subsidy that is left after the funding streams the remaining subsidy. Every block divides it three ways:
 
-Of post-dev-fund issuance (ignoring the initial 20% deduction):
+- 50% to the miner, through the coinbase transaction as before.
+- 45% to bonds, in proportion to their value.
+- 5% to finalizers as commission, in proportion to their stake.
 
-- 50% — miner subsidy
-- 50% — staking rewards (finalizers and stakers)
+Staking is rewarded for the mechanism as a whole, never for particular finalizer or miner behaviour. The staking share is paid whatever the state of finality: no vote, certificate or finality gap enters it. The staking share is withheld from the coinbase, so no miner can claim it. Destruction of funds is reserved for a slash fork, which users start when they judge that a staker aided or was negligent in an attack.
 
-Within the 50% staking share, the split is 90/10:
+Rewards come from a fixed share of each block's subsidy and are divided among whatever stake exists, so there is no guaranteed yield: the more stake, the less each bond earns. The two halving splits round in favour of the larger part, the miner and the bond pool.
 
-- 90% — to bonds, pro rata by size against total stake
-- 10% — to active finalizers, pro rata by their stake
+## Bonds always earn
 
-The 90% includes finalizers staking to themselves. Rewards come from a fixed pool; there is no guaranteed percentage yield.
+Every active bond earns from the bond pool in every block, whether or not its finalizer is in a roster. Backing an up-and-coming finalizer therefore costs a holder nothing, which works against centralization: large finalizers cannot hold delegators by threatening them with lower yield. A bond earns from the block that creates it, and not after the block that unbonds it, so waiting a block for a better share gains nothing.
 
-### Bonds always earn
+## Finalizer commission and lockboxes
 
-A bond accrues reward whether or not its finalizer is on the active roster.
+The 5% goes to the finalizers in the rewards roster, in proportion to their stake, and is credited to a per-finalizer lockbox on the ledger. Finalizers need no transaction to be paid, and a staking action can convert lockbox balance into a bond when the finalizer decides to. A lockbox also earns from the bond pool, as a virtual bond delegated to its finalizer, so commission left in it does not fall behind. Only the lockboxes of finalizers in the rewards roster earn from the bond pool, which keeps the number of earners in a block independent of how many finalizers have ever received commission.
 
-<details>
-<summary><strong>Rationale</strong>: anti-centralization</summary>
+Commission is divided by the stake of the rewards roster alone. A holder who delegates to a finalizer outside the roster therefore does not shrink the commission of those who run the network, and splitting a stake over many finalizers changes nothing, so there is nothing to gain from running more identities. A finalizer that holds its own bonds earns commission on its whole stake and the bond yield on its bonds. That edge over a pure delegator is the margin that pays for running a finalizer.
 
-Backing an up-and-coming finalizer costs nothing — deliberate anti-centralization.
+A finalizer whose stake is not among the largest earns no commission. This makes the rewards roster a contest for places, and a bond that moves from an absent finalizer to a working one raises the working finalizer's rank at no cost to the bond.
 
-</details>
+## Every node must agree to the zatoshi
 
-<details>
-<summary><strong>Other details</strong>: open question on the 10% denominator</summary>
+A bond's value decides voting power, and voting power decides which certificates are valid, so every node has to agree on every bond's value at every block. The arithmetic is therefore part of the protocol. Divisions are integer divisions with a fixed rule for each remainder, which goes to the participant of greatest weight, and determinism beats precision.
 
-Open: is delegating to a non-active finalizer a "vote of no confidence" in the active roster, such that finalizer commission should shrink — i.e. should the 10% denominator be active-roster stake or total stake? ("Vote of no confidence" versus "pay for infrastructure".)
+Within a block, the order is fixed. Any burn from a slash fork comes first, then the block's staking actions in order, then the rewards, computed in one step from the state the actions leave. No share is computed from a state that another share of the block has changed, so no participant's weight depends on its own share. A bond created in the block takes part, and a bond unbonded in it does not.
 
-</details>
+### An example
 
-### Finalizer lockboxes (bank accounts)
+Take a remaining subsidy of 1,000,000,001 zatoshi and a roster size of 2. The staking share is 500,000,000, the miner takes 500,000,001, and the staking share splits into 50,000,000 of commission and 450,000,000 for bonds. Two bonds of 100 ZEC each target X, whose lockbox holds 3 ZEC. Two bonds of 10 ZEC target Y and Z. X and Z are in the rewards roster, Y is not. The bond pool divides in proportion to value across all bonds and the lockbox of X, so Y's bond earns although Y is outside the roster. The commission divides between X and Z in proportion to stake, and both amounts go to their lockboxes. The ZIP's [worked example](../../zips/draft-shieldedlabs-crosslink-staking.md#worked-example) gives every figure, including where each rounding remainder goes.
 
-The 10% goes into a per-finalizer lockbox balance on the ledger. A staking action turns lockbox balance into a bond. The lockbox itself also behaves as a virtual bond delegated to its finalizer, so it accrues from both sources: from the 90% like any bond (per total), and from the 10% (per total, or per active-roster member on each new block — open). Ordinary bonds accrue only from the 90%.
+## Accounting
 
-<details>
-<summary><strong>Implementation detail</strong>: acceleration for lockboxes</summary>
+Every zatoshi of the staking share is either credited to a bond or lockbox, or not issued. If a block has no active bond and no lockbox in the rewards roster, there is nobody to receive the bond pool and it is not issued, and likewise for the commission when the rewards roster has no stake. The part not issued is not part of the supply and does not go to the miner.
 
-Because the active roster is bounded, lockboxes should not need the acceleration structure of section 15, though computing "active" as well as "total" stake is a small addition that is needed for Tenderlink anyway.
+The pools stay in step with the bonds. The bonded pool equals the value of the active bonds, the unbonded pool the value of the unbonding bonds, and the lockbox pool the lockbox balances. Value moves between a shielded pool and a staking pool only through a create or a withdrawal. A node may compute a bond's value lazily, when it is asked for or when the bond is unbonded, if the result equals what block-by-block computation gives. After a reorganization every bond, lockbox and pool has the value that the new chain gives at each height.
 
-</details>
+## What is open
+
+The ZIP specifies how the staking share is subtracted from the coinbase as changes to the Zcash Protocol Specification, and that specification is still to be written. Mainnet values of the staking calendar and the roster size are open. The ZIP's Open issues list the rest.

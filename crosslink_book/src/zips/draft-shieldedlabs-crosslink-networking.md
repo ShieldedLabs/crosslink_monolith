@@ -752,6 +752,8 @@ TODO: The post-quantum voting keys in the BFT-family messages.
 
 TODO: The relation to the Zcash peer-to-peer protocol on Mainnet.
 
+TODO: How does a node on Mainnet find its first peers: by configured addresses alone, or also by DNS seeds?
+
 
 # References
 

@@ -1,38 +1,25 @@
-# Incentives Model (OUTLINE)
+# Incentives
 
-- Incentives Assumptions
-  - Relax stronger assumptions such as "honest majority" in favor of "rational players in a scored game" to approximate financial incentives.
-  - Rewards & Penalties
-    - Penalties include "in-band" opportunity costs
-    - [Penalty for Failure to Defend](incentives/penalty-for-failure-to-defend.md) (aka PFD) is our major quantitative evaluation method.
-      - **Question:** Are there other quantitative analysis methods from literature search?
-  - Direct vs Indirect
-    - Direct example: a miner finds a solution, broadcasts it, and it "wins" (ie is finalized) - miner receives direct reward
-    - Indirect example: a staker fails to notice their endorsed finalizer is not online, and it turns out > 1/3 stake is offline, and BFT stalls. Indirectly, the staker incurs an opportunity cost of being unable to withdraw funds (even though they "accrue on the books" in the interrim). 
-    - **Question:** Indirect is obviously a spectrum and the incentives-linkage becomes less and less reliable as a mechanism. How do we decide on an "indirectness" threshold for acceptability as a design mechanism?
-  - Limitations
-    - Non-financial-incentives behaviors are real / important, yet excluded.
-    - Nominal vs Real Scoring
-      - Nominal for now, though Real Matters
-    - The Market is Much Larger than The Protocol
-      - The analysis cannot reasonably predict extrinsic real incentives, macro-economics, micro-trading maneuvers, attack profits, etc...
-- Incentives in Zcash
-  - **Goal:** It would be awesome if we could do some quantitative analysis for any given small-scale design alternatives within the incentives model here. Examples:
-    - [How should we prevent withdrawal of an "unbonding bond" until the unbond is final?
- (#11)](https://github.com/ShieldedLabs/crosslink_book/issues/11)
-    - [Should rewards be calculated based on finalized roster weights only or unfinalized (current PoW) roster weights (#189)](https://github.com/ShieldedLabs/crosslink_book/issues/189) 
-    - [Specify in the book current behavior of "finalization catch-up choice" (big leaps or incremental updates) (#196)](https://github.com/ShieldedLabs/crosslink_book/issues/196) 
-    - [Explain the finality-gated withdrawal options as a Claude artifact (#211)](https://github.com/ShieldedLabs/crosslink_book/issues/211)
-  - Baseline: Incentives in PoW Zcash
-  - Crosslink (one entry per component in [The Five Component Model](five-component-model.md))
-    - The possible behaviors of each role are inventoried in [Participant Behaviors by Scenario](incentives/participant-behaviors.md).
-    - Rough `ZEC` amounts, uncertainty, and directness for those behaviors are in [First-Order Incentive Estimates](incentives/incentive-estimates.md).
-    - Wallet incentives
-    - Miner incentives
-    - Finalizer incentives
-    - Staker / Guardian incentives
-    - Other User incentives
+This part asks whether the players of Crosslink are paid, or pushed, to do what the protocol needs of them. It is an analysis of the design and does not specify it: the rules are in the [Staking](../zips/draft-shieldedlabs-crosslink-staking.md) ZIP, explained in the [Staking](../design/staking.md) design chapter.
 
-## TODO
+## Assumptions
 
-- [ ] Nate to review [Mechanism Design Audit](history/2025-12-11-mech-design.md).
+- Players are rational and play a scored game. This replaces assumptions such as an honest majority with a closer model of financial incentives.
+- Incentives are in-band: the protocol pays them, withholds them or locks them. Penalties include opportunity costs, such as funds locked until finality resumes.
+- Payoffs are nominal `ZEC`. Behavior that has no financial motive is real and important, and is left out.
+- The market is much larger than the protocol. The analysis does not predict prices, macroeconomics, trading strategies or attack profits.
+
+Some incentives are direct: a miner finds a block and is paid for it. Others are indirect: a staker who fails to notice that the finalizer it backs is offline pays only when more than a third of the stake is offline, finality stalls, and its withdrawal waits. Indirect incentives are a spectrum, and they are less reliable the further they are from the player's own act. How indirect a mechanism can be and still count as a design mechanism is open.
+
+## Pages
+
+- [Penalty for Failure to Defend](incentives/penalty-for-failure-to-defend.md) is the main framework for quantitative comparison of Crosslink's security with other protocols.
+- [Participant Behaviors](incentives/participant-behaviors.md) lists, for each role of [The Five Component Model](five-component-model.md), the moves available in each scenario and who is paid.
+- [Incentive Estimates](incentives/incentive-estimates.md) puts rough `ZEC` amounts, uncertainty and directness on those moves.
+- [Finality and Incentives](incentives/finality-and-incentives.md) explains which effects of staking wait for finality and why.
+
+## Open work
+
+TODO: Compare Zcash's incentives under pure proof of work with Crosslink's, and write the incentives of each of the five components.
+
+TODO: Give a quantitative comparison of small design alternatives within this model.

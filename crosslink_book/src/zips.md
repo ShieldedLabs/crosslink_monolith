@@ -1,15 +1,19 @@
-# ZIP Drafts (Work in Progress)
+# Specification
 
 <div class="draft-bar"><strong><span class="yellow">Unofficial drafts.</span> <span class="red">WORK IN PROGRESS.</span> <span class="yellow">Not proposals.</span></strong></div>
 <div class="draft-notice">
 <p>These pages are written and rewritten automatically, largely by AI coding agents, as Crosslink develops. They change often, many sections are still empty, and what is written may be incomplete, out of date or wrong. None of them has been submitted to the Zcash ZIP process or reviewed by the ZIP Editors, and none is an official statement or commitment by Shielded Labs. Do not rely on them.</p>
 </div>
 
-These drafts specify Crosslink, one part of the protocol each, in the form of the
-[zcash/zips](https://github.com/zcash/zips) repository. [Writing the ZIPs](editing/zips.md)
-says how they are written and kept current, and the [Glossary](glossary.md) lists their terms.
-How the protocol is divided among them is not fixed: drafts are split, merged and added as the
-design needs. Below are the drafts that exist so far.
+Crosslink is specified by five ZIPs, one part of the protocol each, in the form of the
+[zcash/zips](https://github.com/zcash/zips) repository. Where the [Design](design.md) part
+explains and the [Analysis](analysis.md) part argues, these pages are the rules: they say what
+an independent implementation must do to agree with every other. They win any disagreement with
+the rest of this book. The [Glossary](glossary.md) lists their terms, and
+[Writing the ZIPs](editing/zips.md) says how they are written and kept current.
+
+Each Design chapter explains the ZIP of the same name. The division of the protocol among the
+ZIPs may change as the drafts develop.
 
 | ZIP | Category | Specifies |
 |---|---|---|
