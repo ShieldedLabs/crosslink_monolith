@@ -394,10 +394,6 @@ A finalizer votes for at most one value in a round, the value of the proposal it
 round; every other vote of the round is nil. It sends at most one prevote and one precommit per
 round and never takes one back.
 
-A finalizer that holds two decided TFCs at one BFT height signs no proposal, vote or round entry
-vote until a slash fork resolves the fork (the voting rule for trailing finality certificates
-[^crosslink-finality-voting-on-trailing-finality-certificates]).
-
 ## Rounds and steps
 
 Each rule applies when its condition holds, at most once per round. "Counts" is as under
@@ -712,8 +708,6 @@ TODO: Name the network upgrade and its ZIP.
 TODO: Link the reference implementation.
 
 TODO: The post-quantum hot keys, and the encoding of messages under them, are not implemented as specified.
-
-TODO: The stall under a TFC fork (issue #537) is not implemented: a finalizer keeps the first TFC it stores at a height and goes on signing above it.
 
 TODO: Rule 11 acts only on votes that arrive together in one message, such as a round-jump certificate, not on votes gathered across messages.
 

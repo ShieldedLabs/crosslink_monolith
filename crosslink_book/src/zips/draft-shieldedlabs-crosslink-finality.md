@@ -503,8 +503,6 @@ does not vote for $B$.
    has not ended.
 3. **Decisions.** The condition is not asked of a decision. A node decides on a quorum of precommits
    for a valid TFC wherever its snapshot lies (decisions [^crosslink-bounded-tendermint-decisions]).
-4. **TFC fork.** A finalizer that holds two decided TFCs at one BFT height signs nothing, at any
-   height, until a slash fork resolves the fork (Crosslink: Slash Forks [^crosslink-slash-forks]).
 
 #### Honest proposal
 
@@ -833,30 +831,19 @@ What a node knows when it holds two such TFCs:
   disagree on which TFC counts at $H$ derive different rosters from there on.
 
 The TFCs a node holds, with their parents, form a tree rooted at the genesis TFC. A TFC fork is two
-TFCs of one BFT height with different hashes. The followed chain of a node is the path of that tree
-from the genesis TFC through the TFC that its best chain names.
+TFCs of one BFT height with different hashes.
 
 Rule C1. One chain of proof-of-work blocks names TFCs on one path of the tree. Extension compares
 TFCs by ancestry in the tree, so a block that names a TFC of the same BFT height as its parent's
 TFC, but a different one, is invalid.
 
-Rule C2. A finalizer that holds two decided TFCs at one BFT height signs nothing until a slash fork
-resolves the fork (rule 4 of Voting on trailing finality certificates). It does not move its votes
-to either fork.
+Rule C2. $\mathsf{fin}$ does not depend on which TFC of a fork a node holds (L1). Because
+$\mathsf{fin}$ moves only to blocks a node's own best chain has buried $\sigma$ deep, a TFC fork
+whose snapshots lie on two proof-of-work branches does not give two honest nodes conflicting
+$\mathsf{fin}$ unless proof of work's agreement at depth $\sigma$ has also failed. A node whose
+$\mathsf{fin}$ is on the other branch refuses this one by F2.
 
-Rule C3. A node MUST accept a proof-of-work block whose pointer names a decided TFC on a fork it has
-not followed, once it holds that TFC and its ancestors back to the genesis TFC and has judged each
-against its own ancestry, never by which TFC it received first. The roster of each BFT height is
-read from the snapshot of the TFC before it on that path, and key rotations, slash forks and the
-slash fork activation height take effect along the path of the TFC that carries them, never from
-another fork. If the block is on the node's best chain, the followed chain becomes the path through
-that TFC.
-
-Rule C4. $\mathsf{fin}$ does not depend on the followed chain (L1). Because $\mathsf{fin}$ moves
-only to blocks a node's own best chain has buried $\sigma$ deep, a TFC fork whose snapshots lie on
-two proof-of-work branches does not give two honest nodes conflicting $\mathsf{fin}$ unless proof of
-work's agreement at depth $\sigma$ has also failed. A node whose $\mathsf{fin}$ is on the other
-branch refuses this one by F2, whatever fork it follows.
+TODO: Which TFC chain a node follows under a TFC fork, and whether and how it accepts a proof-of-work block that names a TFC it did not store (GitHub issue #537).
 
 TODO: What bounds the work and storage of checking the ancestry of a named fork, which takes one certificate check per TFC since the fork point and so grows with the length of a finality stall?
 
@@ -1175,16 +1162,6 @@ stake that is not faulty, whatever the total. The usual threshold of $2f + 1$, w
 integer below a third of the total, is the same only when the total is a multiple of three plus one;
 otherwise two such quorums can share only faulty stake.
 
-Two TFCs at one height need a third of the stake to sign twice, keys for two thirds of an old
-roster's stake, or a broken scheme, so a rule is needed only for a failure the design assumes away.
-A node accepts a block that names a TFC it did not store, since a node that refused would split from
-others by the order in which TFCs arrived. Finalizers stall rather than move to a fork. A vote binds
-its height and the slash forks in force but not the previous TFC, so a finalizer that moved to
-another fork would sign again at heights it had signed, which is equivocation. The fork also shows
-that a third of the roster signed twice, and a roster that still holds them should not finalize
-until a slash fork removes them. A third of the stake can already stall Tendermint by withholding
-votes, so the stall gives an attacker nothing new.
-
 ## Rationale for finalizer keys and rotation
 
 A hash-based cold key survives a break of the hot schemes and can sign a finalizer's move to a
@@ -1307,8 +1284,6 @@ TODO: Name the network upgrade and its ZIP.
 TODO: Link the reference implementation.
 
 TODO: Post-quantum finalizer keys and rotations are not implemented. Votes and fat pointers use Ed25519 signatures alone, and a signature entry of a fat pointer carries its signer's 32-byte key and not the signer's position in the roster.
-
-TODO: A node follows only the TFC chain it stored first and holds a block that names a TFC outside it without judging it, where C3 says otherwise, and a finalizer goes on signing on that chain, where C2 has it stop (GitHub issue #537).
 
 TODO: Equal-work chains are ordered by tip hash and not by first seen. The code sets $\mathsf{fin}$ on the first block that names a TFC and not at activation (L3), so it has no value until then.
 
