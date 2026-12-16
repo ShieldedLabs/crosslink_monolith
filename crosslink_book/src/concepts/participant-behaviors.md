@@ -26,16 +26,15 @@ For example, a finalizer whose server crashed and a finalizer who refuses to vot
 
 ## Who Gets Paid, and When
 
-The direct payoffs below all come from the proposed issuance rule in [§14](../crosslink-design-overview-20260914/14-rewards.md). We call a PoW block a _paying block_ if it cites a new certificate, and that certificate finalizes a block close to the tip.
+The direct payoffs below all come from the issuance rule in [§14](../crosslink-design-overview-20260914/14-rewards.md). Every PoW block pays its whole issuance, whatever the state of finality.
 
 | Recipient | Share of issuance after dev fund | Paid in |
 |---|---|---|
-| Miner subsidy | 48% | Every block |
-| Miner bounty | 4% | Paying blocks only |
-| Bonds, pro rata by size | 43.2% (90% of 48%) | Paying blocks only |
-| Active finalizers | 4.8% (10% of 48%) | Paying blocks only |
+| Miner subsidy | 50% | Every block |
+| Bonds, pro rata by size | 45% (90% of the staking half) | Every block |
+| Rewards-roster finalizers, pro rata by stake | 5% (10% of the staking half) | Every block |
 
-In any other block, the 52% that depends on finality is burned. It is not paid back later. Transaction fees are handled as in Zcash today and do not depend on finality.
+A bond earns whether or not its finalizer is on the rewards roster. Transaction fees are handled as in Zcash today and do not depend on finality.
 
 ## Scenarios
 
@@ -43,13 +42,13 @@ The system is always in exactly one _base scenario_, which describes how finalit
 
 ### Base Scenarios
 
-| Scenario | Defining condition | Paying blocks? | Does the roster update? |
-|---|---|---|---|
-| **Steady** | Certificates are decided and cited promptly, and voting stake is comfortably above 2/3. | Yes | Yes |
-| **Thin Quorum** | As _Steady_, but losing one more sizable finalizer would stop finality. | Yes | Yes |
-| **Stall** | 1/3 or more of active-roster stake is not voting, so no new certificates are decided. | No | No, it is frozen at the last certificate |
-| **Catch-Up** | New certificates are decided, but they finalize blocks too far behind the tip to pay. | No | Yes, following the lagging certificates |
-| **Withheld Pointer** | Certificates are decided promptly, but a hashpower majority keeps them from being cited. | No | Yes, because the roster follows certificates rather than citations |
+| Scenario | Defining condition | Does the roster update? |
+|---|---|---|
+| **Steady** | Certificates are decided and cited promptly, and voting stake is comfortably above 2/3. | Yes |
+| **Thin Quorum** | As _Steady_, but losing one more sizable finalizer would stop finality. | Yes |
+| **Stall** | 1/3 or more of active-roster stake is not voting, so no new certificates are decided. | No, it is frozen at the last certificate |
+| **Catch-Up** | New certificates are decided, but they finalize blocks far behind the tip. | Yes, following the lagging certificates |
+| **Withheld Pointer** | Certificates are decided promptly, but a hashpower majority keeps them from being cited. | Yes, because the roster follows certificates rather than citations |
 
 The roster column follows from [§10](../crosslink-design-overview-20260914/10-kinds-of-finality.md): the roster for each BFT height is read from the block finalized by the previous certificate.
 
@@ -77,7 +76,7 @@ graph TD
     classDef storage fill:#fce4ec,stroke:#880e4f,stroke-width:2px,color:#000
 ```
 
-Green means blocks are paying with margin to spare. Orange means finality is progressing, but with thin support or too late to pay. Pink means finality is not progressing on the PoW chain.
+Green means finality is progressing with margin to spare. Orange means finality is progressing, but with thin support or far behind the tip. Pink means finality is not progressing on the PoW chain. Income is the same in every scenario.
 
 ### Overlays
 
@@ -122,7 +121,7 @@ Each role below has two tables. The first names the role's choices, with the opt
 
 ## Miners
 
-**Player:** whoever chooses block contents, which is often a pool operator. **Direct payoff:** the 48% subsidy and fees in every block they win, plus the 4% bounty in paying blocks. **Cost:** energy and hardware, whether or not they win.
+**Player:** whoever chooses block contents, which is often a pool operator. **Direct payoff:** the 50% subsidy and fees in every block they win. **Cost:** energy and hardware, whether or not they win.
 
 | Choice | Options |
 |---|---|
@@ -135,11 +134,11 @@ Each role below has two tables. The first names the role's choices, with the opt
 
 | Scenario | What the choices mean here |
 |---|---|
-| **Steady** | `cite-stale` gives up the miner's 4% bounty and burns the 48% that stakers and finalizers would have earned in that block. `private-branch` works as in pure PoW, except that nodes refuse any branch that forks below their finalized block. |
+| **Steady** | `cite-stale` and `cite-newest` pay the miner and everyone else the same, so the protocol gives a miner no direct reason to cite the newest certificate. TODO: Say what does, once the book's design says. `private-branch` works as in pure PoW, except that nodes refuse any branch that forks below their finalized block. |
 | **Thin Quorum** | The same moves and payoffs as _Steady_. |
-| **Stall** | There is nothing new to cite, so miners lose only the 4% bounty. The finalized block stays where it is, so `private-branch` can reach further back the longer the stall lasts. |
-| **Catch-Up** | `cite-newest` earns nothing until the gap closes, so the miner is directly indifferent to citing. |
-| **Withheld Pointer** | This is `cite-stale` plus `orphan` by a hashpower majority, at a cost to them of the 4% bounty. Minority miners can `cite-newest` and risk losing the whole block, or go along. |
+| **Stall** | There is nothing new to cite, and no income changes. The finalized block stays where it is, so `private-branch` can reach further back the longer the stall lasts. |
+| **Catch-Up** | Citing changes no income, so the miner is directly indifferent to it. |
+| **Withheld Pointer** | This is `cite-stale` plus `orphan` by a hashpower majority. It costs them nothing directly. Minority miners can `cite-newest` and risk losing the whole block, or go along. |
 | **Censorship** | This is `exclude-targets` plus `orphan` by a hashpower majority, at a cost to them of the excluded fees. Minority miners can include a target and risk losing the block, or comply. Once a transaction is final, it can no longer be orphaned. If the majority uses `exclude-all` instead, the chain stops being usable for everyone, which is much easier to notice. |
 | **Unfinalized Rollback** | The attacker publishes a `private-branch`. Other miners switch to the heavier branch and lose their rewards on the old one. In a partition, each side simply mines the branch it sees. |
 | **Finality Conflict** | Each miner's node stays on its own branch unless the operator intervenes. Rewards are worth something only on a branch that survives. |
@@ -147,7 +146,7 @@ Each role below has two tables. The first names the role's choices, with the opt
 
 ## Finalizers
 
-**Player:** whoever controls a finalizer's keys. **Direct payoff:** a share of the 4.8% commission while on the active roster, plus ordinary returns on their own bonds, in paying blocks only. **Cost:** running the node. Nothing in the protocol reduces one finalizer's pay for being absent.
+**Player:** whoever controls a finalizer's keys. **Direct payoff:** a share of the 5% commission, in proportion to stake, while on the rewards roster, plus ordinary returns on their own bonds, in every block. **Cost:** running the node. Nothing in the protocol reduces one finalizer's pay for being absent.
 
 | Choice | Options |
 |---|---|
@@ -160,11 +159,11 @@ Moving commission out of the finalizer's lockbox and into a bond is treated as a
 
 | Scenario | What the choices mean here |
 |---|---|
-| **Steady** | `withhold` and `vote-blind` save costs and lose no income, as long as enough others vote properly. `no-proposal` delays the next certificate until another finalizer's turn. `split` pays off only if commission is shared equally per finalizer, which is [not settled](#rules-that-are-not-settled). |
-| **Thin Quorum** | Each sizable finalizer is now pivotal. If it starts to `withhold`, it ends everyone's income, including its own. This is where a direct incentive to vote first appears. It is also where a threat to `withhold` gains leverage. |
-| **Stall** | Those not voting can return or stay away. Those still voting earn nothing, and if they give up, more finalizers must return before finality resumes. A coalition holding 1/3 or more can also cause this scenario on purpose, as an attack or as a precaution while a suspected exploit is investigated. |
-| **Catch-Up** | `propose-near-tip` restores income sooner. `propose-step` is easier for others to agree on, because they are more likely to already share the older blocks. See [#8](https://github.com/ShieldedLabs/crosslink_book/issues/8). |
-| **Withheld Pointer** | Voting continues without pay. Finalizers have no move inside the protocol that makes miners cite a certificate. |
+| **Steady** | `withhold` and `vote-blind` save costs and lose no income, as long as enough others vote properly. `no-proposal` delays the next certificate until another finalizer's turn. `split` earns the same total commission as `single`, because commission follows stake. |
+| **Thin Quorum** | Each sizable finalizer is now pivotal. If it starts to `withhold`, it stalls finality for everyone, but its own income does not change. Its reasons to vote lie outside income: the stake at risk of a slash fork and the value of finality to its holdings. This is also where a threat to `withhold` gains leverage. |
+| **Stall** | Those not voting can return or stay away. Income is the same for everyone. If those still voting give up, more finalizers must return before finality resumes. A coalition holding 1/3 or more can also cause this scenario on purpose, as an attack or as a precaution while a suspected exploit is investigated. |
+| **Catch-Up** | `propose-near-tip` restores finality sooner, which releases waiting withdrawals sooner. `propose-step` is easier for others to agree on, because they are more likely to already share the older blocks. See [#8](https://github.com/ShieldedLabs/crosslink_book/issues/8). |
+| **Withheld Pointer** | Voting continues, and pay does not change. Finalizers have no move inside the protocol that makes miners cite a certificate. |
 | **Censorship** | Voting as usual is the defense, since a finalized transaction cannot be orphaned. In the other direction, a coalition of 1/3 or more can `veto`, but this produces a _Stall_ rather than quiet censorship, because finality cannot skip a block. |
 | **Unfinalized Rollback** | In a partition, a side with 2/3 or less of the stake stalls. If one side has more, it keeps finalizing, and its nodes will refuse the other side's branch when the partition heals. |
 | **Finality Conflict** | This requires a large coalition to `equivocate`, together with a deep PoW fork. Afterward, each finalizer signs on one branch or on both. |
@@ -172,7 +171,7 @@ Moving commission out of the finalizer's lockbox and into a bond is treated as a
 
 ## Stakers
 
-**Player:** whoever holds a bond's key. **Direct payoff:** a share of the 43.2%, in proportion to bond size, in paying blocks only. This is the same whichever finalizer the bond targets, even one that is off the active roster or absent. **Risk:** principal can be lost only through a slash fork.
+**Player:** whoever holds a bond's key. **Direct payoff:** a share of the 45%, in proportion to bond size, in every block. This is the same whichever finalizer the bond targets, even one that is off the active roster or absent. **Risk:** principal can be lost only through a slash fork.
 
 | Choice | Options |
 |---|---|
@@ -188,9 +187,9 @@ Stakers also choose a slash config, which is covered under [Users](#users).
 |---|---|
 | **Steady** | `pick-careless` and `ignore` cost nothing directly. |
 | **Thin Quorum** | Moving a bond from an absent finalizer to a working one helps everyone and pays the mover nothing extra. This is the last scenario in which `retarget` can prevent a _Stall_. |
-| **Stall** | The roster is frozen, so `retarget` cannot restart finality. It can still limit slash exposure if done early enough. `create` earns nothing and adds no votes until finality resumes. `unbond` is accepted, but `withdraw` works only for bonds whose unbond was already final. |
+| **Stall** | The roster is frozen, so `retarget` cannot restart finality. It can still limit slash exposure if done early enough. `create` earns at once and adds no votes until finality resumes. `unbond` is accepted, but `withdraw` works only for bonds whose unbond was already final. |
 | **Catch-Up** | Waiting staking actions take effect as the blocks containing them become final, possibly many at once. |
-| **Withheld Pointer** | `retarget` does change the roster, but finalizers are not at fault. Nobody earns staking rewards, and `withdraw` is blocked if the rule reads finality from cited certificates. |
+| **Withheld Pointer** | `retarget` does change the roster, but finalizers are not at fault. Staking income is unchanged, and `withdraw` is blocked if the rule reads finality from cited certificates. |
 | **Censorship** | Staking actions are recognizable on chain, so they can be targeted. Stakers may be unable to `retarget` or `unbond`, and so stay exposed to a slash they tried to avoid. |
 | **Unfinalized Rollback** | A staking action can be undone and need resubmitting. A `create`, `unbond`, or `withdraw` may then miss its staking day. |
 | **Finality Conflict** | The same bond exists on both branches and may be handled differently on each. |
@@ -225,18 +224,18 @@ These observations follow from the tables above. They are hypotheses for the mod
 
 1. **Choosing a good finalizer has no direct reward.** A bond earns the same whichever finalizer it targets. Stakers hold finalizers accountable only to protect the shared income stream and to avoid a slash fork.
 2. **Retargeting can prevent a _Stall_ but cannot end one.** The roster is frozen during a _Stall_, so the only ways out are for enough voters to return or for a slash fork to remove the absent ones.
-3. **Not citing finality is cheap for miners.** A miner who does so gives up 4% of the block's issuance and burns 48% that belonged to others, which is twelve times as much.
-4. **A _Stall_ costs roles very unequally.** Stakers and finalizers lose all of their protocol income. Miners lose the 4% bounty out of their 52%, which is about 8% of their issuance income.
-5. **Halting finality to keep out new deposits looks unprofitable.** This is a concern raised in [Finality & Incentives](./finality-and-incentives.md). The coalition would avoid being diluted, but it would also earn nothing while finality is halted.
+3. **Citing finality is unpaid for miners.** A miner's income is the same whether it cites the newest certificate, an old one or none, so the protocol neither rewards nor penalizes either. TODO: Say what keeps finality advancing on the PoW chain, once the book's design says.
+4. **A _Stall_ changes no one's income.** Its cost is delay. The voting roster freezes, withdrawals of bonds whose unbond is not yet final wait, and users who wait for finality wait.
+5. **Halting finality to keep out new deposits does not work.** This is a concern raised in [Finality & Incentives](./finality-and-incentives.md). Rewards follow the chain, and a new bond earns from the block that creates it, so a coalition that halts finality is diluted just the same.
 6. **Wallets and users have no direct payoff, yet several scenarios depend on them.** This bears on the open question in the [Incentives Model](./incentives-model.md) about how indirect an incentive can be and still count as a design mechanism.
 
 ## Fuzziness, Nuance, and Gaps
 
 ### Scenario Boundaries
 
-- **A _Stall_ has no exact start.** Slow finality is a series of short stalls, and the Design Overview calls a flaky stall "a gradient, not a category." A model needs a cutoff, such as a number of consecutive blocks without a payout.
+- **A _Stall_ has no exact start.** Slow finality is a series of short stalls, and the Design Overview calls a flaky stall "a gradient, not a category." A model needs a cutoff, such as a number of consecutive blocks without a new certificate.
 - **A _Thin Quorum_ cannot be measured exactly.** Nodes may hold different subsets of the votes behind a certificate. One missing signature proves nothing, while a long absence is only suggestive. What counts as a "sizable" finalizer also depends on how stake is distributed.
-- **_Withheld Pointer_ is a matter of degree.** A minority miner who does not cite finality burns payouts only in their own blocks. We treat that as _Steady_ with fewer paying blocks.
+- **_Withheld Pointer_ is a matter of degree.** A minority miner who does not cite finality only makes the pointer lag in their own blocks. We treat that as _Steady_ with later citations.
 - **Overlays are described one at a time.** Three combinations seem most worth studying:
   - _Stall_ with _Unfinalized Rollback_, because the most history is exposed.
   - _Stall_ with _Pending Slash Fork_, because this is the expected path to a slash.
@@ -259,9 +258,6 @@ The payoffs above depend on these choices, and some chapters of this book curren
 
 | Rule | What is unclear | Behaviors affected |
 |---|---|---|
-| Issuance split | [Rewards Distribution](../spec/rewards-distribution.md) has a 50/50 split with no miner bounty and no withheld payouts. We follow the Design Overview. | Every direct payoff, and `cite-stale` in particular |
-| Sharing of finalizer commission | The Design Overview says "uniformly", which could mean equal shares. Rewards Distribution says in proportion to stake. | `split`: equal shares would reward it, and proportional shares would not |
-| Base for finalizer commission | It could be measured against active-roster stake or total stake. | Targeting finalizers that are off the active roster |
 | Stake weights used for rewards | They could come from the finalized roster or the current PoW roster ([#189](https://github.com/ShieldedLabs/crosslink_book/issues/189)). | Timing of `create` and `unbond` |
 | Withdrawal rule | [Bond Actions and States](../spec/bond-actions-and-states.md) still lists a stricter rule as provisional. The update is tracked in [#228](https://github.com/ShieldedLabs/crosslink_book/issues/228). | `withdraw` in every scenario where finality lags |
 | Source of finality for withdrawals | We assume the rule reads finality from certificates cited on the PoW chain. | `withdraw` in _Withheld Pointer_ |
@@ -278,9 +274,8 @@ The payoffs above depend on these choices, and some chapters of this book curren
 - **Profit from outside the protocol**, such as double-spending an exchange, stealing from a bridge, or shorting `ZEC`. This is usually the reason for an attack.
 - **Stolen or compromised stake.** An attacker using stake they do not own has nothing to lose in a slash.
 - **Stake that helps finalize its own exit.** A coalition can vote to finalize its own `unbond` actions and then misbehave. This concern was raised with Rule B in [#11](https://github.com/ShieldedLabs/crosslink_book/issues/11).
-- **Partial citing.** A miner could cite a new certificate that is not the newest, leaving the newest for the next block. This might allow more paying blocks when certificates arrive unevenly, and it needs checking.
 - **Network-level attacks**, such as withholding block data, citing certificates that do not exist, or knocking finalizers offline.
 - **Abuse of slash forks**, such as false accusations or using the threat of a slash as leverage.
 - **Entry, exit, and concentration over time.** The choices to `mine` or `leave`, `create` or `stay-out`, and `hold` or `sell` are named above but not worked out per scenario, because they respond to expected income over long periods. The inventory also does not cover how finalizers compete for the last places on the active roster.
-- **The later effect of burned rewards.** Burned `ZEC` may be reissued through the NSM, which would return some of it to all roles.
+- **The later effect of burned bonds.** `ZEC` burned by a slash fork may be reissued through the NSM, which would return some of it to all roles.
 - **Privacy costs of staking**, and any special behavior around Crosslink's activation.
