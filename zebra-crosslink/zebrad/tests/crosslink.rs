@@ -7729,6 +7729,86 @@ fn crosslink_hot_key_certificate_reverted_by_a_reorg_is_no_longer_in_force_contr
     hot_key_reorg_scene(function_name!(), false);
 }
 
+/// `certificate` in a transaction that spends `input` (locked to `key`) back to `key`, paying
+/// `mempool_fee`, as the mempool takes it.
+fn hot_key_tx_funded(
+    upgrade: NetworkUpgrade,
+    certificate: zcash_primitives::bft::hot_key::HotKeyCertificate,
+    key: &TestKey,
+    input: (zebra_chain::transparent::OutPoint, zebra_chain::transparent::Output),
+) -> Arc<Transaction> {
+    let certificate = Arc::new(certificate);
+    let publish = move |_, _| zcash_primitives::transaction::StakingAction::PublishHotKey(certificate.clone());
+    let input_value = input.1.value;
+    let change = |fee: zebra_chain::amount::Amount<zebra_chain::amount::NonNegative>| {
+        vec![zebra_chain::transparent::Output::new((input_value - fee).expect("the input covers the fee"), key.lock_script())]
+    };
+    // The bond seed only names a key whose signature the certificate's action ignores.
+    let draft = signed_tx(upgrade, Some(key), &[input.clone()], change(zebra_chain::amount::Amount::zero()), Some((b"unused", &publish)), 0);
+    let fee = mempool_fee(&draft);
+    signed_tx(upgrade, Some(key), &[input], change(fee), Some((b"unused", &publish)), 0)
+}
+
+/// A legacy identity's version-2 certificate is mined. Anyone may wrap that certificate in a
+/// transaction of their own and send it to the mempool, which refuses it, as its block would be:
+/// version 2 is in force. The identity's version-4 certificate is then taken, and mined from the
+/// template. In the control the first certificate is a fresh version 3, which the mempool takes
+/// and the version-4 one replaces. Either way the stale or older certificate cannot keep the
+/// identity's newest out (before, both stayed in until they expired, refusing the newer one).
+fn hot_key_mempool_scene(name: &'static str, control: bool) {
+    set_test_name(name);
+    const SEED: &[u8] = b"hot-key finalizer";
+    let mut tf = TF::new(&HARNESS_PARAMETERS);
+    let network = regtest_network(&HARNESS_PARAMETERS);
+    let chain_id = network.genesis_hash().0;
+    let key = TestKey::new(b"crosslink hot-key mempool payer");
+    let miner = key.address();
+    let mut gen = BlockGen::init_at_genesis_plus_1(network, BlockGen::REGTEST_GENESIS_HASH, &miner);
+    tf.push_instr_load_pow(&gen.tip, 0);
+    let inputs = matured_coinbases(&mut tf, &mut gen, &key, 2);
+
+    let mined = legacy_hot_key_certificate(SEED, chain_id, 2);
+    tf.push_instr_load_pow(&gen.next_block_with_txs(&miner, &[hot_key_tx(gen.next_upgrade(), mined.clone())]), 0);
+
+    let first = hot_key_tx_funded(
+        gen.next_upgrade(),
+        if control { legacy_hot_key_certificate(SEED, chain_id, 3) } else { mined },
+        &key,
+        inputs[0].clone(),
+    );
+    if control {
+        tf.push_instr_submit_tx(&first, 0);
+        tf.push_instr_expect_mempool_contains(&first, 0);
+    } else {
+        tf.push_instr_submit_tx(&first, SHOULD_FAIL);
+        tf.push_instr_expect_rejection_reason("has version 2, not above version 2 in force", 0);
+        tf.push_instr_expect_mempool_absent(&first, 0);
+    }
+
+    let newest = hot_key_tx_funded(gen.next_upgrade(), legacy_hot_key_certificate(SEED, chain_id, 4), &key, inputs[1].clone());
+    tf.push_instr_submit_tx(&newest, 0);
+    tf.push_instr_expect_mempool_contains(&newest, 0);
+    tf.push_instr_expect_mempool_absent(&first, 0);
+
+    tf.push_instr_mine_from_template(0);
+    tf.push_instr_expect_mempool_absent(&newest, 0);
+    // Version 4 is in force now, so the first certificate is stale in both.
+    tf.push_instr_submit_tx(&first, SHOULD_FAIL);
+    tf.push_instr_expect_node_alive(0);
+
+    test_bytes(tf.write_to_bytes());
+}
+
+#[test]
+fn crosslink_hot_key_certificate_stale_in_the_mempool_does_not_block_a_newer_one() {
+    hot_key_mempool_scene(function_name!(), false);
+}
+
+#[test]
+fn crosslink_hot_key_certificate_stale_in_the_mempool_does_not_block_a_newer_one_control() {
+    hot_key_mempool_scene(function_name!(), true);
+}
+
 /// `BFT_ROUNDS_PARAMETERS` without legacy identities: an identity is the hash of a cold key and
 /// signs only with a hot key it has published (PoC shortcut S4 off).
 const STRICT_IDENTITY_PARAMETERS: zcash_primitives::bft::ZcashCrosslinkParameters = zcash_primitives::bft::ZcashCrosslinkParameters {

@@ -1987,6 +1987,8 @@ impl Chain {
     ) -> Result<(), ValidateContextError> {
         let ChainInner { chain_value_pools, delegation_bonds, bond_retargets, bond_txids, finalizer_rewards, hot_keys, hot_key_reverts, .. } = &mut self.inner;
         if let Some(certificate) = staking_action.hot_key_certificate() {
+            // Unconditional: contextual validation has applied the version rule
+            // (`check::check_hot_key_version`) to every block a chain is extended with.
             let identity = PubKeyID(certificate.identity);
             let previous = hot_keys.insert(identity, certificate.published());
             hot_key_reverts

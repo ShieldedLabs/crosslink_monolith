@@ -1003,7 +1003,8 @@ impl Service<Request> for StateService {
             | Request::BondInfo(_)
             | Request::BondInfoForBlock { .. }
             | Request::FinalizerRewardBalance(_)
-            | Request::FinalizerRewardBalances => {
+            | Request::FinalizerRewardBalances
+            | Request::HotKeyVersionInForce(_) => {
                 // Redirect the request to the concurrent ReadStateService
                 let read_service = self.read_service.clone();
 
@@ -1670,6 +1671,11 @@ impl Service<ReadRequest> for ReadStateService {
                 banks.sort();
 
                 Ok(ReadResponse::FinalizerRewardBalances(banks))
+            }
+
+            ReadRequest::HotKeyVersionInForce(identity) => {
+                let chain = state.latest_best_chain();
+                Ok(ReadResponse::HotKeyVersionInForce(check::hot_key_version_in_force(&identity, chain.as_deref(), &state.db)))
             }
 
             // Snapshot first: the helper then reads the database, and a block committed between

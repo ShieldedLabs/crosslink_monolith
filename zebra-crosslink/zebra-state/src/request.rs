@@ -1091,6 +1091,12 @@ pub enum Request {
     ///
     /// Returns [`Response::FinalizerRewardBalances`].
     FinalizerRewardBalances,
+
+    /// The hot-key version in force for an identity at the best chain tip, which a certificate
+    /// for it must be above (`check::check_hot_key_version`).
+    ///
+    /// Returns [`Response::HotKeyVersionInForce`].
+    HotKeyVersionInForce(PubKeyID),
 }
 
 impl Request {
@@ -1123,6 +1129,7 @@ impl Request {
             Request::BondInfoForBlock { .. } => "bond_info_for_block",
             Request::FinalizerRewardBalance(_) => "finalizer_reward_balance",
             Request::FinalizerRewardBalances => "finalizer_reward_balances",
+            Request::HotKeyVersionInForce(_) => "hot_key_version_in_force",
         }
     }
 
@@ -1656,6 +1663,12 @@ pub enum ReadRequest {
     /// Returns [`ReadResponse::FinalizerRewardBalances`].
     FinalizerRewardBalances,
 
+    /// The hot-key version in force for an identity at the best chain tip, which a certificate
+    /// for it must be above (`check::check_hot_key_version`).
+    ///
+    /// Returns [`ReadResponse::HotKeyVersionInForce`].
+    HotKeyVersionInForce(PubKeyID),
+
     /// The verified finalizer address the chain has revealed for each public key, in the order
     /// given: `None` for a key no committed staking action (finalized, or in a retained
     /// non-finalized block) has carried an address for. A raw public key is never converted into
@@ -1774,6 +1787,7 @@ impl ReadRequest {
             ReadRequest::BondInfoForBlock { .. } => "bond_info_for_block",
             ReadRequest::FinalizerRewardBalance(_) => "finalizer_reward_balance",
             ReadRequest::FinalizerRewardBalances => "finalizer_reward_balances",
+            ReadRequest::HotKeyVersionInForce(_) => "hot_key_version_in_force",
             ReadRequest::FinalizerAddresses(_) => "finalizer_addresses",
             ReadRequest::InvalidStakingActions { .. } => "invalid_staking_actions",
             ReadRequest::SidechainForks => "sidechain_forks",
@@ -1846,6 +1860,7 @@ impl TryFrom<Request> for ReadRequest {
             Request::BondInfoForBlock { bond_key, height } => Ok(ReadRequest::BondInfoForBlock { bond_key, height }),
             Request::FinalizerRewardBalance(finalizer) => Ok(ReadRequest::FinalizerRewardBalance(finalizer)),
             Request::FinalizerRewardBalances => Ok(ReadRequest::FinalizerRewardBalances),
+            Request::HotKeyVersionInForce(identity) => Ok(ReadRequest::HotKeyVersionInForce(identity)),
         }
     }
 }

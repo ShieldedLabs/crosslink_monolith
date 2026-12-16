@@ -32,6 +32,7 @@ pub(crate) mod difficulty;
 pub(crate) mod nullifier;
 pub(crate) mod utxo;
 
+pub use delegation::{check_hot_key_version, hot_key_version_in_force};
 pub use utxo::transparent_coinbase_spend;
 
 #[cfg(test)]

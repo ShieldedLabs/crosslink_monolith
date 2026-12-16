@@ -179,6 +179,19 @@ impl HotKeyCertificate {
     }
 }
 
+/// The version rule (D5), decided here alone: a certificate of `key_version` replaces `in_force`,
+/// the version in force for its identity (`None` when it has none), only if it is above it.
+/// Versions may skip.
+///
+/// Blocks and templates refuse a certificate this rejects (zebra-state's
+/// `check::check_hot_key_version`), and so does the mempool, against the version in force at the
+/// tip and against a certificate for the identity it already holds. The finalized state writes a
+/// certificate only where this accepts it, as it does not validate a checkpointed block; the
+/// non-finalized chain takes every certificate of a block it was handed, which validation passed.
+pub fn supersedes(key_version: u64, in_force: Option<u64>) -> bool {
+    in_force.is_none_or(|in_force| key_version > in_force)
+}
+
 /// Whether a roster may name `key`: an Ed25519 key must decode and must not be small order, or
 /// no vote could verify under it, or anyone could make one that does.
 pub fn hot_key_is_usable(key: &PublicKey) -> bool {

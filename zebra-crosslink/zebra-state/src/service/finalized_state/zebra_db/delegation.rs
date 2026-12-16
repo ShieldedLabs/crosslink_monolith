@@ -402,12 +402,12 @@ impl DiskWriteBatch {
                     }
                     StakingActionKind::PublishHotKey => {
                         // Contextual validation refuses a version not above the one in force;
-                        // a checkpointed block is not checked, so a lower one is skipped here
-                        // rather than written over a higher one.
+                        // a checkpointed block is not checked, so one the rule rejects is skipped
+                        // here rather than written over a higher one.
                         let certificate = staking_action.hot_key_certificate().expect("the kind is PublishHotKey");
                         let identity = PubKeyID(certificate.identity);
                         let current = overlay.hot_keys.get(&identity).cloned().or_else(|| db.finalizer_hot_key(&identity));
-                        if current.is_none_or(|current| current.key_version < certificate.key_version) {
+                        if zcash_primitives::bft::hot_key::supersedes(certificate.key_version, current.map(|current| current.key_version)) {
                             let published = certificate.published();
                             let cf = db.db.cf_handle(FINALIZER_HOT_KEY_BY_ID).unwrap();
                             self.zs_insert(&cf, identity, published.clone());

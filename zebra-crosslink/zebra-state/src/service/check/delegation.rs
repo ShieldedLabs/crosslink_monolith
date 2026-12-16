@@ -109,6 +109,29 @@ pub(crate) fn bond_txid(bond: &DelegationBond, chain: Option<&Chain>, finalized_
     })
 }
 
+/// The hot-key version in force for `identity` on `chain`, or on the finalized state when `chain`
+/// is `None`: its last certificate's. Under legacy identities an identity with no certificate has
+/// version 0 in force, its own Ed25519 key (S4); otherwise `None`.
+pub fn hot_key_version_in_force(identity: &PubKeyID, chain: Option<&Chain>, finalized_state: &ZebraDb) -> Option<u64> {
+    chain
+        .and_then(|chain| chain.hot_keys.get(identity).map(|hot_key| hot_key.key_version))
+        .or_else(|| finalized_state.finalizer_hot_key(identity).map(|hot_key| hot_key.key_version))
+        .or_else(|| finalized_state.network().crosslink_parameters().legacy_identities.then_some(0))
+}
+
+/// Refuses a certificate of `key_version` for `identity` unless it supersedes `in_force`, the
+/// version in force ([`zcash_primitives::bft::hot_key::supersedes`], D5). Blocks and templates
+/// apply this through [`validate_delegation_bonds`] and [`invalid_staking_actions`], and the
+/// mempool at the tip.
+pub fn check_hot_key_version(identity: PubKeyID, key_version: u64, in_force: Option<u64>) -> Result<(), ValidateContextError> {
+    match in_force {
+        Some(in_force) if !zcash_primitives::bft::hot_key::supersedes(key_version, Some(in_force)) => {
+            Err(ValidateContextError::StaleHotKeyCertificate { identity, key_version, in_force })
+        }
+        _ => Ok(()),
+    }
+}
+
 impl InBlockBonds {
     /// The bond txid an action on `bond_key` must spend, after this block's earlier actions,
     /// or `None` if there is no such bond.
@@ -124,10 +147,9 @@ impl InBlockBonds {
             .map(|bond| bond_txid(&bond, Some(non_finalized_chain), finalized_state))
     }
 
-    /// A hot-key certificate's version must be above the one in force for its identity (D5);
-    /// gaps are allowed. Under legacy identities an identity with no certificate has version 0
-    /// in force, its own Ed25519 key (S4). The certificate's own rules (chain, cold key, cold
-    /// signature) need no state and are checked with the transaction.
+    /// A hot-key certificate's version must be above the one in force for its identity, after
+    /// this block's earlier certificates ([`check_hot_key_version`]). The certificate's own rules
+    /// (chain, cold key, cold signature) need no state and are checked with the transaction.
     fn apply_hot_key_certificate(
         &mut self,
         certificate: &zcash_primitives::bft::hot_key::HotKeyCertificate,
@@ -135,16 +157,11 @@ impl InBlockBonds {
         finalized_state: &ZebraDb,
     ) -> Result<(), ValidateContextError> {
         let identity = PubKeyID(certificate.identity);
-        let in_force = self
-            .hot_key_versions
-            .get(&identity)
-            .copied()
-            .or_else(|| non_finalized_chain.hot_keys.get(&identity).map(|hot_key| hot_key.key_version))
-            .or_else(|| finalized_state.finalizer_hot_key(&identity).map(|hot_key| hot_key.key_version))
-            .or_else(|| non_finalized_chain.network().crosslink_parameters().legacy_identities.then_some(0));
-        if let Some(in_force) = in_force.filter(|&in_force| certificate.key_version <= in_force) {
-            return Err(ValidateContextError::StaleHotKeyCertificate { identity, key_version: certificate.key_version, in_force });
-        }
+        let in_force = match self.hot_key_versions.get(&identity) {
+            Some(&in_block) => Some(in_block),
+            None => hot_key_version_in_force(&identity, Some(non_finalized_chain), finalized_state),
+        };
+        check_hot_key_version(identity, certificate.key_version, in_force)?;
         self.hot_key_versions.insert(identity, certificate.key_version);
         Ok(())
     }

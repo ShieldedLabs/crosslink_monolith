@@ -672,10 +672,21 @@ where
         let Some(staking_action) = tx.staking_action() else {
             return Ok(());
         };
-        // A certificate names no bond. Whether its version is above the one in force is checked
-        // for the block it lands in, and by templates, not here (PoC): a stale one waits in the
-        // mempool until it expires.
-        if matches!(staking_action.kind(), StakingActionKind::Null | StakingActionKind::PublishHotKey) {
+        // A certificate names no bond; its version must be above the one in force at the tip, by
+        // the rule its block will be held to. Otherwise anyone could replay an identity's mined
+        // certificate into the mempool, where it would hold the identity's slot.
+        if let Some(certificate) = staking_action.hot_key_certificate() {
+            let identity = zcash_primitives::bft::PubKeyID(certificate.identity);
+            let zs::Response::HotKeyVersionInForce(in_force) = state
+                .oneshot(zs::Request::HotKeyVersionInForce(identity))
+                .await
+                .map_err(TransactionError::from)?
+            else {
+                unreachable!("HotKeyVersionInForce request always responds with HotKeyVersionInForce")
+            };
+            return zs::check::check_hot_key_version(identity, certificate.key_version, in_force).map_err(TransactionError::from);
+        }
+        if staking_action.kind() == StakingActionKind::Null {
             return Ok(());
         }
         let bond_key = staking_action.bond_key();
