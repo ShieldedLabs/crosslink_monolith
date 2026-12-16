@@ -63,8 +63,6 @@ Beside Zcash's existing rules, a PoW block `H` is valid only if:
 
 Checking Last Final Snapshot takes a PoW → PoS → PoW lookup: resolve the pointer to its TFC, take the TFC's snapshot, and place it on the chain. A block whose snapshot is not yet known is deferred, not rejected.
 
-There is no Finality Depth rule and no Stalled Mode (section 10).
-
 <details>
 <summary><strong>Implementation detail</strong>: block templates</summary>
 

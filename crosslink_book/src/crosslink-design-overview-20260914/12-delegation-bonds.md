@@ -124,7 +124,7 @@ A design whose payout the owner proves before T is mined also meets the amount p
 
 **Locked transparent payout.** The exit pays a transparent output that cannot be spent before R, as a transparent coinbase output cannot be spent for 100 blocks. This gives up P5. Moving the payout into a shielded pool then takes a second transaction, so it gives up P2 as well: it is a two-step exit by another name.
 
-**Finalized anchors.** Every shielded spend must use an anchor the chain has finalized, so no note, the payout included, can be spent until its block is final. This gives up P6: during a stall, every user's newly received shielded funds freeze, a stalled mode for spending, which Crosslink deliberately does without. It also gives the payout finality but not the rest of the wait, which would still need a rule of its own.
+**Finalized anchors.** Every shielded spend must use an anchor the chain has finalized, so no note, the payout included, can be spent until its block is final. This gives up P6: during a stall, every user's newly received shielded funds freeze, where Crosslink keeps spending live through every stall. It also gives the payout finality but not the rest of the wait, which would still need a rule of its own.
 
 Only two designs give up a single property: two transactions give up P2, and deferred note commitments with a cap on releases per block give up P1. Crosslink uses two transactions. Giving up P1 means every tool that derives a pool's tree from block transactions needs a special case for releases. Giving up P2 costs the owner one more transaction, which a wallet can send by itself once it becomes valid, and that is the smaller cost.
 

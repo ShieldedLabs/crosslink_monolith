@@ -190,7 +190,7 @@ Sticky fork choice and Linearity constrain different points. Sticky fork choice 
 
 BFT does not choose the chain. It only ratchets a floor under the work rule, and only to points my own work-selected chain already has `σ` deep. An advance of `fin` never causes a switch. The rule departs from raw work only when a heavier chain excludes `fin`. By construction that would displace a prefix `σ`-confirmed on my own earlier best chain. While BFT is stalled or withholding, `fin` is frozen and selection above it is plain most-work, so PoW stays the Schelling point.
 
-Restricting the best chain to chains that contain `fin` preserves the finalized prefix for each node that enforces it. It does not by itself prove global agreement, network progress, or Prefix Consistency for unfinalized blocks, and a node with no eligible chain that progresses gives up local liveness. With no Stalled Mode, raw fork choice would let a dominant branch that cannot be finalized carry ordinary spends without limit, all of them past `fin`; sticky fork choice keeps a node off such a branch, at the cost of that node's liveness whenever the dominant chain excludes its `fin`.
+Restricting the best chain to chains that contain `fin` preserves the finalized prefix for each node that enforces it. It does not by itself prove global agreement, network progress, or Prefix Consistency for unfinalized blocks, and a node with no eligible chain that progresses gives up local liveness. Raw fork choice would let a dominant branch that cannot be finalized carry ordinary spends without limit, all of them past `fin`; sticky fork choice keeps a node off such a branch, at the cost of that node's liveness whenever the dominant chain excludes its `fin`.
 
 </details>
 
