@@ -16,34 +16,57 @@ does not yet do as specified.
 ## Form
 
 Each file is named as its draft would be in zcash/zips, `draft-shieldedlabs-crosslink-<part>.md`,
-and follows [ZIP 0](https://zips.z.cash/zip-0000) and that repository's
-[Markdown template](https://github.com/zcash/zips/blob/main/zips/zip-template.md), so that a
-copy for zcash/zips needs only the two edits noted below.
+and follows [ZIP 0](https://zips.z.cash/zip-0000), that repository's
+[Markdown template](https://github.com/zcash/zips/blob/main/zips/zip-template.md) and
+[Markdown guide](https://github.com/zcash/zips/blob/main/zips/zip-guide-markdown.md). Published
+ZIPs such as ZIP 235 and ZIP 237 are the models for tone and form.
 
 - The file opens with the notice that it is an unofficial, automatically maintained draft.
-  Keep it word for word, and give a new ZIP the same one. A copy for zcash/zips drops it.
+  Keep it word for word, and give a new ZIP the same one.
 - The preamble follows, indented four spaces: `ZIP: Unassigned`, `Title`, `Owners`,
   `Status: Draft`, `Category`, `Created`, `License: MIT`, then `Discussions-To` and
-  `Pull-Request` once they exist.
+  `Pull-Request` once they exist. ZIP 0 wants each Owner as `Name <email>`, one per line.
 - The top-level sections are `#` headings in this order: Terminology, Abstract, Motivation,
   Privacy Implications, Requirements, Non-requirements, Specification, Rationale, Deployment,
   Reference implementation, Open issues, References, written as here. Parts of a section use
-  `##` and below.
-- Citations are footnotes, `[^zip-0200]`, defined under References. Cite a ZIP or the Zcash
-  Protocol Specification by its absolute URL, `https://zips.z.cash/zip-0200` or
-  `https://zips.z.cash/protocol/protocol.pdf#networks`; a copy for zcash/zips drops the
-  `https://zips.z.cash/` prefix. Link another Crosslink ZIP by its file name, which works in
-  both places.
+  `##` and below, and no two headings in a file are the same.
+- Terminology opens with the BCP 14 sentence, listing only the keywords the ZIP uses, then
+  upstream's standard sentences for "network upgrade" (ZIP 200), § and Mainnet and Testnet
+  where the ZIP uses them.
+- The Abstract is about 200 words of prose, saying what the ZIP specifies and why, and its
+  main privacy consequence.
+- A consensus ZIP ends its Specification with `## Applicability`, saying how it applies on
+  Mainnet and on the Crosslink test network. A change to existing Zcash text goes under
+  `## Changes to ZIP N` or `## Changes to the Zcash Protocol Specification`.
+- Each rationale part is `## Rationale for <topic>` under Rationale. An argument for a rule
+  goes there, not beside the rule in Specification.
+- Deployment names the network upgrade that deploys the ZIP and the ZIPs it needs.
+- Citations are footnotes, `[^zip-0200]`, defined under References, one key per source.
+  Cite a ZIP by its absolute URL, `https://zips.z.cash/zip-0200`, and the Zcash Protocol
+  Specification with its version and section, `Zcash Protocol Specification, Version
+  2026.9.1 [NU7]. Section 3.12: Mainnet and Testnet`. § refers only to sections of that
+  specification.
+- Another Crosslink ZIP is cited by footnote too, `[^crosslink-staking]` for the whole draft
+  and `[^crosslink-staking-voting-roster]` for a section, whose entry links the file name and
+  anchor: `[Draft ZIP: Crosslink: Staking, section "Voting roster"](draft-shieldedlabs-crosslink-staking.md#voting-roster)`.
 - A ZIP links to nothing else in this book. Other pages link into the ZIPs instead: a page
   that explains a rule links to the ZIP section that specifies it.
-- Link a term's first use in a section to the section that defines it.
 - Math is KaTeX between `$` signs, without this book's `macros.txt`, which zcash/zips lacks.
+  A value is typed at its first definition, `$\sigma ⦂ \mathbb{N}$`, and a `$` span never
+  breaks across lines.
+- Lines wrap at about 100 characters, except tables, links and math.
+- A rule ID, such as `F1`, is unique across all the Crosslink ZIPs.
+
+A copy for zcash/zips drops the notice and the `https://zips.z.cash/` prefixes, gives ZIP links
+their file extension (`zip-0200.rst`, `zip-0235.md`), and removes the hyphens from in-file and
+cross-draft anchors, since upstream's MultiMarkdown renderer makes heading ids without them.
 
 ## Language
 
-- Only Specification and Deployment are normative. There "MUST", "MUST NOT", "SHOULD",
-  "SHOULD NOT" and "MAY" in capitals carry their [BCP 14](https://www.rfc-editor.org/info/bcp14)
-  meanings; no other section uses them in capitals.
+- Only Specification is normative. There "MUST", "MUST NOT", "SHOULD", "SHOULD NOT" and "MAY"
+  in capitals carry their [BCP 14](https://www.rfc-editor.org/info/bcp14) meanings; no other
+  section uses them in capitals, and Privacy Implications and Requirements hold no rule.
+- Say "this ZIP". Write "proof-of-work" in prose, and group digits with commas, `1,048,576`.
 - Motivation says why the change is wanted; Requirements say what the Specification must
   achieve; Rationale says why this design was chosen over the alternatives. None of them
   specifies anything.

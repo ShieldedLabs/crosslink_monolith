@@ -14,78 +14,171 @@
 
 # Terminology
 
-The key words "MUST", "MUST NOT", "SHOULD", "SHOULD NOT" and "MAY" in this document are to be
+The key words "MUST", "MUST NOT", "SHOULD", "SHOULD NOT", and "MAY" in this document are to be
 interpreted as described in BCP 14 [^BCP14] when, and only when, they appear in all capitals.
 
-This document introduces these terms.
+The term "network upgrade" in this document is to be interpreted as described in ZIP 200.
+[^zip-0200]
 
-- **Trailing finality certificate (TFC).** A block of the BFT chain. Decided by the finalizers, it finalizes one snapshot.
-- **BFT chain.** The chain of TFCs, each naming its parent.
-- **BFT height.** A TFC's position in the BFT chain, counted from 0.
-- **Snapshot.** The proof-of-work block a TFC finalizes: the parent of the first header the TFC carries. Written $\mathsf{snapshot}(B)$ for a TFC $B$. The snapshot of the genesis TFC is given under BFT genesis.
-- **Confirmation depth** $\sigma$. The number of proof-of-work headers a TFC carries above its snapshot.
-- **Fat pointer.** The field of a proof-of-work block header that names a TFC and carries the finalizer signatures that decided it. Written $\mathsf{LF}(H)$ for the TFC that the fat pointer of a block $H$ names.
-- **Cold key, hot key, key rotation, key number.** A finalizer's identity key, its voting key, the signed message that replaces the hot key, and that message's sequence number. See Finalizer keys and signatures.
-- **Decided TFC.** A TFC with a valid fat pointer whose parent is decided; the genesis TFC is decided by construction.
-- **Not yet determinable.** The third outcome of judging a TFC or a proof-of-work block, beside valid and invalid: this node lacks data that the rule needs, and takes no position until it arrives.
-- **Slash fork activation height.** The field of a TFC that bars a proof-of-work block below that height from naming it.
-- **Local finality** $\mathsf{fin}$. The block a node treats as final; it moves only forward, along the node's best chain.
-- **BFT-final snapshot.** The snapshot of the newest TFC a node knows to be decided.
-- **Activation stages** $h_0$, $h_1$, $h_2$. Three heights that bring the BFT chain into being.
+The character § is used when referring to sections of the Zcash Protocol Specification. [^protocol]
 
-Notation, as in Crosslink 2 [^tfl-book]. $A \preceq B$ means that block $A$ is an ancestor of block $B$ or equal to it, and $A \prec B$ that it is a strict ancestor. $A \parallel B$ means $A \preceq B$ or $B \preceq A$. $\mathrm{lca}(A, B)$ is the newest block that is an ancestor-or-equal of both. $H\lceil^k$ is $H$ with its last $k$ blocks pruned: the ancestor of a block $H$ that is $k$ blocks below it, or the genesis block if $H$ is fewer than $k$ blocks above it. It is also written $\mathsf{prune}_k(H)$. Comparisons of blocks are on the proof-of-work chain unless a TFC is named, and then on the BFT chain.
+The terms "Mainnet" and "Testnet" are to be interpreted as described in § 3.12 ‘Mainnet and
+Testnet’. [^protocol-networks]
 
-The following terms are defined in other documents.
+The terms "block", "block header", "chain" and "work", and the other proof-of-work terms, are to be
+interpreted as defined in the Zcash protocol specification. [^protocol-blockchain]
 
-- Finalizer, voting roster, rewards roster, bond, staking period, staking day: [Crosslink: Staking](draft-shieldedlabs-crosslink-staking.md).
-- Slash fork, vote namespace: [Crosslink: Slash Forks](draft-shieldedlabs-crosslink-slash-forks.md).
-- Bounded Tendermint, proposer, round, vote, decision: [Crosslink: Bounded Tendermint](draft-shieldedlabs-crosslink-bounded-tendermint.md).
+The terms "finalizer", "voting roster", "rewards roster", "bond", "staking period" and "staking day"
+are to be interpreted as defined in Crosslink: Staking [^crosslink-staking].
 
-Block, header, chain, work and the other proof-of-work terms are as in the Zcash Protocol Specification [^protocol].
+The terms "slash fork" and "vote namespace" are to be interpreted as defined in Crosslink: Slash
+Forks [^crosslink-slash-forks].
+
+The terms "round", "proposer", "quorum" and "equivocation" are to be interpreted as defined in
+Crosslink: Bounded Tendermint [^crosslink-bounded-tendermint], which specifies the protocol by which
+the finalizers decide.
+
+This ZIP introduces these terms.
+
+Crosslink test network
+: The test network that runs Crosslink. It is a separate network from Zcash's Testnet.
+
+Trailing finality certificate (TFC)
+: A block of the BFT chain. Decided by the finalizers, it finalizes one snapshot.
+
+BFT chain
+: The chain of TFCs, each naming its parent.
+
+BFT height
+: A TFC's position in the BFT chain, counted from 0.
+
+Snapshot
+: The proof-of-work block a TFC finalizes: the parent of the first header the TFC carries. Written
+  $\mathsf{snapshot}(B)$ for a TFC $B$. The snapshot of the genesis TFC is given under [BFT
+  genesis](#bft-genesis).
+
+Confirmation depth $\sigma ⦂ \mathbb{N}$
+: The number of proof-of-work headers a TFC carries above its snapshot.
+
+Fat pointer
+: The field of a proof-of-work block header that names a TFC and carries the finalizer signatures
+  that decided it. Written $\mathsf{LF}(H)$ for the TFC that the fat pointer of a block $H$ names.
+
+Cold key, hot key, key rotation, key number
+: A finalizer's identity key, its voting key, the signed message that replaces the hot key, and that
+  message's sequence number. See [Finalizer keys and signatures](#finalizer-keys-and-signatures).
+
+Decided TFC
+: A TFC with a valid fat pointer whose parent is decided; the genesis TFC is decided by
+  construction.
+
+Not yet determinable
+: The third outcome of judging a TFC or a proof-of-work block, beside valid and invalid: this node
+  lacks data that the rule needs, and takes no position until it arrives.
+
+Slash fork activation height
+: The field of a TFC that bars a proof-of-work block below that height from naming it.
+
+Local finality $\mathsf{fin}$
+: The block a node treats as final; it moves only forward, along the node's best chain.
+
+BFT-final snapshot
+: The snapshot of the newest TFC a node knows to be decided.
+
+Activation stages $h_0 ⦂ \mathbb{N}$, $h_1 ⦂ \mathbb{N}$, $h_2 ⦂ \mathbb{N}$
+: Three heights that bring the BFT chain into being. See [Activation stages](#activation-stages).
+
+The following notation is used. $A \preceq B$ means that block $A$ is an ancestor of block $B$ or
+equal to it, and $A \prec B$ that it is a strict ancestor. $A \parallel B$ means $A \preceq B$ or
+$B \preceq A$. $\mathrm{lca}(A, B)$ is the newest block that is an ancestor-or-equal of both.
+$H\lceil^k$ is $H$ with its last $k$ blocks pruned: the ancestor of a block $H$ that is $k$ blocks
+below it, or the genesis block if $H$ is fewer than $k$ blocks above it. It is also written
+$\mathsf{prune}_k(H)$. Comparisons of blocks are on the proof-of-work chain unless a TFC is named,
+and then on the BFT chain.
 
 
 # Abstract
 
-Crosslink adds a second chain to Zcash, the BFT chain, decided by finalizers running bounded Tendermint.
-Each of its blocks, a trailing finality certificate (TFC), finalizes one block of the proof-of-work chain, its snapshot.
-Proof-of-work blocks point at TFCs through a fat pointer, and TFCs carry proof-of-work headers, so each chain refers to the other.
-This document specifies the TFC, the fat pointer and the block rules that bind the two chains, the fork choice and local finality a node derives from them, what a wallet is told about finality, and how the system starts.
+Crosslink adds a second chain to Zcash, the BFT chain, whose blocks are decided by finalizers
+running bounded Tendermint. Each block of the BFT chain, a trailing finality certificate (TFC),
+finalizes one block of the proof-of-work chain, its snapshot, once that block lies under a fixed
+number of proof-of-work blocks. Proof-of-work blocks point at TFCs through a fat pointer in their
+header, and TFCs carry proof-of-work headers, so each chain refers to the other. From the two chains
+a node derives a fork choice and a local finality: the block it treats as final, which it never
+rolls back. A stall of the BFT chain does not stop proof-of-work blocks, rewards or transactions.
+
+This ZIP specifies the TFC and when it is valid, the keys finalizers vote with, the fat pointer and
+the change it makes to the block header, when a proof-of-work block is valid, how a node chooses its
+best chain and derives local finality, what wallets and light clients are told about finality, and
+how the BFT chain begins. It lets an exchange, a merchant or a bridge treat a transaction as
+irreversible on the word of a supermajority of stake, and not on a confirmation depth chosen by
+guesswork.
+
+Finality adds no data about shielded transactions to the chain. It publishes which finalizers signed
+each TFC and when each rotated its voting key, and a wallet that asks a node about the finality of a
+transaction tells that node it is interested in it.
 
 
 # Motivation
 
-Proof of work gives Zcash probabilistic finality only: the deeper a block, the less likely a reorganization removes it, and no depth makes removal impossible. A transaction that an exchange, a merchant or a bridge must treat as irreversible is accepted today at a depth chosen by guesswork, and the cost of a deep reorganization to an attacker with enough hash rate is bounded by that hash rate and not by anything the protocol commits.
+Proof of work gives Zcash probabilistic finality only: the deeper a block, the less likely a
+reorganization removes it, and no depth makes removal impossible. A transaction that an exchange, a
+merchant or a bridge must treat as irreversible is accepted today at a depth chosen by guesswork,
+and the cost of a deep reorganization to an attacker with enough hash rate is bounded by that hash
+rate and not by anything the protocol commits.
 
-A finality layer lets a node and its users treat a block as final once finalizers holding a supermajority of stake have signed for it. A node that has treated a block as final does not follow a chain that excludes it, whatever that chain's work. Proof of work keeps ordering transactions and issuing the coin; the finalizers add a second, independent set of signers whose agreement a reorganization would have to contradict.
+A finality layer lets a node and its users treat a block as final once finalizers holding a
+supermajority of stake have signed for it. A node that has treated a block as final does not follow
+a chain that excludes it, whatever that chain's work. Proof of work keeps ordering transactions and
+issuing the coin; the finalizers add a second, independent set of signers whose agreement a
+reorganization would have to contradict.
 
-The two chains refer to each other so that neither can finalize something the other does not hold. A TFC finalizes a block only after that block has $\sigma$ proof-of-work confirmations, so the finalizers never finalize a block that proof of work itself has not already buried. A proof-of-work block cites the newest TFC it knows, so the work that follows a decision commits to it. The design follows Crosslink 2 [^tfl-book] with departures given under Rationale.
+The two chains refer to each other so that neither can finalize something the other does not hold. A
+TFC finalizes a block only after that block has $\sigma$ proof-of-work confirmations, so the
+finalizers never finalize a block that proof of work itself has not already buried. A proof-of-work
+block cites the newest TFC it knows, so the work that follows a decision commits to it.
 
-Finality that depends on a minority of the system staying live would be a weaker thing than the coin it protects. This document therefore does not let a stall of the BFT chain stop proof-of-work blocks, rewards or transactions; a stall leaves local finality where it is.
+Finality that depends on a minority of the system staying live would be a weaker thing than the coin
+it protects. This ZIP therefore does not let a stall of the BFT chain stop proof-of-work blocks,
+rewards or transactions; a stall leaves local finality where it is.
 
 
 # Privacy Implications
 
-Finalizer keys, signatures and fat pointers are public. They reveal which finalizers signed which TFC, and when each finalizer rotated its voting key, and nothing about shielded transactions.
+Finalizer keys, signatures and fat pointers are public. They reveal which finalizers signed which
+TFC, and when each finalizer rotated its voting key, and nothing about shielded transactions.
 
-Finality status of a block or transaction is a fact about the chain and is the same for every node that asks, up to what the node has seen. A wallet that asks a node whether a particular transaction is final tells that node it is interested in that transaction. A wallet that asks for its finality status at a time that correlates with a transaction it made leaks that correlation to the node it asks, in the same way that asking for the transaction itself does.
+Finality status of a block or transaction is a fact about the chain and is the same for every node
+that asks, up to what the node has seen. A wallet that asks a node whether a particular transaction
+is final tells that node it is interested in that transaction. A wallet that asks for its finality
+status at a time that correlates with a transaction it made leaks that correlation to the node it
+asks, in the same way that asking for the transaction itself does.
 
-The block commitments field binds the fat pointer. Every full node and every light client that checks a block header sees the fat pointer and so the set of signers of the TFC it names; this set is already public on the BFT chain.
+The block commitments field binds the fat pointer. Every full node and every light client that
+checks a block header sees the fat pointer and so the set of signers of the TFC it names; this set
+is already public on the BFT chain.
 
-A light client's request for a TFC, or for the roster of a BFT height, names a public object of the chain and no wallet data; it reveals no more than a request for a block header does, namely that a client of this network is asking.
+A light client's request for a TFC, or for the roster of a BFT height, names a public object of the
+chain and no wallet data; it reveals no more than a request for a block header does, namely that a
+client of this network is asking.
 
 
 # Requirements
 
-- A TFC finalizes a proof-of-work block only after that block has $\sigma$ confirmations in the proposer's view.
+- A TFC finalizes a proof-of-work block only after that block has $\sigma$ confirmations in the
+  proposer's view.
 - Final snapshots move forward along one proof-of-work chain.
 - Every node derives the same roster for a BFT height from proof-of-work state alone.
 - A node never rolls back its local finality.
 - Block production, and the issuance of the coin, continue while finality stalls.
 - Finalizer signatures resist quantum computers.
-- A node that holds only proof-of-work headers can check that a fat pointer is valid, given the roster of its BFT height.
-- Two honest nodes' local finalities are prefix-compatible: one is an ancestor of the other, or they are equal.
+- A node that holds only proof-of-work headers can check that a fat pointer is valid, given the
+  roster of its BFT height.
+- Two honest nodes' local finalities are prefix-compatible: one is an ancestor of the other, or they
+  are equal.
 - A change to the finalizers' voting keys takes effect without a network upgrade.
-- Whether a TFC or a proof-of-work block is valid is a function of chain data alone: two nodes holding the same data agree. A node that lacks data judges neither way and waits.
+- Whether a TFC or a proof-of-work block is valid is a function of chain data alone: two nodes
+  holding the same data agree. A node that lacks data judges neither way and waits.
 - A block has one identity, the proof-of-work hash, whatever fat pointer accompanies it.
 
 
@@ -93,12 +186,18 @@ A light client's request for a TFC, or for the roster of a BFT height, names a p
 
 - The proof-of-work chain is not bounded in how far it runs ahead of finality.
 - Consensus does not read local finality; it differs between honest nodes.
-- A node does not follow the heaviest chain unconditionally. A node whose local finality excludes a heavier chain stays on its own.
-- A TFC is not produced at a fixed rate. A BFT height can wait indefinitely for a proposal that a majority of honest finalizers will vote for.
-- Local finality is not a guarantee of liveness: a node that has finalized a block on a branch that the rest of the network abandons does not rejoin it by itself.
-- The roster is not a property of finality. Which finalizers are on it, how stake is delegated and how rewards are paid are specified in [Crosslink: Staking](draft-shieldedlabs-crosslink-staking.md).
-- The distance between the best tip and local finality is not bounded, and no rule restricts blocks by it.
-- The depth to which a node can reorganize its best chain is a behaviour of Zcash nodes that this document does not change.
+- A node does not follow the heaviest chain unconditionally. A node whose local finality excludes a
+  heavier chain stays on its own.
+- A TFC is not produced at a fixed rate. A BFT height can wait indefinitely for a proposal that a
+  majority of honest finalizers will vote for.
+- Local finality is not a guarantee of liveness: a node that has finalized a block on a branch that
+  the rest of the network abandons does not rejoin it by itself.
+- The roster is not a property of finality. Which finalizers are on it, how stake is delegated and
+  how rewards are paid are specified in Crosslink: Staking [^crosslink-staking].
+- The distance between the best tip and local finality is not bounded, and no rule restricts blocks
+  by it.
+- The depth to which a node can reorganize its best chain is a behaviour of Zcash nodes that this
+  ZIP does not change.
 
 
 # Specification
@@ -107,16 +206,27 @@ A light client's request for a TFC, or for the roster of a BFT height, names a p
 
 Two chains refer to each other.
 
-- The proof-of-work chain is Zcash's, with a fat pointer added to each block header. All ledger state, including bonds and rosters, lives on it.
-- The BFT chain is a sequence of TFCs, one per BFT height. Each TFC names its parent TFC, carries exactly $\sigma$ proof-of-work headers, and finalizes the parent of the first of them.
+- The proof-of-work chain is Zcash's, with a fat pointer added to each block header. All ledger
+  state, including bonds and rosters, lives on it.
+- The BFT chain is a sequence of TFCs, one per BFT height. Each TFC names its parent TFC, carries
+  exactly $\sigma$ proof-of-work headers, and finalizes the parent of the first of them.
 
-The finalizers decide each TFC with bounded Tendermint ([Crosslink: Bounded Tendermint](draft-shieldedlabs-crosslink-bounded-tendermint.md)). Their stake and identities come from bonds on the proof-of-work chain ([Crosslink: Staking § Rosters](draft-shieldedlabs-crosslink-staking.md#rosters)).
+The finalizers decide each TFC with bounded Tendermint (Crosslink: Bounded Tendermint
+[^crosslink-bounded-tendermint]). Their stake and identities come from bonds on the proof-of-work
+chain (the rosters [^crosslink-staking-rosters]).
 
-A proof-of-work block refers to a TFC by hash, with the signatures that decided it. A TFC cannot contain its own signatures, and a TFC carries proof-of-work headers, so the reference is by hash.
+A proof-of-work block refers to a TFC by hash, with the signatures that decided it. A TFC cannot
+contain its own signatures, and a TFC carries proof-of-work headers, so the reference is by hash.
 
-A node holds a best proof-of-work chain, chosen by Fork choice, and a local finality that only moves forward along it. A decision of the BFT chain does not move local finality by itself. It moves only when a block on the node's best chain cites the decision and the snapshot is buried at least $\sigma$ deep on that chain.
+A node holds a best proof-of-work chain, chosen by Fork choice, and a local finality that only moves
+forward along it. A decision of the BFT chain does not move local finality by itself. It moves only
+when a block on the node's best chain cites the decision and the snapshot is buried at least
+$\sigma$ deep on that chain.
 
-The sections below give, in order: the TFC and its validity; the keys finalizers vote with; honest voting; the fat pointer and the changes to the block header; the validity of proof-of-work blocks; fork choice and local finality; what the ledger reads from finality; what wallets are told; and, under Deployment, how the BFT chain begins.
+The sections below give, in order: the TFC and its validity; the keys finalizers vote with; honest
+voting; the fat pointer and the changes to the block header; the validity of proof-of-work blocks;
+fork choice and local finality; what the ledger reads from finality; what wallets are told; and how
+the BFT chain begins.
 
 ## Trailing finality certificates
 
@@ -126,17 +236,25 @@ A TFC has these fields.
 - A BFT height.
 - The fat pointer to its parent TFC. The genesis TFC has none.
 - Exactly $\sigma$ proof-of-work headers, deepest first, without their fat pointers.
-- The slash forks the TFC activates, in order of activation height ([Crosslink: Slash Forks § Slash forks in trailing finality certificates](draft-shieldedlabs-crosslink-slash-forks.md#slash-forks-in-trailing-finality-certificates)).
+- The slash forks the TFC activates, in order of activation height (slash forks in trailing finality
+  certificates [^crosslink-slash-forks-slash-forks-in-trailing-finality-certificates]).
 - The slash fork activation height: the activation height of the newest slash fork in force.
 - The key rotations the TFC carries.
 
-The hash of a TFC identifies it. Finalizers vote for that hash. A TFC's BFT height is one more than its parent's, and the genesis TFC has height 0. The hash covers every field, so a vote for a TFC is a vote for its headers, its slash forks, its slash fork activation height and its rotations, and a block producer chooses only which precommits a fat pointer carries, never what the TFC holds.
+The hash of a TFC identifies it. Finalizers vote for that hash. A TFC's BFT height is one more than
+its parent's, and the genesis TFC has height 0. The hash covers every field, so a vote for a TFC is
+a vote for its headers, its slash forks, its slash fork activation height and its rotations, and a
+block producer chooses only which precommits a fat pointer carries, never what the TFC holds.
 
-The hash is a keyed BLAKE3 hash of the serialized TFC, 32 bytes long. The key is the 32-byte output of BLAKE3's key-derivation mode over empty input, with a context string that names the use.
+The hash is a keyed BLAKE3 hash of the serialized TFC, 32 bytes long. The key is the 32-byte output
+of BLAKE3's key-derivation mode over empty input, with a context string that names the use.
 
 TODO: The final context string of the TFC hash key.
 
-A TFC's version is never below its parent's, and is at most the highest version this document defines. Version 2 has the fields above except the key rotations. Version 3 adds the key rotations. A TFC of version 2 carries no rotations, and a node that holds only version 2 TFCs has no hot key in force beyond those of the bootstrap configuration (see BFT genesis).
+A TFC's version is never below its parent's, and is at most the highest version this ZIP defines.
+Version 2 has the fields above except the key rotations. Version 3 adds the key rotations. A TFC of
+version 2 carries no rotations, and a node that holds only version 2 TFCs has no hot key in force
+beyond those of the bootstrap configuration (see BFT genesis).
 
 ### Encoding of a trailing finality certificate
 
@@ -161,12 +279,20 @@ A slash fork is written as
 |---|---|---|---|
 | Activation height | 8 | unsigned integer | The proof-of-work height $A$ at which it activates. |
 | BFT height | 8 | unsigned integer | The BFT height from which it takes effect; $2^{64} - 1$ for a slash fork that acts on the proof-of-work chain only. |
-| Finalizer count | 4 | unsigned integer | The number of finalizers it terminates, from 1 to $\mathsf{MAX\_TERMINATED}$. |
-| Terminated finalizers | 96 each | finalizer address | Each as 32 bytes of finalizer key followed by 64 bytes of that key's signature consenting to act as a finalizer ([Crosslink: Staking § Finalizers](draft-shieldedlabs-crosslink-staking.md#finalizers)), in ascending order of key ([Crosslink: Slash Forks § Slash fork rules](draft-shieldedlabs-crosslink-slash-forks.md#slash-fork-rules)). |
+| Finalizer count | 4 | unsigned integer | The number of finalizers it terminates, from 1 to $\mathsf{MAX\_TERMINATED} ⦂ \mathbb{N}$. |
+| Terminated finalizers | 96 each | finalizer address | Each as 32 bytes of finalizer key followed by 64 bytes of that key's signature consenting to act as a finalizer (finalizers [^crosslink-staking-finalizers]), in ascending order of key (the slash fork rules [^crosslink-slash-forks-slash-fork-rules]). |
 
-The slash fork fields and the slash fork activation height are present from version 2. The encoding is canonical: a TFC is valid only if re-encoding its decoded fields gives exactly the bytes received, so trailing bytes make it invalid. The BFT height is 4 bytes in a TFC and 8 bytes in a fat pointer, a vote and a slash fork; a BFT height above $2^{32} - 1$ has no TFC.
+The slash fork fields and the slash fork activation height are present from version 2. The encoding
+is canonical: a TFC is valid only if re-encoding its decoded fields gives exactly the bytes
+received, so trailing bytes make it invalid. The BFT height is 4 bytes in a TFC and 8 bytes in a fat
+pointer, a vote and a slash fork; a BFT height above $2^{32} - 1$ has no TFC.
 
-Bounds a decoder enforces before it allocates: the header count equals $\sigma$ (the field is kept so a decoder can refuse early); the slash fork count is at most 255, by its width; the finalizer count of a slash fork is at most $\mathsf{MAX\_TERMINATED}$, a constant of [Crosslink: Slash Forks § Constants](draft-shieldedlabs-crosslink-slash-forks.md#constants). A TFC is at most $\mathsf{MAX\_PROPOSAL\_SIZE}$ bytes ([Crosslink: Bounded Tendermint](draft-shieldedlabs-crosslink-bounded-tendermint.md)), since it is the proposal's value.
+Bounds a decoder enforces before it allocates: the header count equals $\sigma$ (the field is kept
+so a decoder can refuse early); the slash fork count is at most 255, by its width; the finalizer
+count of a slash fork is at most $\mathsf{MAX\_TERMINATED}$, a constant of Crosslink: Slash Forks
+[^crosslink-slash-forks-constants]. A TFC is at most $\mathsf{MAX\_PROPOSAL\_SIZE} ⦂ \mathbb{N}$
+bytes (Crosslink: Bounded Tendermint [^crosslink-bounded-tendermint]), since it is the proposal's
+value.
 
 TODO: The encoding of rotations in a version 3 TFC, and of finalizer addresses in a slash fork, under the post-quantum scheme.
 
@@ -174,15 +300,28 @@ TODO: Which rotations a proposer includes when they do not all fit under $\maths
 
 ### Snapshots and confirmation depth
 
-The snapshot of any TFC other than the genesis TFC is the parent of the first header it carries. The $\sigma$ carried headers are therefore the confirmations above the snapshot, and the snapshot is not among them. A TFC names its snapshot by the parent hash of its deepest header and does not carry the snapshot's height; a node that needs the height asks its chain.
+The snapshot of any TFC other than the genesis TFC is the parent of the first header it carries. The
+$\sigma$ carried headers are therefore the confirmations above the snapshot, and the snapshot is not
+among them. A TFC names its snapshot by the parent hash of its deepest header and does not carry the
+snapshot's height; a node that needs the height asks its chain.
 
-Formally, for a TFC $B$ that carries headers $b_1, \dots, b_\sigma$, deepest first, let $\mathsf{snapshot}(B)$ be the block whose hash is the parent hash of $b_1$. The headers are a chain of descendants of $\mathsf{snapshot}(B)$: $b_1$ names it as its parent and each $b_{i+1}$ names $b_i$.
+Formally, for a TFC $B$ that carries headers $b_1, \dots, b_\sigma$, deepest first, let
+$\mathsf{snapshot}(B)$ be the block whose hash is the parent hash of $b_1$. The headers are a chain
+of descendants of $\mathsf{snapshot}(B)$: $b_1$ names it as its parent and each $b_{i+1}$ names
+$b_i$.
 
-A proposal at tip $T$ of the proposer's best chain carries headers $T - \sigma + 1$ through $T$, so its snapshot is $T - \sigma$. The snapshot of each TFC is therefore $\sigma$-confirmed in the proposer's view by construction.
+A proposal at tip $T$ of the proposer's best chain carries headers $T - \sigma + 1$ through $T$, so
+its snapshot is $T - \sigma$. The snapshot of each TFC is therefore $\sigma$-confirmed in the
+proposer's view by construction.
 
-Worked example, with $\sigma = 4$. A proposer whose best chain has its tip at height 100 carries the headers at heights 97, 98, 99 and 100. The snapshot is the block at height 96. A finalizer whose best chain contains that block and has its tip at height 100 or above votes for the proposal, and one whose tip is at height 99 does not yet.
+For example, with $\sigma = 4$, a proposer whose best chain has its tip at height 100 carries the
+headers at heights 97, 98, 99 and 100. The snapshot is the block at height 96. A finalizer whose
+best chain contains that block and has its tip at height 100 or above votes for the proposal, and
+one whose tip is at height 99 does not yet.
 
-The snapshot is a block of the proof-of-work chain that the TFC does not contain, and the carried headers are not blocks the validator needs to hold. They are the proposer's view at proposal time, and proof of work may orphan them later.
+The snapshot is a block of the proof-of-work chain that the TFC does not contain, and the carried
+headers are not blocks the validator needs to hold. They are the proposer's view at proposal time,
+and proof of work may orphan them later.
 
 | Constant | Value |
 |---|---|
@@ -192,9 +331,18 @@ TODO: How is the value of $\sigma$ chosen for Mainnet?
 
 ### Finalizer keys and signatures
 
-A finalizer is identified by a long-lived cold key. The cold key signs with a hash-based signature scheme (Bonsai), which rests on hash functions alone and so survives a break of the hot signature schemes. It signs key rotations and nothing else. The cold key is the finalizer's identity: bonds are delegated to it ([Crosslink: Staking § Finalizers](draft-shieldedlabs-crosslink-staking.md#finalizers)), rosters list it, and slash forks terminate it.
+A finalizer is identified by a long-lived cold key. The cold key signs with a hash-based signature
+scheme (Bonsai), which rests on hash functions alone and so survives a break of the hot signature
+schemes. It signs key rotations and nothing else. The cold key is the finalizer's identity: bonds
+are delegated to it (finalizers [^crosslink-staking-finalizers]), rosters list it, and slash forks
+terminate it.
 
-A finalizer votes and signs proposals with a hot key. A hot key is a pair of keys, one Ed25519 and one ML-DSA-44. A signature by a hot key consists of a signature under each, and is valid only if both are valid. A break of one scheme alone therefore forges nothing. No signature scheme that uses floating-point arithmetic is used. A finalizer holds one hot key in force at each BFT height. Two votes at one height under different hot keys are equivocation, judged by finalizer and not by key ([Crosslink: Bounded Tendermint § Equivocation](draft-shieldedlabs-crosslink-bounded-tendermint.md#equivocation)).
+A finalizer votes and signs proposals with a hot key. A hot key is a pair of keys, one Ed25519 and
+one ML-DSA-44. A signature by a hot key consists of a signature under each, and is valid only if
+both are valid. A break of one scheme alone therefore forges nothing. No signature scheme that uses
+floating-point arithmetic is used. A finalizer holds one hot key in force at each BFT height. Two
+votes at one height under different hot keys are equivocation, judged by finalizer and not by key
+(equivocation [^crosslink-bounded-tendermint-equivocation]).
 
 | Key or signature | Size in bytes |
 |---|---|
@@ -212,31 +360,60 @@ A key rotation consists of
 - the cold key,
 - a key number,
 - the replacement hot key, and
-- a signature by the cold key over, in this order, a fixed namespace string, the network, the protocol version, the cold key, the key number and the replacement hot key.
+- a signature by the cold key over, in this order, a fixed namespace string, the network, the
+  protocol version, the cold key, the key number and the replacement hot key.
 
-The network and the namespace string are signed and not stored. The network is signed so that a rotation made on one network is not valid on another, and the signature covers every field so that an old signed hot key cannot be attached to a new key number. Key number 1 is a finalizer's first rotation. Each later rotation has a key number exactly one greater than the last one in force. The key number is a 64-bit unsigned integer. A finalizer with no rotation has no hot key in force.
+The network and the namespace string are signed and not stored. The network is signed so that a
+rotation made on one network is not valid on another, and the signature covers every field so that
+an old signed hot key cannot be attached to a new key number. Key number 1 is a finalizer's first
+rotation. Each later rotation has a key number exactly one greater than the last one in force. The
+key number is a 64-bit unsigned integer. A finalizer with no rotation has no hot key in force.
 
 TODO: The namespace string, the network identifier and the version as signed.
 
-A TFC carries key rotations. A TFC MUST NOT carry more than one rotation for a finalizer, and MUST list its rotations sorted by cold key. A rotation is valid only if
+A TFC carries key rotations. A TFC MUST NOT carry more than one rotation for a finalizer, and MUST
+list its rotations sorted by cold key. A rotation is valid only if
 
 1. its cold signature is valid under its cold key,
-2. its key number is exactly one more than the key number of the finalizer's last rotation in force, or is 1 if there is none, and
-3. its cold key is on the voting roster of the TFC's BFT height, or would be on it were every finalizer counted whether or not it has a hot key in force ([Crosslink: Staking § Voting roster](draft-shieldedlabs-crosslink-staking.md#voting-roster)).
+2. its key number is exactly one more than the key number of the finalizer's last rotation in force,
+   or is 1 if there is none, and
+3. its cold key is on the voting roster of the TFC's BFT height, or would be on it were every
+   finalizer counted whether or not it has a hot key in force (the voting roster
+   [^crosslink-staking-voting-roster]).
 
 A TFC that carries an invalid rotation is invalid.
 
-A rotation in a TFC at BFT height $H$ is in force from BFT height $H + 1$. Votes at height $H$, including every prevote and precommit on the TFC that carries the rotation, on any other proposal of that height and in every round, are signed with the key in force before it. The rotations of TFCs at heights below $H$ are in force at $H$, in the order of the TFCs.
+A rotation in a TFC at BFT height $H$ is in force from BFT height $H + 1$. Votes at height $H$,
+including every prevote and precommit on the TFC that carries the rotation, on any other proposal of
+that height and in every round, are signed with the key in force before it. The rotations of TFCs at
+heights below $H$ are in force at $H$, in the order of the TFCs.
 
-The voting roster counts a finalizer only if its cold key has a hot key in force. The hot keys of the first roster come from the network's bootstrap configuration (see BFT genesis). A finalizer that no bond has named and no rotation has given a hot key to is not on the roster.
+The voting roster counts a finalizer only if its cold key has a hot key in force. The hot keys of
+the first roster come from the network's bootstrap configuration (see BFT genesis). A finalizer that
+no bond has named and no rotation has given a hot key to is not on the roster.
 
-A fat pointer or a proposal at BFT height $H$ is checked against the hot keys in force at $H$. The state of rotations is, for each cold key, its last key number and, for each of its hot keys, the BFT height from which it was in force. It is a function of the decided TFCs alone, and it never rolls back, because decided TFCs do not revert. A node rebuilds it by replaying the decided TFCs in order, and keeps it for as long as it needs to check old fat pointers and old evidence of equivocation. A checkpoint of a node's state includes it.
+A fat pointer or a proposal at BFT height $H$ is checked against the hot keys in force at $H$. The
+state of rotations is, for each cold key, its last key number and, for each of its hot keys, the BFT
+height from which it was in force. It is a function of the decided TFCs alone, and it never rolls
+back, because decided TFCs do not revert. A node rebuilds it by replaying the decided TFCs in order,
+and keeps it for as long as it needs to check old fat pointers and old evidence of equivocation. A
+checkpoint of a node's state includes it.
 
-A rotation is revoked by a later one. Until a decided TFC carries the later rotation, which is one TFC or two while the BFT chain is live, a thief that holds the old hot key can still sign votes with it. A BFT height that is stalled cannot change its keys, since the quorum of a height has to be fixed before the height begins. A retired hot key keeps its force at every height at which it was in force, and a second vote that it signs at such a height is valid evidence of equivocation.
+A rotation is revoked by a later one. Until a decided TFC carries the later rotation, which is one
+TFC or two while the BFT chain is live, a thief that holds the old hot key can still sign votes with
+it. A BFT height that is stalled cannot change its keys, since the quorum of a height has to be
+fixed before the height begins. A retired hot key keeps its force at every height at which it was in
+force, and a second vote that it signs at such a height is valid evidence of equivocation.
 
-A proposer carries rotations and does not sign them. A finalizer that wants a rotation to take effect signs it with its cold key, makes it available to proposers, and keeps voting under the old key until a decided TFC holds it. A rotation in a proposal that is not decided counts for nothing. A proposer SHOULD include every valid rotation it holds, up to the limit on the size of a TFC.
+A proposer carries rotations and does not sign them. A finalizer that wants a rotation to take
+effect signs it with its cold key, makes it available to proposers, and keeps voting under the old
+key until a decided TFC holds it. A rotation in a proposal that is not decided counts for nothing. A
+proposer SHOULD include every valid rotation it holds, up to the limit on the size of a TFC.
 
-A TFC carries at most one rotation per finalizer, so the roster size caps the rotations of one TFC, and a finalizer rotates at most once per BFT height. A finalizer that has lost its hot key keeps its seat and its stake counts toward the quorum, but it casts no votes until a TFC carries a rotation signed by its cold key.
+A TFC carries at most one rotation per finalizer, so the roster size caps the rotations of one TFC,
+and a finalizer rotates at most once per BFT height. A finalizer that has lost its hot key keeps its
+seat and its stake counts toward the quorum, but it casts no votes until a TFC carries a rotation
+signed by its cold key.
 
 TODO: Does a hot key have a maximum lifetime, so that a key that is never rotated is retired?
 
@@ -244,46 +421,97 @@ TODO: How is a finalizer's identity written as an address under the post-quantum
 
 ### Validity of trailing finality certificates
 
-Notation for a TFC $B$ with parent $P$: $\mathsf{ht}(B)$ is its BFT height, $\mathsf{ver}(B)$ its version, $\mathsf{pfp}(B)$ its parent fat pointer, $b_1, \dots, b_\sigma$ its carried headers, $\mathsf{snapshot}(B)$ the block that $b_1$ names as its parent, $\mathsf{saf}(B)$ its slash fork activation height, and $\mathsf{SF}(B)$ the slash forks it carries. $\mathsf{hash}(B)$ is its hash. A TFC $B$ other than the genesis TFC is valid, beside the rules of bounded Tendermint, only if all of the following hold. They are objective: every validator checks the same bytes the same way, whatever its own best chain.
+Notation for a TFC $B$ with parent $P$: $\mathsf{ht}(B)$ is its BFT height, $\mathsf{ver}(B)$ its
+version, $\mathsf{pfp}(B)$ its parent fat pointer, $b_1, \dots, b_\sigma$ its carried headers,
+$\mathsf{snapshot}(B)$ the block that $b_1$ names as its parent, $\mathsf{saf}(B)$ its slash fork
+activation height, and $\mathsf{SF}(B)$ the slash forks it carries. $\mathsf{hash}(B)$ is its hash.
+A TFC $B$ other than the genesis TFC is valid, beside the rules of bounded Tendermint, only if all
+of the following hold. They are objective: every validator checks the same bytes the same way,
+whatever its own best chain.
 
-1. **Chain.** $\mathsf{ht}(B) = \mathsf{ht}(P) + 1$, and $\mathsf{pfp}(B)$ is a valid fat pointer for $P$ that names $\mathsf{hash}(P)$. Every validator checks $\mathsf{pfp}(B)$ against the roster of height $\mathsf{ht}(P)$.
-2. **Version.** $\mathsf{ver}(B) \ge \mathsf{ver}(P)$, and $\mathsf{ver}(B)$ is a version this document defines. A TFC below version 3 carries no key rotations.
+1. **Chain.** $\mathsf{ht}(B) = \mathsf{ht}(P) + 1$, and $\mathsf{pfp}(B)$ is a valid fat pointer
+   for $P$ that names $\mathsf{hash}(P)$. Every validator checks $\mathsf{pfp}(B)$ against the
+   roster of height $\mathsf{ht}(P)$.
+2. **Version.** $\mathsf{ver}(B) \ge \mathsf{ver}(P)$, and $\mathsf{ver}(B)$ is a version this ZIP
+   defines. A TFC below version 3 carries no key rotations.
 3. **Tail Confirmation.** $B$ carries exactly $\sigma$ headers, and for every $1 \le i \le \sigma$:
     - $b_i$ names $b_{i-1}$ as its parent, with $b_0 = \mathsf{snapshot}(B)$;
-    - $b_i$ has valid proof of work as Zcash defines it for a header (a well-formed difficulty threshold within the network's limit, a hash below it, a valid Equihash solution); and
-    - $b_i$ carries the difficulty threshold and a time that a block at its position on the chain ending at $\mathsf{snapshot}(B)$ requires under Zcash's difficulty adjustment and median-time-past rules.
-4. **Linearity.** $\mathsf{snapshot}(P) \prec \mathsf{snapshot}(B)$, strictly. If $P$ is the genesis TFC, $\mathsf{snapshot}(P) \preceq \mathsf{snapshot}(B)$.
+    - $b_i$ has valid proof of work as Zcash defines it for a header (a well-formed difficulty
+      threshold within the network's limit, a hash below it, a valid Equihash solution); and
+    - $b_i$ carries the difficulty threshold and a time that a block at its position on the chain
+      ending at $\mathsf{snapshot}(B)$ requires under Zcash's difficulty adjustment and
+      median-time-past rules.
+4. **Linearity.** $\mathsf{snapshot}(P) \prec \mathsf{snapshot}(B)$, strictly. If $P$ is the genesis
+   TFC, $\mathsf{snapshot}(P) \preceq \mathsf{snapshot}(B)$.
 5. **Key rotations.** Every rotation in $B$ is valid, as under Finalizer keys and signatures.
-6. **Slash forks.** $\mathsf{SF}(B)$ is the slash forks that the network's schedule gives for $\mathsf{ht}(B)$, in order of activation height ([Crosslink: Slash Forks § Slash forks in trailing finality certificates](draft-shieldedlabs-crosslink-slash-forks.md#slash-forks-in-trailing-finality-certificates)). If $\mathsf{SF}(B)$ is not empty, $\mathsf{saf}(B)$ is the greatest activation height in it and $\mathsf{saf}(B) \ge \mathsf{saf}(P)$. Otherwise $\mathsf{saf}(B) = \mathsf{saf}(P)$.
-7. **Encoding.** The bytes of $B$ are canonical (see Encoding of a trailing finality certificate), and $B$ is at most $\mathsf{MAX\_PROPOSAL\_SIZE}$ bytes.
+6. **Slash forks.** $\mathsf{SF}(B)$ is the slash forks that the network's schedule gives for
+   $\mathsf{ht}(B)$, in order of activation height (slash forks in trailing finality certificates
+   [^crosslink-slash-forks-slash-forks-in-trailing-finality-certificates]). If $\mathsf{SF}(B)$ is
+   not empty, $\mathsf{saf}(B)$ is the greatest activation height in it and
+   $\mathsf{saf}(B) \ge \mathsf{saf}(P)$. Otherwise $\mathsf{saf}(B) = \mathsf{saf}(P)$.
+7. **Encoding.** The bytes of $B$ are canonical (see Encoding of a trailing finality certificate),
+   and $B$ is at most $\mathsf{MAX\_PROPOSAL\_SIZE}$ bytes.
 
-Judging a TFC has three outcomes: valid, invalid, or not yet determinable by this node. A rule that reads only the bytes of $B$ (Version, Encoding, the header count, the proof of work of each header, the linkage of the headers, the rotations' own signatures, and the slash forks against the schedule) gives valid or invalid at once. A rule that reads chain data the node may lack gives not yet determinable until the node holds it: the snapshot of $B$ and of $P$ and their ancestry (Tail Confirmation's difficulty and time, Linearity), and the roster of $\mathsf{ht}(P)$ (Chain). Once the data is held the outcome is valid or invalid for good, for the data is fixed by the bytes of the blocks.
+Judging a TFC has three outcomes: valid, invalid, or not yet determinable by this node. A rule that
+reads only the bytes of $B$ (Version, Encoding, the header count, the proof of work of each header,
+the linkage of the headers, the rotations' own signatures, and the slash forks against the schedule)
+gives valid or invalid at once. A rule that reads chain data the node may lack gives not yet
+determinable until the node holds it: the snapshot of $B$ and of $P$ and their ancestry (Tail
+Confirmation's difficulty and time, Linearity), and the roster of $\mathsf{ht}(P)$ (Chain). Once the
+data is held the outcome is valid or invalid for good, for the data is fixed by the bytes of the
+blocks.
 
-The genesis TFC has height 0, a null parent fat pointer and $\mathsf{saf}$ equal to the greatest activation height among the slash forks it carries, or 0 if none. It is valid only if it is the genesis TFC the node derives (see BFT genesis), and its decision needs no votes.
+The genesis TFC has height 0, a null parent fat pointer and $\mathsf{saf}$ equal to the greatest
+activation height among the slash forks it carries, or 0 if none. It is valid only if it is the
+genesis TFC the node derives (see BFT genesis), and its decision needs no votes.
 
-A validator MUST hold $\mathsf{snapshot}(B)$, with its ancestry, to judge $B$, and does not need the blocks behind the carried headers, which proof of work may orphan. A TFC whose snapshot, or whose parent's snapshot, the validator does not hold is not yet determinable: the validator takes no position until the block arrives. A TFC that fails a rule on its own bytes is invalid without waiting.
+A validator MUST hold $\mathsf{snapshot}(B)$, with its ancestry, to judge $B$, and does not need the
+blocks behind the carried headers, which proof of work may orphan. A TFC whose snapshot, or whose
+parent's snapshot, the validator does not hold is not yet determinable: the validator takes no
+position until the block arrives. A TFC that fails a rule on its own bytes is invalid without
+waiting.
 
-Tail Confirmation and Linearity are the rules of Crosslink 2 of the same names [^tfl-book], with Linearity strict. Linearity puts the snapshots of decided TFCs on one chain: $\mathsf{snapshot}(B_1) \prec \mathsf{snapshot}(B_2) \prec \dots$ for decided TFCs of increasing height.
+Linearity puts the snapshots of decided TFCs on one chain:
+$\mathsf{snapshot}(B_1) \prec \mathsf{snapshot}(B_2) \prec \dots$ for decided TFCs of increasing
+height.
 
-Whether $\mathsf{snapshot}(B)$ is $\sigma$ deep on the validator's own best chain is not part of validity. A validator accepts a decided TFC on its fat pointer wherever its snapshot lies. The honest-voting rule below carries that condition, because validity is the same for every validator and a node's best chain is not.
+Whether $\mathsf{snapshot}(B)$ is $\sigma$ deep on the validator's own best chain is not part of
+validity. A validator accepts a decided TFC on its fat pointer wherever its snapshot lies. The
+honest-voting rule below carries that condition, because validity is the same for every validator
+and a node's best chain is not.
 
 ### Voting on trailing finality certificates
 
-Validity is the same for every validator. Whether a finalizer votes for a valid proposal depends on what it has seen. Honest voting is Crosslink 2's [^tfl-book]. Let $\mathit{best}$ be a finalizer's best chain, with tip $T$. The finalizer votes for a proposal $B$ at a moment only if
+Validity is the same for every validator. Whether a finalizer votes for a valid proposal depends on
+what it has seen. Let $\mathit{best}$ be a finalizer's best chain, with tip $T$. The finalizer votes
+for a proposal $B$ at a moment only if
 
-- **Valid proposal criterion.** $B$ is a valid TFC (see Validity of trailing finality certificates), and
-- **Confirmed best-chain criterion.** $\mathsf{snapshot}(B)$ is in $\mathit{best}$ at depth at least $\sigma$, that is, $\mathsf{snapshot}(B) \preceq T\lceil^{\sigma}$.
+- **Valid proposal criterion.** $B$ is a valid TFC (see Validity of trailing finality certificates),
+  and
+- **Confirmed best-chain criterion.** $\mathsf{snapshot}(B)$ is in $\mathit{best}$ at depth at least
+  $\sigma$, that is, $\mathsf{snapshot}(B) \preceq T\lceil^{\sigma}$.
 
-A finalizer for which $B$ is not yet determinable, or that does not hold $\mathsf{snapshot}(B)$, does not vote for $B$.
+A finalizer for which $B$ is not yet determinable, or that does not hold $\mathsf{snapshot}(B)$,
+does not vote for $B$.
 
-1. **Asked before every vote.** The finalizer evaluates the conditions before every prevote for $B$, before every precommit for $B$, and before it adopts $B$ as its valid value in a round, each time anew.
-2. **Withholding.** A finalizer for which the condition is false does none of these. Bounded Tendermint proceeds as if the messages that call for the vote had not arrived: the timeout of the step votes nil, and a later evaluation that finds the condition true votes for $B$ if the step has not ended.
-3. **Decisions.** The condition is not asked of a decision. A node decides on a quorum of precommits for a valid TFC wherever its snapshot lies ([Crosslink: Bounded Tendermint § Decisions](draft-shieldedlabs-crosslink-bounded-tendermint.md#decisions)).
-4. **TFC fork.** A finalizer that holds two decided TFCs at one BFT height signs nothing, at any height, until a slash fork resolves the fork ([Crosslink: Slash Forks](draft-shieldedlabs-crosslink-slash-forks.md)).
+1. **Asked before every vote.** The finalizer evaluates the conditions before every prevote for $B$,
+   before every precommit for $B$, and before it adopts $B$ as its valid value in a round, each time
+   anew.
+2. **Withholding.** A finalizer for which the condition is false does none of these. Bounded
+   Tendermint proceeds as if the messages that call for the vote had not arrived: the timeout of the
+   step votes nil, and a later evaluation that finds the condition true votes for $B$ if the step
+   has not ended.
+3. **Decisions.** The condition is not asked of a decision. A node decides on a quorum of precommits
+   for a valid TFC wherever its snapshot lies (decisions [^crosslink-bounded-tendermint-decisions]).
+4. **TFC fork.** A finalizer that holds two decided TFCs at one BFT height signs nothing, at any
+   height, until a slash fork resolves the fork (Crosslink: Slash Forks [^crosslink-slash-forks]).
 
-Honest proposal. A proposer SHOULD set the headers of its proposal to the last $\sigma$ headers of its own best chain, $T\lceil^{\sigma}$ being the snapshot, and SHOULD make no proposal while that would violate Linearity, until its best chain changes. It MAY propose a window of $\mathit{best}$ that ends below its tip. Validators do not check any of this.
+#### Honest proposal
 
-Security. Crosslink 2's safety theorems [^tfl-book] are that Prefix Agreement of the proof-of-work protocol at depth $\sigma$ implies Assured Finality, and that Final Agreement of the BFT protocol implies it. Both rest on rules this document keeps: Tail Confirmation, Linearity (here strict, which implies Crosslink 2's), Valid Context, Extension, Last Final Snapshot, and $\mathsf{candidate}$ with its prune clamp. A decided TFC is final in its own context, so the BFT protocol's finality function is the identity on valid TFCs. The Crosslink 2 analysis marks its safety section as not yet updated for Crosslink 2.
+A proposer SHOULD set the headers of its proposal to the last $\sigma$ headers of its own best
+chain, $T\lceil^{\sigma}$ being the snapshot, and SHOULD make no proposal while that would violate
+Linearity, until its best chain changes. It MAY propose a window of $\mathit{best}$ that ends below
+its tip. Validators do not check any of this.
 
 TODO: Liveness with strict Linearity. Crosslink 2's liveness argument lets a proposer repeat its parent's headers when no fresh headers extend the previous snapshot. Here a proposer waits for the next proof-of-work block, and bounded Tendermint's timeouts carry the wait.
 
@@ -298,25 +526,45 @@ A fat pointer names a TFC and proves that it was decided. It consists of
 - the round of bounded Tendermint in which it was decided, and
 - the signatures of the finalizers whose precommits decided it, each naming its signer.
 
-The signatures are over the precommit vote for the TFC, followed by the vote namespace of its BFT height unless that is all zero ([Crosslink: Bounded Tendermint § Votes](draft-shieldedlabs-crosslink-bounded-tendermint.md#votes), [Crosslink: Slash Forks § Vote namespace](draft-shieldedlabs-crosslink-slash-forks.md#vote-namespace)). Let $V$ be the voting roster of the BFT height $H$ of the TFC ([Crosslink: Staking § Voting roster](draft-shieldedlabs-crosslink-staking.md#voting-roster)) and $S$ the sum of the stakes of its members, as the roster fixes them at that height. A fat pointer for a TFC at height $H$ is valid only if all of the following hold.
+The signatures are over the precommit vote for the TFC, followed by the vote namespace of its BFT
+height unless that is all zero (votes [^crosslink-bounded-tendermint-votes], the vote namespace
+[^crosslink-slash-forks-vote-namespace]). Let $V$ be the voting roster of the BFT height $H$ of the
+TFC (the voting roster [^crosslink-staking-voting-roster]) and $S$ the sum of the stakes of its
+members, as the roster fixes them at that height. A fat pointer for a TFC at height $H$ is valid
+only if all of the following hold.
 
 1. Its BFT height is $H$, and its round has the precommit bit set.
-2. The signers are members of $V$, with no member twice, and they appear in the order of $V$: by stake, largest first, with ties going to the larger finalizer key. Duplicates, strangers and disorder are refused together.
-3. The stake of the signers is at least $\lfloor 2S/3 \rfloor + 1$, that is, more than two thirds of $S$.
-4. Every signature is valid under the hot key of its signer in force at $H$, over the precommit vote for the TFC's hash at $H$ and the round the fat pointer names, followed by the vote namespace of $H$ unless that is all zero.
+2. The signers are members of $V$, with no member twice, and they appear in the order of $V$: by
+   stake, largest first, with ties going to the larger finalizer key. Duplicates, strangers and
+   disorder are refused together.
+3. The stake of the signers is at least $\lfloor 2S/3 \rfloor + 1$, that is, more than two thirds of
+   $S$.
+4. Every signature is valid under the hot key of its signer in force at $H$, over the precommit vote
+   for the TFC's hash at $H$ and the round the fat pointer names, followed by the vote namespace of
+   $H$ unless that is all zero.
 5. It has no more signatures than $V$ has seats.
 
 If $S$ is 0, because $V$ is empty, the only valid fat pointer is the one for the genesis TFC.
 
-The round is the round whose precommits the pointer carries. It is not required to be the round in which any particular node decided: a value can gather a quorum of precommits in more than one round, nodes keep the certificate they assembled, and every such certificate is valid. Two fat pointers for one TFC that name different rounds or carry different signers are both valid, and name the same TFC.
+The round is the round whose precommits the pointer carries. It is not required to be the round in
+which any particular node decided: a value can gather a quorum of precommits in more than one round,
+nodes keep the certificate they assembled, and every such certificate is valid. Two fat pointers for
+one TFC that name different rounds or carry different signers are both valid, and name the same TFC.
 
-A fat pointer has a variable number of signatures, and any set of signers that satisfies the rules is valid, including supersets of a minimal quorum. A miner that holds more precommits than a quorum MAY include them all.
+A fat pointer has a variable number of signatures, and any set of signers that satisfies the rules
+is valid, including supersets of a minimal quorum. A miner that holds more precommits than a quorum
+MAY include them all.
 
-A certificate does not carry the public keys of its signers. It names each signer by its position in $V$, and the keys come from the roster and from the rotations in force at $H$. Hot public keys are 1,344 bytes, and carrying them would double a certificate.
+A certificate does not carry the public keys of its signers. It names each signer by its position in
+$V$, and the keys come from the roster and from the rotations in force at $H$. Hot public keys are
+1,344 bytes, and carrying them would double a certificate.
 
-The null fat pointer names no TFC. It is all zero bytes in its fixed part, with no signatures. The fat pointer that names the genesis TFC has height 0 and round 0 and no signatures: the genesis TFC is decided without votes, and is valid by construction when it is the genesis TFC the node derives.
+The null fat pointer names no TFC. It is all zero bytes in its fixed part, with no signatures. The
+fat pointer that names the genesis TFC has height 0 and round 0 and no signatures: the genesis TFC
+is decided without votes, and is valid by construction when it is the genesis TFC the node derives.
 
-A TFC stands as decided on one valid fat pointer; further fat pointers for the same TFC change nothing.
+A TFC stands as decided on one valid fat pointer; further fat pointers for the same TFC change
+nothing.
 
 The fixed part of a fat pointer is
 
@@ -326,13 +574,16 @@ The fixed part of a fat pointer is
 | BFT height | 8 | unsigned integer | The BFT height of the TFC. |
 | Round | 4 | unsigned integer | The round that decided it, with its highest bit set. The bit marks the vote as a precommit; the other 31 bits are the round. |
 
-The signatures follow the fixed part, preceded by their number as a 2-byte unsigned integer. A decoder refuses a number above the seats of the largest roster the network allows, before it reads the signatures, and the roster rule (5 above) is then checked against the roster of the BFT height.
+The signatures follow the fixed part, preceded by their number as a 2-byte unsigned integer. A
+decoder refuses a number above the seats of the largest roster the network allows, before it reads
+the signatures, and the roster rule (5 above) is then checked against the roster of the BFT height.
 
 TODO: Byte encoding of the signer positions and the signatures under the post-quantum scheme, and the size of the signature entry (2,484 bytes of hot signature each).
 
 ### Block header encoding
 
-The header has the fields of a Zcash block header, followed by the fat pointer.
+The header has the fields of a Zcash block header (§ 7.6 ‘Block Header Encoding and Consensus’
+[^protocol-blockheader]), followed by the fat pointer.
 
 | Field | Size | Type | Meaning |
 |---|---|---|---|
@@ -346,75 +597,138 @@ The header has the fields of a Zcash block header, followed by the fat pointer.
 | Equihash solution | variable | compact size, bytes | As in a Zcash header. |
 | Fat pointer | variable | fat pointer | As under Fat pointer. Present only if the version is at least 5. |
 
-A header whose version is below 5 has no fat pointer in its serialization, and is treated as holding the null fat pointer. The version field's high bit MUST be clear, as in Zcash.
+A header whose version is below 5 has no fat pointer in its serialization, and is treated as holding
+the null fat pointer. The version field's high bit MUST be clear, as in Zcash.
 
-The fat pointer is part of the block and counts against the block size limit as Zcash defines it, as any other serialized byte of the block.
+The fat pointer is part of the block and counts against the block size limit as Zcash defines it, as
+any other serialized byte of the block.
 
-A block that names a TFC has header version 5 or above. A header of version 4 holds the null fat pointer, so by Extension it can follow only a parent whose pointer is null.
+A block that names a TFC has header version 5 or above. A header of version 4 holds the null fat
+pointer, so by Extension it can follow only a parent whose pointer is null.
 
 ### Proof-of-work input
 
-The Equihash input is the header up to and including the Equihash solution. It does not include the fat pointer. A miner's hardware therefore sees the same input as for a Zcash header.
+The Equihash input is the header up to and including the Equihash solution. It does not include the
+fat pointer. A miner's hardware therefore sees the same input as for a Zcash header.
 
 ### Block commitments
 
-The block commitments field commits to the fat pointer as well as to what ZIP 244 specifies [^zip-0244]. For a block with the null fat pointer the field is ZIP 244's block commitments. For a block with a non-null fat pointer, it is the BLAKE2b-256 hash, personalized with a 16-byte string, of the following 64 bytes.
+The block commitments field commits to the fat pointer as well as to what ZIP 244 specifies
+[^zip-0244]. For a block with the null fat pointer the field is ZIP 244's block commitments. For a
+block with a non-null fat pointer, it is the BLAKE2b-256 hash, personalized with a 16-byte string,
+of the following 64 bytes.
 
 - ZIP 244's block commitments for the block, computed as for a block with a null fat pointer.
-- The fat pointer commitment: the BLAKE2b-256 hash, personalized with a 16-byte string, of the 44 bytes of the fixed part of the fat pointer followed by the signature digest.
-- The signature digest is the BLAKE2b-256 hash, personalized with a 16-byte string, of the encoding of the signature count and the signatures.
+- The fat pointer commitment: the BLAKE2b-256 hash, personalized with a 16-byte string, of the 44
+  bytes of the fixed part of the fat pointer followed by the signature digest.
+- The signature digest is the BLAKE2b-256 hash, personalized with a 16-byte string, of the encoding
+  of the signature count and the signatures.
 
 TODO: The three 16-byte personalization strings of the block commitments field.
 
-A verifier of ZIP 221 or ZIP 244 data therefore needs only the fat pointer commitment beside what it reads from those ZIPs. The fat pointer commitment opens with the fixed part, so a light client that wants the TFC hash, height and round needs the signature digest and not the signatures.
+A verifier of ZIP 221 [^zip-0221] or ZIP 244 [^zip-0244] data therefore needs only the fat pointer
+commitment beside what it reads from those ZIPs. The fat pointer commitment opens with the fixed
+part, so a light client that wants the TFC hash, height and round needs the signature digest and not
+the signatures.
 
 ### Block hashes
 
-The hash of a block is the double SHA-256 hash of the header without the fat pointer. One proof of work therefore has one block hash, whatever fat pointer accompanies it, and the block commitments bind the fat pointer. This hash is the one a block's child names as its previous block, the one a TFC's first header names as its snapshot, and the one a TFC's carried headers name between themselves.
+The hash of a block is the double SHA-256 hash of the header without the fat pointer. One proof of
+work therefore has one block hash, whatever fat pointer accompanies it, and the block commitments
+bind the fat pointer. This hash is the one a block's child names as its previous block, the one a
+TFC's first header names as its snapshot, and the one a TFC's carried headers name between
+themselves.
 
 ### Validity of proof-of-work blocks
 
-Let $\mathsf{rank}(H)$ be 0 if the fat pointer of a block $H$ is null, and otherwise one more than the BFT height of the TFC it names. Beside the consensus rules of Zcash, a proof-of-work block $H$ with parent $P$ is valid only if all of the following hold.
+Let $\mathsf{rank}(H)$ be 0 if the fat pointer of a block $H$ is null, and otherwise one more than
+the BFT height of the TFC it names. Beside the consensus rules of Zcash, a proof-of-work block $H$
+with parent $P$ is valid only if all of the following hold.
 
 1. **Activation.** If the height of $H$ is at most $h_2$, its fat pointer is null.
-2. **Valid Context.** If its fat pointer is not null, it is a valid fat pointer (see Fat pointer) for a TFC that is decided, that is, a valid TFC with a valid fat pointer and a decided parent.
-3. **Extension.** $\mathsf{LF}(P) \preceq \mathsf{LF}(H)$ among the TFCs, ordered by the parent hashes their fat pointers name, with the null pointer below every TFC. A block with the null pointer therefore never follows a parent with a non-null one, and a block never names an earlier TFC than its parent does. Where the TFCs form one chain this is $\mathsf{rank}(H) \ge \mathsf{rank}(P)$. Where two TFCs exist at one BFT height, a block whose parent names one of them satisfies Extension only by naming that TFC or a descendant of it; it does not name the other.
-4. **Last Final Snapshot.** If its fat pointer is not null, $\mathsf{snapshot}(\mathsf{LF}(H)) \preceq H$. The snapshot lies on the chain of $H$; it is not $H$ itself, since a TFC names a block that exists before it.
-5. **Slash fork activation height.** If its fat pointer is not null, the height of $H$ is at least the slash fork activation height of $\mathsf{LF}(H)$.
+2. **Valid Context.** If its fat pointer is not null, it is a valid fat pointer (see Fat pointer)
+   for a TFC that is decided, that is, a valid TFC with a valid fat pointer and a decided parent.
+3. **Extension.** $\mathsf{LF}(P) \preceq \mathsf{LF}(H)$ among the TFCs, ordered by the parent
+   hashes their fat pointers name, with the null pointer below every TFC. A block with the null
+   pointer therefore never follows a parent with a non-null one, and a block never names an earlier
+   TFC than its parent does. Where the TFCs form one chain this is
+   $\mathsf{rank}(H) \ge \mathsf{rank}(P)$. Where two TFCs exist at one BFT height, a block whose
+   parent names one of them satisfies Extension only by naming that TFC or a descendant of it; it
+   does not name the other.
+4. **Last Final Snapshot.** If its fat pointer is not null,
+   $\mathsf{snapshot}(\mathsf{LF}(H)) \preceq H$. The snapshot lies on the chain of $H$; it is not
+   $H$ itself, since a TFC names a block that exists before it.
+5. **Slash fork activation height.** If its fat pointer is not null, the height of $H$ is at least
+   the slash fork activation height of $\mathsf{LF}(H)$.
 
-The null pointer is therefore valid in a block at any height above $h_2$ only if its parent's is null too. Naming the TFC that $P$ names always satisfies Extension, Last Final Snapshot and the slash fork activation height, since $P$ already did.
+The null pointer is therefore valid in a block at any height above $h_2$ only if its parent's is
+null too. Naming the TFC that $P$ names always satisfies Extension, Last Final Snapshot and the
+slash fork activation height, since $P$ already did.
 
-Determinability. A block whose fat pointer names a TFC the node does not hold, or whose snapshot, or whose parent's snapshot, the node cannot place on a chain, is not yet determinable. The node holds the block without judging it and evaluates it again when the TFC or the block arrives. The decision of a rule that depends on the cited TFC is the same for every node that holds it. A block that violates a rule from data that is immutable once held, such as Activation, Extension between two pointers that resolve, the slash fork activation height or Last Final Snapshot once the snapshot is placed, is invalid for good. Last Final Snapshot cannot become true later, because the ancestry of a block is fixed by its bytes. The signatures of a fat pointer are checked after every rule that can defer, so a block that waits is not verified again each time.
+#### Determinability
 
-The pointer is a certificate and not only a hash: a block whose pointer names a decided TFC but whose signatures do not satisfy the quorum rule is invalid.
+A block whose fat pointer names a TFC the node does not hold, or whose snapshot, or whose parent's
+snapshot, the node cannot place on a chain, is not yet determinable. The node holds the block
+without judging it and evaluates it again when the TFC or the block arrives. The decision of a rule
+that depends on the cited TFC is the same for every node that holds it. A block that violates a rule
+from data that is immutable once held, such as Activation, Extension between two pointers that
+resolve, the slash fork activation height or Last Final Snapshot once the snapshot is placed, is
+invalid for good. Last Final Snapshot cannot become true later, because the ancestry of a block is
+fixed by its bytes. The signatures of a fat pointer are checked after every rule that can defer, so
+a block that waits is not verified again each time.
 
-A miner SHOULD name, in each block, the latest decided TFC that satisfies these rules on the chain it extends. Naming the parent's TFC always satisfies them. A miner that builds a block from a template made before the latest decision cites an older TFC and adds a block of lag to local finality.
+The pointer is a certificate and not only a hash: a block whose pointer names a decided TFC but
+whose signatures do not satisfy the quorum rule is invalid.
 
-A node that holds a block it cannot yet determine MAY drop it without prejudice; it is not rejected for good.
+A miner SHOULD name, in each block, the latest decided TFC that satisfies these rules on the chain
+it extends. Naming the parent's TFC always satisfies them. A miner that builds a block from a
+template made before the latest decision cites an older TFC and adds a block of lag to local
+finality.
+
+A node that holds a block it cannot yet determine MAY drop it without prejudice; it is not rejected
+for good.
 
 ## Fork choice
 
 ### Notation
 
-The notation $\preceq$, $\mathrm{lca}$, $\mathsf{prune}_k$, $\mathsf{LF}$ and $\mathsf{snapshot}$ is as defined under Terminology. Blocks $a$ and $b$ conflict when neither $a \preceq b$ nor $b \preceq a$.
+The notation $\preceq$, $\mathrm{lca}$, $\mathsf{prune}_k$, $\mathsf{LF}$ and $\mathsf{snapshot}$ is
+as defined under Terminology. Blocks $a$ and $b$ conflict when neither $a \preceq b$ nor
+$b \preceq a$.
 
-- A chain is identified by its tip block. $\mathsf{work}(C)$ is the total work of chain $C$ [^protocol]. $\mathsf{height}(a)$ is the height of block $a$.
+- A chain is identified by its tip block. $\mathsf{work}(C)$ is the total work of chain $C$
+  [^protocol]. $\mathsf{height}(a)$ is the height of block $a$.
 - $\mathsf{fin}$ is the node's local finality. $\mathit{best}$ is its best chain.
-- A chain is eligible if all of its blocks are valid and none of them is not yet determinable (see Validity of proof-of-work blocks).
+- A chain is eligible if all of its blocks are valid and none of them is not yet determinable (see
+  Validity of proof-of-work blocks).
 
 ### Best chain
 
-Rule F1. A node MUST hold $\mathit{best}$ and $\mathsf{fin}$ with $\mathsf{fin} \preceq \mathit{best}$ at all times.
+Rule F1. A node MUST hold $\mathit{best}$ and $\mathsf{fin}$ with
+$\mathsf{fin} \preceq \mathit{best}$ at all times.
 
-Rule F2. When an eligible chain $\mathit{new}$ comes into view, the node switches to it if and only if
+Rule F2. When an eligible chain $\mathit{new}$ comes into view, the node switches to it if and only
+if
 
 $$\mathsf{fin} \preceq \mathit{new} \quad \text{and} \quad \mathsf{work}(\mathit{new}) > \mathsf{work}(\mathit{best}).$$
 
-A chain of equal work does not displace $\mathit{best}$: between chains of equal work a node keeps the one it saw first, as Zcash nodes do [^protocol]. In words, the node never follows a chain that excludes $\mathsf{fin}$ and never follows one with no more work than its own. Before activation $\mathsf{fin}$ has no value, and the condition $\mathsf{fin} \preceq \mathit{new}$ holds of every chain.
+A chain of equal work does not displace $\mathit{best}$: between chains of equal work a node keeps
+the one it saw first, as Zcash nodes do [^protocol]. In words, the node never follows a chain that
+excludes $\mathsf{fin}$ and never follows one with no more work than its own. Before activation
+$\mathsf{fin}$ has no value, and the condition $\mathsf{fin} \preceq \mathit{new}$ holds of every
+chain.
 
-Rule F3. A BFT decision does not change $\mathit{best}$ directly. It can change the block that a fat pointer names, and so the candidate of a chain (Local finality).
+Rule F3. A BFT decision does not change $\mathit{best}$ directly. It can change the block that a fat
+pointer names, and so the candidate of a chain (Local finality).
 
-By F1 and F2, $\mathit{best}$ is the chain with the most work among the eligible chains that contain $\mathsf{fin}$. A chain that contains the present $\mathsf{fin}$ contained every earlier one, so it was eligible earlier, and the pairwise rule selects the greatest of them. The result depends on $\mathsf{fin}$, which is the node's own memory, so two nodes that see the same chains in a different order can end on different chains until the chain that contains both their local finalities has more work. The reorganization limit that Zcash nodes enforce applies on top of F2: a node does not switch to a chain that forks deeper below its tip than the limit allows, whatever F2 says, and this document does not change that limit (see BFT finality).
+By F1 and F2, $\mathit{best}$ is the chain with the most work among the eligible chains that contain
+$\mathsf{fin}$. A chain that contains the present $\mathsf{fin}$ contained every earlier one, so it
+was eligible earlier, and the pairwise rule selects the greatest of them. The result depends on
+$\mathsf{fin}$, which is the node's own memory, so two nodes that see the same chains in a different
+order can end on different chains until the chain that contains both their local finalities has more
+work. The reorganization limit that Zcash nodes enforce applies on top of F2: a node does not switch
+to a chain that forks deeper below its tip than the limit allows, whatever F2 says, and this ZIP
+does not change that limit (see BFT finality).
 
 ### Local finality
 
@@ -424,15 +738,23 @@ $$\mathsf{candidate}(H) = \mathrm{lca}\big(\mathsf{snapshot}(\mathsf{LF}(H)),\ \
 
 A block whose fat pointer is null has no candidate.
 
-Rule L1. Whenever its best chain changes, whether by one block or by a reorganization, a node computes $N = \mathsf{candidate}(H)$ for the tip $H$ of the new best chain, if $H$ has one. If $\mathsf{fin} \preceq N$, the node sets $\mathsf{fin} := N$. Otherwise $\mathsf{fin}$ is unchanged.
+Rule L1. Whenever its best chain changes, whether by one block or by a reorganization, a node
+computes $N = \mathsf{candidate}(H)$ for the tip $H$ of the new best chain, if $H$ has one. If
+$\mathsf{fin} \preceq N$, the node sets $\mathsf{fin} := N$. Otherwise $\mathsf{fin}$ is unchanged.
 
-Rule L2. A node MUST store $\mathsf{fin}$ durably before it reports a change of $\mathsf{fin}$, and MUST keep it across restarts.
+Rule L2. A node MUST store $\mathsf{fin}$ durably before it reports a change of $\mathsf{fin}$, and
+MUST keep it across restarts.
 
-Rule L3. Before its first update, $\mathsf{fin}$ is the block set at activation (see Activation stages). Before activation $\mathsf{fin}$ has no value and L1 does not run.
+Rule L3. Before its first update, $\mathsf{fin}$ is the block set at activation (see [Activation
+stages](#activation-stages)). Before activation $\mathsf{fin}$ has no value and L1 does not run.
 
-Rule L4. A node that adds several blocks to one chain at once MAY run L1 for the last of them only. Along one chain $\mathsf{candidate}$ does not move backward, because the pointers of later blocks name TFCs at or above those of earlier ones (Extension), the snapshots of those TFCs are on one chain and rise (Linearity), and $\mathsf{prune}_\sigma$ rises with the tip.
+Rule L4. A node that adds several blocks to one chain at once MAY run L1 for the last of them only.
+Along one chain $\mathsf{candidate}$ does not move backward, because the pointers of later blocks
+name TFCs at or above those of earlier ones (Extension), the snapshots of those TFCs are on one
+chain and rise (Linearity), and $\mathsf{prune}_\sigma$ rises with the tip.
 
-By Last Final Snapshot, $\mathsf{snapshot}(\mathsf{LF}(H)) \preceq H$, so both arguments of the lca lie on the chain of $H$, and $\mathsf{candidate}(H)$ is the lower of the two:
+By Last Final Snapshot, $\mathsf{snapshot}(\mathsf{LF}(H)) \preceq H$, so both arguments of the lca
+lie on the chain of $H$, and $\mathsf{candidate}(H)$ is the lower of the two:
 
 $$\mathsf{candidate}(H) = \begin{cases} \mathsf{snapshot}(\mathsf{LF}(H)) & \text{if } \mathsf{height}(\mathsf{snapshot}(\mathsf{LF}(H))) \le \mathsf{height}(H) - \sigma, \\ \mathsf{prune}_\sigma(H) & \text{otherwise.} \end{cases}$$
 
@@ -440,51 +762,101 @@ Properties that follow from L1 to L3 and F2:
 
 - $\mathsf{candidate}(H) \preceq \mathsf{prune}_\sigma(H)$ for every $H$ that has one.
 - $\mathsf{fin}$ never moves backward and $\mathsf{fin} \preceq \mathit{best}$.
-- After each update, $N \preceq \mathsf{fin} \preceq \mathit{best}$, because $N$ and $\mathsf{fin}$ both lie on $\mathit{best}$.
-- For some earlier best chain $C$ of the node, $\mathsf{fin} \preceq \mathsf{prune}_\sigma(C)$: a node finalizes only blocks that its own best chain has buried $\sigma$ deep, whatever the BFT chain decided.
+- After each update, $N \preceq \mathsf{fin} \preceq \mathit{best}$, because $N$ and $\mathsf{fin}$
+  both lie on $\mathit{best}$.
+- For some earlier best chain $C$ of the node, $\mathsf{fin} \preceq \mathsf{prune}_\sigma(C)$: a
+  node finalizes only blocks that its own best chain has buried $\sigma$ deep, whatever the BFT
+  chain decided.
 
-A proposer at tip $T$ finalizes the block at height $T - \sigma$, and the first block that can cite that decision is $T + 1$, so local finality trails the best tip by at least $\sigma + 1$ blocks, and by more for every block mined from a template that predates the latest decision.
+A proposer at tip $T$ finalizes the block at height $T - \sigma$, and the first block that can cite
+that decision is $T + 1$, so local finality trails the best tip by at least $\sigma + 1$ blocks, and
+by more for every block mined from a template that predates the latest decision.
 
 #### Worked example
 
 Let $\sigma = 4$, let $P_n$ be the block at height $n$ of one chain, and let $\mathsf{fin} = P_4$.
 
-- TFC $T_5$ carries $P_4, P_5, P_6, P_7$, so $\mathsf{snapshot}(T_5) = P_3$. Its child $T_6$ carries $P_6, P_7, P_8, P_9$, so $\mathsf{snapshot}(T_6) = P_5$, a strict descendant of $P_3$ as Linearity requires.
-- The best tip is $P_{10}$ and names $T_6$. Then $\mathsf{prune}_4(P_{10}) = P_6$, and $\mathsf{candidate}(P_{10}) = \mathrm{lca}(P_5, P_6) = P_5$. Since $P_4 \preceq P_5$, the node sets $\mathsf{fin} := P_5$.
-- A branch $Q_8, Q_9, Q_{10}$ forks from $P_7$ and has more work than $P_8, P_9, P_{10}$. Since $P_5 \preceq Q_{10}$, F2 lets the node switch. $Q_{10}$ names $T_5$, because the miner of $Q_8$ had seen only $T_5$. Then $\mathsf{prune}_4(Q_{10}) = P_6$ and $\mathsf{candidate}(Q_{10}) = \mathrm{lca}(P_3, P_6) = P_3$. Since $P_5 \not\preceq P_3$, $\mathsf{fin}$ stays $P_5$: the candidate moved backward and finality did not.
-- A branch $R$ forks from $P_4$ and has more work than the best chain. Since $P_5 \not\preceq R$, F2 refuses it. The refused switch is the only visible sign of the conflict.
+- TFC $T_5$ carries $P_4, P_5, P_6, P_7$, so $\mathsf{snapshot}(T_5) = P_3$. Its child $T_6$ carries
+  $P_6, P_7, P_8, P_9$, so $\mathsf{snapshot}(T_6) = P_5$, a strict descendant of $P_3$ as Linearity
+  requires.
+- The best tip is $P_{10}$ and names $T_6$. Then $\mathsf{prune}_4(P_{10}) = P_6$, and
+  $\mathsf{candidate}(P_{10}) = \mathrm{lca}(P_5, P_6) = P_5$. Since $P_4 \preceq P_5$, the node
+  sets $\mathsf{fin} := P_5$.
+- A branch $Q_8, Q_9, Q_{10}$ forks from $P_7$ and has more work than $P_8, P_9, P_{10}$. Since
+  $P_5 \preceq Q_{10}$, F2 lets the node switch. $Q_{10}$ names $T_5$, because the miner of $Q_8$
+  had seen only $T_5$. Then $\mathsf{prune}_4(Q_{10}) = P_6$ and
+  $\mathsf{candidate}(Q_{10}) = \mathrm{lca}(P_3, P_6) = P_3$. Since $P_5 \not\preceq P_3$,
+  $\mathsf{fin}$ stays $P_5$: the candidate moved backward and finality did not.
+- A branch $R$ forks from $P_4$ and has more work than the best chain. Since $P_5 \not\preceq R$, F2
+  refuses it. The refused switch is the only visible sign of the conflict.
 
 #### Order of observation
 
-Suppose a lighter branch $A$ carries a fat pointer that moves $\mathsf{fin}$ past the fork point, and a heavier branch $B$ does not. A node that processes $A$ first sets $\mathsf{fin}$ on $A$ and then refuses $B$. A node that processes $B$ first keeps $\mathsf{fin}$ at or below the fork point and switches to $A$ once $A$ has more work. Under Linearity no later snapshot is on $B$ past the fork point.
+Suppose a lighter branch $A$ carries a fat pointer that moves $\mathsf{fin}$ past the fork point,
+and a heavier branch $B$ does not. A node that processes $A$ first sets $\mathsf{fin}$ on $A$ and
+then refuses $B$. A node that processes $B$ first keeps $\mathsf{fin}$ at or below the fork point
+and switches to $A$ once $A$ has more work. Under Linearity no later snapshot is on $B$ past the
+fork point.
 
 ### Linearity and proof-of-work reorganizations
 
 Let $B$ be the newest decided TFC.
 
-Rule R1. When the best chain of a node reorganizes onto a branch that forks below $\mathsf{snapshot}(B)$, no TFC after $B$ can be proposed from that branch, because its snapshot would not extend $\mathsf{snapshot}(B)$. A block on that branch cannot name $B$ or a later TFC, because Last Final Snapshot requires the snapshot to be its ancestor. So $\mathsf{candidate}$ stays at or below the fork point, and finality for that node resumes when a chain containing $\mathsf{snapshot}(B)$ is its best chain again.
+Rule R1. When the best chain of a node reorganizes onto a branch that forks below
+$\mathsf{snapshot}(B)$, no TFC after $B$ can be proposed from that branch, because its snapshot
+would not extend $\mathsf{snapshot}(B)$. A block on that branch cannot name $B$ or a later TFC,
+because Last Final Snapshot requires the snapshot to be its ancestor. So $\mathsf{candidate}$ stays
+at or below the fork point, and finality for that node resumes when a chain containing
+$\mathsf{snapshot}(B)$ is its best chain again.
 
-Under honest proposal at every block, $\mathsf{snapshot}(B)$ sits about $\sigma$ blocks below the proposer's tip, so a reorganization slightly deeper than $\sigma$ reaches this case. F2 admits such a reorganization, since $\mathsf{fin}$ is at or below $\mathsf{snapshot}(B)$.
+Under honest proposal at every block, $\mathsf{snapshot}(B)$ sits about $\sigma$ blocks below the
+proposer's tip, so a reorganization slightly deeper than $\sigma$ reaches this case. F2 admits such
+a reorganization, since $\mathsf{fin}$ is at or below $\mathsf{snapshot}(B)$.
 
 ### Conflicting trailing finality certificates
 
-Two different TFCs at one BFT height, each with a valid fat pointer, require that the two quorums, each more than two thirds of the stake, overlap in more than one third of it, and every member of the overlap signed precommits for both. Bounded Tendermint assumes that fewer than one third of the stake does so, and Crosslink assumes it.
+Two different TFCs at one BFT height, each with a valid fat pointer, require that the two quorums,
+each more than two thirds of the stake, overlap in more than one third of it, and every member of
+the overlap signed precommits for both. Bounded Tendermint assumes that fewer than one third of the
+stake does so, and Crosslink assumes it.
 
 What a node knows when it holds two such TFCs:
 
-- Signing two precommits for different values at one BFT height and round is equivocation ([Crosslink: Bounded Tendermint § Equivocation](draft-shieldedlabs-crosslink-bounded-tendermint.md#equivocation)). A node checks it from the two fat pointers and the roster. Blocks do not carry it, and no rule punishes it automatically; whether to terminate the finalizers involved is a judgement for a slash fork ([Crosslink: Slash Forks](draft-shieldedlabs-crosslink-slash-forks.md)).
-- $\mathsf{fin}$ does not depend on which of them a node holds. It moves only by L1, through the candidate of the node's own best chain.
-- The roster of BFT height $H + 1$ is read from the snapshot of the TFC at $H$, so nodes that disagree on which TFC counts at $H$ derive different rosters from there on.
+- Signing two precommits for different values at one BFT height and round is equivocation
+  [^crosslink-bounded-tendermint-equivocation]. A node checks it from the two fat pointers and the
+  roster. Blocks do not carry it, and no rule punishes it automatically; whether to terminate the
+  finalizers involved is a judgement for a slash fork (Crosslink: Slash Forks
+  [^crosslink-slash-forks]).
+- $\mathsf{fin}$ does not depend on which of them a node holds. It moves only by L1, through the
+  candidate of the node's own best chain.
+- The roster of BFT height $H + 1$ is read from the snapshot of the TFC at $H$, so nodes that
+  disagree on which TFC counts at $H$ derive different rosters from there on.
 
-The TFCs a node holds, with their parents, form a tree rooted at the genesis TFC. A TFC fork is two TFCs of one BFT height with different hashes. The followed chain of a node is the path of that tree from the genesis TFC through the TFC that its best chain names.
+The TFCs a node holds, with their parents, form a tree rooted at the genesis TFC. A TFC fork is two
+TFCs of one BFT height with different hashes. The followed chain of a node is the path of that tree
+from the genesis TFC through the TFC that its best chain names.
 
-Rule C1. One chain of proof-of-work blocks names TFCs on one path of the tree. Extension compares TFCs by ancestry in the tree, so a block that names a TFC of the same BFT height as its parent's TFC, but a different one, is invalid.
+Rule C1. One chain of proof-of-work blocks names TFCs on one path of the tree. Extension compares
+TFCs by ancestry in the tree, so a block that names a TFC of the same BFT height as its parent's
+TFC, but a different one, is invalid.
 
-Rule C2. A finalizer that holds two decided TFCs at one BFT height signs nothing until a slash fork resolves the fork (rule 4 of Voting on trailing finality certificates). It does not move its votes to either fork.
+Rule C2. A finalizer that holds two decided TFCs at one BFT height signs nothing until a slash fork
+resolves the fork (rule 4 of Voting on trailing finality certificates). It does not move its votes
+to either fork.
 
-Rule C3. A node MUST accept a proof-of-work block whose pointer names a decided TFC on a fork it has not followed, once it holds that TFC and its ancestors back to the genesis TFC and has judged each against its own ancestry, never by which TFC it received first. The roster of each BFT height is read from the snapshot of the TFC before it on that path, and key rotations, slash forks and the slash fork activation height take effect along the path of the TFC that carries them, never from another fork. If the block is on the node's best chain, the followed chain becomes the path through that TFC.
+Rule C3. A node MUST accept a proof-of-work block whose pointer names a decided TFC on a fork it has
+not followed, once it holds that TFC and its ancestors back to the genesis TFC and has judged each
+against its own ancestry, never by which TFC it received first. The roster of each BFT height is
+read from the snapshot of the TFC before it on that path, and key rotations, slash forks and the
+slash fork activation height take effect along the path of the TFC that carries them, never from
+another fork. If the block is on the node's best chain, the followed chain becomes the path through
+that TFC.
 
-Rule C4. $\mathsf{fin}$ does not depend on the followed chain (L1). Because $\mathsf{fin}$ moves only to blocks a node's own best chain has buried $\sigma$ deep, a TFC fork whose snapshots lie on two proof-of-work branches does not give two honest nodes conflicting $\mathsf{fin}$ unless proof of work's agreement at depth $\sigma$ has also failed. A node whose $\mathsf{fin}$ is on the other branch refuses this one by F2, whatever fork it follows.
+Rule C4. $\mathsf{fin}$ does not depend on the followed chain (L1). Because $\mathsf{fin}$ moves
+only to blocks a node's own best chain has buried $\sigma$ deep, a TFC fork whose snapshots lie on
+two proof-of-work branches does not give two honest nodes conflicting $\mathsf{fin}$ unless proof of
+work's agreement at depth $\sigma$ has also failed. A node whose $\mathsf{fin}$ is on the other
+branch refuses this one by F2, whatever fork it follows.
 
 TODO: What bounds the work and storage of checking the ancestry of a named fork, which takes one certificate check per TFC since the fork point and so grows with the length of a finality stall?
 
@@ -492,11 +864,17 @@ TODO: What bounds the work and storage of checking the ancestry of a named fork,
 
 ### BFT finality
 
-Rule B1. The BFT-final snapshot of a node is $\mathsf{snapshot}(B)$ for the newest decided TFC $B$ it holds. It is objective: nodes that hold the same TFCs agree on it. It may lie on a chain the node does not consider best, for any length of time.
+Rule B1. The BFT-final snapshot of a node is $\mathsf{snapshot}(B)$ for the newest decided TFC $B$
+it holds. It is objective: nodes that hold the same TFCs agree on it. It may lie on a chain the node
+does not consider best, for any length of time.
 
-Rule B2. Under Linearity and agreement of the BFT chain, $\mathsf{fin} \preceq \mathsf{snapshot}(B)$. $\mathsf{fin}$ is at or below the snapshot of some decided TFC, and the snapshots of decided TFCs lie on one chain.
+Rule B2. Under Linearity and agreement of the BFT chain,
+$\mathsf{fin} \preceq \mathsf{snapshot}(B)$. $\mathsf{fin}$ is at or below the snapshot of some
+decided TFC, and the snapshots of decided TFCs lie on one chain.
 
-Rule B3. A node MUST sync the chain that leads to the BFT-final snapshot, whether or not it is $\mathit{best}$, and MUST hold the bonds along it. By B2 and Linearity it contains $\mathsf{fin}$, so it is eligible by F2, and the node switches to it by work alone.
+Rule B3. A node MUST sync the chain that leads to the BFT-final snapshot, whether or not it is
+$\mathit{best}$, and MUST hold the bonds along it. By B2 and Linearity it contains $\mathsf{fin}$,
+so it is eligible by F2, and the node switches to it by work alone.
 
 | Quantity | Defined by | Kind |
 |---|---|---|
@@ -505,26 +883,47 @@ Rule B3. A node MUST sync the chain that leads to the BFT-final snapshot, whethe
 | $\mathsf{fin}$ | Rule L1 | Node-local, monotone. |
 | BFT-final snapshot | Rule B1 | Objective. |
 
-$\mathsf{fin}$ reaches the BFT-final snapshot only through the node's own best chain: a block that cites the decision must be on it, and the snapshot must be $\sigma$ deep on it. No quantity of the protocol lies between the best tip and $\mathsf{fin}$; a block above $\mathsf{fin}$ is confirmed to a proof-of-work depth and not final.
+$\mathsf{fin}$ reaches the BFT-final snapshot only through the node's own best chain: a block that
+cites the decision must be on it, and the snapshot must be $\sigma$ deep on it. No quantity of the
+protocol lies between the best tip and $\mathsf{fin}$; a block above $\mathsf{fin}$ is confirmed to
+a proof-of-work depth and not final.
 
-Rule B4. If the reorganization limit that Zcash nodes enforce stops a node from switching to the chain that leads to the BFT-final snapshot, because its best chain has run past the fork by more than the limit, the node cannot follow the BFT chain. By Linearity every later snapshot lies on the other chain, so a finalizer in this state fails the confirmed best-chain criterion for every proposal and votes for none. The node keeps validating and extending its own chain with $\mathsf{fin}$ unchanged, and SHOULD report the condition to its operator. It rejoins by obtaining a chain that contains the BFT-final snapshot, as a new node does.
+Rule B4. If the reorganization limit that Zcash nodes enforce stops a node from switching to the
+chain that leads to the BFT-final snapshot, because its best chain has run past the fork by more
+than the limit, the node cannot follow the BFT chain. By Linearity every later snapshot lies on the
+other chain, so a finalizer in this state fails the confirmed best-chain criterion for every
+proposal and votes for none. The node keeps validating and extending its own chain with
+$\mathsf{fin}$ unchanged, and SHOULD report the condition to its operator. It rejoins by obtaining a
+chain that contains the BFT-final snapshot, as a new node does.
 
 ### Ledger state
 
-Rule S1. A node reports a block as final if and only if it is an ancestor of $\mathsf{fin}$ or equal to it.
+Rule S1. A node reports a block as final if and only if it is an ancestor of $\mathsf{fin}$ or equal
+to it.
 
-Rule S2. Consensus MUST NOT read $\mathsf{fin}$. Every quantity that all nodes must compute identically comes from objective chain data. Specifically:
+Rule S2. Consensus MUST NOT read $\mathsf{fin}$. Every quantity that all nodes must compute
+identically comes from objective chain data. Specifically:
 
-1. The roster, voting power and slash fork membership for BFT height $H$ are read from the bonds at $\mathsf{snapshot}$ of the TFC at height $H - 1$ ([Crosslink: Staking § Rosters](draft-shieldedlabs-crosslink-staking.md#rosters)). For BFT height 1 it is the block at $h_1$, the snapshot of the genesis TFC; BFT height 0 has no roster, since its TFC is decided without votes. If no finalizer has stake at that snapshot, the stakes are those of the previous height. That snapshot may lie above $\mathsf{fin}$ and off $\mathit{best}$. A node computes the bonds at any block it holds from that block's own ancestry. A stall of the BFT chain freezes the roster: the roster of the height awaiting a decision does not change, however the bonds change meanwhile.
-2. Every proof-of-work block pays its rewards, whatever the state of finality ([Crosslink: Staking § Rewards](draft-shieldedlabs-crosslink-staking.md#rewards)).
+1. The roster, voting power and slash fork membership for BFT height $H$ are read from the bonds at
+   $\mathsf{snapshot}$ of the TFC at height $H - 1$ (the rosters [^crosslink-staking-rosters]). For
+   BFT height 1 it is the block at $h_1$, the snapshot of the genesis TFC; BFT height 0 has no
+   roster, since its TFC is decided without votes. If no finalizer has stake at that snapshot, the
+   stakes are those of the previous height. That snapshot may lie above $\mathsf{fin}$ and off
+   $\mathit{best}$. A node computes the bonds at any block it holds from that block's own ancestry.
+   A stall of the BFT chain freezes the roster: the roster of the height awaiting a decision does
+   not change, however the bonds change meanwhile.
+2. Every proof-of-work block pays its rewards, whatever the state of finality (rewards
+   [^crosslink-staking-rewards]).
 3. The staking actions in a block are validated against the chain of that block.
-4. A withdrawal is valid only if the chain it extends has finalized enough ([Crosslink: Staking § Withdrawal finality](draft-shieldedlabs-crosslink-staking.md#withdrawal-finality)). That is read from the TFCs the chain cites, never from $\mathsf{fin}$.
+4. A withdrawal is valid only if the chain it extends has finalized enough (withdrawal finality
+   [^crosslink-staking-withdrawal-finality]). That is read from the TFCs the chain cites, never from
+   $\mathsf{fin}$.
 
 ## Wallets and light clients
 
 ### Finality for wallets
 
-Rule W1. A node MUST make these views available to wallets.
+Rule WL1. A node MUST make these views available to wallets.
 
 | View | Value | Meaning |
 |---|---|---|
@@ -535,13 +934,28 @@ Rule W1. A node MUST make these views available to wallets.
 | Transaction status | The status of its block. | A mempool transaction has no block status. |
 | Notification | A change of $\mathsf{fin}$. | Sent only after $\mathsf{fin}$ is stored (L2). |
 
-Rule W2. Block and transaction status MUST read $\mathsf{fin}$ and $\mathit{best}$ at one moment, so no answer mixes two.
+Rule WL2. Block and transaction status MUST read $\mathsf{fin}$ and $\mathit{best}$ at one moment,
+so no answer mixes two.
 
-Rule W3. A confirmed block MUST NOT be presented as final. A wallet SHOULD show a transaction as final only when its node reports it final, and SHOULD show confirmation depth apart from finality.
+Rule WL3. A confirmed block MUST NOT be presented as final. A wallet SHOULD show a transaction as
+final only when its node reports it final, and SHOULD show confirmation depth apart from finality.
 
-What a final block promises. The node does not remove it from its best chain. Two honest nodes' final blocks are prefix-compatible: one is an ancestor of the other, or they are equal. That holds under proof of work's agreement at depth $\sigma$ alone (see Rationale). A node that is behind reports an ancestor of what a node that is ahead reports, and only the reporting node has checked its statement. What a confirmed block promises is proof of work's own: as safe as the depth and honest hash rate make it. It conflicts with $\mathsf{fin}$ only if proof of work's agreement at depth $\sigma$ has failed.
+#### What a final block promises
 
-Rule W4. A node SHOULD NOT report $\mathsf{fin}$, or a status derived from it, to a client until it is synced: its best chain contains a checkpoint block that its release names, $\mathsf{fin}$ is at or above that block, and the time in the header of $\mathsf{fin}$ is within $\mathsf{SYNC\_RECENCY}$ of the current time. Until then it reports confirmation only. A node that has been offline has an old $\mathsf{fin}$; every block at or below it is still final, so a status that passes W4 stays true, and a client that wants to know how recent it is reads the time of the block.
+The node does not remove it from its best chain. Two honest nodes' final blocks are
+prefix-compatible: one is an ancestor of the other, or they are equal. That holds under proof of
+work's agreement at depth $\sigma$ alone (see [Rationale for the safety of honest
+voting](#rationale-for-the-safety-of-honest-voting)). A node that is behind reports an ancestor of
+what a node that is ahead reports, and only the reporting node has checked its statement. What a
+confirmed block promises is proof of work's own: as safe as the depth and honest hash rate make it.
+It conflicts with $\mathsf{fin}$ only if proof of work's agreement at depth $\sigma$ has failed.
+
+Rule WL4. A node SHOULD NOT report $\mathsf{fin}$, or a status derived from it, to a client until it
+is synced: its best chain contains a checkpoint block that its release names, $\mathsf{fin}$ is at
+or above that block, and the time in the header of $\mathsf{fin}$ is within $\mathsf{SYNC\_RECENCY}$
+of the current time. Until then it reports confirmation only. A node that has been offline has an
+old $\mathsf{fin}$; every block at or below it is still final, so a status that passes WL4 stays
+true, and a client that wants to know how recent it is reads the time of the block.
 
 | Constant | Value |
 |---|---|
@@ -553,101 +967,50 @@ TODO: What is the value of $\mathsf{SYNC\_RECENCY}$?
 
 A light client holds a header chain. It can check these statements without trusting its server.
 
-1. The proof of work, linkage and total work of the headers (see [Crosslink: Network Protocol § Proofs of chain work](draft-shieldedlabs-crosslink-networking.md#proofs-of-chain-work)).
-2. That a header's block commitments bind a given fat pointer, so the server cannot substitute another.
-3. Given a TFC: that its hash is the one the fat pointer names, that its $\sigma$ headers have valid proof of work and link to its snapshot, and that the snapshot is on the client's header chain. The client then knows which block that TFC finalizes.
-4. Given the roster of the BFT height and the hot keys in force: that the signatures of the fat pointer are valid and the signers hold more than two thirds of the roster's stake.
+1. The proof of work, linkage and total work of the headers (see proofs of chain work
+   [^crosslink-networking-proofs-of-chain-work]).
+2. That a header's block commitments bind a given fat pointer, so the server cannot substitute
+   another.
+3. Given a TFC: that its hash is the one the fat pointer names, that its $\sigma$ headers have valid
+   proof of work and link to its snapshot, and that the snapshot is on the client's header chain.
+   The client then knows which block that TFC finalizes.
+4. Given the roster of the BFT height and the hot keys in force: that the signatures of the fat
+   pointer are valid and the signers hold more than two thirds of the roster's stake.
 
-A light client cannot check $\mathsf{fin}$, which is a node's private memory, so "final" from a server is that server's claim. It can check this statement instead: a block is at or below the snapshot of a TFC whose fat pointer is valid and bound by a header of the client's best header chain. A TFC is about $\sigma$ headers (1,487 bytes each with the Equihash solution), plus its slash forks and key rotations, so a client downloads that much for each fat pointer it checks.
+A light client cannot check $\mathsf{fin}$, which is a node's private memory, so "final" from a
+server is that server's claim. It can check this statement instead: a block is at or below the
+snapshot of a TFC whose fat pointer is valid and bound by a header of the client's best header
+chain. A TFC is about $\sigma$ headers (1,487 bytes each with the Equihash solution), plus its slash
+forks and key rotations, so a client downloads that much for each fat pointer it checks.
 
-The roster of height $H$ comes from the bonds at the snapshot of the TFC at $H - 1$, and the hot keys in force come from key rotations in TFCs. A light client holds neither, so for check 4 it takes them from the server.
+The roster of height $H$ comes from the bonds at the snapshot of the TFC at $H - 1$, and the hot
+keys in force come from key rotations in TFCs. A light client holds neither, so for check 4 it takes
+them from the server.
 
 TODO: What commitment, in a TFC or a header, lets a light client check the roster and the hot keys in force at a BFT height without trusting the server?
 
-# Rationale
-
-## Relation to Crosslink 2
-
-Crosslink 2 [^tfl-book] is the construction this design is inspired by: two chains that refer to each other, a bounded-confirmation snapshot, and a node-local finality derived from the pair. The notation of this document ($\preceq$, $\mathsf{LF}$, $\mathsf{snapshot}$, $\mathsf{prune}_\sigma$, $\mathsf{candidate}$) follows it. This design departs from it in three places on purpose, each described once below: strict Linearity, sticky fork choice, and no limit on the distance between the best tip and local finality.
-
-**Strict Linearity.** Crosslink 2 allows a TFC to repeat its parent's snapshot, so that a proposer can keep up a minimum rate of proposals. Bounded Tendermint can wait with no proposal, and proof of work does not stop, so the wait ends with the next block. A repeated snapshot would finalize nothing. Strict Linearity also limits the BFT chain to one TFC per snapshot, and makes the snapshots of decided TFCs a strictly increasing sequence on one chain, which the safety argument below uses.
-
-**Sticky fork choice.** The BFT chain only raises a floor, and only to blocks the node's own work-selected chain has $\sigma$ deep, so a BFT decision never causes a switch, and proof of work keeps choosing the chain above the floor. Crosslink 2 follows the chain that most extends the newest final snapshot, and its author concludes that nothing useful can be said about a snapshot once the BFT protocol may be subverted. Crosslink 2's liveness analysis rests on leaving the proof-of-work fork choice unmodified. The floor here is the node's own, so a subverted BFT protocol can choose when to finalize a block that the node's chain has buried $\sigma$ deep, and nothing else. The price is that this design has no liveness argument written for the refusal itself: a node whose finality excludes a heavier chain does not follow it, and gives up its own liveness for as long as that chain dominates.
-
-**No limit on the finality gap.** Crosslink 2 can bound how far the best chain runs ahead of finality, by admitting blocks beyond a set distance only in a restricted form. This design does not restrict blocks by their distance from $\mathsf{fin}$: block production, rewards and transactions continue in a stall of the BFT chain. A rule that stopped or restricted the chain at a distance from finality would let an attacker who can stall the BFT chain stop the coin, which is a bigger harm than the lag it prevents. Two costs follow. A miner with enough hash rate to dominate the best chain can withhold the progress of finality at no cost in validity, because naming the parent's TFC is always valid. And an application that wants more than confirmation depth and less than a stop has no view that is both available and guaranteed to contain $\mathsf{fin}$ except the best chain itself.
-
-## Design choices
-
-**Fat pointer by hash.** A TFC carries proof-of-work headers, so embedding the TFC in a block would be recursive. The signatures that decided a TFC cannot be part of it. Hash and signatures beside it break the recursion at the price that a block may name a TFC that the node has not yet received, which the node then holds without judging.
-
-**Headers without fat pointers.** The headers a TFC carries are the proposer's best chain at proposal time, and proof of work may orphan them afterwards. They are written without their fat pointers so a TFC does not grow with the signatures of older TFCs, which would put a certificate inside each of its successors.
-
-**Candidate clamp.** Taking the lowest common ancestor with $\mathsf{prune}_\sigma$ stops a TFC whose headers lie on a chain the node saw only shallowly from finalizing a block the node's own chain has buried less than $\sigma$ deep. When the $\sigma$ headers of $\mathsf{LF}(H)$ are all ancestors of $H$, the clamp does not bind. It binds when they lie on another chain that extends past $H$'s own, for example a short side chain whose blocks sit just above a snapshot and cite a TFC whose headers continue on a different, longer chain. Last Final Snapshot admits such a block. A subverted BFT protocol can decide a TFC whose headers come from any chain with valid proof of work, including one an adversary mined privately. With the clamp, a node's $\mathsf{fin}$ lies in $\mathsf{prune}_\sigma$ of its own earlier best chain, and with proof of work's agreement at depth $\sigma$, honest nodes' local finalities stay prefix-compatible without any assumption about the BFT protocol. Without it a subverted BFT protocol alone could give honest nodes conflicting local finalities.
-
-**Consensus never reads $\mathsf{fin}$.** Honest nodes reach one chain through different histories, so their local finalities are prefix-compatible and not equal. A roster, a voting power or a slash fork membership read from it would differ between honest validators at the same BFT height. Prefix compatibility is not enough for a consensus input: it needs a proof that every validator derives the same value.
-
-**Honest voting.** Validity is objective and the same for all validators. Honest voting depends on what a finalizer has seen, and the safety argument assumes that fewer than a third of the stake votes against it. Folding the rule into validity would make a proposal valid for one node and invalid for another, forever, because best chains differ and move; and a decision that a quorum made would be invalid for nodes that have not seen the snapshot yet.
-
-**Rotation through TFCs.** A rotation in a transaction would take effect only from finalized state, and finality can lag far behind. A rotation in a TFC is in force from the next BFT height. It is not in force at the height that carries it, because a height also has nil votes, votes on other proposals and later rounds, and a vote's key would then depend on the proposal it names. The thief of a hot key would still hold a valid key for every proposal that leaves the rotation out, so the height would not be revoked anyway, and every check of a vote would first have to read the proposal it names. Waiting one height costs one TFC.
-
-**Key number exactly one more.** Any higher number would let a briefly held or coerced cold key sign the maximum number and end rotation for that finalizer. Exactly one more limits a thief to the rotations it got signed, which it can race against the owner one number at a time. A rotation is therefore never signed ahead and left on the machine that votes.
-
-**Cold and hot keys.** A hash-based cold key survives a break of the hot schemes and can sign a finalizer's move to a replacement scheme. A hot key is a hybrid so that a break of one scheme alone does not forge a vote. The cold signature covers every field of a rotation, since signing only the new hot key would let an old signed key be attached to a new key number and put a stolen key back in force; the network is signed so a rotation on a test network does not replay on another.
-
-**First rotation, and a roster of keyed finalizers.** No proof-of-work action registers a finalizer; a bond only names one. A finalizer with no hot key stays off the roster. Counting it would let stake retargeted to a new cold key leave too little stake able to vote to decide the TFC that carries its first rotation, and the BFT chain would stop for good. Off the roster, that stake waits a TFC or two, like stake outside the top finalizers.
-
-**Quorum.** More than two thirds of the roster's stake is the smallest threshold for which any two quorums share stake that is not faulty, whatever the total. The usual threshold of $2f + 1$, with $f$ the largest integer below a third of the total, is the same only when the total is a multiple of three plus one; otherwise two such quorums can share only faulty stake.
-
-**TFC forks.** Two TFCs at one height need a third of the stake to sign twice, keys for two thirds of an old roster's stake, or a broken scheme, so a rule is needed only for a failure the design assumes away. A node accepts a block that names a TFC it did not store, because Crosslink 2 has a node validate the BFT chain a block names when it has not seen it [^tfl-book]; a node that refused would split from others by the order in which TFCs arrived. Finalizers stall rather than move to a fork. A vote binds its height and the slash forks in force but not the previous TFC, so a finalizer that moved to another fork would sign again at heights it had signed, which is equivocation. The fork also shows that a third of the roster signed twice, and a roster that still holds them should not finalize until a slash fork removes them. A third of the stake can already stall Tendermint by withholding votes, so the stall gives an attacker nothing new.
-
-**Equal work.** Crosslink adds no tie-break between chains of equal work. A node keeps the chain it saw first, as Zcash nodes do, so Crosslink's sticky rule never switches chains on a tie.
-
-**Genesis from proof-of-work state.** Every node derives the genesis TFC and the first roster from its own chain, so no ceremony, message or vote agrees them. The activation stages put $h_1$ deeper than the reorganization limit Zcash nodes already enforce when the BFT chain starts, so the block at $h_1$ is on every chain a node can follow.
-
-## Security argument
-
-The security analysis of Crosslink 2 [^tfl-book] (its repository is at https://github.com/zodl-inc/tfl-book) proves its results from a few definitions: Prefix Agreement of the proof-of-work protocol at depth $\sigma$ (Prefix Consistency, in this document's terms), Final Agreement of the BFT protocol, and the bound that fewer than one third of the voting units are ever cast non-honestly. The results carry over to this design as follows.
-
-- **Local fin-depth lemma.** For a node $i$ honest at time $t$ there is a time $r \le t$ with $\mathsf{fin}_i^t \preceq \mathsf{prune}_\sigma(\mathit{best}_i^r)$. It holds here by the same argument: $\mathsf{fin}$ is set only to a candidate, and $\mathsf{candidate}(H) \preceq \mathsf{prune}_\sigma(H)$ because a lowest common ancestor is an ancestor of both arguments.
-- **Prefix Lemma.** If $H_1 \preceq H_2$ are valid, then $\mathsf{LF}(H_1) \preceq_{\mathrm{bft}} \mathsf{LF}(H_2)$. It follows from Extension, which this design keeps.
-- **Safety Theorem, Prefix Agreement implies Assured Finality.** Under Prefix Consistency at depth $\sigma$, the local finalities of honest nodes at any two times are prefix-compatible. It follows from the Local fin-depth lemma and needs no assumption about the BFT protocol. It carries over unchanged: Linearity is stricter than Crosslink 2's, and sticky fork choice changes only which chain a node follows, and the lemma reads only the node's own best chains.
-- **Safety Theorem, Final Agreement implies Assured Finality.** Under Final Agreement the snapshots of decided TFCs lie on one chain, by Linearity, and every $\mathsf{fin}$ is at or below one of them. It carries over.
-- **Theorem on snapshots in the finalized view.** Under the one-third bound and Prefix Consistency at depth $\sigma$, every snapshot in a node's finalized view is on the best chain of every honest node after the epoch's first honest vote. It carries over; the honest-voting rule is what makes the signers' own chains contain the snapshot.
-- **Theorem on bft-valid blocks of one epoch.** Under the one-third bound, all valid blocks of one BFT height commit to the same proposal. This is bounded Tendermint's agreement and carries over.
-- **Conflicting local finalities** require a failure of Prefix Consistency at depth $\sigma$, and, under Linearity, also a failure of Final Agreement, because each $\mathsf{fin}$ is at or below the snapshot of a decided TFC.
-- **Rosters.** The roster of height $H$ depends only on the snapshot of the TFC at $H - 1$, which agreement fixes, so honest validators derive the same roster whatever their local finalities.
-
-A subverted BFT protocol, with more than one third of the stake faulty, can fork the BFT chain and name any snapshot. Honest local finalities stay prefix-compatible, because $\mathsf{fin}$ moves only along a node's own best chain and only to blocks it has buried $\sigma$ deep. What subversion costs is the liveness of finality and the integrity of rosters, not the safety of $\mathsf{fin}$.
-
-Liveness, in outline. The outline is not a proof.
-
-- **Proof of work.** Sticky fork choice refuses only chains that exclude $\mathsf{fin}$. By (1) and Prefix Consistency, every chain that the honest hash rate extends contains every honest node's $\mathsf{fin}$. A node therefore refuses the honest chain only after a failure of Prefix Consistency, and while it holds, honest nodes follow the chain with the most honest work. A stall of the BFT chain freezes $\mathsf{fin}$ and leaves selection above it as plain most-work.
-- **BFT chain.** A height decides when more than two thirds of the stake is honest, messages arrive within bounded Tendermint's timeouts, and a proposal exists that honest finalizers will vote for: one whose snapshot is $\sigma$ deep on their own best chains and strictly extends the previous snapshot. Proof of work supplies a new such proposal with every block unless best chains disagree about the snapshot, so a reorganization deeper than the proposal's lead delays the next TFC by about one block interval per round of disagreement.
-- **Progress of $\mathsf{fin}$.** A decided TFC moves $\mathsf{fin}$ only when a block of the best chain cites it. A miner that names an older TFC in every block, or builds from an old template, delays finality without invalidating its blocks. With a majority of hash rate behind such miners, $\mathsf{fin}$ stalls though the BFT chain does not. Finality then trails the best tip by an unbounded number of blocks, which Rationale accepts above.
-- **Partitions.** A partition in which one side finalizes past the fork point leaves the other side able to switch to it and the first side's nodes never switching to the other, whatever its work. Which nodes land on which side depends on how stake and hash rate are distributed.
-
-
-# Deployment
-
-## Network upgrade
-
-Crosslink is activated by a network upgrade, which also activates the transaction version that carries staking actions ([Crosslink: Staking](draft-shieldedlabs-crosslink-staking.md)) and the block header that carries a fat pointer. Before activation, a node follows the consensus rules of Zcash unchanged. At and after activation, a node applies this document from the heights given under Activation stages.
-
-A node that has not upgraded does not parse a header that carries a fat pointer, and so rejects every block above $h_2$ that has one. It stays on the chain that ends at $h_2$, and does not follow the upgraded network.
-
-TODO: Network upgrade name and activation height per network.
-
 ## Activation stages
 
-The BFT chain begins from proof-of-work state alone. Three heights define how. With $P$ the staking period and $D$ the staking day window (see [Crosslink: Staking § Staking days](draft-shieldedlabs-crosslink-staking.md#staking-days)),
+The BFT chain begins from proof-of-work state alone. Three heights define how. With $P$ the staking
+period and $D$ the staking day window (see staking days [^crosslink-staking-staking-days]),
 
 $$h_0 = 2P, \qquad h_1 = 3P + D, \qquad h_2 = \tfrac{7}{2}P.$$
 
-- $h_0$ is the first block that may carry a staking action. A staking action in a block below $h_0$ is invalid. $h_0$ is a multiple of $P$, so it opens a staking day.
-- $h_1$ is the first block after the staking day that begins at $3P$ has ended. Every bond created in that staking day counts in the stake at $h_1$, and the stake at $h_1$ selects the roster of BFT height 1.
-- $h_2$ is the height halfway through the staking period that begins at $3P$. A block at height $h_2$ or below has the null fat pointer. A block above $h_2$ may name a TFC. The block at $h_2$ is the first to pay the staking subsidy ([Crosslink: Staking § Deployment](draft-shieldedlabs-crosslink-staking.md#deployment)).
+- $h_0$ is the first block that may carry a staking action. A staking action in a block below $h_0$
+  is invalid. $h_0$ is a multiple of $P$, so it opens a staking day.
+- $h_1$ is the first block after the staking day that begins at $3P$ has ended. Every bond created
+  in that staking day counts in the stake at $h_1$, and the stake at $h_1$ selects the roster of BFT
+  height 1.
+- $h_2$ is the height halfway through the staking period that begins at $3P$. A block at height
+  $h_2$ or below has the null fat pointer. A block above $h_2$ may name a TFC. The block at $h_2$ is
+  the first to pay the staking subsidy (see when the staking subsidy begins
+  [^crosslink-staking-deployment]).
 
-A network's parameters MUST satisfy: $P$ even, so that $h_2$ is an integer; and $h_2 - h_1$ greater than the reorganization limit that Zcash nodes enforce. The last makes $h_1$ identical on every chain a node can follow at the moment it reaches $h_2$. Since $h_2 - h_1 = P/2 - D$, it requires $P/2 - D$ to exceed that limit. Because $h_0 = 2P$ is a multiple of $P$, activation starts at a height that is a multiple of the staking period.
+A network's parameters MUST satisfy: $P$ even, so that $h_2$ is an integer; and $h_2 - h_1$ greater
+than the reorganization limit that Zcash nodes enforce. The last makes $h_1$ identical on every
+chain a node can follow at the moment it reaches $h_2$. Since $h_2 - h_1 = P/2 - D$, it requires
+$P/2 - D$ to exceed that limit. Because $h_0 = 2P$ is a multiple of $P$, activation starts at a
+height that is a multiple of the staking period.
 
 | Stage | Formula | Mainnet | Crosslink test network |
 |---|---|---|---|
@@ -657,24 +1020,42 @@ A network's parameters MUST satisfy: $P$ even, so that $h_2$ is an integer; and 
 
 The test network's calendar is $P = 10{,}368$ and $D = 3{,}456$.
 
-Local finality is set at activation. The first time a node's best chain contains a block at height $h_2$, the node sets $\mathsf{fin}$ to the ancestor of that block at height $h_1$, stores it, and starts the BFT chain. Every block at or below $h_1$ is then final for the node. A node that syncs from genesis does this when it reaches $h_2$, and arrives at the same $\mathsf{fin}$ as one that was running at the time.
+Local finality is set at activation. The first time a node's best chain contains a block at height
+$h_2$, the node sets $\mathsf{fin}$ to the ancestor of that block at height $h_1$, stores it, and
+starts the BFT chain. Every block at or below $h_1$ is then final for the node. A node that syncs
+from genesis does this when it reaches $h_2$, and arrives at the same $\mathsf{fin}$ as one that was
+running at the time.
 
-A reorganization of the block at height $h_2$ itself, which can change the block at that height but not the block at $h_1$, does not change this $\mathsf{fin}$.
+A reorganization of the block at height $h_2$ itself, which can change the block at that height but
+not the block at $h_1$, does not change this $\mathsf{fin}$.
 
 ## BFT genesis
 
-The genesis TFC is the same on every node, and every node derives it from its own chain, never from the network. It has these contents.
+The genesis TFC is the same on every node, and every node derives it from its own chain, never from
+the network. It has these contents.
 
 - BFT height 0, and no parent: its parent fat pointer is null.
-- The $\sigma$ headers that follow $h_1$, at heights $h_1 + 1$ through $h_1 + \sigma$. Its snapshot is therefore the block at $h_1$.
-- The slash forks that the network's configuration schedules at BFT height 0, and a slash fork activation height set as for any TFC.
+- The $\sigma$ headers that follow $h_1$, at heights $h_1 + 1$ through $h_1 + \sigma$. Its snapshot
+  is therefore the block at $h_1$.
+- The slash forks that the network's configuration schedules at BFT height 0, and a slash fork
+  activation height set as for any TFC.
 - No key rotations.
 
-It is decided without votes. Its fat pointer names it at BFT height 0 and round 0 and has no signatures, and it is valid by construction. The first TFC that is voted on is BFT height 1. Its roster is the roster at the snapshot of the genesis TFC, the block at $h_1$ ([Crosslink: Staking § Voting roster](draft-shieldedlabs-crosslink-staking.md#voting-roster)), with the hot keys that the network's bootstrap configuration gives. The TFC at BFT height 1 may have the block at $h_1$ as its snapshot, repeating the genesis TFC's, as Linearity allows for a child of the genesis TFC.
+It is decided without votes. Its fat pointer names it at BFT height 0 and round 0 and has no
+signatures, and it is valid by construction. The first TFC that is voted on is BFT height 1. Its
+roster is the roster at the snapshot of the genesis TFC, the block at $h_1$ (the voting roster
+[^crosslink-staking-voting-roster]), with the hot keys that the network's bootstrap configuration
+gives. The TFC at BFT height 1 may have the block at $h_1$ as its snapshot, repeating the genesis
+TFC's, as Linearity allows for a child of the genesis TFC.
 
-The bootstrap configuration is part of the network's consensus parameters and is the same on every node: a list of pairs, a finalizer's cold key and its hot key in force at BFT height 1. A finalizer that the list does not name has no hot key in force at height 1 and is not counted.
+The bootstrap configuration is part of the network's consensus parameters and is the same on every
+node: a list of pairs, a finalizer's cold key and its hot key in force at BFT height 1. A finalizer
+that the list does not name has no hot key in force at height 1 and is not counted.
 
-If the roster of BFT height 1 is empty, because no stake is bonded to a finalizer with a hot key at the block at $h_1$, no TFC after the genesis TFC is ever decided. The roster of height 1 is fixed by the stake at $h_1$ and nothing later changes it, so the chain continues as proof of work, with $\mathsf{fin}$ at the block at $h_1$ and the genesis TFC the only one a block can name.
+If the roster of BFT height 1 is empty, because no stake is bonded to a finalizer with a hot key at
+the block at $h_1$, no TFC after the genesis TFC is ever decided. The roster of height 1 is fixed by
+the stake at $h_1$ and nothing later changes it, so the chain continues as proof of work, with
+$\mathsf{fin}$ at the block at $h_1$ and the genesis TFC the only one a block can name.
 
 TODO: Encoding of the bootstrap configuration, which depends on the post-quantum key encodings.
 
@@ -690,8 +1071,270 @@ TODO: Encoding of the bootstrap configuration, which depends on the post-quantum
 
 TODO: What are the Mainnet values of $\sigma$, $P$, $D$ and the roster size, and how large is the gap $h_2 - h_1$, given that the test network's gap is half a staking day?
 
+## Changes to ZIP 244 [^zip-0244]
+
+TODO: Write the change to the block commitments of ZIP 244 as replacement text.
+
+## Changes to the Zcash Protocol Specification
+
+TODO: Write the changes to § 7.6 ‘Block Header Encoding and Consensus’ [^protocol-blockheader] as replacement text: the fat pointer in the header, the block hash that excludes it, and the added block validity rules.
+
+## Applicability
+
+The rules of this ZIP apply to Mainnet and to the Crosslink test network. The parameter values that
+differ between them are given under [Parameters](#parameters).
+
+
+# Rationale
+
+## Relation to Crosslink 2
+
+Crosslink 2 [^tfl-book] has the same construction: two chains that refer to each other, a
+bounded-confirmation snapshot, and a node-local finality derived from the pair. The notation of this
+ZIP ($\preceq$, $\mathsf{LF}$, $\mathsf{snapshot}$, $\mathsf{prune}_\sigma$, $\mathsf{candidate}$)
+follows it. This design departs from it in three places on purpose, each described once below:
+strict Linearity, sticky fork choice, and no limit on the distance between the best tip and local
+finality.
+
+## Rationale for strict Linearity
+
+Crosslink 2 allows a TFC to repeat its parent's snapshot, so that a proposer can keep up a minimum
+rate of proposals. Bounded Tendermint can wait with no proposal, and proof of work does not stop, so
+the wait ends with the next block. A repeated snapshot would finalize nothing. Strict Linearity also
+limits the BFT chain to one TFC per snapshot, and makes the snapshots of decided TFCs a strictly
+increasing sequence on one chain, which the safety argument below uses.
+
+## Rationale for sticky fork choice
+
+The BFT chain only raises a floor, and only to blocks the node's own work-selected chain has
+$\sigma$ deep, so a BFT decision never causes a switch, and proof of work keeps choosing the chain
+above the floor. Crosslink 2 follows the chain that most extends the newest final snapshot, and its
+author concludes that nothing useful can be said about a snapshot once the BFT protocol may be
+subverted. Crosslink 2's liveness analysis rests on leaving the proof-of-work fork choice
+unmodified. The floor here is the node's own, so a subverted BFT protocol can choose when to
+finalize a block that the node's chain has buried $\sigma$ deep, and nothing else. The price is that
+this design has no liveness argument written for the refusal itself: a node whose finality excludes
+a heavier chain does not follow it, and gives up its own liveness for as long as that chain
+dominates.
+
+## Rationale for no limit on the finality gap
+
+Crosslink 2 can bound how far the best chain runs ahead of finality, by admitting blocks beyond a
+set distance only in a restricted form. This design does not restrict blocks by their distance from
+$\mathsf{fin}$: block production, rewards and transactions continue in a stall of the BFT chain. A
+rule that stopped or restricted the chain at a distance from finality would let an attacker who can
+stall the BFT chain stop the coin, which is a bigger harm than the lag it prevents. Two costs
+follow. A miner with enough hash rate to dominate the best chain can withhold the progress of
+finality at no cost in validity, because naming the parent's TFC is always valid. And an application
+that wants more than confirmation depth and less than a stop has no view that is both available and
+guaranteed to contain $\mathsf{fin}$ except the best chain itself.
+
+## Rationale for the fat pointer by hash
+
+A TFC carries proof-of-work headers, so embedding the TFC in a block would be recursive. The
+signatures that decided a TFC cannot be part of it. Hash and signatures beside it break the
+recursion at the price that a block may name a TFC that the node has not yet received, which the
+node then holds without judging.
+
+## Rationale for headers without fat pointers
+
+The headers a TFC carries are the proposer's best chain at proposal time, and proof of work may
+orphan them afterwards. They are written without their fat pointers so a TFC does not grow with the
+signatures of older TFCs, which would put a certificate inside each of its successors.
+
+## Rationale for the candidate clamp
+
+Taking the lowest common ancestor with $\mathsf{prune}_\sigma$ stops a TFC whose headers lie on a
+chain the node saw only shallowly from finalizing a block the node's own chain has buried less than
+$\sigma$ deep.
+
+When the $\sigma$ headers of $\mathsf{LF}(H)$ are all ancestors of $H$, the clamp does not bind. It
+binds when they lie on another chain that extends past $H$'s own, for example a short side chain
+whose blocks sit just above a snapshot and cite a TFC whose headers continue on a different, longer
+chain. Last Final Snapshot admits such a block. A subverted BFT protocol can decide a TFC whose
+headers come from any chain with valid proof of work, including one an adversary mined privately.
+With the clamp, a node's $\mathsf{fin}$ lies in $\mathsf{prune}_\sigma$ of its own earlier best
+chain, and with proof of work's agreement at depth $\sigma$, honest nodes' local finalities stay
+prefix-compatible without any assumption about the BFT protocol. Without it a subverted BFT protocol
+alone could give honest nodes conflicting local finalities.
+
+## Rationale for local finality staying out of consensus
+
+Honest nodes reach one chain through different histories, so their local finalities are
+prefix-compatible and not equal. A roster, a voting power or a slash fork membership read from it
+would differ between honest validators at the same BFT height. Prefix compatibility is not enough
+for a consensus input: it needs a proof that every validator derives the same value.
+
+## Rationale for honest voting
+
+The rule is that of Crosslink 2 [^tfl-book]. Validity is objective and the same for all validators.
+Honest voting depends on what a finalizer has seen, and the safety argument assumes that fewer than
+a third of the stake votes against it. Folding the rule into validity would make a proposal valid
+for one node and invalid for another, forever, because best chains differ and move; and a decision
+that a quorum made would be invalid for nodes that have not seen the snapshot yet.
+
+## Rationale for rotation through TFCs
+
+A rotation in a transaction would take effect only from finalized state, and finality can lag far
+behind. A rotation in a TFC is in force from the next BFT height. It is not in force at the height
+that carries it, because a height also has nil votes, votes on other proposals and later rounds, and
+a vote's key would then depend on the proposal it names. The thief of a hot key would still hold a
+valid key for every proposal that leaves the rotation out, so the height would not be revoked
+anyway, and every check of a vote would first have to read the proposal it names. Waiting one height
+costs one TFC.
+
+## Rationale for the key number
+
+Any higher number would let a briefly held or coerced cold key sign the maximum number and end
+rotation for that finalizer. Exactly one more limits a thief to the rotations it got signed, which
+it can race against the owner one number at a time. A rotation is therefore never signed ahead and
+left on the machine that votes.
+
+## Rationale for cold and hot keys
+
+A hash-based cold key survives a break of the hot schemes and can sign a finalizer's move to a
+replacement scheme. A hot key is a hybrid so that a break of one scheme alone does not forge a vote.
+The cold signature covers every field of a rotation, since signing only the new hot key would let an
+old signed key be attached to a new key number and put a stolen key back in force; the network is
+signed so a rotation on a test network does not replay on another.
+
+## Rationale for the first rotation and the roster of keyed finalizers
+
+No proof-of-work action registers a finalizer; a bond only names one. A finalizer with no hot key
+stays off the roster. Counting it would let stake retargeted to a new cold key leave too little
+stake able to vote to decide the TFC that carries its first rotation, and the BFT chain would stop
+for good. Off the roster, that stake waits a TFC or two, like stake outside the top finalizers.
+
+## Rationale for the quorum
+
+More than two thirds of the roster's stake is the smallest threshold for which any two quorums share
+stake that is not faulty, whatever the total. The usual threshold of $2f + 1$, with $f$ the largest
+integer below a third of the total, is the same only when the total is a multiple of three plus one;
+otherwise two such quorums can share only faulty stake.
+
+## Rationale for TFC forks
+
+Two TFCs at one height need a third of the stake to sign twice, keys for two thirds of an old
+roster's stake, or a broken scheme, so a rule is needed only for a failure the design assumes away.
+
+A node accepts a block that names a TFC it did not store, because Crosslink 2 has a node validate
+the BFT chain a block names when it has not seen it [^tfl-book]; a node that refused would split
+from others by the order in which TFCs arrived. Finalizers stall rather than move to a fork. A vote
+binds its height and the slash forks in force but not the previous TFC, so a finalizer that moved to
+another fork would sign again at heights it had signed, which is equivocation.
+
+The fork also shows that a third of the roster signed twice, and a roster that still holds them
+should not finalize until a slash fork removes them. A third of the stake can already stall
+Tendermint by withholding votes, so the stall gives an attacker nothing new.
+
+## Rationale for equal work
+
+Crosslink adds no tie-break between chains of equal work. A node keeps the chain it saw first, as
+Zcash nodes do, so Crosslink's sticky rule never switches chains on a tie.
+
+## Rationale for genesis from proof-of-work state
+
+Every node derives the genesis TFC and the first roster from its own chain, so no ceremony, message
+or vote agrees them. The activation stages put $h_1$ deeper than the reorganization limit Zcash
+nodes already enforce when the BFT chain starts, so the block at $h_1$ is on every chain a node can
+follow.
+
+## Rationale for the safety of honest voting
+
+Crosslink 2's safety theorems [^tfl-book] are that Prefix Agreement of the proof-of-work protocol at
+depth $\sigma$ implies Assured Finality, and that Final Agreement of the BFT protocol implies it.
+Both rest on rules this ZIP keeps: Tail Confirmation, Linearity (here strict, which implies
+Crosslink 2's), Valid Context, Extension, Last Final Snapshot, and $\mathsf{candidate}$ with its
+prune clamp. A decided TFC is final in its own context, so the BFT protocol's finality function is
+the identity on valid TFCs.
+
+## Security argument
+
+The security analysis of Crosslink 2 [^tfl-book] proves its results from a few definitions: Prefix
+Agreement of the proof-of-work protocol at depth $\sigma$ (Prefix Consistency, in this ZIP's terms),
+Final Agreement of the BFT protocol, and the bound that fewer than one third of the voting units are
+ever cast non-honestly. The results carry over to this design as follows.
+
+- **Local fin-depth lemma.** For a node $i$ honest at time $t$ there is a time $r \le t$ with
+  $\mathsf{fin}_i^t \preceq \mathsf{prune}_\sigma(\mathit{best}_i^r)$. It holds here by the same
+  argument: $\mathsf{fin}$ is set only to a candidate, and
+  $\mathsf{candidate}(H) \preceq \mathsf{prune}_\sigma(H)$ because a lowest common ancestor is an
+  ancestor of both arguments.
+- **Prefix Lemma.** If $H_1 \preceq H_2$ are valid, then
+  $\mathsf{LF}(H_1) \preceq_{\mathrm{bft}} \mathsf{LF}(H_2)$. It follows from Extension, which this
+  design keeps.
+- **Safety Theorem, Prefix Agreement implies Assured Finality.** Under Prefix Consistency at depth
+  $\sigma$, the local finalities of honest nodes at any two times are prefix-compatible. It follows
+  from the Local fin-depth lemma and needs no assumption about the BFT protocol. It carries over
+  unchanged: Linearity is stricter than Crosslink 2's, and sticky fork choice changes only which
+  chain a node follows, and the lemma reads only the node's own best chains.
+- **Safety Theorem, Final Agreement implies Assured Finality.** Under Final Agreement the snapshots
+  of decided TFCs lie on one chain, by Linearity, and every $\mathsf{fin}$ is at or below one of
+  them. It carries over.
+- **Theorem on snapshots in the finalized view.** Under the one-third bound and Prefix Consistency
+  at depth $\sigma$, every snapshot in a node's finalized view is on the best chain of every honest
+  node after the epoch's first honest vote. It carries over; the honest-voting rule is what makes
+  the signers' own chains contain the snapshot.
+- **Theorem on bft-valid blocks of one epoch.** Under the one-third bound, all valid blocks of one
+  BFT height commit to the same proposal. This is bounded Tendermint's agreement and carries over.
+- **Conflicting local finalities** require a failure of Prefix Consistency at depth $\sigma$, and,
+  under Linearity, also a failure of Final Agreement, because each $\mathsf{fin}$ is at or below the
+  snapshot of a decided TFC.
+- **Rosters.** The roster of height $H$ depends only on the snapshot of the TFC at $H - 1$, which
+  agreement fixes, so honest validators derive the same roster whatever their local finalities.
+
+A subverted BFT protocol, with more than one third of the stake faulty, can fork the BFT chain and
+name any snapshot. Honest local finalities stay prefix-compatible, because $\mathsf{fin}$ moves only
+along a node's own best chain and only to blocks it has buried $\sigma$ deep. What subversion costs
+is the liveness of finality and the integrity of rosters, not the safety of $\mathsf{fin}$.
+
+Liveness, in outline. The outline is not a proof.
+
+- **Proof of work.** Sticky fork choice refuses only chains that exclude $\mathsf{fin}$. By (1) and
+  Prefix Consistency, every chain that the honest hash rate extends contains every honest node's
+  $\mathsf{fin}$. A node therefore refuses the honest chain only after a failure of Prefix
+  Consistency, and while it holds, honest nodes follow the chain with the most honest work. A stall
+  of the BFT chain freezes $\mathsf{fin}$ and leaves selection above it as plain most-work.
+- **BFT chain.** A height decides when more than two thirds of the stake is honest, messages arrive
+  within bounded Tendermint's timeouts, and a proposal exists that honest finalizers will vote for:
+  one whose snapshot is $\sigma$ deep on their own best chains and strictly extends the previous
+  snapshot. Proof of work supplies a new such proposal with every block unless best chains disagree
+  about the snapshot, so a reorganization deeper than the proposal's lead delays the next TFC by
+  about one block interval per round of disagreement.
+- **Progress of $\mathsf{fin}$.** A decided TFC moves $\mathsf{fin}$ only when a block of the best
+  chain cites it. A miner that names an older TFC in every block, or builds from an old template,
+  delays finality without invalidating its blocks. With a majority of hash rate behind such miners,
+  $\mathsf{fin}$ stalls though the BFT chain does not. Finality then trails the best tip by an
+  unbounded number of blocks, which Rationale accepts above.
+- **Partitions.** A partition in which one side finalizes past the fork point leaves the other side
+  able to switch to it and the first side's nodes never switching to the other, whatever its work.
+  Which nodes land on which side depends on how stake and hash rate are distributed.
+
+
+# Deployment
+
+## Network upgrade
+
+Crosslink is activated by a network upgrade, which also activates the transaction version that
+carries staking actions (Crosslink: Staking [^crosslink-staking]) and the block header that carries
+a fat pointer. This ZIP requires Crosslink: Staking, Crosslink: Bounded Tendermint
+[^crosslink-bounded-tendermint] and Crosslink: Slash Forks [^crosslink-slash-forks], deployed with
+it. Before activation, a node follows the consensus rules of Zcash unchanged. At and after
+activation, a node applies this ZIP from the heights given under [Activation
+stages](#activation-stages).
+
+A node that has not upgraded does not parse a header that carries a fat pointer, and so rejects
+every block above $h_2$ that has one. It stays on the chain that ends at $h_2$, and does not follow
+the upgraded network.
+
+TODO: Network upgrade name and activation height per network.
+
+TODO: Name the network upgrade and its ZIP.
+
 
 # Reference implementation
+
+TODO: Link the reference implementation.
 
 TODO: Post-quantum finalizer keys and rotations are not implemented. Votes and fat pointers use Ed25519 signatures alone, and a signature entry of a fat pointer carries its signer's 32-byte key and not the signer's position in the roster.
 
@@ -705,7 +1348,7 @@ TODO: A TFC writes each terminated finalizer of a slash fork as a 32-byte key, n
 
 TODO: A block is identified by a hash that includes its fat pointer, and a TFC carries its headers with their fat pointers (GitHub issues #417 and #540).
 
-TODO: The node reports finality over placeholder RPC methods, with three statuses and no confirmation count, and without the condition of W4. The light-wallet server does not yet tell clients about finality.
+TODO: The node reports finality over placeholder RPC methods, with three statuses and no confirmation count, and without the condition of WL4. The light-wallet server does not yet tell clients about finality.
 
 TODO: A node that cannot follow the BFT chain, as in B4, drops BFT altogether, and its operator resynchronizes.
 
@@ -725,8 +1368,54 @@ TODO: When may a node that syncs from nothing trust a finalized block, given for
 
 [^BCP14]: [Information on BCP 14 — "RFC 2119: Key words for use in RFCs to Indicate Requirement Levels" and "RFC 8174: Ambiguity of Uppercase vs Lowercase in RFC 2119 Key Words"](https://www.rfc-editor.org/info/bcp14)
 
-[^protocol]: [Zcash Protocol Specification](https://zips.z.cash/protocol/protocol.pdf)
+[^protocol]: [Zcash Protocol Specification, Version 2026.9.1 [NU7] or later](https://zips.z.cash/protocol/protocol.pdf)
+
+[^protocol-blockchain]: [Zcash Protocol Specification, Version 2026.9.1 [NU7]. Section 3.3: The Block Chain](https://zips.z.cash/protocol/protocol.pdf#blockchain)
+
+[^protocol-networks]: [Zcash Protocol Specification, Version 2026.9.1 [NU7]. Section 3.12: Mainnet and Testnet](https://zips.z.cash/protocol/protocol.pdf#networks)
+
+[^protocol-blockheader]: [Zcash Protocol Specification, Version 2026.9.1 [NU7]. Section 7.6: Block Header Encoding and Consensus](https://zips.z.cash/protocol/protocol.pdf#blockheader)
+
+[^zip-0200]: [ZIP 200: Network Upgrade Mechanism](https://zips.z.cash/zip-0200)
+
+[^zip-0221]: [ZIP 221: FlyClient - Consensus-Layer Changes](https://zips.z.cash/zip-0221)
 
 [^zip-0244]: [ZIP 244: Transaction Identifier Non-Malleability](https://zips.z.cash/zip-0244)
 
 [^tfl-book]: [The Trailing Finality Layer Book (Crosslink 2), construction and security analysis](https://github.com/zodl-inc/tfl-book)
+
+[^crosslink-bounded-tendermint]: [Draft ZIP: Crosslink: Bounded Tendermint](draft-shieldedlabs-crosslink-bounded-tendermint.md)
+
+[^crosslink-bounded-tendermint-decisions]: [Draft ZIP: Crosslink: Bounded Tendermint, section "Decisions"](draft-shieldedlabs-crosslink-bounded-tendermint.md#decisions)
+
+[^crosslink-bounded-tendermint-equivocation]: [Draft ZIP: Crosslink: Bounded Tendermint, section "Equivocation"](draft-shieldedlabs-crosslink-bounded-tendermint.md#equivocation)
+
+[^crosslink-bounded-tendermint-votes]: [Draft ZIP: Crosslink: Bounded Tendermint, section "Votes"](draft-shieldedlabs-crosslink-bounded-tendermint.md#votes)
+
+[^crosslink-networking-proofs-of-chain-work]: [Draft ZIP: Crosslink: Network Protocol, section "Proofs of chain work"](draft-shieldedlabs-crosslink-networking.md#proofs-of-chain-work)
+
+[^crosslink-slash-forks]: [Draft ZIP: Crosslink: Slash Forks](draft-shieldedlabs-crosslink-slash-forks.md)
+
+[^crosslink-slash-forks-constants]: [Draft ZIP: Crosslink: Slash Forks, section "Constants"](draft-shieldedlabs-crosslink-slash-forks.md#constants)
+
+[^crosslink-slash-forks-slash-fork-rules]: [Draft ZIP: Crosslink: Slash Forks, section "Slash fork rules"](draft-shieldedlabs-crosslink-slash-forks.md#slash-fork-rules)
+
+[^crosslink-slash-forks-slash-forks-in-trailing-finality-certificates]: [Draft ZIP: Crosslink: Slash Forks, section "Slash forks in trailing finality certificates"](draft-shieldedlabs-crosslink-slash-forks.md#slash-forks-in-trailing-finality-certificates)
+
+[^crosslink-slash-forks-vote-namespace]: [Draft ZIP: Crosslink: Slash Forks, section "Vote namespace"](draft-shieldedlabs-crosslink-slash-forks.md#vote-namespace)
+
+[^crosslink-staking]: [Draft ZIP: Crosslink: Staking](draft-shieldedlabs-crosslink-staking.md)
+
+[^crosslink-staking-deployment]: [Draft ZIP: Crosslink: Staking, section "Deployment"](draft-shieldedlabs-crosslink-staking.md#deployment)
+
+[^crosslink-staking-finalizers]: [Draft ZIP: Crosslink: Staking, section "Finalizers"](draft-shieldedlabs-crosslink-staking.md#finalizers)
+
+[^crosslink-staking-rewards]: [Draft ZIP: Crosslink: Staking, section "Rewards"](draft-shieldedlabs-crosslink-staking.md#rewards)
+
+[^crosslink-staking-rosters]: [Draft ZIP: Crosslink: Staking, section "Rosters"](draft-shieldedlabs-crosslink-staking.md#rosters)
+
+[^crosslink-staking-staking-days]: [Draft ZIP: Crosslink: Staking, section "Staking days"](draft-shieldedlabs-crosslink-staking.md#staking-days)
+
+[^crosslink-staking-voting-roster]: [Draft ZIP: Crosslink: Staking, section "Voting roster"](draft-shieldedlabs-crosslink-staking.md#voting-roster)
+
+[^crosslink-staking-withdrawal-finality]: [Draft ZIP: Crosslink: Staking, section "Withdrawal finality"](draft-shieldedlabs-crosslink-staking.md#withdrawal-finality)
