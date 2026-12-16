@@ -118,8 +118,10 @@ pub struct NetworkStats {
 pub struct SortedRosterMember {
     /// The finalizer's identity.
     pub pub_key: PubKeyID,
-    /// The hot key it signs with at this height; `None` for a legacy identity, whose Ed25519 key
-    /// is its identity (PoC shortcut S4).
+    /// The hot key it signs with at this height. The node's roster builder always names it;
+    /// `None` is left to rosters written by hand (tests, the legacy engine) and means a legacy
+    /// identity, whose Ed25519 key is its identity (PoC shortcut S4), which a network without
+    /// legacy identities never seats.
     pub hot_key: Option<zcash_primitives::bft::scheme::PublicKey>,
     pub key_version: u64,
     pub stake: u64,

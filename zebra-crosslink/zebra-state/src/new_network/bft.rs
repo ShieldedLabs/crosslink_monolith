@@ -1051,7 +1051,9 @@ pub fn tenderlink_roster_from_internal(
 ///
 /// Each member signs with the hot key its snapshot names. A member with none signs with its
 /// identity's own Ed25519 key at version 0 where the network has `legacy_identities` (PoC
-/// shortcut S4), and has no seat where it does not (D7): nothing it signed could verify.
+/// shortcut S4), and has no seat where it does not (D7): nothing it signed could verify. Every
+/// member this returns names its key, so a roster built here never leaves the legacy key to
+/// [`SortedRosterMember::hot_key`]'s default, which knows nothing of the network.
 pub fn tenderlink_roster_for(
     vals: &[RosterMember],
     terminated: &HashSet<PubKeyID>,
@@ -1059,13 +1061,19 @@ pub fn tenderlink_roster_for(
 ) -> Vec<SortedRosterMember> {
     let mut ret: Vec<SortedRosterMember> = vals
         .iter()
-        .filter(|v| legacy_identities || v.hot_key.is_some())
-        .map(|v| SortedRosterMember {
-            hot_key: v.hot_key.as_ref().map(|hot_key| hot_key.hot_key.clone()),
-            key_version: v.hot_key.as_ref().map_or(0, |hot_key| hot_key.key_version),
-            pub_key: v.pub_key,
-            stake: v.voting_power,
-            cumulative_stake: 0,
+        .filter_map(|v| {
+            let (hot_key, key_version) = match &v.hot_key {
+                Some(published) => (published.hot_key.clone(), published.key_version),
+                None if legacy_identities => (zcash_primitives::bft::scheme::PublicKey::Ed25519(v.pub_key.0), 0),
+                None => return None,
+            };
+            Some(SortedRosterMember {
+                hot_key: Some(hot_key),
+                key_version,
+                pub_key: v.pub_key,
+                stake: v.voting_power,
+                cumulative_stake: 0,
+            })
         })
         .filter(|m| !terminated.contains(&m.pub_key))
         .collect();
@@ -4619,6 +4627,27 @@ mod tests {
                 "{} of 12 under the {} quorum", signers.len(), if strict_quorum { "strict" } else { "2f+1" },
             );
         }
+    }
+
+    /// The roster builder names every member's hot key: the published one, or under legacy
+    /// identities the identity's own Ed25519 key at version 0. Without legacy identities a member
+    /// with no published key has no seat, rather than the legacy key by default.
+    #[test]
+    fn roster_names_each_hot_key_and_seats_no_keyless_member_without_legacy_identities() {
+        use zcash_primitives::bft::{hot_key::PublishedHotKey, scheme::PublicKey};
+        let published = PublishedHotKey { key_version: 3, hot_key: PublicKey::Bonsai040([9; 40]) };
+        let stakes = [
+            RosterMember { pub_key: PubKeyID([1; 32]), voting_power: 2, hot_key: Some(published.clone()), ..Default::default() },
+            RosterMember { pub_key: PubKeyID([2; 32]), voting_power: 1, ..Default::default() },
+        ];
+        let legacy = tenderlink_roster_for(&stakes, &HashSet::new(), true);
+        assert_eq!(legacy.len(), 2);
+        assert_eq!((legacy[0].hot_key.clone(), legacy[0].key_version), (Some(published.hot_key.clone()), 3));
+        assert_eq!((legacy[1].hot_key.clone(), legacy[1].key_version), (Some(PublicKey::Ed25519([2; 32])), 0));
+        let strict = tenderlink_roster_for(&stakes, &HashSet::new(), false);
+        assert_eq!(strict.len(), 1);
+        assert_eq!(strict[0].pub_key, PubKeyID([1; 32]));
+        assert_eq!(strict[0].hot_key, Some(published.hot_key));
     }
 
     /// The nil roster decides only genesis: no signatures, round 0, commit bit set.
