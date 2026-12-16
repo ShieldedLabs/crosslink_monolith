@@ -447,7 +447,7 @@ TODO: How is the value of $\sigma$ chosen for Mainnet?
 ### Finalizer keys and signatures
 
 A finalizer is identified by a long-lived cold key. The cold key signs with a hash-based signature
-scheme (Bonsai), which rests on hash functions alone and so survives a break of the hot signature
+scheme (BLINCS), which rests on hash functions alone and so survives a break of the hot signature
 schemes. It signs key rotations and nothing else. The cold key is the finalizer's identity: bonds
 are delegated to it (finalizers [^crosslink-staking-finalizers]), rosters list it, and slash forks
 terminate it.
