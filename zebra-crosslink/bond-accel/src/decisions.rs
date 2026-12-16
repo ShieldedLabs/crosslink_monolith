@@ -60,7 +60,9 @@ pub const DECISION_COMMISSION_IN_SHARES_BY_INTEGER_STAKE: () = ();
 pub const DECISION_DEPOSIT_ROUNDS_TO_POOL: () = ();
 
 /// **Pencilled: a bank-to-bond conversion moves `ceil(a · S / T)` of the bank's shares.** The new
-/// bond reads exactly `a`, the bank pays at most one share (2^-32 zats) extra, the finalizer's
+/// bond reads exactly `a` (given `share_bits − rescale_bits ≥ total_frac_bits`, so one share is
+/// worth at most one fixed-point unit, as the pencilled options have), the bank pays at most one
+/// share (2^-32 zats) extra, the finalizer's
 /// share count and stake do not change, and nothing is minted or burned. An idle bank (zats)
 /// pays `a` and the bond is minted as a deposit. Alternatives: move `floor(a · S / T)` shares
 /// (the bond reads `a − 1`, like a deposit); settle the bank to zats and mint (two roundings, and

@@ -138,6 +138,10 @@ fn run_inner(model: &mut dyn Model, blocks: &[Block], trace: &Trace, roster_n: u
     let mut principal: BTreeMap<BondId, u64> = BTreeMap::new();
     // Unbonding bonds' fixed values, as the model reported them at unbond.
     let mut unbonding: BTreeMap<BondId, u64> = BTreeMap::new();
+    // Bonds whose conversion the model's bank could not cover, and which of those the trace has
+    // since unbonded; the run continues without them.
+    let mut skipped: std::collections::BTreeSet<BondId> = std::collections::BTreeSet::new();
+    let mut skipped_unbonding: std::collections::BTreeSet<BondId> = std::collections::BTreeSet::new();
     let (mut principal_in, mut issued, mut paid_out) = (0u128, 0u128, 0u128);
     let mut removal = 0usize;
     let mut elapsed = 0.0f64;
@@ -145,8 +149,22 @@ fn run_inner(model: &mut dyn Model, blocks: &[Block], trace: &Trace, roster_n: u
 
     for (h, block) in blocks.iter().enumerate() {
         let t = Instant::now();
-        let mut removed: Vec<(BondId, u64, bool)> = Vec::new();
+        // (bond, value, kind): kind 0 unbond, 1 burn of an active bond, 2 a removal the trace
+        // recorded for a bond this model skipped (keeps the trace's removals aligned).
+        let mut removed: Vec<(BondId, u64, u8)> = Vec::new();
         for a in &block.actions {
+            if skipped.contains(&a.bond()) {
+                // The model could not cover this bond's conversion; skip what follows on it.
+                match *a {
+                    Action::Unbond { bond } => {
+                        removed.push((bond, 0, 2));
+                        skipped_unbonding.insert(bond);
+                    }
+                    Action::Burn { bond } if !skipped_unbonding.remove(&bond) => removed.push((bond, 0, 2)),
+                    _ => {}
+                }
+                continue;
+            }
             match *a {
                 Action::Create { bond, amount, finalizer } => {
                     model.create(bond, amount, finalizer);
@@ -154,7 +172,13 @@ fn run_inner(model: &mut dyn Model, blocks: &[Block], trace: &Trace, roster_n: u
                     principal_in += amount as u128;
                 }
                 Action::Retarget { bond, to } => model.retarget(bond, to),
-                Action::Unbond { bond } => removed.push((bond, model.unbond(bond), false)),
+                Action::Unbond { bond } => {
+                    // Held until withdrawn; recorded now so a burn or withdrawal later in the same
+                    // block takes the fixed-value path, as the trace does.
+                    let value = model.unbond(bond);
+                    unbonding.insert(bond, value);
+                    removed.push((bond, value, 0));
+                }
                 Action::Burn { bond } => match unbonding.remove(&bond) {
                     Some(fixed) => {
                         let burned = model.burn(bond);
@@ -162,7 +186,7 @@ fn run_inner(model: &mut dyn Model, blocks: &[Block], trace: &Trace, roster_n: u
                             report.failure.get_or_insert(format!("bond {bond} burned {burned} while unbonding at {fixed}"));
                         }
                     }
-                    None => removed.push((bond, model.burn(bond), true)),
+                    None => removed.push((bond, model.burn(bond), 1)),
                 },
                 Action::Withdraw { bond } => {
                     let paid = model.withdraw(bond);
@@ -179,7 +203,8 @@ fn run_inner(model: &mut dyn Model, blocks: &[Block], trace: &Trace, roster_n: u
                     let bank = model.bank(finalizer);
                     if bank < amount {
                         report.failure.get_or_insert(format!("finalizer {finalizer}'s bank {bank} cannot cover a conversion of {amount}"));
-                        return;
+                        skipped.insert(bond);
+                        continue;
                     }
                     model.convert(bond, finalizer, amount);
                     principal.insert(bond, amount);
@@ -192,16 +217,15 @@ fn run_inner(model: &mut dyn Model, blocks: &[Block], trace: &Trace, roster_n: u
         elapsed += t.elapsed().as_secs_f64();
         issued += block.pos_total as u128;
 
-        for (bond, value, burned) in removed {
+        for (bond, value, kind) in removed {
             let exact = &trace.removals[removal];
             removal += 1;
+            if kind == 2 {
+                continue;
+            }
             report.bonds.add(exact.error_of(value));
             let p = principal.remove(&bond).expect("removed bonds were created");
             report.starved += u64::from(starved(p, value, exact));
-            if !burned {
-                // Held until withdrawn.
-                unbonding.insert(bond, value);
-            }
         }
 
         if (h as u32 + 1) % trace.check_every == 0 {
@@ -233,6 +257,9 @@ fn run_inner(model: &mut dyn Model, blocks: &[Block], trace: &Trace, roster_n: u
 
     let debug = std::env::var_os("BOND_ACCEL_DEBUG").is_some();
     for (&bond, exact) in &trace.end_values {
+        if skipped.contains(&bond) {
+            continue;
+        }
         let value = model.value(bond);
         if debug && exact.error_of(value).abs() > 50.0 {
             eprintln!("{}: bond {bond} principal {} exact {} model {value}", report.model, principal[&bond], exact.whole);
