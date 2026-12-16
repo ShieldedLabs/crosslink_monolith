@@ -67,6 +67,10 @@ TODO: Sources: `crosslink_book/src/crosslink-design-overview-20260914/open-quest
 
 TODO: Sources: `crosslink_book/src/crosslink-design-overview-20260914/04-bft-side.md`, `crosslink_book/src/crosslink-design-overview-20260914/05-mutual-reference.md`; `zebra-crosslink/zebra-state/src/new_network/bft.rs`.
 
+### Voting on trailing finality certificates
+
+TODO: Sources: `zebra-crosslink/zebra-state/src/new_network/bft.rs`; `tenderlink/src/lib.rs`.
+
 ## Block format
 
 ### Fat pointer
