@@ -335,7 +335,7 @@ value, and the step's timeout casts nil.
 
 A finalizer votes for at most one value in a round, the value of the proposal it holds for that round; every other vote of the round is nil. It sends at most one prevote and one precommit per round and never takes one back.
 
-When two valid TFCs exist at the previous height, a finalizer takes as its previous TFC the one that the proof-of-work block at the tip of its best chain names, and until a block names one, the one it stored first, and votes only for a TFC that extends it.
+A finalizer that holds two decided TFCs at one BFT height signs no proposal, vote or round entry vote until a slash fork resolves the fork ([Crosslink: Trailing Finality § Voting on trailing finality certificates](draft-shieldedlabs-crosslink-finality.md#voting-on-trailing-finality-certificates)).
 
 ## Rounds and steps
 
@@ -550,7 +550,7 @@ Zebra Crosslink implements this protocol in its BFT engine, with votes over the 
 
 TODO: The post-quantum hot keys, and the encoding of messages under them, are not implemented as specified.
 
-TODO: The previous-TFC choice under a TFC fork (issue #537) is not implemented: a node keeps the first TFC it stores and does not replace it.
+TODO: The stall under a TFC fork (issue #537) is not implemented: a finalizer keeps the first TFC it stores at a height and goes on signing above it.
 
 TODO: Rule 11 acts only on votes that arrive together in one message, such as a round-jump certificate, not on votes gathered across messages.
 

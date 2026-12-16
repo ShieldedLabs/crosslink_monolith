@@ -272,14 +272,14 @@ Whether $\mathsf{snapshot}(B)$ is $\sigma$ deep on the validator's own best chai
 Validity is the same for every validator. Whether a finalizer votes for a valid proposal depends on what it has seen. Honest voting is Crosslink 2's [^tfl-book]. Let $\mathit{best}$ be a finalizer's best chain, with tip $T$. The finalizer votes for a proposal $B$ at a moment only if
 
 - **Valid proposal criterion.** $B$ is a valid TFC (see Validity of trailing finality certificates), and
-- **Confirmed best-chain criterion.** $\mathsf{snapshot}(B)$ is in $\mathit{best}$ at depth at least $\sigma$, that is, $\mathsf{snapshot}(B) \preceq T\lceil^{\sigma}$, and
-- **Fork criterion.** $B$ extends the TFC fork that the best chain names. Let $C = \mathsf{LF}(T)$ when $T$'s fat pointer is not null. If $\mathsf{ht}(C) < \mathsf{ht}(B)$, the parent of $B$ is $C$ or a descendant of $C$. Otherwise the parent of $B$ is the ancestor of $C$ at BFT height $\mathsf{ht}(B) - 1$. While the best chain names no TFC at or past the height of the fork, the parent of $B$ is on the fork of that height that the finalizer stored first.
+- **Confirmed best-chain criterion.** $\mathsf{snapshot}(B)$ is in $\mathit{best}$ at depth at least $\sigma$, that is, $\mathsf{snapshot}(B) \preceq T\lceil^{\sigma}$.
 
-A finalizer for which $B$ is not yet determinable, or that does not hold $\mathsf{snapshot}(B)$, does not vote for $B$. A node accepts a proof-of-work block that names a TFC it did not store, judging that TFC against its own ancestry, and replaces its stored chain of TFCs with the fork the best chain names.
+A finalizer for which $B$ is not yet determinable, or that does not hold $\mathsf{snapshot}(B)$, does not vote for $B$.
 
 1. **Asked before every vote.** The finalizer evaluates the conditions before every prevote for $B$, before every precommit for $B$, and before it adopts $B$ as its valid value in a round, each time anew.
 2. **Withholding.** A finalizer for which the condition is false does none of these. Bounded Tendermint proceeds as if the messages that call for the vote had not arrived: the timeout of the step votes nil, and a later evaluation that finds the condition true votes for $B$ if the step has not ended.
 3. **Decisions.** The condition is not asked of a decision. A node decides on a quorum of precommits for a valid TFC wherever its snapshot lies ([Crosslink: Bounded Tendermint § Decisions](draft-shieldedlabs-crosslink-bounded-tendermint.md#decisions)).
+4. **TFC fork.** A finalizer that holds two decided TFCs at one BFT height signs nothing, at any height, until a slash fork resolves the fork ([Crosslink: Slash Forks](draft-shieldedlabs-crosslink-slash-forks.md)).
 
 Honest proposal. A proposer SHOULD set the headers of its proposal to the last $\sigma$ headers of its own best chain, $T\lceil^{\sigma}$ being the snapshot, and SHOULD make no proposal while that would violate Linearity, until its best chain changes. It MAY propose a window of $\mathit{best}$ that ends below its tip. Validators do not check any of this.
 
@@ -476,13 +476,13 @@ What a node knows when it holds two such TFCs:
 - $\mathsf{fin}$ does not depend on which of them a node holds. It moves only by L1, through the candidate of the node's own best chain.
 - The roster of BFT height $H + 1$ is read from the snapshot of the TFC at $H$, so nodes that disagree on which TFC counts at $H$ derive different rosters from there on.
 
-The TFCs a node holds, with their parents, form a tree rooted at the genesis TFC. A TFC fork is two TFCs of one BFT height with different hashes. The followed chain of a node is the path of that tree from the genesis TFC to the tip on which the node votes and whose fat pointers it takes as parents.
+The TFCs a node holds, with their parents, form a tree rooted at the genesis TFC. A TFC fork is two TFCs of one BFT height with different hashes. The followed chain of a node is the path of that tree from the genesis TFC through the TFC that its best chain names.
 
 Rule C1. One chain of proof-of-work blocks names TFCs on one path of the tree. Extension compares TFCs by ancestry in the tree, so a block that names a TFC of the same BFT height as its parent's TFC, but a different one, is invalid.
 
-Rule C2. A finalizer votes only for a proposal that extends the fork that the best chain names, as under Voting on trailing finality certificates: the fork of $\mathsf{LF}(T)$ for the tip $T$ of its best chain, and while the best chain names no TFC at or past the height of the fork, the fork the finalizer stored first. This is the previous TFC that [Crosslink: Bounded Tendermint § Validity and the voting rule](draft-shieldedlabs-crosslink-bounded-tendermint.md#validity-and-the-voting-rule) has a finalizer take when two valid TFCs exist at the previous height.
+Rule C2. A finalizer that holds two decided TFCs at one BFT height signs nothing until a slash fork resolves the fork (rule 4 of Voting on trailing finality certificates). It does not move its votes to either fork.
 
-Rule C3. A node MUST accept a proof-of-work block whose pointer names a decided TFC on a fork it has not followed, once it holds that TFC and its ancestors back to the genesis TFC and has judged each against its own ancestry. The roster of each BFT height is read from the snapshot of the TFC before it on that path, and key rotations, slash forks and the slash fork activation height take effect along the path of the TFC that carries them, never from another fork. If the block is on the node's best chain, the followed chain becomes the path through that TFC.
+Rule C3. A node MUST accept a proof-of-work block whose pointer names a decided TFC on a fork it has not followed, once it holds that TFC and its ancestors back to the genesis TFC and has judged each against its own ancestry, never by which TFC it received first. The roster of each BFT height is read from the snapshot of the TFC before it on that path, and key rotations, slash forks and the slash fork activation height take effect along the path of the TFC that carries them, never from another fork. If the block is on the node's best chain, the followed chain becomes the path through that TFC.
 
 Rule C4. $\mathsf{fin}$ does not depend on the followed chain (L1). Because $\mathsf{fin}$ moves only to blocks a node's own best chain has buried $\sigma$ deep, a TFC fork whose snapshots lie on two proof-of-work branches does not give two honest nodes conflicting $\mathsf{fin}$ unless proof of work's agreement at depth $\sigma$ has also failed. A node whose $\mathsf{fin}$ is on the other branch refuses this one by F2, whatever fork it follows.
 
@@ -598,7 +598,7 @@ Crosslink 2 [^tfl-book] is the construction this design is inspired by: two chai
 
 **Quorum.** More than two thirds of the roster's stake is the smallest threshold for which any two quorums share stake that is not faulty, whatever the total. The usual threshold of $2f + 1$, with $f$ the largest integer below a third of the total, is the same only when the total is a multiple of three plus one; otherwise two such quorums can share only faulty stake.
 
-**Followed fork.** Two TFCs at one height need a third of the stake to sign twice, keys for two thirds of an old roster's stake, or a broken scheme, so a rule is needed only for a failure the design assumes away. The best proof-of-work chain names a fork, and a block can name only a fork on one path (Extension), so a finalizer that follows the fork the best chain names votes where the proof-of-work chain already points, and the first stored fork is only a default until a block names one. A node that could not accept a block naming a fork it had not stored would hold a fork its own best chain contradicts. Resolving by stake or by the first TFC seen was rejected, since neither is anchored in the chain that settles ordering.
+**TFC forks.** Two TFCs at one height need a third of the stake to sign twice, keys for two thirds of an old roster's stake, or a broken scheme, so a rule is needed only for a failure the design assumes away. A node accepts a block that names a TFC it did not store, because Crosslink 2 has a node validate the BFT chain a block names when it has not seen it [^tfl-book]; a node that refused would split from others by the order in which TFCs arrived. Finalizers stall rather than move to a fork. A vote binds its height and the slash forks in force but not the previous TFC, so a finalizer that moved to another fork would sign again at heights it had signed, which is equivocation. The fork also shows that a third of the roster signed twice, and a roster that still holds them should not finalize until a slash fork removes them. A third of the stake can already stall Tendermint by withholding votes, so the stall gives an attacker nothing new. Following the fork the best chain names, and keeping the first TFC stored, were rejected for these reasons.
 
 **Equal work.** Crosslink adds no tie-break between chains of equal work. A node keeps the chain it saw first, as Zcash nodes do, so Crosslink's sticky rule never switches chains on a tie.
 
@@ -697,7 +697,7 @@ Zebra Crosslink implements this specification, with its own bounded Tendermint e
 
 TODO: Post-quantum finalizer keys and rotations are not implemented. Votes and fat pointers use Ed25519 signatures alone, and a signature entry of a fat pointer carries its signer's 32-byte key and not the signer's position in the roster.
 
-TODO: A node follows only the TFC chain it stored first, never replaces it, and holds a block that names a TFC outside it without judging it, where C2 and C3 say otherwise (GitHub issue #537).
+TODO: A node follows only the TFC chain it stored first and holds a block that names a TFC outside it without judging it, where C3 says otherwise, and a finalizer goes on signing on that chain, where C2 has it stop (GitHub issue #537).
 
 TODO: Equal-work chains are ordered by tip hash and not by first seen. The code sets $\mathsf{fin}$ on the first block that names a TFC and not at activation (L3), so it has no value until then.
 
