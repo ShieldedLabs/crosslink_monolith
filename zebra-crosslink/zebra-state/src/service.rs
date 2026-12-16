@@ -789,6 +789,11 @@ impl ReadStateService {
             .borrow_mapped(|non_finalized_state| non_finalized_state.best_chain().cloned())
     }
 
+    /// The hot key `identity` last published on the best chain.
+    pub(crate) fn published_hot_key(&self, identity: &zcash_primitives::bft::PubKeyID) -> Option<zcash_primitives::bft::hot_key::PublishedHotKey> {
+        check::published_hot_key(identity, self.latest_best_chain().as_deref(), &self.db)
+    }
+
     /// The chain a block at `height` on the best tip is validated against: the best chain, or
     /// with none, one seeded from the finalized tip, as committing the block would. If a slash
     /// activates at `height`, its burns are applied, because they land before the block's

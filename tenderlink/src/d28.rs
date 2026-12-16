@@ -1753,12 +1753,17 @@ fn hash_vote(h: &mut blake3::Hasher, v: &Vote) {
     }
 }
 /// The roster position these keys sign at: their identity's, if they hold the key that entry
-/// names. A node without that key observes.
+/// names. A node without that key observes, and says so.
 fn local_member(c: &Config, key: &HotKeys) -> usize {
-    c.members
-        .iter()
-        .position(|m| key.signs_as(m))
-        .unwrap_or(usize::MAX)
+    match c.members.iter().position(|m| key.signs_as(m)) {
+        Some(me) => me,
+        None => {
+            if let Some(member) = c.members.iter().find(|m| m.identity == key.identity()) {
+                key.warn_unheld(member);
+            }
+            usize::MAX
+        }
+    }
 }
 
 pub mod atomic;

@@ -182,6 +182,8 @@ struct Inner {
     /// co-signatures these keys have made: what a run watches a rotation by.
     signed_as_version: AtomicU64,
     cosigned: AtomicU64,
+    /// One more than the version `warn_unheld` last warned of; zero before any.
+    unheld_warned: AtomicU64,
 }
 
 /// One identity's hot keys, by version. Cheap to clone: clones share keys and counters.
@@ -208,6 +210,7 @@ impl HotKeys {
             signing_nanos: AtomicU64::new(0),
             signed_as_version: AtomicU64::new(0),
             cosigned: AtomicU64::new(0),
+            unheld_warned: AtomicU64::new(0),
         }))
     }
 
@@ -227,6 +230,7 @@ impl HotKeys {
             signing_nanos: AtomicU64::new(0),
             signed_as_version: AtomicU64::new(0),
             cosigned: AtomicU64::new(0),
+            unheld_warned: AtomicU64::new(0),
         }))
     }
 
@@ -242,6 +246,7 @@ impl HotKeys {
             signing_nanos: AtomicU64::new(0),
             signed_as_version: AtomicU64::new(0),
             cosigned: AtomicU64::new(0),
+            unheld_warned: AtomicU64::new(0),
         }))
     }
 
@@ -300,6 +305,21 @@ impl HotKeys {
     pub fn signs_as(&self, member: &Member) -> bool {
         member.identity == self.identity()
             && self.public_key(member.key_version).as_ref() == Some(&member.hot_key)
+    }
+
+    /// Warns, once for each version in a row, that the roster names this identity with a hot
+    /// key these keys do not hold, so the node signs nothing: a build without `bonsai` derives
+    /// other keys than the published ones, or the seed is not the one that certified the key.
+    pub(super) fn warn_unheld(&self, member: &Member) {
+        let warned = member.key_version.wrapping_add(1);
+        if self.0.unheld_warned.swap(warned, Ordering::Relaxed) != warned {
+            tracing::warn!(
+                key_version = member.key_version,
+                named = ?member.hot_key.scheme(),
+                derived = ?self.public_key(member.key_version).map(|key| key.scheme()),
+                "the roster names this node's identity with a hot key it does not hold: it signs nothing until a roster names one it holds",
+            );
+        }
     }
 
     pub fn sign(&self, version: u64, context: &[u8], message: &[u8]) -> Result<Sig> {

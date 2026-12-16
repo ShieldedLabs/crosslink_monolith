@@ -109,13 +109,24 @@ pub(crate) fn bond_txid(bond: &DelegationBond, chain: Option<&Chain>, finalized_
     })
 }
 
+/// The hot key `identity` last published on `chain`, or on the finalized state when `chain` is
+/// `None`.
+pub fn published_hot_key(
+    identity: &PubKeyID,
+    chain: Option<&Chain>,
+    finalized_state: &ZebraDb,
+) -> Option<zcash_primitives::bft::hot_key::PublishedHotKey> {
+    chain
+        .and_then(|chain| chain.hot_keys.get(identity).cloned())
+        .or_else(|| finalized_state.finalizer_hot_key(identity))
+}
+
 /// The hot-key version in force for `identity` on `chain`, or on the finalized state when `chain`
 /// is `None`: its last certificate's. Under legacy identities an identity with no certificate has
 /// version 0 in force, its own Ed25519 key (S4); otherwise `None`.
 pub fn hot_key_version_in_force(identity: &PubKeyID, chain: Option<&Chain>, finalized_state: &ZebraDb) -> Option<u64> {
-    chain
-        .and_then(|chain| chain.hot_keys.get(identity).map(|hot_key| hot_key.key_version))
-        .or_else(|| finalized_state.finalizer_hot_key(identity).map(|hot_key| hot_key.key_version))
+    published_hot_key(identity, chain, finalized_state)
+        .map(|hot_key| hot_key.key_version)
         .or_else(|| finalized_state.network().crosslink_parameters().legacy_identities.then_some(0))
 }
 

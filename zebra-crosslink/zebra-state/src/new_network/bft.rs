@@ -2202,6 +2202,28 @@ fn links_to_tip(chain: &BftChain, block: &TFC) -> bool {
     block.previous_block_fat_ptr.points_at_block_hash() == chain.tip_block_hash()
 }
 
+/// Warns, as BFT starts, when the hot key the best chain last published for this node's identity is
+/// not the one the node derives for that version: once a roster names that key the node would
+/// observe and sign nothing. A build without the `bonsai` feature derives Ed25519 keys where the
+/// published ones are Bonsai, for one; a node started from another secret, for another.
+fn warn_if_published_hot_key_is_not_derived(read_state: &ReadState, hot_keys: &tenderlink::d28::HotKeys) {
+    let identity = PubKeyID(hot_keys.identity());
+    let Some(published) = read_state.published_hot_key(&identity) else {
+        return;
+    };
+    let derived = hot_keys.public_key(published.key_version);
+    if derived.as_ref() != Some(&published.hot_key) {
+        tracing::warn!(
+            name: "bft.hot_key_not_derived",
+            identity = %identity,
+            key_version = published.key_version,
+            published = ?published.hot_key.scheme(),
+            derived = ?derived.as_ref().map(|key| key.scheme()),
+            "the chain names a hot key for this node's identity that this node does not derive: it will sign nothing while a roster names it",
+        );
+    }
+}
+
 /// Tells D28 the hot key each identity last published on the best chain, which co-signatures
 /// are checked against (PoC shortcut S7), and logs the count of verified co-signatures each time
 /// it doubles.
@@ -3436,6 +3458,7 @@ impl BftRunner {
         config.payload_mode = launch.payload_mode;
         config.metrics = Some(Arc::clone(&D28_METRICS));
         *D28_HOT_KEYS.lock().unwrap() = Some(launch.hot_keys.clone());
+        warn_if_published_hot_key_is_not_derived(&self.read_state, &launch.hot_keys);
         let image_path = launch.image_path.clone();
         let backend = match super::d28_image::D28ImageFile::open(
             &image_path,
