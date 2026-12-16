@@ -46,24 +46,20 @@ The node will not reorg past this block. It is node-local and monotone, advanced
 
 No protocol quantity lies between the best tip and `fin`. A "confirmed" display is plain PoW confirmation depth, never final.
 
-### No bounded availability
+### The finality gap
 
-Nothing in the protocol bounds how far the best chain can run ahead of finality. The *finality gap* is the number of blocks of the best chain above `fin`. A design could bound it in three parts: a limit `L` on the gap; a rule that admits a PoW block more than `L` blocks past its snapshot only if it is a stalled block, one that carries no ordinary spending (for Zcash, a coinbase-only block); and a client view that stays at most `L` blocks ahead of `fin` and never leaves its prefix. This design has none of them. The consequences:
+The *finality gap* is the number of blocks of the best chain above `fin`. The protocol places no bound on it:
 
 - **`candidate(best)` can lag without any validity cost.** Extension permits `LF(H) = LF(parent(H))`, and Valid Context and Last Final Snapshot are always satisfiable by reusing the parent's `context_bft`, so a chain that never updates its context stays valid at any height. Progress of `fin` while the BFT protocol is live depends on miners following the context-selection procedure (section 4), which is not a validity rule. A miner with enough hash rate to dominate the best chain can withhold finality progress at no cost in validity.
-- **The finality gap is unbounded.** During a finalization stall the best chain keeps accepting ordinary spending transactions at any distance past `fin`, and their rollback exposure grows with the gap. Nothing in consensus bounds the gap or restricts which transactions a block far past the snapshot may carry.
-- **No client view is both available and guaranteed to extend `fin`.** An application that does not want to stop with finality reads the best tip or a confirmation prefix (Client views, below).
-- **The application choice is between two views.** An application reads `fin` and stops with finality, or reads a best-chain view that never stops and has no bound on how much can be rolled back to `fin`.
+- **Spending continues at any distance past `fin`.** During a finalization stall the best chain keeps accepting ordinary spending transactions, and their rollback exposure grows with the gap.
+- **An application reads one of two views.** It reads `fin` and stops with finality, or reads the best tip or a confirmation prefix (Client views, below), which never stops and has no bound on how much can be rolled back to `fin`.
 
-Sticky fork choice keeps `fin ⪯ best`, which is the prefix relation a bounded client view would hold by definition. It does not limit the finality gap, and it costs local liveness whenever the dominant chain excludes `fin` (section 9).
+Sticky fork choice keeps `fin ⪯ best`. It does not limit the finality gap, and it costs local liveness whenever the dominant chain excludes `fin` (section 9).
 
 <details>
-<summary><strong>Rationale</strong>: why none of the three parts of a bound is kept</summary>
+<summary><strong>Rationale</strong>: why the gap is unbounded</summary>
 
-1. **The gap limit and the stalled-block rule.** The rule needs a definition of which blocks are stalled blocks, and a producer is constrained to produce them only while its own view of the finalization point is not advancing, so an adversary that subverts the BFT protocol without stopping finalization is never constrained. With no stalled blocks the rule would reduce to `height(H) − height(snapshot(LF(H))) ≤ L`. During a BFT stall no context can lower that depth, so the PoW chain would halt `L` blocks past the snapshot. That is bounded availability in its strictest form, and it is rejected: stopping the chain is a naive approach with serious security problems under proof of work, and any loss of best-chain liveness is a bug because it allows tail-thrashing attacks on the unfinalized tail. `L` and a stalled-block predicate have no other use.
-2. **The bounded client view.** Such a view, `prune_μ(best)` when `fin ⪯ prune_μ(best)` and `fin` otherwise, differs from a plain confirmation depth only in its fallback to `fin`, which exists to keep `fin` below the view. Without a bound there is nothing for the view to bound.
-
-The gap bound is technically independent of the rest of the construction: without it the protocol keeps its advantages, but the incentive to pull the finalization point forward is weaker. Under bounded availability a miner withholding finality progress would have been confined to stalled blocks after `L`. This design accepts the unbounded gap, and the withholding it allows, in exchange for never halting the chain.
+A bound on the gap would stop the PoW chain, or at least its ordinary spending, during every BFT stall: no context can lower the distance from a block to its snapshot while no TFC is decided. A halted PoW chain has serious security problems, and any loss of best-chain liveness allows tail-thrashing attacks on the unfinalized tail. Crosslink keeps the chain and its spending live through every BFT stall, and accepts the unbounded gap and the withholding of finality progress it allows.
 
 </details>
 

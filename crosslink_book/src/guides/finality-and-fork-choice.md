@@ -322,10 +322,7 @@ The higher-work C chain forks from `P3`, below finalized `P5`. `C8` cites the ol
 
 **Result under raw fork choice:** miners extend an unfinalizable best chain with ordinary spends, and the finality gap grows without bound. Raw fork choice may return to P; intervention is needed only if C stays dominant and finality must resume elsewhere.
 
-This outcome assumes agreement of the BFT chain and that nodes enforce Linearity and the Last Final Snapshot rule. A Crosslink node does not follow raw work onto C in the first place:
-
-- **Raw fork choice.** Keep `bc_best = C8`, keep `fin = P5`, and prevent valid snapshots from crossing forks. Nothing restricts later C blocks: spends accumulate past `fin` for as long as C dominates, and would be rolled back if the best chain returns to P.
-- **Crosslink's fork choice.** Sticky fork choice, described next (rule F2 of [Trailing Finality § Best chain](../zips/draft-shieldedlabs-crosslink-finality.md#best-chain)). The node never switches to a chain that does not contain `fin`, and rejects blocks that fork below its finalized tip. `C8` never becomes its best chain, whatever C's work; the node stays on P and keeps `fin = P5`. This enforces `fin ⪯ bc_best`, not the stronger property that an unfinalized `sigma`-deep prefix can never be displaced.
+This outcome assumes agreement of the BFT chain and that nodes enforce Linearity and the Last Final Snapshot rule. A Crosslink node does not follow raw work onto C in the first place. Its fork choice is sticky fork choice, described next (rule F2 of [Trailing Finality § Best chain](../zips/draft-shieldedlabs-crosslink-finality.md#best-chain)). The node never switches to a chain that does not contain `fin`, and rejects blocks that fork below its finalized tip. `C8` never becomes its best chain, whatever C's work; the node stays on P and keeps `fin = P5`. This enforces `fin ⪯ bc_best`, not the stronger property that an unfinalized `sigma`-deep prefix can never be displaced.
 
 ## Sticky fork choice
 

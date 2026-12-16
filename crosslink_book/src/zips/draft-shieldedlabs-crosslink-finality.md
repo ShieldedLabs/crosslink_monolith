@@ -251,8 +251,7 @@ Where a rule has no need of a node or a time, they are left out.
 Messages can be delayed or dropped without bound; each is received at most once; and a message is
 authenticated as coming from its sender wherever a protocol needs that. Neither synchrony nor
 partial synchrony is assumed. A property below is claimed for every execution that satisfies its
-assumptions. It is not a probability: whatever probability the assumptions fail with passes to the
-conclusion unchanged.
+assumptions, and whatever probability the assumptions fail with passes to the conclusion unchanged.
 
 ### The proof-of-work subprotocol
 
@@ -1207,16 +1206,11 @@ differ between them are given under [Parameters](#parameters).
 
 ## Rationale for the model and assumptions
 
-The assumptions are stated of executions and not as probabilities. An argument of the form "in an
+The assumptions are stated of executions. An argument of the form "in an
 execution where these properties are not violated, this cannot happen" needs no probability, and
 whatever probability the premises fail with passes to the conclusion. Any probabilistic reasoning is
 done separately, and the property that failed in a given execution is the one the argument needs,
-whatever the odds of its failing. The form also avoids the model of partial synchrony with a global
-stabilization time, which was devised for a consensus problem that is decided once and that
-guarantees nothing about liveness of a protocol that never ends. It does not require the
-proof-of-work subprotocol to be a Nakamoto-style protocol, and it does not depend on how large
-$\sigma$ must be for a given failure probability, which is a question about a chosen $\sigma$.
-
+whatever the odds of its failing.
 Prefix Consistency and Prefix Agreement hold at a large enough $\sigma$ for a proof-of-work protocol
 because honest nodes collectively find blocks faster than an adversary, and communicate well enough
 to act as one network racing it. A private mining attack that tries a rollback of $\sigma$ blocks
@@ -1272,11 +1266,9 @@ name a TFC that the node has not yet received, which the node then holds without
 
 The headers a TFC carries are the proposer's best chain at proposal time, and proof of work may
 orphan them afterwards. They show every validator that the snapshot had $\sigma$ confirmations when
-the proposal was made, and tell the validator which blocks to fetch. A proposer that carried hashes
-alone would have to guess which blocks the validators have seen, and would propose only blocks that
-it expects most of them to hold already, and a validator could not check the work and the difficulty
-of the tail before it fetched anything. Showing the headers lets a proposer propose its own best
-chain at once, which improves the trade between finalization latency and security. They are written
+the proposal was made, and tell the validator which blocks to fetch. A validator can check the work and the
+difficulty of the tail before it fetches anything. Showing the headers lets a proposer propose its
+own best chain at once, without guessing which blocks the validators hold; that improves the trade between finalization latency and security. They are written
 without their fat pointers so a TFC does not grow with the signatures of older TFCs, which would
 put a certificate inside each of its successors.
 

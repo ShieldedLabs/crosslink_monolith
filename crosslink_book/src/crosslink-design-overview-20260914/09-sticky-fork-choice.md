@@ -15,21 +15,15 @@ Every node, and in particular every miner, must choose a best chain given inform
 
 Most work wins: the best chain is the highest-work valid chain, and ties go to the greater tip hash. A node can follow a heavier chain that excludes its own finalized block. The finalized point is then left on an abandoned branch. The validity rules constrain each block only relative to the TFC that block cites, and a chain can keep citing an older, still-valid TFC, so raw fork choice does not require the best chain to contain the node's `fin`. Raw fork choice also means the miner uses nothing from the BFT protocol beyond the validity rules when it chooses among valid chains.
 
-#### Follow the latest BFT snapshot
+#### What sticky fork choice refuses
 
-The best chain must extend the snapshot of the newest final TFC in view. That point need not be on any chain the node has selected, nor `σ`-confirmed in one. No safety or liveness argument is known for this rule. One reason is that an analysis that treats the BFT protocol as possibly subverted can say nothing useful about `snapshot(B)`: a subverted protocol can name any snapshot, so a node that must follow it hands the BFT protocol control of its chain choice. The rule is also not stated for a design with Linearity, and a discussion of it leans on the bounded-availability machinery that this design omits (section 10).
+Sticky fork choice uses `fin`, which advances only to `candidate(best)`, a point on the node's own best chain at or below `prune_σ(best)`.
 
-#### How sticky fork choice relates to following the latest snapshot
+With Last Final Snapshot, every chain that sticky fork choice refuses ends in a block whose last final TFC is strictly older than the one from which `fin` was last advanced. Suppose `fin` was advanced from a chain with last final TFC `F`, so `fin ⪯ snapshot(F)`. A chain `new` with `F ⪯bft LF(new)` has `snapshot(F) ⪯ snapshot(LF(new))` by Linearity, and `snapshot(LF(new)) ⪯ new` by Last Final Snapshot, so `new` contains `fin`. The refused chains are therefore stale-context chains: chains whose blocks keep citing a TFC older than the one `fin` came from, which is how an adversary would try to give a node a chain that excludes its `fin`.
 
-The two rules differ in their floor. The latest-snapshot rule uses `snapshot(B)` for the newest final TFC `B` in view. Sticky fork choice uses `fin`, which advances only to `candidate(best)`, a point on the node's own best chain at or below `prune_σ(best)`.
+Two properties of sticky fork choice:
 
-Under Final Agreement and Linearity, `fin ⪯ snapshot(B)`: `fin` is at or below the snapshot of some final TFC, and the snapshots of final TFCs lie on one chain. Every chain containing `snapshot(B)` then contains `fin`, so sticky fork choice refuses a subset of the chains the latest-snapshot rule refuses. Without Linearity the two floors can conflict, and neither set of refused chains contains the other.
-
-With Last Final Snapshot as well, every chain that sticky fork choice refuses ends in a block whose last final TFC is strictly older than the one from which `fin` was last advanced. Suppose `fin` was advanced from a chain with last final TFC `F`, so `fin ⪯ snapshot(F)`. A chain `new` with `F ⪯bft LF(new)` has `snapshot(F) ⪯ snapshot(LF(new))` by Linearity, and `snapshot(LF(new)) ⪯ new` by Last Final Snapshot, so `new` contains `fin`. The refused chains are therefore stale-context chains: chains whose blocks keep citing a TFC older than the one `fin` came from, which is how an adversary would try to give a node a chain that excludes its `fin`.
-
-Two properties of sticky fork choice set it apart from the alternatives:
-
-- It leaves proof of work's fork choice almost untouched, which keeps liveness tractable, unlike a rule such as Casper FFG's, whose fork choice follows the justified checkpoint. A node never switches to a chain with less work, and an advance of `fin` never causes a switch, because `fin` advances only along the current chain. A node can instead refuse a switch. The liveness of that refusal is argued only in outline, in the Finality ZIP's [Security argument](../zips/draft-shieldedlabs-crosslink-finality.md#security-argument).
+- It leaves proof of work's fork choice almost untouched, which keeps liveness tractable. A node never switches to a chain with less work, and an advance of `fin` never causes a switch, because `fin` advances only along the current chain. A node can instead refuse a switch. The liveness of that refusal is argued only in outline, in the Finality ZIP's [Security argument](../zips/draft-shieldedlabs-crosslink-finality.md#security-argument).
 - A subverted BFT protocol still cannot place `fin` off the node's best chain or above `prune_σ(best)`. It can choose when to finalize: a `σ`-confirmed prefix finalized before a Prefix Consistency failure would displace it is the branch the node keeps.
 
 </details>
@@ -158,7 +152,7 @@ That matters only when the BFT protocol is subverted. A subverted BFT protocol c
 
 The bound it gives is the Local fin-depth property: for a node `i` honest at time `t`, there is a time `r ≤ t` with `fin_i^t ⪯ prune_σ(best_i^r)`. Take `r` as the last time `fin` changed, or genesis if it never has. At `r > 0`, `fin` was set to `candidate(best^r)`, and `candidate(H) ⪯ prune_σ(H)` because an lca is an ancestor of both of its arguments. At genesis both sides are the genesis block. Combined with Prefix Agreement at depth `σ` it gives Assured Finality (section 4), which requires honest nodes' `fin` values at arbitrary times to be prefix-compatible, not equal at the same moment.
 
-The clamp ensures that the candidate is at least `σ`-confirmed. The alternative is a stronger Last Final Snapshot rule that requires `snapshot(LF(H)) ⪯ prune_σ(H)` of every block; in practice the candidate rarely differs from `snapshot(LF(H))`. This design takes the clamp, which leaves the validity rule untouched.
+The clamp ensures that the candidate is at least `σ`-confirmed. In practice the candidate rarely differs from `snapshot(LF(H))`, and the clamp leaves the validity rule untouched.
 
 </details>
 

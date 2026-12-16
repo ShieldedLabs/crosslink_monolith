@@ -36,7 +36,7 @@ Tail Confirmation is objective: every validator checks the same headers the same
 
 The headers are the proposer's best chain at proposal time, and the PoW chain may orphan them afterwards, after which no node can serve their blocks. The headers' own proof of work is the evidence of work a TFC carries. The snapshot is what the TFC finalizes, so a validator must hold it, with its ancestry, to place it on a chain.
 
-An honest validator usually holds the snapshot already. If it does not, its best chain is more than `σ` blocks behind the honest proposer's, which Prefix Consistency (below) rules out for a well-connected node. Headers rather than bare hashes let a validator check the proof of work and the difficulty adjustment locally before it fetches any block, which limits what a flood of bogus proposals can cost it. A node need not store headers that overlap the ones its parent TFC carries.
+An honest validator usually holds the snapshot already. If it does not, its best chain is more than `σ` blocks behind the honest proposer's, which Prefix Consistency (below) rules out for a well-connected node. The headers let a validator check the proof of work and the difficulty adjustment locally before it fetches any block, which limits what a flood of bogus proposals can cost it. A node need not store headers that overlap the ones its parent TFC carries.
 
 
 
@@ -45,7 +45,7 @@ An honest validator usually holds the snapshot already. If it does not, its best
 <details>
 <summary><strong>Rationale</strong>: why Linearity is strict</summary>
 
-A BFT protocol whose liveness needs proposers to propose at a minimum rate would need Linearity to be non-strict, `snapshot(parent(B)) ⪯bc snapshot(B)`, so that a proposer whose own tail breaks Linearity could still repeat its parent's headers. Tendermint has no such need: its nodes can all wait while none of them holds a valid proposal. Proof of work does not stop, so the wait ends with the next PoW block on a chain that contains the parent's snapshot. A repeated snapshot finalizes nothing new, so repeating would not end the wait sooner.
+Strict Linearity costs Tendermint no liveness: its nodes can all wait while none of them holds a valid proposal. Proof of work does not stop, so the wait ends with the next PoW block on a chain that contains the parent's snapshot. A repeated snapshot finalizes nothing new, so repeating would not end the wait sooner.
 
 Strict Linearity also rate-limits the BFT chain: it decides at most one TFC per new PoW snapshot, and anything a TFC carries, such as `do_not_include_until_bc_height`, waits for the PoW chain to advance.
 
@@ -79,7 +79,7 @@ The two rules give safety by two independent routes (assumptions and goals below
 
 - **Linearity, with the BFT protocol's Final Agreement,** puts the snapshots of decided TFCs on one PoW chain, because the snapshots along the BFT chain increase and Final Agreement puts every honest node's decided TFCs on that one BFT chain. Every local finality lies at or below one of those snapshots, so Assured Finality follows without any safety assumption about proof of work.
 - **Last Final Snapshot, with the `σ` carried headers,** makes each candidate final snapshot a `σ`-confirmed prefix of the observer's own best chain, so proof of work's Prefix Agreement gives Assured Finality without any assumption about the BFT protocol.
-- **Together** they remove the sanitization that a design with unrelated snapshots needs. If successive final snapshots could lie on different PoW chains, the finalized ledger would have to be assembled from their concatenation, deleting transactions that became invalid, such as double spends. That changes block contents and heights and breaks the guarantee that a finalized transaction is a transaction of the chain. Here the finalized ledger is a prefix of one PoW chain, unmodified, and every consensus rule on transactions applies unchanged.
+- **Together** they make the finalized ledger a prefix of one PoW chain, unmodified, so every consensus rule on transactions applies unchanged and a finalized transaction is a transaction of the chain.
 
 Linearity also stops a proposal whose headers fork from a much earlier block, where the difficulty could have been far lower, and it limits the disruption a subverted BFT protocol can cause, since the finalized chain is a PoW chain and its safety is no worse than proof of work's own. It is relative to the parent TFC's snapshot, whether or not that TFC is final in any particular context, because it must hold whenever the parent becomes final.
 
@@ -129,7 +129,7 @@ The headers above the snapshot need not all lie on its best chain: the chain may
 
 Validity is separate from voting because validity is objective and voting is not. A proposal that more than two thirds of the voting power signs is still not a valid TFC unless it meets the validity rules, and no honest node accepts it, even with a correct quorum certificate. That keeps the finalized chain safe against a flaw in the BFT protocol or its assumptions, even a complete break of the finalizer signature scheme, as long as proof of work holds.
 
-Including the headers in the proposal helps the proposer, because it does not have to guess which blocks the finalizers hold; and it gives finalizers what they need to fetch. Without the headers, a proposer would propose only blocks it expects most finalizers to hold already, which raises finalization latency.
+Including the headers in the proposal helps the proposer, because it does not have to guess which blocks the finalizers hold; and it gives finalizers what they need to fetch. That lowers finalization latency.
 
 ### Linearity and PoW reorganizations
 
@@ -141,7 +141,7 @@ A proposer at tip T carries headers T - `σ` + 1 through T, so the decided TFC's
 
 ### Assumptions and goals
 
-Safety is stated about executions in which certain properties hold. They are properties of an execution, not probabilities: the argument says that where they hold a bad outcome cannot happen, and whatever probability they fail with passes through to the outcome.
+Safety is stated about executions in which certain properties hold. They are properties of an execution: the argument says that where they hold a bad outcome cannot happen, and whatever probability they fail with passes through to the outcome.
 
 - **Prefix Consistency at depth `σ`** (proof of work). For all times `t ≤ u` and nodes `i`, `j` honest at `t` and `u` respectively, `prune_σ(best_i^t) ⪯ best_j^u`. A node's `σ`-confirmed prefix is never contradicted by any honest node later, itself included. It holds when honest nodes find blocks faster than an adversary and communicate reliably enough to act as one network racing it, so a lasting partition between honest nodes violates it. A node that cannot reach the network is treated as not honest.
 - **Prefix Agreement at depth `σ`** (proof of work). For all times `t`, `u` and nodes `i`, `j` honest at `t` and `u`, `prune_σ(best_i^t)` and `prune_σ(best_j^u)` are comparable. Two honest nodes agree on their confirmed prefixes, whichever has seen more.

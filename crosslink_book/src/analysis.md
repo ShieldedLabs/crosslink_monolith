@@ -7,4 +7,4 @@ This chapter collects frameworks and results for analyzing the safety and securi
 
 ## Security Analysis
 
-The safety and liveness of Crosslink, under stated assumptions on proof of work and on the BFT protocol, are argued in this book, not taken from elsewhere. The properties and assumptions are stated in the [Security argument](./zips/draft-shieldedlabs-crosslink-finality.md#security-argument) of the Trailing Finality ZIP, together with the TODO for the argument itself.
+The [Security argument](./zips/draft-shieldedlabs-crosslink-finality.md#security-argument) of the Trailing Finality ZIP states Crosslink's safety and liveness goals and the assumptions on proof of work and on the BFT protocol they rest on.
