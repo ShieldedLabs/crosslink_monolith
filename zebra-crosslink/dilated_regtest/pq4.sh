@@ -7,10 +7,18 @@
 # miner, reported as a relay stall) and the run watches it co-sign, switch and keep deciding.
 # Builds with release-iter by default.
 #
-#   dilated_regtest/pq4.sh check   one run in PAYLOAD's mode (default inline); exit 0 on PASS
+#   dilated_regtest/pq4.sh check   one run in PAYLOAD's mode (default inline); exit 0 on PASS,
+#                                  1 on FAILED, 3 on STALL (every check passed, but only after
+#                                  node 3's v1 certificate stalled in relay and v2 was used)
 #   dilated_regtest/pq4.sh all     check once per mode in PAYLOADS (default "inline outlined
-#                                  merkle:32768"); exit 0 if every run passed
+#                                  merkle:32768"); exit 1 if any failed, else 3 if any stalled
 #   dilated_regtest/pq4.sh up|status|down   as net4.sh, in PAYLOAD's mode
+#
+# It checks that every decision each node logs, and every PoW block from activation to the tip,
+# carries a quorum of Bonsai signatures; that each peer verifies node 3's co-signatures; that
+# node 3 signs as the new version from the first roster whose snapshot holds its certificate;
+# and that after the switch each node decides 10 heights at no worse than twice its own time a
+# height before the rotation, node 3 signing most of those certificates.
 #
 # Each mode's run is in $OUT_DIR/pq4-<mode>/ (OUT_DIR defaults to out/; OUT names one run's
 # directory outright) and ends with a `measured:` block: real milliseconds per BFT height; per
@@ -134,44 +142,59 @@ rate() {
   echo "$va $vb $ta $tb" | awk '{ d = $4 - $3; if (d > 0) printf "%.0f %.1f\n", ($2 - $1) / d, d; else print "0 0" }'
 }
 
+# Milliseconds per BFT height over node $1's bft.pq_stats lines $2 to $3 (1-based; $3 negative
+# counts from the end), then the first height and the last.
+per_height() {
+  local L a b
+  L=$(pq_lines "$1"); a=$(echo "$L" | sed -n "${2}p")
+  if [ "${3#-}" != "$3" ]; then b=$(echo "$L" | tail -n "${3#-}" | head -1); else b=$(echo "$L" | sed -n "${3}p"); fi
+  echo "$(echo "$a" | ts_of) $(echo "$b" | ts_of) $(echo "$a" | field height) $(echo "$b" | field height)" \
+    | awk '{ if ($4 > $3) printf "%.0f %d %d\n", 1000 * ($2 - $1) / ($4 - $3), $3, $4; else print "0 0 0" }'
+}
+
+# Each of node $1's bft.pq_stats lines that breaks the certificate shape: height 0 (the bootstrap's
+# genesis) has no signers, and every later certificate a quorum (3 of 4) of Bonsai signatures of
+# the Bonsai size, its section 2 bytes and each signer's identity and signature. Prints one line
+# per fault.
+bad_pq_lines() {
+  pq_lines "$1" | awk -v tag="$BONSAI_TAG" -v size="$BONSAI_SIG_BYTES" '
+    function get(key,   m) { if (match($0, " " key "=\"?[^ \"]*")) { m = substr($0, RSTART + length(key) + 2, RLENGTH - length(key) - 2); sub(/^"/, "", m); return m } return "" }
+    {
+      h = get("height"); n = get("signers") + 0; tags = get("sig_tags"); sizes = get("sig_bytes"); section = get("certificate_bytes") + 0
+      if (h == 0) { if (n != 0) print "height 0 has " n " signers"; next }
+      bad = ""
+      if (n < 3) bad = bad " " n " signers;"
+      k = split(tags, t, ","); for (i = 1; i <= k; i++) if (t[i] != tag) { bad = bad " tag " t[i] ";"; break }
+      j = split(sizes, z, ","); for (i = 1; i <= j; i++) if (z[i] != size) { bad = bad " size " z[i] ";"; break }
+      if (k != n || j != n) bad = bad " " k " tags and " j " sizes for " n " signers;"
+      if (section != 2 + n * (32 + size)) bad = bad " section " section " B;"
+      if (bad != "") print "height " h ":" bad
+    }'
+}
+
 check_pq() {
-  trap 'stop_pidfiles; drop_lock; kill ${WATCHDOG:-} 2>/dev/null' EXIT
-  ( sleep "${TIMEOUT:-1500}"; kill -TERM $$ ) >/dev/null 2>&1 & WATCHDOG=$!
-  trap 'echo "FAILED: timed out after ${TIMEOUT:-1500} s; logs in $OUT"; exit 1' TERM
+  arm_watchdog
   say "payload mode $PAYLOAD, strict identities, Bonsai hot keys; out $OUT"
   setup || { echo "FAILED during setup; logs in $OUT"; exit 1; }
   write_env
 
-  #-- Bonsai certificates: every node decides, and each certificate is a quorum of Bonsai signatures
-  for n in $NODES; do D0[$n]=$(decided $n); P0[$n]=$(pq_lines $n | wc -l); done
+  #-- steady deciding before the rotation
+  for n in $NODES; do D0[$n]=$(decided $n); P0[$n]=$(pq_lines $n | wc -l); STEADY[$n]=$((P0[n] + 1)); done
   say "letting the network decide for $WATCH s"; sleep "$WATCH"; sample
   for n in $NODES; do
     [ "$(decided $n)" -gt "${D0[$n]}" ] || fail "node$n decided no TFC in $WATCH s"
-    last=$(pq_lines $n | tail -1)
-    tags=$(echo "$last" | field sig_tags); sizes=$(echo "$last" | field sig_bytes); signers=$(echo "$last" | field signers)
-    say "node$n last decision: height $(echo "$last" | field height), $signers signers, tags $tags, sizes $sizes, section $(echo "$last" | field certificate_bytes) B, signed as v$(echo "$last" | field signed_as_version)"
-    [ "${signers:-0}" -ge 3 ] || fail "node$n's last certificate has ${signers:-no} signers"
-    [ -n "$tags" ] && [ -z "$(echo "$tags" | tr ',' '\n' | grep -vx "$BONSAI_TAG")" ] || fail "node$n's certificate has tags $tags, not all Bonsai ($BONSAI_TAG)"
-    [ -n "$sizes" ] && [ -z "$(echo "$sizes" | tr ',' '\n' | grep -vx "$BONSAI_SIG_BYTES")" ] || fail "node$n's certificate has sizes $sizes, not $BONSAI_SIG_BYTES"
-    ID[$n]=$(echo "$last" | field identity)
+    last=$(pq_lines $n | tail -1); ID[$n]=$(echo "$last" | field identity)
+    say "node$n last decision: height $(echo "$last" | field height), $(echo "$last" | field signers) signers, tags $(echo "$last" | field sig_tags), section $(echo "$last" | field certificate_bytes) B, signed as v$(echo "$last" | field signed_as_version)"
   done
-  # A PoW block whose body carries a certificate, read from its raw bytes on node 2.
-  CERT_BLOCK=""; t=$(tip 2)
-  for ((h = t; h > ACTIVATION_HEIGHT && h > t - 40; h--)); do
-    c=$(block_certificate 2 $h) || continue
-    [ "${c%% *}" -gt 0 ] && { CERT_BLOCK="$h $c"; break; }
-  done
-  if [ -z "$CERT_BLOCK" ]; then fail "no PoW block in the 40 below node2's tip $t carries a certificate"
-  else
-    set -- $CERT_BLOCK
-    say "PoW block $1: $2 signatures, tags $3, sizes $4, certificate section $5 B, block $6 B"
-    [ -z "$(echo "$3" | tr ',' '\n' | grep -vx "$BONSAI_TAG")" ] || fail "PoW block $1's certificate has tags $3"
-    [ "$5" = $((2 + $2 * (32 + BONSAI_SIG_BYTES))) ] || fail "PoW block $1's certificate section is $5 B, not 2 + $2 x $((32 + BONSAI_SIG_BYTES))"
-  fi
-  STEADY_FROM=$((P0[0] + 1))
 
   #-- node ROTATE rotates to hot key v1: it co-signs, then signs with v1 from the roster that names it
-  ROT_FROM=$(( $(pq_lines $ROTATE | wc -l) + 1 )); ROT_V=1; STALL=""
+  for n in $NODES; do
+    PRE[$n]=$(pq_lines $n | wc -l)
+    set -- $(per_height $n "${STEADY[$n]}" "${PRE[$n]}"); PRE_MS[$n]=$1
+    say "node$n before the rotation: ${PRE_MS[$n]} ms a height over BFT heights $2..$3"
+    [ "${PRE_MS[$n]}" -gt 0 ] || fail "node$n decided too few heights before the rotation to time them"
+  done
+  ROT_FROM=$(( PRE[ROTATE] + 1 )); ROT_V=1; STALL=""
   while :; do
     r=$(wtx $ROTATE wallet_staking_action "[{\"PublishHotKey\":{\"key_version\":$ROT_V}}]"); ROT_TX=$(txid_of "$r")
     [ -n "$ROT_TX" ] || fail "node$ROTATE's v$ROT_V certificate: $r"
@@ -179,9 +202,9 @@ check_pq() {
     # Seconds, not the run's deadline: a certificate that reaches no miner expires in 40 blocks.
     saved=$DEADLINE; DEADLINE=$(( $(date +%s) + 120 )); ROT_H=$(mined 0 "$ROT_TX"); DEADLINE=$saved
     [ "$ROT_H" -gt 0 ] && { say "  mined at $ROT_H"; break; }
-    # Seen once in nine rotations: the transaction sat in its own node's mempool until it
-    # expired and reached no miner, while the same relay carried every other certificate within
-    # seconds. Versions may skip (D5), so the next one is tried once and the stall reported.
+    # Seen once in nine rotations, not root-caused: the transaction sat in its own node's mempool
+    # until it expired and reached no miner. Versions may skip (D5), so the next one is tried
+    # once, to see the rest of the run, but the run ends as a STALL, not a PASS.
     in_own=$(rpc $ROTATE getrawmempool | jq -r --arg t "$ROT_TX" '.result | index($t) != null' 2>/dev/null)
     in_miner=$(rpc 0 getrawmempool | jq -r --arg t "$ROT_TX" '.result | index($t) != null' 2>/dev/null)
     STALL="v$ROT_V not mined in 120 s (in node$ROTATE's mempool: $in_own, in node0's: $in_miner)"
@@ -204,47 +227,69 @@ check_pq() {
   say "node$ROTATE co-signs from BFT height ${COSIGN_FROM:-?}, signs as v$ROT_V by $SWITCH; snapshots PoW $SNAP_PREV at $((SWITCH - 2)), $SNAP_H at $SWITCH (certificate at $ROT_H); $(echo "$first" | field cosignatures) co-signatures made"
   [ "$SNAP_H" -ge "$ROT_H" ] || fail "node$ROTATE signed as v$ROT_V under a snapshot ($SNAP_H) below the certificate's block ($ROT_H)"
   [ "$SNAP_PREV" -lt "$ROT_H" ] || say "  (the snapshot two heights before the switch already had the certificate: the switch came late)"
-  [ "$(echo "$first" | field cosignatures)" -gt 0 ] || fail "node$ROTATE made no co-signature before the roster named v$ROT_V"
+  # Node ROTATE's own count shows only that it co-signed, which it does from the control call on,
+  # mined or not; what proves the co-signatures is each peer verifying them under the published key.
   verified=0
   for n in $NODES; do
     [ "$n" = "$ROTATE" ] && continue
-    c=$(logs $n | grep 'event=bft\.cosignatures_verified ' | tail -1 | field count)
-    say "node$n: ${c:-0} co-signatures verified"; verified=$((verified + ${c:-0}))
+    line=$(logs $n | grep 'event=bft\.cosignatures_verified ' | tail -1)
+    c=$(echo "$line" | field count); s=$(echo "$line" | field stripped)
+    say "node$n: ${c:-0} co-signatures verified, ${s:-0} dropped"; verified=$((verified + ${c:-0}))
+    [ "${c:-0}" -gt 0 ] || fail "node$n verified no co-signature of node$ROTATE's v$ROT_V key"
   done
-  [ "$verified" -gt 0 ] || fail "no node verified a co-signature of node$ROTATE's v$ROT_V key"
-  # Decisions go on, and node ROTATE's v1 signatures are in them.
-  for n in $NODES; do D1[$n]=$(decided $n); done
-  say "letting the network decide for 30 s after the switch"; sleep 30; sample
-  for n in $NODES; do [ "$(decided $n)" -gt "${D1[$n]}" ] || fail "node$n decided nothing in 30 s after the switch"; done
+
+  #-- decisions go on at pace after the switch, and node ROTATE's v1 signatures are in them
+  for n in $NODES; do
+    start=$(pq_lines $n | awk -v s="$SWITCH" '{ if (match($0, / height=[0-9]+/) && substr($0, RSTART + 8, RLENGTH - 8) + 0 > s + 1) { print NR; exit } }')
+    limit=$(( $(date +%s) + 60 + 20 * PRE_MS[n] / 1000 ))
+    until [ -n "$start" ] && [ "$(pq_lines $n | tail -n +"$start" | wc -l)" -gt 10 ]; do
+      [ "$(date +%s)" -lt "$limit" ] && [ "$(date +%s)" -lt "$DEADLINE" ] || break
+      sleep 2
+      [ -n "$start" ] || start=$(pq_lines $n | awk -v s="$SWITCH" '{ if (match($0, / height=[0-9]+/) && substr($0, RSTART + 8, RLENGTH - 8) + 0 > s + 1) { print NR; exit } }')
+    done
+    if [ -z "$start" ]; then fail "node$n decided nothing after BFT height $((SWITCH + 1))"; continue; fi
+    set -- $(per_height $n "$start" $((start + 10))); post=$1; ha=$2; hb=$3
+    if [ $(( hb - ha )) -lt 10 ]; then fail "node$n decided fewer than 10 heights after BFT height $((SWITCH + 1)) in the time allowed"; continue; fi
+    say "node$n after the switch: $post ms a height over BFT heights $ha..$hb (before: ${PRE_MS[$n]})"
+    [ "$post" -le $(( 2 * PRE_MS[n] )) ] || fail "node$n took $post ms a height after the switch, over twice its ${PRE_MS[$n]} before"
+  done
   after=$(pq_lines 0 | awk -v s="$SWITCH" '{ if (match($0, / height=[0-9]+/) && substr($0, RSTART + 8, RLENGTH - 8) + 0 > s + 1) print }')
-  with=$(echo "$after" | grep -c "signer_ids=\"\{0,1\}[^ ]*${ID[$ROTATE]}")
-  say "after BFT height $((SWITCH + 1)): $(echo "$after" | grep -c .) certificates decided on node0, $with carrying node$ROTATE's signature"
-  [ "$with" -gt 0 ] || fail "no certificate after the switch carries node$ROTATE's v$ROT_V signature"
+  total=$(echo "$after" | grep -c .); with=$(echo "$after" | grep -c "signer_ids=\"\{0,1\}[^ ]*${ID[$ROTATE]}")
+  say "after BFT height $((SWITCH + 1)): $total certificates decided on node0, $with carrying node$ROTATE's signature"
+  [ $(( 2 * with )) -gt "$total" ] || fail "only $with of the $total certificates after the switch carry node$ROTATE's v$ROT_V signature"
+
+  #-- every certificate is a quorum of Bonsai signatures: each decision on each node, and each PoW block
+  for n in $NODES; do
+    bad=$(bad_pq_lines $n)
+    say "node$n: $(pq_lines $n | wc -l) decisions logged, $(echo "$bad" | grep -c .) off the Bonsai shape"
+    [ -z "$bad" ] || { fail "node$n decided certificates off the Bonsai shape:"; echo "$bad" | head -5; }
+  done
+  t=$(tip 2); blocks=0; CERT_BLOCK=""
+  for ((h = ACTIVATION_HEIGHT + 1; h <= t; h++)); do
+    c=$(block_certificate 2 $h) || { fail "PoW block $h: not read from node2"; continue; }
+    set -- $c
+    [ "$1" -gt 0 ] || continue
+    blocks=$((blocks + 1)); CERT_BLOCK="$h $c"
+    [ "$1" -ge 3 ] && [ -z "$(echo "$2" | tr ',' '\n' | grep -vx "$BONSAI_TAG")" ] \
+      && [ "$4" = $((2 + $1 * (32 + BONSAI_SIG_BYTES))) ] \
+      || fail "PoW block $h's certificate: $1 signatures, tags $2, section $4 B"
+  done
+  say "PoW blocks $((ACTIVATION_HEIGHT + 1))..$t: $blocks carry a certificate"
+  [ "$blocks" -gt 0 ] || fail "no PoW block from $((ACTIVATION_HEIGHT + 1)) to $t carries a certificate"
 
   #-- agreement and errors
-  for n in $NODES; do T[$n]=$(tip $n); F[$n]=$(fin $n); done
-  lo=${F[0]}; for n in $NODES; do [ "${F[$n]}" -lt "$lo" ] && lo=${F[$n]}; done
-  for n in $NODES; do
-    [ $(( T[0] - T[n] )) -le 3 ] && [ $(( T[n] - T[0] )) -le 3 ] || fail "node$n tip ${T[$n]} vs node0 ${T[0]}"
-    H[$n]=$(hash_at $n "$lo"); [ "${H[$n]}" = "${H[0]}" ] || fail "node$n has ${H[$n]} at final height $lo, node0 ${H[0]}"
-    logs $n | grep -q panicked && fail "node$n panicked"
-    ERR[$n]=$(logs $n | grep -c ' level=ERROR ')
-    [ "${ERR[$n]}" = 0 ] || { fail "node$n logged ${ERR[$n]} ERROR lines"; logs $n | grep ' level=ERROR ' | cut -c1-240 | sort | uniq -c | sort -rn | head -5; }
-  done
-  say "agreement: tips ${T[*]}, final heights ${F[*]}, block at $lo ${H[0]:0:16}... on all four"
+  agreement 3
 
   #-- measured
   echo "measured ($PAYLOAD):"
-  L=$(pq_lines 0 | tail -n +"$STEADY_FROM")
-  a=$(echo "$L" | head -1); b=$(echo "$L" | tail -1)
-  ha=$(echo "$a" | field height); hb=$(echo "$b" | field height); ta=$(echo "$a" | ts_of); tb=$(echo "$b" | ts_of)
-  echo "  BFT heights $ha..$hb on node0: $(echo "$ta $tb $ha $hb" | awk '{ printf "%.0f ms a height over %.0f s", 1000 * ($2 - $1) / ($4 - $3), $2 - $1 }')"
+  set -- $(per_height 0 "${STEADY[0]}" -1)
+  echo "  BFT heights $2..$3 on node0: $1 ms a height"
   for n in $NODES; do
     last=$(pq_lines $n | tail -1)
-    set -- $(rate $n sent_bytes $STEADY_FROM -1); sent=$1 span=$2
-    set -- $(rate $n received_bytes $STEADY_FROM -1); recv=$1
-    set -- $(rate $n bare_vote_bytes $STEADY_FROM -1); votes=$1
-    set -- $(rate $n hello_bytes $STEADY_FROM -1); hellos=$1
+    set -- $(rate $n sent_bytes "${STEADY[$n]}" -1); sent=$1 span=$2
+    set -- $(rate $n received_bytes "${STEADY[$n]}" -1); recv=$1
+    set -- $(rate $n bare_vote_bytes "${STEADY[$n]}" -1); votes=$1
+    set -- $(rate $n hello_bytes "${STEADY[$n]}" -1); hellos=$1
     s=$(echo "$last" | field signatures); us=$(echo "$last" | field signing_us)
     echo "  node$n: received $recv B/s, offered $sent B/s ($votes bare votes, $hellos hellos) over $span s; ${s:-0} signatures, $(( ${us:-0} / (${s:-0} > 0 ? ${s:-0} : 1) )) us each; ${ERR[$n]} ERROR lines"
   done
@@ -252,16 +297,24 @@ check_pq() {
   echo "  rotation: certificate at PoW $ROT_H, node$ROTATE co-signs from BFT height ${COSIGN_FROM:-?}, signs as v$ROT_V by ${SWITCH:-?} (snapshot PoW ${SNAP_H:-?}), co-signatures verified elsewhere: $verified"
   [ -n "$STALL" ] && echo "  relay stall: $STALL"
 
-  if [ $FAIL = 0 ]; then echo "PASS ($PAYLOAD): Bonsai-signed 4-node net to tip ${T[0]}, final ${F[0]}, rotation of node$ROTATE to v$ROT_V${STALL:+ after a relay stall}, in $(( $(date +%s) - START )) s"
-  else echo "FAILED ($PAYLOAD) after $(( $(date +%s) - START )) s; logs in $OUT"; fi
-  exit $FAIL
+  # Exit 0 on PASS, 1 on FAILED, 3 on STALL: every check passed, but only after a relay stall.
+  if [ $FAIL != 0 ]; then echo "FAILED ($PAYLOAD) after $(( $(date +%s) - START )) s; logs in $OUT"; exit 1; fi
+  if [ -n "$STALL" ]; then echo "STALL ($PAYLOAD): every check passed with node$ROTATE at v$ROT_V, after a relay stall ($STALL); logs in $OUT"; exit 3; fi
+  echo "PASS ($PAYLOAD): Bonsai-signed 4-node net to tip ${T[0]}, final ${F[0]}, rotation of node$ROTATE to v$ROT_V, in $(( $(date +%s) - START )) s"
+  exit 0
 }
 
 case "${1:-check}" in
   check) check_pq;;
   all)
-    rc=0
-    for p in $PAYLOADS; do PAYLOAD=$p OUT= "$0" check || rc=1; done
+    # Exit 1 if any mode failed, else 3 if any stalled, else 0.
+    rc=0; summary=""
+    for p in $PAYLOADS; do
+      PAYLOAD=$p OUT= "$0" check; r=$?
+      case $r in 0) s=PASS;; 3) s=STALL; [ $rc = 0 ] && rc=3;; *) s=FAILED; rc=1;; esac
+      summary+="${summary:+, }$p $s"
+    done
+    echo "pq4 all: $summary"
     exit $rc;;
   up) up;;
   status) sample;;

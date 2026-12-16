@@ -20,7 +20,8 @@
 # until down. NET4_LOCK=0 skips it. TIMEOUT (default 900 s) bounds check and the setup of up.
 #
 # Another script can source this one to build the same network with changes (pq4.sh does): OUT,
-# ZEBRAD and WALLET may be set first, and these functions, when defined, are called:
+# ZEBRAD and WALLET may be set first, setup, arm_watchdog and agreement are there to call, and
+# these functions, when defined, are called:
 #   node_config <toml> <n>   after node n's config is rendered, to edit it
 #   before_staking           in setup, once wallet 2 is paid, before mining to the staking height
 #   after_bonds              in setup, once the four bonds are mined
@@ -237,10 +238,33 @@ write_env() {
   } > "$OUT/net4.env"
 }
 
-check() {
+# A run's exit trap and watchdog: on exit stop what the run started, and after TIMEOUT fail it.
+arm_watchdog() {
   trap 'stop_pidfiles; drop_lock; kill ${WATCHDOG:-} 2>/dev/null' EXIT
   ( sleep "${TIMEOUT:-1500}"; kill -TERM $$ ) >/dev/null 2>&1 & WATCHDOG=$!
   trap 'echo "FAILED: timed out after ${TIMEOUT:-1500} s; logs in $OUT"; exit 1' TERM
+}
+
+# Every node's tip within $1 blocks of node 0's (and, given $2, its final height within $2 of its
+# tip), the same block at the lowest final height on all four, no panic and no ERROR line. Sets
+# T, F, H and ERR (each node's ERROR lines) for the report.
+agreement() {
+  local slack=$1 lag=${2:-} n lo
+  for n in $NODES; do T[$n]=$(tip $n); F[$n]=$(fin $n); done
+  lo=${F[0]}; for n in $NODES; do [ "${F[$n]}" -lt "$lo" ] && lo=${F[$n]}; done
+  for n in $NODES; do
+    [ $(( T[0] - T[n] )) -le "$slack" ] && [ $(( T[n] - T[0] )) -le "$slack" ] || fail "node$n tip ${T[$n]} vs node0 ${T[0]}"
+    [ -z "$lag" ] || [ $(( T[n] - F[n] )) -le "$lag" ] || fail "node$n final height ${F[$n]} lags its tip ${T[$n]} by more than $lag"
+    H[$n]=$(hash_at $n "$lo"); [ "${H[$n]}" = "${H[0]}" ] || fail "node$n has ${H[$n]} at final height $lo, node0 ${H[0]}"
+    logs $n | grep -q panicked && fail "node$n panicked"
+    ERR[$n]=$(logs $n | grep -c ' level=ERROR ')
+    [ "${ERR[$n]}" = 0 ] || { fail "node$n logged ${ERR[$n]} ERROR lines"; logs $n | grep ' level=ERROR ' | cut -c1-240 | sort | uniq -c | sort -rn | head -5; }
+  done
+  say "agreement: tips ${T[*]}, final heights ${F[*]}, block at $lo ${H[0]:0:16}... on all four"
+}
+
+check() {
+  arm_watchdog
   setup || { echo "FAILED during setup; logs in $OUT"; exit 1; }
   write_env
 
@@ -301,18 +325,7 @@ check() {
   say "node2 roster: $roster"
 
   #-- agreement
-  for n in $NODES; do T[$n]=$(tip $n); F[$n]=$(fin $n); done
-  lo=${F[0]}; for n in $NODES; do [ "${F[$n]}" -lt "$lo" ] && lo=${F[$n]}; done
-  for n in $NODES; do
-    [ $(( T[0] - T[n] )) -le 2 ] && [ $(( T[n] - T[0] )) -le 2 ] || fail "node$n tip ${T[$n]} vs node0 ${T[0]}"
-    [ $(( T[n] - F[n] )) -le 40 ] || fail "node$n final height ${F[$n]} lags its tip ${T[$n]} by more than 40"
-    H[$n]=$(hash_at $n "$lo")
-    [ "${H[$n]}" = "${H[0]}" ] || fail "node$n has ${H[$n]} at final height $lo, node0 ${H[0]}"
-    L=$(logs $n)
-    echo "$L" | grep -q panicked && fail "node$n panicked"
-    bad=$(echo "$L" | grep -c ' level=ERROR '); [ "$bad" = 0 ] || fail "node$n logged $bad ERROR lines"
-  done
-  say "agreement: tips ${T[*]}, final heights ${F[*]}, block at $lo ${H[0]:0:16}... on all four"
+  agreement 2 40
   if [ $FAIL = 0 ]; then echo "PASS: 4-node net to tip ${T[0]}, final ${F[0]}, in $(( $(date +%s) - START )) s"; else echo "FAILED after $(( $(date +%s) - START )) s; logs in $OUT"; fi
   exit $FAIL
 }
