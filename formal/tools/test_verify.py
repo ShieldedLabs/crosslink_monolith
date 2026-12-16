@@ -28,7 +28,7 @@ class CorrespondenceTests(unittest.TestCase):
         self.entry = dict(id="P", directory=root, artifacts={"Input": root / "input.rs"},
                           correspondence={"replay": group})
 
-    def test_registered_claims(self):
+    def test_integrated_claims(self):
         verify.review_correspondence(self.entry)
         self.config.write_text("INVARIANTS First Second\n")
         verify.review_correspondence(self.entry)
@@ -36,7 +36,7 @@ class CorrespondenceTests(unittest.TestCase):
     def test_config_drift(self):
         for body, error in [
             ("INVARIANT First\n\\* INVARIANT Second", "disabled .*Second"),
-            ("INVARIANTS First Second Third", "unregistered .*Third"),
+            ("INVARIANTS First Second Third", "unlisted .*Third"),
         ]:
             with self.subTest(body=body):
                 self.config.write_text(body)
@@ -50,7 +50,7 @@ class CorrespondenceTests(unittest.TestCase):
 
     def test_new_config(self):
         self.config.with_name("Extra.cfg").write_text("INVARIANT First\n")
-        with self.assertRaisesRegex(ValueError, "unregistered.*Extra.cfg"):
+        with self.assertRaisesRegex(ValueError, "unlisted.*Extra.cfg"):
             verify.review_correspondence(self.entry)
 
     def test_duplicate_id(self):

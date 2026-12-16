@@ -1,0 +1,178 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Crosslink · Properties</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;font:16px/1.55 system-ui,sans-serif;color:#202e3b;display:grid;grid-template-columns:320px 1fr}
+aside{background:#f4f7f8;border-right:1px solid #dde4e6;padding:20px;display:flex;flex-direction:column}
+aside,main{height:100vh;overflow:auto}
+main{padding:4vh 6vw}
+article{max-width:820px;margin:auto}
+h1{font-size:2rem;line-height:1.2;margin:12px 0}
+h2{font-size:1.12rem;margin:26px 0 8px}
+p,ul{margin:8px 0 16px}
+small,footer{font-size:.82rem;color:#516579}
+aside strong{font-size:1.15rem}
+input,select{width:100%;font:inherit;font-size:.9rem;padding:9px;border:1px solid #bdcbd2;border-radius:6px;background:white;margin:5px 0}
+nav{overflow:auto;flex:1;margin:10px -8px;padding:0 8px}
+nav strong{display:block;margin:12px 0 4px;color:#536978;text-transform:uppercase;font-size:.72rem;letter-spacing:.09em}
+a{color:#006866;overflow-wrap:anywhere;text-underline-offset:3px}
+nav a{display:block;padding:7px 8px;color:inherit;text-decoration:none;border-radius:5px;font-size:.91rem}
+nav a:hover,summary:hover{background:#e5edef}
+nav a[aria-current]{background:#ceeae5;color:#094d49;font-weight:600}
+nav small{display:block;font-size:.74rem}
+details{border-top:1px solid #d9e3e7;padding:6px 0}
+summary{cursor:pointer;padding:6px 0;overflow-wrap:anywhere;font-weight:550}
+details details{margin-left:16px}
+table{width:100%;border-collapse:collapse;font-size:.9rem}
+th,td{text-align:left;vertical-align:top;padding:8px;border-bottom:1px solid #d9e3e7}
+td:last-child{font-family:monospace;overflow-wrap:anywhere}
+pre{background:#122736;color:#e4f6fa;padding:16px;border-radius:8px;overflow:auto;font-size:.85rem}
+.meta{color:#006866;font-size:.88rem;font-weight:600}
+.intro{font-size:1.13rem}
+.warn{padding:10px 14px;background:#fff4df;border-left:3px solid #bf7815}
+@media(max-width:760px){body{display:block}aside{height:37vh;padding:10px}main{height:63vh;padding:20px}aside strong,footer{display:none}nav{margin:2px 0}h1{font-size:1.5rem}}
+</style>
+<aside>
+<strong>Crosslink properties</strong>
+<input type="search" id="query" placeholder="Search properties or checks" aria-label="Search properties">
+<select id="origin" aria-label="Filter by origin"><option value="">All origins</option></select>
+<small id="count" aria-live="polite"></small>
+<nav aria-label="Properties"></nav>
+<footer></footer>
+</aside>
+<main><article></article></main>
+<script>
+const {head, entries} = /*CATALOGUE*/;
+const $ = selector => document.querySelector(selector);
+const query = $('#query'), origin = $('#origin'), nav = $('nav'), article = $('article');
+function add(parent, tag, text, cls) {
+  const element = document.createElement(tag);
+  if (text) element.textContent = text;
+  if (cls) element.className = cls;
+  parent.append(element);
+  return element;
+}
+function section(parent, title, open=false) {
+  const box = add(parent, 'details');
+  add(box, 'summary', title);
+  box.open = open;
+  return box;
+}
+function links(parent, items) {
+  if (!items.length) return;
+  const line = add(parent, 'p');
+  for (const item of items) {
+    if (line.childNodes.length) line.append(' · ');
+    sourceLink(line, item.title, item.url);
+  }
+}
+function sourceLink(parent, title, url) {
+  if (!url) return add(parent, 'small', title+' (local edits, no pinned link)');
+  const a = add(parent, 'a', title);
+  a.href = url;
+  a.target = '_blank';
+  a.rel = 'noopener';
+}
+function operator(parent, op, open) {
+  const box = section(parent, op.title, open);
+  add(box, 'pre', op.code);
+  links(box, [{title:op.url?'View source on GitHub ↗':op.title, url:op.url}]);
+}
+function show(p) {
+  article.replaceChildren();
+  $('main').scrollTop = 0;
+  if (!p) return add(article, 'p', 'No matches. Try another search or origin.');
+  const status = p.human_review ? 'Integrated' : 'Candidate';
+  add(article, 'div', [p.id, p.category, status].join('  ·  '), 'meta');
+  add(article, 'h1', p.title);
+  add(article, 'small', 'Origin · ' + p.origin);
+  add(article, 'p', p.requirement, 'intro');
+  if (!p.human_review) {
+    add(article, 'small', 'Awaiting integration. Origin identifies the source of the idea. Proof status is separate.');
+    return links(article, p.links);
+  }
+  add(article, 'h2', 'Assumptions');
+  const list = add(article, 'ul');
+  for (const text of p.assumptions) add(list, 'li', text);
+  add(article, 'h2', 'What counts as success?');
+  for (const op of p.operators) operator(article, op, p.human_review.statements.includes(op.title));
+  add(article, 'h2', 'What the checks establish');
+  add(article, 'p', p.proof);
+  add(article, 'p', p.limitation, 'warn');
+  if (p.report) {
+    const r = p.report;
+    const box = section(article, 'Recorded run · ' + r.tier + ' · ' + (r.passed?'Passed':'Failed'), true);
+    add(box, 'small', r.started+' · '+r.head.slice(0,10)+(r.dirty?' · modified checkout':''));
+    if (!r.matches) add(box,'p','This run does not establish a result for the current inputs.', 'warn');
+    const results = add(box,'ul');
+    for (const c of r.checks) add(results,'li',(c.ok?'Pass':'Fail')+' · '+c.name+' · '+c.seconds+' s');
+  }
+  add(article, 'h2', 'Correspondence');
+  for (const [name, group] of Object.entries(p.correspondence)) {
+    const matched = group.claims.filter(c => query.value.trim() && matches(c));
+    const count = group.claims.length;
+    const label = (group.title || name)+' · '+count+(count === 1 ? ' check' : ' checks');
+    const box = section(article, label, matched.length>0);
+    links(box, group.links);
+    if (group.limitation) add(box, 'p', group.limitation, 'warn');
+    for (const c of group.claims) {
+      const row = section(box, c.id+' · '+(c.invariant || 'Manual review'), matched.includes(c));
+      add(row, 'small', 'Origin · '+group.origin+' · '+c.kind);
+      add(row, 'p', c.claim);
+      if (c.operator) operator(row,c.operator, true);
+      links(row, c.links);
+    }
+  }
+  const table = add(section(article, 'All supporting files'), 'table');
+  const header = add(add(table, 'thead'), 'tr');
+  for (const label of ['Name', 'Filepath']) add(header, 'th', label).scope = 'col';
+  const body = add(table, 'tbody');
+  for (const file of p.links) {
+    const row = add(body, 'tr');
+    add(row, 'td', file.title);
+    sourceLink(add(row, 'td'), file.path, file.url);
+  }
+}
+function matches(item) {
+  const words = [];
+  JSON.stringify(item, (key,value)=>{
+    if (typeof value === 'string' && key !== 'url') words.push(value);
+    return key === 'report' ? undefined : value;
+  });
+  const text = words.join(' ').toLowerCase();
+  return query.value.trim().toLowerCase().split(/\s+/).every(word=>text.includes(word));
+}
+function refresh() {
+  const groups = new Map();
+  const visible = entries.filter(p=>(!origin.value || p.origin===origin.value) && matches(p));
+  for (const p of visible) {
+    const group = p.human_review ? 'Integrated' : p.category;
+    if (!groups.has(group)) groups.set(group, []);
+    groups.get(group).push(p);
+  }
+  const previousScroll = nav.scrollTop;
+  const selected = visible.find(p=>p.id===location.hash.slice(1)) || visible[0];
+  $('#count').textContent = visible.length+' of '+entries.length+' properties';
+  nav.replaceChildren();
+  for (const [name, items] of groups) {
+    add(nav,'strong',name);
+    for (const p of items) {
+      const link = add(nav,'a',p.title);
+      link.href = '#'+p.id;
+      add(link,'small',p.id+' · '+p.origin);
+      if (selected===p) link.setAttribute('aria-current','page');
+    }
+  }
+  show(selected);
+  nav.scrollTop = previousScroll;
+  nav.querySelector('[aria-current]')?.scrollIntoView({block:'nearest'});
+}
+for (const label of [...new Set(entries.map(p=>p.origin))].sort()) add(origin,'option',label);
+$('footer').textContent = 'Source commit · '+head.slice(0,10);
+query.oninput = origin.onchange = window.onhashchange = refresh;
+refresh();
+</script>
+</html>

@@ -1,6 +1,29 @@
 # Crosslink verification
 
-Start with the [property registry](properties.toml). Find the `[[property]]` you care about.
+## Browse properties
+
+From the repository root, use Python 3.11+ and Git to export and open a standalone HTML file.
+
+```sh
+python3 -B formal/tools/export.py --open
+```
+
+Omit `--open` to write `formal/reports/index.html` without launching a browser. Add `--report`
+to include the latest local `verify.py` results, or `--report path/to/results.json` for a
+specific run. The page flags runs whose commit or input fingerprint differs from the checkout.
+
+Search by ID, name, requirement or check. Filter by property origin. Expand a definition to see
+the TLA+ and follow the GitHub link to the source. Export again after changes to refresh the
+commit and line numbers. Files with uncommitted changes show local content without a pinned link.
+The HTML is ignored by Git. Only following external links requires a network connection.
+
+Edit the [property registry](properties.toml). A `[[candidate]]` has an ID, category, title,
+origin, requirement and optional repository-relative source. Candidates await integration in
+this workflow even if another project has already checked them. Origin records the basis of the
+idea, not the author of the wording or the strength of the evidence. Each correspondence group
+also records its own origin.
+
+Find the integrated `[[property]]` you care about.
 Its `[property.human_review]` section points to the formal statements that define success.
 
 ## Two human reviews
@@ -39,15 +62,16 @@ it. See the [node replay walkthrough][node-review] for a worked example.
 A successful automated run leaves both human reviews open. Revisit the relevant review when
 the intent, assumptions, specification or implementation changes.
 
-## Register a property
+## Integrate a property
 
-Add a `[[property]]` entry with a unique ID, title, category, directory, requirement,
+Add a `[[property]]` entry with a unique ID, title, origin, category, directory, requirement,
 assumptions, proof scope and limitations. Put its three subsections before the next property.
 
 - **`[property.human_review]`** names one `spec` relative to the property directory.
   List the pass conditions in `statements` and all supporting names in `definitions`.
   Use an empty definitions list if the statement stands alone.
-- **`[property.correspondence.<group>]`** shares a model, its configs and an optional spec.
+- **`[property.correspondence.<group>]`** sets a display `title` and `origin`, and shares
+  a model, its configs and an optional spec.
   Paths start at the property directory. Add one `[[property.correspondence.<group>.claims]]`
   entry per invariant with a unique subordinate ID such as `NET-S001-C01`, its `claim`,
   `invariant` and `kind` (`behaviour`, `consistency` or `coverage`). Use `inspect` to point
@@ -61,7 +85,7 @@ both directions of the mapping between claims and TLC `INVARIANT` or `INVARIANTS
 A new configuration with invariants also needs a registry entry. Temporal `PROPERTY` clauses
 are outside this check. TLC checks the TLA+ itself.
 
-Registering a property does not add executable checks. Wire those into the runner and
+Adding a property to the registry does not add executable checks. Wire those into the runner and
 update the instructions below. Keep the property guide focused on its specification,
 model and evidence.
 

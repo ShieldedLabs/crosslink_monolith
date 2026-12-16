@@ -209,11 +209,11 @@ def review_correspondence(entry):
             actual = invariants(path)
             if expected != actual:
                 raise ValueError(f"{label} {config} disabled {sorted(expected - actual)}, "
-                                 f"unregistered {sorted(actual - expected)}")
+                                 f"unlisted {sorted(actual - expected)}")
             covered.add(path)
     for config in (ROOT / entry["directory"]).rglob("*.cfg"):
         if config.resolve() not in covered and invariants(config):
-            raise ValueError(f"{key} unregistered invariant configuration: {config}")
+            raise ValueError(f"{key} unlisted invariant configuration: {config}")
 
 
 def registry():

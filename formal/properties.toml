@@ -4,6 +4,7 @@
 id = "NET-S001"
 title = "Seed retry deadline"
 category = "Safety"
+origin = "Engineering requirement"
 directory = "zebra-crosslink/peer-networking/formal/seed_networking"
 requirement = """
 Within 90 seconds of observing a disconnect or sending a fresh handshake, send the first
@@ -28,6 +29,8 @@ definitions = ["MaxGap", "Starts", "Stops", "OnTime"]
 # The spec, model and configs below use paths relative to the property directory.
 # "Label#function" points to a function in the file listed under property.artifacts.
 [property.correspondence.node]
+title = "Production node traces"
+origin = "Existing code"
 spec = "spec/NodeObservations.tla"
 model = "traces/NodeTrace.tla"
 configs = ["traces/NodeTrace.cfg"]
@@ -87,6 +90,8 @@ claim = "At least one selection must appear before End. Individual calls can sti
 inspect = ["Recorder#selection", "Replay tests#test_missing_selection_hook"]
 
 [property.correspondence.policy]
+title = "Reference retry model"
+origin = "Seed model"
 model = "models/SeedReconnect.tla"
 configs = ["models/SeedReconnect.cfg", "models/HungDial.cfg", "models/SlowQueue.cfg"]
 
@@ -99,6 +104,8 @@ The reference policy counts queue time even for a silent seed. Check its 89 s re
 and 1 s dispatch bound. HungDial and SlowQueue should each violate this invariant."""
 
 [property.correspondence.packet]
+title = "Network packet traces"
+origin = "Seed specification"
 model = "traces/TraceValidation.tla"
 configs = ["traces/TraceValidation.cfg"]
 
@@ -152,3 +159,865 @@ inspect = ["Loopback#silent_seed_receives_fresh_handshakes_within_deadline"]
 "Rust scenarios" = "zebra-crosslink/peer-networking/tests/seed_scenarios.rs"
 "Loopback" = "zebra-crosslink/peer-networking/tests/seed_reconnect.rs"
 "Regtest" = "zebra-crosslink/peer-networking/formal/seed_networking/traces/run_regtest.py"
+
+# Candidates await integration here. Origin describes the idea, not its proof status.
+
+[[candidate]]
+id = "P-001"
+category = "Safety"
+title = "Agreement"
+origin = "D28"
+requirement = "Honest nodes deciding at one height agree on the block across rounds."
+source = "tenderlink/formal/UNBOUNDED.md"
+
+[[candidate]]
+id = "P-002"
+category = "Safety"
+title = "Integrity"
+origin = "Codex proposal"
+requirement = "An honest node decides at most once per height."
+
+[[candidate]]
+id = "P-003"
+category = "Safety"
+title = "External validity"
+origin = "D28"
+requirement = "Every decided block satisfies the application’s validity rules."
+source = "tenderlink/formal/VALIDITY.md"
+
+[[candidate]]
+id = "P-004"
+category = "Safety"
+title = "Non-nil decision"
+origin = "D28"
+requirement = "Voting for nil can advance a round but cannot finalize a block."
+source = "tenderlink/formal/README.md"
+
+[[candidate]]
+id = "P-005"
+category = "Safety"
+title = "Finality"
+origin = "Codex proposal"
+requirement = "Later decisions and restarts preserve every finalized block."
+
+[[candidate]]
+id = "P-006"
+category = "Safety"
+title = "Prefix agreement"
+origin = "D28"
+requirement = "Any two honest finalized chains agree up to the shorter height."
+source = "tenderlink/formal/COMPOSITION.md"
+
+[[candidate]]
+id = "P-007"
+category = "Safety"
+title = "Network independence"
+origin = "Codex proposal"
+requirement = "Loss, delay, reordering and duplication cannot break agreement."
+
+[[candidate]]
+id = "P-008"
+category = "Fault model"
+title = "Key compromise"
+origin = "D28"
+requirement = "Keys ever compromised for a height hold under ⅓ of its weight."
+source = "tenderlink/formal/ADVERSARY_MODEL.md"
+
+[[candidate]]
+id = "P-009"
+category = "Quorums"
+title = "Strict thresholds"
+origin = "D28"
+requirement = "A quorum needs over ⅔ of total weight and a witness needs over ⅓."
+source = "tenderlink/formal/WEIGHTED_ARITHMETIC.md"
+
+[[candidate]]
+id = "P-010"
+category = "Quorums"
+title = "Distinct signers"
+origin = "D28"
+requirement = "Each eligible signer contributes weight at most once per tally."
+source = "tenderlink/formal/WEIGHTED_ARITHMETIC.md"
+
+[[candidate]]
+id = "P-011"
+category = "Quorums"
+title = "WA1 · Honest intersection"
+origin = "D28"
+requirement = "Any two quorums share at least one honest signer."
+source = "tenderlink/formal/WEIGHTED_ARITHMETIC.md"
+
+[[candidate]]
+id = "P-012"
+category = "Quorums"
+title = "WA2 · Honest weight"
+origin = "D28"
+requirement = "Honest signers in any quorum hold over ⅓ of total weight."
+source = "tenderlink/formal/WEIGHTED_ARITHMETIC.md"
+
+[[candidate]]
+id = "P-013"
+category = "Quorums"
+title = "WA3 · Honest witness member"
+origin = "D28"
+requirement = "Every witness contains at least one honest signer."
+source = "tenderlink/formal/WEIGHTED_ARITHMETIC.md"
+
+[[candidate]]
+id = "P-014"
+category = "Quorums"
+title = "WA4 · Quorum availability"
+origin = "D28"
+requirement = "Honest signers together have enough weight for a quorum."
+source = "tenderlink/formal/WEIGHTED_ARITHMETIC.md"
+
+[[candidate]]
+id = "P-015"
+category = "Quorums"
+title = "WA5 · Witness intersection"
+origin = "D28"
+requirement = "Every quorum shares a signer with every witness."
+source = "tenderlink/formal/WEIGHTED_ARITHMETIC.md"
+
+[[candidate]]
+id = "P-016"
+category = "Membership"
+title = "Roster validity"
+origin = "D28"
+requirement = "Validator keys are distinct and weights are positive."
+source = "tenderlink/formal/COMPOSITION.md"
+
+[[candidate]]
+id = "P-017"
+category = "Membership"
+title = "Height context"
+origin = "D28"
+requirement = "Honest nodes agree on keys, weights and signing domain per height."
+source = "tenderlink/formal/COMPOSITION.md"
+
+[[candidate]]
+id = "P-018"
+category = "Membership"
+title = "Roster derivation"
+origin = "D28"
+requirement = "The authenticated prefix determines the next validator set."
+source = "tenderlink/formal/COMPOSITION.md"
+
+[[candidate]]
+id = "P-019"
+category = "Membership"
+title = "Snapshot consistency"
+origin = "D28"
+requirement = "Stake and parent data come from the same chain state."
+source = "tenderlink/formal/HOST_AUDIT.md"
+
+[[candidate]]
+id = "P-020"
+category = "Membership"
+title = "Missing roster"
+origin = "D28"
+requirement = "Unavailable membership data cannot authorize a new validator set."
+source = "tenderlink/formal/HOST_AUDIT.md"
+
+[[candidate]]
+id = "P-021"
+category = "Membership"
+title = "Catch-up trust"
+origin = "Codex proposal"
+requirement = "Verify each roster change from a trusted starting point."
+
+[[candidate]]
+id = "P-022"
+category = "Proposals"
+title = "Proposer eligibility"
+origin = "D28"
+requirement = "Only the designated proposer can supply a round’s proposal."
+source = "tenderlink/formal/d28.qnt"
+
+[[candidate]]
+id = "P-023"
+category = "Proposals"
+title = "Active proposal"
+origin = "D28"
+requirement = "At most one proposal is active for the current height and round."
+source = "tenderlink/formal/d28.qnt"
+
+[[candidate]]
+id = "P-024"
+category = "Proposals"
+title = "Exact justification"
+origin = "D28"
+requirement = "A replacement header cannot inherit another header’s evidence."
+source = "tenderlink/formal/d28.qnt"
+
+[[candidate]]
+id = "P-025"
+category = "Proposals"
+title = "Prior-round evidence"
+origin = "D28"
+requirement = "A claimed valid round needs a polka for that block there."
+source = "tenderlink/formal/d28.qnt"
+
+[[candidate]]
+id = "P-026"
+category = "Voting"
+title = "Sign once"
+origin = "D28"
+requirement = "An honest key chooses once per height, round and vote type, including nil."
+source = "tenderlink/formal/d28.qnt"
+
+[[candidate]]
+id = "P-027"
+category = "Voting"
+title = "Host approval"
+origin = "D28"
+requirement = "Get host approval before each block vote or valid-value adoption."
+source = "tenderlink/formal/README.md"
+
+[[candidate]]
+id = "P-028"
+category = "Voting"
+title = "Lock discipline"
+origin = "D28"
+requirement = "A conflicting prevote needs a prior polka at or above the lock round."
+source = "tenderlink/formal/d28.qnt"
+
+[[candidate]]
+id = "P-029"
+category = "Voting"
+title = "Polka uniqueness"
+origin = "D28"
+requirement = "At most one block has a prevote quorum per height and round."
+source = "tenderlink/formal/d28.qnt"
+
+[[candidate]]
+id = "P-030"
+category = "Voting"
+title = "Precommit justification"
+origin = "D28"
+requirement = "A block precommit needs a same-round prevote quorum for it."
+source = "tenderlink/formal/d28.qnt"
+
+[[candidate]]
+id = "P-031"
+category = "Voting"
+title = "Lock acquisition"
+origin = "D28"
+requirement = "Precommitting a block locks the node on that block in that round."
+source = "tenderlink/formal/d28.qnt"
+
+[[candidate]]
+id = "P-032"
+category = "Voting"
+title = "Lock provenance"
+origin = "D28"
+requirement = "A historical prevote quorum backs each lock and each valid value."
+source = "tenderlink/formal/d28.qnt"
+
+[[candidate]]
+id = "P-033"
+category = "Voting"
+title = "Round ordering"
+origin = "D28"
+requirement = "Lock round ≤ valid round ≤ current round when both roles exist."
+source = "tenderlink/formal/d28.qnt"
+
+[[candidate]]
+id = "P-034"
+category = "Voting"
+title = "Late polka"
+origin = "D28"
+requirement = "After voting nil in precommit, update valid evidence without relocking."
+source = "tenderlink/formal/d28.qnt"
+
+[[candidate]]
+id = "P-035"
+category = "Voting"
+title = "Round change"
+origin = "D28"
+requirement = "Advancing rounds preserves locks, valid evidence and pending decisions."
+source = "tenderlink/formal/d28.qnt"
+
+[[candidate]]
+id = "P-036"
+category = "Decisions"
+title = "Certificate threshold"
+origin = "D28"
+requirement = "A quorum must precommit the same block in the same round."
+source = "tenderlink/formal/d28.qnt"
+
+[[candidate]]
+id = "P-037"
+category = "Decisions"
+title = "Certificate agreement"
+origin = "D28"
+requirement = "Certificates at the same height agree even across rounds."
+source = "tenderlink/formal/d28.qnt"
+
+[[candidate]]
+id = "P-038"
+category = "Decisions"
+title = "Lock barrier"
+origin = "D28"
+requirement = "Once a block is certified, later polkas cannot conflict with it."
+source = "tenderlink/formal/d28.qnt"
+
+[[candidate]]
+id = "P-039"
+category = "Decisions"
+title = "Body binding"
+origin = "D28"
+requirement = "Decide only after validating the body matching the certified ID."
+source = "tenderlink/formal/d28.qnt"
+
+[[candidate]]
+id = "P-040"
+category = "Decisions"
+title = "Late certificate"
+origin = "D28"
+requirement = "A certificate from an earlier round can still finalize its block."
+source = "tenderlink/formal/d28.qnt"
+
+[[candidate]]
+id = "P-041"
+category = "Decisions"
+title = "Pending decision"
+origin = "D28"
+requirement = "Keep the certified ID while awaiting its body or verdict."
+source = "tenderlink/formal/d28.qnt"
+
+[[candidate]]
+id = "P-042"
+category = "Decisions"
+title = "Local preference"
+origin = "D28"
+requirement = "A node can finalize a valid certified block it opposed."
+source = "tenderlink/D28-PROOF.md"
+
+[[candidate]]
+id = "P-043"
+category = "Validation"
+title = "Sound acceptance"
+origin = "D28"
+requirement = "Every positive host verdict applies to the exact block checked."
+source = "tenderlink/formal/PERMISSIVE_VALIDITY.md"
+
+[[candidate]]
+id = "P-044"
+category = "Validation"
+title = "Retryable rejection"
+origin = "D28"
+requirement = "A negative verdict allows a later check of the same block."
+source = "tenderlink/formal/PERMISSIVE_VALIDITY.md"
+
+[[candidate]]
+id = "P-045"
+category = "Validation"
+title = "False negatives"
+origin = "D28"
+requirement = "Temporary rejection of valid blocks cannot break agreement."
+source = "tenderlink/formal/PERMISSIVE_VALIDITY.md"
+
+[[candidate]]
+id = "P-046"
+category = "Evidence"
+title = "Authentic rows"
+origin = "D28"
+requirement = "Every retained vote corresponds to a signature on that exact vote."
+source = "tenderlink/formal/EVIDENCE_AUDIT.md"
+
+[[candidate]]
+id = "P-047"
+category = "Evidence"
+title = "Frame admission"
+origin = "D28"
+requirement = "Check signatures, height, vote type and signer uniqueness."
+source = "tenderlink/formal/EVIDENCE_AUDIT.md"
+
+[[candidate]]
+id = "P-048"
+category = "Evidence"
+title = "Current-round rows"
+origin = "D28"
+requirement = "Only votes for the active round enter its vote table."
+source = "tenderlink/formal/EVIDENCE_AUDIT.md"
+
+[[candidate]]
+id = "P-049"
+category = "Evidence"
+title = "Own votes"
+origin = "D28"
+requirement = "Incoming evidence cannot overwrite the node’s own vote."
+source = "tenderlink/formal/EVIDENCE_AUDIT.md"
+
+[[candidate]]
+id = "P-050"
+category = "Evidence"
+title = "Conflicting rows"
+origin = "D28"
+requirement = "Replacing a conflicting vote needs a quorum in the same frame."
+source = "tenderlink/formal/EVIDENCE_AUDIT.md"
+
+[[candidate]]
+id = "P-051"
+category = "Evidence"
+title = "Pruning"
+origin = "D28"
+requirement = "Pruning votes preserves the provenance of retained certificates."
+source = "tenderlink/formal/EVIDENCE_AUDIT.md"
+
+[[candidate]]
+id = "P-052"
+category = "Rounds"
+title = "Monotonicity"
+origin = "D28"
+requirement = "Within a height the node never returns to an earlier round."
+source = "tenderlink/formal/d28.qnt"
+
+[[candidate]]
+id = "P-053"
+category = "Rounds"
+title = "Entry evidence"
+origin = "D28"
+requirement = "Later rounds require a precommit quorum or a jump witness."
+source = "tenderlink/formal/d28.qnt"
+
+[[candidate]]
+id = "P-054"
+category = "Rounds"
+title = "WeightedPacketJump"
+origin = "D28"
+requirement = "Jump to the highest round with witness weight at or above it."
+source = "tenderlink/src/d28.rs"
+
+[[candidate]]
+id = "P-055"
+category = "Rounds"
+title = "Jump witness"
+origin = "D28"
+requirement = "Count distinct signers in one authenticated frame, excluding self."
+source = "tenderlink/formal/d28.qnt"
+
+[[candidate]]
+id = "P-056"
+category = "Rounds"
+title = "Jump ordering"
+origin = "D28"
+requirement = "Apply the jump before merging votes for the new round."
+source = "tenderlink/formal/d28.qnt"
+
+[[candidate]]
+id = "P-057"
+category = "Rounds"
+title = "Timeout safety"
+origin = "D28"
+requirement = "A timeout cannot substitute for evidence needed to vote for a block."
+source = "tenderlink/formal/d28.qnt"
+
+[[candidate]]
+id = "P-058"
+category = "Rounds"
+title = "Receive timeout"
+origin = "D28"
+requirement = "Recheck progress after processing received votes before advancing."
+source = "tenderlink/formal/RX_TIMEOUT.md"
+
+[[candidate]]
+id = "P-059"
+category = "Durability"
+title = "Exclusive authority"
+origin = "D28"
+requirement = "Only one active signing authority controls a validator key."
+source = "tenderlink/formal/DURABILITY_UNBOUNDED.md"
+
+[[candidate]]
+id = "P-060"
+category = "Durability"
+title = "Write before signing"
+origin = "D28"
+requirement = "Persist the exact vote choice before invoking the signer."
+source = "tenderlink/formal/DURABILITY_UNBOUNDED.md"
+
+[[candidate]]
+id = "P-061"
+category = "Durability"
+title = "Batch authorization"
+origin = "D28"
+requirement = "Every vote in a signing batch has durable authorization."
+source = "tenderlink/formal/DURABILITY_UNBOUNDED.md"
+
+[[candidate]]
+id = "P-062"
+category = "Durability"
+title = "Publication order"
+origin = "D28"
+requirement = "Publish only signatures matching durable authorization."
+source = "tenderlink/formal/DURABILITY_UNBOUNDED.md"
+
+[[candidate]]
+id = "P-063"
+category = "Durability"
+title = "Crash recovery"
+origin = "D28"
+requirement = "Restore vote choices and locks before signing again."
+source = "tenderlink/formal/DURABILITY_UNBOUNDED.md"
+
+[[candidate]]
+id = "P-064"
+category = "Durability"
+title = "Retirement"
+origin = "D28"
+requirement = "A signer cannot sign again for retired heights or rounds."
+source = "tenderlink/formal/DURABILITY_UNBOUNDED.md"
+
+[[candidate]]
+id = "P-065"
+category = "Durability"
+title = "Rollback protection"
+origin = "D28"
+requirement = "Old snapshots cannot restore retired signing rights."
+source = "tenderlink/formal/DURABILITY_UNBOUNDED.md"
+
+[[candidate]]
+id = "P-066"
+category = "Durability"
+title = "Atomic checkpoint"
+origin = "D28"
+requirement = "A crash leaves a complete old or new image without mixed state."
+source = "tenderlink/formal/STORAGE_LAYOUT.md"
+
+[[candidate]]
+id = "P-067"
+category = "Durability"
+title = "Image validation"
+origin = "D28"
+requirement = "Reject corrupt checkpoints and checkpoints for another key."
+source = "tenderlink/formal/STORAGE_LAYOUT.md"
+
+[[candidate]]
+id = "P-068"
+category = "Durability"
+title = "Terminal errors"
+origin = "D28"
+requirement = "Uncertain writes halt further signing and publication."
+source = "tenderlink/formal/STORAGE_LAYOUT.md"
+
+[[candidate]]
+id = "P-069"
+category = "Storage"
+title = "Layout safety"
+origin = "D28"
+requirement = "Checkpoint regions fit the allocated image and never overlap."
+source = "tenderlink/formal/STORAGE_LAYOUT.md"
+
+[[candidate]]
+id = "P-070"
+category = "Storage"
+title = "Cache consistency"
+origin = "D28"
+requirement = "A failed write cannot mark a checkpoint as persisted."
+source = "tenderlink/formal/STORAGE_LAYOUT.md"
+
+[[candidate]]
+id = "P-071"
+category = "Resources"
+title = "Vote table bound"
+origin = "D28"
+requirement = "Retain at most one current vote per signer and vote type."
+source = "tenderlink/formal/RETENTION.md"
+
+[[candidate]]
+id = "P-072"
+category = "Resources"
+title = "Pool bound"
+origin = "D28"
+requirement = "Live block references fit in the configured number of storage slots."
+source = "tenderlink/formal/RETENTION.md"
+
+[[candidate]]
+id = "P-073"
+category = "Resources"
+title = "Reference integrity"
+origin = "D28"
+requirement = "Each live reference still names the intended block."
+source = "tenderlink/formal/RETENTION.md"
+
+[[candidate]]
+id = "P-074"
+category = "Resources"
+title = "Image size"
+origin = "D28"
+requirement = "The logical checkpoint fits in 4096 + 3 × Bmax + 556 × Nmax bytes."
+source = "tenderlink/formal/STORAGE_LAYOUT.md"
+
+[[candidate]]
+id = "P-075"
+category = "Resources"
+title = "Arithmetic safety"
+origin = "D28"
+requirement = "Weights, counters, deadlines and offsets cannot silently wrap."
+source = "tenderlink/formal/MACHINE_ARITHMETIC.md"
+
+[[candidate]]
+id = "P-076"
+category = "Resources"
+title = "Peer bounds"
+origin = "Codex proposal"
+requirement = "Peer counts, address records and per-peer buffers stay within limits."
+
+[[candidate]]
+id = "P-077"
+category = "Resources"
+title = "Queue bounds"
+origin = "Codex proposal"
+requirement = "Slow consumers cannot cause unbounded message accumulation."
+
+[[candidate]]
+id = "P-078"
+category = "Callbacks"
+title = "Request identity"
+origin = "D28"
+requirement = "Accept a result only for the matching outstanding request."
+source = "tenderlink/formal/RETENTION.md"
+
+[[candidate]]
+id = "P-079"
+category = "Callbacks"
+title = "Slot reuse"
+origin = "D28"
+requirement = "A delayed callback cannot modify a new occupant of a recycled slot."
+source = "tenderlink/formal/RETENTION.md"
+
+[[candidate]]
+id = "P-080"
+category = "Callbacks"
+title = "Height isolation"
+origin = "D28"
+requirement = "A response from a retired height cannot alter the current height."
+source = "tenderlink/formal/RETENTION.md"
+
+[[candidate]]
+id = "P-081"
+category = "Liveness"
+title = "Termination"
+origin = "D28"
+requirement = "Nodes decide given timely delivery, host progress and an honest quorum."
+source = "tenderlink/D28-PROOF.md"
+
+[[candidate]]
+id = "P-082"
+category = "Liveness"
+title = "Round convergence"
+origin = "D28"
+requirement = "An honest quorum eventually shares a round long enough to vote."
+source = "tenderlink/D28-PROOF.md"
+
+[[candidate]]
+id = "P-083"
+category = "Liveness"
+title = "Proposer rotation"
+origin = "D28"
+requirement = "An honest leader eventually gets a long enough shared round."
+source = "tenderlink/D28-PROOF.md"
+
+[[candidate]]
+id = "P-084"
+category = "Liveness"
+title = "Lock resolution"
+origin = "D28"
+requirement = "An honest leader eventually learns how to satisfy existing locks."
+source = "tenderlink/D28-PROOF.md"
+
+[[candidate]]
+id = "P-085"
+category = "Liveness"
+title = "Host progress"
+origin = "D28"
+requirement = "Host checks eventually allow a quorum to back a block."
+source = "tenderlink/D28-PROOF.md"
+
+[[candidate]]
+id = "P-086"
+category = "Liveness"
+title = "Decision propagation"
+origin = "D28"
+requirement = "A decision eventually reaches all reachable honest nodes."
+source = "tenderlink/D28-PROOF.md"
+
+[[candidate]]
+id = "P-087"
+category = "Liveness"
+title = "Chain growth"
+origin = "Codex proposal"
+requirement = "With sustained progress conditions, finalized height keeps growing."
+
+[[candidate]]
+id = "P-088"
+category = "Availability"
+title = "Body retrieval"
+origin = "D28"
+requirement = "Honest nodes can eventually fetch the body of a certified block."
+source = "tenderlink/D28-PROOF.md"
+
+[[candidate]]
+id = "P-089"
+category = "Availability"
+title = "Evidence repair"
+origin = "D28"
+requirement = "Peers keep serving missing votes and certificates after loss."
+source = "tenderlink/D28-PROOF.md"
+
+[[candidate]]
+id = "P-090"
+category = "Availability"
+title = "State sync"
+origin = "Codex proposal"
+requirement = "A returning node can obtain and verify the state needed to rejoin."
+
+[[candidate]]
+id = "P-091"
+category = "Fairness"
+title = "Service fairness"
+origin = "Codex proposal"
+requirement = "Busy peers cannot indefinitely starve other eligible work."
+
+[[candidate]]
+id = "P-092"
+category = "Fairness"
+title = "Censorship resistance"
+origin = "Codex proposal"
+requirement = "A persistently eligible transaction eventually gets included."
+
+[[candidate]]
+id = "P-093"
+category = "Accountability"
+title = "Equivocation evidence"
+origin = "Codex proposal"
+requirement = "Conflicting signed votes identify the offending key."
+
+[[candidate]]
+id = "P-094"
+category = "Accountability"
+title = "Attribution"
+origin = "Codex proposal"
+requirement = "Evidence cannot implicate a signer who followed the rules."
+
+[[candidate]]
+id = "P-095"
+category = "Performance"
+title = "Finality latency"
+origin = "Codex proposal"
+requirement = "Bound time to finality under specified network conditions."
+
+[[candidate]]
+id = "P-096"
+category = "Performance"
+title = "Throughput"
+origin = "Codex proposal"
+requirement = "Sustain a target finalization rate under a specified load."
+
+[[candidate]]
+id = "P-097"
+category = "Performance"
+title = "Bandwidth"
+origin = "Codex proposal"
+requirement = "Bound bytes sent per height as the validator set grows."
+
+[[candidate]]
+id = "P-098"
+category = "Performance"
+title = "Verification cost"
+origin = "Codex proposal"
+requirement = "Bound signature checks and validation work per incoming frame."
+
+[[candidate]]
+id = "P-099"
+category = "Performance"
+title = "Recovery time"
+origin = "Codex proposal"
+requirement = "Bound catch-up time given outage length and bandwidth."
+
+[[candidate]]
+id = "P-100"
+category = "Networking"
+title = "Repeated retries"
+origin = "Seed specification"
+requirement = "Each fresh first packet resets the 90 s clock until connected."
+source = "zebra-crosslink/peer-networking/formal/seed_networking/spec/SeedDeadline.tla"
+
+[[candidate]]
+id = "P-101"
+category = "Networking"
+title = "Retry clock"
+origin = "Seed specification"
+requirement = "Queueing a dial or retransmitting a packet cannot reset the deadline."
+source = "zebra-crosslink/peer-networking/formal/seed_networking/spec/SeedDeadline.tla"
+
+[[candidate]]
+id = "P-102"
+category = "Networking"
+title = "Inbound recovery"
+origin = "Seed specification"
+requirement = "An authenticated inbound session ends the retry obligation."
+source = "zebra-crosslink/peer-networking/formal/seed_networking/spec/SeedDeadline.tla"
+
+[[candidate]]
+id = "P-103"
+category = "Networking"
+title = "Recovery"
+origin = "Seed model"
+requirement = "Sustained reachability and fair transport eventually restore a session."
+source = "zebra-crosslink/peer-networking/formal/seed_networking/models/SeedReconnect.tla"
+
+[[candidate]]
+id = "P-104"
+category = "Networking"
+title = "Session isolation"
+origin = "Existing code"
+requirement = "Cleanup of an old connection cannot remove its replacement."
+source = "tenderlink/src/transport.rs"
+
+[[candidate]]
+id = "P-105"
+category = "Networking"
+title = "Dial coalescing"
+origin = "Existing code"
+requirement = "Merge simultaneous dial requests for the same seed."
+source = "tenderlink/src/transport.rs"
+
+[[candidate]]
+id = "P-106"
+category = "Networking"
+title = "Retry fairness"
+origin = "Codex proposal"
+requirement = "Backoff and selection cannot indefinitely skip a missing seed."
+
+[[candidate]]
+id = "P-107"
+category = "Correspondence"
+title = "Determinism"
+origin = "Codex proposal"
+requirement = "Identical state, inputs and host replies yield identical results."
+
+[[candidate]]
+id = "P-108"
+category = "Correspondence"
+title = "Kernel refinement"
+origin = "D28"
+requirement = "Detailed votes and decisions follow the abstract rules."
+source = "tenderlink/formal/CORRESPONDENCE.md"
+
+[[candidate]]
+id = "P-109"
+category = "Correspondence"
+title = "Rust refinement"
+origin = "D28"
+requirement = "Each observable engine step matches a legal model step."
+source = "tenderlink/formal/CORRESPONDENCE.md"
+
+[[candidate]]
+id = "P-110"
+category = "Correspondence"
+title = "Trace fidelity"
+origin = "Codex proposal"
+requirement = "Calls emit the expected events in order with correct fields."
