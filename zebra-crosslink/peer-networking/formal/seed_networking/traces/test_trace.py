@@ -120,6 +120,12 @@ class NodeTraceTests(unittest.TestCase):
             "BaseSubmission",
         )
 
+    def test_another_selection_cannot_erase_an_owed_request(self):
+        self.replay(
+            "0.000000000 Selection 0 1\n1.000000000 Selection 1 0\n2.000000000 End\n",
+            "BaseSubmission",
+        )
+
     def test_handoff_needs_a_queue_entry(self):
         self.replay("0.000000000 HandedOff\n1.000000000 End\n", "QueueBeforeHandoff")
 
@@ -132,6 +138,35 @@ class NodeTraceTests(unittest.TestCase):
             "92.000000000 End\n",
             "HandoffDeadline",
         )
+
+    def test_invalid_session_transitions(self):
+        live = "1.000000000 Authenticated\n"
+        lost = "1.000000000 Disconnected\n"
+        for events in (lost, live + live, live + lost + lost):
+            with self.subTest(events=events):
+                self.replay(events + "2.000000000 End\n", "SessionTransitions")
+
+    def test_cleared_queue_cannot_cover_another_handoff(self):
+        for event in ("HandedOff", "DialFailed", "Authenticated"):
+            with self.subTest(event=event):
+                self.replay(
+                    f"0.000000000 Queued\n1.000000000 {event}\n"
+                    "2.000000000 HandedOff\n3.000000000 End\n",
+                    "QueueBeforeHandoff",
+                )
+
+    def test_handoff_clock_counts_silence_and_restarts_after_loss(self):
+        trace = (
+            "0.000000000 Selection 1 0\n"
+            "0.000000000 Authenticated\n"
+            "1.250000000 Disconnected\n"
+            "2.000000000 Queued\n"
+            "91.250000000 HandedOff\n"
+            "181.250000000 Authenticated\n"
+            "500.750000000 Disconnected\n"
+        )
+        self.replay(trace + "590.750000000 End\n")
+        self.replay(trace + "590.750000001 End\n", "HandoffDeadline")
 
     def test_missing_selection_hook(self):
         self.replay("1.000000000 End\n", "SelectionCoverage")

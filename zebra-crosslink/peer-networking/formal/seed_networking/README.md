@@ -41,8 +41,8 @@ Try these cases by hand. Each starts with an observed loss at time zero.
 
 ## Review the correspondence
 
-Use `[property.correspondence]` for this separate review. See the
-[advisory suite](#advisory-suite) for setup, commands and measured runtimes.
+Choose a group under `property.correspondence` in the registry. See the
+[verification guide](../../../../formal/README.md#run-locally) to run the suite.
 
 - [Packet replay](traces/TraceValidation.tla) compares the reviewed `NETS001` statement
   with a [running clock](models/DeadlineClock.tla). TLC checks `SpecAgreement` at the end of
@@ -53,8 +53,43 @@ Use `[property.correspondence]` for this separate review. See the
 - [The reference model](models/SeedReconnect.tla) explores a finite retry policy. It checks
   the running clock against `OnTime` in each reachable state. Matching a finite set of traces
   leaves equivalence between the clock and `NETS001` on arbitrary runs unproved.
-- [Node replay](traces/NodeTrace.tla) checks decisions and command handoffs. Only the
+- [Node replay](#review-node-replay) checks decisions and command handoffs. Only the
   [loopback test][wire] observes packets. Its receive times approximate send times.
+
+## Review node replay
+
+Start with `[property.correspondence.node]` in the [registry](../../../../formal/properties.toml).
+The six claims appear in the same order in [NodeObservations.tla](spec/NodeObservations.tla).
+Each predicate sees the current row as `now`. The helper `Prior` returns the most recent
+earlier row matching any of the requested events, or `Start` if there is none.
+
+| ID | Predicate | What to examine |
+| --- | --- | --- |
+| C01 | `HandoffDeadline` | When does the 90 s budget start, renew and stop? |
+| C02 | `SelectionMatchesSnapshot` | Does the decision match the snapshot passed to the call? |
+| C03 | `BaseSubmission` | Does the base consumer follow through on its own selection? |
+| C04 | `QueueBeforeHandoff` | Was the queue entry still outstanding? |
+| C05 | `SessionTransitions` | Does each loss follow an authenticated session? |
+| C06 | `SelectionCoverage` | Did the selection hook run at least once? |
+
+### Walk through NET-S001-C01
+
+1. Read `HandoffDeadline` in [the shared spec](spec/NodeObservations.tla). The last session
+   event must be a loss for the clock to be active. Time runs from that loss or the last
+   `HandedOff`, whichever is later. The predicate uses the same inclusive `OnTime` comparison
+   as [the packet spec](spec/SeedDeadline.tla).
+2. Imagine a loss at 1 s, a queue entry at 2 s and handoff at 91 s. The gap is exactly
+   90 s. Moving handoff one nanosecond later fails because `Prior` excludes the current row.
+   With no handoff, `End` at that same late time also fails.
+3. Open [NodeTrace.tla](traces/NodeTrace.tla) and [NodeTrace.cfg](traces/NodeTrace.cfg).
+   The model visits every row, including `End`. The config asks TLC to check all six predicates.
+4. In [Hub::flush_controls][transport], follow `try_connect` through the early return when the
+   ring is full. Only acceptance reaches [SeedTrace::handed_off][recorder]. Compare this with
+   [the blocked and accepted cases][contracts] and `test_queued_is_not_handed_off` in the
+   [replay tests](traces/test_trace.py).
+
+Even if all six checks pass, STP might have accepted the command without sending a new
+handshake packet. The [loopback test][wire] provides separate evidence for NET-S001.
 
 ## What the model checks
 
@@ -90,8 +125,8 @@ tlc -config HungDial.cfg SeedReconnect.tla
 tlc -config SlowQueue.cfg SeedReconnect.tla
 ```
 
-TLC 2.19 checked all 638 reachable states in the first run. In the second it reported a violation of
-`RetryDeadline`. Here is that trace with repeated ticks condensed.
+The default configuration should pass. With `HungDial.cfg`, TLC should report a violation
+of `RetryDeadline`. Here is the counterexample with repeated ticks condensed.
 
 | Time since disconnect | What happens |
 | --- | --- |
@@ -104,58 +139,6 @@ TLC 2.19 checked all 638 reachable states in the first run. In the second it rep
 The third run allows two seconds for local service. A queues a fresh dial at 89 seconds as intended,
 but TLC finds that it can still be queued at 91 seconds. Counting a queued request as a send would
 hide this failure.
-
-## Advisory suite
-
-From the repository root, run `python3 -B formal/tools/verify.py`. The current runner executes
-NET-S001 and related networking regressions. See the [runner guide](../../../../formal/README.md)
-for the advisory exit status and where to find the results and logs.
-
-Run `python3 -B formal/tools/verify.py --check-prerequisites` to check setup without starting
-tests. All tiers require Python 3.11 or newer, a Git checkout, Cargo, rustc, TLC and IPv6 UDP
-loopback. On Nix, `tlaplus` provides the tested TLC version (2.19). The medium and full runs
-also require Linux rootless user and network namespaces, `ip` and `unshare`. The regtest never
-falls back to the host network. Cargo resolves build dependencies during the run.
-
-Each run stores its logs, scenario inputs and traces under `zebra-crosslink/target/formal-*/`.
-The two-node test also generates local test identities there. The JSON records the toolchain,
-revision, local changes, input digest and whether the environment supplied a RocksDB library
-directory.
-
-### Which checks to run
-
-| Option | Checks |
-| --- | --- |
-| `--tier fast` | TLC, input generation, trace regressions, Rust tests and virtual schedules |
-| `--tier medium` | Node builds, real loopback packets and a two-node regtest with TLC |
-| `--tier extensive` | Generate fresh inputs, then run the baseline and each mutation |
-| `--tier all` | Default. Run all groups serially and share one generated corpus. |
-
-### First local measurements
-
-On 2026-12-15 all 12 checks passed on the working tree based on `88d06a55`. The serial run
-used Cargo 1.94.0, TLC 2.19, cached dependencies and a prebuilt RocksDB library.
-
-| Group | Check | Seconds |
-| --- | --- | ---: |
-| Fast | Model checking and scenario generation | 3.28 |
-| | Peer selection and trace contracts | 4.03 |
-| | Transport and D28 runtime tests | 12.00 |
-| | Trace validator regression tests | 10.60 |
-| | 1,114 virtual scenarios | 0.92 |
-| | TLC replay of ten named scenarios | 9.14 |
-| Medium | Default node compile check | 8.40 |
-| | Trace-enabled node build | 29.48 |
-| | Loopback and production observers | 32.00 |
-| | TLC replay of packets | 1.22 |
-| | Two-node restart and TLC replay | 127.49 |
-| Extensive | Unchanged baseline and four mutations | 19.54 |
-| **Total** | **One full run** | **258.09** |
-
-Repeating the fast group immediately took 26.58 s, down from 39.97 s. The two-node test
-spent about 120 s waiting for disconnect detection. The mutation stage reused its own build
-cache. An earlier run with an empty mutation cache took 44.31 s across five Cargo commands.
-A clean build of the full suite remains unmeasured.
 
 ## From TLA+ to Rust scenarios
 
@@ -339,7 +322,7 @@ TLC loads the entire run into memory.
 ### Reproduce a real disconnect
 
 After the build above, run the [two-node regtest](traces/run_regtest.py) with Python 3.11+, Linux
-user and network namespaces, `unshare`, `ip` and TLC. The run takes about two minutes.
+user and network namespaces, `unshare`, `ip` and TLC.
 It uses only isolated loopback and fresh state, and preserves the trace and logs under
 `target/seed-node-*/`. The directories also contain local test identities.
 
@@ -370,15 +353,16 @@ the seed was in the snapshot. The second reports whether that call appended it t
 The recorder checks the full configured address. Peer selection uses the shorter STP
 connection key. A collision could therefore surface as a mismatch.
 
-Here is part of a real trace. The first pass after the loss still had the previous snapshot.
+In this synthetic example, the first selection after the loss still uses the previous
+snapshot. The next selection sees the loss and requests a dial.
 
 ```text
-121.212063293 Disconnected
-121.296986715 Selection 1 0
-121.397050598 Selection 0 1
-121.397214836 BaseRequested
-121.397244849 Queued
-121.397259145 HandedOff
+10.000000000 Disconnected
+10.100000000 Selection 1 0
+10.200000000 Selection 0 1
+10.201000000 BaseRequested
+10.202000000 Queued
+10.203000000 HandedOff
 ```
 
 [NodeTrace.tla](traces/NodeTrace.tla) checks that selection ran, that each decision agrees with its
@@ -394,8 +378,8 @@ authentication without inferring who initiated it.
 ## Capture and replay a loopback packet trace
 
 Use Python 3 and `tlc` on your path. On Nix, the `tlaplus` package supplies TLC.
-Run the following from `zebra-crosslink/`. The [loopback test][wire] needs IPv6 loopback
-and about 31 seconds. The second command should show two fresh handshakes.
+Run the following from `zebra-crosslink/`. The [loopback test][wire] needs IPv6 loopback.
+The `grep` command should show two fresh handshakes.
 
 ```sh
 export SEED_TRACE="$PWD/target/seed-reconnect.trace"

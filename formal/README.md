@@ -12,15 +12,29 @@ Open **one file**, the `spec` named under `[property.human_review]`. Read the op
 test harnesses in separate files.
 
 Before reading the proof or running tests, pick a case that must pass and a similar one that
-must fail. Check both by hand against the formal statements. For a sorting algorithm, for
-example, sortedness alone would accept an implementation that always returns an empty list.
-Requiring the output to be a permutation of the input also preserves multiplicities.
+must fail. Check both by hand against the formal statements.
+
+For a sorting algorithm, for example, sortedness alone would accept an
+implementation that always returns an empty list. Requiring the output to be a
+permutation of the input also preserves multiplicities.
 
 ### 2. Does the implementation evidence support the claim?
 
-Use `[property.correspondence]` to trace the connection from the reviewed statements to the
-implementation. Check what the model assumes, which statements the tools actually evaluate,
-how the inputs and observations map to real code, and what the evidence leaves open.
+Pick one claim under `property.correspondence` and read its plain-English meaning. The group
+lists the files shared by its claims.
+
+1. Find the named `invariant` in the group's `spec`, or in its `model` when no separate spec
+   is listed. Check its assumptions against a passing and a failing example.
+2. Follow the model and its TLC configurations to see where the predicate is checked.
+3. Follow `inspect` to the implementation and tests. In `Label#function`, look up `Label`
+   under `property.artifacts` and find `function` in that file. Check that the observation
+   really represents the event the property describes.
+
+A `manual` claim goes straight to step 3. The reviewer decides whether the evidence supports
+it. See the [node replay walkthrough][node-review] for a worked example.
+
+[node-review]:
+  ../zebra-crosslink/peer-networking/formal/seed_networking/README.md#review-node-replay
 
 A successful automated run leaves both human reviews open. Revisit the relevant review when
 the intent, assumptions, specification or implementation changes.
@@ -33,37 +47,75 @@ assumptions, proof scope and limitations. Put its three subsections before the n
 - **`[property.human_review]`** names one `spec` relative to the property directory.
   List the pass conditions in `statements` and all supporting names in `definitions`.
   Use an empty definitions list if the statement stands alone.
-- **`[property.correspondence]`** maps artifact labels to concrete review questions.
+- **`[property.correspondence.<group>]`** shares a model, its configs and an optional spec.
+  Paths start at the property directory. Add one `[[property.correspondence.<group>.claims]]`
+  entry per invariant with a unique subordinate ID such as `NET-S001-C01`, its `claim`,
+  `invariant` and `kind` (`behaviour`, `consistency` or `coverage`). Use `inspect` to point
+  to relevant evidence. For `kind = "manual"`, supply `inspect` and omit `invariant`.
 - **`[property.artifacts]`** maps those labels and other evidence to files. Artifact paths
   and the property directory are relative to the repository root.
 
 The runner currently locates TLA+ operators whose declaration starts in column one with the
-name, any parameters and `==` on the same line. It checks names and paths, while TLC checks
-the TLA+ itself. When adding a new language, provide a declaration locator for it.
+name, any parameters and `==` on the same line. It checks paths, IDs, function names and
+both directions of the mapping between claims and TLC `INVARIANT` or `INVARIANTS` lists.
+A new configuration with invariants also needs a registry entry. Temporal `PROPERTY` clauses
+are outside this check. TLC checks the TLA+ itself.
 
-Registering a property does not add executable checks. Wire those into the runner and document
-the supported commands, prerequisites and timings in the property's guide.
+Registering a property does not add executable checks. Wire those into the runner and
+update the instructions below. Keep the property guide focused on its specification,
+model and evidence.
 
 ## Run locally
 
-From the repository root, run the configured advisory checks with Python 3.11 or newer.
+From the repository root, run the full advisory suite with Python 3.11 or newer.
 
 ```sh
 python3 -B formal/tools/verify.py
 ```
 
+### Prerequisites
+
+All tiers require a Git checkout, Cargo, rustc, TLC and IPv6 UDP loopback. On Nix, the
+`tlaplus` package provides the tested TLC version (2.19). Cargo resolves build dependencies
+during the run.
+
+The medium and full runs also require Linux rootless user and network namespaces, `ip` and
+`unshare`. The two-node test runs only in an isolated network namespace.
+
 The runner checks prerequisites before creating a run directory. It lists missing or
 unusable tools together and exits with status 2 on a setup failure, even in advisory mode.
-To check setup alone, use `--check-prerequisites`. Add `--tier fast` to check only the
-prerequisites for that tier.
+To check setup without starting tests, run either command below.
+
+```sh
+python3 -B formal/tools/verify.py --check-prerequisites
+python3 -B formal/tools/verify.py --check-prerequisites --tier fast
+```
+
+### Select a tier
+
+Use `--tier` to select a group of checks. The current suite covers
+[NET-S001](../zebra-crosslink/peer-networking/formal/seed_networking/README.md)
+and related networking regressions.
+
+| Option | Checks |
+| --- | --- |
+| `--tier fast` | Registry tests, TLC, trace regressions, Rust tests and virtual schedules |
+| `--tier medium` | Node builds, loopback packets and a two-node regtest with TLC replay |
+| `--tier extensive` | Generate fresh inputs, then run a baseline and each mutation |
+| `--tier all` | Default. Run all groups serially with one shared set of generated inputs. |
+
+### Results and exit status
 
 The runner continues independent checks after failures. By default it reports failed checks
 without failing the command. Use `--strict` for a nonzero exit on a failed check. Invalid
 registry entries and runner errors always fail. No CI workflow runs the suite.
 
-The runner prints each check's result and timing, then saves the latest run in
-`formal/reports/results.json`. Its `output` field points to the run directory containing
-the individual logs, traces and a copy of the results. Git ignores these generated files.
+The runner prints each result and timing, then saves the latest run in
+`formal/reports/results.json`. Its `output` field points to a directory under
+`zebra-crosslink/target/formal-*/` containing logs, scenario inputs, traces and a copy of
+the results. The two-node test also stores local test identities there. Git ignores these
+generated files.
 
-Times include process startup, compilation and waits for real timeouts. Compare runs on
-similar hardware with similar cache states.
+The JSON records the toolchain, revision, local changes, input digest and whether the
+environment supplied a RocksDB library directory. Times include process startup, compilation
+and waits for real timeouts. Compare runs on similar hardware with similar cache states.

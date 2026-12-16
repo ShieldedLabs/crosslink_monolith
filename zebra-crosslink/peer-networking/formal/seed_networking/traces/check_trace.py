@@ -58,7 +58,8 @@ def observations(text):
 def check(text):
     module, data = observations(text)
     with tempfile.TemporaryDirectory() as directory:
-        for path in (HERE.parent / "spec/SeedDeadline.tla", HERE.parent / "models/DeadlineClock.tla",
+        dependency = "spec/NodeObservations.tla" if module == "NodeTrace" else "models/DeadlineClock.tla"
+        for path in (HERE.parent / "spec/SeedDeadline.tla", HERE.parent / dependency,
                      HERE / f"{module}.tla", HERE / f"{module}.cfg"):
             shutil.copy(path, directory)
         (Path(directory) / "Replay.tla").write_text(

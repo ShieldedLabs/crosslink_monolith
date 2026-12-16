@@ -79,29 +79,42 @@ def prerequisites(tier):
     return errors
 
 
+def property_file(entry, name):
+    directory = (ROOT / entry["directory"]).resolve()
+    target = (directory / name).resolve()
+    if Path(name).is_absolute() or not target.is_relative_to(directory):
+        raise ValueError(f"{entry['id']} path must be inside the property directory: {name}")
+    if not target.is_file():
+        raise FileNotFoundError(f"{entry['id']} missing file: {name}")
+    return target
+
+
+def uncomment(source):
+    """Keep line numbers when ignoring TLA+ line and block comments."""
+    return re.sub(r"\\\*[^\n]*|\(\*.*?\*\)", lambda m: "\n" * m[0].count("\n"), source, flags=re.S)
+
+
+def declarations(source):
+    """Locate top-level TLA+ operators by name. TLC checks the language itself."""
+    lines = {}
+    for number, line in enumerate(uncomment(source).splitlines(), 1):
+        match = re.match(r"^(\w+)\s*(?:\([^)]*\))?\s*==", line)
+        if match:
+            lines[match[1]] = number
+    return lines
+
+
 def review_spec(entry):
     """Resolve the named pass conditions to source lines in the review file."""
     key = entry["id"]
     review = entry.get("human_review")
     if not isinstance(review, dict) or not isinstance(review.get("spec"), str):
         raise ValueError(f"{key} requires [property.human_review] with a spec path")
-    directory = (ROOT / entry["directory"]).resolve()
-    path = Path(review["spec"])
-    target = (directory / path).resolve()
-    if path.is_absolute() or not target.is_relative_to(directory):
-        raise ValueError(f"{key} spec must be inside the property directory")
-    if not target.is_file():
-        raise FileNotFoundError(f"{key} spec missing: {path}")
-
+    target = property_file(entry, review["spec"])
+    if target.suffix != ".tla":
+        raise ValueError(f"{key} unsupported specification language: {target.suffix}")
     source = target.read_text()
-    # Locate top-level TLA+ operators. Add a locator for each new specification language.
-    if path.suffix != ".tla":
-        raise ValueError(f"{key} unsupported specification language: {path.suffix}")
-    lines = {}
-    for number, line in enumerate(source.splitlines(), 1):
-        match = re.match(r"^(\w+)\s*(?:\([^)]*\))?\s*==", line)
-        if match:
-            lines[match[1]] = number
+    lines = declarations(source)
     names = set()
     for group in ("statements", "definitions"):
         items = review.get(group)
@@ -117,6 +130,92 @@ def review_spec(entry):
     review["sha256"] = hashlib.sha256(source.encode()).hexdigest()
 
 
+def invariants(config):
+    """Read single-line and multiline INVARIANT(S) lists in the project's TLC configs."""
+    text = uncomment(config.read_text())
+    names = set()
+    active = False
+    for line in text.splitlines():
+        tokens = line.split()
+        if not tokens:
+            continue
+        if tokens[0] in ("INVARIANT", "INVARIANTS"):
+            active = True
+            tokens = tokens[1:]
+        elif tokens[0] in ("INIT", "NEXT", "SPECIFICATION", "CONSTANT", "CONSTANTS",
+                            "PROPERTY", "PROPERTIES", "CONSTRAINT", "CONSTRAINTS",
+                            "CHECK_DEADLOCK", "SYMMETRY", "VIEW", "ALIAS"):
+            active = False
+        if active:
+            names.update(tokens)
+    return names
+
+
+def review_evidence(entry, claim):
+    cid = claim["id"]
+    for ref in claim.get("inspect", []):
+        artifact, _, symbol = ref.partition("#")
+        if artifact not in entry["artifacts"]:
+            raise ValueError(f"{cid} unknown artifact: {artifact}")
+        path = ROOT / entry["artifacts"][artifact]
+        if symbol and not re.search(r"\b(?:fn|def)\s+" + re.escape(symbol) + r"\b",
+                                    path.read_text()):
+            raise ValueError(f"{cid} missing function: {ref}")
+
+
+def review_correspondence(entry):
+    key = entry["id"]
+    groups = entry.get("correspondence")
+    if not isinstance(groups, dict) or not groups:
+        raise ValueError(f"{key} needs correspondence claims")
+    ids, covered = set(), set()
+    for name, group in groups.items():
+        label = f"{key}.{name}"
+        claims = group.get("claims")
+        if not isinstance(claims, list) or not claims:
+            raise ValueError(f"{label} needs claims")
+        expected = set()
+        for claim in claims:
+            cid = claim.get("id", "")
+            if not re.fullmatch(re.escape(key) + r"-C[0-9]+", cid) or cid in ids:
+                raise ValueError(f"{label} invalid or duplicate claim ID: {cid}")
+            ids.add(cid)
+            if claim.get("kind") not in {"behaviour", "consistency", "coverage", "manual"}:
+                raise ValueError(f"{cid} unknown claim kind")
+            if not claim.get("claim", "").strip():
+                raise ValueError(f"{cid} needs a claim")
+            review_evidence(entry, claim)
+            if claim.get("kind") == "manual":
+                if "invariant" in claim or not claim.get("inspect"):
+                    raise ValueError(f"{cid} manual review needs evidence and no invariant")
+                continue
+            invariant = claim.get("invariant")
+            if not invariant or invariant in expected:
+                raise ValueError(f"{cid} missing or duplicate invariant: {invariant}")
+            expected.add(invariant)
+        if expected:
+            model = property_file(entry, group["model"])
+            spec = property_file(entry, group.get("spec", group["model"]))
+            if spec != model and not re.search(r"^EXTENDS\s+.*\b" + re.escape(spec.stem) + r"\b",
+                                               uncomment(model.read_text()), re.M):
+                raise ValueError(f"{label} {model.name} must extend {spec.stem}")
+            missing = expected - declarations(spec.read_text()).keys()
+            if missing:
+                raise ValueError(f"{label} missing statements in {spec.name}: {sorted(missing)}")
+            if not group.get("configs"):
+                raise ValueError(f"{label} needs a TLC configuration")
+        for config in group.get("configs", []):
+            path = property_file(entry, config)
+            actual = invariants(path)
+            if expected != actual:
+                raise ValueError(f"{label} {config} disabled {sorted(expected - actual)}, "
+                                 f"unregistered {sorted(actual - expected)}")
+            covered.add(path)
+    for config in (ROOT / entry["directory"]).rglob("*.cfg"):
+        if config.resolve() not in covered and invariants(config):
+            raise ValueError(f"{key} unregistered invariant configuration: {config}")
+
+
 def registry():
     entries = tomllib.loads((ROOT / "formal/properties.toml").read_text())["property"]
     properties = {}
@@ -130,12 +229,7 @@ def registry():
             if not (ROOT / path).exists():
                 raise FileNotFoundError(path)
         review_spec(entry)
-        questions = entry.get("correspondence")
-        if not isinstance(questions, dict) or not questions:
-            raise ValueError(f"{key} requires [property.correspondence]")
-        for label, question in questions.items():
-            if label not in entry["artifacts"] or not isinstance(question, str) or not question.strip():
-                raise ValueError(f"{key} invalid correspondence entry: {label}")
+        review_correspondence(entry)
         properties[key] = entry
     return properties
 
@@ -206,6 +300,8 @@ def execute(tier):
             report["tlc"] = (out / "SeedReconnect.log").read_text().splitlines()[0]
             report["coverage"] = json.loads((out / "coverage.json").read_text())
     if tier in ("all", "fast"):
+        run("Fast", "Registry regression tests",
+            PYTHON + ["-m", "unittest", "-v", "test_verify"], ROOT / "formal/tools", require="OK")
         run("Fast", "Peer selection and trace contracts",
             peer + ["--features", "seed-trace", "--lib"], require="test result: ok.")
         run("Fast", "Transport and D28 runtime",

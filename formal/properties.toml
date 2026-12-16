@@ -25,21 +25,111 @@ spec = "spec/SeedDeadline.tla"
 statements = ["NETS001"]
 definitions = ["MaxGap", "Starts", "Stops", "OnTime"]
 
-# Separate question for the implementer. How does the evidence relate to this claim?
-# Keys refer to labels in property.artifacts.
-[property.correspondence]
-"Reference model" = """
-Does the model count queue time and allow a silent seed? Check the example policy's
-89 s retry and 1 s dispatch allowance separately from the 90 s requirement."""
-"Packet replay" = """
-Does SpecAgreement compare NETS001 with the incremental clock? Check that TLC enables
-ValidEpisode, SpecAgreement and RetryDeadline, including at the final End row."""
-"Loopback" = """
-Does SendFresh identify the first packet of a new handshake? Check how the receiver
-distinguishes retransmissions and accounts for scheduling delay."""
-"Node replay" = """
-Does HandoffDeadline stay separate from packet evidence? An accepted command may
-never cause a fresh packet."""
+# The spec, model and configs below use paths relative to the property directory.
+# "Label#function" points to a function in the file listed under property.artifacts.
+[property.correspondence.node]
+spec = "spec/NodeObservations.tla"
+model = "traces/NodeTrace.tla"
+configs = ["traces/NodeTrace.cfg"]
+limitation = "An accepted STP command can produce no packet. C01 cannot establish NET-S001."
+
+[[property.correspondence.node.claims]]
+id = "NET-S001-C01"
+kind = "behaviour"
+invariant = "HandoffDeadline"
+claim = """
+After observed loss, allow at most 90 s to hand a command to STP. Each acceptance
+renews the budget. Authentication ends it. Include silence through End."""
+inspect = [
+    "Shared transport#flush_controls", "Recorder#handed_off",
+    "Replay tests#test_queued_is_not_handed_off",
+]
+
+[[property.correspondence.node.claims]]
+id = "NET-S001-C02"
+kind = "behaviour"
+invariant = "SelectionMatchesSnapshot"
+claim = "Request the seed exactly when absent from the snapshot used for that decision."
+inspect = ["Peer selection#reconnect_seeds", "Replay tests#test_mismatched_input_and_output"]
+
+[[property.correspondence.node.claims]]
+id = "NET-S001-C03"
+kind = "behaviour"
+invariant = "BaseSubmission"
+claim = "A positive selection needs a base request before the next selection or End."
+inspect = [
+    "Shared transport#service_with_clock", "Recorder#requested",
+    "Replay tests#test_bft_request_does_not_cover_missing_base_request",
+]
+
+[[property.correspondence.node.claims]]
+id = "NET-S001-C04"
+kind = "consistency"
+invariant = "QueueBeforeHandoff"
+claim = "Every handoff needs a queue entry still outstanding for this seed."
+inspect = ["Shared transport#initiate", "Replay tests#test_handoff_needs_a_queue_entry"]
+
+[[property.correspondence.node.claims]]
+id = "NET-S001-C05"
+kind = "consistency"
+invariant = "SessionTransitions"
+claim = "Authentication and loss alternate, beginning with authentication."
+inspect = [
+    "Shared transport#handle_event", "Recorder#session",
+    "Replay tests#test_invalid_session_transitions",
+]
+
+[[property.correspondence.node.claims]]
+id = "NET-S001-C06"
+kind = "coverage"
+invariant = "SelectionCoverage"
+claim = "At least one selection must appear before End. Individual calls can still be missing."
+inspect = ["Recorder#selection", "Replay tests#test_missing_selection_hook"]
+
+[property.correspondence.policy]
+model = "models/SeedReconnect.tla"
+configs = ["models/SeedReconnect.cfg", "models/HungDial.cfg", "models/SlowQueue.cfg"]
+
+[[property.correspondence.policy.claims]]
+id = "NET-S001-C07"
+kind = "behaviour"
+invariant = "RetryDeadline"
+claim = """
+The reference policy counts queue time even for a silent seed. Check its 89 s retry
+and 1 s dispatch bound. HungDial and SlowQueue should each violate this invariant."""
+
+[property.correspondence.packet]
+model = "traces/TraceValidation.tla"
+configs = ["traces/TraceValidation.cfg"]
+
+[[property.correspondence.packet.claims]]
+id = "NET-S001-C08"
+kind = "consistency"
+invariant = "ValidEpisode"
+claim = "A repeated loss during an outage cannot restart the budget."
+inspect = ["Replay tests#test_duplicate_disconnect_cannot_extend_deadline"]
+
+[[property.correspondence.packet.claims]]
+id = "NET-S001-C09"
+kind = "consistency"
+invariant = "SpecAgreement"
+claim = "The replay clock agrees with NETS001 at End or the first missed deadline."
+inspect = ["Replay tests#test_spec_catches_incorrect_clock_reset"]
+
+[[property.correspondence.packet.claims]]
+id = "NET-S001-C10"
+kind = "behaviour"
+invariant = "RetryDeadline"
+claim = "Charge elapsed time before every packet observation, including End."
+inspect = ["Replay tests#test_late_event_cannot_erase_violation"]
+
+[[property.correspondence.packet.claims]]
+id = "NET-S001-C11"
+kind = "manual"
+claim = """
+SendFresh identifies the first packet of a new handshake. Inspect how the receiver
+distinguishes retransmissions and how scheduling delay affects receipt times."""
+inspect = ["Loopback#silent_seed_receives_fresh_handshakes_within_deadline"]
 
 [property.artifacts]
 "Guide" = "zebra-crosslink/peer-networking/formal/seed_networking/README.md"
@@ -48,6 +138,7 @@ never cause a fresh packet."""
 "Clock" = "zebra-crosslink/peer-networking/formal/seed_networking/models/DeadlineClock.tla"
 "Packet replay" = "zebra-crosslink/peer-networking/formal/seed_networking/traces/TraceValidation.tla"
 "Replay config" = "zebra-crosslink/peer-networking/formal/seed_networking/traces/TraceValidation.cfg"
+"Replay tests" = "zebra-crosslink/peer-networking/formal/seed_networking/traces/test_trace.py"
 "Node replay" = "zebra-crosslink/peer-networking/formal/seed_networking/traces/NodeTrace.tla"
 "Directed cases" = "zebra-crosslink/peer-networking/formal/seed_networking/scenarios/Directed.tla"
 "Mutations" = "zebra-crosslink/peer-networking/formal/seed_networking/mutations/cases.toml"
