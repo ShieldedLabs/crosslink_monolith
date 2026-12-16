@@ -7728,3 +7728,118 @@ fn crosslink_hot_key_certificate_reverted_by_a_reorg_is_no_longer_in_force() {
 fn crosslink_hot_key_certificate_reverted_by_a_reorg_is_no_longer_in_force_control() {
     hot_key_reorg_scene(function_name!(), false);
 }
+
+/// `BFT_ROUNDS_PARAMETERS` without legacy identities: an identity is the hash of a cold key and
+/// signs only with a hot key it has published (PoC shortcut S4 off).
+const STRICT_IDENTITY_PARAMETERS: zcash_primitives::bft::ZcashCrosslinkParameters = zcash_primitives::bft::ZcashCrosslinkParameters {
+    legacy_identities: false,
+    ..BFT_ROUNDS_PARAMETERS
+};
+
+/// A fat pointer for `block` at `height`, round 0, signed by each identity with the key given,
+/// in the order given.
+fn certificate_signed_by(block: &TFC, height: u64, signers: &[([u8; 32], &zcash_primitives::bft::scheme::SecretKey)]) -> FatPointerToTFC {
+    let unsigned = FatPointerToTFC::from_parts(block.blake3_hash(), BftHeight64(height), 0, &[]);
+    let template = unsigned.vote_for_block_without_finalizer_public_key;
+    let signatures = signers
+        .iter()
+        .map(|(identity, key)| {
+            let mut signed = identity.to_vec();
+            signed.extend_from_slice(&template);
+            signed.extend_from_slice(&VoteNamespace::NIL.0);
+            let signature = key.sign(zcash_primitives::bft::VOTE_SIGNATURE_CONTEXT, &signed).expect("the key signs");
+            FatPointerSignature { pub_key: PubKeyID(*identity), vote_signature: (&signature).into() }
+        })
+        .collect();
+    FatPointerToTFC { vote_for_block_without_finalizer_public_key: template, signatures }
+}
+
+/// On a network without legacy identities, four identities, each the hash of its cold key, are
+/// bonded through their unsigned addresses (S8), the fourth with ten times the stake of each of
+/// the others. The three publish a hot key before the roster height and the fourth none, so it
+/// has no seat (D7), and the three alone certify BFT height 1, which a peer serves. The control's
+/// fourth identity publishes a hot key too: it is seated, and the same certificate falls short of
+/// a quorum, so the node does not take the height.
+fn strict_identity_scene(name: &'static str, fourth_certifies: bool) {
+    use zcash_primitives::bft::scheme::{identity_of, KeySpec, SecretKey};
+    set_test_name(name);
+    const STAKE: u64 = 10_000_000;
+    let params = STRICT_IDENTITY_PARAMETERS;
+    let mut tf = TF::new(&params);
+    let network = regtest_network(&params);
+    let chain_id = network.genesis_hash().0;
+    let key = TestKey::new(b"crosslink test miner");
+    let miner = key.address();
+    let mut gen = BlockGen::init_at_genesis_plus_1(network, BlockGen::REGTEST_GENESIS_HASH, &miner);
+    tf.push_instr_load_pow(&gen.tip, 0);
+
+    let colds: Vec<SecretKey> = (0..4u8).map(|i| SecretKey::derive(KeySpec::Ed25519, &[0x80 + i; 32], 0).unwrap()).collect();
+    let hots: Vec<SecretKey> = (0..4u8).map(|i| SecretKey::derive(KeySpec::Ed25519, &[0x90 + i; 32], 0).unwrap()).collect();
+    let identities: Vec<[u8; 32]> = colds.iter().map(|cold| identity_of(&cold.public_key())).collect();
+    let stakes = [STAKE, STAKE, STAKE, 10 * STAKE];
+
+    let inputs = matured_coinbases(&mut tf, &mut gen, &key, 4);
+    let bonds: Vec<Arc<Transaction>> = inputs
+        .into_iter()
+        .zip(identities.iter().zip(stakes))
+        .enumerate()
+        .map(|(i, (input, (identity, stake)))| {
+            let address = zcash_primitives::bft::FinalizerAddress::of_identity(PubKeyID(*identity));
+            staking_tx_create_bond_funded(gen.next_upgrade(), format!("strict-bond-{i}").as_bytes(), address, stake, &key, input)
+        })
+        .collect();
+    tf.push_instr_load_pow(&gen.next_block_with_txs(&miner, &bonds), 0);
+    let certified = if fourth_certifies { 4 } else { 3 };
+    let certificates: Vec<Arc<Transaction>> = (0..certified)
+        .map(|i| {
+            let certificate = zcash_primitives::bft::hot_key::HotKeyCertificate::sign(chain_id, identities[i], 0, hots[i].public_key(), &colds[i]).unwrap();
+            hot_key_tx(gen.next_upgrade(), certificate)
+        })
+        .collect();
+    tf.push_instr_load_pow(&gen.next_block_with_txs(&miner, &certificates), 0);
+    let height = |gen: &BlockGen| gen.tip.coinbase_height().expect("generated blocks have a height").0;
+    assert!(height(&gen) <= 10, "the bonds and certificates land by the roster height");
+    let mut pow = Vec::new();
+    while height(&gen) < 111 {
+        let block = gen.next_block(&miner);
+        tf.push_instr_load_pow(&block, 0);
+        pow.push(block);
+    }
+    let sigma = params.bc_confirmation_depth_sigma as u32;
+    let pow_at = |h: u32| pow.iter().find(|b| b.coinbase_height().map(|x| x.0) == Some(h)).expect("loaded").clone();
+    let tail_above = |snapshot: u32| (snapshot + 1..=snapshot + sigma).map(pow_at).collect::<Vec<_>>();
+    let genesis = bft_proposal(&params, 0, FatPointerToTFC::null(), 0, &tail_above(10));
+    let parent = FatPointerToTFC::from_parts(genesis.blake3_hash(), BftHeight64(0), 0, &[]);
+    let block_1 = bft_proposal(&params, 1, parent, 0, &tail_above(20));
+
+    // The three of equal stake, in roster order: by identity, largest first.
+    let mut three: Vec<usize> = (0..3).collect();
+    three.sort_by_key(|&i| std::cmp::Reverse(identities[i]));
+    let signers: Vec<([u8; 32], &SecretKey)> = three.iter().map(|&i| (identities[i], &hots[i])).collect();
+    let certificate = certificate_signed_by(&block_1, 1, &signers);
+
+    // A peer serves the decision: a fetched decision stands on its certificate, quorum included
+    // (an import is taken on its signatures).
+    use zebra_state::new_network::bft_sync;
+    const PEER: u64 = 7;
+    tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+    tf.push_instr_expect_pos_chain_length(1, 0);
+    tf.push_instr_recv_stp_packet(&bft_sync::bft_status_packet(2), PEER, 0);
+    tf.push_instr_recv_stp_packet(&bft_sync::bft_decisions_packet([(1u64, &block_1, &certificate)].into_iter()), PEER, 0);
+    tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+    tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+    tf.push_instr_expect_pos_chain_length(if fourth_certifies { 1 } else { 2 }, 0);
+    tf.push_instr_expect_node_alive(0);
+
+    test_bytes(tf.write_to_bytes());
+}
+
+#[test]
+fn crosslink_strict_identity_without_a_hot_key_has_no_seat() {
+    strict_identity_scene(function_name!(), false);
+}
+
+#[test]
+fn crosslink_strict_identity_without_a_hot_key_has_no_seat_control() {
+    strict_identity_scene(function_name!(), true);
+}
