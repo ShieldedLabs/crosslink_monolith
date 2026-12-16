@@ -1603,6 +1603,23 @@ pub(super) struct BftRunner {
     screened_certificate: Option<(BftHeight64, FatPointerToTFC)>,
 }
 
+/// How many blocks the best chain holds above `snapshot`, read from what a state answers: its
+/// best tip, the height of a block it holds, and whether one block is another's ancestor. `None`
+/// when the snapshot is not in the best chain, or the state cannot place it yet.
+fn best_chain_depth(
+    snapshot: Hash,
+    best_tip: Option<(Height, Hash)>,
+    height_of: impl FnOnce(Hash) -> Option<Height>,
+    is_ancestor_of: impl FnOnce(Hash, Hash) -> Option<bool>,
+) -> Option<u64> {
+    let (tip_height, tip_hash) = best_tip?;
+    let snapshot_height = height_of(snapshot)?;
+    if is_ancestor_of(snapshot, tip_hash) != Some(true) {
+        return None;
+    }
+    tip_height.0.checked_sub(snapshot_height.0).map(u64::from)
+}
+
 /// The node's fixed BFT rules: what validating a block reads besides the BFT and PoW chains.
 /// Cloned into the D28 validator thread, which validates proposals off the sync thread.
 #[derive(Clone)]
@@ -1628,6 +1645,51 @@ impl BftRules {
 
     fn validate(&self, chain: &BftChain, read_state: &ReadState, new_block: &TFC) -> (TMStatus, TMStatusReason) {
         self.validate_with_hash(chain, read_state, new_block, new_block.blake3_hash())
+    }
+
+    /// Crosslink's voting rule for an honest finalizer: it votes for a valid proposal only while
+    /// the proposal's snapshot is in its own best chain with at least sigma blocks above it.
+    ///
+    /// This is the TFL Book's honest voting, which Crosslink takes beside the Book's honest
+    /// proposal (`propose`): validity is what every node checks, and these two are what an honest
+    /// finalizer does. Validity (`validate`) cannot hold the rule, because it is objective, the
+    /// same verdict from every node for good, while best chains differ between nodes and move.
+    /// A finalizer asks before every prevote and precommit for a proposal, since a snapshot can
+    /// leave its best chain between the two. It never asks of a decision, which it accepts on
+    /// its certificate wherever the snapshot lies.
+    ///
+    /// With the rule, two thirds of the stake vote for a snapshot only while it is sigma deep in
+    /// their own best chains. A finalizer that withholds its vote lets the step time out and
+    /// votes nil, so a height whose proposals keep landing off most best chains waits for a later
+    /// round, or stalls, and decides nothing off them.
+    ///
+    /// `withheld_at` is the snapshot and best tip this last reported withholding a vote at.
+    fn votes_for(&self, read_state: &ReadState, block: &TFC, withheld_at: &mut Option<(Hash, Option<Hash>)>) -> bool {
+        let Some(deepest) = block.headers.first() else {
+            return false;
+        };
+        let snapshot = Hash(deepest.prev_block.0);
+        let best_tip = read_state.best_tip();
+        let depth = best_chain_depth(
+            snapshot,
+            best_tip,
+            |hash| read_state.known_block(hash).map(|known| known.height),
+            |ancestor, descendant| read_state.is_ancestor_of(ancestor, descendant),
+        );
+        let votes = depth.is_some_and(|depth| depth >= self.params.bc_confirmation_depth_sigma);
+        // The engine asks on every pass while it waits, so one line per snapshot and tip.
+        let tip_hash = best_tip.map(|(_, hash)| hash);
+        if !votes && *withheld_at != Some((snapshot, tip_hash)) {
+            *withheld_at = Some((snapshot, tip_hash));
+            tracing::info!(
+                "not voting for the TFC proposed at BFT height {}: its snapshot {} is {} in this node's best chain, whose tip is {:?}",
+                block.height,
+                snapshot,
+                depth.map_or("not".to_string(), |depth| format!("only {depth} deep")),
+                best_tip,
+            );
+        }
+        votes
     }
 
     /// `validate`, for a caller that already has the block's hash: hashing re-serializes it.
@@ -4870,6 +4932,89 @@ mod tests {
     /// Each block's time encodes its branch and height, and its nBits its height alone.
     fn branch_time(branch: u8, height: u32) -> i64 {
         1_000_000 + i64::from(height) * 1_000 + i64::from(branch)
+    }
+
+    /// `best_chain_depth` against a walk of parent links, over random trees of blocks. Each case
+    /// grows a tree whose blocks mostly extend recent ones, so it holds long chains that fork at
+    /// every depth, then asks about pairs of tip and snapshot: a snapshot at every depth of the
+    /// tip's chain, the tip itself, one on another branch, one the state does not hold, and a
+    /// state with no tip. The state answers as `ReadStateService::is_ancestor_of` does, with
+    /// nothing about a block it has never seen.
+    ///
+    /// Every run draws a fresh seed (set `CROSSLINK_FUZZ_SEED` to replay one).
+    #[test]
+    fn a_snapshot_is_as_deep_as_the_blocks_above_it_in_the_best_chain() {
+        use rand::{Rng, RngCore, SeedableRng};
+        use rand_chacha::ChaCha20Rng;
+
+        let seed: u64 = std::env::var("CROSSLINK_FUZZ_SEED")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or_else(|| rand::thread_rng().next_u64());
+        eprintln!("CROSSLINK_FUZZ_SEED={seed}");
+        let mut rng = ChaCha20Rng::seed_from_u64(seed);
+        let id = |block: usize| block_id(0, block as u32);
+        let (mut in_chain, mut is_tip, mut off_chain, mut not_held, mut no_tip) = (0, 0, 0, 0, 0);
+
+        for _ in 0..2_000 {
+            // Block 0 is the root, and every other block's parent comes before it.
+            let n = rng.gen_range(1..=60);
+            let mut parent = vec![usize::MAX];
+            let mut height = vec![0u32];
+            for block in 1..n {
+                let near = block - 1 - rng.gen_range(0..block.min(3));
+                let p = if rng.gen_bool(0.8) { near } else { rng.gen_range(0..block) };
+                parent.push(p);
+                height.push(height[p] + 1);
+            }
+            let held = |hash: Hash| (0..n).find(|&block| id(block) == hash);
+            let blocks_above = |ancestor: usize, descendant: usize| {
+                let (mut at, mut steps) = (descendant, 0u64);
+                while at != ancestor {
+                    if at == 0 {
+                        return None;
+                    }
+                    at = parent[at];
+                    steps += 1;
+                }
+                Some(steps)
+            };
+
+            for _ in 0..20 {
+                let tip = (!rng.gen_bool(0.05)).then(|| rng.gen_range(0..n));
+                let snapshot = match tip {
+                    _ if rng.gen_bool(0.1) => n + rng.gen_range(0..5),
+                    Some(tip) if rng.gen_bool(0.6) => {
+                        let mut at = tip;
+                        for _ in 0..rng.gen_range(0..=height[tip]) {
+                            at = parent[at];
+                        }
+                        at
+                    }
+                    _ => rng.gen_range(0..n),
+                };
+                let depth = best_chain_depth(
+                    id(snapshot),
+                    tip.map(|tip| (Height(height[tip]), id(tip))),
+                    |hash| held(hash).map(|block| Height(height[block])),
+                    |ancestor, descendant| Some(blocks_above(held(ancestor)?, held(descendant)?).is_some()),
+                );
+                let expected = match tip {
+                    Some(tip) if snapshot < n => blocks_above(snapshot, tip),
+                    _ => None,
+                };
+                assert_eq!(depth, expected, "seed {seed}: parents {parent:?}, tip {tip:?}, snapshot {snapshot}");
+                match (tip, expected) {
+                    (None, _) => no_tip += 1,
+                    (_, Some(0)) => is_tip += 1,
+                    (_, Some(_)) => in_chain += 1,
+                    (_, None) if snapshot >= n => not_held += 1,
+                    (_, None) => off_chain += 1,
+                }
+            }
+        }
+        eprintln!("in the tip's chain {in_chain}, the tip {is_tip}, off it {off_chain}, not held {not_held}, no tip {no_tip}");
+        assert!(in_chain > 5_000 && is_tip > 500 && off_chain > 500 && not_held > 500 && no_tip > 500, "seed {seed}: too few cases reached every path");
     }
 
     #[test]
