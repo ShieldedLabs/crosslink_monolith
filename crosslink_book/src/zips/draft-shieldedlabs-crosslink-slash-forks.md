@@ -166,7 +166,7 @@ A rule is encoded as follows, in the form it takes in a TFC and in the vote name
 | Terminated finalizer count | 4 | unsigned integer | $\lvert F \rvert$, from 1 to $\mathsf{MAX\_TERMINATED}$. |
 | Terminated finalizers | 96 each | finalizer address | Each address as 32 bytes of finalizer key followed by 64 bytes of signature, in the order of SF5. |
 
-A decoder MUST refuse a count above $\mathsf{MAX\_TERMINATED}$ before it reads the addresses. A finalizer address in a rule is the address of [Crosslink: Staking § Finalizers](draft-shieldedlabs-crosslink-staking.md#finalizers), which the finalizer signed to consent to act as one, so the node verifies the signature of every address it reads. The key in the address is the finalizer's public identity of [Crosslink: Trailing Finality § Finalizer keys and signatures](draft-shieldedlabs-crosslink-finality.md#finalizer-keys-and-signatures). An operator writes a finalizer in a configuration as the text form of its finalizer address, and never as a bare key.
+A decoder MUST refuse a count above $\mathsf{MAX\_TERMINATED}$ before it reads the addresses. A finalizer address in a rule is the address of [Crosslink: Staking § Finalizers](draft-shieldedlabs-crosslink-staking.md#finalizers), which the finalizer signed to consent to act as one, so the node verifies the signature of every address it reads. The key in the address is the finalizer's public identity of [Crosslink: Trailing Finality § Finalizer keys and signatures](draft-shieldedlabs-crosslink-finality.md#finalizer-keys-and-signatures). An operator writes a finalizer in a configuration as the text form of its finalizer address.
 
 TODO: What are the size and form of a finalizer address in a rule under post-quantum finalizer identities, and, if signatures by a cold key are randomised or stateful, should the encoding that the vote namespace and a TFC commit to hold the key alone, so that two valid addresses of one finalizer name the same rule?
 
@@ -258,7 +258,7 @@ A bond that is withdrawn in $E_{A-1}$ is not added by steps 2 and 3, and W1 belo
 
 $S(r)$ is the set of bonds that were delegated to a finalizer in $F$ at the end of some block of $[A - W, A)$, together with the bonds that a retarget in a block of the interior moved from a finalizer in $F$. The second set reaches bonds that no block end shows on a finalizer in $F$: a bond created on $T \in F$ and retargeted away in one block, or retargeted onto $T$ and away from it in one block, is added by step 4.
 
-A burned bond earns nothing, and no staking action acts on it. Its whole value is burned. No part of it is kept, and no fraction is tunable. The stake of every finalizer at a snapshot of height $A$ or more excludes it.
+A burned bond earns nothing, and no staking action acts on it. Its whole value is burned. The stake of every finalizer at a snapshot of height $A$ or more excludes it.
 
 A node MAY cache the delegations of the interior, as long as $S(r)$ is the same. A retarget names the finalizer it leaves, so the delegations of the interior are recoverable from the blocks and $E_{A-1}$ with no other record.
 
@@ -331,7 +331,7 @@ The protocol does not decide which chain is canonical. A slash fork that most us
 
 **The five-component model.** The system has five components, each responsible for preventing certain attacks or for holding others accountable. Wallets protect a user's funds and privacy. Miners include transactions and advance the chain, which gives liveness and censorship resistance. Finalizers prevent rollbacks, and a third of the stake is enough to stall them. Stakers hold finalizers accountable by retargeting bonds away from ill-behaved ones. Users, collectively, hold stakers accountable: if stakers fail in that duty, users can disempower and punish them with an emergency user-led hard fork, as the Steem community did. A slash fork is that power used in a structured way, with a tested implementation and few inputs, and not as an ad hoc code change made under time pressure. The model also shows a limit. Stakers need censorship resistance to create, retarget, unbond and withdraw, so a majority of hash power that censors staking actions can stop stakers from doing their part, and a slash fork then needs the miners' agreement on which chain to extend.
 
-**Why a configuration, not edited code.** Two aims pull apart: users should have real control, so that the decision is not centralised; and it should be easy for everyone to make the same decision, because divergent decisions make several hard forks. Editing the code directly offers too large a space to reach agreement on, exposes edge cases that corrupt state or let an action on the PoW side make the BFT decisions meaningless, and excludes people who do not write code. A rule with an activation height, a BFT height and a list of finalizers has few enough choices that users can converge on it.
+**Why a configuration.** Two aims pull apart: users should have real control, so that the decision is not centralised; and it should be easy for everyone to make the same decision, because divergent decisions make several hard forks. A free-form change to the software offers too large a space to reach agreement on, exposes edge cases that corrupt state or let an action on the PoW side make the BFT decisions meaningless, and excludes people who do not write code. A rule with an activation height, a BFT height and a list of finalizers has few enough choices that users can converge on it.
 
 **Why signed addresses.** A bare key can be mistyped into the key of a finalizer that did nothing wrong, and the burn would then fall on its delegators. An address carries the finalizer's own signature, so a rule can name only a key that a finalizer minted an address for; this is the same capability that stops a bond from being delegated to a mistyped key. The signatures ride in the rule that the TFC and the namespace commit to, so every node checks the same addresses.
 
@@ -357,26 +357,25 @@ The protocol does not decide which chain is canonical. A slash fork that most us
 
 **Legitimate uses.** A proposed norm limits emergency user-led hard forks to failures of layer-1 security properties: finality, liveness and censorship resistance. A large share of stake or hash power is not itself a failure, and a slash fork does not exist to resolve disputes or to disadvantage participants for being large. The norm is a social agreement and the protocol does not enforce it.
 
-**Alternatives rejected.** An automatic slashing rule, such as burning a double-signing finalizer on proof, would work for equivocation but not for stalls or censorship, which are the failures that matter for liveness. A tunable amount was rejected for the reasons given under whole bonds. Deriving the roster from the staking actions up to the activation tip was rejected because chains disagree about recent PoW. A window that burns only the bonds on a terminated finalizer at block $A$ was rejected because it lets stake leave in time.
+**Why not automatic slashing.** An automatic rule, such as burning a double-signing finalizer on proof, would work for equivocation but not for stalls or censorship, which are the failures that matter for liveness.
 
 
 # Deployment
 
-A slash fork is deployed by the users who adopt it, not by a network upgrade. A network starts with no slash fork rule in force, and the machinery of this document is part of Crosslink from its activation. Software MAY include rules that users have already adopted, so that a node started later follows the same chain without restating them.
+A slash fork is deployed by the users who adopt it. A network starts with no slash fork rule in force, and the machinery of this document is part of Crosslink from its activation. Software MAY include rules that users have already adopted, so that a node started later follows the same chain without restating them.
 
-The encoding of a rule with finalizer addresses is carried by a TFC version that [Crosslink: Trailing Finality](draft-shieldedlabs-crosslink-finality.md#encoding-of-a-trailing-finality-certificate) assigns; a network that carries bare keys in rules is not covered by this document.
+The encoding of a rule with finalizer addresses is carried by a TFC version that [Crosslink: Trailing Finality](draft-shieldedlabs-crosslink-finality.md#encoding-of-a-trailing-finality-certificate) assigns.
 
 
 # Reference implementation
 
-Zebra Crosslink implements slash fork rules and their checks, the vote namespace, the rules and slash fork activation height carried by a TFC, exclusion of terminated finalizers from the voting roster, and the burn of bonds.
+TODO: Zebra Crosslink writes finalizer keys in rules and TFCs, 32 bytes each, and accepts bare keys in configuration beside signed addresses (GitHub issue #440).
 
-The implementation does not yet do the following.
+TODO: A slash fork burns bonds only: a terminated finalizer keeps its lockbox and may convert it, where BB4 and BB5 say otherwise (GitHub issue #297).
 
-- It writes finalizer keys in rules and TFCs, 32 bytes each, and accepts bare keys in configuration beside signed addresses. The signed encoding of this document is GitHub issue #440, for the next network.
-- It does not burn the lockbox of a terminated finalizer or bar its conversion (BB4 and BB5): a slash fork burns bonds only, and a terminated finalizer keeps its lockbox (GitHub issue #297).
-- It hashes a marker of an upgrade of the quorum rule into the namespace at heights after that upgrade, which is specific to the Crosslink test network.
-- Post-quantum finalizer identities in a rule are not implemented.
+TODO: The namespace hashes a marker of an upgrade of the quorum rule at heights after that upgrade, which is specific to the Crosslink test network.
+
+TODO: Post-quantum finalizer identities in a rule are not implemented.
 
 
 # Open issues

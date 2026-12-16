@@ -96,9 +96,12 @@ edit you can think of is an addition, make none.
   designer. For a protocol part that no section covers, add only a heading and
   a `TODO` line naming the code, in the right ZIP.
 - Replace what became false; don't append. State the protocol as it is: no
-  history, no "now" or "no longer", no contrast with an older design, no
-  denial of something nobody wrote. A rejected alternative goes under
-  Rationale, once.
+  history or provenance, no "now" or "no longer", no "X, not Y" where Y is a
+  former design, no denial of something nobody wrote. Rationale argues for
+  the design as it is; it names an alternative only where a reader would
+  otherwise propose it, never a design Crosslink once had.
+- A ZIP never cites the code, outside `TODO` lines. A ZIP that needs the code
+  to be understood has failed.
 - Bring each paragraph you touch, and only those, into the form that
   `crosslink_book/src/editing/zips.md` sets out; read it before your first ZIP
   edit in a session.

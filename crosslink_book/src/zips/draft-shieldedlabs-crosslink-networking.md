@@ -245,8 +245,7 @@ A peer that is connected to the target sends it a try-hole-punch message, which 
 the STP address of the node that asked. A node that receives a try-hole-punch for an address to which
 it is not connected connects to that address, and both sides then send to each other.
 
-Finalizers are found as any peer is. A finalizer publishes no address of its own, and no list of
-finalizers' addresses exists: a finalizer learns the addresses of the members of the voting roster
+Finalizers are found as any peer is: a finalizer learns the addresses of the members of the voting roster
 from its initial peers, from peer address lists and from the connections it accepts. A peer is
 known to be a given finalizer only when it has shown, on the connection, that it holds that
 finalizer's voting key ([Peer identity and handshake](#peer-identity-and-handshake)). A finalizer
@@ -415,10 +414,8 @@ more than the one before, and none follows $2^{64} - 1$. Each decision is
 | Valid round | 8 | unsigned integer | Present only if bit 15 of the trailer is set. Read and ignored. |
 | Signatures | $64s$ | byte strings | $s$ signatures of 64 bytes each. Read and ignored. |
 
-The certificate of a decision is its fat pointer. A proposer's signature on its proposal is not part
-of it and a decision does not carry it: the only signature a proposer makes is on its proposal's
-header ([BFT messages](#bft-messages)), and the fat pointer proves the decision without it. A sender
-therefore sends a trailer of 0, with no valid round and no signatures. A receiver MUST accept a
+The certificate of a decision is its fat pointer. A sender sends a trailer of 0, with no valid round
+and no signatures. A receiver MUST accept a
 trailer of 0, and MAY accept a larger one, in which case it ignores the valid round and the
 signatures. It MUST refuse a message in which any of these runs past the end of the message.
 
@@ -565,10 +562,9 @@ Rules:
   handshake replaces it, and when a change of voting roster removes its seat.
 
 The signed bytes bind the key to one handshake, so a hello cannot be replayed on another connection.
-The hello says that the sender holds the voting key. It says nothing of the sender's address, which the
-receiver knows from the connection. A peer attests nothing about another peer's address: a node learns
-a finalizer's address as it learns any peer's ([Peer addresses and discovery](#peer-addresses-and-discovery)),
-and trusts the key on a connection only after a hello.
+The hello says that the sender holds the voting key. A node learns a finalizer's address as it learns
+any peer's ([Peer addresses and discovery](#peer-addresses-and-discovery)), and trusts the key on a
+connection only after a hello.
 
 ## BFT messages
 
@@ -585,8 +581,8 @@ Tags 0xB3 to 0xBF are reserved, and a node ignores them. The byte layout of the 
 the records inside them (votes, proposal headers, certificate descriptors), what a node answers to a
 status, and what a finalizer does with a frame are specified in [Crosslink: Bounded Tendermint § Wire
 encoding](draft-shieldedlabs-crosslink-bounded-tendermint.md#wire-encoding). A proposal travels whole,
-inside a frame, in a single message. Each proposal and vote carries one signature, and no message
-carries a proposer's signature other than the one on a proposal header. A node that holds no
+inside a frame, in a single message. Each proposal and vote carries one signature, and a proposer
+signs only its proposal header. A node that holds no
 voting key need not send or receive BFT-family messages.
 
 The size of a BFT-family message is bounded before it is read. A frame is at most
@@ -673,15 +669,9 @@ TFCs, not one height per round trip of the BFT protocol.
 **Why the hello signs the handshake hash.** A signature over a fresh handshake hash cannot
 be replayed on another connection, and ties the voting key to the STP key of the connection.
 
-**Why no attestation of addresses.** A signed statement that an address belongs to a finalizer would
-let a node learn the address of a finalizer it has never reached, but it would also publish that
-address, signed, to every peer that relays it, and it expires and must be renewed. A finalizer that
-the voting roster needs is reached by ordinary discovery, and a connection that proves the key says
-all that the votes need.
-
 **Why whole proposals, and one proposer signature.** A proposal is at most about a megabyte, a few
 hundred times the size of a vote. Sending it whole inside a frame, on the bulk channel, lets the
-receiver check its hash once and removes per-fragment bookkeeping. A decision needs no proposer
+receiver check its hash once. A decision needs no proposer
 signature, since the fat pointer already proves it; the proposer signs only the header, so that a
 receiver can tell who proposed before it reads the body.
 
@@ -701,15 +691,9 @@ TODO: Are NewNet and STP in use before Crosslink's network upgrade, and for how 
 
 # Reference implementation
 
-Zebra Crosslink implements NewNet and STP, with its BFT engine's messages as specified in
-[Crosslink: Bounded Tendermint](draft-shieldedlabs-crosslink-bounded-tendermint.md).
+TODO: Zebra Crosslink sends valid rounds and proposer signatures in a BFT decision for some stored heights, and sets capability bit 1 of the hello; the specification has neither.
 
-The implementation sends valid rounds and proposer signatures in a BFT decision for some stored heights,
-and sets capability bit 1 of the hello; the specification has neither. It also carries two other ways
-of moving a proposal's body, which are not enabled and are not specified. Post-quantum voting keys are
-not implemented, so the messages of the BFT family carry Ed25519 keys and signatures alone.
-
-No decided issue changes this document.
+TODO: Post-quantum voting keys are not implemented: the messages of the BFT family carry Ed25519 keys and signatures alone.
 
 
 # Open issues

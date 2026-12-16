@@ -10,8 +10,8 @@ A ZIP specifies what every implementation must do to agree with the others: cons
 encodings, parameters, and the network, RPC and light-client protocols that other software
 relies on. It says enough for a second, independent implementation, and nothing about how
 Zebra Crosslink is built: storage, threads, caching and module layout stay out. Zebra
-Crosslink appears only under Reference implementation, which also lists, one line each, what
-it does not yet do as specified.
+Crosslink appears only in `TODO` lines. Reference implementation holds one for each thing it
+does not yet do as specified.
 
 ## Form
 
@@ -51,9 +51,12 @@ copy for zcash/zips needs only the two edits noted below.
 - A security or privacy argument sits next to the rule it supports. Privacy consequences are
   also listed under Privacy Implications.
 - Write the protocol as it is, in the present tense: no dates, release numbers or design
-  versions; no "now", "currently", "no longer" or "new"; no comparison with an earlier design;
-  no warning or denial that answers a question instead of specifying. A rejected alternative
-  is described once, under Rationale. History lives in git.
+  versions; no "now", "currently", "no longer" or "new"; no comparison with an earlier design,
+  and no "X, not Y" where Y is one; no provenance for a rule; no warning or denial that answers
+  a question instead of specifying. Rationale names an alternative only where a reader would
+  otherwise propose it, never a design Crosslink once had. History lives in git.
+- Outside `TODO` lines, a ZIP never cites the code. If it needs the code to be understood, the
+  ZIP has failed.
 - One precise sentence beats three cautious ones.
 
 ## Terms

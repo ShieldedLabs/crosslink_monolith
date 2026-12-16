@@ -89,8 +89,7 @@ pointer of a proof-of-work block.
 
 The finalizers are a small, known set, chosen by stake, and changing only at BFT height
 boundaries. That is the setting classical BFT protocols are built for, and Tendermint has a short,
-widely studied specification. Weighting each finalizer's vote by its stake, instead of counting
-finalizers, ties the cost of attacking finality to the stake that must be put at risk.
+widely studied specification. Weighting each finalizer's vote by its stake ties the cost of attacking finality to the stake that must be put at risk.
 
 Ordering transactions is left to proof of work. The BFT protocol decides only which snapshots of
 the proof-of-work chain are final, so each value is a handful of proof-of-work block headers.
@@ -122,7 +121,7 @@ Nothing in the protocol touches shielded transactions.
 - A decision is checkable by any node from a precommit certificate, with no other input than the
   voting roster of that height and its vote namespace.
 - A finalizer that restarts never signs two conflicting messages.
-- A finalizer's voting power is its stake. The protocol has no other weights.
+- A finalizer's voting power is its stake.
 - No vote or proposal depends on a clock agreed between finalizers. Local timers only delay.
 - A finalizer that has missed messages can learn from later messages which round the others are in.
 
@@ -420,7 +419,7 @@ Two such messages are evidence any node can check from the roster and namespace 
 A finalizer counts, for each member, one prevote and one precommit per round: the first it holds. It replaces
 it with a different vote of that member only when it holds, in one message, a quorum of votes of that kind and round for
 the new vote's value that includes it; then a certificate that has formed is buildable by every node that sees it. It never replaces its own vote this way.
-Evidence is not carried in blocks, and no rule of the protocol punishes a finalizer for it. Terminating a finalizer is a decision of users, by a slash fork
+Terminating a finalizer is a decision of users, by a slash fork
 ([Crosslink: Slash Forks](draft-shieldedlabs-crosslink-slash-forks.md)), which evidence can inform.
 
 ## Persistence before signing
@@ -545,8 +544,6 @@ All finalizers of a height MUST share the roster, the namespace and the round co
 
 
 # Reference implementation
-
-Zebra Crosslink implements this protocol in its BFT engine, with votes over the network protocol's live channel.
 
 TODO: The post-quantum hot keys, and the encoding of messages under them, are not implemented as specified.
 

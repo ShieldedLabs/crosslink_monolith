@@ -39,7 +39,7 @@ reference implementation uses where it differs; it appears nowhere else in the b
 
 **Finalizer address.** A finalizer's public key with its signature consenting to act as a finalizer; bonds are delegated to it. Defined in [Staking § Finalizers](./zips/draft-shieldedlabs-crosslink-staking.md#finalizers). Code: `FinalizerAddress`.
 
-**Finalizer commission.** The share of staking rewards paid to roster finalizers rather than to bonds. Defined in [Staking § Finalizer commission](./zips/draft-shieldedlabs-crosslink-staking.md#finalizer-commission). Code: `FINALIZER_COMMISSION_DIVISOR`.
+**Finalizer commission.** The share of staking rewards paid to roster finalizers. Defined in [Staking § Finalizer commission](./zips/draft-shieldedlabs-crosslink-staking.md#finalizer-commission). Code: `FINALIZER_COMMISSION_DIVISOR`.
 
 **Extension rule.** The TFC a proof-of-work block's fat pointer names is at least as late in the BFT chain as the one its parent names. Defined in [Trailing Finality § Validity of proof-of-work blocks](./zips/draft-shieldedlabs-crosslink-finality.md#validity-of-proof-of-work-blocks).
 

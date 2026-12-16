@@ -71,7 +71,7 @@ Staking subsidy
 : The part of a block's subsidy that is issued to staking.
 
 Finalizer commission
-: The share of the staking subsidy paid to roster finalizers rather than to bonds.
+: The share of the staking subsidy paid to roster finalizers.
 
 Lockbox
 : A finalizer's ledger balance of earned commission, which a staking action turns into a bond.
@@ -188,15 +188,12 @@ A finalizer's stake at a block is the sum of the values of the active bonds dele
 its lockbox balance, in the chain state at the end of that block, after the block's staking
 actions and after the block's rewards. Unbonding, withdrawn and burned bonds do not count. A
 finalizer's voting power at a BFT height is its stake at the snapshot that selects the roster for
-that height. Percentages of finalizers are stake-weighted, never headcounts: every threshold in
+that height. Percentages of finalizers are stake-weighted: every threshold in
 the protocol is a fraction of stake.
 
 No finalizer is rewarded or penalized for individual votes. Every roster finalizer is paid by
 stake on every block (see [Finalizer commission](#finalizer-commission)); the protocol does not
 read vote sets, since peers need not agree on exactly which votes were cast.
-
-The protocol does not record who operates a finalizer. Users form their own judgement, outside
-the protocol, of who is behind a finalizer address.
 
 ## Rosters
 
@@ -231,8 +228,7 @@ Finalizers past the first $\mathsf{ROSTER\_SIZE}$ are inactive: they vote nowher
 roster that certificates are checked against. The roster is a pure function of the finalized
 chain at the snapshot together with the slash fork rules in force, so every node that agrees on
 the snapshot agrees on the roster, wherever the snapshot lies relative to the node's local finality. The roster's size is bounded so that a round of bounded
-Tendermint involves a bounded number of parties, and for no other reason: it is not a reward or a
-penalty.
+Tendermint involves a bounded number of parties.
 
 Since the roster of a height is read from the TFC below it, a stall of the BFT chain freezes the roster: it changes only when a TFC is decided. Stake that moves during a stall
 affects the rewards roster, not the voting roster.
@@ -621,9 +617,7 @@ newest TFC on that chain, and not the local finality of the node doing the check
 has finalized nothing holds every withdrawal.
 
 A withdrawal therefore never rests on an unbond that a rollback of the chain could undo, and a stall
-in finality holds back every exit begun after finality last advanced. Finality is a yes or no
-property of a block, so no further depth is asked of the unbond.
-
+in finality holds back every exit begun after finality last advanced.
 ### Boundaries and sequences
 
 Staking day boundaries. The last block of a staking day has height
@@ -1012,7 +1006,7 @@ a quorum is reached, which makes it strongest for the largest finalizers, who ar
 whose absence a slash fork can answer. Delegators carry the other side: moving a bond to a finalizer that is
 present is the only act of a small holder that can help finality, and is worth little to any one
 bond. The design therefore relies on slash forks and on delegators' attention for the cases where
-the direct incentive fails, and says so rather than hiding the gap.
+the direct incentive fails.
 
 **Backing a finalizer is free of cost, and choosing a good one is not paid.** A bond earns the
 same whichever finalizer it targets, even one outside the rewards roster, so backing a new
@@ -1021,7 +1015,7 @@ with lower yield. Choosing well is protected by the slash fork alone: it burns t
 terminated finalizer, which is the only way a delegator's principal is at risk. The cost of this
 design is that delegation quality gets no income signal.
 
-**Commission is proportional to stake, not per finalizer.** Splitting one stake over many finalizers
+**Commission is proportional to stake.** Splitting one stake over many finalizers
 leaves the sum of the commission unchanged, so there is nothing to gain by running more
 identities to collect more shares, and a finalizer's commission follows the stake it holds. The
 denominator is the rewards roster's stake, so delegators who prefer a finalizer outside the
@@ -1057,7 +1051,7 @@ depends on judgements of users outside the protocol and is not part of it.
 
 No automatic punishment, and no reward for individual votes, because peers do not agree on exact
 vote sets, so the protocol cannot judge them. See [Crosslink: Slash Forks](draft-shieldedlabs-crosslink-slash-forks.md#slash-fork-rules)
-for what takes the place of automatic punishment.
+for how misbehaviour is answered.
 
 
 # Deployment
@@ -1085,9 +1079,6 @@ TODO: Which values of the staking period, staking day window and roster size doe
 
 
 # Reference implementation
-
-Zebra Crosslink implements this specification, and the Crosslink wallet builds and scans the staking
-actions.
 
 TODO: Post-quantum finalizer keys and rotations are not implemented.
 

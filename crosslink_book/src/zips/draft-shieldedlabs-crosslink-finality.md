@@ -598,7 +598,7 @@ Crosslink 2 [^tfl-book] is the construction this design is inspired by: two chai
 
 **Quorum.** More than two thirds of the roster's stake is the smallest threshold for which any two quorums share stake that is not faulty, whatever the total. The usual threshold of $2f + 1$, with $f$ the largest integer below a third of the total, is the same only when the total is a multiple of three plus one; otherwise two such quorums can share only faulty stake.
 
-**TFC forks.** Two TFCs at one height need a third of the stake to sign twice, keys for two thirds of an old roster's stake, or a broken scheme, so a rule is needed only for a failure the design assumes away. A node accepts a block that names a TFC it did not store, because Crosslink 2 has a node validate the BFT chain a block names when it has not seen it [^tfl-book]; a node that refused would split from others by the order in which TFCs arrived. Finalizers stall rather than move to a fork. A vote binds its height and the slash forks in force but not the previous TFC, so a finalizer that moved to another fork would sign again at heights it had signed, which is equivocation. The fork also shows that a third of the roster signed twice, and a roster that still holds them should not finalize until a slash fork removes them. A third of the stake can already stall Tendermint by withholding votes, so the stall gives an attacker nothing new. Following the fork the best chain names, and keeping the first TFC stored, were rejected for these reasons.
+**TFC forks.** Two TFCs at one height need a third of the stake to sign twice, keys for two thirds of an old roster's stake, or a broken scheme, so a rule is needed only for a failure the design assumes away. A node accepts a block that names a TFC it did not store, because Crosslink 2 has a node validate the BFT chain a block names when it has not seen it [^tfl-book]; a node that refused would split from others by the order in which TFCs arrived. Finalizers stall rather than move to a fork. A vote binds its height and the slash forks in force but not the previous TFC, so a finalizer that moved to another fork would sign again at heights it had signed, which is equivocation. The fork also shows that a third of the roster signed twice, and a roster that still holds them should not finalize until a slash fork removes them. A third of the stake can already stall Tendermint by withholding votes, so the stall gives an attacker nothing new.
 
 **Equal work.** Crosslink adds no tie-break between chains of equal work. A node keeps the chain it saw first, as Zcash nodes do, so Crosslink's sticky rule never switches chains on a tie.
 
@@ -692,8 +692,6 @@ TODO: What are the Mainnet values of $\sigma$, $P$, $D$ and the roster size, and
 
 
 # Reference implementation
-
-Zebra Crosslink implements this specification, with its own bounded Tendermint engine.
 
 TODO: Post-quantum finalizer keys and rotations are not implemented. Votes and fat pointers use Ed25519 signatures alone, and a signature entry of a fat pointer carries its signer's 32-byte key and not the signer's position in the roster.
 
