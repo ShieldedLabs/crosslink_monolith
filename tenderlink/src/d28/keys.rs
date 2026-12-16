@@ -115,6 +115,7 @@ pub struct CoSig {
 static PUBLISHED_HOT_KEYS: std::sync::LazyLock<std::sync::RwLock<std::collections::HashMap<Id, (u64, PublicKey)>>> =
     std::sync::LazyLock::new(Default::default);
 static COSIGNATURES_VERIFIED: AtomicU64 = AtomicU64::new(0);
+static COSIGNATURES_STRIPPED: AtomicU64 = AtomicU64::new(0);
 
 /// Sets the newest hot key each identity has published, replacing what was set before.
 pub fn set_published_hot_keys(keys: impl IntoIterator<Item = (Id, u64, PublicKey)>) {
@@ -127,12 +128,33 @@ pub fn cosignatures_verified() -> u64 {
     COSIGNATURES_VERIFIED.load(Ordering::Relaxed)
 }
 
+/// How many received co-signatures were dropped for not verifying under a published key, in this
+/// process.
+pub fn cosignatures_stripped() -> u64 {
+    COSIGNATURES_STRIPPED.load(Ordering::Relaxed)
+}
+
+/// `cosig`, if it verifies for `member` (see [`CoSig::verify_for`]); otherwise none, counted.
+pub(super) fn kept_cosig(cosig: Option<CoSig>, member: Option<&Member>, context: &[u8], message: &[u8]) -> Option<CoSig> {
+    let cosig = cosig?;
+    if member.is_some_and(|member| cosig.verify_for(member, context, message)) {
+        Some(cosig)
+    } else {
+        COSIGNATURES_STRIPPED.fetch_add(1, Ordering::Relaxed);
+        None
+    }
+}
+
 impl CoSig {
-    /// Whether this co-signature may stand beside `member`'s signature on `message`: when its
-    /// version is the one `member`'s identity last published, the published key must have made
-    /// it under `context`. Of any other version nothing is known, and the vote stands on its
-    /// signature alone, as a node that has not seen the rotation takes it.
+    /// Whether this co-signature is worth keeping beside `member`'s signature on `message`: its
+    /// version is newer than the one `member`'s roster entry names, it is the version `member`'s
+    /// identity last published, and that published key made it under `context`. The signature
+    /// does not cover the co-signature, so a relay can change, add or drop one at will: one that
+    /// fails is dropped, and never decides whether what carried it is valid.
     pub fn verify_for(&self, member: &Member, context: &[u8], message: &[u8]) -> bool {
+        if self.key_version <= member.key_version {
+            return false;
+        }
         let published = PUBLISHED_HOT_KEYS.read().unwrap().get(&member.identity).cloned();
         match published {
             Some((version, key)) if version == self.key_version => {
@@ -142,7 +164,7 @@ impl CoSig {
                 }
                 verified
             }
-            _ => true,
+            _ => false,
         }
     }
 }

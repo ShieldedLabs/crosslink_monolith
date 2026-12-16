@@ -808,12 +808,12 @@ fn newer_hot_key_co_signs_and_the_certificate_drops_the_co_signature() {
     assert_eq!(vote.signature, votes[0].signature);
 }
 
-/// A co-signature is checked against the key its signer last published, once the host has said
-/// which that is: a vote co-signed by that key verifies, and one whose co-signature is by another
-/// key does not, though its primary signature is the roster's. A co-signature of a version the
-/// host knows nothing of leaves the vote to its primary signature.
+/// A co-signature is kept only if it verifies under the key its signer last published, of a
+/// version newer than the roster's; otherwise the vote or header is taken without it. The primary
+/// signature alone decides validity, so a relay that corrupts or invents a co-signature cannot
+/// censor a rotating finalizer, nor make others store and relay junk.
 #[test]
-fn co_signature_verifies_under_the_published_key_only() {
+fn co_signature_is_kept_only_under_the_published_key_and_never_refuses_a_vote() {
     use zcash_primitives::bft::scheme::KeySpec;
     let keys: Vec<_> = (0..4u8)
         .map(|i| HotKeys::derived([0x60 + i; 32], KeySpec::Ed25519, [0x70 + i; 32], 1))
@@ -825,19 +825,65 @@ fn co_signature_verifies_under_the_published_key_only() {
     let c = Config::crosslink([5; 32], members, 4096, u64::MAX / 2, config([0; 32], &[1]).timeouts()).unwrap();
     let content = VoteContent { height: 3, round: 0, kind: VoteKind::Precommit, id: Some(c.body_id(b"body")), signer: 0 };
     let vote = Vote::try_sign(&c, &keys[0], content).unwrap();
-    assert_eq!(vote.cosig.map(|cosig| cosig.key_version), Some(1));
-    assert!(vote.verify(&c), "nothing published: the primary signature alone");
+    let cosig = vote.cosig.expect("the newer key co-signs");
+    assert_eq!(cosig.key_version, 1);
+    let kept = |v: &Vote| v.with_verified_cosig(&c).cosig;
+
+    // Nothing published: the vote stands on its signature, without the co-signature.
+    let stripped = cosignatures_stripped();
+    assert!(vote.verify(&c));
+    assert_eq!(kept(&vote), None);
+    assert_eq!(cosignatures_stripped(), stripped + 1);
 
     set_published_hot_keys([(keys[0].identity(), 1, keys[0].public_key(1).unwrap())]);
-    let before = cosignatures_verified();
-    assert!(vote.verify(&c), "co-signed by the published key");
-    assert_eq!(cosignatures_verified(), before + 1);
+    let verified = cosignatures_verified();
+    assert_eq!(kept(&vote), Some(cosig), "co-signed by the published key");
+    assert_eq!(cosignatures_verified(), verified + 1);
 
-    // Another identity's version-1 key, co-signing as the first.
+    // A flipped byte, another identity's key, a version never published, and the roster's own
+    // version are each dropped; the vote verifies and equals the original every time.
+    let mut corrupted = vote;
+    corrupted.cosig.as_mut().unwrap().signature[3] ^= 1;
     let forged = Vote { cosig: Vote::try_sign(&c, &keys[1], VoteContent { signer: 1, ..content }).unwrap().cosig, ..vote };
-    assert!(!forged.verify(&c), "a co-signature by a key the identity did not publish");
+    let junk = Vote { cosig: Some(CoSig { key_version: 7, ..cosig }), ..vote };
+    let rostered = Vote { cosig: Some(CoSig { key_version: 0, ..cosig }), ..vote };
+    for (what, v) in [("corrupted", corrupted), ("forged", forged), ("junk version", junk), ("roster version", rostered)] {
+        let stripped = cosignatures_stripped();
+        assert!(v.verify(&c), "{what}: the vote stays valid");
+        assert_eq!(v, vote, "{what}: equality leaves the co-signature out");
+        assert_eq!(kept(&v), None, "{what}: dropped");
+        assert_eq!(cosignatures_stripped(), stripped + 1, "{what}: counted");
+    }
+    set_published_hot_keys([(keys[0].identity(), 0, keys[0].public_key(0).unwrap())]);
+    let rostered = Vote { cosig: Vote::try_sign(&c, &HotKeys::derived([0x60; 32], KeySpec::Ed25519, [0x70; 32], 0), content).unwrap().cosig, ..vote };
+    assert_eq!(rostered.cosig, None, "keys whose newest is the roster's do not co-sign");
 
-    set_published_hot_keys([(keys[0].identity(), 2, keys[0].public_key(2).unwrap())]);
-    assert!(forged.verify(&c), "a co-signature of an unpublished version is not judged");
+    // A received frame keeps only the co-signatures that verify before the engine sees it.
+    set_published_hot_keys([(keys[0].identity(), 1, keys[0].public_key(1).unwrap())]);
+    let limits = wire::Limits { max_members: 4, max_body: 4096 };
+    let others = [Vote::try_sign(&c, &keys[1], VoteContent { signer: 1, ..content }).unwrap(), vote];
+    let groups = [Group { kind: CertKind::Row { round: 0, kind: VoteKind::Precommit }, votes: Votes::Dense(&others) }];
+    let frame = Frame { message: Message::Ordinary, outer: Some(&corrupted), proposal: None, groups: &groups };
+    let bytes = wire::encode_frame(frame, None, limits).unwrap();
+    let mut decoded = wire::decode_frame(&bytes, limits).unwrap();
+    decoded.keep_verified_cosigs(&c);
+    decoded.with_frame(|frame| {
+        assert_eq!(frame.outer.unwrap().cosig, None, "the corrupted co-signature is gone");
+        assert!(frame.outer.unwrap().verify(&c), "and the vote it came with stays");
+        let votes: Vec<_> = frame.groups[0].votes.iter().collect();
+        assert_eq!(votes[0].cosig, None, "keys[1] published nothing");
+        assert_eq!(votes[1].cosig, Some(cosig), "the valid co-signature is kept");
+    });
+
+    // A header's co-signature likewise.
+    let header_content = ProposalContent { height: 3, round: 0, valid_round: None, id: c.body_id(b"body"), signer: c.proposer(3, 0) as u32 };
+    let proposer = header_content.signer as usize;
+    set_published_hot_keys([(keys[proposer].identity(), 1, keys[proposer].public_key(1).unwrap())]);
+    let h = Header::try_sign(&c, &keys[proposer], header_content).unwrap();
+    assert!(h.with_verified_cosig(&c).cosig.is_some());
+    let mut bad = h;
+    bad.cosig.as_mut().unwrap().signature[0] ^= 1;
+    assert!(bad.verify(&c), "a corrupted co-signature leaves the header valid");
+    assert_eq!(bad.with_verified_cosig(&c).cosig, None);
     set_published_hot_keys([]);
 }

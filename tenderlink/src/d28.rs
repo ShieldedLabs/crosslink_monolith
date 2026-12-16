@@ -38,7 +38,7 @@
 //! the mathematical design's unbounded-round liveness is not claimed past that
 //! finite integer domain. Transport admission/delivery and host INIT agreement
 //! remain external assumptions.
-pub use keys::{CoSig, HotKeys, Sig, context, cosignatures_verified, set_published_hot_keys};
+pub use keys::{CoSig, HotKeys, Sig, context, cosignatures_stripped, cosignatures_verified, set_published_hot_keys};
 pub use zcash_primitives::bft::scheme::PublicKey;
 
 pub type Id = [u8; 32];
@@ -257,12 +257,20 @@ pub struct VoteContent {
     pub id: Option<Id>,
     pub signer: u32,
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// A signed vote. Its equality covers the content and the signature, not the co-signature, which
+/// a relay may drop.
+#[derive(Clone, Copy, Debug)]
 pub struct Vote {
     pub content: VoteContent,
     pub signature: Sig,
     pub cosig: Option<CoSig>,
 }
+impl PartialEq for Vote {
+    fn eq(&self, other: &Vote) -> bool {
+        self.content == other.content && self.signature == other.signature
+    }
+}
+impl Eq for Vote {}
 fn vote_bytes(c: &Config, v: VoteContent) -> [u8; 133] {
     let mut b = [0; 133];
     b[..16].copy_from_slice(b"D28/vote/v1\0\0\0\0\0");
@@ -349,8 +357,8 @@ impl Vote {
             cosig,
         })
     }
-    /// Whether the signature is valid under the key the roster names, and a co-signature, if
-    /// any, under the key its signer last published, where the host has said which that is.
+    /// Whether the signature is valid under the key the roster names. The co-signature plays no
+    /// part: [`Vote::with_verified_cosig`] decides whether to keep it.
     pub fn verify(&self, c: &Config) -> bool {
         let v = self.content;
         if (v.kind == VoteKind::Enter && v.id.is_some())
@@ -366,7 +374,20 @@ impl Vote {
             return false;
         };
         self.signature.verify(&member.hot_key, context, &bytes[..len])
-            && self.cosig.is_none_or(|cosig| cosig.verify_for(member, cosign, &bytes[..len]))
+    }
+    /// The same vote, keeping its co-signature only if it verifies for its signer
+    /// ([`CoSig::verify_for`]). Received votes pass through this before the engine sees them, so
+    /// it stores and relays only co-signatures it checked.
+    pub fn with_verified_cosig(&self, c: &Config) -> Vote {
+        if self.cosig.is_none() {
+            return *self;
+        }
+        let member = c.members.get(self.content.signer as usize);
+        let cosig = match vote_message(c, self.content) {
+            Ok((bytes, len, _, cosign)) => keys::kept_cosig(self.cosig, member, cosign, &bytes[..len]),
+            Err(_) => keys::kept_cosig(self.cosig, None, &[], &[]),
+        };
+        Vote { cosig, ..*self }
     }
     /// The same vote without its co-signature, as a certificate carries it.
     pub fn without_cosig(&self) -> Vote {
@@ -451,10 +472,18 @@ impl Header {
             && p.valid_round.is_none_or(|r| r < p.round)
             && p.signer as usize == c.proposer(p.height, p.round)
             && c.members.get(p.signer as usize).is_some_and(|m| {
-                let message = Self::message(c, p);
-                self.signature.verify(&m.hot_key, context::PROPOSAL, &message)
-                    && self.cosig.is_none_or(|cosig| cosig.verify_for(m, context::PROPOSAL_COSIGN, &message))
+                self.signature.verify(&m.hot_key, context::PROPOSAL, &Self::message(c, p))
             })
+    }
+    /// The same header, keeping its co-signature only if it verifies, as for a vote
+    /// ([`Vote::with_verified_cosig`]).
+    pub fn with_verified_cosig(&self, c: &Config) -> Header {
+        if self.cosig.is_none() {
+            return *self;
+        }
+        let member = c.members.get(self.content.signer as usize);
+        let cosig = keys::kept_cosig(self.cosig, member, context::PROPOSAL_COSIGN, &Self::message(c, self.content));
+        Header { cosig, ..*self }
     }
     pub fn identity(&self, c: &Config) -> Id {
         let mut h = blake3::Hasher::new();

@@ -306,6 +306,11 @@ impl<S: Storage> Engine<S> {
                 let weight = self.rx_weight(f, position);
                 self.c().quorum(weight)
             } {
+                // The same vote again without the co-signature already held keeps that one.
+                let v = match old {
+                    Some(old) if old == v && v.cosig.is_none() => old,
+                    _ => v,
+                };
                 if v.content.kind == VoteKind::Prevote {
                     self.pv[signer] = Some(v);
                 } else {

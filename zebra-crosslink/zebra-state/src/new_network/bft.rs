@@ -2218,7 +2218,8 @@ fn publish_tip_hot_keys(block_writer: &WriteBlockWorkerTask) {
     let logged = COSIGNATURES_LOGGED.load(std::sync::atomic::Ordering::Relaxed);
     if verified > 0 && verified >= 2 * logged {
         COSIGNATURES_LOGGED.store(verified, std::sync::atomic::Ordering::Relaxed);
-        tracing::info!(name: "bft.cosignatures_verified", count = verified, "co-signatures verified under published hot keys");
+        let stripped = tenderlink::d28::cosignatures_stripped();
+        tracing::info!(name: "bft.cosignatures_verified", count = verified, stripped, "co-signatures verified under published hot keys, and received ones dropped for not verifying");
     }
 }
 
