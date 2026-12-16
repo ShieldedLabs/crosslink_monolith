@@ -10,9 +10,109 @@ use crate::model::{BondId, FinId};
 pub enum Action {
     Create { bond: BondId, amount: u64, finalizer: FinId },
     Retarget { bond: BondId, to: FinId },
+    /// The bond starts unbonding: its value is fixed and it stops earning.
     Unbond { bond: BondId },
-    /// One bond burned by a slash (a slash of a finalizer is expanded into its bonds).
+    /// An unbonding bond's fixed value is paid out.
+    Withdraw { bond: BondId },
+    /// One bond, active or unbonding, burned by a slash (a slash of a finalizer is expanded into
+    /// its bonds).
     Burn { bond: BondId },
+    /// `ConvertFinalizerRewardToDelegationBond`: `amount` zats of `finalizer`'s bank become bond
+    /// `bond`, aimed at `finalizer`.
+    Convert { bond: BondId, finalizer: FinId, amount: u64 },
+    /// A conversion of `per_million` of the bank as the exact rule has it then. Not runnable:
+    /// [`resolve_conversions`] turns it into a [`Action::Convert`] of a fixed amount, so every model
+    /// sees the same transaction, as every node would.
+    ConvertShare { bond: BondId, finalizer: FinId, per_million: u32 },
+}
+
+impl Action {
+    /// The bond the action names.
+    pub fn bond(&self) -> BondId {
+        match *self {
+            Action::Create { bond, .. }
+            | Action::Retarget { bond, .. }
+            | Action::Unbond { bond }
+            | Action::Withdraw { bond }
+            | Action::Burn { bond }
+            | Action::Convert { bond, .. }
+            | Action::ConvertShare { bond, .. } => bond,
+        }
+    }
+}
+
+/// Applies one action to a model.
+pub fn apply_action<M: crate::model::Model + ?Sized>(model: &mut M, action: &Action) {
+    match *action {
+        Action::Create { bond, amount, finalizer } => model.create(bond, amount, finalizer),
+        Action::Retarget { bond, to } => model.retarget(bond, to),
+        Action::Unbond { bond } => {
+            model.unbond(bond);
+        }
+        Action::Withdraw { bond } => {
+            model.withdraw(bond);
+        }
+        Action::Burn { bond } => {
+            model.burn(bond);
+        }
+        Action::Convert { bond, finalizer, amount } => model.convert(bond, finalizer, amount),
+        Action::ConvertShare { .. } => panic!("resolve conversions with `resolve_conversions` before running blocks"),
+    }
+}
+
+/// Turns every [`Action::ConvertShare`] into an [`Action::Convert`] of `per_million` of the bank's
+/// integer value under the exact rule (ranked and weighted by integer stakes, as the node does)
+/// at that point. A conversion of under `min_amount` zats is dropped, with every later action on
+/// its bond, so a model a zat below the exact bank can still cover every conversion that remains.
+pub fn resolve_conversions(policy: crate::policy::Policy, blocks: &[Block], min_amount: u64) -> Vec<Block> {
+    use crate::reference::{Ideal, Reference};
+    let mut r = Reference::new(policy).with_integer_stakes();
+    let mut unbonding = std::collections::BTreeSet::new();
+    let mut dropped = std::collections::BTreeSet::new();
+    let mut out = Vec::with_capacity(blocks.len());
+    for block in blocks {
+        let mut actions = Vec::with_capacity(block.actions.len());
+        for a in &block.actions {
+            if dropped.contains(&a.bond()) {
+                continue;
+            }
+            let a = match *a {
+                Action::ConvertShare { bond, finalizer, per_million } => {
+                    let bank = r.bank(finalizer).whole;
+                    let amount = (bank as u128 * per_million as u128 / 1_000_000) as u64;
+                    if amount < min_amount.max(1) {
+                        dropped.insert(bond);
+                        continue;
+                    }
+                    Action::Convert { bond, finalizer, amount }
+                }
+                other => other,
+            };
+            match a {
+                Action::Create { bond, amount, finalizer } => r.create(bond, amount, finalizer),
+                Action::Retarget { bond, to } => r.retarget(bond, to),
+                Action::Unbond { bond } => {
+                    r.remove(bond);
+                    unbonding.insert(bond);
+                }
+                Action::Withdraw { bond } => {
+                    unbonding.remove(&bond);
+                }
+                Action::Burn { bond } => {
+                    if !unbonding.remove(&bond) {
+                        r.remove(bond);
+                    }
+                }
+                Action::Convert { bond, finalizer, amount } => r.convert(bond, finalizer, amount),
+                Action::ConvertShare { .. } => unreachable!("resolved above"),
+            }
+            actions.push(a);
+        }
+        r.set_absence(block.absence);
+        r.pay(block.pos_total);
+        out.push(Block { actions, ..block.clone() });
+    }
+    out
 }
 
 #[derive(Clone, Debug)]

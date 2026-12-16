@@ -7,7 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use num_bigint::BigUint;
-use num_traits::{ToPrimitive, Zero};
+use num_traits::{CheckedSub, ToPrimitive, Zero};
 
 use crate::model::{BondId, FinId};
 use crate::policy::{Absence, BankEarns, Commission, Participation, Policy, COMMISSION_DIVISOR};
@@ -42,6 +42,8 @@ pub trait Ideal {
     fn retarget(&mut self, bond: BondId, to: FinId);
     /// Removes the bond (unbond or burn) and returns its exact value.
     fn remove(&mut self, bond: BondId) -> Exact;
+    /// Moves `amount` zats from `finalizer`'s bank into a new bond aimed at it, exactly.
+    fn convert(&mut self, bond: BondId, finalizer: FinId, amount: u64);
     fn pay(&mut self, pos_total: u64);
     fn set_absence(&mut self, absence: crate::policy::Absence) {
         let _ = absence;
@@ -93,6 +95,13 @@ impl Reference {
 
     pub fn retarget(&mut self, bond: BondId, to: FinId) {
         self.bonds.get_mut(&bond).expect("the workload retargets only active bonds").1 = to;
+    }
+
+    pub fn convert(&mut self, bond: BondId, finalizer: FinId, amount: u64) {
+        assert!(self.policy.compound_period.is_none(), "conversion is modelled for per-block compounding only");
+        let bank = self.banks.get_mut(&finalizer).expect("a converting finalizer has a bank");
+        *bank = bank.checked_sub(&fixed(amount)).expect("the conversion is covered");
+        self.create(bond, amount, finalizer);
     }
 
     /// Removes the bond (unbond or burn) and returns its exact value.
@@ -277,6 +286,9 @@ impl Ideal for Reference {
     }
     fn remove(&mut self, bond: BondId) -> Exact {
         Reference::remove(self, bond)
+    }
+    fn convert(&mut self, bond: BondId, finalizer: FinId, amount: u64) {
+        Reference::convert(self, bond, finalizer, amount)
     }
     fn pay(&mut self, pos_total: u64) {
         Reference::pay(self, pos_total)

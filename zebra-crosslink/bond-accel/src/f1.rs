@@ -20,6 +20,7 @@ use num_bigint::BigUint;
 use num_traits::{ToPrimitive, Zero};
 
 use crate::assumptions::*;
+use crate::lifecycle::Unbondings;
 use crate::model::{rank, BondId, FinId, Ledger, Model};
 use crate::policy::{Absence, BankEarns, Commission, Participation, Policy, COMMISSION_DIVISOR};
 use crate::wide::mul_div;
@@ -64,6 +65,7 @@ pub struct F1 {
     writes: u64,
     absence: Absence,
     failure: Option<String>,
+    unbondings: Unbondings<BondId, FinId>,
 }
 
 impl F1 {
@@ -88,6 +90,7 @@ impl F1 {
             writes: 0,
             absence: Absence::default(),
             failure: None,
+            unbondings: Unbondings::default(),
         }
     }
 
@@ -157,6 +160,17 @@ impl F1 {
         self.period_paid = 0;
         self.rho = 0;
     }
+
+    /// Removes an active bond and settles it: its value and finalizer.
+    fn remove_active(&mut self, bond: BondId) -> (u64, FinId) {
+        let () = ASSUME_VALUE_FIXED_AT_UNBOND;
+        let (principal, entry, f) = self.bonds.remove(&bond).expect("the workload unbonds only active bonds");
+        self.sub(f, principal, entry);
+        self.earning -= principal as u128;
+        let pending = self.pending(principal, entry);
+        self.period_paid += pending as u128;
+        (principal + pending, f)
+    }
 }
 
 impl Model for F1 {
@@ -178,18 +192,23 @@ impl Model for F1 {
         self.bonds.insert(bond, (principal, entry, to));
     }
 
+
     fn unbond(&mut self, bond: BondId) -> u64 {
-        let () = ASSUME_VALUE_FIXED_AT_UNBOND;
-        let (principal, entry, f) = self.bonds.remove(&bond).expect("the workload unbonds only active bonds");
-        self.sub(f, principal, entry);
-        self.earning -= principal as u128;
-        let pending = self.pending(principal, entry);
-        self.period_paid += pending as u128;
-        principal + pending
+        let (value, f) = self.remove_active(bond);
+        self.unbondings.begin(bond, value, f);
+        value
+    }
+
+    fn withdraw(&mut self, bond: BondId) -> u64 {
+        self.unbondings.take(bond).expect("the workload withdraws only unbonding bonds")
     }
 
     fn burn(&mut self, bond: BondId) -> u64 {
-        let value = self.unbond(bond);
+        let () = ASSUME_SLASH_BURNS_WHOLE_BONDS;
+        let value = match self.unbondings.take(bond) {
+            Some(value) => value,
+            None => self.remove_active(bond).0,
+        };
         self.burned += value as u128;
         value
     }
@@ -258,6 +277,10 @@ impl Model for F1 {
         principal + self.pending(principal, entry)
     }
 
+    fn unbonding(&self, bond: BondId) -> Option<u64> {
+        self.unbondings.get(bond).map(|u| u.value)
+    }
+
     fn bank(&self, finalizer: FinId) -> u64 {
         self.fins.get(&finalizer).map_or(0, |x| x.bank_principal + self.pending(x.bank_principal, x.bank_entry) + x.bank_extra)
     }
@@ -268,7 +291,7 @@ impl Model for F1 {
 
     fn ledger(&self) -> Ledger {
         let extras: u128 = self.fins.values().map(|x| x.bank_extra as u128).sum();
-        Ledger { held: self.earning + (self.period_pot - self.period_paid) + extras, burned: self.burned }
+        Ledger { held: self.earning + (self.period_pot - self.period_paid) + extras + self.unbondings.total(), burned: self.burned }
     }
 
     fn pay_work(&self) -> u64 {

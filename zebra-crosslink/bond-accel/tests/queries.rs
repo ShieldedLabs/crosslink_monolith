@@ -15,8 +15,8 @@
 use std::collections::BTreeMap;
 
 use bond_accel::share_pool::{BankRep, Options, SharePool};
-use bond_accel::workload::{Action, Block, Spec};
-use bond_accel::{BankEarns, Dust, FinId, Model, Policy};
+use bond_accel::workload::{apply_action, Block, Spec};
+use bond_accel::{BankEarns, Dust, FinId, Policy};
 use rand::seq::SliceRandom;
 use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha20Rng;
@@ -38,16 +38,7 @@ fn specs() -> Vec<Spec> {
 fn apply(m: &mut SharePool, block: &Block) {
     m.begin_block(1000);
     for a in &block.actions {
-        match *a {
-            Action::Create { bond, amount, finalizer } => m.create(bond, amount, finalizer),
-            Action::Retarget { bond, to } => m.retarget(bond, to),
-            Action::Unbond { bond } => {
-                m.unbond(bond);
-            }
-            Action::Burn { bond } => {
-                m.burn(bond);
-            }
-        }
+        apply_action(m, a);
     }
     m.set_absence(block.absence);
     m.pay(block.pos_total);
@@ -232,16 +223,7 @@ fn reorgs_and_two_views_stay_coherent() {
                     let fh = h - lag;
                     let fb = &blocks[fh];
                     for a in &fb.actions {
-                        match *a {
-                            Action::Create { bond, amount, finalizer } => finalized.create(bond, amount, finalizer),
-                            Action::Retarget { bond, to } => finalized.retarget(bond, to),
-                            Action::Unbond { bond } => {
-                                finalized.unbond(bond);
-                            }
-                            Action::Burn { bond } => {
-                                finalized.burn(bond);
-                            }
-                        }
+                        apply_action(&mut finalized, a);
                     }
                     finalized.set_absence(fb.absence);
                     finalized.pay(fb.pos_total);

@@ -3,8 +3,8 @@
 //! blocks and checks it reaches the same states again.
 
 use bond_accel::share_pool::{BankRep, Options, SharePool};
-use bond_accel::workload::{Action, Block, Spec};
-use bond_accel::{BankEarns, Dust, Model, Policy};
+use bond_accel::workload::{apply_action, Block, Spec};
+use bond_accel::{BankEarns, Dust, Policy};
 use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha20Rng;
 
@@ -13,16 +13,7 @@ const DEPTH: usize = 1000;
 fn apply(m: &mut SharePool, block: &Block) {
     m.begin_block(DEPTH);
     for a in &block.actions {
-        match *a {
-            Action::Create { bond, amount, finalizer } => m.create(bond, amount, finalizer),
-            Action::Retarget { bond, to } => m.retarget(bond, to),
-            Action::Unbond { bond } => {
-                m.unbond(bond);
-            }
-            Action::Burn { bond } => {
-                m.burn(bond);
-            }
-        }
+        apply_action(m, a);
     }
     m.pay(block.pos_total);
 }

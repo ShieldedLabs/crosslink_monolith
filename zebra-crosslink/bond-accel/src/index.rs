@@ -14,6 +14,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::assumptions::*;
+use crate::lifecycle::Unbondings;
 use crate::model::{rank, BondId, FinId, Ledger, Model};
 use crate::policy::{BankEarns, Commission, Dust, Policy, COMMISSION_DIVISOR};
 use crate::wide::{checked_mul_div, mul_div};
@@ -37,6 +38,7 @@ pub struct Index {
     work: u64,
     wide: u64,
     failure: Option<String>,
+    unbondings: Unbondings<BondId, FinId>,
 }
 
 impl Index {
@@ -61,6 +63,7 @@ impl Index {
             work: 0,
             wide: 0,
             failure: None,
+            unbondings: Unbondings::default(),
         }
     }
 
@@ -101,6 +104,27 @@ impl Index {
             self.fin_weight.remove(&f);
         }
     }
+
+    /// Removes an active bond and settles it: its value and finalizer.
+    fn remove_active(&mut self, bond: BondId) -> (u64, FinId) {
+        let () = ASSUME_VALUE_FIXED_AT_UNBOND;
+        let (p, e, f) = self.bonds.remove(&bond).expect("the workload unbonds only active bonds");
+        let w = self.weight(p, e);
+        self.sub_weight(f, w);
+        let mut wide = self.wide;
+        let value = self.bond_value(p, e, &mut wide);
+        self.wide = wide;
+        if value as u128 > self.total {
+            let total = self.total;
+            self.fail(format!("overdrawn: a bond settled at {value} with {total} left for all bonds"));
+        }
+        self.total = self.total.saturating_sub(value as u128);
+        if self.bonds.is_empty() && self.total > 0 {
+            self.burned += self.total;
+            self.total = 0;
+        }
+        (value, f)
+    }
 }
 
 impl Model for Index {
@@ -124,31 +148,31 @@ impl Model for Index {
         self.add_weight(to, w);
     }
 
+
     fn unbond(&mut self, bond: BondId) -> u64 {
-        let () = ASSUME_VALUE_FIXED_AT_UNBOND;
-        let (p, e, f) = self.bonds.remove(&bond).expect("the workload unbonds only active bonds");
-        let w = self.weight(p, e);
-        self.sub_weight(f, w);
-        let mut wide = self.wide;
-        let value = self.bond_value(p, e, &mut wide);
-        self.wide = wide;
-        if value as u128 > self.total {
-            let total = self.total;
-            self.fail(format!("overdrawn: a bond settled at {value} with {total} left for all bonds"));
-        }
-        self.total = self.total.saturating_sub(value as u128);
-        if self.bonds.is_empty() && self.total > 0 {
-            self.burned += self.total;
-            self.total = 0;
-        }
+        let (value, f) = self.remove_active(bond);
+        self.unbondings.begin(bond, value, f);
         value
+    }
+
+    fn withdraw(&mut self, bond: BondId) -> u64 {
+        self.unbondings.take(bond).expect("the workload withdraws only unbonding bonds")
     }
 
     fn burn(&mut self, bond: BondId) -> u64 {
         let () = ASSUME_SLASH_BURNS_WHOLE_BONDS;
-        let value = self.unbond(bond);
+        let value = match self.unbondings.take(bond) {
+            Some(value) => value,
+            None => self.remove_active(bond).0,
+        };
         self.burned += value as u128;
         value
+    }
+
+    fn convert(&mut self, bond: BondId, finalizer: FinId, amount: u64) {
+        let bank = self.banks.get_mut(&finalizer).expect("the caller checked the bank covers the conversion");
+        *bank = bank.checked_sub(amount).expect("the caller checked the bank covers the conversion");
+        self.create(bond, amount, finalizer);
     }
 
     fn pay(&mut self, pos_total: u64) {
@@ -235,6 +259,10 @@ impl Model for Index {
         self.bond_value(p, e, &mut 0)
     }
 
+    fn unbonding(&self, bond: BondId) -> Option<u64> {
+        self.unbondings.get(bond).map(|u| u.value)
+    }
+
     fn bank(&self, finalizer: FinId) -> u64 {
         self.banks.get(&finalizer).copied().unwrap_or(0)
     }
@@ -246,7 +274,7 @@ impl Model for Index {
     }
 
     fn ledger(&self) -> Ledger {
-        Ledger { held: self.total + self.banks.values().map(|&b| b as u128).sum::<u128>(), burned: self.burned }
+        Ledger { held: self.total + self.banks.values().map(|&b| b as u128).sum::<u128>() + self.unbondings.total(), burned: self.burned }
     }
 
     fn pay_work(&self) -> u64 {

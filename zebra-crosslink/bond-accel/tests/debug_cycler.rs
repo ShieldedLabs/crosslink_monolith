@@ -5,7 +5,7 @@
 use bond_accel::reference::{Ideal, Reference};
 use bond_accel::share_pool::{BankRep, Options, SharePool};
 use bond_accel::workload::{Action, Spec};
-use bond_accel::{BankEarns, Dust, Model, Policy};
+use bond_accel::{BankEarns, Dust, Policy};
 
 #[test]
 #[ignore]
@@ -30,6 +30,7 @@ fn cycler_error_trace() {
                     r.remove(bond);
                     m.unbond(bond);
                 }
+                _ => unreachable!("the roster-cycler preset neither withdraws nor converts"),
             }
         }
         let (rr, mr) = (r.roster(), m.roster(policy.roster_n));

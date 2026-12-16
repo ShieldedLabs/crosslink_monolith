@@ -32,12 +32,27 @@ pub fn trace(policy: Policy, blocks: &[Block], check_every: u32) -> Trace {
 pub fn trace_with(r: &mut dyn Ideal, blocks: &[Block], check_every: u32) -> Trace {
     let mut removals = Vec::new();
     let mut rosters = Vec::new();
+    let mut unbonding = std::collections::BTreeSet::new();
     for (h, block) in blocks.iter().enumerate() {
         for a in &block.actions {
             match *a {
                 Action::Create { bond, amount, finalizer } => r.create(bond, amount, finalizer),
                 Action::Retarget { bond, to } => r.retarget(bond, to),
-                Action::Unbond { bond } | Action::Burn { bond } => removals.push(r.remove(bond)),
+                Action::Unbond { bond } => {
+                    removals.push(r.remove(bond));
+                    unbonding.insert(bond);
+                }
+                // An unbonding bond's value was fixed (and recorded) when it unbonded.
+                Action::Burn { bond } => {
+                    if !unbonding.remove(&bond) {
+                        removals.push(r.remove(bond));
+                    }
+                }
+                Action::Withdraw { bond } => {
+                    unbonding.remove(&bond);
+                }
+                Action::Convert { bond, finalizer, amount } => r.convert(bond, finalizer, amount),
+                Action::ConvertShare { .. } => panic!("resolve conversions with `workload::resolve_conversions` first"),
             }
         }
         r.set_absence(block.absence);
@@ -121,6 +136,8 @@ pub fn run(model: &mut dyn Model, blocks: &[Block], trace: &Trace, roster_n: usi
 
 fn run_inner(model: &mut dyn Model, blocks: &[Block], trace: &Trace, roster_n: usize, report: &mut Report) {
     let mut principal: BTreeMap<BondId, u64> = BTreeMap::new();
+    // Unbonding bonds' fixed values, as the model reported them at unbond.
+    let mut unbonding: BTreeMap<BondId, u64> = BTreeMap::new();
     let (mut principal_in, mut issued, mut paid_out) = (0u128, 0u128, 0u128);
     let mut removal = 0usize;
     let mut elapsed = 0.0f64;
@@ -138,7 +155,36 @@ fn run_inner(model: &mut dyn Model, blocks: &[Block], trace: &Trace, roster_n: u
                 }
                 Action::Retarget { bond, to } => model.retarget(bond, to),
                 Action::Unbond { bond } => removed.push((bond, model.unbond(bond), false)),
-                Action::Burn { bond } => removed.push((bond, model.burn(bond), true)),
+                Action::Burn { bond } => match unbonding.remove(&bond) {
+                    Some(fixed) => {
+                        let burned = model.burn(bond);
+                        if burned != fixed {
+                            report.failure.get_or_insert(format!("bond {bond} burned {burned} while unbonding at {fixed}"));
+                        }
+                    }
+                    None => removed.push((bond, model.burn(bond), true)),
+                },
+                Action::Withdraw { bond } => {
+                    let paid = model.withdraw(bond);
+                    let fixed = unbonding.remove(&bond).expect("the workload withdraws only unbonding bonds");
+                    if paid != fixed {
+                        report.failure.get_or_insert(format!("bond {bond} withdrew {paid} after unbonding at {fixed}"));
+                    }
+                    paid_out += paid as u128;
+                }
+                Action::Convert { bond, finalizer, amount } => {
+                    // The node's check: a conversion the bank cannot cover makes the block invalid
+                    // to this node, which then stalls (#436's symptom). A model the reference's
+                    // integer bank covers must cover it too.
+                    let bank = model.bank(finalizer);
+                    if bank < amount {
+                        report.failure.get_or_insert(format!("finalizer {finalizer}'s bank {bank} cannot cover a conversion of {amount}"));
+                        return;
+                    }
+                    model.convert(bond, finalizer, amount);
+                    principal.insert(bond, amount);
+                }
+                Action::ConvertShare { .. } => panic!("resolve conversions with `workload::resolve_conversions` first"),
             }
         }
         model.set_absence(block.absence);
@@ -153,7 +199,8 @@ fn run_inner(model: &mut dyn Model, blocks: &[Block], trace: &Trace, roster_n: u
             let p = principal.remove(&bond).expect("removed bonds were created");
             report.starved += u64::from(starved(p, value, exact));
             if !burned {
-                paid_out += value as u128;
+                // Held until withdrawn.
+                unbonding.insert(bond, value);
             }
         }
 
@@ -167,7 +214,8 @@ fn run_inner(model: &mut dyn Model, blocks: &[Block], trace: &Trace, roster_n: u
             let mut finalizers: std::collections::BTreeSet<FinId> = model.stakes().into_iter().map(|(f, _)| f).collect();
             finalizers.extend(trace.end_banks.keys().copied());
             let values: u128 = principal.keys().map(|&b| model.value(b) as u128).sum::<u128>()
-                + finalizers.into_iter().map(|f| model.bank(f) as u128).sum::<u128>();
+                + finalizers.into_iter().map(|f| model.bank(f) as u128).sum::<u128>()
+                + unbonding.values().map(|&v| v as u128).sum::<u128>();
             if values > ledger.held {
                 report.overdrawn += 1;
             }
@@ -201,7 +249,7 @@ fn run_inner(model: &mut dyn Model, blocks: &[Block], trace: &Trace, roster_n: u
     report.burned = model.ledger().burned;
     report.pay_work_per_block = model.pay_work() as f64 / blocks.len() as f64;
     report.wide_ops = model.wide_ops();
-    report.failure = model.failure();
+    report.failure = report.failure.take().or(model.failure());
     report.counters = model.counters();
     report.millis = elapsed * 1e3;
 }

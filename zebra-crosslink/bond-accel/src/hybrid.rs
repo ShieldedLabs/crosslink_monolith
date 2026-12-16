@@ -22,6 +22,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::assumptions::*;
+use crate::decisions::*;
+use crate::lifecycle::Unbondings;
 use crate::model::{rank, BondId, FinId, Ledger, Model};
 use crate::policy::{Absence, BankEarns, Commission, Dust, Participation, Policy, COMMISSION_DIVISOR};
 use crate::units::{up, Count};
@@ -94,6 +96,7 @@ pub struct Hybrid {
     rescale_bits: u32,
     rescales: u64,
     resets: u64,
+    unbondings: Unbondings<BondId, FinId>,
 }
 
 impl Hybrid {
@@ -128,6 +131,7 @@ impl Hybrid {
             rescale_bits: 0,
             rescales: 0,
             resets: 0,
+            unbondings: Unbondings::default(),
         }
     }
 
@@ -415,6 +419,15 @@ impl Hybrid {
         }
         self.roster = roster.to_vec();
     }
+
+    /// Removes an active bond and settles it: its value and finalizer.
+    fn remove_active(&mut self, bond: BondId) -> (u64, FinId) {
+        let () = ASSUME_VALUE_FIXED_AT_UNBOND;
+        let held = self.bonds.remove(&bond).expect("the workload unbonds only active bonds");
+        self.writes += 2;
+        let value = self.settle_from(&held);
+        (self.pay_out(value), held.fin)
+    }
 }
 
 impl Model for Hybrid {
@@ -439,19 +452,53 @@ impl Model for Hybrid {
         self.bonds.insert(bond, moved);
     }
 
+
     fn unbond(&mut self, bond: BondId) -> u64 {
-        let () = ASSUME_VALUE_FIXED_AT_UNBOND;
-        let held = self.bonds.remove(&bond).expect("the workload unbonds only active bonds");
-        self.writes += 2;
-        let value = self.settle_from(&held);
-        self.pay_out(value)
+        let (value, f) = self.remove_active(bond);
+        self.unbondings.begin(bond, value, f);
+        value
+    }
+
+    fn withdraw(&mut self, bond: BondId) -> u64 {
+        self.unbondings.take(bond).expect("the workload withdraws only unbonding bonds")
     }
 
     fn burn(&mut self, bond: BondId) -> u64 {
         let () = ASSUME_SLASH_BURNS_WHOLE_BONDS;
-        let value = self.unbond(bond);
+        let value = match self.unbondings.take(bond) {
+            Some(value) => value,
+            None => self.remove_active(bond).0,
+        };
         self.burned += value as u128;
         value
+    }
+
+    fn convert(&mut self, bond: BondId, finalizer: FinId, amount: u64) {
+        // A roster bank is G shares and bonds are shares of the finalizer's pool, so the value
+        // passes through G: take G shares worth at least `amount`, settle them, and mint the
+        // value into the pool. The pool mint can floor by one pool share, unlike the share
+        // pool's direct move of bank shares.
+        let () = DECISION_CONVERSION_MOVES_CEIL_SHARES;
+        let before = self.fin(finalizer);
+        let need = (amount as u128) << self.pf();
+        let mut fin = before;
+        let value = if before.on_roster {
+            let g = crate::wide::mul_div_ceil(need, self.sg, self.tg, &mut self.wide);
+            assert!(g <= fin.bank_g, "the caller checked the bank covers the conversion");
+            fin.bank_g -= g;
+            self.fins.insert(finalizer, fin);
+            self.reindex(finalizer, before);
+            self.settle_g(g)
+        } else {
+            assert!(fin.bank_idle >= need, "the caller checked the bank covers the conversion");
+            fin.bank_idle -= need;
+            self.fins.insert(finalizer, fin);
+            self.reindex(finalizer, before);
+            need
+        };
+        let held = self.mint_into_scaled(finalizer, value);
+        self.writes += 2;
+        self.bonds.insert(bond, held);
     }
 
     fn pay(&mut self, pos_total: u64) {
@@ -536,6 +583,10 @@ impl Model for Hybrid {
         u64::try_from(value).expect("a bond's value is within MAX_MONEY")
     }
 
+    fn unbonding(&self, bond: BondId) -> Option<u64> {
+        self.unbondings.get(bond).map(|u| u.value)
+    }
+
     fn bank(&self, finalizer: FinId) -> u64 {
         let fin = self.fin(finalizer);
         u64::try_from((self.worth_g(fin.bank_g, &mut 0) + fin.bank_idle) >> self.pf()).expect("a bank is within MAX_MONEY")
@@ -549,7 +600,7 @@ impl Model for Hybrid {
         // Burned fractions and the held fractions (pools' and idle banks') always sum to whole
         // zats.
         let scaled: u128 = self.tg + self.fins.values().map(|x| if x.on_roster { x.t } else { 0 } + x.bank_idle).sum::<u128>();
-        Ledger { held: scaled >> self.pf(), burned: self.burned + ((self.burned_frac + (scaled & self.mask())) >> self.pf()) }
+        Ledger { held: (scaled >> self.pf()) + self.unbondings.total(), burned: self.burned + ((self.burned_frac + (scaled & self.mask())) >> self.pf()) }
     }
 
     fn pay_work(&self) -> u64 {

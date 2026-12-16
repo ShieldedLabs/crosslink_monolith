@@ -10,6 +10,19 @@ pub fn mul_div(a: u128, b: u128, c: u128, wide_ops: &mut u64) -> u128 {
         .expect("a result above u128 means a pool holds more than u128 zats or shares, which the model's bounds rule out")
 }
 
+/// `ceil(a * b / c)`. Panics if the result does not fit u128.
+pub fn mul_div_ceil(a: u128, b: u128, c: u128, wide_ops: &mut u64) -> u128 {
+    assert!(c != 0, "callers divide by a pool's non-zero total or share count");
+    match a.checked_mul(b) {
+        Some(p) => p.div_ceil(c),
+        None => {
+            *wide_ops += 1;
+            let c = BigUint::from(c);
+            ((BigUint::from(a) * BigUint::from(b) + &c - 1u32) / c).to_u128().expect("the result is at most a pool's share count")
+        }
+    }
+}
+
 /// `floor(a * b / c)`, or `None` if it does not fit u128.
 pub fn checked_mul_div(a: u128, b: u128, c: u128, wide_ops: &mut u64) -> Option<u128> {
     assert!(c != 0, "callers divide by a pool's non-zero total or share count");
