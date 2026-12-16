@@ -24,7 +24,7 @@ use super::{non_transaction_block_bytes, select_mempool_transactions};
 #[test]
 fn reserves_header_and_transaction_count_bytes() {
     // 140 bytes of fixed-size header fields, a 1344-byte solution behind its 3-byte
-    // length, an empty fat pointer, and the transaction count.
+    // length, the 44-byte bft_info, an empty certificate section, and the transaction count.
     let empty = non_transaction_block_bytes(&FatPointerToTFC::null());
     assert_eq!(empty, 140 + 3 + 1344 + 44 + 2 + 3);
 
@@ -136,6 +136,58 @@ fn includes_tx_with_selected_dependencies() {
         *dependency_depth, 1,
         "should return a dependency depth of 1 for the dependent tx"
     );
+}
+
+/// A block with a 12-signer Bonsai certificate, the most seats a featurenet roster has, fits
+/// with room for transactions from FeaturenetUpgrade3, where blocks may be 2 MB. Below it, the
+/// 100,000-byte limit would leave under 5,000 bytes for the coinbase and every transaction. The
+/// template reserves the certificate, and the block parses whole.
+#[test]
+fn twelve_signer_bonsai_certificate_block_fits() {
+    use zebra_chain::{
+        block::{Block, FEATURENET_SMALL_BLOCK_BYTES, MAX_BLOCK_BYTES},
+        parameters::NetworkUpgrade,
+        serialization::{ZcashDeserializeInto, ZcashSerialize},
+    };
+    use zcash_primitives::bft::scheme::{Scheme, TaggedSignature};
+
+    let mut bonsai = vec![0; 1 + Scheme::Bonsai040.signature_len()];
+    bonsai[0] = Scheme::Bonsai040 as u8;
+    let bonsai = TaggedSignature::from_bytes(&bonsai).expect("a Bonsai-length tagged signature");
+    assert_eq!(bonsai.as_bytes().len(), 7_813);
+    let mut pointer = FatPointerToTFC::null();
+    pointer.vote_for_block_without_finalizer_public_key[40..].copy_from_slice(&0x8000_0000u32.to_le_bytes());
+    pointer.signatures = (0..12u8)
+        .map(|i| FatPointerSignature { pub_key: PubKeyID([i; 32]), vote_signature: bonsai.clone() })
+        .collect();
+    assert_eq!(pointer.certificate_size(), 2 + 12 * (32 + 7_813));
+
+    let reserved = non_transaction_block_bytes(&pointer);
+    assert_eq!(reserved, non_transaction_block_bytes(&FatPointerToTFC::null()) + 12 * (32 + 7_813));
+    assert_eq!(reserved, 95_676);
+    assert!(FEATURENET_SMALL_BLOCK_BYTES - (reserved as u64) < 5_000);
+
+    let network = Network::new_default_testnet();
+    let height = NetworkUpgrade::FeaturenetUpgrade3
+        .activation_height(&network)
+        .expect("the featurenet schedules FeaturenetUpgrade3");
+    assert_eq!(max_block_bytes_at(&network, height), MAX_BLOCK_BYTES);
+    assert!(
+        reserved as u64 + 1_000_000 < MAX_BLOCK_BYTES,
+        "a {reserved}-byte certificate leaves at least 1,000,000 bytes for transactions"
+    );
+
+    // A real block carrying it: a test vector with a version 6 header.
+    let mut block: Block = zebra_test::vectors::BLOCK_MAINNET_1_BYTES.zcash_deserialize_into().expect("parses");
+    let mut header = (*block.header).clone();
+    header.version = 6;
+    header.fat_pointer_to_tfc = pointer.clone();
+    block.header = header.into();
+    let bytes = block.zcash_serialize_to_vec().expect("serializes");
+    assert!((bytes.len() as u64) < MAX_BLOCK_BYTES);
+    let parsed: Block = bytes.zcash_deserialize_into().expect("a block with the certificate parses");
+    assert_eq!(parsed.header.fat_pointer_to_tfc, pointer);
+    assert_eq!(parsed, block);
 }
 
 /// Checks that transaction selection reserves space for the block header and the transaction

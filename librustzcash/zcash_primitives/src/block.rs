@@ -208,11 +208,12 @@ impl BlockHeader {
 
         let solution = Vector::read(&mut reader, |r| r.read_u8())?;
 
-        let fat_pointer_to_tfc = if with_fat_pointer {
-            bft::FatPointerToTFC::zcash_deserialize(&mut reader)?
-        } else {
-            bft::FatPointerToTFC::null()
-        };
+        // A header carries its fat pointer's `bft_info` only; the signatures are the block's
+        // certificate section, which `Block::read` reads after it.
+        let mut fat_pointer_to_tfc = bft::FatPointerToTFC::null();
+        if with_fat_pointer {
+            reader.read_exact(&mut fat_pointer_to_tfc.vote_for_block_without_finalizer_public_key)?;
+        }
 
         Ok(BlockHeaderData {
             version,
@@ -244,9 +245,11 @@ impl BlockHeader {
         Ok(())
     }
 
+    /// Writes the header with its fat pointer's `bft_info`, and without the pointer's
+    /// signatures, which a block carries in its certificate section.
     pub fn write_data<W: Write>(data: &BlockHeaderData, mut writer: W) -> io::Result<()> {
         Self::write_data_without_fat_pointer(data, &mut writer)?;
-        data.fat_pointer_to_tfc.zcash_serialize(writer)?;
+        writer.write_all(&data.fat_pointer_to_tfc.vote_for_block_without_finalizer_public_key)?;
 
         Ok(())
     }
@@ -273,7 +276,10 @@ impl Block {
     ///
     /// Limitation: currently this method returns an error if given a genesis block.
     pub fn read<R: Read, P: consensus::Parameters>(mut reader: R, params: &P) -> io::Result<Self> {
-        let header = BlockHeader::read(&mut reader)?;
+        let mut header = BlockHeader::read(&mut reader)?;
+        // The certificate section: the fat pointer's signatures, between the header and the
+        // transactions. The block hash leaves them out, so filling them in keeps it.
+        header.data.fat_pointer_to_tfc.signatures = bft::FatPointerToTFC::read_certificate(&mut reader)?;
 
         // Instead of using `Vector::read`, we manually read the length, so we can then
         // individually read the coinbase transaction before the rest.
@@ -384,6 +390,7 @@ impl Block {
     /// Writes the block to the given writer.
     pub fn write<W: Write>(&self, mut writer: W) -> io::Result<()> {
         self.header.write(&mut writer)?;
+        self.header.fat_pointer_to_tfc.write_certificate(&mut writer)?;
         Vector::write_nonempty(&mut writer, &self.vtx, |w, tx| tx.write(w))?;
         Ok(())
     }

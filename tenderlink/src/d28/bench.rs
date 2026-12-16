@@ -1824,7 +1824,7 @@ mod tests {
         c.max_body = crate::PROPOSAL_MAX_SIZE;
         c.heights = 0;
         assert!(c.validate().is_err());
-        assert_eq!(payload_size(32).unwrap(), 187 * 32);
+        assert_eq!(payload_size(32).unwrap(), 185 * 32);
         c.heights = 1;
         c.headers = 2048;
         assert!(c.validate().is_ok());

@@ -374,16 +374,17 @@ pub fn fat_pointer_commitment(fat_pointer: &FatPointerToTFC) -> [u8; 32] {
         .expect("32 byte array")
 }
 
-/// `S`: BLAKE2b-256 of the serialized signature count and signatures.
+/// `S`: BLAKE2b-256 of the block's certificate section, the signature count and signatures that
+/// follow the header.
 pub fn fat_pointer_signatures_digest(fat_pointer: &FatPointerToTFC) -> [u8; 32] {
     let mut bytes = Vec::new();
     fat_pointer
-        .zcash_serialize(&mut bytes)
+        .write_certificate(&mut bytes)
         .expect("serialization into a vec can't fail");
     blake2b_simd::Params::new()
         .hash_length(32)
         .personal(b"ZcashCLFatPtrSig")
-        .hash(&bytes[BFT_INFO_SIZE..])
+        .hash(&bytes)
         .as_bytes()
         .try_into()
         .expect("32 byte array")
@@ -437,7 +438,8 @@ pub fn block_commitments_at(
     }
 }
 
-/// BLAKE2b-256 of the serialized fat pointer, or all zeroes for the null pointer.
+/// BLAKE2b-256 of the serialized fat pointer (`bft_info`, then the block's certificate section),
+/// or all zeroes for the null pointer.
 ///
 /// The pointer is serialized after the Equihash solution, so outside the Equihash input but
 /// inside the block hash the difficulty filter compares: unbound, a miner could vary it after a

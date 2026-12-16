@@ -123,6 +123,21 @@ proptest! {
         prop_assert_eq!(header.hash(), Hash(writer.finish()));
         prop_assert_eq!(header.hash(), swapped.hash());
 
+        // A header read alone keeps its pointer's bft_info and none of its signatures; with the
+        // certificate section after it, it keeps both.
+        let alone: Header = bytes.zcash_deserialize_into()?;
+        let mut with_certificate = Vec::new();
+        header.zcash_serialize_with_certificate(&mut with_certificate)?;
+        let whole = Header::zcash_deserialize_with_certificate(&with_certificate[..])?;
+        if version == 4 {
+            prop_assert_eq!(&alone.fat_pointer_to_tfc, &FatPointerToTFC::null());
+            prop_assert_eq!(&with_certificate, &bytes);
+        } else {
+            prop_assert_eq!(&alone.fat_pointer_to_tfc, &header.fat_pointer_to_tfc.without_signatures());
+            prop_assert_eq!(&whole, &header);
+            prop_assert_eq!(with_certificate.len(), bytes.len() + header.fat_pointer_to_tfc.certificate_size());
+        }
+
         // A version 4 header is written without a pointer, which the wallet's reader requires.
         if version != 4 {
             let wallet_header = zcash_primitives::block::BlockHeader::read(&bytes[..])

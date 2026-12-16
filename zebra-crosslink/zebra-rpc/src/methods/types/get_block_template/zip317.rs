@@ -194,15 +194,15 @@ pub fn remove_with_dependents(selected: Vec<SelectedMempoolTx>, invalid: &[usize
 }
 
 /// Returns the number of bytes a block uses outside its transaction data: the block header,
-/// which on Crosslink also carries the fat pointer to the BFT chain, and the transaction count.
+/// which on Crosslink carries the fat pointer's `bft_info`, the certificate section with the
+/// pointer's signatures, and the transaction count.
 ///
 /// Transaction selection must leave this much of the height's limit ([`max_block_bytes_at`]) free.
 /// A block over that limit is refused by every node, including the one that produced it, so it
 /// can be neither submitted nor gossiped.
 ///
-/// The fat pointer's serialized size varies with the size of the finalizer roster, so it is
-/// measured here rather than assumed -- this replaces the fixed `Header::serialized_size()`
-/// reservation, which cannot see the fat pointer.
+/// The certificate's size varies with the number of signers and their schemes (a Bonsai
+/// signature is about 7.8 KB), so it is measured here; the header's size is fixed.
 fn non_transaction_block_bytes(fat_pointer: &FatPointerToTFC) -> usize {
     // The header `proposal_block_from_template` builds from this template. Every field except
     // the solution and the fat pointer has a fixed size, and `Solution::for_proposal` is at
@@ -222,14 +222,14 @@ fn non_transaction_block_bytes(fat_pointer: &FatPointerToTFC) -> usize {
         fat_pointer_to_tfc: fat_pointer.clone(),
     };
 
-    let header_bytes = header
-        .zcash_serialize_to_vec()
-        .expect("header with a valid version serializes")
-        .len();
+    let mut header_bytes = Vec::new();
+    header
+        .zcash_serialize_with_certificate(&mut header_bytes)
+        .expect("header with a valid version serializes");
 
     // A block within `MAX_BLOCK_BYTES` cannot hold 65536 transactions, so the transaction
     // count never occupies more than three bytes.
-    header_bytes + 3
+    header_bytes.len() + 3
 }
 
 /// Returns a fee-weighted index and the total weight of `transactions`.

@@ -69,6 +69,23 @@ fn roundtrip_block_header() {
     proptest!(|(val in any::<block::Header>())| assert_value_properties(val));
 }
 
+/// A stored header keeps its block's certificate section, the fat pointer's signatures, which
+/// a header written alone leaves out.
+#[test]
+fn roundtrip_block_header_with_certificate() {
+    let _init_guard = zebra_test::init();
+
+    proptest!(|(
+        header in any::<block::Header>(),
+        pointer in zebra_chain::block::arbitrary::any_fat_pointer(),
+    )| {
+        let mut header = header;
+        header.version = 6;
+        header.fat_pointer_to_tfc = pointer;
+        assert_value_properties(header);
+    });
+}
+
 // Transaction
 
 #[test]

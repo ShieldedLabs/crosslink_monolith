@@ -189,14 +189,17 @@ fn blockheader_serialization() {
 }
 
 /// Checks that [`Header::serialized_size`] matches the actual size of serialized headers
-/// on every network.
+/// on every network: exactly, from version 5, whatever signatures its fat pointer has, and less
+/// the `bft_info` for version 4.
 #[test]
 fn blockheader_serialized_size() {
+    use crate::block::BFT_INFO_SIZE;
+
     let _init_guard = zebra_test::init();
 
     // `BLOCKS` contains Mainnet and Testnet blocks, whose headers have the same size: version 4,
-    // so without the fat pointer `Header::serialized_size` reserves room for.
-    let v4_header_size = Header::serialized_size(&Network::Mainnet) - crate::block::header::FAT_POINTER_MAX_SERIALIZED_SIZE;
+    // so without the `bft_info` a header carries from version 5.
+    let v4_header_size = Header::serialized_size(&Network::Mainnet) - BFT_INFO_SIZE;
     for block in zebra_test::vectors::BLOCKS.iter() {
         let mut header = block[..v4_header_size]
             .zcash_deserialize_into::<Header>()
@@ -205,13 +208,17 @@ fn blockheader_serialized_size() {
         let serialized_header = header
             .zcash_serialize_to_vec()
             .expect("blockheader test vector should serialize");
+        assert_eq!(serialized_header.len(), v4_header_size, "a version-4 header has no bft_info");
 
-        // `serialized_size` is a bound that reserves the largest fat pointer, which a header
-        // carries from version 5; these version-4 headers carry none.
+        // From version 5 the header carries the bft_info and none of the signatures, so its size
+        // is fixed however many its block's certificate has.
+        let mut v6 = header.clone();
+        v6.version = 6;
+        v6.fat_pointer_to_tfc = crate::block::arbitrary::fat_pointer_with_signatures(3);
         assert_eq!(
-            serialized_header.len(),
-            Header::serialized_size(&Network::Mainnet) - crate::block::header::FAT_POINTER_MAX_SERIALIZED_SIZE,
-            "a version-4 header should be Header::serialized_size on Mainnet, less the fat pointer allowance"
+            v6.zcash_serialize_to_vec().expect("serializes").len(),
+            Header::serialized_size(&Network::Mainnet),
+            "a version-6 header is Header::serialized_size on Mainnet, whatever its block's certificate"
         );
 
         // Regtest headers only differ in the size of the Equihash solution.
@@ -226,9 +233,8 @@ fn blockheader_serialized_size() {
 
         assert_eq!(
             serialized_header.len(),
-            Header::serialized_size(&Network::new_regtest(Default::default()))
-                - crate::block::header::FAT_POINTER_MAX_SERIALIZED_SIZE,
-            "a version-4 header should be Header::serialized_size on Regtest, less the fat pointer allowance"
+            Header::serialized_size(&Network::new_regtest(Default::default())) - BFT_INFO_SIZE,
+            "a version-4 header should be Header::serialized_size on Regtest, less the bft_info"
         );
     }
 }

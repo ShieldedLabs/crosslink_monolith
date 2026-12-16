@@ -1432,14 +1432,34 @@ impl FatPointerToTFC {
         )
     }
 
-// impl ZcashSerialize for FatPointerToTFC {
-    pub fn zcash_serialize<W: std::io::Write>(&self, mut writer: W) -> Result<(), std::io::Error> {
-        writer.write_all(&self.vote_for_block_without_finalizer_public_key)?;
+    /// The same pointer with no signatures: what a block header carries of it, its `bft_info`.
+    pub fn without_signatures(&self) -> Self {
+        Self {
+            vote_for_block_without_finalizer_public_key: self.vote_for_block_without_finalizer_public_key,
+            signatures: Vec::new(),
+        }
+    }
+
+    /// The serialized size of the certificate section [`FatPointerToTFC::write_certificate`]
+    /// writes.
+    pub fn certificate_size(&self) -> usize {
+        2 + self.signatures.iter().map(|s| 32 + s.vote_signature.as_bytes().len()).sum::<usize>()
+    }
+
+    /// Writes the certificate section a block carries between its header and its transactions:
+    /// the signature count, then each signature.
+    pub fn write_certificate<W: std::io::Write>(&self, mut writer: W) -> Result<(), std::io::Error> {
         writer.write_u16::<LittleEndian>(self.signatures.len() as u16)?;
         for signature in &self.signatures {
             writer.write_all(&signature.to_bytes())?;
         }
         Ok(())
+    }
+
+// impl ZcashSerialize for FatPointerToTFC {
+    pub fn zcash_serialize<W: std::io::Write>(&self, mut writer: W) -> Result<(), std::io::Error> {
+        writer.write_all(&self.vote_for_block_without_finalizer_public_key)?;
+        self.write_certificate(writer)
     }
 // }
 
@@ -1447,7 +1467,15 @@ impl FatPointerToTFC {
     pub fn zcash_deserialize<R: std::io::Read>(mut reader: R) -> Result<Self, std::io::Error> { // SerializationError> {
         let mut vote_for_block_without_finalizer_public_key = [0u8; 76 - 32];
         reader.read_exact(&mut vote_for_block_without_finalizer_public_key)?;
+        Ok(FatPointerToTFC {
+            vote_for_block_without_finalizer_public_key,
+            signatures: Self::read_certificate(reader)?,
+        })
+    }
+// }
 
+    /// Reads the certificate section [`FatPointerToTFC::write_certificate`] wrote.
+    pub fn read_certificate<R: std::io::Read>(mut reader: R) -> Result<Vec<FatPointerSignature>, std::io::Error> {
         let len = reader.read_u16::<LittleEndian>()?;
         // Checked before allocating: len comes off the wire, and unchecked it would reserve up to
         // 65535 signatures' capacity, each up to 7.8 KB with Bonsai. The network's own, smaller cap is a consensus rule checked
@@ -1462,13 +1490,8 @@ impl FatPointerToTFC {
         for _ in 0..len {
             signatures.push(FatPointerSignature::read(&mut reader)?);
         }
-
-        Ok(FatPointerToTFC {
-            vote_for_block_without_finalizer_public_key,
-            signatures,
-        })
+        Ok(signatures)
     }
-// }
 }
 
 /// A vote for a value in a round

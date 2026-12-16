@@ -1,6 +1,6 @@
 //! Serialization and deserialization for Zcash blocks.
 
-use std::{borrow::Borrow, io};
+use std::{borrow::Borrow, io, sync::Arc};
 
 use byteorder::{LittleEndian, ReadBytesExt, WriteBytesExt};
 use chrono::{TimeZone, Utc};
@@ -109,14 +109,37 @@ impl Header {
         self.solution.zcash_serialize(&mut writer)?;
         Ok(())
     }
+
+    /// Writes the header, then from version 5 its block's certificate section: the fat
+    /// pointer's signatures, which a block carries between its header and its transactions.
+    /// These are the bytes a block starts with, and what the state stores for a header.
+    pub fn zcash_serialize_with_certificate<W: io::Write>(&self, mut writer: W) -> Result<(), io::Error> {
+        self.zcash_serialize(&mut writer)?;
+        if self.logical_version() >= 5 {
+            self.fat_pointer_to_tfc.write_certificate(&mut writer)?;
+        }
+        Ok(())
+    }
+
+    /// Reads what [`Header::zcash_serialize_with_certificate`] wrote, the signatures into the
+    /// header's fat pointer.
+    pub fn zcash_deserialize_with_certificate<R: io::Read>(mut reader: R) -> Result<Self, SerializationError> {
+        let mut header = Header::zcash_deserialize(&mut reader)?;
+        if header.logical_version() >= 5 {
+            header.fat_pointer_to_tfc.signatures = bft::FatPointerToTFC::read_certificate(&mut reader)?;
+        }
+        Ok(header)
+    }
 }
 
 impl ZcashSerialize for Header {
+    /// From version 5 a header carries its fat pointer's `bft_info` (the TFC hash, height and
+    /// round) but not its signatures, which are its block's certificate section.
     fn zcash_serialize<W: io::Write>(&self, mut writer: W) -> Result<(), io::Error> {
         self.zcash_serialize_without_fat_pointer(&mut writer)?;
 
         if self.logical_version() >= 5 {
-            self.fat_pointer_to_tfc.zcash_serialize(&mut writer)?;
+            writer.write_all(&self.fat_pointer_to_tfc.vote_for_block_without_finalizer_public_key)?;
         }
         // if logical_version >= 6 {
         //     writer.write_all(&self.temp_command_buf.data)?;
@@ -126,6 +149,7 @@ impl ZcashSerialize for Header {
 }
 
 impl ZcashDeserialize for Header {
+    /// A header read alone has a fat pointer with no signatures; see [`Header::zcash_serialize`].
     fn zcash_deserialize<R: io::Read>(mut reader: R) -> Result<Self, SerializationError> {
         let version = reader.read_u32::<LittleEndian>()?;
         check_version(version).map_err(SerializationError::Parse)?;
@@ -152,11 +176,11 @@ impl ZcashDeserialize for Header {
             nonce: reader.read_32_bytes()?.into(),
             solution: equihash::Solution::zcash_deserialize(&mut reader)?,
             fat_pointer_to_tfc: {
+                let mut fat_pointer = bft::FatPointerToTFC::null();
                 if logical_version >= 5 {
-                    bft::FatPointerToTFC::zcash_deserialize(&mut reader)?
-                } else {
-                    bft::FatPointerToTFC::null()
+                    reader.read_exact(&mut fat_pointer.vote_for_block_without_finalizer_public_key)?;
                 }
+                fat_pointer
             },
             // temp_command_buf: {
             //     let mut buf = crate::block::CommandBuf::empty();
@@ -202,7 +226,9 @@ impl ZcashSerialize for Block {
         // All block structs are validated when they are parsed.
         // So we don't need to check MAX_BLOCK_BYTES here, until
         // we start generating our own blocks (see #483).
-        self.header.zcash_serialize(&mut writer)?;
+        //
+        // The certificate section sits between the header and the transactions.
+        self.header.zcash_serialize_with_certificate(&mut writer)?;
         self.transactions.zcash_serialize(&mut writer)?;
         Ok(())
     }
@@ -219,7 +245,7 @@ impl ZcashDeserialize for Block {
         // If the limit is reached, we'll get an UnexpectedEof error
         let limited_reader = &mut reader.take(MAX_BLOCK_BYTES);
         Ok(Block {
-            header: limited_reader.zcash_deserialize_into()?,
+            header: Arc::new(Header::zcash_deserialize_with_certificate(&mut *limited_reader)?),
             transactions: limited_reader.zcash_deserialize_into()?,
         })
     }

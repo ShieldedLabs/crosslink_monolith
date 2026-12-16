@@ -13,7 +13,7 @@ use crate::{
 };
 
 
-use super::{merkle, Commitment, CommitmentError, Hash, Height};
+use super::{merkle, Commitment, CommitmentError, Hash, Height, BFT_INFO_SIZE};
 
 #[cfg(any(test, feature = "proptest-impl"))]
 use proptest_derive::Arbitrary;
@@ -107,7 +107,9 @@ pub struct Header {
     /// The Equihash solution.
     pub solution: Solution,
 
-    /// Crosslink fat pointer to PoS block.
+    /// Crosslink fat pointer to the TFC this block cites. The header's bytes carry only its
+    /// `bft_info`; the signatures are the block's certificate section, which the block's parser
+    /// and the state put back here, so a header read alone has none.
     #[serde(rename = "fat_pointer_to_bft_block")]
     pub fat_pointer_to_tfc: bft::FatPointerToTFC,
     // A command string used during development.
@@ -180,17 +182,17 @@ impl Header {
         }
     }
 
-    /// The serialized size of a block header on Mainnet and Testnet (except Regtest), in bytes:
-    /// the fields before the nonce, the 32-byte nonce, and the length-prefixed solution.
+    /// The serialized size of a block header on Mainnet and Testnet (except Regtest), in bytes,
+    /// from version 5: the fields before the nonce, the 32-byte nonce, the length-prefixed
+    /// solution and the fat pointer's `bft_info`. A version 4 header has no `bft_info`, and the
+    /// pointer's signatures are the block's certificate section, outside the header.
     pub const SERIALIZED_SIZE: usize =
-        Solution::INPUT_LENGTH + 32 + Solution::SERIALIZED_SIZE + FAT_POINTER_MAX_SERIALIZED_SIZE;
+        Solution::INPUT_LENGTH + 32 + Solution::SERIALIZED_SIZE + BFT_INFO_SIZE;
 
-    /// The serialized size of a block header on Regtest, in bytes:
-    /// the fields before the nonce, the 32-byte nonce, and the length-prefixed solution.
-    pub const REGTEST_SERIALIZED_SIZE: usize = Solution::INPUT_LENGTH
-        + 32
-        + Solution::REGTEST_SERIALIZED_SIZE
-        + FAT_POINTER_MAX_SERIALIZED_SIZE;
+    /// The serialized size of a block header on Regtest, in bytes, from version 5:
+    /// [`Self::SERIALIZED_SIZE`] with Regtest's shorter Equihash solution.
+    pub const REGTEST_SERIALIZED_SIZE: usize =
+        Solution::INPUT_LENGTH + 32 + Solution::REGTEST_SERIALIZED_SIZE + BFT_INFO_SIZE;
 
     /// Returns the size of a serialized block header on `network`, in bytes.
     ///
@@ -217,24 +219,6 @@ pub struct CountedHeader {
     pub header: Arc<Header>,
 }
 
-/// An upper bound on the serialized size of the Crosslink [`bft::FatPointerToTFC`]
-/// carried in every block header.
-///
-/// Unlike every other header field, the fat pointer is *not* fixed-size: it is a 44-byte
-/// vote (`[u8; 76 - 32]`), a compact-size count, and a `Vec<FatPointerSignature>` whose
-/// length varies with the finalizer roster. Upstream's header-size API assumes a header
-/// whose size is constant per network, so we bound the variable part instead of measuring
-/// it, and the constants below become an over-estimate rather than an exact size.
-///
-/// Over-estimating is the safe direction for the one consensus-relevant caller,
-/// `zip317::block_production_fee_weight`, which subtracts the header size from the block
-/// byte budget: too large wastes a few bytes of block space, too small can build a block
-/// over `MAX_BLOCK_BYTES`. The 128-byte signature allowance is inherited from the previous
-/// `BLOCK_HEADER_LENGTH` and is an assumption, not a proof -- a roster large enough to
-/// exceed it would make this bound wrong.
-///
-/// @todo(crosslink): derive this from the roster size limit instead of assuming 128 bytes.
-pub const FAT_POINTER_MAX_SERIALIZED_SIZE: usize = (76 - 32) + 2 + 128;
 
 /// The Zcash accepted block version.
 ///

@@ -7045,46 +7045,9 @@ fn crosslink_fat_pointer_certificates_are_hash_only_below_featurenet_upgrade_2()
 fn fat_pointer_binding_on_a_roster_across_featurenet_upgrade_2(upgrade: Option<u32>) {
     let (network, node_config) = network_with_featurenet_upgrade_2_at(&TWELVE_SEATS_PARAMETERS, upgrade);
     let mut tf = TF::new_with_node_config(&TWELVE_SEATS_PARAMETERS, &node_config);
-    let mut scene = twelve_seats_scene(&mut tf, network, &[((1, 0), false)]);
-    let proposer = u16::try_from(scene.proposer(1, 0)).expect("the node does not propose");
-
-    let block_1 = scene.height_1_proposal(40);
-    let value = bft_proposal_value(&block_1);
-    let id = bft_value_id(&value);
-    tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
-    tf.push_instr_bft_recv_proposal(proposer, 1, 0, -1, 0, &value, 0);
-    tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
-    tf.push_instr_expect_bft_sent(0, 1, 0, Some(&id), 0);
-    for &k in &scene.finalizers[..9] {
-        tf.push_instr_bft_recv_vote(k, TF_BFT_PRECOMMIT, 1, 0, &id, 0);
-    }
-    tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
-    tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
-    tf.push_instr_expect_bft_step(2, 0, None, 0);
-
     // Height 1's roster is the stake at height 20, at or above the upgrade when it is scheduled.
     let strict = upgrade.is_some();
-    let namespace = zebra_state::new_network::bft::namespace_for_bft_height(&[], BftHeight64(1), strict);
-    let seeds = scene.seeds(10);
-    let seeds: Vec<&[u8]> = seeds.iter().map(|seed| seed.as_bytes()).collect();
-    let honest = signed_fat_pointer(&block_1, 1, 0, &seeds[..9], &namespace);
-    let other_signers = [
-        signed_fat_pointer(&block_1, 1, 0, &seeds[1..10], &namespace),
-        signed_fat_pointer(&block_1, 1, 0, &seeds[..10], &namespace),
-    ];
-
-    let miner = scene.miner.clone();
-    scene.gen.next_block(&miner);
-    let honest_block = point_tip_at_bft(&mut scene.gen, &honest);
-    let with_pointer = |pointer: FatPointerToTFC| {
-        Arc::new(Block {
-            header: Arc::new(BlockHeader { fat_pointer_to_tfc: pointer, ..*honest_block.header }),
-            ..honest_block.as_ref().clone()
-        })
-    };
-    // A copy has the honest block's hash, which leaves out the pointer (#417), so the copies come
-    // first: once the node holds the honest block, a copy is a block it already has.
-    let copies: Vec<Arc<Block>> = other_signers.iter().map(|certificate| with_pointer(certificate.clone())).collect();
+    let CertifiedTip { honest, other_signers, honest_block, copies } = twelve_seats_certified_tip(&mut tf, network, strict);
     for (certificate, copy) in other_signers.iter().zip(&copies) {
         assert_eq!(certificate.vote_for_block_without_finalizer_public_key, honest.vote_for_block_without_finalizer_public_key);
         assert_ne!(certificate.signatures, honest.signatures);
@@ -7107,6 +7070,172 @@ fn fat_pointer_binding_on_a_roster_across_featurenet_upgrade_2(upgrade: Option<u
     tf.push_instr_expect_node_alive(0);
 
     test_bytes(tf.write_to_bytes());
+}
+
+/// What `twelve_seats_certified_tip` built.
+struct CertifiedTip {
+    /// The nine-signer certificate of BFT height 1 the node decided on.
+    honest: FatPointerToTFC,
+    /// Two other strict-quorum certificates of the same vote: the nine after the first signer,
+    /// and all ten.
+    other_signers: [FatPointerToTFC; 2],
+    /// The PoW block at height 122 citing `honest`, its commitment over that certificate.
+    honest_block: Arc<Block>,
+    /// `honest_block` with each of `other_signers` in place of its certificate, and so the same
+    /// header bytes and hash.
+    copies: Vec<Arc<Block>>,
+}
+
+/// On `twelve_seats_scene`, the node decides BFT height 1 through its own engine on nine
+/// precommits, and the next PoW block cites the decision with the nine-signer certificate.
+/// `strict` is whether height 1's roster snapshot is at or above FeaturenetUpgrade2, which sets
+/// the quorum and the vote namespace.
+fn twelve_seats_certified_tip(tf: &mut TF, network: Network, strict: bool) -> CertifiedTip {
+    let mut scene = twelve_seats_scene(tf, network, &[((1, 0), false)]);
+    let proposer = u16::try_from(scene.proposer(1, 0)).expect("the node does not propose");
+
+    let block_1 = scene.height_1_proposal(40);
+    let value = bft_proposal_value(&block_1);
+    let id = bft_value_id(&value);
+    tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+    tf.push_instr_bft_recv_proposal(proposer, 1, 0, -1, 0, &value, 0);
+    tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+    tf.push_instr_expect_bft_sent(0, 1, 0, Some(&id), 0);
+    for &k in &scene.finalizers[..9] {
+        tf.push_instr_bft_recv_vote(k, TF_BFT_PRECOMMIT, 1, 0, &id, 0);
+    }
+    tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+    tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+    tf.push_instr_expect_bft_step(2, 0, None, 0);
+
+    let namespace = zebra_state::new_network::bft::namespace_for_bft_height(&[], BftHeight64(1), strict);
+    let seeds = scene.seeds(10);
+    let seeds: Vec<&[u8]> = seeds.iter().map(|seed| seed.as_bytes()).collect();
+    let honest = signed_fat_pointer(&block_1, 1, 0, &seeds[..9], &namespace);
+    let other_signers = [
+        signed_fat_pointer(&block_1, 1, 0, &seeds[1..10], &namespace),
+        signed_fat_pointer(&block_1, 1, 0, &seeds[..10], &namespace),
+    ];
+
+    let miner = scene.miner.clone();
+    scene.gen.next_block(&miner);
+    let honest_block = point_tip_at_bft(&mut scene.gen, &honest);
+    // A copy has the honest block's hash, which leaves out the pointer (#417), so a scene loads
+    // the copies first: once the node holds the honest block, a copy is a block it already has.
+    let copies = other_signers.iter().map(|certificate| block_with_certificate(&honest_block, certificate.clone())).collect();
+    CertifiedTip { honest, other_signers, honest_block, copies }
+}
+
+/// `block` with `pointer` in place of its fat pointer, every other byte the same.
+fn block_with_certificate(block: &Arc<Block>, pointer: FatPointerToTFC) -> Arc<Block> {
+    Arc::new(Block {
+        header: Arc::new(BlockHeader { fat_pointer_to_tfc: pointer, ..*block.header }),
+        ..block.as_ref().clone()
+    })
+}
+
+/// Where the BFT-first scenes schedule FeaturenetUpgrade5: at `twelve_seats_certified_tip`'s
+/// honest block, so the blocks below it, and the roster's stake, are the FeaturenetUpgrade2
+/// scene's.
+const BODY_CERTIFICATE_UPGRADE_5: u32 = 122;
+
+/// The twelve-seat scene with FeaturenetUpgrade2 below the roster height and FeaturenetUpgrade5
+/// at the certified tip, whose `hashBlockCommitments` is then BFT-first: the header's `bft_info`,
+/// and the digest of the certificate section the block carries after its header.
+fn body_certificate_scene() -> (TF, CertifiedTip) {
+    use zebra_chain::parameters::testnet::ConfiguredActivationHeights;
+
+    let config = node_config_with_activation_heights(ConfiguredActivationHeights {
+        featurenet_upgrade_2: Some(15),
+        featurenet_upgrade_5: Some(BODY_CERTIFICATE_UPGRADE_5),
+        ..Default::default()
+    });
+    let network = test_network(&TWELVE_SEATS_PARAMETERS, &config);
+    let mut tf = TF::new_with_node_config(&TWELVE_SEATS_PARAMETERS, &config);
+    let tip = twelve_seats_certified_tip(&mut tf, network.clone(), true);
+    assert_eq!(tip.honest_block.coinbase_height(), Some(BlockHeight(BODY_CERTIFICATE_UPGRADE_5)));
+    assert!(zebra_chain::block::uses_bft_info_commitment(&network, BlockHeight(BODY_CERTIFICATE_UPGRADE_5), &tip.honest));
+    (tf, tip)
+}
+
+/// A block's certificate is a section of its body, after the header, and the header commits to
+/// it: from FeaturenetUpgrade5 `hashBlockCommitments` is BFT-first, over the header's `bft_info`
+/// and the digest of the certificate section. A copy of the honest block whose body carries
+/// another valid certificate for the same decision keeps the header, hence the commitment and
+/// the hash, and is refused for the commitment alone. The control loads a copy whose body
+/// carries the committed certificate, rebuilt the same way.
+fn body_certificate_against_its_commitment(name: &'static str, matches: bool) {
+    set_test_name(name);
+    let (mut tf, tip) = body_certificate_scene();
+    let body = if matches { tip.honest.clone() } else { tip.other_signers[1].clone() };
+    let copy = block_with_certificate(&tip.honest_block, body);
+    assert_eq!(copy.header.commitment_bytes, tip.honest_block.header.commitment_bytes);
+    assert_eq!(copy.header.zcash_serialize_to_vec().unwrap(), tip.honest_block.header.zcash_serialize_to_vec().unwrap());
+    assert_eq!(copy.hash(), tip.honest_block.hash());
+
+    if matches {
+        tf.push_instr_load_pow(&copy, 0);
+        tf.push_instr_expect_pow_chain_length(123, 0);
+        tf.push_instr_expect_pow_tip(&tip.honest_block.hash(), 0);
+    } else {
+        tf.push_instr_load_pow(&copy, SHOULD_FAIL);
+        tf.push_instr_expect_rejection_reason("InvalidChainHistoryBlockTxAuthCommitment", 0);
+        tf.push_instr_expect_pow_chain_length(122, 0);
+    }
+    tf.push_instr_expect_node_alive(0);
+
+    test_bytes(tf.write_to_bytes());
+}
+
+#[test]
+fn crosslink_block_whose_body_certificate_is_not_the_committed_one_is_refused() {
+    body_certificate_against_its_commitment(function_name!(), false);
+}
+
+#[test]
+fn crosslink_block_whose_body_certificate_is_not_the_committed_one_is_refused_control() {
+    body_certificate_against_its_commitment(function_name!(), true);
+}
+
+/// The PoW header check (`block_check_header`) takes a header alone, and caps the fat pointer's
+/// signatures at the active roster's seats. The signatures are the block's certificate section,
+/// which the block's parser puts back into the header it hands the check, so the cap still
+/// applies: a copy of the honest block whose body carries thirteen signatures over the twelve
+/// seats is refused by the header check, before any certificate or commitment check. The
+/// control's copy carries ten, all real, and fails only the commitment.
+fn header_check_counts_the_body_certificate(name: &'static str, over_the_cap: bool) {
+    set_test_name(name);
+    let (mut tf, tip) = body_certificate_scene();
+    let mut body = tip.other_signers[1].clone();
+    if over_the_cap {
+        let extra = body.signatures[..3].to_vec();
+        body.signatures.extend(extra);
+        assert_eq!(body.signatures.len(), TWELVE_SEATS_PARAMETERS.active_roster_max_n + 1);
+    }
+    let copy = block_with_certificate(&tip.honest_block, body);
+
+    tf.push_instr_load_pow(&copy, SHOULD_FAIL);
+    if over_the_cap {
+        tf.push_instr_expect_rejection_reason("carries a fat pointer with 13 signatures, more than the 12 seats", 0);
+    } else {
+        tf.push_instr_expect_rejection_reason("InvalidChainHistoryBlockTxAuthCommitment", 0);
+    }
+    tf.push_instr_expect_pow_chain_length(122, 0);
+    tf.push_instr_load_pow(&tip.honest_block, 0);
+    tf.push_instr_expect_pow_chain_length(123, 0);
+    tf.push_instr_expect_node_alive(0);
+
+    test_bytes(tf.write_to_bytes());
+}
+
+#[test]
+fn crosslink_header_check_counts_the_body_certificate_signatures() {
+    header_check_counts_the_body_certificate(function_name!(), true);
+}
+
+#[test]
+fn crosslink_header_check_counts_the_body_certificate_signatures_control() {
+    header_check_counts_the_body_certificate(function_name!(), false);
 }
 
 #[test]

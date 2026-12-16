@@ -628,7 +628,7 @@ impl<'a> Reader<'a> {
     fn header(&mut self) -> Option<Header> {
         let len = self.u32()? as usize;
         let mut bytes = self.take(len)?;
-        let header = Header::zcash_deserialize(&mut bytes).ok()?;
+        let header = Header::zcash_deserialize_with_certificate(&mut bytes).ok()?;
         bytes.is_empty().then_some(header)
     }
     fn node(&mut self, upgrade: NetworkUpgrade) -> Option<Node> {
@@ -637,8 +637,13 @@ impl<'a> Reader<'a> {
     }
 }
 
+/// A header with its block's certificate section: the commitment a header carries binds the
+/// certificate's signatures, so checking it needs them, and a header alone has none.
+// @Size: with Bonsai a 12-signer certificate is about 94 KB, and a proof has up to SAMPLES + 1 of
+// them. The signatures' digest alone would do for the commitment.
 fn write_header(out: &mut Vec<u8>, header: &Header) {
-    let bytes = header.zcash_serialize_to_vec().expect("writing to a Vec does not fail");
+    let mut bytes = Vec::new();
+    header.zcash_serialize_with_certificate(&mut bytes).expect("writing to a Vec does not fail");
     out.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
     out.extend_from_slice(&bytes);
 }
@@ -1328,5 +1333,30 @@ mod tests {
         assert!(!tip_is_plausible(&network, &forged_tip));
         // A sample from another chain's tree is refused too.
         assert!(verify(&network, &tip, &[0], &[Sample { height: 903_000, header: (*second.header).clone(), ..sample }]).is_err());
+    }
+
+    /// A tip's header travels with its block's certificate section: the header's commitment binds
+    /// the certificate's signatures, which a header written alone leaves out.
+    #[test]
+    fn a_tip_header_keeps_its_certificate() {
+        use zebra_chain::serialization::ZcashDeserializeInto;
+        use zebra_test::vectors::{BLOCK_MAINNET_903000_BYTES, BLOCK_MAINNET_903001_BYTES};
+
+        let network = Network::Mainnet;
+        let first: Arc<Block> = BLOCK_MAINNET_903000_BYTES.zcash_deserialize_into().unwrap();
+        let second: Arc<Block> = BLOCK_MAINNET_903001_BYTES.zcash_deserialize_into().unwrap();
+        let no_root = Default::default();
+        let sapling = zebra_chain::sapling::tree::Root::try_from(**zebra_test::vectors::MAINNET_FINAL_SAPLING_ROOTS.get(&903_000).unwrap()).unwrap();
+        let roots = BlockCommitmentTreeRoots { sapling: &sapling, orchard: &no_root, ironwood: &no_root };
+        let leaf = Node::from_block(&network, first, roots).unwrap();
+
+        let mut header = (*second.header).clone();
+        header.version = 6;
+        header.fat_pointer_to_tfc = zebra_chain::block::arbitrary::fat_pointer_with_signatures(3);
+        let tip = Tip { height: 903_001, header, auth_data_root: second.auth_data_root().into(), roots: vec![leaf] };
+        let packet = tip_packet(0, Some(&tip));
+        let read = read_tip(&network, &packet[1..]).expect("a well-formed tip").expect("a tip");
+        assert_eq!(read.header, tip.header);
+        assert_eq!(read.header.fat_pointer_to_tfc.signatures.len(), 3);
     }
 }

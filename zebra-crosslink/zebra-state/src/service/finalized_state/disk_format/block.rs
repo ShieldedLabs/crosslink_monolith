@@ -205,20 +205,22 @@ impl TransactionLocation {
 
 // Block and transaction trait impls
 
+/// A stored header keeps its block's certificate section after it, so a block read back from the
+/// state has its fat pointer's signatures, and so does a header.
 impl IntoDisk for block::Header {
     type Bytes = Vec<u8>;
 
     fn as_bytes(&self) -> Self::Bytes {
-        self.zcash_serialize_to_vec()
-            .expect("serialization to vec doesn't fail")
+        let mut bytes = Vec::new();
+        self.zcash_serialize_with_certificate(&mut bytes)
+            .expect("serialization to vec doesn't fail");
+        bytes
     }
 }
 
 impl FromDisk for block::Header {
     fn from_bytes(bytes: impl AsRef<[u8]>) -> Self {
-        bytes
-            .as_ref()
-            .zcash_deserialize_into()
+        block::Header::zcash_deserialize_with_certificate(bytes.as_ref())
             .expect("deserialization format should match the serialization format used by IntoDisk")
     }
 }

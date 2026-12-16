@@ -1251,7 +1251,7 @@ mod tests {
         assert!(solution_lengths(&null, &c).is_err());
         assert!(body(1, null.clone(), &c).is_err());
         // Exact unchanged Vector limit accepted, next byte rejected arithmetically.
-        c.body_bytes = 71 + 187 + 4 + 32 * 1024 * 1024;
+        c.body_bytes = 71 + 185 + 4 + 32 * 1024 * 1024;
         c.validate().unwrap();
         assert_eq!(solution_lengths(&null, &c).unwrap(), vec![32 * 1024 * 1024]);
         c.body_bytes += 1;
@@ -1318,7 +1318,7 @@ mod tests {
         assert!(!valid_body(&trailing, 2, id, &c, &members));
         // Valid at full-roster height2 but not representable at height1: reject
         // before launch rather than returning no proposal later.
-        let mut gap = byte_config(71 + 187 + 65538);
+        let mut gap = byte_config(71 + 185 + 65538);
         gap.headers = 1;
         assert!(gap.validate().is_err());
     }
