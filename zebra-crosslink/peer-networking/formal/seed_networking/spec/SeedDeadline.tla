@@ -15,7 +15,7 @@ OnTime(start, finish) ==
 
 \* Keep only events that can start or stop a budget, plus End.
 \* Queueing, failure and retransmission cannot reset the deadline.
-NETS001(rows) ==
+MeetsSeedDeadline(rows) ==
     LET marks == SelectSeq(rows, LAMBDA r : r.event \in Starts \cup Stops \cup {"End"})
     IN  /\ Len(marks) >= 2
         /\ marks[1].event = "Disconnected"

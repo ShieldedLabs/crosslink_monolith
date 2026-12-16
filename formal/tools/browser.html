@@ -28,7 +28,7 @@ summary{cursor:pointer;padding:6px 0;overflow-wrap:anywhere;font-weight:550}
 details details{margin-left:16px}
 table{width:100%;border-collapse:collapse;font-size:.9rem}
 th,td{text-align:left;vertical-align:top;padding:8px;border-bottom:1px solid #d9e3e7}
-td:last-child{font-family:monospace;overflow-wrap:anywhere}
+.files td:last-child{font-family:monospace;overflow-wrap:anywhere}
 pre{background:#122736;color:#e4f6fa;padding:16px;border-radius:8px;overflow:auto;font-size:.85rem}
 .meta{color:#006866;font-size:.88rem;font-weight:600}
 .intro{font-size:1.13rem}
@@ -76,8 +76,14 @@ function sourceLink(parent, title, url) {
   a.target = '_blank';
   a.rel = 'noopener';
 }
-function operator(parent, op, open) {
-  const box = section(parent, op.title, open);
+function tableBody(parent, headings, cls) {
+  const table = add(parent, 'table', '', cls);
+  const header = add(add(table, 'thead'), 'tr');
+  for (const heading of headings) add(header, 'th', heading).scope = 'col';
+  return add(table, 'tbody');
+}
+function operator(parent, op, open, title=op.title) {
+  const box = section(parent, title, open);
   add(box, 'pre', op.code);
   links(box, [{title:op.url?'View source on GitHub ↗':op.title, url:op.url}]);
 }
@@ -98,7 +104,10 @@ function show(p) {
   const list = add(article, 'ul');
   for (const text of p.assumptions) add(list, 'li', text);
   add(article, 'h2', 'What counts as success?');
-  for (const op of p.operators) operator(article, op, p.human_review.statements.includes(op.title));
+  for (const op of p.operators) {
+    const statement = p.human_review.statements.includes(op.title);
+    operator(article, op, statement, statement ? p.id+' · '+op.title : op.title);
+  }
   add(article, 'h2', 'What the checks establish');
   add(article, 'p', p.proof);
   add(article, 'p', p.limitation, 'warn');
@@ -107,8 +116,14 @@ function show(p) {
     const box = section(article, 'Recorded run · ' + r.tier + ' · ' + (r.passed?'Passed':'Failed'), true);
     add(box, 'small', r.started+' · '+r.head.slice(0,10)+(r.dirty?' · modified checkout':''));
     if (!r.matches) add(box,'p','This run does not establish a result for the current inputs.', 'warn');
-    const results = add(box,'ul');
-    for (const c of r.checks) add(results,'li',(c.ok?'Pass':'Fail')+' · '+c.name+' · '+c.seconds+' s');
+    const results = tableBody(box, ['Tier', 'Check', 'Result', 'Time'], 'checks');
+    for (const c of r.checks) {
+      const row = add(results, 'tr');
+      add(row, 'td', c.group);
+      add(row, 'td', c.name);
+      add(row, 'td', c.ok ? 'Pass' : 'Fail');
+      add(row, 'td', c.seconds+' s');
+    }
   }
   add(article, 'h2', 'Correspondence');
   for (const [name, group] of Object.entries(p.correspondence)) {
@@ -126,10 +141,7 @@ function show(p) {
       links(row, c.links);
     }
   }
-  const table = add(section(article, 'All supporting files'), 'table');
-  const header = add(add(table, 'thead'), 'tr');
-  for (const label of ['Name', 'Filepath']) add(header, 'th', label).scope = 'col';
-  const body = add(table, 'tbody');
+  const body = tableBody(section(article, 'All supporting files'), ['Name', 'Filepath'], 'files');
   for (const file of p.links) {
     const row = add(body, 'tr');
     add(row, 'td', file.title);

@@ -49,9 +49,9 @@ RetryDeadline == WithinDeadline(age)
 \* with the running clock. Keep the row and age for a useful counterexample.
 \* ValidEpisode rejects malformed observations before this comparison.
 SpecAgreement ==
-    IF row = Len(Rows) THEN NETS001(Rows) = RetryDeadline
+    IF row = Len(Rows) THEN MeetsSeedDeadline(Rows) = RetryDeadline
     ELSE IF ~RetryDeadline
          THEN LET stop == [event |-> "End", at |-> Rows[row].at]
-              IN ~NETS001(SubSeq(Rows, 1, row - 1) \o <<stop>>)
+              IN ~MeetsSeedDeadline(SubSeq(Rows, 1, row - 1) \o <<stop>>)
          ELSE TRUE
 =============================================================================

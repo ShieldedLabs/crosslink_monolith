@@ -20,7 +20,7 @@ class BrowserTests(unittest.TestCase):
                          seed["artifacts"])
         self.assertNotIn("report", seed)
         statement = seed["operators"][0]
-        self.assertIn("NETS001(rows) ==", statement["code"])
+        self.assertIn("MeetsSeedDeadline(rows) ==", statement["code"])
         self.assertIn("OnTime(a.at, b.at)", statement["code"])
         self.assertNotIn("====", statement["code"])
         self.assertIn("WeightedPacketJump", export.render(data))

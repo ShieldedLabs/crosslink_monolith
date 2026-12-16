@@ -15,7 +15,7 @@ still make its next attempt on time.
 
 ## Review the pass condition
 
-Read **`NETS001(rows)` in [SeedDeadline.tla](spec/SeedDeadline.tla)**. The whole specification
+Read **`MeetsSeedDeadline(rows)` in [SeedDeadline.tla](spec/SeedDeadline.tla)**. The whole specification
 fits in one file. The [registry](../../../../formal/properties.toml) names this statement and
 its four definitions under `[property.human_review]`.
 
@@ -24,7 +24,7 @@ nanoseconds. The trace begins at observed loss and includes an explicit final `E
 
 1. `Starts` lists the events that open a new 90 s budget. `Stops` lists the two ways to
    authenticate. `MaxGap` gives the limit in seconds.
-2. `NETS001` keeps those events and `End`. Look at each consecutive pair. After loss or
+2. `NET-S001` keeps those events and `End`. Look at each consecutive pair. After loss or
    a fresh send, the next mark must arrive on time. A duplicate loss cannot reset the clock.
    After authentication, any amount of time may pass before the next loss or `End`.
 3. `OnTime` compares the timestamps. When their whole seconds differ by 90, the later
@@ -44,7 +44,7 @@ Try these cases by hand. Each starts with an observed loss at time zero.
 Choose a group under `property.correspondence` in the registry. See the
 [verification guide](../../../../formal/README.md#run-locally) to run the suite.
 
-- [Packet replay](traces/TraceValidation.tla) compares the reviewed `NETS001` statement
+- [Packet replay](traces/TraceValidation.tla) compares the reviewed `NET-S001` statement
   with a [running clock](models/DeadlineClock.tla). TLC checks `SpecAgreement` at the end of
   the trace or at the first missed deadline. An early failure is compared against the prefix
   ending at the offending timestamp. `ValidEpisode` checks session order and `RetryDeadline`
@@ -52,7 +52,7 @@ Choose a group under `property.correspondence` in the registry. See the
   a dial request and checks that the formal statement catches the mistake.
 - [The reference model](models/SeedReconnect.tla) explores a finite retry policy. It checks
   the running clock against `OnTime` in each reachable state. Matching a finite set of traces
-  leaves equivalence between the clock and `NETS001` on arbitrary runs unproved.
+  leaves equivalence between the clock and `NET-S001` on arbitrary runs unproved.
 - [Node replay](#review-node-replay) checks decisions and command handoffs. Only the
   [loopback test][wire] observes packets. Its receive times approximate send times.
 

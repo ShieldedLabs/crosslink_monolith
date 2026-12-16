@@ -14,7 +14,7 @@ assumptions = [
     "Unrelated work leaves enough capacity to dial. The seed may remain silent.",
 ]
 proof = """
-TLC checks a finite example policy. Packet replay compares NETS001 with an incremental
+TLC checks a finite example policy. Packet replay compares NET-S001 with an incremental
 clock on observed traces. There is no general proof about the Rust implementation."""
 limitation = """
 STP is opaque. A command accepted by STP is not evidence of a fresh packet.
@@ -23,7 +23,7 @@ The loopback check uses receive times as approximations of send times."""
 # The engineer reviews the pass condition and its definitions in this one file.
 [property.human_review]
 spec = "spec/SeedDeadline.tla"
-statements = ["NETS001"]
+statements = ["MeetsSeedDeadline"]
 definitions = ["MaxGap", "Starts", "Stops", "OnTime"]
 
 # The spec, model and configs below use paths relative to the property directory.
@@ -120,7 +120,7 @@ inspect = ["Replay tests#test_duplicate_disconnect_cannot_extend_deadline"]
 id = "NET-S001-C09"
 kind = "consistency"
 invariant = "SpecAgreement"
-claim = "The replay clock agrees with NETS001 at End or the first missed deadline."
+claim = "The replay clock agrees with NET-S001 at End or the first missed deadline."
 inspect = ["Replay tests#test_spec_catches_incorrect_clock_reset"]
 
 [[property.correspondence.packet.claims]]
