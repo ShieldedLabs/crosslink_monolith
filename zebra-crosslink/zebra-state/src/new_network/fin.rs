@@ -1,7 +1,7 @@
 //! `fin`, the node-local finalized marker, and the rule that moves it.
 //!
 //! `fin` is not a function of the chain: it is memory of what this node has already called
-//! final, and the fork-choice floor that memory imposes (FINALITY.md §3.2, §4.3). It advances
+//! final, and the fork-choice floor that memory imposes (Rules L1 and F2 of the Trailing Finality ZIP). It advances
 //! only where the best chain changes, only to `candidate(bc_best)`, and never backwards.
 //!
 //! The in-memory copy here is a cache of the database row, so readers do not touch rocksdb; the
@@ -19,7 +19,7 @@ use crate::service::non_finalized_state::{Chain, NonFinalizedState};
 static FIN: RwLock<Option<(Height, Hash)>> = RwLock::new(None);
 
 /// Published beside the chain-tip channels, and read through the state service rather than
-/// imported (FINALITY.md §7.2). A watch rather than a broadcast: `fin` is monotone, so a
+/// imported. A watch rather than a broadcast: `fin` is monotone, so a
 /// subscriber that fell behind wants the latest value and nothing else.
 static FIN_CHANGE: std::sync::LazyLock<tokio::sync::watch::Sender<Option<(Height, Hash)>>> =
     std::sync::LazyLock::new(|| tokio::sync::watch::channel(None).0);
@@ -45,7 +45,7 @@ pub(crate) fn load(db: &ZebraDb) {
 
 /// Record that `fin` has moved to `hash` at `height`.
 ///
-/// The caller owns the §3.2 test: it has already established that the new marker is a descendant
+/// The caller owns the test of Rule L1 of the Trailing Finality ZIP: it has already established that the new marker is a descendant
 /// of the old one and that the block is committed. A regression is a programmer error rather
 /// than a recoverable condition, so it aborts instead of being silently ignored -- a `fin` that
 /// moved back would let the node abandon a block it had already called final.
@@ -69,14 +69,15 @@ pub(crate) fn advance(db: &ZebraDb, height: Height, hash: Hash) {
     FIN_CHANGE.send_replace(Some((height, hash)));
 }
 
-/// The finality status of the bc-block `hash` (FINALITY.md §7.2).
+/// The finality status of the bc-block `hash` (the block status view of Rule WL1 of the Trailing
+/// Finality ZIP).
 ///
 /// `fin` and the best chain are read together here, so the answer cannot mix two moments. The
 /// three states are the table's: at or below `fin` on the best chain, on the best chain above
 /// it, or not on the best chain at all -- which is also the answer for a block this node has
 /// never seen.
 ///
-/// @Todo: §7.2 carries a confirmation count with the middle state. The count is not carried
+/// @Todo: The block status view of Rule WL1 carries a confirmation count with the middle state. The count is not carried
 /// here because it would change `TFLBlockFinality`, and with it the test format stage 3 set.
 pub(crate) fn block_finality(
     non_finalized_state: &NonFinalizedState,
@@ -109,7 +110,7 @@ pub(crate) fn finality_at_height(height: Height) -> crate::crosslink::TFLBlockFi
     }
 }
 
-/// `candidate(H) = lca(snapshot(LF(H)), prune_σ(H))` for the best chain `H` (FINALITY.md §3.1).
+/// `candidate(H) = lca(snapshot(LF(H)), prune_σ(H))` for the best chain `H` (Local finality in the Trailing Finality ZIP).
 ///
 /// `None` while the best chain is empty, and otherwise as [`chain_candidate`].
 pub fn candidate(
@@ -124,12 +125,12 @@ pub fn candidate(
 }
 
 /// `candidate(H) = lca(snapshot(LF(H)), prune_σ(H))` for `H` the tip of `chain`, or the finalized
-/// tip when `chain` holds no blocks or is `None` (FINALITY.md §3.1).
+/// tip when `chain` holds no blocks or is `None` (Local finality in the Trailing Finality ZIP).
 ///
 /// Both arguments are ancestors of `H` -- Last Final Snapshot puts the snapshot on `H`'s own
 /// chain, and `prune_σ(H)` is `H` walked back -- so their lca is whichever of the two is lower,
 /// and no ancestry walk is needed. The clamp is what keeps a subverted `Π_bft` from finalizing a
-/// block this node has buried only a block or two deep (FINALITY.md §3.2).
+/// block this node has buried only a block or two deep (the properties that follow Rule L4 of the Trailing Finality ZIP).
 ///
 /// A function of `H` and its ancestry alone, unlike `fin`, so a consensus rule may read it: a
 /// node that accepted `H` resolved `H`'s bft pointer against its store of decided bft-blocks, and

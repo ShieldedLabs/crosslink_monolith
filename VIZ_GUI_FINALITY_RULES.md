@@ -3,7 +3,7 @@
 Two things live here: the test-format scenes that reproduce
 [`FINALITY_DIAGRAM.html`](./FINALITY_DIAGRAM.html) in the GUI, and the list of places where
 the GUI's own finality operators do not yet compute what
-[`FINALITY.md`](./crosslink_book/src/FINALITY.md) defines. The second list is deferred work: nothing in it is
+[Trailing Finality ZIP](./crosslink_book/src/zips/draft-shieldedlabs-crosslink-finality.md) defines. The second list is deferred work: nothing in it is
 fixed, and the scenes were built so that they can be looked at without it.
 
 ## 1. The scenes
@@ -52,7 +52,7 @@ if it had been admitted. Loading the scene into the node instead demonstrates th
 which is what `crosslink_finality_diagram_3_conflicting_fork_is_refused` asserts: all six
 branch blocks are rejected, the best chain stays at P8, and P5 stays finalized.
 
-That refusal is sticky fork choice (FINALITY.md §4.3), not something CL2 requires. The
+That refusal is sticky fork choice (Rule F2 of the Trailing Finality ZIP), not something CL2 requires. The
 picture is what the construction permits; the refusal is what this tree does.
 
 ### Where the scenes differ from the drawing
@@ -66,7 +66,7 @@ Three of the drawing's details cannot be built as drawn.
   already exists.
 - **There is no `LF` lag.** The drawing has `LF(P10) = S4` while P10 cites S6, so `fin`
   sits two BFT blocks behind the tip's context. Every stored bft-block is already decided,
-  so `bft-last-final` is the identity here (FINALITY.md §3.1). The scenes therefore stop the BFT chain at the block whose
+  so `bft-last-final` is the identity here (Local finality in the Trailing Finality ZIP). The scenes therefore stop the BFT chain at the block whose
   snapshot, `parent(headers_bc[0])`, is the block the diagram labels `fin`, so the marker the
   GUI draws lands where the diagram writes it. Matching the drawn arrows and matching the
   drawn marker are different files; these match the marker.
@@ -119,7 +119,7 @@ parameters already reach `service_viz_requests` and should reach the GUI.
 
 `fin` is in the enum, commented out. It is not a function of a block: it is node-local
 monotone memory updated from `candidate(bc_best)` on each best-chain change
-(FINALITY.md §3.2), so an operator can only surface the value the node already sends. That
+(Rule L1 of the Trailing Finality ZIP), so an operator can only surface the value the node already sends. That
 value is `bc_finalized_tip_height`, which `viz2.rs` fills from `new_network::fin::fin()`,
 so the operator has only to highlight the block at that height.
 

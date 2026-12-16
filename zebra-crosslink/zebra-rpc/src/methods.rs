@@ -1496,9 +1496,9 @@ where
         self
     }
 
-    /// The block this node has finalized, read through the state service (FINALITY.md §7.2).
+    /// The block this node has finalized, read through the state service.
     ///
-    /// @Todo: the client exposure condition of FINALITY.md §3.5 applies to every answer built
+    /// @Todo: the client exposure condition (Rule WL4 of the Trailing Finality ZIP) applies to every answer built
     /// from this value: a node should not present `fin` to a client that cannot act on it yet.
     async fn crosslink_finalized_tip(
         &self,
@@ -2356,7 +2356,7 @@ where
         hash: GetBlockHash,
     ) -> Option<TFLBlockFinality> {
         // One request: `fin` and the best chain are read in the same state snapshot, so the two
-        // halves of the answer cannot come from different moments (FINALITY.md §5.5).
+        // halves of the answer cannot come from different moments.
         let ret = self
             .read_state
             .clone()

@@ -13,6 +13,8 @@ reference implementation uses where it differs; it appears nowhere else in the b
 
 **Activation stages ($h_0$, $h_1$, $h_2$).** The heights from which staking actions are valid ($h_0$), whose stake selects the first roster ($h_1$), and above which blocks may carry a fat pointer ($h_2$). Defined in [Trailing Finality § Activation stages](./zips/draft-shieldedlabs-crosslink-finality.md#activation-stages). Code: `staking_height`, `roster_height`, `activation_height`.
 
+**Assured Finality.** For all honest nodes at all times, their local finalities lie on one chain: one is an ancestor of the other or they are equal. Defined in [Trailing Finality § Security properties](./zips/draft-shieldedlabs-crosslink-finality.md#security-properties).
+
 **BFT chain.** The chain of trailing finality certificates that finalizers decide with bounded Tendermint. Defined in [Trailing Finality § Overview](./zips/draft-shieldedlabs-crosslink-finality.md#overview).
 
 **BFT-final snapshot.** The snapshot of the newest trailing finality certificate a node knows to be decided. Defined in [Trailing Finality § BFT finality](./zips/draft-shieldedlabs-crosslink-finality.md#bft-finality). Code: `bft_final_snapshot`.
@@ -37,6 +39,10 @@ reference implementation uses where it differs; it appears nowhere else in the b
 
 **Fat pointer.** The field of a proof-of-work block header that names a trailing finality certificate and carries the finalizer signatures that decided it. Defined in [Trailing Finality § Fat pointer](./zips/draft-shieldedlabs-crosslink-finality.md#fat-pointer). Code: `FatPointerToTFC`.
 
+**Final Agreement.** An assumption about the BFT protocol: any two decided TFCs that honest nodes have held lie on one chain. Defined in [Trailing Finality § Model and assumptions](./zips/draft-shieldedlabs-crosslink-finality.md#the-bft-subprotocol).
+
+**Finalization safety hazard.** The record a node makes when the candidate of its new best chain conflicts with its local finality, which can happen only if the assumptions of Assured Finality have failed. Defined in [Trailing Finality § Security properties](./zips/draft-shieldedlabs-crosslink-finality.md#security-properties).
+
 **Finalizer.** A participant that votes in bounded Tendermint, with voting power equal to the stake delegated to it. Defined in [Staking § Finalizers](./zips/draft-shieldedlabs-crosslink-staking.md#finalizers). Code: validator, in `tenderlink`.
 
 **Finalizer address.** A finalizer's public key with its signature consenting to act as a finalizer; bonds are delegated to it. Defined in [Staking § Finalizers](./zips/draft-shieldedlabs-crosslink-staking.md#finalizers). Code: `FinalizerAddress`.
@@ -55,13 +61,23 @@ reference implementation uses where it differs; it appears nowhere else in the b
 
 **Local finality ($\mathsf{fin}$).** The block a node treats as final; it moves only forward, along the node's best chain. Defined in [Trailing Finality § Local finality](./zips/draft-shieldedlabs-crosslink-finality.md#local-finality). Code: `fin`.
 
+**Local fin-depth.** The property that a node's local finality always lay at or below the block $\sigma$ from the tip of one of its own earlier best chains. Defined in [Trailing Finality § Security argument](./zips/draft-shieldedlabs-crosslink-finality.md#security-argument).
+
+**Local finalization linearity.** A node's local finality never rolls back. Defined in [Trailing Finality § Security properties](./zips/draft-shieldedlabs-crosslink-finality.md#security-properties).
+
 **Lockbox.** A finalizer's ledger balance of earned commission, which a staking action turns into a bond. Defined in [Staking § Finalizer lockboxes](./zips/draft-shieldedlabs-crosslink-staking.md#finalizer-lockboxes). Code: bank.
 
 **NewNet.** The peer-to-peer protocol Crosslink nodes run on top of STP, carrying blocks, transactions, TFC sync and BFT messages. Defined in [Network Protocol § NewNet](./zips/draft-shieldedlabs-crosslink-networking.md#newnet). Code: `new_network`.
 
 **Not yet determinable.** The third outcome of judging a TFC or a proof-of-work block, beside valid and invalid: this node lacks data that the rule needs, and takes no position until it arrives. Defined in [Trailing Finality § Validity of trailing finality certificates](./zips/draft-shieldedlabs-crosslink-finality.md#validity-of-trailing-finality-certificates).
 
+**One-third bound.** An assumption about the BFT protocol: for every BFT height, fewer than one third of the voting units are ever cast non-honestly. Defined in [Trailing Finality § Model and assumptions](./zips/draft-shieldedlabs-crosslink-finality.md#the-bft-subprotocol).
+
 **Precommit certificate.** For a round and a value, the precommits for that value in that round by distinct roster members that together are a quorum; it decides the value. Defined in [Bounded Tendermint § Terminology](./zips/draft-shieldedlabs-crosslink-bounded-tendermint.md#terminology).
+
+**Prefix Agreement.** An assumption about proof of work: honest nodes agree, whenever they look, on their confirmed prefixes, those pruned by $\sigma$ blocks. Defined in [Trailing Finality § Model and assumptions](./zips/draft-shieldedlabs-crosslink-finality.md#the-proof-of-work-subprotocol).
+
+**Prefix Consistency.** An assumption about proof of work: a node's chain pruned by $\sigma$ blocks is a prefix of every honest node's later best chain. Defined in [Trailing Finality § Model and assumptions](./zips/draft-shieldedlabs-crosslink-finality.md#the-proof-of-work-subprotocol).
 
 **Prevote certificate.** For a round and a value, the prevotes for that value in that round by distinct roster members that together are a quorum. Defined in [Bounded Tendermint § Terminology](./zips/draft-shieldedlabs-crosslink-bounded-tendermint.md#terminology).
 

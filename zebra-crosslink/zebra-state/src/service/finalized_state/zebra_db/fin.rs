@@ -27,7 +27,7 @@ impl ZebraDb {
     }
 
     /// Move `fin` to `hash` at `height`. The caller has already checked that the new marker is a
-    /// descendant of the old one (FINALITY.md §3.2); this only records the decision.
+    /// descendant of the old one (Rule L1 of the Trailing Finality ZIP); this only records the decision.
     pub fn write_crosslink_fin(
         &self,
         height: Height,

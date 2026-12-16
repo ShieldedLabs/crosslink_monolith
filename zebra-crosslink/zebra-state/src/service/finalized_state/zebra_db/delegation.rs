@@ -206,7 +206,7 @@ impl ZebraDb {
 /// The one definition of the validator set at a block. The finalized path builds its inputs from
 /// the database plus the committing batch's own writes; `Chain` builds them from the bond state
 /// it carries along its own branch. Both add up here, so a roster read answers the same on
-/// either side of the finalized tip (FINALITY.md §8.1).
+/// either side of the finalized tip.
 pub(crate) fn aggregate_stakes(
     active_bonds: impl IntoIterator<Item = (PubKeyID, u64)>,
     banks: impl IntoIterator<Item = (PubKeyID, u64)>,

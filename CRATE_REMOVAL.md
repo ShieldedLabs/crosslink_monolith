@@ -1,11 +1,25 @@
 # Removing the `zebra-crosslink` crate and splitting off the GUI
 
-Finality state lives in `zebra-state` (FINALITY.md §7.1), so `zebra-crosslink/zebra-crosslink`
-holds no finality state and sits on no consensus path. This file is the work that removes what
-is left of it, and it implements the closing paragraph of FINALITY.md §7.1.
+Finality state is chain state: `fin`, the decided BFT chain, the candidate, the BFT-final
+snapshot and the validator roster are computed from blocks the node holds, and every consumer
+needs the PoW chain as it stood at the same instant. It therefore lives in `zebra-state`, beside
+the finalized database and the non-finalized state, reachable without an asynchronous call, so
+`zebra-crosslink/zebra-crosslink` holds no finality state and sits on no consensus path. This file
+is the work that removes what is left of it.
 
-Nothing depends on it. It changes no behavior: the tree as it stands meets FINALITY.md while
-keeping a crate that holds a GUI feed, a test driver, the wallet, faucet and staking relays, and
+Three requirements follow, and every change here keeps them:
+
+- **One authoritative state.** There is one chain state. A crate or service that relays between
+  `tenderlink` and `zebra-state`, or keeps its own copy of a finality value, reintroduces the
+  boundary that makes these quantities race.
+- **Coherent chain views.** Reads that belong together (`fin` with the best chain, the roster with
+  the chain it is read from) come from one snapshot of the state, so no answer mixes two moments.
+- **Serialized writes.** A change of best chain computes the candidate and writes `fin` in one
+  synchronous sequence in the code that changed the chain, never as a request that can fail
+  partway.
+
+Nothing depends on the crate. Removing it changes no behavior: the tree as it stands meets these
+requirements while keeping a crate that holds a GUI feed, a test driver, the wallet, faucet and staking relays, and
 a configuration type. Whether that crate is worth removing is a packaging judgement, decided
 separately from the finality work and at any later time.
 
@@ -14,24 +28,22 @@ served by the node, and what a client of it may ask for.
 
 ## Rules for every change
 
-- Read the FINALITY.md sections a change touches before changing code. FINALITY.md labels each
-  statement as **Book**, **Zebra Crosslink**, or **current tree**. Zebra Crosslink statements
-  are requirements, Book statements are requirements wherever FINALITY.md does not record a
-  Zebra Crosslink departure, and current-tree statements describe code that changes.
+- Read the Trailing Finality ZIP (`crosslink_book/src/zips/draft-shieldedlabs-crosslink-finality.md`)
+  sections a change touches before changing code. Its rules are the requirements; the code is
+  not.
 - Nothing new is written in `zebra-crosslink/zebra-crosslink`. Work that would land there lands
-  in `zebra-state` instead, even where the crate's existing structure would take it
-  (FINALITY.md §7.1). That a change fits the TFL service's main loop is an argument against it.
+  in `zebra-state` instead, even where the crate's existing structure would take it. That a change fits the TFL service's main loop is an argument against it.
 - `σ` and the staking reward and payout code belong to other work. Nothing here changes
   `bc_confirmation_depth_sigma`, `pos_subsidy`, `update_bonds_with_pos_issuance`,
   `fixup_aggregated_stakes`, or the wallet reward projection.
 - Databases written by an earlier derivation are deleted, not migrated. No code is added that
   loads them.
-- A change to code FINALITY.md describes as current tree updates those FINALITY.md statements
-  in the same commit (FINALITY.md §§5, 6, 8).
+- A change that makes a sentence of the book or the ZIPs false fixes that sentence in the same
+  commit.
 - One agent at a time in one tree, and nothing is pushed.
 - Tests run through `phest.bat zebra-crosslink`, with a test-name filter as the fourth
   argument: `phest.bat zebra-crosslink Release Win64 <filter>`. Never call `cargo` directly.
-  The node tests in `zebrad/tests/crosslink.rs` run headless (FINALITY.md §8.1); a non-empty
+  The node tests in `zebrad/tests/crosslink.rs` run headless; a non-empty
   `ZEBRA_TEST_GUI` opens the visualizer window for them instead.
   Each node test boots a zebrad in the test process and ends it with `process::exit`, so a
   test run is one process per test, and the harness's capture is turned off so the
@@ -58,8 +70,8 @@ served by the node, and what a client of it may ask for.
 
 ## Open: one writer thread, or one logical authority
 
-FINALITY.md §7.1 requires one authoritative state, coherent chain views, and serialized
-consensus mutations. The tree meets that by running proposal, validation, decisions, bootstrap,
+The requirements above are one authoritative state, coherent chain views, and serialized
+consensus mutations. The tree meets them by running proposal, validation, decisions, bootstrap,
 persistence and `fin` on the one `new_network::sync` thread. That couples BFT responsiveness and
 liveness to PoW synchronization, and gives one loop several unrelated jobs.
 
@@ -67,8 +79,8 @@ The requirement is narrower than the implementation: related reads use one versi
 and mutations that cross domains pass through one serialized authority. A dedicated BFT actor,
 or atomic state-service operations, meets it without the shared thread.
 
-To decide: whether FINALITY.md §7.1 states the requirement in that form. If it does, the moves
-in Part 1 are written against it rather than against the sync loop.
+To decide: whether to state the requirement above in that form. If so, the moves in Part 1 are
+written against it rather than against the sync loop.
 
 ## Part 1: What moves
 
@@ -110,8 +122,7 @@ in Part 1 are written against it rather than against the sync loop.
 - The wallet, faucet and staking arms move to their callers in `zebra-rpc` and
   `zebrad/src/lightwalletd.rs`, which call the `wallet` crate directly. The wallet's issuance
   projection, `total_issuance_from_key`, travels with them; it replays staking with
-  `StakingReplay` and stays identical to the other two copies of the reward logic (FINALITY.md
-  §8.1).
+  `StakingReplay` and stays identical to the other two copies of the reward logic.
 - `zebra_crosslink::config::Config` moves to the node configuration. The slashfork types it
   re-exports already live in `zebra-chain`, where `zebra-state` can reach them.
 

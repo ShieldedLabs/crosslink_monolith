@@ -1500,8 +1500,8 @@ pub enum ReadRequest {
     /// Whether `ancestor` is `descendant` or one of its ancestors, across every chain the
     /// state holds rather than the best chain alone.
     ///
-    /// This is the `⪰bc` of the Crosslink 2 validity rules (FINALITY.md §3.4): Linearity
-    /// compares the snapshots of two TFCs, and honest context selection asks whether a
+    /// This is the `⪰bc` of the validity rules of the Trailing Finality ZIP: Linearity
+    /// compares the snapshots of two TFCs, and a miner choosing a TFC to cite asks whether a
     /// decided block's snapshot lies on the chain a template extends.
     ///
     /// Returns [`ReadResponse::CrosslinkIsAncestor(None)`](ReadResponse::CrosslinkIsAncestor)
@@ -1517,9 +1517,9 @@ pub enum ReadRequest {
     /// The aggregated stake per finalizer at a committed block, read from
     /// `aggregated_stakes_by_hash` in the finalized database.
     ///
-    /// The BFT roster for height `H` is the stakes at `snapshot(B_{H-1})` (FINALITY.md §7).
-    /// The roster is a function of a block, not of the act of committing it: nothing reads it
-    /// from a finalization reply (FINALITY.md §8.1).
+    /// The BFT roster for height `H` is the stakes at `snapshot(B_{H-1})` (Rule S2 of the Trailing
+    /// Finality ZIP). The roster is a function of a block, not of the act of committing it:
+    /// nothing reads it from a finalization reply.
     ///
     /// Returns
     /// [`ReadResponse::CrosslinkAggregatedStakes(None)`](ReadResponse::CrosslinkAggregatedStakes)
@@ -1530,7 +1530,7 @@ pub enum ReadRequest {
     /// The fat pointer a block template at this PoW height should carry, extending this node.s
     /// best tip: the newest decided bft-block the height may cite under the depth rule (before
     /// FeaturenetUpgrade5) and `do_not_include_until_bc_height`, whose snapshot lies on the best
-    /// chain; else the parent.s own pointer (honest context selection, FINALITY.md §3.4).
+    /// chain; else the parent.s own pointer (the miner's duty under Determinability in the Trailing Finality ZIP).
     CrosslinkFatPointerToBftChainTip(BlockHeight64),
 
     /// The best chain from genesis to this height (the best tip if `None`), with the decided BFT
@@ -1564,14 +1564,14 @@ pub enum ReadRequest {
     /// at its current height.
     CrosslinkRecencyStatus,
 
-    /// The block this node has finalized (FINALITY.md §7.2), or `None` before the first one.
+    /// The block this node has finalized (the Final view of Rule WL1 of the Trailing Finality ZIP), or `None` before the first one.
     CrosslinkFinalizedTip,
 
     /// A subscription to every change of the block this node has finalized.
     CrosslinkFinalizedTipChange,
 
     /// The finality status of a bc-block, read against `fin` and the best chain together so the
-    /// answer cannot mix two moments (FINALITY.md §§5.5, 7.2).
+    /// answer cannot mix two moments (Rule WL2 of the Trailing Finality ZIP).
     CrosslinkBlockFinality(block::Hash),
 
     /// The finality status of the block a transaction was mined in.
@@ -1584,7 +1584,7 @@ pub enum ReadRequest {
     CrosslinkIsActivated,
 
     /// The block this node's database records it could not follow when it dropped BFT, or
-    /// `None` when it never has (FINALITY.md §4.3).
+    /// `None` when it never has (Rule B4 of the Trailing Finality ZIP).
     CrosslinkBftDropped,
 
     /// Performs contextual validation of the given block, but does not commit it to the state.

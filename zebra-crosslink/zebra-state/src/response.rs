@@ -387,7 +387,7 @@ impl PartialEq for NonFinalizedBlocksListener {
 
 impl Eq for NonFinalizedBlocksListener {}
 
-/// A subscription to every change of the block this node has finalized (FINALITY.md §7.2).
+/// A subscription to every change of the block this node has finalized (the notification view of Rule WL1 of the Trailing Finality ZIP).
 ///
 /// A newtype because [`ReadResponse`] compares its variants and a watch receiver does not: two
 /// subscriptions to the same channel are the same value, which is what that comparison means

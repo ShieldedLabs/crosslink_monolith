@@ -2376,8 +2376,8 @@ pub(crate) async fn handle_instr(
                 .await
                 .ok()
                 .flatten();
-            // The state service answers `fin` and the best chain in one read (FINALITY.md
-            // §7.2), so the harness asks it exactly as the RPC does. It always answers with a
+            // The state service answers `fin` and the best chain in one read,
+            // so the harness asks it exactly as the RPC does. It always answers with a
             // finality, so an expected `None` never matches; a failed or missing answer is no
             // verdict, which never passes.
             let answer = tokio::time::timeout(

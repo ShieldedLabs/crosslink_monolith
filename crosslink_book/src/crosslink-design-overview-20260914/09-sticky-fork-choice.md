@@ -171,13 +171,11 @@ The clamp ensures that the candidate is at least `σ`-confirmed. The alternative
 - A heavier chain that forks below my `fin`: I refuse it, whatever its work. This refused switch is the only observable sign of a finality conflict.
 
 <details>
-<summary><strong>Implementation detail</strong>: logging finality conflicts, and Zebra's reorg-depth commit</summary>
+<summary><strong>Implementation detail</strong>: logging finality conflicts, and the reorganization limit</summary>
 
 A refused switch is logged; a persisted hazard record is still TODO.
 
-Caveat: Zebra also commits blocks at reorg depth (`MAX_BLOCK_REORG_HEIGHT`). If my best chain runs that far past the fork to `bft_final_snapshot`, the depth commit conflicts with it and I can never switch back. Under Linearity my branch then never finalizes again until I resync.
-
-[Finality in Zebra Crosslink](../FINALITY.md#implementation-in-zebra-crosslink) describes the implementation.
+Caveat: Zcash nodes also commit blocks at the reorganization limit. If my best chain runs that far past the fork to the BFT-final snapshot, that commit conflicts with it and I can never switch back. Under Linearity my branch then never finalizes again until I resync.
 
 </details>
 

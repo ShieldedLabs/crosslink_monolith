@@ -1567,7 +1567,7 @@ fn crosslink_reject_pos_with_signature_on_different_data() {
     test_bytes(tf.write_to_bytes());
 }
 
-/// The finality read path, before and after the first decision (FINALITY.md §7.2).
+/// The finality read path, before and after the first decision (the views of Rule WL1 of the Trailing Finality ZIP).
 ///
 /// Every case of the block-status row is asserted against a populated state through the same
 /// [`ReadRequest::CrosslinkBlockFinality`] the RPC issues: a block this node does not hold, a
@@ -1685,8 +1685,8 @@ fn crosslink_test_basic_finality() {
     }
 
     // Nothing above `pow[0]` (which `bonded_start` loaded) is loaded yet, so every one of these
-    // is a block this node does not hold, which the FINALITY.md §7.2 table answers the same way
-    // as a block off the best chain.
+    // is a block this node does not hold, which the block status view (Rule WL1 of the
+    // Trailing Finality ZIP) answers the same way as a block off the best chain.
     for i2 in 0..n {
         let finality = if i2 == 0 { TFLBlockFinality::NotYetFinalized } else { TFLBlockFinality::CantBeFinalized };
         tf.push_instr_expect_pow_block_finality(&pow[i2].hash(), Some(finality), 0);
@@ -1709,7 +1709,7 @@ fn crosslink_test_basic_finality() {
 
     // The loop above stops at `pow[n - 1]`, but the last window below reaches `pow[n]`. Tail
     // Confirmation needs the block at the topmost header to be present, or validation defers
-    // with `NeedsBlock` (FINALITY.md §3.4), so load it here. Nothing asserts on it: the
+    // with `NeedsBlock`, so load it here. Nothing asserts on it: the
     // expectation loops cover `pow[0..n]`.
     tf.push_instr_load_pow(&pow[n], 0);
 
@@ -1717,7 +1717,7 @@ fn crosslink_test_basic_finality() {
     for i in 0..LINKS.len() {
         // `pow[2]` and `pow[3]` are both children of `pow[1]`: the fork this test is built
         // around. A window containing both is not a chain, so it fails Tail Confirmation
-        // (FINALITY.md §3.4). The first window is the only one that straddles the fork, and it
+        // (Trailing Finality ZIP). The first window is the only one that straddles the fork, and it
         // takes the main-chain blocks either side of the orphan instead. Its snapshot is still
         // `parent(pow[1]) = pow[0]`, so the finality this loop expects is unchanged.
         let window: Vec<Arc<Block>> = if LINKS[i] == 1 {
@@ -1728,7 +1728,7 @@ fn crosslink_test_basic_finality() {
         let bft = next_signed_pos(pos_h, fat_ptr, &window);
         push_decided_pos(&mut tf, &bft, 0);
 
-        // A decision alone moves nothing (FINALITY.md §4.3): `fin` follows `candidate(bc_best)`,
+        // A decision alone moves nothing (Rule F3 of the Trailing Finality ZIP): `fin` follows `candidate(bc_best)`,
         // so the chain has to cite the decision before the blocks below its snapshot are final.
         // These blocks sit above `pow[n]`, so they change none of the expectations below.
         gen.next_block(&miner_addr);
@@ -1812,7 +1812,7 @@ fn bonded_pow_chain_for(tf: &mut TF, n: usize) -> (BlockGen, Address, Vec<Arc<Bl
     (gen, miner_addr, pow)
 }
 
-/// Tail Confirmation (FINALITY.md §3.4): `headers_bc` holds exactly `sigma` headers. One short is
+/// Tail Confirmation (Trailing Finality ZIP): `headers_bc` holds exactly `sigma` headers. One short is
 /// not the tail of anything, and the shortfall is the only defect: the headers that are there are
 /// consecutive and their blocks are on the chain.
 #[test]
@@ -1831,7 +1831,7 @@ fn crosslink_reject_pos_block_with_lt_sigma_headers() {
     test_bytes(tf.write_to_bytes());
 }
 
-/// Tail Confirmation (FINALITY.md §3.4): the `sigma` headers form a chain, each naming the one
+/// Tail Confirmation (Trailing Finality ZIP): the `sigma` headers form a chain, each naming the one
 /// below it. These are `sigma` real headers off one chain with a gap in the middle, so the count
 /// is right and every block named is on the chain -- only the linkage is broken.
 #[test]
@@ -1856,7 +1856,7 @@ fn crosslink_reject_pos_block_with_unlinked_headers() {
     test_bytes(tf.write_to_bytes());
 }
 
-/// Linearity (FINALITY.md §3.4): `snapshot(parent(B)) ⪯bc snapshot(B)`. The second block carries
+/// Linearity (Trailing Finality ZIP): `snapshot(parent(B)) ⪯bc snapshot(B)`. The second block carries
 /// the window one block lower than the first, so its snapshot is the first snapshot's parent --
 /// below it on the same chain rather than above it.
 #[test]
@@ -2167,8 +2167,8 @@ fn crosslink_reject_pow_chain_fork_that_is_competing_against_a_shorter_finalized
     let bft = next_signed_pos(pos_h, fat_ptr, &pow[10..13]);
     push_decided_pos(&mut tf, &bft, 0);
 
-    // The next block cites that decision. The decision alone finalizes nothing (FINALITY.md
-    // §4.3): `fin` reaches pow[9] only once the best chain carries the fat pointer, and it is
+    // The next block cites that decision. The decision alone finalizes nothing (Rule F3
+    // of the Trailing Finality ZIP): `fin` reaches pow[9] only once the best chain carries the fat pointer, and it is
     // `fin` that the fork below has to conflict with.
     gen.next_block(&miner_addr);
     pow.push(point_tip_at_bft(&mut gen, &bft.0.fat_ptr));
@@ -2190,7 +2190,7 @@ fn crosslink_reject_pow_chain_fork_that_is_competing_against_a_shorter_finalized
     test_bytes(tf.write_to_bytes());
 }
 
-// The fork-choice floor of FINALITY.md §4.3: a decision does not move the node, `fin` does, and
+// The fork-choice floor of Rule F2 of the Trailing Finality ZIP: a decision does not move the node, `fin` does, and
 // `fin` moves only where the best chain changes. The old shape of this test asserted the
 // opposite -- that deciding a snapshot collapsed the node onto that branch -- which is the
 // behaviour §4.3 replaces.
@@ -2436,7 +2436,7 @@ fn crosslink_missing_bft_snapshot_is_fetched_by_hash() {
     test_bytes(tf.write_to_bytes());
 }
 
-// Last Final Snapshot (FINALITY.md §3.1, §6.2): a bc-block may cite a bft-block only if its own
+// Last Final Snapshot (Trailing Finality ZIP): a bc-block may cite a bft-block only if its own
 // ancestry contains that bft-block's snapshot. The test needs the decided snapshot to sit on a
 // branch the citing block is not on, which is possible only now that deciding does not commit.
 #[test]
@@ -4247,7 +4247,7 @@ fn crosslink_add_newcomer_to_roster_via_pow() {
 //
 // Heights are chosen so this node's own finalized marker lands where the diagram writes
 // `fin`. The marker is the snapshot of the newest TFC, `parent(headers[0])`
-// (FINALITY.md 3.1), so the BFT chain in each scene stops at the block whose snapshot is the
+// (Snapshots and confirmation depth in the Trailing Finality ZIP), so the BFT chain in each scene stops at the block whose snapshot is the
 // diagram's `fin`. The drawing reaches the same block with `LF` two TFCs behind the
 // one the tip cites, and this tree has neither the LF lag nor the `candidate` clamp, so
 // matching the drawn arrows and matching the drawn marker are different files. These match
@@ -4517,7 +4517,7 @@ fn diagram_scene_3(bonded: bool, fork_flags: u32) -> (TF, Vec<Arc<Block>>, Vec<A
     tf.push_instr_load_pow(pow.last().unwrap(), 0);
 
     // Snapshot P5. Everything after this conflicts with it. P9 cites it: a decision alone
-    // moves nothing (FINALITY.md §4.3), so without the citation `fin` would stop at P4.
+    // moves nothing (Rule F3 of the Trailing Finality ZIP), so without the citation `fin` would stop at P4.
     let bft2 = diagram_next_pos(bonded, pos_h, fat_ptr, &pow[5..8]);
     diagram_push_pos(bonded, &mut tf, &bft2);
     gen.next_block(&miner_addr);

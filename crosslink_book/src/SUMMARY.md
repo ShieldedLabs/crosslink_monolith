@@ -50,8 +50,6 @@
   - [A Visual Tour of Zcash Crosslink](./guides/tour.md)
   - [A Visual Lexicon of Crosslink](./guides/crosslink-lexicon.md)
   - [A Visual Guide to Finality and Fork Choice](./guides/finality-and-fork-choice.md)
-- [Engineering]()
-  - [Finality in Zebra Crosslink](./FINALITY.md)
 - [Glossary](./glossary.md)
 
 ---

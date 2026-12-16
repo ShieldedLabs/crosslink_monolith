@@ -184,7 +184,7 @@ pub struct ChainInner {
 
     /// The validator set as of each block in this chain, indexed the same way, from the same
     /// aggregation the finalized path uses. A roster read at a block this chain holds but the
-    /// finalized state does not answers from here (FINALITY.md §8.1).
+    /// finalized state does not answers from here.
     pub(crate) aggregated_stakes: Vec<Vec<(PubKeyID, u64)>>,
 
     /// Pre-block target finalizers for bonds that were retargeted at each block height.

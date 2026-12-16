@@ -723,6 +723,7 @@ pub fn apply_viz_op(state: &VizState, block: BlockId, op: InteractiveVizOp) -> V
         return Vec::new();
     }
 
+    // A copy of `bc_confirmation_depth_sigma` that has to change with it.
     const TMP_SIGMA: u64 = 3;
     match op {
         InteractiveVizOp::None => {},

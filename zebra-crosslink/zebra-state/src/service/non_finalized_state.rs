@@ -297,8 +297,8 @@ impl NonFinalizedState {
 
         // The chain holding `bft_final_snapshot` is exempt: dropping it would lose the only copy
         // of a block Π_bft has decided, which this node may still have to switch to
-        // (FINALITY.md §4.3). Every other chain is still dropped lowest-work first, so the
-        // exemption costs at most one extra chain.
+        // (Rule B3 of the Trailing Finality ZIP). Every other chain is still dropped lowest-work
+        // first, so the exemption costs at most one extra chain.
         let decided = crate::new_network::bft::bft_chain()
             .read()
             .unwrap()
@@ -816,7 +816,7 @@ impl NonFinalizedState {
     /// The validator set as of `hash`, from whichever held chain carries that block.
     ///
     /// A roster read for a block above the finalized tip answers from here; below it, from the
-    /// database. The two agree because both aggregate the same way (FINALITY.md §8.1).
+    /// database. The two agree because both aggregate the same way.
     pub fn aggregated_stakes_at(&self, hash: block::Hash) -> Option<Vec<(zcash_primitives::bft::PubKeyID, u64)>> {
         self.chain_set
             .iter()

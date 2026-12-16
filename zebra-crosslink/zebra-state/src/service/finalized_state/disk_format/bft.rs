@@ -3,7 +3,7 @@
 //! One row per BFT height in each of three column families: the block, the fat pointer that
 //! names it, and the proposal signatures that came with it. The roster is deliberately not
 //! stored: it is recomputed from the bonds at each block's snapshot, so a node can never load a
-//! validator set that disagrees with the votes, which travel by roster index (FINALITY.md §8.1).
+//! validator set that disagrees with the votes, which travel by roster index.
 
 use zcash_primitives::bft::{TFC, FatPointerToTFC, TMSig};
 

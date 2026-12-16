@@ -1521,6 +1521,14 @@ TODO: The node reports finality over placeholder RPC methods, with three statuse
 
 TODO: A node that cannot follow the BFT chain, as in B4, drops BFT altogether, and its operator resynchronizes.
 
+TODO: The code enforces non-strict Linearity, $\mathsf{snapshot}(\mathrm{parent}(B)) \preceq \mathsf{snapshot}(B)$, in `BftRunner::validate`: a TFC whose snapshot equals its parent's is accepted.
+
+TODO: `crosslink_update_fin` reports a refused switch on stdout only, so the finalization safety hazard is not recorded in anything that survives a restart.
+
+TODO: `MAX_BLOCK_REORG_HEIGHT` is 99 in the code, where the intended reorganization limit is 999, so a node drops BFT (B4) at a smaller depth than intended.
+
+TODO: `BftBlock::new` and the deserialization of TFCs do not check that each header names the one below it; only `BftRunner::validate` does.
+
 
 # Open issues
 

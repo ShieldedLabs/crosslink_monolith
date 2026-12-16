@@ -120,7 +120,7 @@ impl BftChain {
     }
 
     /// The snapshot of the last decided bft-block: what `Π_bft` has finalized, which is not
-    /// necessarily on this node's best chain and is never the node's own `fin` (FINALITY.md §2).
+    /// necessarily on this node's best chain and is never the node's own `fin` (Rule B1 of the Trailing Finality ZIP).
     pub fn bft_final_snapshot(&self) -> Option<(Height, Hash)> {
         self.tip.as_ref().and_then(|tip| tip.final_snapshot)
     }
@@ -428,7 +428,7 @@ pub(super) fn decided_missing_pow_block_needs_parent(hash: Hash, parent: Hash) {
 ///
 /// Following Π_bft's decision would take a reorganization below the committed tip, which one
 /// finalized database cannot do. The node stays on its own chain as proof of work with `fin`
-/// frozen, and only a resync brings it back (FINALITY.md §4.3).
+/// frozen, and only a resync brings it back (Rule B4 of the Trailing Finality ZIP).
 static DROPPED_BFT: LazyLock<Mutex<Option<(String, std::time::Instant)>>> =
     LazyLock::new(|| Mutex::new(None));
 
@@ -454,7 +454,7 @@ pub(crate) fn drop_bft(reason: String, decided: (Height, Hash), db: &ZebraDb) {
         return;
     }
     if let Err(err) = db.write_crosslink_bft_dropped(decided.0, decided.1) {
-        // The drop goes ahead: the depth commit is never held back (FINALITY.md §4.3). A restart
+        // The drop goes ahead: the depth commit is never held back, so a node whose BFT has stalled stays a working proof-of-work node. A restart
         // without the record resumes BFT below the missing snapshot, fetches the decided chain
         // again, finds the same conflict, and drops BFT then.
         tracing::error!(
@@ -1252,7 +1252,7 @@ pub fn admit_fat_pointer(
             return Some(CrosslinkVerdict::Reject);
         }
 
-        // The Last Final Snapshot rule: `snapshot(LF(H)) ⪯bc H` (FINALITY.md §3.4). Without it
+        // The Last Final Snapshot rule: `snapshot(LF(H)) ⪯bc H` (Rule 4 of Validity of proof-of-work blocks in the Trailing Finality ZIP). Without it
         // a block could carry a certificate finalizing a block on another branch, and the
         // chain would call final a block it does not even contain.
         //
@@ -1327,7 +1327,7 @@ pub fn admit_fat_pointer(
 /// to reach that state -- this node can hold a decided TFC whose snapshot sits sigma below a tip
 /// it has not seen yet.
 ///
-/// Honest context selection (FINALITY.md §3.4) adds the further condition: the cited block's
+/// The miner's duty to name a TFC that satisfies the rules (Determinability in the Trailing Finality ZIP) adds the further condition: the cited block's
 /// snapshot has to lie on the chain the template extends, or Last Final Snapshot rejects the
 /// block built from it.
 ///
@@ -1782,7 +1782,7 @@ fn apply_decision(
         roster_for_bft_height(network, slashforks, &chain.roster, next_bft_height, final_snapshot.map(|(height, _)| height));
     // A decision no longer commits. It advances the final snapshot, which may name a block on a
     // chain that is not `bc_best`; `fin` moves only where the best chain changes, and only by the
-    // §3.2 rule (FINALITY.md §4.3).
+    // Rule L1 of the Trailing Finality ZIP.
     let tip = Arc::new(DecidedTip {
         height,
         block_hash,
@@ -1813,7 +1813,7 @@ fn links_to_tip(chain: &BftChain, block: &TFC) -> bool {
 }
 
 /// The stakes at `snapshot`, as the roster of the height after a decision that finalizes it is
-/// built from (FINALITY.md §7): from the non-finalized state that holds them, or from the
+/// built from (Rule S2 of the Trailing Finality ZIP): from the non-finalized state that holds them, or from the
 /// finalized database once `fin` or the depth commit has moved them there. Empty when neither
 /// has them.
 fn stakes_at(block_writer: &WriteBlockWorkerTask, snapshot: Hash) -> Vec<RosterMember> {
@@ -2370,7 +2370,7 @@ impl BftRunner {
 
         // The +40 candidate clamp. This is a Zebra Crosslink design heuristic, not part of the
         // Crosslink 2 specification, and where it binds the proposal departs from honest
-        // proposal (FINALITY.md §3.4): `headers_bc` is then a window of `bc_best` ending below
+        // proposal (Honest proposal in the Trailing Finality ZIP): `headers_bc` is then a window of `bc_best` ending below
         // its tip rather than its tail. The window still satisfies Tail Confirmation, which is
         // what block validity actually requires, so the departure costs finality speed rather
         // than validity.
@@ -2383,7 +2383,7 @@ impl BftRunner {
             return None;
         };
 
-        // Linearity (FINALITY.md §3.4): a proposal whose snapshot does not extend the parent
+        // Linearity (Trailing Finality ZIP): a proposal whose snapshot does not extend the parent
         // bft-block's snapshot is invalid, so there is no point proposing it. Honest proposal
         // says to repeat the parent's `headers_bc` instead of declining; how often a node should
         // repeat them is undecided, so this keeps declining until
@@ -2639,7 +2639,7 @@ impl BftRunner {
             .filter(|p| !p.headers.is_empty())
             .map(|p| Hash(p.snapshot_block_hash().0));
 
-        // Tail Confirmation (FINALITY.md §3.4): `headers_bc` is a sigma-header proof-of-work
+        // Tail Confirmation (Trailing Finality ZIP): `headers_bc` is a sigma-header proof-of-work
         // tail on the snapshot. The rule is objective -- it says nothing about this validator's
         // own best chain -- and has four parts: the count, the linkage, the snapshot being a
         // block this state holds, and each header's own proof of work.
@@ -2708,7 +2708,7 @@ impl BftRunner {
             }
         }
 
-        // Linearity (FINALITY.md §3.4): `snapshot(parent(B)) ⪯bc snapshot(B)`. With BFT Final
+        // Linearity (Trailing Finality ZIP): `snapshot(parent(B)) ⪯bc snapshot(B)`. With BFT Final
         // Agreement this is what makes the snapshots of final bft-blocks bc-linear.
         if let Some(parent_snapshot_hash) = parent_snapshot_hash {
             if parent_snapshot_hash != new_final_hash {
@@ -2782,7 +2782,7 @@ impl BftRunner {
     /// pipeline, and nothing is written until they pass. Then its row is written, it is applied to
     /// the chain in one step (`apply_decision`), and its tip published. A row that cannot be
     /// written refuses the decision with nothing applied; it is taken when it comes again. Its
-    /// snapshot is not finalized here: a decision only moves the final snapshot (FINALITY.md §4.3). Only an
+    /// snapshot is not finalized here: a decision only moves the final snapshot (Rule F3 of the Trailing Finality ZIP). Only an
     /// import has a `reply`, answered here whatever happens: `Ok`, or why it was refused.
     /// Tenderlink follows the published tip instead. Tenderlink's own decision can still panic
     /// here on a broken internal invariant; a conflict, block-rule failure or signature failure
@@ -3130,9 +3130,11 @@ impl BftRunner {
 
         // The `snapshot`: the parent of the deepest carried header, i.e. the block being
         // finalized. See `TFC::snapshot_block_hash`. The stakes the next height votes with
-        // are the stake there (FINALITY.md §7), from the non-finalized state that holds it, or
+        // are the stake there (Rule S2 of the Trailing Finality ZIP), from the non-finalized state that holds it, or
         // from the finalized database once `fin` or the depth commit has moved it there. Both are
         // read before the chain lock, so the decision becomes visible in one step.
+        // The build aborts on panic, so a decided block whose snapshot the state does not know
+        // ends the process at the `expect` below, as does every assertion on this path.
         let new_final_hash = Hash(block.snapshot_block_hash().0);
         let new_final_height = read_state
             .known_block(new_final_hash)
@@ -3214,7 +3216,7 @@ impl BftRunner {
     ///
     /// Rosters are recomputed from the bonds at each height's snapshot, never read back as
     /// stored bytes: a roster that disagreed with the stored votes would re-index every one of
-    /// them through seats that never voted (FINALITY.md §8.1).
+    /// them through seats that never voted.
     fn restore(&mut self, read_state: &ReadState, block_writer: &mut WriteBlockWorkerTask) {
         let restores = BFT_RESTORES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
         RECENCY_STATUS.send_modify(|status| status.bft_restores = restores);
@@ -3244,7 +3246,7 @@ impl BftRunner {
         }
 
         let db = &block_writer.finalized_state.db;
-        // Dropping BFT is permanent for a database (FINALITY.md §4.3).
+        // Dropping BFT is permanent for a database (Rule B4 of the Trailing Finality ZIP).
         if let Some((dropped_height, dropped_hash)) = db.crosslink_bft_dropped() {
             self.load_dropped_chain(read_state, block_writer);
             stop_bft(
