@@ -48,7 +48,7 @@
       - [Proposal](./analysis/history/2025-12-11-mech-design/proposal.md)
 - [Guides]()
   - [A Visual Tour of Zcash Crosslink](./guides/tour.md)
-  - [A Visual Lexicon of the TFL Book](./guides/tfl-lexicon.md)
+  - [A Visual Lexicon of Crosslink](./guides/crosslink-lexicon.md)
   - [A Visual Guide to Finality and Fork Choice](./guides/finality-and-fork-choice.md)
 - [Engineering]()
   - [Finality in Zebra Crosslink](./FINALITY.md)

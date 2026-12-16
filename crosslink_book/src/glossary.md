@@ -27,6 +27,8 @@ reference implementation uses where it differs; it appears nowhere else in the b
 
 **Bounded Tendermint.** Crosslink's BFT protocol: a variant of Tendermint in which each node's memory stays bounded. Defined in [Bounded Tendermint § Overview](./zips/draft-shieldedlabs-crosslink-bounded-tendermint.md#overview). Code: `tenderlink`, whose bounded engine is named D28.
 
+**Candidate ($\mathsf{candidate}(H)$).** For a proof-of-work block $H$ with a fat pointer, the lower of the snapshot of the TFC it names and the block $\sigma$ below $H$. Defined in [Trailing Finality § Local finality](./zips/draft-shieldedlabs-crosslink-finality.md#local-finality).
+
 **Cold key.** A finalizer's long-lived identity key, under a hash-based signature scheme; it signs key rotations only. Defined in [Trailing Finality § Finalizer keys and signatures](./zips/draft-shieldedlabs-crosslink-finality.md#finalizer-keys-and-signatures).
 
 **Confirmation depth ($\sigma$).** The number of proof-of-work headers a trailing finality certificate carries above its snapshot. Defined in [Trailing Finality § Snapshots and confirmation depth](./zips/draft-shieldedlabs-crosslink-finality.md#snapshots-and-confirmation-depth). Code: `bc_confirmation_depth_sigma`.
@@ -84,6 +86,8 @@ reference implementation uses where it differs; it appears nowhere else in the b
 **Slash window.** The heights from $A - W$ up to but not including $A$, for a slash fork rule with activation height $A$ and $W = 2P - D$; the bonds delegated to a terminated finalizer at the end of a block of it are burned. Defined in [Slash Forks § Burning bonds](./zips/draft-shieldedlabs-crosslink-slash-forks.md#burning-bonds).
 
 **Snapshot.** The proof-of-work block a trailing finality certificate finalizes: the parent of the first header it carries. Defined in [Trailing Finality § Snapshots and confirmation depth](./zips/draft-shieldedlabs-crosslink-finality.md#snapshots-and-confirmation-depth). Code: `snapshot_block_hash`.
+
+**Sticky fork choice.** A node switches to a chain only if it contains the node's local finality and has more work than its best chain. Defined in [Trailing Finality § Best chain](./zips/draft-shieldedlabs-crosslink-finality.md#best-chain).
 
 **Staking action.** The part of a transaction that creates, unbonds, withdraws or retargets a bond, or turns lockbox balance into a bond. Defined in [Staking § Staking actions](./zips/draft-shieldedlabs-crosslink-staking.md#staking-actions). Code: `StakingAction`.
 

@@ -9,33 +9,28 @@
 Every node, and in particular every miner, must choose a best chain given information from both chains.
 
 <details>
-<summary><strong>Rationale</strong>: alternatives on the spectrum, and the <em>TFL Book</em>'s fork-choice discussion</summary>
+<summary><strong>Rationale</strong>: alternatives on the spectrum</summary>
 
-#### Raw work (Crosslink 2's unmodified fork choice)
+#### Raw work
 
-Most work wins. A node can follow a heavier chain that excludes its own finalized block. The finalized point is then left on an abandoned branch.
+Most work wins: the best chain is the highest-work valid chain, and ties go to the greater tip hash. A node can follow a heavier chain that excludes its own finalized block. The finalized point is then left on an abandoned branch. The validity rules constrain each block only relative to the TFC that block cites, and a chain can keep citing an older, still-valid TFC, so raw fork choice does not require the best chain to contain the node's `fin`. Raw fork choice also means the miner uses nothing from the BFT protocol beyond the validity rules when it chooses among valid chains.
 
-Raw Crosslink 2 keeps the underlying rule, a [highest-work valid chain](https://github.com/daira/tfl-book/blob/fe6e1d6f403f62da46c64e8f5a7db3cb188ffae2/src/design/crosslink/construction.md#L245-L260). Its validity rules [constrain each block relative to the TFC that block cites](https://github.com/daira/tfl-book/blob/fe6e1d6f403f62da46c64e8f5a7db3cb188ffae2/src/design/crosslink/construction.md#L686-L693), and a chain can keep citing an older, still-valid TFC, so raw fork choice does not require the best chain to contain the node's `fin`. The Book's honest miner ["must not use information from the BFT protocol"](https://github.com/daira/tfl-book/blob/fe6e1d6f403f62da46c64e8f5a7db3cb188ffae2/src/design/crosslink/construction.md#L705-L716) beyond the consensus rules when choosing among valid chains.
+#### Follow the latest BFT snapshot
 
-#### Follow the latest BFT snapshot (the *TFL Book*'s "Questions" rule)
+The best chain must extend the snapshot of the newest final TFC in view. That point need not be on any chain the node has selected, nor `σ`-confirmed in one. No safety or liveness argument is known for this rule. One reason is that an analysis that treats the BFT protocol as possibly subverted can say nothing useful about `snapshot(B)`: a subverted protocol can name any snapshot, so a node that must follow it hands the BFT protocol control of its chain choice. The rule is also not stated for a design with Linearity, and a discussion of it leans on the bounded-availability machinery that this design omits (section 10).
 
-The best chain must extend the snapshot of the newest final TFC in view. That point need not be on any chain the node has selected, nor `σ`-confirmed in one. The Book's author concludes: ["Probably not. I don't know how to repair the safety and liveness arguments."](https://github.com/daira/tfl-book/blob/fe6e1d6f403f62da46c64e8f5a7db3cb188ffae2/src/design/crosslink/questions.md#L44-L52)
+#### How sticky fork choice relates to following the latest snapshot
 
-That page is partly historical. It [analyses Last Final Snapshot on its own](https://github.com/daira/tfl-book/blob/fe6e1d6f403f62da46c64e8f5a7db3cb188ffae2/src/design/crosslink/questions.md#L7-L9); the potential-changes section says its argument [was made for a protocol without Linearity](https://github.com/daira/tfl-book/blob/fe6e1d6f403f62da46c64e8f5a7db3cb188ffae2/src/design/crosslink/potential-changes.md#L346); and part of the discussion [relies on the Finality Depth rule and Stalled Mode](https://github.com/daira/tfl-book/blob/fe6e1d6f403f62da46c64e8f5a7db3cb188ffae2/src/design/crosslink/questions.md#L38), which this design omits. The Book does not revisit the rule with Linearity in place. The reason it gives is that an analysis treating the BFT protocol as possibly subverted [can say nothing useful about `snapshot(B)`](https://github.com/daira/tfl-book/blob/fe6e1d6f403f62da46c64e8f5a7db3cb188ffae2/src/design/crosslink/questions.md#L48-L50).
+The two rules differ in their floor. The latest-snapshot rule uses `snapshot(B)` for the newest final TFC `B` in view. Sticky fork choice uses `fin`, which advances only to `candidate(best)`, a point on the node's own best chain at or below `prune_σ(best)`.
 
-#### How sticky fork choice relates to the Questions rule
+Under Final Agreement and Linearity, `fin ⪯ snapshot(B)`: `fin` is at or below the snapshot of some final TFC, and the snapshots of final TFCs lie on one chain. Every chain containing `snapshot(B)` then contains `fin`, so sticky fork choice refuses a subset of the chains the latest-snapshot rule refuses. Without Linearity the two floors can conflict, and neither set of refused chains contains the other.
 
-The two rules differ in their floor. The Questions rule uses `snapshot(B)` for the newest final TFC `B` in view. Sticky fork choice uses `fin`, which advances only to `candidate(best)`, a point on the node's own best chain at or below `prune_σ(best)`.
+With Last Final Snapshot as well, every chain that sticky fork choice refuses ends in a block whose last final TFC is strictly older than the one from which `fin` was last advanced. Suppose `fin` was advanced from a chain with last final TFC `F`, so `fin ⪯ snapshot(F)`. A chain `new` with `F ⪯bft LF(new)` has `snapshot(F) ⪯ snapshot(LF(new))` by Linearity, and `snapshot(LF(new)) ⪯ new` by Last Final Snapshot, so `new` contains `fin`. The refused chains are therefore stale-context chains: chains whose blocks keep citing a TFC older than the one `fin` came from, which is how an adversary would try to give a node a chain that excludes its `fin`.
 
-Under Final Agreement and Linearity, `fin ⪯ snapshot(B)`: `fin` is at or below the snapshot of some final TFC, and the snapshots of final TFCs lie on one chain. Every chain containing `snapshot(B)` then contains `fin`, so sticky fork choice refuses a subset of the chains the Questions rule refuses. Without Linearity the two floors can conflict, and neither set of refused chains contains the other.
+Two properties of sticky fork choice set it apart from the alternatives:
 
-With Last Final Snapshot as well, every chain that sticky fork choice refuses ends in a block whose last final TFC is strictly older than the one from which `fin` was last advanced. Suppose `fin` was advanced from a chain with last final TFC `F`, so `fin ⪯ snapshot(F)`. A chain `new` with `F ⪯bft LF(new)` has `snapshot(F) ⪯ snapshot(LF(new))` by Linearity, and `snapshot(LF(new)) ⪯ new` by Last Final Snapshot, so `new` contains `fin`. The refused chains are therefore stale-context chains, as in the adversary strategy the Questions page describes.
-
-Three statements in the Book bear on sticky fork choice:
-
-- Its honest-production instruction excludes using BFT information beyond the consensus rules to choose among valid chains. Sticky fork choice uses `fin`.
-- Its liveness analysis [attributes its tractability to leaving the PoW fork choice unmodified](https://github.com/daira/tfl-book/blob/fe6e1d6f403f62da46c64e8f5a7db3cb188ffae2/src/design/crosslink/security-analysis.md#L15-L23), in contrast with Casper FFG, whose fork choice follows the justified checkpoint. Under sticky fork choice a node never switches to a chain with less work, and an advance of `fin` never causes a switch, because `fin` advances only along the current chain. A node can instead refuse a switch. The Book has no liveness argument for that.
-- Its reason for "Probably not" is that nothing useful can be said about `snapshot(B)` once the BFT protocol may be subverted. Under sticky fork choice a subverted BFT protocol still cannot place `fin` off the node's best chain or above `prune_σ(best)`. It can choose when to finalize: a `σ`-confirmed prefix finalized before a Prefix Consistency failure would displace it is the branch the node keeps. The Book has no safety argument for that either.
+- It leaves proof of work's fork choice almost untouched, which keeps liveness tractable, unlike a rule such as Casper FFG's, whose fork choice follows the justified checkpoint. A node never switches to a chain with less work, and an advance of `fin` never causes a switch, because `fin` advances only along the current chain. A node can instead refuse a switch. The liveness of that refusal is argued only in outline, in the Finality ZIP's [Security argument](../zips/draft-shieldedlabs-crosslink-finality.md#security-argument).
+- A subverted BFT protocol still cannot place `fin` off the node's best chain or above `prune_σ(best)`. It can choose when to finalize: a `σ`-confirmed prefix finalized before a Prefix Consistency failure would displace it is the branch the node keeps.
 
 </details>
 
@@ -161,9 +156,9 @@ The clamp puts `candidate(H)` on `H`'s own chain and no later than `prune_σ(H)`
 
 That matters only when the BFT protocol is subverted. A subverted BFT protocol can decide a TFC whose headers come from any chain with valid proof of work, including one the adversary mined privately, and so can name as its snapshot a block that an honest node has seen only shallowly on a branch about to be abandoned. With the clamp, a node finalizes a block only once its own best chain has buried it `σ` deep, so under proof of work's Prefix Consistency every honest best chain keeps that block, and honest `fin` values stay compatible without any assumption about the BFT protocol. Without it, a subverted BFT protocol alone could give honest nodes conflicting `fin` values.
 
-The Book's [Local fin-depth lemma](https://github.com/daira/tfl-book/blob/fe6e1d6f403f62da46c64e8f5a7db3cb188ffae2/src/design/crosslink/construction.md#L490-L495) states the bound: for a node `i` honest at time `t`, there is a time `r ≤ t` with `fin_i^t ⪯ prune_σ(best_i^r)`. Take `r` as the last time `fin` changed, or genesis if it never has. At `r > 0`, `fin` was set to `candidate(best^r)`, and `candidate(H) ⪯ prune_σ(H)` because an lca is an ancestor of both of its arguments. At genesis both sides are the genesis block. The Book combines the lemma with Prefix Agreement at depth `σ` to argue Assured Finality, which requires honest nodes' `fin` values at arbitrary times to be prefix-compatible, not equal at the same moment.
+The bound it gives is the Local fin-depth property: for a node `i` honest at time `t`, there is a time `r ≤ t` with `fin_i^t ⪯ prune_σ(best_i^r)`. Take `r` as the last time `fin` changed, or genesis if it never has. At `r > 0`, `fin` was set to `candidate(best^r)`, and `candidate(H) ⪯ prune_σ(H)` because an lca is an ancestor of both of its arguments. At genesis both sides are the genesis block. Combined with Prefix Agreement at depth `σ` it gives Assured Finality (section 4), which requires honest nodes' `fin` values at arbitrary times to be prefix-compatible, not equal at the same moment.
 
-The Book says the clamp ["ensures that the candidate is at least σ‑confirmed"](https://github.com/daira/tfl-book/blob/fe6e1d6f403f62da46c64e8f5a7db3cb188ffae2/src/design/crosslink/construction.md#L510-L517), and the same passage ends with a TODO to choose between the clamp and a stronger Last Final Snapshot rule. This design adopts the clamp as written.
+The clamp ensures that the candidate is at least `σ`-confirmed. The alternative is a stronger Last Final Snapshot rule that requires `snapshot(LF(H)) ⪯ prune_σ(H)` of every block; in practice the candidate rarely differs from `snapshot(LF(H))`. This design takes the clamp, which leaves the validity rule untouched.
 
 </details>
 
@@ -192,7 +187,7 @@ These follow from the definitions of `candidate` and `fin` and the switch condit
 
 - `fin ⪯ best` holds on the node at all times. A `fin` left behind on a branch the best chain no longer contains, as under raw fork choice, does not arise.
 - The conflicting-candidate case of the update never occurs: `candidate(best)` and `fin` both lie on the best chain, so they are comparable, and the hazard record is never written. Its observable counterpart is a refused switch: a chain in view with more work than `current` that excludes `fin`.
-- The rule selects a different chain from raw work-based fork choice only when a chain with more work than `current` excludes `fin`. By the Local fin-depth lemma, `fin` was in `prune_σ` of this node's best chain at some earlier time, so the raw choice would displace a prefix that was `σ`-confirmed in the node's own earlier best chain. Where no such chain is in view, the two rules select the same chain.
+- The rule selects a different chain from raw work-based fork choice only when a chain with more work than `current` excludes `fin`. By the Local fin-depth property, `fin` was in `prune_σ` of this node's best chain at some earlier time, so the raw choice would displace a prefix that was `σ`-confirmed in the node's own earlier best chain. Where no such chain is in view, the two rules select the same chain.
 - `candidate(H) ⪯ snapshot(LF(H))` and `candidate(H) ⪯ prune_σ(H)` for every `H`, because an lca is an ancestor of both of its arguments; with Last Final Snapshot both lie on `H`, so `candidate(H)` is the lower of the two. The BFT protocol can therefore move `fin` only to blocks the node had already selected by work and `σ`-confirmed; it cannot move the node onto a chain it did not select. While the BFT protocol is stalled or withholding, `fin` is frozen and selection above it is the raw work rule.
 - The node never switches to a chain with less work than `current`, and an advance of `fin` never causes a switch.
 
@@ -212,7 +207,7 @@ Restricting the best chain to chains that contain `fin` preserves the finalized 
 
 - No bound on the gap between `fin` and the tip, and no protection against a dominant miner withholding finality progress (section 10).
 - A partition in which only one side can finalize past the fork leaves that side permanently unwilling to switch to the other.
-- The *TFL Book* has no safety or liveness proof for this rule. Its liveness argument relies on unmodified fork choice.
+- Its safety follows from the Local fin-depth property; its liveness is argued only in outline. Both are in the Finality ZIP's [Security argument](../zips/draft-shieldedlabs-crosslink-finality.md#security-argument).
 
 </details>
 

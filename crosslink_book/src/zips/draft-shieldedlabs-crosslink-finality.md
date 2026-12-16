@@ -88,6 +88,17 @@ BFT-final snapshot
 Activation stages $h_0 ⦂ \mathbb{N}$, $h_1 ⦂ \mathbb{N}$, $h_2 ⦂ \mathbb{N}$
 : Three heights that bring the BFT chain into being. See [Activation stages](#activation-stages).
 
+Honest at time $t$
+: A node is honest at time $t$ in an execution if it has followed the protocol up to and including
+  $t$. A node that an adversary cuts off from the network is not honest.
+
+Prefix Consistency, Prefix Agreement, Final Agreement, one-third bound
+: Assumptions about the two subprotocols. See [Model and assumptions](#model-and-assumptions).
+
+Assured Finality, local finalization linearity, finalization safety hazard
+: The safety goals of this ZIP and the record of their failure. See [Security
+  properties](#security-properties).
+
 The following notation is used. $A \preceq B$ means that block $A$ is an ancestor of block $B$ or
 equal to it, and $A \prec B$ that it is a strict ancestor. $A \parallel B$ means $A \preceq B$ or
 $B \preceq A$. $\mathrm{lca}(A, B)$ is the newest block that is an ancestor-or-equal of both.
@@ -227,6 +238,111 @@ The sections below give, in order: the TFC and its validity; the keys finalizers
 voting; the fat pointer and the changes to the block header; the validity of proof-of-work blocks;
 fork choice and local finality; what the ledger reads from finality; what wallets are told; and how
 the BFT chain begins.
+
+## Model and assumptions
+
+The rules below, and the safety goals under [Security properties](#security-properties), refer to
+executions. An execution is the complete set of events, the messages sent and received and the
+decisions taken by nodes, of one run from its initiation up to a given time. Times are totally
+ordered and start at 0. $\mathit{best}_i^t$ and $\mathsf{fin}_i^t$ are the best chain and the local
+finality of node $i$ at time $t$, and $\mathit{best}_i^0 = \mathsf{fin}_i^0$ is the genesis block.
+Where a rule has no need of a node or a time, they are left out.
+
+Messages can be delayed or dropped without bound; each is received at most once; and a message is
+authenticated as coming from its sender wherever a protocol needs that. Neither synchrony nor
+partial synchrony is assumed. A property below is claimed for every execution that satisfies its
+assumptions. It is not a probability: whatever probability the assumptions fail with passes to the
+conclusion unchanged.
+
+### The proof-of-work subprotocol
+
+- Whether a proof-of-work block is valid depends only on the block and its ancestors, and a block is
+  valid only if its parent is. Every consensus rule of Zcash on transactions and on block height is
+  as Zcash defines it. A chain a node holds keeps its whole ancestry, so this ZIP never reorders,
+  removes or rewrites a transaction.
+- A proof-of-work header can be checked for valid proof of work and for the difficulty and time that
+  its position requires, from headers alone.
+- The score of a chain is its total work, and it rises with every block. A node chooses its best
+  chain by [Fork choice](#fork-choice).
+- A producer can extend a valid chain only if it wins a random draw, in proportion to its hash rate.
+- Unless an adversary censors what a node learns, it is hard to make the node switch to a chain
+  whose last common ancestor with its previous best chain is more than $\sigma$ blocks below the tip
+  of that best chain.
+
+Crosslink assumes of the proof-of-work subprotocol one of two properties, according to the goal
+(see [Security properties](#security-properties)). Neither is assumed of the BFT subprotocol.
+
+- **Prefix Consistency** at depth $\sigma$. For all times $t \le u$ and all nodes $i$ and $j$,
+  possibly the same, such that $i$ is honest at $t$ and $j$ is honest at $u$:
+  $\mathit{best}_i^t\lceil^{\sigma} \preceq \mathit{best}_j^u$.
+- **Prefix Agreement** at depth $\sigma$. For all times $t$ and $u$ and all nodes $i$ and $j$ such
+  that $i$ is honest at $t$ and $j$ is honest at $u$:
+  $\mathit{best}_i^t\lceil^{\sigma} \parallel \mathit{best}_j^u\lceil^{\sigma}$. That is, honest
+  nodes agree on their confirmed prefixes, whenever they look, with only the caveat that one may
+  have seen more of the chain than the other.
+
+Prefix Consistency compares the $\sigma$-pruned chain of one node with the unpruned chain of the
+other, and holds of a protocol in which a block $\sigma$ deep stays in every honest node's chain
+from then on. Prefix Agreement is its consequence for two nodes that each look at their own pruned
+chain.
+
+### The BFT subprotocol
+
+- The TFCs a node holds form a tree rooted at the genesis TFC. Whether a TFC is valid depends only
+  on the TFC and its ancestors, and a TFC is valid only if its parent is (see [Validity of trailing
+  finality certificates](#validity-of-trailing-finality-certificates)).
+- At each BFT height the finalizers on the voting roster hold voting units, one for each unit of
+  stake at that height. A voting unit is cast for a TFC when the TFC is valid and a precommit for it,
+  signed by the unit's holder, exists. A TFC is decided when more than two thirds of the units have
+  been cast for it, and its fat pointer is the proof.
+- A voting unit is cast non-honestly for a height if it is cast by someone other than its holder
+  (key compromise, or a flaw in the voting protocol); or it is cast for two different TFCs at that
+  height; or its holder, following the honest voting rules and the view it had, should not have cast
+  it.
+- A TFC is final in its own context: a decided TFC and its ancestors are final, and nothing
+  later is needed to make them so. Finality of a TFC does not depend on the TFC that follows it.
+
+Crosslink assumes of the BFT subprotocol one of two properties, again according to the goal.
+
+- **One-third bound on non-honest voting.** For every BFT height, strictly fewer than one third of
+  its voting units are ever cast non-honestly. It counts every ballot of the whole execution,
+  including a ballot signed long afterwards with a key that was compromised later, for a height
+  long finished. A finalizer's hot keys therefore have to stay secret for good, and a retired hot
+  key has to be securely deleted.
+- **Final Agreement.** For all decided TFCs $C$ and $C'$ that nodes have held at times when they were
+  honest, $C \parallel C'$. The decided TFCs of an execution lie on one chain.
+
+Bounded Tendermint gives Final Agreement under the one-third bound, and Final Agreement can fail
+from the moment the bound is broken, at any time of the execution. Bounded Tendermint is safe with
+no assumption about message delivery, which is why the model assumes none.
+
+## Security properties
+
+The goals of this ZIP are properties of $\mathsf{fin}$. A node reports a block as final exactly when
+it is an ancestor of $\mathsf{fin}$ or equal to it (Rule S1).
+
+- **Local finalization linearity.** A node $i$ has it up to time $t$ if $\mathsf{fin}_i^r \preceq
+  \mathsf{fin}_i^s$ for all times $r \le s \le t$: its local finality never rolls back. Rule L1
+  gives it by construction.
+- **Assured Finality.** For all times $t$ and $u$ and all nodes $i$ and $j$, possibly the same,
+  such that $i$ is honest at $t$ and $j$ is honest at $u$: $\mathsf{fin}_i^t \parallel
+  \mathsf{fin}_j^u$. With $i = j$ it is local finalization linearity, so Assured Finality implies
+  it. The converse fails: linearity on each node does not give agreement between nodes.
+- **Finalization safety hazard.** When a node updates $\mathsf{fin}$ (Rule L1) and the new candidate
+  conflicts with $\mathsf{fin}$, neither being an ancestor of the other, the two are on different
+  forks. That can happen only if the assumptions that Assured Finality needs have failed, and the
+  node records it under Rule L1. The record holds $\mathit{best}$ and the history of updates of
+  $\mathsf{fin}$ from the last one that was an ancestor of the candidate.
+
+Crosslink aims for Assured Finality under either of two sets of assumptions, each sufficient alone.
+
+1. Prefix Agreement of the proof-of-work subprotocol at depth $\sigma$, with nothing assumed of the
+   BFT subprotocol.
+2. Final Agreement of the BFT subprotocol, with nothing assumed of the proof-of-work subprotocol.
+
+The rules that carry these goals are Tail Confirmation, Linearity, Valid Context, Extension, Last
+Final Snapshot, the candidate with its clamp, and the voting rules. The [Security
+argument](#security-argument) says what is shown from them and what is not yet written.
 
 ## Trailing finality certificates
 
@@ -471,6 +587,17 @@ parent's snapshot, the validator does not hold is not yet determinable: the vali
 position until the block arrives. A TFC that fails a rule on its own bytes is invalid without
 waiting.
 
+A validator SHOULD order its checks so that the work an adversary can cause is bounded by the proof
+of work the adversary has done. It first runs every rule that reads only the bytes of $B$, including
+the proof of work of each carried header, which costs one hash and one Equihash verification and
+needs no block. It then checks that the headers link to a snapshot on a chain it holds, with the
+difficulty and time that chain requires. Only then does it fetch or validate any block it does not
+hold, and the headers it fetches for are by then known to carry valid work. A proposal whose headers
+link to no chain the validator holds may be dropped or given low priority; if the proposer was
+honest, other validators that are synchronized will vote for it. By Linearity, a validator has to
+follow one proof-of-work chain for a given chain of TFCs, which with agreement of the BFT chain and
+an adversary with a minority of hash rate is one chain with short side branches.
+
 Linearity puts the snapshots of decided TFCs on one chain:
 $\mathsf{snapshot}(B_1) \prec \mathsf{snapshot}(B_2) \prec \dots$ for decided TFCs of increasing
 height.
@@ -511,7 +638,7 @@ chain, $T\lceil^{\sigma}$ being the snapshot, and SHOULD make no proposal while 
 Linearity, until its best chain changes. It MAY propose a window of $\mathit{best}$ that ends below
 its tip. Validators do not check any of this.
 
-TODO: Liveness with strict Linearity. Crosslink 2's liveness argument lets a proposer repeat its parent's headers when no fresh headers extend the previous snapshot. Here a proposer waits for the next proof-of-work block, and bounded Tendermint's timeouts carry the wait.
+TODO: A liveness argument for strict Linearity. A proposer whose best chain offers no fresh headers beyond the previous snapshot waits for the next proof-of-work block, and bounded Tendermint's timeouts carry the wait.
 
 ## Block format
 
@@ -738,7 +865,11 @@ A block whose fat pointer is null has no candidate.
 
 Rule L1. Whenever its best chain changes, whether by one block or by a reorganization, a node
 computes $N = \mathsf{candidate}(H)$ for the tip $H$ of the new best chain, if $H$ has one. If
-$\mathsf{fin} \preceq N$, the node sets $\mathsf{fin} := N$. Otherwise $\mathsf{fin}$ is unchanged.
+$\mathsf{fin} \preceq N$, the node sets $\mathsf{fin} := N$. Otherwise $\mathsf{fin}$ is unchanged,
+and if $N$ and $\mathsf{fin}$ conflict the node SHOULD record a finalization safety hazard (see
+[Security properties](#security-properties)). A candidate that is a strict ancestor of
+$\mathsf{fin}$ is no hazard: the candidate of a chain can lie below $\mathsf{fin}$ after a
+reorganization.
 
 Rule L2. A node MUST store $\mathsf{fin}$ durably before it reports a change of $\mathsf{fin}$, and
 MUST keep it across restarts.
@@ -1074,65 +1205,125 @@ differ between them are given under [Parameters](#parameters).
 
 # Rationale
 
-## Relation to Crosslink 2
+## Rationale for the model and assumptions
 
-Crosslink 2 [^tfl-book] has the same construction: two chains that refer to each other, a
-bounded-confirmation snapshot, and a node-local finality derived from the pair. The notation of this
-ZIP ($\preceq$, $\mathsf{LF}$, $\mathsf{snapshot}$, $\mathsf{prune}_\sigma$, $\mathsf{candidate}$)
-follows it. This design departs from it in three places on purpose, each described below: strict
-Linearity, sticky fork choice, and no limit on the distance between the best tip and local finality.
+The assumptions are stated of executions and not as probabilities. An argument of the form "in an
+execution where these properties are not violated, this cannot happen" needs no probability, and
+whatever probability the premises fail with passes to the conclusion. Any probabilistic reasoning is
+done separately, and the property that failed in a given execution is the one the argument needs,
+whatever the odds of its failing. The form also avoids the model of partial synchrony with a global
+stabilization time, which was devised for a consensus problem that is decided once and that
+guarantees nothing about liveness of a protocol that never ends. It does not require the
+proof-of-work subprotocol to be a Nakamoto-style protocol, and it does not depend on how large
+$\sigma$ must be for a given failure probability, which is a question about a chosen $\sigma$.
+
+Prefix Consistency and Prefix Agreement hold at a large enough $\sigma$ for a proof-of-work protocol
+because honest nodes collectively find blocks faster than an adversary, and communicate well enough
+to act as one network racing it. A private mining attack that tries a rollback of $\sigma$ blocks
+then fails with high probability, and private mining is the best attack. Prefix Agreement quantifies
+over two different times so that honest nodes cannot agree on one chain in some periods and on a
+different chain in others. Read over the whole tree of chains that honest nodes ever held as their
+best, it says that when every branch of up to $\sigma$ blocks is stripped off, what is left is one
+chain.
+
+Prefix Consistency rules out a network partition that lasts more than a short time next to
+$\sigma$ block intervals: with nodes $i$ and $j$ on two sides of a full partition, the best chain of $i$ pruned by
+$\sigma$ would hold blocks that $j$ cannot learn. Bounded Tendermint is safe through a partition,
+and the model assumes neither synchrony nor reliable delivery so that the construction is no weaker
+for safety than bounded Tendermint alone. The assumption is not too strong for that, because a node
+that is badly connected is not honest: an adversary can censor an arbitrary part of what it sends and
+receives, so it is treated as under the adversary's control, which costs the other nodes nothing.
+
+The one-third bound counts the ballots of a whole execution because a key that is compromised later
+can sign a ballot for a height that ended long before.
 
 ## Rationale for the chain rules
 
-Crosslink 2 allows a TFC to repeat its parent's snapshot, so that a proposer can keep up a minimum
-rate of proposals. Bounded Tendermint can wait with no proposal, and proof of work does not stop, so
-the wait ends with the next block. A repeated snapshot would finalize nothing. Strict Linearity also
-limits the BFT chain to one TFC per snapshot, and makes the snapshots of decided TFCs a strictly
-increasing sequence on one chain, which the safety argument below uses.
+A TFC that repeated its parent's snapshot would finalize nothing, so the next snapshot is strictly
+beyond the previous. Bounded Tendermint can wait with no proposal, and proof of work does not stop,
+so the wait ends with the next block. Strict Linearity also limits the BFT chain to one TFC per
+snapshot, and makes the snapshots of decided TFCs a strictly increasing sequence on one chain.
+
+Linearity carries the safety of finality, and with it the design's simplicity:
+
+- Along one chain of TFCs the snapshots cannot roll back. If the decided TFCs lie on one chain, the
+  snapshots they name lie on one chain, so the finalized chain is one proof-of-work chain, and
+  Assured Finality follows with nothing assumed of proof of work.
+- Because it is one proof-of-work chain, no transaction is reordered or dropped to make finalized
+  chains fit together: the ledger a node finalizes is a prefix of a chain that proof of work chose,
+  with its heights and its transactions as mined.
+- A proposal cannot be built on a proof-of-work chain that forks from a much earlier block, where the
+  difficulty could have been much lower, and a subverted BFT chain can disrupt the proof-of-work
+  chain no more than proof of work alone allows, for a rollback of any depth.
+- Either a TFC makes progress, because its snapshot is beyond its parent's, or it carries nothing new
+  that a validator needs to check.
+
+An adversary can start a private attack from the base of an accidental fork, so that the work behind
+it is not all its own. Accidental forks are short, and $\sigma$ is chosen with them in mind.
+
+The linearity rule compares with the snapshot of the parent TFC, whether or not that TFC is final in
+the context of the child, because the rule has to hold once it is, whichever descendant makes it so.
 
 A TFC carries proof-of-work headers, so embedding the TFC in a block would be recursive, and the
 signatures that decided a TFC cannot be part of it. A fat pointer names the TFC by hash and carries
-the signatures beside it. The price is that a block may name a TFC that the node has not yet
-received, which the node then holds without judging.
+the signatures beside it. A block names one TFC and the TFC determines its own finality, so the
+block needs no further field to say which TFC is final in its context. The price is that a block may
+name a TFC that the node has not yet received, which the node then holds without judging.
 
 The headers a TFC carries are the proposer's best chain at proposal time, and proof of work may
-orphan them afterwards. They are written without their fat pointers so a TFC does not grow with the
-signatures of older TFCs, which would put a certificate inside each of its successors.
+orphan them afterwards. They show every validator that the snapshot had $\sigma$ confirmations when
+the proposal was made, and tell the validator which blocks to fetch. A proposer that carried hashes
+alone would have to guess which blocks the validators have seen, and would propose only blocks that
+it expects most of them to hold already, and a validator could not check the work and the difficulty
+of the tail before it fetched anything. Showing the headers lets a proposer propose its own best
+chain at once, which improves the trade between finalization latency and security. They are written
+without their fat pointers so a TFC does not grow with the signatures of older TFCs, which would
+put a certificate inside each of its successors.
+
+The order of validation matters because a validator that fetched and validated blocks before it
+checked the work behind them could be made to spend unbounded effort. A TFC's rules that read only
+its own bytes are checked first, then the proof of work of its headers, then their link to a chain the
+validator holds, and only then the blocks. It is the same discipline that Bitcoin and Zcash nodes
+follow for headers, and it bounds the effort by the speed with which the network finds work.
 
 Taking the lowest common ancestor with $\mathsf{prune}_\sigma$ in $\mathsf{candidate}$ stops a TFC
 whose headers lie on a chain the node saw only shallowly from finalizing a block the node's own
-chain has buried less than $\sigma$ deep. When the $\sigma$ headers of $\mathsf{LF}(H)$ are all
-ancestors of $H$, the clamp does not bind. It binds when they lie on another chain that extends past
-$H$'s own, for example a short side chain whose blocks sit just above a snapshot and cite a TFC
-whose headers continue on a different, longer chain. Last Final Snapshot admits such a block. A
-subverted BFT protocol can decide a TFC whose headers come from any chain with valid proof of work,
-including one an adversary mined privately. With the clamp, a node's $\mathsf{fin}$ lies in
-$\mathsf{prune}_\sigma$ of its own earlier best chain, and with proof of work's agreement at depth
-$\sigma$, honest nodes' local finalities stay prefix-compatible without any assumption about the BFT
-protocol. Without it a subverted BFT protocol alone could give honest nodes conflicting local
-finalities.
+chain has buried less than $\sigma$ deep. Last Final Snapshot makes the snapshot an ancestor of the
+block, but does not give it depth $\sigma$ on the block's chain. When the $\sigma$ headers of
+$\mathsf{LF}(H)$ are all ancestors of $H$, the clamp does not bind, and it rarely binds in practice.
+It binds when they lie on another chain that extends past $H$'s own, for example a short side chain
+whose blocks sit just above a snapshot and cite a TFC whose headers continue on a different, longer
+chain. Last Final Snapshot admits such a block. A subverted BFT protocol can decide a TFC whose
+headers come from any chain with valid proof of work, including one an adversary mined privately.
+With the clamp, a node's $\mathsf{fin}$ lies in $\mathsf{prune}_\sigma$ of its own earlier best
+chain, and with proof of work's agreement at depth $\sigma$, honest nodes' local finalities stay
+prefix-compatible without any assumption about the BFT protocol. Without it a subverted BFT protocol
+alone could give honest nodes conflicting local finalities.
 
 ## Rationale for fork choice and local finality
 
 The BFT chain only raises a floor, and only to blocks the node's own work-selected chain has
 $\sigma$ deep, so a BFT decision never causes a switch, and proof of work keeps choosing the chain
-above the floor. Crosslink 2 follows the chain that most extends the newest final snapshot, and its
-author concludes that nothing useful can be said about a snapshot once the BFT protocol may be
-subverted. Its liveness analysis rests on leaving the proof-of-work fork choice unmodified. The
-floor here is the node's own, so a subverted BFT protocol can choose when to finalize a block that
-the node's chain has buried $\sigma$ deep, and nothing else. The price is that a node whose finality
-excludes a heavier chain does not follow it, and gives up its own liveness for as long as that chain
-dominates.
+above the floor. A node whose finality excludes a heavier chain does not follow it, and gives up its
+own liveness for as long as that chain dominates; in exchange a subverted BFT protocol can choose
+when to finalize a block that the node's chain has buried $\sigma$ deep, and nothing else. A block
+producer therefore uses nothing from the BFT chain beyond the rules of this ZIP to decide which
+proof-of-work chain to extend. Any further constraint would let an adversary that has subverted the
+BFT protocol influence the best chain in a way the safety argument does not consider.
 
-Crosslink 2 can bound how far the best chain runs ahead of finality, by admitting blocks beyond a
-set distance only in a restricted form. This design does not restrict blocks by their distance from
-$\mathsf{fin}$: block production, rewards and transactions continue in a stall of the BFT chain. A
-rule that stopped or restricted the chain at a distance from finality would let an attacker who can
-stall the BFT chain stop the coin, which is a bigger harm than the lag it prevents. Two costs
-follow. A miner with enough hash rate to dominate the best chain can withhold the progress of
-finality at no cost in validity, because naming the parent's TFC is always valid. And an application
-that wants more than confirmation depth and less than a stop has no view that is both available and
-guaranteed to contain $\mathsf{fin}$ except the best chain itself.
+$\mathsf{fin}$ is kept as local state because the candidate of the best chain can roll back when the
+best chain reorganizes, even by fewer than $\sigma$ blocks. If the decided TFCs lie on one chain the
+new snapshot is then an ancestor of the old one, and the candidate rolls forward again along the same
+path. An application of the node must not see the temporary rollback.
+
+The best chain is not restricted by its distance from $\mathsf{fin}$: block production, rewards and
+transactions continue in a stall of the BFT chain. A rule that stopped or restricted the chain at a
+distance from finality would let an attacker who can stall the BFT chain stop the coin, which is a
+bigger harm than the lag it prevents. Two costs follow. A miner with enough hash rate to dominate
+the best chain can withhold the progress of finality at no cost in validity, because naming the
+parent's TFC is always valid. And an application that wants more than confirmation depth and less
+than a stop has no view that is both available and guaranteed to contain $\mathsf{fin}$ except the
+best chain itself.
 
 Honest nodes reach one chain through different histories, so their local finalities are
 prefix-compatible and not equal. A roster, a voting power or a slash fork membership read from it
@@ -1150,17 +1341,34 @@ the voting rule into validity would make a proposal valid for one node and inval
 forever, because best chains differ and move; and a decision that a quorum made would be invalid for
 nodes that have not seen the snapshot yet.
 
-Crosslink 2's safety theorems [^tfl-book] are that Prefix Agreement of the proof-of-work protocol at
-depth $\sigma$ implies Assured Finality, and that Final Agreement of the BFT protocol implies it.
-Both rest on rules this ZIP keeps: Tail Confirmation, Linearity (here strict, which implies
-Crosslink 2's), Valid Context, Extension, Last Final Snapshot, and $\mathsf{candidate}$ with its
-prune clamp. A decided TFC is final in its own context, so the BFT protocol's finality function is
-the identity on valid TFCs.
+Keeping the two apart also makes finality safe against a flaw in the BFT protocol or in its
+assumptions, even a complete break of the signature scheme, for as long as proof of work is safe. A
+TFC that all of the stake signed is still not valid, and no honest node accepts it, unless it
+satisfies the rules of validity. If more than two thirds of the units are cast for an invalid TFC,
+something is seriously and visibly wrong, and no node follows it. The confirmed best-chain
+criterion holds of the snapshot and not of the carried headers: the finalizer's best chain may fork
+after the snapshot, and the headers are the proposer's view, so a finalizer does not require them to
+be on its own chain.
+
+There are two independent arguments for safety. Under Prefix Agreement of the proof-of-work chain
+at depth $\sigma$, each local finality lies on the $\sigma$-confirmed prefix of a node's own best
+chain, and honest nodes agree on that prefix. Under Final Agreement of the BFT chain, Linearity puts
+the snapshots of decided TFCs on one chain, and every local finality is at or below one of them. The
+rules both depend on are Tail Confirmation, Linearity, Valid Context, Extension, Last Final Snapshot
+and the candidate with its prune clamp.
 
 More than two thirds of the roster's stake is the smallest threshold for which any two quorums share
 stake that is not faulty, whatever the total. The usual threshold of $2f + 1$, with $f$ the largest
 integer below a third of the total, is the same only when the total is a multiple of three plus one;
 otherwise two such quorums can share only faulty stake.
+
+## Rationale for syncing
+
+A node's $\mathsf{fin}$ begins at activation and moves only forward, so a node that has just started
+or has been offline holds an old one. Every block at or below it is still final, so what it reports
+is true, but a client that takes a node's word for the present state is told nothing recent. A node
+therefore reports finality only once its best chain holds a checkpoint block that its release names,
+its $\mathsf{fin}$ is at or above that block, and the time of $\mathsf{fin}$ is recent.
 
 ## Rationale for finalizer keys and rotation
 
@@ -1168,7 +1376,9 @@ A hash-based cold key survives a break of the hot schemes and can sign a finaliz
 replacement scheme. A hot key is a hybrid so that a break of one scheme alone does not forge a vote.
 The cold signature covers every field of a rotation, since signing only the new hot key would let an
 old signed key be attached to a new key number and put a stolen key back in force; the network is
-signed so a rotation on a test network does not replay on another.
+signed so a rotation on a test network does not replay on another. A retired hot key keeps its force
+for evidence of equivocation, and the one-third bound counts every ballot of the whole execution, so
+an honest finalizer securely deletes a key when it retires it.
 
 A rotation in a transaction would take effect only from finalized state, and finality can lag far
 behind. A rotation in a TFC is in force from the next BFT height. It is not in force at the height
@@ -1197,51 +1407,63 @@ follow.
 
 ## Security argument
 
-The security analysis of Crosslink 2 [^tfl-book] proves its results from a few definitions: Prefix
-Agreement of the proof-of-work protocol at depth $\sigma$ (Prefix Consistency, in this ZIP's terms),
-Final Agreement of the BFT protocol, and the bound that fewer than one third of the voting units are
-ever cast non-honestly. The results carry over to this design as follows.
+Crosslink has these security goals.
 
-- **Local fin-depth lemma.** For a node $i$ honest at time $t$ there is a time $r \le t$ with
-  $\mathsf{fin}_i^t \preceq \mathsf{prune}_\sigma(\mathit{best}_i^r)$. It holds here by the same
-  argument: $\mathsf{fin}$ is set only to a candidate, and
-  $\mathsf{candidate}(H) \preceq \mathsf{prune}_\sigma(H)$ because a lowest common ancestor is an
-  ancestor of both arguments.
-- **Prefix Lemma.** If $H_1 \preceq H_2$ are valid, then
-  $\mathsf{LF}(H_1) \preceq_{\mathrm{bft}} \mathsf{LF}(H_2)$. It follows from Extension, which this
-  design keeps.
-- **Safety Theorem, Prefix Agreement implies Assured Finality.** Under Prefix Consistency at depth
-  $\sigma$, the local finalities of honest nodes at any two times are prefix-compatible. It follows
-  from the Local fin-depth lemma and needs no assumption about the BFT protocol. It carries over
-  unchanged: Linearity is stricter than Crosslink 2's, and sticky fork choice changes only which
-  chain a node follows, and the lemma reads only the node's own best chains.
-- **Safety Theorem, Final Agreement implies Assured Finality.** Under Final Agreement the snapshots
-  of decided TFCs lie on one chain, by Linearity, and every $\mathsf{fin}$ is at or below one of
-  them. It carries over.
-- **Theorem on snapshots in the finalized view.** Under the one-third bound and Prefix Consistency
-  at depth $\sigma$, every snapshot in a node's finalized view is on the best chain of every honest
-  node after the epoch's first honest vote. It carries over; the honest-voting rule is what makes
-  the signers' own chains contain the snapshot.
-- **Theorem on bft-valid blocks of one epoch.** Under the one-third bound, all valid blocks of one
-  BFT height commit to the same proposal. This is bounded Tendermint's agreement and carries over.
-- **Conflicting local finalities** require a failure of Prefix Consistency at depth $\sigma$, and,
-  under Linearity, also a failure of Final Agreement, because each $\mathsf{fin}$ is at or below the
-  snapshot of a decided TFC.
-- **Rosters.** The roster of height $H$ depends only on the snapshot of the TFC at $H - 1$, which
-  agreement fixes, so honest validators derive the same roster whatever their local finalities.
+- **Safety.** Assured Finality (see [Security properties](#security-properties)), under either of
+  two assumptions that are each sufficient alone: Prefix Agreement of the proof-of-work subprotocol
+  at depth $\sigma$, or Final Agreement of the BFT subprotocol. A subverted BFT subprotocol, with
+  more than one third of the stake faulty, may fork the BFT chain, but does not give two honest nodes
+  conflicting local finalities while Prefix Agreement holds.
+- **Agreement on rosters.** Honest validators derive the same roster for a BFT height whatever their
+  local finalities.
+- **Liveness.** Proof-of-work blocks, rewards and transactions continue whatever the state of the BFT
+  chain. The BFT chain decides a new TFC at a height when more than two thirds of the stake is honest
+  and the timing assumptions of bounded Tendermint hold. $\mathsf{fin}$ advances when a block of the
+  best chain cites a decided TFC.
 
-A subverted BFT protocol, with more than one third of the stake faulty, can fork the BFT chain and
-name any snapshot. Honest local finalities stay prefix-compatible, because $\mathsf{fin}$ moves only
-along a node's own best chain and only to blocks it has buried $\sigma$ deep. What subversion costs
-is the liveness of finality and the integrity of rosters, not the safety of $\mathsf{fin}$.
+The assumptions are these. The proof-of-work subprotocol has Prefix Consistency and Prefix
+Agreement at depth $\sigma$, which holds while the honest hash rate outpaces the adversary's and
+honest nodes' messages reach each other soon enough. The BFT subprotocol has the one-third bound on
+non-honest voting, and so Final Agreement.
+
+Four facts follow from the rules directly.
+
+- **Local fin-depth.** For a node $i$ honest at $t$ there is a time $r \le t$ with
+  $\mathsf{fin}_i^t \preceq \mathsf{prune}_\sigma(\mathit{best}_i^r)$. Let $r$ be the last time at
+  which $\mathsf{fin}_i$ changed. Then $\mathsf{fin}_i^t = \mathsf{candidate}(H)$ for the tip $H$ of
+  $\mathit{best}_i^r$, which is an ancestor of $\mathsf{prune}_\sigma(H)$ because a lowest common
+  ancestor is an ancestor of both its arguments. If it has never changed, $\mathsf{fin}_i^t$ is the
+  block set at activation, or the genesis block before it, and that is an ancestor of every
+  $\mathsf{prune}_\sigma$.
+- **Prefix of TFCs.** If $H_1 \preceq H_2$ are valid blocks with non-null fat pointers, then
+  $\mathsf{LF}(H_1) \preceq \mathsf{LF}(H_2)$: by Extension along the blocks between them, no block
+  names an earlier TFC than its parent does.
+- **Assured Finality under Prefix Agreement.** Let $i$ be honest at $t$ and $j$ at $u$. By Local
+  fin-depth there are $r$ and $s$ with $\mathsf{fin}_i^t \preceq
+  \mathsf{prune}_\sigma(\mathit{best}_i^r)$ and $\mathsf{fin}_j^u \preceq
+  \mathsf{prune}_\sigma(\mathit{best}_j^s)$. By Prefix Agreement the two pruned chains are
+  prefix-compatible, and two ancestors of two prefix-compatible blocks are prefix-compatible,
+  because both lie on the longer of the two chains. So $\mathsf{fin}_i^t \parallel
+  \mathsf{fin}_j^u$. Nothing was assumed of the BFT subprotocol.
+- **Assured Finality under Final Agreement.** Every value of $\mathsf{fin}$ is the snapshot of the
+  genesis TFC, or $\mathsf{candidate}(H)$ for a block $H$, which is at or below
+  $\mathsf{snapshot}(\mathsf{LF}(H))$, and by Valid Context $\mathsf{LF}(H)$ is decided. Under Final
+  Agreement the decided TFCs lie on one chain, and by Linearity their snapshots lie on one chain, so
+  any two values of $\mathsf{fin}$ are ancestors of two prefix-compatible blocks, and are
+  prefix-compatible themselves. Nothing was assumed of proof of work.
+
+Conflicting local finalities therefore need a failure of Prefix Agreement at depth $\sigma$ and also
+a failure of Final Agreement. Rosters follow from the same agreement: the roster of height $H$ is
+read from the snapshot of the TFC at $H - 1$ only, so honest validators that hold the same TFC at
+that height derive the same roster.
 
 Liveness, in outline. The outline is not a proof.
 
-- **Proof of work.** Sticky fork choice refuses only chains that exclude $\mathsf{fin}$. By (1) and
-  Prefix Consistency, every chain that the honest hash rate extends contains every honest node's
-  $\mathsf{fin}$. A node therefore refuses the honest chain only after a failure of Prefix
-  Consistency, and while it holds, honest nodes follow the chain with the most honest work. A stall
-  of the BFT chain freezes $\mathsf{fin}$ and leaves selection above it as plain most-work.
+- **Proof of work.** Sticky fork choice refuses only chains that exclude $\mathsf{fin}$. By Local
+  fin-depth and Prefix Consistency, every chain that the honest hash rate extends contains every
+  honest node's $\mathsf{fin}$. A node therefore refuses the honest chain only after a failure of
+  Prefix Consistency, and while it holds, honest nodes follow the chain with the most honest work. A
+  stall of the BFT chain freezes $\mathsf{fin}$ and leaves selection above it as plain most-work.
 - **BFT chain.** A height decides when more than two thirds of the stake is honest, messages arrive
   within bounded Tendermint's timeouts, and a proposal exists that honest finalizers will vote for:
   one whose snapshot is $\sigma$ deep on their own best chains and strictly extends the previous
@@ -1252,10 +1474,12 @@ Liveness, in outline. The outline is not a proof.
   chain cites it. A miner that names an older TFC in every block, or builds from an old template,
   delays finality without invalidating its blocks. With a majority of hash rate behind such miners,
   $\mathsf{fin}$ stalls though the BFT chain does not. Finality then trails the best tip by an
-  unbounded number of blocks, which Rationale accepts above.
+  unbounded number of blocks, which Rationale for fork choice and local finality accepts.
 - **Partitions.** A partition in which one side finalizes past the fork point leaves the other side
   able to switch to it and the first side's nodes never switching to the other, whatever its work.
   Which nodes land on which side depends on how stake and hash rate are distributed.
+
+TODO: A security argument for Crosslink, in this book: safety and liveness under the stated assumptions.
 
 
 # Deployment
@@ -1309,6 +1533,12 @@ TODO: What commitment lets a light client verify the roster and the hot keys of 
 TODO: When may a node that syncs from nothing trust a finalized block, given forks of the TFC chain built from old keys or cheap old work (GitHub issue #542)?
 
 
+# Acknowledgements
+
+Crosslink is inspired by Crosslink 2, designed by Nate Wilcox and Daira-Emma Hopwood in the
+Zcash Trailing Finality Layer book [^tfl-book].
+
+
 # References
 
 [^BCP14]: [Information on BCP 14 — "RFC 2119: Key words for use in RFCs to Indicate Requirement Levels" and "RFC 8174: Ambiguity of Uppercase vs Lowercase in RFC 2119 Key Words"](https://www.rfc-editor.org/info/bcp14)
@@ -1326,8 +1556,6 @@ TODO: When may a node that syncs from nothing trust a finalized block, given for
 [^zip-0221]: [ZIP 221: FlyClient - Consensus-Layer Changes](https://zips.z.cash/zip-0221)
 
 [^zip-0244]: [ZIP 244: Transaction Identifier Non-Malleability](https://zips.z.cash/zip-0244)
-
-[^tfl-book]: [The Trailing Finality Layer Book (Crosslink 2), construction and security analysis](https://github.com/zodl-inc/tfl-book)
 
 [^crosslink-bounded-tendermint]: [Draft ZIP: Crosslink: Bounded Tendermint](draft-shieldedlabs-crosslink-bounded-tendermint.md)
 
@@ -1364,3 +1592,5 @@ TODO: When may a node that syncs from nothing trust a finalized block, given for
 [^crosslink-staking-voting-roster]: [Draft ZIP: Crosslink: Staking, section "Voting roster"](draft-shieldedlabs-crosslink-staking.md#voting-roster)
 
 [^crosslink-staking-withdrawal-finality]: [Draft ZIP: Crosslink: Staking, section "Withdrawal finality"](draft-shieldedlabs-crosslink-staking.md#withdrawal-finality)
+
+[^tfl-book]: [Zcash Trailing Finality Layer](https://github.com/zodl-inc/tfl-book)

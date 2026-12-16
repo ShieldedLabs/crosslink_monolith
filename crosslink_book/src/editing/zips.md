@@ -100,8 +100,8 @@ writes that part of the design replaces it in one pass, from those sources check
 the code; nobody else fills it. The first write-up may keep its sources' wording; later edits
 bring it into ZIP form a paragraph at a time.
 
-The text between the `TODO` lines is a rough first draft, written quickly by AI agents from the
-TFL Book, this book and the code, and not yet reviewed by the designers of each part. None of it
+The text between the `TODO` lines is a rough first draft, written quickly by AI agents from this
+book and the code, and not yet reviewed by the designers of each part. None of it
 is settled. Whoever writes a part properly may replace its text wholesale rather than a
 paragraph at a time.
 

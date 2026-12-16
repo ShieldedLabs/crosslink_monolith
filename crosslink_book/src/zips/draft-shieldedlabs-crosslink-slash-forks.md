@@ -548,9 +548,9 @@ double-signing finalizer on proof, would cover equivocation but not stalls or ce
 failures that matter for liveness. It would also punish some honest finalizer for a network
 partition or a bug in its software, and would have to be trusted never to misfire against a
 majority. A fork that users choose leaves the judgement to the people who bear the loss, and keeps
-the rest of the protocol free of a rule it cannot state exactly. Crosslink 2 [^tfl-book] accepts
-slashing fees as a risk to delegators and requires that finalizers have no discretionary control
-over delegated funds; a burn pays no one, so nobody gains by causing one.
+the rest of the protocol free of a rule it cannot state exactly. Delegators accept
+the burning of a bond as a risk, and finalizers have no discretionary control over delegated
+funds; a burn pays no one, so nobody gains by causing one.
 
 The system has five components, each responsible for preventing certain attacks or for holding
 others accountable. Wallets protect a user's funds and privacy. Miners include transactions and
@@ -722,8 +722,6 @@ TODO: Does a spring clean fall within the norm for emergency user-led hard forks
 [^zip-0200]: [ZIP 200: Network Upgrade Mechanism](https://zips.z.cash/zip-0200)
 
 [^BLAKE3]: [BLAKE3: one function, fast everywhere](https://github.com/BLAKE3-team/BLAKE3-specs/blob/master/blake3.pdf)
-
-[^tfl-book]: [The Trailing Finality Layer Book: Crosslink 2](https://github.com/zodl-inc/tfl-book)
 
 [^crosslink-finality]: [Draft ZIP: Crosslink: Trailing Finality](draft-shieldedlabs-crosslink-finality.md)
 

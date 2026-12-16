@@ -22,8 +22,8 @@ Newer blocks are at the top. Arrows are committed references, not message flow: 
 | Yellow fill | `candidate(H)` for the best tip `H` |
 | Thick purple border | `fin` |
 | Plain arrow | Parent link |
-| Arrow labelled `context_bft` | The BFT block that a PoW block cites |
-| Dotted arrow | A PoW header carried in a BFT block's `headers_bc` |
+| Arrow labelled `fat pointer` | The BFT block that a PoW block cites |
+| Dotted arrow | A PoW header carried in a BFT block's `headers` |
 | Thick arrow labelled `snapshot` | `snapshot(B)`: the parent of the deepest header in `B.headers_bc` |
 
 `a ⪯ b` means that `a` is `b` or an ancestor of `b`. Two blocks *conflict* when neither is an ancestor of the other.
@@ -60,7 +60,7 @@ graph TD
     S6 --> S5 --> S4 --> S3 --> S2 --> S1
 
     %% Crosslinks
-    P10 -- context_bft --> S6
+    P10 -- fat pointer --> S6
     S6 -.-> P8
     S6 -.-> P7
     S6 -.-> P6
@@ -75,7 +75,7 @@ graph TD
 
 Starting from `H = P10`:
 
-1. `P10.context_bft` cites `S6`. Tenderlink decides each BFT block on its own, and the fat pointer in `context_bft` carries the signatures of that decision, so the cited block is final and `LF(P10) = S6`. The Book's generic BFT protocol can instead finalize an ancestor of the cited block.
+1. The fat pointer of `P10` cites `S6`. Bounded Tendermint decides each BFT block on its own, and the fat pointer carries the signatures of that decision, so the cited block is decided and `LF(P10) = S6`.
 2. `S6.headers_bc = [P6, P7, P8]`, deepest first. Its snapshot is the parent of `headers_bc[0]`: `snapshot(S6) = parent(P6) = P5`.
 3. `prune_sigma(P10)` drops the newest `sigma` blocks: `P7` when `sigma = 3`.
 4. The candidate is the last common ancestor of those two blocks:
@@ -84,7 +84,7 @@ Starting from `H = P10`:
 candidate(P10) = lca(snapshot(LF(P10)), prune_sigma(P10)) = lca(P5, P7) = P5
 ```
 
-The [lexicon](./tfl-lexicon.md) quotes the Book's definitions of `snapshot`, `LF` and `candidate`.
+The [lexicon](./crosslink-lexicon.md) draws the definitions of `snapshot`, `LF` and `candidate`.
 
 ## All three values name PoW-chain points
 
@@ -117,7 +117,7 @@ graph TD
     S6 --> S5 --> S4 --> S3 --> S2
 
     %% Crosslinks
-    P10 -- context_bft --> S6
+    P10 -- fat pointer --> S6
     S6 -.-> P8
     S6 -.-> P7
     S6 -.-> P6
@@ -132,7 +132,7 @@ graph TD
     class P5 fin
 ```
 
-- **`bc_best_tip = P10`** is the fork-choice result, not finality. `P6`–`P10` are unfinalized, and no protocol rule bounds this gap: Zebra Crosslink omits Stalled Mode, so nothing limits how far the best chain runs ahead of `fin`.
+- **`bc_best_tip = P10`** is the fork-choice result, not finality. `P6`–`P10` are unfinalized, and no protocol rule bounds this gap: no rule limits how far the best chain runs ahead of `fin`.
 - **`candidate(P10) = P5`** is the objective result of the two-chain walk. It is pure, and it can move backward while the best chain still contains `fin`.
 - **`fin` advances from `P4` to `P5`**, because on this `bc_best` update the candidate is ahead of it. It is stateful and never rolls back locally.
 
@@ -172,7 +172,7 @@ graph TD
     S6 --> S5 --> S4 --> S3 --> S2
 
     %% Crosslinks
-    P10 -- context_bft --> S6
+    P10 -- fat pointer --> S6
     S6 -.-> P8
     S6 -.-> P7
     S6 -.-> P6
@@ -227,7 +227,7 @@ graph TD
     S6 --> S5 --> S4 --> S3 --> S2
 
     %% Crosslinks
-    Q10 -- context_bft --> S5
+    Q10 -- fat pointer --> S5
     S5 -.-> P7
     S5 -.-> P6
     S5 -.-> P5
@@ -298,7 +298,7 @@ graph TD
     S6 --> S5 --> S4 --> S3 --> S2
 
     %% Crosslinks
-    C8 -- context_bft --> S3
+    C8 -- fat pointer --> S3
     S4 == snapshot ==> P5
     S6 == "rejected snapshot" ==x C6
 
@@ -316,16 +316,16 @@ graph TD
 The higher-work C chain forks from `P3`, below finalized `P5`. `C8` cites the older BFT block `S3`, and that context gives `candidate(C8) = P3`. The arrows for `S4`'s three headers are left out to keep the picture readable; they would point at `P6`, `P7` and `P8`.
 
 1. **Prefix Consistency at `sigma` failed.** A previously `sigma`-confirmed prefix was displaced.
-2. **CL2 keeps `C8` as `bc_best`.** The highest-score valid chain wins. No CL2 rule requires raw `bc_best` to contain `fin`.
-3. **Abstract CL2 rejects the crossing.** Linearity keeps valid snapshots on the P branch, so a proposal `S6` whose snapshot is on the C fork is rejected.
-4. **`candidate(C8) = P3`; `fin` stays `P5`.** No C block can advance this finalization point. With no Stalled Mode, C blocks still carry ordinary spends.
+2. **Work alone would keep `C8` as `bc_best`.** The chain with the most work wins, and no rule of proof-of-work consensus requires it to contain `fin`.
+3. **The BFT chain cannot cross to C.** Linearity keeps valid snapshots on the P branch, so a proposal `S6` whose snapshot is on the C fork is rejected.
+4. **`candidate(C8) = P3`; `fin` stays `P5`.** No C block can advance this finalization point, and C blocks still carry ordinary spends.
 
-**Result:** miners extend an unfinalizable best chain with ordinary spends, and the finality gap grows without bound. Raw fork choice may return to P; intervention is needed only if C stays dominant and finality must resume elsewhere.
+**Result under raw fork choice:** miners extend an unfinalizable best chain with ordinary spends, and the finality gap grows without bound. Raw fork choice may return to P; intervention is needed only if C stays dominant and finality must resume elsewhere.
 
-**The diagram shows the abstract CL2 path, not current Zebra.** It assumes BFT Final Agreement and objective enforcement of the Linearity and Tail Confirmation validity rules. With those, the BFT snapshot history cannot cross to C, so `fin` remains `P5` while C is dominant. Zebra enforces both rules in BFT validation, so there this outcome rests on BFT Final Agreement alone. But Zebra does not follow raw `bc_best` onto C in the first place:
+This outcome assumes agreement of the BFT chain and that nodes enforce Linearity and the Last Final Snapshot rule. A Crosslink node does not follow raw work onto C in the first place:
 
-- **Abstract CL2 response.** Keep raw `bc_best = C8`, keep `fin = P5`, and prevent valid BFT snapshots from crossing forks. With Stalled Mode omitted, nothing restricts later C blocks: spends accumulate past `fin` for as long as C dominates, and would be rolled back if the best chain returns to P.
-- **Zebra Crosslink response.** Sticky fork choice, described next. The node commits up to `fin`, which discards every chain that does not contain it, and rejects blocks that fork below its finalized tip. `C8` never becomes its best chain, whatever C's work; the node stays on P and keeps `fin = P5`. This enforces `fin ⪯ bc_best`, not the stronger property that an unfinalized `sigma`-deep prefix can never be displaced. Raw CL2 does not impose this rule; it is a Zebra Crosslink decision.
+- **Raw fork choice.** Keep `bc_best = C8`, keep `fin = P5`, and prevent valid snapshots from crossing forks. Nothing restricts later C blocks: spends accumulate past `fin` for as long as C dominates, and would be rolled back if the best chain returns to P.
+- **Crosslink's fork choice.** Sticky fork choice, described next (rule F2 of [Trailing Finality § Best chain](../zips/draft-shieldedlabs-crosslink-finality.md#best-chain)). The node never switches to a chain that does not contain `fin`, and rejects blocks that fork below its finalized tip. `C8` never becomes its best chain, whatever C's work; the node stays on P and keeps `fin = P5`. This enforces `fin ⪯ bc_best`, not the stronger property that an unfinalized `sigma`-deep prefix can never be displaced.
 
 ## Sticky fork choice
 
@@ -376,4 +376,4 @@ fin ⪯ new  and  (work(new) > work(current)  or  equal work and greater tip has
 
 ## Summary
 
-`bc_best` is raw fork choice, `candidate(H)` is objective evidence, and `fin` is node-local monotone memory. An application either stops with `fin` during a finalization stall, or follows `bc_best` with no bound on how far it runs past `fin`. Sticky fork choice, the rule Zebra Crosslink implements, selects `bc_best` only among chains containing `fin`, ordered by work and then tip hash.
+`bc_best` is raw fork choice, `candidate(H)` is objective evidence, and `fin` is node-local monotone memory. An application either stops with `fin` during a finalization stall, or follows `bc_best` with no bound on how far it runs past `fin`. Sticky fork choice, Crosslink's rule, selects `bc_best` only among chains containing `fin`, ordered by work.

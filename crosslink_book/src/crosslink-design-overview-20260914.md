@@ -17,19 +17,11 @@
 
 ## Notation
 
-- `prune_k(C)` is `C` with its last `k` blocks removed, with genesis as the floor; the *TFL Book* writes `C ⌈bc^k`.
+- `prune_k(C)` is `C` with its last `k` blocks removed, with genesis as the floor.
 - `A ⪯ B` means `A` is an ancestor of `B` or equal to it, and `A ≺ B` means `A ⪯ B` and `A ≠ B`. `⪯bc` and `⪯bft` say which chain's parent links are meant.
 - `A` and `B` conflict when neither is an ancestor of the other. `lca(A, B)` is their last common ancestor.
-- `bc` and `bft` name the two sides generically, as the *TFL Book* does: `Π_bc` is the best-chain protocol (here proof of work) and `Π_bft` the BFT protocol (here Tendermint, section 6).
-
-## Relation to Crosslink 2
-
-This design is the Crosslink 2 construction of the *TFL Book* at pinned revision [`daira/tfl-book@fe6e1d6`](https://github.com/daira/tfl-book/tree/fe6e1d6f403f62da46c64e8f5a7db3cb188ffae2), with these changes:
-
-- No Stalled Mode, and so no Finality Depth rule and no bounded-available chain `ba_μ` (section 10).
-- Sticky fork choice: a node never switches to a chain that excludes its own `fin` (section 9).
-- `fin` is persisted, so it survives a restart (section 9).
-- Strict Linearity: a TFC never repeats its parent's snapshot, and an honest proposer waits for a new PoW block instead (section 4).
+- `bc` and `bft` name the two sides generically: `Π_bc` is the best-chain protocol (here proof of work) and `Π_bft` the BFT protocol (here Tendermint, section 6).
+- Times are totally ordered, and an execution fixes which events happen and when. A node is honest at time `t` if it has followed the protocol up to and including `t`. `best_i^t` is node `i`'s best chain at time `t`, and `fin_i^t` its local finality (section 9).
 
 # CONTENTS
 

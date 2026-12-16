@@ -8,8 +8,7 @@ Because each chain references the other, there is a serial dependency in both di
 
 A PoW block pointing at a certificate the node has not seen cannot be validated until the certificate arrives.
 
-A node resolves a PoW block's `context_bft` only against its own store of decided TFCs, and a pointer that does not resolve defers the block. A decided TFC is final, so every context a node accepts is final. `LF(H)`, which Crosslink 2 defines as the last final ancestor of `H.context_bft`, is therefore the TFC that `H.context_bft` points at.
-
+A node resolves a PoW block's `context_bft` only against its own store of decided TFCs, and a pointer that does not resolve defers the block. A decided TFC is final, so every context a node accepts is final. `LF(H)`, the last TFC final in the context of `H`, is therefore the TFC that `H.context_bft` points at, and no function of the BFT chain is needed to find it.
 ### BFT depends on PoW
 
 A finalizer cannot vote on a proposal until it holds the proposal's snapshot and that block's ancestry (section 4).

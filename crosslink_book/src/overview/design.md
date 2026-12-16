@@ -1,20 +1,31 @@
 # Crosslink Design
 
-The `zebra-crosslink` design fleshes out and adapts the abstract [Crosslink 2](https://daira.github.io/tfl-book/design/crosslink.html) into a working implementation. (See [The Crosslink 2 Construction](https://daira.github.io/tfl-book/design/crosslink/construction.html) in the TFL Book for the abstract construction's precise definition.) This includes extending and adapting that construction to include a fully functional BFT protocol, and including staking mechanics, accounting, and associated security reasoning and arguments. Additionally, we explicitly alter some trade-offs, or terminology compared to the abstract construction.
+Crosslink adds a second chain to Zcash. Its blocks, trailing finality certificates (TFCs), are decided by finalizers running bounded Tendermint, and each one finalizes a block of the proof-of-work chain once that block is buried under a fixed number of proof-of-work blocks. Zcash's proof-of-work consensus keeps choosing the chain, producing blocks and carrying transactions. This chapter gives the shape of the design; the [ZIP drafts](../zips.md) specify it and the [glossary](../glossary.md) defines its terms.
 
-This Design chapter focuses specifically on differences from pure PoW Zcash (using [`zebra`](https://zebra.zfnd.org/) as a reference implementation) and the Crosslink 2 construction. We assume basic familiarity with both. Also, please see our [Terminology](../concepts/terminology.md) for terms specific to this project.
+## The two chains
+
+- The proof-of-work chain is Zcash's, with a fat pointer added to each block header. The fat pointer names a TFC and carries the finalizer signatures that decided it. All ledger state, including bonds and rosters, lives on this chain.
+- The BFT chain is a sequence of TFCs, one per BFT height. A TFC names its parent TFC, carries exactly $\sigma$ proof-of-work headers, and finalizes the parent of the first of them, its snapshot.
+
+Each chain refers to the other. [Trailing Finality](../zips/draft-shieldedlabs-crosslink-finality.md#overview) specifies the pair, when a TFC is valid and when a proof-of-work block is valid.
+
+## Finality
+
+A node holds a best proof-of-work chain, chosen by work among the chains that contain its local finality, and a local finality that only moves forward along that chain. A decision of the BFT chain moves local finality only when a block on the node's best chain cites the decision and the snapshot is buried at least $\sigma$ deep on that chain. A stall of the BFT chain does not stop proof-of-work blocks, rewards or transactions; it stops local finality from advancing. See [Fork choice](../zips/draft-shieldedlabs-crosslink-finality.md#fork-choice) and [Local finality](../zips/draft-shieldedlabs-crosslink-finality.md#local-finality), and the [visual guide](../guides/finality-and-fork-choice.md).
+
+## Finalizers and stake
+
+Finalizers vote with the stake delegated to them in bonds on the proof-of-work chain. Each BFT height has a voting roster, the largest finalizers by stake, and a quorum is more than two thirds of its voting power. See [Staking](../zips/draft-shieldedlabs-crosslink-staking.md) and [Bounded Tendermint](../zips/draft-shieldedlabs-crosslink-bounded-tendermint.md).
+
+## Accountability
+
+The protocol does not slash automatically. If finalizers misbehave, users adopt a slash fork by configuring their nodes, which terminates the named finalizers and burns the bonds delegated to them. See [Slash Forks](../zips/draft-shieldedlabs-crosslink-slash-forks.md), and [User-Led Emergency Hardforks](../concepts/user-led-emergency-hardforks.md) for the reasoning.
 
 ## _WARNINGS_
 
-- These extensions and changes from the [Crosslink 2](https://daira.github.io/tfl-book/design/crosslink.html) construction may violate some of the assumptions in the security proofs. This still needs to be reviewed after this design is more complete.
-- We are using a custom-fit in-house BFT protocol for prototyping. It's own security properties need to be more thoroughly verified.
-- All trade-off decisions need to be thoroughly vetted for market fit, while ensuring we maintain a minimum high bar for safety befitting Zcash's pedigree. Part of our implementation approach is to do rapid prototyping to explore the market fit more directly while modifying trade-offs in the design.
-
-It is especially important that we identify deviations from Zcash PoW consensus, the [Crosslink 2](https://daira.github.io/tfl-book/design/crosslink.html) construction, and the upstream [`zebra`](https://zebra.zfnd.org/) implementation. In particular, it is important for us to clarify our rationale for deviation, which may fit one of these general categories:
-
-- We _intentionally_ prefer a different trade-off to the original design; in which case we should have very explicit rationale documentation about the difference (in an ADR). One example (**TODO**: we may not use ADR format specifically, but the spirit of this needs to be fulfilled) is our ADR-0001 selects a different approach to on-chain signatures than (**TODO**: link to TFL section).
-- Something about the more abstract design makes assumptions we cannot uphold in practice with all of the other implementation constraints. In this case, we need to determine if the upstream design needs to be improved, or we need to alter our implementation constraints.
-- As an expedient, we found it quicker and easier to do something different to get the prototype working, even though we believe the upstream makes better trade-offs. These are prime candidates for improvement during productionization to match the design, or else require persuasive rationale that a "short cut" is worth the trade-offs and risks.
+- The security argument for Crosslink, safety and liveness under stated assumptions, is not yet written; see [Security argument](../zips/draft-shieldedlabs-crosslink-finality.md#security-argument).
+- TODO: Verify the security properties of bounded Tendermint on their own.
+- TODO: Vet every trade-off decision for market fit, while keeping a minimum high bar for safety befitting Zcash's pedigree.
 
 ## Design Decision Records
 

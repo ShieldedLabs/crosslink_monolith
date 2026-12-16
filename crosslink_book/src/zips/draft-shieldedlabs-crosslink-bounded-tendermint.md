@@ -735,8 +735,6 @@ TODO: The vote and proposal bytes under post-quantum hot keys.
 
 [^tendermint]: [E. Buchman, J. Kwon, Z. Milosevic. "The latest gossip on BFT consensus"](https://arxiv.org/abs/1807.04938)
 
-[^tfl-book]: [The Zcash Trailing Finality Layer Book: Crosslink 2](https://github.com/zodl-inc/tfl-book)
-
 [^crosslink-finality]: [Draft ZIP: Crosslink: Trailing Finality](draft-shieldedlabs-crosslink-finality.md)
 
 [^crosslink-finality-bft-genesis]: [Draft ZIP: Crosslink: Trailing Finality, section "BFT genesis"](draft-shieldedlabs-crosslink-finality.md#bft-genesis)

@@ -83,10 +83,14 @@ an existing sentence became false. A change that contradicts no sentence
 needs no edit: add no sentence, clause or aside to record it. If the only
 edit you can think of is an addition, make none.
 
-- The ZIP text is a rough first draft, written quickly from the TFL Book, this
-  book and the code. None of it is settled: whoever writes a part properly may
-  replace that part's text wholesale, and its sections may be split, merged or
-  moved to another ZIP or a new one.
+- The ZIP text is a rough first draft. None of it is settled: whoever writes a
+  part properly may replace that part's text wholesale, and its sections may be
+  split, merged or moved to another ZIP or a new one.
+- The ZIPs and this book stand on their own: nothing in them relies on the TFL
+  Book or Crosslink 2, and nothing describes Crosslink as a modification of it.
+  What they need from it is stated here, as Crosslink's own design, and
+  Crosslink's security argument is written in this book. The one mention is a
+  single sentence of credit in the Trailing Finality ZIP.
 - A ZIP specifies only what Shielded Labs designed for Crosslink. What Zcash
   or Zebra already does (the reorganization limit, fees, block hashing,
   relay) is cited where Crosslink depends on it, never specified. Read the
