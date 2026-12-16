@@ -369,12 +369,12 @@ The encoding of a rule with finalizer addresses is carried by a TFC version that
 
 # Reference implementation
 
-Zebra Crosslink implements slash fork rules and their checks, the vote namespace, the rules and slash fork activation height carried by a TFC, exclusion of terminated finalizers from the voting roster, and the burn of bonds.
+Zebra Crosslink implements slash fork rules and their checks, the vote namespace, the rules and slash fork activation height carried by a TFC, exclusion of terminated finalizers from the voting roster, and the burn of bonds and lockboxes.
 
 The implementation does not yet do the following.
 
 - It writes finalizer keys in rules and TFCs, 32 bytes each, and accepts bare keys in configuration beside signed addresses. The signed encoding of this document is GitHub issue #440, for the next network.
-- It does not burn the lockbox of a terminated finalizer or bar its conversion (BB4 and BB5): a slash fork burns bonds only, and a terminated finalizer keeps its lockbox (GitHub issue #297).
+- It does not bar the conversion of a terminated finalizer's lockbox in block $A$ and later (BB5): commission credited to the lockbox after the burn can be converted (GitHub issue #297).
 - It hashes a marker of an upgrade of the quorum rule into the namespace at heights after that upgrade, which is specific to the Crosslink test network.
 - Post-quantum finalizer identities in a rule are not implemented.
 

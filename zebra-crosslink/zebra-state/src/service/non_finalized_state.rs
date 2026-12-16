@@ -349,7 +349,7 @@ impl NonFinalizedState {
 
         // Pop the lowest height block from the best chain to be finalized, and
         // also obtain its associated treestate, bond rewards, and unbonding amounts.
-        let (best_chain_root, root_treestate, bond_rewards, finalizer_rewards, bond_burns, unbonding_amounts) = mut_best_chain.pop_root();
+        let (best_chain_root, root_treestate, bond_rewards, finalizer_rewards, bond_burns, bank_burns, unbonding_amounts) = mut_best_chain.pop_root();
 
         // add best_chain back to `self.chain_set`
         if !best_chain.is_empty() {
@@ -372,7 +372,7 @@ impl NonFinalizedState {
             let mut_side_chain = Arc::make_mut(&mut side_chain);
 
             // remove the first block from `chain`
-            let (side_chain_root, _treestate, _side_rewards, _side_commissions, _side_burns, _side_unbonding) = mut_side_chain.pop_root();
+            let (side_chain_root, _treestate, _side_rewards, _side_commissions, _side_burns, _side_bank_burns, _side_unbonding) = mut_side_chain.pop_root();
             assert_eq!(side_chain_root.hash, best_chain_root.hash);
 
             // add the chain back to `self.chain_set`
@@ -384,7 +384,7 @@ impl NonFinalizedState {
         self.update_metrics_for_chains();
 
         // Add the treestate, bond rewards, and unbonding amounts to the finalized block.
-        FinalizableBlock::new(best_chain_root, root_treestate, bond_rewards, finalizer_rewards, bond_burns, unbonding_amounts)
+        FinalizableBlock::new(best_chain_root, root_treestate, bond_rewards, finalizer_rewards, bond_burns, bank_burns, unbonding_amounts)
     }
 
     // ALT: return height
@@ -518,25 +518,28 @@ impl NonFinalizedState {
         )?;
 
         // At a slashfork's PoW activation height A, burn every bond delegated to a slashed
-        // finalizer at the end of any block in [A - W, A). The burn is part of the state at
-        // the end of A - 1, so it comes before A's own staking actions are validated: none of
-        // them may withdraw, unbond or retarget a burned bond. This lives here, not in
-        // commit_block, so that a block starting a new chain (parent == finalized tip, via
-        // commit_new_chain) burns too.
+        // finalizer at the end of any block in [A - W, A), and empty the slashed finalizers'
+        // reward banks. The burn is part of the state at the end of A - 1, so it comes before
+        // A's own staking actions are validated: none of them may withdraw, unbond or retarget
+        // a burned bond, or convert a burned bank. This lives here, not in commit_block, so
+        // that a block starting a new chain (parent == finalized tip, via commit_new_chain)
+        // burns too.
         let slash_burns = match self.slashfork_schedule.rule_active_at(BlockHeight64::from(height)) {
             Some(rule) if rule.pow_activation_height == BlockHeight64::from(height) => {
                 let finalizers = &rule.terminated_finalizers;
                 let burns = Arc::make_mut(&mut new_chain).apply_slash_burns(finalized_state, finalizers, height);
                 tracing::info!(
-                    "slashfork slash burns at height {}: burned {} bond(s) for {} terminated finalizer(s): {:?}",
+                    "slashfork slash burns at height {}: burned {} bond(s) and {} reward bank(s) for {} terminated finalizer(s): {:?} {:?}",
                     height.0,
-                    burns.len(),
+                    burns.bonds.len(),
+                    burns.banks.len(),
                     finalizers.len(),
-                    burns.iter().map(|(bond_key, _)| bond_key.to_string()).collect::<Vec<_>>(),
+                    burns.bonds.iter().map(|(bond_key, _)| bond_key.to_string()).collect::<Vec<_>>(),
+                    burns.banks,
                 );
                 burns
             }
-            _ => Vec::new(),
+            _ => Default::default(),
         };
 
         // Validate delegation bonds
@@ -580,7 +583,7 @@ impl NonFinalizedState {
         let mut chain =
             Self::validate_and_update_parallel(new_chain, contextual, sprout_final_treestates)?;
 
-        if !slash_burns.is_empty() {
+        if slash_burns != chain::SlashBurnReverts::default() {
             Arc::make_mut(&mut chain).record_slash_burns(slash_burns);
         }
 

@@ -132,6 +132,15 @@ impl From<BondStatusInChain> for disk_format::BondStatus {
     }
 }
 
+/// What a slashfork's slash burns took at its activation block, for a revert to restore.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SlashBurnReverts {
+    /// Each burned bond's status before the burn.
+    pub bonds: Vec<(disk_format::BondKey, BondStatusInChain)>,
+    /// Each emptied reward bank's balance before the burn.
+    pub banks: Vec<(PubKeyID, u64)>,
+}
+
 /// The internal state of [`Chain`].
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct ChainInner {
@@ -200,6 +209,10 @@ pub struct ChainInner {
     /// Pre-burn (key, status) per bond burned at each block height, to restore on revert.
     /// Indexed by block position in the chain (0 = first non-finalized block).
     pub(crate) bond_burns: Vec<Vec<(disk_format::BondKey, BondStatusInChain)>>,
+
+    /// Prior balance per slashed finalizer's reward bank emptied at each block height, to
+    /// add back on revert. Indexed by block position in the chain (0 = first non-finalized block).
+    pub(crate) bank_burns: Vec<Vec<(PubKeyID, u64)>>,
 
     // Note commitment trees
     //
@@ -394,6 +407,7 @@ impl Chain {
             bond_retargets: Vec::new(),
             bond_txids: Vec::new(),
             bond_burns: Vec::new(),
+            bank_burns: Vec::new(),
             sprout_anchors: MultiSet::new(),
             sprout_anchors_by_height: Default::default(),
             sprout_trees_by_anchor: Default::default(),
@@ -491,7 +505,7 @@ impl Chain {
     /// and returns it with its associated treestate, bond rewards, finalizer commissions,
     /// burned bonds, and unbonding amounts for that block.
     #[instrument(level = "debug", skip(self))]
-    pub(crate) fn pop_root(&mut self) -> (ContextuallyVerifiedBlock, Treestate, Vec<(BondKey, u64)>, Vec<(PubKeyID, u64)>, Vec<BondKey>, Vec<(BondKey, u64)>) {
+    pub(crate) fn pop_root(&mut self) -> (ContextuallyVerifiedBlock, Treestate, Vec<(BondKey, u64)>, Vec<(PubKeyID, u64)>, Vec<BondKey>, Vec<PubKeyID>, Vec<(BondKey, u64)>) {
         // Obtain the lowest height.
         let block_height = self.non_finalized_root_height();
 
@@ -548,6 +562,11 @@ impl Chain {
         } else {
             Vec::new()
         };
+        let bank_burns: Vec<PubKeyID> = if !self.bank_burns.is_empty() {
+            self.bank_burns.remove(0).into_iter().map(|(finalizer, _prior)| finalizer).collect()
+        } else {
+            Vec::new()
+        };
 
         // Extract full bond amounts for bonds that will be unbonded in this block
         // (needed for finalized state pool accounting)
@@ -567,7 +586,7 @@ impl Chain {
         // Update cumulative data members (this no longer discards bond_rewards since we extracted them above)
         self.revert_chain_with(&block, RevertPosition::Root);
 
-        (block, treestate, bond_rewards, finalizer_commissions, bond_burns, unbonding_amounts)
+        (block, treestate, bond_rewards, finalizer_commissions, bond_burns, bank_burns, unbonding_amounts)
     }
 
     /// Returns the block at the provided height and all of its descendant blocks.
@@ -2081,6 +2100,7 @@ impl Chain {
         self.bond_retargets.push(HashMap::new());
         self.bond_txids.push(HashMap::new());
         self.bond_burns.push(Vec::new());
+        self.bank_burns.push(Vec::new());
 
         // for each transaction in block
         for (transaction_index, (transaction, transaction_hash)) in block
@@ -2291,15 +2311,19 @@ impl Chain {
         slash_burn_set(&self.inner.delegation_bonds, window_blocks, &slashed_finalizers, activation, slash_analysis_window)
     }
 
-    // Burns before the activation block is pushed, and returns the pre-burn statuses for
-    // `record_slash_burns` to file under that block once it is pushed.
-    pub(crate) fn apply_slash_burns(&mut self, db: &crate::service::finalized_state::ZebraDb, finalizers: &[PubKeyID], activation: Height) -> Vec<(BondKey, BondStatusInChain)> {
+    // Burns before the activation block is pushed: the bonds in the slash window and the
+    // slashed finalizers' reward banks. Returns what they held for `record_slash_burns` to
+    // file under that block once it is pushed.
+    pub(crate) fn apply_slash_burns(&mut self, db: &crate::service::finalized_state::ZebraDb, finalizers: &[PubKeyID], activation: Height) -> SlashBurnReverts {
         let burn_set = self.slash_window_burns(db, finalizers, activation);
-        crate::service::burn_delegation_bonds(&mut self.inner.delegation_bonds, &burn_set)
+        let bonds = crate::service::burn_delegation_bonds(&mut self.inner.delegation_bonds, &burn_set);
+        let banks = crate::service::burn_finalizer_banks(&mut self.inner.finalizer_rewards, finalizers);
+        SlashBurnReverts { bonds, banks }
     }
 
-    pub(crate) fn record_slash_burns(&mut self, reverts: Vec<(BondKey, BondStatusInChain)>) {
-        self.inner.bond_burns.last_mut().expect("the activation block was just pushed").extend(reverts);
+    pub(crate) fn record_slash_burns(&mut self, reverts: SlashBurnReverts) {
+        self.inner.bond_burns.last_mut().expect("the activation block was just pushed").extend(reverts.bonds);
+        self.inner.bank_burns.last_mut().expect("the activation block was just pushed").extend(reverts.banks);
     }
 }
 
@@ -2421,6 +2445,13 @@ impl UpdateWith<ContextuallyVerifiedBlock> for Chain {
                 if let Some((_bond, status)) = self.delegation_bonds.get_mut(&bond_key) {
                     *status = prev_status;
                 }
+            }
+
+            // Revert slash bank burns. The commission revert above already took this block's
+            // credits back out, so adding the prior balance restores the pre-block bank.
+            let bank_burns = self.bank_burns.pop().expect("bank burns must exist for tip block");
+            for (finalizer, prior) in bank_burns {
+                *self.finalizer_rewards.entry(finalizer).or_insert(0) += prior;
             }
         }
 

@@ -30,7 +30,7 @@ use zebra_chain::{
 
 use crate::{
     service::{
-        burn_delegation_bonds,
+        burn_delegation_bonds, burn_finalizer_banks,
         finalized_state::{
             disk_format::{BondKey, DelegationBond, TransactionLocation},
             slashing::slash_burn_set,
@@ -63,6 +63,8 @@ pub struct SlashBurns {
     pub finalizers: BTreeSet<PubKeyID>,
     /// The bonds burned for delegating to one of them inside the slash window.
     pub burned: BTreeSet<BondKey>,
+    /// Their reward banks the slash emptied, with the balance each held.
+    pub banks: Vec<(PubKeyID, u64)>,
 }
 
 impl StakingReplay {
@@ -159,7 +161,8 @@ impl StakingReplay {
         self.slash_rules.iter().any(|(activation, _)| *activation == height)
     }
 
-    /// Burns the bonds of every slashfork activating exactly at `height`. `window_blocks`
+    /// Burns the bonds and empties the reward banks of every slashfork activating exactly at
+    /// `height`. `window_blocks`
     /// must yield the blocks at [`slash_window`]`(height)`, in any order. Call before the
     /// block's staking actions, so the bonds are those at the end of the previous block.
     pub fn apply_slash_burns(
@@ -178,7 +181,8 @@ impl StakingReplay {
         }
         let burned = slash_burn_set(&self.delegation_bonds, window_blocks, &finalizers, height, self.slash_analysis_window);
         burn_delegation_bonds(&mut self.delegation_bonds, &burned);
-        Some(SlashBurns { finalizers, burned })
+        let banks = burn_finalizer_banks(&mut self.finalizer_rewards, &finalizers);
+        Some(SlashBurns { finalizers, burned, banks })
     }
 }
 

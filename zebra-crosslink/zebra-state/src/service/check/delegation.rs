@@ -1016,4 +1016,62 @@ mod tests {
         let withdraw = StakingAction::WithdrawDelegationBond { amount_zats: 1000, unique_pubkey: KEY, signature: BondSignature::NIL, spends: None };
         assert_eq!(invalid_in_order(&[withdraw, withdraw], height, &chain, &finalized_state.db), vec![1]);
     }
+
+    /// A slashfork's activation empties each slashed finalizer's reward bank along with burning
+    /// the bonds on it (#297). Afterwards the finalizer has no stake, and its bank can't be
+    /// converted into a fresh bond outside the burn set. Another finalizer's bank is untouched,
+    /// and the value stays in the pools.
+    #[test]
+    fn slash_activation_empties_the_slashed_finalizers_bank() {
+        use crate::service::finalized_state::zebra_db::delegation::aggregate_stakes;
+        use crate::service::non_finalized_state::BondStatusInChain;
+        use zcash_primitives::transaction::StakingAction;
+
+        const SLASHED: PubKeyID = PubKeyID([7; 32]);
+        const OTHER: PubKeyID = PubKeyID([8; 32]);
+        assert_eq!(bond().target_finalizer, SLASHED);
+
+        let finalized_state = finalized_state();
+        let mut pools = ValueBalance::zero();
+        pools.set_finalizer_rewards_amount(Amount::try_from(2000u64).unwrap());
+        let mut chain = Chain::new(
+            &Network::Mainnet,
+            Height(CREATED),
+            NoteCommitmentTrees::default(),
+            Default::default(),
+            pools,
+            [(KEY, bond(), BondStatus::Active)],
+            [(SLASHED, 1500), (OTHER, 500)],
+        );
+        let convert = |finalizer| StakingAction::ConvertFinalizerRewardToDelegationBond {
+            unique_pubkey: BondKey([3; 32]), signature: BondSignature::NIL, bond_salt: BondSalt([0; 32]), this_finalizer: finalizer,
+            amount_zats: 100, finalizer_signature: TMSig::NIL,
+        };
+        let height = Height(CREATED + 1);
+        let stakes = |chain: &Chain| {
+            let mut stakes = aggregate_stakes(
+                chain.delegation_bonds.values().filter(|(_, status)| matches!(status, BondStatusInChain::Active)).map(|(bond, _)| (bond.target_finalizer, u64::from(bond.amount))),
+                chain.finalizer_rewards.iter().map(|(finalizer, bank)| (*finalizer, *bank)),
+            );
+            stakes.sort();
+            stakes
+        };
+
+        // Before the slash the bank funds a conversion and counts as stake.
+        assert_eq!(invalid_in_order(&[convert(SLASHED)], height, &chain, &finalized_state.db), Vec::<usize>::new());
+        assert_eq!(stakes(&chain), vec![(SLASHED, 2500), (OTHER, 500)]);
+
+        // An activation at height 1 has an empty slash window, so the burn reads no blocks.
+        let reverts = chain.apply_slash_burns(&finalized_state.db, &[SLASHED], Height(1));
+        assert_eq!(reverts.bonds, vec![(KEY, BondStatusInChain::Active)]);
+        assert_eq!(reverts.banks, vec![(SLASHED, 1500)]);
+
+        // The bank is zero, not missing, so the finalized balance can't show through it.
+        assert_eq!(chain.finalizer_rewards.get(&SLASHED), Some(&0));
+        assert_eq!(chain.finalizer_rewards.get(&OTHER), Some(&500));
+        assert_eq!(stakes(&chain), vec![(OTHER, 500)]);
+        assert_eq!(invalid_in_order(&[convert(SLASHED)], height, &chain, &finalized_state.db), vec![0]);
+        assert_eq!(invalid_in_order(&[convert(OTHER)], height, &chain, &finalized_state.db), Vec::<usize>::new());
+        assert_eq!(chain.chain_value_pools.finalizer_rewards_amount(), Amount::<zebra_chain::amount::NonNegative>::try_from(2000u64).unwrap());
+    }
 }

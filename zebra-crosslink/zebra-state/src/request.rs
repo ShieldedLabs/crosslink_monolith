@@ -386,6 +386,8 @@ pub enum FinalizableBlock {
         finalizer_rewards: Vec<(PubKeyID, u64)>,
         /// Bonds burned by finalizer slashing in this block: bond_key
         bond_burns: Vec<BondKey>,
+        /// Finalizer reward banks emptied by finalizer slashing in this block
+        bank_burns: Vec<PubKeyID>,
         /// Bond amounts for bonds being unbonded in this block: (bond_key, full_amount_with_rewards)
         unbonding_amounts: Vec<(BondKey, u64)>,
     },
@@ -418,6 +420,8 @@ pub struct FinalizedBlock {
     pub(super) finalizer_rewards: Vec<(PubKeyID, u64)>,
     /// Bonds burned by finalizer slashing in this block: bond_key
     pub(super) bond_burns: Vec<BondKey>,
+    /// Finalizer reward banks emptied by finalizer slashing in this block
+    pub(super) bank_burns: Vec<PubKeyID>,
     /// Bond amounts for bonds being unbonded in this block: (bond_key, full_amount_with_rewards)
     pub(super) unbonding_amounts: Vec<(BondKey, u64)>,
 }
@@ -440,6 +444,7 @@ impl FinalizedBlock {
             Vec::new(),
             Vec::new(),
             Vec::new(),
+            Vec::new(),
         )
     }
 
@@ -452,6 +457,7 @@ impl FinalizedBlock {
         bond_rewards: Vec<(BondKey, u64)>,
         finalizer_rewards: Vec<(PubKeyID, u64)>,
         bond_burns: Vec<BondKey>,
+        bank_burns: Vec<PubKeyID>,
         unbonding_amounts: Vec<(BondKey, u64)>,
     ) -> Self {
         Self::from_semantically_verified(
@@ -461,6 +467,7 @@ impl FinalizedBlock {
             bond_rewards,
             finalizer_rewards,
             bond_burns,
+            bank_burns,
             unbonding_amounts,
         )
     }
@@ -473,6 +480,7 @@ impl FinalizedBlock {
         bond_rewards: Vec<(BondKey, u64)>,
         finalizer_rewards: Vec<(PubKeyID, u64)>,
         bond_burns: Vec<BondKey>,
+        bank_burns: Vec<PubKeyID>,
         unbonding_amounts: Vec<(BondKey, u64)>,
     ) -> Self {
         Self {
@@ -486,6 +494,7 @@ impl FinalizedBlock {
             bond_rewards,
             finalizer_rewards,
             bond_burns,
+            bank_burns,
             unbonding_amounts,
         }
     }
@@ -493,13 +502,14 @@ impl FinalizedBlock {
 
 impl FinalizableBlock {
     /// Create a new [`FinalizableBlock`] given a [`ContextuallyVerifiedBlock`], treestate, bond rewards, and unbonding amounts.
-    pub fn new(contextually_verified: ContextuallyVerifiedBlock, treestate: Treestate, bond_rewards: Vec<(BondKey, u64)>, finalizer_rewards: Vec<(PubKeyID, u64)>, bond_burns: Vec<BondKey>, unbonding_amounts: Vec<(BondKey, u64)>) -> Self {
+    pub fn new(contextually_verified: ContextuallyVerifiedBlock, treestate: Treestate, bond_rewards: Vec<(BondKey, u64)>, finalizer_rewards: Vec<(PubKeyID, u64)>, bond_burns: Vec<BondKey>, bank_burns: Vec<PubKeyID>, unbonding_amounts: Vec<(BondKey, u64)>) -> Self {
         Self::Contextual {
             contextually_verified,
             treestate,
             bond_rewards,
             finalizer_rewards,
             bond_burns,
+            bank_burns,
             unbonding_amounts,
         }
     }

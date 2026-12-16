@@ -291,7 +291,10 @@ impl DiskWriteBatch {
         let mut overlay = BondBatchOverlay::default();
         // Finalizer banks this block changes (Convert debits, commission credits),
         // read once from the db and written once at the end.
-        let mut banks: HashMap<PubKeyID, u64> = HashMap::new();
+        // A slash empties its finalizers' banks before the block's staking actions and
+        // commissions, as the non-finalized state does, so they start from zero. The value
+        // stays in the finalizer rewards pool.
+        let mut banks: HashMap<PubKeyID, u64> = finalized.bank_burns.iter().map(|finalizer| (*finalizer, 0)).collect();
 
         self.prepare_finalizer_addresses_batch(
             db,

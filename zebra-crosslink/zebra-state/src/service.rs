@@ -2117,6 +2117,26 @@ pub fn burn_delegation_bonds(delegation_bonds: &mut HashMap<BondKey, (Delegation
     reverts
 }
 
+/// Empties the reward bank of every slashed finalizer, so a slash burns the commission it
+/// banked along with the bonds delegated to it. The value stays in the `finalizer_rewards`
+/// pool, locked like a burned bond's in `staking_bonded`. Returns each emptied bank's prior
+/// balance, for a revert to add back.
+///
+/// The bank is set to zero, not removed: a chain's banks shadow the finalized state's, and
+/// a missing entry would let the finalized balance show through.
+pub fn burn_finalizer_banks<'a>(finalizer_rewards: &mut HashMap<PubKeyID, u64>, finalizers: impl IntoIterator<Item = &'a PubKeyID>) -> Vec<(PubKeyID, u64)> {
+    let mut reverts = Vec::new();
+    for finalizer in finalizers {
+        if let Some(bank) = finalizer_rewards.get_mut(finalizer) {
+            if *bank != 0 {
+                reverts.push((*finalizer, *bank));
+                *bank = 0;
+            }
+        }
+    }
+    reverts
+}
+
 
 /// The staking reward every block at `height` pays (variable reward disabled): the block subsidy's
 /// `pos_subsidy`, which the consensus check withheld from the miner. Zero before activation.
