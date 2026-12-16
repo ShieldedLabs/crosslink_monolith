@@ -18,7 +18,7 @@
 # carries a quorum of Bonsai signatures; that each peer verifies node 3's co-signatures; that
 # node 3 signs as the new version from the first roster whose snapshot holds its certificate;
 # and that after the switch each node decides 10 heights at no worse than twice its own time a
-# height before the rotation, node 3 signing most of those certificates.
+# height before the rotation, node 3's share of the certificates at least half what it was.
 #
 # Each mode's run is in $OUT_DIR/pq4-<mode>/ (OUT_DIR defaults to out/; OUT names one run's
 # directory outright) and ends with a `measured:` block: real milliseconds per BFT height; per
@@ -253,10 +253,17 @@ check_pq() {
     say "node$n after the switch: $post ms a height over BFT heights $ha..$hb (before: ${PRE_MS[$n]})"
     [ "$post" -le $(( 2 * PRE_MS[n] )) ] || fail "node$n took $post ms a height after the switch, over twice its ${PRE_MS[$n]} before"
   done
+  # A certificate holds the first quorum of precommits its decider gathered, 3 of the 4, so whose
+  # signature it leaves out follows arrival order, not validity: in Outlined node 3's is often
+  # last for many heights running, before the rotation as after it. So node 3's share of the
+  # certificates after the switch is held to at least half its share before the rotation.
+  signed_by() { grep -c "signer_ids=\"\{0,1\}[^ ]*${ID[$ROTATE]}"; }
+  before=$(pq_lines 0 | sed -n "${STEADY[0]},${PRE[0]}p"); pre_total=$(echo "$before" | grep -c .); pre_with=$(echo "$before" | signed_by)
   after=$(pq_lines 0 | awk -v s="$SWITCH" '{ if (match($0, / height=[0-9]+/) && substr($0, RSTART + 8, RLENGTH - 8) + 0 > s + 1) print }')
-  total=$(echo "$after" | grep -c .); with=$(echo "$after" | grep -c "signer_ids=\"\{0,1\}[^ ]*${ID[$ROTATE]}")
-  say "after BFT height $((SWITCH + 1)): $total certificates decided on node0, $with carrying node$ROTATE's signature"
-  [ $(( 2 * with )) -gt "$total" ] || fail "only $with of the $total certificates after the switch carry node$ROTATE's v$ROT_V signature"
+  total=$(echo "$after" | grep -c .); with=$(echo "$after" | signed_by)
+  say "certificates on node0 carrying node$ROTATE's signature: $pre_with of $pre_total before the rotation, $with of $total after BFT height $((SWITCH + 1))"
+  [ "$with" -gt 0 ] && [ $(( 2 * with * pre_total )) -ge $(( pre_with * total )) ] \
+    || fail "$with of the $total certificates after the switch carry node$ROTATE's v$ROT_V signature, under half its $pre_with of $pre_total before"
 
   #-- every certificate is a quorum of Bonsai signatures: each decision on each node, and each PoW block
   for n in $NODES; do
