@@ -409,9 +409,9 @@ Steps to compute $S(r)$:
 5. Return $S$.
 
 A bond that is withdrawn in $E_{A-1}$ is not added by steps 2 and 3, and no bond of $S(r)$ is
-withdrawn ([W1](#rationale-for-the-slash-window)). A bond that is already burned stays burned. Rules
-are processed in canonical order, each at its own activation height, and a bond burned by one is
-skipped by the next.
+withdrawn ([W1](#the-slash-window)). A bond that is already burned stays burned. Rules are processed
+in canonical order, each at its own activation height, and a bond burned by one is skipped by the
+next.
 
 $S(r)$ is the set of bonds that were delegated to a finalizer in $F$ at the end of some block of
 $[A - W, A)$, together with the bonds that a retarget in a block of the interior moved from a
@@ -537,73 +537,84 @@ constant that the Constants table gives for that network.
 
 # Rationale
 
-## Rationale for the validity checks of a slash fork set
-
-SF1 makes block $A_i$ the first block of a staking day, and for $A_i = P$ the slash window then
-reaches back to the first block. SF3 allows no two rules at one activation height, whatever their
-other parts. SF4 skips proof-of-work-only rules, so one of them between two rules with BFT heights
-does not hide a decrease between those two, and it allows several rules to share one BFT height. SF6
-makes a rule name only keys for which a finalizer minted an address, so a mistyped key is refused
-when the rule is read. SF7 is the limit of the one-byte rule count of a TFC.
-
 ## Rationale for social slashing
+
+### Why users decide
 
 The protocol cannot agree on vote sets: two proof-of-work chains can both be valid and cite
 different TFCs, and the votes of a finalizer are not all visible on chain. "Well behaved" is not a
-precise property, and a stall cannot be proven permanent. Any automatic rule would punish some
-honest finalizer for a network partition or a bug in its software, and would have to be trusted
-never to misfire against a majority. A fork that users choose leaves the judgement to the people who
-bear the loss, and keeps the rest of the protocol free of a rule it cannot state exactly. Crosslink
-2 [^tfl-book] accepts slashing fees as a risk to delegators and requires that finalizers have no
-discretionary control over delegated funds; a burn pays no one, so nobody gains by causing one.
-
-## Rationale for the five-component model
+precise property, and a stall cannot be proven permanent. An automatic rule, such as burning a
+double-signing finalizer on proof, would cover equivocation but not stalls or censorship, the
+failures that matter for liveness. It would also punish some honest finalizer for a network
+partition or a bug in its software, and would have to be trusted never to misfire against a
+majority. A fork that users choose leaves the judgement to the people who bear the loss, and keeps
+the rest of the protocol free of a rule it cannot state exactly. Crosslink 2 [^tfl-book] accepts
+slashing fees as a risk to delegators and requires that finalizers have no discretionary control
+over delegated funds; a burn pays no one, so nobody gains by causing one.
 
 The system has five components, each responsible for preventing certain attacks or for holding
 others accountable. Wallets protect a user's funds and privacy. Miners include transactions and
 advance the chain, which gives liveness and censorship resistance. Finalizers prevent rollbacks, and
 a third of the stake is enough to stall them. Stakers hold finalizers accountable by retargeting
 bonds away from ill-behaved ones. Users, collectively, hold stakers accountable: if stakers fail in
-that duty, users can disempower and punish them with an emergency user-led hard fork, as the Steem
-community did.
+that duty, users can disempower and punish them with an emergency user-led hard fork. A slash fork
+is that power used in a structured way, with a tested implementation and few inputs, and not as an
+ad hoc code change made under time pressure. The model also shows a limit. Stakers need censorship
+resistance to create, retarget, unbond and withdraw, so a majority of hash power that censors
+staking actions can stop stakers from doing their part, and a slash fork then needs the miners'
+agreement on which chain to extend.
 
-A slash fork is that power used in a structured way, with a tested implementation and few inputs,
-and not as an ad hoc code change made under time pressure. The model also shows a limit. Stakers
-need censorship resistance to create, retarget, unbond and withdraw, so a majority of hash power
-that censors staking actions can stop stakers from doing their part, and a slash fork then needs the
-miners' agreement on which chain to extend.
+A proposed norm limits emergency user-led hard forks to failures of layer-1 security properties:
+finality, liveness and censorship resistance. A large share of stake or hash power is not itself a
+failure. The norm is a social agreement and the protocol does not enforce it.
 
-## Rationale for configuring a slash fork
+### Why a small rule
 
 Two aims pull apart: users should have real control, so that the decision is not centralised; and it
 should be easy for everyone to make the same decision, because divergent decisions make several hard
 forks. A free-form change to the software offers too large a space to reach agreement on, exposes
 edge cases that corrupt state or let an action on the proof-of-work side make the BFT decisions
 meaningless, and excludes people who do not write code. A rule with an activation height, a BFT
-height and a list of finalizers has few enough choices that users can converge on it.
-
-## Rationale for signed addresses
+height and a list of finalizers has few enough choices that users can converge on it. A rule burns
+whole bonds and whole lockbox balances: a fraction is a parameter on which users would disagree, so
+the choice reduces to which finalizers to terminate, and when.
 
 A bare key can be mistyped into the key of a finalizer that did nothing wrong, and the burn would
 then fall on its delegators. An address carries the finalizer's own signature, so a rule can name
-only a key that a finalizer minted an address for; this is the same capability that stops a bond
-from being delegated to a mistyped key. The signatures ride in the rule that the TFC and the
-namespace commit to, so every node checks the same addresses.
+only a key that a finalizer minted an address for, as a bond can be delegated only to such a key.
+The signatures ride in the rule that the TFC and the namespace commit to, so every node checks the
+same addresses.
 
-## Rationale for burning whole bonds
+### The threat as the incentive
 
-A partial or tunable slash adds a parameter every user must agree on, and a fraction is a point on
-which users will disagree. A whole bond is burned or it is not; the choice is reduced to which
-finalizers to terminate, and to when.
+A burn is the fallback. The intended dynamic is that misbehaviour is obvious early, honest
+delegators retarget before the window opens, and the finalizer loses its stake to the threat and not
+to the fork. A finalizer whose delegators leave has little left to vote with, and a delegator who
+stays on a failed finalizer accepts the risk. The deterrent rests on delegators expecting that users
+will adopt a fork, so it needs the norm to be known in advance and adoption to be cheap. This is why
+a rule has few inputs and why a window of about five days at 25-second blocks gives delegators time
+to read a proposal and act.
 
-## Rationale for burning the lockbox
+The scenarios differ in how clear the failure is. In an outright stall, BFT stops with identifiable
+offline participants and available information stays consistent. In a flaky stall, BFT stalls,
+resumes and stalls again, and TFCs may be decided between the creation of a rule and its adoption;
+AD2 and the divergence rules cover it. In a spring clean no stall occurs, but the stake-weighted
+share of finalizers that actually vote drifts toward two thirds because some are permanently gone; a
+slash fork then acts as a deadline by which stakers move, more than as a punishment.
+
+## Rationale for the burn
+
+Most staking actions that landed on chain are unrelated to any terminated finalizer. Reclaiming them
+would be unjust and would need extra machinery, and in a long stall, ignoring them would look like a
+very large reorganization. So a slash fork respects them, and burns only the bonds delegated to a
+terminated finalizer in the slash window, and its lockbox.
 
 A finalizer earns commission into its lockbox. If the lockbox survived, a terminated finalizer could
 convert it into a fresh bond after $A$, outside the burn set, and keep both its stake and the means
 to return to the roster, so only its delegators would be punished. BB4 and BB5 make the burn fall on
 the finalizer's own earnings as well.
 
-## Rationale for the slash window
+### The slash window
 
 If only bonds delegated to a terminated finalizer at block $A$ were burned, a delegator who saw
 misbehaviour coming could unbond, wait out the staking action delay, withdraw and retarget before
@@ -613,6 +624,10 @@ window that leaves no bond able to withdraw before $A$. A longer window would bu
 in time, for reasons that may have no bearing on the failure. Bonds that retargeted away inside the
 window are burned, so stake cannot hop to a safe finalizer at the last moment, and a retarget before
 the window is a delegator's own act of accountability that costs nothing.
+
+W1 depends on block $A - W$ falling just after a staking day, which is why SF1 makes every
+activation height a multiple of $P$: any other height would need a different window for each rule.
+For $A = P$ the window then reaches back to the first block.
 
 Let $\delta = D + 1$, so $\delta > D$ as the staking calendar requires.
 
@@ -630,31 +645,13 @@ than needed. For $D < P$, a bond active at the end of block $A - W - 1$ can unbo
 the last of a staking day, and withdraw at the first staking-day block at or after
 $A - W - 1 + \delta$, which is below $A$.
 
-## Rationale for the threat as the incentive
-
-A burn is the fallback. The intended dynamic is that misbehaviour is obvious early, honest
-delegators retarget before the window opens, and the finalizer loses its stake to the threat and not
-to the fork. A finalizer whose delegators leave has little left to vote with, and a delegator who
-stays on a failed finalizer accepts the risk. The deterrent rests on delegators expecting that users
-will adopt a fork, so it needs the norm to be known in advance and adoption to be cheap. This is why
-a rule has few inputs and why a window of about five days at 25-second blocks gives delegators time
-to read a proposal and act.
-
-## Rationale for respecting landed staking actions
-
-Most staking actions that landed on chain are unrelated to any terminated finalizer. Reclaiming them
-would be unjust and would need extra machinery, and in a long stall, ignoring them would look like a
-very large reorganization.
-
-## Rationale for a voting roster that is a function of finalized state
+## Rationale for the voting roster and the vote namespace
 
 Bounded Tendermint assumes every finalizer has the same voting roster. Chains may validly disagree
 about recent proof-of-work, so the roster after a slash cannot depend on staking actions up to the
 activation tip, nor on the highest TFC the proof-of-work chain points at, which chains may disagree
 on. The roster is a function of the snapshot of the previous TFC and the slash fork set, which both
 sides compute, and the exclusion ends at the snapshot for the same reason.
-
-## Rationale for the vote namespace
 
 Without a namespace, a finalizer on the old set and one on the new set would count each other's
 votes, and a node could be led across the fork by a combination of the two. With one, a node on a
@@ -672,32 +669,10 @@ until $A$. It does not decrease, and rises only in a TFC that carries rules, so 
 raise it without a rule that every honest node has also adopted; a proposer that could raise it
 freely could make every later TFC unusable by proof-of-work.
 
-## Rationale for activation heights at multiples of the staking period
-
-W1 depends on block $A - W$ falling just after a staking day. Any other height would need a
-different window for each rule.
-
-## Rationale for the scenarios
-
-In an outright stall, BFT stops with identifiable offline participants and available information
-stays consistent; this is the clean case. In a flaky stall, BFT stalls, resumes and stalls again, a
-gradient and not a category, and TFCs may be decided between the creation of a slash fork rule and
-its adoption; AD2 and the divergence rules above cover it. In a spring clean, no stall occurs, but
-the stake-weighted share of finalizers that actually vote drifts toward two thirds because some are
-permanently gone; a slash fork then acts as a deadline by which stakers move, more than as a
-punishment.
-
-## Rationale for the legitimate uses of a slash fork
-
-A proposed norm limits emergency user-led hard forks to failures of layer-1 security properties:
-finality, liveness and censorship resistance. A large share of stake or hash power is not itself a
-failure, and a slash fork does not exist to resolve disputes or to disadvantage participants for
-being large. The norm is a social agreement and the protocol does not enforce it.
-
-## Rationale for not slashing automatically
-
-An automatic rule, such as burning a double-signing finalizer on proof, would work for equivocation
-but not for stalls or censorship, which are the failures that matter for liveness.
+The remaining checks of a valid set follow from this. SF3 allows no two rules at one activation
+height, whatever their other parts. SF4 skips proof-of-work-only rules, so one of them between two
+rules with BFT heights does not hide a decrease between those two, and it allows several rules to
+share one BFT height. SF7 is the limit of the one-byte rule count of a TFC.
 
 
 # Deployment

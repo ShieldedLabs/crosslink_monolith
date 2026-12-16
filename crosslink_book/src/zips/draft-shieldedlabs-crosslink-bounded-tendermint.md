@@ -582,20 +582,16 @@ network](#values-per-network) differ, and those for Mainnet are still to be set.
 
 # Rationale
 
-## Rationale for Tendermint
+## Rationale for the protocol and its weights
 
 One quorum of precommits decides a height and fits in a fat pointer; safety needs no synchrony; the
 specification is short and has a proof [^tendermint]; independent implementations exist. Crosslink
 decides at most one TFC per new proof-of-work snapshot, slow enough that protocols that overlap
 heights or finalize many blocks per message are not needed.
 
-## Rationale for stake weights
-
 Counting finalizers would let a party that splits its stake vote once per finalizer, and give a
 finalizer with almost no stake the same say as one with a great deal. Weighting by stake makes the
 share of voting power an attacker holds equal to the stake it puts at risk.
-
-## Rationale for the fault threshold
 
 Two quorums of more than $2S/3$ overlap in more than $S/3$ of the power, so they share an honest
 finalizer while the faulty power $F < S/3$; a quorum is reachable while $F < S/3$, since the honest
@@ -604,7 +600,14 @@ the total is arbitrary, and a threshold of at least two thirds would let $f$ equ
 values to a quorum on a total that is not of that form. The strict form closes that gap. Witness
 weight, more than $S/3$, is the least that faulty finalizers alone cannot reach while $F < S/3$.
 
-## Rationale for the safety argument
+Every finalizer computes the proposer of any round from the roster alone, and every member proposes
+within $n$ rounds, which bounds the wait for an honest proposer. The cost is that a finalizer with
+little stake proposes as often as one with much, and a staker that splits its stake across several
+seats gets more turns. A draw in proportion to stake, without replacement within a height, keeps the
+bound for a height's first $n$ rounds and removes the cost, but it lengthens the wait from an
+arbitrary round, and the termination argument relies on the bound of $n$; it is open.
+
+## Rationale for the safety and liveness arguments
 
 Agreement is the argument of [^tendermint]: a value decided in round $\rho$ was precommitted, so
 locked, by a quorum; a different value can reach a prevote certificate in a later round only if a
@@ -615,15 +618,15 @@ certificates, more than $S/3$ of the power, signed two precommits of a round or 
 lock in a later round; the certificates are the evidence, so safety is accountable [^tendermint]. A
 slash fork is the response; see Crosslink: Slash Forks [^crosslink-slash-forks]. The only change to
 the argument is that a re-proposal carries its certificate, since a finalizer holds the votes of the
-current round only.
+current round only. Evidence of equivocation can be checked by any node, but a rule that burned
+stake on it would let a bug, a duplicated key or a bad release destroy bonds with no human
+judgement, so termination is left to a slash fork.
 
-## Rationale for the liveness argument
-
-Assume partial synchrony, with the unknown stabilisation time of [^tendermint]. Timers grow without
-bound, so from some round they outlast any message delay. Rule 10 stops a round before a quorum of
-precommits has been seen, and rule 11 brings finalizers behind a round that more than a third of the
-power has reached, an honest finalizer being among that third. Rotation gives an honest proposer a
-turn within $n$ rounds; if its proposal reaches all in time and every honest finalizer's
+For liveness, assume partial synchrony, with the unknown stabilisation time of [^tendermint]. Timers
+grow without bound, so from some round they outlast any message delay. Rule 10 stops a round before
+a quorum of precommits has been seen, and rule 11 brings finalizers behind a round that more than a
+third of the power has reached, an honest finalizer being among that third. Rotation gives an honest
+proposer a turn within $n$ rounds; if its proposal reaches all in time and every honest finalizer's
 $\mathsf{valid}$ and $\mathsf{votes}$ answers are yes, the honest power, more than two thirds,
 prevotes and precommits it and it is decided. Locks do not block this: a proposer holding a valid
 value re-proposes it with its certificate.
@@ -638,7 +641,7 @@ question reads reach the honest finalizers before, or soon after, the proposal; 
 propose step until the question is determined, or the timer ends, would restore the paper's argument
 and is safe by the same reasoning.
 
-## Rationale for validity as a moving predicate
+## Rationale for validity and the voting rule
 
 Tendermint's proof takes $\mathsf{valid}$ as a fixed function of the value. Here it is a function of
 the value, the previous TFC and the headers, which every finalizer computes alike once it holds the
@@ -652,8 +655,6 @@ validity, only quorums and locks, and voting nil where a vote for a value was po
 later, cannot cause two decisions; liveness uses that an honest proposer's value becomes valid for
 every honest finalizer once the blocks arrive.
 
-## Rationale for separating the voting rule from validity
-
 Whether a snapshot is deep on a finalizer's own chain differs between finalizers and over time. In
 validity it would make a decision depend on which node judges, and a finding kept from before a
 reorganization would let a precommit through that the finalizer's chain no longer supports. As a
@@ -663,33 +664,25 @@ adoption because a snapshot can leave a best chain between the messages. It is n
 decision, which any node accepts on its certificate. The cost is liveness: a height whose proposals
 keep landing off the best chains of more than a third of the power does not decide.
 
-## Rationale for certificates on re-proposals
+## Rationale for the messages
 
 A finalizer holds the votes of the current round only, so it cannot judge a valid round from memory;
-the certificate lets it, without trusting the proposer.
-
-## Rationale for round entry votes
-
-Over a lossy network, a finalizer that missed a round change learns of it from the message that
-justifies it. This is rule 55 of [^tendermint] with the evidence attached.
-
-## Rationale for a short, fixed vote
+the certificate on a re-proposal lets it, without trusting the proposer. Likewise, over a lossy
+network a finalizer that missed a round change learns of it from the round entry vote that justifies
+it; this is rule 55 of [^tendermint] with the evidence attached. A finalizer replaces a counted vote
+only on a quorum that includes the new one, so a certificate that has formed is buildable by every
+node that sees it.
 
 A vote is 76 bytes, so a precommit certificate is a few hundred bytes plus signatures, small enough
-for every proof-of-work block.
+for every proof-of-work block. A string fixed per height, the vote namespace, separates votes cast
+under different rules, such as on either side of a slash fork, without changing the vote's format;
+see Crosslink: Slash Forks [^crosslink-slash-forks].
 
-## Rationale for the vote namespace
-
-A string fixed per height separates votes cast under different rules, such as on either side of a
-slash fork, without changing the vote's format; see Crosslink: Slash Forks [^crosslink-slash-forks].
-
-## Rationale for covering the timeouts in the round commitment
-
-Proposals and round entry votes sign over the whole configuration of the height, so a finalizer that
-runs other parameters, even liveness-only ones, is visibly not in the same protocol and cannot be
-mistaken for a faulty member. The price is that the timeouts and the retransmission period are
-network parameters and not local settings. Votes do not bind it, so that a fat pointer stays
-checkable from the roster and the namespace alone.
+Proposals and round entry votes sign over the whole configuration of the height, timeouts included,
+so a finalizer that runs other parameters, even liveness-only ones, is visibly not in the same
+protocol and cannot be mistaken for a faulty member. The price is that the timeouts and the
+retransmission period are network parameters and not local settings. Votes do not bind it, so that a
+fat pointer stays checkable from the roster and the namespace alone.
 
 ## Rationale for persistence before signing
 
@@ -698,26 +691,6 @@ which to every other node is equivocation. Writing the intent first, and signing
 again on restart, makes a restart safe at the cost of one synchronous write per message; a
 deterministic signature makes the repeat identical. A finalizer that has lost its records cannot
 tell what it signed, so it stays silent up to where it can prove it has not, rather than guess.
-
-## Rationale for proposer rotation
-
-Every finalizer computes the proposer of any round from the roster alone, and every member proposes
-within $n$ rounds, which bounds the wait for an honest proposer. The cost is that a finalizer with
-little stake proposes as often as one with much, and a staker that splits its stake across several
-seats gets more turns. A draw in proportion to stake, without replacement within a height, keeps the
-bound for a height's first $n$ rounds and removes the cost, but it lengthens the wait from an
-arbitrary round, and the termination argument relies on the bound of $n$; it is open.
-
-## Rationale for no automatic punishment
-
-Evidence of equivocation can be checked by any node, but a rule that burned stake on it would let a
-bug, a duplicated key or a bad release destroy bonds with no human judgement; Crosslink leaves
-termination to a slash fork.
-
-## Rationale for counting the first vote
-
-A finalizer replaces a counted vote only on a quorum that includes the new one, so a certificate
-that has formed is buildable by every node that sees it.
 
 
 # Deployment
