@@ -275,9 +275,7 @@ Validity is the same for every validator. Whether a finalizer votes for a valid 
 - **Confirmed best-chain criterion.** $\mathsf{snapshot}(B)$ is in $\mathit{best}$ at depth at least $\sigma$, that is, $\mathsf{snapshot}(B) \preceq T\lceil^{\sigma}$, and
 - **Fork criterion.** $B$ extends the TFC fork that the best chain names. Let $C = \mathsf{LF}(T)$ when $T$'s fat pointer is not null. If $\mathsf{ht}(C) < \mathsf{ht}(B)$, the parent of $B$ is $C$ or a descendant of $C$. Otherwise the parent of $B$ is the ancestor of $C$ at BFT height $\mathsf{ht}(B) - 1$. While the best chain names no TFC at or past the height of the fork, the parent of $B$ is on the fork of that height that the finalizer stored first.
 
-A finalizer for which $B$ is not yet determinable, or that does not hold $\mathsf{snapshot}(B)$, does not vote for $B$. A node holds the TFCs of every fork it hears of, judges each against its own ancestry by hash, and accepts a proof-of-work block that names a TFC on a fork it has not followed.
-
-TODO: What bounds the work and storage a node spends on TFCs of forks it does not follow?
+A finalizer for which $B$ is not yet determinable, or that does not hold $\mathsf{snapshot}(B)$, does not vote for $B$. A node accepts a proof-of-work block that names a TFC it did not store, judging that TFC against its own ancestry, and replaces its stored chain of TFCs with the fork the best chain names.
 
 1. **Asked before every vote.** The finalizer evaluates the conditions before every prevote for $B$, before every precommit for $B$, and before it adopts $B$ as its valid value in a round, each time anew.
 2. **Withholding.** A finalizer for which the condition is false does none of these. Bounded Tendermint proceeds as if the messages that call for the vote had not arrived: the timeout of the step votes nil, and a later evaluation that finds the condition true votes for $B$ if the step has not ended.
@@ -712,8 +710,6 @@ TODO: A block is identified by a hash that includes its fat pointer, and a TFC c
 TODO: The node reports finality over placeholder RPC methods, with three statuses and no confirmation count, and without the condition of W4. The light-wallet server does not yet tell clients about finality.
 
 TODO: A node that cannot follow the BFT chain, as in B4, drops BFT altogether, and its operator resynchronizes.
-
-The validity and voting rules of bounded Tendermint are being reworked in the code. This document states validity as valid, invalid or not yet determinable, and the code is expected to follow.
 
 
 # Open issues
