@@ -1,0 +1,65 @@
+Picked up JAVA_TOOL_OPTIONS: -XX:ActiveProcessorCount=2
+# Usage statistics is OFF. We care about your privacy.
+# If you want to help our project, consider enabling statistics with config --enable-stats=true.
+
+Output directory: /var/tmp/d28-retention-20261129/tenderlink/formal/results/retention-combined-diagnostics/_apalache-out/server/2026-11-29T16-42-30_1408759763753239364
+# APALACHE version: 0.62.4 | build: 7954daf                       I@16:42:30.797
+Starting checker server on port 8922...                           I@16:42:30.803
+The Apalache server is running on port 8922. Press Ctrl-C to stop.
+Nov 29, 2026 4:42:33 PM com.google.protobuf.GeneratedMessage warnPre22Gencode
+WARNING: Vulnerable protobuf generated type in use: io.grpc.reflection.v1alpha.ServerReflectionRequest
+As of 2022/09/29 (release 21.7) makeExtensionsImmutable should not be called from protobuf gencode. If you are seeing this message, your gencode is vulnerable to a denial of service attack. You should regenerate your code using protobuf 25.6 or later. Use the latest version that meets your needs. However, if you understand the risks and wish to continue with vulnerable gencode, you can set the system property `-Dcom.google.protobuf.use_unsafe_pre22_gencode` on the command line to silence this warning. You also can set `-Dcom.google.protobuf.error_on_unsafe_pre22_gencode` to throw an error instead. See security vulnerability: https://github.com/protocolbuffers/protobuf/security/advisories/GHSA-h4h5-3hr4-j3g2
+PASS #0: SanyParser                                               I@16:42:34.501
+PASS #1: TypeCheckerSnowcat                                       I@16:42:36.213
+ > Running Snowcat .::.                                           I@16:42:36.213
+ > Your types are purrfect!                                       I@16:43:06.531
+ > All expressions are typed                                      I@16:43:06.531
+PASS #2: ConfigurationPass                                        I@16:43:06.532
+  > Set the initialization predicate to q::init                   I@16:43:06.537
+  > Set the transition predicate to q::step                       I@16:43:06.538
+  > Set an invariant to q::inv                                    I@16:43:06.539
+PASS #3: DesugarerPass                                            I@16:43:06.545
+  > Desugaring...                                                 I@16:43:06.545
+PASS #4: InlinePass                                               I@16:43:06.574
+Leaving only relevant operators: CInitPrimed, q::init, q::initPrimed, q::inv, q::step I@16:43:06.575
+PASS #5: TemporalPass                                             I@16:43:06.786
+  > Rewriting temporal operators...                               I@16:43:06.786
+  > No temporal property specified, nothing to encode             I@16:43:06.786
+PASS #6: InlinePass                                               I@16:43:06.786
+Leaving only relevant operators: CInitPrimed, q::init, q::initPrimed, q::inv, q::step I@16:43:06.786
+PASS #7: PrimingPass                                              I@16:43:06.836
+  > Introducing q::initPrimed for q::init'                        I@16:43:06.838
+PASS #8: VCGen                                                    I@16:43:06.846
+  > Producing verification conditions from the invariant q::inv   I@16:43:06.846
+  > VCGen produced 1 verification condition(s)                    I@16:43:06.857
+PASS #9: PreprocessingPass                                        I@16:43:06.867
+  > Before preprocessing: unique renaming                         I@16:43:06.867
+ > Applying standard transformations:                             I@16:43:06.874
+  > PrimePropagation                                              I@16:43:06.875
+  > Desugarer                                                     I@16:43:06.896
+  > UniqueRenamer                                                 I@16:43:06.951
+  > Normalizer                                                    I@16:43:07.038
+  > SetMembershipSimplifier                                       I@16:43:07.090
+  > Keramelizer                                                   I@16:43:07.123
+  > After preprocessing: UniqueRenamer                            I@16:43:07.195
+PASS #10: TransitionFinderPass                                    I@16:43:07.338
+  > Found 1 initializing transitions                              I@16:43:07.375
+  > Found 1 transitions                                           I@16:43:07.376
+  > No constant initializer                                       I@16:43:07.377
+  > Applying unique renaming                                      I@16:43:07.379
+PASS #11: OptimizationPass                                        I@16:43:07.439
+ > Applying optimizations:                                        I@16:43:07.444
+  > ConstSimplifier                                               I@16:43:07.445
+  > ExprOptimizer                                                 I@16:43:07.578
+  > SetMembershipSimplifier                                       I@16:43:07.650
+  > ConstSimplifier                                               I@16:43:07.681
+PASS #12: AnalysisPass                                            I@16:43:07.831
+ > Marking skolemizable existentials and sets to be expanded...   I@16:43:07.834
+  > Skolemization                                                 I@16:43:07.834
+  > Expansion                                                     I@16:43:07.843
+  > Remove unused let-in defs                                     I@16:43:07.875
+ > Running analyzers...                                           I@16:43:07.896
+  > Introduced expression grades                                  I@16:43:07.907
+PASS #13: BoundedChecker                                          I@16:43:07.907
+error: Connection dropped
+T15:44Z by parent-approved bounded recovery: same pre-State0 BoundedChecker stall; superseded by equivalent scalar-column generator. No projection proof.

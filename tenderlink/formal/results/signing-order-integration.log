@@ -1,0 +1,106 @@
+test_all_source_slices_unchanged (__main__.ExtractionTests.test_all_source_slices_unchanged) ... ok
+test_exact_and_line (__main__.ExtractionTests.test_exact_and_line) ... ok
+test_missing_and_duplicate (__main__.ExtractionTests.test_missing_and_duplicate) ... ok
+
+----------------------------------------------------------------------
+Ran 3 tests in 0.003s
+
+OK
+Extracted /home/sam/dev/crosslink_monolith/tenderlink/formal/.tmp/signing-order-integration/signing-order-generated.rs
+Command: /var/tmp/d28-rust-arithmetic-20261129/tenderlink/formal/results/machine-arithmetic-toolchain/kani-0.68.0/bin/kani-driver /home/sam/dev/crosslink_monolith/tenderlink/formal/.tmp/signing-order-integration/signing-order-generated.rs --output-format terse -j 2 -Z unstable-options --harness-timeout 240s
+Kani Rust Verifier 0.68.0 (standalone)
+CBMC 6.11.0
+warning: use of an unstable feature
+ --> <crate attribute>:1:12
+  |
+1 | #![feature(register_tool)]
+  |            ^^^^^^^^^^^^^
+  |
+  = note: requested on the command line with `--force-warn unstable-features`
+
+warning: hiding a lifetime that's elided elsewhere is confusing
+   --> /home/sam/dev/crosslink_monolith/tenderlink/formal/.tmp/signing-order-integration/signing-order-generated.rs:118:15
+    |
+118 |     fn config(&self) -> Option<&Config> { Some(&self.c) }
+    |               ^^^^^            ^^^^^^^
+    |               |                ||
+    |               |                |the same lifetime is hidden here
+    |               |                the same lifetime is elided here
+    |               the lifetime is elided here
+    |
+    = help: the same lifetime is referred to in inconsistent ways, making the signature confusing
+    = note: `#[warn(mismatched_lifetime_syntaxes)]` on by default
+help: use `'_` for type paths
+    |
+118 |     fn config(&self) -> Option<&Config<'_>> { Some(&self.c) }
+    |                                       ++++
+
+warning: hiding a lifetime that's elided elsewhere is confusing
+   --> /home/sam/dev/crosslink_monolith/tenderlink/formal/.tmp/signing-order-integration/signing-order-generated.rs:175:10
+    |
+175 |     fn c(&self) -> &Config { self.store.config().expect("sealed CONFIG") }
+    |          ^^^^^     ^^^^^^^
+    |          |         ||
+    |          |         |the same lifetime is hidden here
+    |          |         the same lifetime is elided here
+    |          the lifetime is elided here
+    |
+    = help: the same lifetime is referred to in inconsistent ways, making the signature confusing
+help: use `'_` for type paths
+    |
+175 |     fn c(&self) -> &Config<'_> { self.store.config().expect("sealed CONFIG") }
+    |                           ++++
+
+warning: 3 warnings emitted
+
+Thread 1: Checking harness failure_retires_and_blocks_continuation...
+Thread 0: Checking harness reachable_failures_old_or_new_durable_image...
+Thread 0: 
+VERIFICATION RESULT:
+ ** 0 of 832 failed (1 unreachable)
+
+VERIFICATION:- SUCCESSFUL
+Verification Time: 23.588583s
+
+Thread 0: Checking harness reachable_new_signature_and_preexisting_replay...
+Thread 1: 
+VERIFICATION RESULT:
+ ** 0 of 833 failed
+
+VERIFICATION:- SUCCESSFUL
+Verification Time: 96.28618s
+
+Thread 1: Checking harness vote_immutable_existing_intent_and_nil_lock...
+Thread 0: 
+VERIFICATION RESULT:
+ ** 0 of 770 failed (1 unreachable)
+
+VERIFICATION:- SUCCESSFUL
+Verification Time: 76.57831s
+
+Thread 0: Checking harness checkpoint_and_finish_error_classification...
+Thread 0: 
+VERIFICATION RESULT:
+ ** 0 of 254 failed
+
+VERIFICATION:- SUCCESSFUL
+Verification Time: 2.6906655s
+
+Thread 0: Checking harness materialize_arbitrary_intent_own_and_failures...
+Thread 1: 
+VERIFICATION RESULT:
+ ** 0 of 862 failed
+
+VERIFICATION:- SUCCESSFUL
+Verification Time: 71.135994s
+
+Thread 0: 
+VERIFICATION RESULT:
+ ** 0 of 746 failed
+
+VERIFICATION:- SUCCESSFUL
+Verification Time: 71.00465s
+
+Manual Harness Summary:
+Complete - 6 successfully verified harnesses, 0 failures, 6 total.
+SIGNING_ORDER_INTEGRATION_PASS

@@ -24,6 +24,7 @@ use zebra_chain::{
     orchard,
     parallel::tree::NoteCommitmentTrees,
     parameters::{Network, GENESIS_PREVIOUS_BLOCK_HASH},
+    primitives::zcash_history::BlockCommitmentTreeRoots,
     sapling,
     serialization::{CompactSizeMessage, TrustedPreallocate, ZcashSerialize as _},
     transaction::{self, Transaction},
@@ -660,6 +661,18 @@ impl DiskWriteBatch {
         // In Zebra we include the nullifiers and note commitments in the genesis block because it simplifies our code.
         self.prepare_shielded_transaction_batch(zebra_db, finalized);
         self.prepare_trees_batch(zebra_db, finalized, prev_note_commitment_trees);
+        let trees = &finalized.treestate.note_commitment_trees;
+        self.prepare_flyclient_nodes_batch(
+            zebra_db,
+            network,
+            &finalized.block,
+            BlockCommitmentTreeRoots {
+                sapling: &trees.sapling.root(),
+                orchard: &trees.orchard.root(),
+                ironwood: &trees.ironwood.root(),
+            },
+            &zebra_db.history_tree(),
+        );
 
         // # Consensus
         //

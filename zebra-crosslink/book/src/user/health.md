@@ -7,8 +7,8 @@ disabled by default and can be enabled via configuration.
 ## Endpoints
 
 - `GET /healthy`
-  - `200 OK`: process is up and has at least the configured number of recently
-    live peers (default: 1)
+  - `200 OK`: process is up and has at least the configured number of connected
+    STP peers (default: 1).
   - `503 Service Unavailable`: not enough peers
 
 - `GET /ready`

@@ -1,0 +1,1 @@
+ check --out-dir=tenderlink/formal/results/followup-detail-decomposed/pvready --run-dir=tenderlink/formal/results/followup-detail-decomposed/pvready-raw --init=optimizedInit --next=DRPVReady --inv=DRProjectionPost --length=1 tenderlink/formal/results/followup-detail-decomposed/detail_refinement_optimized.tla

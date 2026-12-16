@@ -1,0 +1,44 @@
+Initial audit parser rejected check/summary count mismatch; not a failed proof. Investigating location-less compiler checks.
+reachable_flush_success_and_each_failure parsed 623 summary ('0', '629', '1')
+UNPARSED: Check 349: pointer_dereference.1
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer NULL"
+UNPARSED: Check 350: pointer_dereference.2
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer invalid"
+UNPARSED: Check 351: pointer_dereference.3
+	 - Status: SUCCESS
+	 - Description: "dereference failure: deallocated dynamic object"
+UNPARSED: Check 352: pointer_dereference.4
+	 - Status: SUCCESS
+	 - Description: "dereference failure: dead object"
+UNPARSED: Check 353: pointer_dereference.5
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer outside object bounds"
+UNPARSED: Check 354: pointer_dereference.6
+	 - Status: SUCCESS
+	 - Description: "dereference failure: invalid integer address"
+flush_control_and_snapshot_all_usize parsed 666 summary ('0', '672', '1')
+UNPARSED: Check 391: pointer_dereference.1
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer NULL"
+UNPARSED: Check 392: pointer_dereference.2
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer invalid"
+UNPARSED: Check 393: pointer_dereference.3
+	 - Status: SUCCESS
+	 - Description: "dereference failure: deallocated dynamic object"
+UNPARSED: Check 394: pointer_dereference.4
+	 - Status: SUCCESS
+	 - Description: "dereference failure: dead object"
+UNPARSED: Check 395: pointer_dereference.5
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer outside object bounds"
+UNPARSED: Check 396: pointer_dereference.6
+	 - Status: SUCCESS
+	 - Description: "dereference failure: invalid integer address"
+poison_monotone_and_error_mapping parsed 228 summary ('0', '228', '1')
+body_cache_predicate_all_usize parsed 15 summary ('0', '15', None)
+reachable_layout_boundaries parsed 141 summary ('0', '141', None)
+image_regions_exact_all_usize parsed 129 summary ('0', '129', '1')
+image_size_exact_all_usize parsed 54 summary ('0', '54', None)

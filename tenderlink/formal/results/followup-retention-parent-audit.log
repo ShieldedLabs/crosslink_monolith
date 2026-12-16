@@ -1,0 +1,8 @@
+direct-full-base: real raw terminal NoError/client0; exact monitorRealInit/proofAtom/depth0; unmasked State0 obligation held.
+direct-small-base: real raw terminal NoError/client0; exact monitorRealInit/proofAtom/depth0; unmasked State0 obligation held.
+direct-full-projection: real raw terminal NoError/client0; exact monitorInit/projectionAtom/depth0; unmasked State0 obligation held.
+direct-full-callback-part: real raw terminal NoError/client0; exact monitorInit/monitoredCallbackAtom/depth1; 19 distinct State1 alternatives, each held.
+Independent parent fixtures PASS: seven exact generator/phase tests and five private cleanup/lock/signal tests, plus no-write regeneration.
+Protocol source hashes match the command-time inputs. Historical wrapper-runner exit receipts with server_exit=null remain unchanged; raw completed proof results and later cleanup observations are separate evidence.
+Callback result is I(s) AND originalStep(s,s') IMPLIES callbackOK(s'); complete candidate preservation is still unproved. The full/small finite domains and original two-sided oracle are unchanged.
+The initial raw-log lookup used a nonexistent guessed diagnostic timestamp; audit above instead discovers exactly one recorded detailed.log within each named result directory and verifies its content. No result was inferred from the failed lookup.

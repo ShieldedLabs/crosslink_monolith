@@ -1,0 +1,22 @@
+# The block inspector, opened on a block of the mock chain.
+
+settle 300
+click 910 800
+expect "HASH"
+shot block_inspector
+
+# In a short window, the window's bottom holds it up from below its block. Made smaller
+# there, it keeps its top where it was, and its corner stays under the pointer.
+size 1920 700
+frame 30
+drag inspector_grip_held_up "Block Inspector Resize" -60 -60 6
+expect_cursor nwseresize
+shot block_inspector_held_up
+
+# Dragging its grip resizes it, and does not pan the block map behind it, which would close
+# the inspector.
+size mainline
+frame 30
+drag inspector_grip "Block Inspector Resize" -200 -150 10
+expect "HASH"
+shot block_inspector_resized

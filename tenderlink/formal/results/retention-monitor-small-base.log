@@ -1,0 +1,7 @@
+START_UTC=2026-11-29T16:10:40Z
+COMMAND: flock -s -w120 /home/sam/.cache/serenum_release/memory-perf.lock timeout -k10s 590s quint verify tenderlink/formal/retention_combined_monitor.qnt --main retention_combined_monitor_small --init monitorRealInit --step monitorStutter --invariant proofAtom --max-steps 0 --server-endpoint localhost:8922 --verbosity 2
+[ok] No violation found (29828ms).
+You may increase --max-steps.
+Use --verbosity to produce more (or less) output.
+EXIT=0
+END_UTC=2026-11-29T16:11:22Z

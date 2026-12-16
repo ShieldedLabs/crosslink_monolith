@@ -1,0 +1,2841 @@
+{
+  "#meta": {
+    "format": "ITF",
+    "format-description": "https://apalache-mc.org/docs/adr/015adr-trace.html",
+    "description": "Created by Apalache on Sun Nov 29 20:04:01 CET 2026",
+    "varTypes": {
+      "detailRefinement_d_nodes": "(Int -> { decision: Int, entry: Set({ kind: Int, round: Int, signer: Int, value: Int }), hasPending: Bool, hasSlot: Bool, justified: Bool, lockRound: Int, lockValue: Int, ownPC: Int, ownPV: Int, pc: (Int -> Int), pending: { round: Int, salt: Int, value: Int, vr: Int }, pendingStatus: Int, phase: Int, pv: (Int -> Int), round: Int, slot: { round: Int, salt: Int, value: Int, vr: Int }, status: Int, validRound: Int, validValue: Int })",
+      "detailRefinement_d_signed": "Set({ kind: Int, round: Int, signer: Int, value: Int })",
+      "detailRefinement_d_headers": "Set({ round: Int, salt: Int, value: Int, vr: Int })",
+      "beforeKernel": "{ lockId: (Int -> Int), lockRound: (Int -> Int), pc: Set(<<Int, Int, Int>>), pv: Set(<<Int, Int, Int>>), round: (Int -> Int) }",
+      "didStep": "Bool"
+    }
+  },
+  "vars": [
+    "detailRefinement_d_nodes",
+    "detailRefinement_d_signed",
+    "detailRefinement_d_headers",
+    "beforeKernel",
+    "didStep"
+  ],
+  "states": [
+    {
+      "#meta": {
+        "index": 0
+      },
+      "beforeKernel": {
+        "lockId": {
+          "#map": [
+            [
+              {
+                "#bigint": "0"
+              },
+              {
+                "#bigint": "1"
+              }
+            ],
+            [
+              {
+                "#bigint": "1"
+              },
+              {
+                "#bigint": "1"
+              }
+            ]
+          ]
+        },
+        "lockRound": {
+          "#map": [
+            [
+              {
+                "#bigint": "0"
+              },
+              {
+                "#bigint": "0"
+              }
+            ],
+            [
+              {
+                "#bigint": "1"
+              },
+              {
+                "#bigint": "0"
+              }
+            ]
+          ]
+        },
+        "pc": {
+          "#set": [
+            {
+              "#tup": [
+                {
+                  "#bigint": "0"
+                },
+                {
+                  "#bigint": "0"
+                },
+                {
+                  "#bigint": "1"
+                }
+              ]
+            },
+            {
+              "#tup": [
+                {
+                  "#bigint": "1"
+                },
+                {
+                  "#bigint": "0"
+                },
+                {
+                  "#bigint": "1"
+                }
+              ]
+            },
+            {
+              "#tup": [
+                {
+                  "#bigint": "2"
+                },
+                {
+                  "#bigint": "0"
+                },
+                {
+                  "#bigint": "0"
+                }
+              ]
+            },
+            {
+              "#tup": [
+                {
+                  "#bigint": "2"
+                },
+                {
+                  "#bigint": "0"
+                },
+                {
+                  "#bigint": "1"
+                }
+              ]
+            },
+            {
+              "#tup": [
+                {
+                  "#bigint": "2"
+                },
+                {
+                  "#bigint": "0"
+                },
+                {
+                  "#bigint": "2"
+                }
+              ]
+            },
+            {
+              "#tup": [
+                {
+                  "#bigint": "2"
+                },
+                {
+                  "#bigint": "1"
+                },
+                {
+                  "#bigint": "0"
+                }
+              ]
+            },
+            {
+              "#tup": [
+                {
+                  "#bigint": "2"
+                },
+                {
+                  "#bigint": "1"
+                },
+                {
+                  "#bigint": "1"
+                }
+              ]
+            },
+            {
+              "#tup": [
+                {
+                  "#bigint": "2"
+                },
+                {
+                  "#bigint": "1"
+                },
+                {
+                  "#bigint": "2"
+                }
+              ]
+            },
+            {
+              "#tup": [
+                {
+                  "#bigint": "3"
+                },
+                {
+                  "#bigint": "0"
+                },
+                {
+                  "#bigint": "0"
+                }
+              ]
+            },
+            {
+              "#tup": [
+                {
+                  "#bigint": "3"
+                },
+                {
+                  "#bigint": "0"
+                },
+                {
+                  "#bigint": "1"
+                }
+              ]
+            },
+            {
+              "#tup": [
+                {
+                  "#bigint": "3"
+                },
+                {
+                  "#bigint": "0"
+                },
+                {
+                  "#bigint": "2"
+                }
+              ]
+            },
+            {
+              "#tup": [
+                {
+                  "#bigint": "3"
+                },
+                {
+                  "#bigint": "1"
+                },
+                {
+                  "#bigint": "0"
+                }
+              ]
+            },
+            {
+              "#tup": [
+                {
+                  "#bigint": "3"
+                },
+                {
+                  "#bigint": "1"
+                },
+                {
+                  "#bigint": "1"
+                }
+              ]
+            },
+            {
+              "#tup": [
+                {
+                  "#bigint": "3"
+                },
+                {
+                  "#bigint": "1"
+                },
+                {
+                  "#bigint": "2"
+                }
+              ]
+            }
+          ]
+        },
+        "pv": {
+          "#set": [
+            {
+              "#tup": [
+                {
+                  "#bigint": "0"
+                },
+                {
+                  "#bigint": "0"
+                },
+                {
+                  "#bigint": "1"
+                }
+              ]
+            },
+            {
+              "#tup": [
+                {
+                  "#bigint": "0"
+                },
+                {
+                  "#bigint": "1"
+                },
+                {
+                  "#bigint": "2"
+                }
+              ]
+            },
+            {
+              "#tup": [
+                {
+                  "#bigint": "1"
+                },
+                {
+                  "#bigint": "0"
+                },
+                {
+                  "#bigint": "1"
+                }
+              ]
+            },
+            {
+              "#tup": [
+                {
+                  "#bigint": "1"
+                },
+                {
+                  "#bigint": "1"
+                },
+                {
+                  "#bigint": "2"
+                }
+              ]
+            },
+            {
+              "#tup": [
+                {
+                  "#bigint": "2"
+                },
+                {
+                  "#bigint": "0"
+                },
+                {
+                  "#bigint": "0"
+                }
+              ]
+            },
+            {
+              "#tup": [
+                {
+                  "#bigint": "2"
+                },
+                {
+                  "#bigint": "0"
+                },
+                {
+                  "#bigint": "1"
+                }
+              ]
+            },
+            {
+              "#tup": [
+                {
+                  "#bigint": "2"
+                },
+                {
+                  "#bigint": "0"
+                },
+                {
+                  "#bigint": "2"
+                }
+              ]
+            },
+            {
+              "#tup": [
+                {
+                  "#bigint": "2"
+                },
+                {
+                  "#bigint": "1"
+                },
+                {
+                  "#bigint": "0"
+                }
+              ]
+            },
+            {
+              "#tup": [
+                {
+                  "#bigint": "2"
+                },
+                {
+                  "#bigint": "1"
+                },
+                {
+                  "#bigint": "1"
+                }
+              ]
+            },
+            {
+              "#tup": [
+                {
+                  "#bigint": "2"
+                },
+                {
+                  "#bigint": "1"
+                },
+                {
+                  "#bigint": "2"
+                }
+              ]
+            },
+            {
+              "#tup": [
+                {
+                  "#bigint": "3"
+                },
+                {
+                  "#bigint": "0"
+                },
+                {
+                  "#bigint": "0"
+                }
+              ]
+            },
+            {
+              "#tup": [
+                {
+                  "#bigint": "3"
+                },
+                {
+                  "#bigint": "0"
+                },
+                {
+                  "#bigint": "1"
+                }
+              ]
+            },
+            {
+              "#tup": [
+                {
+                  "#bigint": "3"
+                },
+                {
+                  "#bigint": "0"
+                },
+                {
+                  "#bigint": "2"
+                }
+              ]
+            },
+            {
+              "#tup": [
+                {
+                  "#bigint": "3"
+                },
+                {
+                  "#bigint": "1"
+                },
+                {
+                  "#bigint": "0"
+                }
+              ]
+            },
+            {
+              "#tup": [
+                {
+                  "#bigint": "3"
+                },
+                {
+                  "#bigint": "1"
+                },
+                {
+                  "#bigint": "1"
+                }
+              ]
+            },
+            {
+              "#tup": [
+                {
+                  "#bigint": "3"
+                },
+                {
+                  "#bigint": "1"
+                },
+                {
+                  "#bigint": "2"
+                }
+              ]
+            }
+          ]
+        },
+        "round": {
+          "#map": [
+            [
+              {
+                "#bigint": "0"
+              },
+              {
+                "#bigint": "1"
+              }
+            ],
+            [
+              {
+                "#bigint": "1"
+              },
+              {
+                "#bigint": "1"
+              }
+            ]
+          ]
+        }
+      },
+      "detailRefinement_d_headers": {
+        "#set": [
+          {
+            "round": {
+              "#bigint": "0"
+            },
+            "salt": {
+              "#bigint": "0"
+            },
+            "value": {
+              "#bigint": "1"
+            },
+            "vr": {
+              "#bigint": "-1"
+            }
+          },
+          {
+            "round": {
+              "#bigint": "0"
+            },
+            "salt": {
+              "#bigint": "1"
+            },
+            "value": {
+              "#bigint": "1"
+            },
+            "vr": {
+              "#bigint": "-1"
+            }
+          }
+        ]
+      },
+      "detailRefinement_d_nodes": {
+        "#map": [
+          [
+            {
+              "#bigint": "0"
+            },
+            {
+              "decision": {
+                "#bigint": "0"
+              },
+              "entry": {
+                "#set": [
+                  {
+                    "kind": {
+                      "#bigint": "0"
+                    },
+                    "round": {
+                      "#bigint": "1"
+                    },
+                    "signer": {
+                      "#bigint": "0"
+                    },
+                    "value": {
+                      "#bigint": "0"
+                    }
+                  },
+                  {
+                    "kind": {
+                      "#bigint": "1"
+                    },
+                    "round": {
+                      "#bigint": "0"
+                    },
+                    "signer": {
+                      "#bigint": "1"
+                    },
+                    "value": {
+                      "#bigint": "2"
+                    }
+                  },
+                  {
+                    "kind": {
+                      "#bigint": "1"
+                    },
+                    "round": {
+                      "#bigint": "0"
+                    },
+                    "signer": {
+                      "#bigint": "3"
+                    },
+                    "value": {
+                      "#bigint": "2"
+                    }
+                  },
+                  {
+                    "kind": {
+                      "#bigint": "1"
+                    },
+                    "round": {
+                      "#bigint": "1"
+                    },
+                    "signer": {
+                      "#bigint": "1"
+                    },
+                    "value": {
+                      "#bigint": "1"
+                    }
+                  },
+                  {
+                    "kind": {
+                      "#bigint": "1"
+                    },
+                    "round": {
+                      "#bigint": "1"
+                    },
+                    "signer": {
+                      "#bigint": "3"
+                    },
+                    "value": {
+                      "#bigint": "0"
+                    }
+                  },
+                  {
+                    "kind": {
+                      "#bigint": "2"
+                    },
+                    "round": {
+                      "#bigint": "0"
+                    },
+                    "signer": {
+                      "#bigint": "3"
+                    },
+                    "value": {
+                      "#bigint": "1"
+                    }
+                  },
+                  {
+                    "kind": {
+                      "#bigint": "2"
+                    },
+                    "round": {
+                      "#bigint": "1"
+                    },
+                    "signer": {
+                      "#bigint": "1"
+                    },
+                    "value": {
+                      "#bigint": "0"
+                    }
+                  },
+                  {
+                    "kind": {
+                      "#bigint": "2"
+                    },
+                    "round": {
+                      "#bigint": "1"
+                    },
+                    "signer": {
+                      "#bigint": "2"
+                    },
+                    "value": {
+                      "#bigint": "2"
+                    }
+                  }
+                ]
+              },
+              "hasPending": false,
+              "hasSlot": false,
+              "justified": false,
+              "lockRound": {
+                "#bigint": "0"
+              },
+              "lockValue": {
+                "#bigint": "1"
+              },
+              "ownPC": {
+                "#bigint": "-1"
+              },
+              "ownPV": {
+                "#bigint": "2"
+              },
+              "pc": {
+                "#map": [
+                  [
+                    {
+                      "#bigint": "0"
+                    },
+                    {
+                      "#bigint": "-1"
+                    }
+                  ],
+                  [
+                    {
+                      "#bigint": "1"
+                    },
+                    {
+                      "#bigint": "-1"
+                    }
+                  ],
+                  [
+                    {
+                      "#bigint": "2"
+                    },
+                    {
+                      "#bigint": "-1"
+                    }
+                  ],
+                  [
+                    {
+                      "#bigint": "3"
+                    },
+                    {
+                      "#bigint": "-1"
+                    }
+                  ]
+                ]
+              },
+              "pending": {
+                "round": {
+                  "#bigint": "0"
+                },
+                "salt": {
+                  "#bigint": "1"
+                },
+                "value": {
+                  "#bigint": "1"
+                },
+                "vr": {
+                  "#bigint": "-1"
+                }
+              },
+              "pendingStatus": {
+                "#bigint": "1"
+              },
+              "phase": {
+                "#bigint": "1"
+              },
+              "pv": {
+                "#map": [
+                  [
+                    {
+                      "#bigint": "0"
+                    },
+                    {
+                      "#bigint": "-1"
+                    }
+                  ],
+                  [
+                    {
+                      "#bigint": "1"
+                    },
+                    {
+                      "#bigint": "-1"
+                    }
+                  ],
+                  [
+                    {
+                      "#bigint": "2"
+                    },
+                    {
+                      "#bigint": "-1"
+                    }
+                  ],
+                  [
+                    {
+                      "#bigint": "3"
+                    },
+                    {
+                      "#bigint": "-1"
+                    }
+                  ]
+                ]
+              },
+              "round": {
+                "#bigint": "1"
+              },
+              "slot": {
+                "round": {
+                  "#bigint": "0"
+                },
+                "salt": {
+                  "#bigint": "1"
+                },
+                "value": {
+                  "#bigint": "1"
+                },
+                "vr": {
+                  "#bigint": "-1"
+                }
+              },
+              "status": {
+                "#bigint": "2"
+              },
+              "validRound": {
+                "#bigint": "0"
+              },
+              "validValue": {
+                "#bigint": "1"
+              }
+            }
+          ],
+          [
+            {
+              "#bigint": "1"
+            },
+            {
+              "decision": {
+                "#bigint": "0"
+              },
+              "entry": {
+                "#set": [
+                  {
+                    "kind": {
+                      "#bigint": "2"
+                    },
+                    "round": {
+                      "#bigint": "0"
+                    },
+                    "signer": {
+                      "#bigint": "1"
+                    },
+                    "value": {
+                      "#bigint": "2"
+                    }
+                  }
+                ]
+              },
+              "hasPending": false,
+              "hasSlot": false,
+              "justified": false,
+              "lockRound": {
+                "#bigint": "0"
+              },
+              "lockValue": {
+                "#bigint": "1"
+              },
+              "ownPC": {
+                "#bigint": "-1"
+              },
+              "ownPV": {
+                "#bigint": "2"
+              },
+              "pc": {
+                "#map": [
+                  [
+                    {
+                      "#bigint": "0"
+                    },
+                    {
+                      "#bigint": "-1"
+                    }
+                  ],
+                  [
+                    {
+                      "#bigint": "1"
+                    },
+                    {
+                      "#bigint": "-1"
+                    }
+                  ],
+                  [
+                    {
+                      "#bigint": "2"
+                    },
+                    {
+                      "#bigint": "-1"
+                    }
+                  ],
+                  [
+                    {
+                      "#bigint": "3"
+                    },
+                    {
+                      "#bigint": "-1"
+                    }
+                  ]
+                ]
+              },
+              "pending": {
+                "round": {
+                  "#bigint": "1"
+                },
+                "salt": {
+                  "#bigint": "1"
+                },
+                "value": {
+                  "#bigint": "2"
+                },
+                "vr": {
+                  "#bigint": "0"
+                }
+              },
+              "pendingStatus": {
+                "#bigint": "1"
+              },
+              "phase": {
+                "#bigint": "1"
+              },
+              "pv": {
+                "#map": [
+                  [
+                    {
+                      "#bigint": "0"
+                    },
+                    {
+                      "#bigint": "-1"
+                    }
+                  ],
+                  [
+                    {
+                      "#bigint": "1"
+                    },
+                    {
+                      "#bigint": "-1"
+                    }
+                  ],
+                  [
+                    {
+                      "#bigint": "2"
+                    },
+                    {
+                      "#bigint": "-1"
+                    }
+                  ],
+                  [
+                    {
+                      "#bigint": "3"
+                    },
+                    {
+                      "#bigint": "-1"
+                    }
+                  ]
+                ]
+              },
+              "round": {
+                "#bigint": "1"
+              },
+              "slot": {
+                "round": {
+                  "#bigint": "1"
+                },
+                "salt": {
+                  "#bigint": "0"
+                },
+                "value": {
+                  "#bigint": "2"
+                },
+                "vr": {
+                  "#bigint": "0"
+                }
+              },
+              "status": {
+                "#bigint": "1"
+              },
+              "validRound": {
+                "#bigint": "0"
+              },
+              "validValue": {
+                "#bigint": "1"
+              }
+            }
+          ]
+        ]
+      },
+      "detailRefinement_d_signed": {
+        "#set": [
+          {
+            "kind": {
+              "#bigint": "0"
+            },
+            "round": {
+              "#bigint": "0"
+            },
+            "signer": {
+              "#bigint": "2"
+            },
+            "value": {
+              "#bigint": "0"
+            }
+          },
+          {
+            "kind": {
+              "#bigint": "0"
+            },
+            "round": {
+              "#bigint": "0"
+            },
+            "signer": {
+              "#bigint": "3"
+            },
+            "value": {
+              "#bigint": "0"
+            }
+          },
+          {
+            "kind": {
+              "#bigint": "0"
+            },
+            "round": {
+              "#bigint": "1"
+            },
+            "signer": {
+              "#bigint": "2"
+            },
+            "value": {
+              "#bigint": "0"
+            }
+          },
+          {
+            "kind": {
+              "#bigint": "0"
+            },
+            "round": {
+              "#bigint": "1"
+            },
+            "signer": {
+              "#bigint": "3"
+            },
+            "value": {
+              "#bigint": "0"
+            }
+          },
+          {
+            "kind": {
+              "#bigint": "1"
+            },
+            "round": {
+              "#bigint": "0"
+            },
+            "signer": {
+              "#bigint": "0"
+            },
+            "value": {
+              "#bigint": "1"
+            }
+          },
+          {
+            "kind": {
+              "#bigint": "1"
+            },
+            "round": {
+              "#bigint": "0"
+            },
+            "signer": {
+              "#bigint": "1"
+            },
+            "value": {
+              "#bigint": "1"
+            }
+          },
+          {
+            "kind": {
+              "#bigint": "1"
+            },
+            "round": {
+              "#bigint": "0"
+            },
+            "signer": {
+              "#bigint": "2"
+            },
+            "value": {
+              "#bigint": "0"
+            }
+          },
+          {
+            "kind": {
+              "#bigint": "1"
+            },
+            "round": {
+              "#bigint": "0"
+            },
+            "signer": {
+              "#bigint": "2"
+            },
+            "value": {
+              "#bigint": "1"
+            }
+          },
+          {
+            "kind": {
+              "#bigint": "1"
+            },
+            "round": {
+              "#bigint": "0"
+            },
+            "signer": {
+              "#bigint": "2"
+            },
+            "value": {
+              "#bigint": "2"
+            }
+          },
+          {
+            "kind": {
+              "#bigint": "1"
+            },
+            "round": {
+              "#bigint": "0"
+            },
+            "signer": {
+              "#bigint": "3"
+            },
+            "value": {
+              "#bigint": "0"
+            }
+          },
+          {
+            "kind": {
+              "#bigint": "1"
+            },
+            "round": {
+              "#bigint": "0"
+            },
+            "signer": {
+              "#bigint": "3"
+            },
+            "value": {
+              "#bigint": "1"
+            }
+          },
+          {
+            "kind": {
+              "#bigint": "1"
+            },
+            "round": {
+              "#bigint": "0"
+            },
+            "signer": {
+              "#bigint": "3"
+            },
+            "value": {
+              "#bigint": "2"
+            }
+          },
+          {
+            "kind": {
+              "#bigint": "1"
+            },
+            "round": {
+              "#bigint": "1"
+            },
+            "signer": {
+              "#bigint": "0"
+            },
+            "value": {
+              "#bigint": "2"
+            }
+          },
+          {
+            "kind": {
+              "#bigint": "1"
+            },
+            "round": {
+              "#bigint": "1"
+            },
+            "signer": {
+              "#bigint": "1"
+            },
+            "value": {
+              "#bigint": "2"
+            }
+          },
+          {
+            "kind": {
+              "#bigint": "1"
+            },
+            "round": {
+              "#bigint": "1"
+            },
+            "signer": {
+              "#bigint": "2"
+            },
+            "value": {
+              "#bigint": "0"
+            }
+          },
+          {
+            "kind": {
+              "#bigint": "1"
+            },
+            "round": {
+              "#bigint": "1"
+            },
+            "signer": {
+              "#bigint": "2"
+            },
+            "value": {
+              "#bigint": "1"
+            }
+          },
+          {
+            "kind": {
+              "#bigint": "1"
+            },
+            "round": {
+              "#bigint": "1"
+            },
+            "signer": {
+              "#bigint": "2"
+            },
+            "value": {
+              "#bigint": "2"
+            }
+          },
+          {
+            "kind": {
+              "#bigint": "1"
+            },
+            "round": {
+              "#bigint": "1"
+            },
+            "signer": {
+              "#bigint": "3"
+            },
+            "value": {
+              "#bigint": "0"
+            }
+          },
+          {
+            "kind": {
+              "#bigint": "1"
+            },
+            "round": {
+              "#bigint": "1"
+            },
+            "signer": {
+              "#bigint": "3"
+            },
+            "value": {
+              "#bigint": "1"
+            }
+          },
+          {
+            "kind": {
+              "#bigint": "1"
+            },
+            "round": {
+              "#bigint": "1"
+            },
+            "signer": {
+              "#bigint": "3"
+            },
+            "value": {
+              "#bigint": "2"
+            }
+          },
+          {
+            "kind": {
+              "#bigint": "2"
+            },
+            "round": {
+              "#bigint": "0"
+            },
+            "signer": {
+              "#bigint": "0"
+            },
+            "value": {
+              "#bigint": "1"
+            }
+          },
+          {
+            "kind": {
+              "#bigint": "2"
+            },
+            "round": {
+              "#bigint": "0"
+            },
+            "signer": {
+              "#bigint": "1"
+            },
+            "value": {
+              "#bigint": "1"
+            }
+          },
+          {
+            "kind": {
+              "#bigint": "2"
+            },
+            "round": {
+              "#bigint": "0"
+            },
+            "signer": {
+              "#bigint": "2"
+            },
+            "value": {
+              "#bigint": "0"
+            }
+          },
+          {
+            "kind": {
+              "#bigint": "2"
+            },
+            "round": {
+              "#bigint": "0"
+            },
+            "signer": {
+              "#bigint": "2"
+            },
+            "value": {
+              "#bigint": "1"
+            }
+          },
+          {
+            "kind": {
+              "#bigint": "2"
+            },
+            "round": {
+              "#bigint": "0"
+            },
+            "signer": {
+              "#bigint": "2"
+            },
+            "value": {
+              "#bigint": "2"
+            }
+          },
+          {
+            "kind": {
+              "#bigint": "2"
+            },
+            "round": {
+              "#bigint": "0"
+            },
+            "signer": {
+              "#bigint": "3"
+            },
+            "value": {
+              "#bigint": "0"
+            }
+          },
+          {
+            "kind": {
+              "#bigint": "2"
+            },
+            "round": {
+              "#bigint": "0"
+            },
+            "signer": {
+              "#bigint": "3"
+            },
+            "value": {
+              "#bigint": "1"
+            }
+          },
+          {
+            "kind": {
+              "#bigint": "2"
+            },
+            "round": {
+              "#bigint": "0"
+            },
+            "signer": {
+              "#bigint": "3"
+            },
+            "value": {
+              "#bigint": "2"
+            }
+          },
+          {
+            "kind": {
+              "#bigint": "2"
+            },
+            "round": {
+              "#bigint": "1"
+            },
+            "signer": {
+              "#bigint": "2"
+            },
+            "value": {
+              "#bigint": "0"
+            }
+          },
+          {
+            "kind": {
+              "#bigint": "2"
+            },
+            "round": {
+              "#bigint": "1"
+            },
+            "signer": {
+              "#bigint": "2"
+            },
+            "value": {
+              "#bigint": "1"
+            }
+          },
+          {
+            "kind": {
+              "#bigint": "2"
+            },
+            "round": {
+              "#bigint": "1"
+            },
+            "signer": {
+              "#bigint": "2"
+            },
+            "value": {
+              "#bigint": "2"
+            }
+          },
+          {
+            "kind": {
+              "#bigint": "2"
+            },
+            "round": {
+              "#bigint": "1"
+            },
+            "signer": {
+              "#bigint": "3"
+            },
+            "value": {
+              "#bigint": "0"
+            }
+          },
+          {
+            "kind": {
+              "#bigint": "2"
+            },
+            "round": {
+              "#bigint": "1"
+            },
+            "signer": {
+              "#bigint": "3"
+            },
+            "value": {
+              "#bigint": "1"
+            }
+          },
+          {
+            "kind": {
+              "#bigint": "2"
+            },
+            "round": {
+              "#bigint": "1"
+            },
+            "signer": {
+              "#bigint": "3"
+            },
+            "value": {
+              "#bigint": "2"
+            }
+          }
+        ]
+      },
+      "didStep": false
+    },
+    {
+      "#meta": {
+        "index": 1
+      },
+      "beforeKernel": {
+        "lockId": {
+          "#map": [
+            [
+              {
+                "#bigint": "0"
+              },
+              {
+                "#bigint": "1"
+              }
+            ],
+            [
+              {
+                "#bigint": "1"
+              },
+              {
+                "#bigint": "1"
+              }
+            ]
+          ]
+        },
+        "lockRound": {
+          "#map": [
+            [
+              {
+                "#bigint": "0"
+              },
+              {
+                "#bigint": "0"
+              }
+            ],
+            [
+              {
+                "#bigint": "1"
+              },
+              {
+                "#bigint": "0"
+              }
+            ]
+          ]
+        },
+        "pc": {
+          "#set": [
+            {
+              "#tup": [
+                {
+                  "#bigint": "0"
+                },
+                {
+                  "#bigint": "0"
+                },
+                {
+                  "#bigint": "1"
+                }
+              ]
+            },
+            {
+              "#tup": [
+                {
+                  "#bigint": "1"
+                },
+                {
+                  "#bigint": "0"
+                },
+                {
+                  "#bigint": "1"
+                }
+              ]
+            },
+            {
+              "#tup": [
+                {
+                  "#bigint": "2"
+                },
+                {
+                  "#bigint": "0"
+                },
+                {
+                  "#bigint": "0"
+                }
+              ]
+            },
+            {
+              "#tup": [
+                {
+                  "#bigint": "2"
+                },
+                {
+                  "#bigint": "0"
+                },
+                {
+                  "#bigint": "1"
+                }
+              ]
+            },
+            {
+              "#tup": [
+                {
+                  "#bigint": "2"
+                },
+                {
+                  "#bigint": "0"
+                },
+                {
+                  "#bigint": "2"
+                }
+              ]
+            },
+            {
+              "#tup": [
+                {
+                  "#bigint": "2"
+                },
+                {
+                  "#bigint": "1"
+                },
+                {
+                  "#bigint": "0"
+                }
+              ]
+            },
+            {
+              "#tup": [
+                {
+                  "#bigint": "2"
+                },
+                {
+                  "#bigint": "1"
+                },
+                {
+                  "#bigint": "1"
+                }
+              ]
+            },
+            {
+              "#tup": [
+                {
+                  "#bigint": "2"
+                },
+                {
+                  "#bigint": "1"
+                },
+                {
+                  "#bigint": "2"
+                }
+              ]
+            },
+            {
+              "#tup": [
+                {
+                  "#bigint": "3"
+                },
+                {
+                  "#bigint": "0"
+                },
+                {
+                  "#bigint": "0"
+                }
+              ]
+            },
+            {
+              "#tup": [
+                {
+                  "#bigint": "3"
+                },
+                {
+                  "#bigint": "0"
+                },
+                {
+                  "#bigint": "1"
+                }
+              ]
+            },
+            {
+              "#tup": [
+                {
+                  "#bigint": "3"
+                },
+                {
+                  "#bigint": "0"
+                },
+                {
+                  "#bigint": "2"
+                }
+              ]
+            },
+            {
+              "#tup": [
+                {
+                  "#bigint": "3"
+                },
+                {
+                  "#bigint": "1"
+                },
+                {
+                  "#bigint": "0"
+                }
+              ]
+            },
+            {
+              "#tup": [
+                {
+                  "#bigint": "3"
+                },
+                {
+                  "#bigint": "1"
+                },
+                {
+                  "#bigint": "1"
+                }
+              ]
+            },
+            {
+              "#tup": [
+                {
+                  "#bigint": "3"
+                },
+                {
+                  "#bigint": "1"
+                },
+                {
+                  "#bigint": "2"
+                }
+              ]
+            }
+          ]
+        },
+        "pv": {
+          "#set": [
+            {
+              "#tup": [
+                {
+                  "#bigint": "0"
+                },
+                {
+                  "#bigint": "0"
+                },
+                {
+                  "#bigint": "1"
+                }
+              ]
+            },
+            {
+              "#tup": [
+                {
+                  "#bigint": "0"
+                },
+                {
+                  "#bigint": "1"
+                },
+                {
+                  "#bigint": "2"
+                }
+              ]
+            },
+            {
+              "#tup": [
+                {
+                  "#bigint": "1"
+                },
+                {
+                  "#bigint": "0"
+                },
+                {
+                  "#bigint": "1"
+                }
+              ]
+            },
+            {
+              "#tup": [
+                {
+                  "#bigint": "1"
+                },
+                {
+                  "#bigint": "1"
+                },
+                {
+                  "#bigint": "2"
+                }
+              ]
+            },
+            {
+              "#tup": [
+                {
+                  "#bigint": "2"
+                },
+                {
+                  "#bigint": "0"
+                },
+                {
+                  "#bigint": "0"
+                }
+              ]
+            },
+            {
+              "#tup": [
+                {
+                  "#bigint": "2"
+                },
+                {
+                  "#bigint": "0"
+                },
+                {
+                  "#bigint": "1"
+                }
+              ]
+            },
+            {
+              "#tup": [
+                {
+                  "#bigint": "2"
+                },
+                {
+                  "#bigint": "0"
+                },
+                {
+                  "#bigint": "2"
+                }
+              ]
+            },
+            {
+              "#tup": [
+                {
+                  "#bigint": "2"
+                },
+                {
+                  "#bigint": "1"
+                },
+                {
+                  "#bigint": "0"
+                }
+              ]
+            },
+            {
+              "#tup": [
+                {
+                  "#bigint": "2"
+                },
+                {
+                  "#bigint": "1"
+                },
+                {
+                  "#bigint": "1"
+                }
+              ]
+            },
+            {
+              "#tup": [
+                {
+                  "#bigint": "2"
+                },
+                {
+                  "#bigint": "1"
+                },
+                {
+                  "#bigint": "2"
+                }
+              ]
+            },
+            {
+              "#tup": [
+                {
+                  "#bigint": "3"
+                },
+                {
+                  "#bigint": "0"
+                },
+                {
+                  "#bigint": "0"
+                }
+              ]
+            },
+            {
+              "#tup": [
+                {
+                  "#bigint": "3"
+                },
+                {
+                  "#bigint": "0"
+                },
+                {
+                  "#bigint": "1"
+                }
+              ]
+            },
+            {
+              "#tup": [
+                {
+                  "#bigint": "3"
+                },
+                {
+                  "#bigint": "0"
+                },
+                {
+                  "#bigint": "2"
+                }
+              ]
+            },
+            {
+              "#tup": [
+                {
+                  "#bigint": "3"
+                },
+                {
+                  "#bigint": "1"
+                },
+                {
+                  "#bigint": "0"
+                }
+              ]
+            },
+            {
+              "#tup": [
+                {
+                  "#bigint": "3"
+                },
+                {
+                  "#bigint": "1"
+                },
+                {
+                  "#bigint": "1"
+                }
+              ]
+            },
+            {
+              "#tup": [
+                {
+                  "#bigint": "3"
+                },
+                {
+                  "#bigint": "1"
+                },
+                {
+                  "#bigint": "2"
+                }
+              ]
+            }
+          ]
+        },
+        "round": {
+          "#map": [
+            [
+              {
+                "#bigint": "0"
+              },
+              {
+                "#bigint": "1"
+              }
+            ],
+            [
+              {
+                "#bigint": "1"
+              },
+              {
+                "#bigint": "1"
+              }
+            ]
+          ]
+        }
+      },
+      "detailRefinement_d_headers": {
+        "#set": [
+          {
+            "round": {
+              "#bigint": "0"
+            },
+            "salt": {
+              "#bigint": "0"
+            },
+            "value": {
+              "#bigint": "1"
+            },
+            "vr": {
+              "#bigint": "-1"
+            }
+          },
+          {
+            "round": {
+              "#bigint": "0"
+            },
+            "salt": {
+              "#bigint": "1"
+            },
+            "value": {
+              "#bigint": "1"
+            },
+            "vr": {
+              "#bigint": "-1"
+            }
+          }
+        ]
+      },
+      "detailRefinement_d_nodes": {
+        "#map": [
+          [
+            {
+              "#bigint": "0"
+            },
+            {
+              "decision": {
+                "#bigint": "0"
+              },
+              "entry": {
+                "#set": [
+                  {
+                    "kind": {
+                      "#bigint": "0"
+                    },
+                    "round": {
+                      "#bigint": "1"
+                    },
+                    "signer": {
+                      "#bigint": "0"
+                    },
+                    "value": {
+                      "#bigint": "0"
+                    }
+                  },
+                  {
+                    "kind": {
+                      "#bigint": "1"
+                    },
+                    "round": {
+                      "#bigint": "0"
+                    },
+                    "signer": {
+                      "#bigint": "1"
+                    },
+                    "value": {
+                      "#bigint": "2"
+                    }
+                  },
+                  {
+                    "kind": {
+                      "#bigint": "1"
+                    },
+                    "round": {
+                      "#bigint": "0"
+                    },
+                    "signer": {
+                      "#bigint": "3"
+                    },
+                    "value": {
+                      "#bigint": "2"
+                    }
+                  },
+                  {
+                    "kind": {
+                      "#bigint": "1"
+                    },
+                    "round": {
+                      "#bigint": "1"
+                    },
+                    "signer": {
+                      "#bigint": "1"
+                    },
+                    "value": {
+                      "#bigint": "1"
+                    }
+                  },
+                  {
+                    "kind": {
+                      "#bigint": "1"
+                    },
+                    "round": {
+                      "#bigint": "1"
+                    },
+                    "signer": {
+                      "#bigint": "3"
+                    },
+                    "value": {
+                      "#bigint": "0"
+                    }
+                  },
+                  {
+                    "kind": {
+                      "#bigint": "2"
+                    },
+                    "round": {
+                      "#bigint": "0"
+                    },
+                    "signer": {
+                      "#bigint": "3"
+                    },
+                    "value": {
+                      "#bigint": "1"
+                    }
+                  },
+                  {
+                    "kind": {
+                      "#bigint": "2"
+                    },
+                    "round": {
+                      "#bigint": "1"
+                    },
+                    "signer": {
+                      "#bigint": "1"
+                    },
+                    "value": {
+                      "#bigint": "0"
+                    }
+                  },
+                  {
+                    "kind": {
+                      "#bigint": "2"
+                    },
+                    "round": {
+                      "#bigint": "1"
+                    },
+                    "signer": {
+                      "#bigint": "2"
+                    },
+                    "value": {
+                      "#bigint": "2"
+                    }
+                  }
+                ]
+              },
+              "hasPending": false,
+              "hasSlot": false,
+              "justified": false,
+              "lockRound": {
+                "#bigint": "0"
+              },
+              "lockValue": {
+                "#bigint": "1"
+              },
+              "ownPC": {
+                "#bigint": "-1"
+              },
+              "ownPV": {
+                "#bigint": "2"
+              },
+              "pc": {
+                "#map": [
+                  [
+                    {
+                      "#bigint": "0"
+                    },
+                    {
+                      "#bigint": "-1"
+                    }
+                  ],
+                  [
+                    {
+                      "#bigint": "1"
+                    },
+                    {
+                      "#bigint": "-1"
+                    }
+                  ],
+                  [
+                    {
+                      "#bigint": "2"
+                    },
+                    {
+                      "#bigint": "-1"
+                    }
+                  ],
+                  [
+                    {
+                      "#bigint": "3"
+                    },
+                    {
+                      "#bigint": "-1"
+                    }
+                  ]
+                ]
+              },
+              "pending": {
+                "round": {
+                  "#bigint": "0"
+                },
+                "salt": {
+                  "#bigint": "1"
+                },
+                "value": {
+                  "#bigint": "1"
+                },
+                "vr": {
+                  "#bigint": "-1"
+                }
+              },
+              "pendingStatus": {
+                "#bigint": "1"
+              },
+              "phase": {
+                "#bigint": "1"
+              },
+              "pv": {
+                "#map": [
+                  [
+                    {
+                      "#bigint": "0"
+                    },
+                    {
+                      "#bigint": "-1"
+                    }
+                  ],
+                  [
+                    {
+                      "#bigint": "1"
+                    },
+                    {
+                      "#bigint": "-1"
+                    }
+                  ],
+                  [
+                    {
+                      "#bigint": "2"
+                    },
+                    {
+                      "#bigint": "-1"
+                    }
+                  ],
+                  [
+                    {
+                      "#bigint": "3"
+                    },
+                    {
+                      "#bigint": "-1"
+                    }
+                  ]
+                ]
+              },
+              "round": {
+                "#bigint": "1"
+              },
+              "slot": {
+                "round": {
+                  "#bigint": "0"
+                },
+                "salt": {
+                  "#bigint": "1"
+                },
+                "value": {
+                  "#bigint": "1"
+                },
+                "vr": {
+                  "#bigint": "-1"
+                }
+              },
+              "status": {
+                "#bigint": "2"
+              },
+              "validRound": {
+                "#bigint": "0"
+              },
+              "validValue": {
+                "#bigint": "1"
+              }
+            }
+          ],
+          [
+            {
+              "#bigint": "1"
+            },
+            {
+              "decision": {
+                "#bigint": "0"
+              },
+              "entry": {
+                "#set": [
+                  {
+                    "kind": {
+                      "#bigint": "2"
+                    },
+                    "round": {
+                      "#bigint": "0"
+                    },
+                    "signer": {
+                      "#bigint": "1"
+                    },
+                    "value": {
+                      "#bigint": "2"
+                    }
+                  }
+                ]
+              },
+              "hasPending": false,
+              "hasSlot": false,
+              "justified": false,
+              "lockRound": {
+                "#bigint": "0"
+              },
+              "lockValue": {
+                "#bigint": "1"
+              },
+              "ownPC": {
+                "#bigint": "0"
+              },
+              "ownPV": {
+                "#bigint": "2"
+              },
+              "pc": {
+                "#map": [
+                  [
+                    {
+                      "#bigint": "0"
+                    },
+                    {
+                      "#bigint": "-1"
+                    }
+                  ],
+                  [
+                    {
+                      "#bigint": "1"
+                    },
+                    {
+                      "#bigint": "0"
+                    }
+                  ],
+                  [
+                    {
+                      "#bigint": "2"
+                    },
+                    {
+                      "#bigint": "-1"
+                    }
+                  ],
+                  [
+                    {
+                      "#bigint": "3"
+                    },
+                    {
+                      "#bigint": "-1"
+                    }
+                  ]
+                ]
+              },
+              "pending": {
+                "round": {
+                  "#bigint": "1"
+                },
+                "salt": {
+                  "#bigint": "1"
+                },
+                "value": {
+                  "#bigint": "2"
+                },
+                "vr": {
+                  "#bigint": "0"
+                }
+              },
+              "pendingStatus": {
+                "#bigint": "1"
+              },
+              "phase": {
+                "#bigint": "2"
+              },
+              "pv": {
+                "#map": [
+                  [
+                    {
+                      "#bigint": "0"
+                    },
+                    {
+                      "#bigint": "-1"
+                    }
+                  ],
+                  [
+                    {
+                      "#bigint": "1"
+                    },
+                    {
+                      "#bigint": "-1"
+                    }
+                  ],
+                  [
+                    {
+                      "#bigint": "2"
+                    },
+                    {
+                      "#bigint": "-1"
+                    }
+                  ],
+                  [
+                    {
+                      "#bigint": "3"
+                    },
+                    {
+                      "#bigint": "-1"
+                    }
+                  ]
+                ]
+              },
+              "round": {
+                "#bigint": "1"
+              },
+              "slot": {
+                "round": {
+                  "#bigint": "1"
+                },
+                "salt": {
+                  "#bigint": "0"
+                },
+                "value": {
+                  "#bigint": "2"
+                },
+                "vr": {
+                  "#bigint": "0"
+                }
+              },
+              "status": {
+                "#bigint": "1"
+              },
+              "validRound": {
+                "#bigint": "0"
+              },
+              "validValue": {
+                "#bigint": "1"
+              }
+            }
+          ]
+        ]
+      },
+      "detailRefinement_d_signed": {
+        "#set": [
+          {
+            "kind": {
+              "#bigint": "0"
+            },
+            "round": {
+              "#bigint": "0"
+            },
+            "signer": {
+              "#bigint": "2"
+            },
+            "value": {
+              "#bigint": "0"
+            }
+          },
+          {
+            "kind": {
+              "#bigint": "0"
+            },
+            "round": {
+              "#bigint": "0"
+            },
+            "signer": {
+              "#bigint": "3"
+            },
+            "value": {
+              "#bigint": "0"
+            }
+          },
+          {
+            "kind": {
+              "#bigint": "0"
+            },
+            "round": {
+              "#bigint": "1"
+            },
+            "signer": {
+              "#bigint": "2"
+            },
+            "value": {
+              "#bigint": "0"
+            }
+          },
+          {
+            "kind": {
+              "#bigint": "0"
+            },
+            "round": {
+              "#bigint": "1"
+            },
+            "signer": {
+              "#bigint": "3"
+            },
+            "value": {
+              "#bigint": "0"
+            }
+          },
+          {
+            "kind": {
+              "#bigint": "1"
+            },
+            "round": {
+              "#bigint": "0"
+            },
+            "signer": {
+              "#bigint": "0"
+            },
+            "value": {
+              "#bigint": "1"
+            }
+          },
+          {
+            "kind": {
+              "#bigint": "1"
+            },
+            "round": {
+              "#bigint": "0"
+            },
+            "signer": {
+              "#bigint": "1"
+            },
+            "value": {
+              "#bigint": "1"
+            }
+          },
+          {
+            "kind": {
+              "#bigint": "1"
+            },
+            "round": {
+              "#bigint": "0"
+            },
+            "signer": {
+              "#bigint": "2"
+            },
+            "value": {
+              "#bigint": "0"
+            }
+          },
+          {
+            "kind": {
+              "#bigint": "1"
+            },
+            "round": {
+              "#bigint": "0"
+            },
+            "signer": {
+              "#bigint": "2"
+            },
+            "value": {
+              "#bigint": "1"
+            }
+          },
+          {
+            "kind": {
+              "#bigint": "1"
+            },
+            "round": {
+              "#bigint": "0"
+            },
+            "signer": {
+              "#bigint": "2"
+            },
+            "value": {
+              "#bigint": "2"
+            }
+          },
+          {
+            "kind": {
+              "#bigint": "1"
+            },
+            "round": {
+              "#bigint": "0"
+            },
+            "signer": {
+              "#bigint": "3"
+            },
+            "value": {
+              "#bigint": "0"
+            }
+          },
+          {
+            "kind": {
+              "#bigint": "1"
+            },
+            "round": {
+              "#bigint": "0"
+            },
+            "signer": {
+              "#bigint": "3"
+            },
+            "value": {
+              "#bigint": "1"
+            }
+          },
+          {
+            "kind": {
+              "#bigint": "1"
+            },
+            "round": {
+              "#bigint": "0"
+            },
+            "signer": {
+              "#bigint": "3"
+            },
+            "value": {
+              "#bigint": "2"
+            }
+          },
+          {
+            "kind": {
+              "#bigint": "1"
+            },
+            "round": {
+              "#bigint": "1"
+            },
+            "signer": {
+              "#bigint": "0"
+            },
+            "value": {
+              "#bigint": "2"
+            }
+          },
+          {
+            "kind": {
+              "#bigint": "1"
+            },
+            "round": {
+              "#bigint": "1"
+            },
+            "signer": {
+              "#bigint": "1"
+            },
+            "value": {
+              "#bigint": "2"
+            }
+          },
+          {
+            "kind": {
+              "#bigint": "1"
+            },
+            "round": {
+              "#bigint": "1"
+            },
+            "signer": {
+              "#bigint": "2"
+            },
+            "value": {
+              "#bigint": "0"
+            }
+          },
+          {
+            "kind": {
+              "#bigint": "1"
+            },
+            "round": {
+              "#bigint": "1"
+            },
+            "signer": {
+              "#bigint": "2"
+            },
+            "value": {
+              "#bigint": "1"
+            }
+          },
+          {
+            "kind": {
+              "#bigint": "1"
+            },
+            "round": {
+              "#bigint": "1"
+            },
+            "signer": {
+              "#bigint": "2"
+            },
+            "value": {
+              "#bigint": "2"
+            }
+          },
+          {
+            "kind": {
+              "#bigint": "1"
+            },
+            "round": {
+              "#bigint": "1"
+            },
+            "signer": {
+              "#bigint": "3"
+            },
+            "value": {
+              "#bigint": "0"
+            }
+          },
+          {
+            "kind": {
+              "#bigint": "1"
+            },
+            "round": {
+              "#bigint": "1"
+            },
+            "signer": {
+              "#bigint": "3"
+            },
+            "value": {
+              "#bigint": "1"
+            }
+          },
+          {
+            "kind": {
+              "#bigint": "1"
+            },
+            "round": {
+              "#bigint": "1"
+            },
+            "signer": {
+              "#bigint": "3"
+            },
+            "value": {
+              "#bigint": "2"
+            }
+          },
+          {
+            "kind": {
+              "#bigint": "2"
+            },
+            "round": {
+              "#bigint": "0"
+            },
+            "signer": {
+              "#bigint": "0"
+            },
+            "value": {
+              "#bigint": "1"
+            }
+          },
+          {
+            "kind": {
+              "#bigint": "2"
+            },
+            "round": {
+              "#bigint": "0"
+            },
+            "signer": {
+              "#bigint": "1"
+            },
+            "value": {
+              "#bigint": "1"
+            }
+          },
+          {
+            "kind": {
+              "#bigint": "2"
+            },
+            "round": {
+              "#bigint": "0"
+            },
+            "signer": {
+              "#bigint": "2"
+            },
+            "value": {
+              "#bigint": "0"
+            }
+          },
+          {
+            "kind": {
+              "#bigint": "2"
+            },
+            "round": {
+              "#bigint": "0"
+            },
+            "signer": {
+              "#bigint": "2"
+            },
+            "value": {
+              "#bigint": "1"
+            }
+          },
+          {
+            "kind": {
+              "#bigint": "2"
+            },
+            "round": {
+              "#bigint": "0"
+            },
+            "signer": {
+              "#bigint": "2"
+            },
+            "value": {
+              "#bigint": "2"
+            }
+          },
+          {
+            "kind": {
+              "#bigint": "2"
+            },
+            "round": {
+              "#bigint": "0"
+            },
+            "signer": {
+              "#bigint": "3"
+            },
+            "value": {
+              "#bigint": "0"
+            }
+          },
+          {
+            "kind": {
+              "#bigint": "2"
+            },
+            "round": {
+              "#bigint": "0"
+            },
+            "signer": {
+              "#bigint": "3"
+            },
+            "value": {
+              "#bigint": "1"
+            }
+          },
+          {
+            "kind": {
+              "#bigint": "2"
+            },
+            "round": {
+              "#bigint": "0"
+            },
+            "signer": {
+              "#bigint": "3"
+            },
+            "value": {
+              "#bigint": "2"
+            }
+          },
+          {
+            "kind": {
+              "#bigint": "2"
+            },
+            "round": {
+              "#bigint": "1"
+            },
+            "signer": {
+              "#bigint": "1"
+            },
+            "value": {
+              "#bigint": "0"
+            }
+          },
+          {
+            "kind": {
+              "#bigint": "2"
+            },
+            "round": {
+              "#bigint": "1"
+            },
+            "signer": {
+              "#bigint": "2"
+            },
+            "value": {
+              "#bigint": "0"
+            }
+          },
+          {
+            "kind": {
+              "#bigint": "2"
+            },
+            "round": {
+              "#bigint": "1"
+            },
+            "signer": {
+              "#bigint": "2"
+            },
+            "value": {
+              "#bigint": "1"
+            }
+          },
+          {
+            "kind": {
+              "#bigint": "2"
+            },
+            "round": {
+              "#bigint": "1"
+            },
+            "signer": {
+              "#bigint": "2"
+            },
+            "value": {
+              "#bigint": "2"
+            }
+          },
+          {
+            "kind": {
+              "#bigint": "2"
+            },
+            "round": {
+              "#bigint": "1"
+            },
+            "signer": {
+              "#bigint": "3"
+            },
+            "value": {
+              "#bigint": "0"
+            }
+          },
+          {
+            "kind": {
+              "#bigint": "2"
+            },
+            "round": {
+              "#bigint": "1"
+            },
+            "signer": {
+              "#bigint": "3"
+            },
+            "value": {
+              "#bigint": "1"
+            }
+          },
+          {
+            "kind": {
+              "#bigint": "2"
+            },
+            "round": {
+              "#bigint": "1"
+            },
+            "signer": {
+              "#bigint": "3"
+            },
+            "value": {
+              "#bigint": "2"
+            }
+          }
+        ]
+      },
+      "didStep": true
+    }
+  ]
+}

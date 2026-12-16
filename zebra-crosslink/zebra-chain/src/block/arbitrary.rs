@@ -11,10 +11,7 @@ use crate::{
     primitives::zcash_history::BlockCommitmentTreeRoots,
     serialization::{self, BytesInDisplayOrder},
     transaction::arbitrary::MAX_ARBITRARY_ITEMS,
-    transparent::{
-        new_transaction_ordered_outputs, CoinbaseSpendRestriction,
-        MIN_TRANSPARENT_COINBASE_MATURITY,
-    },
+    transparent::{new_transaction_ordered_outputs, CoinbaseSpendRestriction},
     work::{difficulty::CompactDifficulty, equihash},
 };
 
@@ -48,8 +45,11 @@ pub const PREVOUTS_CHAIN_HEIGHT: usize = 4;
 /// and chains which spend outputs created by previous spends.
 ///
 /// See [`block::arbitrary::PREVOUTS_CHAIN_HEIGHT`] for details.
-pub const MAX_PARTIAL_CHAIN_BLOCKS: usize =
-    MIN_TRANSPARENT_COINBASE_MATURITY as usize + PREVOUTS_CHAIN_HEIGHT;
+///
+/// Upstream derives this from [`crate::transparent::MIN_TRANSPARENT_COINBASE_MATURITY`]. Crosslink lowers that to 2,
+/// which would make these chains 6 blocks long, too short to reach the upgrade heights the
+/// proptests set, so this keeps the spec's maturity of 100.
+pub const MAX_PARTIAL_CHAIN_BLOCKS: usize = 100 + PREVOUTS_CHAIN_HEIGHT;
 
 impl Arbitrary for Height {
     type Parameters = ();
@@ -802,7 +802,7 @@ impl Arbitrary for Header {
                         difficulty_threshold,
                         nonce,
                         solution,
-                        fat_pointer_to_bft_block: FatPointerToBftBlock::null(),
+                        fat_pointer_to_tfc: FatPointerToTFC::null(),
                     }
                 },
             )
@@ -814,7 +814,7 @@ impl Arbitrary for Header {
 
 /// Any fat pointer: any vote bytes and up to three signatures of any bytes. The orphan rule
 /// keeps this from being an `Arbitrary` impl, since both the trait and the type are foreign.
-pub fn any_fat_pointer() -> BoxedStrategy<FatPointerToBftBlock> {
+pub fn any_fat_pointer() -> BoxedStrategy<FatPointerToTFC> {
     (
         any::<[u8; 32]>(),
         any::<[u8; 12]>(),
@@ -824,7 +824,7 @@ pub fn any_fat_pointer() -> BoxedStrategy<FatPointerToBftBlock> {
             let mut vote_for_block_without_finalizer_public_key = [0; 44];
             vote_for_block_without_finalizer_public_key[..32].copy_from_slice(&hash);
             vote_for_block_without_finalizer_public_key[32..].copy_from_slice(&height_and_round);
-            FatPointerToBftBlock {
+            FatPointerToTFC {
                 vote_for_block_without_finalizer_public_key,
                 signatures: signatures
                     .into_iter()

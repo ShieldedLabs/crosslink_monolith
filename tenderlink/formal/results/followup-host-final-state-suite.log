@@ -1,0 +1,820 @@
+Full zebra-state library suite; exact invocation:
+/var/tmp/crosslink-428-followup-20261129-host/zebra-crosslink
++ CARGO_BUILD_JOBS=2
++ CARGO_TARGET_DIR=/home/sam/dev/crosslink_monolith/zebra-crosslink/target
++ TMPDIR=/var/tmp/crosslink-428-followup-20261129-host/tenderlink/formal/results/followup-host-tmp
++ flock -s -w120 /home/sam/.cache/serenum_release/memory-perf.lock timeout 900 cargo test --offline --locked -p zebra-state --lib -- --test-threads=2
+warning: function `note_decided_missing_pow_blocks` is never used
+   --> zebra-state/src/new_network/bft.rs:500:4
+    |
+500 | fn note_decided_missing_pow_blocks(bft_state: &TMState) {
+    |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `fetch_decided_round` is never used
+    --> zebra-state/src/new_network/bft.rs:1599:4
+     |
+1599 | fn fetch_decided_round(height: u64, active_roster_max_n: usize) -> Option<RoundData> {
+     |    ^^^^^^^^^^^^^^^^^^^
+
+warning: function `note_conflicting_quorum` is never used
+    --> zebra-state/src/new_network/bft.rs:1885:4
+     |
+1885 | fn note_conflicting_quorum(bft_state: &TMState) {
+     |    ^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `recency_status_from` is never used
+    --> zebra-state/src/new_network/bft.rs:3549:4
+     |
+3549 | fn recency_status_from(bft_state: &TMState, bft_key_address_map: &BftAddressMap) -> TFLRecencyStatus {
+     |    ^^^^^^^^^^^^^^^^^^^
+
+warning: variable `ACTIVATION` should have a snake case name
+   --> zebra-state/src/service/check/delegation.rs:911:13
+    |
+911 |         let ACTIVATION = u32::from(network.activation_height(NetworkUpgrade::FeaturenetUpgrade1).unwrap());
+    |             ^^^^^^^^^^ help: convert the identifier to snake case: `activation`
+    |
+    = note: `-W non-snake-case` implied by `-W nonstandard-style`
+    = help: to override `-W nonstandard-style` add `#[allow(non_snake_case)]`
+
+warning: `zebra-state` (lib test) generated 5 warnings
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.55s
+     Running unittests src/lib.rs (/home/sam/dev/crosslink_monolith/zebra-crosslink/target/debug/deps/zebra_state-2a6856bff32d9ab9)
+
+running 306 tests
+test error::tests::commit_block_error_misbehavior_scores ... ok
+test config::tests::redacted_string_hides_contents_from_debug ... ok
+test new_network::bft::tests::a_wait_for_decided_pow_blocks_is_reported_every_interval ... ok
+test new_network::bft::tests::bft_recovery_diagnostic_preserves_signer_authority ... ok
+test new_network::bft::tests::a_minimum_difficulty_carried_header_passes_only_where_the_exemption_holds ... ok
+test new_network::bft::tests::carried_headers_must_carry_the_difficulty_their_position_requires ... ok
+test new_network::bft::tests::certificate_is_valid_counts_by_the_heights_quorum ... ok
+test new_network::bft::tests::certificate_is_valid_takes_only_an_empty_round_0_certificate_from_the_nil_roster ... ok
+test new_network::bft::tests::certificate_is_valid_refuses_each_defect_alone ... ok
+test new_network::bft::tests::d28_block_store_checks_size_identity_and_corruption ... ok
+test new_network::bft::tests::d28_ephemeral_authority_refuses_launch ... ok
+test new_network::bft::tests::d28_durable_store_uses_split_rows_and_never_flushes_on_open_or_drop ... ok
+test new_network::bft::tests::d28_host_requests_keep_capacity_after_response_cancellation ... ok
+test new_network::bft::tests::d28_persistent_authority_preserves_launch ... ok
+test new_network::bft::tests::d28_export_passes_unchanged_host_certificate_rules ... ok
+test new_network::bft::tests::d28_split_backend_writes_only_intersected_full_rows ... ok
+test new_network::bft::tests::d28_real_v1_and_v2_monoliths_migrate_only_on_required_commit ... ok
+test new_network::bft::tests::d28_storage_policy_never_creates_a_launch ... ok
+test new_network::bft::tests::deciding_a_chain_follows_the_roster_rules ... ok
+test new_network::bft::tests::difficulty_context_follows_the_snapshot_across_a_side_chain ... ok
+test new_network::bft::tests::fetched_proposal_sigs_are_kept_only_as_a_fresh_proposals ... ok
+test new_network::bft::tests::held_blocks_keep_the_newest_and_the_heights_of_the_whole_chain ... ok
+test new_network::bft::tests::d28_split_corruption_missing_mixed_orphan_and_oversized_rows_fail_closed ... ok
+test new_network::bft::tests::host_integration_bootstrap_parks_until_aggregate_arrives ... ok
+test new_network::bft::tests::host_integration_constructor_ephemeral_cannot_restore_or_bootstrap ... ok
+test new_network::bft::tests::host_integration_nonfinalized_snapshot_survives_real_finalization ... ok
+test new_network::bft::tests::host_integration_known_empty_keeps_ghost_roster ... ok
+test new_network::bft::tests::host_integration_stale_read_cannot_supply_writer_aggregate ... ok
+test new_network::bft::tests::missing_pow_blocks_expire_unless_asked_for_again_and_stay_under_the_cap ... ok
+test new_network::bft::tests::only_the_canonical_encoding_of_a_bft_block_is_accepted ... ok
+test new_network::bft::tests::proposal_valid_round_is_read_back_from_the_signatures ... ok
+test new_network::bft::tests::snapshot_roster_accepts_known_empty_and_carries_ghost_roster ... ok
+test new_network::bft::tests::host_integration_sources_wait_for_aggregate_and_retry ... ok
+test new_network::bft::tests::snapshot_roster_refuses_aggregate_without_exact_height ... ok
+test new_network::bft::tests::strict_quorum_and_its_namespace_start_at_the_roster_snapshot_on_featurenet_upgrade_2 ... ok
+test new_network::bft::tests::snapshot_roster_refuses_missing_aggregate_without_changing_chain ... ok
+test new_network::bft_sync::tests::a_bft_req_reads_from_exactly_ten_bytes_with_its_count_capped ... ok
+test new_network::bft_sync::tests::a_bft_req_round_trips_with_its_count_capped ... ok
+test new_network::bft_sync::tests::a_bft_status_reads_from_exactly_eight_bytes ... ok
+test new_network::bft_sync::tests::a_bft_status_round_trips ... ok
+test new_network::bft_sync::tests::a_count_alone_never_allocates_more_than_its_cap_allows ... ok
+test new_network::bft_sync::tests::a_decision_after_the_last_u64_height_is_refused_not_a_panic ... ok
+test new_network::bft_sync::tests::a_block_larger_than_any_proposal_is_refused_before_decoding ... ok
+test new_network::bft_sync::tests::a_decisions_message_stays_within_its_budget ... ok
+test new_network::bft_sync::tests::a_mutated_decisions_message_is_refused_or_reads_as_exactly_what_it_says ... ok
+test new_network::bft_sync::tests::arbitrary_bytes_never_read_as_decisions_that_are_not_exactly_them ... ok
+test new_network::bft_sync::tests::bft_sync_messages_round_trip ... ok
+test new_network::bft_sync::tests::decisions_at_heights_that_do_not_follow_on_are_refused ... ok
+test new_network::bft_sync::tests::decisions_round_trip_at_any_heights ... ok
+test new_network::bft_sync::tests::a_decisions_message_passes_its_budget_only_to_carry_one_large_decision ... ok
+test new_network::bft_sync::tests::proposal_signatures_must_be_absent_or_one_per_chunk ... ok
+test new_network::checkpoint::tests::bad_checkpoint_rejects_whole_config ... ok
+test new_network::checkpoint::tests::checkpoint_toml_round_trips ... ok
+test new_network::checkpoint::tests::config_toml_disabled_is_exactly_height_0_hash_empty ... ok
+test new_network::checkpoint::tests::config_toml_parses_hash_in_display_order ... ok
+test new_network::checkpoint::tests::from_config_states ... ok
+test new_network::checkpoint::tests::rejects_only_wrong_hash_at_checkpoint_height ... ok
+test new_network::checkpoint::tests::the_built_in_checkpoint_applies_only_on_the_featurenet ... ok
+test new_network::tests::a_hello_reads_its_first_ten_bytes_and_ignores_the_rest ... ok
+test new_network::tests::bft_catch_up_hold_needs_a_peer_that_serves ... ok
+test new_network::tests::bft_holders_are_every_peer_with_the_height_and_not_backing_off ... ok
+test new_network::tests::bft_startup_hold_ends_on_an_answer_on_peers_level_with_us_or_on_time ... ok
+test new_network::tests::block_reassembly_resumes_and_rejects_inconsistent_fragments ... ok
+test new_network::tests::block_request_retry_backs_off_to_a_cap ... ok
+test new_network::tests::block_response_deadline_drains_the_whole_default_bulk_cap_at_the_floor_rate ... ok
+test new_network::tests::cpu_verification_panic_is_propagated - should panic ... ok
+test new_network::tests::cpu_verification_shutdown_does_not_wait_for_worker ... ok
+test new_network::tests::cpu_verification_success_joins_worker ... ok
+test new_network::tests::create_packet_from_block_hashes ... ok
+test new_network::tests::fuzz_initial_peers ... ok
+test new_network::tests::fuzz_rejected_servers ... ok
+test new_network::tests::hello_round_trips_and_a_newer_longer_one_still_reads ... ok
+test new_network::tests::initial_peers_with_an_older_selector_are_dialled_with_the_current_one ... ok
+test new_network::tests::max_size_block_is_answered_in_one_bounded_message ... ok
+test new_network::tests::missing_peer_slot_expires_on_time_after_a_bounded_number_of_requests ... ok
+test new_network::tests::never_requested_slot_still_expires_after_16s ... ok
+test new_network::tests::our_hello_reads_back_whatever_a_newer_version_appends ... ok
+test new_network::tests::queued_block_responses_skip_duplicates_until_the_bulk_backlog_drains ... ok
+test new_network::tests::requested_slot_lives_until_its_original_deadline_and_nothing_renews_it ... ok
+test new_network::bft_sync::tests::malformed_bft_sync_messages_are_refused ... ok
+test new_network::tx_relay::tests::a_count_alone_never_allocates_more_than_its_cap_allows ... ok
+test new_network::tx_relay::tests::a_mempool_request_is_its_type_byte_alone ... ok
+test new_network::tx_relay::tests::a_mutated_tx_message_is_refused_or_reads_as_exactly_what_it_says ... ok
+test new_network::tx_relay::tests::a_mutated_tx_req_is_refused_or_reads_as_exactly_what_it_says ... ok
+test new_network::tx_relay::tests::a_mutated_tx_status_is_refused_or_reads_as_exactly_what_it_says ... ok
+test new_network::tx_relay::tests::a_tx_message_cut_at_any_offset_is_refused ... ok
+test new_network::tx_relay::tests::a_tx_req_packet_parses_only_with_its_own_type_byte ... ok
+test new_network::tx_relay::tests::a_tx_req_round_trips_up_to_its_cap ... ok
+test new_network::tx_relay::tests::a_tx_status_round_trips_up_to_its_cap_and_its_largest_size ... ok
+test new_network::tx_relay::tests::arbitrary_bytes_never_read_as_a_tx_req_that_is_not_exactly_them ... ok
+test new_network::tx_relay::tests::arbitrary_bytes_never_read_as_a_tx_status_that_is_not_exactly_them ... ok
+test new_network::tx_relay::tests::arbitrary_bytes_never_read_as_txs_that_are_not_exactly_them ... ok
+test new_network::tests::slow_whole_block_completes_in_its_original_slot ... ok
+test new_network::tx_relay::tests::malformed_tx_relay_messages_are_refused ... ok
+test new_network::tx_relay::tests::tx_relay_messages_round_trip ... ok
+test new_network::tx_relay_state::tests::a_delivery_is_taken_once_only_if_asked_and_a_size_lie_strikes ... ok
+test new_network::tx_relay::tests::tx_messages_stay_within_their_budget_and_count_and_carry_every_sendable_tx_in_order ... ok
+test new_network::tx_relay_state::tests::a_full_mempool_queue_keeps_it_wanted_and_retries_shortly ... ok
+test new_network::tx_relay_state::tests::a_late_verdict_on_an_entry_given_up_on_leaves_the_one_wanted_afresh_alone ... ok
+test new_network::tx_relay_state::tests::a_mempool_request_is_answered_in_full_at_most_once_per_interval_and_resent_if_unsent ... ok
+test new_network::tx_relay_state::tests::a_fifty_thousand_transaction_mempool_is_listed_and_answered_without_stalling_sync ... ok
+test new_network::tx_relay_state::tests::a_peers_statuses_are_rate_limited ... ok
+test new_network::tx_relay_state::tests::an_ask_lost_to_our_own_full_decode_queue_does_not_demote ... ok
+test new_network::tx_relay_state::tests::an_ask_that_could_not_be_sent_is_undone_and_retried ... ok
+test new_network::tx_relay_state::tests::an_undelivered_ask_demotes_its_peer_and_goes_to_the_other_listers ... ok
+test new_network::tx_relay_state::tests::asks_are_budgeted_by_bytes_and_count_and_refill_as_deliveries_land ... ok
+test new_network::tx_relay_state::tests::each_lister_is_judged_by_the_size_it_listed ... ok
+test new_network::tx_relay_state::tests::many_overdue_asks_are_re_made_and_given_up_on_without_stalling_sync ... ok
+test new_network::tx_relay_state::tests::one_peer_cannot_fill_the_wanted_set_nor_leave_it_filled ... ok
+test new_network::tx_relay_state::tests::only_an_invalid_verdict_strikes_and_strikes_are_forgotten ... ok
+test new_network::tx_relay_state::tests::a_peer_listing_every_wanted_id_can_leave_without_stalling_sync ... ok
+test new_network::tx_relay_state::tests::random_relay_traffic_keeps_the_books_balanced_and_drains_to_nothing ... ok
+test new_network::tx_relay_state::tests::serving_is_limited_by_bytes_reserved_up_front_and_by_request_rate ... ok
+test new_network::tx_relay_state::tests::peers_with_full_listings_coming_and_going_do_not_stall_sync_or_grow_the_relay ... ok
+test new_network::tx_relay_state::tests::statuses_batch_changes_and_keep_a_heartbeat ... ok
+test new_network::tx_relay_state::tests::the_same_id_is_not_asked_of_the_same_peer_again_within_the_cooldown ... ok
+test new_network::tx_relay_state::tests::what_awaits_a_verdict_counts_against_a_peers_asks ... ok
+test new_network::tx_relay_state::tests::when_every_lister_fails_it_is_forgotten_and_nobody_else_is_asked_or_demoted ... ok
+test new_network::tx_relay_state::tests::when_the_asked_peer_lies_or_leaves_the_other_listers_are_asked_at_once ... ok
+test response::tests::sends_all_blocks_when_no_known_tips ... ok
+test response::tests::sends_nothing_when_caller_has_the_tip ... ok
+test response::tests::sends_only_new_blocks_on_update ... ok
+test response::tests::skips_blocks_at_or_below_known_tip ... ok
+test service::chain_prefix::tests::cutoff_parses_what_it_prints ... ok
+test service::chain_prefix::tests::the_valid_round_is_read_back_from_the_proposal_signatures ... ok
+test service::chain_tip::tests::prop::best_tip_is_latest_non_finalized_then_latest_finalized ... ok
+test service::chain_tip::tests::vectors::chain_tip_change_is_initially_not_ready ... ok
+test service::chain_tip::tests::vectors::current_best_tip_is_initially_empty ... ok
+test service::chain_tip::tests::vectors::empty_latest_chain_tip_is_empty ... ok
+test service::check::delegation::tests::a_small_order_finalizer_key_is_refused_from_featurenet_upgrade_3 ... ok
+test service::check::delegation::tests::bond_actions_spend_the_bond_version_from_featurenet_upgrade_3 ... ok
+test service::check::delegation::tests::bond_version_round_trips_through_disk_format ... ok
+test service::check::delegation::tests::invalid_staking_actions_skips_each_rejected_action ... ok
+test service::check::delegation::tests::new_bond_amount_must_be_a_power_of_10_once_active ... ok
+test service::check::delegation::tests::retarget_after_unbonding_in_the_same_block_is_rejected ... ok
+test service::check::delegation::tests::second_withdrawal_in_the_same_block_is_rejected ... ok
+test service::check::delegation::tests::unbonding_a_bond_created_in_the_same_block_is_rejected ... ok
+test service::check::delegation::tests::unbonding_waits_for_the_delay_after_creation ... ok
+test service::check::delegation::tests::withdrawal_waits_for_the_delay_after_unbonding ... ok
+test service::check::tests::anchors::check_sapling_anchors ... ok
+test service::check::tests::anchors::check_sprout_anchors ... ok
+test service::check::tests::nullifier::accept_distinct_arbitrary_orchard_nullifiers_in_one_block ... ok
+test service::check::tests::nullifier::accept_distinct_arbitrary_sapling_nullifiers_in_one_block ... ok
+test service::check::tests::nullifier::accept_distinct_arbitrary_sprout_nullifiers_in_one_block ... ok
+test service::check::tests::nullifier::reject_block_containing_orchard_tx_already_in_finalized_chain ... ok
+test service::check::tests::nullifier::reject_block_containing_sapling_tx_already_in_finalized_chain ... ok
+test service::check::tests::nullifier::reject_block_containing_sapling_tx_already_in_non_finalized_chain ... FAILED
+test service::check::tests::nullifier::reject_block_containing_sprout_tx_already_in_finalized_chain ... ok
+test service::check::tests::nullifier::reject_duplicate_orchard_nullifiers_in_block ... ok
+test service::check::tests::nullifier::reject_duplicate_orchard_nullifiers_in_chain ... ok
+test service::check::tests::nullifier::reject_duplicate_orchard_nullifiers_in_transaction ... ok
+test service::check::tests::nullifier::reject_duplicate_sapling_nullifiers_in_block ... ok
+test service::check::tests::nullifier::reject_duplicate_sapling_nullifiers_in_chain ... ok
+test service::check::tests::nullifier::reject_duplicate_sapling_nullifiers_in_transaction ... ok
+test service::check::tests::nullifier::reject_duplicate_sprout_nullifiers_in_block ... ok
+test service::check::tests::nullifier::reject_duplicate_sprout_nullifiers_in_chain ... ok
+test service::check::tests::nullifier::reject_duplicate_sprout_nullifiers_in_joinsplit ... ok
+test new_network::tx_relay_state::tests::sixty_four_peers_listing_full_statuses_fill_the_wanted_set_without_stalling_sync ... ok
+test service::check::tests::nullifier::reject_duplicate_sprout_nullifiers_in_transaction ... ok
+test service::check::tests::utxo::accept_arbitrary_transparent_spend_from_previous_block ... ok
+test service::check::tests::utxo::accept_shielded_mature_coinbase_utxo_spend ... ok
+test service::check::tests::utxo::accept_later_transparent_spend_from_this_block ... ok
+test service::check::tests::utxo::reject_duplicate_transparent_spend_in_same_block_from_previous_block ... ok
+test service::check::tests::utxo::reject_duplicate_transparent_spend_in_same_chain_from_previous_block ... ok
+test service::check::tests::utxo::reject_duplicate_transparent_spend_in_same_transaction_from_previous_block ... ok
+test service::check::tests::utxo::reject_duplicate_transparent_spend_in_same_transaction_from_same_block ... ok
+test service::check::tests::utxo::reject_immature_coinbase_utxo_spend ... ok
+test service::check::tests::utxo::reject_missing_transparent_spend ... ok
+test service::check::tests::utxo::reject_unshielded_coinbase_utxo_spend ... ok
+test service::check::tests::utxo::reject_earlier_transparent_spend_from_this_block ... ok
+test service::check::tests::vectors::test_orphan_consensus_check ... ok
+test service::check::tests::vectors::test_sequential_height_check ... ok
+test service::check::tests::utxo::remaining_transaction_value_scales_linearly ... ok
+test service::finalized_state::disk_db::tests::zs_iter_opts_increments_key_by_one ... ok
+test service::finalized_state::disk_format::chain::tests::history_tree_parts_reads_legacy_entry_width ... ok
+test service::finalized_state::disk_format::chain::tests::history_tree_parts_reads_legacy_entry_width_with_non_eof_misparse ... ok
+test service::finalized_state::disk_format::chain::tests::history_tree_parts_round_trips_current_width ... ok
+test service::finalized_state::disk_format::tests::prop::roundtrip_address_balance_location ... ok
+test service::finalized_state::disk_format::tests::prop::roundtrip_address_location ... ok
+test service::finalized_state::disk_format::tests::prop::roundtrip_address_transaction ... ok
+test service::finalized_state::disk_format::tests::prop::roundtrip_address_unspent_output ... ok
+test service::finalized_state::disk_format::tests::prop::roundtrip_amount ... ok
+test service::finalized_state::disk_format::tests::prop::roundtrip_block_hash ... ok
+test service::finalized_state::disk_format::tests::prop::roundtrip_block_header ... ok
+test service::finalized_state::disk_format::tests::prop::roundtrip_block_height ... ok
+test service::finalized_state::disk_format::tests::prop::roundtrip_note_commitment_subtree_index ... ok
+test service::finalized_state::disk_format::tests::prop::roundtrip_orchard_subtree_data ... ok
+test service::finalized_state::disk_format::tests::prop::roundtrip_orchard_tree_root ... ok
+test service::finalized_state::disk_format::tests::prop::roundtrip_output_location ... ok
+test service::finalized_state::disk_format::tests::prop::roundtrip_sapling_subtree_data ... ok
+test service::finalized_state::disk_format::tests::prop::roundtrip_sapling_tree_root ... ok
+test service::finalized_state::disk_format::tests::prop::roundtrip_sprout_tree_root ... ok
+test service::finalized_state::disk_format::tests::prop::roundtrip_transaction ... ok
+test service::finalized_state::disk_format::tests::prop::roundtrip_transaction_hash ... ok
+test service::finalized_state::disk_format::tests::prop::roundtrip_transaction_location ... ok
+test service::finalized_state::disk_format::tests::prop::roundtrip_transparent_address ... ok
+test service::finalized_state::disk_format::tests::prop::roundtrip_transparent_output ... ok
+test service::finalized_state::disk_format::tests::prop::roundtrip_unit_type ... ok
+test service::finalized_state::disk_format::tests::prop::roundtrip_value_balance ... ok
+test service::finalized_state::disk_format::tests::prop::serialized_orchard_nullifier_equal ... ok
+test service::finalized_state::disk_format::tests::prop::serialized_orchard_tree_root_equal ... ok
+test service::finalized_state::disk_format::tests::prop::serialized_sapling_nullifier_equal ... ok
+test service::finalized_state::disk_format::tests::prop::serialized_sapling_tree_root_equal ... ok
+test service::finalized_state::disk_format::tests::prop::serialized_sprout_nullifier_equal ... ok
+test service::finalized_state::disk_format::tests::prop::serialized_sprout_tree_root_equal ... ok
+test service::finalized_state::disk_format::tests::prop::serialized_transparent_address_equal ... ok
+test service::finalized_state::disk_format::tests::snapshot::test_raw_rocksdb_column_families ... ignored
+test service::finalized_state::disk_format::upgrade::add_finalizer_addresses::tests::validate_rejects_forged_or_misfiled_addresses ... ok
+test service::finalized_state::disk_format::upgrade::format_upgrades_are_in_version_order ... ok
+test service::finalized_state::tests::prop::all_upgrades_and_wrong_commitments_with_fake_activation_heights ... FAILED
+test service::finalized_state::tests::prop::blocks_with_v5_transactions ... ok
+test service::finalized_state::tests::transparent::intra_block_self_spend_chain_in_finalized_state ... ok
+test service::finalized_state::tests::vectors::orchard_note_commitment_tree_serialization ... ok
+test service::finalized_state::tests::vectors::orchard_note_commitment_tree_serialization_one ... ok
+test service::finalized_state::tests::vectors::orchard_note_commitment_tree_serialization_pow2 ... ok
+test service::finalized_state::tests::vectors::sapling_note_commitment_tree_serialization ... ok
+test service::finalized_state::tests::vectors::sapling_note_commitment_tree_serialization_one ... ok
+test service::finalized_state::tests::vectors::sapling_note_commitment_tree_serialization_pow2 ... ok
+test service::finalized_state::tests::vectors::sprout_note_commitment_tree_serialization ... ok
+test service::finalized_state::tests::vectors::sprout_note_commitment_tree_serialization_one ... ok
+test service::finalized_state::tests::vectors::sprout_note_commitment_tree_serialization_pow2 ... ok
+test service::finalized_state::zebra_db::bft::tests::d28_atomic_parts_are_separate_from_all_legacy_wal_heights ... ok
+test service::finalized_state::zebra_db::bft::tests::d28_presence_counts_every_orphan_part_without_needing_valid_bytes ... ok
+test service::finalized_state::zebra_db::bft::tests::d28_snapshot_never_mixes_concurrent_atomic_batches ... ok
+test service::finalized_state::disk_db::tests::wal_fuzz::write_ahead_logs_stay_bounded_however_writes_fall_across_column_families ... ok
+test service::finalized_state::zebra_db::block::tests::snapshot::test_block_and_transaction_data ... ignored
+test service::finalized_state::zebra_db::block::tests::vectors::test_block_db_round_trip ... FAILED
+test service::finalized_state::zebra_db::delegation::finalizer_address_tests::committed_create_and_retarget_addresses_are_indexed_once_verified ... ok
+test service::finalized_state::zebra_db::delegation::finalizer_address_tests::finalizer_address_round_trips_through_disk_format ... ok
+test service::finalized_state::zebra_db::delegation::finalizer_address_tests::staking_actions_without_addresses_index_nothing ... ok
+test service::finalized_state::zebra_db::slashing::tests::bond_created_before_window_and_unbonded_inside_it_is_burned ... ok
+test service::finalized_state::zebra_db::slashing::tests::bond_loaded_from_finalized_state_unbonded_inside_window_is_burned ... ok
+test service::finalized_state::zebra_db::slashing::tests::burn_set_covers_exactly_the_bonds_on_the_slashed_finalizer_in_window ... ok
+test service::finalized_state::zebra_db::bft::tests::tenderlink_wal_rows_read_back_and_drop_only_far_below_the_newest ... ok
+test service::finalized_state::zebra_db::slashing::tests::shrunk_calendars_keep_the_withdrawal_guarantee ... ok
+test service::finalized_state::zebra_db::slashing::tests::slash_window_is_the_blocks_after_the_window_start_and_below_activation ... ok
+test service::non_finalized_state::backup::atomic_backup_tests::backup_publishes_complete_bytes_and_removes_temporary_file ... ok
+test service::non_finalized_state::backup::atomic_backup_tests::failed_publication_keeps_old_entry_and_removes_temporary_file ... ok
+test service::non_finalized_state::chain::bond_status_tests::reverting_bond_actions_restores_their_locations ... ok
+test service::finalized_state::zebra_db::slashing::tests::no_bond_delegated_inside_window_can_withdraw_before_activation ... ok
+test service::non_finalized_state::tests::prop::finalized_equals_pushed_genesis ... ok
+test service::non_finalized_state::tests::prop::finalized_equals_pushed_history_tree ... ok
+test service::non_finalized_state::tests::prop::different_blocks_different_chains ... ok
+test service::non_finalized_state::tests::prop::forked_equals_pushed_genesis ... ok
+test service::non_finalized_state::tests::prop::push_genesis_chain ... ok
+test service::non_finalized_state::tests::prop::forked_equals_pushed_history_tree ... ok
+test service::non_finalized_state::tests::prop::rejection_restores_internal_state_genesis ... ignored
+test service::non_finalized_state::tests::vectors::best_chain_wins ... ignored
+test service::non_finalized_state::tests::vectors::commit_block_extending_best_chain_doesnt_drop_worst_chains ... ignored
+test service::non_finalized_state::tests::prop::push_history_tree_chain ... ok
+test service::non_finalized_state::tests::vectors::commitment_is_validated ... ignored
+test service::non_finalized_state::tests::vectors::construct_empty ... ok
+test service::non_finalized_state::tests::vectors::commit_new_chain_sets_chain_value_pools_deferred_amount ... ok
+test service::non_finalized_state::tests::vectors::construct_single ... ok
+test service::non_finalized_state::tests::vectors::equal_length_goes_to_more_work ... ignored
+test service::non_finalized_state::tests::vectors::finalize_pops_from_best_chain ... ignored
+test service::non_finalized_state::tests::vectors::fork_drops_subtrees_above_fork_point ... ok
+test service::non_finalized_state::tests::vectors::history_tree_is_updated ... ignored
+test service::non_finalized_state::tests::vectors::longer_chain_with_more_work_wins ... ignored
+test service::non_finalized_state::tests::vectors::construct_many ... ok
+test service::non_finalized_state::tests::vectors::ord_matches_work ... ok
+test service::non_finalized_state::tests::vectors::shorter_chain_can_be_best_chain ... ignored
+test service::non_finalized_state::tests::vectors::with_block_and_spent_utxos_preserves_deferred_pool_balance_change ... ok
+test service::non_finalized_state::tests::vectors::non_finalized_state_writes_blocks_to_and_restores_blocks_from_backup_cache ... ok
+test service::read::delegation::finalizer_address_tests::finalizer_addresses_fall_back_to_non_finalized_blocks ... ok
+test service::read::delegation::finalizer_address_tests::first_verified_addresses_resolves_only_missing_keys_with_valid_signatures ... ok
+test service::read::difficulty::tests::below_start_height_is_a_no_op ... ok
+test service::read::delegation::finalizer_address_tests::finalizer_addresses_reads_the_finalized_index_in_request_order ... ok
+test service::read::difficulty::tests::mainnet_is_a_no_op ... ok
+test service::read::difficulty::tests::eager_window_stays_standard_difficulty_and_is_not_future_dated ... FAILED
+test service::read::difficulty::tests::past_the_threshold_switches_to_minimum_difficulty ... FAILED
+test service::read::difficulty::tests::threshold_is_inclusive_for_standard_difficulty ... FAILED
+test service::read::find::tests::block_sequence::a_state_with_no_chains_has_no_forks ... ok
+test service::read::find::tests::block_sequence::a_fork_is_reported_with_its_tip_and_the_height_it_leaves_the_best_chain ... ok
+test service::read::find::tests::block_sequence::following_a_reported_fork_gives_exactly_the_divergent_branch ... ok
+test service::read::find::tests::block_sequence::forks_of_forks_are_reported_separately ... ok
+test service::read::find::tests::block_sequence::hi_height_clamps_to_the_anchor ... ok
+test service::read::find::tests::block_sequence::hi_height_resolves_within_the_anchors_chain ... ok
+test service::read::find::tests::block_sequence::max_len_keeps_the_blocks_nearest_the_top ... ok
+test service::read::find::tests::block_sequence::sequence_follows_a_side_chain ... ok
+test service::read::find::tests::block_sequence::sequence_follows_the_best_chain ... ok
+test service::read::find::tests::vectors::find_fork_point_locates_the_fork ... ok
+test service::read::find::tests::block_sequence::unresolvable_requests_are_empty ... ok
+test service::read::find::tests::vectors::test_block_locator_heights ... FAILED
+test service::read::tests::vectors::any_chain_block_finds_side_chain_blocks ... ok
+test service::read::tests::vectors::any_chain_block_test ... ok
+test service::read::tests::vectors::empty_read_state_still_responds_to_requests ... ok
+test service::read::tests::vectors::find_fork_point_rejects_over_long_locator ... ok
+test service::read::tests::vectors::populated_read_state_responds_correctly ... ok
+test service::read::tests::vectors::test_orchard_subtrees ... ok
+test service::read::tests::vectors::test_read_subtrees ... ok
+test service::read::tests::vectors::test_sapling_subtrees ... ok
+test service::tests::at_least_one_transaction_with_valid_network_upgrade ... ignored
+test service::tests::chain_tip_sender_is_updated ... ignored
+test service::tests::empty_state_still_responds_to_requests ... ok
+test service::tests::no_transaction_with_network_upgrade ... ok
+test service::tests::read_only_open_with_ephemeral_config_returns_error ... ok
+test service::tests::read_only_open_with_no_database_returns_error ... ok
+test service::tests::read_only_open_with_unreadable_cache_dir_returns_error ... ok
+test service::tests::at_least_one_transaction_with_inconsistent_network_upgrade ... ok
+test service::tests::state_behaves_when_blocks_are_committed_in_order ... ignored
+test service::tests::state_behaves_when_blocks_are_committed_out_of_order ... ignored
+test service::tests::value_pool_is_updated ... ignored
+test service::write::tests::publishes_empty_post_finalization_state_with_captured_tip ... ok
+test tests::round_trip_work_expanded ... ok
+test service::tests::some_block_less_than_network_upgrade ... ok
+
+failures:
+
+---- service::check::tests::nullifier::reject_block_containing_sapling_tx_already_in_non_finalized_chain stdout ----
+proptest: Aborting shrinking after the PROPTEST_MAX_SHRINK_ITERS environment variable or ProptestConfig.max_shrink_iters iterations (set 8 to a large(r) value to shrink more; current configuration: 8 iterations)
+proptest: Saving this and future failures in /var/tmp/crosslink-428-followup-20261129-host/zebra-crosslink/zebra-state/proptest-regressions/service/check/tests/nullifier.txt
+proptest: If this test was run on a CI system, you may wish to add the following line to your copy of the file. (You may need to create it.)
+cc 97d5336305ce9ae7b393596a5ca1de5f9aeda13627717c5adfe85fbe8d393a13
+[31m
+The application panicked (crashed).[39m
+Message:  [36mTest failed: assertion failed: `(left == right)` 
+  left: `Err(DuplicateTransaction { transaction_hash: transaction::Hash("7a2971dbb6e69e24c02bbd35455e756d5a14422875901abcc74d6475d653cc74"), prior_height: Height(1), in_finalized_state: false })`,
+ right: `Err(DuplicateSaplingNullifier { nullifier: Nullifier([u8; 32]("c353a427dfa1a62655439c43e16a2428463dabd87578da419cf479400e98b184")), in_finalized_state: false })` at zebra-state/src/service/check/tests/nullifier.rs:1195.
+minimal failing input: spend = zebra_chain::sapling::spend::Spend<zebra_chain::sapling::shielded_data::PerSpendAnchor>, sapling_shielded_data = zebra_chain::sapling::shielded_data::ShieldedData<zebra_chain::sapling::shielded_data::PerSpendAnchor>
+	successes: 0
+	local rejects: 0
+	global rejects: 0
+[39m
+Location: [35mzebra-state/src/service/check/tests/nullifier.rs[39m:[35m42[39m
+
+  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ BACKTRACE ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+  [96m                              ⋮ 8 frames hidden ⋮                               [0m
+   9: [32mzebra_state::service::check::tests::nullifier::reject_block_containing_sapling_tx_already_in_non_finalized_chain[0m[90m::h28a35151b3047c1e[0m
+      at [35m/home/sam/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/proptest-1.11.0/src/sugar.rs[0m:[35m163[0m
+       161 │                 config.test_name = ::core::option::Option::Some(
+       162 │                     ::core::concat!(::core::module_path!(), "::", ::core::stringify!($test_name)));
+  [37;1m     163[0m [37;1m>[0m [37;1m                $crate::proptest_helper!(@_BODY config ($($parm in $strategy),+) [] $body);[0m
+       164 │             }
+       165 │         )*
+  10: [32mzebra_state::service::check::tests::nullifier::reject_block_containing_sapling_tx_already_in_non_finalized_chain::{{closure}}[0m[90m::he8c67a81037386b8[0m
+      at [35m/home/sam/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/proptest-1.11.0/src/sugar.rs[0m:[35m159[0m
+       157 │         $(
+       158 │             $(#[$meta])*
+  [37;1m     159[0m [37;1m>[0m [37;1m            fn $test_name() {[0m
+       160 │                 let mut config = $crate::test_runner::contextualize_config($config.clone());
+       161 │                 config.test_name = ::core::option::Option::Some(
+  [96m                              ⋮ 2 frames hidden ⋮                               [0m
+  13: [32mtest::__rust_begin_short_backtrace[0m[90m::h0b6a7601d9750bfa[0m
+      at [35m/rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/test/src/lib.rs[0m:[35m663[0m
+  [96m                               ⋮ 1 frame hidden ⋮                               [0m
+  15: [32m<core::panic::unwind_safe::AssertUnwindSafe<F> as core::ops::function::FnOnce<()>>::call_once[0m[90m::hfb3ba8f46e537649[0m
+      at [35m/rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/core/src/panic/unwind_safe.rs[0m:[35m274[0m
+  [96m                              ⋮ 4 frames hidden ⋮                               [0m
+  20: [32mtest::run_test::{{closure}}[0m[90m::hddc4550da4871867[0m
+      at [35m/rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/test/src/lib.rs[0m:[35m607[0m
+  21: [32mtest::run_test::{{closure}}[0m[90m::h98ae26689f13ed94[0m
+      at [35m/rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/test/src/lib.rs[0m:[35m637[0m
+  22: [32mstd::sys::backtrace::__rust_begin_short_backtrace[0m[90m::h3ec4d1f21ad44588[0m
+      at [35m/rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/std/src/sys/backtrace.rs[0m:[35m166[0m
+  23: [32mstd::thread::lifecycle::spawn_unchecked::{{closure}}::{{closure}}[0m[90m::hd8bf2c73d479939f[0m
+      at [35m/rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/std/src/thread/lifecycle.rs[0m:[35m91[0m
+  [96m                              ⋮ 4 frames hidden ⋮                               [0m
+  28: [32mstd::thread::lifecycle::spawn_unchecked::{{closure}}[0m[90m::h7557906bb51d79f1[0m
+      at [35m/rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/std/src/thread/lifecycle.rs[0m:[35m89[0m
+  [96m                              ⋮ 2 frames hidden ⋮                               [0m
+  31: [32mstd::sys::thread::unix::Thread::new::thread_start[0m[90m::h982f9ea829d1b5fb[0m
+      at [35m/rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/std/src/sys/thread/unix.rs[0m:[35m127[0m
+
+Run with COLORBT_SHOW_HIDDEN=1 environment variable to disable frame filtering.
+
+---- service::finalized_state::tests::prop::all_upgrades_and_wrong_commitments_with_fake_activation_heights stdout ----
+[31m
+The application panicked (crashed).[39m
+Message:  [36mTest failed: assertion failed: `(left == right)` 
+  left: `0`,
+ right: `4` at zebra-state/src/service/finalized_state/tests/prop.rs:138.
+minimal failing input: (chain, _count, network, _history_tree) = (
+    alloc::vec::Vec<zebra_state::request::SemanticallyVerifiedBlock><zebra_state::request::SemanticallyVerifiedBlock>, len=6,
+    2,
+    ConfiguredTestnet {
+        network_name: "UnknownTestnet",
+        network_magic: Magic(
+            "fa1af9bf",
+        ),
+        genesis_hash: block::Hash(
+            "05a60a92d99d85997cce3b87616c089f6124d7342af37106edc76126334a2c38",
+        ),
+        activation_heights: {
+            Height(
+                0,
+            ): Genesis,
+            Height(
+                1,
+            ): BeforeOverwinter,
+            Height(
+                10,
+            ): Overwinter,
+            Height(
+                15,
+            ): Sapling,
+            Height(
+                20,
+            ): Blossom,
+            Height(
+                25,
+            ): Heartwood,
+            Height(
+                30,
+            ): Canopy,
+            Height(
+                35,
+            ): Nu5,
+            Height(
+                40,
+            ): Nu6,
+            Height(
+                45,
+            ): Nu6_1,
+            Height(
+                47,
+            ): Nu6_2,
+            Height(
+                48,
+            ): Nu6_3,
+            Height(
+                50,
+            ): Nu7,
+        },
+        target_difficulty_limit: ExpandedDifficulty(
+            "07ffff0000000000000000000000000000000000000000000000000000000000",
+        ),
+        disable_pow: false,
+        funding_streams: 3,
+        lockbox_disbursements: 0,
+        checkpoints: 10596 up to Height(4238000),
+        ..
+    },
+    HistoryTree(
+        None,
+    ),
+)
+	successes: 0
+	local rejects: 0
+	global rejects: 0
+[39m
+Location: [35mzebra-state/src/service/finalized_state/tests/prop.rs[39m:[35m92[39m
+
+  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ BACKTRACE ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+  [96m                              ⋮ 8 frames hidden ⋮                               [0m
+   9: [91mzebra_state::service::finalized_state::tests::prop::all_upgrades_and_wrong_commitments_with_fake_activation_heights[0m[90m::h30a1a01987106c24[0m
+      at [35m/var/tmp/crosslink-428-followup-20261129-host/zebra-crosslink/zebra-state/src/service/finalized_state/tests/prop.rs[0m:[35m92[0m
+        90 │ 
+        91 │     // Use no_shrink() because we're ignoring _count and there is nothing to actually shrink.
+  [37;1m      92[0m [37;1m>[0m [37;1m    proptest!(ProptestConfig::with_cases(env::var("PROPTEST_CASES")[0m
+        93 │         .ok()
+        94 │         .and_then(|v| v.parse().ok())
+  10: [91mzebra_state::service::finalized_state::tests::prop::all_upgrades_and_wrong_commitments_with_fake_activation_heights::{{closure}}[0m[90m::h17de987ec816578a[0m
+      at [35m/var/tmp/crosslink-428-followup-20261129-host/zebra-crosslink/zebra-state/src/service/finalized_state/tests/prop.rs[0m:[35m58[0m
+        56 │ #[test]
+        57 │ #[allow(clippy::print_stderr)]
+  [37;1m      58[0m [37;1m>[0m [37;1mfn all_upgrades_and_wrong_commitments_with_fake_activation_heights() -> Result<()> {[0m
+        59 │     let _init_guard = zebra_test::init();
+        60 │ 
+  [96m                              ⋮ 2 frames hidden ⋮                               [0m
+  13: [32mtest::__rust_begin_short_backtrace[0m[90m::h0b6a7601d9750bfa[0m
+      at [35m/rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/test/src/lib.rs[0m:[35m663[0m
+  [96m                               ⋮ 1 frame hidden ⋮                               [0m
+  15: [32m<core::panic::unwind_safe::AssertUnwindSafe<F> as core::ops::function::FnOnce<()>>::call_once[0m[90m::hfb3ba8f46e537649[0m
+      at [35m/rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/core/src/panic/unwind_safe.rs[0m:[35m274[0m
+  [96m                              ⋮ 4 frames hidden ⋮                               [0m
+  20: [32mtest::run_test::{{closure}}[0m[90m::hddc4550da4871867[0m
+      at [35m/rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/test/src/lib.rs[0m:[35m607[0m
+  21: [32mtest::run_test::{{closure}}[0m[90m::h98ae26689f13ed94[0m
+      at [35m/rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/test/src/lib.rs[0m:[35m637[0m
+  22: [32mstd::sys::backtrace::__rust_begin_short_backtrace[0m[90m::h3ec4d1f21ad44588[0m
+      at [35m/rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/std/src/sys/backtrace.rs[0m:[35m166[0m
+  23: [32mstd::thread::lifecycle::spawn_unchecked::{{closure}}::{{closure}}[0m[90m::hd8bf2c73d479939f[0m
+      at [35m/rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/std/src/thread/lifecycle.rs[0m:[35m91[0m
+  [96m                              ⋮ 4 frames hidden ⋮                               [0m
+  28: [32mstd::thread::lifecycle::spawn_unchecked::{{closure}}[0m[90m::h7557906bb51d79f1[0m
+      at [35m/rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/std/src/thread/lifecycle.rs[0m:[35m89[0m
+  [96m                              ⋮ 2 frames hidden ⋮                               [0m
+  31: [32mstd::sys::thread::unix::Thread::new::thread_start[0m[90m::h982f9ea829d1b5fb[0m
+      at [35m/rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/std/src/sys/thread/unix.rs[0m:[35m127[0m
+
+Run with COLORBT_SHOW_HIDDEN=1 environment variable to disable frame filtering.
+
+---- service::finalized_state::zebra_db::block::tests::vectors::test_block_db_round_trip stdout ----
+[31m
+The application panicked (crashed).[39m
+Message:  [36mcalled `Result::unwrap()` on an `Err` value: Io(Error { kind: UnexpectedEof, message: "failed to fill whole buffer" })[39m
+Location: [35mzebra-state/src/service/finalized_state/zebra_db/block/tests/vectors.rs[39m:[35m45[39m
+
+  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ BACKTRACE ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+  [96m                              ⋮ 10 frames hidden ⋮                              [0m
+  11: [91mzebra_state::service::finalized_state::zebra_db::block::tests::vectors::test_block_db_round_trip::{{closure}}[0m[90m::h0dcf63ca8387cade[0m
+      at [35m/var/tmp/crosslink-428-followup-20261129-host/zebra-crosslink/zebra-state/src/service/finalized_state/zebra_db/block/tests/vectors.rs[0m:[35m45[0m
+        43 │     let testnet_test_cases = TESTNET_BLOCKS
+        44 │         .values()
+  [37;1m      45[0m [37;1m>[0m [37;1m        .map(|block| block.zcash_deserialize_into().unwrap());[0m
+        46 │ 
+        47 │     test_block_db_round_trip_with(&Mainnet, mainnet_test_cases);
+  12: [32mcore::ops::function::impls::<impl core::ops::function::FnOnce<A> for &mut F>::call_once[0m[90m::heb67a45cff3c3418[0m
+      at [35m/rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/core/src/ops/function.rs[0m:[35m310[0m
+  13: [32mcore::option::Option<T>::map[0m[90m::hb4a0056eafcbf117[0m
+      at [35m/rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/core/src/option.rs[0m:[35m1165[0m
+  14: [32m<core::iter::adapters::map::Map<I,F> as core::iter::traits::iterator::Iterator>::next[0m[90m::he0a1dc0721a31800[0m
+      at [35m/rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/core/src/iter/adapters/map.rs[0m:[35m107[0m
+  15: [91mzebra_state::service::finalized_state::zebra_db::block::tests::vectors::test_block_db_round_trip_with[0m[90m::h6fe80c225c264cd7[0m
+      at [35m/var/tmp/crosslink-428-followup-20261129-host/zebra-crosslink/zebra-state/src/service/finalized_state/zebra_db/block/tests/vectors.rs[0m:[35m99[0m
+        97 │ 
+        98 │     // Check that each block round-trips to the database
+  [37;1m      99[0m [37;1m>[0m [37;1m    for original_block in block_test_cases.into_iter() {[0m
+       100 │         // First, check that the block round-trips without using the database
+       101 │         let block_data = original_block
+  16: [91mzebra_state::service::finalized_state::zebra_db::block::tests::vectors::test_block_db_round_trip[0m[90m::he4764fbc75d6f8f5[0m
+      at [35m/var/tmp/crosslink-428-followup-20261129-host/zebra-crosslink/zebra-state/src/service/finalized_state/zebra_db/block/tests/vectors.rs[0m:[35m48[0m
+        46 │ 
+        47 │     test_block_db_round_trip_with(&Mainnet, mainnet_test_cases);
+  [37;1m      48[0m [37;1m>[0m [37;1m    test_block_db_round_trip_with(&Network::new_default_testnet(), testnet_test_cases);[0m
+        49 │ 
+        50 │     // It doesn't matter if these blocks are mainnet or testnet,
+  17: [91mzebra_state::service::finalized_state::zebra_db::block::tests::vectors::test_block_db_round_trip::{{closure}}[0m[90m::hd64b67f2829479ab[0m
+      at [35m/var/tmp/crosslink-428-followup-20261129-host/zebra-crosslink/zebra-state/src/service/finalized_state/zebra_db/block/tests/vectors.rs[0m:[35m39[0m
+        37 │ /// Storage round-trip test for block and transaction data in the finalized state database.
+        38 │ #[test]
+  [37;1m      39[0m [37;1m>[0m [37;1mfn test_block_db_round_trip() {[0m
+        40 │     let mainnet_test_cases = MAINNET_BLOCKS
+        41 │         .values()
+  [96m                              ⋮ 2 frames hidden ⋮                               [0m
+  20: [32mtest::__rust_begin_short_backtrace[0m[90m::h0b6a7601d9750bfa[0m
+      at [35m/rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/test/src/lib.rs[0m:[35m663[0m
+  [96m                               ⋮ 1 frame hidden ⋮                               [0m
+  22: [32m<core::panic::unwind_safe::AssertUnwindSafe<F> as core::ops::function::FnOnce<()>>::call_once[0m[90m::hfb3ba8f46e537649[0m
+      at [35m/rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/core/src/panic/unwind_safe.rs[0m:[35m274[0m
+  [96m                              ⋮ 4 frames hidden ⋮                               [0m
+  27: [32mtest::run_test::{{closure}}[0m[90m::hddc4550da4871867[0m
+      at [35m/rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/test/src/lib.rs[0m:[35m607[0m
+  28: [32mtest::run_test::{{closure}}[0m[90m::h98ae26689f13ed94[0m
+      at [35m/rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/test/src/lib.rs[0m:[35m637[0m
+  29: [32mstd::sys::backtrace::__rust_begin_short_backtrace[0m[90m::h3ec4d1f21ad44588[0m
+      at [35m/rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/std/src/sys/backtrace.rs[0m:[35m166[0m
+  30: [32mstd::thread::lifecycle::spawn_unchecked::{{closure}}::{{closure}}[0m[90m::hd8bf2c73d479939f[0m
+      at [35m/rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/std/src/thread/lifecycle.rs[0m:[35m91[0m
+  [96m                              ⋮ 4 frames hidden ⋮                               [0m
+  35: [32mstd::thread::lifecycle::spawn_unchecked::{{closure}}[0m[90m::h7557906bb51d79f1[0m
+      at [35m/rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/std/src/thread/lifecycle.rs[0m:[35m89[0m
+  [96m                              ⋮ 2 frames hidden ⋮                               [0m
+  38: [32mstd::sys::thread::unix::Thread::new::thread_start[0m[90m::h982f9ea829d1b5fb[0m
+      at [35m/rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/std/src/sys/thread/unix.rs[0m:[35m127[0m
+
+Run with COLORBT_SHOW_HIDDEN=1 environment variable to disable frame filtering.
+
+---- service::read::difficulty::tests::eager_window_stays_standard_difficulty_and_is_not_future_dated stdout ----
+[31m
+The application panicked (crashed).[39m
+Message:  [36massertion `left == right` failed
+  left: DateTime32 { timestamp: 1600005400, calendar: 2020-09-13T13:56:40Z }
+ right: DateTime32 { timestamp: 1600000150, calendar: 2020-09-13T12:29:10Z }[39m
+Location: [35mzebra-state/src/service/read/difficulty.rs[39m:[35m465[39m
+
+  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ BACKTRACE ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+  [96m                              ⋮ 8 frames hidden ⋮                               [0m
+   9: [32mcore::panicking::assert_failed_inner[0m[90m::h3c3301979dc81b81[0m
+      at [35m/rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/core/src/panicking.rs[0m:[35m439[0m
+  10: [32mcore::panicking::assert_failed[0m[90m::h538f6381168e7cdf[0m
+      at [35m/rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/core/src/panicking.rs[0m:[35m394[0m
+  11: [91mzebra_state::service::read::difficulty::tests::eager_window_stays_standard_difficulty_and_is_not_future_dated[0m[90m::h305c97313f738bd7[0m
+      at [35m/var/tmp/crosslink-428-followup-20261129-host/zebra-crosslink/zebra-state/src/service/read/difficulty.rs[0m:[35m465[0m
+       463 │         assert_eq!(result.cur_time, DateTime32::from(cur));
+       464 │         // max_time clamped down to the standard-difficulty boundary (PREV + GAP).
+  [37;1m     465[0m [37;1m>[0m [37;1m        assert_eq!(result.max_time, DateTime32::from(PREV + GAP));[0m
+       466 │     }
+       467 │ 
+  12: [91mzebra_state::service::read::difficulty::tests::eager_window_stays_standard_difficulty_and_is_not_future_dated::{{closure}}[0m[90m::ha65eedf167aa6964[0m
+      at [35m/var/tmp/crosslink-428-followup-20261129-host/zebra-crosslink/zebra-state/src/service/read/difficulty.rs[0m:[35m448[0m
+       446 │     /// with `cur_time` clamped up to `PREV + GAP + 1`.
+       447 │     #[test]
+  [37;1m     448[0m [37;1m>[0m [37;1m    fn eager_window_stays_standard_difficulty_and_is_not_future_dated() {[0m
+       449 │         let network = Network::new_default_testnet();
+       450 │         let cur = PREV + GAP - SPACING;
+  [96m                              ⋮ 2 frames hidden ⋮                               [0m
+  15: [32mtest::__rust_begin_short_backtrace[0m[90m::h0b6a7601d9750bfa[0m
+      at [35m/rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/test/src/lib.rs[0m:[35m663[0m
+  [96m                               ⋮ 1 frame hidden ⋮                               [0m
+  17: [32m<core::panic::unwind_safe::AssertUnwindSafe<F> as core::ops::function::FnOnce<()>>::call_once[0m[90m::hfb3ba8f46e537649[0m
+      at [35m/rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/core/src/panic/unwind_safe.rs[0m:[35m274[0m
+  [96m                              ⋮ 4 frames hidden ⋮                               [0m
+  22: [32mtest::run_test::{{closure}}[0m[90m::hddc4550da4871867[0m
+      at [35m/rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/test/src/lib.rs[0m:[35m607[0m
+  23: [32mtest::run_test::{{closure}}[0m[90m::h98ae26689f13ed94[0m
+      at [35m/rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/test/src/lib.rs[0m:[35m637[0m
+  24: [32mstd::sys::backtrace::__rust_begin_short_backtrace[0m[90m::h3ec4d1f21ad44588[0m
+      at [35m/rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/std/src/sys/backtrace.rs[0m:[35m166[0m
+  25: [32mstd::thread::lifecycle::spawn_unchecked::{{closure}}::{{closure}}[0m[90m::hd8bf2c73d479939f[0m
+      at [35m/rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/std/src/thread/lifecycle.rs[0m:[35m91[0m
+  [96m                              ⋮ 4 frames hidden ⋮                               [0m
+  30: [32mstd::thread::lifecycle::spawn_unchecked::{{closure}}[0m[90m::h7557906bb51d79f1[0m
+      at [35m/rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/std/src/thread/lifecycle.rs[0m:[35m89[0m
+  [96m                              ⋮ 2 frames hidden ⋮                               [0m
+  33: [32mstd::sys::thread::unix::Thread::new::thread_start[0m[90m::h982f9ea829d1b5fb[0m
+      at [35m/rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/std/src/sys/thread/unix.rs[0m:[35m127[0m
+
+Run with COLORBT_SHOW_HIDDEN=1 environment variable to disable frame filtering.
+
+---- service::read::difficulty::tests::past_the_threshold_switches_to_minimum_difficulty stdout ----
+[31m
+The application panicked (crashed).[39m
+Message:  [36massertion `left == right` failed
+  left: CompactDifficulty(0x00000000, None)
+ right: CompactDifficulty(0x2007ffff, Some(ExpandedDifficulty("07ffff0000000000000000000000000000000000000000000000000000000000")))[39m
+Location: [35mzebra-state/src/service/read/difficulty.rs[39m:[35m483[39m
+
+  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ BACKTRACE ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+  [96m                              ⋮ 8 frames hidden ⋮                               [0m
+   9: [32mcore::panicking::assert_failed_inner[0m[90m::h3c3301979dc81b81[0m
+      at [35m/rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/core/src/panicking.rs[0m:[35m439[0m
+  10: [32mcore::panicking::assert_failed[0m[90m::h009bc82b8294a398[0m
+      at [35m/rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/core/src/panicking.rs[0m:[35m394[0m
+  11: [91mzebra_state::service::read::difficulty::tests::past_the_threshold_switches_to_minimum_difficulty[0m[90m::h90604f9568dc9ca6[0m
+      at [35m/var/tmp/crosslink-428-followup-20261129-host/zebra-crosslink/zebra-state/src/service/read/difficulty.rs[0m:[35m483[0m
+       481 │ 
+       482 │         // Minimum difficulty: expected_difficulty recomputed to the PoWLimit.
+  [37;1m     483[0m [37;1m>[0m [37;1m        assert_eq!([0m
+       484 │             result.expected_difficulty,
+       485 │             network.target_difficulty_limit().to_compact()
+  12: [91mzebra_state::service::read::difficulty::tests::past_the_threshold_switches_to_minimum_difficulty::{{closure}}[0m[90m::hf337a9ba9c68033e[0m
+      at [35m/var/tmp/crosslink-428-followup-20261129-host/zebra-crosslink/zebra-state/src/service/read/difficulty.rs[0m:[35m470[0m
+       468 │     /// A candidate time strictly past `PREV + GAP` switches to a minimum-difficulty template.
+       469 │     #[test]
+  [37;1m     470[0m [37;1m>[0m [37;1m    fn past_the_threshold_switches_to_minimum_difficulty() {[0m
+       471 │         let network = Network::new_default_testnet();
+       472 │         let cur = PREV + GAP + 2 * SPACING;
+  [96m                              ⋮ 2 frames hidden ⋮                               [0m
+  15: [32mtest::__rust_begin_short_backtrace[0m[90m::h0b6a7601d9750bfa[0m
+      at [35m/rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/test/src/lib.rs[0m:[35m663[0m
+  [96m                               ⋮ 1 frame hidden ⋮                               [0m
+  17: [32m<core::panic::unwind_safe::AssertUnwindSafe<F> as core::ops::function::FnOnce<()>>::call_once[0m[90m::hfb3ba8f46e537649[0m
+      at [35m/rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/core/src/panic/unwind_safe.rs[0m:[35m274[0m
+  [96m                              ⋮ 4 frames hidden ⋮                               [0m
+  22: [32mtest::run_test::{{closure}}[0m[90m::hddc4550da4871867[0m
+      at [35m/rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/test/src/lib.rs[0m:[35m607[0m
+  23: [32mtest::run_test::{{closure}}[0m[90m::h98ae26689f13ed94[0m
+      at [35m/rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/test/src/lib.rs[0m:[35m637[0m
+  24: [32mstd::sys::backtrace::__rust_begin_short_backtrace[0m[90m::h3ec4d1f21ad44588[0m
+      at [35m/rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/std/src/sys/backtrace.rs[0m:[35m166[0m
+  25: [32mstd::thread::lifecycle::spawn_unchecked::{{closure}}::{{closure}}[0m[90m::hd8bf2c73d479939f[0m
+      at [35m/rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/std/src/thread/lifecycle.rs[0m:[35m91[0m
+  [96m                              ⋮ 4 frames hidden ⋮                               [0m
+  30: [32mstd::thread::lifecycle::spawn_unchecked::{{closure}}[0m[90m::h7557906bb51d79f1[0m
+      at [35m/rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/std/src/thread/lifecycle.rs[0m:[35m89[0m
+  [96m                              ⋮ 2 frames hidden ⋮                               [0m
+  33: [32mstd::sys::thread::unix::Thread::new::thread_start[0m[90m::h982f9ea829d1b5fb[0m
+      at [35m/rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/std/src/sys/thread/unix.rs[0m:[35m127[0m
+
+Run with COLORBT_SHOW_HIDDEN=1 environment variable to disable frame filtering.
+
+---- service::read::difficulty::tests::threshold_is_inclusive_for_standard_difficulty stdout ----
+[31m
+The application panicked (crashed).[39m
+Message:  [36massertion `left == right` failed
+  left: CompactDifficulty(0x00000000, None)
+ right: CompactDifficulty(0x2007ffff, Some(ExpandedDifficulty("07ffff0000000000000000000000000000000000000000000000000000000000")))[39m
+Location: [35mzebra-state/src/service/read/difficulty.rs[39m:[35m516[39m
+
+  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ BACKTRACE ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+  [96m                              ⋮ 8 frames hidden ⋮                               [0m
+   9: [32mcore::panicking::assert_failed_inner[0m[90m::h3c3301979dc81b81[0m
+      at [35m/rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/core/src/panicking.rs[0m:[35m439[0m
+  10: [32mcore::panicking::assert_failed[0m[90m::h009bc82b8294a398[0m
+      at [35m/rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/core/src/panicking.rs[0m:[35m394[0m
+  11: [91mzebra_state::service::read::difficulty::tests::threshold_is_inclusive_for_standard_difficulty[0m[90m::hc710e09f99498e10[0m
+      at [35m/var/tmp/crosslink-428-followup-20261129-host/zebra-crosslink/zebra-state/src/service/read/difficulty.rs[0m:[35m516[0m
+       514 │             recent_block_data(&network),
+       515 │         );
+  [37;1m     516[0m [37;1m>[0m [37;1m        assert_eq!([0m
+       517 │             past_threshold.expected_difficulty,
+       518 │             network.target_difficulty_limit().to_compact()
+  12: [91mzebra_state::service::read::difficulty::tests::threshold_is_inclusive_for_standard_difficulty::{{closure}}[0m[90m::h886cd67eb4135cf5[0m
+      at [35m/var/tmp/crosslink-428-followup-20261129-host/zebra-crosslink/zebra-state/src/service/read/difficulty.rs[0m:[35m494[0m
+       492 │     /// The gap is a strict `>`: exactly `PREV + GAP` is standard, `PREV + GAP + 1` is minimum.
+       493 │     #[test]
+  [37;1m     494[0m [37;1m>[0m [37;1m    fn threshold_is_inclusive_for_standard_difficulty() {[0m
+       495 │         let network = Network::new_default_testnet();
+       496 │ 
+  [96m                              ⋮ 2 frames hidden ⋮                               [0m
+  15: [32mtest::__rust_begin_short_backtrace[0m[90m::h0b6a7601d9750bfa[0m
+      at [35m/rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/test/src/lib.rs[0m:[35m663[0m
+  [96m                               ⋮ 1 frame hidden ⋮                               [0m
+  17: [32m<core::panic::unwind_safe::AssertUnwindSafe<F> as core::ops::function::FnOnce<()>>::call_once[0m[90m::hfb3ba8f46e537649[0m
+      at [35m/rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/core/src/panic/unwind_safe.rs[0m:[35m274[0m
+  [96m                              ⋮ 4 frames hidden ⋮                               [0m
+  22: [32mtest::run_test::{{closure}}[0m[90m::hddc4550da4871867[0m
+      at [35m/rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/test/src/lib.rs[0m:[35m607[0m
+  23: [32mtest::run_test::{{closure}}[0m[90m::h98ae26689f13ed94[0m
+      at [35m/rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/test/src/lib.rs[0m:[35m637[0m
+  24: [32mstd::sys::backtrace::__rust_begin_short_backtrace[0m[90m::h3ec4d1f21ad44588[0m
+      at [35m/rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/std/src/sys/backtrace.rs[0m:[35m166[0m
+  25: [32mstd::thread::lifecycle::spawn_unchecked::{{closure}}::{{closure}}[0m[90m::hd8bf2c73d479939f[0m
+      at [35m/rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/std/src/thread/lifecycle.rs[0m:[35m91[0m
+  [96m                              ⋮ 4 frames hidden ⋮                               [0m
+  30: [32mstd::thread::lifecycle::spawn_unchecked::{{closure}}[0m[90m::h7557906bb51d79f1[0m
+      at [35m/rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/std/src/thread/lifecycle.rs[0m:[35m89[0m
+  [96m                              ⋮ 2 frames hidden ⋮                               [0m
+  33: [32mstd::sys::thread::unix::Thread::new::thread_start[0m[90m::h982f9ea829d1b5fb[0m
+      at [35m/rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/std/src/sys/thread/unix.rs[0m:[35m127[0m
+
+Run with COLORBT_SHOW_HIDDEN=1 environment variable to disable frame filtering.
+
+---- service::read::find::tests::vectors::test_block_locator_heights stdout ----
+[31m
+The application panicked (crashed).[39m
+Message:  [36massertion `left == right` failed: locators must end with the specified final height
+  left: Height(1)
+ right: Height(0)[39m
+Location: [35mzebra-state/src/service/read/find/tests/vectors.rs[39m:[35m143[39m
+
+  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ BACKTRACE ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+  [96m                              ⋮ 8 frames hidden ⋮                               [0m
+   9: [32mcore::panicking::assert_failed_inner[0m[90m::h3c3301979dc81b81[0m
+      at [35m/rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/core/src/panicking.rs[0m:[35m434[0m
+  10: [32mcore::panicking::assert_failed[0m[90m::h5de38b54f8fcdd55[0m
+      at [35m/rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/core/src/panicking.rs[0m:[35m394[0m
+  11: [91mzebra_state::service::read::find::tests::vectors::test_block_locator_heights[0m[90m::he23e0c8d80dfd14b[0m
+      at [35m/var/tmp/crosslink-428-followup-20261129-host/zebra-crosslink/zebra-state/src/service/read/find/tests/vectors.rs[0m:[35m143[0m
+       141 │ 
+       142 │         let final_height = locator[locator.len() - 1];
+  [37;1m     143[0m [37;1m>[0m [37;1m        assert_eq!([0m
+       144 │             final_height,
+       145 │             Height(min_height),
+  12: [91mzebra_state::service::read::find::tests::vectors::test_block_locator_heights::{{closure}}[0m[90m::h2cb25a315c067539[0m
+      at [35m/var/tmp/crosslink-428-followup-20261129-host/zebra-crosslink/zebra-state/src/service/read/find/tests/vectors.rs[0m:[35m115[0m
+       113 │ /// Check that the block locator heights are sensible.
+       114 │ #[test]
+  [37;1m     115[0m [37;1m>[0m [37;1mfn test_block_locator_heights() {[0m
+       116 │     let _init_guard = zebra_test::init();
+       117 │ 
+  [96m                              ⋮ 2 frames hidden ⋮                               [0m
+  15: [32mtest::__rust_begin_short_backtrace[0m[90m::h0b6a7601d9750bfa[0m
+      at [35m/rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/test/src/lib.rs[0m:[35m663[0m
+  [96m                               ⋮ 1 frame hidden ⋮                               [0m
+  17: [32m<core::panic::unwind_safe::AssertUnwindSafe<F> as core::ops::function::FnOnce<()>>::call_once[0m[90m::hfb3ba8f46e537649[0m
+      at [35m/rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/core/src/panic/unwind_safe.rs[0m:[35m274[0m
+  [96m                              ⋮ 4 frames hidden ⋮                               [0m
+  22: [32mtest::run_test::{{closure}}[0m[90m::hddc4550da4871867[0m
+      at [35m/rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/test/src/lib.rs[0m:[35m607[0m
+  23: [32mtest::run_test::{{closure}}[0m[90m::h98ae26689f13ed94[0m
+      at [35m/rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/test/src/lib.rs[0m:[35m637[0m
+  24: [32mstd::sys::backtrace::__rust_begin_short_backtrace[0m[90m::h3ec4d1f21ad44588[0m
+      at [35m/rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/std/src/sys/backtrace.rs[0m:[35m166[0m
+  25: [32mstd::thread::lifecycle::spawn_unchecked::{{closure}}::{{closure}}[0m[90m::hd8bf2c73d479939f[0m
+      at [35m/rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/std/src/thread/lifecycle.rs[0m:[35m91[0m
+  [96m                              ⋮ 4 frames hidden ⋮                               [0m
+  30: [32mstd::thread::lifecycle::spawn_unchecked::{{closure}}[0m[90m::h7557906bb51d79f1[0m
+      at [35m/rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/std/src/thread/lifecycle.rs[0m:[35m89[0m
+  [96m                              ⋮ 2 frames hidden ⋮                               [0m
+  33: [32mstd::sys::thread::unix::Thread::new::thread_start[0m[90m::h982f9ea829d1b5fb[0m
+      at [35m/rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/std/src/sys/thread/unix.rs[0m:[35m127[0m
+
+Run with COLORBT_SHOW_HIDDEN=1 environment variable to disable frame filtering.
+
+
+failures:
+    service::check::tests::nullifier::reject_block_containing_sapling_tx_already_in_non_finalized_chain
+    service::finalized_state::tests::prop::all_upgrades_and_wrong_commitments_with_fake_activation_heights
+    service::finalized_state::zebra_db::block::tests::vectors::test_block_db_round_trip
+    service::read::difficulty::tests::eager_window_stays_standard_difficulty_and_is_not_future_dated
+    service::read::difficulty::tests::past_the_threshold_switches_to_minimum_difficulty
+    service::read::difficulty::tests::threshold_is_inclusive_for_standard_difficulty
+    service::read::find::tests::vectors::test_block_locator_heights
+
+test result: FAILED. 283 passed; 7 failed; 16 ignored; 0 measured; 0 filtered out; finished in 153.98s
+
+error: test failed, to rerun pass `-p zebra-state --lib`
++ code=101
++ set +x
+
+EXIT=101

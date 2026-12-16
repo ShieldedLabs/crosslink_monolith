@@ -1,0 +1,10 @@
+test_all_blocks_unchanged_and_deterministic (__main__.ExtractionTests.test_all_blocks_unchanged_and_deterministic) ... ok
+test_driver_serial_defaults_and_exact_harness (__main__.ExtractionTests.test_driver_serial_defaults_and_exact_harness) ... ok
+test_exact_balanced_block_and_line (__main__.ExtractionTests.test_exact_balanced_block_and_line) ... ok
+test_missing_duplicate_unbalanced_markers (__main__.ExtractionTests.test_missing_duplicate_unbalanced_markers) ... ok
+test_template_fail_closed (__main__.ExtractionTests.test_template_fail_closed) ... ok
+
+----------------------------------------------------------------------
+Ran 5 tests in 0.015s
+
+OK

@@ -1,0 +1,1 @@
+ check --out-dir=tenderlink/formal/results/followup-detail-parent/pvready/diagnostics --run-dir=tenderlink/formal/results/followup-detail-parent/pvready/raw --init=optimizedInit --next=DRPVReady --inv=DRFullPost --length=1 --no-deadlock --smt-encoding=oopsla19 tenderlink/formal/results/followup-detail-parent/membership/detail_refinement_optimized.tla

@@ -1,0 +1,5 @@
+PASS exact remainder of structuralAt; only initializer tautologies removed; all original definitions byte-identical
+PASS all 65536 correct vote maps imply typed/signOnce histories; ENTER factor disjoint
+PASS fixed-round leader/domain premise for empty allFaultyHeaders; no reachability assumption
+PASS changed domain refusal
+OUTPUT_SHA256=1c5dc4c813d21257f07e0421b9996b3d0f226d1bdffe148aa7a1fab5001402cf

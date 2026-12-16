@@ -1,0 +1,8 @@
+test_all_source_slices_unchanged (__main__.ExtractionTests.test_all_source_slices_unchanged) ... ok
+test_exact_and_line (__main__.ExtractionTests.test_exact_and_line) ... ok
+test_missing_and_duplicate (__main__.ExtractionTests.test_missing_and_duplicate) ... ok
+
+----------------------------------------------------------------------
+Ran 3 tests in 0.003s
+
+OK

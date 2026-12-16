@@ -1,0 +1,506 @@
+$ CARGO_BUILD_JOBS=2 CARGO_TARGET_DIR=/home/sam/dev/crosslink_monolith/zebra-crosslink/target TMPDIR=<worktree>/tenderlink/formal/results/followup-host-tmp flock -s -w120 /home/sam/.cache/serenum_release/memory-perf.lock timeout 600 cargo test --offline --locked -p zebra-state --lib host_integration_ -- --test-threads=1
+   Compiling zebra-state v12.0.1 (/var/tmp/crosslink-428-followup-20261129-host/zebra-crosslink/zebra-state)
+warning: function `note_decided_missing_pow_blocks` is never used
+   --> zebra-state/src/new_network/bft.rs:500:4
+    |
+500 | fn note_decided_missing_pow_blocks(bft_state: &TMState) {
+    |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `fetch_decided_round` is never used
+    --> zebra-state/src/new_network/bft.rs:1599:4
+     |
+1599 | fn fetch_decided_round(height: u64, active_roster_max_n: usize) -> Option<RoundData> {
+     |    ^^^^^^^^^^^^^^^^^^^
+
+warning: function `note_conflicting_quorum` is never used
+    --> zebra-state/src/new_network/bft.rs:1885:4
+     |
+1885 | fn note_conflicting_quorum(bft_state: &TMState) {
+     |    ^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `recency_status_from` is never used
+    --> zebra-state/src/new_network/bft.rs:3549:4
+     |
+3549 | fn recency_status_from(bft_state: &TMState, bft_key_address_map: &BftAddressMap) -> TFLRecencyStatus {
+     |    ^^^^^^^^^^^^^^^^^^^
+
+warning: field `runtime` is never read
+    --> zebra-state/src/new_network/bft.rs:3908:9
+     |
+3904 |     struct HostFixture {
+     |            ----------- field in this struct
+...
+3908 |         runtime: tokio::runtime::Runtime,
+     |         ^^^^^^^
+
+warning: variable `ACTIVATION` should have a snake case name
+   --> zebra-state/src/service/check/delegation.rs:911:13
+    |
+911 |         let ACTIVATION = u32::from(network.activation_height(NetworkUpgrade::FeaturenetUpgrade1).unwrap());
+    |             ^^^^^^^^^^ help: convert the identifier to snake case: `activation`
+    |
+    = note: `-W non-snake-case` implied by `-W nonstandard-style`
+    = help: to override `-W nonstandard-style` add `#[allow(non_snake_case)]`
+
+warning: `zebra-state` (lib test) generated 6 warnings
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 55.77s
+     Running unittests src/lib.rs (/home/sam/dev/crosslink_monolith/zebra-crosslink/target/debug/deps/zebra_state-2a6856bff32d9ab9)
+
+running 2 tests
+test new_network::bft::tests::host_integration_known_empty_keeps_ghost_roster ... FAILED
+test new_network::bft::tests::host_integration_sources_wait_for_aggregate_and_retry ... FAILED
+
+failures:
+
+---- new_network::bft::tests::host_integration_known_empty_keeps_ghost_roster stdout ----
+
+thread 'new_network::bft::tests::host_integration_known_empty_keeps_ghost_roster' (4083010) panicked at zebra-state/src/new_network/bft.rs:3900:9:
+isolated host test failed:
+
+running 1 test
+test new_network::bft::tests::host_integration_known_empty_keeps_ghost_roster ... FAILED
+
+failures:
+
+failures:
+    new_network::bft::tests::host_integration_known_empty_keeps_ghost_roster
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 301 filtered out; finished in 1.89s
+
+
+[31m
+The application panicked (crashed).[39m
+Message:  [36mcalled `Result::unwrap()` on an `Err` value: Error { kind: UnexpectedEof, message: "failed to fill whole buffer" }[39m
+Location: [35mzebra-state/src/new_network/bft.rs[39m:[35m700[39m
+
+  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ BACKTRACE ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+  [96m                              ⋮ 10 frames hidden ⋮                              [0m
+  11: [91mzebra_state::new_network::bft::bc_hdr_to_lrz[0m[90m::h91e613b7dafebddc[0m
+      at [35m/var/tmp/crosslink-428-followup-20261129-host/zebra-crosslink/zebra-state/src/new_network/bft.rs[0m:[35m700[0m
+       698 │     let mut bytes = Vec::new();
+       699 │     header.zcash_serialize(&mut bytes).unwrap();
+  [37;1m     700[0m [37;1m>[0m [37;1m    BcBlockHeaderWrap::read_data(&*bytes).unwrap()[0m
+       701 │ }
+       702 │ 
+  12: [91mzebra_state::new_network::bft::tests::HostFixture::block::{{closure}}[0m[90m::h3298d92a376929c4[0m
+      at [35m/var/tmp/crosslink-428-followup-20261129-host/zebra-crosslink/zebra-state/src/new_network/bft.rs[0m:[35m3946[0m
+      3944 │             BftBlock::new(&self.runner.params, BFT_BLOCK_VERSION_LATEST, height,
+      3945 │                 BFT_CHAIN.read().unwrap().fat_pointer_to_tip(),
+  [37;1m    3946[0m [37;1m>[0m [37;1m                (snapshot + 1..=snapshot + sigma).map(|h| bc_hdr_to_lrz(&host_pow_block(h).header)).collect(),[0m
+      3947 │                 Vec::new(), 0).unwrap()
+      3948 │         }
+  13: [32mcore::iter::adapters::map::map_fold::{{closure}}[0m[90m::h5ba3d8386d01ce12[0m
+      at [35m/rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/core/src/iter/adapters/map.rs[0m:[35m88[0m
+  14: [32mcore::ops::try_trait::NeverShortCircuit<T>::wrap_mut_2::{{closure}}[0m[90m::hef7e3933a14d2e28[0m
+      at [35m/rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/core/src/ops/try_trait.rs[0m:[35m436[0m
+  15: [32m<core::ops::range::RangeInclusive<T> as core::iter::range::RangeInclusiveIteratorImpl>::spec_try_fold[0m[90m::h452eec12fe3a6d01[0m
+      at [35m/rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/core/src/iter/range.rs[0m:[35m1196[0m
+  16: [32mcore::iter::range::<impl core::iter::traits::iterator::Iterator for core::ops::range::RangeInclusive<A>>::try_fold[0m[90m::h1aceb7387e609422[0m
+      at [35m/rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/core/src/iter/range.rs[0m:[35m1320[0m
+  17: [32mcore::iter::range::<impl core::iter::traits::iterator::Iterator for core::ops::range::RangeInclusive<A>>::fold[0m[90m::h48183cbadf07d415[0m
+      at [35m/rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/core/src/iter/mod.rs[0m:[35m380[0m
+  18: [32m<core::iter::adapters::map::Map<I,F> as core::iter::traits::iterator::Iterator>::fold[0m[90m::hbcff537c0a4d5431[0m
+      at [35m/rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/core/src/iter/adapters/map.rs[0m:[35m128[0m
+  19: [32mcore::iter::traits::iterator::Iterator::for_each[0m[90m::hf64b29b09a5f3596[0m
+      at [35m/rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/core/src/iter/traits/iterator.rs[0m:[35m832[0m
+  20: [32malloc::vec::Vec<T,A>::extend_trusted[0m[90m::h723e08ec550074bd[0m
+      at [35m/rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/alloc/src/vec/mod.rs[0m:[35m3937[0m
+  21: [32m<alloc::vec::Vec<T,A> as alloc::vec::spec_extend::SpecExtend<T,I>>::spec_extend[0m[90m::hd801b169153263e0[0m
+      at [35m/rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/alloc/src/vec/spec_extend.rs[0m:[35m27[0m
+  22: [32m<alloc::vec::Vec<T> as alloc::vec::spec_from_iter_nested::SpecFromIterNested<T,I>>::from_iter[0m[90m::h3fc60dce7d97b74b[0m
+      at [35m/rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/alloc/src/vec/spec_from_iter_nested.rs[0m:[35m60[0m
+  23: [32m<alloc::vec::Vec<T> as alloc::vec::spec_from_iter::SpecFromIter<T,I>>::from_iter[0m[90m::hd0306e217fbeddb2[0m
+      at [35m/rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/alloc/src/vec/spec_from_iter.rs[0m:[35m33[0m
+  24: [32m<alloc::vec::Vec<T> as core::iter::traits::collect::FromIterator<T>>::from_iter[0m[90m::h69060654fa3b726f[0m
+      at [35m/rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/alloc/src/vec/mod.rs[0m:[35m3801[0m
+  25: [32mcore::iter::traits::iterator::Iterator::collect[0m[90m::hd90d3f9ecb2605eb[0m
+      at [35m/rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/core/src/iter/traits/iterator.rs[0m:[35m2035[0m
+  [96m                               ⋮ 1 frame hidden ⋮                               [0m
+  27: [91mzebra_state::new_network::bft::tests::HostFixture::decision[0m[90m::h8a257f82ba783809[0m
+      at [35m/var/tmp/crosslink-428-followup-20261129-host/zebra-crosslink/zebra-state/src/new_network/bft.rs[0m:[35m3951[0m
+      3949 │ 
+      3950 │         fn decision(&self, height: u32, snapshot: u32) -> (BftBlock, FatPointerToBftBlock, Vec<TMSig>) {
+  [37;1m    3951[0m [37;1m>[0m [37;1m            let block = self.block(height, snapshot);[0m
+      3952 │             let mut pointer = FatPointerToBftBlock::from_parts(block.blake3_hash(), u64::from(height), 0, &[]);
+      3953 │             let mut proposal_sigs = Vec::new();
+  28: [91mzebra_state::new_network::bft::tests::HostFixture::genesis[0m[90m::hb2a4e7d086f2f439[0m
+      at [35m/var/tmp/crosslink-428-followup-20261129-host/zebra-crosslink/zebra-state/src/new_network/bft.rs[0m:[35m3971[0m
+      3969 │         fn genesis(&mut self) {
+      3970 │             self.aggregate(0, Some(host_stakes(10)));
+  [37;1m    3971[0m [37;1m>[0m [37;1m            let genesis = self.decision(0, 0);[0m
+      3972 │             assert!(matches!(self.store(Source::Tenderlink, &genesis), Ok(Stored::Decided)));
+      3973 │         }
+  29: [91mzebra_state::new_network::bft::tests::host_integration_known_empty_keeps_ghost_roster::{{closure}}[0m[90m::hf0d12d919e2b1ce5[0m
+      at [35m/var/tmp/crosslink-428-followup-20261129-host/zebra-crosslink/zebra-state/src/new_network/bft.rs[0m:[35m4079[0m
+      4077 │                 Source::Tenderlink, Source::Stored] {
+      4078 │                 let mut fixture = HostFixture::new(1);
+  [37;1m    4079[0m [37;1m>[0m [37;1m                fixture.genesis();[0m
+      4080 │                 fixture.aggregate(1, Some(Vec::new()));
+      4081 │                 let decision = fixture.decision(1, 1);
+  30: [91mzebra_state::new_network::bft::tests::isolated_host_test[0m[90m::habb30e489bf5e4fa[0m
+      at [35m/var/tmp/crosslink-428-followup-20261129-host/zebra-crosslink/zebra-state/src/new_network/bft.rs[0m:[35m3893[0m
+      3891 │     fn isolated_host_test(name: &str, test: impl FnOnce()) {
+      3892 │         if std::env::var("ZEBRA_BFT_HOST_TEST").as_deref() == Ok(name) {
+  [37;1m    3893[0m [37;1m>[0m [37;1m            test();[0m
+      3894 │             return;
+      3895 │         }
+  31: [91mzebra_state::new_network::bft::tests::host_integration_known_empty_keeps_ghost_roster[0m[90m::h811026cfd6ec898c[0m
+      at [35m/var/tmp/crosslink-428-followup-20261129-host/zebra-crosslink/zebra-state/src/new_network/bft.rs[0m:[35m4074[0m
+      4072 │     #[test]
+      4073 │     fn host_integration_known_empty_keeps_ghost_roster() {
+  [37;1m    4074[0m [37;1m>[0m [37;1m        isolated_host_test("host_integration_known_empty_keeps_ghost_roster", || {[0m
+      4075 │             let _init = zebra_test::init();
+      4076 │             for source in [Source::Fetched, Source::Imported { valid_round: -1, require_certificate: true },
+  32: [91mzebra_state::new_network::bft::tests::host_integration_known_empty_keeps_ghost_roster::{{closure}}[0m[90m::h5252f3ff4428f62b[0m
+      at [35m/var/tmp/crosslink-428-followup-20261129-host/zebra-crosslink/zebra-state/src/new_network/bft.rs[0m:[35m4073[0m
+      4071 │ 
+      4072 │     #[test]
+  [37;1m    4073[0m [37;1m>[0m [37;1m    fn host_integration_known_empty_keeps_ghost_roster() {[0m
+      4074 │         isolated_host_test("host_integration_known_empty_keeps_ghost_roster", || {
+      4075 │             let _init = zebra_test::init();
+  [96m                              ⋮ 2 frames hidden ⋮                               [0m
+  35: [32mtest::__rust_begin_short_backtrace[0m[90m::h0b6a7601d9750bfa[0m
+      at [35m/rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/test/src/lib.rs[0m:[35m663[0m
+  [96m                               ⋮ 1 frame hidden ⋮                               [0m
+  37: [32m<core::panic::unwind_safe::AssertUnwindSafe<F> as core::ops::function::FnOnce<()>>::call_once[0m[90m::hfb3ba8f46e537649[0m
+      at [35m/rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/core/src/panic/unwind_safe.rs[0m:[35m274[0m
+  [96m                              ⋮ 4 frames hidden ⋮                               [0m
+  42: [32mtest::run_test::{{closure}}[0m[90m::hddc4550da4871867[0m
+      at [35m/rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/test/src/lib.rs[0m:[35m607[0m
+  43: [32mtest::run_test::{{closure}}[0m[90m::h98ae26689f13ed94[0m
+      at [35m/rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/test/src/lib.rs[0m:[35m637[0m
+  44: [32mstd::sys::backtrace::__rust_begin_short_backtrace[0m[90m::h3ec4d1f21ad44588[0m
+      at [35m/rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/std/src/sys/backtrace.rs[0m:[35m166[0m
+  45: [32mstd::thread::lifecycle::spawn_unchecked::{{closure}}::{{closure}}[0m[90m::hd8bf2c73d479939f[0m
+      at [35m/rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/std/src/thread/lifecycle.rs[0m:[35m91[0m
+  [96m                              ⋮ 4 frames hidden ⋮                               [0m
+  50: [32mstd::thread::lifecycle::spawn_unchecked::{{closure}}[0m[90m::h7557906bb51d79f1[0m
+      at [35m/rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/std/src/thread/lifecycle.rs[0m:[35m89[0m
+  [96m                              ⋮ 2 frames hidden ⋮                               [0m
+  53: [32mstd::sys::thread::unix::Thread::new::thread_start[0m[90m::h982f9ea829d1b5fb[0m
+      at [35m/rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/std/src/sys/thread/unix.rs[0m:[35m127[0m
+
+Run with COLORBT_SHOW_HIDDEN=1 environment variable to disable frame filtering.
+
+stack backtrace:
+   0:     0x562ae0813212 - std::backtrace_rs::backtrace::libunwind::trace::hff358a60abf734fc
+                               at /rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/std/src/../../backtrace/src/backtrace/libunwind.rs:117:9
+   1:     0x562ae0813212 - std::backtrace_rs::backtrace::trace_unsynchronized::h3b121f916dd95ec6
+                               at /rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/std/src/../../backtrace/src/backtrace/mod.rs:66:14
+   2:     0x562ae0813212 - std::sys::backtrace::_print_fmt::hde0a62ded68798e9
+                               at /rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/std/src/sys/backtrace.rs:74:9
+   3:     0x562ae0813212 - <std::sys::backtrace::BacktraceLock::print::DisplayBacktrace as core::fmt::Display>::fmt::h93773fc827e3113d
+                               at /rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/std/src/sys/backtrace.rs:44:26
+   4:     0x562ae082738a - core::fmt::rt::Argument::fmt::h01eff69902dad97f
+                               at /rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/core/src/fmt/rt.rs:152:76
+   5:     0x562ae082738a - core::fmt::write::hed7b5c73d82ecb7c
+   6:     0x562ae07dbd56 - std::io::default_write_fmt::h2f696ff5b8bbaa4b
+                               at /rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/std/src/io/mod.rs:639:11
+   7:     0x562ae07dbd56 - std::io::Write::write_fmt::h5e66814db8a9cfce
+                               at /rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/std/src/io/mod.rs:1994:13
+   8:     0x562ae07f0f49 - std::sys::backtrace::BacktraceLock::print::h8b1d6fcc5a56d1a3
+                               at /rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/std/src/sys/backtrace.rs:47:9
+   9:     0x562ae07f0f49 - std::panicking::default_hook::{{closure}}::h2be84df4f189ae36
+                               at /rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/std/src/panicking.rs:292:27
+  10:     0x562ae07f0de1 - std::panicking::default_hook::hf0ea8939246f43a9
+                               at /rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/std/src/panicking.rs:316:9
+  11:     0x562adf3db55e - <alloc::boxed::Box<F,A> as core::ops::function::Fn<Args>>::call::h02d35e3888986252
+                               at /rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/alloc/src/boxed.rs:2220:9
+  12:     0x562adf3db55e - test::test_main_with_exit_callback::{{closure}}::h939640a27d647173
+                               at /rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/test/src/lib.rs:145:21
+  13:     0x562ae07f1272 - <alloc::boxed::Box<F,A> as core::ops::function::Fn<Args>>::call::hc9df09ff391af3e7
+                               at /rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/alloc/src/boxed.rs:2220:9
+  14:     0x562ae07f1272 - std::panicking::panic_with_hook::hb4bd9ac1123582a0
+                               at /rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/std/src/panicking.rs:833:13
+  15:     0x562ae07f1008 - std::panicking::panic_handler::{{closure}}::hde00dd15f5637fe2
+                               at /rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/std/src/panicking.rs:698:13
+  16:     0x562ae07ea459 - std::sys::backtrace::__rust_end_short_backtrace::hb72197fa777c1785
+                               at /rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/std/src/sys/backtrace.rs:182:18
+  17:     0x562ae07cf26d - __rustc[4425a7e20b4c8619]::rust_begin_unwind
+                               at /rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/std/src/panicking.rs:689:5
+  18:     0x562ae0831e0c - core::panicking::panic_fmt::ha59b517dd231f4da
+                               at /rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/core/src/panicking.rs:80:14
+  19:     0x562ade716b1f - zebra_state::new_network::bft::tests::isolated_host_test::habb30e489bf5e4fa
+                               at /var/tmp/crosslink-428-followup-20261129-host/zebra-crosslink/zebra-state/src/new_network/bft.rs:3900:9
+  20:     0x562ade71be42 - zebra_state::new_network::bft::tests::host_integration_known_empty_keeps_ghost_roster::h811026cfd6ec898c
+                               at /var/tmp/crosslink-428-followup-20261129-host/zebra-crosslink/zebra-state/src/new_network/bft.rs:4074:9
+  21:     0x562ade71be67 - zebra_state::new_network::bft::tests::host_integration_known_empty_keeps_ghost_roster::{{closure}}::h5252f3ff4428f62b
+                               at /var/tmp/crosslink-428-followup-20261129-host/zebra-crosslink/zebra-state/src/new_network/bft.rs:4073:57
+  22:     0x562ade9cca76 - core::ops::function::FnOnce::call_once::h584a6ccb3ef43f40
+                               at /rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/core/src/ops/function.rs:250:5
+  23:     0x562adf3db31b - core::ops::function::FnOnce::call_once::hddb3cd395c36bfbb
+                               at /rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/core/src/ops/function.rs:250:5
+  24:     0x562adf3db31b - test::__rust_begin_short_backtrace::h0b6a7601d9750bfa
+                               at /rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/test/src/lib.rs:663:18
+  25:     0x562adf3eed2a - test::run_test_in_process::{{closure}}::h444209903f00b347
+                               at /rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/test/src/lib.rs:686:74
+  26:     0x562adf3eed2a - <core::panic::unwind_safe::AssertUnwindSafe<F> as core::ops::function::FnOnce<()>>::call_once::hfb3ba8f46e537649
+                               at /rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/core/src/panic/unwind_safe.rs:274:9
+  27:     0x562adf3eed2a - std::panicking::catch_unwind::do_call::h1672a45911fcf9dc
+                               at /rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/std/src/panicking.rs:581:40
+  28:     0x562adf3eed2a - std::panicking::catch_unwind::h0fadaee22787a6dd
+                               at /rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/std/src/panicking.rs:544:19
+  29:     0x562adf3eed2a - std::panic::catch_unwind::hc47ad190f2c8e188
+                               at /rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/std/src/panic.rs:359:14
+  30:     0x562adf3eed2a - test::run_test_in_process::hcd7faaf934f29999
+                               at /rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/test/src/lib.rs:686:27
+  31:     0x562adf3eed2a - test::run_test::{{closure}}::hddc4550da4871867
+                               at /rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/test/src/lib.rs:607:43
+  32:     0x562adf3c9184 - test::run_test::{{closure}}::h98ae26689f13ed94
+                               at /rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/test/src/lib.rs:637:41
+  33:     0x562adf3c9184 - std::sys::backtrace::__rust_begin_short_backtrace::h3ec4d1f21ad44588
+                               at /rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/std/src/sys/backtrace.rs:166:18
+  34:     0x562adf3ccb22 - std::thread::lifecycle::spawn_unchecked::{{closure}}::{{closure}}::hd8bf2c73d479939f
+                               at /rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/std/src/thread/lifecycle.rs:91:13
+  35:     0x562adf3ccb22 - <core::panic::unwind_safe::AssertUnwindSafe<F> as core::ops::function::FnOnce<()>>::call_once::h3b4248f358af2491
+                               at /rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/core/src/panic/unwind_safe.rs:274:9
+  36:     0x562adf3ccb22 - std::panicking::catch_unwind::do_call::hda10a64f4b8daebe
+                               at /rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/std/src/panicking.rs:581:40
+  37:     0x562adf3ccb22 - std::panicking::catch_unwind::h659e5ee8336ec8c7
+                               at /rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/std/src/panicking.rs:544:19
+  38:     0x562adf3ccb22 - std::panic::catch_unwind::h9d4d66a538912c18
+                               at /rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/std/src/panic.rs:359:14
+  39:     0x562adf3ccb22 - std::thread::lifecycle::spawn_unchecked::{{closure}}::h7557906bb51d79f1
+                               at /rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/std/src/thread/lifecycle.rs:89:26
+  40:     0x562adf3ccb22 - core::ops::function::FnOnce::call_once{{vtable.shim}}::h9e460d1d7fc83d35
+                               at /rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/core/src/ops/function.rs:250:5
+  41:     0x562ae07e530f - <alloc::boxed::Box<F,A> as core::ops::function::FnOnce<Args>>::call_once::h61282da819d64ea9
+                               at /rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/alloc/src/boxed.rs:2206:9
+  42:     0x562ae07e530f - std::sys::thread::unix::Thread::new::thread_start::h982f9ea829d1b5fb
+                               at /rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/std/src/sys/thread/unix.rs:127:17
+  43:     0x7f4c5718797a - <unknown>
+  44:     0x7f4c5720b2bc - <unknown>
+  45:                0x0 - <unknown>
+
+---- new_network::bft::tests::host_integration_sources_wait_for_aggregate_and_retry stdout ----
+
+thread 'new_network::bft::tests::host_integration_sources_wait_for_aggregate_and_retry' (4083076) panicked at zebra-state/src/new_network/bft.rs:3900:9:
+isolated host test failed:
+
+running 1 test
+test new_network::bft::tests::host_integration_sources_wait_for_aggregate_and_retry ... FAILED
+
+failures:
+
+failures:
+    new_network::bft::tests::host_integration_sources_wait_for_aggregate_and_retry
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 301 filtered out; finished in 2.09s
+
+
+[31m
+The application panicked (crashed).[39m
+Message:  [36mcalled `Result::unwrap()` on an `Err` value: Error { kind: UnexpectedEof, message: "failed to fill whole buffer" }[39m
+Location: [35mzebra-state/src/new_network/bft.rs[39m:[35m700[39m
+
+  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ BACKTRACE ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+  [96m                              ⋮ 10 frames hidden ⋮                              [0m
+  11: [91mzebra_state::new_network::bft::bc_hdr_to_lrz[0m[90m::h91e613b7dafebddc[0m
+      at [35m/var/tmp/crosslink-428-followup-20261129-host/zebra-crosslink/zebra-state/src/new_network/bft.rs[0m:[35m700[0m
+       698 │     let mut bytes = Vec::new();
+       699 │     header.zcash_serialize(&mut bytes).unwrap();
+  [37;1m     700[0m [37;1m>[0m [37;1m    BcBlockHeaderWrap::read_data(&*bytes).unwrap()[0m
+       701 │ }
+       702 │ 
+  12: [91mzebra_state::new_network::bft::tests::HostFixture::block::{{closure}}[0m[90m::h3298d92a376929c4[0m
+      at [35m/var/tmp/crosslink-428-followup-20261129-host/zebra-crosslink/zebra-state/src/new_network/bft.rs[0m:[35m3946[0m
+      3944 │             BftBlock::new(&self.runner.params, BFT_BLOCK_VERSION_LATEST, height,
+      3945 │                 BFT_CHAIN.read().unwrap().fat_pointer_to_tip(),
+  [37;1m    3946[0m [37;1m>[0m [37;1m                (snapshot + 1..=snapshot + sigma).map(|h| bc_hdr_to_lrz(&host_pow_block(h).header)).collect(),[0m
+      3947 │                 Vec::new(), 0).unwrap()
+      3948 │         }
+  13: [32mcore::iter::adapters::map::map_fold::{{closure}}[0m[90m::h5ba3d8386d01ce12[0m
+      at [35m/rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/core/src/iter/adapters/map.rs[0m:[35m88[0m
+  14: [32mcore::ops::try_trait::NeverShortCircuit<T>::wrap_mut_2::{{closure}}[0m[90m::hef7e3933a14d2e28[0m
+      at [35m/rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/core/src/ops/try_trait.rs[0m:[35m436[0m
+  15: [32m<core::ops::range::RangeInclusive<T> as core::iter::range::RangeInclusiveIteratorImpl>::spec_try_fold[0m[90m::h452eec12fe3a6d01[0m
+      at [35m/rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/core/src/iter/range.rs[0m:[35m1196[0m
+  16: [32mcore::iter::range::<impl core::iter::traits::iterator::Iterator for core::ops::range::RangeInclusive<A>>::try_fold[0m[90m::h1aceb7387e609422[0m
+      at [35m/rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/core/src/iter/range.rs[0m:[35m1320[0m
+  17: [32mcore::iter::range::<impl core::iter::traits::iterator::Iterator for core::ops::range::RangeInclusive<A>>::fold[0m[90m::h48183cbadf07d415[0m
+      at [35m/rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/core/src/iter/mod.rs[0m:[35m380[0m
+  18: [32m<core::iter::adapters::map::Map<I,F> as core::iter::traits::iterator::Iterator>::fold[0m[90m::hbcff537c0a4d5431[0m
+      at [35m/rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/core/src/iter/adapters/map.rs[0m:[35m128[0m
+  19: [32mcore::iter::traits::iterator::Iterator::for_each[0m[90m::hf64b29b09a5f3596[0m
+      at [35m/rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/core/src/iter/traits/iterator.rs[0m:[35m832[0m
+  20: [32malloc::vec::Vec<T,A>::extend_trusted[0m[90m::h723e08ec550074bd[0m
+      at [35m/rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/alloc/src/vec/mod.rs[0m:[35m3937[0m
+  21: [32m<alloc::vec::Vec<T,A> as alloc::vec::spec_extend::SpecExtend<T,I>>::spec_extend[0m[90m::hd801b169153263e0[0m
+      at [35m/rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/alloc/src/vec/spec_extend.rs[0m:[35m27[0m
+  22: [32m<alloc::vec::Vec<T> as alloc::vec::spec_from_iter_nested::SpecFromIterNested<T,I>>::from_iter[0m[90m::h3fc60dce7d97b74b[0m
+      at [35m/rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/alloc/src/vec/spec_from_iter_nested.rs[0m:[35m60[0m
+  23: [32m<alloc::vec::Vec<T> as alloc::vec::spec_from_iter::SpecFromIter<T,I>>::from_iter[0m[90m::hd0306e217fbeddb2[0m
+      at [35m/rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/alloc/src/vec/spec_from_iter.rs[0m:[35m33[0m
+  24: [32m<alloc::vec::Vec<T> as core::iter::traits::collect::FromIterator<T>>::from_iter[0m[90m::h69060654fa3b726f[0m
+      at [35m/rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/alloc/src/vec/mod.rs[0m:[35m3801[0m
+  25: [32mcore::iter::traits::iterator::Iterator::collect[0m[90m::hd90d3f9ecb2605eb[0m
+      at [35m/rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/core/src/iter/traits/iterator.rs[0m:[35m2035[0m
+  [96m                               ⋮ 1 frame hidden ⋮                               [0m
+  27: [91mzebra_state::new_network::bft::tests::HostFixture::decision[0m[90m::h8a257f82ba783809[0m
+      at [35m/var/tmp/crosslink-428-followup-20261129-host/zebra-crosslink/zebra-state/src/new_network/bft.rs[0m:[35m3951[0m
+      3949 │ 
+      3950 │         fn decision(&self, height: u32, snapshot: u32) -> (BftBlock, FatPointerToBftBlock, Vec<TMSig>) {
+  [37;1m    3951[0m [37;1m>[0m [37;1m            let block = self.block(height, snapshot);[0m
+      3952 │             let mut pointer = FatPointerToBftBlock::from_parts(block.blake3_hash(), u64::from(height), 0, &[]);
+      3953 │             let mut proposal_sigs = Vec::new();
+  28: [91mzebra_state::new_network::bft::tests::HostFixture::genesis[0m[90m::hb2a4e7d086f2f439[0m
+      at [35m/var/tmp/crosslink-428-followup-20261129-host/zebra-crosslink/zebra-state/src/new_network/bft.rs[0m:[35m3971[0m
+      3969 │         fn genesis(&mut self) {
+      3970 │             self.aggregate(0, Some(host_stakes(10)));
+  [37;1m    3971[0m [37;1m>[0m [37;1m            let genesis = self.decision(0, 0);[0m
+      3972 │             assert!(matches!(self.store(Source::Tenderlink, &genesis), Ok(Stored::Decided)));
+      3973 │         }
+  29: [91mzebra_state::new_network::bft::tests::host_integration_sources_wait_for_aggregate_and_retry::{{closure}}[0m[90m::heccdf46f88c67763[0m
+      at [35m/var/tmp/crosslink-428-followup-20261129-host/zebra-crosslink/zebra-state/src/new_network/bft.rs[0m:[35m4003[0m
+      4001 │                 Source::Imported { valid_round: -1, require_certificate: false }, Source::Tenderlink, Source::Stored] {
+      4002 │                 let mut fixture = HostFixture::new(1);
+  [37;1m    4003[0m [37;1m>[0m [37;1m                fixture.genesis();[0m
+      4004 │                 let decision = fixture.decision(1, 1);
+      4005 │                 assert_eq!(fixture.runner.validate(&BFT_CHAIN.read().unwrap(), &fixture.read, &decision.0).0, TMStatus::Pass);
+  30: [91mzebra_state::new_network::bft::tests::isolated_host_test[0m[90m::h366b398681b3b5a8[0m
+      at [35m/var/tmp/crosslink-428-followup-20261129-host/zebra-crosslink/zebra-state/src/new_network/bft.rs[0m:[35m3893[0m
+      3891 │     fn isolated_host_test(name: &str, test: impl FnOnce()) {
+      3892 │         if std::env::var("ZEBRA_BFT_HOST_TEST").as_deref() == Ok(name) {
+  [37;1m    3893[0m [37;1m>[0m [37;1m            test();[0m
+      3894 │             return;
+      3895 │         }
+  31: [91mzebra_state::new_network::bft::tests::host_integration_sources_wait_for_aggregate_and_retry[0m[90m::h5f6ecdc58b47875c[0m
+      at [35m/var/tmp/crosslink-428-followup-20261129-host/zebra-crosslink/zebra-state/src/new_network/bft.rs[0m:[35m3998[0m
+      3996 │     #[test]
+      3997 │     fn host_integration_sources_wait_for_aggregate_and_retry() {
+  [37;1m    3998[0m [37;1m>[0m [37;1m        isolated_host_test("host_integration_sources_wait_for_aggregate_and_retry", || {[0m
+      3999 │             let _init = zebra_test::init();
+      4000 │             for source in [Source::Fetched, Source::Imported { valid_round: -1, require_certificate: true },
+  32: [91mzebra_state::new_network::bft::tests::host_integration_sources_wait_for_aggregate_and_retry::{{closure}}[0m[90m::hd62c9300d76a2ee1[0m
+      at [35m/var/tmp/crosslink-428-followup-20261129-host/zebra-crosslink/zebra-state/src/new_network/bft.rs[0m:[35m3997[0m
+      3995 │ 
+      3996 │     #[test]
+  [37;1m    3997[0m [37;1m>[0m [37;1m    fn host_integration_sources_wait_for_aggregate_and_retry() {[0m
+      3998 │         isolated_host_test("host_integration_sources_wait_for_aggregate_and_retry", || {
+      3999 │             let _init = zebra_test::init();
+  [96m                              ⋮ 2 frames hidden ⋮                               [0m
+  35: [32mtest::__rust_begin_short_backtrace[0m[90m::h0b6a7601d9750bfa[0m
+      at [35m/rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/test/src/lib.rs[0m:[35m663[0m
+  [96m                               ⋮ 1 frame hidden ⋮                               [0m
+  37: [32m<core::panic::unwind_safe::AssertUnwindSafe<F> as core::ops::function::FnOnce<()>>::call_once[0m[90m::hfb3ba8f46e537649[0m
+      at [35m/rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/core/src/panic/unwind_safe.rs[0m:[35m274[0m
+  [96m                              ⋮ 4 frames hidden ⋮                               [0m
+  42: [32mtest::run_test::{{closure}}[0m[90m::hddc4550da4871867[0m
+      at [35m/rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/test/src/lib.rs[0m:[35m607[0m
+  43: [32mtest::run_test::{{closure}}[0m[90m::h98ae26689f13ed94[0m
+      at [35m/rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/test/src/lib.rs[0m:[35m637[0m
+  44: [32mstd::sys::backtrace::__rust_begin_short_backtrace[0m[90m::h3ec4d1f21ad44588[0m
+      at [35m/rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/std/src/sys/backtrace.rs[0m:[35m166[0m
+  45: [32mstd::thread::lifecycle::spawn_unchecked::{{closure}}::{{closure}}[0m[90m::hd8bf2c73d479939f[0m
+      at [35m/rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/std/src/thread/lifecycle.rs[0m:[35m91[0m
+  [96m                              ⋮ 4 frames hidden ⋮                               [0m
+  50: [32mstd::thread::lifecycle::spawn_unchecked::{{closure}}[0m[90m::h7557906bb51d79f1[0m
+      at [35m/rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/std/src/thread/lifecycle.rs[0m:[35m89[0m
+  [96m                              ⋮ 2 frames hidden ⋮                               [0m
+  53: [32mstd::sys::thread::unix::Thread::new::thread_start[0m[90m::h982f9ea829d1b5fb[0m
+      at [35m/rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/std/src/sys/thread/unix.rs[0m:[35m127[0m
+
+Run with COLORBT_SHOW_HIDDEN=1 environment variable to disable frame filtering.
+
+stack backtrace:
+   0:     0x562ae0813212 - std::backtrace_rs::backtrace::libunwind::trace::hff358a60abf734fc
+                               at /rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/std/src/../../backtrace/src/backtrace/libunwind.rs:117:9
+   1:     0x562ae0813212 - std::backtrace_rs::backtrace::trace_unsynchronized::h3b121f916dd95ec6
+                               at /rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/std/src/../../backtrace/src/backtrace/mod.rs:66:14
+   2:     0x562ae0813212 - std::sys::backtrace::_print_fmt::hde0a62ded68798e9
+                               at /rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/std/src/sys/backtrace.rs:74:9
+   3:     0x562ae0813212 - <std::sys::backtrace::BacktraceLock::print::DisplayBacktrace as core::fmt::Display>::fmt::h93773fc827e3113d
+                               at /rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/std/src/sys/backtrace.rs:44:26
+   4:     0x562ae082738a - core::fmt::rt::Argument::fmt::h01eff69902dad97f
+                               at /rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/core/src/fmt/rt.rs:152:76
+   5:     0x562ae082738a - core::fmt::write::hed7b5c73d82ecb7c
+   6:     0x562ae07dbd56 - std::io::default_write_fmt::h2f696ff5b8bbaa4b
+                               at /rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/std/src/io/mod.rs:639:11
+   7:     0x562ae07dbd56 - std::io::Write::write_fmt::h5e66814db8a9cfce
+                               at /rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/std/src/io/mod.rs:1994:13
+   8:     0x562ae07f0f49 - std::sys::backtrace::BacktraceLock::print::h8b1d6fcc5a56d1a3
+                               at /rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/std/src/sys/backtrace.rs:47:9
+   9:     0x562ae07f0f49 - std::panicking::default_hook::{{closure}}::h2be84df4f189ae36
+                               at /rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/std/src/panicking.rs:292:27
+  10:     0x562ae07f0de1 - std::panicking::default_hook::hf0ea8939246f43a9
+                               at /rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/std/src/panicking.rs:316:9
+  11:     0x562adf3db55e - <alloc::boxed::Box<F,A> as core::ops::function::Fn<Args>>::call::h02d35e3888986252
+                               at /rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/alloc/src/boxed.rs:2220:9
+  12:     0x562adf3db55e - test::test_main_with_exit_callback::{{closure}}::h939640a27d647173
+                               at /rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/test/src/lib.rs:145:21
+  13:     0x562ae07f1272 - <alloc::boxed::Box<F,A> as core::ops::function::Fn<Args>>::call::hc9df09ff391af3e7
+                               at /rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/alloc/src/boxed.rs:2220:9
+  14:     0x562ae07f1272 - std::panicking::panic_with_hook::hb4bd9ac1123582a0
+                               at /rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/std/src/panicking.rs:833:13
+  15:     0x562ae07f1008 - std::panicking::panic_handler::{{closure}}::hde00dd15f5637fe2
+                               at /rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/std/src/panicking.rs:698:13
+  16:     0x562ae07ea459 - std::sys::backtrace::__rust_end_short_backtrace::hb72197fa777c1785
+                               at /rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/std/src/sys/backtrace.rs:182:18
+  17:     0x562ae07cf26d - __rustc[4425a7e20b4c8619]::rust_begin_unwind
+                               at /rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/std/src/panicking.rs:689:5
+  18:     0x562ae0831e0c - core::panicking::panic_fmt::ha59b517dd231f4da
+                               at /rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/core/src/panicking.rs:80:14
+  19:     0x562ade71645f - zebra_state::new_network::bft::tests::isolated_host_test::h366b398681b3b5a8
+                               at /var/tmp/crosslink-428-followup-20261129-host/zebra-crosslink/zebra-state/src/new_network/bft.rs:3900:9
+  20:     0x562ade722d52 - zebra_state::new_network::bft::tests::host_integration_sources_wait_for_aggregate_and_retry::h5f6ecdc58b47875c
+                               at /var/tmp/crosslink-428-followup-20261129-host/zebra-crosslink/zebra-state/src/new_network/bft.rs:3998:9
+  21:     0x562ade722d77 - zebra_state::new_network::bft::tests::host_integration_sources_wait_for_aggregate_and_retry::{{closure}}::hd62c9300d76a2ee1
+                               at /var/tmp/crosslink-428-followup-20261129-host/zebra-crosslink/zebra-state/src/new_network/bft.rs:3997:63
+  22:     0x562ade9d1ac6 - core::ops::function::FnOnce::call_once::ha8cf6974102b1a9f
+                               at /rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/core/src/ops/function.rs:250:5
+  23:     0x562adf3db31b - core::ops::function::FnOnce::call_once::hddb3cd395c36bfbb
+                               at /rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/core/src/ops/function.rs:250:5
+  24:     0x562adf3db31b - test::__rust_begin_short_backtrace::h0b6a7601d9750bfa
+                               at /rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/test/src/lib.rs:663:18
+  25:     0x562adf3eed2a - test::run_test_in_process::{{closure}}::h444209903f00b347
+                               at /rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/test/src/lib.rs:686:74
+  26:     0x562adf3eed2a - <core::panic::unwind_safe::AssertUnwindSafe<F> as core::ops::function::FnOnce<()>>::call_once::hfb3ba8f46e537649
+                               at /rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/core/src/panic/unwind_safe.rs:274:9
+  27:     0x562adf3eed2a - std::panicking::catch_unwind::do_call::h1672a45911fcf9dc
+                               at /rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/std/src/panicking.rs:581:40
+  28:     0x562adf3eed2a - std::panicking::catch_unwind::h0fadaee22787a6dd
+                               at /rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/std/src/panicking.rs:544:19
+  29:     0x562adf3eed2a - std::panic::catch_unwind::hc47ad190f2c8e188
+                               at /rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/std/src/panic.rs:359:14
+  30:     0x562adf3eed2a - test::run_test_in_process::hcd7faaf934f29999
+                               at /rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/test/src/lib.rs:686:27
+  31:     0x562adf3eed2a - test::run_test::{{closure}}::hddc4550da4871867
+                               at /rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/test/src/lib.rs:607:43
+  32:     0x562adf3c9184 - test::run_test::{{closure}}::h98ae26689f13ed94
+                               at /rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/test/src/lib.rs:637:41
+  33:     0x562adf3c9184 - std::sys::backtrace::__rust_begin_short_backtrace::h3ec4d1f21ad44588
+                               at /rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/std/src/sys/backtrace.rs:166:18
+  34:     0x562adf3ccb22 - std::thread::lifecycle::spawn_unchecked::{{closure}}::{{closure}}::hd8bf2c73d479939f
+                               at /rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/std/src/thread/lifecycle.rs:91:13
+  35:     0x562adf3ccb22 - <core::panic::unwind_safe::AssertUnwindSafe<F> as core::ops::function::FnOnce<()>>::call_once::h3b4248f358af2491
+                               at /rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/core/src/panic/unwind_safe.rs:274:9
+  36:     0x562adf3ccb22 - std::panicking::catch_unwind::do_call::hda10a64f4b8daebe
+                               at /rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/std/src/panicking.rs:581:40
+  37:     0x562adf3ccb22 - std::panicking::catch_unwind::h659e5ee8336ec8c7
+                               at /rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/std/src/panicking.rs:544:19
+  38:     0x562adf3ccb22 - std::panic::catch_unwind::h9d4d66a538912c18
+                               at /rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/std/src/panic.rs:359:14
+  39:     0x562adf3ccb22 - std::thread::lifecycle::spawn_unchecked::{{closure}}::h7557906bb51d79f1
+                               at /rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/std/src/thread/lifecycle.rs:89:26
+  40:     0x562adf3ccb22 - core::ops::function::FnOnce::call_once{{vtable.shim}}::h9e460d1d7fc83d35
+                               at /rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/core/src/ops/function.rs:250:5
+  41:     0x562ae07e530f - <alloc::boxed::Box<F,A> as core::ops::function::FnOnce<Args>>::call_once::h61282da819d64ea9
+                               at /rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/alloc/src/boxed.rs:2206:9
+  42:     0x562ae07e530f - std::sys::thread::unix::Thread::new::thread_start::h982f9ea829d1b5fb
+                               at /rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/std/src/sys/thread/unix.rs:127:17
+  43:     0x7f4c5718797a - <unknown>
+  44:     0x7f4c5720b2bc - <unknown>
+  45:                0x0 - <unknown>
+
+
+failures:
+    new_network::bft::tests::host_integration_known_empty_keeps_ghost_roster
+    new_network::bft::tests::host_integration_sources_wait_for_aggregate_and_retry
+
+test result: FAILED. 0 passed; 2 failed; 0 ignored; 0 measured; 300 filtered out; finished in 4.12s
+
+error: test failed, to rerun pass `-p zebra-state --lib`
+
+EXIT=101

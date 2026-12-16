@@ -109,8 +109,8 @@ use crate::{
 
 #[cfg(feature = "internal-miner")]
 use crate::components;
+use crate::crosslink;
 
-use tower::Service;
 
 /// Start the application (default command)
 #[derive(Command, Debug, Default, clap::Parser)]
@@ -118,6 +118,26 @@ pub struct StartCmd {
     /// Filter strings which override the config file and defaults
     #[clap(help = "tracing filters which override the zebrad.toml config")]
     filters: Vec<String>,
+
+    /// Maximum distinct endpoints in the BFT address cache (default: 4096, zero disables caching).
+    #[clap(long)]
+    max_bft_addresses: Option<usize>,
+
+    /// Maximum inbound STP sessions (default: 64).
+    #[clap(long)]
+    max_stp_inbound_connections: Option<usize>,
+
+    /// Maximum outbound STP sessions, including pending dials (default: 32).
+    #[clap(long)]
+    max_stp_outbound_connections: Option<usize>,
+
+    /// Aggregate upload pacing for STP DATA packets, in packets per second (default: 10000).
+    #[clap(long)]
+    stp_upload_pps: Option<u64>,
+
+    /// Aggregate STP DATA download target in packets per second, signalled to senders (default: 10000).
+    #[clap(long)]
+    stp_download_pps: Option<u64>,
 
     /// Enable zcashd-compat mode.
     #[clap(long)]
@@ -201,50 +221,121 @@ impl StartCmd {
         }
     }
 
-    /// Where lightwallet_server listens, from the `[crosslink]` options. Unset ports default to
+    /// Where lightwallet_server listens, from the `[lightwalletd]` options. Unset ports default to
     /// the P2P listen port + 10001 (gRPC) and + 10000 (readiness).
     ///
     /// Fails where a default doesn't fit in a port number, where the gRPC port is 0 (the
     /// node's own wallet could not find it), where both ports are the same, or where other hosts
     /// can reach a server that isn't public: serving them is something an operator opts in to.
+    /// Starts the node's STP endpoint (see `crate::crosslink::StpService`) and prints
+    /// its address, which wallets connect to.
+    fn start_stp_service(
+        config: &ZebradConfig,
+        node_handle: crosslink::NodeHandle,
+        finalizer_key: Option<crosslink::FinalizerKey>,
+        grpc_port: u16,
+        grpc_tls: Option<&crate::grpc_tls::GrpcTls>,
+        latest_chain_tip: zebra_state::LatestChainTip,
+    ) -> Result<crosslink::StpService, String> {
+        use crate::crosslink as stp_service;
+        let stp = &config.stp;
+        let listen = match stp.listen_addr {
+            Some(listen) => listen,
+            None => stp_service::default_listen(config.lightwalletd.public, config.network.listen_addr.port())
+                .ok_or_else(|| format!("network.listen_addr port {} is too high for the STP endpoint's \
+                                        default port; set stp.listen_addr", config.network.listen_addr.port()))?,
+        };
+        let seed = stp_service::load_or_create_seed(
+            stp.seed.as_ref().map(|seed| seed.as_str()),
+            &config.state.cache_dir,
+        ).map_err(|err| format!("STP identity seed in {}: {err}", config.state.cache_dir.display()))?;
+        let control_keys = stp.control_keys.iter()
+            .map(|key| stp_service::parse_client_key(key).map_err(|err| format!("stp.control_keys: {err}")))
+            .collect::<Result<Vec<_>, _>>()?;
+        let discovery = crosslink_visualizer_link::Discovery {
+            // The port wallets reach: a forwarded one when the operator advertises it.
+            grpc_port: config.lightwalletd.advertised_port.unwrap_or(grpc_port),
+            tls_cert_der: grpc_tls.map(|tls| tls.pinned_cert_der.clone()),
+            tls_server_name: grpc_tls.map_or(crosslink_visualizer_link::DEFAULT_TLS_SERVER_NAME.to_owned(),
+                                             |tls| tls.server_name.clone()),
+            network: config.network.network.to_string(),
+            node_version: env!("CARGO_PKG_VERSION").to_owned(),
+        };
+        let keypair = stp_service::identity_from_text(&seed);
+        let printed = stp_service::printed_addresses(
+            listen, config.network.external_addr.map(|addr| addr.ip()), &keypair);
+        let service = stp_service::spawn(node_handle, stp_service::StpSetup {
+            keypair,
+            listen,
+            control_keys,
+            discovery,
+            finalizer_key,
+            latest_chain_tip,
+        }).map_err(|err| format!("STP endpoint on {listen}: {err}"))?;
+        for line in printed {
+            info!("{line}");
+            println!("{line}");
+        }
+        Ok(service)
+    }
+
+    /// The addresses the node is configured with, which its self-signed gRPC certificate names
+    /// beside the defaults (see `crate::grpc_tls::self_signed_names`): where gRPC listens, where
+    /// the STP endpoint and P2P listen, and the P2P external address.
+    fn self_signed_tls_names(config: &ZebradConfig, listen: &crate::lightwalletd::Listen) -> Vec<String> {
+        [Some(listen.grpc), config.stp.listen_addr, Some(config.network.listen_addr), config.network.external_addr]
+            .into_iter()
+            .flatten()
+            .map(|addr| addr.ip().to_string())
+            .collect()
+    }
+
     fn lightwallet_server_listen(config: &ZebradConfig) -> Result<crate::lightwalletd::Listen, String> {
-        let crosslink = &config.crosslink;
+        let lwd = &config.lightwalletd;
         let p2p_port = config.network.listen_addr.port();
         let past_p2p = |offset: u16, option: &str| {
             p2p_port.checked_add(offset).ok_or_else(|| {
                 format!(
                     "network.listen_addr port {p2p_port} is too high for lightwallet_server's \
-                     default port, the P2P port + {offset}: set crosslink.{option}"
+                     default port, the P2P port + {offset}: set lightwalletd.{option}"
                 )
             })
         };
-        let grpc = match crosslink.lightwallet_server_listen_addr {
+        let grpc = match lwd.listen_addr {
             Some(addr) => addr,
             None => {
-                let ip = if crosslink.public_lightwallet_server { Ipv6Addr::UNSPECIFIED } else { Ipv6Addr::LOCALHOST };
-                SocketAddr::from((ip, past_p2p(10001, "lightwallet_server_listen_addr")?))
+                let ip = if lwd.public { Ipv6Addr::UNSPECIFIED } else { Ipv6Addr::LOCALHOST };
+                SocketAddr::from((ip, past_p2p(10001, "listen_addr")?))
             }
         };
-        let ready_port = match crosslink.lightwallet_server_ready_port {
+        let ready_port = match lwd.ready_port {
             Some(port) => port,
-            None => past_p2p(10000, "lightwallet_server_ready_port")?,
+            None => past_p2p(10000, "ready_port")?,
         };
         if grpc.port() == 0 {
-            return Err("crosslink.lightwallet_server_listen_addr needs a port other than 0".to_owned());
+            return Err("lightwalletd.listen_addr needs a port other than 0".to_owned());
         }
         if ready_port == grpc.port() {
             return Err(format!(
                 "lightwallet_server's gRPC and readiness ports are both {ready_port}: set \
-                 crosslink.lightwallet_server_listen_addr or crosslink.lightwallet_server_ready_port"
+                 lightwalletd.listen_addr or lightwalletd.ready_port"
             ));
         }
-        if !grpc.ip().is_loopback() && !crosslink.public_lightwallet_server {
+        if !grpc.ip().is_loopback() && !lwd.public {
             return Err(format!(
                 "lightwallet_server listens on {grpc}, which other hosts can reach: set \
-                 crosslink.public_lightwallet_server = true to serve them"
+                 lightwalletd.public = true to serve them"
             ));
         }
-        Ok(crate::lightwalletd::Listen { grpc, ready_port })
+        // Plain text only where no other host can listen in. Loopback is always served beside
+        // `grpc`, so `grpc` itself must be loopback.
+        if lwd.plaintext && !grpc.ip().is_loopback() {
+            return Err(format!(
+                "lightwalletd.plaintext: refusing to serve gRPC in plain text on {grpc}, \
+                 which other hosts can reach; plain text is for loopback only"
+            ));
+        }
+        Ok(crate::lightwalletd::Listen { grpc, ready_port, tls: None })
     }
 
     /// Returns the default inbound peer IPs that always receive block gossip in
@@ -304,66 +395,14 @@ impl StartCmd {
         false
     }
 
-    async fn startup_seed(dir: &Path, gui: Option<&Arc<std::sync::Mutex<wallet::WalletState>>>) -> Result<[u8; 32], Report> {
-        use std::{fs, io::{ErrorKind, Write}};
-        let path = dir.join("secret.seed");
-        match fs::read(&path) {
-            Ok(bytes) => return bytes.try_into().map_err(|_| eyre!("{} must contain exactly 32 bytes; leaving it unchanged", path.display())),
-            Err(e) if e.kind() == ErrorKind::NotFound => {},
-            Err(e) => return Err(eyre!("Cannot read {}: {e}", path.display())),
-        }
-
-        let mut error = String::new();
-        loop {
-            let entropy = if let Some(gui) = gui {
-                let mut rx = gui.lock().unwrap().request_seed(std::mem::take(&mut error));
-                rx.recv().await.ok_or_else(|| eyre!("Wallet setup cancelled"))?
-            } else {
-                wallet::generate_wallet_entropy()
-            };
-
-            let save = || -> std::io::Result<()> {
-                fs::create_dir_all(dir)?;
-                let mut file = tempfile::NamedTempFile::new_in(dir)?;
-                file.write_all(&entropy)?;
-                file.as_file().sync_all()?;
-                file.persist_noclobber(&path)?;
-                Ok(())
-            };
-            match save() {
-                Ok(()) => {
-                    if let Some(gui) = gui { gui.lock().unwrap().seed_setup = wallet::SeedSetup::Inactive; }
-                    return Ok(entropy);
-                }
-                Err(e) if gui.is_some() && e.kind() != ErrorKind::AlreadyExists => {
-                    error = format!("Could not save secret.seed: {e}");
-                }
-                Err(e) => return Err(eyre!("Cannot create {}: {e}", path.display())),
-            }
-        }
-    }
-
     async fn start(&self) -> Result<(), Report> {
 
         let config = APPLICATION.config();
-
-        // Keep the GUI wallet on this runtime as well: an independent wallet
-        // must not keep calling services on a runtime already being torn down.
-        let gui = zebra_crosslink::viz2::gui_wallet_state();
-        let global_seed = tokio::select! {
-            _ = zebra_chain::shutdown::shutdown_requested() => return Ok(()),
-            result = Self::startup_seed(&config.state.cache_dir, gui.as_ref()) => result?,
-        };
-        *wallet::GLOBAL_SEED.lock().unwrap() = Some(global_seed);
-        let wallet_task_handle = if let Some(wallet_state) = gui {
-            Some(tokio::spawn(zebra_crosslink::wallet::wallet_main(wallet_state)))
-        } else if !config.crosslink.disable_the_headless_wallet {
-            let wallet_state = Arc::new(std::sync::Mutex::new(wallet::WalletState::new()));
-            Some(tokio::spawn(zebra_crosslink::wallet::wallet_main(wallet_state)))
-        } else {
-            None
-        };
-        *zebra_crosslink::wallet::GUI_ENABLE_MINE.lock().unwrap() = config.mining.internal_miner;
+        // Resolve migration/errors before starting the network or database. The
+        // handle keeps this identity locked until the node has finished shutting down.
+        let seed = crate::seed::load(&config)?;
+        let global_seed = seed.bytes;
+        crosslink::set_mining(config.mining.internal_miner);
 
         let is_regtest = config.network.network.is_regtest();
 
@@ -413,8 +452,8 @@ impl StartCmd {
                     miner_address: Some(config.mining.miner_address.clone().unwrap_or_else(||{
                         #[allow(unused_imports)] // trait method; rustc reports it unused in the lib target
                         use zcash_address::ToAddress;
-                        let t_addr = wallet::default_p2pkh_from_entropy(&config.network.network, &global_seed).expect("unable to initialize miner");
-                        info!("Miner address unspecified. Mining to {}", wallet::string_from_t_addr(&config.network.network, t_addr));
+                        let t_addr = crate::components::miner::default_p2pkh_from_entropy(&config.network.network, &global_seed).expect("unable to initialize miner");
+                        info!("Miner address unspecified. Mining to {}", crate::components::miner::string_from_t_addr(&config.network.network, t_addr));
                         t_addr.to_zcash_address(config.network.network.kind().into())
                     })),
                     // TODO: extra_coinbase_data
@@ -628,27 +667,15 @@ impl StartCmd {
         let block_from_template = Arc::new(std::sync::OnceLock::new());
         let rpc_call = Arc::new(std::sync::OnceLock::new());
         // Where the `export_chain_prefix` RPC writes, beside the state it exports.
-        *zebra_crosslink::chain_prefix::CHAIN_PREFIX_DIR.lock().unwrap() =
+        *crate::crosslink::chain_prefix::CHAIN_PREFIX_DIR.lock().unwrap() =
             Some(config.state.cache_dir.join("chain_prefixes"));
 
-        info!("spawning tfl service task");
-        let (tfl_handle, tfl_service_task_handle) = {
-            let state = state.clone();
-            let read_only_state_service = read_only_state_service.clone();
-            zebra_crosslink::service::spawn_new_tfl_service(
-                Arc::new(move |req| {
-                    let state = state.clone();
-                    Box::pin(async move { state.clone().ready().await?.call(req).await })
-                }),
-                Arc::new(move |req| {
-                    let read_only_state_service = read_only_state_service.clone();
-                    Box::pin(async move { read_only_state_service.clone().ready().await?.call(req).await })
-                }),
-                Arc::new(move |req| {
-                    let mempool = mempool2.clone();
-                    Box::pin(async move { mempool.clone().ready().await?.call(req).await })
-                }),
-                {
+        let crosslink_node = crate::crosslink::NodeHandle {
+            call: crate::crosslink::NodeCalls {
+                state_service: state.clone(),
+                read_state_service: read_only_state_service.clone(),
+                mempool_service: mempool2,
+                inbound_wire: {
                     let network = config.network.network.clone();
                     Arc::new(move |sender: std::net::SocketAddr, wire: Vec<u8>| {
                         let inbound = inbound_for_crosslink.clone();
@@ -664,16 +691,19 @@ impl StartCmd {
                         })
                     })
                 },
-                block_from_template.clone(),
-                rpc_call.clone(),
-                config.crosslink.clone(),
-                config.network.network.crosslink_parameters(),
-                config.network.network.clone(),
-            )
+                block_from_template: block_from_template.clone(),
+                rpc_call: rpc_call.clone(),
+            },
+            slashforks: config.state.slashforks.clone(),
+            bft_key_secret: config.state.bft_key_secret(),
+            params: config.network.network.crosslink_parameters(),
+            network: config.network.network.clone(),
         };
-        let tfl_service = BoxService::new(tfl_handle);
-        let tfl_service = ServiceBuilder::new().buffer(1).service(tfl_service);
+        crate::crosslink::start(crosslink_node.clone());
+        let stp_node_handle = crosslink_node.clone();
 
+        // The finalizer key, for finalizer signatures made through the STP control channel.
+        let mut stp_finalizer_key = None;
         // Retain the sole writer's handle: shutdown must wait for its current
         // commit to finish before releasing state or shutting down the runtime.
         let new_network_task_handle = {
@@ -697,28 +727,24 @@ impl StartCmd {
                 "genesis hash does not match the configured network genesis; consider editing your config");
             let _sync_block_verifier = block_verifier_router.clone();
 
-            // The finalizer identity: derived from the node seed unless the config names one.
-            // @Todo: On the next featurenet's new chain, derive the default identity with
-            // `finalizer_key_from_node_secret(&global_seed)` (#254). Doing it on a live chain
-            // moves every default-identity finalizer to a new address.
-            let bft_key_seed = config.crosslink.explicit_bft_key_seed.as_ref().map(|seed| seed.as_str().to_string()).unwrap_or_else(|| format!("Crosslink default finalizer identity seed {:?}", global_seed));
-            let (bft_signing_key, bft_public_key) = wallet::bft::finalizer_key_from_seed(bft_key_seed.as_bytes());
-            *wallet::TENDERLINK_PUBLIC_KEY.lock().unwrap() = bft_public_key;
-            let finalizer_address = wallet::bft::FinalizerAddress::create(&bft_signing_key);
-            info!("finalizer address: {}", finalizer_address.encode());
-            *wallet::TENDERLINK_ADDRESS.lock().unwrap() = Some(finalizer_address);
-            *wallet::TENDERLINK_SIGNING_KEY.lock().unwrap() = Some(bft_signing_key.clone());
-            let public_address = config.crosslink.public_address.clone().unwrap_or_else(|| {
+            // The finalizer identity: derived from the node seed unless the config names a secret.
+            let bft_key_secret = config.state.bft_key_secret().unwrap_or(global_seed);
+            let (bft_signing_key, _) = zcash_primitives::bft::finalizer_key_from_node_secret(&bft_key_secret);
+            let finalizer_address = zcash_primitives::bft::FinalizerAddress::create(&bft_signing_key);
+            info!(name: "finalizer.address", address = %finalizer_address.encode());
+            stp_finalizer_key = Some(bft_signing_key.clone());
+            let public_address = config.state.bft_public_address.clone().unwrap_or_else(|| {
                 use rand::RngCore;
                 format!("127.0.0.1:{}", rand::thread_rng().next_u32() % 45869 + 2000)
             });
             info!("public IP: {}", public_address);
             let bft_launch = zebra_state::new_network::bft::BftLaunch {
+                max_bft_addresses: config.state.network_max_bft_addresses,
                 signing_key: bft_signing_key,
                 public_address,
-                peer_addresses: config.crosslink.bft_peers.clone(),
                 // new_network::sync fills this in with the node's shared transport.
                 network: None,
+                wal_path: zebra_state::new_network::tenderlink_wal::wal_path_for_seed(&crate::seed::path(&config)?),
             };
             // Transactions relay over the node's own connections, through the mempool.
             let tx_relay_launch = zebra_state::new_network::tx_relay::TxRelayLaunch {
@@ -749,7 +775,6 @@ impl StartCmd {
             build_version(),
             user_agent(),
             mempool.clone(),
-            tfl_service.clone(),
             state.clone(),
             read_only_state_service.clone(),
             block_verifier_router.clone(),
@@ -759,9 +784,25 @@ impl StartCmd {
             LAST_WARN_ERROR_LOG_SENDER.subscribe(),
             Some(submit_block_channel.sender()),
         );
-        let rpc_impl = rpc_impl.with_end_of_support_height(
-            sync::end_of_support::end_of_support_height(&config.network.network),
-        );
+        let rpc_impl = rpc_impl
+            .with_pow_peers(zebra_state::new_network::POW_PEERS.subscribe())
+            .with_end_of_support_height(sync::end_of_support::end_of_support_height(
+                &config.network.network,
+            ))
+            .with_crosslink_tooling({
+                let export_node = crosslink_node.clone();
+                let issuance_node = crosslink_node.clone();
+                zebra_rpc::methods::CrosslinkTooling {
+                    export_chain_prefix: Arc::new(move |max_height, cutoff| {
+                        let node = export_node.clone();
+                        Box::pin(async move { crate::crosslink::chain_prefix::export_from_node(&node, max_height, cutoff).await })
+                    }),
+                    total_issuance_from_key: Arc::new(move |ufvks, first_height, last_height| {
+                        let node = issuance_node.clone();
+                        Box::pin(async move { crate::crosslink::total_issuance_from_key(node, ufvks, first_height, last_height).await })
+                    }),
+                }
+            });
 
         // The internal miner's template-to-block step, without the solver: PoW is disabled on
         // every network the test harness runs.
@@ -937,7 +978,7 @@ impl StartCmd {
             config.network.network.clone(),
             chain_tip_metrics_receiver,
             sync_status.clone(),
-            address_book.clone(),
+            zebra_state::new_network::POW_PEERS.subscribe(),
         )
         .await;
 
@@ -1000,16 +1041,12 @@ impl StartCmd {
 
         */
 
-        // With the window up the miner always runs, and the GUI's mining toggle
-        // (`GUI_ENABLE_MINE`) decides whether it does anything.
+        // The miner always runs; the mining switch (`mining.internal_miner` at startup, then
+        // the GUI's toggle or the STP `SetMining` control call) decides whether it mines.
         #[cfg(feature = "internal-miner")]
-        let miner_task_handle = if zebra_crosslink::gui_active()
-            || config.mining.is_internal_miner_enabled()
-        {
+        let miner_task_handle = {
             info!("spawning Zcash miner");
             components::miner::spawn_init(&config.network.network, &config.mining, rpc_impl)
-        } else {
-            tokio::spawn(std::future::pending().in_current_span())
         };
 
         #[cfg(not(feature = "internal-miner"))]
@@ -1036,7 +1073,6 @@ impl StartCmd {
         pin!(mempool_crawler_task_handle);
         pin!(mempool_queue_checker_task_handle);
         pin!(tx_gossip_task_handle);
-        pin!(tfl_service_task_handle);
         pin!(progress_task_handle);
         pin!(end_of_support_task_handle);
         pin!(miner_task_handle);
@@ -1054,25 +1090,41 @@ impl StartCmd {
 
         // Lightwalletd gRPC server, served straight from the read state
         // service and mempool. This is lightwallet_server; it takes over the
-        // legacy port, and the wallet connects to it unchanged.
+        // legacy port, and wallets connect to it unchanged.
         let lightwalletd_thread_handle = {
-            let listen = Self::lightwallet_server_listen(&config).map_err(|err| eyre!(err))?;
+            let mut listen = Self::lightwallet_server_listen(&config).map_err(|err| eyre!(err))?;
+            let lwd = &config.lightwalletd;
+            let grpc_tls = if lwd.plaintext {
+                info!("lightwallet_server: gRPC in plain text on loopback, as configured");
+                None
+            } else {
+                Some(crate::grpc_tls::configured(
+                    lwd.tls_cert_file.as_ref(),
+                    lwd.tls_key_file.as_ref(),
+                    lwd.tls_server_name.as_ref(),
+                    &config.state.cache_dir,
+                    &Self::self_signed_tls_names(&config, &listen),
+                ).map_err(|err| eyre!(err))?)
+            };
+            listen.tls = grpc_tls.as_ref().map(|tls| tls.server_config.clone());
             let lwd_port = listen.grpc.port();
-            let lwd_ready_port = listen.ready_port;
             let lwd_ctx = crate::lightwalletd::Ctx {
                 rt: tokio::runtime::Handle::current(),
                 read_state: read_only_state_service.clone(),
                 mempool: mempool.clone(),
-                tfl: tfl_service.clone(),
                 tip: latest_chain_tip.clone(),
                 mempool_events: mempool_transaction_subscriber.clone(),
                 network: config.network.network.clone(),
             };
             let thread = crate::lightwalletd::lightwalletd_spawn(lwd_ctx, listen);
-            *zebra_crosslink::wallet::wallet_main_lightwalletd_port.lock().unwrap() = lwd_port;
-            *zebra_crosslink::wallet::wallet_main_lightwalletd_ready_port.lock().unwrap() = lwd_ready_port;
-            thread
+            (thread, lwd_port, grpc_tls)
         };
+        let (lightwalletd_thread_handle, lwd_port, grpc_tls) = lightwalletd_thread_handle;
+
+        // The STP endpoint for wallets: discovery of the gRPC server above, the visualizer
+        // feed and authorized control calls.
+        let stp_service = Self::start_stp_service(&config, stp_node_handle, stp_finalizer_key, lwd_port, grpc_tls.as_ref(), latest_chain_tip.clone())
+            .map_err(|err| eyre!(err))?;
 
         // Wait for tasks to finish
         let exit_status = loop {
@@ -1129,11 +1181,6 @@ impl StartCmd {
                 tx_gossip_result = &mut tx_gossip_task_handle => tx_gossip_result
                     .expect("unexpected panic in the transaction gossip task")
                     .map(|_| info!("transaction gossip task exited"))
-                    .map_err(|e| eyre!(e)),
-
-                tfl_service_result = &mut tfl_service_task_handle => tfl_service_result
-                    .expect("unexpected panic in the tfl service task")
-                    .map(|_| info!("tfl service task exited"))
                     .map_err(|e| eyre!(e)),
 
                 // The progress task runs forever, unless it panics.
@@ -1194,12 +1241,8 @@ impl StartCmd {
         zebra_chain::shutdown::set_shutting_down();
         info!("exiting Zebra: stopping new work and draining in-flight writes");
 
-        if let Some(wallet_task_handle) = wallet_task_handle {
-            // Abort is observed only when the task yields, never during a
-            // synchronous write. Await cancellation before closing services.
-            wallet_task_handle.abort();
-            let _ = wallet_task_handle.await;
-        }
+        tokio::task::spawn_blocking(move || stp_service.stop())
+            .await.expect("STP service join task panicked");
         tokio::task::spawn_blocking(move || lightwalletd_thread_handle.join())
             .await.expect("lightwallet server join task panicked")
             .expect("lightwallet server panicked during shutdown");
@@ -1215,11 +1258,6 @@ impl StartCmd {
         mempool_crawler_task_handle.abort();
         mempool_queue_checker_task_handle.abort();
         tx_gossip_task_handle.abort();
-        tfl_service_task_handle.abort();
-        if !tfl_service_task_handle.is_finished() {
-            let _ = tfl_service_task_handle.await;
-        }
-        zebra_crosslink::viz2::finish_service().await;
         progress_task_handle.abort();
         end_of_support_task_handle.abort();
         miner_task_handle.abort();
@@ -1290,7 +1328,6 @@ impl StartCmd {
 impl Runnable for StartCmd {
     /// Start the application.
     fn run(&self) {
-        info!("Starting zebrad");
         let rt = APPLICATION
             .state()
             .components_mut()
@@ -1313,6 +1350,22 @@ impl config::Override<ZebradConfig> for StartCmd {
     fn override_config(&self, mut config: ZebradConfig) -> Result<ZebradConfig, FrameworkError> {
         if !self.filters.is_empty() {
             config.tracing.filter = Some(self.filters.join(","));
+        }
+
+        if let Some(limit) = self.max_bft_addresses {
+            config.state.network_max_bft_addresses = limit;
+        }
+        if let Some(limit) = self.max_stp_inbound_connections {
+            config.state.network_max_stp_inbound_connections = limit;
+        }
+        if let Some(limit) = self.max_stp_outbound_connections {
+            config.state.network_max_stp_outbound_connections = limit;
+        }
+        if let Some(rate) = self.stp_upload_pps {
+            config.state.network_stp_upload_pps = Some(rate);
+        }
+        if let Some(rate) = self.stp_download_pps {
+            config.state.network_stp_download_pps = Some(rate);
         }
 
         // `--zcashd-compat` is a one-way override that enables zcashd-compat mode.
@@ -1365,47 +1418,32 @@ mod tests {
     use crate::components::zcashd_compat;
     use crate::config::ZebradConfig;
 
-    #[tokio::test]
-    async fn first_launch_persists_only_the_selected_entropy() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("secret.seed");
-        let gui = std::sync::Arc::new(std::sync::Mutex::new(wallet::WalletState::new()));
-        let start = StartCmd::startup_seed(dir.path(), Some(&gui));
-        tokio::pin!(start);
-        assert!(futures::poll!(&mut start).is_pending());
-        assert!(!path.exists());
-        let selected = std::array::from_fn(|i| i as u8);
-        if let wallet::SeedSetup::Waiting { reply, .. } = &gui.lock().unwrap().seed_setup {
-            reply.try_send(selected).unwrap();
-        } else { panic!("first startup must wait for setup"); }
-        assert_eq!(start.await.unwrap(), selected);
-        assert_eq!(std::fs::read(&path).unwrap(), selected);
-        assert_eq!(StartCmd::startup_seed(dir.path(), Some(&gui)).await.unwrap(), selected);
-        assert!(matches!(gui.lock().unwrap().seed_setup, wallet::SeedSetup::Inactive));
-        std::fs::write(&path, [42; 16]).unwrap();
-        assert!(StartCmd::startup_seed(dir.path(), None).await.is_err());
-        assert_eq!(std::fs::read(&path).unwrap(), [42; 16]);
+    fn seed_config(root: &std::path::Path) -> ZebradConfig {
+        let mut config = ZebradConfig::default();
+        config.state.cache_dir = root.join("cache");
+        config.state.ephemeral = true;
+        config.state.seed_file = Some(root.join("identity/secret.seed"));
+        config
     }
 
-    #[tokio::test]
-    async fn first_launch_never_overwrites_another_wallet() {
-        let dir = tempfile::tempdir().unwrap();
-        let gui = std::sync::Arc::new(std::sync::Mutex::new(wallet::WalletState::new()));
-        let restore = StartCmd::startup_seed(dir.path(), Some(&gui));
-        tokio::pin!(restore);
-        assert!(futures::poll!(&mut restore).is_pending());
-        let generated = StartCmd::startup_seed(dir.path(), None).await.unwrap();
-        if let wallet::SeedSetup::Waiting { reply, .. } = &gui.lock().unwrap().seed_setup {
-            reply.try_send([7; 32]).unwrap();
-        } else { panic!("first startup must wait for setup"); }
-        assert!(restore.await.is_err());
-        assert_eq!(std::fs::read(dir.path().join("secret.seed")).unwrap(), generated);
-        let phrase = wallet::phrase_from_entropy(&generated).to_string();
-        assert_eq!(wallet::entropy_from_phrase(&phrase), Ok(generated));
+    /// v20 shipped loading the migrated seed, then looking for one in the old cache place and
+    /// making up a new wallet and finalizer key when none was there.
+    #[test]
+    fn a_migrated_node_runs_with_its_migrated_seed() {
+        let root = tempfile::tempdir().unwrap();
+        let config = seed_config(root.path());
+        let legacy = config.state.cache_dir.join("secret.seed");
+        std::fs::create_dir_all(&config.state.cache_dir).unwrap();
+        std::fs::write(&legacy, [7; 32]).unwrap();
+        std::fs::write(config.state.cache_dir.join("chain-data"), b"state").unwrap();
+        crate::seed::migrate(&config).unwrap();
+        assert!(!crate::seed::is_new(&config).unwrap());
+        assert_eq!(crate::seed::load(&config).unwrap().bytes, [7; 32]);
+        assert!(!legacy.exists());
     }
 
     /// lightwallet_server serves loopback on the P2P port + 10001 and + 10000 by default,
-    /// every interface with `public_lightwallet_server`, and what the options say otherwise.
+    /// every interface with `lightwalletd.public`, and what the options say otherwise.
     #[test]
     fn lightwallet_server_listens_where_configured() {
         let mut config = ZebradConfig::default();
@@ -1413,12 +1451,12 @@ mod tests {
         let listen = StartCmd::lightwallet_server_listen(&config).expect("valid");
         assert_eq!((listen.grpc.to_string(), listen.ready_port), ("[::1]:28234".to_owned(), 28233));
 
-        config.crosslink.public_lightwallet_server = true;
+        config.lightwalletd.public = true;
         let listen = StartCmd::lightwallet_server_listen(&config).expect("valid");
         assert_eq!(listen.grpc.to_string(), "[::]:28234");
 
-        config.crosslink.lightwallet_server_listen_addr = Some("192.0.2.7:9067".parse().expect("an address"));
-        config.crosslink.lightwallet_server_ready_port = Some(9068);
+        config.lightwalletd.listen_addr = Some("192.0.2.7:9067".parse().expect("an address"));
+        config.lightwalletd.ready_port = Some(9068);
         let listen = StartCmd::lightwallet_server_listen(&config).expect("valid");
         assert_eq!((listen.grpc.to_string(), listen.ready_port), ("192.0.2.7:9067".to_owned(), 9068));
     }
@@ -1429,7 +1467,11 @@ mod tests {
     #[test]
     fn fuzz_lightwallet_server_reaches_other_hosts_only_when_public() {
         let addrs = ["[::1]", "127.0.0.1", "127.3.4.5", "[::]", "0.0.0.0", "192.0.2.7", "[2001:db8::7]"];
-        let mut seed: u64 = 0x2545_f491_4f6c_dd1d;
+        let mut seed: u64 = std::env::var("CROSSLINK_FUZZ_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or_else(|| {
+            use std::hash::{BuildHasher, Hasher};
+            std::collections::hash_map::RandomState::new().build_hasher().finish()
+        }) | 1;
+        eprintln!("CROSSLINK_FUZZ_SEED={seed}");
         let mut next = move || {
             seed ^= seed << 13;
             seed ^= seed >> 7;
@@ -1439,13 +1481,13 @@ mod tests {
         for case in 0..1024 {
             let mut config = ZebradConfig::default();
             config.network.listen_addr.set_port(1 + (next() % 40_000) as u16);
-            config.crosslink.public_lightwallet_server = next() % 2 == 0;
-            let public = config.crosslink.public_lightwallet_server;
+            config.lightwalletd.public = next() % 2 == 0;
+            let public = config.lightwalletd.public;
             let chosen = (next() % 2 == 0).then(|| {
                 let addr = addrs[(next() % addrs.len() as u64) as usize];
                 format!("{addr}:{}", 1 + next() % 1000).parse::<std::net::SocketAddr>().expect("an address")
             });
-            config.crosslink.lightwallet_server_listen_addr = chosen;
+            config.lightwalletd.listen_addr = chosen;
             let result = StartCmd::lightwallet_server_listen(&config);
             match chosen {
                 None => {
@@ -1467,7 +1509,7 @@ mod tests {
     /// A config lightwallet_server could not serve is refused when it loads, before start.
     #[test]
     fn unservable_lightwallet_server_configs_are_refused() {
-        let cmd = StartCmd { filters: Vec::new(), zcashd_compat: false, unsafe_low_specs: false };
+        let cmd = StartCmd::default();
         let refused = |change: &dyn Fn(&mut ZebradConfig), needle: &str| {
             let mut config = ZebradConfig::default();
             change(&mut config);
@@ -1476,29 +1518,43 @@ mod tests {
             assert!(cmd.override_config(config).expect_err("refused at load").to_string().contains(needle));
         };
         // the defaults past the P2P port don't fit in a port number
-        refused(&|c| c.network.listen_addr.set_port(55535), "lightwallet_server_listen_addr");
+        refused(&|c| c.network.listen_addr.set_port(55535), "lightwalletd.listen_addr");
         refused(
             &|c| {
                 c.network.listen_addr.set_port(55536);
-                c.crosslink.lightwallet_server_listen_addr = Some("[::1]:9067".parse().expect("an address"));
+                c.lightwalletd.listen_addr = Some("[::1]:9067".parse().expect("an address"));
             },
-            "lightwallet_server_ready_port",
+            "lightwalletd.ready_port",
         );
-        refused(&|c| c.crosslink.lightwallet_server_listen_addr = Some("[::1]:0".parse().expect("an address")), "other than 0");
+        refused(&|c| c.lightwalletd.listen_addr = Some("[::1]:0".parse().expect("an address")), "other than 0");
         refused(
             &|c| {
-                c.crosslink.lightwallet_server_listen_addr = Some("[::1]:9067".parse().expect("an address"));
-                c.crosslink.lightwallet_server_ready_port = Some(9067);
+                c.lightwalletd.listen_addr = Some("[::1]:9067".parse().expect("an address"));
+                c.lightwalletd.ready_port = Some(9067);
             },
             "both 9067",
         );
         // other hosts can reach it, and it isn't public
         for addr in ["192.0.2.7:9067", "[::]:9067", "0.0.0.0:9067"] {
             refused(
-                &|c| c.crosslink.lightwallet_server_listen_addr = Some(addr.parse().expect("an address")),
+                &|c| c.lightwalletd.listen_addr = Some(addr.parse().expect("an address")),
                 "other hosts can reach",
             );
         }
+        // plain-text gRPC only on loopback
+        for addr in ["[::]:9067", "192.0.2.7:9067"] {
+            refused(
+                &|c| {
+                    c.lightwalletd.public = true;
+                    c.lightwalletd.plaintext = true;
+                    c.lightwalletd.listen_addr = Some(addr.parse().expect("an address"));
+                },
+                "refusing to serve gRPC in plain text",
+            );
+        }
+        let mut config = ZebradConfig::default();
+        config.lightwalletd.plaintext = true;
+        StartCmd::lightwallet_server_listen(&config).expect("plain text on loopback");
 
         // the highest P2P port whose defaults fit
         let mut config = ZebradConfig::default();
@@ -1507,12 +1563,43 @@ mod tests {
     }
 
     #[test]
+    fn stp_flags_override_only_explicit_settings() {
+        use clap::Parser;
+
+        let mut config = ZebradConfig::default();
+        assert_eq!(config.state.network_max_bft_addresses, 4096);
+        config.state.network_max_bft_addresses = 512;
+        assert_eq!(config.state.network_max_stp_inbound_connections, 64);
+        assert_eq!(config.state.network_max_stp_outbound_connections, 32);
+        assert_eq!(config.state.network_stp_upload_pps, Some(10_000));
+        assert_eq!(config.state.network_stp_download_pps, Some(10_000));
+        config.state.network_max_stp_inbound_connections = 20;
+        config.state.network_stp_upload_pps = Some(120);
+        config.state.network_stp_download_pps = Some(600);
+
+        let cmd = StartCmd::try_parse_from(["start", "--stp-upload-pps", "450"]).unwrap();
+        let config = cmd.override_config(config).unwrap();
+        assert_eq!(config.state.network_max_stp_inbound_connections, 20);
+        assert_eq!(config.state.network_max_stp_outbound_connections, 32);
+        assert_eq!(config.state.network_stp_upload_pps, Some(450));
+        assert_eq!(config.state.network_stp_download_pps, Some(600));
+        assert_eq!(config.state.network_max_bft_addresses, 512);
+
+        let cmd = StartCmd::try_parse_from([
+            "start", "--max-bft-addresses", "2048", "--max-stp-inbound-connections", "48", "--max-stp-outbound-connections", "16",
+            "--stp-download-pps", "2000",
+        ]).unwrap();
+        let config = cmd.override_config(config).unwrap();
+        assert_eq!(config.state.network_max_bft_addresses, 2048);
+        assert_eq!(config.state.network_max_stp_inbound_connections, 48);
+        assert_eq!(config.state.network_max_stp_outbound_connections, 16);
+        assert_eq!(config.state.network_stp_upload_pps, Some(450));
+        assert_eq!(config.state.network_stp_download_pps, Some(2000));
+    }
+
+    #[test]
     fn zcashd_compat_flag_enables_mode() {
-        let cmd = StartCmd {
-            filters: Vec::new(),
-            zcashd_compat: true,
-            unsafe_low_specs: false,
-        };
+        let cmd = StartCmd { zcashd_compat: true, ..Default::default() };
         let mut config = ZebradConfig::default();
         config.zcashd_compat.manage_zcashd = false;
 
@@ -1525,11 +1612,7 @@ mod tests {
 
     #[test]
     fn zcashd_compat_config_enables_mode() {
-        let cmd = StartCmd {
-            filters: Vec::new(),
-            zcashd_compat: false,
-            unsafe_low_specs: false,
-        };
+        let cmd = StartCmd::default();
         let mut config = ZebradConfig::default();
         config.zcashd_compat.enabled = true;
         config.zcashd_compat.manage_zcashd = false;
@@ -1543,11 +1626,7 @@ mod tests {
 
     #[test]
     fn block_gossip_peer_ips_require_zcashd_compat() {
-        let cmd = StartCmd {
-            filters: Vec::new(),
-            zcashd_compat: false,
-            unsafe_low_specs: false,
-        };
+        let cmd = StartCmd::default();
         let mut config = ZebradConfig::default();
         config.zcashd_compat.block_gossip_peer_ips =
             vec![std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)];
@@ -1566,11 +1645,7 @@ mod tests {
 
     #[test]
     fn zcashd_compat_config_rejects_peer_selection_extra_args() {
-        let cmd = StartCmd {
-            filters: Vec::new(),
-            zcashd_compat: false,
-            unsafe_low_specs: false,
-        };
+        let cmd = StartCmd::default();
         let mut config = ZebradConfig::default();
         config.zcashd_compat.enabled = true;
         config.zcashd_compat.manage_zcashd = true;
@@ -1588,11 +1663,7 @@ mod tests {
 
     #[test]
     fn zcashd_compat_manage_zcashd_requires_resolvable_path() {
-        let cmd = StartCmd {
-            filters: Vec::new(),
-            zcashd_compat: true,
-            unsafe_low_specs: false,
-        };
+        let cmd = StartCmd { zcashd_compat: true, ..Default::default() };
         let mut config = ZebradConfig::default();
         config.zcashd_compat.manage_zcashd = true;
         config.zcashd_compat.zcashd_path = Some("/definitely/missing/zcashd-compat".into());
@@ -1611,11 +1682,7 @@ mod tests {
 
     #[test]
     fn zcashd_compat_path_source_requires_explicit_path() {
-        let cmd = StartCmd {
-            filters: Vec::new(),
-            zcashd_compat: true,
-            unsafe_low_specs: false,
-        };
+        let cmd = StartCmd { zcashd_compat: true, ..Default::default() };
         let mut config = ZebradConfig::default();
         config.zcashd_compat.manage_zcashd = true;
         config.zcashd_compat.zcashd_source = zcashd_compat::ConfigZcashdBinarySource::Path;
@@ -1632,11 +1699,7 @@ mod tests {
 
     #[test]
     fn zcashd_compat_embedded_source_allows_missing_local_path() {
-        let cmd = StartCmd {
-            filters: Vec::new(),
-            zcashd_compat: true,
-            unsafe_low_specs: false,
-        };
+        let cmd = StartCmd { zcashd_compat: true, ..Default::default() };
         let mut config = ZebradConfig::default();
         config.zcashd_compat.manage_zcashd = true;
         config.zcashd_compat.zcashd_source = zcashd_compat::ConfigZcashdBinarySource::Embedded;
@@ -1648,11 +1711,7 @@ mod tests {
 
     #[test]
     fn zcashd_compat_config_manage_zcashd_requires_resolvable_path() {
-        let cmd = StartCmd {
-            filters: Vec::new(),
-            zcashd_compat: false,
-            unsafe_low_specs: false,
-        };
+        let cmd = StartCmd::default();
         let mut config = ZebradConfig::default();
         config.zcashd_compat.enabled = true;
         config.zcashd_compat.manage_zcashd = true;

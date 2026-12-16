@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     fs::DirEntry,
     io::{self, ErrorKind},
     path::{Path, PathBuf},
@@ -86,9 +86,13 @@ pub(super) fn update_non_finalized_state_backup(
     mut backup_blocks: HashMap<block::Hash, PathBuf>,
 ) -> bool {
     let mut saved = true;
+    let mut seen = HashSet::new();
     for block in non_finalized_state
         .chain_iter()
         .flat_map(|chain| chain.blocks.values())
+        // Chains hold every block below where they fork, so a block is met once per chain: the
+        // first meeting takes it out of `backup_blocks`, and a later one would write it again.
+        .filter(|block| seen.insert(block.hash))
         // Remove blocks from `backup_blocks` that are present in the non-finalized state
         .filter(|block| backup_blocks.remove(&block.hash).is_none())
     {

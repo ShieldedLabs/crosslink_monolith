@@ -1,0 +1,134 @@
+
+ Error [QNT404]: Name 'detail::header' not found
+
+  at /var/tmp/d28-correspondence-20261129/tenderlink/formal/correspondence.qnt:107:21
+  107:     .then(header(1, detail::header(0, 1, -1), false, 1))
+                           ^^^^^^^^^^^^^^^^^^^^^^^^
+
+
+ Error [QNT404]: Name 'detail::header' not found
+
+  at /var/tmp/d28-correspondence-20261129/tenderlink/formal/correspondence.qnt:108:21
+  108:     .then(header(2, detail::header(0, 1, -1), false, 1))
+                           ^^^^^^^^^^^^^^^^^^^^^^^^
+
+
+ Error [QNT404]: Name 'detail::prevote' not found
+
+  at /var/tmp/d28-correspondence-20261129/tenderlink/formal/correspondence.qnt:113:22
+  113:     .then(cert(0, 0, detail::prevote, 1)).then(polka(0)).then(check(checked))
+                            ^^^^^^^^^^^^^^^
+
+
+ Error [QNT404]: Name 'detail::prevote' not found
+
+  at /var/tmp/d28-correspondence-20261129/tenderlink/formal/correspondence.qnt:114:22
+  114:     .then(cert(1, 0, detail::prevote, 1)).then(polka(1)).then(check(checked))
+                            ^^^^^^^^^^^^^^^
+
+
+ Error [QNT404]: Name 'detail::prevote' not found
+
+  at /var/tmp/d28-correspondence-20261129/tenderlink/formal/correspondence.qnt:115:22
+  115:     .then(cert(2, 0, detail::prevote, 1)).then(polka(2)).then(check(checked))
+                            ^^^^^^^^^^^^^^^
+
+
+ Error [QNT404]: Name 'detail::precommit' not found
+
+  at /var/tmp/d28-correspondence-20261129/tenderlink/formal/correspondence.qnt:118:22
+  118:     .then(cert(2, 0, detail::precommit, 1)).then(enterNext(2)).then(check(checked))
+                            ^^^^^^^^^^^^^^^^^
+
+
+ Error [QNT404]: Name 'detail::header' not found
+
+  at /var/tmp/d28-correspondence-20261129/tenderlink/formal/correspondence.qnt:120:25
+  120:     .then(receiveDEC(2, detail::header(0, 1, -1), 0)).then(check(checked))
+                               ^^^^^^^^^^^^^^^^^^^^^^^^
+
+
+ Error [QNT404]: Name 'detail::nodes' not found
+
+  at /var/tmp/d28-correspondence-20261129/tenderlink/formal/correspondence.qnt:122:17
+  122:     .then(check(detail::nodes.get(2).decision == 1 and detail::nodes.get(2).round == 1))
+                       ^^^^^^^^^^^^^
+
+
+ Error [QNT404]: Name 'detail::nodes' not found
+
+  at /var/tmp/d28-correspondence-20261129/tenderlink/formal/correspondence.qnt:122:56
+  122:     .then(check(detail::nodes.get(2).decision == 1 and detail::nodes.get(2).round == 1))
+                                                              ^^^^^^^^^^^^^
+
+
+ Error [QNT404]: Name 'detail::prevote' not found
+
+  at /var/tmp/d28-correspondence-20261129/tenderlink/formal/correspondence.qnt:126:22
+  126:     .then(cert(0, 0, detail::prevote, 1)).then(polka(0)).then(check(checked))
+                            ^^^^^^^^^^^^^^^
+
+
+ Error [QNT404]: Name 'detail::nodes' not found
+
+  at /var/tmp/d28-correspondence-20261129/tenderlink/formal/correspondence.qnt:127:17
+  127:     .then(check(detail::nodes.get(0).lockRound == -1 and detail::nodes.get(0).validRound == 0))
+                       ^^^^^^^^^^^^^
+
+
+ Error [QNT404]: Name 'detail::nodes' not found
+
+  at /var/tmp/d28-correspondence-20261129/tenderlink/formal/correspondence.qnt:127:58
+  127:     .then(check(detail::nodes.get(0).lockRound == -1 and detail::nodes.get(0).validRound == 0))
+                                                                ^^^^^^^^^^^^^
+
+
+ Error [QNT404]: Name 'detail::precommit' not found
+
+  at /var/tmp/d28-correspondence-20261129/tenderlink/formal/correspondence.qnt:130:22
+  130:     .then(cert(0, 0, detail::precommit, 1)).then(enterNext(0)).then(check(checked))
+                            ^^^^^^^^^^^^^^^^^
+
+
+ Error [QNT404]: Name 'detail::nodes' not found
+
+  at /var/tmp/d28-correspondence-20261129/tenderlink/formal/correspondence.qnt:132:17
+  132:     .then(check(detail::nodes.get(0).lockValue == 1 and detail::nodes.get(0).lockRound == 0))
+                       ^^^^^^^^^^^^^
+
+
+ Error [QNT404]: Name 'detail::nodes' not found
+
+  at /var/tmp/d28-correspondence-20261129/tenderlink/formal/correspondence.qnt:132:57
+  132:     .then(check(detail::nodes.get(0).lockValue == 1 and detail::nodes.get(0).lockRound == 0))
+                                                               ^^^^^^^^^^^^^
+
+
+ Error [QNT404]: Name 'detail::initialNode' not found
+
+  at /var/tmp/d28-correspondence-20261129/tenderlink/formal/correspondence.qnt:137:23
+  137:     val locked = { ...detail::initialNode, round: 2, lockRound: 0, lockValue: 1 }
+                             ^^^^^^^^^^^^^^^^^^^
+
+
+ Error [QNT404]: Name 'detail::allFaultyVotes' not found
+
+  at /var/tmp/d28-correspondence-20261129/tenderlink/formal/correspondence.qnt:138:32
+  138:     not(kernelAllowsPV(locked, detail::allFaultyVotes, 2)) and
+                                      ^^^^^^^^^^^^^^^^^^^^^^
+
+
+ Error [QNT404]: Name 'detail::allFaultyVotes' not found
+
+  at /var/tmp/d28-correspondence-20261129/tenderlink/formal/correspondence.qnt:139:30
+  139:       kernelAllowsPV(locked, detail::allFaultyVotes, detail::nil)
+                                    ^^^^^^^^^^^^^^^^^^^^^^
+
+
+ Error [QNT404]: Name 'detail::nil' not found
+
+  at /var/tmp/d28-correspondence-20261129/tenderlink/formal/correspondence.qnt:139:54
+  139:       kernelAllowsPV(locked, detail::allFaultyVotes, detail::nil)
+                                                            ^^^^^^^^^^^
+
+error: parsing failed

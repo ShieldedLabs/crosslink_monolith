@@ -542,7 +542,10 @@ fn stored_configs_work() -> Result<()> {
 
         let success_regexes = [
             // When logs are sent to the terminal, we see the config loading message and path.
-            format!("Using config file at:.*{}", regex::escape(config_file_name)),
+            format!(
+                r"event=config\.loaded\b.*path=.*{}",
+                regex::escape(config_file_name)
+            ),
             // If they are sent to a file, we see a log file message on stdout,
             // and a logo, welcome message, and progress bar on stderr.
             "Sending logs to".to_string(),
@@ -969,15 +972,62 @@ fn config_env_elasticsearch_password_errors() {
     assert!(msg.contains("sensitive key"), "error message: {}", msg);
 }
 
-/// The finalizer's seed is its signing secret: it loads from the config file as written, but a
+// --- RPC cookie auth (#288) ---
+
+proptest! {
+    /// RPC cookie auth is on unless the config turns it off. Random config files, or none, with
+    /// or without an `[rpc]` section, the key or other sections, and random environments. The
+    /// environment overrides the file, and only an explicit `false` turns it off.
+    #[test]
+    fn config_rpc_cookie_auth_is_on_unless_turned_off(
+        file in proptest::option::of((
+            any::<bool>(),
+            any::<bool>(),
+            any::<bool>(),
+            proptest::option::of(any::<bool>()),
+            proptest::sample::select(vec!["", "\n", "# A comment.\n"]),
+        )),
+        env_value in proptest::option::of(any::<bool>()),
+        env_listen in any::<bool>(),
+    ) {
+        let env = EnvGuard::new();
+        prop_assert!(ZebradConfig::default().rpc.enable_cookie_auth);
+        prop_assert!(ZebradConfig::crosslink_default().rpc.enable_cookie_auth);
+
+        let temp_dir = TempDir::new().expect("create temp dir");
+        let mut file_value = None;
+        let path = file.map(|(network, listen, mining, key, filler)| {
+            let mut toml = String::from(filler);
+            if network { toml += "[network]\nnetwork = \"Mainnet\"\n"; }
+            if listen || key.is_some() {
+                toml += "[rpc]\n";
+                if listen { toml += "listen_addr = \"127.0.0.1:18232\"\n"; }
+                if let Some(key) = key { toml += &format!("enable_cookie_auth = {key}\n"); }
+            }
+            if mining { toml += "[mining]\ninternal_miner = false\n"; }
+            file_value = key;
+            let path = temp_dir.path().join("zebrad.toml");
+            fs::write(&path, toml).expect("write test config");
+            path
+        });
+        if let Some(value) = env_value { env.set_var("ZEBRA_RPC__ENABLE_COOKIE_AUTH", &value.to_string()); }
+        if env_listen { env.set_var("ZEBRA_RPC__LISTEN_ADDR", "127.0.0.1:18233"); }
+
+        let config = ZebradConfig::load(path).expect("load config");
+        prop_assert_eq!(config.rpc.enable_cookie_auth, env_value.or(file_value).unwrap_or(true));
+    }
+}
+
+/// The finalizer's explicit secret is redacted: it loads from the config file as written, but a
 /// config printed with `Debug` (as `copy-state` logs it) doesn't show it.
 #[test]
-fn finalizer_seed_loads_but_is_redacted_from_debug() {
-    const SEED: &str = "finalizer seed that must not reach a log";
-    let config: ZebradConfig = toml::from_str(&format!("[crosslink]\nexplicit_bft_key_seed = \"{SEED}\"\n"))
-        .expect("a config with a finalizer seed parses");
-    let seed = config.crosslink.explicit_bft_key_seed.as_ref().expect("the seed is kept");
-    assert_eq!(seed.as_str(), SEED);
-    assert!(!format!("{config:?}").contains(SEED), "Debug output shows the finalizer seed");
-    assert!(toml::to_string(&config).expect("the config serializes").contains(SEED), "the seed doesn't round-trip");
+fn finalizer_secret_loads_but_is_redacted_from_debug() {
+    const SECRET: &str = "abababababababababababababababababababababababababababababababab";
+    let config: ZebradConfig = toml::from_str(&format!("[state]\nexplicit_bft_key_secret = \"{SECRET}\"\n"))
+        .expect("a config with a finalizer secret parses");
+    let secret = config.state.explicit_bft_key_secret.as_ref().expect("the secret is kept");
+    assert_eq!(secret.as_str(), SECRET);
+    assert_eq!(config.state.bft_key_secret(), Some([0xab; 32]));
+    assert!(!format!("{config:?}").contains(SECRET), "Debug output shows the finalizer secret");
+    assert!(toml::to_string(&config).expect("the config serializes").contains(SECRET), "the secret doesn't round-trip");
 }

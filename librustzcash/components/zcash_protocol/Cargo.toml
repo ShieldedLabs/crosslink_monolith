@@ -32,6 +32,7 @@ document-features = { workspace = true, optional = true }
 zcash_encoding.workspace = true
 corez.workspace = true
 hex.workspace = true
+serde = { workspace = true, optional = true, features = ["alloc"] }
 
 # - Test dependencies
 proptest = { workspace = true, optional = true }
@@ -55,6 +56,9 @@ test-dependencies = [
 
 ## Exposes support for working with a local consensus (e.g. regtest).
 local-consensus = []
+
+## Serde for the identifiers in `bft`, as the hex strings their Display writes.
+serde = ["dep:serde"]
 
 [lints]
 workspace = true

@@ -1,0 +1,19 @@
+{
+  "upstream": "https://github.com/model-checking/kani",
+  "release": "kani-0.68.0",
+  "published_at": "2026-09-16T03:43:14Z",
+  "release_metadata_url": "https://api.github.com/repos/model-checking/kani/releases/tags/kani-0.68.0",
+  "asset_url": "https://github.com/model-checking/kani/releases/download/kani-0.68.0/kani-0.68.0-x86_64-unknown-linux-gnu.tar.gz",
+  "asset_bytes": 140315343,
+  "asset_sha256": "32e2b484d73ede0bbf64a2cf0879c4259422497d8aec4ee67d448de9ae7843d3",
+  "digest_checked_against": "GitHub release asset digest via HTTPS API; local sha256sum matched",
+  "rust_toolchain": "nightly-2026-08-21-x86_64-unknown-linux-gnu",
+  "rustc": "rustc 1.100.0-nightly (8925ea358 2026-08-20)",
+  "rust_install": "rustup toolchain install nightly-2026-08-21 --profile minimal --component rust-src --no-self-update",
+  "cbmc": "6.11.0 (cbmc-6.11.0)",
+  "host": "Linux x86_64",
+  "isolation": "CARGO_HOME and RUSTUP_HOME under results/machine-arithmetic-toolchain; no shared defaults or configuration changed",
+  "observed_installed_size": "1.3GiB including downloaded archive and isolated toolchain",
+  "parallelism": "at most two Kani/CBMC harness workers, shared memory-perf.lock admission",
+  "limits": "outer command <=600s; final driver per-harness timeout 240s; no disabled overflow/memory/unwinding checks"
+}

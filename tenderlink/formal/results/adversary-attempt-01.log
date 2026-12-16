@@ -1,0 +1,189 @@
++ date -u
+2026-11-29T15:15:05+00:00
++ sha256sum tenderlink/formal/unbounded.lean tenderlink/formal/unbounded_local_refinement.lean tenderlink/formal/unbounded_local_refinement_tests.lean tenderlink/formal/unbounded_protocol.lean tenderlink/formal/unbounded_refinement.lean tenderlink/formal/unbounded_refinement_tests.lean tenderlink/formal/unbounded_tests.lean tenderlink/formal/UNBOUNDED.md /var/tmp/d28-unbounded-20261129/tenderlink/formal/results/unbounded-toolchain/lean-4.19.0-linux/bin/lean
+bcbb9710e7159b8c8748ec58ec4a915fbd6d808875e60571cc53a25fe9fcea0c  tenderlink/formal/unbounded.lean
+ed063b85b748796c3f20ccef406db458aca9bcd1687ff04861377050c701cdb6  tenderlink/formal/unbounded_local_refinement.lean
+54f71fd72f9eb74a57c9f84ae10f203e1b98d1eef99f191e6bf1da915660ab56  tenderlink/formal/unbounded_local_refinement_tests.lean
+2af2dd7895c20b42d8bfdfaed78e9661033ac781dd67ea5ab09aa7db5d409dd7  tenderlink/formal/unbounded_protocol.lean
+4e077b0fd069ab7b843d75a4922dd2e712ec3a8d370c36370e1de811bd6ee838  tenderlink/formal/unbounded_refinement.lean
+9add66f29c0abff1eb35053f22004f935818d313857f7ee40b4e9484a8e14967  tenderlink/formal/unbounded_refinement_tests.lean
+f648ef6e448b0c899499662e26fdf373017d4ad922c1ef88674938af28460aa6  tenderlink/formal/unbounded_tests.lean
+1b0be976101ff2341a33e3c939fc2dd62c93025d9cf8b9146b81f6915209c439  tenderlink/formal/UNBOUNDED.md
+92c3d35b5bfaa5e0fea413a775d504cf46cd95e1345df61c2274f76779e7e023  /var/tmp/d28-unbounded-20261129/tenderlink/formal/results/unbounded-toolchain/lean-4.19.0-linux/bin/lean
++ flock -s -w 120 /home/sam/.cache/serenum_release/memory-perf.lock timeout 600 sh -ec 'ulimit -v 4194304; "$L" -t0 -j2 --root="$B" -o "$B/unbounded.olean" "$B/unbounded.lean"; "$L" -t0 -j2 --root="$B" -o "$B/unbounded_protocol.olean" "$B/unbounded_protocol.lean"; "$L" -t0 -j2 --root="$PWD/tenderlink/formal" -o "$B/adversary_refinement.olean" "$PWD/tenderlink/formal/adversary_refinement.lean"'
+'D28.Network.quorum_intersection' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Network.quorum_correct_weight' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Network.witness_correct' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Network.correct_quorum' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Network.quorum_witness_intersection' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.LocalInvariant.initial' does not depend on any axioms
+'D28.LocalInvariant.prevote' depends on axioms: [propext, Quot.sound]
+'D28.LocalInvariant.precommit' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.LocalInvariant.enter' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.reachable_local' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.uniquePolka' does not depend on any axioms
+'D28.lockBarrier' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.agreement' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.weighted_agreement' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.ThresholdNetwork.quorum_intersection' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.ThresholdNetwork.strict_iff_minimum' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.ThresholdNetwork.nonstrict_third_implies_overlap' depends on axioms: [propext, Quot.sound]
+'D28.threshold_agreement' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.execution_agreement' depends on axioms: [propext, Classical.choice, Quot.sound]
+/var/tmp/d28-unbounded-20261129/tenderlink/formal/adversary_refinement.lean:70:61: error: application type mismatch
+  h.pv n hc
+argument
+  hc
+has type
+  ¬Q.correct n : Prop
+but is expected to have type
+  Q.correct n : Prop
+/var/tmp/d28-unbounded-20261129/tenderlink/formal/adversary_refinement.lean:72:61: error: application type mismatch
+  h.pc n hc
+argument
+  hc
+has type
+  ¬Q.correct n : Prop
+but is expected to have type
+  Q.correct n : Prop
+/var/tmp/d28-unbounded-20261129/tenderlink/formal/adversary_refinement.lean:74:64: error: application type mismatch
+  h.round n hc
+argument
+  hc
+has type
+  ¬Q.correct n : Prop
+but is expected to have type
+  Q.correct n : Prop
+/var/tmp/d28-unbounded-20261129/tenderlink/formal/adversary_refinement.lean:76:65: error: application type mismatch
+  h.locked n hc
+argument
+  hc
+has type
+  ¬Q.correct n : Prop
+but is expected to have type
+  Q.correct n : Prop
+/var/tmp/d28-unbounded-20261129/tenderlink/formal/adversary_refinement.lean:78:68: error: application type mismatch
+  h.lockRound n hc
+argument
+  hc
+has type
+  ¬Q.correct n : Prop
+but is expected to have type
+  Q.correct n : Prop
+/var/tmp/d28-unbounded-20261129/tenderlink/formal/adversary_refinement.lean:84:76: error: application type mismatch
+  h.pv n hc
+argument
+  hc
+has type
+  ¬Q.correct n : Prop
+but is expected to have type
+  Q.correct n : Prop
+/var/tmp/d28-unbounded-20261129/tenderlink/formal/adversary_refinement.lean:86:76: error: application type mismatch
+  h.pc n hc
+argument
+  hc
+has type
+  ¬Q.correct n : Prop
+but is expected to have type
+  Q.correct n : Prop
+/var/tmp/d28-unbounded-20261129/tenderlink/formal/adversary_refinement.lean:88:79: error: application type mismatch
+  h.round n hc
+argument
+  hc
+has type
+  ¬Q.correct n : Prop
+but is expected to have type
+  Q.correct n : Prop
+/var/tmp/d28-unbounded-20261129/tenderlink/formal/adversary_refinement.lean:90:80: error: application type mismatch
+  h.locked n hc
+argument
+  hc
+has type
+  ¬Q.correct n : Prop
+but is expected to have type
+  Q.correct n : Prop
+/var/tmp/d28-unbounded-20261129/tenderlink/formal/adversary_refinement.lean:92:83: error: application type mismatch
+  h.lockRound n hc
+argument
+  hc
+has type
+  ¬Q.correct n : Prop
+but is expected to have type
+  Q.correct n : Prop
+/var/tmp/d28-unbounded-20261129/tenderlink/formal/adversary_refinement.lean:148:2: error: too many variable names provided at alternative 'pv', #6 provided, but #5 expected
+/var/tmp/d28-unbounded-20261129/tenderlink/formal/adversary_refinement.lean:149:8: error: tactic 'rewrite' failed, did not find instance of the pattern in the target expression
+  complete ?m.1687 (State.addPV ?m.1688 n ?m.1790)
+case pv
+Node : Type u
+Value : Type v
+Q : Quorums Node
+S✝ : State Node Value
+S : Node
+n : Option Value
+v : Q.correct S
+hc : ∀ (u : Option Value), ¬S✝.pv S (S✝.round S) u
+fresh : S✝.mayPV Q S n
+⊢ Step Q (complete Q S✝) (complete Q (S✝.addPV S n))
+/var/tmp/d28-unbounded-20261129/tenderlink/formal/adversary_refinement.lean:159:2: error: too many variable names provided at alternative 'pc', #7 provided, but #6 expected
+/var/tmp/d28-unbounded-20261129/tenderlink/formal/adversary_refinement.lean:160:8: error: tactic 'rewrite' failed, did not find instance of the pattern in the target expression
+  complete ?m.1957 (State.addPC ?m.1958 n ?m.2059)
+case pc
+Node : Type u
+Value : Type v
+Q : Quorums Node
+S✝ : State Node Value
+S : Node
+n : Option Value
+v : Q.correct S
+hc : ∃ u, S✝.pv S (S✝.round S) u
+phase : ∀ (u : Option Value), ¬S✝.pc S (S✝.round S) u
+fresh : ∀ (x : Value), n = some x → S✝.polka Q (S✝.round S) x
+⊢ Step Q (complete Q S✝) (complete Q (S✝.addPC S n))
+/var/tmp/d28-unbounded-20261129/tenderlink/formal/adversary_refinement.lean:166:2: error: too many variable names provided at alternative 'enter', #5 provided, but #4 expected
+/var/tmp/d28-unbounded-20261129/tenderlink/formal/adversary_refinement.lean:167:25: error: application type mismatch
+  D28.Adversary.complete_enter n r
+argument
+  r
+has type
+  Q.correct S : Prop
+but is expected to have type
+  Nat : Type
+/var/tmp/d28-unbounded-20261129/tenderlink/formal/adversary_refinement.lean:169:2: error: too many variable names provided at alternative 'stutter', #1 provided, but #0 expected
+/var/tmp/d28-unbounded-20261129/tenderlink/formal/adversary_refinement.lean:179:3: error: unexpected token 'local'; expected '_' or identifier
+/var/tmp/d28-unbounded-20261129/tenderlink/formal/adversary_refinement.lean:1:0: error: unsolved goals
+case local
+Node : Type u
+Value : Type v
+Q : Quorums Node
+S T : State Node Value
+a✝ : Step Q S T
+⊢ Step Q (complete Q S) (complete Q T)
+/var/tmp/d28-unbounded-20261129/tenderlink/formal/adversary_refinement.lean:1:0: error: unsolved goals
+case outsider
+Node : Type u
+Value : Type v
+Q : Quorums Node
+S T : State Node Value
+a✝ : CorrectFrame Q S T
+⊢ Step Q (complete Q S) (complete Q T)
+/var/tmp/d28-unbounded-20261129/tenderlink/formal/adversary_refinement.lean:179:9: error: unexpected identifier; expected 'binder_predicate', 'builtin_dsimproc', 'builtin_simproc', 'dsimproc', 'elab', 'elab_rules', 'infix', 'infixl', 'infixr', 'instance', 'macro', 'macro_rules', 'notation', 'postfix', 'prefix', 'simproc', 'syntax' or 'unif_hint'
+'D28.Adversary.pv_subset' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Adversary.pc_subset' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Adversary.polka_lift' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Adversary.decision_lift' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Adversary.frame_stutters' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Adversary.initial_projects' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Adversary.local_projects' depends on axioms: [propext, sorryAx, Classical.choice, Quot.sound]
+'D28.Adversary.step_projects' depends on axioms: [propext, sorryAx, Classical.choice, Quot.sound]
+'D28.Adversary.reachable_projects' depends on axioms: [propext, sorryAx, Classical.choice, Quot.sound]
+'D28.Adversary.certificate_agreement' depends on axioms: [propext, sorryAx, Classical.choice, Quot.sound]
+'D28.Adversary.Path.reachable' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Adversary.Path.completed_pc_mono' depends on axioms: [propext, sorryAx, Classical.choice, Quot.sound]
+'D28.Adversary.finite_time_agreement' depends on axioms: [propext, sorryAx, Classical.choice, Quot.sound]
+'D28.Adversary.behavior_reachable' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Adversary.execution_agreement' depends on axioms: [propext, sorryAx, Classical.choice, Quot.sound]
+'D28.Adversary.weighted_execution_agreement' depends on axioms: [propext, sorryAx, Classical.choice, Quot.sound]
++ status=1
++ echo ADVERSARY_ATTEMPT_01_EXIT=1
+ADVERSARY_ATTEMPT_01_EXIT=1
++ exit 1

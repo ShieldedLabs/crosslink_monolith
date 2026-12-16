@@ -42,6 +42,48 @@ use zebra_state::WatchReceiver;
 
 use zebra_rpc::config::mining::Config as MiningConfig;
 
+/// The default miner address when `mining.miner_address` is unset: the first external P2PKH
+/// address (BIP 44 account 0, index 0) of the wallet whose 24-word phrase encodes the node's
+/// 32-byte seed, the same address the Crosslink wallet shows for that phrase.
+pub fn default_p2pkh_from_entropy<P: zcash_protocol::consensus::Parameters>(
+    params: &P,
+    entropy: &[u8; 32],
+) -> Option<zcash_transparent::address::TransparentAddress> {
+    use zcash_transparent::keys::{AccountPrivKey, NonHardenedChildIndex, TransparentKeyScope};
+    let mnemonic = bip39::Mnemonic::from_entropy_in(bip39::Language::English, entropy).ok()?;
+    // ZIP 32 takes the whole 64-byte BIP 39 seed (empty passphrase), as Zcash wallets do.
+    let seed = mnemonic.to_seed("");
+    let account_key = AccountPrivKey::from_seed(params, &seed, zip32::AccountId::ZERO).ok()?;
+    let pubkey = account_key
+        .to_account_pubkey()
+        .derive_address_pubkey(TransparentKeyScope::EXTERNAL, NonHardenedChildIndex::ZERO)
+        .ok()?;
+    Some(zcash_transparent::address::TransparentAddress::from_pubkey(&pubkey))
+}
+
+/// The transparent address in its string encoding for the network.
+pub fn string_from_t_addr<P: zcash_protocol::consensus::Parameters>(
+    params: &P,
+    t_addr: zcash_transparent::address::TransparentAddress,
+) -> String {
+    zcash_keys::encoding::AddressCodec::encode(&t_addr, params)
+}
+
+/// The default miner address is the one the wallet crate derives for the same seed.
+#[cfg(all(test, feature = "issuance-scan"))]
+#[test]
+fn default_miner_address_matches_the_wallet() {
+    use crosslink_wallet::wallet;
+    for network in [zebra_chain::parameters::Network::Mainnet, zebra_chain::parameters::Network::new_default_testnet()] {
+        for seed in [[0u8; 32], [0x42; 32], *b"crosslink default miner address!"] {
+            let ours = default_p2pkh_from_entropy(&network, &seed).expect("derives");
+            let wallets = wallet::default_p2pkh_from_entropy(&network, &seed).expect("derives");
+            assert_eq!(ours, wallets);
+            assert_eq!(string_from_t_addr(&network, ours), wallet::string_from_t_addr(&network, wallets));
+        }
+    }
+}
+
 // Every duration below is measured in *chain* time, not wall-clock time: they exist
 // because a tip only changes so often and a template is only worth rebuilding so often.
 // So they are waited on with the `zebra_debug_time` timers, which tick in chain time, and
@@ -69,7 +111,6 @@ pub const BLOCK_MINING_WAIT_TIME: Duration = Duration::from_secs(3);
 /// See [`run_mining_solver()`] for more details.
 pub fn spawn_init<
     Mempool,
-    TFLService,
     State,
     ReadState,
     Tip,
@@ -81,7 +122,6 @@ pub fn spawn_init<
     mining_config: &MiningConfig,
     rpc: RpcImpl<
         Mempool,
-        TFLService,
         State,
         ReadState,
         Tip,
@@ -101,15 +141,6 @@ where
         + Sync
         + 'static,
     Mempool::Future: Send,
-    TFLService: Service<
-            zebra_state::crosslink::TFLServiceRequest,
-            Response = zebra_state::crosslink::TFLServiceResponse,
-            Error = zebra_state::BoxError,
-        > + Clone
-        + Send
-        + Sync
-        + 'static,
-    TFLService::Future: Send,
     State: Service<
             zebra_state::Request,
             Response = zebra_state::Response,
@@ -150,7 +181,6 @@ where
 /// See [`run_mining_solver()`] for more details.
 pub async fn init<
     Mempool,
-    TFLService,
     State,
     ReadState,
     Tip,
@@ -162,7 +192,6 @@ pub async fn init<
     mining_config: MiningConfig,
     rpc: RpcImpl<
         Mempool,
-        TFLService,
         State,
         ReadState,
         Tip,
@@ -181,15 +210,6 @@ where
         + Sync
         + 'static,
     Mempool::Future: Send,
-    TFLService: Service<
-            zebra_state::crosslink::TFLServiceRequest,
-            Response = zebra_state::crosslink::TFLServiceResponse,
-            Error = zebra_state::BoxError,
-        > + Clone
-        + Send
-        + Sync
-        + 'static,
-    TFLService::Future: Send,
     State: Service<
             zebra_state::Request,
             Response = zebra_state::Response,
@@ -310,7 +330,6 @@ where
 //#[instrument(skip(rpc, template_sender))]
 pub async fn generate_block_templates<
     Mempool,
-    TFLService,
     State,
     ReadState,
     Tip,
@@ -321,7 +340,6 @@ pub async fn generate_block_templates<
     _network: Network,
     rpc: RpcImpl<
         Mempool,
-        TFLService,
         State,
         ReadState,
         Tip,
@@ -341,15 +359,6 @@ where
         + Sync
         + 'static,
     Mempool::Future: Send,
-    TFLService: Service<
-            zebra_state::crosslink::TFLServiceRequest,
-            Response = zebra_state::crosslink::TFLServiceResponse,
-            Error = zebra_state::BoxError,
-        > + Clone
-        + Send
-        + Sync
-        + 'static,
-    TFLService::Future: Send,
     State: Service<
             zebra_state::Request,
             Response = zebra_state::Response,
@@ -382,14 +391,12 @@ where
     let mut parameters =
         GetBlockTemplateParameters::new(Template, None, vec![LongPoll, CoinbaseTxn], None, None);
 
-    // Default to off: never mine until we've actually confirmed the toggle is on.
-    let mut cached_is_mining = false;
+    // The mining switch (`stp_service::MINING_ENABLED`), read on every lap.
+    let mut cached_is_mining;
 
     // Shut down the task when all the template receivers are dropped, or Zebra shuts down.
     while !template_sender.is_closed() && !is_shutting_down() {
-        if let Ok(is_mining) = zebra_crosslink::wallet::GUI_ENABLE_MINE.try_lock() {
-            cached_is_mining = *is_mining;
-        }
+        cached_is_mining = crate::crosslink::MINING_ENABLED.load(std::sync::atomic::Ordering::Relaxed);
         if !cached_is_mining {
             // Drop the current template so the solver threads stop mining the last one.
             if template_sender.borrow().is_some() {
@@ -487,7 +494,6 @@ where
 #[instrument(skip(template_receiver, rpc))]
 pub async fn run_mining_solver<
     Mempool,
-    TFLService,
     State,
     ReadState,
     Tip,
@@ -501,7 +507,6 @@ pub async fn run_mining_solver<
     mut template_receiver: WatchReceiver<Option<Arc<Block>>>,
     rpc: RpcImpl<
         Mempool,
-        TFLService,
         State,
         ReadState,
         Tip,
@@ -520,15 +525,6 @@ where
         + Sync
         + 'static,
     Mempool::Future: Send,
-    TFLService: Service<
-            zebra_state::crosslink::TFLServiceRequest,
-            Response = zebra_state::crosslink::TFLServiceResponse,
-            Error = zebra_state::BoxError,
-        > + Clone
-        + Send
-        + Sync
-        + 'static,
-    TFLService::Future: Send,
     State: Service<
             zebra_state::Request,
             Response = zebra_state::Response,
@@ -633,10 +629,8 @@ where
         };
 
         // Mine at least one block using the equihash solver.
-        let omits_fat_pointer =
-            zebra_chain::block::Header::proof_of_work_omits_fat_pointer(rpc.network(), height);
         let Ok(blocks) =
-            mine_a_block(solver_id, low_priority, skip_pow, omits_fat_pointer, template, cancel_fn).await
+            mine_a_block(solver_id, low_priority, skip_pow, template, cancel_fn).await
         else {
             // If the solver was cancelled, we're either shutting down, or we have a new template.
             if solver_id == 0 {
@@ -765,14 +759,11 @@ where
 ///
 /// If `cancel_fn()` returns an error, returns early with `Err(SolverCancelled)`.
 ///
-/// `omits_fat_pointer` is `Header::proof_of_work_omits_fat_pointer` at the template's height.
-///
 /// See [`run_mining_solver()`] for more details.
 pub async fn mine_a_block<F>(
     solver_id: u8,
     low_priority: bool,
     skip_pow: bool,
-    omits_fat_pointer: bool,
     template: Arc<Block>,
     cancel_fn: F,
 ) -> Result<AtLeastOne<Block>, SolverCancelled>
@@ -823,7 +814,7 @@ where
                     info!(?error, "could not set the miner thread priority: running at default priority");
                 }
 
-                Solution::solve(header, omits_fat_pointer, cancel_fn)
+                Solution::solve(header, cancel_fn)
             }).expect("unable to spawn miner thread");
 
             miner_thread_handle.wait_for_panics()

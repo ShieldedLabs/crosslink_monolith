@@ -1,6 +1,7 @@
 use std::path::Path;
 
-use zcash_primitives::bft::{finalizer_key_from_seed, BftHeight64, FinalizerAddress, PubKeyID};
+use zcash_primitives::bft::{BftHeight64, FinalizerAddress, PubKeyID};
+use zebrad::crosslink::test_format::test_finalizer_key;
 use zebra_chain::parameters::{SlashForkConfig, SlashForkSchedule};
 use zebrad::config::ZebradConfig;
 
@@ -9,7 +10,7 @@ const ACTIVATION_HEIGHT: u64 = 20_736;
 const CERTIFICATE_HEIGHT: u64 = 10;
 
 fn address(seed: &[u8]) -> FinalizerAddress {
-    FinalizerAddress::create(&finalizer_key_from_seed(seed).0)
+    FinalizerAddress::create(&test_finalizer_key(seed).0)
 }
 
 fn parse_rule(entries: &[&str]) -> Result<SlashForkConfig, toml::de::Error> {
@@ -171,13 +172,13 @@ fn slashfork_signed_config_loads_and_merges_like_legacy() {
     let mut loaded = Vec::new();
     for entry in [address.encode(), address.pub_key.to_string()] {
         std::fs::write(&path, format!(
-            "[[crosslink.slashforks]]\npow_activation_height = {ACTIVATION_HEIGHT}\nbft_certificate_height = {CERTIFICATE_HEIGHT}\nterminated_finalizers = [{entry:?}]\n",
+            "[[state.slashforks]]\npow_activation_height = {ACTIVATION_HEIGHT}\nbft_certificate_height = {CERTIFICATE_HEIGHT}\nterminated_finalizers = [{entry:?}]\n",
         )).unwrap();
         loaded.push(ZebradConfig::load(Some(path.clone())).unwrap());
     }
     assert_eq!(
-        loaded[0].crosslink.slashforks,
-        loaded[1].crosslink.slashforks
+        loaded[0].state.slashforks,
+        loaded[1].state.slashforks
     );
 }
 

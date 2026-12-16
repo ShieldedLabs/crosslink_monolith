@@ -1,0 +1,6 @@
++ date -u +%FT%TZ
+2026-11-29T14:19:33Z
++ /var/tmp/d28-unbounded-20261129/tenderlink/formal/results/unbounded-toolchain/lean-4.19.0-linux/bin/lean --version
+Lean (version 4.19.0, x86_64-unknown-linux-gnu, commit 6caaee842e94, Release)
++ /var/tmp/d28-unbounded-20261129/tenderlink/formal/results/unbounded-toolchain/lean-4.19.0-linux/bin/lean -o /var/tmp/d28-composition-20261129/tenderlink/formal/results/composition-unbounded-build.xsRAVN/unbounded.olean /var/tmp/d28-unbounded-20261129/tenderlink/formal/unbounded.lean
+input file '/var/tmp/d28-unbounded-20261129/tenderlink/formal/unbounded.lean' must be contained in root directory (/var/tmp/d28-composition-20261129/)

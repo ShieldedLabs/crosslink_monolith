@@ -1,0 +1,15 @@
+# Each kind of hash reads as the node prints it (#461): a BFT block's hash in stored order, as
+# the node's logs show it, and a PoW block's byte-reversed, as the RPCs show it. The mock chain
+# makes every hash from a counter in its first stored byte, so the two orders read differently.
+
+settle 300
+expect "0e000000..00000000"
+expect_not "00000000..0000000e"
+expect "00000000..00000011"
+
+# The inspector shows the whole hash of a BFT block, in the same order as its label.
+click 1010 851
+frame 30
+expect "HASH"
+expect "0e00000000000000000000000000000000000000000000000000000000000000"
+shot bft_block_inspector

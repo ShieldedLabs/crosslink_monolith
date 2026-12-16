@@ -1,0 +1,6 @@
+PASS exact inverse edits and byte-identical copied reference predicates; all actions/kernelNext unchanged
+PASS 64 signOnce membership cases, including 32 equivocation-rejection controls
+PASS each of 56 history atoms plus empty/full histories, both projected vote kinds
+PASS outside-domain control is excluded by original typing
+PASS disjoint exact 8/4/6 grouping covers every original alternative, including arbitraryFrame
+OUTPUT_SHA256=5efeee02e5d34e10450f4cee4565c80e28ff4f30ffce05fa8cdd620744c9b1dc

@@ -1,0 +1,17 @@
+
+ Error [QNT404]: Name 'toSet' not found
+
+  at /var/tmp/d28-permissive-validity-20261129/tenderlink/formal/permissive_validity.qnt:29:7
+  29:       packet.toSet().forall(v => detail::signed.contains(v)),
+            ^^^^^^^^^^^^^^
+
+
+ Error [QNT404]: Name 'toSet' not found
+
+  at /var/tmp/d28-permissive-validity-20261129/tenderlink/formal/permissive_validity.qnt:32:45
+  32:         detail::quorum(detail::tupleSigners(packet.toSet(), h.vr, detail::prevote, h.value))),
+                                                  ^^^^^^^^^^^^^^
+
+error: parsing failed
+quint typecheck permissive_validity_tests.qnt
+TYPECHECK PASS

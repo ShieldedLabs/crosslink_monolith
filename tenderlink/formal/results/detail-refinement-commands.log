@@ -1,0 +1,58 @@
+Working directory: /var/tmp/d28-detail-refinement-20261129
+Fixed deadline: 2026-11-29T16:05:00Z (45 minutes from task start)
+All original model/source files remain unchanged.
+
+Q=/home/sam/dev/crosslink_monolith/tenderlink/formal/node_modules/.bin/quint
+A=/home/sam/.quint/apalache-dist-0.62.4/apalache/bin/apalache-mc
+LOCK=/home/sam/.cache/serenum_release/memory-perf.lock
+export JAVA_HOME=/usr/lib/jvm/java-25-openjdk
+export PATH="$JAVA_HOME/bin:$PATH"
+export JVM_ARGS='-Xmx3g -XX:ActiveProcessorCount=2'
+export TMPDIR=/var/tmp
+
+# Actual commands, apart from explicit stdout/stderr log redirection.
+# Light deterministic validation:
+flock -s -w 120 "$LOCK" timeout -k 10s 120s sh -c 'Q=/home/sam/dev/crosslink_monolith/tenderlink/formal/node_modules/.bin/quint; "$Q" --version; "$Q" typecheck tenderlink/formal/detail_refinement.qnt && "$Q" test tenderlink/formal/detail_refinement.qnt --main detailRefinement --max-samples 1 --seed 1 --verbosity 2'
+
+# Initial direct attempt (known range-encoding failure, not a counterexample):
+flock -s -w 120 "$LOCK" timeout -k 10s 300s "$Q" verify tenderlink/formal/detail_refinement.qnt --main detailRefinement --init init --step idle --invariant baseProof --max-steps 0 --server-endpoint localhost:8924 --verbosity 2
+# A retry with the same weights expressed as Set(0,1,2,3).mapBy(p=>if(p<2)3 else1)
+# hit the same encoding error. Literal map restored; no original file changed.
+
+# Compile exact original imports to TLA. In the observed run --out wrote a JSON
+# compilation state, while stdout held TLA. The compiler-state artifact was
+# discarded only after recording its digest in detail-refinement-compile-note.log.
+flock -s -w 120 "$LOCK" timeout -k 10s 120s "$Q" compile tenderlink/formal/detail_refinement.qnt --main detailRefinement --init arbitraryInit --step step --invariant proofAtom --target tlaplus --server-endpoint localhost:8924 --out tenderlink/formal/results/detail-refinement-raw.tla
+# For reproduction, omit --out and save stdout as detail-refinement-compile.log.
+
+# Cardinality-only elaboration (intermediate; base still failed symbolic header range):
+python3 tenderlink/formal/detail_refinement_prepare.py tenderlink/formal/results/detail-refinement-compile.log
+flock -s -w 120 "$LOCK" timeout -k 10s 300s "$A" check --init=init --next=idle --inv=baseProofAtom --length=0 tenderlink/formal/results/detail-refinement-folded/detailRefinement.tla
+
+# Final audited finite-domain elaboration:
+python3 tenderlink/formal/detail_refinement_prepare.py tenderlink/formal/results/detail-refinement-compile.log --finite-header-rounds
+python3 tenderlink/formal/detail_refinement_prepare_test.py
+
+# Base obligation, PASS:
+flock -s -w 120 "$LOCK" timeout -k 10s 300s "$A" check --init=init --next=idle --inv=baseProofAtom --length=0 tenderlink/formal/results/detail-refinement-folded-v2/detailRefinement.tla
+
+# Arbitrary-state inductive preservation plus projected-step obligation:
+flock -s -w 120 "$LOCK" timeout -k 10s 590s "$A" check --init=arbitraryInit --next=step --inv=proofAtom --length=1 tenderlink/formal/results/detail-refinement-folded-v2/detailRefinement.tla
+
+# Final deterministic typecheck/test pass: four imported original-action traces
+# and eight abstract relation controls (12 PASS, not an equivalence theorem).
+flock -s -w 120 "$LOCK" timeout -k 10s 120s sh -c 'Q=/home/sam/dev/crosslink_monolith/tenderlink/formal/node_modules/.bin/quint; "$Q" typecheck tenderlink/formal/detail_refinement_tests.qnt && "$Q" test tenderlink/formal/detail_refinement_tests.qnt --main detail_refinement_tests --max-samples 1 --seed 1 --verbosity 2'
+
+# Narrower query CANCELLED INCOMPLETE: State0 and two State1 checks passed,
+# but remaining transitions unchecked. Replaced with optimized full obligation.
+flock -s -w 120 "$LOCK" timeout -k 10s 590s "$A" check --init=arbitraryInit --next=step --inv=projection --length=1 tenderlink/formal/results/detail-refinement-folded-v2/detailRefinement.tla
+
+# Proof-only didStep optimization; original wrapper remains frozen.
+flock -s -w 120 "$LOCK" timeout -k 10s 120s "$Q" compile tenderlink/formal/detail_refinement_optimized.qnt --main detail_refinement_optimized --init optimizedInit --step optimizedStep --invariant optimizedProof --target tlaplus --server-endpoint localhost:8924 --out tenderlink/formal/results/detail-refinement-optimized-compile.json
+# stdout retained as detail-refinement-optimized-compile.log. Intermediate JSON
+# SHA2562605b0c9255c73cbe2473a9bee26465aced81e223295256dfdc932d3ccfb3daf removed.
+python3 tenderlink/formal/detail_refinement_optimized_prepare.py tenderlink/formal/results/detail-refinement-optimized-compile.log
+# LIVE query at handoff: job25314, ownership/PIDs in active-ownership.log.
+flock -s -w 120 "$LOCK" timeout -k 10s 590s "$A" check --init=optimizedInit --next=optimizedStep --inv=optimizedProof --length=1 tenderlink/formal/results/detail-refinement-optimized-folded/detail_refinement_optimized.tla
+# shell appends SHELL_EXIT to detail-refinement-optimized-preservation.log
+# Parent authorized extension/handoff beyond this child's16:05Z harness deadline.

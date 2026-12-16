@@ -1,0 +1,8 @@
+Traceback (most recent call last):
+  File "/var/tmp/crosslink-428-followup-20261129-detail/tenderlink/formal/detail_refinement_decompose_test.py", line 69, in <module>
+    main()
+    ~~~~^^
+  File "/var/tmp/crosslink-428-followup-20261129-detail/tenderlink/formal/detail_refinement_decompose_test.py", line 21, in main
+    assert "\\* Additive" in out.decode().splitlines()[len(old_prefix.splitlines()) + 1]
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError

@@ -1,0 +1,53 @@
+
+  permissiveValidityTests
+    ok falseInvalidInitialReceiptVotesNilTest passed 1 test(s)
+    ok falseInvalidSlotCallbackVotesNilTest passed 1 test(s)
+    ok determinateSlotCallbackCannotOverrideTest passed 1 test(s)
+    ok determinateValidSlotCallbackCannotInvalidateTest passed 1 test(s)
+    ok exactDifferentHeaderUpgradesWithoutAdoptionTest passed 1 test(s)
+    1) futureHeaderUpgradesWithoutAdoptionTest failed after 1 test(s)
+    ok futureHeaderDoesNotInventFormATest passed 1 test(s)
+    ok noCertificateDECIsDisabledTest passed 1 test(s)
+    ok falseInvalidPendingReceiptBlocksDecisionTest passed 1 test(s)
+    ok falseInvalidPendingCallbackBlocksDecisionTest passed 1 test(s)
+    ok determinatePendingCallbackCannotOverrideTest passed 1 test(s)
+    2) falseInvalidPendingThenSeparateValidCopyDecidesTest failed after 1 test(s)
+    ok invalidPendingReceiptThenSeparateValidCopyDecidesTest passed 1 test(s)
+    ok existingPendingDECResolvesSlotWithoutAdoptingHeaderTest passed 1 test(s)
+    ok exactRetainedSlotInstallDoesNotDowngradeTest passed 1 test(s)
+    ok pendingValidCallbackResolvesInvalidSlotTest passed 1 test(s)
+    ok slotValidCallbackResolvesInvalidPendingTest passed 1 test(s)
+    ok falseInvalidRetainsLockThroughNilAndRecoveryTest passed 1 test(s)
+    ok oldHeaderUpgradesCurrentSlotWithoutAdoptionTest passed 1 test(s)
+    3) unrelatedValidBodyDoesNotResolveTest failed after 1 test(s)
+    ok objectivelyInvalidBodyCannotReceiveValidTest passed 1 test(s)
+    ok objectivelyInvalidBodyCannotCallbackValidTest passed 1 test(s)
+    ok objectivelyInvalidBodyVotesNilAndCannotDecideTest passed 1 test(s)
+    ok falseInvalidAfterValidCannotDowngradeTest passed 1 test(s)
+
+  21 passing (3973ms)
+  3 failed
+
+  1) futureHeaderUpgradesWithoutAdoptionTest:
+       Error [QNT513]: Cannot continue in `then` because the highlighted expression evaluated to false
+        at /var/tmp/d28-permissive-validity-20261129/tenderlink/formal/permissive_validity_tests.qnt:46:11
+        46:     .then(header(3, makeHeader(3, 1, -1), false, 1)).then(check(checked))
+                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    Use --seed=0x1 --match=futureHeaderUpgradesWithoutAdoptionTest to repeat.
+  2) falseInvalidPendingThenSeparateValidCopyDecidesTest:
+       Error [QNT513]: Cannot continue in `then` because the highlighted expression evaluated to false
+        at /var/tmp/d28-permissive-validity-20261129/tenderlink/formal/permissive_validity_tests.qnt:75:11
+        75:     .then(header(3, makeHeader(3, 1, -1), false, 1)).then(check(checked))
+                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    Use --seed=0x1 --match=falseInvalidPendingThenSeparateValidCopyDecidesTest to repeat.
+  3) unrelatedValidBodyDoesNotResolveTest:
+       Error [QNT513]: Cannot continue in `then` because the highlighted expression evaluated to false
+        at /var/tmp/d28-permissive-validity-20261129/tenderlink/formal/permissive_validity_tests.qnt:137:11
+        137:     .then(header(3, makeHeader(3, 2, -1), false, 1)).then(check(checked))
+                       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    Use --seed=0x1 --match=unrelatedValidBodyDoesNotResolveTest to repeat.
+
+
+  Use --verbosity=3 to show executions.
+  Further debug with: quint test --verbosity=3 tenderlink/formal/permissive_validity_tests.qnt
+error: Tests failed

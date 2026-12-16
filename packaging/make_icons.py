@@ -3,8 +3,8 @@
 
     python packaging/make_icons.py
 
-Master art is zebra-gui/assets/favicon.png, which is also what the running window uses.
-The .ico is committed so no build step needs an image library; zebrad and zebra-gui
+Master art is crosslink-wallet/assets/favicon.png, which is also what the running window uses.
+The .ico is committed so no build step needs an image library; zebrad and crosslink-wallet
 compile it into their .exe as the icon Explorer and the taskbar read.
 
 The master is 128x128, so no 256 entry is emitted and Windows scales that one down.
@@ -19,7 +19,7 @@ import sys
 import zlib
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-MASTER = os.path.join(ROOT, "zebra-gui", "assets", "favicon.png")
+MASTER = os.path.join(ROOT, "crosslink-wallet", "assets", "favicon.png")
 OUT = os.path.join(ROOT, "packaging", "icons")
 NAME = "zebra-crosslink"
 

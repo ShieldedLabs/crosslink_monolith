@@ -1,0 +1,24 @@
+Host follow-up final source pins (before test-and-evidence commit)
+$ git rev-parse HEAD
+7864220dc101683fea8203b50399764fe64e9058
+$ git diff --unified=0 -- zebra-crosslink/zebra-state/src/new_network/bft.rs | grep ^@@
+@@ -3888,0 +3889,460 @@ mod tests {
+$ sha256sum zebra-crosslink/zebra-state/src/new_network/bft.rs zebra-crosslink/zebra-state/src/service/write.rs zebra-crosslink/zebra-state/src/config.rs zebra-crosslink/Cargo.lock
+ea7812cd12a1f7bcd6e23c47398634fb9848f2152da816257a91f459ab8c5f59  zebra-crosslink/zebra-state/src/new_network/bft.rs
+52bccd4996873c3963ea6168dcea0c89bb20b4eb06f69ffaf20f0257208f4d0e  zebra-crosslink/zebra-state/src/service/write.rs
+b04a6a309390f4b0e42d9674596c17e3a4f189cc679c5c093c9e9e65dccadcbc  zebra-crosslink/zebra-state/src/config.rs
+a147c10c60e4e5da8665f9df23ff4fb0475c601f8fca4308274bd66ada1276d5  zebra-crosslink/Cargo.lock
+$ git diff -- zebra-crosslink/zebra-state/src/new_network/bft.rs | sha256sum
+80d4e9adcd29ad1f5a79e4d211a5c973cb9d4663f6f35639e94607de02bbcadb  -
+Runtime prefix comparison: every byte before the top-level cfg(test) tests module, including that attribute.
+$ git show HEAD:zebra-crosslink/zebra-state/src/new_network/bft.rs | awk /mod-tests-prefix/ | sha256sum
+5b6ab69e61800644956cff4364629146428f782cff688fe9a9d0699769dadbe6  -
+$ awk /mod-tests-prefix/ zebra-crosslink/zebra-state/src/new_network/bft.rs | sha256sum
+5b6ab69e61800644956cff4364629146428f782cff688fe9a9d0699769dadbe6  -
+Exact awk program: /^mod tests \{/ {exit} {print}
+$ git diff --exit-code -- zebra-crosslink/zebra-state/src/service/write.rs zebra-crosslink/zebra-state/src/config.rs zebra-crosslink/Cargo.lock tenderlink/src
+
+UNCHANGED_RUNTIME_FILES_EXIT=0
+$ git diff --check
+
+WHITESPACE_EXIT=0

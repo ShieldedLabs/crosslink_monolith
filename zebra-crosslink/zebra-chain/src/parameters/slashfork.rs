@@ -10,7 +10,7 @@
 //! which is built once at config load and then shared (read-only) with everything
 //! that needs it — zebra-state, zebra-consensus and zebra-crosslink.
 
-// The per-rule type is defined in `zcash_primitives::bft` so that `BftBlock` can
+// The per-rule type is defined in `zcash_primitives::bft` so that `TFC` can
 // embed an entry (zebra-chain depends on zcash_primitives, not the reverse). Its
 // `terminated_finalizers` are `PubKeyID` finalizer identities, which already
 // round-trip in the Bitcoin-style byte order used everywhere else. Config-load
@@ -27,7 +27,7 @@ use zcash_primitives::bft::BlockHeight64;
 pub fn shipped_slashforks() -> Vec<SlashForkConfig> {
     // None. The featurenet used to ship a slash at PoW height 228,096, certified at BFT height
     // 2158, of a finalizer that never staked on the current chain. BFT never received the
-    // schedule, so no BFT block carried that rule and every certificate from 2158 on is signed
+    // schedule, so no TFC carried that rule and every certificate from 2158 on is signed
     // without it in its namespace: shipping it to BFT now would fork BFT off there. A new slash
     // needs a certificate height above the BFT tip.
     Vec::new()
@@ -187,7 +187,7 @@ impl SlashForkSchedule {
         // bft_certificate_height must be non-decreasing in this pow-sorted order, so
         // the two heights share one coherent order. Unlike pow_activation_height,
         // duplicates are allowed: several rules may be certified at the same BFT
-        // height (the BFT block then carries them all, in this canonical order).
+        // height (the TFC then carries them all, in this canonical order).
         // PoW-only rules (NEVER) are skipped; see bft_height_inversion.
         if let Some((prev, next)) = bft_height_inversion(tagged.iter().map(|t| &t.rule)) {
             panic!(

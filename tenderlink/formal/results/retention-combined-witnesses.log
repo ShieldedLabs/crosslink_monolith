@@ -1,0 +1,11 @@
+
+  retention_combined_tests
+    ok allThreeBodyRolesTest passed 1 test(s)
+    ok oldPendingCallbackAfterRoundAndCrashTest passed 1 test(s)
+    ok reusedExactHeaderGetsNewLifetimeTest passed 1 test(s)
+    ok delayedOldCallbackRejectedTest passed 1 test(s)
+    ok pcPublicationThenCompetingCurrentSlotTest passed 1 test(s)
+
+  5 passing (556ms)
+
+EXIT=0

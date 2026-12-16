@@ -34,12 +34,12 @@ node's chains are not what is on screen. Go back to the live chain first.
 Switching between the two sources clears the screen first: they describe unrelated chains,
 and the GUI keys blocks by hash, so merging them would interleave two pictures.
 
-The view path is `VizScene` in `zebra-crosslink/zebra-crosslink/src/viz2.rs`. It reads the
+The view path is `VizScene` in `zebra-crosslink/zebrad/src/crosslink/viz_responder.rs`. It reads the
 file's `LOAD_POW` and `LOAD_POS` instructions, indexes the blocks against each other,
 picks the heaviest chain the way fork choice would, and derives the finalized marker the
 way this node derives it. It draws every load instruction, `SHOULD_FAIL` ones included:
 that flag says what the node does with a block, not whether the block can be drawn.
-`viz2::scene_tests` checks each scene file against the picture it produces.
+`viz_responder::scene_tests` checks each scene file against the picture it produces.
 
 ### Scene 3 needs the view path
 
@@ -76,9 +76,9 @@ Three of the drawing's details cannot be built as drawn.
 
 ## 2. Deferred: the F8 operators
 
-<kbd>F8</kbd> cycles `InteractiveVizOp` (`zebra-gui/src/lib.rs`) through
+<kbd>F8</kbd> cycles `InteractiveVizOp` (`crosslink-wallet/src/gui/mod.rs`) through
 `LF → bft_last_final → snapshot → candidate → tip`, and hovering a block highlights that
-operator's result (`apply_viz_op` in `zebra-gui/src/viz_gui.rs`).
+operator's result (`apply_viz_op` in `crosslink-wallet/src/gui/viz_gui.rs`).
 
 `tip` and `snapshot` are correct. `proving_blocks` carries all `σ` of a BFT block's
 `headers_bc`, so `proving_blocks.last()` is the tail of the bc-chain the block confirms, and
@@ -113,14 +113,14 @@ demonstrate both.
 
 `apply_viz_op` uses `const TMP_SIGMA: u64 = 3`. It happens to equal
 `PROTOTYPE_PARAMETERS.bc_confirmation_depth_sigma`, so nothing is wrong today, but the
-parameters already reach `service_viz_requests` and should reach the GUI.
+parameters already reach `VizResponder` and should reach the GUI.
 
 ### 2.4 `fin` is missing
 
 `fin` is in the enum, commented out. It is not a function of a block: it is node-local
 monotone memory updated from `candidate(bc_best)` on each best-chain change
 (FINALITY.md §3.2), so an operator can only surface the value the node already sends. That
-value is `bc_finalized_tip_height`, which `viz2.rs` fills from `new_network::fin::fin()`,
+value is `bc_finalized_tip_height`, which `viz_responder.rs` fills from `new_network::fin::fin()`,
 so the operator has only to highlight the block at that height.
 
 ### 2.5 `origbft_last_final` is `todo!()`

@@ -1,0 +1,223 @@
+'D28.ProofReview.local_signed_composition_agreement' depends on axioms: [propext, Classical.choice, Quot.sound]
+inductive D28.Authorization.Local.Transition.{u, v} : {Node : Type u} →
+  {Value : Type v} →
+    Quorums Node → Authorization.Local.Machine Node Value → Authorization.Local.Machine Node Value → Prop
+number of parameters: 4
+constructors:
+D28.Authorization.Local.Transition.stage : ∀ {Node : Type u} {Value : Type v} {Q : Quorums Node}
+  (M : Authorization.Local.Machine Node Value) (owner : Node) (candidate : State Node Value),
+  Authorization.Local.Transition Q M (Authorization.Local.stagedAt M owner (some candidate))
+D28.Authorization.Local.Transition.barrier : ∀ {Node : Type u} {Value : Type v} {Q : Quorums Node}
+  (M : Authorization.Local.Machine Node Value) (owner : Node) (candidate : State Node Value),
+  M.staged owner = some candidate →
+    Authorization.Local.Path Q owner M.view.durable (Authorization.Local.replace M.view.durable candidate owner) →
+      Authorization.Local.Transition Q M (Authorization.Local.committed M owner candidate)
+D28.Authorization.Local.Transition.materializePV : ∀ {Node : Type u} {Value : Type v} {Q : Quorums Node}
+  (M : Authorization.Local.Machine Node Value) (n : Node) (r : Nat) (v : Option Value),
+  M.view.durable.pv n r v →
+    Authorization.Local.Transition Q M
+      {
+        view :=
+          let __src := M.view;
+          { durable := __src.durable, staged := __src.staged, signedPV := Authorization.add M.view.signedPV n r v,
+            signedPC := __src.signedPC, publishedPV := __src.publishedPV, publishedPC := __src.publishedPC },
+        staged := M.staged }
+D28.Authorization.Local.Transition.materializePC : ∀ {Node : Type u} {Value : Type v} {Q : Quorums Node}
+  (M : Authorization.Local.Machine Node Value) (n : Node) (r : Nat) (v : Option Value),
+  M.view.durable.pc n r v →
+    Authorization.Local.Transition Q M
+      {
+        view :=
+          let __src := M.view;
+          { durable := __src.durable, staged := __src.staged, signedPV := __src.signedPV,
+            signedPC := Authorization.add M.view.signedPC n r v, publishedPV := __src.publishedPV,
+            publishedPC := __src.publishedPC },
+        staged := M.staged }
+D28.Authorization.Local.Transition.publishPV : ∀ {Node : Type u} {Value : Type v} {Q : Quorums Node}
+  (M : Authorization.Local.Machine Node Value) (n : Node) (r : Nat) (v : Option Value),
+  M.view.signedPV n r v →
+    Authorization.Local.Transition Q M
+      {
+        view :=
+          let __src := M.view;
+          { durable := __src.durable, staged := __src.staged, signedPV := __src.signedPV, signedPC := __src.signedPC,
+            publishedPV := Authorization.add M.view.publishedPV n r v, publishedPC := __src.publishedPC },
+        staged := M.staged }
+D28.Authorization.Local.Transition.publishPC : ∀ {Node : Type u} {Value : Type v} {Q : Quorums Node}
+  (M : Authorization.Local.Machine Node Value) (n : Node) (r : Nat) (v : Option Value),
+  M.view.signedPC n r v →
+    Authorization.Local.Transition Q M
+      {
+        view :=
+          let __src := M.view;
+          { durable := __src.durable, staged := __src.staged, signedPV := __src.signedPV, signedPC := __src.signedPC,
+            publishedPV := __src.publishedPV, publishedPC := Authorization.add M.view.publishedPC n r v },
+        staged := M.staged }
+D28.Authorization.Local.Transition.crash : ∀ {Node : Type u} {Value : Type v} {Q : Quorums Node}
+  (M : Authorization.Local.Machine Node Value) (owner : Node),
+  Authorization.Local.Transition Q M (Authorization.Local.stagedAt M owner none)
+D28.Authorization.Local.Transition.stutter : ∀ {Node : Type u} {Value : Type v} {Q : Quorums Node}
+  (M : Authorization.Local.Machine Node Value), Authorization.Local.Transition Q M M
+inductive D28.Authorization.Local.Path.{u, v} : {Node : Type u} →
+  {Value : Type v} → Quorums Node → Node → State Node Value → State Node Value → Prop
+number of parameters: 5
+constructors:
+D28.Authorization.Local.Path.refl : ∀ {Node : Type u} {Value : Type v} {Q : Quorums Node} {owner : Node}
+  (S : State Node Value), Authorization.Local.Path Q owner S S
+D28.Authorization.Local.Path.next : ∀ {Node : Type u} {Value : Type v} {Q : Quorums Node} {owner : Node}
+  {S T U : State Node Value},
+  Authorization.Local.Path Q owner S T →
+    Authorization.Local.OwnedStep Q owner T U → Authorization.Local.Path Q owner S U
+'D28.ProofReview.signed_composition_agreement' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.ProofReview.weighted_byzantine_decision' depends on axioms: [propext, Classical.choice, Quot.sound]
+structure D28.Network.{u} (Node : Type u) : Type u
+number of parameters: 1
+fields:
+  D28.Network.roster : List Node
+  D28.Network.weight : Node → Nat
+  D28.Network.faulty : Node → Prop
+  D28.Network.faultBound : 3 * mass self.roster self.weight self.faulty ≤ mass self.roster self.weight fun x => True
+constructor:
+  D28.Network.mk.{u} {Node : Type u} (roster : List Node) (weight : Node → Nat) (faulty : Node → Prop)
+    (faultBound : 3 * mass roster weight faulty ≤ mass roster weight fun x => True) : Network Node
+structure D28.Quorums.{u} (Node : Type u) : Type u
+number of parameters: 1
+fields:
+  D28.Quorums.correct : Node → Prop
+  D28.Quorums.quorum : (Node → Prop) → Prop
+  D28.Quorums.mono : ∀ {P Q : Node → Prop}, (∀ (n : Node), P n → Q n) → self.quorum P → self.quorum Q
+  D28.Quorums.inter : ∀ {P Q : Node → Prop}, self.quorum P → self.quorum Q → ∃ n, self.correct n ∧ P n ∧ Q n
+constructor:
+  D28.Quorums.mk.{u} {Node : Type u} (correct : Node → Prop) (quorum : (Node → Prop) → Prop)
+    (mono : ∀ {P Q : Node → Prop}, (∀ (n : Node), P n → Q n) → quorum P → quorum Q)
+    (inter : ∀ {P Q : Node → Prop}, quorum P → quorum Q → ∃ n, correct n ∧ P n ∧ Q n) : Quorums Node
+inductive D28.Step.{u, v} : {Node : Type u} →
+  {Value : Type v} → Quorums Node → State Node Value → State Node Value → Prop
+number of parameters: 4
+constructors:
+D28.Step.pv : ∀ {Node : Type u} {Value : Type v} {Q : Quorums Node} (S : State Node Value) (n : Node)
+  (v : Option Value),
+  Q.correct n → (∀ (u : Option Value), ¬S.pv n (S.round n) u) → S.mayPV Q n v → Step Q S (S.addPV n v)
+D28.Step.pc : ∀ {Node : Type u} {Value : Type v} {Q : Quorums Node} (S : State Node Value) (n : Node)
+  (v : Option Value),
+  Q.correct n →
+    (∃ u, S.pv n (S.round n) u) →
+      (∀ (u : Option Value), ¬S.pc n (S.round n) u) →
+        (∀ (x : Value), v = some x → S.polka Q (S.round n) x) → Step Q S (S.addPC n v)
+D28.Step.enter : ∀ {Node : Type u} {Value : Type v} {Q : Quorums Node} (S : State Node Value) (n : Node) (r : Nat),
+  Q.correct n → S.round n < r → Step Q S (S.enter n r)
+D28.Step.stutter : ∀ {Node : Type u} {Value : Type v} {Q : Quorums Node} (S : State Node Value), Step Q S S
+inductive D28.Reachable.{u, v} : {Node : Type u} → {Value : Type v} → Quorums Node → State Node Value → Prop
+number of parameters: 3
+constructors:
+D28.Reachable.initial : ∀ {Node : Type u} {Value : Type v} {Q : Quorums Node}, Reachable Q (State.initial Q)
+D28.Reachable.next : ∀ {Node : Type u} {Value : Type v} {Q : Quorums Node} {S T : State Node Value},
+  Reachable Q S → Step Q S T → Reachable Q T
+theorem D28.weighted_agreement.{u, v} : ∀ {Node : Type u} {Value : Type v} (C : Network Node) {S : State Node Value},
+  Reachable C.toQuorums S →
+    ∀ {r s : Nat} {v u : Value}, S.decision C.toQuorums r v → S.decision C.toQuorums s u → v = u :=
+fun {Node} {Value} C {S} reachable {r s} {v u} hv hu => agreement reachable hv hu
+inductive D28.Authorization.Machine.Transition.{u, v} : {Node : Type u} →
+  {Value : Type v} → Quorums Node → Authorization.Machine Node Value → Authorization.Machine Node Value → Prop
+number of parameters: 4
+constructors:
+D28.Authorization.Machine.Transition.stage : ∀ {Node : Type u} {Value : Type v} {Q : Quorums Node}
+  (M : Authorization.Machine Node Value) (candidate : State Node Value),
+  Authorization.Machine.Transition Q M
+    { durable := M.durable, staged := some candidate, signedPV := M.signedPV, signedPC := M.signedPC,
+      publishedPV := M.publishedPV, publishedPC := M.publishedPC }
+D28.Authorization.Machine.Transition.commit : ∀ {Node : Type u} {Value : Type v} {Q : Quorums Node}
+  (M : Authorization.Machine Node Value) (candidate : State Node Value),
+  M.staged = some candidate →
+    Step Q M.durable candidate →
+      Authorization.Machine.Transition Q M
+        { durable := candidate, staged := none, signedPV := M.signedPV, signedPC := M.signedPC,
+          publishedPV := M.publishedPV, publishedPC := M.publishedPC }
+D28.Authorization.Machine.Transition.materializePV : ∀ {Node : Type u} {Value : Type v} {Q : Quorums Node}
+  (M : Authorization.Machine Node Value) (n : Node) (r : Nat) (v : Option Value),
+  M.durable.pv n r v →
+    Authorization.Machine.Transition Q M
+      { durable := M.durable, staged := M.staged, signedPV := Authorization.add M.signedPV n r v,
+        signedPC := M.signedPC, publishedPV := M.publishedPV, publishedPC := M.publishedPC }
+D28.Authorization.Machine.Transition.materializePC : ∀ {Node : Type u} {Value : Type v} {Q : Quorums Node}
+  (M : Authorization.Machine Node Value) (n : Node) (r : Nat) (v : Option Value),
+  M.durable.pc n r v →
+    Authorization.Machine.Transition Q M
+      { durable := M.durable, staged := M.staged, signedPV := M.signedPV,
+        signedPC := Authorization.add M.signedPC n r v, publishedPV := M.publishedPV, publishedPC := M.publishedPC }
+D28.Authorization.Machine.Transition.publishPV : ∀ {Node : Type u} {Value : Type v} {Q : Quorums Node}
+  (M : Authorization.Machine Node Value) (n : Node) (r : Nat) (v : Option Value),
+  M.signedPV n r v →
+    Authorization.Machine.Transition Q M
+      { durable := M.durable, staged := M.staged, signedPV := M.signedPV, signedPC := M.signedPC,
+        publishedPV := Authorization.add M.publishedPV n r v, publishedPC := M.publishedPC }
+D28.Authorization.Machine.Transition.publishPC : ∀ {Node : Type u} {Value : Type v} {Q : Quorums Node}
+  (M : Authorization.Machine Node Value) (n : Node) (r : Nat) (v : Option Value),
+  M.signedPC n r v →
+    Authorization.Machine.Transition Q M
+      { durable := M.durable, staged := M.staged, signedPV := M.signedPV, signedPC := M.signedPC,
+        publishedPV := M.publishedPV, publishedPC := Authorization.add M.publishedPC n r v }
+D28.Authorization.Machine.Transition.crash : ∀ {Node : Type u} {Value : Type v} {Q : Quorums Node}
+  (M : Authorization.Machine Node Value),
+  Authorization.Machine.Transition Q M
+    { durable := M.durable, staged := none, signedPV := M.signedPV, signedPC := M.signedPC,
+      publishedPV := M.publishedPV, publishedPC := M.publishedPC }
+D28.Authorization.Machine.Transition.stutter : ∀ {Node : Type u} {Value : Type v} {Q : Quorums Node}
+  (M : Authorization.Machine Node Value), Authorization.Machine.Transition Q M M
+structure D28.Authorization.Machine.Invariant.{u, v} {Node : Type u} {Value : Type v} (Q : Quorums Node)
+  (M : Authorization.Machine Node Value) : Prop
+number of parameters: 4
+fields:
+  D28.Authorization.Machine.Invariant.projected : Reachable Q M.durable
+  D28.Authorization.Machine.Invariant.signed_pv : ∀ (n : Node) (r : Nat) (v : Option Value),
+      M.signedPV n r v → M.durable.pv n r v
+  D28.Authorization.Machine.Invariant.signed_pc : ∀ (n : Node) (r : Nat) (v : Option Value),
+      M.signedPC n r v → M.durable.pc n r v
+  D28.Authorization.Machine.Invariant.published_pv : ∀ (n : Node) (r : Nat) (v : Option Value),
+      M.publishedPV n r v → M.signedPV n r v
+  D28.Authorization.Machine.Invariant.published_pc : ∀ (n : Node) (r : Nat) (v : Option Value),
+      M.publishedPC n r v → M.signedPC n r v
+constructor:
+  D28.Authorization.Machine.Invariant.mk.{u, v} {Node : Type u} {Value : Type v} {Q : Quorums Node}
+    {M : Authorization.Machine Node Value} (projected : Reachable Q M.durable)
+    (signed_pv : ∀ (n : Node) (r : Nat) (v : Option Value), M.signedPV n r v → M.durable.pv n r v)
+    (signed_pc : ∀ (n : Node) (r : Nat) (v : Option Value), M.signedPC n r v → M.durable.pc n r v)
+    (published_pv : ∀ (n : Node) (r : Nat) (v : Option Value), M.publishedPV n r v → M.signedPV n r v)
+    (published_pc : ∀ (n : Node) (r : Nat) (v : Option Value), M.publishedPC n r v → M.signedPC n r v) :
+    Authorization.Machine.Invariant Q M
+inductive D28.Composition.System.Authorized.{u, v} : {Context : Type u} →
+  {Value : Type v} → Composition.System Context Value → Nat → Context → Prop
+number of parameters: 3
+constructors:
+D28.Composition.System.Authorized.initial : ∀ {Context : Type u} {Value : Type v}
+  {M : Composition.System Context Value}, M.Authorized 0 M.initial
+D28.Composition.System.Authorized.successor : ∀ {Context : Type u} {Value : Type v}
+  {M : Composition.System Context Value} {h : Nat} {c : Context} {v : Value},
+  M.Authorized h c → M.certificate h c v → M.Authorized (h + 1) (M.successor h c v)
+theorem D28.Composition.weighted_behavior_agreement.{u, v, w} : ∀ {Context : Type u} {Value : Type v} {Node : Type w}
+  (initial : Context) (successor : Nat → Context → Value → Context) (network : Nat → Context → Network Node)
+  (trace : Nat → Context → Nat → State Node Value),
+  (∀ (h : Nat) (c : Context),
+      (Composition.weightedBehaviorSystem initial successor network trace).Authorized h c →
+        trace h c 0 = State.initial (network h c).toQuorums) →
+    (∀ (h : Nat) (c : Context),
+        (Composition.weightedBehaviorSystem initial successor network trace).Authorized h c →
+          ∀ (i : Nat), Step (network h c).toQuorums (trace h c i) (trace h c (i + 1))) →
+      ∀ {h : Nat} {c d : Context} {v u : Value},
+        (Composition.weightedBehaviorSystem initial successor network trace).Accepted h c v →
+          (Composition.weightedBehaviorSystem initial successor network trace).Accepted h d u → v = u :=
+fun {Context} {Value} {Node} initial successor network trace start steps {h} {c d} {v u} hv hu =>
+  Composition.System.agreement (Composition.weightedBehaviorSystem initial successor network trace)
+    (fun h c hc v u hv hu =>
+      Exists.casesOn hv fun i h_1 =>
+        Exists.casesOn h_1 fun r hr =>
+          Exists.casesOn hu fun j h_2 =>
+            Exists.casesOn h_2 fun s hs => execution_agreement (trace h c) (start h c hc) (steps h c hc) hr hs)
+    hv hu
+'D28.ProofReview.different_time_agreement' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.ProofReview.independent_executions_can_choose_different_values' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+'D28.ProofReview.pre_sign_cut_not_literal_reachable' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.ProofReview.nil_pc_preserves_lock' depends on axioms: [propext, Classical.choice, Quot.sound]
+PROOF_REVIEW_INTEGRATION_PASS

@@ -1,0 +1,5 @@
+PASS original prefix byte-identical; exactly one final terminator, additions inside module
+PASS 18 action wrappers, capture and unconditional didStep, no safety/postcondition guards
+PASS source alternative inventory and changed action/initializer/postcondition input rejection
+PASS idempotency and changed-output refusal; temporary fixtures removed
+OUTPUT_SHA256=aa256e179ba8b2b33152112dc60d2e725c3e66b2cd6ca7f51a58ebca641eda79

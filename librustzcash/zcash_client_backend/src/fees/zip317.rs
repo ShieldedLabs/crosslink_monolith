@@ -691,6 +691,8 @@ mod tests {
     #[test]
     #[cfg(feature = "orchard")]
     fn cross_pool_change_without_dust() {
+        // Mainnet, which keeps Zcash's upgrade schedule: the Crosslink Testnet activates every
+        // upgrade through NU6.3 at height 1, so it has no height before NU6.3.
         let change_strategy = SingleOutputChangeStrategy::<_, MockWalletDb>::new(
             Zip317FeeRule::standard(),
             None,
@@ -700,8 +702,8 @@ mod tests {
 
         // spend a single Sapling note that is sufficient to pay the fee
         let result = change_strategy.compute_balance(
-            &Network::TestNetwork,
-            Network::TestNetwork
+            &Network::MainNetwork,
+            Network::MainNetwork
                 .activation_height(NetworkUpgrade::Nu5)
                 .unwrap()
                 .into(),
@@ -784,6 +786,8 @@ mod tests {
     #[test]
     #[cfg(all(feature = "orchard", feature = "transparent-inputs"))]
     fn orchard_fallback_change_pool_is_promoted_to_ironwood_after_nu6_3() {
+        // Mainnet, which keeps Zcash's upgrade schedule: the Crosslink Testnet activates every
+        // upgrade through NU6.3 at height 1, so it has no height before NU6.3.
         // A caller that names Orchard as its fallback change pool.
         let change_strategy = MultiOutputChangeStrategy::<_, MockWalletDb>::new(
             Zip317FeeRule::standard(),
@@ -843,11 +847,11 @@ mod tests {
             &[] as &[Infallible],
         );
 
-        let pre_nu6_3_height: TargetHeight = Network::TestNetwork
+        let pre_nu6_3_height: TargetHeight = Network::MainNetwork
             .activation_height(NetworkUpgrade::Nu5)
             .unwrap()
             .into();
-        let post_nu6_3_height: TargetHeight = Network::TestNetwork
+        let post_nu6_3_height: TargetHeight = Network::MainNetwork
             .activation_height(NetworkUpgrade::Nu6_3)
             .unwrap()
             .into();
@@ -855,7 +859,7 @@ mod tests {
         // Before NU6.3, value may freely enter the Orchard pool, so the fallback is honoured
         // as given and the change is returned to Orchard.
         let pre_nu6_3_balance = change_strategy.compute_balance::<_, Infallible>(
-            &Network::TestNetwork,
+            &Network::MainNetwork,
             pre_nu6_3_height,
             BlockHeight::from_u32(1),
             &PoolMigrationParams::new(AnchorRetentionInterval::ZIP_318),
@@ -882,7 +886,7 @@ mod tests {
         // output is charged to the Ironwood bundle instead of the Orchard one, and each pads
         // to the same two-action floor.
         let post_nu6_3_balance = change_strategy.compute_balance::<_, Infallible>(
-            &Network::TestNetwork,
+            &Network::MainNetwork,
             post_nu6_3_height,
             BlockHeight::from_u32(1),
             &PoolMigrationParams::new(AnchorRetentionInterval::ZIP_318),
@@ -976,6 +980,8 @@ mod tests {
     #[test]
     #[cfg(feature = "orchard")]
     fn ironwood_outputs_are_charged_actions() {
+        // Mainnet, which keeps Zcash's upgrade schedule: the Crosslink Testnet activates every
+        // upgrade through NU6.3 at height 1, so it has no height before NU6.3.
         // V6 transactions carry a separate Ironwood bundle, so a populated
         // Ironwood view must contribute its own actions to the fee rather than
         // being treated as zero. Compare two otherwise-identical balances that
@@ -987,7 +993,7 @@ mod tests {
             DustOutputPolicy::default(),
         );
 
-        let height = Network::TestNetwork
+        let height = Network::MainNetwork
             .activation_height(NetworkUpgrade::Nu5)
             .unwrap()
             .into();
@@ -1009,7 +1015,7 @@ mod tests {
 
         let without_ironwood = change_strategy
             .compute_balance(
-                &Network::TestNetwork,
+                &Network::MainNetwork,
                 height,
                 BlockHeight::from_u32(1),
                 &PoolMigrationParams::new(AnchorRetentionInterval::ZIP_318),
@@ -1025,7 +1031,7 @@ mod tests {
 
         let with_ironwood = change_strategy
             .compute_balance(
-                &Network::TestNetwork,
+                &Network::MainNetwork,
                 height,
                 BlockHeight::from_u32(1),
                 &PoolMigrationParams::new(AnchorRetentionInterval::ZIP_318),

@@ -1,0 +1,94 @@
+
+> tenderlink-d28-formal@0.1.0 test
+> npm run typecheck && quint test d28_tests.qnt --main d28_tests --max-samples 1 --seed 1 --verbosity 1 && quint test d28_tests.qnt --main heavy_tests --max-samples 1 --seed 1 --verbosity 1 && quint test boundary_tests.qnt --max-samples 1 --seed 1 --verbosity 1 && quint test quorums.qnt --max-samples 1 --seed 1 --verbosity 1 && quint test kernel.qnt --main kernel --max-samples 1 --seed 1 --verbosity 1 && quint test kernel.qnt --main justifiedKernel --max-samples 1 --seed 1 --verbosity 1 && quint test kernel.qnt --main brokenLockKernel --max-samples 1 --seed 1 --verbosity 1 && quint test durability.qnt --main durability_ok --max-samples 1 --seed 1 --verbosity 1 && quint test durability.qnt --main durability_nowbs --max-samples 1 --seed 1 --verbosity 1 && quint test durability.qnt --main durability_rollback --max-samples 1 --seed 1 --verbosity 1 && quint test durability.qnt --main durability_splitlock --max-samples 1 --seed 1 --verbosity 1
+
+
+> tenderlink-d28-formal@0.1.0 typecheck
+> quint typecheck d28.qnt && quint typecheck d28_tests.qnt && quint typecheck boundary_tests.qnt && quint typecheck kernel.qnt && quint typecheck durability.qnt && quint typecheck quorums.qnt
+
+
+  d28_tests
+    ok allDecideTest passed 1 test(s)
+    ok decidedFrameIsDisabledTest passed 1 test(s)
+    ok oldDecisionAfterAdvanceAndCrashTest passed 1 test(s)
+    ok latePolkaAfterNilPrecommitTest passed 1 test(s)
+    ok pendingDoesNotDecideUntilValidTest passed 1 test(s)
+    ok sameFrameJumpThenMergeTest passed 1 test(s)
+    ok futureFragmentsDoNotAccumulateTest passed 1 test(s)
+    ok equivocationReplacementRequiresSamePacketSupportTest passed 1 test(s)
+    ok duplicateSignerIsNotAQuorumTest passed 1 test(s)
+    ok crashKeepsOwnColumnsAndLockTest passed 1 test(s)
+    ok nilDoesNotUnlockTest passed 1 test(s)
+    ok formAAuthorizationSurvivesNewerVCAndCrashTest passed 1 test(s)
+    ok formBCanLockAfterNilPrevoteWithoutOldJustificationTest passed 1 test(s)
+    ok formBDoesNotJustifyOlderRoundTest passed 1 test(s)
+    ok weightedCutAndOwnExclusionTest passed 1 test(s)
+    ok mixedValuePrecommitsAreNotADecisionTest passed 1 test(s)
+    ok supportedReplacementNegativeControlTest passed 1 test(s)
+
+  17 passing (1703ms)
+
+  heavy_tests
+    ok loneCorrectHeavySignerDecidesTest passed 1 test(s)
+
+  1 passing (120ms)
+
+  boundary_tests
+    ok byzantineProposerViewsReachableTest passed 1 test(s)
+    ok exactThresholdsTest passed 1 test(s)
+    ok byzantineProposalCanStillDecideTest passed 1 test(s)
+    ok signatureByteIdentityIsNotSemanticIdentityTest passed 1 test(s)
+    ok invalidBodyNeverGetsHonestNonnilVoteTest passed 1 test(s)
+
+  5 passing (303ms)
+
+  quorums
+    ok strictThresholdTest passed 1 test(s)
+    ok inclusiveThresholdDistinguishedTest passed 1 test(s)
+
+  2 passing (27ms)
+
+  kernel
+    ok decisionReachableTest passed 1 test(s)
+    ok otherDecisionReachableTest passed 1 test(s)
+    ok laterDecisionReachableTest passed 1 test(s)
+    ok nilRetainsLockTest passed 1 test(s)
+    ok lockedConflictRejectedTest passed 1 test(s)
+
+  5 passing (186ms)
+
+  justifiedKernel
+    ok olderJustificationReachableTest passed 1 test(s)
+    ok currentPolkaIsNotOlderJustificationTest passed 1 test(s)
+
+  2 passing (83ms)
+
+  brokenLockKernel
+    ok brokenLockDetectedTest passed 1 test(s)
+
+  1 passing (48ms)
+
+  durability_ok
+    ok resignAfterCrashTest passed 1 test(s)
+    ok noSignBeforeCheckpointTest passed 1 test(s)
+    ok forgetUnsignedIntentTest passed 1 test(s)
+    ok noRollbackTest passed 1 test(s)
+    ok noLateLockTest passed 1 test(s)
+    ok noRevivalTest passed 1 test(s)
+
+  6 passing (196ms)
+
+  durability_nowbs
+    ok equivocationTest passed 1 test(s)
+
+  1 passing (38ms)
+
+  durability_rollback
+    ok rollbackTest passed 1 test(s)
+
+  1 passing (37ms)
+
+  durability_splitlock
+    ok lockLossTest passed 1 test(s)
+
+  1 passing (39ms)

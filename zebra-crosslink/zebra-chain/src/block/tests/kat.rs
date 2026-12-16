@@ -3,16 +3,17 @@
 //! change to any of these encodings, however it is made, fails here first.
 
 use crate::block::{
-    fat_pointer_digest, merkle::AuthDataRoot, ChainHistoryBlockTxAuthCommitmentHash,
-    ChainHistoryMmrRootHash, FatPointerSignature, FatPointerToBftBlock, PubKeyID,
+    fat_pointer_commitment, fat_pointer_digest, fat_pointer_signatures_digest,
+    merkle::AuthDataRoot, ChainHistoryBlockTxAuthCommitmentHash, ChainHistoryMmrRootHash,
+    FatPointerSignature, FatPointerToTFC, PubKeyID,
 };
-use zcash_primitives::bft::{BftHeight64, Blake3Hash};
+use zcash_primitives::bft::{BftHeight64, TFCHash};
 
 /// A precommit certificate for block hash `[0x5a; 32]` at height 9, round 2, signed by the
 /// deterministic keys `[7; 32]` and `[8; 32]` over the vote bytes (public key, then the 44-byte
 /// template).
-fn kat_fat_pointer() -> FatPointerToBftBlock {
-    let template = FatPointerToBftBlock::from_parts(Blake3Hash([0x5a; 32]), BftHeight64(9), 2, &[]);
+fn kat_fat_pointer() -> FatPointerToTFC {
+    let template = FatPointerToTFC::from_parts(TFCHash([0x5a; 32]), BftHeight64(9), 2, &[]);
     let signatures: Vec<FatPointerSignature> = [[7u8; 32], [8u8; 32]]
         .into_iter()
         .map(|seed| {
@@ -26,7 +27,7 @@ fn kat_fat_pointer() -> FatPointerToBftBlock {
             }
         })
         .collect();
-    FatPointerToBftBlock::from_parts(Blake3Hash([0x5a; 32]), BftHeight64(9), 2, &signatures)
+    FatPointerToTFC::from_parts(TFCHash([0x5a; 32]), BftHeight64(9), 2, &signatures)
 }
 
 /// The null pointer's digest is ZIP 244's zero terminator; a non-zero value would change the
@@ -34,7 +35,7 @@ fn kat_fat_pointer() -> FatPointerToBftBlock {
 #[test]
 fn kat_fat_pointer_digest_null() {
     assert_eq!(
-        hex::encode(fat_pointer_digest(&FatPointerToBftBlock::null())),
+        hex::encode(fat_pointer_digest(&FatPointerToTFC::null())),
         "0000000000000000000000000000000000000000000000000000000000000000"
     );
 }
@@ -66,7 +67,7 @@ fn kat_hash_block_commitments() {
     let null = ChainHistoryBlockTxAuthCommitmentHash::from_commitments(
         &history_root,
         &auth_data_root,
-        &fat_pointer_digest(&FatPointerToBftBlock::null()),
+        &fat_pointer_digest(&FatPointerToTFC::null()),
     );
     let two_signers = ChainHistoryBlockTxAuthCommitmentHash::from_commitments(
         &history_root,
@@ -80,5 +81,34 @@ fn kat_hash_block_commitments() {
     assert_eq!(
         hex::encode(<[u8; 32]>::from(two_signers)),
         "d7cf4a7fe197960485428a0ce8d59066950c542f7d29602116aebc7fd96560fb"
+    );
+}
+
+/// The 2-signer pointer's `S`, its half of the commitment, and the `hashBlockCommitments` that
+/// pairs that half with ZIP 244's commitment over the same roots.
+#[test]
+fn kat_hash_block_commitments_beside_zip_244() {
+    let fat_pointer = kat_fat_pointer();
+    let zip_244 = ChainHistoryBlockTxAuthCommitmentHash::from_commitments(
+        &ChainHistoryMmrRootHash::from([0x11; 32]),
+        &AuthDataRoot::from([0x22; 32]),
+        &[0; 32],
+    );
+    assert_eq!(
+        hex::encode(fat_pointer_signatures_digest(&fat_pointer)),
+        "5b9f1c3cb7d3dd9084f68875a82ea499143e6884a04e78263520018879c2dcac"
+    );
+    assert_eq!(
+        hex::encode(fat_pointer_commitment(&fat_pointer)),
+        "46ac2c1d04a903e7800635accd803658c83bc78cf62aa2de60351753e7e9e364"
+    );
+    assert_eq!(
+        hex::encode(<[u8; 32]>::from(
+            ChainHistoryBlockTxAuthCommitmentHash::from_zip_244_and_fat_pointer(
+                &zip_244,
+                &fat_pointer_commitment(&fat_pointer),
+            )
+        )),
+        "1f1783a5ad4d16c94c01417441eebeebb2ecfefd808829d429ef2399e730ff7e"
     );
 }

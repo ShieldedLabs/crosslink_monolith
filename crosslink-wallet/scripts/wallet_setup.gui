@@ -1,0 +1,70 @@
+# scene setup
+size mainline
+expect "Set up your wallet"
+expect_not "Your Wallet"
+shot setup
+size minspec
+shot setup_small
+# Text of 16 and 32 bytes whose 8-byte halves match once shared a hash in Clay's measure cache.
+type abandon abandon abandon abandon
+key backspace
+key backspace
+key backspace
+key backspace
+key backspace
+key backspace
+key backspace
+key backspace
+key backspace
+key backspace
+key backspace
+key backspace
+key backspace
+key backspace
+key backspace
+key backspace
+key backspace
+find abandon
+down ctrl
+key a
+up ctrl
+type abandon abandon abandon abandon
+expect "abandon abandon abandon abandon"
+down ctrl
+key a
+up ctrl
+key backspace
+type mushroom mushroom mushroom mushroom mushroom mushroom mushroom mushroom mushroom mushroom mushroom mushroom mushroom mushroom mushroom mushroom mushroom mushroom mushroom mushroom mushroom mushroom mushroom mushroom
+expect "Invalid seed phase entered."
+shot long_phrase
+down ctrl
+key a
+up ctrl
+type abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon
+expect "Invalid seed phase entered."
+expect_not "24 words."
+key enter
+expect "Set up your wallet"
+shot invalid
+down ctrl
+key a
+up ctrl
+type abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon art
+expect "24 of 24 words"
+expect "abandon"
+expect "art"
+shot valid
+size mainline
+shot valid_large
+down ctrl
+key a
+up ctrl
+shot selected
+key end
+key backspace
+expect "Invalid seed phase entered."
+type t
+expect "24 of 24 words"
+click "Restore wallet"
+frame 2
+expect "Your Wallet"

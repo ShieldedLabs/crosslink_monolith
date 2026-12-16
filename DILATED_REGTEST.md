@@ -10,11 +10,11 @@ remains practical.
 
     zebra-crosslink/dilated_regtest/run.sh [TARGET]
 
-Runs from Git Bash on Windows or a Linux shell; needs `curl`, `jq` and a debug `zebrad` built
-with `phuild.bat zebra-crosslink Debug Win64 -p zebrad`. Everything it writes goes to
+Runs from Git Bash on Windows or a Linux shell; needs `curl`, `jq` and a `zebrad` built
+with `phuild.bat zebra-crosslink Release Win64 -p zebrad`. Everything it writes goes to
 `zebra-crosslink/dilated_regtest/out/` (ignored by git): the rendered node configs, both
 state directories and both nodes' logs, with the pre-restart logs kept beside them as
-`node<n>.log.1`. Exit status 0 is a pass. A run that has not finished after two minutes of wall
+`node<n>.log.1`. Exit status 0 is a pass. A run that has not finished after three minutes of wall
 clock stops its nodes and fails.
 
 ## What it does
@@ -32,11 +32,13 @@ clock stops its nodes and fails.
    bootstrap roster height (300),
    because BFT height 1's roster is the set of stakes at that height and an empty roster means
    BFT never starts.
-4. Mines through `generate` without pausing until node 0's tip reaches the restart height,
-   halfway between the activation height and `TARGET`, printing a sample of both nodes every
-   50 blocks.
+4. Mines through `generate` until node 0's tip reaches the restart height, halfway between the
+   activation height and `TARGET`: in batches of up to 100 blocks below the activation height,
+   and above it four blocks at a time, each four waiting for BFT's next decision. BFT decides
+   about once in 2.4 seconds of real time however fast blocks arrive, so blocks mined faster
+   leave finality behind. It prints a sample of both nodes every 24 blocks.
 5. Kills both nodes, moves their logs aside and starts them again against the same state
-   directories, then mines on to `TARGET` (default 650). The kill is hard, so each node comes
+   directories, then mines on to `TARGET` (default 500). The kill is hard, so each node comes
    back at its committed height rather than its old tip and re-mines the difference.
 6. Checks both nodes and prints `PASS` or every failed check.
 
@@ -59,7 +61,12 @@ clock stops its nodes and fails.
 
 ## Timing
 
-The dilation applies to the consensus clock and the miner's pacing, and within tenderlink to
+The measurements and Tenderlink timer behavior in this section describe the legacy engine.
+D28 keeps its gossip, request and round timers on monotonic wall-clock time; PoW calendar
+and miner pacing still use the configured dilation. The D28 harness below mines continuously
+but does not assert these legacy throughput numbers.
+
+The dilation applies to the consensus clock and the miner's pacing, and within legacy Tenderlink to
 the send tick and to the Prevote and Precommit timeouts, all through
 `zebra_debug_time::real_duration`. A step's timeout dilates exactly when the thing it waits for
 dilates: Prevote and Precommit wait on vote gossip, which leaves on the dilated tick, while
@@ -96,3 +103,60 @@ round number, so a pause of three minutes has cost seven minutes of BFT recovery
 - The run is a step of every change under the rules in `CRATE_REMOVAL.md`, after the node tests pass
   and before its commit is pushed. Wired to a post-commit hook or a self-hosted runner it
   becomes the system test for every commit on `dev`.
+
+## D28
+
+`zebrad` starts the bounded D28 runtime when BFT activates. There is no engine-selection flag.
+The existing BFT block, fat-pointer, vote-signature and namespace contracts are unchanged; D28
+control/evidence messages are a new finalizer protocol. All finalizers in a test network must run
+D28. The standalone `tenderlink` demonstration binary and legacy algorithm tests are not the node
+runtime.
+
+The harness below funds and bonds through a headless `crosslink-wallet` (with `--faucet`) linked
+to node 0 over STP, which serves the `wallet_*` and `requestfaucetdonation` JSON-RPCs.
+
+Build and run the real four-node acceptance network from the repository root:
+
+```sh
+cargo build --manifest-path zebra-crosslink/Cargo.toml --locked -p zebrad --bin zebrad --profile release-iter
+cargo build --manifest-path crosslink-wallet/Cargo.toml --release --bin crosslink-wallet
+python3 zebra-crosslink/dilated_regtest/d28_network.py selftest
+python3 zebra-crosslink/dilated_regtest/d28_network.py run \
+  --binary "$PWD/zebra-crosslink/target/release-iter/zebrad" \
+  --wallet "$PWD/crosslink-wallet/target/release/crosslink-wallet" \
+  --crash-restart
+# A separate fresh network also exercises late admission and a withholding/offline finalizer:
+python3 zebra-crosslink/dilated_regtest/d28_network.py run \
+  --binary "$PWD/zebra-crosslink/target/release-iter/zebrad" \
+  --wallet "$PWD/crosslink-wallet/target/release/crosslink-wallet" \
+  --late-finalizer --offline-finalizer --crash-restart
+```
+
+The Python 3.11+ harness requires Linux `unshare` and `ip`, and refuses to fall back from a
+fresh rootless network namespace to the host network. It creates a new private output directory,
+prints its path, and preserves configs, boot logs, certificates, PoW-prefix checks and results.
+`--out` can name a **new** directory. It starts only local owned children, funds and bonds four
+finalizers, activates the existing strict chain-certificate gate, and checks post-restart progress.
+`restart-signer.json` proves a survivor received a new certificate signed by the restarted member;
+`accepted-carrier.json` records an actual common PoW header carrying a retained post-restart BFT
+decision in the unchanged fat-pointer encoding. These are a shared BFT checkpoint and evidence of
+resumed signing, not an exhaustive BFT-prefix comparison or an independent power-loss proof.
+The default deadline is one hour. Use the optimized build above for production-sized timing
+checks: unoptimized full-image validation and signing can exceed the protocol's service budgets.
+
+For a remotely deployed testnet, use the existing node configuration, initial-peer discovery,
+wallet/staking and bootstrap procedures with fresh chain state and fresh identities. The harness's
+predictable identities and short calendar are local test fixtures, **not deployment keys**. No
+mixed legacy/D28 finalizer deployment is supported. D28 starts only above the highest height in
+the node's legacy tenderlink WAL: a network whose finalizers all hold records at the same height
+waits forever, so start D28 on a fresh chain.
+
+D28 keeps one atomic signing image per key in `tenderlink_d28.img`, beside the seed and its
+`tenderlink.wal`, so deleting the state keeps it. The image is `4096 + 3*Bmax + 556*Nmax` bytes
+after a 48-byte header naming the key and the image size, so deployment limits cannot silently
+change on reopen. A mutation writes the changed regions to `tenderlink_d28.journal`, syncs it,
+then writes them in place; a crash leaves the old image or the new one. Every acknowledged
+mutation is synced before output. A storage failure stops signing.
+D28's workspace, evidence ownership and queued host requests have explicit bounds; STP has
+separate message/reassembly/inbox/outbox bounds. These are not a whole-node RSS bound or a bound
+on the unchanged historical chain database.

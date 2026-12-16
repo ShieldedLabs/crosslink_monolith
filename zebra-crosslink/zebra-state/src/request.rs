@@ -1501,7 +1501,7 @@ pub enum ReadRequest {
     /// state holds rather than the best chain alone.
     ///
     /// This is the `⪰bc` of the Crosslink 2 validity rules (FINALITY.md §3.4): Linearity
-    /// compares the snapshots of two BFT blocks, and honest context selection asks whether a
+    /// compares the snapshots of two TFCs, and honest context selection asks whether a
     /// decided block's snapshot lies on the chain a template extends.
     ///
     /// Returns [`ReadResponse::CrosslinkIsAncestor(None)`](ReadResponse::CrosslinkIsAncestor)
@@ -1528,9 +1528,9 @@ pub enum ReadRequest {
     CrosslinkAggregatedStakes(block::Hash),
 
     /// The fat pointer a block template at this PoW height should carry, extending this node.s
-    /// best tip: the newest decided bft-block the height may cite under the sigma-confirmation
-    /// rule and `do_not_include_until_bc_height`, whose snapshot lies on the best chain; else
-    /// the parent.s own pointer (honest context selection, FINALITY.md §3.4).
+    /// best tip: the newest decided bft-block the height may cite under the depth rule (before
+    /// FeaturenetUpgrade5) and `do_not_include_until_bc_height`, whose snapshot lies on the best
+    /// chain; else the parent.s own pointer (honest context selection, FINALITY.md §3.4).
     CrosslinkFatPointerToBftChainTip(BlockHeight64),
 
     /// The best chain from genesis to this height (the best tip if `None`), with the decided BFT

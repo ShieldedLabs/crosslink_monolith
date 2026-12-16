@@ -1,0 +1,6 @@
+'D28.Composition.Tests.history_reachable' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Composition.Tests.history_decision' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Composition.Tests.all_heights_accepted' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Composition.Tests.disjoint_rosters' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Composition.Tests.model_agreement' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Composition.Tests.three_heights' depends on axioms: [propext, Classical.choice, Quot.sound]

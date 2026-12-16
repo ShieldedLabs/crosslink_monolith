@@ -497,7 +497,6 @@ async fn nu6_funding_streams_and_coinbase_balance() -> Result<()> {
 
     let (_tx, rx) = tokio::sync::watch::channel(None);
 
-    let tfl_service: MockService<_, _, _, BoxError> = MockService::build().for_unit_tests();
 
     let (rpc, _) = RpcImpl::new(
         network.clone(),
@@ -506,7 +505,6 @@ async fn nu6_funding_streams_and_coinbase_balance() -> Result<()> {
         "0.0.1",
         "Zebra tests",
         mempool.clone(),
-        tower::buffer::Buffer::new(tfl_service.clone(), 1),
         state.clone(),
         read_state.clone(),
         block_verifier_router,
@@ -641,7 +639,7 @@ async fn nu6_funding_streams_and_coinbase_balance() -> Result<()> {
         &coinbase_txn,
         chain_history_root,
         &[],
-        block_template.fat_pointer_to_bft_block(),
+        block_template.fat_pointer_to_tfc(),
     );
 
     let block_template = BlockTemplateResponse::new(
@@ -666,7 +664,7 @@ async fn nu6_funding_streams_and_coinbase_balance() -> Result<()> {
         block_template.height(),
         block_template.max_time(),
         block_template.submit_old(),
-        block_template.fat_pointer_to_bft_block().clone(),
+        block_template.fat_pointer_to_tfc().clone(),
     );
 
     let proposal_block = proposal_block_from_template(&block_template, None, &net)?;
@@ -708,7 +706,7 @@ async fn nu6_funding_streams_and_coinbase_balance() -> Result<()> {
         &coinbase_txn,
         chain_history_root,
         &[],
-        block_template.fat_pointer_to_bft_block(),
+        block_template.fat_pointer_to_tfc(),
     );
 
     let block_template = BlockTemplateResponse::new(
@@ -733,7 +731,7 @@ async fn nu6_funding_streams_and_coinbase_balance() -> Result<()> {
         block_template.height(),
         block_template.max_time(),
         block_template.submit_old(),
-        block_template.fat_pointer_to_bft_block().clone(),
+        block_template.fat_pointer_to_tfc().clone(),
     );
 
     let proposal_block = proposal_block_from_template(&block_template, None, &net)?;
@@ -862,7 +860,6 @@ async fn nu6_3_block_template_proposal() -> Result<()> {
 
     let (_tx, rx) = tokio::sync::watch::channel(None);
 
-    let tfl_service: MockService<_, _, _, BoxError> = MockService::build().for_unit_tests();
 
     let (rpc, _) = RpcImpl::new(
         network.clone(),
@@ -871,7 +868,6 @@ async fn nu6_3_block_template_proposal() -> Result<()> {
         "0.0.1",
         "Zebra tests",
         mempool.clone(),
-        tower::buffer::Buffer::new(tfl_service.clone(), 1),
         state.clone(),
         read_state.clone(),
         block_verifier_router,

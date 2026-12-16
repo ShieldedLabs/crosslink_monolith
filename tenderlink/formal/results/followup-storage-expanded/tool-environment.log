@@ -1,0 +1,11 @@
+2026-11-29T18:35:51+00:00
+Linux x86_64
+Kani Rust Verifier 0.68.0 (standalone)
+6.11.0 (cbmc-6.11.0)
+rustc 1.100.0-nightly (8925ea358 2026-08-20)
+a0f84272664e45a6b9f1ad7671c2e20aa4523676fb57f5310c18b0a359278a6d  /var/tmp/d28-rust-arithmetic-20261129/tenderlink/formal/results/machine-arithmetic-toolchain/kani-0.68.0/bin/kani-driver
+01ae2ae74a9dc5673631e42256f780393081650f4a22d6f4220566c0deb1643a  /var/tmp/d28-rust-arithmetic-20261129/tenderlink/formal/results/machine-arithmetic-toolchain/kani-0.68.0/bin/cbmc
+d28cb0e099f1c7fe85910e03eaea7b04cdcb0ce88b393acd17cfa9e849fda820  /var/tmp/d28-rust-arithmetic-20261129/tenderlink/formal/results/machine-arithmetic-toolchain/rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/bin/rustc
+ddb69c8fc64914668d4fa89dcf9ee1cbcf5b62911ec93bf2e89b8e8ed8d70aa3  tenderlink/src/d28/durable.rs
+6f4327316b86f5080aa06d1d97b037a99550f527995abb8b834f632145cc276c  tenderlink/src/d28.rs
+b824b092fafd52c2efcfb17a3b6d0809d326e6a14ecf77f5ad346b0702374d46  tenderlink/formal/results/machine-arithmetic-tool-provenance.json

@@ -11,7 +11,7 @@
 //! Endpoints
 //!
 //! - `GET /healthy` — returns `200 OK` if the process is up and the node has at least
-//!   `min_connected_peers` recently live peers (default: 1). Otherwise `503 Service Unavailable`.
+//!   `min_connected_peers` connected STP peers (default: 1). Otherwise `503 Service Unavailable`.
 //! - `GET /ready` — returns `200 OK` if the node is near the chain tip, the estimated block lag is
 //!   within `ready_max_blocks_behind`, and the latest committed block is recent. On regtest/testnet,
 //!   readiness returns `200` unless `enforce_on_test_networks` is set.
@@ -38,7 +38,6 @@ use std::time::Instant;
 use std::{convert::Infallible, net::SocketAddr, sync::Arc, time::Duration};
 
 use bytes::Bytes;
-use chrono::Utc;
 use http_body_util::Full;
 use hyper::header::{CONTENT_LENGTH, CONTENT_TYPE};
 use hyper::server::conn::http1;
@@ -47,19 +46,10 @@ use hyper::{
     StatusCode,
 };
 use hyper_util::rt::TokioIo;
-use tokio::{
-    sync::watch,
-    task::JoinHandle,
-    time::{self, MissedTickBehavior},
-};
+use tokio::{sync::watch, task::JoinHandle};
 use tracing::{debug, info, warn};
 
 use zebra_chain::{chain_sync_status::ChainSyncStatus, parameters::Network};
-use zebra_network::AddressBookPeers;
-
-// Refresh peers on a short cadence so the cached snapshot tracks live network
-// conditions closely without hitting the address book mutex on every request.
-const PEER_METRICS_REFRESH_INTERVAL: Duration = Duration::from_secs(5);
 
 const METHOD_NOT_ALLOWED_MSG: &str = "method not allowed";
 const NOT_FOUND_MSG: &str = "not found";
@@ -77,7 +67,7 @@ where
     network: Network,
     chain_tip_metrics_receiver: watch::Receiver<ChainTipMetrics>,
     sync_status: SyncStatus,
-    num_live_peer_receiver: watch::Receiver<usize>,
+    pow_peers: watch::Receiver<Vec<SocketAddr>>,
 }
 
 /// Metrics tracking how long it's been since
@@ -110,15 +100,14 @@ impl ChainTipMetrics {
 /// # Panics
 ///
 /// - If the configured `listen_addr` cannot be bound.
-pub async fn init<AddressBook, SyncStatus>(
+pub async fn init<SyncStatus>(
     config: Config,
     network: Network,
     chain_tip_metrics_receiver: watch::Receiver<ChainTipMetrics>,
     sync_status: SyncStatus,
-    address_book: AddressBook,
+    pow_peers: watch::Receiver<Vec<SocketAddr>>,
 ) -> (JoinHandle<()>, Option<SocketAddr>)
 where
-    AddressBook: AddressBookPeers + Clone + Send + Sync + 'static,
     SyncStatus: ChainSyncStatus + Clone + Send + Sync + 'static,
 {
     let Some(listen_addr) = config.listen_addr else {
@@ -138,41 +127,17 @@ where
 
     info!("opened health endpoint at {}", local);
 
-    let (num_live_peer_sender, num_live_peer_receiver) = watch::channel(0);
-
-    // Seed the watch channel with the first snapshot so early requests see
-    // a consistent view even before the refresher loop has ticked.
-    if let Some(metrics) = num_live_peers(&address_book).await {
-        let _ = num_live_peer_sender.send(metrics);
-    }
-
-    // Refresh metrics in the background using a watch channel so request
-    // handlers can read the latest snapshot without taking locks.
-    let metrics_task = tokio::spawn(peer_metrics_refresh_task(
-        address_book.clone(),
-        num_live_peer_sender,
-    ));
-
     let shared = Arc::new(HealthCtx {
         config,
         network,
         chain_tip_metrics_receiver,
         sync_status,
-        num_live_peer_receiver,
+        pow_peers,
     });
 
     let server_task = tokio::spawn(run_health_server(listener, shared));
 
-    // Keep both async tasks tied to a single JoinHandle so shutdown and
-    // abort semantics mirror other components.
-    let task = tokio::spawn(async move {
-        tokio::select! {
-            _ = metrics_task => {},
-            _ = server_task => {},
-        }
-    });
-
-    (task, Some(local))
+    (server_task, Some(local))
 }
 
 async fn handle_request<SyncStatus>(
@@ -201,14 +166,12 @@ where
     Ok(response)
 }
 
-// Liveness: ensure we still have the configured minimum of recently live peers,
-// matching historical behaviour but fed from the cached snapshot to avoid
-// mutex contention.
+// Liveness: use the same connected STP peers as the GUI and RPCs.
 async fn healthy<SyncStatus>(ctx: &HealthCtx<SyncStatus>) -> Response<Full<Bytes>>
 where
     SyncStatus: ChainSyncStatus + Clone + Send + Sync + 'static,
 {
-    if *ctx.num_live_peer_receiver.borrow() >= ctx.config.min_connected_peers {
+    if ctx.pow_peers.borrow().len() >= ctx.config.min_connected_peers {
         simple_response(StatusCode::OK, "ok")
     } else {
         simple_response(StatusCode::SERVICE_UNAVAILABLE, "insufficient peers")
@@ -226,7 +189,7 @@ where
         return simple_response(StatusCode::OK, "ok");
     }
 
-    if *ctx.num_live_peer_receiver.borrow() < ctx.config.min_connected_peers {
+    if ctx.pow_peers.borrow().len() < ctx.config.min_connected_peers {
         return simple_response(StatusCode::SERVICE_UNAVAILABLE, "insufficient peers");
     }
 
@@ -261,42 +224,6 @@ where
             StatusCode::SERVICE_UNAVAILABLE,
             &format!("lag={remaining_sync_blocks} blocks"),
         )
-    }
-}
-
-// Measure peers on a blocking thread, mirroring the previous synchronous
-// implementation but without holding the mutex on the request path.
-async fn num_live_peers<A>(address_book: &A) -> Option<usize>
-where
-    A: AddressBookPeers + Clone + Send + Sync + 'static,
-{
-    let address_book = address_book.clone();
-    tokio::task::spawn_blocking(move || address_book.recently_live_peers(Utc::now()).len())
-        .await
-        .inspect_err(|err| warn!(?err, "failed to refresh peer metrics"))
-        .ok()
-}
-
-// Periodically update the cached peer metrics for all handlers that hold a
-// receiver. If receivers disappear we exit quietly so shutdown can proceed.
-async fn peer_metrics_refresh_task<A>(address_book: A, num_live_peer_sender: watch::Sender<usize>)
-where
-    A: AddressBookPeers + Clone + Send + Sync + 'static,
-{
-    let mut interval = time::interval(PEER_METRICS_REFRESH_INTERVAL);
-    interval.set_missed_tick_behavior(MissedTickBehavior::Delay);
-
-    loop {
-        // Updates are best-effort: if the snapshot fails or all receivers are
-        // dropped we exit quietly, letting the caller terminate the health task.
-        if let Some(metrics) = num_live_peers(&address_book).await {
-            if let Err(err) = num_live_peer_sender.send(metrics) {
-                tracing::warn!(?err, "failed to send to peer metrics channel");
-                break;
-            }
-        }
-
-        interval.tick().await;
     }
 }
 

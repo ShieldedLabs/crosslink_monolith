@@ -102,6 +102,7 @@ fn adjusted_mempool_misbehavior_score(
             (NetworkUpgrade::FeaturenetUpgrade1, NetworkUpgrade::FeaturenetUpgrade2),
             (NetworkUpgrade::FeaturenetUpgrade2, NetworkUpgrade::FeaturenetUpgrade3),
             (NetworkUpgrade::FeaturenetUpgrade3, NetworkUpgrade::FeaturenetUpgrade4),
+            (NetworkUpgrade::FeaturenetUpgrade4, NetworkUpgrade::FeaturenetUpgrade5),
         ]
         .into_iter()
         .any(|(old, new)| {
@@ -659,8 +660,9 @@ impl Service<Request> for Mempool {
         };
 
         if let Some(reset_tip_action) = reset_tip_action {
-            info!(
-                tip_height = ?reset_tip_action.best_tip_height(),
+            debug!(
+                name: "mempool.reset",
+                height = reset_tip_action.best_tip_height().0,
                 "resetting mempool: switched best chain, skipped blocks, or activated network upgrade"
             );
 

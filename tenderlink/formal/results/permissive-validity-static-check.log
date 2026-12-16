@@ -1,0 +1,5 @@
+tenderlink/formal/d28.qnt: OK
+tenderlink/formal/correspondence.qnt: OK
+tenderlink/src/d28/core.rs: OK
+PASS: correspondence predicate text matches after comment/whitespace removal
+PASS: no tracked-file diff; all three source pins match

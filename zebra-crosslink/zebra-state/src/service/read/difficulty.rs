@@ -415,6 +415,30 @@ mod tests {
     const PREV: u32 = 1_600_000_000;
     const GAP: u32 = 6 * SPACING;
 
+    /// Stock Testnet, with FeaturenetUpgrade2 moved above every other upgrade and above the
+    /// candidate block at `ACTIVE_HEIGHT + 1`, and FeaturenetUpgrade3 and FeaturenetUpgrade4, which must follow it,
+    /// unscheduled. Stock Testnet schedules FeaturenetUpgrade2 below the minimum-difficulty
+    /// start height, and no block is exempt from then on, so the rule under test never applies
+    /// there.
+    fn testnet_with_minimum_difficulty() -> Network {
+        use zebra_chain::parameters::testnet;
+
+        let stock = Network::new_default_testnet();
+        let Network::Testnet(stock_params) = &stock else {
+            unreachable!("the default testnet is a Testnet");
+        };
+        let mut heights = testnet::ConfiguredActivationHeights::from(stock_params.activation_heights());
+        let last_scheduled = stock_params.activation_heights().keys().last().expect("Testnet has upgrades").0;
+        heights.featurenet_upgrade_2 = Some(last_scheduled.max(ACTIVE_HEIGHT.0 + 1) + 1);
+        heights.featurenet_upgrade_3 = None;
+        heights.featurenet_upgrade_4 = None;
+        testnet::Parameters::build()
+            .with_activation_heights(heights)
+            .expect("valid activation heights")
+            .to_network()
+            .expect("valid parameters")
+    }
+
     /// Recent block difficulties and times in reverse order from the tip, with the most
     /// recent (first) block time equal to `PREV`. The difficulty thresholds are irrelevant
     /// to the minimum-difficulty rule under test.
@@ -446,7 +470,7 @@ mod tests {
     /// with `cur_time` clamped up to `PREV + GAP + 1`.
     #[test]
     fn eager_window_stays_standard_difficulty_and_is_not_future_dated() {
-        let network = Network::new_default_testnet();
+        let network = testnet_with_minimum_difficulty();
         let cur = PREV + GAP - SPACING;
         let mut result = chain_info(cur);
 
@@ -468,7 +492,7 @@ mod tests {
     /// A candidate time strictly past `PREV + GAP` switches to a minimum-difficulty template.
     #[test]
     fn past_the_threshold_switches_to_minimum_difficulty() {
-        let network = Network::new_default_testnet();
+        let network = testnet_with_minimum_difficulty();
         let cur = PREV + GAP + 2 * SPACING;
         let mut result = chain_info(cur);
 
@@ -492,7 +516,7 @@ mod tests {
     /// The gap is a strict `>`: exactly `PREV + GAP` is standard, `PREV + GAP + 1` is minimum.
     #[test]
     fn threshold_is_inclusive_for_standard_difficulty() {
-        let network = Network::new_default_testnet();
+        let network = testnet_with_minimum_difficulty();
 
         let mut at_threshold = chain_info(PREV + GAP);
         adjust_difficulty_and_time_for_testnet(
@@ -546,7 +570,7 @@ mod tests {
     /// adjustment is a no-op even on Testnet.
     #[test]
     fn below_start_height_is_a_no_op() {
-        let network = Network::new_default_testnet();
+        let network = testnet_with_minimum_difficulty();
         let cur = PREV + GAP - SPACING;
         let mut result = chain_info(cur);
 

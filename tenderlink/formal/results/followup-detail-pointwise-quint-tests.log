@@ -1,0 +1,8 @@
+COMMAND: timeout -k5s 60s tenderlink/formal/node_modules/.bin/quint test tenderlink/formal/detail_refinement_encoding_tests.qnt --main detail_refinement_encoding_tests --match pointwise --max-samples 1 --seed 1 --verbosity 2
+
+  detail_refinement_encoding_tests
+    ok pointwiseSignOnceTest passed 1 test(s)
+    ok pointwiseProjectionTest passed 1 test(s)
+
+  2 passing (365ms)
+SHELL_EXIT=0

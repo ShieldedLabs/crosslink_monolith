@@ -1,0 +1,24 @@
+   Compiling zebra-state v12.0.1 (/home/sam/dev/crosslink_monolith/zebra-crosslink/zebra-state)
+error[E0603]: struct import `ChainTipSender` is private
+    --> zebra-state/src/new_network/bft.rs:3818:30
+     |
+3818 |         use crate::service::{ChainTipSender, finalized_state::TypedColumnFamily, non_finalized_state::NonFinalizedState};
+     |                              ^^^^^^^^^^^^^^ private struct import
+     |
+note: the struct import `ChainTipSender` is defined here...
+    --> zebra-state/src/service.rs:50:52
+     |
+  50 |         chain_tip::{ChainTipBlock, ChainTipChange, ChainTipSender, LatestChainTip},
+     |                                                    ^^^^^^^^^^^^^^
+note: ...and refers to the struct `ChainTipSender` which is defined here
+    --> zebra-state/src/service/chain_tip.rs:140:1
+     |
+ 140 | pub struct ChainTipSender {
+     | ^^^^^^^^^^^^^^^^^^^^^^^^^ you could import this directly
+help: import `ChainTipSender` through the re-export
+     |
+3818 |         use crate::service::{service::chain_tip::ChainTipSender, finalized_state::TypedColumnFamily, non_finalized_state::NonFinalizedState};
+     |                              ++++++++++++++++++++
+
+For more information about this error, try `rustc --explain E0603`.
+error: could not compile `zebra-state` (lib test) due to 1 previous error

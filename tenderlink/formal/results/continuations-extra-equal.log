@@ -1,0 +1,14 @@
+2026-11-29T16:22:14Z
+96f4e350f24043a05be36482df8516caad7b5de5a87578be63f65eeb920b02b3  d28.qnt
+d8d729633748b187031dc5f83f151e2dc5947c1988bbf1389557d876159d0250  permissive_validity.qnt
+8107352b298c13291624b6b537b94e65c4f3be66faf0d9115fc20d1ae34cbc31  permissive_validity_tests.qnt
+e284d77e3e6bf995168a7c23a89f1db6e8d27a88ab9c7f754c540f7fd2df5144  permissive_validity_continuations.qnt
+Extra exploration: equal weights, seed 292911, 1000 replayed certified-prefix continuations, 100 original-wrapper transitions each; assertions after transitions, no guard filtering. Sampling only.
+
+  permissiveContinuationsEqual
+    ok permissiveContinuationsEqual::permissiveValidityContinuationCases::certifiedRandomContinuationTest passed 1000 test(s)
+
+  1 passing (185981ms)
+EXTRA_EQUAL_CONTINUATIONS_PASS
+2026-11-29T16:25:24Z
+EXIT=0

@@ -83,6 +83,11 @@ pub struct Entry {
 }
 
 impl Entry {
+    /// The entry in `zcash_history::Entry`'s serialization, zero-padded.
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.inner
+    }
+
     /// Reconstructs an [`Entry`] from raw serialized bytes written by an earlier database
     /// format, zero-padding (or truncating) to the current [`zcash_history::MAX_ENTRY_SIZE`].
     ///
@@ -304,6 +309,7 @@ impl Version for zcash_history::V1 {
             | NetworkUpgrade::FeaturenetUpgrade2
             | NetworkUpgrade::FeaturenetUpgrade3
             | NetworkUpgrade::FeaturenetUpgrade4
+            | NetworkUpgrade::FeaturenetUpgrade5
             | NetworkUpgrade::Nu7 => {}
             #[cfg(zcash_unstable = "zfuture")]
             NetworkUpgrade::ZFuture => {}

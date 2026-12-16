@@ -1,0 +1,53 @@
++ ulimit -v 4194304
++ lean=/var/tmp/d28-unbounded-20261129/tenderlink/formal/results/unbounded-toolchain/lean-4.19.0-linux/bin/lean
++ root=/var/tmp/d28-composition-20261129/tenderlink/formal/results/validity-final-private
++ export LEAN_PATH=/var/tmp/d28-composition-20261129/tenderlink/formal/results/validity-final-private
++ LEAN_PATH=/var/tmp/d28-composition-20261129/tenderlink/formal/results/validity-final-private
++ date -u +%FT%TZ
+2026-11-29T15:00:36Z
++ /var/tmp/d28-unbounded-20261129/tenderlink/formal/results/unbounded-toolchain/lean-4.19.0-linux/bin/lean --version
+Lean (version 4.19.0, x86_64-unknown-linux-gnu, commit 6caaee842e94, Release)
++ sha256sum /var/tmp/d28-unbounded-20261129/tenderlink/formal/results/unbounded-toolchain/lean-4.19.0-linux/bin/lean /var/tmp/d28-composition-20261129/tenderlink/formal/results/validity-final-private/unbounded.lean /var/tmp/d28-composition-20261129/tenderlink/formal/results/validity-final-private/unbounded_protocol.lean /var/tmp/d28-composition-20261129/tenderlink/formal/validity_unbounded.lean
+92c3d35b5bfaa5e0fea413a775d504cf46cd95e1345df61c2274f76779e7e023  /var/tmp/d28-unbounded-20261129/tenderlink/formal/results/unbounded-toolchain/lean-4.19.0-linux/bin/lean
+bcbb9710e7159b8c8748ec58ec4a915fbd6d808875e60571cc53a25fe9fcea0c  /var/tmp/d28-composition-20261129/tenderlink/formal/results/validity-final-private/unbounded.lean
+2af2dd7895c20b42d8bfdfaed78e9661033ac781dd67ea5ab09aa7db5d409dd7  /var/tmp/d28-composition-20261129/tenderlink/formal/results/validity-final-private/unbounded_protocol.lean
+d5fef44f415ed95e967bda92de72edfff0497f9599cc91b34aa18797b16e928d  /var/tmp/d28-composition-20261129/tenderlink/formal/validity_unbounded.lean
++ /var/tmp/d28-unbounded-20261129/tenderlink/formal/results/unbounded-toolchain/lean-4.19.0-linux/bin/lean -t0 -j2 --root=/var/tmp/d28-composition-20261129/tenderlink/formal/results/validity-final-private -o /var/tmp/d28-composition-20261129/tenderlink/formal/results/validity-final-private/unbounded.olean /var/tmp/d28-composition-20261129/tenderlink/formal/results/validity-final-private/unbounded.lean
++ /var/tmp/d28-unbounded-20261129/tenderlink/formal/results/unbounded-toolchain/lean-4.19.0-linux/bin/lean -t0 -j2 --root=/var/tmp/d28-composition-20261129/tenderlink/formal/results/validity-final-private -o /var/tmp/d28-composition-20261129/tenderlink/formal/results/validity-final-private/unbounded_protocol.olean /var/tmp/d28-composition-20261129/tenderlink/formal/results/validity-final-private/unbounded_protocol.lean
+'D28.Network.quorum_intersection' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Network.quorum_correct_weight' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Network.witness_correct' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Network.correct_quorum' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Network.quorum_witness_intersection' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.LocalInvariant.initial' does not depend on any axioms
+'D28.LocalInvariant.prevote' depends on axioms: [propext, Quot.sound]
+'D28.LocalInvariant.precommit' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.LocalInvariant.enter' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.reachable_local' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.uniquePolka' does not depend on any axioms
+'D28.lockBarrier' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.agreement' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.weighted_agreement' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.ThresholdNetwork.quorum_intersection' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.ThresholdNetwork.strict_iff_minimum' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.ThresholdNetwork.nonstrict_third_implies_overlap' depends on axioms: [propext, Quot.sound]
+'D28.threshold_agreement' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.execution_agreement' depends on axioms: [propext, Classical.choice, Quot.sound]
++ /var/tmp/d28-unbounded-20261129/tenderlink/formal/results/unbounded-toolchain/lean-4.19.0-linux/bin/lean -t0 -j2 --root=/var/tmp/d28-composition-20261129/tenderlink/formal -o /var/tmp/d28-composition-20261129/tenderlink/formal/results/validity-final-private/validity_unbounded.olean /var/tmp/d28-composition-20261129/tenderlink/formal/validity_unbounded.lean
+'D28.Validity.CheckedStep.kernelStep' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Validity.CheckedReachable.kernelReachable' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Validity.provenance_step' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Validity.pc_provenance' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Validity.sound_pc_valid' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Validity.certificate_valid_of_sound_witness' does not depend on any axioms
+'D28.Validity.certificate_valid' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Validity.weighted_certificate_valid' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Validity.checked_agreement' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Validity.behavior_reachable' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Validity.Tests.solo_correct' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Validity.Tests.solo_quorum' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Validity.Tests.arbitrary_round_valid_certificate' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Validity.Tests.valid_certificate_at_every_round' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Validity.Tests.agreement_without_validity' depends on axioms: [propext, Classical.choice, Quot.sound]
++ printf 'VALIDITY_FRESH_TRUST_ZERO_PASS\n'
+VALIDITY_FRESH_TRUST_ZERO_PASS

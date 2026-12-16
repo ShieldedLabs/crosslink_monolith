@@ -27,7 +27,6 @@ pub struct FixupDbStakeCmd {
 
 impl Runnable for FixupDbStakeCmd {
     /// `fixup-db-stake` sub-command entrypoint.
-    #[allow(clippy::print_stderr)]
     fn run(&self) {
         let config = APPLICATION.config();
 
@@ -43,8 +42,11 @@ impl Runnable for FixupDbStakeCmd {
             &config.network.network,
             self.verify,
         ) {
-            eprintln!("fixup-db-stake failed: {error}");
-            std::process::exit(1);
+            super::exit_with_error(
+                1,
+                "state.repair_failed",
+                format_args!("fixup-db-stake failed: {error}"),
+            );
         }
     }
 }

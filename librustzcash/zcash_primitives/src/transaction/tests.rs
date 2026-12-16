@@ -88,6 +88,9 @@ fn v5_auth_commitment_in_nu6_3_does_not_include_ironwood_digest() {
     expected.update(empty_hash(b"ZTxAuthTransHash").as_bytes());
     expected.update(empty_hash(b"ZTxAuthSapliHash").as_bytes());
     expected.update(empty_hash(b"ZTxAuthOrchaHash").as_bytes());
+    // Crosslink folds a staking-action digest into every transaction's auth commitment, empty when
+    // there is none (txid.rs, `combine`): a consensus rule every Crosslink block was mined under.
+    expected.update(empty_hash(b"ZTxCrosslinkHash").as_bytes());
 
     let tx = TransactionData::from_parts(
         TxVersion::V5,
@@ -122,6 +125,9 @@ fn v6_empty_auth_commitment_uses_v6_shielded_personalizations() {
     expected.update(empty_hash(b"ZTxAuthSapliH_v6").as_bytes());
     expected.update(empty_hash(b"ZTxAuthOrchaH_v6").as_bytes());
     expected.update(empty_hash(b"ZTxAuthIrnwdH_v6").as_bytes());
+    // Crosslink folds a staking-action digest into every transaction's auth commitment, empty when
+    // there is none (txid.rs, `combine`): a consensus rule every Crosslink block was mined under.
+    expected.update(empty_hash(b"ZTxCrosslinkHash").as_bytes());
 
     let tx =
         TransactionData::from_parts_v6(BranchId::Nu6_3, 0, 0u32.into(), None, None, None, None)

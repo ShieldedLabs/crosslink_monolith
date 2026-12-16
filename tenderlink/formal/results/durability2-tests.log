@@ -1,0 +1,36 @@
+2026-11-29T14:13:50+00:00
+=== durability_ok ===
+
+  durability_ok
+    ok resignAfterCrashTest passed 1 test(s)
+    ok noSignBeforeCheckpointTest passed 1 test(s)
+    ok forgetUnsignedIntentTest passed 1 test(s)
+    ok noRollbackTest passed 1 test(s)
+    ok noLateLockTest passed 1 test(s)
+    ok noRevivalTest passed 1 test(s)
+    ok competingRelockTest passed 1 test(s)
+    ok nilPreservesLockTest passed 1 test(s)
+    ok committedChoiceCannotChangeTest passed 1 test(s)
+    ok publishBeforeOwnCheckpointTest passed 1 test(s)
+    ok retiredRoundReplayTest passed 1 test(s)
+    ok retiredHeightReplayTest passed 1 test(s)
+
+  12 passing (730ms)
+=== durability_nowbs ===
+
+  durability_nowbs
+    ok equivocationTest passed 1 test(s)
+
+  1 passing (85ms)
+=== durability_rollback ===
+
+  durability_rollback
+    ok rollbackTest passed 1 test(s)
+
+  1 passing (86ms)
+=== durability_splitlock ===
+
+  durability_splitlock
+    ok lockLossTest passed 1 test(s)
+
+  1 passing (69ms)

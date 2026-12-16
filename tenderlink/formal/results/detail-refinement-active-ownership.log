@@ -1,0 +1,24 @@
+HANDOFF SNAPSHOT 2026-11-29T16:00Z; NOT A COMPLETED RESULT
+Owner: this dedicated verify/d28-detail-refinement worktree; parent session4478 explicitly takes over after child handoff.
+Live th job25314: optimized full-preservation query, timeout590s +10s kill grace.
+Observed process chain (PID PPID PGID):
+3965956 2773749 3965956 th command wrapper
+3965957 3965956 3965957 /bin/sh command wrapper
+3965959 3965957 3965957 flock shared admission lock
+3965960 3965959 3965960 timeout -k10s590s
+3965961 3965960 3965960 Java/Apalache checker (-Xmx3g -XX:ActiveProcessorCount=2)
+
+No checker server is used by this direct TLA query. Compilation endpoint was localhost:8924.
+Input: results/detail-refinement-optimized-folded/detail_refinement_optimized.tla
+Input SHA256: c3c6369f06fcbeca8a8bcc8cf39595949a797d38a12da652085d3e20bcf8b8a3
+Action: check --init=optimizedInit --next=optimizedStep --inv=optimizedProof --length=1
+Output: results/detail-refinement-optimized-preservation.log (LIVE; intentionally not staged or included in final-pin manifest yet)
+Exact launcher is recorded in results/detail-refinement-commands.log.
+The shell appends SHELL_EXIT when it completes if the harness leaves the shell running.
+At handoff, parent/fresh agent owns result collection and ONLY these owned processes' cleanup.
+
+Original preservation: timeout124 at590s, no state-invariant result.
+Projection-only query: CANCELLED incomplete; State0 and two State1 checks passed, remaining alternatives unverified.
+Cancellation left old owned timeout/Java alive; explicit TERM cleanup verified both gone.
+Neutral nested flock/timeout reproduction confirmed the harness defect; cleaned up all neutral descendants/files.
+th bug report: 20261129T160035Z-c358dee7. No harness code changed.

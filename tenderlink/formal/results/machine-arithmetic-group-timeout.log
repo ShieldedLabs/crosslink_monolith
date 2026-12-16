@@ -1,0 +1,110 @@
+Extracted /var/tmp/d28-rust-arithmetic-20261129/tenderlink/formal/results/machine-arithmetic-generated.rs
+Command: /var/tmp/d28-rust-arithmetic-20261129/tenderlink/formal/results/machine-arithmetic-toolchain/kani-0.68.0/bin/kani-driver /var/tmp/d28-rust-arithmetic-20261129/tenderlink/formal/results/machine-arithmetic-generated.rs --output-format terse -j 2 -Z unstable-options --harness-timeout 240s
+Kani Rust Verifier 0.68.0 (standalone)
+CBMC 6.11.0
+warning: use of an unstable feature
+ --> <crate attribute>:1:12
+  |
+1 | #![feature(register_tool)]
+  |            ^^^^^^^^^^^^^
+  |
+  = note: requested on the command line with `--force-warn unstable-features`
+
+warning: Found the following unsupported constructs:
+             - caller_location (1)
+             - foreign function (2)
+         
+         Verification will fail if one or more of these constructs is reachable.
+         See https://model-checking.github.io/kani/rust-feature-support.html for more details.
+
+warning: 2 warnings emitted
+
+Thread 1: Checking harness chain_round_kind_injective...
+Thread 1: 
+VERIFICATION RESULT:
+ ** 0 of 95 failed (4 unreachable)
+
+VERIFICATION:- SUCCESSFUL
+Verification Time: 0.54552126s
+
+Thread 0: Checking harness group_duplicate_guard_no_weight_wrap_four_members...
+Thread 1: Checking harness chain_codec_roundtrip_all_bits...
+Thread 1: 
+VERIFICATION RESULT:
+ ** 0 of 153 failed (4 unreachable)
+
+VERIFICATION:- SUCCESSFUL
+Verification Time: 1.0892969s
+
+Thread 1: Checking harness round_guard_all_u64...
+Thread 1: 
+VERIFICATION RESULT:
+ ** 0 of 141 failed (2 unreachable)
+
+VERIFICATION:- SUCCESSFUL
+Verification Time: 0.16818392s
+
+Thread 1: Checking harness unique_subset_inductive_step_all_u64...
+Thread 1: 
+VERIFICATION RESULT:
+ ** 0 of 7 failed
+
+VERIFICATION:- SUCCESSFUL
+Verification Time: 0.09356914s
+
+Thread 1: Checking harness constructor_four_members_all_u64...
+Thread 1: 
+VERIFICATION RESULT:
+ ** 0 of 542 failed (5 unreachable)
+
+VERIFICATION:- SUCCESSFUL
+Verification Time: 4.3639817s
+
+Thread 1: Checking harness quorum_and_witness_all_u64...
+Thread 1: 
+VERIFICATION RESULT:
+ ** 0 of 158 failed (2 unreachable)
+
+VERIFICATION:- SUCCESSFUL
+Verification Time: 0.608122s
+
+Thread 1: Checking harness checked_round_generation_step_all_u64...
+Thread 1: 
+VERIFICATION RESULT:
+ ** 0 of 201 failed (2 unreachable)
+
+VERIFICATION:- SUCCESSFUL
+Verification Time: 0.48551878s
+
+Thread 1: Checking harness chain_nil_distinct_from_every_admitted_nonnil...
+Thread 1: 
+VERIFICATION RESULT:
+ ** 0 of 253 failed (5 unreachable)
+
+VERIFICATION:- SUCCESSFUL
+Verification Time: 1.5191039s
+
+Thread 1: Checking harness chain_admitted_vote_exact_fields...
+Thread 1: 
+VERIFICATION RESULT:
+ ** 0 of 309 failed (5 unreachable)
+
+VERIFICATION:- SUCCESSFUL
+Verification Time: 2.0611453s
+
+Thread 0: 
+CBMC failed
+VERIFICATION:- FAILED
+CBMC timed out. You may want to rerun your proof with a larger timeout or use stubbing to reduce the size of the code the verifier reasons about.
+
+Thread 0: Checking harness timeout_all_u64...
+Thread 0: 
+VERIFICATION RESULT:
+ ** 0 of 17 failed
+
+VERIFICATION:- SUCCESSFUL
+Verification Time: 25.664486s
+
+Manual Harness Summary:
+Verification failed for - group_duplicate_guard_no_weight_wrap_four_members
+Complete - 10 successfully verified harnesses, 1 failures, 11 total.

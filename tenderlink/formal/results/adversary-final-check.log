@@ -1,0 +1,96 @@
++ date -u
+2026-11-29T15:20:29+00:00
++ git rev-parse HEAD
+27b87571b1e5a1bbd97c0500a6b04528f0ddd56b
++ /var/tmp/d28-unbounded-20261129/tenderlink/formal/results/unbounded-toolchain/lean-4.19.0-linux/bin/lean --version
+Lean (version 4.19.0, x86_64-unknown-linux-gnu, commit 6caaee842e94, Release)
++ sha256sum /var/tmp/d28-unbounded-20261129/tenderlink/formal/unbounded.lean /var/tmp/d28-unbounded-20261129/tenderlink/formal/unbounded_local_refinement.lean /var/tmp/d28-unbounded-20261129/tenderlink/formal/unbounded_local_refinement_tests.lean /var/tmp/d28-unbounded-20261129/tenderlink/formal/unbounded_protocol.lean /var/tmp/d28-unbounded-20261129/tenderlink/formal/unbounded_refinement.lean /var/tmp/d28-unbounded-20261129/tenderlink/formal/unbounded_refinement_tests.lean /var/tmp/d28-unbounded-20261129/tenderlink/formal/unbounded_tests.lean /var/tmp/d28-unbounded-20261129/tenderlink/formal/UNBOUNDED.md /var/tmp/d28-unbounded-20261129/tenderlink/formal/adversary_refinement.lean /var/tmp/d28-unbounded-20261129/tenderlink/formal/results/unbounded-toolchain/lean-4.19.0-linux/bin/lean
+bcbb9710e7159b8c8748ec58ec4a915fbd6d808875e60571cc53a25fe9fcea0c  /var/tmp/d28-unbounded-20261129/tenderlink/formal/unbounded.lean
+ed063b85b748796c3f20ccef406db458aca9bcd1687ff04861377050c701cdb6  /var/tmp/d28-unbounded-20261129/tenderlink/formal/unbounded_local_refinement.lean
+54f71fd72f9eb74a57c9f84ae10f203e1b98d1eef99f191e6bf1da915660ab56  /var/tmp/d28-unbounded-20261129/tenderlink/formal/unbounded_local_refinement_tests.lean
+2af2dd7895c20b42d8bfdfaed78e9661033ac781dd67ea5ab09aa7db5d409dd7  /var/tmp/d28-unbounded-20261129/tenderlink/formal/unbounded_protocol.lean
+4e077b0fd069ab7b843d75a4922dd2e712ec3a8d370c36370e1de811bd6ee838  /var/tmp/d28-unbounded-20261129/tenderlink/formal/unbounded_refinement.lean
+9add66f29c0abff1eb35053f22004f935818d313857f7ee40b4e9484a8e14967  /var/tmp/d28-unbounded-20261129/tenderlink/formal/unbounded_refinement_tests.lean
+f648ef6e448b0c899499662e26fdf373017d4ad922c1ef88674938af28460aa6  /var/tmp/d28-unbounded-20261129/tenderlink/formal/unbounded_tests.lean
+1b0be976101ff2341a33e3c939fc2dd62c93025d9cf8b9146b81f6915209c439  /var/tmp/d28-unbounded-20261129/tenderlink/formal/UNBOUNDED.md
+abfaab1d682bcaae94e6b8f8ae6ddd3555d2cad0a58f7ff845b821bd84fdfdc9  /var/tmp/d28-unbounded-20261129/tenderlink/formal/adversary_refinement.lean
+92c3d35b5bfaa5e0fea413a775d504cf46cd95e1345df61c2274f76779e7e023  /var/tmp/d28-unbounded-20261129/tenderlink/formal/results/unbounded-toolchain/lean-4.19.0-linux/bin/lean
++ flock -s -w 120 /home/sam/.cache/serenum_release/memory-perf.lock timeout 600 sh -ec 'ulimit -v 4194304; for name in unbounded unbounded_protocol unbounded_tests unbounded_refinement unbounded_refinement_tests unbounded_local_refinement unbounded_local_refinement_tests adversary_refinement; do echo "FRESH_TRUST_ZERO_MODULE=$name"; cmp "$source/$name.lean" "$build/$name.lean"; "$lean" -t0 -j2 --root="$build" -o "$build/$name.olean" "$build/$name.lean" || exit "$?"; done'
+FRESH_TRUST_ZERO_MODULE=unbounded
+FRESH_TRUST_ZERO_MODULE=unbounded_protocol
+'D28.Network.quorum_intersection' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Network.quorum_correct_weight' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Network.witness_correct' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Network.correct_quorum' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Network.quorum_witness_intersection' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.LocalInvariant.initial' does not depend on any axioms
+'D28.LocalInvariant.prevote' depends on axioms: [propext, Quot.sound]
+'D28.LocalInvariant.precommit' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.LocalInvariant.enter' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.reachable_local' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.uniquePolka' does not depend on any axioms
+'D28.lockBarrier' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.agreement' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.weighted_agreement' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.ThresholdNetwork.quorum_intersection' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.ThresholdNetwork.strict_iff_minimum' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.ThresholdNetwork.nonstrict_third_implies_overlap' depends on axioms: [propext, Quot.sound]
+'D28.threshold_agreement' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.execution_agreement' depends on axioms: [propext, Classical.choice, Quot.sound]
+FRESH_TRUST_ZERO_MODULE=unbounded_tests
+'D28.Tests.arbitrary_round_decision' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Tests.boundary_no_correct_quorum' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Tests.older_justification_reachable' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Tests.rounded_beyond_third' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Tests.rounded_strict_quorum' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Tests.rounded_no_correct_quorum' depends on axioms: [propext, Classical.choice, Quot.sound]
+FRESH_TRUST_ZERO_MODULE=unbounded_refinement
+'D28.Authorization.Machine.invariant_initial' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Authorization.Machine.invariant_step' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Authorization.Machine.invariant' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Authorization.Machine.signed_polka_authorized' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Authorization.Machine.signed_agreement' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Authorization.Machine.published_agreement' depends on axioms: [propext, Classical.choice, Quot.sound]
+FRESH_TRUST_ZERO_MODULE=unbounded_refinement_tests
+'D28.Authorization.Tests.speculative_crash_rolls_back' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Authorization.Tests.committed_lock_before_signature' depends on axioms: [propext, Classical.choice, Quot.sound]
+FRESH_TRUST_ZERO_MODULE=unbounded_local_refinement
+'D28.Authorization.Local.OwnedStep.kernel' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Authorization.Local.Path.reachable' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Authorization.Local.barrier_frame' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Authorization.Local.invariant_step' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Authorization.Local.invariant' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Authorization.Local.published_agreement' depends on axioms: [propext, Classical.choice, Quot.sound]
+FRESH_TRUST_ZERO_MODULE=unbounded_local_refinement_tests
+'D28.Authorization.Local.Tests.arbitrary_round_published' depends on axioms: [propext, Classical.choice, Quot.sound]
+FRESH_TRUST_ZERO_MODULE=adversary_refinement
+'D28.Adversary.cumulative_correct_iff' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Adversary.cumulative_execution_agreement' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Adversary.Tests.equivocate_then_forget' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Adversary.overwrite_frame' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Adversary.overwrite_outside' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Adversary.arbitrary_outsider_step' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Adversary.Tests.arbitrary_round_with_outsider_updates' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Adversary.pv_subset' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Adversary.pc_subset' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Adversary.polka_lift' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Adversary.decision_lift' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Adversary.frame_stutters' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Adversary.initial_projects' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Adversary.local_projects' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Adversary.step_projects' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Adversary.reachable_projects' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Adversary.certificate_agreement' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Adversary.Path.reachable' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Adversary.Path.completed_pc_mono' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Adversary.finite_time_agreement' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Adversary.behavior_reachable' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Adversary.execution_agreement' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Adversary.weighted_execution_agreement' depends on axioms: [propext, Classical.choice, Quot.sound]
++ status=0
++ '[' 0 -eq 0 ']'
++ echo ADVERSARY_FRESH_EIGHT_MODULE_TRUST_ZERO_PASS
+ADVERSARY_FRESH_EIGHT_MODULE_TRUST_ZERO_PASS
++ date -u
+2026-11-29T15:20:46+00:00
++ exit 0

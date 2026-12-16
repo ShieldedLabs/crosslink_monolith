@@ -1058,6 +1058,15 @@ unsafe extern "C" {
         userData: *mut ::core::ffi::c_void,
     );
 }
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct Clay_MeasureTextBinding {
+    pub function: Option<unsafe extern "C" fn(Clay_StringSlice, *mut Clay_TextElementConfig, *mut ::core::ffi::c_void) -> Clay_Dimensions>,
+    pub userData: *mut ::core::ffi::c_void,
+}
+unsafe extern "C" {
+    pub fn Clay_SwapMeasureTextBinding(context: *mut Clay_Context, binding: Clay_MeasureTextBinding) -> Clay_MeasureTextBinding;
+}
 unsafe extern "C" {
     pub fn Clay_SetQueryScrollOffsetFunction(
         queryScrollOffsetFunction: ::core::option::Option<

@@ -1,0 +1,93 @@
+{
+  "source": "tenderlink/src/d28.rs",
+  "source_sha256": "6f4327316b86f5080aa06d1d97b037a99550f527995abb8b834f632145cc276c",
+  "template_sha256": "f4b7f9617a28f7afd906ffb97c73c8dcfa6bb6dc0aa07e5b8af1dcb79fa7fd24",
+  "driver_sha256": "e28c4f5577384895bb2e059f45c0a44f50cf6513ce01c0c44cbc97e3de00941e",
+  "generated_sha256": "6b4b9e2bdc1b72822d4f13e673514f49d22ead0b030e8d99391ae8bce81a576f",
+  "extraction": [
+    {
+      "marker": "pub enum Error {",
+      "line": 82,
+      "lines": 9,
+      "sha256": "643085b8b6cfc05540341983f30cbdfbc5f2086c120a2816fd15fe23658ebb32"
+    },
+    {
+      "marker": "pub enum VoteKind {",
+      "line": 235,
+      "lines": 5,
+      "sha256": "51bc63214cc25721901ee77084863128b977b607476d639f9da54b5ad52a2f5c"
+    },
+    {
+      "marker": "impl VoteKind {",
+      "line": 240,
+      "lines": 5,
+      "sha256": "c506f09bb92d8e27fce93bda429d7739cedaf6fa4cc39a04607bd85760afdd26"
+    },
+    {
+      "marker": "pub struct VoteContent {",
+      "line": 246,
+      "lines": 7,
+      "sha256": "484139c1724abd399ad9fdc3c94a41c354dd5a07c3296965b82ed219f7d94c92"
+    },
+    {
+      "marker": "pub enum Step {",
+      "line": 505,
+      "lines": 7,
+      "sha256": "d8bfa6dfd7baf60c0c93796ff0e489aa8c754c69c216b70f271c6b72a9c46864"
+    },
+    {
+      "marker": "fn check(&self)",
+      "line": 975,
+      "lines": 9,
+      "sha256": "66f73d6d56dde051b6f1362a4e302a1abdbc576642ee430edf37685bf4ec0b29"
+    },
+    {
+      "marker": "pub fn checkpoint(",
+      "line": 986,
+      "lines": 7,
+      "sha256": "171a72ac3418d550ce2a8e264ad27a6bf344c9adac566f23228467b5f9b0f57e"
+    },
+    {
+      "marker": "pub fn publication_checkpoint(",
+      "line": 995,
+      "lines": 7,
+      "sha256": "849750a86725aa7479ce55852a1a34a3cc3dc038582f1fc7189522c646cbba99"
+    },
+    {
+      "marker": "fn commit(&mut self, d: Descriptor)",
+      "line": 1002,
+      "lines": 3,
+      "sha256": "aa6a262c1d4b7ee21a784d830ba6d71c8e7627f2524340b5a0e269e1be75b4e8"
+    },
+    {
+      "marker": "fn finish<T>(",
+      "line": 1008,
+      "lines": 6,
+      "sha256": "4c2c0981afdd1da58fb80945eb9ff8443de6247273d1b4be4b3efb96b39d6d39"
+    },
+    {
+      "marker": "fn current(&self, v: &Vote)",
+      "line": 1144,
+      "lines": 4,
+      "sha256": "2065c16f429936821205da75bda15555a06f6e6b2e4f439a629bec1ecac85b82"
+    },
+    {
+      "marker": "fn own_current(",
+      "line": 1148,
+      "lines": 3,
+      "sha256": "5285ad544dca9ff40c3a12c8aab88684f5415616ba96f2ae951d6b164a3c09ad"
+    },
+    {
+      "marker": "fn materialize(",
+      "line": 1173,
+      "lines": 31,
+      "sha256": "603f19bf13e7f312d4f09d7f0c5581f90b1e8b6822f6e5c333408f567077cf83"
+    },
+    {
+      "marker": "fn vote(&mut self, k: VoteKind",
+      "line": 1204,
+      "lines": 40,
+      "sha256": "f4826a2b0ca0ee9812ed39b5c5d92582691e264197595f8ee968012c1f4af984"
+    }
+  ]
+}

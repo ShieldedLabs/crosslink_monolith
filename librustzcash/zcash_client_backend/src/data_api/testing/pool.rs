@@ -468,7 +468,7 @@ pub fn scan_full_block_detects_outputs<T: ShieldedPoolTester>(
         bits: 0,
         nonce: [0; 32],
         solution: vec![],
-        fat_pointer_to_bft_block: zcash_primitives::bft::FatPointerToBftBlock {
+        fat_pointer_to_tfc: zcash_primitives::bft::FatPointerToTFC {
             vote_for_block_without_finalizer_public_key: [0; 76 - 32],
             signatures: vec![],
         },
@@ -1082,6 +1082,7 @@ pub fn send_max_fee_overflow_is_an_error<T: ShieldedPoolTester>(
             _sapling_output_count: usize,
             _orchard_action_count: usize,
             _ironwood_action_count: usize,
+            _staking_action_count: usize,
         ) -> Result<Zatoshis, Self::Error> {
             Ok(Zatoshis::const_from_u64(MAX_MONEY))
         }

@@ -1,0 +1,7 @@
+Independent parent rerun:7/7 completed, healthy exit0, checks=1868, statuses={'SUCCESS': 1864, 'UNREACHABLE': 4}.
+All58 explicit template semantic assertion sites matched raw successful descriptions as a multiset; none unreachable.
+All four unreachable checks are the std::fmt::Arguments shift-overflow panic-format helper, not semantic assertions.
+Generated input byte-identical to coherent subagent suite: 3e55c5c25d344ca6c70d5c63040996a7b9c440a3061c15a608c7ea2931c62ff0.
+Source-extraction full-file hashes match current unchanged production. All default checker categories remain enabled.
+Initial audit parser failed its58-site count assertion: requiring a trailing semicolon found only56 sites and omitted two comma-terminated match-arm assertions. Second audit rejected the raw diagnostic extra quote pair (reported3 expected/0 matched for the target-width assertion). Direct raw inspection identified the extra quoting; corrected audit accounts for both forms and every literal assert!( site. Neither failed audit was counted as a pass.
+This independently reproduces the same model/interface boundaries; it does not remove codec/backend mocks or prove physical durability.

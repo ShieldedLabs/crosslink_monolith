@@ -1,0 +1,62 @@
+# Rendered by fork_sync.sh, once per node.
+[debug_time_dilation]
+start_unix_time = @START@
+multiplier = 90
+
+[consensus]
+checkpoint_sync = true
+
+[crosslink]
+public_address = "127.0.0.1:123@SLOT@@N@"
+explicit_bft_key_seed = "127.0.0.1:123@SLOT@@N@"
+disable_shipped_slashforks = true
+seed_file = "@OUT@/fork@N@.id/secret.seed"
+
+[mining]
+# Blocks come from the `generate` RPC alone, so each chain stops where the script leaves it.
+internal_miner = false
+miner_address = "@MINER@"
+
+[network]
+cache_dir = true
+initial_mainnet_peers = []
+initial_testnet_peers = []
+listen_addr = "[::]:8@RPC@@N@3"
+max_connections_per_ip = 1
+network = "Regtest"
+peerset_initial_target_size = 25
+
+# No stake is ever placed, so BFT stays off and the chains are proof of work alone.
+[network.testnet_parameters.crosslink]
+bootstrap_staking_height = 150
+bootstrap_roster_height = 300
+bootstrap_activation_height = 450
+staking_period = 150
+staking_day_window = 70
+staking_action_delay = 75
+
+# An upgrade inside the chains starts a second history tree, which a proof then has to span.
+[network.testnet_parameters.activation_heights]
+"NU6.3" = 1
+FeaturenetUpgrade1 = @UPGRADE@
+
+[rpc]
+cookie_dir = "@OUT@/fork@N@"
+enable_cookie_auth = false
+listen_addr = "127.0.0.1:8@RPC@@N@2"
+
+[state]
+cache_dir = "@OUT@/fork@N@"
+delete_old_database = true
+ephemeral = false
+network_identity_seed_string = "@SEED@"
+network_local_port = 12@SLOT@0@N@
+network_initial_peers = [@PEERS@]
+
+[state.network_checkpoint]
+height = 0
+hash = ""
+
+[tracing]
+filter = "info"
+use_color = false

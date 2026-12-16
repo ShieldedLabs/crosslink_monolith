@@ -58,7 +58,7 @@ pub const STATE_DATABASE_KIND: &str = "state";
 ///
 /// Instead of using this constant directly, use [`constants::state_database_format_version_in_code()`]
 /// or [`config::database_format_version_on_disk()`] to get the full semantic format version.
-const DATABASE_FORMAT_VERSION: u64 = 31;
+const DATABASE_FORMAT_VERSION: u64 = 32;
 
 /// The database format minor version, incremented each time the on-disk database format has a
 /// significant data format change.
@@ -69,6 +69,10 @@ const DATABASE_FORMAT_VERSION: u64 = 31;
 /// - breaking changes with compatibility code in all supported Zebra versions.
 ///
 /// Version history:
+/// - 32.1.0: Adds the `flyclient_node_by_end_height` column family: every perfect subtree of the
+///   ZIP 221 history trees, which FlyClient proofs of the chain's work are cut from. Databases
+///   from 32.0.0 and earlier are backfilled from the finalized blocks (`AddFlyclientNodes`
+///   format upgrade); the node offers no proof until that finishes.
 /// - 31.6.0: Adds the `bft_conflicting_certificates` column family: the certificate of each
 ///   conflicting BFT quorum this node has seen (a block other than the one it decided at that
 ///   height, with a valid certificate), by height and block, kept as evidence. Created empty when
@@ -103,7 +107,7 @@ const DATABASE_FORMAT_VERSION: u64 = 31;
 ///   the current width). New CFs are created and the wider records are read in place when the
 ///   database is opened, so this is a major bump that is restorable from the previous major
 ///   database format version (no resync, no data migration).
-const DATABASE_FORMAT_MINOR_VERSION: u64 = 6;
+const DATABASE_FORMAT_MINOR_VERSION: u64 = 1;
 
 /// The database format patch version, incremented each time the on-disk database format has a
 /// significant format compatibility fix.

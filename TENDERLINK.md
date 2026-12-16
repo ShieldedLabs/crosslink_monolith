@@ -1,14 +1,15 @@
 # Tenderlink and STP: open work
 
 Everything outstanding on the BFT engine (`tenderlink/src/lib.rs`) and its transport
-(`tenderlink/src/stp.rs`). Code is named by symbol, because line numbers drift.
+(the `shielded_transport_pigeon` 6.0 crate, wrapped by `tenderlink/src/transport.rs`). Code is named by symbol, because line numbers drift.
 
 | # | topic | state |
 |---|---|---|
 | 1 | Out-of-range proposal chunk index crashes the receiver | fixed (`5a6577e2`) |
 | 2 | Gossip by HAVE bitmaps under a per-peer byte budget, replacing the resend storm | committed; fuzz tests pass; not measured on a network |
-| 3 | Receive-side overload and backpressure | hard cap and duplicate skip shipped; the rest waits on a measurement |
+| 3 | Receive-side overload and backpressure | bounded inboxes and duplicate skip shipped; the rest waits on a measurement |
 | 4 | Line 28 checks the cited round | fixed and deployed (`b150bec0`); expert review not recorded |
+| 5 | Validity (`Pass`/`Fail`), and a vote check that differs between nodes | open (#521; #315 with PR #346 unmerged) |
 
 ## 1. An out-of-range proposal chunk index crashes the receiver
 
@@ -45,7 +46,9 @@ carry:
 
 Lemma 5 needs each timeout to exceed a small multiple of `Δ`, which timeouts that grow with the
 round eventually do; this change leaves them as they are. The budget adds to `Δ` at most the time
-one tick's budget takes to drain to a peer, per hop: 0.16 s at 1 Mbit/s.
+one tick's budget takes to drain to a peer, per hop: 0.16 s of payload at a 1 Mbit/s share of the
+connection. STP gives each busy send queue of a connection an equal byte share, so BFT shares it
+equally with the base protocol's Control and Bulk queues.
 
 ### How it works
 
@@ -56,7 +59,7 @@ All of it is in the gossip section of `tenderlink/src/lib.rs`, from `GOSSIP_BYTE
   round, for its height: the proposal id, a chunk bitmap, and a bitmap of finalizers per step for
   nil and for each value voted. A node sends each peer a HAVE in a tick when a round's holdings
   changed since it last told that peer, and every `HAVE_REFRESH_TICKS` (4) ticks a rotation over
-  all its rounds, as many as fit one datagram, in case one was lost. A HAVE carries a sequence
+  all its rounds, as many as fit one message of `PROPOSAL_PACKET_SIZE` (1,154) bytes, in case one was lost. A HAVE carries a sequence
   number taken from the clock, and a peer drops one no newer than the last it took.
 - **What is sent.** Each tick, after the HAVE, a node sends a peer every chunk and vote its newest
   HAVE does not list and that was not sent to it, or received from it, in the last retry interval.
@@ -74,10 +77,14 @@ All of it is in the gossip section of `tenderlink/src/lib.rs`, from `GOSSIP_BYTE
 - **A peer at another height.** One behind gets the precommits and chunks of the round that decided
   its height, from `recent_commit_round_cache`. One ahead gets only HAVEs, from which it catches this
   node up. A peer outside the active roster at our height gets only HAVEs, as before.
-- **Packets.** A vote packet holds at most `VOTES_PER_PACKET` (16) votes, so it fits one datagram,
-  and votes for one value plus nil votes. Every consensus packet keeps its status header, with the
-  need-ranges zeroed, since peers read heights and rounds from it. A peer that sends no HAVE within
+- **Packets.** A vote packet holds at most `VOTES_PER_PACKET` (16) votes, so it fits one `PROPOSAL_PACKET_SIZE` message,
+  and votes for one value plus nil votes. A packet starts with a 1-byte tag. Vote, chunk and control
+  packets follow it with a 12-byte status, the sender's height and round. A HAVE names its own height
+  and round, so it carries no status. A peer that sends no HAVE within
   `GOSSIP_FIRST_HAVE_WAIT_TICKS` (8) ticks is served from its status as if it held nothing.
+  `PROPOSAL_CHUNK_DATA_SIZE` stays 990, the room left when the tag took 16 bytes and the status 28
+  with its need-ranges, because decided heights store one proposer signature per chunk of that
+  size.
 
 `tenderlink::status_packet_needing_everything`, which the test harness sends its synthetic peers,
 is now a HAVE listing no rounds.
@@ -85,13 +92,13 @@ is now a HAVE listing no rounds.
 ### Against the requirements of 2026-09-23
 
 1. **A hard byte budget per peer per tick:** yes, less what the transport has queued. HAVEs, at most
-   one datagram per peer per tick, come on top.
+   one message per peer per tick, come on top.
 2. **Every old round stays reachable:** the rotation covers every round on at least a quarter of the
    budget, and rounds holding value precommits come early in the priority order.
 3. **Decisive votes and status before chunks and repair:** the priority order.
 4. **Back off per item:** HAVE bitmaps and the sent marks are per item. The retry timer is per peer
    and round.
-5. **Need-ranges are hints:** nothing reads them, and the statuses nodes send now carry none.
+5. **Need-ranges are hints:** they are gone from the status; nothing read them.
 6. **A transport ACK is not application receipt:** nothing uses ACKs.
 
 ### Tests
@@ -114,7 +121,7 @@ is now a HAVE listing no rounds.
   and the same budget.
 
 `CROSSLINK_FUZZ_SEED` replays a run and `CROSSLINK_FUZZ_CASES` sets its size (default 8). Run them
-with `phest.bat tenderlink Debug Win64 gossip_`. For the whole suite, add `-- --skip single_rt`:
+with `phest.bat tenderlink Release Win64 gossip_`. For the whole suite, add `-- --skip single_rt`:
 that test never ends, and its nodes all bind port 23485, so they crash the test process.
 
 ### Known limits
@@ -136,17 +143,26 @@ that test never ends, and its nodes all bind port 23485, so they crash the test 
 
 ### Still to do
 
-- Measure on a stalled height: bytes per second per peer and the `receive loop processed …
-  messages/s` line the node prints every 10 s. `PRINT_SEND_CS` reports per-peer sends each tick.
+- Measure on a stalled height: bytes per second per peer. The `bft.receive_loop` event (debug
+  level) reports messages retired per busy second every 10 s, once at least 10,000 messages
+  arrived in the window, and `bft.gossip_batch` (debug level) reports each peer's payload, HAVE and
+  backlog bytes every tick.
 
 ## 3. Receive-side overload and backpressure
 
 ### What is in the tree
 
-- **A hard cap.** `MAX_RECV_QUEUE_BYTES` (64 MiB) bounds the application-facing receive queue. Past
-  it messages are dropped and counted, and the node prints the queue's peak and drop counts
-  (`45ac515f`). The cap drops *after* STP has ACKed, so the sender never learns it is overrunning
-  the receiver.
+- **Bounded inboxes.** STP's receive ring holds 4,096 events (`TransportLimits::rings`); when it
+  is full, STP drops the message and counts it (`ring_receive_dropped_full`). The wrapper's
+  dispatcher drains the ring into one inbox per consumer, tenderlink's and `new_network`'s. Each
+  inbox holds at most 8,192 messages and 64 MiB, and each peer's share of it 1,024 messages and
+  8 MiB (`TransportLimits`), so a peer sending faster than its consumer drains loses its own
+  messages, not other peers'. Drops are counted (`inbox_dropped_messages`). Both drops come
+  after STP has ACKed the message, so the sender never learns it is overrunning the receiver.
+- **Receive memory budgets.** STP refuses a packet, and withholds its ACK, when a connection's or
+  the process's receive memory is exhausted. A full ring makes STP mark its ACKs with congestion
+  experienced (CE), whichever peer filled it, and the sender cuts its rate as for any congestion
+  event. The wrapper's inboxes give no such signal.
 - **Exact duplicates skip the signature check** (`25b12d36`). A vote or chunk byte-identical to one
   already verified and stored costs almost nothing. During a stall almost everything inbound is a
   duplicate, so this may be most of the fix by itself; that is unmeasured.
@@ -154,77 +170,60 @@ that test never ends, and its nodes all bind port 23485, so they crash the test 
 ### Decided
 
 1. Transport receipt is not application acceptance. Do not delay an ACK until the application has
-   consumed the message: the ACK bit is set before fragments are parsed, one datagram carries
-   several messages, the ACK bitmap is also the replay check, there is no durable per-message
-   handle, and an ACK later than the loss timeout is ignored, so under load the sender would never
-   see "acked" and would keep resending. The mechanism fails exactly when it is needed.
-2. **Withholding ACKs does not stop the sender.** STP has no retransmission, and its loss loop
-   retires in-flight packets without an ACK, so the send window reopens by itself. A peer that sees
-   no ACK for 15 seconds drops the connection.
-3. The order of work is: duplicate skip (done), the scheduler of section 2, and only then, **if a
-   mixed-version measurement still shows overload**, admission drops before the ACK. Old senders
-   never get the new scheduler, so pre-ACK drops are the only step that feeds congestion back to
-   them, as loss their CUBIC already understands, with no peer cooperation and no wire change.
-4. Pre-ACK admission drops are deliberate loss, not flow control. They report application overload
-   as path congestion and can slow fresh votes along with duplicates. If built:
-   - a fair share per connection, with a minimum accepted rate so ACKs and RTT samples keep flowing;
-   - deliberate drops reported to the application and counted apart from path loss, on both sides;
-   - the 64 MiB cap stays as the backstop for a peer that does not cooperate.
-5. Packet type 10 is now the `HAVE` of section 2, sent to every peer without negotiation, and it
+   consumed the message: one datagram carries several messages, there is no durable per-message
+   handle, and STP withholds an ACK only when it refuses a packet for lack of memory, table or
+   decoder room. A withheld ACK is not free: with data outstanding and no ACK progress for 2 s,
+   the sender stops sending and sends only probes, which stops all three channels to that peer,
+   BFT votes included. A peer expires 120 s after the later of its last ACK progress and its last
+   authenticated packet.
+2. Packet type 10 is the `HAVE` of section 2, sent to every peer without negotiation, and it
    means validated and incorporated. `WANT` and receive credit are not built. Do not change
-   `MAGIC2_APP_CROSSLINK` or renumber the vote types. The magic2 negotiation is a list, so offering
-   `[V2, V1]` is the backwards-compatible route for a future STP-level change.
-6. Later and optional: STP reports per-message ACK and loss to the sender as a faster "maybe
+   `MAGIC2_APP_CROSSLINK` or renumber the vote types. The magic2 negotiation is a list, so
+   offering `[V2, V1]` is the backwards-compatible route for a future STP-level change; the
+   offered and accepted lists are constants inside the STP crate, so that means changing the
+   crate, not the wrapper.
+3. Later and optional: STP reports per-message ACK and loss to the sender as a faster "maybe
    delivered" signal.
-7. ECN echo on queue pressure is at most a hint, counted apart from real congestion. NewNet needs
-   no new transport mechanism; it uses its existing request path.
+4. NewNet needs no new transport mechanism; it uses its existing request path on the Bulk and
+   Control queues.
 
 ### Constraints on anything built here
 
-- **Pressure is global and the remedy must be per peer.** The receive queue is one queue for all
-  connections. Throttling every peer because one floods punishes the honest ones, so per-peer byte
-  accounting comes first.
-- **The measure underestimates.** A batch leaves STP's byte count when the application takes it, so
-  a per-connection measure sees only what arrives while the application is busy. Size thresholds
-  knowing it can be off by about 2×.
-- **Measure standing queue, not instantaneous length.** A long queue that drains is fine and a short
-  one that never empties is not. The send side already reasons this way:
-  `UnreliableSendBuffer::current_byte_capacity` is in microseconds of data at the current rate.
+- **The wrapper is where pressure is lost.** The dispatcher empties STP's ring into inboxes that
+  drop silently, so a slow consumer never shows up as CE. The cheapest fix is to stop draining
+  the ring while a consumer's inbox is near full, so the ring fills and STP sends CE.
+- **Pressure is global at the ring and the remedy must be per peer.** The ring and its CE signal
+  are shared by every connection. Throttling every peer because one floods punishes the honest
+  ones.
 - **Throttling consensus traffic can entrench the stall that caused it.** The flood happens because
   BFT is stuck. Dropping the vote that would resolve the height turns a crash into a hang. Keep a
   floor below which a peer is never throttled, and let votes outrank proposal chunks.
-- **Layering.** The network thread owns the queue and the consumer owns the drain rate. Whatever is
-  measured has to be readable from the network thread without a lock on the consumer's path; the
-  exchange is a `mem::swap` under an atomic state word and it is hot.
-- **Judge any design against the send side.** `UnreliableSendBuffer` is already a bounded queue with
-  explicit byte accounting, capacity sized to a latency target, and `cut_to_size` dropping from the
-  front. STP also already has CUBIC rate control, a BDP-derived in-flight window, RTT estimation, ACK
-  pacing, ECN receive and echo, app-limited detection, and path-MTU probing. The receive side never
-  got the same treatment.
+- **BFT has no priority over block sync.** STP gives each busy queue of a connection the same byte
+  share. If priority matters, it needs a weighted queue in STP or a tighter Bulk budget in
+  `new_network`.
+- **Layering.** The wrapper's hub sits behind a `Mutex`, and a consumer takes its inbox with
+  `mem::take` under it.
+- **Send side.** Each (peer, channel) outbox is bounded by bytes and messages, and a message
+  enters STP's send ring only when STP can take it at once. STP's send queues are sized from a
+  latency target; `new_network` and standalone tenderlink pass one second, with a 512 KiB floor
+  and a 256 MiB ceiling.
 
 ### A byte budget is not a CPU budget
 
 Not fixed, and not covered by anything above. The receive loop accepts vote packets from any peer
 past the Noise handshake, and checks each vote against the roster key the vote names, not against
 who sent it. A vote with a bad signature is never stored, so it is verified in full every time it
-arrives (one Ed25519 check, roughly 50 to 200 µs). Nothing counts the failures or disconnects the
-sender. A peer sending current-height votes with junk signatures, 18 to a 1,240-byte packet, costs
+arrives (one Ed25519 check, roughly 50 to 200 µs). With debug logging on, the first failure for each
+height, round, roster index and packet type also trial-verifies the vote against every active
+roster key and the nil namespace, and adds an entry to `sig_fault_printed`, which is never
+cleared. Nothing counts the failures or disconnects the sender. A peer sending current-height votes with junk signatures, 18 to a 1,240-byte packet, costs
 about a millisecond of receive-loop time per packet; about 1,000 packets/s, roughly 1.2 MB/s,
-saturates the loop. Honest traffic backs up behind it and is dropped at the cap. Nothing has to
+saturates the loop. Honest traffic backs up behind it; each peer has its own share of the inbox,
+so it waits behind the flood's CPU time rather than being dropped by it. Nothing has to
 stall for this to work, and byte accounting will not flag it.
 
 The remedy charges failed signature checks to the sending peer and disconnects or throttles it past
 a limit, or accepts votes only from identified validator peers.
-
-### Open
-
-- The mixed-version stall test that decides point 3. It has to cover useful evidence, multi-fragment
-  messages, idle and active peers, and throttling at both ends at once.
-- Whether tenderlink's STP instance and `new_network`'s want different thresholds: BFT traffic is
-  small and latency-critical, block download is bulk and loss-tolerant.
-- Whether the reliable and unreliable channels share one pressure signal.
-- Who sets `target_queue_size_us`, `min_queue_size_bytes` and `max_queue_size_bytes`, and to what;
-  the receive side should probably borrow the same tuning.
 
 ## 4. Line 28
 
@@ -239,8 +238,6 @@ for the exact value, on round `vr`'s roster, whether or not `vr`'s proposal was 
 
 - Expert review of the diff. It is a change to when a validator prevotes, and a bug in it is shared
   by every upgraded node. None is recorded.
-- The deployed nodes run it without the scheduler of section 2, so round `vr`'s prevotes reach a
-  peer only by the old resend loop.
 
 ### What the change is and is not
 
@@ -297,3 +294,56 @@ Lines 36 and 49 are value-bound once a full valid proposal is present: the first
 other-value votes, later ones are rejected, and a second proposal value is a fault. A restart that
 forgets a node's lock and signed votes breaks the locked-honest-node assumption for every Tendermint
 rule, not only this one; the amnesiac-proposer flush is that known limitation.
+
+## 5. Validity: `Pass` and `Fail`
+
+Issue #521 sets out Tendermint's rules, what each of its guarantees rests on, and how tenderlink
+answers `valid()`. In short:
+
+### What Tendermint needs from `valid()`
+
+- **Agreement never reads it.** A rule that only turns a vote for a value into a nil vote, or makes
+  a vote later, keeps agreement. A rule that releases a lock without a later 2f+1, or precommits a
+  value without locking it, breaks it.
+- **Termination needs every honest node to accept an honest proposer's value** within the round's
+  timeouts after GST. Since Crosslink validity reads PoW blocks, that adds an assumption the paper
+  does not need: every block validation reads reaches every honest node within a bound after GST,
+  as the Gossip property says of messages. Fetching `MISSING_POW_BLOCKS` is what meets it.
+
+### How tenderlink answers it
+
+The validate closure answers `Pass` or `Fail`, with a `TMStatusReason`. Only `Pass` is final:
+`RoundData::proposal_is_valid` keeps it for the round. A `Fail` holds for the rest of one
+`bft_update` pass, so the closure is asked at most once a pass, and the next pass asks again. That is
+safe because agreement never reads `valid()`, and needed because a `Fail` may pass later: every
+reason but `None` names a cause that may go away (`TMStatusReason::may_pass_later`). They are
+`NeedsBlock { hash }`, which the host gives while it lacks a block validation reads
+(`needs_pow_block` in `new_network/bft.rs`) and which drives `MISSING_POW_BLOCKS` fetching;
+`BftDropped`; `ValidatorUnreachable`, when the closure cannot reach the sync thread; and
+`GenesisNotDerivable`, before the bootstrap genesis can be derived. Lines 22 and 28 prevote nil on
+any `Fail`. Lines 36 and 49 wait for `Pass`, so a node that prevoted nil for want of the block still
+precommits and decides once it arrives. `store_decision` parks a decision on a `Fail` that may pass
+later, since the next roster is the stake at the snapshot.
+
+`check_and_incorporate_msg` returns its own `MsgStatus`, whose `StoredBeforeProposal` is a value
+vote stored before any chunk of the round's proposal. Only tests read that return value.
+
+### Open
+
+- **Wait rather than prevote nil.** The paper's nearest model of a `Fail` that may pass later is a
+  proposal not yet received: the node waits at line 22 or 28, and the propose timeout prevotes nil if the
+  proposal never comes. Tenderlink prevotes nil at once, so a block arriving just after its proposal
+  costs that node's prevote. Waiting keeps agreement; its effect on decision time is unmeasured.
+- **Line 49's `valid(v)`** follows from line 36 with at most f faulty, since 2f+1 precommits include
+  f+1 honest nodes that checked it. Dropping it saves little: `store_decision` still parks until the
+  snapshot block arrives.
+- **A vote check that differs between nodes (#315, PR #346).** Whether a snapshot is on a node's
+  best chain differs between honest nodes, so it cannot be part of validity: line 49 would stop on
+  nodes on the other branch, and a `Pass` kept from before a reorg would let the precommit after it
+  through. As a separate check asked before each prevote and precommit, it keeps agreement but not
+  termination. A node locked on `v` whose snapshot leaves its best chain prevotes nil for the rest of
+  the height and can move its lock only to a value the other nodes alone carry past two thirds. Once
+  its stake plus the stake of silent nodes reaches one third, the height cannot decide while the
+  snapshot stays off its best chain. PR #346 tests the check with hand-written cases only.
+  `gossip_lets_the_state_machine_decide_heights`, with each node's check flipping at random, would
+  test agreement throughout and a decision once the checks agree.

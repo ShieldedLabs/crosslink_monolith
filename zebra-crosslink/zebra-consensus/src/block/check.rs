@@ -106,8 +106,7 @@ pub fn difficulty_threshold_is_valid(
 ///   - the target difficulty limit for `network` (PoWLimit), and
 ///   - the difficulty filter,
 ///
-/// based on the fields in `header`. From FeaturenetUpgrade2 the filter compares
-/// `header.hash_without_fat_pointer()` instead of `hash` (`Header::proof_of_work_omits_fat_pointer`).
+/// based on the fields in `header`.
 ///
 /// If the block is invalid, returns an error containing `height` and `hash`.
 pub fn difficulty_is_valid(
@@ -128,12 +127,7 @@ pub fn difficulty_is_valid(
     // https://zips.z.cash/protocol/protocol.pdf#blockheader
     //
     // The difficulty filter is also context-free.
-    let proof_of_work_hash = if Header::proof_of_work_omits_fat_pointer(network, *height) {
-        header.hash_without_fat_pointer()
-    } else {
-        *hash
-    };
-    if proof_of_work_hash > difficulty_threshold {
+    if hash > &difficulty_threshold {
         Err(BlockError::DifficultyFilter(
             *height,
             *hash,
@@ -161,7 +155,7 @@ pub fn equihash_solution_is_valid(header: &Header) -> Result<(), equihash::Error
 /// every height.
 pub fn fat_pointer_fits_active_roster(header: &Header, network: &Network, hash: &Hash) -> Result<(), BlockError> {
     let params = network.crosslink_parameters();
-    let fat_pointer = &header.fat_pointer_to_bft_block;
+    let fat_pointer = &header.fat_pointer_to_tfc;
     if fat_pointer.fits_active_roster(&params) {
         Ok(())
     } else {

@@ -1,0 +1,234 @@
+$ CARGO_BUILD_JOBS=2 CARGO_TARGET_DIR=/home/sam/dev/crosslink_monolith/zebra-crosslink/target TMPDIR=<worktree>/tenderlink/formal/results/followup-host-tmp flock -s -w120 /home/sam/.cache/serenum_release/memory-perf.lock timeout 600 cargo test --offline --locked -p zebra-state --lib host_integration_ -- --test-threads=1
+   Compiling zebra-state v12.0.1 (/var/tmp/crosslink-428-followup-20261129-host/zebra-crosslink/zebra-state)
+warning: function `note_decided_missing_pow_blocks` is never used
+   --> zebra-state/src/new_network/bft.rs:500:4
+    |
+500 | fn note_decided_missing_pow_blocks(bft_state: &TMState) {
+    |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `fetch_decided_round` is never used
+    --> zebra-state/src/new_network/bft.rs:1599:4
+     |
+1599 | fn fetch_decided_round(height: u64, active_roster_max_n: usize) -> Option<RoundData> {
+     |    ^^^^^^^^^^^^^^^^^^^
+
+warning: function `note_conflicting_quorum` is never used
+    --> zebra-state/src/new_network/bft.rs:1885:4
+     |
+1885 | fn note_conflicting_quorum(bft_state: &TMState) {
+     |    ^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `recency_status_from` is never used
+    --> zebra-state/src/new_network/bft.rs:3549:4
+     |
+3549 | fn recency_status_from(bft_state: &TMState, bft_key_address_map: &BftAddressMap) -> TFLRecencyStatus {
+     |    ^^^^^^^^^^^^^^^^^^^
+
+warning: variable `ACTIVATION` should have a snake case name
+   --> zebra-state/src/service/check/delegation.rs:911:13
+    |
+911 |         let ACTIVATION = u32::from(network.activation_height(NetworkUpgrade::FeaturenetUpgrade1).unwrap());
+    |             ^^^^^^^^^^ help: convert the identifier to snake case: `activation`
+    |
+    = note: `-W non-snake-case` implied by `-W nonstandard-style`
+    = help: to override `-W nonstandard-style` add `#[allow(non_snake_case)]`
+
+warning: `zebra-state` (lib test) generated 5 warnings
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 26.85s
+     Running unittests src/lib.rs (/home/sam/dev/crosslink_monolith/zebra-crosslink/target/debug/deps/zebra_state-2a6856bff32d9ab9)
+
+running 5 tests
+test new_network::bft::tests::host_integration_bootstrap_parks_until_aggregate_arrives ... ok
+test new_network::bft::tests::host_integration_constructor_ephemeral_cannot_restore_or_bootstrap ... ok
+test new_network::bft::tests::host_integration_known_empty_keeps_ghost_roster ... ok
+test new_network::bft::tests::host_integration_nonfinalized_snapshot_survives_real_finalization ... FAILED
+test new_network::bft::tests::host_integration_sources_wait_for_aggregate_and_retry ... ok
+
+failures:
+
+---- new_network::bft::tests::host_integration_nonfinalized_snapshot_survives_real_finalization stdout ----
+
+thread 'new_network::bft::tests::host_integration_nonfinalized_snapshot_survives_real_finalization' (4091711) panicked at zebra-state/src/new_network/bft.rs:3903:9:
+isolated host test failed:
+
+running 1 test
+test new_network::bft::tests::host_integration_nonfinalized_snapshot_survives_real_finalization ... FAILED
+
+failures:
+
+failures:
+    new_network::bft::tests::host_integration_nonfinalized_snapshot_survives_real_finalization
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 304 filtered out; finished in 1.41s
+
+
+[31m
+The application panicked (crashed).[39m
+Message:  [36minternal error: entered unreachable code: older transaction versions only exist in finalized blocks, because of the mandatory canopy checkpoint[39m
+Location: [35mzebra-state/src/service/non_finalized_state/chain.rs[39m:[35m2150[39m
+
+  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ BACKTRACE ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+  [96m                              ⋮ 8 frames hidden ⋮                               [0m
+   9: [91mzebra_state::service::non_finalized_state::chain::Chain::update_chain_tip_with_block_except_trees[0m[90m::ha5641ef1921580f4[0m
+      at [35m/var/tmp/crosslink-428-followup-20261129-host/zebra-crosslink/zebra-state/src/service/non_finalized_state/chain.rs[0m:[35m2150[0m
+      2148 │                 ),
+      2149 │ 
+  [37;1m    2150[0m [37;1m>[0m [37;1m                V1 { .. } | V2 { .. } | V3 { .. } => unreachable!([0m
+      2151 │                     "older transaction versions only exist in finalized blocks, because of the mandatory canopy checkpoint",
+      2152 │                 ),
+  10: [91mzebra_state::service::non_finalized_state::chain::Chain::update_chain_tip_with_block_parallel::{{closure}}::{{closure}}[0m[90m::hb632622e1f5eb0eb[0m
+      at [35m/var/tmp/crosslink-428-followup-20261129-host/zebra-crosslink/zebra-state/src/service/non_finalized_state/chain.rs[0m:[35m1869[0m
+      1867 │             scope.spawn_fifo(|_scope| {
+      1868 │                 partial_result =
+  [37;1m    1869[0m [37;1m>[0m [37;1m                    Some(self.update_chain_tip_with_block_except_trees(contextually_valid));[0m
+      1870 │             });
+      1871 │         });
+  11: [32mrayon_core::scope::ScopeFifo::spawn_fifo::{{closure}}::{{closure}}[0m[90m::h4e715f4c017febce[0m
+      at [35m/home/sam/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/rayon-core-1.13.0/src/scope/mod.rs[0m:[35m590[0m
+       588 │             // SAFETY: this job will execute before the scope ends.
+       589 │             let scope = scope_ptr.as_ref();
+  [37;1m     590[0m [37;1m>[0m [37;1m            ScopeBase::execute_job(&scope.base, move || body(scope))[0m
+       591 │         });
+       592 │         let job_ref = self.base.heap_job_ref(job);
+  12: [32m<core::panic::unwind_safe::AssertUnwindSafe<F> as core::ops::function::FnOnce<()>>::call_once[0m[90m::h49469f7209a8dcdc[0m
+      at [35m/rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/core/src/panic/unwind_safe.rs[0m:[35m274[0m
+  [96m                               ⋮ 1 frame hidden ⋮                               [0m
+  14: [32m__rust_try[0m[90m<unknown>[0m
+      at [35m<unknown source file>[0m:[35m<unknown line>[0m
+  [96m                              ⋮ 2 frames hidden ⋮                               [0m
+  17: [32mrayon_core::unwind::halt_unwinding[0m[90m::h6b41442620ade6e4[0m
+      at [35m/home/sam/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/rayon-core-1.13.0/src/unwind.rs[0m:[35m17[0m
+        15 │     F: FnOnce() -> R,
+        16 │ {
+  [37;1m      17[0m [37;1m>[0m [37;1m    panic::catch_unwind(AssertUnwindSafe(func))[0m
+        18 │ }
+        19 │ 
+  18: [32mrayon_core::scope::ScopeBase::execute_job_closure[0m[90m::hdf783a28eeac12e0[0m
+      at [35m/home/sam/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/rayon-core-1.13.0/src/scope/mod.rs[0m:[35m693[0m
+       691 │         FUNC: FnOnce() -> R,
+       692 │     {
+  [37;1m     693[0m [37;1m>[0m [37;1m        let result = match unwind::halt_unwinding(func) {[0m
+       694 │             Ok(r) => Some(r),
+       695 │             Err(err) => {
+  19: [32mrayon_core::scope::ScopeBase::execute_job[0m[90m::h0605fc64f71e3f37[0m
+      at [35m/home/sam/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/rayon-core-1.13.0/src/scope/mod.rs[0m:[35m683[0m
+       681 │         FUNC: FnOnce(),
+       682 │     {
+  [37;1m     683[0m [37;1m>[0m [37;1m        let _: Option<()> = Self::execute_job_closure(this, func);[0m
+       684 │     }
+       685 │ 
+  [96m                               ⋮ 1 frame hidden ⋮                               [0m
+  21: [32m<rayon_core::job::HeapJob<BODY> as rayon_core::job::Job>::execute[0m[90m::h8a6d29024a19856c[0m
+      at [35m/home/sam/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/rayon-core-1.13.0/src/job.rs[0m:[35m169[0m
+       167 │     unsafe fn execute(this: *const ()) {
+       168 │         let this = Box::from_raw(this as *mut Self);
+  [37;1m     169[0m [37;1m>[0m [37;1m        (this.job)();[0m
+       170 │     }
+       171 │ }
+  [96m                              ⋮ 18 frames hidden ⋮                              [0m
+  40: [32mstd::sys::thread::unix::Thread::new::thread_start[0m[90m::h982f9ea829d1b5fb[0m
+      at [35m/rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/std/src/sys/thread/unix.rs[0m:[35m127[0m
+
+Run with COLORBT_SHOW_HIDDEN=1 environment variable to disable frame filtering.
+
+stack backtrace:
+   0:     0x55d6c11f0352 - std::backtrace_rs::backtrace::libunwind::trace::hff358a60abf734fc
+                               at /rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/std/src/../../backtrace/src/backtrace/libunwind.rs:117:9
+   1:     0x55d6c11f0352 - std::backtrace_rs::backtrace::trace_unsynchronized::h3b121f916dd95ec6
+                               at /rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/std/src/../../backtrace/src/backtrace/mod.rs:66:14
+   2:     0x55d6c11f0352 - std::sys::backtrace::_print_fmt::hde0a62ded68798e9
+                               at /rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/std/src/sys/backtrace.rs:74:9
+   3:     0x55d6c11f0352 - <std::sys::backtrace::BacktraceLock::print::DisplayBacktrace as core::fmt::Display>::fmt::h93773fc827e3113d
+                               at /rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/std/src/sys/backtrace.rs:44:26
+   4:     0x55d6c12044ca - core::fmt::rt::Argument::fmt::h01eff69902dad97f
+                               at /rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/core/src/fmt/rt.rs:152:76
+   5:     0x55d6c12044ca - core::fmt::write::hed7b5c73d82ecb7c
+   6:     0x55d6c11b8e96 - std::io::default_write_fmt::h2f696ff5b8bbaa4b
+                               at /rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/std/src/io/mod.rs:639:11
+   7:     0x55d6c11b8e96 - std::io::Write::write_fmt::h5e66814db8a9cfce
+                               at /rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/std/src/io/mod.rs:1994:13
+   8:     0x55d6c11ce089 - std::sys::backtrace::BacktraceLock::print::h8b1d6fcc5a56d1a3
+                               at /rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/std/src/sys/backtrace.rs:47:9
+   9:     0x55d6c11ce089 - std::panicking::default_hook::{{closure}}::h2be84df4f189ae36
+                               at /rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/std/src/panicking.rs:292:27
+  10:     0x55d6c11cdf21 - std::panicking::default_hook::hf0ea8939246f43a9
+                               at /rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/std/src/panicking.rs:316:9
+  11:     0x55d6bfdb86ae - <alloc::boxed::Box<F,A> as core::ops::function::Fn<Args>>::call::h02d35e3888986252
+                               at /rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/alloc/src/boxed.rs:2220:9
+  12:     0x55d6bfdb86ae - test::test_main_with_exit_callback::{{closure}}::h939640a27d647173
+                               at /rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/test/src/lib.rs:145:21
+  13:     0x55d6c11ce3b2 - <alloc::boxed::Box<F,A> as core::ops::function::Fn<Args>>::call::hc9df09ff391af3e7
+                               at /rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/alloc/src/boxed.rs:2220:9
+  14:     0x55d6c11ce3b2 - std::panicking::panic_with_hook::hb4bd9ac1123582a0
+                               at /rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/std/src/panicking.rs:833:13
+  15:     0x55d6c11ce148 - std::panicking::panic_handler::{{closure}}::hde00dd15f5637fe2
+                               at /rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/std/src/panicking.rs:698:13
+  16:     0x55d6c11c7599 - std::sys::backtrace::__rust_end_short_backtrace::hb72197fa777c1785
+                               at /rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/std/src/sys/backtrace.rs:182:18
+  17:     0x55d6c11ac3ad - __rustc[4425a7e20b4c8619]::rust_begin_unwind
+                               at /rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/std/src/panicking.rs:689:5
+  18:     0x55d6c120ef4c - core::panicking::panic_fmt::ha59b517dd231f4da
+                               at /rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/core/src/panicking.rs:80:14
+  19:     0x55d6bf3ef8eb - zebra_state::new_network::bft::tests::isolated_host_test::h171bcc516c2804b0
+                               at /var/tmp/crosslink-428-followup-20261129-host/zebra-crosslink/zebra-state/src/new_network/bft.rs:3903:9
+  20:     0x55d6bf40b322 - zebra_state::new_network::bft::tests::host_integration_nonfinalized_snapshot_survives_real_finalization::h922ee254cc7547e1
+                               at /var/tmp/crosslink-428-followup-20261129-host/zebra-crosslink/zebra-state/src/new_network/bft.rs:4239:9
+  21:     0x55d6bf40c6c7 - zebra_state::new_network::bft::tests::host_integration_nonfinalized_snapshot_survives_real_finalization::{{closure}}::hf14d10ab99deaf4a
+                               at /var/tmp/crosslink-428-followup-20261129-host/zebra-crosslink/zebra-state/src/new_network/bft.rs:4238:75
+  22:     0x55d6bee7dea6 - core::ops::function::FnOnce::call_once::hfd88e2167e18c533
+                               at /rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/core/src/ops/function.rs:250:5
+  23:     0x55d6bfdb846b - core::ops::function::FnOnce::call_once::hddb3cd395c36bfbb
+                               at /rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/core/src/ops/function.rs:250:5
+  24:     0x55d6bfdb846b - test::__rust_begin_short_backtrace::h0b6a7601d9750bfa
+                               at /rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/test/src/lib.rs:663:18
+  25:     0x55d6bfdcbe7a - test::run_test_in_process::{{closure}}::h444209903f00b347
+                               at /rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/test/src/lib.rs:686:74
+  26:     0x55d6bfdcbe7a - <core::panic::unwind_safe::AssertUnwindSafe<F> as core::ops::function::FnOnce<()>>::call_once::hfb3ba8f46e537649
+                               at /rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/core/src/panic/unwind_safe.rs:274:9
+  27:     0x55d6bfdcbe7a - std::panicking::catch_unwind::do_call::h1672a45911fcf9dc
+                               at /rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/std/src/panicking.rs:581:40
+  28:     0x55d6bfdcbe7a - std::panicking::catch_unwind::h0fadaee22787a6dd
+                               at /rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/std/src/panicking.rs:544:19
+  29:     0x55d6bfdcbe7a - std::panic::catch_unwind::hc47ad190f2c8e188
+                               at /rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/std/src/panic.rs:359:14
+  30:     0x55d6bfdcbe7a - test::run_test_in_process::hcd7faaf934f29999
+                               at /rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/test/src/lib.rs:686:27
+  31:     0x55d6bfdcbe7a - test::run_test::{{closure}}::hddc4550da4871867
+                               at /rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/test/src/lib.rs:607:43
+  32:     0x55d6bfda62d4 - test::run_test::{{closure}}::h98ae26689f13ed94
+                               at /rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/test/src/lib.rs:637:41
+  33:     0x55d6bfda62d4 - std::sys::backtrace::__rust_begin_short_backtrace::h3ec4d1f21ad44588
+                               at /rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/std/src/sys/backtrace.rs:166:18
+  34:     0x55d6bfda9c72 - std::thread::lifecycle::spawn_unchecked::{{closure}}::{{closure}}::hd8bf2c73d479939f
+                               at /rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/std/src/thread/lifecycle.rs:91:13
+  35:     0x55d6bfda9c72 - <core::panic::unwind_safe::AssertUnwindSafe<F> as core::ops::function::FnOnce<()>>::call_once::h3b4248f358af2491
+                               at /rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/core/src/panic/unwind_safe.rs:274:9
+  36:     0x55d6bfda9c72 - std::panicking::catch_unwind::do_call::hda10a64f4b8daebe
+                               at /rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/std/src/panicking.rs:581:40
+  37:     0x55d6bfda9c72 - std::panicking::catch_unwind::h659e5ee8336ec8c7
+                               at /rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/std/src/panicking.rs:544:19
+  38:     0x55d6bfda9c72 - std::panic::catch_unwind::h9d4d66a538912c18
+                               at /rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/std/src/panic.rs:359:14
+  39:     0x55d6bfda9c72 - std::thread::lifecycle::spawn_unchecked::{{closure}}::h7557906bb51d79f1
+                               at /rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/std/src/thread/lifecycle.rs:89:26
+  40:     0x55d6bfda9c72 - core::ops::function::FnOnce::call_once{{vtable.shim}}::h9e460d1d7fc83d35
+                               at /rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/core/src/ops/function.rs:250:5
+  41:     0x55d6c11c244f - <alloc::boxed::Box<F,A> as core::ops::function::FnOnce<Args>>::call_once::h61282da819d64ea9
+                               at /rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/alloc/src/boxed.rs:2206:9
+  42:     0x55d6c11c244f - std::sys::thread::unix::Thread::new::thread_start::h982f9ea829d1b5fb
+                               at /rustc/4a4ef493e3a1488c6e321570238084b38948f6db/library/std/src/sys/thread/unix.rs:127:17
+  43:     0x7f42dbf5a97a - <unknown>
+  44:     0x7f42dbfde2bc - <unknown>
+  45:                0x0 - <unknown>
+
+
+failures:
+    new_network::bft::tests::host_integration_nonfinalized_snapshot_survives_real_finalization
+
+test result: FAILED. 4 passed; 1 failed; 0 ignored; 0 measured; 300 filtered out; finished in 5.74s
+
+error: test failed, to rerun pass `-p zebra-state --lib`
+
+EXIT=101

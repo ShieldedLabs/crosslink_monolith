@@ -19,7 +19,7 @@ use zebra_chain::{
             large_multi_transaction_block, large_single_transaction_block_many_inputs,
             large_single_transaction_block_many_outputs,
         },
-        Block, Height,
+        Block, Height, MAX_BLOCK_BYTES,
     },
     parameters::Network::{self, *},
     serialization::{ZcashDeserializeInto, ZcashSerialize},
@@ -37,11 +37,15 @@ use crate::{
 /// Storage round-trip test for block and transaction data in the finalized state database.
 #[test]
 fn test_block_db_round_trip() {
+    // Crosslink's MAX_BLOCK_BYTES is below the largest upstream vectors, which no longer
+    // deserialize, so they are skipped.
     let mainnet_test_cases = MAINNET_BLOCKS
         .values()
+        .filter(|block| block.len() as u64 <= MAX_BLOCK_BYTES)
         .map(|block| block.zcash_deserialize_into().unwrap());
     let testnet_test_cases = TESTNET_BLOCKS
         .values()
+        .filter(|block| block.len() as u64 <= MAX_BLOCK_BYTES)
         .map(|block| block.zcash_deserialize_into().unwrap());
 
     test_block_db_round_trip_with(&Mainnet, mainnet_test_cases);

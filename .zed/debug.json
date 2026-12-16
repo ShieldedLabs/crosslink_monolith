@@ -21,10 +21,10 @@
     "label": "Visualizer Only",
     "build": {
       "command": "cargo",
-      "args": ["build"],
-      "cwd": "$ZED_WORKTREE_ROOT/zebra-gui/"
+      "args": ["build", "--bin", "gui-mock"],
+      "cwd": "$ZED_WORKTREE_ROOT/crosslink-wallet/"
     },
-    "program": "$ZED_WORKTREE_ROOT/zebra-gui/target/debug/zebra-gui",
+    "program": "$ZED_WORKTREE_ROOT/crosslink-wallet/target/debug/gui-mock",
     "args": [],
     // sourceLanguages is required for CodeLLDB (not GDB) when using Rust
     "sourceLanguages": ["rust"],

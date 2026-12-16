@@ -59,19 +59,14 @@ pub(crate) fn validate_and_commit_non_finalized(
     Ok(())
 }
 
-/// Update the [`LatestChainTip`], [`ChainTipChange`], and `non_finalized_state_sender`
-/// channels with the latest non-finalized [`ChainTipBlock`] and
-/// [`Chain`].
-///
+/// Publish the post-finalization state and its selected tip to the chain channels.
+/// The tip is captured before finalization, which can move it into the database and
+/// leave the non-finalized state empty.
 ///
 /// If `backup_dir_path` is `Some`, the non-finalized state is written to the backup
 /// directory before updating the channels.
 ///
-/// Returns the latest non-finalized chain tip height.
-///
-/// # Panics
-///
-/// If the `non_finalized_state` is empty.
+/// Returns the selected chain tip height.
 #[instrument(
     level = "debug",
     skip(
@@ -79,6 +74,7 @@ pub(crate) fn validate_and_commit_non_finalized(
         chain_tip_sender,
         non_finalized_state_sender,
         backup_dir_path,
+        tip_block,
     ),
     fields(chains = non_finalized_state.chain_count())
 )]
@@ -87,15 +83,8 @@ fn update_latest_chain_channels(
     chain_tip_sender: &mut ChainTipSender,
     non_finalized_state_sender: &watch::Sender<NonFinalizedState>,
     backup_dir_path: Option<&Path>,
+    tip_block: ChainTipBlock,
 ) -> block::Height {
-    let best_chain = non_finalized_state.best_chain().expect("unexpected empty non-finalized state: must commit at least one block before updating channels");
-
-    let tip_block = best_chain
-        .tip_block()
-        .expect("unexpected empty chain: must commit at least one block before updating channels")
-        .clone();
-    let tip_block = ChainTipBlock::from(tip_block);
-
     let tip_block_height = tip_block.height;
 
     if let Some(backup_dir_path) = backup_dir_path {
@@ -325,12 +314,8 @@ impl WriteBlockWorkerTask {
         hash: block::Hash,
     ) -> Result<block::Hash, BoxError> {
         if let Some(newly_finalized_blocks) = self.non_finalized_state.crosslink_finalize(hash) {
-            update_latest_chain_channels(
-                &self.non_finalized_state,
-                &mut self.chain_tip_sender,
-                &self.non_finalized_state_sender,
-                self.sync_backup_dir.as_deref(),
-            );
+            let tip_block = ChainTipBlock::from(self.non_finalized_state.best_tip_block()
+                .expect("crosslink_finalize retained a chain containing the snapshot").clone());
 
             info!("finalized {}, which implicitly finalizes:", hash);
             for i in 0..newly_finalized_blocks.len() {
@@ -352,6 +337,14 @@ impl WriteBlockWorkerTask {
 
             // The finalized tip changed, so this is stale and needs invalidation, or else it will write duplicate trees.
             self.prev_finalized_note_commitment_trees = None;
+
+            update_latest_chain_channels(
+                &self.non_finalized_state,
+                &mut self.chain_tip_sender,
+                &self.non_finalized_state_sender,
+                self.sync_backup_dir.as_deref(),
+                tip_block,
+            );
 
             Ok(hash)
         } else if self.finalized_state.db.contains_hash(hash) {
@@ -409,14 +402,9 @@ impl WriteBlockWorkerTask {
         // children must be judged on their own.
         self.parent_error_map.shift_remove(&child_hash);
 
-        // Committing blocks to the finalized state keeps the same chain, so we can update the
-        // chain seen by the rest of the application now.
-        let tip_block_height = update_latest_chain_channels(
-            &self.non_finalized_state,
-            &mut self.chain_tip_sender,
-            &self.non_finalized_state_sender,
-            self.sync_backup_dir.as_deref(),
-        );
+        // Capture the selected tip before finalization can move it into the database.
+        let tip_block = ChainTipBlock::from(self.non_finalized_state.best_tip_block()
+            .expect("just successfully inserted a non-finalized block above").clone());
 
         while self
             .non_finalized_state
@@ -444,6 +432,16 @@ impl WriteBlockWorkerTask {
             self.crosslink_update_fin();
         }
 
+        // Publish only after depth/BFT finalization has pruned the writer's chains. A
+        // pre-prune clone can advertise a side-chain snapshot whose stakes are no longer held.
+        let tip_block_height = update_latest_chain_channels(
+            &self.non_finalized_state,
+            &mut self.chain_tip_sender,
+            &self.non_finalized_state_sender,
+            self.sync_backup_dir.as_deref(),
+            tip_block,
+        );
+
         // Update the metrics if semantic and contextual validation passes
         metrics::counter!("state.full_verifier.committed.block.count").increment(1);
         metrics::counter!("zcash.chain.verified.block.total").increment(1);
@@ -460,4 +458,30 @@ impl WriteBlockWorkerTask {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use zebra_chain::{chain_tip::ChainTip, parameters::Network};
 
+    #[test]
+    fn publishes_empty_post_finalization_state_with_captured_tip() {
+        let state = NonFinalizedState::new(&Network::Mainnet, Default::default());
+        let (sender, mut receiver) = watch::channel(state.clone());
+        let (mut chain_tip_sender, latest_tip, _) = ChainTipSender::new(None, &Network::Mainnet);
+        // The selected tip may now be finalized, with no non-finalized chain left to read it from.
+        let tip = ChainTipBlock {
+            hash: block::Hash([1; 32]),
+            height: block::Height(10),
+            time: chrono::DateTime::from_timestamp(1_000, 0).unwrap(),
+            transactions: Vec::new(),
+            transaction_hashes: Vec::new().into(),
+            previous_block_hash: block::Hash([2; 32]),
+        };
+        let height = update_latest_chain_channels(&state, &mut chain_tip_sender, &sender, None, tip.clone());
+        assert_eq!(height, tip.height);
+        assert!(receiver.has_changed().unwrap());
+        assert!(receiver.borrow_and_update().is_chain_set_empty());
+        assert_eq!(latest_tip.best_tip_height(), Some(tip.height));
+        assert_eq!(latest_tip.best_tip_hash(), Some(tip.hash));
+    }
+}

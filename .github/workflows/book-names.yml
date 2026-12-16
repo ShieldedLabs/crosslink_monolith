@@ -1,0 +1,23 @@
+name: Book names
+
+on:
+  pull_request:
+    paths: ['**.rs', 'crosslink_book/src/**', 'tools/book_names.py', 'tools/book_names_allowed.txt']
+  push:
+    branches: [main, dev]
+    paths: ['**.rs', 'crosslink_book/src/**', 'tools/book_names.py', 'tools/book_names_allowed.txt']
+  workflow_dispatch:
+
+permissions: {}
+
+# Warns about code names the Crosslink book cites that the code no longer has (tools/book_names.py). It
+# never fails, so a warning on the run is the only sign: a rename that breaks the book shows on its own PR.
+jobs:
+  names:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 tools/book_names.py

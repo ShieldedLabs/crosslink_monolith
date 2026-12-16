@@ -20,6 +20,7 @@ services:
         FEATURES: "default-release-binaries"
     volumes:
       - zebrad-cache:/home/zebra/.cache/zebra
+      - zebrad-seed:/home/zebra/.local/share/crosslink
     tty: true
     environment:
       # Prometheus metrics endpoint
@@ -126,6 +127,9 @@ networks:
 
 volumes:
   zebrad-cache:
+    driver: local
+
+  zebrad-seed:
     driver: local
   grafana-data:
     driver: local

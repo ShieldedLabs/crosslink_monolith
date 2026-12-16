@@ -108,7 +108,8 @@ pub struct Header {
     pub solution: Solution,
 
     /// Crosslink fat pointer to PoS block.
-    pub fat_pointer_to_bft_block: bft::FatPointerToBftBlock,
+    #[serde(rename = "fat_pointer_to_bft_block")]
+    pub fat_pointer_to_tfc: bft::FatPointerToTFC,
     // A command string used during development.
     // pub temp_command_buf: CommandBuf2,
 }
@@ -164,35 +165,18 @@ impl Header {
         Commitment::from_bytes(*self.commitment_bytes, network, height)
     }
 
-    /// Compute the hash of this header.
+    /// Compute the hash of this header: `sha256d` over the header without its fat pointer, the
+    /// hash a standard Equihash miner computes and the one the difficulty filter compares.
     pub fn hash(&self) -> Hash {
         Hash::from(self)
     }
 
-    /// `sha256d` over the header without its fat pointer: the hash a standard Equihash miner
-    /// computes, since its firmware knows nothing past the solution.
-    pub fn hash_without_fat_pointer(&self) -> Hash {
-        let mut writer = sha256d::Writer::default();
-        self.zcash_serialize_without_fat_pointer(&mut writer)
-            .expect("Sha256dWriter is infallible");
-        Hash(writer.finish())
-    }
-
-    /// Whether the difficulty filter at `height` compares [`Self::hash_without_fat_pointer`]
-    /// instead of the block hash. It does from FeaturenetUpgrade2, where the block commitment
-    /// binds the fat pointer (`fat_pointer_digest_at`): the pointer is then inside the Equihash
-    /// input, so leaving it out of the filter's hash frees no grinding.
-    pub fn proof_of_work_omits_fat_pointer(network: &Network, height: Height) -> bool {
-        use zcash_protocol::consensus::{NetworkUpgrade, Parameters};
-        network.is_nu_active(NetworkUpgrade::FeaturenetUpgrade2, height.0.into())
-    }
-
-    /// The hash the difficulty filter compares with this header's threshold at `height`.
-    pub fn proof_of_work_hash(&self, network: &Network, height: Height) -> Hash {
-        if Self::proof_of_work_omits_fat_pointer(network, height) {
-            self.hash_without_fat_pointer()
+    /// The version as serialization reads it: bit-reversed if any of its upper 16 bits is set.
+    pub fn logical_version(&self) -> u32 {
+        if self.version & 0xffff_0000 != 0 {
+            self.version.reverse_bits()
         } else {
-            self.hash()
+            self.version
         }
     }
 
@@ -233,7 +217,7 @@ pub struct CountedHeader {
     pub header: Arc<Header>,
 }
 
-/// An upper bound on the serialized size of the Crosslink [`bft::FatPointerToBftBlock`]
+/// An upper bound on the serialized size of the Crosslink [`bft::FatPointerToTFC`]
 /// carried in every block header.
 ///
 /// Unlike every other header field, the fat pointer is *not* fixed-size: it is a 44-byte

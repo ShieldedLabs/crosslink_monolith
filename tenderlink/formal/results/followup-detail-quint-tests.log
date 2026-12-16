@@ -1,0 +1,17 @@
+COMMAND: flock -s -w120 /home/sam/.cache/serenum_release/memory-perf.lock timeout -k10s 120s sh -c "Q=tenderlink/formal/node_modules/.bin/quint; $Q typecheck tenderlink/formal/detail_refinement_tests.qnt && $Q test tenderlink/formal/detail_refinement_tests.qnt --main detail_refinement_tests --max-samples 1 --seed 1 --verbosity 2"
+
+  detail_refinement_tests
+    ok oldDecisionAfterRecoveryTest passed 1 test(s)
+    ok nilRetainsLockTest passed 1 test(s)
+    ok lateVCWithoutLockTest passed 1 test(s)
+    ok otherValueDecisionTest passed 1 test(s)
+    ok secondPVRejectedTest passed 1 test(s)
+    ok pcWithoutPVRejectedTest passed 1 test(s)
+    ok nonnilPCWithoutPolkaRejectedTest passed 1 test(s)
+    ok lockedConflictWithoutOlderPolkaRejectedTest passed 1 test(s)
+    ok fiveOfEightWeightIsNotAQuorumTest passed 1 test(s)
+    ok nilPCMustRetainLockTest passed 1 test(s)
+    ok simultaneousRoundAndPVRejectedTest passed 1 test(s)
+    ok roundRegressionRejectedTest passed 1 test(s)
+
+  12 passing (2198ms)

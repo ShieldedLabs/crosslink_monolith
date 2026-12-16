@@ -24,7 +24,8 @@ use tower::{
 use tracing::Instrument;
 
 use zcash_protocol::value::ZatBalance;
-use zcash_primitives::bft::{BondKey, BondTxid, PubKeyID, StakingParameters, ZcashCrosslinkParameters};
+use zcash_primitives::bft::{BondKey, PubKeyID, StakingParameters, ZcashCrosslinkParameters};
+use zcash_primitives::transaction::TxId;
 
 use zebra_chain::{
     amount::{Amount, NonNegative},
@@ -938,7 +939,7 @@ fn check_staking_action_bond_state(
 /// left to `check_staking_action_bond_state`, which reports it.
 fn check_staking_action_spends(
     bond_key: BondKey,
-    spends: Option<BondTxid>,
+    spends: Option<TxId>,
     spends_bond_txids: bool,
     bond_info: Option<&zs::BondInfoResponse>,
 ) -> Result<(), TransactionError> {
@@ -1571,7 +1572,8 @@ fn verify_v4_transaction_network_upgrade(
         | NetworkUpgrade::FeaturenetUpgrade1
         | NetworkUpgrade::FeaturenetUpgrade2
         | NetworkUpgrade::FeaturenetUpgrade3
-        | NetworkUpgrade::FeaturenetUpgrade4 => Ok(()),
+        | NetworkUpgrade::FeaturenetUpgrade4
+        | NetworkUpgrade::FeaturenetUpgrade5 => Ok(()),
 
         #[cfg(zcash_unstable = "zfuture")]
         NetworkUpgrade::ZFuture => Ok(()),
@@ -1614,6 +1616,7 @@ fn verify_v5_transaction_network_upgrade(
         | NetworkUpgrade::FeaturenetUpgrade2
         | NetworkUpgrade::FeaturenetUpgrade3
         | NetworkUpgrade::FeaturenetUpgrade4
+        | NetworkUpgrade::FeaturenetUpgrade5
         | NetworkUpgrade::Nu7 => Ok(()),
 
         #[cfg(zcash_unstable = "zfuture")]
@@ -1646,6 +1649,7 @@ fn verify_v6_transaction_network_upgrade(
         | NetworkUpgrade::FeaturenetUpgrade2
         | NetworkUpgrade::FeaturenetUpgrade3
         | NetworkUpgrade::FeaturenetUpgrade4
+        | NetworkUpgrade::FeaturenetUpgrade5
         | NetworkUpgrade::Nu7 => Ok(()),
 
         #[cfg(zcash_unstable = "zfuture")]

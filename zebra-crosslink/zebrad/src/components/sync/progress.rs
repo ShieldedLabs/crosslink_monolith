@@ -313,14 +313,18 @@ pub async fn show_block_chain_progress(
                 block_bar.desc(format!("{network_upgrade}: finishing initial sync"));
             } else {
                 // We estimate we're far from the tip, and we've been syncing lots of blocks.
-                info!(
-                    %sync_percent,
-                    ?current_height,
-                    ?network_upgrade,
-                    ?remaining_sync_blocks,
-                    %time_since_last_state_block,
-                    "estimated progress to chain tip",
-                );
+                // Crosslink's block writer already reports measured sync progress.
+                if !(zebra_chain::parameters::is_crosslink_testnet || network.is_regtest()) {
+                    info!(
+                        name: "sync.estimated_progress",
+                        %sync_percent,
+                        ?current_height,
+                        ?network_upgrade,
+                        ?remaining_sync_blocks,
+                        %time_since_last_state_block,
+                        "estimated progress to chain tip",
+                    );
+                }
 
                 #[cfg(feature = "progress-bar")]
                 block_bar.desc(format!("{network_upgrade}: syncing blocks"));

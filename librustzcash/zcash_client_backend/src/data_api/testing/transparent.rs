@@ -841,6 +841,8 @@ fn fake_transparent_coinbase_tx(
         None,
         None,
         None,
+        // Coinbase transactions stake nothing.
+        None,
     )
     .freeze()
     .unwrap()

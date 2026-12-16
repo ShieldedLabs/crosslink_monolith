@@ -9,6 +9,32 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 
 ### Breaking Changes
 
+- lightwallet_server serves gRPC over TLS by default, with a self-signed certificate for
+  `crosslink-node` that wallets pin from STP discovery. Use `crosslink.lightwallet_server_tls_cert_file`,
+  `..._tls_key_file` and `..._tls_server_name` for your own certificate, or
+  `crosslink.lightwallet_server_plaintext = true` for plain text on loopback.
+- zebrad is a headless full node: the visualizer window, the built-in wallet, the node's `wallet_*`
+  JSON-RPCs (`get_wallet_ufvk`, `wallet_staking_action`, `wallet_staking_positions`,
+  `wallet_spendable_funds`, `wallet_basic_send`, `wallet_merge_notes`), `request_faucet_donation`
+  and the lightwalletd `RequestFaucetDonation` call are gone; the wallet app provides them.
+  `--headless` and `crosslink.disable_the_headless_wallet` are accepted and ignored. Wallets reach
+  the node over lightwalletd gRPC and its new STP endpoint (`crosslink.stp_listen_addr`,
+  `crosslink.stp_seed`, `crosslink.stp_control_keys`), whose address zebrad prints at startup.
+- The finalizer key is now derived from all 256 bits of `secret.seed`, so every finalizer gets a
+  new key and address; merge only for a new Nightly or Featurenet chain. The
+  `crosslink.explicit_bft_key_seed` config option is replaced by `crosslink.explicit_bft_key_secret`,
+  a 32-byte secret in hex, and the `ConvertFinalizerRewardToDelegationBond` staking request drops
+  `finalizer_key_seed` and converts the node's own finalizer reward.
+- The Crosslink wallet/default-finalizer seed file location has been changed to
+  `<application directory>/crosslink/<chain>/secret.seed`. Existing users must stop
+  the node, back up `secret.seed`, and run `zebrad --config <node.toml> migrate-seed`
+  with their usual configuration and environment before restarting. Custom cache
+  roots require an absolute `crosslink.seed_file` outside the cache. Migration
+  preserves the seed bytes and verifies the new file before removing the old copy.
+  Back up the new file; chain data cannot recover it. BFT signing history remains
+  in the cache: moving the seed does not make deleting a finalizer's cache safe.
+- APE builds on Windows refuse seed operations rather than rely on Unix mode bits
+  that do not enforce Windows ACLs. Use a native Windows build for the protected seed store.
 - Updated zebrad's mempool transaction downloader for zebra-consensus's transaction-verifier API
   split: the removed `transaction::Request::Mempool`/`transaction::Response::Mempool` enum
   variants are replaced by dedicated `transaction::MempoolRequest`/`transaction::MempoolResponse`
@@ -22,6 +48,19 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 
 ### Added
 
+- Crosslink's peer traffic can be capped with `network_max_upload_bytes_per_second` and
+  `network_max_download_bytes_per_second` in `[state]` (0, the default, means no cap). Over the
+  upload cap, blocks, BFT decisions and transaction bodies wait; over the download cap, the node
+  asks peers for none of them. Votes, statuses and requests always go, so a capped node stays
+  live, but they count against the caps. The caps count message bytes; STP's packet overhead is
+  extra.
+
+- Nodes default to 64 inbound and 32 outbound STP sessions and 10,000 DATA
+  packets per second in each direction. Pending dials count toward the outbound
+  limit. The receive rate is a feedback target. Override the settings in
+  `[state]` or with `zebrad start --max-stp-inbound-connections`,
+  `--max-stp-outbound-connections`, `--stp-upload-pps`, and `--stp-download-pps`.
+
 - Added `seeder.zec.rocks` and `seeder.testnet.zec.rocks` as default DNS seeders
   ([#11096](https://github.com/ZcashFoundation/zebra/pull/11096)).
 - Prometheus metrics now separate peer connection attempts and terminal outcomes by network,
@@ -32,8 +71,44 @@ and this project adheres to [Semantic Versioning](https://semver.org).
   release will halt for end of support, in zcashd's `end_of_service` format. The `end_of_service`
   object is only present on Mainnet, where end of support is enforced
   ([#11097](https://github.com/ZcashFoundation/zebra/pull/11097)).
+- `import-chain --exit` stops the node once the import is done, exiting with status 0 if every
+  instruction did what the file expects and 1 otherwise, so scripts need not read the log
+  ([PR #28 review](https://github.com/ShieldedLabs/crosslink_monolith/pull/28)).
 
 ### Changed
+
+- Zebra and Crosslink write structured logfmt diagnostics, one event per line. Console
+  logs still go to stdout by default, and `tracing.log_file` selects a file. Terminals
+  show severity in colour. Pipes and configured log files use plain logfmt by default. During sync,
+  `event=sync.progress` reports height, connected peers, and committed blocks per minute
+  over the last sampling window (normally ten seconds). It includes `bft_height` once the
+  node has a decided BFT block. Set `filter = "info,zebra_state::new_network=debug"` in
+  `[tracing]` to include per-block events such as `block.committed` in release builds.
+  For warnings and errors without a message, the `getinfo` RPC reports the event name
+  and fields, including the peer address and reason for a dropped connection.
+
+- Batch PoW sync progress announcements to peers far ahead of the local chain,
+  reducing overlapping historical hash windows and upload traffic during catch-up
+  (#471).
+
+- Tenderlink's WAL, the record of what a finalizer's key signed at each recent height, moves from
+  the state to a file in the seed's directory, `tenderlink.wal`, with each record unchanged.
+  Deleting or rebuilding the state, as a resync does, no longer loses it, so a finalizer whose
+  state was deleted can no longer sign again at a height it signed before. The file names the
+  key it records and is locked while its node runs. The first start of this release moves a
+  node's records out of its state and clears them there; a height where both places already held
+  different records is one the node signs nothing at. A finalizer must not go back to an earlier
+  release afterwards: an earlier release reads the WAL from the state, which is now empty. A node
+  no longer generates a new seed beside an existing WAL.
+
+- Finalizers run D28, a BFT engine with bounded memory, in place of tenderlink's earlier engine,
+  and every finalizer of a network must run it. D28 keeps what its key signed in
+  `tenderlink_d28.img` and `tenderlink_d28.journal`, beside `tenderlink.wal`, so deleting or
+  rebuilding the state keeps them too. It starts only above the highest height in the WAL and
+  above the heights an `import-chain` is loading.
+
+- `import-chain --keep-identity` runs on the configured node's seed and its WAL in place, and
+  takes no `--seed-file`; it copied the seed before, which left two WALs for one key.
 
 - `wallet_staking_action` returns a JSON object, `{"txid", "kind", "bond_key"}`, and
   `wallet_basic_send` returns `{"txid"}`, in place of strings that were not valid JSON. Txids
@@ -53,6 +128,52 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 
 ### Fixed
 
+- Tenderlink signs nothing below the highest height in its WAL at a height it holds no record of.
+  The WAL keeps only its last 64 heights, so a node resumed with its key and WAL while its chain
+  is behind, as `import-chain --keep-identity` leaves it, could otherwise sign again at a height
+  its key signed long ago. It follows the others there until it passes that height.
+
+- `import-chain` reads the file before the node starts, and up to the last TFC the file loads
+  tenderlink signs nothing at a height it holds no WAL record of. A node with its key could
+  otherwise decide a TFC of its own at a height the file was about to load. A file that cannot be
+  read now stops `import-chain` before the node starts, with status 1 under `--exit` and 2
+  otherwise.
+
+- `export-chain` recovers the valid round of a re-proposed TFC signed before BFT applied the
+  slashfork schedule, and writes a TFC whose round it cannot recover with its certificate only,
+  which `import-chain` admits on a verified quorum with its round's proposer in the active
+  roster. Both were refused on import, with everything after them. The export ends by counting
+  the TFCs written each way (Koh Wei Jie, PR #472;
+  [#469](https://github.com/ShieldedLabs/crosslink_monolith/issues/469)).
+
+- `import-chain --keep-identity` runs on the configured node's tenderlink WAL, the record of
+  what its key signed, so the rebuilt node cannot sign a height and round its key already signed
+  with another value. It copied only the seed, and a rebuilt node could vote again at the height
+  the old one was signing when it stopped.
+
+- TFC decisions keep the valid round their proposal signatures were made in: the database stores
+  it (format 32, which opens a format 31 database without a resync, though an older release then
+  needs a full resync), and peers that advertise it send it with the decisions they serve, so a
+  node that syncs a re-proposed TFC decided after the upgrade keeps its signatures and can
+  re-serve its proposal. A re-proposal stored before the upgrade gets its round written back the
+  first time the node starts on format 32, read from its signatures, so it is served with it too.
+  Before, the proposal signatures of every re-proposal fetched from peers were dropped, since
+  checking them needs the valid round they cover
+  ([#469](https://github.com/ShieldedLabs/crosslink_monolith/issues/469)).
+
+- `import-chain --keep-identity` refuses when the configured node has neither a tenderlink WAL
+  file nor a state to read one from: with no WAL, what its key signed is unknown.
+
+- `getinfo.connections`, `getnetworkinfo.connections`, `getpeerinfo`, and health checks now
+  report the same connected STP peers as the GUI, rather than the disabled legacy network.
+  STP peer entries expose socket addresses and connected state; unavailable legacy metadata
+  stays at its default values and ping fields are omitted
+  ([#414](https://github.com/ShieldedLabs/crosslink_monolith/issues/414)).
+- `export-chain` keeps the valid round of a re-proposed BFT decision whose proposer did not sign
+  its certificate, by trying the keys staked at the parent's snapshot as the proposer. It wrote
+  -1 before, and `import-chain` refused the decision and every PoW block after it
+  ([#419](https://github.com/ShieldedLabs/crosslink_monolith/pull/419),
+  [#421](https://github.com/ShieldedLabs/crosslink_monolith/issues/421)).
 - Routine duplicate-block drops and cancellation of redundant block requests now log at DEBUG
   rather than WARN, so they no longer overwrite `getinfo.errors`. Block handling is unchanged
   ([#447](https://github.com/ShieldedLabs/crosslink_monolith/issues/447)).
@@ -73,12 +194,18 @@ and this project adheres to [Semantic Versioning](https://semver.org).
   `get_tfl_roster_zec` in favour of `get_tfl_roster_zats`. Signer keys in fat pointers and
   conflicting-quorum evidence stay raw keys
   ([#310](https://github.com/ShieldedLabs/crosslink_monolith/issues/310)).
+- `import-chain` counts an instruction that does not parse among those that did not do what the
+  file expects. It was skipped, and the summary could still say `all as the file expects`
+  ([PR #28 review](https://github.com/ShieldedLabs/crosslink_monolith/pull/28)).
 - Crosslink's serialized PoW block response cache now defaults to a 32 MiB payload limit,
   configurable with `network_serialized_block_cache_bytes` in `[state]`. Second-chance
   eviction favours reused blocks over one-off requests. Zero disables caching; blocks larger
   than the budget are still served without retention. Metadata and response buffers are extra;
   this limit does not rate-limit requests or database work
   ([#291](https://github.com/ShieldedLabs/crosslink_monolith/issues/291)).
+- Seed read errors no longer trigger identity replacement. Seed creation is exclusive and
+  publishes only a complete, flushed file with restrictive permissions; explicit migration
+  verifies its destination before removing the legacy copy (#294, #400).
 - `get_total_issuance` no longer prints viewing keys or wallet-specific scan results to stdout.
   RPC responses are unchanged.
 - Crosslink refuses a tenderlink decision whose certificate signatures fail verification
@@ -86,6 +213,9 @@ and this project adheres to [Semantic Versioning](https://semver.org).
   logged, and BFT can resume when a valid decision arrives from peers. Recovery uses the
   accepted certificate rather than retaining rejected signatures for the same block
   ([#441](https://github.com/ShieldedLabs/crosslink_monolith/issues/441)).
+- Crosslink BFT now resolves snapshot height and stakes coherently after pruning,
+  refusing unavailable state rather than guessing the next roster
+  ([#428](https://github.com/ShieldedLabs/crosslink_monolith/issues/428)).
 - Crosslink node shutdown now stops new work, drains in-flight database writes, and
   joins node, wallet, lightwallet server, and GUI workers before exiting. Ctrl-C and
   window close share this path in native and APE builds.

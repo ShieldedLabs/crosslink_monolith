@@ -1,0 +1,52 @@
+$ CARGO_BUILD_JOBS=2 CARGO_TARGET_DIR=/home/sam/dev/crosslink_monolith/zebra-crosslink/target TMPDIR=<worktree>/tenderlink/formal/results/followup-host-tmp flock -s -w120 /home/sam/.cache/serenum_release/memory-perf.lock timeout 600 cargo test --offline --locked -p zebra-state --lib host_integration_ -- --test-threads=1
+   Compiling zebra-state v12.0.1 (/var/tmp/crosslink-428-followup-20261129-host/zebra-crosslink/zebra-state)
+warning: function `note_decided_missing_pow_blocks` is never used
+   --> zebra-state/src/new_network/bft.rs:500:4
+    |
+500 | fn note_decided_missing_pow_blocks(bft_state: &TMState) {
+    |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `fetch_decided_round` is never used
+    --> zebra-state/src/new_network/bft.rs:1599:4
+     |
+1599 | fn fetch_decided_round(height: u64, active_roster_max_n: usize) -> Option<RoundData> {
+     |    ^^^^^^^^^^^^^^^^^^^
+
+warning: function `note_conflicting_quorum` is never used
+    --> zebra-state/src/new_network/bft.rs:1885:4
+     |
+1885 | fn note_conflicting_quorum(bft_state: &TMState) {
+     |    ^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `recency_status_from` is never used
+    --> zebra-state/src/new_network/bft.rs:3549:4
+     |
+3549 | fn recency_status_from(bft_state: &TMState, bft_key_address_map: &BftAddressMap) -> TFLRecencyStatus {
+     |    ^^^^^^^^^^^^^^^^^^^
+
+warning: variable `ACTIVATION` should have a snake case name
+   --> zebra-state/src/service/check/delegation.rs:911:13
+    |
+911 |         let ACTIVATION = u32::from(network.activation_height(NetworkUpgrade::FeaturenetUpgrade1).unwrap());
+    |             ^^^^^^^^^^ help: convert the identifier to snake case: `activation`
+    |
+    = note: `-W non-snake-case` implied by `-W nonstandard-style`
+    = help: to override `-W nonstandard-style` add `#[allow(non_snake_case)]`
+
+warning: `zebra-state` (lib test) generated 5 warnings
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 24.08s
+     Running unittests src/lib.rs (/home/sam/dev/crosslink_monolith/zebra-crosslink/target/debug/deps/zebra_state-2a6856bff32d9ab9)
+
+running 5 tests
+test new_network::bft::tests::host_integration_bootstrap_parks_until_aggregate_arrives ... ok
+test new_network::bft::tests::host_integration_constructor_ephemeral_cannot_restore_or_bootstrap ... ok
+test new_network::bft::tests::host_integration_known_empty_keeps_ghost_roster ... ok
+test new_network::bft::tests::host_integration_nonfinalized_snapshot_survives_real_finalization ... ok
+test new_network::bft::tests::host_integration_sources_wait_for_aggregate_and_retry ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 300 filtered out; finished in 4.90s
+
+
+EXIT=0

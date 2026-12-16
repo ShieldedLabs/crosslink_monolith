@@ -7,12 +7,16 @@ services:
       target: tests
     volumes:
       - zebrad-cache:/home/zebra/.cache/zebra
+      - zebrad-seed:/home/zebra/.local/share/crosslink
       - lwd-cache:/home/zebra/.cache/lwd
     env_file:
       - test.env
 
 volumes:
   zebrad-cache:
+    driver: local
+
+  zebrad-seed:
     driver: local
 
   lwd-cache:

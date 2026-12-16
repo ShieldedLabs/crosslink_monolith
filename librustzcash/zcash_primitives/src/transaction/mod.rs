@@ -14,7 +14,7 @@ pub mod txid;
 pub mod tests;
 
 use crate::encoding::{ReadBytesExt, WriteBytesExt};
-use crate::bft::{BondKey, BondSalt, BondSignature, BondTxid, FinalizerAddress, PubKeyID, TMSig};
+use crate::bft::{BondKey, BondSalt, BondSignature, FinalizerAddress, PubKeyID, TMSig};
 use blake2b_simd::Hash as Blake2bHash;
 use core::convert::TryFrom;
 use core::fmt::Debug;
@@ -228,7 +228,8 @@ impl TxVersion {
             | BranchId::FeaturenetUpgrade1
             | BranchId::FeaturenetUpgrade2
             | BranchId::FeaturenetUpgrade3
-            | BranchId::FeaturenetUpgrade4 => TxVersion::V6,
+            | BranchId::FeaturenetUpgrade4
+            | BranchId::FeaturenetUpgrade5 => TxVersion::V6,
             #[cfg(zcash_unstable = "nu7")]
             BranchId::Nu7 => TxVersion::V6,
         }
@@ -249,25 +250,26 @@ impl TxVersion {
                     | FeaturenetUpgrade2
                     | FeaturenetUpgrade3
                     | FeaturenetUpgrade4
+                    | FeaturenetUpgrade5
             ),
             TxVersion::V4 => match consensus_branch_id {
                 Sprout | Overwinter => false,
                 Sapling | Blossom | Heartwood | Canopy | Nu5 | Nu6 | Nu6_1 | Nu6_2 => true,
-                Nu6_3 | FeaturenetUpgrade1 | FeaturenetUpgrade2 | FeaturenetUpgrade3 | FeaturenetUpgrade4 => true,
+                Nu6_3 | FeaturenetUpgrade1 | FeaturenetUpgrade2 | FeaturenetUpgrade3 | FeaturenetUpgrade4 | FeaturenetUpgrade5 => true,
                 #[cfg(zcash_unstable = "nu7")]
                 Nu7 => false, // ZIP 2003
             },
             TxVersion::V5 => match consensus_branch_id {
                 Sprout | Overwinter | Sapling | Blossom | Heartwood | Canopy => false,
                 Nu5 | Nu6 | Nu6_1 | Nu6_2 => true,
-                Nu6_3 | FeaturenetUpgrade1 | FeaturenetUpgrade2 | FeaturenetUpgrade3 | FeaturenetUpgrade4 => true,
+                Nu6_3 | FeaturenetUpgrade1 | FeaturenetUpgrade2 | FeaturenetUpgrade3 | FeaturenetUpgrade4 | FeaturenetUpgrade5 => true,
                 #[cfg(zcash_unstable = "nu7")]
                 Nu7 => true,
             },
             TxVersion::V6 => match consensus_branch_id {
                 Sprout | Overwinter | Sapling | Blossom | Heartwood | Canopy | Nu5 | Nu6
                 | Nu6_1 | Nu6_2 => false,
-                Nu6_3 | FeaturenetUpgrade1 | FeaturenetUpgrade2 | FeaturenetUpgrade3 | FeaturenetUpgrade4 => true, // Ironwood / NU6.3
+                Nu6_3 | FeaturenetUpgrade1 | FeaturenetUpgrade2 | FeaturenetUpgrade3 | FeaturenetUpgrade4 | FeaturenetUpgrade5 => true, // Ironwood / NU6.3
                 #[cfg(zcash_unstable = "nu7")]
                 Nu7 => true, // ZIP 230 or ZIP 248, whichever is chosen for activation
             },
@@ -1521,7 +1523,7 @@ mod roster_codec_tests {
 
     #[test]
     fn tagged_addresses_round_trip_and_invalid_signatures_are_downgraded() {
-        let (key, pk) = crate::bft::finalizer_key_from_seed(b"roster-codec");
+        let (key, pk) = crate::bft::finalizer_key_from_node_secret(&[1; 32]);
         let address = FinalizerAddress::create(&key);
         assert_eq!(address.pub_key, pk);
         let member = RosterMember { pub_key: pk, voting_power: 7, txids: vec![StakeTxId { txid: TxId::from_bytes([3; 32]), zats: 7 }], finalizer_address: Some(address) };
@@ -1606,9 +1608,9 @@ pub const SPENDING_WITHDRAW_TAG: u8 = 7;
 /// [StakingAction::spends]. Its body is the old one followed by the 32-byte spent bond txid.
 pub const SPENDING_RETARGET_TAG: u8 = 8;
 
-fn write_spends<W: Write>(mut writer: W, spends: &Option<BondTxid>) -> io::Result<()> {
+fn write_spends<W: Write>(mut writer: W, spends: &Option<TxId>) -> io::Result<()> {
     match spends {
-        Some(spends) => writer.write_all(&spends.0),
+        Some(spends) => writer.write_all(spends.as_ref()),
         None => Ok(()),
     }
 }
@@ -1654,7 +1656,8 @@ pub enum StakingAction {
         #[serde(serialize_with = "staking_action_json::array64")]
         signature: BondSignature,
         /// See [StakingAction::spends].
-        spends: Option<BondTxid>,
+        #[serde(with = "crate::bft::serde_as::opt_txid_reversed_hex")]
+        spends: Option<TxId>,
     },
     WithdrawDelegationBond {
         amount_zats: u64,
@@ -1662,7 +1665,8 @@ pub enum StakingAction {
         #[serde(serialize_with = "staking_action_json::array64")]
         signature: BondSignature,
         /// See [StakingAction::spends].
-        spends: Option<BondTxid>,
+        #[serde(with = "crate::bft::serde_as::opt_txid_reversed_hex")]
+        spends: Option<TxId>,
     },
     // Retarget names both endpoints, and consensus validates `from_finalizer`
     // against the bond's current target. With both ends in the transaction, the
@@ -1675,7 +1679,8 @@ pub enum StakingAction {
         from_finalizer: FinalizerAddress,
         to_finalizer: FinalizerAddress,
         /// See [StakingAction::spends].
-        spends: Option<BondTxid>,
+        #[serde(with = "crate::bft::serde_as::opt_txid_reversed_hex")]
+        spends: Option<TxId>,
     },
     // Moves `amount_zats` out of `this_finalizer`'s reward bank into a brand new
     // bond keyed by `unique_pubkey` and targeting `this_finalizer`. Two parties
@@ -1860,7 +1865,7 @@ impl StakingAction {
     /// transaction that created it when no action has. Each bond txid can be spent once, so an
     /// action can never be mined twice, as a Zcash spend can't. Before the upgrade the field
     /// must be absent, and the action is carried under its old wire tag.
-    pub fn spends(&self) -> Option<BondTxid> {
+    pub fn spends(&self) -> Option<TxId> {
         match self {
             StakingAction::BeginDelegationUnbonding { spends, .. }
             | StakingAction::WithdrawDelegationBond { spends, .. }
@@ -1978,13 +1983,13 @@ impl StakingAction {
                 }
             },
         };
-        let read_spends = |reader: &mut R| -> io::Result<Option<BondTxid>> {
+        let read_spends = |reader: &mut R| -> io::Result<Option<TxId>> {
             if !is_spending {
                 return Ok(None);
             }
             let mut spends = [0u8; 32];
             reader.read_exact(&mut spends)?;
-            Ok(Some(BondTxid(spends)))
+            Ok(Some(TxId::from_bytes(spends)))
         };
 
         let mut b32_0 = [0u8; 32];
@@ -2115,10 +2120,9 @@ pub enum StakingActionRequest {
     RetargetDelegationBond{ bond_key: BondKey, target_finalizer: FinalizerAddress },
     BeginDelegationUnbonding{ bond_key: BondKey },
     WithdrawDelegationBond{ bond_key: BondKey },
-    /// `finalizer_key_seed` is the finalizer's `explicit_bft_key_seed` config string; the
-    /// wallet derives the finalizer signing key from it exactly as the node does
-    /// ([bft::finalizer_key_from_seed]) to mint the conversion authorization itself.
-    ConvertFinalizerRewardToDelegationBond{ amount_zats: u64, finalizer_key_seed: std::string::String },
+    /// Converts the reward bank of the node's own finalizer; the wallet signs the conversion
+    /// authorization with the node's finalizer key.
+    ConvertFinalizerRewardToDelegationBond{ amount_zats: u64 },
 }
 
 #[cfg(any(test, feature = "test-dependencies"))]
@@ -2158,7 +2162,8 @@ pub mod testing {
             | BranchId::FeaturenetUpgrade1
             | BranchId::FeaturenetUpgrade2
             | BranchId::FeaturenetUpgrade3
-            | BranchId::FeaturenetUpgrade4 => Just(TxVersion::V6).boxed(),
+            | BranchId::FeaturenetUpgrade4
+            | BranchId::FeaturenetUpgrade5 => Just(TxVersion::V6).boxed(),
             #[cfg(zcash_unstable = "nu7")]
             BranchId::Nu7 => Just(TxVersion::V6).boxed(),
             #[cfg(zcash_unstable = "zfuture")]

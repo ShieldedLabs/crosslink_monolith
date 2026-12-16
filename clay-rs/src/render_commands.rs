@@ -217,6 +217,8 @@ pub struct RenderCommand<'a, ImageElementData, CustomElementData> {
     /// The z-index determines the stacking order of elements.
     /// Higher values are drawn above lower values.
     pub z_index: i16,
+    /// The `userData` of the element's declaration, passed through untouched.
+    pub user_data: usize,
 }
 
 impl<ImageElementData, CustomElementData> RenderCommand<'_, ImageElementData, CustomElementData> {
@@ -224,6 +226,7 @@ impl<ImageElementData, CustomElementData> RenderCommand<'_, ImageElementData, Cu
         Self {
             id: value.id,
             z_index: value.zIndex,
+            user_data: value.userData as usize,
             bounding_box: value.boundingBox.into(),
             config: unsafe { RenderCommandConfig::from_clay_render_command(&value) },
         }

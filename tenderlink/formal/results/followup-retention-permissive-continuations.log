@@ -1,0 +1,8 @@
+# Re-run for #521 on 2026-12-11T17:18Z, quint 0.35.0
+
+  retention_permissive_continuations
+    ok publishedDecisionContinuationTest passed 500 test(s)
+    ok falseInvalidCallbackContinuationTest passed 500 test(s)
+
+  2 passing (4089ms)
+exit=0

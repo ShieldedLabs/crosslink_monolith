@@ -1,0 +1,280 @@
+//! The standalone wallet's JSON-RPC server: the `wallet_*` methods zebrad used to serve for its
+//! in-process wallet, with the same names, parameters, results and error codes, so a script only
+//! changes the port. Optionally also the faucet's `requestfaucetdonation`.
+//!
+//! JSON-RPC 1.0/2.0 over HTTP POST, positional (array) params as zebrad took them; a single
+//! object param may also be passed bare.
+
+use std::convert::Infallible;
+use std::net::SocketAddr;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use http_body_util::{BodyExt, Full};
+use hyper::body::{Bytes, Incoming};
+use hyper::{Method, Request, Response, StatusCode};
+use serde_json::{json, Value};
+use zcash_primitives::transaction::StakingActionRequest;
+
+use crate::wallet::{WalletRpcState, WalletState};
+
+/// zcashd's RPC_VERIFY_ERROR, which zebrad used for every failed wallet action.
+const VERIFY_ERROR: i64 = -25;
+/// zcashd's RPC_IN_WARMUP.
+const IN_WARMUP: i64 = -28;
+const INVALID_PARAMS: i64 = -32602;
+const METHOD_NOT_FOUND: i64 = -32601;
+const PARSE_ERROR: i64 = -32700;
+/// A body larger than this is refused unread.
+const MAX_REQUEST_BYTES: usize = 1 << 20;
+
+#[derive(Clone)]
+pub struct RpcContext {
+    pub rpc: Arc<WalletRpcState>,
+    pub wallet_state: Arc<Mutex<WalletState>>,
+    /// Serve `requestfaucetdonation` from this wallet's faucet.
+    pub faucet: bool,
+}
+
+struct RpcError {
+    code: i64,
+    message: String,
+}
+fn err(code: i64, message: impl Into<String>) -> RpcError { RpcError { code, message: message.into() } }
+
+/// Binds `listen` and serves until the process ends. Returns the bound address once listening.
+pub async fn serve(listen: SocketAddr, ctx: RpcContext) -> Result<SocketAddr, String> {
+    let listener = tokio::net::TcpListener::bind(listen).await.map_err(|e| format!("wallet JSON-RPC cannot listen on {listen}: {e}"))?;
+    let bound = listener.local_addr().map_err(|e| e.to_string())?;
+    tokio::spawn(async move {
+        loop {
+            let Ok((stream, _)) = listener.accept().await else { continue };
+            let ctx = ctx.clone();
+            tokio::spawn(async move {
+                let service = hyper::service::service_fn(move |req| handle_http(ctx.clone(), req));
+                let _ = hyper::server::conn::http1::Builder::new()
+                    .serve_connection(hyper_util::rt::TokioIo::new(stream), service)
+                    .await;
+            });
+        }
+    });
+    Ok(bound)
+}
+
+async fn handle_http(ctx: RpcContext, req: Request<Incoming>) -> Result<Response<Full<Bytes>>, Infallible> {
+    let reply = |status: StatusCode, body: Value| {
+        Ok(Response::builder()
+            .status(status)
+            .header("Content-Type", "application/json")
+            .body(Full::new(Bytes::from(body.to_string())))
+            .unwrap())
+    };
+    if req.method() != Method::POST {
+        return reply(StatusCode::METHOD_NOT_ALLOWED, json!({"error": "POST a JSON-RPC request"}));
+    }
+    let body = match http_body_util::Limited::new(req.into_body(), MAX_REQUEST_BYTES).collect().await {
+        Ok(b) => b.to_bytes(),
+        Err(_) => return reply(StatusCode::PAYLOAD_TOO_LARGE, json!({"error": "request too large"})),
+    };
+    let Ok(request) = serde_json::from_slice::<Value>(&body) else {
+        return reply(StatusCode::OK, error_response(Value::Null, None, err(PARSE_ERROR, "Parse error")));
+    };
+    if let Value::Array(batch) = request {
+        let mut out = Vec::with_capacity(batch.len());
+        for one in batch {
+            out.push(handle_one(&ctx, one).await);
+        }
+        return reply(StatusCode::OK, Value::Array(out));
+    }
+    reply(StatusCode::OK, handle_one(&ctx, request).await)
+}
+
+fn error_response(id: Value, version: Option<&Value>, e: RpcError) -> Value {
+    let mut r = json!({"id": id, "error": {"code": e.code, "message": e.message}});
+    match version {
+        Some(v) => { r["jsonrpc"] = v.clone(); }
+        None => { r["result"] = Value::Null; }
+    }
+    r
+}
+
+async fn handle_one(ctx: &RpcContext, request: Value) -> Value {
+    let id = request.get("id").cloned().unwrap_or(Value::Null);
+    let version = request.get("jsonrpc").cloned();
+    let method = request.get("method").and_then(Value::as_str).unwrap_or("").to_string();
+    let params = match request.get("params").cloned().unwrap_or(Value::Array(vec![])) {
+        Value::Array(a) => a,
+        Value::Null => vec![],
+        one => vec![one],
+    };
+    match call(ctx, &method, params).await {
+        Ok(result) => {
+            let mut r = json!({"id": id, "result": result});
+            match &version {
+                Some(v) => { r["jsonrpc"] = v.clone(); }
+                None => { r["error"] = Value::Null; }
+            }
+            r
+        }
+        Err(e) => error_response(id, version.as_ref(), e),
+    }
+}
+
+fn param<T: serde::de::DeserializeOwned>(params: &[Value], i: usize, name: &str) -> Result<T, RpcError> {
+    let v = params.get(i).ok_or_else(|| err(INVALID_PARAMS, format!("missing parameter {name}")))?;
+    serde_json::from_value(v.clone()).map_err(|e| err(INVALID_PARAMS, format!("invalid parameter {name}: {e}")))
+}
+
+/// How long a caller waits for the wallet to build and submit what it asked for.
+const ACTION_TIMEOUT: Duration = Duration::from_secs(600);
+
+async fn wait_reply<T>(rx: tokio::sync::oneshot::Receiver<Result<T, String>>) -> Result<T, String> {
+    match tokio::time::timeout(ACTION_TIMEOUT, rx).await {
+        Ok(Ok(result)) => result,
+        Ok(Err(_)) => Err("the wallet dropped the request".to_string()),
+        Err(_) => Err("the wallet did not finish in time".to_string()),
+    }
+}
+
+async fn call(ctx: &RpcContext, method: &str, params: Vec<Value>) -> Result<Value, RpcError> {
+    match method {
+        "get_wallet_ufvk" => Ok(json!(*ctx.rpc.ufvk.lock().unwrap())),
+
+        "wallet_staking_action" => {
+            let request: StakingActionRequest = param(&params, 0, "staking_action")?;
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            // The request is not echoed back: one variant carries a finalizer key seed.
+            let fail = |e: String| err(VERIFY_ERROR, format!("Staking action failed: {e}"));
+            if ctx.rpc.stage_staking(request, tx).is_err() {
+                return Err(fail("Another stake in progress, please try again soon".into()));
+            }
+            let reply = wait_reply(rx).await.map_err(fail)?;
+            Ok(serde_json::to_value(reply).expect("WalletStakingActionReply serializes"))
+        }
+
+        "wallet_staking_positions" => {
+            let (active, withdrawable) = ctx.rpc.staking_positions.lock().unwrap().clone();
+            // Present each (bond, latest value) pair as one flat JSON object, as zebrad did.
+            let position = |(bond, latest_zats): &(_, u64)| {
+                let mut val = serde_json::to_value(bond).expect("ScanBond serializes to an object");
+                val.as_object_mut().unwrap().insert("latest_val".to_string(), (*latest_zats).into());
+                val
+            };
+            let active_json: serde_json::Map<String, Value> = active
+                .iter()
+                .map(|(finalizer, positions)| (finalizer.to_string(), positions.iter().map(position).collect()))
+                .collect();
+            // zebrad read these from its state; the wallet knows the current roster's.
+            let roster = ctx.wallet_state.lock().unwrap().roster.clone();
+            let finalizer_addresses: serde_json::Map<String, Value> = active
+                .keys()
+                .map(|finalizer| {
+                    let address = roster
+                        .iter()
+                        .find(|m| m.pub_key == *finalizer)
+                        .and_then(|m| m.finalizer_address)
+                        .map(|a| Value::String(a.encode()))
+                        .unwrap_or(Value::Null);
+                    (finalizer.to_string(), address)
+                })
+                .collect();
+            Ok(json!({
+                "active": active_json,
+                "finalizer_addresses": finalizer_addresses,
+                "withdrawable": withdrawable.iter().map(position).collect::<Vec<_>>(),
+            }))
+        }
+
+        "wallet_spendable_funds" => match ctx.rpc.spendable_funds.lock().unwrap().clone() {
+            Some(funds) => Ok(serde_json::to_value(funds).expect("WalletSpendableFunds serializes")),
+            None => Err(err(IN_WARMUP, "Wallet has not finished its first sync pass")),
+        },
+
+        "wallet_basic_send" => {
+            let value_zats: u64 = param(&params, 0, "value_zats")?;
+            let dst_address: String = param(&params, 1, "dst_address")?;
+            let fail = |e: String| err(VERIFY_ERROR, format!("Send of {value_zats} zats to \"{dst_address}\" failed: {e}"));
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            if ctx.rpc.stage_basic_send(value_zats, dst_address.clone(), tx).is_err() {
+                return Err(fail("Another send in progress, please try again soon".into()));
+            }
+            let reply = wait_reply(rx).await.map_err(fail)?;
+            Ok(serde_json::to_value(reply).expect("WalletSendReply serializes"))
+        }
+
+        "wallet_merge_notes" => {
+            let fail = |e: String| err(VERIFY_ERROR, format!("Merge notes failed: {e}"));
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            if ctx.rpc.stage_merge_notes(tx).is_err() {
+                return Err(fail("Another merge in progress, please try again soon".into()));
+            }
+            Ok(Value::String(wait_reply(rx).await.map_err(fail)?))
+        }
+
+        "requestfaucetdonation" if ctx.faucet => {
+            let address = match params.first() {
+                Some(Value::String(s)) => s.clone(),
+                Some(v) => v.get("address").and_then(Value::as_str).map(str::to_string)
+                    .ok_or_else(|| err(INVALID_PARAMS, "expected {\"address\": \"<unified address>\"}"))?,
+                None => return Err(err(INVALID_PARAMS, "missing parameter address")),
+            };
+            match crate::wallet::faucet_request(address.clone()) {
+                Ok(amount) => Ok(json!({ "amount": amount })),
+                Err(e) => Err(err(VERIFY_ERROR, format!("Faucet request for \"{address}\" failed: {e}"))),
+            }
+        }
+
+        _ => Err(err(METHOD_NOT_FOUND, format!("Method not found: {method}"))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    async fn post(addr: SocketAddr, body: &str) -> Value {
+        let res = reqwest::Client::new()
+            .post(format!("http://{addr}"))
+            .header("Content-Type", "application/json")
+            .body(body.to_string())
+            .send()
+            .await
+            .unwrap();
+        serde_json::from_str(&res.text().await.unwrap()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn serves_wallet_methods() {
+        let rpc = WalletRpcState::new();
+        let ctx = RpcContext { rpc: rpc.clone(), wallet_state: Arc::new(Mutex::new(WalletState::default())), faucet: false };
+        let addr = serve("127.0.0.1:0".parse().unwrap(), ctx).await.unwrap();
+
+        let r = post(addr, r#"{"jsonrpc":"2.0","id":1,"method":"wallet_spendable_funds","params":[]}"#).await;
+        assert_eq!(r["error"]["code"], -28, "{r}");
+        assert_eq!(r["jsonrpc"], "2.0");
+
+        let r = post(addr, r#"{"id":"a","method":"get_wallet_ufvk","params":[]}"#).await;
+        assert_eq!(r["result"], Value::Null, "{r}");
+        rpc.publish_ufvk("uviewtest1x".into());
+        let r = post(addr, r#"{"id":2,"method":"get_wallet_ufvk"}"#).await;
+        assert_eq!(r["result"], "uviewtest1x");
+
+        let r = post(addr, r#"{"id":3,"method":"requestfaucetdonation","params":[{"address":"x"}]}"#).await;
+        assert_eq!(r["error"]["code"], -32601, "faucet is off: {r}");
+
+        // A send waits in its slot until the engine answers it; a second is refused meanwhile.
+        let first = tokio::spawn(post(addr, r#"{"id":4,"method":"wallet_basic_send","params":[5000,"utest1abc"]}"#));
+        while rpc.basic_send.lock().unwrap().is_none() { tokio::task::yield_now().await; }
+        let r = post(addr, r#"{"id":5,"method":"wallet_basic_send","params":[1,"utest1abc"]}"#).await;
+        assert_eq!(r["error"]["message"], "Send of 1 zats to \"utest1abc\" failed: Another send in progress, please try again soon");
+        let (value, address, tx) = rpc.basic_send.lock().unwrap().take().unwrap();
+        assert_eq!((value, address.as_str()), (5000, "utest1abc"));
+        tx.send(Err("Insufficient funds".into())).unwrap();
+        let r = first.await.unwrap();
+        assert_eq!(r["error"]["code"], -25);
+        assert_eq!(r["error"]["message"], "Send of 5000 zats to \"utest1abc\" failed: Insufficient funds");
+
+        let r = post(addr, r#"{"id":6,"method":"wallet_staking_action","params":[{"bogus":1}]}"#).await;
+        assert_eq!(r["error"]["code"], -32602, "{r}");
+    }
+}

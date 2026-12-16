@@ -7,8 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Breaking Changes
+
+- `new_network::POW_PEERS`, a watch channel of connected STP socket addresses, replaces
+  `POW_PEER_COUNT`. Its snapshot length supplies the GUI, RPC and health peer counts
+  ([#414](https://github.com/ShieldedLabs/crosslink_monolith/issues/414)).
+
+### Added
+
+- State configuration supports independent STP session caps (64 inbound, 32 outbound), upload
+  DATA pacing, and a download DATA rate target (both default to 10,000 packets/s).
+
 ### Fixed
 
+- Crosslink BFT resolves each active successor roster from the writer's exact
+  snapshot height and available aggregate, and publishes state after pruning.
+  Missing aggregates no longer mean zero stake
+  ([#428](https://github.com/ShieldedLabs/crosslink_monolith/issues/428)).
 - `init_read_only()` now returns `StateInitError::ReadOnlyEphemeralConflict` for a config with
   `ephemeral = true`, even when the configured `cache_dir` is missing or unreadable. Previously the
   cache directory was checked first, so this configuration error surfaced as

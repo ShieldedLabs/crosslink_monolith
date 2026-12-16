@@ -1,0 +1,1 @@
+'D28.Authorization.Local.Tests.arbitrary_round_published' depends on axioms: [propext, Classical.choice, Quot.sound]

@@ -11,6 +11,15 @@ use zebra_rpc::config::mining::{default_miner_address, MinerAddressType};
 
 use crate::components::With;
 
+/// Namespace shared by the chain cache and the default durable seed location.
+// A build uses the same chain name for both locations.
+// pub(crate) const CHAIN_DIRECTORY: &str = "crosslink_nightly_20261102"; // @Nightly
+pub(crate) const CHAIN_DIRECTORY: &str = "crosslink_featurenet_20261001"; // @Featurenet
+
+/// An earlier name of this chain's cache, which `migrate-seed` renames to `CHAIN_DIRECTORY`.
+// pub(crate) const OLD_CHAIN_DIRECTORY: Option<&str> = None; // @Nightly
+pub(crate) const OLD_CHAIN_DIRECTORY: Option<&str> = Some("crosslink_featurenet_20260929_staking3d"); // @Featurenet
+
 /// Centralized, case-insensitive suffix-based deny-list to ban setting config fields with
 /// environment variables if those config field names end with any of these suffixes.
 const DENY_CONFIG_KEY_SUFFIX_LIST: [&str; 5] = [
@@ -92,8 +101,12 @@ pub struct ZebradConfig {
 
     /// zcashd-compat mode configuration.
     pub zcashd_compat: crate::components::zcashd_compat::Config,
-    /// CrossLink configuration
-    pub crosslink: zebra_crosslink::config::Config,
+
+    /// The lightwallet_server gRPC endpoint for wallets.
+    pub lightwalletd: crate::lightwalletd::Config,
+
+    /// The node's STP endpoint for wallets: discovery, the visualizer feed and control calls.
+    pub stp: crate::crosslink::StpConfig,
 
     /// Debug-only wall-clock dilation, for fast-forwarding a test network.
     ///
@@ -192,18 +205,8 @@ impl ZebradConfig {
         // Build the configuration
         let raw_config = builder.build()?;
 
-        // println!("raw config: {raw_config:#?}");
         // Deserialize into our struct, which will use defaults for any missing fields
         let mut config: Self = raw_config.clone().try_deserialize()?;
-
-        for (old, new) in [
-            ("crosslink.hardforks", "crosslink.slashforks"),
-            ("crosslink.disable_shipped_hardforks", "crosslink.disable_shipped_slashforks"),
-        ] {
-            if raw_config.get::<config::Value>(old).is_ok() {
-                eprintln!("warning: config key `{old}` was renamed to `{new}`; the old name will stop working in a future release");
-            }
-        }
 
         // set crosslink testnet defaults based on whether they were *specified*, which is slightly
         // more precise than whether they are currently Some/None
@@ -218,9 +221,6 @@ impl ZebradConfig {
                 _ => {}
             }
 
-            if let Err(config::ConfigError::NotFound(_)) = raw_config.get_array("crosslink.bft_peers") {
-                config.crosslink.bft_peers = defaults.crosslink.bft_peers;
-            }
             if let Err(config::ConfigError::NotFound(_)) = raw_config.get_array("network.initial_testnet_peers") {
                 config.network.initial_testnet_peers = defaults.network.initial_testnet_peers;
             }
@@ -251,8 +251,7 @@ impl ZebradConfig {
         // @Nightly line or every @Featurenet line.
         config.state
             .cache_dir
-            // .push("crosslink_nightly_20261102"); // @Nightly
-            .push("crosslink_featurenet_20260929_staking3d"); // @Featurenet
+            .push(CHAIN_DIRECTORY);
 
         config.resolve_slashforks();
 
@@ -261,11 +260,16 @@ impl ZebradConfig {
         zebra_debug_time::install(&config.debug_time_dilation);
         if zebra_debug_time::is_active() {
             let cfg = &config.debug_time_dilation;
-            eprintln!(
-                "DEBUG TIME DILATION: {}x from unix time {} -- apparent time is now {}",
-                cfg.multiplier,
-                cfg.start_unix_time,
-                zebra_debug_time::now(),
+            let _ = zebra_logging::write_diagnostic(
+                std::io::stderr(),
+                tracing::Level::WARN,
+                "config.time_dilation",
+                &format!(
+                    "DEBUG TIME DILATION: {}x from unix time {} -- apparent time is now {}",
+                    cfg.multiplier,
+                    cfg.start_unix_time,
+                    zebra_debug_time::now(),
+                ),
             );
         }
 
@@ -285,17 +289,17 @@ impl ZebradConfig {
     pub fn resolve_slashforks(&mut self) {
         use zebra_chain::parameters::SlashForkSchedule;
 
-        let user_slashforks = self.crosslink.slashforks.clone();
-        let schedule = if self.crosslink.disable_shipped_slashforks {
+        let user_slashforks = self.state.slashforks.clone();
+        let schedule = if self.state.disable_shipped_slashforks {
             SlashForkSchedule::new_without_shipped(user_slashforks)
         } else {
             SlashForkSchedule::new(user_slashforks)
         };
-        self.crosslink.slashforks = schedule.rules().to_vec();
+        self.state.slashforks = schedule.rules().to_vec();
         self.state.slashfork_schedule = std::sync::Arc::new(schedule);
     }
 
-    /// Config used by the crosslink testnet: known peers, a local RPC, and the internal miner on.
+    /// Config used by the crosslink testnet: known peers, a local RPC, and the internal miner off.
     pub fn crosslink_default() -> Self {
         use zebra_chain::{
             block::Height,
@@ -303,10 +307,6 @@ impl ZebradConfig {
         };
 
         Self {
-            // No bft_peers: BFT runs over the node's own connections, seeded from
-            // state.network_initial_peers below.
-            crosslink: zebra_crosslink::config::Config::default(),
-
             state: zebra_state::config::Config {
                 // Nightly builds reach the nightly nodes and use the nightly network magic below: a
                 // build uses either every @Nightly line or every @Featurenet line.
@@ -370,7 +370,7 @@ impl ZebradConfig {
             },
 
             mining: zebra_rpc::config::mining::Config {
-                internal_miner: true,
+                internal_miner: false,
                 ..Default::default()
             },
 

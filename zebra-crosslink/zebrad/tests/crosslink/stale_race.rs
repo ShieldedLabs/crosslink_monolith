@@ -76,12 +76,12 @@ struct CitedChain {
     gen: BlockGen,
     blocks: Vec<Arc<Block>>,
     pos_h: u32,
-    fat_ptr: FatPointerToBftBlock,
+    fat_ptr: FatPointerToTFC,
 }
 
 impl CitedChain {
     /// The next block, and the decision its arrival makes possible.
-    fn next(&mut self, miner: &Address) -> (Arc<Block>, Option<BftBlockAndFatPointerToItWrap>) {
+    fn next(&mut self, miner: &Address) -> (Arc<Block>, Option<TFCAndFatPointerToItWrap>) {
         let m = self.blocks.len();
         self.gen.next_block(miner);
         let block = if m >= 3 { point_tip_at_bft(&mut self.gen, &self.fat_ptr) } else { self.gen.tip.clone() };
@@ -91,7 +91,7 @@ impl CitedChain {
     }
 }
 
-fn push_finalized(tf: &mut TF, (block, decision): &(Arc<Block>, Option<BftBlockAndFatPointerToItWrap>)) {
+fn push_finalized(tf: &mut TF, (block, decision): &(Arc<Block>, Option<TFCAndFatPointerToItWrap>)) {
     tf.push_instr_load_pow(block, ANY_OUTCOME);
     // A force-feed has no outcome-agnostic flag. Once the node has committed the stale branch, it
     // refuses these, and the refusal is only recorded.
@@ -116,7 +116,7 @@ struct Check {
 struct Tips<'a> {
     fork: BlockHash,
     stale: &'a [Arc<Block>],
-    finalized: &'a [(Arc<Block>, Option<BftBlockAndFatPointerToItWrap>)],
+    finalized: &'a [(Arc<Block>, Option<TFCAndFatPointerToItWrap>)],
 }
 
 fn push_check(tf: &mut TF, checks: &mut Vec<Check>, tips: &Tips, stale_n: usize, finalized_n: usize, expect_stale: bool) {
@@ -151,7 +151,7 @@ fn sweep_run(sweep: Sweep, k: usize, extent: usize, seed: u64) -> SweepRun {
     stale_key[..8].copy_from_slice(&rng.next().to_le_bytes());
     let stale_miner = Address::Transparent(zcash_transparent::address::TransparentAddress::PublicKeyHash(stale_key));
     let gen = bonded_start(&mut tf, network);
-    let mut chain = CitedChain { blocks: vec![gen.tip.clone()], gen, pos_h: 0, fat_ptr: FatPointerToBftBlock::null() };
+    let mut chain = CitedChain { blocks: vec![gen.tip.clone()], gen, pos_h: 0, fat_ptr: FatPointerToTFC::null() };
 
     for _ in 0..PREFIX_BLOCKS {
         let next = chain.next(&miner);
@@ -160,7 +160,7 @@ fn sweep_run(sweep: Sweep, k: usize, extent: usize, seed: u64) -> SweepRun {
 
     let fork = chain.gen.tip.hash();
     let mut stale_gen = chain.gen.clone();
-    let fork_ptr = chain.gen.tip.header.fat_pointer_to_bft_block.clone();
+    let fork_ptr = chain.gen.tip.header.fat_pointer_to_tfc.clone();
     let stale: Vec<Arc<Block>> = (0..stale_len)
         .map(|_| {
             stale_gen.next_block(&stale_miner);

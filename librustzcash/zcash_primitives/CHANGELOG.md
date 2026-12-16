@@ -11,6 +11,7 @@ workspace.
 ## [Unreleased]
 
 ### Added
+- `bft::finalizer_key_from_node_secret`
 - `bft::WalletSendReply` and `bft::WalletStakingActionReply`, the JSON objects the
   `wallet_basic_send` and `wallet_staking_action` RPCs return.
 
@@ -29,6 +30,7 @@ workspace.
   encodings are unchanged. `bft::PubKeyID` implements `FromStr`, reading the same form.
 
 ### Removed
+- `bft::finalizer_key_from_seed`. Use `bft::finalizer_key_from_node_secret` with a 32-byte secret.
 - `bft::serde_as::pub_key_id_stored_hex` and `bft::serde_as::txid_stored_hex`, which nothing
   uses any more.
 

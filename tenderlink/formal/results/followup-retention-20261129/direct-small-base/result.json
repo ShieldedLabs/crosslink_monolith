@@ -1,0 +1,70 @@
+{
+  "start": "2026-11-29T18:52:26.725753+00:00",
+  "command": [
+    "/var/tmp/crosslink-428-followup-20261129-retention/tenderlink/formal/node_modules/.bin/quint",
+    "verify",
+    "/var/tmp/crosslink-428-followup-20261129-retention/tenderlink/formal/retention_combined_direct_small.qnt",
+    "--main",
+    "retention_combined_direct_small_monitor",
+    "--init",
+    "monitorRealInit",
+    "--step",
+    "monitorStutter",
+    "--invariant",
+    "proofAtom",
+    "--max-steps",
+    "0",
+    "--server-endpoint",
+    "localhost:8942",
+    "--verbosity",
+    "2"
+  ],
+  "server_command": [
+    "/home/sam/.quint/apalache-dist-0.62.4/apalache/bin/apalache-mc",
+    "--out-dir=/var/tmp/crosslink-428-followup-20261129-retention/tenderlink/formal/results/followup-retention-20261129/direct-small-base/diagnostics",
+    "server",
+    "--port=8942"
+  ],
+  "environment": {
+    "JAVA_HOME": "/usr/lib/jvm/java-25-openjdk",
+    "PATH": "/usr/lib/jvm/java-25-openjdk/bin:/home/sam/.grok/bin:/home/sam/jai-dl/jai/bin:/home/sam/.grok/bin:/home/sam/.cargo/bin:/home/sam/jai-dl/jai/bin:/home/sam/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/bin:/var/lib/flatpak/exports/bin:/usr/lib/jvm/default/bin:/usr/bin/site_perl:/usr/bin/vendor_perl:/usr/bin/core_perl:/var/lib/snapd/snap/bin:/home/sam/Android/Sdk/platform-tools:/home/sam/Android/Sdk/emulator:/home/sam/Android/Sdk/cmdline-tools/latest/bin:/home/sam/Android/Sdk/platform-tools:/home/sam/Android/Sdk/emulator:/home/sam/Android/Sdk/cmdline-tools/latest/bin",
+    "TMPDIR": "/var/tmp",
+    "JVM_ARGS": "-Xmx3g -XX:ActiveProcessorCount=2",
+    "JAVA_TOOL_OPTIONS": "-XX:ActiveProcessorCount=2"
+  },
+  "seconds": 300,
+  "owned_rss_limit_kib": 8388608,
+  "sha256": {
+    "retention_combined_direct_small.qnt": "31bebecdf613db58018b78e016e2671d2988a0e4dfda5e435a37a4c92f9a71e3",
+    "retention.qnt": "ee3a5f1340e8833a28662fc1596150cef2f2c892411554fe1a8add4d9106018c",
+    "retention_combined_followup_run.py": "ae540438c621856730ab9ee19539ee554fb4ef21e057ed20de8b0ef662453ad4"
+  },
+  "tools": {
+    "/home/sam/.quint/apalache-dist-0.62.4/apalache/bin/apalache-mc": "f8d4643705369d0642d9345a479e7cc8b7929710dc966e7f9a374bf03e526fe4",
+    "/var/tmp/crosslink-428-followup-20261129-retention/tenderlink/formal/node_modules/.bin/quint": "4e8e20625162401e2934d8c7e8789a53c057fb578a8f0f47d2883a5e44b4d009",
+    "/home/sam/.quint/apalache-dist-0.62.4/apalache/lib/apalache.jar": "e5223915507b65cc5f1638bd037ede60f8a4fc1644aff46355779f9b05df9262",
+    "/usr/lib/jvm/java-25-openjdk/bin/java": "05ebec5a2c1b484e90623721eba15e2b05ed010fee1b6fc5d97b3d3f78c7b4d9"
+  },
+  "server_pid": 4097686,
+  "client_pid": 4097770,
+  "end": "2026-11-29T18:53:45.757441+00:00",
+  "outcome": "PASS",
+  "client_exit": 0,
+  "server_exit": null,
+  "cleanup": [
+    {
+      "group": 4097770,
+      "signals": [],
+      "remaining_live": [],
+      "leader_exit": 0
+    },
+    {
+      "group": 4097686,
+      "signals": [
+        "SIGTERM"
+      ],
+      "remaining_live": [],
+      "leader_exit": null
+    }
+  ]
+}

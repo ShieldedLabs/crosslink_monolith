@@ -139,9 +139,8 @@ fn apeify() {
     );
 
     // The nested build gets a fresh feature set, so anything the outer build
-    // turned on that changes the binary would have to be named again. Nothing
-    // does now: the GUI is in every build, and whether it shows is decided at
-    // run time (`viz2::run_node`), so one APE serves desktops and servers alike.
+    // turned on that changes the binary would have to be named again. Only
+    // `issuance-scan` does, and no APE build turns it on; name it here if one does.
     //
     // `panic=unwind` is not a preference: cosmo-build compiles std with
     // -Zbuild-std and only the panic_unwind runtime, so this workspace's

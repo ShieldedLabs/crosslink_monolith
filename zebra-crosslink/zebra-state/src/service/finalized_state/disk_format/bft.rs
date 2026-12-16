@@ -5,7 +5,7 @@
 //! stored: it is recomputed from the bonds at each block's snapshot, so a node can never load a
 //! validator set that disagrees with the votes, which travel by roster index (FINALITY.md §8.1).
 
-use zcash_primitives::bft::{BftBlock, FatPointerToBftBlock, TMSig};
+use zcash_primitives::bft::{TFC, FatPointerToTFC, TMSig};
 
 use crate::service::finalized_state::disk_format::{FromDisk, IntoDisk};
 
@@ -27,30 +27,30 @@ impl FromDisk for BftHeight {
     }
 }
 
-/// A decided BFT block, in its network serialization.
+/// A decided TFC, in its network serialization.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct StoredBftBlock(pub BftBlock);
+pub struct StoredTFC(pub TFC);
 
-impl IntoDisk for StoredBftBlock {
+impl IntoDisk for StoredTFC {
     type Bytes = Vec<u8>;
 
     fn as_bytes(&self) -> Self::Bytes {
-        self.0.zcash_serialize_to_vec().expect("a decided BFT block serializes")
+        self.0.zcash_serialize_to_vec().expect("a decided TFC serializes")
     }
 }
 
-impl FromDisk for StoredBftBlock {
+impl FromDisk for StoredTFC {
     fn from_bytes(bytes: impl AsRef<[u8]>) -> Self {
-        StoredBftBlock(
-            BftBlock::zcash_deserialize(bytes.as_ref())
+        StoredTFC(
+            TFC::zcash_deserialize(bytes.as_ref())
                 .expect("deserialization format should match the serialization format used by IntoDisk"),
         )
     }
 }
 
-/// The fat pointer naming a decided BFT block, in its network serialization.
+/// The fat pointer naming a decided TFC, in its network serialization.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct StoredFatPointer(pub FatPointerToBftBlock);
+pub struct StoredFatPointer(pub FatPointerToTFC);
 
 impl IntoDisk for StoredFatPointer {
     type Bytes = Vec<u8>;
@@ -65,24 +65,27 @@ impl IntoDisk for StoredFatPointer {
 impl FromDisk for StoredFatPointer {
     fn from_bytes(bytes: impl AsRef<[u8]>) -> Self {
         StoredFatPointer(
-            FatPointerToBftBlock::zcash_deserialize(bytes.as_ref())
+            FatPointerToTFC::zcash_deserialize(bytes.as_ref())
                 .expect("deserialization format should match the serialization format used by IntoDisk"),
         )
     }
 }
 
 /// The proposal signatures carried with a decision.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ProposalSignatures(pub Vec<TMSig>);
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct ProposalSignatures(pub Vec<TMSig>, pub Option<i64>);
 
 impl IntoDisk for ProposalSignatures {
     type Bytes = Vec<u8>;
 
     fn as_bytes(&self) -> Self::Bytes {
-        let mut bytes = Vec::with_capacity(4 + self.0.len() * 64);
+        let mut bytes = Vec::with_capacity(12 + self.0.len() * 64);
         bytes.extend_from_slice(&(self.0.len() as u32).to_be_bytes());
         for sig in &self.0 {
             bytes.extend_from_slice(&sig.0);
+        }
+        if let Some(round) = self.1 {
+            bytes.extend_from_slice(&round.to_be_bytes());
         }
         bytes
     }
@@ -93,13 +96,27 @@ impl FromDisk for ProposalSignatures {
         let bytes = bytes.as_ref();
         assert!(bytes.len() >= 4, "ProposalSignatures needs at least 4 bytes for count");
         let count = u32::from_be_bytes(bytes[0..4].try_into().unwrap()) as usize;
-        assert_eq!(bytes.len(), 4 + count * 64, "ProposalSignatures byte length mismatch");
+        let valid_round = match &bytes[4 + count * 64..] {
+            [] => None,
+            tail => Some(i64::from_be_bytes(tail.try_into().expect("expected one stored valid round"))),
+        };
         let mut sigs = Vec::with_capacity(count);
         for i in 0..count {
             let offset = 4 + i * 64;
             sigs.push(TMSig(bytes[offset..offset + 64].try_into().unwrap()));
         }
-        ProposalSignatures(sigs)
+        ProposalSignatures(sigs, valid_round)
+    }
+}
+
+#[test]
+fn stored_signatures_distinguish_legacy_rows_from_signed_rounds() {
+    let sig = TMSig([23; 64]);
+    let legacy = [1u32.to_be_bytes().as_slice(), &sig.0].concat();
+    assert_eq!(ProposalSignatures::from_bytes(legacy), ProposalSignatures(vec![sig], None));
+    for valid_round in [-1, 0, 5] {
+        let row = ProposalSignatures(vec![sig], Some(valid_round));
+        assert_eq!(ProposalSignatures::from_bytes(row.as_bytes()), row);
     }
 }
 

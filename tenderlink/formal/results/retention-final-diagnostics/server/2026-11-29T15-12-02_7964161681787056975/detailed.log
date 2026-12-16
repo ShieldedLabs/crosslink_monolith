@@ -1,0 +1,471 @@
+2026-11-29T15:12:02,302 [main] INFO  a.f.a.t.Tool$ - # APALACHE version: 0.62.4 | build: 7954daf
+2026-11-29T15:12:02,306 [main] INFO  a.f.a.t.t.o.ServerCmd - Starting checker server on port 8915...
+2026-11-29T15:12:05,430 [zio-default-async-1] INFO  a.f.a.i.p.PassChainExecutor - PASS #0: SanyParser
+2026-11-29T15:12:06,154 [zio-default-async-1] DEBUG a.f.a.i.p.PassChainExecutor - PASS #0: SanyParser [OK]
+2026-11-29T15:12:06,155 [zio-default-async-1] INFO  a.f.a.i.p.PassChainExecutor - PASS #1: TypeCheckerSnowcat
+2026-11-29T15:12:06,155 [zio-default-async-1] INFO  a.f.a.t.p.t.EtcTypeCheckerPassImpl -  > Running Snowcat .::.
+2026-11-29T15:12:07,380 [zio-default-async-1] INFO  a.f.a.t.p.t.EtcTypeCheckerPassImpl -  > Your types are purrfect!
+2026-11-29T15:12:07,381 [zio-default-async-1] INFO  a.f.a.t.p.t.EtcTypeCheckerPassImpl -  > All expressions are typed
+2026-11-29T15:12:07,381 [zio-default-async-1] DEBUG a.f.a.i.p.PassChainExecutor - PASS #1: TypeCheckerSnowcat [OK]
+2026-11-29T15:12:07,382 [zio-default-async-1] INFO  a.f.a.i.p.PassChainExecutor - PASS #2: ConfigurationPass
+2026-11-29T15:12:07,389 [zio-default-async-1] INFO  a.f.a.t.p.p.ConfigurationPassImpl -   > Set the initialization predicate to q::init
+2026-11-29T15:12:07,390 [zio-default-async-1] INFO  a.f.a.t.p.p.ConfigurationPassImpl -   > Set the transition predicate to q::step
+2026-11-29T15:12:07,392 [zio-default-async-1] INFO  a.f.a.t.p.p.ConfigurationPassImpl -   > Set an invariant to q::inductiveInv
+2026-11-29T15:12:07,402 [zio-default-async-1] DEBUG a.f.a.i.p.PassChainExecutor - PASS #2: ConfigurationPass [OK]
+2026-11-29T15:12:07,403 [zio-default-async-1] INFO  a.f.a.i.p.PassChainExecutor - PASS #3: DesugarerPass
+2026-11-29T15:12:07,403 [zio-default-async-1] INFO  a.f.a.t.p.p.DesugarerPassImpl -   > Desugaring...
+2026-11-29T15:12:07,421 [zio-default-async-1] DEBUG a.f.a.i.p.PassChainExecutor - PASS #3: DesugarerPass [OK]
+2026-11-29T15:12:07,421 [zio-default-async-1] INFO  a.f.a.i.p.PassChainExecutor - PASS #4: InlinePass
+2026-11-29T15:12:07,422 [zio-default-async-1] INFO  a.f.a.t.p.p.InlinePassImpl - Leaving only relevant operators: CInitPrimed, q::inductiveInv, q::init, q::initPrimed, q::step
+2026-11-29T15:12:07,489 [zio-default-async-1] DEBUG a.f.a.i.p.PassChainExecutor - PASS #4: InlinePass [OK]
+2026-11-29T15:12:07,489 [zio-default-async-1] INFO  a.f.a.i.p.PassChainExecutor - PASS #5: TemporalPass
+2026-11-29T15:12:07,489 [zio-default-async-1] INFO  a.f.a.t.p.p.TemporalPassImpl -   > Rewriting temporal operators...
+2026-11-29T15:12:07,489 [zio-default-async-1] INFO  a.f.a.t.p.p.TemporalPassImpl -   > No temporal property specified, nothing to encode
+2026-11-29T15:12:07,489 [zio-default-async-1] DEBUG a.f.a.i.p.PassChainExecutor - PASS #5: TemporalPass [OK]
+2026-11-29T15:12:07,489 [zio-default-async-1] INFO  a.f.a.i.p.PassChainExecutor - PASS #6: InlinePass
+2026-11-29T15:12:07,489 [zio-default-async-1] INFO  a.f.a.t.p.p.InlinePassImpl - Leaving only relevant operators: CInitPrimed, q::inductiveInv, q::init, q::initPrimed, q::step
+2026-11-29T15:12:07,505 [zio-default-async-1] DEBUG a.f.a.i.p.PassChainExecutor - PASS #6: InlinePass [OK]
+2026-11-29T15:12:07,505 [zio-default-async-1] INFO  a.f.a.i.p.PassChainExecutor - PASS #7: PrimingPass
+2026-11-29T15:12:07,507 [zio-default-async-1] INFO  a.f.a.t.p.a.PrimingPassImpl -   > Introducing q::initPrimed for q::init'
+2026-11-29T15:12:07,509 [zio-default-async-1] DEBUG a.f.a.i.p.PassChainExecutor - PASS #7: PrimingPass [OK]
+2026-11-29T15:12:07,509 [zio-default-async-1] INFO  a.f.a.i.p.PassChainExecutor - PASS #8: VCGen
+2026-11-29T15:12:07,510 [zio-default-async-1] INFO  a.f.a.t.b.p.VCGenPassImpl -   > Producing verification conditions from the invariant q::inductiveInv
+2026-11-29T15:12:07,519 [zio-default-async-1] INFO  a.f.a.t.b.VCGenerator -   > VCGen produced 20 verification condition(s)
+2026-11-29T15:12:07,523 [zio-default-async-1] DEBUG a.f.a.i.p.PassChainExecutor - PASS #8: VCGen [OK]
+2026-11-29T15:12:07,523 [zio-default-async-1] INFO  a.f.a.i.p.PassChainExecutor - PASS #9: PreprocessingPass
+2026-11-29T15:12:07,524 [zio-default-async-1] INFO  a.f.a.t.p.p.PreproPassImpl -   > Before preprocessing: unique renaming
+2026-11-29T15:12:07,532 [zio-default-async-1] INFO  a.f.a.t.p.p.PreproPassImpl -  > Applying standard transformations:
+2026-11-29T15:12:07,533 [zio-default-async-1] INFO  a.f.a.t.p.p.PreproPassImpl -   > PrimePropagation
+2026-11-29T15:12:07,537 [zio-default-async-1] INFO  a.f.a.t.p.p.PreproPassImpl -   > Desugarer
+2026-11-29T15:12:07,543 [zio-default-async-1] INFO  a.f.a.t.p.p.PreproPassImpl -   > UniqueRenamer
+2026-11-29T15:12:07,557 [zio-default-async-1] INFO  a.f.a.t.p.p.PreproPassImpl -   > Normalizer
+2026-11-29T15:12:07,566 [zio-default-async-1] INFO  a.f.a.t.p.p.PreproPassImpl -   > SetMembershipSimplifier
+2026-11-29T15:12:07,575 [zio-default-async-1] INFO  a.f.a.t.p.p.PreproPassImpl -   > Keramelizer
+2026-11-29T15:12:07,591 [zio-default-async-1] INFO  a.f.a.t.p.p.PreproPassImpl -   > After preprocessing: UniqueRenamer
+2026-11-29T15:12:07,607 [zio-default-async-1] DEBUG a.f.a.i.p.PassChainExecutor - PASS #9: PreprocessingPass [OK]
+2026-11-29T15:12:07,608 [zio-default-async-1] INFO  a.f.a.i.p.PassChainExecutor - PASS #10: TransitionFinderPass
+2026-11-29T15:12:07,629 [zio-default-async-1] INFO  a.f.a.t.p.a.TransitionPassImpl -   > Found 1 initializing transitions
+2026-11-29T15:12:07,647 [zio-default-async-1] INFO  a.f.a.t.p.a.TransitionPassImpl -   > Found 8 transitions
+2026-11-29T15:12:07,648 [zio-default-async-1] INFO  a.f.a.t.p.a.TransitionPassImpl -   > No constant initializer
+2026-11-29T15:12:07,650 [zio-default-async-1] INFO  a.f.a.t.p.a.TransitionPassImpl -   > Applying unique renaming
+2026-11-29T15:12:07,666 [zio-default-async-1] DEBUG a.f.a.i.p.PassChainExecutor - PASS #10: TransitionFinderPass [OK]
+2026-11-29T15:12:07,666 [zio-default-async-1] INFO  a.f.a.i.p.PassChainExecutor - PASS #11: OptimizationPass
+2026-11-29T15:12:07,671 [zio-default-async-1] INFO  a.f.a.t.p.p.OptPassImpl -  > Applying optimizations:
+2026-11-29T15:12:07,672 [zio-default-async-1] INFO  a.f.a.t.p.p.OptPassImpl -   > ConstSimplifier
+2026-11-29T15:12:07,688 [zio-default-async-1] INFO  a.f.a.t.p.p.OptPassImpl -   > ExprOptimizer
+2026-11-29T15:12:07,696 [zio-default-async-1] INFO  a.f.a.t.p.p.OptPassImpl -   > SetMembershipSimplifier
+2026-11-29T15:12:07,699 [zio-default-async-1] INFO  a.f.a.t.p.p.OptPassImpl -   > ConstSimplifier
+2026-11-29T15:12:07,714 [zio-default-async-1] DEBUG a.f.a.i.p.PassChainExecutor - PASS #11: OptimizationPass [OK]
+2026-11-29T15:12:07,715 [zio-default-async-1] INFO  a.f.a.i.p.PassChainExecutor - PASS #12: AnalysisPass
+2026-11-29T15:12:07,717 [zio-default-async-1] INFO  a.f.a.t.b.p.AnalysisPassImpl -  > Marking skolemizable existentials and sets to be expanded...
+2026-11-29T15:12:07,718 [zio-default-async-1] INFO  a.f.a.t.b.p.AnalysisPassImpl -   > Skolemization
+2026-11-29T15:12:07,719 [zio-default-async-1] INFO  a.f.a.t.b.p.AnalysisPassImpl -   > Expansion
+2026-11-29T15:12:07,726 [zio-default-async-1] INFO  a.f.a.t.b.p.AnalysisPassImpl -   > Remove unused let-in defs
+2026-11-29T15:12:07,730 [zio-default-async-1] INFO  a.f.a.t.b.p.AnalysisPassImpl -  > Running analyzers...
+2026-11-29T15:12:07,738 [zio-default-async-1] INFO  a.f.a.t.b.p.AnalysisPassImpl -   > Introduced expression grades
+2026-11-29T15:12:07,738 [zio-default-async-1] DEBUG a.f.a.i.p.PassChainExecutor - PASS #12: AnalysisPass [OK]
+2026-11-29T15:12:07,738 [zio-default-async-1] INFO  a.f.a.i.p.PassChainExecutor - PASS #13: BoundedChecker
+2026-11-29T15:12:07,762 [zio-default-async-1] DEBUG a.f.a.t.b.s.Z3SolverContext - Creating Z3 solver context 0
+2026-11-29T15:12:08,039 [zio-default-async-1] DEBUG a.f.a.t.b.t.TransitionExecutorImpl - Step #0, transition #0
+2026-11-29T15:12:08,039 [zio-default-async-1] DEBUG a.f.a.t.b.t.TransitionExecutorImpl - Translating to SMT
+2026-11-29T15:12:08,102 [zio-default-async-1] DEBUG a.f.a.t.b.SeqModelChecker - Step 0: Transition #0. Is it enabled?
+2026-11-29T15:12:08,105 [zio-default-async-1] DEBUG a.f.a.t.b.SeqModelChecker - Step 0: Transition #0 is enabled
+2026-11-29T15:12:08,106 [zio-default-async-1] INFO  a.f.a.t.b.SeqModelChecker - State 0: Checking 20 state invariants
+2026-11-29T15:12:08,108 [zio-default-async-1] DEBUG a.f.a.t.b.SeqModelChecker - State 0: Checking state invariant 0
+2026-11-29T15:12:08,163 [zio-default-async-1] INFO  a.f.a.t.b.SeqModelChecker - State 0: state invariant 0 holds.
+2026-11-29T15:12:08,168 [zio-default-async-1] DEBUG a.f.a.t.b.SeqModelChecker - State 0: Checking state invariant 1
+2026-11-29T15:12:08,189 [zio-default-async-1] INFO  a.f.a.t.b.SeqModelChecker - State 0: state invariant 1 holds.
+2026-11-29T15:12:08,190 [zio-default-async-1] DEBUG a.f.a.t.b.SeqModelChecker - State 0: Checking state invariant 2
+2026-11-29T15:12:08,191 [zio-default-async-1] INFO  a.f.a.t.b.SeqModelChecker - State 0: state invariant 2 holds.
+2026-11-29T15:12:08,191 [zio-default-async-1] DEBUG a.f.a.t.b.SeqModelChecker - State 0: Checking state invariant 3
+2026-11-29T15:12:08,192 [zio-default-async-1] INFO  a.f.a.t.b.SeqModelChecker - State 0: state invariant 3 holds.
+2026-11-29T15:12:08,193 [zio-default-async-1] DEBUG a.f.a.t.b.SeqModelChecker - State 0: Checking state invariant 4
+2026-11-29T15:12:08,196 [zio-default-async-1] INFO  a.f.a.t.b.SeqModelChecker - State 0: state invariant 4 holds.
+2026-11-29T15:12:08,197 [zio-default-async-1] DEBUG a.f.a.t.b.SeqModelChecker - State 0: Checking state invariant 5
+2026-11-29T15:12:08,198 [zio-default-async-1] INFO  a.f.a.t.b.SeqModelChecker - State 0: state invariant 5 holds.
+2026-11-29T15:12:08,199 [zio-default-async-1] DEBUG a.f.a.t.b.SeqModelChecker - State 0: Checking state invariant 6
+2026-11-29T15:12:08,212 [zio-default-async-1] INFO  a.f.a.t.b.SeqModelChecker - State 0: state invariant 6 holds.
+2026-11-29T15:12:08,212 [zio-default-async-1] DEBUG a.f.a.t.b.SeqModelChecker - State 0: Checking state invariant 7
+2026-11-29T15:12:08,220 [zio-default-async-1] INFO  a.f.a.t.b.SeqModelChecker - State 0: state invariant 7 holds.
+2026-11-29T15:12:08,221 [zio-default-async-1] DEBUG a.f.a.t.b.SeqModelChecker - State 0: Checking state invariant 8
+2026-11-29T15:12:08,242 [zio-default-async-1] INFO  a.f.a.t.b.SeqModelChecker - State 0: state invariant 8 holds.
+2026-11-29T15:12:08,244 [zio-default-async-1] DEBUG a.f.a.t.b.SeqModelChecker - State 0: Checking state invariant 9
+2026-11-29T15:12:08,271 [zio-default-async-1] INFO  a.f.a.t.b.SeqModelChecker - State 0: state invariant 9 holds.
+2026-11-29T15:12:08,272 [zio-default-async-1] DEBUG a.f.a.t.b.SeqModelChecker - State 0: Checking state invariant 10
+2026-11-29T15:12:08,300 [zio-default-async-1] INFO  a.f.a.t.b.SeqModelChecker - State 0: state invariant 10 holds.
+2026-11-29T15:12:08,301 [zio-default-async-1] DEBUG a.f.a.t.b.SeqModelChecker - State 0: Checking state invariant 11
+2026-11-29T15:12:08,302 [zio-default-async-1] INFO  a.f.a.t.b.SeqModelChecker - State 0: state invariant 11 holds.
+2026-11-29T15:12:08,302 [zio-default-async-1] DEBUG a.f.a.t.b.SeqModelChecker - State 0: Checking state invariant 12
+2026-11-29T15:12:08,320 [zio-default-async-1] INFO  a.f.a.t.b.SeqModelChecker - State 0: state invariant 12 holds.
+2026-11-29T15:12:08,321 [zio-default-async-1] DEBUG a.f.a.t.b.SeqModelChecker - State 0: Checking state invariant 13
+2026-11-29T15:12:08,339 [zio-default-async-1] INFO  a.f.a.t.b.SeqModelChecker - State 0: state invariant 13 holds.
+2026-11-29T15:12:08,340 [zio-default-async-1] DEBUG a.f.a.t.b.SeqModelChecker - State 0: Checking state invariant 14
+2026-11-29T15:12:08,353 [zio-default-async-1] INFO  a.f.a.t.b.SeqModelChecker - State 0: state invariant 14 holds.
+2026-11-29T15:12:08,354 [zio-default-async-1] DEBUG a.f.a.t.b.SeqModelChecker - State 0: Checking state invariant 15
+2026-11-29T15:12:08,366 [zio-default-async-1] INFO  a.f.a.t.b.SeqModelChecker - State 0: state invariant 15 holds.
+2026-11-29T15:12:08,366 [zio-default-async-1] DEBUG a.f.a.t.b.SeqModelChecker - State 0: Checking state invariant 16
+2026-11-29T15:12:08,380 [zio-default-async-1] INFO  a.f.a.t.b.SeqModelChecker - State 0: state invariant 16 holds.
+2026-11-29T15:12:08,380 [zio-default-async-1] DEBUG a.f.a.t.b.SeqModelChecker - State 0: Checking state invariant 17
+2026-11-29T15:12:08,381 [zio-default-async-1] INFO  a.f.a.t.b.SeqModelChecker - State 0: state invariant 17 holds.
+2026-11-29T15:12:08,382 [zio-default-async-1] DEBUG a.f.a.t.b.SeqModelChecker - State 0: Checking state invariant 18
+2026-11-29T15:12:08,383 [zio-default-async-1] INFO  a.f.a.t.b.SeqModelChecker - State 0: state invariant 18 holds.
+2026-11-29T15:12:08,384 [zio-default-async-1] DEBUG a.f.a.t.b.SeqModelChecker - State 0: Checking state invariant 19
+2026-11-29T15:12:08,385 [zio-default-async-1] INFO  a.f.a.t.b.SeqModelChecker - State 0: state invariant 19 holds.
+2026-11-29T15:12:08,386 [zio-default-async-1] INFO  a.f.a.t.b.t.TransitionExecutorImpl - Step 0: picking a transition out of 1 transition(s)
+2026-11-29T15:12:08,388 [zio-default-async-1] DEBUG a.f.a.t.b.s.Z3SolverContext - Disposing Z3 solver context 0
+2026-11-29T15:12:08,391 [zio-default-async-1] INFO  a.f.a.t.b.p.BoundedCheckerPassImpl - The outcome is: NoError
+2026-11-29T15:12:08,392 [zio-default-async-1] DEBUG a.f.a.i.p.PassChainExecutor - PASS #13: BoundedChecker [OK]
+2026-11-29T15:12:08,558 [zio-default-async-3] INFO  a.f.a.i.p.PassChainExecutor - PASS #0: SanyParser
+2026-11-29T15:12:08,648 [zio-default-async-3] DEBUG a.f.a.i.p.PassChainExecutor - PASS #0: SanyParser [OK]
+2026-11-29T15:12:08,648 [zio-default-async-3] INFO  a.f.a.i.p.PassChainExecutor - PASS #1: TypeCheckerSnowcat
+2026-11-29T15:12:08,648 [zio-default-async-3] INFO  a.f.a.t.p.t.EtcTypeCheckerPassImpl -  > Running Snowcat .::.
+2026-11-29T15:12:09,471 [zio-default-async-3] INFO  a.f.a.t.p.t.EtcTypeCheckerPassImpl -  > Your types are purrfect!
+2026-11-29T15:12:09,471 [zio-default-async-3] INFO  a.f.a.t.p.t.EtcTypeCheckerPassImpl -  > All expressions are typed
+2026-11-29T15:12:09,472 [zio-default-async-3] DEBUG a.f.a.i.p.PassChainExecutor - PASS #1: TypeCheckerSnowcat [OK]
+2026-11-29T15:12:09,472 [zio-default-async-3] INFO  a.f.a.i.p.PassChainExecutor - PASS #2: ConfigurationPass
+2026-11-29T15:12:09,472 [zio-default-async-3] INFO  a.f.a.t.p.p.ConfigurationPassImpl -   > Set the initialization predicate to q::inductiveInv
+2026-11-29T15:12:09,472 [zio-default-async-3] INFO  a.f.a.t.p.p.ConfigurationPassImpl -   > Set the transition predicate to q::step
+2026-11-29T15:12:09,472 [zio-default-async-3] INFO  a.f.a.t.p.p.ConfigurationPassImpl -   > Set an invariant to q::inductiveInv
+2026-11-29T15:12:09,474 [zio-default-async-3] DEBUG a.f.a.i.p.PassChainExecutor - PASS #2: ConfigurationPass [OK]
+2026-11-29T15:12:09,474 [zio-default-async-3] INFO  a.f.a.i.p.PassChainExecutor - PASS #3: DesugarerPass
+2026-11-29T15:12:09,474 [zio-default-async-3] INFO  a.f.a.t.p.p.DesugarerPassImpl -   > Desugaring...
+2026-11-29T15:12:09,476 [zio-default-async-3] DEBUG a.f.a.i.p.PassChainExecutor - PASS #3: DesugarerPass [OK]
+2026-11-29T15:12:09,476 [zio-default-async-3] INFO  a.f.a.i.p.PassChainExecutor - PASS #4: InlinePass
+2026-11-29T15:12:09,476 [zio-default-async-3] INFO  a.f.a.t.p.p.InlinePassImpl - Leaving only relevant operators: CInitPrimed, q::inductiveInv, q::inductiveInvPrimed, q::step
+2026-11-29T15:12:09,491 [zio-default-async-3] DEBUG a.f.a.i.p.PassChainExecutor - PASS #4: InlinePass [OK]
+2026-11-29T15:12:09,491 [zio-default-async-3] INFO  a.f.a.i.p.PassChainExecutor - PASS #5: TemporalPass
+2026-11-29T15:12:09,491 [zio-default-async-3] INFO  a.f.a.t.p.p.TemporalPassImpl -   > Rewriting temporal operators...
+2026-11-29T15:12:09,491 [zio-default-async-3] INFO  a.f.a.t.p.p.TemporalPassImpl -   > No temporal property specified, nothing to encode
+2026-11-29T15:12:09,491 [zio-default-async-3] DEBUG a.f.a.i.p.PassChainExecutor - PASS #5: TemporalPass [OK]
+2026-11-29T15:12:09,491 [zio-default-async-3] INFO  a.f.a.i.p.PassChainExecutor - PASS #6: InlinePass
+2026-11-29T15:12:09,491 [zio-default-async-3] INFO  a.f.a.t.p.p.InlinePassImpl - Leaving only relevant operators: CInitPrimed, q::inductiveInv, q::inductiveInvPrimed, q::step
+2026-11-29T15:12:09,501 [zio-default-async-3] DEBUG a.f.a.i.p.PassChainExecutor - PASS #6: InlinePass [OK]
+2026-11-29T15:12:09,501 [zio-default-async-3] INFO  a.f.a.i.p.PassChainExecutor - PASS #7: PrimingPass
+2026-11-29T15:12:09,501 [zio-default-async-3] INFO  a.f.a.t.p.a.PrimingPassImpl -   > Introducing q::inductiveInvPrimed for q::inductiveInv'
+2026-11-29T15:12:09,502 [zio-default-async-3] DEBUG a.f.a.i.p.PassChainExecutor - PASS #7: PrimingPass [OK]
+2026-11-29T15:12:09,502 [zio-default-async-3] INFO  a.f.a.i.p.PassChainExecutor - PASS #8: VCGen
+2026-11-29T15:12:09,502 [zio-default-async-3] INFO  a.f.a.t.b.p.VCGenPassImpl -   > Producing verification conditions from the invariant q::inductiveInv
+2026-11-29T15:12:09,503 [zio-default-async-3] INFO  a.f.a.t.b.VCGenerator -   > VCGen produced 20 verification condition(s)
+2026-11-29T15:12:09,503 [zio-default-async-3] DEBUG a.f.a.i.p.PassChainExecutor - PASS #8: VCGen [OK]
+2026-11-29T15:12:09,503 [zio-default-async-3] INFO  a.f.a.i.p.PassChainExecutor - PASS #9: PreprocessingPass
+2026-11-29T15:12:09,503 [zio-default-async-3] INFO  a.f.a.t.p.p.PreproPassImpl -   > Before preprocessing: unique renaming
+2026-11-29T15:12:09,504 [zio-default-async-3] INFO  a.f.a.t.p.p.PreproPassImpl -  > Applying standard transformations:
+2026-11-29T15:12:09,504 [zio-default-async-3] INFO  a.f.a.t.p.p.PreproPassImpl -   > PrimePropagation
+2026-11-29T15:12:09,504 [zio-default-async-3] INFO  a.f.a.t.p.p.PreproPassImpl -   > Desugarer
+2026-11-29T15:12:09,506 [zio-default-async-3] INFO  a.f.a.t.p.p.PreproPassImpl -   > UniqueRenamer
+2026-11-29T15:12:09,512 [zio-default-async-3] INFO  a.f.a.t.p.p.PreproPassImpl -   > Normalizer
+2026-11-29T15:12:09,515 [zio-default-async-3] INFO  a.f.a.t.p.p.PreproPassImpl -   > SetMembershipSimplifier
+2026-11-29T15:12:09,517 [zio-default-async-3] INFO  a.f.a.t.p.p.PreproPassImpl -   > Keramelizer
+2026-11-29T15:12:09,521 [zio-default-async-3] INFO  a.f.a.t.p.p.PreproPassImpl -   > After preprocessing: UniqueRenamer
+2026-11-29T15:12:09,529 [zio-default-async-3] DEBUG a.f.a.i.p.PassChainExecutor - PASS #9: PreprocessingPass [OK]
+2026-11-29T15:12:09,529 [zio-default-async-3] INFO  a.f.a.i.p.PassChainExecutor - PASS #10: TransitionFinderPass
+2026-11-29T15:12:09,532 [zio-default-async-3] INFO  a.f.a.t.p.a.TransitionPassImpl -   > Found 1 initializing transitions
+2026-11-29T15:12:09,541 [zio-default-async-3] INFO  a.f.a.t.p.a.TransitionPassImpl -   > Found 8 transitions
+2026-11-29T15:12:09,541 [zio-default-async-3] INFO  a.f.a.t.p.a.TransitionPassImpl -   > No constant initializer
+2026-11-29T15:12:09,541 [zio-default-async-3] INFO  a.f.a.t.p.a.TransitionPassImpl -   > Applying unique renaming
+2026-11-29T15:12:09,549 [zio-default-async-3] DEBUG a.f.a.i.p.PassChainExecutor - PASS #10: TransitionFinderPass [OK]
+2026-11-29T15:12:09,549 [zio-default-async-3] INFO  a.f.a.i.p.PassChainExecutor - PASS #11: OptimizationPass
+2026-11-29T15:12:09,549 [zio-default-async-3] INFO  a.f.a.t.p.p.OptPassImpl -  > Applying optimizations:
+2026-11-29T15:12:09,550 [zio-default-async-3] INFO  a.f.a.t.p.p.OptPassImpl -   > ConstSimplifier
+2026-11-29T15:12:09,569 [zio-default-async-3] INFO  a.f.a.t.p.p.OptPassImpl -   > ExprOptimizer
+2026-11-29T15:12:09,574 [zio-default-async-3] INFO  a.f.a.t.p.p.OptPassImpl -   > SetMembershipSimplifier
+2026-11-29T15:12:09,577 [zio-default-async-3] INFO  a.f.a.t.p.p.OptPassImpl -   > ConstSimplifier
+2026-11-29T15:12:09,596 [zio-default-async-3] DEBUG a.f.a.i.p.PassChainExecutor - PASS #11: OptimizationPass [OK]
+2026-11-29T15:12:09,596 [zio-default-async-3] INFO  a.f.a.i.p.PassChainExecutor - PASS #12: AnalysisPass
+2026-11-29T15:12:09,596 [zio-default-async-3] INFO  a.f.a.t.b.p.AnalysisPassImpl -  > Marking skolemizable existentials and sets to be expanded...
+2026-11-29T15:12:09,596 [zio-default-async-3] INFO  a.f.a.t.b.p.AnalysisPassImpl -   > Skolemization
+2026-11-29T15:12:09,597 [zio-default-async-3] INFO  a.f.a.t.b.p.AnalysisPassImpl -   > Expansion
+2026-11-29T15:12:09,600 [zio-default-async-3] INFO  a.f.a.t.b.p.AnalysisPassImpl -   > Remove unused let-in defs
+2026-11-29T15:12:09,602 [zio-default-async-3] INFO  a.f.a.t.b.p.AnalysisPassImpl -  > Running analyzers...
+2026-11-29T15:12:09,607 [zio-default-async-3] INFO  a.f.a.t.b.p.AnalysisPassImpl -   > Introduced expression grades
+2026-11-29T15:12:09,608 [zio-default-async-3] DEBUG a.f.a.i.p.PassChainExecutor - PASS #12: AnalysisPass [OK]
+2026-11-29T15:12:09,608 [zio-default-async-3] INFO  a.f.a.i.p.PassChainExecutor - PASS #13: BoundedChecker
+2026-11-29T15:12:09,611 [zio-default-async-3] DEBUG a.f.a.t.b.s.Z3SolverContext - Creating Z3 solver context 1
+2026-11-29T15:12:09,619 [zio-default-async-3] DEBUG a.f.a.t.b.t.TransitionExecutorImpl - Step #0, transition #0
+2026-11-29T15:12:09,620 [zio-default-async-3] DEBUG a.f.a.t.b.t.TransitionExecutorImpl - Translating to SMT
+2026-11-29T15:12:09,793 [zio-default-async-3] DEBUG a.f.a.t.b.SeqModelChecker - Step 0: Transition #0. Is it enabled?
+2026-11-29T15:12:09,801 [zio-default-async-3] DEBUG a.f.a.t.b.SeqModelChecker - Step 0: Transition #0 is enabled
+2026-11-29T15:12:09,801 [zio-default-async-3] INFO  a.f.a.t.b.SeqModelChecker - State 0: Checking 20 state invariants
+2026-11-29T15:12:09,801 [zio-default-async-3] DEBUG a.f.a.t.b.SeqModelChecker - State 0: Checking state invariant 0
+2026-11-29T15:12:09,815 [zio-default-async-3] INFO  a.f.a.t.b.SeqModelChecker - State 0: state invariant 0 holds.
+2026-11-29T15:12:09,816 [zio-default-async-3] DEBUG a.f.a.t.b.SeqModelChecker - State 0: Checking state invariant 1
+2026-11-29T15:12:09,829 [zio-default-async-3] INFO  a.f.a.t.b.SeqModelChecker - State 0: state invariant 1 holds.
+2026-11-29T15:12:09,830 [zio-default-async-3] DEBUG a.f.a.t.b.SeqModelChecker - State 0: Checking state invariant 2
+2026-11-29T15:12:09,832 [zio-default-async-3] INFO  a.f.a.t.b.SeqModelChecker - State 0: state invariant 2 holds.
+2026-11-29T15:12:09,832 [zio-default-async-3] DEBUG a.f.a.t.b.SeqModelChecker - State 0: Checking state invariant 3
+2026-11-29T15:12:09,833 [zio-default-async-3] INFO  a.f.a.t.b.SeqModelChecker - State 0: state invariant 3 holds.
+2026-11-29T15:12:09,834 [zio-default-async-3] DEBUG a.f.a.t.b.SeqModelChecker - State 0: Checking state invariant 4
+2026-11-29T15:12:09,836 [zio-default-async-3] INFO  a.f.a.t.b.SeqModelChecker - State 0: state invariant 4 holds.
+2026-11-29T15:12:09,837 [zio-default-async-3] DEBUG a.f.a.t.b.SeqModelChecker - State 0: Checking state invariant 5
+2026-11-29T15:12:09,838 [zio-default-async-3] INFO  a.f.a.t.b.SeqModelChecker - State 0: state invariant 5 holds.
+2026-11-29T15:12:09,839 [zio-default-async-3] DEBUG a.f.a.t.b.SeqModelChecker - State 0: Checking state invariant 6
+2026-11-29T15:12:09,847 [zio-default-async-3] INFO  a.f.a.t.b.SeqModelChecker - State 0: state invariant 6 holds.
+2026-11-29T15:12:09,848 [zio-default-async-3] DEBUG a.f.a.t.b.SeqModelChecker - State 0: Checking state invariant 7
+2026-11-29T15:12:09,852 [zio-default-async-3] INFO  a.f.a.t.b.SeqModelChecker - State 0: state invariant 7 holds.
+2026-11-29T15:12:09,853 [zio-default-async-3] DEBUG a.f.a.t.b.SeqModelChecker - State 0: Checking state invariant 8
+2026-11-29T15:12:09,863 [zio-default-async-3] INFO  a.f.a.t.b.SeqModelChecker - State 0: state invariant 8 holds.
+2026-11-29T15:12:09,864 [zio-default-async-3] DEBUG a.f.a.t.b.SeqModelChecker - State 0: Checking state invariant 9
+2026-11-29T15:12:09,879 [zio-default-async-3] INFO  a.f.a.t.b.SeqModelChecker - State 0: state invariant 9 holds.
+2026-11-29T15:12:09,880 [zio-default-async-3] DEBUG a.f.a.t.b.SeqModelChecker - State 0: Checking state invariant 10
+2026-11-29T15:12:09,900 [zio-default-async-3] INFO  a.f.a.t.b.SeqModelChecker - State 0: state invariant 10 holds.
+2026-11-29T15:12:09,900 [zio-default-async-3] DEBUG a.f.a.t.b.SeqModelChecker - State 0: Checking state invariant 11
+2026-11-29T15:12:09,901 [zio-default-async-3] INFO  a.f.a.t.b.SeqModelChecker - State 0: state invariant 11 holds.
+2026-11-29T15:12:09,901 [zio-default-async-3] DEBUG a.f.a.t.b.SeqModelChecker - State 0: Checking state invariant 12
+2026-11-29T15:12:09,919 [zio-default-async-3] INFO  a.f.a.t.b.SeqModelChecker - State 0: state invariant 12 holds.
+2026-11-29T15:12:09,920 [zio-default-async-3] DEBUG a.f.a.t.b.SeqModelChecker - State 0: Checking state invariant 13
+2026-11-29T15:12:09,935 [zio-default-async-3] INFO  a.f.a.t.b.SeqModelChecker - State 0: state invariant 13 holds.
+2026-11-29T15:12:09,936 [zio-default-async-3] DEBUG a.f.a.t.b.SeqModelChecker - State 0: Checking state invariant 14
+2026-11-29T15:12:09,945 [zio-default-async-3] INFO  a.f.a.t.b.SeqModelChecker - State 0: state invariant 14 holds.
+2026-11-29T15:12:09,946 [zio-default-async-3] DEBUG a.f.a.t.b.SeqModelChecker - State 0: Checking state invariant 15
+2026-11-29T15:12:09,955 [zio-default-async-3] INFO  a.f.a.t.b.SeqModelChecker - State 0: state invariant 15 holds.
+2026-11-29T15:12:09,956 [zio-default-async-3] DEBUG a.f.a.t.b.SeqModelChecker - State 0: Checking state invariant 16
+2026-11-29T15:12:09,969 [zio-default-async-3] INFO  a.f.a.t.b.SeqModelChecker - State 0: state invariant 16 holds.
+2026-11-29T15:12:09,970 [zio-default-async-3] DEBUG a.f.a.t.b.SeqModelChecker - State 0: Checking state invariant 17
+2026-11-29T15:12:09,971 [zio-default-async-3] INFO  a.f.a.t.b.SeqModelChecker - State 0: state invariant 17 holds.
+2026-11-29T15:12:09,972 [zio-default-async-3] DEBUG a.f.a.t.b.SeqModelChecker - State 0: Checking state invariant 18
+2026-11-29T15:12:09,973 [zio-default-async-3] INFO  a.f.a.t.b.SeqModelChecker - State 0: state invariant 18 holds.
+2026-11-29T15:12:09,974 [zio-default-async-3] DEBUG a.f.a.t.b.SeqModelChecker - State 0: Checking state invariant 19
+2026-11-29T15:12:09,975 [zio-default-async-3] INFO  a.f.a.t.b.SeqModelChecker - State 0: state invariant 19 holds.
+2026-11-29T15:12:09,976 [zio-default-async-3] INFO  a.f.a.t.b.t.TransitionExecutorImpl - Step 0: picking a transition out of 1 transition(s)
+2026-11-29T15:12:09,977 [zio-default-async-3] DEBUG a.f.a.t.b.t.TransitionExecutorImpl - Step #1, transition #0
+2026-11-29T15:12:09,978 [zio-default-async-3] DEBUG a.f.a.t.b.t.TransitionExecutorImpl - Translating to SMT
+2026-11-29T15:12:09,989 [zio-default-async-3] DEBUG a.f.a.t.b.SeqModelChecker - Step 1: Transition #0. Is it enabled?
+2026-11-29T15:12:09,991 [zio-default-async-3] DEBUG a.f.a.t.b.SeqModelChecker - Step 1: Transition #0 is enabled
+2026-11-29T15:12:09,992 [zio-default-async-3] INFO  a.f.a.t.b.SeqModelChecker - State 1: Checking 3 state invariants
+2026-11-29T15:12:09,992 [zio-default-async-3] DEBUG a.f.a.t.b.SeqModelChecker - State 1: Checking state invariant 8
+2026-11-29T15:12:10,003 [zio-default-async-3] INFO  a.f.a.t.b.SeqModelChecker - State 1: state invariant 8 holds.
+2026-11-29T15:12:10,004 [zio-default-async-3] DEBUG a.f.a.t.b.SeqModelChecker - State 1: Checking state invariant 10
+2026-11-29T15:12:10,025 [zio-default-async-3] INFO  a.f.a.t.b.SeqModelChecker - State 1: state invariant 10 holds.
+2026-11-29T15:12:10,026 [zio-default-async-3] DEBUG a.f.a.t.b.SeqModelChecker - State 1: Checking state invariant 15
+2026-11-29T15:12:10,034 [zio-default-async-3] INFO  a.f.a.t.b.SeqModelChecker - State 1: state invariant 15 holds.
+2026-11-29T15:12:10,036 [zio-default-async-3] DEBUG a.f.a.t.b.t.TransitionExecutorImpl - Step #1, transition #1
+2026-11-29T15:12:10,037 [zio-default-async-3] DEBUG a.f.a.t.b.t.TransitionExecutorImpl - Translating to SMT
+2026-11-29T15:12:10,055 [zio-default-async-3] DEBUG a.f.a.t.b.SeqModelChecker - Step 1: Transition #1. Is it enabled?
+2026-11-29T15:12:10,056 [zio-default-async-3] DEBUG a.f.a.t.b.SeqModelChecker - Step 1: Transition #1 is enabled
+2026-11-29T15:12:10,057 [zio-default-async-3] INFO  a.f.a.t.b.SeqModelChecker - State 1: Checking 12 state invariants
+2026-11-29T15:12:10,057 [zio-default-async-3] DEBUG a.f.a.t.b.SeqModelChecker - State 1: Checking state invariant 0
+2026-11-29T15:12:10,069 [zio-default-async-3] INFO  a.f.a.t.b.SeqModelChecker - State 1: state invariant 0 holds.
+2026-11-29T15:12:10,070 [zio-default-async-3] DEBUG a.f.a.t.b.SeqModelChecker - State 1: Checking state invariant 1
+2026-11-29T15:12:10,083 [zio-default-async-3] INFO  a.f.a.t.b.SeqModelChecker - State 1: state invariant 1 holds.
+2026-11-29T15:12:10,084 [zio-default-async-3] DEBUG a.f.a.t.b.SeqModelChecker - State 1: Checking state invariant 6
+2026-11-29T15:12:10,090 [zio-default-async-3] INFO  a.f.a.t.b.SeqModelChecker - State 1: state invariant 6 holds.
+2026-11-29T15:12:10,091 [zio-default-async-3] DEBUG a.f.a.t.b.SeqModelChecker - State 1: Checking state invariant 7
+2026-11-29T15:12:10,095 [zio-default-async-3] INFO  a.f.a.t.b.SeqModelChecker - State 1: state invariant 7 holds.
+2026-11-29T15:12:10,095 [zio-default-async-3] DEBUG a.f.a.t.b.SeqModelChecker - State 1: Checking state invariant 8
+2026-11-29T15:12:10,102 [zio-default-async-3] INFO  a.f.a.t.b.SeqModelChecker - State 1: state invariant 8 holds.
+2026-11-29T15:12:10,103 [zio-default-async-3] DEBUG a.f.a.t.b.SeqModelChecker - State 1: Checking state invariant 9
+2026-11-29T15:12:10,115 [zio-default-async-3] INFO  a.f.a.t.b.SeqModelChecker - State 1: state invariant 9 holds.
+2026-11-29T15:12:10,115 [zio-default-async-3] DEBUG a.f.a.t.b.SeqModelChecker - State 1: Checking state invariant 10
+2026-11-29T15:12:10,131 [zio-default-async-3] INFO  a.f.a.t.b.SeqModelChecker - State 1: state invariant 10 holds.
+2026-11-29T15:12:10,132 [zio-default-async-3] DEBUG a.f.a.t.b.SeqModelChecker - State 1: Checking state invariant 12
+2026-11-29T15:12:10,146 [zio-default-async-3] INFO  a.f.a.t.b.SeqModelChecker - State 1: state invariant 12 holds.
+2026-11-29T15:12:10,146 [zio-default-async-3] DEBUG a.f.a.t.b.SeqModelChecker - State 1: Checking state invariant 13
+2026-11-29T15:12:10,158 [zio-default-async-3] INFO  a.f.a.t.b.SeqModelChecker - State 1: state invariant 13 holds.
+2026-11-29T15:12:10,159 [zio-default-async-3] DEBUG a.f.a.t.b.SeqModelChecker - State 1: Checking state invariant 14
+2026-11-29T15:12:10,166 [zio-default-async-3] INFO  a.f.a.t.b.SeqModelChecker - State 1: state invariant 14 holds.
+2026-11-29T15:12:10,166 [zio-default-async-3] DEBUG a.f.a.t.b.SeqModelChecker - State 1: Checking state invariant 15
+2026-11-29T15:12:10,173 [zio-default-async-3] INFO  a.f.a.t.b.SeqModelChecker - State 1: state invariant 15 holds.
+2026-11-29T15:12:10,174 [zio-default-async-3] DEBUG a.f.a.t.b.SeqModelChecker - State 1: Checking state invariant 16
+2026-11-29T15:12:10,181 [zio-default-async-3] INFO  a.f.a.t.b.SeqModelChecker - State 1: state invariant 16 holds.
+2026-11-29T15:12:10,182 [zio-default-async-3] DEBUG a.f.a.t.b.t.TransitionExecutorImpl - Step #1, transition #2
+2026-11-29T15:12:10,182 [zio-default-async-3] DEBUG a.f.a.t.b.t.TransitionExecutorImpl - Translating to SMT
+2026-11-29T15:12:10,203 [zio-default-async-3] DEBUG a.f.a.t.b.SeqModelChecker - Step 1: Transition #2. Is it enabled?
+2026-11-29T15:12:10,205 [zio-default-async-3] DEBUG a.f.a.t.b.SeqModelChecker - Step 1: Transition #2 is enabled
+2026-11-29T15:12:10,205 [zio-default-async-3] INFO  a.f.a.t.b.SeqModelChecker - State 1: Checking 12 state invariants
+2026-11-29T15:12:10,205 [zio-default-async-3] DEBUG a.f.a.t.b.SeqModelChecker - State 1: Checking state invariant 0
+2026-11-29T15:12:10,216 [zio-default-async-3] INFO  a.f.a.t.b.SeqModelChecker - State 1: state invariant 0 holds.
+2026-11-29T15:12:10,217 [zio-default-async-3] DEBUG a.f.a.t.b.SeqModelChecker - State 1: Checking state invariant 1
+2026-11-29T15:12:10,238 [zio-default-async-3] INFO  a.f.a.t.b.SeqModelChecker - State 1: state invariant 1 holds.
+2026-11-29T15:12:10,239 [zio-default-async-3] DEBUG a.f.a.t.b.SeqModelChecker - State 1: Checking state invariant 6
+2026-11-29T15:12:10,249 [zio-default-async-3] INFO  a.f.a.t.b.SeqModelChecker - State 1: state invariant 6 holds.
+2026-11-29T15:12:10,250 [zio-default-async-3] DEBUG a.f.a.t.b.SeqModelChecker - State 1: Checking state invariant 7
+2026-11-29T15:12:10,254 [zio-default-async-3] INFO  a.f.a.t.b.SeqModelChecker - State 1: state invariant 7 holds.
+2026-11-29T15:12:10,255 [zio-default-async-3] DEBUG a.f.a.t.b.SeqModelChecker - State 1: Checking state invariant 8
+2026-11-29T15:12:10,263 [zio-default-async-3] INFO  a.f.a.t.b.SeqModelChecker - State 1: state invariant 8 holds.
+2026-11-29T15:12:10,264 [zio-default-async-3] DEBUG a.f.a.t.b.SeqModelChecker - State 1: Checking state invariant 9
+2026-11-29T15:12:10,278 [zio-default-async-3] INFO  a.f.a.t.b.SeqModelChecker - State 1: state invariant 9 holds.
+2026-11-29T15:12:10,279 [zio-default-async-3] DEBUG a.f.a.t.b.SeqModelChecker - State 1: Checking state invariant 10
+2026-11-29T15:12:10,297 [zio-default-async-3] INFO  a.f.a.t.b.SeqModelChecker - State 1: state invariant 10 holds.
+2026-11-29T15:12:10,298 [zio-default-async-3] DEBUG a.f.a.t.b.SeqModelChecker - State 1: Checking state invariant 12
+2026-11-29T15:12:10,311 [zio-default-async-3] INFO  a.f.a.t.b.SeqModelChecker - State 1: state invariant 12 holds.
+2026-11-29T15:12:10,312 [zio-default-async-3] DEBUG a.f.a.t.b.SeqModelChecker - State 1: Checking state invariant 13
+2026-11-29T15:12:10,326 [zio-default-async-3] INFO  a.f.a.t.b.SeqModelChecker - State 1: state invariant 13 holds.
+2026-11-29T15:12:10,327 [zio-default-async-3] DEBUG a.f.a.t.b.SeqModelChecker - State 1: Checking state invariant 14
+2026-11-29T15:12:10,337 [zio-default-async-3] INFO  a.f.a.t.b.SeqModelChecker - State 1: state invariant 14 holds.
+2026-11-29T15:12:10,337 [zio-default-async-3] DEBUG a.f.a.t.b.SeqModelChecker - State 1: Checking state invariant 15
+2026-11-29T15:12:10,346 [zio-default-async-3] INFO  a.f.a.t.b.SeqModelChecker - State 1: state invariant 15 holds.
+2026-11-29T15:12:10,347 [zio-default-async-3] DEBUG a.f.a.t.b.SeqModelChecker - State 1: Checking state invariant 16
+2026-11-29T15:12:10,356 [zio-default-async-3] INFO  a.f.a.t.b.SeqModelChecker - State 1: state invariant 16 holds.
+2026-11-29T15:12:10,357 [zio-default-async-3] DEBUG a.f.a.t.b.t.TransitionExecutorImpl - Step #1, transition #3
+2026-11-29T15:12:10,357 [zio-default-async-3] DEBUG a.f.a.t.b.t.TransitionExecutorImpl - Translating to SMT
+2026-11-29T15:12:10,384 [zio-default-async-3] DEBUG a.f.a.t.b.SeqModelChecker - Step 1: Transition #3. Is it enabled?
+2026-11-29T15:12:10,386 [zio-default-async-3] DEBUG a.f.a.t.b.SeqModelChecker - Step 1: Transition #3 is enabled
+2026-11-29T15:12:10,386 [zio-default-async-3] INFO  a.f.a.t.b.SeqModelChecker - State 1: Checking 12 state invariants
+2026-11-29T15:12:10,386 [zio-default-async-3] DEBUG a.f.a.t.b.SeqModelChecker - State 1: Checking state invariant 0
+2026-11-29T15:12:10,399 [zio-default-async-3] INFO  a.f.a.t.b.SeqModelChecker - State 1: state invariant 0 holds.
+2026-11-29T15:12:10,400 [zio-default-async-3] DEBUG a.f.a.t.b.SeqModelChecker - State 1: Checking state invariant 1
+2026-11-29T15:12:10,414 [zio-default-async-3] INFO  a.f.a.t.b.SeqModelChecker - State 1: state invariant 1 holds.
+2026-11-29T15:12:10,415 [zio-default-async-3] DEBUG a.f.a.t.b.SeqModelChecker - State 1: Checking state invariant 6
+2026-11-29T15:12:10,421 [zio-default-async-3] INFO  a.f.a.t.b.SeqModelChecker - State 1: state invariant 6 holds.
+2026-11-29T15:12:10,422 [zio-default-async-3] DEBUG a.f.a.t.b.SeqModelChecker - State 1: Checking state invariant 7
+2026-11-29T15:12:10,428 [zio-default-async-3] INFO  a.f.a.t.b.SeqModelChecker - State 1: state invariant 7 holds.
+2026-11-29T15:12:10,428 [zio-default-async-3] DEBUG a.f.a.t.b.SeqModelChecker - State 1: Checking state invariant 8
+2026-11-29T15:12:10,439 [zio-default-async-3] INFO  a.f.a.t.b.SeqModelChecker - State 1: state invariant 8 holds.
+2026-11-29T15:12:10,440 [zio-default-async-3] DEBUG a.f.a.t.b.SeqModelChecker - State 1: Checking state invariant 9
+2026-11-29T15:12:10,456 [zio-default-async-3] INFO  a.f.a.t.b.SeqModelChecker - State 1: state invariant 9 holds.
+2026-11-29T15:12:10,457 [zio-default-async-3] DEBUG a.f.a.t.b.SeqModelChecker - State 1: Checking state invariant 10
+2026-11-29T15:12:10,476 [zio-default-async-3] INFO  a.f.a.t.b.SeqModelChecker - State 1: state invariant 10 holds.
+2026-11-29T15:12:10,477 [zio-default-async-3] DEBUG a.f.a.t.b.SeqModelChecker - State 1: Checking state invariant 12
+2026-11-29T15:12:10,495 [zio-default-async-3] INFO  a.f.a.t.b.SeqModelChecker - State 1: state invariant 12 holds.
+2026-11-29T15:12:10,495 [zio-default-async-3] DEBUG a.f.a.t.b.SeqModelChecker - State 1: Checking state invariant 13
+2026-11-29T15:12:10,510 [zio-default-async-3] INFO  a.f.a.t.b.SeqModelChecker - State 1: state invariant 13 holds.
+2026-11-29T15:12:10,511 [zio-default-async-3] DEBUG a.f.a.t.b.SeqModelChecker - State 1: Checking state invariant 14
+2026-11-29T15:12:10,520 [zio-default-async-3] INFO  a.f.a.t.b.SeqModelChecker - State 1: state invariant 14 holds.
+2026-11-29T15:12:10,521 [zio-default-async-3] DEBUG a.f.a.t.b.SeqModelChecker - State 1: Checking state invariant 15
+2026-11-29T15:12:10,529 [zio-default-async-3] INFO  a.f.a.t.b.SeqModelChecker - State 1: state invariant 15 holds.
+2026-11-29T15:12:10,529 [zio-default-async-3] DEBUG a.f.a.t.b.SeqModelChecker - State 1: Checking state invariant 16
+2026-11-29T15:12:10,539 [zio-default-async-3] INFO  a.f.a.t.b.SeqModelChecker - State 1: state invariant 16 holds.
+2026-11-29T15:12:10,541 [zio-default-async-3] DEBUG a.f.a.t.b.t.TransitionExecutorImpl - Step #1, transition #4
+2026-11-29T15:12:10,541 [zio-default-async-3] DEBUG a.f.a.t.b.t.TransitionExecutorImpl - Translating to SMT
+2026-11-29T15:12:10,560 [zio-default-async-3] DEBUG a.f.a.t.b.SeqModelChecker - Step 1: Transition #4. Is it enabled?
+2026-11-29T15:12:10,563 [zio-default-async-3] DEBUG a.f.a.t.b.SeqModelChecker - Step 1: Transition #4 is enabled
+2026-11-29T15:12:10,563 [zio-default-async-3] INFO  a.f.a.t.b.SeqModelChecker - State 1: Checking 6 state invariants
+2026-11-29T15:12:10,563 [zio-default-async-3] DEBUG a.f.a.t.b.SeqModelChecker - State 1: Checking state invariant 2
+2026-11-29T15:12:10,565 [zio-default-async-3] INFO  a.f.a.t.b.SeqModelChecker - State 1: state invariant 2 holds.
+2026-11-29T15:12:10,565 [zio-default-async-3] DEBUG a.f.a.t.b.SeqModelChecker - State 1: Checking state invariant 3
+2026-11-29T15:12:10,566 [zio-default-async-3] INFO  a.f.a.t.b.SeqModelChecker - State 1: state invariant 3 holds.
+2026-11-29T15:12:10,567 [zio-default-async-3] DEBUG a.f.a.t.b.SeqModelChecker - State 1: Checking state invariant 4
+2026-11-29T15:12:10,568 [zio-default-async-3] INFO  a.f.a.t.b.SeqModelChecker - State 1: state invariant 4 holds.
+2026-11-29T15:12:10,568 [zio-default-async-3] DEBUG a.f.a.t.b.SeqModelChecker - State 1: Checking state invariant 10
+2026-11-29T15:12:10,584 [zio-default-async-3] INFO  a.f.a.t.b.SeqModelChecker - State 1: state invariant 10 holds.
+2026-11-29T15:12:10,584 [zio-default-async-3] DEBUG a.f.a.t.b.SeqModelChecker - State 1: Checking state invariant 18
+2026-11-29T15:12:10,585 [zio-default-async-3] INFO  a.f.a.t.b.SeqModelChecker - State 1: state invariant 18 holds.
+2026-11-29T15:12:10,585 [zio-default-async-3] DEBUG a.f.a.t.b.SeqModelChecker - State 1: Checking state invariant 19
+2026-11-29T15:12:10,586 [zio-default-async-3] INFO  a.f.a.t.b.SeqModelChecker - State 1: state invariant 19 holds.
+2026-11-29T15:12:10,587 [zio-default-async-3] DEBUG a.f.a.t.b.t.TransitionExecutorImpl - Step #1, transition #5
+2026-11-29T15:12:10,587 [zio-default-async-3] DEBUG a.f.a.t.b.t.TransitionExecutorImpl - Translating to SMT
+2026-11-29T15:12:10,588 [zio-default-async-3] DEBUG a.f.a.t.b.SeqModelChecker - Step 1: Transition #5. Is it enabled?
+2026-11-29T15:12:10,589 [zio-default-async-3] DEBUG a.f.a.t.b.SeqModelChecker - Step 1: Transition #5 is enabled
+2026-11-29T15:12:10,590 [zio-default-async-3] DEBUG a.f.a.t.b.t.TransitionExecutorImpl - Step #1, transition #6
+2026-11-29T15:12:10,590 [zio-default-async-3] DEBUG a.f.a.t.b.t.TransitionExecutorImpl - Translating to SMT
+2026-11-29T15:12:10,604 [zio-default-async-3] DEBUG a.f.a.t.b.SeqModelChecker - Step 1: Transition #6. Is it enabled?
+2026-11-29T15:12:10,606 [zio-default-async-3] DEBUG a.f.a.t.b.SeqModelChecker - Step 1: Transition #6 is enabled
+2026-11-29T15:12:10,606 [zio-default-async-3] INFO  a.f.a.t.b.SeqModelChecker - State 1: Checking 12 state invariants
+2026-11-29T15:12:10,606 [zio-default-async-3] DEBUG a.f.a.t.b.SeqModelChecker - State 1: Checking state invariant 1
+2026-11-29T15:12:10,618 [zio-default-async-3] INFO  a.f.a.t.b.SeqModelChecker - State 1: state invariant 1 holds.
+2026-11-29T15:12:10,618 [zio-default-async-3] DEBUG a.f.a.t.b.SeqModelChecker - State 1: Checking state invariant 6
+2026-11-29T15:12:10,624 [zio-default-async-3] INFO  a.f.a.t.b.SeqModelChecker - State 1: state invariant 6 holds.
+2026-11-29T15:12:10,624 [zio-default-async-3] DEBUG a.f.a.t.b.SeqModelChecker - State 1: Checking state invariant 7
+2026-11-29T15:12:10,629 [zio-default-async-3] INFO  a.f.a.t.b.SeqModelChecker - State 1: state invariant 7 holds.
+2026-11-29T15:12:10,629 [zio-default-async-3] DEBUG a.f.a.t.b.SeqModelChecker - State 1: Checking state invariant 8
+2026-11-29T15:12:10,638 [zio-default-async-3] INFO  a.f.a.t.b.SeqModelChecker - State 1: state invariant 8 holds.
+2026-11-29T15:12:10,639 [zio-default-async-3] DEBUG a.f.a.t.b.SeqModelChecker - State 1: Checking state invariant 9
+2026-11-29T15:12:10,651 [zio-default-async-3] INFO  a.f.a.t.b.SeqModelChecker - State 1: state invariant 9 holds.
+2026-11-29T15:12:10,651 [zio-default-async-3] DEBUG a.f.a.t.b.SeqModelChecker - State 1: Checking state invariant 10
+2026-11-29T15:12:10,668 [zio-default-async-3] INFO  a.f.a.t.b.SeqModelChecker - State 1: state invariant 10 holds.
+2026-11-29T15:12:10,668 [zio-default-async-3] DEBUG a.f.a.t.b.SeqModelChecker - State 1: Checking state invariant 12
+2026-11-29T15:12:10,680 [zio-default-async-3] INFO  a.f.a.t.b.SeqModelChecker - State 1: state invariant 12 holds.
+2026-11-29T15:12:10,681 [zio-default-async-3] DEBUG a.f.a.t.b.SeqModelChecker - State 1: Checking state invariant 13
+2026-11-29T15:12:10,692 [zio-default-async-3] INFO  a.f.a.t.b.SeqModelChecker - State 1: state invariant 13 holds.
+2026-11-29T15:12:10,692 [zio-default-async-3] DEBUG a.f.a.t.b.SeqModelChecker - State 1: Checking state invariant 14
+2026-11-29T15:12:10,699 [zio-default-async-3] INFO  a.f.a.t.b.SeqModelChecker - State 1: state invariant 14 holds.
+2026-11-29T15:12:10,699 [zio-default-async-3] DEBUG a.f.a.t.b.SeqModelChecker - State 1: Checking state invariant 15
+2026-11-29T15:12:10,706 [zio-default-async-3] INFO  a.f.a.t.b.SeqModelChecker - State 1: state invariant 15 holds.
+2026-11-29T15:12:10,706 [zio-default-async-3] DEBUG a.f.a.t.b.SeqModelChecker - State 1: Checking state invariant 16
+2026-11-29T15:12:10,713 [zio-default-async-3] INFO  a.f.a.t.b.SeqModelChecker - State 1: state invariant 16 holds.
+2026-11-29T15:12:10,713 [zio-default-async-3] DEBUG a.f.a.t.b.SeqModelChecker - State 1: Checking state invariant 17
+2026-11-29T15:12:10,714 [zio-default-async-3] INFO  a.f.a.t.b.SeqModelChecker - State 1: state invariant 17 holds.
+2026-11-29T15:12:10,715 [zio-default-async-3] DEBUG a.f.a.t.b.t.TransitionExecutorImpl - Step #1, transition #7
+2026-11-29T15:12:10,715 [zio-default-async-3] DEBUG a.f.a.t.b.t.TransitionExecutorImpl - Translating to SMT
+2026-11-29T15:12:10,727 [zio-default-async-3] DEBUG a.f.a.t.b.SeqModelChecker - Step 1: Transition #7. Is it enabled?
+2026-11-29T15:12:10,729 [zio-default-async-3] DEBUG a.f.a.t.b.SeqModelChecker - Step 1: Transition #7 is enabled
+2026-11-29T15:12:10,729 [zio-default-async-3] INFO  a.f.a.t.b.SeqModelChecker - State 1: Checking 4 state invariants
+2026-11-29T15:12:10,729 [zio-default-async-3] DEBUG a.f.a.t.b.SeqModelChecker - State 1: Checking state invariant 5
+2026-11-29T15:12:10,730 [zio-default-async-3] INFO  a.f.a.t.b.SeqModelChecker - State 1: state invariant 5 holds.
+2026-11-29T15:12:10,731 [zio-default-async-3] DEBUG a.f.a.t.b.SeqModelChecker - State 1: Checking state invariant 9
+2026-11-29T15:12:10,743 [zio-default-async-3] INFO  a.f.a.t.b.SeqModelChecker - State 1: state invariant 9 holds.
+2026-11-29T15:12:10,744 [zio-default-async-3] DEBUG a.f.a.t.b.SeqModelChecker - State 1: Checking state invariant 11
+2026-11-29T15:12:10,744 [zio-default-async-3] INFO  a.f.a.t.b.SeqModelChecker - State 1: state invariant 11 holds.
+2026-11-29T15:12:10,745 [zio-default-async-3] DEBUG a.f.a.t.b.SeqModelChecker - State 1: Checking state invariant 16
+2026-11-29T15:12:10,752 [zio-default-async-3] INFO  a.f.a.t.b.SeqModelChecker - State 1: state invariant 16 holds.
+2026-11-29T15:12:10,752 [zio-default-async-3] INFO  a.f.a.t.b.t.TransitionExecutorImpl - Step 1: picking a transition out of 8 transition(s)
+2026-11-29T15:12:10,797 [zio-default-async-3] DEBUG a.f.a.t.b.s.Z3SolverContext - Disposing Z3 solver context 1
+2026-11-29T15:12:10,804 [zio-default-async-3] INFO  a.f.a.t.b.p.BoundedCheckerPassImpl - The outcome is: NoError
+2026-11-29T15:12:10,804 [zio-default-async-3] DEBUG a.f.a.i.p.PassChainExecutor - PASS #13: BoundedChecker [OK]
+2026-11-29T15:12:10,908 [zio-default-async-1] INFO  a.f.a.i.p.PassChainExecutor - PASS #0: SanyParser
+2026-11-29T15:12:10,974 [zio-default-async-1] DEBUG a.f.a.i.p.PassChainExecutor - PASS #0: SanyParser [OK]
+2026-11-29T15:12:10,974 [zio-default-async-1] INFO  a.f.a.i.p.PassChainExecutor - PASS #1: TypeCheckerSnowcat
+2026-11-29T15:12:10,974 [zio-default-async-1] INFO  a.f.a.t.p.t.EtcTypeCheckerPassImpl -  > Running Snowcat .::.
+2026-11-29T15:12:11,662 [zio-default-async-1] INFO  a.f.a.t.p.t.EtcTypeCheckerPassImpl -  > Your types are purrfect!
+2026-11-29T15:12:11,662 [zio-default-async-1] INFO  a.f.a.t.p.t.EtcTypeCheckerPassImpl -  > All expressions are typed
+2026-11-29T15:12:11,662 [zio-default-async-1] DEBUG a.f.a.i.p.PassChainExecutor - PASS #1: TypeCheckerSnowcat [OK]
+2026-11-29T15:12:11,662 [zio-default-async-1] INFO  a.f.a.i.p.PassChainExecutor - PASS #2: ConfigurationPass
+2026-11-29T15:12:11,663 [zio-default-async-1] INFO  a.f.a.t.p.p.ConfigurationPassImpl -   > Set the initialization predicate to q::inductiveInv
+2026-11-29T15:12:11,663 [zio-default-async-1] INFO  a.f.a.t.p.p.ConfigurationPassImpl -   > Set the transition predicate to q::step
+2026-11-29T15:12:11,663 [zio-default-async-1] INFO  a.f.a.t.p.p.ConfigurationPassImpl -   > Set an invariant to q::inv
+2026-11-29T15:12:11,664 [zio-default-async-1] DEBUG a.f.a.i.p.PassChainExecutor - PASS #2: ConfigurationPass [OK]
+2026-11-29T15:12:11,664 [zio-default-async-1] INFO  a.f.a.i.p.PassChainExecutor - PASS #3: DesugarerPass
+2026-11-29T15:12:11,664 [zio-default-async-1] INFO  a.f.a.t.p.p.DesugarerPassImpl -   > Desugaring...
+2026-11-29T15:12:11,666 [zio-default-async-1] DEBUG a.f.a.i.p.PassChainExecutor - PASS #3: DesugarerPass [OK]
+2026-11-29T15:12:11,666 [zio-default-async-1] INFO  a.f.a.i.p.PassChainExecutor - PASS #4: InlinePass
+2026-11-29T15:12:11,666 [zio-default-async-1] INFO  a.f.a.t.p.p.InlinePassImpl - Leaving only relevant operators: CInitPrimed, q::inductiveInv, q::inductiveInvPrimed, q::inv, q::step
+2026-11-29T15:12:11,676 [zio-default-async-1] DEBUG a.f.a.i.p.PassChainExecutor - PASS #4: InlinePass [OK]
+2026-11-29T15:12:11,676 [zio-default-async-1] INFO  a.f.a.i.p.PassChainExecutor - PASS #5: TemporalPass
+2026-11-29T15:12:11,676 [zio-default-async-1] INFO  a.f.a.t.p.p.TemporalPassImpl -   > Rewriting temporal operators...
+2026-11-29T15:12:11,676 [zio-default-async-1] INFO  a.f.a.t.p.p.TemporalPassImpl -   > No temporal property specified, nothing to encode
+2026-11-29T15:12:11,676 [zio-default-async-1] DEBUG a.f.a.i.p.PassChainExecutor - PASS #5: TemporalPass [OK]
+2026-11-29T15:12:11,676 [zio-default-async-1] INFO  a.f.a.i.p.PassChainExecutor - PASS #6: InlinePass
+2026-11-29T15:12:11,676 [zio-default-async-1] INFO  a.f.a.t.p.p.InlinePassImpl - Leaving only relevant operators: CInitPrimed, q::inductiveInv, q::inductiveInvPrimed, q::inv, q::step
+2026-11-29T15:12:11,680 [zio-default-async-1] DEBUG a.f.a.i.p.PassChainExecutor - PASS #6: InlinePass [OK]
+2026-11-29T15:12:11,680 [zio-default-async-1] INFO  a.f.a.i.p.PassChainExecutor - PASS #7: PrimingPass
+2026-11-29T15:12:11,680 [zio-default-async-1] INFO  a.f.a.t.p.a.PrimingPassImpl -   > Introducing q::inductiveInvPrimed for q::inductiveInv'
+2026-11-29T15:12:11,681 [zio-default-async-1] DEBUG a.f.a.i.p.PassChainExecutor - PASS #7: PrimingPass [OK]
+2026-11-29T15:12:11,681 [zio-default-async-1] INFO  a.f.a.i.p.PassChainExecutor - PASS #8: VCGen
+2026-11-29T15:12:11,681 [zio-default-async-1] INFO  a.f.a.t.b.p.VCGenPassImpl -   > Producing verification conditions from the invariant q::inv
+2026-11-29T15:12:11,681 [zio-default-async-1] INFO  a.f.a.t.b.VCGenerator -   > VCGen produced 1 verification condition(s)
+2026-11-29T15:12:11,681 [zio-default-async-1] DEBUG a.f.a.i.p.PassChainExecutor - PASS #8: VCGen [OK]
+2026-11-29T15:12:11,681 [zio-default-async-1] INFO  a.f.a.i.p.PassChainExecutor - PASS #9: PreprocessingPass
+2026-11-29T15:12:11,681 [zio-default-async-1] INFO  a.f.a.t.p.p.PreproPassImpl -   > Before preprocessing: unique renaming
+2026-11-29T15:12:11,681 [zio-default-async-1] INFO  a.f.a.t.p.p.PreproPassImpl -  > Applying standard transformations:
+2026-11-29T15:12:11,681 [zio-default-async-1] INFO  a.f.a.t.p.p.PreproPassImpl -   > PrimePropagation
+2026-11-29T15:12:11,682 [zio-default-async-1] INFO  a.f.a.t.p.p.PreproPassImpl -   > Desugarer
+2026-11-29T15:12:11,683 [zio-default-async-1] INFO  a.f.a.t.p.p.PreproPassImpl -   > UniqueRenamer
+2026-11-29T15:12:11,686 [zio-default-async-1] INFO  a.f.a.t.p.p.PreproPassImpl -   > Normalizer
+2026-11-29T15:12:11,688 [zio-default-async-1] INFO  a.f.a.t.p.p.PreproPassImpl -   > SetMembershipSimplifier
+2026-11-29T15:12:11,689 [zio-default-async-1] INFO  a.f.a.t.p.p.PreproPassImpl -   > Keramelizer
+2026-11-29T15:12:11,692 [zio-default-async-1] INFO  a.f.a.t.p.p.PreproPassImpl -   > After preprocessing: UniqueRenamer
+2026-11-29T15:12:11,696 [zio-default-async-1] DEBUG a.f.a.i.p.PassChainExecutor - PASS #9: PreprocessingPass [OK]
+2026-11-29T15:12:11,696 [zio-default-async-1] INFO  a.f.a.i.p.PassChainExecutor - PASS #10: TransitionFinderPass
+2026-11-29T15:12:11,697 [zio-default-async-1] INFO  a.f.a.t.p.a.TransitionPassImpl -   > Found 1 initializing transitions
+2026-11-29T15:12:11,701 [zio-default-async-1] INFO  a.f.a.t.p.a.TransitionPassImpl -   > Found 8 transitions
+2026-11-29T15:12:11,702 [zio-default-async-1] INFO  a.f.a.t.p.a.TransitionPassImpl -   > No constant initializer
+2026-11-29T15:12:11,702 [zio-default-async-1] INFO  a.f.a.t.p.a.TransitionPassImpl -   > Applying unique renaming
+2026-11-29T15:12:11,704 [zio-default-async-1] DEBUG a.f.a.i.p.PassChainExecutor - PASS #10: TransitionFinderPass [OK]
+2026-11-29T15:12:11,704 [zio-default-async-1] INFO  a.f.a.i.p.PassChainExecutor - PASS #11: OptimizationPass
+2026-11-29T15:12:11,704 [zio-default-async-1] INFO  a.f.a.t.p.p.OptPassImpl -  > Applying optimizations:
+2026-11-29T15:12:11,704 [zio-default-async-1] INFO  a.f.a.t.p.p.OptPassImpl -   > ConstSimplifier
+2026-11-29T15:12:11,712 [zio-default-async-1] INFO  a.f.a.t.p.p.OptPassImpl -   > ExprOptimizer
+2026-11-29T15:12:11,715 [zio-default-async-1] INFO  a.f.a.t.p.p.OptPassImpl -   > SetMembershipSimplifier
+2026-11-29T15:12:11,715 [zio-default-async-1] INFO  a.f.a.t.p.p.OptPassImpl -   > ConstSimplifier
+2026-11-29T15:12:11,724 [zio-default-async-1] DEBUG a.f.a.i.p.PassChainExecutor - PASS #11: OptimizationPass [OK]
+2026-11-29T15:12:11,724 [zio-default-async-1] INFO  a.f.a.i.p.PassChainExecutor - PASS #12: AnalysisPass
+2026-11-29T15:12:11,724 [zio-default-async-1] INFO  a.f.a.t.b.p.AnalysisPassImpl -  > Marking skolemizable existentials and sets to be expanded...
+2026-11-29T15:12:11,724 [zio-default-async-1] INFO  a.f.a.t.b.p.AnalysisPassImpl -   > Skolemization
+2026-11-29T15:12:11,725 [zio-default-async-1] INFO  a.f.a.t.b.p.AnalysisPassImpl -   > Expansion
+2026-11-29T15:12:11,727 [zio-default-async-1] INFO  a.f.a.t.b.p.AnalysisPassImpl -   > Remove unused let-in defs
+2026-11-29T15:12:11,728 [zio-default-async-1] INFO  a.f.a.t.b.p.AnalysisPassImpl -  > Running analyzers...
+2026-11-29T15:12:11,730 [zio-default-async-1] INFO  a.f.a.t.b.p.AnalysisPassImpl -   > Introduced expression grades
+2026-11-29T15:12:11,730 [zio-default-async-1] DEBUG a.f.a.i.p.PassChainExecutor - PASS #12: AnalysisPass [OK]
+2026-11-29T15:12:11,730 [zio-default-async-1] INFO  a.f.a.i.p.PassChainExecutor - PASS #13: BoundedChecker
+2026-11-29T15:12:11,731 [zio-default-async-1] DEBUG a.f.a.t.b.s.Z3SolverContext - Creating Z3 solver context 2
+2026-11-29T15:12:11,738 [zio-default-async-1] DEBUG a.f.a.t.b.t.TransitionExecutorImpl - Step #0, transition #0
+2026-11-29T15:12:11,738 [zio-default-async-1] DEBUG a.f.a.t.b.t.TransitionExecutorImpl - Translating to SMT
+2026-11-29T15:12:11,819 [zio-default-async-1] DEBUG a.f.a.t.b.SeqModelChecker - Step 0: Transition #0. Is it enabled?
+2026-11-29T15:12:11,826 [zio-default-async-1] DEBUG a.f.a.t.b.SeqModelChecker - Step 0: Transition #0 is enabled
+2026-11-29T15:12:11,827 [zio-default-async-1] INFO  a.f.a.t.b.SeqModelChecker - State 0: Checking 1 state invariants
+2026-11-29T15:12:11,827 [zio-default-async-1] DEBUG a.f.a.t.b.SeqModelChecker - State 0: Checking state invariant 0
+2026-11-29T15:12:11,827 [zio-default-async-1] INFO  a.f.a.t.b.SeqModelChecker - State 0: state invariant 0 holds.
+2026-11-29T15:12:11,828 [zio-default-async-1] INFO  a.f.a.t.b.t.TransitionExecutorImpl - Step 0: picking a transition out of 1 transition(s)
+2026-11-29T15:12:11,828 [zio-default-async-1] DEBUG a.f.a.t.b.s.Z3SolverContext - Disposing Z3 solver context 2
+2026-11-29T15:12:11,830 [zio-default-async-1] INFO  a.f.a.t.b.p.BoundedCheckerPassImpl - The outcome is: NoError
+2026-11-29T15:12:11,830 [zio-default-async-1] DEBUG a.f.a.i.p.PassChainExecutor - PASS #13: BoundedChecker [OK]

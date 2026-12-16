@@ -80,7 +80,7 @@ fn main() -> Result<()> {
 
     template_obj.entry("maxtime").or_insert_with(|| {
         if time_source.uses_max_time() {
-            eprintln!("maxtime field is missing, using curtime for maxtime: {current_time:?}");
+            tracing::warn!(name: "template.maxtime_missing", maxtime = current_time.timestamp(), "using curtime for the missing maxtime");
         }
 
         current_time.timestamp().into()

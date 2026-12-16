@@ -1,0 +1,46 @@
+LOCAL static host/key audit. No component execution or exploit reproduction.
+UTC: 2026-11-29T14:37:46Z
+Worktree starting HEAD: aca13325d3cffdd2ee2edc8ed91760b6d3cada8d
+
+Production diff against e1ccfcd53 (empty required):
+PASS: all inspected production source unchanged from e1ccfcd53.
+
+Local historical source evidence (not current runtime reproduction):
+2b18ce30f513071b711cbcea2006776575290178 2026-08-11T23:34:35+04:00 Crosslink: Write the stakes snapshot in the same batch as its block
+82c5ab383320bbcefffc747217d3381a0fce9bf6 2026-08-12T00:39:56+04:00 DB: Add `--fixup-db-stake` command
+b0a5d06e6393b6222ca4765fc4c5f4d8e6bcdccf 2026-09-03T18:55:34+01:00 Bonds: Verify staking action signatures in consensus
+
+Source/report SHA-256 verification:
+tenderlink/formal/HOST_AUDIT.md: OK
+tenderlink/src/d28.rs: OK
+tenderlink/src/d28/atomic.rs: OK
+tenderlink/src/d28/chain.rs: OK
+tenderlink/src/d28/core.rs: OK
+tenderlink/src/d28/recovery.rs: OK
+tenderlink/src/d28/runtime.rs: OK
+tenderlink/src/lib.rs: OK
+wallet/src/lib.rs: OK
+librustzcash/zcash_primitives/src/bft.rs: OK
+zebra-crosslink/zebrad/src/commands/start.rs: OK
+zebra-crosslink/zebra-crosslink/src/lib.rs: OK
+zebra-crosslink/zebra-state/src/config.rs: OK
+zebra-crosslink/zebra-state/src/constants.rs: OK
+zebra-crosslink/zebra-state/src/service.rs: OK
+zebra-crosslink/zebra-state/src/service/write.rs: OK
+zebra-crosslink/zebra-state/src/service/read/find.rs: OK
+zebra-crosslink/zebra-state/src/service/non_finalized_state.rs: OK
+zebra-crosslink/zebra-state/src/service/non_finalized_state/chain.rs: OK
+zebra-crosslink/zebra-state/src/service/non_finalized_state/backup.rs: OK
+zebra-crosslink/zebra-state/src/service/finalized_state.rs: OK
+zebra-crosslink/zebra-state/src/service/finalized_state/zebra_db.rs: OK
+zebra-crosslink/zebra-state/src/service/finalized_state/disk_db.rs: OK
+zebra-crosslink/zebra-state/src/service/finalized_state/zebra_db/block.rs: OK
+zebra-crosslink/zebra-state/src/service/finalized_state/zebra_db/delegation.rs: OK
+zebra-crosslink/zebra-state/src/service/finalized_state/zebra_db/bft.rs: OK
+zebra-crosslink/zebra-state/src/service/finalized_state/disk_format/upgrade.rs: OK
+zebra-crosslink/zebra-state/src/service/stake_fixup.rs: OK
+zebra-crosslink/zebra-state/src/new_network.rs: OK
+zebra-crosslink/zebra-state/src/new_network/bft.rs: OK
+zebra-crosslink/zebra-state/src/new_network/fin.rs: OK
+
+No Rust, model checker, network or deployment test was run by this audit.

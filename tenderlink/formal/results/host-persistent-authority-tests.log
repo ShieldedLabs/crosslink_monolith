@@ -1,0 +1,69 @@
+   Compiling zebra-state v12.0.1 (/home/sam/dev/crosslink_monolith/zebra-crosslink/zebra-state)
+warning: function `note_decided_missing_pow_blocks` is never used
+   --> zebra-state/src/new_network/bft.rs:500:4
+    |
+500 | fn note_decided_missing_pow_blocks(bft_state: &TMState) {
+    |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `fetch_decided_round` is never used
+    --> zebra-state/src/new_network/bft.rs:1599:4
+     |
+1599 | fn fetch_decided_round(height: u64, active_roster_max_n: usize) -> Option<RoundData> {
+     |    ^^^^^^^^^^^^^^^^^^^
+
+warning: function `note_conflicting_quorum` is never used
+    --> zebra-state/src/new_network/bft.rs:1866:4
+     |
+1866 | fn note_conflicting_quorum(bft_state: &TMState) {
+     |    ^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `recency_status_from` is never used
+    --> zebra-state/src/new_network/bft.rs:3508:4
+     |
+3508 | fn recency_status_from(bft_state: &TMState, bft_key_address_map: &BftAddressMap) -> TFLRecencyStatus {
+     |    ^^^^^^^^^^^^^^^^^^^
+
+warning: variable `ACTIVATION` should have a snake case name
+   --> zebra-state/src/service/check/delegation.rs:911:13
+    |
+911 |         let ACTIVATION = u32::from(network.activation_height(NetworkUpgrade::FeaturenetUpgrade1).unwrap());
+    |             ^^^^^^^^^^ help: convert the identifier to snake case: `activation`
+    |
+    = note: `-W non-snake-case` implied by `-W nonstandard-style`
+    = help: to override `-W nonstandard-style` add `#[allow(non_snake_case)]`
+
+warning: `zebra-state` (lib test) generated 5 warnings
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 21.08s
+     Running unittests src/lib.rs (zebra-crosslink/target/debug/deps/zebra_state-7f6913cb4b834625)
+
+running 25 tests
+test new_network::bft::tests::a_minimum_difficulty_carried_header_passes_only_where_the_exemption_holds ... ok
+test new_network::bft::tests::a_wait_for_decided_pow_blocks_is_reported_every_interval ... ok
+test new_network::bft::tests::bft_recovery_diagnostic_preserves_signer_authority ... ok
+test new_network::bft::tests::carried_headers_must_carry_the_difficulty_their_position_requires ... ok
+test new_network::bft::tests::certificate_is_valid_counts_by_the_heights_quorum ... ok
+test new_network::bft::tests::certificate_is_valid_refuses_each_defect_alone ... ok
+test new_network::bft::tests::certificate_is_valid_takes_only_an_empty_round_0_certificate_from_the_nil_roster ... ok
+test new_network::bft::tests::d28_block_store_checks_size_identity_and_corruption ... ok
+test new_network::bft::tests::d28_durable_store_uses_split_rows_and_never_flushes_on_open_or_drop ... ok
+test new_network::bft::tests::d28_ephemeral_authority_refuses_launch ... ok
+test new_network::bft::tests::d28_export_passes_unchanged_host_certificate_rules ... ok
+test new_network::bft::tests::d28_host_requests_keep_capacity_after_response_cancellation ... ok
+test new_network::bft::tests::d28_persistent_authority_preserves_launch ... ok
+test new_network::bft::tests::d28_real_v1_and_v2_monoliths_migrate_only_on_required_commit ... ok
+test new_network::bft::tests::d28_split_backend_writes_only_intersected_full_rows ... ok
+test new_network::bft::tests::d28_split_corruption_missing_mixed_orphan_and_oversized_rows_fail_closed ... ok
+test new_network::bft::tests::d28_storage_policy_never_creates_a_launch ... ok
+test new_network::bft::tests::deciding_a_chain_follows_the_roster_rules ... ok
+test new_network::bft::tests::difficulty_context_follows_the_snapshot_across_a_side_chain ... ok
+test new_network::bft::tests::fetched_proposal_sigs_are_kept_only_as_a_fresh_proposals ... ok
+test new_network::bft::tests::held_blocks_keep_the_newest_and_the_heights_of_the_whole_chain ... ok
+test new_network::bft::tests::missing_pow_blocks_expire_unless_asked_for_again_and_stay_under_the_cap ... ok
+test new_network::bft::tests::only_the_canonical_encoding_of_a_bft_block_is_accepted ... ok
+test new_network::bft::tests::proposal_valid_round_is_read_back_from_the_signatures ... ok
+test new_network::bft::tests::strict_quorum_and_its_namespace_start_at_the_roster_snapshot_on_featurenet_upgrade_2 ... ok
+
+test result: ok. 25 passed; 0 failed; 0 ignored; 0 measured; 271 filtered out; finished in 1.25s
+

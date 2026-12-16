@@ -1,0 +1,13 @@
+COMMAND: timeout -k5s 60s tenderlink/formal/node_modules/.bin/quint test tenderlink/formal/detail_refinement_encoding_tests.qnt --main detail_refinement_encoding_tests --max-samples 1 --seed 1 --verbosity 2
+
+  detail_refinement_encoding_tests
+    ok oldDecisionAfterRecoveryTest passed 1 test(s)
+    ok nilRetainsLockTest passed 1 test(s)
+    ok lateVCWithoutLockTest passed 1 test(s)
+    ok otherValueDecisionTest passed 1 test(s)
+    ok certificateEncodingTest passed 1 test(s)
+    ok entryEncodingTest passed 1 test(s)
+    ok twoValueQuorumControlTest passed 1 test(s)
+
+  7 passing (751ms)
+SHELL_EXIT=0

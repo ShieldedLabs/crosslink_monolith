@@ -1,3 +1,5 @@
+use zcash_protocol::bft::{BondKey, BondSalt, PubKeyID};
+
 /// An account's bond authority: the secret every one of its delegation bond keys descends
 /// from.
 ///
@@ -80,15 +82,15 @@ impl BondSpendingKey {
     /// action and derive.
     pub fn derive_signing_key(
         &self,
-        target_finalizer: &[u8; 32],
+        target_finalizer: &PubKeyID,
         amount_zats: u64,
-        bond_salt: &[u8; 32],
+        bond_salt: &BondSalt,
     ) -> ed25519_zebra::SigningKey {
         let mut material = [0u8; Self::BOND_KEY_MATERIAL_LEN];
         material[Self::ROOT_O..Self::TARGET_O].copy_from_slice(&self.0);
-        material[Self::TARGET_O..Self::AMOUNT_O].copy_from_slice(target_finalizer);
+        material[Self::TARGET_O..Self::AMOUNT_O].copy_from_slice(&target_finalizer.0);
         material[Self::AMOUNT_O..Self::SALT_O].copy_from_slice(&amount_zats.to_le_bytes());
-        material[Self::SALT_O..].copy_from_slice(bond_salt);
+        material[Self::SALT_O..].copy_from_slice(&bond_salt.0);
 
         let seed = blake3::derive_key(Self::BOND_KEY_DERIVATION_CONTEXT, &material);
         ed25519_zebra::SigningKey::from(seed)
@@ -99,15 +101,15 @@ impl BondSpendingKey {
     /// test, and it needs nothing wallet-local beyond the account key.
     pub fn recover_signing_key(
         &self,
-        target_finalizer: &[u8; 32],
+        target_finalizer: &PubKeyID,
         amount_zats: u64,
-        bond_salt: &[u8; 32],
-        unique_pubkey: [u8; 32],
+        bond_salt: &BondSalt,
+        unique_pubkey: BondKey,
     ) -> Option<ed25519_zebra::SigningKey> {
         let signing_key = self.derive_signing_key(target_finalizer, amount_zats, bond_salt);
         let pub_key = ed25519_zebra::VerificationKeyBytes::from(&signing_key);
 
-        if <[u8; 32]>::from(pub_key) != unique_pubkey {
+        if <[u8; 32]>::from(pub_key) != unique_pubkey.0 {
             return None;
         }
 
@@ -117,9 +119,9 @@ impl BondSpendingKey {
     /// The bond's `unique_pubkey`.
     pub fn derive_pub_key(
         &self,
-        target_finalizer: &[u8; 32],
+        target_finalizer: &PubKeyID,
         amount_zats: u64,
-        bond_salt: &[u8; 32],
+        bond_salt: &BondSalt,
     ) -> ed25519_zebra::VerificationKeyBytes {
         let signing_key = self.derive_signing_key(target_finalizer, amount_zats, bond_salt);
         ed25519_zebra::VerificationKeyBytes::from(&signing_key)
@@ -168,20 +170,20 @@ impl BondSpendingKey {
 
 #[cfg(test)]
 mod tests {
-    use super::BondSpendingKey;
+    use super::{BondKey, BondSalt, BondSpendingKey, PubKeyID};
     use ed25519_zebra::{VerificationKey, VerificationKeyBytes};
 
     const ROOT_A: [u8; 32] = [0xa1; 32];
     const ROOT_B: [u8; 32] = [0xb2; 32];
-    const FINALIZER: [u8; 32] = [0xf0; 32];
-    const SALT: [u8; 32] = [0x5a; 32];
+    const FINALIZER: PubKeyID = PubKeyID([0xf0; 32]);
+    const SALT: BondSalt = BondSalt([0x5a; 32]);
     const SEED: [u8; 32] = [0x7c; 32];
 
     fn sk(bytes: [u8; 32]) -> BondSpendingKey {
         BondSpendingKey::from_bytes(bytes)
     }
 
-    fn pub_key(root: &BondSpendingKey, salt: &[u8; 32]) -> [u8; 32] {
+    fn pub_key(root: &BondSpendingKey, salt: &BondSalt) -> [u8; 32] {
         <[u8; 32]>::from(root.derive_pub_key(&FINALIZER, 100_000, salt))
     }
 
@@ -206,9 +208,9 @@ mod tests {
         let base = pub_key(&sk(ROOT_A), &SALT);
 
         assert_ne!(base, pub_key(&sk(ROOT_B), &SALT));
-        assert_ne!(base, <[u8; 32]>::from(sk(ROOT_A).derive_pub_key(&[0xf1; 32], 100_000, &SALT)));
+        assert_ne!(base, <[u8; 32]>::from(sk(ROOT_A).derive_pub_key(&PubKeyID([0xf1; 32]), 100_000, &SALT)));
         assert_ne!(base, <[u8; 32]>::from(sk(ROOT_A).derive_pub_key(&FINALIZER, 100_001, &SALT)));
-        assert_ne!(base, pub_key(&sk(ROOT_A), &[0x5b; 32]));
+        assert_ne!(base, pub_key(&sk(ROOT_A), &BondSalt([0x5b; 32])));
     }
 
     /// Recovery needs nothing but the create terms as they appear on chain.
@@ -217,13 +219,13 @@ mod tests {
         let published = pub_key(&sk(ROOT_A), &SALT);
 
         let recovered = sk(ROOT_A)
-            .recover_signing_key(&FINALIZER, 100_000, &SALT, published)
+            .recover_signing_key(&FINALIZER, 100_000, &SALT, BondKey(published))
             .expect("our own bond");
         assert_eq!(<[u8; 32]>::from(VerificationKeyBytes::from(&recovered)), published);
 
-        assert!(sk(ROOT_B).recover_signing_key(&FINALIZER, 100_000, &SALT, published).is_none());
+        assert!(sk(ROOT_B).recover_signing_key(&FINALIZER, 100_000, &SALT, BondKey(published)).is_none());
         // a scrambled salt no longer derives to the published key, so it must stay in the txid
-        assert!(sk(ROOT_A).recover_signing_key(&FINALIZER, 100_000, &[0x5b; 32], published).is_none());
+        assert!(sk(ROOT_A).recover_signing_key(&FINALIZER, 100_000, &BondSalt([0x5b; 32]), BondKey(published)).is_none());
     }
 
     /// Known answers. Every other test here is relational, so transposing the material

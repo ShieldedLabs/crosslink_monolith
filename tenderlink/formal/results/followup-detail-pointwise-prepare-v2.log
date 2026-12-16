@@ -1,0 +1,11 @@
+{
+  "bounds": "Four members, correct0/1, faulty2/3, weights3/3/1/1, rounds0/1, nonnil1/2, nil0, absent-1; no further reduction",
+  "constructive_sha256": "1c5dc4c813d21257f07e0421b9996b3d0f226d1bdffe148aa7a1fab5001402cf",
+  "input_sha256": "e941c7f139ca454160fadc10715750d5d9ef1f46e888d24be6d4d2d7c75e14c7",
+  "output_sha256": "5efeee02e5d34e10450f4cee4565c80e28ff4f30ffce05fa8cdd620744c9b1dc",
+  "preparer_sha256": "8a15f6307a8600f469d35a694a8a8467b3e681e2a50c6e6e6eeee7bb1a490e9d",
+  "project_equivalence": "On histories subseteq voteUniverse, filter/map by kind equals fixed member X round X value tuples whose exact record is present; record fields uniquely identify votes.",
+  "signOnce_equivalence": "On typed histories, every correct PV/PC record value is in {0,1,2}; image cardinality <=1 iff every two present values agree.",
+  "unchanged": "Every original protocol operation and guard, kernelNext, every structural conjunct after signOnce, node maps in project, initializer non-tautological constraints",
+  "whole_proof_boundary": "Used only with the entire inv AND projection AND decisions postcondition: if post typing is false both full proofs fail; otherwise rewritten helpers are equal. Prestate generator still has the same candidate-admissible domain."
+}

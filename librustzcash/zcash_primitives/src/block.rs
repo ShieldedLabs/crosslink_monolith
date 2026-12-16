@@ -113,13 +113,14 @@ impl BlockHash {
 
     pub fn from_header_data(data: &BlockHeaderData) -> Self {
         let mut hash_writer = sha256d_writer::Writer::default();
-        BlockHeader::write_data(data, &mut hash_writer)
+        // The hash leaves out the fat pointer, which the block commitment binds (#417).
+        BlockHeader::write_data_without_fat_pointer(data, &mut hash_writer)
             .expect("Sha256dWriter is infallible");
         let res = BlockHash(hash_writer.finish());
 
         { // check against prev method @Temporary
             let mut raw = vec![];
-            BlockHeader::write_data(data, &mut raw).unwrap();
+            BlockHeader::write_data_without_fat_pointer(data, &mut raw).unwrap();
             let check = BlockHash(Sha256::digest(Sha256::digest(&raw)).into());
             debug_assert_eq!(check, res);
         }
@@ -154,7 +155,7 @@ pub struct BlockHeaderData {
     pub bits: u32,
     pub nonce: [u8; 32],
     pub solution: Vec<u8>,
-    pub fat_pointer_to_bft_block: bft::FatPointerToBftBlock,
+    pub fat_pointer_to_tfc: bft::FatPointerToTFC,
 }
 
 impl BlockHeaderData {
@@ -178,7 +179,16 @@ impl BlockHeader {
         self.hash
     }
 
-    pub fn read_data<R: Read>(mut reader: R) -> io::Result<BlockHeaderData> {
+    pub fn read_data<R: Read>(reader: R) -> io::Result<BlockHeaderData> {
+        Self::read_data_with(reader, true)
+    }
+
+    /// Reads what [`Self::write_data_without_fat_pointer`] wrote; the fat pointer comes back null.
+    pub fn read_data_without_fat_pointer<R: Read>(reader: R) -> io::Result<BlockHeaderData> {
+        Self::read_data_with(reader, false)
+    }
+
+    fn read_data_with<R: Read>(mut reader: R, with_fat_pointer: bool) -> io::Result<BlockHeaderData> {
         let version = reader.read_i32_le()?;
 
         let mut prev_block = BlockHash([0; 32]);
@@ -198,7 +208,11 @@ impl BlockHeader {
 
         let solution = Vector::read(&mut reader, |r| r.read_u8())?;
 
-        let fat_pointer_to_bft_block = bft::FatPointerToBftBlock::zcash_deserialize(&mut reader)?;
+        let fat_pointer_to_tfc = if with_fat_pointer {
+            bft::FatPointerToTFC::zcash_deserialize(&mut reader)?
+        } else {
+            bft::FatPointerToTFC::null()
+        };
 
         Ok(BlockHeaderData {
             version,
@@ -209,11 +223,15 @@ impl BlockHeader {
             bits,
             nonce,
             solution,
-            fat_pointer_to_bft_block,
+            fat_pointer_to_tfc,
         })
     }
 
-    pub fn write_data<W: Write>(data: &BlockHeaderData, mut writer: W) -> io::Result<()> {
+    /// Writes the header without its fat pointer: the bytes a standard Equihash miner hashes.
+    pub fn write_data_without_fat_pointer<W: Write>(
+        data: &BlockHeaderData,
+        mut writer: W,
+    ) -> io::Result<()> {
         writer.write_i32_le(data.version)?;
         writer.write_all(&data.prev_block.0)?;
         writer.write_all(&data.merkle_root)?;
@@ -222,7 +240,13 @@ impl BlockHeader {
         writer.write_u32_le(data.bits)?;
         writer.write_all(&data.nonce)?;
         Vector::write(&mut writer, &data.solution, |w, b| w.write_u8(*b))?; // TODO: is this different from writer.write_a
-        data.fat_pointer_to_bft_block.zcash_serialize(writer)?;
+
+        Ok(())
+    }
+
+    pub fn write_data<W: Write>(data: &BlockHeaderData, mut writer: W) -> io::Result<()> {
+        Self::write_data_without_fat_pointer(data, &mut writer)?;
+        data.fat_pointer_to_tfc.zcash_serialize(writer)?;
 
         Ok(())
     }

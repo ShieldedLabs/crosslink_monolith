@@ -1,0 +1,9 @@
+0.35.0
+
+  detailRefinement
+    ok oldDecisionAfterRecoveryTest passed 1 test(s)
+    ok nilRetainsLockTest passed 1 test(s)
+    ok lateVCWithoutLockTest passed 1 test(s)
+    ok otherValueDecisionTest passed 1 test(s)
+
+  4 passing (508ms)

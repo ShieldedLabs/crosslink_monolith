@@ -1,0 +1,8 @@
++ tenderlink/formal/node_modules/.bin/quint typecheck tenderlink/formal/retention_combined_direct_conjunct.qnt
++ tenderlink/formal/node_modules/.bin/quint test tenderlink/formal/retention_combined_direct_conjunct.qnt --main retention_combined_direct_conjunct_full --backend typescript --max-samples 1 --seed 1 --verbosity 2
+
+  retention_combined_direct_conjunct_full
+    ok decompositionAtRealInitTest passed 1 test(s)
+    ok unchangedStepKeepsDecompositionIdentityTest passed 1 test(s)
+
+  2 passing (52ms)

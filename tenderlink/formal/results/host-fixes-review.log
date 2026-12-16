@@ -1,0 +1,24 @@
+Independent read-only host remediation review
+Production snapshot: 3aa3c7e89a323f33186eb3bbefb5a35609ecccac (parent correction was a test-only import).
+Review conversation: 20261129-181148.308054
+Reviewer: sol subagent host-fixes-review
+Evidence type: source review; the reviewer ran no builds, tests, nodes or database operations.
+
+Verdict: no blocking production-semantic defect found in the combined patch.
+No missed launch/bootstrap/membership route, authoritative-apply bypass, newly wrong captured tip, or new empty-chain panic was found.
+
+Reviewed conclusions:
+- launch_with_persistent_authority removes an ephemeral launch regardless of current roster membership, before constructor restoration/bootstrap. This disables BFT; it is not an observer mode or a guarantee of full BFT-network sync.
+- snapshot_roster resolves exact height and aggregate from one live writer chain or the finalized database. Its mandatory store_decision gate is outside source-specific Admission opt-outs and before the authoritative apply_decision call. Already-decided early returns do not construct successors.
+- Missing aggregate returns NotYet or parks an own decision without changing the chain/next roster. A present empty aggregate retains ghost behavior. Correctness of a present aggregate is still a requirement.
+- Crosslink branch filtering occurs before selected-tip capture; root removal follows capture and state publication follows finalization. Surviving chains remove a common finalized prefix, preserving the selected tip. No dependency requiring the old pre-pruning publication was found.
+- Dropped historical replay is stop-gated before loading and retains fallback/tip publication. Its historical rosters still participate in PoW fat-pointer certificate checks; this is not merely monitoring. No route to resumed signing/new authoritative adoption was found.
+
+Availability limit: a held snapshot with an absent aggregate may remain stalled until correct state is restored/repaired. Fetching the already-held block is not guaranteed to repair its aggregate.
+
+Test limits:
+- New BFT tests use isolated database lookup rows. apply_snapshot_fixture directly calls resolver then apply_decision. They do not exercise actual store_decision source dispatch, parking/retry, bootstrap/restoration, or non-finalized-chain lookup.
+- The channel test covers publication of an empty state and a supplied captured tip; it does not execute pruning/finalization or establish correct capture at every call site. Those conclusions are source-review evidence.
+- Parent-run tests are separate observed execution evidence, not tests this reviewer ran.
+
+Residual contracts: exact latest acknowledged signer authority without rollback; no same-key overlapping-scope resumption after authority loss; one effective authority per physical key/scope; authentic initial prefix and stored history; correct aggregates and sole-writer discipline; physical storage durability and coordinated legacy/D28 handoff. No network fork, deployed occurrence, storage-device guarantee, or whole-Rust refinement was verified.

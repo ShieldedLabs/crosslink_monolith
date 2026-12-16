@@ -8,7 +8,6 @@ use std::{env, fmt::Write as _, io::Write as _, process, sync::Arc};
 use abscissa_core::{
     application,
     config::CfgCell,
-    status_err,
     terminal::{component::Terminal, stderr, stdout, ColorChoice},
     Application, Component, Configurable, FrameworkError, Shutdown, StandardPaths,
 };
@@ -30,7 +29,12 @@ use crate::{
 /// See <https://docs.rs/abscissa_core/latest/src/abscissa_core/application/exit.rs.html#7-10>
 /// Print a fatal error message and exit
 fn fatal_error(app_name: String, err: &dyn std::error::Error) -> ! {
-    status_err!("{} fatal error: {}", app_name, err);
+    let _ = zebra_logging::write_diagnostic(
+        std::io::stderr(),
+        tracing::Level::ERROR,
+        "node.fatal",
+        &format!("{app_name} fatal error: {err}"),
+    );
     process::exit(1)
 }
 
@@ -321,7 +325,7 @@ impl Application for ZebradApp {
         //       of the `color_eyre::install` part of `Terminal::new` without
         //       ColorChoice::Never?
 
-        // The Tracing component uses stdout directly and will apply colors automatically.
+        // The tracing component writes directly to its configured output.
         //
         // Note: It's important to use `ColorChoice::Never` here to avoid panicking in
         //       `register_components()` below if `color_eyre::install()` is called
@@ -352,14 +356,15 @@ impl Application for ZebradApp {
             // Ignore errors loading the config for some commands.
             Err(_e) if command.cmd().should_ignore_load_config_error() => Default::default(),
             Err(e) => {
-                status_err!(
-                    "Zebra could not load the provided configuration file and/or environment variables.\
-                     This might mean you are using a deprecated format of the file, or are attempting to
-                     configure deprecated or unknown fields via environment variables.\
-                     You can generate a valid config by running \"zebrad generate\", \
-                     and diff it against yours to examine any format inconsistencies."
+                let _ = zebra_logging::write_diagnostic(
+                    std::io::stderr(),
+                    tracing::Level::ERROR,
+                    "config.load_failed",
+                    &format!(
+                        "Zebra could not load the provided configuration file and/or environment variables: {e}. \
+                         Run `zebrad generate` to compare the current format with your config."
+                    ),
                 );
-                println!("Error: {e}");
                 // Convert config::ConfigError to FrameworkError using a generic IO error
                 let io_error = std::io::Error::new(
                     std::io::ErrorKind::InvalidData,
@@ -404,7 +409,7 @@ impl Application for ZebradApp {
                 state_database_format_version_in_code().to_string(),
             ),
             // state disk file, doesn't open database
-            ("initial disk state version", disk_db_version),
+            ("initial disk state version", disk_db_version.clone()),
             // build-time constant
             ("features", option_env!("VERGEN_CARGO_FEATURES").unwrap_or("unknown").to_string()),
         ];
@@ -453,7 +458,7 @@ impl Application for ZebradApp {
 
         builder = builder
             .theme(theme)
-            .panic_section(metadata_section.clone())
+            .panic_section(metadata_section)
             .issue_url(concat!(env!("CARGO_PKG_REPOSITORY"), "/issues/new"))
             .issue_filter(|kind| match kind {
                 color_eyre::ErrorKind::NonRecoverable(error) => {
@@ -564,12 +569,31 @@ impl Application for ZebradApp {
 
         // Log git metadata and platform info when zebrad starts up
         if is_server {
-            info!("{metadata_section}");
+            info!(
+                name: "node.started",
+                version = %build_version(),
+                network = %config.network.network,
+                commit = Self::git_commit(),
+                state_version = %state_database_format_version_in_code(),
+                disk_version = %disk_db_version,
+                "Starting zebrad",
+            );
+            debug!(
+                name: "node.build",
+                features = option_env!("VERGEN_CARGO_FEATURES"),
+                branch = option_env!("VERGEN_GIT_BRANCH"),
+                commit_timestamp = option_env!("VERGEN_GIT_COMMIT_TIMESTAMP"),
+                target_triple = option_env!("VERGEN_CARGO_TARGET_TRIPLE"),
+                rust_version = option_env!("VERGEN_RUSTC_SEMVER"),
+                rust_release_date = option_env!("VERGEN_RUSTC_COMMIT_DATE"),
+                optimization = option_env!("VERGEN_CARGO_OPT_LEVEL"),
+                debug_checks = option_env!("VERGEN_CARGO_DEBUG"),
+            );
 
-            if command.config_path().is_some() {
-                info!("Using config file at: {:?}", command.config_path().unwrap());
+            if let Some(path) = command.config_path() {
+                info!(name: "config.loaded", path = %path.display(), "Using config file");
             } else {
-                info!("No config file provided, using default configuration");
+                info!(name: "config.default", "No config file provided, using default configuration");
             }
 
             // Explicitly log the configured miner address so CI can assert env override
@@ -666,6 +690,29 @@ impl Application for ZebradApp {
     }
 }
 
+/// Runs `node`, the node's whole life, on a thread of its own and waits for it.
+///
+/// Abscissa's default run() exits on the command thread. Join it first: Cosmopolitan runs
+/// pthread TLS destructors before C++ atexit handlers, and RocksDB's atexit handler would
+/// otherwise free its already-freed TLS data again. Keep DB work off final-exit main.
+///
+/// Once Zebra is asked to stop, its shutdown drain gets a bounded grace period, then the
+/// process leaves regardless: a wedged task must never keep it alive.
+pub fn run_node(node: impl FnOnce() + Send + 'static) {
+    std::thread::spawn(|| {
+        while !zebra_chain::shutdown::is_shutting_down() {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        std::thread::sleep(std::time::Duration::from_secs(20));
+        let _ = zebra_logging::write_diagnostic(
+            std::io::stderr().lock(), tracing::Level::ERROR, "shutdown.timeout",
+            "Zebra did not shut down within 20s; exiting anyway",
+        );
+        std::process::exit(0);
+    });
+    std::thread::spawn(node).join().expect("node thread panicked");
+}
+
 /// Boot the given application, parsing subcommand and options from
 /// command-line arguments, and terminating when complete.
 // <https://docs.rs/abscissa_core/0.7.0/src/abscissa_core/application.rs.html#174-178>
@@ -674,31 +721,21 @@ pub fn boot(app_cell: &'static ZebradAppCell) -> ! {
 
     use clap::Parser;
 
-    // The visualization owns the main thread, so it only opens for the `start`
-    // command; utility commands (generate, tip-height, fixup-db-stake,
-    // copy-state) run headless. `process_cli_args` already exited on
-    // unparseable args, and always appends the subcommand.
-    let (is_start, headless) = EntryPoint::try_parse_from(&args)
-        .map(|entry_point| {
-            (
-                matches!(entry_point.cmd, Some(crate::commands::ZebradCmd::Start(_))),
-                entry_point.headless,
-            )
-        })
-        .unwrap_or((false, true));
+    // `process_cli_args` already exited on unparseable args, and always appends the subcommand.
+    let is_start = EntryPoint::try_parse_from(&args)
+        .map(|entry_point| matches!(entry_point.cmd, Some(crate::commands::ZebradCmd::Start(_))))
+        .unwrap_or(false);
 
-    // Abscissa's default run() exits on the command thread. Join it first:
-    // GUI workers must finish, and Cosmopolitan runs pthread TLS destructors
-    // before C++ atexit handlers. RocksDB's atexit handler would otherwise
-    // free its already-freed TLS data again. Keep DB work off final-exit main.
     let run_command = move || ZebradApp::run_command(app_cell, args);
     if is_start {
-        zebra_crosslink::viz2::run_node(headless, run_command);
+        run_node(run_command);
     } else {
         std::thread::spawn(run_command).join().expect("command thread panicked");
     }
 
-    let shutdown = if COMMAND_FAILED.load(std::sync::atomic::Ordering::SeqCst) {
+    let shutdown = if COMMAND_FAILED.load(std::sync::atomic::Ordering::SeqCst)
+        || crate::crosslink::chain_prefix::CHAIN_IMPORT_FAILED.load(std::sync::atomic::Ordering::SeqCst)
+    {
         Shutdown::Forced
     } else {
         Shutdown::Graceful

@@ -1,4 +1,4 @@
-//! Decided BFT blocks as sync data: what a node catching up fetches from its PoW peers, so the
+//! Decided TFCs as sync data: what a node catching up fetches from its PoW peers, so the
 //! decided chain arrives as fast as the PoW blocks that cite it instead of one height per
 //! tenderlink status exchange.
 //!
@@ -12,7 +12,7 @@
 //! force-fed decision (bft.rs `BftRequest::ForceFeed`) and additionally requires its certificate
 //! to carry a quorum of the height's roster.
 
-use zcash_primitives::bft::{BftBlock, FatPointerToBftBlock, TMSig};
+use zcash_primitives::bft::{TFC, FatPointerToTFC, TMSig};
 
 use super::{PACKET_TYPE_BFT_DECISIONS, PACKET_TYPE_BFT_REQ, PACKET_TYPE_BFT_STATUS};
 
@@ -28,9 +28,10 @@ pub const DECISIONS_MESSAGE_BUDGET: usize = 2 << 20;
 #[derive(Clone, Debug, PartialEq)]
 pub struct WireDecision {
     pub height: u64,
-    pub block: BftBlock,
-    pub fat_pointer: FatPointerToBftBlock,
+    pub block: TFC,
+    pub fat_pointer: FatPointerToTFC,
     pub proposal_sigs: Vec<TMSig>,
+    pub valid_round: i64,
 }
 
 pub fn bft_status_packet(decided_len: u64) -> Vec<u8> {
@@ -48,26 +49,38 @@ pub fn bft_req_packet(from: u64, count: u16) -> Vec<u8> {
 
 /// Encode consecutive decisions, stopping before the one that would pass the byte budget (the
 /// first is always included, so a large decision still travels alone).
-pub fn bft_decisions_packet<'a>(decisions: impl IntoIterator<Item = (u64, &'a BftBlock, &'a FatPointerToBftBlock, &'a [TMSig])>) -> Vec<u8> {
+pub fn bft_decisions_packet<'a>(decisions: impl IntoIterator<Item = (u64, &'a TFC, &'a FatPointerToTFC, &'a [TMSig])>) -> Vec<u8> {
+    bft_decisions_with_rounds(decisions.into_iter().map(|(h, b, fp, sigs)| (h, b, fp, sigs, -1)))
+}
+
+const HAS_VALID_ROUND: u16 = 1 << 15;
+
+pub(super) fn bft_decisions_with_rounds<'a>(decisions: impl IntoIterator<Item = (u64, &'a TFC, &'a FatPointerToTFC, &'a [TMSig], i64)>) -> Vec<u8> {
     let mut out = vec![PACKET_TYPE_BFT_DECISIONS, 0, 0];
     let mut n: u16 = 0;
-    for (height, block, fat_pointer, proposal_sigs) in decisions {
+    for (height, block, fat_pointer, proposal_sigs, valid_round) in decisions {
         if n == MAX_DECISIONS_PER_MESSAGE {
             break;
         }
         let mut item = Vec::new();
         item.extend_from_slice(&height.to_le_bytes());
-        let block_bytes = block.zcash_serialize_to_vec().expect("a decided BFT block serializes");
+        let block_bytes = block.zcash_serialize_to_vec().expect("a decided TFC serializes");
         let mut fp_bytes = Vec::new();
         fat_pointer.zcash_serialize(&mut fp_bytes).expect("writing a fat pointer to a Vec cannot fail");
         for bytes in [&block_bytes, &fp_bytes] {
-            // Both are bounded far below u32::MAX: a BFT block by tenderlink's 1 MiB proposal
+            // Both are bounded far below u32::MAX: a TFC by tenderlink's 1 MiB proposal
             // limit, a fat pointer by its u16 signature count.
             item.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
             item.extend_from_slice(bytes);
         }
         // At most one signature per proposal chunk, which a 1 MiB proposal keeps far below u16::MAX.
-        item.extend_from_slice(&(proposal_sigs.len() as u16).to_le_bytes());
+        let sig_count = u16::try_from(proposal_sigs.len()).expect("proposal chunk count fits in u16");
+        if valid_round >= 0 {
+            item.extend_from_slice(&(sig_count | HAS_VALID_ROUND).to_le_bytes());
+            item.extend_from_slice(&valid_round.to_le_bytes());
+        } else {
+            item.extend_from_slice(&sig_count.to_le_bytes());
+        }
         for sig in proposal_sigs {
             item.extend_from_slice(&sig.0);
         }
@@ -119,14 +132,14 @@ pub fn read_bft_req(body: &[u8]) -> Option<(u64, u16)> {
     r.0.is_empty().then_some((from, count.min(MAX_DECISIONS_PER_MESSAGE)))
 }
 
-/// Assumption, established at ingest: every BFT block a peer gives us has at least one header.
+/// Assumption, established at ingest: every TFC a peer gives us has at least one header.
 /// `read_bft_decisions` refuses one with none, and nothing else turns peer bytes into a block.
 /// Code that relies on it (a block's snapshot is `headers[0]`'s parent) names this, so removing
 /// the check here means revisiting every such site.
-pub(crate) const ASSUME_BFT_BLOCK_HAS_HEADERS: () = ();
+pub(crate) const ASSUME_TFC_HAS_HEADERS: () = ();
 
 /// The decisions in a `BFT_DECISIONS` body, which must be consecutive heights. Blocks must be
-/// canonically encoded, as tenderlink requires of proposals (`bft_block_from_canonical_bytes`).
+/// canonically encoded, as tenderlink requires of proposals (`tfc_from_canonical_bytes`).
 pub fn read_bft_decisions(body: &[u8]) -> Option<Vec<WireDecision>> {
     let mut r = Reader(body);
     let n = r.u16()?;
@@ -141,19 +154,21 @@ pub fn read_bft_decisions(body: &[u8]) -> Option<Vec<WireDecision>> {
         if block_len > tenderlink::PROPOSAL_MAX_SIZE {
             return None;
         }
-        let block = super::bft::bft_block_from_canonical_bytes(r.take(block_len)?)?;
-        // ASSUME_BFT_BLOCK_HAS_HEADERS: a block's snapshot is its first header's parent, so a
+        let block = super::bft::tfc_from_canonical_bytes(r.take(block_len)?)?;
+        // ASSUME_TFC_HAS_HEADERS: a block's snapshot is its first header's parent, so a
         // block with none is no block.
         if block.headers.is_empty() {
             return None;
         }
         let fp_len = r.u32()? as usize;
         let mut fp_bytes = r.take(fp_len)?;
-        let fat_pointer = FatPointerToBftBlock::zcash_deserialize(&mut fp_bytes).ok()?;
+        let fat_pointer = FatPointerToTFC::zcash_deserialize(&mut fp_bytes).ok()?;
         if !fp_bytes.is_empty() {
             return None;
         }
         let sigs_n = r.u16()?;
+        let valid_round = if sigs_n & HAS_VALID_ROUND != 0 { i64::try_from(r.u64()?).ok()? } else { -1 };
+        let sigs_n = sigs_n & !HAS_VALID_ROUND;
         // A decision carries no proposal signatures (genesis, or ones that would not verify
         // fresh), or one per chunk of its block, as tenderlink signs proposals.
         if sigs_n != 0 && usize::from(sigs_n) != block_len.div_ceil(tenderlink::PROPOSAL_CHUNK_DATA_SIZE) {
@@ -169,7 +184,7 @@ pub fn read_bft_decisions(body: &[u8]) -> Option<Vec<WireDecision>> {
                 return None;
             }
         }
-        decisions.push(WireDecision { height, block, fat_pointer, proposal_sigs });
+        decisions.push(WireDecision { height, block, fat_pointer, proposal_sigs, valid_round });
     }
     r.0.is_empty().then_some(decisions)
 }
@@ -191,13 +206,13 @@ mod tests {
             bits: 5,
             nonce: [6; 32],
             solution: vec![7; 1344],
-            fat_pointer_to_bft_block: FatPointerToBftBlock::null(),
+            fat_pointer_to_tfc: FatPointerToTFC::null(),
         };
-        let block = BftBlock {
+        let block = TFC {
             version: 2,
             // Heights fit u32 in these tests.
             height: BftHeight(height as u32),
-            previous_block_fat_ptr: FatPointerToBftBlock::null(),
+            previous_block_fat_ptr: FatPointerToTFC::null(),
             headers: vec![header; 4],
             slashforks: Vec::new(),
             do_not_include_until_bc_height: BlockHeight64(0),
@@ -206,17 +221,18 @@ mod tests {
         WireDecision {
             height,
             block,
-            fat_pointer: FatPointerToBftBlock::null(),
+            fat_pointer: FatPointerToTFC::null(),
+            valid_round: -1,
             proposal_sigs: (0..sigs).map(|i| TMSig([i as u8; 64])).collect(),
         }
     }
 
-    fn chunks_n(block: &BftBlock) -> usize {
+    fn chunks_n(block: &TFC) -> usize {
         block.zcash_serialize_to_vec().unwrap().len().div_ceil(tenderlink::PROPOSAL_CHUNK_DATA_SIZE)
     }
 
     fn encode(decisions: &[WireDecision]) -> Vec<u8> {
-        bft_decisions_packet(decisions.iter().map(|d| (d.height, &d.block, &d.fat_pointer, d.proposal_sigs.as_slice())))
+        bft_decisions_with_rounds(decisions.iter().map(|d| (d.height, &d.block, &d.fat_pointer, d.proposal_sigs.as_slice(), d.valid_round)))
     }
 
     #[test]
@@ -229,7 +245,7 @@ mod tests {
         assert_eq!(req[0], PACKET_TYPE_BFT_REQ);
         assert_eq!(read_bft_req(&req[1..]), Some((70, MAX_DECISIONS_PER_MESSAGE)));
 
-        let decisions = vec![decision(5, true), decision(6, false), decision(7, true)];
+        let decisions = vec![decision(5, true), decision(6, false), WireDecision { valid_round: 1, ..decision(7, true) }];
         let packet = encode(&decisions);
         assert_eq!(packet[0], PACKET_TYPE_BFT_DECISIONS);
         assert_eq!(read_bft_decisions(&packet[1..]), Some(decisions));
@@ -316,16 +332,16 @@ mod tests {
         proptest::collection::vec(any::<u8>(), N).prop_map(|v| v.try_into().expect("N bytes"))
     }
 
-    fn any_fat_pointer() -> impl Strategy<Value = FatPointerToBftBlock> {
+    fn any_fat_pointer() -> impl Strategy<Value = FatPointerToTFC> {
         let signature = (bytes::<32>(), bytes::<64>()).prop_map(|(pub_key, vote_signature)| FatPointerSignature { pub_key: PubKeyID(pub_key), vote_signature });
         (bytes::<44>(), proptest::collection::vec(signature, 0..4))
-            .prop_map(|(vote_for_block_without_finalizer_public_key, signatures)| FatPointerToBftBlock { vote_for_block_without_finalizer_public_key, signatures })
+            .prop_map(|(vote_for_block_without_finalizer_public_key, signatures)| FatPointerToTFC { vote_for_block_without_finalizer_public_key, signatures })
     }
 
     fn any_header() -> impl Strategy<Value = BcBlockHeader> {
         let solution = prop_oneof![proptest::collection::vec(any::<u8>(), 0..40), Just(vec![7; 1344])];
         (any::<i32>(), bytes::<32>(), bytes::<32>(), bytes::<32>(), any::<u32>(), any::<u32>(), bytes::<32>(), solution, any_fat_pointer()).prop_map(
-            |(version, prev_block, merkle_root, final_sapling_root, time, bits, nonce, solution, fat_pointer_to_bft_block)| BcBlockHeader {
+            |(version, prev_block, merkle_root, final_sapling_root, time, bits, nonce, solution, fat_pointer_to_tfc)| BcBlockHeader {
                 version,
                 prev_block: BlockHash(prev_block),
                 merkle_root,
@@ -334,7 +350,7 @@ mod tests {
                 bits,
                 nonce,
                 solution,
-                fat_pointer_to_bft_block,
+                fat_pointer_to_tfc,
             },
         )
     }
@@ -345,9 +361,9 @@ mod tests {
     }
 
     /// A version 2 block (what this node proposes) with 1..`max_headers` headers.
-    fn any_block(max_headers: usize) -> impl Strategy<Value = BftBlock> {
+    fn any_block(max_headers: usize) -> impl Strategy<Value = TFC> {
         (any::<u32>(), any_fat_pointer(), proptest::collection::vec(any_header(), 1..max_headers), proptest::collection::vec(any_slashfork(), 0..3), any::<u64>()).prop_map(
-            |(height, previous_block_fat_ptr, headers, slashforks, do_not_include_until_bc_height)| BftBlock { version: 2, height: BftHeight(height), previous_block_fat_ptr, headers, slashforks, do_not_include_until_bc_height: BlockHeight64(do_not_include_until_bc_height) },
+            |(height, previous_block_fat_ptr, headers, slashforks, do_not_include_until_bc_height)| TFC { version: 2, height: BftHeight(height), previous_block_fat_ptr, headers, slashforks, do_not_include_until_bc_height: BlockHeight64(do_not_include_until_bc_height) },
         )
     }
 
@@ -365,7 +381,7 @@ mod tests {
                 .enumerate()
                 .map(|(i, (block, fat_pointer, signed, sig_seed))| {
                     let sigs = if signed { chunks_n(&block) } else { 0 };
-                    WireDecision { height: from + i as u64, block, fat_pointer, proposal_sigs: (0..sigs).map(|j| TMSig([sig_seed.wrapping_add(j as u8); 64])).collect() }
+                    WireDecision { height: from + i as u64, block, fat_pointer, valid_round: -1, proposal_sigs: (0..sigs).map(|j| TMSig([sig_seed.wrapping_add(j as u8); 64])).collect() }
                 })
                 .collect()
         })

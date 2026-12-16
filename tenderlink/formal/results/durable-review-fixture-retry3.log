@@ -1,0 +1,8 @@
+'D28.Durability.Review.ready_iff_slots' does not depend on any axioms
+'D28.Durability.Review.empty_slots_allow_jump' does not depend on any axioms
+'D28.Durability.Review.path_histories' does not depend on any axioms
+'D28.Durability.Review.publication_vs_future_signature' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Durability.Review.published_future_lock' depends on axioms: [propext, Classical.choice, Quot.sound]
+'D28.Durability.Review.arbitrary_publication' depends on axioms: [propext, Quot.sound]
+'D28.Durability.Review.signed_volatile_retirement_rollback' depends on axioms: [propext]
+'D28.Durability.Review.unfenced_expression_unreachable' depends on axioms: [propext, Classical.choice, Quot.sound]
