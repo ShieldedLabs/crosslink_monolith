@@ -15,17 +15,15 @@ permissions: {}
 # Anyone can open an issue, and its text can steer what the model says. So the model gets a read-only
 # token, no write tools and no shell, and only returns JSON. Not even git commands: `git grep -O<command>`
 # runs any command, so the job writes the git log the model needs beforehand. The apply job checks the
-# JSON before it labels, comments or files the issue on the board. Issue events run this file from the
+# JSON before it labels or comments. Issue events run this file from the
 # default branch, so edits here take effect only once they are on main.
 #
 # Secrets: ANTHROPIC_API_KEY, from a Console workspace with a monthly spend limit, or
 # CLAUDE_CODE_OAUTH_TOKEN, from `claude setup-token`, which draws on that person's plan limits instead
 # of billing, runs Claude Code. Without either, or if Claude fails, XAI_API_KEY runs Grok through the
-# tool loop below; the XAI_MODEL variable overrides its model. PROJECT_TOKEN writes to
-# the Crosslink board.
+# tool loop below; the XAI_MODEL variable overrides its model.
 env:
   ISSUE: ${{ github.event.issue.number || inputs.issue }}
-  PROJECT_ID: PVT_kwDOB2JXZM4Bl0RE
 
 concurrency:
   group: triage-${{ github.event.issue.number || inputs.issue }}
@@ -103,7 +101,7 @@ jobs:
 
       - name: No model secret
         if: env.HAS_CLAUDE != 'true' && env.HAS_GROK != 'true'
-        run: echo "::warning::Set ANTHROPIC_API_KEY, CLAUDE_CODE_OAUTH_TOKEN or XAI_API_KEY to triage; the issue is only filed on the board."
+        run: echo "::warning::Set ANTHROPIC_API_KEY, CLAUDE_CODE_OAUTH_TOKEN or XAI_API_KEY to triage; nothing is done to the issue."
 
       - uses: anthropics/claude-code-action@v1
         id: claude
@@ -282,58 +280,10 @@ jobs:
       OUT: ${{ needs.triage.outputs.result }}
       ENGINE: ${{ needs.triage.outputs.engine }}
     steps:
-      - name: File on the Crosslink board
-        id: board
-        env:
-          GH_TOKEN: ${{ secrets.PROJECT_TOKEN }}
-        run: |
-          set -euo pipefail
-          # Plain GraphQL: `gh project` fails with this token ("unknown owner type").
-          info=$(gh api graphql -F number="$ISSUE" -f owner="$GITHUB_REPOSITORY_OWNER" -f name="${GITHUB_REPOSITORY#*/}" \
-            -f query='query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { issue(number: $number) { id projectItems(first: 20) { nodes { id project { id } area: fieldValueByName(name: "Area") { ... on ProjectV2ItemFieldSingleSelectValue { name } } urgency: fieldValueByName(name: "Urgency") { ... on ProjectV2ItemFieldTextValue { text } } } } } } }' \
-            --jq '.data.repository.issue')
-          node=$(jq -c '[.projectItems.nodes[] | select(.project.id == env.PROJECT_ID)][0] // {}' <<<"$info")
-          item=$(jq -r '.id // empty' <<<"$node")
-          fields=$(gh api graphql -f project="$PROJECT_ID" \
-            -f query='query($project: ID!) { node(id: $project) { ... on ProjectV2 { fields(first: 50) { nodes { ... on ProjectV2FieldCommon { id name } ... on ProjectV2SingleSelectField { options { id name } } } } } } }' \
-            --jq '.data.node.fields.nodes')
-          fid() { jq -r --arg n "$1" '[.[] | select(.name == $n) | .id][0] // empty' <<<"$fields"; }
-          oid() { jq -r --arg n "$1" --arg o "$2" '[.[] | select(.name == $n) | .options[]? | select(.name == $o) | .id][0] // empty' <<<"$fields"; }
-          set_option() {
-            local o
-            o=$(oid "$1" "$2")
-            if [ -n "$o" ]; then
-              gh api graphql --silent -f project="$PROJECT_ID" -f item="$item" -f field="$(fid "$1")" -f option="$o" \
-                -f query='mutation($project: ID!, $item: ID!, $field: ID!, $option: String!) { updateProjectV2ItemFieldValue(input: { projectId: $project, itemId: $item, fieldId: $field, value: { singleSelectOptionId: $option } }) { clientMutationId } }'
-            fi
-          }
-          # An issue already on the board keeps its Status, so a rerun can't undo a maintainer's move.
-          if [ -z "$item" ]; then
-            item=$(gh api graphql -f project="$PROJECT_ID" -f content="$(jq -r .id <<<"$info")" \
-              -f query='mutation($project: ID!, $content: ID!) { addProjectV2ItemById(input: { projectId: $project, contentId: $content }) { item { id } } }' \
-              --jq '.data.addProjectV2ItemById.item.id')
-            set_option Status "Uncategorized"
-          fi
-          if [ -z "$OUT" ]; then exit 0; fi
-          # Triage only fills in an empty Area or Urgency, so it never overwrites what people set. An Urgency
-          # starting with "bot-prio:" (or "sev:", its old name) is triage's own, so a rerun replaces it.
-          if [ -n "$(jq -r '.area.name // empty' <<<"$node")" ]; then
-            echo "kept_area=true" >> "$GITHUB_OUTPUT"
-          else
-            set_option Area "$(jq -r .area <<<"$OUT")"
-          fi
-          if jq -e '(.urgency.text // "") | . == "" or startswith("bot-prio:") or startswith("sev:")' <<<"$node" > /dev/null; then
-            urgency=$(jq -r '.severity + ": " + (.reason | gsub("\\s+"; " ") | .[:200])' <<<"$OUT")
-            gh api graphql --silent -f project="$PROJECT_ID" -f item="$item" -f field="$(fid Urgency)" -f text="$urgency" \
-              -f query='mutation($project: ID!, $item: ID!, $field: ID!, $text: String!) { updateProjectV2ItemFieldValue(input: { projectId: $project, itemId: $item, fieldId: $field, value: { text: $text } }) { clientMutationId } }'
-          fi
-
       - name: Label and comment
-        if: ${{ !cancelled() }}
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          KEPT_AREA: ${{ steps.board.outputs.kept_area }}
         run: |
           set -euo pipefail
           if [ -z "$OUT" ]; then echo "Triage returned nothing."; exit 0; fi
@@ -403,7 +353,7 @@ jobs:
           rating="**$sev**"
           if [ -n "$kept_sev" ]; then rating="$rating (kept **$kept_sev**, set by a maintainer)"; fi
           if [ -n "$kind" ]; then rating="$rating, type **$kind**"; fi
-          if [ -z "$KEPT_AREA" ]; then rating="$rating, area **$area**"; fi
+          rating="$rating, area **$area**"
           {
             echo "Automated triage by $ENGINE: $rating. $reason"
             if [ "$dup" != 0 ]; then echo; echo "Possible duplicate of #$dup."; fi
