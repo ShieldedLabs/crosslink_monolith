@@ -122,7 +122,8 @@ pub fn block_check_header(
     Ok(())
 }
 
-/// The body checks: bind the transactions to the header, then the block-level subsidy rules.
+/// The body checks: bind the transactions to the header, then the size at the block's height and
+/// the block-level subsidy rules.
 ///
 /// The merkle check here is what makes the rest of the block trustworthy — until it passes,
 /// the transactions (and therefore `coinbase_height()`) are not committed to by the PoW'd
@@ -158,6 +159,8 @@ pub fn block_check_body(
             misbehavior_score: 0,
         });
     }
+
+    check::size_is_valid(block, network, height, &hash).map_err(VerifyBlockError::from)?;
 
     let coinbase_tx = check::coinbase_is_first(block).map_err(VerifyBlockError::from)?;
 

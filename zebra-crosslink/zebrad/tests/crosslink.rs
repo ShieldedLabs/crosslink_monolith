@@ -600,6 +600,63 @@ fn crosslink_featurenet_upgrade_3_height_set_by_the_test_file() {
     test_bytes(tf.write_to_bytes());
 }
 
+/// A peer gossips a valid block of about 150 KB, over the 100,000 bytes a block may be below
+/// FeaturenetUpgrade3, and admission refuses it for its size at its height. In the control the
+/// node config schedules FeaturenetUpgrade3 at the block's height, 3, where blocks may be
+/// 2,000,000 bytes, and the same block, built for that schedule, is taken.
+fn block_size_at_height_scene(name: &'static str, control: bool) {
+    use zebra_chain::parameters::testnet::ConfiguredActivationHeights;
+
+    set_test_name(name);
+    let params = HARNESS_PARAMETERS;
+    let node_config = node_config_with_activation_heights(ConfiguredActivationHeights {
+        featurenet_upgrade_3: control.then_some(3),
+        ..Default::default()
+    });
+    let mut tf = TF::new_with_node_config(&params, &node_config);
+    let network = test_network(&params, &node_config);
+
+    let key = TestKey::new(b"crosslink test miner");
+    let miner = key.address();
+    let mut gen = BlockGen::init_at_genesis_plus_1(network.clone(), BlockGen::REGTEST_GENESIS_HASH, &miner);
+    tf.push_instr_load_pow(&gen.tip, 0);
+    let input = matured_coinbases(&mut tf, &mut gen, &key, 1).remove(0);
+    let chain_length = gen.tip.coinbase_height().expect("generated blocks have a height").0 as usize + 1;
+
+    // Pays its input to 4,500 outputs, about 153 KB; a block pays no relay fee.
+    const OUTPUTS: i64 = 4_500;
+    let share = zebra_chain::amount::Amount::<zebra_chain::amount::NonNegative>::try_from(i64::from(input.1.value) / OUTPUTS).unwrap();
+    let outputs = vec![zebra_chain::transparent::Output::new(share, key.lock_script()); OUTPUTS as usize];
+    let large = signed_tx(gen.next_upgrade(), Some(&key), &[input], outputs, None, 0);
+    let block = gen.next_block_with_txs(&miner, &[large]);
+    let size = block.zcash_serialized_size() as u64;
+    let height = block.coinbase_height().unwrap();
+    assert!(size > 150_000, "{size} B");
+    assert_eq!(zebra_chain::block::max_block_bytes_at(&network, height), if control { 2_000_000 } else { 100_000 });
+
+    if control {
+        tf.push_instr_recv_pow(&block, 0, 0);
+        tf.push_instr_expect_pow_chain_length(chain_length + 1, 0);
+    } else {
+        tf.push_instr_recv_pow(&block, 0, SHOULD_FAIL);
+        tf.push_instr_expect_rejection_reason("more than the 100000 bytes a block there may be", 0);
+        tf.push_instr_expect_pow_chain_length(chain_length, 0);
+    }
+    tf.push_instr_expect_node_alive(0);
+
+    test_bytes(tf.write_to_bytes());
+}
+
+#[test]
+fn crosslink_block_over_the_size_at_its_height_is_refused_on_admission() {
+    block_size_at_height_scene(function_name!(), false);
+}
+
+#[test]
+fn crosslink_block_over_the_size_at_its_height_is_refused_on_admission_control() {
+    block_size_at_height_scene(function_name!(), true);
+}
+
 /// FeaturenetUpgrade2's default height is above every scenario, so a scenario on the default
 /// schedule runs entirely before it.
 fn assert_featurenet_upgrade_2_beyond_scenarios(network: &Network) {

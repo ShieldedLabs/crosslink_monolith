@@ -2618,7 +2618,10 @@ pub fn sync(
             let Some(serialized_block) = serialized_blocks.get_or_insert_with(hash, || {
                 let block = read_state.block_from_any_chain(hash.into())?;
                 let serialized = dbg_verify(block.zcash_serialize_to_vec().ok()).unwrap();
-                assert!(serialized.len() as u64 <= zebra_chain::block::MAX_BLOCK_BYTES, "Internal block is too big! {} B", serialized.len());
+                let limit = block
+                    .coinbase_height()
+                    .map_or(zebra_chain::block::MAX_BLOCK_BYTES, |height| zebra_chain::block::max_block_bytes_at(&read_state.network(), height));
+                assert!(serialized.len() as u64 <= limit, "Internal block is too big! {} B, over the {limit} B its height allows", serialized.len());
                 Some(serialized)
             }) else { continue };
 
