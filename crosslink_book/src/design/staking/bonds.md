@@ -43,7 +43,7 @@ Slashing depends on this.
 
 ### Exiting: unbond, then withdraw
 
-Exiting a bond takes two staking actions, each in its own transaction, on two different staking days (section 13). [Bond Actions and States](../spec/bond-actions-and-states.md) gives the full rules for each.
+Exiting a bond takes two staking actions, each in its own transaction, on two different staking days (section 13). [Bond Actions and States](bonds.md) gives the full rules for each.
 
 1. **Unbond.** The bond stops being delegated and stops earning rewards, so its value is fixed at what it has accrued when the unbond lands. The chain computes that value from its own ledger state and moves it from the bonded value pool to the unbonded value pool. The unbond names no amount.
 2. **Withdraw.** On a later staking day, once the staking action delay has passed since the unbond and the chain has finalized the unbond's block, the withdraw pays the bond's value into a shielded pool through ordinary shielded outputs. It names that value, which must equal the value the unbond fixed.

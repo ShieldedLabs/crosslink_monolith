@@ -10,10 +10,10 @@ This audit focused on the core safety and reliability of Crosslink as a consensu
 
 Shielded Labs undertook a "pre-registration" process for this design audit by publicly committing to the scope and deliverables prior to engaging in the audit so that the public can verify we did not "shift the goal posts" after learning details from the auditor in order to influence the perception of the findings.
 
-See the precommitted [Proposal](./2025-12-11-mech-design/proposal.md) for this audit.
+See the precommitted [Proposal](2025-12-11-mech-design/proposal.md) for this audit.
 
 ## Results
 
-The audit report is referenced by the [Crosslink Design Overview](../../crosslink-design-overview-20260914.md) as *Nikete's Mechanism Design Audit of Crosslink Zebra*, and several design choices there cite its recommendations (for example, items R2, R4, and R6 in [§14 Rewards](../../crosslink-design-overview-20260914/14-rewards.md)).
+The audit report is referenced by the [Crosslink Design Overview](../../design.md) as *Nikete's Mechanism Design Audit of Crosslink Zebra*, and several design choices there cite its recommendations (for example, items R2, R4, and R6 in [§14 Rewards](../../design/staking/rewards.md)).
 
 **TODO:** Link the published report, executive summary, and outreach materials.

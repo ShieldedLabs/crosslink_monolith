@@ -16,7 +16,7 @@ The active list of [Code Deliverables](https://github.com/ShieldedLabs/zebra-cro
 
 All code products will be open source and suitable for merging or bundling with [zebra](https://github.com/ZcashFoundation/zebra) source and binary distributions.
 
-All code products are first developed and released as testnet prototypes (such as our [Feature Nets](https://shieldedlabs.net/crosslink-incentivized-feature-nets/)) which are then matured into production-ready status during the current productionization phase (see [Status](../overview.md#status)).
+All code products are first developed and released as testnet prototypes (such as our [Feature Nets](https://shieldedlabs.net/crosslink-incentivized-feature-nets/)) which are then matured into production-ready status during the current productionization phase (see [Status](../introduction.md#status)).
 
 ## Technical Documentation
 

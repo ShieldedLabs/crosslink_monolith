@@ -23,7 +23,7 @@ With Last Final Snapshot, every chain that sticky fork choice refuses ends in a 
 
 Two properties of sticky fork choice:
 
-- It leaves proof of work's fork choice almost untouched, which keeps liveness tractable. A node never switches to a chain with less work, and an advance of `fin` never causes a switch, because `fin` advances only along the current chain. A node can instead refuse a switch. The liveness of that refusal is argued only in outline, in the Finality ZIP's [Security argument](../zips/draft-shieldedlabs-crosslink-finality.md#security-argument).
+- It leaves proof of work's fork choice almost untouched, which keeps liveness tractable. A node never switches to a chain with less work, and an advance of `fin` never causes a switch, because `fin` advances only along the current chain. A node can instead refuse a switch. The liveness of that refusal is argued only in outline, in the Finality ZIP's [Security argument](../../zips/draft-shieldedlabs-crosslink-finality.md#security-argument).
 - A subverted BFT protocol still cannot place `fin` off the node's best chain or above `prune_σ(best)`. It can choose when to finalize: a `σ`-confirmed prefix finalized before a Prefix Consistency failure would displace it is the branch the node keeps.
 
 </details>
@@ -141,7 +141,7 @@ graph TD
     classDef storage fill:#fce4ec,stroke:#880e4f,stroke-width:2px,color:#000
 ```
 
-[A Visual Guide to Finality and Fork Choice](../guides/finality-and-fork-choice.md) draws the reorg cases.
+[A Visual Guide to Finality and Fork Choice](../../guides/finality-and-fork-choice.md) draws the reorg cases.
 
 <details>
 <summary><strong>Rationale</strong>: why the candidate is clamped to <code>prune_σ</code></summary>
@@ -199,7 +199,7 @@ Restricting the best chain to chains that contain `fin` preserves the finalized 
 
 - No bound on the gap between `fin` and the tip, and no protection against a dominant miner withholding finality progress (section 10).
 - A partition in which only one side can finalize past the fork leaves that side permanently unwilling to switch to the other.
-- Its safety follows from the Local fin-depth property; its liveness is argued only in outline. Both are in the Finality ZIP's [Security argument](../zips/draft-shieldedlabs-crosslink-finality.md#security-argument).
+- Its safety follows from the Local fin-depth property; its liveness is argued only in outline. Both are in the Finality ZIP's [Security argument](../../zips/draft-shieldedlabs-crosslink-finality.md#security-argument).
 
 </details>
 

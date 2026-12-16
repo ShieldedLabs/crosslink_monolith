@@ -19,7 +19,7 @@ Finalizers vote with the stake delegated to them in bonds on the proof-of-work c
 
 ## Accountability
 
-The protocol does not slash automatically. If finalizers misbehave, users adopt a slash fork by configuring their nodes, which terminates the named finalizers and burns the bonds delegated to them. See [Slash Forks](../zips/draft-shieldedlabs-crosslink-slash-forks.md), and [User-Led Emergency Hardforks](../concepts/user-led-emergency-hardforks.md) for the reasoning.
+The protocol does not slash automatically. If finalizers misbehave, users adopt a slash fork by configuring their nodes, which terminates the named finalizers and burns the bonds delegated to them. See [Slash Forks](../zips/draft-shieldedlabs-crosslink-slash-forks.md), and [User-Led Emergency Hardforks](../design/slash-forks.md) for the reasoning.
 
 ## _WARNINGS_
 

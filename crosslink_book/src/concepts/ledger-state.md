@@ -6,7 +6,7 @@ The _Ledger State_ is a conceptual and practical data structure which can be com
 
 ## The Roster
 
-Crosslink's addition to Ledger State is embodied in the _PoS roster_, aka the _roster_ for short, which tracks [_delegation bonds_](../crosslink-design-overview-20260914/12-delegation-bonds.md) created by stakers and targeting specific finalizers. A finalizer's voting power is the sum of all bonds targeting it, and the top `N` finalizers by voting power form the _active roster_ (see [Finalizers and Rosters](../crosslink-design-overview-20260914/11-finalizers-and-rosters.md)).
+Crosslink's addition to Ledger State is embodied in the _PoS roster_, aka the _roster_ for short, which tracks [_delegation bonds_](../design/staking/bonds.md) created by stakers and targeting specific finalizers. A finalizer's voting power is the sum of all bonds targeting it, and the top `N` finalizers by voting power form the _active roster_ (see [Finalizers and Rosters](../design/staking/finalizers-and-rosters.md)).
 
 A finalizer is identified on-chain solely by its key and its published consent capability[^multi-key-finalizers]. People may mean a specific person, organization, entity, computer server, etc... when they say "finalizer", but in this book we use the term _finalizer_ as a shorthand for "whichever entity controls the keys for a given on-chain finalizer identity".
 
@@ -24,8 +24,8 @@ We adopt a design invariant around the Ledger State changes Crosslink makes agai
 
 This matches the Design Overview's principle that all ledger state lives on the PoW chain, and every economic effect is computed from what the PoW chain can see through the fat pointer. Two nuances apply:
 
-- A node's _local finality_ (`fin`) is deliberately _not_ Ledger State. It is node-local, monotone memory which depends on the history of that node's views, so consensus rules must never read it. See [Kinds of Finality](../crosslink-design-overview-20260914/10-kinds-of-finality.md).
-- A [social slashing](../crosslink-design-overview-20260914/16-social-slashing.md) configuration alters how the roster is computed. Every slash event is a hard fork, so this does not violate the invariant: within any given set of consensus rules, the roster remains a pure function of finalized PoW state.
+- A node's _local finality_ (`fin`) is deliberately _not_ Ledger State. It is node-local, monotone memory which depends on the history of that node's views, so consensus rules must never read it. See [Kinds of Finality](../design/trailing-finality/finality-and-ledger-state.md).
+- A [social slashing](../design/slash-forks.md) configuration alters how the roster is computed. Every slash event is a hard fork, so this does not violate the invariant: within any given set of consensus rules, the roster remains a pure function of finalized PoW state.
 
 All current mainnet Zcash Ledger State and almost all Crosslink Ledger State is _height-immediate Ledger State_: the value for height $H$ can be computed from height $H$ itself (and implicitly all prior heights and contents). Some examples of height-immediate values are the total ZEC issued, the UTXOs spendable by the same P2PKH t-addr, the block's zero-knowledge commitment anchor values, and so on. In Crosslink, examples include the bonds and their targets, and finalizer voting power.
 
@@ -41,4 +41,4 @@ The _BFT finality status_ of a block at height $H$ (which we'll call a _finality
 
 ## Finality, Transaction Semantics, Ledger State, and the Roster
 
-It bears pointing out a nuance: the Ledger State, including the roster and the active roster, are all determined by valid transactions within PoW blocks. Every PoW block height thus has a specific unambiguous Ledger State. This comes into play when we consider _finality_, which is a property of a given block height which is only verifiable at a later block height, and when determining which Ledger State a given consumer should use. For example, the roster for a given BFT height is taken from the snapshot of the previously decided certificate rather than the PoW tip. See [Which Ledger State is Current](../crosslink-design-overview-20260914/10-kinds-of-finality.md).
+It bears pointing out a nuance: the Ledger State, including the roster and the active roster, are all determined by valid transactions within PoW blocks. Every PoW block height thus has a specific unambiguous Ledger State. This comes into play when we consider _finality_, which is a property of a given block height which is only verifiable at a later block height, and when determining which Ledger State a given consumer should use. For example, the roster for a given BFT height is taken from the snapshot of the previously decided certificate rather than the PoW tip. See [Which Ledger State is Current](../design/trailing-finality/finality-and-ledger-state.md).

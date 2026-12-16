@@ -1,6 +1,6 @@
 # Bond Actions and States
 
-Here we list the staking actions, the bond states they move a bond between, and the consensus rules each action adds to the rules for all transactions. [Delegation bonds](../crosslink-design-overview-20260914/12-delegation-bonds.md) gives the reasons.
+Here we list the staking actions, the bond states they move a bond between, and the consensus rules each action adds to the rules for all transactions. [Delegation bonds](../design/staking/bonds.md) gives the reasons.
 
 ```mermaid
 graph TD

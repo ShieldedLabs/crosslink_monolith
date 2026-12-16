@@ -13,7 +13,7 @@ When sending funds, the wallet minimizes all information leakage except those de
 - Some information disclosures are always necessary for certain transactions:
   - The amount, timing, and memo always needs to be disclosed to the recipient.
   - The recipient’s receiving address is always known to a sender.
-- Some other kinds of transactions require that some of the information is disclosed to specific parties or to the public in order to achieve certain kinds of desirable transparency. Examples include coin-voting, bridges/DEXes/L2’s, CEXes, turnstile migrations, t-addresses for backward compatibility, and staking actions such as creating, retargeting, unbonding, and withdrawing [delegation bonds](../crosslink-design-overview-20260914/12-delegation-bonds.md).
+- Some other kinds of transactions require that some of the information is disclosed to specific parties or to the public in order to achieve certain kinds of desirable transparency. Examples include coin-voting, bridges/DEXes/L2’s, CEXes, turnstile migrations, t-addresses for backward compatibility, and staking actions such as creating, retargeting, unbonding, and withdrawing [delegation bonds](../design/staking/bonds.md).
 - Some information “leakage” occurs even when not theoretically necessary for a given kind of transaction, especially by correlation with off-chain activity, such as:
   - The recipient will often know something about the sender’s relationship with them, may be able to learn the sender’s IP address, etc. Therefore if the recipient colludes with the attacker, encryption cannot entirely protect against censorship by itself.
 
@@ -29,11 +29,11 @@ The job of the finalizers is to ensure finality (i.e. to prevent rollback attack
 
 ## Stakers
 
-It is the job of the stakers to hold the finalizers accountable by detecting and punishing misbehavior on the part of the finalizers by retargeting their [delegation bonds](../crosslink-design-overview-20260914/12-delegation-bonds.md) away from ill-behaved finalizers to well-behaved finalizers.
+It is the job of the stakers to hold the finalizers accountable by detecting and punishing misbehavior on the part of the finalizers by retargeting their [delegation bonds](../design/staking/bonds.md) away from ill-behaved finalizers to well-behaved finalizers.
 
 ## Users
 
-It is the duty of the users, collectively, to hold the stakers accountable for doing their job. If the stakers fail in their duty to hold the finalizers accountable, they can be disempowered and punished for this failure by the users with an emergency user-led hard fork (which is what happened in the STEEM/HIVE hard fork). The current design specifies one such mechanism, a user-coordinated [social slashing](../crosslink-design-overview-20260914/16-social-slashing.md) hard fork, and we describe a proposed community norm for when emergency hard forks are legitimate in [User-Led Emergency Hardforks](./user-led-emergency-hardforks.md).
+It is the duty of the users, collectively, to hold the stakers accountable for doing their job. If the stakers fail in their duty to hold the finalizers accountable, they can be disempowered and punished for this failure by the users with an emergency user-led hard fork (which is what happened in the STEEM/HIVE hard fork). The current design specifies one such mechanism, a user-coordinated [social slashing](../design/slash-forks.md) hard fork, and we describe a proposed community norm for when emergency hard forks are legitimate in [User-Led Emergency Hardforks](../design/slash-forks.md).
 
 ## Attacker Resource Scenarios
 

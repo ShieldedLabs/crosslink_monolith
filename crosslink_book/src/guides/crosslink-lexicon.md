@@ -74,4 +74,4 @@ The candidate is the lower of two blocks on the chain of $H$: the snapshot of th
 
 > **Rule L1.** Whenever its best chain changes, a node computes $N = \mathsf{candidate}(H)$ for the tip $H$ of the new best chain, if $H$ has one. If $\mathsf{fin} \preceq N$, the node sets $\mathsf{fin} := N$. Otherwise $\mathsf{fin}$ is unchanged.
 
-[A Visual Guide to Finality and Fork Choice](./finality-and-fork-choice.md) draws this rule at work as the best chain changes.
+[A Visual Guide to Finality and Fork Choice](finality-and-fork-choice.md) draws this rule at work as the best chain changes.

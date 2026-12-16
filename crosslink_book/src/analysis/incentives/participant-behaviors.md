@@ -1,6 +1,6 @@
 # Participant Behaviors by Scenario
 
-This chapter lists what each participant in [The Five Component Model](./five-component-model.md) can do in each scenario they can encounter. It is raw material for a more rigorous incentives model: it names the players, the states of the system, the moves, and who gets paid. It does not claim which moves are rational or which outcomes are stable.
+This chapter lists what each participant in [The Five Component Model](../five-component-model.md) can do in each scenario they can encounter. It is raw material for a more rigorous incentives model: it names the players, the states of the system, the moves, and who gets paid. It does not claim which moves are rational or which outcomes are stable.
 
 **Status:** This is a first draft. The choice of scenarios and behaviors is a best estimate, and [Fuzziness, Nuance, and Gaps](#fuzziness-nuance-and-gaps) lists where we know it is weak.
 
@@ -15,18 +15,18 @@ For example, a finalizer whose server crashed and a finalizer who refuses to vot
 
 ## Simplifying Assumptions
 
-1. **Scores are nominal `ZEC`.** This follows the [Incentives Model](./incentives-model.md) outline. Price effects, outside positions, and attack profits are excluded.
+1. **Scores are nominal `ZEC`.** This follows the [Incentives Model](../incentives.md) outline. Price effects, outside positions, and attack profits are excluded.
 2. **Each role is a separate player.** Someone who mines, stakes, and runs a finalizer is modeled as a coalition of three players.
 3. **Players differ only by size.** A miner has a share of hashpower and a finalizer has a share of active-roster stake. What matters is whether a player or coalition crosses a threshold: 1/2 of hashpower, or 1/3 or 2/3 of active-roster stake.
 4. **Invalid messages count as silence.** Nodes reject a block or proposal that breaks consensus rules, so producing one is the same as producing nothing.
 5. **Everyone sees the same public data promptly**, except during a network partition, which is part of the _Unfinalized Rollback_ scenario.
-6. **Votes are not provable.** Nodes agree that a certificate was decided, but not on exactly who voted for it (see [§6](../crosslink-design-overview-20260914/06-bft-implementation.md)). No move can depend on proving that a finalizer did not vote.
+6. **Votes are not provable.** Nodes agree that a certificate was decided, but not on exactly who voted for it (see [§6](../../design/bounded-tendermint.md)). No move can depend on proving that a finalizer did not vote.
 7. **No side payments.** Bribes, commission kickbacks, and similar deals are excluded.
-8. **The rules are those of the [Design Overview](../crosslink-design-overview-20260914.md)**, plus the withdrawal rule selected in [#11](https://github.com/ShieldedLabs/crosslink_book/issues/11) ("Rule B"): a bond can be withdrawn only once its unbond action is final.
+8. **The rules are those of the [Design Overview](../../design.md)**, plus the withdrawal rule selected in [#11](https://github.com/ShieldedLabs/crosslink_book/issues/11) ("Rule B"): a bond can be withdrawn only once its unbond action is final.
 
 ## Who Gets Paid, and When
 
-The direct payoffs below all come from the issuance rule in [§14](../crosslink-design-overview-20260914/14-rewards.md). Every PoW block pays its whole issuance, whatever the state of finality.
+The direct payoffs below all come from the issuance rule in [§14](../../design/staking/rewards.md). Every PoW block pays its whole issuance, whatever the state of finality.
 
 | Recipient | Share of issuance after dev fund | Paid in |
 |---|---|---|
@@ -50,7 +50,7 @@ The system is always in exactly one _base scenario_, which describes how finalit
 | **Catch-Up** | New certificates are decided, but they finalize blocks far behind the tip. | Yes, following the lagging certificates |
 | **Withheld Pointer** | Certificates are decided promptly, but a hashpower majority keeps them from being cited. | Yes, because the roster follows certificates rather than citations |
 
-The roster column follows from [§10](../crosslink-design-overview-20260914/10-kinds-of-finality.md): the roster for each BFT height is read from the block finalized by the previous certificate.
+The roster column follows from [§10](../../design/trailing-finality/finality-and-ledger-state.md): the roster for each BFT height is read from the block finalized by the previous certificate.
 
 ```mermaid
 graph TD
@@ -85,11 +85,11 @@ Green means finality is progressing with margin to spare. Orange means finality 
 | **Censorship** | A hashpower majority keeps chosen transactions out of the chain. |
 | **Unfinalized Rollback** | A heavier branch replaces blocks that were not yet final, because of an attack or a healed network partition. |
 | **Finality Conflict** | Two groups of nodes hold finalized blocks on incompatible branches. This is the failure Crosslink exists to prevent. |
-| **Pending Slash Fork** | A [slash config](../crosslink-design-overview-20260914/16-social-slashing.md) naming finalizers and an activation height is circulating, and has not yet activated. |
+| **Pending Slash Fork** | A [slash config](../../design/slash-forks.md) naming finalizers and an activation height is circulating, and has not yet activated. |
 
 ### The Staking Calendar
 
-Staking days are not a scenario. They limit when some staker moves are available: creating, unbonding, and withdrawing a bond are possible only on a staking day, while retargeting is always possible ([§12](../crosslink-design-overview-20260914/12-delegation-bonds.md), [§13](../crosslink-design-overview-20260914/13-staking-days.md)).
+Staking days are not a scenario. They limit when some staker moves are available: creating, unbonding, and withdrawing a bond are possible only on a staking day, while retargeting is always possible ([§12](../../design/staking/bonds.md), [§13](../../design/staking/bonds.md)).
 
 ## How to Read the Role Sections
 
@@ -213,7 +213,7 @@ Stakers also choose a slash config, which is covered under [Users](#users).
 | **Stall** | `wait-final` has the same effect as `pause`. `accept-confirmed` users carry on with growing rollback exposure, so the two groups drift apart. Users may start to propose and debate a slash config. |
 | **Catch-Up** | The backlog settles as finality advances. Users decide whether to drop any slash config drafted during the stall. |
 | **Withheld Pointer** | The same settlement choices as _Stall_. A slash config does not help, because it punishes finalizers and the cause is miners. |
-| **Censorship** | Shield the transaction, raise the fee, or wait for a miner who does not censor. Beyond that, the remaining option is an [emergency hard fork](./user-led-emergency-hardforks.md). |
+| **Censorship** | Shield the transaction, raise the fee, or wait for a miner who does not censor. Beyond that, the remaining option is an [emergency hard fork](../../design/slash-forks.md). |
 | **Unfinalized Rollback** | `accept-confirmed` users can lose funds they relied on, and `wait-final` users cannot. A double-spending attacker is also a user, colluding with miners. |
 | **Finality Conflict** | Choose a branch or `pause`. Agreeing on one branch has to happen outside the protocol. |
 | **Pending Slash Fork** | `adopt`, `decline`, or `wait-and-see`. Each user does best on the side most others choose, so early public commitments carry extra weight. |
@@ -226,8 +226,8 @@ These observations follow from the tables above. They are hypotheses for the mod
 2. **Retargeting can prevent a _Stall_ but cannot end one.** The roster is frozen during a _Stall_, so the only ways out are for enough voters to return or for a slash fork to remove the absent ones.
 3. **Citing finality is unpaid for miners.** A miner's income is the same whether it cites the newest certificate, an old one or none, so the protocol neither rewards nor penalizes either. TODO: Say what keeps finality advancing on the PoW chain, once the book's design says.
 4. **A _Stall_ changes no one's income.** Its cost is delay. The voting roster freezes, withdrawals of bonds whose unbond is not yet final wait, and users who wait for finality wait.
-5. **Halting finality to keep out new deposits does not work.** This is a concern raised in [Finality & Incentives](./finality-and-incentives.md). Rewards follow the chain, and a new bond earns from the block that creates it, so a coalition that halts finality is diluted just the same.
-6. **Wallets and users have no direct payoff, yet several scenarios depend on them.** This bears on the open question in the [Incentives Model](./incentives-model.md) about how indirect an incentive can be and still count as a design mechanism.
+5. **Halting finality to keep out new deposits does not work.** This is a concern raised in [Finality & Incentives](finality-and-incentives.md). Rewards follow the chain, and a new bond earns from the block that creates it, so a coalition that halts finality is diluted just the same.
+6. **Wallets and users have no direct payoff, yet several scenarios depend on them.** This bears on the open question in the [Incentives Model](../incentives.md) about how indirect an incentive can be and still count as a design mechanism.
 
 ## Fuzziness, Nuance, and Gaps
 
@@ -259,11 +259,11 @@ The payoffs above depend on these choices, and some chapters of this book curren
 | Rule | What is unclear | Behaviors affected |
 |---|---|---|
 | Stake weights used for rewards | They could come from the finalized roster or the current PoW roster ([#189](https://github.com/ShieldedLabs/crosslink_book/issues/189)). | Timing of `create` and `unbond` |
-| Withdrawal rule | [Bond Actions and States](../spec/bond-actions-and-states.md) still lists a stricter rule as provisional. The update is tracked in [#228](https://github.com/ShieldedLabs/crosslink_book/issues/228). | `withdraw` in every scenario where finality lags |
+| Withdrawal rule | [Bond Actions and States](../../design/staking/bonds.md) still lists a stricter rule as provisional. The update is tracked in [#228](https://github.com/ShieldedLabs/crosslink_book/issues/228). | `withdraw` in every scenario where finality lags |
 | Source of finality for withdrawals | We assume the rule reads finality from certificates cited on the PoW chain. | `withdraw` in _Withheld Pointer_ |
 | Exit delay compared with the slash window | The Design Overview gives a two-week minimum exit, but consecutive staking days are one week apart. It is unclear whether stake can exit before a slash reaches it. | Misbehaving, then using `unbond` and `withdraw` |
 | Size of catch-up steps | Proposers could finalize near the tip or in steps ([#8](https://github.com/ShieldedLabs/crosslink_book/issues/8), [#196](https://github.com/ShieldedLabs/crosslink_book/issues/196)). | `propose-near-tip` and `propose-step` |
-| Evidence of votes | [Terminology](./terminology.md#crosslink-finality) says the chain holds explicit voting records. The Design Overview says they cannot serve as evidence, and we follow it. | `withhold` and `equivocate`, and how well stakers can `monitor` |
+| Evidence of votes | [Terminology](../../glossary.md#crosslink-finality) says the chain holds explicit voting records. The Design Overview says they cannot serve as evidence, and we follow it. | `withhold` and `equivocate`, and how well stakers can `monitor` |
 | Misbehavior that justifies a slash | Only failures to vote have been worked out. | `equivocate` and `veto` |
 | Stake needed for a _Finality Conflict_ | The Five Component Model says more than 2/3. In standard BFT analysis, 1/3 can be enough if the honest voters are split. | `equivocate` |
 | Staking actions after a chain split | Whether an action signed for one branch is also valid on the other is not specified. | Every staker move in _Finality Conflict_ and after a contested slash fork |

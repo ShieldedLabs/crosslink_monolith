@@ -81,7 +81,7 @@ The two rules give safety by two independent routes (assumptions and goals below
 
 Linearity also stops a proposal whose headers fork from a much earlier block, where the difficulty could have been far lower, and it limits the disruption a subverted BFT protocol can cause, since the finalized chain is a PoW chain and its safety is no worse than proof of work's own. It is relative to the parent TFC's snapshot, whether or not that TFC is final in any particular context, because it must hold whenever the parent becomes final.
 
-The arguments are in the Finality ZIP's [Security argument](../zips/draft-shieldedlabs-crosslink-finality.md#security-argument).
+The arguments are in the Finality ZIP's [Security argument](../../zips/draft-shieldedlabs-crosslink-finality.md#security-argument).
 
 </details>
 
@@ -147,4 +147,4 @@ Safety is stated about executions in which certain properties hold. They are pro
 - **One-third bound on non-honest voting** (BFT). For every BFT height, strictly fewer than one third of the voting power is ever cast non-honestly. Power is cast non-honestly if anyone but its holder casts it, if it is cast for two different proposals at one height, or if the holder's honest-voting rule forbids the vote. The bound counts every ballot of the whole execution, so a key compromised long after its height ended and used to vote for that height counts against it. Honest finalizers therefore keep their keys secret for good and delete a key when it is rotated out.
 - **Assured Finality** (the goal). For all times `t`, `u` and nodes `i`, `j` honest at `t` and `u`, `fin_i^t` and `fin_j^u` are comparable.
 
-Crosslink aims for Assured Finality under Prefix Agreement alone, and under Final Agreement alone. Final Agreement of the BFT protocol holds when the one-third bound does. The safety and liveness arguments are in the Finality ZIP's [Security argument](../zips/draft-shieldedlabs-crosslink-finality.md#security-argument).
+Crosslink aims for Assured Finality under Prefix Agreement alone, and under Final Agreement alone. Final Agreement of the BFT protocol holds when the one-third bound does. The safety and liveness arguments are in the Finality ZIP's [Security argument](../../zips/draft-shieldedlabs-crosslink-finality.md#security-argument).

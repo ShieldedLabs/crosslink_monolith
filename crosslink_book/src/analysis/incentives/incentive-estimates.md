@@ -1,6 +1,6 @@
 # First-Order Incentive Estimates
 
-This chapter puts rough `ZEC` amounts on the choices listed in [Participant Behaviors by Scenario](./participant-behaviors.md). For each choice it asks three questions:
+This chapter puts rough `ZEC` amounts on the choices listed in [Participant Behaviors by Scenario](participant-behaviors.md). For each choice it asks three questions:
 
 1. **How much?** What does the player gain or lose inside the protocol, in `ZEC` or `ZEC` per unit of time?
 2. **How uncertain?** Is the result fixed by the rules, or does it depend on chance or on other people?
@@ -18,7 +18,7 @@ An incentive is _in-band_ if the protocol itself pays it, withholds it, or locks
 | Principal | `ZEC`, once | A bond burned by a slash fork |
 | Locked funds | `ZEC` × days | A bond that cannot be withdrawn until finality resumes |
 
-The first two match the "rate" and "gauge" types in [Penalty for Failure to Defend](./penalty-for-failure-to-defend.md), and they cannot simply be added together. Locked funds are not lost, and the protocol sets no price for waiting. We therefore report the amount and the time, and do not convert them to a loss.
+The first two match the "rate" and "gauge" types in [Penalty for Failure to Defend](penalty-for-failure-to-defend.md), and they cannot simply be added together. Locked funds are not lost, and the protocol sets no price for waiting. We therefore report the amount and the time, and do not convert them to a loss.
 
 Operating costs such as energy and servers are paid outside the protocol, so they are named but not estimated.
 
@@ -39,7 +39,7 @@ We also assume that all bonded stake is on the rewards roster, and that finalize
 
 ## Income by Scenario
 
-The block subsidy after the dev fund is 0.5208 × 80% = 0.4166 `ZEC` per block, or 1,440 `ZEC` per day over 3,456 blocks. With the [issuance split](./participant-behaviors.md#who-gets-paid-and-when), the reference values give these totals for each role as a whole:
+The block subsidy after the dev fund is 0.5208 × 80% = 0.4166 `ZEC` per block, or 1,440 `ZEC` per day over 3,456 blocks. With the [issuance split](participant-behaviors.md#who-gets-paid-and-when), the reference values give these totals for each role as a whole:
 
 | Recipient | Share | Per block | Per day |
 |---|---|---|---|
@@ -160,7 +160,7 @@ As in the previous chapter, these are hypotheses to test rather than results.
 5. **Citing certificates is unpaid.** A miner's income is the same whatever it cites, so these estimates give no in-band reason for miners to cite the newest certificate. TODO: Say what does, once the book's design says.
 6. **A _Stall_ costs no income.** Its cost is delay: withdrawals of bonds whose unbond is not yet final wait, and the frozen roster leaves stakers with no staking action that ends it.
 
-These estimates also suggest one answer to the question in the [Incentives Model](./incentives-model.md) about how indirect is too indirect. A mechanism could count as reliable only if the amount at stake, multiplied by the pivot chance, is larger than the cost of acting. For retargeting, the amount at stake is locked funds, which the protocol does not price, so the test cannot be applied to it here.
+These estimates also suggest one answer to the question in the [Incentives Model](../incentives.md) about how indirect is too indirect. A mechanism could count as reliable only if the amount at stake, multiplied by the pivot chance, is larger than the cost of acting. For retargeting, the amount at stake is locked funds, which the protocol does not price, so the test cannot be applied to it here.
 
 ## Limits of These Estimates
 

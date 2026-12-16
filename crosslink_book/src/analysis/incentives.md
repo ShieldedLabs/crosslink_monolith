@@ -4,7 +4,7 @@
   - Relax stronger assumptions such as "honest majority" in favor of "rational players in a scored game" to approximate financial incentives.
   - Rewards & Penalties
     - Penalties include "in-band" opportunity costs
-    - [Penalty for Failure to Defend](./penalty-for-failure-to-defend.md) (aka PFD) is our major quantitative evaluation method.
+    - [Penalty for Failure to Defend](incentives/penalty-for-failure-to-defend.md) (aka PFD) is our major quantitative evaluation method.
       - **Question:** Are there other quantitative analysis methods from literature search?
   - Direct vs Indirect
     - Direct example: a miner finds a solution, broadcasts it, and it "wins" (ie is finalized) - miner receives direct reward
@@ -24,9 +24,9 @@
     - [Specify in the book current behavior of "finalization catch-up choice" (big leaps or incremental updates) (#196)](https://github.com/ShieldedLabs/crosslink_book/issues/196) 
     - [Explain the finality-gated withdrawal options as a Claude artifact (#211)](https://github.com/ShieldedLabs/crosslink_book/issues/211)
   - Baseline: Incentives in PoW Zcash
-  - Crosslink (one entry per component in [The Five Component Model](./five-component-model.md))
-    - The possible behaviors of each role are inventoried in [Participant Behaviors by Scenario](./participant-behaviors.md).
-    - Rough `ZEC` amounts, uncertainty, and directness for those behaviors are in [First-Order Incentive Estimates](./incentive-estimates.md).
+  - Crosslink (one entry per component in [The Five Component Model](five-component-model.md))
+    - The possible behaviors of each role are inventoried in [Participant Behaviors by Scenario](incentives/participant-behaviors.md).
+    - Rough `ZEC` amounts, uncertainty, and directness for those behaviors are in [First-Order Incentive Estimates](incentives/incentive-estimates.md).
     - Wallet incentives
     - Miner incentives
     - Finalizer incentives
@@ -35,4 +35,4 @@
 
 ## TODO
 
-- [ ] Nate to review [Mechanism Design Audit](../analysis/history/2025-12-11-mech-design.md).
+- [ ] Nate to review [Mechanism Design Audit](history/2025-12-11-mech-design.md).

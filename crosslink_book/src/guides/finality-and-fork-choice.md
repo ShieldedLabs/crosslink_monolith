@@ -84,7 +84,7 @@ Starting from `H = P10`:
 candidate(P10) = lca(snapshot(LF(P10)), prune_sigma(P10)) = lca(P5, P7) = P5
 ```
 
-The [lexicon](./crosslink-lexicon.md) draws the definitions of `snapshot`, `LF` and `candidate`.
+The [lexicon](crosslink-lexicon.md) draws the definitions of `snapshot`, `LF` and `candidate`.
 
 ## All three values name PoW-chain points
 
