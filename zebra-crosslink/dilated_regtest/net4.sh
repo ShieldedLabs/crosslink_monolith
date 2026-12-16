@@ -18,10 +18,16 @@
 #
 # check and up take /tmp/xl-regtest.lock, which the regtests on this machine share; up keeps it
 # until down. NET4_LOCK=0 skips it. TIMEOUT (default 900 s) bounds check and the setup of up.
+#
+# Another script can source this one to build the same network with changes (pq4.sh does): OUT,
+# ZEBRAD and WALLET may be set first, and these functions, when defined, are called:
+#   node_config <toml> <n>   after node n's config is rendered, to edit it
+#   before_staking           in setup, once wallet 2 is paid, before mining to the staking height
+#   after_bonds              in setup, once the four bonds are mined
 set -u
 MODE=${1:-check}
-HERE=$(cd "$(dirname "$0")" && pwd); ROOT=$(cd "$HERE/.." && pwd); OUT=$HERE/out/net4
-ZEBRAD=$ROOT/target/debug/zebrad
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd); ROOT=$(cd "$HERE/.." && pwd); OUT=${OUT:-$HERE/out/net4}
+ZEBRAD=${ZEBRAD:-$ROOT/target/debug/zebrad}
 WALLET=${WALLET:-$ROOT/../crosslink-wallet/target/debug/crosslink-wallet}
 LOCK=/tmp/xl-regtest.lock
 N=4; NODES="0 1 2 3"
@@ -93,6 +99,7 @@ start_node() {
   sed "s|@OUT@|$OUT|g; s|@N@|$n|g; s|@START@|$START|g; s|@MULT@|$MULT|; s|@MINE@|${MINE[$n]}|; s|@MINER@|${MINER[$n]}|;
        s|@P2P@|$(p2p_port $n)|; s|@RPC@|$(rpc_port $n)|; s|@BFT@|$((13301 + n))|; s|@NET@|$((13001 + n))|;
        s|@SEED@|${SEEDS[$n]}|; s|@PEERS@|$peers|" "$HERE/net4.toml.in" > "$OUT/node$n.toml"
+  hook node_config "$OUT/node$n.toml" "$n"
   # detach execs, so the recorded pid is the node itself.
   (cd "$ROOT" && detach "$ZEBRAD" -c "$OUT/node$n.toml" start > "$OUT/node$n.log" 2> "$OUT/node$n.err" < /dev/null) &
   echo $! > "$OUT/node$n.pid"; disown $!
@@ -104,6 +111,9 @@ start_wallet() {
     --seed-file "$OUT/w$n/wallet.seed" > "$OUT/wallet$n.log" 2> "$OUT/wallet$n.err" < /dev/null) &
   echo $! > "$OUT/wallet$n.pid"; disown $!
 }
+
+# Calls function $1, if a sourcing script defined it, with the rest as its arguments.
+hook() { if [ "$(type -t "$1")" = function ]; then "$@"; fi; }
 
 # Waits until wallet $1 can spend $2 zats. The internal miners move the chain meanwhile; no
 # generate calls here, since a wallet building a transaction must stay inside its expiry window.
@@ -177,6 +187,7 @@ setup() {
   say "send $SEND zats wallet0 -> wallet2: $SEND_TX"
   settle 2 $SEND || return 1
   settle 0 $((4 * BOND + 1000000)) || return 1
+  hook before_staking || return 1
   mine_to "$STAKING_HEIGHT"
   for n in $NODES; do
     cmd=$(jq -cn --arg f "${FIN[$n]}" --argjson a "$BOND" '{CreateNewDelegationBond:{amount_zats:$a,target_finalizer:$f}}')
@@ -188,6 +199,7 @@ setup() {
   done
   staked=$(tip 0)
   [ "$staked" -lt "$ROSTER_HEIGHT" ] || fail "bonds landed at height $staked, at or past the roster height $ROSTER_HEIGHT"
+  hook after_bonds || return 1
   say "positions: $(wrpc 0 wallet_staking_positions | jq -c '.result.active | map_values(length)')"
 
   #-- on past activation until BFT has finalized something
@@ -315,6 +327,8 @@ up() {
   cat "$OUT/net4.env"
 }
 
+# Sourced, this file only defines.
+[ "${BASH_SOURCE[0]}" = "$0" ] || return 0
 case "$MODE" in
   check) check;;
   up) up;;
