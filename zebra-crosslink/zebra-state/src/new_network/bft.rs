@@ -2173,6 +2173,26 @@ fn links_to_tip(chain: &BftChain, block: &TFC) -> bool {
     block.previous_block_fat_ptr.points_at_block_hash() == chain.tip_block_hash()
 }
 
+/// Tells D28 the hot key each identity last published on the best chain, which co-signatures
+/// are checked against (PoC shortcut S7), and logs the count of verified co-signatures each time
+/// it doubles.
+fn publish_tip_hot_keys(block_writer: &WriteBlockWorkerTask) {
+    static COSIGNATURES_LOGGED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let hot_keys: Vec<(PubKeyID, zcash_primitives::bft::hot_key::PublishedHotKey)> = match block_writer.non_finalized_state.best_chain() {
+        Some(chain) => chain.hot_keys.iter().map(|(identity, hot_key)| (*identity, hot_key.clone())).collect(),
+        None => block_writer.finalized_state.db.all_finalizer_hot_keys(),
+    };
+    tenderlink::d28::set_published_hot_keys(
+        hot_keys.into_iter().map(|(identity, hot_key)| (identity.0, hot_key.key_version, hot_key.hot_key)),
+    );
+    let verified = tenderlink::d28::cosignatures_verified();
+    let logged = COSIGNATURES_LOGGED.load(std::sync::atomic::Ordering::Relaxed);
+    if verified > 0 && verified >= 2 * logged {
+        COSIGNATURES_LOGGED.store(verified, std::sync::atomic::Ordering::Relaxed);
+        tracing::info!(name: "bft.cosignatures_verified", count = verified, "co-signatures verified under published hot keys");
+    }
+}
+
 /// The exact snapshot and its available aggregate, resolved together from the live writer.
 /// Empty stakes are a known zero-stake snapshot, never a missing aggregate.
 struct SnapshotRoster {
@@ -2516,6 +2536,7 @@ impl BftRunner {
 
     /// Work that runs at the start of every tick.
     pub(super) fn tick(&mut self, read_state: &ReadState, block_writer: &mut WriteBlockWorkerTask) {
+        publish_tip_hot_keys(block_writer);
         // Tenderlink is not running but decisions are stored: held back while catching up or below
         // a height its key signed at before D28 or an import loads, or the genesis (or more)
         // arrived from peers or an import before bootstrap could decide it, so bootstrap never

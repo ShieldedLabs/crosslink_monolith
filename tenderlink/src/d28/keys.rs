@@ -109,6 +109,44 @@ pub struct CoSig {
     pub signature: Sig,
 }
 
+/// The newest hot key each identity has published on the host's best chain, which the host sets
+/// as its tip moves: what co-signatures are checked against. Nothing is gossiped and nothing is
+/// refused for lacking a co-signature (PoC shortcut S7).
+static PUBLISHED_HOT_KEYS: std::sync::LazyLock<std::sync::RwLock<std::collections::HashMap<Id, (u64, PublicKey)>>> =
+    std::sync::LazyLock::new(Default::default);
+static COSIGNATURES_VERIFIED: AtomicU64 = AtomicU64::new(0);
+
+/// Sets the newest hot key each identity has published, replacing what was set before.
+pub fn set_published_hot_keys(keys: impl IntoIterator<Item = (Id, u64, PublicKey)>) {
+    let keys = keys.into_iter().map(|(identity, version, key)| (identity, (version, key))).collect();
+    *PUBLISHED_HOT_KEYS.write().unwrap() = keys;
+}
+
+/// How many co-signatures have verified under a published key, in this process.
+pub fn cosignatures_verified() -> u64 {
+    COSIGNATURES_VERIFIED.load(Ordering::Relaxed)
+}
+
+impl CoSig {
+    /// Whether this co-signature may stand beside `member`'s signature on `message`: when its
+    /// version is the one `member`'s identity last published, the published key must have made
+    /// it under `context`. Of any other version nothing is known, and the vote stands on its
+    /// signature alone, as a node that has not seen the rotation takes it.
+    pub fn verify_for(&self, member: &Member, context: &[u8], message: &[u8]) -> bool {
+        let published = PUBLISHED_HOT_KEYS.read().unwrap().get(&member.identity).cloned();
+        match published {
+            Some((version, key)) if version == self.key_version => {
+                let verified = self.signature.verify(&key, context, message);
+                if verified {
+                    COSIGNATURES_VERIFIED.fetch_add(1, Ordering::Relaxed);
+                }
+                verified
+            }
+            _ => true,
+        }
+    }
+}
+
 struct Inner {
     identity: Id,
     /// Where keys of versions not yet held come from.

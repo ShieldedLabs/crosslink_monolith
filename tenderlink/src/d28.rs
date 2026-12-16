@@ -38,7 +38,7 @@
 //! the mathematical design's unbounded-round liveness is not claimed past that
 //! finite integer domain. Transport admission/delivery and host INIT agreement
 //! remain external assumptions.
-pub use keys::{CoSig, HotKeys, Sig, context};
+pub use keys::{CoSig, HotKeys, Sig, context, cosignatures_verified, set_published_hot_keys};
 pub use zcash_primitives::bft::scheme::PublicKey;
 
 pub type Id = [u8; 32];
@@ -349,8 +349,8 @@ impl Vote {
             cosig,
         })
     }
-    /// Whether the signature is valid. A co-signature is carried but not checked here: the roster
-    /// names no key newer than the one the signature is checked against.
+    /// Whether the signature is valid under the key the roster names, and a co-signature, if
+    /// any, under the key its signer last published, where the host has said which that is.
     pub fn verify(&self, c: &Config) -> bool {
         let v = self.content;
         if (v.kind == VoteKind::Enter && v.id.is_some())
@@ -362,10 +362,11 @@ impl Vote {
         let Some(member) = c.members.get(v.signer as usize) else {
             return false;
         };
-        let Ok((bytes, len, context, _)) = vote_message(c, v) else {
+        let Ok((bytes, len, context, cosign)) = vote_message(c, v) else {
             return false;
         };
         self.signature.verify(&member.hot_key, context, &bytes[..len])
+            && self.cosig.is_none_or(|cosig| cosig.verify_for(member, cosign, &bytes[..len]))
     }
     /// The same vote without its co-signature, as a certificate carries it.
     pub fn without_cosig(&self) -> Vote {
@@ -450,8 +451,9 @@ impl Header {
             && p.valid_round.is_none_or(|r| r < p.round)
             && p.signer as usize == c.proposer(p.height, p.round)
             && c.members.get(p.signer as usize).is_some_and(|m| {
-                self.signature
-                    .verify(&m.hot_key, context::PROPOSAL, &Self::message(c, p))
+                let message = Self::message(c, p);
+                self.signature.verify(&m.hot_key, context::PROPOSAL, &message)
+                    && self.cosig.is_none_or(|cosig| cosig.verify_for(m, context::PROPOSAL_COSIGN, &message))
             })
     }
     pub fn identity(&self, c: &Config) -> Id {

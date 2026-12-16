@@ -807,3 +807,37 @@ fn newer_hot_key_co_signs_and_the_certificate_drops_the_co_signature() {
     assert_eq!(vote.cosig, None);
     assert_eq!(vote.signature, votes[0].signature);
 }
+
+/// A co-signature is checked against the key its signer last published, once the host has said
+/// which that is: a vote co-signed by that key verifies, and one whose co-signature is by another
+/// key does not, though its primary signature is the roster's. A co-signature of a version the
+/// host knows nothing of leaves the vote to its primary signature.
+#[test]
+fn co_signature_verifies_under_the_published_key_only() {
+    use zcash_primitives::bft::scheme::KeySpec;
+    let keys: Vec<_> = (0..4u8)
+        .map(|i| HotKeys::derived([0x60 + i; 32], KeySpec::Ed25519, [0x70 + i; 32], 1))
+        .collect();
+    let members: Vec<_> = keys
+        .iter()
+        .map(|k| Member { identity: k.identity(), hot_key: k.public_key(0).unwrap(), key_version: 0, weight: 1 })
+        .collect();
+    let c = Config::crosslink([5; 32], members, 4096, u64::MAX / 2, config([0; 32], &[1]).timeouts()).unwrap();
+    let content = VoteContent { height: 3, round: 0, kind: VoteKind::Precommit, id: Some(c.body_id(b"body")), signer: 0 };
+    let vote = Vote::try_sign(&c, &keys[0], content).unwrap();
+    assert_eq!(vote.cosig.map(|cosig| cosig.key_version), Some(1));
+    assert!(vote.verify(&c), "nothing published: the primary signature alone");
+
+    set_published_hot_keys([(keys[0].identity(), 1, keys[0].public_key(1).unwrap())]);
+    let before = cosignatures_verified();
+    assert!(vote.verify(&c), "co-signed by the published key");
+    assert_eq!(cosignatures_verified(), before + 1);
+
+    // Another identity's version-1 key, co-signing as the first.
+    let forged = Vote { cosig: Vote::try_sign(&c, &keys[1], VoteContent { signer: 1, ..content }).unwrap().cosig, ..vote };
+    assert!(!forged.verify(&c), "a co-signature by a key the identity did not publish");
+
+    set_published_hot_keys([(keys[0].identity(), 2, keys[0].public_key(2).unwrap())]);
+    assert!(forged.verify(&c), "a co-signature of an unpublished version is not judged");
+    set_published_hot_keys([]);
+}
