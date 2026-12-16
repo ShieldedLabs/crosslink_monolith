@@ -187,14 +187,19 @@ struct BlockUndo<B, F> {
     unit: u64,
     burned: u128,
     roster: Vec<F>,
+    paid_roster: Vec<F>,
     entries: Vec<Undo<B, F>>,
 }
 
 /// Bytes an undo record would take on disk or in memory: a key plus the old value.
-const UNDO_BOND_BYTES: usize = 4 + 1 + 16 + 8 + 4;
-const UNDO_FIN_BYTES: usize = 4 + 1 + 16 + 16 + 8 + 16 + 8;
-const UNDO_BLOCK_BYTES: usize = 16 * 4 + 8 + 4 * 12;
-const UNDO_UNBONDING_BYTES: usize = 4 + 1 + 8 + 4;
+/// Bytes per undo record, for keys of `kb` and `kf` bytes and a roster of `n`.
+fn undo_bytes(kb: usize, kf: usize, n: usize) -> (usize, usize, usize, usize) {
+    let bond = kb + 1 + 16 + 8 + kf;
+    let fin = kf + 1 + 16 + 16 + 8 + 16 + 8;
+    let block = 16 * 4 + 8 + 2 * kf * n;
+    let unbonding = kb + 1 + 8 + kf;
+    (bond, fin, block, unbonding)
+}
 
 #[derive(Clone, Debug)]
 pub struct SharePool<B = BondId, F = FinId> {
@@ -645,6 +650,7 @@ impl<B: Key, F: Key> SharePool<B, F> {
             unit: self.unit,
             burned: self.burned,
             roster: self.roster.clone(),
+            paid_roster: self.paid_roster.clone(),
             entries: Vec::new(),
         };
         let journal = self.journal.as_mut().expect("journaling is on");
@@ -681,6 +687,7 @@ impl<B: Key, F: Key> SharePool<B, F> {
         self.shares = record.shares;
         self.burned = record.burned;
         self.roster = record.roster;
+        self.paid_roster = record.paid_roster;
         if rescaled && self.opts.kinetic_idle {
             // The tournament's untouched lines are in the undone unit: rebuild it in this one.
             self.kinetic = crate::kinetic::Kinetic::new();
@@ -723,16 +730,17 @@ impl<B: Key, F: Key> SharePool<B, F> {
 
     /// Bytes the journal holds now, at the sizes in `UNDO_*_BYTES`.
     pub fn journal_bytes(&self) -> usize {
+        let (bond, fin, block, unbonding) = undo_bytes(std::mem::size_of::<B>(), std::mem::size_of::<F>(), self.policy.roster_n);
         self.journal.as_ref().map_or(0, |j| {
             j.iter()
                 .map(|b| {
-                    UNDO_BLOCK_BYTES
+                    block
                         + b.entries
                             .iter()
                             .map(|e| match e {
-                                Undo::Bond(..) => UNDO_BOND_BYTES,
-                                Undo::Fin(..) => UNDO_FIN_BYTES,
-                                Undo::Unbonding(..) => UNDO_UNBONDING_BYTES,
+                                Undo::Bond(..) => bond,
+                                Undo::Fin(..) => fin,
+                                Undo::Unbonding(..) => unbonding,
                             })
                             .sum::<usize>()
                 })
@@ -1037,7 +1045,9 @@ impl<B: Key, F: Key> SharePool<B, F> {
     /// A slash burns the bond, active or unbonding.
     pub fn burn(&mut self, bond: B) -> u64 {
         let () = ASSUME_SLASH_BURNS_WHOLE_BONDS;
-        self.log_unbonding(bond);
+        if self.unbondings.get(bond).is_some() {
+            self.log_unbonding(bond);
+        }
         let value = match self.unbondings.take(bond) {
             Some(value) => {
                 self.writes += 1;
@@ -1097,6 +1107,10 @@ impl<B: Key, F: Key> SharePool<B, F> {
 
     /// Pays one block's PoS total, with the absences given by [`Self::set_absent`].
     pub fn pay(&mut self, pos_total: u64) {
+        assert!(
+            self.policy.participation == Participation::Ignored || self.absence == Absence::default(),
+            "absences by u32 id (set_absence) are read by Model::pay or pay_with; give roster indices with set_absent"
+        );
         let absent = std::mem::take(&mut self.absent);
         self.pay_with(pos_total, |i, _| absent.contains(&i));
     }
@@ -1224,6 +1238,8 @@ impl<B: Key, F: Key> SharePool<B, F> {
         self.writes
     }
 
+    /// Absences by the workload's `u32` ids, read by [`Model::pay`] (keyed callers use
+    /// [`Self::set_absent`] with roster indices).
     pub fn set_absence(&mut self, absence: Absence) {
         self.absence = absence;
     }

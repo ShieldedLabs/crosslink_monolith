@@ -410,8 +410,7 @@ fn torture_lab() {
     for (name, blocks) in scenarios() {
         for policy in policies() {
             let blocks = for_policy(policy, &blocks);
-            let blocks = for_policy(policy, &blocks);
-        let trace = trace_with(&mut Reference::new(policy).with_integer_stakes(), &blocks, 1);
+            let trace = trace_with(&mut Reference::new(policy).with_integer_stakes(), &blocks, 1);
             for (mut model, _) in models(policy) {
                 let r = run(model.as_mut(), &blocks, &trace, policy.roster_n);
                 println!("{}", line(name, &policy, &r));
@@ -454,12 +453,12 @@ fn every_model_conserves_and_never_panics() {
     for (name, blocks) in scenarios() {
         for policy in policies() {
             let blocks = for_policy(policy, &blocks);
-            let blocks = for_policy(policy, &blocks);
-        let trace = trace_with(&mut Reference::new(policy).with_integer_stakes(), &blocks, 1);
+            let trace = trace_with(&mut Reference::new(policy).with_integer_stakes(), &blocks, 1);
             for (mut model, _) in models(policy) {
                 let r = run(model.as_mut(), &blocks, &trace, policy.roster_n);
                 let at = line(name, &policy, &r);
                 assert!(!r.panicked, "panicked: {at}");
+                assert_eq!(r.checkpoints, blocks.len() as u64, "ran every block: {at}");
                 assert_eq!(r.conservation_breaks, 0, "conservation: {at}");
                 assert_eq!(r.overdrawn, 0, "reports more than it holds: {at}");
             }
@@ -484,8 +483,7 @@ fn relied_on_models_stay_within_bounds() {
         let lumpy = LUMPY.contains(&name);
         for policy in policies() {
             let blocks = for_policy(policy, &blocks);
-            let blocks = for_policy(policy, &blocks);
-        let trace = trace_with(&mut Reference::new(policy).with_integer_stakes(), &blocks, 1);
+            let trace = trace_with(&mut Reference::new(policy).with_integer_stakes(), &blocks, 1);
             for (mut model, relied) in models(policy) {
                 if !relied {
                     continue;
@@ -630,6 +628,7 @@ fn undo_across_rescales_is_exact() {
                 }
                 let back = states.len() - 1 - d;
                 assert!(m.same_state(&states[back]), "{name}: undoing {d} blocks at {h}");
+                assert_eq!(m.paid_roster(), states[back].paid_roster(), "{name}: the paid roster after undoing {d} blocks at {h}");
                 for (i, replay) in blocks[h + 1 - d..=h].iter().enumerate() {
                     apply(&mut m, replay);
                     assert!(m.same_state(&states[back + 1 + i]), "{name}: replay after a reorg at {h}");
@@ -887,4 +886,61 @@ fn history_names_roster_members_by_index() {
     let changes = paid.windows(2).filter(|w| w[0] != w[1]).count() + 1;
     assert_eq!(m.rosters_recorded(), changes, "one record per distinct consecutive roster");
     assert!(changes < paid.len() / 2, "{changes} rosters over {} blocks: stored on change", paid.len());
+}
+
+/// Absences given by roster index (`set_absent`, as a keyed caller gives them) pay exactly as
+/// absences by finalizer id (the workload's hash, through `Model::pay`), under a rule that reads
+/// them; and the inherent `pay` refuses id absences it would ignore.
+#[test]
+fn absences_by_roster_index_match_absences_by_id() {
+    let policy = Policy { participation: Participation::CommissionToSigners, roster_n: 6, ..Policy::FU1 };
+    let blocks = for_policy(policy, &lifecycle(5, 800));
+    let mut by_id = SharePool::new(policy, Options::pencilled());
+    let mut by_index = SharePool::new(policy, Options::pencilled());
+    let mut absent_seen = 0;
+    for (h, b) in blocks.iter().enumerate() {
+        for a in &b.actions {
+            apply_action(&mut by_id, a);
+            apply_action(&mut by_index, a);
+        }
+        Model::set_absence(&mut by_id, b.absence);
+        Model::pay(&mut by_id, b.pos_total);
+        let roster = Model::roster(&by_index, policy.roster_n);
+        let absent: Vec<u16> = roster.iter().enumerate().filter(|&(_, &f)| b.absence.absent(f)).map(|(i, _)| i as u16).collect();
+        absent_seen += absent.len();
+        by_index.set_absent(absent);
+        by_index.pay(b.pos_total);
+        assert_eq!(by_index.paid_roster(), by_id.paid_roster(), "block {h}: rosters");
+        assert_eq!(by_index.ledger(), by_id.ledger(), "block {h}: ledgers");
+        for f in 0..16u32 {
+            assert_eq!(by_index.bank(f), by_id.bank(f), "block {h}: bank {f}");
+        }
+    }
+    assert!(absent_seen > 100, "{absent_seen} absences exercised");
+    let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let mut m = SharePool::new(policy, Options::pencilled());
+        m.create(0, 1_000_000, 0);
+        m.set_absence(Absence { seed: 1, height: 0, per_million: 500_000 });
+        m.pay(BLOCK_POS);
+    }));
+    assert!(refused.is_err(), "the inherent pay must refuse absences by id it would ignore");
+}
+
+/// A bond unbonded and then slashed, or unbonded and withdrawn, in the same block runs cleanly
+/// and the runner accounts for it as the trace does.
+#[test]
+fn same_block_unbond_then_burn_or_withdraw() {
+    let blocks = vec![
+        block(vec![Action::Create { bond: 0, amount: 1_000_000, finalizer: 0 }, Action::Create { bond: 1, amount: 2_000_000, finalizer: 1 }, Action::Create { bond: 2, amount: 3_000_000, finalizer: 1 }], BLOCK_POS),
+        block(vec![Action::Unbond { bond: 0 }, Action::Burn { bond: 0 }, Action::Unbond { bond: 1 }, Action::Withdraw { bond: 1 }], BLOCK_POS),
+        block(Vec::new(), BLOCK_POS),
+    ];
+    let policy = Policy::FU1;
+    let trace = trace_with(&mut Reference::new(policy).with_integer_stakes(), &blocks, 1);
+    for (mut model, _) in models(policy) {
+        let r = run(model.as_mut(), &blocks, &trace, policy.roster_n);
+        let at = line("same-block", &policy, &r);
+        assert!(!r.panicked && r.failure.is_none(), "{at}");
+        assert_eq!(r.conservation_breaks, 0, "{at}");
+    }
 }
