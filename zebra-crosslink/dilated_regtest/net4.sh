@@ -97,7 +97,7 @@ start_node() {
   (cd "$ROOT" && detach "$ZEBRAD" -c "$OUT/node$n.toml" start > "$OUT/node$n.log" 2> "$OUT/node$n.err" < /dev/null) &
   echo $! > "$OUT/node$n.pid"; disown $!
 }
-node_stp() { logs "$1" | grep -o 'Crosslink STP address: [^ ]*' | head -1 | cut -d' ' -f4; }
+node_stp() { logs "$1" | grep -o 'Crosslink STP address: [^ "]*' | head -1 | cut -d' ' -f4; }
 start_wallet() {
   n=$1; mkdir -p "$OUT/w$n"; faucet=""; [ "$n" = 0 ] && faucet=--faucet
   (detach "$WALLET" --headless --stp "${STP[$n]}" $faucet --rpc-listen "127.0.0.1:$(wallet_port $n)" \
@@ -141,7 +141,8 @@ setup() {
   ls "$OUT"/*.pid >/dev/null 2>&1 && { echo "a network is already up in $OUT; run: $0 down"; exit 2; }
   mkdir -p "$OUT"
   take_lock
-  rm -rf "$OUT"/state? "$OUT"/state?.seed "$OUT"/w? "$OUT"/*.log* "$OUT"/*.err* "$OUT"/net4.env
+  rm -rf "$OUT"/state? "$OUT"/state?.seed "$OUT"/seed? "$OUT"/tenderlink* "$OUT"/w? "$OUT"/*.log* "$OUT"/*.err* "$OUT"/net4.env
+  for n in $NODES; do mkdir -p "$OUT/seed$n"; done   # the tenderlink WAL lives beside each seed
   START=$(date +%s)
   for n in $NODES; do start_node $n; done
   for n in $NODES; do
