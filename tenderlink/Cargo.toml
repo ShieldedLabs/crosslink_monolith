@@ -25,7 +25,7 @@ lto = false
 zebra-logging = { path = "../zebra-crosslink/zebra-logging", version = "0.1.0" }
 serde = { version = "1", features = ["derive"], optional = true }
 serde_json = { version = "1", optional = true }
-shielded_transport_pigeon = "6.1"
+shielded_transport_pigeon = "7.0"
 blake3 = "1.8.2"
 byteorder = "1.5.0"
 ed25519-zebra = "4.1.0"
