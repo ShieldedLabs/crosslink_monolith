@@ -83,6 +83,15 @@ an existing sentence became false. A change that contradicts no sentence
 needs no edit: add no sentence, clause or aside to record it. If the only
 edit you can think of is an addition, make none.
 
+- The ZIP text is a rough first draft, written quickly from the TFL Book, this
+  book and the code. None of it is settled: whoever writes a part properly may
+  replace that part's text wholesale, and its sections may be split, merged or
+  moved to another ZIP or a new one.
+- A ZIP specifies only what Shielded Labs designed for Crosslink. What Zcash
+  or Zebra already does (the reorganization limit, fees, block hashing,
+  relay) is cited where Crosslink depends on it, never specified. Read the
+  code to learn the design, not to copy this version of Zebra: constants and
+  quirks that hang on it get a `TODO`, not a value.
 - Leave `TODO` lines alone: each waits for a full write-up by the part's
   designer. For a protocol part that no section covers, add only a heading and
   a `TODO` line naming the code, in the right ZIP.
