@@ -1636,19 +1636,23 @@ mod tests {
     }
 
     #[test]
-    fn a_full_twelve_member_image_of_the_longest_records_checkpoints() {
-        let limits = Limits { max_members: 12, max_body: 1024 };
-        let mut image = vec![0; image_size(limits).unwrap()];
-        encode(&MemoryStore::default(), limits, &mut image).unwrap();
-        let mut store = DurableStore::open_buffered(Block { image, replacements: 0, fail: None }, limits).unwrap();
-        store.memory = full(limits);
-        store.dirty = true;
-        store.flush().unwrap();
-        assert!(!store.is_poisoned());
-        let written = store.into_backend().image;
-        let mut again = vec![0; written.len()];
-        encode(&decode(&written, limits).unwrap(), limits, &mut again).unwrap();
-        assert!(again == written, "the full image changed on reopening");
+    fn a_full_image_of_the_longest_records_checkpoints_and_reloads() {
+        // 100 is the v1 active roster; 12 the testing one. The bodies are the node's 1 MiB.
+        for max_members in [12, 100] {
+            let limits = Limits { max_members, max_body: crate::PROPOSAL_MAX_SIZE };
+            let mut image = vec![0; image_size(limits).unwrap()];
+            encode(&MemoryStore::default(), limits, &mut image).unwrap();
+            let mut store = DurableStore::open_buffered(Block { image, replacements: 0, fail: None }, limits).unwrap();
+            store.memory = full(limits);
+            store.dirty = true;
+            store.flush().unwrap();
+            assert!(!store.is_poisoned());
+            let written = store.into_backend().image;
+            let reopened = DurableStore::open_buffered(Block { image: written.clone(), replacements: 0, fail: None }, limits).unwrap();
+            let mut again = vec![0; written.len()];
+            encode(&reopened.memory, limits, &mut again).unwrap();
+            assert!(again == written, "the full {max_members}-member image changed on reopening");
+        }
     }
 
     fn assert_original_image(m: &MemoryStore, limits: Limits, image: &mut [u8]) -> usize {
