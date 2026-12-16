@@ -156,6 +156,10 @@ struct Inner {
     newest: AtomicU64,
     signed: AtomicU64,
     signing_nanos: AtomicU64,
+    /// The version the last signature made as a roster member was made with, and how many
+    /// co-signatures these keys have made: what a run watches a rotation by.
+    signed_as_version: AtomicU64,
+    cosigned: AtomicU64,
 }
 
 /// One identity's hot keys, by version. Cheap to clone: clones share keys and counters.
@@ -180,6 +184,8 @@ impl HotKeys {
             newest: AtomicU64::new(key_version),
             signed: AtomicU64::new(0),
             signing_nanos: AtomicU64::new(0),
+            signed_as_version: AtomicU64::new(0),
+            cosigned: AtomicU64::new(0),
         }))
     }
 
@@ -197,6 +203,8 @@ impl HotKeys {
             newest: AtomicU64::new(0),
             signed: AtomicU64::new(0),
             signing_nanos: AtomicU64::new(0),
+            signed_as_version: AtomicU64::new(0),
+            cosigned: AtomicU64::new(0),
         }))
     }
 
@@ -210,6 +218,8 @@ impl HotKeys {
             newest: AtomicU64::new(newest),
             signed: AtomicU64::new(0),
             signing_nanos: AtomicU64::new(0),
+            signed_as_version: AtomicU64::new(0),
+            cosigned: AtomicU64::new(0),
         }))
     }
 
@@ -230,6 +240,16 @@ impl HotKeys {
     /// shortcut S6); this is only counted.
     pub fn signatures(&self) -> u64 {
         self.0.signed.load(Ordering::Relaxed)
+    }
+
+    /// The version of the key the last signature as a roster member was made with.
+    pub fn signed_as_version(&self) -> u64 {
+        self.0.signed_as_version.load(Ordering::Relaxed)
+    }
+
+    /// How many co-signatures these keys have made.
+    pub fn cosignatures(&self) -> u64 {
+        self.0.cosigned.load(Ordering::Relaxed)
     }
 
     /// The wall time these keys have spent signing, deriving keys included.
@@ -283,8 +303,10 @@ impl HotKeys {
             return Err(Error::Invalid);
         }
         let signature = self.sign(member.key_version, context, message)?;
+        self.0.signed_as_version.store(member.key_version, Ordering::Relaxed);
         let newest = self.newest();
         let cosig = if newest > member.key_version {
+            self.0.cosigned.fetch_add(1, Ordering::Relaxed);
             Some(CoSig {
                 key_version: newest,
                 signature: self.sign(newest, cosign_context, message)?,

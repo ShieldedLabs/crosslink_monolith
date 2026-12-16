@@ -602,6 +602,35 @@ const D28_HOST_REQUEST_LIMIT: usize = 4;
 static D28_HOST_REQUESTS: LazyLock<Arc<tokio::sync::Semaphore>> =
     LazyLock::new(|| Arc::new(tokio::sync::Semaphore::new(D28_HOST_REQUEST_LIMIT)));
 
+/// What the running D28 engine has sent and signed, for the `bft.pq_stats` line each decision
+/// logs (PoC: the post-quantum run measures bandwidth and signing through it).
+static D28_METRICS: LazyLock<Arc<tenderlink::d28::runtime::RuntimeMetrics>> = LazyLock::new(Default::default);
+static D28_HOT_KEYS: Mutex<Option<tenderlink::d28::HotKeys>> = Mutex::new(None);
+
+/// Logs the certificate this node's engine just decided, by signer count, scheme tags and section
+/// size, and what the engine has sent and signed so far.
+fn log_pq_stats(height: u32, fat_pointer: &FatPointerToTFC) {
+    let tags: Vec<String> = fat_pointer.signatures.iter().map(|s| s.vote_signature.as_bytes()[0].to_string()).collect();
+    let sig_bytes: Vec<String> = fat_pointer.signatures.iter().map(|s| s.vote_signature.as_bytes().len().to_string()).collect();
+    let signer_ids: Vec<String> = fat_pointer.signatures.iter().map(|s| hex::encode(&s.pub_key.0[..4])).collect();
+    let m = D28_METRICS.snapshot();
+    let o = m.offered;
+    let sent_bytes = o.hello.bytes + o.status.bytes + o.bare_votes.bytes + o.evidence.bytes;
+    let sent_messages = o.hello.messages + o.status.messages + o.bare_votes.messages + o.evidence.messages;
+    let keys = D28_HOT_KEYS.lock().unwrap().clone();
+    let (identity, signatures, signing_us, signed_as_version, newest, cosignatures) = keys.map_or((String::new(), 0, 0, 0, 0, 0), |k| {
+        (hex::encode(&k.identity()[..4]), k.signatures(), k.signing_time().as_micros() as u64, k.signed_as_version(), k.newest(), k.cosignatures())
+    });
+    tracing::info!(
+        name: "bft.pq_stats", height, identity, signers = fat_pointer.signatures.len(), signer_ids = signer_ids.join(","), sig_tags = tags.join(","),
+        sig_bytes = sig_bytes.join(","), certificate_bytes = fat_pointer.certificate_size(),
+        sent_bytes, sent_messages, bare_vote_bytes = o.bare_votes.bytes, bare_votes = o.bare_votes.messages,
+        evidence_bytes = o.evidence.bytes, status_bytes = o.status.bytes, hello_bytes = o.hello.bytes,
+        received_bytes = m.received.bytes, received_messages = m.received.messages,
+        signatures, signing_us, signed_as_version, newest, cosignatures,
+    );
+}
+
 /// D28's validity answer for a proposal body, yes or no (#521); a "no" carries why, and a
 /// missing PoW block is queued for fetching ([`needs_pow_block`]). Runs on D28's validator
 /// thread: it reads the BFT chain under its lock and the PoW chains through `read_state`.
@@ -3135,6 +3164,7 @@ impl BftRunner {
         let finalized_hash = tip.final_snapshot.map(|(_, hash)| tracing::field::display(hash));
         if source == Source::Tenderlink {
             tracing::info!(name: "bft.certificate_committed", height = block.height.0, finalized_hash);
+            log_pq_stats(block.height.0, &fat_pointer);
         } else {
             tracing::debug!(name: "bft.certificate_committed", height = block.height.0, finalized_hash);
         }
@@ -3403,6 +3433,8 @@ impl BftRunner {
         );
         config.max_bft_addresses = launch.max_bft_addresses;
         config.payload_mode = launch.payload_mode;
+        config.metrics = Some(Arc::clone(&D28_METRICS));
+        *D28_HOT_KEYS.lock().unwrap() = Some(launch.hot_keys.clone());
         let image_path = launch.image_path.clone();
         let backend = match super::d28_image::D28ImageFile::open(
             &image_path,
