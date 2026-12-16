@@ -11,7 +11,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use num_bigint::BigUint;
-use num_traits::Zero;
+use num_traits::{CheckedSub, Zero};
 
 use crate::assumptions::*;
 use crate::model::{BondId, FinId};
@@ -88,7 +88,7 @@ impl FastReference {
     }
 
     /// Moves each bank between shares and idle zats as its finalizer's earning status changes.
-    fn convert(&mut self, roster: &[FinId]) {
+    fn convert_banks(&mut self, roster: &[FinId]) {
         let ids: Vec<FinId> = self.fins.keys().copied().collect();
         for f in ids {
             let earns = self.earns(f, roster.contains(&f));
@@ -129,6 +129,23 @@ impl Ideal for FastReference {
         Exact::of(&self.settle(&shares))
     }
 
+    fn convert(&mut self, bond: BondId, finalizer: FinId, amount: u64) {
+        let fin = self.fins.get(&finalizer).cloned().expect("a converting finalizer has a bank");
+        let value = fixed(amount);
+        if fin.bank_shares.is_zero() {
+            let x = self.fins.get_mut(&finalizer).expect("listed");
+            x.idle = x.idle.checked_sub(&value).expect("the conversion is covered");
+            self.create(bond, amount, finalizer);
+        } else {
+            // The bank's shares worth `amount`, moved to the bond without leaving the pool.
+            let shares = &value * &self.s / &self.e;
+            let x = self.fins.get_mut(&finalizer).expect("listed");
+            x.bank_shares = x.bank_shares.checked_sub(&shares).expect("the conversion is covered");
+            x.bond_shares += &shares;
+            self.bonds.insert(bond, (shares, finalizer));
+        }
+    }
+
     fn pay(&mut self, pos_total: u64) {
         let roster = self.roster();
         // Commission weights are the stakes the roster was ranked by, before any bank converts.
@@ -138,7 +155,7 @@ impl Ideal for FastReference {
             .filter(|f| signed(f))
             .map(|&f| (f, if self.policy.commission == Commission::RosterByStake { self.stake(f) } else { BigUint::from(1u8) }))
             .collect();
-        self.convert(&roster);
+        self.convert_banks(&roster);
         let total = fixed(pos_total);
         // The policy's own split, `floor(R / 10)`, as in the brute-force reference.
         let fp = fixed(pos_total / COMMISSION_DIVISOR);

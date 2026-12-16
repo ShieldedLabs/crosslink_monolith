@@ -32,6 +32,7 @@ fn slash_index_matches_the_definition() {
                         index.remove(bond);
                         brute.remove(bond);
                     }
+                    _ => unreachable!("presets neither withdraw nor convert"),
                 }
             }
             max_entries = max_entries.max(index.entries());

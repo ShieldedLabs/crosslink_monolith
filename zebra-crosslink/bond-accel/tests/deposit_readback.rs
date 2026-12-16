@@ -8,7 +8,7 @@
 //! (for example a per-holder rounding credit) has to update it.
 
 use bond_accel::share_pool::{BankRep, Options, SharePool};
-use bond_accel::{Dust, Model, Policy};
+use bond_accel::{Dust, Policy};
 
 #[test]
 fn fresh_deposits_read_back_one_zat_short() {

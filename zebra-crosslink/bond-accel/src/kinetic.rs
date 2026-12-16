@@ -16,17 +16,17 @@ use std::collections::{BTreeMap, BinaryHeap};
 
 use num_bigint::BigUint;
 
-use crate::model::FinId;
+use crate::model::{FinId, Key};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Line {
-    f: FinId,
+struct Line<F> {
+    f: F,
     s: u128,
     b: u128,
 }
 
 /// `a` beats `b` at price `t / sh`: higher value, ties to the larger key (the roster's order).
-fn beats(a: &Line, b: &Line, t: u128, sh: u128) -> bool {
+fn beats<F: Key>(a: &Line<F>, b: &Line<F>, t: u128, sh: u128) -> bool {
     let va = BigUint::from(a.s) * BigUint::from(t) + BigUint::from(a.b) * BigUint::from(sh);
     let vb = BigUint::from(b.s) * BigUint::from(t) + BigUint::from(b.b) * BigUint::from(sh);
     match va.cmp(&vb) {
@@ -55,13 +55,13 @@ impl PartialOrd for Price {
 }
 
 #[derive(Clone, Debug)]
-pub struct Kinetic {
+pub struct Kinetic<F = FinId> {
     cap: usize,
-    lines: Vec<Option<Line>>,
+    lines: Vec<Option<Line<F>>>,
     /// Winner slot per tree node (`1..cap` internal, `cap..2cap` leaves).
     winner: Vec<Option<usize>>,
     version: Vec<u64>,
-    slot_of: BTreeMap<FinId, usize>,
+    slot_of: BTreeMap<F, usize>,
     free: Vec<usize>,
     /// `(crossing price, strict, node, version)`: the certificate fails once the price reaches
     /// the crossing (`strict` false: the loser wins the tie there) or passes it (`strict` true).
@@ -73,9 +73,9 @@ pub struct Kinetic {
     pub work: u64,
 }
 
-impl Kinetic {
+impl<F: Key> Kinetic<F> {
     pub fn new() -> Self {
-        Kinetic {
+        Self {
             cap: 1,
             lines: vec![None],
             winner: vec![None, None],
@@ -130,7 +130,7 @@ impl Kinetic {
         self.winner[i] = Some(w);
     }
 
-    fn set_leaf(&mut self, slot: usize, line: Option<Line>) {
+    fn set_leaf(&mut self, slot: usize, line: Option<Line<F>>) {
         self.lines[slot] = line;
         let mut i = self.cap + slot;
         self.winner[i] = line.map(|_| slot);
@@ -141,9 +141,9 @@ impl Kinetic {
     }
 
     fn grow(&mut self) {
-        let old: Vec<Line> = self.lines.iter().flatten().copied().collect();
+        let old: Vec<Line<F>> = self.lines.iter().flatten().copied().collect();
         let cap = self.cap * 2;
-        *self = Kinetic { work: self.work, t: self.t, sh: self.sh, ..Kinetic::new() };
+        *self = Self { work: self.work, t: self.t, sh: self.sh, ..Self::new() };
         self.cap = cap;
         self.lines = vec![None; cap];
         self.winner = vec![None; 2 * cap];
@@ -155,7 +155,7 @@ impl Kinetic {
     }
 
     /// Adds finalizer `f`'s line, or replaces it.
-    pub fn upsert(&mut self, f: FinId, s: u128, b: u128) {
+    pub fn upsert(&mut self, f: F, s: u128, b: u128) {
         let slot = match self.slot_of.get(&f) {
             Some(&slot) => slot,
             None => {
@@ -170,7 +170,7 @@ impl Kinetic {
         self.set_leaf(slot, Some(Line { f, s, b }));
     }
 
-    pub fn remove(&mut self, f: FinId) {
+    pub fn remove(&mut self, f: F) {
         if let Some(slot) = self.slot_of.remove(&f) {
             self.set_leaf(slot, None);
             self.free.push(slot);
@@ -212,9 +212,9 @@ impl Kinetic {
 
     /// Rebuilds every certificate for price `t / sh`; needed if the price ever falls.
     pub fn reset_price(&mut self, t: u128, sh: u128) {
-        let lines: Vec<Line> = self.lines.iter().flatten().copied().collect();
+        let lines: Vec<Line<F>> = self.lines.iter().flatten().copied().collect();
         let cap = self.cap;
-        *self = Kinetic { work: self.work, ..Kinetic::new() };
+        *self = Self { work: self.work, ..Self::new() };
         (self.t, self.sh) = (t, sh);
         self.cap = cap;
         self.lines = vec![None; cap];
@@ -242,9 +242,9 @@ impl Kinetic {
 
     /// Every finalizer whose value at the current price is at least `stake` zats (compared
     /// exactly as `s·T + b·S ≥ stake·S`), highest first, skipping those in `skip`.
-    pub fn at_least(&mut self, stake: u128, skip: &[FinId]) -> Vec<FinId> {
+    pub fn at_least(&mut self, stake: u128, skip: &[F]) -> Vec<F> {
         let mut found = Vec::new();
-        let mut taken: Vec<Line> = Vec::new();
+        let mut taken: Vec<Line<F>> = Vec::new();
         while let Some(w) = self.winner[1] {
             let line = self.lines[w].expect("winners are live");
             let value = BigUint::from(line.s) * BigUint::from(self.t) + BigUint::from(line.b) * BigUint::from(self.sh);
@@ -264,7 +264,7 @@ impl Kinetic {
     }
 }
 
-impl Default for Kinetic {
+impl<F: Key> Default for Kinetic<F> {
     fn default() -> Self {
         Self::new()
     }

@@ -62,10 +62,32 @@ fn check(spec: &Spec, policy: Policy, network: &Network, first_height: u32) {
                     bonds.get_mut(&bond_key(bond)).expect("retargeted bonds exist").0.target_finalizer = fin_key(to);
                 }
                 // A removed bond is not Active, which is all the payout looks at.
-                Action::Unbond { bond } | Action::Burn { bond } => {
+                Action::Unbond { bond } => {
                     model.unbond(bond);
                     bonds.remove(&bond_key(bond));
                 }
+                Action::Burn { bond } => {
+                    model.burn(bond);
+                    bonds.remove(&bond_key(bond));
+                }
+                Action::Withdraw { bond } => {
+                    model.withdraw(bond);
+                }
+                // As `ConvertFinalizerRewardToDelegationBond` applies it: the bank pays, and a new
+                // bond aimed at the finalizer is created.
+                Action::Convert { bond, finalizer, amount } => {
+                    model.convert(bond, finalizer, amount);
+                    let bank = banks.get_mut(&fin_key(finalizer)).expect("a converting finalizer has a bank");
+                    *bank -= amount;
+                    let created = DelegationBond {
+                        amount: Amount::<NonNegative>::try_from(amount).expect("conversions are valid amounts"),
+                        target_finalizer: fin_key(finalizer),
+                        created_at: TransactionLocation::from_usize(height, 0),
+                        bond_txid: None,
+                    };
+                    bonds.insert(bond_key(bond), (created, BondStatusInChain::Active));
+                }
+                Action::ConvertShare { .. } => unreachable!("resolved before running"),
             }
         }
         model.pay(block.pos_total);

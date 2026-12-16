@@ -5,6 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::lifecycle::Unbondings;
 use crate::model::{rank, BondId, FinId, Ledger, Model};
 use crate::policy::{Absence, BankEarns, Commission, Dust, Participation, Policy, COMMISSION_DIVISOR};
 
@@ -29,13 +30,19 @@ pub struct Eager {
     last_roster: BTreeSet<FinId>,
     writes: u64,
     absence: Absence,
+    unbondings: Unbondings<BondId, FinId>,
 }
 
 impl Eager {
     pub fn new(policy: Policy, dust: Dust) -> Self {
         assert!(dust != Dust::ToPool, "an eager model has no pool to leave dust in");
         assert!(policy.compound_period.is_none(), "the eager model compounds every block");
-        Eager { policy, dust, bonds: BTreeMap::new(), banks: BTreeMap::new(), ever_created: 0, burned: 0, work: 0, last_roster: BTreeSet::new(), writes: 0, absence: Absence::default() }
+        Eager { policy, dust, bonds: BTreeMap::new(), banks: BTreeMap::new(), ever_created: 0, burned: 0, work: 0, last_roster: BTreeSet::new(), writes: 0, absence: Absence::default(), unbondings: Unbondings::default() }
+    }
+
+    fn remove_active(&mut self, bond: BondId) -> (u64, FinId) {
+        self.writes += 1;
+        self.bonds.remove(&bond).expect("the workload removes only active bonds")
     }
 
     fn stake_map(&self) -> BTreeMap<FinId, u64> {
@@ -91,14 +98,29 @@ impl Model for Eager {
     }
 
     fn unbond(&mut self, bond: BondId) -> u64 {
+        let (value, f) = self.remove_active(bond);
+        self.unbondings.begin(bond, value, f);
+        value
+    }
+
+    fn withdraw(&mut self, bond: BondId) -> u64 {
         self.writes += 1;
-        self.bonds.remove(&bond).expect("the workload unbonds only active bonds").0
+        self.unbondings.take(bond).expect("the workload withdraws only unbonding bonds")
     }
 
     fn burn(&mut self, bond: BondId) -> u64 {
-        let value = self.unbond(bond);
+        let value = match self.unbondings.take(bond) {
+            Some(value) => value,
+            None => self.remove_active(bond).0,
+        };
         self.burned += value as u128;
         value
+    }
+
+    fn convert(&mut self, bond: BondId, finalizer: FinId, amount: u64) {
+        let bank = self.banks.get_mut(&finalizer).expect("the caller checked the bank covers the conversion");
+        *bank = bank.checked_sub(amount).expect("the caller checked the bank covers the conversion");
+        self.create(bond, amount, finalizer);
     }
 
     fn pay(&mut self, pos_total: u64) {
@@ -189,6 +211,10 @@ impl Model for Eager {
         self.bonds[&bond].0
     }
 
+    fn unbonding(&self, bond: BondId) -> Option<u64> {
+        self.unbondings.get(bond).map(|u| u.value)
+    }
+
     fn bank(&self, finalizer: FinId) -> u64 {
         self.banks.get(&finalizer).copied().unwrap_or(0)
     }
@@ -198,7 +224,7 @@ impl Model for Eager {
     }
 
     fn ledger(&self) -> Ledger {
-        let held = self.bonds.values().map(|&(a, _)| a as u128).sum::<u128>() + self.banks.values().map(|&b| b as u128).sum::<u128>();
+        let held = self.bonds.values().map(|&(a, _)| a as u128).sum::<u128>() + self.banks.values().map(|&b| b as u128).sum::<u128>() + self.unbondings.total();
         Ledger { held, burned: self.burned }
     }
 

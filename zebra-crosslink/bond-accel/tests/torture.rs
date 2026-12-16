@@ -17,7 +17,7 @@ use bond_accel::model::Model;
 use bond_accel::reference::Reference;
 use bond_accel::runner::{run, trace, trace_with, Report};
 use bond_accel::share_pool::{BankRep, Options, SharePool};
-use bond_accel::workload::{Action, Block};
+use bond_accel::workload::{apply_action, resolve_conversions, Action, Block};
 use bond_accel::{Absence, BankEarns, Commission, Dust, Participation, Policy};
 use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha20Rng;
@@ -164,6 +164,84 @@ fn equal_stakes() -> Vec<Block> {
     blocks
 }
 
+/// The whole bond lifecycle at random: creates, retargets, unbonds, withdrawals after a delay,
+/// slashes of active and unbonding bonds, and bank-to-bond conversions of up to 90% of a bank
+/// (resolved per policy by `resolve_conversions`), with ordinary rewards and absences. No bond is
+/// acted on twice in one block.
+fn lifecycle(seed: u64, blocks_n: u32) -> Vec<Block> {
+    let mut rng = ChaCha20Rng::seed_from_u64(seed ^ 0x11fe);
+    let mut live: Vec<u32> = Vec::new();
+    let mut unbonding: Vec<(u32, u32)> = Vec::new();
+    let mut next = 0u32;
+    let mut blocks = Vec::new();
+    for h in 0..blocks_n {
+        let mut a = Vec::new();
+        let mut touched = std::collections::BTreeSet::new();
+        for _ in 0..rng.gen_range(0..5) {
+            match rng.gen_range(0..12) {
+                0..=3 => {
+                    a.push(Action::Create { bond: next, amount: 10u64.pow(rng.gen_range(0..12)), finalizer: rng.gen_range(0..16) });
+                    touched.insert(next);
+                    live.push(next);
+                    next += 1;
+                }
+                4 if !live.is_empty() => {
+                    let b = live[rng.gen_range(0..live.len())];
+                    if touched.insert(b) {
+                        a.push(Action::Retarget { bond: b, to: rng.gen_range(0..16) });
+                    }
+                }
+                5 if !live.is_empty() => {
+                    let i = rng.gen_range(0..live.len());
+                    if touched.insert(live[i]) {
+                        let b = live.swap_remove(i);
+                        a.push(Action::Unbond { bond: b });
+                        unbonding.push((b, h));
+                    }
+                }
+                6 if !unbonding.is_empty() => {
+                    let i = rng.gen_range(0..unbonding.len());
+                    if unbonding[i].1 + 3 <= h && touched.insert(unbonding[i].0) {
+                        let (b, _) = unbonding.swap_remove(i);
+                        a.push(Action::Withdraw { bond: b });
+                    }
+                }
+                7 if !unbonding.is_empty() => {
+                    let i = rng.gen_range(0..unbonding.len());
+                    if touched.insert(unbonding[i].0) {
+                        let (b, _) = unbonding.swap_remove(i);
+                        a.push(Action::Burn { bond: b });
+                    }
+                }
+                8 if !live.is_empty() => {
+                    let i = rng.gen_range(0..live.len());
+                    if touched.insert(live[i]) {
+                        let b = live.swap_remove(i);
+                        a.push(Action::Burn { bond: b });
+                    }
+                }
+                9..=11 => {
+                    a.push(Action::ConvertShare { bond: next, finalizer: rng.gen_range(0..16), per_million: rng.gen_range(1..=900_000) });
+                    touched.insert(next);
+                    live.push(next);
+                    next += 1;
+                }
+                _ => {}
+            }
+        }
+        let pos = if rng.gen_bool(0.1) { 0 } else { BLOCK_POS };
+        let mut b = block(a, pos);
+        b.absence = Absence { seed, height: h, per_million: 200_000 };
+        blocks.push(b);
+    }
+    blocks
+}
+
+/// Resolves the scenario's conversions for `policy` (each model then sees the same amounts).
+fn for_policy(policy: Policy, blocks: &[Block]) -> Vec<Block> {
+    resolve_conversions(policy, blocks, 10)
+}
+
 /// Random adversarial blocks: amounts from one zat to 2^50, rewards from nothing to `lump` (a
 /// thousandth of the money supply, or an ordinary block), retargets, unbonds, slashes and
 /// absences, with principal staked plus issuance kept within 16 × MAX_MONEY.
@@ -302,6 +380,8 @@ fn scenarios() -> Vec<(&'static str, Vec<Block>)> {
         ("random-2", random_adversarial(2, 3000, MAX_MONEY / 1000)),
         ("random-ordinary-1", random_adversarial(1, 3000, BLOCK_POS)),
         ("random-ordinary-2", random_adversarial(2, 3000, BLOCK_POS)),
+        ("lifecycle-1", lifecycle(1, 2000)),
+        ("lifecycle-2", lifecycle(2, 2000)),
     ]
 }
 
@@ -329,7 +409,9 @@ fn line(name: &str, policy: &Policy, r: &Report) -> String {
 fn torture_lab() {
     for (name, blocks) in scenarios() {
         for policy in policies() {
-            let trace = trace_with(&mut Reference::new(policy).with_integer_stakes(), &blocks, 1);
+            let blocks = for_policy(policy, &blocks);
+            let blocks = for_policy(policy, &blocks);
+        let trace = trace_with(&mut Reference::new(policy).with_integer_stakes(), &blocks, 1);
             for (mut model, _) in models(policy) {
                 let r = run(model.as_mut(), &blocks, &trace, policy.roster_n);
                 println!("{}", line(name, &policy, &r));
@@ -348,6 +430,7 @@ fn torture_debug() {
     let (name, p) = which.split_once('/').expect("<scenario>/<policy index>");
     let policy = policies()[p.parse::<usize>().expect("an index")];
     for (n, blocks) in scenarios().into_iter().filter(|(n, _)| *n == name) {
+        let blocks = for_policy(policy, &blocks);
         let trace = trace_with(&mut Reference::new(policy).with_integer_stakes(), &blocks, 1);
         for (mut model, relied) in models(policy) {
             if relied {
@@ -370,7 +453,9 @@ const LUMPY: [&str; 2] = ["random-1", "random-2"];
 fn every_model_conserves_and_never_panics() {
     for (name, blocks) in scenarios() {
         for policy in policies() {
-            let trace = trace_with(&mut Reference::new(policy).with_integer_stakes(), &blocks, 1);
+            let blocks = for_policy(policy, &blocks);
+            let blocks = for_policy(policy, &blocks);
+        let trace = trace_with(&mut Reference::new(policy).with_integer_stakes(), &blocks, 1);
             for (mut model, _) in models(policy) {
                 let r = run(model.as_mut(), &blocks, &trace, policy.roster_n);
                 let at = line(name, &policy, &r);
@@ -398,7 +483,9 @@ fn relied_on_models_stay_within_bounds() {
     for (name, blocks) in scenarios() {
         let lumpy = LUMPY.contains(&name);
         for policy in policies() {
-            let trace = trace_with(&mut Reference::new(policy).with_integer_stakes(), &blocks, 1);
+            let blocks = for_policy(policy, &blocks);
+            let blocks = for_policy(policy, &blocks);
+        let trace = trace_with(&mut Reference::new(policy).with_integer_stakes(), &blocks, 1);
             for (mut model, relied) in models(policy) {
                 if !relied {
                     continue;
@@ -444,6 +531,7 @@ fn controls_fail_where_rescaling_matters() {
         ("whole-supply-to-one-zat", whole_supply_to_one_zat(), Policy::FU1, 1e3),
     ];
     for (name, blocks, policy, control_loss) in cases {
+        let blocks = for_policy(policy, &blocks);
         let trace = trace_with(&mut Reference::new(policy).with_integer_stakes(), &blocks, 1);
         let mut failed = 0;
         for (mut model, relied) in models(policy) {
@@ -506,16 +594,7 @@ fn f1_reports_rewards_past_the_issuance_bound() {
 fn apply(m: &mut SharePool, block: &Block) {
     m.begin_block(1000);
     for a in &block.actions {
-        match *a {
-            Action::Create { bond, amount, finalizer } => m.create(bond, amount, finalizer),
-            Action::Retarget { bond, to } => m.retarget(bond, to),
-            Action::Unbond { bond } => {
-                m.unbond(bond);
-            }
-            Action::Burn { bond } => {
-                m.burn(bond);
-            }
-        }
+        apply_action(m, a);
     }
     m.pay(block.pos_total);
 }
@@ -533,6 +612,8 @@ fn undo_across_rescales_is_exact() {
         ("ratchet-retargets", ratchet_with_retargets(200), Policy::FU1, BankRep::RosterShares, true, true),
         ("whole-supply-to-one-zat", whole_supply_to_one_zat(), Policy::FU1, BankRep::RosterShares, true, true),
         ("random-ordinary-1", random_adversarial(1, 1500, BLOCK_POS), Policy::FU1, BankRep::RosterShares, true, false),
+        ("lifecycle-1", for_policy(Policy::FU1, &lifecycle(1, 1500)), Policy::FU1, BankRep::RosterShares, true, false),
+        ("lifecycle-2/never", for_policy(never, &lifecycle(2, 1500)), never, BankRep::Zats, false, false),
     ];
     let mut rng = ChaCha20Rng::seed_from_u64(5);
     for (name, blocks, policy, banks, kinetic, rescales) in cases {
@@ -569,6 +650,7 @@ fn history_across_rescales_matches_live_reads() {
         ("ratchet-whole-supply", ratchet(60, MAX_MONEY / 60, 2), never, BankRep::Zats, true),
         ("ratchet-retargets", ratchet_with_retargets(200), Policy::FU1, BankRep::RosterShares, true),
         ("random-ordinary-2", random_adversarial(2, 1500, BLOCK_POS), Policy::FU1, BankRep::RosterShares, false),
+        ("lifecycle-1", for_policy(Policy::FU1, &lifecycle(1, 1500)), Policy::FU1, BankRep::RosterShares, false),
     ];
     for (name, blocks, policy, banks, rescales) in cases {
         let mut m = pool(policy, banks, 32, 8, false);
@@ -579,13 +661,14 @@ fn history_across_rescales_matches_live_reads() {
         for b in &blocks {
             for a in &b.actions {
                 match *a {
-                    Action::Create { bond, .. } => {
+                    Action::Create { bond, .. } | Action::Convert { bond, .. } => {
                         active.insert(bond);
                     }
                     Action::Unbond { bond } | Action::Burn { bond } => {
                         active.remove(&bond);
                     }
-                    Action::Retarget { .. } => {}
+                    Action::Retarget { .. } | Action::Withdraw { .. } => {}
+                    Action::ConvertShare { .. } => unreachable!("resolved before running"),
                 }
             }
             apply(&mut m, b);
@@ -614,24 +697,28 @@ fn torture_roster_debug() {
     let (name, p) = which.split_once('/').expect("<scenario>/<policy index>");
     let policy = policies()[p.parse::<usize>().expect("an index")];
     let (_, blocks) = scenarios().into_iter().find(|(n, _)| *n == name).expect("a scenario");
+    let blocks = for_policy(policy, &blocks);
     let (mut model, _) = models(policy).into_iter().next().expect("a model");
     let mut reference = Reference::new(policy).with_integer_stakes();
     let mut shown = 0;
     for (h, b) in blocks.iter().enumerate() {
         for a in &b.actions {
+            let unbonding_before = model.unbonding(a.bond()).is_some();
+            apply_action(model.as_mut(), a);
             match *a {
-                Action::Create { bond, amount, finalizer } => {
-                    model.create(bond, amount, finalizer);
-                    Ideal::create(&mut reference, bond, amount, finalizer);
-                }
-                Action::Retarget { bond, to } => {
-                    model.retarget(bond, to);
-                    Ideal::retarget(&mut reference, bond, to);
-                }
-                Action::Unbond { bond } | Action::Burn { bond } => {
-                    model.unbond(bond);
+                Action::Create { bond, amount, finalizer } => Ideal::create(&mut reference, bond, amount, finalizer),
+                Action::Retarget { bond, to } => Ideal::retarget(&mut reference, bond, to),
+                Action::Unbond { bond } => {
                     Ideal::remove(&mut reference, bond);
                 }
+                Action::Burn { bond } => {
+                    if !unbonding_before {
+                        Ideal::remove(&mut reference, bond);
+                    }
+                }
+                Action::Withdraw { .. } => {}
+                Action::Convert { bond, finalizer, amount } => Ideal::convert(&mut reference, bond, finalizer, amount),
+                Action::ConvertShare { .. } => unreachable!("resolved before running"),
             }
         }
         model.set_absence(b.absence);
@@ -651,4 +738,153 @@ fn torture_roster_debug() {
             }
         }
     }
+}
+
+/// Converting exactly what a bank reads (as a wallet reading its node would) gives a bond that
+/// reads back exactly that, empties the bank, and moves neither the finalizer's stake nor the
+/// roster: the bank's shares move to the bond (`DECISION_CONVERSION_MOVES_CEIL_SHARES`). An idle
+/// bank's conversion is minted like a deposit and may read one zat short.
+#[test]
+fn whole_bank_conversion_reads_back_exactly() {
+    let policy = Policy { roster_n: 4, ..Policy::FU1 };
+    let mut m = SharePool::new(policy, Options::pencilled());
+    let mut principal_in = 0u128;
+    for i in 0..12u32 {
+        let amount = 10u64.pow(6 + i % 5) + i as u64;
+        m.create(i, amount, i % 6);
+        principal_in += amount as u128;
+    }
+    let mut next = 1000u32;
+    let (mut roster_conversions, mut idle_conversions) = (0, 0);
+    for h in 0..400u32 {
+        if h % 40 == 0 {
+            // A whale moving from finalizer to finalizer pulls each onto the roster and pushes
+            // another off it, so banks are left behind idle.
+            if h == 0 {
+                m.create(999, 100_000_000_000, 0);
+                principal_in += 100_000_000_000;
+            } else {
+                m.retarget(999, (h / 40) % 6);
+            }
+        }
+        m.pay(BLOCK_POS);
+        let roster = m.paid_roster();
+        for f in 0..6u32 {
+            let bank = m.bank(f);
+            // Roster banks convert now and then, so banks build up and some are left behind when
+            // their finalizer leaves the roster; idle banks convert as soon as they appear.
+            if bank == 0 || (roster.contains(&f) && (h + 11 * f) % 53 != 0) {
+                continue;
+            }
+            let (stake_before, on_roster) = (m.stakes().into_iter().find(|&(x, _)| x == f).map(|(_, s)| s), roster.contains(&f));
+            m.convert(next, f, bank);
+            let value = m.value(next);
+            assert_eq!(m.bank(f), 0, "block {h}: finalizer {f}'s bank after converting all {bank}");
+            let stake_after = m.stakes().into_iter().find(|&(x, _)| x == f).map(|(_, s)| s);
+            if on_roster {
+                assert_eq!(value, bank, "block {h}: a roster bank's conversion reads back exactly");
+                assert_eq!(stake_before, stake_after, "block {h}: converting a roster bank moves no stake");
+                roster_conversions += 1;
+            } else {
+                assert!(value + 1 >= bank && value <= bank, "block {h}: an idle bank's conversion of {bank} reads {value}");
+                idle_conversions += 1;
+            }
+            next += 1;
+        }
+        let ledger = m.ledger();
+        assert_eq!(ledger.held + ledger.burned, principal_in + BLOCK_POS as u128 * (h as u128 + 1), "block {h}: conservation");
+    }
+    assert!(roster_conversions > 10 && idle_conversions > 2, "{roster_conversions} roster and {idle_conversions} idle conversions");
+}
+
+/// The pool keyed by the node's own key types (`BondKey`, `PubKeyID`) behaves exactly as the pool
+/// keyed by `u32`s under an order-preserving map, over the whole lifecycle with conversions: the
+/// same values, banks, stakes, rosters and ledger after every block. So the generic keys change
+/// nothing but the type, and ties break by key order (`DECISION_KEYS_GENERIC_IN_NODE_ORDER`).
+#[test]
+fn node_keys_match_u32_keys() {
+    use zebra_chain::block::PubKeyID;
+    use zebra_state::BondKey;
+    let key = |tag: u8, id: u32| {
+        let mut k = [0u8; 32];
+        k[0] = tag;
+        k[1..5].copy_from_slice(&id.to_be_bytes());
+        k
+    };
+    let (bk, fk) = (|id: u32| BondKey(key(1, id)), |id: u32| PubKeyID(key(2, id)));
+    let policy = Policy { roster_n: 6, ..Policy::FU1 };
+    let blocks = for_policy(policy, &lifecycle(3, 1500));
+    let mut by_id = SharePool::new(policy, Options::pencilled());
+    let mut by_key: SharePool<BondKey, PubKeyID> = SharePool::with_keys(policy, Options::pencilled());
+    let mut active = std::collections::BTreeSet::new();
+    for (h, b) in blocks.iter().enumerate() {
+        for a in &b.actions {
+            apply_action(&mut by_id, a);
+            match *a {
+                Action::Create { bond, amount, finalizer } => {
+                    by_key.create(bk(bond), amount, fk(finalizer));
+                    active.insert(bond);
+                }
+                Action::Retarget { bond, to } => by_key.retarget(bk(bond), fk(to)),
+                Action::Unbond { bond } => {
+                    by_key.unbond(bk(bond));
+                    active.remove(&bond);
+                }
+                Action::Withdraw { bond } => {
+                    by_key.withdraw(bk(bond));
+                }
+                Action::Burn { bond } => {
+                    by_key.burn(bk(bond));
+                    active.remove(&bond);
+                }
+                Action::Convert { bond, finalizer, amount } => {
+                    by_key.convert(bk(bond), fk(finalizer), amount);
+                    active.insert(bond);
+                }
+                Action::ConvertShare { .. } => unreachable!("resolved"),
+            }
+        }
+        by_id.pay(b.pos_total);
+        by_key.pay(b.pos_total);
+        let roster: Vec<PubKeyID> = by_id.paid_roster().into_iter().map(fk).collect();
+        assert_eq!(by_key.paid_roster(), roster, "block {h}: rosters");
+        for &bond in &active {
+            assert_eq!(by_key.value(bk(bond)), by_id.value(bond), "block {h}: bond {bond}");
+        }
+        for f in 0..16u32 {
+            assert_eq!(by_key.bank(fk(f)), by_id.bank(f), "block {h}: bank {f}");
+        }
+        let stakes: Vec<(PubKeyID, u64)> = by_id.stakes().into_iter().map(|(f, s)| (fk(f), s)).collect();
+        assert_eq!(by_key.stakes(), stakes, "block {h}: stakes");
+        assert_eq!(by_key.ledger(), by_id.ledger(), "block {h}: ledger");
+    }
+    assert!(active.len() > 50, "the scenario kept {} bonds active", active.len());
+}
+
+/// The history keeps each distinct roster once and names members by index: at every height the
+/// member and index lookups agree with the roster that block was paid with.
+#[test]
+fn history_names_roster_members_by_index() {
+    let policy = Policy { roster_n: 6, ..Policy::FU1 };
+    let blocks = for_policy(policy, &lifecycle(4, 1500));
+    let mut m = SharePool::new(policy, Options::pencilled());
+    m.enable_journal();
+    m.enable_history();
+    let mut paid = Vec::new();
+    for b in &blocks {
+        apply(&mut m, b);
+        paid.push(m.paid_roster());
+    }
+    for (h, roster) in paid.iter().enumerate() {
+        let h = h as u32;
+        assert_eq!(m.roster_at(h).as_ref(), Some(roster), "roster at {h}");
+        for (i, &f) in roster.iter().enumerate() {
+            assert_eq!(m.roster_member_at(h, i as u16), Some(f), "member {i} at {h}");
+            assert_eq!(m.roster_index_at(h, f), Some(i as u16), "index of {f} at {h}");
+        }
+        assert_eq!(m.roster_member_at(h, roster.len() as u16), None);
+    }
+    let changes = paid.windows(2).filter(|w| w[0] != w[1]).count() + 1;
+    assert_eq!(m.rosters_recorded(), changes, "one record per distinct consecutive roster");
+    assert!(changes < paid.len() / 2, "{changes} rosters over {} blocks: stored on change", paid.len());
 }

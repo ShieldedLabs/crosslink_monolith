@@ -5,6 +5,11 @@ pub type BondId = u32;
 /// A finalizer, as the workload names it. Ordered as the node orders finalizer keys.
 pub type FinId = u32;
 
+/// What a bond or finalizer key must offer: the node's keys (`BondKey`, `PubKeyID`) and the
+/// workload's `u32` ids alike. Its order is the node's tie-break order (`DECISION_KEYS_GENERIC_IN_NODE_ORDER`).
+pub trait Key: Ord + Copy + std::fmt::Debug + std::hash::Hash {}
+impl<T: Ord + Copy + std::fmt::Debug + std::hash::Hash> Key for T {}
+
 /// Value accounting a model reports, for the runner's conservation check:
 /// `held + burned + paid_out == principal_in + issued`, and every value read is within `held`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -20,10 +25,21 @@ pub trait Model {
 
     fn create(&mut self, bond: BondId, amount: u64, finalizer: FinId);
     fn retarget(&mut self, bond: BondId, to: FinId);
-    /// The bond stops earning; returns its value, which is now fixed and leaves the model.
+    /// The bond starts unbonding: its value is fixed and returned, it stops earning and stops
+    /// counting toward its finalizer's stake, and the model holds the value until [`Model::withdraw`].
     fn unbond(&mut self, bond: BondId) -> u64;
-    /// A slash burns the bond; returns the value burned (counted in [`Ledger::burned`]).
+    /// An unbonding bond is withdrawn: returns its fixed value, which now leaves the model.
+    fn withdraw(&mut self, bond: BondId) -> u64;
+    /// A slash burns the bond, active or unbonding; returns the value burned (counted in
+    /// [`Ledger::burned`]).
     fn burn(&mut self, bond: BondId) -> u64;
+    /// `ConvertFinalizerRewardToDelegationBond`: moves `amount` zats from `finalizer`'s bank
+    /// into a new bond aimed at `finalizer`. The caller has checked `amount <= self.bank(finalizer)`,
+    /// as the node's check does.
+    fn convert(&mut self, bond: BondId, finalizer: FinId, amount: u64) {
+        let _ = (bond, finalizer, amount);
+        unimplemented!("{} does not model bank conversion", self.name())
+    }
     /// Pays one block's PoS total.
     fn pay(&mut self, pos_total: u64);
     /// Which roster finalizers missed the next block's signature. Models that do not implement
@@ -34,6 +50,8 @@ pub trait Model {
 
     /// An active bond's value now.
     fn value(&self, bond: BondId) -> u64;
+    /// An unbonding bond's fixed value.
+    fn unbonding(&self, bond: BondId) -> Option<u64>;
     /// A finalizer's bank now.
     fn bank(&self, finalizer: FinId) -> u64;
     /// Every finalizer with stake: active bonds aimed at it plus its bank. Any order.
@@ -68,8 +86,8 @@ pub trait Model {
 }
 
 /// Ranks `(finalizer, stake)` as the node does: descending `(stake, key)`, first `n`.
-pub fn rank(stakes: Vec<(FinId, u64)>, n: usize) -> Vec<FinId> {
-    let mut ranked: Vec<(u64, FinId)> = stakes.into_iter().map(|(f, s)| (s, f)).collect();
+pub fn rank<F: Key>(stakes: Vec<(F, u64)>, n: usize) -> Vec<F> {
+    let mut ranked: Vec<(u64, F)> = stakes.into_iter().map(|(f, s)| (s, f)).collect();
     ranked.sort_by_key(|&(stake, f)| std::cmp::Reverse((stake, f)));
     ranked.into_iter().take(n).map(|(_, f)| f).collect()
 }
