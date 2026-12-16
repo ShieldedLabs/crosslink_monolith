@@ -85,8 +85,9 @@ const PREFIX: usize = 36; // magic, version, Nmax, Bmax, payload length
 const CHECKSUM: usize = 32;
 // All scalar records, option tags, length words, and headers fit below this
 // allowance (including both CONFIGs and the complete DESC). Unused bytes are zero.
-// The four headers (three slots and the own header) are counted apart, at their longest.
-const SCALAR_BYTES: usize = 4096 + 4 * super::wire::MAX_HEADER_BYTES;
+// The four headers (three slots and the own header) and the three own votes are counted
+// apart, at their longest: with Bonsai each is about 15.7 KB co-signed, far past the 4 KB.
+const SCALAR_BYTES: usize = 4096 + 4 * super::wire::MAX_HEADER_BYTES + 3 * OPTIONAL_VOTE_BYTES;
 // Identity, tagged hot key, key version and weight.
 const MEMBER_BYTES: usize = 32 + MAX_TAGGED_PUBLIC_KEY_BYTES + 8 + 8;
 const MIN_MEMBER_BYTES: usize = 32 + 1 + 32 + 8 + 8;
@@ -1589,6 +1590,65 @@ mod tests {
             proposal_published: true,
         });
         m
+    }
+
+    // Every record at its longest: the longest scheme's hot keys in both banks, a co-signed
+    // vote of the longest signatures in every row of every region and in each own slot, and
+    // co-signed headers with every optional field set.
+    fn full(limits: Limits) -> MemoryStore {
+        let longest = || Sig::from_tagged(zcash_primitives::bft::scheme::TaggedSignature::longest().as_bytes()).unwrap();
+        let cosig = || Some(CoSig { key_version: u64::MAX, signature: longest() });
+        let mut m = populated(limits);
+        for config in m.configs.iter_mut().flatten() {
+            let mut members = config.members.clone();
+            for member in members.iter_mut() {
+                if MAX_TAGGED_PUBLIC_KEY_BYTES == 1 + Scheme::Bonsai040.public_key_len() {
+                    member.hot_key = PublicKey::Bonsai040([member.identity[0]; 40]);
+                }
+                member.key_version = u64::MAX;
+            }
+            *config = if config.crosslink {
+                Config::crosslink(config.domain, members, config.max_body, config.rho, config.timeouts)
+            } else {
+                Config::new(config.domain, members, config.max_body, config.rho, config.timeouts)
+            }
+            .unwrap();
+        }
+        m.descriptor.as_mut().unwrap().config = m.configs[0].as_ref().unwrap().hash;
+        let vote = |kind| {
+            Some(Vote {
+                content: VoteContent { height: u64::MAX, round: u64::MAX, kind, id: Some([11; 32]), signer: u32::MAX },
+                signature: longest(),
+                cosig: cosig(),
+            })
+        };
+        *m.own = [VoteKind::Enter, VoteKind::Prevote, VoteKind::Precommit].map(vote);
+        for region in m.regions.iter_mut() {
+            *region = vec![vote(VoteKind::Precommit); limits.max_members];
+        }
+        for header in m.headers.iter_mut().chain([&mut *m.own_header]) {
+            let h = header.as_mut().unwrap();
+            h.content.valid_round = Some(u64::MAX);
+            h.signature = longest();
+            h.cosig = cosig();
+        }
+        m
+    }
+
+    #[test]
+    fn a_full_twelve_member_image_of_the_longest_records_checkpoints() {
+        let limits = Limits { max_members: 12, max_body: 1024 };
+        let mut image = vec![0; image_size(limits).unwrap()];
+        encode(&MemoryStore::default(), limits, &mut image).unwrap();
+        let mut store = DurableStore::open_buffered(Block { image, replacements: 0, fail: None }, limits).unwrap();
+        store.memory = full(limits);
+        store.dirty = true;
+        store.flush().unwrap();
+        assert!(!store.is_poisoned());
+        let written = store.into_backend().image;
+        let mut again = vec![0; written.len()];
+        encode(&decode(&written, limits).unwrap(), limits, &mut again).unwrap();
+        assert!(again == written, "the full image changed on reopening");
     }
 
     fn assert_original_image(m: &MemoryStore, limits: Limits, image: &mut [u8]) -> usize {
