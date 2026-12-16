@@ -1,7 +1,12 @@
 """Regression cases for the NET-S001 trace checker. Run with python3 -B -m unittest."""
 
+from pathlib import Path
+import shutil
+import tempfile
 import unittest
+from unittest.mock import patch
 
+import check_trace
 from check_trace import check, observations
 
 
@@ -54,6 +59,17 @@ class TraceTests(unittest.TestCase):
 
     def test_duplicate_disconnect_cannot_extend_deadline(self):
         self.replay("80.000000000 Disconnected\n100.000000000 End\n", "ValidEpisode")
+
+    def test_spec_catches_incorrect_clock_reset(self):
+        # Only change the running clock. The reviewed statement must still reject this trace.
+        with tempfile.TemporaryDirectory() as tmp:
+            seed = Path(tmp)
+            for folder in ("spec", "models", "traces"):
+                shutil.copytree(check_trace.HERE.parent / folder, seed / folder)
+            clock = seed / "models/DeadlineClock.tla"
+            clock.write_text(clock.read_text().replace('"SendFresh"', '"SendFresh", "DialRequested"'))
+            with patch.object(check_trace, "HERE", seed / "traces"):
+                self.replay("80.000000000 DialRequested\n91.000000000 End\n", "SpecAgreement")
 
     def test_malformed_traces(self):
         for text in (

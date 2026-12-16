@@ -1,52 +1,31 @@
 ---------------------------- MODULE SeedDeadline ----------------------------
-(*
-    NET-S001:
-        After A loses its authenticated session with seed B, A has 90 seconds
-        to send the first packet of a fresh handshake. Each fresh send renews
-        the deadline. Authentication in either direction ends the obligation.
-        A can retry as early and as often as it likes.
+EXTENDS Integers, Sequences
 
-    Clock:
-        A pair <<whole seconds, remaining nanoseconds>> measures elapsed time.
-        The empty tuple means A is connected and the clock is off. Both the
-        reference policy and the trace checker use these same clock rules.
-*)
-EXTENDS Integers
-
+\* One seed, ordered observations. Each timestamp is <<seconds, nanoseconds>>.
+\* Disconnected is an observed loss. SendFresh is the first packet of a NEW
+\* handshake. End marks the end of observation, including any final silence.
 MaxGap == 90
-Billion == 1000000000
-Off == <<>>
-Zero == <<0, 0>>
+Starts == {"Disconnected", "SendFresh"}
+Stops == {"InboundAuthenticated", "OutboundAuthenticated"}
 
-(*
-    AfterEvent:
-        Apply the event only after checking the time just before it. Asking
-        to dial, reporting failure or resending the same packet changes nothing.
-*)
-AfterEvent(age, event) ==
-    CASE event \in {"Disconnected", "SendFresh"} -> Zero
-      [] event \in {"InboundAuthenticated", "OutboundAuthenticated"} -> Off
-      [] OTHER -> age
+\* Exactly 90 seconds is on time. One nanosecond more is late.
+OnTime(start, finish) ==
+    LET seconds == finish[1] - start[1]
+    IN seconds < MaxGap \/ (seconds = MaxGap /\ finish[2] <= start[2])
 
-(*
-    Elapse:
-        Advance an active clock between two ordered timestamps. Split seconds
-        and nanoseconds so TLC can use small integers without rounding time.
-*)
-Elapse(age, earlier, later) ==
-    IF age = Off THEN Off
-    ELSE LET ns == age[2] + later[2] - earlier[2]
-             seconds == age[1] + (later[1] - earlier[1])
-         IN IF ns < 0 THEN <<seconds - 1, ns + Billion>>
-            ELSE IF ns >= Billion THEN <<seconds + 1, ns - Billion>>
-            ELSE <<seconds, ns>>
-
-(*
-    WithinDeadline:
-        Exactly 90 seconds is on time. One nanosecond later is too late,
-        even if the next event would reset or stop the clock.
-*)
-WithinDeadline(age) ==
-    IF age = Off THEN TRUE
-    ELSE age[1] < MaxGap \/ age = <<MaxGap, 0>>
+\* Keep only events that can start or stop a budget, plus End.
+\* Queueing, failure and retransmission cannot reset the deadline.
+NETS001(rows) ==
+    LET marks == SelectSeq(rows, LAMBDA r : r.event \in Starts \cup Stops \cup {"End"})
+    IN  /\ Len(marks) >= 2
+        /\ marks[1].event = "Disconnected"
+        /\ marks[Len(marks)].event = "End"
+        /\ \A i \in 1..(Len(marks) - 1) :
+            LET a == marks[i]
+                b == marks[i + 1]
+            IN IF a.event \in Starts
+               THEN /\ b.event # "Disconnected"
+                    /\ OnTime(a.at, b.at)
+               ELSE /\ a.event \in Stops
+                    /\ b.event \in {"Disconnected", "End"}
 =============================================================================

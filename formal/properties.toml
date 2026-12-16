@@ -1,5 +1,5 @@
 # Directory and artifact paths start at the repository root.
-# Human review paths start at the property's directory.
+# The reviewed specification is relative to the property directory.
 [[property]]
 id = "NET-S001"
 title = "Seed retry deadline"
@@ -11,36 +11,43 @@ packet of another fresh handshake unless a live authenticated session has been e
 assumptions = [
     "The node keeps running with a stable configured seed identity and address.",
     "Unrelated work leaves enough capacity to dial. The seed may remain silent.",
-    "The reference policy allows one second of dispatch delay. Rust has its own timers.",
 ]
-proof = "No general Rust proof. TLC explores the configured finite model."
+proof = """
+TLC checks a finite example policy. Packet replay compares NETS001 with an incremental
+clock on observed traces. There is no general proof about the Rust implementation."""
 limitation = """
 STP is opaque. A command accepted by STP is not evidence of a fresh packet.
 The loopback check uses receive times as approximations of send times."""
 
-# An engineer MUST check every file below against the intended requirement.
-# Automated checks cannot establish that the formalization captures that intent.
+# The engineer reviews the pass condition and its definitions in this one file.
 [property.human_review]
-"spec/SeedDeadline.tla" = """
-Check MaxGap, AfterEvent, Elapse and WithinDeadline. Does observed loss start a 90 s budget?
-Does only a fresh first packet renew it, with authentication in either direction ending it?
-Exactly 90 s must pass and one nanosecond more must fail, even on a callback."""
-"models/SeedReconnect.tla" = """
-Check Init, Tick, SendFresh, Next and RetryDeadline. Can the seed stay silent forever?
-Does time spent queued count? Is the deadline independent of the progress assumptions
-used for eventual recovery?"""
-"models/SeedReconnect.cfg" = """
-Check that TLC tests RetryDeadline as an invariant. Are the 89 s retry and 1 s dispatch
-bounds justified for this example policy? The requirement permits earlier retries."""
-"traces/TraceValidation.tla" = """
-Check Next, ValidEpisode and RetryDeadline. Does replay charge elapsed time before each
-event, including End? A repeated loss during an outage must never extend the budget."""
-"traces/TraceValidation.cfg" = """
-Check that TLC applies both ValidEpisode and RetryDeadline to the supplied observations."""
+spec = "spec/SeedDeadline.tla"
+statements = ["NETS001"]
+definitions = ["MaxGap", "Starts", "Stops", "OnTime"]
 
-# Supporting evidence includes a separate diagnostic for STP command acceptance.
+# Separate question for the implementer. How does the evidence relate to this claim?
+# Keys refer to labels in property.artifacts.
+[property.correspondence]
+"Reference model" = """
+Does the model count queue time and allow a silent seed? Check the example policy's
+89 s retry and 1 s dispatch allowance separately from the 90 s requirement."""
+"Packet replay" = """
+Does SpecAgreement compare NETS001 with the incremental clock? Check that TLC enables
+ValidEpisode, SpecAgreement and RetryDeadline, including at the final End row."""
+"Loopback" = """
+Does SendFresh identify the first packet of a new handshake? Check how the receiver
+distinguishes retransmissions and accounts for scheduling delay."""
+"Node replay" = """
+Does HandoffDeadline stay separate from packet evidence? An accepted command may
+never cause a fresh packet."""
+
 [property.artifacts]
 "Guide" = "zebra-crosslink/peer-networking/formal/seed_networking/README.md"
+"Reference model" = "zebra-crosslink/peer-networking/formal/seed_networking/models/SeedReconnect.tla"
+"Policy config" = "zebra-crosslink/peer-networking/formal/seed_networking/models/SeedReconnect.cfg"
+"Clock" = "zebra-crosslink/peer-networking/formal/seed_networking/models/DeadlineClock.tla"
+"Packet replay" = "zebra-crosslink/peer-networking/formal/seed_networking/traces/TraceValidation.tla"
+"Replay config" = "zebra-crosslink/peer-networking/formal/seed_networking/traces/TraceValidation.cfg"
 "Node replay" = "zebra-crosslink/peer-networking/formal/seed_networking/traces/NodeTrace.tla"
 "Directed cases" = "zebra-crosslink/peer-networking/formal/seed_networking/scenarios/Directed.tla"
 "Mutations" = "zebra-crosslink/peer-networking/formal/seed_networking/mutations/cases.toml"

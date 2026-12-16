@@ -5,7 +5,7 @@
         disconnect. The last row marks the end of observation, even if A
         stayed silent. There is no scheduling or delivery assumption here.
 *)
-EXTENDS SeedDeadline, Sequences
+EXTENDS DeadlineClock
 
 CONSTANT Rows
 VARIABLES row, age
@@ -44,4 +44,14 @@ ValidEpisode ==
         This checks the observed prefix only. Recovery needs a separate model.
 *)
 RetryDeadline == WithinDeadline(age)
+
+\* At the first missed deadline or at End, compare the independent statement
+\* with the running clock. Keep the row and age for a useful counterexample.
+\* ValidEpisode rejects malformed observations before this comparison.
+SpecAgreement ==
+    IF row = Len(Rows) THEN NETS001(Rows) = RetryDeadline
+    ELSE IF ~RetryDeadline
+         THEN LET stop == [event |-> "End", at |-> Rows[row].at]
+              IN ~NETS001(SubSeq(Rows, 1, row - 1) \o <<stop>>)
+         ELSE TRUE
 =============================================================================

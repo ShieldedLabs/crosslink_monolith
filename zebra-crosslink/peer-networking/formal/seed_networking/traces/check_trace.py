@@ -58,9 +58,9 @@ def observations(text):
 def check(text):
     module, data = observations(text)
     with tempfile.TemporaryDirectory() as directory:
-        for name in ("SeedDeadline.tla", f"{module}.tla", f"{module}.cfg"):
-            source = HERE.parent / "spec" if name == "SeedDeadline.tla" else HERE
-            shutil.copyfile(source / name, Path(directory) / name)
+        for path in (HERE.parent / "spec/SeedDeadline.tla", HERE.parent / "models/DeadlineClock.tla",
+                     HERE / f"{module}.tla", HERE / f"{module}.cfg"):
+            shutil.copy(path, directory)
         (Path(directory) / "Replay.tla").write_text(
             f"---- MODULE Replay ----\nEXTENDS {module}\n"
             f"Observations == <<\n{data}\n>>\n====\n"

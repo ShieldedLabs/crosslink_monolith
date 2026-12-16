@@ -13,35 +13,48 @@ This requirement assumes A keeps running, B stays configured with the same ident
 unrelated work leaves capacity for a dial. An outstanding attempt to B can hang forever. A must
 still make its next attempt on time.
 
-## Where to start
+## Review the pass condition
 
-Start with the required files and review questions under `[property.human_review]` for
-`NET-S001` in the [registry](../../../../formal/properties.toml). The
-[review guide](../../../../formal/README.md) explains how to compare them with the intended
-requirement. The handoff diagnostic and directed scenarios provide supporting evidence.
+Read **`NETS001(rows)` in [SeedDeadline.tla](spec/SeedDeadline.tla)**. The whole specification
+fits in one file. The [registry](../../../../formal/properties.toml) names this statement and
+its four definitions under `[property.human_review]`.
 
-See [the advisory suite](#advisory-suite) for setup, commands and measured runtimes.
+A row records an event and its time for one seed. Times are ordered pairs of seconds and
+nanoseconds. The trace begins at observed loss and includes an explicit final `End` row.
 
-[SeedDeadline.tla](spec/SeedDeadline.tla) defines NET-S001. It says when the clock starts, resets
-and stops, and when a gap is too long. Two checks share these rules.
+1. `Starts` lists the events that open a new 90 s budget. `Stops` lists the two ways to
+   authenticate. `MaxGap` gives the limit in seconds.
+2. `NETS001` keeps those events and `End`. Look at each consecutive pair. After loss or
+   a fresh send, the next mark must arrive on time. A duplicate loss cannot reset the clock.
+   After authentication, any amount of time may pass before the next loss or `End`.
+3. `OnTime` compares the timestamps. When their whole seconds differ by 90, the later
+   nanosecond field must be no greater than the earlier one.
 
-```text
-                      SeedDeadline.tla
-                       /             \
-                      /               \
-            SeedReconnect.tla     TraceValidation.tla
-             example policy        one recorded run
-                    |                     |
-               TLC explores          TLC replays
-               all choices           every row
-```
+Try these cases by hand. Each starts with an observed loss at time zero.
 
-[SeedReconnect.tla](models/SeedReconnect.tla) chooses a retry policy and models packet delivery.
-[TraceValidation.tla](traces/TraceValidation.tla) uses observed timings. It accepts early
-retries and charges the full time spent in queues, even if dispatch takes more than one second.
+| Events after loss | Result | Why |
+| --- | --- | --- |
+| Fresh packet at 80 s, observation ends at 91 s | Pass | The last gap is 11 s. |
+| Retransmission at 80 s, observation ends at 91 s | Fail | The gap is 91 s. |
+| Authenticated callback at 90 s, observation ends at 200 s | Pass | The clock stops on time. |
+| Authenticated callback at 90.000000001 s, end at 200 s | Fail | The clock ran too long. |
 
-[NodeTrace.tla](traces/NodeTrace.tla) checks production decisions and command handoffs. STP exposes
-no fresh-send event, so this third check has a different scope.
+## Review the correspondence
+
+Use `[property.correspondence]` for this separate review. See the
+[advisory suite](#advisory-suite) for setup, commands and measured runtimes.
+
+- [Packet replay](traces/TraceValidation.tla) compares the reviewed `NETS001` statement
+  with a [running clock](models/DeadlineClock.tla). TLC checks `SpecAgreement` at the end of
+  the trace or at the first missed deadline. An early failure is compared against the prefix
+  ending at the offending timestamp. `ValidEpisode` checks session order and `RetryDeadline`
+  reports the first late row. A regression test deliberately resets the running clock on
+  a dial request and checks that the formal statement catches the mistake.
+- [The reference model](models/SeedReconnect.tla) explores a finite retry policy. It checks
+  the running clock against `OnTime` in each reachable state. Matching a finite set of traces
+  leaves equivalence between the clock and `NETS001` on arbitrary runs unproved.
+- [Node replay](traces/NodeTrace.tla) checks decisions and command handoffs. Only the
+  [loopback test][wire] observes packets. Its receive times approximate send times.
 
 ## What the model checks
 
@@ -96,12 +109,13 @@ hide this failure.
 
 From the repository root, run `python3 -B formal/tools/verify.py`. The current runner executes
 NET-S001 and related networking regressions. See the [runner guide](../../../../formal/README.md)
-for the advisory exit status and how to open the report.
+for the advisory exit status and where to find the results and logs.
 
-Use Python 3.11 or newer, the project's Rust build environment and TLC 2.19 on your path.
-On Nix, `tlaplus` provides the tested TLC version. The Rust tests require IPv6 loopback. The
-regtest uses Linux rootless user and network namespaces, `ip` and `unshare`. It never falls back
-to the host network. No CI workflow runs the suite.
+Run `python3 -B formal/tools/verify.py --check-prerequisites` to check setup without starting
+tests. All tiers require Python 3.11 or newer, a Git checkout, Cargo, rustc, TLC and IPv6 UDP
+loopback. On Nix, `tlaplus` provides the tested TLC version (2.19). The medium and full runs
+also require Linux rootless user and network namespaces, `ip` and `unshare`. The regtest never
+falls back to the host network. Cargo resolves build dependencies during the run.
 
 Each run stores its logs, scenario inputs and traces under `zebra-crosslink/target/formal-*/`.
 The two-node test also generates local test identities there. The JSON records the toolchain,

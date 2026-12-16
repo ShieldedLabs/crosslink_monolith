@@ -10,7 +10,7 @@
         90-second budget for handing commands to STP after a loss. This is
         a diagnostic only. A handoff cannot establish NET-S001.
 *)
-EXTENDS SeedDeadline, Sequences
+EXTENDS DeadlineClock
 
 CONSTANT Rows
 VARIABLES row, session, oweRequest, queued, age

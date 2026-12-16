@@ -27,7 +27,7 @@
         Completing it can take longer.
 *)
 
-EXTENDS SeedDeadline
+EXTENDS DeadlineClock
 
 (*
     RetryAfter:
@@ -50,7 +50,7 @@ VARIABLES phase, age, queuedFor, packet, reachable
         tells us whether A is queued to send, dialling, waiting after a reported
         failure, or connected.
     age:
-        uses the clock from SeedDeadline. The policy advances it in whole
+        uses the clock from DeadlineClock. The policy advances it in whole
         seconds, so age[1] counts seconds while disconnected.
     queuedFor:
         counts seconds the current dial has waited.

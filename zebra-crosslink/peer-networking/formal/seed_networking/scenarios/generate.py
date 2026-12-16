@@ -21,7 +21,7 @@ def model(out, name):
     folder = HERE if module == "Directed" else SEED / "models"
     with tempfile.TemporaryDirectory() as tmp:
         for path in [folder / f"{module}.tla", folder / f"{name}.cfg",
-                     SEED / "spec/SeedDeadline.tla"]:
+                     SEED / "spec/SeedDeadline.tla", SEED / "models/DeadlineClock.tla"]:
             shutil.copy(path, tmp)
         cmd = ["tlc", "-workers", "1", "-fp", "0", "-seed", "1"]
         if name == "SeedReconnect":
