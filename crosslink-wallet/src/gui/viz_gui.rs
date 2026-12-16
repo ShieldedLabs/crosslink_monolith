@@ -209,6 +209,9 @@ pub struct VizState {
 
     pub peer_strings: Vec<String>,
     pub pow_peer_count: usize,
+    pub node_sync: NodeSync,
+    /// Our tip height when the node last started to sync, where its progress line starts.
+    pub sync_from: u64,
     pub mempool_tx_strings: Vec<String>,
     pub pos_tip_signers: Vec<PubKeyID>,
     /// Validator set at the current PoW tip. Not the BFT roster.
@@ -462,15 +465,30 @@ pub enum FakeChain {
     /// The same nine blocks from height `FAKE_STALL_BASE`, with finality stuck
     /// `FAKE_STALL_LAG` blocks below them.
     Stalled,
+    /// The stalled chain, with a heavier fork seen below the reorg limit but above finality.
+    StalledForked,
+    /// The same nine blocks from height `FAKE_SYNC_BASE`, final up to four above it, on a node
+    /// that syncs toward `FAKE_SYNC_TARGET`, which a peer proved.
+    SyncingProven,
+    /// The same, with the target only claimed, and a heavier fork seen below the chain.
+    SyncingClaimed,
+    /// The short chain, at its tip, with a heavier fork seen below it.
+    Forked,
 }
 
 /// A staking-day start, so the stalled chain's tip is in a staking day as the short one's is.
 pub const FAKE_STALL_BASE: u64 = 3 * 10_368;
 pub const FAKE_STALL_LAG: u64 = 4_000;
+pub const FAKE_SYNC_BASE: u64 = 160_000;
+pub const FAKE_SYNC_TARGET: u64 = 262_880;
 
 pub fn viz_gui_init(fake_chain: FakeChain, same_every_run: bool, feed: Option<VizGuiEnds>) -> VizState {
     let fake_data = fake_chain != FakeChain::None;
-    let fake_base = if fake_chain == FakeChain::Stalled { FAKE_STALL_BASE } else { 0 };
+    let fake_base = match fake_chain {
+        FakeChain::Stalled | FakeChain::StalledForked => FAKE_STALL_BASE,
+        FakeChain::SyncingProven | FakeChain::SyncingClaimed => FAKE_SYNC_BASE,
+        _ => 0,
+    };
     // Blocks are drawn in the maps' own order, so a run that must repeat exactly needs fixed keys.
     // A node keeps random ones: peers pick the hashes they announce.
     let block_hasher = if same_every_run { ahash::RandomState::with_seeds(1, 2, 3, 4) } else { ahash::RandomState::new() };
@@ -535,6 +553,8 @@ pub fn viz_gui_init(fake_chain: FakeChain, same_every_run: bool, feed: Option<Vi
         finalizer_banks: Vec::new(),
         peer_strings: Vec::new(),
         pow_peer_count: 0,
+        node_sync: NodeSync::default(),
+        sync_from: 0,
         mempool_tx_strings: Vec::new(),
         pos_tip_signers: Vec::new(),
         bc_tip_roster: Vec::new(),
@@ -552,7 +572,7 @@ pub fn viz_gui_init(fake_chain: FakeChain, same_every_run: bool, feed: Option<Vi
             } else {
                 fake_base
             };
-            let is_finalized = is_finalized && fake_chain == FakeChain::Short;
+            let is_finalized = is_finalized && !matches!(fake_chain, FakeChain::Stalled | FakeChain::StalledForked);
 
             if is_best_chain {
                 viz_state.bc_tip_height = viz_state.bc_tip_height.max(this_height);
@@ -607,9 +627,23 @@ pub fn viz_gui_init(fake_chain: FakeChain, same_every_run: bool, feed: Option<Vi
         let bc_8  = make_bc(seq, bc_7,  bft3,    5, /*bc*/true, /*final*/false);
         let bc_8a = make_bc(seq, bc_7,  bft3,    5, /*bc*/false, /*final*/false);
 
-        if fake_chain == FakeChain::Stalled {
+        if matches!(fake_chain, FakeChain::Stalled | FakeChain::StalledForked) {
             viz_state.bc_finalized_tip_height = FAKE_STALL_BASE - FAKE_STALL_LAG;
         }
+        viz_state.node_sync = NodeSync {
+            our_tip_height: viz_state.bc_tip_height,
+            target: match fake_chain {
+                FakeChain::SyncingProven => SyncTarget::Proven { height: FAKE_SYNC_TARGET, proven_tip_height: FAKE_SYNC_TARGET - 99 },
+                FakeChain::SyncingClaimed => SyncTarget::Claimed { height: FAKE_SYNC_TARGET, why: Unproven::Asking },
+                _ => SyncTarget::AtTip,
+            },
+            heavier_fork_below: match fake_chain {
+                FakeChain::SyncingClaimed => Some(FAKE_SYNC_BASE - 1_800),
+                FakeChain::Forked => Some(3),
+                FakeChain::StalledForked => Some(FAKE_STALL_BASE - 200),
+                _ => None,
+            },
+        };
     }
 
     viz_state
@@ -701,6 +735,12 @@ pub fn viz_gui_anything_happened_at_all(viz_state: &mut VizState) -> bool {
 
         anything_happened |= viz_state.pow_peer_count != message.pow_peer_count;
         viz_state.pow_peer_count = message.pow_peer_count;
+
+        if viz_state.node_sync.target.height().is_none() && message.node_sync.target.height().is_some() {
+            viz_state.sync_from = message.node_sync.our_tip_height;
+        }
+        anything_happened |= viz_state.node_sync != message.node_sync;
+        viz_state.node_sync = message.node_sync;
 
         anything_happened |= viz_state.mempool_tx_strings != message.mempool_tx_strings;
         viz_state.mempool_tx_strings = message.mempool_tx_strings;

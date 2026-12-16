@@ -769,10 +769,21 @@ pub struct Proven {
     pub slack: u128,
 }
 
+/// Where the chain a peer proved leaves ours below our finalized tip.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Fork {
+    /// The lowest sampled height at which the two differ. The chains split here or lower.
+    pub height: u32,
+    /// Whether the peer's chain holds clearly more work than ours (`outweighs_ours`).
+    pub heavier: bool,
+}
+
 /// What the sync loop remembers about one connected peer.
 #[derive(Debug, Default)]
 pub struct PeerState {
     pub proven: Option<Proven>,
+    /// Set when the peer's last proof showed a chain that leaves ours below our finalized tip.
+    pub fork: Option<Fork>,
     /// The claim the peer made and the offsets it was then asked for.
     pending: Option<(Tip, Vec<u128>)>,
     asked_at: Option<Instant>,
@@ -875,6 +886,7 @@ impl PeerState {
         let tip_work = tip.header.difficulty_threshold.to_work().map_or(0, |work| work.as_u128());
         let proven = Proven { work, tip_height: tip.height, slack: tip_work.saturating_mul(u128::from(SLACK_BLOCKS)) };
         self.proven = Some(proven);
+        self.fork = None;
         self.pending = None;
         self.unanswered = 0;
         Ok(Some((proven, samples.iter().map(|sample| (sample.height, sample.header.hash())).collect())))
@@ -906,6 +918,25 @@ pub fn outweighs_ours(db: &ZebraDb, proven: &Proven) -> bool {
     };
     let tip_work = ours.header.difficulty_threshold.to_work().map_or(0, |work| work.as_u128());
     proven.work > ours.work().saturating_add(tip_work.saturating_mul(u128::from(SLACK_BLOCKS)))
+}
+
+/// Our chain's work up to `tip_height`, counted as a proof counts it: the history trees below our
+/// finalized tip, and each block past that at the finalized tip's difficulty. `None` while the
+/// trees' nodes are not all in the database.
+pub fn our_work(db: &ZebraDb, tip_height: u32) -> Option<u128> {
+    let finalized_height = db.finalized_tip_height()?.0;
+    let network = db.network();
+    let epochs = epochs(&network, finalized_height);
+    if epochs.is_empty() {
+        return Some(0);
+    }
+    if !db.flyclient_nodes_ready() {
+        return None;
+    }
+    let header = db.block_header(HashOrHeight::Height(Height(finalized_height)))?;
+    let trees = epochs.iter().map(|epoch| Some(root(epoch.leaves, &db_get(db, epoch))?.work())).sum::<Option<u128>>()?;
+    let tip_work = header.difficulty_threshold.to_work().map_or(0, |work| work.as_u128());
+    Some(trees.saturating_add(tip_work.saturating_mul(u128::from(tip_height.saturating_sub(finalized_height)))))
 }
 
 /// Whether block downloads may start from each peer, in the order given.
@@ -945,6 +976,87 @@ pub fn download_sources(our_finalized_height: u32, peers: &[(Option<&PeerState>,
         .iter()
         .map(|standing| *standing == Standing::Fine || (*standing == Standing::Unprovable && !a_proof_is_to_be_had))
         .collect()
+}
+
+/// A peer at most this many blocks past our tip is not one to sync toward: a new block reaches
+/// peers at different times.
+pub const AT_TIP_BLOCKS: u32 = 2;
+
+/// Where block downloads are headed, as a person is told it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SyncTarget {
+    /// No peer that downloads go to, or wait on, is more than `AT_TIP_BLOCKS` past our tip.
+    #[default]
+    AtTip,
+    /// Downloads head for the tip at `height` that a peer states, and the peer proved that its
+    /// chain holds more work than ours, with the proven tip at `proven_tip_height`.
+    Proven { height: u32, proven_tip_height: u32 },
+    /// Downloads head for the tip at `height` that a peer states, with no proof of more work than
+    /// ours behind it.
+    Claimed { height: u32, why: Unproven },
+}
+
+/// Why a peer's tip is only claimed. Of two peers at one height, the later reason is told.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Unproven {
+    /// The peer is close enough to our finalized tip that no proof is asked of it.
+    Near,
+    /// The peer proved its chain's work, but no more than ours, or ours is not known yet.
+    NoMoreThanOurs,
+    /// No peer ahead can give a proof, so downloads go to the peers that cannot.
+    Unprovable,
+    /// The peer has been asked for a proof and has not given one.
+    Asking,
+}
+
+/// What the sync loop shows a person about its peers' tips and proofs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SyncSignal {
+    pub our_tip_height: u32,
+    pub target: SyncTarget,
+    /// What `heavier_fork_height` gives.
+    pub heavier_fork_height: Option<u32>,
+}
+
+/// Where block downloads are headed: the highest tip among the peers that downloads go to or wait
+/// on, and whether a proof of more work than ours stands behind it. A proven tip is told over a
+/// higher claimed one, since downloads wait for a proof before they go past it. `our_work` is
+/// `our_work` at `our_tip_height`. A peer whose chain leaves ours below our finalized tip is
+/// never the target.
+pub fn sync_target(our_tip_height: u32, our_finalized_height: u32, our_work: Option<u128>, peers: &[(Option<&PeerState>, PeerView)]) -> SyncTarget {
+    let sources = download_sources(our_finalized_height, peers);
+    let mut proven: Option<(u32, u32)> = None;
+    let mut claimed: Option<(u32, Unproven)> = None;
+    for ((state, view), is_source) in peers.iter().zip(sources) {
+        if view.tip_height <= our_tip_height.saturating_add(AT_TIP_BLOCKS) || state.is_some_and(|state| state.fork.is_some()) {
+            continue;
+        }
+        let current = state.and_then(|state| state.current_proof(view));
+        let needs_proof = view.needs_proof(our_finalized_height);
+        let why = match current {
+            Some(shown) if is_source && our_work.is_some_and(|ours| shown.work > ours) => {
+                proven = proven.max(Some((view.tip_height, shown.tip_height)));
+                continue;
+            }
+            _ if is_source && !needs_proof => Unproven::Near,
+            Some(_) if is_source => Unproven::NoMoreThanOurs,
+            None if is_source => Unproven::Unprovable,
+            None if needs_proof && view.offers_proofs && !state.is_some_and(PeerState::gave_up) => Unproven::Asking,
+            _ => continue,
+        };
+        claimed = claimed.max(Some((view.tip_height, why)));
+    }
+    match (proven, claimed) {
+        (Some((height, proven_tip_height)), _) => SyncTarget::Proven { height, proven_tip_height },
+        (None, Some((height, why))) => SyncTarget::Claimed { height, why },
+        (None, None) => SyncTarget::AtTip,
+    }
+}
+
+/// The lowest height at or below which a chain that a peer proved, with clearly more work than
+/// ours, splits from ours below our finalized tip.
+pub fn heavier_fork_height(peers: &[(Option<&PeerState>, PeerView)]) -> Option<u32> {
+    peers.iter().filter_map(|(state, _)| state.as_ref()?.fork.filter(|fork| fork.heavier)).map(|fork| fork.height).min()
 }
 
 #[cfg(test)]
@@ -1026,6 +1138,119 @@ mod tests {
         // A proof that its peer has outgrown no longer stands for it.
         assert_eq!(download_sources(0, &[(Some(&long), view(true, 300)), (Some(&short), view(true, 400))]), [true, false]);
         assert_eq!(download_sources(0, &[(Some(&short), view(false, 400))]), [true]);
+    }
+
+    /// `sync_target` and `heavier_fork_height` against a plain reading of their contracts, on
+    /// random peers. Every run draws a fresh seed (set `CROSSLINK_FUZZ_SEED` to replay one): our
+    /// heights and work, and each peer's tip, finalized tip, proof, unanswered asks and fork.
+    #[test]
+    fn sync_target_is_the_highest_tip_downloads_go_to_and_proven_only_past_our_work() {
+        use rand::{seq::SliceRandom, RngCore};
+
+        let seed: u64 = std::env::var("CROSSLINK_FUZZ_SEED")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or_else(|| rand::thread_rng().next_u64());
+        eprintln!("CROSSLINK_FUZZ_SEED={seed}");
+        let mut rng = rand_chacha::ChaCha8Rng::seed_from_u64(seed);
+        const WORK: u128 = 1000;
+        let mut counts: HashMap<&str, u32> = HashMap::new();
+
+        for _ in 0..20_000 {
+            let our_finalized_height: u32 = rng.gen_range(0..2_000);
+            let our_tip_height = our_finalized_height + rng.gen_range(0..=MAX_BLOCK_REORG_HEIGHT + 1);
+            let our_work = rng.gen_bool(0.85).then(|| u128::from(our_tip_height) * WORK + rng.gen_range(0..WORK * 50));
+            let n = rng.gen_range(0..=6);
+            let owned: Vec<(Option<PeerState>, PeerView)> = (0..n)
+                .map(|_| {
+                    let tip_height = (our_tip_height + rng.gen_range(0..450)).saturating_sub(50);
+                    let view = PeerView { offers_proofs: rng.gen_bool(0.8), tip_height, finalized_height: tip_height.saturating_sub(rng.gen_range(0..=120)) };
+                    if rng.gen_bool(0.1) {
+                        return (None, view);
+                    }
+                    let mut state = PeerState { unanswered: rng.gen_range(0..=4), ..Default::default() };
+                    if rng.gen_bool(0.6) {
+                        let tip = view.finalized_height.saturating_sub(rng.gen_range(0..90));
+                        state.proven = Some(Proven { work: u128::from(tip) * WORK + rng.gen_range(0..WORK * 50), tip_height: tip, slack: u128::from(SLACK_BLOCKS) * WORK });
+                    }
+                    if rng.gen_bool(0.12) {
+                        state.disown();
+                        state.fork = Some(Fork { height: rng.gen_range(0..=our_finalized_height), heavier: rng.gen_bool(0.5) });
+                    }
+                    (Some(state), view)
+                })
+                .collect();
+            let peers: Vec<(Option<&PeerState>, PeerView)> = owned.iter().map(|(state, view)| (state.as_ref(), *view)).collect();
+
+            let target = sync_target(our_tip_height, our_finalized_height, our_work, &peers);
+            let fork = heavier_fork_height(&peers);
+
+            // The contract, read plainly.
+            let sources = download_sources(our_finalized_height, &peers);
+            let current = |i: usize| peers[i].0.and_then(|state| state.proven).filter(|proven| peers[i].1.finalized_height < proven.tip_height + REFRESH_BLOCKS);
+            let needs_proof = |i: usize| peers[i].1.tip_height > our_finalized_height + NEEDS_PROOF_BLOCKS;
+            let waiting = |i: usize| {
+                !sources[i] && needs_proof(i) && current(i).is_none() && peers[i].1.offers_proofs && !peers[i].0.is_some_and(|state| state.unanswered > ASKS_BEFORE_GIVING_UP)
+            };
+            let in_play = |i: usize| {
+                peers[i].1.tip_height > our_tip_height + AT_TIP_BLOCKS && !peers[i].0.is_some_and(|state| state.fork.is_some()) && (sources[i] || waiting(i))
+            };
+            let outweighs = |i: usize| sources[i] && current(i).is_some_and(|proven| our_work.is_some_and(|ours| proven.work > ours));
+            let reason = |i: usize| {
+                if waiting(i) {
+                    Unproven::Asking
+                } else if !needs_proof(i) {
+                    Unproven::Near
+                } else if current(i).is_some() {
+                    Unproven::NoMoreThanOurs
+                } else {
+                    Unproven::Unprovable
+                }
+            };
+            let best_proven = (0..n).filter(|&i| in_play(i) && outweighs(i)).map(|i| (peers[i].1.tip_height, current(i).unwrap().tip_height)).max();
+            let best_claimed = (0..n).filter(|&i| in_play(i) && !outweighs(i)).map(|i| (peers[i].1.tip_height, reason(i))).max();
+            let expected = match (best_proven, best_claimed) {
+                (Some((height, proven_tip_height)), _) => SyncTarget::Proven { height, proven_tip_height },
+                (None, Some((height, why))) => SyncTarget::Claimed { height, why },
+                (None, None) => SyncTarget::AtTip,
+            };
+            assert_eq!(target, expected, "seed {seed} our tip {our_tip_height} finalized {our_finalized_height} work {our_work:?} peers {peers:?} sources {sources:?}");
+
+            // What the words on screen rest on.
+            match target {
+                SyncTarget::Proven { height, .. } => assert!(height > our_tip_height + AT_TIP_BLOCKS && our_work.is_some()),
+                SyncTarget::Claimed { why: Unproven::Unprovable, .. } => assert!((0..n).all(|i| !waiting(i) && current(i).is_none()), "seed {seed}"),
+                SyncTarget::Claimed { why: Unproven::Asking, height } => assert!((0..n).any(|i| waiting(i) && peers[i].1.tip_height == height), "seed {seed}"),
+                _ => {}
+            }
+            let expected_fork = (0..n).filter_map(|i| peers[i].0?.fork.filter(|fork| fork.heavier)).map(|fork| fork.height).min();
+            assert_eq!(fork, expected_fork, "seed {seed}");
+            assert!(fork.is_none_or(|height| height <= our_finalized_height));
+
+            // The order the peers come in changes nothing.
+            let mut shuffled = peers.clone();
+            shuffled.shuffle(&mut rng);
+            assert_eq!(sync_target(our_tip_height, our_finalized_height, our_work, &shuffled), target, "seed {seed}");
+            assert_eq!(heavier_fork_height(&shuffled), fork, "seed {seed}");
+
+            let name = match target {
+                SyncTarget::AtTip => "at tip",
+                SyncTarget::Proven { .. } => "proven",
+                SyncTarget::Claimed { why: Unproven::Near, .. } => "claimed near",
+                SyncTarget::Claimed { why: Unproven::NoMoreThanOurs, .. } => "claimed no more than ours",
+                SyncTarget::Claimed { why: Unproven::Unprovable, .. } => "claimed unprovable",
+                SyncTarget::Claimed { why: Unproven::Asking, .. } => "claimed asking",
+            };
+            *counts.entry(name).or_default() += 1;
+            if fork.is_some() {
+                *counts.entry("heavier fork").or_default() += 1;
+            }
+        }
+
+        eprintln!("{counts:?}");
+        for name in ["at tip", "proven", "claimed near", "claimed no more than ours", "claimed unprovable", "claimed asking", "heavier fork"] {
+            assert!(counts.get(name).copied().unwrap_or(0) >= 200, "seed {seed}: only {:?} cases {name}", counts.get(name));
+        }
     }
 
     #[test]

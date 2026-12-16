@@ -1957,6 +1957,11 @@ pub static PEER_ATTESTED_BLOCKS: std::sync::Mutex<Vec<ShadowBlock>> = std::sync:
 pub static POW_PEERS: std::sync::LazyLock<tokio::sync::watch::Sender<Vec<std::net::SocketAddr>>> =
     std::sync::LazyLock::new(|| tokio::sync::watch::channel(Vec::new()).0);
 
+/// Where block downloads are headed, and whether a proof backs it, for the GUI. The sync loop
+/// replaces it on each download pass.
+pub static SYNC_SIGNAL: std::sync::Mutex<flyclient::SyncSignal> =
+    std::sync::Mutex::new(flyclient::SyncSignal { our_tip_height: 0, target: flyclient::SyncTarget::AtTip, heavier_fork_height: None });
+
 /// The clock the sync loop's deadlines, backoffs and relay timers run on: the real one on a node,
 /// and a test's supplied one (`zebra_debug_time::advance_instant`), which the BFT engine runs on
 /// too, so one schedule moves both. Waits that only pace the loop, and measurements, stay on the
@@ -2313,6 +2318,8 @@ pub fn sync(
     // requests to the same peer are not queued behind them.
     let mut bulk_packets_to_send: Vec<(ConnectionKey, Vec<u8>)> = Vec::new();
     let mut fly_peers: HashMap<ConnectionKey, flyclient::PeerState> = HashMap::new();
+    // Our finalized and best tip heights, and `flyclient::our_work` at that tip.
+    let mut fly_our_work: (u32, u32, Option<u128>) = (u32::MAX, u32::MAX, None);
     let mut synthetic_peers: Vec<SyntheticPeerLink> = Vec::new();
     // Parse and connect to initial peers
     let mut initial_peer_addresses: Vec<STPAddress> = Vec::new();
@@ -2903,6 +2910,15 @@ pub fn sync(
                 }
                 let states: Vec<(Option<&flyclient::PeerState>, flyclient::PeerView)> = views.iter().map(|(key, view)| (fly_peers.get(key), *view)).collect();
                 let sources = flyclient::download_sources(our_finalized_height, &states);
+                let our_tip_height = near_tip_chains.tip_height().unwrap_or(our_finalized_height);
+                if (fly_our_work.0, fly_our_work.1) != (our_finalized_height, our_tip_height) {
+                    fly_our_work = (our_finalized_height, our_tip_height, flyclient::our_work(&block_writer.finalized_state.db, our_tip_height));
+                }
+                *SYNC_SIGNAL.lock().unwrap() = flyclient::SyncSignal {
+                    our_tip_height,
+                    target: flyclient::sync_target(our_tip_height, our_finalized_height, fly_our_work.2, &states),
+                    heavier_fork_height: flyclient::heavier_fork_height(&states),
+                };
                 views.iter().zip(sources).filter(|(_, is_source)| !is_source).map(|((key, _), _)| *key).collect()
             };
 
@@ -4026,8 +4042,11 @@ pub fn sync(
                     Ok(Some((proven, shown))) => {
                         tracing::info!(name: "flyclient.proven", peer = ?connection_address, tip_height = proven.tip_height, work = proven.work, bytes = msg.len());
                         if let Some(fork_height) = flyclient::fork_below_finality(&block_writer.finalized_state.db, &shown) {
-                            fly_peers.entry(connection_key).or_default().disown();
-                            if flyclient::outweighs_ours(&block_writer.finalized_state.db, &proven) {
+                            let heavier = flyclient::outweighs_ours(&block_writer.finalized_state.db, &proven);
+                            let fly_peer = fly_peers.entry(connection_key).or_default();
+                            fly_peer.disown();
+                            fly_peer.fork = Some(flyclient::Fork { height: fork_height, heavier });
+                            if heavier {
                                 tracing::error!(name: "flyclient.heavier_fork", peer = ?connection_address, fork_height, tip_height = proven.tip_height, work = proven.work,
                                     "a peer proved a chain with more work than ours that leaves ours below our finalized tip; this node cannot follow it");
                             }

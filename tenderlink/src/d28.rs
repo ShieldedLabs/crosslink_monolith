@@ -505,6 +505,21 @@ pub trait Sink {
     fn decided(&mut self, height: u64, proposal: Proposal<'_>, certificate: Group<'_>);
     fn acquire(&mut self, _tag: ProposalTag) {}
     fn retry(&mut self, _tag: BodyTag, _proposal: Proposal<'_>) {}
+    /// Whether this node votes for the valid `proposal` now: the voting rule of
+    /// the protocol the engine runs under, which the host answers from its own
+    /// view of the world. Validity is the same for every node and only "yes" is
+    /// final, so that answer is kept; this one is one node's view at the moment
+    /// it is asked, so the engine asks before every prevote and precommit for a
+    /// value, on every pass that would cast one, and keeps no answer.
+    ///
+    /// While the answer is no the engine waits, exactly as it would had the
+    /// messages that call for the vote not reached it yet, and the step's
+    /// timeout votes nil. Tendermint's rules are the same with it as without:
+    /// it only delays what a node reacts to. A decision is not a vote, and the
+    /// engine decides on a quorum of precommits without asking.
+    fn votes_for(&mut self, _proposal: Proposal<'_>) -> bool {
+        true
+    }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Step {

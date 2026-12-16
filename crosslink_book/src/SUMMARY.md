@@ -40,6 +40,7 @@
   - [Trailing Finality](./zips/draft-shieldedlabs-crosslink-finality.md)
   - [Bounded Tendermint](./zips/draft-shieldedlabs-crosslink-bounded-tendermint.md)
   - [Staking](./zips/draft-shieldedlabs-crosslink-staking.md)
+  - [Slash Forks](./zips/draft-shieldedlabs-crosslink-slash-forks.md)
   - [Network Protocol](./zips/draft-shieldedlabs-crosslink-networking.md)
 - [Analysis](./analysis.md)
   - [Design Analysis History](./analysis/history.md)

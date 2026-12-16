@@ -1,0 +1,12 @@
+# scene forked
+# A node at its tip that has seen a heavier fork splitting below its finalized tip, which it will
+# not follow: the network box keeps its name and adds one line.
+settle 300
+expect "Network Info"
+expect "Fork would undo finality"
+expect_not "Syncing to"
+shot forked
+click "Network Info"
+expect "already final"
+hover "Pool Balances"
+shot forked_open

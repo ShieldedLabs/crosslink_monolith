@@ -162,6 +162,20 @@ pub struct ClosureToValidateProposedBlock(pub Arc<dyn for<'a> Fn(&'a BlockValue)
 impl std::fmt::Debug for ClosureToValidateProposedBlock {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("ClosureToValidateProposedBlock(..)") }
 }
+/// Whether this node votes for a valid proposal now: the voting rule of the protocol the engine
+/// runs under, which the host answers from its own view of the world. Validity is the same for
+/// every node and never changes, so one answer is kept; this is one node's view at the moment it
+/// asks, so the engine asks before every prevote and precommit for a value and keeps no answer.
+///
+/// While the answer is no the engine waits, exactly as it would had the messages that call for
+/// the vote not reached it yet, and the step's timeout votes nil. Tendermint's rules are the same
+/// with it as without: it only delays what a node reacts to. A decision is not a vote, and the
+/// engine decides on 2f+1 precommits without asking.
+#[derive(Clone)]
+pub struct ClosureToCheckVote(pub Arc<dyn for<'a> Fn(&'a BlockValue)-> core::pin::Pin<Box<dyn Future<Output = bool> + Send + 'a>> + Send + Sync + 'static>);
+impl std::fmt::Debug for ClosureToCheckVote {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("ClosureToCheckVote(..)") }
+}
 #[derive(Clone)]
 // Hands the host a decision this engine reached. The future resolves with the host's decided tip
 // once it has reached the decision's height: that height when the host stored the decision, or a
@@ -1015,6 +1029,8 @@ pub struct TMState {
 
     propose_closure: ClosureToProposeNewBlock,
     validate_closure: ClosureToValidateProposedBlock,
+    /// Set by `entry_point`; `init` leaves one that always says yes, for engines with no host chain.
+    check_vote_closure: ClosureToCheckVote,
     push_block_closure: ClosureToPushDecidedBlock,
 
     update_peers_cmd_closure: ClosureToUpdatePeers,
@@ -1063,6 +1079,7 @@ impl TMState {
 
             propose_closure,
             validate_closure,
+            check_vote_closure: ClosureToCheckVote(Arc::new(|_| Box::pin(async { true }))),
             push_block_closure,
             update_peers_cmd_closure,
             bft_access_closure,
@@ -1070,6 +1087,16 @@ impl TMState {
             write_wal_closure,
             read_tip_closure: ClosureToReadDecidedTip(Arc::new(|_| None)),
         }
+    }
+
+    /// Whether this node votes for the proposal of round `round_i` now (see `ClosureToCheckVote`).
+    async fn votes_for(&self, round_i: usize) -> bool {
+        let rd = &self.rounds_data[round_i];
+        let votes = self.check_vote_closure.0(&rd.proposal).await;
+        if !votes {
+            tracing::debug!(name: "bft.vote_withheld", height = rd.height.0, round = rd.round, proposal = %rd.proposal_id);
+        }
+        votes
     }
 
     fn own_vote(&self, round: u32, is_precommit: bool) -> Option<ValueId> {
@@ -1900,8 +1927,12 @@ impl TMState {
                     self.locked_value_round.1 == -1 ||
                     self.locked_value_round.0 == Some(self.rounds_data[i].proposal.clone())) // TODO(perf): use (previously-checked) ids for easier comparison?
                 {
-                    tracing::debug!(name: "bft.condition", height = self.height.0, round = self.round, condition = "22-0", "receive first proposal this height");
-                    self.step = self.vote(roster, i, false, self.rounds_data[i].proposal_id, None).await;
+                    // A proposal the node does not vote for yet stays unanswered: the propose
+                    // timeout prevotes nil unless a later pass finds the node voting for it.
+                    if self.votes_for(i).await {
+                        tracing::debug!(name: "bft.condition", height = self.height.0, round = self.round, condition = "22-0", "receive first proposal this height");
+                        self.step = self.vote(roster, i, false, self.rounds_data[i].proposal_id, None).await;
+                    }
                 } else {
                     tracing::debug!(name: "bft.condition", height = self.height.0, round = self.round, condition = "22-1", "receive first proposal this height");
                     self.step = self.vote(roster, i, false, ValueId::NIL, None).await;
@@ -1922,8 +1953,10 @@ impl TMState {
                     self.locked_value_round.1 <= self.rounds_data[i].proposal_valid_round ||
                     self.locked_value_round.0 == Some(self.rounds_data[i].proposal.clone()))
                 {
-                    tracing::debug!(name: "bft.condition", height = self.height.0, round = self.round, condition = "28-0", "received 2f+1 prevotes");
-                    self.step = self.vote(roster, i, false, self.rounds_data[i].proposal_id, None).await;
+                    if self.votes_for(i).await {
+                        tracing::debug!(name: "bft.condition", height = self.height.0, round = self.round, condition = "28-0", "received 2f+1 prevotes");
+                        self.step = self.vote(roster, i, false, self.rounds_data[i].proposal_id, None).await;
+                    }
                 } else {
                     tracing::debug!(name: "bft.condition", height = self.height.0, round = self.round, condition = "28-1", "received 2f+1 prevotes");
                     self.step = self.vote(roster, i, false, ValueId::NIL, None).await;
@@ -1958,16 +1991,22 @@ impl TMState {
                 self.rounds_data[i].proposal_is_valid(self.validate_closure.clone()).await == TMStatus::Pass &&
                 (self.step == TMStep::Prevote || self.step == TMStep::Precommit)) // TODO: "for the first time"
             {
-                tracing::debug!(name: "bft.condition", height = self.height.0, round = self.round, condition = "36", "seen 2f+1 valid prevotes");
-                // The valid value is set first so that the record the precommit is stored in holds it.
                 let proposal = self.rounds_data[i].proposal.clone();
                 let valid_moved = self.valid_value_round.1 != self.round as i64 || self.valid_value_round.0.as_ref() != Some(&proposal);
-                self.valid_value_round = (Some(proposal.clone()), self.round as i64);
-                if self.step == TMStep::Prevote {
-                    tracing::debug!(name: "bft.condition", height = self.height.0, round = self.round, condition = "36-0", "seen 2f+1 valid prevotes");
-                    self.step = self.vote(roster, i, true, self.rounds_data[i].proposal_id, Some(proposal)).await;
-                } else if valid_moved {
-                    self.write_wal(roster).await;
+                // The whole rule waits on the node voting for the proposal, the valid value too: a
+                // node that takes a value it does not vote for as valid would propose it again.
+                // The prevote timeout precommits nil meanwhile. Nothing is asked once the rule has
+                // nothing left to do.
+                if (self.step == TMStep::Prevote || valid_moved) && self.votes_for(i).await {
+                    tracing::debug!(name: "bft.condition", height = self.height.0, round = self.round, condition = "36", "seen 2f+1 valid prevotes");
+                    // The valid value is set first so that the record the precommit is stored in holds it.
+                    self.valid_value_round = (Some(proposal.clone()), self.round as i64);
+                    if self.step == TMStep::Prevote {
+                        tracing::debug!(name: "bft.condition", height = self.height.0, round = self.round, condition = "36-0", "seen 2f+1 valid prevotes");
+                        self.step = self.vote(roster, i, true, self.rounds_data[i].proposal_id, Some(proposal)).await;
+                    } else if valid_moved {
+                        self.write_wal(roster).await;
+                    }
                 }
             }
 
@@ -2300,6 +2339,7 @@ async fn instance(
                 // else { (TMStatus::Fail, TMStatusReason::None) }
             })
         })),
+        ClosureToCheckVote(Arc::new(|_| Box::pin(async { true }))),
         ClosureToPushDecidedBlock(Arc::new(move |block, fat_pointer, _tender_proposal_sigs, _| {
             let decisions = Arc::clone(&decisions);
             let roster2 = roster2.clone();
@@ -3574,6 +3614,7 @@ pub async fn entry_point(my_root_private_key: SigningKey,
                          maybe_seed: Option<u128>,
                          propose_closure: ClosureToProposeNewBlock,
                          validate_closure: ClosureToValidateProposedBlock,
+                         check_vote_closure: ClosureToCheckVote,
                          push_block_closure: ClosureToPushDecidedBlock,
                          peer_cmd_closure: ClosureToUpdatePeers,
                          bft_access_closure: ClosureToAccessBft,
@@ -3663,6 +3704,7 @@ pub async fn entry_point(my_root_private_key: SigningKey,
         write_wal_closure,
     ); // TODO: double-check this is the right key
     bft_state.read_tip_closure = read_tip_closure;
+    bft_state.check_vote_closure = check_vote_closure;
 
     bft_state.vote_namespace = initial_vote_namespace;
     bft_state.strict_quorum = initial_strict_quorum;
@@ -6108,18 +6150,27 @@ mod tests {
     // timeout elapses in turn, and the node must leave round 0 whenever the precommits it was handed
     // carried 2f+1 of the stake.
     //
+    // Each case also draws how the host answers the vote check: yes every time, no every time, or
+    // a fresh coin each time it is asked. Whatever it answers, the round still ends as above, and
+    // the node decides on 2f+1 precommits without a yes. After every update the node has signed no
+    // more votes for a value than it got yes answers since the last one, holds a lock only with a
+    // precommit for a value, and holds a valid value only after a yes.
+    //
     // Every run draws a fresh seed (set CROSSLINK_FUZZ_SEED to replay one).
     #[test]
     fn a_round_with_2f_plus_1_precommits_always_ends_whatever_order_its_messages_arrive_in() {
         use rand::seq::SliceRandom;
         #[derive(Clone, Copy, Debug)]
         enum Event { Chunk(usize), Vote(usize, bool, ValueId), Update, Elapse }
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        enum VoteCheck { Yes, No, Coin }
 
         let seed: u64 = std::env::var("CROSSLINK_FUZZ_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or_else(|| rand::rng().next_u64());
         eprintln!("CROSSLINK_FUZZ_SEED={seed}");
         let mut rng = ChaCha20Rng::seed_from_u64(seed);
         let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
         let (mut precommit_timeout_first, mut decided, mut moved_on, mut stuck_allowed) = (0, 0, 0, 0);
+        let (mut withheld, mut voted_after_withholding, mut decided_without_a_yes, mut precommit_withheld) = (0, 0, 0, 0);
 
         for _ in 0..1000 {
             let n = rng.random_range(1..=7);
@@ -6141,6 +6192,18 @@ mod tests {
             rng.fill_bytes(&mut value.0);
             let mut node = split_engine(&keys, &roster, me, (me == proposer).then(|| value.clone()));
             node.strict_quorum = strict_quorum;
+            let vote_check = *[VoteCheck::Yes, VoteCheck::No, VoteCheck::Coin].choose(&mut rng).unwrap();
+            // The coin, then how many times the host answered yes and no.
+            let answers = Arc::new(Mutex::new((ChaCha20Rng::seed_from_u64(rng.next_u64()), 0usize, 0usize)));
+            node.check_vote_closure = ClosureToCheckVote(Arc::new({
+                let answers = Arc::clone(&answers);
+                move |_| {
+                    let mut answers = answers.lock().unwrap();
+                    let yes = match vote_check { VoteCheck::Yes => true, VoteCheck::No => false, VoteCheck::Coin => answers.0.random_bool(0.5) };
+                    if yes { answers.1 += 1; } else { answers.2 += 1; }
+                    Box::pin(async move { yes })
+                }
+            }));
             let mut node_roster = roster.clone();
             let id = value.id_from_value(&node.hash_keys);
             let mut other = [0u8; 32];
@@ -6167,7 +6230,7 @@ mod tests {
             // The order that lost the precommit timeout: the precommits first, then the rest.
             if rng.random_bool(0.4) { events.sort_by_key(|e| !matches!(e, Event::Vote(_, true, _))); }
 
-            let case = format!("seed {seed}: {n} members with stakes {stakes:?}, node {me}, proposer {proposer}, strict quorum {strict_quorum}, events {events:?}");
+            let case = format!("seed {seed}: {n} members with stakes {stakes:?}, node {me}, proposer {proposer}, strict quorum {strict_quorum}, vote check {vote_check:?}, events {events:?}");
 
             let elapse = |node: &mut TMState| {
                 let current = (node.height, node.round);
@@ -6177,8 +6240,25 @@ mod tests {
             };
             // Votes count on receipt, so the prevotes are compared with what the previous update saw.
             let (mut precommit_timeout_while_proposing, mut prevotes_seen) = (false, 0);
+            let (mut value_votes_seen, mut yes_seen, mut no_seen) = (0, 0, 0);
             let mut update = |node: &mut TMState, node_roster: &mut Vec<SortedRosterMember>| {
+                let step_before = node.step;
                 rt.block_on(node.bft_update(node_roster));
+                // The node's signed votes are kept for its height, so they are compared within it.
+                if node.height == BftHeight64(0) {
+                    let (yes, no) = { let answers = answers.lock().unwrap(); (answers.1, answers.2) };
+                    let votes_for = |is_precommit: Option<bool>| node.own_msgs.iter().filter(|msg| matches!(msg,
+                        WalMsg::Vote { is_precommit: p, value_id, .. } if *value_id != ValueId::NIL && is_precommit.is_none_or(|is_precommit| is_precommit == *p))).count();
+                    let value_votes = votes_for(None);
+                    assert!(value_votes - value_votes_seen <= yes - yes_seen,
+                        "{case}: the node signed {} votes for a value on {} yes answers", value_votes - value_votes_seen, yes - yes_seen);
+                    assert!(node.locked_value_round.0.is_none() || votes_for(Some(true)) > 0, "{case}: the node holds a lock with no precommit for a value");
+                    assert!(node.valid_value_round.0.is_none() || yes > 0, "{case}: the node holds a valid value the host never said yes to");
+                    if value_votes_seen == 0 && value_votes > 0 && no_seen > 0 { voted_after_withholding += 1; }
+                    // A no in the prevote step is the precommit's: nothing else asks there.
+                    if step_before == TMStep::Prevote && no > no_seen { precommit_withheld += 1; }
+                    (value_votes_seen, yes_seen, no_seen) = (value_votes, yes, no);
+                }
                 if (node.height, node.round) != (BftHeight64(0), 0) { return; }
                 let rd = node.rounds_data.iter().find(|rd| (rd.height, rd.round) == (BftHeight64(0), 0)).unwrap();
                 if rd.timeout_triggered[1] {
@@ -6206,7 +6286,10 @@ mod tests {
                 update(&mut node, &mut node_roster);
             }
 
+            let (yes, no) = { let answers = answers.lock().unwrap(); (answers.1, answers.2) };
+            if no > 0 { withheld += 1; }
             if node.height > BftHeight64(0) { decided += 1; } else if node.round > 0 { moved_on += 1; }
+            if node.height > BftHeight64(0) && yes == 0 && no > 0 { decided_without_a_yes += 1; }
             if (node.height, node.round) == (BftHeight64(0), 0) {
                 assert!(precommitted_stake < threshold, "{case}: the node got {precommitted_stake} of {threshold} precommitting stake and is still in round 0, step {:?}, timeout {:?}",
                     node.step, node.rounds_data.iter().find(|rd| (rd.height, rd.round) == (BftHeight64(0), 0)).map(|rd| rd.active_timeout.clone()));
@@ -6215,6 +6298,8 @@ mod tests {
         }
         eprintln!("decided {decided}, moved on {moved_on}, waiting short of 2f+1 precommits {stuck_allowed}, precommit timeout before 2f+1 prevotes {precommit_timeout_first}");
         assert!(decided > 50 && moved_on > 100 && stuck_allowed > 20 && precommit_timeout_first > 20, "seed {seed}: too few cases reached every path");
+        eprintln!("host said no {withheld}, voted for a value after a no {voted_after_withholding}, no before a precommit {precommit_withheld}, decided without a yes {decided_without_a_yes}");
+        assert!(withheld > 100 && voted_after_withholding > 10 && precommit_withheld > 10 && decided_without_a_yes > 10, "seed {seed}: too few cases reached every path of the vote check");
     }
 
     // The decided round as zebra-state's `decided_round_data` rebuilds it after a restart, from the

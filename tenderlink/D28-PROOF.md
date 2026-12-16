@@ -150,8 +150,9 @@ while it is retained, and a later T is used by 36, 49 and the decision path.
 There is no third, "indeterminate", answer. A node that holds a whole proposal
 never waits for the propose timeout on validity. The host check starts when
 the body is installed, and its answer casts the propose-step vote at once: T
-gives the value prevote, subject to the lock rules, and F gives nil. The only
-wait is for that one in-flight call. It is volatile (`Engine::asking`): the
+gives the value prevote, subject to the lock rules and the host's voting rule
+(M9f below), and F gives nil. The only wait on validity is for that one
+in-flight call. It is volatile (`Engine::asking`): the
 answer ends it, a restart drops it (the copy is stored as F), and if the call
 is lost it lapses at its second periodic tick, at most 2 rho after the install.
 The propose timeout never ends it. The host answers without waiting: a missing
@@ -184,6 +185,22 @@ would cost that node its value prevote. Without M9e, safety is unaffected, and
 precommit quorum. The L10 step of R4/G4 below ("a form-A delivery enables the
 value prevote") is then not proven for that round, so this theorem gives no
 termination bound. That is the guarantee this change weakens.
+
+The host also has a voting rule (`Sink::votes_for`, issue #315): whether this
+node votes for a T body now. It is one node's view at the moment it is asked,
+so it is asked on every pass that would cast a vote for a value and no answer
+is kept. While the answer is no, the value prevote of 22/28 and the whole of 36
+(the valid value, the lock and the value precommit) wait, and the step's
+timeout votes nil; 49 and the decision path never ask. A correct process that
+waits is one the source's asynchronous steps already allow, and every vote it
+does cast is one the unchanged guards allow, so safety is unaffected.
+Termination needs one more premise:
+
+* M9f (voting rule): during the service interval, every correct host answers
+  yes for every body that is T at a correct holder.
+
+Without M9f this theorem gives no termination bound: a height whose proposals
+the hosts of a third of the weight do not vote for decides nothing.
 
 Keep weight-blind proposer rotation, so each member is proposer once in each
 N-round cycle. Timer expiries do not depend on validity completion, with one

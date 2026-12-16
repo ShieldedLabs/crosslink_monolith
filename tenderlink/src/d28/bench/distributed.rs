@@ -703,6 +703,7 @@ fn host(state: Arc<Mutex<LocalState>>) -> HostCallbacks {
             (height.0 <= c.committed).then(|| c.tip())
         })),
         update_peers: ClosureToUpdatePeers(Arc::new(|_| Box::pin(async {}))),
+        votes_for: Default::default(),
         access: AccessD28(Arc::new(|_, _| {})),
     }
 }

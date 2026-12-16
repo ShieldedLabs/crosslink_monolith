@@ -55,6 +55,11 @@ pub const HISTORY_ROW_H: f32 = 64.0;
 pub const SCROLLBAR_W: f32 = 20.0;
 /// One finalizer in the roster.
 pub const ROSTER_ROW_H: f32 = 36.0;
+/// A progress line: how far a long job has come, as the node's sync. Grey, not blue, since
+/// nothing about it can be pressed.
+pub const PROGRESS_H: f32 = 4.0;
+pub const PROGRESS_TRACK: (u8, u8, u8, u8) = (0x13, 0x13, 0x13, 0xff);
+pub const PROGRESS_FILL: (u8, u8, u8, u8) = (0xa0, 0xa0, 0xa0, 0xff);
 /// One dot of a size grip, and the gap between its dots.
 pub const GRIP_DOT: f32 = 2.0;
 /// A size grip's dots at rest, and under the pointer or dragged.

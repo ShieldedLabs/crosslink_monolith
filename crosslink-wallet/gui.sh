@@ -5,7 +5,7 @@
 #                                                           input, and say what your uncommitted change did to
 #                                                           the screens. What it compares with records itself.
 #   bash crosslink-wallet/gui.sh run <script|commands>      Run one script with no window; rebuilds if stale.
-#        [--scene default|empty|stalled|noviz] [--out <dir>]   Output goes to target/gui/run unless --out.
+#        [--scene <scene>] [--out <dir>]                    Scenes are in gui-mock.rs; output goes to target/gui/run.
 #   bash crosslink-wallet/gui.sh snap <label>               Run every scripts/*.gui into target/gui/<label>.
 #   bash crosslink-wallet/gui.sh diff <label> <label>       What differs between two snaps: screens and lint.
 #   bash crosslink-wallet/gui.sh lint                       Every visual fault the scripts' screens have now.
@@ -97,10 +97,8 @@ snap() {
     for script in "$here"/scripts/*.gui; do
         name="$(basename "$script" .gui)"
         [ "$name" = bench ] && continue
-        scene=default; grep -q '^# scene empty' "$script" && scene=empty
-        grep -q '^# scene setup' "$script" && scene=setup
-        grep -q '^# scene stalled' "$script" && scene=stalled
-        grep -q '^# scene noviz' "$script" && scene=noviz
+        scene="$(sed -n 's/^# scene \([a-z_]*\).*/\1/p' "$script" | head -1)"
+        [ -n "$scene" ] || scene=default
         dir="$gui_out/$1/$name"
         mkdir -p "$dir"
         ( run_script "$scene" "$dir" "$script" > "$dir/log.txt" 2>&1; echo $? > "$dir/exit" ) &
@@ -187,7 +185,7 @@ case "$cmd" in
                 *) break ;;
             esac
         done
-        [ $# -eq 1 ] || { echo "usage: gui.sh run [--scene default|empty|stalled|noviz] [--out <dir>] <script|commands>"; exit 2; }
+        [ $# -eq 1 ] || { echo "usage: gui.sh run [--scene <scene>] [--out <dir>] <script|commands>"; exit 2; }
         fresh || exit 1
         auto_base
         run_script "$scene" "$out" "$1"

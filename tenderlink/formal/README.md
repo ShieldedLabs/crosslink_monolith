@@ -20,6 +20,29 @@ minimal structural premises, operational requirements, and remaining duties.
 line references and source hashes for that baseline. Neither audit demonstrated
 a complete consensus fork or conflicting signatures.
 
+## Host voting rule — issue #315
+
+The engine asks its host before every value vote (`Sink::votes_for`): at a
+value prevote, and at a prevote quorum before it locks, precommits and takes
+the valid value. On a no it does none of those and stays in its step, as if
+the proposal or the quorum had not arrived, and the step's timeout votes nil.
+It asks again on every later call and never before a decision. See
+`../D28-PROOF.md` for the termination premise this adds (M9f).
+
+The rule removes value votes and adds none, so each run of the engine under it
+is a run the models already allow, with the withheld vote's messages delayed.
+The two source slices that `correspondence_check.py` and
+`machine_arithmetic.py` extract from `core.rs` are byte for byte as they were;
+the rule sits in front of them.
+
+Checked against the changed source on 2026-12-16 (Windows x86_64):
+`correspondence_check.py`, and the fuzz test `votes_for_a_value_only_on_a_yes`
+in `tests/d28_public.rs`.
+
+**Not re-run after #315.** Every Quint, Lean and Kani result in `results/`
+was produced against the earlier source, and none of the models has a host
+that answers no. Their source pins name the older hashes.
+
 ## Two-answer validity — issue #521
 
 D28's validity is now yes/no (`Status::{Valid, Invalid}`). Only Valid is

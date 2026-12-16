@@ -62,7 +62,7 @@ struct Packet {
     groups: Vec<(CertKind, Vec<Vote>)>,
 }
 impl Packet {
-    fn deliver(&self, e: &mut Engine<MemoryStore>, s: &mut Recorder) -> Result<()> {
+    fn deliver(&self, e: &mut Engine<MemoryStore>, s: &mut impl Sink) -> Result<()> {
         let groups: Vec<_> = self
             .groups
             .iter()
@@ -506,6 +506,309 @@ fn lossy_simulation(c: Config, delayed_proposer: bool) {
         assert_eq!(e.view().unwrap().step, Step::Decided);
         assert_eq!(s.decisions, [(0, id)]);
     }
+}
+
+/// How one node's host answers `Sink::votes_for`.
+#[derive(Clone, PartialEq)]
+enum Host {
+    Yes,
+    No,
+    /// The answer at each tick, in stretches, and yes from then on: a best chain
+    /// that comes and goes before it settles on the proposals' side.
+    Wavers(Vec<bool>),
+    /// Until the tick, the answer for the step its node was in before the call
+    /// (propose, prevote, precommit), and yes from then on. Random answers seldom
+    /// change between a node's prevote and its polka, or between its nil
+    /// precommit and the end of the round; this host changes there every round.
+    ByStep(u64, [bool; 3]),
+}
+impl std::fmt::Debug for Host {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Host::Yes => f.write_str("yes"),
+            Host::No => f.write_str("no"),
+            Host::ByStep(until, answers) => write!(f, "{answers:?} by step until tick {until}"),
+            Host::Wavers(answers) => write!(
+                f,
+                "wavers for {} ticks, {} of them yes",
+                answers.len(),
+                answers.iter().filter(|yes| **yes).count()
+            ),
+        }
+    }
+}
+fn wavering(rng: &mut rand_chacha::ChaCha20Rng, ticks: usize) -> Vec<bool> {
+    use rand::Rng;
+    let odds = rng.random_range(0.0..0.9);
+    let mut answers = Vec::with_capacity(ticks + 60);
+    while answers.len() < ticks {
+        let (yes, stretch) = (rng.random_bool(odds), rng.random_range(1..=60));
+        answers.extend(std::iter::repeat_n(yes, stretch));
+    }
+    answers.truncate(ticks);
+    answers
+}
+struct Voter {
+    recorder: Recorder,
+    host: Host,
+    tick: u64,
+    /// The proposals the host said yes to since the last `check`.
+    yes: Vec<Id>,
+    no: usize,
+    ever_yes: bool,
+    ever_no: bool,
+    /// The step this node was in at its latest no.
+    no_step: Option<Step>,
+    step: Step,
+}
+impl Sink for Voter {
+    fn send(&mut self, target: Target, f: Frame<'_>) {
+        self.recorder.send(target, f);
+    }
+    fn decided(&mut self, h: u64, p: Proposal<'_>, g: Group<'_>) {
+        self.recorder.decided(h, p, g);
+    }
+    fn votes_for(&mut self, p: Proposal<'_>) -> bool {
+        let yes = match &self.host {
+            Host::Yes => true,
+            Host::No => false,
+            Host::Wavers(answers) => answers.get(self.tick as usize).copied().unwrap_or(true),
+            Host::ByStep(until, answers) => {
+                self.tick >= *until
+                    || match self.step {
+                        Step::Propose => answers[0],
+                        Step::Prevote => answers[1],
+                        Step::Precommit => answers[2],
+                        _ => true,
+                    }
+            }
+        };
+        if yes {
+            self.yes.push(p.header.content.id);
+            self.ever_yes = true;
+        } else {
+            self.no += 1;
+            self.ever_no = true;
+            self.no_step = Some(self.step);
+        }
+        yes
+    }
+}
+/// What `votes_for_a_value_only_on_a_yes` saw happen, so it can say every path ran.
+#[derive(Default)]
+struct VoteRuleCoverage {
+    prevote_withheld: usize,
+    precommit_withheld: usize,
+    value_vote_after_a_no: usize,
+    valid_without_precommit: usize,
+    decided_without_a_yes: usize,
+    stalled: usize,
+    decided: usize,
+}
+/// The engine under a host voting rule (`Sink::votes_for`), on random rosters,
+/// networks and hosts.
+///
+/// Each case draws 4 to 6 weighted members, how each one's host answers (yes
+/// every time, no every time, or one that wavers or answers by step for a while
+/// and then says yes), and a network that drops, repeats and reorders packets. After every
+/// call into an engine the test compares the node's signed intents, lock and
+/// valid round with what they were before the call:
+///
+/// - a new prevote for a value, and a new valid round (with or without the
+///   lock and precommit that go with it), each need a yes the host gave for that
+///   proposal during that same call, since no answer is kept;
+/// - a lock moves only together with a precommit for the value;
+/// - no two nodes decide differently.
+///
+/// When the hosts that never say yes hold a third of the weight or more, nobody
+/// can decide, lock or take a valid value, however long it runs. Otherwise every
+/// node decides once the wavering hosts have settled, and a node whose host never
+/// says yes decides too, on the others' precommits, without being asked.
+///
+/// Every run draws a fresh seed (set CROSSLINK_FUZZ_SEED to replay one).
+#[test]
+fn votes_for_a_value_only_on_a_yes() {
+    use rand::{seq::SliceRandom, Rng, RngCore, SeedableRng};
+    use rand_chacha::ChaCha20Rng;
+    let seed: u64 = std::env::var("CROSSLINK_FUZZ_SEED")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or_else(|| rand::rng().next_u64());
+    eprintln!("CROSSLINK_FUZZ_SEED={seed}");
+    let mut rng = ChaCha20Rng::seed_from_u64(seed);
+    let mut seen = VoteRuleCoverage::default();
+    let prevote = VoteKind::Prevote as usize;
+    let precommit = VoteKind::Precommit as usize;
+
+    for case_i in 0..60 {
+        let n = rng.random_range(4..=6usize);
+        let ids: Vec<u8> = (0..n as u8).collect();
+        let weights: Vec<u64> = (0..n).map(|_| rng.random_range(1..=5)).collect();
+        let c = config(&ids, &weights);
+        let settle = rng.random_range(0..300usize);
+        let hosts: Vec<Host> = (0..n)
+            .map(|_| match rng.random_range(0..10) {
+                0..=2 => Host::Yes,
+                3..=4 => Host::No,
+                5..=7 => {
+                    let ticks = rng.random_range(0..=settle);
+                    Host::Wavers(wavering(&mut rng, ticks))
+                }
+                _ => Host::ByStep(rng.random_range(0..=settle as u64), std::array::from_fn(|_| rng.random_bool(0.5))),
+            })
+            .collect();
+        let total: u64 = weights.iter().sum();
+        let never: u64 = (0..n).filter(|&i| hosts[i] == Host::No).map(|i| weights[i]).sum();
+        // A quorum is more than two thirds, so it needs the weight that can say yes to be that.
+        let can_decide = 3 * (total - never) > 2 * total;
+        let (drop, repeat) = (rng.random_range(0.0..0.4), rng.random_range(0.0..0.3));
+        let case = format!("seed {seed}, case {case_i}: weights {weights:?}, hosts {hosts:?}, drop {drop:.2}, repeat {repeat:.2}");
+
+        let mut nodes: Vec<(Engine<MemoryStore>, Voter)> = (0..n)
+            .map(|i| {
+                let mut e = Engine::boot(MemoryStore::default(), key(i as u8), c.clone()).unwrap();
+                let mut s = Voter {
+                    recorder: Recorder::default(),
+                    host: hosts[i].clone(),
+                    tick: 0,
+                    yes: Vec::new(),
+                    no: 0,
+                    ever_yes: false,
+                    ever_no: false,
+                    no_step: None,
+                    step: Step::PreRound,
+                };
+                assert!(e.init(&c, 0, 0, &mut s).unwrap());
+                (e, s)
+            })
+            .collect();
+        let mut before: Vec<Descriptor> = nodes.iter().map(|(e, _)| e.view().unwrap().clone()).collect();
+        // Holds a node to the rule after one call into its engine.
+        let check = |i: usize, e: &Engine<MemoryStore>, s: &mut Voter, before: &mut Descriptor, seen: &mut VoteRuleCoverage| {
+            let d = e.view().unwrap();
+            let new_value = |kind: usize| {
+                d.intents[kind]
+                    .filter(|v| Some(*v) != before.intents[kind])
+                    .and_then(|v| v.id)
+            };
+            let valid_moved = d.valid_round != before.valid_round;
+            let lock_moved = (d.locked_round, d.locked_id) != (before.locked_round, before.locked_id);
+            let mut yes = s.yes.clone();
+            let mut take = |id: Id, what: &str| {
+                let at = yes.iter().position(|y| *y == id);
+                assert!(at.is_some(), "{case}: node {i} {what} with no yes from its host in that call");
+                yes.swap_remove(at.unwrap());
+            };
+            if let Some(id) = new_value(prevote) {
+                take(id, "prevoted for a value");
+            }
+            if valid_moved {
+                let slot = d.vc.expect("a valid round comes with its certificate").proposal;
+                take(e.storage().header(slot.index).unwrap().content.id, "took a valid value");
+            }
+            assert!(
+                new_value(precommit).is_none() || valid_moved,
+                "{case}: node {i} precommitted for a value outside line 36"
+            );
+            assert_eq!(
+                lock_moved,
+                new_value(precommit).is_some(),
+                "{case}: node {i} moved its lock without a precommit for the value, or the reverse"
+            );
+            if (new_value(prevote).is_some() || valid_moved) && s.ever_no {
+                seen.value_vote_after_a_no += 1;
+            }
+            if valid_moved && new_value(precommit).is_none() {
+                seen.valid_without_precommit += 1;
+            }
+            match (s.no, s.no_step) {
+                (0, _) => {}
+                (_, Some(Step::Propose)) => seen.prevote_withheld += 1,
+                _ => seen.precommit_withheld += 1,
+            }
+            if !can_decide {
+                assert!(
+                    d.step != Step::Decided && d.locked_round.is_none() && d.valid_round.is_none(),
+                    "{case}: node {i} decided, locked or took a valid value with no quorum able to vote"
+                );
+            }
+            s.yes.clear();
+            s.no = 0;
+            s.step = d.step;
+            *before = d.clone();
+        };
+
+        let ticks = if can_decide { 4_000 } else { 200 };
+        for tick in 0..ticks {
+            for (i, (e, s)) in nodes.iter_mut().enumerate() {
+                s.tick = tick;
+                if let Some(tag) = e.proposal_tag() {
+                    let body = format!("proposal of node {i} in round {}", tag.round);
+                    e.supply_proposal(tag, body.as_bytes(), Status::Valid, s).unwrap();
+                    check(i, e, s, &mut before[i], &mut seen);
+                }
+                e.elapse(1, s).unwrap();
+                check(i, e, s, &mut before[i], &mut seen);
+            }
+            let mut deliveries = Vec::new();
+            for (from, (_, s)) in nodes.iter_mut().enumerate() {
+                for packet in std::mem::take(&mut s.recorder.packets) {
+                    for to in 0..n {
+                        if from == to
+                            || packet.target != Target::All && packet.target != Target::Peer(to as u32)
+                            || rng.random_bool(drop)
+                        {
+                            continue;
+                        }
+                        deliveries.push((to, packet.clone()));
+                        if rng.random_bool(repeat) {
+                            deliveries.push((to, packet.clone()));
+                        }
+                    }
+                }
+            }
+            deliveries.shuffle(&mut rng);
+            for (to, packet) in deliveries {
+                let (e, s) = &mut nodes[to];
+                packet.deliver(e, s).unwrap();
+                check(to, e, s, &mut before[to], &mut seen);
+            }
+            if nodes.iter().all(|(_, s)| !s.recorder.decisions.is_empty()) {
+                break;
+            }
+        }
+
+        let decisions: Vec<_> = nodes.iter().flat_map(|(_, s)| s.recorder.decisions.iter().copied()).collect();
+        assert!(decisions.windows(2).all(|pair| pair[0] == pair[1]), "{case}: two decisions differ: {decisions:?}");
+        if can_decide {
+            for (i, (e, s)) in nodes.iter().enumerate() {
+                assert_eq!(e.view().unwrap().step, Step::Decided, "{case}: node {i} never decided");
+                assert_eq!(s.recorder.decisions.len(), 1, "{case}: node {i} decided other than once");
+                if !s.ever_yes {
+                    seen.decided_without_a_yes += 1;
+                }
+            }
+            seen.decided += 1;
+        } else {
+            assert!(decisions.is_empty(), "{case}: a decision with no quorum able to vote");
+            seen.stalled += 1;
+        }
+    }
+    eprintln!(
+        "decided {}, stalled {}, prevote withheld {}, precommit withheld {}, value vote after a no {}, valid value without a precommit {}, decided without a yes {}",
+        seen.decided, seen.stalled, seen.prevote_withheld, seen.precommit_withheld,
+        seen.value_vote_after_a_no, seen.valid_without_precommit, seen.decided_without_a_yes,
+    );
+    assert!(
+        seen.decided > 10
+            && seen.stalled > 3
+            && seen.prevote_withheld > 100
+            && seen.precommit_withheld > 20
+            && seen.value_vote_after_a_no > 20
+            && seen.valid_without_precommit > 0
+            && seen.decided_without_a_yes > 3,
+        "seed {seed}: too few cases reached every path of the voting rule"
+    );
 }
 
 #[test]

@@ -86,7 +86,8 @@ pub enum NetworkUpgrade {
     FeaturenetUpgrade4,
     /// The Zcash protocol after the fifth Crosslink featurenet upgrade.
     ///
-    /// Switches `hashBlockCommitments` to BftFirst. Schedule FeaturenetUpgrade4 at or below it.
+    /// Moves the fat pointer out of ZIP 244's terminator in `hashBlockCommitments`, to a hash
+    /// beside ZIP 244's commitment. Schedule FeaturenetUpgrade4 at or below it.
     FeaturenetUpgrade5,
     /// The Zcash protocol after the NU7 upgrade.
     #[serde(rename = "NU7")]

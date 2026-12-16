@@ -338,14 +338,17 @@ impl ChainHistoryBlockTxAuthCommitmentHash {
         Self(hash_block_commitments)
     }
 
-    /// BftFirst `hashBlockCommitments`: `H(bft_info ‖ rest)`.
-    pub fn from_bft_info_and_rest(bft_info: &[u8; BFT_INFO_SIZE], rest: &Self) -> Self {
+    /// `hashBlockCommitments` of a block with a fat pointer: `H(zip_244 ‖ fat_pointer)`.
+    ///
+    /// `zip_244` is [`Self::from_commitments`] with ZIP 244's zero terminator, and `fat_pointer`
+    /// is [`fat_pointer_commitment`].
+    pub fn from_zip_244_and_fat_pointer(zip_244: &Self, fat_pointer: &[u8; 32]) -> Self {
         let hash: [u8; 32] = blake2b_simd::Params::new()
             .hash_length(32)
-            .personal(b"ZcashCLBftCommit")
+            .personal(b"ZcashCLBlkCommit")
             .to_state()
-            .update(bft_info)
-            .update(&rest.0)
+            .update(&zip_244.0)
+            .update(fat_pointer)
             .finalize()
             .as_bytes()
             .try_into()
@@ -357,7 +360,21 @@ impl ChainHistoryBlockTxAuthCommitmentHash {
 /// Size of `bft_info`: BFT block hash, height and round.
 pub const BFT_INFO_SIZE: usize = 76 - 32;
 
-/// BftFirst `S`: BLAKE2b-256 of the serialized signature count and signatures.
+/// The fat pointer's half of `hashBlockCommitments`: `H(bft_info ‖ S)`.
+pub fn fat_pointer_commitment(fat_pointer: &FatPointerToTFC) -> [u8; 32] {
+    blake2b_simd::Params::new()
+        .hash_length(32)
+        .personal(b"ZcashCLFatPtrCmt")
+        .to_state()
+        .update(&fat_pointer.vote_for_block_without_finalizer_public_key)
+        .update(&fat_pointer_signatures_digest(fat_pointer))
+        .finalize()
+        .as_bytes()
+        .try_into()
+        .expect("32 byte array")
+}
+
+/// `S`: BLAKE2b-256 of the serialized signature count and signatures.
 pub fn fat_pointer_signatures_digest(fat_pointer: &FatPointerToTFC) -> [u8; 32] {
     let mut bytes = Vec::new();
     fat_pointer
@@ -372,7 +389,8 @@ pub fn fat_pointer_signatures_digest(fat_pointer: &FatPointerToTFC) -> [u8; 32] 
         .expect("32 byte array")
 }
 
-/// Whether a block uses BftFirst: from `FeaturenetUpgrade5`, non-null pointers only.
+/// Whether a block commits to its fat pointer beside ZIP 244's commitment, not inside it: from
+/// `FeaturenetUpgrade5`, non-null pointers only.
 pub fn uses_bft_info_commitment(
     network: &Network,
     height: block::Height,
@@ -386,8 +404,13 @@ pub fn uses_bft_info_commitment(
     ) && *fat_pointer != FatPointerToTFC::null()
 }
 
-/// Returns a block's `hashBlockCommitments`: BftFirst from FeaturenetUpgrade5 if the fat pointer
-/// is non-null, else ZIP 244.
+/// Returns a block's `hashBlockCommitments`. From FeaturenetUpgrade5, with a non-null fat pointer,
+/// it is `H(H(history ‖ auth ‖ 0) ‖ H(bft_info ‖ S))`; else it is ZIP 244's, with
+/// [`fat_pointer_digest_at`] as the terminator.
+///
+/// The left half is ZIP 244's commitment whole, so a ZIP 221 or ZIP 244 verifier needs only the
+/// right half beside what it reads upstream, and `bft_info` opens with the left half and `S`,
+/// without the signatures.
 pub fn block_commitments_at(
     network: &Network,
     height: block::Height,
@@ -396,14 +419,14 @@ pub fn block_commitments_at(
     fat_pointer: &FatPointerToTFC,
 ) -> ChainHistoryBlockTxAuthCommitmentHash {
     if uses_bft_info_commitment(network, height, fat_pointer) {
-        let rest = ChainHistoryBlockTxAuthCommitmentHash::from_commitments(
+        let zip_244 = ChainHistoryBlockTxAuthCommitmentHash::from_commitments(
             history_tree_root,
             auth_data_root,
-            &fat_pointer_signatures_digest(fat_pointer),
+            &[0; 32],
         );
-        ChainHistoryBlockTxAuthCommitmentHash::from_bft_info_and_rest(
-            &fat_pointer.vote_for_block_without_finalizer_public_key,
-            &rest,
+        ChainHistoryBlockTxAuthCommitmentHash::from_zip_244_and_fat_pointer(
+            &zip_244,
+            &fat_pointer_commitment(fat_pointer),
         )
     } else {
         ChainHistoryBlockTxAuthCommitmentHash::from_commitments(

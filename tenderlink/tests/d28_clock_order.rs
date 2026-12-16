@@ -130,6 +130,7 @@ fn host(config: &RuntimeConfig) -> HostCallbacks {
         push_decided: ClosureToPushDecidedBlock(Arc::new(|_, _, _, _| Box::pin(pending()))),
         read_tip: ClosureToReadDecidedTip(Arc::new(move |_| Some(tip.clone()))),
         update_peers: ClosureToUpdatePeers(Arc::new(|_| Box::pin(async {}))),
+        votes_for: Default::default(),
         access: AccessD28::default(),
     }
 }

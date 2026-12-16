@@ -571,13 +571,14 @@ chain, and it stays where it is. It reaches its host through the arguments of
 |---|---|
 | `propose_closure` | a bft-proposal built from the host's `bc_best`, or nothing (§3.4) |
 | `validate_closure` | `Pass` or `Fail` on a proposed bft-block; a `Fail` names the block it still needs, if any |
+| `check_vote_closure` | whether the host votes for a valid bft-proposal at this moment: its snapshot is in the host's `bc_best` at depth `σ` or more |
 | `push_block_closure` | acceptance of a decision, answered with the roster and vote namespace for the next height |
 | `peer_cmd_closure` | the peer addresses of the current roster |
 | `bft_access_closure` | a copy of round state for display; it decides nothing |
 
-Three of the five need the bc-chain: a proposal is the σ-block tail of `bc_best`, validation is
-Tail Confirmation and Linearity against the chains the node holds, and the roster is the bonds
-at a bc-block. The host side therefore belongs in `zebra-state`, which already depends on
+Four of the six need the bc-chain: a proposal is the σ-block tail of `bc_best`, validation is
+Tail Confirmation and Linearity against the chains the node holds, a vote goes to a snapshot
+that is `σ` deep in `bc_best`, and the roster is the bonds at a bc-block. The host side therefore belongs in `zebra-state`, which already depends on
 `tenderlink` and already runs its transport (`tenderlink::stp`, `tenderlink::native_sockets`)
 for bc-block propagation. Nothing sits between the two: a crate that relays between `tenderlink`
 and `zebra-state` can only reintroduce the boundary that makes these quantities race.
