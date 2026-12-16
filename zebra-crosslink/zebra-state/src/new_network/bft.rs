@@ -3798,6 +3798,42 @@ mod tests {
             snapshot.stakes, Some(snapshot.final_snapshot)))
     }
 
+    /// A node's keys certify its hot keys in both identity modes: with legacy identities the
+    /// identity stays its Ed25519 finalizer key, which signs; without them it is the hash of a
+    /// cold key derived from the same secret. Each certificate passes the checks consensus makes,
+    /// names the key D28 signs with for a roster entry of that version, and makes it the newest.
+    #[test]
+    fn node_keys_certify_hot_keys_in_both_identity_modes() {
+        use zcash_primitives::bft::scheme::{identity_of, Scheme};
+        const SECRET: [u8; 32] = [0x31; 32];
+        const CHAIN: [u8; 32] = [0x32; 32];
+        for legacy in [true, false] {
+            let keys = NodeFinalizerKeys::from_secret(&SECRET, legacy).unwrap();
+            let expected_identity = if legacy {
+                zcash_primitives::bft::finalizer_key_from_node_secret(&SECRET).1
+            } else {
+                PubKeyID(identity_of(&keys.cold_key.public_key()))
+            };
+            assert_eq!(keys.identity(), expected_identity, "legacy {legacy}");
+            let version = if legacy { 1 } else { 0 };
+            let certificate = keys.certify(CHAIN, version).unwrap();
+            assert_eq!(certificate.check(&CHAIN, legacy), Ok(()), "legacy {legacy}");
+            assert_eq!(certificate.check(&CHAIN, !legacy).is_ok(), !legacy, "a legacy cold key certifies only with legacy identities");
+            assert_eq!(certificate.hot_key.scheme(), Scheme::Bonsai040);
+            assert_eq!(keys.hot_keys.newest(), version);
+            let member = tenderlink::d28::Member {
+                identity: certificate.identity,
+                hot_key: certificate.hot_key.clone(),
+                key_version: version,
+                weight: 1,
+            };
+            assert!(keys.hot_keys.signs_as(&member), "legacy {legacy}");
+        }
+        // With legacy identities version 0 is the Ed25519 finalizer key itself.
+        let keys = NodeFinalizerKeys::from_secret(&SECRET, true).unwrap();
+        assert!(keys.hot_keys.signs_as(&tenderlink::d28::Member::legacy(keys.identity().0, 1)));
+    }
+
     #[test]
     fn snapshot_roster_refuses_missing_aggregate_without_changing_chain() {
         let _init_guard = zebra_test::init();
