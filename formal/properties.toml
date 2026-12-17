@@ -168,8 +168,8 @@ category = "Safety"
 origin = "Trailing Finality draft ZIP · F1"
 directory = "formal/fork_choice"
 requirement = """
-Whenever the node has a local finalized block, its best PoW chain must contain that exact
-block. The best tip can itself be the finalized block."""
+Whenever a node has a locally finalized block, that block must be either the tip of its
+best PoW chain or an ancestor of that tip."""
 assumptions = [
     "One node starts with a common anchor G as its best and locally finalized block.",
     "PoW blocks and certificates are valid. Parents arrive before children.",
