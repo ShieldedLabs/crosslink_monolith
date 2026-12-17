@@ -200,15 +200,17 @@ pub(super) fn spawn(rt: &tokio::runtime::Handle, launch: TxRelayLaunch) -> TxBri
     {
         let queued_body_bytes = queued_body_bytes.clone();
         let permits = Arc::new(Semaphore::new(BRIDGE_CONCURRENCY));
+        let retries = Arc::new(Semaphore::new(FETCH_RETRIES_LIVE));
         rt.spawn(async move {
             while let Some(request) = to_rx.recv().await {
                 let Ok(permit) = permits.clone().acquire_owned().await else { return };
                 let mempool = mempool.clone();
                 let from_tx = from_tx.clone();
                 let queued_body_bytes = queued_body_bytes.clone();
+                let retries = retries.clone();
                 tokio::spawn(async move {
                     let _permit = permit;
-                    serve(request, &mempool, &from_tx, &queued_body_bytes).await;
+                    serve(request, &mempool, &from_tx, &queued_body_bytes, &retries).await;
                 });
             }
         });
@@ -217,7 +219,7 @@ pub(super) fn spawn(rt: &tokio::runtime::Handle, launch: TxRelayLaunch) -> TxBri
     TxBridge { to: to_tx, from: from_rx, queued_body_bytes }
 }
 
-async fn serve(request: ToBridge, mempool: &MempoolService, from_tx: &AnswerSender, queued_body_bytes: &AtomicUsize) {
+async fn serve(request: ToBridge, mempool: &MempoolService, from_tx: &AnswerSender, queued_body_bytes: &AtomicUsize, retries: &Arc<Semaphore>) {
     match request {
         ToBridge::Filter { from, entries } => {
             let ids: HashSet<UnminedTxId> = entries.iter().map(|(id, _)| *id).collect();
@@ -278,11 +280,185 @@ async fn serve(request: ToBridge, mempool: &MempoolService, from_tx: &AnswerSend
             });
         }
         ToBridge::Fetch { to, ids } => {
-            let txs = match call(mempool, mempool::Request::TransactionsById(ids.into_iter().collect())).await {
-                Some(mempool::Response::Transactions(txs)) => txs,
-                _ => Vec::new(),
-            };
-            let _ = from_tx.send(FromBridge::Bodies { to, txs });
+            let mut missing: HashSet<UnminedTxId> = ids.into_iter().collect();
+            fetch_missing(mempool, from_tx, to, &mut missing).await;
+            if missing.is_empty() {
+                return;
+            }
+            // Relay only serves ids it lists, but the mempool takes a listed transaction out of
+            // its storage for a moment now and then: every staking transaction on each new block,
+            // to verify it again, and everything on a reset. A request answered in that moment
+            // gets no body; the requester then counts the ask as undelivered and does not ask us
+            // for that id again for ASK_COOLDOWN, longer than a transaction can live on a fast
+            // chain. So the missing ones are looked for again, apart from the request's permit,
+            // until the requester's ask is about to lapse. Each lookup is a mempool call outside
+            // BRIDGE_CONCURRENCY, so at most FETCH_RETRIES_LIVE requests are looked for again at
+            // once; past that a request is answered as it was before, with what the mempool held.
+            // The deadline covers the lookup under way too, so no body leaves after the ask lapsed.
+            let Ok(retry) = retries.clone().try_acquire_owned() else { return };
+            let mempool = mempool.clone();
+            let from_tx = from_tx.clone();
+            tokio::spawn(async move {
+                let _retry = retry;
+                let deadline = tokio::time::Instant::now() + FETCH_RETRY_FOR;
+                while !missing.is_empty() {
+                    let lookup = async {
+                        tokio::time::sleep(FETCH_RETRY_EVERY).await;
+                        fetch_missing(&mempool, &from_tx, to, &mut missing).await;
+                    };
+                    if tokio::time::timeout_at(deadline, lookup).await.is_err() {
+                        break;
+                    }
+                }
+            });
         }
+    }
+}
+
+/// Requests whose missing ids are being looked for again at once, across all peers.
+const FETCH_RETRIES_LIVE: usize = BRIDGE_CONCURRENCY;
+/// A `TX_REQ`'s ids missing from the mempool are looked for again this often...
+const FETCH_RETRY_EVERY: Duration = Duration::from_millis(100);
+/// ...for this long: half the requester's `REREQUEST_AFTER`, so the body arrives while the ask
+/// is still outstanding.
+const FETCH_RETRY_FOR: Duration = Duration::from_millis(super::tx_relay_state::REREQUEST_AFTER.as_millis() as u64 / 2);
+
+/// Sends `to` the bodies of those of `missing` the mempool holds now, and takes them out of it.
+async fn fetch_missing(mempool: &MempoolService, from_tx: &AnswerSender, to: ConnectionKey, missing: &mut HashSet<UnminedTxId>) {
+    let txs = match call(mempool, mempool::Request::TransactionsById(missing.clone())).await {
+        Some(mempool::Response::Transactions(txs)) => txs,
+        _ => Vec::new(),
+    };
+    if txs.is_empty() {
+        return;
+    }
+    for tx in &txs {
+        missing.remove(&tx.id);
+    }
+    let _ = from_tx.send(FromBridge::Bodies { to, txs });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicBool;
+    use zebra_chain::serialization::ZcashDeserializeInto;
+
+    fn a_tx() -> UnminedTx {
+        let block: zebra_chain::block::Block = zebra_test::vectors::BLOCK_MAINNET_419201_BYTES.zcash_deserialize_into().expect("a test vector");
+        UnminedTx::from(block.transactions[0].clone())
+    }
+
+    /// A mempool that holds `tx` while `held` is set, and counts the `TransactionsById` calls for it.
+    fn mempool(tx: UnminedTx, held: Arc<AtomicBool>, by_id_calls: Arc<AtomicUsize>) -> MempoolService {
+        let service = tower::service_fn(move |request: mempool::Request| {
+            let tx = tx.clone();
+            let held = held.load(Ordering::SeqCst);
+            let by_id_calls = by_id_calls.clone();
+            async move {
+                Ok::<_, zebra_node_services::BoxError>(match request {
+                    mempool::Request::TransactionIds => mempool::Response::TransactionIds(HashSet::new()),
+                    mempool::Request::TransactionsById(ids) => {
+                        if ids.contains(&tx.id) {
+                            by_id_calls.fetch_add(1, Ordering::SeqCst);
+                        }
+                        mempool::Response::Transactions(if held && ids.contains(&tx.id) { vec![tx] } else { Vec::new() })
+                    }
+                    _ => unreachable!("the bridge asks a fetch nothing else"),
+                })
+            }
+        });
+        tower::buffer::Buffer::new(tower::util::BoxService::new(service), 16)
+    }
+
+    fn peer() -> ConnectionKey {
+        ConnectionKey { ip: std::net::Ipv6Addr::LOCALHOST, port: 1, key_15_bits: 0 }
+    }
+
+    fn bridge(tx: &UnminedTx, held: Arc<AtomicBool>, by_id_calls: Arc<AtomicUsize>) -> TxBridge {
+        let changes = mempool::MempoolTxSubscriber::new(broadcast::channel(16).0);
+        spawn(&tokio::runtime::Handle::current(), TxRelayLaunch { mempool: mempool(tx.clone(), held, by_id_calls), changes })
+    }
+
+    /// The ids of the bodies the bridge answers with within `wait`, and when the first came.
+    async fn bodies_within(bridge: &TxBridge, wait: Duration) -> (Vec<UnminedTxId>, Option<Duration>) {
+        let start = tokio::time::Instant::now();
+        let mut ids = Vec::new();
+        let mut first = None;
+        while start.elapsed() < wait {
+            for answer in bridge.answers() {
+                if let FromBridge::Bodies { to, txs } = answer {
+                    assert_eq!(to, peer());
+                    first.get_or_insert(start.elapsed());
+                    ids.extend(txs.iter().map(|tx| tx.id));
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        (ids, first)
+    }
+
+    /// The mempool takes a staking transaction out of its storage to verify it again on each new
+    /// block, and everything on a reset; a `TX_REQ` that lands then is still answered once the
+    /// transaction is back, while the requester's ask is outstanding.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_listed_transaction_briefly_out_of_the_mempool_is_still_served() {
+        let tx = a_tx();
+        let held = Arc::new(AtomicBool::new(false));
+        let bridge = bridge(&tx, held.clone(), Arc::new(AtomicUsize::new(0)));
+        assert!(bridge.send(ToBridge::Fetch { to: peer(), ids: vec![tx.id] }));
+        // Verified again for 300 ms, as a node's staking transactions are after each block.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        held.store(true, Ordering::SeqCst);
+        let (ids, first) = bodies_within(&bridge, FETCH_RETRY_FOR).await;
+        assert_eq!(ids, vec![tx.id], "served once, when back in the mempool");
+        assert!(first.is_some());
+    }
+
+    /// The control: a transaction in the mempool is served at once, and looked up once.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_listed_transaction_briefly_out_of_the_mempool_is_still_served_control() {
+        let tx = a_tx();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let bridge = bridge(&tx, Arc::new(AtomicBool::new(true)), calls.clone());
+        assert!(bridge.send(ToBridge::Fetch { to: peer(), ids: vec![tx.id] }));
+        let (ids, first) = bodies_within(&bridge, Duration::from_millis(500)).await;
+        assert_eq!(ids, vec![tx.id]);
+        assert!(first.is_some());
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "nothing missing, nothing looked for again");
+    }
+
+    /// With FETCH_RETRIES_LIVE requests already being looked for again, another is answered with
+    /// what the mempool holds and not looked for again.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_fetch_past_the_retry_cap_is_not_looked_for_again() {
+        let tx = a_tx();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let held = Arc::new(AtomicBool::new(false));
+        let service = mempool(tx.clone(), held.clone(), calls.clone());
+        let (from_tx, from_rx) = std::sync::mpsc::channel::<FromBridge>();
+        let none_left = Arc::new(Semaphore::new(0));
+        serve(ToBridge::Fetch { to: peer(), ids: vec![tx.id] }, &service, &AnswerSender(from_tx), &AtomicUsize::new(0), &none_left).await;
+        held.store(true, Ordering::SeqCst);
+        tokio::time::sleep(FETCH_RETRY_EVERY * 5).await;
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "looked up once");
+        assert!(from_rx.try_iter().next().is_none(), "nothing served");
+    }
+
+    /// A transaction that does not come back (mined, evicted) is looked for only until the
+    /// requester's ask is about to lapse.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_transaction_gone_for_good_is_looked_for_a_bounded_time() {
+        let tx = a_tx();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let bridge = bridge(&tx, Arc::new(AtomicBool::new(false)), calls.clone());
+        assert!(bridge.send(ToBridge::Fetch { to: peer(), ids: vec![tx.id] }));
+        let (ids, _) = bodies_within(&bridge, FETCH_RETRY_FOR + Duration::from_millis(500)).await;
+        assert!(ids.is_empty());
+        let looked = calls.load(Ordering::SeqCst);
+        let most = (FETCH_RETRY_FOR.as_millis() / FETCH_RETRY_EVERY.as_millis()) as usize + 2;
+        assert!(looked > 1 && looked <= most, "{looked} lookups, at most {most}");
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert_eq!(calls.load(Ordering::SeqCst), looked, "no lookups after the retry window");
     }
 }
