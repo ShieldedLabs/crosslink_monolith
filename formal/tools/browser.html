@@ -23,6 +23,7 @@ nav a{display:block;padding:7px 8px;color:inherit;text-decoration:none;border-ra
 nav a:hover,summary:hover{background:#e5edef}
 nav a[aria-current]{background:#ceeae5;color:#094d49;font-weight:600}
 nav small{display:block;font-size:.74rem}
+.tag{display:block;width:fit-content;margin:3px 0;padding:1px 6px;border-radius:6px;background:#d6f4e7;color:#105c48;font-size:.7rem;font-weight:600;vertical-align:middle}
 details{border-top:1px solid #d9e3e7;padding:6px 0}
 summary{cursor:pointer;padding:6px 0;overflow-wrap:anywhere;font-weight:550}
 details details{margin-left:16px}
@@ -149,7 +150,7 @@ function show(p) {
   }
 }
 function matches(item) {
-  const words = [];
+  const words = item.human_review ? ['integrated'] : [];
   JSON.stringify(item, (key,value)=>{
     if (typeof value === 'string' && key !== 'url') words.push(value);
     return key === 'report' ? undefined : value;
@@ -161,7 +162,7 @@ function refresh() {
   const groups = new Map();
   const visible = entries.filter(p=>(!origin.value || p.origin===origin.value) && matches(p));
   for (const p of visible) {
-    const group = p.human_review ? 'Integrated' : p.category;
+    const group = p.category;
     if (!groups.has(group)) groups.set(group, []);
     groups.get(group).push(p);
   }
@@ -174,6 +175,7 @@ function refresh() {
     for (const p of items) {
       const link = add(nav,'a',p.title);
       link.href = '#'+p.id;
+      if (p.human_review) add(link,'span','Integrated','tag');
       add(link,'small',p.id+' · '+p.origin);
       if (selected===p) link.setAttribute('aria-current','page');
     }
