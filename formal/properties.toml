@@ -160,6 +160,95 @@ inspect = ["Loopback#silent_seed_receives_fresh_handshakes_within_deadline"]
 "Loopback" = "zebra-crosslink/peer-networking/tests/seed_reconnect.rs"
 "Regtest" = "zebra-crosslink/peer-networking/formal/seed_networking/traces/run_regtest.py"
 
+[[property]]
+id = "FC-S001"
+title = "Finalized prefix preservation"
+category = "Safety"
+origin = "Trailing Finality draft ZIP · F1"
+directory = "formal/fork_choice"
+requirement = """
+Whenever the node has a local finalized block, its best PoW chain must contain that exact
+block. The best tip can itself be the finalized block."""
+assumptions = [
+    "One node starts with a common anchor G as its best and locally finalized block.",
+    "PoW blocks and certificates are valid. Parents arrive before children.",
+    "Each observation is a completed update. The node does not crash.",
+]
+proof = """
+TLC explores all parent-first arrival orders of one fixed tree under two reorganization limits.
+Both faulty models must violate F1. The medium tier checks recorded states from the Rust
+writer in three binary scenarios using the same predicate. Neither check is a general proof."""
+limitation = """
+Replay checks completed writer observations with a defined fin. It omits activation, crashes,
+intermediate writes and missing certificates. F1 alone cannot detect a frozen tip or a rollback
+of fin along best."""
+
+[property.human_review]
+spec = "spec/FinalizedPrefix.tla"
+statements = ["FinalizedPrefix"]
+definitions = []
+
+[property.correspondence.model]
+title = "Fork choice model"
+origin = "Trailing Finality draft ZIP · F2 and L1"
+model = "models/ForkChoice.tla"
+configs = [
+    "models/Baseline.cfg", "models/ShortLimit.cfg",
+    "models/HeightOnly.cfg", "models/SideChain.cfg",
+]
+
+[[property.correspondence.model.claims]]
+id = "FC-S001-C01"
+kind = "behaviour"
+invariant = "F1"
+claim = """
+Following parent links from the selected tip must reach the local finalized block in every
+reachable state. HeightOnly and SideChain must each produce a counterexample."""
+inspect = ["Model checks#check", "Model checks#check_coverage"]
+
+[property.correspondence.writer]
+title = "Production writer traces"
+origin = "Existing code"
+model = "traces/WriterReplay.tla"
+configs = ["traces/WriterReplay.cfg"]
+limitation = """
+A trace is a finite prefix. The binary scenarios check completeness against successful unique
+block loads and compare both terminal hashes. Arbitrary captures have no external event count."""
+
+[[property.correspondence.writer.claims]]
+id = "FC-S001-C02"
+kind = "behaviour"
+invariant = "ObservedF1"
+claim = """
+For every recorded observation with fin defined, reconstruct the best-chain suffix from
+parent hashes down to the height of fin. The exact finalized hash must occur in this suffix."""
+inspect = ["State writer#trace_fork", "Fork recorder#observe", "Writer replay#observations",
+           "Replay tests#test_displaced_ancestor_even_if_later_repaired"]
+
+[[property.correspondence.writer.claims]]
+id = "FC-S001-C03"
+kind = "manual"
+claim = """
+Confirm that the sampled tip and fin belong to one completed writer update, including when
+the selected block has moved into the database. Check the scope of the admission comparison."""
+inspect = ["State writer#handle_commit", "State writer#crosslink_update_fin",
+           "Trace contract#contract", "Binary scenarios#crosslink_finality_diagram_2_benign_reorg"]
+
+[property.artifacts]
+"Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-finality.md"
+"Guide" = "formal/fork_choice/README.md"
+"Model checks" = "formal/fork_choice/check.py"
+"Recorder mutations" = "formal/fork_choice/mutations.py"
+"Fork recorder" = "zebra-crosslink/network-trace/src/fork.rs"
+"Trace contract" = "formal/fork_choice/traces/contract.py"
+"Writer replay" = "formal/fork_choice/traces/replay.py"
+"Replay tests" = "formal/fork_choice/traces/test_replay.py"
+"Binary scenarios" = "zebra-crosslink/zebrad/tests/crosslink.rs"
+"Chain ordering" = "zebra-crosslink/zebra-state/src/service/non_finalized_state/chain.rs"
+"Branch pruning" = "zebra-crosslink/zebra-state/src/service/non_finalized_state.rs"
+"State writer" = "zebra-crosslink/zebra-state/src/service/write.rs"
+"Local finality" = "zebra-crosslink/zebra-state/src/new_network/fin.rs"
+
 # Candidates await integration here. Origin describes the idea, not its proof status.
 
 [[candidate]]

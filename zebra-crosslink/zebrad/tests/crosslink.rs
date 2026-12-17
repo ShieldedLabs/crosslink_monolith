@@ -4638,6 +4638,8 @@ fn crosslink_finality_diagram_1_candidate() {
         0,
     );
 
+    tf.push_instr_expect_pow_tip(&pow[9].hash(), 0);
+    tf.push_instr_expect_finalized_tip(Some(&pow[4].hash()), 0);
     test_bytes(tf.write_to_bytes());
 }
 
@@ -4646,12 +4648,14 @@ fn crosslink_finality_diagram_1_candidate() {
 #[test]
 fn crosslink_finality_diagram_2_benign_reorg() {
     set_test_name(function_name!());
-    let (mut tf, pow, _fork) = diagram_scene_2(true);
+    let (mut tf, pow, fork) = diagram_scene_2(true);
 
     tf.push_instr_expect_pow_chain_length(12 + BONDED_SHIFT, 0);
     tf.push_instr_expect_pos_chain_length(3, 0);
     tf.push_instr_expect_pow_block_finality(&pow[4].hash(), Some(TFLBlockFinality::Finalized), 0);
 
+    tf.push_instr_expect_pow_tip(&fork[2].hash(), 0);
+    tf.push_instr_expect_finalized_tip(Some(&pow[4].hash()), 0);
     test_bytes(tf.write_to_bytes());
 }
 
@@ -4909,6 +4913,8 @@ fn crosslink_finality_diagram_3_conflicting_fork_is_refused() {
     tf.push_instr_expect_pos_chain_length(3, 0);
     tf.push_instr_expect_pow_block_finality(&pow[4].hash(), Some(TFLBlockFinality::Finalized), 0);
 
+    tf.push_instr_expect_pow_tip(&pow[8].hash(), 0);
+    tf.push_instr_expect_finalized_tip(Some(&pow[4].hash()), 0);
     test_bytes(tf.write_to_bytes());
 }
 

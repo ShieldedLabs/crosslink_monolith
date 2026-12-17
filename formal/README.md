@@ -91,7 +91,16 @@ model and evidence.
 
 ## Run locally
 
-From the repository root, run the full advisory suite with Python 3.11 or newer.
+From the repository root, select one property with Python 3.11 or newer.
+[FC-S001](fork_choice/README.md) checks the model and replays Rust writer traces.
+Use the report to inspect the results in the property browser.
+
+```sh
+python3 -B formal/tools/verify.py --property FC-S001 --strict
+python3 -B formal/tools/export.py --report --open
+```
+
+Omitting `--property` selects the NET-S001 seed retry suite.
 
 ```sh
 python3 -B formal/tools/verify.py
@@ -99,11 +108,12 @@ python3 -B formal/tools/verify.py
 
 ### Prerequisites
 
-All tiers require a Git checkout, Cargo, rustc, TLC and IPv6 UDP loopback. On Nix, the
-`tlaplus` package provides the tested TLC version (2.19). Cargo resolves build dependencies
-during the run.
+Both properties require Git and TLC. On Nix, the `tlaplus` package provides TLC 2.19.
+The FC-S001 fast tier needs only these tools and Python. Its extensive checks also require
+Rust. The medium and full FC-S001 runs and all NET-S001 runs require Cargo, rustc and IPv6
+UDP loopback. Cargo resolves build dependencies during the run.
 
-The medium and full runs also require Linux rootless user and network namespaces, `ip` and
+The NET-S001 medium and full runs also require Linux rootless user and network namespaces, `ip` and
 `unshare`. The two-node test runs only in an isolated network namespace.
 
 The runner checks prerequisites before creating a run directory. It lists missing or
@@ -117,7 +127,18 @@ python3 -B formal/tools/verify.py --check-prerequisites --tier fast
 
 ### Select a tier
 
-Use `--tier` to select a group of checks. The current suite covers
+Use `--tier` to select checks within a property. For FC-S001, use these tiers.
+
+| Option | Checks |
+| --- | --- |
+| `--tier fast` | Two bounded fork models, coverage witnesses and two expected violations |
+| `--tier medium` | Recorder, three binary scenarios, trace contracts, replay regressions and TLC |
+| `--tier extensive` | Two source mutations of the Rust recorder in disposable copies |
+| `--tier all` | Default. Run every group, ending with replay of the three writer traces. |
+
+See [Capture and replay](fork_choice/README.md#capture-and-replay) for standalone node traces.
+
+The table below covers
 [NET-S001](../zebra-crosslink/peer-networking/formal/seed_networking/README.md)
 and related networking regressions.
 

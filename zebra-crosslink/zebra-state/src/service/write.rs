@@ -124,6 +124,8 @@ pub struct WriteBlockWorkerTask {
     /// The best chain tip as of the last commit, so the `fin` update runs on a change of best
     /// chain rather than on every commit (FINALITY.md §3.2).
     last_best_tip: Option<block::Hash>,
+    #[cfg(feature = "fork-trace")]
+    fork_trace: Option<network_trace::fork::ForkTrace<block::Hash>>,
 }
 
 impl WriteBlockWorkerTask {
@@ -157,6 +159,47 @@ impl WriteBlockWorkerTask {
             prev_finalized_note_commitment_trees: None,
             parent_error_map: IndexMap::new(),
             last_best_tip: None,
+            #[cfg(feature = "fork-trace")]
+            fork_trace: None,
+        }
+    }
+
+    /// Begin after both the block state and the local finality marker have been restored.
+    #[cfg(feature = "fork-trace")]
+    pub(crate) fn start_fork_trace(&mut self) {
+        match network_trace::fork::ForkTrace::from_env() {
+            Ok(capture) => self.fork_trace = capture,
+            Err(error) => tracing::error!(%error, "cannot start fork trace"),
+        }
+        if self.fork_trace.is_some() {
+            let tip = self.non_finalized_state.best_tip_block()
+                .map(|block| (block.height, block.hash))
+                .or_else(|| self.finalized_state.db.tip());
+            if let Some(tip) = tip {
+                self.trace_fork(None, tip);
+            }
+        }
+    }
+
+    #[cfg(feature = "fork-trace")]
+    fn trace_fork(
+        &mut self,
+        admitted: Option<(network_trace::fork::Block<block::Hash>, block::Hash)>,
+        (height, hash): (block::Height, block::Hash),
+    ) {
+        use network_trace::fork::Block;
+        let Some(trace) = self.fork_trace.as_mut() else { return };
+        let fin = crate::new_network::fin::fin().map(|(h, id)| Block(h.0, id));
+        let result = trace.observe(admitted, Block(height.0, hash), fin, |id| {
+            self.non_finalized_state.best_chain()
+                .and_then(|chain| chain.block(id.into()))
+                .map(|b| b.block.header.previous_block_hash)
+                .or_else(|| self.finalized_state.db.block_header(id.into())
+                    .map(|header| header.previous_block_hash))
+        });
+        if let Err(error) = result {
+            tracing::error!(%error, "fork trace stopped before the end of the run");
+            self.fork_trace = None;
         }
     }
 
@@ -363,6 +406,8 @@ impl WriteBlockWorkerTask {
         &mut self,
         queued_child: SemanticallyVerifiedBlock,
     ) -> Result<(), ValidateContextError> {
+        #[cfg(feature = "fork-trace")]
+        let child_height = queued_child.height.0;
         let child_hash = queued_child.hash;
         let parent_hash = queued_child.block.header.previous_block_hash;
 
@@ -431,6 +476,14 @@ impl WriteBlockWorkerTask {
             self.last_best_tip = best_tip;
             self.crosslink_update_fin();
         }
+
+        // One writer owns both observations. Include losing commits and retain
+        // the selected tip identity even when finalization moved it into the DB.
+        #[cfg(feature = "fork-trace")]
+        self.trace_fork(
+            Some((network_trace::fork::Block(child_height, child_hash), parent_hash)),
+            (tip_block.height, tip_block.hash),
+        );
 
         // Publish only after depth/BFT finalization has pruned the writer's chains. A
         // pre-prune clone can advertise a side-chain snapshot whose stakes are no longer held.

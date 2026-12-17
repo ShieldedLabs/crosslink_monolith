@@ -2375,6 +2375,8 @@ pub fn sync(
     }
     // BFT restores its persisted chain against the bc-chain, so this runs after genesis is in.
     let mut bft_runner = bft::BftRunner::new(bft, config, &read_state, &mut block_writer, rt.clone());
+    #[cfg(feature = "fork-trace")]
+    block_writer.start_fork_trace();
     let mut bft_startup_hold_until = bft_runner.spawn_deferred.then(|| clock() + BFT_STARTUP_HOLD);
     let crosslink_params = read_state.network().crosslink_parameters();
 

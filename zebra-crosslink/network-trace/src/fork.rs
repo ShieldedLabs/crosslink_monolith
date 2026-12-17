@@ -1,0 +1,131 @@
+//! Ordered, node-local fork-choice observations. No verdicts are recorded.
+
+use std::fs::File;
+use std::io::{self, Write};
+use std::path::Path;
+
+/// A hash in the node's display order and its chain height.
+#[derive(Clone, Copy)]
+pub struct Block<H>(pub u32, pub H);
+
+/// One file per state writer. A complete line records one completed observation.
+pub struct ForkTrace<H> {
+    file: File,
+    sequence: u64,
+    previous: Option<Block<H>>,
+    floor: Option<u32>,
+}
+
+impl<H: Copy + Eq + std::fmt::Display> ForkTrace<H> {
+    /// Never append another node's observations to an existing capture.
+    pub fn open(path: &Path) -> io::Result<Self> {
+        let mut file = File::create_new(path)?;
+        writeln!(file, "FC-S001 1")?;
+        Ok(Self {
+            file,
+            sequence: 0,
+            previous: None,
+            floor: None,
+        })
+    }
+
+    /// Enable recording only when a path was explicitly requested.
+    pub fn from_env() -> io::Result<Option<Self>> {
+        std::env::var_os("FORK_TRACE")
+            .map(|p| Self::open(Path::new(&p)))
+            .transpose()
+    }
+
+    /// Include the admitted edge even if it lost. On a reorg, walk the selected
+    /// tip's actual parents down to the marker height, without comparing hashes
+    /// to fin. A simple extension can reuse the previous observation's links.
+    pub fn observe(
+        &mut self,
+        admitted: Option<(Block<H>, H)>,
+        best: Block<H>,
+        fin: Option<Block<H>>,
+        mut parent: impl FnMut(H) -> Option<H>,
+    ) -> io::Result<()> {
+        let mut line = Vec::new();
+        self.sequence += 1;
+        write!(line, "{}", self.sequence)?;
+        match admitted {
+            Some((Block(height, hash), prev)) => write!(line, " Commit {height} {hash} {prev}")?,
+            None => write!(line, " Initial")?,
+        }
+        write!(line, " {} {}", best.0, best.1)?;
+        if let Some(Block(height, hash)) = fin {
+            write!(line, " {height} {hash}")?;
+            let mut cursor = best;
+            while cursor.0 > height {
+                if self
+                    .previous
+                    .is_some_and(|b| b.1 == cursor.1 && b.0 == cursor.0)
+                    && self.floor.is_some_and(|old| old <= height)
+                {
+                    break;
+                }
+                let prev = match admitted {
+                    Some((block, prev)) if block.1 == cursor.1 => prev,
+                    _ => {
+                        parent(cursor.1).ok_or_else(|| io::Error::other("missing tip ancestry"))?
+                    }
+                };
+                write!(line, " {prev}")?;
+                cursor = Block(cursor.0 - 1, prev);
+            }
+        } else {
+            write!(line, " -")?;
+        }
+        line.push(b'\n');
+        self.file.write_all(&line)?;
+        self.previous = Some(best);
+        self.floor = fin.map(|block| block.0);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fork_trace_keeps_raw_edges_and_distinguishes_losing_commits() -> io::Result<()> {
+        let path = std::env::temp_dir().join(format!("fork-trace-{}.txt", std::process::id()));
+        let mut trace = ForkTrace::open(&path)?;
+        assert!(ForkTrace::<char>::open(&path).is_err());
+        let a = Block(1, 'A');
+        let b = Block(2, 'B');
+        let c = Block(3, 'C');
+        let x = Block(2, 'X');
+        let y = Block(3, 'Y');
+        let unexpected = |_| panic!("ancestry was already recorded");
+
+        trace.observe(None, b, Some(a), |hash| {
+            assert_eq!(hash, 'B');
+            Some('A')
+        })?;
+        trace.observe(Some((c, 'B')), c, Some(a), unexpected)?;
+        trace.observe(Some((x, 'A')), c, Some(a), unexpected)?;
+        trace.observe(Some((y, 'X')), y, Some(a), |hash| {
+            assert_eq!(hash, 'X');
+            Some('A')
+        })?;
+        // Even an inconsistent marker must reach the checker unmodified.
+        trace.observe(
+            Some((Block(4, 'Z'), 'Y')),
+            Block(4, 'Z'),
+            Some(b),
+            unexpected,
+        )?;
+        drop(trace);
+        let text = std::fs::read_to_string(&path)?;
+        std::fs::remove_file(path)?;
+        assert_eq!(
+            text,
+            "FC-S001 1\n1 Initial 2 B 1 A A\n2 Commit 3 C B 3 C 1 A B\n\
+             3 Commit 2 X A 3 C 1 A\n4 Commit 3 Y X 3 Y 1 A X A\n5 Commit 4 Z Y 4 Z 2 B Y\n"
+        );
+        Ok(())
+    }
+}

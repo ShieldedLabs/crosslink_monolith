@@ -1,4 +1,4 @@
-"""Local, serial NET-S001 checks. Always report failures, optionally propagate a failing exit."""
+"""Local, serial property checks. Always report failures, optionally propagate a failing exit."""
 
 import argparse
 from datetime import datetime, timezone
@@ -26,16 +26,18 @@ REPORTS = ROOT / "formal/reports"
 PYTHON = [sys.executable, "-B"]
 
 
-def prerequisites(tier):
+def prerequisites(tier, property_id="NET-S001"):
     """Collect setup failures before creating a run directory or invoking any tests."""
     errors = []
-    regtest = tier in ("medium", "all")
+    seed = property_id == "NET-S001"
+    regtest = seed and tier in ("medium", "all")
     required = {
         "git": "Git",
-        "cargo": "Rust toolchain",
-        "rustc": "Rust compiler",
         "tlc": "TLA+ model checker (tested with TLC 2.19, Nix package tlaplus)",
     }
+    needs_rust = seed or tier != "fast"
+    if needs_rust:
+        required.update(cargo="Rust toolchain", rustc="Rust compiler")
     if regtest:
         if sys.platform != "linux":
             errors.append("The two-node regtest requires Linux user and network namespaces.")
@@ -64,11 +66,15 @@ def prerequisites(tier):
         errors.append(f"{' '.join(command)} failed in {cwd} ({detail[:400]}).")
 
     probe(["git", "rev-parse", "--verify", "HEAD"])
+    probe(["tlc", "-help"])
+    if not needs_rust:
+        return errors
     probe(["cargo", "--version"])
     # rustup can select a different toolchain in the Zebra workspace.
     probe(["cargo", "--version"], ZEBRA)
     probe(["rustc", "--version"], ZEBRA)
-    probe(["tlc", "-help"])
+    if not seed and tier == "extensive":
+        return errors
     try:
         with socket.socket(socket.AF_INET6, socket.SOCK_DGRAM) as sock:
             sock.bind(("::1", 0))
@@ -252,22 +258,20 @@ def fingerprint():
     return digest.hexdigest()
 
 
-def execute(tier):
-    prop = registry()["NET-S001"]
-    seed = ROOT / prop["directory"]
-    tools = seed / "scenarios"
-    traces = seed / "traces"
+def execute(tier, property_id="NET-S001"):
+    prop = registry()[property_id]
     (ZEBRA / "target").mkdir(exist_ok=True)
     out = Path(tempfile.mkdtemp(prefix="formal-", dir=ZEBRA / "target"))
     print(f"Advisory run • {out}", flush=True)
     rows = []
     report = dict(property=prop, tier=tier, checks=rows, output=str(out.relative_to(ROOT)),
                   started=datetime.now(timezone.utc).isoformat(timespec="seconds"),
-                  head=version("git", "rev-parse", "HEAD"), cargo=version("cargo", "--version"),
+                  head=version("git", "rev-parse", "HEAD"),
+                  cargo=version("cargo", "--version") if property_id == "NET-S001" or tier != "fast" else None,
                   dirty=bool(version("git", "status", "--porcelain")), digest=fingerprint(),
                   python=sys.version.split()[0], rocksdb=bool(os.getenv("ROCKSDB_LIB_DIR")))
     env = dict(os.environ, RUST_BACKTRACE="0")
-    for key in ("SEED_TRACE", "SEED_TRACE_INDEX", "SEED_CASES", "SEED_CASE"):
+    for key in ("FORK_TRACE", "SEED_TRACE", "SEED_TRACE_INDEX", "SEED_CASES", "SEED_CASE"):
         env.pop(key, None)
 
     def run(group, label, cmd, cwd=ZEBRA, extra=None, require=None):
@@ -290,6 +294,80 @@ def execute(tier):
         return ok
 
     start = time.monotonic()
+    if property_id == "FC-S001":
+        directory = ROOT / prop["directory"]
+        if tier in ("fast", "all"):
+            run_fork_choice(prop, run, out)
+        if tier in ("extensive", "all"):
+            run("Extensive", "Detect two Rust recorder faults",
+                PYTHON + [directory / "mutations.py", ROOT / prop["artifacts"]["Fork recorder"],
+                          out / "recorder-mutations"])
+        if tier in ("medium", "all"):
+            captures = run_writer_checks(directory, run, out, rows)
+            traces = directory / "traces"
+            run("Medium", "Writer replay regressions",
+                PYTHON + ["-m", "unittest", "-v", "test_replay"], traces, require="OK")
+            for path in captures:
+                run("Medium", "TLC writer replay · " + path.stem,
+                    PYTHON + [traces / "replay.py", path],
+                    require="Model checking completed. No error has been found.")
+    else:
+        run_seed(prop, run, out, report, tier)
+
+    report["seconds"] = round(time.monotonic() - start, 3)
+    report["passed"] = all(row["ok"] for row in rows)
+    report["stable"] = report["digest"] == fingerprint()
+    content = json.dumps(report, indent=2) + "\n"
+    (out / "results.json").write_text(content)
+    (REPORTS / "results.json").write_text(content)
+    print(f"{'PASS' if report['passed'] else 'FAIL'}  {report['seconds']:.3f}s  "
+          f"{REPORTS / 'results.json'}")
+    return report["passed"]
+
+
+def run_fork_choice(prop, run, out):
+    directory = ROOT / prop["directory"]
+    group = prop["correspondence"]["model"]
+    for file in [prop["human_review"]["spec"], group["model"], *group["configs"]]:
+        shutil.copyfile(directory / file, out / Path(file).name)
+    labels = {
+        "Baseline": "Check F1 across all arrival orders",
+        "ShortLimit": "Check F1 with a two-block reorg limit",
+        "HeightOnly": "Detect selection by height without ancestry",
+        "SideChain": "Detect finality from a losing branch",
+    }
+    for file in group["configs"]:
+        name = Path(file).stem
+        run("Fast", labels[name], PYTHON + [directory / "check.py", name], cwd=out)
+
+
+def run_writer_checks(directory, run, out, rows):
+    traces = directory / "traces"
+    run("Medium", "Recorder contract",
+        ["cargo", "test", "--locked", "-p", "network-trace", "--lib", "fork_trace"],
+        require="1 passed")
+    binary = ["cargo", "test", "--locked", "-p", "zebrad", "--test", "crosslink",
+              "--features", "fork-trace"]
+    if not run("Medium", "Build instrumented Crosslink tests", binary + ["--no-run"]):
+        return []
+    captures = []
+    for case in ("1_candidate", "2_benign_reorg", "3_conflicting_fork_is_refused"):
+        path = out / (case + ".trace")
+        name = "crosslink_finality_diagram_" + case
+        if run("Medium", name, binary + [name, "--", "--exact", "--nocapture"],
+               extra={"FORK_TRACE": str(path), "CROSSLINK_TEST_TIMINGS": "off"},
+               require="EXPECT_FINALIZED_TIP"):
+            log = out / rows[-1]["log"]
+            run("Medium", "Trace contract · " + case,
+                PYTHON + [traces / "contract.py", path, log])
+            captures.append(path)
+    return captures
+
+
+def run_seed(prop, run, out, report, tier):
+    seed = ROOT / prop["directory"]
+    tools = seed / "scenarios"
+    traces = seed / "traces"
     cases = str(out / "cases.json")
     peer = ["cargo", "test", "--locked", "-p", "peer-networking"]
     generated = False
@@ -337,30 +415,22 @@ def execute(tier):
         if mutations.exists():
             report["mutations"] = json.loads(mutations.read_text())
 
-    report["seconds"] = round(time.monotonic() - start, 3)
-    report["passed"] = all(row["ok"] for row in rows)
-    report["stable"] = report["digest"] == fingerprint()
-    content = json.dumps(report, indent=2) + "\n"
-    (out / "results.json").write_text(content)
-    (REPORTS / "results.json").write_text(content)
-    print(f"{'PASS' if report['passed'] else 'FAIL'}  {report['seconds']:.3f}s  "
-          f"{REPORTS / 'results.json'}")
-    return report["passed"]
-
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--property", choices=("NET-S001", "FC-S001"), default="NET-S001",
+                        help="select a property (default NET-S001)")
     parser.add_argument("--tier", choices=("all", "fast", "medium", "extensive"), default="all")
     parser.add_argument("--strict", action="store_true", help="exit nonzero for failed checks")
     parser.add_argument("--check-prerequisites", action="store_true",
                         help="check setup for the selected tier and exit without running tests")
     args = parser.parse_args()
-    problems = prerequisites(args.tier)
+    problems = prerequisites(args.tier, args.property)
     if problems:
         parser.exit(2, f"Prerequisites failed for {args.tier} (no tests run)\n"
                     + "".join(f"  - {problem}\n" for problem in problems))
     if args.check_prerequisites:
         print(f"Prerequisites passed for {args.tier}.")
         raise SystemExit(0)
-    passed = execute(args.tier)
+    passed = execute(args.tier, args.property)
     raise SystemExit(1 if args.strict and not passed else 0)

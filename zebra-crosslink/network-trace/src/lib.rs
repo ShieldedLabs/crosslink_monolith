@@ -1,4 +1,4 @@
-//! Typed observations for one configured seed. No tracing state is process-global.
+//! Opt-in observations of seed networking and fork choice. Each writer owns its trace.
 //! Never write addresses, keys, session hashes or packet contents to the output.
 
 use std::collections::HashMap;
@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 use shielded_transport_pigeon::stp::{ConnectionKey, STPAddress};
 
+pub mod fork;
 mod wire;
 pub use wire::WireTrace;
 

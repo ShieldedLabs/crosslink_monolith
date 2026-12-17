@@ -17,6 +17,7 @@ categories = ["asynchronous", "caching", "cryptography::cryptocurrencies"]
 
 [features]
 seed-trace = ["dep:network-trace", "peer-networking/seed-trace", "tenderlink/seed-trace"]
+fork-trace = ["dep:network-trace"]
 
 # Production features that activate extra dependencies, or extra features in dependencies
 
