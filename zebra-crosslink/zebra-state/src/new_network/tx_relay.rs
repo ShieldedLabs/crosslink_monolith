@@ -212,6 +212,19 @@ pub fn read_txs(body: &[u8]) -> Option<Vec<(Arc<Transaction>, u32)>> {
     r.0.is_empty().then_some(txs)
 }
 
+/// Ids for relay's `tx_relay` debug lines: the first 12 hex digits of each txid, as RPC and the
+/// wallet print it.
+pub(super) fn short_ids<'a>(ids: impl IntoIterator<Item = &'a UnminedTxId>) -> String {
+    let mut out = String::new();
+    for id in ids {
+        if !out.is_empty() {
+            out.push(',');
+        }
+        out.push_str(&id.mined_id().to_string()[..12]);
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
