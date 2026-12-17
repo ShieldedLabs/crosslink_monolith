@@ -1,0 +1,55 @@
+# Network Protocol
+
+Crosslink nodes talk to each other over STP, an encrypted transport over UDP in which each node is identified by a public key, and run NewNet on top of it. This page explains what NewNet carries and why it is built as it is. The message formats and what a node owes a peer that sends one are in the [Network Protocol ZIP](../zips/draft-shieldedlabs-crosslink-networking.md).
+
+## Why Crosslink needs its own protocol
+
+Crosslink adds a second chain, the chain of TFCs, to Zcash's block chain, and a second kind of node, the finalizer, whose votes must reach each other within seconds. The Zcash peer-to-peer protocol was built for one chain in which every block has one parent, so a suffix that connects to a known ancestor is enough to validate everything in it. It has no message for a vote, a decided TFC or a node's proof that it holds a finalizer key, and it runs over TCP, which suits long transfers and suits neither short, frequent messages nor nodes that must find each other across firewalls.
+
+With two chains, each needs the other to make progress. A decided TFC names proof-of-work blocks, and blocks carry certificates that change the state a TFC is checked against. A node that is far behind needs to catch up on both chains, and to know which of its peers' claims about their chains are worth following. Syncing quickly is part of security, because a node that stays behind cannot judge confirmation depth.
+
+NewNet gives Crosslink nodes a transport and a message set designed for both chains. The Network Protocol ZIP is what a second implementation needs to interoperate: the bytes of each message and what the receiver checks. How often a node sends a message, how many peers it keeps and how much it caches are the node's own policy.
+
+## The transport
+
+Nodes use STP: connections open with a Noise handshake, after which each side knows the other's key and both hold the same handshake hash. STP carries unordered, best-effort messages, with forward error correction and congestion control, and a node uses one endpoint, one key and one port for all its protocols. It gives each connection three channels: live BFT messages, small control messages, and bulk data such as blocks. A connection's bandwidth is shared between its busy channels, so a vote never waits behind a block, which matters because a vote that arrives late is of no use. Encryption and authentication belong to the transport, so the key a finalizer proves is bound to the connection.
+
+Every message starts with a byte that selects its family: the base protocol, which does not depend on BFT, Crosslink's extensions to it, or the BFT family. A node ignores a message whose type it does not know, so a node that runs only the base protocol ignores what it does not need, and a node can tell a message of a later version from a malformed one.
+
+## Finding peers
+
+A node starts from configured initial peers and learns more from the address lists that nodes exchange. An address is only a hint: it may be false, and a connection counts as one to a key only if the handshake shows that key. A node behind a firewall asks a peer that is connected to its target to arrange a hole punch, so that both sides send to each other and the connection opens.
+
+A finalizer is found like any other peer. A peer is known to be a given finalizer only after it proves, on the connection, that it holds that finalizer's voting key.
+
+## Relaying blocks and transactions
+
+Relay is by pull. A node tells its peers what it holds, and a peer asks for what it lacks. A peer never receives a block or transaction it already has, and a node never accepts more than it asked for. The status a node sends for blocks lists the blocks near its tip including competing branches, because Crosslink's fork choice depends on which branches exist. A node that is far behind a peer is sent a window of the peer's best chain, just past the last block they share, and the next window as it advances. Everything a status lists is a claim: a node validates a block fully before it relays it and drops a peer that sends an invalid one.
+
+## Syncing the chain of TFCs
+
+A decided TFC travels as data, together with its fat pointer. A node that is catching up asks for ranges of decided heights and checks each one itself against the voting roster of that height, so it trusts no peer and need not join the BFT protocol to follow the chain. Fetching ranges lets it catch up as fast as the blocks that cite the TFCs, rather than one height per round trip of the BFT protocol. A decided height is data, not a vote, and a node that receives one does not vote on it.
+
+## Choosing whom to follow
+
+A node that believes the peer with the highest claimed tip downloads forever from one that lies. A node therefore asks a peer to prove the total work of the chain it claims. Every block header commits to the root of a history tree of the blocks before it, and every node of the tree carries the total work beneath it, so the peer can show a sample of blocks at random offsets into the work, each with the path that joins it to the root. A chain padded with invented work fails the sampling in proportion to the padding, and the node never downloads the chain to find out.
+
+The proof only chooses where block downloads start. It never makes a block valid, because every block is validated fully when it arrives, and a peer whose proof or blocks do not verify is dropped. It does not check difficulty adjustment: a sound check needs the blocks before each sample proven against the same root, which roughly triples a proof and buys little, since a forged proof only delays a node's downloads from honest peers until the honest chain outgrows the claim. A node does not download from a peer that proves a chain conflicting with its own finalized chain, even a heavier one.
+
+## BFT messages and finalizer identity
+
+A finalizer's votes, proposals and statuses travel as BFT-family messages, specified in the [Bounded Tendermint ZIP](../zips/draft-shieldedlabs-crosslink-bounded-tendermint.md#wire-encoding) and explained in [Bounded Tendermint](./bounded-tendermint.md). A proposal is at most about a megabyte, a few hundred times the size of a vote. It travels whole inside one frame on the bulk channel, so the receiver checks its hash once, and the proposer signs only its header, so a receiver can tell who proposed before reading the body.
+
+To show that it holds a voting key, a finalizer signs the connection's handshake hash and sends the signature in a hello. A signature over a fresh handshake hash cannot be replayed on another connection and ties the voting key to the transport key of the connection. A receiver keeps at most one connection for each seat of the voting roster, and ignores every BFT message from a connection that has not proved a seat. The cost is a privacy one: the proof links the address of a connection to the voting key, for every peer of the connection, so a finalizer that wants its address hidden connects through a relay it controls.
+
+A status that tells a peer where a finalizer is in the protocol is only a hint. A peer that sees one sends the single frame the finalizer lacks, and a false status costs the sender bandwidth and the receiver nothing, since every vote and certificate in a frame is checked on its own.
+
+BFT messages start once a node's best chain reaches the height whose stake selects the first roster (see [Activation](./trailing-finality/activation.md)). Before that, a node sends base-family messages only.
+
+## Coexistence with Zcash's protocol
+
+NewNet carries only what Crosslink nodes understand. The blocks and transactions it carries are Zcash's, and what a node receives is validated by Zcash's rules unchanged. Whether NewNet replaces the Zcash peer-to-peer protocol on Mainnet or the two run side by side is open (see the ZIP's [coexistence section](../zips/draft-shieldedlabs-crosslink-networking.md#coexistence-with-the-zcash-peer-to-peer-protocol)).
+
+## What is open
+
+The wire specification of STP is to be cited, and whether it becomes a ZIP of its own is open. How nodes limit what they reveal about their mempool to peers they do not know is open. The encodings of voting keys and signatures under post-quantum keys, and the Mainnet limits, are not yet specified. The ZIP's TODO lines list them.

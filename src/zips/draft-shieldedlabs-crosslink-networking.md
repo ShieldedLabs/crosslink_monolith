@@ -14,21 +14,32 @@
 
 # Terminology
 
-The key words "MUST", "MUST NOT", "SHOULD", "SHOULD NOT" and "MAY" in this document are to be
+The key words "MUST", "MUST NOT", "SHOULD", "SHOULD NOT", and "MAY" in this document are to be
 interpreted as described in BCP 14 [^BCP14] when, and only when, they appear in all capitals.
 
-The following terms are defined in [Crosslink: Trailing Finality](draft-shieldedlabs-crosslink-finality.md):
-trailing finality certificate (TFC), BFT height, fat pointer, snapshot.
+The term "network upgrade" in this document is to be interpreted as described in ZIP 200.
+[^zip-0200]
 
-The following terms are defined in [Crosslink: Staking](draft-shieldedlabs-crosslink-staking.md):
-finalizer, [voting roster](draft-shieldedlabs-crosslink-staking.md#voting-roster).
+The character § is used when referring to sections of the Zcash Protocol Specification. [^protocol]
 
-The following terms are defined in [Crosslink: Bounded Tendermint](draft-shieldedlabs-crosslink-bounded-tendermint.md):
-proposal, prevote, precommit, round.
+The terms "Mainnet" and "Testnet" are to be interpreted as described in § 3.12 ‘Mainnet and
+Testnet’. [^protocol-networks]
+
+The term "Crosslink test network" in this document is to be interpreted as defined in Crosslink:
+Trailing Finality. [^crosslink-finality]
+
+The terms "trailing finality certificate (TFC)", "BFT height", "fat pointer" and "snapshot" in this
+document are to be interpreted as defined in Crosslink: Trailing Finality. [^crosslink-finality]
+
+The terms "finalizer" and "voting roster" in this document are to be interpreted as defined in
+Crosslink: Staking. [^crosslink-staking]
+
+The terms "round" and "step", of which the prevote and the precommit are two, in this document are
+to be interpreted as defined in Crosslink: Bounded Tendermint. [^crosslink-bounded-tendermint]
 
 STP
-: The Shielded Transport Protocol: an encrypted, authenticated transport over UDP between nodes
-  that are identified by public keys.
+: The Shielded Transport Protocol: an encrypted, authenticated transport over UDP between nodes that
+  are identified by public keys.
 
 NewNet
 : The peer-to-peer protocol that Crosslink nodes run on top of STP. It relays blocks and
@@ -39,9 +50,9 @@ Peer
 : A node with which a node holds an STP connection.
 
 Channel
-: One of the independent send queues of an STP connection: one for live BFT messages, one for
-  small control messages, and one for bulk data (blocks, decided TFCs, proofs and BFT frames that
-  carry a proposal).
+: One of the independent send queues of an STP connection: one for live BFT messages, one for small
+  control messages, and one for bulk data (blocks, decided TFCs, proofs and BFT frames that carry a
+  proposal).
 
 Base family, BFT family
 : The two families of NewNet messages, told apart by the highest bit of a message's first byte. The
@@ -73,42 +84,49 @@ Proof of chain work
 
 # Abstract
 
-Crosslink nodes and finalizers talk over STP, an encrypted transport, and run NewNet on top of it.
-NewNet relays blocks and transactions, syncs decided trailing finality certificates, lets a node
-check a peer's claim about the work of its chain without downloading it, and carries the messages
-of the BFT protocol. This document specifies the messages with their byte encodings, what a node
-answers to each, how a node proves to a peer that it holds a voting key, and which messages a
-receiver ignores.
+Crosslink nodes talk to each other over STP, an encrypted and authenticated transport over UDP in
+which each node is identified by a public key, and run NewNet on top of it. This ZIP specifies
+NewNet: the byte encoding of each message and what a node answers to it. Nodes relay blocks and
+transactions by pull: a node tells its peers what it holds, and a peer asks for what it lacks. A
+node that is far behind syncs decided trailing finality certificates in ranges, and checks a peer's
+claim about the total work of its chain by sampling the chain's history trees, without downloading
+the chain. Finalizers exchange the messages of the BFT protocol on a channel that transfers of
+blocks cannot delay. A node that holds a voting key proves it to each peer by signing the
+connection's handshake hash, so that the proof cannot be replayed on another connection. The ZIP
+also fixes the bounds that let a receiver refuse a message before it allocates, and which messages a
+receiver ignores. A node that does not understand a message of a later version can tell it from a
+malformed one. The main privacy consequence is that a finalizer's proof links the address of its
+connection to its voting key, for every peer of the connection.
 
 
 # Motivation
 
-The Crosslink protocol adds a second chain, the chain of TFCs, to Zcash's block chain, and
-a second kind of node, the finalizer, whose votes must reach each other within seconds. The
-Zcash peer-to-peer protocol has no message for a vote, a decided TFC or a node's proof of its
-finalizer key, and runs over TCP, which is unsuited to short, frequent messages between nodes
-that must find each other across firewalls. NewNet gives Crosslink nodes a transport and a
-message set designed for both chains.
+The Crosslink protocol adds a second chain, the chain of TFCs, to Zcash's block chain, and a second
+kind of node, the finalizer, whose votes must reach each other within seconds. The Zcash
+peer-to-peer protocol has no message for a vote, a decided TFC or a node's proof of its finalizer
+key, and runs over TCP, which is unsuited to short, frequent messages between nodes that must find
+each other across firewalls. NewNet gives Crosslink nodes a transport and a message set designed for
+both chains.
 
 A node that is far behind needs to catch up on two chains, and to know which of its peers' claims
 about their chains are worth following. A finalizer needs to be reached by its key, without
 publishing its address to everyone, and a peer that says it is a finalizer needs to prove it.
 
-A second independent implementation of Crosslink needs this document to interoperate: it fixes the
-bytes of each message, what a node owes a peer that sends it, and what the receiver checks. It
-does not fix how often a node sends a message, how many peers it keeps or how much it caches;
-those are the node's own policy.
+A second independent implementation of Crosslink needs this ZIP to interoperate: it fixes the bytes
+of each message, what a node owes a peer that sends it, and what the receiver checks. It does not
+fix how often a node sends a message, how many peers it keeps or how much it caches; those are the
+node's own policy.
 
 
 # Privacy Implications
 
 A connection between two nodes is encrypted, but the fact of the connection, its timing and its
-volume are visible to the network. A node's transport address is told to its peers, who may pass
-it on. A finalizer hello tells every peer of the connection which voting key the node holds, so
-anyone who connects to a finalizer's address can link the address to the key.
+volume are visible to the network. A node's transport address is told to its peers, who may pass it
+on. A finalizer hello tells every peer of the connection which voting key the node holds, so anyone
+who connects to a finalizer's address can link the address to the key.
 
-A node announces the identifiers of the transactions in its mempool to its peers, as Zcash nodes
-do, and a node that answers a request for its whole mempool tells the requester everything in it.
+A node announces the identifiers of the transactions in its mempool to its peers, as Zcash nodes do,
+and a node that answers a request for its whole mempool tells the requester everything in it.
 
 A proof of chain work reveals only headers, which are public.
 
@@ -122,8 +140,8 @@ TODO: How do nodes limit what they reveal about their mempool to peers they do n
 - A node can learn the addresses of the finalizers of the current voting roster and connect to them.
 - A node that is far behind can fetch blocks and decided TFCs from peers it does not trust, and
   checks them fully on arrival.
-- The size of every message, and the count in every list, is bounded by a number the receiver
-  knows before it allocates.
+- The size of every message, and the count in every list, is bounded by a number the receiver knows
+  before it allocates.
 - A node that does not understand a message of a later version can tell it from a malformed one.
 
 
@@ -140,11 +158,11 @@ TODO: How do nodes limit what they reveal about their mempool to peers they do n
 ## Transport
 
 Nodes talk over STP, an encrypted, authenticated transport over UDP between nodes identified by
-public keys, specified by its own wire protocol document [^STP]. A connection starts with a
-handshake of the Noise IK pattern with X25519, ChaCha20-Poly1305 and BLAKE2b [^Noise], after which
-each side knows the other's key and both hold the same 64-byte handshake hash. STP carries
-unordered, best-effort messages, with forward error correction and packet-rate congestion control.
-A node uses one STP endpoint, one key and one port for all of its protocols.
+public keys, specified by its own wire protocol. A connection starts with a handshake of the Noise
+IK pattern with X25519, ChaCha20-Poly1305 and BLAKE2b [^Noise], after which each side knows the
+other's key and both hold the same 64-byte handshake hash. STP carries unordered, best-effort
+messages, with forward error correction and packet-rate congestion control. A node uses one STP
+endpoint, one key and one port for all of its protocols.
 
 A message sent over STP is at most $\mathsf{MAX\_MESSAGE\_SIZE}$ bytes. A receiver MUST refuse a
 larger one. All integers in NewNet messages are unsigned and little-endian unless a table says
@@ -157,6 +175,8 @@ behind a block. A node MAY cap the rate of the bulk channel; it MUST NOT delay t
 the others. A receiver cannot tell which channel a message came on, so what a message is depends on
 its first byte alone.
 
+TODO: Cite the STP wire specification.
+
 TODO: Is STP's specification to become a ZIP of its own?
 
 ## Message types
@@ -164,8 +184,9 @@ TODO: Is STP's specification to become a ZIP of its own?
 The first byte of every message selects its family. If its highest bit is 0, the message is a
 base-family message and the byte is its message type; if 1, the message is in the BFT family and the
 byte is its tag (see [BFT messages](#bft-messages)). A node MUST ignore a message whose type or tag
-it does not know. Types 0x00 to 0x3F are the base protocol, which does not depend on the BFT protocol. Types
-0x40 to 0x7F are Crosslink's extensions to it, which a node that does not run BFT ignores.
+it does not know. Types 0x00 to 0x3F are the base protocol, which does not depend on the BFT
+protocol. Types 0x40 to 0x7F are Crosslink's extensions to it, which a node that does not run BFT
+ignores.
 
 | Type | Name | Channel | Meaning |
 |---|---|---|---|
@@ -224,12 +245,11 @@ A peer is addressed by its STP address, 56 bytes:
 | Key | 32 | byte string | The peer's STP public key. |
 
 A node starts with the addresses of some initial peers from its configuration, and dials them
-whenever it holds no connection to them. A peer address list
-message is the type byte followed by any number of STP addresses, back to back; the receiver
-ignores a trailing partial address and its own addresses. A node SHOULD send such lists to its peers
-from time to time, and MUST treat an address it receives as a hint only: it may be false, and a node
-MUST NOT take a connection to an address for a connection to the key it names unless the handshake
-shows that key.
+whenever it holds no connection to them. A peer address list message is the type byte followed by
+any number of STP addresses, back to back; the receiver ignores a trailing partial address and its
+own addresses. A node SHOULD send such lists to its peers from time to time, and MUST treat an
+address it receives as a hint only: it may be false, and a node MUST NOT take a connection to an
+address for a connection to the key it names unless the handshake shows that key.
 
 A node behind a firewall that does not accept connections can ask a peer to arrange a hole punch. It
 sends a want-hole-punch message to a peer that is connected to the target. The message is the type
@@ -242,16 +262,16 @@ byte and the target's connection key:
 | Key digest | 2 | unsigned integer | Fifteen bits of a digest of the target's STP key, which tell two peers behind one address apart. |
 
 A peer that is connected to the target sends it a try-hole-punch message, which is the type byte and
-the STP address of the node that asked. A node that receives a try-hole-punch for an address to which
-it is not connected connects to that address, and both sides then send to each other.
+the STP address of the node that asked. A node that receives a try-hole-punch for an address to
+which it is not connected connects to that address, and both sides then send to each other.
 
-Finalizers are found as any peer is. A finalizer publishes no address of its own, and no list of
-finalizers' addresses exists: a finalizer learns the addresses of the members of the voting roster
-from its initial peers, from peer address lists and from the connections it accepts. A peer is
-known to be a given finalizer only when it has shown, on the connection, that it holds that
+Finalizers are found as any peer is: a finalizer learns the addresses of the members of the voting
+roster from its initial peers, from peer address lists and from the connections it accepts. A peer
+is known to be a given finalizer only when it has shown, on the connection, that it holds that
 finalizer's voting key ([Peer identity and handshake](#peer-identity-and-handshake)). A finalizer
-SHOULD hold connections to as many members of the voting roster as it can
-([Crosslink: Bounded Tendermint § Finalizer discovery and connections](draft-shieldedlabs-crosslink-bounded-tendermint.md#finalizer-discovery-and-connections)).
+SHOULD hold connections to as many members of the voting roster as it can, as the finalizer
+discovery and connections of Crosslink: Bounded Tendermint specify
+[^crosslink-bounded-tendermint-finalizer-discovery-and-connections].
 
 ## NewNet
 
@@ -280,7 +300,7 @@ otherwise. It has the type byte 0x01 and then
 
 | Field | Size (bytes) | Type | Meaning |
 |---|---|---|---|
-| Queue length $q$ | 1 | unsigned integer | The number of hashes that follow. |
+| Queue length $q ⦂ \mathbb{N}$ | 1 | unsigned integer | The number of hashes that follow. |
 | Queued hashes | $32q$ | byte strings | Hashes of blocks the sender holds but has not yet committed to its chain. |
 | Tip height | 4 | unsigned integer | The height of the tip of the sender's best chain. |
 | Finalized height | 4 | unsigned integer | The height of the deepest block of the sender's chain that it no longer reorganizes. |
@@ -311,8 +331,8 @@ a node answers a peer whose tip is far below its own with a status that holds a 
 chain just after the last block the two share, instead of its near-tip chains, and sends the next
 window as the peer advances.
 
-A receiver treats the hashes of a status as claims. It MUST NOT treat a block as valid because a peer
-lists it.
+A receiver treats the hashes of a status as claims. It MUST NOT treat a block as valid because a
+peer lists it.
 
 ### Block request and block chunk
 
@@ -324,10 +344,10 @@ A block request has the type byte 0x03 and
 | Hash | 32 | byte string | The hash of the block, or 32 zero bytes to ask by height alone. |
 | Offset | 4 | unsigned integer | The byte offset at which the answer starts; 0 to ask for the whole block. |
 
-A node that receives a request for a block it holds answers with a block chunk, on the bulk
-channel. If the hash is zero, it answers with the block at that height on its best chain, if it has
-one. If the height is $2^{32} - 1$, it puts the block's real height in the chunk. A node that does
-not hold the block sends nothing.
+A node that receives a request for a block it holds answers with a block chunk, on the bulk channel.
+If the hash is zero, it answers with the block at that height on its best chain, if it has one. If
+the height is $2^{32} - 1$, it puts the block's real height in the chunk. A node that does not hold
+the block sends nothing.
 
 A block chunk has the type byte 0x02 and
 
@@ -340,9 +360,9 @@ A block chunk has the type byte 0x02 and
 | Data | variable | bytes | The serialized block from the offset, or a part of that. |
 
 A block fits in a single message, so the sender sends the rest of the block from the requested
-offset in one chunk. A receiver MUST be able to take a block in several chunks, and may resume
-from the highest contiguous prefix it holds by asking again with that offset. A receiver ignores a
-chunk of a block it did not ask for.
+offset in one chunk. A receiver MUST be able to take a block in several chunks, and may resume from
+the highest contiguous prefix it holds by asking again with that offset. A receiver ignores a chunk
+of a block it did not ask for.
 
 A node MUST validate a block fully before it relays it. A node that receives a block that fails
 validation SHOULD drop the peer that sent it, and SHOULD ask a different peer for that hash.
@@ -351,7 +371,7 @@ validation SHOULD drop the peer that sent it, and SHOULD ask a different peer fo
 
 Transaction relay is by pull. The transactions are those of Zcash, in the serialization of their
 version, and a message names one by its transaction identifier, together with its authorizing data
-commitment when the version has one (ZIP 244 [^ZIP244]).
+commitment when the version has one (ZIP 244 [^zip-0244]).
 
 A transaction identifier in these messages is
 
@@ -370,11 +390,12 @@ A transaction status message (type byte 0x08) lists part of the sender's mempool
 | Entries | variable | identifier and size | Each a transaction identifier and a 4-byte size of the serialized transaction. |
 
 A transaction request (type byte 0x09) is a 2-byte count, at most $\mathsf{MAX\_TXS\_PER\_MESSAGE}$,
-and that many transaction identifiers. A node that receives one answers with the transactions it still
-holds, in transactions messages. A transactions message (type byte 0x0A) is a 2-byte count, at most
-$\mathsf{MAX\_TXS\_PER\_MESSAGE}$, and for each transaction its 4-byte length and its serialization,
-the message being at most $\mathsf{MAX\_TX\_MESSAGE\_SIZE}$ bytes. A mempool request (type byte 0x0B)
-has no body; the node that receives it answers with transaction status messages that list its mempool.
+and that many transaction identifiers. A node that receives one answers with the transactions it
+still holds, in transactions messages. A transactions message (type byte 0x0A) is a 2-byte count, at
+most $\mathsf{MAX\_TXS\_PER\_MESSAGE}$, and for each transaction its 4-byte length and its
+serialization, the message being at most $\mathsf{MAX\_TX\_MESSAGE\_SIZE}$ bytes. A mempool request
+(type byte 0x0B) has no body; the node that receives it answers with transaction status messages
+that list its mempool.
 
 A receiver MUST refuse a listed size, or a length, over the size of the largest transaction a block
 can hold, and a transactions message whose transactions are not exactly filled by their lengths. A
@@ -385,8 +406,8 @@ node MUST validate a transaction as it does one received by any other means befo
 A node catching up on the chain of TFCs uses three messages.
 
 A decided-length message (type byte 0x40) has one field, the number of BFT heights the sender has
-decided, an 8-byte integer. A node SHOULD send it to its peers when it decides a height, and from time
-to time. A receiver uses it only to learn how far a peer has got.
+decided, an 8-byte integer. A node SHOULD send it to its peers when it decides a height, and from
+time to time. A receiver uses it only to learn how far a peer has got.
 
 A BFT request (type byte 0x41) has
 
@@ -396,66 +417,64 @@ A BFT request (type byte 0x41) has
 | Count | 2 | unsigned integer | The number of heights wanted; a count over $\mathsf{MAX\_DECISIONS\_PER\_MESSAGE}$ is read as that maximum. |
 
 A node that receives a request and has decided the first height answers with a BFT decisions message
-holding consecutive decided heights from the first requested, as many as it holds up to the count and
-the message's size limit, and at least the first, however large. A node that has not decided the first
-height sends nothing.
+holding consecutive decided heights from the first requested, as many as it holds up to the count
+and the message's size limit, and at least the first, however large. A node that has not decided the
+first height sends nothing.
 
 A BFT decisions message (type byte 0x42) is a 2-byte count of decisions, at most
-$\mathsf{MAX\_DECISIONS\_PER\_MESSAGE}$, and the decisions, whose heights are consecutive: each is one
-more than the one before, and none follows $2^{64} - 1$. Each decision is
+$\mathsf{MAX\_DECISIONS\_PER\_MESSAGE}$, and the decisions, whose heights are consecutive: each is
+one more than the one before, and none follows $2^{64} - 1$. Each decision is
 
 | Field | Size (bytes) | Type | Meaning |
 |---|---|---|---|
 | BFT height | 8 | unsigned integer | The height decided. |
 | TFC length | 4 | unsigned integer | The length of the TFC, at most $\mathsf{MAX\_PROPOSAL\_SIZE}$. |
-| TFC | variable | bytes | The TFC in its canonical encoding (see [Crosslink: Trailing Finality § Encoding of a trailing finality certificate](draft-shieldedlabs-crosslink-finality.md#encoding-of-a-trailing-finality-certificate)). |
+| TFC | variable | bytes | The TFC in its canonical encoding (see the encoding of a trailing finality certificate [^crosslink-finality-encoding-of-a-trailing-finality-certificate]). |
 | Fat pointer length | 4 | unsigned integer | The length of the fat pointer. |
-| Fat pointer | variable | bytes | The fat pointer to the TFC (see [Crosslink: Trailing Finality § Fat pointer](draft-shieldedlabs-crosslink-finality.md#fat-pointer)). |
-| Trailer | 2 | unsigned integer | A sender MUST set it to 0. A receiver reads bits 0 to 14 as a count $s$ and bit 15 as a flag, as below. |
+| Fat pointer | variable | bytes | The fat pointer to the TFC (see the fat pointer [^crosslink-finality-fat-pointer]). |
+| Trailer | 2 | unsigned integer | A sender MUST set it to 0. A receiver reads bits 0 to 14 as a count $s ⦂ \mathbb{N}$ and bit 15 as a flag, as below. |
 | Valid round | 8 | unsigned integer | Present only if bit 15 of the trailer is set. Read and ignored. |
 | Signatures | $64s$ | byte strings | $s$ signatures of 64 bytes each. Read and ignored. |
 
-The certificate of a decision is its fat pointer. A proposer's signature on its proposal is not part
-of it and a decision does not carry it: the only signature a proposer makes is on its proposal's
-header ([BFT messages](#bft-messages)), and the fat pointer proves the decision without it. A sender
-therefore sends a trailer of 0, with no valid round and no signatures. A receiver MUST accept a
-trailer of 0, and MAY accept a larger one, in which case it ignores the valid round and the
-signatures. It MUST refuse a message in which any of these runs past the end of the message.
+The certificate of a decision is its fat pointer. A sender sends a trailer of 0, with no valid round
+and no signatures. A receiver MUST accept a trailer of 0, and MAY accept a larger one, in which case
+it ignores the valid round and the signatures. It MUST refuse a message in which any of these runs
+past the end of the message.
 
-A decision MUST have a TFC with at least one header, since the snapshot of a TFC is the parent of its
-first header. A receiver MUST refuse a message with bytes after its last decision, a TFC that is not
-in canonical encoding, and a TFC longer than $\mathsf{MAX\_PROPOSAL\_SIZE}$.
+A decision MUST have a TFC with at least one header, since the snapshot of a TFC is the parent of
+its first header. A receiver MUST refuse a message with bytes after its last decision, a TFC that is
+not in canonical encoding, and a TFC longer than $\mathsf{MAX\_PROPOSAL\_SIZE}$.
 
 TODO: The encoding of the fat pointer under the post-quantum voting keys, whose signatures differ in size.
 
 A node that receives a decided height checks it as it checks any TFC given with a fat pointer: its
-snapshot and headers by the rules of [Crosslink: Trailing Finality](draft-shieldedlabs-crosslink-finality.md),
-and the fat pointer's signatures against the voting roster of that height. The fat pointer MUST carry
-more than two thirds of the roster's stake. A decided height is data, not a vote: a node that receives
-one does not vote on it. If the node has already decided that height, a decision that names a
-different TFC is handled by [Crosslink: Trailing Finality § Conflicting trailing finality
-certificates](draft-shieldedlabs-crosslink-finality.md#conflicting-trailing-finality-certificates).
+snapshot and headers by the rules of Crosslink: Trailing Finality [^crosslink-finality], and the fat
+pointer's signatures against the voting roster of that height. The fat pointer MUST carry more than
+two thirds of the roster's stake. A decided height is data, not a vote: a node that receives one
+does not vote on it. If the node has already decided that height, a decision that names a different
+TFC is handled as conflicting trailing finality certificates are
+[^crosslink-finality-conflicting-trailing-finality-certificates].
 
-A node that receives a decision for its next BFT height that it did not ask for MAY store it at once.
-It SHOULD keep no other decision it did not ask for.
+A node that receives a decision for its next BFT height that it did not ask for MAY store it at
+once. It SHOULD keep no other decision it did not ask for.
 
 ## Proofs of chain work
 
 A node that is far behind a peer's tip needs to decide which peers claim the heaviest chain without
-downloading it. It uses the chain history trees of ZIP 221 [^ZIP221]. Every block header commits to the
-root of the history tree of the blocks before it, and every node of the tree carries the total
-work beneath it. A node asks a peer for a tip, which names a header and the roots of the trees that
-lead to it, and then for samples. A sample shows a block at an offset into the total work: its
-header, its leaf and the nodes that join the leaf to the root. A chain padded with invented work fails
-the sampling in proportion to the padding [^FlyClient].
+downloading it. It uses the chain history trees of ZIP 221 [^zip-0221]. Every block header commits
+to the root of the history tree of the blocks before it, and every node of the tree carries the
+total work beneath it. A node asks a peer for a tip, which names a header and the roots of the trees
+that lead to it, and then for samples. A sample shows a block at an offset into the total work: its
+header, its leaf and the nodes that join the leaf to the root. A chain padded with invented work
+fails the sampling in proportion to the padding [^FlyClient].
 
 A node asks a peer for a proof only when the peer's tip is far enough above its own that the peer's
 blocks could matter to it, and only from a peer that announced the capability.
 
 ### Tip
 
-A tip request (type byte 0x43) has no body. A node that has a proof to offer answers with a tip message
-(type byte 0x44) for its finalized tip, the tip of the chain it no longer reorganizes:
+A tip request (type byte 0x43) has no body. A node that has a proof to offer answers with a tip
+message (type byte 0x44) for its finalized tip, the tip of the chain it no longer reorganizes:
 
 | Field | Size (bytes) | Type | Meaning |
 |---|---|---|---|
@@ -484,11 +503,12 @@ The receiver MUST refuse a request with more than $\mathsf{PROOF\_SAMPLES}$ offs
 each tree after the first.
 
 The verifier draws the offsets at random, so that they crowd toward the tip: for a uniform random
-variable $u$ in $[0, 1)$ the offset is $x \cdot \Lambda$ where $\Lambda$ is the total work and
-$x = 1 - \theta^{u}$, with $\theta$ the share of the total work that the last $\mathsf{SLACK\_BLOCKS}$
-blocks have, at the tip's difficulty, bounded below by $10^{-9}$ and above by $\tfrac{1}{2}$. In
-addition the verifier asks for the first block of each tree after the first, whose header commits to
-the tree before it and so ties the trees to one another.
+variable $u ⦂ \mathbb{R}$ in $[0, 1)$ the offset is $x \cdot \Lambda$ where $\Lambda ⦂ \mathbb{N}$
+is the total work and $x ⦂ \mathbb{R} = 1 - \theta^{u}$, with $\theta ⦂ \mathbb{R}$ the share of the
+total work that the last $\mathsf{SLACK\_BLOCKS}$ blocks have, at the tip's difficulty, bounded
+below by $10^{-9}$ and above by $\tfrac{1}{2}$. In addition the verifier asks for the first block of
+each tree after the first, whose header commits to the tree before it and so ties the trees to one
+another.
 
 The prover answers with a proof message (type byte 0x46), on the bulk channel:
 
@@ -499,8 +519,8 @@ The prover answers with a proof message (type byte 0x46), on the bulk channel:
 | Samples | variable | samples | Each as below. |
 
 A sample is the block's height (4 bytes), its header (a 4-byte length and the serialization), its
-authorizing data root (32 bytes), its leaf (a 2-byte length and the node), and a path (a 1-byte count
-and that many nodes, each a 2-byte length and the node).
+authorizing data root (32 bytes), its leaf (a 2-byte length and the node), and a path (a 1-byte
+count and that many nodes, each a 2-byte length and the node).
 
 A verifier accepts a proof if, for every offset asked, the sample
 
@@ -509,12 +529,13 @@ A verifier accepts a proof if, for every offset asked, the sample
 - has a header with valid proof of work;
 - has a path which, with the leaf, gives the root the tip named for the tree;
 - has a leaf whose position, counted in work, includes the offset; and
-- has a header that commits to the blocks before it: the root of its tree before its leaf, or, for the
-  first block of a tree, the root of the tree before it.
+- has a header that commits to the blocks before it: the root of its tree before its leaf, or, for
+  the first block of a tree, the root of the tree before it.
 
-The claim then stands for the whole of the work in the roots. With $\mathsf{PROOF\_SAMPLES}$ samples,
-a prover that invented a share of the work is caught with a probability that grows with the share
-(see [Rationale](#rationale)); the verifier MAY ask for fewer samples than the most a prover answers.
+The claim then stands for the whole of the work in the roots. With $\mathsf{PROOF\_SAMPLES}$
+samples, a prover that invented a share of the work is caught with a probability that grows with the
+share (see [Rationale for proofs of chain work](#rationale-for-proofs-of-chain-work)); the verifier
+MAY ask for fewer samples than the most a prover answers.
 
 The difficulty adjustment of the sampled blocks is not checked. The proof only chooses where block
 downloads start. It never makes a block valid: every block is validated fully when it arrives, and a
@@ -522,15 +543,15 @@ peer whose proof does not verify, or whose blocks do not, is dropped.
 
 The slack is the work of the last $\mathsf{SLACK\_BLOCKS}$ blocks at the proven tip's difficulty. A
 node SHOULD NOT start block downloads from a peer whose proven work is less than that of another
-peer by more than the slack, except from peers whose tips are near its own, and MUST NOT download from
-a peer that proves a chain conflicting with the node's own finalized chain. The node's fork choice
-([Crosslink: Trailing Finality § Fork choice](draft-shieldedlabs-crosslink-finality.md#fork-choice))
-does not follow such a chain, even a heavier one.
+peer by more than the slack, except from peers whose tips are near its own, and MUST NOT download
+from a peer that proves a chain conflicting with the node's own finalized chain. The node's fork
+choice (the fork choice of Crosslink: Trailing Finality [^crosslink-finality-fork-choice]) does not
+follow such a chain, even a heavier one.
 
 ## Peer identity and handshake
 
-Each node has an STP key, which is its identity as a peer. A node that holds a voting key shows it to
-each peer, on each connection, with a finalizer hello. The hello is one message and has no
+Each node has an STP key, which is its identity as a peer. A node that holds a voting key shows it
+to each peer, on each connection, with a finalizer hello. The hello is one message and has no
 acknowledgement.
 
 | Field | Size (bytes) | Type | Meaning |
@@ -546,29 +567,27 @@ TODO: The context string of the hello, and the encodings of the key and signatur
 
 Rules:
 
-- **H1.** A node that holds a voting key MUST send a finalizer hello on every connection it holds. It
-  SHOULD send it again from time to time, about once a second, so that a peer that started tracking
-  the connection late, or lost its state, learns the key.
+- **H1.** A node that holds a voting key MUST send a finalizer hello on every connection it holds.
+  It SHOULD send it again from time to time, about once a second, so that a peer that started
+  tracking the connection late, or lost its state, learns the key.
 - **H2.** A receiver of a finalizer hello MUST ignore it if its length is not 98 bytes, its tag or
   version is not as above, its key is the receiver's own voting key, its key is not a valid Ed25519
   key, or its signature does not verify against the receiver's own handshake hash of the connection.
 - **H3.** A receiver that accepts a hello records the key as the connection's key, and treats the
-  connection as that of the member of its current voting roster ([Crosslink: Staking § Voting roster](draft-shieldedlabs-crosslink-staking.md#voting-roster))
+  connection as that of the member of its current voting roster [^crosslink-staking-voting-roster]
   whose hot key it is. If the key is on no seat, the connection has no BFT identity and the receiver
   ignores every BFT-family message from it.
-- **H4.** A receiver MUST hold at most one connection for each seat, and ignores a hello for a seat that
-  another connection holds. A receiver MUST ignore a hello with a key other than the one it already
-  recorded for the connection.
+- **H4.** A receiver MUST hold at most one connection for each seat, and ignores a hello for a seat
+  that another connection holds. A receiver MUST ignore a hello with a key other than the one it
+  already recorded for the connection.
 - **H5.** A receiver MUST ignore every BFT-family message, other than a finalizer hello, from a
   connection that has no BFT identity.
 - **H6.** A receiver forgets the identity of a connection when the connection closes, when a new
   handshake replaces it, and when a change of voting roster removes its seat.
 
-The signed bytes bind the key to one handshake, so a hello cannot be replayed on another connection.
-The hello says that the sender holds the voting key. It says nothing of the sender's address, which the
-receiver knows from the connection. A peer attests nothing about another peer's address: a node learns
-a finalizer's address as it learns any peer's ([Peer addresses and discovery](#peer-addresses-and-discovery)),
-and trusts the key on a connection only after a hello.
+The hello says that the sender holds the voting key. A node learns a finalizer's address as it
+learns any peer's ([Peer addresses and discovery](#peer-addresses-and-discovery)), and trusts the
+key on a connection only after a hello.
 
 ## BFT messages
 
@@ -581,38 +600,43 @@ followed by a version byte, 1. Three tags are used.
 | 0xB1 | BFT status | live | A hint of where the sender is: 144 bytes. |
 | 0xB2 | BFT frame | live if it holds a single vote and nothing else, else bulk | Votes, with a proposal, certificates or both. |
 
-Tags 0xB3 to 0xBF are reserved, and a node ignores them. The byte layout of the status and the frame,
-the records inside them (votes, proposal headers, certificate descriptors), what a node answers to a
-status, and what a finalizer does with a frame are specified in [Crosslink: Bounded Tendermint § Wire
-encoding](draft-shieldedlabs-crosslink-bounded-tendermint.md#wire-encoding). A proposal travels whole,
-inside a frame, in a single message. Each proposal and vote carries one signature, and no message
-carries a proposer's signature other than the one on a proposal header. A node that holds no
-voting key need not send or receive BFT-family messages.
+Tags 0xB3 to 0xBF are reserved, and a node ignores them. The byte layout of the status and the
+frame, the records inside them (votes, proposal headers, certificate descriptors), what a node
+answers to a status, and what a finalizer does with a frame are specified by the wire encoding of
+Crosslink: Bounded Tendermint [^crosslink-bounded-tendermint-wire-encoding]. A proposal travels
+whole, inside a frame, in a single message. Each proposal and vote carries one signature, and a
+proposer signs only its proposal header. A node that holds no voting key need not send or receive
+BFT-family messages. A finalizer sends BFT-family messages once its best chain reaches $h_1$, the
+height whose stake selects the roster of BFT height 1 (the activation stages of Crosslink: Trailing
+Finality [^crosslink-finality-activation-stages]); before that, a node sends base-family messages
+only.
 
 The size of a BFT-family message is bounded before it is read. A frame is at most
-$22 + 133 + (N + 1) \cdot 168 + \mathsf{MAX\_PROPOSAL\_SIZE}$ bytes, with $N$ the number of seats of the
-voting roster of the BFT height it concerns, and carries at most $N + 1$ groups and, over all its
-groups and its single vote, at most $N + 1$ votes. A receiver MUST refuse a larger frame without
-reading it. For $N = 12$ and the test network's proposal size, that is 1,050,915 bytes. A frame that
-holds only a vote is 140 bytes.
+$22 + 133 + (N + 1) \cdot 168 + \mathsf{MAX\_PROPOSAL\_SIZE}$ bytes, with $N ⦂ \mathbb{N}$ the
+number of seats of the voting roster of the BFT height it concerns, and carries at most $N + 1$
+groups and, over all its groups and its single vote, at most $N + 1$ votes. A receiver MUST refuse a
+larger frame without reading it. For $N = 12$ and the test network's proposal size, that is
+1,050,915 bytes. A frame that holds only a vote is 140 bytes.
 
 A receiver ignores a frame for a BFT height other than the one it is working on: a node that is
-behind learns decided heights from the base family's chain of TFCs
-([Chain of TFCs](#chain-of-tfcs)), and a node that is ahead does not need the frame. A finalizer
-sends each vote it signs to every connection that has a BFT identity, in a frame that holds that
-vote; since the transport can lose a message, a finalizer sends its current votes again, as
-[Crosslink: Bounded Tendermint § Liveness over a lossy network](draft-shieldedlabs-crosslink-bounded-tendermint.md#liveness-over-a-lossy-network)
-says.
+behind learns decided heights from the base family's chain of TFCs ([Chain of
+TFCs](#chain-of-tfcs)), and a node that is ahead does not need the frame. A finalizer sends each
+vote it signs to every connection that has a BFT identity, in a frame that holds that vote; since
+the transport can lose a message, a finalizer sends its current votes again, as the liveness over a
+lossy network of Crosslink: Bounded Tendermint
+[^crosslink-bounded-tendermint-liveness-over-a-lossy-network] says.
 
 TODO: The tags, versions and encodings of the BFT-family messages under the post-quantum voting keys.
 
 ## Coexistence with the Zcash peer-to-peer protocol
 
-NewNet carries what only Crosslink nodes understand. The Zcash peer-to-peer protocol [^ZIP-Zcash-p2p]
-is the protocol of nodes that do not run NewNet. A Crosslink node's blocks and transactions are
-Zcash's, so what a node receives over NewNet is validated by the Zcash rules of block and transaction
-validity unchanged, and a node that also speaks the Zcash peer-to-peer protocol follows that
-protocol's specification for it.
+NewNet carries what only Crosslink nodes understand. The Zcash peer-to-peer protocol is the protocol
+of nodes that do not run NewNet. A Crosslink node's blocks and transactions are Zcash's, so what a
+node receives over NewNet is validated by the Zcash rules of block and transaction validity
+unchanged, and a node that also speaks the Zcash peer-to-peer protocol follows that protocol's
+specification for it.
+
+TODO: Cite the specification of the Zcash peer-to-peer protocol.
 
 TODO: Does NewNet replace the Zcash peer-to-peer protocol on Mainnet, or do the two run side by side?
 
@@ -620,96 +644,106 @@ TODO: Does NewNet replace the Zcash peer-to-peer protocol on Mainnet, or do the 
 
 | Constant | Crosslink test network | Mainnet |
 |---|---|---|
-| $\mathsf{MAX\_MESSAGE\_SIZE}$ | 4 194 304 bytes | TODO |
-| $\mathsf{MAX\_DECISIONS\_PER\_MESSAGE}$ | 64 | TODO |
-| $\mathsf{MAX\_TX\_STATUS\_ENTRIES}$ | 256 | TODO |
-| $\mathsf{MAX\_TXS\_PER\_MESSAGE}$ | 64 | TODO |
-| $\mathsf{MAX\_TX\_MESSAGE\_SIZE}$ | 1 048 576 bytes | TODO |
-| $\mathsf{MAX\_PROPOSAL\_SIZE}$ | 1 048 576 bytes | TODO |
-| $\mathsf{PROOF\_SAMPLES}$ | 60 | TODO |
+| $\mathsf{MAX\_MESSAGE\_SIZE} ⦂ \mathbb{N}$ | 4,194,304 bytes | TODO |
+| $\mathsf{MAX\_DECISIONS\_PER\_MESSAGE} ⦂ \mathbb{N}$ | 64 | TODO |
+| $\mathsf{MAX\_TX\_STATUS\_ENTRIES} ⦂ \mathbb{N}$ | 256 | TODO |
+| $\mathsf{MAX\_TXS\_PER\_MESSAGE} ⦂ \mathbb{N}$ | 64 | TODO |
+| $\mathsf{MAX\_TX\_MESSAGE\_SIZE} ⦂ \mathbb{N}$ | 1,048,576 bytes | TODO |
+| $\mathsf{MAX\_PROPOSAL\_SIZE} ⦂ \mathbb{N}$ | 1,048,576 bytes | TODO |
+| $\mathsf{PROOF\_SAMPLES} ⦂ \mathbb{N}$ | 60 | TODO |
 
-$\mathsf{SLACK\_BLOCKS}$ is the reorganization limit that Zcash nodes enforce. $\mathsf{MAX\_PROPOSAL\_SIZE}$
-is the constant of the same name in [Crosslink: Bounded Tendermint](draft-shieldedlabs-crosslink-bounded-tendermint.md).
+$\mathsf{SLACK\_BLOCKS} ⦂ \mathbb{N}$ is the reorganization limit that Zcash nodes enforce.
+$\mathsf{MAX\_PROPOSAL\_SIZE}$ is the constant of the same name in Crosslink: Bounded Tendermint
+[^crosslink-bounded-tendermint].
 
 
 # Rationale
 
-**Why a new transport.** The messages that finalizers exchange are short and frequent, and a
-vote that arrives late is of no use, so a connection that resends a lost message in order, as TCP
-does, stalls everything behind it. A datagram transport with separate channels lets votes pass
-while a block is still arriving, and lets nodes behind network address translation find each other
-by hole punching. Encryption and authentication are in the transport, so the key a finalizer proves
-is bound to the connection.
+## Rationale for a new transport
 
-**Why separate channels.** Without them, a block sent to a peer delays the vote behind it, and a
-resend of votes can crowd out a request. Sharing bandwidth between busy channels bounds the harm
-either can do to the other.
+The messages that finalizers exchange are short and frequent, and a vote that arrives late is of no
+use, so a connection that resends a lost message in order, as TCP does, stalls everything behind it.
+A datagram transport with separate channels lets votes pass while a block is still arriving, and
+lets nodes behind network address translation find each other by hole punching. Encryption and
+authentication are in the transport, so the key a finalizer proves is bound to the connection.
 
-**Why one family byte.** Both protocols share one transport endpoint, which cannot say which send
-queue a received message travelled on, so the first byte of a message says which consumer owns it.
-Types 0x40 to 0x7F are Crosslink's extensions to a base protocol that does not depend on BFT, so that
-a node that runs only the base protocol ignores what it does not need.
+## Rationale for separate channels
 
-**Why pull-based relay.** A peer that only lists identifiers and sends bodies on request never
-sends a transaction to a node that already has it, and a node never accepts more than it asked for.
-The same holds for blocks, with the status tree in place of a list of identifiers: it lets a node see
-the competing branches at a peer's tip, which a Crosslink node needs because its fork choice depends
-on which branches exist.
+Without them, a block sent to a peer delays the vote behind it, and a resend of votes can crowd out
+a request. Sharing bandwidth between busy channels bounds the harm either can do to the other.
 
-**Why proofs of work, not just heights.** A node that believes the peer with the highest claimed
-tip downloads forever from one that lies. Sampling bounds the lie cheaply, and full validation
-makes it harmless to correctness. The proof does not check difficulty adjustment: a miner with a third
-of the honest hash power that put all its work into one block of very high declared difficulty would
-show more work than the honest chain about 28% of the time [^FlyClient]. A sound check needs the
-blocks before each sample proven against the same root, which roughly triples a proof, and buys little
-since a forged proof only delays a node's downloads from honest peers until the honest chain
-outgrows the claim.
+## Rationale for one family byte
 
-**Why decided TFCs travel as data.** A decided height carries its fat pointer, so a node need not
-join the BFT protocol to follow the chain of TFCs. It verifies every height itself against the voting
-roster, so no peer is trusted. Fetching ranges lets a node catch up as fast as the blocks that cite the
-TFCs, not one height per round trip of the BFT protocol.
+Both protocols share one transport endpoint, which cannot say which send queue a received message
+travelled on, so the first byte of a message says which consumer owns it. Types 0x40 to 0x7F are
+Crosslink's extensions to a base protocol that does not depend on BFT, so that a node that runs only
+the base protocol ignores what it does not need.
 
-**Why the hello signs the handshake hash.** A signature over a fresh handshake hash cannot
-be replayed on another connection, and ties the voting key to the STP key of the connection.
+## Rationale for pull-based relay
 
-**Why no attestation of addresses.** A signed statement that an address belongs to a finalizer would
-let a node learn the address of a finalizer it has never reached, but it would also publish that
-address, signed, to every peer that relays it, and it expires and must be renewed. A finalizer that
-the voting roster needs is reached by ordinary discovery, and a connection that proves the key says
-all that the votes need.
+A peer that only lists identifiers and sends bodies on request never sends a transaction to a node
+that already has it, and a node never accepts more than it asked for. The same holds for blocks,
+with the status tree in place of a list of identifiers: it lets a node see the competing branches at
+a peer's tip, which a Crosslink node needs because its fork choice depends on which branches exist.
 
-**Why whole proposals, and one proposer signature.** A proposal is at most about a megabyte, a few
-hundred times the size of a vote. Sending it whole inside a frame, on the bulk channel, lets the
-receiver check its hash once and removes per-fragment bookkeeping. A decision needs no proposer
-signature, since the fat pointer already proves it; the proposer signs only the header, so that a
-receiver can tell who proposed before it reads the body.
+## Rationale for proofs of chain work
 
-**Why a status is only a hint.** A node that is told where a peer is can send it the one frame it
-lacks, instead of everything it holds. A false status costs the sender bandwidth and the receiver
-nothing, since every vote and certificate in a frame is checked on its own.
+A node that believes the peer with the highest claimed tip downloads forever from one that lies.
+Sampling bounds the lie cheaply, and full validation makes it harmless to correctness. The proof
+does not check difficulty adjustment: a miner with a third of the honest hash power that put all its
+work into one block of very high declared difficulty would show more work than the honest chain
+about 28% of the time [^FlyClient]. A sound check needs the blocks before each sample proven against
+the same root, which roughly triples a proof, and buys little since a forged proof only delays a
+node's downloads from honest peers until the honest chain outgrows the claim.
+
+## Rationale for decided TFCs travelling as data
+
+A decided height carries its fat pointer, so a node need not join the BFT protocol to follow the
+chain of TFCs. It verifies every height itself against the voting roster, so no peer is trusted.
+Fetching ranges lets a node catch up as fast as the blocks that cite the TFCs, not one height per
+round trip of the BFT protocol.
+
+## Rationale for signing the handshake hash
+
+A signature over a fresh handshake hash cannot be replayed on another connection, and ties the
+voting key to the STP key of the connection.
+
+## Rationale for whole proposals and one proposer signature
+
+A proposal is at most about a megabyte, a few hundred times the size of a vote. Sending it whole
+inside a frame, on the bulk channel, lets the receiver check its hash once. A decision needs no
+proposer signature, since the fat pointer already proves it; the proposer signs only the header, so
+that a receiver can tell who proposed before it reads the body.
+
+## Rationale for a status being only a hint
+
+A node that is told where a peer is can send it the one frame it lacks, instead of everything it
+holds. A false status costs the sender bandwidth and the receiver nothing, since every vote and
+certificate in a frame is checked on its own.
 
 
 # Deployment
 
-A finalizer sends BFT-family messages once its best chain reaches $h_1$, the height whose stake
-selects the roster of BFT height 1 ([Crosslink: Trailing Finality § Activation stages](draft-shieldedlabs-crosslink-finality.md#activation-stages)).
-Before that, a node sends base-family messages only.
+This ZIP is deployed with the network upgrade that activates Crosslink, which Crosslink: Trailing
+Finality specifies [^crosslink-finality]. It requires Crosslink: Trailing Finality
+[^crosslink-finality], Crosslink: Staking [^crosslink-staking] and Crosslink: Bounded Tendermint
+[^crosslink-bounded-tendermint].
+
+TODO: Name the network upgrade and its ZIP.
+
+A finalizer sends BFT-family messages once its best chain reaches $h_1$; before that, a node sends
+base-family messages only.
 
 TODO: Are NewNet and STP in use before Crosslink's network upgrade, and for how long do nodes also speak the Zcash peer-to-peer protocol?
 
 
 # Reference implementation
 
-Zebra Crosslink implements NewNet and STP, with its BFT engine's messages as specified in
-[Crosslink: Bounded Tendermint](draft-shieldedlabs-crosslink-bounded-tendermint.md).
+TODO: Link the reference implementation.
 
-The implementation sends valid rounds and proposer signatures in a BFT decision for some stored heights,
-and sets capability bit 1 of the hello; the specification has neither. It also carries two other ways
-of moving a proposal's body, which are not enabled and are not specified. Post-quantum voting keys are
-not implemented, so the messages of the BFT family carry Ed25519 keys and signatures alone.
+TODO: Zebra Crosslink sends valid rounds and proposer signatures in a BFT decision for some stored heights, and sets capability bit 1 of the hello; the specification has neither.
 
-No decided issue changes this document.
+TODO: Post-quantum voting keys are not implemented: the messages of the BFT family carry Ed25519 keys and signatures alone.
 
 
 # Open issues
@@ -718,19 +752,47 @@ TODO: The post-quantum voting keys in the BFT-family messages.
 
 TODO: The relation to the Zcash peer-to-peer protocol on Mainnet.
 
+TODO: How does a node on Mainnet find its first peers: by configured addresses alone, or also by DNS seeds?
+
 
 # References
 
 [^BCP14]: [Information on BCP 14 — "RFC 2119: Key words for use in RFCs to Indicate Requirement Levels" and "RFC 8174: Ambiguity of Uppercase vs Lowercase in RFC 2119 Key Words"](https://www.rfc-editor.org/info/bcp14)
 
-[^STP]: [Shielded Transport Pigeon, "STP wire protocol" (PROTOCOL.md of the crate)](https://crates.io/crates/shielded_transport_pigeon)
+[^protocol]: [Zcash Protocol Specification, Version 2026.9.1 [NU7] or later](https://zips.z.cash/protocol/protocol.pdf)
+
+[^protocol-networks]: [Zcash Protocol Specification, Version 2026.9.1 [NU7]. Section 3.12: Mainnet and Testnet](https://zips.z.cash/protocol/protocol.pdf#networks)
+
+[^zip-0200]: [ZIP 200: Network Upgrade Mechanism](https://zips.z.cash/zip-0200)
+
+[^zip-0221]: [ZIP 221: FlyClient - Consensus-Layer Changes](https://zips.z.cash/zip-0221)
+
+[^zip-0244]: [ZIP 244: Transaction Identifier Non-Malleability](https://zips.z.cash/zip-0244)
 
 [^Noise]: [T. Perrin. "The Noise Protocol Framework"](https://noiseprotocol.org/noise.html)
 
-[^ZIP221]: [ZIP 221: FlyClient - Consensus-Layer Changes](https://zips.z.cash/zip-0221)
-
-[^ZIP244]: [ZIP 244: Transaction Identifier Non-Malleability](https://zips.z.cash/zip-0244)
-
 [^FlyClient]: [B. Bünz, L. Kiffer, L. Luu, M. Zamani. "FlyClient: Super-Light Clients for Cryptocurrencies"](https://eprint.iacr.org/2019/226)
 
-[^ZIP-Zcash-p2p]: [Zcash Protocol Specification, section 7: Network Protocol](https://zips.z.cash/protocol/protocol.pdf)
+[^crosslink-finality]: [Draft ZIP: Crosslink: Trailing Finality](draft-shieldedlabs-crosslink-finality.md)
+
+[^crosslink-finality-encoding-of-a-trailing-finality-certificate]: [Draft ZIP: Crosslink: Trailing Finality, section "Encoding of a trailing finality certificate"](draft-shieldedlabs-crosslink-finality.md#encoding-of-a-trailing-finality-certificate)
+
+[^crosslink-finality-fat-pointer]: [Draft ZIP: Crosslink: Trailing Finality, section "Fat pointer"](draft-shieldedlabs-crosslink-finality.md#fat-pointer)
+
+[^crosslink-finality-conflicting-trailing-finality-certificates]: [Draft ZIP: Crosslink: Trailing Finality, section "Conflicting trailing finality certificates"](draft-shieldedlabs-crosslink-finality.md#conflicting-trailing-finality-certificates)
+
+[^crosslink-finality-fork-choice]: [Draft ZIP: Crosslink: Trailing Finality, section "Fork choice"](draft-shieldedlabs-crosslink-finality.md#fork-choice)
+
+[^crosslink-finality-activation-stages]: [Draft ZIP: Crosslink: Trailing Finality, section "Activation stages"](draft-shieldedlabs-crosslink-finality.md#activation-stages)
+
+[^crosslink-staking]: [Draft ZIP: Crosslink: Staking](draft-shieldedlabs-crosslink-staking.md)
+
+[^crosslink-staking-voting-roster]: [Draft ZIP: Crosslink: Staking, section "Voting roster"](draft-shieldedlabs-crosslink-staking.md#voting-roster)
+
+[^crosslink-bounded-tendermint]: [Draft ZIP: Crosslink: Bounded Tendermint](draft-shieldedlabs-crosslink-bounded-tendermint.md)
+
+[^crosslink-bounded-tendermint-finalizer-discovery-and-connections]: [Draft ZIP: Crosslink: Bounded Tendermint, section "Finalizer discovery and connections"](draft-shieldedlabs-crosslink-bounded-tendermint.md#finalizer-discovery-and-connections)
+
+[^crosslink-bounded-tendermint-wire-encoding]: [Draft ZIP: Crosslink: Bounded Tendermint, section "Wire encoding"](draft-shieldedlabs-crosslink-bounded-tendermint.md#wire-encoding)
+
+[^crosslink-bounded-tendermint-liveness-over-a-lossy-network]: [Draft ZIP: Crosslink: Bounded Tendermint, section "Liveness over a lossy network"](draft-shieldedlabs-crosslink-bounded-tendermint.md#liveness-over-a-lossy-network)
