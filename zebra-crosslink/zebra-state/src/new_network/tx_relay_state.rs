@@ -465,6 +465,7 @@ impl TxRelay {
             }
             let peer = self.peers.get_mut(&from).expect("checked above");
             if self.wanted.len() >= MAX_WANTED || peer.sole_listed >= MAX_SOLE_LISTED_PER_PEER || peer.cooling_down(&id, now) {
+                tracing::debug!(name: "tx_relay.not_wanted", target: "tx_relay", peer = ?from, id = super::tx_relay::short_ids([&id]), wanted = self.wanted.len(), sole = peer.sole_listed, cooling = peer.cooling_down(&id, now));
                 continue;
             }
             peer.sole_listed += 1;
@@ -755,6 +756,7 @@ impl TxRelay {
             }
             self.wanted_order.pop_front();
             if self.wanted.get(&id).is_some_and(|w| w.first_seen == since) {
+                tracing::debug!(name: "tx_relay.give_up", target: "tx_relay", id = super::tx_relay::short_ids([&id]));
                 self.forget_wanted(id);
             }
         }
@@ -786,6 +788,7 @@ impl TxRelay {
                 continue; // a more recent ask is still within its time
             }
             let overdue: Vec<(ConnectionKey, Instant)> = wanted.asked.drain(..).collect();
+            tracing::debug!(name: "tx_relay.overdue", target: "tx_relay", id = super::tx_relay::short_ids([&id]), peers = ?overdue.iter().map(|(p, _)| *p).collect::<Vec<_>>(), listers = wanted.listers.len());
             for (peer_key, asked_at) in &overdue {
                 let Some(peer) = self.peers.get_mut(peer_key) else { continue };
                 peer.unrequest(&id);
