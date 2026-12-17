@@ -7,8 +7,9 @@ category = "Safety"
 origin = "Engineering requirement"
 directory = "zebra-crosslink/peer-networking/formal/seed_networking"
 requirement = """
-Within 90 seconds of observing a disconnect or sending a fresh handshake, send the first
-packet of another fresh handshake unless a live authenticated session has been established."""
+After detecting a disconnection, the node must send the first packet of a fresh handshake
+within 90 seconds and repeat at intervals of no more than 90 seconds until an authenticated
+connection is established in either direction."""
 assumptions = [
     "The node keeps running with a stable configured seed identity and address.",
     "Unrelated work leaves enough capacity to dial. The seed may remain silent.",
