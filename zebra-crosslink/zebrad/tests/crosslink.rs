@@ -7866,6 +7866,76 @@ fn crosslink_hot_key_certificate_stale_in_the_mempool_does_not_block_a_newer_one
     hot_key_mempool_scene(function_name!(), true);
 }
 
+/// The node's own certificate for its hot key of `key_version`, as its control call signs it:
+/// under legacy identities its cold key is its Ed25519 finalizer key.
+fn node_hot_key_certificate(chain_id: [u8; 32], key_version: u64) -> zcash_primitives::bft::hot_key::HotKeyCertificate {
+    let secret = zebrad::crosslink::test_finalizer_secret(TEST_NODE_FINALIZER_SEED.as_bytes());
+    zebra_state::new_network::bft::NodeFinalizerKeys::from_secret(&secret, true)
+        .and_then(|keys| keys.certify(chain_id, key_version))
+        .expect("the node's keys certify its hot keys")
+}
+
+/// The node co-signs only with a hot key its best chain holds a certificate for. It proposes BFT
+/// height 1, round 0, seated with its own key at version 0 (S4). The PoW block after activation
+/// mines its version-1 certificate, then a two-block fork without it becomes the best chain, and
+/// the node's proposal carries no co-signature. A version-2 certificate mined on that chain makes
+/// it co-sign its precommit with version 2. The control keeps version 1's block on the best chain:
+/// the proposal is co-signed with version 1, and version 2, mined over it, co-signs the precommit.
+fn hot_key_cosigning_scene(name: &'static str, reorg: bool) {
+    set_test_name(name);
+    let mut tf = TF::new(&BFT_ROUNDS_PARAMETERS);
+    let chain_id = regtest_network(&BFT_ROUNDS_PARAMETERS).genesis_hash().0;
+    let scene = bft_rounds_scene(&mut tf, &[true]);
+    let other_miner = zcash_keys::address::Address::Transparent(
+        zcash_transparent::address::TransparentAddress::PublicKeyHash([1u8; 20]),
+    );
+    let mut gen = scene.gen.clone();
+    let mut fork = gen.clone();
+    let v1 = hot_key_tx(gen.next_upgrade(), node_hot_key_certificate(chain_id, 1));
+    tf.push_instr_load_pow(&gen.next_block_with_txs(&scene.miner, &[v1]), 0);
+    tf.push_instr_expect_pow_tip(&gen.tip.hash(), 0);
+    let mut best = if reorg {
+        for _ in 0..2 {
+            tf.push_instr_load_pow(&fork.next_block(&other_miner), 0);
+        }
+        tf.push_instr_expect_pow_tip(&fork.tip.hash(), 0);
+        fork
+    } else {
+        gen
+    };
+
+    tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+    tf.push_instr_expect_bft_proposer(TF_BFT_THE_NODE, 1, 0, 0);
+    tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+    tf.push_instr_expect_bft_sent(2, 1, 0, None, 0);
+    tf.push_instr_expect_bft_cosigned(2, 1, 0, 1, if reorg { SHOULD_FAIL } else { 0 });
+
+    let v2 = hot_key_tx(best.next_upgrade(), node_hot_key_certificate(chain_id, 2));
+    tf.push_instr_load_pow(&best.next_block_with_txs(&scene.miner, &[v2]), 0);
+    tf.push_instr_expect_pow_tip(&best.tip.hash(), 0);
+    for k in scene.finalizers {
+        tf.push_instr_bft_recv_vote(k, TF_BFT_FOR_NODE_PROPOSAL, 1, 0, &[0; 32], 0);
+    }
+    tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+    tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+    tf.push_instr_expect_bft_step(1, 0, Some(TMStep::Precommit), 0);
+    tf.push_instr_expect_bft_cosigned(1, 1, 0, 2, 0);
+    tf.push_instr_expect_bft_cosigned(1, 1, 0, 1, SHOULD_FAIL);
+    tf.push_instr_expect_node_alive(0);
+
+    test_bytes(tf.write_to_bytes());
+}
+
+#[test]
+fn crosslink_hot_key_a_reorg_takes_out_is_not_co_signed_with() {
+    hot_key_cosigning_scene(function_name!(), true);
+}
+
+#[test]
+fn crosslink_hot_key_a_reorg_takes_out_is_not_co_signed_with_control() {
+    hot_key_cosigning_scene(function_name!(), false);
+}
+
 /// `BFT_ROUNDS_PARAMETERS` without legacy identities: an identity is the hash of a cold key and
 /// signs only with a hot key it has published (PoC shortcut S4 off).
 const STRICT_IDENTITY_PARAMETERS: zcash_primitives::bft::ZcashCrosslinkParameters = zcash_primitives::bft::ZcashCrosslinkParameters {

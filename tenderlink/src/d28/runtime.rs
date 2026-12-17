@@ -32,7 +32,7 @@ use crate::{
     HostTip, PeerInfo, STPAddress, SortedRosterMember, TMStatus, TMStatusReason,
     transport::{Consumer, ConsumerHandle, NetworkThreadPull, NetworkThreadPush, SharedTransport},
 };
-use super::{HotKeys, PublicKey, Sig};
+use super::{CoSig, HotKeys, PublicKey, Sig};
 use zcash_primitives::bft::scheme::Scheme;
 use std::{
     collections::VecDeque,
@@ -1902,15 +1902,17 @@ pub enum SentConsensus {
     Proposal(ProposalContent),
 }
 
-/// The votes and the proposal in a frame a node sent, its certificates' votes included; nothing
-/// for any other packet. An outlined frame, which outlined and Merkle nodes send in place of a
-/// whole proposal, yields its proposal's header without the body.
-pub fn sent_consensus(packet: &[u8], limits: wire::Limits) -> Vec<SentConsensus> {
+/// The votes and the proposal in a frame a node sent, its certificates' votes included, each with
+/// the version of the co-signature it carries, if any; nothing for any other packet. An outlined
+/// frame, which outlined and Merkle nodes send in place of a whole proposal, yields its proposal's
+/// header without the body.
+pub fn sent_consensus(packet: &[u8], limits: wire::Limits) -> Vec<(SentConsensus, Option<u64>)> {
     let consensus = |frame: Frame<'_>| {
-        let mut sent: Vec<SentConsensus> = frame.outer.iter().map(|vote| SentConsensus::Vote(vote.content)).collect();
-        sent.extend(frame.proposal.iter().map(|proposal| SentConsensus::Proposal(proposal.header.content)));
+        let cosigned = |cosig: Option<CoSig>| cosig.map(|cosig| cosig.key_version);
+        let mut sent: Vec<_> = frame.outer.iter().map(|vote| (SentConsensus::Vote(vote.content), cosigned(vote.cosig))).collect();
+        sent.extend(frame.proposal.iter().map(|proposal| (SentConsensus::Proposal(proposal.header.content), cosigned(proposal.header.cosig))));
         for group in frame.groups {
-            sent.extend(group.votes.iter().map(|vote| SentConsensus::Vote(vote.content)));
+            sent.extend(group.votes.iter().map(|vote| (SentConsensus::Vote(vote.content), cosigned(vote.cosig))));
         }
         sent
     };

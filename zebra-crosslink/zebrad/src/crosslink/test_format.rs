@@ -203,6 +203,7 @@ static TF_INSTR_KIND_STRS: [&str; TFInstr::COUNT as usize] = {
     strs[TFInstr::EXPECT_BFT_CONFLICTS as usize] = "EXPECT_BFT_CONFLICTS";
     strs[TFInstr::RESTART as usize] = "RESTART";
     strs[TFInstr::EXPECT_BFT_RESTORES as usize] = "EXPECT_BFT_RESTORES";
+    strs[TFInstr::EXPECT_BFT_COSIGNED as usize] = "EXPECT_BFT_COSIGNED";
 
     let mut retired_i = 0;
     while retired_i < TFInstr::RETIRED.len() {
@@ -210,7 +211,7 @@ static TF_INSTR_KIND_STRS: [&str; TFInstr::COUNT as usize] = {
         retired_i += 1;
     }
 
-    const_assert!(TFInstr::COUNT == 44);
+    const_assert!(TFInstr::COUNT == 45);
     strs
 };
 
@@ -398,7 +399,12 @@ impl TFInstr {
     /// life, after a RESTART), and tenderlink is held back catching up (`val[1]` 1) or is not (0);
     /// `val[1]` `TF_BFT_HELD_ANY` does not look. Read once the sync loop has settled.
     pub const EXPECT_BFT_RESTORES: TFInstrKind = 43;
-    pub const COUNT: TFInstrKind = 44;
+    /// The node has sent, since the test began, its own vote or proposal of kind `val[0]` (as
+    /// EXPECT_BFT_SENT's) at `val[1]`, of any value, carrying a co-signature by its hot key of the
+    /// version in the data (a little-endian u64). With SHOULD_FAIL, that it has sent no such
+    /// thing with that co-signature; pair it with an EXPECT_BFT_SENT to show it sent one at all.
+    pub const EXPECT_BFT_COSIGNED: TFInstrKind = 44;
+    pub const COUNT: TFInstrKind = 45;
 
     pub fn str_from_kind(kind: TFInstrKind) -> &'static str {
         let kind = kind as usize;
@@ -552,6 +558,9 @@ impl TFInstr {
             }
             Some(TestInstr::ExpectBftRestores { restores, held }) => {
                 str += &format!("{restores} restore(s), held {}", held.map_or("any".to_string(), |held| held.to_string()))
+            }
+            Some(TestInstr::ExpectBftCosigned { kind, height, round, key_version }) => {
+                str += &format!("kind {kind} at {height}.{round}, co-signed with v{key_version}")
             }
             Some(TestInstr::ExpectBftConflicts { count }) => str += &format!("{count}"),
             Some(TestInstr::ExpectBftDropped { dropped, hash }) => {
@@ -1061,6 +1070,12 @@ impl TF {
         self.push_instr_ex(TFInstr::CLOCK_STEP_DURING, 0, &[0; 0], [millis, ticks])
     }
 
+    /// `kind` as `push_instr_expect_bft_sent`'s; the node's own, co-signed with its hot key of
+    /// `key_version`.
+    pub fn push_instr_expect_bft_cosigned(&mut self, kind: u64, height: u64, round: u32, key_version: u64, flags: u32) {
+        self.push_instr_ex(TFInstr::EXPECT_BFT_COSIGNED, flags, &key_version.to_le_bytes(), [kind, bft_height_round(height, round)])
+    }
+
     /// `held`: whether tenderlink must be held back catching up; `None` does not look.
     pub fn push_instr_expect_bft_restores(&mut self, restores: u32, held: Option<bool>, flags: u32) {
         let held = held.map_or(TF_BFT_HELD_ANY, u64::from);
@@ -1479,7 +1494,7 @@ pub fn read_load_pos(bytes: &[u8], instr: &TFInstr) -> Option<(TFC, FatPointerTo
 }
 
 pub(crate) fn tf_read_instr(bytes: &[u8], instr: &TFInstr) -> Option<TestInstr> {
-    const_assert!(TFInstr::COUNT == 44);
+    const_assert!(TFInstr::COUNT == 45);
     match instr.kind {
         TFInstr::LOAD_POW => {
             let data = instr.data_slice(bytes);
@@ -1629,6 +1644,12 @@ pub(crate) fn tf_read_instr(bytes: &[u8], instr: &TFInstr) -> Option<TestInstr> 
                 value_id: if data.is_empty() { None } else { Some(data.try_into().ok()?) },
             })
         }
+        TFInstr::EXPECT_BFT_COSIGNED => Some(TestInstr::ExpectBftCosigned {
+            kind: instr.val[0],
+            height: instr.val[1] >> 32,
+            round: instr.val[1] as u32,
+            key_version: u64::from_le_bytes(instr.data_slice(bytes).try_into().ok()?),
+        }),
         TFInstr::EXPECT_BFT_PROPOSER => Some(TestInstr::ExpectBftProposer {
             finalizer: instr.val[0],
             height: instr.val[1] >> 32,
@@ -1732,6 +1753,7 @@ pub(crate) enum TestInstr {
     AdvanceTime { millis: u64 },
     ExpectBftStep { height: u64, round: u32, step: u64 },
     ExpectBftSent { kind: u64, height: u64, round: u32, value_id: Option<[u8; 32]> },
+    ExpectBftCosigned { kind: u64, height: u64, round: u32, key_version: u64 },
     ExpectBftProposer { finalizer: u64, height: u64, round: u32 },
     ExpectBftDropped { dropped: bool, hash: Option<ZebBlockHash> },
     ExpectBftConflicts { count: u64 },
@@ -1759,6 +1781,7 @@ pub(crate) async fn handle_instr(
             | TestInstr::AdvanceTime { .. }
             | TestInstr::ExpectBftStep { .. }
             | TestInstr::ExpectBftSent { .. }
+            | TestInstr::ExpectBftCosigned { .. }
             | TestInstr::ExpectBftProposer { .. }
     );
     if is_bft {
@@ -2064,6 +2087,35 @@ pub(crate) async fn handle_instr(
                         "BFT sent: the node {} kind {kind} at {height}.{round} for {}",
                         if sent { "sent" } else { "has not sent" },
                         value_id.map_or("none".to_string(), |v| stored_hex32(&v)),
+                    ));
+                }
+            }
+        }
+
+        TestInstr::ExpectBftCosigned { kind, height, round, key_version } => {
+            let settled = if bft_engine_running() { bft_settle().await } else { Ok(()) };
+            match settled.and_then(|()| bft_engine_view()) {
+                Err(err) => test_check_outcome(false, false, &format!("BFT co-signed: {err}")),
+                Ok(view) => {
+                    let node_i = view_at_height(&view, height).and_then(|at| node_roster_index(internal_handle, &at));
+                    let node_proposes = node_proposes(internal_handle, &view, height, round);
+                    use tenderlink::d28::{runtime::SentConsensus, VoteKind};
+                    let cosigned = TEST_BFT_COSIGNED.lock().unwrap().iter().any(|&(sent, version)| version == key_version && match sent {
+                        SentConsensus::Vote(vote) => {
+                            let vote_kind = match vote.kind {
+                                VoteKind::Prevote => 0,
+                                VoteKind::Precommit => 1,
+                                VoteKind::Enter => return false,
+                            };
+                            kind == vote_kind && (vote.height, vote.round) == (height, u64::from(round)) && node_i == Some(vote.signer as usize)
+                        }
+                        SentConsensus::Proposal(proposal) => {
+                            kind == 2 && (proposal.height, proposal.round) == (height, u64::from(round)) && node_proposes
+                        }
+                    });
+                    test_check(flags, cosigned, &format!(
+                        "BFT co-signed: the node {} kind {kind} at {height}.{round} co-signed with v{key_version}",
+                        if cosigned { "sent" } else { "has not sent" },
                     ));
                 }
             }
@@ -2707,6 +2759,8 @@ static TEST_BFT_PEERS: Mutex<Vec<HarnessBftPeer>> = Mutex::new(Vec::new());
 /// The votes and proposal chunks the node has sent any synthetic finalizer during the test, each
 /// once. The node resends what a peer's status asks for on every tick, so most arrive many times.
 static TEST_BFT_SENT: Mutex<Vec<tenderlink::d28::runtime::SentConsensus>> = Mutex::new(Vec::new());
+/// Those of `TEST_BFT_SENT` the node sent with a co-signature, with its version, each once.
+static TEST_BFT_COSIGNED: Mutex<Vec<(tenderlink::d28::runtime::SentConsensus, u64)>> = Mutex::new(Vec::new());
 /// The value id of every proposal BFT_RECV_PROPOSAL delivered, by height and round, as sent.
 static TEST_BFT_DELIVERED: Mutex<Vec<((u64, u32), [u8; 32])>> = Mutex::new(Vec::new());
 /// Every prevote for a value BFT_RECV_VOTE delivered under the right namespace: height, round,
@@ -3167,9 +3221,13 @@ fn record_bft_sent() {
     let mut votes = Vec::new();
     {
         let mut sent = TEST_BFT_SENT.lock().unwrap();
+        let mut cosigned = TEST_BFT_COSIGNED.lock().unwrap();
         for peer in TEST_BFT_PEERS.lock().unwrap().iter() {
             while let Ok(packet) = peer.link.outbound.try_recv() {
-                for item in tenderlink::d28::runtime::sent_consensus(&packet, limits) {
+                for (item, cosig) in tenderlink::d28::runtime::sent_consensus(&packet, limits) {
+                    if let Some(version) = cosig.filter(|&version| !cosigned.contains(&(item, version))) {
+                        cosigned.push((item, version));
+                    }
                     if !sent.contains(&item) {
                         if let SentConsensus::Vote(vote) = item {
                             if vote.kind != VoteKind::Enter {
