@@ -70,6 +70,9 @@ pub struct Reference {
     /// Rank, weight and cap by stakes floored to whole zats, as the node does (it has only
     /// integer stakes), instead of by exact stakes.
     integer_stakes: bool,
+    /// With `integer_stakes`, still weight commission by exact stakes, counted after banks
+    /// convert (the roster-index rule).
+    exact_weights: bool,
 }
 
 fn fixed(zats: u64) -> BigUint {
@@ -78,7 +81,7 @@ fn fixed(zats: u64) -> BigUint {
 
 impl Reference {
     pub fn new(policy: Policy) -> Self {
-        Reference { policy, bonds: BTreeMap::new(), banks: BTreeMap::new(), last_roster: BTreeSet::new(), pending: BTreeMap::new(), bank_pending: BTreeMap::new(), height: 0, absence: Absence::default(), integer_stakes: false }
+        Reference { policy, bonds: BTreeMap::new(), banks: BTreeMap::new(), last_roster: BTreeSet::new(), pending: BTreeMap::new(), bank_pending: BTreeMap::new(), height: 0, absence: Absence::default(), integer_stakes: false, exact_weights: false }
     }
 
     /// Ranks and weights finalizers by integer stakes, and applies a rate cap or minimum stake to
@@ -130,7 +133,24 @@ impl Reference {
         ids.into_iter().collect()
     }
 
+    /// Weights commission by exact stakes while still ranking and capping by integer ones: the
+    /// rule the share pool's `roster_index` implements.
+    pub fn with_exact_weights(mut self) -> Self {
+        self.exact_weights = true;
+        self
+    }
+
     fn stake_map(&self) -> BTreeMap<FinId, BigUint> {
+        let mut stakes = self.exact_stake_map();
+        if self.integer_stakes {
+            for s in stakes.values_mut() {
+                *s = (&*s >> FRAC_BITS) << FRAC_BITS;
+            }
+        }
+        stakes
+    }
+
+    fn exact_stake_map(&self) -> BTreeMap<FinId, BigUint> {
         let mut stakes: BTreeMap<FinId, BigUint> = BTreeMap::new();
         for (b, (amount, f)) in &self.bonds {
             *stakes.entry(*f).or_default() += amount + self.pending.get(b).cloned().unwrap_or_default();
@@ -144,11 +164,6 @@ impl Reference {
         for (f, p) in &self.bank_pending {
             if !self.banks.contains_key(f) && !p.is_zero() && (self.policy.idle_bank_counts || self.last_roster.contains(f)) {
                 *stakes.entry(*f).or_default() += p;
-            }
-        }
-        if self.integer_stakes {
-            for s in stakes.values_mut() {
-                *s = (&*s >> FRAC_BITS) << FRAC_BITS;
             }
         }
         stakes
@@ -171,6 +186,11 @@ impl Reference {
         let roster = self.roster();
         let in_roster: BTreeSet<FinId> = roster.iter().copied().collect();
         self.last_roster = in_roster.clone();
+        // The roster index's weights are each member's share count at payout: its stake once its
+        // bank has joined the pool, counted even in the block it joined. Today's weights are the
+        // stakes the roster was ranked by, which leave out a joiner's bank when idle banks do not
+        // count.
+        let stakes = if self.exact_weights { self.exact_stake_map() } else { stakes };
         let absence = self.absence;
         let participation = self.policy.participation;
         let missed = move |f: &FinId| participation != Participation::Ignored && in_roster.contains(f) && absence.absent(*f);

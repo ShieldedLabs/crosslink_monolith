@@ -21,6 +21,15 @@
 //! multiplication is lazy: the pool keeps a unit exponent `E`, each bond and finalizer the `E`
 //! its count was written in, and a count is shifted up to the current `E` when it is next read.
 //! A rescale is O(1), plus O(idle) for the kinetic tournament if it is on.
+//!
+//! With `roster_index`, commission is weighted by share count (exact stake) instead of integer
+//! stake, which makes every roster finalizer's line grow by the same factor each block. The
+//! roster then shares one multiplicative index `I`: a member records its line and the index when
+//! it joined, its line now is `floor(line₀ · I / I₀)`, and its bank is that less its bond shares.
+//! A block's commission multiplies `I` once, so a block in which no bond moves overwrites a
+//! handful of scalars instead of writing every roster bank. `I` only grows, so a member's line
+//! never falls below what it joined with: no member's bank can go negative, and no join or
+//! leave changes another member's numbers.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -33,7 +42,7 @@ use crate::lifecycle::{Unbonding, Unbondings};
 use crate::model::{rank, BondId, FinId, Key, Ledger, Model};
 use crate::policy::{Absence, BankEarns, Commission, Dust, Participation, Policy, COMMISSION_DIVISOR};
 use crate::units::{up, Count as Line};
-use crate::wide::{mul_div, mul_div_ceil};
+use crate::wide::{checked_mul_div, mul_div, mul_div_ceil};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BankRep {
@@ -62,11 +71,15 @@ pub struct Options {
     /// Δ: multiply every share count by `2^Δ` once a share is worth more than
     /// `2^(Δ − share_bits)` zats (0 turns rescaling off).
     pub rescale_bits: u32,
+    /// Weight commission by share count and hold the roster as a pool inside the pool, so a
+    /// block's commission is one addition (see the module docs). Needs `commission_in_shares`
+    /// and stake-weighted commission.
+    pub roster_index: bool,
 }
 
 impl Options {
     pub fn new(share_bits: u32, dust: Dust, banks: BankRep) -> Self {
-        Options { share_bits, dust, banks, commission_in_shares: false, virtual_offset: false, total_frac_bits: 0, kinetic_idle: false, rescale_bits: 0 }
+        Options { share_bits, dust, banks, commission_in_shares: false, virtual_offset: false, total_frac_bits: 0, kinetic_idle: false, rescale_bits: 0, roster_index: false }
     }
 
     /// Every pencilled decision at once (see [`crate::decisions`]): today's bank rule with the
@@ -82,6 +95,7 @@ impl Options {
             total_frac_bits: 32,
             kinetic_idle: true,
             rescale_bits: 8,
+            roster_index: false,
         }
     }
 }
@@ -96,6 +110,12 @@ struct Fin {
     bank_frac: u128,
     /// The unit exponent the share counts are written in.
     unit: u64,
+    /// Under `roster_index`, a roster member's line when it joined (in `unit`, like the share
+    /// counts) and the roster index then; its stored `bank_shares` is 0 and the bank is derived.
+    line0: u128,
+    i0: u128,
+    /// Under `roster_index`, whether the finalizer is in the roster pool.
+    in_group: bool,
 }
 
 impl Fin {
@@ -103,7 +123,18 @@ impl Fin {
         self.bond_shares + self.bank_shares
     }
     fn is_empty(&self) -> bool {
-        self.bond_shares == 0 && self.bank_shares == 0 && self.bank_zats == 0 && self.bank_frac == 0
+        self.bond_shares == 0 && self.bank_shares == 0 && self.bank_zats == 0 && self.bank_frac == 0 && self.line0 == 0 && !self.in_group
+    }
+    /// A roster-pool member's counts made explicit at roster index `i`: its line is
+    /// `floor(line₀ · i / i₀)`, its bank the line less its bond shares.
+    fn materialize(self, i: u128, unit: u64) -> Fin {
+        let fin = self.in_unit(unit);
+        if !fin.in_group {
+            return fin;
+        }
+        let line = mul_div(fin.line0, i, fin.i0, &mut 0);
+        assert!(line >= fin.bond_shares, "a roster member's line never falls below its join line, which covers its bonds");
+        Fin { bank_shares: line - fin.bond_shares, ..fin }
     }
     /// The idle bank, scaled by `2^fb`.
     fn idle(&self, fb: u32) -> u128 {
@@ -111,7 +142,7 @@ impl Fin {
     }
     /// The same finalizer with its counts in unit `to`.
     fn in_unit(self, to: u64) -> Fin {
-        Fin { bond_shares: up(self.bond_shares, self.unit, to), bank_shares: up(self.bank_shares, self.unit, to), unit: to, ..self }
+        Fin { bond_shares: up(self.bond_shares, self.unit, to), bank_shares: up(self.bank_shares, self.unit, to), line0: up(self.line0, self.unit, to), unit: to, ..self }
     }
     fn key(&self) -> Line {
         Line { shares: self.line(), unit: self.unit }
@@ -136,6 +167,8 @@ struct BlockState {
     burned_frac: u128,
     /// Values held for unbonding bonds, for the ledger at this height.
     unbonding: u128,
+    /// The roster index (`roster_index`).
+    group_i: u128,
 }
 
 /// Per-height history: one `BlockState` per block, plus each bond's and finalizer's state at
@@ -188,10 +221,19 @@ struct BlockUndo<B, F> {
     burned: u128,
     roster: Vec<F>,
     paid_roster: Vec<F>,
+    group_r: u128,
+    group_i: u128,
+    group_n: u32,
     entries: Vec<Undo<B, F>>,
 }
 
 /// Bytes an undo record would take on disk or in memory: a key plus the old value.
+/// The roster index's one, `2^96`, and the size at which it is rebased to one (`2^120`, a
+/// `2^24`-fold growth): 96 fractional bits keep a block's rounding of the index far below a
+/// share on any line, and 8 bits are left for the products' headroom.
+const INDEX_ONE: u128 = 1 << 96;
+const INDEX_REBASE: u128 = 1 << 120;
+
 /// Bytes per undo record, for keys of `kb` and `kf` bytes and a roster of `n`.
 fn undo_bytes(kb: usize, kf: usize, n: usize) -> (usize, usize, usize, usize) {
     let bond = kb + 1 + 16 + 8 + kf;
@@ -212,7 +254,13 @@ pub struct SharePool<B = BondId, F = FinId> {
     shares: u128,
     /// The unit exponent `shares` is written in: rescales so far times `rescale_bits`.
     unit: u64,
+    /// The roster pool (`roster_index`): its global shares (in `unit`, the sum of its members'
+    /// exact lines), its index, and its member count.
+    group_r: u128,
+    group_i: u128,
+    group_n: u32,
     rescales: u64,
+    index_rebases: u64,
     /// Virtual shares and zats in the price (zero without `virtual_offset`).
     v_shares: u128,
     v_zats: u128,
@@ -262,6 +310,10 @@ impl<B: Key, F: Key> SharePool<B, F> {
         assert!(opts.rescale_bits <= opts.share_bits, "a rescale keeps a share worth at most 2^(Δ - share_bits) <= 1 zat");
         assert!(opts.rescale_bits == 0 || !opts.virtual_offset, "a virtual holder would need rescaling too");
         assert!(opts.total_frac_bits <= 40, "a total of up to 2^51 zats with 40 fractional bits stays well inside u128");
+        assert!(
+            !opts.roster_index || (opts.commission_in_shares && opts.banks != BankRep::Zats && policy.commission == Commission::RosterByStake),
+            "the roster index needs commission in shares, banks that hold shares, and stake-weighted commission"
+        );
         let banks_fit = match opts.banks {
             BankRep::Zats => policy.bank_earns != BankEarns::Always,
             BankRep::Shares => policy.bank_earns == BankEarns::Always,
@@ -278,7 +330,11 @@ impl<B: Key, F: Key> SharePool<B, F> {
             burned_frac: 0,
             shares: 0,
             unit: 0,
+            group_r: 0,
+            group_i: INDEX_ONE,
+            group_n: 0,
             rescales: 0,
+            index_rebases: 0,
             v_shares,
             v_zats,
             bonds: BTreeMap::new(),
@@ -425,9 +481,36 @@ impl<B: Key, F: Key> SharePool<B, F> {
             self.kinetic.rescale(bits);
         }
         self.shares <<= bits;
+        self.group_r <<= bits;
         self.unit += bits as u64;
         self.rescales += 1;
         self.note_bits();
+    }
+
+    /// Grows every roster member's line by `(R + m) / R`. Normally one multiplication of the
+    /// index; if that would take it past `2^120` (a `2^24`-fold growth since the last rebase, or
+    /// one block's commission dwarfing the roster's stake, as under the dust ratchet), every
+    /// member is instead rebased to its line grown by that factor, rounded down, and the index
+    /// to one: O(N) for that block. Either way the members' floored lines never sum to more than
+    /// the pool holds, and none falls.
+    fn grow_index(&mut self, minted: u128) {
+        let (r, grown_r) = (self.group_r, self.group_r + minted);
+        match checked_mul_div(self.group_i, grown_r, r, &mut self.wide) {
+            Some(i) if i < INDEX_REBASE => self.group_i = i,
+            _ => {
+                let members: Vec<F> = self.fins.iter().filter(|(_, x)| x.in_group).map(|(&f, _)| f).collect();
+                let (i, unit) = (self.group_i, self.unit);
+                for f in members {
+                    self.update_fin(f, |x| {
+                        let now = x.materialize(i, unit).line();
+                        x.line0 = mul_div(now, grown_r, r, &mut 0);
+                        x.i0 = INDEX_ONE;
+                    });
+                }
+                self.group_i = INDEX_ONE;
+                self.index_rebases += 1;
+            }
+        }
     }
 
     fn bond_now(&self, bond: B) -> Option<Bond<F>> {
@@ -435,7 +518,7 @@ impl<B: Key, F: Key> SharePool<B, F> {
     }
 
     fn fin_now(&self, f: F) -> Fin {
-        self.fins.get(&f).copied().unwrap_or(Fin { unit: self.unit, ..Fin::default() }).in_unit(self.unit)
+        self.fins.get(&f).copied().unwrap_or(Fin { unit: self.unit, ..Fin::default() }).materialize(self.group_i, self.unit)
     }
 
     fn log(&mut self, undo: impl FnOnce(&Self) -> Undo<B, F>) {
@@ -511,7 +594,8 @@ impl<B: Key, F: Key> SharePool<B, F> {
     /// A finalizer's state after block `h` (empty if it held nothing then).
     fn fin_at(&self, f: F, h: u32) -> Option<Fin> {
         let b = self.block_state(h)?;
-        Some(at(self.history.as_ref()?.fin_log.get(&f), h).unwrap_or(Fin { unit: b.unit, ..Fin::default() }))
+        let fin = at(self.history.as_ref()?.fin_log.get(&f), h).unwrap_or(Fin { unit: b.unit, ..Fin::default() });
+        Some(fin.materialize(b.group_i, fin.unit))
     }
 
     /// A bond's value after block `h`, if it was active then.
@@ -618,7 +702,7 @@ impl<B: Key, F: Key> SharePool<B, F> {
         match fin.filter(|x| !x.is_empty()) {
             Some(x) => {
                 self.fins.insert(f, x);
-                if x.line() > 0 {
+                if x.line() > 0 && !x.in_group {
                     self.rank_index.insert((x.key(), f));
                 }
                 if x.idle(self.opts.total_frac_bits) > 0 {
@@ -651,6 +735,9 @@ impl<B: Key, F: Key> SharePool<B, F> {
             burned: self.burned,
             roster: self.roster.clone(),
             paid_roster: self.paid_roster.clone(),
+            group_r: self.group_r,
+            group_i: self.group_i,
+            group_n: self.group_n,
             entries: Vec::new(),
         };
         let journal = self.journal.as_mut().expect("journaling is on");
@@ -688,6 +775,9 @@ impl<B: Key, F: Key> SharePool<B, F> {
         self.burned = record.burned;
         self.roster = record.roster;
         self.paid_roster = record.paid_roster;
+        self.group_r = record.group_r;
+        self.group_i = record.group_i;
+        self.group_n = record.group_n;
         if rescaled && self.opts.kinetic_idle {
             // The tournament's untouched lines are in the undone unit: rebuild it in this one.
             self.kinetic = crate::kinetic::Kinetic::new();
@@ -754,6 +844,9 @@ impl<B: Key, F: Key> SharePool<B, F> {
             && self.burned_frac == other.burned_frac
             && self.shares == other.shares
             && self.unit == other.unit
+            && self.group_r == other.group_r
+            && self.group_i == other.group_i
+            && self.group_n == other.group_n
             && self.burned == other.burned
             && self.bonds == other.bonds
             && self.unbondings == other.unbondings
@@ -772,12 +865,13 @@ impl<B: Key, F: Key> SharePool<B, F> {
         *entry = entry.in_unit(unit);
         change(entry);
         let after = entry.key();
+        let in_group = entry.in_group;
         let (idle, empty) = (entry.idle(self.opts.total_frac_bits) > 0, entry.is_empty());
         if empty {
             self.fins.remove(&f);
         }
         self.rank_index.remove(&(before, f));
-        if after.shares > 0 {
+        if after.shares > 0 && !in_group && !empty {
             self.rank_index.insert((after, f));
         }
         if idle {
@@ -807,7 +901,104 @@ impl<B: Key, F: Key> SharePool<B, F> {
         u64::try_from((self.worth_with(fin.line(), &mut 0) + idle) >> self.fb()).expect("a stake is within MAX_MONEY")
     }
 
+    /// Puts finalizer `f`'s whole line into the roster pool, recording it and the index. No
+    /// rounding, and no other member's numbers change.
+    fn group_join(&mut self, f: F) {
+        let fin = self.fin_now(f);
+        assert!(!fin.in_group, "a finalizer joins the roster pool once");
+        let line = fin.line();
+        let i = self.group_i;
+        self.group_r += line;
+        self.group_n += 1;
+        self.update_fin(f, |x| {
+            x.bank_shares = 0;
+            x.line0 = line;
+            x.i0 = i;
+            x.in_group = true;
+        });
+    }
+
+    /// Takes finalizer `f` out of the roster pool with its line, `floor(line₀ · I / I₀)`, as
+    /// explicit bond and bank shares; the floor's fraction stays in the pool. If it was the last
+    /// member, what the pool still holds is nobody's, and is burned like any remnant.
+    fn group_leave(&mut self, f: F) {
+        let fin = self.fin_now(f);
+        assert!(fin.in_group, "only a member leaves the roster pool");
+        self.group_r -= fin.line();
+        self.group_n -= 1;
+        let bank = fin.bank_shares;
+        self.update_fin(f, |x| {
+            x.bank_shares = bank;
+            x.line0 = 0;
+            x.i0 = 0;
+            x.in_group = false;
+        });
+        if self.group_n == 0 && self.group_r > 0 {
+            let () = DECISION_REMNANT_BURNED;
+            let rest = self.group_r;
+            self.group_r = 0;
+            let exact = self.settle_scaled(rest);
+            self.burned_frac += exact;
+        }
+    }
+
+    /// Changes finalizer `f`'s bond shares: a roster-pool member leaves the pool around the
+    /// change and rejoins, so its bank is kept and the other members' lines are not touched.
+    fn change_bonds(&mut self, f: F, change: impl FnOnce(&mut Fin)) {
+        if self.fins.get(&f).is_some_and(|x| x.in_group) {
+            self.group_leave(f);
+            self.update_fin(f, change);
+            if self.fins.get(&f).is_some_and(|x| x.line() > 0) {
+                self.group_join(f);
+            }
+        } else {
+            self.update_fin(f, change);
+        }
+    }
+
+    /// Under `roster_index`: the members are the roster's finalizers, so they stay out of the
+    /// rank index; the roster is ranked from them, the top of the index (and its tie range at
+    /// the N-th stake) and the idle banks that can reach it.
+    fn compute_roster_indexed(&mut self) -> Vec<F> {
+        let n = self.policy.roster_n;
+        let members: Vec<F> = self.roster.clone();
+        let mut candidates: BTreeSet<F> = members.iter().copied().collect();
+        candidates.extend(self.rank_index.iter().rev().take(n).map(|&(_, f)| f));
+        let mut stakes: Vec<u64> = candidates.iter().map(|&f| self.stake_of(f)).collect();
+        stakes.sort_unstable_by(|a, b| b.cmp(a));
+        let theta = if stakes.len() < n { 0 } else { stakes[n - 1] };
+        let (t, sh) = self.price_parts();
+        if theta > 0 && t > 0 {
+            let need = BigUint::from(theta) << self.opts.total_frac_bits;
+            let need = (need * BigUint::from(sh) + BigUint::from(t) - 1u32) / BigUint::from(t);
+            if let Some(lmin) = need.to_u128() {
+                let from = Line { shares: lmin, unit: self.unit };
+                let more: Vec<F> = self.rank_index.iter().rev().take_while(|(l, _)| *l >= from).map(|&(_, f)| f).collect();
+                candidates.extend(more);
+            }
+        } else if theta == 0 {
+            candidates.extend(self.rank_index.iter().map(|&(_, f)| f));
+        }
+        if self.opts.banks == BankRep::RosterShares && self.policy.idle_bank_counts {
+            if self.opts.kinetic_idle {
+                self.kinetic.set_price(t, sh);
+                let before = self.kinetic.work;
+                let top: Vec<F> = members.clone();
+                let extra = self.kinetic.at_least((theta as u128) << self.opts.total_frac_bits, &top);
+                self.work += self.kinetic.work - before;
+                candidates.extend(extra);
+            } else {
+                candidates.extend(self.idle.iter().copied());
+            }
+        }
+        self.work += candidates.len() as u64;
+        rank(candidates.into_iter().map(|f| (f, self.stake_of(f))).collect(), n)
+    }
+
     fn compute_roster(&mut self) -> Vec<F> {
+        if self.opts.roster_index {
+            return self.compute_roster_indexed();
+        }
         let n = self.policy.roster_n;
         match self.opts.banks {
             BankRep::Shares => {
@@ -864,7 +1055,25 @@ impl<B: Key, F: Key> SharePool<B, F> {
     /// Under `RosterShares`, settles the banks of finalizers that left the roster to idle zats
     /// and mints the idle banks of those that joined.
     fn convert_banks(&mut self, roster: &[F]) {
+        if self.opts.roster_index {
+            // Leavers take their lines out of the roster pool first, so their banks are explicit.
+            let leaving: Vec<F> = self.roster.iter().copied().filter(|f| !roster.contains(f)).collect();
+            for f in leaving {
+                if self.fins.get(&f).is_some_and(|x| x.in_group) {
+                    self.group_leave(f);
+                }
+            }
+        }
         if self.opts.banks != BankRep::RosterShares {
+            if self.opts.roster_index {
+                let old = std::mem::take(&mut self.roster);
+                for &f in roster.iter().filter(|f| !old.contains(f)) {
+                    if self.fins.get(&f).is_some_and(|x| x.line() > 0 && !x.in_group) {
+                        self.group_join(f);
+                    }
+                }
+                self.roster = roster.to_vec();
+            }
             return;
         }
         let old: Vec<F> = std::mem::take(&mut self.roster);
@@ -894,6 +1103,9 @@ impl<B: Key, F: Key> SharePool<B, F> {
                     x.bank_shares += minted;
                 });
             }
+            if self.opts.roster_index && self.fins.get(f).is_some_and(|x| x.line() > 0 && !x.in_group) {
+                self.group_join(*f);
+            }
         }
         self.roster = roster.to_vec();
     }
@@ -906,6 +1118,35 @@ impl<B: Key, F: Key> SharePool<B, F> {
         self.wide += 1;
         let r = BigUint::from(a) * BigUint::from(b) * BigUint::from(c) / (BigUint::from(d) * BigUint::from(e));
         r.to_u128().expect("minted commission shares are fewer than the pool's shares")
+    }
+
+    /// Under `roster_index`: the block's commission is minted into the roster pool in one
+    /// addition; members that missed the block's signature sit out (O(absent)).
+    fn pay_commission_indexed(&mut self, fp: u64, signers: &[F]) {
+        let () = DECISION_COMMISSION_IN_SHARES_BY_INTEGER_STAKE;
+        let absent: Vec<F> = self.roster.iter().copied().filter(|f| !signers.contains(f) && self.fins.get(f).is_some_and(|x| x.in_group)).collect();
+        for &f in &absent {
+            self.group_leave(f);
+        }
+        let (t, s) = self.price_parts();
+        if self.group_n == 0 || self.group_r == 0 || s == 0 {
+            self.burned += fp as u128;
+        } else {
+            let value = (fp as u128) << self.fb();
+            let minted = mul_div(value, s, t, &mut self.wide);
+            // Every member's line grows by (R + m) / R; the index rounds down, so the members'
+            // floored lines never sum to more than the pool holds.
+            self.grow_index(minted);
+            self.group_r += minted;
+            self.shares += minted;
+            self.total += value;
+            self.work += 1;
+        }
+        for &f in &absent {
+            if self.fins.get(&f).is_some_and(|x| x.line() > 0) {
+                self.group_join(f);
+            }
+        }
     }
 
     fn pay_commission(&mut self, fp: u64, weights: &[(F, u128)]) {
@@ -986,6 +1227,7 @@ impl<B: Key, F: Key> SharePool<B, F> {
         let f = if self.fb() > 0 { format!("/T-frac{}", self.fb()) } else { String::new() };
         let f = if self.opts.kinetic_idle { f + "/kinetic" } else { f };
         let f = if self.opts.rescale_bits > 0 { format!("{f}/rescale{}", self.opts.rescale_bits) } else { f };
+        let f = if self.opts.roster_index { f + "/roster-index" } else { f };
         format!("share-pool/k{}/{:?}{banks}{cis}{v}{f}", self.opts.share_bits, self.opts.dust)
     }
 
@@ -996,7 +1238,7 @@ impl<B: Key, F: Key> SharePool<B, F> {
         self.log_bond(bond);
         self.bonds.insert(bond, Bond { shares, unit: self.unit, fin: finalizer });
         self.record_bond(bond);
-        self.update_fin(finalizer, |x| x.bond_shares += shares);
+        self.change_bonds(finalizer, |x| x.bond_shares += shares);
     }
 
     pub fn retarget(&mut self, bond: B, to: F) {
@@ -1005,8 +1247,8 @@ impl<B: Key, F: Key> SharePool<B, F> {
         self.log_bond(bond);
         self.bonds.insert(bond, Bond { shares, unit, fin: to });
         self.record_bond(bond);
-        self.update_fin(from, |x| x.bond_shares -= shares);
-        self.update_fin(to, |x| x.bond_shares += shares);
+        self.change_bonds(from, |x| x.bond_shares -= shares);
+        self.change_bonds(to, |x| x.bond_shares += shares);
     }
 
     /// Removes an active bond from the pool and settles it: its value in whole zats and its
@@ -1018,7 +1260,7 @@ impl<B: Key, F: Key> SharePool<B, F> {
         self.bonds.remove(&bond);
         self.record_bond(bond);
         self.writes += 2;
-        self.update_fin(f, |x| x.bond_shares -= shares);
+        self.change_bonds(f, |x| x.bond_shares -= shares);
         (self.settle(shares), f)
     }
 
@@ -1083,10 +1325,15 @@ impl<B: Key, F: Key> SharePool<B, F> {
             self.log_bond(bond);
             self.bonds.insert(bond, Bond { shares: moved, unit: self.unit, fin: finalizer });
             self.record_bond(bond);
-            self.update_fin(finalizer, |x| {
-                x.bank_shares -= moved;
-                x.bond_shares += moved;
-            });
+            if fin.in_group {
+                // The member's line does not change: shares move from its derived bank to the bond.
+                self.update_fin(finalizer, |x| x.bond_shares += moved);
+            } else {
+                self.update_fin(finalizer, |x| {
+                    x.bank_shares -= moved;
+                    x.bond_shares += moved;
+                });
+            }
         } else {
             // An idle bank (or a bank of plain zats) pays `amount`, minted as a deposit.
             assert!(fin.idle(fb) >= need, "the caller checked the bank covers the conversion");
@@ -1132,12 +1379,13 @@ impl<B: Key, F: Key> SharePool<B, F> {
         let roster = self.compute_roster();
         // Commission weights are the stakes the roster was ranked by, before any bank converts.
         let signed = |i: usize, f: F| self.policy.participation == Participation::Ignored || !absent(u16::try_from(i).expect("a roster has at most 65,536 members"), f);
-        let weights: Vec<(F, u128)> = roster
-            .iter()
-            .enumerate()
-            .filter(|&(i, &f)| signed(i, f))
-            .map(|(_, &f)| (f, if self.policy.commission == Commission::RosterByStake { self.stake_of(f) as u128 } else { 1 }))
-            .collect();
+        let signers: Vec<F> = roster.iter().enumerate().filter(|&(i, &f)| signed(i, f)).map(|(_, &f)| f).collect();
+        // The roster index weights by share count, so it needs no integer stakes here.
+        let weights: Vec<(F, u128)> = if self.opts.roster_index {
+            Vec::new()
+        } else {
+            signers.iter().map(|&f| (f, if self.policy.commission == Commission::RosterByStake { self.stake_of(f) as u128 } else { 1 })).collect()
+        };
         self.convert_banks(&roster);
 
         // Bond pool: the pool earns as one holder, beside any banks that earn as plain zats.
@@ -1175,7 +1423,11 @@ impl<B: Key, F: Key> SharePool<B, F> {
         // Before commission mints at the new price.
         self.rescale_if_needed();
 
-        self.pay_commission(fp, &weights);
+        if self.opts.roster_index {
+            self.pay_commission_indexed(fp, &signers);
+        } else {
+            self.pay_commission(fp, &weights);
+        }
         self.rescale_if_needed();
         self.writes += 1;
         self.note_bits();
@@ -1188,6 +1440,7 @@ impl<B: Key, F: Key> SharePool<B, F> {
                 burned: self.burned,
                 burned_frac: self.burned_frac,
                 unbonding: self.unbondings.total(),
+                group_i: self.group_i,
             });
             let () = DECISION_HISTORY_ROSTER_ON_CHANGE_BY_INDEX;
             if h.rosters.last().is_none_or(|(_, r)| *r != self.paid_roster) {
@@ -1212,7 +1465,7 @@ impl<B: Key, F: Key> SharePool<B, F> {
     }
 
     pub fn roster(&self, n: usize) -> Vec<F> {
-        if self.opts.banks == BankRep::Shares {
+        if self.opts.banks == BankRep::Shares && !self.opts.roster_index {
             self.rank_index.iter().rev().take(n).map(|&(_, f)| f).collect()
         } else {
             rank(self.stakes(), n)
@@ -1247,6 +1500,7 @@ impl<B: Key, F: Key> SharePool<B, F> {
     pub fn counters(&self) -> String {
         let bits = format!("S≤2^{} T≤2^{}", self.max_bits.0, self.max_bits.1);
         let bits = if self.opts.rescale_bits > 0 { format!("{bits}, rescales {} (E = {})", self.rescales, self.unit) } else { bits };
+        let bits = if self.opts.roster_index { format!("{bits}, index rebases {}", self.index_rebases) } else { bits };
         match self.opts.banks {
             BankRep::RosterShares => format!("{bits}, conversions {}, idle banks {}", self.conversions, self.idle.len()),
             _ => bits,

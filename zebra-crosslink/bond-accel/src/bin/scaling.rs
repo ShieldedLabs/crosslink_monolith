@@ -5,6 +5,9 @@
 //! and apply 5 creates, 5 unbonds and 10 retargets.
 //!
 //! `cargo run -p bond-accel --profile release-iter --bin scaling -- [--max-bonds N]`
+//!
+//! `--roster-index` instead compares the pencilled share pool with its roster-index variant at
+//! N = 12 and N = 100: quiet blocks (payout only) and busy ones (20 actions and the payout).
 
 use std::time::Instant;
 
@@ -104,8 +107,56 @@ fn run(model: &mut dyn Model, bonds: u32, finalizers: u32, seed: u64) -> Timing 
     }
 }
 
+/// The pencilled pool, or its roster-index variant, at roster size `n`.
+fn pencilled(n: usize, roster_index: bool) -> SharePool {
+    SharePool::new(Policy { roster_n: n, ..Policy::FU1 }, Options { roster_index, ..Options::pencilled() })
+}
+
+/// Quiet blocks: the payout alone, `(µs per block, state writes per block, work per block)`.
+fn quiet(model: &mut dyn Model, bonds: u32, finalizers: u32, seed: u64) -> (f64, f64, f64) {
+    let mut rng = ChaCha20Rng::seed_from_u64(seed);
+    for b in 0..bonds {
+        model.create(b, 10u64.pow(rng.gen_range(6..=11)), rng.gen_range(0..finalizers));
+    }
+    for _ in 0..20 {
+        model.pay(ILLUSTRATIVE_POS_TOTAL);
+    }
+    let (w, k) = (model.writes(), model.pay_work());
+    const BLOCKS: u32 = 500;
+    let t = Instant::now();
+    for _ in 0..BLOCKS {
+        model.pay(ILLUSTRATIVE_POS_TOTAL);
+    }
+    let us = t.elapsed().as_secs_f64() * 1e6 / BLOCKS as f64;
+    (us, (model.writes() - w) as f64 / BLOCKS as f64, (model.pay_work() - k) as f64 / BLOCKS as f64)
+}
+
+fn roster_index_comparison() {
+    println!("| roster N | design | bonds | finalizers | quiet: pay µs | quiet: writes/block | quiet: work/block | busy: pay µs | busy: µs/action | busy: writes/block |");
+    println!("|---|---|---|---|---|---|---|---|---|---|");
+    for n in [12usize, 100] {
+        for &(b, f) in &[(10_000u32, 1_000u32), (100_000, 1_000), (1_000_000, 1_000), (1_000_000, 100_000)] {
+            for index in [false, true] {
+                let (qus, qw, qk) = quiet(&mut pencilled(n, index), b, f, 7);
+                let busy = run(&mut pencilled(n, index), b, f, 7);
+                let design = if index { "roster index" } else { "pencilled (N bank writes)" };
+                println!(
+                    "| {n} | {design} | {b} | {f} | {qus:.1} | {qw:.1} | {qk:.0} | {:.1} | {:.2} | {:.0} |",
+                    busy.pay_ns / 1e3,
+                    busy.action_ns / 1e3,
+                    busy.writes_per_block
+                );
+            }
+        }
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    if args.iter().any(|a| a == "--roster-index") {
+        roster_index_comparison();
+        return;
+    }
     let max_bonds: u32 = args.iter().position(|a| a == "--max-bonds").and_then(|i| args.get(i + 1)).map_or(1_000_000, |s| s.parse().expect("a number"));
     let grid: Vec<(u32, u32)> = [1_000u32, 10_000, 100_000, 1_000_000]
         .into_iter()

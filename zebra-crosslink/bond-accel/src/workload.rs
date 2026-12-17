@@ -65,8 +65,13 @@ pub fn apply_action<M: crate::model::Model + ?Sized>(model: &mut M, action: &Act
 /// at that point. A conversion of under `min_amount` zats is dropped, with every later action on
 /// its bond, so a model a zat below the exact bank can still cover every conversion that remains.
 pub fn resolve_conversions(policy: crate::policy::Policy, blocks: &[Block], min_amount: u64) -> Vec<Block> {
-    use crate::reference::{Ideal, Reference};
-    let mut r = Reference::new(policy).with_integer_stakes();
+    resolve_conversions_with(crate::reference::Reference::new(policy).with_integer_stakes(), blocks, min_amount)
+}
+
+/// As [`resolve_conversions`], against a given reference (for a rule other than the node's,
+/// such as the roster index's exact-stake weights).
+pub fn resolve_conversions_with(mut r: crate::reference::Reference, blocks: &[Block], min_amount: u64) -> Vec<Block> {
+    use crate::reference::Ideal;
     let mut unbonding = std::collections::BTreeSet::new();
     let mut dropped = std::collections::BTreeSet::new();
     let mut out = Vec::with_capacity(blocks.len());
