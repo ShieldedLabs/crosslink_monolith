@@ -770,7 +770,7 @@ async fn control(shared: &Shared, cmd: ControlCmd) -> ControlResult {
                         identity = %key.keys.identity(),
                         key_version,
                         scheme = ?certificate.hot_key.scheme(),
-                        "signed a hot-key certificate; this node co-signs with that key until its roster names it",
+                        "signed a hot-key certificate; this node co-signs with that key once the certificate is in its best chain, until its roster names it",
                     );
                     ControlResult::HotKeyCertificate(certificate.to_bytes())
                 }

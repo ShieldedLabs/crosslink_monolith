@@ -194,7 +194,8 @@ pub trait FinalizerSigner: Send + Sync {
     /// `bft::sign_finalizer_reward_conversion`.
     fn sign_reward_conversion(&self, bond_key: &BondKey, amount_zats: u64) -> Result<bft::TMSig, String>;
     /// The certificate the finalizer's cold key signs for its hot key of `key_version`, which
-    /// its node co-signs with from then on (PoC shortcut S5: the cold key lives on the node).
+    /// its node co-signs with once the certificate is mined (PoC shortcut S5: the cold key lives
+    /// on the node).
     fn sign_hot_key_certificate(&self, key_version: u64) -> Result<bft::hot_key::HotKeyCertificate, String>;
 }
 

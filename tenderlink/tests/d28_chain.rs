@@ -808,6 +808,57 @@ fn newer_hot_key_co_signs_and_the_certificate_drops_the_co_signature() {
     assert_eq!(vote.signature, votes[0].signature);
 }
 
+/// The version a node co-signs with follows what its host's best chain last published for its
+/// identity: nothing published leaves the version its keys began with, a published key the node
+/// derives becomes the newest, a reorg that takes the certificate out drops it back, a higher one
+/// published later takes over, and a published key the node does not derive (another secret, or
+/// another build's scheme) is never co-signed with.
+#[test]
+fn newest_hot_key_follows_the_published_chain_and_falls_back_on_a_reorg() {
+    use zcash_primitives::bft::scheme::KeySpec;
+    let keys = HotKeys::derived([0x61; 32], KeySpec::Ed25519, [0x71; 32], 0);
+    let member = Member { identity: keys.identity(), hot_key: keys.public_key(0).unwrap(), key_version: 0, weight: 1 };
+    let members = std::iter::once(member.clone())
+        .chain((1..4u8).map(|i| {
+            let other = HotKeys::derived([0x61 + i; 32], KeySpec::Ed25519, [0x71 + i; 32], 0);
+            Member { identity: other.identity(), hot_key: other.public_key(0).unwrap(), key_version: 0, weight: 1 }
+        }))
+        .collect();
+    let c = Config::crosslink([5; 32], members, 4096, u64::MAX / 2, config([0; 32], &[1]).timeouts()).unwrap();
+    let content = VoteContent { height: 3, round: 0, kind: VoteKind::Precommit, id: Some(c.body_id(b"body")), signer: 0 };
+    let cosigned_with = |keys: &HotKeys| Vote::try_sign(&c, keys, content).unwrap().cosig.map(|cosig| cosig.key_version);
+    let v1 = keys.public_key(1).unwrap();
+    let v2 = keys.public_key(2).unwrap();
+
+    assert_eq!(keys.follow_published(None), None, "nothing published: unchanged");
+    assert_eq!((keys.newest(), cosigned_with(&keys)), (0, None));
+
+    assert_eq!(keys.follow_published(Some((1, &v1))), Some(0), "v1 mined");
+    assert_eq!((keys.newest(), cosigned_with(&keys)), (1, Some(1)));
+    assert_eq!(keys.follow_published(Some((1, &v1))), None, "each tick repeats it");
+
+    assert_eq!(keys.follow_published(None), Some(1), "a reorg takes v1's certificate out");
+    assert_eq!((keys.newest(), cosigned_with(&keys)), (0, None));
+
+    assert_eq!(keys.follow_published(Some((2, &v2))), Some(0), "v2 mined on the new best chain");
+    assert_eq!((keys.newest(), cosigned_with(&keys)), (2, Some(2)));
+
+    // The chain going back to v1 (a reorg onto a branch holding only v1) goes back with it.
+    assert_eq!(keys.follow_published(Some((1, &v1))), Some(2));
+    assert_eq!(keys.newest(), 1);
+
+    // A key the node does not derive at that version: no co-signing with it, back to v0.
+    let other = HotKeys::derived([0x61; 32], KeySpec::Ed25519, [0x72; 32], 0).public_key(3).unwrap();
+    assert_eq!(keys.follow_published(Some((3, &other))), Some(1));
+    assert_eq!((keys.newest(), cosigned_with(&keys)), (0, None));
+
+    // The roster naming the published version itself: no co-signature, whatever the chain says.
+    let rostered = Member { hot_key: v2.clone(), key_version: 2, ..member };
+    let c2 = Config::crosslink([5; 32], std::iter::once(rostered).chain(c.members()[1..].iter().cloned()).collect(), 4096, u64::MAX / 2, config([0; 32], &[1]).timeouts()).unwrap();
+    keys.follow_published(Some((2, &v2)));
+    assert_eq!(Vote::try_sign(&c2, &keys, content).unwrap().cosig, None);
+}
+
 /// A co-signature is kept only if it verifies under the key its signer last published, of a
 /// version newer than the roster's; otherwise the vote or header is taken without it. The primary
 /// signature alone decides validity, so a relay that corrupts or invents a co-signature cannot

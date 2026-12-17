@@ -2,7 +2,7 @@
 //!
 //! A roster member is an identity with one hot key of a stated version. A node holds its
 //! identity's hot keys ([`HotKeys`]): it signs with the version its roster entry names and, when
-//! it holds a newer one, co-signs with that too. Every signature binds a context naming what it
+//! the host's best chain has published a newer one, co-signs with that too. Every signature binds a context naming what it
 //! signs, so a vote's signature is never a proposal's or a hello's.
 use std::sync::{
     Arc, Mutex,
@@ -175,6 +175,8 @@ struct Inner {
     seed: Option<(KeySpec, [u8; 32])>,
     /// Each version's secret key, derived on first use: deriving a Bonsai key takes about 28 ms.
     keys: Mutex<Vec<(u64, Arc<SecretKey>, PublicKey)>>,
+    /// The version these keys hold before any certificate: what `newest` falls back to.
+    base: u64,
     newest: AtomicU64,
     signed: AtomicU64,
     signing_nanos: AtomicU64,
@@ -205,6 +207,7 @@ impl HotKeys {
             identity,
             seed: None,
             keys: Mutex::new(vec![(key_version, Arc::new(key), public)]),
+            base: key_version,
             newest: AtomicU64::new(key_version),
             signed: AtomicU64::new(0),
             signing_nanos: AtomicU64::new(0),
@@ -225,6 +228,7 @@ impl HotKeys {
             identity,
             seed: Some((spec, seed)),
             keys: Mutex::new(vec![(0, Arc::new(key), public)]),
+            base: 0,
             newest: AtomicU64::new(0),
             signed: AtomicU64::new(0),
             signing_nanos: AtomicU64::new(0),
@@ -235,12 +239,14 @@ impl HotKeys {
     }
 
     /// An identity whose version-`v` key is `SecretKey::derive(spec, seed, v)`, derived when
-    /// first used. `newest` is the version it co-signs with.
+    /// first used. `newest` is the version it co-signs with until [`HotKeys::follow_published`]
+    /// says otherwise, and the one that falls back to.
     pub fn derived(identity: Id, spec: KeySpec, seed: [u8; 32], newest: u64) -> HotKeys {
         HotKeys(Arc::new(Inner {
             identity,
             seed: Some((spec, seed)),
             keys: Mutex::new(Vec::new()),
+            base: newest,
             newest: AtomicU64::new(newest),
             signed: AtomicU64::new(0),
             signing_nanos: AtomicU64::new(0),
@@ -254,13 +260,25 @@ impl HotKeys {
         self.0.identity
     }
 
-    /// The newest version this node holds, which co-signs while the roster names an older one.
+    /// The version these keys co-sign with while the roster names an older one: the one the
+    /// host's best chain last published for this identity (see [`HotKeys::follow_published`]).
     pub fn newest(&self) -> u64 {
         self.0.newest.load(Ordering::Acquire)
     }
 
-    pub fn set_newest(&self, version: u64) {
-        self.0.newest.fetch_max(version, Ordering::AcqRel);
+    /// Makes the newest version the one `published` names when these keys derive the key it
+    /// names, and otherwise the version these keys began with. The host passes what its best
+    /// chain last published for this identity, as the chain moves: a certificate signed but not
+    /// mined, or taken out by a reorg, names nothing here, so these keys co-sign only with a key
+    /// a peer can check, and the newest falls back with the chain rather than only rising.
+    /// Returns the version before, when it changed.
+    pub fn follow_published(&self, published: Option<(u64, &PublicKey)>) -> Option<u64> {
+        let version = match published {
+            Some((version, key)) if self.public_key(version).as_ref() == Some(key) => version,
+            _ => self.0.base,
+        };
+        let before = self.0.newest.swap(version, Ordering::AcqRel);
+        (before != version).then_some(before)
     }
 
     /// How many signatures these keys have made. Nothing enforces a Bonsai key's budget (PoC

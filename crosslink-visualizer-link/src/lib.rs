@@ -193,8 +193,9 @@ pub enum ControlCmd {
         amount_zats: u64,
     },
     /// Sign the certificate for the node's hot key of `key_version` with its cold key (PoC
-    /// shortcut S5: the cold key lives on the node), and co-sign with that key from now on
-    /// while the roster names an older one; answered by [ControlResult::HotKeyCertificate].
+    /// shortcut S5: the cold key lives on the node); answered by
+    /// [ControlResult::HotKeyCertificate]. The node co-signs with that key once the certificate
+    /// is in its best chain, while the roster names an older one.
     SignHotKeyCertificate { key_version: u64 },
 }
 

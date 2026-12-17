@@ -621,13 +621,14 @@ fn log_pq_stats(height: u32, fat_pointer: &FatPointerToTFC) {
     let (identity, signatures, signing_us, signed_as_version, newest, cosignatures) = keys.map_or((String::new(), 0, 0, 0, 0, 0), |k| {
         (hex::encode(&k.identity()[..4]), k.signatures(), k.signing_time().as_micros() as u64, k.signed_as_version(), k.newest(), k.cosignatures())
     });
+    let (cosignatures_verified, cosignatures_stripped) = (tenderlink::d28::cosignatures_verified(), tenderlink::d28::cosignatures_stripped());
     tracing::info!(
         name: "bft.pq_stats", height, identity, signers = fat_pointer.signatures.len(), signer_ids = signer_ids.join(","), sig_tags = tags.join(","),
         sig_bytes = sig_bytes.join(","), certificate_bytes = fat_pointer.certificate_size(),
         sent_bytes, sent_messages, bare_vote_bytes = o.bare_votes.bytes, bare_votes = o.bare_votes.messages,
         evidence_bytes = o.evidence.bytes, status_bytes = o.status.bytes, hello_bytes = o.hello.bytes,
         received_bytes = m.received.bytes, received_messages = m.received.messages,
-        signatures, signing_us, signed_as_version, newest, cosignatures,
+        signatures, signing_us, signed_as_version, newest, cosignatures, cosignatures_verified, cosignatures_stripped,
     );
 }
 
@@ -781,14 +782,13 @@ impl NodeFinalizerKeys {
     }
 
     /// The certificate for this node's hot key of `key_version` on the chain whose genesis block
-    /// hash is `chain_id`, and that key is from now on the newest, which co-signs while the
-    /// roster names an older one.
+    /// hash is `chain_id`. Signing it changes nothing the node signs with: the key co-signs once
+    /// the certificate is in the best chain (`publish_tip_hot_keys`), and signs once a roster
+    /// names it.
     pub fn certify(&self, chain_id: [u8; 32], key_version: u64) -> Result<zcash_primitives::bft::hot_key::HotKeyCertificate, String> {
         let hot_key = self.hot_keys.public_key(key_version).ok_or_else(|| format!("no hot key of version {key_version}"))?;
-        let certificate = zcash_primitives::bft::hot_key::HotKeyCertificate::sign(chain_id, self.hot_keys.identity(), key_version, hot_key, &self.cold_key)
-            .map_err(|error| format!("the cold key did not sign: {error:?}"))?;
-        self.hot_keys.set_newest(key_version);
-        Ok(certificate)
+        zcash_primitives::bft::hot_key::HotKeyCertificate::sign(chain_id, self.hot_keys.identity(), key_version, hot_key, &self.cold_key)
+            .map_err(|error| format!("the cold key did not sign: {error:?}"))
     }
 }
 
@@ -1585,6 +1585,9 @@ pub(super) struct BftRunner {
     /// Held until BFT starts (a loaded chain, or the bootstrap genesis); `None` once tenderlink
     /// is spawned, or when this node runs no BFT at all.
     launch: Option<BftLaunch>,
+    /// The launch's hot keys, kept for as long as the node runs, so that their newest version
+    /// follows the best chain before D28 starts and after (`publish_tip_hot_keys`).
+    hot_keys: Option<tenderlink::d28::HotKeys>,
     /// A bootstrap genesis that has been decided but whose commit has not finished yet, so
     /// tenderlink cannot be started from it. Waiting on the reply here would freeze the sync
     /// thread, which is the only thread that can retry the commit.
@@ -2233,14 +2236,35 @@ fn warn_if_published_hot_key_is_not_derived(read_state: &ReadState, hot_keys: &t
 }
 
 /// Tells D28 the hot key each identity last published on the best chain, which co-signatures
-/// are checked against (PoC shortcut S7), and logs the count of verified co-signatures each time
-/// it doubles.
-fn publish_tip_hot_keys(block_writer: &WriteBlockWorkerTask) {
+/// are checked against (PoC shortcut S7), makes this node's own newest hot key, which it
+/// co-signs with, the one its identity last published there (`own`), and logs the count of
+/// verified co-signatures each time it doubles.
+///
+/// The node's newest key follows the best chain and nothing else: signing a certificate does not
+/// move it, so a certificate that is never mined, or that a reorg takes out, never has the node
+/// co-sign with a key its peers cannot check and would strip.
+fn publish_tip_hot_keys(block_writer: &WriteBlockWorkerTask, own: Option<&tenderlink::d28::HotKeys>) {
     static COSIGNATURES_LOGGED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let hot_keys: Vec<(PubKeyID, zcash_primitives::bft::hot_key::PublishedHotKey)> = match block_writer.non_finalized_state.best_chain() {
+    let best_chain = block_writer.non_finalized_state.best_chain();
+    let hot_keys: Vec<(PubKeyID, zcash_primitives::bft::hot_key::PublishedHotKey)> = match best_chain {
         Some(chain) => chain.hot_keys.iter().map(|(identity, hot_key)| (*identity, hot_key.clone())).collect(),
         None => block_writer.finalized_state.db.all_finalizer_hot_keys(),
     };
+    if let Some(own) = own {
+        let published = hot_keys.iter().find(|(identity, _)| identity.0 == own.identity()).map(|(_, hot_key)| hot_key);
+        if let Some(before) = own.follow_published(published.map(|hot_key| (hot_key.key_version, &hot_key.hot_key))) {
+            let tip_height = best_chain.map(|chain| chain.non_finalized_tip_height()).or_else(|| block_writer.finalized_state.db.finalized_tip_height());
+            tracing::info!(
+                name: "bft.hot_key_newest",
+                identity = %PubKeyID(own.identity()),
+                before,
+                newest = own.newest(),
+                published = ?published.map(|hot_key| hot_key.key_version),
+                tip_height = tip_height.map_or(0, |height| height.0),
+                "this node's newest hot key, which it co-signs with while its roster names an older one, follows what its best chain last published for its identity",
+            );
+        }
+    }
     tenderlink::d28::set_published_hot_keys(
         hot_keys.into_iter().map(|(identity, hot_key)| (identity.0, hot_key.key_version, hot_key.hot_key)),
     );
@@ -2439,6 +2463,7 @@ impl BftRunner {
                 params: read_state.network().crosslink_parameters(),
                 slashforks: config.slashfork_schedule.clone(),
             },
+            hot_keys: launch.as_ref().map(|launch| launch.hot_keys.clone()),
             launch,
             pending_bootstrap: None,
             parked_decision: None,
@@ -2463,6 +2488,9 @@ impl BftRunner {
             runner.has_signing_image = super::d28_image::exists(image_path);
             runner.image_lock = Some(lock);
         }
+        // Before `restore` can start D28: a node restarted mid-rotation co-signs with the key its
+        // best chain holds from its first signature, not with the version its keys began with.
+        publish_tip_hot_keys(block_writer, runner.hot_keys.as_ref());
         if runner.launch.is_some() {
             // A chain-bootstrapped node restarting with a stored chain and no signing image holds
             // D28 back until the sync loop has heard from peers whether it is behind
@@ -2596,7 +2624,7 @@ impl BftRunner {
 
     /// Work that runs at the start of every tick.
     pub(super) fn tick(&mut self, read_state: &ReadState, block_writer: &mut WriteBlockWorkerTask) {
-        publish_tip_hot_keys(block_writer);
+        publish_tip_hot_keys(block_writer, self.hot_keys.as_ref());
         // Tenderlink is not running but decisions are stored: held back while catching up or below
         // a height its key signed at before D28 or an import loads, or the genesis (or more)
         // arrived from peers or an import before bootstrap could decide it, so bootstrap never
@@ -3864,8 +3892,9 @@ mod tests {
 
     /// A node's keys certify its hot keys in both identity modes: with legacy identities the
     /// identity stays its Ed25519 finalizer key, which signs; without them it is the hash of a
-    /// cold key derived from the same secret. Each certificate passes the checks consensus makes,
-    /// names the key D28 signs with for a roster entry of that version, and makes it the newest.
+    /// cold key derived from the same secret. Each certificate passes the checks consensus makes
+    /// and names the key D28 signs with for a roster entry of that version; it becomes the newest
+    /// only once published, not when signed.
     #[test]
     fn node_keys_certify_hot_keys_in_both_identity_modes() {
         use zcash_primitives::bft::scheme::{identity_of, Scheme};
@@ -3884,7 +3913,11 @@ mod tests {
             assert_eq!(certificate.check(&CHAIN, legacy), Ok(()), "legacy {legacy}");
             assert_eq!(certificate.check(&CHAIN, !legacy).is_ok(), !legacy, "a legacy cold key certifies only with legacy identities");
             assert_eq!(certificate.hot_key.scheme(), Scheme::Bonsai040);
-            assert_eq!(keys.hot_keys.newest(), version);
+            // Signing the certificate leaves the newest where it was; the certificate in the best
+            // chain moves it.
+            assert_eq!(keys.hot_keys.newest(), 0, "legacy {legacy}: newest before the certificate is mined");
+            keys.hot_keys.follow_published(Some((version, &certificate.hot_key)));
+            assert_eq!(keys.hot_keys.newest(), version, "legacy {legacy}: newest once it is");
             let member = tenderlink::d28::Member {
                 identity: certificate.identity,
                 hot_key: certificate.hot_key.clone(),
@@ -4270,6 +4303,43 @@ mod tests {
                 }
                 assert!(!BFT_CHAIN.read().unwrap().is_activated);
             }
+        });
+    }
+
+    /// A node restarted mid-rotation, its version-1 certificate in the state and no roster naming
+    /// it yet, co-signs with version 1 from the start: its newest key comes from the chain as the
+    /// runner is made, before D28 can start and sign, not from the control call it lost with the
+    /// restart. Each tick then follows the chain: the certificate gone, the newest falls back to
+    /// version 0; a version-2 certificate in its place, the newest is 2.
+    #[test]
+    fn host_integration_newest_hot_key_comes_from_the_chain_at_start_and_follows_it() {
+        isolated_host_test("host_integration_newest_hot_key_comes_from_the_chain_at_start_and_follows_it", || {
+            let _init = zebra_test::init();
+            const CHAIN: [u8; 32] = [0x34; 32];
+            let mut fixture = HostFixture::new(3);
+            let keys = NodeFinalizerKeys::from_secret(&[0x33; 32], true).unwrap();
+            let identity = keys.identity();
+            let publish = |fixture: &HostFixture, version: Option<u64>| {
+                let cf = fixture.writer.finalized_state.db.finalizer_hot_key_by_id_cf();
+                match version {
+                    Some(version) => cf.new_batch_for_writing().zs_insert(&identity, &keys.certify(CHAIN, version).unwrap().published()).write_batch(),
+                    None => cf.new_batch_for_writing().zs_delete(&identity).write_batch(),
+                }.unwrap();
+            };
+            publish(&fixture, Some(1));
+            let launch = BftLaunch { hot_keys: keys.hot_keys.clone(), ..test_bft_launch() };
+            assert_eq!(keys.hot_keys.newest(), 0, "signing certificates moves nothing");
+            fixture.runner = BftRunner::new(Some(launch), &crate::Config::ephemeral(),
+                &fixture.read, &mut fixture.writer, fixture.runtime.handle().clone());
+            assert_eq!(keys.hot_keys.newest(), 1, "from the chain, before any tick");
+
+            publish(&fixture, None);
+            fixture.runner.tick(&fixture.read, &mut fixture.writer);
+            assert_eq!(keys.hot_keys.newest(), 0, "the certificate gone, back to the key the identity began with");
+
+            publish(&fixture, Some(2));
+            fixture.runner.tick(&fixture.read, &mut fixture.writer);
+            assert_eq!(keys.hot_keys.newest(), 2, "a higher version published");
         });
     }
 
