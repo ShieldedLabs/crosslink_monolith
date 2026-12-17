@@ -48,8 +48,11 @@ pub const DECISION_DUST_BURNED: () = ();
 /// **Pencilled: commission is minted straight into roster banks' shares, weighted by integer
 /// stake.** `floor(w · fp · S / (W · T))` shares per roster finalizer, with `w` its integer stake.
 /// `Options { commission_in_shares: true }`. Alternatives: credit whole zats (`BankRep::Zats`,
-/// a floor per bank per block); weight by share count instead of integer stake (a rule change
-/// that would let one roster index replace the N writes a block).
+/// a floor per bank per block); weight by share count, counted after banks convert (a rule
+/// change, `Options::roster_index`), which lets one multiplicative roster index replace the N
+/// bank writes a block: measured (round 9), one state write on a quiet block instead of N + 1,
+/// the same error bounds against its own rule, about 10 to 25% more time in memory, and banks
+/// up to about 1,300 zats apart from today's rule on dust-heavy presets (none on others).
 pub const DECISION_COMMISSION_IN_SHARES_BY_INTEGER_STAKE: () = ();
 
 /// **Pencilled: a deposit rounds in the pool's favour.** A mint gets `floor(a · S / T)` shares,

@@ -944,3 +944,187 @@ fn same_block_unbond_then_burn_or_withdraw() {
         assert_eq!(r.conservation_breaks, 0, "{at}");
     }
 }
+
+/// The roster-index variant: the pencilled options with commission weighted by share count and
+/// minted into the roster pool in one addition a block.
+fn indexed(policy: Policy) -> SharePool {
+    let banks = if policy.bank_earns == BankEarns::Always { BankRep::Shares } else { BankRep::RosterShares };
+    let kinetic = banks == BankRep::RosterShares && policy.idle_bank_counts;
+    SharePool::new(policy, Options { banks, kinetic_idle: kinetic, roster_index: true, ..Options::pencilled() })
+}
+
+/// Policies the roster index applies to: stake-weighted commission, banks that hold shares,
+/// one rate for every bond.
+fn indexed_policies() -> Vec<Policy> {
+    policies()
+        .into_iter()
+        .filter(|p| p.commission == Commission::RosterByStake && p.bank_earns != BankEarns::Never && p.participation != Participation::ForfeitNonSigners)
+        .collect()
+}
+
+/// The roster-index variant meets the relied-on bounds against the exact rule it implements
+/// (ranked and capped by integer stake, as the node does, with commission weighted by exact stake): no failure, conservation, no starved bond, no materially
+/// lower finalizer seated, bonds within (−1.01, +0.01] zats and banks within a zat a block,
+/// on every scenario but the ill-conditioned lumpy mixes.
+#[test]
+fn roster_index_variant_stays_within_bounds() {
+    for (name, blocks) in scenarios() {
+        if LUMPY.contains(&name) {
+            continue;
+        }
+        for policy in indexed_policies() {
+            let rule = || Reference::new(policy).with_integer_stakes().with_exact_weights();
+            let blocks = bond_accel::workload::resolve_conversions_with(rule(), &blocks, 10);
+            let trace = trace_with(&mut rule(), &blocks, 1);
+            let mut model = indexed(policy);
+            let r = run(&mut model, &blocks, &trace, policy.roster_n);
+            let at = line(name, &policy, &r);
+            assert!(!r.panicked && r.failure.is_none(), "{at}");
+            assert_eq!(r.checkpoints, blocks.len() as u64, "ran every block: {at}");
+            assert_eq!(r.conservation_breaks, 0, "{at}");
+            assert_eq!(r.overdrawn, 0, "{at}");
+            assert_eq!(r.starved, 0, "{at}");
+            // As for the pencilled pool, a minimum stake's dust phase is the named exception.
+            if policy.min_stake.is_none() {
+                assert_eq!(r.roster_material, 0, "{at}");
+                assert!(r.banks.max_over.max(r.banks.max_under) <= blocks.len() as f64, "{at}");
+            }
+            assert!(r.bonds.max_over <= 0.01 && r.bonds.max_under <= 1.01, "{at}");
+        }
+    }
+}
+
+/// Undo across the roster pool's joins, leaves, absences and conversions is exact.
+#[test]
+fn roster_index_undo_is_exact() {
+    let mut rng = ChaCha20Rng::seed_from_u64(9);
+    for policy in [Policy::FU1, Policy { participation: Participation::CommissionToSigners, ..Policy::FU1 }, Policy { bank_earns: BankEarns::Always, ..Policy::FU1 }] {
+        let blocks = for_policy(policy, &lifecycle(6, 1200));
+        let mut m = indexed(policy);
+        m.enable_journal();
+        let mut states = vec![m.clone()];
+        for (h, b) in blocks.iter().enumerate() {
+            m.begin_block(1000);
+            for a in &b.actions {
+                apply_action(&mut m, a);
+            }
+            Model::set_absence(&mut m, b.absence);
+            Model::pay(&mut m, b.pos_total);
+            states.push(m.clone());
+            if rng.gen::<f64>() < 0.1 {
+                let d = rng.gen_range(1..=20).min(h + 1);
+                for _ in 0..d {
+                    m.undo_block();
+                }
+                let back = states.len() - 1 - d;
+                assert!(m.same_state(&states[back]), "{}: undoing {d} blocks at {h}", policy.label());
+                for (i, replay) in blocks[h + 1 - d..=h].iter().enumerate() {
+                    m.begin_block(1000);
+                    for a in &replay.actions {
+                        apply_action(&mut m, a);
+                    }
+                    Model::set_absence(&mut m, replay.absence);
+                    Model::pay(&mut m, replay.pos_total);
+                    assert!(m.same_state(&states[back + 1 + i]), "{}: replay after a reorg at {h}", policy.label());
+                }
+            }
+        }
+    }
+}
+
+/// A roster member's bank is derived from the roster pool, at any height: historical reads of
+/// banks, stakes and values equal the live reads at every height.
+#[test]
+fn roster_index_history_matches_live_reads() {
+    let policy = Policy { roster_n: 6, ..Policy::FU1 };
+    let blocks = for_policy(policy, &lifecycle(7, 1200));
+    let mut m = indexed(policy);
+    m.enable_journal();
+    m.enable_history();
+    let mut live = Vec::new();
+    let mut active = std::collections::BTreeSet::new();
+    for b in &blocks {
+        for a in &b.actions {
+            match *a {
+                Action::Create { bond, .. } | Action::Convert { bond, .. } => {
+                    active.insert(bond);
+                }
+                Action::Unbond { bond } | Action::Burn { bond } => {
+                    active.remove(&bond);
+                }
+                _ => {}
+            }
+        }
+        apply(&mut m, b);
+        let banks: Vec<u64> = (0..16).map(|f| m.bank(f)).collect();
+        let values: Vec<(u32, u64)> = active.iter().map(|&x| (x, m.value(x))).collect();
+        live.push((banks, m.stakes(), values));
+    }
+    for (h, (banks, stakes, values)) in live.iter().enumerate() {
+        let h = h as u32;
+        for (f, &bank) in banks.iter().enumerate() {
+            assert_eq!(m.bank_at(f as u32, h), Some(bank), "bank {f} at {h}");
+        }
+        for &(f, stake) in stakes {
+            assert_eq!(m.stake_at(f, h), Some(stake), "stake {f} at {h}");
+        }
+        for &(b, v) in values {
+            assert_eq!(m.value_at(b, h), Some(v), "bond {b} at {h}");
+        }
+    }
+}
+
+
+/// Prints the pencilled pool and the roster-index variant side by side on the presets at N = 12
+/// and N = 100: each against its own exact rule, and how far the two rules' banks differ
+/// (run with `--ignored --nocapture`).
+#[test]
+#[ignore]
+fn roster_index_comparison_lab() {
+    use bond_accel::reference::Ideal;
+    use bond_accel::workload::Spec;
+    for n in [12usize, 100] {
+        for spec in Spec::presets(1.0) {
+            let policy = Policy { roster_n: n, ..Policy::FU1 };
+            let blocks = spec.generate();
+            let integer = trace_with(&mut Reference::new(policy).with_integer_stakes(), &blocks, 50);
+            let exact = trace_with(&mut Reference::new(policy).with_integer_stakes().with_exact_weights(), &blocks, 50);
+            let a = run(&mut SharePool::new(policy, Options::pencilled()), &blocks, &integer, n);
+            let b = run(&mut SharePool::new(policy, Options { roster_index: true, ..Options::pencilled() }), &blocks, &exact, n);
+            // How far apart the two rules put each bank and bond at the end.
+            let (mut ri, mut rx) = (Reference::new(policy).with_integer_stakes(), Reference::new(policy).with_integer_stakes().with_exact_weights());
+            for blk in &blocks {
+                for x in [&mut ri, &mut rx] {
+                    for act in &blk.actions {
+                        match *act {
+                            Action::Create { bond, amount, finalizer } => Ideal::create(x, bond, amount, finalizer),
+                            Action::Retarget { bond, to } => Ideal::retarget(x, bond, to),
+                            Action::Unbond { bond } | Action::Burn { bond } => {
+                                Ideal::remove(x, bond);
+                            }
+                            _ => unreachable!("presets neither withdraw nor convert"),
+                        }
+                    }
+                    Ideal::set_absence(x, blk.absence);
+                    Ideal::pay(x, blk.pos_total);
+                }
+            }
+            let bank_gap = Ideal::finalizer_ids(&ri).into_iter().map(|f| (Ideal::bank(&ri, f).whole as f64 - Ideal::bank(&rx, f).whole as f64).abs()).fold(0.0, f64::max);
+            let bond_gap = Ideal::bond_ids(&ri).into_iter().map(|x| (Ideal::value(&ri, x).whole as f64 - Ideal::value(&rx, x).whole as f64).abs()).fold(0.0, f64::max);
+            println!(
+                "| {n} | {} | {:.3} / {:.3} | {:.1} | {:.3} / {:.3} | {:.1} | {} / {} | {:.0} / {:.0} | {bank_gap:.0} | {bond_gap:.0} |",
+                spec.name,
+                a.bonds.max_over,
+                a.bonds.max_under,
+                a.banks.max_over.max(a.banks.max_under),
+                b.bonds.max_over,
+                b.bonds.max_under,
+                b.banks.max_over.max(b.banks.max_under),
+                a.roster_material,
+                b.roster_material,
+                a.pay_work_per_block,
+                b.pay_work_per_block,
+            );
+        }
+    }
+}
