@@ -85,7 +85,9 @@ pub fn test_start() {
                 base.state.bft_payload_mode = file.state.bft_payload_mode;
             }
             // Runs a scenario with the node sending its proposals in another D28 payload mode, as
-            // `state.bft_payload_mode` takes it, e.g. "outlined" or "merkle:102400".
+            // `state.bft_payload_mode` takes it, e.g. "outlined" or "merkle:102400". Synthetic peers
+            // still send their proposals inline (`tenderlink::d28::runtime::proposal_packet`), so
+            // no scenario has the node receive an outlined or Merkle proposal.
             if let Ok(mode) = std::env::var("CROSSLINK_TEST_PAYLOAD_MODE") {
                 base.state.bft_payload_mode = mode;
             }
