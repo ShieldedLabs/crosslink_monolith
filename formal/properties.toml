@@ -1,0 +1,1113 @@
+# Directory and artifact paths start at the repository root.
+# The reviewed specification is relative to the property directory.
+[[property]]
+id = "NET-S001"
+title = "Seed retry deadline"
+category = "Safety"
+origin = "Engineering requirement"
+directory = "zebra-crosslink/peer-networking/formal/seed_networking"
+requirement = """
+After detecting a disconnection, the node must send the first packet of a fresh handshake
+within 90 seconds and repeat at intervals of no more than 90 seconds until an authenticated
+connection is established in either direction."""
+assumptions = [
+    "The node keeps running with a stable configured seed identity and address.",
+    "Unrelated work leaves enough capacity to dial. The seed may remain silent.",
+]
+proof = """
+TLC checks a finite example policy. Packet replay compares NET-S001 with an incremental
+clock on observed traces. There is no general proof about the Rust implementation."""
+limitation = """
+STP is opaque. A command accepted by STP is not evidence of a fresh packet.
+The loopback check uses receive times as approximations of send times."""
+
+# The engineer reviews the pass condition and its definitions in this one file.
+[property.human_review]
+spec = "spec/SeedDeadline.tla"
+statements = ["MeetsSeedDeadline"]
+definitions = ["MaxGap", "Starts", "Stops", "OnTime"]
+
+# The spec, model and configs below use paths relative to the property directory.
+# "Label#function" points to a function in the file listed under property.artifacts.
+[property.correspondence.node]
+title = "Production node traces"
+origin = "Existing code"
+spec = "spec/NodeObservations.tla"
+model = "traces/NodeTrace.tla"
+configs = ["traces/NodeTrace.cfg"]
+limitation = "An accepted STP command can produce no packet. C01 cannot establish NET-S001."
+
+[[property.correspondence.node.claims]]
+id = "NET-S001-C01"
+kind = "behaviour"
+invariant = "HandoffDeadline"
+claim = """
+After observed loss, allow at most 90 s to hand a command to STP. Each acceptance
+renews the budget. Authentication ends it. Include silence through End."""
+inspect = [
+    "Shared transport#flush_controls", "Recorder#handed_off",
+    "Replay tests#test_queued_is_not_handed_off",
+]
+
+[[property.correspondence.node.claims]]
+id = "NET-S001-C02"
+kind = "behaviour"
+invariant = "SelectionMatchesSnapshot"
+claim = "Request the seed exactly when absent from the snapshot used for that decision."
+inspect = ["Peer selection#reconnect_seeds", "Replay tests#test_mismatched_input_and_output"]
+
+[[property.correspondence.node.claims]]
+id = "NET-S001-C03"
+kind = "behaviour"
+invariant = "BaseSubmission"
+claim = "A positive selection needs a base request before the next selection or End."
+inspect = [
+    "Shared transport#service_with_clock", "Recorder#requested",
+    "Replay tests#test_bft_request_does_not_cover_missing_base_request",
+]
+
+[[property.correspondence.node.claims]]
+id = "NET-S001-C04"
+kind = "consistency"
+invariant = "QueueBeforeHandoff"
+claim = "Every handoff needs a queue entry still outstanding for this seed."
+inspect = ["Shared transport#initiate", "Replay tests#test_handoff_needs_a_queue_entry"]
+
+[[property.correspondence.node.claims]]
+id = "NET-S001-C05"
+kind = "consistency"
+invariant = "SessionTransitions"
+claim = "Authentication and loss alternate, beginning with authentication."
+inspect = [
+    "Shared transport#handle_event", "Recorder#session",
+    "Replay tests#test_invalid_session_transitions",
+]
+
+[[property.correspondence.node.claims]]
+id = "NET-S001-C06"
+kind = "coverage"
+invariant = "SelectionCoverage"
+claim = "At least one selection must appear before End. Individual calls can still be missing."
+inspect = ["Recorder#selection", "Replay tests#test_missing_selection_hook"]
+
+[property.correspondence.policy]
+title = "Reference retry model"
+origin = "Seed model"
+model = "models/SeedReconnect.tla"
+configs = ["models/SeedReconnect.cfg", "models/HungDial.cfg", "models/SlowQueue.cfg"]
+
+[[property.correspondence.policy.claims]]
+id = "NET-S001-C07"
+kind = "behaviour"
+invariant = "RetryDeadline"
+claim = """
+The reference policy counts queue time even for a silent seed. Check its 89 s retry
+and 1 s dispatch bound. HungDial and SlowQueue should each violate this invariant."""
+
+[property.correspondence.packet]
+title = "Network packet traces"
+origin = "Seed specification"
+model = "traces/TraceValidation.tla"
+configs = ["traces/TraceValidation.cfg"]
+
+[[property.correspondence.packet.claims]]
+id = "NET-S001-C08"
+kind = "consistency"
+invariant = "ValidEpisode"
+claim = "A repeated loss during an outage cannot restart the budget."
+inspect = ["Replay tests#test_duplicate_disconnect_cannot_extend_deadline"]
+
+[[property.correspondence.packet.claims]]
+id = "NET-S001-C09"
+kind = "consistency"
+invariant = "SpecAgreement"
+claim = "The replay clock agrees with NET-S001 at End or the first missed deadline."
+inspect = ["Replay tests#test_spec_catches_incorrect_clock_reset"]
+
+[[property.correspondence.packet.claims]]
+id = "NET-S001-C10"
+kind = "behaviour"
+invariant = "RetryDeadline"
+claim = "Charge elapsed time before every packet observation, including End."
+inspect = ["Replay tests#test_late_event_cannot_erase_violation"]
+
+[[property.correspondence.packet.claims]]
+id = "NET-S001-C11"
+kind = "manual"
+claim = """
+SendFresh identifies the first packet of a new handshake. Inspect how the receiver
+distinguishes retransmissions and how scheduling delay affects receipt times."""
+inspect = ["Loopback#silent_seed_receives_fresh_handshakes_within_deadline"]
+
+[property.artifacts]
+"Guide" = "zebra-crosslink/peer-networking/formal/seed_networking/README.md"
+"Reference model" = "zebra-crosslink/peer-networking/formal/seed_networking/models/SeedReconnect.tla"
+"Policy config" = "zebra-crosslink/peer-networking/formal/seed_networking/models/SeedReconnect.cfg"
+"Clock" = "zebra-crosslink/peer-networking/formal/seed_networking/models/DeadlineClock.tla"
+"Packet replay" = "zebra-crosslink/peer-networking/formal/seed_networking/traces/TraceValidation.tla"
+"Replay config" = "zebra-crosslink/peer-networking/formal/seed_networking/traces/TraceValidation.cfg"
+"Replay tests" = "zebra-crosslink/peer-networking/formal/seed_networking/traces/test_trace.py"
+"Node replay" = "zebra-crosslink/peer-networking/formal/seed_networking/traces/NodeTrace.tla"
+"Directed cases" = "zebra-crosslink/peer-networking/formal/seed_networking/scenarios/Directed.tla"
+"Mutations" = "zebra-crosslink/peer-networking/formal/seed_networking/mutations/cases.toml"
+"Peer selection" = "zebra-crosslink/peer-networking/src/discovery.rs"
+"Zebra sync" = "zebra-crosslink/zebra-state/src/new_network.rs"
+"Tenderlink exchange" = "tenderlink/src/d28/runtime.rs"
+"Shared transport" = "tenderlink/src/transport.rs"
+"Recorder" = "zebra-crosslink/network-trace/src/lib.rs"
+"Trace tests" = "tenderlink/src/transport/trace_contract.rs"
+"Simulation" = "tenderlink/src/transport/simulation.rs"
+"Rust scenarios" = "zebra-crosslink/peer-networking/tests/seed_scenarios.rs"
+"Loopback" = "zebra-crosslink/peer-networking/tests/seed_reconnect.rs"
+"Regtest" = "zebra-crosslink/peer-networking/formal/seed_networking/traces/run_regtest.py"
+
+[[property]]
+id = "FC-S001"
+title = "Finalized prefix preservation"
+category = "Safety"
+origin = "Trailing Finality draft ZIP · F1"
+directory = "formal/fork_choice"
+requirement = """
+Whenever a node has a locally finalized block, that block must be either the tip of its
+best PoW chain or an ancestor of that tip."""
+assumptions = [
+    "One node starts with a common anchor G as its best and locally finalized block.",
+    "PoW blocks and certificates are valid. Parents arrive before children.",
+    "Each observation is a completed update. The node does not crash.",
+]
+proof = """
+TLC explores all parent-first arrival orders of one fixed tree under two reorganization limits.
+Both faulty models must violate F1. The medium tier checks recorded states from the Rust
+writer in three binary scenarios using the same predicate. Neither check is a general proof."""
+limitation = """
+Replay checks completed writer observations with a defined fin. It omits activation, crashes,
+intermediate writes and missing certificates. F1 alone cannot detect a frozen tip or a rollback
+of fin along best."""
+
+[property.human_review]
+spec = "spec/FinalizedPrefix.tla"
+statements = ["FinalizedPrefix"]
+definitions = []
+
+[property.correspondence.model]
+title = "Fork choice model"
+origin = "Trailing Finality draft ZIP · F2 and L1"
+model = "models/ForkChoice.tla"
+configs = [
+    "models/Baseline.cfg", "models/ShortLimit.cfg",
+    "models/HeightOnly.cfg", "models/SideChain.cfg",
+]
+
+[[property.correspondence.model.claims]]
+id = "FC-S001-C01"
+kind = "behaviour"
+invariant = "F1"
+claim = """
+Following parent links from the selected tip must reach the local finalized block in every
+reachable state. HeightOnly and SideChain must each produce a counterexample."""
+inspect = ["Model checks#check", "Model checks#check_coverage"]
+
+[property.correspondence.writer]
+title = "Production writer traces"
+origin = "Existing code"
+model = "traces/WriterReplay.tla"
+configs = ["traces/WriterReplay.cfg"]
+limitation = """
+A trace is a finite prefix. The binary scenarios check completeness against successful unique
+block loads and compare both terminal hashes. Arbitrary captures have no external event count."""
+
+[[property.correspondence.writer.claims]]
+id = "FC-S001-C02"
+kind = "behaviour"
+invariant = "ObservedF1"
+claim = """
+For every recorded observation with fin defined, reconstruct the best-chain suffix from
+parent hashes down to the height of fin. The exact finalized hash must occur in this suffix."""
+inspect = ["State writer#trace_fork", "Fork recorder#observe", "Writer replay#observations",
+           "Replay tests#test_displaced_ancestor_even_if_later_repaired"]
+
+[[property.correspondence.writer.claims]]
+id = "FC-S001-C03"
+kind = "manual"
+claim = """
+Confirm that the sampled tip and fin belong to one completed writer update, including when
+the selected block has moved into the database. Check the scope of the admission comparison."""
+inspect = ["State writer#handle_commit", "State writer#crosslink_update_fin",
+           "Trace contract#contract", "Binary scenarios#crosslink_finality_diagram_2_benign_reorg"]
+
+[property.artifacts]
+"Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-finality.md"
+"Guide" = "formal/fork_choice/README.md"
+"Model checks" = "formal/fork_choice/check.py"
+"Recorder mutations" = "formal/fork_choice/mutations.py"
+"Fork recorder" = "zebra-crosslink/network-trace/src/fork.rs"
+"Trace contract" = "formal/fork_choice/traces/contract.py"
+"Writer replay" = "formal/fork_choice/traces/replay.py"
+"Replay tests" = "formal/fork_choice/traces/test_replay.py"
+"Binary scenarios" = "zebra-crosslink/zebrad/tests/crosslink.rs"
+"Chain ordering" = "zebra-crosslink/zebra-state/src/service/non_finalized_state/chain.rs"
+"Branch pruning" = "zebra-crosslink/zebra-state/src/service/non_finalized_state.rs"
+"State writer" = "zebra-crosslink/zebra-state/src/service/write.rs"
+"Local finality" = "zebra-crosslink/zebra-state/src/new_network/fin.rs"
+
+# Candidates await integration here. Origin describes the idea, not its proof status.
+
+[[candidate]]
+id = "P-001"
+category = "Safety"
+title = "Agreement"
+origin = "Tenderlink"
+requirement = "Honest nodes deciding at one height agree on the block across rounds."
+source = "tenderlink/formal/UNBOUNDED.md"
+
+[[candidate]]
+id = "P-002"
+category = "Safety"
+title = "Integrity"
+origin = "Codex proposal"
+requirement = "An honest node decides at most once per height."
+
+[[candidate]]
+id = "P-003"
+category = "Safety"
+title = "External validity"
+origin = "Tenderlink"
+requirement = "Every decided block satisfies the application’s validity rules."
+source = "tenderlink/formal/VALIDITY.md"
+
+[[candidate]]
+id = "P-004"
+category = "Safety"
+title = "Non-nil decision"
+origin = "Tenderlink"
+requirement = "Voting for nil can advance a round but cannot finalize a block."
+source = "tenderlink/formal/README.md"
+
+[[candidate]]
+id = "P-005"
+category = "Safety"
+title = "Finality"
+origin = "Codex proposal"
+requirement = "Later decisions and restarts preserve every finalized block."
+
+[[candidate]]
+id = "P-006"
+category = "Safety"
+title = "Prefix agreement"
+origin = "Tenderlink"
+requirement = "Any two honest finalized chains agree up to the shorter height."
+source = "tenderlink/formal/COMPOSITION.md"
+
+[[candidate]]
+id = "P-007"
+category = "Safety"
+title = "Network independence"
+origin = "Codex proposal"
+requirement = "Loss, delay, reordering and duplication cannot break agreement."
+
+[[candidate]]
+id = "P-008"
+category = "Fault model"
+title = "Key compromise"
+origin = "Tenderlink"
+requirement = "Keys ever compromised for a height hold under ⅓ of its weight."
+source = "tenderlink/formal/ADVERSARY_MODEL.md"
+
+[[candidate]]
+id = "P-009"
+category = "Quorums"
+title = "Strict thresholds"
+origin = "Tenderlink"
+requirement = "A quorum needs over ⅔ of total weight and a witness needs over ⅓."
+source = "tenderlink/formal/WEIGHTED_ARITHMETIC.md"
+
+[[candidate]]
+id = "P-010"
+category = "Quorums"
+title = "Distinct signers"
+origin = "Tenderlink"
+requirement = "Each eligible signer contributes weight at most once per tally."
+source = "tenderlink/formal/WEIGHTED_ARITHMETIC.md"
+
+[[candidate]]
+id = "P-011"
+category = "Quorums"
+title = "WA1 · Honest intersection"
+origin = "Tenderlink"
+requirement = "Any two quorums share at least one honest signer."
+source = "tenderlink/formal/WEIGHTED_ARITHMETIC.md"
+
+[[candidate]]
+id = "P-012"
+category = "Quorums"
+title = "WA2 · Honest weight"
+origin = "Tenderlink"
+requirement = "Honest signers in any quorum hold over ⅓ of total weight."
+source = "tenderlink/formal/WEIGHTED_ARITHMETIC.md"
+
+[[candidate]]
+id = "P-013"
+category = "Quorums"
+title = "WA3 · Honest witness member"
+origin = "Tenderlink"
+requirement = "Every witness contains at least one honest signer."
+source = "tenderlink/formal/WEIGHTED_ARITHMETIC.md"
+
+[[candidate]]
+id = "P-014"
+category = "Quorums"
+title = "WA4 · Quorum availability"
+origin = "Tenderlink"
+requirement = "Honest signers together have enough weight for a quorum."
+source = "tenderlink/formal/WEIGHTED_ARITHMETIC.md"
+
+[[candidate]]
+id = "P-015"
+category = "Quorums"
+title = "WA5 · Witness intersection"
+origin = "Tenderlink"
+requirement = "Every quorum shares a signer with every witness."
+source = "tenderlink/formal/WEIGHTED_ARITHMETIC.md"
+
+[[candidate]]
+id = "P-016"
+category = "Membership"
+title = "Roster validity"
+origin = "Tenderlink"
+requirement = "Validator keys are distinct and weights are positive."
+source = "tenderlink/formal/COMPOSITION.md"
+
+[[candidate]]
+id = "P-017"
+category = "Membership"
+title = "Height context"
+origin = "Tenderlink"
+requirement = "Honest nodes agree on keys, weights and signing domain per height."
+source = "tenderlink/formal/COMPOSITION.md"
+
+[[candidate]]
+id = "P-018"
+category = "Membership"
+title = "Roster derivation"
+origin = "Tenderlink"
+requirement = "The authenticated prefix determines the next validator set."
+source = "tenderlink/formal/COMPOSITION.md"
+
+[[candidate]]
+id = "P-019"
+category = "Membership"
+title = "Snapshot consistency"
+origin = "Tenderlink"
+requirement = "Stake and parent data come from the same chain state."
+source = "tenderlink/formal/HOST_AUDIT.md"
+
+[[candidate]]
+id = "P-020"
+category = "Membership"
+title = "Missing roster"
+origin = "Tenderlink"
+requirement = "Unavailable membership data cannot authorize a new validator set."
+source = "tenderlink/formal/HOST_AUDIT.md"
+
+[[candidate]]
+id = "P-021"
+category = "Membership"
+title = "Catch-up trust"
+origin = "Codex proposal"
+requirement = "Verify each roster change from a trusted starting point."
+
+[[candidate]]
+id = "P-022"
+category = "Proposals"
+title = "Proposer eligibility"
+origin = "Tenderlink"
+requirement = "Only the designated proposer can supply a round’s proposal."
+source = "tenderlink/formal/d28.qnt"
+
+[[candidate]]
+id = "P-023"
+category = "Proposals"
+title = "Active proposal"
+origin = "Tenderlink"
+requirement = "At most one proposal is active for the current height and round."
+source = "tenderlink/formal/d28.qnt"
+
+[[candidate]]
+id = "P-024"
+category = "Proposals"
+title = "Exact justification"
+origin = "Tenderlink"
+requirement = "A replacement header cannot inherit another header’s evidence."
+source = "tenderlink/formal/d28.qnt"
+
+[[candidate]]
+id = "P-025"
+category = "Proposals"
+title = "Prior-round evidence"
+origin = "Tenderlink"
+requirement = "A claimed valid round needs a polka for that block there."
+source = "tenderlink/formal/d28.qnt"
+
+[[candidate]]
+id = "P-026"
+category = "Voting"
+title = "Sign once"
+origin = "Tenderlink"
+requirement = "An honest key chooses once per height, round and vote type, including nil."
+source = "tenderlink/formal/d28.qnt"
+
+[[candidate]]
+id = "P-027"
+category = "Voting"
+title = "Host approval"
+origin = "Tenderlink"
+requirement = "Get host approval before each block vote or valid-value adoption."
+source = "tenderlink/formal/README.md"
+
+[[candidate]]
+id = "P-028"
+category = "Voting"
+title = "Lock discipline"
+origin = "Tenderlink"
+requirement = "A conflicting prevote needs a prior polka at or above the lock round."
+source = "tenderlink/formal/d28.qnt"
+
+[[candidate]]
+id = "P-029"
+category = "Voting"
+title = "Polka uniqueness"
+origin = "Tenderlink"
+requirement = "At most one block has a prevote quorum per height and round."
+source = "tenderlink/formal/d28.qnt"
+
+[[candidate]]
+id = "P-030"
+category = "Voting"
+title = "Precommit justification"
+origin = "Tenderlink"
+requirement = "A block precommit needs a same-round prevote quorum for it."
+source = "tenderlink/formal/d28.qnt"
+
+[[candidate]]
+id = "P-031"
+category = "Voting"
+title = "Lock acquisition"
+origin = "Tenderlink"
+requirement = "Precommitting a block locks the node on that block in that round."
+source = "tenderlink/formal/d28.qnt"
+
+[[candidate]]
+id = "P-032"
+category = "Voting"
+title = "Lock provenance"
+origin = "Tenderlink"
+requirement = "A historical prevote quorum backs each lock and each valid value."
+source = "tenderlink/formal/d28.qnt"
+
+[[candidate]]
+id = "P-033"
+category = "Voting"
+title = "Round ordering"
+origin = "Tenderlink"
+requirement = "Lock round ≤ valid round ≤ current round when both roles exist."
+source = "tenderlink/formal/d28.qnt"
+
+[[candidate]]
+id = "P-034"
+category = "Voting"
+title = "Late polka"
+origin = "Tenderlink"
+requirement = "After voting nil in precommit, update valid evidence without relocking."
+source = "tenderlink/formal/d28.qnt"
+
+[[candidate]]
+id = "P-035"
+category = "Voting"
+title = "Round change"
+origin = "Tenderlink"
+requirement = "Advancing rounds preserves locks, valid evidence and pending decisions."
+source = "tenderlink/formal/d28.qnt"
+
+[[candidate]]
+id = "P-036"
+category = "Decisions"
+title = "Certificate threshold"
+origin = "Tenderlink"
+requirement = "A quorum must precommit the same block in the same round."
+source = "tenderlink/formal/d28.qnt"
+
+[[candidate]]
+id = "P-037"
+category = "Decisions"
+title = "Certificate agreement"
+origin = "Tenderlink"
+requirement = "Certificates at the same height agree even across rounds."
+source = "tenderlink/formal/d28.qnt"
+
+[[candidate]]
+id = "P-038"
+category = "Decisions"
+title = "Lock barrier"
+origin = "Tenderlink"
+requirement = "Once a block is certified, later polkas cannot conflict with it."
+source = "tenderlink/formal/d28.qnt"
+
+[[candidate]]
+id = "P-039"
+category = "Decisions"
+title = "Body binding"
+origin = "Tenderlink"
+requirement = "Decide only after validating the body matching the certified ID."
+source = "tenderlink/formal/d28.qnt"
+
+[[candidate]]
+id = "P-040"
+category = "Decisions"
+title = "Late certificate"
+origin = "Tenderlink"
+requirement = "A certificate from an earlier round can still finalize its block."
+source = "tenderlink/formal/d28.qnt"
+
+[[candidate]]
+id = "P-041"
+category = "Decisions"
+title = "Pending decision"
+origin = "Tenderlink"
+requirement = "Keep the certified ID while awaiting its body or verdict."
+source = "tenderlink/formal/d28.qnt"
+
+[[candidate]]
+id = "P-042"
+category = "Decisions"
+title = "Local preference"
+origin = "Tenderlink"
+requirement = "A node can finalize a valid certified block it opposed."
+source = "tenderlink/D28-PROOF.md"
+
+[[candidate]]
+id = "P-043"
+category = "Validation"
+title = "Sound acceptance"
+origin = "Tenderlink"
+requirement = "Every positive host verdict applies to the exact block checked."
+source = "tenderlink/formal/PERMISSIVE_VALIDITY.md"
+
+[[candidate]]
+id = "P-044"
+category = "Validation"
+title = "Retryable rejection"
+origin = "Tenderlink"
+requirement = "A negative verdict allows a later check of the same block."
+source = "tenderlink/formal/PERMISSIVE_VALIDITY.md"
+
+[[candidate]]
+id = "P-045"
+category = "Validation"
+title = "False negatives"
+origin = "Tenderlink"
+requirement = "Temporary rejection of valid blocks cannot break agreement."
+source = "tenderlink/formal/PERMISSIVE_VALIDITY.md"
+
+[[candidate]]
+id = "P-046"
+category = "Evidence"
+title = "Authentic rows"
+origin = "Tenderlink"
+requirement = "Every retained vote corresponds to a signature on that exact vote."
+source = "tenderlink/formal/EVIDENCE_AUDIT.md"
+
+[[candidate]]
+id = "P-047"
+category = "Evidence"
+title = "Frame admission"
+origin = "Tenderlink"
+requirement = "Check signatures, height, vote type and signer uniqueness."
+source = "tenderlink/formal/EVIDENCE_AUDIT.md"
+
+[[candidate]]
+id = "P-048"
+category = "Evidence"
+title = "Current-round rows"
+origin = "Tenderlink"
+requirement = "Only votes for the active round enter its vote table."
+source = "tenderlink/formal/EVIDENCE_AUDIT.md"
+
+[[candidate]]
+id = "P-049"
+category = "Evidence"
+title = "Own votes"
+origin = "Tenderlink"
+requirement = "Incoming evidence cannot overwrite the node’s own vote."
+source = "tenderlink/formal/EVIDENCE_AUDIT.md"
+
+[[candidate]]
+id = "P-050"
+category = "Evidence"
+title = "Conflicting rows"
+origin = "Tenderlink"
+requirement = "Replacing a conflicting vote needs a quorum in the same frame."
+source = "tenderlink/formal/EVIDENCE_AUDIT.md"
+
+[[candidate]]
+id = "P-051"
+category = "Evidence"
+title = "Pruning"
+origin = "Tenderlink"
+requirement = "Pruning votes preserves the provenance of retained certificates."
+source = "tenderlink/formal/EVIDENCE_AUDIT.md"
+
+[[candidate]]
+id = "P-052"
+category = "Rounds"
+title = "Monotonicity"
+origin = "Tenderlink"
+requirement = "Within a height the node never returns to an earlier round."
+source = "tenderlink/formal/d28.qnt"
+
+[[candidate]]
+id = "P-053"
+category = "Rounds"
+title = "Entry evidence"
+origin = "Tenderlink"
+requirement = "Later rounds require a precommit quorum or a jump witness."
+source = "tenderlink/formal/d28.qnt"
+
+[[candidate]]
+id = "P-054"
+category = "Rounds"
+title = "WeightedPacketJump"
+origin = "Tenderlink"
+requirement = "Jump to the highest round with witness weight at or above it."
+source = "tenderlink/src/d28.rs"
+
+[[candidate]]
+id = "P-055"
+category = "Rounds"
+title = "Jump witness"
+origin = "Tenderlink"
+requirement = "Count distinct signers in one authenticated frame, excluding self."
+source = "tenderlink/formal/d28.qnt"
+
+[[candidate]]
+id = "P-056"
+category = "Rounds"
+title = "Jump ordering"
+origin = "Tenderlink"
+requirement = "Apply the jump before merging votes for the new round."
+source = "tenderlink/formal/d28.qnt"
+
+[[candidate]]
+id = "P-057"
+category = "Rounds"
+title = "Timeout safety"
+origin = "Tenderlink"
+requirement = "A timeout cannot substitute for evidence needed to vote for a block."
+source = "tenderlink/formal/d28.qnt"
+
+[[candidate]]
+id = "P-058"
+category = "Rounds"
+title = "Receive timeout"
+origin = "Tenderlink"
+requirement = "Recheck progress after processing received votes before advancing."
+source = "tenderlink/formal/RX_TIMEOUT.md"
+
+[[candidate]]
+id = "P-059"
+category = "Durability"
+title = "Exclusive authority"
+origin = "Tenderlink"
+requirement = "Only one active signing authority controls a validator key."
+source = "tenderlink/formal/DURABILITY_UNBOUNDED.md"
+
+[[candidate]]
+id = "P-060"
+category = "Durability"
+title = "Write before signing"
+origin = "Tenderlink"
+requirement = "Persist the exact vote choice before invoking the signer."
+source = "tenderlink/formal/DURABILITY_UNBOUNDED.md"
+
+[[candidate]]
+id = "P-061"
+category = "Durability"
+title = "Batch authorization"
+origin = "Tenderlink"
+requirement = "Every vote in a signing batch has durable authorization."
+source = "tenderlink/formal/DURABILITY_UNBOUNDED.md"
+
+[[candidate]]
+id = "P-062"
+category = "Durability"
+title = "Publication order"
+origin = "Tenderlink"
+requirement = "Publish only signatures matching durable authorization."
+source = "tenderlink/formal/DURABILITY_UNBOUNDED.md"
+
+[[candidate]]
+id = "P-063"
+category = "Durability"
+title = "Crash recovery"
+origin = "Tenderlink"
+requirement = "Restore vote choices and locks before signing again."
+source = "tenderlink/formal/DURABILITY_UNBOUNDED.md"
+
+[[candidate]]
+id = "P-064"
+category = "Durability"
+title = "Retirement"
+origin = "Tenderlink"
+requirement = "A signer cannot sign again for retired heights or rounds."
+source = "tenderlink/formal/DURABILITY_UNBOUNDED.md"
+
+[[candidate]]
+id = "P-065"
+category = "Durability"
+title = "Rollback protection"
+origin = "Tenderlink"
+requirement = "Old snapshots cannot restore retired signing rights."
+source = "tenderlink/formal/DURABILITY_UNBOUNDED.md"
+
+[[candidate]]
+id = "P-066"
+category = "Durability"
+title = "Atomic checkpoint"
+origin = "Tenderlink"
+requirement = "A crash leaves a complete old or new image without mixed state."
+source = "tenderlink/formal/STORAGE_LAYOUT.md"
+
+[[candidate]]
+id = "P-067"
+category = "Durability"
+title = "Image validation"
+origin = "Tenderlink"
+requirement = "Reject corrupt checkpoints and checkpoints for another key."
+source = "tenderlink/formal/STORAGE_LAYOUT.md"
+
+[[candidate]]
+id = "P-068"
+category = "Durability"
+title = "Terminal errors"
+origin = "Tenderlink"
+requirement = "Uncertain writes halt further signing and publication."
+source = "tenderlink/formal/STORAGE_LAYOUT.md"
+
+[[candidate]]
+id = "P-069"
+category = "Storage"
+title = "Layout safety"
+origin = "Tenderlink"
+requirement = "Checkpoint regions fit the allocated image and never overlap."
+source = "tenderlink/formal/STORAGE_LAYOUT.md"
+
+[[candidate]]
+id = "P-070"
+category = "Storage"
+title = "Cache consistency"
+origin = "Tenderlink"
+requirement = "A failed write cannot mark a checkpoint as persisted."
+source = "tenderlink/formal/STORAGE_LAYOUT.md"
+
+[[candidate]]
+id = "P-071"
+category = "Resources"
+title = "Vote table bound"
+origin = "Tenderlink"
+requirement = "Retain at most one current vote per signer and vote type."
+source = "tenderlink/formal/RETENTION.md"
+
+[[candidate]]
+id = "P-072"
+category = "Resources"
+title = "Pool bound"
+origin = "Tenderlink"
+requirement = "Live block references fit in the configured number of storage slots."
+source = "tenderlink/formal/RETENTION.md"
+
+[[candidate]]
+id = "P-073"
+category = "Resources"
+title = "Reference integrity"
+origin = "Tenderlink"
+requirement = "Each live reference still names the intended block."
+source = "tenderlink/formal/RETENTION.md"
+
+[[candidate]]
+id = "P-074"
+category = "Resources"
+title = "Image size"
+origin = "Tenderlink"
+requirement = "The logical checkpoint fits in 4096 + 3 × Bmax + 556 × Nmax bytes."
+source = "tenderlink/formal/STORAGE_LAYOUT.md"
+
+[[candidate]]
+id = "P-075"
+category = "Resources"
+title = "Arithmetic safety"
+origin = "Tenderlink"
+requirement = "Weights, counters, deadlines and offsets cannot silently wrap."
+source = "tenderlink/formal/MACHINE_ARITHMETIC.md"
+
+[[candidate]]
+id = "P-076"
+category = "Resources"
+title = "Peer bounds"
+origin = "Codex proposal"
+requirement = "Peer counts, address records and per-peer buffers stay within limits."
+
+[[candidate]]
+id = "P-077"
+category = "Resources"
+title = "Queue bounds"
+origin = "Codex proposal"
+requirement = "Slow consumers cannot cause unbounded message accumulation."
+
+[[candidate]]
+id = "P-078"
+category = "Callbacks"
+title = "Request identity"
+origin = "Tenderlink"
+requirement = "Accept a result only for the matching outstanding request."
+source = "tenderlink/formal/RETENTION.md"
+
+[[candidate]]
+id = "P-079"
+category = "Callbacks"
+title = "Slot reuse"
+origin = "Tenderlink"
+requirement = "A delayed callback cannot modify a new occupant of a recycled slot."
+source = "tenderlink/formal/RETENTION.md"
+
+[[candidate]]
+id = "P-080"
+category = "Callbacks"
+title = "Height isolation"
+origin = "Tenderlink"
+requirement = "A response from a retired height cannot alter the current height."
+source = "tenderlink/formal/RETENTION.md"
+
+[[candidate]]
+id = "P-081"
+category = "Liveness"
+title = "Termination"
+origin = "Tenderlink"
+requirement = "Nodes decide given timely delivery, host progress and an honest quorum."
+source = "tenderlink/D28-PROOF.md"
+
+[[candidate]]
+id = "P-082"
+category = "Liveness"
+title = "Round convergence"
+origin = "Tenderlink"
+requirement = "An honest quorum eventually shares a round long enough to vote."
+source = "tenderlink/D28-PROOF.md"
+
+[[candidate]]
+id = "P-083"
+category = "Liveness"
+title = "Proposer rotation"
+origin = "Tenderlink"
+requirement = "An honest leader eventually gets a long enough shared round."
+source = "tenderlink/D28-PROOF.md"
+
+[[candidate]]
+id = "P-084"
+category = "Liveness"
+title = "Lock resolution"
+origin = "Tenderlink"
+requirement = "An honest leader eventually learns how to satisfy existing locks."
+source = "tenderlink/D28-PROOF.md"
+
+[[candidate]]
+id = "P-085"
+category = "Liveness"
+title = "Host progress"
+origin = "Tenderlink"
+requirement = "Host checks eventually allow a quorum to back a block."
+source = "tenderlink/D28-PROOF.md"
+
+[[candidate]]
+id = "P-086"
+category = "Liveness"
+title = "Decision propagation"
+origin = "Tenderlink"
+requirement = "A decision eventually reaches all reachable honest nodes."
+source = "tenderlink/D28-PROOF.md"
+
+[[candidate]]
+id = "P-087"
+category = "Liveness"
+title = "Chain growth"
+origin = "Codex proposal"
+requirement = "With sustained progress conditions, finalized height keeps growing."
+
+[[candidate]]
+id = "P-088"
+category = "Availability"
+title = "Body retrieval"
+origin = "Tenderlink"
+requirement = "Honest nodes can eventually fetch the body of a certified block."
+source = "tenderlink/D28-PROOF.md"
+
+[[candidate]]
+id = "P-089"
+category = "Availability"
+title = "Evidence repair"
+origin = "Tenderlink"
+requirement = "Peers keep serving missing votes and certificates after loss."
+source = "tenderlink/D28-PROOF.md"
+
+[[candidate]]
+id = "P-090"
+category = "Availability"
+title = "State sync"
+origin = "Codex proposal"
+requirement = "A returning node can obtain and verify the state needed to rejoin."
+
+[[candidate]]
+id = "P-091"
+category = "Fairness"
+title = "Service fairness"
+origin = "Codex proposal"
+requirement = "Busy peers cannot indefinitely starve other eligible work."
+
+[[candidate]]
+id = "P-092"
+category = "Fairness"
+title = "Censorship resistance"
+origin = "Codex proposal"
+requirement = "A persistently eligible transaction eventually gets included."
+
+[[candidate]]
+id = "P-093"
+category = "Accountability"
+title = "Equivocation evidence"
+origin = "Codex proposal"
+requirement = "Conflicting signed votes identify the offending key."
+
+[[candidate]]
+id = "P-094"
+category = "Accountability"
+title = "Attribution"
+origin = "Codex proposal"
+requirement = "Evidence cannot implicate a signer who followed the rules."
+
+[[candidate]]
+id = "P-095"
+category = "Performance"
+title = "Finality latency"
+origin = "Codex proposal"
+requirement = "Bound time to finality under specified network conditions."
+
+[[candidate]]
+id = "P-096"
+category = "Performance"
+title = "Throughput"
+origin = "Codex proposal"
+requirement = "Sustain a target finalization rate under a specified load."
+
+[[candidate]]
+id = "P-097"
+category = "Performance"
+title = "Bandwidth"
+origin = "Codex proposal"
+requirement = "Bound bytes sent per height as the validator set grows."
+
+[[candidate]]
+id = "P-098"
+category = "Performance"
+title = "Verification cost"
+origin = "Codex proposal"
+requirement = "Bound signature checks and validation work per incoming frame."
+
+[[candidate]]
+id = "P-099"
+category = "Performance"
+title = "Recovery time"
+origin = "Codex proposal"
+requirement = "Bound catch-up time given outage length and bandwidth."
+
+[[candidate]]
+id = "P-100"
+category = "Networking"
+title = "Repeated retries"
+origin = "Seed specification"
+requirement = "Each fresh first packet resets the 90 s clock until connected."
+source = "zebra-crosslink/peer-networking/formal/seed_networking/spec/SeedDeadline.tla"
+
+[[candidate]]
+id = "P-101"
+category = "Networking"
+title = "Retry clock"
+origin = "Seed specification"
+requirement = "Queueing a dial or retransmitting a packet cannot reset the deadline."
+source = "zebra-crosslink/peer-networking/formal/seed_networking/spec/SeedDeadline.tla"
+
+[[candidate]]
+id = "P-102"
+category = "Networking"
+title = "Inbound recovery"
+origin = "Seed specification"
+requirement = "An authenticated inbound session ends the retry obligation."
+source = "zebra-crosslink/peer-networking/formal/seed_networking/spec/SeedDeadline.tla"
+
+[[candidate]]
+id = "P-103"
+category = "Networking"
+title = "Recovery"
+origin = "Seed model"
+requirement = "Sustained reachability and fair transport eventually restore a session."
+source = "zebra-crosslink/peer-networking/formal/seed_networking/models/SeedReconnect.tla"
+
+[[candidate]]
+id = "P-104"
+category = "Networking"
+title = "Session isolation"
+origin = "Existing code"
+requirement = "Cleanup of an old connection cannot remove its replacement."
+source = "tenderlink/src/transport.rs"
+
+[[candidate]]
+id = "P-105"
+category = "Networking"
+title = "Dial coalescing"
+origin = "Existing code"
+requirement = "Merge simultaneous dial requests for the same seed."
+source = "tenderlink/src/transport.rs"
+
+[[candidate]]
+id = "P-106"
+category = "Networking"
+title = "Retry fairness"
+origin = "Codex proposal"
+requirement = "Backoff and selection cannot indefinitely skip a missing seed."
+
+[[candidate]]
+id = "P-107"
+category = "Correspondence"
+title = "Determinism"
+origin = "Codex proposal"
+requirement = "Identical state, inputs and host replies yield identical results."
+
+[[candidate]]
+id = "P-108"
+category = "Correspondence"
+title = "Kernel refinement"
+origin = "Tenderlink"
+requirement = "Detailed votes and decisions follow the abstract rules."
+source = "tenderlink/formal/CORRESPONDENCE.md"
+
+[[candidate]]
+id = "P-109"
+category = "Correspondence"
+title = "Rust refinement"
+origin = "Tenderlink"
+requirement = "Each observable engine step matches a legal model step."
+source = "tenderlink/formal/CORRESPONDENCE.md"
+
+[[candidate]]
+id = "P-110"
+category = "Correspondence"
+title = "Trace fidelity"
+origin = "Codex proposal"
+requirement = "Calls emit the expected events in order with correct fields."

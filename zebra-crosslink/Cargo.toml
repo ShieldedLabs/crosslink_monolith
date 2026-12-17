@@ -14,6 +14,8 @@ members = [
         "zebrad",
         "zebra-chain",
         "zebra-network",
+        "peer-networking",
+        "network-trace",
         "zebra-state",
         "zebra-script",
         "zebra-consensus",
@@ -33,6 +35,7 @@ resolver = "2"
 # `cargo release` settings
 
 [workspace.dependencies]
+network-trace = { path = "network-trace" }
 # NOTE: the zcash_* crates are NOT listed with crates.io versions here on purpose --
 # they are path dependencies on the monolith's local librustzcash/ subtree, declared
 # above. Upstream lists them as registry versions; re-adding those lines here would be

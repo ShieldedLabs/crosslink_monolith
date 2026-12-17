@@ -1089,6 +1089,26 @@ struct Network {
     conflict_scope: Option<(u64, u64)>,
     synthetic: Vec<crate::SyntheticBftPeerLink>,
 }
+
+// Keep the runtime and the deterministic transport tests on the same dial schedule.
+pub(crate) fn request_missing_seeds(
+    seeds: &[STPAddress],
+    push: &mut NetworkThreadPush,
+    dial_at: &mut u64,
+    now: u64,
+) -> io::Result<()> {
+    if now >= *dial_at {
+        push.initiate_connections.extend(
+            seeds.iter().filter(|address| {
+                !push.wanted_connections.iter()
+                    .any(|(old, _)| old.connection_key() == address.connection_key())
+            }).cloned(),
+        );
+        *dial_at = now.checked_add(1_000).ok_or_else(|| core_error(Error::Exhausted))?;
+    }
+    Ok(())
+}
+
 impl Network {
     fn new(config: &RuntimeConfig) -> io::Result<Self> {
         let handle = config.transport.attach(Consumer::Bft);
@@ -1483,23 +1503,7 @@ impl Network {
             wanted_connections: std::mem::take(&mut self.pull.current_connections),
             ..Default::default()
         };
-        if now >= self.dial_at {
-            push.initiate_connections.extend(
-                config
-                    .seeds
-                    .iter()
-                    .filter(|address| {
-                        !push
-                            .wanted_connections
-                            .iter()
-                            .any(|(old, _)| old.connection_key() == address.connection_key())
-                    })
-                    .cloned(),
-            );
-            self.dial_at = now
-                .checked_add(1_000)
-                .ok_or_else(|| core_error(Error::Exhausted))?;
-        }
+        request_missing_seeds(&config.seeds, &mut push, &mut self.dial_at, now)?;
         for peer in &mut self.peers {
             if peer
                 .last_hello
@@ -2133,6 +2137,44 @@ mod tests {
         )
         .unwrap();
         STPAddress::from(Ipv6Addr::LOCALHOST, port, &identity)
+    }
+
+    #[cfg(feature = "seed-trace")]
+    #[test]
+    fn trace_contract_exchange_only_emits_a_bft_request_when_due() {
+        let (mut config, key) = fixture();
+        let seed = address(40_001);
+        let probe = network_trace::testing::TraceProbe::new(&seed);
+        config.seeds.push(seed);
+        // Keep the dispatcher idle. No dial can reach STP or produce a reply.
+        config.transport.dial_only(Default::default());
+        config.transport.set_seed_trace(probe.observer());
+        let mut network = Network::new(&config).unwrap();
+        let mut events = Events::default();
+        let mut exchange = |now| {
+            network
+                .exchange::<super::super::MemoryStore>(None, &config, &key, &mut events, now)
+                .unwrap();
+        };
+        probe.expect(&["BftRequested"], || exchange(0));
+        probe.expect(&[], || exchange(999));
+        probe.expect(&["BftRequested"], || exchange(1_000));
+    }
+
+    #[test]
+    fn missing_seed_dial_is_requested_once_per_second() {
+        let (mut config, key) = fixture();
+        config.seeds.push(address(40_001));
+        // Count attempted dials at the shared transport without opening a remote session.
+        config.transport.dial_only(Default::default());
+        let mut network = Network::new(&config).unwrap();
+        let mut events = Events::default();
+        for (now, expected) in [(0, 1), (999, 1), (1_000, 2)] {
+            network
+                .exchange::<super::super::MemoryStore>(None, &config, &key, &mut events, now)
+                .unwrap();
+            assert_eq!(network.handle.stats().dials_not_allowed, expected);
+        }
     }
 
     #[test]

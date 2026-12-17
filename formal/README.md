@@ -1,0 +1,166 @@
+# Crosslink verification
+
+## Browse properties
+
+From the repository root, use Python 3.11+ and Git to export and open a standalone HTML file.
+
+```sh
+python3 -B formal/tools/export.py --open
+```
+
+Omit `--open` to write `formal/reports/index.html` without launching a browser. Add `--report`
+to include the latest local `verify.py` results, or `--report path/to/results.json` for a
+specific run. The page flags runs whose commit or input fingerprint differs from the checkout.
+
+Search by ID, name, requirement or check. Filter by property origin. Expand a definition to see
+the TLA+ and follow the GitHub link to the source. Export again after changes to refresh the
+commit and line numbers. Files with uncommitted changes show local content without a pinned link.
+The HTML is ignored by Git. Only following external links requires a network connection.
+
+Edit the [property registry](properties.toml). A `[[candidate]]` has an ID, category, title,
+origin, requirement and optional repository-relative source. Candidates await integration in
+this workflow even if another project has already checked them. Origin records the basis of the
+idea, not the author of the wording or the strength of the evidence. Each correspondence group
+also records its own origin.
+
+Find the integrated `[[property]]` you care about.
+Its `[property.human_review]` section points to the formal statements that define success.
+
+## Two human reviews
+
+### 1. Does the specification express the intended behaviour?
+
+Open **one file**, the `spec` named under `[property.human_review]`. Read the operators in
+`statements` and their supporting `definitions`. Keep proof scripts, example policies and
+test harnesses in separate files.
+
+Before reading the proof or running tests, pick a case that must pass and a similar one that
+must fail. Check both by hand against the formal statements.
+
+For a sorting algorithm, for example, sortedness alone would accept an
+implementation that always returns an empty list. Requiring the output to be a
+permutation of the input also preserves multiplicities.
+
+### 2. Does the implementation evidence support the claim?
+
+Pick one claim under `property.correspondence` and read its plain-English meaning. The group
+lists the files shared by its claims.
+
+1. Find the named `invariant` in the group's `spec`, or in its `model` when no separate spec
+   is listed. Check its assumptions against a passing and a failing example.
+2. Follow the model and its TLC configurations to see where the predicate is checked.
+3. Follow `inspect` to the implementation and tests. In `Label#function`, look up `Label`
+   under `property.artifacts` and find `function` in that file. Check that the observation
+   really represents the event the property describes.
+
+A `manual` claim goes straight to step 3. The reviewer decides whether the evidence supports
+it. See the [node replay walkthrough][node-review] for a worked example.
+
+[node-review]:
+  ../zebra-crosslink/peer-networking/formal/seed_networking/README.md#review-node-replay
+
+A successful automated run leaves both human reviews open. Revisit the relevant review when
+the intent, assumptions, specification or implementation changes.
+
+## Integrate a property
+
+Add a `[[property]]` entry with a unique ID, title, origin, category, directory, requirement,
+assumptions, proof scope and limitations. Put its three subsections before the next property.
+
+- **`[property.human_review]`** names one `spec` relative to the property directory.
+  List the pass conditions in `statements` and all supporting names in `definitions`.
+  Use an empty definitions list if the statement stands alone.
+- **`[property.correspondence.<group>]`** sets a display `title` and `origin`, and shares
+  a model, its configs and an optional spec.
+  Paths start at the property directory. Add one `[[property.correspondence.<group>.claims]]`
+  entry per invariant with a unique subordinate ID such as `NET-S001-C01`, its `claim`,
+  `invariant` and `kind` (`behaviour`, `consistency` or `coverage`). Use `inspect` to point
+  to relevant evidence. For `kind = "manual"`, supply `inspect` and omit `invariant`.
+- **`[property.artifacts]`** maps those labels and other evidence to files. Artifact paths
+  and the property directory are relative to the repository root.
+
+The runner currently locates TLA+ operators whose declaration starts in column one with the
+name, any parameters and `==` on the same line. It checks paths, IDs, function names and
+both directions of the mapping between claims and TLC `INVARIANT` or `INVARIANTS` lists.
+A new configuration with invariants also needs a registry entry. Temporal `PROPERTY` clauses
+are outside this check. TLC checks the TLA+ itself.
+
+Adding a property to the registry does not add executable checks. Wire those into the runner and
+update the instructions below. Keep the property guide focused on its specification,
+model and evidence.
+
+## Run locally
+
+From the repository root, select one property with Python 3.11 or newer.
+[FC-S001](fork_choice/README.md) checks the model and replays Rust writer traces.
+Use the report to inspect the results in the property browser.
+
+```sh
+python3 -B formal/tools/verify.py --property FC-S001 --strict
+python3 -B formal/tools/export.py --report --open
+```
+
+Omitting `--property` selects the NET-S001 seed retry suite.
+
+```sh
+python3 -B formal/tools/verify.py
+```
+
+### Prerequisites
+
+Both properties require Git and TLC. On Nix, the `tlaplus` package provides TLC 2.19.
+The FC-S001 fast tier needs only these tools and Python. Its extensive checks also require
+Rust. The medium and full FC-S001 runs and all NET-S001 runs require Cargo, rustc and IPv6
+UDP loopback. Cargo resolves build dependencies during the run.
+
+The NET-S001 medium and full runs also require Linux rootless user and network namespaces, `ip` and
+`unshare`. The two-node test runs only in an isolated network namespace.
+
+The runner checks prerequisites before creating a run directory. It lists missing or
+unusable tools together and exits with status 2 on a setup failure, even in advisory mode.
+To check setup without starting tests, run either command below.
+
+```sh
+python3 -B formal/tools/verify.py --check-prerequisites
+python3 -B formal/tools/verify.py --check-prerequisites --tier fast
+```
+
+### Select a tier
+
+Use `--tier` to select checks within a property. For FC-S001, use these tiers.
+
+| Option | Checks |
+| --- | --- |
+| `--tier fast` | Two bounded fork models, coverage witnesses and two expected violations |
+| `--tier medium` | Recorder, three binary scenarios, trace contracts, replay regressions and TLC |
+| `--tier extensive` | Two source mutations of the Rust recorder in disposable copies |
+| `--tier all` | Default. Run every group, ending with replay of the three writer traces. |
+
+See [Capture and replay](fork_choice/README.md#capture-and-replay) for standalone node traces.
+
+The table below covers
+[NET-S001](../zebra-crosslink/peer-networking/formal/seed_networking/README.md)
+and related networking regressions.
+
+| Option | Checks |
+| --- | --- |
+| `--tier fast` | Registry tests, TLC, trace regressions, Rust tests and virtual schedules |
+| `--tier medium` | Node builds, loopback packets and a two-node regtest with TLC replay |
+| `--tier extensive` | Generate fresh inputs, then run a baseline and each mutation |
+| `--tier all` | Default. Run all groups serially with one shared set of generated inputs. |
+
+### Results and exit status
+
+The runner continues independent checks after failures. By default it reports failed checks
+without failing the command. Use `--strict` for a nonzero exit on a failed check. Invalid
+registry entries and runner errors always fail. No CI workflow runs the suite.
+
+The runner prints each result and timing, then saves the latest run in
+`formal/reports/results.json`. Its `output` field points to a directory under
+`zebra-crosslink/target/formal-*/` containing logs, scenario inputs, traces and a copy of
+the results. The two-node test also stores local test identities there. Git ignores these
+generated files.
+
+The JSON records the toolchain, revision, local changes, input digest and whether the
+environment supplied a RocksDB library directory. Times include process startup, compilation
+and waits for real timeouts. Compare runs on similar hardware with similar cache states.

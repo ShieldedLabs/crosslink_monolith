@@ -3477,6 +3477,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "network-trace"
+version = "0.1.0"
+dependencies = [
+ "shielded_transport_pigeon",
+ "tracing",
+]
+
+[[package]]
 name = "nix"
 version = "0.30.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4081,6 +4089,22 @@ dependencies = [
  "zcash_protocol",
  "zcash_script",
  "zcash_transparent",
+]
+
+[[package]]
+name = "peer-networking"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "network-trace",
+ "proptest",
+ "rand 0.8.7",
+ "rand_chacha 0.3.1",
+ "serde",
+ "serde_json",
+ "static_assertions",
+ "tempfile",
+ "tenderlink",
 ]
 
 [[package]]
@@ -6168,6 +6192,7 @@ dependencies = [
  "ed25519-zebra",
  "hex",
  "libc",
+ "network-trace",
  "rand 0.9.5",
  "rand_chacha 0.9.0",
  "rand_pcg 0.9.0",
@@ -8274,7 +8299,9 @@ dependencies = [
  "lazy_static",
  "metrics",
  "mset",
+ "network-trace",
  "once_cell",
+ "peer-networking",
  "proptest",
  "proptest-derive",
  "rand 0.8.7",

@@ -1,0 +1,51 @@
+"""Run the real recorder contract against isolated single-edit Rust source copies."""
+
+from pathlib import Path
+import subprocess
+import sys
+
+
+TEST = "tests::fork_trace_keeps_raw_edges_and_distinguishes_losing_commits"
+# The recorder is std-only. Build its test directly to avoid copying or editing the node.
+EDITS = {
+    "baseline": None,
+    "report_admitted_as_best": (
+        'write!(line, " {} {}", best.0, best.1)?;',
+        'let reported = admitted.map_or(best, |(child, _)| child);\n'
+        'write!(line, " {} {}", reported.0, reported.1)?;',
+    ),
+    "replace_fin_with_best": (
+        'write!(line, " {height} {hash}")?;',
+        'write!(line, " {height} {}", best.1)?;',
+    ),
+}
+
+
+def run(source, directory):
+    directory.mkdir()
+    original = source.read_text()
+    for name, edit in EDITS.items():
+        text = original
+        if edit:
+            before, after = edit
+            if original.count(before) != 1:
+                raise ValueError(f"stale or ambiguous edit: {name}")
+            text = original.replace(before, after)
+        path = directory / f"{name}.rs"
+        path.write_text(text)
+        binary = directory / name
+        subprocess.run(["rustc", "--edition=2021", "--test", path, "-o", binary],
+                       check=True, timeout=120)
+        result = subprocess.run([binary, "--exact", TEST], text=True, timeout=30,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        print(name, result.stdout)
+        if not edit:
+            if result.returncode or "1 passed" not in result.stdout:
+                raise RuntimeError("unchanged recorder failed")
+        elif not (result.returncode == 101 and f"test {TEST} ... FAILED" in result.stdout
+                  and "assertion `left == right` failed" in result.stdout):
+            raise RuntimeError(f"{name}: expected the recorded rows to differ")
+
+
+if __name__ == "__main__":
+    run(Path(sys.argv[1]), Path(sys.argv[2]))
