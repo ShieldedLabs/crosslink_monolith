@@ -94,8 +94,7 @@ The assumptions and goals are in [Model and
 assumptions](../../zips/draft-shieldedlabs-crosslink-finality.md#model-and-assumptions) and
 [Security properties](../../zips/draft-shieldedlabs-crosslink-finality.md#security-properties). The
 argument is in the ZIP's [Security
-argument](../../zips/draft-shieldedlabs-crosslink-finality.md#security-argument) and in the
-[Analysis](../../analysis/security.md).
+argument](../../zips/draft-shieldedlabs-crosslink-finality.md#security-argument).
 
 ## Proposing and voting
 

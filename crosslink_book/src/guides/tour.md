@@ -1,8 +1,8 @@
-# A Visual Tour of Zcash Crosslink
+# A Visual Tour of Crosslink
 
 ## Zcash PoW
 
-Zcash uses a Bitcoin-like proof-of-work consensus mechanism, which gives partition-tolerant high availability at the cost of forks and rollbacks. The diagram shows proof-of-work blocks pointing to their parents (by the `prevhash` header field). Two objectively verifiable histories lead back from blocks _B₃_ and _B₂'_, and _B₃_ is the longer:
+Currently the Zcash Mainnet uses consensus rules defined by Network Upgrade 6.3. This relies on a Bitcoin-like PoW consensus mechanism, which enables partition-tolerant high availability at the cost of forks / rollbacks. Here's a conceptual diagram of PoW blocks pointing to their parents (via `prevhash` header fields) which shows two objectively-verifiable histories leading back from PoW blocks _B₃_ and _B₂'_, with _B₃_ being the longer:
 
 ```mermaid
 graph TD

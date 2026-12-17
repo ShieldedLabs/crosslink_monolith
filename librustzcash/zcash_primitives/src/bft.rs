@@ -1,4 +1,4 @@
-//! Core Zcash Crosslink data structureserr//!
+//! Core Crosslink data structureserr//!
 //! This crate deals only with in-memory state validation and excludes I/O, tokio, services, etc...
 //!
 //! This crate is named similarly to [zebra_chain] since it has a similar scope. In a mature crosslink-enabled Zebra these two crates may be merged.
@@ -548,7 +548,7 @@ impl BftBootstrap {
     }
 }
 
-/// Zcash Crosslink protocol parameters
+/// Crosslink protocol parameters
 ///
 /// These are consensus parameters: every node on a network must agree on them, so they belong to
 /// the network's definition rather than to any one node's configuration.

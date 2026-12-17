@@ -43,7 +43,7 @@ reference implementation uses where it differs; it appears nowhere else in the b
 
 **Confirmation depth ($\sigma$).** The number of proof-of-work headers a trailing finality certificate carries above its snapshot. Defined in [Trailing Finality § Snapshots and confirmation depth](zips/draft-shieldedlabs-crosslink-finality.md#snapshots-and-confirmation-depth). Code: `bc_confirmation_depth_sigma`.
 
-**Crosslink finality.** The finality Crosslink provides: accountable, because the chain holds the finalizers' signed votes; irreversible within the protocol, so that undoing a final block takes a change of software by users; objectively verifiable from a node's own block history; and globally consistent, so that all nodes with enough valid blocks agree on what is final. See [Security Properties](introduction/security-properties.md).
+**Crosslink finality.** The finality Crosslink provides: accountable, because the chain holds the finalizers' signed votes; irreversible within the protocol, so that undoing a final block takes a change of software by users; objectively verifiable from a node's own block history; and globally consistent, so that all nodes with enough valid blocks agree on what is final. See [Security Properties](concepts/security-properties.md).
 
 **Crosslink test network.** The test network that runs Crosslink, separate from Zcash's Testnet. Defined in [Trailing Finality § Terminology](zips/draft-shieldedlabs-crosslink-finality.md#terminology).
 
@@ -139,7 +139,7 @@ reference implementation uses where it differs; it appears nowhere else in the b
 
 **Sticky fork choice.** A node switches to a chain only if it contains the node's local finality and has more work than its best chain. Defined in [Trailing Finality § Best chain](zips/draft-shieldedlabs-crosslink-finality.md#best-chain).
 
-**Staker.** A holder of a bond, who delegates its stake to a finalizer and may retarget or exit it. Also "delegator". See [The Five Component Model](analysis/five-component-model.md#stakers).
+**Staker.** A holder of a bond, who delegates its stake to a finalizer and may retarget or exit it. Also "delegator". See [The Five Component Model](concepts/five-component-model.md#stakers).
 
 **Staking action.** The part of a transaction that creates, unbonds, withdraws or retargets a bond, or turns lockbox balance into a bond. Defined in [Staking § Staking actions](zips/draft-shieldedlabs-crosslink-staking.md#staking-actions). Code: `StakingAction`.
 
