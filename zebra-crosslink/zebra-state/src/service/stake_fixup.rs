@@ -161,7 +161,7 @@ pub fn fixup_aggregated_stakes(
             // // PoW database and nothing else). So an advancing block is assumed to have paid,
             // // which is right whenever BFT kept up. If it did not, the replay disagrees with the
             // // stored rows and the mismatch check below refuses to write anything: wrong rows are
-            // // never produced, the repair just declines. See FINALITY.md.
+            // // never produced, the repair just declines.
             // let cert_advanced = block.header.fat_pointer_to_tfc.points_at_block_hash()
             // != prev_fat_pointer.points_at_block_hash();
             // prev_fat_pointer = block.header.fat_pointer_to_tfc.clone();

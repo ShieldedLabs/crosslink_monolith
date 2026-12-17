@@ -1,4 +1,4 @@
-//! Core Zcash Crosslink data structureserr//!
+//! Core Crosslink data structureserr//!
 //! This crate deals only with in-memory state validation and excludes I/O, tokio, services, etc...
 //!
 //! This crate is named similarly to [zebra_chain] since it has a similar scope. In a mature crosslink-enabled Zebra these two crates may be merged.
@@ -393,6 +393,14 @@ impl TFC {
     /// first, so the snapshot is `headers[0]`'s parent, as the specification defines it. Only
     /// the hash is carried: a consumer that needs the height asks the chain.
     ///
+    /// This is the one place that derives the snapshot. Every reader (the BFT decision and
+    /// validation paths, restore, the test driver and the visualizer) calls it, so a second
+    /// derivation would make the node, the GUI and the tests disagree about which block is final.
+    /// Changing the derivation is a network-wide consensus change, and a database written under
+    /// the old one is deleted rather than migrated: restore recomputes the roster from each
+    /// stored block's snapshot, and a roster that disagreed with the stored votes would re-index
+    /// them through seats that never voted.
+    ///
     /// Panics if the block carries no headers, which the placeholder entries used during
     /// out-of-order BFT ingest do.
     pub fn snapshot_block_hash(&self) -> crate::block::BlockHash {
@@ -404,6 +412,10 @@ impl TFC {
     ///
     /// For `version < 2`, `slashforks` must be empty and `do_not_include_until_bc_height` must be
     /// `0`, since those versions do not serialize them.
+    ///
+    /// The header order is not checked here, and deserialization checks nothing either: code that
+    /// reads `headers[0]` as the deepest header is sound only for a block that the BFT validation
+    /// path has passed.
     ///
     /// # Errors
     ///
@@ -543,7 +555,7 @@ impl BftBootstrap {
     }
 }
 
-/// Zcash Crosslink protocol parameters
+/// Crosslink protocol parameters
 ///
 /// These are consensus parameters: every node on a network must agree on them, so they belong to
 /// the network's definition rather than to any one node's configuration.
@@ -664,6 +676,10 @@ impl ZcashCrosslinkParameters {
     /// Whether a chain-built bootstrap is consistent: `h0` is the start of a staking day on this
     /// network's calendar, the roster block is not before it, and `h1` is beyond reorg reach
     /// before any `h2` block can be accepted. Always true for [`BftBootstrap::Supplied`].
+    ///
+    /// A `const` assertion on `PROTOTYPE_PARAMETERS` checks this while compiling, so raising
+    /// `MAX_BLOCK_REORG_HEIGHT` past the bootstrap gap stops the workspace building until the
+    /// bootstrap heights move with it.
     pub const fn bootstrap_is_valid(&self) -> bool {
         match self.bootstrap {
             BftBootstrap::FromChain { staking_height, roster_height, activation_height } => {

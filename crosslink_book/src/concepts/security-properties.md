@@ -8,7 +8,7 @@ Transactions enter a finalized state, and finalized transactions cannot be rolle
 
 Importantly, all participants who are sufficiently in sync with the consensus agree on finality status, or if there is a failure by the protocol to provide finality, all of those participants agree that this failure occurred. This contrasts with PoW which provides “probabilistic finality” and subtly this means every participant must select their own rollback threshold at which point they consider a protocol failure event to have occurred (including potential malicious “rollback attacks”). Because these thresholds vary over users, rollbacks naturally fragment users into groups with competing interests in the event of protocol failures.
 
-See [Crosslink Finality](./terminology.md#crosslink-finality) for the specific kind of finality Crosslink provides, and the [Design Overview §9 Sticky Fork Choice](../crosslink-design-overview-20260914/09-sticky-fork-choice.md) for how nodes enforce it.
+See [Crosslink Finality](./terminology.md#crosslink-finality) for the specific kind of finality Crosslink provides, and the [Design Overview §9 Sticky Fork Choice](../design/trailing-finality/fork-choice.md) for how nodes enforce it.
 
 ## _Liveness/Availability_
 

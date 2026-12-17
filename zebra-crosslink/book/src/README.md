@@ -16,11 +16,11 @@ This [`zebra-crosslink`](https://github.com/ShieldedLabs/zebra-crosslink) codeba
 [`zebra`](https://github.com/ZcashFoundation/zebra).
  If you simply want a modern Zcash production-ready mainnet node, please use that upstream node.
 
-This book is entirely focused on this implementation of *Zcash Crosslink*. For general Zebra usage
+This book is entirely focused on *Zebra Crosslink*, this implementation of Crosslink. For general Zebra usage
 or development documentation, please refer to the official [Zebra Book](https://zebra.zfnd.org/),
 keeping in mind changes in this prototype (which we attempt to thoroughly document here). The
 
-overarching design of *Zcash Crosslink* in this prototype is based off of the [Crosslink 2 hybrid
+overarching design of Crosslink in this prototype is heavily informed and inspired by the [Crosslink 2 hybrid
 construction for the Trailing Finality
 Layer](https://electric-coin-company.github.io/tfl-book/design/crosslink.html).
 

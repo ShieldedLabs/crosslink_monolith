@@ -1,4 +1,4 @@
-# A Visual Tour of Zcash Crosslink
+# A Visual Tour of Crosslink
 
 ## Zcash PoW
 

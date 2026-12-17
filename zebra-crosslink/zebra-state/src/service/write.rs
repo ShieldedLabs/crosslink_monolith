@@ -122,7 +122,7 @@ pub struct WriteBlockWorkerTask {
     /// descendant is rejected with the same error.
     parent_error_map: IndexMap<block::Hash, ValidateContextError>,
     /// The best chain tip as of the last commit, so the `fin` update runs on a change of best
-    /// chain rather than on every commit (FINALITY.md §3.2).
+    /// chain rather than on every commit (Rule L1 of the Trailing Finality ZIP).
     last_best_tip: Option<block::Hash>,
     #[cfg(feature = "fork-trace")]
     fork_trace: Option<network_trace::fork::ForkTrace<block::Hash>>,
@@ -254,7 +254,7 @@ impl WriteBlockWorkerTask {
     ///
     /// Committing the best chain's root drops every chain that forks below it. When Π_bft's
     /// decision sits on one of those, the best chain has run the full reorg depth past its fork
-    /// from that decision, and the node can no longer switch to it (FINALITY.md §4.3).
+    /// from that decision, and the node can no longer switch to it (Rule B4 of the Trailing Finality ZIP).
     fn crosslink_drop_bft_if_commit_conflicts(&self) {
         if crate::new_network::bft::bft_is_dropped() {
             return;
@@ -289,7 +289,7 @@ impl WriteBlockWorkerTask {
         }
     }
 
-    /// Advance `fin` if the new best chain offers a candidate above it (FINALITY.md §3.2, §4.3).
+    /// Advance `fin` if the new best chain offers a candidate above it (Rules L1 and F2 of the Trailing Finality ZIP).
     ///
     /// A change of best chain is the protocol's trigger, not a BFT decision and not every
     /// commit: a decision names a snapshot that may sit on a chain this node is not following,
@@ -328,9 +328,9 @@ impl WriteBlockWorkerTask {
                 .or_else(|| self.finalized_state.db.hash(fin_height))
                 == Some(fin_hash);
             if !holds_fin {
-                // The refused switch of FINALITY.md §4.3. Zebra rejects blocks forking below its
+                // The refused switch of Rule F2 of the Trailing Finality ZIP. Zebra rejects blocks forking below its
                 // finalized tip, so the chain never entered the node's view in the first place.
-                // @Todo: persist the hazard record this stands in for (FINALITY.md §3.2).
+                // @Todo: persist the hazard record this stands in for (Rule L1 of the Trailing Finality ZIP).
                 warn!(
                     "crosslink fin: a candidate at height {} arrived on a chain that does not hold \
                      fin at height {}; fin stays where it is",
@@ -351,7 +351,12 @@ impl WriteBlockWorkerTask {
     ///
     /// The reply is the hash alone. The validator set at a block is read separately, through
     /// [`ReadRequest::CrosslinkAggregatedStakes`](crate::ReadRequest::CrosslinkAggregatedStakes):
-    /// the roster is a function of a block, not of the act of committing it (FINALITY.md §7).
+    /// the roster is a function of a block, not of the act of committing it (Rule S2 of the Trailing Finality ZIP).
+    ///
+    /// Succeeds for a hash the finalized database already holds. A caller that stored whatever
+    /// it finalized as `fin` would therefore move `fin` backwards after a benign reorganization:
+    /// the `fin ⪯ N` test belongs to the caller (`crosslink_update_fin`), and `fin::advance`
+    /// aborts on a regression.
     pub fn handle_crosslink_finalize(
         &mut self,
         hash: block::Hash,
@@ -470,7 +475,7 @@ impl WriteBlockWorkerTask {
         }
 
         // The protocol's `fin` trigger is a change of best chain, so it runs here rather than on
-        // every commit or on a BFT decision (FINALITY.md §3.2).
+        // every commit or on a BFT decision (Rule L1 of the Trailing Finality ZIP).
         let best_tip = self.non_finalized_state.best_chain().and_then(|c| c.tip_block()).map(|b| b.hash);
         if best_tip.is_some() && best_tip != self.last_best_tip {
             self.last_best_tip = best_tip;

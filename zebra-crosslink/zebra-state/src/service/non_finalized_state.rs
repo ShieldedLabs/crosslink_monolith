@@ -297,8 +297,8 @@ impl NonFinalizedState {
 
         // The chain holding `bft_final_snapshot` is exempt: dropping it would lose the only copy
         // of a block Π_bft has decided, which this node may still have to switch to
-        // (FINALITY.md §4.3). Every other chain is still dropped lowest-work first, so the
-        // exemption costs at most one extra chain.
+        // (Rule B3 of the Trailing Finality ZIP). Every other chain is still dropped lowest-work
+        // first, so the exemption costs at most one extra chain.
         let decided = crate::new_network::bft::bft_chain()
             .read()
             .unwrap()
@@ -495,7 +495,11 @@ impl NonFinalizedState {
     ///
     /// `new_chain` should start as a clone of the parent chain fork,
     /// or the finalized tip.
-    #[tracing::instrument(level = "debug", skip(self, finalized_state, new_chain))]
+    #[tracing::instrument(
+        level = "debug",
+        skip(self, finalized_state, new_chain, prepared),
+        fields(height = ?prepared.height, hash = %prepared.hash)
+    )]
     fn validate_and_commit(
         &self,
         mut new_chain: Arc<Chain>,
@@ -592,7 +596,10 @@ impl NonFinalizedState {
 
     /// Validate `contextual` and update `new_chain`, doing CPU-intensive work in parallel batches.
     #[allow(clippy::unwrap_in_result)]
-    #[tracing::instrument(skip(new_chain, sprout_final_treestates))]
+    #[tracing::instrument(
+        skip(new_chain, contextual, sprout_final_treestates),
+        fields(height = ?contextual.height, hash = %contextual.hash)
+    )]
     fn validate_and_update_parallel(
         new_chain: Arc<Chain>,
         contextual: ContextuallyVerifiedBlock,
@@ -819,7 +826,7 @@ impl NonFinalizedState {
     /// The validator set as of `hash`, from whichever held chain carries that block.
     ///
     /// A roster read for a block above the finalized tip answers from here; below it, from the
-    /// database. The two agree because both aggregate the same way (FINALITY.md §8.1).
+    /// database. The two agree because both aggregate the same way.
     pub fn aggregated_stakes_at(&self, hash: block::Hash) -> Option<Vec<(zcash_primitives::bft::PubKeyID, u64)>> {
         self.chain_set
             .iter()

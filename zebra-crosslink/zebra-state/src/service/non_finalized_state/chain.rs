@@ -193,7 +193,7 @@ pub struct ChainInner {
 
     /// The validator set as of each block in this chain, indexed the same way, from the same
     /// aggregation the finalized path uses. A roster read at a block this chain holds but the
-    /// finalized state does not answers from here (FINALITY.md §8.1).
+    /// finalized state does not answers from here.
     pub(crate) aggregated_stakes: Vec<Vec<(PubKeyID, u64)>>,
 
     /// Pre-block target finalizers for bonds that were retargeted at each block height.
@@ -1790,10 +1790,12 @@ impl Chain {
         addresses: &HashSet<transparent::Address>,
     ) -> (Amount<NegativeAllowed>, u64) {
         let (balance, received) = self.partial_transparent_indexes(addresses).fold(
-            (Ok(Amount::zero()), 0),
+            (Ok(Amount::zero()), 0u64),
             |(balance, received), transfers| {
                 let balance = balance + transfers.balance();
-                (balance, received + transfers.received())
+                // Saturate: each per-address `received()` can already reach `u64::MAX`, so
+                // summing several of them could overflow. Matches the finalized path (#10556).
+                (balance, received.saturating_add(transfers.received()))
             },
         );
 

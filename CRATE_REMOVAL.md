@@ -1,26 +1,25 @@
 # One writer thread, or one logical authority
 
 The `zebra-crosslink` crate is gone (#162), and the wallet and visualizer are their own program
-(#520). FINALITY.md §§5.5 and 7.1 record where the crate's contents went. What is left is one
+(#520). What is left is one
 open question about the writer thread, and the rules for any change that settles it.
 
 ## Rules for every change
 
-- Read the FINALITY.md sections a change touches before changing code. FINALITY.md labels each
-  statement as **Book**, **Zebra Crosslink**, or **current tree**. Zebra Crosslink statements
-  are requirements, Book statements are requirements wherever FINALITY.md does not record a
-  Zebra Crosslink departure, and current-tree statements describe code that changes.
-- Finality work lands in `zebra-state`, never in `zebrad::crosslink` (FINALITY.md §7.1).
+- Read the Trailing Finality ZIP (`crosslink_book/src/zips/draft-shieldedlabs-crosslink-finality.md`)
+  sections a change touches before changing code. Its rules are the requirements; the code is
+  not.
+- Finality work lands in `zebra-state`, never in `zebrad::crosslink`.
 - `σ` and the staking reward and payout code belong to other work. Nothing here changes
   `bc_confirmation_depth_sigma`, `pos_subsidy`, `update_bonds_with_pos_issuance`,
   `fixup_aggregated_stakes`, or the wallet reward projection.
 - Databases written by an earlier derivation are deleted, not migrated. No code is added that
   loads them.
-- A change to code FINALITY.md describes as current tree updates those FINALITY.md statements
-  in the same commit (FINALITY.md §§5, 6, 8).
+- A change that makes a sentence of the book or the ZIPs false fixes that sentence in the same
+  commit.
 - Tests run through `phest.bat zebra-crosslink`, with a test-name filter as the fourth
   argument: `phest.bat zebra-crosslink Release Win64 <filter>`. Never call `cargo` directly.
-  The node tests in `zebrad/tests/crosslink.rs` run headless (FINALITY.md §8.1).
+  The node tests in `zebrad/tests/crosslink.rs` run headless.
   Each node test boots a zebrad in the test process and ends it with `process::exit`, so a
   test run is one process per test, and the harness's capture is turned off so the
   runner's per-instruction dump survives an abort:
@@ -45,8 +44,8 @@ open question about the writer thread, and the rules for any change that settles
 
 ## Open: one writer thread, or one logical authority
 
-FINALITY.md §7.1 requires one authoritative state, coherent chain views, and serialized
-consensus mutations. The tree meets that by running proposal, validation, decisions, bootstrap,
+Finality state has three requirements: one authoritative state, coherent chain views, and
+serialized consensus mutations. The tree meets them by running proposal, validation, decisions, bootstrap,
 persistence and `fin` on the one `new_network::sync` thread. That couples BFT responsiveness and
 liveness to PoW synchronization, and gives one loop several unrelated jobs.
 
@@ -54,5 +53,5 @@ The requirement is narrower than the implementation: related reads use one versi
 and mutations that cross domains pass through one serialized authority. A dedicated BFT actor,
 or atomic state-service operations, meets it without the shared thread.
 
-To decide: whether FINALITY.md §7.1 states the requirement in that form. If it does, a change
+To decide: whether to state the requirement in that form. If it does, a change
 that moves work off the sync loop is written against it rather than against the loop.

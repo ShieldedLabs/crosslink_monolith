@@ -83,10 +83,14 @@ an existing sentence became false. A change that contradicts no sentence
 needs no edit: add no sentence, clause or aside to record it. If the only
 edit you can think of is an addition, make none.
 
-- The ZIP text is a rough first draft, written quickly from the TFL Book, this
-  book and the code. None of it is settled: whoever writes a part properly may
-  replace that part's text wholesale, and its sections may be split, merged or
-  moved to another ZIP or a new one.
+- The ZIP text is a rough first draft. None of it is settled: whoever writes a
+  part properly may replace that part's text wholesale, and its sections may be
+  split, merged or moved to another ZIP or a new one.
+- The ZIPs and this book stand on their own: nothing in them relies on the TFL
+  Book or Crosslink 2, and nothing describes Crosslink as a modification of it.
+  What they need from it is stated here, as Crosslink's own design, and
+  Crosslink's security argument is written in this book. The one mention is a
+  single sentence of credit in the Trailing Finality ZIP.
 - A ZIP specifies only what Shielded Labs designed for Crosslink. What Zcash
   or Zebra already does (the reorganization limit, fees, block hashing,
   relay) is cited where Crosslink depends on it, never specified. Read the
@@ -96,9 +100,12 @@ edit you can think of is an addition, make none.
   designer. For a protocol part that no section covers, add only a heading and
   a `TODO` line naming the code, in the right ZIP.
 - Replace what became false; don't append. State the protocol as it is: no
-  history, no "now" or "no longer", no contrast with an older design, no
-  denial of something nobody wrote. A rejected alternative goes under
-  Rationale, once.
+  history or provenance, no "now" or "no longer", no "X, not Y" where Y is a
+  former design, no denial of something nobody wrote. Rationale argues for
+  the design as it is; it names an alternative only where a reader would
+  otherwise propose it, never a design Crosslink once had.
+- A ZIP never cites the code, outside `TODO` lines. A ZIP that needs the code
+  to be understood has failed.
 - Bring each paragraph you touch, and only those, into the form that
   `crosslink_book/src/editing/zips.md` sets out; read it before your first ZIP
   edit in a session.

@@ -4,4 +4,4 @@ Throughout the prototypical and production-oriented development of Crosslink, we
 
 This section documents those reviews, their scopes, and the report results.
 
-- [2025-12-11: Mechanism Design Audit](./history/2025-12-11-mech-design.md)
+- [2025-12-11: Mechanism Design Audit](history/2025-12-11-mech-design.md)

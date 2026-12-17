@@ -3338,6 +3338,7 @@ pub fn sync(
             let live_now: HashSet<ConnectionKey> = current_connections.iter().map(|(a, _)| a.connection_key()).collect();
             let () = tx_relay_bridge::ASSUME_PEER_GONE_FOR_EVERY_KEY;
             for gone in tx_live.difference(&live_now) {
+                tracing::debug!(name: "tx_relay.peer_gone", target: "tx_relay", peer = ?gone);
                 tx_state.on_peer_gone(*gone);
                 tx_decoding.remove(gone);
             }
@@ -3359,20 +3360,37 @@ pub fn sync(
                 .collect();
             let middle = peer_tips.len().saturating_sub(1) / 2;
             let peer_tip = if peer_tips.is_empty() { 0 } else { *peer_tips.select_nth_unstable(middle).1 };
+            let was_active = tx_relay_active;
             tx_relay_active = !catching_up && our_tip.saturating_add(TX_RELAY_NEAR_TIP) >= peer_tip;
+            if tx_relay_active != was_active {
+                tracing::debug!(name: "tx_relay.active", target: "tx_relay", active = tx_relay_active, catching_up, our_tip, peer_tip);
+            }
 
             for answer in bridge.answers() {
                 match answer {
-                    tx_relay_bridge::FromBridge::Added(entries) => tx_state.on_added(entries),
-                    tx_relay_bridge::FromBridge::Removed(ids) => tx_state.on_removed(ids),
-                    tx_relay_bridge::FromBridge::Reset(entries) => tx_state.on_reset(entries),
-                    tx_relay_bridge::FromBridge::Filtered { from, keep } => tx_outs.extend(tx_state.on_filtered(from, keep, now)),
+                    tx_relay_bridge::FromBridge::Added(entries) => {
+                        tracing::debug!(name: "tx_relay.added", target: "tx_relay", ids = tx_relay::short_ids(entries.iter().map(|(id, _)| id)));
+                        tx_state.on_added(entries)
+                    }
+                    tx_relay_bridge::FromBridge::Removed(ids) => {
+                        tracing::debug!(name: "tx_relay.removed", target: "tx_relay", ids = tx_relay::short_ids(&ids));
+                        tx_state.on_removed(ids)
+                    }
+                    tx_relay_bridge::FromBridge::Reset(entries) => {
+                        tracing::debug!(name: "tx_relay.reset", target: "tx_relay", ids = tx_relay::short_ids(entries.iter().map(|(id, _)| id)));
+                        tx_state.on_reset(entries)
+                    }
+                    tx_relay_bridge::FromBridge::Filtered { from, keep } => {
+                        tracing::debug!(name: "tx_relay.filtered", target: "tx_relay", peer = ?from, keep = tx_relay::short_ids(keep.iter().map(|(id, _)| id)));
+                        tx_outs.extend(tx_state.on_filtered(from, keep, now))
+                    }
                     tx_relay_bridge::FromBridge::Decoded { from, body_len, txs } => {
                         if let Some(queued) = tx_decoding.get_mut(&from) {
                             *queued = queued.saturating_sub(body_len as u64);
                         }
                         let delivered: Vec<(zebra_chain::transaction::UnminedTxId, u32)> = txs.iter().map(|(id, len, _)| (*id, *len)).collect();
                         let take = tx_state.on_delivered(from, &delivered, now);
+                        tracing::debug!(name: "tx_relay.delivered", target: "tx_relay", peer = ?from, ids = tx_relay::short_ids(delivered.iter().map(|(id, _)| id)), take = tx_relay::short_ids(&take));
                         if take.is_empty() {
                             continue;
                         }
@@ -3384,6 +3402,7 @@ pub fn sync(
                         let submit = txs.into_iter().filter(|(id, _, _)| take.contains(id)).map(|(_, _, tx)| tx).collect();
                         let submitted = source.is_some_and(|source| bridge.send(tx_relay_bridge::ToBridge::Submit { from, source, txs: submit }));
                         if !submitted {
+                            tracing::debug!(name: "tx_relay.submit_dropped", target: "tx_relay", peer = ?from, ids = tx_relay::short_ids(&take));
                             let () = tx_relay_bridge::ASSUME_ONE_OUTCOME_PER_SUBMITTED;
                             for id in take {
                                 tx_state.on_outcome(from, id, tx_relay_state::Outcome::Busy, now);
@@ -3397,6 +3416,7 @@ pub fn sync(
                         peers_to_kill.push((from, "sent a malformed TX".to_string()));
                     }
                     tx_relay_bridge::FromBridge::Outcome { from, id, outcome } => {
+                        tracing::debug!(name: "tx_relay.outcome", target: "tx_relay", peer = ?from, id = tx_relay::short_ids([&id]), ?outcome);
                         if outcome != tx_relay_state::Outcome::Busy {
                             if let Some(synthetic) = synthetic_peers.iter().find(|p| p.address.connection_key() == from) {
                                 let taken = outcome == tx_relay_state::Outcome::Accepted;
@@ -3406,6 +3426,7 @@ pub fn sync(
                         tx_state.on_outcome(from, id, outcome, now)
                     }
                     tx_relay_bridge::FromBridge::Bodies { to, txs } => {
+                        tracing::debug!(name: "tx_relay.bodies", target: "tx_relay", peer = ?to, ids = tx_relay::short_ids(txs.iter().map(|tx| &tx.id)), bytes = txs.iter().map(|tx| tx.size).sum::<usize>());
                         for packet in tx_relay::tx_packets(txs.iter().map(|tx| &*tx.transaction)) {
                             tx_outs.push(tx_relay_state::Out::Send { to, packet, bulk: true });
                         }
@@ -3440,26 +3461,41 @@ pub fn sync(
                 }
                 true
             };
+            let relay_debug = tracing::enabled!(target: "tx_relay", tracing::Level::DEBUG);
             for out in tx_outs.drain(..) {
                 match out {
                     tx_relay_state::Out::Send { to, packet, bulk } => {
-                        try_send(to, packet, bulk);
+                        let kind = packet[0];
+                        let listed = (relay_debug && kind == PACKET_TYPE_TX_STATUS)
+                            .then(|| tx_relay::read_tx_status(&packet[1..]).map(|(_, entries)| tx_relay::short_ids(entries.iter().map(|(id, _)| id))))
+                            .flatten();
+                        let len = packet.len();
+                        let sent = try_send(to, packet, bulk);
+                        tracing::debug!(name: "tx_relay.send", target: "tx_relay", peer = ?to, kind, bulk, len, sent, listed);
                     }
                     tx_relay_state::Out::Ask { to, ids, packet } => {
-                        if !may_download || !try_send(to, packet, false) {
+                        let sent = may_download && try_send(to, packet, false);
+                        tracing::debug!(name: "tx_relay.ask", target: "tx_relay", peer = ?to, ids = tx_relay::short_ids(&ids), sent, may_download);
+                        if !sent {
                             tx_state.on_ask_unsent(to, &ids);
                         }
                     }
                     tx_relay_state::Out::MempoolReq { to } => {
-                        if !try_send(to, tx_relay::mempool_req_packet(), false) {
+                        let sent = try_send(to, tx_relay::mempool_req_packet(), false);
+                        tracing::debug!(name: "tx_relay.mempool_req", target: "tx_relay", peer = ?to, sent);
+                        if !sent {
                             tx_state.on_mempool_req_unsent(to);
                         }
                     }
                     tx_relay_state::Out::Filter { from, entries } => {
-                        bridge.send(tx_relay_bridge::ToBridge::Filter { from, entries });
+                        let ids = relay_debug.then(|| tx_relay::short_ids(entries.iter().map(|(id, _)| id)));
+                        let sent = bridge.send(tx_relay_bridge::ToBridge::Filter { from, entries });
+                        tracing::debug!(name: "tx_relay.filter", target: "tx_relay", peer = ?from, ids, sent);
                     }
                     tx_relay_state::Out::Fetch { to, ids } => {
-                        bridge.send(tx_relay_bridge::ToBridge::Fetch { to, ids });
+                        let short = relay_debug.then(|| tx_relay::short_ids(&ids));
+                        let sent = bridge.send(tx_relay_bridge::ToBridge::Fetch { to, ids });
+                        tracing::debug!(name: "tx_relay.fetch", target: "tx_relay", peer = ?to, ids = short, sent);
                     }
                 }
             }
@@ -3973,6 +4009,7 @@ pub fn sync(
                 let Some((_total, entries)) = some_or_kill!(tx_relay::read_tx_status(msg), "Malformed TX_STATUS") else {
                     continue 'process_packets;
                 };
+                tracing::debug!(name: "tx_relay.status_in", target: "tx_relay", peer = ?connection_key, heard = tx_bridge.is_some() && tx_relay_active, listed = tx_relay::short_ids(entries.iter().map(|(id, _)| id)));
                 // Heard only while relay is active: it is listed again within a heartbeat.
                 if tx_bridge.is_some() && tx_relay_active {
                     tx_outs.extend(tx_state.on_status(connection_key, entries, clock()));
@@ -3981,6 +4018,7 @@ pub fn sync(
                 let Some(ids) = some_or_kill!(tx_relay::read_tx_req(msg), "Malformed TX_REQ") else {
                     continue 'process_packets;
                 };
+                tracing::debug!(name: "tx_relay.req_in", target: "tx_relay", peer = ?connection_key, ids = tx_relay::short_ids(&ids));
                 if tx_bridge.is_some() {
                     tx_outs.extend(tx_state.on_request(connection_key, ids, clock()));
                 }
@@ -3991,24 +4029,30 @@ pub fn sync(
                 // so one peer cannot fill the bridge's queue; past it, bodies are dropped (the
                 // asks go unanswered and are re-made, or made of someone else).
                 if let Some(bridge) = &tx_bridge {
+                    let mut fate = "unrequested";
                     if tx_state.has_requested(connection_key) {
                         let () = tx_relay_bridge::ASSUME_UNASKED_TX_NOT_DECODED;
                         let queued = tx_decoding.entry(connection_key).or_insert(0);
                         let cap = tx_state.requested_bytes(connection_key) + tx_relay::TX_MESSAGE_BUDGET as u64;
+                        fate = "over_cap";
                         if *queued + msg.len() as u64 <= cap {
                             if bridge.send(tx_relay_bridge::ToBridge::Decode { from: connection_key, body: msg.to_vec() }) {
                                 *queued += msg.len() as u64;
+                                fate = "decoding";
                             } else {
                                 tx_state.on_body_dropped(connection_key, clock());
+                                fate = "bridge_full";
                             }
                         }
                     }
+                    tracing::debug!(name: "tx_relay.tx_in", target: "tx_relay", peer = ?connection_key, len = msg.len(), fate);
                 }
             } else if packet_type == PACKET_TYPE_MEMPOOL_REQ {
                 if !msg.is_empty() {
                     kill!("Malformed MEMPOOL_REQ");
                     continue 'process_packets;
                 }
+                tracing::debug!(name: "tx_relay.mempool_req_in", target: "tx_relay", peer = ?connection_key);
                 if tx_bridge.is_some() {
                     tx_outs.extend(tx_state.on_mempool_req(connection_key, clock()));
                 }

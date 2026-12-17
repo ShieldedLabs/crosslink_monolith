@@ -1,7 +1,7 @@
 //! Disk format for `fin`, the node-local finalized marker.
 //!
 //! One row, holding the height and hash of the block `fin` names. `fin` is node-local memory
-//! rather than a function of the chain (FINALITY.md §3.2), so it has to survive a restart: a
+//! rather than a function of the chain (Rules L1 and L2 of the Trailing Finality ZIP), so it has to survive a restart: a
 //! node that forgot it could switch to a chain excluding a block it had already called final.
 
 use zebra_chain::block::{self, Height};

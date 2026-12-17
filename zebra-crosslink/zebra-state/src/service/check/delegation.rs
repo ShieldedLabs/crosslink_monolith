@@ -83,7 +83,7 @@ struct InBlockBonds {
 }
 
 /// The finalized height of the chain `chain` ends, or of the finalized state when `chain` is
-/// `None` or empty: `candidate` of its tip (FINALITY.md §3.1), which the tip's own bft pointer
+/// `None` or empty: `candidate` of its tip (Local finality in the Trailing Finality ZIP), which the tip's own bft pointer
 /// determines, and not this node's `fin`. `None` while that pointer finalizes nothing.
 pub(crate) fn chain_finalized_height(chain: Option<&Chain>, finalized_state: &ZebraDb) -> Option<zebra_chain::block::Height> {
     let sigma = finalized_state.network().crosslink_parameters().bc_confirmation_depth_sigma;

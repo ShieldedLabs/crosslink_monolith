@@ -215,7 +215,7 @@ impl ZebraDb {
     }
 
     /// Write one decided BFT height. The roster is not stored: it is recomputed from the bonds
-    /// at the block's snapshot on every load (FINALITY.md §8.1).
+    /// at the block's snapshot on every load.
     pub fn write_bft_decision(
         &self,
         height: BftHeight,
@@ -240,7 +240,7 @@ impl ZebraDb {
 
     /// The decided-chain block this node could not follow when it dropped BFT, or `None` on a
     /// database that never dropped it. Once written it is never cleared: only a resync rejoins
-    /// BFT (FINALITY.md §4.3).
+    /// BFT (Rule B4 of the Trailing Finality ZIP).
     pub fn crosslink_bft_dropped(&self) -> Option<(Height, block::Hash)> {
         self.crosslink_bft_dropped_cf().zs_get(&FinKey).map(|m| (m.height, m.hash))
     }

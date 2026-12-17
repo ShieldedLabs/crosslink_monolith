@@ -6,7 +6,7 @@ The incentivization design of Crosslink follows this general principle:
 
 ## PoS Action Validity Restricitons
 
-The [Bond Actions and States](spec/bond-actions-and-states.md) chapter includes transaction validity restrictions aimed at supporting this general principle.
+The [Bond Actions and States](../spec/bond-actions-and-states.md) chapter includes transaction validity restrictions aimed at supporting this general principle.
 
 ## Future Work
 
