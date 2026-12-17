@@ -155,7 +155,7 @@ for the same [Rust test](../../tests/seed_scenarios.rs).
    Packet loss, delivery and reachability remain internal to STP until an outcome is observed.
    Failure and authentication are injected at the public transport boundary.
 3. Collapse identical input schedules. Run each with the base consumer alone and with the
-   shared D28 seed scheduler. The order of service alternates by second. Each unpaused
+   shared Tenderlink seed scheduler. The order of service alternates by second. Each unpaused
    second has a regular service pass, plus any explicitly scheduled service opportunities.
 4. Also project the two TLC counterexamples and add [hand-written schedules](scenarios/Directed.tla)
    for exact deadlines, pauses, blocked dispatch, two losses and a callback while queued.
@@ -165,7 +165,7 @@ admission, coalescing, timeout and session code. It binds an ephemeral loopback 
 leaves the pump stopped. The simulated control ring can accept or refuse a command. It keeps
 an independent record of accepted addresses. No actual packet is sent. The scheduler uses
 virtual seconds and the test labels trace rows with the step time. This covers serialized
-service orderings, without running the entire concurrent D28 runtime.
+service orderings, without running the entire concurrent Tenderlink runtime.
 
 The Rust test checks selection, session state, acceptance and the time between accepted
 commands. The ten named traces also go through [TLC replay](scenarios/replay.py). Two negative
@@ -206,7 +206,7 @@ means the bug survived. The isolated Cargo cache is under `zebra-crosslink/targe
 ## NET-S001 in Rust
 
 [Zebra's sync loop][sync] calls [`PeerManager::reconnect_seeds`][manager] on each pass.
-When active, [D28][runtime] also requests missing seeds once per second. Each caller uses its
+When active, [Tenderlink][runtime] also requests missing seeds once per second. Each caller uses its
 last view of live STP sessions. Both consumers share one [transport hub][transport].
 
 ### From disconnect to the next handshake
@@ -253,7 +253,7 @@ cargo test --locked --manifest-path tenderlink/Cargo.toml --lib seed
 ```
 
 The hub test supplies a clock at the backoff and local timeout boundaries while the STP
-pump is paused. The D28 test observes requests through the transport's allow-list counter.
+pump is paused. The Tenderlink test observes requests through the transport's allow-list counter.
 The discovery test checks suppression for a live session and resumption on disconnect.
 
 ## Does each Rust function emit the intended rows?
@@ -280,7 +280,7 @@ must emit exactly one `HandedOff`. A further call must be silent.
 | Rust function | What the tests check |
 | --- | --- |
 | [PeerManager::reconnect_seeds][manager] | Snapshot and newly appended seed, excluding old dials. |
-| [D28 Network::exchange][runtime] | One BFT request when due and none between deadlines. |
+| [Tenderlink Network::exchange][runtime] | One BFT request when due and none between deadlines. |
 | [Hub::service][contracts] | Caller, request order, filtering and coalescing. |
 | `initiate`, `flush_controls` | Local queue insertion, duplicate suppression and acceptance. |
 | `handle_event` | Visible session changes, failures, unrelated peers and refused sessions. |
@@ -426,7 +426,7 @@ late sends, silent intervals and malformed inputs.
 TLC checks NET-S001 up to the final timestamp. It trusts the event labels. The loopback test
 measures receipt as a proxy for sending, including local scheduling delay. It drives the real
 peer manager and shared transport with a test loop. This leaves the full Zebra scheduler,
-D28's concurrent use of the transport and eventual recovery outside this trace check.
+Tenderlink's concurrent use of the transport and eventual recovery outside this trace check.
 
 [probe]: ../../../network-trace/src/testing.rs
 [contracts]: ../../../../tenderlink/src/transport/trace_contract.rs

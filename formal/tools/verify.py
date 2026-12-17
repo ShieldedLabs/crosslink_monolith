@@ -382,7 +382,7 @@ def run_seed(prop, run, out, report, tier):
             PYTHON + ["-m", "unittest", "-v", "test_verify"], ROOT / "formal/tools", require="OK")
         run("Fast", "Peer selection and trace contracts",
             peer + ["--features", "seed-trace", "--lib"], require="test result: ok.")
-        run("Fast", "Transport and D28 runtime",
+        run("Fast", "Transport and Tenderlink runtime",
             ["cargo", "test", "--locked", "--features", "seed-trace", "--lib", "--",
              "transport::", "d28::runtime::tests::"], ROOT / "tenderlink", require="test result: ok.")
         run("Fast", "Trace validator regression tests",
