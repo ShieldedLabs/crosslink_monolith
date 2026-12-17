@@ -16,6 +16,8 @@ keywords.workspace = true
 categories = ["asynchronous", "caching", "cryptography::cryptocurrencies"]
 
 [features]
+# The formal model's trace calls are in every build; each stays silent until its environment variable names a file.
+default = ["seed-trace", "fork-trace"]
 seed-trace = ["dep:network-trace", "peer-networking/seed-trace", "tenderlink/seed-trace"]
 fork-trace = ["dep:network-trace"]
 

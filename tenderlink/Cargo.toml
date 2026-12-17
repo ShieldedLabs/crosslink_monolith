@@ -4,6 +4,8 @@ version = "0.1.0"
 edition = "2024"
 
 [features]
+# The formal model's trace calls are in every build; each stays silent until its environment variable names a file.
+default = ["seed-trace"]
 seed-simulation = ["seed-trace"]
 seed-trace = ["dep:network-trace"]
 bench = ["dep:serde", "dep:serde_json", "tokio/io-util"]
