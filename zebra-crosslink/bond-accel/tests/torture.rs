@@ -1036,14 +1036,23 @@ fn roster_index_undo_is_exact() {
 /// banks, stakes and values equal the live reads at every height.
 #[test]
 fn roster_index_history_matches_live_reads() {
-    let policy = Policy { roster_n: 6, ..Policy::FU1 };
-    let blocks = for_policy(policy, &lifecycle(7, 1200));
+    for (policy, blocks) in [
+        (Policy { roster_n: 6, ..Policy::FU1 }, for_policy(Policy { roster_n: 6, ..Policy::FU1 }, &lifecycle(7, 1200))),
+        // Rescales between a member's last write and the heights read.
+        (Policy::FU1, ratchet_with_resident(300)),
+        (Policy::FU1, whole_supply_to_one_zat()),
+    ] {
+        history_matches_live(policy, &blocks);
+    }
+}
+
+fn history_matches_live(policy: Policy, blocks: &[Block]) {
     let mut m = indexed(policy);
     m.enable_journal();
     m.enable_history();
     let mut live = Vec::new();
     let mut active = std::collections::BTreeSet::new();
-    for b in &blocks {
+    for b in blocks {
         for a in &b.actions {
             match *a {
                 Action::Create { bond, .. } | Action::Convert { bond, .. } => {
@@ -1125,6 +1134,76 @@ fn roster_index_comparison_lab() {
                 a.pay_work_per_block,
                 b.pay_work_per_block,
             );
+        }
+    }
+}
+
+/// A roster member whose bank is empty when its last bond leaves, and which re-bonds while
+/// keeping its seat, rejoins the roster pool and earns as the rule says; a seat whose finalizer
+/// has nothing left is not kept. Checked block by block: the paid roster against the rule's
+/// (allowing only near-ties at the integer boundary) and every bank within two zats.
+#[test]
+fn roster_index_rejoins_and_seats_like_the_rule() {
+    use bond_accel::reference::Ideal;
+    let mut trigger = vec![block((0..13).map(|i| Action::Create { bond: i, amount: 1_000_000_000 + i as u64 * 1_000_000, finalizer: i }).collect(), BLOCK_POS)];
+    // A new finalizer joins the roster in a block that pays nothing, so its bank stays empty.
+    trigger.push(block(vec![Action::Create { bond: 100, amount: 10_000_000_000, finalizer: 13 }], 0));
+    // It unbonds its only bond and re-bonds in the same block, keeping its seat.
+    trigger.push(block(vec![Action::Unbond { bond: 100 }, Action::Create { bond: 101, amount: 10_000_000_000, finalizer: 13 }], BLOCK_POS));
+    // And another member leaves with nothing while the roster is not full.
+    trigger.push(block(vec![Action::Unbond { bond: 0 }], 0));
+    trigger.extend((0..20).map(|_| block(Vec::new(), BLOCK_POS)));
+    let cases = [
+        (Policy::FU1, trigger.clone()),
+        (Policy { roster_n: 20, ..Policy::FU1 }, trigger),
+        (Policy::FU1, lifecycle(8, 1500)),
+        (Policy { participation: Participation::CommissionToSigners, ..Policy::FU1 }, lifecycle(9, 1500)),
+    ];
+    for (policy, blocks) in cases {
+        let rule = || Reference::new(policy).with_integer_stakes().with_exact_weights();
+        let blocks = bond_accel::workload::resolve_conversions_with(rule(), &blocks, 10);
+        let mut r = rule();
+        let mut m = indexed(policy);
+        let mut unbonding = std::collections::BTreeSet::new();
+        for (h, b) in blocks.iter().enumerate() {
+            for a in &b.actions {
+                apply_action(&mut m, a);
+                match *a {
+                    Action::Create { bond, amount, finalizer } => Ideal::create(&mut r, bond, amount, finalizer),
+                    Action::Retarget { bond, to } => Ideal::retarget(&mut r, bond, to),
+                    Action::Unbond { bond } => {
+                        Ideal::remove(&mut r, bond);
+                        unbonding.insert(bond);
+                    }
+                    Action::Burn { bond } => {
+                        if !unbonding.remove(&bond) {
+                            Ideal::remove(&mut r, bond);
+                        }
+                    }
+                    Action::Withdraw { bond } => {
+                        unbonding.remove(&bond);
+                    }
+                    Action::Convert { bond, finalizer, amount } => Ideal::convert(&mut r, bond, finalizer, amount),
+                    Action::ConvertShare { .. } => unreachable!("resolved"),
+                }
+            }
+            let (want, stakes) = (Ideal::roster(&r), Ideal::stakes(&r));
+            Model::set_absence(&mut m, b.absence);
+            Model::pay(&mut m, b.pos_total);
+            Ideal::set_absence(&mut r, b.absence);
+            Ideal::pay(&mut r, b.pos_total);
+            let paid = m.paid_roster();
+            if paid != want {
+                let floor = want.iter().map(|f| stakes[f]).fold(f64::INFINITY, f64::min);
+                for f in paid.iter().filter(|f| !want.contains(f)) {
+                    let s = stakes.get(f).copied().unwrap_or(0.0);
+                    assert!(s >= floor - 1.0, "{}: block {h}: seated {f} at stake {s}, below the rule's N-th {floor}", policy.label());
+                }
+            }
+            for f in Ideal::finalizer_ids(&r) {
+                let (mine, exact) = (m.bank(f), Ideal::bank(&r, f).whole);
+                assert!((mine as i64 - exact as i64).abs() <= 2, "{}: block {h}: bank {f} is {mine}, the rule's {exact}", policy.label());
+            }
         }
     }
 }
