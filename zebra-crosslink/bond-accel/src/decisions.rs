@@ -51,8 +51,9 @@ pub const DECISION_DUST_BURNED: () = ();
 /// a floor per bank per block); weight by share count, counted after banks convert (a rule
 /// change, `Options::roster_index`), which lets one multiplicative roster index replace the N
 /// bank writes a block: measured (round 9), one state write on a quiet block instead of N + 1,
-/// the same error bounds against its own rule, about 10 to 25% more time in memory, and banks
-/// up to about 1,300 zats apart from today's rule on dust-heavy presets (none on others).
+/// the same error bounds against its own rule, about 10 to 30% more time in memory at N = 100
+/// (within run-to-run noise at N = 12), and banks up to
+/// 1,278 zats apart from today's rule on `dust-flood` (0 to 16 on the other presets).
 pub const DECISION_COMMISSION_IN_SHARES_BY_INTEGER_STAKE: () = ();
 
 /// **Pencilled: a deposit rounds in the pool's favour.** A mint gets `floor(a · S / T)` shares,

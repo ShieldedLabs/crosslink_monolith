@@ -227,18 +227,18 @@ struct BlockUndo<B, F> {
     entries: Vec<Undo<B, F>>,
 }
 
-/// Bytes an undo record would take on disk or in memory: a key plus the old value.
 /// The roster index's one, `2^96`, and the size at which it is rebased to one (`2^120`, a
 /// `2^24`-fold growth): 96 fractional bits keep a block's rounding of the index far below a
 /// share on any line, and 8 bits are left for the products' headroom.
 const INDEX_ONE: u128 = 1 << 96;
 const INDEX_REBASE: u128 = 1 << 120;
 
-/// Bytes per undo record, for keys of `kb` and `kf` bytes and a roster of `n`.
+/// Bytes an undo record would take on disk or in memory, a key plus the old value, for keys of
+/// `kb` and `kf` bytes and a roster of `n`.
 fn undo_bytes(kb: usize, kf: usize, n: usize) -> (usize, usize, usize, usize) {
     let bond = kb + 1 + 16 + 8 + kf;
-    let fin = kf + 1 + 16 + 16 + 8 + 16 + 8;
-    let block = 16 * 4 + 8 + 2 * kf * n;
+    let fin = kf + 1 + 16 + 16 + 8 + 16 + 8 + 16 + 16 + 1;
+    let block = 16 * 4 + 8 + 2 * kf * n + 16 + 16 + 4;
     let unbonding = kb + 1 + 8 + kf;
     (bond, fin, block, unbonding)
 }
@@ -595,7 +595,8 @@ impl<B: Key, F: Key> SharePool<B, F> {
     fn fin_at(&self, f: F, h: u32) -> Option<Fin> {
         let b = self.block_state(h)?;
         let fin = at(self.history.as_ref()?.fin_log.get(&f), h).unwrap_or(Fin { unit: b.unit, ..Fin::default() });
-        Some(fin.materialize(b.group_i, fin.unit))
+        // In the block's unit, so the line is scaled up before it is floored, as the live read does.
+        Some(fin.materialize(b.group_i, b.unit))
     }
 
     /// A bond's value after block `h`, if it was active then.
@@ -687,10 +688,10 @@ impl<B: Key, F: Key> SharePool<B, F> {
     pub fn history_bytes(&self) -> usize {
         let (kb, kf) = (std::mem::size_of::<B>(), std::mem::size_of::<F>());
         self.history.as_ref().map_or(0, |h| {
-            h.blocks.len() * (16 * 5 + 8)
+            h.blocks.len() * (16 * 6 + 8)
                 + h.rosters.iter().map(|(_, r)| 4 + kf * r.len()).sum::<usize>()
                 + h.bond_log.values().map(|l| l.len() * (kb + 4 + 16 + 8 + kf)).sum::<usize>()
-                + h.fin_log.values().map(|l| l.len() * (kf + 4 + 16 + 16 + 8 + 16 + 8)).sum::<usize>()
+                + h.fin_log.values().map(|l| l.len() * (kf + 4 + 16 + 16 + 8 + 16 + 8 + 16 + 16 + 1)).sum::<usize>()
         })
     }
 
@@ -956,12 +957,25 @@ impl<B: Key, F: Key> SharePool<B, F> {
         }
     }
 
+    /// Puts every roster finalizer with stake that is not in the roster pool into it: new
+    /// arrivals, and members that left it around a bond action (a member whose bank was empty
+    /// and whose last bond left, then re-bonded) while keeping their seat.
+    fn join_roster_members(&mut self, roster: &[F]) {
+        for &f in roster {
+            if self.fins.get(&f).is_some_and(|x| x.line() > 0 && !x.in_group) {
+                self.group_join(f);
+            }
+        }
+    }
+
     /// Under `roster_index`: the members are the roster's finalizers, so they stay out of the
     /// rank index; the roster is ranked from them, the top of the index (and its tie range at
     /// the N-th stake) and the idle banks that can reach it.
     fn compute_roster_indexed(&mut self) -> Vec<F> {
         let n = self.policy.roster_n;
-        let members: Vec<F> = self.roster.clone();
+        // Members are the finalizers actually in the roster pool; a seat whose finalizer has
+        // nothing left (or re-bonded and is now in the index) is found like any other candidate.
+        let members: Vec<F> = self.roster.iter().copied().filter(|f| self.fins.get(f).is_some_and(|x| x.in_group)).collect();
         let mut candidates: BTreeSet<F> = members.iter().copied().collect();
         candidates.extend(self.rank_index.iter().rev().take(n).map(|&(_, f)| f));
         let mut stakes: Vec<u64> = candidates.iter().map(|&f| self.stake_of(f)).collect();
@@ -1066,12 +1080,7 @@ impl<B: Key, F: Key> SharePool<B, F> {
         }
         if self.opts.banks != BankRep::RosterShares {
             if self.opts.roster_index {
-                let old = std::mem::take(&mut self.roster);
-                for &f in roster.iter().filter(|f| !old.contains(f)) {
-                    if self.fins.get(&f).is_some_and(|x| x.line() > 0 && !x.in_group) {
-                        self.group_join(f);
-                    }
-                }
+                self.join_roster_members(roster);
                 self.roster = roster.to_vec();
             }
             return;
@@ -1103,9 +1112,9 @@ impl<B: Key, F: Key> SharePool<B, F> {
                     x.bank_shares += minted;
                 });
             }
-            if self.opts.roster_index && self.fins.get(f).is_some_and(|x| x.line() > 0 && !x.in_group) {
-                self.group_join(*f);
-            }
+        }
+        if self.opts.roster_index {
+            self.join_roster_members(roster);
         }
         self.roster = roster.to_vec();
     }
