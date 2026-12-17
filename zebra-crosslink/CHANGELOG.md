@@ -15,8 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org).
   nodes cannot sign from one image. D28 is held back only by an `import-chain`'s last TFC, and a
   node no longer generates a new seed beside a D28 image or journal.
   `import-chain --keep-identity` runs on the configured seed and its signing image in place. The
-  database no longer opens the `tenderlink_wal_by_height` column family (an existing one is left
-  in place, unused). Merge only for a new chain.
+  database no longer creates, reads or writes the `tenderlink_wal_by_height` column family (an
+  existing one is left in place, unused). Merge only for a new chain.
 - A decided TFC is stored, synced and exported as its block and its certificate (fat pointer)
   only. The database no longer writes the `bft_proposal_sigs_by_height` column family (an existing
   one is left in place, unused). `BFT_DECISIONS` items are the height, the block and the fat
