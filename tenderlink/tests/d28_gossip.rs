@@ -9,7 +9,7 @@ fn config(ids: &[u8], weights: &[u64]) -> Config {
         [42; 32],
         ids.iter()
             .zip(weights)
-            .map(|(&i, &weight)| Member::legacy(VerificationKeyBytes::from(&key(i)).into(), weight))
+            .map(|(&i, &weight)| Member::single_ed25519(VerificationKeyBytes::from(&key(i)).into(), weight))
             .collect(),
         1024,
         3,

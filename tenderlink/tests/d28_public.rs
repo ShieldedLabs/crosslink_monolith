@@ -9,7 +9,7 @@ fn config(ids: &[u8], weights: &[u64]) -> Config {
         [42; 32],
         ids.iter()
             .zip(weights)
-            .map(|(&i, &weight)| Member::legacy(VerificationKeyBytes::from(&key(i)).into(), weight))
+            .map(|(&i, &weight)| Member::single_ed25519(VerificationKeyBytes::from(&key(i)).into(), weight))
             .collect(),
         1024,
         3,
@@ -1104,10 +1104,12 @@ fn deterministic_mixed_evidence_trace() {
     // longer waits for the propose timeout as Indeterminate did. It holds the
     // propose step's vote for its in-flight host check, and since this trace
     // never answers, the check lapses at its second periodic tick and the body
-    // is "no" (nil prevote) from then on, so the trace changes.
+    // is "no" (nil prevote) from then on, so the trace changes. Re-captured when
+    // each member's identity became its key's hash, which changes every signed
+    // vote's bytes.
     assert_eq!(
         digest.finalize().to_hex().as_str(),
-        "f8ce46f620e8ce2e1e630aeaa5b74031957044ca7060880eeae6394738809ff2"
+        "4f740b1c07588bc60ce30879e0261c918f34e707bb2d1ae6a55211900d54932a"
     );
 }
 
@@ -1119,7 +1121,7 @@ fn continuing_control_delivery_does_not_replace_proposal_service() {
     let c = Config::new(
         [42; 32],
         (0..4)
-            .map(|i| Member::legacy(VerificationKeyBytes::from(&key(i)).into(), 1))
+            .map(|i| Member::single_ed25519(VerificationKeyBytes::from(&key(i)).into(), 1))
             .collect(),
         1024,
         3,

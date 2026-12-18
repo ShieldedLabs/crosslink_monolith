@@ -429,9 +429,9 @@ fn key(index: usize) -> SigningKey {
 fn roster(nodes: usize) -> Vec<SortedRosterMember> {
     (0..nodes)
         .map(|i| SortedRosterMember {
-            hot_key: None,
+            hot_key: PublicKey::Ed25519(VerificationKeyBytes::from(&key(i)).into()),
             key_version: 0,
-            pub_key: PubKeyID(VerificationKeyBytes::from(&key(i)).into()),
+            pub_key: PubKeyID(zcash_primitives::bft::scheme::identity_of(&PublicKey::Ed25519(VerificationKeyBytes::from(&key(i)).into()))),
             stake: 1,
             cumulative_stake: i as u64 + 1,
         })
@@ -493,7 +493,9 @@ fn verify_pointer(
         stake += members[index].stake;
     }
     stake >= crate::decision_threshold(members.len() as u64, true)
-        && pointer.validate_signatures(&zcash_primitives::bft::VoteNamespace(*namespace))
+        && pointer.validate_signatures_with(&zcash_primitives::bft::VoteNamespace(*namespace), |identity| {
+            members.iter().find(|m| m.pub_key == identity).map(|m| m.hot_key.clone())
+        })
 }
 fn validate_body(
     value: &BlockValue,
@@ -1953,7 +1955,7 @@ mod tests {
         };
         let config = Config::new(
             [42; 32],
-            (0..4).map(|i| Member::legacy(VerificationKeyBytes::from(&key(i)).into(), 1)).collect(),
+            (0..4).map(|i| Member::single_ed25519(VerificationKeyBytes::from(&key(i)).into(), 1)).collect(),
             limits.max_body,
             10,
             Timeouts { propose: 100, prevote: 100, precommit: 100,

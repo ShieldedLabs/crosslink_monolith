@@ -102,7 +102,7 @@ fn config(weights: [u64; 4], crosslink: bool) -> Config {
     let members = keys()
         .iter()
         .zip(weights)
-        .map(|(key, weight)| Member::legacy(VerificationKeyBytes::from(key).into(), weight))
+        .map(|(key, weight)| Member::single_ed25519(VerificationKeyBytes::from(key).into(), weight))
         .collect();
     let t = Timeouts {
         propose: 30,
@@ -457,7 +457,7 @@ fn immutable_limits_reject_growth_without_writing_and_invalid_indices_do_not_pan
     let mut store = e.into_storage();
     let count = disk.count();
     let mut members = c.members().to_vec();
-    members.push(Member::legacy(VerificationKeyBytes::from(&SigningKey::from([99; 32])).into(), 1));
+    members.push(Member::single_ed25519(VerificationKeyBytes::from(&SigningKey::from([99; 32])).into(), 1));
     let larger = Config::new(c.domain(), members, c.max_body(), c.rho(), c.timeouts()).unwrap();
     assert_eq!(store.seal_config(&larger), Err(Error::Config));
     assert_eq!(store.write_body(0, &[0; 129]), Err(Error::Invalid));

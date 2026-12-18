@@ -218,6 +218,10 @@ impl Config {
     pub fn timeouts(&self) -> Timeouts {
         self.timeouts
     }
+    /// The hot key the member whose identity is `identity` signs with.
+    pub fn hot_key(&self, identity: &Id) -> Option<&PublicKey> {
+        self.members.iter().find(|m| m.identity == *identity).map(|m| &m.hot_key)
+    }
     pub fn members(&self) -> &[Member] {
         &self.members
     }
@@ -836,7 +840,7 @@ impl Storage for MemoryStore {
         self.configs[i] = Some(Config {
             domain: m.domain,
             crosslink: m.crosslink,
-            members: vec![Member::legacy([0; 32], 0); m.count],
+            members: vec![Member { identity: [0; 32], hot_key: PublicKey::Ed25519([0; 32]), key_version: 0, weight: 0 }; m.count],
             total: m.total,
             max_body: m.max_body,
             rho: m.rho,

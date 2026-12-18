@@ -1021,10 +1021,9 @@ fn check_staking_target_capability(tx: &Transaction, height: block::Height, netw
         // Retarget's claimed current target must be a valid capability too;
         // whether it matches the bond's actual target is a contextual check
         // in zebra-state (validate_delegation_bonds).
-        let legacy_identities = network.crosslink_parameters().legacy_identities;
         for addr in [staking_action.target_finalizer_address(), staking_action.from_finalizer_address()] {
             if let Some(addr) = addr {
-                if !addr.verify_on(network, height.0, legacy_identities) {
+                if !addr.verify_on(network, height.0) {
                     return Err(TransactionError::StakingActionInvalidFinalizerAddress {
                         pub_key: addr.pub_key,
                     });
@@ -1036,7 +1035,7 @@ fn check_staking_target_capability(tx: &Transaction, height: block::Height, netw
         // key's, its hot key is usable, and its cold key signed it. Whether its version is above
         // the one in force is a contextual check in zebra-state.
         if let Some(certificate) = staking_action.hot_key_certificate() {
-            certificate.check(&network.genesis_hash().0, legacy_identities).map_err(|error| {
+            certificate.check(&network.genesis_hash().0).map_err(|error| {
                 TransactionError::StakingActionHotKeyCertificateInvalid {
                     identity: zcash_primitives::bft::PubKeyID(certificate.identity),
                     reason: error.to_string(),

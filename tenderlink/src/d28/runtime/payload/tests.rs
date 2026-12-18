@@ -655,11 +655,9 @@ fn four_nodes_route_outline_requests_bodies_and_acks_with_bounded_leases() {
             let (mut config, _) = crate::d28::runtime::tests::fixture();
             config.initial_roster = (1..=4)
                 .map(|i| SortedRosterMember {
-                    hot_key: None,
+                    hot_key: crate::d28::PublicKey::Ed25519(VerificationKeyBytes::from(&SigningKey::from([i; 32])).into()),
                     key_version: 0,
-                    pub_key: PubKeyID(
-                        VerificationKeyBytes::from(&SigningKey::from([i; 32])).into(),
-                    ),
+                    pub_key: PubKeyID(zcash_primitives::bft::scheme::identity_of(&crate::d28::PublicKey::Ed25519(VerificationKeyBytes::from(&SigningKey::from([i; 32])).into()))),
                     stake: 1,
                     cumulative_stake: u64::from(i),
                 })

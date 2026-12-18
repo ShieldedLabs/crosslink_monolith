@@ -4,6 +4,7 @@
 //! representation keeps them passing, and one that does not is a consensus change.
 
 use super::*;
+use super::tests::signer_is_its_key;
 use std::string::String;
 
 const PK: PubKeyID = PubKeyID([1; 32]);
@@ -201,7 +202,7 @@ fn kat_pow_header_bytes_and_hash() {
 #[test]
 fn kat_fat_pointer_bytes() {
     let fat_pointer = signed_fat_pointer(&NIL_NAMESPACE);
-    assert!(fat_pointer.validate_signatures(&NIL_NAMESPACE));
+    assert!(fat_pointer.validate_signatures_with(&NIL_NAMESPACE, signer_is_its_key));
     let mut bytes = Vec::new();
     fat_pointer.zcash_serialize(&mut bytes).expect("writing to a Vec never fails");
     assert_eq!(hex::encode(&bytes), "02020202020202020202020202020202020202020202020202020202020202020807060504030201050000800200ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c01ebd8a54f9aad095674d0d23f2ad00eac58de37656130ccbe4ef7e5a10daeec4b85af98d7553d4970b9f3a8ee1d36bc83bf79df6b56ccc32cba5b61e5dd7ccc0c1398f62c6d1a457c51ba6a4b5f3dbd2f69fca93216218dc8997e416bd17d93ca01a3cbca37c6ee980f5f963620596df4f43fcda7b366bf228e11e862920735349d59ff325e3e5cb4354f1dd6f82c9d26ba6967621801c20d6d2e68a44ef2d46204");
@@ -211,8 +212,8 @@ fn kat_fat_pointer_bytes() {
 
     // Under a namespace the same votes sign different bytes, so the pointer changes with it.
     let namespaced = signed_fat_pointer(&NAMESPACE);
-    assert!(namespaced.validate_signatures(&NAMESPACE));
-    assert!(!namespaced.validate_signatures(&NIL_NAMESPACE));
+    assert!(namespaced.validate_signatures_with(&NAMESPACE, signer_is_its_key));
+    assert!(!namespaced.validate_signatures_with(&NIL_NAMESPACE, signer_is_its_key));
     assert_eq!(hex::encode(namespaced.to_bytes()), "02020202020202020202020202020202020202020202020202020202020202020807060504030201050000800200ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c0161094f433ffd0badb975931c24e05671b23f600892220d4ce36ffdc53ba2aabf9bf691b462055ce61bf142b5234a3f6ac8be0e70c62f037538c88338733862001398f62c6d1a457c51ba6a4b5f3dbd2f69fca93216218dc8997e416bd17d93ca012f023a691e1072ab5be5e6f37794ac2306c56e175403358fcbffc4a578d90c22e02f73639439fe680b6713109bd90e13efdeb0aa04a80b4d16712da4da40480f");
 
     assert_eq!(hex::encode(FatPointerToTFC::null().to_bytes()), "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000");

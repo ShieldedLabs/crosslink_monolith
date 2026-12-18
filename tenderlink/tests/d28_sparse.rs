@@ -99,7 +99,7 @@ fn config(weights: [u64; 4], crosslink: bool) -> Config {
     let members = weights
         .into_iter()
         .enumerate()
-        .map(|(i, weight)| Member::legacy(VerificationKeyBytes::from(&key(i)).into(), weight))
+        .map(|(i, weight)| Member::single_ed25519(VerificationKeyBytes::from(&key(i)).into(), weight))
         .collect();
     let timeouts = Timeouts {
         propose: 30,

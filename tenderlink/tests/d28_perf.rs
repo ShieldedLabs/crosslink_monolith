@@ -26,7 +26,7 @@ fn config(n: usize) -> Config {
     Config::new(
         [28; 32],
         (0..n)
-            .map(|i| Member::legacy(VerificationKeyBytes::from(&key(i)).into(), 1))
+            .map(|i| Member::single_ed25519(VerificationKeyBytes::from(&key(i)).into(), 1))
             .collect(),
         1024,
         3,

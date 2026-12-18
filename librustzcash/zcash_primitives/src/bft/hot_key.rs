@@ -51,8 +51,7 @@ pub struct PublishedHotKey {
 pub enum CertificateError {
     /// It names another chain's genesis block.
     WrongChain,
-    /// Its identity is not its cold key's: neither the hash of the tagged cold key nor, where
-    /// the network allows legacy identities, the Ed25519 cold key's own bytes.
+    /// Its identity is not the hash of its tagged cold key.
     ColdKeyNotIdentity,
     /// The cold key did not sign it.
     BadColdSignature,
@@ -147,21 +146,18 @@ impl HotKeyCertificate {
         reader.is_empty().then_some(certificate)
     }
 
-    /// Whether `identity` is the cold key's: the hash of the tagged cold key, or, where the
-    /// network allows legacy identities (PoC shortcut S4), an Ed25519 cold key whose bytes are
-    /// the identity, as a finalizer key from before cold keys is.
-    pub fn names_cold_keys_identity(&self, legacy_identities: bool) -> bool {
+    /// Whether `identity` is the cold key's: the hash of the tagged cold key.
+    pub fn names_cold_keys_identity(&self) -> bool {
         identity_of(&self.cold_key) == self.identity
-            || (legacy_identities && self.cold_key == PublicKey::Ed25519(self.identity))
     }
 
     /// The rules a certificate meets on its own, for a chain whose genesis block hash is
     /// `chain_id`. Whether its version is above the one in force is a rule of the chain.
-    pub fn check(&self, chain_id: &[u8; 32], legacy_identities: bool) -> Result<(), CertificateError> {
+    pub fn check(&self, chain_id: &[u8; 32]) -> Result<(), CertificateError> {
         if self.chain_id != *chain_id {
             return Err(CertificateError::WrongChain);
         }
-        if !self.names_cold_keys_identity(legacy_identities) {
+        if !self.names_cold_keys_identity() {
             return Err(CertificateError::ColdKeyNotIdentity);
         }
         if !hot_key_is_usable(&self.hot_key) {
@@ -277,12 +273,13 @@ pub const NODE_HOT_KEY_SPEC: KeySpec = if cfg!(feature = "bonsai") {
     KeySpec::Ed25519
 };
 
-/// A node's cold key, from its secret, for an identity that is the hash of its cold key (PoC
-/// shortcut S5: the cold key lives on the node, not air-gapped). Bonsai where this build has it.
-pub fn node_cold_key(node_secret: &[u8; 32]) -> Result<SecretKey, scheme::Error> {
+/// A node's cold key of kind `spec`, from its secret: its identity is the hash of this key (PoC
+/// shortcut S5: the cold key lives on the node, not air-gapped). A node uses
+/// [`NODE_HOT_KEY_SPEC`]; tests derive Ed25519 keys from a secret the same way.
+pub fn node_cold_key(node_secret: &[u8; 32], spec: KeySpec) -> Result<SecretKey, scheme::Error> {
     let hash = Params::new().hash_length(32).personal(b"Crosslink_ColdSd").hash(node_secret);
     let seed: [u8; 32] = hash.as_bytes().try_into().expect("32-byte hash");
-    SecretKey::derive(NODE_HOT_KEY_SPEC, &seed, 0)
+    SecretKey::derive(spec, &seed, 0)
 }
 
 /// For messages: a certificate's identity, version and hot key in a line.
@@ -321,8 +318,8 @@ mod tests {
         let bytes = certificate.to_bytes();
         assert_eq!(bytes.len(), 1 + 32 + 32 + 8 + 33 + 33 + 65);
         assert_eq!(HotKeyCertificate::from_bytes(&bytes), Some(certificate.clone()));
-        assert_eq!(certificate.check(&CHAIN, false), Ok(()));
-        assert_eq!(certificate.check(&[8; 32], false), Err(CertificateError::WrongChain));
+        assert_eq!(certificate.check(&CHAIN), Ok(()));
+        assert_eq!(certificate.check(&[8; 32]), Err(CertificateError::WrongChain));
         assert_eq!(HotKeyCertificate::from_bytes(&bytes[..bytes.len() - 1]), None, "short");
         let mut long = bytes.clone();
         long.push(0);
@@ -337,27 +334,28 @@ mod tests {
         let certificate = certificate();
         let mut version = certificate.clone();
         version.key_version = 3;
-        assert_eq!(version.check(&CHAIN, false), Err(CertificateError::BadColdSignature));
+        assert_eq!(version.check(&CHAIN), Err(CertificateError::BadColdSignature));
         let mut key = certificate.clone();
         key.hot_key = hot(3);
-        assert_eq!(key.check(&CHAIN, false), Err(CertificateError::BadColdSignature));
+        assert_eq!(key.check(&CHAIN), Err(CertificateError::BadColdSignature));
         let mut chain = certificate.clone();
         chain.chain_id = [8; 32];
-        assert_eq!(chain.check(&[8; 32], false), Err(CertificateError::BadColdSignature));
+        assert_eq!(chain.check(&[8; 32]), Err(CertificateError::BadColdSignature));
         let mut signature = certificate.clone();
         signature.cold_signature.body_mut()[0] ^= 1;
-        assert_eq!(signature.check(&CHAIN, false), Err(CertificateError::BadColdSignature));
+        assert_eq!(signature.check(&CHAIN), Err(CertificateError::BadColdSignature));
     }
 
+    /// An identity is the hash of its cold key and nothing else: an Ed25519 cold key whose own
+    /// bytes are named as the identity certifies nothing.
     #[test]
-    fn a_legacy_identity_certifies_with_its_own_key_only_where_the_network_allows() {
+    fn only_the_cold_keys_hash_is_its_identity() {
         let cold = cold();
-        let PublicKey::Ed25519(identity) = cold.public_key() else { unreachable!() };
-        let certificate = HotKeyCertificate::sign(CHAIN, identity, 1, hot(1), &cold).unwrap();
-        assert_eq!(certificate.check(&CHAIN, true), Ok(()));
-        assert_eq!(certificate.check(&CHAIN, false), Err(CertificateError::ColdKeyNotIdentity));
+        let PublicKey::Ed25519(key_bytes) = cold.public_key() else { unreachable!() };
+        let certificate = HotKeyCertificate::sign(CHAIN, key_bytes, 1, hot(1), &cold).unwrap();
+        assert_eq!(certificate.check(&CHAIN), Err(CertificateError::ColdKeyNotIdentity));
         let other = HotKeyCertificate::sign(CHAIN, [5; 32], 1, hot(1), &cold).unwrap();
-        assert_eq!(other.check(&CHAIN, true), Err(CertificateError::ColdKeyNotIdentity));
+        assert_eq!(other.check(&CHAIN), Err(CertificateError::ColdKeyNotIdentity));
     }
 
     #[test]
@@ -368,7 +366,7 @@ mod tests {
         let mut identity_point = [0u8; 32];
         identity_point[0] = 1;
         let small = HotKeyCertificate::sign(CHAIN, identity, 1, PublicKey::Ed25519(identity_point), &cold).unwrap();
-        assert_eq!(small.check(&CHAIN, false), Err(CertificateError::UnusableHotKey));
+        assert_eq!(small.check(&CHAIN), Err(CertificateError::UnusableHotKey));
     }
 
     #[test]

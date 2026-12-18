@@ -46,7 +46,7 @@ fn config(weights: &[u64]) -> Config {
         weights
             .iter()
             .enumerate()
-            .map(|(i, &weight)| Member::legacy(VerificationKeyBytes::from(&key(i)).into(), weight))
+            .map(|(i, &weight)| Member::single_ed25519(VerificationKeyBytes::from(&key(i)).into(), weight))
             .collect(),
         1 << 20,
         RHO,

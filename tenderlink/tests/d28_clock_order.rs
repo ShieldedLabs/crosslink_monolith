@@ -80,9 +80,9 @@ fn config() -> RuntimeConfig {
         .into_iter()
         .enumerate()
         .map(|(i, (stake, cumulative_stake))| SortedRosterMember {
-            hot_key: None,
+            hot_key: tenderlink::d28::PublicKey::Ed25519(VerificationKeyBytes::from(&key(i as u8)).into()),
             key_version: 0,
-            pub_key: PubKeyID(VerificationKeyBytes::from(&key(i as u8)).into()),
+            pub_key: PubKeyID(zcash_primitives::bft::scheme::identity_of(&tenderlink::d28::PublicKey::Ed25519(VerificationKeyBytes::from(&key(i as u8)).into()))),
             stake,
             cumulative_stake,
         })
@@ -107,7 +107,7 @@ fn core_config(config: &RuntimeConfig) -> Config {
         config
             .initial_roster
             .iter()
-            .map(|m| Member::legacy(m.pub_key.0, m.stake))
+            .map(|m| Member { identity: m.pub_key.0, hot_key: m.hot_key.clone(), key_version: m.key_version, weight: m.stake })
             .collect(),
         config.max_body,
         config.rho,

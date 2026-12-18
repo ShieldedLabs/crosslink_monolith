@@ -17,7 +17,7 @@ fn config(namespace: Id, weights: &[u64]) -> Config {
         weights
             .iter()
             .enumerate()
-            .map(|(i, &weight)| Member::legacy(VerificationKeyBytes::from(&key(i)).into(), weight))
+            .map(|(i, &weight)| Member::single_ed25519(VerificationKeyBytes::from(&key(i)).into(), weight))
             .collect(),
         4096,
         u64::MAX / 2,
@@ -161,10 +161,10 @@ fn chain_votes_match_existing_bytes_parser_and_namespaces() {
                     signed.extend_from_slice(&namespace);
                     assert_eq!(v.signature, Sig::ed25519(key(2).sign(&signed).to_bytes()));
                     assert!(v.verify(&c));
-                    let vk = VerificationKey::try_from(VerificationKeyBytes::from(
-                        c.members()[2].identity,
-                    ))
-                    .unwrap();
+                    let PublicKey::Ed25519(hot_key) = c.members()[2].hot_key else {
+                        unreachable!("the test's keys are Ed25519")
+                    };
+                    let vk = VerificationKey::try_from(VerificationKeyBytes::from(hot_key)).unwrap();
                     let raw: [u8; 64] = v.signature.as_bytes()[1..].try_into().unwrap();
                     assert!(vk.verify(&Signature::from(raw), &signed).is_ok());
                     assert!(!v.verify(&config([92; 32], &[1, 1, 1, 1])));
@@ -231,7 +231,7 @@ fn exported_decisions_validate_and_roundtrip_without_resigning_or_reordering() {
                     let pointer =
                         decision_fat_pointer(&c, u64::from(height), p, decision(&h, &votes))
                             .unwrap();
-                    assert!(pointer.validate_signatures(&zcash_primitives::bft::VoteNamespace(namespace)));
+                    assert!(pointer.validate_signatures_with(&zcash_primitives::bft::VoteNamespace(namespace), |identity| c.hot_key(&identity.0).cloned()));
                     assert_eq!(pointer.points_at_block_hash(), b.blake3_hash());
                     // certificate_is_valid in zebra-state requires strictly
                     // increasing active-roster positions, not just valid sigs.
@@ -273,7 +273,7 @@ fn exported_decisions_validate_and_roundtrip_without_resigning_or_reordering() {
                         decision_fat_pointer(&c, u64::from(height), p, g).unwrap(),
                         pointer
                     );
-                    assert!(!pointer.validate_signatures(&zcash_primitives::bft::VoteNamespace([20; 32])));
+                    assert!(!pointer.validate_signatures_with(&zcash_primitives::bft::VoteNamespace([20; 32]), |identity| c.hot_key(&identity.0).cloned()));
                 }
             }
         }
@@ -600,7 +600,7 @@ fn engine_decisions_and_recovery_use_keyed_bodies_and_original_signatures() {
         assert_eq!(e.view().unwrap().step, Step::Decided);
         assert_eq!(s.decisions.len(), 1);
         let pointer = s.decisions[0].clone();
-        assert!(pointer.validate_signatures(&zcash_primitives::bft::VoteNamespace(namespace)));
+        assert!(pointer.validate_signatures_with(&zcash_primitives::bft::VoteNamespace(namespace), |identity| c.hot_key(&identity.0).cloned()));
         let last_write = e.storage().writes;
         let mut out = Recorder {
             config: Some(c.clone()),
@@ -711,7 +711,7 @@ fn received_chain_decision_retains_keyed_body_across_pending_recovery() {
     assert_eq!(e.view().unwrap().step, Step::Decided);
     assert_eq!(out.decisions.len(), 1);
     let pointer = &out.decisions[0];
-    assert!(pointer.validate_signatures(&zcash_primitives::bft::VoteNamespace(c.domain())));
+    assert!(pointer.validate_signatures_with(&zcash_primitives::bft::VoteNamespace(c.domain()), |identity| c.hot_key(&identity.0).cloned()));
     assert_eq!(pointer.points_at_block_hash().0, c.body_id(&bytes));
     assert_eq!(
         pointer

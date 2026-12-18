@@ -61,7 +61,7 @@ reference implementation uses where it differs; it appears nowhere else in the b
 
 **Finalizer.** A participant that votes in bounded Tendermint, with voting power equal to the stake delegated to it. Defined in [Staking § Finalizers](zips/draft-shieldedlabs-crosslink-staking.md#finalizers). Code: validator, in `tenderlink`.
 
-**Finalizer address.** A finalizer's public key with its signature consenting to act as a finalizer; bonds are delegated to it. Defined in [Staking § Finalizers](zips/draft-shieldedlabs-crosslink-staking.md#finalizers). Code: `FinalizerAddress`.
+**Finalizer address.** What bonds are delegated to: a finalizer's identity, the hash of its cold key, with an all-zero signature, or an Ed25519 public key with its signature consenting to act as a finalizer, which holds no seat, as no cold key hashes to it. Defined in [Staking § Finalizers](zips/draft-shieldedlabs-crosslink-staking.md#finalizers). Code: `FinalizerAddress`.
 
 **Finalizer commission.** The share of staking rewards paid to roster finalizers. Defined in [Staking § Finalizer commission](zips/draft-shieldedlabs-crosslink-staking.md#finalizer-commission). Code: `FINALIZER_COMMISSION_DIVISOR`.
 

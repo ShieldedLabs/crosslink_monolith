@@ -165,7 +165,7 @@ impl PartialEq for VotingRoster {
             && self.strict_quorum == other.strict_quorum
             && self.roster.len() == other.roster.len()
             && self.roster.iter().zip(&other.roster).all(|(a, b)| {
-                (a.pub_key, a.stake, a.key_version) == (b.pub_key, b.stake, b.key_version) && a.hot_key() == b.hot_key()
+                (a.pub_key, a.stake, a.key_version, &a.hot_key) == (b.pub_key, b.stake, b.key_version, &b.hot_key)
             })
     }
 }
@@ -175,7 +175,7 @@ impl VotingRoster {
     /// its signer; a signer outside the roster fails.
     pub fn signatures_are_valid(&self, fat_pointer: &FatPointerToTFC) -> bool {
         fat_pointer.validate_signatures_with(&self.vote_namespace, |identity| {
-            self.roster.iter().find(|member| member.pub_key == identity).map(SortedRosterMember::hot_key)
+            self.roster.iter().find(|member| member.pub_key == identity).map(|member| member.hot_key.clone())
         })
     }
 }
@@ -749,37 +749,33 @@ pub struct BftLaunch {
     pub image_path: std::path::PathBuf,
 }
 
-/// A node's finalizer keys, from its secret (PoC shortcut S5: the cold key lives on the node).
+/// A node's finalizer keys, from its secret (PoC shortcut S5: the cold key lives on the node). Its
+/// identity is the hash of its cold key, and its hot keys derive from the secret by version.
 #[derive(Clone)]
 pub struct NodeFinalizerKeys {
     /// What D28 signs with: the identity's hot keys, by version.
     pub hot_keys: tenderlink::d28::HotKeys,
-    /// What certifies the hot keys: the Ed25519 finalizer key, whose bytes are the identity, on a
-    /// network with legacy identities; else a cold key whose hash is the identity.
+    /// What certifies the hot keys: the cold key, whose hash is the identity.
     pub cold_key: Arc<zcash_primitives::bft::scheme::SecretKey>,
 }
 
 impl NodeFinalizerKeys {
-    /// The keys a node derives from `secret`. On a network with legacy identities its identity
-    /// stays its Ed25519 finalizer key, version 0 of its hot keys; newer versions derive from the
-    /// secret. Without them its identity is the hash of a cold key derived from the secret.
-    pub fn from_secret(secret: &[u8; 32], legacy_identities: bool) -> Result<NodeFinalizerKeys, String> {
+    /// The keys a node derives from `secret`, of the kind this build's node keys are
+    /// ([`zcash_primitives::bft::hot_key::NODE_HOT_KEY_SPEC`]).
+    pub fn from_secret(secret: &[u8; 32]) -> Result<NodeFinalizerKeys, String> {
+        NodeFinalizerKeys::from_secret_as(secret, zcash_primitives::bft::hot_key::NODE_HOT_KEY_SPEC)
+    }
+
+    /// The keys of kind `spec` derived from `secret`: the cold key, whose hash is the identity,
+    /// and hot keys from version 0. Tests derive Ed25519 keys for synthetic finalizers this way.
+    pub fn from_secret_as(secret: &[u8; 32], spec: zcash_primitives::bft::scheme::KeySpec) -> Result<NodeFinalizerKeys, String> {
         use zcash_primitives::bft::{hot_key, scheme};
-        let hot_seed = hot_key::node_hot_key_seed(secret);
-        if legacy_identities {
-            let (signing_key, _) = zcash_primitives::bft::finalizer_key_from_node_secret(secret);
-            Ok(NodeFinalizerKeys {
-                hot_keys: tenderlink::d28::HotKeys::legacy_with_seed(signing_key.clone(), hot_key::NODE_HOT_KEY_SPEC, hot_seed),
-                cold_key: Arc::new(scheme::SecretKey::Ed25519(signing_key)),
-            })
-        } else {
-            let cold_key = hot_key::node_cold_key(secret).map_err(|error| format!("the cold key does not derive: {error:?}"))?;
-            let identity = scheme::identity_of(&cold_key.public_key());
-            Ok(NodeFinalizerKeys {
-                hot_keys: tenderlink::d28::HotKeys::derived(identity, hot_key::NODE_HOT_KEY_SPEC, hot_seed, 0),
-                cold_key: Arc::new(cold_key),
-            })
-        }
+        let cold_key = hot_key::node_cold_key(secret, spec).map_err(|error| format!("the cold key does not derive: {error:?}"))?;
+        let identity = scheme::identity_of(&cold_key.public_key());
+        Ok(NodeFinalizerKeys {
+            hot_keys: tenderlink::d28::HotKeys::derived(identity, spec, hot_key::node_hot_key_seed(secret), 0),
+            cold_key: Arc::new(cold_key),
+        })
     }
 
     pub fn identity(&self) -> PubKeyID {
@@ -993,7 +989,7 @@ pub fn roster_for_bft_height(
 ) -> (Vec<SortedRosterMember>, VotingRoster) {
     let watermark = roster_snapshot_height.map_or(BlockHeight64(0), BlockHeight64::from);
     let terminated = terminated_finalizers_at(slashforks, bft_height, watermark);
-    let roster = tenderlink_roster_for(stakes, &terminated, network.crosslink_parameters().legacy_identities);
+    let roster = tenderlink_roster_for(stakes, &terminated);
     let strict_quorum = strict_quorum_at(network, roster_snapshot_height);
     let voting = VotingRoster {
         roster: roster[..roster.len().min(network.crosslink_parameters().active_roster_max_n)].to_vec(),
@@ -1042,39 +1038,23 @@ pub fn certificate_is_valid(fat_pointer: &FatPointerToTFC, bft_height: BftHeight
     voting.signatures_are_valid(fat_pointer)
 }
 
-/// [`tenderlink_roster_for`] on a network with legacy identities.
-pub fn tenderlink_roster_from_internal(
-    vals: &[RosterMember],
-    terminated: &HashSet<PubKeyID>,
-) -> Vec<SortedRosterMember> {
-    tenderlink_roster_for(vals, terminated, true)
-}
-
 /// Build the tenderlink consensus roster from the stored roster, excluding any finalizer in
 /// `terminated` (terminated by a user-led slashfork; see [`terminated_finalizers_at`]). Pass an
 /// empty set to build the roster unfiltered.
 ///
-/// Each member signs with the hot key its snapshot names. A member with none signs with its
-/// identity's own Ed25519 key at version 0 where the network has `legacy_identities` (PoC
-/// shortcut S4), and has no seat where it does not (D7): nothing it signed could verify. Every
-/// member this returns names its key, so a roster built here never leaves the legacy key to
-/// [`SortedRosterMember::hot_key`]'s default, which knows nothing of the network.
+/// Each member signs with the hot key its snapshot names. A member with none has no seat (D7):
+/// nothing it signed could verify.
 pub fn tenderlink_roster_for(
     vals: &[RosterMember],
     terminated: &HashSet<PubKeyID>,
-    legacy_identities: bool,
 ) -> Vec<SortedRosterMember> {
     let mut ret: Vec<SortedRosterMember> = vals
         .iter()
         .filter_map(|v| {
-            let (hot_key, key_version) = match &v.hot_key {
-                Some(published) => (published.hot_key.clone(), published.key_version),
-                None if legacy_identities => (zcash_primitives::bft::scheme::PublicKey::Ed25519(v.pub_key.0), 0),
-                None => return None,
-            };
+            let published = v.hot_key.as_ref()?;
             Some(SortedRosterMember {
-                hot_key: Some(hot_key),
-                key_version,
+                hot_key: published.hot_key.clone(),
+                key_version: published.key_version,
                 pub_key: v.pub_key,
                 stake: v.voting_power,
                 cumulative_stake: 0,
@@ -3749,7 +3729,7 @@ mod tests {
         BftLaunch {
             max_bft_addresses: 0,
             payload_mode: Default::default(),
-            hot_keys: tenderlink::d28::HotKeys::legacy(test_signing_key()),
+            hot_keys: tenderlink::d28::HotKeys::from(test_signing_key()),
             public_address: "127.0.0.1:0".to_owned(),
             network: None,
             image_path,
@@ -3763,11 +3743,11 @@ mod tests {
             Timeouts, Vote, VoteContent, VoteKind, Votes};
         let keys = [SigningKey::from([1; 32]), SigningKey::from([2; 32])];
         let members: Vec<_> = keys.iter().zip([7, 5]).map(|(key, weight)| {
-            Member::legacy(VerificationKeyBytes::from(key).into(), weight)
+            Member::single_ed25519(VerificationKeyBytes::from(key).into(), weight)
         }).collect();
         let roster: Vec<_> = members.iter().scan(0, |cumulative, member| {
             *cumulative += member.weight;
-            Some(SortedRosterMember { hot_key: None, key_version: 0, pub_key: PubKeyID(member.identity), stake: member.weight,
+            Some(SortedRosterMember { hot_key: member.hot_key.clone(), key_version: 0, pub_key: PubKeyID(member.identity), stake: member.weight,
                 cumulative_stake: *cumulative })
         }).collect();
         let block = test_block(2);
@@ -3862,6 +3842,21 @@ mod tests {
         ).expect("an ephemeral database opens")
     }
 
+    /// The hot key of each identity in `stakes`, at version 0, as a snapshot names it: the test
+    /// signing key's for its identity (`identity_of_key`), which signs these tests' votes, and for
+    /// any other identity an Ed25519 key of the identity's own bytes, which no test signs with.
+    fn published_hot_keys(stakes: &[(PubKeyID, u64)]) -> Vec<(PubKeyID, zcash_primitives::bft::hot_key::PublishedHotKey)> {
+        let signer = test_signing_key();
+        stakes
+            .iter()
+            .map(|&(identity, _)| {
+                let key_bytes = if identity == identity_of_key(&signer) { ed25519_zebra::VerificationKeyBytes::from(&signer).into() } else { identity.0 };
+                let hot_key = zcash_primitives::bft::scheme::PublicKey::Ed25519(key_bytes);
+                (identity, zcash_primitives::bft::hot_key::PublishedHotKey { key_version: 0, hot_key })
+            })
+            .collect()
+    }
+
     /// Isolated lookup rows only: no network, votes, or full decision history is exercised.
     fn snapshot_test_writer(height: Option<Height>, stakes: Option<Vec<(PubKeyID, u64)>>) -> WriteBlockWorkerTask {
         use crate::service::{chain_tip::ChainTipSender, finalized_state::TypedColumnFamily, non_finalized_state::NonFinalizedState};
@@ -3874,7 +3869,7 @@ mod tests {
         }
         if let Some(stakes) = stakes {
             state.db.aggregated_stakes_by_hash_cf().new_batch_for_writing()
-                .zs_insert(&hash(1), &AggregatedStakes(stakes, Vec::new())).write_batch().unwrap();
+                .zs_insert(&hash(1), &AggregatedStakes(stakes.clone(), published_hot_keys(&stakes))).write_batch().unwrap();
         }
         let non_finalized = NonFinalizedState::new(&Network::Mainnet, Default::default());
         let (sender, _) = tokio::sync::watch::channel(non_finalized.clone());
@@ -3901,39 +3896,35 @@ mod tests {
     /// and names the key D28 signs with for a roster entry of that version; it becomes the newest
     /// only once published, not when signed.
     #[test]
-    fn node_keys_certify_hot_keys_in_both_identity_modes() {
-        use zcash_primitives::bft::scheme::{identity_of, Scheme};
+    fn node_keys_certify_hot_keys() {
+        use zcash_primitives::bft::scheme::{identity_of, KeySpec, Scheme};
         const SECRET: [u8; 32] = [0x31; 32];
         const CHAIN: [u8; 32] = [0x32; 32];
-        for legacy in [true, false] {
-            let keys = NodeFinalizerKeys::from_secret(&SECRET, legacy).unwrap();
-            let expected_identity = if legacy {
-                zcash_primitives::bft::finalizer_key_from_node_secret(&SECRET).1
-            } else {
-                PubKeyID(identity_of(&keys.cold_key.public_key()))
-            };
-            assert_eq!(keys.identity(), expected_identity, "legacy {legacy}");
-            let version = if legacy { 1 } else { 0 };
-            let certificate = keys.certify(CHAIN, version).unwrap();
-            assert_eq!(certificate.check(&CHAIN, legacy), Ok(()), "legacy {legacy}");
-            assert_eq!(certificate.check(&CHAIN, !legacy).is_ok(), !legacy, "a legacy cold key certifies only with legacy identities");
-            assert_eq!(certificate.hot_key.scheme(), Scheme::Bonsai040);
-            // Signing the certificate leaves the newest where it was; the certificate in the best
-            // chain moves it.
-            assert_eq!(keys.hot_keys.newest(), 0, "legacy {legacy}: newest before the certificate is mined");
-            keys.hot_keys.follow_published(Some((version, &certificate.hot_key)));
-            assert_eq!(keys.hot_keys.newest(), version, "legacy {legacy}: newest once it is");
-            let member = tenderlink::d28::Member {
-                identity: certificate.identity,
-                hot_key: certificate.hot_key.clone(),
-                key_version: version,
-                weight: 1,
-            };
-            assert!(keys.hot_keys.signs_as(&member), "legacy {legacy}");
+        for (spec, scheme) in [(zcash_primitives::bft::hot_key::NODE_HOT_KEY_SPEC, Scheme::Bonsai040), (KeySpec::Ed25519, Scheme::Ed25519)] {
+            let keys = NodeFinalizerKeys::from_secret_as(&SECRET, spec).unwrap();
+            assert_eq!(keys.identity(), PubKeyID(identity_of(&keys.cold_key.public_key())), "{scheme:?}");
+            for version in [0, 1] {
+                let certificate = keys.certify(CHAIN, version).unwrap();
+                assert_eq!(certificate.check(&CHAIN), Ok(()), "{scheme:?} version {version}");
+                assert_eq!(certificate.hot_key.scheme(), scheme);
+                // Signing the certificate leaves the newest where it was; the certificate in the
+                // best chain moves it.
+                keys.hot_keys.follow_published(None);
+                assert_eq!(keys.hot_keys.newest(), 0, "{scheme:?}: newest before the certificate is mined");
+                keys.hot_keys.follow_published(Some((version, &certificate.hot_key)));
+                assert_eq!(keys.hot_keys.newest(), version, "{scheme:?}: newest once it is");
+                let member = tenderlink::d28::Member {
+                    identity: certificate.identity,
+                    hot_key: certificate.hot_key.clone(),
+                    key_version: version,
+                    weight: 1,
+                };
+                assert!(keys.hot_keys.signs_as(&member), "{scheme:?} version {version}");
+            }
         }
-        // With legacy identities version 0 is the Ed25519 finalizer key itself.
-        let keys = NodeFinalizerKeys::from_secret(&SECRET, true).unwrap();
-        assert!(keys.hot_keys.signs_as(&tenderlink::d28::Member::legacy(keys.identity().0, 1)));
+        // The identity is the cold key's hash, never a hot key's own bytes.
+        let keys = NodeFinalizerKeys::from_secret_as(&SECRET, KeySpec::Ed25519).unwrap();
+        assert!(!keys.hot_keys.signs_as(&tenderlink::d28::Member::single(keys.hot_keys.public_key(0).unwrap(), 1)));
     }
 
     #[test]
@@ -3966,7 +3957,7 @@ mod tests {
         let _init_guard = zebra_test::init();
         let writer = snapshot_test_writer(Some(Height(10)), Some(Vec::new()));
         let mut chain = BftChain::new();
-        chain.roster = vec![RosterMember { pub_key: PubKeyID([9; 32]), voting_power: 10, ..Default::default() }];
+        chain.roster = vec![RosterMember { pub_key: PubKeyID([9; 32]), voting_power: 10, hot_key: published_hot_keys(&[(PubKeyID([9; 32]), 10)]).pop().map(|(_, key)| key), ..Default::default() }];
         let tip = apply_snapshot_fixture(&mut chain, &writer).unwrap_or_else(|refusal| panic!("{}", refusal.why));
         assert_eq!(chain.blocks.len(), 1);
         assert_eq!(tip.final_snapshot, Some((Height(10), hash(1))));
@@ -4033,7 +4024,7 @@ mod tests {
             let hash = host_pow_block(height).hash();
             let cf = self.writer.finalized_state.db.aggregated_stakes_by_hash_cf();
             match stakes {
-                Some(stakes) => cf.new_batch_for_writing().zs_insert(&hash, &AggregatedStakes(stakes, Vec::new())).write_batch(),
+                Some(stakes) => cf.new_batch_for_writing().zs_insert(&hash, &AggregatedStakes(stakes.clone(), published_hot_keys(&stakes))).write_batch(),
                 None => cf.new_batch_for_writing().zs_delete(&hash).write_batch(),
             }.unwrap();
         }
@@ -4145,7 +4136,7 @@ mod tests {
     }
 
     fn host_stakes(weight: u64) -> Vec<(PubKeyID, u64)> {
-        vec![(PubKeyID(ed25519_zebra::VerificationKeyBytes::from(&test_signing_key()).into()), weight)]
+        vec![(identity_of_key(&test_signing_key()), weight)]
     }
 
     #[test]
@@ -4322,7 +4313,7 @@ mod tests {
             let _init = zebra_test::init();
             const CHAIN: [u8; 32] = [0x34; 32];
             let mut fixture = HostFixture::new(3);
-            let keys = NodeFinalizerKeys::from_secret(&[0x33; 32], true).unwrap();
+            let keys = NodeFinalizerKeys::from_secret(&[0x33; 32]).unwrap();
             let identity = keys.identity();
             let publish = |fixture: &HostFixture, version: Option<u64>| {
                 let cf = fixture.writer.finalized_state.db.finalizer_hot_key_by_id_cf();
@@ -4499,7 +4490,12 @@ mod tests {
             zebra_chain::parameters::testnet::ConfiguredActivationHeights { featurenet_upgrade_2: Some(50), ..Default::default() },
         ));
         let slashforks: &[SlashForkConfig] = &[];
-        let member = |k: u8, stake: u64| RosterMember { pub_key: PubKeyID([k; 32]), voting_power: stake, ..Default::default() };
+        let member = |k: u8, stake: u64| RosterMember {
+            pub_key: PubKeyID([k; 32]),
+            voting_power: stake,
+            hot_key: Some(zcash_primitives::bft::hot_key::PublishedHotKey { key_version: 0, hot_key: zcash_primitives::bft::scheme::PublicKey::Ed25519([k; 32]) }),
+            ..Default::default()
+        };
         let final_at = |height: u32| Some((Height(height), Hash([height as u8; 32])));
         let steps = vec![
             (vec![member(1, 10), member(2, 20)], final_at(40)),
@@ -4597,21 +4593,32 @@ mod tests {
         Hash([n; 32])
     }
 
+    /// The identity of a test finalizer whose only key, cold and hot, is `key`.
+    fn identity_of_key(key: &ed25519_zebra::SigningKey) -> PubKeyID {
+        let public = zcash_primitives::bft::scheme::PublicKey::Ed25519(ed25519_zebra::VerificationKeyBytes::from(key).into());
+        PubKeyID(zcash_primitives::bft::scheme::identity_of(&public))
+    }
+
+    /// The stake of a test finalizer whose only key, cold and hot, is `key`, with that key
+    /// published as its version 0.
+    fn keyed_stake(key: &ed25519_zebra::SigningKey, voting_power: u64) -> RosterMember {
+        let hot_key = zcash_primitives::bft::scheme::PublicKey::Ed25519(ed25519_zebra::VerificationKeyBytes::from(key).into());
+        RosterMember {
+            pub_key: identity_of_key(key),
+            voting_power,
+            hot_key: Some(zcash_primitives::bft::hot_key::PublishedHotKey { key_version: 0, hot_key }),
+            ..Default::default()
+        }
+    }
+
     /// Four finalizers of equal stake, in roster order, with their keys.
     fn four_finalizers(strict_quorum: bool, vote_namespace: VoteNamespace) -> (Vec<ed25519_zebra::SigningKey>, VotingRoster) {
         let keys: Vec<ed25519_zebra::SigningKey> = (0..4).map(|i| ed25519_zebra::SigningKey::from([i + 1; 32])).collect();
-        let stakes: Vec<RosterMember> = keys
-            .iter()
-            .map(|key| RosterMember {
-                pub_key: PubKeyID(<[u8; 32]>::from(ed25519_zebra::VerificationKeyBytes::from(key))),
-                voting_power: 10,
-                ..Default::default()
-            })
-            .collect();
-        let roster = tenderlink_roster_from_internal(&stakes, &HashSet::new());
+        let stakes: Vec<RosterMember> = keys.iter().map(|key| keyed_stake(key, 10)).collect();
+        let roster = tenderlink_roster_for(&stakes, &HashSet::new());
         let keys = roster
             .iter()
-            .map(|member| keys.iter().find(|key| <[u8; 32]>::from(ed25519_zebra::VerificationKeyBytes::from(*key)) == member.pub_key.0).unwrap().clone())
+            .map(|member| keys.iter().find(|key| identity_of_key(key) == member.pub_key).unwrap().clone())
             .collect();
         (keys, VotingRoster { roster, vote_namespace, strict_quorum })
     }
@@ -4622,7 +4629,7 @@ mod tests {
         let signatures = signers
             .iter()
             .map(|&i| {
-                let pub_key = PubKeyID(ed25519_zebra::VerificationKeyBytes::from(&keys[i]).into());
+                let pub_key = identity_of_key(&keys[i]);
                 let mut signed = pub_key.0.to_vec();
                 signed.extend_from_slice(&template);
                 signed.extend_from_slice(&namespace.0);
@@ -4682,14 +4689,11 @@ mod tests {
     #[test]
     fn certificate_is_valid_counts_by_the_heights_quorum() {
         let keys: Vec<ed25519_zebra::SigningKey> = (0..12).map(|i| ed25519_zebra::SigningKey::from([i + 1; 32])).collect();
-        let stakes: Vec<RosterMember> = keys
-            .iter()
-            .map(|key| RosterMember { pub_key: PubKeyID(<[u8; 32]>::from(ed25519_zebra::VerificationKeyBytes::from(key))), voting_power: 1, ..Default::default() })
-            .collect();
-        let roster = tenderlink_roster_from_internal(&stakes, &HashSet::new());
+        let stakes: Vec<RosterMember> = keys.iter().map(|key| keyed_stake(key, 1)).collect();
+        let roster = tenderlink_roster_for(&stakes, &HashSet::new());
         let keys: Vec<ed25519_zebra::SigningKey> = roster
             .iter()
-            .map(|member| keys.iter().find(|key| <[u8; 32]>::from(ed25519_zebra::VerificationKeyBytes::from(*key)) == member.pub_key.0).unwrap().clone())
+            .map(|member| keys.iter().find(|key| identity_of_key(key) == member.pub_key).unwrap().clone())
             .collect();
         let good = template(3, 0x8000_0000);
         for (strict_quorum, signers, valid) in [(false, 7, true), (true, 7, false), (true, 8, false), (true, 9, true)] {
@@ -4704,25 +4708,20 @@ mod tests {
         }
     }
 
-    /// The roster builder names every member's hot key: the published one, or under legacy
-    /// identities the identity's own Ed25519 key at version 0. Without legacy identities a member
-    /// with no published key has no seat, rather than the legacy key by default.
+    /// The roster builder names every member's published hot key, and a member with none has no
+    /// seat.
     #[test]
-    fn roster_names_each_hot_key_and_seats_no_keyless_member_without_legacy_identities() {
+    fn roster_names_each_hot_key_and_seats_no_keyless_member() {
         use zcash_primitives::bft::{hot_key::PublishedHotKey, scheme::PublicKey};
         let published = PublishedHotKey { key_version: 3, hot_key: PublicKey::Bonsai040([9; 40]) };
         let stakes = [
             RosterMember { pub_key: PubKeyID([1; 32]), voting_power: 2, hot_key: Some(published.clone()), ..Default::default() },
             RosterMember { pub_key: PubKeyID([2; 32]), voting_power: 1, ..Default::default() },
         ];
-        let legacy = tenderlink_roster_for(&stakes, &HashSet::new(), true);
-        assert_eq!(legacy.len(), 2);
-        assert_eq!((legacy[0].hot_key.clone(), legacy[0].key_version), (Some(published.hot_key.clone()), 3));
-        assert_eq!((legacy[1].hot_key.clone(), legacy[1].key_version), (Some(PublicKey::Ed25519([2; 32])), 0));
-        let strict = tenderlink_roster_for(&stakes, &HashSet::new(), false);
-        assert_eq!(strict.len(), 1);
-        assert_eq!(strict[0].pub_key, PubKeyID([1; 32]));
-        assert_eq!(strict[0].hot_key, Some(published.hot_key));
+        let roster = tenderlink_roster_for(&stakes, &HashSet::new());
+        assert_eq!(roster.len(), 1);
+        assert_eq!(roster[0].pub_key, PubKeyID([1; 32]));
+        assert_eq!((roster[0].hot_key.clone(), roster[0].key_version), (published.hot_key, 3));
     }
 
     /// The nil roster decides only genesis: no signatures, round 0, commit bit set.

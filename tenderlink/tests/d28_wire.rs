@@ -853,7 +853,7 @@ fn config() -> Config {
     Config::new(
         [42; 32],
         (0..4)
-            .map(|i| Member::legacy(VerificationKeyBytes::from(&SigningKey::from([i + 1; 32])).into(), 1))
+            .map(|i| Member::single_ed25519(VerificationKeyBytes::from(&SigningKey::from([i + 1; 32])).into(), 1))
             .collect(),
         64,
         3,

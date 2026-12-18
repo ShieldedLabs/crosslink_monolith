@@ -89,9 +89,9 @@ fn real_stp_runtime_metrics_are_shared_monotonic_and_count_encoded_app_bytes() {
                 .iter()
                 .enumerate()
                 .map(|(i, key)| SortedRosterMember {
-                    hot_key: None,
+                    hot_key: tenderlink::d28::PublicKey::Ed25519(VerificationKeyBytes::from(key).into()),
                     key_version: 0,
-                    pub_key: PubKeyID(VerificationKeyBytes::from(key).into()),
+                    pub_key: PubKeyID(zcash_primitives::bft::scheme::identity_of(&tenderlink::d28::PublicKey::Ed25519(VerificationKeyBytes::from(key).into()))),
                     stake: 1,
                     cumulative_stake: i as u64 + 1,
                 })

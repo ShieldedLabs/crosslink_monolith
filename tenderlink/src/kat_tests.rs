@@ -20,7 +20,7 @@ fn kat_roster(stakes: &[u64]) -> Vec<SortedRosterMember> {
     let mut cumulative_stake = 0;
     stakes.iter().enumerate().map(|(i, &stake)| {
         cumulative_stake += stake;
-        SortedRosterMember { hot_key: None, key_version: 0, pub_key: PubKeyID([i as u8 + 1; 32]), stake, cumulative_stake }
+        SortedRosterMember { hot_key: zcash_primitives::bft::scheme::PublicKey::Ed25519(PubKeyID([i as u8 + 1; 32]).0), key_version: 0, pub_key: PubKeyID([i as u8 + 1; 32]), stake, cumulative_stake }
     }).collect()
 }
 

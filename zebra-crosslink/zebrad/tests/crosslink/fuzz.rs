@@ -778,9 +778,7 @@ fn move_restart(g: &mut FuzzGen, c: &mut Choices) {
 
 /// The finalizers bonds are made to: a few, so retargets and shared targets happen.
 fn fuzz_finalizer(i: usize) -> zcash_primitives::bft::FinalizerAddress {
-    zcash_primitives::bft::FinalizerAddress::create(
-        &zebrad::crosslink::test_format::test_finalizer_key(format!("crosslink fuzz finalizer {i}").as_bytes()).0,
-    )
+    fixture_finalizer(format!("crosslink fuzz finalizer {i}").as_bytes())
 }
 
 /// Expiry heights of retargets start here. A retarget has no spend to make it unique, so two
@@ -1526,7 +1524,7 @@ impl EngineFuzz {
             .finalizers
             .iter()
             .map(|&k| u64::from(k))
-            .find(|&k| synthetic_finalizer_pub_key(k) == proposer)
+            .find(|&k| synthetic_finalizer_identity(k) == proposer)
             .expect("the proposer is on the roster")
     }
 
@@ -1550,7 +1548,7 @@ impl EngineFuzz {
         let total: u64 = members.iter().map(|&(_, stake)| stake).sum();
         let threshold = decision_threshold(total, false).max(decision_threshold(total, true));
         let k = self.scene.finalizers[c.below(self.scene.finalizers.len())];
-        let key = synthetic_finalizer_pub_key(k.into());
+        let key = synthetic_finalizer_identity(k.into());
         let stake: u64 = members.iter().filter(|&&(member, _)| member == key).map(|&(_, stake)| stake).sum();
         (total - stake >= threshold).then_some(k)
     }
@@ -1573,7 +1571,12 @@ impl EngineFuzz {
         // packets of a roster with the same members under another one, the stranger sitting in
         // the seat it claims: D28 signs only with the key of the member a vote names.
         let members: Vec<tenderlink::d28::Member> = self.scene.member_pub_keys.iter().enumerate()
-            .map(|(i, key)| tenderlink::d28::Member::legacy(if i == signer as usize { stranger.0 } else { key.0 }, 1))
+            .map(|(i, &(identity, _))| if i == signer as usize {
+                tenderlink::d28::Member::single_ed25519(stranger.0, 1)
+            } else {
+                let hot_key = fixture_hot_key(PubKeyID(identity)).expect("a scene's members are fixtures");
+                tenderlink::d28::Member { identity, hot_key, key_version: 0, weight: 1 }
+            })
             .collect();
         let timeouts = tenderlink::d28::Timeouts { propose: 3000, prevote: 1000, precommit: 1000, inc_propose: 3, inc_prevote: 1, inc_precommit: 2 };
         let max_body = tenderlink::PROPOSAL_MAX_SIZE;
@@ -1808,12 +1811,10 @@ impl EngineFuzz {
     fn bond(&mut self, c: &mut Choices) {
         let Some(coin) = self.coin() else { return self.extend(c) };
         let staking = BFT_ROUNDS_PARAMETERS.staking;
-        let target_seed = match c.below(1 + self.scene.finalizers.len()) {
-            0 => TEST_NODE_FINALIZER_SEED.to_string(),
-            k => synthetic_finalizer_seed(self.scene.finalizers[k - 1].into()),
+        let target = match c.below(1 + self.scene.finalizers.len()) {
+            0 => node_finalizer(),
+            k => fixture_finalizer(synthetic_finalizer_seed(self.scene.finalizers[k - 1].into()).as_bytes()),
         };
-        let signing_key = zebrad::crosslink::test_format::test_finalizer_key(target_seed.as_bytes()).0;
-        let target = zcash_primitives::bft::FinalizerAddress::create(&signing_key);
         self.bonds_made += 1;
         let seed = format!("engine-bond-{}", self.bonds_made);
         let tx = staking_tx_create_bond_funded(self.scene.gen.next_upgrade(), seed.as_bytes(), target, 100_000_000, &self.key, coin.clone());

@@ -582,7 +582,7 @@ fn proposer_attestation_binds_every_manifest_and_bft_context_field() {
         height: 33,
     };
     let key = SigningKey::from([34; 32]);
-    let public = Member::legacy(VerificationKeyBytes::from(&key).into(), 1);
+    let public = Member::single_ed25519(VerificationKeyBytes::from(&key).into(), 1);
     let attestation = ProposerAttestation::sign(&context, &manifest, &key, 0, MAX_BODY).unwrap();
     assert_eq!(attestation.proposer, public.identity);
     attestation
@@ -617,7 +617,7 @@ fn proposer_attestation_binds_every_manifest_and_bft_context_field() {
         );
     }
     let other_key = SigningKey::from([35; 32]);
-    let other_public = Member::legacy(VerificationKeyBytes::from(&other_key).into(), 1);
+    let other_public = Member::single_ed25519(VerificationKeyBytes::from(&other_key).into(), 1);
     assert_eq!(
         attestation.verify(&context, &manifest, &other_public, MAX_BODY),
         Err(Error::Proposer)
@@ -700,7 +700,7 @@ fn proposer_attestation_cannot_be_replaced_by_legacy_holder_signature() {
         height: 53,
     };
     let key = SigningKey::from([54; 32]);
-    let public = Member::legacy(VerificationKeyBytes::from(&key).into(), 1);
+    let public = Member::single_ed25519(VerificationKeyBytes::from(&key).into(), 1);
     let holder = HolderAttestation::sign(&context, &manifest, &key, 0, MAX_BODY).unwrap();
     let proposer = ProposerAttestation::sign(&context, &manifest, &key, 0, MAX_BODY).unwrap();
     holder.verify(&context, &manifest, &public, MAX_BODY).unwrap();
@@ -739,7 +739,7 @@ fn proposer_attestation_rejects_malformed_geometry_before_key_or_signature_check
         height: 66,
     };
     let key = SigningKey::from([67; 32]);
-    let public = Member::legacy(VerificationKeyBytes::from(&key).into(), 1);
+    let public = Member::single_ed25519(VerificationKeyBytes::from(&key).into(), 1);
     let attestation = ProposerAttestation::sign(&context, &manifest, &key, 0, MAX_BODY).unwrap();
     let assert_rejected = |bad: &Manifest, max_body: usize, error| {
         assert_eq!(
@@ -753,7 +753,7 @@ fn proposer_attestation_rejects_malformed_geometry_before_key_or_signature_check
         // Geometry errors take precedence even over a wrong expected proposer;
         // no tree, bitmap or body is constructed on either path.
         assert_eq!(
-            attestation.verify(&context, bad, &Member::legacy([0; 32], 1), max_body),
+            attestation.verify(&context, bad, &Member::single_ed25519([0; 32], 1), max_body),
             Err(error)
         );
     };
@@ -783,7 +783,7 @@ fn holder_attestation_binds_every_manifest_and_bft_context_field() {
         height: 13,
     };
     let key = SigningKey::from([14; 32]);
-    let public = Member::legacy(VerificationKeyBytes::from(&key).into(), 1);
+    let public = Member::single_ed25519(VerificationKeyBytes::from(&key).into(), 1);
     let attestation = HolderAttestation::sign(&context, &manifest, &key, 0, MAX_BODY).unwrap();
     attestation
         .verify(&context, &manifest, &public, MAX_BODY)
@@ -815,7 +815,7 @@ fn holder_attestation_binds_every_manifest_and_bft_context_field() {
         );
     }
     let other_key = SigningKey::from([15; 32]);
-    let other_public = Member::legacy(VerificationKeyBytes::from(&other_key).into(), 1);
+    let other_public = Member::single_ed25519(VerificationKeyBytes::from(&other_key).into(), 1);
     assert_eq!(
         attestation.verify(&context, &manifest, &other_public, MAX_BODY),
         Err(Error::Holder)
@@ -876,7 +876,7 @@ fn valid_root_and_attestations_do_not_replace_existing_keyed_chain_id() {
         height: 9,
     };
     let key = SigningKey::from([26; 32]);
-    let public = Member::legacy(VerificationKeyBytes::from(&key).into(), 1);
+    let public = Member::single_ed25519(VerificationKeyBytes::from(&key).into(), 1);
     HolderAttestation::sign(&context, &wrong_id, &key, 0, MAX_BODY)
         .unwrap()
         .verify(&context, &wrong_id, &public, MAX_BODY)

@@ -432,7 +432,7 @@ impl RuntimeConfig {
                 .iter()
                 .map(|m| Member {
                     identity: m.pub_key.0,
-                    hot_key: m.hot_key(),
+                    hot_key: m.hot_key.clone(),
                     key_version: m.key_version,
                     weight: m.stake,
                 })
@@ -2194,9 +2194,9 @@ mod tests {
             SharedTransport::new(vec![identity], 0, None, (1_000_000, 512 * 1024, 8 << 20));
         let roster = (1..=2)
             .map(|i| SortedRosterMember {
-                hot_key: None,
+                hot_key: PublicKey::Ed25519(VerificationKeyBytes::from(&SigningKey::from([i; 32])).into()),
                 key_version: 0,
-                pub_key: PubKeyID(VerificationKeyBytes::from(&SigningKey::from([i; 32])).into()),
+                pub_key: PubKeyID(zcash_primitives::bft::scheme::identity_of(&PublicKey::Ed25519(VerificationKeyBytes::from(&SigningKey::from([i; 32])).into()))),
                 stake: 1,
                 cumulative_stake: u64::from(i),
             })
@@ -3592,15 +3592,16 @@ mod tests {
     fn hello_admission_requires_a_distinct_remote_identity_and_current_session() {
         let local = SigningKey::from([1; 32]);
         let remote = SigningKey::from([2; 32]);
-        let public = PubKeyID(VerificationKeyBytes::from(&local).into());
-        let remote_public = PubKeyID(VerificationKeyBytes::from(&remote).into());
+        let identity = |key: &SigningKey| PubKeyID(zcash_primitives::bft::scheme::identity_of(&PublicKey::Ed25519(VerificationKeyBytes::from(key).into())));
+        let public = identity(&local);
+        let remote_public = identity(&remote);
         assert_eq!(
             verify_hello(&hello_packet(&local, &[3; 64]), &[3; 64], public),
             None
         );
         assert_eq!(
             verify_hello(&hello_packet(&remote, &[3; 64]), &[3; 64], public),
-            Some((remote_public, PublicKey::Ed25519(remote_public.0)))
+            Some((remote_public, PublicKey::Ed25519(VerificationKeyBytes::from(&remote).into())))
         );
         assert_eq!(
             verify_hello(&hello_packet(&remote, &[3; 64]), &[4; 64], public),

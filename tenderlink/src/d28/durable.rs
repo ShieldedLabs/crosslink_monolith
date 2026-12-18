@@ -1462,7 +1462,7 @@ mod tests {
     fn config(count: usize, max_body: usize, crosslink: bool) -> Config {
         let members = (0..count)
             .map(|i| {
-                Member::legacy(
+                Member::single_ed25519(
                     VerificationKeyBytes::from(&SigningKey::from([i as u8 + 1; 32])).into(),
                     i as u64 + 1,
                 )

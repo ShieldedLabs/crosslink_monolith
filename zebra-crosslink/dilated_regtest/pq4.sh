@@ -1,7 +1,6 @@
 #!/bin/bash
-# net4.sh's four-node network, post-quantum (PoC, local branch pq-poc): strict identities
-# (`legacy_identities = false`), so each finalizer's identity is the hash of its Bonsai cold key
-# and it holds a seat only with a hot-key certificate, and every vote, proposal and certificate
+# net4.sh's four-node network, post-quantum (PoC, local branch pq-poc): each finalizer's identity
+# is the hash of its Bonsai cold key and it holds a seat only with a hot-key certificate, and every vote, proposal and certificate
 # signature is Bonsai. Each wallet publishes its node's version-0 hot key before the roster
 # height; once BFT decides, node 3 rotates to version 1 (2 if version 1's certificate reaches no
 # miner, reported as a relay stall) and the run watches it co-sign, switch and keep deciding.
@@ -62,7 +61,6 @@ node_config() {
   [ -n "$key" ] || { echo "FAIL: no STP key for wallet$2"; exit 1; }
   printf '\n[stp]\ncontrol_keys = ["%s"]\n' "$key" >> "$1"
   awk -v mode="$PAYLOAD" '{ print }
-    /^\[network\.testnet_parameters\.crosslink\]$/ { print "legacy_identities = false" }
     /^\[state\]$/ { print "bft_payload_mode = \"" mode "\"" }' "$1" > "$1.new" && mv "$1.new" "$1"
 }
 

@@ -122,12 +122,9 @@ pub fn published_hot_key(
 }
 
 /// The hot-key version in force for `identity` on `chain`, or on the finalized state when `chain`
-/// is `None`: its last certificate's. Under legacy identities an identity with no certificate has
-/// version 0 in force, its own Ed25519 key (S4); otherwise `None`.
+/// is `None`: its last certificate's, or `None` when it has published none.
 pub fn hot_key_version_in_force(identity: &PubKeyID, chain: Option<&Chain>, finalized_state: &ZebraDb) -> Option<u64> {
-    published_hot_key(identity, chain, finalized_state)
-        .map(|hot_key| hot_key.key_version)
-        .or_else(|| finalized_state.network().crosslink_parameters().legacy_identities.then_some(0))
+    published_hot_key(identity, chain, finalized_state).map(|hot_key| hot_key.key_version)
 }
 
 /// Refuses a certificate of `key_version` for `identity` unless it supersedes `in_force`, the
@@ -254,10 +251,9 @@ impl InBlockBonds {
         // stops stake being pointed at a key nobody controls, and from
         // FeaturenetUpgrade3 at a small-order key everybody can sign for.
         // Retarget's `from_finalizer` must verify too.
-        let legacy_identities = non_finalized_chain.network().crosslink_parameters().legacy_identities;
         for addr in [staking_action.target_finalizer_address(), staking_action.from_finalizer_address()] {
             if let Some(addr) = addr {
-                if !addr.verify_on(&non_finalized_chain.network(), height.0, legacy_identities) {
+                if !addr.verify_on(&non_finalized_chain.network(), height.0) {
                     return Err(ValidateContextError::InvalidDelegationBond(format!(
                         "invalid finalizer address capability: {:?}",
                         addr.pub_key

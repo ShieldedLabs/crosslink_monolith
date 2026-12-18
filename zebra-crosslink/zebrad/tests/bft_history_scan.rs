@@ -70,7 +70,7 @@ fn certificate_defect(fat_pointer: &FatPointerToTFC, bft_height: u64, voting: &V
     if signed_stake < threshold {
         return format!("signed stake {signed_stake} of {total_stake} is below the threshold {threshold} (strict: {})", voting.strict_quorum);
     }
-    if !fat_pointer.validate_signatures(&voting.vote_namespace) {
+    if !voting.signatures_are_valid(fat_pointer) {
         return format!("a signature does not verify under the height's namespace (strict: {})", voting.strict_quorum);
     }
     "accepted on re-check".to_owned()
@@ -170,7 +170,9 @@ fn scan_bft_history_against_featurenet_upgrade_2_rules() {
                     ("no slashforks, other quorum", namespace_for_bft_height(&[], BftHeight64(height), !voting.strict_quorum)),
                 ];
                 for (name, namespace) in candidates {
-                    println!("  BFT {height} signatures verify under {name}: {}", fat_pointer.validate_signatures(&namespace));
+                    println!("  BFT {height} signatures verify under {name}: {}", fat_pointer.validate_signatures_with(&namespace, |identity| {
+                        voting.roster.iter().find(|member| member.pub_key == identity).map(|member| member.hot_key.clone())
+                    }));
                 }
             }
         }

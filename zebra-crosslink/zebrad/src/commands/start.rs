@@ -731,15 +731,10 @@ impl StartCmd {
             // The finalizer identity: derived from the node seed unless the config names a secret.
             let bft_key_secret = config.state.bft_key_secret().unwrap_or(global_seed);
             let (bft_signing_key, _) = zcash_primitives::bft::finalizer_key_from_node_secret(&bft_key_secret);
-            let legacy_identities = config.network.network.crosslink_parameters().legacy_identities;
-            let finalizer_keys = zebra_state::new_network::bft::NodeFinalizerKeys::from_secret(&bft_key_secret, legacy_identities).map_err(|err| eyre!(err))?;
-            // An identity that is the hash of a cold key has no Ed25519 key to sign an address
+            let finalizer_keys = zebra_state::new_network::bft::NodeFinalizerKeys::from_secret(&bft_key_secret).map_err(|err| eyre!(err))?;
+            // The identity is the hash of a cold key, which has no Ed25519 key to sign an address
             // with, so its address is the unsigned form (PoC shortcut S8).
-            let finalizer_address = if legacy_identities {
-                zcash_primitives::bft::FinalizerAddress::create(&bft_signing_key)
-            } else {
-                zcash_primitives::bft::FinalizerAddress::of_identity(finalizer_keys.identity())
-            };
+            let finalizer_address = zcash_primitives::bft::FinalizerAddress::of_identity(finalizer_keys.identity());
             info!(name: "finalizer.address", address = %finalizer_address.encode());
             stp_finalizer_key = Some(crosslink::FinalizerKey {
                 signing_key: bft_signing_key.clone(),

@@ -124,10 +124,57 @@ pub fn test_finalizer_secret(seed: &[u8]) -> [u8; 32] {
     *blake3::hash(seed).as_bytes()
 }
 
-/// The finalizer key of the test fixture named `seed`, derived from [test_finalizer_secret] as a
-/// node derives its key from `secret.seed`.
+/// The Ed25519 key of the test fixture named `seed`, derived from [test_finalizer_secret] as a
+/// node derives its legacy finalizer key from `secret.seed`. Tests use it for bond keys and other
+/// plain Ed25519 keys; a finalizer's identity and hot key are [test_finalizer_keys]'.
 pub fn test_finalizer_key(seed: &[u8]) -> (ed25519_zebra::SigningKey, PubKeyID) {
     finalizer_key_from_node_secret(&test_finalizer_secret(seed))
+}
+
+/// The finalizer keys of the test fixture named `seed`: Ed25519 keys derived from
+/// [test_finalizer_secret] as a node derives its own, so the identity is the hash of the cold key
+/// and version 0 is the hot key it signs with once [test_finalizer_certificate] is published.
+pub fn test_finalizer_keys(seed: &[u8]) -> zebra_state::new_network::bft::NodeFinalizerKeys {
+    zebra_state::new_network::bft::NodeFinalizerKeys::from_secret_as(&test_finalizer_secret(seed), zcash_primitives::bft::scheme::KeySpec::Ed25519)
+        .expect("Ed25519 keys derive from any secret")
+}
+
+/// The identity of the test fixture named `seed`.
+pub fn test_finalizer_identity(seed: &[u8]) -> PubKeyID {
+    test_finalizer_keys(seed).identity()
+}
+
+/// The finalizer address stake is bonded to the test fixture named `seed` through: its
+/// identity's unsigned form.
+pub fn test_finalizer_address(seed: &[u8]) -> FinalizerAddress {
+    FinalizerAddress::of_identity(test_finalizer_identity(seed))
+}
+
+/// The certificate of the test fixture named `seed`'s version-0 hot key on the chain whose
+/// genesis block hash is `chain_id`: published, it seats the fixture's stake.
+pub fn test_finalizer_certificate(seed: &[u8], chain_id: [u8; 32]) -> zcash_primitives::bft::hot_key::HotKeyCertificate {
+    test_finalizer_keys(seed).certify(chain_id, 0).expect("the fixture's keys certify their hot key")
+}
+
+/// The test fixture named `seed`'s version-0 hot key, which signs its votes.
+pub fn test_finalizer_hot_key(seed: &[u8]) -> zcash_primitives::bft::scheme::SecretKey {
+    let seed = zcash_primitives::bft::hot_key::node_hot_key_seed(&test_finalizer_secret(seed));
+    zcash_primitives::bft::scheme::SecretKey::derive(zcash_primitives::bft::scheme::KeySpec::Ed25519, &seed, 0)
+        .expect("Ed25519 keys derive from any seed")
+}
+
+/// The keys a node derives from `secret` (`NodeFinalizerKeys::from_secret`), kept for each secret
+/// once derived: a node's cold key takes tens of milliseconds to derive with Bonsai, and the
+/// harness asks for the node's identity at every vote it records.
+pub fn test_node_finalizer_keys(secret: &[u8; 32]) -> zebra_state::new_network::bft::NodeFinalizerKeys {
+    static KEYS: Mutex<Vec<([u8; 32], zebra_state::new_network::bft::NodeFinalizerKeys)>> = Mutex::new(Vec::new());
+    let mut keys = KEYS.lock().unwrap();
+    if let Some((_, held)) = keys.iter().find(|(held, _)| held == secret) {
+        return held.clone();
+    }
+    let derived = zebra_state::new_network::bft::NodeFinalizerKeys::from_secret(secret).expect("a node's keys derive from any secret");
+    keys.push((*secret, derived.clone()));
+    derived
 }
 
 /// The id tenderlink gives a proposal of `value`.
@@ -139,11 +186,18 @@ pub fn bft_value_id(value: &[u8]) -> [u8; 32] {
 /// key, stake), by the node's own roster ordering and proposer choice. For writing a scenario
 /// that has to know who proposes before the node runs.
 pub fn bft_proposer(members: &[([u8; 32], u64)], active_roster_max_n: usize, height: u64, round: u32) -> Option<[u8; 32]> {
+    // Who proposes follows from stakes and identities alone, so each member's hot key here is a
+    // stand-in: a roster seats only members that name one.
     let members: Vec<zcash_primitives::transaction::RosterMember> = members
         .iter()
-        .map(|&(pub_key, voting_power)| zcash_primitives::transaction::RosterMember { pub_key: PubKeyID(pub_key), voting_power, ..Default::default() })
+        .map(|&(pub_key, voting_power)| zcash_primitives::transaction::RosterMember {
+            pub_key: PubKeyID(pub_key),
+            voting_power,
+            hot_key: Some(zcash_primitives::bft::hot_key::PublishedHotKey { key_version: 0, hot_key: zcash_primitives::bft::scheme::PublicKey::Ed25519(pub_key) }),
+            ..Default::default()
+        })
         .collect();
-    let roster = zebra_state::new_network::bft::tenderlink_roster_from_internal(&members, &Default::default());
+    let roster = zebra_state::new_network::bft::tenderlink_roster_for(&members, &Default::default());
     let n = tenderlink::active_roster_len(&roster, active_roster_max_n) as u64;
     if n == 0 {
         return None;
@@ -152,9 +206,9 @@ pub fn bft_proposer(members: &[([u8; 32], u64)], active_roster_max_n: usize, hei
     Some(roster[((height % n + u64::from(round) % n) % n) as usize].pub_key.0)
 }
 
-/// The public key of synthetic finalizer `k`.
-pub fn synthetic_finalizer_pub_key(k: u64) -> [u8; 32] {
-    test_finalizer_key(synthetic_finalizer_seed(k).as_bytes()).1 .0
+/// The identity of synthetic finalizer `k`.
+pub fn synthetic_finalizer_identity(k: u64) -> [u8; 32] {
+    test_finalizer_identity(synthetic_finalizer_seed(k).as_bytes()).0
 }
 
 /// `height << 32 | round`, as the BFT instructions take them.
@@ -759,15 +813,13 @@ impl TF {
             bootstrap,
             staking,
             active_roster_max_n,
-            legacy_identities,
         } = *params;
         let cap = u64::try_from(active_roster_max_n).expect("a roster cap fits in a u64");
-        assert!(cap < TF_NO_LEGACY_IDENTITIES, "a roster cap fits below the flag bit");
         tf.push_instr_ex(
             TFInstr::SET_PARAMS,
             0,
             &params_to_bytes(bootstrap, staking, node_config),
-            [bc_confirmation_depth_sigma, cap | if legacy_identities { 0 } else { TF_NO_LEGACY_IDENTITIES }],
+            [bc_confirmation_depth_sigma, cap],
         );
 
         tf
@@ -1363,9 +1415,6 @@ fn short_calendar(params: &ZcashCrosslinkParameters) -> StakingParameters {
 // `val[1]` is the active roster cap, always written. Files from before the cap was a parameter
 // hold 0 there, read as the prototype's cap. Long before that it carried the Book's `L`, which
 // Zebra Crosslink does not have; no file in the test data still does.
-// The flag in `val[1]` above the cap that turns legacy identities off (PoC shortcut S4); files
-// from before it, and every file that keeps them, hold the cap alone.
-const TF_NO_LEGACY_IDENTITIES: u64 = 1 << 32;
 
 const TF_BOOTSTRAP_SUPPLIED: u8 = 0;
 const TF_BOOTSTRAP_FROM_CHAIN: u8 = 1;
@@ -1525,7 +1574,7 @@ pub(crate) fn tf_read_instr(bytes: &[u8], instr: &TFInstr) -> Option<TestInstr> 
 
         TFInstr::SET_PARAMS => {
             let (bootstrap, staking, _node_config) = params_from_bytes(instr.data_slice(bytes), file_version(bytes))?;
-            let active_roster_max_n = match instr.val[1] & !TF_NO_LEGACY_IDENTITIES {
+            let active_roster_max_n = match instr.val[1] {
                 0 => PROTOTYPE_PARAMETERS.active_roster_max_n,
                 n => usize::try_from(n).ok()?,
             };
@@ -1534,7 +1583,6 @@ pub(crate) fn tf_read_instr(bytes: &[u8], instr: &TFInstr) -> Option<TestInstr> 
                 bootstrap,
                 staking,
                 active_roster_max_n,
-                legacy_identities: instr.val[1] & TF_NO_LEGACY_IDENTITIES == 0,
             }))
         }
 
@@ -1922,7 +1970,7 @@ pub(crate) async fn handle_instr(
             let is_precommit = bits & TF_BFT_PRECOMMIT != 0;
             let packet = bft_engine_view().and_then(|view| {
                 let key = synthetic_finalizer_key(finalizer);
-                let roster_i = roster_index(&view.roster, &key)
+                let roster_i = roster_index(&view.roster, &key.identity())
                     .ok_or_else(|| format!("synthetic finalizer {finalizer} is not on the engine's roster"))?;
                 let value_id = if bits & TF_BFT_NIL != 0 {
                     None
@@ -1987,7 +2035,7 @@ pub(crate) async fn handle_instr(
                     // chunk does not arrive.
                     let chunks_n = tenderlink::proposal_chunks_n(value.len());
                     let whole = chunk_mask == 0 || (0..chunks_n).all(|chunk_i| chunk_i < 32 && chunk_mask & (1 << chunk_i) != 0);
-                    let signer = roster_index(&view.roster, &key).unwrap_or(usize::MAX);
+                    let signer = roster_index(&view.roster, &key.identity()).unwrap_or(usize::MAX);
                     // i64 to u64: no valid round is negative.
                     let valid_round = (valid_round >= 0).then_some(valid_round as u64);
                     // usize to u32: a roster index, or none, which signs as no member.
@@ -2127,7 +2175,7 @@ pub(crate) async fn handle_instr(
                 let expected = if finalizer == TF_BFT_THE_NODE {
                     node_roster_index(internal_handle, &view)
                 } else {
-                    roster_index(&view.roster, &synthetic_finalizer_key(finalizer))
+                    roster_index(&view.roster, &synthetic_finalizer_identity(finalizer))
                 };
                 let actual = view_proposer(&view, height, round);
                 test_check(flags, expected.is_some() && expected == actual, &format!(
@@ -2776,7 +2824,7 @@ static TEST_BFT_SYNTHETIC_PREVOTES: Mutex<Vec<(u64, u64, [u8; 32], u64)>> = Mute
 fn proposal_packet_with_polka(
     internal_handle: &NodeHandle,
     view: &BftView,
-    key: &ed25519_zebra::SigningKey,
+    key: &tenderlink::d28::HotKeys,
     height: u64,
     round: u64,
     valid_round: u64,
@@ -2787,10 +2835,10 @@ fn proposal_packet_with_polka(
     let config = &view.d28.config;
     let id = config.body_id(value);
     let prevote = |signer: u32| VoteContent { height, round: valid_round, kind: VoteKind::Prevote, id: Some(id), signer };
-    let mut signed: Vec<(ed25519_zebra::SigningKey, VoteContent)> = Vec::new();
+    let mut signed: Vec<(tenderlink::d28::HotKeys, VoteContent)> = Vec::new();
     for &(_, _, _, k) in TEST_BFT_SYNTHETIC_PREVOTES.lock().unwrap().iter().filter(|&&(h, r, v, _)| (h, r, v) == (height, valid_round, id)) {
         let k_key = synthetic_finalizer_key(k);
-        if let Some(i) = roster_index(&view.roster, &k_key) {
+        if let Some(i) = roster_index(&view.roster, &k_key.identity()) {
             // usize to u32: a roster index.
             signed.push((k_key, prevote(i as u32)));
         }
@@ -2799,7 +2847,7 @@ fn proposal_packet_with_polka(
         // usize to u32: a roster index.
         let content = prevote(node_i as u32);
         if TEST_BFT_SENT.lock().unwrap().iter().any(|sent| *sent == SentConsensus::Vote(content)) {
-            signed.push((finalizer_key_from_node_secret(&test_node_finalizer_secret(internal_handle)).0, content));
+            signed.push((test_node_finalizer_keys(&test_node_finalizer_secret(internal_handle)).hot_keys, content));
         }
     }
     signed.sort_by_key(|(_, content)| content.signer);
@@ -2821,17 +2869,18 @@ fn proposal_packet_with_polka(
     Some(packet)
 }
 
-fn synthetic_finalizer_key(k: u64) -> ed25519_zebra::SigningKey {
-    test_finalizer_key(synthetic_finalizer_seed(k).as_bytes()).0
+/// Synthetic finalizer `k`'s hot keys, which sign its votes, proposals and hellos.
+fn synthetic_finalizer_key(k: u64) -> tenderlink::d28::HotKeys {
+    test_finalizer_keys(synthetic_finalizer_seed(k).as_bytes()).hot_keys
 }
 
-fn roster_index(roster: &[tenderlink::SortedRosterMember], key: &ed25519_zebra::SigningKey) -> Option<usize> {
-    let pub_key = PubKeyID(ed25519_zebra::VerificationKeyBytes::from(key).into());
-    roster.iter().position(|member| member.pub_key == pub_key)
+/// The roster position of `identity`.
+fn roster_index(roster: &[tenderlink::SortedRosterMember], identity: &[u8; 32]) -> Option<usize> {
+    roster.iter().position(|member| member.pub_key.0 == *identity)
 }
 
 fn node_roster_index(internal_handle: &NodeHandle, view: &BftView) -> Option<usize> {
-    roster_index(&view.roster, &finalizer_key_from_node_secret(&test_node_finalizer_secret(internal_handle)).0)
+    roster_index(&view.roster, &test_node_finalizer_keys(&test_node_finalizer_secret(internal_handle)).identity().0)
 }
 
 /// The node's finalizer secret: its config's, or [TEST_NODE_FINALIZER_SEED]'s as the test
@@ -2957,7 +3006,7 @@ fn bft_connect_and_ask() {
     let Ok(status) = tenderlink::d28::runtime::status_packet_wanting_the_proposal(&view.d28, view.d28.height, view.d28.round, sequence) else { return };
     let mut peers = TEST_BFT_PEERS.lock().unwrap();
     for k in 0..SYNTHETIC_FINALIZERS_MAX_N {
-        if roster_index(&view.roster, &synthetic_finalizer_key(k.into())).is_some() {
+        if roster_index(&view.roster, &synthetic_finalizer_identity(k.into())).is_some() {
             bft_peer_index(&mut peers, k);
         }
     }
@@ -3316,7 +3365,7 @@ fn note_node_vote(vote: NodeVote, roster_i: u16) {
         .unwrap()
         .iter()
         .find(|view| view.height == vote.height)
-        .is_some_and(|view| roster_index(&view.roster, &finalizer_key_from_node_secret(&secret).0) == Some(usize::from(roster_i)));
+        .is_some_and(|view| roster_index(&view.roster, &test_node_finalizer_keys(&secret).identity().0) == Some(usize::from(roster_i)));
     if !own {
         return;
     }

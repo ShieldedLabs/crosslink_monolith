@@ -226,11 +226,11 @@ struct Inner {
 pub struct HotKeys(Arc<Inner>);
 
 impl HotKeys {
-    /// A legacy identity: the Ed25519 key's own bytes are the identity, and the key is its
-    /// version 0 (PoC shortcut S4).
-    pub fn legacy(key: SigningKey) -> HotKeys {
-        let public: [u8; 32] = VerificationKeyBytes::from(&key).into();
-        HotKeys::with_key(public, 0, SecretKey::Ed25519(key))
+    /// An identity whose cold key is `key`, holding `key` as its version-0 hot key too: the
+    /// identity is the key's hash, as every identity is its cold key's. For tests and benches,
+    /// where one key per finalizer is enough.
+    pub fn single(key: SecretKey) -> HotKeys {
+        HotKeys::with_key(scheme::identity_of(&key.public_key()), 0, key)
     }
 
     /// An identity holding one key, of version `key_version`.
@@ -242,27 +242,6 @@ impl HotKeys {
             keys: Mutex::new(vec![(key_version, Arc::new(key), public)]),
             base: key_version,
             newest: AtomicU64::new(key_version),
-            signed: AtomicU64::new(0),
-            signing_nanos: AtomicU64::new(0),
-            signed_as_version: AtomicU64::new(0),
-            cosigned: AtomicU64::new(0),
-            unheld_warned: AtomicU64::new(0),
-        }))
-    }
-
-    /// A legacy identity that may move to newer hot keys: version 0 is its Ed25519 key, whose
-    /// bytes are the identity (PoC shortcut S4), and version `v` from 1 is
-    /// `SecretKey::derive(spec, seed, v)`, derived when first used.
-    pub fn legacy_with_seed(key: SigningKey, spec: KeySpec, seed: [u8; 32]) -> HotKeys {
-        let identity: [u8; 32] = VerificationKeyBytes::from(&key).into();
-        let key = SecretKey::Ed25519(key);
-        let public = key.public_key();
-        HotKeys(Arc::new(Inner {
-            identity,
-            seed: Some((spec, seed)),
-            keys: Mutex::new(vec![(0, Arc::new(key), public)]),
-            base: 0,
-            newest: AtomicU64::new(0),
             signed: AtomicU64::new(0),
             signing_nanos: AtomicU64::new(0),
             signed_as_version: AtomicU64::new(0),
@@ -411,15 +390,16 @@ impl HotKeys {
     }
 }
 
+/// [`HotKeys::single`] of an Ed25519 key.
 impl From<SigningKey> for HotKeys {
     fn from(key: SigningKey) -> HotKeys {
-        HotKeys::legacy(key)
+        HotKeys::single(SecretKey::Ed25519(key))
     }
 }
 
 impl From<&SigningKey> for HotKeys {
     fn from(key: &SigningKey) -> HotKeys {
-        HotKeys::legacy(key.clone())
+        HotKeys::single(SecretKey::Ed25519(key.clone()))
     }
 }
 
@@ -436,15 +416,20 @@ impl std::fmt::Debug for HotKeys {
 }
 
 impl Member {
-    /// A legacy member: its Ed25519 key is its identity and its version-0 hot key (PoC shortcut
-    /// S4).
-    pub fn legacy(public_key: [u8; 32], weight: u64) -> Member {
+    /// The member [`HotKeys::single`] of `hot_key`'s secret signs as: the identity is the key's
+    /// hash, and the key is its version 0.
+    pub fn single(hot_key: PublicKey, weight: u64) -> Member {
         Member {
-            identity: public_key,
-            hot_key: PublicKey::Ed25519(public_key),
+            identity: scheme::identity_of(&hot_key),
+            hot_key,
             key_version: 0,
             weight,
         }
+    }
+
+    /// [`Member::single`] of an Ed25519 key's bytes.
+    pub fn single_ed25519(public_key: [u8; 32], weight: u64) -> Member {
+        Member::single(PublicKey::Ed25519(public_key), weight)
     }
 }
 

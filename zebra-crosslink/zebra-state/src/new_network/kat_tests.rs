@@ -10,7 +10,7 @@ use zcash_primitives::bft::{
 use zcash_primitives::block::{BlockHash, BlockHeaderData as BcBlockHeader};
 use zcash_primitives::transaction::RosterMember;
 
-use super::bft::{namespace_for_bft_height, tenderlink_roster_from_internal};
+use super::bft::{namespace_for_bft_height, tenderlink_roster_for};
 use super::bft_sync::{
     bft_decisions_packet, bft_req_packet, bft_status_packet, read_bft_decisions, read_bft_req,
     read_bft_status, WireDecision,
@@ -172,12 +172,16 @@ fn kat_tenderlink_roster_order() {
     let member = |key: u8, stake: u64| RosterMember {
         pub_key: PubKeyID([key; 32]),
         voting_power: stake,
+        hot_key: Some(zcash_primitives::bft::hot_key::PublishedHotKey {
+            key_version: 0,
+            hot_key: zcash_primitives::bft::scheme::PublicKey::Ed25519([key; 32]),
+        }),
         ..Default::default()
     };
     // Learned in an order unlike the sorted one, with ties at 200 and at 100.
     let stakes = [member(2, 100), member(1, 200), member(5, 300), member(4, 100), member(9, 200)];
     let show = |terminated: &HashSet<PubKeyID>| -> Vec<String> {
-        tenderlink_roster_from_internal(&stakes, terminated)
+        tenderlink_roster_for(&stakes, terminated)
             .iter()
             .map(|m| format!("{} {} {}", hex::encode(m.pub_key.0), m.stake, m.cumulative_stake))
             .collect()

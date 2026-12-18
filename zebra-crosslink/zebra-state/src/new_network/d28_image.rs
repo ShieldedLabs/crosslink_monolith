@@ -679,7 +679,7 @@ mod tests {
         let limits = Limits { max_members: 4, max_body: 128 };
         let config = Config::new(
             [42; 32],
-            vec![Member::legacy(ed25519_zebra::VerificationKeyBytes::from(&ed25519_zebra::SigningKey::from([1; 32])).into(), 1)],
+            vec![Member::single_ed25519(ed25519_zebra::VerificationKeyBytes::from(&ed25519_zebra::SigningKey::from([1; 32])).into(), 1)],
             limits.max_body,
             10,
             Timeouts { propose: 30, prevote: 5, precommit: 10, inc_propose: 3, inc_prevote: 1, inc_precommit: 2 },

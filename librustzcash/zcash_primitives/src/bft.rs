@@ -581,12 +581,6 @@ pub struct ZcashCrosslinkParameters {
     /// never opens a reward bank. At most [`FAT_POINTER_SIGNATURES_MAX`], the bound fat
     /// pointers are parsed under.
     pub active_roster_max_n: usize,
-
-    /// Whether an identity that has published no hot-key certificate is a legacy finalizer key:
-    /// its own bytes are an Ed25519 key, which signs as its version-0 hot key and may certify
-    /// hot keys as its cold key (PoC shortcut S4). Without it, a staked identity with no hot key
-    /// has no roster seat, and a finalizer address may be an identity's unsigned form.
-    pub legacy_identities: bool,
 }
 
 /// The staking calendar of a network.
@@ -729,7 +723,6 @@ pub const PROTOTYPE_PARAMETERS: ZcashCrosslinkParameters = ZcashCrosslinkParamet
     },
     staking: PROTOTYPE_STAKING,
     active_roster_max_n: 12,
-    legacy_identities: true,
 };
 const _: () = assert!(PROTOTYPE_PARAMETERS.active_roster_is_valid(), "the prototype roster cap must fit a fat pointer");
 const _: () = assert!(
@@ -1105,10 +1098,9 @@ impl FinalizerAddress {
         self.verify() && !(small_order_finalizer_keys_refused_at(params, height) && self.pub_key.is_small_order())
     }
 
-    /// An identity's unsigned address (PoC shortcut S8). An identity that is the hash of a cold
-    /// key has no Ed25519 key to sign [FINALIZER_ADDRESS_MSG] with, so its address carries an
-    /// all-zero signature, which only a network without legacy identities accepts
-    /// ([FinalizerAddress::verify_on]).
+    /// An identity's unsigned address (PoC shortcut S8). An identity is the hash of a cold key,
+    /// which has no Ed25519 key to sign [FINALIZER_ADDRESS_MSG] with, so its address carries an
+    /// all-zero signature ([FinalizerAddress::verify_on]).
     pub fn of_identity(identity: PubKeyID) -> Self {
         Self { pub_key: identity, sig: TMSig::NIL }
     }
@@ -1117,10 +1109,9 @@ impl FinalizerAddress {
         self.sig == TMSig::NIL
     }
 
-    /// [FinalizerAddress::verify_at], or, on a network without legacy identities, an identity's
-    /// unsigned form.
-    pub fn verify_on<P: zcash_protocol::consensus::Parameters>(&self, params: &P, height: u32, legacy_identities: bool) -> bool {
-        self.verify_at(params, height) || (!legacy_identities && self.is_identity_form())
+    /// [FinalizerAddress::verify_at], or an identity's unsigned form.
+    pub fn verify_on<P: zcash_protocol::consensus::Parameters>(&self, params: &P, height: u32) -> bool {
+        self.verify_at(params, height) || self.is_identity_form()
     }
 
     /// `zfinv1` + 128 base64url chars = 134 chars, always. The payload is 96 bytes:
@@ -1427,13 +1418,6 @@ impl FatPointerToTFC {
     /// Whether this pointer carries no more signatures than `params`' active roster has seats.
     pub fn fits_active_roster(&self, params: &ZcashCrosslinkParameters) -> bool {
         self.signatures.len() <= params.active_roster_max_n
-    }
-
-    /// Whether every signature verifies, taking each signer's identity as its own legacy Ed25519
-    /// hot key (PoC shortcut S4). [`FatPointerToTFC::validate_signatures_with`] takes the hot keys
-    /// from a roster.
-    pub fn validate_signatures(&self, vote_namespace: &VoteNamespace) -> bool {
-        self.validate_signatures_with(vote_namespace, |identity| Some(scheme::PublicKey::Ed25519(identity.0)))
     }
 
     /// Whether every signature verifies under the hot key `hot_key` names for its signer. Each
@@ -1909,6 +1893,12 @@ mod tests {
         );
     }
 
+    /// These tests' signers name themselves by their Ed25519 keys, so each signer's key is its
+    /// name; a roster names the key in the node.
+    pub(crate) fn signer_is_its_key(identity: PubKeyID) -> Option<scheme::PublicKey> {
+        Some(scheme::PublicKey::Ed25519(identity.0))
+    }
+
     fn signed_fat_pointer(typ: bool) -> FatPointerToTFC {
         let template = Vote {
             validator_address: PubKeyID([0; 32]),
@@ -1951,11 +1941,11 @@ mod tests {
     fn prevotes_do_not_certify_a_block() {
         let precommits = signed_fat_pointer(true);
         assert_eq!(precommits, FatPointerToTFC::from_parts(TFCHash([5; 32]), BftHeight64(7), 2, &precommits.signatures));
-        assert!(precommits.validate_signatures(&VoteNamespace::NIL));
+        assert!(precommits.validate_signatures_with(&VoteNamespace::NIL, signer_is_its_key));
 
         let prevotes = signed_fat_pointer(false);
         assert_eq!(prevotes.inflate().len(), 3);
-        assert!(!prevotes.validate_signatures(&VoteNamespace::NIL));
+        assert!(!prevotes.validate_signatures_with(&VoteNamespace::NIL, signer_is_its_key));
     }
 
     /// A TFCHash's JSON is hex now, and the byte array it was before still reads.

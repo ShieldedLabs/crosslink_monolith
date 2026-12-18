@@ -9,7 +9,7 @@ fn config(weights: [u64; 4]) -> Config {
         [42; 32],
         k.iter()
             .enumerate()
-            .map(|(i, k)| Member::legacy(VerificationKeyBytes::from(k).into(), weights[i]))
+            .map(|(i, k)| Member::single_ed25519(VerificationKeyBytes::from(k).into(), weights[i]))
             .collect(),
         1024,
         10,
@@ -2259,7 +2259,7 @@ use ed25519_zebra::{SigningKey, VerificationKeyBytes};
         Config::new(
             [42; 32],
             k.iter()
-                .map(|k| Member::legacy(VerificationKeyBytes::from(k).into(), 1))
+                .map(|k| Member::single_ed25519(VerificationKeyBytes::from(k).into(), 1))
                 .collect(),
             1024,
             10,

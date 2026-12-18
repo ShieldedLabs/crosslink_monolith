@@ -86,9 +86,9 @@ fn key(i: usize) -> SigningKey {
 fn roster(n: usize) -> Vec<SortedRosterMember> {
     (0..n)
         .map(|i| SortedRosterMember {
-            hot_key: None,
+            hot_key: tenderlink::d28::PublicKey::Ed25519(VerificationKeyBytes::from(&key(i)).into()),
             key_version: 0,
-            pub_key: PubKeyID(VerificationKeyBytes::from(&key(i)).into()),
+            pub_key: PubKeyID(zcash_primitives::bft::scheme::identity_of(&tenderlink::d28::PublicKey::Ed25519(VerificationKeyBytes::from(&key(i)).into()))),
             stake: 1,
             cumulative_stake: i as u64 + 1,
         })
@@ -134,7 +134,7 @@ fn core_config(config: &RuntimeConfig) -> Config {
         config
             .initial_roster
             .iter()
-            .map(|m| Member::legacy(m.pub_key.0, m.stake))
+            .map(|m| Member { identity: m.pub_key.0, hot_key: m.hot_key.clone(), key_version: m.key_version, weight: m.stake })
             .collect(),
         config.max_body,
         config.rho,
@@ -1120,7 +1120,7 @@ fn localhost_heights_with_hot_keys(
             .enumerate()
             .map(|(i, k)| SortedRosterMember {
                 pub_key: PubKeyID(k.identity()),
-                hot_key: Some(k.public_key(0).unwrap()),
+                hot_key: k.public_key(0).unwrap(),
                 key_version: 0,
                 stake: 1,
                 cumulative_stake: i as u64 + 1,
@@ -1171,7 +1171,7 @@ fn localhost_heights_with_hot_keys(
                     let pushed = pushed[i].clone();
                     move |_, pointer| {
                         assert!(pointer.validate_signatures_with(&namespace, |identity| {
-                            roster.iter().find(|m| m.pub_key == identity).map(|m| m.hot_key())
+                            roster.iter().find(|m| m.pub_key == identity).map(|m| m.hot_key.clone())
                         }));
                         pushed.fetch_add(1, Ordering::SeqCst);
                         let mut chain = chain.lock().unwrap();
