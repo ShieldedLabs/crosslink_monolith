@@ -13,8 +13,9 @@ use epoch_joinsplit::{
 
 pub const SEATS: usize = 4;
 
-/// BLAKE3 of the exported circuit. A verifier accepts proofs for this circuit only.
+/// BLAKE3 of each exported circuit. A verifier accepts proofs for these circuits only.
 pub const KERNEL_BLAKE3: &str = "e638c948d6d63d9b8a2e02f58f58625c314475e2f19e7926bcbcced499fff234";
+pub const STEP_KERNEL_BLAKE3: &str = "7d8425978a31ee951aa5dbd7ade522ba21f6bd778e28392d2931dfe280a73433";
 
 const IDENTITY_CONTEXT: &str = "crosslink_zkp_epoch 2026-12-18 identity v1";
 const ROSTER_LEAF_CONTEXT: &str = "crosslink_zkp_epoch 2026-12-18 roster leaf v1";
@@ -22,6 +23,8 @@ const ROSTER_NODE_CONTEXT: &str = "crosslink_zkp_epoch 2026-12-18 roster node v1
 const SEAT_NODE_CONTEXT: &str = "crosslink_zkp_epoch 2026-12-18 seat node v1";
 const HEADER_CONTEXT: &str = "crosslink_zkp_epoch 2026-12-18 header v1";
 const COMMITMENT_CONTEXT: &str = "crosslink_zkp_epoch 2026-12-18 commitment v1";
+const TREE_LEAF_CONTEXT: &str = "crosslink_zkp_epoch 2026-12-18 tree leaf v1";
+const TREE_NODE_CONTEXT: &str = "crosslink_zkp_epoch 2026-12-18 tree node v1";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Seat {
@@ -149,45 +152,179 @@ pub fn kernel_digest(kernel: &KernelCircuit) -> String {
     blake3::Hash::from_bytes(*kernel.digest()).to_hex().to_string()
 }
 
-/// The exported circuit as constraints only: fills a witness and checks every constraint.
+pub const TREE_DEPTH: usize = 32;
+
+/// The leaf a certificate adds to the certificate tree.
+pub fn tree_leaf(commitment: &[u8; 32], roster: &[u8; 32]) -> [u8; 32] {
+    derive(TREE_LEAF_CONTEXT, &[commitment, roster])
+}
+
+/// The root that `siblings`, bottom first, give a leaf at `index`.
+pub fn tree_root(leaf: &[u8; 32], index: u64, siblings: &[[u8; 32]; TREE_DEPTH]) -> [u8; 32] {
+    let mut cur = *leaf;
+    for (h, sib) in siblings.iter().enumerate() {
+        let (l, r) = if index >> h & 1 == 1 { (sib, &cur) } else { (&cur, sib) };
+        cur = derive(TREE_NODE_CONTEXT, &[l, r]);
+    }
+    cur
+}
+
+/// The certificate tree: a Merkle tree of depth 32 whose leaves are zero until written, written
+/// in order. Its state is `count` and `root()`; the frontier is what the next append needs.
+#[derive(Clone)]
+pub struct CertificateTree {
+    pub count: u64,
+    frontier: [[u8; 32]; TREE_DEPTH],
+    empty: [[u8; 32]; TREE_DEPTH],
+}
+
+impl Default for CertificateTree {
+    fn default() -> Self {
+        let mut empty = [[0u8; 32]; TREE_DEPTH];
+        for h in 1..TREE_DEPTH {
+            empty[h] = derive(TREE_NODE_CONTEXT, &[&empty[h - 1], &empty[h - 1]]);
+        }
+        Self { count: 0, frontier: [[0; 32]; TREE_DEPTH], empty }
+    }
+}
+
+impl CertificateTree {
+    /// The siblings of the next leaf to be written, bottom first.
+    pub fn siblings(&self) -> [[u8; 32]; TREE_DEPTH] {
+        std::array::from_fn(|h| {
+            if self.count >> h & 1 == 1 { self.frontier[h] } else { self.empty[h] }
+        })
+    }
+
+    pub fn root(&self) -> [u8; 32] {
+        tree_root(&[0; 32], self.count, &self.siblings())
+    }
+
+    pub fn append(&mut self, leaf: &[u8; 32]) {
+        assert!(self.count < (1 << TREE_DEPTH) - 1, "the certificate tree is full");
+        let mut cur = *leaf;
+        for h in 0..TREE_DEPTH {
+            if self.count >> h & 1 == 0 {
+                self.frontier[h] = cur;
+                break;
+            }
+            cur = derive(TREE_NODE_CONTEXT, &[&self.frontier[h], &cur]);
+        }
+        self.count += 1;
+    }
+
+    /// Appends a certificate's leaf. Returns the step's public input and its private siblings.
+    pub fn step(&mut self, certificate: Statement) -> (Step, [[u8; 32]; TREE_DEPTH]) {
+        let (count, before, siblings) = (self.count, self.root(), self.siblings());
+        self.append(&tree_leaf(&certificate.commitment, &certificate.roster));
+        (Step { certificate, count, before, after: self.root() }, siblings)
+    }
+}
+
+/// The public input of the step circuit: a certificate, and the tree before and after its leaf.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Step {
+    pub certificate: Statement,
+    pub count: u64,
+    pub before: [u8; 32],
+    pub after: [u8; 32],
+}
+
+/// The private input of the step circuit: the siblings, then the quorum circuit's `witness`.
+pub fn step_witness(siblings: &[[u8; 32]; TREE_DEPTH], quorum: &[u8]) -> Vec<u8> {
+    [siblings.as_flattened(), quorum].concat()
+}
+
+/// A public input as the words a circuit reads, the unit word first.
+pub trait Public {
+    fn words(&self) -> Vec<u64>;
+}
+
+impl Public for Statement {
+    fn words(&self) -> Vec<u64> {
+        Statement::words(self)
+    }
+}
+
+impl Public for Step {
+    fn words(&self) -> Vec<u64> {
+        let mut out = self.certificate.words();
+        out.push(self.count);
+        for part in [&self.before, &self.after] {
+            out.extend(part.chunks_exact(8).map(|w| u64::from_le_bytes(w.try_into().unwrap())));
+        }
+        out.push(0);
+        out
+    }
+}
+
+impl Public for Vec<u64> {
+    fn words(&self) -> Vec<u64> {
+        self.clone()
+    }
+}
+
+fn load(path: &str, pinned: &str) -> Result<KernelCircuit, String> {
+    let kernel = KernelCircuit::load(path)?;
+    if kernel_digest(&kernel) != pinned {
+        return Err(format!("{path} is not the pinned circuit: {}", kernel_digest(&kernel)));
+    }
+    Ok(kernel)
+}
+
+/// An exported circuit as constraints only: fills a witness and checks every constraint.
 pub struct Constraints(KernelCircuit);
 
 impl Constraints {
-    pub fn load(path: &str) -> Result<Self, String> {
-        let kernel = KernelCircuit::load(path)?;
-        if kernel_digest(&kernel) != KERNEL_BLAKE3 {
-            return Err(format!("not the pinned quorum circuit: {}", kernel_digest(&kernel)));
-        }
-        Ok(Self(kernel))
+    pub fn quorum(path: &str) -> Result<Self, String> {
+        load(path, KERNEL_BLAKE3).map(Self)
     }
 
-    pub fn check(&self, statement: &Statement, witness: &[u8]) -> Result<(), String> {
-        let public = statement.words();
+    pub fn step(path: &str) -> Result<Self, String> {
+        load(path, STEP_KERNEL_BLAKE3).map(Self)
+    }
+
+    pub fn check(&self, public: &impl Public, witness: &[u8]) -> Result<(), String> {
+        let public = public.words();
         let mut filled = vec![0u64; self.0.layout().num_words()];
         self.0.fill(&public, witness, &mut filled)?;
         self.0.layout().check_satisfies(&public, &filled)
     }
 }
 
-/// The exported circuit prepared for proving and verifying.
+/// An exported circuit prepared for proving and verifying.
 pub struct Circuit(RecoveryCircuit);
 
 impl Circuit {
-    pub fn load(path: &str) -> Result<Self, String> {
-        let kernel = KernelCircuit::load(path)?;
-        if kernel_digest(&kernel) != KERNEL_BLAKE3 {
-            return Err(format!("not the pinned quorum circuit: {}", kernel_digest(&kernel)));
-        }
-        RecoveryCircuit::compile_kernel(kernel).map(Self)
+    pub fn quorum(path: &str) -> Result<Self, String> {
+        RecoveryCircuit::compile_kernel(load(path, KERNEL_BLAKE3)?).map(Self)
+    }
+
+    pub fn step(path: &str) -> Result<Self, String> {
+        RecoveryCircuit::compile_kernel(load(path, STEP_KERNEL_BLAKE3)?).map(Self)
     }
 
     /// Proves in the current Rayon pool.
-    pub fn prove(&self, statement: &Statement, witness: &[u8]) -> Result<Vec<u8>, String> {
+    pub fn prove(&self, public: &impl Public, witness: &[u8]) -> Result<Vec<u8>, String> {
         let key = RecoveryKey::new(&self.0, &[])?;
-        Ok(key.prove_with_timings(&statement.words(), witness)?.0)
+        Ok(key.prove_with_timings(&public.words(), witness)?.0)
     }
 
-    pub fn verify(&self, statement: &Statement, proof: &[u8]) -> Result<(), String> {
-        RecoveryKey::new(&self.0, &[])?.verify(&statement.words(), proof)
+    pub fn verify(&self, public: &impl Public, proof: &[u8]) -> Result<(), String> {
+        RecoveryKey::new(&self.0, &[])?.verify(&public.words(), proof)
     }
+}
+
+/// Checks a chain of step proofs from the empty tree and returns the count and root it ends at.
+/// The work is one verification a step: no step proves the one before it.
+pub fn verify_chain(circuit: &Circuit, chain: &[(Step, Vec<u8>)]) -> Result<(u64, [u8; 32]), String> {
+    let mut root = CertificateTree::default().root();
+    for (i, (step, proof)) in chain.iter().enumerate() {
+        if step.count != i as u64 || step.before != root {
+            return Err(format!("step {i} does not follow the step before it"));
+        }
+        circuit.verify(step, proof).map_err(|e| format!("step {i}: {e}"))?;
+        root = step.after;
+    }
+    Ok((chain.len() as u64, root))
 }

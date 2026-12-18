@@ -28,12 +28,8 @@ private def sum4 (xs : Array Bus) (width : Nat) : BuildM Bus := do
   let b ← add (Bus.extend xs[2]! width) (Bus.extend xs[3]! width)
   add a b
 
-def certificateChip : ChipDef := build certificateName 0 do
-  let pub ← inputs (256 + 256 + 64 + 256)
-  let rc := Bus.slice pub 0 256
-  let identity := Bus.slice pub 256 256
-  let bitmap := Bus.slice pub 512 64
-  let commitment := Bus.slice pub 576 256
+/-- Statements (a) to (c) over the four public values. -/
+def quorum (rc identity bitmap commitment : Bus) : BuildM Unit := do
   assertEq (Bus.slice bitmap seats (64 - seats)) (Bus.const 0 (64 - seats))
 
   let mut rosterLeaves : Array ArgBus := #[]
@@ -65,6 +61,10 @@ def certificateChip : ChipDef := build certificateName 0 do
   let tripled ← add signedStake (#[Form.zero] ++ Bus.slice signedStake 0 (width - 1))
   -- 3 * counted >= 2 * total + 1.
   discard <| subNoBorrow tripled (#[Form.one] ++ Bus.slice total 0 (width - 1))
+
+def certificateChip : ChipDef := build certificateName 0 do
+  let pub ← inputs (256 + 256 + 64 + 256)
+  quorum (Bus.slice pub 0 256) (Bus.slice pub 256 256) (Bus.slice pub 512 64) (Bus.slice pub 576 256)
   return #[]
 
 def defs : Array ChipDef :=

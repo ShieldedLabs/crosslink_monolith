@@ -1,14 +1,17 @@
-//! The quorum circuit against honest and corrupted witnesses, from a random seed each run.
-//! `QUORUM_SEED=<64 hex digits>` replays a run. Needs `circuits/quorum.iwk` (`./export.sh`).
+//! The quorum and step circuits against honest and corrupted witnesses, from a random seed each
+//! run. `QUORUM_SEED=<64 hex digits>` replays a run. Needs `circuits/*.iwk` (`./export.sh`).
 
 use crosslink_zkp_epoch::{
-    Circuit, Constraints, Roster, SEAT_WITNESS_BYTES, SEATS, Seat, Statement,
+    CertificateTree, Circuit, Constraints, Public, Roster, SEAT_WITNESS_BYTES, SEATS, Seat,
+    Statement, Step, TREE_DEPTH,
     blincs::{self, SIG_BYTES, SigningKey},
-    identity_digest, is_quorum, seat_message, witness,
+    identity_digest, is_quorum, seat_message, step_witness, tree_leaf, tree_root, verify_chain,
+    witness,
 };
 use std::time::Instant;
 
 const KERNEL: &str = "circuits/quorum.iwk";
+const STEP_KERNEL: &str = "circuits/step.iwk";
 
 struct Rng(blake3::OutputReader);
 
@@ -71,6 +74,17 @@ impl World {
         std::array::from_fn(|j| Seat { pk: self.keys[j].public(), stake: stakes[j] })
     }
 
+    /// Fresh signatures over another identity by the seats in the bitmap, random bytes otherwise.
+    fn sign(&self, identity: &[u8; 32], bitmap: u8, rng: &mut Rng) -> [Vec<u8>; SEATS] {
+        std::array::from_fn(|j| {
+            if bitmap >> j & 1 == 1 {
+                self.keys[j].sign(&seat_message(identity, &self.keys[j].public()), &rng.bytes())
+            } else {
+                rng.junk()
+            }
+        })
+    }
+
     /// Honest signatures for the seats in the bitmap, random bytes for the others.
     fn signatures(&self, bitmap: u8, rng: &mut Rng) -> [Vec<u8>; SEATS] {
         std::array::from_fn(|j| {
@@ -93,6 +107,97 @@ fn bitmaps(roster: &Roster, quorum: bool) -> Vec<u8> {
 
 fn pick(rng: &mut Rng, from: &[u8]) -> u8 {
     from[rng.below(from.len())]
+}
+
+/// Three certificates appended to the certificate tree, one step proof each, then every way a
+/// step can lie about the tree.
+#[test]
+fn step_chain_appends_and_refuses_corrupted() {
+    let mut rng = Rng::from_env("step");
+    let rng = &mut rng;
+    let world = World::new(rng);
+    let constraints = Constraints::step(STEP_KERNEL).unwrap();
+    let circuit = Circuit::step(STEP_KERNEL).unwrap();
+    let pool = pool();
+    let roster = world.roster(random_stakes(rng));
+
+    let mut tree = CertificateTree::default();
+    let mut chain = Vec::new();
+    let mut last = None;
+    for _ in 0..3 {
+        let identity = identity_digest(&rng.bytes(), &rng.bytes(), rng.u64(), rng.u64() as u32);
+        let bitmap = pick(rng, &bitmaps(&roster, true));
+        let sigs = world.sign(&identity, bitmap, rng);
+        let certificate = Statement::new(&roster, &identity, bitmap, &sigs);
+        let (step, siblings) = tree.step(certificate);
+        let private = step_witness(&siblings, &witness(&roster, &identity, &sigs));
+        constraints.check(&step, &private).unwrap();
+        let start = Instant::now();
+        let proof = pool.install(|| circuit.prove(&step, &private)).unwrap();
+        println!("step {}: bitmap {bitmap:04b}, proof {} bytes in {:.2} s",
+            step.count, proof.len(), start.elapsed().as_secs_f64());
+        chain.push((step, proof));
+        last = Some((step, siblings, private, identity, sigs));
+    }
+    let start = Instant::now();
+    assert_eq!(verify_chain(&circuit, &chain).unwrap(), (3, tree.root()));
+    println!("chain of 3 verified in {:.3} s", start.elapsed().as_secs_f64());
+
+    // A chain is its steps in order from the empty tree.
+    let mut swapped = chain.clone();
+    swapped.swap(1, 2);
+    assert!(verify_chain(&circuit, &swapped).is_err(), "accepted steps out of order");
+    assert!(verify_chain(&circuit, &chain[1..]).is_err(), "accepted a chain without its start");
+    let mut crossed = chain.clone();
+    crossed[2].1 = chain[1].1.clone();
+    assert!(verify_chain(&circuit, &crossed).is_err(), "accepted another step's proof");
+
+    // (d) The leaf was appended. The third step wrote index 2.
+    let (step, siblings, private, identity, sigs) = last.unwrap();
+    assert_eq!(step.count, 2);
+    let refuses = |what: &str, step: &Step, private: &[u8]| {
+        assert!(constraints.check(step, private).is_err(), "accepted: {what}");
+    };
+    for _ in 0..4 {
+        let mut bad = private.clone();
+        bad[rng.below(32 * TREE_DEPTH)] ^= 1 << rng.below(8);
+        refuses("an altered sibling", &step, &bad);
+    }
+    for count in [1, 3, 0, 2 | 1 << (32 + rng.below(32))] {
+        refuses(&format!("count {count}"), &Step { count, ..step }, &private);
+    }
+    let mut after = step.after;
+    after[rng.below(32)] ^= 1 << rng.below(8);
+    refuses("another root after", &Step { after, ..step }, &private);
+    let mut before = step.before;
+    before[rng.below(32)] ^= 1 << rng.below(8);
+    refuses("another root before", &Step { before, ..step }, &private);
+    let mut words = step.words();
+    assert_eq!(words.len(), 24);
+    words[23] = 1 << rng.below(64);
+    assert!(constraints.check(&words, &private).is_err(), "accepted a reserved word in use");
+
+    // A leaf that is not this certificate's: the prover builds the tree it wants.
+    let leaf = tree_leaf(&step.certificate.commitment, &step.certificate.roster);
+    assert_eq!(tree_root(&leaf, 2, &siblings), step.after);
+    let other: [u8; 32] = rng.bytes();
+    refuses("a leaf that is not the certificate's",
+        &Step { after: tree_root(&other, 2, &siblings), ..step }, &private);
+    // Writing over the leaf at index 1: its path opens to the root before, but not from zero.
+    let mut earlier = CertificateTree::default();
+    earlier.append(&tree_leaf(&chain[0].0.certificate.commitment, &chain[0].0.certificate.roster));
+    let path = earlier.siblings();
+    let over = Step { count: 1, after: tree_root(&leaf, 1, &path), ..step };
+    refuses("a write over an earlier leaf",
+        &over, &step_witness(&path, &witness(&roster, &identity, &sigs)));
+    // The quorum statements hold in the step circuit as well.
+    let short = pick(rng, &bitmaps(&roster, false));
+    let short_sigs = world.sign(&identity, short, rng);
+    let mut again = CertificateTree::default();
+    let (short_step, short_siblings) =
+        again.step(Statement::new(&roster, &identity, short, &short_sigs));
+    refuses("a step without a quorum", &short_step,
+        &step_witness(&short_siblings, &witness(&roster, &identity, &short_sigs)));
 }
 
 #[test]
@@ -157,7 +262,7 @@ fn measure() {
     let mut rng = Rng::from_env("measure");
     let rng = &mut rng;
     let world = World::new(rng);
-    let circuit = Circuit::load(KERNEL).unwrap();
+    let circuit = Circuit::quorum(KERNEL).unwrap();
     let roster = world.roster([5, 6, 7, 8]);
     let sigs = world.signatures(0b1111, rng);
     let statement = Statement::new(&roster, &world.identity, 0b1111, &sigs);
@@ -188,8 +293,8 @@ fn quorum_circuit_accepts_honest_and_refuses_corrupted() {
     let rng = &mut rng;
     let world = World::new(rng);
     let start = Instant::now();
-    let constraints = Constraints::load(KERNEL).unwrap();
-    let circuit = Circuit::load(KERNEL).unwrap();
+    let constraints = Constraints::quorum(KERNEL).unwrap();
+    let circuit = Circuit::quorum(KERNEL).unwrap();
     println!("circuit loaded twice: {:.1} s", start.elapsed().as_secs_f64());
     let pool = pool();
 
