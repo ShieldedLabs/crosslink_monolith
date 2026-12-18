@@ -2012,10 +2012,7 @@ async fn v4_transaction_with_transparent_transfer_is_rejected_by_the_script() {
 
     assert_eq!(
         result,
-        Err(TransactionError::InternalDowncastError(
-            "downcast to known transaction error type failed, original error: ScriptInvalid"
-                .to_string()
-        ))
+        Err(TransactionError::Script(zebra_script::Error::ScriptInvalid))
     );
 }
 
@@ -2674,10 +2671,7 @@ async fn v5_transaction_with_transparent_transfer_is_rejected_by_the_script() {
 
     assert_eq!(
         result,
-        Err(TransactionError::InternalDowncastError(
-            "downcast to known transaction error type failed, original error: ScriptInvalid"
-                .to_string()
-        ))
+        Err(TransactionError::Script(zebra_script::Error::ScriptInvalid))
     );
 }
 
@@ -5241,14 +5235,87 @@ async fn mempool_request_checks_the_state_before_its_scripts() {
         .expect("the state task completes")
         .respond(zebra_state::Response::ValidBestChainTipNullifiersAndAnchors);
 
-    // A script failure comes back through the async checks as a `zebra_script::Error`, which the
-    // conversion to `TransactionError` does not know, as in the block tests above.
     let result = timeout(test_timeout(), verification).await.expect("the verification completes");
     assert_eq!(
         result,
-        Err(TransactionError::InternalDowncastError(
-            "downcast to known transaction error type failed, original error: ScriptInvalid".to_string()
-        )),
+        Err(TransactionError::Script(zebra_script::Error::ScriptInvalid)),
         "the script fails once the state has answered"
+    );
+}
+
+/// A transaction whose transparent script fails comes back from the mempool as a script failure,
+/// not an internal error, so the relaying peer is held to it: for a transaction that carries its
+/// own branch id, a script failure is not state-dependent, and the STP relay strikes the peer for
+/// it (as upstream Zebra's GHSA-jq45-ghw5-v37x). Before, the boxed script error was not downcast,
+/// became `InternalDowncastError`, and no peer was ever struck for a failing script.
+#[tokio::test]
+async fn mempool_request_with_a_failing_script_is_a_script_failure_the_peer_is_held_to() {
+    let mut state: MockService<_, _, _, _> = MockService::build().for_prop_tests();
+    let verifier = MempoolTxVerifier::new_for_tests(&Network::Mainnet, state.clone());
+
+    let height = NetworkUpgrade::Nu5
+        .activation_height(&Network::Mainnet)
+        .expect("NU5 activation height is specified");
+    let fund_height = (height - 1).expect("fake source fund block height is too small");
+
+    // A standard P2SH spend whose redeem script is OP_FALSE, as in
+    // `mempool_request_checks_the_state_before_its_scripts`.
+    const OP_FALSE: u8 = 0x00;
+    let mut p2sh_lock_bytes = vec![0xa9, 0x14];
+    // HASH160([OP_FALSE]) = RIPEMD160(SHA256([0x00])).
+    p2sh_lock_bytes.extend_from_slice(&[
+        0x9f, 0x7f, 0xd0, 0x96, 0xd3, 0x7e, 0xd2, 0xc0, 0xe3, 0xf7, 0xf0, 0xcf, 0xc9, 0x24, 0xbe,
+        0xef, 0x4f, 0xfc, 0xeb, 0x68,
+    ]);
+    p2sh_lock_bytes.push(0x87);
+    let previous_outpoint = transparent::OutPoint { hash: Hash([3u8; 32]), index: 0 };
+    let previous_utxo = transparent::Utxo::new(
+        transparent::Output {
+            value: Amount::try_from(10001).expect("valid amount"),
+            lock_script: transparent::Script::new(&p2sh_lock_bytes),
+        },
+        fund_height,
+        false,
+    );
+    let tx = Transaction::V5 {
+        network_upgrade: NetworkUpgrade::Nu5,
+        inputs: vec![transparent::Input::PrevOut {
+            outpoint: previous_outpoint,
+            unlock_script: transparent::Script::new(&[0x01, OP_FALSE]),
+            sequence: 0,
+        }],
+        outputs: vec![transparent::Output {
+            value: Amount::try_from(1).expect("valid amount"),
+            lock_script: transparent::Script::new(&[0]),
+        }],
+        lock_time: LockTime::unlocked(),
+        expiry_height: height,
+        sapling_shielded_data: None,
+        orchard_shielded_data: None,
+    };
+
+    tokio::spawn(async move {
+        state
+            .expect_request(zebra_state::Request::UnspentBestChainUtxo(previous_outpoint))
+            .await
+            .expect("verifier should ask the state for the spent output")
+            .respond(zebra_state::Response::UnspentBestChainUtxo(Some(previous_utxo)));
+        state
+            .expect_request_that(|req| {
+                matches!(req, zebra_state::Request::CheckBestChainTipNullifiersAndAnchors(_))
+            })
+            .await
+            .expect("verifier should ask the state about nullifiers and anchors")
+            .respond(zebra_state::Response::ValidBestChainTipNullifiersAndAnchors);
+    });
+
+    let result = timeout(test_timeout(), verifier.oneshot(MempoolRequest { transaction: tx.into(), height }))
+        .await
+        .expect("the verification completes");
+    assert_eq!(result, Err(TransactionError::Script(zebra_script::Error::ScriptInvalid)));
+    let error = result.expect_err("the script fails");
+    assert!(
+        !error.is_state_dependent(true),
+        "a failing script in a transaction that carries its branch id is held against its peer"
     );
 }
