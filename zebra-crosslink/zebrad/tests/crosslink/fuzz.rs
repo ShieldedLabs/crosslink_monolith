@@ -1562,14 +1562,19 @@ impl EngineFuzz {
     fn garbage_packet(&mut self, c: &mut Choices) {
         let k = self.next_stranger;
         self.next_stranger += 1;
-        let key = zebrad::crosslink::test_format::test_finalizer_key(synthetic_finalizer_seed(k).as_bytes()).0;
+        let (key, stranger) = zebrad::crosslink::test_format::test_finalizer_key(synthetic_finalizer_seed(k).as_bytes());
         // Payload bytes come from their own stream, so a long packet does not use up `c`.
         let noise_seed = (c.below(1 << 16) as u64) << 16 | c.below(1 << 16) as u64;
         let mut noise = Choices::from_seed(noise_seed, 4096);
         let roster_n = self.scene.member_pub_keys.len();
+        // usize to u32: a roster index.
+        let signer = c.below(roster_n) as u32;
         // The writer cannot know the namespace the node's roster signs under, so these are real
-        // packets of a roster with the same members under another one.
-        let members: Vec<tenderlink::d28::Member> = self.scene.member_pub_keys.iter().map(|key| tenderlink::d28::Member { public_key: key.0, weight: 1 }).collect();
+        // packets of a roster with the same members under another one, the stranger sitting in
+        // the seat it claims: D28 signs only with the key of the member a vote names.
+        let members: Vec<tenderlink::d28::Member> = self.scene.member_pub_keys.iter().enumerate()
+            .map(|(i, key)| tenderlink::d28::Member { public_key: if i == signer as usize { stranger.0 } else { key.0 }, weight: 1 })
+            .collect();
         let timeouts = tenderlink::d28::Timeouts { propose: 3000, prevote: 1000, precommit: 1000, inc_propose: 3, inc_prevote: 1, inc_precommit: 2 };
         let max_body = tenderlink::PROPOSAL_MAX_SIZE;
         let view = tenderlink::d28::runtime::EngineView {
@@ -1581,13 +1586,13 @@ impl EngineFuzz {
             active_roster_max_n: self.scene.active_roster_max_n,
             limits: tenderlink::d28::wire::Limits { max_members: roster_n, max_body },
         };
-        // usize to u32: a roster index.
-        let signer = c.below(roster_n) as u32;
         let mut packet = match c.below(5) {
             0 => tenderlink::d28::runtime::status_packet_wanting_the_proposal(&view, self.height, self.round.into(), c.below(1 << 16) as u64).expect("a status encodes"),
             1 => {
                 let id = (c.below(2) == 0).then(|| std::array::from_fn(|_| noise.byte()));
                 let kind = [tenderlink::d28::VoteKind::Enter, tenderlink::d28::VoteKind::Prevote, tenderlink::d28::VoteKind::Precommit][c.below(3)];
+                // An Enter vote names no value, so signing refuses one with an id.
+                let id = id.filter(|_| kind != tenderlink::d28::VoteKind::Enter);
                 tenderlink::d28::runtime::vote_packet(&view, &key, kind, self.height, self.round.into(), id, signer).expect("a vote encodes")
             }
             2 => {
