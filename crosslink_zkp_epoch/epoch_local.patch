@@ -1,0 +1,36 @@
+diff --git a/src/composition/recovery.rs b/src/composition/recovery.rs
+index 37bbf4c..f88bfa1 100644
+--- a/src/composition/recovery.rs
++++ b/src/composition/recovery.rs
+@@ -139,6 +139,12 @@ impl RecoveryCircuit {
+         )
+     }
+
++    /// A kernel other than Recovery, of the same dimensions. The caller pins its digest.
++    pub fn compile_kernel(kernel: KernelCircuit) -> Result<Self, String> {
++        let digest = blake3::Hash::from_bytes(*kernel.digest()).to_hex();
++        Self::compile_pinned(kernel, digest.as_str())
++    }
++
+     fn compile_pinned(kernel: KernelCircuit, expected: &str) -> Result<Self, String> {
+         let masks = outer::MaskSchedule::build();
+         let digest = *kernel.digest();
+diff --git a/src/field/gf128.rs b/src/field/gf128.rs
+index 96703e0..4f9082d 100644
+--- a/src/field/gf128.rs
++++ b/src/field/gf128.rs
+@@ -40,7 +40,13 @@ pub fn clmul64(a: u64, b: u64) -> u128 {
+     unsafe {
+         vmull_p64(a, b)
+     }
+-    #[cfg(not(target_arch = "aarch64"))]
++    #[cfg(all(target_arch = "x86_64", target_feature = "pclmulqdq"))]
++    unsafe {
++        use std::arch::x86_64::*;
++        let r = _mm_clmulepi64_si128::<0>(_mm_cvtsi64_si128(a as i64), _mm_cvtsi64_si128(b as i64));
++        std::mem::transmute::<__m128i, u128>(r)
++    }
++    #[cfg(not(any(target_arch = "aarch64", all(target_arch = "x86_64", target_feature = "pclmulqdq"))))]
+     {
+         clmul64_portable(a, b)
+     }

@@ -1,0 +1,25 @@
+[package]
+name = "crosslink_zkp_epoch"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+epoch-joinsplit = { git = "https://github.com/ShieldedLabs/epoch-joinsplit", rev = "dc0f1961937b4b32773eff8c93fa55faf8b69b10" }
+blake3 = "1.8"
+rayon = "1.10"
+
+[dev-dependencies]
+getrandom = "0.4"
+serde_json = "1"
+
+# Epoch at that revision has fast field arithmetic only on ARM, and accepts only its own circuit.
+# prepare.sh checks it out beside this repository and applies epoch_local.patch.
+[patch."https://github.com/ShieldedLabs/epoch-joinsplit"]
+epoch-joinsplit = { path = "../../epoch_measure/epoch-joinsplit" }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
