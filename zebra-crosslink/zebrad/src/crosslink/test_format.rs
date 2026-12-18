@@ -138,7 +138,7 @@ pub fn test_finalizer_key(seed: &[u8]) -> (ed25519_zebra::SigningKey, PubKeyID) 
 /// [test_finalizer_secret] as a node derives its own, so the identity is the hash of the cold key
 /// and version 0 is the hot key it signs with once [test_finalizer_certificate] is published.
 pub fn test_finalizer_keys(seed: &[u8]) -> zebra_state::new_network::bft::NodeFinalizerKeys {
-    zebra_state::new_network::bft::NodeFinalizerKeys::from_secret_as(&test_finalizer_secret(seed), zcash_primitives::bft::scheme::KeySpec::Ed25519)
+    zebra_state::new_network::bft::NodeFinalizerKeys::from_secret_as(&test_finalizer_secret(seed), zcash_primitives::bft::scheme::Scheme::Ed25519)
         .expect("Ed25519 keys derive from any secret")
 }
 
@@ -162,13 +162,12 @@ pub fn test_finalizer_certificate(seed: &[u8], chain_id: [u8; 32]) -> zcash_prim
 /// The test fixture named `seed`'s version-0 hot key, which signs its votes.
 pub fn test_finalizer_hot_key(seed: &[u8]) -> zcash_primitives::bft::scheme::SecretKey {
     let seed = zcash_primitives::bft::hot_key::node_hot_key_seed(&test_finalizer_secret(seed));
-    zcash_primitives::bft::scheme::SecretKey::derive(zcash_primitives::bft::scheme::KeySpec::Ed25519, &seed, 0)
+    zcash_primitives::bft::scheme::SecretKey::derive(zcash_primitives::bft::scheme::Scheme::Ed25519, &seed, 0)
         .expect("Ed25519 keys derive from any seed")
 }
 
 /// The keys a node derives from `secret` (`NodeFinalizerKeys::from_secret`), kept for each secret
-/// once derived: a node's cold key takes tens of milliseconds to derive with Bonsai, and the
-/// harness asks for the node's identity at every vote it records.
+/// once derived: the harness asks for the node's identity at every vote it records.
 pub fn test_node_finalizer_keys(secret: &[u8; 32]) -> zebra_state::new_network::bft::NodeFinalizerKeys {
     static KEYS: Mutex<Vec<([u8; 32], zebra_state::new_network::bft::NodeFinalizerKeys)>> = Mutex::new(Vec::new());
     let mut keys = KEYS.lock().unwrap();

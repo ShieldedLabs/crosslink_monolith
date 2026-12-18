@@ -795,7 +795,7 @@ pub struct MemoryStore {
     sealed: [bool; 2],
     descriptor: Option<Descriptor>,
     bodies: [Vec<u8>; 3],
-    // Boxed: with Bonsai each signed record is about 15.7 KB, and a store moves by value.
+    // Boxed: with hybrid signatures each signed record is about 5 KB, and a store moves by value.
     headers: Box<[Option<Header>; 3]>,
     regions: [Vec<Option<Vote>>; 4],
     region_headers: [Option<RegionHeader>; 4],

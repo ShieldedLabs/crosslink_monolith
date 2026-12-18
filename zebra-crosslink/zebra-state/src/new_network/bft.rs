@@ -803,20 +803,21 @@ pub struct NodeFinalizerKeys {
 }
 
 impl NodeFinalizerKeys {
-    /// The keys a node derives from `secret`, of the kind this build's node keys are
-    /// ([`zcash_primitives::bft::hot_key::NODE_HOT_KEY_SPEC`]).
+    /// The keys a node derives from `secret`, its hot keys of the node's scheme
+    /// ([`zcash_primitives::bft::hot_key::NODE_HOT_KEY_SCHEME`]).
     pub fn from_secret(secret: &[u8; 32]) -> Result<NodeFinalizerKeys, String> {
-        NodeFinalizerKeys::from_secret_as(secret, zcash_primitives::bft::hot_key::NODE_HOT_KEY_SPEC)
+        NodeFinalizerKeys::from_secret_as(secret, zcash_primitives::bft::hot_key::NODE_HOT_KEY_SCHEME)
     }
 
-    /// The keys of kind `spec` derived from `secret`: the cold key, whose hash is the identity,
-    /// and hot keys from version 0. Tests derive Ed25519 keys for synthetic finalizers this way.
-    pub fn from_secret_as(secret: &[u8; 32], spec: zcash_primitives::bft::scheme::KeySpec) -> Result<NodeFinalizerKeys, String> {
+    /// The keys derived from `secret` with hot keys of `hot_scheme`: the cold key, whose hash is
+    /// the identity, and hot keys from version 0. Tests derive Ed25519 hot keys for synthetic
+    /// finalizers this way.
+    pub fn from_secret_as(secret: &[u8; 32], hot_scheme: zcash_primitives::bft::scheme::Scheme) -> Result<NodeFinalizerKeys, String> {
         use zcash_primitives::bft::{hot_key, scheme};
-        let cold_key = hot_key::node_cold_key(secret, spec).map_err(|error| format!("the cold key does not derive: {error:?}"))?;
+        let cold_key = hot_key::node_cold_key(secret).map_err(|error| format!("the cold key does not derive: {error:?}"))?;
         let identity = scheme::identity_of(&cold_key.public_key());
         Ok(NodeFinalizerKeys {
-            hot_keys: tenderlink::d28::HotKeys::derived(identity, spec, hot_key::node_hot_key_seed(secret), 0),
+            hot_keys: tenderlink::d28::HotKeys::derived(identity, hot_scheme, hot_key::node_hot_key_seed(secret), 0),
             cold_key: Arc::new(cold_key),
         })
     }
@@ -2245,8 +2246,8 @@ fn links_to_tip(chain: &BftChain, block: &TFC) -> bool {
 
 /// Warns, as BFT starts, when the hot key the best chain last published for this node's identity is
 /// not the one the node derives for that version: once a roster names that key the node would
-/// observe and sign nothing. A build without the `bonsai` feature derives Ed25519 keys where the
-/// published ones are Bonsai, for one; a node started from another secret, for another.
+/// observe and sign nothing: a node started from another secret than the one that certified it,
+/// for one.
 fn warn_if_published_hot_key_is_not_derived(read_state: &ReadState, hot_keys: &tenderlink::d28::HotKeys) {
     let identity = PubKeyID(hot_keys.identity());
     let Some(published) = read_state.published_hot_key(&identity) else {
@@ -3999,18 +4000,18 @@ mod tests {
             snapshot.stakes, Some(snapshot.final_snapshot)))
     }
 
-    /// A node's keys certify its hot keys in both identity modes: with legacy identities the
-    /// identity stays its Ed25519 finalizer key, which signs; without them it is the hash of a
-    /// cold key derived from the same secret. Each certificate passes the checks consensus makes
-    /// and names the key D28 signs with for a roster entry of that version; it becomes the newest
-    /// only once published, not when signed.
+    /// A node's keys certify its hot keys, hybrid as a node's are and Ed25519 as tests' synthetic
+    /// finalizers' are: the identity is the hash of a cold key derived from the same secret. Each
+    /// certificate passes the checks consensus makes and names the key D28 signs with for a roster
+    /// entry of that version; it becomes the newest only once published, not when signed.
     #[test]
     fn node_keys_certify_hot_keys() {
-        use zcash_primitives::bft::scheme::{identity_of, KeySpec, Scheme};
+        use zcash_primitives::bft::scheme::{identity_of, Scheme};
         const SECRET: [u8; 32] = [0x31; 32];
         const CHAIN: [u8; 32] = [0x32; 32];
-        for (spec, scheme) in [(zcash_primitives::bft::hot_key::NODE_HOT_KEY_SPEC, Scheme::Bonsai040), (KeySpec::Ed25519, Scheme::Ed25519)] {
-            let keys = NodeFinalizerKeys::from_secret_as(&SECRET, spec).unwrap();
+        assert_eq!(zcash_primitives::bft::hot_key::NODE_HOT_KEY_SCHEME, Scheme::MlDsa44Ed25519);
+        for scheme in [Scheme::MlDsa44Ed25519, Scheme::Ed25519] {
+            let keys = NodeFinalizerKeys::from_secret_as(&SECRET, scheme).unwrap();
             assert_eq!(keys.identity(), PubKeyID(identity_of(&keys.cold_key.public_key())), "{scheme:?}");
             for version in [0, 1] {
                 let certificate = keys.certify(CHAIN, version).unwrap();
@@ -4032,7 +4033,7 @@ mod tests {
             }
         }
         // The identity is the cold key's hash, never a hot key's own bytes.
-        let keys = NodeFinalizerKeys::from_secret_as(&SECRET, KeySpec::Ed25519).unwrap();
+        let keys = NodeFinalizerKeys::from_secret_as(&SECRET, Scheme::Ed25519).unwrap();
         assert!(!keys.hot_keys.signs_as(&tenderlink::d28::Member::single(keys.hot_keys.public_key(0).unwrap(), 1)));
     }
 
@@ -4836,8 +4837,8 @@ mod tests {
     /// seat.
     #[test]
     fn roster_names_each_hot_key_and_seats_no_keyless_member() {
-        use zcash_primitives::bft::{hot_key::PublishedHotKey, scheme::PublicKey};
-        let published = PublishedHotKey { key_version: 3, hot_key: PublicKey::Bonsai040([9; 40]) };
+        use zcash_primitives::bft::{hot_key::PublishedHotKey, scheme::{Scheme, SecretKey}};
+        let published = PublishedHotKey { key_version: 3, hot_key: SecretKey::derive(Scheme::MlDsa44Ed25519, &[9; 32], 3).unwrap().public_key() };
         let stakes = [
             RosterMember { pub_key: PubKeyID([1; 32]), voting_power: 2, hot_key: Some(published.clone()), ..Default::default() },
             RosterMember { pub_key: PubKeyID([2; 32]), voting_power: 1, ..Default::default() },

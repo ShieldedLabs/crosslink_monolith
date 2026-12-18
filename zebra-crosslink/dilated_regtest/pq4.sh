@@ -1,7 +1,7 @@
 #!/bin/bash
 # net4.sh's four-node network, post-quantum (PoC, local branch pq-poc): each finalizer's identity
-# is the hash of its Bonsai cold key and it holds a seat only with a hot-key certificate, and every vote, proposal and certificate
-# signature is Bonsai. Each wallet publishes its node's version-0 hot key before the roster
+# is the hash of its cold key (Ed25519 until BLINCS) and it holds a seat only with a hot-key certificate, and every vote,
+# proposal and certificate signature is a hybrid (Ed25519 + ML-DSA-44) hot-key signature. Each wallet publishes its node's version-0 hot key before the roster
 # height; once BFT decides, node 3 rotates to version 1 (2 if version 1's certificate reaches no
 # miner, reported as a relay stall) and the run watches it co-sign, switch and keep deciding.
 # Builds with release-iter by default.
@@ -14,7 +14,7 @@
 #   dilated_regtest/pq4.sh up|status|down   as net4.sh, in PAYLOAD's mode
 #
 # It checks that every decision each node logs, and every PoW block from activation to the tip,
-# carries a quorum of Bonsai signatures; that node 3 co-signs with the new key only once a decided
+# carries a quorum of hybrid signatures; that node 3 co-signs with the new key only once a decided
 # BFT block carries the certificate's block, never before; that each peer verifies node 3's
 # co-signatures and strips none (and shows how many votes it refused for lacking one); that node 3 signs as the new version from the first roster whose snapshot holds its
 # certificate; and that after the switch each node decides 10 heights at no worse than twice its
@@ -25,7 +25,7 @@
 # directory outright) and ends with a `measured:` block: real milliseconds per BFT height; per
 # node, the BFT application bytes its engine received per second and offered per second (frames,
 # bare votes and hellos; outlined bodies and Merkle leaves are offered outside these counts, so
-# `received` is the whole), Bonsai signing time; the certificate and size of a block that carries
+# `received` is the whole), signing time; the certificate and size of a block that carries
 # one; ERROR lines. The time dilation (MULT) speeds the PoW chain only; BFT runs in real time.
 # Not covered here: refusing an old key's signatures after the switch (the crosslink scenario
 # pair for the snapshot switch does that).
@@ -40,7 +40,7 @@ WALLET=${WALLET:-$ROOT/../crosslink-wallet/target/release-iter/crosslink-wallet}
 source "$HERE/net4.sh"
 FUND=1000000                        # wallet 0 -> wallets 1 and 3, for their certificates' fees
 ROTATE=3                            # the node that rotates its hot key
-BONSAI_TAG=2; BONSAI_SIG_BYTES=7813 # tag byte included
+HOT_TAG=3; HOT_SIG_BYTES=2485      # the hybrid's tag and tagged signature length
 WATCH=${WATCH:-60}                  # seconds of steady deciding measured before the rotation
 
 # Strict identities, the payload mode, and wallet n allowed the node's control calls, which
@@ -132,7 +132,7 @@ block_certificate() {
   done
   for ((i = 0; i < n; i++)); do
     tag=$((16#${hex:p:2}))
-    case $tag in 1) len=65;; 2) len=$BONSAI_SIG_BYTES;; *) echo "$n bad-tag-$tag - 0 0"; return 0;; esac
+    case $tag in 1) len=65;; 3) len=$HOT_SIG_BYTES;; *) echo "$n bad-tag-$tag - 0 0"; return 0;; esac
     tags+="${tags:+,}$tag"; sizes+="${sizes:+,}$len"; p=$((p + 2 * len))
   done
   echo "$n ${tags:--} ${sizes:--} $(( (p - start) / 2 )) $(( ${#hex} / 2 ))"
@@ -158,10 +158,10 @@ per_height() {
 }
 
 # Each of node $1's bft.pq_stats lines that breaks the certificate shape: height 0 (the bootstrap's
-# genesis) has no signers, and every later certificate a quorum (3 of 4) of Bonsai signatures of
-# the Bonsai size, its section the 16-byte bitmap and the signatures. Prints one line per fault.
+# genesis) has no signers, and every later certificate a quorum (3 of 4) of hybrid signatures of
+# the hybrid's size, its section the 16-byte bitmap and the signatures. Prints one line per fault.
 bad_pq_lines() {
-  pq_lines "$1" | awk -v tag="$BONSAI_TAG" -v size="$BONSAI_SIG_BYTES" '
+  pq_lines "$1" | awk -v tag="$HOT_TAG" -v size="$HOT_SIG_BYTES" '
     function get(key,   m) { if (match($0, " " key "=\"?[^ \"]*")) { m = substr($0, RSTART + length(key) + 2, RLENGTH - length(key) - 2); sub(/^"/, "", m); return m } return "" }
     {
       h = get("height"); n = get("signers") + 0; tags = get("sig_tags"); sizes = get("sig_bytes"); section = get("certificate_bytes") + 0
@@ -178,7 +178,7 @@ bad_pq_lines() {
 
 check_pq() {
   arm_watchdog
-  say "payload mode $PAYLOAD, strict identities, Bonsai hot keys; out $OUT"
+  say "payload mode $PAYLOAD, strict identities, hybrid hot keys; out $OUT"
   setup || { echo "FAILED during setup; logs in $OUT"; exit 1; }
   write_env
 
@@ -300,11 +300,11 @@ check_pq() {
   after=$(pq_lines 0 | awk -v s="$SWITCH" '{ if (match($0, / height=[0-9]+/) && substr($0, RSTART + 8, RLENGTH - 8) + 0 > s + 1) print }')
   say "certificates on node0 carrying node$ROTATE's signature: $(echo "$before" | signed_by) of $(echo "$before" | grep -c .) before the rotation, $(echo "$after" | signed_by) of $(echo "$after" | grep -c .) after BFT height $((SWITCH + 1))"
 
-  #-- every certificate is a quorum of Bonsai signatures: each decision on each node, and each PoW block
+  #-- every certificate is a quorum of hybrid signatures: each decision on each node, and each PoW block
   for n in $NODES; do
     bad=$(bad_pq_lines $n)
-    say "node$n: $(pq_lines $n | wc -l) decisions logged, $(echo "$bad" | grep -c .) off the Bonsai shape"
-    [ -z "$bad" ] || { fail "node$n decided certificates off the Bonsai shape:"; echo "$bad" | head -5; }
+    say "node$n: $(pq_lines $n | wc -l) decisions logged, $(echo "$bad" | grep -c .) off the hybrid shape"
+    [ -z "$bad" ] || { fail "node$n decided certificates off the hybrid shape:"; echo "$bad" | head -5; }
   done
   t=$(tip 2); blocks=0; CERT_BLOCK=""
   for ((h = ACTIVATION_HEIGHT + 1; h <= t; h++)); do
@@ -312,8 +312,8 @@ check_pq() {
     set -- $c
     [ "$1" -gt 0 ] || continue
     blocks=$((blocks + 1)); CERT_BLOCK="$h $c"
-    [ "$1" -ge 3 ] && [ -z "$(echo "$2" | tr ',' '\n' | grep -vx "$BONSAI_TAG")" ] \
-      && [ $(( $4 - 1 - $1 * BONSAI_SIG_BYTES )) -ge 1 ] && [ $(( $4 - 1 - $1 * BONSAI_SIG_BYTES )) -le 32 ] \
+    [ "$1" -ge 3 ] && [ -z "$(echo "$2" | tr ',' '\n' | grep -vx "$HOT_TAG")" ] \
+      && [ $(( $4 - $1 * HOT_SIG_BYTES )) -eq 16 ] \
       || fail "PoW block $h's certificate: $1 signatures, tags $2, section $4 B"
   done
   say "PoW blocks $((ACTIVATION_HEIGHT + 1))..$t: $blocks carry a certificate"
@@ -335,14 +335,14 @@ check_pq() {
     s=$(echo "$last" | field signatures); us=$(echo "$last" | field signing_us)
     echo "  node$n: received $recv B/s, offered $sent B/s ($votes bare votes, $hellos hellos) over $span s; ${s:-0} signatures, $(( ${us:-0} / (${s:-0} > 0 ? ${s:-0} : 1) )) us each; ${ERR[$n]} ERROR lines"
   done
-  [ -n "$CERT_BLOCK" ] && { set -- $CERT_BLOCK; echo "  PoW block $1: $6 B, of which certificate section $5 B ($2 Bonsai signatures)"; }
+  [ -n "$CERT_BLOCK" ] && { set -- $CERT_BLOCK; echo "  PoW block $1: $6 B, of which certificate section $5 B ($2 hybrid signatures)"; }
   echo "  rotation: certificate at PoW $ROT_H, node$ROTATE co-signs from BFT height ${COSIGN_FROM:-?}, signs as v$ROT_V by ${SWITCH:-?} (snapshot PoW ${SNAP_H:-?}), co-signatures made $(pq_lines $ROTATE | tail -1 | field cosignatures), verified elsewhere $verified, stripped elsewhere $stripped"
   [ -n "$STALL" ] && echo "  relay stall: $STALL"
 
   # Exit 0 on PASS, 1 on FAILED, 3 on STALL: every check passed, but only after a relay stall.
   if [ $FAIL != 0 ]; then echo "FAILED ($PAYLOAD) after $(( $(date +%s) - START )) s; logs in $OUT"; exit 1; fi
   if [ -n "$STALL" ]; then echo "STALL ($PAYLOAD): every check passed with node$ROTATE at v$ROT_V, after a relay stall ($STALL); logs in $OUT"; exit 3; fi
-  echo "PASS ($PAYLOAD): Bonsai-signed 4-node net to tip ${T[0]}, final ${F[0]}, rotation of node$ROTATE to v$ROT_V, in $(( $(date +%s) - START )) s"
+  echo "PASS ($PAYLOAD): hybrid-signed 4-node net to tip ${T[0]}, final ${F[0]}, rotation of node$ROTATE to v$ROT_V, in $(( $(date +%s) - START )) s"
   exit 0
 }
 

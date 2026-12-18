@@ -3,56 +3,71 @@
 //! verify through it.
 //!
 //! A key or a signature carries its scheme as a one-byte tag ahead of its fixed-size bytes, so a
-//! verifier takes the scheme from the tag and never tries another one on failure. Bonsai's own
-//! wire format names no revision, so its tag names the revision too: a later Bonsai revision gets
-//! a new tag, never this one.
+//! verifier takes the scheme from the tag and never tries another one on failure. A change to a
+//! scheme's bytes or to what it signs takes a new tag, never an old one.
 //!
-//! Every signature binds a context, as FIPS 205 does, so that one key's signatures for one purpose
-//! are never signatures for another. Bonsai encodes the context itself; for Ed25519 the bytes
-//! signed are `0 || len(context) || context || message`, the same encoding.
+//! Every signature binds a context, as FIPS 204 and FIPS 205 do, so that one key's signatures for
+//! one purpose are never signatures for another. For Ed25519 the bytes signed are
+//! `0 || len(context) || context || message`. The hybrid ([`Scheme::MlDsa44Ed25519`]) signs
+//! [`hash`]`(message)` in the composite framing of draft-ietf-lamps-pq-composite-sigs
+//! ([`composite_message`]), with [`HYBRID_LABEL`] as its label.
 
 use std::boxed::Box;
+use std::sync::{Arc, OnceLock};
 use std::vec::Vec;
+
+use fips204::ml_dsa_44;
+use fips204::traits::{KeyGen, SerDes, Signer, Verifier};
 
 /// A signature scheme, as tagged on the wire.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(u8)]
 pub enum Scheme {
-    /// Ed25519, as `ed25519_zebra` implements it.
+    /// Ed25519, as `ed25519_zebra` implements it (ZIP 215's validation rules).
     Ed25519 = 1,
-    /// Bonsai `ZPQ-B2SB-160` (ZIP 274), as `zpq-blake2-160` 0.4.0 defines it.
-    Bonsai040 = 2,
+    /// Ed25519 and ML-DSA-44 (FIPS 204, as `fips204` 0.5.1 implements it) together, both of which
+    /// must verify:
+    /// MLDSA44-Ed25519 of draft-ietf-lamps-pq-composite-sigs, with BLAKE3 in place of its
+    /// SHA-512 pre-hash and [`HYBRID_LABEL`] as its label. Tag 2 was Bonsai's and is not reused.
+    MlDsa44Ed25519 = 3,
 }
 
-/// Bonsai 0.4.0's public key and signature sizes; `zpq-blake2-160` asserts them below.
-const BONSAI_PUBLIC_KEY_BYTES: usize = 40;
-const BONSAI_SIGNATURE_BYTES: usize = 7812;
-#[cfg(feature = "bonsai")]
-const _: () = assert!(
-    zpq_blake2_160::PUBLIC_KEY_BYTES == BONSAI_PUBLIC_KEY_BYTES
-        && zpq_blake2_160::SIGNATURE_BYTES == BONSAI_SIGNATURE_BYTES
-);
+/// ML-DSA-44's encoded public key and signature (FIPS 204, table 2).
+const ML_DSA_44_PUBLIC_KEY_BYTES: usize = ml_dsa_44::PK_LEN;
+const ML_DSA_44_SIGNATURE_BYTES: usize = ml_dsa_44::SIG_LEN;
+const _: () = assert!(ML_DSA_44_PUBLIC_KEY_BYTES == 1312 && ML_DSA_44_SIGNATURE_BYTES == 2420);
+/// The hybrid's public key and signature: ML-DSA-44's, then Ed25519's, as the composite draft
+/// serializes them.
+pub const HYBRID_PUBLIC_KEY_BYTES: usize = ML_DSA_44_PUBLIC_KEY_BYTES + 32;
+pub const HYBRID_SIGNATURE_BYTES: usize = ML_DSA_44_SIGNATURE_BYTES + 64;
 
-/// The longest context a signature binds, as FIPS 205 allows.
+/// The longest context a signature binds, as FIPS 204 and FIPS 205 allow.
 pub const MAX_CONTEXT_BYTES: usize = 255;
 
-/// The longest tagged public key and signature of any scheme this build can verify. Formats that
-/// reserve fixed space for a key or a signature reserve this much; a build without `bonsai` cannot
-/// hold a Bonsai signature, which it could not verify anyway.
-#[cfg(feature = "bonsai")]
-pub const MAX_TAGGED_PUBLIC_KEY_BYTES: usize = 1 + BONSAI_PUBLIC_KEY_BYTES;
-#[cfg(feature = "bonsai")]
-pub const MAX_TAGGED_SIGNATURE_BYTES: usize = 1 + BONSAI_SIGNATURE_BYTES;
-#[cfg(not(feature = "bonsai"))]
-pub const MAX_TAGGED_PUBLIC_KEY_BYTES: usize = 1 + 32;
-#[cfg(not(feature = "bonsai"))]
-pub const MAX_TAGGED_SIGNATURE_BYTES: usize = 1 + 64;
+/// The longest tagged public key and signature of any scheme. Formats that reserve fixed space
+/// for a key or a signature reserve this much.
+pub const MAX_TAGGED_PUBLIC_KEY_BYTES: usize = 1 + HYBRID_PUBLIC_KEY_BYTES;
+pub const MAX_TAGGED_SIGNATURE_BYTES: usize = 1 + HYBRID_SIGNATURE_BYTES;
+
+/// The fixed prefix of the composite draft's message representative: the ASCII bytes of
+/// "CompositeAlgorithmSignatures2025" (draft-ietf-lamps-pq-composite-sigs, section 2.2).
+const COMPOSITE_PREFIX: &[u8; 32] = b"CompositeAlgorithmSignatures2025";
+
+/// The hybrid's label, in the place of the composite draft's per-algorithm label: bound into every
+/// message it signs, and the context its ML-DSA half signs under. A hybrid signature therefore
+/// never verifies as one of the draft's MLDSA44-Ed25519-SHA512 signatures, and neither half
+/// verifies alone as a plain signature of its own scheme.
+pub const HYBRID_LABEL: &[u8] = b"Crosslink hot key v1";
+
+/// The BLAKE3 key-derivation contexts of a hybrid key's two halves in [`SecretKey::derive`].
+pub const HYBRID_ED25519_CONTEXT: &str = "Crosslink hot key v1 Ed25519";
+pub const HYBRID_ML_DSA_CONTEXT: &str = "Crosslink hot key v1 ML-DSA-44";
 
 impl Scheme {
     pub fn from_tag(tag: u8) -> Option<Scheme> {
         match tag {
             1 => Some(Scheme::Ed25519),
-            2 => Some(Scheme::Bonsai040),
+            3 => Some(Scheme::MlDsa44Ed25519),
             _ => None,
         }
     }
@@ -60,14 +75,14 @@ impl Scheme {
     pub const fn public_key_len(self) -> usize {
         match self {
             Scheme::Ed25519 => 32,
-            Scheme::Bonsai040 => BONSAI_PUBLIC_KEY_BYTES,
+            Scheme::MlDsa44Ed25519 => HYBRID_PUBLIC_KEY_BYTES,
         }
     }
 
     pub const fn signature_len(self) -> usize {
         match self {
             Scheme::Ed25519 => 64,
-            Scheme::Bonsai040 => BONSAI_SIGNATURE_BYTES,
+            Scheme::MlDsa44Ed25519 => HYBRID_SIGNATURE_BYTES,
         }
     }
 
@@ -87,10 +102,9 @@ impl Scheme {
 pub enum Error {
     /// The context is longer than [`MAX_CONTEXT_BYTES`].
     ContextTooLong,
-    /// This build has no signer for the scheme (Bonsai needs the `bonsai` feature).
-    SchemeUnavailable(Scheme),
-    #[cfg(feature = "bonsai")]
-    Bonsai(zpq_blake2_160::Error),
+    /// ML-DSA's rejection sampling found no signature within its bound (FIPS 204 allows this; at
+    /// ML-DSA-44's parameters it is never expected to happen).
+    MlDsaSigning,
 }
 
 /// The bytes an Ed25519 signature covers: the context bound as FIPS 205 binds it.
@@ -103,19 +117,118 @@ fn context_message(context: &[u8], message: &[u8]) -> Option<Vec<u8>> {
     Some(bytes)
 }
 
+/// The composite draft's message representative `M'`: `Prefix || label || len(context) ||
+/// context || digest`, where `digest` is the pre-hash of the message. `None` for a context
+/// longer than [`MAX_CONTEXT_BYTES`]. The hybrid signs `M'` with `label` = [`HYBRID_LABEL`]
+/// and `digest` = [`hash`]`(message)`.
+pub fn composite_message(label: &[u8], context: &[u8], digest: &[u8]) -> Option<Vec<u8>> {
+    let len = u8::try_from(context.len()).ok()?;
+    let mut bytes = Vec::with_capacity(COMPOSITE_PREFIX.len() + label.len() + 1 + context.len() + digest.len());
+    bytes.extend_from_slice(COMPOSITE_PREFIX);
+    bytes.extend_from_slice(label);
+    bytes.push(len);
+    bytes.extend_from_slice(context);
+    bytes.extend_from_slice(digest);
+    Some(bytes)
+}
+
+/// BLAKE3's plain hash of `data`, computed by `blake3-servil-core`: what the hybrid signs in
+/// place of the data.
+pub fn hash(data: &[u8]) -> [u8; 32] {
+    // The crate refuses to hash before its startup self-test has run: the first call in a process
+    // runs it, and every later one returns at once.
+    blake3_servil_core::initialize();
+    blake3_servil_core::convenience::hash(data).into()
+}
+
+/// A hybrid public key: ML-DSA-44's encoded key, then Ed25519's. Both halves are decoded when
+/// the key is first used to verify and kept with it, so a roster's keys are decoded once.
+/// Cheap to clone: clones share the bytes and the decoded halves.
+#[derive(Clone)]
+pub struct HybridPublicKey(Arc<HybridKeyInner>);
+
+struct HybridKeyInner {
+    bytes: [u8; HYBRID_PUBLIC_KEY_BYTES],
+    /// `None` when either half does not decode: the Ed25519 half is no curve point, or the
+    /// ML-DSA-44 half is refused by `fips204`'s decoding.
+    decoded: OnceLock<Option<DecodedHybridKey>>,
+}
+
+struct DecodedHybridKey {
+    /// With its precomputed values (`tr` and `t1` in NTT form), so a signature costs only the
+    /// verification itself.
+    ml_dsa: ml_dsa_44::PublicKey,
+    ed25519: ed25519_zebra::VerificationKey,
+}
+
+impl HybridPublicKey {
+    pub fn from_bytes(bytes: [u8; HYBRID_PUBLIC_KEY_BYTES]) -> HybridPublicKey {
+        HybridPublicKey(Arc::new(HybridKeyInner { bytes, decoded: OnceLock::new() }))
+    }
+
+    pub fn as_bytes(&self) -> &[u8; HYBRID_PUBLIC_KEY_BYTES] {
+        &self.0.bytes
+    }
+
+    /// The Ed25519 half.
+    pub fn ed25519(&self) -> [u8; 32] {
+        self.0.bytes[ML_DSA_44_PUBLIC_KEY_BYTES..].try_into().expect("the last 32 bytes")
+    }
+
+    fn decoded(&self) -> Option<&DecodedHybridKey> {
+        self.0
+            .decoded
+            .get_or_init(|| {
+                let ml_dsa: [u8; ML_DSA_44_PUBLIC_KEY_BYTES] =
+                    self.0.bytes[..ML_DSA_44_PUBLIC_KEY_BYTES].try_into().expect("ML-DSA-44's key length");
+                Some(DecodedHybridKey {
+                    ml_dsa: ml_dsa_44::PublicKey::try_from_bytes(ml_dsa).ok()?,
+                    ed25519: ed25519_zebra::VerificationKey::try_from(self.ed25519()).ok()?,
+                })
+            })
+            .as_ref()
+    }
+
+    /// Whether `signature` is this key's over the composite message `message` (`M'`), each half
+    /// under its own scheme, with `label` as the ML-DSA half's context. Both must verify.
+    fn verify_composite(&self, label: &[u8], message: &[u8], signature: &[u8; HYBRID_SIGNATURE_BYTES]) -> bool {
+        let Some(key) = self.decoded() else {
+            return false;
+        };
+        let (ml_dsa, ed25519) = signature.split_at(ML_DSA_44_SIGNATURE_BYTES);
+        let ml_dsa: &[u8; ML_DSA_44_SIGNATURE_BYTES] = ml_dsa.try_into().expect("the first 2,420 bytes");
+        let ed25519 = ed25519_zebra::Signature::from(<[u8; 64]>::try_from(ed25519).expect("the last 64 bytes"));
+        key.ml_dsa.verify(message, ml_dsa, label) && key.ed25519.verify(&ed25519, message).is_ok()
+    }
+}
+
+impl PartialEq for HybridPublicKey {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.bytes == other.0.bytes
+    }
+}
+
+impl Eq for HybridPublicKey {}
+
+impl core::hash::Hash for HybridPublicKey {
+    fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
+        self.0.bytes.hash(state)
+    }
+}
+
 /// A public key and its scheme.
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub enum PublicKey {
     Ed25519([u8; 32]),
-    Bonsai040([u8; BONSAI_PUBLIC_KEY_BYTES]),
+    MlDsa44Ed25519(HybridPublicKey),
 }
 
-/// A signature and its scheme. Bonsai's is boxed: at 7,812 bytes it is too large to move about
-/// by value.
+/// A signature and its scheme. The hybrid's is boxed: at 2,484 bytes it is too large to move
+/// about by value.
 #[derive(Clone, PartialEq, Eq)]
 pub enum Signature {
     Ed25519([u8; 64]),
-    Bonsai040(Box<[u8; BONSAI_SIGNATURE_BYTES]>),
+    MlDsa44Ed25519(Box<[u8; HYBRID_SIGNATURE_BYTES]>),
 }
 
 fn tagged(scheme: Scheme, body: &[u8]) -> Vec<u8> {
@@ -136,7 +249,7 @@ impl PublicKey {
     pub fn scheme(&self) -> Scheme {
         match self {
             PublicKey::Ed25519(_) => Scheme::Ed25519,
-            PublicKey::Bonsai040(_) => Scheme::Bonsai040,
+            PublicKey::MlDsa44Ed25519(_) => Scheme::MlDsa44Ed25519,
         }
     }
 
@@ -144,7 +257,7 @@ impl PublicKey {
     pub fn to_bytes(&self) -> Vec<u8> {
         match self {
             PublicKey::Ed25519(key) => tagged(Scheme::Ed25519, key),
-            PublicKey::Bonsai040(key) => tagged(Scheme::Bonsai040, key),
+            PublicKey::MlDsa44Ed25519(key) => tagged(Scheme::MlDsa44Ed25519, key.as_bytes()),
         }
     }
 
@@ -152,22 +265,29 @@ impl PublicKey {
         let (scheme, body) = untagged(bytes, Scheme::public_key_len)?;
         Some(match scheme {
             Scheme::Ed25519 => PublicKey::Ed25519(body.try_into().ok()?),
-            Scheme::Bonsai040 => PublicKey::Bonsai040(body.try_into().ok()?),
+            Scheme::MlDsa44Ed25519 => PublicKey::MlDsa44Ed25519(HybridPublicKey::from_bytes(body.try_into().ok()?)),
         })
     }
 
+    /// The key's Ed25519 part: the whole of an Ed25519 key, or a hybrid key's Ed25519 half.
+    pub fn ed25519_part(&self) -> [u8; 32] {
+        match self {
+            PublicKey::Ed25519(key) => *key,
+            PublicKey::MlDsa44Ed25519(key) => key.ed25519(),
+        }
+    }
+
     /// Whether `signature` is this key's, of its scheme, over `message` in `context`. A signature
-    /// of another scheme never verifies, and a build without the `bonsai` feature verifies no
-    /// Bonsai signature.
+    /// of another scheme never verifies.
     pub fn verify(&self, context: &[u8], message: &[u8], signature: &Signature) -> bool {
         match signature {
             Signature::Ed25519(sig) => self.verify_body(context, message, Scheme::Ed25519, sig),
-            Signature::Bonsai040(sig) => self.verify_body(context, message, Scheme::Bonsai040, &sig[..]),
+            Signature::MlDsa44Ed25519(sig) => self.verify_body(context, message, Scheme::MlDsa44Ed25519, &sig[..]),
         }
     }
 
     /// Like [`PublicKey::verify`], for a signature still in its tagged bytes, so a verifier need
-    /// not copy a Bonsai signature out of a frame first. Bytes that are no tagged signature never
+    /// not copy a hybrid signature out of a frame first. Bytes that are no tagged signature never
     /// verify.
     pub fn verify_tagged(&self, context: &[u8], message: &[u8], tagged: &[u8]) -> bool {
         untagged(tagged, Scheme::signature_len)
@@ -189,8 +309,15 @@ impl PublicKey {
                 };
                 key.verify(&ed25519_zebra::Signature::from(sig), &bytes).is_ok()
             }
-            #[cfg(feature = "bonsai")]
-            (PublicKey::Bonsai040(key), Scheme::Bonsai040) => zpq_blake2_160::verify(key, message, context, body),
+            (PublicKey::MlDsa44Ed25519(key), Scheme::MlDsa44Ed25519) => {
+                let (Ok(sig), Some(composite)) = (
+                    <&[u8; HYBRID_SIGNATURE_BYTES]>::try_from(body),
+                    composite_message(HYBRID_LABEL, context, &hash(message)),
+                ) else {
+                    return false;
+                };
+                key.verify_composite(HYBRID_LABEL, &composite, sig)
+            }
             _ => false,
         }
     }
@@ -198,7 +325,7 @@ impl PublicKey {
 
 /// The BLAKE3 key-derivation context of [`cold_key_hash`].
 pub const COLD_KEY_CONTEXT: &str = "Crosslink cold key v1";
-/// The BLAKE3 key-derivation context of [`SecretKey::derive`].
+/// The BLAKE3 key-derivation context of an Ed25519 key in [`SecretKey::derive`].
 pub const SIGNING_KEY_CONTEXT: &str = "Crosslink signing key v1";
 
 /// Fills `out` with BLAKE3's key derivation function of `key_material` under `context`, computed
@@ -206,8 +333,6 @@ pub const SIGNING_KEY_CONTEXT: &str = "Crosslink signing key v1";
 /// of its own, so no two of them give one output for two purposes. The first 32 bytes are
 /// BLAKE3's `derive_key`; a longer `out` takes more of its extendable output.
 pub fn derive(context: &str, key_material: &[u8], out: &mut [u8]) {
-    // The crate refuses to hash before its startup self-test has run: the first call in a process
-    // runs it, and every later one returns at once.
     blake3_servil_core::initialize();
     blake3_servil_core::convenience::hash_xof(blake3_servil_core::Mode::DeriveKey(context), key_material).fill(out);
 }
@@ -258,9 +383,9 @@ impl TaggedSignature {
         &mut self.0[1..]
     }
 
-    /// A signature of the longest scheme this build holds, all zero after its tag: for sizing.
+    /// A signature of the longest scheme, all zero after its tag: for sizing.
     pub fn longest() -> TaggedSignature {
-        let scheme = [Scheme::Ed25519, Scheme::Bonsai040]
+        let scheme = [Scheme::Ed25519, Scheme::MlDsa44Ed25519]
             .into_iter()
             .find(|s| 1 + s.signature_len() == MAX_TAGGED_SIGNATURE_BYTES)
             .expect("the longest is some scheme's");
@@ -303,7 +428,7 @@ impl Signature {
     pub fn scheme(&self) -> Scheme {
         match self {
             Signature::Ed25519(_) => Scheme::Ed25519,
-            Signature::Bonsai040(_) => Scheme::Bonsai040,
+            Signature::MlDsa44Ed25519(_) => Scheme::MlDsa44Ed25519,
         }
     }
 
@@ -311,7 +436,7 @@ impl Signature {
     pub fn to_bytes(&self) -> Vec<u8> {
         match self {
             Signature::Ed25519(sig) => tagged(Scheme::Ed25519, sig),
-            Signature::Bonsai040(sig) => tagged(Scheme::Bonsai040, &sig[..]),
+            Signature::MlDsa44Ed25519(sig) => tagged(Scheme::MlDsa44Ed25519, &sig[..]),
         }
     }
 
@@ -319,7 +444,7 @@ impl Signature {
         let (scheme, body) = untagged(bytes, Scheme::signature_len)?;
         Some(match scheme {
             Scheme::Ed25519 => Signature::Ed25519(body.try_into().ok()?),
-            Scheme::Bonsai040 => Signature::Bonsai040(Box::new(body.try_into().ok()?)),
+            Scheme::MlDsa44Ed25519 => Signature::MlDsa44Ed25519(Box::new(body.try_into().ok()?)),
         })
     }
 }
@@ -335,96 +460,100 @@ impl core::fmt::Debug for Signature {
     }
 }
 
+/// The whole of an Ed25519 key; a hybrid key's first 32 bytes, its Ed25519 half and the BLAKE3
+/// hash of the whole (a hybrid key is 1,344 bytes).
 impl core::fmt::Debug for PublicKey {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         write!(f, "PublicKey({:?}, ", self.scheme())?;
-        for byte in &self.to_bytes()[1..] {
-            write!(f, "{byte:02x}")?;
-        }
-        write!(f, ")")
-    }
-}
-
-/// How large a Bonsai key's signing budget is. Both modes share the verifier and the public key
-/// format; a custody key prepares far more one-time keys, so it is slower to make and holds more.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum BonsaiMode {
-    /// About 2^21 signatures.
-    Regular,
-    /// About 2^28 signatures.
-    Custody,
-}
-
-/// Which kind of secret key to derive.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum KeySpec {
-    Ed25519,
-    Bonsai040(BonsaiMode),
-}
-
-impl KeySpec {
-    pub fn scheme(self) -> Scheme {
         match self {
-            KeySpec::Ed25519 => Scheme::Ed25519,
-            KeySpec::Bonsai040(_) => Scheme::Bonsai040,
+            PublicKey::Ed25519(key) => write!(f, "{})", hex::encode(key)),
+            PublicKey::MlDsa44Ed25519(key) => write!(
+                f,
+                "{}.. Ed25519 {} BLAKE3 {})",
+                hex::encode(&key.as_bytes()[..32]),
+                hex::encode(key.ed25519()),
+                hex::encode(hash(key.as_bytes())),
+            ),
         }
+    }
+}
+
+/// A hybrid key's secret halves and its public key.
+pub struct HybridSecretKey {
+    ml_dsa: ml_dsa_44::PrivateKey,
+    ed25519: ed25519_zebra::SigningKey,
+    public: HybridPublicKey,
+}
+
+impl HybridSecretKey {
+    /// The key whose ML-DSA-44 half is `ML-DSA.KeyGen_internal(ml_dsa_seed)` (FIPS 204,
+    /// algorithm 6) and whose Ed25519 half has the 32-byte secret `ed25519_secret`: the
+    /// composite draft's private key `ml_dsa_seed || ed25519_secret`.
+    fn from_seeds(ml_dsa_seed: &[u8; 32], ed25519_secret: [u8; 32]) -> HybridSecretKey {
+        let (ml_dsa_public, ml_dsa) = ml_dsa_44::KG::keygen_from_seed(ml_dsa_seed);
+        let ed25519 = ed25519_zebra::SigningKey::from(ed25519_secret);
+        let mut public = [0u8; HYBRID_PUBLIC_KEY_BYTES];
+        public[..ML_DSA_44_PUBLIC_KEY_BYTES].copy_from_slice(&ml_dsa_public.into_bytes());
+        public[ML_DSA_44_PUBLIC_KEY_BYTES..].copy_from_slice(&<[u8; 32]>::from(ed25519_zebra::VerificationKeyBytes::from(&ed25519)));
+        HybridSecretKey { ml_dsa, ed25519, public: HybridPublicKey::from_bytes(public) }
     }
 
-    /// The byte that tells the derivation's modes apart (0 for a scheme without modes).
-    fn mode_byte(self) -> u8 {
-        match self {
-            KeySpec::Ed25519 | KeySpec::Bonsai040(BonsaiMode::Regular) => 0,
-            KeySpec::Bonsai040(BonsaiMode::Custody) => 1,
-        }
+    /// Signs the composite message `message` (`M'`) with both halves, the ML-DSA half
+    /// deterministically (FIPS 204's optional deterministic variant) under `label`.
+    fn sign_composite(&self, label: &[u8], message: &[u8]) -> Result<Box<[u8; HYBRID_SIGNATURE_BYTES]>, Error> {
+        // An all-zero `rnd` is FIPS 204's deterministic variant (algorithm 2, line 5).
+        let ml_dsa = self.ml_dsa.try_sign_with_seed(&[0; 32], message, label).map_err(|_| Error::MlDsaSigning)?;
+        let ed25519 = self.ed25519.sign(message);
+        let mut signature = Box::new([0u8; HYBRID_SIGNATURE_BYTES]);
+        signature[..ML_DSA_44_SIGNATURE_BYTES].copy_from_slice(&ml_dsa);
+        signature[ML_DSA_44_SIGNATURE_BYTES..].copy_from_slice(&<[u8; 64]>::from(ed25519));
+        Ok(signature)
     }
+}
+
+/// What [`SecretKey::derive`] derives a key from: `scheme`'s tag, a zero byte, the index (u32
+/// LE) and the seed.
+fn derivation_input(scheme: Scheme, seed: &[u8; 32], key_index: u32) -> [u8; 2 + 4 + 32] {
+    let mut input = [0u8; 2 + 4 + 32];
+    input[0] = scheme as u8;
+    input[2..6].copy_from_slice(&key_index.to_le_bytes());
+    input[6..].copy_from_slice(seed);
+    input
 }
 
 /// A secret key and its scheme.
 pub enum SecretKey {
     Ed25519(ed25519_zebra::SigningKey),
-    #[cfg(feature = "bonsai")]
-    Bonsai040(Box<zpq_blake2_160::SigningKey>),
+    MlDsa44Ed25519(Box<HybridSecretKey>),
 }
 
 impl SecretKey {
-    /// Derives the `key_index`-th key of kind `spec` from a 32-byte seed. The scheme's tag, the
-    /// mode and the index all enter the derivation, so every (scheme revision, mode, index) gives
-    /// an unrelated key, as Bonsai asks of a public seed ("derive it on a path unique to the
-    /// revision, mode and key index"). Deterministic: the seed and these alone recover the key.
-    pub fn derive(spec: KeySpec, seed: &[u8; 32], key_index: u32) -> Result<SecretKey, Error> {
-        let mut input = [0u8; 2 + 4 + 32];
-        input[0] = spec.scheme() as u8;
-        input[1] = spec.mode_byte();
-        input[2..6].copy_from_slice(&key_index.to_le_bytes());
-        input[6..].copy_from_slice(seed);
-        let mut derived = [0u8; 64];
-        derive(SIGNING_KEY_CONTEXT, &input, &mut derived);
-        match spec {
-            KeySpec::Ed25519 => {
-                let secret: [u8; 32] = derived[..32].try_into().expect("32 of 64 bytes");
-                Ok(SecretKey::Ed25519(ed25519_zebra::SigningKey::from(secret)))
-            }
-            #[cfg(feature = "bonsai")]
-            KeySpec::Bonsai040(mode) => {
-                let mut secret: [u8; 40] = derived[..40].try_into().expect("40 of 64 bytes");
-                let pk_seed: [u8; 20] = derived[40..60].try_into().expect("20 of 64 bytes");
-                let mode = match mode {
-                    BonsaiMode::Regular => zpq_blake2_160::KeyMode::Regular,
-                    BonsaiMode::Custody => zpq_blake2_160::KeyMode::Custody,
-                };
-                // `from_seed` wipes `secret` once it has derived the key's own secrets from it.
-                Ok(SecretKey::Bonsai040(Box::new(zpq_blake2_160::SigningKey::from_seed(mode, &mut secret, pk_seed))))
-            }
-            #[cfg(not(feature = "bonsai"))]
-            KeySpec::Bonsai040(_) => Err(Error::SchemeUnavailable(Scheme::Bonsai040)),
-        }
+    /// Derives the `key_index`-th key of `scheme` from a 32-byte seed, with BLAKE3's key
+    /// derivation ([`derive`]) of `scheme`'s tag, a zero byte, the index (u32 LE) and the seed:
+    /// under [`SIGNING_KEY_CONTEXT`] for an Ed25519 key's secret, and under
+    /// [`HYBRID_ED25519_CONTEXT`] and [`HYBRID_ML_DSA_CONTEXT`] for a hybrid key's two halves'
+    /// seeds. Every (scheme, index) gives an unrelated key, and the seed and these alone recover
+    /// it.
+    pub fn derive(scheme: Scheme, seed: &[u8; 32], key_index: u32) -> Result<SecretKey, Error> {
+        let input = derivation_input(scheme, seed, key_index);
+        let derived = |context: &str| {
+            let mut out = [0u8; 32];
+            derive(context, &input, &mut out);
+            out
+        };
+        Ok(match scheme {
+            Scheme::Ed25519 => SecretKey::Ed25519(ed25519_zebra::SigningKey::from(derived(SIGNING_KEY_CONTEXT))),
+            Scheme::MlDsa44Ed25519 => SecretKey::MlDsa44Ed25519(Box::new(HybridSecretKey::from_seeds(
+                &derived(HYBRID_ML_DSA_CONTEXT),
+                derived(HYBRID_ED25519_CONTEXT),
+            ))),
+        })
     }
 
     pub fn scheme(&self) -> Scheme {
         match self {
             SecretKey::Ed25519(_) => Scheme::Ed25519,
-            #[cfg(feature = "bonsai")]
-            SecretKey::Bonsai040(_) => Scheme::Bonsai040,
+            SecretKey::MlDsa44Ed25519(_) => Scheme::MlDsa44Ed25519,
         }
     }
 
@@ -433,13 +562,12 @@ impl SecretKey {
             SecretKey::Ed25519(key) => {
                 PublicKey::Ed25519(ed25519_zebra::VerificationKeyBytes::from(key).into())
             }
-            #[cfg(feature = "bonsai")]
-            SecretKey::Bonsai040(key) => PublicKey::Bonsai040(key.public_key()),
+            SecretKey::MlDsa44Ed25519(key) => PublicKey::MlDsa44Ed25519(key.public.clone()),
         }
     }
 
-    /// Signs `message` in `context`. A Bonsai key is stateless and does not count what it signs:
-    /// keeping within its budget (see [`BonsaiMode`]) is the caller's job.
+    /// Signs `message` in `context`. Both schemes sign deterministically: one key, context and
+    /// message give one signature.
     pub fn sign(&self, context: &[u8], message: &[u8]) -> Result<Signature, Error> {
         if context.len() > MAX_CONTEXT_BYTES {
             return Err(Error::ContextTooLong);
@@ -449,175 +577,13 @@ impl SecretKey {
                 let bytes = context_message(context, message).ok_or(Error::ContextTooLong)?;
                 Ok(Signature::Ed25519(key.sign(&bytes).into()))
             }
-            #[cfg(feature = "bonsai")]
-            SecretKey::Bonsai040(key) => {
-                key.sign(message, context).map(|sig| Signature::Bonsai040(Box::new(sig))).map_err(Error::Bonsai)
+            SecretKey::MlDsa44Ed25519(key) => {
+                let composite = composite_message(HYBRID_LABEL, context, &hash(message)).ok_or(Error::ContextTooLong)?;
+                key.sign_composite(HYBRID_LABEL, &composite).map(Signature::MlDsa44Ed25519)
             }
         }
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use std::{eprintln, format, vec};
-
-    use super::*;
-
-    const SEED: [u8; 32] = [7; 32];
-
-    fn specs() -> Vec<KeySpec> {
-        let mut specs = vec![KeySpec::Ed25519];
-        if cfg!(feature = "bonsai") {
-            specs.push(KeySpec::Bonsai040(BonsaiMode::Regular));
-        }
-        specs
-    }
-
-    #[test]
-    fn a_signature_verifies_only_for_its_key_message_and_context() {
-        for spec in specs() {
-            let key = SecretKey::derive(spec, &SEED, 0).unwrap();
-            let other = SecretKey::derive(spec, &SEED, 1).unwrap();
-            let public = key.public_key();
-            let sig = key.sign(b"vote", b"height 5").unwrap();
-            assert_eq!(sig.scheme(), spec.scheme());
-            assert!(public.verify(b"vote", b"height 5", &sig), "{spec:?}");
-            assert!(!public.verify(b"vote", b"height 6", &sig), "{spec:?}: another message");
-            assert!(!public.verify(b"proposal", b"height 5", &sig), "{spec:?}: another context");
-            assert!(!other.public_key().verify(b"vote", b"height 5", &sig), "{spec:?}: another key");
-            assert!(key.sign(&[0; MAX_CONTEXT_BYTES + 1], b"x").is_err());
-        }
-    }
-
-    #[test]
-    fn keys_and_signatures_read_back_from_their_tagged_bytes_and_nothing_else_does() {
-        for spec in specs() {
-            let key = SecretKey::derive(spec, &SEED, 0).unwrap();
-            let public = key.public_key();
-            let sig = key.sign(b"c", b"m").unwrap();
-            let (public_bytes, sig_bytes) = (public.to_bytes(), sig.to_bytes());
-            assert_eq!(public_bytes.len(), 1 + spec.scheme().public_key_len());
-            assert_eq!(sig_bytes.len(), 1 + spec.scheme().signature_len());
-            assert_eq!(PublicKey::from_bytes(&public_bytes), Some(public.clone()));
-            assert_eq!(Signature::from_bytes(&sig_bytes), Some(sig.clone()));
-            assert_eq!(Signature::from_bytes(&sig_bytes[..sig_bytes.len() - 1]), None, "short");
-            let mut long = sig_bytes.clone();
-            long.push(0);
-            assert_eq!(Signature::from_bytes(&long), None, "long");
-            let mut unknown = public_bytes.clone();
-            unknown[0] = 0xff;
-            assert_eq!(PublicKey::from_bytes(&unknown), None, "unknown tag");
-            assert!(public_bytes.len() <= MAX_TAGGED_PUBLIC_KEY_BYTES && sig_bytes.len() <= MAX_TAGGED_SIGNATURE_BYTES);
-            assert_eq!(Scheme::tagged_signature_len(sig_bytes[0]), Some(sig_bytes.len()));
-            assert!(public.verify_tagged(b"c", b"m", &sig_bytes));
-            assert!(!public.verify_tagged(b"c", b"m", &sig_bytes[..sig_bytes.len() - 1]), "short");
-            assert!(!public.verify_tagged(b"c", b"m", &long), "long");
-            let tagged = TaggedSignature::from_bytes(&sig_bytes).unwrap();
-            assert_eq!(tagged.as_bytes(), &sig_bytes[..]);
-            assert_eq!(tagged, TaggedSignature::from(&sig));
-            assert_eq!(TaggedSignature::from_bytes(&long), None, "long");
-        }
-    }
-
-    /// `derive` against the `derive_key` cases of BLAKE3's published test vectors
-    /// (`test_vectors/test_vectors.json` in github.com/BLAKE3-team/BLAKE3, copied from that file,
-    /// not computed here): the input is `input_len` bytes, byte `i` being `i % 251`, under the
-    /// file's context string, and the expected output is the file's 131 extended bytes.
-    #[test]
-    fn derive_matches_blake3_published_vectors() {
-        const CONTEXT: &str = "BLAKE3 2019-12-27 16:29:52 test vectors context";
-        const CASES: [(usize, &str); 3] = [
-            (0, "2cc39783c223154fea8dfb7c1b1660f2ac2dcbd1c1de8277b0b0dd39b7e50d7d905630c8be290dfcf3e6842f13bddd573c098c3f17361f1f206b8cad9d088aa4a3f746752c6b0ce6a83b0da81d59649257cdf8eb3e9f7d4998e41021fac119deefb896224ac99f860011f73609e6e0e4540f93b273e56547dfd3aa1a035ba6689d89a0"),
-            (65, "51fd05c3c1cfbc8ed67d139ad76f5cf8236cd2acd26627a30c104dfd9d3ff8a82b02e8bd36d8498a75ad8c8e9b15eb386970283d6dd42c8ae7911cc592887fdbe26a0a5f0bf821cd92986c60b2502c9be3f98a9c133a7e8045ea867e0828c7252e739321f7c2d65daee4468eb4429efae469a42763f1f94977435d10dccae3e3dce88d"),
-            (1025, "effaa245f065fbf82ac186839a249707c3bddf6d3fdda22d1b95a3c970379bcb5d31013a167509e9066273ab6e2123bc835b408b067d88f96addb550d96b6852dad38e320b9d940f86db74d398c770f462118b35d2724efa13da97194491d96dd37c3c09cbef665953f2ee85ec83d88b88d11547a6f911c8217cca46defa2751e7f3ad"),
-        ];
-        for (input_len, expected) in CASES {
-            let input: Vec<u8> = (0..input_len).map(|i| (i % 251) as u8).collect();
-            let mut out = [0u8; 131];
-            derive(CONTEXT, &input, &mut out);
-            let hex: std::string::String = out.iter().map(|b| format!("{b:02x}")).collect();
-            assert_eq!(hex, expected, "input_len {input_len}");
-        }
-    }
-
-    /// The derivations agree with the key derivation of the reference `blake3` crate, the
-    /// implementation `blake3-servil-core` was forked from.
-    #[test]
-    fn derivations_match_the_reference_blake3_crate() {
-        let ed = SecretKey::derive(KeySpec::Ed25519, &SEED, 0).unwrap().public_key();
-        assert_eq!(cold_key_hash(&ed), blake3::derive_key(COLD_KEY_CONTEXT, &ed.to_bytes()));
-        let mut ours = [0u8; 64];
-        derive(SIGNING_KEY_CONTEXT, b"key material", &mut ours);
-        let mut reference = [0u8; 64];
-        blake3::Hasher::new_derive_key(SIGNING_KEY_CONTEXT).update(b"key material").finalize_xof().fill(&mut reference);
-        assert_eq!(ours, reference);
-    }
-
-    #[test]
-    fn identities_are_pinned_and_bind_the_scheme() {
-        let ed = SecretKey::derive(KeySpec::Ed25519, &SEED, 0).unwrap().public_key();
-        let PublicKey::Ed25519(bytes) = ed else { unreachable!() };
-        let mut as_bonsai = [0; BONSAI_PUBLIC_KEY_BYTES];
-        as_bonsai[..32].copy_from_slice(&bytes);
-        assert_ne!(identity_of(&ed), identity_of(&PublicKey::Bonsai040(as_bonsai)));
-        let hex: std::string::String = identity_of(&ed).iter().map(|b| format!("{b:02x}")).collect();
-        // Recorded from the code; `derivations_match_the_reference_blake3_crate` holds `K` to the
-        // reference `blake3` crate.
-        assert_eq!(hex, "a71d7eeab7142d8b630666b66d9539b6eecb8af1e761c5e84c4e693a7a05ad30");
-    }
-
-    #[test]
-    fn a_signature_of_one_scheme_never_verifies_under_another() {
-        let ed = SecretKey::derive(KeySpec::Ed25519, &SEED, 0).unwrap();
-        let sig = ed.sign(b"c", b"m").unwrap();
-        // A Bonsai key of any bytes, against an Ed25519 signature.
-        assert!(!PublicKey::Bonsai040([0; BONSAI_PUBLIC_KEY_BYTES]).verify(b"c", b"m", &sig));
-        let bonsai_sig = Signature::Bonsai040(Box::new([0; BONSAI_SIGNATURE_BYTES]));
-        assert!(!ed.public_key().verify(b"c", b"m", &bonsai_sig));
-    }
-
-    /// The derivation is pinned: a wallet recovers its keys from the seed alone, so a change to
-    /// it would lose them. Recorded from the code.
-    #[test]
-    fn derived_keys_are_pinned() {
-        let ed = SecretKey::derive(KeySpec::Ed25519, &SEED, 0).unwrap().public_key();
-        assert_eq!(format!("{ed:?}"), "PublicKey(Ed25519, 8e235237924f09cfb9d938b87d383cae2d27f7dd93599013b3b41d2e9b789178)");
-        #[cfg(feature = "bonsai")]
-        {
-            let bonsai = SecretKey::derive(KeySpec::Bonsai040(BonsaiMode::Regular), &SEED, 0).unwrap().public_key();
-            assert_eq!(format!("{bonsai:?}"), "PublicKey(Bonsai040, 8bed449e9625a7401b4224dc48b9262f55925274766985d3768be74827ef380d01b9f3dcae25dcc6)");
-        }
-    }
-
-    /// Times making a key, signing and verifying for each scheme. Run with
-    /// `cargo test --release -p zcash_primitives --features bonsai -- --ignored --nocapture bench_`.
-    #[test]
-    #[ignore]
-    fn bench_signature_schemes() {
-        use std::time::Instant;
-        let mut specs = specs();
-        if cfg!(feature = "bonsai") {
-            specs.push(KeySpec::Bonsai040(BonsaiMode::Custody));
-        }
-        for spec in specs {
-            let started = Instant::now();
-            let key = SecretKey::derive(spec, &SEED, 0).unwrap();
-            let keygen = started.elapsed();
-            let public = key.public_key();
-            const N: u32 = 20;
-            let started = Instant::now();
-            let sigs: Vec<Signature> = (0..N).map(|i| key.sign(b"bench", &i.to_le_bytes()).unwrap()).collect();
-            let sign = started.elapsed() / N;
-            let started = Instant::now();
-            for (i, sig) in (0..N).zip(&sigs) {
-                assert!(public.verify(b"bench", &i.to_le_bytes(), sig));
-            }
-            let verify = started.elapsed() / N;
-            eprintln!(
-                "{spec:?}: key {keygen:?}, sign {sign:?}, verify {verify:?}, public key {} B, signature {} B",
-                spec.scheme().public_key_len(),
-                spec.scheme().signature_len(),
-            );
-        }
-    }
-}
+mod tests;

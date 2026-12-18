@@ -543,6 +543,10 @@ criteria = "safe-to-deploy"
 version = "0.1.9"
 criteria = "safe-to-deploy"
 
+[[exemptions.fips204]]
+version = "0.5.1"
+criteria = "safe-to-deploy"
+
 [[exemptions.fixed-hash]]
 version = "0.8.0"
 criteria = "safe-to-deploy"
@@ -879,6 +883,10 @@ criteria = "safe-to-deploy"
 
 [[exemptions.jubjub]]
 version = "0.10.0"
+criteria = "safe-to-deploy"
+
+[[exemptions.keccak]]
+version = "0.1.6"
 criteria = "safe-to-deploy"
 
 [[exemptions.known-folders]]
@@ -1595,6 +1603,10 @@ criteria = "safe-to-deploy"
 version = "0.11.0-pre.4"
 criteria = "safe-to-deploy"
 
+[[exemptions.sha3]]
+version = "0.10.9"
+criteria = "safe-to-deploy"
+
 [[exemptions.signal-hook-registry]]
 version = "1.4.8"
 criteria = "safe-to-deploy"
@@ -2181,8 +2193,4 @@ criteria = "safe-to-deploy"
 
 [[exemptions.zmij]]
 version = "1.0.21"
-criteria = "safe-to-deploy"
-
-[[exemptions.zpq-blake2-160]]
-version = "0.4.0"
 criteria = "safe-to-deploy"

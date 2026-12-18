@@ -49,8 +49,7 @@ elasticsearch = [
 network-trace = { workspace = true, optional = true }
 zcash_keys = { workspace = true }
 peer-networking = { path = "../peer-networking" }
-# Bonsai hot keys (post-quantum proof of concept, #479).
-tenderlink = { workspace = true, features = ["bonsai"] }
+tenderlink = { workspace = true }
 ed25519-zebra = { workspace = true }
 static_assertions = "1.1.0"
 blake3 = "1.8.2"

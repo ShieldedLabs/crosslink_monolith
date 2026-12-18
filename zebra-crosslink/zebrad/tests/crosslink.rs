@@ -7779,7 +7779,7 @@ fn crosslink_hot_key_certificate_for_another_chain_is_refused_control() {
 const HOT_KEY_ROTATION_HEIGHT: u32 = 50;
 
 /// A fat pointer for `block` at `height`, round 0, signed by the scene's three synthetic finalizers
-/// at their roster positions, `rotated` signing with its version-1 Bonsai hot key and the others
+/// at their roster positions, `rotated` signing with its version-1 hybrid hot key and the others
 /// with their version-0 hot keys.
 fn scene_certificate_with_hot_key(scene: &BftRoundsScene, block: &TFC, height: u64, rotated: u16, hot: &zcash_primitives::bft::scheme::SecretKey) -> FatPointerToTFC {
     let roster = scene.roster();
@@ -7800,7 +7800,7 @@ fn scene_certificate_with_hot_key(scene: &BftRoundsScene, block: &TFC, height: u
 }
 
 /// Validity per (identity, height): the PoW block at `HOT_KEY_ROTATION_HEIGHT` publishes a
-/// synthetic finalizer's certificate for a Bonsai hot key of version 1. Height h decides the block
+/// synthetic finalizer's certificate for a hybrid hot key of version 1. Height h decides the block
 /// at 20 + h, so the roster for height 30 comes from block 49, before the certificate, and names
 /// the finalizer's version-0 hot key; the roster for height 31 comes from block 50 and names the new
 /// key. Height 30's certificate is refused with the new key and taken with the old; height 31's is
@@ -7810,11 +7810,11 @@ fn hot_key_rotation_scene(name: &'static str, control: bool) {
     let mut tf = TF::new(&BFT_ROUNDS_PARAMETERS);
     let chain_id = regtest_network(&BFT_ROUNDS_PARAMETERS).genesis_hash().0;
     let hot = zcash_primitives::bft::scheme::SecretKey::derive(
-        zcash_primitives::bft::scheme::KeySpec::Bonsai040(zcash_primitives::bft::scheme::BonsaiMode::Regular),
+        zcash_primitives::bft::scheme::Scheme::MlDsa44Ed25519,
         &[0x52; 32],
         1,
     )
-    .expect("this build signs with Bonsai");
+    .expect("a hybrid key derives from any seed");
     let hot_public = hot.public_key();
     let certificate_tx = |height: u32, upgrade: NetworkUpgrade, finalizers: &[u16; 3]| {
         if height != HOT_KEY_ROTATION_HEIGHT {
@@ -8285,7 +8285,7 @@ fn certificate_signed_by(block: &TFC, height: u64, signers: &[(usize, [u8; 32], 
 /// fourth identity publishes a hot key too: it is seated, and the same certificate falls short of
 /// a quorum, so the node does not take the height.
 fn strict_identity_scene(name: &'static str, fourth_certifies: bool) {
-    use zcash_primitives::bft::scheme::{identity_of, KeySpec, SecretKey};
+    use zcash_primitives::bft::scheme::{identity_of, Scheme, SecretKey};
     set_test_name(name);
     const STAKE: u64 = 10_000_000;
     let params = BFT_ROUNDS_PARAMETERS;
@@ -8297,8 +8297,8 @@ fn strict_identity_scene(name: &'static str, fourth_certifies: bool) {
     let mut gen = BlockGen::init_at_genesis_plus_1(network, BlockGen::REGTEST_GENESIS_HASH, &miner);
     tf.push_instr_load_pow(&gen.tip, 0);
 
-    let colds: Vec<SecretKey> = (0..4u8).map(|i| SecretKey::derive(KeySpec::Ed25519, &[0x80 + i; 32], 0).unwrap()).collect();
-    let hots: Vec<SecretKey> = (0..4u8).map(|i| SecretKey::derive(KeySpec::Ed25519, &[0x90 + i; 32], 0).unwrap()).collect();
+    let colds: Vec<SecretKey> = (0..4u8).map(|i| SecretKey::derive(Scheme::Ed25519, &[0x80 + i; 32], 0).unwrap()).collect();
+    let hots: Vec<SecretKey> = (0..4u8).map(|i| SecretKey::derive(Scheme::Ed25519, &[0x90 + i; 32], 0).unwrap()).collect();
     let identities: Vec<[u8; 32]> = colds.iter().map(|cold| identity_of(&cold.public_key())).collect();
     let stakes = [STAKE, STAKE, STAKE, 10 * STAKE];
 

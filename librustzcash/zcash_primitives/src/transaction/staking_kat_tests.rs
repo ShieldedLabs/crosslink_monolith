@@ -94,9 +94,9 @@ fn kat_staking_action_tree_hashes() {
 // the code: its keys, identity and signature come from `bft::scheme`'s BLAKE3 derivations.
 #[test]
 fn kat_publish_hot_key_tree_hash() {
-    use crate::bft::{hot_key::HotKeyCertificate, scheme::{KeySpec, SecretKey}};
-    let cold = SecretKey::derive(KeySpec::Ed25519, &[0x21; 32], 0).expect("an Ed25519 key derives");
-    let hot = SecretKey::derive(KeySpec::Ed25519, &[0x22; 32], 1).expect("an Ed25519 key derives").public_key();
+    use crate::bft::{hot_key::HotKeyCertificate, scheme::{Scheme, SecretKey}};
+    let cold = SecretKey::derive(Scheme::Ed25519, &[0x21; 32], 0).expect("an Ed25519 key derives");
+    let hot = SecretKey::derive(Scheme::Ed25519, &[0x22; 32], 1).expect("an Ed25519 key derives").public_key();
     let certificate = HotKeyCertificate::sign([0x23; 32], crate::bft::scheme::identity_of(&cold.public_key()), 1, hot, &cold)
         .expect("Ed25519 signs");
     let action = StakingAction::PublishHotKey(std::sync::Arc::new(certificate));

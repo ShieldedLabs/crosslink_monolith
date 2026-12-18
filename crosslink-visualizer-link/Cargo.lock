@@ -166,6 +166,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "blake3-servil-core"
+version = "0.20.0+5d7c17810c5c5d1cd4ccf6d8df2e6f29d504d822"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7c228752fe5d5886ec5c7ac3b915c969931eb6e5cb340631e3348f8f281726dc"
+dependencies = [
+ "blake3-servil-version",
+]
+
+[[package]]
+name = "blake3-servil-version"
+version = "0.20.0+5d7c17810c5c5d1cd4ccf6d8df2e6f29d504d822"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "925ffc479a6f7190cda725b45a2794895a695a5486fc216d61e6c6e897cbae16"
+
+[[package]]
 name = "block-buffer"
 version = "0.10.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -586,6 +601,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "26b73573e6edcd2af0cdf47bd6cb58f0b3839491263c314eaad1ccf24430e1de"
 
 [[package]]
+name = "fips204"
+version = "0.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2b675bfcea7ac5503b568793bca3738d270e360390be5627b3798e1b31ce17a9"
+dependencies = [
+ "rand_core",
+ "sha3",
+ "zeroize",
+]
+
+[[package]]
 name = "foldhash"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -867,6 +893,15 @@ dependencies = [
  "group",
  "rand_core",
  "subtle",
+]
+
+[[package]]
+name = "keccak"
+version = "0.1.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cb26cec98cce3a3d96cbb7bced3c4b16e3d13f27ec56dbd62cbc8f39cfb9d653"
+dependencies = [
+ "cpufeatures 0.2.17",
 ]
 
 [[package]]
@@ -1398,6 +1433,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "sha3"
+version = "0.10.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "77fd7028345d415a4034cf8777cd4f8ab1851274233b45f84e3d955502d93874"
+dependencies = [
+ "digest 0.10.7",
+ "keccak",
+ "zeroize",
+]
+
+[[package]]
 name = "shlex"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1682,6 +1728,7 @@ version = "0.30.0"
 dependencies = [
  "blake2b_simd",
  "blake3",
+ "blake3-servil-core",
  "block-buffer 0.11.0-rc.3",
  "byteorder",
  "corez",
@@ -1690,6 +1737,7 @@ dependencies = [
  "ed25519-zebra",
  "equihash",
  "ff",
+ "fips204",
  "hex",
  "incrementalmerkletree",
  "jubjub",

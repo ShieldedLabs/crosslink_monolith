@@ -1100,12 +1100,12 @@ struct HeightsRun {
     keys: Vec<d28::HotKeys>,
 }
 
-/// Four real localhost runtimes decide consecutive heights with hot keys derived for `spec`, in
+/// Four real localhost runtimes decide consecutive heights with hot keys derived for `scheme`, in
 /// payload mode `mode`. They share one host chain, as nodes that sync blocks do: a node that
 /// falls behind a height reads its decision from the chain instead of waiting for votes nobody
 /// still sends. Each push checks its certificate under the roster's hot keys first.
 fn localhost_heights_with_hot_keys(
-    spec: zcash_primitives::bft::scheme::KeySpec,
+    scheme: zcash_primitives::bft::scheme::Scheme,
     mode: runtime::PayloadMode,
     heights: u64,
 ) -> HeightsRun {
@@ -1113,7 +1113,7 @@ fn localhost_heights_with_hot_keys(
     let namespace = VoteNamespace([11; 32]);
     executor().block_on(async {
         let keys: Vec<_> = (0..4u8)
-            .map(|i| d28::HotKeys::derived([0x40 + i; 32], spec, [0x50 + i; 32], 0))
+            .map(|i| d28::HotKeys::derived([0x40 + i; 32], scheme, [0x50 + i; 32], 0))
             .collect();
         let roster: Vec<_> = keys
             .iter()
@@ -1150,8 +1150,8 @@ fn localhost_heights_with_hot_keys(
                 .filter(|(j, _)| *j != i)
                 .map(|(_, a)| a.clone())
                 .collect();
-            // The node's own constants: the fast test ones replay every vote every 60 ms, which
-            // with 7.8 KB Bonsai votes floods loopback STP until messages take seconds.
+            // The node's own constants: the fast test ones replay every vote every 60 ms, too
+            // often for votes kilobytes long on loopback STP.
             let mut config = RuntimeConfig::new(1, roster.clone(), [11; 32], 4, transport, peers);
             config.payload_mode = mode;
             let disk = Disk::new(&config);
@@ -1250,7 +1250,7 @@ fn payload_modes() -> [runtime::PayloadMode; 3] {
 fn four_real_localhost_finalizers_decide_heights_with_derived_ed25519_hot_keys_in_each_payload_mode() {
     for mode in payload_modes() {
         let run = localhost_heights_with_hot_keys(
-            zcash_primitives::bft::scheme::KeySpec::Ed25519,
+            zcash_primitives::bft::scheme::Scheme::Ed25519,
             mode,
             HOT_KEY_HEIGHTS,
         );
@@ -1258,24 +1258,19 @@ fn four_real_localhost_finalizers_decide_heights_with_derived_ed25519_hot_keys_i
     }
 }
 
-#[cfg(feature = "bonsai")]
 #[test]
-fn four_real_localhost_finalizers_decide_heights_with_bonsai_hot_keys_in_each_payload_mode() {
-    use zcash_primitives::bft::scheme::{BonsaiMode, KeySpec};
+fn four_real_localhost_finalizers_decide_heights_with_hybrid_hot_keys_in_each_payload_mode() {
+    use zcash_primitives::bft::scheme::Scheme;
     for mode in payload_modes() {
-        let run = localhost_heights_with_hot_keys(
-            KeySpec::Bonsai040(BonsaiMode::Regular),
-            mode,
-            HOT_KEY_HEIGHTS,
-        );
-        report_heights(&format!("Bonsai {mode:?}"), HOT_KEY_HEIGHTS, &run);
+        let run = localhost_heights_with_hot_keys(Scheme::MlDsa44Ed25519, mode, HOT_KEY_HEIGHTS);
+        report_heights(&format!("hybrid {mode:?}"), HOT_KEY_HEIGHTS, &run);
     }
-    let key = d28::HotKeys::derived([1; 32], KeySpec::Bonsai040(BonsaiMode::Regular), [2; 32], 0);
+    let key = d28::HotKeys::derived([1; 32], Scheme::MlDsa44Ed25519, [2; 32], 0);
     let public = key.public_key(0).unwrap();
     let signature = key.sign(0, b"bench", b"message").unwrap();
     let started = Instant::now();
     for _ in 0..100 {
         assert!(signature.verify(&public, b"bench", b"message"));
     }
-    eprintln!("Bonsai verify: {:?}", started.elapsed() / 100);
+    eprintln!("hybrid verify: {:?}", started.elapsed() / 100);
 }

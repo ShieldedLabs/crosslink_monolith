@@ -11,7 +11,7 @@ use std::io::{self, Read, Write};
 use std::string::String;
 use std::vec::Vec;
 
-use super::scheme::{self, identity_of, KeySpec, PublicKey, Scheme, SecretKey, TaggedSignature};
+use super::scheme::{self, identity_of, PublicKey, Scheme, SecretKey, TaggedSignature};
 use super::{PubKeyID, PubKeyIDExt};
 
 /// The context the cold key signs a certificate under.
@@ -186,15 +186,12 @@ pub fn supersedes(key_version: u64, in_force: Option<u64>) -> bool {
     in_force.is_none_or(|in_force| key_version > in_force)
 }
 
-/// Whether a roster may name `key`: an Ed25519 key must decode and must not be small order, or
-/// no vote could verify under it, or anyone could make one that does.
+/// Whether a roster may name `key`: its Ed25519 part (the whole of an Ed25519 key, a hybrid
+/// key's Ed25519 half) must decode and must not be small order, or no vote could verify under
+/// it, or anyone could make that part's signature. Any bytes are an ML-DSA-44 key.
 pub fn hot_key_is_usable(key: &PublicKey) -> bool {
-    match key {
-        PublicKey::Ed25519(bytes) => {
-            ed25519_zebra::VerificationKey::try_from(*bytes).is_ok() && !PubKeyID(*bytes).is_small_order()
-        }
-        PublicKey::Bonsai040(_) => true,
-    }
+    let ed25519 = key.ed25519_part();
+    ed25519_zebra::VerificationKey::try_from(ed25519).is_ok() && !PubKeyID(ed25519).is_small_order()
 }
 
 impl PartialOrd for HotKeyCertificate {
@@ -258,7 +255,8 @@ impl PublishedHotKey {
 }
 
 /// The seed a node's hot keys derive from: version `v` is
-/// `SecretKey::derive(NODE_HOT_KEY_SPEC, &seed, v)` (PoC shortcut S5: the node holds its keys).
+/// `SecretKey::derive(NODE_HOT_KEY_SCHEME, &seed, v)` (PoC shortcut S5: the node holds its keys).
+/// One seed gives both halves of every version's hybrid key (`SecretKey::derive`).
 pub fn node_hot_key_seed(node_secret: &[u8; 32]) -> [u8; 32] {
     let mut seed = [0; 32];
     scheme::derive(HOT_SEED_CONTEXT, node_secret, &mut seed);
@@ -270,20 +268,19 @@ pub const HOT_SEED_CONTEXT: &str = "Crosslink hot seed v1";
 /// The BLAKE3 key-derivation context of the seed [`node_cold_key`] derives from.
 pub const COLD_SEED_CONTEXT: &str = "Crosslink cold seed v1";
 
-/// The kind of key a node's hot keys are: Bonsai where this build has it, else Ed25519.
-pub const NODE_HOT_KEY_SPEC: KeySpec = if cfg!(feature = "bonsai") {
-    KeySpec::Bonsai040(scheme::BonsaiMode::Regular)
-} else {
-    KeySpec::Ed25519
-};
+/// The scheme of a node's hot keys: the hybrid of Ed25519 and ML-DSA-44.
+pub const NODE_HOT_KEY_SCHEME: Scheme = Scheme::MlDsa44Ed25519;
 
-/// A node's cold key of kind `spec`, from its secret: its identity is the hash of this key (PoC
-/// shortcut S5: the cold key lives on the node, not air-gapped). A node uses
-/// [`NODE_HOT_KEY_SPEC`]; tests derive Ed25519 keys from a secret the same way.
-pub fn node_cold_key(node_secret: &[u8; 32], spec: KeySpec) -> Result<SecretKey, scheme::Error> {
+/// The scheme of a node's cold key.
+// TODO (PQ I3): BLINCS, which the node only verifies.
+pub const NODE_COLD_KEY_SCHEME: Scheme = Scheme::Ed25519;
+
+/// A node's cold key, from its secret: its identity is the hash of this key (PoC shortcut S5: the
+/// cold key lives on the node, not air-gapped).
+pub fn node_cold_key(node_secret: &[u8; 32]) -> Result<SecretKey, scheme::Error> {
     let mut seed = [0; 32];
     scheme::derive(COLD_SEED_CONTEXT, node_secret, &mut seed);
-    SecretKey::derive(spec, &seed, 0)
+    SecretKey::derive(NODE_COLD_KEY_SCHEME, &seed, 0)
 }
 
 /// For messages: a certificate's identity, version and hot key in a line.
@@ -299,16 +296,16 @@ pub fn describe(certificate: &HotKeyCertificate) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::format;
+    use crate::bft::scheme::{HybridPublicKey, HYBRID_PUBLIC_KEY_BYTES};
 
     const CHAIN: [u8; 32] = [9; 32];
 
     fn cold() -> SecretKey {
-        SecretKey::derive(KeySpec::Ed25519, &[3; 32], 0).unwrap()
+        SecretKey::derive(Scheme::Ed25519, &[3; 32], 0).unwrap()
     }
 
     fn hot(version: u32) -> PublicKey {
-        SecretKey::derive(KeySpec::Ed25519, &[4; 32], version).unwrap().public_key()
+        SecretKey::derive(Scheme::Ed25519, &[4; 32], version).unwrap().public_key()
     }
 
     fn certificate() -> HotKeyCertificate {
@@ -370,6 +367,26 @@ mod tests {
         let mut identity_point = [0u8; 32];
         identity_point[0] = 1;
         let small = HotKeyCertificate::sign(CHAIN, identity, 1, PublicKey::Ed25519(identity_point), &cold).unwrap();
+        assert_eq!(small.check(&CHAIN), Err(CertificateError::UnusableHotKey));
+    }
+
+    /// A hybrid hot key is certified like any other, and its Ed25519 half is held to the rule an
+    /// Ed25519 hot key is: the identity point, small order, is refused.
+    #[test]
+    fn a_hybrid_hot_key_is_certified_and_its_ed25519_half_must_be_usable() {
+        let cold = cold();
+        let identity = identity_of(&cold.public_key());
+        let hot = SecretKey::derive(Scheme::MlDsa44Ed25519, &[4; 32], 1).unwrap().public_key();
+        let certificate = HotKeyCertificate::sign(CHAIN, identity, 1, hot.clone(), &cold).unwrap();
+        assert_eq!(certificate.check(&CHAIN), Ok(()));
+        assert_eq!(certificate.to_bytes().len(), 1 + 32 + 32 + 8 + (1 + HYBRID_PUBLIC_KEY_BYTES) + 33 + 65);
+        assert_eq!(HotKeyCertificate::from_bytes(&certificate.to_bytes()), Some(certificate));
+        let PublicKey::MlDsa44Ed25519(key) = hot else { unreachable!() };
+        let mut bytes = *key.as_bytes();
+        bytes[HYBRID_PUBLIC_KEY_BYTES - 32..].fill(0);
+        bytes[HYBRID_PUBLIC_KEY_BYTES - 32] = 1;
+        let small = PublicKey::MlDsa44Ed25519(HybridPublicKey::from_bytes(bytes));
+        let small = HotKeyCertificate::sign(CHAIN, identity, 1, small, &cold).unwrap();
         assert_eq!(small.check(&CHAIN), Err(CertificateError::UnusableHotKey));
     }
 

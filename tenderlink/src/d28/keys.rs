@@ -11,7 +11,7 @@ use std::sync::{
 
 use ed25519_zebra::{SigningKey, VerificationKeyBytes};
 use zcash_primitives::bft::scheme::{
-    self, KeySpec, MAX_TAGGED_SIGNATURE_BYTES, PublicKey, Scheme, SecretKey,
+    self, MAX_TAGGED_SIGNATURE_BYTES, PublicKey, Scheme, SecretKey,
 };
 
 use super::{Error, Id, Member, Result};
@@ -332,8 +332,8 @@ impl CoSig {
 struct Inner {
     identity: Id,
     /// Where keys of versions not yet held come from.
-    seed: Option<(KeySpec, [u8; 32])>,
-    /// Each version's secret key, derived on first use: deriving a Bonsai key takes about 28 ms.
+    seed: Option<(Scheme, [u8; 32])>,
+    /// Each version's secret key, derived on first use (about 0.15 ms for a hybrid key).
     keys: Mutex<Vec<(u64, Arc<SecretKey>, PublicKey)>>,
     /// The version these keys hold before any certificate: what `newest` falls back to.
     base: u64,
@@ -380,13 +380,13 @@ impl HotKeys {
         }))
     }
 
-    /// An identity whose version-`v` key is `SecretKey::derive(spec, seed, v)`, derived when
+    /// An identity whose version-`v` key is `SecretKey::derive(scheme, seed, v)`, derived when
     /// first used. `newest` is the version it co-signs with until [`HotKeys::follow_published`]
     /// says otherwise, and the one that falls back to.
-    pub fn derived(identity: Id, spec: KeySpec, seed: [u8; 32], newest: u64) -> HotKeys {
+    pub fn derived(identity: Id, scheme: Scheme, seed: [u8; 32], newest: u64) -> HotKeys {
         HotKeys(Arc::new(Inner {
             identity,
-            seed: Some((spec, seed)),
+            seed: Some((scheme, seed)),
             keys: Mutex::new(Vec::new()),
             base: newest,
             newest: AtomicU64::new(newest),
@@ -430,8 +430,7 @@ impl HotKeys {
         (before != version).then_some(before)
     }
 
-    /// How many signatures these keys have made. Nothing enforces a Bonsai key's budget (PoC
-    /// shortcut S6); this is only counted.
+    /// How many signatures these keys have made.
     pub fn signatures(&self) -> u64 {
         self.0.signed.load(Ordering::Relaxed)
     }
@@ -456,10 +455,10 @@ impl HotKeys {
         if let Some((_, key, public)) = keys.iter().find(|(v, ..)| *v == version) {
             return Some((key.clone(), public.clone()));
         }
-        let (spec, seed) = self.0.seed?;
+        let (scheme, seed) = self.0.seed?;
         // Deriving a key blocks for milliseconds, and every way to a key (signing, `signs_as`,
         // `public_key`, a hello) passes here.
-        let key = blocking_safe(|| SecretKey::derive(spec, &seed, u32::try_from(version).ok()?).ok())?;
+        let key = blocking_safe(|| SecretKey::derive(scheme, &seed, u32::try_from(version).ok()?).ok())?;
         let public = key.public_key();
         let key = Arc::new(key);
         keys.push((version, key.clone(), public.clone()));
@@ -477,8 +476,8 @@ impl HotKeys {
     }
 
     /// Warns, once for each version in a row, that the roster names this identity with a hot
-    /// key these keys do not hold, so the node signs nothing: a build without `bonsai` derives
-    /// other keys than the published ones, or the seed is not the one that certified the key.
+    /// key these keys do not hold, so the node signs nothing: the seed is not the one that
+    /// certified the key.
     pub(super) fn warn_unheld(&self, member: &Member) {
         let warned = member.key_version.wrapping_add(1);
         if self.0.unheld_warned.swap(warned, Ordering::Relaxed) != warned {
@@ -572,8 +571,8 @@ impl Member {
     }
 }
 
-/// Runs `work`, which may block for milliseconds (a Bonsai signature takes about 13 ms, deriving a
-/// key about 28 ms), where blocking is safe. On a worker of a multi-thread tokio runtime, where
+/// Runs `work`, which may block (a hybrid signature takes about 0.6 ms on average, and ML-DSA's
+/// rejection sampling makes some take several times that), where blocking is safe. On a worker of a multi-thread tokio runtime, where
 /// D28 runs as a task of the node's runtime, it runs under `block_in_place`, so the worker's other
 /// tasks move to another thread meanwhile; anywhere else (a current-thread runtime, a plain
 /// thread) it runs directly, as the caller is the only work there.
@@ -584,13 +583,9 @@ pub(crate) fn blocking_safe<R>(work: impl FnOnce() -> R) -> R {
     }
 }
 
-/// Whether `key` can verify anything: an Ed25519 key must be a valid point.
+/// Whether `key` can verify anything: its Ed25519 part (the whole of an Ed25519 key, a hybrid
+/// key's Ed25519 half) must be a valid point.
 pub(super) fn usable(key: &PublicKey) -> bool {
-    match key {
-        PublicKey::Ed25519(bytes) => {
-            ed25519_zebra::VerificationKey::try_from(VerificationKeyBytes::from(*bytes)).is_ok()
-        }
-        PublicKey::Bonsai040(_) => true,
-    }
+    ed25519_zebra::VerificationKey::try_from(VerificationKeyBytes::from(key.ed25519_part())).is_ok()
 }
 

@@ -315,9 +315,12 @@ opt-level = 3
 [profile.dev.package.ff]
 opt-level = 3
 
-# Bonsai signs in about 13 ms optimized; unoptimized, a D28 height's few signatures would outlast
-# its timeouts.
-[profile.dev.package.zpq-blake2-160]
+# ML-DSA-44, the hybrid hot key's post-quantum half, signs in under a millisecond optimized and in
+# milliseconds unoptimized.
+[profile.dev.package.fips204]
+opt-level = 3
+
+[profile.dev.package.keccak]
 opt-level = 3
 
 [profile.dev.package.blake2]

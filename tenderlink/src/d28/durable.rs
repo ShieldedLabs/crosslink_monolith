@@ -86,7 +86,7 @@ const CHECKSUM: usize = 32;
 // All scalar records, option tags, length words, and headers fit below this
 // allowance (including both CONFIGs and the complete DESC). Unused bytes are zero.
 // The four headers (three slots and the own header) and the three own votes are counted
-// apart, at their longest: with Bonsai each is about 15.7 KB co-signed, far past the 4 KB.
+// apart, at their longest: with hybrid signatures each is about 5 KB co-signed, past the 4 KB.
 const SCALAR_BYTES: usize = 4096 + 4 * super::wire::MAX_HEADER_BYTES + 3 * OPTIONAL_VOTE_BYTES;
 // Identity, tagged hot key, key version and weight.
 const MEMBER_BYTES: usize = 32 + MAX_TAGGED_PUBLIC_KEY_BYTES + 8 + 8;
@@ -1345,6 +1345,7 @@ fn decode_cached(image: &[u8], limits: Limits) -> Result<(MemoryStore, ImageCach
 mod tests {
     use super::*;
     use ed25519_zebra::{SigningKey, VerificationKeyBytes};
+    use zcash_primitives::bft::scheme::SecretKey;
 
     #[test]
     fn image_regions_cover_fixed_v2_layout_and_reject_invalid_bounds() {
@@ -1602,9 +1603,7 @@ mod tests {
         for config in m.configs.iter_mut().flatten() {
             let mut members = config.members.clone();
             for member in members.iter_mut() {
-                if MAX_TAGGED_PUBLIC_KEY_BYTES == 1 + Scheme::Bonsai040.public_key_len() {
-                    member.hot_key = PublicKey::Bonsai040([member.identity[0]; 40]);
-                }
+                member.hot_key = SecretKey::derive(Scheme::MlDsa44Ed25519, &member.identity, 0).unwrap().public_key();
                 member.key_version = u64::MAX;
             }
             *config = if config.crosslink {

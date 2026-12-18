@@ -1004,8 +1004,7 @@ struct Peer {
     member: Option<u32>,
     public: Option<PubKeyID>,
     last_hello: Option<u64>,
-    /// This session's hello and the key version it was signed with, signed once and resent:
-    /// a Bonsai signature costs about 13 ms and a share of a finite signing budget.
+    /// This session's hello and the key version it was signed with, signed once and resent.
     hello: Option<(u64, Vec<u8>)>,
     last_sequence: Option<u64>,
     last_height: u64,

@@ -9,8 +9,6 @@ default = ["seed-trace"]
 seed-simulation = ["seed-trace"]
 seed-trace = ["dep:network-trace"]
 bench = ["dep:serde", "dep:serde_json", "tokio/io-util"]
-# Bonsai (ZIP 274) hot keys: D28's signature buffers grow to hold a Bonsai signature.
-bonsai = ["zcash_primitives/bonsai"]
 
 [[bin]]
 name = "d28_bench"
@@ -27,7 +25,12 @@ codegen-units = 1        # easier to debug single unit
 split-debuginfo = "unpacked"  # produce separate .pdb files
 lto = false
 
-[profile.dev.package.zpq-blake2-160]
+# ML-DSA-44, the hybrid hot key's post-quantum half: unoptimized, each signature takes
+# milliseconds.
+[profile.dev.package.fips204]
+opt-level = 3
+
+[profile.dev.package.keccak]
 opt-level = 3
 
 [profile.dev.package.blake2]

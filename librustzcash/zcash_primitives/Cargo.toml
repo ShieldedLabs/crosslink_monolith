@@ -24,9 +24,9 @@ tracing.workspace = true
 rand.workspace = true
 # TODO(@Prod): remove as soon as longer needed for crosslink shim
 ed25519-zebra = "4.0.3"
-# Bonsai (ZIP 274) for finalizer keys, behind the `bonsai` feature; pinned, since its wire format
-# names no revision and `bft::scheme` tags it by version.
-zpq-blake2-160 = { version = "=0.4.0", optional = true }
+# ML-DSA-44 for the hybrid hot key in `bft::scheme`; pinned, since a verifier that disagrees with
+# another implementation splits consensus, and a new version is taken only after its tests pass.
+fips204 = { version = "=0.5.1", default-features = false, features = ["ml-dsa-44"] }
 serde-big-array = "0.5.1"
 blake3 = "1.8.2"
 # BLAKE3 for the post-quantum design's hashes (`bft::scheme::derive`): the fork BLINCS depends on.
@@ -107,6 +107,8 @@ sapling = { workspace = true, features = ["test-dependencies"] }
 orchard = { workspace = true, features = ["test-dependencies"] }
 zcash_protocol = { workspace = true, features = ["local-consensus", "test-dependencies"] }
 zip32.workspace = true
+# A second ML-DSA implementation, to cross-check the hybrid's ML-DSA half against.
+libcrux-ml-dsa = { version = "=0.0.13", default-features = false, features = ["std", "mldsa44"] }
 
 [target.'cfg(unix)'.dev-dependencies]
 pprof = { version = "0.15", features = ["criterion", "flamegraph"] }
@@ -121,9 +123,6 @@ std = [
     "transparent/std",
 ]
 zip-233 = []
-
-## Bonsai (ZIP 274) signatures for finalizer keys in `bft::scheme`.
-bonsai = ["std", "dep:zpq-blake2-160"]
 
 ## Enables creating proofs
 circuits = ["orchard/circuit", "sapling/circuit"]
