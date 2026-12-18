@@ -50,6 +50,7 @@ network-trace = { workspace = true, optional = true }
 zcash_keys = { workspace = true }
 peer-networking = { path = "../peer-networking" }
 tenderlink = { workspace = true }
+crosslink_zkp = { path = "../../crosslink_zkp" }
 ed25519-zebra = { workspace = true }
 static_assertions = "1.1.0"
 blake3 = "1.8.2"

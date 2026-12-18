@@ -939,6 +939,9 @@ pub fn certificate_is_valid(fat_pointer: &FatPointerToTFC, bft_height: BftHeight
     if vote.height != bft_height || !vote.typ {
         return false;
     }
+    if let Some(zk) = &fat_pointer.zk {
+        return super::zkp::certificate_is_valid(fat_pointer, zk, bft_height, voting);
+    }
     let active = &voting.roster[..];
     let total_stake: u64 = active.iter().map(|member| member.stake).sum();
     if total_stake == 0 {
@@ -4686,7 +4689,7 @@ mod tests {
                 zcash_primitives::bft::FatPointerSignature { pub_key, vote_signature: <[u8; 64]>::from(keys[i].sign(&signed)) }
             })
             .collect();
-        FatPointerToTFC { vote_for_block_without_finalizer_public_key: template, signatures }
+        FatPointerToTFC { vote_for_block_without_finalizer_public_key: template, signatures, zk: None }
     }
 
     fn template(height: u64, round_bits: u32) -> [u8; 44] {

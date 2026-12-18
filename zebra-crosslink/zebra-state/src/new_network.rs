@@ -40,6 +40,7 @@ use tenderlink::{dbg_panic, dbg_verify};
 mod checkpoint;
 pub mod bft;
 pub mod bft_sync;
+pub mod zkp;
 #[cfg(test)]
 mod kat_tests;
 pub mod tx_relay;
@@ -84,7 +85,9 @@ const PACKET_TYPE_FLY_TIP_REQ:       u8 = 0x43;
 const PACKET_TYPE_FLY_TIP:           u8 = 0x44;
 const PACKET_TYPE_FLY_PROOF_REQ:     u8 = 0x45;
 const PACKET_TYPE_FLY_PROOF:         u8 = 0x46;
+const PACKET_TYPE_ZKP_PROOF:         u8 = zkp::PACKET_TYPE_ZKP_PROOF;
 const_assert!(PACKET_TYPE_BFT_DECISIONS >= PACKET_TYPE_CROSSLINK_FIRST);
+const_assert!(PACKET_TYPE_ZKP_PROOF > PACKET_TYPE_FLY_PROOF && PACKET_TYPE_ZKP_PROOF <= 0x7F);
 const_assert!(PACKET_TYPE_FLY_PROOF & tenderlink::transport::MESSAGE_FAMILY_MASK == tenderlink::transport::MESSAGE_FAMILY_BASE);
 
 // Indexed by the whole type byte, so every byte has an entry.
@@ -109,6 +112,7 @@ const PACKET_TYPE_NAMES: [&str; 256] = {
     names[PACKET_TYPE_FLY_TIP           as usize] = "FLY_TIP";
     names[PACKET_TYPE_FLY_PROOF_REQ     as usize] = "FLY_PROOF_REQ";
     names[PACKET_TYPE_FLY_PROOF         as usize] = "FLY_PROOF";
+    names[PACKET_TYPE_ZKP_PROOF         as usize] = "ZKP_PROOF";
     names
 };
 #[allow(dead_code)] // looked up by the commented packet-type log in the recv loop
@@ -2379,6 +2383,11 @@ pub fn sync(
     block_writer.start_fork_trace();
     let mut bft_startup_hold_until = bft_runner.spawn_deferred.then(|| clock() + BFT_STARTUP_HOLD);
     let crosslink_params = read_state.network().crosslink_parameters();
+    // Hash-based certificates are a stand-in whose keys anyone can derive (zkp::signing_key), so
+    // only regtest takes them.
+    if read_state.network().is_regtest() && crosslink_params.active_roster_max_n <= zcash_primitives::bft::ZK_SEATS_MAX {
+        zkp::enable(crosslink_params.active_roster_max_n);
+    }
 
     // Sync state
     let tick_duration = std::time::Duration::from_millis(IDLE_MS);
@@ -4104,6 +4113,14 @@ pub fn sync(
                         kill!("FLY_PROOF refused: {reason}");
                         continue 'process_packets;
                     }
+                }
+
+            } else if packet_type == PACKET_TYPE_ZKP_PROOF {
+                // A proof of certificates lets their stripped forms through `certificate_is_valid`
+                // below; it decides nothing by itself.
+                match zkp::accept_proof(msg) {
+                    Ok(n) => tracing::info!(name: "zkp.proof_accepted", peer = ?connection_address, n, "a peer's proof covers the first {n} TFC certificates"),
+                    Err(reason) => tracing::warn!(name: "zkp.proof_refused", peer = ?connection_address, "ZKP_PROOF refused: {reason}"),
                 }
 
             } else if packet_type == PACKET_TYPE_BFT_STATUS {

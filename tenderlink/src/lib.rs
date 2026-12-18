@@ -419,6 +419,7 @@ pub fn round_data_to_fat_pointer(round_data: &RoundData, roster: &[SortedRosterM
     }
 
     FatPointerToTFC {
+        zk: None,
         vote_for_block_without_finalizer_public_key,
         signatures: round_data.msg_val_sigs
             .iter()

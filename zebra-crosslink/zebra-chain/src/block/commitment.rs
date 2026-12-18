@@ -374,11 +374,12 @@ pub fn fat_pointer_commitment(fat_pointer: &FatPointerToTFC) -> [u8; 32] {
         .expect("32 byte array")
 }
 
-/// `S`: BLAKE2b-256 of the serialized signature count and signatures.
+/// `S`: BLAKE2b-256 of the serialized signature count and signatures; for a hash-based
+/// certificate, of its count word, bitmap and seat root, which commit to its signatures.
 pub fn fat_pointer_signatures_digest(fat_pointer: &FatPointerToTFC) -> [u8; 32] {
     let mut bytes = Vec::new();
     fat_pointer
-        .zcash_serialize(&mut bytes)
+        .write_committed(&mut bytes)
         .expect("serialization into a vec can't fail");
     blake2b_simd::Params::new()
         .hash_length(32)
