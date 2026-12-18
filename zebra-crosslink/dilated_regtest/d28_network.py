@@ -45,6 +45,7 @@ crosslink-wallet/. No build is performed here.
 from __future__ import annotations
 
 import argparse
+import ctypes
 import hashlib
 import json
 import os
@@ -76,6 +77,20 @@ TRANSPORT_KEYS = ("t8f7oazO_pKnFzFX6kb-CcibEpND6vj2uYyEIcYKjxg", "kadD12IIrFqeXe
 PEER = re.compile(r"\[::ffff:127\.0\.0\.1\]:[0-9]+:[A-Za-z0-9_-]+:[A-Za-z0-9_-]+")
 # Do not inherit HTTP proxies for loopback RPC, even inside the isolated namespace.
 HTTP = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+WINDOWS = os.name == "nt"
+# Windows delivers Ctrl-C to a console, never to one process. Run with a node's pid, this
+# leaves its own console, joins the node's, and raises Ctrl-C there without taking it itself.
+CTRL_C = """
+import ctypes, sys, time
+kernel = ctypes.windll.kernel32
+kernel.FreeConsole()
+if not kernel.AttachConsole(int(sys.argv[1])):
+    sys.exit(f"AttachConsole failed: {kernel.GetLastError()}")
+kernel.SetConsoleCtrlHandler(None, 1)
+if not kernel.GenerateConsoleCtrlEvent(0, 0):
+    sys.exit(f"GenerateConsoleCtrlEvent failed: {kernel.GetLastError()}")
+time.sleep(1)
+"""
 
 
 class Failure(Exception):
@@ -128,6 +143,30 @@ def clean_env(home):
                XDG_CACHE_HOME=str(home / "cache"), XDG_DATA_HOME=str(home / "data"),
                RUST_BACKTRACE="1")
     return env
+
+
+def own_group():
+    """Popen arguments that let one node be signalled alone: its own process group, or on
+    Windows its own hidden console."""
+    if not WINDOWS:
+        return {"start_new_session": True}
+    # A child inherits whether Ctrl-C is ignored, and a harness started in the background
+    # ignores it. Stop ignoring it here, or the node would never see its shutdown request.
+    ctypes.windll.kernel32.SetConsoleCtrlHandler(None, 0)
+    hidden =subprocess.STARTUPINFO(dwFlags=subprocess.STARTF_USESHOWWINDOW,
+                                    wShowWindow=subprocess.SW_HIDE)
+    return {"creationflags": subprocess.CREATE_NEW_CONSOLE, "startupinfo": hidden}
+
+
+def signal_node(proc, crash=False):
+    """Ask a node to shut down, or kill it outright."""
+    if not WINDOWS:
+        os.killpg(proc.pid, signal.SIGKILL if crash else signal.SIGINT)
+    elif crash:
+        proc.kill()
+    else:
+        subprocess.run([sys.executable, "-c", CTRL_C, str(proc.pid)], check=True,
+                       creationflags=subprocess.CREATE_NO_WINDOW)
 
 
 def set_key(text, section, key, value):
@@ -377,7 +416,7 @@ class Node:
             self.proc = subprocess.Popen(
                 [str(self.args.binary), "-c", str(self.config), "start"],
                 cwd=self.path, env=clean_env(self.path / "home"), stdin=subprocess.DEVNULL,
-                stdout=output, stderr=subprocess.STDOUT, start_new_session=True)
+                stdout=output, stderr=subprocess.STDOUT, **own_group())
         say(f"node{self.index} boot{self.boot} pid={self.proc.pid} rpc={self.rpc_port}")
 
     def alive(self):
@@ -419,14 +458,14 @@ class Node:
         forced = False
         if running:
             try:
-                os.killpg(proc.pid, signal.SIGKILL if crash else signal.SIGINT)
+                signal_node(proc, crash)
             except ProcessLookupError:
                 pass
             try:
                 proc.wait(timeout=self.args.shutdown_grace)
             except subprocess.TimeoutExpired:
                 forced = True
-                os.killpg(proc.pid, signal.SIGKILL)
+                signal_node(proc, crash=True)
                 proc.wait(timeout=10)
         self.proc = None
         self.exits.append({"boot": self.boot, "code": proc.returncode,

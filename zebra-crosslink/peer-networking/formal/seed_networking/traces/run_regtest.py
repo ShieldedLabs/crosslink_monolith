@@ -73,15 +73,17 @@ def main():
     parser.add_argument("--binary", type=Path, default=ZEBRA / "target/debug/zebrad")
     parser.add_argument("--parent-netns", help=argparse.SUPPRESS)
     args = parser.parse_args()
-    if args.parent_netns is None:
-        # STP binds wildcard UDP. Never run these test identities on the host network.
-        return subprocess.call([
-            "unshare", "--user", "--map-root-user", "--net", "--", sys.executable, "-B",
-            str(Path(__file__).resolve()), "--binary", str(args.binary.resolve()),
-            "--parent-netns", regtest.netns_id(),
-            *(["--output", str(args.output.resolve())] if args.output else []),
-        ])
-    regtest.enter_namespace(args)
+    # STP binds wildcard UDP, so these test identities stay off the host network wherever a
+    # namespace can keep them off it. Windows has none: there the two nodes run on the host.
+    if not regtest.WINDOWS:
+        if args.parent_netns is None:
+            return subprocess.call([
+                "unshare", "--user", "--map-root-user", "--net", "--", sys.executable, "-B",
+                str(Path(__file__).resolve()), "--binary", str(args.binary.resolve()),
+                "--parent-netns", regtest.netns_id(),
+                *(["--output", str(args.output.resolve())] if args.output else []),
+            ])
+        regtest.enter_namespace(args)
     if args.output:
         root = regtest.new_output(args.output)
     else:

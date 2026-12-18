@@ -67,7 +67,7 @@ def check(text):
             f"Observations == <<\n{data}\n>>\n====\n"
         )
         return subprocess.run(
-            ["tlc", "-config", f"{module}.cfg", "Replay.tla"],
+            [shutil.which("tlc") or "tlc", "-config", f"{module}.cfg", "Replay.tla"],
             cwd=directory, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
         )
 
