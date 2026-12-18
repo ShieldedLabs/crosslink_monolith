@@ -5500,6 +5500,8 @@ const BFT_TICK_MILLIS: u64 = 251;
 
 /// The node's D28 timeouts (`RuntimeConfig::new`'s `timeouts`): milliseconds in round 0, and
 /// how many more each round adds.
+const D28_PROPOSE_TIMEOUT_MILLIS: (u64, u64) = (2_000, 900);
+const D28_PREVOTE_TIMEOUT_MILLIS: (u64, u64) = (1_000, 300);
 const D28_PRECOMMIT_TIMEOUT_MILLIS: (u64, u64) = (1_500, 600);
 
 /// One of the D28_*_TIMEOUT_MILLIS in `round`.
