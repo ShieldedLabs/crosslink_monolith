@@ -5498,6 +5498,15 @@ const BFT_ROUNDS_PARAMETERS: zcash_primitives::bft::ZcashCrosslinkParameters = z
 /// More than tenderlink's 250 ms send tick, so every ADVANCE_TIME by it runs exactly one tick.
 const BFT_TICK_MILLIS: u64 = 251;
 
+/// The node's D28 timeouts (`RuntimeConfig::new`'s `timeouts`): milliseconds in round 0, and
+/// how many more each round adds.
+const D28_PRECOMMIT_TIMEOUT_MILLIS: (u64, u64) = (1_500, 600);
+
+/// One of the D28_*_TIMEOUT_MILLIS in `round`.
+fn d28_timeout_millis((base, per_round): (u64, u64), round: u32) -> u64 {
+    base + per_round * u64::from(round)
+}
+
 /// Bonds the node and three synthetic finalizers and loads blocks up to BFT activation, so the
 /// node runs BFT from height 1 with those four. The synthetic finalizers, and the node's stake (a
 /// small multiple of theirs, at most half the total, so no decision is the node's alone), are
@@ -6580,8 +6589,9 @@ fn bft_lock_on_b_then_round_1(tf: &mut TF, scene: &BftRoundsScene) -> (Vec<u8>, 
     for k in scene.finalizers {
         tf.push_instr_bft_recv_vote(k, TF_BFT_PRECOMMIT | TF_BFT_NIL, 1, 0, &[0; 32], 0);
     }
-    // Round 0's precommit timeout is 500 ms.
-    for _ in 0..3 {
+    // A quorum of precommits for anything starts round 0's precommit timeout; when it runs out the
+    // engine enters round 1.
+    for _ in 0..d28_timeout_millis(D28_PRECOMMIT_TIMEOUT_MILLIS, 0).div_ceil(BFT_TICK_MILLIS) {
         tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
     }
     tf.push_instr_expect_bft_step(1, 1, None, 0);
