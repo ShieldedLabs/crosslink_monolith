@@ -14,7 +14,7 @@ pub mod txid;
 pub mod tests;
 
 use crate::encoding::{ReadBytesExt, WriteBytesExt};
-use crate::bft::{BondKey, BondSalt, BondSignature, FinalizerAddress, PubKeyID, TMSig};
+use crate::bft::{BondKey, BondSalt, BondSignature, FinalizerAddress, PubKeyID};
 use blake2b_simd::Hash as Blake2bHash;
 use core::convert::TryFrom;
 use core::fmt::Debug;
@@ -1618,6 +1618,18 @@ pub const SPENDING_RETARGET_TAG: u8 = 8;
 /// The wire tag of a [StakingAction::PublishHotKey]. Its body is the certificate's bytes.
 pub const PUBLISH_HOT_KEY_TAG: u8 = 9;
 
+/// One tagged signature, its length from its scheme's tag.
+fn read_tagged_signature<R: Read>(mut reader: R) -> io::Result<crate::bft::scheme::TaggedSignature> {
+    let invalid = || io::Error::new(io::ErrorKind::InvalidData, "not a tagged signature");
+    let mut tag = [0u8; 1];
+    reader.read_exact(&mut tag)?;
+    let len = crate::bft::scheme::Scheme::tagged_signature_len(tag[0]).ok_or_else(invalid)?;
+    let mut bytes = vec![0u8; len];
+    bytes[0] = tag[0];
+    reader.read_exact(&mut bytes[1..])?;
+    crate::bft::scheme::TaggedSignature::from_bytes(&bytes).ok_or_else(invalid)
+}
+
 fn write_spends<W: Write>(mut writer: W, spends: &Option<TxId>) -> io::Result<()> {
     match spends {
         Some(spends) => writer.write_all(spends.as_ref()),
@@ -1699,11 +1711,12 @@ pub enum StakingAction {
     // Moves `amount_zats` out of `this_finalizer`'s reward bank into a brand new
     // bond keyed by `unique_pubkey` and targeting `this_finalizer`. Two parties
     // authorize it: the bond key signs the sighash like every other action, and
-    // the finalizer signs [bft::finalizer_reward_conversion_msg] over
-    // (`unique_pubkey`, `amount_zats`) — a standalone message, so the finalizer
-    // node can mint the authorization offline without seeing the transaction.
-    // The bond key is single-use (a duplicate bond is rejected), so the
-    // authorization cannot be replayed into a second bond.
+    // the finalizer's current hot key signs [bft::finalizer_reward_conversion_msg]
+    // over (chain, `this_finalizer`, `unique_pubkey`, `amount_zats`), a standalone
+    // message, so the finalizer node can mint the authorization offline without
+    // seeing the transaction. `finalizer_signature` is tagged with its scheme. The
+    // bond key is single-use (a duplicate bond is rejected), so the authorization
+    // cannot be replayed into a second bond.
     ConvertFinalizerRewardToDelegationBond {
         unique_pubkey: BondKey,
         #[serde(serialize_with = "staking_action_json::array64")]
@@ -1712,8 +1725,7 @@ pub enum StakingAction {
         bond_salt: BondSalt,
         this_finalizer: PubKeyID,
         amount_zats: u64,
-        #[serde(serialize_with = "staking_action_json::array64")]
-        finalizer_signature: TMSig,
+        finalizer_signature: crate::bft::scheme::TaggedSignature,
     },
     // A finalizer's cold key names its hot key from a version on (post-quantum plan). The
     // certificate authorizes itself, so this action names no bond and carries no bond signature,
@@ -1985,7 +1997,7 @@ impl StakingAction {
                 writer.write_all(&bond_salt.0)?;
                 writer.write_all(&this_finalizer.0)?;
                 writer.write_u64_le(*amount_zats)?;
-                writer.write_all(&finalizer_signature.0)
+                writer.write_all(finalizer_signature.as_bytes())
             }
             StakingAction::PublishHotKey(certificate) => certificate.write(writer),
         }
@@ -2078,13 +2090,12 @@ impl StakingAction {
             StakingActionKind::ConvertFinalizerRewardToDelegationBond => {
                 let mut bond_salt = [0u8; 32];
                 let mut this_finalizer = [0u8; 32];
-                let mut finalizer_signature = [0u8; 64];
                 reader.read_exact(&mut bond_salt)?;
                 reader.read_exact(&mut this_finalizer)?;
                 let amount_zats = reader.read_u64_le()?;
-                reader.read_exact(&mut finalizer_signature)?;
+                let finalizer_signature = read_tagged_signature(&mut reader)?;
                 Ok(Some(StakingAction::ConvertFinalizerRewardToDelegationBond {
-                    unique_pubkey: b32_0, signature: b64_0, bond_salt: BondSalt(bond_salt), this_finalizer: PubKeyID(this_finalizer), amount_zats, finalizer_signature: TMSig(finalizer_signature),
+                    unique_pubkey: b32_0, signature: b64_0, bond_salt: BondSalt(bond_salt), this_finalizer: PubKeyID(this_finalizer), amount_zats, finalizer_signature,
                 }))
             }
             StakingActionKind::Null => unreachable!("tag 0 returned above"),
@@ -2152,7 +2163,7 @@ impl std::fmt::Display for StakingAction {
                 fmter.field("bond_salt", &Shown(bond_salt));
                 fmter.field("this_finalizer", &Shown(this_finalizer));
                 fmter.field("amount_zats", amount_zats);
-                fmter.field("finalizer_signature", &Shown(finalizer_signature));
+                fmter.field("finalizer_signature", finalizer_signature);
             }
             StakingAction::PublishHotKey(certificate) => {
                 fmter.field("kind", &"PublishHotKey");

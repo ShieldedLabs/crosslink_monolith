@@ -936,8 +936,8 @@ impl PubKeyIDExt for PubKeyID {
 }
 
 /// Whether consensus at `height` refuses a finalizer key anyone can sign for
-/// ([PubKeyIDExt::is_small_order]) as a stake target or a reward-conversion authorizer: from
-/// FeaturenetUpgrade3 on. Before it such a key passed like any other.
+/// ([PubKeyIDExt::is_small_order]) as a stake target: from FeaturenetUpgrade3 on. Before it such
+/// a key passed like any other.
 pub fn small_order_finalizer_keys_refused_at<P: zcash_protocol::consensus::Parameters>(params: &P, height: u32) -> bool {
     params.is_nu_active(zcash_protocol::consensus::NetworkUpgrade::FeaturenetUpgrade3, zcash_protocol::consensus::BlockHeight::from_u32(height))
 }
@@ -1191,40 +1191,40 @@ impl FinalizerAddress {
 /// wire; the chain fixes it, and a larger roster needs a new version with a longer bitmap.
 pub const CERTIFICATE_SEATS: usize = 128;
 
-/// Domain prefix of the message a finalizer signs to release reward-bank value into a
-/// bond (`StakingAction::ConvertFinalizerRewardToDelegationBond`).
-pub const FINALIZER_REWARD_CONVERSION_MSG: &[u8] = b"Zcash Crosslink Finalizer Reward Conversion v1";
+/// The context a finalizer's hot key signs a reward conversion under
+/// (`StakingAction::ConvertFinalizerRewardToDelegationBond`).
+pub const FINALIZER_REWARD_CONVERSION_CONTEXT: &[u8] = b"Crosslink/reward-conversion/v1";
 
-/// The exact bytes the finalizer signs: prefix, the new bond's key, the amount (LE).
-/// Standalone on purpose — no sighash — so the finalizer node can authorize a
-/// conversion without ever seeing the transaction. Single-use follows from the bond
-/// key: consensus rejects a second bond under the same key, so the same
-/// authorization cannot fund two bonds.
-pub fn finalizer_reward_conversion_msg(bond_key: &BondKey, amount_zats: u64) -> [u8; FINALIZER_REWARD_CONVERSION_MSG_LEN] {
+/// The bytes a finalizer's hot key signs, under [`FINALIZER_REWARD_CONVERSION_CONTEXT`], to
+/// release `amount_zats` of its reward bank into the bond `bond_key`: the chain's genesis block
+/// hash, the finalizer's identity, the bond key and the amount (u64 LE). Standalone on purpose (no
+/// sighash), so the finalizer's node can authorize a conversion without seeing the transaction.
+/// Single-use follows from the bond key: consensus refuses a second bond under the same key, so
+/// one authorization cannot fund two bonds.
+pub fn finalizer_reward_conversion_msg(chain_id: &[u8; 32], finalizer: PubKeyID, bond_key: &BondKey, amount_zats: u64) -> [u8; FINALIZER_REWARD_CONVERSION_MSG_LEN] {
     let mut msg = [0u8; FINALIZER_REWARD_CONVERSION_MSG_LEN];
-    let n = FINALIZER_REWARD_CONVERSION_MSG.len();
-    msg[..n].copy_from_slice(FINALIZER_REWARD_CONVERSION_MSG);
-    msg[n..n + 32].copy_from_slice(&bond_key.0);
-    msg[n + 32..].copy_from_slice(&amount_zats.to_le_bytes());
+    msg[..32].copy_from_slice(chain_id);
+    msg[32..64].copy_from_slice(&finalizer.0);
+    msg[64..96].copy_from_slice(&bond_key.0);
+    msg[96..].copy_from_slice(&amount_zats.to_le_bytes());
     msg
 }
-pub const FINALIZER_REWARD_CONVERSION_MSG_LEN: usize = 46 + 32 + 8;
-const _: () = assert!(FINALIZER_REWARD_CONVERSION_MSG.len() == 46);
+pub const FINALIZER_REWARD_CONVERSION_MSG_LEN: usize = 32 + 32 + 32 + 8;
 
-pub fn sign_finalizer_reward_conversion(finalizer_key: &SigningKey, bond_key: &BondKey, amount_zats: u64) -> TMSig {
-    TMSig(finalizer_key.sign(&finalizer_reward_conversion_msg(bond_key, amount_zats)).to_bytes())
+/// `finalizer`'s authorization, by its hot key `hot_key`, to convert `amount_zats` of its reward
+/// bank into the bond `bond_key` on the chain whose genesis block hash is `chain_id`.
+pub fn sign_finalizer_reward_conversion(hot_key: &scheme::SecretKey, chain_id: &[u8; 32], finalizer: PubKeyID, bond_key: &BondKey, amount_zats: u64) -> Result<scheme::TaggedSignature, scheme::Error> {
+    let msg = finalizer_reward_conversion_msg(chain_id, finalizer, bond_key, amount_zats);
+    hot_key.sign(FINALIZER_REWARD_CONVERSION_CONTEXT, &msg).map(|signature| scheme::TaggedSignature::from(&signature))
 }
 
-pub fn verify_finalizer_reward_conversion(finalizer: PubKeyID, bond_key: &BondKey, amount_zats: u64, sig: &TMSig) -> bool {
-    sig.verify(finalizer, &finalizer_reward_conversion_msg(bond_key, amount_zats)).is_ok()
-}
-
-/// [verify_finalizer_reward_conversion] as consensus applies it at `height`: from
-/// FeaturenetUpgrade3 a finalizer key that is small order authorizes nothing, since anyone can
-/// make its signature.
-pub fn verify_finalizer_reward_conversion_at<P: zcash_protocol::consensus::Parameters>(params: &P, height: u32, finalizer: PubKeyID, bond_key: &BondKey, amount_zats: u64, sig: &TMSig) -> bool {
-    verify_finalizer_reward_conversion(finalizer, bond_key, amount_zats, sig)
-        && !(small_order_finalizer_keys_refused_at(params, height) && finalizer.is_small_order())
+/// Whether `signature` is `hot_key`'s authorization of the conversion
+/// [`sign_finalizer_reward_conversion`] makes. Consensus passes the hot key `finalizer` last
+/// published, as the chain the conversion's block extends holds it: a key it replaced authorizes
+/// nothing.
+pub fn verify_finalizer_reward_conversion(hot_key: &scheme::PublicKey, chain_id: &[u8; 32], finalizer: PubKeyID, bond_key: &BondKey, amount_zats: u64, signature: &scheme::TaggedSignature) -> bool {
+    let msg = finalizer_reward_conversion_msg(chain_id, finalizer, bond_key, amount_zats);
+    hot_key.verify_tagged(FINALIZER_REWARD_CONVERSION_CONTEXT, &msg, signature.as_bytes())
 }
 
 /// Generates a finalizer key from 8 x 32 = 256 bits of entropy.

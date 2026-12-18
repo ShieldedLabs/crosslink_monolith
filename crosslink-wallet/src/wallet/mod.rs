@@ -190,9 +190,9 @@ impl WalletRpcState {
 pub trait FinalizerSigner: Send + Sync {
     /// The finalizer whose reward is converted.
     fn finalizer(&self) -> Result<bft::PubKeyID, String>;
-    /// The finalizer's signature over (bond key, amount), as
-    /// `bft::sign_finalizer_reward_conversion`.
-    fn sign_reward_conversion(&self, bond_key: &BondKey, amount_zats: u64) -> Result<bft::TMSig, String>;
+    /// The signature over (chain, finalizer, bond key, amount) by the hot key the finalizer last
+    /// published, as `bft::sign_finalizer_reward_conversion`.
+    fn sign_reward_conversion(&self, bond_key: &BondKey, amount_zats: u64) -> Result<bft::scheme::TaggedSignature, String>;
     /// The certificate the finalizer's cold key signs for its hot key of `key_version`, which
     /// its node co-signs with once the certificate is mined (PoC shortcut S5: the cold key lives
     /// on the node).
@@ -203,8 +203,8 @@ impl FinalizerSigner for SigningKey {
     fn finalizer(&self) -> Result<bft::PubKeyID, String> {
         Ok(bft::PubKeyID(<[u8; 32]>::from(zcash_primitives::ed25519_zebra::VerificationKeyBytes::from(self))))
     }
-    fn sign_reward_conversion(&self, bond_key: &BondKey, amount_zats: u64) -> Result<bft::TMSig, String> {
-        Ok(bft::sign_finalizer_reward_conversion(self, bond_key, amount_zats))
+    fn sign_reward_conversion(&self, _bond_key: &BondKey, _amount_zats: u64) -> Result<bft::scheme::TaggedSignature, String> {
+        Err("A bare finalizer key holds no hot keys: its node signs reward conversions.".to_string())
     }
     fn sign_hot_key_certificate(&self, _key_version: u64) -> Result<bft::hot_key::HotKeyCertificate, String> {
         Err("A bare finalizer key holds no hot keys: its node signs hot-key certificates.".to_string())
@@ -2571,9 +2571,8 @@ impl ManualWallet {
     }
 
     /// Moves `amount_zats` of a finalizer's earned commission into a new bond we own,
-    /// targeting that same finalizer. We must hold the finalizer's signing key: the
-    /// conversion carries the finalizer's own authorization over (bond key, amount),
-    /// minted here. The bond key is derived exactly like a Create's so
+    /// targeting that same finalizer. The finalizer's node signs: the conversion carries
+    /// the finalizer's authorization over (bond key, amount), by its current hot key. The bond key is derived exactly like a Create's so
     /// `bond_signing_key` recovers it later from the mined action.
     pub fn convert_finalizer_reward_using_ironwood<P: Parameters>(
         &mut self, network: P, tx: &mut ProposedTx, client: &mut CompactTxStreamerClient<Channel>,
@@ -2589,10 +2588,9 @@ impl ManualWallet {
         let signing_key = src_usk.bond().derive_signing_key(&finalizer, amount_zats, &bond_salt);
         let unique_pubkey = BondKey(<[u8; 32]>::from(
             zcash_primitives::ed25519_zebra::VerificationKeyBytes::from(&signing_key)));
+        // Consensus checks the signature against the finalizer's current hot key, which only the
+        // chain knows.
         let finalizer_signature = finalizer_key.sign_reward_conversion(&unique_pubkey, amount_zats)?;
-        if !bft::verify_finalizer_reward_conversion(finalizer, &unique_pubkey, amount_zats, &finalizer_signature) {
-            return Err("The finalizer's signature for this conversion does not verify.".to_string());
-        }
 
         let opts = &TxOptions{
             src_pools: &[TxPool::Ironwood(orchard_tree), TxPool::Transparent],

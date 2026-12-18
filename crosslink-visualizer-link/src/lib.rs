@@ -184,9 +184,9 @@ pub enum ControlCmd {
     /// The node's finalizer key; answered by [ControlResult::FinalizerPubKey]. The wallet
     /// needs it to derive the bond key it then asks to have signed.
     FinalizerPubKey,
-    /// Sign a finalizer-reward conversion with the node's finalizer (tenderlink signing)
-    /// key, as `bft::sign_finalizer_reward_conversion(finalizer_key, &BondKey(bond_key),
-    /// amount_zats)`; answered by [ControlResult::FinalizerRewardConversionSignature].
+    /// Sign a finalizer-reward conversion with the hot key the node's finalizer last published
+    /// on its best chain, as `bft::sign_finalizer_reward_conversion`; answered by
+    /// [ControlResult::FinalizerRewardConversionSignature].
     SignFinalizerRewardConversion {
         #[serde(with = "raw::bytes32")]
         bond_key: [u8; 32],
@@ -208,8 +208,8 @@ pub enum ControlResult {
     FinalizerPubKey(PubKeyID),
     FinalizerRewardConversionSignature {
         finalizer: PubKeyID,
-        #[serde(with = "raw::bytes64")]
-        signature: [u8; 64],
+        /// The tagged signature (`zcash_primitives::bft::scheme::TaggedSignature`).
+        signature: Vec<u8>,
     },
     /// A hot-key certificate's bytes (`zcash_primitives::bft::hot_key::HotKeyCertificate`).
     HotKeyCertificate(Vec<u8>),

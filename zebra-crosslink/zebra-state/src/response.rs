@@ -117,8 +117,8 @@ pub enum Response {
     /// Response to [`Request::FinalizerRewardBalances`]: (finalizer, zatoshis), non-zero banks only.
     FinalizerRewardBalances(Vec<(zcash_primitives::bft::PubKeyID, u64)>),
 
-    /// Response to [`Request::HotKeyVersionInForce`]: `None` when the identity has none.
-    HotKeyVersionInForce(Option<u64>),
+    /// Response to [`Request::PublishedHotKey`]: `None` when the identity has none.
+    PublishedHotKey(Option<zcash_primitives::bft::hot_key::PublishedHotKey>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -649,8 +649,8 @@ pub enum ReadResponse {
     /// Response to [`ReadRequest::FinalizerRewardBalances`]: (finalizer, zatoshis), non-zero banks only.
     FinalizerRewardBalances(Vec<(zcash_primitives::bft::PubKeyID, u64)>),
 
-    /// Response to [`ReadRequest::HotKeyVersionInForce`]: `None` when the identity has none.
-    HotKeyVersionInForce(Option<u64>),
+    /// Response to [`ReadRequest::PublishedHotKey`]: `None` when the identity has none.
+    PublishedHotKey(Option<zcash_primitives::bft::hot_key::PublishedHotKey>),
 
     /// Response to [`ReadRequest::FinalizerAddresses`]: one entry per requested key, in request
     /// order, `None` where the chain has not revealed the key's address.
@@ -836,7 +836,7 @@ impl TryFrom<ReadResponse> for Response {
             ReadResponse::BondInfo(info) => Ok(Response::BondInfo(info)),
             ReadResponse::FinalizerRewardBalance(balance) => Ok(Response::FinalizerRewardBalance(balance)),
             ReadResponse::FinalizerRewardBalances(banks) => Ok(Response::FinalizerRewardBalances(banks)),
-            ReadResponse::HotKeyVersionInForce(version) => Ok(Response::HotKeyVersionInForce(version)),
+            ReadResponse::PublishedHotKey(published) => Ok(Response::PublishedHotKey(published)),
         }
     }
 }

@@ -31,6 +31,16 @@ workspace.
   bits do not count its signatures.
 
 ### Changed
+- A finalizer reward conversion is signed by the finalizer's hot key through `bft::scheme`:
+  `bft::sign_finalizer_reward_conversion` takes a `bft::scheme::SecretKey`, the chain's genesis
+  block hash and the finalizer and returns a `bft::scheme::TaggedSignature`;
+  `bft::verify_finalizer_reward_conversion` takes the hot key as a `bft::scheme::PublicKey`,
+  the chain and the finalizer; `bft::finalizer_reward_conversion_msg` is the chain, the
+  finalizer, the bond key and the amount, signed under `bft::FINALIZER_REWARD_CONVERSION_CONTEXT`.
+  `transaction::StakingAction::ConvertFinalizerRewardToDelegationBond::finalizer_signature` is a
+  `bft::scheme::TaggedSignature`, encoded as its tag and its scheme's bytes.
+  `bft::FINALIZER_REWARD_CONVERSION_MSG` and `bft::verify_finalizer_reward_conversion_at` are
+  removed.
 - `bft::Certificate` is a fixed 16-byte signer bitmap (`bft::SIGNER_BITMAP_LEN`, one
   bit for each of `bft::CERTIFICATE_SEATS`, 128) followed by one tagged signature per
   set bit, with no length prefix; nobody signed is the all-zero bitmap.

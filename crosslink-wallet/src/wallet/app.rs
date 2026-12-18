@@ -363,14 +363,15 @@ impl FinalizerSigner for NodeFinalizer {
         }
     }
 
-    fn sign_reward_conversion(&self, bond_key: &BondKey, amount_zats: u64) -> Result<bft::TMSig, String> {
+    fn sign_reward_conversion(&self, bond_key: &BondKey, amount_zats: u64) -> Result<bft::scheme::TaggedSignature, String> {
         let expected = self.finalizer()?;
         match self.link.control(ControlCmd::SignFinalizerRewardConversion { bond_key: bond_key.0, amount_zats }, CONTROL_TIMEOUT)? {
             ControlResult::FinalizerRewardConversionSignature { finalizer, signature } => {
                 if finalizer != expected {
                     return Err("the node signed as a different finalizer than it reported".into());
                 }
-                Ok(bft::TMSig(signature))
+                bft::scheme::TaggedSignature::from_bytes(&signature)
+                    .ok_or_else(|| "the node's conversion signature is no tagged signature".to_string())
             }
             _ => Err("the node answered SignFinalizerRewardConversion with something else".into()),
         }

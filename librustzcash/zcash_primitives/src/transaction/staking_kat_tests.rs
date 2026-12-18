@@ -3,7 +3,7 @@
 //! made to both directions; these fail on any byte that moves.
 
 use super::*;
-use crate::bft::sign_finalizer_reward_conversion;
+use crate::bft::{scheme, sign_finalizer_reward_conversion};
 use ed25519_zebra::SigningKey;
 use std::{string::String, vec::Vec};
 
@@ -21,7 +21,9 @@ fn finalizer(seed: u8) -> (SigningKey, FinalizerAddress) {
 
 /// One action per wire tag, 1 through 8, in tag order.
 fn actions() -> [StakingAction; 8] {
-    let (key_a, a) = finalizer(7);
+    let (_, a) = finalizer(7);
+    // An Ed25519 hot key keeps the action short; the signature's scheme is the key's.
+    let hot_a = scheme::SecretKey::derive(scheme::Scheme::Ed25519, &[7; 32], 0).unwrap();
     let (_, b) = finalizer(8);
     let unbond = |spends| StakingAction::BeginDelegationUnbonding { unique_pubkey: BOND_KEY, signature: BOND_SIG, spends };
     let withdraw = |spends| StakingAction::WithdrawDelegationBond { amount_zats: AMOUNT, unique_pubkey: BOND_KEY, signature: BOND_SIG, spends };
@@ -37,7 +39,7 @@ fn actions() -> [StakingAction; 8] {
             bond_salt: BOND_SALT,
             this_finalizer: a.pub_key,
             amount_zats: REWARD,
-            finalizer_signature: sign_finalizer_reward_conversion(&key_a, &BOND_KEY, REWARD),
+            finalizer_signature: sign_finalizer_reward_conversion(&hot_a, &[0x15; 32], a.pub_key, &BOND_KEY, REWARD).unwrap(),
         },
         unbond(Some(SPENDS)),
         withdraw(Some(SPENDS)),
@@ -68,8 +70,8 @@ fn kat_staking_action_tree_hashes() {
             "f61b41294033e557842eca9ba2737d36ed9a6e5bfa008d688bb85b778f342160"),
         (4, 289, "fdca44a86b439f0e4bf47ffe97360c41470a5e96453bdb133e0714d3a8045543",
             "577df866f7a15e5300dbf95c3f9d88e855a8aaeedefc555c6cce10383cdd050d"),
-        (5, 233, "acea1e4ecf653d56387b8decbec931e342fc69cd13a5e5386299d4a7a8f195f2",
-            "f08d627a3b1180dece33e8deeb98210b8dcb6f72635f82ef3a83db782a753237"),
+        (5, 234, "d45079adc28f9bf669b73fd59b7f54fa1c5e9e3ecc6ae7419da28fe4bf61dc1e",
+            "867b5df68a68de078902aec266d41f3e38dabacb6b915183deba913d1c224290"),
         (6, 129, "afcb31fc5abafac50d50827d586939aba8db24d6eb519a3d24e48afc394106f2",
             "58f88f87565abfada8f1e19df00acf4cc3c464b8856d0bd5848f996a3f4ab114"),
         (7, 137, "c7e7d6c5b4895f513ea2dbac62b804bdd3f8af0ace1ab4cad066b429e2926a74",
@@ -167,7 +169,7 @@ fn kat_staking_json() {
         r#"{"BeginDelegationUnbonding":{"unique_pubkey":"1111111111111111111111111111111111111111111111111111111111111111","signature":[19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19],"spends":null}}"#,
         r#"{"WithdrawDelegationBond":{"amount_zats":1000000,"unique_pubkey":"1111111111111111111111111111111111111111111111111111111111111111","signature":[19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19],"spends":null}}"#,
         r#"{"RetargetDelegationBond":{"unique_pubkey":"1111111111111111111111111111111111111111111111111111111111111111","signature":[19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19],"from_finalizer":"zfinv16kpsY-KcUgq-9VB7Ey7F-ZVHdq6-vnuSQh7qaRRG0iwkyDuC-JGxAoE3Tq4Zp53-Jy6_BfgJXz4KpZfaiFybQntE1BiMcTEJ8ZG_eoLJlaYOK9MT1-hwmbQ4hzsl7QoL","to_finalizer":"zfinv1E5j2LG0aRXxRumpLXz29L2n8qTIWIY3ImX5Ba9F9k8quK3-XpX3mDNjLGSus5OjhEgsLo0q_7HEDqUhW65mnJr9n0JcIRuVtjSo893dfBBekEvGjSqHnRJoKSmF5L1QB","spends":null}}"#,
-        r#"{"ConvertFinalizerRewardToDelegationBond":{"unique_pubkey":"1111111111111111111111111111111111111111111111111111111111111111","signature":[19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19],"bond_salt":"1212121212121212121212121212121212121212121212121212121212121212","this_finalizer":"2cd2461469ea1e42927bbebeae764795f9c52e137b50f5be0a529ce2636c4aea","amount_zats":123456789,"finalizer_signature":[39,241,237,26,124,53,247,2,87,107,131,86,184,209,244,84,246,89,183,43,190,104,226,128,94,66,143,216,84,185,47,145,110,126,112,73,67,46,116,222,127,74,87,14,42,240,50,46,171,57,29,26,134,47,133,26,65,30,168,176,184,116,194,8]}}"#,
+        r#"{"ConvertFinalizerRewardToDelegationBond":{"unique_pubkey":"1111111111111111111111111111111111111111111111111111111111111111","signature":[19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19],"bond_salt":"1212121212121212121212121212121212121212121212121212121212121212","this_finalizer":"2cd2461469ea1e42927bbebeae764795f9c52e137b50f5be0a529ce2636c4aea","amount_zats":123456789,"finalizer_signature":[1,249,131,85,56,161,105,244,101,141,176,149,7,10,100,228,46,229,139,140,9,69,168,187,109,45,24,160,157,173,50,73,188,228,223,24,252,64,94,52,148,152,211,34,112,102,147,37,123,65,110,255,19,27,242,64,40,68,148,43,12,36,105,220,0]}}"#,
         r#"{"BeginDelegationUnbonding":{"unique_pubkey":"1111111111111111111111111111111111111111111111111111111111111111","signature":[19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19],"spends":"1414141414141414141414141414141414141414141414141414141414141414"}}"#,
         r#"{"WithdrawDelegationBond":{"amount_zats":1000000,"unique_pubkey":"1111111111111111111111111111111111111111111111111111111111111111","signature":[19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19],"spends":"1414141414141414141414141414141414141414141414141414141414141414"}}"#,
         r#"{"RetargetDelegationBond":{"unique_pubkey":"1111111111111111111111111111111111111111111111111111111111111111","signature":[19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19],"from_finalizer":"zfinv16kpsY-KcUgq-9VB7Ey7F-ZVHdq6-vnuSQh7qaRRG0iwkyDuC-JGxAoE3Tq4Zp53-Jy6_BfgJXz4KpZfaiFybQntE1BiMcTEJ8ZG_eoLJlaYOK9MT1-hwmbQ4hzsl7QoL","to_finalizer":"zfinv1E5j2LG0aRXxRumpLXz29L2n8qTIWIY3ImX5Ba9F9k8quK3-XpX3mDNjLGSus5OjhEgsLo0q_7HEDqUhW65mnJr9n0JcIRuVtjSo893dfBBekEvGjSqHnRJoKSmF5L1QB","spends":"1414141414141414141414141414141414141414141414141414141414141414"}}"#,

@@ -198,9 +198,6 @@ pub fn printed_addresses(listen: SocketAddr, public_ip: Option<IpAddr>, keypair:
 /// The node's finalizer (tenderlink) signing key.
 #[derive(Clone)]
 pub struct FinalizerKey {
-    /// The Ed25519 finalizer key, which signs reward conversions; on a network with legacy
-    /// identities it is also the identity.
-    pub signing_key: ed25519_zebra::SigningKey,
     /// The identity's hot keys and the cold key that certifies them.
     pub keys: zebra_state::new_network::bft::NodeFinalizerKeys,
     /// The network's genesis block hash, which a hot-key certificate names.
@@ -750,14 +747,33 @@ async fn control(shared: &Shared, cmd: ControlCmd) -> ControlResult {
             Some(key) => ControlResult::FinalizerPubKey(key.keys.identity()),
             None => ControlResult::Failed("this node has no finalizer key".to_owned()),
         },
-        // An identity that is the hash of a cold key has no Ed25519 key to sign with, so
-        // consensus refuses the conversion this signs for it (PoC shortcut S8).
+        // The identity's current hot key signs: the one its best chain last published, which is
+        // the key consensus checks a conversion against at the next block.
         ControlCmd::SignFinalizerRewardConversion { bond_key, amount_zats } => match &shared.finalizer_key {
             Some(key) => {
-                let signature = bft::sign_finalizer_reward_conversion(&key.signing_key, &bft::BondKey(bond_key), amount_zats);
-                ControlResult::FinalizerRewardConversionSignature {
-                    finalizer: finalizer_pub_key(&key.signing_key),
-                    signature: signature.0,
+                let identity = key.keys.identity();
+                let published = match shared.handle.call.clone().read_state(zebra_state::ReadRequest::PublishedHotKey(identity)).await {
+                    Ok(zebra_state::ReadResponse::PublishedHotKey(published)) => published,
+                    other => return ControlResult::Failed(format!("could not read the published hot key: {other:?}")),
+                };
+                let Some(published) = published else {
+                    return ControlResult::Failed(format!("finalizer {identity} has published no hot key, so nothing can authorize a conversion"));
+                };
+                if key.keys.hot_keys.public_key(published.key_version).as_ref() != Some(&published.hot_key) {
+                    return ControlResult::Failed(format!(
+                        "this node does not hold hot key version {} that finalizer {identity} last published",
+                        published.key_version
+                    ));
+                }
+                let msg = bft::finalizer_reward_conversion_msg(&key.chain_id, identity, &bft::BondKey(bond_key), amount_zats);
+                let hot_keys = key.keys.hot_keys.clone();
+                match tokio::task::spawn_blocking(move || hot_keys.sign(published.key_version, bft::FINALIZER_REWARD_CONVERSION_CONTEXT, &msg)).await {
+                    Ok(Ok(signature)) => ControlResult::FinalizerRewardConversionSignature {
+                        finalizer: identity,
+                        signature: signature.as_bytes().to_vec(),
+                    },
+                    Ok(Err(error)) => ControlResult::Failed(format!("the hot key did not sign: {error:?}")),
+                    Err(error) => ControlResult::Failed(format!("signing the conversion stopped: {error}")),
                 }
             }
             None => ControlResult::Failed("this node has no finalizer key".to_owned()),
@@ -786,13 +802,6 @@ async fn control(shared: &Shared, cmd: ControlCmd) -> ControlResult {
             None => ControlResult::Failed("this node has no finalizer key".to_owned()),
         },
     }
-}
-
-/// The finalizer's public key id, as the wallet and the BFT roster name it.
-pub fn finalizer_pub_key(key: &ed25519_zebra::SigningKey) -> zcash_primitives::bft::PubKeyID {
-    zcash_primitives::bft::PubKeyID(<[u8; 32]>::from(ed25519_zebra::VerificationKeyBytes::from(
-        ed25519_zebra::VerificationKey::from(key),
-    )))
 }
 
 /// Turns the internal miner on or off.

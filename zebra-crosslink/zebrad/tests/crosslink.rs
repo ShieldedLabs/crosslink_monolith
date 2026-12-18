@@ -7775,6 +7775,87 @@ fn crosslink_hot_key_certificate_for_another_chain_is_refused_control() {
     hot_key_certificate_scene(function_name!(), HotKeyDefect::WrongChain, true);
 }
 
+/// The fixture finalizer named `seed`'s hot key of `key_version`, which signs as its
+/// `test_finalizer_keys` hot keys do.
+fn fixture_hot_secret(seed: &[u8], key_version: u32) -> zcash_primitives::bft::scheme::SecretKey {
+    let hot_seed = zcash_primitives::bft::hot_key::node_hot_key_seed(&zebrad::crosslink::test_format::test_finalizer_secret(seed));
+    zcash_primitives::bft::scheme::SecretKey::derive(zcash_primitives::bft::scheme::Scheme::Ed25519, &hot_seed, key_version)
+        .expect("an Ed25519 key derives from any seed")
+}
+
+/// A reward conversion is authorized by the hot key its finalizer last published. A fixture
+/// finalizer is bonded, which publishes its version-0 hot key, and earns commission into its
+/// bank; a later block publishes its version-1 key. A conversion of its bank signed with version
+/// 0, the key the certificate replaced, is refused, and so is one signed with another
+/// finalizer's hot key. The control's conversion, signed with version 1, is accepted and makes a
+/// bond targeting the finalizer.
+fn reward_conversion_scene(name: &'static str, control: bool) {
+    use zcash_primitives::transaction::StakingAction;
+    set_test_name(name);
+    const SEED: &[u8] = b"conversion-finalizer";
+    const AMOUNT: u64 = 1;
+    let mut tf = TF::new(&HARNESS_PARAMETERS);
+    let network = regtest_network(&HARNESS_PARAMETERS);
+    let chain_id = network.genesis_hash().0;
+    let key = TestKey::new(b"crosslink test miner");
+    let miner = key.address();
+    let mut gen = BlockGen::init_at_genesis_plus_1(network, BlockGen::REGTEST_GENESIS_HASH, &miner);
+    tf.push_instr_load_pow(&gen.tip, 0);
+    let input = matured_coinbases(&mut tf, &mut gen, &key, 1).pop().expect("one input matured");
+
+    let finalizer = fixture_finalizer(SEED);
+    let bond = staking_tx_create_bond_funded(gen.next_upgrade(), b"conversion-bond", finalizer, 100_000_000, &key, input);
+    tf.push_instr_load_pow(&gen.next_block_with_txs(&miner, &[bond]), 0);
+    tf.push_instr_load_pow(&gen.next_block(&miner), 0);
+    let rotation = hot_key_tx(gen.next_upgrade(), fixture_hot_key_certificate(SEED, chain_id, 1));
+    tf.push_instr_load_pow(&gen.next_block_with_txs(&miner, &[rotation]), 0);
+
+    let convert = |gen: &BlockGen, signer: &zcash_primitives::bft::scheme::SecretKey| {
+        signed_staking_tx(gen.next_upgrade(), b"conversion-new-bond", 0, |unique_pubkey, signature| {
+            StakingAction::ConvertFinalizerRewardToDelegationBond {
+                unique_pubkey,
+                signature,
+                bond_salt: zcash_primitives::bft::BondSalt([0; 32]),
+                this_finalizer: finalizer.pub_key,
+                amount_zats: AMOUNT,
+                finalizer_signature: zcash_primitives::bft::sign_finalizer_reward_conversion(
+                    signer,
+                    &chain_id,
+                    finalizer.pub_key,
+                    &unique_pubkey,
+                    AMOUNT,
+                )
+                .expect("an Ed25519 hot key signs"),
+            }
+        })
+    };
+    if control {
+        let conversion = convert(&gen, &fixture_hot_secret(SEED, 1));
+        let new_bond = conversion.staking_action().expect("a staking transaction").bond_key().0;
+        tf.push_instr_load_pow(&gen.next_block_with_txs(&miner, &[conversion]), 0);
+        tf.push_instr_expect_bond(new_bond, TF_BOND_ACTIVE, TEST_STAKE_IGNORED, 0);
+    } else {
+        for signer in [fixture_hot_secret(SEED, 0), fixture_hot_secret(b"another finalizer", 0)] {
+            let block = gen.clone().next_block_with_txs(&miner, &[convert(&gen, &signer)]);
+            tf.push_instr_load_pow_rejected(&block, "UnauthorizedRewardConversion");
+        }
+    }
+    tf.push_instr_expect_staking_replay_matches(0);
+    tf.push_instr_expect_node_alive(0);
+
+    test_bytes(tf.write_to_bytes());
+}
+
+#[test]
+fn crosslink_reward_conversion_by_a_replaced_or_other_hot_key_is_refused() {
+    reward_conversion_scene(function_name!(), false);
+}
+
+#[test]
+fn crosslink_reward_conversion_by_a_replaced_or_other_hot_key_is_refused_control() {
+    reward_conversion_scene(function_name!(), true);
+}
+
 /// The PoW height whose block publishes the rotating finalizer's certificate.
 const HOT_KEY_ROTATION_HEIGHT: u32 = 50;
 

@@ -480,6 +480,13 @@ pub enum ValidateContextError {
         key_version: u64,
         in_force: u64,
     },
+
+    #[error("finalizer reward conversion is not authorized by finalizer {finalizer}: {reason}")]
+    #[non_exhaustive]
+    UnauthorizedRewardConversion {
+        finalizer: zcash_primitives::bft::PubKeyID,
+        reason: &'static str,
+    },
 }
 
 impl From<sprout::tree::NoteCommitmentTreeError> for ValidateContextError {

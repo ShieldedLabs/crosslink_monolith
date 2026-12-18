@@ -543,8 +543,9 @@ withdrawn and no action acts on it again.
 
 Rules, in addition to G1, G2, G3, G6, G8 and G9:
 
-- **LC1.** The finalizer's signature over the conversion message for $(k, \text{amount})$ verifies
-  under finalizer key $f$, and $f$ is not small-order.
+- **LC1.** The finalizer signature verifies over the conversion message for $(f, k, \text{amount})$
+  under the hot key $f$ last published, as the chain the block extends holds it after the hot-key
+  certificates earlier in the block. A hot key that $f$ has replaced authorizes nothing.
 - **LC2.** $0 < \text{amount} \le \ell(f)$ in $\Sigma$. The block's own commission is paid after its
   transactions and never funds them.
 - **LC3.** $\mathsf{bond}(k) = \bot$. A bond key is used once, so an authorization cannot be
@@ -605,10 +606,13 @@ Convert lockbox balance (kind 5):
 | 32 | bond salt | byte[32] | The random salt in the bond key derivation. |
 | 32 | finalizer key | byte[32] | The finalizer whose lockbox is converted, and the new bond's target. |
 | 8 | amount | u64 | The amount in zatoshi. |
-| 64 | finalizer signature | byte[64] | The finalizer's signature over the conversion message. |
+| 1 + n | finalizer signature | tagged signature | A scheme tag, then the $n$-byte signature of that scheme by the finalizer's hot key over the conversion message. |
 
-The conversion message is the 46-byte ASCII string `Zcash Crosslink Finalizer Reward Conversion v1`,
-then the 32-byte bond key, then the 8-byte amount.
+The conversion message is the 32-byte hash of the network's genesis block, the 32-byte finalizer
+identity, the 32-byte bond key and the 8-byte amount, signed under the context string
+`Crosslink/reward-conversion/v1`.
+
+TODO: The scheme tags and the signature length each gives (`librustzcash/zcash_primitives/src/bft/scheme.rs`).
 
 Unbond (kind 6):
 

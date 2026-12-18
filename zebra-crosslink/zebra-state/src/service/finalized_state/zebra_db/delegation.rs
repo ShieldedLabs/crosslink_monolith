@@ -799,7 +799,7 @@ mod finalizer_address_tests {
                     amount_zats: 1,
                     unique_pubkey: BondKey([3; 32]),
                     bond_salt: BondSalt([4; 32]),
-                    finalizer_signature: TMSig::NIL,
+                    finalizer_signature: zcash_primitives::bft::scheme::TaggedSignature::ed25519([0; 64]),
                     signature: BondSignature::NIL,
                 },
             ],

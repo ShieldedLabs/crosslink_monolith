@@ -5116,9 +5116,8 @@ mod staking_signature {
     }
 
     /// The same holds for a finalizer key: the identity key with the signature R = identity,
-    /// s = 0 is a finalizer address that verifies, and that signature authorizes any reward
-    /// conversion. From FeaturenetUpgrade3 the transaction verifier refuses both; before it they
-    /// pass, as they always did.
+    /// s = 0 is a finalizer address that verifies. From FeaturenetUpgrade3 the transaction
+    /// verifier refuses a bond to it; before it the bond passes, as it always did.
     #[test]
     fn small_order_finalizer_keys_are_refused_from_featurenet_upgrade_3() {
         use zebra_chain::parameters::{testnet::ConfiguredActivationHeights, Network};
@@ -5140,21 +5139,12 @@ mod staking_signature {
             amount_zats, unique_pubkey, bond_salt, signature,
             target_finalizer: FinalizerAddress { pub_key: PubKeyID(identity), sig: TMSig(forged) },
         }));
-        let converted_by_anyone = tx_with(Some(StakingAction::ConvertFinalizerRewardToDelegationBond {
-            unique_pubkey, signature, bond_salt, this_finalizer: PubKeyID(identity), amount_zats, finalizer_signature: TMSig(forged),
-        }));
 
         let before = block::Height(activation.0 - 1);
-        for tx in [&to_small_order, &converted_by_anyone] {
-            assert!(crate::transaction::check_staking_target_capability(tx, before, &network).is_ok());
-        }
+        assert!(crate::transaction::check_staking_target_capability(&to_small_order, before, &network).is_ok());
         assert!(matches!(
             crate::transaction::check_staking_target_capability(&to_small_order, activation, &network),
             Err(TransactionError::StakingActionInvalidFinalizerAddress { pub_key }) if pub_key == PubKeyID(identity)
-        ));
-        assert!(matches!(
-            crate::transaction::check_staking_target_capability(&converted_by_anyone, activation, &network),
-            Err(TransactionError::StakingActionFinalizerAuthorizationInvalid { finalizer }) if finalizer == PubKeyID(identity)
         ));
     }
 

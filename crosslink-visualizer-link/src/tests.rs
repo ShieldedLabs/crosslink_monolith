@@ -161,7 +161,7 @@ fn node_messages_roundtrip() {
         ControlResult::Done,
         ControlResult::ChainPrefix(vec![9; 1000]),
         ControlResult::FinalizerPubKey(PubKeyID(h(1))),
-        ControlResult::FinalizerRewardConversionSignature { finalizer: PubKeyID(h(2)), signature: [7; 64] },
+        ControlResult::FinalizerRewardConversionSignature { finalizer: PubKeyID(h(2)), signature: vec![3; 2485] },
         ControlResult::Unauthorized,
         ControlResult::Failed("no".into()),
     ];

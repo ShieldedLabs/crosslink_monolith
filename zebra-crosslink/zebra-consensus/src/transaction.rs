@@ -540,7 +540,7 @@ where
                     .activation_height(&network)
                     .is_some_and(|activation_height| height >= activation_height)
             });
-            Self::check_mempool_staking_action_bond_state(&tx, height, staking, spends_bond_txids, withdrawal_finality, state.clone()).await?;
+            Self::check_mempool_staking_action_bond_state(&tx, height, &network, staking, spends_bond_txids, withdrawal_finality, state.clone()).await?;
 
             // Mempool transactions are checked against the next median-time-past from state.
             Self::verify_mempool_lock_time(tx.as_ref(), height, state.clone()).await?;
@@ -657,11 +657,13 @@ where
 {
     /// Checks a staking action against its bond as the next block, at `height`, would see it, so
     /// the mempool only holds actions that block could include. That is the bond at the best
-    /// chain tip, unless a slash activating at `height` burns it first. Blocks get the same rules
-    /// from contextual validation in the state, against the chain they extend.
+    /// chain tip, unless a slash activating at `height` burns it first, and the hot keys published
+    /// there. Blocks get the same rules from contextual validation in the state, against the chain
+    /// they extend.
     async fn check_mempool_staking_action_bond_state(
         tx: &Transaction,
         height: block::Height,
+        network: &Network,
         staking: StakingParameters,
         spends_bond_txids: bool,
         withdrawal_finality: Option<zcash_primitives::bft::WithdrawalFinality>,
@@ -677,14 +679,25 @@ where
         // certificate into the mempool, where it would hold the identity's slot.
         if let Some(certificate) = staking_action.hot_key_certificate() {
             let identity = zcash_primitives::bft::PubKeyID(certificate.identity);
-            let zs::Response::HotKeyVersionInForce(in_force) = state
-                .oneshot(zs::Request::HotKeyVersionInForce(identity))
-                .await
-                .map_err(TransactionError::from)?
-            else {
-                unreachable!("HotKeyVersionInForce request always responds with HotKeyVersionInForce")
-            };
+            let in_force = Self::published_hot_key(identity, state.clone()).await?.map(|published| published.key_version);
             return zs::check::check_hot_key_version(identity, certificate.key_version, in_force).map_err(TransactionError::from);
+        }
+        // A reward conversion is the finalizer releasing its own bank value, so the hot key it
+        // last published must have authorized exactly this (bond key, amount) on this chain.
+        if let zcash_primitives::transaction::StakingAction::ConvertFinalizerRewardToDelegationBond {
+            unique_pubkey, this_finalizer, amount_zats, finalizer_signature, ..
+        } = staking_action
+        {
+            let published = Self::published_hot_key(*this_finalizer, state.clone()).await?;
+            zs::check::check_reward_conversion_authorized(
+                &network.genesis_hash().0,
+                *this_finalizer,
+                unique_pubkey,
+                *amount_zats,
+                finalizer_signature,
+                published.as_ref(),
+            )
+            .map_err(TransactionError::from)?;
         }
         if staking_action.kind() == StakingActionKind::Null {
             return Ok(());
@@ -728,6 +741,21 @@ where
             staking,
             withdrawal_finality,
         )
+    }
+
+    /// The hot key `identity` last published at the best chain tip, and its version.
+    async fn published_hot_key(
+        identity: zcash_primitives::bft::PubKeyID,
+        state: Timeout<ZS>,
+    ) -> Result<Option<zcash_primitives::bft::hot_key::PublishedHotKey>, TransactionError> {
+        let zs::Response::PublishedHotKey(published) = state
+            .oneshot(zs::Request::PublishedHotKey(identity))
+            .await
+            .map_err(TransactionError::from)?
+        else {
+            unreachable!("PublishedHotKey request always responds with PublishedHotKey")
+        };
+        Ok(published)
     }
 
     /// Validates mempool lock-time consensus rules.
@@ -1043,22 +1071,6 @@ fn check_staking_target_capability(tx: &Transaction, height: block::Height, netw
             })?;
         }
 
-        // A reward conversion is the finalizer releasing its own bank value, so the
-        // finalizer must have authorized exactly this (bond key, amount) pair. The
-        // message is standalone (no sighash), see `bft::finalizer_reward_conversion_msg`.
-        // Whether the bank actually holds `amount_zats` is a contextual check in
-        // zebra-state.
-        if let zcash_primitives::transaction::StakingAction::ConvertFinalizerRewardToDelegationBond {
-            unique_pubkey, this_finalizer, amount_zats, finalizer_signature, ..
-        } = staking_action {
-            let ok = zcash_primitives::bft::verify_finalizer_reward_conversion_at(
-                network, height.0, *this_finalizer, unique_pubkey, *amount_zats, finalizer_signature);
-            if !ok {
-                return Err(TransactionError::StakingActionFinalizerAuthorizationInvalid {
-                    finalizer: *this_finalizer,
-                });
-            }
-        }
     }
     Ok(())
 }

@@ -1092,11 +1092,12 @@ pub enum Request {
     /// Returns [`Response::FinalizerRewardBalances`].
     FinalizerRewardBalances,
 
-    /// The hot-key version in force for an identity at the best chain tip, which a certificate
-    /// for it must be above (`check::check_hot_key_version`).
+    /// The hot key an identity last published, and its version, at the best chain tip: a
+    /// certificate for it must be above that version (`check::check_hot_key_version`), and that
+    /// key signs its reward conversions.
     ///
-    /// Returns [`Response::HotKeyVersionInForce`].
-    HotKeyVersionInForce(PubKeyID),
+    /// Returns [`Response::PublishedHotKey`].
+    PublishedHotKey(PubKeyID),
 }
 
 impl Request {
@@ -1129,7 +1130,7 @@ impl Request {
             Request::BondInfoForBlock { .. } => "bond_info_for_block",
             Request::FinalizerRewardBalance(_) => "finalizer_reward_balance",
             Request::FinalizerRewardBalances => "finalizer_reward_balances",
-            Request::HotKeyVersionInForce(_) => "hot_key_version_in_force",
+            Request::PublishedHotKey(_) => "published_hot_key",
         }
     }
 
@@ -1663,11 +1664,12 @@ pub enum ReadRequest {
     /// Returns [`ReadResponse::FinalizerRewardBalances`].
     FinalizerRewardBalances,
 
-    /// The hot-key version in force for an identity at the best chain tip, which a certificate
-    /// for it must be above (`check::check_hot_key_version`).
+    /// The hot key an identity last published, and its version, at the best chain tip: a
+    /// certificate for it must be above that version (`check::check_hot_key_version`), and that
+    /// key signs its reward conversions.
     ///
-    /// Returns [`ReadResponse::HotKeyVersionInForce`].
-    HotKeyVersionInForce(PubKeyID),
+    /// Returns [`ReadResponse::PublishedHotKey`].
+    PublishedHotKey(PubKeyID),
 
     /// The verified finalizer address the chain has revealed for each public key, in the order
     /// given: `None` for a key no committed staking action (finalized, or in a retained
@@ -1787,7 +1789,7 @@ impl ReadRequest {
             ReadRequest::BondInfoForBlock { .. } => "bond_info_for_block",
             ReadRequest::FinalizerRewardBalance(_) => "finalizer_reward_balance",
             ReadRequest::FinalizerRewardBalances => "finalizer_reward_balances",
-            ReadRequest::HotKeyVersionInForce(_) => "hot_key_version_in_force",
+            ReadRequest::PublishedHotKey(_) => "published_hot_key",
             ReadRequest::FinalizerAddresses(_) => "finalizer_addresses",
             ReadRequest::InvalidStakingActions { .. } => "invalid_staking_actions",
             ReadRequest::SidechainForks => "sidechain_forks",
@@ -1860,7 +1862,7 @@ impl TryFrom<Request> for ReadRequest {
             Request::BondInfoForBlock { bond_key, height } => Ok(ReadRequest::BondInfoForBlock { bond_key, height }),
             Request::FinalizerRewardBalance(finalizer) => Ok(ReadRequest::FinalizerRewardBalance(finalizer)),
             Request::FinalizerRewardBalances => Ok(ReadRequest::FinalizerRewardBalances),
-            Request::HotKeyVersionInForce(identity) => Ok(ReadRequest::HotKeyVersionInForce(identity)),
+            Request::PublishedHotKey(identity) => Ok(ReadRequest::PublishedHotKey(identity)),
         }
     }
 }

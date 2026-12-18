@@ -249,17 +249,27 @@ fn kat_hash_keys() {
     assert_eq!(hex::encode(keys.proposal_sig.0), "a831ee3090f82e4d8c6f808816cbaa7556822907a3d39b803296089704eb40b6");
 }
 
-// K9: a finalizer signs this message offline to release reward-bank value; a change voids every
-// authorization already handed out.
+// K9: a finalizer's hot key signs this message offline to release reward-bank value; a change
+// voids every authorization already handed out.
 #[test]
 fn kat_finalizer_reward_conversion() {
+    const CHAIN: [u8; 32] = [6; 32];
+    const FINALIZER: PubKeyID = PubKeyID([4; 32]);
     const BOND_KEY: BondKey = BondKey([5; 32]);
     const AMOUNT: u64 = 123_456_789;
-    let (key, pub_key) = finalizer_key_from_bytes(SIGNER_SEED);
-    assert_eq!(hex::encode(finalizer_reward_conversion_msg(&BOND_KEY, AMOUNT)), "5a636173682043726f73736c696e6b2046696e616c697a65722052657761726420436f6e76657273696f6e207631050505050505050505050505050505050505050505050505050505050505050515cd5b0700000000");
-    let sig = sign_finalizer_reward_conversion(&key, &BOND_KEY, AMOUNT);
-    assert_eq!(hex::encode(sig.0), "4bec76f6054badcad9fec0127b14a15e6fe1d08e01d1654d72dbe01ba4f64e73bbdd5c3bba6ecb3f1f1fe6cf1f30b4a85e0d963218d0703e54ba8e0d7b090b04");
-    assert!(verify_finalizer_reward_conversion(pub_key, &BOND_KEY, AMOUNT, &sig));
+    // By hand: the chain id, the identity, the bond key, then 123,456,789 = 0x075bcd15, LE.
+    assert_eq!(hex::encode(finalizer_reward_conversion_msg(&CHAIN, FINALIZER, &BOND_KEY, AMOUNT)), "06060606060606060606060606060606060606060606060606060606060606060404040404040404040404040404040404040404040404040404040404040404050505050505050505050505050505050505050505050505050505050505050515cd5b0700000000");
+    let key = scheme::SecretKey::derive(scheme::Scheme::MlDsa44Ed25519, &SIGNER_SEED, 0).unwrap();
+    let sig = sign_finalizer_reward_conversion(&key, &CHAIN, FINALIZER, &BOND_KEY, AMOUNT).unwrap();
+    assert_eq!(sig.as_bytes().len(), 1 + scheme::HYBRID_SIGNATURE_BYTES);
+    // Recorded from the code: the hybrid signs deterministically.
+    assert_eq!(hex::encode(scheme::hash(sig.as_bytes())), "9ec98a08998e7f25f298d868fe278a4861d7ca038d8c250eafd45e6cabdd6486");
+    assert!(verify_finalizer_reward_conversion(&key.public_key(), &CHAIN, FINALIZER, &BOND_KEY, AMOUNT, &sig));
+    assert!(!verify_finalizer_reward_conversion(&key.public_key(), &CHAIN, FINALIZER, &BOND_KEY, AMOUNT + 1, &sig));
+    assert!(!verify_finalizer_reward_conversion(&key.public_key(), &[7; 32], FINALIZER, &BOND_KEY, AMOUNT, &sig));
+    assert!(!verify_finalizer_reward_conversion(&key.public_key(), &CHAIN, PubKeyID([3; 32]), &BOND_KEY, AMOUNT, &sig));
+    let other = scheme::SecretKey::derive(scheme::Scheme::MlDsa44Ed25519, &SIGNER_SEED, 1).unwrap();
+    assert!(!verify_finalizer_reward_conversion(&other.public_key(), &CHAIN, FINALIZER, &BOND_KEY, AMOUNT, &sig));
 }
 
 // K11: the JSON RPC clients, the GUI and stored test fixtures read; a change breaks them silently.
