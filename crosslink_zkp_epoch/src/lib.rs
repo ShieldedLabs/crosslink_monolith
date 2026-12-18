@@ -78,6 +78,21 @@ pub fn seat_root(bitmap: u8, signatures: &[Vec<u8>; SEATS]) -> [u8; 32] {
     root4(SEAT_NODE_CONTEXT, &leaves)
 }
 
+/// `R` over any number of seats, for a certificate that commits to BLINCS signatures at a roster
+/// size this circuit does not prove: leaves as in [seat_root], padded with zero leaves to a power
+/// of two. At [SEATS] seats it equals [seat_root].
+pub fn seat_root_of(signatures: &[Option<&[u8]>]) -> [u8; 32] {
+    let mut level: Vec<[u8; 32]> = signatures
+        .iter()
+        .map(|sig| sig.map_or([0; 32], |sig| *blake3::hash(sig).as_bytes()))
+        .collect();
+    level.resize(level.len().next_power_of_two(), [0; 32]);
+    while level.len() > 1 {
+        level = level.chunks_exact(2).map(|pair| derive(SEAT_NODE_CONTEXT, &[&pair[0], &pair[1]])).collect();
+    }
+    level.first().copied().unwrap_or([0; 32])
+}
+
 /// `C`, from `T`, the bitmap and `R`. A certificate stored without signatures keeps bitmap and `R`.
 pub fn commitment(identity: &[u8; 32], bitmap: u8, seat_root: &[u8; 32]) -> [u8; 32] {
     let header = derive(HEADER_CONTEXT, &[identity, &u64::from(bitmap).to_le_bytes()]);

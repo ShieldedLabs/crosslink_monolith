@@ -48,20 +48,27 @@ and drives Epoch's prover and verifier.
 
 ## How Epoch is used
 
-`Cargo.toml` depends on `ShieldedLabs/epoch-joinsplit` by git revision `dc0f1961`, and a `[patch]`
-section points that dependency at a checkout beside this repository,
-`../../epoch_measure/epoch-joinsplit`, with `epoch_local.patch` applied. `prepare.sh` makes that
-checkout and applies the patch. No Epoch code is copied here. The patch has two parts:
+`Cargo.toml` depends on `ShieldedLabs/epoch-joinsplit` at revision `dc0f1961` through a path, a
+checkout beside this repository, `../../epoch_measure/epoch-joinsplit`, with `epoch_local.patch`
+applied. A path rather than a git dependency with a `[patch]`, because zebrad links this crate and
+a dependency's own `[patch]` is ignored. `prepare.sh` makes that checkout and applies the patch. No
+Epoch code is copied here. The patch has two parts:
 
-- `src/field/gf128.rs`: carry-less multiplication through PCLMULQDQ on x86-64. Epoch at that
-  revision has it only for ARM, and is about 100 times slower here without it
-  (`crosslink_zkp/README.md`, `Epoch`).
+- Carry-less multiplication through PCLMULQDQ on x86-64. Epoch at that revision has it only for
+  ARM, and is about 100 times slower here without it (`crosslink_zkp/README.md`, `Epoch`). The
+  CPU is asked at run time, as zebrad is built without `target-cpu`: each field operation in
+  `src/field/gf128.rs` checks once and runs whole inside a function compiled for the feature, and
+  the encoder's butterflies and the sumcheck's folds and pair sums run their loops inside one
+  (`with_clmul`). Built with the feature (`target-cpu=native`), it is used inline everywhere.
 - `src/composition/recovery.rs`: a public `compile_kernel`, since `compile` accepts only Epoch's own
   Recovery circuit. This crate pins its own circuit's BLAKE3 in `KERNEL_BLAKE3`.
 
+A checkout that holds an earlier version of the patch needs `git checkout .` in it before
+`prepare.sh` applies this one.
+
 The Lean side takes Epoch as a Lake path dependency on the same checkout, and uses that checkout's
-Lean packages. Epoch pins Rust 1.97.1 and Lean 4.36.0; so do `rust-toolchain.toml` and
-`lean/lean-toolchain`.
+Lean packages. Epoch pins Rust 1.97.1 and Lean 4.36.0; `lean/lean-toolchain` pins the same Lean.
+This crate and Epoch build unchanged on zebrad's Rust 1.94.0, which `rust-toolchain.toml` pins.
 
 ```sh
 ./prepare.sh                     # Once: the checkouts and the patch.
@@ -70,12 +77,13 @@ Lean packages. Epoch pins Rust 1.97.1 and Lean 4.36.0; so do `rust-toolchain.tom
 ./cargo.sh test --release --test quorum -- --ignored --nocapture measure
 ```
 
-`cargo.sh` runs cargo with `RUSTFLAGS` unset, so that the `target-cpu=native` of
-`.cargo/config.toml` holds: the PCLMULQDQ path is chosen at compile time.
+`cargo.sh` runs cargo with `RUSTFLAGS` taken from `ZKP_RUSTFLAGS`, empty by default, as zebrad
+builds it; `ZKP_RUSTFLAGS="-C target-cpu=native"` builds the compile-time path.
 
 ## Measured
 
-One laptop (x86-64, 8 workers unless said), release build, four seats all signing:
+One laptop (x86-64, 8 workers unless said), release build with `target-cpu=native`, four seats
+all signing (taken before run-time detection; the next table compares the two):
 
 | | |
 |---|---|
@@ -89,6 +97,21 @@ One laptop (x86-64, 8 workers unless said), release build, four seats all signin
 
 Epoch's own circuit of the same size took 1.8 s at 8 workers and 8.3 s at 1, so proving time
 depends on the gate mix as well as the size.
+
+PCLMULQDQ chosen at compile time against at run time, same laptop, same day, Rust 1.94.0, four
+seats all signing, 4 or 2 runs each:
+
+| Build | Prove, 8 workers | Prove, 1 worker | Verify, 8 workers |
+|---|---|---|---|
+| `target-cpu=native` | 1.29 to 1.58 s | 4.9 to 5.3 s | 58 to 64 ms |
+| `target-feature=+pclmulqdq` only | 1.38 to 1.80 s | 6.2 to 6.4 s | 44 to 60 ms |
+| Run time, a call for each carry-less product | 2.24 to 2.69 s | 11.7 to 11.9 s | 118 to 146 ms |
+| Run time, as patched, release | 2.25 to 2.39 s | 8.2 to 9.7 s | 75 to 102 ms |
+| Run time, as patched, as zebrad links it (no LTO, 256 units) | 2.46 to 3.07 s | 10.2 to 10.9 s | 78 to 91 ms |
+
+As patched, run-time detection costs about 1.7 times the native proving time and 1.4 times its
+verifying time. Most of the rest is in Epoch's outer phase (1.2 to 1.5 s against 0.75 s), whose
+loops call field operations that are not inlined into a function compiled for the feature.
 
 At four seats the proof is three times the signatures it replaces. Its size does not grow with the
 seats inside it, so the saving starts at about 13 signatures a proof, which this circuit size

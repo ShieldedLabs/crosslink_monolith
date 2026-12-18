@@ -7,7 +7,11 @@ publish = false
 [workspace]
 
 [dependencies]
-epoch-joinsplit = { git = "https://github.com/ShieldedLabs/epoch-joinsplit", rev = "dc0f1961937b4b32773eff8c93fa55faf8b69b10" }
+# ShieldedLabs/epoch-joinsplit at revision dc0f1961937b4b32773eff8c93fa55faf8b69b10, checked out
+# beside this repository by prepare.sh with epoch_local.patch applied: Epoch at that revision has
+# fast field arithmetic only on ARM, and accepts only its own circuit. A path, so that zebrad's
+# build, which ignores a dependency's own [patch], reads the same checkout.
+epoch-joinsplit = { path = "../../epoch_measure/epoch-joinsplit" }
 blake3 = "1.8"
 rayon = "1.10"
 
@@ -15,11 +19,12 @@ rayon = "1.10"
 getrandom = "0.4"
 serde_json = "1"
 
-# Epoch at that revision has fast field arithmetic only on ARM, and accepts only its own circuit.
-# prepare.sh checks it out beside this repository and applies epoch_local.patch.
-[patch."https://github.com/ShieldedLabs/epoch-joinsplit"]
-epoch-joinsplit = { path = "../../epoch_measure/epoch-joinsplit" }
-
 [profile.release]
 lto = "thin"
 codegen-units = 1
+
+# How zebrad's release-iter builds a dependency, for measuring Epoch as zebrad links it.
+[profile.release-iter]
+inherits = "release"
+lto = "off"
+codegen-units = 256
