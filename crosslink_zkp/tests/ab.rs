@@ -2,6 +2,7 @@
 //! replays a run. Run with `--test-threads=1`: the prover uses every core by itself.
 
 use std::collections::{BTreeMap, HashMap};
+use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::OnceLock;
 use std::time::Instant;
@@ -10,11 +11,11 @@ use ff::Field;
 use crosslink_zkp::cert::{
     make_evidence, overlap, seat_message, seat_root, verify_evidence, Cert, Identity, Reject, Roster, ROSTER,
 };
-use crosslink_zkp::chain::{Block, ChainState, NewBody, ParentLink, Pointer, Slot, TfcBody, SIGMA};
+use crosslink_zkp::chain::{Block, ChainState, Item, NewBody, ParentLink, Pointer, TfcBody, Tree, SIGMA};
 use crosslink_zkp::circuit::{aggregate, check_step, compress, ivc_new, ivc_step, ivc_verify, verify_compressed, z0, Ivc, StepWitness};
 use crosslink_zkp::hash::{fresh_seed, Bytes32, Rng, F};
 use crosslink_zkp::lms::{self, SecretKey, SIGNATURE_BYTES};
-use crosslink_zkp::node::{Mode, Node, ProveStats, SyncStats, TipProof, REQ_IVC};
+use crosslink_zkp::node::{tree_code, Mode, Node, ProveStats, SyncStats, TipProof, Track, REQ_IVC, TREES};
 use crosslink_zkp::tree::{range_root, CertTree};
 use crosslink_zkp::world::World;
 
@@ -32,48 +33,112 @@ fn key_pool() -> &'static Vec<SecretKey> {
     KEYS.get_or_init(|| World::make_keys(seed(), 6))
 }
 
-/// A finished honest chain, held by one control node and one recursive node that has proven it.
+/// A finished honest history, held by one control node and one recursive node that has proven
+/// both trees. The miners repeat one pointer for the blocks in `stall` while TFCs go on.
 struct Fixture {
     world: World,
+    /// Every arrival, in the order the world made it, with all signatures.
+    log: Vec<Item>,
+    stall: Range<u64>,
     control: Node,
     recursive: Node,
-    proving: ProveStats,
+    proving: [ProveStats; 2],
     aggregate: Vec<u8>,
     aggregate_secs: f64,
     aggregate_witness: StepWitness,
+}
+
+/// The TFC tree leaves that arrived while the blocks in `blocks` were being mined.
+fn leaves_during(log: &[Item], blocks: &Range<u64>) -> Vec<u64> {
+    let mut next_block = 1;
+    let mut out = Vec::new();
+    for item in log {
+        match item {
+            Item::Block(_) => next_block += 1,
+            Item::Tfc(nb) => {
+                if blocks.contains(&next_block) && nb.body.bft_height >= 2 {
+                    out.push(nb.body.bft_height - 2);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The first final block that repeats its parent's pointer `p`, where the PoW tree holds the
+/// next new pointer's leaf too: the block and `p`'s leaf.
+fn repeat_before_new(node: &Node) -> Option<(u64, u64)> {
+    let chain = &node.chain;
+    let top = node.final_height.min(chain.len() - 1);
+    (2..=top).find_map(|h| {
+        let j = chain.pointer_leaf(h)?;
+        let repeat = chain.pow_ends[h as usize] == chain.pow_ends[h as usize - 1];
+        (repeat && j + 2 <= node.provable(Tree::Pow)).then_some((h, j))
+    })
+}
+
+fn deliver(items: Vec<Item>, nodes: &mut [&mut Node], log: &mut Vec<Item>) {
+    for item in items {
+        for node in nodes.iter_mut() {
+            node.accept_item_live(item.clone()).unwrap();
+        }
+        log.push(item);
+    }
 }
 
 fn fixture() -> &'static Fixture {
     static FIXTURE: OnceLock<Fixture> = OnceLock::new();
     FIXTURE.get_or_init(|| {
         let mut rng = Rng::from_seed(seed() ^ 0xF1);
-        let n_blocks = 24 + rng.below(11);
-        let tfc_percent = 60 + rng.below(35);
-        let lag = rng.below(4);
+        let n_blocks = 14 + rng.below(5);
+        let tfc_percent = 40 + rng.below(30);
+        let stall_start = SIGMA + 3 + rng.below(4);
+        let stall = stall_start..stall_start + 4 + rng.below(4);
+        let lag = [rng.below(3), rng.below(2)];
         let mut world = World::new(rng.next(), key_pool().clone(), tfc_percent);
+        world.stall = stall.clone();
         let mut control = Node::new(Mode::Control, world.genesis());
         let mut recursive = Node::new(Mode::Recursive, world.genesis());
-        for _ in 0..n_blocks {
-            let block = world.next_block();
-            control.accept_live(block.clone()).unwrap();
-            recursive.accept_live(block).unwrap();
+        let mut log = Vec::new();
+        loop {
+            let mut items = Vec::new();
+            // The finalizers go on deciding while the miners stall.
+            if stall.contains(&world.chain.len()) {
+                items.extend(world.next_tfc().map(Item::Tfc));
+            }
+            items.extend(world.step());
+            deliver(items, &mut [&mut control, &mut recursive], &mut log);
+            let ready = world.chain.len() >= n_blocks.max(stall.end + 2)
+                && control.provable(Tree::Tfc) >= lag[0] + 3
+                && control.provable(Tree::Pow) >= lag[1] + 2
+                && repeat_before_new(&control).is_some()
+                && leaves_during(&log, &stall).len() >= 2;
+            if ready {
+                break;
+            }
+            assert!(world.chain.len() < n_blocks + 40, "seed {}: the history never filled in", seed());
         }
-        let provable = recursive.provable();
-        assert!(provable > lag + 3, "seed {}: only {provable} final certificates", seed());
-        let proving = recursive.prove_to(provable - lag).unwrap();
+        let during = leaves_during(&log, &stall);
+        let tfc_target = (control.provable(Tree::Tfc) - lag[0]).max(during[during.len() - 1] + 1);
+        let pow_target = control.provable(Tree::Pow) - lag[1];
+        let proving = [recursive.prove_to(Tree::Tfc, tfc_target).unwrap(), recursive.prove_to(Tree::Pow, pow_target).unwrap()];
+        let steps = proving[0].steps + proving[1].steps;
         println!(
-            "fixture: {n_blocks} blocks, {} TFCs, {} certificates, {} proven, {:.1} s a step, {:.1} s to compress",
-            recursive.chain.tfc_count(),
-            recursive.chain.leaf_count(),
-            provable - lag,
-            proving.step_secs / proving.steps as f64,
-            proving.compress_secs
+            "fixture: {} blocks, {} TFCs, miners stalled for blocks {stall:?}; TFC tree {} leaves, {tfc_target} proven; PoW tree {} leaves, {} final, {pow_target} proven; {:.1} s a step, {:.1} s and {:.1} s to compress",
+            world.chain.len() - 1,
+            world.chain.tfc_count(),
+            control.chain.tfc_leaves.len(),
+            control.chain.pow_leaves.len(),
+            control.provable(Tree::Pow),
+            (proving[0].step_secs + proving[1].step_secs) / steps as f64,
+            proving[0].compress_secs,
+            proving[1].compress_secs
         );
-        let aggregate_witness = control.witness_for(rng.below(provable)).unwrap();
+        let aggregate_witness = control.witness_for(Tree::Tfc, rng.below(control.provable(Tree::Tfc))).unwrap();
         let start = Instant::now();
         let aggregate = aggregate(&aggregate_witness).unwrap();
         let aggregate_secs = start.elapsed().as_secs_f64();
-        Fixture { world, control, recursive, proving, aggregate, aggregate_secs, aggregate_witness }
+        Fixture { world, log, stall, control, recursive, proving, aggregate, aggregate_secs, aggregate_witness }
     })
 }
 
@@ -91,22 +156,35 @@ fn sync_from(node: &mut Node, server: &Node, batch: u32) -> (Result<(), Reject>,
     (result, stats)
 }
 
-/// What every sync must leave true, whatever the peer sent: no TFC the honest chain lacks, and no
-/// finalized block that differs from the honest chain's.
+fn proof_n(node: &Node, tree: Tree) -> u64 {
+    node.track(tree).proof.as_ref().map_or(0, |p| p.n)
+}
+
+/// What every sync must leave true, whatever the peer sent: no certified TFC the honest chain
+/// lacks, no finalized block that differs from the honest chain's, and no leaf in either tree
+/// that differs from the honest tree's.
 fn assert_honest_prefix(node: &Node, honest: &ChainState, context: &str) {
-    let tfcs = node.chain.tfcs.len();
-    assert!(tfcs <= honest.tfcs.len() && node.chain.tfcs[..] == honest.tfcs[..tfcs], "{context}: a foreign TFC");
+    let certified = node.chain.certified_count() as usize;
+    assert!(certified <= honest.tfc_ids.len() && node.chain.tfc_ids[..certified] == honest.tfc_ids[..certified], "{context}: a foreign TFC");
     let finalized = node.final_height as usize;
     assert!(node.chain.hashes[..=finalized] == honest.hashes[..=finalized], "{context}: a foreign finalized block");
-    assert_eq!(node.tree.len(), node.chain.leaf_count(), "{context}: tree out of step");
+    for tree in TREES {
+        let mine = node.track(tree).tree.leaves();
+        let theirs = honest.leaves(tree);
+        assert!(mine.len() <= theirs.len() && mine == &theirs[..mine.len()], "{context}: a foreign leaf in the {tree:?} tree");
+    }
+    assert_eq!(node.tfc.tree.leaves(), &node.chain.tfc_leaves[..], "{context}: TFC tree out of step");
+    assert_eq!(node.pow.tree.len(), node.chain.pow_leaves_to(node.final_height), "{context}: PoW tree out of step");
 }
 
 fn full_certs(chain: &ChainState) -> Vec<Cert> {
     let mut out = Vec::new();
-    for src in &chain.sources {
-        let (_, cert) = chain.cert_at(src);
-        if cert.is_full() {
-            out.push(cert);
+    for tree in TREES {
+        for i in 0..chain.leaves(tree).len() as u64 {
+            let (_, cert, _) = chain.cert_at(tree, i);
+            if cert.is_full() {
+                out.push(cert);
+            }
         }
     }
     out
@@ -119,58 +197,64 @@ fn a_sync_from_genesis_control_against_recursive() {
     let batch_a = 1 + rng.below(12) as u32;
     let batch_b = 1 + rng.below(12) as u32;
     let honest = &fx.world.chain;
-    let proven = fx.recursive.proof.as_ref().unwrap().n;
+    let proven = [proof_n(&fx.recursive, Tree::Tfc), proof_n(&fx.recursive, Tree::Pow)];
 
     let mut ya = fresh(Mode::Control);
     let (result, sa) = sync_from(&mut ya, &fx.control, batch_a);
     result.unwrap();
     assert_eq!(ya.chain.hashes, honest.hashes);
+    assert_eq!(ya.chain.tfc_ids, honest.tfc_ids);
 
     let mut yb = fresh(Mode::Recursive);
     let (result, sb) = sync_from(&mut yb, &fx.recursive, batch_b);
     result.unwrap();
     assert_eq!(yb.chain.hashes, honest.hashes);
-    assert_eq!(yb.proof.as_ref().unwrap().n, proven);
-    assert!(yb.chain.blocks == fx.recursive.chain.blocks, "a synced node keeps what its peer keeps");
+    assert_eq!([proof_n(&yb, Tree::Tfc), proof_n(&yb, Tree::Pow)], proven);
+    assert!(yb.chain.blocks == fx.recursive.chain.blocks && yb.chain.tfcs == fx.recursive.chain.tfcs, "a synced node keeps what its peer keeps");
 
     let da = ya.flush(&scratch("control")).unwrap();
     let db = yb.flush(&scratch("recursive")).unwrap();
     let dp = fx.recursive.flush(&scratch("prover")).unwrap();
     let blocks = honest.len() - 1;
+    let tfcs = honest.tfc_count();
     let certs = full_certs(&fx.control.chain);
     let avg_signers = certs.iter().map(|c| c.bitmap().count_ones() as f64).sum::<f64>() / certs.len() as f64;
-    let leaves = honest.leaf_count();
+    let leaves = [honest.tfc_leaves.len() as u64, honest.pow_leaves.len() as u64];
     let agg = fx.aggregate.len() as u64;
     // A node that keeps one compressed one-step proof per certificate in place of its signatures.
-    let dc_chain = db.chain + leaves * agg;
+    let dc_chain = db.chain + (leaves[0] + leaves[1]) * agg;
     println!("--- A/B, seed {} ---", seed());
     println!(
-        "chain: {blocks} blocks, {} TFCs, {leaves} certificates ({:.2} a TFC), {proven} proven",
-        honest.tfc_count(),
-        leaves as f64 / honest.tfc_count() as f64
+        "chain: {blocks} blocks, {tfcs} TFCs; TFC tree {} leaves ({:.2} a TFC), {} proven; PoW tree {} leaves ({:.2} a TFC), {} final, {} proven",
+        leaves[0],
+        leaves[0] as f64 / tfcs as f64,
+        proven[0],
+        leaves[1],
+        leaves[1] as f64 / tfcs as f64,
+        fx.recursive.provable(Tree::Pow),
+        proven[1]
     );
     println!("signature: {SIGNATURE_BYTES} B, {avg_signers:.2} signers a certificate on average");
-    println!(
-        "aggregate: one compressed proof a certificate, {agg} B, {:.1} s to make",
-        fx.aggregate_secs
-    );
+    println!("aggregate: one compressed proof a certificate, {agg} B, {:.1} s to make", fx.aggregate_secs);
     println!("                     control    recursive    aggregate");
-    println!("disk, blocks      {:>10} {:>12} {:>12}", da.chain, db.chain, dc_chain);
-    println!("disk, proof       {:>10} {:>12} {:>12}", da.proof, db.proof, 0);
-    println!("disk, cert tree   {:>10} {:>12} {:>12}", da.tree, db.tree, 0);
+    println!("disk, chain       {:>10} {:>12} {:>12}", da.chain, db.chain, dc_chain);
+    println!("disk, proofs      {:>10} {:>12} {:>12}", da.proof, db.proof, 0);
+    println!("disk, cert trees  {:>10} {:>12} {:>12}", da.tree, db.tree, 0);
     println!(
         "disk, total       {:>10} {:>12} {:>12}",
         da.chain + da.proof + da.tree,
         db.chain + db.proof + db.tree,
         dc_chain
     );
-    println!("sync, downloaded  {:>10} {:>12} {:>12}", sa.down, sb.down, sb.down - db.proof + leaves * agg);
+    println!("sync, downloaded  {:>10} {:>12} {:>12}", sa.down, sb.down, sb.down - db.proof + (leaves[0] + leaves[1]) * agg);
     println!("sync, batch size  {:>10} {:>12}", batch_a, batch_b);
-    println!("prover's running proof, kept only by a node that extends it: {} B", dp.prover);
+    println!("provers' running proofs, kept only by a node that extends them: {} B", dp.prover);
+    let steps = fx.proving[0].steps + fx.proving[1].steps;
     println!(
-        "proving: {:.2} s a certificate, {:.1} s to compress",
-        fx.proving.step_secs / fx.proving.steps as f64,
-        fx.proving.compress_secs
+        "proving: {:.2} s a certificate, {:.1} s and {:.1} s to compress",
+        (fx.proving[0].step_secs + fx.proving[1].step_secs) / steps as f64,
+        fx.proving[0].compress_secs,
+        fx.proving[1].compress_secs
     );
     println!("sync download by batch size (blocks of lookahead):");
     for batch in [1u32, 4, 16, 64] {
@@ -190,28 +274,51 @@ fn a_sync_from_genesis_control_against_recursive() {
         assert!(sb.down < sa.down);
     }
 
-    // The synced node takes over as prover, the chain grows, and a third node syncs from it.
+    // The synced node takes over as prover. Miners now repeat one pointer, TFCs go on, and the TFC
+    // tree's proof grows past them; a third node syncs from it.
     let mut world = fx.world.clone();
-    yb.adopt_ivc(&fx.recursive.serve(&[REQ_IVC])).unwrap();
-    for _ in 0..4 + rng.below(5) {
-        yb.accept_live(world.next_block()).unwrap();
+    for tree in TREES {
+        yb.adopt_ivc(tree, &fx.recursive.serve(&[REQ_IVC, tree_code(tree)])).unwrap();
     }
-    let target = yb.provable() - rng.below(3).min(yb.provable() - yb.ivc_n);
-    let extended = yb.prove_to(target).unwrap();
+    let start = world.chain.len();
+    world.stall = start..u64::MAX;
+    let before = yb.provable(Tree::Tfc);
+    let more = 4 + rng.below(5);
+    while world.chain.len() < start + more || yb.provable(Tree::Tfc) < before + 2 {
+        let mut items: Vec<Item> = world.next_tfc().map(Item::Tfc).into_iter().collect();
+        items.extend(world.step());
+        for item in items {
+            yb.accept_item_live(item).unwrap();
+        }
+        assert!(world.chain.len() < start + 30, "seed {}: no TFC was decided in the stall", seed());
+    }
+    let mark = yb.chain.pow_ends[start as usize - 1];
+    assert!(yb.chain.pow_ends[start as usize..].iter().all(|e| *e == mark), "seed {}: a repeated pointer added a PoW leaf", seed());
+    let extended = yb.prove_to(Tree::Tfc, yb.provable(Tree::Tfc)).unwrap();
+    assert!(proof_n(&yb, Tree::Tfc) >= before + 2, "seed {}: the TFC proof stopped with the miners", seed());
+    assert_eq!(proof_n(&yb, Tree::Pow), proven[1]);
     let mut zb = fresh(Mode::Recursive);
     let (result, sz) = sync_from(&mut zb, &yb, 1 + rng.below(12) as u32);
     result.unwrap();
     assert_eq!(zb.chain.hashes, world.chain.hashes);
-    assert!(zb.chain.blocks == yb.chain.blocks, "seed {}: the third node keeps what its peer keeps", seed());
+    assert!(zb.chain.blocks == yb.chain.blocks && zb.chain.tfcs == yb.chain.tfcs, "seed {}: the third node keeps what its peer keeps", seed());
     let dz = zb.flush(&scratch("third")).unwrap();
     println!(
-        "after {} more blocks ({} more certificates proven by the node that synced): proof {} B, was {} B; third node downloaded {} B",
+        "after {} more blocks that all repeat one pointer: {} more TFC tree leaves proven by the node that synced, none in the PoW tree; proofs {} B, were {} B; third node downloaded {} B",
         world.chain.len() - honest.len(),
         extended.steps,
         dz.proof,
         db.proof,
         sz.down
     );
+}
+
+fn feed_chain(chain: &mut ChainState, item: &Item) {
+    match item {
+        Item::Block(block) => chain.apply(block.clone()).map(|_| ()),
+        Item::Tfc(nb) => chain.accept_tfc(nb.clone()).map(|_| ()),
+    }
+    .unwrap();
 }
 
 #[test]
@@ -221,33 +328,95 @@ fn b_control_cannot_sync_without_every_certificate() {
     let mut node = fresh(Mode::Control);
     let (result, _) = sync_from(&mut node, &fx.recursive, 1 + rng.below(12) as u32);
     assert_eq!(result, Err(Reject::NoCertificate));
-    assert_eq!(node.chain.leaf_count(), 0, "the control node accepted a certificate it could not check");
+    assert!(node.chain.tfc_leaves.is_empty() && node.chain.pow_leaves.is_empty(), "the control node accepted a certificate it could not check");
     assert_honest_prefix(&node, &fx.world.chain, "control from a stripped peer");
 
-    // The checks the control node does make, on a block that is otherwise valid: a certificate
-    // short of a quorum, one with a bad signature, one with a signer more than it needs, and a
-    // parent link whose signatures are not the ones its bitmap and root name.
-    let jumps: Vec<u64> = (1..fx.control.chain.len()).filter(|h| !fx.control.chain.blocks[*h as usize].bodies.is_empty()).collect();
+    // The checks the control node does make, on an arrival that is otherwise valid: a pointer's
+    // certificate short of a quorum, with a bad signature, or with a signer more than it needs; a
+    // parent link whose signatures are not the ones its bitmap and root name; a repeat that
+    // differs from its parent's pointer; a TFC that skips a height; a pointer to the newest TFC,
+    // which nothing has certified yet.
+    let mut new_pointers = Vec::new();
+    let mut repeats = Vec::new();
+    let mut tfcs = Vec::new();
+    let mut last = 0;
+    for (at, item) in fx.log.iter().enumerate() {
+        match item {
+            Item::Block(block) => {
+                if let Some(p) = &block.pointer {
+                    if p.bft_height == last { repeats.push(at) } else { new_pointers.push(at) }
+                    last = p.bft_height;
+                }
+            }
+            Item::Tfc(nb) => {
+                if nb.body.parent.is_some() {
+                    tfcs.push(at);
+                }
+            }
+        }
+    }
+    let mut picks: Vec<(usize, u64)> = Vec::new();
+    for _ in 0..24 {
+        let kind = rng.below(7);
+        let list = match kind {
+            3 | 5 => &tfcs,
+            4 => &repeats,
+            _ => &new_pointers,
+        };
+        if !list.is_empty() {
+            picks.push((list[rng.below(list.len() as u64) as usize], kind));
+        }
+    }
+    picks.sort();
+    let mut chain = ChainState::new(fx.world.genesis());
+    let mut fed = 0;
     let mut seen: BTreeMap<String, u32> = BTreeMap::new();
-    for _ in 0..16 {
-        let at = jumps[rng.below(jumps.len() as u64) as usize];
-        let mut chain = fx.control.chain.clone();
-        chain.truncate(at);
-        let mut block = fx.control.chain.blocks[at as usize].clone();
-        let k = block.pointer.as_ref().unwrap().bft_height;
-        let roster = fx.control.chain.rosters[(k - 1) as usize].clone();
-        let kind = rng.below(4);
-        let expected = match kind {
-            3 => {
-                let Some(nb) = block.bodies.iter_mut().find(|nb| nb.parent_entries.is_some()) else { continue };
+    for (at, kind) in picks {
+        while fed < at {
+            feed_chain(&mut chain, &fx.log[fed]);
+            fed += 1;
+        }
+        let mut item = fx.log[at].clone();
+        let expected = match (&mut item, kind) {
+            (Item::Tfc(nb), 3) => {
                 let entries = nb.parent_entries.as_mut().unwrap();
                 let i = rng.below(entries.len() as u64) as usize;
                 entries[i].1.path[rng.below(lms::KEY_TREE_HEIGHT as u64) as usize] += F::ONE;
                 Reject::BadParent
             }
-            _ => {
-                let Some(Pointer { cert: Cert::Full { entries, .. }, .. }) = &mut block.pointer else { panic!("the control node keeps signatures") };
-                match kind {
+            (Item::Tfc(nb), _) => {
+                nb.body.bft_height += 1 + rng.below(2);
+                Reject::TfcOutOfOrder
+            }
+            (Item::Block(block), 4) => {
+                let p = block.pointer.as_mut().unwrap();
+                let at = (p.bft_height - 1) as usize;
+                let precommits = &fx.world.precommits[at];
+                let other = (0..4).find_map(|_| World::choose(&mut rng, &chain.rosters[at], precommits).filter(|e| Cert::Full { round: p.cert.round(), entries: e.clone() }.bitmap() != p.cert.bitmap()));
+                match other {
+                    Some(entries) => p.cert = Cert::Full { round: p.cert.round(), entries },
+                    None => {
+                        let Cert::Full { round, .. } = &mut p.cert else { panic!("the world signs every pointer") };
+                        *round ^= 1;
+                    }
+                }
+                block.mine();
+                Reject::RepeatDiffers
+            }
+            (Item::Block(block), 6) => {
+                let k = chain.tfc_count();
+                let at = (k - 1) as usize;
+                let Some(entries) = World::choose(&mut rng, &chain.rosters[at], &fx.world.precommits[at]) else { continue };
+                block.pointer = Some(Pointer { bft_height: k, id: chain.tfc_ids[at], cert: Cert::Full { round: fx.world.rounds[at], entries } });
+                block.mine();
+                Reject::UnknownTfc
+            }
+            (Item::Block(block), _) => {
+                let p = block.pointer.as_mut().unwrap();
+                let k = p.bft_height;
+                let roster = chain.rosters[(k - 1) as usize].clone();
+                let Cert::Full { entries, .. } = &mut p.cert else { panic!("the world signs every pointer") };
+                let expected = match kind {
                     0 => {
                         while roster.is_quorum(entries.iter().map(|(j, _)| roster.stakes[*j as usize] as u128).sum()) {
                             entries.remove(rng.below(entries.len() as u64) as usize);
@@ -267,11 +436,16 @@ fn b_control_cannot_sync_without_every_certificate() {
                         entries.sort_by_key(|(e, _)| *e);
                         Reject::NotMinimal
                     }
-                }
+                };
+                block.mine();
+                expected
             }
         };
-        block.mine();
-        assert_eq!(chain.apply(block).err(), Some(expected), "seed {} block {at} kind {kind}", seed());
+        let got = match item {
+            Item::Block(block) => chain.apply(block).err(),
+            Item::Tfc(nb) => chain.accept_tfc(nb).err(),
+        };
+        assert_eq!(got, Some(expected), "seed {} item {at} kind {kind}", seed());
         *seen.entry(format!("{expected:?}")).or_insert(0) += 1;
     }
     println!("control refusals: {seen:?}");
@@ -380,10 +554,11 @@ fn d_history_resigned_by_another_roster_is_refused() {
     let roster = fx.world.chain.rosters[0].clone();
     let keys = World::make_keys(seed() ^ 0xBAD, ROSTER);
     let pks: Vec<F> = keys.iter().map(|k| k.public).collect();
-    let tfcs = 1 + rng.below(2);
+    let tfcs = 2 + rng.below(2);
 
-    // Each certificate names seats that are a minimal quorum of the honest roster, so it passes
-    // every check that needs no signature; the proof is of the forger's own roster.
+    // Each parent link names seats that are a minimal quorum of the honest roster, so it passes
+    // every check that needs no signature; the proof is of the forger's own roster. The blocks
+    // carry no pointer, so only the TFC tree has leaves.
     let forge = |rng: &mut Rng, identity: &Identity| -> (StepWitness, Cert) {
         let bitmap = minimal_bitmap(&roster, rng);
         let t = identity.digest();
@@ -402,157 +577,188 @@ fn d_history_resigned_by_another_roster_is_refused() {
     };
 
     let mut chain = ChainState::new(genesis.clone());
+    let mut items = Vec::new();
     let mut leaves = Vec::new();
     let mut ivc: Option<Ivc> = None;
-    let push = |w: &StepWitness, leaves: &mut Vec<F>, ivc: &mut Option<Ivc>| {
-        match ivc.as_mut() {
-            Some(ivc) => ivc_step(ivc, w).unwrap(),
-            None => *ivc = Some(ivc_new(w).unwrap()),
-        }
-        leaves.push(w.leaf());
-    };
     let mut last: Option<Identity> = None;
     for _ in 0..SIGMA + 1 + tfcs + rng.below(3) {
         let height = chain.len();
-        let mut pointer = chain.blocks[chain.blocks.len() - 1].pointer.clone();
-        let mut bodies = Vec::new();
         if height > SIGMA && chain.tfc_count() < tfcs {
             let h = chain.tfc_count() + 1;
             let mut parent = None;
             if let Some(prev) = &last {
                 let (w, cert) = forge(&mut rng, prev);
-                push(&w, &mut leaves, &mut ivc);
+                match ivc.as_mut() {
+                    Some(ivc) => ivc_step(ivc, &w).unwrap(),
+                    None => ivc = Some(ivc_new(&w).unwrap()),
+                }
+                leaves.push(w.leaf());
                 parent = Some(ParentLink { id: prev.id, round: prev.round, bitmap: cert.bitmap(), r: cert.r() });
             }
             let body = TfcBody { bft_height: h, snapshot: chain.hashes[(height - SIGMA) as usize], parent };
-            let identity = Identity { id: body.id(), bft_height: h, round: 0 };
-            let (w, cert) = forge(&mut rng, &identity);
-            push(&w, &mut leaves, &mut ivc);
-            pointer = Some(Pointer { bft_height: h, id: identity.id, cert });
-            bodies.push(NewBody { body, parent_entries: None });
-            last = Some(identity);
+            last = Some(Identity { id: body.id(), bft_height: h, round: 0 });
+            let nb = NewBody { body, parent_entries: None };
+            chain.accept_tfc(nb.clone()).unwrap();
+            items.push(Item::Tfc(nb));
         }
         let prev = chain.hashes[chain.hashes.len() - 1];
-        let mut block = Block { height, prev, nonce: rng.next(), ops: Vec::new(), pointer, bodies };
+        let mut block = Block { height, prev, nonce: rng.next(), ops: Vec::new(), pointer: None };
         block.mine();
-        chain.apply(block).unwrap();
+        chain.apply(block.clone()).unwrap();
+        items.push(Item::Block(block));
     }
     let n = leaves.len() as u64;
-    assert_eq!(n, chain.leaf_count());
+    assert_eq!(n, chain.tfc_leaves.len() as u64);
     let bytes = compress(ivc.as_ref().unwrap(), ROSTER).unwrap();
     let tree = CertTree::from_leaves(&leaves);
     let root = verify_compressed(&bytes, ROSTER, n).expect("the forged history has a valid proof of its own roster");
     assert_eq!(root, tree.root_as_of(n));
-    let final_height = chain.finalized_height();
-    let forger = Node {
-        mode: Mode::Recursive,
-        chain,
-        tree,
-        final_height,
-        proof: Some(TipProof { n, root, bytes }),
-        ivc: None,
-        ivc_n: 0,
-    };
+    let mut forger = Node::load_unchecked(Mode::Recursive, genesis, &items).unwrap();
+    forger.tfc = Track { tree, proof: Some(TipProof { n, root, bytes }), ivc: None, ivc_n: 0 };
 
     let mut node = fresh(Mode::Recursive);
     let (result, _) = sync_from(&mut node, &forger, 1 + rng.below(12) as u32);
     assert_eq!(result, Err(Reject::BadRange));
-    assert_eq!(node.chain.leaf_count(), 0);
+    assert!(node.chain.tfc_leaves.is_empty());
     assert_honest_prefix(&node, &fx.world.chain, "forged roster");
+}
+
+/// A node's history as items, in the order a syncing node takes them.
+fn history(chain: &ChainState) -> Vec<Item> {
+    let mut items = Vec::new();
+    let mut t = 0;
+    for h in 1..chain.len() {
+        while t < chain.tfcs.len() && chain.snapshot_heights[t] < h {
+            items.push(Item::Tfc(chain.tfcs[t].clone()));
+            t += 1;
+        }
+        items.push(Item::Block(chain.blocks[h as usize].clone()));
+    }
+    items.extend(chain.tfcs[t..].iter().cloned().map(Item::Tfc));
+    items
+}
+
+/// Rewrites every item so it links to the rewritten ones before it: new parent hashes, snapshots,
+/// TFC ids and pointers, each changed block mined again.
+fn relink(items: &mut [Item], pristine: &[Item]) {
+    let mut hashes: HashMap<Bytes32, Bytes32> = HashMap::new();
+    let mut ids: HashMap<Bytes32, Bytes32> = HashMap::new();
+    let mut prev: Option<Bytes32> = None;
+    let mut parent: Option<Pointer> = None;
+    for (item, old) in items.iter_mut().zip(pristine) {
+        match (item, old) {
+            (Item::Tfc(nb), Item::Tfc(old)) => {
+                if let Some(new) = hashes.get(&nb.body.snapshot) {
+                    nb.body.snapshot = *new;
+                }
+                if let Some(link) = &mut nb.body.parent {
+                    if let Some(new) = ids.get(&link.id) {
+                        link.id = *new;
+                    }
+                }
+                ids.insert(old.body.id(), nb.body.id());
+            }
+            (Item::Block(block), Item::Block(old)) => {
+                if let Some(p) = prev {
+                    block.prev = p;
+                }
+                let repeats = parent.as_ref().is_some_and(|pp| block.pointer.as_ref().is_some_and(|p| p.bft_height == pp.bft_height));
+                if repeats {
+                    block.pointer = parent.clone();
+                } else if let Some(p) = &mut block.pointer {
+                    if let Some(new) = ids.get(&p.id) {
+                        p.id = *new;
+                    }
+                }
+                if *block != *old {
+                    block.mine();
+                }
+                let hash = block.hash();
+                hashes.insert(old.hash(), hash);
+                prev = Some(hash);
+                parent = block.pointer.clone();
+            }
+            _ => unreachable!(),
+        }
+    }
 }
 
 #[test]
 fn e_history_with_one_certificate_changed_is_refused() {
     let mut rng = Rng::from_seed(seed() ^ 0xE1);
     for i in 0..4 {
-        changed_certificate_is_refused(i % 2 == 1, &mut rng);
+        changed_certificate_is_refused(TREES[i % 2], rng.chance(50), &mut rng);
     }
 }
 
-/// Rewrites every block from `start` on so it links to the rewritten ones before it: new parent
-/// hashes, snapshots and TFC ids, each block mined again.
-fn relink(blocks: &mut [Block], start: usize, old_hashes: &[Bytes32]) {
-    let mut hashes: HashMap<Bytes32, Bytes32> = HashMap::new();
-    let mut ids: HashMap<Bytes32, Bytes32> = HashMap::new();
-    for height in start..blocks.len() {
-        if height > start {
-            blocks[height].prev = blocks[height - 1].hash();
-        }
-        for nb in &mut blocks[height].bodies {
-            let old = nb.body.id();
-            if let Some(new) = hashes.get(&nb.body.snapshot) {
-                nb.body.snapshot = *new;
-            }
-            if let Some(link) = &mut nb.body.parent {
-                if let Some(new) = ids.get(&link.id) {
-                    link.id = *new;
-                }
-            }
-            ids.insert(old, nb.body.id());
-        }
-        let parent = if height > start { blocks[height - 1].pointer.clone() } else { None };
-        let repeats = parent.as_ref().is_some_and(|pp| blocks[height].pointer.as_ref().is_some_and(|p| p.bft_height == pp.bft_height));
-        if repeats {
-            blocks[height].pointer = parent;
-        } else if let Some(p) = &mut blocks[height].pointer {
-            if let Some(new) = ids.get(&p.id) {
-                p.id = *new;
-            }
-        }
-        blocks[height].mine();
-        hashes.insert(old_hashes[height], blocks[height].hash());
+fn carries_signatures(item: &Item) -> bool {
+    match item {
+        Item::Block(block) => block.pointer.as_ref().is_some_and(|p| p.cert.is_full()),
+        Item::Tfc(nb) => nb.parent_entries.is_some(),
     }
 }
 
-fn changed_certificate_is_refused(lie_about_signers: bool, rng: &mut Rng) {
+fn changed_certificate_is_refused(tree: Tree, lie_about_signers: bool, rng: &mut Rng) {
     let fx = fixture();
     let honest = &fx.recursive;
-    let proven = honest.proof.as_ref().unwrap().n;
-    let pointers: Vec<u64> = (0..proven).filter(|i| honest.chain.sources[*i as usize].slot == Slot::Pointer).collect();
-    assert!(!pointers.is_empty(), "seed {}: no proven pointer certificate", seed());
-    let i = pointers[rng.below(pointers.len() as u64) as usize];
-    let start = honest.chain.sources[i as usize].block as usize;
-    let mut blocks = honest.chain.blocks.clone();
-    let pointer = blocks[start].pointer.as_mut().unwrap();
-    let Cert::Stripped { round, bitmap, .. } = &mut pointer.cert else { panic!("a proven certificate is stripped") };
+    let i = rng.below(proof_n(honest, tree));
+    let pristine = history(&honest.chain);
+    let mut items = pristine.clone();
+    let at = items
+        .iter()
+        .position(|item| match (item, tree) {
+            (Item::Tfc(nb), Tree::Tfc) => nb.body.bft_height == i + 2,
+            (Item::Block(block), Tree::Pow) => block.height == honest.chain.pow_blocks[i as usize],
+            _ => false,
+        })
+        .unwrap();
+    let (round, bitmap) = match &mut items[at] {
+        Item::Tfc(nb) => {
+            let link = nb.body.parent.as_mut().unwrap();
+            (&mut link.round, &mut link.bitmap)
+        }
+        Item::Block(block) => {
+            let Cert::Stripped { round, bitmap, .. } = &mut block.pointer.as_mut().unwrap().cert else { panic!("a proven certificate is stripped") };
+            (round, bitmap)
+        }
+    };
     if lie_about_signers {
         *bitmap ^= 1 << rng.below(ROSTER as u64);
     } else {
         *round ^= 1;
     }
-    relink(&mut blocks, start, &honest.chain.hashes);
-    // Past the proof the certificates still carry signatures, which no longer fit the renamed blocks.
-    let keep = (start + 1..blocks.len())
-        .find(|h| {
-            let b = &blocks[*h];
-            b.pointer.as_ref().is_some_and(|p| p.cert.is_full()) || b.bodies.iter().any(|nb| nb.parent_entries.is_some())
-        })
-        .unwrap_or(blocks.len());
-    blocks.truncate(keep);
-    let what = if lie_about_signers { "who signed" } else { "the round" };
-    let mut forger = match Node::load_unchecked(Mode::Recursive, &blocks) {
+    relink(&mut items, &pristine);
+    // Past the proofs the certificates still carry signatures, which no longer fit the renamed
+    // history.
+    let keep = (at + 1..items.len()).find(|j| carries_signatures(&items[*j])).unwrap_or(items.len());
+    items.truncate(keep);
+    let what = format!("{tree:?} tree leaf {i}, {}", if lie_about_signers { "who signed" } else { "the round" });
+    let mut forger = match Node::load_unchecked(Mode::Recursive, fx.world.genesis(), &items) {
         Ok(node) => node,
         Err(reject) => {
-            println!("changed certificate {i}, {what}: the chain itself refuses it, {reject:?}");
-            assert!(matches!(reject, Reject::BadCertificate | Reject::NotMinimal), "seed {} certificate {i}: {reject:?}", seed());
+            println!("changed {what}: the chain itself refuses it, {reject:?}");
+            assert!(matches!(reject, Reject::BadCertificate | Reject::NotMinimal), "seed {} {what}: {reject:?}", seed());
             return;
         }
     };
-    forger.proof = honest.proof.clone();
-    // The forger answers with the honest tree's range proofs, the best it can offer.
-    forger.tree = honest.tree.clone();
+    // The forger answers with the honest proofs and the honest trees' range proofs, the best it
+    // can offer.
+    for t in TREES {
+        *forger.track_mut(t) = Track { ivc: None, ..honest.track(t).clone() };
+    }
 
     let mut node = fresh(Mode::Recursive);
     let (result, _) = sync_from(&mut node, &forger, 1 + rng.below(12) as u32);
-    println!("changed certificate {i}, {what}: {result:?}");
+    println!("changed {what}: {result:?}");
     assert!(
-        // NoCertificate: the change can stop a certificate's leaf from merging with the one before
-        // it, which moves every later leaf, so a stripped certificate falls outside the proof.
-        matches!(result, Err(Reject::BadRange | Reject::BadCertificate | Reject::NotMinimal | Reject::NoCertificate)),
-        "seed {} certificate {i}: {result:?}",
+        matches!(result, Err(Reject::BadRange | Reject::BadCertificate | Reject::NotMinimal)),
+        "seed {} {what}: {result:?}",
         seed()
     );
-    assert!(node.chain.len() <= start as u64);
+    match &pristine[at] {
+        Item::Tfc(nb) => assert!(node.chain.tfc_count() < nb.body.bft_height, "seed {} {what}: the changed TFC was kept", seed()),
+        Item::Block(block) => assert!(node.chain.len() <= block.height, "seed {} {what}: the changed block was kept", seed()),
+    }
     assert_honest_prefix(&node, &fx.world.chain, "one certificate changed");
 }
 
@@ -571,8 +777,9 @@ fn f_proof_refuses_a_step_without_a_quorum() {
         assert_ne!(verify_compressed(&bad, ROSTER, 1), Some(root));
     }
 
-    let i = rng.below(fx.control.chain.leaf_count());
-    let good = fx.control.witness_for(i).unwrap();
+    let tree = TREES[rng.below(2) as usize];
+    let i = rng.below(fx.control.chain.leaves(tree).len() as u64);
+    let good = fx.control.witness_for(tree, i).unwrap();
     // The first step of a proof can be any certificate: the tree it builds just starts there.
     let ivc = ivc_new(&good).unwrap();
     assert_eq!(ivc_verify(&ivc, ROSTER, 1), Some(CertTree::from_leaves(&[good.leaf()]).root_as_of(1)));
@@ -603,7 +810,7 @@ fn f_proof_refuses_a_step_without_a_quorum() {
             Err(_) => true,
             Ok(ivc) => ivc_verify(&ivc, ROSTER, 1).is_none(),
         };
-        assert!(refused, "seed {} certificate {i} corruption {kind}", seed());
+        assert!(refused, "seed {} {tree:?} tree leaf {i} corruption {kind}", seed());
     }
 }
 
@@ -655,13 +862,15 @@ fn h_forks_reorganize_only_above_finality() {
     let fx = fixture();
     let mut rng = Rng::from_seed(seed() ^ 0x81);
     let mut outcomes: BTreeMap<String, u32> = BTreeMap::new();
-    for round in 0..6 {
+    for round in 0..8 {
         let base = if round % 2 == 0 { &fx.control } else { &fx.recursive };
         let len = base.chain.len();
-        let above = base.final_height + 1;
+        let limit = base.final_height.max(base.chain.locked_height());
+        let above = limit + 1;
         let fork = if above < len && rng.chance(70) { above + rng.below(len - above) } else { 1 + rng.below(len - 1) };
         let mut world = fx.world.clone();
         world.rng = Rng::from_seed(rng.next());
+        world.stall = 0..0;
         world.chain.truncate(fork);
         let tfcs = world.chain.tfc_count() as usize;
         world.rounds.truncate(tfcs);
@@ -672,21 +881,40 @@ fn h_forks_reorganize_only_above_finality() {
         let mut node = base.clone();
         let result = node.reorg(fork, &branch);
         let context = format!("seed {} fork at {fork} of {len}, {count} blocks", seed());
-        if fork <= base.final_height {
+        if fork <= limit {
             assert_eq!(result, Err(Reject::BelowFinality), "{context}");
         } else if !longer {
             assert_eq!(result, Err(Reject::NotLonger), "{context}");
         } else {
             result.unwrap();
             assert_eq!(node.chain.hashes, world.chain.hashes, "{context}");
-            assert_eq!(node.tree.leaves(), &world.chain.leaves[..], "{context}");
-            assert!(node.final_height >= base.final_height);
-            if let Some(proof) = &node.proof {
-                assert_eq!(node.tree.root_as_of(proof.n), proof.root, "{context}: the proof outlives the reorganization");
+            assert_eq!(node.chain.pow_leaves, world.chain.pow_leaves, "{context}");
+            assert_eq!(node.final_height, base.final_height);
+            for tree in TREES {
+                let (was, now) = (base.track(tree), node.track(tree));
+                assert_eq!(now.tree.leaves(), was.tree.leaves(), "{context}: the {tree:?} tree changed");
+                assert_eq!(now.ivc_n, was.ivc_n, "{context}: the {tree:?} prover rewound");
+            }
+            // The finalizers go on deciding on the new branch; each tree only grows, and each
+            // proof stays valid.
+            for _ in 0..1 + rng.below(4) {
+                for item in world.step() {
+                    node.accept_item_live(item).unwrap();
+                }
+            }
+            for tree in TREES {
+                let (was, now) = (base.track(tree).tree.leaves(), node.track(tree).tree.leaves());
+                assert!(now.len() >= was.len() && now[..was.len()] == *was, "{context}: the {tree:?} tree lost a leaf");
+                if let Some(proof) = &node.track(tree).proof {
+                    assert_eq!(node.track(tree).tree.root_as_of(proof.n), proof.root, "{context}: the {tree:?} proof outlives the reorganization");
+                }
+            }
+            if node.mode == Mode::Recursive {
                 let mut synced = fresh(node.mode);
                 let (result, _) = sync_from(&mut synced, &node, 1 + rng.below(12) as u32);
                 result.unwrap();
                 assert_eq!(synced.chain.hashes, node.chain.hashes, "{context}");
+                assert_eq!(synced.chain.tfc_ids, node.chain.tfc_ids, "{context}");
             }
         }
         if result.is_err() {
@@ -705,10 +933,10 @@ fn i_equivocation_is_named_and_proven() {
     let mut world = fx.world.clone();
     let mut checked = 0;
     for _ in 0..8 {
-        let i = rng.below(chain.leaf_count());
-        let src = chain.sources[i as usize];
-        let (identity, cert_a) = chain.cert_at(&src);
-        let roster = chain.rosters[(src.bft_height - 1) as usize].clone();
+        let tree = TREES[rng.below(2) as usize];
+        let i = rng.below(chain.leaves(tree).len() as u64);
+        let (identity, cert_a, roster) = chain.cert_at(tree, i);
+        let roster = roster.clone();
         // The same seats sign another value at the same height and round.
         let other = Identity { id: [rng.next() as u8; 32], ..identity };
         if other.id == identity.id {
@@ -758,8 +986,10 @@ fn j_every_witness_value_is_pinned_by_a_constraint() {
     let mut rng = Rng::from_seed(seed() ^ 0xA7);
     let mut families: BTreeMap<String, (u64, u64)> = BTreeMap::new();
     for _ in 0..2 {
-        let i = rng.below(fx.control.chain.leaf_count());
-        let mut w = fx.control.witness_for(i).unwrap();
+        let which = TREES[rng.below(2) as usize];
+        let leaves = fx.control.chain.leaves(which);
+        let i = rng.below(leaves.len() as u64);
+        let mut w = fx.control.witness_for(which, i).unwrap();
         // A seat that holds stake and did not sign still has its signature's constraints checked.
         for j in 0..ROSTER {
             if !w.signed[j] && rng.chance(50) {
@@ -767,7 +997,7 @@ fn j_every_witness_value_is_pinned_by_a_constraint() {
             }
         }
         let mut z = z0();
-        let tree = CertTree::from_leaves(&fx.control.chain.leaves[..i as usize]);
+        let tree = CertTree::from_leaves(&leaves[..i as usize]);
         if rng.chance(50) && i > 0 {
             let mut st = z0();
             st[0] = F::from(i);
@@ -780,7 +1010,7 @@ fn j_every_witness_value_is_pinned_by_a_constraint() {
             z = st;
         }
         let mut cs = check_step(&w, &z).unwrap();
-        assert_eq!(cs.first_unsatisfied(), None, "seed {} certificate {i}: the honest witness fails", seed());
+        assert_eq!(cs.first_unsatisfied(), None, "seed {} {which:?} tree leaf {i}: the honest witness fails", seed());
         let mut unpinned = Vec::new();
         for v in 0..cs.aux.len() {
             let name = cs.aux_names[v].clone();
@@ -803,8 +1033,126 @@ fn j_every_witness_value_is_pinned_by_a_constraint() {
                 unpinned.push(name);
             }
         }
-        assert!(unpinned.is_empty(), "seed {} certificate {i}: {} values change freely, first {:?}", seed(), unpinned.len(), &unpinned[..unpinned.len().min(5)]);
+        assert!(unpinned.is_empty(), "seed {} {which:?} tree leaf {i}: {} values change freely, first {:?}", seed(), unpinned.len(), &unpinned[..unpinned.len().min(5)]);
         println!("step: {} constraints, {} private values, all pinned", cs.num_constraints(), cs.aux.len());
     }
     println!("values changed alone, by part: {families:?}");
+}
+
+#[test]
+fn k_any_arrival_order_gives_the_same_trees() {
+    let fx = fixture();
+    let mut rng = Rng::from_seed(seed() ^ 0x4B);
+    let mut blocks = Vec::new();
+    let mut tfcs = Vec::new();
+    for item in &fx.log {
+        match item {
+            Item::Block(block) => blocks.push(block.clone()),
+            Item::Tfc(nb) => tfcs.push(nb.clone()),
+        }
+    }
+    let honest = &fx.control;
+    for round in 0..12 {
+        // How strongly this order favours TFCs over blocks when both can arrive.
+        let bias = rng.below(101);
+        let context = format!("seed {} order {round}, bias {bias}", seed());
+        let mut node = fresh(Mode::Control);
+        let (mut b, mut t) = (0, 0);
+        while b < blocks.len() || t < tfcs.len() {
+            // A TFC can arrive once its snapshot block has, and a block once the TFC its pointer
+            // names is certified.
+            let tfc_ready = t < tfcs.len() && node.chain.hashes.contains(&tfcs[t].body.snapshot);
+            let block_ready = b < blocks.len() && blocks[b].pointer.as_ref().map_or(true, |p| p.bft_height <= node.chain.certified_count());
+            assert!(tfc_ready || block_ready, "{context}: nothing can arrive");
+            if tfc_ready && (!block_ready || rng.chance(bias)) {
+                node.accept_tfc_live(tfcs[t].clone()).unwrap();
+                t += 1;
+            } else {
+                node.accept_live(blocks[b].clone()).unwrap();
+                b += 1;
+            }
+            assert_honest_prefix(&node, &fx.world.chain, &context);
+        }
+        assert_eq!(node.chain.hashes, honest.chain.hashes, "{context}");
+        assert_eq!(node.final_height, honest.final_height, "{context}");
+        for tree in TREES {
+            assert_eq!(node.track(tree).tree.leaves(), honest.track(tree).tree.leaves(), "{context}: the {tree:?} tree differs");
+        }
+    }
+    println!("12 arrival orders gave the same two trees");
+}
+
+#[test]
+fn l_miners_who_repeat_a_pointer_hold_no_quorum_out_of_the_tfc_tree() {
+    let fx = fixture();
+    let chain = &fx.recursive.chain;
+    let first = fx.stall.start as usize;
+    let last = (fx.stall.end as usize).min(chain.len() as usize) - 1;
+    let mark = chain.pow_ends[first - 1];
+    assert!(chain.pow_ends[first..=last].iter().all(|e| *e == mark), "seed {}: a stalled block added a PoW leaf", seed());
+    let during = leaves_during(&fx.log, &fx.stall);
+    let proven = proof_n(&fx.recursive, Tree::Tfc);
+    assert!(during.len() >= 2 && during.iter().all(|i| *i < proven), "seed {}: the TFC proof misses the stall's leaves {during:?}", seed());
+    // A block that repeats a proven pointer keeps no signatures either.
+    let pow_proven = proof_n(&fx.recursive, Tree::Pow);
+    for h in first..=last.min(fx.recursive.final_height as usize) {
+        let block = &chain.blocks[h];
+        if chain.pointer_leaf(h as u64).is_some_and(|j| j < pow_proven) {
+            assert!(!block.pointer.as_ref().unwrap().cert.is_full(), "seed {}: block {h} keeps a proven certificate's signatures", seed());
+        }
+    }
+    println!(
+        "miners repeated one pointer for blocks {:?}: {} TFC tree leaves arrived meanwhile and are proven; the PoW tree took none",
+        fx.stall,
+        during.len()
+    );
+}
+
+/// The first `i + 2` leaf indices with `i` and `i + 1` swapped.
+fn swapped(n: u64, rng: &mut Rng) -> Vec<u64> {
+    let i = rng.below((n - 1).min(3));
+    let mut seq: Vec<u64> = (0..i + 2).collect();
+    seq.swap(i as usize, i as usize + 1);
+    seq
+}
+
+#[test]
+fn m_leaves_at_the_wrong_index_are_refused() {
+    let fx = fixture();
+    let mut rng = Rng::from_seed(seed() ^ 0x4D);
+    let control = &fx.control;
+    let (_, j) = repeat_before_new(control).unwrap();
+    let cases = [
+        ("a pointer certificate at the wrong PoW tree index", Tree::Pow, swapped(control.provable(Tree::Pow), &mut rng)),
+        ("a parent-link certificate at the wrong TFC tree index", Tree::Tfc, swapped(control.provable(Tree::Tfc), &mut rng)),
+        ("a repeated pointer counted as a PoW tree leaf", Tree::Pow, (0..=j).chain([j]).collect()),
+    ];
+    for (what, tree, seq) in cases {
+        // A forger with every signature proves its own order of real certificates, then serves the
+        // honest history with that proof.
+        let witnesses: Vec<StepWitness> = seq.iter().map(|i| control.witness_for(tree, *i).unwrap()).collect();
+        let mut ivc = ivc_new(&witnesses[0]).unwrap();
+        for w in &witnesses[1..] {
+            ivc_step(&mut ivc, w).unwrap();
+        }
+        let n = seq.len() as u64;
+        let bytes = compress(&ivc, ROSTER).unwrap();
+        let forged = CertTree::from_leaves(&witnesses.iter().map(|w| w.leaf()).collect::<Vec<F>>());
+        let root = verify_compressed(&bytes, ROSTER, n).expect("the forged order has a valid proof");
+        assert_eq!(root, forged.root_as_of(n));
+        let mut forger = control.clone();
+        for t in TREES {
+            *forger.track_mut(t) = if t == tree {
+                Track { tree: forged.clone(), proof: Some(TipProof { n, root, bytes: bytes.clone() }), ivc: None, ivc_n: 0 }
+            } else {
+                Track { ivc: None, ..fx.recursive.track(t).clone() }
+            };
+        }
+        forger.strip();
+        let mut node = fresh(Mode::Recursive);
+        let (result, _) = sync_from(&mut node, &forger, 1 + rng.below(4) as u32);
+        println!("{what}, order {seq:?}: {result:?}");
+        assert_eq!(result, Err(Reject::BadRange), "seed {}: {what}", seed());
+        assert_honest_prefix(&node, &fx.world.chain, what);
+    }
 }

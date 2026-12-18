@@ -1,6 +1,6 @@
-//! The certificate tree: one leaf per trailing finality certificate, in BFT-height order, in a
-//! fixed-depth Merkle tree whose unused leaves are zero. The recursive proof's public output is
-//! this tree's size and root.
+//! A certificate tree: one leaf per certificate, in the order its chain fixes, in a fixed-depth
+//! Merkle tree whose unused leaves are zero. A recursive proof's public output is its tree's size
+//! and root.
 
 use std::sync::OnceLock;
 

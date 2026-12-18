@@ -12,7 +12,9 @@ set RUST_TEST_NOCAPTURE=1
 phest.bat crosslink_zkp Release Win64
 ```
 
-The whole suite takes about 7 minutes; most of it is the fixture's proof and two compressions.
+The whole suite takes about 15 minutes; most of it is compressions: two for the fixture's proofs,
+one more after the stall in test `a`, one for the aggregate, one for the forged roster and three
+for the forged leaf orders.
 
 Each run draws a new seed and prints `TFC_SEED=<n>`; set that variable to replay a run.
 
@@ -20,18 +22,42 @@ Each run draws a new seed and prints `TFC_SEED=<n>`; set that variable to replay
 
 - **Control.** A node keeps every certificate's signatures, serves them, and a syncing node checks
   each one itself. A node asked to sync from history without signatures refuses it.
-- **Recursive.** One proof says: each of the first `n` certificates in the chain's certificate
-  sequence was signed by a quorum of some roster, and each certificate's leaf `h2(C, rc)` is in a
-  Merkle tree with this root. A certificate whose signatures are dropped keeps its bitmap and `R`,
-  which is enough to recompute `C`. A syncing node checks the proof once, then takes blocks in
-  batches of `K`. It works out each roster from the chain it has validated so far, builds the
-  leaves itself, and checks one Merkle range proof per batch against the root. A block is kept
-  only when its whole batch checks, so lookahead is `K` blocks. Certificates newer than the proof
-  come with signatures and are checked as in the control.
+- **Recursive.** Two proofs, one for each certificate tree, each saying: each of the tree's
+  first `n` leaves is a certificate signed by a quorum of some roster, and its leaf `h2(C, rc)` is
+  in a Merkle tree with this root. A certificate whose signatures are dropped keeps its bitmap
+  and `R`, which is enough to recompute `C`. A syncing node checks both proofs once, then takes
+  blocks in batches of `K`, each with the TFCs whose snapshots it brings. It works out each
+  roster from the history it has validated so far, builds every leaf itself, and checks one
+  Merkle range proof per tree per batch: parent-link certificates against the TFC tree's root,
+  pointer certificates against the PoW tree's. A batch is kept only when all of it checks, so
+  lookahead is `K` blocks. Certificates newer than a proof come with signatures and are checked
+  as in the control.
 
 Both sides are the same kind of node: each serves what it stores, and a node that synced the
-recursive way can take over the proving. A proof only covers certificates in final blocks, so a
-reorganization above finality keeps it; one that reaches a final block is refused.
+recursive way can take over the proving of either tree.
+
+## Two trees
+
+Each TFC is certified twice, by two authors, and each author's certificates go in a tree of
+their own, with its own running proof.
+
+- **TFC tree.** Leaf `k - 1` is TFC `k`'s certificate as TFC `k + 1`'s parent link carries it
+  (the proposer's choice of signers), appended as soon as TFC `k + 1` arrives. TFCs reach a node
+  on their own, in height order, once their snapshot block is held. No block's pointer decides
+  what goes in this tree or when, so miners cannot keep a quorum out of it, and a PoW
+  reorganization cannot reach it.
+- **PoW tree.** One leaf per block whose pointer moves (the miner's choice of signers), in block
+  order, appended once the block is final. A block that repeats its parent's pointer adds no
+  leaf; the repeat must equal its parent's pointer exactly, signers included, which a node checks
+  without a proof. A proof only covers leaves of final blocks, so a reorganization above finality
+  never undoes one; one that reaches a final block is refused.
+
+The newest TFC a node holds has no certificate yet: its child carries it. So finality is the
+snapshot of the newest certified TFC, and a block's pointer may name only a certified TFC. The
+newest TFC's snapshot is still kept from reorganization, so its child never finds it gone.
+
+The same signers for the same TFC are often proven once in each tree. That costs a step each and
+is accepted for now.
 
 ## Formats
 
@@ -44,12 +70,10 @@ reorganization above finality keeps it; one that reaches a final block is refuse
 - **TFC body.** BFT height, snapshot block hash, and past the first a parent link (parent id,
   round, bitmap, `R`). Its id hashes all of that, so it commits to the parent's certificate by `C`
   and to no signature byte.
+- **TFC as delivered.** The body, then the parent's signatures while kept.
 - **Pointer.** BFT height, TFC id and a certificate; the block hash covers height, id, round and
-  `C`. A pointer repeats its parent's or moves up 1 to 3 heights; a block that moves it carries
-  the bodies it is first to name, outside its hash, each with its parent's signatures while kept.
-- **Certificate sequence.** For each block, each new body's parent-link certificate, then the
-  pointer's. A certificate whose leaf equals the leaf before it adds none. So each TFC is
-  certified twice, by a miner's pointer and by its child's parent link.
+  `C`. A pointer repeats its parent's or moves up to any certified TFC. Blocks carry no TFC
+  bodies.
 - **Signature.** Winternitz with base 4: 32 message digits over the low 64 bits of `m_j`, 4
   checksum digits, chains of 3 Poseidon steps, a 16-level key tree: 1,668 bytes.
 - **Equivocation evidence.** For one seat, two signatures at one height and round for different
@@ -64,7 +88,13 @@ reorganization above finality keeps it; one that reaches a final block is refuse
 - The step checks every seat's message digits, chains, key path and signature hash, the bitmap,
   `R`, `C`, the quorum and the tree append. A fuzz test changes each private value of the step
   alone and requires that some constraint refuse it.
-- Nova (`nova-snark` 0.76, Pallas/Vesta) as the recursive prover, compressed with Spartan.
+- Nova (`nova-snark` 0.76, Pallas/Vesta) as the recursive prover, compressed with Spartan. Both
+  trees use the same step circuit.
+- Miners who repeat one pointer for a random stretch while TFCs go on: the TFC tree and its proof
+  keep growing, the PoW tree takes nothing, and a node without signatures still syncs. Random
+  orders of TFC and block arrival give the same two trees. Forged proofs of real certificates in
+  the wrong order (two leaves swapped in either tree, or a repeated pointer counted as a leaf) are
+  refused.
 
 ## Results
 

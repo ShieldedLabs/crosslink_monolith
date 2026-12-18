@@ -1,11 +1,14 @@
-//! Stands in for the miners and finalizers: builds a random valid chain, with stake that moves, a
-//! pointer that sometimes jumps several TFC heights, and each TFC certified twice from one set of
-//! precommits, by the miner of the block whose pointer reaches it and by the proposer of its child,
-//! each picking its own minimal quorum.
+//! Stands in for the miners and finalizers: builds a random valid history, with stake that moves,
+//! TFCs decided on their own schedule, and miners whose pointers lag, jump several TFC heights,
+//! or repeat for a stretch whatever the finalizers decide. Each TFC is certified twice from one
+//! set of precommits, by its child's proposer and by the miner of a block whose pointer reaches
+//! it, each picking its own minimal quorum.
+
+use std::ops::Range;
 
 use crate::cert::{bitmap_of, seat_leaves, seat_message, seat_root, Cert, Identity, Roster, ROSTER};
-use crate::chain::{Block, ChainState, NewBody, ParentLink, Pointer, StakeOp, TfcBody, MAX_JUMP, SIGMA};
-use crate::hash::{sha, Rng, F};
+use crate::chain::{Block, ChainState, Item, NewBody, ParentLink, Pointer, StakeOp, TfcBody, SIGMA};
+use crate::hash::{sha, Rng};
 use crate::lms::{keygen, SecretKey, Signature};
 
 pub const KEY_HEIGHT: usize = 7;
@@ -15,7 +18,10 @@ pub struct World {
     pub rng: Rng,
     pub keys: Vec<SecretKey>,
     pub chain: ChainState,
+    /// The chance, in percent, that a TFC is decided before a block.
     pub tfc_percent: u64,
+    /// Heights of blocks whose miners repeat their parent's pointer.
+    pub stall: Range<u64>,
     /// For each TFC, its round and every precommit signed for it, by seat.
     pub rounds: Vec<u32>,
     pub precommits: Vec<Vec<Option<Signature>>>,
@@ -33,12 +39,25 @@ impl World {
             let stake = if i == 0 || rng.chance(75) { 1 + rng.below(1000) } else { 0 };
             ops.push(StakeOp { key: key.public, stake });
         }
-        let genesis = Block { height: 0, prev: [0; 32], nonce: 0, ops, pointer: None, bodies: Vec::new() };
-        World { rng, keys, chain: ChainState::new(genesis), tfc_percent, rounds: Vec::new(), precommits: Vec::new() }
+        let genesis = Block { height: 0, prev: [0; 32], nonce: 0, ops, pointer: None };
+        World { rng, keys, chain: ChainState::new(genesis), tfc_percent, stall: 0..0, rounds: Vec::new(), precommits: Vec::new() }
     }
 
     pub fn genesis(&self) -> Block {
         self.chain.blocks[0].clone()
+    }
+
+    /// Up to two TFCs decided, then one block, in the order they reach a node.
+    pub fn step(&mut self) -> Vec<Item> {
+        let mut items = Vec::new();
+        if self.rng.chance(self.tfc_percent) {
+            items.extend(self.next_tfc().map(Item::Tfc));
+            if self.rng.chance(20) {
+                items.extend(self.next_tfc().map(Item::Tfc));
+            }
+        }
+        items.push(Item::Block(self.next_block()));
+        items
     }
 
     pub fn next_block(&mut self) -> Block {
@@ -50,19 +69,52 @@ impl World {
             ops.push(StakeOp { key: self.keys[i].public, stake });
         }
         let mut pointer = self.chain.blocks[self.chain.blocks.len() - 1].pointer.clone();
-        let mut bodies = Vec::new();
-        if height > SIGMA + MAX_JUMP && self.rng.chance(self.tfc_percent) {
-            let jump = if self.rng.chance(70) { 1 } else { 2 + self.rng.below(MAX_JUMP - 1) };
-            if let Some((p, b)) = self.advance(jump, height) {
-                pointer = Some(p);
-                bodies = b;
-            }
+        let k0 = pointer.as_ref().map_or(0, |p| p.bft_height);
+        let held = self.chain.certified_count();
+        if !self.stall.contains(&height) && held > k0 && self.rng.chance(80) {
+            let k = if self.rng.chance(70) { held } else { k0 + 1 + self.rng.below(held - k0) };
+            let at = (k - 1) as usize;
+            let entries = Self::choose(&mut self.rng, &self.chain.rosters[at], &self.precommits[at]).expect("a decided TFC has a quorum");
+            pointer = Some(Pointer { bft_height: k, id: self.chain.tfc_ids[at], cert: Cert::Full { round: self.rounds[at], entries } });
         }
         let prev = self.chain.hashes[self.chain.hashes.len() - 1];
-        let mut block = Block { height, prev, nonce: self.rng.next(), ops, pointer, bodies };
+        let mut block = Block { height, prev, nonce: self.rng.next(), ops, pointer };
         block.mine();
         self.chain.apply(block.clone()).expect("the builder makes valid blocks");
         block
+    }
+
+    /// The next TFC, decided on the snapshot `SIGMA - 1` blocks below the tip, or `None` if the
+    /// tip is too low or its roster's precommits fall short of a quorum.
+    pub fn next_tfc(&mut self) -> Option<NewBody> {
+        let len = self.chain.len();
+        if len <= SIGMA {
+            return None;
+        }
+        let k0 = self.chain.tfc_count();
+        let h = k0 + 1;
+        let snap = self.chain.locked_height().max(len - SIGMA);
+        let (parent, parent_entries) = if h == 1 {
+            (None, None)
+        } else {
+            let at = (h - 2) as usize;
+            let entries = Self::choose(&mut self.rng, &self.chain.rosters[at], &self.precommits[at])?;
+            let link = ParentLink { id: self.chain.tfc_ids[at], round: self.rounds[at], bitmap: bitmap_of(&entries), r: seat_root(&seat_leaves(ROSTER, &entries)) };
+            (Some(link), Some(entries))
+        };
+        let body = TfcBody { bft_height: h, snapshot: self.chain.hashes[snap as usize], parent };
+        let identity = Identity { id: body.id(), bft_height: h, round: self.rng.below(4) as u32 };
+        let roster = self.chain.rosters[k0 as usize].clone();
+        let pcs = self.precommit(&roster, &identity);
+        let signed: u128 = (0..ROSTER).filter(|j| pcs[*j].is_some()).map(|j| roster.stakes[j] as u128).sum();
+        if !roster.is_quorum(signed) {
+            return None;
+        }
+        let nb = NewBody { body, parent_entries };
+        self.chain.accept_tfc(nb.clone()).expect("the builder makes valid TFCs");
+        self.rounds.push(identity.round);
+        self.precommits.push(pcs);
+        Some(nb)
     }
 
     /// A minimal quorum picked at random from the precommits a roster signed.
@@ -111,51 +163,5 @@ impl World {
             }
         }
         out
-    }
-
-    /// The next `jump` TFCs and the pointer to the last of them, or `None` if a roster cannot sign.
-    fn advance(&mut self, jump: u64, height: u64) -> Option<(Pointer, Vec<NewBody>)> {
-        let k0 = self.chain.tfc_count();
-        let mut prev_snap = self.chain.finalized_height();
-        let mut roster = self.chain.rosters[k0 as usize].clone();
-        let mut ids = Vec::new();
-        let mut rounds = Vec::new();
-        let mut rosters: Vec<Roster> = Vec::new();
-        let mut precommits: Vec<Vec<Option<Signature>>> = Vec::new();
-        let mut bodies = Vec::new();
-        for i in 0..jump {
-            let h = k0 + 1 + i;
-            let snap = prev_snap.max(height - SIGMA - (jump - 1 - i));
-            let (parent, parent_entries) = if h == 1 {
-                (None, None)
-            } else {
-                let at = (h - 2) as usize;
-                let (id, round, parent_roster, pcs) = if at < self.chain.tfc_ids.len() {
-                    (self.chain.tfc_ids[at], self.rounds[at], self.chain.rosters[at].clone(), self.precommits[at].clone())
-                } else {
-                    let a = at - self.chain.tfc_ids.len();
-                    (ids[a], rounds[a], rosters[a].clone(), precommits[a].clone())
-                };
-                let entries = Self::choose(&mut self.rng, &parent_roster, &pcs)?;
-                let link = ParentLink { id, round, bitmap: bitmap_of(&entries), r: seat_root(&seat_leaves(ROSTER, &entries)) };
-                (Some(link), Some(entries))
-            };
-            let body = TfcBody { bft_height: h, snapshot: self.chain.hashes[snap as usize], parent };
-            let identity = Identity { id: body.id(), bft_height: h, round: self.rng.below(4) as u32 };
-            let pcs = self.precommit(&roster, &identity);
-            ids.push(identity.id);
-            rounds.push(identity.round);
-            rosters.push(roster.clone());
-            precommits.push(pcs);
-            bodies.push(NewBody { body, parent_entries });
-            roster = Roster::from_stakes(&self.chain.stakes[snap as usize]);
-            prev_snap = snap;
-        }
-        let last = rosters.len() - 1;
-        let entries = Self::choose(&mut self.rng, &rosters[last], &precommits[last])?;
-        let pointer = Pointer { bft_height: k0 + jump, id: ids[last], cert: Cert::Full { round: rounds[last], entries } };
-        self.rounds.extend(rounds);
-        self.precommits.extend(precommits);
-        Some((pointer, bodies))
     }
 }
