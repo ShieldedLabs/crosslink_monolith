@@ -236,7 +236,7 @@ fn all_messages_votes_and_certificates_roundtrip_without_semantic_rewriting() {
             for vote_kind in [VoteKind::Enter, VoteKind::Prevote, VoteKind::Precommit] {
                 for id in [None, Some([0; 32]), Some([255; 32])] {
                     let v = vote(vote_kind, id);
-                    let votes = [v];
+                    let votes = [v.clone()];
                     let groups = [Group {
                         kind,
                         votes: Votes::Dense(&votes),
@@ -339,11 +339,11 @@ fn maximum_package_and_outer_position_budget_roundtrip() {
     .unwrap();
     let cosig = Some(CoSig {
         key_version: 1,
-        signature: longest,
+        signature: longest.clone(),
     });
     let mut v = vote(VoteKind::Prevote, Some([3; 32]));
-    (v.signature, v.cosig) = (longest, cosig);
-    let votes = [v];
+    (v.signature, v.cosig) = (longest.clone(), cosig.clone());
+    let votes = [v.clone()];
     let groups = vec![
         Group {
             kind: CertKind::Polka {
@@ -372,7 +372,7 @@ fn maximum_package_and_outer_position_budget_roundtrip() {
     );
     assert_eq!(bytes.len(), limits.max_frame_bytes().unwrap());
 
-    let full_row = vec![v; limits.max_members];
+    let full_row = vec![v.clone(); limits.max_members];
     let group = [Group {
         kind: CertKind::Timeout { round: 0 },
         votes: Votes::Dense(&full_row),
@@ -415,7 +415,7 @@ fn encoding_admits_all_bounds_before_any_allocation() {
         },
         LIMITS,
     );
-    let too_many = [v; 5];
+    let too_many: [_; 5] = std::array::from_fn(|_| v.clone());
     let group = [Group {
         votes: Votes::Dense(&too_many),
         ..empty_group
@@ -427,7 +427,7 @@ fn encoding_admits_all_bounds_before_any_allocation() {
         },
         LIMITS,
     );
-    let sparse_too_long = [None; 5];
+    let sparse_too_long: [Option<Vote>; 5] = std::array::from_fn(|_| None);
     let group = [Group {
         votes: Votes::Rows(&sparse_too_long),
         ..empty_group
@@ -439,7 +439,7 @@ fn encoding_admits_all_bounds_before_any_allocation() {
         },
         LIMITS,
     );
-    let row = [v; 4];
+    let row: [_; 4] = std::array::from_fn(|_| v.clone());
     let groups = [Group {
         votes: Votes::Dense(&row),
         ..empty_group
@@ -451,7 +451,7 @@ fn encoding_admits_all_bounds_before_any_allocation() {
         },
         LIMITS,
     );
-    let single = [v];
+    let single = [v.clone()];
     let groups = [Group {
         votes: Votes::Dense(&single),
         ..empty_group
@@ -563,7 +563,7 @@ fn decoding_checks_total_size_and_each_independent_budget() {
     )
     .unwrap();
     rejected_frame(&bytes, LIMITS);
-    let row = [v; 5];
+    let row: [_; 5] = std::array::from_fn(|_| v.clone());
     let group = [Group {
         votes: Votes::Dense(&row),
         ..empty_group
@@ -578,7 +578,7 @@ fn decoding_checks_total_size_and_each_independent_budget() {
     )
     .unwrap();
     rejected_frame(&bytes, LIMITS);
-    let row = [v];
+    let row = [v.clone()];
     let groups = [Group {
         votes: Votes::Dense(&row),
         ..empty_group
@@ -594,7 +594,7 @@ fn decoding_checks_total_size_and_each_independent_budget() {
     )
     .unwrap();
     rejected_frame(&bytes, LIMITS);
-    let rows = [v; 3];
+    let rows: [_; 3] = std::array::from_fn(|_| v.clone());
     let groups = [Group {
         votes: Votes::Dense(&rows),
         ..empty_group
@@ -615,7 +615,7 @@ fn decoding_checks_total_size_and_each_independent_budget() {
 fn all_truncations_and_trailing_bytes_are_rejected_before_allocation() {
     let v = vote(VoteKind::Precommit, Some([5; 32]));
     let h = header(Some(9));
-    let row = [v; 4];
+    let row: [_; 4] = std::array::from_fn(|_| v.clone());
     let groups = [Group {
         kind: CertKind::Decision {
             round: 10,
@@ -911,7 +911,7 @@ fn signatures_survive_but_duplicate_signers_and_bad_signatures_remain_core_check
             )
         })
         .collect();
-    let duplicated = vec![votes[0]; 4];
+    let duplicated = vec![votes[0].clone(); 4];
     let mut bad_signature = votes.clone();
     bad_signature[0].signature[0] ^= 1;
     for (row, valid) in [

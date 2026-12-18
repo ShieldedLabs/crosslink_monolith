@@ -73,7 +73,7 @@ impl Reference {
         }
     }
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Authentication {
     pub header: Header,
     pub reference: Reference,

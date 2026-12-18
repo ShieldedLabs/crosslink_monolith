@@ -264,7 +264,7 @@ fn exported_decisions_validate_and_roundtrip_without_resigning_or_reordering() {
                         FatPointerToBftBlock::try_from_bytes(&serialized),
                         Some(pointer.clone())
                     );
-                    let sparse = [Some(votes[0]), None, Some(votes[1]), Some(votes[2])];
+                    let sparse = [Some(votes[0].clone()), None, Some(votes[1].clone()), Some(votes[2].clone())];
                     let g = Group {
                         kind: decision(&h, &votes).kind,
                         votes: Votes::Rows(&sparse),
@@ -329,10 +329,10 @@ fn exporter_rejects_bad_certificates_and_noncanonical_or_wrong_height_bodies() {
     }
     for bad in [
         vec![],
-        vec![votes[0]],
-        vec![votes[1]],
-        vec![votes[0], votes[0]],
-        vec![votes[1], votes[0]], // genuine quorum, but chain-invalid order
+        vec![votes[0].clone()],
+        vec![votes[1].clone()],
+        vec![votes[0].clone(), votes[0].clone()],
+        vec![votes[1].clone(), votes[0].clone()], // genuine quorum, but chain-invalid order
     ] {
         assert_eq!(
             decision_fat_pointer(&c, 7, p, decision(&h, &bad)),
@@ -355,7 +355,7 @@ fn exporter_rejects_bad_certificates_and_noncanonical_or_wrong_height_bodies() {
             Err(Error::Invalid)
         );
     }
-    let mut bad_header = h;
+    let mut bad_header = h.clone();
     bad_header.signature[0] ^= 1;
     assert_eq!(
         decision_fat_pointer(
@@ -420,7 +420,7 @@ struct Recorder {
 impl Sink for Recorder {
     fn send(&mut self, _: Target, f: Frame<'_>) {
         if let Some(v) = f.outer {
-            self.votes.push(*v);
+            self.votes.push(v.clone());
         }
     }
     fn decided(&mut self, height: u64, p: Proposal<'_>, g: Group<'_>) {
@@ -450,7 +450,7 @@ fn bounds_and_nil_alias_fail_before_signing_and_invalid_peers_do_not_panic() {
                 ..good.content
             };
             assert_eq!(Vote::try_sign(&c, &key(1), content), Err(Error::Exhausted));
-            let bad = Vote { content, ..good };
+            let bad = Vote { content, ..good.clone() };
             assert!(!bad.verify(&c));
             e.receive(
                 ordinary(Some(&bad), None, &[]),
@@ -471,7 +471,7 @@ fn bounds_and_nil_alias_fail_before_signing_and_invalid_peers_do_not_panic() {
             },
         ] {
             assert_eq!(Vote::try_sign(&c, &key(1), content), Err(Error::Invalid));
-            let bad = Vote { content, ..good };
+            let bad = Vote { content, ..good.clone() };
             assert!(!bad.verify(&c));
             e.receive(
                 ordinary(Some(&bad), None, &[]),
@@ -501,7 +501,7 @@ fn bounds_and_nil_alias_fail_before_signing_and_invalid_peers_do_not_panic() {
             Header::try_sign(&c, &key(0), content),
             Err(Error::Exhausted)
         );
-        let bad = Header { content, ..h };
+        let bad = Header { content, ..h.clone() };
         assert!(!bad.verify(&c));
         assert_eq!(
             e.receive(
@@ -753,9 +753,9 @@ fn newer_hot_key_co_signs_and_the_certificate_drops_the_co_signature() {
     };
     let h = Header::try_sign(&c, &keys[content.signer as usize], content).unwrap();
     assert!(h.verify(&c));
-    assert_eq!(h.cosig.map(|cosig| cosig.key_version), Some(1));
+    assert_eq!(h.cosig.as_ref().map(|cosig| cosig.key_version), Some(1));
     // Identity and equality leave the co-signature out.
-    let bare = Header { cosig: None, ..h };
+    let bare = Header { cosig: None, ..h.clone() };
     assert_eq!(bare, h);
     assert_eq!(bare.identity(&c), h.identity(&c));
     let votes: Vec<_> = [0, 1, 2]
@@ -777,7 +777,7 @@ fn newer_hot_key_co_signs_and_the_certificate_drops_the_co_signature() {
         .collect();
     for (signer, vote) in votes.iter().enumerate() {
         assert!(vote.verify(&c));
-        let cosig = vote.cosig.expect("the newer key co-signs");
+        let cosig = vote.cosig.clone().expect("the newer key co-signs");
         assert_eq!(cosig.key_version, 1);
         let newer = keys[signer].public_key(1).unwrap();
         let mut signed = zcash_primitives::bft::VoteNamespace(c.domain())
@@ -876,7 +876,7 @@ fn co_signature_is_kept_only_under_the_published_key_and_never_refuses_a_vote() 
     let c = Config::crosslink([5; 32], members, 4096, u64::MAX / 2, config([0; 32], &[1]).timeouts()).unwrap();
     let content = VoteContent { height: 3, round: 0, kind: VoteKind::Precommit, id: Some(c.body_id(b"body")), signer: 0 };
     let vote = Vote::try_sign(&c, &keys[0], content).unwrap();
-    let cosig = vote.cosig.expect("the newer key co-signs");
+    let cosig = vote.cosig.clone().expect("the newer key co-signs");
     assert_eq!(cosig.key_version, 1);
     let kept = |v: &Vote| v.with_verified_cosig(&c).cosig;
 
@@ -888,17 +888,17 @@ fn co_signature_is_kept_only_under_the_published_key_and_never_refuses_a_vote() 
 
     set_published_hot_keys([(keys[0].identity(), 1, keys[0].public_key(1).unwrap())]);
     let verified = cosignatures_verified();
-    assert_eq!(kept(&vote), Some(cosig), "co-signed by the published key");
+    assert_eq!(kept(&vote), Some(cosig.clone()), "co-signed by the published key");
     assert_eq!(cosignatures_verified(), verified + 1);
 
     // A flipped byte, another identity's key, a version never published, and the roster's own
     // version are each dropped; the vote verifies and equals the original every time.
-    let mut corrupted = vote;
+    let mut corrupted = vote.clone();
     corrupted.cosig.as_mut().unwrap().signature[3] ^= 1;
-    let forged = Vote { cosig: Vote::try_sign(&c, &keys[1], VoteContent { signer: 1, ..content }).unwrap().cosig, ..vote };
-    let junk = Vote { cosig: Some(CoSig { key_version: 7, ..cosig }), ..vote };
-    let rostered = Vote { cosig: Some(CoSig { key_version: 0, ..cosig }), ..vote };
-    for (what, v) in [("corrupted", corrupted), ("forged", forged), ("junk version", junk), ("roster version", rostered)] {
+    let forged = Vote { cosig: Vote::try_sign(&c, &keys[1], VoteContent { signer: 1, ..content }).unwrap().cosig, ..vote.clone() };
+    let junk = Vote { cosig: Some(CoSig { key_version: 7, ..cosig.clone() }), ..vote.clone() };
+    let rostered = Vote { cosig: Some(CoSig { key_version: 0, ..cosig.clone() }), ..vote.clone() };
+    for (what, v) in [("corrupted", corrupted.clone()), ("forged", forged), ("junk version", junk), ("roster version", rostered)] {
         let stripped = cosignatures_stripped();
         assert!(v.verify(&c), "{what}: the vote stays valid");
         assert_eq!(v, vote, "{what}: equality leaves the co-signature out");
@@ -906,7 +906,7 @@ fn co_signature_is_kept_only_under_the_published_key_and_never_refuses_a_vote() 
         assert_eq!(cosignatures_stripped(), stripped + 1, "{what}: counted");
     }
     set_published_hot_keys([(keys[0].identity(), 0, keys[0].public_key(0).unwrap())]);
-    let rostered = Vote { cosig: Vote::try_sign(&c, &HotKeys::derived([0x60; 32], KeySpec::Ed25519, [0x70; 32], 0), content).unwrap().cosig, ..vote };
+    let rostered = Vote { cosig: Vote::try_sign(&c, &HotKeys::derived([0x60; 32], KeySpec::Ed25519, [0x70; 32], 0), content).unwrap().cosig, ..vote.clone() };
     assert_eq!(rostered.cosig, None, "keys whose newest is the roster's do not co-sign");
 
     // A received frame keeps only the co-signatures that verify before the engine sees it.

@@ -158,10 +158,10 @@ impl Sink for Out {
             }
         }
         if let Some(v) = frame.outer {
-            self.votes.push(*v);
+            self.votes.push(v.clone());
         }
         if let Some(p) = frame.proposal {
-            self.proposals.push(*p.header);
+            self.proposals.push(p.header.clone());
         }
     }
     fn decided(&mut self, _: u64, proposal: Proposal<'_>, _: Group<'_>) {
@@ -172,7 +172,7 @@ impl Sink for Out {
             assert_eq!(d.step, Step::Decided);
             assert_eq!(store.body(d.pending.unwrap().proposal.index), proposal.body);
         }
-        self.decisions.push(*proposal.header);
+        self.decisions.push(proposal.header.clone());
     }
     fn acquire(&mut self, _: ProposalTag) {
         self.calls += 1;
@@ -243,7 +243,7 @@ fn durable_live_lock_roundtrip_and_decision_replay_in_both_signing_modes() {
         assert_eq!(before.step, Step::Precommit);
         assert_eq!(before.locked_id, Some(id));
         assert!(before.vc.is_some());
-        let own = *e.storage().own(VoteKind::Precommit).unwrap();
+        let own = e.storage().own(VoteKind::Precommit).unwrap().clone();
         let backend = e.into_storage().into_backend();
         let mut e = recover(backend, &mut out);
         assert_eq!(e.storage().config().unwrap(), &c);
@@ -548,7 +548,7 @@ fn full_sized_physical_roles_fit_and_reopen_without_any_height_history() {
     // these are staged/unreferenced records, not a fabricated consensus state.
     for slot in 0..3 {
         store.write_body(slot, &body).unwrap();
-        store.write_header(slot, header).unwrap();
+        store.write_header(slot, header.clone()).unwrap();
     }
     for region in 0..4 {
         for signer in 0..LIMITS.max_members {

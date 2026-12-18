@@ -147,7 +147,7 @@ fn fixture(kind: Kind, n: usize) -> Fixture {
     let mut rows = vec![None; n];
     if kind == Kind::JumpRows {
         for v in &votes {
-            rows[v.content.signer as usize] = Some(*v);
+            rows[v.content.signer as usize] = Some(v.clone());
         }
     }
     Fixture {
@@ -180,7 +180,7 @@ impl Fixture {
             .unwrap();
         }
         for (i, v) in self.pre.iter().enumerate() {
-            assert_eq!(e.prevotes()[i], Some(*v), "conflict not cached");
+            assert_eq!(e.prevotes()[i], Some(v.clone()), "conflict not cached");
         }
         assert_eq!(
             e.prevotes().iter().flatten().count(),
@@ -227,7 +227,7 @@ impl Fixture {
             Kind::Quorum | Kind::Conflict => {
                 let pv = e.0.prevotes();
                 for (i, v) in self.votes.iter().enumerate() {
-                    assert_eq!(pv[i], Some(*v), "row {i} not repaired");
+                    assert_eq!(pv[i], Some(v.clone()), "row {i} not repaired");
                     mix(v.signature.as_bytes());
                 }
                 // No fixture signer outside the quorum was cached.

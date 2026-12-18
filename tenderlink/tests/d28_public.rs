@@ -93,12 +93,12 @@ impl Sink for Recorder {
         self.packets.push(Packet {
             target,
             message: f.message,
-            outer: f.outer.copied(),
-            proposal: f.proposal.map(|p| (*p.header, p.body.to_vec())),
+            outer: f.outer.cloned(),
+            proposal: f.proposal.map(|p| (p.header.clone(), p.body.to_vec())),
             groups: f
                 .groups
                 .iter()
-                .map(|g| (g.kind, g.votes.iter().copied().collect()))
+                .map(|g| (g.kind, g.votes.iter().cloned().collect()))
                 .collect(),
         });
     }
@@ -141,7 +141,7 @@ fn strict_thresholds_and_configuration_bound_signatures() {
     let v = vote(&a, 1, 1, 9, 7, VoteKind::Prevote, None);
     assert!(v.verify(&a));
     assert!(!v.verify(&config(&[0, 1, 2, 3], &[5, 3, 1, 1])));
-    let mut changed = v;
+    let mut changed = v.clone();
     changed.content.id = Some([0; 32]);
     assert!(!changed.verify(&a));
     changed = v;
@@ -159,7 +159,7 @@ fn future_fragments_do_not_accumulate_but_one_package_jumps() {
             .unwrap();
     }
     assert_eq!(e.view().unwrap().round, 0);
-    let votes = [a, b];
+    let votes = [a.clone(), b];
     let groups = [Group {
         kind: CertKind::Row {
             round: 9,
@@ -208,7 +208,7 @@ fn malformed_group_does_not_discard_valid_outer_vote() {
     let c = config(&[0, 1, 2, 3], &[1; 4]);
     let (mut e, mut s) = engine(&c, 0, 0);
     let a = vote(&c, 1, 1, 0, 0, VoteKind::Prevote, None);
-    let duplicate = [a, a];
+    let duplicate = [a.clone(), a.clone()];
     let groups = [Group {
         kind: CertKind::Row {
             round: 0,
@@ -251,7 +251,7 @@ fn complete_quorum_repairs_conflicting_cached_rows() {
     )
     .unwrap();
     for i in 1..4 {
-        assert_eq!(e.prevotes()[i].unwrap().content.id, Some(id));
+        assert_eq!(e.prevotes()[i].as_ref().unwrap().content.id, Some(id));
     }
 }
 #[test]
@@ -296,7 +296,7 @@ fn valid_round_proposal_waits_for_exact_form_a() {
     e.receive(ordinary(None, Some(p), &groups), Some(Status::Valid), &mut s)
         .unwrap();
     assert!(e.view().unwrap().justified);
-    assert_eq!(e.prevotes()[2].unwrap().content.id, Some(h.content.id));
+    assert_eq!(e.prevotes()[2].as_ref().unwrap().content.id, Some(h.content.id));
 }
 #[test]
 fn fresh_valid_decision_resolves_exact_unanswered_slot_before_start() {
@@ -463,7 +463,7 @@ fn lossy_simulation(c: Config, delayed_proposer: bool) {
                     let class = if packet.message == Message::Dec {
                         4
                     } else {
-                        match packet.outer.map(|v| v.content.kind) {
+                        match packet.outer.as_ref().map(|v| v.content.kind) {
                             Some(VoteKind::Enter) => 0,
                             Some(VoteKind::Prevote) => 2,
                             Some(VoteKind::Precommit) => 3,
@@ -928,7 +928,7 @@ fn review_regression_no_proposal_reply_after_decision() {
     let h = s
         .packets
         .iter()
-        .find_map(|p| p.proposal.as_ref().map(|(h, _)| *h))
+        .find_map(|p| p.proposal.as_ref().map(|(h, _)| h.clone()))
         .unwrap();
     s.packets.clear();
     let pcs: Vec<_> = (1..4)
@@ -1036,7 +1036,7 @@ fn deterministic_mixed_evidence_trace() {
             votes[1].content.id = Some([9; 32]);
         }
         let mut sparse = vec![None; n];
-        sparse[n - 1] = Some(votes[2]);
+        sparse[n - 1] = Some(votes[2].clone());
         let groups = [
             Group {
                 kind: CertKind::Row { round: r, kind },

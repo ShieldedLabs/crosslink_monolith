@@ -94,12 +94,12 @@ impl Sink for Recorder {
         self.packets.push(Packet {
             target,
             message: f.message,
-            outer: f.outer.copied(),
-            proposal: f.proposal.map(|p| (*p.header, p.body.to_vec())),
+            outer: f.outer.cloned(),
+            proposal: f.proposal.map(|p| (p.header.clone(), p.body.to_vec())),
             groups: f
                 .groups
                 .iter()
-                .map(|g| (g.kind, g.votes.iter().copied().collect()))
+                .map(|g| (g.kind, g.votes.iter().cloned().collect()))
                 .collect(),
         });
     }
@@ -332,7 +332,7 @@ fn polka_package_repairs_polluted_rows_and_moves_lock() {
     let polluted = vote(&c, 1, 1, 0, 0, VoteKind::Prevote, Some([7; 32]));
     r.receive(ordinary(Some(&polluted), None, &[]), Some(Status::Valid), &mut rs)
         .unwrap();
-    assert_eq!(r.prevotes()[1].unwrap().content.id, Some([7; 32]));
+    assert_eq!(r.prevotes()[1].as_ref().unwrap().content.id, Some([7; 32]));
     assert_eq!(
         e.serve(4, &st(&r), &mut s).unwrap(),
         Served::Sent(Gap::Polka)
@@ -340,7 +340,7 @@ fn polka_package_repairs_polluted_rows_and_moves_lock() {
     assert_eq!(s.packets.len(), 1);
     assert!(s.packets[0].proposal.is_some());
     s.packets[0].deliver(&mut r, &mut rs).unwrap();
-    assert_eq!(r.prevotes()[1].unwrap().content.id, Some(id));
+    assert_eq!(r.prevotes()[1].as_ref().unwrap().content.id, Some(id));
     assert_eq!(r.view().unwrap().locked_round, Some(0));
     assert_eq!(st(&r).polka, Some((0, id)));
     assert_eq!(
@@ -612,7 +612,7 @@ fn form_b_proposal_is_served_with_its_justifying_polka_and_after_vc_advanced() {
     b.elapse(remaining, &mut bs).unwrap();
     assert_eq!(b.view().unwrap().locked_round, Some(1));
     assert_eq!(st(&b).step, Step::Precommit);
-    assert_eq!(b.precommits()[2].unwrap().content.id, Some(id));
+    assert_eq!(b.precommits()[2].as_ref().unwrap().content.id, Some(id));
 }
 
 #[test]
@@ -926,7 +926,7 @@ fn lagging_round_receiver_jumps_directly_on_self_carrying_prevote_row() {
     let (c, mut e, mut s, _) = round1_with_polka();
     e.elapse(35, &mut s).unwrap();
     assert!(st(&e).prevote_quorum);
-    assert_eq!(e.prevotes()[3].unwrap().content.round, 1);
+    assert_eq!(e.prevotes()[3].as_ref().unwrap().content.round, 1);
     s.packets.clear();
     let (mut r, mut rs) = engine(&c, 2, 0);
     assert_eq!(st(&r).round, 0);
@@ -934,7 +934,7 @@ fn lagging_round_receiver_jumps_directly_on_self_carrying_prevote_row() {
         e.serve(1, &st(&r), &mut s).unwrap(),
         Served::Sent(Gap::Round)
     );
-    assert_eq!(s.packets[0].outer.unwrap().content.kind, VoteKind::Prevote);
+    assert_eq!(s.packets[0].outer.as_ref().unwrap().content.kind, VoteKind::Prevote);
     s.packets[0].deliver(&mut r, &mut rs).unwrap();
     assert_eq!(st(&r).round, 1, "no predecessor-round TPC wait");
     assert!(st(&r).prevote_quorum, "quorum row merged");
@@ -986,7 +986,7 @@ fn recovered_late_polka_bridges_lower_round_despite_nil_own_precommit() {
     assert!(e.view().unwrap().timers[2].active);
     e.elapse(e.view().unwrap().timers[2].remaining, &mut s)
         .unwrap();
-    assert_eq!(e.precommits()[3].unwrap().content.id, None);
+    assert_eq!(e.precommits()[3].as_ref().unwrap().content.id, None);
     let votes: Vec<_> = [0usize, 1, 3]
         .into_iter()
         .map(|i| vote(&c, i, i as u8, 0, 1, VoteKind::Prevote, Some(id)))
@@ -1001,7 +1001,7 @@ fn recovered_late_polka_bridges_lower_round_despite_nil_own_precommit() {
     let mut e =
         Engine::recover_with_emission(e.into_storage(), key(3), Emission::Guided, &mut s).unwrap();
     assert!(!st(&e).prevote_quorum, "volatile quorum row was cleared");
-    assert_eq!(e.precommits()[3].unwrap().content.id, None);
+    assert_eq!(e.precommits()[3].as_ref().unwrap().content.id, None);
     s.packets.clear();
     let (mut r, mut rs) = engine(&c, 2, 0);
     assert_eq!(

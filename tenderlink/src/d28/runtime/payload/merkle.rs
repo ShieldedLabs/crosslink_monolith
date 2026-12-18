@@ -160,8 +160,8 @@ fn retained_headers<S: Storage>(engine: &Engine<S>) -> Vec<(BodyKey, Header)> {
                 height: d.height,
                 id: header.content.id,
             };
-            if !headers.contains(&(key, *header)) {
-                headers.push((key, *header));
+            if !headers.contains(&(key, header.clone())) {
+                headers.push((key, header.clone()));
             }
         }
     }
@@ -657,7 +657,7 @@ impl MerkleState {
                 }
                 let bytes = codec::encode_have(
                     Have {
-                        auth: a.auth,
+                        auth: a.auth.clone(),
                         bitmap: a.bitmap().as_bytes(),
                     },
                     config.max_body,
@@ -803,7 +803,7 @@ impl MerkleState {
                 .validate(config.max_body)
                 .map_err(error)?;
             let data = &a.bytes()[layout.leaf_range(leaf).map_err(error)?];
-            let bytes = codec::encode_leaf(a.auth, leaf as u32, data, &proof, config.max_body)
+            let bytes = codec::encode_leaf(a.auth.clone(), leaf as u32, data, &proof, config.max_body)
                 .map_err(core_error)?;
             self.peers[pi].initial_turn = !self.peers[pi].initial_turn;
             let b = &mut self.peers[pi].bodies[bi];
@@ -965,19 +965,19 @@ impl Network {
                     let Ok(leaf) = codec::decode_leaf(bytes, config.max_body) else {
                         return Ok(false);
                     };
-                    (leaf.auth, Some(leaf), None)
+                    (leaf.auth.clone(), Some(leaf), None)
                 } else {
                     let Ok(have) = codec::decode_have(bytes, config.max_body) else {
                         return Ok(false);
                     };
-                    (have.auth, None, Some(have))
+                    (have.auth.clone(), None, Some(have))
                 };
                 // Exact immutable authentication already checked in an owned slot
                 // needs no second Ed25519 verification. Fresh headers/root binds
                 // always pass the full configured-proposer check.
                 let known_auth = self.payload.merkle.owned.iter().any(|a| a.auth == auth);
                 if !self.payload.in_scope(auth.reference.key())
-                    || (!known_auth && !authenticated(engine, auth, config))
+                    || (!known_auth && !authenticated(engine, auth.clone(), config))
                 {
                     return Ok(false);
                 }
@@ -1024,15 +1024,15 @@ impl Network {
                     .owned
                     .iter()
                     .find(|a| same_payload(a.auth.reference, auth.reference))
-                    .map(|a| a.auth.header);
+                    .map(|a| a.auth.header.clone());
                 let Some(ai) =
                     self.payload
                         .merkle
-                        .admit(auth, &self.payload.pending, config, now)?
+                        .admit(auth.clone(), &self.payload.pending, config, now)?
                 else {
                     return Ok(false);
                 };
-                let rebound = previous_header != Some(self.payload.merkle.owned[ai].auth.header);
+                let rebound = previous_header != Some(self.payload.merkle.owned[ai].auth.header.clone());
                 if let Some(have) = have {
                     let bitmap =
                         Bitmap::from_bytes(&auth.reference.manifest, have.bitmap, config.max_body)

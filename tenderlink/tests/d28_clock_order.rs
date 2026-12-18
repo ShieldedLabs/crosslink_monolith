@@ -202,7 +202,7 @@ impl From<&Snapshot<'_>> for Observed {
             height: snapshot.height,
             round: snapshot.round,
             step: snapshot.step,
-            own_precommit: snapshot.precommits[0],
+            own_precommit: snapshot.precommits[0].clone(),
         }
     }
 }

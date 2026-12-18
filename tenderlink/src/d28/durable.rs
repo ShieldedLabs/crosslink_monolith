@@ -1525,7 +1525,7 @@ mod tests {
                 cosig: None,
             })
         });
-        *m.own_header = m.headers[0];
+        *m.own_header = m.headers[0].clone();
         let kinds = [
             CertKind::Polka {
                 round: 7,
@@ -1539,7 +1539,7 @@ mod tests {
             CertKind::Jump { round: 8 },
         ];
         for (region, kind) in kinds.into_iter().enumerate() {
-            m.regions[region] = vec![m.own[region % 3]; limits.max_members];
+            m.regions[region] = vec![m.own[region % 3].clone(); limits.max_members];
             m.region_headers[region] = Some(RegionHeader {
                 kind,
                 count: limits.max_members,
@@ -1582,9 +1582,9 @@ mod tests {
             }),
             height_remaining: 101,
             grid_remaining: 102,
-            intents: m.own.map(|vote| vote.map(|v| v.content)),
+            intents: m.own.clone().map(|vote| vote.map(|v| v.content)),
             proposal_intent: Some(ProposalIntent {
-                content: m.own_header.unwrap().content,
+                content: (*m.own_header).as_ref().unwrap().content,
                 slot: 0,
             }),
             proposal_published: true,
@@ -1790,7 +1790,7 @@ mod tests {
         m.own[1].as_mut().unwrap().content.id = None;
         m.own[2] = None;
         *m.own_header = None;
-        m.regions = [vec![m.own[1]], vec![None], Vec::new(), Vec::new()];
+        m.regions = [vec![m.own[1].clone()], vec![None], Vec::new(), Vec::new()];
         m.region_headers = [
             Some(RegionHeader {
                 kind: CertKind::Row {
@@ -1814,7 +1814,7 @@ mod tests {
         d.vc = None;
         d.entry = None;
         d.pending = None;
-        d.intents = m.own.map(|vote| vote.map(|v| v.content));
+        d.intents = m.own.clone().map(|vote| vote.map(|v| v.content));
         d.proposal_intent = None;
         d.proposal_published = false;
         let sparse_end = assert_original_image(&m, limits, &mut image);
@@ -1916,14 +1916,14 @@ mod tests {
             assert_cached_image(&mut store);
             store.seal_config(&small).unwrap();
             assert_cached_image(&mut store);
-            let mut h = *store.header(0).unwrap();
+            let mut h = store.header(0).unwrap().clone();
             h.content.round += 1; // legal unreferenced/stale header
-            store.write_header(0, h).unwrap();
+            store.write_header(0, h.clone()).unwrap();
             assert_cached_image(&mut store);
             for kind in [VoteKind::Enter, VoteKind::Prevote, VoteKind::Precommit] {
-                let mut vote = *store.own(kind).unwrap();
+                let mut vote = store.own(kind).unwrap().clone();
                 vote.content.round += 1;
-                store.write_own(kind, vote).unwrap();
+                store.write_own(kind, vote.clone()).unwrap();
                 assert_cached_image(&mut store);
                 store.write_region_row(kind.index(), 1, Some(vote)).unwrap();
                 assert_cached_image(&mut store);
@@ -2031,10 +2031,10 @@ mod tests {
             d.timers[0].remaining -= 1;
             store.write_progress_descriptor(&d).unwrap();
             store.flush().unwrap();
-            let vote = *store.own(VoteKind::Prevote).unwrap();
-            store.write_region_row(0, 0, Some(vote)).unwrap();
+            let vote = store.own(VoteKind::Prevote).unwrap().clone();
+            store.write_region_row(0, 0, Some(vote.clone())).unwrap();
             store.write_own(VoteKind::Prevote, vote).unwrap();
-            store.write_header(1, *store.header(1).unwrap()).unwrap();
+            store.write_header(1, store.header(1).unwrap().clone()).unwrap();
             store.flush_publication().unwrap();
         }
         let metadata = metrics.snapshot();
@@ -2518,7 +2518,7 @@ mod tests {
                 assert_eq!(reopened.backend.block.replacements, 1);
                 // A post-reopen metadata fence must not inherit dirty bodies or
                 // stale cache commitments from the abandoned working copy.
-                let vote = *reopened.own(VoteKind::Prevote).unwrap();
+                let vote = reopened.own(VoteKind::Prevote).unwrap().clone();
                 reopened.write_own(VoteKind::Prevote, vote).unwrap();
                 assert_regions(&mut reopened, &[0]);
                 assert_eq!(reopened.backend.block.replacements, 2);

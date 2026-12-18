@@ -31,11 +31,25 @@ pub mod context {
     pub const HELLO: &[u8] = b"Crosslink/D28/hello/v1";
 }
 
-/// A tagged signature in a buffer as long as the longest this build can verify, zero after its
-/// end. Fixed-size so that votes and headers stay `Copy` and their durable slots stay bounded, at
-/// the cost of about 7.8 KB a signature with Bonsai (PoC shortcut S1).
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub struct Sig([u8; MAX_TAGGED_SIGNATURE_BYTES]);
+/// A tagged signature, exactly as long as its scheme's: the tag, then the signature. One no longer
+/// than a tagged Ed25519 signature is held inline, so decoding a frame of Ed25519 votes allocates
+/// nothing for them, as D28's wire decoder promises; a longer one is shared, so a vote or header
+/// copied between D28's stores costs a reference count, not the signature's bytes. A durable slot
+/// still holds the longest this build can verify (`MAX_TAGGED_SIGNATURE_BYTES`), as the image's
+/// layout is fixed.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct Sig(SigBytes);
+
+/// The tagged length of an Ed25519 signature: what [`Sig`] holds inline.
+const INLINE_SIGNATURE_BYTES: usize = 65;
+
+/// A signature's bytes, inline up to [`INLINE_SIGNATURE_BYTES`] and shared beyond: each length
+/// has one form, so the derived equality compares bytes.
+#[derive(Clone, PartialEq, Eq, Hash)]
+enum SigBytes {
+    Inline { len: u8, bytes: [u8; INLINE_SIGNATURE_BYTES] },
+    Shared(Arc<[u8]>),
+}
 
 impl Sig {
     /// The signature in `bytes`, if they are exactly one tagged signature this build can hold.
@@ -44,26 +58,34 @@ impl Sig {
         if bytes.len() != len || len > MAX_TAGGED_SIGNATURE_BYTES {
             return None;
         }
-        let mut sig = [0; MAX_TAGGED_SIGNATURE_BYTES];
-        sig[..len].copy_from_slice(bytes);
-        Some(Sig(sig))
+        if len <= INLINE_SIGNATURE_BYTES {
+            let mut inline = [0; INLINE_SIGNATURE_BYTES];
+            inline[..len].copy_from_slice(bytes);
+            // usize to u8: at most INLINE_SIGNATURE_BYTES.
+            Some(Sig(SigBytes::Inline { len: len as u8, bytes: inline }))
+        } else {
+            Some(Sig(SigBytes::Shared(Arc::from(bytes))))
+        }
     }
 
     /// An Ed25519 signature of these bytes.
     pub fn ed25519(bytes: [u8; 64]) -> Sig {
-        let mut sig = [0; MAX_TAGGED_SIGNATURE_BYTES];
-        sig[0] = Scheme::Ed25519 as u8;
-        sig[1..65].copy_from_slice(&bytes);
-        Sig(sig)
+        let mut inline = [0; INLINE_SIGNATURE_BYTES];
+        inline[0] = Scheme::Ed25519 as u8;
+        inline[1..].copy_from_slice(&bytes);
+        Sig(SigBytes::Inline { len: 65, bytes: inline })
     }
 
     /// The tag, then the signature.
     pub fn as_bytes(&self) -> &[u8] {
-        &self.0[..self.len()]
+        match &self.0 {
+            SigBytes::Inline { len, bytes } => &bytes[..usize::from(*len)],
+            SigBytes::Shared(bytes) => bytes,
+        }
     }
 
     pub fn len(&self) -> usize {
-        Scheme::tagged_signature_len(self.0[0]).expect("checked on construction")
+        self.as_bytes().len()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -71,7 +93,7 @@ impl Sig {
     }
 
     pub fn scheme(&self) -> Scheme {
-        Scheme::from_tag(self.0[0]).expect("checked on construction")
+        Scheme::from_tag(self.as_bytes()[0]).expect("checked on construction")
     }
 
     /// Whether `key` signed `message` in `context`.
@@ -90,20 +112,23 @@ impl std::ops::Index<usize> for Sig {
 }
 impl std::ops::IndexMut<usize> for Sig {
     fn index_mut(&mut self, i: usize) -> &mut u8 {
-        let len = self.len();
-        &mut self.0[1..len][i]
+        match &mut self.0 {
+            SigBytes::Inline { len, bytes } => &mut bytes[1..usize::from(*len)][i],
+            // Copies a shared signature first, so the copy a test changes is its own.
+            SigBytes::Shared(bytes) => &mut Arc::make_mut(bytes)[1..][i],
+        }
     }
 }
 
 impl std::fmt::Debug for Sig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "Sig({:?}, {})", self.scheme(), hex::encode(&self.0[1..9]))
+        write!(f, "Sig({:?}, {})", self.scheme(), hex::encode(&self.as_bytes()[1..9]))
     }
 }
 
 /// A co-signature by the signer's newest hot key, carried beside the signature its roster entry
 /// names while the roster has yet to name the newer key. Certificates never carry it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct CoSig {
     pub key_version: u64,
     pub signature: Sig,

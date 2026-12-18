@@ -622,7 +622,7 @@ fn proposer_attestation_binds_every_manifest_and_bft_context_field() {
         attestation.verify(&context, &manifest, &other_public, MAX_BODY),
         Err(Error::Proposer)
     );
-    let mut wrong_proposer = attestation;
+    let mut wrong_proposer = attestation.clone();
     wrong_proposer.proposer = other_public.identity;
     assert_eq!(
         wrong_proposer.verify(&context, &manifest, &public, MAX_BODY),
@@ -820,13 +820,13 @@ fn holder_attestation_binds_every_manifest_and_bft_context_field() {
         attestation.verify(&context, &manifest, &other_public, MAX_BODY),
         Err(Error::Holder)
     );
-    let mut wrong_holder = attestation;
+    let mut wrong_holder = attestation.clone();
     wrong_holder.holder = other_public.identity;
     assert_eq!(
         wrong_holder.verify(&context, &manifest, &other_public, MAX_BODY),
         Err(Error::Signature)
     );
-    let mut bad_signature = attestation;
+    let mut bad_signature = attestation.clone();
     bad_signature.signature[0] ^= 1;
     assert_eq!(
         bad_signature.verify(&context, &manifest, &public, MAX_BODY),

@@ -263,7 +263,7 @@ pub struct VoteContent {
 }
 /// A signed vote. Its equality covers the content and the signature, not the co-signature, which
 /// a relay may drop.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct Vote {
     pub content: VoteContent,
     pub signature: Sig,
@@ -389,20 +389,20 @@ impl Vote {
     /// it stores and relays only co-signatures it checked.
     pub fn with_verified_cosig(&self, c: &Config) -> Vote {
         if self.cosig.is_none() {
-            return *self;
+            return self.clone();
         }
         let member = c.members.get(self.content.signer as usize);
         let cosig = match vote_message(c, self.content) {
-            Ok((bytes, len, _, cosign)) => keys::kept_cosig(self.cosig, member, cosign, &bytes[..len]),
-            Err(_) => keys::kept_cosig(self.cosig, None, &[], &[]),
+            Ok((bytes, len, _, cosign)) => keys::kept_cosig(self.cosig.clone(), member, cosign, &bytes[..len]),
+            Err(_) => keys::kept_cosig(self.cosig.clone(), None, &[], &[]),
         };
-        Vote { cosig, ..*self }
+        Vote { cosig, ..self.clone() }
     }
     /// The same vote without its co-signature, as a certificate carries it.
     pub fn without_cosig(&self) -> Vote {
         Vote {
             cosig: None,
-            ..*self
+            ..self.clone()
         }
     }
 }
@@ -416,7 +416,7 @@ pub struct ProposalContent {
 }
 /// A signed proposal header. Its identity and its equality cover the content and the signature,
 /// not the co-signature, which a relay may drop.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct Header {
     pub content: ProposalContent,
     pub signature: Sig,
@@ -488,11 +488,11 @@ impl Header {
     /// ([`Vote::with_verified_cosig`]).
     pub fn with_verified_cosig(&self, c: &Config) -> Header {
         if self.cosig.is_none() {
-            return *self;
+            return self.clone();
         }
         let member = c.members.get(self.content.signer as usize);
-        let cosig = keys::kept_cosig(self.cosig, member, context::PROPOSAL_COSIGN, &Self::message(c, self.content));
-        Header { cosig, ..*self }
+        let cosig = keys::kept_cosig(self.cosig.clone(), member, context::PROPOSAL_COSIGN, &Self::message(c, self.content));
+        Header { cosig, ..self.clone() }
     }
     pub fn identity(&self, c: &Config) -> Id {
         let mut h = blake3::Hasher::new();
@@ -801,10 +801,10 @@ impl Default for MemoryStore {
             sealed: [false; 2],
             descriptor: None,
             bodies: std::array::from_fn(|_| Vec::new()),
-            headers: Box::new([None; 3]),
+            headers: Box::new(std::array::from_fn(|_| None)),
             regions: std::array::from_fn(|_| Vec::new()),
-            region_headers: [None; 4],
-            own: Box::new([None; 3]),
+            region_headers: std::array::from_fn(|_| None),
+            own: Box::new(std::array::from_fn(|_| None)),
             own_header: Box::new(None),
             writes: 0,
             fail_at: None,
@@ -888,8 +888,8 @@ impl Storage for MemoryStore {
                 body.clear();
                 body.shrink_to_fit();
             }
-            *self.headers = [None; 3];
-            self.region_headers = [None; 4];
+            *self.headers = std::array::from_fn(|_| None);
+            self.region_headers = std::array::from_fn(|_| None);
             let n = self.config().ok_or(Error::Corrupt)?.members.len();
             for region in &mut self.regions {
                 region.clear();
@@ -1294,14 +1294,14 @@ impl<S: Storage> Engine<S> {
             return Err(Error::Corrupt);
         }
         let v = match self.own_current(k) {
-            Some(v) if v.content == intent => *v,
+            Some(v) if v.content == intent => v.clone(),
             Some(_) => return Err(Error::Corrupt),
             None => {
                 // The complete intent/lock/evidence image must precede signing,
                 // not merely precede emission of the resulting OWN record.
                 self.checkpoint()?;
                 let v = Vote::try_sign(self.c(), &self.key, intent)?;
-                self.store.write_own(k, v)?;
+                self.store.write_own(k, v.clone())?;
                 v
             }
         };
@@ -1482,21 +1482,21 @@ impl<S: Storage> Engine<S> {
         let mut hash = region_hasher(kind);
         for signer in 0..n {
             let vote = match source {
-                Selection::Pv(id) => self.pv[signer].filter(|v| v.content.id == id),
+                Selection::Pv(id) => self.pv[signer].clone().filter(|v| v.content.id == id),
                 Selection::Pc(id) => {
-                    self.pc[signer].filter(|v| id.is_none_or(|id| v.content.id == id))
+                    self.pc[signer].clone().filter(|v| id.is_none_or(|id| v.content.id == id))
                 }
                 Selection::Frame(frame) => {
-                    self.selected[signer].and_then(|i| self.accepted_vote(frame, i).copied())
+                    self.selected[signer].and_then(|i| self.accepted_vote(frame, i).cloned())
                 }
                 Selection::Group(g) => g
                     .votes
                     .iter()
                     .find(|v| v.content.signer as usize == signer)
-                    .copied(),
+                    .cloned(),
                 Selection::Timeout(frame) => self.timeout_vote(frame, signer),
             };
-            self.store.write_region_row(index, signer, vote)?;
+            self.store.write_region_row(index, signer, vote.clone())?;
             if let Some(v) = vote {
                 count += 1;
                 hash_vote(&mut hash, &v);
@@ -1666,7 +1666,7 @@ impl<S: Storage> Engine<S> {
             return Err(Error::Corrupt);
         }
         let header = match self.store.own_header() {
-            Some(h) if h.content == content => *h,
+            Some(h) if h.content == content => h.clone(),
             Some(h) if h.content.height == content.height && h.content.round == content.round => {
                 return Err(Error::Corrupt);
             }
@@ -1674,11 +1674,11 @@ impl<S: Storage> Engine<S> {
                 // The body and proposal intent must be durable before signing.
                 self.checkpoint()?;
                 let h = Header::try_sign(self.c(), &self.key, content)?;
-                self.store.write_own_header(h)?;
+                self.store.write_own_header(h.clone())?;
                 h
             }
         };
-        self.store.write_header(intent.slot, header)?;
+        self.store.write_header(intent.slot, header.clone())?;
         if let Some(vr) = content.valid_round {
             let Some(vc) = self.d().vc else {
                 return Err(Error::Corrupt);

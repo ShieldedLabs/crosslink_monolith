@@ -104,12 +104,12 @@ impl Sink for Rec {
             from: self.from,
             target,
             message: f.message,
-            outer: f.outer.copied(),
-            proposal: f.proposal.map(|p| (*p.header, p.body.to_vec())),
+            outer: f.outer.cloned(),
+            proposal: f.proposal.map(|p| (p.header.clone(), p.body.to_vec())),
             groups: f
                 .groups
                 .iter()
-                .map(|g| (g.kind, g.votes.iter().copied().collect()))
+                .map(|g| (g.kind, g.votes.iter().cloned().collect()))
                 .collect(),
             periodic: self.periodic,
         });
@@ -401,7 +401,7 @@ fn snapshot(e: &Engine<MemoryStore>) -> String {
     let d = e.view().unwrap();
     let rows = |r: &[Option<Vote>]| {
         r.iter()
-            .map(|v| v.map(|v| (v.content.round, v.content.id)))
+            .map(|v| v.as_ref().map(|v| (v.content.round, v.content.id)))
             .collect::<Vec<_>>()
     };
     format!(

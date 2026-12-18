@@ -140,7 +140,7 @@ impl Node {
         }
         let have = codec::encode_have(
             Have {
-                auth,
+                auth: auth.clone(),
                 bitmap: bitmap.as_bytes(),
             },
             self.config.max_body,
@@ -344,7 +344,7 @@ fn independent_shuffled_push_discovers_without_outline_and_keeps_normal_host_gat
     order.shuffle(&mut ChaCha20Rng::from_seed([15; 32]));
     assert!(order.len() > 1);
     for (i, leaf) in order.iter().enumerate() {
-        assert!(n.inject(0, packet(&tree, &b, auth, *leaf), i as u64));
+        assert!(n.inject(0, packet(&tree, &b, auth.clone(), *leaf), i as u64));
     }
     assert!(n.network.payload.pending.is_empty());
     assert_eq!(
@@ -369,7 +369,7 @@ fn authentication_and_index_tampering_rejected_before_ownership_allocation() {
     let mut n = Node::new(32768);
     let b = body(700);
     let (tree, auth, _) = n.source(&b, n.header(&b, 0), None);
-    let mut wrong = auth;
+    let mut wrong = auth.clone();
     wrong.proposer = ProposerAttestation::sign(
         &context(&n.engine, 1),
         &auth.reference.manifest,
@@ -379,17 +379,17 @@ fn authentication_and_index_tampering_rejected_before_ownership_allocation() {
     )
     .unwrap();
     assert!(!n.inject(0, packet(&tree, &b, wrong, 0), 0));
-    let mut bad = packet(&tree, &b, auth, 0);
+    let mut bad = packet(&tree, &b, auth.clone(), 0);
     bad[2..6].copy_from_slice(&1u32.to_le_bytes());
     assert!(!n.inject(0, bad, 1));
-    let mut bad = packet(&tree, &b, auth, 0);
+    let mut bad = packet(&tree, &b, auth.clone(), 0);
     *bad.last_mut().unwrap() ^= 1;
     assert!(!n.inject(0, bad, 2));
-    let mut wrong = auth;
+    let mut wrong = auth.clone();
     wrong.reference.config[0] ^= 1;
     assert!(!n.inject(0, packet(&tree, &b, wrong, 0), 3));
     assert!(n.network.payload.merkle.owned.is_empty());
-    assert!(n.inject(0, packet(&tree, &b, auth, 1), 4)); // sender need not be proposer
+    assert!(n.inject(0, packet(&tree, &b, auth.clone(), 1), 4)); // sender need not be proposer
     assert_eq!(n.network.payload.merkle.owned[0].bitmap().count(), 1);
 }
 #[test]
@@ -403,8 +403,8 @@ fn every_geometry_duplicate_drop_reorder_and_no_ack_needed() {
         assert!(n.inject(0, have.clone(), 1));
         assert!(n.inject(1, have, 1));
         for leaf in (1..tree.leaf_count()).rev() {
-            assert!(n.inject(0, packet(&tree, &b, auth, leaf as u32), 2));
-            assert!(n.inject(1, packet(&tree, &b, auth, leaf as u32), 3));
+            assert!(n.inject(0, packet(&tree, &b, auth.clone(), leaf as u32), 2));
+            assert!(n.inject(1, packet(&tree, &b, auth.clone(), leaf as u32), 3));
         }
         let (early, _) = n.poll(100);
         assert!(n.wants(&early).is_empty()); // initial progress grace
@@ -413,7 +413,7 @@ fn every_geometry_duplicate_drop_reorder_and_no_ack_needed() {
         let wants = n.wants(&repair);
         assert_eq!(wants.len(), 1);
         assert_eq!(wants[0].1.indices(), &[0]);
-        assert!(n.inject(wants[0].0, packet(&tree, &b, auth, 0), 301));
+        assert!(n.inject(wants[0].0, packet(&tree, &b, auth.clone(), 0), 301));
         let (push, _) = n.poll(302);
         assert!(push.send_bulk.is_empty()); // non-proposer never broadcasts
         assert!(
@@ -443,7 +443,7 @@ fn nonresponsive_advertiser_does_not_pin_body_and_late_shards_remain_useful() {
         for &i in w.indices() {
             missing.insert(i, peer);
             if peer == 1 {
-                assert!(n.inject(1, packet(&tree, &b, auth, i), 202));
+                assert!(n.inject(1, packet(&tree, &b, auth.clone(), i), 202));
             }
         }
     }
@@ -455,12 +455,12 @@ fn nonresponsive_advertiser_does_not_pin_body_and_late_shards_remain_useful() {
         for &i in w.indices() {
             assert_eq!(missing[&i], 0);
             assert_eq!(peer, 1);
-            assert!(n.inject(peer, packet(&tree, &b, auth, i), 703));
+            assert!(n.inject(peer, packet(&tree, &b, auth.clone(), i), 703));
         }
     }
     assert!(n.network.payload.merkle.owned[0].complete());
     // Unsolicited old replies need no request token/ACK fence and are idempotent.
-    assert!(n.inject(0, packet(&tree, &b, auth, 0), 704));
+    assert!(n.inject(0, packet(&tree, &b, auth.clone(), 0), 704));
     n.finish();
 }
 #[test]
@@ -476,7 +476,7 @@ fn unrelated_trickle_progress_cannot_postpone_an_existing_leaf_retry() {
     let mut retries = Vec::new();
     let mut others = (0..tree.leaf_count() as u32).filter(|&i| i != missing);
     for now in [300, 400, 500, 600, 700] {
-        assert!(n.inject(0, packet(&tree, &b, auth, others.next().unwrap()), now));
+        assert!(n.inject(0, packet(&tree, &b, auth.clone(), others.next().unwrap()), now));
         let (p, _) = n.poll(now);
         for (pi, w) in n.wants(&p) {
             if w.indices().contains(&missing) {
@@ -494,7 +494,7 @@ fn verified_partial_relay_preserves_original_proposer_proof_and_never_pushes() {
     let mut n = Node::new(32768);
     let b = body(1500);
     let (tree, auth, _) = n.source(&b, n.header(&b, 0), None);
-    assert!(n.inject(0, packet(&tree, &b, auth, 2), 0));
+    assert!(n.inject(0, packet(&tree, &b, auth.clone(), 2), 0));
     let (p, _) = n.poll(1);
     assert!(p.send_bulk.is_empty());
     let want = Want::single(auth.reference, 2);
@@ -551,7 +551,7 @@ fn repeated_old_pulls_cannot_starve_initial_coverage() {
     let mut n = Node::proposer(32768);
     let b = body(5000);
     let h = n.header(&b, 0);
-    n.retain_proposal(&b, h);
+    n.retain_proposal(&b, h.clone());
     let (tree, auth, _) = n.source(&b, h, None);
     let mut seen = HashSet::new();
     for tick in 0..30 {
@@ -636,7 +636,7 @@ fn full_size_leaf_outgoing_one_and_nonzero_backlog_still_admits() {
         .network
         .payload
         .merkle
-        .admit(auth, &[], &n.config, 0)
+        .admit(auth.clone(), &[], &n.config, 0)
         .unwrap()
         .unwrap();
     let mut bitmap = Bitmap::new(&auth.reference.manifest, n.config.max_body).unwrap();
@@ -657,18 +657,18 @@ fn partial_and_complete_ownership_survive_expiry_round_rebind_and_fresh_host_tag
     let (h, outline) = n.outline(&b, 0);
     let (tree, auth, _) = n.source(&b, h, None);
     assert!(n.inject(0, outline, 0));
-    assert!(n.inject(0, packet(&tree, &b, auth, 0), 1));
+    assert!(n.inject(0, packet(&tree, &b, auth.clone(), 0), 1));
     let expires = n.network.payload.pending[0].expires;
     n.poll(expires + 1);
     assert!(n.network.payload.pending.is_empty());
     assert_eq!(n.network.payload.merkle.owned[0].bitmap().count(), 1);
     let (fresh, outline) = n.outline(&b, 1);
-    let (_, new_auth, have) = n.source(&b, fresh, None);
+    let (_, new_auth, have) = n.source(&b, fresh.clone(), None);
     assert!(n.inject(1, outline, expires + 2));
     assert!(n.inject(1, have, expires + 3));
     assert_eq!(n.network.payload.merkle.owned[0].auth, new_auth);
     for i in 1..tree.leaf_count() {
-        assert!(n.inject(0, packet(&tree, &b, auth, i as u32), expires + 4));
+        assert!(n.inject(0, packet(&tree, &b, auth.clone(), i as u32), expires + 4));
     }
     assert_eq!(n.network.payload.merkle.owned.len(), 1);
     let d = n.engine.view().unwrap();
@@ -706,7 +706,7 @@ fn rebind_clears_old_proposer_push_authority_and_cached_have_completes_fresh_hea
     let mut n = Node::proposer(32768);
     let b = body(1500);
     let h = n.header(&b, 0);
-    n.retain_proposal(&b, h);
+    n.retain_proposal(&b, h.clone());
     n.poll(0);
     assert!(n.network.payload.merkle.owned[0].local_proposer);
     let fresh = n.header(&b, 1);
@@ -737,7 +737,7 @@ fn retained_background_source_cannot_evict_needed_partial_with_one_slot() {
     let (tree, auth, _) = n.source(&b, hb, None);
     assert!(n.inject(0, outline, 1));
     for i in 0..tree.leaf_count() {
-        assert!(n.inject(0, packet(&tree, &b, auth, i as u32), 2 + i as u64));
+        assert!(n.inject(0, packet(&tree, &b, auth.clone(), i as u32), 2 + i as u64));
         n.poll(2 + i as u64);
         assert_eq!(n.network.payload.merkle.owned.len(), 1);
         assert_eq!(
@@ -752,8 +752,8 @@ fn matching_partial_is_upgraded_in_place_when_core_has_local_body() {
     let mut n = Node::proposer(32768);
     let b = body(1500);
     let h = n.header(&b, 0);
-    let (tree, auth, _) = n.source(&b, h, None);
-    assert!(n.inject(0, packet(&tree, &b, auth, 0), 0));
+    let (tree, auth, _) = n.source(&b, h.clone(), None);
+    assert!(n.inject(0, packet(&tree, &b, auth.clone(), 0), 0));
     let allocation = n.network.payload.merkle.owned[0].body.as_ptr();
     n.retain_proposal(&b, h);
     n.poll(1);
@@ -769,7 +769,7 @@ fn completed_cache_eviction_and_scope_retirement_are_bounded() {
     for headers in [50, 60, 70] {
         let b = body(headers);
         let (tree, auth, _) = n.source(&b, n.header(&b, 0), None);
-        assert!(n.inject(0, packet(&tree, &b, auth, 0), headers as u64));
+        assert!(n.inject(0, packet(&tree, &b, auth.clone(), 0), headers as u64));
         assert_eq!(n.network.payload.merkle.owned.len(), 1);
         assert_eq!(
             n.network.payload.merkle.body(auth.reference.key()),
@@ -780,7 +780,7 @@ fn completed_cache_eviction_and_scope_retirement_are_bounded() {
     let (tree, auth, _) = n.source(&b, n.header(&b, 0), None);
     let c = n.engine.c().clone();
     n.engine.init(&c, 2, 0, &mut n.events).unwrap();
-    assert!(!n.inject(0, packet(&tree, &b, auth, 0), 100));
+    assert!(!n.inject(0, packet(&tree, &b, auth.clone(), 0), 100));
     assert!(n.network.payload.merkle.owned.is_empty());
     n.network.reset_scope(&n.config);
     assert!(n.network.payload.merkle.peers.is_empty());
@@ -793,7 +793,7 @@ fn retired_connection_generation_cannot_allocate_but_current_session_can_relay_o
     let generation = n.network.peers[0].generation;
     n.network.peers[0].generation += 1;
     n.poll(0);
-    let bytes = packet(&tree, &b, auth, 0);
+    let bytes = packet(&tree, &b, auth.clone(), 0);
     assert!(
         !n.network
             .receive_merkle(
@@ -822,9 +822,9 @@ fn wrong_body_identity_and_noncanonical_complete_content_never_gain_core_roles()
         };
         let (tree, auth, _) = n.source(&b, h, None);
         for i in 0..tree.leaf_count() - 1 {
-            assert!(n.inject(0, packet(&tree, &b, auth, i as u32), 0));
+            assert!(n.inject(0, packet(&tree, &b, auth.clone(), i as u32), 0));
         }
-        assert!(!n.inject(0, packet(&tree, &b, auth, tree.leaf_count() as u32 - 1), 1));
+        assert!(!n.inject(0, packet(&tree, &b, auth.clone(), tree.leaf_count() as u32 - 1), 1));
         assert!(n.network.payload.merkle.owned.is_empty());
         assert!(n.engine.view().unwrap().slot.is_none());
     }
@@ -866,7 +866,7 @@ fn trusted_config_change_retires_owners_even_at_same_synthetic_height() {
     let mut n = Node::new(32768);
     let b = body(400);
     let (tree, auth, _) = n.source(&b, n.header(&b, 0), None);
-    assert!(n.inject(0, packet(&tree, &b, auth, 0), 0));
+    assert!(n.inject(0, packet(&tree, &b, auth.clone(), 0), 0));
     let c = n
         .config
         .chain_config(&n.config.initial_roster, [42; 32])
@@ -877,7 +877,7 @@ fn trusted_config_change_retires_owners_even_at_same_synthetic_height() {
     n.engine.init(&c, 1, 0, &mut n.events).unwrap();
     n.poll(1);
     assert!(n.network.payload.merkle.owned.is_empty());
-    assert!(!n.inject(0, packet(&tree, &b, auth, 1), 2));
+    assert!(!n.inject(0, packet(&tree, &b, auth.clone(), 1), 2));
 }
 
 #[test]
@@ -888,7 +888,7 @@ fn newer_local_source_replaces_expired_partial_but_same_round_refresh_does_not_c
         let (h, outline) = n.outline(&b, 0);
         let (tree, auth, _) = n.source(&b, h, None);
         assert!(n.inject(0, outline, 0));
-        assert!(n.inject(0, packet(&tree, &b, auth, 0), 1));
+        assert!(n.inject(0, packet(&tree, &b, auth.clone(), 0), 1));
     }
     assert_eq!(n.network.payload.merkle.owned.len(), n.config.max_requests);
     let expiry = n
@@ -973,7 +973,7 @@ fn completed_owner_moves_allocation_and_repeated_certificates_do_no_body_work() 
     let b = body(1500);
     let (tree, auth, _) = n.source(&b, n.header(&b, 0), None);
     let leaves: Vec<_> = (0..tree.leaf_count())
-        .map(|i| packet(&tree, &b, auth, i as u32))
+        .map(|i| packet(&tree, &b, auth.clone(), i as u32))
         .collect();
     let outlines: Vec<_> = (1..5).map(|round| n.outline(&b, round).1).collect();
     assert!(leaves.len() > 1);
@@ -1044,7 +1044,7 @@ fn deferred_completed_owner_uses_checked_delivery_and_keeps_rx_budget() {
     let b = body(400);
     let (tree, auth, _) = n.source(&b, n.header(&b, 0), None);
     for i in 0..tree.leaf_count() {
-        assert!(n.inject(0, packet(&tree, &b, auth, i as u32), i as u64));
+        assert!(n.inject(0, packet(&tree, &b, auth.clone(), i as u32), i as u64));
     }
     let (_, outline) = n.outline(&b, 1);
     let evidence = wire::decode_outlined(&outline, n.config.limits()).unwrap();
@@ -1067,7 +1067,7 @@ fn checked_cache_hits_still_reject_fresh_bad_headers_certificates_and_scope() {
     let b = body(400);
     let (tree, auth, _) = n.source(&b, n.header(&b, 0), None);
     for i in 0..tree.leaf_count() {
-        assert!(n.inject(0, packet(&tree, &b, auth, i as u32), i as u64));
+        assert!(n.inject(0, packet(&tree, &b, auth.clone(), i as u32), i as u64));
     }
     let (_, valid) = n.outline(&b, 1);
     let mut bad_header = valid.clone();
@@ -1076,7 +1076,7 @@ fn checked_cache_hits_still_reject_fresh_bad_headers_certificates_and_scope() {
     foreign[2] ^= 1;
     let bad_certificate = wire::decode_outlined(&valid, n.config.limits()).unwrap()
         .with_body(&b, |frame| {
-            let mut votes: Vec<_> = frame.groups[0].votes.iter().copied().collect();
+            let mut votes: Vec<_> = frame.groups[0].votes.iter().cloned().collect();
             votes[0].signature[0] ^= 1;
             let groups = [Group { kind: frame.groups[0].kind, votes: Votes::Dense(&votes) }];
             wire::encode_outlined(Frame { groups: &groups, ..frame }, None,

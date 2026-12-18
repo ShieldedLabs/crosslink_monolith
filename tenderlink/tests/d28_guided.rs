@@ -109,12 +109,12 @@ impl Sink for Rec {
             from: self.from,
             target,
             message: f.message,
-            outer: f.outer.copied(),
-            proposal: f.proposal.map(|p| (*p.header, p.body.to_vec())),
+            outer: f.outer.cloned(),
+            proposal: f.proposal.map(|p| (p.header.clone(), p.body.to_vec())),
             groups: f
                 .groups
                 .iter()
-                .map(|g| (g.kind, g.votes.iter().copied().collect()))
+                .map(|g| (g.kind, g.votes.iter().cloned().collect()))
                 .collect(),
             periodic: self.periodic,
             guided_by: self.guided_by,
@@ -710,7 +710,7 @@ fn future_bare_votes_are_not_banked_and_laggard_needs_complete_entry() {
         from: 0,
         target: Target::Peer(peer(2)),
         message: Message::Ordinary,
-        outer: Some(entries[0]),
+        outer: Some(entries[0].clone()),
         proposal: None,
         groups: vec![(CertKind::Jump { round: 7 }, entries)],
         periodic: false,
@@ -757,7 +757,7 @@ fn jump_package(c: &Config, r: u64) -> Packet {
         from: 0,
         target: Target::Peer(peer(2)),
         message: Message::Ordinary,
-        outer: Some(votes[0]),
+        outer: Some(votes[0].clone()),
         proposal: None,
         groups: vec![(CertKind::Jump { round: r }, votes)],
         periodic: false,
@@ -1032,7 +1032,7 @@ fn many_rounds_keep_only_fixed_roles_and_replay_current_votes() {
     for p in &n.r.packets {
         assert!(!p.bulk());
         assert_eq!(
-            p.outer.unwrap().content.round,
+            p.outer.as_ref().unwrap().content.round,
             40,
             "no old-round replay history"
         );

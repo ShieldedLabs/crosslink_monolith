@@ -475,7 +475,7 @@ pub struct HostCallbacks {
     pub update_peers: ClosureToUpdatePeers,
     pub access: AccessD28,
 }
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct VoteConflict {
     pub first: Vote,
     pub second: Vote,
@@ -563,7 +563,7 @@ impl Sink for Events {
     fn send(&mut self, _: Target, frame: Frame<'_>) {
         debug_assert!(frame.proposal.is_none() && frame.groups.is_empty());
         if let Some(vote) = frame.outer {
-            self.votes[vote.content.kind.index()] = Some(*vote);
+            self.votes[vote.content.kind.index()] = Some(vote.clone());
         }
     }
     fn decided(&mut self, _: u64, _: Proposal<'_>, _: Group<'_>) {}
@@ -1778,8 +1778,8 @@ fn record_conflicts<S: Storage>(
             })
         {
             conflicts.push(VoteConflict {
-                first: *first,
-                second: *vote,
+                first: first.clone(),
+                second: vote.clone(),
             });
         }
     }
@@ -1909,10 +1909,10 @@ pub enum SentConsensus {
 pub fn sent_consensus(packet: &[u8], limits: wire::Limits) -> Vec<(SentConsensus, Option<u64>)> {
     let consensus = |frame: Frame<'_>| {
         let cosigned = |cosig: Option<CoSig>| cosig.map(|cosig| cosig.key_version);
-        let mut sent: Vec<_> = frame.outer.iter().map(|vote| (SentConsensus::Vote(vote.content), cosigned(vote.cosig))).collect();
-        sent.extend(frame.proposal.iter().map(|proposal| (SentConsensus::Proposal(proposal.header.content), cosigned(proposal.header.cosig))));
+        let mut sent: Vec<_> = frame.outer.iter().map(|vote| (SentConsensus::Vote(vote.content), cosigned(vote.cosig.clone()))).collect();
+        sent.extend(frame.proposal.iter().map(|proposal| (SentConsensus::Proposal(proposal.header.content), cosigned(proposal.header.cosig.clone()))));
         for group in frame.groups {
-            sent.extend(group.votes.iter().map(|vote| (SentConsensus::Vote(vote.content), cosigned(vote.cosig))));
+            sent.extend(group.votes.iter().map(|vote| (SentConsensus::Vote(vote.content), cosigned(vote.cosig.clone()))));
         }
         sent
     };

@@ -52,7 +52,7 @@ fn have_exact_padding_bounds_and_borrowed_inventory() {
     bitmap.set(8).unwrap();
     let bytes = encode_have(
         Have {
-            auth,
+            auth: auth.clone(),
             bitmap: bitmap.as_bytes(),
         },
         body.len(),
@@ -117,7 +117,7 @@ fn index_is_first_field_and_every_independent_leaf_has_exact_auth_and_path() {
     for index in [8, 2, 0, 7] {
         let data = &body[tree.layout().leaf_range(index).unwrap()];
         let proof = tree.proof(index).unwrap();
-        let bytes = encode_leaf(auth, index as u32, data, &proof, body.len()).unwrap();
+        let bytes = encode_leaf(auth.clone(), index as u32, data, &proof, body.len()).unwrap();
         assert_eq!(&bytes[2..6], &(index as u32).to_le_bytes());
         assert_eq!(
             bytes.len(),
@@ -163,7 +163,7 @@ fn index_is_first_field_and_every_independent_leaf_has_exact_auth_and_path() {
         assert!(decode_leaf(&extra, body.len()).is_err());
         assert!(
             encode_leaf(
-                auth,
+                auth.clone(),
                 index as u32,
                 data,
                 &proof[..proof.len() - 1],
@@ -173,7 +173,7 @@ fn index_is_first_field_and_every_independent_leaf_has_exact_auth_and_path() {
         );
         assert!(
             encode_leaf(
-                auth,
+                auth.clone(),
                 index as u32,
                 &data[..data.len() - 1],
                 &proof,

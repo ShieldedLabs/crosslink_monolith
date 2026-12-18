@@ -571,7 +571,7 @@ pub struct HolderContext {
 /// context, but cannot establish that its root corresponds to its chain body ID.
 /// Roster membership, holder authorization and exact-header authentication are
 /// the runtime's responsibility; this helper changes no chain signing format.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HolderAttestation {
     /// The holder's identity.
     pub holder: [u8; 32],
@@ -656,7 +656,7 @@ impl HolderAttestation {
 /// the root and claimed body ID describe the same bytes, nor that the body is
 /// canonical or host-valid. Reconstructed bytes still require the existing keyed
 /// chain body-ID check and canonical/host validation before consensus admission.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProposerAttestation {
     /// The proposer's identity.
     pub proposer: [u8; 32],

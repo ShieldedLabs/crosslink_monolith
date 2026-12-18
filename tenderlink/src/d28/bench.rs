@@ -429,9 +429,9 @@ fn key(index: usize) -> SigningKey {
 fn roster(nodes: usize) -> Vec<SortedRosterMember> {
     (0..nodes)
         .map(|i| SortedRosterMember {
-            hot_key: PublicKey::Ed25519(VerificationKeyBytes::from(&key(i)).into()),
+            hot_key: super::PublicKey::Ed25519(VerificationKeyBytes::from(&key(i)).into()),
             key_version: 0,
-            pub_key: PubKeyID(zcash_primitives::bft::scheme::identity_of(&PublicKey::Ed25519(VerificationKeyBytes::from(&key(i)).into()))),
+            pub_key: PubKeyID(zcash_primitives::bft::scheme::identity_of(&super::PublicKey::Ed25519(VerificationKeyBytes::from(&key(i)).into()))),
             stake: 1,
             cumulative_stake: i as u64 + 1,
         })
@@ -1989,8 +1989,8 @@ mod tests {
             descriptor.timers[0].remaining -= 1;
             store.write_progress_descriptor(&descriptor).unwrap();
             store.flush().unwrap();
-            store.write_region_row(0, 0, Some(vote)).unwrap();
-            store.write_own(VoteKind::Prevote, vote).unwrap();
+            store.write_region_row(0, 0, Some(vote.clone())).unwrap();
+            store.write_own(VoteKind::Prevote, vote.clone()).unwrap();
             store.flush_publication().unwrap();
         }
         assert_eq!(counts.writes.load(Ordering::Relaxed), 1 + 40);

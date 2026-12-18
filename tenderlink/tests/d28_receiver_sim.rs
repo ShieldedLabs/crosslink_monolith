@@ -78,12 +78,12 @@ impl Packet {
         Self {
             target,
             message: frame.message,
-            outer: frame.outer.copied(),
-            proposal: frame.proposal.map(|p| (*p.header, p.body.to_vec())),
+            outer: frame.outer.cloned(),
+            proposal: frame.proposal.map(|p| (p.header.clone(), p.body.to_vec())),
             groups: frame
                 .groups
                 .iter()
-                .map(|g| (g.kind, g.votes.iter().copied().collect()))
+                .map(|g| (g.kind, g.votes.iter().cloned().collect()))
                 .collect(),
         }
     }
@@ -214,7 +214,7 @@ fn lane(packet: &Packet) -> Lane {
     if packet.bulk() {
         return Lane::Evidence;
     }
-    match packet.outer.unwrap().content.kind {
+    match packet.outer.as_ref().unwrap().content.kind {
         VoteKind::Enter => Lane::Enter,
         VoteKind::Prevote => Lane::Prevote,
         VoteKind::Precommit => Lane::Precommit,

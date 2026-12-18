@@ -160,7 +160,8 @@ impl<S: Storage> Engine<S> {
     }
     pub(super) fn timeout_vote(&self, f: Frame<'_>, signer: usize) -> Option<Vote> {
         self.pc[signer]
-            .or_else(|| self.selected[signer].and_then(|i| self.accepted_vote(f, i).copied()))
+            .clone()
+            .or_else(|| self.selected[signer].and_then(|i| self.accepted_vote(f, i).cloned()))
     }
     fn timeout_weight(&self, f: Frame<'_>) -> u64 {
         (0..self.c().members.len())
@@ -287,7 +288,7 @@ impl<S: Storage> Engine<S> {
         }
         // Independent complete groups repair rows, but never own signing bytes.
         for position in 0..self.rx_positions.len() {
-            let Some(v) = self.accepted_vote(f, position).copied() else {
+            let Some(v) = self.accepted_vote(f, position).cloned() else {
                 continue;
             };
             if v.content.round != self.d().round || v.content.kind == VoteKind::Enter {
@@ -298,11 +299,11 @@ impl<S: Storage> Engine<S> {
                 continue;
             }
             let old = if v.content.kind == VoteKind::Prevote {
-                self.pv[signer]
+                self.pv[signer].clone()
             } else {
-                self.pc[signer]
+                self.pc[signer].clone()
             };
-            if old.is_none_or(|old| old.content == v.content) || {
+            if old.as_ref().is_none_or(|old| old.content == v.content) || {
                 let weight = self.rx_weight(f, position);
                 self.c().quorum(weight)
             } {
@@ -479,7 +480,7 @@ impl<S: Storage> Engine<S> {
         }
         let index = self.slot_free()?;
         self.store.write_body(index, p.body)?;
-        self.store.write_header(index, *p.header)?;
+        self.store.write_header(index, p.header.clone())?;
         let mut d = self.d().clone();
         d.statuses[index] = status.unwrap_or(Status::Invalid);
         self.asking[index] = if status.is_none() { ASKING_TICKS } else { 0 };
@@ -1120,7 +1121,7 @@ impl<S: Storage> Engine<S> {
                 self.materialize(k)?;
             }
             for k in [VoteKind::Prevote, VoteKind::Precommit] {
-                if let Some(v) = self.own_current(k).copied() {
+                if let Some(v) = self.own_current(k).cloned() {
                     if !v.verify(self.c()) || v.content.signer as usize != self.me {
                         return Err(Error::Corrupt);
                     }

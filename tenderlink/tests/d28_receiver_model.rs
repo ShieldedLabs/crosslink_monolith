@@ -549,7 +549,7 @@ impl ReplySink for HoldingReplies {
         let proposal = frame.proposal.expect("servable proposal fixture");
         assert_eq!(proposal.body, b"bounded model proposal");
         self.held.push(OwnedReply {
-            _proposal: (*proposal.header, proposal.body.to_vec()),
+            _proposal: (proposal.header.clone(), proposal.body.to_vec()),
             _permit: permit,
         });
         Ok(())
