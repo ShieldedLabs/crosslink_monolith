@@ -608,7 +608,7 @@ static D28_METRICS: LazyLock<Arc<tenderlink::d28::runtime::RuntimeMetrics>> = La
 static D28_HOT_KEYS: Mutex<Option<tenderlink::d28::HotKeys>> = Mutex::new(None);
 
 /// Logs the certificate this node's engine just decided, by signer count, scheme tags and section
-/// size, and what the engine has sent and signed so far.
+/// size, what the engine has sent and signed so far, and whose votes it verified at that height.
 fn log_pq_stats(height: u32, fat_pointer: &FatPointerToTFC) {
     let tags: Vec<String> = fat_pointer.signatures.iter().map(|s| s.vote_signature.as_bytes()[0].to_string()).collect();
     let sig_bytes: Vec<String> = fat_pointer.signatures.iter().map(|s| s.vote_signature.as_bytes().len().to_string()).collect();
@@ -622,6 +622,11 @@ fn log_pq_stats(height: u32, fat_pointer: &FatPointerToTFC) {
         (hex::encode(&k.identity()[..4]), k.signatures(), k.signing_time().as_micros() as u64, k.signed_as_version(), k.newest(), k.cosignatures())
     });
     let (cosignatures_verified, cosignatures_stripped) = (tenderlink::d28::cosignatures_verified(), tenderlink::d28::cosignatures_stripped());
+    // Whose votes at the certificate's own height this node verified, by identity and key version:
+    // a member left out of the certificate's quorum still shows here if its votes arrived.
+    let vote_height = u64::from_le_bytes(fat_pointer.vote_for_block_without_finalizer_public_key[32..40].try_into().expect("8 bytes"));
+    let mut voters: Vec<String> = tenderlink::d28::votes_verified_at(vote_height).iter().map(|(identity, version)| format!("{}:{version}", hex::encode(&identity[..4]))).collect();
+    voters.sort();
     tracing::info!(
         name: "bft.pq_stats", height, identity, signers = fat_pointer.signatures.len(), signer_ids = signer_ids.join(","), sig_tags = tags.join(","),
         sig_bytes = sig_bytes.join(","), certificate_bytes = fat_pointer.certificate_size(),
@@ -629,6 +634,7 @@ fn log_pq_stats(height: u32, fat_pointer: &FatPointerToTFC) {
         evidence_bytes = o.evidence.bytes, status_bytes = o.status.bytes, hello_bytes = o.hello.bytes,
         received_bytes = m.received.bytes, received_messages = m.received.messages,
         signatures, signing_us, signed_as_version, newest, cosignatures, cosignatures_verified, cosignatures_stripped,
+        verified_voters = voters.join(","),
     );
 }
 

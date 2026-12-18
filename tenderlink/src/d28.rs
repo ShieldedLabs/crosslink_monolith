@@ -38,7 +38,7 @@
 //! the mathematical design's unbounded-round liveness is not claimed past that
 //! finite integer domain. Transport admission/delivery and host INIT agreement
 //! remain external assumptions.
-pub use keys::{CoSig, HotKeys, Sig, context, cosignatures_stripped, cosignatures_verified, set_published_hot_keys};
+pub use keys::{CoSig, HotKeys, Sig, context, cosignatures_stripped, cosignatures_verified, set_published_hot_keys, votes_verified_at};
 pub use zcash_primitives::bft::scheme::PublicKey;
 
 pub type Id = [u8; 32];
@@ -357,8 +357,9 @@ impl Vote {
             cosig,
         })
     }
-    /// Whether the signature is valid under the key the roster names. The co-signature plays no
-    /// part: [`Vote::with_verified_cosig`] decides whether to keep it.
+    /// Whether the signature is valid under the key the roster names, noted for
+    /// [`votes_verified_at`] when it is. The co-signature plays no part:
+    /// [`Vote::with_verified_cosig`] decides whether to keep it.
     pub fn verify(&self, c: &Config) -> bool {
         let v = self.content;
         if (v.kind == VoteKind::Enter && v.id.is_some())
@@ -373,7 +374,11 @@ impl Vote {
         let Ok((bytes, len, context, cosign)) = vote_message(c, v) else {
             return false;
         };
-        self.signature.verify(&member.hot_key, context, &bytes[..len])
+        let verified = self.signature.verify(&member.hot_key, context, &bytes[..len]);
+        if verified {
+            keys::note_vote_verified(member, v.height);
+        }
+        verified
     }
     /// The same vote, keeping its co-signature only if it verifies for its signer
     /// ([`CoSig::verify_for`]). Received votes pass through this before the engine sees them, so

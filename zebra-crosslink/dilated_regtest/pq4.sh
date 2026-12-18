@@ -19,8 +19,8 @@
 # chain holds the certificate, never before; that each peer verifies node 3's co-signatures and
 # strips none; that node 3 signs as the new version from the first roster whose snapshot holds its
 # certificate; and that after the switch each node decides 10 heights at no worse than twice its
-# own time a height before the rotation, node 3's share of the certificates at least half what it
-# was.
+# own time a height before the rotation, each peer verifying node 3's votes under the new key at
+# every height it decides.
 #
 # Each mode's run is in $OUT_DIR/pq4-<mode>/ (OUT_DIR defaults to out/; OUT names one run's
 # directory outright) and ends with a `measured:` block: real milliseconds per BFT height; per
@@ -277,17 +277,25 @@ check_pq() {
     say "node$n after the switch: $post ms a height over BFT heights $ha..$hb (before: ${PRE_MS[$n]})"
     [ "$post" -le $(( 2 * PRE_MS[n] )) ] || fail "node$n took $post ms a height after the switch, over twice its ${PRE_MS[$n]} before"
   done
-  # A certificate holds the first quorum of precommits its decider gathered, 3 of the 4, so whose
-  # signature it leaves out follows arrival order, not validity: in Outlined node 3's is often
-  # last for many heights running, before the rotation as after it. So node 3's share of the
-  # certificates after the switch is held to at least half its share before the rotation.
+  # Each peer verifies node ROTATE's votes, signed with the new version, at every height it
+  # decides after the switch: verified_voters names whose votes a node verified at the
+  # certificate's height. That does not hang on which precommits arrive first, as a certificate's
+  # signers do (it keeps the first quorum its decider gathered, 3 of the 4, and in Outlined node
+  # 3's is often last for many heights running): node ROTATE's Enter vote, sent to all as it
+  # enters the height, is enough. The certificates' share of node ROTATE is shown, not held.
+  for n in $NODES; do
+    [ "$n" = "$ROTATE" ] && continue
+    after=$(pq_lines $n | awk -v s="$SWITCH" '{ if (match($0, / height=[0-9]+/) && substr($0, RSTART + 8, RLENGTH - 8) + 0 > s + 1) print }')
+    total=$(echo "$after" | grep -c .)
+    missing=$(echo "$after" | grep -vE "verified_voters=\"?[^ ]*${ID[$ROTATE]}:$ROT_V([,\" ]|$)" | field height | tr '\n' ' ')
+    say "node$n verified node$ROTATE's v$ROT_V votes at $((total - $(echo "$missing" | wc -w))) of its $total decided heights after BFT height $((SWITCH + 1))"
+    [ "$total" -gt 0 ] && [ -z "${missing// }" ] \
+      || fail "node$n has no verified v$ROT_V vote of node$ROTATE at BFT heights: ${missing:-(none decided)}"
+  done
   signed_by() { grep -c "signer_ids=\"\{0,1\}[^ ]*${ID[$ROTATE]}"; }
-  before=$(pq_lines 0 | sed -n "${STEADY[0]},${PRE[0]}p"); pre_total=$(echo "$before" | grep -c .); pre_with=$(echo "$before" | signed_by)
+  before=$(pq_lines 0 | sed -n "${STEADY[0]},${PRE[0]}p")
   after=$(pq_lines 0 | awk -v s="$SWITCH" '{ if (match($0, / height=[0-9]+/) && substr($0, RSTART + 8, RLENGTH - 8) + 0 > s + 1) print }')
-  total=$(echo "$after" | grep -c .); with=$(echo "$after" | signed_by)
-  say "certificates on node0 carrying node$ROTATE's signature: $pre_with of $pre_total before the rotation, $with of $total after BFT height $((SWITCH + 1))"
-  [ "$with" -gt 0 ] && [ $(( 2 * with * pre_total )) -ge $(( pre_with * total )) ] \
-    || fail "$with of the $total certificates after the switch carry node$ROTATE's v$ROT_V signature, under half its $pre_with of $pre_total before"
+  say "certificates on node0 carrying node$ROTATE's signature: $(echo "$before" | signed_by) of $(echo "$before" | grep -c .) before the rotation, $(echo "$after" | signed_by) of $(echo "$after" | grep -c .) after BFT height $((SWITCH + 1))"
 
   #-- every certificate is a quorum of Bonsai signatures: each decision on each node, and each PoW block
   for n in $NODES; do

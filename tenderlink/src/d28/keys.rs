@@ -134,6 +134,39 @@ pub fn cosignatures_stripped() -> u64 {
     COSIGNATURES_STRIPPED.load(Ordering::Relaxed)
 }
 
+/// The heights kept for each identity in [`VOTES_VERIFIED`].
+const VOTES_VERIFIED_KEPT: usize = 64;
+/// For each identity, the latest heights at which one of its votes verified in this process under
+/// the key its roster entry names, each with that key's version (oldest first). A measurement
+/// only: what a run reads to see each member's votes reach this node at every height, whichever
+/// precommits a certificate happened to keep.
+static VOTES_VERIFIED: std::sync::LazyLock<Mutex<std::collections::HashMap<Id, std::collections::VecDeque<(u64, u64)>>>> =
+    std::sync::LazyLock::new(Default::default);
+
+pub(super) fn note_vote_verified(member: &Member, height: u64) {
+    let mut verified = VOTES_VERIFIED.lock().unwrap();
+    let heights = verified.entry(member.identity).or_default();
+    if !heights.contains(&(height, member.key_version)) {
+        if heights.len() == VOTES_VERIFIED_KEPT {
+            heights.pop_front();
+        }
+        heights.push_back((height, member.key_version));
+    }
+}
+
+/// Each identity a vote of which verified at `height` in this process, with the version of the
+/// hot key it verified under (the highest, if more than one did), in no particular order. Only
+/// recent heights are kept.
+pub fn votes_verified_at(height: u64) -> Vec<(Id, u64)> {
+    let verified = VOTES_VERIFIED.lock().unwrap();
+    verified
+        .iter()
+        .filter_map(|(identity, heights)| {
+            heights.iter().filter(|(h, _)| *h == height).map(|(_, version)| *version).max().map(|version| (*identity, version))
+        })
+        .collect()
+}
+
 /// `cosig`, if it verifies for `member` (see [`CoSig::verify_for`]); otherwise none, counted.
 pub(super) fn kept_cosig(cosig: Option<CoSig>, member: Option<&Member>, context: &[u8], message: &[u8]) -> Option<CoSig> {
     let cosig = cosig?;
