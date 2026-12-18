@@ -3926,14 +3926,22 @@ fn resume_life() {
     *TEST_FAILED_INSTR_IDXS.lock().unwrap() = carry.failed;
     *TEST_NODE_VOTES.lock().unwrap() = carry.node_votes;
     *TEST_BLOCK_SLOTS.lock().unwrap() = carry.block_slots;
+    TEST_LIFE_START.store(carry.next_instr, std::sync::atomic::Ordering::Release);
+    *TEST_INSTR_C.lock().unwrap() = carry.next_instr;
+}
+
+/// Takes up the clock the lives before handed on, in a life after the first. Called before the node
+/// starts: a node reads the clock as it starts, the BFT engine entering its round, and a clock that
+/// moved on after that would run the round's timeouts out at once, as no restart does.
+pub fn resume_life_clock() {
+    let Some(dir) = test_life_dir() else { return };
+    let carry = read_life_carry(&dir);
     if carry.supplied_time != 0 {
         zebra_debug_time::supply_time(carry.supplied_time);
     }
     if let Some(nanos) = carry.instant_advanced_nanos {
         zebra_debug_time::advance_instant(Duration::from_nanos(nanos));
     }
-    TEST_LIFE_START.store(carry.next_instr, std::sync::atomic::Ordering::Release);
-    *TEST_INSTR_C.lock().unwrap() = carry.next_instr;
 }
 
 pub(crate) async fn instr_reader(internal_handle: TFLServiceHandle) {
