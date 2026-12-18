@@ -1,10 +1,10 @@
 # Design
 
-This part explains how Crosslink works and why it is built that way. It has one chapter for each ZIP, in the ZIPs' order: [Trailing Finality](design/trailing-finality.md), [Bounded Tendermint](design/bounded-tendermint.md), [Staking](design/staking.md), [Slash Forks](design/slash-forks.md) and [Network Protocol](design/network-protocol.md). A reader new to Crosslink should first read [Crosslink in Brief](introduction/crosslink-in-brief.md); the chapters then build on one another in that order.
+This part explains how Crosslink works and why it is built that way. It has one chapter for each ZIP, in the ZIPs' order: [Trailing Finality](design/trailing-finality.md), [Bounded Tendermint](design/bounded-tendermint.md), [Staking](design/staking.md), [Slash Forks](design/slash-forks.md) and [Network Protocol](design/network-protocol.md). A reader new to Crosslink should first read [Crosslink in Brief](design/crosslink-in-brief.md); the chapters then build on one another in that order.
 
 The chapters are written for a reader who wants to understand the protocol. They give the reasoning behind each rule, work through examples and scenarios, and state each rule informally with a link to the ZIP section that defines it. They never restate a rule exactly. The [Specification](zips.md) is the authority on what a rule says, and where a chapter and a ZIP differ, the ZIP is right.
 
-The [Analysis](analysis.md) part argues about the design as a whole, its security and its incentives. The [Guides](guides/tour.md) draw the ideas, and the [Glossary](glossary.md) defines each term once.
+The Concepts part argues about the design as a whole, from its [Security Properties](concepts/security-properties.md) to its [Incentives Model](concepts/incentives-model.md). The [Guides](guides/tour.md) draw the ideas, and the [Glossary](glossary.md) defines each term once.
 
 ## Notation
 

@@ -160,7 +160,7 @@ As in Participant Behaviors, these are hypotheses to test rather than results.
 5. **Citing certificates is unpaid.** A miner's income is the same whatever it cites, so these estimates give no in-band reason for miners to cite the newest certificate. TODO: Say what keeps miners citing the newest certificate.
 6. **A _Stall_ costs no income.** Its cost is delay: withdrawals of bonds whose unbond is not yet final wait, and the frozen roster leaves stakers with no staking action that ends it.
 
-These estimates also suggest one answer to the question in [Incentives](../incentives.md) about how indirect is too indirect. A mechanism could count as reliable only if the amount at stake, multiplied by the pivot chance, is larger than the cost of acting. For retargeting, the amount at stake is locked funds, which the protocol does not price, so the test cannot be applied to it here.
+These estimates also suggest one answer to the question in [Incentives Model](./incentives-model.md) about how indirect is too indirect. A mechanism could count as reliable only if the amount at stake, multiplied by the pivot chance, is larger than the cost of acting. For retargeting, the amount at stake is locked funds, which the protocol does not price, so the test cannot be applied to it here.
 
 ## Limits of these estimates
 

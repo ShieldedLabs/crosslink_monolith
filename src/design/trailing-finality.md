@@ -34,7 +34,7 @@ Each page explains one part of the design and links the rules of the ZIP it desc
 The ZIP's [Model and assumptions](../zips/draft-shieldedlabs-crosslink-finality.md#model-and-assumptions),
 [Security properties](../zips/draft-shieldedlabs-crosslink-finality.md#security-properties) and
 [Security argument](../zips/draft-shieldedlabs-crosslink-finality.md#security-argument) say what
-the design assumes and what it promises, and [Analysis](../analysis/security.md) argues about it.
+the design assumes and what it promises, and [Security Properties](../concepts/security-properties.md) says what users need from it.
 The pages on [Bounded Tendermint](./bounded-tendermint.md), [Staking](./staking.md),
 [Slash Forks](./slash-forks.md) and [Network Protocol](./network-protocol.md) cover the other
 parts the rules here depend on.
