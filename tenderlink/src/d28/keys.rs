@@ -361,7 +361,9 @@ impl HotKeys {
             return Some((key.clone(), public.clone()));
         }
         let (spec, seed) = self.0.seed?;
-        let key = SecretKey::derive(spec, &seed, u32::try_from(version).ok()?).ok()?;
+        // Deriving a key blocks for milliseconds, and every way to a key (signing, `signs_as`,
+        // `public_key`, a hello) passes here.
+        let key = blocking_safe(|| SecretKey::derive(spec, &seed, u32::try_from(version).ok()?).ok())?;
         let public = key.public_key();
         let key = Arc::new(key);
         keys.push((version, key.clone(), public.clone()));
@@ -395,10 +397,8 @@ impl HotKeys {
 
     pub fn sign(&self, version: u64, context: &[u8], message: &[u8]) -> Result<Sig> {
         let started = std::time::Instant::now();
-        let signature = blocking_safe(|| {
-            let (key, _) = self.key(version).ok_or(Error::Invalid)?;
-            key.sign(context, message).map_err(|_| Error::Invalid)
-        })?;
+        let (key, _) = self.key(version).ok_or(Error::Invalid)?;
+        let signature = blocking_safe(|| key.sign(context, message)).map_err(|_| Error::Invalid)?;
         self.0.signed.fetch_add(1, Ordering::Relaxed);
         let nanos = u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX);
         self.0.signing_nanos.fetch_add(nanos, Ordering::Relaxed);
