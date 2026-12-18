@@ -150,9 +150,10 @@ The Epoch authors say they merge two proofs in half a second on an M4 Pro
 impossible (line 668). None of that is in their public repositories. The shortest way on is their
 merge code; the second is to design the deferred claim above with them.
 
-## Theorems to prove
+## Theorems
 
-`lean/Quorum/Theorems.lean` states, each ending in `sorry` for the Lean session:
+`lean/Quorum/Theorems.lean` states and proves, with no `sorry`, no axiom beyond Lean's standard
+three (`propext`, `Classical.choice`, `Quot.sound`) and no `native_decide` or `bv_decide`:
 
 - The digit encoding: the rank of increasing positions is injective, bounded and onto
   (`rank_injective`, `rank_lt`, `rank_surjective`); the four digest slices fit (`slices_fit`); the
@@ -164,7 +165,9 @@ merge code; the second is to design the deferred claim above with them.
   for a hash without collisions.
 
 They are about the mathematics. Epoch's framework gives a circuit program no semantics in Lean, so
-nothing here ties them to the compiled chips.
+nothing here ties them to the compiled chips. `choose_eq_binom` and `slices_fit` evaluate the
+chip's own `choose` in the kernel (`decide +kernel`) for Pascal's rule over the range the chip
+uses. `lake build Quorum` checks them in about 25 seconds, without Mathlib.
 
 ## Tests
 
@@ -192,8 +195,7 @@ the last case through the prover.
 
 ## Not done
 
-- Nothing here is proven in Lean yet, and the theorems stated do not reach the compiled chips:
-  the circuits' meaning rests on these tests.
+- The Lean theorems do not reach the compiled chips: the circuits' meaning rests on these tests.
 - Epoch's soundness is taken as given, and so is the patch's `compile_kernel`, which skips no
   check other than the digest pin.
 - The roster is four seats with no rotation, and `T` is not tied to a chain.
