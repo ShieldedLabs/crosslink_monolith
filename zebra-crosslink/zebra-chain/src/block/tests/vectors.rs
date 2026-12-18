@@ -640,6 +640,50 @@ fn fat_pointer_digest_of_null_reproduces_the_zip_244_commitment() {
     }
 }
 
+/// A header's `bft_info` and the certificate's digest give the commitment its whole pointer gives,
+/// before and after FeaturenetUpgrade2 and FeaturenetUpgrade5, for the null pointer, a pointer
+/// with signatures, and a null `bft_info` with signatures; and the digest is `S` exactly where the
+/// block commits beside ZIP 244.
+#[test]
+fn a_certificate_digest_gives_the_commitment_the_whole_pointer_gives() {
+    use crate::{
+        block::{
+            block_commitments_at, block_commitments_from_certificate_digest, certificate_digest_at,
+            fat_pointer_signatures_digest, uses_bft_info_commitment, FatPointerToTFC,
+        },
+        parameters::testnet::{ConfiguredActivationHeights, RegtestParameters},
+    };
+
+    let _init_guard = zebra_test::init();
+
+    let network = Network::new_regtest(RegtestParameters::from(ConfiguredActivationHeights {
+        nu5: Some(1),
+        featurenet_upgrade_2: Some(10),
+        featurenet_upgrade_3: Some(10),
+        featurenet_upgrade_4: Some(10),
+        featurenet_upgrade_5: Some(20),
+        ..Default::default()
+    }));
+    let signed = sample_fat_pointer();
+    assert!(!signed.signatures.is_empty());
+    let null_named = FatPointerToTFC::null().bft_info().with_signatures(signed.signatures.clone());
+    let history = [3; 32].into();
+    let auth = [4; 32].into();
+    for pointer in [FatPointerToTFC::null(), signed, null_named] {
+        for height in [Height(5), Height(10), Height(19), Height(20), Height(21)] {
+            let digest = certificate_digest_at(&network, height, &pointer);
+            assert_eq!(
+                block_commitments_from_certificate_digest(&network, height, &history, &auth, &pointer.bft_info(), &digest),
+                block_commitments_at(&network, height, &history, &auth, &pointer),
+                "{pointer} at {height:?}",
+            );
+            if uses_bft_info_commitment(&network, height, &pointer) {
+                assert_eq!(digest, fat_pointer_signatures_digest(&pointer));
+            }
+        }
+    }
+}
+
 /// The digest a block binds is zero below FeaturenetUpgrade2, whatever the pointer, and the
 /// pointer's digest from its activation height on, both where a network moves the upgrade and
 /// at its default height.

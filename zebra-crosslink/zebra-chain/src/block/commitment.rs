@@ -6,7 +6,7 @@ use hex::{FromHex, ToHex};
 use thiserror::Error;
 
 use crate::{
-    block::{self, merkle::AuthDataRoot, FatPointerToTFC},
+    block::{self, merkle::AuthDataRoot, BftInfo, FatPointerToTFC},
     parameters::{
         Network,
         NetworkUpgrade::{self, *},
@@ -361,12 +361,17 @@ pub use zcash_primitives::bft::BFT_INFO_SIZE;
 
 /// The fat pointer's half of `hashBlockCommitments`: `H(bft_info ‖ S)`.
 pub fn fat_pointer_commitment(fat_pointer: &FatPointerToTFC) -> [u8; 32] {
+    bft_info_commitment(&fat_pointer.bft_info(), &fat_pointer_signatures_digest(fat_pointer))
+}
+
+/// `H(bft_info ‖ S)`, from a pointer's `bft_info` and its certificate's digest `S`.
+fn bft_info_commitment(bft_info: &BftInfo, signatures_digest: &[u8; 32]) -> [u8; 32] {
     blake2b_simd::Params::new()
         .hash_length(32)
         .personal(b"ZcashCLFatPtrCmt")
         .to_state()
-        .update(&fat_pointer.vote_for_block_without_finalizer_public_key)
-        .update(&fat_pointer_signatures_digest(fat_pointer))
+        .update(&bft_info.0)
+        .update(signatures_digest)
         .finalize()
         .as_bytes()
         .try_into()
@@ -418,7 +423,50 @@ pub fn block_commitments_at(
     auth_data_root: &AuthDataRoot,
     fat_pointer: &FatPointerToTFC,
 ) -> ChainHistoryBlockTxAuthCommitmentHash {
+    block_commitments_from_certificate_digest(
+        network,
+        height,
+        history_tree_root,
+        auth_data_root,
+        &fat_pointer.bft_info(),
+        &certificate_digest_at(network, height, fat_pointer),
+    )
+}
+
+/// What a block's `hashBlockCommitments` takes of its fat pointer beside the header's
+/// `bft_info`: `S` ([`fat_pointer_signatures_digest`]) where the block commits to its pointer
+/// beside ZIP 244's commitment ([`uses_bft_info_commitment`]), and otherwise ZIP 244's
+/// terminator ([`fat_pointer_digest_at`]), which is zero for the null pointer. With the header,
+/// it is all [`block_commitments_from_certificate_digest`] needs, so a header's commitment can be
+/// checked without the signatures: a FlyClient proof carries it beside each header.
+pub fn certificate_digest_at(network: &Network, height: block::Height, fat_pointer: &FatPointerToTFC) -> [u8; 32] {
     if uses_bft_info_commitment(network, height, fat_pointer) {
+        fat_pointer_signatures_digest(fat_pointer)
+    } else {
+        fat_pointer_digest_at(network, height, fat_pointer)
+    }
+}
+
+/// [`block_commitments_at`] from a header's `bft_info` and [`certificate_digest_at`]'s digest.
+/// From FeaturenetUpgrade5 a block commits beside ZIP 244 unless its pointer is null, which here
+/// is a null `bft_info` with a zero digest: a null pointer's terminator is zero, and a non-null
+/// pointer's `S` is a hash, zero only by a preimage of zero.
+pub fn block_commitments_from_certificate_digest(
+    network: &Network,
+    height: block::Height,
+    history_tree_root: &ChainHistoryMmrRootHash,
+    auth_data_root: &AuthDataRoot,
+    bft_info: &BftInfo,
+    certificate_digest: &[u8; 32],
+) -> ChainHistoryBlockTxAuthCommitmentHash {
+    use zcash_protocol::consensus::Parameters;
+
+    let null_pointer = bft_info.is_null() && *certificate_digest == [0; 32];
+    let beside_zip_244 = network.is_nu_active(
+        zcash_protocol::consensus::NetworkUpgrade::FeaturenetUpgrade5,
+        height.0.into(),
+    ) && !null_pointer;
+    if beside_zip_244 {
         let zip_244 = ChainHistoryBlockTxAuthCommitmentHash::from_commitments(
             history_tree_root,
             auth_data_root,
@@ -426,13 +474,13 @@ pub fn block_commitments_at(
         );
         ChainHistoryBlockTxAuthCommitmentHash::from_zip_244_and_fat_pointer(
             &zip_244,
-            &fat_pointer_commitment(fat_pointer),
+            &bft_info_commitment(bft_info, certificate_digest),
         )
     } else {
         ChainHistoryBlockTxAuthCommitmentHash::from_commitments(
             history_tree_root,
             auth_data_root,
-            &fat_pointer_digest_at(network, height, fat_pointer),
+            certificate_digest,
         )
     }
 }
