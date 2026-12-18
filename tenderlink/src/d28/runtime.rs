@@ -363,6 +363,16 @@ pub struct RuntimeConfig {
     /// Optional shared cumulative application counters; disabled by default.
     pub metrics: Option<Arc<RuntimeMetrics>>,
 }
+/// The timeouts [`RuntimeConfig::new`] gives the engine, in milliseconds: round 0's, and what each
+/// later round adds.
+pub const DEFAULT_TIMEOUTS: Timeouts = Timeouts {
+    propose: 2_000,
+    prevote: 1_000,
+    precommit: 1_500,
+    inc_propose: 900,
+    inc_prevote: 300,
+    inc_precommit: 600,
+};
 impl RuntimeConfig {
     pub fn new(
         initial_height: u64,
@@ -381,14 +391,7 @@ impl RuntimeConfig {
             max_body: crate::PROPOSAL_MAX_SIZE,
             payload_mode: PayloadMode::Inline,
             rho: 500,
-            timeouts: Timeouts {
-                propose: 2_000,
-                prevote: 1_000,
-                precommit: 1_500,
-                inc_propose: 900,
-                inc_prevote: 300,
-                inc_precommit: 600,
-            },
+            timeouts: DEFAULT_TIMEOUTS,
             transport,
             seeds,
             poll_interval: Duration::from_millis(25),

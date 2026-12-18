@@ -5498,11 +5498,11 @@ const BFT_ROUNDS_PARAMETERS: zcash_primitives::bft::ZcashCrosslinkParameters = z
 /// More than tenderlink's 250 ms send tick, so every ADVANCE_TIME by it runs exactly one tick.
 const BFT_TICK_MILLIS: u64 = 251;
 
-/// The node's D28 timeouts (`RuntimeConfig::new`'s `timeouts`): milliseconds in round 0, and
-/// how many more each round adds.
-const D28_PROPOSE_TIMEOUT_MILLIS: (u64, u64) = (2_000, 900);
-const D28_PREVOTE_TIMEOUT_MILLIS: (u64, u64) = (1_000, 300);
-const D28_PRECOMMIT_TIMEOUT_MILLIS: (u64, u64) = (1_500, 600);
+/// The node's D28 timeouts: milliseconds in round 0, and how many more each round adds.
+const D28_TIMEOUTS: tenderlink::d28::Timeouts = tenderlink::d28::runtime::DEFAULT_TIMEOUTS;
+const D28_PROPOSE_TIMEOUT_MILLIS: (u64, u64) = (D28_TIMEOUTS.propose, D28_TIMEOUTS.inc_propose);
+const D28_PREVOTE_TIMEOUT_MILLIS: (u64, u64) = (D28_TIMEOUTS.prevote, D28_TIMEOUTS.inc_prevote);
+const D28_PRECOMMIT_TIMEOUT_MILLIS: (u64, u64) = (D28_TIMEOUTS.precommit, D28_TIMEOUTS.inc_precommit);
 
 /// One of the D28_*_TIMEOUT_MILLIS in `round`.
 fn d28_timeout_millis((base, per_round): (u64, u64), round: u32) -> u64 {
