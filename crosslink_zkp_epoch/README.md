@@ -166,7 +166,12 @@ Three things stand in the way, the first measured, the other two read from Epoch
 
 Epoch's size is also fixed: proof layout and parameters assume 2^21 words. With the third point
 deferred, the first two need about 2^24 words, so about eight times the proving time (10 to 15 s
-a step here) and a longer proof to verify in turn. That estimate is unbuilt.
+a step here) and a longer proof to verify in turn. That estimate is unbuilt, and it is the cost of
+recursing on this code as it stands. Asked on 2026-12-19, an Epoch author guessed that a recursive
+proof stays below 100 KiB at about 300 ms to merge two proofs into one, and said the best proof
+size cannot be told in advance: a smaller proof costs more proving time and gives the next proof a
+smaller verifier to prove. This laptop proves 7 to 9 times slower than an M4 (1.24 to 1.57 s here
+against 172 ms there for a circuit of this size), so about 2 to 3 s a merge here.
 
 The Epoch authors say they merge two proofs in half a second on an M4 Pro
 (`EPOCH_PRESENTATION.txt`, lines 333 and 454) and call recursion over bits "more nasty" but not
