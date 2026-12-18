@@ -246,8 +246,9 @@ pub fn proposal_block_from_template(
             difficulty_threshold,
             nonce: [0; 32].into(),
             solution: Solution::for_proposal(),
-            fat_pointer_to_tfc: template.fat_pointer_to_tfc.clone(),
+            bft_info: template.fat_pointer_to_tfc.bft_info(),
         }),
+        certificate: template.fat_pointer_to_tfc.signatures.clone(),
         transactions,
     })
 }

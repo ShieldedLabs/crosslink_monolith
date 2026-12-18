@@ -19,7 +19,6 @@ use zebra_chain::{
     amount::Amount,
     block::{self, max_block_bytes_at, merkle, FatPointerToTFC, Height, ZCASH_BLOCK_VERSION},
     parameters::Network,
-    serialization::ZcashSerialize,
     transaction::{self, zip317::BLOCK_UNPAID_ACTION_LIMIT, VerifiedUnminedTx},
     work::{difficulty::CompactDifficulty, equihash::Solution},
 };
@@ -219,12 +218,11 @@ fn non_transaction_block_bytes(fat_pointer: &FatPointerToTFC) -> usize {
         difficulty_threshold: CompactDifficulty(0),
         nonce: [0; 32].into(),
         solution: Solution::for_proposal(),
-        fat_pointer_to_tfc: fat_pointer.clone(),
+        bft_info: fat_pointer.bft_info(),
     };
 
     let mut header_bytes = Vec::new();
-    header
-        .zcash_serialize_with_certificate(&mut header_bytes)
+    block::write_header_and_certificate(&header, &fat_pointer.signatures, &mut header_bytes)
         .expect("header with a valid version serializes");
 
     // A block within `MAX_BLOCK_BYTES` cannot hold 65536 transactions, so the transaction

@@ -1399,8 +1399,8 @@ pub fn fat_pointer_for_template(
         return fat_pointer_to_block_at_height(chain, one_based_height).unwrap_or_else(FatPointerToTFC::null);
     }
     parent_hash
-        .and_then(|parent_hash| read_state.any_chain_block_header(parent_hash.into()))
-        .map(|hdr| hdr.fat_pointer_to_tfc.clone())
+        .and_then(|parent_hash| read_state.block_from_any_chain(parent_hash.into()))
+        .map(|parent| parent.fat_pointer())
         .unwrap_or_else(FatPointerToTFC::null)
 }
 
@@ -4807,7 +4807,7 @@ mod tests {
             difficulty_threshold,
             nonce: zebra_chain::fmt::HexDebug([0; 32]),
             solution: zebra_chain::work::equihash::Solution::for_proposal(),
-            fat_pointer_to_tfc: FatPointerToTFC::null(),
+            bft_info: zcash_primitives::bft::BftInfo::NULL,
         }
     }
 

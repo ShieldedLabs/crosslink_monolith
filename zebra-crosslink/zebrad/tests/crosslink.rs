@@ -772,11 +772,12 @@ fn fat_pointer_binding_scene(tf: &mut TF, network: Network) -> (Arc<Block>, Vec<
 
     gen.next_block(&miner);
     let honest = point_tip_at_bft(&mut gen, &bft1.0.fat_ptr);
-    assert_ne!(honest.header.fat_pointer_to_tfc, FatPointerToTFC::null());
+    assert_ne!(honest.fat_pointer(), FatPointerToTFC::null());
 
     let with_pointer = |pointer: FatPointerToTFC| {
         Arc::new(Block {
-            header: Arc::new(BlockHeader { fat_pointer_to_tfc: pointer, ..*honest.header }),
+            header: Arc::new(BlockHeader { bft_info: pointer.bft_info(), ..*honest.header }),
+            certificate: pointer.signatures,
             ..honest.as_ref().clone()
         })
     };
@@ -797,7 +798,7 @@ fn crosslink_fat_pointer_changed_after_the_commitment_is_refused_from_featurenet
     let (honest, tampered) = fat_pointer_binding_scene(&mut tf, network);
 
     for block in &tampered {
-        assert_ne!(block.header.fat_pointer_to_tfc, honest.header.fat_pointer_to_tfc);
+        assert_ne!(block.fat_pointer(), honest.fat_pointer());
         assert_eq!(block.hash(), honest.hash());
         tf.push_instr_load_pow(block, SHOULD_FAIL);
         tf.push_instr_expect_rejection_reason("InvalidChainHistoryBlockTxAuthCommitment", 0);
@@ -828,10 +829,11 @@ fn crosslink_fat_pointer_changed_after_the_commitment_is_refused_before_transact
     let (mut tf, network) = fat_pointer_binding_node(Some(FAT_POINTER_BINDING_UPGRADE));
     let (honest, mut copies) = fat_pointer_binding_scene(&mut tf, network);
 
-    let mut unknown = copies[0].header.fat_pointer_to_tfc.clone();
+    let mut unknown = copies[0].fat_pointer();
     unknown.vote_for_block_without_finalizer_public_key[0] ^= 1;
     copies.push(Arc::new(Block {
-        header: Arc::new(BlockHeader { fat_pointer_to_tfc: unknown, ..*honest.header }),
+        header: Arc::new(BlockHeader { bft_info: unknown.bft_info(), ..*honest.header }),
+        certificate: unknown.signatures,
         ..honest.as_ref().clone()
     }));
 
@@ -888,7 +890,7 @@ fn crosslink_fat_pointer_changed_after_the_commitment_keeps_the_block_hash() {
     let (honest, copies) = fat_pointer_binding_scene(&mut tf, network);
 
     for copy in &copies {
-        assert_ne!(copy.header.fat_pointer_to_tfc, honest.header.fat_pointer_to_tfc);
+        assert_ne!(copy.fat_pointer(), honest.fat_pointer());
         assert_eq!(copy.hash(), honest.hash());
         tf.push_instr_recv_pow(copy, 0, SHOULD_FAIL);
         tf.push_instr_expect_rejection_reason(EARLY_COMMITMENT_REFUSAL, 0);
@@ -938,7 +940,7 @@ fn crosslink_block_hashes_without_featurenet_upgrade_2_are_unchanged() {
         "0cc64ef3866c0f766dec059d29d3f9d52a2095174a0d8bb98bbe2dd9c652fd21",
     ];
     assert_eq!(pow.iter().map(|b| b.hash().to_string()).collect::<Vec<_>>(), recorded);
-    assert!(pow[6..].iter().all(|b| b.header.fat_pointer_to_tfc != FatPointerToTFC::null()));
+    assert!(pow[6..].iter().all(|b| b.fat_pointer() != FatPointerToTFC::null()));
 }
 
 /// KAT K12: the bytes of a signed, staked scene under FeaturenetUpgrade2, pinned end to end so
@@ -1064,7 +1066,7 @@ fn crosslink_kat_signed_featurenet_upgrade_2_scene() {
     assert_eq!([&bft0, &bft1, &bft2].map(|bft| hex(&bft.0.fat_ptr.to_bytes())), recorded_fat_pointers);
     // The citing block's pointer digest, and the hashBlockCommitments that binds it.
     let height = honest.coinbase_height().expect("generated blocks have a height");
-    let digest = zebra_chain::block::fat_pointer_digest_at(&network, height, &honest.header.fat_pointer_to_tfc);
+    let digest = zebra_chain::block::fat_pointer_digest_at(&network, height, &honest.fat_pointer());
     assert_eq!(hex(&digest), "7072685460bfcb2f65e3201d7440e4284f7492ddee2919c7026d2072d787e4ad");
     assert_eq!(hex(&honest.header.commitment_bytes.0), "f6181fe7b51bc3f6c06d1e6e8f1aecaae2aadd175869402f4517cb2257af535d");
 
@@ -1120,7 +1122,7 @@ fn crosslink_template_and_validator_agree_on_a_fat_pointer_from_featurenet_upgra
     assert!(zebra_chain::block::uses_bft_info_commitment(
         &network,
         BlockHeight(activation),
-        &honest.header.fat_pointer_to_tfc,
+        &honest.fat_pointer(),
     ));
 
     tf.push_instr_load_pow(&honest, 0);
@@ -2160,9 +2162,10 @@ fn crosslink_reject_fat_pointer_below_bootstrap_activation() {
     gen.tip = Arc::new(Block {
         header: Arc::new(BlockHeader {
             version: 5,
-            fat_pointer_to_tfc,
+            bft_info: fat_pointer_to_tfc.bft_info(),
             ..*gen.tip.header
         }),
+        certificate: fat_pointer_to_tfc.signatures,
         ..gen.tip.as_ref().clone()
     });
     tf.push_instr_load_pow(&gen.tip, SHOULD_FAIL);
@@ -2209,9 +2212,10 @@ fn crosslink_test_pow_to_pos_link() {
     gen.tip = Arc::new(Block {
         header: Arc::new(BlockHeader {
             version: 5,
-            fat_pointer_to_tfc: fat_pointer_to_tfc.clone(),
+            bft_info: fat_pointer_to_tfc.bft_info(),
             ..*gen.tip.header
         }),
+        certificate: fat_pointer_to_tfc.signatures.clone(),
         ..gen.tip.as_ref().clone()
     });
     tf.push_instr_load_pow(&gen.tip, 0);
@@ -2220,9 +2224,10 @@ fn crosslink_test_pow_to_pos_link() {
     gen.tip = Arc::new(Block {
         header: Arc::new(BlockHeader {
             version: 5,
-            fat_pointer_to_tfc,
+            bft_info: fat_pointer_to_tfc.bft_info(),
             ..*gen.tip.header
         }),
+        certificate: fat_pointer_to_tfc.signatures,
         ..gen.tip.as_ref().clone()
     });
     tf.push_instr_load_pow(&gen.tip, 0);
@@ -2381,9 +2386,10 @@ fn crosslink_pow_follows_the_heaviest_chain_until_fin_moves_to_the_decided_branc
     genb.tip = Arc::new(Block {
         header: Arc::new(BlockHeader {
             version: 5,
-            fat_pointer_to_tfc,
+            bft_info: fat_pointer_to_tfc.bft_info(),
             ..*genb.tip.header
         }),
+        certificate: fat_pointer_to_tfc.signatures,
         ..genb.tip.as_ref().clone()
     });
     pow.push(genb.tip.clone());
@@ -2605,9 +2611,10 @@ fn crosslink_reject_pow_block_citing_a_snapshot_off_its_own_chain() {
     gen.tip = Arc::new(Block {
         header: Arc::new(BlockHeader {
             version: 5,
-            fat_pointer_to_tfc,
+            bft_info: fat_pointer_to_tfc.bft_info(),
             ..*gen.tip.header
         }),
+        certificate: fat_pointer_to_tfc.signatures,
         ..gen.tip.as_ref().clone()
     });
     tf.push_instr_load_pow(&gen.tip, SHOULD_FAIL);
@@ -2880,9 +2887,9 @@ impl BlockGen {
                 difficulty_threshold,
                 nonce: HexDebug([0; 32]),
                 solution: work::equihash::Solution::Regtest([0; 36]),
-                fat_pointer_to_tfc,
+                bft_info: fat_pointer_to_tfc.bft_info(),
             }),
-
+            certificate: fat_pointer_to_tfc.signatures,
             transactions,
         })
     }
@@ -2938,7 +2945,7 @@ impl BlockGen {
             height,
             &self.history_tree,
             &block.transactions,
-            &header.fat_pointer_to_tfc,
+            &block.fat_pointer(),
         ));
         block.header = Arc::new(header);
         Arc::new(block)
@@ -4386,9 +4393,10 @@ fn point_tip_at_bft(gen: &mut BlockGen, fat_ptr: &FatPointerToTFC) -> Arc<Block>
     gen.tip = Arc::new(Block {
         header: Arc::new(BlockHeader {
             commitment_bytes: HexDebug(commitment_bytes),
-            fat_pointer_to_tfc: fat_ptr.clone(),
+            bft_info: fat_ptr.bft_info(),
             ..*gen.tip.header
         }),
+        certificate: fat_ptr.signatures.clone(),
         ..gen.tip.as_ref().clone()
     });
     gen.tip.clone()
@@ -7215,7 +7223,8 @@ fn twelve_seats_certified_tip(tf: &mut TF, network: Network, strict: bool) -> Ce
 /// `block` with `pointer` in place of its fat pointer, every other byte the same.
 fn block_with_certificate(block: &Arc<Block>, pointer: FatPointerToTFC) -> Arc<Block> {
     Arc::new(Block {
-        header: Arc::new(BlockHeader { fat_pointer_to_tfc: pointer, ..*block.header }),
+        header: Arc::new(BlockHeader { bft_info: pointer.bft_info(), ..*block.header }),
+        certificate: pointer.signatures,
         ..block.as_ref().clone()
     })
 }
@@ -7283,12 +7292,10 @@ fn crosslink_block_whose_body_certificate_is_not_the_committed_one_is_refused_co
     body_certificate_against_its_commitment(function_name!(), true);
 }
 
-/// The PoW header check (`block_check_header`) takes a header alone, and caps the fat pointer's
-/// signatures at the active roster's seats. The signatures are the block's certificate section,
-/// which the block's parser puts back into the header it hands the check, so the cap still
-/// applies: a copy of the honest block whose body carries thirteen signatures over the twelve
-/// seats is refused by the header check, before any certificate or commitment check. The
-/// control's copy carries ten, all real, and fails only the commitment.
+/// The body check (`block_check_body`) first caps the block's certificate section at the active
+/// roster's seats: a copy of the honest block whose body carries thirteen signatures over the
+/// twelve seats is refused there, before any certificate or commitment check. The control's copy
+/// carries ten, all real, and fails only the commitment.
 fn header_check_counts_the_body_certificate(name: &'static str, over_the_cap: bool) {
     set_test_name(name);
     let (mut tf, tip) = body_certificate_scene();

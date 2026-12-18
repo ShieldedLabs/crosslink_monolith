@@ -399,7 +399,7 @@ mod tests {
                         ChainPrefixItem::Pow(block) => {
                             let cited = block
                                 .header
-                                .fat_pointer_to_tfc
+                                .bft_info
                                 .points_at_block_hash()
                                 .0;
                             if prefix

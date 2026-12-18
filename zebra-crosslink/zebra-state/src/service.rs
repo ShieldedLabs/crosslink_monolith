@@ -621,9 +621,10 @@ impl ReadStateService {
     /// Return the header of the block identified by `hash_or_height`, searching all
     /// non-finalized chains before falling back to the finalized state.
     ///
-    /// Mirrors `block_from_any_chain`, but avoids deserializing the whole block. Needed for
-    /// the crosslink fat-pointer gate, which must resolve a *parent* that may be on a side
-    /// chain rather than the best chain.
+    /// Mirrors `block_from_any_chain`, but avoids deserializing the whole block, for a caller
+    /// that needs only the header of a block that may be on a side chain rather than the best
+    /// chain. The header has the fat pointer's `bft_info` but not its signatures, which are the
+    /// block's certificate.
     pub fn any_chain_block_header(
         &self,
         hash_or_height: crate::HashOrHeight,

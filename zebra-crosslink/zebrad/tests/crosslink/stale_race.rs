@@ -160,7 +160,7 @@ fn sweep_run(sweep: Sweep, k: usize, extent: usize, seed: u64) -> SweepRun {
 
     let fork = chain.gen.tip.hash();
     let mut stale_gen = chain.gen.clone();
-    let fork_ptr = chain.gen.tip.header.fat_pointer_to_tfc.clone();
+    let fork_ptr = chain.gen.tip.fat_pointer();
     let stale: Vec<Arc<Block>> = (0..stale_len)
         .map(|_| {
             stale_gen.next_block(&stale_miner);

@@ -104,6 +104,7 @@ fn chain_value_pool_change_propagates_transaction_value_balance_errors() {
         .expect("dummy header should deserialize");
     let block = Block {
         header: Arc::new(header),
+        certificate: Vec::new(),
         transactions: vec![Arc::new(coinbase)],
     };
 
@@ -214,7 +215,7 @@ fn blockheader_serialized_size() {
         // is fixed however many its block's certificate has.
         let mut v6 = header.clone();
         v6.version = 6;
-        v6.fat_pointer_to_tfc = crate::block::arbitrary::fat_pointer_with_signatures(3);
+        v6.bft_info = crate::block::arbitrary::fat_pointer_with_signatures(3).bft_info();
         assert_eq!(
             v6.zcash_serialize_to_vec().expect("serializes").len(),
             Header::serialized_size(&Network::Mainnet),

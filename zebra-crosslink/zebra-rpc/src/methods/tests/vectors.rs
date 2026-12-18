@@ -32,7 +32,7 @@ use zebra_network::{
 };
 use zebra_node_services::BoxError;
 use zebra_state::{
-    GetBlockTemplateChainInfo, IntoDisk, LatestChainTip, ReadRequest, ReadResponse,
+    GetBlockTemplateChainInfo, LatestChainTip, ReadRequest, ReadResponse,
     ReadStateService,
 };
 use zebra_test::mock_service::MockService;
@@ -1285,7 +1285,7 @@ async fn rpc_getblockheader() {
         let index = (neg_height + (blocks.len() as i32)) as usize;
 
         let expected_result =
-            GetBlockHeaderResponse::Raw(HexData(blocks[index].header.clone().as_bytes()));
+            GetBlockHeaderResponse::Raw(HexData(blocks[index].header.zcash_serialize_to_vec().expect("serializes")));
 
         let get_block = rpc
             .get_block_header(neg_height.to_string(), Some(false))

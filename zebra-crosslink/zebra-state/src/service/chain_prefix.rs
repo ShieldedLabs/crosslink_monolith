@@ -136,7 +136,7 @@ impl ChainPrefix {
                         index.get(
                             &block
                                 .header
-                                .fat_pointer_to_tfc
+                                .bft_info
                                 .points_at_block_hash(),
                         )
                     })
@@ -175,7 +175,7 @@ impl ChainPrefix {
             if let Some(&cited) = index.get(
                 &block
                     .header
-                    .fat_pointer_to_tfc
+                    .bft_info
                     .points_at_block_hash(),
             ) {
                 while next <= cited && next < kept {

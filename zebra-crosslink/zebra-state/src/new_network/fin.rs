@@ -144,15 +144,15 @@ pub(crate) fn chain_candidate(
     db: &ZebraDb,
     sigma: u64,
 ) -> Option<(Height, Hash)> {
-    let (tip_height, header) = match chain.and_then(Chain::tip_block) {
-        Some(tip) => (tip.height, tip.block.header.clone()),
+    let (tip_height, tip_block) = match chain.and_then(Chain::tip_block) {
+        Some(tip) => (tip.height, tip.block.clone()),
         None => {
             let (height, _) = db.tip()?;
-            (height, db.block_header(height.into())?)
+            (height, db.block(height.into())?)
         }
     };
 
-    let fat_pointer = &header.fat_pointer_to_tfc;
+    let fat_pointer = &tip_block.fat_pointer();
     if *fat_pointer == FatPointerToTFC::null() {
         return None;
     }

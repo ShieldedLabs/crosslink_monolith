@@ -107,11 +107,10 @@ pub struct Header {
     /// The Equihash solution.
     pub solution: Solution,
 
-    /// Crosslink fat pointer to the TFC this block cites. The header's bytes carry only its
-    /// `bft_info`; the signatures are the block's certificate section, which the block's parser
-    /// and the state put back here, so a header read alone has none.
-    #[serde(rename = "fat_pointer_to_bft_block")]
-    pub fat_pointer_to_tfc: bft::FatPointerToTFC,
+    /// The `bft_info` of the Crosslink fat pointer to the TFC this block cites: the TFC hash,
+    /// height and round. The pointer's signatures are the block's
+    /// [certificate](super::Block::certificate).
+    pub bft_info: bft::BftInfo,
     // A command string used during development.
     // pub temp_command_buf: CommandBuf2,
 }

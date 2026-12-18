@@ -4280,10 +4280,10 @@ pub fn sync(
                         //                  re-offers the block anyway.
                         //   Some(false) -> permanently invalid.
                         //   Some(true)  -> proceed.
-                        let child_fat_pointer = block_arc.header.fat_pointer_to_tfc.clone();
+                        let child_fat_pointer = block_arc.fat_pointer();
                         let parent_fat_pointer = read_state
-                            .any_chain_block_header(parent_hash.into())
-                            .map(|hdr| hdr.fat_pointer_to_tfc.clone());
+                            .block_from_any_chain(parent_hash.into())
+                            .map(|parent| parent.fat_pointer());
 
                         // Signatures dominate the Display form and never matter for "why is this
                         // stuck" -- hash + ovd + count is enough to identify the pointer.
@@ -4296,7 +4296,7 @@ pub fn sync(
                             let msg = format!("child fp {} / parent fp {} not resolvable yet", fp_brief(&child_fat_pointer), fp_brief(&parent_fp));
                             (bft::admit_fat_pointer(&bft::bft_chain().read().unwrap(), &crosslink_params, &read_state, parent_hash, &parent_fp, &child_fat_pointer, block::Height(height)), msg)
                         } else {
-                            // known_block() saw the parent but any_chain_block_header() did not;
+                            // known_block() saw the parent but block_from_any_chain() did not;
                             // the two views disagreeing is itself worth seeing in the log.
                             (None, format!("parent header {parent_hash} not found (child fp {})", fp_brief(&child_fat_pointer)))
                         };

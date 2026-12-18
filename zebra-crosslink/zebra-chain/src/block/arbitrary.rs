@@ -370,6 +370,7 @@ impl Arbitrary for Block {
         (Header::arbitrary_with(ledger_state), transactions_strategy)
             .prop_map(move |(header, transactions)| Self {
                 header: header.into(),
+                certificate: Vec::new(),
                 transactions,
             })
             .boxed()
@@ -802,7 +803,7 @@ impl Arbitrary for Header {
                         difficulty_threshold,
                         nonce,
                         solution,
-                        fat_pointer_to_tfc: FatPointerToTFC::null(),
+                        bft_info: BftInfo::NULL,
                     }
                 },
             )

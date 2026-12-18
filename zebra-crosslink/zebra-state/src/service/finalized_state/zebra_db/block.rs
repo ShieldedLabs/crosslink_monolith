@@ -39,7 +39,7 @@ use crate::{
     service::finalized_state::{
         disk_db::{DiskDb, DiskWriteBatch, ReadDisk, WriteDisk},
         disk_format::{
-            block::TransactionLocation,
+            block::{StoredHeader, TransactionLocation},
             transparent::{AddressBalanceLocationUpdates, OutputLocation},
         },
         zebra_db::{metrics::block_precommit_metrics, ZebraDb},
@@ -128,13 +128,18 @@ impl ZebraDb {
     // TODO: move this method to the start of the section
     #[allow(clippy::unwrap_in_result)]
     pub fn block_header(&self, hash_or_height: HashOrHeight) -> Option<Arc<block::Header>> {
+        Some(self.stored_block_header(hash_or_height)?.header)
+    }
+
+    /// Returns the header of the block with [`block::Hash`] or [`Height`], with the block's
+    /// certificate, if it exists in the finalized chain.
+    #[allow(clippy::unwrap_in_result)]
+    fn stored_block_header(&self, hash_or_height: HashOrHeight) -> Option<StoredHeader> {
         // Block Header
         let block_header_by_height = self.db.cf_handle("block_header_by_height").unwrap();
 
         let height = hash_or_height.height_or_else(|hash| self.height(hash))?;
-        let header = self.db.zs_get(&block_header_by_height, &height)?;
-
-        Some(header)
+        self.db.zs_get(&block_header_by_height, &height)
     }
 
     /// Returns the raw [`block::Header`] with [`block::Hash`] or [`Height`], if
@@ -158,7 +163,7 @@ impl ZebraDb {
     pub fn block(&self, hash_or_height: HashOrHeight) -> Option<Arc<Block>> {
         // Block
         let height = hash_or_height.height_or_else(|hash| self.height(hash))?;
-        let header = self.block_header(height.into())?;
+        let StoredHeader { header, certificate } = self.stored_block_header(height.into())?;
 
         // Transactions
 
@@ -175,6 +180,7 @@ impl ZebraDb {
 
         Some(Arc::new(Block {
             header,
+            certificate,
             transactions,
         }))
     }
@@ -185,7 +191,7 @@ impl ZebraDb {
     pub fn block_and_size(&self, hash_or_height: HashOrHeight) -> Option<(Arc<Block>, usize)> {
         let (raw_header, raw_txs) = self.raw_block(hash_or_height)?;
 
-        let header = Arc::<block::Header>::from_bytes(raw_header.raw_bytes());
+        let StoredHeader { header, certificate } = StoredHeader::from_bytes(raw_header.raw_bytes());
         let txs: Vec<_> = raw_txs
             .iter()
             .map(|raw_tx| Arc::<Transaction>::from_bytes(raw_tx.raw_bytes()))
@@ -209,6 +215,7 @@ impl ZebraDb {
 
         let block = Block {
             header,
+            certificate,
             transactions: txs,
         };
         Some((Arc::new(block), size))
@@ -753,8 +760,15 @@ impl DiskWriteBatch {
             ..
         } = finalized;
 
-        // Commit block header data
-        self.zs_insert(&block_header_by_height, height, &block.header);
+        // Commit block header data, with the block's certificate section
+        self.zs_insert(
+            &block_header_by_height,
+            height,
+            StoredHeader {
+                header: block.header.clone(),
+                certificate: block.certificate.clone(),
+            },
+        );
 
         // Index the block hash and height
         self.zs_insert(&hash_by_height, height, hash);

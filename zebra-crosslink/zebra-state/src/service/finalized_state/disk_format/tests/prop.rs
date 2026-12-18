@@ -1,5 +1,7 @@
 //! Randomised tests for the finalized disk format.
 
+use std::sync::Arc;
+
 use proptest::prelude::*;
 
 use zebra_chain::{
@@ -15,7 +17,7 @@ use zebra_chain::{
 use crate::service::finalized_state::{
     arbitrary::assert_value_properties,
     disk_format::{
-        block::MAX_ON_DISK_HEIGHT,
+        block::{StoredHeader, MAX_ON_DISK_HEIGHT},
         transparent::{
             AddressBalanceLocation, AddressLocation, AddressTransaction, AddressUnspentOutput,
             OutputLocation,
@@ -66,7 +68,10 @@ fn roundtrip_block_hash() {
 fn roundtrip_block_header() {
     let _init_guard = zebra_test::init();
 
-    proptest!(|(val in any::<block::Header>())| assert_value_properties(val));
+    proptest!(|(val in any::<block::Header>())| assert_value_properties(StoredHeader {
+        header: Arc::new(val),
+        certificate: Vec::new(),
+    }));
 }
 
 /// A stored header keeps its block's certificate section, the fat pointer's signatures, which
@@ -81,8 +86,11 @@ fn roundtrip_block_header_with_certificate() {
     )| {
         let mut header = header;
         header.version = 6;
-        header.fat_pointer_to_tfc = pointer;
-        assert_value_properties(header);
+        header.bft_info = pointer.bft_info();
+        assert_value_properties(StoredHeader {
+            header: Arc::new(header),
+            certificate: pointer.signatures,
+        });
     });
 }
 

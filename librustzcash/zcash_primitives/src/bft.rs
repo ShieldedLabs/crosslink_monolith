@@ -1286,6 +1286,91 @@ impl Default for HashKeys {
 /// (4).
 pub const BFT_INFO_SIZE: usize = 76 - 32;
 
+/// A fat pointer's `bft_info`: the vote it certifies without the signer's identity, so the TFC
+/// hash (32 bytes), height (u64 LE) and round with the precommit bit as its top bit (u32 LE). A
+/// PoW header carries this, and its block's certificate section carries the signatures.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct BftInfo(pub [u8; BFT_INFO_SIZE]);
+
+impl BftInfo {
+    /// The `bft_info` of a pointer to no TFC: all zeroes.
+    pub const NULL: Self = Self([0; BFT_INFO_SIZE]);
+
+    /// The `bft_info` of a precommit for `tfc_hash` at `height` in `round`.
+    pub fn from_parts(tfc_hash: TFCHash, height: BftHeight64, round: u32) -> Self {
+        let mut bytes = [0_u8; BFT_INFO_SIZE];
+        bytes[..32].copy_from_slice(&tfc_hash.0);
+        bytes[32..40].copy_from_slice(&height.0.to_le_bytes());
+        bytes[40..44].copy_from_slice(&(round | 0x80000000).to_le_bytes());
+        Self(bytes)
+    }
+
+    pub fn is_null(&self) -> bool {
+        *self == Self::NULL
+    }
+
+    pub fn points_at_block_hash(&self) -> TFCHash {
+        TFCHash(self.0[0..32].try_into().unwrap())
+    }
+
+    /// The vote this names, with a zero signer identity.
+    pub fn get_vote_template(&self) -> Vote {
+        let mut vote_bytes = [0_u8; 76];
+        vote_bytes[32..76].copy_from_slice(&self.0);
+        Vote::from_bytes(&vote_bytes)
+    }
+
+    /// The fat pointer this names, certified by `signatures`.
+    pub fn with_signatures(self, signatures: Vec<FatPointerSignature>) -> FatPointerToTFC {
+        FatPointerToTFC {
+            vote_for_block_without_finalizer_public_key: self.0,
+            signatures,
+        }
+    }
+
+    fn fmt_fields(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "hash:")?;
+        for b in &self.0[0..32] {
+            write!(f, "{:02x}", b)?;
+        }
+        write!(f, " ovd:")?;
+        for b in &self.0[32..] {
+            write!(f, "{:02x}", b)?;
+        }
+        Ok(())
+    }
+}
+
+impl std::fmt::Display for BftInfo {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "{{")?;
+        self.fmt_fields(f)?;
+        write!(f, "}}")
+    }
+}
+
+impl std::fmt::Debug for BftInfo {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "BftInfo")?;
+        std::fmt::Display::fmt(self, f)
+    }
+}
+
+/// Its JSON is the 88-char hex string of its bytes.
+impl serde::Serialize for BftInfo {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&hex::encode(self.0))
+    }
+}
+impl<'de> serde::Deserialize<'de> for BftInfo {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let hex_str = <std::string::String as serde::Deserialize>::deserialize(deserializer)?;
+        let mut bytes = [0_u8; BFT_INFO_SIZE];
+        hex::decode_to_slice(hex_str, &mut bytes).map_err(serde::de::Error::custom)?;
+        Ok(Self(bytes))
+    }
+}
+
 /// A vote signature for a block: the signer's identity, then its tagged signature, whose tag
 /// gives its scheme and length.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
@@ -1326,6 +1411,26 @@ impl FatPointerSignature {
     }
 }
 
+/// The serialized size of the certificate section [`write_certificate`] writes.
+pub fn certificate_size(signatures: &[FatPointerSignature]) -> usize {
+    2 + signatures.iter().map(FatPointerSignature::serialized_size).sum::<usize>()
+}
+
+/// Writes the certificate section a block carries between its header and its transactions:
+/// the signature count, then each signature.
+pub fn write_certificate<W: std::io::Write>(signatures: &[FatPointerSignature], mut writer: W) -> Result<(), std::io::Error> {
+    writer.write_u16::<LittleEndian>(signatures.len() as u16)?;
+    for signature in signatures {
+        signature.write(&mut writer)?;
+    }
+    Ok(())
+}
+
+/// Whether a certificate has no more signatures than `params`' active roster has seats.
+pub fn certificate_fits_active_roster(signatures: &[FatPointerSignature], params: &ZcashCrosslinkParameters) -> bool {
+    signatures.len() <= params.active_roster_max_n
+}
+
 /// A bundle of signed votes for a block
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub struct FatPointerToTFC {
@@ -1340,14 +1445,8 @@ pub type FatPointerToBftBlock = FatPointerToTFC;
 
 impl std::fmt::Display for FatPointerToTFC {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        write!(f, "{{hash:")?;
-        for b in &self.vote_for_block_without_finalizer_public_key[0..32] {
-            write!(f, "{:02x}", b)?;
-        }
-        write!(f, " ovd:")?;
-        for b in &self.vote_for_block_without_finalizer_public_key[32..] {
-            write!(f, "{:02x}", b)?;
-        }
+        write!(f, "{{")?;
+        self.bft_info().fmt_fields(f)?;
         write!(f, " signatures:[")?;
         for (i, s) in self.signatures.iter().enumerate() {
             write!(f, "{{pk:{}", s.pub_key)?;
@@ -1380,27 +1479,20 @@ impl FatPointerToTFC {
     }
 
     pub fn from_parts(tfc_hash: TFCHash, height: BftHeight64, round: u32, signatures: &[FatPointerSignature]) -> Self {
-        let mut vote_for_block_without_finalizer_public_key = [0_u8; BFT_INFO_SIZE];
-        vote_for_block_without_finalizer_public_key[..32].copy_from_slice(&tfc_hash.0);
-        vote_for_block_without_finalizer_public_key[32..40].copy_from_slice(&height.0.to_le_bytes());
-        vote_for_block_without_finalizer_public_key[40..44].copy_from_slice(&(round | 0x80000000).to_le_bytes());
-        Self {
-            vote_for_block_without_finalizer_public_key,
-            signatures: signatures.to_vec(),
-        }
+        BftInfo::from_parts(tfc_hash, height, round).with_signatures(signatures.to_vec())
     }
 
     pub fn null() -> Self {
-        Self {
-            vote_for_block_without_finalizer_public_key: [0_u8; BFT_INFO_SIZE],
-            signatures: Vec::new(),
-        }
+        BftInfo::NULL.with_signatures(Vec::new())
+    }
+
+    /// What a block header carries of this pointer: everything but its signatures.
+    pub fn bft_info(&self) -> BftInfo {
+        BftInfo(self.vote_for_block_without_finalizer_public_key)
     }
 
     pub fn get_vote_template(&self) -> Vote {
-        let mut vote_bytes = [0_u8; 76];
-        vote_bytes[32..76].copy_from_slice(&self.vote_for_block_without_finalizer_public_key);
-        Vote::from_bytes(&vote_bytes)
+        self.bft_info().get_vote_template()
     }
 
     pub fn inflate(&self) -> Vec<(Vote, &scheme::TaggedSignature)> {
@@ -1417,7 +1509,7 @@ impl FatPointerToTFC {
 
     /// Whether this pointer carries no more signatures than `params`' active roster has seats.
     pub fn fits_active_roster(&self, params: &ZcashCrosslinkParameters) -> bool {
-        self.signatures.len() <= params.active_roster_max_n
+        certificate_fits_active_roster(&self.signatures, params)
     }
 
     /// Whether every signature verifies under the hot key `hot_key` names for its signer. Each
@@ -1443,35 +1535,24 @@ impl FatPointerToTFC {
         })
     }
     pub fn points_at_block_hash(&self) -> TFCHash {
-        TFCHash(
-            self.vote_for_block_without_finalizer_public_key[0..32]
-                .try_into()
-                .unwrap(),
-        )
+        self.bft_info().points_at_block_hash()
     }
 
-    /// The same pointer with no signatures: what a block header carries of it, its `bft_info`.
+    /// The same pointer with no signatures: its [`bft_info`](Self::bft_info) as a pointer.
     pub fn without_signatures(&self) -> Self {
-        Self {
-            vote_for_block_without_finalizer_public_key: self.vote_for_block_without_finalizer_public_key,
-            signatures: Vec::new(),
-        }
+        self.bft_info().with_signatures(Vec::new())
     }
 
     /// The serialized size of the certificate section [`FatPointerToTFC::write_certificate`]
     /// writes.
     pub fn certificate_size(&self) -> usize {
-        2 + self.signatures.iter().map(FatPointerSignature::serialized_size).sum::<usize>()
+        certificate_size(&self.signatures)
     }
 
-    /// Writes the certificate section a block carries between its header and its transactions:
-    /// the signature count, then each signature.
-    pub fn write_certificate<W: std::io::Write>(&self, mut writer: W) -> Result<(), std::io::Error> {
-        writer.write_u16::<LittleEndian>(self.signatures.len() as u16)?;
-        for signature in &self.signatures {
-            signature.write(&mut writer)?;
-        }
-        Ok(())
+    /// Writes this pointer's signatures as a block's certificate section; see
+    /// [`write_certificate`].
+    pub fn write_certificate<W: std::io::Write>(&self, writer: W) -> Result<(), std::io::Error> {
+        write_certificate(&self.signatures, writer)
     }
 
 // impl ZcashSerialize for FatPointerToTFC {
@@ -1492,7 +1573,7 @@ impl FatPointerToTFC {
     }
 // }
 
-    /// Reads the certificate section [`FatPointerToTFC::write_certificate`] wrote.
+    /// Reads the certificate section [`write_certificate`] wrote.
     pub fn read_certificate<R: std::io::Read>(mut reader: R) -> Result<Vec<FatPointerSignature>, std::io::Error> {
         let len = reader.read_u16::<LittleEndian>()?;
         // Checked before allocating: len comes off the wire, and unchecked it would reserve up to

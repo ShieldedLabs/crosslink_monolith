@@ -162,9 +162,9 @@ pub fn fixup_aggregated_stakes(
             // // which is right whenever BFT kept up. If it did not, the replay disagrees with the
             // // stored rows and the mismatch check below refuses to write anything: wrong rows are
             // // never produced, the repair just declines.
-            // let cert_advanced = block.header.fat_pointer_to_tfc.points_at_block_hash()
+            // let cert_advanced = block.header.bft_info.points_at_block_hash()
             // != prev_fat_pointer.points_at_block_hash();
-            // prev_fat_pointer = block.header.fat_pointer_to_tfc.clone();
+            // prev_fat_pointer = block.fat_pointer();
 
             // The live path burns before the activation block's own staking
             // actions and reward (`NonFinalizedState::validate_and_commit`), so

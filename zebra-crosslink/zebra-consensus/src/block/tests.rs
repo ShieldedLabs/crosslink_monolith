@@ -81,6 +81,7 @@ static INVALID_COINBASE_TRANSCRIPT: Lazy<
     // Test 1: Empty transaction
     let block1 = Block {
         header: header.clone().into(),
+        certificate: Vec::new(),
         transactions: Vec::new(),
     };
 
@@ -92,6 +93,7 @@ static INVALID_COINBASE_TRANSCRIPT: Lazy<
     transactions.push(tx);
     let block2 = Block {
         header: header.into(),
+        certificate: Vec::new(),
         transactions,
     };
 
@@ -478,6 +480,7 @@ fn funding_stream_validation_failure() -> Result<(), Report> {
     let transactions: Vec<Arc<zebra_chain::transaction::Transaction>> = vec![Arc::new(tx)];
     let block = Block {
         header: block.header.clone(),
+        certificate: Vec::new(),
         transactions,
     };
 
@@ -916,14 +919,14 @@ mod proof_of_work_hash {
             }));
             let mut header = header;
             header.version = version;
-            header.fat_pointer_to_tfc = pointer;
+            header.bft_info = pointer.bft_info();
             header.difficulty_threshold = network.target_difficulty_limit().to_compact();
             let threshold = network.target_difficulty_limit();
             let height = Height(height);
             let hash = header.hash();
             let compared = hash;
             let mut swapped = header.clone();
-            swapped.fat_pointer_to_tfc = other_pointer;
+            swapped.bft_info = other_pointer.bft_info();
             prop_assert_eq!(swapped.hash(), hash);
 
             let result = check::difficulty_is_valid(&header, &network, &height, &hash);

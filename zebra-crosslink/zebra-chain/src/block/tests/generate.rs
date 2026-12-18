@@ -137,6 +137,7 @@ fn multi_transaction_block(oversized: bool) -> Block {
     // Add the transactions into a block
     let block = Block {
         header: block_header.into(),
+        certificate: Vec::new(),
         transactions,
     };
 
@@ -209,6 +210,7 @@ fn single_transaction_block_many_inputs(oversized: bool) -> Block {
 
     let block = Block {
         header: block_header.into(),
+        certificate: Vec::new(),
         transactions,
     };
 
@@ -279,6 +281,7 @@ fn single_transaction_block_many_outputs(oversized: bool) -> Block {
 
     let block = Block {
         header: block_header.into(),
+        certificate: Vec::new(),
         transactions,
     };
 

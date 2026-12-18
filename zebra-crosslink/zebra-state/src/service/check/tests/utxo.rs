@@ -191,6 +191,7 @@ fn remaining_transaction_value_scales_linearly() {
 
     let block = Arc::new(Block {
         header: genesis.header,
+        certificate: Vec::new(),
         transactions,
     });
 

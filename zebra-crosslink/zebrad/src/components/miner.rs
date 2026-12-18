@@ -464,10 +464,10 @@ where
         // built with, which stays valid — anything that would invalidate it (a new tip,
         // new transactions) changes another header field and does cancel the solve.
         template_sender.send_if_modified(|old_block| {
-            if let Some(old_header) = old_block.as_ref().map(|b| b.header.clone()) {
+            if let Some(old_block) = old_block.as_ref() {
                 let mut new_header = zebra_chain::block::Header::clone(&block.header);
-                new_header.time = old_header.time;
-                if new_header == *old_header {
+                new_header.time = old_block.header.time;
+                if new_header == *old_block.header && block.certificate == old_block.certificate {
                     return false;
                 }
             }

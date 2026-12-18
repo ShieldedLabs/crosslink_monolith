@@ -104,7 +104,7 @@ fn pow_inspection(block: &Block) -> BlockInspection {
         height: block.coinbase_height().map(|h| h.0 as u64),
         parent_hash: BlockHash(block.header.previous_block_hash.0),
         time: block.header.time.timestamp(),
-        fat_pointer: block.header.fat_pointer_to_tfc.to_string(),
+        fat_pointer: block.fat_pointer().to_string(),
         transactions: block.transactions.iter().map(|tx| TxInspection {
             hash: format!("{}", tx.hash()),
             is_coinbase: matches!(tx.inputs().first(), Some(transparent::Input::Coinbase { .. })),
@@ -306,7 +306,7 @@ impl VizScene {
                 is_best_chain: best_chain.contains(&this_hash),
                 is_finalized: finalized_chain.contains(&this_hash),
                 knowledge: crosslink_visualizer_link::BcKnowledge::FullBlock,
-                points_at_tfc: b.header.fat_pointer_to_tfc.points_at_block_hash(),
+                points_at_tfc: b.header.bft_info.points_at_block_hash(),
                 pointed_at_by_bft_height: pointed_at_by
                     .get(&this_hash)
                     .copied()
@@ -838,7 +838,7 @@ impl VizResponder {
                 is_best_chain,
                 is_finalized,
                 knowledge: crosslink_visualizer_link::BcKnowledge::FullBlock,
-                points_at_tfc: bc.header.fat_pointer_to_tfc.points_at_block_hash(),
+                points_at_tfc: bc.header.bft_info.points_at_block_hash(),
                 pointed_at_by_bft_height: self.bft_pointing_heights.get(&this_hash).copied().unwrap_or(u64::MAX),
                 work: bc.header.difficulty_threshold.to_work()
                     .map(|w| u64::try_from(w.as_u128()).unwrap_or(u64::MAX))
@@ -870,7 +870,7 @@ impl VizResponder {
         let bft_hash_to_height = &internal.hash_to_height;
         let pointers = |lists: &[&Vec<(ZebBlockHeight, ZebBlockHash, Arc<Block>)>]| -> Vec<Option<usize>> {
             lists.iter().flat_map(|list| list.iter()).filter_map(|(_, _, bc)| {
-                let ptr = bc.header.fat_pointer_to_tfc.points_at_block_hash();
+                let ptr = bc.header.bft_info.points_at_block_hash();
                 (ptr.0 != [0u8; 32]).then(|| bft_hash_to_height.get(&ptr).map(|h| h.index()))
             }).collect()
         };

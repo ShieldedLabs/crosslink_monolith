@@ -3,6 +3,7 @@
 use std::{
     env,
     io::{ErrorKind, Write as _},
+    sync::Arc,
 };
 
 use proptest::{prelude::*, test_runner::Config};
@@ -107,9 +108,9 @@ proptest! {
 
         let mut header = header;
         header.version = version;
-        header.fat_pointer_to_tfc = pointer;
+        header.bft_info = pointer.bft_info();
         let mut swapped = header.clone();
-        swapped.fat_pointer_to_tfc = other_pointer;
+        swapped.bft_info = other_pointer.bft_info();
 
         let mut prefix = Vec::new();
         header.zcash_serialize_without_fat_pointer(&mut prefix)?;
@@ -123,19 +124,26 @@ proptest! {
         prop_assert_eq!(header.hash(), Hash(writer.finish()));
         prop_assert_eq!(header.hash(), swapped.hash());
 
-        // A header read alone keeps its pointer's bft_info and none of its signatures; with the
-        // certificate section after it, it keeps both.
+        // A header keeps its pointer's bft_info from version 5. Its block carries the pointer's
+        // signatures in the certificate section after it, and reads back with both.
         let alone: Header = bytes.zcash_deserialize_into()?;
-        let mut with_certificate = Vec::new();
-        header.zcash_serialize_with_certificate(&mut with_certificate)?;
-        let whole = Header::zcash_deserialize_with_certificate(&with_certificate[..])?;
+        let block = Block {
+            header: Arc::new(header.clone()),
+            certificate: pointer.signatures.clone(),
+            transactions: Vec::new(),
+        };
+        let block_bytes = block.zcash_serialize_to_vec()?;
+        let whole: Block = block_bytes.zcash_deserialize_into()?;
+        prop_assert!(block_bytes.starts_with(&bytes));
         if version == 4 {
-            prop_assert_eq!(&alone.fat_pointer_to_tfc, &FatPointerToTFC::null());
-            prop_assert_eq!(&with_certificate, &bytes);
+            prop_assert_eq!(alone.bft_info, BftInfo::NULL);
+            prop_assert_eq!(block_bytes.len(), bytes.len() + 1);
+            prop_assert!(whole.certificate.is_empty());
         } else {
-            prop_assert_eq!(&alone.fat_pointer_to_tfc, &header.fat_pointer_to_tfc.without_signatures());
-            prop_assert_eq!(&whole, &header);
-            prop_assert_eq!(with_certificate.len(), bytes.len() + header.fat_pointer_to_tfc.certificate_size());
+            prop_assert_eq!(&alone, &header);
+            prop_assert_eq!(block_bytes.len(), bytes.len() + pointer.certificate_size() + 1);
+            prop_assert_eq!(&whole, &block);
+            prop_assert_eq!(whole.fat_pointer(), pointer);
         }
 
         // A version 4 header is written without a pointer, which the wallet's reader requires.

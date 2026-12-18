@@ -45,12 +45,15 @@ pub use header::{
     Header, ZCASH_BLOCK_VERSION,
 };
 pub use height::{Height, HeightDiff, TryIntoHeight};
-pub use serialize::{max_block_bytes_at, SerializedBlock, FEATURENET_SMALL_BLOCK_BYTES, MAX_BLOCK_BYTES};
+pub use serialize::{
+    max_block_bytes_at, read_header_and_certificate, write_header_and_certificate, SerializedBlock,
+    FEATURENET_SMALL_BLOCK_BYTES, MAX_BLOCK_BYTES,
+};
 
 #[cfg(any(test, feature = "proptest-impl"))]
 pub use arbitrary::LedgerState;
 
-pub use zcash_primitives::bft::{TFC, TFCAndFatPointerToIt, BftBootstrap, FatPointerSignature, FatPointerToTFC, PROTOTYPE_PARAMETERS, PROTOTYPE_STAKING, PubKeyID, StakingParameters, ZcashCrosslinkParameters};
+pub use zcash_primitives::bft::{TFC, TFCAndFatPointerToIt, BftBootstrap, BftInfo, FatPointerSignature, FatPointerToTFC, PROTOTYPE_PARAMETERS, PROTOTYPE_STAKING, PubKeyID, StakingParameters, ZcashCrosslinkParameters};
 
 /// A Zcash block, containing a header and a list of transactions.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -61,6 +64,10 @@ pub use zcash_primitives::bft::{TFC, TFCAndFatPointerToIt, BftBootstrap, FatPoin
 pub struct Block {
     /// The block header, containing block metadata.
     pub header: Arc<Header>,
+    /// The signatures of the fat pointer whose `bft_info` the header carries: the certificate
+    /// section, which a block from header version 5 carries between its header and its
+    /// transactions.
+    pub certificate: Vec<FatPointerSignature>,
     /// The block transactions.
     pub transactions: Vec<Arc<Transaction>>,
 }
@@ -98,6 +105,12 @@ impl Block {
     /// Compute the hash of this block.
     pub fn hash(&self) -> Hash {
         Hash::from(self)
+    }
+
+    /// The fat pointer this block carries: its header's `bft_info`, certified by its
+    /// certificate.
+    pub fn fat_pointer(&self) -> FatPointerToTFC {
+        self.header.bft_info.with_signatures(self.certificate.clone())
     }
 
     /// Get the parsed block [`Commitment`] for this block.
