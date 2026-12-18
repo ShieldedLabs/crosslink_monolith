@@ -5799,7 +5799,7 @@ fn import_signing_floor_scene(test_name: &'static str, held: bool) {
     }
     tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
     if held {
-        // Not running, D28 has signed nothing at 1.0 when the file's TFC arrives.
+        // Not running, D28 has signed nothing at 1.0 before the file's TFC arrives.
         tf.push_instr_expect_bft_restores(1, Some(true), 0);
     } else {
         // Any proposal of the node's at 1.0: signing it goes through the signing image, as every vote does.
@@ -5811,6 +5811,9 @@ fn import_signing_floor_scene(test_name: &'static str, held: bool) {
     tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
     // Above the file's last TFC, D28 starts.
     tf.push_instr_expect_bft_step(2, 0, None, 0);
+    // Everything the node sent is still on record at 2.0. Held, it sent no proposal at 1.0; the
+    // control's proposal there still counts, so this check sees what was sent below the floor.
+    tf.push_instr_expect_bft_sent(2, 1, 0, None, if held { SHOULD_FAIL } else { 0 });
     tf.push_instr_expect_node_alive(0);
 
     let bytes = tf.write_to_bytes();
