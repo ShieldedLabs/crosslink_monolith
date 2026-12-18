@@ -5768,9 +5768,10 @@ fn push_scene_decision(tf: &mut TF, (_, block, fat_ptr): &SceneDecision, flags: 
 }
 
 /// #469: a node importing a chain prefix with its finalizer key signs nothing at the heights the
-/// file decides. The node proposes 1.0; the file decides height 1 as an import, a little after
-/// tenderlink starts. Read the way `import-chain` reads it, the file holds tenderlink's signing to
-/// its last TFC, so the node never proposes a value of its own that races the file's.
+/// file decides. The node would propose 1.0; the file decides height 1 as an import, a little
+/// after BFT reaches it. Read the way `import-chain` reads it, the file holds D28 back until the
+/// decided chain passes its last TFC, so the node never proposes a value of its own that races
+/// the file's.
 #[test]
 fn crosslink_chain_prefix_import_signs_nothing_at_the_heights_it_loads() {
     import_signing_floor_scene(function_name!(), true);
@@ -5790,16 +5791,25 @@ fn import_signing_floor_scene(test_name: &'static str, held: bool) {
     let scene = bft_rounds_scene(&mut tf, &[true]);
     let decided = bft_rounds_decisions(&scene, 20, 1);
 
-    // Tenderlink runs at height 1, where the node proposes round 0, before the file's TFC loads.
+    // BFT reaches height 1, where the node proposes round 0, before the file's TFC loads. Held,
+    // D28 does not start below the file's last TFC at all; without the hold it runs and proposes.
     tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
-    tf.push_instr_expect_bft_proposer(TF_BFT_THE_NODE, 1, 0, 0);
+    if !held {
+        tf.push_instr_expect_bft_proposer(TF_BFT_THE_NODE, 1, 0, 0);
+    }
     tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
-    // Any proposal of the node's at 1.0: signing it goes through the signing image, as every vote does.
-    tf.push_instr_expect_bft_sent(2, 1, 0, None, if held { SHOULD_FAIL } else { 0 });
+    if held {
+        // Not running, D28 has signed nothing at 1.0 when the file's TFC arrives.
+        tf.push_instr_expect_bft_restores(1, Some(true), 0);
+    } else {
+        // Any proposal of the node's at 1.0: signing it goes through the signing image, as every vote does.
+        tf.push_instr_expect_bft_sent(2, 1, 0, None, 0);
+    }
 
     push_scene_decision(&mut tf, &decided[0], 0);
     tf.push_instr_expect_pos_chain_length(2, 0);
     tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+    // Above the file's last TFC, D28 starts.
     tf.push_instr_expect_bft_step(2, 0, None, 0);
     tf.push_instr_expect_node_alive(0);
 
