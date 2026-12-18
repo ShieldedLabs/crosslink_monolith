@@ -45,3 +45,49 @@ recursive way can take over the proving.
 - Key rotation, slashing forks, reorgs, BFT rounds and timing, and the real network.
 - The proof is outside consensus: no block commits to it.
 - Parameters are toy-sized: 128 signatures per key, 64-bit digests, 10-bit proof of work.
+
+## Epoch
+
+Measured 2026-12-18 on this laptop (Intel i7-12700H, 20 threads, Windows 11), on
+`ShieldedLabs/epoch-joinsplit` at `dc0f196`: its one circuit, an Orchard Recovery JoinSplit of
+2^21 64-bit words, proven by `target/release/examples/recovery <workers> 1`, one process a sample.
+
+Epoch's fast field arithmetic exists only for ARM. On x86 it falls back to a bit-by-bit
+carry-less multiply, and one proof took 853 s on one worker. A 7-line local change makes
+`clmul64` in `src/field/gf128.rs` use the x86 `pclmulqdq` instruction (the repo's field tests
+pass with it); every figure below uses it. Epoch on x86 needs that change upstream or in a fork.
+
+| Workers | Prove (s), 3 runs | Verify (ms) | Proof (bytes) | Peak memory (MB) |
+|---:|---|---:|---:|---:|
+| 1 | 8.45, 8.28, 8.22 | 268 to 291 | 80,556 to 80,972 | 113 |
+| 4 | 2.47, 2.47, 2.41 | 74 to 79 | 80,428 to 81,260 | 117 |
+| 8 | 1.81, 1.80, 1.87 | 54 to 64 | 80,588 to 81,516 | 120 |
+| 16 | 1.83, 1.81, 1.74 | 60 to 74 | 80,396 to 81,196 | 132 |
+
+Run under `run_one.sh` at 100% CPU; the prover used about 4 cores' worth at 8 workers or more.
+
+**Hashes proven a second, H (an estimate).** The circuit holds only 66 BLAKE3 compressions, so H
+is read off its size. In `lean/Circuit/Blake3.lean` a compression frame is 896 input bits, 336
+32-bit additions and a 256-bit output: 11,904 witness bits, 186 words, which the chip pads to a
+stride of 256 words (`minStrideLog := 8`); its about 11,000 gate rows likewise pad to 256
+packets. A circuit of this size, 2^21 words and 2^21 packets, therefore holds 8,192
+compressions. If proving time depends on size and not on the gate mix, H = 8,192 / 1.81 s, about
+4,500 compressions a second at 8 workers. A hash-only circuit would measure it directly; none was
+written.
+
+**BLINCS verification, V.** 560 BLAKE3 compressions with chain steps pooled, 1,061 without, which
+a static circuit needs unless it adds a routing network (`blincs-paper`, `BLINCS_COMPARISON.tex`
+lines 397 and 513). Signature 6,656 bytes, key 48 bytes, 10^9 signatures a key.
+
+**Verdict: viable.** Phillip's bar: 4 BLINCS signers proven within 60 s here, and a new circuit
+can be built here.
+1. 4 x 1,061 = 4,244 compressions, about 0.9 s, inside one proof of this size.
+2. `./check prepare` ran the Lean export (`lake exe export_recovery`) and the Rust build here. A
+   new circuit touches: new frames and a root beside `lean/Circuit/JoinSplit.lean`, a compile
+   entry like `lean/Circuit/Recovery.lean`, an export entry like `lean/ExportRecovery.lean`,
+   the `parameters` and `pack` examples, and on the Rust side `src/composition/layout.rs`,
+   `src/composition/recovery.rs`, `src/recovery.rs` (public input) and `src/r1cs/witness/`.
+
+The long-term bar, 1,000 signers in 10 s, needs 106,100 compressions a second (56,000 pooled):
+about 24 times this laptop's estimated H (12 times pooled). No merging, folding or in-circuit
+verifier exists in Epoch's public repositories, so recursion is still to be designed.
