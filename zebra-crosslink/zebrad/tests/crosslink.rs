@@ -5999,7 +5999,7 @@ fn zkp_sync_scene(mode: ZkpSync) -> Vec<u8> {
     let proving = !matches!(mode, ZkpSync::Signatures | ZkpSync::NoProof);
     let stripped_below = if mode == ZkpSync::Signatures { 0 } else { DECIDED };
 
-    let mut prover = zkp::Prover::new(seats);
+    let mut prover = zkp::Prover::new(zkp::Tree::Tfc, seats);
     let mut parent = FatPointerToTFC::from_parts(scene.genesis().blake3_hash(), BftHeight64(0), 0, &[]);
     let mut decided: Vec<SceneDecision> = Vec::new();
     for height in 1..=DECIDED {
@@ -6029,9 +6029,10 @@ fn zkp_sync_scene(mode: ZkpSync) -> Vec<u8> {
         let started = std::time::Instant::now();
         let mut packet = prover.proof_packet().expect("the proof compresses");
         println!("zkp: compressed in {:?}; proof message {} bytes", started.elapsed(), packet.len());
-        let proof_len = u32::from_le_bytes(packet[11..15].try_into().unwrap()) as usize;
+        // Type, tree, leaf count, seats, then the proof's length.
+        let proof_len = u32::from_le_bytes(packet[12..16].try_into().unwrap()) as usize;
         match mode {
-            ZkpSync::TamperedProof => packet[15 + proof_len / 2] ^= 0x10,
+            ZkpSync::TamperedProof => packet[16 + proof_len / 2] ^= 0x10,
             ZkpSync::TamperedLeaf => {
                 let last_leaf = packet.len() - 32;
                 packet[last_leaf] ^= 1;

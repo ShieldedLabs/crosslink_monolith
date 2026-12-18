@@ -962,6 +962,15 @@ pub fn certificate_is_valid(fat_pointer: &FatPointerToTFC, bft_height: BftHeight
     fat_pointer.validate_signatures(&voting.vote_namespace)
 }
 
+/// As [certificate_is_valid], for the fat pointer a PoW block carries: a hash-based one without
+/// signatures may also be covered by the PoW tree proof this node holds
+/// ([super::zkp::pow_pointer_is_valid]).
+pub fn pow_pointer_is_valid(fat_pointer: &FatPointerToTFC, bft_height: BftHeight64, voting: &VotingRoster) -> bool {
+    let Some(zk) = &fat_pointer.zk else { return certificate_is_valid(fat_pointer, bft_height, voting) };
+    let vote = fat_pointer.get_vote_template();
+    vote.height == bft_height && vote.typ && super::zkp::pow_pointer_is_valid(fat_pointer, zk, bft_height, voting)
+}
+
 /// Build the tenderlink consensus roster from the stored roster, excluding any finalizer in
 /// `terminated` (terminated by a user-led slashfork; see [`terminated_finalizers_at`]). Pass an
 /// empty set to build the roster unfiltered.
@@ -1311,7 +1320,7 @@ pub fn admit_fat_pointer(
     if let Some(h) = child_index {
         if read_state.network().is_nu_active(NetworkUpgrade::FeaturenetUpgrade2, pow_block_height.0.into()) {
             let voting = chain.voting_rosters.get(h).expect("voting_rosters is indexed like blocks, and h resolved");
-            if !certificate_is_valid(child_fat_pointer, BftHeight64::from_index(h), voting) {
+            if !pow_pointer_is_valid(child_fat_pointer, BftHeight64::from_index(h), voting) {
                 return Some(CrosslinkVerdict::Reject);
             }
         }

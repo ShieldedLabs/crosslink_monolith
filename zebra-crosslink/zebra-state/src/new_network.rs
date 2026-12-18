@@ -4117,9 +4117,9 @@ pub fn sync(
 
             } else if packet_type == PACKET_TYPE_ZKP_PROOF {
                 // A proof of certificates lets their stripped forms through `certificate_is_valid`
-                // below; it decides nothing by itself.
+                // (TFC tree) or `pow_pointer_is_valid` (PoW tree); it decides nothing by itself.
                 match zkp::accept_proof(msg) {
-                    Ok(n) => tracing::info!(name: "zkp.proof_accepted", peer = ?connection_address, n, "a peer's proof covers the first {n} TFC certificates"),
+                    Ok((tree, n)) => tracing::info!(name: "zkp.proof_accepted", peer = ?connection_address, ?tree, n, "this node holds a proof of the first {n} leaves of the {tree:?} tree"),
                     Err(reason) => tracing::warn!(name: "zkp.proof_refused", peer = ?connection_address, "ZKP_PROOF refused: {reason}"),
                 }
 

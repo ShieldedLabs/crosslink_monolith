@@ -6,12 +6,22 @@
 //! round with the commit bit), and `pk_j` is the seat's hash-based public key. A certificate
 //! ([ZkCertificate]) names its signers by a bitmap over the roster's seats and commits to their
 //! signatures by `R`, the Merkle root over the seats; its commitment is `C = h2(h2(T, bitmap), R)`
-//! and its leaf in the certificate tree is `h2(C, rc)`, `rc` the padded roster's commitment.
+//! and its leaf in a certificate tree is `h2(C, rc)`, `rc` the padded roster's commitment.
 //!
-//! Leaf `i` of the certificate tree is the certificate of BFT height `i + 1` as height `i + 2`'s
-//! parent link names it, which is also the certificate a peer serves for that height. A proof of the
-//! first `n` leaves, checked once, lets a node take those certificates without signatures: it
-//! recomputes each leaf from what it has validated and compares it with the leaf the proof covers.
+//! A TFC is certified twice, by two authors who may pick different quorums: by its child TFC's
+//! parent link, and by the fat pointer of each PoW block that names it. So there are two trees,
+//! each with its own running proof by the same step circuit ([Tree]):
+//! - The TFC tree. Leaf `i` is the certificate of BFT height `i + 1` as height `i + 2`'s parent
+//!   link names it, which is also the certificate a peer serves for that height.
+//! - The PoW tree. Leaf 0 is a fixed marker certificate ([pow_marker_leaf]), so that neither
+//!   tree's proof passes as the other's. Then one leaf per final PoW block whose fat pointer
+//!   differs from its parent block's ([adds_pow_leaf]), in block order. Only final blocks are
+//!   proven, so the tree never rewinds.
+//!
+//! A proof of the first `n` leaves of a tree, checked once, lets a node take certificates without
+//! signatures: it recomputes each leaf from what it has validated and compares it with the leaf
+//! the proof covers, by position in the TFC tree ([certificate_is_valid]), and, for a PoW block's
+//! pointer, also by membership in the PoW tree ([pow_pointer_is_valid]).
 //!
 //! Every certificate is proven by one fixed circuit, so the seat count is fixed for the network:
 //! its `active_roster_max_n`, with empty seats past the roster's members.
@@ -21,7 +31,7 @@
 //! signatures by `r_b`, their BLAKE3 Merkle root, and may carry one Epoch aggregate proof in their
 //! place. Aggregates exist only at the circuit's four seats.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, RwLock};
 
@@ -38,7 +48,7 @@ use zcash_primitives::bft::{
 
 use super::bft::VotingRoster;
 
-/// A proof of the first `n` certificates, with the `n` leaves it covers.
+/// A proof of the first `n` leaves of one [Tree], with the `n` leaves it covers.
 pub const PACKET_TYPE_ZKP_PROOF: u8 = 0x47;
 /// Most leaves one proof message may carry.
 pub const PROOF_LEAVES_MAX: u64 = 1 << 16;
@@ -316,24 +326,98 @@ pub fn leaf_of(fat_pointer: &FatPointerToTFC, voting: &VotingRoster, seats: usiz
     Some(tree_leaf(commitment_of(t, zk.bitmap, r), roster_commitment(&pks, &stakes)))
 }
 
+/// The certificate tree a proof covers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Tree {
+    /// Leaf `i`: the certificate of BFT height `i + 1` as height `i + 2`'s parent link names it.
+    Tfc = 0,
+    /// Leaf 0: [pow_marker_leaf]. Then one leaf per final PoW block whose fat pointer differs from
+    /// its parent block's, in block order.
+    Pow = 1,
+}
+
+impl Tree {
+    pub fn from_byte(b: u8) -> Option<Tree> {
+        match b {
+            0 => Some(Tree::Tfc),
+            1 => Some(Tree::Pow),
+            _ => None,
+        }
+    }
+}
+
 struct Proven {
     seats: usize,
     leaves: Vec<F>,
+    /// `leaves` as bytes, for membership.
+    set: HashSet<[u8; 32]>,
 }
 
-static PROVEN: RwLock<Option<Proven>> = RwLock::new(None);
+static PROVEN: [RwLock<Option<Proven>>; 2] = [RwLock::new(None), RwLock::new(None)];
 
-/// How many certificates the proof this node holds covers.
-pub fn proven_len() -> u64 {
-    PROVEN.read().unwrap().as_ref().map_or(0, |p| p.leaves.len() as u64)
+/// How many leaves of `tree` the proof this node holds covers.
+pub fn proven_len(tree: Tree) -> u64 {
+    PROVEN[tree as usize].read().unwrap().as_ref().map_or(0, |p| p.leaves.len() as u64)
+}
+
+/// The stand-in key that signs the PoW tree's marker certificate. Anyone can derive it: the marker
+/// proves nothing about the chain, it only tells the two trees' proofs apart.
+fn pow_marker_witness(seats: usize) -> StepWitness {
+    let key = lms::keygen(sha(&[b"crosslink-zkp-pow-tree-marker-key"]), KEY_HEIGHT);
+    let t = f_from_hash(b"crosslink-zkp-pow-tree-marker", &[]);
+    let mut w = StepWitness::dummy(seats);
+    w.t = t;
+    w.pks[0] = key.public;
+    w.stakes[0] = 1;
+    w.signed[0] = true;
+    w.sigs[0] = key.sign(&seat_message(t, key.public));
+    w
+}
+
+/// The PoW tree's first leaf at `seats` seats: a one-seat certificate of a fixed message, which no
+/// TFC tree leaf can equal, since every TFC tree leaf is a certificate of a precommit template.
+pub fn pow_marker_leaf(seats: usize) -> F {
+    static LEAVES: LazyLock<Mutex<HashMap<usize, F>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+    if let Some(leaf) = LEAVES.lock().unwrap().get(&seats) {
+        return *leaf;
+    }
+    // Made outside the lock, as in [blincs_key]: key generation runs on rayon.
+    let leaf = pow_marker_witness(seats).leaf();
+    *LEAVES.lock().unwrap().entry(seats).or_insert(leaf)
+}
+
+/// The committed form of `fat_pointer`: what its hashes cover, never its signatures or aggregate.
+fn committed_bytes(fat_pointer: &FatPointerToTFC) -> Vec<u8> {
+    let mut out = Vec::new();
+    fat_pointer.write_committed(&mut out).expect("writing to a Vec does not fail");
+    out
+}
+
+/// Whether a final PoW block carrying `pointer` adds a leaf to the PoW tree, its parent block
+/// carrying `parent`: `pointer` is a hash-based certificate whose committed form (precommit
+/// template, bitmap, `R`, `r_b`) differs from `parent`'s. Stripping either changes nothing.
+pub fn adds_pow_leaf(parent: &FatPointerToTFC, pointer: &FatPointerToTFC) -> bool {
+    pointer.zk.is_some() && committed_bytes(parent) != committed_bytes(pointer)
 }
 
 /// Whether `fat_pointer`, a hash-based certificate, certifies the block it names at `bft_height`
 /// under `voting`. With signatures: each of both schemes verifies over its seat's message, and they
 /// hash to `R` and `r_b`. With an aggregate: it verifies for the public input this node builds.
-/// With neither: a proof this node checked covers the certificate's leaf. The caller has checked
-/// the precommit template's height and kind.
+/// With neither: the TFC tree proof this node checked holds the certificate's leaf at
+/// `bft_height - 1`. The caller has checked the precommit template's height and kind.
 pub fn certificate_is_valid(fat_pointer: &FatPointerToTFC, zk: &ZkCertificate, bft_height: BftHeight64, voting: &VotingRoster) -> bool {
+    is_valid(fat_pointer, zk, bft_height, voting, false)
+}
+
+/// As [certificate_is_valid], for the fat pointer a PoW block carries: without signatures or an
+/// aggregate it is also valid if the PoW tree proof this node checked holds its leaf anywhere.
+/// The leaf hashes the TFC id, BFT height, round, bitmap, `R` and the roster commitment this node
+/// computes itself, so membership alone means a quorum of that roster signed that template.
+pub fn pow_pointer_is_valid(fat_pointer: &FatPointerToTFC, zk: &ZkCertificate, bft_height: BftHeight64, voting: &VotingRoster) -> bool {
+    is_valid(fat_pointer, zk, bft_height, voting, true)
+}
+
+fn is_valid(fat_pointer: &FatPointerToTFC, zk: &ZkCertificate, bft_height: BftHeight64, voting: &VotingRoster, pow: bool) -> bool {
     let Some(seats) = seats() else { return false };
     if !fat_pointer.signatures.is_empty() || quorum(zk.bitmap, voting).is_none() {
         return false;
@@ -366,10 +450,15 @@ pub fn certificate_is_valid(fat_pointer: &FatPointerToTFC, zk: &ZkCertificate, b
             circuit.verify(&statement, proof).is_ok()
         }
         (None, None) => {
-            let Some(index) = bft_height.0.checked_sub(1) else { return false };
             let Some(leaf) = leaf_of(fat_pointer, voting, seats) else { return false };
-            let proven = PROVEN.read().unwrap();
-            proven.as_ref().is_some_and(|p| p.seats == seats && p.leaves.get(index as usize) == Some(&leaf))
+            let by_tfc = bft_height.0.checked_sub(1).is_some_and(|index| {
+                let proven = PROVEN[Tree::Tfc as usize].read().unwrap();
+                proven.as_ref().is_some_and(|p| p.seats == seats && p.leaves.get(index as usize) == Some(&leaf))
+            });
+            by_tfc || pow && {
+                let proven = PROVEN[Tree::Pow as usize].read().unwrap();
+                proven.as_ref().is_some_and(|p| p.seats == seats && p.set.contains(&f_to_bytes(&leaf)))
+            }
         }
     }
 }
@@ -390,22 +479,31 @@ pub fn step_witness(fat_pointer: &FatPointerToTFC, voting: &VotingRoster, seats:
     Some(w)
 }
 
-/// Extends one recursive proof by one certificate at a time.
+/// Extends one tree's recursive proof by one certificate at a time. A PoW tree prover proves the
+/// marker before its first certificate.
 pub struct Prover {
+    pub tree: Tree,
     pub seats: usize,
     ivc: Option<Ivc>,
     pub leaves: Vec<F>,
 }
 
 impl Prover {
-    pub fn new(seats: usize) -> Self {
-        Prover { seats, ivc: None, leaves: Vec::new() }
+    pub fn new(tree: Tree, seats: usize) -> Self {
+        Prover { tree, seats, ivc: None, leaves: Vec::new() }
     }
 
     pub fn prove(&mut self, w: &StepWitness) -> Result<(), String> {
         if w.seats() != self.seats {
             return Err("the witness has another seat count".into());
         }
+        if self.tree == Tree::Pow && self.ivc.is_none() {
+            self.step(&pow_marker_witness(self.seats))?;
+        }
+        self.step(w)
+    }
+
+    fn step(&mut self, w: &StepWitness) -> Result<(), String> {
         match &mut self.ivc {
             Some(ivc) => circuit::ivc_step(ivc, w)?,
             None => self.ivc = Some(circuit::ivc_new(w)?),
@@ -414,16 +512,32 @@ impl Prover {
         Ok(())
     }
 
-    /// The compressed proof of every certificate proven so far, as a proof message.
+    /// Feeds a PoW tree prover the next final PoW block, which carries `pointer` under `voting`,
+    /// its parent block carrying `parent`. Whether it added a leaf; an error if it should have and
+    /// `pointer` carries no signatures to prove.
+    pub fn prove_pow_block(&mut self, parent: &FatPointerToTFC, pointer: &FatPointerToTFC, voting: &VotingRoster) -> Result<bool, String> {
+        if self.tree != Tree::Pow {
+            return Err("not a PoW tree prover".into());
+        }
+        if !adds_pow_leaf(parent, pointer) {
+            return Ok(false);
+        }
+        let w = step_witness(pointer, voting, self.seats).ok_or("the pointer carries no signatures to prove")?;
+        self.prove(&w)?;
+        Ok(true)
+    }
+
+    /// The compressed proof of every leaf proven so far, as a proof message.
     pub fn proof_packet(&self) -> Result<Vec<u8>, String> {
         let ivc = self.ivc.as_ref().ok_or("nothing proven")?;
         let bytes = circuit::compress(ivc, self.seats)?;
-        Ok(proof_packet(self.seats, &bytes, &self.leaves))
+        Ok(proof_packet(self.tree, self.seats, &bytes, &self.leaves))
     }
 }
 
-pub fn proof_packet(seats: usize, proof: &[u8], leaves: &[F]) -> Vec<u8> {
-    let mut out = vec![PACKET_TYPE_ZKP_PROOF];
+/// The proof message: type, tree, leaf count `n`, seat count, proof length, proof, `n` leaves.
+pub fn proof_packet(tree: Tree, seats: usize, proof: &[u8], leaves: &[F]) -> Vec<u8> {
+    let mut out = vec![PACKET_TYPE_ZKP_PROOF, tree as u8];
     out.extend_from_slice(&(leaves.len() as u64).to_le_bytes());
     out.extend_from_slice(&(seats as u16).to_le_bytes());
     out.extend_from_slice(&(proof.len() as u32).to_le_bytes());
@@ -434,9 +548,10 @@ pub fn proof_packet(seats: usize, proof: &[u8], leaves: &[F]) -> Vec<u8> {
     out
 }
 
-/// `(seats, proof, leaves)` from a proof message after its type byte.
-pub fn read_proof(body: &[u8]) -> Option<(usize, Vec<u8>, Vec<F>)> {
+/// `(tree, seats, proof, leaves)` from a proof message after its type byte.
+pub fn read_proof(body: &[u8]) -> Option<(Tree, usize, Vec<u8>, Vec<F>)> {
     let mut r = super::bft_sync::Reader(body);
+    let tree = Tree::from_byte(r.take(1)?[0])?;
     let n = r.u64()?;
     let seats = usize::from(r.u16()?);
     let len = r.u32()? as usize;
@@ -448,38 +563,60 @@ pub fn read_proof(body: &[u8]) -> Option<(usize, Vec<u8>, Vec<F>)> {
     for _ in 0..n {
         leaves.push(f_from_bytes(r.take(32)?)?);
     }
-    r.0.is_empty().then_some((seats, proof, leaves))
+    r.0.is_empty().then_some((tree, seats, proof, leaves))
 }
 
-/// Checks a proof message and, if it covers more than the proof held, keeps its leaves. A proof
-/// whose leaves disagree with those already held is refused: both cannot be the chain's.
-pub fn accept_proof(body: &[u8]) -> Result<u64, &'static str> {
+/// Checks a proof message and, if it covers more of its tree than the proof held for that tree,
+/// keeps its leaves. Returns the tree and how many of its leaves this node now holds. A proof whose
+/// leaves disagree with those already held for its tree is refused: both cannot be the chain's.
+/// A PoW tree proof starts with [pow_marker_leaf] and a TFC tree proof does not, so neither
+/// passes as the other.
+pub fn accept_proof(body: &[u8]) -> Result<(Tree, u64), &'static str> {
     let Some(seats) = seats() else { return Err("this node takes no hash-based certificates") };
-    let (their_seats, proof, leaves) = read_proof(body).ok_or("malformed proof message")?;
+    let (tree, their_seats, proof, leaves) = read_proof(body).ok_or("malformed proof message")?;
     if their_seats != seats {
         return Err("the proof is for another seat count");
     }
+    if (leaves[0] == pow_marker_leaf(seats)) != (tree == Tree::Pow) {
+        return Err("the proof is for the other tree");
+    }
     let n = leaves.len() as u64;
-    if n <= proven_len() {
-        return Ok(proven_len());
+    {
+        // Checked again below, after the proof: the cheap refusals come before verifying it.
+        let proven = PROVEN[tree as usize].read().unwrap();
+        if let Some(held) = proven.as_ref() {
+            if held.leaves.len() >= leaves.len() {
+                return Ok((tree, held.leaves.len() as u64));
+            }
+            if held.leaves[..] != leaves[..held.leaves.len()] {
+                return Err("the proof's leaves disagree with the proof held");
+            }
+        }
     }
     let root = CertTree::from_leaves(&leaves).root_as_of(n);
     if circuit::verify_compressed(&proof, seats, n) != Some(root) {
         return Err("the proof does not verify for these leaves");
     }
-    let mut proven = PROVEN.write().unwrap();
+    let mut proven = PROVEN[tree as usize].write().unwrap();
     if let Some(held) = proven.as_ref() {
+        // Another peer's proof may have been taken since `held` was read.
+        if held.leaves.len() >= leaves.len() {
+            return Ok((tree, held.leaves.len() as u64));
+        }
         if held.leaves[..] != leaves[..held.leaves.len()] {
             return Err("the proof's leaves disagree with the proof held");
         }
     }
-    *proven = Some(Proven { seats, leaves });
-    Ok(n)
+    let set = leaves.iter().map(f_to_bytes).collect();
+    *proven = Some(Proven { seats, leaves, set });
+    Ok((tree, n))
 }
 
 #[cfg(test)]
 pub(crate) fn forget_proof() {
-    *PROVEN.write().unwrap() = None;
+    for proven in &PROVEN {
+        *proven.write().unwrap() = None;
+    }
 }
 
 #[cfg(test)]
@@ -767,10 +904,11 @@ mod tests {
     /// proof byte, a changed leaf, or a proof for another seat count is refused.
     #[test]
     fn a_proof_stands_in_for_the_signatures_it_covers_and_a_tampered_one_is_refused() {
+        let _held = PROOF_TESTS.lock().unwrap_or_else(|e| e.into_inner());
         enable(SEATS);
         forget_proof();
         let mut rng = Rng::new();
-        let mut prover = Prover::new(SEATS);
+        let mut prover = Prover::new(Tree::Tfc, SEATS);
         let mut certs = Vec::new();
         for height in 1..=3u64 {
             let voting = random_roster(&mut rng);
@@ -788,7 +926,7 @@ mod tests {
             assert!(!certificate_is_valid(&stripped, stripped.zk.as_ref().unwrap(), BftHeight64(*height), voting));
         }
         let mut flipped = body.to_vec();
-        let at = 14 + rng.below(1000) as usize;
+        let at = PROOF_AT + rng.below(1000) as usize;
         flipped[at] ^= 1;
         assert!(accept_proof(&flipped).is_err(), "took a proof with byte {at} changed");
         let mut bad_leaf = body.to_vec();
@@ -796,14 +934,17 @@ mod tests {
         bad_leaf[leaf_at] ^= 1;
         assert!(accept_proof(&bad_leaf).is_err(), "took a proof with a changed leaf");
         let mut other_seats = body.to_vec();
-        other_seats[8] = 3;
+        other_seats[9] = 3;
         assert!(accept_proof(&other_seats).is_err());
-        assert_eq!(proven_len(), 0);
+        assert_eq!(proven_len(Tree::Tfc), 0);
 
-        assert_eq!(accept_proof(body), Ok(3));
+        assert_eq!(accept_proof(body), Ok((Tree::Tfc, 3)));
+        assert_eq!(proven_len(Tree::Pow), 0);
         for (height, fp, voting) in &certs {
             let stripped = fp.stripped();
             assert!(certificate_is_valid(&stripped, stripped.zk.as_ref().unwrap(), BftHeight64(*height), voting));
+            // A PoW block may carry the parent link's certificate, which the TFC tree covers.
+            assert!(pow_pointer_is_valid(&stripped, stripped.zk.as_ref().unwrap(), BftHeight64(*height), voting));
             // The same certificate at another height is another leaf.
             let other = if *height == 3 { 1 } else { height + 1 };
             assert!(!certificate_is_valid(&stripped, stripped.zk.as_ref().unwrap(), BftHeight64(other), voting));
@@ -811,6 +952,246 @@ mod tests {
             changed.zk.as_mut().unwrap().r[1] ^= 1;
             assert!(!certificate_is_valid(&changed, changed.zk.as_ref().unwrap(), BftHeight64(*height), voting));
         }
+        forget_proof();
+    }
+
+    /// Where the proof starts in a proof message after its type byte: tree, leaf count, seats, length.
+    const PROOF_AT: usize = 1 + 8 + 2 + 4;
+
+    /// The proven leaves are process-wide, so tests that take proofs run one at a time.
+    static PROOF_TESTS: Mutex<()> = Mutex::new(());
+
+    fn template_at(hash: [u8; 32], height: u64, round: u32) -> [u8; 44] {
+        FatPointerToTFC::from_parts(TFCHash(hash), BftHeight64(height), round, &[]).vote_for_block_without_finalizer_public_key
+    }
+
+    /// A certificate of the same TFC and height as `fp` that is not `fp`: by another minimal quorum
+    /// of `voting` if it has one, else by the same signers at another round.
+    fn other_quorum(rng: &mut Rng, fp: &FatPointerToTFC, voting: &VotingRoster) -> FatPointerToTFC {
+        let zk = fp.zk.as_ref().unwrap();
+        let n = voting.roster.len();
+        let others: Vec<u16> = (1..1u16 << n).filter(|&b| b != zk.bitmap && quorum(b, voting).is_some()).collect();
+        let mut template = fp.vote_for_block_without_finalizer_public_key;
+        let signers: Vec<usize> = if others.is_empty() {
+            let round = u32::from_le_bytes(template[40..44].try_into().unwrap());
+            template[40..44].copy_from_slice(&(round + 1 + rng.below(3) as u32).to_le_bytes());
+            (0..n).filter(|j| zk.bitmap >> j & 1 == 1).collect()
+        } else {
+            let b = others[rng.below(others.len() as u64) as usize];
+            (0..n).filter(|j| b >> j & 1 == 1).collect()
+        };
+        sign_certificate(template, voting, &signers, SEATS)
+    }
+
+    fn committed(fp: &FatPointerToTFC) -> Vec<u8> {
+        let mut out = Vec::new();
+        fp.write_committed(&mut out).unwrap();
+        out
+    }
+
+    /// A PoW block adds a PoW tree leaf exactly when its pointer is hash-based and is another
+    /// certificate than its parent's: stripping either side, or carrying an aggregate in place of
+    /// signatures, never makes a repeat count; another quorum, round or height always counts.
+    #[test]
+    fn a_pow_leaf_is_added_only_when_the_pointer_differs_from_the_parents() {
+        enable(SEATS);
+        let mut rng = Rng::new();
+        for _ in 0..24 {
+            let voting = random_roster(&mut rng);
+            let height = 1 + rng.below(1000);
+            let signers = minimal_signers(&mut rng, &voting);
+            let full = sign_certificate(template(&mut rng, height), &voting, &signers, SEATS);
+            let mut aggregated = full.stripped();
+            let n = rng.below(1000) as usize;
+            aggregated.zk.as_mut().unwrap().aggregate = Some(rng.junk(n));
+            let forms = [full.clone(), full.stripped(), aggregated];
+            for a in &forms {
+                for b in &forms {
+                    assert!(!adds_pow_leaf(a, b));
+                }
+            }
+            let other = other_quorum(&mut rng, &full, &voting);
+            let mut next_height = full.vote_for_block_without_finalizer_public_key;
+            next_height[32..40].copy_from_slice(&(height + 1).to_le_bytes());
+            let next = sign_certificate(next_height, &voting, &signers, SEATS);
+            for changed in [&other, &next] {
+                for a in &forms {
+                    assert!(adds_pow_leaf(a, changed));
+                    assert!(adds_pow_leaf(a, &changed.stripped()));
+                    assert!(adds_pow_leaf(changed, a));
+                }
+            }
+            // Only hash-based pointers have leaves.
+            let legacy = FatPointerToTFC::from_parts(TFCHash(rng.bytes32()), BftHeight64(height), 0, &[]);
+            assert!(!adds_pow_leaf(&full, &legacy));
+            assert!(!adds_pow_leaf(&FatPointerToTFC::null(), &FatPointerToTFC::null()));
+            assert!(adds_pow_leaf(&FatPointerToTFC::null(), &full));
+        }
+    }
+
+    /// A random run of final PoW blocks whose pointers repeat their parent's, name the parent's
+    /// TFC by another quorum, or move on to a later TFC by its parent link's quorum or another.
+    /// The TFC tree proof covers the parent links alone; a pointer by another quorum is taken
+    /// without signatures only once the PoW tree proof covers its leaf. Each tree's proof is
+    /// refused as the other's, and a tampered PoW proof, leaf or bitmap, or a longer PoW proof
+    /// that disagrees with the one held, is refused.
+    #[test]
+    fn a_pow_tree_proof_stands_in_for_the_signatures_miners_chose() {
+        let _held = PROOF_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        enable(SEATS);
+        forget_proof();
+        let mut rng = Rng::new();
+        let tfc_heights = 2 + rng.below(2);
+        let mut links: Vec<(FatPointerToTFC, VotingRoster)> = Vec::new();
+        let mut tfc_prover = Prover::new(Tree::Tfc, SEATS);
+        for height in 1..=tfc_heights {
+            let voting = random_roster(&mut rng);
+            let signers = minimal_signers(&mut rng, &voting);
+            let fp = sign_certificate(template_at(rng.bytes32(), height, rng.below(4) as u32), &voting, &signers, SEATS);
+            tfc_prover.prove(&step_witness(&fp, &voting, SEATS).unwrap()).unwrap();
+            links.push((fp, voting));
+        }
+
+        // Each block: its pointer as sent (stripped for a repeat, at random), its BFT height,
+        // and whether it should add a leaf.
+        let mut blocks: Vec<(FatPointerToTFC, u64, bool)> = Vec::new();
+        let mut cur: Option<(u64, FatPointerToTFC)> = None;
+        let (mut repeats, mut others) = (0, 0);
+        let count = 4 + rng.below(3);
+        for i in 0.. {
+            if i >= count && repeats > 0 && others > 0 {
+                break;
+            }
+            let choice = match (&cur, i >= count) {
+                (None, _) => 2,
+                (Some(_), true) if repeats == 0 => 0,
+                (Some(_), true) => 1,
+                (Some(_), false) => rng.below(3),
+            };
+            let (height, full, adds) = match (choice, &cur) {
+                (0, Some((h, fp))) => {
+                    repeats += 1;
+                    (*h, fp.clone(), false)
+                }
+                (2, cur_at) if cur_at.as_ref().map_or(0, |(h, _)| *h) < tfc_heights => {
+                    let from = cur_at.as_ref().map_or(0, |(h, _)| *h);
+                    let h = from + 1 + rng.below(tfc_heights - from);
+                    let (link, voting) = &links[h as usize - 1];
+                    let fp = if rng.below(2) == 0 { link.clone() } else { other_quorum(&mut rng, link, voting) };
+                    (h, fp, true)
+                }
+                (_, Some((h, fp))) => (*h, other_quorum(&mut rng, fp, &links[*h as usize - 1].1), true),
+                (_, None) => unreachable!(),
+            };
+            if committed(&full) != committed(&links[height as usize - 1].0) {
+                others += 1;
+            }
+            let sent = if !adds && rng.below(2) == 0 { full.stripped() } else { full.clone() };
+            blocks.push((sent, height, adds));
+            cur = Some((height, full));
+        }
+
+        let mut pow_prover = Prover::new(Tree::Pow, SEATS);
+        let mut parent = FatPointerToTFC::null();
+        for (pointer, height, adds) in &blocks {
+            let voting = &links[*height as usize - 1].1;
+            assert_eq!(pow_prover.prove_pow_block(&parent, pointer, voting), Ok(*adds));
+            parent = pointer.clone();
+        }
+        let added = blocks.iter().filter(|(_, _, adds)| *adds).count();
+        assert_eq!(pow_prover.leaves.len(), 1 + added);
+        assert_eq!(pow_prover.leaves[0], pow_marker_leaf(SEATS));
+        println!("{} PoW blocks over {tfc_heights} TFC heights: {added} PoW leaves, {repeats} repeats, {others} by another quorum", blocks.len());
+
+        let valid_stripped = |fp: &FatPointerToTFC, height: u64, pow: bool| {
+            let stripped = fp.stripped();
+            let zk = stripped.zk.as_ref().unwrap();
+            let voting = &links[height as usize - 1].1;
+            if pow {
+                pow_pointer_is_valid(&stripped, zk, BftHeight64(height), voting)
+            } else {
+                certificate_is_valid(&stripped, zk, BftHeight64(height), voting)
+            }
+        };
+        for (pointer, height, _) in &blocks {
+            assert!(!valid_stripped(pointer, *height, true));
+        }
+
+        let tfc_packet = tfc_prover.proof_packet().unwrap();
+        let pow_packet = pow_prover.proof_packet().unwrap();
+        let (tfc_body, pow_body) = (&tfc_packet[1..], &pow_packet[1..]);
+        let mut as_pow = tfc_body.to_vec();
+        as_pow[0] = Tree::Pow as u8;
+        assert_eq!(accept_proof(&as_pow), Err("the proof is for the other tree"));
+        let mut as_tfc = pow_body.to_vec();
+        as_tfc[0] = Tree::Tfc as u8;
+        assert_eq!(accept_proof(&as_tfc), Err("the proof is for the other tree"));
+        let mut unknown_tree = pow_body.to_vec();
+        unknown_tree[0] = 2 + rng.below(254) as u8;
+        assert!(accept_proof(&unknown_tree).is_err());
+
+        let proof_len = u32::from_le_bytes(pow_body[11..15].try_into().unwrap()) as usize;
+        let mut flipped = pow_body.to_vec();
+        let at = PROOF_AT + rng.below(proof_len as u64) as usize;
+        flipped[at] ^= 1 << rng.below(8);
+        assert!(accept_proof(&flipped).is_err(), "took a PoW proof with byte {at} changed");
+        let mut bad_leaf = pow_body.to_vec();
+        let leaf = rng.below(1 + added as u64) as usize;
+        bad_leaf[PROOF_AT + proof_len + 32 * leaf] ^= 1;
+        assert!(accept_proof(&bad_leaf).is_err(), "took a PoW proof with leaf {leaf} changed");
+        assert_eq!((proven_len(Tree::Tfc), proven_len(Tree::Pow)), (0, 0));
+
+        // The TFC tree alone: a PoW pointer is taken stripped only if it is the parent link's.
+        assert_eq!(accept_proof(tfc_body), Ok((Tree::Tfc, tfc_heights)));
+        for (pointer, height, _) in &blocks {
+            let is_link = committed(pointer) == committed(&links[*height as usize - 1].0);
+            assert_eq!(valid_stripped(pointer, *height, true), is_link);
+            assert_eq!(valid_stripped(pointer, *height, false), is_link);
+        }
+
+        assert_eq!(accept_proof(pow_body), Ok((Tree::Pow, 1 + added as u64)));
+        for (pointer, height, _) in &blocks {
+            let is_link = committed(pointer) == committed(&links[*height as usize - 1].0);
+            assert!(valid_stripped(pointer, *height, true));
+            // The TFC tree's answers are unchanged.
+            assert_eq!(valid_stripped(pointer, *height, false), is_link);
+            let voting = &links[*height as usize - 1].1;
+            let stripped = pointer.stripped();
+            let zk = stripped.zk.as_ref().unwrap();
+            let others: Vec<u16> = (1..1u16 << voting.roster.len()).filter(|&b| b != zk.bitmap && quorum(b, voting).is_some()).collect();
+            for what in ["R", "the TFC id", "the round"] {
+                let mut changed = stripped.clone();
+                match what {
+                    "R" => changed.zk.as_mut().unwrap().r[rng.below(31) as usize] ^= 1,
+                    "the TFC id" => changed.vote_for_block_without_finalizer_public_key[rng.below(32) as usize] ^= 1,
+                    _ => changed.vote_for_block_without_finalizer_public_key[40] ^= 1,
+                }
+                assert!(!pow_pointer_is_valid(&changed, changed.zk.as_ref().unwrap(), BftHeight64(*height), voting), "took a pointer with {what} changed");
+            }
+            // Another quorum's bitmap with this pointer's R names signatures no proof checked,
+            // unless some block carried exactly that certificate.
+            for b in others {
+                let mut changed = stripped.clone();
+                changed.zk.as_mut().unwrap().bitmap = b;
+                let carried = blocks.iter().any(|(p, h, _)| h == height && committed(p) == committed(&changed));
+                assert_eq!(pow_pointer_is_valid(&changed, changed.zk.as_ref().unwrap(), BftHeight64(*height), voting), carried, "bitmap {b:#b}");
+            }
+        }
+
+        // A longer PoW proof message is refused if one of the held leaves past the marker is
+        // changed in it, before its proof is verified; with them unchanged, its proof must verify.
+        let proof = &pow_body[PROOF_AT..PROOF_AT + proof_len];
+        let mut longer = pow_prover.leaves.clone();
+        for _ in 0..1 + rng.below(3) {
+            longer.push(F::from(rng.next()));
+        }
+        assert_eq!(accept_proof(&proof_packet(Tree::Pow, SEATS, proof, &longer)[1..]), Err("the proof does not verify for these leaves"));
+        let changed = 1 + rng.below(added as u64) as usize;
+        longer[changed] = F::from(rng.next());
+        assert_eq!(accept_proof(&proof_packet(Tree::Pow, SEATS, proof, &longer)[1..]), Err("the proof's leaves disagree with the proof held"));
+        assert_eq!(proven_len(Tree::Pow), 1 + added as u64);
+        // A shorter or equal proof changes nothing.
+        assert_eq!(accept_proof(pow_body), Ok((Tree::Pow, 1 + added as u64)));
         forget_proof();
     }
 }
