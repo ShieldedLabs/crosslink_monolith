@@ -112,9 +112,11 @@ pub fn test_start() {
                 }
             }
             // The STP endpoint's default port (P2P + 10002) is shared the same way; STP cannot bind
-            // a taken UDP port.
-            if let Ok(Ok(stp)) = std::net::UdpSocket::bind("127.0.0.1:0").map(|socket| socket.local_addr()) {
-                base.stp.listen_addr = Some(stp);
+            // a taken UDP port. Off Linux the endpoint listens on every interface at that port, so
+            // the port is taken from there: one free on 127.0.0.1 alone was sometimes held on
+            // another interface by another process, and the node then failed to start.
+            if let Ok(Ok(free)) = std::net::UdpSocket::bind("[::]:0").map(|socket| socket.local_addr()) {
+                base.stp.listen_addr = Some(std::net::SocketAddr::from(([127, 0, 0, 1], free.port())));
             }
             // Never read or create the operator's real wallet seed from a test node.
             let seed_root = zebrad::crosslink::test_life_dir().unwrap_or_else(|| {
