@@ -2,7 +2,9 @@
 
 One Epoch proof that a stake-weighted quorum of a four-seat roster signed, each with a real
 BLINCS-128 signature. It is the aggregation step of `crosslink_zkp/PLAN.md` section 6, written
-against the real prover in place of the toy in `crosslink_zkp`.
+against the real prover in place of the toy in `crosslink_zkp`. A second circuit appends each
+certificate to the certificate tree. Recursion did not fit Epoch as published; the section on it
+says where it stopped.
 
 ## The statement
 
@@ -63,7 +65,7 @@ Lean packages. Epoch pins Rust 1.97.1 and Lean 4.36.0; so do `rust-toolchain.tom
 
 ```sh
 ./prepare.sh                     # Once: the checkouts and the patch.
-./export.sh                      # Lean to circuits/quorum.iwk.
+./export.sh                      # Lean to circuits/quorum.iwk and circuits/step.iwk.
 ./cargo.sh test --release        # BLINCS vectors, digits, the circuit against corrupted witnesses.
 ./cargo.sh test --release --test quorum -- --ignored --nocapture measure
 ```
@@ -92,6 +94,78 @@ At four seats the proof is three times the signatures it replaces. Its size does
 seats inside it, so the saving starts at about 13 signatures a proof, which this circuit size
 cannot hold. Aggregation alone does not pay at this size; the plan's recursion step is what would.
 
+## The step circuit and the certificate tree
+
+`lean/Quorum/Step.lean` is the quorum circuit plus the certificate tree of the plan's section 4 as
+state. The tree is a Merkle tree of depth 32, written in order; its state is the count of leaves
+and the root. The step's public input adds the count and root before and the root after, and the
+circuit adds a fourth statement:
+
+- (d) with `leaf = H(C || rc)`, some 32 siblings lead from a zero leaf at index `count` to the
+  root before, and from `leaf` at the same index to the root after.
+
+`CertificateTree`, `Step` and `verify_chain` in `src/lib.rs` are the Rust side. Measured: a step
+proof is 80,908 to 80,972 bytes and takes 1.33 s at 8 workers, the same as the quorum alone (65
+more compressions); a chain of 3 verifies in 168 ms.
+
+A chain of steps is one proof a step, each verified, each root handed to the next: linear work
+and storage, and at four seats three times the bytes of the signatures.
+
+## Recursion: where it stopped and why
+
+The step does not verify the step before it. A recursive step has to contain Epoch's verifier,
+and that does not fit Epoch's one circuit size. Measured on proofs of the quorum circuit, with a
+counting hash oracle and a timer put into Epoch's verifier for one run and taken out again:
+
+| Epoch's verifier, one proof | |
+|---|---|
+| BLAKE3 compressions | 4,160 to 4,230 (3,104 to 3,176 chained, 1,058 extended) |
+| Time, 8 workers | 46 to 54 ms |
+| of which the linear terminal | 44 to 51 ms |
+| Time, 1 worker | 81 to 85 ms, the linear terminal 79 to 83 |
+
+Three things stand in the way, the first measured, the other two read from Epoch's code:
+
+1. **Hashes.** A circuit of 2^21 words holds 8,192 compressions. The verifier's 4,200 are 51% of
+   it and the step's 4,830 are 59%: 110% before any arithmetic. The plan's form, a step that
+   verifies the previous proof and one aggregate proof, is 103% on hashes alone.
+2. **Field arithmetic.** The verifier multiplies in GF(2^128). Over bits one multiplication is
+   three 64 by 64 carry-less products, 12,288 gates or about three quarters of a compression. The
+   parts of the verifier that do not grow with the circuit come to about 40,000 multiplications
+   (terminal reconstruction, leaf and link checks, mask weights, one table of 8,192): about four
+   circuits of this size.
+3. **The linear terminal is not succinct.** The last check evaluates the circuit's own constraint
+   matrices at the challenge point by walking every chip's gate program and all 42,000 ports. It
+   is 95% of verifying time: millions of field operations, hundreds of circuits. No circuit of any
+   size verifies it directly. It has to be deferred: each step would hand on a claim "the matrices
+   evaluate to v at point r", claims would be merged two into one, and the last verifier would
+   check one claim natively. That is a change to Epoch's protocol with its own soundness argument.
+
+Epoch's size is also fixed: proof layout and parameters assume 2^21 words. With the third point
+deferred, the first two need about 2^24 words, so about eight times the proving time (10 to 15 s
+a step here) and a longer proof to verify in turn. That estimate is unbuilt.
+
+The Epoch authors say they merge two proofs in half a second on an M4 Pro
+(`EPOCH_PRESENTATION.txt`, lines 333 and 454) and call recursion over bits "more nasty" but not
+impossible (line 668). None of that is in their public repositories. The shortest way on is their
+merge code; the second is to design the deferred claim above with them.
+
+## Theorems to prove
+
+`lean/Quorum/Theorems.lean` states, each ending in `sorry` for the Lean session:
+
+- The digit encoding: the rank of increasing positions is injective, bounded and onto
+  (`rank_injective`, `rank_lt`, `rank_surjective`); the four digest slices fit (`slices_fit`); the
+  chip's `choose` is the binomial (`choose_eq_binom`).
+- `thermometer_digit`: four ordered bits are a digit, and bit `k` says the digit is at least `k`.
+- `quorum_sound`, `quorum_complete`: the 68-bit equation the circuit states holds exactly when
+  `3 * counted > 2 * total` over the natural numbers.
+- The tree: `path_root_set`, `path_root_binding`, `append_sound`, the last being statement (d)
+  for a hash without collisions.
+
+They are about the mathematics. Epoch's framework gives a circuit program no semantics in Lean, so
+nothing here ties them to the compiled chips.
+
 ## Tests
 
 `tests/quorum.rs` draws a fresh seed each run and prints it; `QUORUM_SEED=<hex>` replays one.
@@ -108,13 +182,18 @@ cannot hold. Aggregation alone does not pay at this size; the plan's recursion s
 - (c) A signature byte altered in each of its eight regions, with hints and commitment recomputed
   and without; a second valid signature by the same key in place of the committed one.
 - The prover, run on a forged seat, yields no proof.
+- (d) Three steps chain from the empty tree and verify; a chain out of order, without its start,
+  or with another step's proof is refused. An altered sibling, a wrong count (also past 32 bits),
+  another root before or after, a reserved word in use, a leaf that is not the certificate's, a
+  write over an earlier leaf, and a step without a quorum are each refused.
 
 Refusals are checked on the constraint system directly (`check_satisfies`), which is exact, and
 the last case through the prover.
 
 ## Not done
 
-- Nothing here is proven in Lean: the circuit's meaning rests on these tests.
+- Nothing here is proven in Lean yet, and the theorems stated do not reach the compiled chips:
+  the circuits' meaning rests on these tests.
 - Epoch's soundness is taken as given, and so is the patch's `compile_kernel`, which skips no
   check other than the digest pin.
 - The roster is four seats with no rotation, and `T` is not tied to a chain.
