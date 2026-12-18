@@ -6068,9 +6068,224 @@ fn zkp_sync_scene(mode: ZkpSync) -> Vec<u8> {
     tf.write_to_bytes()
 }
 
+/// What the peer in `zkp_epoch_scene` serves: every certificate with an Epoch aggregate proof in
+/// place of its signatures, with at most one defect.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EpochSync {
+    Aggregate,
+    /// Height 1's aggregate with one byte changed.
+    ProofByte,
+    /// Height 1 carrying a valid aggregate of the same block's certificate at height 2.
+    OtherHeight,
+    /// Height 1's `r_b` changed.
+    RootB,
+    /// Height 1's bitmap changed to another minimal quorum.
+    Bitmap,
+    /// Height 1 proven against a roster with the node's stake changed.
+    RosterStake,
+    /// Height 1 proven against a roster with the node's BLINCS key changed.
+    RosterKey,
+    /// Height 1's certificate with both its signatures and an aggregate.
+    Both,
+    /// Valid aggregates, and a node whose circuit file is missing.
+    CircuitAbsent,
+}
+
+/// A fresh node fetching decided heights whose certificates carry an Epoch aggregate proof of
+/// their BLINCS signatures in place of signatures reaches the same decided chain and tenderlink
+/// height as crosslink_zkp_fresh_node_syncs_hash_based_certificates_with_their_signatures.
+#[test]
+fn crosslink_zkp_fresh_node_syncs_certificates_under_epoch_aggregates() {
+    set_test_name(function_name!());
+    test_bytes(zkp_epoch_scene_bytes(EpochSync::Aggregate));
+}
+
+#[test]
+fn crosslink_zkp_epoch_refuses_a_changed_proof_byte() {
+    set_test_name(function_name!());
+    test_bytes(zkp_epoch_scene_bytes(EpochSync::ProofByte));
+}
+
+#[test]
+fn crosslink_zkp_epoch_refuses_another_heights_aggregate() {
+    set_test_name(function_name!());
+    test_bytes(zkp_epoch_scene_bytes(EpochSync::OtherHeight));
+}
+
+#[test]
+fn crosslink_zkp_epoch_refuses_a_changed_blincs_root() {
+    set_test_name(function_name!());
+    test_bytes(zkp_epoch_scene_bytes(EpochSync::RootB));
+}
+
+#[test]
+fn crosslink_zkp_epoch_refuses_a_changed_bitmap() {
+    set_test_name(function_name!());
+    test_bytes(zkp_epoch_scene_bytes(EpochSync::Bitmap));
+}
+
+#[test]
+fn crosslink_zkp_epoch_refuses_an_aggregate_over_another_stake() {
+    set_test_name(function_name!());
+    test_bytes(zkp_epoch_scene_bytes(EpochSync::RosterStake));
+}
+
+#[test]
+fn crosslink_zkp_epoch_refuses_an_aggregate_over_another_key() {
+    set_test_name(function_name!());
+    test_bytes(zkp_epoch_scene_bytes(EpochSync::RosterKey));
+}
+
+#[test]
+fn crosslink_zkp_epoch_refuses_signatures_and_aggregate_together() {
+    set_test_name(function_name!());
+    test_bytes(zkp_epoch_scene_bytes(EpochSync::Both));
+}
+
+#[test]
+fn crosslink_zkp_epoch_refuses_aggregates_without_the_circuit_file() {
+    set_test_name(function_name!());
+    test_bytes(zkp_epoch_scene_bytes(EpochSync::CircuitAbsent));
+}
+
+/// The exported Epoch quorum circuit: the path `CROSSLINK_ZKP_EPOCH_CIRCUIT` names, else the one
+/// `crosslink_zkp_epoch/export.sh` writes. Panics when there is none.
+fn epoch_circuit_path() -> String {
+    use zebra_state::new_network::zkp;
+    let path = std::env::var(zkp::EPOCH_CIRCUIT_VAR)
+        .unwrap_or_else(|_| concat!(env!("CARGO_MANIFEST_DIR"), "/../../crosslink_zkp_epoch/circuits/quorum.iwk").to_string());
+    assert!(
+        std::path::Path::new(&path).is_file(),
+        "no Epoch circuit at {path}: run crosslink_zkp_epoch/export.sh (crosslink_zkp/EPOCH_PORT.md, Setup) or set {}",
+        zkp::EPOCH_CIRCUIT_VAR
+    );
+    path
+}
+
+/// `zkp_epoch_scene` on a rayon pool of its own, with the node's circuit file set as `mode` says.
+fn zkp_epoch_scene_bytes(mode: EpochSync) -> Vec<u8> {
+    use zebra_state::new_network::zkp;
+    let path = epoch_circuit_path();
+    let node_path = if mode == EpochSync::CircuitAbsent { format!("{path}.absent") } else { path.clone() };
+    std::env::set_var(zkp::EPOCH_CIRCUIT_VAR, node_path);
+    // Loading the circuit uses rayon too.
+    rayon::ThreadPoolBuilder::new().build().expect("a rayon pool").install(|| {
+        let started = std::time::Instant::now();
+        let circuit = zkp::epoch::Circuit::quorum(&path).expect("the Epoch circuit loads");
+        println!("zkp: loaded the Epoch circuit in {:?}", started.elapsed());
+        zkp_epoch_scene(mode, &circuit)
+    })
+}
+
+/// zkp_sync_scene's scene, every certificate served with an Epoch aggregate in place of its
+/// signatures, with the defect `mode` names.
+fn zkp_epoch_scene(mode: EpochSync, circuit: &zebra_state::new_network::zkp::epoch::Circuit) -> Vec<u8> {
+    use zebra_state::new_network::{bft_sync, zkp};
+    const DECIDED: u64 = 4;
+    const BEFORE_ACTIVATION: u32 = 100;
+    const PEER: u64 = 7;
+    let seats = ZKP_PARAMETERS.active_roster_max_n;
+    let mut tf = TF::new(&ZKP_PARAMETERS);
+    let scene = bft_rounds_scene_with(&mut tf, ZKP_PARAMETERS, &[false], BEFORE_ACTIVATION);
+
+    let voting = zkp_voting_roster(&scene);
+    let node_pub_key = scene.member_pub_keys[0].0;
+    let node_seat = voting.roster.iter().position(|m| m.pub_key.0 == node_pub_key).expect("the node is a member");
+    let signers: Vec<usize> = (0..voting.roster.len()).filter(|&j| j != node_seat).collect();
+
+    let mut parent = FatPointerToTFC::from_parts(scene.genesis().blake3_hash(), BftHeight64(0), 0, &[]);
+    let mut decided: Vec<SceneDecision> = Vec::new();
+    for height in 1..=DECIDED {
+        let snapshot = 21 + u32::try_from(height - 1).expect("a small height");
+        let block = bft_proposal(&scene.params, height as u32, parent.clone(), 0, &scene.tail_above(snapshot));
+        let template = FatPointerToTFC::from_parts(block.blake3_hash(), BftHeight64(height), 0, &[]).vote_for_block_without_finalizer_public_key;
+        let full = zkp::sign_certificate(template, &voting, &signers, seats);
+        let mut roster = zkp::epoch_roster(&voting).expect("four seats");
+        if height == 1 {
+            match mode {
+                EpochSync::RosterStake => {
+                    // Lowering a non-signer's stake keeps the quorum the prover checks.
+                    assert!(roster[node_seat].stake > 1);
+                    roster[node_seat].stake -= 1;
+                }
+                EpochSync::RosterKey => roster[node_seat].pk[47] ^= 1,
+                _ => {}
+            }
+        }
+        let started = std::time::Instant::now();
+        let mut sent = zkp::aggregate_certificate_under(circuit, &full, &voting, &roster).expect("the aggregate proves");
+        let zk = sent.zk.as_ref().unwrap();
+        println!(
+            "zkp: aggregated BFT height {height} in {:?}: aggregate {} bytes; certificate {} bytes with signatures, {} with the aggregate",
+            started.elapsed(),
+            zk.aggregate.as_ref().unwrap().len(),
+            full.to_bytes().len(),
+            sent.to_bytes().len(),
+        );
+        let zk = sent.zk.as_mut().unwrap();
+        match (mode, height) {
+            (EpochSync::ProofByte, 1) => {
+                let proof = zk.aggregate.as_mut().unwrap();
+                let i = proof.len() / 2;
+                proof[i] ^= 0x10;
+            }
+            (EpochSync::OtherHeight, 1) => {
+                // A valid aggregate of the same block's certificate at height 2.
+                let mut other = template;
+                other[32..40].copy_from_slice(&2u64.to_le_bytes());
+                let signed = zkp::sign_certificate(other, &voting, &signers, seats);
+                let proven = zkp::aggregate_certificate(circuit, &signed, &voting).expect("the aggregate proves");
+                zk.aggregate = proven.zk.unwrap().aggregate;
+            }
+            (EpochSync::RootB, 1) => zk.r_b[0] ^= 1,
+            (EpochSync::Bitmap, 1) => {
+                let other = (1..1u16 << seats)
+                    .find(|&b| b != zk.bitmap && zkp::quorum(b, &voting).is_some())
+                    .expect("another minimal quorum in this scene");
+                zk.bitmap = other;
+            }
+            (EpochSync::Both, 1) => zk.entries = full.zk.as_ref().unwrap().entries.clone(),
+            _ => {}
+        }
+        let proposer_seed = match scene.proposer(height, 0) {
+            TF_BFT_THE_NODE => TEST_NODE_FINALIZER_SEED.to_string(),
+            k => synthetic_finalizer_seed(k),
+        };
+        let proposer_key = zebrad::crosslink::test_format::test_finalizer_key(proposer_seed.as_bytes()).0;
+        let sigs = bft_proposal_sigs(&proposer_key, &block, 0, -1, &VoteNamespace::NIL);
+        parent = sent.clone();
+        decided.push((height, block, sent, sigs));
+    }
+
+    tf.push_instr_advance_time(1, 0);
+    tf.push_instr_recv_stp_packet(&bft_sync::bft_status_packet(DECIDED + 1), PEER, 0);
+    let answer = bft_sync::bft_decisions_packet(decided.iter().map(|(height, block, fat_ptr, sigs)| (*height, block, fat_ptr, sigs.as_slice())));
+    println!("zkp: {mode:?}: decisions message {} bytes", answer.len());
+    // A certificate with both signatures and an aggregate does not parse, so the node drops the
+    // peer that sent it.
+    tf.push_instr_recv_stp_packet(&answer, PEER, if mode == EpochSync::Both { SHOULD_FAIL } else { 0 });
+    tf.push_instr_expect_pos_chain_length(0, 0);
+    tf.push_instr_advance_time(1_000, 0);
+    for block in scene.pow.iter().filter(|block| block.coinbase_height().is_some_and(|h| h.0 > BEFORE_ACTIVATION)) {
+        tf.push_instr_load_pow(block, 0);
+    }
+
+    tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+    if mode == EpochSync::Aggregate {
+        tf.push_instr_expect_pos_chain_length(DECIDED as usize + 1, 0);
+        tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+        tf.push_instr_expect_bft_step(DECIDED + 1, 0, None, 0);
+    } else {
+        // The genesis alone: height 1's certificate is refused.
+        tf.push_instr_expect_pos_chain_length(1, 0);
+    }
+
+    tf.write_to_bytes()
+}
+
 /// A decided BFT height as a scene builds it: the height, the block, its certificate and the
 /// proposer's chunk signatures.
-type SceneDecision = (u64, TFC, FatPointerToTFC, Vec<zcash_primitives::bft::TMSig>);
+type SceneDecision =(u64, TFC, FatPointerToTFC, Vec<zcash_primitives::bft::TMSig>);
 
 /// `n` heights from 1 decided on the scene's chain by its three synthetic finalizers: height `h`
 /// finalizes block `first_snapshot + h - 1`, proposed in round 0 by that round's proposer and

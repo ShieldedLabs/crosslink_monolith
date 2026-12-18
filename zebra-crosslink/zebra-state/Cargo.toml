@@ -51,6 +51,8 @@ zcash_keys = { workspace = true }
 peer-networking = { path = "../peer-networking" }
 tenderlink = { workspace = true }
 crosslink_zkp = { path = "../../crosslink_zkp" }
+# Needs the Epoch checkout beside this repository: crosslink_zkp/EPOCH_PORT.md, "Setup".
+crosslink_zkp_epoch = { path = "../../crosslink_zkp_epoch" }
 ed25519-zebra = { workspace = true }
 static_assertions = "1.1.0"
 blake3 = "1.8.2"

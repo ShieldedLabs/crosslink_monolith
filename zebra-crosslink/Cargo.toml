@@ -380,6 +380,10 @@ opt-level = 2
 [profile.release-iter.package."*"]
 opt-level = 3
 
+# Epoch's prover in one unit, so its field arithmetic inlines across the prover's loops.
+[profile.release-iter.package.epoch-joinsplit]
+codegen-units = 1
+
 # Public release: the release optimizations without debug info, and with symbols stripped, for
 # the smallest binary to distribute. Panics still print their message, but backtraces have no
 # function names.

@@ -70,6 +70,8 @@ generates carried headers with non-null fat pointers, which #540 drops.
   Ed25519 public key, so anyone can sign for anyone. Only regtest takes zk certificates
   (`zkp::enable` at node start). Next: bond the hash-based public key in the first 32 bytes of
   `FinalizerAddress` (self-signature unused, staking formats unchanged) and read it from the roster.
+  `zkp::blincs_key` derives each seat's BLINCS key for Epoch aggregates the same way, with the
+  same limits (`EPOCH_PORT.md`).
 - **Tenderlink still signs precommits with Ed25519.** Its votes are fixed 118-byte records
   (`tenderlink/src/d28/wire.rs`, `durable.rs`), so live rounds still make Ed25519 certificates.
   Next: tenderlink signs precommits with the stateful hash-based key and builds the zk certificate
