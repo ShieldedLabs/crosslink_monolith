@@ -63,7 +63,7 @@ Why the alternatives lose:
 ## Setup
 
 zebrad on this branch does not build without the Epoch checkout, and takes no aggregates without
-the circuit file. From a clean checkout of `zkp-recursive`:
+the circuit file. From a clean checkout of `zkpsigs`:
 
 1. Rust 1.94.0 (`rustup toolchain install 1.94.0`), and Lean through elan
    (`curl https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -sSf | sh`);
