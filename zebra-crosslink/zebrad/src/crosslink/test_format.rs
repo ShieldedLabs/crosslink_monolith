@@ -2787,9 +2787,17 @@ fn bft_peer_index(peers: &mut Vec<HarnessBftPeer>, k: u16) -> usize {
         return peer_i;
     }
     let link = tenderlink::attach_synthetic_bft_peer(k);
-    let _ = link.inbound.send(tenderlink::d28::runtime::hello_packet(&synthetic_finalizer_key(k.into()), &link.handshake_hash));
-    peers.push(HarnessBftPeer { index: k.into(), link });
+    let peer = HarnessBftPeer { index: k.into(), link };
+    bft_hello(&peer);
+    peers.push(peer);
     peers.len() - 1
+}
+
+/// Synthetic finalizer `peer`'s identity hello. D28 forgets which peer is which member when it
+/// moves to a new height, and a real peer's next hello, which it sends every second, tells it
+/// again; so the harness sends one ahead of everything a synthetic finalizer sends.
+fn bft_hello(peer: &HarnessBftPeer) {
+    let _ = peer.link.inbound.send(tenderlink::d28::runtime::hello_packet(&synthetic_finalizer_key(peer.index), &peer.link.handshake_hash));
 }
 
 /// A status's sequence number, which a peer's must rise by.
@@ -2810,6 +2818,7 @@ fn bft_connect_and_ask() {
         }
     }
     for peer in peers.iter() {
+        bft_hello(peer);
         let _ = peer.link.inbound.send(status.clone());
     }
 }
@@ -2834,6 +2843,7 @@ async fn bft_deliver(k: u64, packets: Vec<Vec<u8>>) -> (bool, String) {
         if !peer.link.alive.load(std::sync::atomic::Ordering::Relaxed) {
             return (false, format!("the node had already disconnected synthetic finalizer {k}"));
         }
+        bft_hello(peer);
         for packet in packets {
             let _ = peer.link.inbound.send(packet);
         }
