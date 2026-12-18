@@ -613,8 +613,9 @@ fn d_history_resigned_by_another_roster_is_refused() {
     let mut last: Option<Identity> = None;
     for _ in 0..SIGMA + 1 + tfcs + rng.below(3) {
         let height = chain.len();
-        if height > SIGMA && chain.tfc_count() < tfcs {
-            let h = chain.tfc_count() + 1;
+        let held = chain.tfc_count() + chain.tentative.len() as u64;
+        if height > SIGMA && held < tfcs {
+            let h = held + 1;
             let mut parent = None;
             if let Some(prev) = &last {
                 let (w, cert) = forge(&mut rng, prev);
