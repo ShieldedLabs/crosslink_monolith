@@ -7,8 +7,12 @@ TFC as it goes, with bounded lookahead?
 Run it:
 
 ```text
-phest.bat crosslink_zkp Release Win64 -- --test-threads=1 --nocapture
+set RUST_TEST_THREADS=1
+set RUST_TEST_NOCAPTURE=1
+phest.bat crosslink_zkp Release Win64
 ```
+
+The whole suite takes about 7 minutes; most of it is the fixture's proof and two compressions.
 
 Each run draws a new seed and prints `TFC_SEED=<n>`; set that variable to replay a run.
 
@@ -16,33 +20,82 @@ Each run draws a new seed and prints `TFC_SEED=<n>`; set that variable to replay
 
 - **Control.** A node keeps every certificate's signatures, serves them, and a syncing node checks
   each one itself. A node asked to sync from history without signatures refuses it.
-- **Recursive.** One proof says: each of the first `n` certificates was signed by a quorum of some
-  roster, and `(vote, roster, seats that signed)` triples hash into a Merkle tree with this root. A
-  block whose signatures are dropped keeps one bit per seat saying who signed. A syncing node checks
-  that proof once, then takes blocks in batches of `K`. It works out each roster from the chain
-  it has validated so far, builds the leaves itself, and checks one Merkle range proof per batch
-  against the root. A block is kept only when its whole batch checks, so lookahead is `K` blocks.
-  Certificates newer than the proof come with signatures and are checked as in the control.
+- **Recursive.** One proof says: each of the first `n` certificates in the chain's certificate
+  sequence was signed by a quorum of some roster, and each certificate's leaf `h2(C, rc)` is in a
+  Merkle tree with this root. A certificate whose signatures are dropped keeps its bitmap and `R`,
+  which is enough to recompute `C`. A syncing node checks the proof once, then takes blocks in
+  batches of `K`. It works out each roster from the chain it has validated so far, builds the
+  leaves itself, and checks one Merkle range proof per batch against the root. A block is kept
+  only when its whole batch checks, so lookahead is `K` blocks. Certificates newer than the proof
+  come with signatures and are checked as in the control.
 
 Both sides are the same kind of node: each serves what it stores, and a node that synced the
-recursive way can take over the proving.
+recursive way can take over the proving. A proof only covers certificates in final blocks, so a
+reorganization above finality keeps it; one that reaches a final block is refused.
+
+## Formats
+
+- **Precommit.** Seat `j` signs `m_j = h2(T, pk_j)`. `T` is the field digest of a 32-byte namespace
+  and the 44-byte identity (value id, BFT height, round).
+- **Certificate.** `(roster index, signature)` entries in increasing index order, with no public
+  keys; or, stored without signatures, `(round, bitmap, R)`. `R` is the Merkle root over the
+  seats, a signed seat's leaf being its signature's hash and any other leaf zero. The commitment is
+  `C = h2(h2(T, bitmap), R)`. A certificate must be minimal: dropping any signer loses the quorum.
+- **TFC body.** BFT height, snapshot block hash, and past the first a parent link (parent id,
+  round, bitmap, `R`). Its id hashes all of that, so it commits to the parent's certificate by `C`
+  and to no signature byte.
+- **Pointer.** BFT height, TFC id and a certificate; the block hash covers height, id, round and
+  `C`. A pointer repeats its parent's or moves up 1 to 3 heights; a block that moves it carries
+  the bodies it is first to name, outside its hash, each with its parent's signatures while kept.
+- **Certificate sequence.** For each block, each new body's parent-link certificate, then the
+  pointer's. A certificate whose leaf equals the leaf before it adds none. So each TFC is
+  certified twice, by a miner's pointer and by its child's parent link.
+- **Signature.** Winternitz with base 4: 32 message digits over the low 64 bits of `m_j`, 4
+  checksum digits, chains of 3 Poseidon steps, a 16-level key tree: 1,668 bytes.
+- **Equivocation evidence.** For one seat, two signatures at one height and round for different
+  ids, each with its path to its certificate's `R`; it checks against the two commitments alone.
+  A node without signatures names the seats from the two bitmaps.
 
 ## What is modelled
 
-- 4 roster seats, stake-weighted quorum (`3 * signed > 2 * total`), roster for certificate `k`
-  taken from the stake at certificate `k - 1`'s snapshot, stake that moves.
-- A hash-based signature shaped like LMS (Winternitz chains under a Merkle tree of one-time keys),
-  with Poseidon as the hash and a 64-bit message digest.
-- A block hash that commits to the signatures by their hash, so dropping them changes no hash.
+- A roster of 4 seats (the proof step takes the seat count at run time), stake-weighted quorum
+  (`3 * signed > 2 * total`), roster for TFC `k` taken from the stake at TFC `k - 1`'s snapshot,
+  stake that moves, and finalizers that each precommit once a TFC with a one-time key.
+- The step checks every seat's message digits, chains, key path and signature hash, the bitmap,
+  `R`, `C`, the quorum and the tree append. A fuzz test changes each private value of the step
+  alone and requires that some constraint refuse it.
 - Nova (`nova-snark` 0.76, Pallas/Vesta) as the recursive prover, compressed with Spartan.
+
+## Results
+
+One run, seed 2730955959362774481, on this laptop: 28 blocks, 14 TFCs, 17 certificates (1.21 a
+TFC; with 4 seats the miner and the proposer often pick the same minimal quorum, and the two
+certificates then share a leaf), 11 proven. A certificate averages 2.59 signers of 1,668 bytes.
+The aggregate column is a node that keeps one compressed one-step proof a certificate in place of
+its signatures, worked out from the recursive node's stripped blocks.
+
+| | control | recursive | aggregate |
+|---|---:|---:|---:|
+| disk, blocks | 143,269 | 48,432 | 267,664 |
+| disk, proof | 0 | 12,896 | 0 |
+| disk, certificate tree | 0 | 1,024 | 0 |
+| disk, total | 143,269 | 62,352 | 267,664 |
+| sync, downloaded | 143,017 | 63,097 | 269,433 |
+
+- The recursive node's blocks still hold the signatures of the 6 certificates newer than the proof.
+- Proving: 4.4 s a certificate, 65 s to compress; the compressed proof is 12,896 bytes and stays that
+  size as the chain grows. The prover's running proof is 15.7 MB, kept only by a node that extends it.
+- The one-step aggregate is 12,896 bytes and takes 66 s to make: three times the 4.3 KB of
+  signatures it would replace. So, as with Epoch, a proof a certificate costs more than the
+  signatures, and only recursion pays.
+- Sync download falls from 67 KB to 62 KB as the batch (lookahead) grows from 1 to 64 blocks.
+- The step has 215,601 constraints at 4 seats. Changed alone, each of its 215,690 private values is
+  refused by some constraint.
 
 ## What is left out
 
 - The prover is elliptic-curve based, so the proof is not post-quantum. It stands in for Epoch.
-- Every seat signs the same 44 bytes (value, BFT height, round). A real precommit also covers the
-  signer's own public key and a namespace, so each finalizer signs different bytes; the proof step
-  would check each seat over its own.
-- Key rotation, slashing forks, reorgs, BFT rounds and timing, and the real network.
+- Key rotation, slashing, BFT rounds and timing, and the real network.
 - The proof is outside consensus: no block commits to it.
 - Parameters are toy-sized: 128 signatures per key, 64-bit digests, 10-bit proof of work.
 

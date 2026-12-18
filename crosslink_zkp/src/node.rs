@@ -1,11 +1,14 @@
 //! One kind of full node in two modes. A control node keeps and serves every certificate's
-//! signatures. A recursive node keeps them only until a proof covers them, then keeps their hash;
-//! it serves blocks as it stores them, with the proof and a Merkle range proof for each batch.
+//! signatures. A recursive node keeps them only until a proof covers them, then keeps only the
+//! bitmap and `R` that commit to them; it serves blocks as it stores them, with the proof and a
+//! Merkle range proof for each batch. A proof only ever covers certificates in final blocks, so a
+//! reorganization above finality never undoes one.
 
 use std::path::Path;
 use std::time::Instant;
 
-use crate::chain::{Block, ChainState, Reject, Sigs};
+use crate::cert::{Cert, Reject, ROSTER};
+use crate::chain::{Block, ChainState, NewLeaf, Slot};
 use crate::circuit::{compress, ivc_decode, ivc_encode, ivc_new, ivc_step, ivc_verify, verify_compressed, Ivc, StepWitness};
 use crate::hash::{f_to_bytes, Rd, F};
 use crate::tree::{range_root, CertTree, TREE_DEPTH};
@@ -55,8 +58,10 @@ pub struct ProveStats {
 pub struct Node {
     pub mode: Mode,
     pub chain: ChainState,
-    /// One leaf per TFC this node has accepted.
+    /// The chain's certificate sequence, one leaf each.
     pub tree: CertTree,
+    /// The highest block this node has seen finalized. It never goes down.
+    pub final_height: u64,
     pub proof: Option<TipProof>,
     /// The running proof, held only by a node that extends it.
     pub ivc: Option<Ivc>,
@@ -65,16 +70,23 @@ pub struct Node {
 
 impl Node {
     pub fn new(mode: Mode, genesis: Block) -> Self {
-        Node { mode, chain: ChainState::new(genesis), tree: CertTree::default(), proof: None, ivc: None, ivc_n: 0 }
+        Node { mode, chain: ChainState::new(genesis), tree: CertTree::default(), final_height: 0, proof: None, ivc: None, ivc_n: 0 }
     }
 
-    /// A node holding `blocks` as given, with no certificate checked.
+    fn apply(&mut self, block: Block) -> Result<Vec<NewLeaf>, Reject> {
+        let new = self.chain.apply(block)?;
+        for leaf in &new {
+            self.tree.push(leaf.leaf);
+        }
+        self.final_height = self.final_height.max(self.chain.finalized_height());
+        Ok(new)
+    }
+
+    /// A node holding `blocks` as given, with no stripped certificate proven.
     pub fn load_unchecked(mode: Mode, blocks: &[Block]) -> Result<Self, Reject> {
         let mut node = Node::new(mode, blocks[0].clone());
         for block in &blocks[1..] {
-            if let Some(new) = node.chain.apply(block.clone())? {
-                node.tree.push(new.leaf);
-            }
+            node.apply(block.clone())?;
         }
         Ok(node)
     }
@@ -82,49 +94,79 @@ impl Node {
     /// Takes a block from the live network, where certificates always come with signatures.
     pub fn accept_live(&mut self, block: Block) -> Result<(), Reject> {
         let mark = self.chain.len();
-        if let Some(new) = self.chain.apply(block)? {
-            if !new.checked {
-                self.chain.truncate(mark);
-                return Err(Reject::NoCertificate);
-            }
-            self.tree.push(new.leaf);
+        let mut staged = self.chain.clone();
+        let new = staged.apply(block)?;
+        if new.iter().any(|leaf| !leaf.checked) {
+            return Err(Reject::NoCertificate);
         }
-        // A block that repeats a certificate the proof already covers is stored without signatures.
+        self.chain = staged;
+        for leaf in &new {
+            self.tree.push(leaf.leaf);
+        }
+        self.final_height = self.final_height.max(self.chain.finalized_height());
         self.strip_from(mark);
         Ok(())
     }
 
-    pub fn witness_for(&self, bft_height: u64) -> Option<StepWitness> {
-        let k = bft_height as usize;
-        let block = &self.chain.blocks[self.chain.first_block[k - 1] as usize];
-        let pointer = block.pointer.as_ref()?;
-        let Sigs::Full(list) = &pointer.sigs else { return None };
-        let roster = &self.chain.rosters[k - 1];
-        let mut w = StepWitness::dummy();
-        w.t = pointer.template.digest();
-        w.pks = roster.pks;
-        w.stakes = roster.stakes;
-        for (pos, sig) in list {
-            w.signed[*pos as usize] = true;
-            w.sigs[*pos as usize] = sig.clone();
+    /// Replaces the blocks from height `fork` on with `blocks`, if that makes a longer chain and
+    /// leaves every final block in place.
+    pub fn reorg(&mut self, fork: u64, blocks: &[Block]) -> Result<(), Reject> {
+        if fork == 0 || fork <= self.final_height {
+            return Err(Reject::BelowFinality);
+        }
+        if fork > self.chain.len() || fork + blocks.len() as u64 <= self.chain.len() {
+            return Err(Reject::NotLonger);
+        }
+        let mut staged = self.chain.clone();
+        staged.truncate(fork);
+        for block in blocks {
+            let new = staged.apply(block.clone())?;
+            if new.iter().any(|leaf| !leaf.checked) {
+                return Err(Reject::NoCertificate);
+            }
+        }
+        self.chain = staged;
+        self.tree = CertTree::from_leaves(&self.chain.leaves);
+        self.final_height = self.final_height.max(self.chain.finalized_height());
+        self.strip_from(fork);
+        Ok(())
+    }
+
+    /// The count of leaves a proof may cover: those from final blocks.
+    pub fn provable(&self) -> u64 {
+        self.chain.leaf_ends[self.final_height.min(self.chain.len() - 1) as usize]
+    }
+
+    pub fn witness_for(&self, index: u64) -> Option<StepWitness> {
+        let src = self.chain.sources[index as usize];
+        let (identity, cert) = self.chain.cert_at(&src);
+        let Cert::Full { entries, .. } = cert else { return None };
+        let roster = &self.chain.rosters[(src.bft_height - 1) as usize];
+        let mut w = StepWitness::dummy(ROSTER);
+        w.t = identity.digest();
+        w.pks = roster.pks.to_vec();
+        w.stakes = roster.stakes.to_vec();
+        for (j, sig) in entries {
+            w.signed[j as usize] = true;
+            w.sigs[j as usize] = sig;
         }
         Some(w)
     }
 
-    /// Extends the running proof to cover TFCs up to `target`, compresses it, and drops the
-    /// signatures it now covers.
+    /// Extends the running proof to cover the first `target` leaves, as far as finality allows,
+    /// compresses it, and drops the signatures it now covers.
     pub fn prove_to(&mut self, target: u64) -> Result<ProveStats, String> {
         let mut stats = ProveStats::default();
-        let target = target.min(self.chain.tfc_count());
+        let target = target.min(self.provable());
         let start = Instant::now();
-        for k in self.ivc_n + 1..=target {
-            let w = self.witness_for(k).ok_or("the signatures are already dropped")?;
+        for i in self.ivc_n..target {
+            let w = self.witness_for(i).ok_or("the signatures are already dropped")?;
             if let Some(ivc) = self.ivc.as_mut() {
                 ivc_step(ivc, &w)?;
             } else {
                 self.ivc = Some(ivc_new(&w)?);
             }
-            self.ivc_n = k;
+            self.ivc_n = i + 1;
             stats.steps += 1;
         }
         stats.step_secs = start.elapsed().as_secs_f64();
@@ -133,10 +175,10 @@ impl Node {
             return Ok(stats);
         }
         let start = Instant::now();
-        let bytes = compress(ivc)?;
+        let bytes = compress(ivc, ROSTER)?;
         stats.compress_secs = start.elapsed().as_secs_f64();
         let root = self.tree.root_as_of(self.ivc_n);
-        if verify_compressed(&bytes, self.ivc_n) != Some(root) {
+        if verify_compressed(&bytes, ROSTER, self.ivc_n) != Some(root) {
             return Err("the proof does not match this node's certificate tree".into());
         }
         self.proof = Some(TipProof { n: self.ivc_n, root, bytes });
@@ -148,10 +190,10 @@ impl Node {
     pub fn adopt_ivc(&mut self, bytes: &[u8]) -> Result<(), Reject> {
         let ivc = ivc_decode(bytes).ok_or(Reject::Decode)?;
         let n = ivc.num_steps() as u64;
-        if n == 0 || n > self.tree.len() {
+        if n == 0 || n > self.provable() {
             return Err(Reject::BadProof);
         }
-        if ivc_verify(&ivc, n) != Some(self.tree.root_as_of(n)) {
+        if ivc_verify(&ivc, ROSTER, n) != Some(self.tree.root_as_of(n)) {
             return Err(Reject::BadProof);
         }
         self.ivc = Some(ivc);
@@ -159,17 +201,27 @@ impl Node {
         Ok(())
     }
 
-    /// Replaces the signatures the proof covers by their hash. No block's hash changes.
+    /// Replaces the signatures the proof covers by the bitmap and `R`. No block's hash changes.
     pub fn strip(&mut self) {
         self.strip_from(0);
     }
 
     fn strip_from(&mut self, height: u64) {
         let Some(n) = self.proof.as_ref().map(|p| p.n) else { return };
-        for block in &mut self.chain.blocks[height as usize..] {
-            if let Some(pointer) = &mut block.pointer {
-                if pointer.template.bft_height <= n && matches!(pointer.sigs, Sigs::Full(_)) {
-                    pointer.sigs = Sigs::Hash(pointer.sigs.hash(), pointer.sigs.signers());
+        let top = self.final_height.min(self.chain.len() - 1);
+        for h in height..=top {
+            let block = &mut self.chain.blocks[h as usize];
+            let slots = ChainState::cert_slots(block);
+            for (slot, index) in slots.iter().zip(&self.chain.cert_leaves[h as usize]) {
+                if *index >= n {
+                    continue;
+                }
+                match slot {
+                    Slot::Pointer => {
+                        let p = block.pointer.as_mut().unwrap();
+                        p.cert = p.cert.stripped();
+                    }
+                    Slot::Parent(i) => block.bodies[*i].parent_entries = None,
                 }
             }
         }
@@ -191,17 +243,19 @@ impl Node {
             Some(REQ_BLOCKS) => {
                 let (Some(from), Some(max), Some(as_of)) = (rd.u64(), rd.u32(), rd.u64()) else { return out };
                 let end = from.saturating_add(max as u64).min(self.chain.len());
-                let from = from.min(end);
+                let from = from.max(1).min(end);
                 out.extend_from_slice(&((end - from) as u32).to_le_bytes());
-                let mut range: Option<(u64, u64)> = None;
                 for height in from..end {
-                    let block = &self.chain.blocks[height as usize];
-                    block.encode(&mut out);
-                    let Some(pointer) = &block.pointer else { continue };
-                    let k = pointer.template.bft_height;
-                    let first = self.chain.first_block[(k - 1) as usize] == height;
-                    if first && k <= as_of && matches!(pointer.sigs, Sigs::Hash(..)) {
-                        range = Some((range.map_or(k - 1, |r| r.0), k));
+                    self.chain.blocks[height as usize].encode(&mut out);
+                }
+                let mut range: Option<(u64, u64)> = None;
+                if end > from {
+                    let first = self.chain.leaf_ends[(from - 1) as usize];
+                    let last = self.chain.leaf_ends[(end - 1) as usize];
+                    for i in first..last.min(as_of) {
+                        if !self.chain.cert_at(&self.chain.sources[i as usize]).1.is_full() {
+                            range = Some((range.map_or(i, |r| r.0), i + 1));
+                        }
                     }
                 }
                 let proof = match range {
@@ -246,7 +300,7 @@ impl Node {
                     if !rd.done() {
                         return Err(Reject::Decode);
                     }
-                    let root = verify_compressed(bytes, n).ok_or(Reject::BadProof)?;
+                    let root = verify_compressed(bytes, ROSTER, n).ok_or(Reject::BadProof)?;
                     pinned = Some(TipProof { n, root, bytes: bytes.to_vec() });
                 }
                 _ => return Err(Reject::Decode),
@@ -267,17 +321,17 @@ impl Node {
                 return Err(Reject::Decode);
             }
             stats.batches += 1;
-            let mark = self.chain.len();
-            let tree_mark = self.tree.len() as usize;
+            let saved = (self.chain.clone(), self.tree.len() as usize, self.final_height);
             if let Err(reject) = self.stage_batch(&mut rd, count, pinned.as_ref()) {
-                self.chain.truncate(mark);
-                self.tree = CertTree::from_leaves(&self.tree.leaves()[..tree_mark]);
+                self.chain = saved.0;
+                self.tree = CertTree::from_leaves(&self.tree.leaves()[..saved.1]);
+                self.final_height = saved.2;
                 return Err(reject);
             }
         }
         if let Some(proof) = pinned {
             let newer = self.proof.as_ref().map_or(true, |mine| proof.n > mine.n);
-            if newer && self.chain.tfc_count() >= proof.n && self.tree.root_as_of(proof.n) == proof.root {
+            if newer && self.provable() >= proof.n && self.tree.root_as_of(proof.n) == proof.root {
                 self.proof = Some(proof);
                 self.strip();
             }
@@ -290,21 +344,21 @@ impl Node {
         let mut owed_from = 0u64;
         for _ in 0..count {
             let block = Block::decode(rd).ok_or(Reject::Decode)?;
-            let Some(new) = self.chain.apply(block)? else { continue };
-            self.tree.push(new.leaf);
-            if new.checked {
-                continue;
+            for new in self.apply(block)? {
+                if new.checked {
+                    continue;
+                }
+                let covered = self.mode == Mode::Recursive && pinned.is_some_and(|p| new.index < p.n);
+                if !covered {
+                    return Err(Reject::NoCertificate);
+                }
+                if owed.is_empty() {
+                    owed_from = new.index;
+                } else if owed_from + owed.len() as u64 != new.index {
+                    return Err(Reject::BadRange);
+                }
+                owed.push(new.leaf);
             }
-            let covered = self.mode == Mode::Recursive && pinned.is_some_and(|p| new.bft_height <= p.n);
-            if !covered {
-                return Err(Reject::NoCertificate);
-            }
-            if owed.is_empty() {
-                owed_from = new.bft_height - 1;
-            } else if owed_from + owed.len() as u64 != new.bft_height - 1 {
-                return Err(Reject::BadRange);
-            }
-            owed.push(new.leaf);
         }
         let n_proof = rd.u32().ok_or(Reject::Decode)? as usize;
         if n_proof > 2 * TREE_DEPTH {

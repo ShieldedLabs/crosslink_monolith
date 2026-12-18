@@ -1,33 +1,40 @@
-//! A toy of LMS: a Merkle tree of Winternitz one-time keys, with Poseidon in place of SHA-256 and a
-//! 64-bit message digest. The public key is the tree's root.
+//! A toy of LMS: a Merkle tree of Winternitz one-time keys in base 4, with Poseidon in place of
+//! SHA-256 and a 64-bit message digest. The public key is the root of a tree of height
+//! `KEY_TREE_HEIGHT`; a key of lower height pads its path with zero siblings above its own tree, so
+//! every signature has one shape and tests can use small keys.
+
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use ff::Field;
 use rayon::prelude::*;
 
 use crate::hash::{f_from_hash, f_to_bytes, h2, Bytes32, Rd, F};
 
-pub const KEY_TREE_HEIGHT: usize = 7;
-pub const MSG_DIGITS: usize = 16;
-pub const CHAINS: usize = 18;
-pub const CHAIN_STEPS: usize = 15;
+pub const KEY_TREE_HEIGHT: usize = 16;
+pub const MSG_DIGITS: usize = 32;
+pub const CHECK_DIGITS: usize = 4;
+pub const CHAINS: usize = MSG_DIGITS + CHECK_DIGITS;
+pub const CHAIN_STEPS: usize = 3;
 pub const SIGNATURE_BYTES: usize = 4 + 32 * (CHAINS + KEY_TREE_HEIGHT);
 
 pub fn chain_tweak(chain: usize, step: usize) -> F {
-    F::from((0x1000 + chain * 16 + step) as u64)
+    F::from((0x1000 + 4 * chain + step) as u64)
 }
 
-/// Sixteen base-16 digits of the message's low 64 bits, then the two digits of their checksum.
-pub fn digits_of(t: &F) -> [u8; CHAINS] {
-    let bytes = f_to_bytes(t);
+/// Thirty-two base-4 digits of the message's low 64 bits, then the four base-4 digits of their
+/// checksum, the sum of `3 - digit`.
+pub fn digits_of(m: &F) -> [u8; CHAINS] {
+    let bytes = f_to_bytes(m);
+    let low = u64::from_le_bytes(bytes[..8].try_into().unwrap());
     let mut d = [0u8; CHAINS];
     let mut sum = 0u32;
     for c in 0..MSG_DIGITS {
-        let b = bytes[c / 2];
-        d[c] = if c % 2 == 0 { b & 15 } else { b >> 4 };
-        sum += 15 - d[c] as u32;
+        d[c] = ((low >> (2 * c)) & 3) as u8;
+        sum += 3 - d[c] as u32;
     }
-    d[16] = (sum & 15) as u8;
-    d[17] = (sum >> 4) as u8;
+    for c in 0..CHECK_DIGITS {
+        d[MSG_DIGITS + c] = ((sum >> (2 * c)) & 3) as u8;
+    }
     d
 }
 
@@ -66,6 +73,16 @@ impl Signature {
         Signature { q: 0, chain: [F::ZERO; CHAINS], path: [F::ZERO; KEY_TREE_HEIGHT] }
     }
 
+    /// What a certificate commits to for this signature: `h2` folded from `q` over the chain values,
+    /// then the path.
+    pub fn hash(&self) -> F {
+        let mut acc = F::from(self.q as u64);
+        for x in self.chain.iter().chain(self.path.iter()) {
+            acc = h2(acc, *x);
+        }
+        acc
+    }
+
     pub fn encode(&self, out: &mut Vec<u8>) {
         out.extend_from_slice(&self.q.to_le_bytes());
         for x in self.chain.iter().chain(self.path.iter()) {
@@ -84,18 +101,44 @@ impl Signature {
         }
         Some(sig)
     }
+
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(SIGNATURE_BYTES);
+        self.encode(&mut out);
+        out
+    }
+
+    pub fn from_bytes(bytes: &[u8]) -> Option<Self> {
+        let mut rd = Rd::new(bytes);
+        let sig = Signature::decode(&mut rd)?;
+        rd.done().then_some(sig)
+    }
 }
 
-#[derive(Clone)]
 pub struct SecretKey {
     seed: Bytes32,
+    pub height: usize,
     pub public: F,
     levels: Vec<Vec<F>>,
-    pub used: u32,
+    used: AtomicU32,
 }
 
-pub fn keygen(seed: Bytes32) -> SecretKey {
-    let leaves: Vec<F> = (0..1u32 << KEY_TREE_HEIGHT)
+impl Clone for SecretKey {
+    fn clone(&self) -> Self {
+        SecretKey {
+            seed: self.seed,
+            height: self.height,
+            public: self.public,
+            levels: self.levels.clone(),
+            used: AtomicU32::new(self.used.load(Ordering::SeqCst)),
+        }
+    }
+}
+
+/// A key of `2^height` one-time keys, `height` at most `KEY_TREE_HEIGHT`.
+pub fn keygen(seed: Bytes32, height: usize) -> SecretKey {
+    assert!(height <= KEY_TREE_HEIGHT);
+    let leaves: Vec<F> = (0..1u32 << height)
         .into_par_iter()
         .map(|q| {
             let mut ends = [F::ZERO; CHAINS];
@@ -106,42 +149,66 @@ pub fn keygen(seed: Bytes32) -> SecretKey {
         })
         .collect();
     let mut levels = vec![leaves];
-    for l in 0..KEY_TREE_HEIGHT {
+    for l in 0..height {
         let next: Vec<F> = levels[l].chunks(2).map(|pair| h2(pair[0], pair[1])).collect();
         levels.push(next);
     }
-    let public = levels[KEY_TREE_HEIGHT][0];
-    SecretKey { seed, public, levels, used: 0 }
+    let mut public = levels[height][0];
+    for _ in height..KEY_TREE_HEIGHT {
+        public = h2(public, F::ZERO);
+    }
+    SecretKey { seed, height, public, levels, used: AtomicU32::new(0) }
 }
 
 impl SecretKey {
-    pub fn remaining(&self) -> u32 {
-        (1u32 << KEY_TREE_HEIGHT) - self.used
+    pub fn capacity(&self) -> u32 {
+        1u32 << self.height
     }
 
-    /// Signs with the next unused one-time key. The counter is the whole of the signer's state.
-    pub fn sign(&mut self, t: &F) -> Signature {
-        assert!(self.remaining() > 0, "one-time keys exhausted");
-        let q = self.used;
-        self.used += 1;
-        let digits = digits_of(t);
+    pub fn used(&self) -> u32 {
+        self.used.load(Ordering::SeqCst)
+    }
+
+    pub fn remaining(&self) -> u32 {
+        self.capacity().saturating_sub(self.used())
+    }
+
+    /// Never signs with a one-time key below `q` again, as after restoring a backup.
+    pub fn skip_to(&self, q: u32) {
+        self.used.fetch_max(q, Ordering::SeqCst);
+    }
+
+    /// Signs with the next unused one-time key, or `None` when none is left. The counter is the
+    /// whole of the signer's state.
+    pub fn try_sign(&self, m: &F) -> Option<Signature> {
+        let cap = self.capacity();
+        let q = self.used.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |u| (u < cap).then_some(u + 1)).ok()?;
+        let digits = digits_of(m);
         let mut sig = Signature::zero();
         sig.q = q;
         for c in 0..CHAINS {
             sig.chain[c] = chain_run(secret(&self.seed, q, c), c, 0, digits[c] as usize);
         }
-        for l in 0..KEY_TREE_HEIGHT {
+        for l in 0..self.height {
             sig.path[l] = self.levels[l][((q >> l) ^ 1) as usize];
         }
-        sig
+        Some(sig)
+    }
+
+    pub fn sign(&self, m: &F) -> Signature {
+        self.try_sign(m).expect("one-time keys exhausted")
+    }
+
+    pub fn sign_bytes(&self, m: &F) -> Option<Vec<u8>> {
+        Some(self.try_sign(m)?.to_bytes())
     }
 }
 
-pub fn verify(public: &F, t: &F, sig: &Signature) -> bool {
+pub fn verify(public: &F, m: &F, sig: &Signature) -> bool {
     if sig.q >> KEY_TREE_HEIGHT != 0 {
         return false;
     }
-    let digits = digits_of(t);
+    let digits = digits_of(m);
     let mut ends = [F::ZERO; CHAINS];
     for c in 0..CHAINS {
         ends[c] = chain_run(sig.chain[c], c, digits[c] as usize, CHAIN_STEPS);
@@ -151,4 +218,8 @@ pub fn verify(public: &F, t: &F, sig: &Signature) -> bool {
         cur = if (sig.q >> l) & 1 == 1 { h2(sig.path[l], cur) } else { h2(cur, sig.path[l]) };
     }
     cur == *public
+}
+
+pub fn verify_bytes(public: &F, m: &F, bytes: &[u8]) -> bool {
+    Signature::from_bytes(bytes).is_some_and(|sig| verify(public, m, &sig))
 }
