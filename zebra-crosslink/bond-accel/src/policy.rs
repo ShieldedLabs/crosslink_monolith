@@ -4,7 +4,8 @@
 //! says how it is divided. [`Dust`] is not part of the policy: it is how a model disposes of
 //! what integer division leaves over, and models differ in which they can do.
 
-/// One part in this goes to finalizers, as `FINALIZER_COMMISSION_DIVISOR` in zebra-state.
+/// One part in this goes to finalizers, as `FINALIZER_COMMISSION_DIVISOR` in zebra-state
+/// (`tests/real_code.rs` checks they agree).
 pub const COMMISSION_DIVISOR: u64 = 10;
 
 /// How the finalizers' part is taken and divided.

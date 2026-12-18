@@ -2,7 +2,7 @@
 //! preset and prints the cycler bond's error whenever it moves. `cargo test --test
 //! debug_cycler -- --ignored --nocapture`.
 
-use bond_accel::reference::{Ideal, Reference};
+use bond_accel::reference::Reference;
 use bond_accel::share_pool::{BankRep, Options, SharePool};
 use bond_accel::workload::{Action, Spec};
 use bond_accel::{BankEarns, Dust, Policy};

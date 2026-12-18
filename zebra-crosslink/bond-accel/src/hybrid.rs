@@ -26,6 +26,7 @@ use crate::decisions::*;
 use crate::lifecycle::Unbondings;
 use crate::model::{rank, BondId, FinId, Ledger, Model};
 use crate::policy::{Absence, BankEarns, Commission, Dust, Participation, Policy, COMMISSION_DIVISOR};
+use crate::share_pool::mint_count;
 use crate::units::{up, Count};
 use crate::wide::mul_div;
 
@@ -211,14 +212,12 @@ impl Hybrid {
 
     /// Adds `value` (scaled) to G and returns the G shares minted for it.
     fn mint_g(&mut self, value: u128) -> u128 {
-        let minted = if self.sg == 0 {
+        if self.sg == 0 {
             self.burned_frac += self.tg;
             self.tg = 0;
-            // Proportional even below one zat, so a sub-zat value is not orphaned.
-            mul_div(value, 1 << self.share_bits, 1 << self.pf(), &mut self.wide)
-        } else {
-            mul_div(value, self.sg, self.tg, &mut self.wide)
-        };
+        }
+        // Proportional even below one zat, so a sub-zat value is not orphaned.
+        let minted = mint_count(value, self.tg, self.sg, self.share_bits, self.pf(), &mut self.wide);
         self.tg += value;
         self.sg += minted;
         minted

@@ -51,7 +51,7 @@ pub const DECISION_DUST_BURNED: () = ();
 /// a floor per bank per block); weight by share count, counted after banks convert (a rule
 /// change, `Options::roster_index`), which lets one multiplicative roster index replace the N
 /// bank writes a block: measured (round 9), one state write on a quiet block instead of N + 1,
-/// the same error bounds against its own rule, about 10 to 30% more time in memory at N = 100
+/// the same error bounds against its own rule, 2 to 28% more time in memory at N = 100
 /// (within run-to-run noise at N = 12), and banks up to
 /// 1,278 zats apart from today's rule on `dust-flood` (0 to 16 on the other presets). The choice
 /// between the two is a decision for the user.

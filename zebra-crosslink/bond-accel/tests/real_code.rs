@@ -123,3 +123,9 @@ fn eager_matches_the_node_before_featurenet_upgrade_1() {
         check(&spec, Policy::LEGACY, &network, 1);
     }
 }
+
+/// The models' commission split is the node's.
+#[test]
+fn commission_divisor_is_the_nodes() {
+    assert_eq!(bond_accel::policy::COMMISSION_DIVISOR, zebra_state::constants::FINALIZER_COMMISSION_DIVISOR);
+}

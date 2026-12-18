@@ -4,7 +4,8 @@
 //! any height in `[h - window, h]` (`ASSUME_SLASH_BURNS_WHOLE_BONDS`; the window reaches back
 //! two staking days, OV:509). That is the bonds aimed at `f` now, plus those that retargeted
 //! away from `f` inside the window. The node finds them with a scan of every bond ever created
-//! plus the window's transactions (`zebra_db/slashing.rs`).
+//! plus the window's transactions (`zebra_db/slashing.rs`). The node also empties `f`'s bank
+//! (`burn_finalizer_banks` in zebra-state's `service.rs`), which no model here does yet.
 //!
 //! [`SlashIndex`] keeps, per finalizer, its current members and a log of departures pruned
 //! once they fall out of the window. A burn costs O(bonds burned + departures in the window);
