@@ -53,7 +53,8 @@ pub const DECISION_DUST_BURNED: () = ();
 /// bank writes a block: measured (round 9), one state write on a quiet block instead of N + 1,
 /// the same error bounds against its own rule, about 10 to 30% more time in memory at N = 100
 /// (within run-to-run noise at N = 12), and banks up to
-/// 1,278 zats apart from today's rule on `dust-flood` (0 to 16 on the other presets).
+/// 1,278 zats apart from today's rule on `dust-flood` (0 to 16 on the other presets). The choice
+/// between the two is a decision for the user.
 pub const DECISION_COMMISSION_IN_SHARES_BY_INTEGER_STAKE: () = ();
 
 /// **Pencilled: a deposit rounds in the pool's favour.** A mint gets `floor(a · S / T)` shares,
