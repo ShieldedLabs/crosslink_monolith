@@ -14,8 +14,6 @@
 use std::boxed::Box;
 use std::vec::Vec;
 
-use blake2b_simd::Params;
-
 /// A signature scheme, as tagged on the wire.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(u8)]
@@ -198,12 +196,36 @@ impl PublicKey {
     }
 }
 
-/// A finalizer's identity: the hash of its tagged cold public key. Rosters, bonds and votes name
-/// the identity, never a signing key, so a new hot key leaves who the finalizer is unchanged. The
-/// scheme's tag is hashed with the key, so one key's bytes under two schemes are two identities.
+/// The BLAKE3 key-derivation context of [`cold_key_hash`].
+pub const COLD_KEY_CONTEXT: &str = "Crosslink cold key v1";
+/// The BLAKE3 key-derivation context of [`SecretKey::derive`].
+pub const SIGNING_KEY_CONTEXT: &str = "Crosslink signing key v1";
+
+/// Fills `out` with BLAKE3's key derivation function of `key_material` under `context`, computed
+/// by `blake3-servil-core`. Every hash the post-quantum design adds is this, each under a context
+/// of its own, so no two of them give one output for two purposes. The first 32 bytes are
+/// BLAKE3's `derive_key`; a longer `out` takes more of its extendable output.
+pub fn derive(context: &str, key_material: &[u8], out: &mut [u8]) {
+    // The crate refuses to hash before its startup self-test has run: the first call in a process
+    // runs it, and every later one returns at once.
+    blake3_servil_core::initialize();
+    blake3_servil_core::convenience::hash_xof(blake3_servil_core::Mode::DeriveKey(context), key_material).fill(out);
+}
+
+/// `K`: the hash of a tagged cold public key. The scheme's tag is hashed with the key, so one
+/// key's bytes under two schemes give two hashes.
+pub fn cold_key_hash(cold_key: &PublicKey) -> [u8; 32] {
+    let mut hash = [0; 32];
+    derive(COLD_KEY_CONTEXT, &cold_key.to_bytes(), &mut hash);
+    hash
+}
+
+/// A finalizer's identity: `K` of its cold key ([`cold_key_hash`]). Rosters, bonds and votes name
+/// the identity, never a signing key, so a new hot key leaves who the finalizer is unchanged.
+// TODO (PQ I3): the identity becomes BLAKE3 under "Crosslink identity v1" of the chain id, `K` and
+// BLAKE3 under "Crosslink intent v1" of `r`, so that it commits to `r`; this then takes those too.
 pub fn identity_of(cold_key: &PublicKey) -> [u8; 32] {
-    let hash = Params::new().hash_length(32).personal(b"Crosslink_FinId_").hash(&cold_key.to_bytes());
-    hash.as_bytes().try_into().expect("32-byte hash")
+    cold_key_hash(cold_key)
 }
 
 /// A signature in its tagged bytes, checked on parse to be a whole signature of a known scheme:
@@ -375,8 +397,8 @@ impl SecretKey {
         input[1] = spec.mode_byte();
         input[2..6].copy_from_slice(&key_index.to_le_bytes());
         input[6..].copy_from_slice(seed);
-        let derived = Params::new().hash_length(64).personal(b"CrosslinkKeyDrv1").hash(&input);
-        let derived = derived.as_bytes();
+        let mut derived = [0u8; 64];
+        derive(SIGNING_KEY_CONTEXT, &input, &mut derived);
         match spec {
             KeySpec::Ed25519 => {
                 let secret: [u8; 32] = derived[..32].try_into().expect("32 of 64 bytes");
@@ -497,6 +519,40 @@ mod tests {
         }
     }
 
+    /// `derive` against the `derive_key` cases of BLAKE3's published test vectors
+    /// (`test_vectors/test_vectors.json` in github.com/BLAKE3-team/BLAKE3, copied from that file,
+    /// not computed here): the input is `input_len` bytes, byte `i` being `i % 251`, under the
+    /// file's context string, and the expected output is the file's 131 extended bytes.
+    #[test]
+    fn derive_matches_blake3_published_vectors() {
+        const CONTEXT: &str = "BLAKE3 2019-12-27 16:29:52 test vectors context";
+        const CASES: [(usize, &str); 3] = [
+            (0, "2cc39783c223154fea8dfb7c1b1660f2ac2dcbd1c1de8277b0b0dd39b7e50d7d905630c8be290dfcf3e6842f13bddd573c098c3f17361f1f206b8cad9d088aa4a3f746752c6b0ce6a83b0da81d59649257cdf8eb3e9f7d4998e41021fac119deefb896224ac99f860011f73609e6e0e4540f93b273e56547dfd3aa1a035ba6689d89a0"),
+            (65, "51fd05c3c1cfbc8ed67d139ad76f5cf8236cd2acd26627a30c104dfd9d3ff8a82b02e8bd36d8498a75ad8c8e9b15eb386970283d6dd42c8ae7911cc592887fdbe26a0a5f0bf821cd92986c60b2502c9be3f98a9c133a7e8045ea867e0828c7252e739321f7c2d65daee4468eb4429efae469a42763f1f94977435d10dccae3e3dce88d"),
+            (1025, "effaa245f065fbf82ac186839a249707c3bddf6d3fdda22d1b95a3c970379bcb5d31013a167509e9066273ab6e2123bc835b408b067d88f96addb550d96b6852dad38e320b9d940f86db74d398c770f462118b35d2724efa13da97194491d96dd37c3c09cbef665953f2ee85ec83d88b88d11547a6f911c8217cca46defa2751e7f3ad"),
+        ];
+        for (input_len, expected) in CASES {
+            let input: Vec<u8> = (0..input_len).map(|i| (i % 251) as u8).collect();
+            let mut out = [0u8; 131];
+            derive(CONTEXT, &input, &mut out);
+            let hex: std::string::String = out.iter().map(|b| format!("{b:02x}")).collect();
+            assert_eq!(hex, expected, "input_len {input_len}");
+        }
+    }
+
+    /// The derivations agree with the key derivation of the reference `blake3` crate, the
+    /// implementation `blake3-servil-core` was forked from.
+    #[test]
+    fn derivations_match_the_reference_blake3_crate() {
+        let ed = SecretKey::derive(KeySpec::Ed25519, &SEED, 0).unwrap().public_key();
+        assert_eq!(cold_key_hash(&ed), blake3::derive_key(COLD_KEY_CONTEXT, &ed.to_bytes()));
+        let mut ours = [0u8; 64];
+        derive(SIGNING_KEY_CONTEXT, b"key material", &mut ours);
+        let mut reference = [0u8; 64];
+        blake3::Hasher::new_derive_key(SIGNING_KEY_CONTEXT).update(b"key material").finalize_xof().fill(&mut reference);
+        assert_eq!(ours, reference);
+    }
+
     #[test]
     fn identities_are_pinned_and_bind_the_scheme() {
         let ed = SecretKey::derive(KeySpec::Ed25519, &SEED, 0).unwrap().public_key();
@@ -505,7 +561,9 @@ mod tests {
         as_bonsai[..32].copy_from_slice(&bytes);
         assert_ne!(identity_of(&ed), identity_of(&PublicKey::Bonsai040(as_bonsai)));
         let hex: std::string::String = identity_of(&ed).iter().map(|b| format!("{b:02x}")).collect();
-        assert_eq!(hex, "8b33a4bc4b300a7805ad67636e8fbcdc47ebfd640d6117ec615a4f466e8004a1");
+        // Recorded from the code; `derivations_match_the_reference_blake3_crate` holds `K` to the
+        // reference `blake3` crate.
+        assert_eq!(hex, "a71d7eeab7142d8b630666b66d9539b6eecb8af1e761c5e84c4e693a7a05ad30");
     }
 
     #[test]
@@ -519,15 +577,15 @@ mod tests {
     }
 
     /// The derivation is pinned: a wallet recovers its keys from the seed alone, so a change to
-    /// it would lose them.
+    /// it would lose them. Recorded from the code.
     #[test]
     fn derived_keys_are_pinned() {
         let ed = SecretKey::derive(KeySpec::Ed25519, &SEED, 0).unwrap().public_key();
-        assert_eq!(format!("{ed:?}"), "PublicKey(Ed25519, 7e89d9fdf0b5e0bc6c0ac5ad4fdab739c52bce659cea2f08137f63b13387d925)");
+        assert_eq!(format!("{ed:?}"), "PublicKey(Ed25519, 8e235237924f09cfb9d938b87d383cae2d27f7dd93599013b3b41d2e9b789178)");
         #[cfg(feature = "bonsai")]
         {
             let bonsai = SecretKey::derive(KeySpec::Bonsai040(BonsaiMode::Regular), &SEED, 0).unwrap().public_key();
-            assert_eq!(format!("{bonsai:?}"), "PublicKey(Bonsai040, c00c1afbbb462fc79822eb98038f38277abd3534dce962acd8cebd482d31e7ece607253e1088e823)");
+            assert_eq!(format!("{bonsai:?}"), "PublicKey(Bonsai040, 8bed449e9625a7401b4224dc48b9262f55925274766985d3768be74827ef380d01b9f3dcae25dcc6)");
         }
     }
 

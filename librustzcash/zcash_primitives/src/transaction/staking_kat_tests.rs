@@ -90,7 +90,8 @@ fn kat_staking_action_tree_hashes() {
 }
 
 // K6 for tag 9: a hot-key certificate, which carries no bond signature, so its signed and unsigned
-// forms hash alike. Ed25519 signs deterministically, so the leaf is pinned whole.
+// forms hash alike. Ed25519 signs deterministically, so the leaf is pinned whole. Recorded from
+// the code: its keys, identity and signature come from `bft::scheme`'s BLAKE3 derivations.
 #[test]
 fn kat_publish_hot_key_tree_hash() {
     use crate::bft::{hot_key::HotKeyCertificate, scheme::{KeySpec, SecretKey}};
@@ -104,7 +105,7 @@ fn kat_publish_hot_key_tree_hash() {
     assert_eq!(action.wire_tag(), PUBLISH_HOT_KEY_TAG);
     assert_eq!(wire[0], 9);
     assert_eq!(wire.len(), 1 + 204);
-    assert_eq!(hex::encode(action.tree_hash().as_bytes()), "b0bd3dadf5714ccfe08b0a418cee0e72cc2bb9497e504ed536e811380bf26c40");
+    assert_eq!(hex::encode(action.tree_hash().as_bytes()), "9fa782a5dcd2f6c3c91d99ece795680731253ee4a2c9c6ffd2fe3833a4bf0a80");
     assert_eq!(action.unsigned().tree_hash(), action.tree_hash());
     assert_eq!(StakingAction::read(&wire[..]).expect("parses"), Some(action.clone()));
     assert!(!action.is_bond_signed());

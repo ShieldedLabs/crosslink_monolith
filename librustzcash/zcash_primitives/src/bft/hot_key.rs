@@ -11,8 +11,6 @@ use std::io::{self, Read, Write};
 use std::string::String;
 use std::vec::Vec;
 
-use blake2b_simd::Params;
-
 use super::scheme::{self, identity_of, KeySpec, PublicKey, Scheme, SecretKey, TaggedSignature};
 use super::{PubKeyID, PubKeyIDExt};
 
@@ -262,9 +260,15 @@ impl PublishedHotKey {
 /// The seed a node's hot keys derive from: version `v` is
 /// `SecretKey::derive(NODE_HOT_KEY_SPEC, &seed, v)` (PoC shortcut S5: the node holds its keys).
 pub fn node_hot_key_seed(node_secret: &[u8; 32]) -> [u8; 32] {
-    let hash = Params::new().hash_length(32).personal(b"Crosslink_HotSd_").hash(node_secret);
-    hash.as_bytes().try_into().expect("32-byte hash")
+    let mut seed = [0; 32];
+    scheme::derive(HOT_SEED_CONTEXT, node_secret, &mut seed);
+    seed
 }
+
+/// The BLAKE3 key-derivation context of [`node_hot_key_seed`].
+pub const HOT_SEED_CONTEXT: &str = "Crosslink hot seed v1";
+/// The BLAKE3 key-derivation context of the seed [`node_cold_key`] derives from.
+pub const COLD_SEED_CONTEXT: &str = "Crosslink cold seed v1";
 
 /// The kind of key a node's hot keys are: Bonsai where this build has it, else Ed25519.
 pub const NODE_HOT_KEY_SPEC: KeySpec = if cfg!(feature = "bonsai") {
@@ -277,8 +281,8 @@ pub const NODE_HOT_KEY_SPEC: KeySpec = if cfg!(feature = "bonsai") {
 /// shortcut S5: the cold key lives on the node, not air-gapped). A node uses
 /// [`NODE_HOT_KEY_SPEC`]; tests derive Ed25519 keys from a secret the same way.
 pub fn node_cold_key(node_secret: &[u8; 32], spec: KeySpec) -> Result<SecretKey, scheme::Error> {
-    let hash = Params::new().hash_length(32).personal(b"Crosslink_ColdSd").hash(node_secret);
-    let seed: [u8; 32] = hash.as_bytes().try_into().expect("32-byte hash");
+    let mut seed = [0; 32];
+    scheme::derive(COLD_SEED_CONTEXT, node_secret, &mut seed);
     SecretKey::derive(spec, &seed, 0)
 }
 
@@ -378,9 +382,11 @@ mod tests {
     }
 
     /// Known answer: the certificate's bytes are consensus data. Ed25519 signs deterministically,
-    /// so the cold signature is pinned too.
+    /// so the cold signature is pinned too. Recorded from the code: the keys, the identity and the
+    /// signature all come from BLAKE3 derivations that `scheme`'s tests hold to BLAKE3's published
+    /// vectors and to the reference `blake3` crate.
     #[test]
     fn certificate_bytes_are_pinned() {
-        assert_eq!(hex::encode(certificate().to_bytes()), "010909090909090909090909090909090909090909090909090909090909090909f43b4a93257dc459c406b5945ed054d4b33e2a48085e883c8bc2c1bcea76630c02000000000000000119f5b28ed415e53ce0118174c763a87268c99868d3e0a282e76d2e5efc01d6d1016dabbd2a55e94700c1961fe398823e70e7c28ad0071ceca47b7544470a1b185f01ed2f10d8ed5f3d9acbe24e95fde9be89abc6b3158fc21fc5c05a48fd0b52a9d2fa0e1e78f2f80583490433b913745c7bce98bc46108f674e6f269350aedbd300");
+        assert_eq!(hex::encode(certificate().to_bytes()), "01090909090909090909090909090909090909090909090909090909090909090930cc978dd331d0ec317cd92c56f8a671a72693b720b42bdd0fe8ff90727ecb03020000000000000001c4d6166b8e2e58f1e04a826016bf1bf9d13812c8c8b9c0223c28f8b2f826fd5901e2c5b550f662738204f593d4fce29013aa32c86890384ff3880349b803c477b701dd750b22820d7467bca896b89e997de4fe63bb24e76ee198047b303bbd8b5cd146cd7e70ae1854f8cd83c62af7e4fcbe5b1270bfa70b170ead50b7d49eac9f0d");
     }
 }

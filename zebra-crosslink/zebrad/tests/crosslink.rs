@@ -964,8 +964,9 @@ fn crosslink_block_hashes_without_featurenet_upgrade_2_are_unchanged() {
 /// again when an identity became the hash of its cold key and the bond block began to carry the
 /// finalizer's hot-key certificate, when a certificate came to name its signers by a bitmap, and
 /// when that bitmap became a fixed 16 bytes with no length before it (the digest checked with
-/// Python's hashlib; the hashes and signatures over the moved TFC bytes recorded from the code).
-/// The node then loads the scene, so the pinned bytes are also bytes the node accepts.
+/// Python's hashlib; the hashes and signatures over the moved TFC bytes recorded from the code),
+/// and when identities and finalizer keys came to derive with BLAKE3 (the digest again checked
+/// with hashlib; the rest recorded from the code). The node then loads the scene, so the pinned bytes are also bytes the node accepts.
 #[test]
 fn crosslink_kat_signed_featurenet_upgrade_2_scene() {
     use zebra_chain::parameters::{testnet::ConfiguredActivationHeights, SlashForkConfig};
@@ -1035,23 +1036,23 @@ fn crosslink_kat_signed_featurenet_upgrade_2_scene() {
 
     let hex = |bytes: &[u8]| hex::encode(bytes);
     // The block mining the bond, at height 3; every block below it is pinned through its hash.
-    assert_eq!(bond_block_hash.to_string(), "75a3700ee470778c125e585816a0fa908f88017ead2f71d0b026693bf1ee04cd");
+    assert_eq!(bond_block_hash.to_string(), "300e7929a062f83a0a133a589fd44ebf26396080a654c57825c13a9a1b9c1189");
     // Heights 4 to 10; the last is the block citing BFT height 1.
     let recorded_pow = [
-        "b1e21b0d8961a2b5f2e92aabba25fe8432388ae04bb62713152950efcf0a422a",
-        "9f2c5362bfff140ed08f6339fe7c435627df57db9d3b3a793b5ce29239d49bc9",
-        "3d996727484e6b80a33cd63ccbd338ed545b4ca27f779f1574fc54863ef4c9ed",
-        "3b8fb0910d12d3f2d5dc34faf2ba27b5bbe2948e9aa60e4dede9b358f560829b",
-        "1703c91198a4cf5948a4e26fd78c9bc5ac33a3d5d5be13950b95f0abc66b6b12",
-        "fb0e463a0cd405104ebbd31ff0eb4f7b318ce9cea7dd25534e8e3d214b6f4bea",
-        "c50fc82c445453be904a3bdf76941b5c88324a57071369d0ee637c973a6c17f9",
+        "29284e4d5a42edf24ed399aac956175ee39b097755cbc818d8eef07f1e6b9591",
+        "7d555047092e78d9f1821e28facff5510377569a484c0311d0d898bddcf3068d",
+        "c40d436112053289cd7347ac9a6295557555938518daf81a3e4cd39d807b9880",
+        "d1da35aa856b01eb5f0902fe7bbca98c36193533071617380a164b3e85257024",
+        "10c49e2a9ff5934b3913371a7c64f94edb47c5069f0b313f048e43d60d2d358d",
+        "3184a852770cd35c4e6b4913592fa04b00c44a0910ce5ae3ac6e73c872193427",
+        "6206103c3a2a33af439d8b58fec971be8d40f7f1dd8a4c6f8d66a407e46fcfc5",
     ];
     assert_eq!(pow.iter().map(|b| b.hash().to_string()).collect::<Vec<_>>(), recorded_pow);
     // The TFCs' blake3 hashes, heights 0 to 2.
     let recorded_bft = [
-        "7a6903902a00c1efbfea4d27d6b7aa3605b1e1dc225f26fd188758aef90fd993",
-        "35737a940d4fa209c156848cd6019df5fc42b8589e12d4e4f67982d24bb9ae29",
-        "2d4d666710ea0d21efa7f55a4d115423ecef10d610e8572e59377de4191371ee",
+        "ca391264eb0007edc23724f4fd62a0531994cf3c37162fbdd9285e086f92f392",
+        "440715b8822dc066ac112be905b4e19544b7d57131557f45101386a1fbee4013",
+        "67d535a44e88fc810b946828c15e0af77fa4bf6924b30e70de9f5f50aee40bb0",
     ];
     assert_eq!([&bft0, &bft1, &bft2].map(|bft| hex(&bft.0.block.blake3_hash().0)), recorded_bft);
     // The namespaces: height 1's is the FeaturenetUpgrade2 branch id alone (the slashfork's
@@ -1062,9 +1063,9 @@ fn crosslink_kat_signed_featurenet_upgrade_2_scene() {
     // the certificate: the 16-byte signer bitmap (all zero for the genesis's; position 0) and the
     // signature.
     let recorded_fat_pointers = [
-        "7a6903902a00c1efbfea4d27d6b7aa3605b1e1dc225f26fd188758aef90fd99300000000000000000000008000000000000000000000000000000000",
-        "35737a940d4fa209c156848cd6019df5fc42b8589e12d4e4f67982d24bb9ae2901000000000000000000008001000000000000000000000000000000011c14e1a4f8eee35b898f0ad007250772019f3a8c7043ed4fe2e3cfe31932534f9c6ed08fec691e0519dee433c3c3accfb885e6f480509df7e9731784e037340a",
-        "2d4d666710ea0d21efa7f55a4d115423ecef10d610e8572e59377de4191371ee020000000000000000000080010000000000000000000000000000000176a0cfd46c57058dbf85229ab08c5377dd67bf711229b584eb569dce5635b696fff5b3016741c50cc3cb60045033b75db172dce61f930a965dbb2569128f1a0a",
+        "ca391264eb0007edc23724f4fd62a0531994cf3c37162fbdd9285e086f92f39200000000000000000000008000000000000000000000000000000000",
+        "440715b8822dc066ac112be905b4e19544b7d57131557f45101386a1fbee40130100000000000000000000800100000000000000000000000000000001e0275811eb8a7b500961fb949e171e51a3e25964632066b62c18bbf9b9488e1618fd4f35dca248995c780ab5c451dc63703e263e30c5dfa813de0d01757a7805",
+        "67d535a44e88fc810b946828c15e0af77fa4bf6924b30e70de9f5f50aee40bb0020000000000000000000080010000000000000000000000000000000166f52692ec1481bd084cf0e42dc14691d8e9aaaa78992de2585e60500a836d71ebfba67da9ce639bd459f67e0157cc31e71836f330f5097f058181bc1500af0c",
     ];
     assert_eq!([&bft0, &bft1, &bft2].map(|bft| hex(&bft.0.fat_ptr.to_bytes())), recorded_fat_pointers);
     // The citing block's pointer digest (BLAKE2b-256, personalized "ZcashCLFatPtrHsh", over
@@ -1072,8 +1073,8 @@ fn crosslink_kat_signed_featurenet_upgrade_2_scene() {
     // binds it.
     let height = honest.coinbase_height().expect("generated blocks have a height");
     let digest = zebra_chain::block::fat_pointer_digest_at(&network, height, &honest.fat_pointer());
-    assert_eq!(hex(&digest), "8c18183ef249558b0aae654578ff225f6d04773638e692a57a0b05ff456b0347");
-    assert_eq!(hex(&honest.header.commitment_bytes.0), "e6355708dc7dd907fcd90e4fa33743c074e3fe2806cdb2430dda4aaeb1089a2c");
+    assert_eq!(hex(&digest), "de0eb99b4687f69cba27654b29b98fae7adaed6b3321c2da67cddd886d8167c1");
+    assert_eq!(hex(&honest.header.commitment_bytes.0), "dafee2effb1996ce8e5d0d501d5df2f4b611521e8ee43db0d3339c3140fe3a6f");
 
     tf.push_instr_load_pos(&bft0, 0);
     tf.push_instr_load_pos(&bft1, 0);
@@ -7731,7 +7732,7 @@ fn hot_key_certificate_scene(name: &'static str, defect: HotKeyDefect, control: 
         tf.push_instr_load_pow(&block, SHOULD_FAIL);
         tf.push_instr_expect_rejection_reason(
             match defect {
-                HotKeyDefect::StaleVersion => "StaleHotKeyCertificate { identity: Pub{13b7}, key_version: 1, in_force: 2 }",
+                HotKeyDefect::StaleVersion => "StaleHotKeyCertificate { identity: Pub{cfe9}, key_version: 1, in_force: 2 }",
                 HotKeyDefect::BadColdSignature => "its cold signature does not verify",
                 HotKeyDefect::WrongChain => "it names another chain",
             },

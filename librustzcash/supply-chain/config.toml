@@ -220,6 +220,14 @@ criteria = "safe-to-deploy"
 version = "1.0.1"
 criteria = "safe-to-deploy"
 
+[[exemptions.blake3-servil-core]]
+version = "0.20.0+5d7c17810c5c5d1cd4ccf6d8df2e6f29d504d822"
+criteria = "safe-to-deploy"
+
+[[exemptions.blake3-servil-version]]
+version = "0.20.0+5d7c17810c5c5d1cd4ccf6d8df2e6f29d504d822"
+criteria = "safe-to-deploy"
+
 [[exemptions.blanket]]
 version = "0.3.0"
 criteria = "safe-to-deploy"

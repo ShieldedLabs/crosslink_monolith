@@ -14,6 +14,8 @@ workspace.
 - `bft::finalizer_key_from_node_secret`
 - `bft::WalletSendReply` and `bft::WalletStakingActionReply`, the JSON objects the
   `wallet_basic_send` and `wallet_staking_action` RPCs return.
+- `bft::scheme::{derive, cold_key_hash, COLD_KEY_CONTEXT, SIGNING_KEY_CONTEXT}`
+- `bft::hot_key::{HOT_SEED_CONTEXT, COLD_SEED_CONTEXT}`
 
 ### Fixed
 - `bft::ScanInfo` omits the viewing key from debug output without changing serialization.
