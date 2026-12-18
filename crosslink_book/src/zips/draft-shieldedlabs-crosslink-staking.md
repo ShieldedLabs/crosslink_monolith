@@ -544,7 +544,7 @@ withdrawn and no action acts on it again.
 Rules, in addition to G1, G2, G3, G6, G8 and G9:
 
 - **LC1.** The finalizer signature verifies over the conversion message for $(f, k, \text{amount})$
-  under the hot key $f$ last published, as the chain the block extends holds it after the hot-key
+  under the hot key that $f$ last published, as the chain the block extends holds it after the hot-key
   certificates earlier in the block. A hot key that $f$ has replaced authorizes nothing.
 - **LC2.** $0 < \text{amount} \le \ell(f)$ in $\Sigma$. The block's own commission is paid after its
   transactions and never funds them.
@@ -604,7 +604,7 @@ Convert lockbox balance (kind 5):
 | 32 | bond key | byte[32] | The new bond's Ed25519 public key. |
 | 64 | bond signature | byte[64] | The bond key's signature over the signature hash. |
 | 32 | bond salt | byte[32] | The random salt in the bond key derivation. |
-| 32 | finalizer key | byte[32] | The finalizer whose lockbox is converted, and the new bond's target. |
+| 32 | finalizer | byte[32] | The identity of the finalizer whose lockbox is converted, and the new bond's target. |
 | 8 | amount | u64 | The amount in zatoshi. |
 | 1 + n | finalizer signature | tagged signature | A scheme tag, then the $n$-byte signature of that scheme by the finalizer's hot key over the conversion message. |
 
@@ -1053,8 +1053,9 @@ A wallet SHOULD proceed as follows.
 - To withdraw, read the bond's value, as the unbond fixed it, from the chain, build a withdrawal
   that names exactly that value, and send it once the delay since the unbond has passed and the
   chain has a BFT-final block above the unbond (see [Withdrawal finality](#withdrawal-finality)).
-- To convert lockbox balance, the finalizer's operator signs the conversion message for a bond key
-  and an amount, and a wallet sends it with the bond key's own signature.
+- To convert lockbox balance, the finalizer's current hot key signs the conversion message for the
+  network, the finalizer, a bond key and an amount, and a wallet sends it with the bond key's own
+  signature.
 - Name in each action the bond's current transaction, which the wallet reads from the chain after
   each action it sends. A second action on the bond in the same block names the first action's
   transaction, as the sequences under [Boundaries and sequences](#boundaries-and-sequences) allow.

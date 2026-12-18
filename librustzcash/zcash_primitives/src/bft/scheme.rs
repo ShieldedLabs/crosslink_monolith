@@ -149,8 +149,8 @@ pub struct HybridPublicKey(Arc<HybridKeyInner>);
 
 struct HybridKeyInner {
     bytes: [u8; HYBRID_PUBLIC_KEY_BYTES],
-    /// `None` when either half does not decode: the Ed25519 half is no curve point, or the
-    /// ML-DSA-44 half is refused by `fips204`'s decoding.
+    /// `None` when the Ed25519 half is no curve point. `fips204` decodes any 1,312 bytes as an
+    /// ML-DSA-44 key; its `Result` is kept as a refusal all the same.
     decoded: OnceLock<Option<DecodedHybridKey>>,
 }
 
@@ -198,7 +198,8 @@ impl HybridPublicKey {
         let (ml_dsa, ed25519) = signature.split_at(ML_DSA_44_SIGNATURE_BYTES);
         let ml_dsa: &[u8; ML_DSA_44_SIGNATURE_BYTES] = ml_dsa.try_into().expect("the first 2,420 bytes");
         let ed25519 = ed25519_zebra::Signature::from(<[u8; 64]>::try_from(ed25519).expect("the last 64 bytes"));
-        key.ml_dsa.verify(message, ml_dsa, label) && key.ed25519.verify(&ed25519, message).is_ok()
+        // Ed25519 first: it is far cheaper, so a forged or garbled signature costs less.
+        key.ed25519.verify(&ed25519, message).is_ok() && key.ml_dsa.verify(message, ml_dsa, label)
     }
 }
 

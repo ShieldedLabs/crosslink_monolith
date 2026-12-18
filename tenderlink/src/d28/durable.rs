@@ -77,10 +77,11 @@ impl Metrics {
 }
 
 const V1_MAGIC: &[u8; 8] = b"D28IMG01";
-// Version 3 holds tagged signatures and members with an identity and a versioned hot key; it
-// keeps version 2's layout. Version 2 images are not read.
-const MAGIC: &[u8; 8] = b"D28IMG03";
-const VERSION: u32 = 3;
+// Version 4 holds tagged signatures and members with an identity and a versioned hot key, its
+// slots sized for the longest tagged key and signature (`MAX_TAGGED_*`, the hybrid's); it keeps
+// version 2's layout. Version 2 and 3 images, whose slots have other sizes, are not read.
+const MAGIC: &[u8; 8] = b"D28IMG04";
+const VERSION: u32 = 4;
 const PREFIX: usize = 36; // magic, version, Nmax, Bmax, payload length
 const CHECKSUM: usize = 32;
 // All scalar records, option tags, length words, and headers fit below this

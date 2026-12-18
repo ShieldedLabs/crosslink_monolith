@@ -7787,8 +7787,8 @@ fn fixture_hot_secret(seed: &[u8], key_version: u32) -> zcash_primitives::bft::s
 /// finalizer is bonded, which publishes its version-0 hot key, and earns commission into its
 /// bank; a later block publishes its version-1 key. A conversion of its bank signed with version
 /// 0, the key the certificate replaced, is refused, and so is one signed with another
-/// finalizer's hot key. The control's conversion, signed with version 1, is accepted and makes a
-/// bond targeting the finalizer.
+/// finalizer's hot key, by the mempool at the tip and in a block. The control's conversion, signed
+/// with version 1, is taken into the mempool and, mined, makes a bond targeting the finalizer.
 fn reward_conversion_scene(name: &'static str, control: bool) {
     use zcash_primitives::transaction::StakingAction;
     set_test_name(name);
@@ -7801,7 +7801,10 @@ fn reward_conversion_scene(name: &'static str, control: bool) {
     let miner = key.address();
     let mut gen = BlockGen::init_at_genesis_plus_1(network, BlockGen::REGTEST_GENESIS_HASH, &miner);
     tf.push_instr_load_pow(&gen.tip, 0);
-    let input = matured_coinbases(&mut tf, &mut gen, &key, 1).pop().expect("one input matured");
+    let mut inputs = matured_coinbases(&mut tf, &mut gen, &key, 2);
+    let input = inputs.pop().expect("two inputs matured");
+    // Pays the conversion's fee, so the mempool judges it on its authorization alone.
+    let fee_input = inputs.pop().expect("two inputs matured");
 
     let finalizer = fixture_finalizer(SEED);
     let bond = staking_tx_create_bond_funded(gen.next_upgrade(), b"conversion-bond", finalizer, 100_000_000, &key, input);
@@ -7811,7 +7814,7 @@ fn reward_conversion_scene(name: &'static str, control: bool) {
     tf.push_instr_load_pow(&gen.next_block_with_txs(&miner, &[rotation]), 0);
 
     let convert = |gen: &BlockGen, signer: &zcash_primitives::bft::scheme::SecretKey| {
-        signed_staking_tx(gen.next_upgrade(), b"conversion-new-bond", 0, |unique_pubkey, signature| {
+        let action = |unique_pubkey: zcash_primitives::bft::BondKey, signature| {
             StakingAction::ConvertFinalizerRewardToDelegationBond {
                 unique_pubkey,
                 signature,
@@ -7827,16 +7830,27 @@ fn reward_conversion_scene(name: &'static str, control: bool) {
                 )
                 .expect("an Ed25519 hot key signs"),
             }
-        })
+        };
+        let change = |fee: zebra_chain::amount::Amount<zebra_chain::amount::NonNegative>| {
+            vec![zebra_chain::transparent::Output::new((fee_input.1.value - fee).expect("the input covers the fee"), key.lock_script())]
+        };
+        let staking = Some((&b"conversion-new-bond"[..], &action as &dyn Fn(_, _) -> _));
+        let draft = signed_tx(gen.next_upgrade(), Some(&key), &[fee_input.clone()], change(zebra_chain::amount::Amount::zero()), staking, 0);
+        signed_tx(gen.next_upgrade(), Some(&key), &[fee_input.clone()], change(mempool_fee(&draft)), staking, 0)
     };
     if control {
         let conversion = convert(&gen, &fixture_hot_secret(SEED, 1));
         let new_bond = conversion.staking_action().expect("a staking transaction").bond_key().0;
+        tf.push_instr_submit_tx(&conversion, 0);
+        tf.push_instr_expect_mempool_contains(&conversion, 0);
         tf.push_instr_load_pow(&gen.next_block_with_txs(&miner, &[conversion]), 0);
         tf.push_instr_expect_bond(new_bond, TF_BOND_ACTIVE, TEST_STAKE_IGNORED, 0);
     } else {
         for signer in [fixture_hot_secret(SEED, 0), fixture_hot_secret(b"another finalizer", 0)] {
-            let block = gen.clone().next_block_with_txs(&miner, &[convert(&gen, &signer)]);
+            let conversion = convert(&gen, &signer);
+            tf.push_instr_submit_tx(&conversion, SHOULD_FAIL);
+            tf.push_instr_expect_mempool_rejected(&conversion, 0);
+            let block = gen.clone().next_block_with_txs(&miner, &[conversion]);
             tf.push_instr_load_pow_rejected(&block, "UnauthorizedRewardConversion");
         }
     }
