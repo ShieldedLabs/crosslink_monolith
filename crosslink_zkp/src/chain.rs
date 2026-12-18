@@ -4,16 +4,19 @@
 //! A TFC body names its BFT height, its snapshot block and, past the first, its parent: the
 //! parent's id, round, bitmap and `R`. Its id hashes all of that and never a signature byte. TFCs
 //! reach the chain state on their own, one call each, in height order, each with its parent's
-//! signatures while they are kept, and only once their snapshot block is held. A TFC is certified
-//! by its child's parent link, so the newest TFC held is not yet certified: its snapshot is kept
-//! from reorganization, but finality is the snapshot of the newest certified TFC. A block's
-//! pointer names a certified TFC by height and id and holds a certificate for it; the block hash
-//! covers the pointer's height, id, round and certificate commitment `C`. A pointer repeats its
-//! parent's exactly, or moves up to any certified TFC.
+//! signatures while they are kept, and only once their snapshot block is held. A TFC also comes
+//! with its own decision certificate while it is the newest; that certificate is in no hash and
+//! no tree. A TFC is authenticated by a valid own certificate, or by a child whose parent link
+//! names it. Finality is the snapshot of the newest authenticated TFC, and only that snapshot is
+//! kept from reorganization. A body that nothing vouches for yet is held as tentative: it locks
+//! nothing, and another body for its height may replace it. A block's pointer names an
+//! authenticated TFC by height and id and holds a certificate for it; the block hash covers the
+//! pointer's height, id, round and certificate commitment `C`. A pointer repeats its parent's
+//! exactly, or moves up to any authenticated TFC.
 //!
 //! So each TFC is certified twice, by two authors, and each author's certificates go in a tree of
 //! their own. Leaf `k - 1` of the TFC tree is the certificate for TFC `k` as TFC `k + 1`'s parent
-//! link carries it, appended when TFC `k + 1` arrives; no block's pointer touches it. The PoW tree
+//! link carries it, appended when TFC `k + 1` is authenticated; no block's pointer touches it. The PoW tree
 //! has one leaf per block whose pointer moves, in block order; a block that repeats its parent's
 //! pointer adds none. The roster that signs TFC `k` is the stake at the snapshot of TFC `k - 1`.
 
@@ -26,6 +29,7 @@ use crate::lms::Signature;
 pub const SIGMA: u64 = 3;
 pub const POW_BITS: u32 = 10;
 const MAX_OPS: usize = 64;
+const MAX_TENTATIVE: usize = 4;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ParentLink {
@@ -82,14 +86,20 @@ impl TfcBody {
     }
 }
 
-/// A TFC as it reaches a node, with its parent's signatures while they are kept.
+/// A TFC as it reaches a node, with its parent's signatures while they are kept, and its own
+/// decision certificate while it is the newest. The own certificate is in no hash and no tree.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NewBody {
     pub body: TfcBody,
     pub parent_entries: Option<Vec<(u16, Signature)>>,
+    pub own: Option<Cert>,
 }
 
 impl NewBody {
+    pub fn identity(&self, round: u32) -> Identity {
+        Identity { id: self.body.id(), bft_height: self.body.bft_height, round }
+    }
+
     pub fn parent_cert(&self) -> Option<Cert> {
         let link = self.body.parent.as_ref()?;
         Some(match &self.parent_entries {
@@ -107,6 +117,13 @@ impl NewBody {
                 encode_entries(entries, out);
             }
         }
+        match &self.own {
+            None => out.push(0),
+            Some(cert) => {
+                out.push(1);
+                cert.encode(out);
+            }
+        }
     }
 
     pub fn decode(rd: &mut Rd) -> Option<Self> {
@@ -116,7 +133,12 @@ impl NewBody {
             1 => Some(decode_entries(rd)?),
             _ => return None,
         };
-        Some(NewBody { body, parent_entries })
+        let own = match rd.u8()? {
+            0 => None,
+            1 => Some(Cert::decode(rd)?),
+            _ => return None,
+        };
+        Some(NewBody { body, parent_entries, own })
     }
 }
 
@@ -292,8 +314,12 @@ pub struct ChainState {
     pub hashes: Vec<Bytes32>,
     /// The stake table after each block.
     pub stakes: Vec<Vec<(F, u64)>>,
-    /// `tfcs[k - 1]` is the TFC at BFT height `k`.
+    /// The authenticated TFCs: `tfcs[k - 1]` is the TFC at BFT height `k`. Only the newest keeps
+    /// its own certificate.
     pub tfcs: Vec<NewBody>,
+    /// Bodies for the next BFT height that nothing has vouched for yet, with their snapshot
+    /// heights. They lock nothing, and no pointer may name one.
+    pub tentative: Vec<(NewBody, u64)>,
     pub tfc_ids: Vec<Bytes32>,
     pub snapshot_heights: Vec<u64>,
     /// `rosters[k - 1]` votes at BFT height `k`; the last entry is the next height's.
@@ -326,6 +352,7 @@ impl ChainState {
             blocks: vec![genesis],
             stakes: vec![table],
             tfcs: Vec::new(),
+            tentative: Vec::new(),
             tfc_ids: Vec::new(),
             snapshot_heights: Vec::new(),
             rosters: vec![roster],
@@ -351,22 +378,8 @@ impl ChainState {
         }
     }
 
-    /// The TFCs some certificate has vouched for: all but the newest, whose certificate comes in
-    /// its child's parent link.
-    pub fn certified_count(&self) -> u64 {
-        self.tfc_count().saturating_sub(1)
-    }
-
-    /// The snapshot of the newest certified TFC.
+    /// The snapshot of the newest authenticated TFC.
     pub fn finalized_height(&self) -> u64 {
-        match self.certified_count() {
-            0 => 0,
-            n => self.snapshot_heights[(n - 1) as usize],
-        }
-    }
-
-    /// The snapshot of the newest TFC held, certified or not. A node keeps the blocks up to it.
-    pub fn locked_height(&self) -> u64 {
         self.snapshot_heights.last().copied().unwrap_or(0)
     }
 
@@ -395,23 +408,36 @@ impl ChainState {
         }
     }
 
-    /// Checks the next TFC and takes it. Its parent link's certificate, if its signatures are
-    /// present, is checked here; one that carries only its commitment is taken unchecked and
-    /// reported. Nothing changes on a refusal.
+    /// Checks a TFC body for the next BFT height, or for the one after a tentative body it names,
+    /// and takes it: as authenticated if it brings a valid own certificate, else as tentative. A
+    /// child authenticates the tentative body it names. The parent link's certificate, if its
+    /// signatures are present, is checked here; one that carries only its commitment is taken
+    /// unchecked. Either way its leaf is returned, though it joins the TFC tree only once this
+    /// body is authenticated. Nothing changes on a refusal.
     pub fn accept_tfc(&mut self, nb: NewBody) -> Result<Option<NewLeaf>, Reject> {
-        let h = self.tfc_count() + 1;
-        if nb.body.bft_height != h {
+        let n = self.tfc_count();
+        let h = nb.body.bft_height;
+        let via = if h == n + 1 {
+            None
+        } else if h == n + 2 && !self.tentative.is_empty() {
+            let id = nb.body.parent.as_ref().ok_or(Reject::BadParent)?.id;
+            Some(self.tentative.iter().position(|(c, _)| c.body.id() == id).ok_or(Reject::BadParent)?)
+        } else {
             return Err(Reject::TfcOutOfOrder);
-        }
+        };
+        let (parent_id, floor) = match via {
+            None => (n.checked_sub(1).map(|i| self.tfc_ids[i as usize]), self.finalized_height()),
+            Some(i) => (Some(self.tentative[i].0.body.id()), self.tentative[i].1),
+        };
         let new = match &nb.body.parent {
             None => {
-                if h != 1 || nb.parent_entries.is_some() {
+                if parent_id.is_some() || nb.parent_entries.is_some() {
                     return Err(Reject::BadParent);
                 }
                 None
             }
             Some(link) => {
-                if h == 1 || link.id != self.tfc_ids[(h - 2) as usize] {
+                if Some(link.id) != parent_id {
                     return Err(Reject::BadParent);
                 }
                 let cert = nb.parent_cert().unwrap();
@@ -428,17 +454,56 @@ impl ChainState {
             }
         };
         let snap = self.hashes.iter().rposition(|x| *x == nb.body.snapshot).ok_or(Reject::UnknownSnapshot)? as u64;
-        if snap < self.locked_height() {
+        if snap < floor {
             return Err(Reject::SnapshotRegresses);
         }
-        if let Some(l) = &new {
-            self.tfc_leaves.push(l.leaf);
+        let own_ok = match &nb.own {
+            None => false,
+            Some(cert) => {
+                if !cert.is_full() {
+                    return Err(Reject::NoCertificate);
+                }
+                let t = nb.identity(cert.round()).digest();
+                match via {
+                    None => cert_ok(&self.rosters[(h - 1) as usize], t, cert)?,
+                    Some(i) => cert_ok(&Roster::from_stakes(&self.stakes[self.tentative[i].1 as usize]), t, cert)?,
+                }
+                true
+            }
+        };
+        if let Some(i) = via {
+            let (c, c_snap) = self.tentative.swap_remove(i);
+            self.authenticate(c, c_snap);
         }
+        if own_ok {
+            self.authenticate(nb, snap);
+        } else {
+            let id = nb.body.id();
+            self.tentative.retain(|(c, _)| c.body.id() != id);
+            if self.tentative.len() == MAX_TENTATIVE {
+                self.tentative.remove(0);
+            }
+            self.tentative.push((nb, snap));
+        }
+        Ok(new)
+    }
+
+    /// Makes a checked body the newest authenticated TFC.
+    fn authenticate(&mut self, nb: NewBody, snap: u64) {
+        let h = nb.body.bft_height;
+        if let Some(cert) = nb.parent_cert() {
+            let roster = &self.rosters[(h - 2) as usize];
+            let t = nb.body.parent_identity().unwrap().digest();
+            self.tfc_leaves.push(tree_leaf(cert.commitment(t), roster.commitment()));
+        }
+        if let Some(prev) = self.tfcs.last_mut() {
+            prev.own = None;
+        }
+        self.tentative.clear();
         self.tfc_ids.push(nb.body.id());
         self.tfcs.push(nb);
         self.snapshot_heights.push(snap);
         self.rosters.push(Roster::from_stakes(&self.stakes[snap as usize]));
-        Ok(new)
     }
 
     /// Checks `block` against the tip and appends it. A new pointer's certificate, if its
@@ -473,7 +538,7 @@ impl ChainState {
                 if k <= parent.map_or(0, |pp| pp.bft_height) {
                     return Err(Reject::PointerRegresses);
                 }
-                if k > self.certified_count() || p.id != self.tfc_ids[(k - 1) as usize] {
+                if k > self.tfc_count() ||p.id != self.tfc_ids[(k - 1) as usize] {
                     return Err(Reject::UnknownTfc);
                 }
                 let roster = &self.rosters[(k - 1) as usize];
@@ -509,6 +574,7 @@ impl ChainState {
         let leaves = self.pow_ends[len - 1] as usize;
         self.pow_leaves.truncate(leaves);
         self.pow_blocks.truncate(leaves);
+        self.tentative.retain(|(_, s)| (*s as usize) < len);
         while self.snapshot_heights.last().is_some_and(|h| *h as usize >= len) {
             self.snapshot_heights.pop();
             self.tfcs.pop();

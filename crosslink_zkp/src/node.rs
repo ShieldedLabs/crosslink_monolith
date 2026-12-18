@@ -4,7 +4,8 @@
 //! proofs and, for each batch, a Merkle range proof into each tree.
 //!
 //! Each tree has its own running proof. The TFC tree takes a leaf as soon as the TFC that carries
-//! it arrives: TFCs are final, so no reorganization reaches it. The PoW tree takes a leaf only
+//! it is authenticated: such TFCs are final, so no reorganization reaches it. A tentative TFC's
+//! parent link is checked on arrival, by signatures or by a range proof, but adds no leaf. The PoW tree takes a leaf only
 //! once its block is final, so a reorganization above finality never undoes a leaf or a proof.
 
 use std::path::Path;
@@ -121,8 +122,8 @@ impl Node {
 
     fn take_tfc(&mut self, nb: NewBody) -> Result<Option<NewLeaf>, Reject> {
         let new = self.chain.accept_tfc(nb)?;
-        if let Some(leaf) = &new {
-            self.tfc.tree.push(leaf.leaf);
+        for i in self.tfc.tree.len()..self.chain.tfc_leaves.len() as u64 {
+            self.tfc.tree.push(self.chain.tfc_leaves[i as usize]);
         }
         self.settle();
         Ok(new)
@@ -203,10 +204,10 @@ impl Node {
     }
 
     /// Replaces the blocks from height `fork` on with `blocks`, if that makes a longer chain and
-    /// leaves every final block, and the newest TFC's snapshot, in place. No TFC and no leaf of
-    /// either tree changes.
+    /// leaves every final block in place. No authenticated TFC and no leaf of either tree changes;
+    /// a tentative TFC whose snapshot goes is dropped.
     pub fn reorg(&mut self, fork: u64, blocks: &[Block]) -> Result<(), Reject> {
-        if fork == 0 || fork <= self.final_height.max(self.chain.locked_height()) {
+        if fork == 0 || fork <= self.final_height {
             return Err(Reject::BelowFinality);
         }
         if fork > self.chain.len() || fork + blocks.len() as u64 <= self.chain.len() {
@@ -437,7 +438,13 @@ impl Node {
             let saved = (self.chain.clone(), self.tfc.tree.len() as usize, self.pow.tree.len() as usize, self.final_height);
             match self.stage_batch(&mut rd, batch, &pinned) {
                 Ok(false) => break,
-                Ok(true) => stats.batches += 1,
+                Ok(true) => {
+                    stats.batches += 1;
+                    // A peer whose newest TFC lacks its own certificate sends it again each time.
+                    if self.chain.len() == saved.0.len() && self.chain.tfc_count() == saved.0.tfc_count() {
+                        break;
+                    }
+                }
                 Err(reject) => {
                     self.chain = saved.0;
                     self.tfc.tree = CertTree::from_leaves(&self.tfc.tree.leaves()[..saved.1]);

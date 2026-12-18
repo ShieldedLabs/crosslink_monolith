@@ -42,7 +42,7 @@ Each TFC is certified twice, by two authors, and each author's certificates go i
 their own, with its own running proof.
 
 - **TFC tree.** Leaf `k - 1` is TFC `k`'s certificate as TFC `k + 1`'s parent link carries it
-  (the proposer's choice of signers), appended as soon as TFC `k + 1` arrives. TFCs reach a node
+  (the proposer's choice of signers), appended once TFC `k + 1` is authenticated. TFCs reach a node
   on their own, in height order, once their snapshot block is held. No block's pointer decides
   what goes in this tree or when, so miners cannot keep a quorum out of it, and a PoW
   reorganization cannot reach it.
@@ -52,9 +52,15 @@ their own, with its own running proof.
   without a proof. A proof only covers leaves of final blocks, so a reorganization above finality
   never undoes one; one that reaches a final block is refused.
 
-The newest TFC a node holds has no certificate yet: its child carries it. So finality is the
-snapshot of the newest certified TFC, and a block's pointer may name only a certified TFC. The
-newest TFC's snapshot is still kept from reorganization, so its child never finds it gone.
+A TFC comes with its own decision certificate while it is the newest; that certificate is in no
+hash and no tree, and is dropped once the child arrives. A TFC is authenticated by a valid own
+certificate, or by a child whose parent link names it. Finality is the snapshot of the newest
+authenticated TFC, only that snapshot is kept from reorganization, and a block's pointer may name
+any authenticated TFC, the newest included. A body that arrives without its own certificate (a
+forgery, or the last of a sync from a peer that lacks it) is held as tentative: it locks nothing,
+no pointer may name it, and a body for the same height with a valid own certificate, or a child
+naming another body, replaces it. A peer serves its newest TFC with its own certificate, so an
+honest sync ends on an authenticated TFC.
 
 The same signers for the same TFC are often proven once in each tree. That costs a step each and
 is accepted for now.
@@ -70,9 +76,10 @@ is accepted for now.
 - **TFC body.** BFT height, snapshot block hash, and past the first a parent link (parent id,
   round, bitmap, `R`). Its id hashes all of that, so it commits to the parent's certificate by `C`
   and to no signature byte.
-- **TFC as delivered.** The body, then the parent's signatures while kept.
+- **TFC as delivered.** The body, then the parent's signatures while kept, then the TFC's own
+  certificate while it is the newest.
 - **Pointer.** BFT height, TFC id and a certificate; the block hash covers height, id, round and
-  `C`. A pointer repeats its parent's or moves up to any certified TFC. Blocks carry no TFC
+  `C`. A pointer repeats its parent's or moves up to any authenticated TFC. Blocks carry no TFC
   bodies.
 - **Signature.** Winternitz with base 4: 32 message digits over the low 64 bits of `m_j`, 4
   checksum digits, chains of 3 Poseidon steps, a 16-level key tree: 1,668 bytes.
@@ -95,6 +102,9 @@ is accepted for now.
   orders of TFC and block arrival give the same two trees. Forged proofs of real certificates in
   the wrong order (two leaves swapped in either tree, or a repeated pointer counted as a leaf) are
   refused.
+- A forged newest TFC (the honest parent link, another snapshot, no own certificate or one short of
+  a quorum): it never moves finality or blocks a reorganization, and the honest TFC and its child
+  are still taken.
 
 ## Results
 

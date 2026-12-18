@@ -70,7 +70,7 @@ impl World {
         }
         let mut pointer = self.chain.blocks[self.chain.blocks.len() - 1].pointer.clone();
         let k0 = pointer.as_ref().map_or(0, |p| p.bft_height);
-        let held = self.chain.certified_count();
+        let held = self.chain.tfc_count();
         if !self.stall.contains(&height) && held > k0 && self.rng.chance(80) {
             let k = if self.rng.chance(70) { held } else { k0 + 1 + self.rng.below(held - k0) };
             let at = (k - 1) as usize;
@@ -93,7 +93,7 @@ impl World {
         }
         let k0 = self.chain.tfc_count();
         let h = k0 + 1;
-        let snap = self.chain.locked_height().max(len - SIGMA);
+        let snap = self.chain.finalized_height().max(len - SIGMA);
         let (parent, parent_entries) = if h == 1 {
             (None, None)
         } else {
@@ -110,7 +110,8 @@ impl World {
         if !roster.is_quorum(signed) {
             return None;
         }
-        let nb = NewBody { body, parent_entries };
+        let own = Self::choose(&mut self.rng, &roster, &pcs).map(|entries| Cert::Full { round: identity.round, entries });
+        let nb = NewBody { body, parent_entries, own };
         self.chain.accept_tfc(nb.clone()).expect("the builder makes valid TFCs");
         self.rounds.push(identity.round);
         self.precommits.push(pcs);
