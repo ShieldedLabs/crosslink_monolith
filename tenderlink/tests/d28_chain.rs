@@ -878,18 +878,23 @@ fn co_signature_is_kept_only_under_the_published_key_and_never_refuses_a_vote() 
     let vote = Vote::try_sign(&c, &keys[0], content).unwrap();
     let cosig = vote.cosig.clone().expect("the newer key co-signs");
     assert_eq!(cosig.key_version, 1);
-    let kept = |v: &Vote| v.with_verified_cosig(&c).cosig;
+    // What this node's runtime knows of published keys; another node's watch is its own.
+    let watch = KeyWatch::default();
+    let other_node = KeyWatch::default();
+    let kept = |v: &Vote| v.with_verified_cosig(&c, &watch).cosig;
 
     // Nothing published: the vote stands on its signature, without the co-signature.
-    let stripped = cosignatures_stripped();
+    let stripped = watch.cosignatures_stripped();
     assert!(vote.verify(&c));
     assert_eq!(kept(&vote), None);
-    assert_eq!(cosignatures_stripped(), stripped + 1);
+    assert_eq!(watch.cosignatures_stripped(), stripped + 1);
 
-    set_published_hot_keys([(keys[0].identity(), 1, keys[0].public_key(1).unwrap())]);
-    let verified = cosignatures_verified();
+    watch.set_published_hot_keys([(keys[0].identity(), 1, keys[0].public_key(1).unwrap())]);
+    let verified = watch.cosignatures_verified();
     assert_eq!(kept(&vote), Some(cosig.clone()), "co-signed by the published key");
-    assert_eq!(cosignatures_verified(), verified + 1);
+    assert_eq!(watch.cosignatures_verified(), verified + 1);
+    assert_eq!(vote.with_verified_cosig(&c, &other_node).cosig, None, "another node's watch has published nothing");
+    assert_eq!((other_node.cosignatures_verified(), other_node.cosignatures_stripped()), (0, 1));
 
     // A flipped byte, another identity's key, a version never published, and the roster's own
     // version are each dropped; the vote verifies and equals the original every time.
@@ -899,25 +904,25 @@ fn co_signature_is_kept_only_under_the_published_key_and_never_refuses_a_vote() 
     let junk = Vote { cosig: Some(CoSig { key_version: 7, ..cosig.clone() }), ..vote.clone() };
     let rostered = Vote { cosig: Some(CoSig { key_version: 0, ..cosig.clone() }), ..vote.clone() };
     for (what, v) in [("corrupted", corrupted.clone()), ("forged", forged), ("junk version", junk), ("roster version", rostered)] {
-        let stripped = cosignatures_stripped();
+        let stripped = watch.cosignatures_stripped();
         assert!(v.verify(&c), "{what}: the vote stays valid");
         assert_eq!(v, vote, "{what}: equality leaves the co-signature out");
         assert_eq!(kept(&v), None, "{what}: dropped");
-        assert_eq!(cosignatures_stripped(), stripped + 1, "{what}: counted");
+        assert_eq!(watch.cosignatures_stripped(), stripped + 1, "{what}: counted");
     }
-    set_published_hot_keys([(keys[0].identity(), 0, keys[0].public_key(0).unwrap())]);
+    watch.set_published_hot_keys([(keys[0].identity(), 0, keys[0].public_key(0).unwrap())]);
     let rostered = Vote { cosig: Vote::try_sign(&c, &HotKeys::derived([0x60; 32], KeySpec::Ed25519, [0x70; 32], 0), content).unwrap().cosig, ..vote.clone() };
     assert_eq!(rostered.cosig, None, "keys whose newest is the roster's do not co-sign");
 
     // A received frame keeps only the co-signatures that verify before the engine sees it.
-    set_published_hot_keys([(keys[0].identity(), 1, keys[0].public_key(1).unwrap())]);
+    watch.set_published_hot_keys([(keys[0].identity(), 1, keys[0].public_key(1).unwrap())]);
     let limits = wire::Limits { max_members: 4, max_body: 4096 };
     let others = [Vote::try_sign(&c, &keys[1], VoteContent { signer: 1, ..content }).unwrap(), vote];
     let groups = [Group { kind: CertKind::Row { round: 0, kind: VoteKind::Precommit }, votes: Votes::Dense(&others) }];
     let frame = Frame { message: Message::Ordinary, outer: Some(&corrupted), proposal: None, groups: &groups };
     let bytes = wire::encode_frame(frame, None, limits).unwrap();
     let mut decoded = wire::decode_frame(&bytes, limits).unwrap();
-    decoded.keep_verified_cosigs(&c);
+    decoded.keep_verified_cosigs(&c, &watch);
     decoded.with_frame(|frame| {
         assert_eq!(frame.outer.unwrap().cosig, None, "the corrupted co-signature is gone");
         assert!(frame.outer.unwrap().verify(&c), "and the vote it came with stays");
@@ -929,12 +934,11 @@ fn co_signature_is_kept_only_under_the_published_key_and_never_refuses_a_vote() 
     // A header's co-signature likewise.
     let header_content = ProposalContent { height: 3, round: 0, valid_round: None, id: c.body_id(b"body"), signer: c.proposer(3, 0) as u32 };
     let proposer = header_content.signer as usize;
-    set_published_hot_keys([(keys[proposer].identity(), 1, keys[proposer].public_key(1).unwrap())]);
+    watch.set_published_hot_keys([(keys[proposer].identity(), 1, keys[proposer].public_key(1).unwrap())]);
     let h = Header::try_sign(&c, &keys[proposer], header_content).unwrap();
-    assert!(h.with_verified_cosig(&c).cosig.is_some());
+    assert!(h.with_verified_cosig(&c, &watch).cosig.is_some());
     let mut bad = h;
     bad.cosig.as_mut().unwrap().signature[0] ^= 1;
     assert!(bad.verify(&c), "a corrupted co-signature leaves the header valid");
-    assert_eq!(bad.with_verified_cosig(&c).cosig, None);
-    set_published_hot_keys([]);
+    assert_eq!(bad.with_verified_cosig(&c, &watch).cosig, None);
 }

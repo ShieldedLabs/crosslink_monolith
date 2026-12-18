@@ -134,91 +134,97 @@ pub struct CoSig {
     pub signature: Sig,
 }
 
-/// The newest hot key each identity has published on the host's best chain, which the host sets
-/// as its tip moves: what co-signatures are checked against. Nothing is gossiped and nothing is
-/// refused for lacking a co-signature (PoC shortcut S7).
-static PUBLISHED_HOT_KEYS: std::sync::LazyLock<std::sync::RwLock<std::collections::HashMap<Id, (u64, PublicKey)>>> =
-    std::sync::LazyLock::new(Default::default);
-static COSIGNATURES_VERIFIED: AtomicU64 = AtomicU64::new(0);
-static COSIGNATURES_STRIPPED: AtomicU64 = AtomicU64::new(0);
-
-/// Sets the newest hot key each identity has published, replacing what was set before.
-pub fn set_published_hot_keys(keys: impl IntoIterator<Item = (Id, u64, PublicKey)>) {
-    let keys = keys.into_iter().map(|(identity, version, key)| (identity, (version, key))).collect();
-    *PUBLISHED_HOT_KEYS.write().unwrap() = keys;
-}
-
-/// How many co-signatures have verified under a published key, in this process.
-pub fn cosignatures_verified() -> u64 {
-    COSIGNATURES_VERIFIED.load(Ordering::Relaxed)
-}
-
-/// How many received co-signatures were dropped for not verifying under a published key, in this
-/// process.
-pub fn cosignatures_stripped() -> u64 {
-    COSIGNATURES_STRIPPED.load(Ordering::Relaxed)
-}
-
-/// The heights kept for each identity in [`VOTES_VERIFIED`].
+/// The heights kept for each identity in [`KeyWatch`]'s record of verified votes.
 const VOTES_VERIFIED_KEPT: usize = 64;
-/// For each identity, the latest heights at which one of its votes verified in this process under
-/// the key its roster entry names, each with that key's version (oldest first). A measurement
-/// only: what a run reads to see each member's votes reach this node at every height, whichever
-/// precommits a certificate happened to keep.
-static VOTES_VERIFIED: std::sync::LazyLock<Mutex<std::collections::HashMap<Id, std::collections::VecDeque<(u64, u64)>>>> =
-    std::sync::LazyLock::new(Default::default);
 
-pub(super) fn note_vote_verified(member: &Member, height: u64) {
-    let mut verified = VOTES_VERIFIED.lock().unwrap();
-    let heights = verified.entry(member.identity).or_default();
-    if !heights.contains(&(height, member.key_version)) {
-        if heights.len() == VOTES_VERIFIED_KEPT {
-            heights.pop_front();
-        }
-        heights.push_back((height, member.key_version));
+/// What one node's D28 runtime knows of other identities' hot keys, and counts of what it checked
+/// with them. Held by the node's [`HotKeys`], which its runtime and its host share, so two nodes in
+/// one process each have their own.
+#[derive(Default)]
+pub struct KeyWatch {
+    /// The newest hot key each identity has published on the host's best chain, which the host
+    /// sets as its tip moves: what co-signatures are checked against. Nothing is gossiped and
+    /// nothing is refused for lacking a co-signature (PoC shortcut S7).
+    published: std::sync::RwLock<std::collections::HashMap<Id, (u64, PublicKey)>>,
+    cosignatures_verified: AtomicU64,
+    cosignatures_stripped: AtomicU64,
+    /// For each identity, the latest heights at which one of its votes verified under the key its
+    /// roster entry names, each with that key's version (oldest first). A measurement only: what
+    /// a run reads to see each member's votes reach this node at every height, whichever
+    /// precommits a certificate happened to keep.
+    votes_verified: Mutex<std::collections::HashMap<Id, std::collections::VecDeque<(u64, u64)>>>,
+}
+
+impl KeyWatch {
+    /// Sets the newest hot key each identity has published, replacing what was set before.
+    pub fn set_published_hot_keys(&self, keys: impl IntoIterator<Item = (Id, u64, PublicKey)>) {
+        let keys = keys.into_iter().map(|(identity, version, key)| (identity, (version, key))).collect();
+        *self.published.write().unwrap() = keys;
     }
-}
 
-/// Each identity a vote of which verified at `height` in this process, with the version of the
-/// hot key it verified under (the highest, if more than one did), in no particular order. Only
-/// recent heights are kept.
-pub fn votes_verified_at(height: u64) -> Vec<(Id, u64)> {
-    let verified = VOTES_VERIFIED.lock().unwrap();
-    verified
-        .iter()
-        .filter_map(|(identity, heights)| {
-            heights.iter().filter(|(h, _)| *h == height).map(|(_, version)| *version).max().map(|version| (*identity, version))
-        })
-        .collect()
-}
+    /// How many co-signatures have verified under a published key.
+    pub fn cosignatures_verified(&self) -> u64 {
+        self.cosignatures_verified.load(Ordering::Relaxed)
+    }
 
-/// `cosig`, if it verifies for `member` (see [`CoSig::verify_for`]); otherwise none, counted.
-pub(super) fn kept_cosig(cosig: Option<CoSig>, member: Option<&Member>, context: &[u8], message: &[u8]) -> Option<CoSig> {
-    let cosig = cosig?;
-    if member.is_some_and(|member| cosig.verify_for(member, context, message)) {
-        Some(cosig)
-    } else {
-        COSIGNATURES_STRIPPED.fetch_add(1, Ordering::Relaxed);
-        None
+    /// How many received co-signatures were dropped for not verifying under a published key.
+    pub fn cosignatures_stripped(&self) -> u64 {
+        self.cosignatures_stripped.load(Ordering::Relaxed)
+    }
+
+    pub(super) fn note_vote_verified(&self, member: &Member, height: u64) {
+        let mut verified = self.votes_verified.lock().unwrap();
+        let heights = verified.entry(member.identity).or_default();
+        if !heights.contains(&(height, member.key_version)) {
+            if heights.len() == VOTES_VERIFIED_KEPT {
+                heights.pop_front();
+            }
+            heights.push_back((height, member.key_version));
+        }
+    }
+
+    /// Each identity a vote of which verified at `height`, with the version of the hot key it
+    /// verified under (the highest, if more than one did), in no particular order. Only recent
+    /// heights are kept.
+    pub fn votes_verified_at(&self, height: u64) -> Vec<(Id, u64)> {
+        let verified = self.votes_verified.lock().unwrap();
+        verified
+            .iter()
+            .filter_map(|(identity, heights)| {
+                heights.iter().filter(|(h, _)| *h == height).map(|(_, version)| *version).max().map(|version| (*identity, version))
+            })
+            .collect()
+    }
+
+    /// `cosig`, if it verifies for `member` (see [`CoSig::verify_for`]); otherwise none, counted.
+    pub(super) fn kept_cosig(&self, cosig: Option<CoSig>, member: Option<&Member>, context: &[u8], message: &[u8]) -> Option<CoSig> {
+        let cosig = cosig?;
+        if member.is_some_and(|member| cosig.verify_for(member, context, message, self)) {
+            Some(cosig)
+        } else {
+            self.cosignatures_stripped.fetch_add(1, Ordering::Relaxed);
+            None
+        }
     }
 }
 
 impl CoSig {
     /// Whether this co-signature is worth keeping beside `member`'s signature on `message`: its
     /// version is newer than the one `member`'s roster entry names, it is the version `member`'s
-    /// identity last published, and that published key made it under `context`. The signature
-    /// does not cover the co-signature, so a relay can change, add or drop one at will: one that
-    /// fails is dropped, and never decides whether what carried it is valid.
-    pub fn verify_for(&self, member: &Member, context: &[u8], message: &[u8]) -> bool {
+    /// identity last published as `watch` knows it, and that published key made it under
+    /// `context`. The signature does not cover the co-signature, so a relay can change, add or
+    /// drop one at will: one that fails is dropped, and never decides whether what carried it is
+    /// valid.
+    pub fn verify_for(&self, member: &Member, context: &[u8], message: &[u8], watch: &KeyWatch) -> bool {
         if self.key_version <= member.key_version {
             return false;
         }
-        let published = PUBLISHED_HOT_KEYS.read().unwrap().get(&member.identity).cloned();
+        let published = watch.published.read().unwrap().get(&member.identity).cloned();
         match published {
             Some((version, key)) if version == self.key_version => {
                 let verified = self.signature.verify(&key, context, message);
                 if verified {
-                    COSIGNATURES_VERIFIED.fetch_add(1, Ordering::Relaxed);
+                    watch.cosignatures_verified.fetch_add(1, Ordering::Relaxed);
                 }
                 verified
             }
@@ -244,6 +250,8 @@ struct Inner {
     cosigned: AtomicU64,
     /// One more than the version `warn_unheld` last warned of; zero before any.
     unheld_warned: AtomicU64,
+    /// What the runtime signing with these keys knows of other identities' hot keys.
+    watch: KeyWatch,
 }
 
 /// One identity's hot keys, by version. Cheap to clone: clones share keys and counters.
@@ -272,6 +280,7 @@ impl HotKeys {
             signed_as_version: AtomicU64::new(0),
             cosigned: AtomicU64::new(0),
             unheld_warned: AtomicU64::new(0),
+            watch: KeyWatch::default(),
         }))
     }
 
@@ -290,11 +299,18 @@ impl HotKeys {
             signed_as_version: AtomicU64::new(0),
             cosigned: AtomicU64::new(0),
             unheld_warned: AtomicU64::new(0),
+            watch: KeyWatch::default(),
         }))
     }
 
     pub fn identity(&self) -> Id {
         self.0.identity
+    }
+
+    /// What the runtime signing with these keys knows of other identities' hot keys, which its
+    /// host keeps up to date.
+    pub fn watch(&self) -> &KeyWatch {
+        &self.0.watch
     }
 
     /// The version these keys co-sign with while the roster names an older one: the one the

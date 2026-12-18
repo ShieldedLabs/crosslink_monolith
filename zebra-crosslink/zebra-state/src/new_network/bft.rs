@@ -618,13 +618,15 @@ fn log_pq_stats(height: u32, fat_pointer: &FatPointerToTFC) {
     let sent_bytes = o.hello.bytes + o.status.bytes + o.bare_votes.bytes + o.evidence.bytes;
     let sent_messages = o.hello.messages + o.status.messages + o.bare_votes.messages + o.evidence.messages;
     let keys = D28_HOT_KEYS.lock().unwrap().clone();
-    let (identity, signatures, signing_us, signed_as_version, newest, cosignatures) = keys.map_or((String::new(), 0, 0, 0, 0, 0), |k| {
+    let (identity, signatures, signing_us, signed_as_version, newest, cosignatures) = keys.as_ref().map_or((String::new(), 0, 0, 0, 0, 0), |k| {
         (hex::encode(&k.identity()[..4]), k.signatures(), k.signing_time().as_micros() as u64, k.signed_as_version(), k.newest(), k.cosignatures())
     });
-    let (cosignatures_verified, cosignatures_stripped) = (tenderlink::d28::cosignatures_verified(), tenderlink::d28::cosignatures_stripped());
+    let (cosignatures_verified, cosignatures_stripped) =
+        keys.as_ref().map_or((0, 0), |k| (k.watch().cosignatures_verified(), k.watch().cosignatures_stripped()));
     // Whose votes at the certificate's own height this node verified, by identity and key version:
     // a member left out of the certificate's quorum still shows here if its votes arrived.
-    let mut voters: Vec<String> = tenderlink::d28::votes_verified_at(u64::from(height)).iter().map(|(identity, version)| format!("{}:{version}", hex::encode(&identity[..4]))).collect();
+    let verified_at = keys.as_ref().map(|k| k.watch().votes_verified_at(u64::from(height))).unwrap_or_default();
+    let mut voters: Vec<String> = verified_at.iter().map(|(identity, version)| format!("{}:{version}", hex::encode(&identity[..4]))).collect();
     voters.sort();
     tracing::info!(
         name: "bft.pq_stats", height, identity, signers = fat_pointer.signatures.len(), signer_ids = signer_ids.join(","), sig_tags = tags.join(","),
@@ -2220,8 +2222,8 @@ fn warn_if_published_hot_key_is_not_derived(read_state: &ReadState, hot_keys: &t
     }
 }
 
-/// Tells D28 the hot key each identity last published on the best chain, which co-signatures
-/// are checked against (PoC shortcut S7), makes this node's own newest hot key, which it
+/// Tells this node's D28 runtime, through its keys' watch, the hot key each identity last
+/// published on the best chain, which co-signatures are checked against (PoC shortcut S7), makes this node's own newest hot key, which it
 /// co-signs with, the one its identity last published there (`own`), and logs the count of
 /// verified co-signatures each time it doubles.
 ///
@@ -2250,14 +2252,17 @@ fn publish_tip_hot_keys(block_writer: &WriteBlockWorkerTask, own: Option<&tender
             );
         }
     }
-    tenderlink::d28::set_published_hot_keys(
+    // Without keys of its own the node runs no D28 runtime, so nothing checks co-signatures.
+    let Some(own) = own else { return };
+    let watch = own.watch();
+    watch.set_published_hot_keys(
         hot_keys.into_iter().map(|(identity, hot_key)| (identity.0, hot_key.key_version, hot_key.hot_key)),
     );
-    let verified = tenderlink::d28::cosignatures_verified();
+    let verified = watch.cosignatures_verified();
     let logged = COSIGNATURES_LOGGED.load(std::sync::atomic::Ordering::Relaxed);
     if verified > 0 && verified >= 2 * logged {
         COSIGNATURES_LOGGED.store(verified, std::sync::atomic::Ordering::Relaxed);
-        let stripped = tenderlink::d28::cosignatures_stripped();
+        let stripped = watch.cosignatures_stripped();
         tracing::info!(name: "bft.cosignatures_verified", count = verified, stripped, "co-signatures verified under published hot keys, and received ones dropped for not verifying");
     }
 }

@@ -18,7 +18,7 @@
 use super::gossip::StatusSnapshot;
 use super::{
     CertKind, CoSig, Config, Error, Frame, Header, Id, Message, Proposal, ProposalContent, Result,
-    Sig, Step, Vote, VoteContent, VoteKind, Votes,
+    KeyWatch, Sig, Step, Vote, VoteContent, VoteKind, Votes,
 };
 use zcash_primitives::bft::scheme::{MAX_TAGGED_SIGNATURE_BYTES, Scheme};
 
@@ -213,8 +213,8 @@ impl DecodedOutlined {
         )
     }
     /// As [`DecodedFrame::keep_verified_cosigs`].
-    pub fn keep_verified_cosigs(&mut self, c: &Config) {
-        self.metadata.keep_verified_cosigs(c);
+    pub fn keep_verified_cosigs(&mut self, c: &Config, watch: &KeyWatch) {
+        self.metadata.keep_verified_cosigs(c, watch);
     }
     pub fn with_body<R>(&self, body: &[u8], f: impl FnOnce(Frame<'_>) -> R) -> R {
         self.metadata.with_frame(|frame| {
@@ -349,15 +349,15 @@ impl DecodedFrame<'_> {
     /// Drops each co-signature that does not verify under `c` ([`Vote::with_verified_cosig`]).
     /// The runtime calls this on every frame it receives, before the engine sees it, so the
     /// engine stores and relays only co-signatures that were checked.
-    pub fn keep_verified_cosigs(&mut self, c: &Config) {
+    pub fn keep_verified_cosigs(&mut self, c: &Config, watch: &KeyWatch) {
         if let Some(vote) = &mut self.outer {
-            *vote = vote.with_verified_cosig(c);
+            *vote = vote.with_verified_cosig(c, watch);
         }
         if let Some((header, _)) = &mut self.proposal {
-            *header = header.with_verified_cosig(c);
+            *header = header.with_verified_cosig(c, watch);
         }
         for vote in &mut self.votes {
-            *vote = vote.with_verified_cosig(c);
+            *vote = vote.with_verified_cosig(c, watch);
         }
     }
     /// Creates O(N) temporary group references, not another copy of the votes

@@ -21,7 +21,7 @@ impl<S: Storage> Engine<S> {
         for (i, v) in g.votes.iter().enumerate() {
             let c = v.content;
             if c.height != self.d().height
-                || !(verified_outer == Some(v) || v.verify(self.c()))
+                || !(verified_outer == Some(v) || v.verify_noting(self.c(), self.key.watch()))
                 || g.votes.iter().take(i).any(|x| x.content.signer == c.signer)
             {
                 return false;
@@ -81,7 +81,7 @@ impl<S: Storage> Engine<S> {
         self.clear_rx();
         self.outer_ok = f
             .outer
-            .is_some_and(|v| v.content.height == self.d().height && v.verify(self.c()));
+            .is_some_and(|v| v.content.height == self.d().height && v.verify_noting(self.c(), self.key.watch()));
         if f.outer.is_some() {
             self.rx_positions.push((0, 0));
         }

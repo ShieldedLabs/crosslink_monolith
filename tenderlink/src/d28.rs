@@ -38,7 +38,7 @@
 //! the mathematical design's unbounded-round liveness is not claimed past that
 //! finite integer domain. Transport admission/delivery and host INIT agreement
 //! remain external assumptions.
-pub use keys::{CoSig, HotKeys, Sig, context, cosignatures_stripped, cosignatures_verified, set_published_hot_keys, votes_verified_at};
+pub use keys::{CoSig, HotKeys, KeyWatch, Sig, context};
 pub use zcash_primitives::bft::scheme::PublicKey;
 
 pub type Id = [u8; 32];
@@ -378,23 +378,29 @@ impl Vote {
         let Ok((bytes, len, context, cosign)) = vote_message(c, v) else {
             return false;
         };
-        let verified = self.signature.verify(&member.hot_key, context, &bytes[..len]);
+        self.signature.verify(&member.hot_key, context, &bytes[..len])
+    }
+    /// [`Vote::verify`], recording in `watch` that the signer's vote verified at its height.
+    pub fn verify_noting(&self, c: &Config, watch: &KeyWatch) -> bool {
+        let verified = self.verify(c);
         if verified {
-            keys::note_vote_verified(member, v.height);
+            if let Some(member) = c.members.get(self.content.signer as usize) {
+                watch.note_vote_verified(member, self.content.height);
+            }
         }
         verified
     }
     /// The same vote, keeping its co-signature only if it verifies for its signer
     /// ([`CoSig::verify_for`]). Received votes pass through this before the engine sees them, so
     /// it stores and relays only co-signatures it checked.
-    pub fn with_verified_cosig(&self, c: &Config) -> Vote {
+    pub fn with_verified_cosig(&self, c: &Config, watch: &KeyWatch) -> Vote {
         if self.cosig.is_none() {
             return self.clone();
         }
         let member = c.members.get(self.content.signer as usize);
         let cosig = match vote_message(c, self.content) {
-            Ok((bytes, len, _, cosign)) => keys::kept_cosig(self.cosig.clone(), member, cosign, &bytes[..len]),
-            Err(_) => keys::kept_cosig(self.cosig.clone(), None, &[], &[]),
+            Ok((bytes, len, _, cosign)) => watch.kept_cosig(self.cosig.clone(), member, cosign, &bytes[..len]),
+            Err(_) => watch.kept_cosig(self.cosig.clone(), None, &[], &[]),
         };
         Vote { cosig, ..self.clone() }
     }
@@ -486,12 +492,12 @@ impl Header {
     }
     /// The same header, keeping its co-signature only if it verifies, as for a vote
     /// ([`Vote::with_verified_cosig`]).
-    pub fn with_verified_cosig(&self, c: &Config) -> Header {
+    pub fn with_verified_cosig(&self, c: &Config, watch: &KeyWatch) -> Header {
         if self.cosig.is_none() {
             return self.clone();
         }
         let member = c.members.get(self.content.signer as usize);
-        let cosig = keys::kept_cosig(self.cosig.clone(), member, context::PROPOSAL_COSIGN, &Self::message(c, self.content));
+        let cosig = watch.kept_cosig(self.cosig.clone(), member, context::PROPOSAL_COSIGN, &Self::message(c, self.content));
         Header { cosig, ..self.clone() }
     }
     pub fn identity(&self, c: &Config) -> Id {
@@ -1080,6 +1086,9 @@ impl<S: Storage> Engine<S> {
     }
     fn c(&self) -> &Config {
         self.store.config().expect("sealed CONFIG")
+    }
+    fn keys(&self) -> &HotKeys {
+        &self.key
     }
     fn d(&self) -> &Descriptor {
         self.store.descriptor().expect("initialized DESC")
