@@ -157,6 +157,7 @@ setup() {
   for n in $NODES; do start_wallet $n; done
   for n in $NODES; do
     until UA[$n]=$(wrpc $n wallet_spendable_funds | jq -r '.result.address // empty' 2>/dev/null) && [ -n "${UA[$n]}" ]; do
+      kill -0 "$(cat "$OUT/wallet$n.pid")" 2>/dev/null || { echo "FAIL: wallet$n exited; see $OUT/wallet$n.err"; exit 1; }
       [ "$(date +%s)" -lt "$DEADLINE" ] || { echo "FAIL: wallet$n never synced; see $OUT/wallet$n.err"; exit 1; }
       sleep 2
     done
