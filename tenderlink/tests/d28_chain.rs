@@ -995,6 +995,7 @@ fn old_key_vote_counts_only_with_the_newest_keys_co_signature() {
         e.receive(frame, None, &mut s).unwrap();
         let counted = e.prevotes()[1].is_some();
         assert_eq!(watch.votes_refused() > refused, !counted, "a refusal is counted exactly when the vote is not");
+        assert_eq!(e.prevotes()[2].is_some(), in_group, "the group's other vote counts whether or not member 1's does");
         counted
     };
     for in_group in [false, true] {
@@ -1006,6 +1007,75 @@ fn old_key_vote_counts_only_with_the_newest_keys_co_signature() {
         assert!(counted(Some(0), &bare, in_group), "the decided chain carries only the roster's version (group: {in_group})");
     }
     assert!(bare.verify(&c), "the refused vote is valid by the chain's rule");
+}
+
+/// A refused vote is dropped alone (Q25): in a polka of members 1 to 3, a node whose decided
+/// chain carries member 1's version-1 key leaves out member 1's bare old-key prevote and still
+/// counts members 2's and 3's, so a thief who attaches a stale vote to honest ones cannot get them
+/// refused. Without member 1 the polka holds two of four, no quorum, so it does not justify a
+/// proposal's valid round here. A node unaware of the rotation counts all three.
+#[test]
+fn a_group_with_one_stale_vote_still_counts_the_others() {
+    let (keys, c) = rotating_roster();
+    let id = c.body_id(b"body");
+    let prevote = |i: usize| Vote::try_sign(&c, &keys[i], VoteContent { height: 3, round: 0, kind: VoteKind::Prevote, id: Some(id), signer: i as u32 }).unwrap();
+    let polka = [prevote(1), prevote(2), prevote(3)];
+    for aware in [false, true] {
+        let mine = rotating_roster().0.swap_remove(0);
+        let mut e = Engine::boot(MemoryStore::default(), &mine, c.clone()).unwrap();
+        let mut s = Recorder { config: Some(c.clone()), ..Default::default() };
+        e.init(&c, 3, 0, &mut s).unwrap();
+        if aware {
+            mine.watch().set_published_hot_keys([(keys[1].identity(), 1, keys[1].public_key(1).unwrap())]);
+        }
+        let votes: Vec<_> = polka.iter().map(|vote| vote.with_verified_cosig(&c, mine.watch())).collect();
+        let groups = [Group { kind: CertKind::Polka { round: 0, id }, votes: Votes::Dense(&votes) }];
+        e.receive(ordinary(None, None, &groups), None, &mut s).unwrap();
+        assert_eq!(e.prevotes()[1].is_some(), !aware, "member 1's bare vote counts only where the rotation is unknown");
+        assert!(e.prevotes()[2].is_some() && e.prevotes()[3].is_some(), "the honest votes count (aware: {aware})");
+        assert_eq!(mine.watch().votes_refused(), u64::from(aware));
+    }
+}
+
+/// Optimistic refusal of a proposal (Q23): once a node's decided chain carries the proposer's
+/// version-1 key, the proposer's header signed with its roster key (version 0) is not installed
+/// without a co-signature by version 1, and is with one; the frame's vote by another member counts
+/// either way. A node that knows of no rotation installs the bare header, as before. The header
+/// verifies throughout: the chain's rule is unchanged.
+#[test]
+fn old_key_proposal_is_taken_only_with_the_newest_keys_co_signature() {
+    let (keys, c) = rotating_roster();
+    let bytes = block(2, 3).zcash_serialize_to_vec().unwrap();
+    let proposer = c.proposer(3, 0);
+    assert_ne!(proposer, 0, "a peer proposes");
+    let content = ProposalContent { height: 3, round: 0, valid_round: None, id: c.body_id(&bytes), signer: proposer as u32 };
+    let bare = Header::try_sign(&c, &keys[proposer], content).unwrap();
+    assert!(bare.cosig.is_none() && bare.verify(&c));
+    let cosigned = Header::try_sign(&c, &newest_at(proposer as u8, 1), content).unwrap();
+    let other = (1..4).find(|&i| i != proposer).unwrap();
+    let vote = Vote::try_sign(&c, &keys[other], VoteContent { height: 3, round: 0, kind: VoteKind::Prevote, id: Some(content.id), signer: other as u32 }).unwrap();
+    // Whether a node at height 3 whose decided chain carries the proposer's key of `published`
+    // installs `header`, received with `vote`.
+    let installed = |published: Option<u64>, header: &Header| -> bool {
+        let mine = rotating_roster().0.swap_remove(0);
+        let mut e = Engine::boot(MemoryStore::default(), &mine, c.clone()).unwrap();
+        let mut s = Recorder { config: Some(c.clone()), ..Default::default() };
+        e.init(&c, 3, 0, &mut s).unwrap();
+        let watch = mine.watch();
+        if let Some(version) = published {
+            watch.set_published_hot_keys([(keys[proposer].identity(), version, keys[proposer].public_key(version).unwrap())]);
+        }
+        let header = header.with_verified_cosig(&c, watch);
+        e.receive(ordinary(Some(&vote), Some(Proposal { header: &header, body: &bytes }), &[]), Some(Status::Valid), &mut s).unwrap();
+        assert!(e.prevotes()[other].is_some(), "the frame's vote counts whether or not its proposal does");
+        let installed = e.view().unwrap().slot.is_some();
+        assert_eq!(watch.proposals_refused() > 0, !installed, "a refusal is counted exactly when the header is left out");
+        installed
+    };
+    assert!(installed(None, &bare), "unaware of the rotation: installed as before");
+    assert!(!installed(Some(1), &bare), "aware, no co-signature: left out");
+    assert!(installed(Some(1), &cosigned), "aware, co-signed by version 1: installed");
+    assert!(installed(Some(0), &bare), "the decided chain carries only the roster's version");
 }
 
 /// A certificate the node assembles while every other member rotates reaches quorum from their
@@ -1049,6 +1119,10 @@ fn equivocation_makes_one_evidence_bundle_and_a_repeated_vote_none() {
     let mut s = Recorder { config: Some(c.clone()), ..Default::default() };
     e.init(&c, 3, 0, &mut s).unwrap();
     let watch = keys[0].watch();
+    // The log the host names; a file from an earlier run of this test is kept, never truncated.
+    let log = std::env::temp_dir().join(format!("d28-evidence-{}-{}.jsonl", std::process::id(), line!()));
+    std::fs::write(&log, "earlier\n").unwrap();
+    watch.log_evidence_to(Some(log.clone()));
     let content = VoteContent { height: 3, round: 0, kind: VoteKind::Prevote, id: Some(c.body_id(b"a")), signer: 1 };
     let a = Vote::try_sign(&c, &keys[1], content).unwrap();
     let b = Vote::try_sign(&c, &keys[1], VoteContent { id: Some(c.body_id(b"b")), ..content }).unwrap();
@@ -1068,4 +1142,9 @@ fn equivocation_makes_one_evidence_bundle_and_a_repeated_vote_none() {
     for signed in &bundle.votes {
         assert!(signed.vote.signature.verify(&bundle.hot_key, signed.context, &signed.message), "each vote checks from the bundle alone");
     }
+    // The bundle was appended to the log as it was recorded, once.
+    let logged = std::fs::read_to_string(&log).unwrap();
+    assert_eq!(logged, format!("earlier\n{}\n", bundle.to_json()));
+    assert!(bundle.to_json().contains(&format!(r#""message":"{}""#, hex::encode(&bundle.votes[1].message))));
+    std::fs::remove_file(&log).unwrap();
 }

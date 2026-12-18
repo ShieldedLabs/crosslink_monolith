@@ -1015,6 +1015,9 @@ pub struct Engine<S: Storage> {
     // Physical (group, row) coordinates, not vote copies. Sparse Rows keep
     // their physical row index; outer position zero uses a dummy coordinate.
     rx_positions: Vec<(usize, usize)>,
+    /// Beside each of `rx_positions`: whether optimistic refusal left that vote out on arrival
+    /// (`KeyWatch::refuses`), so it is not an accepted vote though its group is valid.
+    rx_refused: Vec<bool>,
     rx_weights: Vec<u64>,
     acquiring: bool,
     /// Volatile, never stored: nonzero while the slot's body was installed
@@ -1053,6 +1056,7 @@ impl<S: Storage> Engine<S> {
             group_ok: vec![false; n + 1],
             outer_ok: false,
             rx_positions: Vec::with_capacity(n + 1),
+            rx_refused: Vec::with_capacity(n + 1),
             rx_weights: Vec::with_capacity(n + 1),
             acquiring: false,
             asking: [0; 3],
@@ -1206,8 +1210,10 @@ impl<S: Storage> Engine<S> {
         self.clear_rx();
         // Keep scalar scratch bounded by the new roster, including on shrink.
         self.rx_positions.shrink_to(n + 1);
+        self.rx_refused.shrink_to(n + 1);
         self.rx_weights.shrink_to(n + 1);
         self.rx_positions.reserve(n + 1);
+        self.rx_refused.reserve(n + 1);
         self.rx_weights.reserve(n + 1);
         if tau == 0 {
             self.start(0, None, true, sink)?;

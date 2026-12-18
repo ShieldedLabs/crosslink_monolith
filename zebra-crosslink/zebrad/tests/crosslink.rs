@@ -8139,10 +8139,73 @@ fn crosslink_bft_old_key_vote_co_signed_by_the_new_key_is_counted_and_decides_co
     optimistic_refusal_scene(function_name!(), BFT_ROUNDS_GENESIS_TOP, RotatingPrevote::Absent, false);
 }
 
+/// How the proposer of height 1, round 0 signs its proposal in `old_key_proposal_scene`.
+#[derive(Clone, Copy, PartialEq)]
+enum RotatingProposal {
+    /// Signed with the roster's key alone.
+    Bare,
+    /// Signed with the roster's key and co-signed by the next version.
+    CoSigned,
+}
+
+/// Optimistic refusal of a proposal (Q23). The synthetic finalizer that proposes height 1,
+/// round 0 has its version-1 certificate mined at PoW height `at`; the roster of BFT height 1
+/// names its version-0 key either way. Where a decided block carries the certificate, the node
+/// leaves the proposal out unless it is co-signed by version 1, so it does not prevote it (`taken`
+/// tells which is expected); where none does yet, it takes the bare one, as nodes unaware of a
+/// rotation do.
+fn old_key_proposal_scene(name: &'static str, at: u32, proposal: RotatingProposal, taken: bool) {
+    set_test_name(name);
+    let mut tf = TF::new(&BFT_ROUNDS_PARAMETERS);
+    let chain_id = regtest_network(&BFT_ROUNDS_PARAMETERS).genesis_hash().0;
+    // Which synthetic finalizer proposes 1.0 depends on keys alone, so a probe run of the scene
+    // names it.
+    let probe = bft_rounds_scene(&mut TF::new(&BFT_ROUNDS_PARAMETERS), &[false]);
+    let rotating = u16::try_from(probe.proposer(1, 0)).expect("the node does not propose 1.0");
+    let certificate = fixture_hot_key_certificate(synthetic_finalizer_seed(rotating.into()).as_bytes(), chain_id, 1);
+    let txs_at = move |height: u32, upgrade: NetworkUpgrade, _: &[u16; 3]| {
+        if height == at { vec![hot_key_tx(upgrade, certificate.clone())] } else { Vec::new() }
+    };
+    let scene = bft_rounds_scene_with_txs(&mut tf, &[false], 111, &txs_at);
+    assert_eq!(scene.proposer(1, 0), u64::from(rotating), "the certificate's block leaves the proposer alone");
+    let decided = bft_rounds_decisions(&scene, 20, 1);
+    let value = bft_proposal_value(&decided[0].1);
+    let id = bft_value_id(&value);
+
+    tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+    let cosign = if proposal == RotatingProposal::CoSigned { TF_BFT_PROPOSAL_COSIGN_NEXT } else { 0 };
+    tf.push_instr_bft_recv_proposal(rotating, 1, 0, -1, 0, &value, cosign);
+    tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+    tf.push_instr_expect_bft_sent(0, 1, 0, Some(&id), if taken { 0 } else { SHOULD_FAIL });
+    tf.push_instr_expect_node_alive(0);
+
+    test_bytes(tf.write_to_bytes());
+}
+
+#[test]
+fn crosslink_bft_old_key_proposal_without_co_signature_is_refused_once_a_decided_block_carries_the_rotation() {
+    old_key_proposal_scene(function_name!(), BFT_ROUNDS_GENESIS_TOP, RotatingProposal::Bare, false);
+}
+
+/// The same bare proposal co-signed by the new key is taken and prevoted.
+#[test]
+fn crosslink_bft_old_key_proposal_without_co_signature_is_refused_once_a_decided_block_carries_the_rotation_control() {
+    old_key_proposal_scene(function_name!(), BFT_ROUNDS_GENESIS_TOP, RotatingProposal::CoSigned, true);
+}
+
+/// The rotation is mined but no decided block carries it yet: the node takes the bare proposal,
+/// as nodes unaware of a rotation do.
+#[test]
+fn crosslink_bft_old_key_proposal_is_taken_before_a_decided_block_carries_the_rotation() {
+    old_key_proposal_scene(function_name!(), BFT_ROUNDS_GENESIS_TOP + 1, RotatingProposal::Bare, true);
+}
+
 /// Local evidence: a synthetic finalizer prevotes the node's proposal and then another value at
 /// the same height and round, and the node keeps one evidence bundle, which `export_bft_evidence`
 /// writes out. In the control the finalizer sends the same prevote twice, and no bundle is kept.
-fn equivocation_evidence_scene(name: &'static str, equivocate: bool) {
+/// The bundle is in the node's evidence log as soon as it is recorded; with `restart`, the node
+/// restarts and the log still holds it, once.
+fn equivocation_evidence_scene(name: &'static str, equivocate: bool, restart: bool) {
     set_test_name(name);
     let mut tf = TF::new(&BFT_ROUNDS_PARAMETERS);
     let scene = bft_rounds_scene(&mut tf, &[true]);
@@ -8159,8 +8222,15 @@ fn equivocation_evidence_scene(name: &'static str, equivocate: bool) {
     }
     tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
     tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
-    tf.push_instr_expect_bft_evidence(if equivocate { 1 } else { 0 }, 0);
+    let bundles = if equivocate { 1 } else { 0 };
+    tf.push_instr_expect_bft_evidence(bundles, 0);
+    tf.push_instr_expect_bft_evidence_logged(bundles, 0);
     tf.push_instr_call_rpc("export_bft_evidence", "[]", 0);
+    if restart {
+        tf.push_instr_restart(false);
+        tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+        tf.push_instr_expect_bft_evidence_logged(bundles, 0);
+    }
     tf.push_instr_expect_node_alive(0);
 
     test_bytes(tf.write_to_bytes());
@@ -8168,12 +8238,23 @@ fn equivocation_evidence_scene(name: &'static str, equivocate: bool) {
 
 #[test]
 fn crosslink_bft_equivocation_is_kept_as_local_evidence() {
-    equivocation_evidence_scene(function_name!(), true);
+    equivocation_evidence_scene(function_name!(), true, false);
 }
 
 #[test]
 fn crosslink_bft_equivocation_is_kept_as_local_evidence_control() {
-    equivocation_evidence_scene(function_name!(), false);
+    equivocation_evidence_scene(function_name!(), false, false);
+}
+
+/// Q24: the evidence log outlives a restart.
+#[test]
+fn crosslink_bft_equivocation_evidence_survives_a_restart() {
+    equivocation_evidence_scene(function_name!(), true, true);
+}
+
+#[test]
+fn crosslink_bft_equivocation_evidence_survives_a_restart_control() {
+    equivocation_evidence_scene(function_name!(), false, true);
 }
 
 /// A fat pointer for `block` at `height`, round 0, signed by each identity with the key given, at

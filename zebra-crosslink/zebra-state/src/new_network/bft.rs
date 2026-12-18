@@ -657,8 +657,10 @@ fn log_pq_stats(height: u32, fat_pointer: &FatPointerToTFC, voting: &VotingRoste
     let (identity, signatures, signing_us, signed_as_version, newest, cosignatures) = keys.as_ref().map_or((String::new(), 0, 0, 0, 0, 0), |k| {
         (hex::encode(&k.identity()[..4]), k.signatures(), k.signing_time().as_micros() as u64, k.signed_as_version(), k.newest(), k.cosignatures())
     });
-    let (cosignatures_verified, cosignatures_stripped, votes_refused, evidence_bundles) =
-        keys.as_ref().map_or((0, 0, 0, 0), |k| (k.watch().cosignatures_verified(), k.watch().cosignatures_stripped(), k.watch().votes_refused(), k.watch().evidence_len()));
+    let (cosignatures_verified, cosignatures_stripped, votes_refused, proposals_refused, evidence_bundles) = keys.as_ref().map_or((0, 0, 0, 0, 0), |k| {
+        let watch = k.watch();
+        (watch.cosignatures_verified(), watch.cosignatures_stripped(), watch.votes_refused(), watch.proposals_refused(), watch.evidence_len())
+    });
     // Whose votes at the certificate's own height this node verified, by identity and key version:
     // a member left out of the certificate's quorum still shows here if its votes arrived.
     let verified_at = keys.as_ref().map(|k| k.watch().votes_verified_at(u64::from(height))).unwrap_or_default();
@@ -670,7 +672,7 @@ fn log_pq_stats(height: u32, fat_pointer: &FatPointerToTFC, voting: &VotingRoste
         sent_bytes, sent_messages, bare_vote_bytes = o.bare_votes.bytes, bare_votes = o.bare_votes.messages,
         evidence_bytes = o.evidence.bytes, status_bytes = o.status.bytes, hello_bytes = o.hello.bytes,
         received_bytes = m.received.bytes, received_messages = m.received.messages,
-        signatures, signing_us, signed_as_version, newest, cosignatures, cosignatures_verified, cosignatures_stripped, votes_refused, evidence_bundles,
+        signatures, signing_us, signed_as_version, newest, cosignatures, cosignatures_verified, cosignatures_stripped, votes_refused, proposals_refused, evidence_bundles,
         verified_voters = voters.join(","),
     );
 }
@@ -785,6 +787,9 @@ pub struct BftLaunch {
     /// This node's D28 signing image, in its seed's directory (`d28_image::image_path_for_seed`),
     /// so the record of what the key signed stays with it.
     pub image_path: std::path::PathBuf,
+    /// The file each equivocation evidence bundle is appended to as D28 records it
+    /// (`KeyWatch::log_evidence_to`), so a restart loses none; `None` keeps them in memory only.
+    pub evidence_log: Option<std::path::PathBuf>,
 }
 
 /// A node's finalizer keys, from its secret (PoC shortcut S5: the cold key lives on the node). Its
@@ -3580,6 +3585,7 @@ impl BftRunner {
         config.max_bft_addresses = launch.max_bft_addresses;
         config.payload_mode = launch.payload_mode;
         config.metrics = Some(Arc::clone(&D28_METRICS));
+        launch.hot_keys.watch().log_evidence_to(launch.evidence_log.clone());
         *D28_HOT_KEYS.lock().unwrap() = Some(launch.hot_keys.clone());
         warn_if_published_hot_key_is_not_derived(&self.read_state, &launch.hot_keys);
         let image_path = launch.image_path.clone();
@@ -3832,6 +3838,7 @@ mod tests {
             public_address: "127.0.0.1:0".to_owned(),
             network: None,
             image_path,
+            evidence_log: None,
         }
     }
 

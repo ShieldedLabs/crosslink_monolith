@@ -671,7 +671,7 @@ impl StartCmd {
         *crate::crosslink::chain_prefix::CHAIN_PREFIX_DIR.lock().unwrap() =
             Some(config.state.cache_dir.join("chain_prefixes"));
         // Where the `export_bft_evidence` RPC writes.
-        *crate::crosslink::evidence::EVIDENCE_DIR.lock().unwrap() = Some(config.state.cache_dir.join("bft_evidence"));
+        *crate::crosslink::evidence::EVIDENCE_DIR.lock().unwrap() = Some(crate::crosslink::evidence::evidence_dir(&config.state.cache_dir));
 
         let crosslink_node = crate::crosslink::NodeHandle {
             call: crate::crosslink::NodeCalls {
@@ -756,6 +756,7 @@ impl StartCmd {
                 // new_network::sync fills this in with the node's shared transport.
                 network: None,
                 image_path: zebra_state::new_network::d28_image::image_path_for_seed(&crate::seed::path(&config)?),
+                evidence_log: Some(crate::crosslink::evidence::detected_log(&config.state.cache_dir)),
             };
             // Transactions relay over the node's own connections, through the mempool.
             let tx_relay_launch = zebra_state::new_network::tx_relay::TxRelayLaunch {

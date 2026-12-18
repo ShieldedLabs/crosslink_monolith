@@ -472,7 +472,9 @@ impl TFInstr {
     /// thing with that co-signature; pair it with an EXPECT_BFT_SENT to show it sent one at all.
     pub const EXPECT_BFT_COSIGNED: TFInstrKind = 44;
     /// The node's BFT engine has kept exactly `val[0]` bundles of evidence of equivocation (two
-    /// different votes one identity signed at one height, round and step); no data.
+    /// different votes one identity signed at one height, round and step); no data. With `val[1]`
+    /// 1 ([`TF_BFT_EVIDENCE_LOGGED`]), the node's evidence log holds exactly `val[0]` lines
+    /// instead, whatever the engine holds in memory.
     pub const EXPECT_BFT_EVIDENCE: TFInstrKind = 45;
     pub const COUNT: TFInstrKind = 46;
 
@@ -633,7 +635,7 @@ impl TFInstr {
                 str += &format!("kind {kind} at {height}.{round}, co-signed with v{key_version}")
             }
             Some(TestInstr::ExpectBftConflicts { count }) => str += &format!("{count}"),
-            Some(TestInstr::ExpectBftEvidence { count }) => str += &format!("{count}"),
+            Some(TestInstr::ExpectBftEvidence { count, logged }) => str += &format!("{count}{}", if logged { " logged" } else { "" }),
             Some(TestInstr::ExpectBftDropped { dropped, hash }) => {
                 str += &format!("{dropped}");
                 if let Some(hash) = hash {
@@ -722,6 +724,8 @@ pub const SHOULD_FAIL: u32 = 1 << 0;
 
 /// RESTART's `val[0]` bit for a restart that deletes the state, beside bit 0 for an abort.
 pub const TF_RESTART_WIPE_STATE: u64 = 1 << 1;
+/// EXPECT_BFT_EVIDENCE's `val[1]` for a count of the node's evidence log, not of what its engine holds.
+pub const TF_BFT_EVIDENCE_LOGGED: u64 = 1;
 // RESTART's `val[0]` bit 2 is retired: it put the node's tenderlink WAL back in its state. A file
 // that sets it does not parse.
 /// RESTART's `val[0]` bit for a restart that deletes D28's signing image and its journal, beside
@@ -739,6 +743,9 @@ pub const ANY_OUTCOME: u32 = 1 << 2;
 /// one the value names before it is signed. A writer that let the node's own proposal be decided
 /// cannot name that block, whose certificate holds the precommits the node gathered.
 pub const TF_BFT_ON_NODE_TIP: u32 = 1 << 3;
+/// BFT_RECV_PROPOSAL only: the synthetic finalizer co-signs its header with its next hot-key
+/// version, as `TF_BFT_COSIGN_NEXT` does for a vote.
+pub const TF_BFT_PROPOSAL_COSIGN_NEXT: u32 = 1 << 4;
 
 pub struct TF {
     pub instrs: Vec<TFInstr>,
@@ -1193,6 +1200,11 @@ impl TF {
 
     pub fn push_instr_expect_bft_evidence(&mut self, count: u64, flags: u32) {
         self.push_instr_ex(TFInstr::EXPECT_BFT_EVIDENCE, flags, &[0; 0], [count, 0])
+    }
+
+    /// `EXPECT_BFT_EVIDENCE` of the node's evidence log, which outlives a restart.
+    pub fn push_instr_expect_bft_evidence_logged(&mut self, count: u64, flags: u32) {
+        self.push_instr_ex(TFInstr::EXPECT_BFT_EVIDENCE, flags, &[0; 0], [count, TF_BFT_EVIDENCE_LOGGED])
     }
 
     pub fn push_instr_expect_bft_dropped(&mut self, dropped: bool, hash: Option<&ZebBlockHash>, flags: u32) {
@@ -1744,7 +1756,11 @@ pub(crate) fn tf_read_instr(bytes: &[u8], instr: &TFInstr) -> Option<TestInstr> 
             Some(TestInstr::ExpectBftDropped { dropped: instr.val[0] != 0, hash })
         }
         TFInstr::EXPECT_BFT_CONFLICTS => Some(TestInstr::ExpectBftConflicts { count: instr.val[0] }),
-        TFInstr::EXPECT_BFT_EVIDENCE => Some(TestInstr::ExpectBftEvidence { count: instr.val[0] }),
+        TFInstr::EXPECT_BFT_EVIDENCE => match instr.val[1] {
+            0 => Some(TestInstr::ExpectBftEvidence { count: instr.val[0], logged: false }),
+            TF_BFT_EVIDENCE_LOGGED => Some(TestInstr::ExpectBftEvidence { count: instr.val[0], logged: true }),
+            _ => None,
+        },
         TFInstr::CLOCK_STEP_DURING => Some(TestInstr::ClockStepDuring { millis: instr.val[0], ticks: instr.val[1] }),
         TFInstr::MEMPOOL_LAG => Some(TestInstr::MempoolLag { tips: instr.val[0] }),
         TFInstr::EXPECT_BFT_RESTORES => Some(TestInstr::ExpectBftRestores {
@@ -1827,7 +1843,7 @@ pub(crate) enum TestInstr {
     ExpectBftProposer { finalizer: u64, height: u64, round: u32 },
     ExpectBftDropped { dropped: bool, hash: Option<ZebBlockHash> },
     ExpectBftConflicts { count: u64 },
-    ExpectBftEvidence { count: u64 },
+    ExpectBftEvidence { count: u64, logged: bool },
     ClockStepDuring { millis: u64, ticks: u64 },
     MempoolLag { tips: u64 },
     Restart { abort: bool, wipe_state: bool, drop_signing_image: bool, lose_from: Option<u32>, node_config: Option<String> },
@@ -2065,6 +2081,14 @@ pub(crate) async fn handle_instr(
                     let chunks_n = tenderlink::proposal_chunks_n(value.len());
                     let whole = chunk_mask == 0 || (0..chunks_n).all(|chunk_i| chunk_i < 32 && chunk_mask & (1 << chunk_i) != 0);
                     let signer = roster_index(&view.roster, &key.identity()).unwrap_or(usize::MAX);
+                    if flags & TF_BFT_PROPOSAL_COSIGN_NEXT != 0 {
+                        if let Some(member) = view.roster.get(signer) {
+                            let next = member.key_version + 1;
+                            if let Some(next_key) = key.public_key(next) {
+                                key.follow_published(Some((next, &next_key)));
+                            }
+                        }
+                    }
                     // i64 to u64: no valid round is negative.
                     let valid_round = (valid_round >= 0).then_some(valid_round as u64);
                     // usize to u32: a roster index, or none, which signs as no member.
@@ -2350,9 +2374,16 @@ pub(crate) async fn handle_instr(
             test_check(flags, seen == count, &format!("conflicting BFT quorums: expected {count}, actually {seen}"));
         }
 
-        TestInstr::ExpectBftEvidence { count } => {
+        TestInstr::ExpectBftEvidence { count, logged: false } => {
             let kept = zebra_state::new_network::bft::bft_evidence().map_or(0, |(bundles, _)| bundles.len() as u64);
             test_check(flags, kept == count, &format!("BFT evidence bundles: expected {count}, actually {kept}"));
+        }
+
+        TestInstr::ExpectBftEvidence { count, logged: true } => {
+            let dir = crate::crosslink::evidence::EVIDENCE_DIR.lock().unwrap().clone();
+            let log = dir.map(|dir| dir.join(crate::crosslink::evidence::DETECTED_LOG));
+            let lines = log.as_ref().and_then(|log| std::fs::read_to_string(log).ok()).map_or(0, |text| text.lines().count() as u64);
+            test_check(flags, lines == count, &format!("BFT evidence log {log:?}: expected {count} bundles, actually {lines}"));
         }
 
         TestInstr::ExpectBftDropped { dropped, hash } => {

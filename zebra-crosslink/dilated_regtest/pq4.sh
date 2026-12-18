@@ -260,7 +260,7 @@ check_pq() {
     [ "$n" = "$ROTATE" ] && continue
     last=$(pq_lines $n | tail -1)
     c=$(echo "$last" | field cosignatures_verified); s=$(echo "$last" | field cosignatures_stripped)
-    say "node$n: ${c:-0} co-signatures verified, ${s:-0} stripped, $(echo "$last" | field votes_refused) votes refused for lacking one"; verified=$((verified + ${c:-0})); stripped=$((stripped + ${s:-0}))
+    say "node$n: ${c:-0} co-signatures verified, ${s:-0} stripped, $(echo "$last" | field votes_refused) votes and $(echo "$last" | field proposals_refused) proposals refused for lacking one"; verified=$((verified + ${c:-0})); stripped=$((stripped + ${s:-0}))
     [ "${c:-0}" -gt 0 ] || fail "node$n verified no co-signature of node$ROTATE's v$ROT_V key"
     [ "${s:-0}" = 0 ] || fail "node$n stripped ${s} of node$ROTATE's co-signatures"
   done

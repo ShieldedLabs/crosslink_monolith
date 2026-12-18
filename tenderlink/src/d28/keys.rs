@@ -163,6 +163,8 @@ pub struct KeyWatch {
     /// How many times a vote was not counted for lacking the newest key's co-signature: checks,
     /// not distinct votes (a refused outer vote is refused again in a group of the same frame).
     votes_refused: AtomicU64,
+    /// How many times a proposal header was left out for lacking the newest key's co-signature.
+    proposals_refused: AtomicU64,
     /// Equivocations seen, kept for the host to export.
     evidence: super::evidence::Store,
     /// For each identity, the latest heights at which one of its votes verified under the key its
@@ -195,6 +197,20 @@ impl KeyWatch {
         self.votes_refused.load(Ordering::Relaxed)
     }
 
+    /// How many times a received proposal header was left out for lacking the newest key's
+    /// co-signature.
+    pub fn proposals_refused(&self) -> u64 {
+        self.proposals_refused.load(Ordering::Relaxed)
+    }
+
+    /// Appends each evidence bundle, as it is recorded, as one line of JSON
+    /// ([`super::evidence::Bundle::to_json`]) to the file at `path`, creating it and its
+    /// directory if need be and never truncating it, so a restart loses no evidence. `None`
+    /// keeps bundles in memory only.
+    pub fn log_evidence_to(&self, path: Option<std::path::PathBuf>) {
+        self.evidence.log_to(path);
+    }
+
     /// The equivocations seen, oldest first; at most a few hundred are kept.
     pub fn evidence(&self) -> Vec<super::evidence::Bundle> {
         self.evidence.bundles()
@@ -223,15 +239,33 @@ impl KeyWatch {
     /// if the vote had not arrived. A node whose decided chain carries no newer key refuses
     /// nothing, as before.
     pub(super) fn refuses(&self, member: &Member, cosig: Option<&CoSig>) -> bool {
-        let () = ASSUME_COSIGS_VERIFIED_ON_ARRIVAL;
-        let refused = match self.published.read().unwrap().get(&member.identity) {
-            Some((version, _)) if *version > member.key_version => cosig.map(|cosig| cosig.key_version) != Some(*version),
-            _ => false,
-        };
+        let refused = self.lacks_newest_cosig(member, cosig);
         if refused {
             self.votes_refused.fetch_add(1, Ordering::Relaxed);
         }
         refused
+    }
+
+    /// As [`KeyWatch::refuses`], for a proposal header signed by `member` (the proposer): once the
+    /// decided chain carries a newer key for its identity, a header signed with the roster's key
+    /// is left out without a co-signature by the newest, so a thief holding the old key cannot
+    /// propose at the heights the owner proposes (pq-plan, "Data formats for co-signing").
+    pub(super) fn refuses_proposal(&self, member: &Member, cosig: Option<&CoSig>) -> bool {
+        let refused = self.lacks_newest_cosig(member, cosig);
+        if refused {
+            self.proposals_refused.fetch_add(1, Ordering::Relaxed);
+        }
+        refused
+    }
+
+    /// Whether the decided chain carries a newer hot key for `member`'s identity than the roster
+    /// names, and `cosig` names another version than that one.
+    fn lacks_newest_cosig(&self, member: &Member, cosig: Option<&CoSig>) -> bool {
+        let () = ASSUME_COSIGS_VERIFIED_ON_ARRIVAL;
+        match self.published.read().unwrap().get(&member.identity) {
+            Some((version, _)) if *version > member.key_version => cosig.map(|cosig| cosig.key_version) != Some(*version),
+            _ => false,
+        }
     }
 
     pub(super) fn note_vote_verified(&self, member: &Member, height: u64) {

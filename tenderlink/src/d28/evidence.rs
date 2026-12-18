@@ -1,9 +1,10 @@
 //! Local evidence of equivocation: two votes one identity signed at one height, round and step
 //! that sign different messages (pq-plan, "Optimistic refusal with co-signing").
 //!
-//! A node keeps what it sees, in memory, and its host exports it on request. Nothing here goes on
-//! chain or to peers, and nothing here decides whether a vote counts: the bundle only shows who
-//! signed what, and which vote carried a co-signature by the identity's newest hot key.
+//! A node keeps what it sees in memory, appends each bundle to a log file as it is recorded when
+//! its host names one, and its host exports the bundles on request. Nothing here goes on chain or
+//! to peers, and nothing here decides whether a vote counts: the bundle only shows who signed
+//! what, and which vote carried a co-signature by the identity's newest hot key.
 //!
 //! Duplicates and conflicts are judged by identity and signed message, never by signature bytes:
 //! a hybrid hot key signs with randomness, so the same vote signed twice is two byte strings for
@@ -59,6 +60,55 @@ pub struct Bundle {
     pub votes: [SignedVote; 2],
 }
 
+impl Bundle {
+    /// The bundle as one line of JSON: the identity, where it equivocated, the roster's key that
+    /// signed both votes, and each vote with the exact bytes and contexts its signatures cover,
+    /// in hex. What the evidence log holds, and what an export adds certificates to.
+    pub fn to_json(&self) -> String {
+        let step = match self.kind {
+            VoteKind::Prevote => "prevote",
+            VoteKind::Precommit => "precommit",
+            VoteKind::Enter => "enter",
+        };
+        let votes: Vec<String> = self.votes.iter().map(SignedVote::to_json).collect();
+        format!(
+            r#"{{"identity":"{}","height":{},"round":{},"step":"{step}","hot_key":{{"version":{},"key":"{}"}},"votes":[{}]}}"#,
+            hex::encode(self.identity),
+            self.height,
+            self.round,
+            self.key_version,
+            hex::encode(self.hot_key.to_bytes()),
+            votes.join(","),
+        )
+    }
+}
+
+impl SignedVote {
+    fn to_json(&self) -> String {
+        let value = self.vote.content.id.map_or("null".to_string(), |id| format!(r#""{}""#, hex::encode(id)));
+        let cosignature = self.vote.cosig.as_ref().map_or("null".to_string(), |cosig| {
+            format!(
+                r#"{{"version":{},"context":"{}","signature":"{}"}}"#,
+                cosig.key_version,
+                json_ascii(self.cosign_context),
+                hex::encode(cosig.signature.as_bytes()),
+            )
+        });
+        format!(
+            r#"{{"value":{value},"message":"{}","context":"{}","signature":"{}","cosignature":{cosignature}}}"#,
+            hex::encode(&self.message),
+            json_ascii(self.context),
+            hex::encode(self.vote.signature.as_bytes()),
+        )
+    }
+}
+
+/// A signing context as a JSON string's contents. Contexts are printable ASCII constants with no
+/// quote or backslash (`keys::context`); anything else is written as `?`, never as JSON syntax.
+fn json_ascii(context: &[u8]) -> String {
+    context.iter().map(|&b| if b.is_ascii_graphic() && b != b'"' && b != b'\\' || b == b' ' { char::from(b) } else { '?' }).collect()
+}
+
 #[derive(Default)]
 pub(super) struct Store(Mutex<Inner>);
 
@@ -71,6 +121,8 @@ struct Inner {
     pairs: BTreeSet<(u64, u64, VoteKind, Id, Option<Id>, Option<Id>)>,
     bundles: Vec<Bundle>,
     dropped: u64,
+    /// The file each recorded bundle is appended to, if the host named one.
+    log: Option<std::path::PathBuf>,
 }
 
 impl Store {
@@ -124,7 +176,7 @@ impl Store {
             kind = ?v.kind,
             "a finalizer signed two different votes at one height, round and step: an evidence bundle is recorded (export_bft_evidence writes it out)",
         );
-        inner.bundles.push(Bundle {
+        let bundle = Bundle {
             identity: member.identity,
             height: v.height,
             round: v.round,
@@ -132,7 +184,20 @@ impl Store {
             key_version: member.key_version,
             hot_key: member.hot_key.clone(),
             votes: [first_signed, second_signed],
-        });
+        };
+        if let Some(log) = &inner.log {
+            // Written before `observe` returns, so a restart right after loses nothing. At most
+            // `BUNDLES_KEPT` a run, so the blocking write is rare.
+            let line = bundle.to_json() + "\n";
+            if let Err(error) = super::keys::blocking_safe(|| append(log, line.as_bytes())) {
+                tracing::error!(path = %log.display(), %error, "could not append an evidence bundle to the evidence log; it is kept in memory only");
+            }
+        }
+        inner.bundles.push(bundle);
+    }
+
+    pub(super) fn log_to(&self, path: Option<std::path::PathBuf>) {
+        self.0.lock().unwrap().log = path;
     }
 
     pub(super) fn bundles(&self) -> Vec<Bundle> {
@@ -161,6 +226,17 @@ impl Inner {
             self.pairs.pop_first();
         }
     }
+}
+
+/// Appends `bytes` to the file at `path`, creating it and its directory if need be, and syncs it.
+fn append(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write as _;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let mut file = std::fs::OpenOptions::new().create(true).append(true).open(path)?;
+    file.write_all(bytes)?;
+    file.sync_data()
 }
 
 /// `vote` with the bytes its signatures cover in `c`.

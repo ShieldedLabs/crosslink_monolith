@@ -1772,6 +1772,7 @@ use ed25519_zebra::{SigningKey, VerificationKeyBytes};
             group_ok: e.group_ok.clone(),
             outer_ok: e.outer_ok,
             rx_positions: e.rx_positions.clone(),
+            rx_refused: e.rx_refused.clone(),
             rx_weights: e.rx_weights.clone(),
             acquiring: e.acquiring,
             asking: e.asking,
