@@ -712,7 +712,7 @@ impl Network {
                 if evidence.config != d.config {
                     return Ok(false);
                 }
-                evidence.keep_verified_cosigs(engine.c(), engine.keys().watch());
+                evidence.keep_verified_cosigs(engine.c(), engine.keys().watch(), Some(d.height));
                 let Some(header) = evidence.header() else {
                     return evidence.with_body(&[], |f| {
                         complete(engine, f, events, &mut self.conflicts, config)

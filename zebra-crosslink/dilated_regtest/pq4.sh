@@ -110,9 +110,10 @@ height_of_hash() { num "$(rpc "$1" getblock "[\"$2\",1]" | jq -r '.result.height
 
 # Prints the certificate section of PoW block $2 on node $1 as "count tags sizes section_bytes
 # block_bytes", read from the block's raw bytes: the header (from logical version 5 ending in the
-# 44-byte bft_info), then a u16 count and each signer's identity (32) and tagged signature.
+# 44-byte bft_info), then the certificate: the signer bitmap's length (1 byte), the bitmap, and one
+# tagged signature per set bit.
 block_certificate() {
-  local hex p v b sol n i tag len tags="" sizes="" start
+  local hex p v b sol n i tag len tags="" sizes="" start bits byte
   hex=$(rpc "$1" getblock "[\"$2\",0]" | jq -r '.result // empty' 2>/dev/null); [ -n "$hex" ] || return 1
   le() { local h=$1 o="" i; for ((i=${#h}-2; i>=0; i-=2)); do o+=${h:i:2}; done; echo $((16#$o)); }
   # The logical version: bit-reversed when any upper bit is set, as Header::logical_version.
@@ -124,9 +125,13 @@ block_certificate() {
   p=$((p + 2 * sol))
   [ "$v" -ge 5 ] || { echo "0 - - 0 $(( ${#hex} / 2 ))"; return 0; }
   p=$((p + 2 * 44)); start=$p
-  n=$(le "${hex:p:4}"); p=$((p + 4))
+  bits=$((16#${hex:p:2})); p=$((p + 2)); n=0
+  for ((i = 0; i < bits; i++)); do
+    byte=$((16#${hex:p:2})); p=$((p + 2))
+    while (( byte )); do n=$((n + (byte & 1))); byte=$((byte >> 1)); done
+  done
   for ((i = 0; i < n; i++)); do
-    p=$((p + 64)); tag=$((16#${hex:p:2}))
+    tag=$((16#${hex:p:2}))
     case $tag in 1) len=65;; 2) len=$BONSAI_SIG_BYTES;; *) echo "$n bad-tag-$tag - 0 0"; return 0;; esac
     tags+="${tags:+,}$tag"; sizes+="${sizes:+,}$len"; p=$((p + 2 * len))
   done
@@ -154,8 +159,8 @@ per_height() {
 
 # Each of node $1's bft.pq_stats lines that breaks the certificate shape: height 0 (the bootstrap's
 # genesis) has no signers, and every later certificate a quorum (3 of 4) of Bonsai signatures of
-# the Bonsai size, its section 2 bytes and each signer's identity and signature. Prints one line
-# per fault.
+# the Bonsai size, its section the bitmap's length byte, a bitmap of 1 to 32 bytes with room for
+# the signers, and the signatures. Prints one line per fault.
 bad_pq_lines() {
   pq_lines "$1" | awk -v tag="$BONSAI_TAG" -v size="$BONSAI_SIG_BYTES" '
     function get(key,   m) { if (match($0, " " key "=\"?[^ \"]*")) { m = substr($0, RSTART + length(key) + 2, RLENGTH - length(key) - 2); sub(/^"/, "", m); return m } return "" }
@@ -167,7 +172,8 @@ bad_pq_lines() {
       k = split(tags, t, ","); for (i = 1; i <= k; i++) if (t[i] != tag) { bad = bad " tag " t[i] ";"; break }
       j = split(sizes, z, ","); for (i = 1; i <= j; i++) if (z[i] != size) { bad = bad " size " z[i] ";"; break }
       if (k != n || j != n) bad = bad " " k " tags and " j " sizes for " n " signers;"
-      if (section != 2 + n * (32 + size)) bad = bad " section " section " B;"
+      bitmap = section - 1 - n * size
+      if (bitmap < 1 || bitmap > 32 || 8 * bitmap < n) bad = bad " section " section " B;"
       if (bad != "") print "height " h ":" bad
     }'
 }
@@ -309,7 +315,7 @@ check_pq() {
     [ "$1" -gt 0 ] || continue
     blocks=$((blocks + 1)); CERT_BLOCK="$h $c"
     [ "$1" -ge 3 ] && [ -z "$(echo "$2" | tr ',' '\n' | grep -vx "$BONSAI_TAG")" ] \
-      && [ "$4" = $((2 + $1 * (32 + BONSAI_SIG_BYTES))) ] \
+      && [ $(( $4 - 1 - $1 * BONSAI_SIG_BYTES )) -ge 1 ] && [ $(( $4 - 1 - $1 * BONSAI_SIG_BYTES )) -le 32 ] \
       || fail "PoW block $h's certificate: $1 signatures, tags $2, section $4 B"
   done
   say "PoW blocks $((ACTIVATION_HEIGHT + 1))..$t: $blocks carry a certificate"

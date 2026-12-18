@@ -213,8 +213,8 @@ impl DecodedOutlined {
         )
     }
     /// As [`DecodedFrame::keep_verified_cosigs`].
-    pub fn keep_verified_cosigs(&mut self, c: &Config, watch: &KeyWatch) {
-        self.metadata.keep_verified_cosigs(c, watch);
+    pub fn keep_verified_cosigs(&mut self, c: &Config, watch: &KeyWatch, height: Option<u64>) {
+        self.metadata.keep_verified_cosigs(c, watch, height);
     }
     pub fn with_body<R>(&self, body: &[u8], f: impl FnOnce(Frame<'_>) -> R) -> R {
         self.metadata.with_frame(|frame| {
@@ -349,15 +349,27 @@ impl DecodedFrame<'_> {
     /// Drops each co-signature that does not verify under `c` ([`Vote::with_verified_cosig`]).
     /// The runtime calls this on every frame it receives, before the engine sees it, so the
     /// engine stores and relays only co-signatures that were checked.
-    pub fn keep_verified_cosigs(&mut self, c: &Config, watch: &KeyWatch) {
+    ///
+    /// `height` is the engine's: a vote or header of another height is one the engine ignores,
+    /// and `c` is not its configuration (an Enter vote or a header signs `c`'s hash), so its
+    /// co-signature is dropped unchecked and uncounted rather than counted as a failed one, as a
+    /// previous height's replays arriving after a decision were.
+    pub fn keep_verified_cosigs(&mut self, c: &Config, watch: &KeyWatch, height: Option<u64>) {
+        let checked = |vote: &Vote| {
+            if Some(vote.content.height) == height { vote.with_verified_cosig(c, watch) } else { vote.without_cosig() }
+        };
         if let Some(vote) = &mut self.outer {
-            *vote = vote.with_verified_cosig(c, watch);
+            *vote = checked(vote);
         }
         if let Some((header, _)) = &mut self.proposal {
-            *header = header.with_verified_cosig(c, watch);
+            *header = if Some(header.content.height) == height {
+                header.with_verified_cosig(c, watch)
+            } else {
+                Header { cosig: None, ..header.clone() }
+            };
         }
         for vote in &mut self.votes {
-            *vote = vote.with_verified_cosig(c, watch);
+            *vote = checked(vote);
         }
     }
     /// Creates O(N) temporary group references, not another copy of the votes

@@ -1496,7 +1496,7 @@ impl Network {
                     let Ok(mut decoded) = wire::decode_frame(&bytes, config.limits()) else {
                         continue;
                     };
-                    decoded.keep_verified_cosigs(engine.c(), engine.keys().watch());
+                    decoded.keep_verified_cosigs(engine.c(), engine.keys().watch(), engine.view().map(|d| d.height));
                     // Request tokens classify replies, never gate a late or
                     // unsolicited authenticated complete frame's validity.
                     outcome.processed = decoded.with_frame(|frame| {

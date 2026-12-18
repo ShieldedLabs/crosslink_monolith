@@ -910,7 +910,13 @@ fn co_signature_is_kept_only_under_the_published_key_and_never_decides_validity(
     let frame = Frame { message: Message::Ordinary, outer: Some(&corrupted), proposal: None, groups: &groups };
     let bytes = wire::encode_frame(frame, None, limits).unwrap();
     let mut decoded = wire::decode_frame(&bytes, limits).unwrap();
-    decoded.keep_verified_cosigs(&c, &watch);
+    decoded.keep_verified_cosigs(&c, &watch, Some(3));
+    // A frame of another height than the engine's loses its co-signatures unchecked and uncounted.
+    let mut elsewhere = wire::decode_frame(&bytes, limits).unwrap();
+    let (verified, stripped) = (watch.cosignatures_verified(), watch.cosignatures_stripped());
+    elsewhere.keep_verified_cosigs(&c, &watch, Some(4));
+    elsewhere.with_frame(|frame| assert!(frame.groups[0].votes.iter().all(|vote| vote.cosig.is_none())));
+    assert_eq!((watch.cosignatures_verified(), watch.cosignatures_stripped()), (verified, stripped));
     decoded.with_frame(|frame| {
         assert_eq!(frame.outer.unwrap().cosig, None, "the corrupted co-signature is gone");
         assert!(frame.outer.unwrap().verify(&c), "and the vote it came with stays");
