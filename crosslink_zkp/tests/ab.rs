@@ -65,6 +65,55 @@ fn leaves_during(log: &[Item], blocks: &Range<u64>) -> Vec<u64> {
     out
 }
 
+/// The blocks whose new pointer names the newest TFC held when they arrived, before its child.
+fn points_at_newest(log: &[Item]) -> usize {
+    let (mut newest, mut last, mut count) = (0, 0, 0);
+    for item in log {
+        match item {
+            Item::Tfc(nb) => newest = nb.body.bft_height,
+            Item::Block(block) => {
+                if let Some(p) = &block.pointer {
+                    count += (p.bft_height != last && p.bft_height == newest) as usize;
+                    last = p.bft_height;
+                }
+            }
+        }
+    }
+    count
+}
+
+/// A block on `chain`'s tip with `pointer` and no stake change.
+fn mined(chain: &ChainState, pointer: Option<Pointer>, rng: &mut Rng) -> Block {
+    let prev = chain.hashes[chain.hashes.len() - 1];
+    let mut block = Block { height: chain.len(), prev, nonce: rng.next(), ops: Vec::new(), pointer };
+    block.mine();
+    block
+}
+
+/// A branch from height `fork`, one block longer than `chain`, whose blocks all repeat the pointer
+/// of block `fork - 1`.
+fn repeat_branch(chain: &ChainState, fork: u64, rng: &mut Rng) -> Vec<Block> {
+    let pointer = chain.blocks[(fork - 1) as usize].pointer.clone();
+    let mut prev = chain.hashes[(fork - 1) as usize];
+    let mut branch = Vec::new();
+    for height in fork..=chain.len() {
+        let mut block = Block { height, prev, nonce: rng.next(), ops: Vec::new(), pointer: pointer.clone() };
+        block.mine();
+        prev = block.hash();
+        branch.push(block);
+    }
+    branch
+}
+
+/// A pointer to TFC `k` of the honest history, `nb`, signed by a random minimal quorum of its
+/// precommits.
+fn honest_pointer(chain: &ChainState, nb: &NewBody, rng: &mut Rng) -> Pointer {
+    let k = nb.body.bft_height;
+    let i = (k - 1) as usize;
+    let entries = World::choose(rng, &chain.rosters[i], &fixture().world.precommits[i]).unwrap();
+    Pointer { bft_height: k, id: nb.body.id(), cert: Cert::Full { round: fixture().world.rounds[i], entries } }
+}
+
 /// The first final block that repeats its parent's pointer `p`, where the PoW tree holds the
 /// next new pointer's leaf too: the block and `p`'s leaf.
 fn repeat_before_new(node: &Node) -> Option<(u64, u64)> {
@@ -112,7 +161,8 @@ fn fixture() -> &'static Fixture {
                 && control.provable(Tree::Tfc) >= lag[0] + 3
                 && control.provable(Tree::Pow) >= lag[1] + 2
                 && repeat_before_new(&control).is_some()
-                && leaves_during(&log, &stall).len() >= 2;
+                && leaves_during(&log, &stall).len() >= 2
+                && points_at_newest(&log) >= 1;
             if ready {
                 break;
             }
@@ -124,9 +174,10 @@ fn fixture() -> &'static Fixture {
         let proving = [recursive.prove_to(Tree::Tfc, tfc_target).unwrap(), recursive.prove_to(Tree::Pow, pow_target).unwrap()];
         let steps = proving[0].steps + proving[1].steps;
         println!(
-            "fixture: {} blocks, {} TFCs, miners stalled for blocks {stall:?}; TFC tree {} leaves, {tfc_target} proven; PoW tree {} leaves, {} final, {pow_target} proven; {:.1} s a step, {:.1} s and {:.1} s to compress",
+            "fixture: {} blocks, {} TFCs, {} pointers to the newest TFC, miners stalled for blocks {stall:?}; TFC tree {} leaves, {tfc_target} proven; PoW tree {} leaves, {} final, {pow_target} proven; {:.1} s a step, {:.1} s and {:.1} s to compress",
             world.chain.len() - 1,
             world.chain.tfc_count(),
+            points_at_newest(&log),
             control.chain.tfc_leaves.len(),
             control.chain.pow_leaves.len(),
             control.provable(Tree::Pow),
@@ -213,6 +264,11 @@ fn a_sync_from_genesis_control_against_recursive() {
     assert!(yb.chain.blocks == fx.recursive.chain.blocks && yb.chain.tfcs == fx.recursive.chain.tfcs, "a synced node keeps what its peer keeps");
     assert!(ya.chain.tentative.is_empty() && yb.chain.tentative.is_empty(), "seed {}: a sync ended on a tentative TFC", seed());
     assert_eq!([ya.final_height, yb.final_height], [fx.control.final_height; 2], "seed {}: a synced node finalized less than its peer", seed());
+    for tree in TREES {
+        for y in [&ya, &yb] {
+            assert_eq!(y.track(tree).tree.leaves(), fx.control.track(tree).tree.leaves(), "seed {}: a synced {:?} node's {tree:?} tree differs", seed(), y.mode);
+        }
+    }
 
     let da = ya.flush(&scratch("control")).unwrap();
     let db = yb.flush(&scratch("recursive")).unwrap();
@@ -336,8 +392,7 @@ fn b_control_cannot_sync_without_every_certificate() {
     // The checks the control node does make, on an arrival that is otherwise valid: a pointer's
     // certificate short of a quorum, with a bad signature, or with a signer more than it needs; a
     // parent link whose signatures are not the ones its bitmap and root name; a repeat that
-    // differs from its parent's pointer; a TFC that skips a height; a pointer to a TFC held
-    // without its own certificate, which is refused until that certificate comes.
+    // differs from its parent's pointer; a TFC that skips a height; a pointer to a TFC never held.
     let mut new_pointers = Vec::new();
     let mut repeats = Vec::new();
     let mut tfcs = Vec::new();
@@ -384,17 +439,19 @@ fn b_control_cannot_sync_without_every_certificate() {
             let mut bare = nb.clone();
             bare.own = None;
             chain.accept_tfc(bare).unwrap();
-            let k = nb.body.bft_height;
-            let i = (k - 1) as usize;
-            let entries = World::choose(&mut rng, &chain.rosters[i], &fx.world.precommits[i]).unwrap();
-            let pointer = Pointer { bft_height: k, id: nb.body.id(), cert: Cert::Full { round: fx.world.rounds[i], entries } };
-            let prev = chain.hashes[chain.hashes.len() - 1];
-            let mut block = Block { height: chain.len(), prev, nonce: rng.next(), ops: Vec::new(), pointer: Some(pointer) };
-            block.mine();
-            assert_eq!(chain.clone().apply(block.clone()).err(), Some(Reject::UnknownTfc), "seed {} item {at}: a pointer to a tentative TFC", seed());
+            // A pointer to a TFC no one has decided is refused; one to the tentative body with
+            // the decision's certificate vouches for it.
+            let mut stranger = nb.clone();
+            stranger.body.snapshot = [0xEE; 32];
+            let mut unknown = honest_pointer(&chain, nb, &mut rng);
+            unknown.id = stranger.body.id();
+            assert_eq!(chain.clone().apply(mined(&chain, Some(unknown), &mut rng)).err(), Some(Reject::UnknownTfc), "seed {} item {at}: a pointer to an unknown TFC", seed());
+            let block = mined(&chain, Some(honest_pointer(&chain, nb, &mut rng)), &mut rng);
+            let mut vouched = chain.clone();
+            vouched.apply(block).unwrap_or_else(|r| panic!("seed {} item {at}: a pointer to a tentative TFC: {r:?}", seed()));
+            assert_eq!(vouched.tfc_count(), nb.body.bft_height, "seed {} item {at}: the pointer did not vouch for its TFC", seed());
             feed_chain(&mut chain, &fx.log[at]);
             fed = at + 1;
-            chain.clone().apply(block).unwrap_or_else(|r| panic!("seed {} item {at}: a pointer to the newest TFC, now authenticated: {r:?}", seed()));
             *seen.entry("UnknownTfc".into()).or_insert(0) += 1;
             continue;
         }
@@ -955,6 +1012,37 @@ fn h_forks_reorganize_only_above_finality() {
         }
         *outcomes.entry(format!("{result:?}")).or_insert(0) += 1;
     }
+
+    // A TFC arrives without its own certificate and a block's pointer vouches for it; then that
+    // block is reorganized away. Finality holds, the TFC stays, and no PoW leaf comes from it.
+    let tfc_ats: Vec<usize> = (0..fx.log.len()).filter(|at| matches!(&fx.log[*at], Item::Tfc(_))).collect();
+    for _ in 0..4 {
+        let at = tfc_ats[rng.below(tfc_ats.len() as u64) as usize];
+        let Item::Tfc(nb) = &fx.log[at] else { unreachable!() };
+        let k = nb.body.bft_height;
+        let context = format!("seed {} TFC {k} vouched for by a pointer", seed());
+        let mut node = fresh(Mode::Control);
+        for item in &fx.log[..at] {
+            node.accept_item_live(item.clone()).unwrap();
+        }
+        let mut bare = nb.clone();
+        bare.own = None;
+        node.accept_tfc_live(bare).unwrap();
+        assert_eq!(node.chain.tfc_count(), k - 1, "{context}");
+        let block = mined(&node.chain, Some(honest_pointer(&node.chain, nb, &mut rng)), &mut rng);
+        let pointing = block.height;
+        node.accept_live(block).unwrap_or_else(|r| panic!("{context}: {r:?}"));
+        assert_eq!(node.chain.tfc_count(), k, "{context}: the pointer did not vouch for its TFC");
+        let fin = node.final_height;
+        assert_eq!(fin, node.chain.snapshot_heights[(k - 1) as usize], "{context}: finality did not move to its snapshot");
+        let (pow_tree, tfc_tree) = (node.pow.tree.leaves().to_vec(), node.tfc.tree.leaves().to_vec());
+        let fork = fin + 1 + rng.below(pointing - fin);
+        node.reorg(fork, &repeat_branch(&node.chain, fork, &mut rng)).unwrap_or_else(|r| panic!("{context}: fork at {fork}: {r:?}"));
+        assert_eq!((node.final_height, node.chain.tfc_count(), node.chain.tfc_ids[(k - 1) as usize]), (fin, k, nb.body.id()), "{context}: the TFC went with its block");
+        assert_eq!((node.pow.tree.leaves(), node.tfc.tree.leaves()), (&pow_tree[..], &tfc_tree[..]), "{context}: a tree changed");
+        assert_eq!(node.chain.pow_leaves.len() as u64, node.chain.pow_ends[(fork - 1) as usize], "{context}: the removed pointer left a PoW leaf");
+        *outcomes.entry("pointer-vouched TFC kept through a reorganization".into()).or_insert(0) += 1;
+    }
     println!("fork outcomes: {outcomes:?}");
 }
 
@@ -1085,34 +1173,51 @@ fn k_any_arrival_order_gives_the_same_trees() {
         }
     }
     let honest = &fx.control;
+    let mut vouched = [0u32; 2];
     for round in 0..12 {
         // How strongly this order favours TFCs over blocks when both can arrive.
         let bias = rng.below(101);
         let context = format!("seed {} order {round}, bias {bias}", seed());
+        let (mut by_child, mut by_pointer) = (0, 0);
+        // How often a TFC arrives without its own certificate, so that its child or a block's
+        // pointer must vouch for it. The last one always brings it.
+        let bare = rng.below(101);
         let mut node = fresh(Mode::Control);
         let (mut b, mut t) = (0, 0);
         while b < blocks.len() || t < tfcs.len() {
             // A TFC can arrive once its snapshot block has, and a block once the TFC its pointer
-            // names is authenticated.
+            // names is held.
             let tfc_ready = t < tfcs.len() && node.chain.hashes.contains(&tfcs[t].body.snapshot);
-            let block_ready = b < blocks.len() && blocks[b].pointer.as_ref().map_or(true, |p| p.bft_height <= node.chain.tfc_count());
+            let block_ready = b < blocks.len()
+                && blocks[b].pointer.as_ref().map_or(true, |p| {
+                    p.bft_height <= node.chain.tfc_count() || node.chain.tentative.iter().any(|(c, _)| c.body.id() == p.id)
+                });
             assert!(tfc_ready || block_ready, "{context}: nothing can arrive");
+            let (held, waiting) = (node.chain.tfc_count(), !node.chain.tentative.is_empty());
             if tfc_ready && (!block_ready || rng.chance(bias)) {
-                node.accept_tfc_live(tfcs[t].clone()).unwrap();
+                let mut nb = tfcs[t].clone();
+                if t + 1 < tfcs.len() && rng.chance(bare) {
+                    nb.own = None;
+                }
+                node.accept_tfc_live(nb).unwrap();
                 t += 1;
+                by_child += (waiting && node.chain.tfc_count() > held) as u32;
             } else {
                 node.accept_live(blocks[b].clone()).unwrap();
                 b += 1;
+                by_pointer += (node.chain.tfc_count() > held) as u32;
             }
             assert_honest_prefix(&node, &fx.world.chain, &context);
         }
+        vouched[0] += by_child;
+        vouched[1] += by_pointer;
         assert_eq!(node.chain.hashes, honest.chain.hashes, "{context}");
         assert_eq!(node.final_height, honest.final_height, "{context}");
         for tree in TREES {
             assert_eq!(node.track(tree).tree.leaves(), honest.track(tree).tree.leaves(), "{context}: the {tree:?} tree differs");
         }
     }
-    println!("12 arrival orders gave the same two trees");
+    println!("12 arrival orders gave the same two trees; tentative TFCs vouched for by a child {}, by a block's pointer {}", vouched[0], vouched[1]);
 }
 
 #[test]
@@ -1199,6 +1304,7 @@ fn n_a_forged_newest_tfc_locks_nothing() {
         ats.swap(i, rng.below(i as u64 + 1) as usize);
     }
     let mut outcomes: BTreeMap<String, u32> = BTreeMap::new();
+    let outsiders = World::make_keys(seed() ^ 0x0575, ROSTER);
     let mut forged = 0;
     for &at in &ats {
         if forged == 6 {
@@ -1234,23 +1340,60 @@ fn n_a_forged_newest_tfc_locks_nothing() {
             *outcomes.entry(format!("short own certificate: {result:?}")).or_insert(0) += 1;
         } else {
             fake.own = None;
-            node.accept_tfc_live(fake).unwrap();
+            node.accept_tfc_live(fake.clone()).unwrap();
             assert_eq!(node.chain.tentative.len(), 1, "{context}");
             *outcomes.entry("no own certificate: tentative".into()).or_insert(0) += 1;
+
+            // A block whose pointer names the forgery, with a certificate short of a quorum or
+            // signed by keys outside the roster, is refused and changes nothing.
+            let mut p = honest_pointer(&node.chain, honest_nb, &mut rng);
+            p.id = fake.body.id();
+            let t = p.identity().digest();
+            let roster = node.chain.rosters[(p.bft_height - 1) as usize].clone();
+            let Cert::Full { entries, .. } = &mut p.cert else { unreachable!() };
+            let how = if rng.chance(50) {
+                while roster.is_quorum(entries.iter().map(|(j, _)| roster.stakes[*j as usize] as u128).sum()) {
+                    entries.remove(rng.below(entries.len() as u64) as usize);
+                }
+                "short"
+            } else {
+                for (j, sig) in entries.iter_mut() {
+                    *sig = outsiders[*j as usize].sign(&seat_message(t, roster.pks[*j as usize]));
+                }
+                "outside the roster"
+            };
+            let before = (node.chain.len(), node.chain.tfc_count(), node.chain.tentative.len(), node.final_height);
+            let result = node.accept_live(mined(&node.chain, Some(p.clone()), &mut rng));
+            assert!(result.is_err(), "{context}: a pointer certificate {how} vouched for the forgery");
+            assert_eq!((node.chain.len(), node.chain.tfc_count(), node.chain.tentative.len(), node.final_height), before, "{context}: a refused pointer changed the chain");
+            *outcomes.entry(format!("pointer certificate {how}: {result:?}")).or_insert(0) += 1;
+
+            // A stripped pointer to the forgery: refused live, and refused in a sync when no
+            // pinned PoW proof covers it.
+            let mut honest_p = honest_pointer(&node.chain, honest_nb, &mut rng);
+            honest_p.id = fake.body.id();
+            honest_p.cert = honest_p.cert.stripped();
+            let block = mined(&node.chain, Some(honest_p), &mut rng);
+            assert_eq!(node.accept_live(block.clone()), Err(Reject::NoCertificate), "{context}");
+            let mut forger = node.clone();
+            promote_tentative(&mut forger.chain);
+            forger.chain.apply(block).unwrap();
+            forger.mode = Mode::Recursive;
+            for tree in TREES {
+                *forger.track_mut(tree) = Track { ivc: None, ..fx.recursive.track(tree).clone() };
+            }
+            let mut syncing = fresh(Mode::Recursive);
+            let (result, _) = sync_from(&mut syncing, &forger, 1 + rng.below(8) as u32);
+            assert!(matches!(result, Err(Reject::NoCertificate | Reject::BadRange)), "{context}: a stripped pointer to the forgery: {result:?}");
+            assert!(syncing.final_height <= fin, "{context}: the forgery moved a syncing node's finality");
+            assert_honest_prefix(&syncing, &fx.world.chain, &context);
+            *outcomes.entry(format!("stripped pointer in a sync: {result:?}")).or_insert(0) += 1;
         }
         assert_eq!((node.final_height, node.chain.tfc_count()), (fin, tfcs), "{context}: the forged TFC moved finality");
 
         // A reorganization down to just above finality still goes through, and drops the forgery.
         let fork = fin + 1;
-        let pointer = node.chain.blocks[(fork - 1) as usize].pointer.clone();
-        let mut prev = node.chain.hashes[(fork - 1) as usize];
-        let mut branch = Vec::new();
-        for height in fork..=len {
-            let mut block = Block { height, prev, nonce: rng.next(), ops: Vec::new(), pointer: pointer.clone() };
-            block.mine();
-            prev = block.hash();
-            branch.push(block);
-        }
+        let branch = repeat_branch(&node.chain, fork, &mut rng);
         let mut reorged = node.clone();
         reorged.reorg(fork, &branch).unwrap_or_else(|r| panic!("{context}: a reorganization above finality: {r:?}"));
         assert!(reorged.chain.tentative.is_empty(), "{context}: the forgery outlived its snapshot");

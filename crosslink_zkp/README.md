@@ -54,12 +54,15 @@ their own, with its own running proof.
 
 A TFC comes with its own decision certificate while it is the newest; that certificate is in no
 hash and no tree, and is dropped once the child arrives. A TFC is authenticated by a valid own
-certificate, or by a child whose parent link names it. Finality is the snapshot of the newest
-authenticated TFC, only that snapshot is kept from reorganization, and a block's pointer may name
-any authenticated TFC, the newest included. A body that arrives without its own certificate (a
-forgery, or the last of a sync from a peer that lacks it) is held as tentative: it locks nothing,
-no pointer may name it, and a body for the same height with a valid own certificate, or a child
-naming another body, replaces it. A peer serves its newest TFC with its own certificate, so an
+certificate, by a child whose parent link names it, or by a block whose new pointer names it: the
+pointer's certificate is one for the same decision, checked by signatures or owed to the PoW
+tree's proof. A syncing node needs this third way, because a block can point at a TFC before that
+TFC's child exists. Finality is the snapshot of the newest authenticated TFC, it never goes down
+(a TFC stays authenticated if the block that vouched for it is reorganized away), and only that
+snapshot is kept from reorganization. A body that arrives without its own certificate (a forgery,
+or a TFC whose child has not come yet) is held as tentative: it locks nothing, and a body for the
+same height with a valid own certificate, or a child or pointer naming another body, replaces
+it. A peer serves its newest TFC with its own certificate, so an
 honest sync ends on an authenticated TFC.
 
 The same signers for the same TFC are often proven once in each tree. That costs a step each and
@@ -79,8 +82,8 @@ is accepted for now.
 - **TFC as delivered.** The body, then the parent's signatures while kept, then the TFC's own
   certificate while it is the newest.
 - **Pointer.** BFT height, TFC id and a certificate; the block hash covers height, id, round and
-  `C`. A pointer repeats its parent's or moves up to any authenticated TFC. Blocks carry no TFC
-  bodies.
+  `C`. A pointer repeats its parent's, or moves up to any authenticated TFC or to the tentative
+  body for the next BFT height. Blocks carry no TFC bodies.
 - **Signature.** Winternitz with base 4: 32 message digits over the low 64 bits of `m_j`, 4
   checksum digits, chains of 3 Poseidon steps, a 16-level key tree: 1,668 bytes.
 - **Equivocation evidence.** For one seat, two signatures at one height and round for different

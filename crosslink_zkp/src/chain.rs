@@ -6,13 +6,15 @@
 //! reach the chain state on their own, one call each, in height order, each with its parent's
 //! signatures while they are kept, and only once their snapshot block is held. A TFC also comes
 //! with its own decision certificate while it is the newest; that certificate is in no hash and
-//! no tree. A TFC is authenticated by a valid own certificate, or by a child whose parent link
-//! names it. Finality is the snapshot of the newest authenticated TFC, and only that snapshot is
-//! kept from reorganization. A body that nothing vouches for yet is held as tentative: it locks
-//! nothing, and another body for its height may replace it. A block's pointer names an
-//! authenticated TFC by height and id and holds a certificate for it; the block hash covers the
-//! pointer's height, id, round and certificate commitment `C`. A pointer repeats its parent's
-//! exactly, or moves up to any authenticated TFC.
+//! no tree. A TFC is authenticated by a valid own certificate, by a child whose parent link
+//! names it, or by a block whose new pointer names it, since that pointer carries a certificate
+//! for the same decision. Finality is the snapshot of the newest authenticated TFC, and only that
+//! snapshot is kept from reorganization; a TFC stays authenticated if the block that vouched for
+//! it is reorganized away. A body that nothing vouches for yet is held as tentative: it locks
+//! nothing, and another body for its height may replace it. A block's pointer names a TFC by
+//! height and id and holds a certificate for it; the block hash covers the pointer's height, id,
+//! round and certificate commitment `C`. A pointer repeats its parent's exactly, or moves up to
+//! any authenticated TFC or to the tentative body for the next BFT height.
 //!
 //! So each TFC is certified twice, by two authors, and each author's certificates go in a tree of
 //! their own. Leaf `k - 1` of the TFC tree is the certificate for TFC `k` as TFC `k + 1`'s parent
@@ -318,7 +320,8 @@ pub struct ChainState {
     /// its own certificate.
     pub tfcs: Vec<NewBody>,
     /// Bodies for the next BFT height that nothing has vouched for yet, with their snapshot
-    /// heights. They lock nothing, and no pointer may name one.
+    /// heights. They lock nothing, until a child, an own certificate or a block's pointer vouches
+    /// for one.
     pub tentative: Vec<(NewBody, u64)>,
     pub tfc_ids: Vec<Bytes32>,
     pub snapshot_heights: Vec<u64>,
@@ -508,7 +511,8 @@ impl ChainState {
 
     /// Checks `block` against the tip and appends it. A new pointer's certificate, if its
     /// signatures are present, is checked here; one that carries only its commitment is appended
-    /// unchecked and reported. A repeated pointer adds no leaf. Nothing changes on a refusal.
+    /// unchecked and reported. A new pointer to the tentative body for the next BFT height
+    /// authenticates that body. A repeated pointer adds no leaf. Nothing changes on a refusal.
     pub fn apply(&mut self, block: Block) -> Result<Option<NewLeaf>, Reject> {
         let height = self.len();
         if block.height != height || block.prev != self.hashes[self.hashes.len() - 1] {
@@ -519,6 +523,7 @@ impl ChainState {
             return Err(Reject::BadPow);
         }
         let parent = self.blocks[self.blocks.len() - 1].pointer.as_ref();
+        let mut vouches = None;
         let new = match &block.pointer {
             None => {
                 if parent.is_some() {
@@ -538,7 +543,11 @@ impl ChainState {
                 if k <= parent.map_or(0, |pp| pp.bft_height) {
                     return Err(Reject::PointerRegresses);
                 }
-                if k > self.tfc_count() ||p.id != self.tfc_ids[(k - 1) as usize] {
+                let n = self.tfc_count();
+                if k == n + 1 {
+                    let i = self.tentative.iter().position(|(c, _)| c.body.id() == p.id).ok_or(Reject::UnknownTfc)?;
+                    vouches = Some(i);
+                } else if k > n || p.id != self.tfc_ids[(k - 1) as usize] {
                     return Err(Reject::UnknownTfc);
                 }
                 let roster = &self.rosters[(k - 1) as usize];
@@ -548,6 +557,10 @@ impl ChainState {
                 Some(NewLeaf { index: self.pow_leaves.len() as u64, leaf, checked: p.cert.is_full() })
             }
         };
+        if let Some(i) = vouches {
+            let (c, snap) = self.tentative.swap_remove(i);
+            self.authenticate(c, snap);
+        }
         if let Some(l) = &new {
             self.pow_leaves.push(l.leaf);
             self.pow_blocks.push(height);

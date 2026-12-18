@@ -122,16 +122,23 @@ impl Node {
 
     fn take_tfc(&mut self, nb: NewBody) -> Result<Option<NewLeaf>, Reject> {
         let new = self.chain.accept_tfc(nb)?;
-        for i in self.tfc.tree.len()..self.chain.tfc_leaves.len() as u64 {
-            self.tfc.tree.push(self.chain.tfc_leaves[i as usize]);
-        }
         self.settle();
         Ok(new)
     }
 
-    /// Raises the final height to what the TFCs held say, and fixes the PoW leaves of the blocks
-    /// that just became final.
+    /// Appends a block. Its pointer may authenticate a tentative TFC, which moves finality.
+    fn take_block(&mut self, block: Block) -> Result<Option<NewLeaf>, Reject> {
+        let new = self.chain.apply(block)?;
+        self.settle();
+        Ok(new)
+    }
+
+    /// Fixes the TFC tree leaves of newly authenticated TFCs, raises the final height to what the
+    /// TFCs held say, and fixes the PoW leaves of the blocks that just became final.
     fn settle(&mut self) {
+        for i in self.tfc.tree.len()..self.chain.tfc_leaves.len() as u64 {
+            self.tfc.tree.push(self.chain.tfc_leaves[i as usize]);
+        }
         self.final_height = self.final_height.max(self.chain.finalized_height());
         let end = self.chain.pow_leaves_to(self.final_height);
         for i in self.pow.tree.len()..end {
@@ -148,7 +155,7 @@ impl Node {
                     on_leaf(Tree::Tfc, &new)?;
                 }
             }
-            if let Some(new) = self.chain.apply(block)? {
+            if let Some(new) = self.take_block(block)? {
                 on_leaf(Tree::Pow, &new)?;
             }
         }
@@ -166,7 +173,7 @@ impl Node {
         for item in items {
             match item {
                 Item::Block(block) => {
-                    node.chain.apply(block.clone())?;
+                    node.take_block(block.clone())?;
                 }
                 Item::Tfc(nb) => {
                     node.take_tfc(nb.clone())?;
@@ -181,7 +188,7 @@ impl Node {
         if owes_proof(&self.chain, &block) {
             return Err(Reject::NoCertificate);
         }
-        self.chain.apply(block)?;
+        self.take_block(block)?;
         self.strip();
         Ok(())
     }
@@ -204,8 +211,9 @@ impl Node {
     }
 
     /// Replaces the blocks from height `fork` on with `blocks`, if that makes a longer chain and
-    /// leaves every final block in place. No authenticated TFC and no leaf of either tree changes;
-    /// a tentative TFC whose snapshot goes is dropped.
+    /// leaves every final block in place. No authenticated TFC and no leaf of either tree is lost,
+    /// even one a removed block's pointer vouched for; a tentative TFC whose snapshot goes is
+    /// dropped.
     pub fn reorg(&mut self, fork: u64, blocks: &[Block]) -> Result<(), Reject> {
         if fork == 0 || fork <= self.final_height {
             return Err(Reject::BelowFinality);
