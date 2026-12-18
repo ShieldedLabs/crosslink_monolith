@@ -37,9 +37,22 @@ pub(crate) async fn export_from_node(handle: &NodeHandle) -> Result<Value, Strin
         });
         std::fs::create_dir_all(&dir).map_err(|err| format!("could not create {}: {err}", dir.display()))?;
         let seconds = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_secs());
-        let path = dir.join(format!("bft-evidence-{seconds}-{}.json", bundles.len()));
         let text = serde_json::to_string_pretty(&file).map_err(|err| err.to_string())?;
-        std::fs::write(&path, text).map_err(|err| format!("could not write {}: {err}", path.display()))?;
+        // A new file each time, never one an earlier export in the same second wrote.
+        let mut attempt = 0u32;
+        let path = loop {
+            let name = if attempt == 0 { format!("bft-evidence-{seconds}.json") } else { format!("bft-evidence-{seconds}-{attempt}.json") };
+            let path = dir.join(name);
+            match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+                Ok(mut out) => {
+                    use std::io::Write as _;
+                    out.write_all(text.as_bytes()).map_err(|err| format!("could not write {}: {err}", path.display()))?;
+                    break path;
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists && attempt < 1000 => attempt += 1,
+                Err(err) => return Err(format!("could not create {}: {err}", path.display())),
+            }
+        };
         Ok(json!({ "path": path.display().to_string(), "bundles": bundles.len(), "not_kept": not_kept }))
     })
     .await

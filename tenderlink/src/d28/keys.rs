@@ -140,6 +140,9 @@ const VOTES_VERIFIED_KEPT: usize = 64;
 /// Assumption, kept by the runtime's `keep_verified_cosigs` on every frame it receives before the
 /// engine sees it: a received vote's co-signature verified under the key [`KeyWatch`] held for its
 /// version, or was dropped. [`KeyWatch::refuses`] reads only the version a co-signature names.
+/// The two read the published keys at two instants, so a frame that arrives as the host sets new
+/// keys can be checked under the old set and refused under the new: one frame per change, which
+/// replay sends again.
 pub(super) const ASSUME_COSIGS_VERIFIED_ON_ARRIVAL: () = ();
 
 /// What one node's D28 runtime knows of other identities' hot keys, and counts of what it checked
@@ -151,11 +154,14 @@ pub struct KeyWatch {
     /// newest PoW block whose header the decided tip holds. The host sets it as each decision is
     /// applied, before the engine takes the next height, so every node at a height holds the same
     /// keys. Co-signatures are checked against it and old-key votes refused by it. Nothing is
-    /// gossiped (PoC shortcut S7).
+    /// gossiped (PoC shortcut S7). The host reads the keys from a stake aggregate, which names
+    /// staked identities only: a member that unbonded since its roster's snapshot is not here, so
+    /// its votes are neither refused nor its co-signatures kept.
     published: std::sync::RwLock<std::collections::HashMap<Id, (u64, PublicKey)>>,
     cosignatures_verified: AtomicU64,
     cosignatures_stripped: AtomicU64,
-    /// How many times a vote was not counted for lacking the newest key's co-signature.
+    /// How many times a vote was not counted for lacking the newest key's co-signature: checks,
+    /// not distinct votes (a refused outer vote is refused again in a group of the same frame).
     votes_refused: AtomicU64,
     /// Equivocations seen, kept for the host to export.
     evidence: super::evidence::Store,

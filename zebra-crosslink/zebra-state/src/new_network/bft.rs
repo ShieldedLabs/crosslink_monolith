@@ -2263,8 +2263,10 @@ fn warn_if_published_hot_key_is_not_derived(read_state: &ReadState, hot_keys: &t
 
 /// The newest hot key of each staked identity that the decided BFT chain carries: those in force
 /// at the newest PoW block whose header the decided tip holds (the top of the σ confirmations above
-/// its snapshot), from that block's stake aggregate. With no decided tip, or that block's
-/// aggregate not held here, those the finalized state holds.
+/// its snapshot), from that block's stake aggregate. With no decided tip, those the finalized
+/// state holds. `None` when the tip's top block, or its aggregate, is not held here (a decision
+/// fetched or imported while PoW lags): the caller keeps the keys it had rather than switch to
+/// another set than its peers hold at the height (`ASSUME_DECIDED_TOP_HELD`).
 ///
 /// Why the decided chain and not the best chain or the finalized state. The roster for BFT height
 /// `h` names the keys in force at the snapshot decision `h - 1` finalizes, so a key is co-signed
@@ -2276,7 +2278,7 @@ fn warn_if_published_hot_key_is_not_derived(read_state: &ReadState, hot_keys: &t
 /// checked against PoW blocks that node held, so co-signing, checking co-signatures and refusing
 /// all read one set of keys from the window's second half: from the first decision whose headers
 /// reach the certificate's block to the one whose snapshot does.
-fn decided_hot_keys(block_writer: &WriteBlockWorkerTask) -> Vec<(PubKeyID, zcash_primitives::bft::hot_key::PublishedHotKey)> {
+fn decided_hot_keys(block_writer: &WriteBlockWorkerTask) -> Option<Vec<(PubKeyID, zcash_primitives::bft::hot_key::PublishedHotKey)>> {
     let carried = {
         let chain = BFT_CHAIN.read().unwrap();
         chain
@@ -2285,15 +2287,22 @@ fn decided_hot_keys(block_writer: &WriteBlockWorkerTask) -> Vec<(PubKeyID, zcash
             .and_then(|tip| decided_block(&chain, tip.height.index()))
             .and_then(|block| block.headers.last().map(|header| Hash(BlockHash::from_header_data(header).0)))
     };
-    let aggregate = carried.and_then(|top| match block_writer.non_finalized_state.find_chain(|chain| chain.contains_block_hash(top)) {
+    let Some(top) = carried else {
+        return Some(block_writer.finalized_state.db.all_finalizer_hot_keys());
+    };
+    let aggregate = match block_writer.non_finalized_state.find_chain(|chain| chain.contains_block_hash(top)) {
         Some(chain) => chain.aggregated_snapshot_at(top),
         None => block_writer.finalized_state.db.aggregated_snapshot(&top),
-    });
-    match aggregate {
-        Some(AggregatedStakes(_, hot_keys)) => hot_keys,
-        None => block_writer.finalized_state.db.all_finalizer_hot_keys(),
-    }
+    };
+    aggregate.map(|AggregatedStakes(_, hot_keys)| hot_keys)
 }
+
+/// Assumption, kept where this node decides a height itself (it validated the proposal, so it
+/// holds the PoW blocks its headers name) and otherwise only approximately: the decided tip's top
+/// block, and its stake aggregate, are held here. When they are not, `publish_decided_hot_keys`
+/// keeps the previous keys, and this node may co-sign, strip or refuse differently from its peers
+/// at that height until the block arrives (each a lost vote at most, never a validity change).
+const ASSUME_DECIDED_TOP_HELD: () = ();
 
 /// Tells this node's D28 runtime, through its keys' watch, the newest hot key of each identity
 /// that the decided chain carries (`decided_hot_keys`), which co-signatures are checked against
@@ -2308,7 +2317,11 @@ fn publish_decided_hot_keys(block_writer: &WriteBlockWorkerTask, own: Option<&te
     static COSIGNATURES_LOGGED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     // Without keys of its own the node runs no D28 runtime, so nothing co-signs or checks.
     let Some(own) = own else { return };
-    let hot_keys = decided_hot_keys(block_writer);
+    let () = ASSUME_DECIDED_TOP_HELD;
+    let Some(hot_keys) = decided_hot_keys(block_writer) else {
+        tracing::debug!("the decided tip's top PoW block or its stake aggregate is not held: the hot keys D28 co-signs and refuses by stay as they were");
+        return;
+    };
     let published = hot_keys.iter().find(|(identity, _)| identity.0 == own.identity()).map(|(_, hot_key)| hot_key);
     if let Some(before) = own.follow_published(published.map(|hot_key| (hot_key.key_version, &hot_key.hot_key))) {
         let tip_height = block_writer.non_finalized_state.best_chain()
@@ -3283,9 +3296,10 @@ impl BftRunner {
             )
         };
         // The keys the next height co-signs, checks and refuses by, before tenderlink can take the
-        // tip and start that height. A stored decision is replayed at start, which sets them once
-        // the whole chain is loaded (`start_from_tip`).
-        if source != Source::Stored {
+        // tip and start that height. While `restore` replays stored rows tenderlink is not running
+        // (`launch` is still held), and `start_from_tip` sets them once the chain is loaded; a
+        // stored row taken in later (`feed_stored`, with tenderlink running) sets them here.
+        if source != Source::Stored || self.launch.is_none() {
             publish_decided_hot_keys(block_writer, self.hot_keys.as_ref());
         }
         let () = ASSUME_TIP_PUBLISHED_AFTER_ROW;

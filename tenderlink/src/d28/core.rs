@@ -18,7 +18,11 @@ impl<S: Storage> Engine<S> {
     // Only a fully verified, current-frame outer vote may supply this shortcut.
     // Equality includes the signature bytes; group kind, distinctness and weight
     // are still checked independently. Recovery has no verified outer to reuse.
-    // `refusing` applies optimistic refusal to the group's votes (on arrival only).
+    // `refusing` applies optimistic refusal to the group's votes (on arrival only). A refused
+    // vote fails its whole group, as a bad signature does: a certificate is taken whole or not
+    // at all, so one from a node unaware of the rotation that carries a bare old-key vote is
+    // dropped even if its other votes reach quorum, and this node gathers that round's votes
+    // itself.
     fn group_valid_with_outer(&self, g: Group<'_>, verified_outer: Option<&Vote>, refusing: bool) -> bool {
         let n = self.c().members.len();
         if g.votes.is_empty() || g.votes.len() > n {

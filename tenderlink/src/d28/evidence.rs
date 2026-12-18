@@ -18,9 +18,16 @@ use super::{Config, Id, Member, PublicKey, Vote, VoteKind, vote_message};
 /// one before it while the engine moves on.
 const HEIGHTS_KEPT: u64 = 2;
 
-/// The most first votes kept, whatever their heights: with 100 members, two steps and a few
-/// rounds a height, two heights stay well below it. Above it the lowest are dropped first.
-const FIRST_VOTES_KEPT: usize = 1 << 14;
+/// The most first votes kept for one identity at one height, across rounds and steps: an honest
+/// member signs two a round, so this covers several rounds. A member can sign valid votes for
+/// many rounds (only `check_round` bounds them), each up to two signatures long (about 16 KB with
+/// Bonsai), so without this a flood would hold hundreds of MB; past it, that member's further
+/// rounds at the height are not noted.
+const FIRST_VOTES_PER_IDENTITY: usize = 8;
+
+/// The most first votes kept, whatever their heights (100 members, two heights and
+/// `FIRST_VOTES_PER_IDENTITY` stay below it). Above it the lowest are dropped first.
+const FIRST_VOTES_KEPT: usize = 2048;
 
 /// The most bundles kept. Later ones are counted, not kept: the first are as good evidence as any.
 const BUNDLES_KEPT: usize = 256;
@@ -79,6 +86,15 @@ impl Store {
         let key = (v.height, v.round, v.kind, member.identity);
         let mut inner = self.0.lock().unwrap();
         let Some(first) = inner.first.get(&key) else {
+            let held = inner
+                .first
+                .range((v.height, 0, VoteKind::Enter, [0; 32])..)
+                .take_while(|((height, ..), _)| *height == v.height)
+                .filter(|((.., identity), _)| *identity == member.identity)
+                .count();
+            if held >= FIRST_VOTES_PER_IDENTITY {
+                return;
+            }
             inner.first.insert(key, vote.clone());
             inner.prune();
             return;
