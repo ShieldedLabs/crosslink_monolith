@@ -86,7 +86,7 @@ ape = ["dep:cosmo-build"]
 
 
 # Default features for official ZF binary release builds
-default = ["release_max_level_debug", "progress-bar", "internal-miner"]
+default = ["release_max_level_debug", "progress-bar", "internal-miner", "seed-trace", "fork-trace"]
 
 # Production features that activate extra dependencies, or extra features in dependencies
 

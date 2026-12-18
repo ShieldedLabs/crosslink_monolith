@@ -583,6 +583,7 @@ impl SharedTransport {
 
     /// Bind only this local IP, rather than all interfaces. Useful for isolated
     /// component hosts; this does not change the permitted outgoing peer set.
+    /// Only Linux can bind one address: other systems listen on every interface.
     pub fn with_bind_ip(
         keypairs: Vec<IdentityKeyPair>,
         port: u16,
@@ -934,6 +935,8 @@ impl NetworkThreadHandle {
         mut limits: TransportLimits,
         bind_ip: Option<std::net::IpAddr>,
     ) -> (Self, Pump) {
+        // STP binds one address only on Linux, and panics when asked to elsewhere.
+        let bind_ip = bind_ip.filter(|_| cfg!(target_os = "linux"));
         // The core's per-peer queue capacity never drops below min(min, max) of these bounds.
         let core_floor = send_buffer_params.1.min(send_buffer_params.2) as u64;
         limits.peer_high_water_bytes = limits.peer_high_water_bytes.min(core_floor);
@@ -1453,9 +1456,20 @@ mod tests {
     };
     use std::net::Ipv6Addr;
 
-    fn free_port() -> u16 {
-        let probe = std::net::UdpSocket::bind("[::1]:0").unwrap();
-        probe.local_addr().unwrap().port()
+    // Most transports here listen on every address of both families, so the port has to be free
+    // on all of them. It comes from below the range the system assigns from: a port the system
+    // had assigned and taken back goes at once to another test's socket, which binds port 0.
+    pub(super) fn free_port() -> u16 {
+        static NEXT: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(0);
+        loop {
+            let step = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let port = 20000 + (std::process::id() as u16).wrapping_mul(61).wrapping_add(step) % 12000;
+            // Each socket closes before the next opens: Linux's wildcard takes both families.
+            let v6 = std::net::UdpSocket::bind((Ipv6Addr::UNSPECIFIED, port)).is_ok();
+            if v6 && std::net::UdpSocket::bind((std::net::Ipv4Addr::UNSPECIFIED, port)).is_ok() {
+                return port;
+            }
+        }
     }
 
     #[test]

@@ -17,10 +17,25 @@ TARGET = ROOT / "zebra-crosslink/target/formal-mutations"
 SOURCES = ("tenderlink/src/transport.rs", "zebra-crosslink/peer-networking/src/discovery.rs")
 
 
+def link(dest, source):
+    try:
+        dest.symlink_to(source)
+    except OSError:
+        # Windows refuses symbolic links to an ordinary account. A directory junction needs
+        # no privilege, and nothing edits the files, so a copy of one serves.
+        if os.name != "nt":
+            raise
+        if source.is_dir():
+            import _winapi
+            _winapi.CreateJunction(str(source), str(dest))
+        else:
+            shutil.copyfile(source, dest)
+
+
 def sandbox(root):
     # Keep Cargo's workspace paths intact. Only the two copied source trees are editable.
     for name in ("librustzcash", "clay-rs", "crosslink-visualizer-link", "crosslink-wallet"):
-        (root / name).symlink_to(ROOT / name)
+        link(root / name, ROOT / name)
     for name in ("tenderlink", "zebra-crosslink"):
         dest = root / name
         dest.mkdir()
@@ -32,7 +47,7 @@ def sandbox(root):
             elif item.name in {"Cargo.toml", "Cargo.lock"}:
                 shutil.copyfile(item, dest / item.name)
             else:
-                (dest / item.name).symlink_to(item)
+                link(dest / item.name, item)
 
 
 def attempt(root, out, cases, mutation=None):
@@ -45,7 +60,9 @@ def attempt(root, out, cases, mutation=None):
     env.pop("SEED_CASE", None)
     if mutation:
         env["SEED_CASE"] = mutation["case"]
-    cmd = ["cargo", "test", "--locked", "--target-dir", str(TARGET), "-p", "peer-networking",
+    profile = os.environ.get("FORMAL_CARGO_PROFILE")
+    cmd = ["cargo", "test", "--locked", *(["--profile", profile] if profile else []),
+           "--target-dir", str(TARGET), "-p", "peer-networking",
            "--features", "seed-simulation", "--test", "seed_scenarios", "--", "--ignored"]
     start = time.monotonic()
     result = subprocess.run(cmd, cwd=root / "zebra-crosslink", env=env, timeout=900,

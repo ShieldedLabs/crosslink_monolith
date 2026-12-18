@@ -98,7 +98,7 @@ def replay(text):
             f"Observations == <<\n{data}\n>>\n====\n"
         )
         result = subprocess.run(
-            ["tlc", "-workers", "1", "-config", "WriterReplay.cfg", "Replay.tla"],
+            [shutil.which("tlc") or "tlc", "-workers", "1", "-config", "WriterReplay.cfg", "Replay.tla"],
             cwd=tmp, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=120,
         )
     if result.returncode and "Invariant ObservedF1 is violated." in result.stdout:

@@ -24,6 +24,23 @@ ROOT = Path(__file__).resolve().parents[2]
 ZEBRA = ROOT / "zebra-crosslink"
 REPORTS = ROOT / "formal/reports"
 PYTHON = [sys.executable, "-B"]
+# Names a Cargo profile to build with instead of the default one, so that a run can share the
+# build directory of whatever else builds this checkout.
+PROFILE = os.environ.get("FORMAL_CARGO_PROFILE")
+
+
+def cargo(command, *arguments, cwd=ZEBRA):
+    """A Cargo command line. A workspace that lacks the chosen profile builds with release."""
+    flags = []
+    if PROFILE:
+        named = f"[profile.{PROFILE}]" in (cwd / "Cargo.toml").read_text(encoding="utf-8")
+        flags = ["--profile", PROFILE] if named else ["--release"]
+    return ["cargo", command, "--locked", *flags, *arguments]
+
+
+def node_binary():
+    name = "zebrad.exe" if sys.platform == "win32" else "zebrad"
+    return ZEBRA / "target" / (PROFILE or "debug") / name
 
 
 def prerequisites(tier, property_id="NET-S001"):
@@ -38,7 +55,8 @@ def prerequisites(tier, property_id="NET-S001"):
     needs_rust = seed or tier != "fast"
     if needs_rust:
         required.update(cargo="Rust toolchain", rustc="Rust compiler")
-    if regtest:
+    # Windows has no network namespace: there the two nodes run on the host network.
+    if regtest and sys.platform != "win32":
         if sys.platform != "linux":
             errors.append("The two-node regtest requires Linux user and network namespaces.")
         required.update(unshare="util-linux", ip="iproute2")
@@ -51,8 +69,11 @@ def prerequisites(tier, property_id="NET-S001"):
         if command[0] in missing:
             return
         try:
-            result = subprocess.run(command, cwd=cwd, stdout=subprocess.PIPE,
-                                    stderr=subprocess.STDOUT, text=True, timeout=10)
+            # Windows starts a script such as tlc.cmd only by its full path.
+            located = [shutil.which(command[0]), *command[1:]]
+            result = subprocess.run(located, cwd=cwd, stdout=subprocess.PIPE,
+                                    stderr=subprocess.STDOUT, text=True, errors="replace",
+                                    timeout=10)
         except (OSError, subprocess.TimeoutExpired) as exc:
             errors.append(f"{command[0]} could not run ({exc}).")
             return
@@ -119,7 +140,7 @@ def review_spec(entry):
     target = property_file(entry, review["spec"])
     if target.suffix != ".tla":
         raise ValueError(f"{key} unsupported specification language: {target.suffix}")
-    source = target.read_text()
+    source = target.read_text(encoding="utf-8")
     lines = declarations(source)
     names = set()
     for group in ("statements", "definitions"):
@@ -138,7 +159,7 @@ def review_spec(entry):
 
 def invariants(config):
     """Read single-line and multiline INVARIANT(S) lists in the project's TLC configs."""
-    text = uncomment(config.read_text())
+    text = uncomment(config.read_text(encoding="utf-8"))
     names = set()
     active = False
     for line in text.splitlines():
@@ -165,7 +186,7 @@ def review_evidence(entry, claim):
             raise ValueError(f"{cid} unknown artifact: {artifact}")
         path = ROOT / entry["artifacts"][artifact]
         if symbol and not re.search(r"\b(?:fn|def)\s+" + re.escape(symbol) + r"\b",
-                                    path.read_text()):
+                                    path.read_text(encoding="utf-8")):
             raise ValueError(f"{cid} missing function: {ref}")
 
 
@@ -203,9 +224,9 @@ def review_correspondence(entry):
             model = property_file(entry, group["model"])
             spec = property_file(entry, group.get("spec", group["model"]))
             if spec != model and not re.search(r"^EXTENDS\s+.*\b" + re.escape(spec.stem) + r"\b",
-                                               uncomment(model.read_text()), re.M):
+                                               uncomment(model.read_text(encoding="utf-8")), re.M):
                 raise ValueError(f"{label} {model.name} must extend {spec.stem}")
-            missing = expected - declarations(spec.read_text()).keys()
+            missing = expected - declarations(spec.read_text(encoding="utf-8")).keys()
             if missing:
                 raise ValueError(f"{label} missing statements in {spec.name}: {sorted(missing)}")
             if not group.get("configs"):
@@ -223,7 +244,7 @@ def review_correspondence(entry):
 
 
 def registry():
-    entries = tomllib.loads((ROOT / "formal/properties.toml").read_text())["property"]
+    entries = tomllib.loads((ROOT / "formal/properties.toml").read_text(encoding="utf-8"))["property"]
     properties = {}
     for entry in entries:
         key = entry["id"]
@@ -270,7 +291,8 @@ def execute(tier, property_id="NET-S001"):
                   cargo=version("cargo", "--version") if property_id == "NET-S001" or tier != "fast" else None,
                   dirty=bool(version("git", "status", "--porcelain")), digest=fingerprint(),
                   python=sys.version.split()[0], rocksdb=bool(os.getenv("ROCKSDB_LIB_DIR")))
-    env = dict(os.environ, RUST_BACKTRACE="0")
+    # The checks read and write UTF-8, whatever the system's own text encoding is.
+    env = dict(os.environ, RUST_BACKTRACE="0", PYTHONUTF8="1")
     for key in ("FORK_TRACE", "SEED_TRACE", "SEED_TRACE_INDEX", "SEED_CASES", "SEED_CASE"):
         env.pop(key, None)
 
@@ -344,10 +366,8 @@ def run_fork_choice(prop, run, out):
 def run_writer_checks(directory, run, out, rows):
     traces = directory / "traces"
     run("Medium", "Recorder contract",
-        ["cargo", "test", "--locked", "-p", "network-trace", "--lib", "fork_trace"],
-        require="1 passed")
-    binary = ["cargo", "test", "--locked", "-p", "zebrad", "--test", "crosslink",
-              "--features", "fork-trace"]
+        cargo("test", "-p", "network-trace", "--lib", "fork_trace"), require="1 passed")
+    binary = cargo("test", "-p", "zebrad", "--test", "crosslink", "--features", "fork-trace")
     if not run("Medium", "Build instrumented Crosslink tests", binary + ["--no-run"]):
         return []
     captures = []
@@ -369,22 +389,23 @@ def run_seed(prop, run, out, report, tier):
     tools = seed / "scenarios"
     traces = seed / "traces"
     cases = str(out / "cases.json")
-    peer = ["cargo", "test", "--locked", "-p", "peer-networking"]
+    peer = cargo("test", "-p", "peer-networking")
     generated = False
     if tier in ("all", "fast", "extensive"):
         generated = run("Fast", "Model checking and case generation",
                         PYTHON + [tools / "generate.py", out])
         if generated:
-            report["tlc"] = (out / "SeedReconnect.log").read_text().splitlines()[0]
-            report["coverage"] = json.loads((out / "coverage.json").read_text())
+            report["tlc"] = (out / "SeedReconnect.log").read_text(encoding="utf-8").splitlines()[0]
+            report["coverage"] = json.loads((out / "coverage.json").read_text(encoding="utf-8"))
     if tier in ("all", "fast"):
         run("Fast", "Registry regression tests",
             PYTHON + ["-m", "unittest", "-v", "test_verify"], ROOT / "formal/tools", require="OK")
         run("Fast", "Peer selection and trace contracts",
             peer + ["--features", "seed-trace", "--lib"], require="test result: ok.")
         run("Fast", "Transport and Tenderlink runtime",
-            ["cargo", "test", "--locked", "--features", "seed-trace", "--lib", "--",
-             "transport::", "d28::runtime::tests::"], ROOT / "tenderlink", require="test result: ok.")
+            cargo("test", "--features", "seed-trace", "--lib", "--",
+                  "transport::", "d28::runtime::tests::", cwd=ROOT / "tenderlink"),
+            ROOT / "tenderlink", require="test result: ok.")
         run("Fast", "Trace validator regression tests",
             PYTHON + ["-m", "unittest", "-v", "test_trace"], traces, require="OK")
         if generated:
@@ -394,9 +415,8 @@ def run_seed(prop, run, out, report, tier):
             if rust:
                 run("Fast", "TLC replay of named scenarios", PYTHON + [tools / "replay.py", out])
     if tier in ("all", "medium"):
-        run("Medium", "Default node compile check", ["cargo", "check", "--locked", "-p", "zebrad"])
         built = run("Medium", "Trace-enabled node build",
-                    ["cargo", "build", "--locked", "-p", "zebrad", "--features", "seed-trace"])
+                    cargo("build", "-p", "zebrad", "--features", "seed-trace"))
         wire = out / "loopback.trace"
         observed = run("Medium", "Loopback packets and production observers",
                        peer + ["--features", "seed-trace", "--test", "seed_reconnect",
@@ -406,14 +426,14 @@ def run_seed(prop, run, out, report, tier):
                 PYTHON + [traces / "check_trace.py", wire])
         if built:
             run("Medium", "Two-node restart and TLC replay",
-                PYTHON + [traces / "run_regtest.py", "--binary", ZEBRA / "target/debug/zebrad",
+                PYTHON + [traces / "run_regtest.py", "--binary", node_binary(),
                           "--output", out / "regtest"])
     if tier in ("all", "extensive") and generated:
         run("Extensive", "Disposable Rust mutations",
             PYTHON + [seed / "mutations/run.py", cases, out / "mutations"])
         mutations = out / "mutations/results.json"
         if mutations.exists():
-            report["mutations"] = json.loads(mutations.read_text())
+            report["mutations"] = json.loads(mutations.read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

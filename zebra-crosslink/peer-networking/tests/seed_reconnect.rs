@@ -8,7 +8,8 @@ use tenderlink::transport::{Consumer, NetworkThreadPush, SharedTransport, Transp
 
 fn node() -> (SharedTransport, STPAddress) {
     let key = new_keypair_from_connect_magic1(CRYPTO_MAGIC).unwrap();
-    let port = UdpSocket::bind((Ipv6Addr::LOCALHOST, 0))
+    // Only Linux binds loopback alone: elsewhere the port has to be free on every address.
+    let port = UdpSocket::bind((Ipv6Addr::UNSPECIFIED, 0))
         .unwrap()
         .local_addr()
         .unwrap()

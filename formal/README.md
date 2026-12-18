@@ -113,8 +113,16 @@ The FC-S001 fast tier needs only these tools and Python. Its extensive checks al
 Rust. The medium and full FC-S001 runs and all NET-S001 runs require Cargo, rustc and IPv6
 UDP loopback. Cargo resolves build dependencies during the run.
 
-The NET-S001 medium and full runs also require Linux rootless user and network namespaces, `ip` and
-`unshare`. The two-node test runs only in an isolated network namespace.
+On Linux, the NET-S001 medium and full runs also require rootless user and network namespaces,
+`ip` and `unshare`, and the two-node test runs only in an isolated network namespace. On
+Windows, which has no such namespace, its two nodes run on the host network.
+
+Set `FORMAL_CARGO_PROFILE` to build with a Cargo profile other than the default one. A
+workspace that does not define that profile builds with `release`.
+
+On Windows, `tlc` is a `tlc.cmd` on the `PATH` that starts `tlc2.TLC` from `tla2tools.jar`.
+`pherify.bat`, in the repository root, takes the same options as `verify.py` and runs it with
+the build settings of `phuild.bat`, so the two share one build directory.
 
 The runner checks prerequisites before creating a run directory. It lists missing or
 unusable tools together and exits with status 2 on a setup failure, even in advisory mode.
@@ -145,7 +153,7 @@ and related networking regressions.
 | Option | Checks |
 | --- | --- |
 | `--tier fast` | Registry tests, TLC, trace regressions, Rust tests and virtual schedules |
-| `--tier medium` | Node builds, loopback packets and a two-node regtest with TLC replay |
+| `--tier medium` | A node build, loopback packets and a two-node regtest with TLC replay |
 | `--tier extensive` | Generate fresh inputs, then run a baseline and each mutation |
 | `--tier all` | Default. Run all groups serially with one shared set of generated inputs. |
 

@@ -2,6 +2,7 @@
 
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 
@@ -32,7 +33,8 @@ def check_coverage(dump, short_limit):
 
 def check(config):
     result = subprocess.run(
-        ["tlc", "-workers", "1", "-dump", config, "-config", config + ".cfg", "ForkChoice.tla"],
+        [shutil.which("tlc") or "tlc", "-workers", "1", "-dump", config, "-config", config + ".cfg",
+         "ForkChoice.tla"],
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=120,
     )
     print(result.stdout)

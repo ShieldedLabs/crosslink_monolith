@@ -321,9 +321,10 @@ TLC loads the entire run into memory.
 
 ### Reproduce a real disconnect
 
-After the build above, run the [two-node regtest](traces/run_regtest.py) with Python 3.11+, Linux
-user and network namespaces, `unshare`, `ip` and TLC.
-It uses only isolated loopback and fresh state, and preserves the trace and logs under
+After the build above, run the [two-node regtest](traces/run_regtest.py) with Python 3.11+ and
+TLC. On Linux it also needs user and network namespaces, `unshare` and `ip`, and uses only
+isolated loopback. On Windows the two nodes run on the host network: pass the node with
+`--binary`. It starts from fresh state, and preserves the trace and logs under
 `target/seed-node-*/`. The directories also contain local test identities.
 
 ```sh

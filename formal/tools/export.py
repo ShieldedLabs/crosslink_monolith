@@ -36,9 +36,9 @@ class Sources:
         target = (verify.ROOT / path).resolve()
         if not target.is_relative_to(verify.ROOT):
             raise ValueError(f"Source outside repository: {path}")
-        source = target.read_text()
+        source = target.read_text(encoding="utf-8")
         committed = subprocess.run(
-            ["git", "show", f"{self.head}:{path}"], cwd=verify.ROOT, text=True,
+            ["git", "show", f"{self.head}:{path}"], cwd=verify.ROOT, encoding="utf-8",
             capture_output=True, check=False,
         )
         return source, committed.returncode == 0 and committed.stdout == source
@@ -89,13 +89,13 @@ def catalogue(report=None):
     for item in entries.values():
         sources.integrated(item)
     if report:
-        data = json.loads(report.read_text())
+        data = json.loads(report.read_text(encoding="utf-8"))
         item = entries[data["property"]["id"]]
         data["matches"] = (data["head"] == head and data["stable"]
                            and data["digest"] == verify.fingerprint())
         item["report"] = {key: data[key] for key in
                           ("started", "head", "dirty", "tier", "passed", "matches", "checks")}
-    db = tomllib.loads((verify.ROOT / "formal/properties.toml").read_text())
+    db = tomllib.loads((verify.ROOT / "formal/properties.toml").read_text(encoding="utf-8"))
     for item in db.get("candidate", []):
         if item["id"] in entries:
             raise ValueError(f"Duplicate ID {item['id']}")
@@ -108,7 +108,7 @@ def catalogue(report=None):
 
 
 def render(data):
-    template = Path(__file__).with_name("browser.html").read_text()
+    template = Path(__file__).with_name("browser.html").read_text(encoding="utf-8")
     return template.replace("/*CATALOGUE*/", json.dumps(data).replace("<", r"\u003c"))
 
 

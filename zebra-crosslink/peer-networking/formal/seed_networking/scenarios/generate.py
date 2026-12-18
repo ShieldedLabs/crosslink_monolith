@@ -23,7 +23,7 @@ def model(out, name):
         for path in [folder / f"{module}.tla", folder / f"{name}.cfg",
                      SEED / "spec/SeedDeadline.tla", SEED / "models/DeadlineClock.tla"]:
             shutil.copy(path, tmp)
-        cmd = ["tlc", "-workers", "1", "-fp", "0", "-seed", "1"]
+        cmd = [shutil.which("tlc") or "tlc", "-workers", "1", "-fp", "0", "-seed", "1"]
         if name == "SeedReconnect":
             cmd += ["-dump", "dot,actionlabels", "graph"]
         result = subprocess.run(

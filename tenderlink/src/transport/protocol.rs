@@ -262,7 +262,7 @@ mod tests {
         new_keypair_from_connect_magic1(CONNECT_MAGIC1_Noise_IK_25519_ChaChaPoly_BLAKE2b).unwrap()
     }
     fn port() -> u16 {
-        std::net::UdpSocket::bind("[::1]:0").unwrap().local_addr().unwrap().port()
+        super::super::tests::free_port()
     }
     fn fixture() -> (SharedTransport, Pump) {
         let (handle, pump) = NetworkThreadHandle::new_unstarted_on(vec![key()], port(), None,
