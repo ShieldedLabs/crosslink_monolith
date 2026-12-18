@@ -221,10 +221,13 @@ proptest! {
             [changed_byte.index(BFT_INFO_SIZE)] ^= 1 << changed_bit;
         let mut changed_signatures = pointer.clone();
         match changed_signatures.signatures.first_mut() {
-            Some(signature) => signature.vote_signature[changed_byte.index(64)] ^= 1 << changed_bit,
+            Some(signature) => {
+                let body = signature.vote_signature.body_mut();
+                body[changed_byte.index(body.len())] ^= 1 << changed_bit;
+            }
             None => changed_signatures.signatures.push(FatPointerSignature {
                 pub_key: PubKeyID([0; 32]),
-                vote_signature: [0; 64],
+                vote_signature: zcash_primitives::bft::scheme::TaggedSignature::ed25519([0; 64]),
             }),
         }
         for changed in [changed_info, changed_signatures, other_pointer] {

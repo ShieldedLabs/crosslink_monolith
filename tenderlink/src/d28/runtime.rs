@@ -2229,7 +2229,7 @@ mod tests {
         let mut events = Events::default();
         let mut exchange = |now| {
             network
-                .exchange::<super::super::MemoryStore>(None, &config, &key, &mut events, now)
+                .exchange::<super::super::MemoryStore>(None, &config, &HotKeys::from(&key), &mut events, now)
                 .unwrap();
         };
         probe.expect(&["BftRequested"], || exchange(0));
@@ -2247,7 +2247,7 @@ mod tests {
         let mut events = Events::default();
         for (now, expected) in [(0, 1), (999, 1), (1_000, 2)] {
             network
-                .exchange::<super::super::MemoryStore>(None, &config, &key, &mut events, now)
+                .exchange::<super::super::MemoryStore>(None, &config, &HotKeys::from(&key), &mut events, now)
                 .unwrap();
             assert_eq!(network.handle.stats().dials_not_allowed, expected);
         }

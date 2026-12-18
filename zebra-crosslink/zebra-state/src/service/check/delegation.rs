@@ -1110,6 +1110,7 @@ mod tests {
             pools,
             [(KEY, bond(), BondStatus::Active)],
             [(SLASHED, 1500), (OTHER, 500)],
+            std::iter::empty(),
         );
         let convert = |finalizer| StakingAction::ConvertFinalizerRewardToDelegationBond {
             unique_pubkey: BondKey([3; 32]), signature: BondSignature::NIL, bond_salt: BondSalt([0; 32]), this_finalizer: finalizer,

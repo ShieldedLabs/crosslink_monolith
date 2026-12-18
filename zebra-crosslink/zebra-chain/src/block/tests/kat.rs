@@ -96,11 +96,11 @@ fn kat_hash_block_commitments_beside_zip_244() {
     );
     assert_eq!(
         hex::encode(fat_pointer_signatures_digest(&fat_pointer)),
-        "5b9f1c3cb7d3dd9084f68875a82ea499143e6884a04e78263520018879c2dcac"
+        "e20a92905c73639d4f49e0ea953835d5b9c175490697950634e7b304e5719a53"
     );
     assert_eq!(
         hex::encode(fat_pointer_commitment(&fat_pointer)),
-        "46ac2c1d04a903e7800635accd803658c83bc78cf62aa2de60351753e7e9e364"
+        "abf1c878a670bd59576099bd84fb0288d41bb9ee9fcf9f86cab89aac48c544a4"
     );
     assert_eq!(
         hex::encode(<[u8; 32]>::from(
@@ -109,6 +109,6 @@ fn kat_hash_block_commitments_beside_zip_244() {
                 &fat_pointer_commitment(&fat_pointer),
             )
         )),
-        "1f1783a5ad4d16c94c01417441eebeebb2ecfefd808829d429ef2399e730ff7e"
+        "1477d8b1daa3dd736f9fb6812cfd5ff7ea1b53fd2f50983c043851f27e2b6edc"
     );
 }

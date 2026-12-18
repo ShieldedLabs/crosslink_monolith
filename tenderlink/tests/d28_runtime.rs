@@ -1188,6 +1188,7 @@ fn localhost_heights_with_hot_keys(
                     move |_| Some(host_tip(&chain.lock().unwrap()))
                 })),
                 update_peers: ClosureToUpdatePeers(Arc::new(|_| Box::pin(async {}))),
+                votes_for: Default::default(),
                 access: AccessD28::default(),
             };
             tasks.push(tokio::spawn(runtime::run(keys[i].clone(), disk, config, callbacks)));
