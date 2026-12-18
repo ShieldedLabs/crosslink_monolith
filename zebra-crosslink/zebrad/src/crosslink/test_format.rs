@@ -2910,8 +2910,19 @@ async fn bft_deliver(k: u64, packets: Vec<Vec<u8>>) -> (bool, String) {
             return (false, format!("the node had already disconnected synthetic finalizer {k}"));
         }
         bft_hello(peer);
-        for packet in packets {
-            let _ = peer.link.inbound.send(packet);
+    }
+    // The hello is taken in before the packets, not beside them. D28 reads a peer's control
+    // messages (hellos, statuses, small frames) and its bulk ones (frames over 160 bytes, so every
+    // vote and proposal) in turn, so a packet sent with its hello can be read first, and a peer
+    // with no seat yet at the engine's height has its packet dropped. A parked decision stops the
+    // engine reading either; the packets then wait with the hello, and the settle below says so.
+    let _ = bft_settle().await;
+    {
+        let peers = TEST_BFT_PEERS.lock().unwrap();
+        if let Some(peer) = peers.iter().find(|p| p.index == k) {
+            for packet in packets {
+                let _ = peer.link.inbound.send(packet);
+            }
         }
     }
     if let Err(err) = bft_settle().await {
