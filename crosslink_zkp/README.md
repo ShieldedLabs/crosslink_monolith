@@ -108,11 +108,16 @@ is accepted for now.
 
 ## Results
 
-One run, seed 2730955959362774481, on this laptop: 28 blocks, 14 TFCs, 17 certificates (1.21 a
-TFC; with 4 seats the miner and the proposer often pick the same minimal quorum, and the two
-certificates then share a leaf), 11 proven. A certificate averages 2.59 signers of 1,668 bytes.
-The aggregate column is a node that keeps one compressed one-step proof a certificate in place of
-its signatures, worked out from the recursive node's stripped blocks.
+Leaves per TFC, from the two-tree run with seed 18219190504702092255 (16 blocks, 10 TFCs, miners
+stalled for 4 blocks): the TFC tree has 9 leaves (0.90 a TFC, one per TFC but the newest) and the
+PoW tree 5 (0.50 a TFC). Everything below this paragraph comes from the older one-tree run (seed
+2730955959362774481) and is stale for two trees: the table, the proof, prover and sync sizes,
+and the proving times. The step's constraint counts still hold, since the circuit is unchanged.
+
+That run, on this laptop: 28 blocks, 14 TFCs, 17 certificates (1.21 a TFC), 11 proven. A
+certificate averages 2.59 signers of 1,668 bytes. The aggregate column is a node that keeps one
+compressed one-step proof a certificate in place of its signatures, worked out from the recursive
+node's stripped blocks.
 
 | | control | recursive | aggregate |
 |---|---:|---:|---:|
