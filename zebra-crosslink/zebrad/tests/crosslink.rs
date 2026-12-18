@@ -211,6 +211,17 @@ fn run_lives(bytes: &[u8]) -> ! {
             if carry.wipe_state {
                 std::fs::remove_dir_all(dir.join("state")).expect("the state deletes");
             }
+            if carry.drop_signing_image {
+                // Beside the seed test_start gives a life. Neither file exists if the node never
+                // signed, which leaves the next life as the deletion would.
+                use zebra_state::new_network::d28_image::{image_path_for_seed, JOURNAL_FILE_NAME};
+                let image = image_path_for_seed(&dir.join("identity/secret.seed"));
+                for path in [image.with_file_name(JOURNAL_FILE_NAME), image] {
+                    if let Err(err) = std::fs::remove_file(&path) {
+                        assert_eq!(err.kind(), std::io::ErrorKind::NotFound, "{} deletes", path.display());
+                    }
+                }
+            }
             if let Some(height) = carry.lose_from {
                 lose_backed_up_blocks(&dir.join("state"), height);
             }
@@ -6107,8 +6118,13 @@ fn restarted_finalizer_scene(test_name: &'static str, signed_before_restart: boo
         tf.push_instr_expect_bft_proposer(TF_BFT_THE_NODE, 1, 0, 0);
         tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
         tf.push_instr_expect_bft_sent(2, 1, 0, None, 0);
+        tf.push_instr_restart(false);
+    } else {
+        // D28 writes its image as it starts, a tick after the genesis decision, so whether the
+        // node has one at a restart here would hang on when the restart lands. Deleting it makes
+        // this the node the control means: a decided chain and no record of signing.
+        tf.push_instr_restart_dropping_signing_image(false);
     }
-    tf.push_instr_restart(false);
     tf.push_instr_expect_bft_restores(1, Some(!signed_before_restart), 0);
     tf.push_instr_expect_pos_chain_length(1, 0);
     tf.push_instr_expect_node_alive(0);

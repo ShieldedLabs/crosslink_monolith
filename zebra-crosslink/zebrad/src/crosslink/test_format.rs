@@ -382,8 +382,10 @@ impl TFInstr {
     /// fail them; no data. Passes once set.
     pub const BFT_FAIL_DECISION_WRITES: TFInstrKind = 40;
     /// Restarts the node: the instructions after it run in a new process, on the same state, with
-    /// the same identity (see # Restarts). With `val[0]` 0 the node exits once the sync loop has
-    /// settled; with 1 it aborts at once, as a crash does. Both keep what the database committed.
+    /// the same identity (see # Restarts). With `val[0]` bit 0 clear the node exits once the sync
+    /// loop has settled; set, it aborts at once, as a crash does. Both keep what the database
+    /// committed, unless bit 1 ([`TF_RESTART_WIPE_STATE`]) deletes the state; bit 3
+    /// ([`TF_RESTART_DROP_SIGNING_IMAGE`]) deletes D28's signing image. Either keeps the seed.
     /// The non-finalized blocks are kept too, as their backup holds them, except with `val[1]` n
     /// above 0, when those at height n and above are lost, as from a backup that had not caught up.
     /// Data, if any, is a zebrad.toml fragment like the leading SET_PARAMS's node config, which the
@@ -533,10 +535,13 @@ impl TFInstr {
             Some(TestInstr::RecvTxStp { tx, peer }) => str += &format!("{} via STP peer {peer}", tx.hash()),
             Some(TestInstr::ClockStepDuring { millis, ticks }) => str += &format!("{millis} ms after {ticks} tick(s)"),
             Some(TestInstr::MempoolLag { tips }) => str += &format!("{tips} tip(s)"),
-            Some(TestInstr::Restart { abort, wipe_state, lose_from, node_config }) => {
+            Some(TestInstr::Restart { abort, wipe_state, drop_signing_image, lose_from, node_config }) => {
                 str += if abort { "abort" } else { "exit" };
                 if wipe_state {
                     str += ", deleting the state";
+                }
+                if drop_signing_image {
+                    str += ", deleting the signing image";
                 }
                 if let Some(height) = lose_from {
                     str += &format!(", losing non-finalized blocks from {height}");
@@ -639,6 +644,10 @@ pub const SHOULD_FAIL: u32 = 1 << 0;
 pub const TF_RESTART_WIPE_STATE: u64 = 1 << 1;
 // RESTART's `val[0]` bit 2 is retired: it put the node's tenderlink WAL back in its state. A file
 // that sets it does not parse.
+/// RESTART's `val[0]` bit for a restart that deletes D28's signing image and its journal, beside
+/// the seed, keeping the seed and the state: a finalizer that comes back with its decided chain and
+/// no record of what it signed.
+pub const TF_RESTART_DROP_SIGNING_IMAGE: u64 = 1 << 3;
 /// The block is held pending (an unknown parent, or a wait on BFT) rather than accepted or
 /// rejected. Overrides SHOULD_FAIL.
 pub const SHOULD_DEFER: u32 = 1 << 1;
@@ -1064,6 +1073,12 @@ impl TF {
     /// an operator who deletes the state to resync leaves it.
     pub fn push_instr_restart_wiping_state(&mut self, abort: bool) {
         self.push_instr_ex(TFInstr::RESTART, 0, &[0; 0], [u64::from(abort) | TF_RESTART_WIPE_STATE, 0])
+    }
+
+    /// As `push_instr_restart`, the node coming back with D28's signing image deleted and its seed
+    /// and state kept: a finalizer with a decided chain and no record of what it signed.
+    pub fn push_instr_restart_dropping_signing_image(&mut self, abort: bool) {
+        self.push_instr_ex(TFInstr::RESTART, 0, &[0; 0], [u64::from(abort) | TF_RESTART_DROP_SIGNING_IMAGE, 0])
     }
 
     /// As `push_instr_restart`, losing the non-finalized blocks at `lose_from` and above.
@@ -1643,9 +1658,10 @@ pub(crate) fn tf_read_instr(bytes: &[u8], instr: &TFInstr) -> Option<TestInstr> 
             },
         }),
         TFInstr::RESTART => match instr.val[0] {
-            0..=3 => Some(TestInstr::Restart {
+            v if v & !(1 | TF_RESTART_WIPE_STATE | TF_RESTART_DROP_SIGNING_IMAGE) == 0 => Some(TestInstr::Restart {
                 abort: instr.val[0] & 1 != 0,
                 wipe_state: instr.val[0] & TF_RESTART_WIPE_STATE != 0,
+                drop_signing_image: instr.val[0] & TF_RESTART_DROP_SIGNING_IMAGE != 0,
                 lose_from: (instr.val[1] != 0).then(|| u32::try_from(instr.val[1]).ok()).flatten(),
                 node_config: match instr.data_slice(bytes) {
                     [] => None,
@@ -1713,7 +1729,7 @@ pub(crate) enum TestInstr {
     ExpectBftConflicts { count: u64 },
     ClockStepDuring { millis: u64, ticks: u64 },
     MempoolLag { tips: u64 },
-    Restart { abort: bool, wipe_state: bool, lose_from: Option<u32>, node_config: Option<String> },
+    Restart { abort: bool, wipe_state: bool, drop_signing_image: bool, lose_from: Option<u32>, node_config: Option<String> },
     ExpectBftRestores { restores: u32, held: Option<bool> },
     RosterForceInclude([u8; 32], u64),   // public address
     ExpectRosterIncludes([u8; 32], u64), // public address
@@ -3762,9 +3778,9 @@ pub async fn read_instrs(internal_handle: NodeHandle, bytes: &[u8], instrs: &[TF
                 );
             }
         }
-        if let Some(TestInstr::Restart { abort, wipe_state, lose_from, node_config }) = parsed {
+        if let Some(TestInstr::Restart { abort, wipe_state, drop_signing_image, lose_from, node_config }) = parsed {
             futures::future::join_all(racing.drain(..)).await;
-            restart(instr_i, abort, wipe_state, lose_from, node_config).await;
+            restart(instr_i, abort, wipe_state, drop_signing_image, lose_from, node_config).await;
             continue;
         }
         if options.race {
@@ -3926,6 +3942,10 @@ pub struct LifeCarry {
     /// beside it.
     #[serde(default)]
     pub wipe_state: bool,
+    /// The driver deletes D28's signing image and its journal before the next life starts, keeping
+    /// the seed and the state.
+    #[serde(default)]
+    pub drop_signing_image: bool,
     /// The node's own votes so far, which those it sends after the restart must not conflict with.
     #[serde(default)]
     node_votes: Vec<NodeVote>,
@@ -3959,7 +3979,14 @@ static TEST_LIFE_START: std::sync::atomic::AtomicUsize = std::sync::atomic::Atom
 
 /// Ends this life at the RESTART at `instr_i`: hands the next one what it needs and exits or
 /// aborts. Outside a restarting test there is no next life, which is a failure of the file's.
-async fn restart(instr_i: usize, abort: bool, wipe_state: bool, lose_from: Option<u32>, node_config: Option<String>) {
+async fn restart(
+    instr_i: usize,
+    abort: bool,
+    wipe_state: bool,
+    drop_signing_image: bool,
+    lose_from: Option<u32>,
+    node_config: Option<String>,
+) {
     let Some(dir) = test_life_dir() else {
         test_check_outcome(false, false, "RESTART: this test does not run as lives (test_start runs a file with a RESTART that way)");
         *TEST_INSTR_C.lock().unwrap() = instr_i + 1;
@@ -3980,6 +4007,7 @@ async fn restart(instr_i: usize, abort: bool, wipe_state: bool, lose_from: Optio
         instant_advanced_nanos: zebra_debug_time::instant_advanced().map(|by| by.as_nanos() as u64),
         lose_from,
         wipe_state,
+        drop_signing_image,
         node_votes: TEST_NODE_VOTES.lock().unwrap().clone(),
         node_config: node_config.or(before.node_config),
     };
