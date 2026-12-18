@@ -5,8 +5,8 @@
 use std::collections::HashSet;
 
 use zcash_primitives::bft::{
-    signer_bitmap_len, Certificate, TFC, BftHeight, BftHeight64, TFCHash, BlockHeight64, FatPointerToTFC, PubKeyID,
-    SlashForkConfig, PROTOTYPE_PARAMETERS,
+    Certificate, TFC, BftHeight, BftHeight64, TFCHash, BlockHeight64, FatPointerToTFC, PubKeyID,
+    SlashForkConfig,
 };
 use zcash_primitives::block::{BlockHash, BlockHeaderData as BcBlockHeader};
 use zcash_primitives::transaction::RosterMember;
@@ -29,7 +29,7 @@ fn kat_slashfork() -> SlashForkConfig {
 
 /// A precommit certificate for block hash `[0x5a; 32]` at height 9, round 2, signed by the
 /// deterministic keys `[7; 32]` and `[8; 32]` over the vote bytes (public key, then the 44-byte
-/// template), at roster positions 0 and 1 of the prototype's twelve seats: a two-byte bitmap.
+/// template), at roster positions 0 and 1.
 fn kat_fat_pointer() -> FatPointerToTFC {
     let template = FatPointerToTFC::from_parts(TFCHash([0x5a; 32]), BftHeight64(9), 2, Certificate::EMPTY);
     let signed = [[7u8; 32], [8u8; 32]].into_iter().enumerate().map(|(position, seed)| {
@@ -39,8 +39,7 @@ fn kat_fat_pointer() -> FatPointerToTFC {
         msg.extend_from_slice(&template.vote_for_block_without_finalizer_public_key);
         (position, zcash_primitives::bft::scheme::TaggedSignature::ed25519(sk.sign(&msg).into()))
     });
-    let certificate = Certificate::from_signers(signer_bitmap_len(PROTOTYPE_PARAMETERS.active_roster_max_n), signed)
-        .expect("two increasing positions in twelve seats");
+    let certificate = Certificate::from_signers(signed).expect("two increasing positions");
     FatPointerToTFC::from_parts(TFCHash([0x5a; 32]), BftHeight64(9), 2, certificate)
 }
 
@@ -225,18 +224,18 @@ fn kat_bft_decisions_packet_empty() {
 /// length-prefixed. This is also the order the block's own bytes hash in, so the block and
 /// pointer serializations are pinned with it.
 ///
-/// For the signer-bitmap certificate the bytes were derived from the previous encoding's by hand:
-/// the block's parent pointer drops each signer's 32-byte identity and its 2-byte count becomes
-/// the bitmap `02 03 00` (so the block is 398 bytes, `8e010000`), and the empty certificate of the
-/// pointer to it is one byte, not two (`2d000000`, ending `8000`). The block's keyed BLAKE3 hash
-/// over them was recorded from the code.
+/// For the fixed 16-byte signer bitmap the bytes were derived from the previous encoding's by
+/// hand: the block's parent pointer drops the bitmap's length byte `02` and pads the bitmap
+/// `03 00` with zeros to 16 bytes (so the block is 411 bytes, `9b010000`, not 398), and the
+/// pointer to it ends in the all-zero bitmap, not the length byte `00` (60 bytes, `3c000000`, not
+/// 45). The block's keyed BLAKE3 hash over them was recorded from the code.
 #[test]
 fn kat_bft_decisions_packet_one() {
     let block = kat_block();
     let fat_pointer = FatPointerToTFC::from_parts(block.blake3_hash(), BftHeight64(10), 0, Certificate::EMPTY);
     let packet = bft_decisions_packet([(10, &block, &fat_pointer)]);
-    assert_eq!(hex::encode(&packet), "4201000a000000000000008e010000020000000a0000005a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a090000000000000002000080020300017e4c80648642b87cd2faf835db28626eaff5047b574d416e1fb22bd19b9297bb7a8ee764fa4fba0963dcf162ffa3904204919d1189f89d319cbc4c1d34bd160b01c1b5eb59f37051761888666f417028fa560553dee2c63a36a18eaab28d7e6d132659483bf5b4976108dadfdacaa92ad1cbb772d0d684b70db192171884e6bd0400000000010000000400000001010101010101010101010101010101010101010101010101010101010101010202020202020202020202020202020202020202020202020202020202020202030303030303030303030303030303030303030303030303030303030303030300105e5fffff071f0404040404040404040404040404040404040404040404040404040404040404030505050100510000000000000500000000000000010000000303030303030303030303030303030303030303030303030303030303030303d2040000000000002d0000003098aad3c6e61042383a6a4b52a78d41a851a0fb3a32a5f5cd16ec77c20676bc0a000000000000000000008000");
-    assert_eq!(hex::encode(block.blake3_hash().0), "3098aad3c6e61042383a6a4b52a78d41a851a0fb3a32a5f5cd16ec77c20676bc");
+    assert_eq!(hex::encode(&packet), "4201000a000000000000009b010000020000000a0000005a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a09000000000000000200008003000000000000000000000000000000017e4c80648642b87cd2faf835db28626eaff5047b574d416e1fb22bd19b9297bb7a8ee764fa4fba0963dcf162ffa3904204919d1189f89d319cbc4c1d34bd160b01c1b5eb59f37051761888666f417028fa560553dee2c63a36a18eaab28d7e6d132659483bf5b4976108dadfdacaa92ad1cbb772d0d684b70db192171884e6bd0400000000010000000400000001010101010101010101010101010101010101010101010101010101010101010202020202020202020202020202020202020202020202020202020202020202030303030303030303030303030303030303030303030303030303030303030300105e5fffff071f0404040404040404040404040404040404040404040404040404040404040404030505050100510000000000000500000000000000010000000303030303030303030303030303030303030303030303030303030303030303d2040000000000003c0000003b2b74a0a00e7e3aea183b6123792fc91dcc50c53393c7b1cdcaa5b23f31695a0a000000000000000000008000000000000000000000000000000000");
+    assert_eq!(hex::encode(block.blake3_hash().0), "3b2b74a0a00e7e3aea183b6123792fc91dcc50c53393c7b1cdcaa5b23f31695a");
     assert_eq!(
         read_bft_decisions(&packet[1..]),
         Some(vec![WireDecision { height: 10, block, fat_pointer }])

@@ -127,7 +127,7 @@ reference implementation uses where it differs; it appears nowhere else in the b
 
 **Roster.** The finalizers whose votes count at a BFT height, with their stake: the largest by stake, up to a fixed number. Also called the voting roster, beside the rewards roster that splits the finalizer commission of a block. Defined in [Staking § Rosters](zips/draft-shieldedlabs-crosslink-staking.md#rosters). Code: `VotingRoster`, `active_roster_max_n`.
 
-**Signer bitmap.** The part of a fat pointer that names its signers: one bit per seat of the roster, set at each signer's roster position, followed by the signatures in roster order. Defined in [Trailing Finality § Fat pointer](zips/draft-shieldedlabs-crosslink-finality.md#fat-pointer). Code: `Certificate::signer_bitmap`.
+**Signer bitmap.** The part of a fat pointer that names its signers: 16 bytes, one bit for each of 128 roster positions, set at each signer's position, followed by the signatures in roster order. Defined in [Trailing Finality § Fat pointer](zips/draft-shieldedlabs-crosslink-finality.md#fat-pointer). Code: `Certificate::signer_bitmap`.
 
 **Slash fork.** A hard fork that users adopt by configuring their nodes: it terminates named finalizers, removes them from the voting roster and burns the bonds delegated to them. Defined in [Slash Forks § Terminology](zips/draft-shieldedlabs-crosslink-slash-forks.md#terminology).
 

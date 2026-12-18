@@ -8,7 +8,7 @@
 use super::*;
 use zcash_primitives::bft::{
     BftBlock, Certificate, TFCHash, FatPointerToBftBlock, PubKeyID, Vote as ChainVote,
-    scheme::TaggedSignature, signer_bitmap_len,
+    scheme::TaggedSignature,
 };
 
 /// The chain's high round bit encodes PRECOMMIT, leaving 31 round bits.
@@ -43,9 +43,9 @@ pub(super) fn vote_bytes(config: &Config, content: VoteContent) -> Result<[u8; 7
 /// this boundary does not revalidate those external rules.
 ///
 /// The certificate names each signer by its index in `config`'s members, which
-/// is its position in the host's roster, in a bitmap of
-/// `signer_bitmap_len(active_roster_max_n)` bytes: the network's roster cap,
-/// not this roster's length, sets the bitmap's length.
+/// is its position in the host's roster, in the certificate's fixed 16-byte
+/// bitmap; a config with more members than the network's roster cap
+/// (`active_roster_max_n`, at most the bitmap's 128 seats) is refused.
 pub fn decision_fat_pointer(
     config: &Config,
     active_roster_max_n: usize,
@@ -107,7 +107,7 @@ pub fn decision_fat_pointer(
         return Err(Error::Invalid);
     }
     let round = u32::try_from(p.round).map_err(|_| Error::Invalid)?;
-    let certificate = Certificate::from_signers(signer_bitmap_len(active_roster_max_n), signatures)
+    let certificate = Certificate::from_signers(signatures)
         .ok_or(Error::Invalid)?;
     Ok(FatPointerToBftBlock::from_parts(
         TFCHash(p.id),

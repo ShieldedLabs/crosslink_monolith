@@ -378,8 +378,8 @@ fn bft_info_commitment(bft_info: &BftInfo, signatures_digest: &[u8; 32]) -> [u8;
         .expect("32 byte array")
 }
 
-/// `S`: BLAKE2b-256 of the block's certificate section that follows the header: the signer
-/// bitmap's length, the bitmap, and the signatures.
+/// `S`: BLAKE2b-256 of the block's certificate section that follows the header: the 16-byte
+/// signer bitmap and the signatures.
 pub fn fat_pointer_signatures_digest(fat_pointer: &FatPointerToTFC) -> [u8; 32] {
     let bytes = fat_pointer.certificate.to_bytes();
     blake2b_simd::Params::new()

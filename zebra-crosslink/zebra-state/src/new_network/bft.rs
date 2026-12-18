@@ -1049,8 +1049,8 @@ pub fn roster_for_bft_height(
 /// bind whatever round the template names.
 ///
 /// A bitmap names each position once, in roster order, so duplicates and disorder cannot be
-/// written; a bit past the active roster's end is refused. `voting` does not carry the network's
-/// roster cap, so that the bitmap has the cap's length is the caller's check
+/// written; a bit at or past the active roster's end is refused. `voting` does not carry the
+/// network's roster cap, so that no bit is at or past the cap is the caller's check
 /// (`Certificate::fits_active_roster`): the consensus body check for a PoW block, and
 /// `CHECK_FITS_ROSTER`, `validate`'s previous-pointer check and `check_decided_height` in BFT.
 pub fn certificate_is_valid(fat_pointer: &FatPointerToTFC, bft_height: BftHeight64, voting: &VotingRoster) -> bool {
@@ -1764,8 +1764,7 @@ impl BftRules {
 
         if !new_block.previous_block_fat_ptr.certificate.fits_active_roster(&self.params) {
             tracing::warn!(
-                "Block's previous block fat pointer has a {}-byte signer bitmap naming positions {:?}, not one for the {} seats of the active roster",
-                new_block.previous_block_fat_ptr.certificate.signer_bitmap().len(),
+                "Block's previous block fat pointer has a signer bitmap naming positions {:?}, past the {} seats of the active roster",
                 new_block.previous_block_fat_ptr.certificate.positions().collect::<Vec<_>>(),
                 self.params.active_roster_max_n,
             );
@@ -3139,8 +3138,7 @@ impl BftRunner {
             }
             if does(CHECK_FITS_ROSTER) && !fat_pointer.certificate.fits_active_roster(&self.rules.params) {
                 break 'admit Err(Refusal::refused(format!(
-                    "the fat pointer has a {}-byte signer bitmap naming positions {:?}, not one for the {} seats of the active roster",
-                    fat_pointer.certificate.signer_bitmap().len(),
+                    "the fat pointer has a signer bitmap naming positions {:?}, past the {} seats of the active roster",
                     fat_pointer.certificate.positions().collect::<Vec<_>>(),
                     self.rules.params.active_roster_max_n,
                 )));
@@ -3720,8 +3718,7 @@ fn publish_d28_status(snapshot: &tenderlink::d28::runtime::Snapshot<'_>, address
                     let signature = zcash_primitives::bft::scheme::TaggedSignature::from_bytes(vote.signature.as_bytes())?;
                     Some((vote.content.signer as usize, signature))
                 }).collect();
-                let bitmap_len = zcash_primitives::bft::signer_bitmap_len(snapshot.active_roster_max_n);
-                if let Some(signatures) = signatures.and_then(|signatures| Certificate::from_signers(bitmap_len, signatures)) {
+                if let Some(signatures) = signatures.and_then(Certificate::from_signers) {
                     let certificate = FatPointerToTFC::from_parts(
                         TFCHash(pending.id), pending_height, round, signatures,
                     );
@@ -3875,18 +3872,18 @@ mod tests {
             assert!(certificate_is_valid(&pointer, BftHeight64(height), &voting));
             voting.strict_quorum = false;
             assert!(certificate_is_valid(&pointer, BftHeight64(height), &voting));
-            assert_eq!(pointer.certificate.signer_bitmap(), &[0b11, 0]);
+            assert_eq!(pointer.certificate.signer_bitmap(), &[0b11, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
             assert_eq!(pointer.certificate.signatures()[0].as_bytes(), votes[0].signature.as_bytes());
             assert_eq!(pointer.certificate.signatures()[1].as_bytes(), votes[1].signature.as_bytes());
             // The same bits with the signatures swapped name each signature's signer wrongly.
             let mut swapped = pointer.clone();
             let reversed: Vec<_> = pointer.certificate.signatures().iter().rev().cloned().collect();
-            swapped.certificate = Certificate::from_parts(pointer.certificate.signer_bitmap().to_vec(), reversed).unwrap();
+            swapped.certificate = Certificate::from_parts(*pointer.certificate.signer_bitmap(), reversed).unwrap();
             assert!(!certificate_is_valid(&swapped, BftHeight64(height), &voting));
             // The old chain rule accepts 7/12; D28 deliberately insists on >2/3.
             // This does not change either chain rule or the supplied namespace.
             let mut legacy = pointer.clone();
-            legacy.certificate = Certificate::from_signers(2, [(0, pointer.certificate.signatures()[0].clone())]).unwrap();
+            legacy.certificate = Certificate::from_signers([(0, pointer.certificate.signatures()[0].clone())]).unwrap();
             assert!(certificate_is_valid(&legacy, BftHeight64(height), &voting));
             voting.strict_quorum = true;
             assert!(!certificate_is_valid(&legacy, BftHeight64(height), &voting));
@@ -4741,11 +4738,10 @@ mod tests {
 
     /// A certificate over the 44-byte `template`, signed under `namespace` by `signers`: strictly
     /// increasing indices into `keys`, which are in roster order, so each is its signer's roster
-    /// position. The bitmap is the prototype's twelve seats.
+    /// position.
     fn certificate(template: [u8; zcash_primitives::bft::BFT_INFO_SIZE], keys: &[ed25519_zebra::SigningKey], signers: &[usize], namespace: &VoteNamespace) -> FatPointerToTFC {
         let signed = signers.iter().map(|&i| (i, signature_over(template, &keys[i], namespace)));
-        let bitmap_len = zcash_primitives::bft::signer_bitmap_len(zcash_primitives::bft::PROTOTYPE_PARAMETERS.active_roster_max_n);
-        FatPointerToTFC { vote_for_block_without_finalizer_public_key: template, certificate: Certificate::from_signers(bitmap_len, signed).unwrap() }
+        FatPointerToTFC { vote_for_block_without_finalizer_public_key: template, certificate: Certificate::from_signers(signed).unwrap() }
     }
 
     fn template(height: u64, round_bits: u32) -> [u8; zcash_primitives::bft::BFT_INFO_SIZE] {
@@ -4770,23 +4766,29 @@ mod tests {
         let stranger = ed25519_zebra::SigningKey::from([9; 32]);
         let mut past_the_roster = certificate(good, &keys, &[0, 1, 2], &namespace);
         let mut signed: Vec<_> = past_the_roster.certificate.iter().map(|(i, signature)| (i, signature.clone())).collect();
+        let mut at_the_last_bit = past_the_roster.clone();
+        let mut signed_last = signed.clone();
         signed.push((4, signature_over(good, &stranger, &namespace)));
-        past_the_roster.certificate = Certificate::from_signers(2, signed).unwrap();
+        past_the_roster.certificate = Certificate::from_signers(signed).unwrap();
+        // The bitmap's last bit, 127, far past the roster.
+        signed_last.push((127, signature_over(good, &stranger, &namespace)));
+        at_the_last_bit.certificate = Certificate::from_signers(signed_last).unwrap();
         let mut bad_signature = certificate(good, &keys, &[0, 1, 2], &namespace);
         let mut signatures = bad_signature.certificate.signatures().to_vec();
         signatures[1].body_mut()[0] ^= 1;
-        bad_signature.certificate = Certificate::from_parts(bad_signature.certificate.signer_bitmap().to_vec(), signatures).unwrap();
+        bad_signature.certificate = Certificate::from_parts(*bad_signature.certificate.signer_bitmap(), signatures).unwrap();
         // The same bits with two signatures swapped: each names the other's signer.
         let mut swapped = certificate(good, &keys, &[0, 1, 2], &namespace);
         let mut signatures = swapped.certificate.signatures().to_vec();
         signatures.swap(0, 1);
-        swapped.certificate = Certificate::from_parts(swapped.certificate.signer_bitmap().to_vec(), signatures).unwrap();
+        swapped.certificate = Certificate::from_parts(*swapped.certificate.signer_bitmap(), signatures).unwrap();
         let mut other_round = certificate(good, &keys, &[0, 1, 2], &namespace);
         other_round.vote_for_block_without_finalizer_public_key[40] ^= 1;
 
-        let cases: [(&str, FatPointerToTFC); 9] = [
+        let cases: [(&str, FatPointerToTFC); 10] = [
             ("no signatures", certificate(good, &keys, &[], &namespace)),
             ("a bit past the roster's end", past_the_roster),
+            ("the bitmap's last bit", at_the_last_bit),
             ("signatures under each other's bits", swapped),
             ("stake below the quorum", certificate(good, &keys, &[0, 1], &namespace)),
             ("the wrong height", certificate(template(6, 2 | 0x8000_0000), &keys, &[0, 1, 2], &namespace)),

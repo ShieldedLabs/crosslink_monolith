@@ -77,7 +77,7 @@ use rand_chacha::ChaCha20Rng;
 use rand_pcg::Lcg128CmDxsm64 as SimRng;
 use snow::resolvers::CryptoResolver;
 use tokio::time::Instant;
-use zcash_primitives::bft::{ BftHeight64, Certificate, HashKey, HashKeys, FatPointerToTFC, TMSig, PubKeyID, TFCAndFatPointerToIt, TFC, VoteNamespace, signer_bitmap_len };
+use zcash_primitives::bft::{ BftHeight64, Certificate, HashKey, HashKeys, FatPointerToTFC, TMSig, PubKeyID, TFCAndFatPointerToIt, TFC, VoteNamespace };
 
 // The send tick and the peer gossip period are apparent durations: they are read through
 // `zebra_debug_time::real_duration` before they are waited on. The tick is what actually puts
@@ -435,8 +435,8 @@ pub fn round_data_to_fat_pointer(round_data: &RoundData, roster: &[SortedRosterM
         // The legacy engine signs without a context, so its certificates verify under no hot
         // key (PoC shortcut S9).
         .map(|(roster_i, (_, commit_signature))| (roster_i, (&zcash_primitives::bft::scheme::Signature::Ed25519(commit_signature.0)).into()));
-    let certificate = Certificate::from_signers(signer_bitmap_len(round_data.active_roster_max_n), signed)
-        .expect("increasing indices below the roster cap fit its bitmap");
+    let certificate = Certificate::from_signers(signed)
+        .expect("increasing indices below the roster cap, which is at most the bitmap's seats");
     FatPointerToTFC { vote_for_block_without_finalizer_public_key, certificate }
 }
 

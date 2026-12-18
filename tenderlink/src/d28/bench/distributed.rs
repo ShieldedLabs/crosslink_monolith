@@ -173,7 +173,6 @@ impl DistributedConfig {
         let full = super::full_certificate(self.nodes);
         let parent = |signers: usize| {
             let certificate = zcash_primitives::bft::Certificate::from_signers(
-                full.signer_bitmap().len(),
                 full.iter().take(signers).map(|(i, signature)| (i, signature.clone())),
             )
             .expect("a prefix of a certificate is one");

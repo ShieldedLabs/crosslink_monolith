@@ -568,7 +568,7 @@ fn time_check_fixed() {
     }
 }
 
-/// A pointer with one signature, at position 0 of a one-byte bitmap, for the fat pointer digest
+/// A pointer with one signature, at position 0, for the fat pointer digest
 /// tests.
 fn sample_fat_pointer() -> crate::block::FatPointerToTFC {
     let mut vote_for_block_without_finalizer_public_key = [0; zcash_primitives::bft::BFT_INFO_SIZE];
@@ -578,7 +578,7 @@ fn sample_fat_pointer() -> crate::block::FatPointerToTFC {
     let signature = zcash_primitives::bft::scheme::TaggedSignature::ed25519([2; 64]);
     crate::block::FatPointerToTFC {
         vote_for_block_without_finalizer_public_key,
-        certificate: crate::block::Certificate::from_signers(1, [(0, signature)]).expect("position 0 of eight"),
+        certificate: crate::block::Certificate::from_signers([(0, signature)]).expect("position 0"),
     }
 }
 

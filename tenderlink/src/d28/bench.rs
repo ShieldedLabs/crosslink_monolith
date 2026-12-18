@@ -1625,10 +1625,7 @@ async fn run_inner(
 /// holds: the largest parent certificate a body must leave room for.
 pub(crate) fn full_certificate(nodes: usize) -> zcash_primitives::bft::Certificate {
     let longest = zcash_primitives::bft::scheme::TaggedSignature::longest();
-    zcash_primitives::bft::Certificate::from_signers(
-        zcash_primitives::bft::signer_bitmap_len(nodes),
-        (0..nodes).map(|i| (i, longest.clone())),
-    )
+    zcash_primitives::bft::Certificate::from_signers((0..nodes).map(|i| (i, longest.clone())))
     .expect("a bench roster fits a certificate")
 }
 
@@ -1637,7 +1634,7 @@ pub(crate) fn full_certificate(nodes: usize) -> zcash_primitives::bft::Certifica
 pub(crate) fn with_first_signature_flipped(pointer: FatPointerToBftBlock) -> FatPointerToBftBlock {
     let mut signatures = pointer.certificate.signatures().to_vec();
     signatures[0].body_mut()[0] ^= 1;
-    let certificate = zcash_primitives::bft::Certificate::from_parts(pointer.certificate.signer_bitmap().to_vec(), signatures)
+    let certificate = zcash_primitives::bft::Certificate::from_parts(*pointer.certificate.signer_bitmap(), signatures)
         .expect("the same bitmap and count");
     FatPointerToBftBlock { certificate, ..pointer }
 }
@@ -1668,7 +1665,7 @@ mod tests {
                 .expect("Ed25519 signs");
             (i, (&signature).into())
         });
-        let certificate = zcash_primitives::bft::Certificate::from_signers(zcash_primitives::bft::signer_bitmap_len(n), signatures)
+        let certificate = zcash_primitives::bft::Certificate::from_signers(signatures)
             .expect("increasing signers inside the roster");
         FatPointerToBftBlock::from_parts(TFCHash(id.0), zcash_primitives::bft::BftHeight64(height), 0, certificate)
     }

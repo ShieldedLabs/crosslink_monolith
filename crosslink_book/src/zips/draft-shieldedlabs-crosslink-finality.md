@@ -671,9 +671,8 @@ only if all of the following hold.
 4. Every signature is valid under the hot key of its signer in force at $H$, over the precommit vote
    for the TFC's hash at $H$ and the round the fat pointer names, followed by the vote namespace of
    $H$ unless that is all zero.
-5. Its bitmap is empty if no finalizer signed, and otherwise is
-   $\lceil \mathsf{ROSTER\_SIZE} / 8 \rceil$ bytes with at least one bit set and none at position
-   $\mathsf{ROSTER\_SIZE}$ or above (the voting roster [^crosslink-staking-voting-roster]).
+5. No bit of its bitmap is set at position $\mathsf{ROSTER\_SIZE}$ or above (the voting roster
+   [^crosslink-staking-voting-roster]).
 
 If $S$ is 0, because $V$ is empty, the only valid fat pointer is the one for the genesis TFC.
 
@@ -690,9 +689,10 @@ A certificate does not carry the public keys of its signers. It names each signe
 $V$, and the keys come from the roster and from the rotations in force at $H$. Hot public keys are
 1,344 bytes, and carrying them would double a certificate.
 
-The null fat pointer names no TFC. It is all zero bytes in its fixed part, with no signatures. The
-fat pointer that names the genesis TFC has height 0 and round 0 and no signatures: the genesis TFC
-is decided without votes, and is valid by construction when it is the genesis TFC the node derives.
+The null fat pointer names no TFC. It is all zero bytes in its fixed part and its bitmap, with no
+signatures. The fat pointer that names the genesis TFC has height 0 and round 0 and no signatures:
+the genesis TFC is decided without votes, and is valid by construction when it is the genesis TFC
+the node derives.
 
 A TFC stands as decided on one valid fat pointer; further fat pointers for the same TFC change
 nothing.
@@ -705,13 +705,13 @@ The fixed part of a fat pointer is
 | BFT height | 8 | unsigned integer | The BFT height of the TFC. |
 | Round | 4 | unsigned integer | The round that decided it, with its highest bit set. The bit marks the vote as a precommit; the other 31 bits are the round. |
 
-The certificate follows the fixed part: the bitmap's length in bytes as a 1-byte unsigned integer,
-the bitmap, then one signature for each set bit, in increasing position. Position $i$ is bit
-$i \bmod 8$ of byte $\lfloor i/8 \rfloor$, counting from the least significant bit. A decoder
-refuses a length above 32 before it reads the bitmap, and a non-empty bitmap with no bit set. It
-reads as many signatures as bits are set, so a bitmap whose bits do not count the signatures does
-not decode. Rule 5 is then checked against $\mathsf{ROSTER\_SIZE}$, and rule 2 against the roster of
-the BFT height.
+The certificate follows the fixed part: the bitmap, $\mathsf{CERTIFICATE\_SEATS} / 8$ bytes with no
+length before it, then one signature for each set bit, in increasing position.
+$\mathsf{CERTIFICATE\_SEATS}$ is 128, and $\mathsf{ROSTER\_SIZE}$ MUST NOT exceed it. Position $i$
+is bit $i \bmod 8$ of byte $\lfloor i/8 \rfloor$, counting from the least significant bit. If no
+finalizer signed, the bitmap is all zero and no signature follows. A decoder reads as many
+signatures as bits are set, so a bitmap whose bits do not count the signatures does not decode. Rule
+5 is then checked against $\mathsf{ROSTER\_SIZE}$, and rule 2 against the roster of the BFT height.
 
 TODO: Byte encoding of the signer positions and the signatures under the post-quantum scheme, and the size of the signature entry (2,484 bytes of hot signature each).
 
@@ -757,7 +757,7 @@ of the following 64 bytes.
 - The fat pointer commitment: the BLAKE2b-256 hash, personalized with a 16-byte string, of the 44
   bytes of the fixed part of the fat pointer followed by the signature digest.
 - The signature digest is the BLAKE2b-256 hash, personalized with a 16-byte string, of the encoding
-  of the certificate: the bitmap's length, the bitmap and the signatures.
+  of the certificate: the bitmap and the signatures.
 
 TODO: The three 16-byte personalization strings of the block commitments field.
 

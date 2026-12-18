@@ -780,10 +780,9 @@ pub enum BlockError {
         source: amount::Error,
     },
 
-    #[error("block {hash:?} carries a fat pointer whose {bitmap_len}-byte signer bitmap names positions {positions:?}, not a bitmap for the {cap} seats of the active roster")]
+    #[error("block {hash:?} carries a fat pointer whose signer bitmap names positions {positions:?}, past the {cap} seats of the active roster")]
     FatPointerExceedsActiveRoster {
         hash: zebra_chain::block::Hash,
-        bitmap_len: usize,
         positions: Vec<usize>,
         cap: usize,
     },

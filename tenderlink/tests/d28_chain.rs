@@ -236,10 +236,9 @@ fn exported_decisions_validate_and_roundtrip_without_resigning_or_reordering() {
                             .unwrap();
                     assert!(pointer.validate_signatures_with(&zcash_primitives::bft::VoteNamespace(namespace), |i| c.signer_at(i)));
                     assert_eq!(pointer.points_at_block_hash(), b.blake3_hash());
-                    // The bitmap names the signers' positions in the roster, in the
-                    // network's bitmap length.
+                    // The bitmap names the signers' positions in the roster.
                     assert_eq!(pointer.certificate.positions().collect::<Vec<_>>(), vec![0, 2, 3]);
-                    assert_eq!(pointer.certificate.signer_bitmap(), &[0b1101, 0]);
+                    assert_eq!(pointer.certificate.signer_bitmap()[..2], [0b1101, 0]);
                     let template = pointer.get_vote_template();
                     assert!(template.typ);
                     assert_eq!(template.height, zcash_primitives::bft::BftHeight64(u64::from(height)));

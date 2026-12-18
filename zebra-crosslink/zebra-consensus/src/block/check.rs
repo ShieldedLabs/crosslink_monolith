@@ -150,11 +150,10 @@ pub fn equihash_solution_is_valid(header: &Header) -> Result<(), equihash::Error
     header.solution.check(header)
 }
 
-/// Returns `Ok(())` if `block`'s certificate is empty or has the signer bitmap of `network`'s
-/// active roster: its length for the roster's seats, and no bit past the last seat
-/// (`Certificate::fits_active_roster`). Parsing bounds the bitmap only by `SIGNER_BITMAP_MAX_LEN`,
-/// having no network to read the roster cap from, so this is where the network's own cap
-/// applies, at every height.
+/// Returns `Ok(())` if `block`'s certificate sets no bit at or past the last seat of `network`'s
+/// active roster (`Certificate::fits_active_roster`). Parsing bounds the bitmap only by its fixed
+/// 128 seats, having no network to read the roster cap from, so this is where the network's own
+/// cap applies, at every height.
 pub fn fat_pointer_fits_active_roster(block: &Block, network: &Network, hash: &Hash) -> Result<(), BlockError> {
     let params = network.crosslink_parameters();
     if block.certificate.fits_active_roster(&params) {
@@ -162,7 +161,6 @@ pub fn fat_pointer_fits_active_roster(block: &Block, network: &Network, hash: &H
     } else {
         Err(BlockError::FatPointerExceedsActiveRoster {
             hash: *hash,
-            bitmap_len: block.certificate.signer_bitmap().len(),
             positions: block.certificate.positions().collect(),
             cap: params.active_roster_max_n,
         })

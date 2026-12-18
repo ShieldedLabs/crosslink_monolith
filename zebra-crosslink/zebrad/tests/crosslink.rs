@@ -6,7 +6,7 @@ use chrono::{DateTime, Utc};
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use zcash_keys::address::Address;
-use zcash_primitives::bft::{signer_bitmap_len, BftHeight, BftHeight64, BlockHeight64, VoteNamespace};
+use zcash_primitives::bft::{BftHeight, BftHeight64, BlockHeight64, VoteNamespace};
 use zcash_primitives::transaction::TxId;
 use zebra_chain::{
     block::{
@@ -962,7 +962,9 @@ fn crosslink_block_hashes_without_featurenet_upgrade_2_are_unchanged() {
 /// deterministic signatures (RFC 6979 ECDSA for the transparent input, ed25519 for the bond and
 /// the votes). The values were recorded on dev at 368949a5 with the 256-bit test identities, and
 /// again when an identity became the hash of its cold key and the bond block began to carry the
-/// finalizer's hot-key certificate, and when a certificate came to name its signers by a bitmap.
+/// finalizer's hot-key certificate, when a certificate came to name its signers by a bitmap, and
+/// when that bitmap became a fixed 16 bytes with no length before it (the digest checked with
+/// Python's hashlib; the hashes and signatures over the moved TFC bytes recorded from the code).
 /// The node then loads the scene, so the pinned bytes are also bytes the node accepts.
 #[test]
 fn crosslink_kat_signed_featurenet_upgrade_2_scene() {
@@ -1042,14 +1044,14 @@ fn crosslink_kat_signed_featurenet_upgrade_2_scene() {
         "3b8fb0910d12d3f2d5dc34faf2ba27b5bbe2948e9aa60e4dede9b358f560829b",
         "1703c91198a4cf5948a4e26fd78c9bc5ac33a3d5d5be13950b95f0abc66b6b12",
         "fb0e463a0cd405104ebbd31ff0eb4f7b318ce9cea7dd25534e8e3d214b6f4bea",
-        "1090c90f9443ccd5ab821f54c555eb3ccb9223a2e863737848399a7728d0639f",
+        "c50fc82c445453be904a3bdf76941b5c88324a57071369d0ee637c973a6c17f9",
     ];
     assert_eq!(pow.iter().map(|b| b.hash().to_string()).collect::<Vec<_>>(), recorded_pow);
     // The TFCs' blake3 hashes, heights 0 to 2.
     let recorded_bft = [
-        "819aa0ee5c471484b511e097b5ac4318adc2dedcc8264fa5d0ab2dd12ca5c01c",
-        "ede7a3008ef36ba56ee94772793cef2af2ddb25a65f5993549bf8a030bed8f50",
-        "c8c3013a65db4e6e6823b4bef580da4abbf6e0d2faa71e0821e3c0899ca1dd3f",
+        "7a6903902a00c1efbfea4d27d6b7aa3605b1e1dc225f26fd188758aef90fd993",
+        "35737a940d4fa209c156848cd6019df5fc42b8589e12d4e4f67982d24bb9ae29",
+        "2d4d666710ea0d21efa7f55a4d115423ecef10d610e8572e59377de4191371ee",
     ];
     assert_eq!([&bft0, &bft1, &bft2].map(|bft| hex(&bft.0.block.blake3_hash().0)), recorded_bft);
     // The namespaces: height 1's is the FeaturenetUpgrade2 branch id alone (the slashfork's
@@ -1057,12 +1059,12 @@ fn crosslink_kat_signed_featurenet_upgrade_2_scene() {
     assert_eq!(hex(&namespace_1.0), "9932d22c5895e73c1b19160ea0a0836fe967c8d7004342cb15cc501625a150a5");
     assert_eq!(hex(&namespace_2.0), "4cecc02efa30501f4de097d2e2b734226672c320be3b8869d7f149efc3d6edaa");
     // The fat pointers whole: the vote template (hash, height, round with the commit bit), then
-    // the certificate: the signer bitmap's length (0 for the genesis's, 2 for twelve seats), the
-    // bitmap (position 0) and the signature.
+    // the certificate: the 16-byte signer bitmap (all zero for the genesis's; position 0) and the
+    // signature.
     let recorded_fat_pointers = [
-        "819aa0ee5c471484b511e097b5ac4318adc2dedcc8264fa5d0ab2dd12ca5c01c00000000000000000000008000",
-        "ede7a3008ef36ba56ee94772793cef2af2ddb25a65f5993549bf8a030bed8f500100000000000000000000800201000135d9495f026e0efd0379403ddcfe1b928c4feb81843e68abbbe2a3a6b429b57d9ff4b9334002017f3e86ade65d97f8398779900c5d0919650543ef36779e9107",
-        "c8c3013a65db4e6e6823b4bef580da4abbf6e0d2faa71e0821e3c0899ca1dd3f02000000000000000000008002010001e67c1fe602a18d301ad9704b05207634a98a5550f0d715324cd130f392fe9cdc308476f16fafc4e67bda08a17f0fac96891ce6c0db230cb96a51718a13bebb06",
+        "7a6903902a00c1efbfea4d27d6b7aa3605b1e1dc225f26fd188758aef90fd99300000000000000000000008000000000000000000000000000000000",
+        "35737a940d4fa209c156848cd6019df5fc42b8589e12d4e4f67982d24bb9ae2901000000000000000000008001000000000000000000000000000000011c14e1a4f8eee35b898f0ad007250772019f3a8c7043ed4fe2e3cfe31932534f9c6ed08fec691e0519dee433c3c3accfb885e6f480509df7e9731784e037340a",
+        "2d4d666710ea0d21efa7f55a4d115423ecef10d610e8572e59377de4191371ee020000000000000000000080010000000000000000000000000000000176a0cfd46c57058dbf85229ab08c5377dd67bf711229b584eb569dce5635b696fff5b3016741c50cc3cb60045033b75db172dce61f930a965dbb2569128f1a0a",
     ];
     assert_eq!([&bft0, &bft1, &bft2].map(|bft| hex(&bft.0.fat_ptr.to_bytes())), recorded_fat_pointers);
     // The citing block's pointer digest (BLAKE2b-256, personalized "ZcashCLFatPtrHsh", over
@@ -1070,8 +1072,8 @@ fn crosslink_kat_signed_featurenet_upgrade_2_scene() {
     // binds it.
     let height = honest.coinbase_height().expect("generated blocks have a height");
     let digest = zebra_chain::block::fat_pointer_digest_at(&network, height, &honest.fat_pointer());
-    assert_eq!(hex(&digest), "36a6a64ca1b654a8d717bf490e9228260229d6f844b6d8b7224b3829c9036f2d");
-    assert_eq!(hex(&honest.header.commitment_bytes.0), "b0faa27f2c7872f6d6f438cb8cf81d8207cc752b9ffe899e6aef926e486c002f");
+    assert_eq!(hex(&digest), "8c18183ef249558b0aae654578ff225f6d04773638e692a57a0b05ff456b0347");
+    assert_eq!(hex(&honest.header.commitment_bytes.0), "e6355708dc7dd907fcd90e4fa33743c074e3fe2806cdb2430dda4aaeb1089a2c");
 
     tf.push_instr_load_pos(&bft0, 0);
     tf.push_instr_load_pos(&bft1, 0);
@@ -4157,8 +4159,8 @@ fn vote_signature_over(template: [u8; 44], seed: &[u8], vote_namespace: &VoteNam
 }
 
 /// A fat pointer whose vote bytes are `template`, signed by the finalizers with `signer_seeds`,
-/// each at its position in `roster`, in the signer bitmap of the harness's twelve seats; the
-/// bitmap puts the signatures in roster order whatever order the seeds come in. For certificates
+/// each at its position in `roster`; the bitmap puts the signatures in roster order whatever order
+/// the seeds come in. For certificates
 /// a node would not make: the template is taken as given.
 fn certificate_over(template: [u8; 44], roster: &[PubKeyID], signer_seeds: &[&[u8]], vote_namespace: &VoteNamespace) -> FatPointerToTFC {
     let mut signed: Vec<_> = signer_seeds
@@ -4170,8 +4172,7 @@ fn certificate_over(template: [u8; 44], roster: &[PubKeyID], signer_seeds: &[&[u
         })
         .collect();
     signed.sort_by_key(|(position, _)| *position);
-    let certificate = Certificate::from_signers(signer_bitmap_len(HARNESS_PARAMETERS.active_roster_max_n), signed)
-        .expect("distinct signers within the harness's seats");
+    let certificate = Certificate::from_signers(signed).expect("distinct signers within the bitmap's seats");
     FatPointerToTFC { vote_for_block_without_finalizer_public_key: template, certificate }
 }
 
@@ -4180,7 +4181,7 @@ fn certificate_over(template: [u8; 44], roster: &[PubKeyID], signer_seeds: &[&[u
 fn with_signature_flipped(pointer: &FatPointerToTFC, index: usize) -> FatPointerToTFC {
     let mut signatures = pointer.certificate.signatures().to_vec();
     signatures[index].body_mut()[0] ^= 1;
-    let certificate = Certificate::from_parts(pointer.certificate.signer_bitmap().to_vec(), signatures)
+    let certificate = Certificate::from_parts(*pointer.certificate.signer_bitmap(), signatures)
         .expect("the same bitmap and count");
     FatPointerToTFC { certificate, ..pointer.clone() }
 }
@@ -7023,7 +7024,7 @@ fn fat_pointer_certificates_across_featurenet_upgrade_2(upgrade: Option<u32>) {
     let mut swapped = honest.clone();
     let mut signatures = honest.certificate.signatures().to_vec();
     signatures.reverse();
-    swapped.certificate = Certificate::from_parts(honest.certificate.signer_bitmap().to_vec(), signatures).expect("the same bitmap and count");
+    swapped.certificate = Certificate::from_parts(*honest.certificate.signer_bitmap(), signatures).expect("the same bitmap and count");
     let mut other_round = honest.clone();
     other_round.vote_for_block_without_finalizer_public_key[40] = 1;
     let bad_signature = with_signature_flipped(&honest, 4);
@@ -7248,8 +7249,8 @@ fn crosslink_block_whose_body_certificate_is_not_the_committed_one_is_refused_co
 }
 
 /// The body check (`block_check_body`) first holds the block's certificate section to the active
-/// roster's seats: a copy of the honest block whose two-byte bitmap also names position 12, a
-/// spare bit past the twelve seats, is refused there, before any certificate or commitment check.
+/// roster's seats: a copy of the honest block whose bitmap also names position 12, the first bit
+/// past the twelve seats, is refused there, before any certificate or commitment check.
 /// The control's copy carries ten, all real, and fails only the commitment.
 fn header_check_counts_the_body_certificate(name: &'static str, over_the_cap: bool) {
     set_test_name(name);
@@ -7259,14 +7260,14 @@ fn header_check_counts_the_body_certificate(name: &'static str, over_the_cap: bo
         let seats = TWELVE_SEATS_PARAMETERS.active_roster_max_n;
         let mut signed: Vec<_> = body.certificate.iter().map(|(i, signature)| (i, signature.clone())).collect();
         signed.push((seats, body.certificate.signatures()[0].clone()));
-        body.certificate = Certificate::from_signers(body.certificate.signer_bitmap().len(), signed).expect("position 12 is in a two-byte bitmap");
+        body.certificate = Certificate::from_signers(signed).expect("position 12 is in the bitmap's 128 seats");
         assert!(!body.certificate.fits_active_roster(&TWELVE_SEATS_PARAMETERS));
     }
     let copy = block_with_certificate(&tip.honest_block, body);
 
     tf.push_instr_load_pow(&copy, SHOULD_FAIL);
     if over_the_cap {
-        tf.push_instr_expect_rejection_reason("not a bitmap for the 12 seats of the active roster", 0);
+        tf.push_instr_expect_rejection_reason("past the 12 seats of the active roster", 0);
     } else {
         tf.push_instr_expect_rejection_reason("InvalidChainHistoryBlockTxAuthCommitment", 0);
     }
@@ -7278,8 +7279,8 @@ fn header_check_counts_the_body_certificate(name: &'static str, over_the_cap: bo
     test_bytes(tf.write_to_bytes());
 }
 
-/// A block's certificate section is its signer bitmap and then one signature per set bit, and
-/// nothing else marks where it ends: a peer's copy of the honest block with one bit more set than
+/// A block's certificate section is its 16-byte signer bitmap and then one signature per set bit,
+/// and nothing else marks where it ends: a peer's copy of the honest block with one bit more set than
 /// it has signatures reads the start of the transactions as another signature, and one with a bit
 /// fewer reads its last signature as the transactions. Neither parses, so each is refused and
 /// its peer dropped; the honest block then commits from another peer. The control serves the
@@ -7290,7 +7291,7 @@ fn certificate_bits_against_its_signatures(name: &'static str, bits: Option<Cert
     let mut bytes = tip.honest_block.zcash_serialize_to_vec().expect("a block serializes");
     let section = tip.honest_block.header.zcash_serialize_to_vec().expect("a header serializes").len();
     let bitmap = tip.honest.certificate.signer_bitmap();
-    assert_eq!(bytes[section..section + 1 + bitmap.len()], [&[bitmap.len() as u8][..], bitmap].concat()[..], "the section opens with the bitmap");
+    assert_eq!(bytes[section..section + bitmap.len()], bitmap[..], "the section opens with the bitmap, with no length before it");
     let positions: Vec<usize> = tip.honest.certificate.positions().collect();
     let flip = match bits {
         None => None,
@@ -7298,7 +7299,7 @@ fn certificate_bits_against_its_signatures(name: &'static str, bits: Option<Cert
         Some(CertificateBits::OneFewer) => positions.last().copied(),
     };
     if let Some(position) = flip {
-        bytes[section + 1 + position / 8] ^= 1 << (position % 8);
+        bytes[section + position / 8] ^= 1 << (position % 8);
         assert!(Block::zcash_deserialize(&bytes[..]).is_err(), "the bits no longer count the signatures, so the block does not parse");
     }
 
@@ -7341,8 +7342,7 @@ fn crosslink_certificate_with_a_bit_more_than_its_signatures_is_refused_control(
 }
 
 /// A certificate names its signers by bit, and a bit is a seat of the height's roster: the bitmap
-/// is the network's length (two bytes for twelve seats), so it has bits past a roster with fewer
-/// members than seats. The node imports BFT height 1 of the four-member scene with a certificate
+/// has 128 seats, so it has bits past a roster with fewer members than the network's seats. The node imports BFT height 1 of the four-member scene with a certificate
 /// whose bitmap also names position 4, past the roster's end but within the seats, so only the
 /// roster's length refuses it. The control imports the three synthetic finalizers' certificate
 /// alone, which is accepted: their bits are their roster positions, around the node's.
@@ -7362,7 +7362,7 @@ fn decision_naming_a_seat_past_the_roster(name: &'static str, past_the_roster: b
     if past_the_roster {
         let mut signed: Vec<_> = fat_ptr.certificate.iter().map(|(i, signature)| (i, signature.clone())).collect();
         signed.push((roster.len(), fat_ptr.certificate.signatures()[0].clone()));
-        fat_ptr.certificate = Certificate::from_signers(fat_ptr.certificate.signer_bitmap().len(), signed).expect("position 4 is in a two-byte bitmap");
+        fat_ptr.certificate = Certificate::from_signers(signed).expect("position 4 is in the bitmap's 128 seats");
         assert!(fat_ptr.certificate.fits_active_roster(&BFT_ROUNDS_PARAMETERS), "within the seats, so the roster cap does not refuse it");
         positions.push(roster.len());
         assert_eq!(fat_ptr.certificate.positions().collect::<Vec<_>>(), positions);
@@ -8177,7 +8177,7 @@ fn crosslink_bft_equivocation_is_kept_as_local_evidence_control() {
 }
 
 /// A fat pointer for `block` at `height`, round 0, signed by each identity with the key given, at
-/// the roster position given, in the harness's twelve-seat bitmap.
+/// the roster position given.
 fn certificate_signed_by(block: &TFC, height: u64, signers: &[(usize, [u8; 32], &zcash_primitives::bft::scheme::SecretKey)]) -> FatPointerToTFC {
     let unsigned = FatPointerToTFC::from_parts(block.blake3_hash(), BftHeight64(height), 0, Certificate::EMPTY);
     let template = unsigned.vote_for_block_without_finalizer_public_key;
@@ -8192,8 +8192,7 @@ fn certificate_signed_by(block: &TFC, height: u64, signers: &[(usize, [u8; 32], 
         })
         .collect();
     signed.sort_by_key(|(position, _)| *position);
-    let certificate = Certificate::from_signers(signer_bitmap_len(HARNESS_PARAMETERS.active_roster_max_n), signed)
-        .expect("distinct signers within the harness's seats");
+    let certificate = Certificate::from_signers(signed).expect("distinct signers within the bitmap's seats");
     FatPointerToTFC { vote_for_block_without_finalizer_public_key: template, certificate }
 }
 

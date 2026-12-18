@@ -24,18 +24,19 @@ use super::{non_transaction_block_bytes, select_mempool_transactions};
 #[test]
 fn reserves_header_and_transaction_count_bytes() {
     // 140 bytes of fixed-size header fields, a 1344-byte solution behind its 3-byte
-    // length, the 44-byte bft_info, an empty certificate section (its bitmap length, 0), and the
-    // transaction count.
+    // length, the 44-byte bft_info, an empty certificate section (the 16-byte all-zero signer
+    // bitmap), and the transaction count.
     let empty = non_transaction_block_bytes(&FatPointerToTFC::null());
-    assert_eq!(empty, 140 + 3 + 1344 + 44 + 1 + 3);
+    assert_eq!(empty, 140 + 3 + 1344 + 44 + 16 + 3);
 
-    // Twelve signers add a two-byte bitmap and a tagged signature each: 65 bytes for Ed25519.
+    // Twelve signers add a tagged signature each: 65 bytes for Ed25519. The bitmap is the same
+    // 16 bytes.
     let signature = zcash_primitives::bft::scheme::TaggedSignature::ed25519([0; 64]);
     let signed = FatPointerToTFC {
         vote_for_block_without_finalizer_public_key: [0; zcash_primitives::bft::BFT_INFO_SIZE],
-        certificate: Certificate::from_signers(2, (0..12).map(|i| (i, signature.clone()))).unwrap(),
+        certificate: Certificate::from_signers((0..12).map(|i| (i, signature.clone()))).unwrap(),
     };
-    assert_eq!(non_transaction_block_bytes(&signed), empty + 2 + 12 * 65);
+    assert_eq!(non_transaction_block_bytes(&signed), empty + 12 * 65);
 }
 
 #[test]
@@ -153,12 +154,12 @@ fn twelve_signer_bonsai_certificate_block_fits() {
     assert_eq!(bonsai.as_bytes().len(), 7_813);
     let mut pointer = FatPointerToTFC::null();
     pointer.vote_for_block_without_finalizer_public_key[40..].copy_from_slice(&0x8000_0000u32.to_le_bytes());
-    pointer.certificate = Certificate::from_signers(2, (0..12).map(|i| (i, bonsai.clone()))).unwrap();
-    assert_eq!(pointer.certificate.serialized_size(), 1 + 2 + 12 * 7_813);
+    pointer.certificate = Certificate::from_signers((0..12).map(|i| (i, bonsai.clone()))).unwrap();
+    assert_eq!(pointer.certificate.serialized_size(), 16 + 12 * 7_813);
 
     let reserved = non_transaction_block_bytes(&pointer);
-    assert_eq!(reserved, non_transaction_block_bytes(&FatPointerToTFC::null()) + 2 + 12 * 7_813);
-    assert_eq!(reserved, 95_293);
+    assert_eq!(reserved, non_transaction_block_bytes(&FatPointerToTFC::null()) + 12 * 7_813);
+    assert_eq!(reserved, 95_306);
     assert!(FEATURENET_SMALL_BLOCK_BYTES - (reserved as u64) < 5_000);
 
     let network = Network::new_default_testnet();

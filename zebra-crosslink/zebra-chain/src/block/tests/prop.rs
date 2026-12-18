@@ -233,11 +233,11 @@ proptest! {
             Some(signature) => {
                 let body = signature.body_mut();
                 body[changed_byte.index(body.len())] ^= 1 << changed_bit;
-                Certificate::from_parts(pointer.certificate.signer_bitmap().to_vec(), signatures)
+                Certificate::from_parts(*pointer.certificate.signer_bitmap(), signatures)
                     .expect("the same bitmap and count")
             }
-            None => Certificate::from_signers(1, [(0, zcash_primitives::bft::scheme::TaggedSignature::ed25519([0; 64]))])
-                .expect("position 0 of eight"),
+            None => Certificate::from_signers([(0, zcash_primitives::bft::scheme::TaggedSignature::ed25519([0; 64]))])
+                .expect("position 0"),
         };
         for changed in [changed_info, changed_signatures, other_pointer] {
             prop_assert_eq!(

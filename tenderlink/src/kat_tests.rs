@@ -136,9 +136,10 @@ fn kat_proposer() {
 }
 
 /// K7: the fat pointer a decision carries: the signed vote bytes without the key, then the
-/// certificate: the signer bitmap's length (13 bytes for a hundred seats), the bitmap (positions
-/// 0 and 3, so 0x09 then twelve zero bytes), and each precommit's tagged signature in roster
-/// order. zcash_primitives reads and checks it as these bytes.
+/// certificate: the 16-byte signer bitmap with no length before it (positions 0 and 3, so 0x09
+/// then fifteen zero bytes; derived by hand from the previous encoding's `0d 09` and twelve zero
+/// bytes), and each precommit's tagged signature in roster order. zcash_primitives reads and
+/// checks it as these bytes.
 #[test]
 fn kat_round_data_to_fat_pointer() {
     let roster = kat_roster(&[1, 1, 1, 1]);
@@ -159,7 +160,7 @@ fn kat_round_data_to_fat_pointer() {
     let fat_pointer = round_data_to_fat_pointer(&rd, &roster);
     kat("fat pointer vote bytes", &fat_pointer.vote_for_block_without_finalizer_public_key, "0303030303030303030303030303030303030303030303030303030303030303080706050403020105000080");
     assert_eq!(fat_pointer.certificate.positions().collect::<Vec<_>>(), vec![0, 3]);
-    kat("fat pointer bytes", &fat_pointer.to_bytes(), "03030303030303030303030303030303030303030303030303030303030303030807060504030201050000800d0900000000000000000000000001d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d001d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3");
+    kat("fat pointer bytes", &fat_pointer.to_bytes(), "03030303030303030303030303030303030303030303030303030303030303030807060504030201050000800900000000000000000000000000000001d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d001d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3");
     let expected = FatPointerToTFC::from_parts(TFCHash::from(proposal_id), KAT_HEIGHT, 5, fat_pointer.certificate.clone());
     assert_eq!(fat_pointer.to_bytes(), expected.to_bytes(), "tenderlink and zcash_primitives disagree on a fat pointer");
     let votes = fat_pointer.votes(|i| roster.get(i).map(|m| (m.pub_key, ()))).expect("every signer is in the roster");

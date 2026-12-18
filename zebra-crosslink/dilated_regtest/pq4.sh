@@ -110,8 +110,8 @@ height_of_hash() { num "$(rpc "$1" getblock "[\"$2\",1]" | jq -r '.result.height
 
 # Prints the certificate section of PoW block $2 on node $1 as "count tags sizes section_bytes
 # block_bytes", read from the block's raw bytes: the header (from logical version 5 ending in the
-# 44-byte bft_info), then the certificate: the signer bitmap's length (1 byte), the bitmap, and one
-# tagged signature per set bit.
+# 44-byte bft_info), then the certificate: the 16-byte signer bitmap, with no length before it, and
+# one tagged signature per set bit.
 block_certificate() {
   local hex p v b sol n i tag len tags="" sizes="" start bits byte
   hex=$(rpc "$1" getblock "[\"$2\",0]" | jq -r '.result // empty' 2>/dev/null); [ -n "$hex" ] || return 1
@@ -125,8 +125,8 @@ block_certificate() {
   p=$((p + 2 * sol))
   [ "$v" -ge 5 ] || { echo "0 - - 0 $(( ${#hex} / 2 ))"; return 0; }
   p=$((p + 2 * 44)); start=$p
-  bits=$((16#${hex:p:2})); p=$((p + 2)); n=0
-  for ((i = 0; i < bits; i++)); do
+  n=0
+  for ((i = 0; i < 16; i++)); do
     byte=$((16#${hex:p:2})); p=$((p + 2))
     while (( byte )); do n=$((n + (byte & 1))); byte=$((byte >> 1)); done
   done
@@ -159,8 +159,7 @@ per_height() {
 
 # Each of node $1's bft.pq_stats lines that breaks the certificate shape: height 0 (the bootstrap's
 # genesis) has no signers, and every later certificate a quorum (3 of 4) of Bonsai signatures of
-# the Bonsai size, its section the bitmap's length byte, a bitmap of 1 to 32 bytes with room for
-# the signers, and the signatures. Prints one line per fault.
+# the Bonsai size, its section the 16-byte bitmap and the signatures. Prints one line per fault.
 bad_pq_lines() {
   pq_lines "$1" | awk -v tag="$BONSAI_TAG" -v size="$BONSAI_SIG_BYTES" '
     function get(key,   m) { if (match($0, " " key "=\"?[^ \"]*")) { m = substr($0, RSTART + length(key) + 2, RLENGTH - length(key) - 2); sub(/^"/, "", m); return m } return "" }
@@ -172,8 +171,7 @@ bad_pq_lines() {
       k = split(tags, t, ","); for (i = 1; i <= k; i++) if (t[i] != tag) { bad = bad " tag " t[i] ";"; break }
       j = split(sizes, z, ","); for (i = 1; i <= j; i++) if (z[i] != size) { bad = bad " size " z[i] ";"; break }
       if (k != n || j != n) bad = bad " " k " tags and " j " sizes for " n " signers;"
-      bitmap = section - 1 - n * size
-      if (bitmap < 1 || bitmap > 32 || 8 * bitmap < n) bad = bad " section " section " B;"
+      if (section != 16 + n * size) bad = bad " section " section " B;"
       if (bad != "") print "height " h ":" bad
     }'
 }
