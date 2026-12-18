@@ -195,11 +195,17 @@ impl VotingRoster {
         fat_pointer.validate_signatures_with(&self.vote_namespace, |position| self.member_at(position))
     }
 
-    /// The identities of `certificate`'s signers, for reports and displays: a bit past the
-    /// roster's end, which no valid certificate has, names nobody and is left out.
+    /// The identities of `certificate`'s signers; see [`signer_identities_in`].
     pub fn signer_identities(&self, certificate: &Certificate) -> Vec<PubKeyID> {
-        certificate.positions().filter_map(|position| self.roster.get(position)).map(|member| member.pub_key).collect()
+        signer_identities_in(&self.roster, certificate)
     }
+}
+
+/// The identities of `certificate`'s signers by `roster`, the active roster of its height in
+/// roster order, for reports and displays: a bit past the roster's end, which no valid
+/// certificate has, names nobody and is left out.
+pub fn signer_identities_in(roster: &[SortedRosterMember], certificate: &Certificate) -> Vec<PubKeyID> {
+    certificate.positions().filter_map(|position| roster.get(position)).map(|member| member.pub_key).collect()
 }
 
 /// How many of the newest decided TFCs stay in memory. A block weighs about 15 KB, and
@@ -2438,7 +2444,7 @@ fn note_conflicting_quorum(bft_state: &TMState) {
         }
         let how = format!("tenderlink holds a quorum of precommits in round {} for", round.round);
         let certificate = tenderlink::round_data_to_fat_pointer(round, &round.roster);
-        let signers = certificate.certificate.positions().filter_map(|i| round.roster.get(i)).map(|member| member.pub_key).collect();
+        let signers = signer_identities_in(&round.roster, &certificate.certificate);
         report_conflicting_quorum(height, stored, &certificate, signers, &how);
     }
 }
