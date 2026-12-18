@@ -9,6 +9,7 @@
 run enters a NEW rootless Linux user+network namespace, enables only its loopback,
 and runs all nodes and RPC clients there. No host-network fallback or root is used.
 STP binds wildcard UDP internally, so loopback peer strings alone are NOT isolation.
+Windows has no such namespace: there run uses the host network, and says so.
 check and selftest never start nodes, enter namespaces, or bind sockets.
 
 Every run owns a new private directory, preserved on success AND failure. No existing
@@ -56,6 +57,8 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
+import _thread
 import time
 import tomllib
 import unittest
@@ -67,7 +70,8 @@ HERE = Path(__file__).resolve().parent
 STAKING, ROSTER, ACTIVATION = 150, 300, 450
 BOND = 10_000_000
 FINALIZER = re.compile(r" event=finalizer\.address [^\n]*?\baddress=(zfinv1[A-Za-z0-9_-]+)")
-WALLET_STP = re.compile(r"Crosslink STP address: (\S+)")
+# The log carries the address twice, bare and as the end of a quoted field, in either order.
+WALLET_STP = re.compile(r'Crosslink STP address: ([^\s"]+)')
 # A node's transport key follows from its identity seed string alone (blake3, which the
 # standard library lacks), so these are the keys of the seeds dilated_regtest/net4.sh uses.
 TRANSPORT_MAGIC = "-fCmrBqp"
@@ -126,7 +130,8 @@ def new_output(path):
 
 def pin_binary(source, root, name="zebrad"):
     """Run every boot from one owned copy, even if a build replaces the source."""
-    pinned = root / name
+    # Windows runs a file only under its executable suffix.
+    pinned = root / (name + source.suffix if WINDOWS else name)
     with source.open("rb") as src, pinned.open("xb") as dst:
         shutil.copyfileobj(src, dst)
     pinned.chmod(0o500)
@@ -357,13 +362,19 @@ class Wallet:
     def start(self, stp):
         require(self.proc is None, "wallet is already running")
         # An explicit seed file is created fresh; the wallet never imports a node's seed for it.
+        own, config = {"start_new_session": True}, []
+        if WINDOWS:
+            # Windows finds the wallet's data directory without consulting the environment, so
+            # HOME cannot keep this wallet away from the user's own config: name an empty one.
+            (self.path / "wallet.toml").write_text("")
+            own, config = {"creationflags": subprocess.CREATE_NO_WINDOW}, ["--config", str(self.path / "wallet.toml")]
         with self.log.open("xb") as output:
             self.proc = subprocess.Popen(
-                [str(self.args.wallet), "--headless", "--stp", stp, "--faucet",
+                [str(self.args.wallet), "--headless", *config, "--stp", stp, "--faucet",
                  "--rpc-listen", f"127.0.0.1:{self.rpc_port}",
                  "--seed-file", str(self.path / "wallet.seed")],
                 cwd=self.path, env=clean_env(self.path / "home"), stdin=subprocess.DEVNULL,
-                stdout=output, stderr=subprocess.STDOUT, start_new_session=True)
+                stdout=output, stderr=subprocess.STDOUT, **own)
         say(f"wallet pid={self.proc.pid} rpc={self.rpc_port} stp={stp}")
 
     def alive(self):
@@ -376,6 +387,11 @@ class Wallet:
     def stop(self):
         proc, self.proc = self.proc, None
         if proc is None or proc.poll() is not None:
+            return
+        if WINDOWS:
+            # The wallet answers no console event on Windows, so there is nothing gentler to send.
+            proc.kill()
+            proc.wait(timeout=10)
             return
         try:
             os.killpg(proc.pid, signal.SIGTERM)
@@ -587,10 +603,9 @@ class Network:
         roster = self.source.rpc("get_tfl_roster_with_addresses")
         members = [m for m in roster if m["finalizer_address"] == victim.finalizer]
         require(len(members) == 1, "restarted finalizer is not uniquely present in roster")
-        key = bytes.fromhex(members[0]["pub_key"])
-        require(len(key) == 32, "malformed restarted finalizer key")
-        # Roster keys use raw hex; PubKeyID's pointer serde uses reversed hex.
-        signer = key[::-1].hex()
+        # The roster and the pointer print a key the same way, byte-reversed.
+        signer = members[0]["pub_key"]
+        require(len(bytes.fromhex(signer)) == 32, "malformed restarted finalizer key")
         floor = max([before_signing] + [certificate(n.rpc("get_tfl_fat_pointer_to_bft_chain_tip"))["height"]
                                        for n in self.active()])
         def signed():
@@ -758,10 +773,13 @@ class Network:
 
 
 def netns_id():
-    return os.readlink("/proc/self/ns/net")
+    return "host" if WINDOWS else os.readlink("/proc/self/ns/net")
 
 
 def enter_namespace(args):
+    if WINDOWS:
+        say("Windows has no network namespace: the nodes run on the host network")
+        return
     if args.parent_netns is None:
         argv = [shutil.which("unshare"), "--user", "--map-root-user", "--net", "--",
                 sys.executable, str(Path(__file__).resolve()), *sys.argv[1:],
@@ -778,9 +796,10 @@ def enter_namespace(args):
 
 
 def preflight(args):
-    require(sys.platform == "linux", "this harness requires Linux rootless network namespaces")
-    for tool in ("unshare", "ip"):
-        require(shutil.which(tool), f"missing prerequisite: {tool}")
+    if not WINDOWS:
+        require(sys.platform == "linux", "this harness requires Linux rootless network namespaces")
+        for tool in ("unshare", "ip"):
+            require(shutil.which(tool), f"missing prerequisite: {tool}")
     require(args.binary is not None, "--binary is required for check/run")
     require(args.wallet is not None, "--wallet is required for check/run")
     args.binary = args.binary.expanduser().resolve(strict=True)
@@ -843,7 +862,7 @@ def selftest():
                 all_ports.update(p.values())
                 cfg = tomllib.loads(render(template, Path('/NEW/space and "quote'), i, args,
                                           ["[::ffff:127.0.0.1]:28002:magic:key"]))
-                self.assertEqual(cfg["state"]["cache_dir"], f'/NEW/space and "quote/node{i}/state')
+                self.assertEqual(cfg["state"]["cache_dir"], str(Path('/NEW/space and "quote') / f"node{i}" / "state"))
                 self.assertFalse(cfg["network"]["cache_dir"])
                 self.assertFalse(cfg["network"]["initial_testnet_peers"])
                 self.assertTrue(cfg["state"]["network_connect_only"])
@@ -900,7 +919,13 @@ def selftest():
                     new_output(out)
                 self.assertEqual(sentinel.read_text(), "unchanged")
                 link = root / "dangling"
-                link.symlink_to(root / "missing")
+                try:
+                    link.symlink_to(root / "missing")
+                except OSError:
+                    # Windows grants symbolic links only to a privileged account.
+                    if not WINDOWS:
+                        raise
+                    return
                 with self.assertRaises(Failure):
                     new_output(link)
 
@@ -960,7 +985,7 @@ def selftest():
             self.assertNotIn("NEXTEST_TEST_GLOBAL_SLOT", env)
             self.assertNotIn("SENTRY_DSN", env)
             self.assertNotIn("DISPLAY", env)
-            self.assertEqual(env["HOME"], "/NEW/home")
+            self.assertEqual(env["HOME"], str(Path("/NEW/home")))
 
         def test_reaped_pid_never_signalled(self):
             with tempfile.TemporaryDirectory(prefix="d28-selftest-") as temp:
@@ -968,11 +993,21 @@ def selftest():
                 node = Node(0, Path(temp), args, time.monotonic() + 2)
                 node.proc = mock.Mock(returncode=0)
                 node.proc.poll.return_value = 0
-                with mock.patch("os.killpg") as kill:
+                with mock.patch(__name__ + ".signal_node") as kill:
                     node.stop(strict=False)
                     node.stop(strict=False)
                     kill.assert_not_called()
 
+        @unittest.skipIf(WINDOWS, "Windows signals a node through its console")
+        def test_signals_go_to_the_process_group(self):
+            proc = mock.Mock(pid=123456)
+            with mock.patch("os.killpg") as kill:
+                signal_node(proc)
+                signal_node(proc, crash=True)
+            self.assertEqual(kill.call_args_list, [mock.call(proc.pid, signal.SIGINT),
+                                                  mock.call(proc.pid, signal.SIGKILL)])
+
+        @unittest.skipIf(WINDOWS, "Windows has no network namespace")
         def test_namespace_host_refused(self):
             args = parse_args(["run"])
             args.parent_netns = "same"
@@ -981,6 +1016,7 @@ def selftest():
                     enter_namespace(args)
                 launch.assert_not_called()
 
+        @unittest.skipIf(WINDOWS, "Windows has no network namespace")
         def test_namespace_only_loopback(self):
             args = parse_args(["run"])
             args.parent_netns = "parent"
@@ -1001,16 +1037,19 @@ def selftest():
                 node = Node(0, Path(temp), args, time.monotonic() + 2)
                 proc = mock.Mock(pid=123456, returncode=0)
                 proc.poll.return_value = None
-                with mock.patch("subprocess.Popen", return_value=proc) as launch, mock.patch("os.killpg") as kill:
+                with mock.patch("subprocess.Popen", return_value=proc) as launch, \
+                        mock.patch(__name__ + ".signal_node") as kill:
                     node.start("first config")
                     self.assertEqual(launch.call_args.args[0][-1:], ["start"])
-                    self.assertTrue(launch.call_args.kwargs["start_new_session"])
+                    if WINDOWS:
+                        self.assertEqual(launch.call_args.kwargs["creationflags"], subprocess.CREATE_NEW_CONSOLE)
+                    else:
+                        self.assertTrue(launch.call_args.kwargs["start_new_session"])
                     self.assertEqual(launch.call_args.kwargs["cwd"], node.path)
                     node.stop()
                     node.start("second config")
                     node.stop(crash=True)
-                    self.assertEqual(kill.call_args_list, [mock.call(proc.pid, signal.SIGINT),
-                                                          mock.call(proc.pid, signal.SIGKILL)])
+                    self.assertEqual(kill.call_args_list, [mock.call(proc, False), mock.call(proc, True)])
                 self.assertEqual((node.path / "boot1.toml").read_text(), "first config")
                 self.assertEqual((node.path / "boot2.toml").read_text(), "second config")
                 self.assertTrue((node.path / "boot1.log").exists())
@@ -1051,9 +1090,9 @@ def selftest():
                     def sample(height, signer):
                         return [{"node": 0, "certificate": {"height": height},
                                  "pointer": {"signatures": [{"pub_key": signer}]}}]
-                    attempts = [sample(floor, key[::-1].hex()),
-                                sample(floor + 1, key.hex()),  # wrong serde byte order
-                                sample(floor + 2, key[::-1].hex())]
+                    attempts = [sample(floor, key.hex()),
+                                sample(floor + 1, key[::-1].hex()),  # wrong serde byte order
+                                sample(floor + 2, key.hex())]
                     def wait(what, predicate, mine=False):
                         self.assertTrue(mine)
                         self.assertIsNone(predicate())
@@ -1149,10 +1188,17 @@ def main():
     network = Network(args, root, template)
     def interrupted(signum, _frame):
         raise Failure(f"interrupted by signal {signum}")
-    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGALRM):
+    signals = (signal.SIGINT, signal.SIGTERM) if WINDOWS else (signal.SIGINT, signal.SIGTERM, signal.SIGALRM)
+    for sig in signals:
         signal.signal(sig, interrupted)
     # Blocking waits are bounded by the deadline, but this stops a stuck one; cleanup then runs.
-    signal.alarm(args.timeout + 5)
+    if WINDOWS:
+        # Windows has no alarm signal: a timer interrupts the main thread as Ctrl-C would.
+        alarm = threading.Timer(args.timeout + 5, _thread.interrupt_main)
+        alarm.daemon = True
+        alarm.start()
+    else:
+        signal.alarm(args.timeout + 5)
     result = {"status": "FAIL"}
     try:
         result = network.run()
@@ -1161,7 +1207,7 @@ def main():
         say(result["error"])
     finally:
         # Ignore repeated interrupts during bounded child cleanup; never abandon live children.
-        for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGALRM):
+        for sig in signals:
             signal.signal(sig, signal.SIG_IGN)
         try:
             network.wallet.stop()
