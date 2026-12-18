@@ -6542,12 +6542,16 @@ fn crosslink_bft_decision_whose_snapshot_was_dropped_is_parked_not_aborted() {
     }
     tf.push_instr_expect_pow_chain_length(213, 0);
 
-    // The rest of the roster precommits it, which decides it on the engine's next tick. The node
-    // parks the decision, and its status says so, and the engine waits on the node's answer, so
-    // from there it never settles. The reason pins that it is the park, not a stopped engine.
-    for k in scene.finalizers {
-        tf.push_instr_bft_recv_vote(k, TF_BFT_PRECOMMIT, 1, 0, &id, 0);
+    // The rest of the roster precommits it, which decides it as the precommit that makes the
+    // quorum arrives. The node parks the decision, and its status says so, and the engine waits on
+    // the node's answer, so from that precommit on it never settles. The reason pins that it is
+    // the park, not a stopped engine.
+    let synthetic_stake = (scene.total_stake - scene.node_stake) / 3;
+    for (i, k) in (1u64..).zip(scene.finalizers) {
+        let decides = 3 * i * synthetic_stake > 2 * scene.total_stake;
+        tf.push_instr_bft_recv_vote(k, TF_BFT_PRECOMMIT, 1, 0, &id, if decides { SHOULD_FAIL } else { 0 });
     }
+    tf.push_instr_expect_rejection_reason("holds back its decision at height 1", 0);
     tf.push_instr_advance_time(BFT_TICK_MILLIS, SHOULD_FAIL);
     tf.push_instr_expect_rejection_reason("holds back its decision at height 1", 0);
     tf.push_instr_expect_node_alive(0);
