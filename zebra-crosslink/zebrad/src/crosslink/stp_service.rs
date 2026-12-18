@@ -763,7 +763,14 @@ async fn control(shared: &Shared, cmd: ControlCmd) -> ControlResult {
             None => ControlResult::Failed("this node has no finalizer key".to_owned()),
         },
         ControlCmd::SignHotKeyCertificate { key_version } => match &shared.finalizer_key {
-            Some(key) => match key.keys.certify(key.chain_id, key_version) {
+            // The cold key signs off the async worker: a Bonsai signature and a key derivation
+            // take tens of milliseconds.
+            Some(key) => match {
+                let (keys, chain_id) = (key.keys.clone(), key.chain_id);
+                tokio::task::spawn_blocking(move || keys.certify(chain_id, key_version))
+                    .await
+                    .unwrap_or_else(|error| Err(format!("signing the certificate stopped: {error}")))
+            } {
                 Ok(certificate) => {
                     tracing::info!(
                         name: "finalizer.hot_key_certificate",

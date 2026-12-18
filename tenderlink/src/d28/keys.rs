@@ -379,8 +379,10 @@ impl HotKeys {
 
     pub fn sign(&self, version: u64, context: &[u8], message: &[u8]) -> Result<Sig> {
         let started = std::time::Instant::now();
-        let (key, _) = self.key(version).ok_or(Error::Invalid)?;
-        let signature = key.sign(context, message).map_err(|_| Error::Invalid)?;
+        let signature = blocking_safe(|| {
+            let (key, _) = self.key(version).ok_or(Error::Invalid)?;
+            key.sign(context, message).map_err(|_| Error::Invalid)
+        })?;
         self.0.signed.fetch_add(1, Ordering::Relaxed);
         let nanos = u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX);
         self.0.signing_nanos.fetch_add(nanos, Ordering::Relaxed);
@@ -455,6 +457,18 @@ impl Member {
     /// [`Member::single`] of an Ed25519 key's bytes.
     pub fn single_ed25519(public_key: [u8; 32], weight: u64) -> Member {
         Member::single(PublicKey::Ed25519(public_key), weight)
+    }
+}
+
+/// Runs `work`, which may block for milliseconds (a Bonsai signature takes about 13 ms, deriving a
+/// key about 28 ms), where blocking is safe. On a worker of a multi-thread tokio runtime, where
+/// D28 runs as a task of the node's runtime, it runs under `block_in_place`, so the worker's other
+/// tasks move to another thread meanwhile; anywhere else (a current-thread runtime, a plain
+/// thread) it runs directly, as the caller is the only work there.
+pub(crate) fn blocking_safe<R>(work: impl FnOnce() -> R) -> R {
+    match tokio::runtime::Handle::try_current() {
+        Ok(handle) if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => tokio::task::block_in_place(work),
+        _ => work(),
     }
 }
 

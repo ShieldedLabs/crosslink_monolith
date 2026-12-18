@@ -95,6 +95,62 @@ fn ordinary<'a>(
         groups,
     }
 }
+
+/// Signing may block for milliseconds, so on a worker of a multi-thread tokio runtime it hands the
+/// worker's other tasks to another thread: here a task on the only worker keeps running while
+/// another blocks 300 ms in `blocking_safe`. On a current-thread runtime it runs in place.
+#[test]
+fn blocking_work_on_a_runtime_worker_lets_the_worker_s_other_tasks_run() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_time().build().unwrap();
+    let ticks = std::sync::Arc::new(AtomicU64::new(0));
+    let counter = {
+        let ticks = ticks.clone();
+        rt.spawn(async move {
+            loop {
+                ticks.fetch_add(1, Ordering::Relaxed);
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+    };
+    let during = rt.block_on(async {
+        let ticks = ticks.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+            let before = ticks.load(Ordering::Relaxed);
+            super::keys::blocking_safe(|| std::thread::sleep(std::time::Duration::from_millis(300)));
+            ticks.load(Ordering::Relaxed) - before
+        })
+        .await
+        .unwrap()
+    });
+    counter.abort();
+    assert!(during >= 5, "the worker's other task ran {during} times while one blocked");
+    let current = tokio::runtime::Builder::new_current_thread().build().unwrap();
+    let keys = HotKeys::from(SigningKey::from([9; 32]));
+    let sig = current.block_on(async { keys.sign(0, b"c", b"m") }).unwrap();
+    assert!(sig.verify(&keys.public_key(0).unwrap(), b"c", b"m"));
+}
+
+/// A vote or header carries its signatures by length, not in buffers as long as the longest
+/// signature this build can verify (7,813 bytes each with Bonsai): an Ed25519 one inline, a longer
+/// one shared.
+#[test]
+fn a_vote_and_a_header_are_small_whatever_the_build_can_verify() {
+    assert!(std::mem::size_of::<Vote>() <= 256, "{}", std::mem::size_of::<Vote>());
+    assert!(std::mem::size_of::<Header>() <= 256, "{}", std::mem::size_of::<Header>());
+    let ed = Sig::ed25519([7; 64]);
+    assert_eq!(Sig::from_tagged(ed.as_bytes()), Some(ed.clone()));
+    let mut longest = zcash_primitives::bft::scheme::TaggedSignature::longest().as_bytes().to_vec();
+    let shared = Sig::from_tagged(&longest).unwrap();
+    assert_eq!(shared.len(), longest.len());
+    let mut changed = shared.clone();
+    changed[0] ^= 1;
+    longest[1] ^= 1;
+    assert_eq!(changed.as_bytes(), &longest[..], "a change to a copy is the copy's own");
+    assert_ne!(changed, shared);
+}
+
 mod barrier_errors {
     use super::*;
 use ed25519_zebra::{SigningKey, VerificationKeyBytes};
@@ -236,26 +292,7 @@ use ed25519_zebra::{SigningKey, VerificationKeyBytes};
         no_callbacks(&out);
     }
 
-    /// A vote or header carries its signatures by length, not in buffers as long as the longest
-/// signature this build can verify (7,813 bytes each with Bonsai): an Ed25519 one inline, a longer
-/// one shared.
-#[test]
-fn a_vote_and_a_header_are_small_whatever_the_build_can_verify() {
-    assert!(std::mem::size_of::<Vote>() <= 256, "{}", std::mem::size_of::<Vote>());
-    assert!(std::mem::size_of::<Header>() <= 256, "{}", std::mem::size_of::<Header>());
-    let ed = Sig::ed25519([7; 64]);
-    assert_eq!(Sig::from_tagged(ed.as_bytes()), Some(ed.clone()));
-    let mut longest = zcash_primitives::bft::scheme::TaggedSignature::longest().as_bytes().to_vec();
-    let shared = Sig::from_tagged(&longest).unwrap();
-    assert_eq!(shared.len(), longest.len());
-    let mut changed = shared.clone();
-    changed[0] ^= 1;
-    longest[1] ^= 1;
-    assert_eq!(changed.as_bytes(), &longest[..], "a change to a copy is the copy's own");
-    assert_ne!(changed, shared);
-}
-
-#[test]
+    #[test]
     fn checkpoints_normalize_every_error_and_never_retry() {
         let c = config([1; 4]);
         for error in [
