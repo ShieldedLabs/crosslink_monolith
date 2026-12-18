@@ -624,8 +624,7 @@ fn log_pq_stats(height: u32, fat_pointer: &FatPointerToTFC) {
     let (cosignatures_verified, cosignatures_stripped) = (tenderlink::d28::cosignatures_verified(), tenderlink::d28::cosignatures_stripped());
     // Whose votes at the certificate's own height this node verified, by identity and key version:
     // a member left out of the certificate's quorum still shows here if its votes arrived.
-    let vote_height = u64::from_le_bytes(fat_pointer.vote_for_block_without_finalizer_public_key[32..40].try_into().expect("8 bytes"));
-    let mut voters: Vec<String> = tenderlink::d28::votes_verified_at(vote_height).iter().map(|(identity, version)| format!("{}:{version}", hex::encode(&identity[..4]))).collect();
+    let mut voters: Vec<String> = tenderlink::d28::votes_verified_at(u64::from(height)).iter().map(|(identity, version)| format!("{}:{version}", hex::encode(&identity[..4]))).collect();
     voters.sort();
     tracing::info!(
         name: "bft.pq_stats", height, identity, signers = fat_pointer.signatures.len(), signer_ids = signer_ids.join(","), sig_tags = tags.join(","),
