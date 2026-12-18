@@ -107,6 +107,9 @@ pub const TF_BFT_WRONG_NAMESPACE: u64 = 1 << 35;
 /// A vote for the value of the proposal BFT_RECV_PROPOSAL last delivered at the vote's height and
 /// round, as the harness sent it: with TF_BFT_ON_NODE_TIP that value is known only at run time.
 pub const TF_BFT_FOR_DELIVERED_PROPOSAL: u64 = 1 << 36;
+/// A vote co-signed by the synthetic finalizer's hot key one version above the one its roster
+/// entry names, as a finalizer co-signs while it rotates.
+pub const TF_BFT_COSIGN_NEXT: u64 = 1 << 37;
 /// EXPECT_BFT_PROPOSER's name for the node itself.
 pub const TF_BFT_THE_NODE: u64 = u64::MAX;
 /// EXPECT_BFT_STEP's step for any step.
@@ -267,6 +270,7 @@ static TF_INSTR_KIND_STRS: [&str; TFInstr::COUNT as usize] = {
     strs[TFInstr::RESTART as usize] = "RESTART";
     strs[TFInstr::EXPECT_BFT_RESTORES as usize] = "EXPECT_BFT_RESTORES";
     strs[TFInstr::EXPECT_BFT_COSIGNED as usize] = "EXPECT_BFT_COSIGNED";
+    strs[TFInstr::EXPECT_BFT_EVIDENCE as usize] = "EXPECT_BFT_EVIDENCE";
 
     let mut retired_i = 0;
     while retired_i < TFInstr::RETIRED.len() {
@@ -274,7 +278,7 @@ static TF_INSTR_KIND_STRS: [&str; TFInstr::COUNT as usize] = {
         retired_i += 1;
     }
 
-    const_assert!(TFInstr::COUNT == 45);
+    const_assert!(TFInstr::COUNT == 46);
     strs
 };
 
@@ -467,7 +471,10 @@ impl TFInstr {
     /// version in the data (a little-endian u64). With SHOULD_FAIL, that it has sent no such
     /// thing with that co-signature; pair it with an EXPECT_BFT_SENT to show it sent one at all.
     pub const EXPECT_BFT_COSIGNED: TFInstrKind = 44;
-    pub const COUNT: TFInstrKind = 45;
+    /// The node's BFT engine has kept exactly `val[0]` bundles of evidence of equivocation (two
+    /// different votes one identity signed at one height, round and step); no data.
+    pub const EXPECT_BFT_EVIDENCE: TFInstrKind = 45;
+    pub const COUNT: TFInstrKind = 46;
 
     pub fn str_from_kind(kind: TFInstrKind) -> &'static str {
         let kind = kind as usize;
@@ -626,6 +633,7 @@ impl TFInstr {
                 str += &format!("kind {kind} at {height}.{round}, co-signed with v{key_version}")
             }
             Some(TestInstr::ExpectBftConflicts { count }) => str += &format!("{count}"),
+            Some(TestInstr::ExpectBftEvidence { count }) => str += &format!("{count}"),
             Some(TestInstr::ExpectBftDropped { dropped, hash }) => {
                 str += &format!("{dropped}");
                 if let Some(hash) = hash {
@@ -1183,6 +1191,10 @@ impl TF {
         self.push_instr_ex(TFInstr::EXPECT_BFT_CONFLICTS, flags, &[0; 0], [count, 0])
     }
 
+    pub fn push_instr_expect_bft_evidence(&mut self, count: u64, flags: u32) {
+        self.push_instr_ex(TFInstr::EXPECT_BFT_EVIDENCE, flags, &[0; 0], [count, 0])
+    }
+
     pub fn push_instr_expect_bft_dropped(&mut self, dropped: bool, hash: Option<&ZebBlockHash>, flags: u32) {
         let data = hash.map_or(&[][..], |hash| &hash.0[..]);
         self.push_instr_ex(TFInstr::EXPECT_BFT_DROPPED, flags, data, [u64::from(dropped), 0])
@@ -1552,7 +1564,7 @@ pub fn read_load_pos(bytes: &[u8], instr: &TFInstr) -> Option<(TFC, FatPointerTo
 }
 
 pub(crate) fn tf_read_instr(bytes: &[u8], instr: &TFInstr) -> Option<TestInstr> {
-    const_assert!(TFInstr::COUNT == 45);
+    const_assert!(TFInstr::COUNT == 46);
     match instr.kind {
         TFInstr::LOAD_POW => {
             let data = instr.data_slice(bytes);
@@ -1732,6 +1744,7 @@ pub(crate) fn tf_read_instr(bytes: &[u8], instr: &TFInstr) -> Option<TestInstr> 
             Some(TestInstr::ExpectBftDropped { dropped: instr.val[0] != 0, hash })
         }
         TFInstr::EXPECT_BFT_CONFLICTS => Some(TestInstr::ExpectBftConflicts { count: instr.val[0] }),
+        TFInstr::EXPECT_BFT_EVIDENCE => Some(TestInstr::ExpectBftEvidence { count: instr.val[0] }),
         TFInstr::CLOCK_STEP_DURING => Some(TestInstr::ClockStepDuring { millis: instr.val[0], ticks: instr.val[1] }),
         TFInstr::MEMPOOL_LAG => Some(TestInstr::MempoolLag { tips: instr.val[0] }),
         TFInstr::EXPECT_BFT_RESTORES => Some(TestInstr::ExpectBftRestores {
@@ -1814,6 +1827,7 @@ pub(crate) enum TestInstr {
     ExpectBftProposer { finalizer: u64, height: u64, round: u32 },
     ExpectBftDropped { dropped: bool, hash: Option<ZebBlockHash> },
     ExpectBftConflicts { count: u64 },
+    ExpectBftEvidence { count: u64 },
     ClockStepDuring { millis: u64, ticks: u64 },
     MempoolLag { tips: u64 },
     Restart { abort: bool, wipe_state: bool, drop_signing_image: bool, lose_from: Option<u32>, node_config: Option<String> },
@@ -1839,6 +1853,7 @@ pub(crate) async fn handle_instr(
             | TestInstr::ExpectBftStep { .. }
             | TestInstr::ExpectBftSent { .. }
             | TestInstr::ExpectBftCosigned { .. }
+            | TestInstr::ExpectBftEvidence { .. }
             | TestInstr::ExpectBftProposer { .. }
     );
     if is_bft {
@@ -2009,6 +2024,11 @@ pub(crate) async fn handle_instr(
                 let kind = if is_precommit { tenderlink::d28::VoteKind::Precommit } else { tenderlink::d28::VoteKind::Prevote };
                 if let (false, 0, Some(id)) = (is_precommit, bits & TF_BFT_WRONG_NAMESPACE, value_id) {
                     TEST_BFT_SYNTHETIC_PREVOTES.lock().unwrap().push((height, u64::from(round), id, finalizer));
+                }
+                if bits & TF_BFT_COSIGN_NEXT != 0 {
+                    let next = view.roster[roster_i].key_version + 1;
+                    let next_key = key.public_key(next).ok_or_else(|| format!("synthetic finalizer {finalizer} has no hot key of version {next}"))?;
+                    key.follow_published(Some((next, &next_key)));
                 }
                 // usize to u32: a roster index.
                 tenderlink::d28::runtime::vote_packet(&signs_under, &key, kind, height, u64::from(round), value_id, roster_i as u32)
@@ -2328,6 +2348,11 @@ pub(crate) async fn handle_instr(
             sync_settle().await;
             let seen = u64::from(zebra_state::new_network::bft::bft_recency_status().conflicting_quorums);
             test_check(flags, seen == count, &format!("conflicting BFT quorums: expected {count}, actually {seen}"));
+        }
+
+        TestInstr::ExpectBftEvidence { count } => {
+            let kept = zebra_state::new_network::bft::bft_evidence().map_or(0, |(bundles, _)| bundles.len() as u64);
+            test_check(flags, kept == count, &format!("BFT evidence bundles: expected {count}, actually {kept}"));
         }
 
         TestInstr::ExpectBftDropped { dropped, hash } => {

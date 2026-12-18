@@ -790,6 +790,26 @@ impl ReadStateService {
             .borrow_mapped(|non_finalized_state| non_finalized_state.best_chain().cloned())
     }
 
+    /// The certificate that put `identity`'s hot key of `key_version` in force, if this node holds
+    /// it: in a block of the best chain above the finalized tip, or in the finalized state. For
+    /// exporting evidence; consensus never reads certificates back.
+    pub fn hot_key_certificate(
+        &self,
+        identity: zcash_primitives::bft::PubKeyID,
+        key_version: u64,
+    ) -> Option<zcash_primitives::bft::hot_key::HotKeyCertificate> {
+        let from_best_chain = self.latest_best_chain().and_then(|chain| {
+            chain
+                .blocks
+                .values()
+                .flat_map(|block| block.block.transactions.iter())
+                .filter_map(|transaction| transaction.staking_action()?.hot_key_certificate())
+                .find(|certificate| certificate.identity == identity.0 && certificate.key_version == key_version)
+                .cloned()
+        });
+        from_best_chain.or_else(|| self.db.finalizer_hot_key_certificate(identity, key_version))
+    }
+
     /// The hot key `identity` last published on the best chain.
     pub(crate) fn published_hot_key(&self, identity: &zcash_primitives::bft::PubKeyID) -> Option<zcash_primitives::bft::hot_key::PublishedHotKey> {
         check::published_hot_key(identity, self.latest_best_chain().as_deref(), &self.db)

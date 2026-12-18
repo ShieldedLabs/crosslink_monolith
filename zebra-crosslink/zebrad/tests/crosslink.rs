@@ -8012,67 +8012,169 @@ fn node_hot_key_certificate(chain_id: [u8; 32], key_version: u64) -> zcash_primi
     node_finalizer_keys().certify(chain_id, key_version).expect("the node's keys certify its hot keys")
 }
 
-/// The node co-signs only with a hot key its best chain holds a certificate for. It proposes BFT
-/// height 1, round 0, seated with its hot key of version 0. The PoW block after activation
-/// mines its version-1 certificate, then a two-block fork without it becomes the best chain, and
-/// the node's proposal carries no co-signature. A version-2 certificate mined on that chain makes
-/// it co-sign its precommit with version 2. The control keeps version 1's block on the best chain:
-/// the proposal is co-signed with version 1, and version 2, mined over it, co-signs the precommit.
-fn hot_key_cosigning_scene(name: &'static str, reorg: bool) {
+/// The PoW height whose header the BFT genesis of `bft_rounds_scene` carries last: the top of the
+/// σ confirmations above the roster height. A certificate mined there is carried by a decided
+/// block from BFT height 1 on; one mined above it is not, until a later decision's headers reach it.
+const BFT_ROUNDS_GENESIS_TOP: u32 = 13;
+
+/// `bft_rounds_scene` with `certificate` mined in the block at PoW height `at`.
+fn bft_rounds_scene_with_certificate(tf: &mut TF, at: u32, certificate: zcash_primitives::bft::hot_key::HotKeyCertificate) -> BftRoundsScene {
+    let txs_at = move |height: u32, upgrade: NetworkUpgrade, _: &[u16; 3]| {
+        if height == at { vec![hot_key_tx(upgrade, certificate.clone())] } else { Vec::new() }
+    };
+    bft_rounds_scene_with_txs(tf, &[true], 111, &txs_at)
+}
+
+/// The node co-signs with a new hot key only once a decided BFT block carries the block that
+/// mined its certificate, so every node at the height holds the key before a co-signature by it
+/// arrives (Q16). Its version-1 certificate is mined at PoW height 14, above the headers the BFT
+/// genesis carries: the node's height-1 proposal, under a roster that names version 0, carries no
+/// co-signature. In the control the certificate is mined at height 13, the genesis carries it,
+/// and the proposal is co-signed with version 1. In both the certificate is on the best chain and
+/// not finalized (the finalized tip is height 12).
+fn hot_key_cosigning_scene(name: &'static str, carried: bool) {
     set_test_name(name);
     let mut tf = TF::new(&BFT_ROUNDS_PARAMETERS);
     let chain_id = regtest_network(&BFT_ROUNDS_PARAMETERS).genesis_hash().0;
-    let scene = bft_rounds_scene(&mut tf, &[true]);
-    let other_miner = zcash_keys::address::Address::Transparent(
-        zcash_transparent::address::TransparentAddress::PublicKeyHash([1u8; 20]),
-    );
-    let mut gen = scene.gen.clone();
-    let mut fork = gen.clone();
-    let v1 = hot_key_tx(gen.next_upgrade(), node_hot_key_certificate(chain_id, 1));
-    tf.push_instr_load_pow(&gen.next_block_with_txs(&scene.miner, &[v1]), 0);
-    tf.push_instr_expect_pow_tip(&gen.tip.hash(), 0);
-    let mut best = if reorg {
-        for _ in 0..2 {
-            tf.push_instr_load_pow(&fork.next_block(&other_miner), 0);
-        }
-        tf.push_instr_expect_pow_tip(&fork.tip.hash(), 0);
-        fork
-    } else {
-        gen
-    };
+    let at = if carried { BFT_ROUNDS_GENESIS_TOP } else { BFT_ROUNDS_GENESIS_TOP + 1 };
+    bft_rounds_scene_with_certificate(&mut tf, at, node_hot_key_certificate(chain_id, 1));
 
     tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
     tf.push_instr_expect_bft_proposer(TF_BFT_THE_NODE, 1, 0, 0);
     tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
     tf.push_instr_expect_bft_sent(2, 1, 0, None, 0);
-    tf.push_instr_expect_bft_cosigned(2, 1, 0, 1, if reorg { SHOULD_FAIL } else { 0 });
-
-    let v2 = hot_key_tx(best.next_upgrade(), node_hot_key_certificate(chain_id, 2));
-    tf.push_instr_load_pow(&best.next_block_with_txs(&scene.miner, &[v2]), 0);
-    tf.push_instr_expect_pow_tip(&best.tip.hash(), 0);
-    for k in scene.finalizers {
-        tf.push_instr_bft_recv_vote(k, TF_BFT_FOR_NODE_PROPOSAL, 1, 0, &[0; 32], 0);
-    }
-    tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
-    tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
-    tf.push_instr_expect_bft_step(1, 0, Some(TMStep::Precommit), 0);
-    tf.push_instr_expect_bft_cosigned(1, 1, 0, 2, 0);
-    tf.push_instr_expect_bft_cosigned(1, 1, 0, 1, SHOULD_FAIL);
+    tf.push_instr_expect_bft_cosigned(2, 1, 0, 1, if carried { 0 } else { SHOULD_FAIL });
     tf.push_instr_expect_node_alive(0);
 
     test_bytes(tf.write_to_bytes());
 }
 
 #[test]
-fn crosslink_hot_key_a_reorg_takes_out_is_not_co_signed_with() {
-    hot_key_cosigning_scene(function_name!(), true);
-}
-
-#[test]
-fn crosslink_hot_key_a_reorg_takes_out_is_not_co_signed_with_control() {
+fn crosslink_hot_key_mined_but_in_no_decided_block_is_not_co_signed_with() {
     hot_key_cosigning_scene(function_name!(), false);
 }
 
+#[test]
+fn crosslink_hot_key_mined_but_in_no_decided_block_is_not_co_signed_with_control() {
+    hot_key_cosigning_scene(function_name!(), true);
+}
+
+/// How the rotating finalizer's prevote arrives in `optimistic_refusal_scene`.
+#[derive(Clone, Copy, PartialEq)]
+enum RotatingPrevote {
+    /// Signed with the roster's key alone.
+    Bare,
+    /// Signed with the roster's key and co-signed by the next version.
+    CoSigned,
+    /// Not sent.
+    Absent,
+}
+
+/// Optimistic refusal. Synthetic finalizer A's version-1 certificate is mined at PoW height
+/// `at`; the roster of BFT height 1 names A's version-0 key either way. The node proposes height 1,
+/// round 0, and prevotes from A and from B alone make a polka with the node's own: without A's,
+/// the node stays in the prevote step (`counted` tells which is expected). Where A's prevote is
+/// counted and co-signed, A and B also precommit (A co-signed again), and the node decides the
+/// height: the certificate it assembles, with A's version-0 signature and no co-signature, is a
+/// quorum the chain takes.
+fn optimistic_refusal_scene(name: &'static str, at: u32, prevote: RotatingPrevote, counted: bool) {
+    set_test_name(name);
+    let mut tf = TF::new(&BFT_ROUNDS_PARAMETERS);
+    let chain_id = regtest_network(&BFT_ROUNDS_PARAMETERS).genesis_hash().0;
+    // The scene picks its finalizers by stake and proposer; the first one it picks rotates. Which
+    // that is depends on keys alone, so a probe run of the scene names it.
+    let rotating = bft_rounds_scene(&mut TF::new(&BFT_ROUNDS_PARAMETERS), &[true]).finalizers[0];
+    let certificate = fixture_hot_key_certificate(synthetic_finalizer_seed(rotating.into()).as_bytes(), chain_id, 1);
+    let scene = bft_rounds_scene_with_certificate(&mut tf, at, certificate);
+    let [a, b, _] = scene.finalizers;
+    assert_eq!(a, rotating, "the certificate's block leaves the scene's choice of finalizers alone");
+    let stake = |i: usize| scene.member_pub_keys[i].1;
+    assert!(3 * (stake(0) + stake(1) + stake(2)) > 2 * scene.total_stake, "the node, A and B make a quorum");
+    assert!(3 * (stake(0) + stake(2)) <= 2 * scene.total_stake, "the node and B alone do not");
+
+    tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+    tf.push_instr_expect_bft_proposer(TF_BFT_THE_NODE, 1, 0, 0);
+    tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+    tf.push_instr_expect_bft_sent(2, 1, 0, None, 0);
+    let cosign = if prevote == RotatingPrevote::CoSigned { TF_BFT_COSIGN_NEXT } else { 0 };
+    if prevote != RotatingPrevote::Absent {
+        tf.push_instr_bft_recv_vote(a, TF_BFT_FOR_NODE_PROPOSAL | cosign, 1, 0, &[0; 32], 0);
+    }
+    tf.push_instr_bft_recv_vote(b, TF_BFT_FOR_NODE_PROPOSAL, 1, 0, &[0; 32], 0);
+    tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+    tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+    tf.push_instr_expect_bft_step(1, 0, Some(TMStep::Precommit), if counted { 0 } else { SHOULD_FAIL });
+    if counted && prevote == RotatingPrevote::CoSigned {
+        tf.push_instr_bft_recv_vote(a, TF_BFT_FOR_NODE_PROPOSAL | TF_BFT_PRECOMMIT | cosign, 1, 0, &[0; 32], 0);
+        tf.push_instr_bft_recv_vote(b, TF_BFT_FOR_NODE_PROPOSAL | TF_BFT_PRECOMMIT, 1, 0, &[0; 32], 0);
+        tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+        tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+        tf.push_instr_expect_bft_step(2, 0, None, 0);
+    }
+    tf.push_instr_expect_node_alive(0);
+
+    test_bytes(tf.write_to_bytes());
+}
+
+#[test]
+fn crosslink_bft_old_key_vote_without_co_signature_is_refused_once_a_decided_block_carries_the_rotation() {
+    optimistic_refusal_scene(function_name!(), BFT_ROUNDS_GENESIS_TOP, RotatingPrevote::Bare, false);
+}
+
+/// The rotation is mined but no decided block carries it yet: the node counts the bare vote, as
+/// nodes unaware of a rotation do.
+#[test]
+fn crosslink_bft_old_key_vote_without_co_signature_is_refused_once_a_decided_block_carries_the_rotation_control() {
+    optimistic_refusal_scene(function_name!(), BFT_ROUNDS_GENESIS_TOP + 1, RotatingPrevote::Bare, true);
+}
+
+#[test]
+fn crosslink_bft_old_key_vote_co_signed_by_the_new_key_is_counted_and_decides() {
+    optimistic_refusal_scene(function_name!(), BFT_ROUNDS_GENESIS_TOP, RotatingPrevote::CoSigned, true);
+}
+
+/// Without A's prevote there is no polka: what makes the quorum above is A's co-signed vote.
+#[test]
+fn crosslink_bft_old_key_vote_co_signed_by_the_new_key_is_counted_and_decides_control() {
+    optimistic_refusal_scene(function_name!(), BFT_ROUNDS_GENESIS_TOP, RotatingPrevote::Absent, false);
+}
+
+/// Local evidence: a synthetic finalizer prevotes the node's proposal and then another value at
+/// the same height and round, and the node keeps one evidence bundle, which `export_bft_evidence`
+/// writes out. In the control the finalizer sends the same prevote twice, and no bundle is kept.
+fn equivocation_evidence_scene(name: &'static str, equivocate: bool) {
+    set_test_name(name);
+    let mut tf = TF::new(&BFT_ROUNDS_PARAMETERS);
+    let scene = bft_rounds_scene(&mut tf, &[true]);
+    let k = scene.finalizers[0];
+
+    tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+    tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+    tf.push_instr_expect_bft_sent(2, 1, 0, None, 0);
+    tf.push_instr_bft_recv_vote(k, TF_BFT_FOR_NODE_PROPOSAL, 1, 0, &[0; 32], 0);
+    if equivocate {
+        tf.push_instr_bft_recv_vote(k, 0, 1, 0, &[7; 32], 0);
+    } else {
+        tf.push_instr_bft_recv_vote(k, TF_BFT_FOR_NODE_PROPOSAL, 1, 0, &[0; 32], 0);
+    }
+    tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+    tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+    tf.push_instr_expect_bft_evidence(if equivocate { 1 } else { 0 }, 0);
+    tf.push_instr_call_rpc("export_bft_evidence", "[]", 0);
+    tf.push_instr_expect_node_alive(0);
+
+    test_bytes(tf.write_to_bytes());
+}
+
+#[test]
+fn crosslink_bft_equivocation_is_kept_as_local_evidence() {
+    equivocation_evidence_scene(function_name!(), true);
+}
+
+#[test]
+fn crosslink_bft_equivocation_is_kept_as_local_evidence_control() {
+    equivocation_evidence_scene(function_name!(), false);
+}
 
 /// A fat pointer for `block` at `height`, round 0, signed by each identity with the key given, at
 /// the roster position given, in the harness's twelve-seat bitmap.

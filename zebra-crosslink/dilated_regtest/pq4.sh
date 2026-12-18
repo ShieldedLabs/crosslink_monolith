@@ -14,9 +14,9 @@
 #   dilated_regtest/pq4.sh up|status|down   as net4.sh, in PAYLOAD's mode
 #
 # It checks that every decision each node logs, and every PoW block from activation to the tip,
-# carries a quorum of Bonsai signatures; that node 3 co-signs with the new key only once its best
-# chain holds the certificate, never before; that each peer verifies node 3's co-signatures and
-# strips none; that node 3 signs as the new version from the first roster whose snapshot holds its
+# carries a quorum of Bonsai signatures; that node 3 co-signs with the new key only once a decided
+# BFT block carries the certificate's block, never before; that each peer verifies node 3's
+# co-signatures and strips none (and shows how many votes it refused for lacking one); that node 3 signs as the new version from the first roster whose snapshot holds its
 # certificate; and that after the switch each node decides 10 heights at no worse than twice its
 # own time a height before the rotation, each peer verifying node 3's votes under the new key at
 # every height it decides.
@@ -227,9 +227,10 @@ check_pq() {
   say "node$ROTATE co-signs from BFT height ${COSIGN_FROM:-?}, signs as v$ROT_V by $SWITCH; snapshots PoW $SNAP_PREV at $((SWITCH - 2)), $SNAP_H at $SWITCH (certificate at $ROT_H); $(echo "$first" | field cosignatures) co-signatures made"
   [ "$SNAP_H" -ge "$ROT_H" ] || fail "node$ROTATE signed as v$ROT_V under a snapshot ($SNAP_H) below the certificate's block ($ROT_H)"
   [ "$SNAP_PREV" -lt "$ROT_H" ] || say "  (the snapshot two heights before the switch already had the certificate: the switch came late)"
-  # A node's newest key, which it co-signs with, follows its best chain: node ROTATE moves to the
-  # new version once, when its best chain holds the certificate, and co-signs nothing before. No
-  # other node moves (each published v0, which it began with). Signing the certificate moves nothing.
+  # A node's newest key, which it co-signs with, follows its decided chain: node ROTATE moves to
+  # the new version once, when a decided BFT block carries the certificate's block (so its best
+  # chain holds it too), and co-signs nothing before. No other node moves (each published v0,
+  # which it began with). Signing or mining the certificate moves nothing.
   for n in $NODES; do
     moves=$(logs $n | grep ' event=bft\.hot_key_newest ')
     if [ "$n" != "$ROTATE" ]; then
@@ -246,7 +247,7 @@ check_pq() {
     early=$(pq_lines $n | while read -r l; do
       t=$(echo "$l" | ts_of); awk -v a="$t" -v b="$moved_ts" 'BEGIN { exit !(a < b) }' || break
       echo "$l"; done | grep -v ' cosignatures=0 ' | head -1)
-    [ -z "$early" ] || fail "node$n co-signed before its best chain held the certificate (BFT height $(echo "$early" | field height))"
+    [ -z "$early" ] || fail "node$n co-signed before its newest hot key moved to the certificate's (BFT height $(echo "$early" | field height))"
   done
   # What proves the co-signatures is each peer verifying them under the published key; a peer
   # strips any it cannot check, and none should be left to strip.
@@ -255,7 +256,7 @@ check_pq() {
     [ "$n" = "$ROTATE" ] && continue
     last=$(pq_lines $n | tail -1)
     c=$(echo "$last" | field cosignatures_verified); s=$(echo "$last" | field cosignatures_stripped)
-    say "node$n: ${c:-0} co-signatures verified, ${s:-0} stripped"; verified=$((verified + ${c:-0})); stripped=$((stripped + ${s:-0}))
+    say "node$n: ${c:-0} co-signatures verified, ${s:-0} stripped, $(echo "$last" | field votes_refused) votes refused for lacking one"; verified=$((verified + ${c:-0})); stripped=$((stripped + ${s:-0}))
     [ "${c:-0}" -gt 0 ] || fail "node$n verified no co-signature of node$ROTATE's v$ROT_V key"
     [ "${s:-0}" = 0 ] || fail "node$n stripped ${s} of node$ROTATE's co-signatures"
   done

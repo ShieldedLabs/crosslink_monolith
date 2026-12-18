@@ -13,6 +13,8 @@ pub mod chain_prefix;
 pub use chain_prefix::*;
 pub mod debug_dump;
 pub use debug_dump::*;
+// Not glob re-exported: its `export_from_node` is the evidence export, beside chain_prefix's.
+pub mod evidence;
 #[cfg(feature = "issuance-scan")]
 pub mod issuance_scan;
 #[cfg(feature = "issuance-scan")]

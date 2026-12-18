@@ -7,12 +7,19 @@ const ASKING_TICKS: u8 = 2;
 
 impl<S: Storage> Engine<S> {
     pub(super) fn group_valid(&self, g: Group<'_>) -> bool {
-        self.group_valid_with_outer(g, None)
+        self.group_valid_with_outer(g, None, false)
+    }
+    /// Whether this node leaves a received vote uncounted for lacking its signer's newest hot
+    /// key's co-signature (`KeyWatch::refuses`). Only what arrives is refused: a group this node
+    /// already holds (recovery, its own regions) was admitted when it arrived and stays valid.
+    fn refused(&self, v: &Vote) -> bool {
+        self.c().members.get(v.content.signer as usize).is_some_and(|m| self.key.watch().refuses(m, v.cosig.as_ref()))
     }
     // Only a fully verified, current-frame outer vote may supply this shortcut.
     // Equality includes the signature bytes; group kind, distinctness and weight
     // are still checked independently. Recovery has no verified outer to reuse.
-    fn group_valid_with_outer(&self, g: Group<'_>, verified_outer: Option<&Vote>) -> bool {
+    // `refusing` applies optimistic refusal to the group's votes (on arrival only).
+    fn group_valid_with_outer(&self, g: Group<'_>, verified_outer: Option<&Vote>, refusing: bool) -> bool {
         let n = self.c().members.len();
         if g.votes.is_empty() || g.votes.len() > n {
             return false;
@@ -22,6 +29,7 @@ impl<S: Storage> Engine<S> {
             let c = v.content;
             if c.height != self.d().height
                 || !(verified_outer == Some(v) || v.verify_noting(self.c(), self.key.watch()))
+                || (refusing && verified_outer != Some(v) && self.refused(v))
                 || g.votes.iter().take(i).any(|x| x.content.signer == c.signer)
             {
                 return false;
@@ -79,15 +87,19 @@ impl<S: Storage> Engine<S> {
     // physical coordinates make later accepted-vote reads O(1), even for Rows.
     pub(super) fn index_frame(&mut self, f: Frame<'_>) {
         self.clear_rx();
-        self.outer_ok = f
-            .outer
-            .is_some_and(|v| v.content.height == self.d().height && v.verify_noting(self.c(), self.key.watch()));
+        self.outer_ok = f.outer.is_some_and(|v| {
+            v.content.height == self.d().height && v.verify_noting(self.c(), self.key.watch()) && !self.refused(v)
+        });
         if f.outer.is_some() {
             self.rx_positions.push((0, 0));
         }
         for (group, g) in f.groups.iter().enumerate() {
+            // A decision certificate is final by the chain's rule, which counts old-key votes
+            // until the roster names the new key: refusing one would only keep this node from a
+            // height every other node has decided, never undo it.
+            let refusing = !matches!(g.kind, CertKind::Decision { .. });
             self.group_ok[group] =
-                self.group_valid_with_outer(*g, f.outer.filter(|_| self.outer_ok));
+                self.group_valid_with_outer(*g, f.outer.filter(|_| self.outer_ok), refusing);
             match g.votes {
                 Votes::Dense(votes) => {
                     self.rx_positions

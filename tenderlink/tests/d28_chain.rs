@@ -852,7 +852,7 @@ fn newest_hot_key_follows_the_published_chain_and_falls_back_on_a_reorg() {
 /// signature alone decides validity, so a relay that corrupts or invents a co-signature cannot
 /// censor a rotating finalizer, nor make others store and relay junk.
 #[test]
-fn co_signature_is_kept_only_under_the_published_key_and_never_refuses_a_vote() {
+fn co_signature_is_kept_only_under_the_published_key_and_never_decides_validity() {
     use zcash_primitives::bft::scheme::KeySpec;
     let keys: Vec<_> = (0..4u8)
         .map(|i| HotKeys::derived([0x60 + i; 32], KeySpec::Ed25519, [0x70 + i; 32], 1))
@@ -929,4 +929,138 @@ fn co_signature_is_kept_only_under_the_published_key_and_never_refuses_a_vote() 
     bad.cosig.as_mut().unwrap().signature[0] ^= 1;
     assert!(bad.verify(&c), "a corrupted co-signature leaves the header valid");
     assert_eq!(bad.with_verified_cosig(&c, &watch).cosig, None);
+}
+
+/// Four identities' keys, each beginning at version 0, and the roster naming each version-0 key
+/// with weight 1.
+fn rotating_roster() -> (Vec<HotKeys>, Config) {
+    use zcash_primitives::bft::scheme::KeySpec;
+    let keys: Vec<_> = (0..4u8).map(|i| HotKeys::derived([0x40 + i; 32], KeySpec::Ed25519, [0x50 + i; 32], 0)).collect();
+    let members = keys
+        .iter()
+        .map(|k| Member { identity: k.identity(), hot_key: k.public_key(0).unwrap(), key_version: 0, weight: 1 })
+        .collect();
+    let c = Config::crosslink([5; 32], members, 4096, u64::MAX / 2, config([0; 32], &[1]).timeouts()).unwrap();
+    (keys, c)
+}
+
+/// Fresh keys for member `i` of [`rotating_roster`] whose newest version is `version`, as when the
+/// decided chain carries it (a clone would share, and move, the original's newest).
+fn newest_at(i: u8, version: u64) -> HotKeys {
+    use zcash_primitives::bft::scheme::KeySpec;
+    let keys = HotKeys::derived([0x40 + i; 32], KeySpec::Ed25519, [0x50 + i; 32], 0);
+    let key = keys.public_key(version).unwrap();
+    keys.follow_published(Some((version, &key)));
+    keys
+}
+
+/// Optimistic refusal: once a node's decided chain carries member 1's version-1 key, member 1's
+/// prevote signed with its roster key (version 0) is not counted without a co-signature by
+/// version 1, whether it arrives alone or in a group, and is counted with one. A node that knows
+/// of no rotation counts the bare vote, as before. The vote verifies throughout: the chain's rule
+/// is unchanged.
+#[test]
+fn old_key_vote_counts_only_with_the_newest_keys_co_signature() {
+    let (keys, c) = rotating_roster();
+    let content = VoteContent { height: 3, round: 0, kind: VoteKind::Prevote, id: Some(c.body_id(b"body")), signer: 1 };
+    let bare = Vote::try_sign(&c, &keys[1], content).unwrap();
+    assert_eq!(bare.cosig, None);
+    let v1 = Vote::try_sign(&c, &newest_at(1, 1), content).unwrap();
+    assert_eq!(v1.cosig.as_ref().map(|cosig| cosig.key_version), Some(1));
+    let v2 = Vote::try_sign(&c, &newest_at(1, 2), content).unwrap();
+    let other = Vote::try_sign(&c, &keys[2], VoteContent { signer: 2, ..content }).unwrap();
+
+    // Whether a node at height 3 whose decided chain carries member 1's key of `published` counts
+    // `vote` (its row 1 holds it), sent alone or in a row group.
+    let counted = |published: Option<u64>, vote: &Vote, in_group: bool| -> bool {
+        let mine = rotating_roster().0.swap_remove(0);
+        let mut e = Engine::boot(MemoryStore::default(), &mine, c.clone()).unwrap();
+        let mut s = Recorder { config: Some(c.clone()), ..Default::default() };
+        e.init(&c, 3, 0, &mut s).unwrap();
+        let watch = mine.watch();
+        if let Some(version) = published {
+            watch.set_published_hot_keys([(keys[1].identity(), version, keys[1].public_key(version).unwrap())]);
+        }
+        // As the runtime does with every frame before the engine sees it.
+        let vote = vote.with_verified_cosig(&c, watch);
+        let refused = watch.votes_refused();
+        let row = [other.clone(), vote.clone()];
+        let groups = [Group { kind: CertKind::Row { round: 0, kind: VoteKind::Prevote }, votes: Votes::Dense(&row) }];
+        let frame = if in_group { ordinary(None, None, &groups) } else { ordinary(Some(&vote), None, &[]) };
+        e.receive(frame, None, &mut s).unwrap();
+        let counted = e.prevotes()[1].is_some();
+        assert_eq!(watch.votes_refused() > refused, !counted, "a refusal is counted exactly when the vote is not");
+        counted
+    };
+    for in_group in [false, true] {
+        assert!(counted(None, &bare, in_group), "unaware of the rotation: counted as before (group: {in_group})");
+        assert!(counted(None, &v1, in_group), "unaware, with a co-signature it cannot check: counted (group: {in_group})");
+        assert!(!counted(Some(1), &bare, in_group), "aware, no co-signature: refused (group: {in_group})");
+        assert!(counted(Some(1), &v1, in_group), "aware, co-signed by version 1: counted (group: {in_group})");
+        assert!(!counted(Some(1), &v2, in_group), "co-signed by a version the node does not hold: refused (group: {in_group})");
+        assert!(counted(Some(0), &bare, in_group), "the decided chain carries only the roster's version (group: {in_group})");
+    }
+    assert!(bare.verify(&c), "the refused vote is valid by the chain's rule");
+}
+
+/// A certificate the node assembles while every other member rotates reaches quorum from their
+/// co-signed votes, and exports without the co-signatures, verifying under the roster's keys as
+/// the chain checks it.
+#[test]
+fn certificate_assembled_from_co_signed_votes_reaches_quorum() {
+    let (keys, c) = rotating_roster();
+    let mut e = Engine::boot(MemoryStore::default(), &keys[0], c.clone()).unwrap();
+    let mut s = Recorder { config: Some(c.clone()), ..Default::default() };
+    e.init(&c, 7, 0, &mut s).unwrap();
+    keys[0].watch().set_published_hot_keys((1..4).map(|i| (keys[i].identity(), 1, keys[i].public_key(1).unwrap())));
+    let rotated: Vec<_> = (0..4).map(|i| newest_at(i, 1)).collect();
+    let bytes = block(2, 7).zcash_serialize_to_vec().unwrap();
+    let proposer = c.proposer(7, 0);
+    assert_ne!(proposer, 0, "a peer proposes");
+    let h = Header::try_sign(&c, &rotated[proposer], ProposalContent { height: 7, round: 0, valid_round: None, id: c.body_id(&bytes), signer: proposer as u32 }).unwrap();
+    let h = h.with_verified_cosig(&c, keys[0].watch());
+    e.receive(ordinary(None, Some(Proposal { header: &h, body: &bytes }), &[]), Some(Status::Valid), &mut s).unwrap();
+    for kind in [VoteKind::Prevote, VoteKind::Precommit] {
+        for i in 1..4 {
+            let v = Vote::try_sign(&c, &rotated[i], VoteContent { height: 7, round: 0, kind, id: Some(h.content.id), signer: i as u32 }).unwrap();
+            let v = v.with_verified_cosig(&c, keys[0].watch());
+            assert!(v.cosig.is_some(), "kept on arrival");
+            e.receive(ordinary(Some(&v), None, &[]), None, &mut s).unwrap();
+        }
+    }
+    assert_eq!(keys[0].watch().votes_refused(), 0);
+    assert_eq!(e.view().unwrap().step, Step::Decided);
+    let pointer = s.decisions.last().expect("the co-signed votes decide the height");
+    assert!(pointer.validate_signatures_with(&zcash_primitives::bft::VoteNamespace(c.domain()), |i| c.signer_at(i)));
+}
+
+/// Two prevotes one identity signed at one height and round for different values make one
+/// evidence bundle, holding both votes and the bytes they sign; seeing the pair again adds none,
+/// and the same vote twice (control) makes none.
+#[test]
+fn equivocation_makes_one_evidence_bundle_and_a_repeated_vote_none() {
+    let (keys, c) = rotating_roster();
+    let mut e = Engine::boot(MemoryStore::default(), &keys[0], c.clone()).unwrap();
+    let mut s = Recorder { config: Some(c.clone()), ..Default::default() };
+    e.init(&c, 3, 0, &mut s).unwrap();
+    let watch = keys[0].watch();
+    let content = VoteContent { height: 3, round: 0, kind: VoteKind::Prevote, id: Some(c.body_id(b"a")), signer: 1 };
+    let a = Vote::try_sign(&c, &keys[1], content).unwrap();
+    let b = Vote::try_sign(&c, &keys[1], VoteContent { id: Some(c.body_id(b"b")), ..content }).unwrap();
+    for v in [&a, &a] {
+        e.receive(ordinary(Some(v), None, &[]), None, &mut s).unwrap();
+    }
+    assert!(watch.evidence().is_empty(), "the same vote twice is no equivocation");
+    for v in [&b, &a, &b] {
+        e.receive(ordinary(Some(v), None, &[]), None, &mut s).unwrap();
+    }
+    let bundles = watch.evidence();
+    assert_eq!(bundles.len(), 1, "one pair, one bundle");
+    let bundle = &bundles[0];
+    assert_eq!((bundle.identity, bundle.height, bundle.round, bundle.kind), (keys[1].identity(), 3, 0, VoteKind::Prevote));
+    assert_eq!((bundle.key_version, &bundle.hot_key), (0, &keys[1].public_key(0).unwrap()));
+    assert_eq!([bundle.votes[0].vote.content.id, bundle.votes[1].vote.content.id], [a.content.id, b.content.id]);
+    for signed in &bundle.votes {
+        assert!(signed.vote.signature.verify(&bundle.hot_key, signed.context, &signed.message), "each vote checks from the bundle alone");
+    }
 }

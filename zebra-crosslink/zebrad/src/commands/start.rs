@@ -670,6 +670,8 @@ impl StartCmd {
         // Where the `export_chain_prefix` RPC writes, beside the state it exports.
         *crate::crosslink::chain_prefix::CHAIN_PREFIX_DIR.lock().unwrap() =
             Some(config.state.cache_dir.join("chain_prefixes"));
+        // Where the `export_bft_evidence` RPC writes.
+        *crate::crosslink::evidence::EVIDENCE_DIR.lock().unwrap() = Some(config.state.cache_dir.join("bft_evidence"));
 
         let crosslink_node = crate::crosslink::NodeHandle {
             call: crate::crosslink::NodeCalls {
@@ -800,11 +802,16 @@ impl StartCmd {
             ))
             .with_crosslink_tooling({
                 let export_node = crosslink_node.clone();
+                let evidence_node = crosslink_node.clone();
                 let issuance_node = crosslink_node.clone();
                 zebra_rpc::methods::CrosslinkTooling {
                     export_chain_prefix: Arc::new(move |max_height, cutoff| {
                         let node = export_node.clone();
                         Box::pin(async move { crate::crosslink::chain_prefix::export_from_node(&node, max_height, cutoff).await })
+                    }),
+                    export_bft_evidence: Arc::new(move || {
+                        let node = evidence_node.clone();
+                        Box::pin(async move { crate::crosslink::evidence::export_from_node(&node).await })
                     }),
                     total_issuance_from_key: Arc::new(move |ufvks, first_height, last_height| {
                         let node = issuance_node.clone();

@@ -2,8 +2,8 @@
 //!
 //! A roster member is an identity with one hot key of a stated version. A node holds its
 //! identity's hot keys ([`HotKeys`]): it signs with the version its roster entry names and, when
-//! the host's best chain has published a newer one, co-signs with that too. Every signature binds a context naming what it
-//! signs, so a vote's signature is never a proposal's or a hello's.
+//! the decided BFT chain carries a newer one, co-signs with that too. Every signature binds a
+//! context naming what it signs, so a vote's signature is never a proposal's or a hello's.
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicU64, Ordering},
@@ -137,17 +137,28 @@ pub struct CoSig {
 /// The heights kept for each identity in [`KeyWatch`]'s record of verified votes.
 const VOTES_VERIFIED_KEPT: usize = 64;
 
+/// Assumption, kept by the runtime's `keep_verified_cosigs` on every frame it receives before the
+/// engine sees it: a received vote's co-signature verified under the key [`KeyWatch`] held for its
+/// version, or was dropped. [`KeyWatch::refuses`] reads only the version a co-signature names.
+pub(super) const ASSUME_COSIGS_VERIFIED_ON_ARRIVAL: () = ();
+
 /// What one node's D28 runtime knows of other identities' hot keys, and counts of what it checked
 /// with them. Held by the node's [`HotKeys`], which its runtime and its host share, so two nodes in
 /// one process each have their own.
 #[derive(Default)]
 pub struct KeyWatch {
-    /// The newest hot key each identity has published on the host's best chain, which the host
-    /// sets as its tip moves: what co-signatures are checked against. Nothing is gossiped and
-    /// nothing is refused for lacking a co-signature (PoC shortcut S7).
+    /// The newest hot key of each identity that the decided BFT chain carries: in force at the
+    /// newest PoW block whose header the decided tip holds. The host sets it as each decision is
+    /// applied, before the engine takes the next height, so every node at a height holds the same
+    /// keys. Co-signatures are checked against it and old-key votes refused by it. Nothing is
+    /// gossiped (PoC shortcut S7).
     published: std::sync::RwLock<std::collections::HashMap<Id, (u64, PublicKey)>>,
     cosignatures_verified: AtomicU64,
     cosignatures_stripped: AtomicU64,
+    /// How many times a vote was not counted for lacking the newest key's co-signature.
+    votes_refused: AtomicU64,
+    /// Equivocations seen, kept for the host to export.
+    evidence: super::evidence::Store,
     /// For each identity, the latest heights at which one of its votes verified under the key its
     /// roster entry names, each with that key's version (oldest first). A measurement only: what
     /// a run reads to see each member's votes reach this node at every height, whichever
@@ -156,7 +167,8 @@ pub struct KeyWatch {
 }
 
 impl KeyWatch {
-    /// Sets the newest hot key each identity has published, replacing what was set before.
+    /// Sets the newest hot key of each identity the decided chain carries, replacing what was set
+    /// before.
     pub fn set_published_hot_keys(&self, keys: impl IntoIterator<Item = (Id, u64, PublicKey)>) {
         let keys = keys.into_iter().map(|(identity, version, key)| (identity, (version, key))).collect();
         *self.published.write().unwrap() = keys;
@@ -170,6 +182,50 @@ impl KeyWatch {
     /// How many received co-signatures were dropped for not verifying under a published key.
     pub fn cosignatures_stripped(&self) -> u64 {
         self.cosignatures_stripped.load(Ordering::Relaxed)
+    }
+
+    /// How many times a received vote was not counted for lacking the newest key's co-signature.
+    pub fn votes_refused(&self) -> u64 {
+        self.votes_refused.load(Ordering::Relaxed)
+    }
+
+    /// The equivocations seen, oldest first; at most a few hundred are kept.
+    pub fn evidence(&self) -> Vec<super::evidence::Bundle> {
+        self.evidence.bundles()
+    }
+
+    /// How many equivocations are kept: [`KeyWatch::evidence`]'s length, without copying them.
+    pub fn evidence_len(&self) -> usize {
+        self.evidence.len()
+    }
+
+    /// How many equivocations were seen after the kept ones and not kept.
+    pub fn evidence_dropped(&self) -> u64 {
+        self.evidence.dropped()
+    }
+
+    pub(super) fn observe_vote(&self, c: &super::Config, member: &Member, vote: &super::Vote) {
+        self.evidence.observe(c, member, vote);
+    }
+
+    /// Whether a received vote by `member`, carrying `cosig`, is left uncounted: optimistic
+    /// refusal (pq-plan, "Optimistic refusal with co-signing"). Once the decided chain carries a
+    /// newer hot key for `member`'s identity than the roster names, a vote signed with the
+    /// roster's key counts only with a co-signature by that newest key, so a thief holding the old
+    /// key gets no vote counted, relayed or put into a certificate here, while the owner, who
+    /// co-signs, loses nothing. The vote stays valid by the chain's rule: this is local policy, as
+    /// if the vote had not arrived. A node whose decided chain carries no newer key refuses
+    /// nothing, as before.
+    pub(super) fn refuses(&self, member: &Member, cosig: Option<&CoSig>) -> bool {
+        let () = ASSUME_COSIGS_VERIFIED_ON_ARRIVAL;
+        let refused = match self.published.read().unwrap().get(&member.identity) {
+            Some((version, _)) if *version > member.key_version => cosig.map(|cosig| cosig.key_version) != Some(*version),
+            _ => false,
+        };
+        if refused {
+            self.votes_refused.fetch_add(1, Ordering::Relaxed);
+        }
+        refused
     }
 
     pub(super) fn note_vote_verified(&self, member: &Member, height: u64) {
@@ -313,17 +369,17 @@ impl HotKeys {
         &self.0.watch
     }
 
-    /// The version these keys co-sign with while the roster names an older one: the one the
-    /// host's best chain last published for this identity (see [`HotKeys::follow_published`]).
+    /// The version these keys co-sign with while the roster names an older one: the newest the
+    /// decided chain carries for this identity (see [`HotKeys::follow_published`]).
     pub fn newest(&self) -> u64 {
         self.0.newest.load(Ordering::Acquire)
     }
 
     /// Makes the newest version the one `published` names when these keys derive the key it
-    /// names, and otherwise the version these keys began with. The host passes what its best
-    /// chain last published for this identity, as the chain moves: a certificate signed but not
-    /// mined, or taken out by a reorg, names nothing here, so these keys co-sign only with a key
-    /// a peer can check, and the newest falls back with the chain rather than only rising.
+    /// names, and otherwise the version these keys began with. The host passes the newest the
+    /// decided chain carries for this identity, as each decision is applied: a certificate signed
+    /// or mined but in no decided block names nothing here, so these keys co-sign only with a key
+    /// every node at the height holds, as each sets its [`KeyWatch`] from the same decided chain.
     /// Returns the version before, when it changed.
     pub fn follow_published(&self, published: Option<(u64, &PublicKey)>) -> Option<u64> {
         let version = match published {

@@ -382,12 +382,14 @@ impl Vote {
         };
         self.signature.verify(&member.hot_key, context, &bytes[..len])
     }
-    /// [`Vote::verify`], recording in `watch` that the signer's vote verified at its height.
+    /// [`Vote::verify`], recording in `watch` that the signer's vote verified at its height, and
+    /// noting it for equivocation evidence, whether or not it is then counted.
     pub fn verify_noting(&self, c: &Config, watch: &KeyWatch) -> bool {
         let verified = self.verify(c);
         if verified {
             if let Some(member) = c.members.get(self.content.signer as usize) {
                 watch.note_vote_verified(member, self.content.height);
+                watch.observe_vote(c, member, self);
             }
         }
         verified
@@ -1791,6 +1793,7 @@ pub mod atomic;
 pub mod bench;
 pub mod chain;
 pub mod durable;
+pub mod evidence;
 pub mod gossip;
 pub mod keys;
 pub mod merkle;

@@ -2,14 +2,14 @@
 
 use std::collections::{HashMap, HashSet};
 
-use zcash_primitives::{bft::{hot_key::PublishedHotKey, FinalizerAddress, PubKeyID}, transaction::StakingAction};
+use zcash_primitives::{bft::{hot_key::{HotKeyCertificate, PublishedHotKey}, FinalizerAddress, PubKeyID}, transaction::StakingAction};
 use zebra_chain::{amount::{Amount, NonNegative}, block, block::Height};
 
 use crate::{
     request::FinalizedBlock,
     service::finalized_state::{
         disk_db::{DiskDb, DiskWriteBatch, WriteDisk},
-        disk_format::{AggregatedStakes, BondKey, BondStatus, DelegationBond, TransactionLocation},
+        disk_format::{AggregatedStakes, BondKey, BondStatus, DelegationBond, HotKeyVersion, TransactionLocation},
         zebra_db::ZebraDb,
         TypedColumnFamily,
     },
@@ -58,6 +58,14 @@ pub const FINALIZER_HOT_KEY_BY_ID: &str = "finalizer_hot_key_by_id";
 
 /// The type for reading finalizer hot keys from the database.
 pub type FinalizerHotKeyByIdCf<'cf> = TypedColumnFamily<'cf, PubKeyID, PublishedHotKey>;
+
+/// The name of the hot-key certificate column family: (identity, version) -> the certificate that
+/// published that version, for each that came into force in a finalized block. Never rewritten or
+/// deleted. Nothing in consensus reads it: it is kept for evidence an operator exports.
+pub const FINALIZER_HOT_KEY_CERTIFICATE_BY_ID_VERSION: &str = "finalizer_hot_key_certificate_by_id_version";
+
+/// The type for reading hot-key certificates from the database.
+pub type FinalizerHotKeyCertificateByIdVersionCf<'cf> = TypedColumnFamily<'cf, HotKeyVersion, HotKeyCertificate>;
 
 /// The type for reading finalizer addresses from the database.
 pub type FinalizerAddressByKeyCf<'cf> = TypedColumnFamily<'cf, PubKeyID, FinalizerAddress>;
@@ -113,6 +121,13 @@ impl ZebraDb {
     /// The hot key an identity's newest finalized certificate published, if any.
     pub fn finalizer_hot_key(&self, identity: &PubKeyID) -> Option<PublishedHotKey> {
         self.finalizer_hot_key_by_id_cf().zs_get(identity)
+    }
+
+    /// The finalized certificate that put `identity`'s hot key of `key_version` in force, if any.
+    pub fn finalizer_hot_key_certificate(&self, identity: PubKeyID, key_version: u64) -> Option<HotKeyCertificate> {
+        FinalizerHotKeyCertificateByIdVersionCf::new(&self.db, FINALIZER_HOT_KEY_CERTIFICATE_BY_ID_VERSION)
+            .expect("column family was created when database was created")
+            .zs_get(&HotKeyVersion(identity, key_version))
     }
 
     /// Every published hot key, used to seed a non-finalized chain.
@@ -411,6 +426,8 @@ impl DiskWriteBatch {
                             let published = certificate.published();
                             let cf = db.db.cf_handle(FINALIZER_HOT_KEY_BY_ID).unwrap();
                             self.zs_insert(&cf, identity, published.clone());
+                            let cf = db.db.cf_handle(FINALIZER_HOT_KEY_CERTIFICATE_BY_ID_VERSION).unwrap();
+                            self.zs_insert(&cf, HotKeyVersion(identity, certificate.key_version), certificate.clone());
                             overlay.hot_keys.insert(identity, published);
                         }
                     }

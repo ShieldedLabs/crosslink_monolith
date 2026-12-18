@@ -5,7 +5,7 @@
 //! [`crate::constants::state_database_format_version_in_code()`] must be incremented
 //! each time the database format (column, serialization, etc) changes.
 
-use zcash_primitives::bft::{hot_key::PublishedHotKey, FinalizerAddress, PubKeyID};
+use zcash_primitives::bft::{hot_key::{HotKeyCertificate, PublishedHotKey}, FinalizerAddress, PubKeyID};
 use zcash_primitives::transaction::TxId;
 use zebra_chain::amount::{Amount, NonNegative};
 
@@ -422,6 +422,43 @@ impl IntoDisk for PublishedHotKey {
 impl FromDisk for PublishedHotKey {
     fn from_bytes(bytes: impl AsRef<[u8]>) -> Self {
         PublishedHotKey::from_bytes(bytes.as_ref()).expect("a stored hot key is valid")
+    }
+}
+
+/// An identity and one of its hot-key versions: the key of a stored certificate. On disk, the
+/// identity then the version (u64 big-endian), so an identity's certificates sort by version.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, PartialOrd, Ord)]
+pub struct HotKeyVersion(pub PubKeyID, pub u64);
+
+impl IntoDisk for HotKeyVersion {
+    type Bytes = [u8; 40];
+
+    fn as_bytes(&self) -> Self::Bytes {
+        let mut bytes = [0; 40];
+        bytes[..32].copy_from_slice(&self.0 .0);
+        bytes[32..].copy_from_slice(&self.1.to_be_bytes());
+        bytes
+    }
+}
+
+impl FromDisk for HotKeyVersion {
+    fn from_bytes(bytes: impl AsRef<[u8]>) -> Self {
+        let bytes: [u8; 40] = bytes.as_ref().try_into().expect("a hot-key version key is 40 bytes");
+        HotKeyVersion(PubKeyID(bytes[..32].try_into().expect("32 bytes")), u64::from_be_bytes(bytes[32..].try_into().expect("8 bytes")))
+    }
+}
+
+impl IntoDisk for HotKeyCertificate {
+    type Bytes = Vec<u8>;
+
+    fn as_bytes(&self) -> Self::Bytes {
+        self.to_bytes()
+    }
+}
+
+impl FromDisk for HotKeyCertificate {
+    fn from_bytes(bytes: impl AsRef<[u8]>) -> Self {
+        HotKeyCertificate::from_bytes(bytes.as_ref()).expect("a stored certificate is valid")
     }
 }
 

@@ -696,6 +696,20 @@ pub trait Rpc {
     #[method(name = "export_chain_prefix")]
     async fn export_chain_prefix(&self, max_height: Option<u32>, bft: Option<String>) -> Result<serde_json::Value>;
 
+    /// Writes the evidence of equivocation this node's BFT engine has seen to a file: for each
+    /// pair of different votes one finalizer signed at one BFT height, round and step, both votes
+    /// with the bytes and contexts their signatures cover, any co-signature by the finalizer's
+    /// newest hot key, and the hot-key certificates of the keys that signed. The evidence is kept
+    /// in memory since the node started, and never goes on chain or to peers.
+    ///
+    /// The file is written on the node's machine, in `bft_evidence` under the state cache
+    /// directory. Returns where it is and how many bundles it holds.
+    ///
+    /// method: post
+    /// tags: tfl
+    #[method(name = "export_bft_evidence")]
+    async fn export_bft_evidence(&self) -> Result<serde_json::Value>;
+
     /// Returns all transaction ids in the memory pool, as a JSON array.
     ///
     /// # Parameters
@@ -1246,6 +1260,11 @@ pub struct CrosslinkTooling {
         dyn Fn(Option<Height>, zebra_state::BftCutoff) -> futures::future::BoxFuture<'static, std::result::Result<ChainPrefixExport, String>>
             + Send
             + Sync,
+    >,
+    /// Writes the BFT engine's evidence of equivocation to a file in this node's evidence
+    /// directory, and says where and how much.
+    pub export_bft_evidence: Arc<
+        dyn Fn() -> futures::future::BoxFuture<'static, std::result::Result<serde_json::Value, String>> + Send + Sync,
     >,
     /// Replays the chain over the heights, from the first to the last, for what each key was paid.
     pub total_issuance_from_key: Arc<
@@ -2573,6 +2592,16 @@ where
         };
         let export = (tooling.export_chain_prefix)(max_height.map(Height), bft).await.map_err(failed)?;
         serde_json::to_value(export).map_err(|err| failed(err.to_string()))
+    }
+
+    async fn export_bft_evidence(&self) -> Result<serde_json::Value> {
+        let failed = |err: String| {
+            ErrorObject::owned(ErrorCode::InvalidParams.code(), format!("BFT evidence export failed: {err}"), None::<()>)
+        };
+        let Some(tooling) = &self.crosslink_tooling else {
+            return Err(failed("this node has no BFT evidence export".to_string()));
+        };
+        (tooling.export_bft_evidence)().await.map_err(failed)
     }
 
     async fn get_total_issuance(&self, ufvk_strs: UfvkList, first_height: u32, last_height: u32) -> Result<Vec<ScanInfo>> {

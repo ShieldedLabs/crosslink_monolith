@@ -69,6 +69,10 @@ const DATABASE_FORMAT_VERSION: u64 = 32;
 /// - breaking changes with compatibility code in all supported Zebra versions.
 ///
 /// Version history:
+/// - 32.3.0: Adds the `finalizer_hot_key_certificate_by_id_version` column family: every hot-key
+///   certificate a finalized block carried that came into force, by identity and version, so an
+///   exported equivocation bundle can carry the certificates of the keys that signed it. Created
+///   empty when the database is opened; no migration, since no earlier chain carries one.
 /// - 32.2.0: Adds the `finalizer_hot_key_by_id` column family: each identity's published hot key
 ///   and its version. An `aggregated_stakes_by_hash` row may end with a section naming the hot
 ///   key of each staked identity that has one; a row without it reads as before. Created empty
@@ -111,7 +115,7 @@ const DATABASE_FORMAT_VERSION: u64 = 32;
 ///   the current width). New CFs are created and the wider records are read in place when the
 ///   database is opened, so this is a major bump that is restorable from the previous major
 ///   database format version (no resync, no data migration).
-const DATABASE_FORMAT_MINOR_VERSION: u64 = 2;
+const DATABASE_FORMAT_MINOR_VERSION: u64 = 3;
 
 /// The database format patch version, incremented each time the on-disk database format has a
 /// significant format compatibility fix.
