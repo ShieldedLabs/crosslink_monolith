@@ -21,10 +21,15 @@ workspace.
   `zfinv1` finalizer addresses. Legacy 64-character hex keys remain supported;
   serialized rules and BFT blocks still contain only public keys.
 - `bft::FatPointerToBftBlock::try_from_bytes` now decodes valid encodings without
-  panicking and rejects truncated input, trailing bytes, and signature counts above
-  `bft::FAT_POINTER_SIGNATURES_MAX`.
+  panicking and rejects truncated input, trailing bytes, and a signer bitmap whose set
+  bits do not count its signatures.
 
 ### Changed
+- `bft::Certificate` is a fixed 16-byte signer bitmap (`bft::SIGNER_BITMAP_LEN`, one
+  bit for each of `bft::CERTIFICATE_SEATS`, 128) followed by one tagged signature per
+  set bit, with no length prefix; nobody signed is the all-zero bitmap.
+  `bft::FAT_POINTER_SIGNATURES_MAX`, `bft::SIGNER_BITMAP_MAX_LEN` and
+  `bft::signer_bitmap_len` are removed.
 - `transaction::RosterMember::pub_key` and `transaction::StakeTxId::txid` serialize to JSON
   as byte-reversed hex, as `bft::PubKeyID` and txids are shown elsewhere. Their binary
   encodings are unchanged. `bft::PubKeyID` implements `FromStr`, reading the same form.

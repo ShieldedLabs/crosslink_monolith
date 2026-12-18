@@ -185,15 +185,18 @@ impl Store {
             hot_key: member.hot_key.clone(),
             votes: [first_signed, second_signed],
         };
-        if let Some(log) = &inner.log {
-            // Written before `observe` returns, so a restart right after loses nothing. At most
-            // `BUNDLES_KEPT` a run, so the blocking write is rare.
-            let line = bundle.to_json() + "\n";
-            if let Err(error) = super::keys::blocking_safe(|| append(log, line.as_bytes())) {
+        let logged = inner.log.clone().map(|log| (log, bundle.to_json() + "\n"));
+        inner.bundles.push(bundle);
+        // Written before `observe` returns, so a restart right after loses nothing, but after the
+        // lock is released, so readers of the bundles do not wait on the disk. At most
+        // `BUNDLES_KEPT` a run, so the blocking write is rare. The pairs seen are not kept across a
+        // restart, so a pair seen again after one is logged again.
+        drop(inner);
+        if let Some((log, line)) = logged {
+            if let Err(error) = super::keys::blocking_safe(|| append(&log, line.as_bytes())) {
                 tracing::error!(path = %log.display(), %error, "could not append an evidence bundle to the evidence log; it is kept in memory only");
             }
         }
-        inner.bundles.push(bundle);
     }
 
     pub(super) fn log_to(&self, path: Option<std::path::PathBuf>) {
