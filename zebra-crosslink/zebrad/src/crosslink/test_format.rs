@@ -1903,6 +1903,9 @@ pub(crate) async fn handle_instr(
                         .map_err(|err| format!("no D28 configuration under another namespace: {err:?}"))?;
                 }
                 let kind = if is_precommit { tenderlink::d28::VoteKind::Precommit } else { tenderlink::d28::VoteKind::Prevote };
+                if let (false, 0, Some(id)) = (is_precommit, bits & TF_BFT_WRONG_NAMESPACE, value_id) {
+                    TEST_BFT_SYNTHETIC_PREVOTES.lock().unwrap().push((height, u64::from(round), id, finalizer));
+                }
                 // usize to u32: a roster index.
                 tenderlink::d28::runtime::vote_packet(&signs_under, &key, kind, height, u64::from(round), value_id, roster_i as u32)
                     .map_err(|err| format!("the vote cannot be signed: {err}"))
@@ -1941,9 +1944,15 @@ pub(crate) async fn handle_instr(
                     // i64 to u64: no valid round is negative.
                     let valid_round = (valid_round >= 0).then_some(valid_round as u64);
                     // usize to u32: a roster index, or none, which signs as no member.
-                    match tenderlink::d28::runtime::proposal_packet(&view.d28, &key, height, u64::from(round), valid_round, &value, signer as u32) {
-                        Err(err) => test_check_outcome(false, false, &format!("BFT_RECV_PROPOSAL: the proposal cannot be signed: {err}")),
-                        Ok((packet, _)) => {
+                    let packet = match valid_round.and_then(|valid_round| proposal_packet_with_polka(internal_handle, &view, &key, height, u64::from(round), valid_round, &value, signer as u32)) {
+                        Some(packet) => packet,
+                        None => tenderlink::d28::runtime::proposal_packet(&view.d28, &key, height, u64::from(round), valid_round, &value, signer as u32)
+                            .map(|(packet, _)| packet)
+                            .map_err(|err| format!("the proposal cannot be signed: {err}")),
+                    };
+                    match packet {
+                        Err(err) => test_check_outcome(false, false, &format!("BFT_RECV_PROPOSAL: {err}")),
+                        Ok(packet) => {
                             let (survived, message) = bft_deliver(finalizer, if whole { vec![packet] } else { Vec::new() }).await;
                             test_check(flags, survived, &format!("BFT_RECV_PROPOSAL: {message}"));
                         }
@@ -2676,6 +2685,63 @@ static TEST_BFT_PEERS: Mutex<Vec<HarnessBftPeer>> = Mutex::new(Vec::new());
 static TEST_BFT_SENT: Mutex<Vec<tenderlink::d28::runtime::SentConsensus>> = Mutex::new(Vec::new());
 /// The value id of every proposal BFT_RECV_PROPOSAL delivered, by height and round, as sent.
 static TEST_BFT_DELIVERED: Mutex<Vec<((u64, u32), [u8; 32])>> = Mutex::new(Vec::new());
+/// Every prevote for a value BFT_RECV_VOTE delivered under the right namespace: height, round,
+/// value id and synthetic finalizer.
+static TEST_BFT_SYNTHETIC_PREVOTES: Mutex<Vec<(u64, u64, [u8; 32], u64)>> = Mutex::new(Vec::new());
+
+/// A frame carrying synthetic finalizer `key`'s proposal of `value` at `height` and `round` with
+/// valid round `valid_round`, and the quorum of prevotes for it there that a real proposer
+/// carries with it: D28 takes such a proposal as justified only on that certificate in the same
+/// frame. The prevotes are the synthetic finalizers' that BFT_RECV_VOTE delivered at the valid
+/// round, and the node's own if it sent one there, signed again as it signed it. None when no
+/// prevote at the valid round is known, so the proposal goes as `proposal_packet` sends it.
+fn proposal_packet_with_polka(
+    internal_handle: &NodeHandle,
+    view: &BftView,
+    key: &ed25519_zebra::SigningKey,
+    height: u64,
+    round: u64,
+    valid_round: u64,
+    value: &[u8],
+    signer: u32,
+) -> Option<Result<Vec<u8>, String>> {
+    use tenderlink::d28::{runtime::SentConsensus, CertKind, Frame, Group, Header, Message, Proposal, ProposalContent, Vote, VoteContent, VoteKind, Votes};
+    let config = &view.d28.config;
+    let id = config.body_id(value);
+    let prevote = |signer: u32| VoteContent { height, round: valid_round, kind: VoteKind::Prevote, id: Some(id), signer };
+    let mut signed: Vec<(ed25519_zebra::SigningKey, VoteContent)> = Vec::new();
+    for &(_, _, _, k) in TEST_BFT_SYNTHETIC_PREVOTES.lock().unwrap().iter().filter(|&&(h, r, v, _)| (h, r, v) == (height, valid_round, id)) {
+        let k_key = synthetic_finalizer_key(k);
+        if let Some(i) = roster_index(&view.roster, &k_key) {
+            // usize to u32: a roster index.
+            signed.push((k_key, prevote(i as u32)));
+        }
+    }
+    if let Some(node_i) = node_roster_index(internal_handle, view) {
+        // usize to u32: a roster index.
+        let content = prevote(node_i as u32);
+        if TEST_BFT_SENT.lock().unwrap().iter().any(|sent| *sent == SentConsensus::Vote(content)) {
+            signed.push((finalizer_key_from_node_secret(&test_node_finalizer_secret(internal_handle)).0, content));
+        }
+    }
+    signed.sort_by_key(|(_, content)| content.signer);
+    signed.dedup_by_key(|(_, content)| content.signer);
+    if signed.is_empty() {
+        return None;
+    }
+    let packet = (|| {
+        let votes: Vec<Vote> = signed
+            .iter()
+            .map(|(k_key, content)| Vote::try_sign(config, k_key, *content).map_err(|err| format!("a prevote of the polka cannot be signed: {err:?}")))
+            .collect::<Result<_, _>>()?;
+        let header = Header::try_sign(config, key, ProposalContent { height, round, valid_round: Some(valid_round), id, signer })
+            .map_err(|err| format!("the proposal cannot be signed: {err:?}"))?;
+        let groups = [Group { kind: CertKind::Polka { round: valid_round, id }, votes: Votes::Dense(&votes) }];
+        let frame = Frame { message: Message::Ordinary, outer: None, proposal: Some(Proposal { header: &header, body: value }), groups: &groups };
+        tenderlink::d28::wire::encode_frame(frame, None, view.d28.limits).map_err(|err| format!("the proposal cannot be encoded: {err:?}"))
+    })();
+    Some(packet)
+}
 
 fn synthetic_finalizer_key(k: u64) -> ed25519_zebra::SigningKey {
     test_finalizer_key(synthetic_finalizer_seed(k).as_bytes()).0
