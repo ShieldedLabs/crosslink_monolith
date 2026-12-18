@@ -891,11 +891,11 @@ impl TFCAndFatPointerToIt {
 
 
     /// Generate a bundle of the block hash and signatures affirming its validity
-    pub fn from_parts(block: TFC, height: BftHeight64, round: u32, signatures: &[FatPointerSignature]) -> Self {
+    pub fn from_parts(block: TFC, height: BftHeight64, round: u32, certificate: Certificate) -> Self {
         let hash = block.blake3_hash();
         Self {
             block,
-            fat_ptr: FatPointerToTFC::from_parts(hash, height, round, signatures),
+            fat_ptr: FatPointerToTFC::from_parts(hash, height, round, certificate),
         }
     }
 }
@@ -1185,11 +1185,12 @@ impl FinalizerAddress {
     }
 }
 
-/// The most signatures a fat pointer is parsed with. Parsing has no network to read the roster
-/// cap from, so this is a fixed allocation bound, as `MAX_BLOCK_BYTES` is for blocks: a length
-/// read off the wire is checked against it before anything is reserved. That a fat pointer has
-/// no more signatures than its network's active roster is a consensus rule, checked where the
-/// network is known (the PoW header check, and BFT validation).
+/// The most seats a fat pointer's signer bitmap can name, so the most signatures it is parsed
+/// with. Parsing has no network to read the roster cap from, so this is a fixed allocation
+/// bound, as `MAX_BLOCK_BYTES` is for blocks: a bitmap length read off the wire is checked
+/// against [`SIGNER_BITMAP_MAX_LEN`] before anything is reserved. That a fat pointer's bitmap is
+/// its network's length and names no seat past its active roster is a consensus rule, checked
+/// where the network is known (the PoW body check, and BFT validation).
 pub const FAT_POINTER_SIGNATURES_MAX: usize = 256;
 
 /// Domain prefix of the message a finalizer signs to release reward-bank value into a
@@ -1320,11 +1321,11 @@ impl BftInfo {
         Vote::from_bytes(&vote_bytes)
     }
 
-    /// The fat pointer this names, certified by `signatures`.
-    pub fn with_signatures(self, signatures: Vec<FatPointerSignature>) -> FatPointerToTFC {
+    /// The fat pointer this names, certified by `certificate`.
+    pub fn with_certificate(self, certificate: Certificate) -> FatPointerToTFC {
         FatPointerToTFC {
             vote_for_block_without_finalizer_public_key: self.0,
-            signatures,
+            certificate,
         }
     }
 
@@ -1371,64 +1372,216 @@ impl<'de> serde::Deserialize<'de> for BftInfo {
     }
 }
 
-/// A vote signature for a block: the signer's identity, then its tagged signature, whose tag
-/// gives its scheme and length.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
-pub struct FatPointerSignature {
-    /// The signer's identity, which names its hot key in the roster.
-    pub pub_key: PubKeyID,
-    pub vote_signature: scheme::TaggedSignature,
+/// The length in bytes of a certificate's signer bitmap on a network whose active roster has
+/// `active_roster_max_n` seats: one bit per seat, rounded up to whole bytes.
+pub const fn signer_bitmap_len(active_roster_max_n: usize) -> usize {
+    active_roster_max_n.div_ceil(8)
 }
 
-impl FatPointerSignature {
-    /// The serialized size: the identity, then the tagged signature.
+/// The longest signer bitmap a certificate is parsed with: a bit for each of
+/// [`FAT_POINTER_SIGNATURES_MAX`] seats. A certificate's bitmap length is one byte on the wire.
+pub const SIGNER_BITMAP_MAX_LEN: usize = signer_bitmap_len(FAT_POINTER_SIGNATURES_MAX);
+const _: () = assert!(SIGNER_BITMAP_MAX_LEN <= u8::MAX as usize, "a bitmap's length is one byte on the wire");
+
+/// The signatures that certify a fat pointer's vote: which positions of the height's roster
+/// signed, as a bitmap, and each signer's tagged signature, in roster order.
+///
+/// Encoded as the bitmap's length in bytes (one byte), the bitmap, then one tagged signature for
+/// each set bit, lowest position first. Position `i` is bit `i % 8` of byte `i / 8`, counting
+/// bits from the least significant. The roster is sorted by (stake, identity) descending, so the
+/// lowest positions hold the largest stakes.
+///
+/// A position means nothing without its height's roster, which a verifier needs anyway for the
+/// hot keys: [`FatPointerToTFC::validate_signatures_with`] maps each position to its member's
+/// identity (which the signed vote names) and hot key. A node with the wrong roster fails closed,
+/// since the signatures do not verify; it cannot misattribute one.
+///
+/// Every value has one encoding, and the fields are private to keep it so: one signature per set
+/// bit, at most [`SIGNER_BITMAP_MAX_LEN`] bytes of bitmap, and an empty bitmap exactly when
+/// nobody signed. That a non-empty bitmap is the network's length ([`signer_bitmap_len`]) and
+/// names only seats it has is checked where the network is known
+/// ([`Certificate::fits_active_roster`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "CertificateFields", into = "CertificateFields")]
+pub struct Certificate {
+    signers: Vec<u8>,
+    signatures: Vec<scheme::TaggedSignature>,
+}
+
+/// [`Certificate`]'s JSON: the bitmap as hex, and the signatures.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct CertificateFields {
+    signers: std::string::String,
+    signatures: Vec<scheme::TaggedSignature>,
+}
+
+impl From<Certificate> for CertificateFields {
+    fn from(certificate: Certificate) -> Self {
+        Self { signers: hex::encode(&certificate.signers), signatures: certificate.signatures }
+    }
+}
+
+impl TryFrom<CertificateFields> for Certificate {
+    type Error = &'static str;
+    fn try_from(fields: CertificateFields) -> Result<Self, Self::Error> {
+        let signers = hex::decode(fields.signers).map_err(|_| "the signer bitmap is not hex")?;
+        Certificate::from_parts(signers, fields.signatures)
+            .ok_or("one signature per signer, an empty bitmap only when nobody signed, and no longer bitmap than a certificate is parsed with")
+    }
+}
+
+impl Certificate {
+    /// Nobody signed: the certificate of the null pointer and of the genesis TFC.
+    pub const EMPTY: Self = Self { signers: Vec::new(), signatures: Vec::new() };
+
+    /// The certificate with `bitmap_len` bytes of bitmap in which the roster positions of
+    /// `signed` signed, each with its signature; [`Self::EMPTY`] when `signed` is. `None` unless
+    /// the positions strictly increase, fit the bitmap, and the bitmap is no longer than
+    /// [`SIGNER_BITMAP_MAX_LEN`].
+    pub fn from_signers(bitmap_len: usize, signed: impl IntoIterator<Item = (usize, scheme::TaggedSignature)>) -> Option<Self> {
+        if bitmap_len > SIGNER_BITMAP_MAX_LEN {
+            return None;
+        }
+        let mut signers = vec![0u8; bitmap_len];
+        let mut signatures = Vec::new();
+        let mut next = 0;
+        for (position, signature) in signed {
+            if position < next || position >= 8 * bitmap_len {
+                return None;
+            }
+            signers[position / 8] |= 1 << (position % 8);
+            signatures.push(signature);
+            next = position + 1;
+        }
+        if signatures.is_empty() {
+            return Some(Self::EMPTY);
+        }
+        Some(Self { signers, signatures })
+    }
+
+    /// The certificate with this bitmap and these signatures, as they are encoded. `None` unless
+    /// there is one signature per set bit, the bitmap is empty exactly when nobody signed, and it
+    /// is no longer than [`SIGNER_BITMAP_MAX_LEN`].
+    pub fn from_parts(signers: Vec<u8>, signatures: Vec<scheme::TaggedSignature>) -> Option<Self> {
+        let set_bits: usize = signers.iter().map(|byte| byte.count_ones() as usize).sum();
+        if signers.len() > SIGNER_BITMAP_MAX_LEN || set_bits != signatures.len() || signers.is_empty() != signatures.is_empty() {
+            return None;
+        }
+        Some(Self { signers, signatures })
+    }
+
+    /// The signer bitmap: bit `i % 8` of byte `i / 8` is set when roster position `i` signed.
+    pub fn signer_bitmap(&self) -> &[u8] {
+        &self.signers
+    }
+
+    /// The signatures, in roster order.
+    pub fn signatures(&self) -> &[scheme::TaggedSignature] {
+        &self.signatures
+    }
+
+    /// How many signed.
+    pub fn len(&self) -> usize {
+        self.signatures.len()
+    }
+
+    /// Whether nobody signed.
+    pub fn is_empty(&self) -> bool {
+        self.signatures.is_empty()
+    }
+
+    /// The roster positions that signed, lowest first.
+    pub fn positions(&self) -> impl Iterator<Item = usize> + '_ {
+        self.signers
+            .iter()
+            .enumerate()
+            .flat_map(|(i, byte)| (0..8).filter(move |bit| byte & (1 << bit) != 0).map(move |bit| 8 * i + bit))
+    }
+
+    /// Each signer's roster position with its signature, lowest position first.
+    pub fn iter(&self) -> impl Iterator<Item = (usize, &scheme::TaggedSignature)> + '_ {
+        self.positions().zip(&self.signatures)
+    }
+
+    /// The identities of the signers, taking position `i` to `identity_at(i)`; `None` if a
+    /// position has none.
+    pub fn signer_identities(&self, identity_at: impl Fn(usize) -> Option<PubKeyID>) -> Option<Vec<PubKeyID>> {
+        self.positions().map(identity_at).collect()
+    }
+
+    /// Whether this certificate is one `params`' network can carry: empty, or with a bitmap of
+    /// [`signer_bitmap_len`] bytes for its active roster that names none of the bitmap's spare
+    /// bits past the last seat. So no certificate has more signatures than the roster has seats.
+    pub fn fits_active_roster(&self, params: &ZcashCrosslinkParameters) -> bool {
+        self.is_empty()
+            || (self.signers.len() == signer_bitmap_len(params.active_roster_max_n)
+                && self.positions().all(|position| position < params.active_roster_max_n))
+    }
+
+    /// The serialized size: the bitmap's length, the bitmap, then the signatures.
     pub fn serialized_size(&self) -> usize {
-        32 + self.vote_signature.as_bytes().len()
+        1 + self.signers.len() + self.signatures.iter().map(|signature| signature.as_bytes().len()).sum::<usize>()
     }
+
+    /// Writes the certificate section a block carries between its header and its transactions,
+    /// and a fat pointer after its `bft_info`.
     pub fn write<W: std::io::Write>(&self, mut writer: W) -> Result<(), std::io::Error> {
-        writer.write_all(&self.pub_key.0)?;
-        writer.write_all(self.vote_signature.as_bytes())
+        writer.write_u8(self.signers.len() as u8)?;
+        writer.write_all(&self.signers)?;
+        for signature in &self.signatures {
+            writer.write_all(signature.as_bytes())?;
+        }
+        Ok(())
     }
+
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut buf = Vec::with_capacity(self.serialized_size());
         self.write(&mut buf).expect("writing to a Vec does not fail");
         buf
     }
-    pub fn read<R: std::io::Read>(mut reader: R) -> Result<FatPointerSignature, std::io::Error> {
-        let invalid = || std::io::Error::new(std::io::ErrorKind::InvalidData, "not a tagged signature");
-        let mut pub_key = [0u8; 32];
-        reader.read_exact(&mut pub_key)?;
-        let mut tag = [0u8; 1];
-        reader.read_exact(&mut tag)?;
-        let len = scheme::Scheme::tagged_signature_len(tag[0]).ok_or_else(invalid)?;
-        let mut signature = vec![0u8; len];
-        signature[0] = tag[0];
-        reader.read_exact(&mut signature[1..])?;
-        Ok(Self {
-            pub_key: PubKeyID(pub_key),
-            vote_signature: scheme::TaggedSignature::from_bytes(&signature).ok_or_else(invalid)?,
-        })
+
+    /// Reads what [`Self::write`] wrote, refusing a bitmap longer than [`SIGNER_BITMAP_MAX_LEN`]
+    /// before it is read, and a bitmap with no bit set. It reads one signature per set bit: a
+    /// signature too many is left unread, and one too few reads past the section.
+    pub fn read<R: std::io::Read>(mut reader: R) -> Result<Self, std::io::Error> {
+        let invalid = |what: &'static str| std::io::Error::new(std::io::ErrorKind::InvalidData, what);
+        let len = usize::from(reader.read_u8()?);
+        // Checked before allocating: the length comes off the wire. The network's own bitmap
+        // length is a consensus rule checked where the network is known (`fits_active_roster`).
+        if len > SIGNER_BITMAP_MAX_LEN {
+            return Err(invalid("a certificate's signer bitmap is longer than any network's roster"));
+        }
+        let mut signers = vec![0u8; len];
+        reader.read_exact(&mut signers)?;
+        let signers_n: usize = signers.iter().map(|byte| byte.count_ones() as usize).sum();
+        if len > 0 && signers_n == 0 {
+            return Err(invalid("a certificate that nobody signed has an empty signer bitmap"));
+        }
+        let mut signatures = Vec::with_capacity(signers_n);
+        for _ in 0..signers_n {
+            let mut tag = [0u8; 1];
+            reader.read_exact(&mut tag)?;
+            let sig_len = scheme::Scheme::tagged_signature_len(tag[0]).ok_or_else(|| invalid("not a tagged signature"))?;
+            let mut signature = vec![0u8; sig_len];
+            signature[0] = tag[0];
+            reader.read_exact(&mut signature[1..])?;
+            signatures.push(scheme::TaggedSignature::from_bytes(&signature).ok_or_else(|| invalid("not a tagged signature"))?);
+        }
+        Ok(Self { signers, signatures })
     }
 }
 
-/// The serialized size of the certificate section [`write_certificate`] writes.
-pub fn certificate_size(signatures: &[FatPointerSignature]) -> usize {
-    2 + signatures.iter().map(FatPointerSignature::serialized_size).sum::<usize>()
-}
-
-/// Writes the certificate section a block carries between its header and its transactions:
-/// the signature count, then each signature.
-pub fn write_certificate<W: std::io::Write>(signatures: &[FatPointerSignature], mut writer: W) -> Result<(), std::io::Error> {
-    writer.write_u16::<LittleEndian>(signatures.len() as u16)?;
-    for signature in signatures {
-        signature.write(&mut writer)?;
+impl std::fmt::Display for Certificate {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "[")?;
+        for (i, (position, signature)) in self.iter().enumerate() {
+            if i > 0 {
+                write!(f, " ")?;
+            }
+            write!(f, "{{signer:{position} sig:{signature:?}}}")?;
+        }
+        write!(f, "]")
     }
-    Ok(())
-}
-
-/// Whether a certificate has no more signatures than `params`' active roster has seats.
-pub fn certificate_fits_active_roster(signatures: &[FatPointerSignature], params: &ZcashCrosslinkParameters) -> bool {
-    signatures.len() <= params.active_roster_max_n
 }
 
 /// A bundle of signed votes for a block
@@ -1436,7 +1589,7 @@ pub fn certificate_fits_active_roster(signatures: &[FatPointerSignature], params
 pub struct FatPointerToTFC {
     #[serde(with = "serde_big_array::BigArray")]
     pub vote_for_block_without_finalizer_public_key: [u8; BFT_INFO_SIZE],
-    pub signatures: Vec<FatPointerSignature>,
+    pub certificate: Certificate,
 }
 
 /// The name [FatPointerToTFC] had before TFCs were named.
@@ -1447,29 +1600,19 @@ impl std::fmt::Display for FatPointerToTFC {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         write!(f, "{{")?;
         self.bft_info().fmt_fields(f)?;
-        write!(f, " signatures:[")?;
-        for (i, s) in self.signatures.iter().enumerate() {
-            write!(f, "{{pk:{}", s.pub_key)?;
-            write!(f, " sig:{:?}", s.vote_signature)?;
-            write!(f, "}}")?;
-            if i + 1 < self.signatures.len() {
-                write!(f, " ")?;
-            }
-        }
-        write!(f, "]}}")?;
-        Ok(())
+        write!(f, " signatures:{}}}", self.certificate)
     }
 }
 
 impl FatPointerToTFC {
     pub fn to_bytes(&self) -> Vec<u8> {
-        let mut buf = Vec::with_capacity(BFT_INFO_SIZE + self.certificate_size());
+        let mut buf = Vec::with_capacity(BFT_INFO_SIZE + self.certificate.serialized_size());
         self.zcash_serialize(&mut buf).expect("writing to a Vec does not fail");
         buf
     }
 
     /// Decodes exactly one fat pointer, returning `None` for truncated input, trailing
-    /// bytes, or a signature count exceeding [`FAT_POINTER_SIGNATURES_MAX`].
+    /// bytes, or a certificate [`Certificate::read`] refuses.
     pub fn try_from_bytes(mut bytes: &[u8]) -> Option<Self> {
         let pointer = Self::zcash_deserialize(&mut bytes).ok()?;
         if !bytes.is_empty() {
@@ -1478,12 +1621,12 @@ impl FatPointerToTFC {
         Some(pointer)
     }
 
-    pub fn from_parts(tfc_hash: TFCHash, height: BftHeight64, round: u32, signatures: &[FatPointerSignature]) -> Self {
-        BftInfo::from_parts(tfc_hash, height, round).with_signatures(signatures.to_vec())
+    pub fn from_parts(tfc_hash: TFCHash, height: BftHeight64, round: u32, certificate: Certificate) -> Self {
+        BftInfo::from_parts(tfc_hash, height, round).with_certificate(certificate)
     }
 
     pub fn null() -> Self {
-        BftInfo::NULL.with_signatures(Vec::new())
+        BftInfo::NULL.with_certificate(Certificate::EMPTY)
     }
 
     /// What a block header carries of this pointer: everything but its signatures.
@@ -1495,70 +1638,53 @@ impl FatPointerToTFC {
         self.bft_info().get_vote_template()
     }
 
-    pub fn inflate(&self) -> Vec<(Vote, &scheme::TaggedSignature)> {
-        let vote_template = self.get_vote_template();
-        self.signatures
+    /// Each signer's vote, naming the identity `member` gives its position, with its signature;
+    /// `None` if a position has no member.
+    pub fn votes<K>(&self, member: impl Fn(usize) -> Option<(PubKeyID, K)>) -> Option<Vec<(Vote, K, &scheme::TaggedSignature)>> {
+        let template = self.get_vote_template();
+        self.certificate
             .iter()
-            .map(|s| {
-                let mut vote = vote_template.clone();
-                vote.validator_address = s.pub_key;
-                (vote, &s.vote_signature)
+            .map(|(position, signature)| {
+                let (identity, key) = member(position)?;
+                Some((Vote { validator_address: identity, ..template.clone() }, key, signature))
             })
             .collect()
     }
 
-    /// Whether this pointer carries no more signatures than `params`' active roster has seats.
-    pub fn fits_active_roster(&self, params: &ZcashCrosslinkParameters) -> bool {
-        certificate_fits_active_roster(&self.signatures, params)
-    }
-
-    /// Whether every signature verifies under the hot key `hot_key` names for its signer. Each
-    /// signs its vote's bytes and the namespace, under [`VOTE_SIGNATURE_CONTEXT`].
-    pub fn validate_signatures_with(
+    /// Whether every signature verifies under the hot key of the roster member at its position,
+    /// over that member's vote: `member` gives the identity and hot key at a position, and `None`
+    /// past the roster's end, which fails. Each signs its vote's bytes and the namespace, under
+    /// [`VOTE_SIGNATURE_CONTEXT`].
+    pub fn validate_signatures_with<'a>(
         &self,
         vote_namespace: &VoteNamespace,
-        hot_key: impl Fn(PubKeyID) -> Option<scheme::PublicKey>,
+        member: impl Fn(usize) -> Option<(PubKeyID, &'a scheme::PublicKey)>,
     ) -> bool {
         // Only precommits certify a block. Prevotes for it sign the same bytes with the
         // precommit bit of the round clear, and would otherwise pass as a certificate.
         if !self.get_vote_template().typ {
             return false;
         }
-        self.inflate().into_iter().all(|(vote, signature)| {
-            hot_key(vote.validator_address).is_some_and(|key| {
-                key.verify_tagged(
-                    VOTE_SIGNATURE_CONTEXT,
-                    &vote_namespace.signed_vote_bytes(&vote.to_bytes()),
-                    signature.as_bytes(),
-                )
+        self.votes(member).is_some_and(|votes| {
+            votes.into_iter().all(|(vote, key, signature)| {
+                key.verify_tagged(VOTE_SIGNATURE_CONTEXT, &vote_namespace.signed_vote_bytes(&vote.to_bytes()), signature.as_bytes())
             })
         })
     }
+
     pub fn points_at_block_hash(&self) -> TFCHash {
         self.bft_info().points_at_block_hash()
     }
 
     /// The same pointer with no signatures: its [`bft_info`](Self::bft_info) as a pointer.
     pub fn without_signatures(&self) -> Self {
-        self.bft_info().with_signatures(Vec::new())
-    }
-
-    /// The serialized size of the certificate section [`FatPointerToTFC::write_certificate`]
-    /// writes.
-    pub fn certificate_size(&self) -> usize {
-        certificate_size(&self.signatures)
-    }
-
-    /// Writes this pointer's signatures as a block's certificate section; see
-    /// [`write_certificate`].
-    pub fn write_certificate<W: std::io::Write>(&self, writer: W) -> Result<(), std::io::Error> {
-        write_certificate(&self.signatures, writer)
+        self.bft_info().with_certificate(Certificate::EMPTY)
     }
 
 // impl ZcashSerialize for FatPointerToTFC {
     pub fn zcash_serialize<W: std::io::Write>(&self, mut writer: W) -> Result<(), std::io::Error> {
         writer.write_all(&self.vote_for_block_without_finalizer_public_key)?;
-        self.write_certificate(writer)
+        self.certificate.write(writer)
     }
 // }
 
@@ -1568,29 +1694,10 @@ impl FatPointerToTFC {
         reader.read_exact(&mut vote_for_block_without_finalizer_public_key)?;
         Ok(FatPointerToTFC {
             vote_for_block_without_finalizer_public_key,
-            signatures: Self::read_certificate(reader)?,
+            certificate: Certificate::read(reader)?,
         })
     }
 // }
-
-    /// Reads the certificate section [`write_certificate`] wrote.
-    pub fn read_certificate<R: std::io::Read>(mut reader: R) -> Result<Vec<FatPointerSignature>, std::io::Error> {
-        let len = reader.read_u16::<LittleEndian>()?;
-        // Checked before allocating: len comes off the wire, and unchecked it would reserve up to
-        // 65535 signatures' capacity, each up to 7.8 KB with Bonsai. The network's own, smaller cap is a consensus rule checked
-        // where the network is known; see FAT_POINTER_SIGNATURES_MAX.
-        if usize::from(len) > FAT_POINTER_SIGNATURES_MAX {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::Other,
-                "fat pointer signature count exceeds the most a fat pointer is parsed with",
-            ));
-        }
-        let mut signatures: Vec<FatPointerSignature> = Vec::with_capacity(len.into());
-        for _ in 0..len {
-            signatures.push(FatPointerSignature::read(&mut reader)?);
-        }
-        Ok(signatures)
-    }
 }
 
 /// A vote for a value in a round
@@ -1869,13 +1976,13 @@ mod tests {
         assert!(format!("{}", bond_txid).starts_with(&format!("{:.4}", bond_txid)));
     }
 
-    /// Signatures print in stored order; signer keys in a fat pointer print as [PubKeyID] does.
+    /// Signatures print in stored order, each with its signer's roster position.
     #[test]
-    fn fat_pointer_display_shows_signer_keys_as_pub_key_id_and_signatures_in_stored_order() {
-        let pointer = signed_fat_pointer(true);
+    fn fat_pointer_display_shows_signer_positions_and_signatures_in_stored_order() {
+        let (pointer, _) = signed_fat_pointer(true);
         let shown = format!("{}", pointer);
-        for s in &pointer.signatures {
-            assert!(shown.contains(&format!("{{pk:{} sig:{:?}}}", s.pub_key, s.vote_signature)));
+        for (position, signature) in pointer.certificate.iter() {
+            assert!(shown.contains(&format!("{{signer:{position} sig:{signature:?}}}")));
         }
         assert_eq!(format!("{}", TMSig([0xab; 64])), "ab".repeat(64));
         let mut sig = [0u8; 64];
@@ -1883,18 +1990,28 @@ mod tests {
         assert!(format!("{}", BondSignature(sig)).starts_with("0100"));
     }
 
+    /// A certificate whose `n` signers sit at every `stride`th position of a bitmap long enough
+    /// for them, each with the first test signature.
+    fn spread_certificate(n: usize, stride: usize) -> Certificate {
+        let (template, _) = signed_fat_pointer(true);
+        let signature = template.certificate.signatures()[0].clone();
+        let bitmap_len = signer_bitmap_len((n * stride).max(1));
+        Certificate::from_signers(bitmap_len, (0..n).map(|i| (i * stride, signature.clone()))).unwrap()
+    }
+
     #[test]
     fn fat_pointer_try_from_bytes_roundtrips() {
-        let template = signed_fat_pointer(true);
-        for count in [0, 1, template.signatures.len(), FAT_POINTER_SIGNATURES_MAX] {
+        let (template, _) = signed_fat_pointer(true);
+        for (count, stride) in [(0, 1), (1, 1), (3, 1), (1, 255), (2, 100), (FAT_POINTER_SIGNATURES_MAX, 1)] {
             let mut pointer = template.clone();
-            pointer
-                .signatures
-                .resize(count, template.signatures[0].clone());
+            pointer.certificate = spread_certificate(count, stride);
+            assert_eq!(pointer.certificate.len(), count);
+            assert_eq!(pointer.certificate.positions().collect::<Vec<_>>(), (0..count).map(|i| i * stride).collect::<Vec<_>>());
             let bytes = pointer.to_bytes();
             let mut canonical = Vec::new();
             pointer.zcash_serialize(&mut canonical).unwrap();
             assert_eq!(bytes, canonical);
+            assert_eq!(bytes.len(), BFT_INFO_SIZE + pointer.certificate.serialized_size());
             assert_eq!(FatPointerToTFC::try_from_bytes(&bytes), Some(pointer));
         }
         let null = FatPointerToTFC::null();
@@ -1906,7 +2023,7 @@ mod tests {
 
     #[test]
     fn fat_pointer_try_from_bytes_rejects_truncated_input() {
-        let bytes = signed_fat_pointer(true).to_bytes();
+        let bytes = signed_fat_pointer(true).0.to_bytes();
         for end in 0..bytes.len() {
             assert_eq!(FatPointerToTFC::try_from_bytes(&bytes[..end]), None);
         }
@@ -1914,8 +2031,8 @@ mod tests {
 
     #[test]
     fn fat_pointer_try_from_bytes_rejects_trailing_bytes() {
-        let pointer = signed_fat_pointer(true);
-        let signature_bytes = pointer.signatures[0].to_bytes();
+        let (pointer, _) = signed_fat_pointer(true);
+        let signature_bytes = pointer.certificate.signatures()[0].as_bytes().to_vec();
         for tail_len in 1..=signature_bytes.len() {
             let mut bytes = pointer.to_bytes();
             bytes.extend_from_slice(&signature_bytes[..tail_len]);
@@ -1932,18 +2049,66 @@ mod tests {
         }
     }
 
+    /// A bitmap whose set bits do not count its signatures: a bit too many reads past the end, and
+    /// a bit too few leaves a whole signature behind.
     #[test]
-    fn fat_pointer_try_from_bytes_rejects_excess_signatures() {
-        let mut pointer = signed_fat_pointer(true);
-        pointer.signatures.resize(
-            FAT_POINTER_SIGNATURES_MAX + 1,
-            pointer.signatures[0].clone(),
-        );
-        // Supply the complete payload so rejection tests the count bound, not truncation.
-        assert_eq!(
-            FatPointerToTFC::try_from_bytes(&pointer.to_bytes()),
-            None
-        );
+    fn fat_pointer_try_from_bytes_rejects_a_bit_count_other_than_the_signatures() {
+        let (pointer, _) = signed_fat_pointer(true);
+        let bytes = pointer.to_bytes();
+        let bitmap = BFT_INFO_SIZE + 1;
+        assert_eq!(bytes[bitmap], 0b111);
+        for (bits, what) in [(0b1111, "one bit too many"), (0b11, "one bit too few")] {
+            let mut changed = bytes.clone();
+            changed[bitmap] = bits;
+            assert_eq!(FatPointerToTFC::try_from_bytes(&changed), None, "{what}");
+        }
+        assert!(Certificate::from_parts(vec![0b111], pointer.certificate.signatures()[..2].to_vec()).is_none());
+        assert!(Certificate::from_parts(vec![0b1], pointer.certificate.signatures().to_vec()).is_none());
+    }
+
+    /// The bitmap is at most `SIGNER_BITMAP_MAX_LEN` bytes, refused by its length before any of it
+    /// is read, and is empty exactly when nobody signed.
+    #[test]
+    fn fat_pointer_try_from_bytes_rejects_a_long_or_empty_bitmap() {
+        let (pointer, _) = signed_fat_pointer(true);
+        let info = &pointer.to_bytes()[..BFT_INFO_SIZE];
+        let mut too_long = info.to_vec();
+        too_long.push(SIGNER_BITMAP_MAX_LEN as u8 + 1);
+        assert_eq!(FatPointerToTFC::try_from_bytes(&too_long), None);
+        let mut zero_bits = info.to_vec();
+        zero_bits.extend_from_slice(&[2, 0, 0]);
+        assert_eq!(FatPointerToTFC::try_from_bytes(&zero_bits), None);
+        assert!(Certificate::from_parts(vec![0, 0], Vec::new()).is_none());
+        assert_eq!(Certificate::from_signers(2, []), Some(Certificate::EMPTY));
+        assert!(Certificate::from_signers(SIGNER_BITMAP_MAX_LEN + 1, []).is_none());
+    }
+
+    /// Positions go in strictly increasing and within the bitmap.
+    #[test]
+    fn certificate_from_signers_takes_increasing_positions_inside_its_bitmap() {
+        let signature = || scheme::TaggedSignature::ed25519([1; 64]);
+        assert!(Certificate::from_signers(2, [(0, signature()), (15, signature())]).is_some());
+        assert!(Certificate::from_signers(2, [(16, signature())]).is_none());
+        assert!(Certificate::from_signers(2, [(3, signature()), (3, signature())]).is_none());
+        assert!(Certificate::from_signers(2, [(3, signature()), (2, signature())]).is_none());
+    }
+
+    /// A network's certificate is empty, or has its roster's bitmap length and no bit past the
+    /// last seat.
+    #[test]
+    fn certificate_fits_its_networks_bitmap_and_seats() {
+        let signature = || scheme::TaggedSignature::ed25519([1; 64]);
+        let twelve = ZcashCrosslinkParameters { active_roster_max_n: 12, ..PROTOTYPE_PARAMETERS };
+        let sixteen = ZcashCrosslinkParameters { active_roster_max_n: 16, ..PROTOTYPE_PARAMETERS };
+        assert!(Certificate::EMPTY.fits_active_roster(&twelve));
+        let last_seat = Certificate::from_signers(2, [(11, signature())]).unwrap();
+        let past_it = Certificate::from_signers(2, [(12, signature())]).unwrap();
+        let long = Certificate::from_signers(3, [(0, signature())]).unwrap();
+        assert!(last_seat.fits_active_roster(&twelve));
+        assert!(!past_it.fits_active_roster(&twelve));
+        assert!(past_it.fits_active_roster(&sixteen));
+        assert!(!long.fits_active_roster(&twelve));
+        assert_eq!(signer_bitmap_len(100), 13);
     }
 
     /// Each withdrawal finality rule's threshold for an unbonding at the start and at the end of
@@ -1974,13 +2139,17 @@ mod tests {
         );
     }
 
-    /// These tests' signers name themselves by their Ed25519 keys, so each signer's key is its
-    /// name; a roster names the key in the node.
-    pub(crate) fn signer_is_its_key(identity: PubKeyID) -> Option<scheme::PublicKey> {
-        Some(scheme::PublicKey::Ed25519(identity.0))
+    /// A roster for these tests: each signer named by its Ed25519 key, with that key as its hot
+    /// key; a node's roster names the key.
+    pub(crate) type TestRoster = Vec<(PubKeyID, scheme::PublicKey)>;
+
+    /// The identity and hot key at each position of `roster`.
+    pub(crate) fn member_of<'a>(roster: &'a TestRoster) -> impl Fn(usize) -> Option<(PubKeyID, &'a scheme::PublicKey)> + 'a {
+        |position| roster.get(position).map(|(identity, key)| (*identity, key))
     }
 
-    fn signed_fat_pointer(typ: bool) -> FatPointerToTFC {
+    /// Three signers at positions 0 to 2 of a one-byte bitmap, and their roster.
+    fn signed_fat_pointer(typ: bool) -> (FatPointerToTFC, TestRoster) {
         let template = Vote {
             validator_address: PubKeyID([0; 32]),
             value: TFCHash([5; 32]),
@@ -1988,20 +2157,22 @@ mod tests {
             typ,
             round: 2,
         };
-        let signatures: Vec<FatPointerSignature> = (1..=3u8)
-            .map(|i| {
-                let key = SigningKey::from([i; 32]);
-                let pub_key = PubKeyID(<[u8; 32]>::from(VerificationKeyBytes::from(&key)));
-                let vote = Vote { validator_address: pub_key, ..template.clone() };
-                let signature = scheme::SecretKey::Ed25519(key)
-                    .sign(VOTE_SIGNATURE_CONTEXT, &VoteNamespace::NIL.signed_vote_bytes(&vote.to_bytes()))
-                    .unwrap();
-                FatPointerSignature { pub_key, vote_signature: (&signature).into() }
-            })
-            .collect();
-        let mut fat_pointer = FatPointerToTFC::from_parts(template.value, template.height, template.round as u32, &signatures);
+        let mut roster = TestRoster::new();
+        let mut signed = Vec::new();
+        for i in 1..=3u8 {
+            let key = SigningKey::from([i; 32]);
+            let pub_key = PubKeyID(<[u8; 32]>::from(VerificationKeyBytes::from(&key)));
+            let vote = Vote { validator_address: pub_key, ..template.clone() };
+            let signature = scheme::SecretKey::Ed25519(key)
+                .sign(VOTE_SIGNATURE_CONTEXT, &VoteNamespace::NIL.signed_vote_bytes(&vote.to_bytes()))
+                .unwrap();
+            signed.push((roster.len(), (&signature).into()));
+            roster.push((pub_key, scheme::PublicKey::Ed25519(pub_key.0)));
+        }
+        let certificate = Certificate::from_signers(1, signed).unwrap();
+        let mut fat_pointer = FatPointerToTFC::from_parts(template.value, template.height, template.round as u32, certificate);
         fat_pointer.vote_for_block_without_finalizer_public_key.copy_from_slice(&template.to_bytes()[32..]);
-        fat_pointer
+        (fat_pointer, roster)
     }
 
     /// The height newtypes print and serialize as their bare number, and narrow only when the
@@ -2020,13 +2191,26 @@ mod tests {
 
     #[test]
     fn prevotes_do_not_certify_a_block() {
-        let precommits = signed_fat_pointer(true);
-        assert_eq!(precommits, FatPointerToTFC::from_parts(TFCHash([5; 32]), BftHeight64(7), 2, &precommits.signatures));
-        assert!(precommits.validate_signatures_with(&VoteNamespace::NIL, signer_is_its_key));
+        let (precommits, roster) = signed_fat_pointer(true);
+        assert_eq!(precommits, FatPointerToTFC::from_parts(TFCHash([5; 32]), BftHeight64(7), 2, precommits.certificate.clone()));
+        assert!(precommits.validate_signatures_with(&VoteNamespace::NIL, member_of(&roster)));
 
-        let prevotes = signed_fat_pointer(false);
-        assert_eq!(prevotes.inflate().len(), 3);
-        assert!(!prevotes.validate_signatures_with(&VoteNamespace::NIL, signer_is_its_key));
+        let (prevotes, roster) = signed_fat_pointer(false);
+        assert_eq!(prevotes.votes(member_of(&roster)).map(|votes| votes.len()), Some(3));
+        assert!(!prevotes.validate_signatures_with(&VoteNamespace::NIL, member_of(&roster)));
+    }
+
+    /// Each set bit names the roster member at its position, whose identity the signed vote
+    /// carries: a bit past the roster's end, or a roster in another order, fails.
+    #[test]
+    fn signatures_verify_under_the_member_at_each_set_bit() {
+        let (pointer, roster) = signed_fat_pointer(true);
+        assert!(pointer.validate_signatures_with(&VoteNamespace::NIL, member_of(&roster)));
+        let short: TestRoster = roster[..2].to_vec();
+        assert!(!pointer.validate_signatures_with(&VoteNamespace::NIL, member_of(&short)));
+        let mut swapped = roster.clone();
+        swapped.swap(0, 1);
+        assert!(!pointer.validate_signatures_with(&VoteNamespace::NIL, member_of(&swapped)));
     }
 
     /// A TFCHash's JSON is hex now, and the byte array it was before still reads.

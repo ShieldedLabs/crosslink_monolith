@@ -70,7 +70,7 @@ fn roundtrip_block_header() {
 
     proptest!(|(val in any::<block::Header>())| assert_value_properties(StoredHeader {
         header: Arc::new(val),
-        certificate: Vec::new(),
+        certificate: zebra_chain::block::Certificate::EMPTY,
     }));
 }
 
@@ -89,7 +89,7 @@ fn roundtrip_block_header_with_certificate() {
         header.bft_info = pointer.bft_info();
         assert_value_properties(StoredHeader {
             header: Arc::new(header),
-            certificate: pointer.signatures,
+            certificate: pointer.certificate,
         });
     });
 }

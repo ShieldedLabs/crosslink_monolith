@@ -170,26 +170,27 @@ impl DistributedConfig {
         if unique.len() != self.peers.len() {
             return Err(invalid("duplicate peer endpoint"));
         }
-        let mut parent = FatPointerToBftBlock::from_parts(
-            zcash_primitives::bft::TFCHash([1; 32]),
-            zcash_primitives::bft::BftHeight64(1),
-            0,
-            &vec![
-                zcash_primitives::bft::FatPointerSignature {
-                    pub_key: PubKeyID([1; 32]),
-                    vote_signature: zcash_primitives::bft::scheme::TaggedSignature::longest(),
-                };
-                self.nodes
-            ],
-        );
+        let full = super::full_certificate(self.nodes);
+        let parent = |signers: usize| {
+            let certificate = zcash_primitives::bft::Certificate::from_signers(
+                full.signer_bitmap().len(),
+                full.iter().take(signers).map(|(i, signature)| (i, signature.clone())),
+            )
+            .expect("a prefix of a certificate is one");
+            FatPointerToBftBlock::from_parts(
+                zcash_primitives::bft::TFCHash([1; 32]),
+                zcash_primitives::bft::BftHeight64(1),
+                0,
+                certificate,
+            )
+        };
         // Check size arithmetic before allocating any solution padding. A full-N
         // parent must fit even if the actual chain exports only a quorum.
-        solution_lengths(&parent, self)?;
+        solution_lengths(&parent(self.nodes), self)?;
         if self.body_bytes > 0 {
             let quorum = crate::decision_threshold(self.nodes as u64, true) as usize;
-            while parent.signatures.len() > quorum {
-                parent.signatures.pop();
-                solution_lengths(&parent, self)?;
+            for signers in (quorum..self.nodes).rev() {
+                solution_lengths(&parent(signers), self)?;
             }
             solution_lengths(&FatPointerToBftBlock::null(), self)?;
         }
@@ -239,7 +240,7 @@ fn padding_at_most(budget: usize) -> (usize, usize) {
 /// whole target (including the actual parent certificate) has been checked.
 fn solution_lengths(parent: &FatPointerToBftBlock, c: &DistributedConfig) -> io::Result<Vec<usize>> {
     c.validate_body_shape()?;
-    if parent.signatures.len() > c.nodes {
+    if parent.certificate.len() > c.nodes {
         return Err(invalid("parent exceeds full roster"));
     }
     // Derive fixed overhead from the existing serializers, not a second format.
@@ -621,7 +622,7 @@ impl LocalState {
     fn tip(&self) -> HostTip {
         HostTip {
             height: zcash_primitives::bft::BftHeight64(self.committed),
-            certificate: zcash_primitives::bft::FatPointerToTFC::from_parts(zcash_primitives::bft::TFCHash(self.id.0), zcash_primitives::bft::BftHeight64(self.committed), 0, &[]),
+            certificate: zcash_primitives::bft::FatPointerToTFC::from_parts(zcash_primitives::bft::TFCHash(self.id.0), zcash_primitives::bft::BftHeight64(self.committed), 0, zcash_primitives::bft::Certificate::EMPTY),
             next_roster: self.members.clone(),
             next_vote_namespace: zcash_primitives::bft::VoteNamespace(self.config.namespace()),
             next_strict_quorum: true,
@@ -1213,7 +1214,7 @@ mod tests {
                 (2, pointer(7, &[0, 1, 2, 3, 4, 5], 1, id)),
                 (2, pointer(7, &[0, 1, 2, 3, 4, 5, 6], 1, id)),
             ] {
-                let signatures = parent.signatures.len();
+                let signatures = parent.certificate.len();
                 let value = body(height, parent, &c).unwrap();
                 assert_eq!(value.0.len(), target);
                 let mut bytes = value.0.as_slice();
@@ -1306,8 +1307,7 @@ mod tests {
         decoded.headers[0].solution[0] ^= 1;
         decoded.headers[0].solution.pop();
         assert!(!valid_body(&BlockValue(decoded.zcash_serialize_to_vec().unwrap()), 2, id, &c, &members));
-        let mut bad_parent = parent;
-        bad_parent.signatures[0].vote_signature.body_mut()[0] ^= 1;
+        let bad_parent = super::super::with_first_signature_flipped(parent);
         assert!(!valid_body(&body(2, bad_parent, &c).unwrap(), 2, id, &c, &members));
         let short = pointer(7, &[0, 1, 2, 3], 1, id);
         assert!(!valid_body(&body(2, short, &c).unwrap(), 2, id, &c, &members));

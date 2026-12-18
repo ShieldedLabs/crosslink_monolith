@@ -1170,9 +1170,7 @@ fn localhost_heights_with_hot_keys(
                     let (chain, roster, host_tip) = (chain.clone(), roster.clone(), host_tip.clone());
                     let pushed = pushed[i].clone();
                     move |_, pointer| {
-                        assert!(pointer.validate_signatures_with(&namespace, |identity| {
-                            roster.iter().find(|m| m.pub_key == identity).map(|m| m.hot_key.clone())
-                        }));
+                        assert!(pointer.validate_signatures_with(&namespace, |i| roster.get(i).map(|m| (m.pub_key, &m.hot_key))));
                         pushed.fetch_add(1, Ordering::SeqCst);
                         let mut chain = chain.lock().unwrap();
                         let height = pointer.get_vote_template().height.0;

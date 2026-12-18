@@ -652,7 +652,8 @@ A fat pointer names a TFC and proves that it was decided. It consists of
 - the hash of the TFC,
 - its BFT height,
 - the round of bounded Tendermint in which it was decided, and
-- the signatures of the finalizers whose precommits decided it, each naming its signer.
+- the signatures of the finalizers whose precommits decided it, with a signer bitmap that names
+  them by roster position.
 
 The signatures are over the precommit vote for the TFC, followed by the vote namespace of its BFT
 height unless that is all zero (votes [^crosslink-bounded-tendermint-votes], the vote namespace
@@ -662,15 +663,17 @@ members, as the roster fixes them at that height. A fat pointer for a TFC at hei
 only if all of the following hold.
 
 1. Its BFT height is $H$, and its round has the precommit bit set.
-2. The signers are members of $V$, with no member twice, and they appear in the order of $V$: by
-   stake, largest first, with ties going to the larger finalizer key. Duplicates, strangers and
-   disorder are refused together.
+2. Bit $i$ of the bitmap names the member at position $i$ of $V$, whose order is by stake, largest
+   first, with ties going to the larger finalizer identity. No set bit is at or past the length of
+   $V$.
 3. The stake of the signers is at least $\lfloor 2S/3 \rfloor + 1$, that is, more than two thirds of
    $S$.
 4. Every signature is valid under the hot key of its signer in force at $H$, over the precommit vote
    for the TFC's hash at $H$ and the round the fat pointer names, followed by the vote namespace of
    $H$ unless that is all zero.
-5. It has no more signatures than $V$ has seats.
+5. Its bitmap is empty if no finalizer signed, and otherwise is
+   $\lceil \mathsf{ROSTER\_SIZE} / 8 \rceil$ bytes with at least one bit set and none at position
+   $\mathsf{ROSTER\_SIZE}$ or above (the voting roster [^crosslink-staking-voting-roster]).
 
 If $S$ is 0, because $V$ is empty, the only valid fat pointer is the one for the genesis TFC.
 
@@ -702,9 +705,13 @@ The fixed part of a fat pointer is
 | BFT height | 8 | unsigned integer | The BFT height of the TFC. |
 | Round | 4 | unsigned integer | The round that decided it, with its highest bit set. The bit marks the vote as a precommit; the other 31 bits are the round. |
 
-The signatures follow the fixed part, preceded by their number as a 2-byte unsigned integer. A
-decoder refuses a number above the seats of the largest roster the network allows, before it reads
-the signatures, and the roster rule (5 above) is then checked against the roster of the BFT height.
+The certificate follows the fixed part: the bitmap's length in bytes as a 1-byte unsigned integer,
+the bitmap, then one signature for each set bit, in increasing position. Position $i$ is bit
+$i \bmod 8$ of byte $\lfloor i/8 \rfloor$, counting from the least significant bit. A decoder
+refuses a length above 32 before it reads the bitmap, and a non-empty bitmap with no bit set. It
+reads as many signatures as bits are set, so a bitmap whose bits do not count the signatures does
+not decode. Rule 5 is then checked against $\mathsf{ROSTER\_SIZE}$, and rule 2 against the roster of
+the BFT height.
 
 TODO: Byte encoding of the signer positions and the signatures under the post-quantum scheme, and the size of the signature entry (2,484 bytes of hot signature each).
 
@@ -750,7 +757,7 @@ of the following 64 bytes.
 - The fat pointer commitment: the BLAKE2b-256 hash, personalized with a 16-byte string, of the 44
   bytes of the fixed part of the fat pointer followed by the signature digest.
 - The signature digest is the BLAKE2b-256 hash, personalized with a 16-byte string, of the encoding
-  of the signature count and the signatures.
+  of the certificate: the bitmap's length, the bitmap and the signatures.
 
 TODO: The three 16-byte personalization strings of the block commitments field.
 

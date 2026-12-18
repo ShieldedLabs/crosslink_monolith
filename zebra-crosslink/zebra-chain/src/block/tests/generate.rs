@@ -4,7 +4,7 @@ use chrono::DateTime;
 use std::sync::Arc;
 
 use crate::{
-    block::{serialize::MAX_BLOCK_BYTES, Block, Header},
+    block::{serialize::MAX_BLOCK_BYTES, Block, Certificate, Header},
     serialization::{ZcashDeserialize, ZcashSerialize},
     transaction::{LockTime, Transaction},
     transparent,
@@ -137,7 +137,7 @@ fn multi_transaction_block(oversized: bool) -> Block {
     // Add the transactions into a block
     let block = Block {
         header: block_header.into(),
-        certificate: Vec::new(),
+        certificate: Certificate::EMPTY,
         transactions,
     };
 
@@ -210,7 +210,7 @@ fn single_transaction_block_many_inputs(oversized: bool) -> Block {
 
     let block = Block {
         header: block_header.into(),
-        certificate: Vec::new(),
+        certificate: Certificate::EMPTY,
         transactions,
     };
 
@@ -281,7 +281,7 @@ fn single_transaction_block_many_outputs(oversized: bool) -> Block {
 
     let block = Block {
         header: block_header.into(),
-        certificate: Vec::new(),
+        certificate: Certificate::EMPTY,
         transactions,
     };
 

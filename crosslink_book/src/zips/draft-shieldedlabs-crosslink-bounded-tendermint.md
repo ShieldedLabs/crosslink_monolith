@@ -491,9 +491,9 @@ distinct roster members whose power is a quorum, and $v$ is valid; if $v$ is not
 the node waits and takes no position.
 
 The fat pointer of the TFC is built from the precommit certificate: the TFC hash, $h$, $\rho$ and
-the certificate's signatures in roster order, each naming its signer; see the fat pointer
-[^crosslink-finality-fat-pointer] for the encoding. It MUST NOT have more signatures than the roster
-has members. Nodes may hold different quorums of one round's precommits and so build different,
+the certificate's signatures in roster order, with a bitmap that names their signers by roster
+position; see the fat pointer [^crosslink-finality-fat-pointer] for the encoding. It MUST NOT have
+more signatures than the roster has members. Nodes may hold different quorums of one round's precommits and so build different,
 valid fat pointers for one TFC.
 
 ## Equivocation

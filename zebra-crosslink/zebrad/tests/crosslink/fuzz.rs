@@ -1292,14 +1292,14 @@ struct BftFuzz {
 /// The TFC at `height` on `parent` carrying `headers`, at `version` and `do_not_include`, with
 /// SUPPLIED_FINALIZER's certificate; the genesis's is empty.
 fn bft_fuzz_block(parent: &FatPointerToTFC, height: u32, headers: &[Arc<Block>], version: u32, do_not_include: u64) -> TFCAndFatPointerToItWrap {
-    let mut block = create_pos_and_ptr_to_finalize_pow_at_round(height, parent.clone(), headers, 1, &[]).0.block;
+    let mut block = create_pos_and_ptr_to_finalize_pow_at_round(height, parent.clone(), headers, 1).0.block;
     block.version = version;
     block.do_not_include_until_bc_height = BlockHeight64(do_not_include);
     if height == 0 {
-        return TFCAndFatPointerToItWrap(TFCAndFatPointerToIt::from_parts(block, BftHeight64(0), 1, &[]));
+        return TFCAndFatPointerToItWrap(TFCAndFatPointerToIt::from_parts(block, BftHeight64(0), 1, Certificate::EMPTY));
     }
     let seed = synthetic_finalizer_seed(SUPPLIED_FINALIZER);
-    let fat_ptr = signed_fat_pointer(&block, u64::from(height), 1, &[seed.as_bytes()], &VoteNamespace::NIL);
+    let fat_ptr = signed_fat_pointer(&block, u64::from(height), 1, &roster_of(&[seed.as_bytes()]), &[seed.as_bytes()], &VoteNamespace::NIL);
     TFCAndFatPointerToItWrap(TFCAndFatPointerToIt { block, fat_ptr })
 }
 
@@ -2186,7 +2186,7 @@ impl EngineFuzz {
     fn decided(&mut self, block: &TFC, snapshot: u32) {
         let seeds: Vec<String> = self.scene.finalizers.iter().map(|&k| synthetic_finalizer_seed(k.into())).collect();
         let seeds: Vec<&[u8]> = seeds.iter().map(|seed| seed.as_bytes()).collect();
-        self.parent = signed_fat_pointer(block, self.height, self.round, &seeds, &VoteNamespace::NIL);
+        self.parent = signed_fat_pointer(block, self.height, self.round, &self.scene.roster(), &seeds, &VoteNamespace::NIL);
         self.snapshot = snapshot;
         // A decision is cited only while the writer can name it.
         if self.parent_known {
@@ -2294,7 +2294,7 @@ fn generate_engine(c: &mut Choices) -> Vec<u8> {
     let zcash_primitives::bft::BftBootstrap::FromChain { roster_height, .. } = BFT_ROUNDS_PARAMETERS.bootstrap else {
         unreachable!("the BFT rounds scenes bootstrap from the chain")
     };
-    let parent = FatPointerToTFC::from_parts(scene.genesis().blake3_hash(), BftHeight64(0), 0, &[]);
+    let parent = FatPointerToTFC::from_parts(scene.genesis().blake3_hash(), BftHeight64(0), 0, Certificate::EMPTY);
     // The scene loads only best-chain blocks, so they are the chain from genesis + 1 on.
     let bytes = tf.write_to_bytes();
     let mut main: Vec<Option<Arc<Block>>> = vec![None];

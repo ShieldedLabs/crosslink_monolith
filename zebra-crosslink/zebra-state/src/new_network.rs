@@ -4289,7 +4289,7 @@ pub fn sync(
                         // stuck" -- hash + ovd + count is enough to identify the pointer.
                         let fp_brief = |fp: &zcash_primitives::bft::FatPointerToTFC| {
                             let v = &fp.vote_for_block_without_finalizer_public_key;
-                            format!("{{hash:{} ovd:{} sigs:{}}}", hex::encode(&v[0..32]), hex::encode(&v[32..]), fp.signatures.len())
+                            format!("{{hash:{} ovd:{} sigs:{}}}", hex::encode(&v[0..32]), hex::encode(&v[32..]), fp.certificate.len())
                         };
 
                         let (gate, defer_msg) = if let Some(parent_fp) = parent_fat_pointer {

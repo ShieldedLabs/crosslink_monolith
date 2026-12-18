@@ -758,6 +758,7 @@ impl HostWork {
             let proposal = engine.proposal(pending.proposal);
             let pointer = chain::decision_fat_pointer(
                 engine.c(),
+                config.active_roster_max_n,
                 d.height,
                 proposal,
                 engine.group(pending.certificate),

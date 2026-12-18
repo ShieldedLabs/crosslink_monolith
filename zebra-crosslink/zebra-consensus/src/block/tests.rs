@@ -81,7 +81,7 @@ static INVALID_COINBASE_TRANSCRIPT: Lazy<
     // Test 1: Empty transaction
     let block1 = Block {
         header: header.clone().into(),
-        certificate: Vec::new(),
+        certificate: zebra_chain::block::Certificate::EMPTY,
         transactions: Vec::new(),
     };
 
@@ -93,7 +93,7 @@ static INVALID_COINBASE_TRANSCRIPT: Lazy<
     transactions.push(tx);
     let block2 = Block {
         header: header.into(),
-        certificate: Vec::new(),
+        certificate: zebra_chain::block::Certificate::EMPTY,
         transactions,
     };
 
@@ -480,7 +480,7 @@ fn funding_stream_validation_failure() -> Result<(), Report> {
     let transactions: Vec<Arc<zebra_chain::transaction::Transaction>> = vec![Arc::new(tx)];
     let block = Block {
         header: block.header.clone(),
-        certificate: Vec::new(),
+        certificate: zebra_chain::block::Certificate::EMPTY,
         transactions,
     };
 

@@ -214,7 +214,7 @@ pub struct StoredHeader {
     /// The block's header.
     pub header: Arc<block::Header>,
     /// The block's [certificate](block::Block::certificate).
-    pub certificate: Vec<block::FatPointerSignature>,
+    pub certificate: block::Certificate,
 }
 
 impl IntoDisk for StoredHeader {

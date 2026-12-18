@@ -279,7 +279,7 @@ impl Block {
         let mut header = BlockHeader::read(&mut reader)?;
         // The certificate section: the fat pointer's signatures, between the header and the
         // transactions. The block hash leaves them out, so filling them in keeps it.
-        header.data.fat_pointer_to_tfc.signatures = bft::FatPointerToTFC::read_certificate(&mut reader)?;
+        header.data.fat_pointer_to_tfc.certificate = bft::Certificate::read(&mut reader)?;
 
         // Instead of using `Vector::read`, we manually read the length, so we can then
         // individually read the coinbase transaction before the rest.
@@ -390,7 +390,7 @@ impl Block {
     /// Writes the block to the given writer.
     pub fn write<W: Write>(&self, mut writer: W) -> io::Result<()> {
         self.header.write(&mut writer)?;
-        self.header.fat_pointer_to_tfc.write_certificate(&mut writer)?;
+        self.header.fat_pointer_to_tfc.certificate.write(&mut writer)?;
         Vector::write_nonempty(&mut writer, &self.vtx, |w, tx| tx.write(w))?;
         Ok(())
     }

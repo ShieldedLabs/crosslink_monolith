@@ -176,12 +176,12 @@ impl ZcashDeserialize for Header {
 /// with, before its transactions.
 pub fn write_header_and_certificate<W: io::Write>(
     header: &Header,
-    certificate: &[bft::FatPointerSignature],
+    certificate: &bft::Certificate,
     mut writer: W,
 ) -> Result<(), io::Error> {
     header.zcash_serialize(&mut writer)?;
     if header.logical_version() >= 5 {
-        bft::write_certificate(certificate, &mut writer)?;
+        certificate.write(&mut writer)?;
     }
     Ok(())
 }
@@ -190,12 +190,12 @@ pub fn write_header_and_certificate<W: io::Write>(
 /// certificate.
 pub fn read_header_and_certificate<R: io::Read>(
     mut reader: R,
-) -> Result<(Header, Vec<bft::FatPointerSignature>), SerializationError> {
+) -> Result<(Header, bft::Certificate), SerializationError> {
     let header = Header::zcash_deserialize(&mut reader)?;
     let certificate = if header.logical_version() >= 5 {
-        bft::FatPointerToTFC::read_certificate(&mut reader)?
+        bft::Certificate::read(&mut reader)?
     } else {
-        Vec::new()
+        bft::Certificate::EMPTY
     };
     Ok((header, certificate))
 }

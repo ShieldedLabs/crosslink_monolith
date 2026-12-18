@@ -182,11 +182,11 @@ pub fn bft_value_id(value: &[u8]) -> [u8; 32] {
     tenderlink::value_id_of(&HashKeys::default(), value).0
 }
 
-/// The finalizer that proposes at `height` and `round` when the roster is `members` (finalizer
-/// key, stake), by the node's own roster ordering and proposer choice. For writing a scenario
-/// that has to know who proposes before the node runs.
-pub fn bft_proposer(members: &[([u8; 32], u64)], active_roster_max_n: usize, height: u64, round: u32) -> Option<[u8; 32]> {
-    // Who proposes follows from stakes and identities alone, so each member's hot key here is a
+/// The active roster `members` (finalizer key, stake) make, by the node's own roster ordering:
+/// the identities a certificate's signer bitmap names by position. For writing a scenario that
+/// has to know the roster before the node runs.
+pub fn bft_roster(members: &[([u8; 32], u64)], active_roster_max_n: usize) -> Vec<PubKeyID> {
+    // The order follows from stakes and identities alone, so each member's hot key here is a
     // stand-in: a roster seats only members that name one.
     let members: Vec<zcash_primitives::transaction::RosterMember> = members
         .iter()
@@ -198,12 +198,21 @@ pub fn bft_proposer(members: &[([u8; 32], u64)], active_roster_max_n: usize, hei
         })
         .collect();
     let roster = zebra_state::new_network::bft::tenderlink_roster_for(&members, &Default::default());
-    let n = tenderlink::active_roster_len(&roster, active_roster_max_n) as u64;
+    let n = tenderlink::active_roster_len(&roster, active_roster_max_n);
+    roster[..n].iter().map(|member| member.pub_key).collect()
+}
+
+/// The finalizer that proposes at `height` and `round` when the roster is `members` (finalizer
+/// key, stake), by the node's own roster ordering and proposer choice. For writing a scenario
+/// that has to know who proposes before the node runs.
+pub fn bft_proposer(members: &[([u8; 32], u64)], active_roster_max_n: usize, height: u64, round: u32) -> Option<[u8; 32]> {
+    let roster = bft_roster(members, active_roster_max_n);
+    let n = roster.len() as u64;
     if n == 0 {
         return None;
     }
     // As `tenderlink::d28::Config::proposer` rotates.
-    Some(roster[((height % n + u64::from(round) % n) % n) as usize].pub_key.0)
+    Some(roster[((height % n + u64::from(round) % n) % n) as usize].0)
 }
 
 /// The identity of synthetic finalizer `k`.

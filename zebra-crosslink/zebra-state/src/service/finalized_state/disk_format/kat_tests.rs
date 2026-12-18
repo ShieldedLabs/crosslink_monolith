@@ -3,8 +3,8 @@
 //! any change to these bytes needs a database format upgrade, and fails here first.
 
 use zcash_primitives::bft::{
-    TFC, BftHeight64, TFCHash, BlockHeight64, FatPointerSignature, FatPointerToTFC, FinalizerAddress,
-    PubKeyID, SlashForkConfig,
+    signer_bitmap_len, Certificate, TFC, BftHeight64, TFCHash, BlockHeight64, FatPointerToTFC, FinalizerAddress,
+    PubKeyID, SlashForkConfig, PROTOTYPE_PARAMETERS,
 };
 use zcash_primitives::transaction::TxId;
 use zcash_primitives::block::{BlockHash, BlockHeaderData as BcBlockHeader};
@@ -33,23 +33,19 @@ where
 
 /// A precommit certificate for block hash `[0x5a; 32]` at height 9, round 2, signed by the
 /// deterministic keys `[7; 32]` and `[8; 32]` over the vote bytes (public key, then the 44-byte
-/// template).
+/// template), at roster positions 0 and 1 of the prototype's twelve seats: a two-byte bitmap.
 fn kat_fat_pointer() -> FatPointerToTFC {
-    let template = FatPointerToTFC::from_parts(TFCHash([0x5a; 32]), BftHeight64(9), 2, &[]);
-    let signatures: Vec<FatPointerSignature> = [[7u8; 32], [8u8; 32]]
-        .into_iter()
-        .map(|seed| {
-            let sk = ed25519_zebra::SigningKey::from(seed);
-            let pub_key: [u8; 32] = ed25519_zebra::VerificationKeyBytes::from(&sk).into();
-            let mut msg = pub_key.to_vec();
-            msg.extend_from_slice(&template.vote_for_block_without_finalizer_public_key);
-            FatPointerSignature {
-                pub_key: PubKeyID(pub_key),
-                vote_signature: zcash_primitives::bft::scheme::TaggedSignature::ed25519(sk.sign(&msg).into()),
-            }
-        })
-        .collect();
-    FatPointerToTFC::from_parts(TFCHash([0x5a; 32]), BftHeight64(9), 2, &signatures)
+    let template = FatPointerToTFC::from_parts(TFCHash([0x5a; 32]), BftHeight64(9), 2, Certificate::EMPTY);
+    let signed = [[7u8; 32], [8u8; 32]].into_iter().enumerate().map(|(position, seed)| {
+        let sk = ed25519_zebra::SigningKey::from(seed);
+        let pub_key: [u8; 32] = ed25519_zebra::VerificationKeyBytes::from(&sk).into();
+        let mut msg = pub_key.to_vec();
+        msg.extend_from_slice(&template.vote_for_block_without_finalizer_public_key);
+        (position, zcash_primitives::bft::scheme::TaggedSignature::ed25519(sk.sign(&msg).into()))
+    });
+    let certificate = Certificate::from_signers(signer_bitmap_len(PROTOTYPE_PARAMETERS.active_roster_max_n), signed)
+        .expect("two increasing positions in twelve seats");
+    FatPointerToTFC::from_parts(TFCHash([0x5a; 32]), BftHeight64(9), 2, certificate)
 }
 
 /// A version 2 TFC at height 10 citing [`kat_fat_pointer`], with one fixed PoW header and
@@ -101,18 +97,21 @@ fn kat_bft_conflict_key() {
     );
 }
 
-/// A stored TFC is its network serialization, whose bytes are also its hash preimage.
+/// A stored TFC is its network serialization, whose bytes are also its hash preimage: the same
+/// bytes as the block in `new_network::kat_tests::kat_bft_decisions_packet_one`, whose
+/// `kat_block` is this one.
 #[test]
 fn kat_stored_tfc() {
-    assert_disk_kat(StoredTFC(kat_block()), "020000000a0000005a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a0900000000000000020000800200ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c7e4c80648642b87cd2faf835db28626eaff5047b574d416e1fb22bd19b9297bb7a8ee764fa4fba0963dcf162ffa3904204919d1189f89d319cbc4c1d34bd160b1398f62c6d1a457c51ba6a4b5f3dbd2f69fca93216218dc8997e416bd17d93cac1b5eb59f37051761888666f417028fa560553dee2c63a36a18eaab28d7e6d132659483bf5b4976108dadfdacaa92ad1cbb772d0d684b70db192171884e6bd0400000000010000000400000001010101010101010101010101010101010101010101010101010101010101010202020202020202020202020202020202020202020202020202020202020202030303030303030303030303030303030303030303030303030303030303030300105e5fffff071f040404040404040404040404040404040404040404040404040404040404040403050505000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000100510000000000000500000000000000010000000303030303030303030303030303030303030303030303030303030303030303d204000000000000");
+    assert_disk_kat(StoredTFC(kat_block()), "020000000a0000005a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a090000000000000002000080020300017e4c80648642b87cd2faf835db28626eaff5047b574d416e1fb22bd19b9297bb7a8ee764fa4fba0963dcf162ffa3904204919d1189f89d319cbc4c1d34bd160b01c1b5eb59f37051761888666f417028fa560553dee2c63a36a18eaab28d7e6d132659483bf5b4976108dadfdacaa92ad1cbb772d0d684b70db192171884e6bd0400000000010000000400000001010101010101010101010101010101010101010101010101010101010101010202020202020202020202020202020202020202020202020202020202020202030303030303030303030303030303030303030303030303030303030303030300105e5fffff071f0404040404040404040404040404040404040404040404040404040404040404030505050100510000000000000500000000000000010000000303030303030303030303030303030303030303030303030303030303030303d204000000000000");
 }
 
-/// A stored fat pointer, null and 2-signer: 44 template bytes, a u16 LE count, then per signer
-/// its 32-byte identity and tagged signature (97 bytes for Ed25519).
+/// A stored fat pointer, null and 2-signer: 44 template bytes, the signer bitmap's length (0 for
+/// the null pointer, 2 for twelve seats), the bitmap (0b11: positions 0 and 1), then each
+/// signer's tagged signature (65 bytes for Ed25519).
 #[test]
 fn kat_stored_fat_pointer() {
-    assert_disk_kat(StoredFatPointer(FatPointerToTFC::null()), "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000");
-    assert_disk_kat(StoredFatPointer(kat_fat_pointer()), "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a0900000000000000020000800200ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c017e4c80648642b87cd2faf835db28626eaff5047b574d416e1fb22bd19b9297bb7a8ee764fa4fba0963dcf162ffa3904204919d1189f89d319cbc4c1d34bd160b1398f62c6d1a457c51ba6a4b5f3dbd2f69fca93216218dc8997e416bd17d93ca01c1b5eb59f37051761888666f417028fa560553dee2c63a36a18eaab28d7e6d132659483bf5b4976108dadfdacaa92ad1cbb772d0d684b70db192171884e6bd04");
+    assert_disk_kat(StoredFatPointer(FatPointerToTFC::null()), "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000");
+    assert_disk_kat(StoredFatPointer(kat_fat_pointer()), "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a090000000000000002000080020300017e4c80648642b87cd2faf835db28626eaff5047b574d416e1fb22bd19b9297bb7a8ee764fa4fba0963dcf162ffa3904204919d1189f89d319cbc4c1d34bd160b01c1b5eb59f37051761888666f417028fa560553dee2c63a36a18eaab28d7e6d132659483bf5b4976108dadfdacaa92ad1cbb772d0d684b70db192171884e6bd04");
 }
 
 /// The single `fin` row: key `[0]`, value u32 BE height then the 32-byte hash.

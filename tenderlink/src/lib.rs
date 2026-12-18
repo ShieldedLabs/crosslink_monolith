@@ -77,7 +77,7 @@ use rand_chacha::ChaCha20Rng;
 use rand_pcg::Lcg128CmDxsm64 as SimRng;
 use snow::resolvers::CryptoResolver;
 use tokio::time::Instant;
-use zcash_primitives::bft::{ BftHeight64, HashKey, HashKeys, FatPointerToTFC, TMSig, PubKeyID, FatPointerSignature, TFCAndFatPointerToIt, TFC, VoteNamespace };
+use zcash_primitives::bft::{ BftHeight64, Certificate, HashKey, HashKeys, FatPointerToTFC, TMSig, PubKeyID, TFCAndFatPointerToIt, TFC, VoteNamespace, signer_bitmap_len };
 
 // The send tick and the peer gossip period are apparent durations: they are read through
 // `zebra_debug_time::real_duration` before they are waited on. The tick is what actually puts
@@ -423,24 +423,21 @@ pub fn round_data_to_fat_pointer(round_data: &RoundData, roster: &[SortedRosterM
         vote_for_block_without_finalizer_public_key = sign_data;
     }
 
-    FatPointerToTFC {
-        vote_for_block_without_finalizer_public_key,
-        signatures: round_data.msg_val_sigs
-            .iter()
-            .map(|x| &x[1])
-            .enumerate()
-            .filter_map(|(roster_i, (value_id, commit_signature))| {
-                if *value_id == round_data.proposal_id && *commit_signature != TMSig::NIL {
-                    Some(FatPointerSignature {
-                        pub_key: roster[roster_i].pub_key,
-                        // The legacy engine signs without a context, so its certificates verify
-                        // under no hot key (PoC shortcut S9).
-                        vote_signature: (&zcash_primitives::bft::scheme::Signature::Ed25519(commit_signature.0)).into(),
-                    })
-                } else { None }
-            })
-            .collect(),
-    }
+    // Only the active part of the roster votes, so a signer's index in it is its position in the
+    // certificate's bitmap.
+    let active_n = active_roster_len(roster, round_data.active_roster_max_n);
+    let signed = round_data.msg_val_sigs
+        .iter()
+        .take(active_n)
+        .map(|x| &x[1])
+        .enumerate()
+        .filter(|(_, (value_id, commit_signature))| *value_id == round_data.proposal_id && *commit_signature != TMSig::NIL)
+        // The legacy engine signs without a context, so its certificates verify under no hot
+        // key (PoC shortcut S9).
+        .map(|(roster_i, (_, commit_signature))| (roster_i, (&zcash_primitives::bft::scheme::Signature::Ed25519(commit_signature.0)).into()));
+    let certificate = Certificate::from_signers(signer_bitmap_len(round_data.active_roster_max_n), signed)
+        .expect("increasing indices below the roster cap fit its bitmap");
+    FatPointerToTFC { vote_for_block_without_finalizer_public_key, certificate }
 }
 
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
@@ -6480,8 +6477,10 @@ mod tests {
         let accepted = stored[0].clone();
         let mut rejected = accepted.clone();
         rejected.msg_val_sigs[0][1].1.0[0] ^= 1;
-        let hot_keys = |roster: Vec<SortedRosterMember>| move |identity| roster.iter().find(|m: &&SortedRosterMember| m.pub_key == identity).map(|m| m.hot_key.clone());
-        assert!(!round_data_to_fat_pointer(&rejected, &roster).validate_signatures_with(&accepted.vote_namespace, hot_keys(roster.clone())));
+        fn member_at(roster: &[SortedRosterMember], position: usize) -> Option<(PubKeyID, &zcash_primitives::bft::scheme::PublicKey)> {
+            roster.get(position).map(|m| (m.pub_key, &m.hot_key))
+        }
+        assert!(!round_data_to_fat_pointer(&rejected, &roster).validate_signatures_with(&accepted.vote_namespace, |i| member_at(&roster, i)));
 
         // An observer does not add its own votes while submitting the fault-injected round.
         let mut node = engine_with_key(&SigningKey::from([99; 32]), &roster, accepted.height.0, accepted.vote_namespace, false);
@@ -6491,9 +6490,9 @@ mod tests {
             next_vote_namespace: accepted.vote_namespace, next_strict_quorum: false,
         };
         let namespace = accepted.vote_namespace;
-        let roster_keys = hot_keys(roster.clone());
+        let roster_keys = roster.clone();
         node.push_block_closure = ClosureToPushDecidedBlock(Arc::new(move |_, candidate| {
-            assert!(!candidate.validate_signatures_with(&namespace, &roster_keys), "the host refuses the candidate");
+            assert!(!candidate.validate_signatures_with(&namespace, |i| member_at(&roster_keys, i)), "the host refuses the candidate");
             assert_eq!(candidate.get_vote_template().height, tip.height);
             assert_eq!(candidate.points_at_block_hash(), tip.certificate.points_at_block_hash());
             let published = tip.clone();

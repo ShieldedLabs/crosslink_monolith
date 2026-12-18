@@ -219,8 +219,10 @@ impl Config {
         self.timeouts
     }
     /// The hot key the member whose identity is `identity` signs with.
-    pub fn hot_key(&self, identity: &Id) -> Option<&PublicKey> {
-        self.members.iter().find(|m| m.identity == *identity).map(|m| &m.hot_key)
+    /// The identity and hot key of the member at `position`: its position in the host's roster,
+    /// and its bit in a certificate's signer bitmap.
+    pub fn signer_at(&self, position: usize) -> Option<(zcash_primitives::bft::PubKeyID, &PublicKey)> {
+        self.members.get(position).map(|m| (zcash_primitives::bft::PubKeyID(m.identity), &m.hot_key))
     }
     pub fn members(&self) -> &[Member] {
         &self.members

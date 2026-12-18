@@ -8,6 +8,9 @@ use zcash_primitives::bft::{
     BftBlock, TFCHash, FatPointerToBftBlock, HashKeys, PubKeyID, Vote as ChainVote,
 };
 
+/// The roster cap the exports here are made under: twelve seats, so a two-byte signer bitmap.
+const ROSTER_MAX_N: usize = 12;
+
 fn key(i: usize) -> SigningKey {
     SigningKey::from([u8::try_from(i + 1).unwrap(); 32])
 }
@@ -229,33 +232,21 @@ fn exported_decisions_validate_and_roundtrip_without_resigning_or_reordering() {
                         body: &bytes,
                     };
                     let pointer =
-                        decision_fat_pointer(&c, u64::from(height), p, decision(&h, &votes))
+                        decision_fat_pointer(&c, ROSTER_MAX_N, u64::from(height), p, decision(&h, &votes))
                             .unwrap();
-                    assert!(pointer.validate_signatures_with(&zcash_primitives::bft::VoteNamespace(namespace), |identity| c.hot_key(&identity.0).cloned()));
+                    assert!(pointer.validate_signatures_with(&zcash_primitives::bft::VoteNamespace(namespace), |i| c.signer_at(i)));
                     assert_eq!(pointer.points_at_block_hash(), b.blake3_hash());
-                    // certificate_is_valid in zebra-state requires strictly
-                    // increasing active-roster positions, not just valid sigs.
-                    let positions: Vec<_> = pointer
-                        .signatures
-                        .iter()
-                        .map(|signature| {
-                            c.members()
-                                .iter()
-                                .position(|m| m.identity == signature.pub_key.0)
-                                .unwrap()
-                        })
-                        .collect();
-                    assert!(positions.windows(2).all(|pair| pair[0] < pair[1]));
+                    // The bitmap names the signers' positions in the roster, in the
+                    // network's bitmap length.
+                    assert_eq!(pointer.certificate.positions().collect::<Vec<_>>(), vec![0, 2, 3]);
+                    assert_eq!(pointer.certificate.signer_bitmap(), &[0b1101, 0]);
                     let template = pointer.get_vote_template();
                     assert!(template.typ);
                     assert_eq!(template.height, zcash_primitives::bft::BftHeight64(u64::from(height)));
                     assert_eq!(u64::try_from(template.round).unwrap(), round);
-                    for (signature, vote) in pointer.signatures.iter().zip(&votes) {
-                        assert_eq!(
-                            signature.pub_key.0,
-                            c.members()[vote.content.signer as usize].identity
-                        );
-                        assert_eq!(signature.vote_signature.as_bytes(), vote.signature.as_bytes());
+                    for ((position, signature), vote) in pointer.certificate.iter().zip(&votes) {
+                        assert_eq!(position, vote.content.signer as usize);
+                        assert_eq!(signature.as_bytes(), vote.signature.as_bytes());
                     }
                     let mut serialized = Vec::new();
                     pointer.zcash_serialize(&mut serialized).unwrap();
@@ -270,10 +261,10 @@ fn exported_decisions_validate_and_roundtrip_without_resigning_or_reordering() {
                         votes: Votes::Rows(&sparse),
                     };
                     assert_eq!(
-                        decision_fat_pointer(&c, u64::from(height), p, g).unwrap(),
+                        decision_fat_pointer(&c, ROSTER_MAX_N, u64::from(height), p, g).unwrap(),
                         pointer
                     );
-                    assert!(!pointer.validate_signatures_with(&zcash_primitives::bft::VoteNamespace([20; 32]), |identity| c.hot_key(&identity.0).cloned()));
+                    assert!(!pointer.validate_signatures_with(&zcash_primitives::bft::VoteNamespace([20; 32]), |i| c.signer_at(i)));
                 }
             }
         }
@@ -290,13 +281,15 @@ fn exporter_rejects_bad_certificates_and_noncanonical_or_wrong_height_bodies() {
         header: &h,
         body: &bytes,
     };
-    assert!(decision_fat_pointer(&c, 7, p, decision(&h, &votes)).is_ok());
+    assert!(decision_fat_pointer(&c, ROSTER_MAX_N, 7, p, decision(&h, &votes)).is_ok());
+    // Four members under a cap of three: the export names no position the network has no seat for.
+    assert_eq!(decision_fat_pointer(&c, 3, 7, p, decision(&h, &votes)), Err(Error::Invalid));
     assert_eq!(
-        decision_fat_pointer(&native(&c), 7, p, decision(&h, &votes)),
+        decision_fat_pointer(&native(&c), ROSTER_MAX_N, 7, p, decision(&h, &votes)),
         Err(Error::Config)
     );
     assert_eq!(
-        decision_fat_pointer(&c, 8, p, decision(&h, &votes)),
+        decision_fat_pointer(&c, ROSTER_MAX_N, 8, p, decision(&h, &votes)),
         Err(Error::Invalid)
     );
     for kind in [
@@ -315,8 +308,7 @@ fn exporter_rejects_bad_certificates_and_noncanonical_or_wrong_height_bodies() {
         },
     ] {
         assert_eq!(
-            decision_fat_pointer(
-                &c,
+            decision_fat_pointer(&c, ROSTER_MAX_N,
                 7,
                 p,
                 Group {
@@ -335,7 +327,7 @@ fn exporter_rejects_bad_certificates_and_noncanonical_or_wrong_height_bodies() {
         vec![votes[1].clone(), votes[0].clone()], // genuine quorum, but chain-invalid order
     ] {
         assert_eq!(
-            decision_fat_pointer(&c, 7, p, decision(&h, &bad)),
+            decision_fat_pointer(&c, ROSTER_MAX_N, 7, p, decision(&h, &bad)),
             Err(Error::Invalid)
         );
     }
@@ -351,15 +343,14 @@ fn exporter_rejects_bad_certificates_and_noncanonical_or_wrong_height_bodies() {
             _ => bad[1].content.id = Some([0; 32]),
         }
         assert_eq!(
-            decision_fat_pointer(&c, 7, p, decision(&h, &bad)),
+            decision_fat_pointer(&c, ROSTER_MAX_N, 7, p, decision(&h, &bad)),
             Err(Error::Invalid)
         );
     }
     let mut bad_header = h.clone();
     bad_header.signature[0] ^= 1;
     assert_eq!(
-        decision_fat_pointer(
-            &c,
+        decision_fat_pointer(&c, ROSTER_MAX_N,
             7,
             Proposal {
                 header: &bad_header,
@@ -383,8 +374,7 @@ fn exporter_rejects_bad_certificates_and_noncanonical_or_wrong_height_bodies() {
         let bad_header = header(&c, 7, 1, &bad_body);
         let bad_votes = precommits(&c, &bad_header, &[0, 1]);
         assert_eq!(
-            decision_fat_pointer(
-                &c,
+            decision_fat_pointer(&c, ROSTER_MAX_N,
                 7,
                 Proposal {
                     header: &bad_header,
@@ -398,8 +388,7 @@ fn exporter_rejects_bad_certificates_and_noncanonical_or_wrong_height_bodies() {
     let mut mismatched = bytes.clone();
     *mismatched.last_mut().unwrap() ^= 1;
     assert_eq!(
-        decision_fat_pointer(
-            &c,
+        decision_fat_pointer(&c, ROSTER_MAX_N,
             7,
             Proposal {
                 header: &h,
@@ -425,7 +414,7 @@ impl Sink for Recorder {
     }
     fn decided(&mut self, height: u64, p: Proposal<'_>, g: Group<'_>) {
         self.decisions
-            .push(decision_fat_pointer(self.config.as_ref().unwrap(), height, p, g).unwrap());
+            .push(decision_fat_pointer(self.config.as_ref().unwrap(), ROSTER_MAX_N, height, p, g).unwrap());
     }
 }
 fn engine(c: &Config, height: u64) -> (Engine<MemoryStore>, Recorder) {
@@ -600,7 +589,7 @@ fn engine_decisions_and_recovery_use_keyed_bodies_and_original_signatures() {
         assert_eq!(e.view().unwrap().step, Step::Decided);
         assert_eq!(s.decisions.len(), 1);
         let pointer = s.decisions[0].clone();
-        assert!(pointer.validate_signatures_with(&zcash_primitives::bft::VoteNamespace(namespace), |identity| c.hot_key(&identity.0).cloned()));
+        assert!(pointer.validate_signatures_with(&zcash_primitives::bft::VoteNamespace(namespace), |i| c.signer_at(i)));
         let last_write = e.storage().writes;
         let mut out = Recorder {
             config: Some(c.clone()),
@@ -711,13 +700,14 @@ fn received_chain_decision_retains_keyed_body_across_pending_recovery() {
     assert_eq!(e.view().unwrap().step, Step::Decided);
     assert_eq!(out.decisions.len(), 1);
     let pointer = &out.decisions[0];
-    assert!(pointer.validate_signatures_with(&zcash_primitives::bft::VoteNamespace(c.domain()), |identity| c.hot_key(&identity.0).cloned()));
+    assert!(pointer.validate_signatures_with(&zcash_primitives::bft::VoteNamespace(c.domain()), |i| c.signer_at(i)));
     assert_eq!(pointer.points_at_block_hash().0, c.body_id(&bytes));
     assert_eq!(
         pointer
-            .signatures
+            .certificate
+            .signatures()
             .iter()
-            .map(|s| s.vote_signature.as_bytes().to_vec())
+            .map(|s| s.as_bytes().to_vec())
             .collect::<Vec<_>>(),
         votes.iter().map(|v| v.signature.as_bytes().to_vec()).collect::<Vec<_>>()
     );
@@ -794,13 +784,11 @@ fn newer_hot_key_co_signs_and_the_certificate_drops_the_co_signature() {
         signed[0] ^= 1;
         assert!(!cosig.signature.verify(&newer, context::VOTE_COSIGN, &signed));
     }
-    let pointer = decision_fat_pointer(&c, 3, Proposal { header: &h, body: &bytes }, decision(&h, &votes)).unwrap();
-    for (signature, vote) in pointer.signatures.iter().zip(&votes) {
-        assert_eq!(signature.vote_signature.as_bytes(), vote.signature.as_bytes());
+    let pointer = decision_fat_pointer(&c, ROSTER_MAX_N, 3, Proposal { header: &h, body: &bytes }, decision(&h, &votes)).unwrap();
+    for (signature, vote) in pointer.certificate.signatures().iter().zip(&votes) {
+        assert_eq!(signature.as_bytes(), vote.signature.as_bytes());
     }
-    assert!(pointer.validate_signatures_with(&zcash_primitives::bft::VoteNamespace(c.domain()), |identity| {
-        c.members().iter().find(|m| m.identity == identity.0).map(|m| m.hot_key.clone())
-    }));
+    assert!(pointer.validate_signatures_with(&zcash_primitives::bft::VoteNamespace(c.domain()), |i| c.signer_at(i)));
     // The same votes signed by keys whose newest is the named one carry no co-signature.
     let same = HotKeys::derived([0x60; 32], KeySpec::Ed25519, [0x70; 32], 0);
     let vote = Vote::try_sign(&c, &same, votes[0].content).unwrap();

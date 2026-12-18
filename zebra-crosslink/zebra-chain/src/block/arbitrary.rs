@@ -370,7 +370,7 @@ impl Arbitrary for Block {
         (Header::arbitrary_with(ledger_state), transactions_strategy)
             .prop_map(move |(header, transactions)| Self {
                 header: header.into(),
-                certificate: Vec::new(),
+                certificate: Certificate::EMPTY,
                 transactions,
             })
             .boxed()
@@ -813,48 +813,46 @@ impl Arbitrary for Header {
     type Strategy = BoxedStrategy<Self>;
 }
 
-/// Any fat pointer: any vote bytes and up to three signatures of any bytes. The orphan rule
-/// keeps this from being an `Arbitrary` impl, since both the trait and the type are foreign.
+/// Any fat pointer: any vote bytes, and up to three signatures of any bytes at any positions of
+/// a bitmap of any length a certificate parses with. The orphan rule keeps this from being an
+/// `Arbitrary` impl, since both the trait and the type are foreign.
 pub fn any_fat_pointer() -> BoxedStrategy<FatPointerToTFC> {
     (
         any::<[u8; 32]>(),
         any::<[u8; 12]>(),
-        proptest::collection::vec(any::<([u8; 32], [u8; 32], [u8; 32])>(), 0..4),
+        1..=zcash_primitives::bft::SIGNER_BITMAP_MAX_LEN,
+        proptest::collection::btree_map(any::<u8>(), any::<([u8; 32], [u8; 32])>(), 0..4),
     )
-        .prop_map(|(hash, height_and_round, signatures)| {
+        .prop_map(|(hash, height_and_round, bitmap_len, signatures)| {
             let mut vote_for_block_without_finalizer_public_key = [0; zcash_primitives::bft::BFT_INFO_SIZE];
             vote_for_block_without_finalizer_public_key[..32].copy_from_slice(&hash);
             vote_for_block_without_finalizer_public_key[32..].copy_from_slice(&height_and_round);
+            let signed = signatures.into_iter().map(|(position, (low, high))| {
+                let mut vote_signature = [0; 64];
+                vote_signature[..32].copy_from_slice(&low);
+                vote_signature[32..].copy_from_slice(&high);
+                (usize::from(position) % (8 * bitmap_len), zcash_primitives::bft::scheme::TaggedSignature::ed25519(vote_signature))
+            });
+            // Positions taken modulo the bitmap can repeat or fall out of order: a map keeps one
+            // at each, in increasing order.
+            let signed = signed.collect::<std::collections::BTreeMap<_, _>>();
             FatPointerToTFC {
                 vote_for_block_without_finalizer_public_key,
-                signatures: signatures
-                    .into_iter()
-                    .map(|(pub_key, low, high)| {
-                        let mut vote_signature = [0; 64];
-                        vote_signature[..32].copy_from_slice(&low);
-                        vote_signature[32..].copy_from_slice(&high);
-                        FatPointerSignature {
-                            pub_key: PubKeyID(pub_key),
-                            vote_signature: zcash_primitives::bft::scheme::TaggedSignature::ed25519(vote_signature),
-                        }
-                    })
-                    .collect(),
+                certificate: Certificate::from_signers(bitmap_len, signed).expect("increasing positions inside the bitmap"),
             }
         })
         .boxed()
 }
 
-/// A fat pointer to a made-up TFC with `n` made-up Ed25519 signatures, for size checks.
+/// A fat pointer to a made-up TFC with `n` made-up Ed25519 signatures at the first `n` positions
+/// of a bitmap for `n` seats, for size checks.
 pub fn fat_pointer_with_signatures(n: u8) -> FatPointerToTFC {
     let mut vote_for_block_without_finalizer_public_key = [7; zcash_primitives::bft::BFT_INFO_SIZE];
     vote_for_block_without_finalizer_public_key[40..].copy_from_slice(&0x8000_0000u32.to_le_bytes());
+    let signed = (0..n).map(|i| (usize::from(i), zcash_primitives::bft::scheme::TaggedSignature::ed25519([i; 64])));
     FatPointerToTFC {
         vote_for_block_without_finalizer_public_key,
-        signatures: (0..n)
-            .map(|i| FatPointerSignature {
-                pub_key: PubKeyID([i; 32]),
-                vote_signature: zcash_primitives::bft::scheme::TaggedSignature::ed25519([i; 64]),
-            })
-            .collect(),
+        certificate: Certificate::from_signers(zcash_primitives::bft::signer_bitmap_len(usize::from(n)), signed)
+            .expect("the first n positions of n seats"),
     }
 }

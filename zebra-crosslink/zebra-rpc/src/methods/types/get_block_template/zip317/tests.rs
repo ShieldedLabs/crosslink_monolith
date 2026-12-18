@@ -7,7 +7,7 @@ use zcash_transparent::address::TransparentAddress;
 
 use zebra_chain::{
     amount::Amount,
-    block::{max_block_bytes_at, FatPointerSignature, FatPointerToTFC, Height, PubKeyID},
+    block::{max_block_bytes_at, Certificate, FatPointerToTFC, Height},
     parameters::Network,
     transaction,
     transparent::OutPoint,
@@ -24,22 +24,18 @@ use super::{non_transaction_block_bytes, select_mempool_transactions};
 #[test]
 fn reserves_header_and_transaction_count_bytes() {
     // 140 bytes of fixed-size header fields, a 1344-byte solution behind its 3-byte
-    // length, the 44-byte bft_info, an empty certificate section, and the transaction count.
+    // length, the 44-byte bft_info, an empty certificate section (its bitmap length, 0), and the
+    // transaction count.
     let empty = non_transaction_block_bytes(&FatPointerToTFC::null());
-    assert_eq!(empty, 140 + 3 + 1344 + 44 + 2 + 3);
+    assert_eq!(empty, 140 + 3 + 1344 + 44 + 1 + 3);
 
-    // Each signature adds a 32-byte identity and a tagged signature: 65 bytes for Ed25519.
+    // Twelve signers add a two-byte bitmap and a tagged signature each: 65 bytes for Ed25519.
+    let signature = zcash_primitives::bft::scheme::TaggedSignature::ed25519([0; 64]);
     let signed = FatPointerToTFC {
         vote_for_block_without_finalizer_public_key: [0; zcash_primitives::bft::BFT_INFO_SIZE],
-        signatures: vec![
-            FatPointerSignature {
-                pub_key: PubKeyID([0; 32]),
-                vote_signature: zcash_primitives::bft::scheme::TaggedSignature::ed25519([0; 64]),
-            };
-            12
-        ],
+        certificate: Certificate::from_signers(2, (0..12).map(|i| (i, signature.clone()))).unwrap(),
     };
-    assert_eq!(non_transaction_block_bytes(&signed), empty + 12 * 97);
+    assert_eq!(non_transaction_block_bytes(&signed), empty + 2 + 12 * 65);
 }
 
 #[test]
@@ -157,14 +153,12 @@ fn twelve_signer_bonsai_certificate_block_fits() {
     assert_eq!(bonsai.as_bytes().len(), 7_813);
     let mut pointer = FatPointerToTFC::null();
     pointer.vote_for_block_without_finalizer_public_key[40..].copy_from_slice(&0x8000_0000u32.to_le_bytes());
-    pointer.signatures = (0..12u8)
-        .map(|i| FatPointerSignature { pub_key: PubKeyID([i; 32]), vote_signature: bonsai.clone() })
-        .collect();
-    assert_eq!(pointer.certificate_size(), 2 + 12 * (32 + 7_813));
+    pointer.certificate = Certificate::from_signers(2, (0..12).map(|i| (i, bonsai.clone()))).unwrap();
+    assert_eq!(pointer.certificate.serialized_size(), 1 + 2 + 12 * 7_813);
 
     let reserved = non_transaction_block_bytes(&pointer);
-    assert_eq!(reserved, non_transaction_block_bytes(&FatPointerToTFC::null()) + 12 * (32 + 7_813));
-    assert_eq!(reserved, 95_676);
+    assert_eq!(reserved, non_transaction_block_bytes(&FatPointerToTFC::null()) + 2 + 12 * 7_813);
+    assert_eq!(reserved, 95_293);
     assert!(FEATURENET_SMALL_BLOCK_BYTES - (reserved as u64) < 5_000);
 
     let network = Network::new_default_testnet();
@@ -183,7 +177,7 @@ fn twelve_signer_bonsai_certificate_block_fits() {
     header.version = 6;
     header.bft_info = pointer.bft_info();
     block.header = header.into();
-    block.certificate = pointer.signatures.clone();
+    block.certificate = pointer.certificate.clone();
     let bytes = block.zcash_serialize_to_vec().expect("serializes");
     assert!((bytes.len() as u64) < MAX_BLOCK_BYTES);
     let parsed: Block = bytes.zcash_deserialize_into().expect("a block with the certificate parses");

@@ -279,16 +279,14 @@ mod tests {
 
     use proptest::prelude::*;
     use proptest::sample::Index;
-    use zcash_primitives::bft::{BftHeight64, FatPointerSignature, PubKeyID, SlashForkConfig};
+    use zcash_primitives::bft::{BftHeight64, PubKeyID, SlashForkConfig};
 
     fn bytes<const N: usize>() -> impl Strategy<Value = [u8; N]> {
         proptest::collection::vec(any::<u8>(), N).prop_map(|v| v.try_into().expect("N bytes"))
     }
 
     fn any_fat_pointer() -> impl Strategy<Value = FatPointerToTFC> {
-        let signature = (bytes::<32>(), bytes::<64>()).prop_map(|(pub_key, vote_signature)| FatPointerSignature { pub_key: PubKeyID(pub_key), vote_signature: zcash_primitives::bft::scheme::TaggedSignature::ed25519(vote_signature) });
-        (bytes::<44>(), proptest::collection::vec(signature, 0..4))
-            .prop_map(|(vote_for_block_without_finalizer_public_key, signatures)| FatPointerToTFC { vote_for_block_without_finalizer_public_key, signatures })
+        zebra_chain::block::arbitrary::any_fat_pointer()
     }
 
     fn any_header() -> impl Strategy<Value = BcBlockHeader> {

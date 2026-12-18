@@ -3,7 +3,7 @@
 //! them, however it is made, fails here first.
 
 use zcash_primitives::bft::{
-    BftHeight64, TFCHash, ConflictingQuorum, FatPointerSignature, FatPointerToTFC, FinalizerAddress,
+    BftHeight64, TFCHash, Certificate, ConflictingQuorum, FatPointerToTFC, FinalizerAddress,
     FinalizerRecencyStatus, PubKeyID, ScanBond, TFLRecencyStatus, TMSig,
 };
 use zcash_primitives::transaction::{RosterMember, StakeTxId, TxId};
@@ -12,17 +12,14 @@ use zebra_state::crosslink::TFLBlockFinality;
 
 use crate::methods::{types::zec::Zec, GetBondInfoResponse, TFLRecencyStatusResponse, TFLStakerZec};
 
-/// A 2-signer pointer with fixed placeholder signatures; JSON does not check them.
+/// A 2-signer pointer with fixed placeholder signatures at positions 0 and 1 of a twelve-seat
+/// bitmap; JSON does not check them.
 fn kat_fat_pointer() -> FatPointerToTFC {
-    FatPointerToTFC::from_parts(
-        TFCHash([0x5a; 32]),
-        BftHeight64(9),
-        2,
-        &[
-            FatPointerSignature { pub_key: PubKeyID(std::array::from_fn(|i| i as u8)), vote_signature: zcash_primitives::bft::scheme::TaggedSignature::ed25519([0xaa; 64]) },
-            FatPointerSignature { pub_key: PubKeyID([0x02; 32]), vote_signature: zcash_primitives::bft::scheme::TaggedSignature::ed25519([0xbb; 64]) },
-        ],
-    )
+    let signed = [
+        (0, zcash_primitives::bft::scheme::TaggedSignature::ed25519([0xaa; 64])),
+        (1, zcash_primitives::bft::scheme::TaggedSignature::ed25519([0xbb; 64])),
+    ];
+    FatPointerToTFC::from_parts(TFCHash([0x5a; 32]), BftHeight64(9), 2, Certificate::from_signers(2, signed).unwrap())
 }
 
 /// `getbondinfo` for each status code the state sends: 0 active, 1 unbonding, 2 withdrawn,
@@ -71,8 +68,8 @@ fn kat_json_roster_members() {
 /// each signer's key as a reversed-hex string.
 #[test]
 fn kat_json_fat_pointer() {
-    assert_eq!(serde_json::to_string(&FatPointerToTFC::null()).unwrap(), r#"{"vote_for_block_without_finalizer_public_key":[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],"signatures":[]}"#);
-    assert_eq!(serde_json::to_string(&kat_fat_pointer()).unwrap(), r#"{"vote_for_block_without_finalizer_public_key":[90,90,90,90,90,90,90,90,90,90,90,90,90,90,90,90,90,90,90,90,90,90,90,90,90,90,90,90,90,90,90,90,9,0,0,0,0,0,0,0,2,0,0,128],"signatures":[{"pub_key":"1f1e1d1c1b1a191817161514131211100f0e0d0c0b0a09080706050403020100","vote_signature":[1,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170]},{"pub_key":"0202020202020202020202020202020202020202020202020202020202020202","vote_signature":[1,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187]}]}"#);
+    assert_eq!(serde_json::to_string(&FatPointerToTFC::null()).unwrap(), r#"{"vote_for_block_without_finalizer_public_key":[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],"certificate":{"signers":"","signatures":[]}}"#);
+    assert_eq!(serde_json::to_string(&kat_fat_pointer()).unwrap(), r#"{"vote_for_block_without_finalizer_public_key":[90,90,90,90,90,90,90,90,90,90,90,90,90,90,90,90,90,90,90,90,90,90,90,90,90,90,90,90,90,90,90,90,9,0,0,0,0,0,0,0,2,0,0,128],"certificate":{"signers":"0300","signatures":[[1,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170],[1,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187,187]]}}"#);
 }
 
 /// `get_tfl_block_finality_from_hash` and `get_tfl_tx_finality_from_hash`: the variant name as a

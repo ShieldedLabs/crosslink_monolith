@@ -129,7 +129,7 @@ proptest! {
         let alone: Header = bytes.zcash_deserialize_into()?;
         let block = Block {
             header: Arc::new(header.clone()),
-            certificate: pointer.signatures.clone(),
+            certificate: pointer.certificate.clone(),
             transactions: Vec::new(),
         };
         let block_bytes = block.zcash_serialize_to_vec()?;
@@ -141,7 +141,7 @@ proptest! {
             prop_assert!(whole.certificate.is_empty());
         } else {
             prop_assert_eq!(&alone, &header);
-            prop_assert_eq!(block_bytes.len(), bytes.len() + pointer.certificate_size() + 1);
+            prop_assert_eq!(block_bytes.len(), bytes.len() + pointer.certificate.serialized_size() + 1);
             prop_assert_eq!(&whole, &block);
             prop_assert_eq!(whole.fat_pointer(), pointer);
         }
@@ -228,16 +228,17 @@ proptest! {
         changed_info.vote_for_block_without_finalizer_public_key
             [changed_byte.index(BFT_INFO_SIZE)] ^= 1 << changed_bit;
         let mut changed_signatures = pointer.clone();
-        match changed_signatures.signatures.first_mut() {
+        let mut signatures = pointer.certificate.signatures().to_vec();
+        changed_signatures.certificate = match signatures.first_mut() {
             Some(signature) => {
-                let body = signature.vote_signature.body_mut();
+                let body = signature.body_mut();
                 body[changed_byte.index(body.len())] ^= 1 << changed_bit;
+                Certificate::from_parts(pointer.certificate.signer_bitmap().to_vec(), signatures)
+                    .expect("the same bitmap and count")
             }
-            None => changed_signatures.signatures.push(FatPointerSignature {
-                pub_key: PubKeyID([0; 32]),
-                vote_signature: zcash_primitives::bft::scheme::TaggedSignature::ed25519([0; 64]),
-            }),
-        }
+            None => Certificate::from_signers(1, [(0, zcash_primitives::bft::scheme::TaggedSignature::ed25519([0; 64]))])
+                .expect("position 0 of eight"),
+        };
         for changed in [changed_info, changed_signatures, other_pointer] {
             prop_assert_eq!(
                 commitment(history, auth, &changed) == expected,

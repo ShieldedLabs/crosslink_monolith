@@ -21,7 +21,7 @@ use tenderlink::{
     RoundData, SortedRosterMember, TMState, TMStatus, TMStatusReason, TMStep, ValueId,
 };
 use zcash_primitives::bft::{
-    TFC, BftBootstrap, BftHeight, BftHeight64, TFCHash, BlockHeight64, FatPointerToTFC, FinalizerRecencyStatus, VoteNamespace,
+    TFC, BftBootstrap, BftHeight, BftHeight64, TFCHash, BlockHeight64, Certificate, FatPointerToTFC, FinalizerRecencyStatus, VoteNamespace,
     ConflictingQuorum, SlashForkConfig, PubKeyID, TFLRecencyStatus, TMSig, ZcashCrosslinkParameters,
     // FINALITY_LIVENESS_ALLOWANCE, // only used by the disabled variable-reward gate
 };
@@ -118,6 +118,18 @@ impl BftChain {
         self.tip.as_ref().map_or_else(|| FatPointerToTFC::null().points_at_block_hash(), |tip| tip.block_hash)
     }
 
+    /// The identities of `fat_pointer`'s signers, by this chain's roster at the BFT height it
+    /// names; empty when that height is not decided here. A certificate names its signers by
+    /// roster position, so it means nothing without its height's roster.
+    pub fn signer_identities(&self, fat_pointer: &FatPointerToTFC) -> Vec<PubKeyID> {
+        let height = fat_pointer.get_vote_template().height;
+        usize::try_from(height.0)
+            .ok()
+            .and_then(|height| self.voting_rosters.get(height))
+            .map(|voting| voting.signer_identities(&fat_pointer.certificate))
+            .unwrap_or_default()
+    }
+
     /// The snapshot of the last decided bft-block: what `Π_bft` has finalized, which is not
     /// necessarily on this node's best chain and is never the node's own `fin` (Rule B1 of the Trailing Finality ZIP).
     pub fn bft_final_snapshot(&self) -> Option<(Height, Hash)> {
@@ -171,12 +183,22 @@ impl PartialEq for VotingRoster {
 }
 
 impl VotingRoster {
-    /// Whether every signature of `fat_pointer` verifies under the hot key this roster names for
-    /// its signer; a signer outside the roster fails.
+    /// The identity and hot key of the member at `position` of this roster: the member a
+    /// certificate's signer bitmap names by that bit.
+    pub fn member_at(&self, position: usize) -> Option<(PubKeyID, &tenderlink::d28::PublicKey)> {
+        self.roster.get(position).map(|member| (member.pub_key, &member.hot_key))
+    }
+
+    /// Whether every signature of `fat_pointer` verifies under the hot key of the member its bit
+    /// names; a bit past the roster's end fails.
     pub fn signatures_are_valid(&self, fat_pointer: &FatPointerToTFC) -> bool {
-        fat_pointer.validate_signatures_with(&self.vote_namespace, |identity| {
-            self.roster.iter().find(|member| member.pub_key == identity).map(|member| member.hot_key.clone())
-        })
+        fat_pointer.validate_signatures_with(&self.vote_namespace, |position| self.member_at(position))
+    }
+
+    /// The identities of `certificate`'s signers, for reports and displays: a bit past the
+    /// roster's end, which no valid certificate has, names nobody and is left out.
+    pub fn signer_identities(&self, certificate: &Certificate) -> Vec<PubKeyID> {
+        certificate.positions().filter_map(|position| self.roster.get(position)).map(|member| member.pub_key).collect()
     }
 }
 
@@ -609,10 +631,11 @@ static D28_HOT_KEYS: Mutex<Option<tenderlink::d28::HotKeys>> = Mutex::new(None);
 
 /// Logs the certificate this node's engine just decided, by signer count, scheme tags and section
 /// size, what the engine has sent and signed so far, and whose votes it verified at that height.
-fn log_pq_stats(height: u32, fat_pointer: &FatPointerToTFC) {
-    let tags: Vec<String> = fat_pointer.signatures.iter().map(|s| s.vote_signature.as_bytes()[0].to_string()).collect();
-    let sig_bytes: Vec<String> = fat_pointer.signatures.iter().map(|s| s.vote_signature.as_bytes().len().to_string()).collect();
-    let signer_ids: Vec<String> = fat_pointer.signatures.iter().map(|s| hex::encode(&s.pub_key.0[..4])).collect();
+fn log_pq_stats(height: u32, fat_pointer: &FatPointerToTFC, voting: &VotingRoster) {
+    let signatures = fat_pointer.certificate.signatures();
+    let tags: Vec<String> = signatures.iter().map(|s| s.as_bytes()[0].to_string()).collect();
+    let sig_bytes: Vec<String> = signatures.iter().map(|s| s.as_bytes().len().to_string()).collect();
+    let signer_ids: Vec<String> = voting.signer_identities(&fat_pointer.certificate).iter().map(|id| hex::encode(&id.0[..4])).collect();
     let m = D28_METRICS.snapshot();
     let o = m.offered;
     let sent_bytes = o.hello.bytes + o.status.bytes + o.bare_votes.bytes + o.evidence.bytes;
@@ -629,8 +652,8 @@ fn log_pq_stats(height: u32, fat_pointer: &FatPointerToTFC) {
     let mut voters: Vec<String> = verified_at.iter().map(|(identity, version)| format!("{}:{version}", hex::encode(&identity[..4]))).collect();
     voters.sort();
     tracing::info!(
-        name: "bft.pq_stats", height, identity, signers = fat_pointer.signatures.len(), signer_ids = signer_ids.join(","), sig_tags = tags.join(","),
-        sig_bytes = sig_bytes.join(","), certificate_bytes = fat_pointer.certificate_size(),
+        name: "bft.pq_stats", height, identity, signers = fat_pointer.certificate.len(), signer_ids = signer_ids.join(","), sig_tags = tags.join(","),
+        sig_bytes = sig_bytes.join(","), certificate_bytes = fat_pointer.certificate.serialized_size(),
         sent_bytes, sent_messages, bare_vote_bytes = o.bare_votes.bytes, bare_votes = o.bare_votes.messages,
         evidence_bytes = o.evidence.bytes, status_bytes = o.status.bytes, hello_bytes = o.hello.bytes,
         received_bytes = m.received.bytes, received_messages = m.received.messages,
@@ -1002,8 +1025,8 @@ pub fn roster_for_bft_height(
 }
 
 /// Whether `fat_pointer` is a certificate for the block it names at `bft_height`, decided by
-/// `voting`: a precommit template at that height, signed by distinct members of the active roster
-/// in roster order whose stake reaches the height's quorum, each signature valid under the
+/// `voting`: a precommit template at that height, signed by the members of the active roster its
+/// signer bitmap names, whose stake reaches the height's quorum, each signature valid under the
 /// height's namespace. The nil roster decides only genesis, by construction, with no signatures
 /// at round 0.
 ///
@@ -1012,9 +1035,11 @@ pub fn roster_for_bft_height(
 /// requiring this node's round would refuse another honest node's certificate. The signatures
 /// bind whatever round the template names.
 ///
-/// Signer order is the order `round_data_to_fat_pointer` writes, so one pass with strictly
-/// increasing roster positions refuses duplicates, strangers and disorder together, and stops
-/// within the roster's length whatever the list holds.
+/// A bitmap names each position once, in roster order, so duplicates and disorder cannot be
+/// written; a bit past the active roster's end is refused. `voting` does not carry the network's
+/// roster cap, so that the bitmap has the cap's length is the caller's check
+/// (`Certificate::fits_active_roster`): the consensus body check for a PoW block, and
+/// `CHECK_FITS_ROSTER`, `validate`'s previous-pointer check and `check_decided_height` in BFT.
 pub fn certificate_is_valid(fat_pointer: &FatPointerToTFC, bft_height: BftHeight64, voting: &VotingRoster) -> bool {
     let vote = fat_pointer.get_vote_template();
     if vote.height != bft_height || !vote.typ {
@@ -1023,16 +1048,14 @@ pub fn certificate_is_valid(fat_pointer: &FatPointerToTFC, bft_height: BftHeight
     let active = &voting.roster[..];
     let total_stake: u64 = active.iter().map(|member| member.stake).sum();
     if total_stake == 0 {
-        return fat_pointer.signatures.is_empty() && vote.round == 0;
+        return fat_pointer.certificate.is_empty() && vote.round == 0;
     }
     let mut signed_stake: u64 = 0;
-    let mut next = 0;
-    for signature in &fat_pointer.signatures {
-        let Some(offset) = active[next..].iter().position(|member| member.pub_key == signature.pub_key) else {
+    for position in fat_pointer.certificate.positions() {
+        let Some(member) = active.get(position) else {
             return false;
         };
-        signed_stake = signed_stake.saturating_add(active[next + offset].stake);
-        next += offset + 1;
+        signed_stake = signed_stake.saturating_add(member.stake);
     }
     if signed_stake < tenderlink::decision_threshold(total_stake, voting.strict_quorum) {
         return false;
@@ -1106,16 +1129,18 @@ fn decided_round_data(
     active_roster_max_n: usize,
 ) -> RoundData {
     let mut round_data = RoundData::EMPTY;
-    round_data.msg_val_sigs = roster
-        .iter()
-        .map(|v| {
-            fat_pointer
-                .signatures
-                .iter()
-                .find(|s| s.pub_key == v.pub_key)
-                // The legacy engine's round data holds bare Ed25519 signatures (PoC shortcut S9).
-                .and_then(|s| s.vote_signature.as_bytes()[1..].try_into().ok())
-                .unwrap_or([0u8; 64])
+    // A signer's bit is its index in the roster, whose active part leads it.
+    let mut by_position: Vec<Option<&zcash_primitives::bft::scheme::TaggedSignature>> = vec![None; roster.len()];
+    for (position, signature) in fat_pointer.certificate.iter() {
+        if let Some(slot) = by_position.get_mut(position) {
+            *slot = Some(signature);
+        }
+    }
+    round_data.msg_val_sigs = by_position
+        .into_iter()
+        .map(|signature| {
+            // The legacy engine's round data holds bare Ed25519 signatures (PoC shortcut S9).
+            signature.and_then(|s| s.as_bytes()[1..].try_into().ok()).unwrap_or([0u8; 64])
         })
         .map(|s| {
             [
@@ -1126,8 +1151,8 @@ fn decided_round_data(
         .collect();
     round_data.msg_nil_sigs = vec![[TMSig::NIL; 2]; roster.len()];
     round_data.roster = roster;
-    round_data.counts.precommits = fat_pointer.signatures.len() as u64;
-    round_data.counts.yes_precommits = fat_pointer.signatures.len() as u64;
+    round_data.counts.precommits = fat_pointer.certificate.len() as u64;
+    round_data.counts.yes_precommits = fat_pointer.certificate.len() as u64;
     round_data.proposal_valid_round = -1;
     round_data.proposal = BlockValue(block.zcash_serialize_to_vec().unwrap());
     round_data.proposal_id = ValueId::from(fat_pointer.points_at_block_hash());
@@ -1724,10 +1749,11 @@ impl BftRules {
             }
         }
 
-        if !new_block.previous_block_fat_ptr.fits_active_roster(&self.params) {
+        if !new_block.previous_block_fat_ptr.certificate.fits_active_roster(&self.params) {
             tracing::warn!(
-                "Block's previous block fat pointer has {} signatures, more than the {} seats of the active roster",
-                new_block.previous_block_fat_ptr.signatures.len(),
+                "Block's previous block fat pointer has a {}-byte signer bitmap naming positions {:?}, not one for the {} seats of the active roster",
+                new_block.previous_block_fat_ptr.certificate.signer_bitmap().len(),
+                new_block.previous_block_fat_ptr.certificate.positions().collect::<Vec<_>>(),
                 self.params.active_roster_max_n,
             );
             return fail;
@@ -1996,7 +2022,7 @@ impl BftRules {
                 return None;
             }
         };
-        let fat_pointer = FatPointerToTFC::from_parts(block.blake3_hash(), BftHeight64(0), 0, &[]);
+        let fat_pointer = FatPointerToTFC::from_parts(block.blake3_hash(), BftHeight64(0), 0, Certificate::EMPTY);
         Some((block, fat_pointer))
     }
 }
@@ -2354,7 +2380,7 @@ const CONFLICTING_QUORUMS_REMEMBERED: usize = 16;
 /// keeps running: stopping it would let anyone holding finalizer keys from the past, which cost
 /// nothing once unbonded, stop BFT on every node that sees such a quorum. `how` says where the
 /// other quorum was seen.
-fn report_conflicting_quorum(height: BftHeight64, stored: TFCHash, certificate: &FatPointerToTFC, how: &str) {
+fn report_conflicting_quorum(height: BftHeight64, stored: TFCHash, certificate: &FatPointerToTFC, other_signers: Vec<PubKeyID>, how: &str) {
     let other = certificate.points_at_block_hash();
     let mut reported = CONFLICTING_QUORUMS_REPORTED.lock().unwrap();
     if reported.iter().any(|(conflict, _)| (conflict.height, conflict.other) == (height, other)) {
@@ -2368,7 +2394,7 @@ fn report_conflicting_quorum(height: BftHeight64, stored: TFCHash, certificate: 
         stored,
         other,
         seen_as: how.to_string(),
-        other_signers: certificate.signatures.iter().map(|signature| signature.pub_key).collect(),
+        other_signers,
     };
     reported.push_back((conflict, certificate.clone()));
     publish_conflicts(&reported);
@@ -2412,7 +2438,8 @@ fn note_conflicting_quorum(bft_state: &TMState) {
         }
         let how = format!("tenderlink holds a quorum of precommits in round {} for", round.round);
         let certificate = tenderlink::round_data_to_fat_pointer(round, &round.roster);
-        report_conflicting_quorum(height, stored, &certificate, &how);
+        let signers = certificate.certificate.positions().filter_map(|i| round.roster.get(i)).map(|member| member.pub_key).collect();
+        report_conflicting_quorum(height, stored, &certificate, signers, &how);
     }
 }
 
@@ -2503,7 +2530,10 @@ impl BftRunner {
                     stored,
                     other,
                     seen_as: "a certificate kept before this start is for".to_string(),
-                    other_signers: certificate.signatures.iter().map(|signature| signature.pub_key).collect(),
+                    // The certificate was checked against the decided chain's roster at its height.
+                    other_signers: chain.voting_rosters.get(BftHeight64::from(height).index())
+                        .map(|voting| voting.signer_identities(&certificate.certificate))
+                        .unwrap_or_default(),
                 };
                 reported.push_back((conflict, certificate));
             }
@@ -2550,11 +2580,11 @@ impl BftRunner {
         };
         let stored = decided_block(&chain, height.index()).map(|stored| stored.blake3_hash());
         drop(chain);
-        if !certificate_is_valid(fat_pointer, height, &voting) {
+        if !fat_pointer.certificate.fits_active_roster(&self.rules.params) || !certificate_is_valid(fat_pointer, height, &voting) {
             return DecidedCheck::Invalid { why: format!("the fat pointer is not a valid certificate for BFT height {height}") };
         }
         let Some(stored) = stored else { return DecidedCheck::NotChecked };
-        report_conflicting_quorum(height, stored, fat_pointer, how);
+        report_conflicting_quorum(height, stored, fat_pointer, voting.signer_identities(&fat_pointer.certificate), how);
         DecidedCheck::Conflict
     }
 
@@ -3048,10 +3078,12 @@ impl BftRunner {
             if does(CHECK_HEADERS) && block.headers.is_empty() {
                 break 'admit Err(Refusal::refused(format!("BFT height {height} is stored without headers")));
             }
-            if does(CHECK_FITS_ROSTER) && !fat_pointer.fits_active_roster(&self.rules.params) {
+            if does(CHECK_FITS_ROSTER) && !fat_pointer.certificate.fits_active_roster(&self.rules.params) {
                 break 'admit Err(Refusal::refused(format!(
-                    "the fat pointer has {} signatures, more than the {} seats of the active roster",
-                    fat_pointer.signatures.len(), self.rules.params.active_roster_max_n,
+                    "the fat pointer has a {}-byte signer bitmap naming positions {:?}, not one for the {} seats of the active roster",
+                    fat_pointer.certificate.signer_bitmap().len(),
+                    fat_pointer.certificate.positions().collect::<Vec<_>>(),
+                    self.rules.params.active_roster_max_n,
                 )));
             }
             if does(CHECK_BLOCK_RULES) {
@@ -3201,7 +3233,7 @@ impl BftRunner {
             let mut chain = BFT_CHAIN.write().unwrap();
             apply_decision(
                 &mut chain, &self.rules.network, self.rules.slashforks.rules(), block.clone(), block_hash, fat_pointer.clone(),
-                voted, snapshot.stakes, Some(snapshot.final_snapshot),
+                Arc::clone(&voted), snapshot.stakes, Some(snapshot.final_snapshot),
             )
         };
         let () = ASSUME_TIP_PUBLISHED_AFTER_ROW;
@@ -3213,7 +3245,7 @@ impl BftRunner {
         let finalized_hash = tip.final_snapshot.map(|(_, hash)| tracing::field::display(hash));
         if source == Source::Tenderlink {
             tracing::info!(name: "bft.certificate_committed", height = block.height.0, finalized_hash);
-            log_pq_stats(block.height.0, &fat_pointer);
+            log_pq_stats(block.height.0, &fat_pointer, &voted);
         } else {
             tracing::debug!(name: "bft.certificate_committed", height = block.height.0, finalized_hash);
         }
@@ -3618,21 +3650,19 @@ fn publish_d28_status(snapshot: &tenderlink::d28::runtime::Snapshot<'_>, address
         if let Some(stored) = stored.filter(|stored| stored.0 != pending.id) {
             if let Ok(round) = u32::try_from(pending.round) {
                 let signatures: Option<Vec<_>> = pending.certificate.votes.iter().map(|vote| {
-                    let member = active.get(vote.content.signer as usize)?;
-                    Some(zcash_primitives::bft::FatPointerSignature {
-                        pub_key: member.pub_key,
-                        vote_signature: zcash_primitives::bft::scheme::TaggedSignature::from_bytes(vote.signature.as_bytes())?,
-                    })
+                    let signature = zcash_primitives::bft::scheme::TaggedSignature::from_bytes(vote.signature.as_bytes())?;
+                    Some((vote.content.signer as usize, signature))
                 }).collect();
-                if let Some(signatures) = signatures {
+                let bitmap_len = zcash_primitives::bft::signer_bitmap_len(snapshot.active_roster_max_n);
+                if let Some(signatures) = signatures.and_then(|signatures| Certificate::from_signers(bitmap_len, signatures)) {
                     let certificate = FatPointerToTFC::from_parts(
-                        TFCHash(pending.id), pending_height, round, &signatures,
+                        TFCHash(pending.id), pending_height, round, signatures,
                     );
                     let voting = VotingRoster {
                         roster: active.to_vec(), vote_namespace: VoteNamespace(snapshot.namespace), strict_quorum: true,
                     };
                     if certificate_is_valid(&certificate, pending_height, &voting) {
-                        report_conflicting_quorum(pending_height, stored, &certificate, "D28 retains a decision quorum for");
+                        report_conflicting_quorum(pending_height, stored, &certificate, voting.signer_identities(&certificate.certificate), "D28 retains a decision quorum for");
                     }
                 }
             }
@@ -3773,25 +3803,28 @@ mod tests {
                 .unwrap()).collect();
             let proposal = Proposal { header: &header, body: &body };
             let certificate = Group { kind: CertKind::Decision { round: 0, id }, votes: Votes::Dense(&votes) };
-            let pointer = d28::chain::decision_fat_pointer(&config, height, proposal, certificate).unwrap();
+            let pointer = d28::chain::decision_fat_pointer(&config, 12, height, proposal, certificate).unwrap();
             let mut voting = VotingRoster { roster: roster.clone(), vote_namespace: VoteNamespace(namespace), strict_quorum: true };
             assert!(certificate_is_valid(&pointer, BftHeight64(height), &voting));
             voting.strict_quorum = false;
             assert!(certificate_is_valid(&pointer, BftHeight64(height), &voting));
-            assert_eq!(pointer.signatures[0].vote_signature.as_bytes(), votes[0].signature.as_bytes());
-            assert_eq!(pointer.signatures[1].vote_signature.as_bytes(), votes[1].signature.as_bytes());
-            let mut unordered = pointer.clone();
-            unordered.signatures.reverse();
-            assert!(!certificate_is_valid(&unordered, BftHeight64(height), &voting));
+            assert_eq!(pointer.certificate.signer_bitmap(), &[0b11, 0]);
+            assert_eq!(pointer.certificate.signatures()[0].as_bytes(), votes[0].signature.as_bytes());
+            assert_eq!(pointer.certificate.signatures()[1].as_bytes(), votes[1].signature.as_bytes());
+            // The same bits with the signatures swapped name each signature's signer wrongly.
+            let mut swapped = pointer.clone();
+            let reversed: Vec<_> = pointer.certificate.signatures().iter().rev().cloned().collect();
+            swapped.certificate = Certificate::from_parts(pointer.certificate.signer_bitmap().to_vec(), reversed).unwrap();
+            assert!(!certificate_is_valid(&swapped, BftHeight64(height), &voting));
             // The old chain rule accepts 7/12; D28 deliberately insists on >2/3.
             // This does not change either chain rule or the supplied namespace.
             let mut legacy = pointer.clone();
-            legacy.signatures.truncate(1);
+            legacy.certificate = Certificate::from_signers(2, [(0, pointer.certificate.signatures()[0].clone())]).unwrap();
             assert!(certificate_is_valid(&legacy, BftHeight64(height), &voting));
             voting.strict_quorum = true;
             assert!(!certificate_is_valid(&legacy, BftHeight64(height), &voting));
             let weak = Group { kind: certificate.kind, votes: Votes::Dense(&votes[..1]) };
-            assert!(d28::chain::decision_fat_pointer(&config, height, proposal, weak).is_err());
+            assert!(d28::chain::decision_fat_pointer(&config, 12, height, proposal, weak).is_err());
             voting.vote_namespace.0[0] ^= 1;
             assert!(!certificate_is_valid(&pointer, BftHeight64(height), &voting));
         }
@@ -3889,7 +3922,7 @@ mod tests {
         block.height = BftHeight(u32::try_from(chain.blocks.len()).unwrap());
         block.previous_block_fat_ptr = chain.fat_pointer_to_tip();
         let block_hash = block.blake3_hash();
-        let pointer = FatPointerToTFC::from_parts(block_hash, BftHeight64::from(block.height), 0, &[]);
+        let pointer = FatPointerToTFC::from_parts(block_hash, BftHeight64::from(block.height), 0, Certificate::EMPTY);
         let voted = next_voting(chain, &Network::Mainnet, &[]);
         Ok(apply_decision(chain, &Network::Mainnet, &[], block, block_hash, pointer, voted,
             snapshot.stakes, Some(snapshot.final_snapshot)))
@@ -4044,7 +4077,7 @@ mod tests {
 
         fn decision(&self, height: u32, snapshot: u32) -> (TFC, FatPointerToTFC) {
             let block = self.block(height, snapshot);
-            let mut pointer = FatPointerToTFC::from_parts(block.blake3_hash(), BftHeight64(u64::from(height)), 0, &[]);
+            let mut pointer = FatPointerToTFC::from_parts(block.blake3_hash(), BftHeight64(u64::from(height)), 0, Certificate::EMPTY);
             if height > 0 {
                 let voting = self.runner.rules.next_voting_roster(&BFT_CHAIN.read().unwrap());
                 let key = test_signing_key();
@@ -4516,7 +4549,7 @@ mod tests {
             block.height = BftHeight(height as u32);
             block.previous_block_fat_ptr = previous;
             let block_hash = block.blake3_hash();
-            let fat_pointer = FatPointerToTFC::from_parts(block_hash, BftHeight64(height as u64), 0, &[]);
+            let fat_pointer = FatPointerToTFC::from_parts(block_hash, BftHeight64(height as u64), 0, Certificate::EMPTY);
             previous = fat_pointer.clone();
             let voted = next_voting(&chain, &network, slashforks);
             apply_decision(&mut chain, &network, slashforks, block, block_hash, fat_pointer, voted, stakes, final_snapshot);
@@ -4628,23 +4661,24 @@ mod tests {
         (keys, VotingRoster { roster, vote_namespace, strict_quorum })
     }
 
-    /// A certificate over the 44-byte `template`, signed by `signers` (indices into `keys`, in the
-    /// order given) under `namespace`.
+    /// The signature `key`'s finalizer makes over the 44-byte `template` under `namespace`.
+    fn signature_over(template: [u8; zcash_primitives::bft::BFT_INFO_SIZE], key: &ed25519_zebra::SigningKey, namespace: &VoteNamespace) -> zcash_primitives::bft::scheme::TaggedSignature {
+        let mut signed = identity_of_key(key).0.to_vec();
+        signed.extend_from_slice(&template);
+        signed.extend_from_slice(&namespace.0);
+        let signature = zcash_primitives::bft::scheme::SecretKey::Ed25519(key.clone())
+            .sign(zcash_primitives::bft::VOTE_SIGNATURE_CONTEXT, &signed)
+            .unwrap();
+        (&signature).into()
+    }
+
+    /// A certificate over the 44-byte `template`, signed under `namespace` by `signers`: strictly
+    /// increasing indices into `keys`, which are in roster order, so each is its signer's roster
+    /// position. The bitmap is the prototype's twelve seats.
     fn certificate(template: [u8; zcash_primitives::bft::BFT_INFO_SIZE], keys: &[ed25519_zebra::SigningKey], signers: &[usize], namespace: &VoteNamespace) -> FatPointerToTFC {
-        let signatures = signers
-            .iter()
-            .map(|&i| {
-                let pub_key = identity_of_key(&keys[i]);
-                let mut signed = pub_key.0.to_vec();
-                signed.extend_from_slice(&template);
-                signed.extend_from_slice(&namespace.0);
-                let signature = zcash_primitives::bft::scheme::SecretKey::Ed25519(keys[i].clone())
-                    .sign(zcash_primitives::bft::VOTE_SIGNATURE_CONTEXT, &signed)
-                    .unwrap();
-                zcash_primitives::bft::FatPointerSignature { pub_key, vote_signature: (&signature).into() }
-            })
-            .collect();
-        FatPointerToTFC { vote_for_block_without_finalizer_public_key: template, signatures }
+        let signed = signers.iter().map(|&i| (i, signature_over(template, &keys[i], namespace)));
+        let bitmap_len = zcash_primitives::bft::signer_bitmap_len(zcash_primitives::bft::PROTOTYPE_PARAMETERS.active_roster_max_n);
+        FatPointerToTFC { vote_for_block_without_finalizer_public_key: template, certificate: Certificate::from_signers(bitmap_len, signed).unwrap() }
     }
 
     fn template(height: u64, round_bits: u32) -> [u8; zcash_primitives::bft::BFT_INFO_SIZE] {
@@ -4665,19 +4699,28 @@ mod tests {
         assert!(certificate_is_valid(&certificate(good, &keys, &[0, 1, 2], &namespace), BftHeight64(5), &voting));
         assert!(certificate_is_valid(&certificate(good, &keys, &[0, 1, 2, 3], &namespace), BftHeight64(5), &voting));
 
+        // A fifth signer, at position 4 of a four-member roster: a bit past the roster's end.
         let stranger = ed25519_zebra::SigningKey::from([9; 32]);
-        let mut with_stranger = certificate(good, &keys, &[0, 1, 2], &namespace);
-        with_stranger.signatures.push(certificate(good, &[stranger], &[0], &namespace).signatures[0].clone());
+        let mut past_the_roster = certificate(good, &keys, &[0, 1, 2], &namespace);
+        let mut signed: Vec<_> = past_the_roster.certificate.iter().map(|(i, signature)| (i, signature.clone())).collect();
+        signed.push((4, signature_over(good, &stranger, &namespace)));
+        past_the_roster.certificate = Certificate::from_signers(2, signed).unwrap();
         let mut bad_signature = certificate(good, &keys, &[0, 1, 2], &namespace);
-        bad_signature.signatures[1].vote_signature.body_mut()[0] ^= 1;
+        let mut signatures = bad_signature.certificate.signatures().to_vec();
+        signatures[1].body_mut()[0] ^= 1;
+        bad_signature.certificate = Certificate::from_parts(bad_signature.certificate.signer_bitmap().to_vec(), signatures).unwrap();
+        // The same bits with two signatures swapped: each names the other's signer.
+        let mut swapped = certificate(good, &keys, &[0, 1, 2], &namespace);
+        let mut signatures = swapped.certificate.signatures().to_vec();
+        signatures.swap(0, 1);
+        swapped.certificate = Certificate::from_parts(swapped.certificate.signer_bitmap().to_vec(), signatures).unwrap();
         let mut other_round = certificate(good, &keys, &[0, 1, 2], &namespace);
         other_round.vote_for_block_without_finalizer_public_key[40] ^= 1;
 
-        let cases: [(&str, FatPointerToTFC); 10] = [
+        let cases: [(&str, FatPointerToTFC); 9] = [
             ("no signatures", certificate(good, &keys, &[], &namespace)),
-            ("a signer outside the roster", with_stranger),
-            ("a duplicate signer", certificate(good, &keys, &[0, 1, 1, 2], &namespace)),
-            ("signers out of roster order", certificate(good, &keys, &[2, 1, 0], &namespace)),
+            ("a bit past the roster's end", past_the_roster),
+            ("signatures under each other's bits", swapped),
             ("stake below the quorum", certificate(good, &keys, &[0, 1], &namespace)),
             ("the wrong height", certificate(template(6, 2 | 0x8000_0000), &keys, &[0, 1, 2], &namespace)),
             ("the commit bit clear", certificate(template(5, 2), &keys, &[0, 1, 2], &namespace)),
@@ -4733,9 +4776,9 @@ mod tests {
     #[test]
     fn certificate_is_valid_takes_only_an_empty_round_0_certificate_from_the_nil_roster() {
         let nil = VotingRoster { roster: Vec::new(), vote_namespace: VoteNamespace::NIL, strict_quorum: false };
-        let genesis = FatPointerToTFC::from_parts(TFCHash([7; 32]), BftHeight64(0), 0, &[]);
+        let genesis = FatPointerToTFC::from_parts(TFCHash([7; 32]), BftHeight64(0), 0, Certificate::EMPTY);
         assert!(certificate_is_valid(&genesis, BftHeight64(0), &nil));
-        assert!(!certificate_is_valid(&FatPointerToTFC::from_parts(TFCHash([7; 32]), BftHeight64(0), 1, &[]), BftHeight64(0), &nil));
+        assert!(!certificate_is_valid(&FatPointerToTFC::from_parts(TFCHash([7; 32]), BftHeight64(0), 1, Certificate::EMPTY), BftHeight64(0), &nil));
         let (keys, _) = four_finalizers(false, VoteNamespace::NIL);
         assert!(!certificate_is_valid(&certificate(template(0, 0x8000_0000), &keys, &[0], &VoteNamespace::NIL), BftHeight64(0), &nil));
     }

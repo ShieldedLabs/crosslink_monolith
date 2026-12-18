@@ -222,7 +222,7 @@ fn non_transaction_block_bytes(fat_pointer: &FatPointerToTFC) -> usize {
     };
 
     let mut header_bytes = Vec::new();
-    block::write_header_and_certificate(&header, &fat_pointer.signatures, &mut header_bytes)
+    block::write_header_and_certificate(&header, &fat_pointer.certificate, &mut header_bytes)
         .expect("header with a valid version serializes");
 
     // A block within `MAX_BLOCK_BYTES` cannot hold 65536 transactions, so the transaction

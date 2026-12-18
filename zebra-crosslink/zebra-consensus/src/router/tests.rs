@@ -38,7 +38,7 @@ pub fn block_no_transactions() -> Block {
         header: zebra_test::vectors::DUMMY_HEADER[..]
             .zcash_deserialize_into()
             .unwrap(),
-        certificate: Vec::new(),
+        certificate: zebra_chain::block::Certificate::EMPTY,
         transactions: Vec::new(),
     }
 }

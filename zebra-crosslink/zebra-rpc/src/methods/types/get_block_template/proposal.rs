@@ -248,7 +248,7 @@ pub fn proposal_block_from_template(
             solution: Solution::for_proposal(),
             bft_info: template.fat_pointer_to_tfc.bft_info(),
         }),
-        certificate: template.fat_pointer_to_tfc.signatures.clone(),
+        certificate: template.fat_pointer_to_tfc.certificate.clone(),
         transactions,
     })
 }

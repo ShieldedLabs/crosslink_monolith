@@ -282,12 +282,10 @@ pub fn bc_tip_roster(
     (roster, signers)
 }
 
+/// The signers of `block`'s certificate, which names them by position in the decided chain's
+/// roster at the BFT height its pointer names.
 fn fat_pointer_signers(block: &zebra_chain::block::Block) -> Vec<PubKeyID> {
-    block
-        .certificate
-        .iter()
-        .map(|sig| sig.pub_key)
-        .collect()
+    crate::new_network::bft::bft_chain().read().unwrap().signer_identities(&block.fat_pointer())
 }
 
 #[cfg(test)]
