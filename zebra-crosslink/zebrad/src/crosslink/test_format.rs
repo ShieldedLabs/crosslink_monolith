@@ -2741,12 +2741,18 @@ fn bft_engine_running() -> bool {
 /// instruction that loaded that block. With a bootstrap configured and PoW at its activation
 /// height, waits for it to start; the bound is for a node that never starts it, which the
 /// instruction then reports. Below the activation height BFT is not due, so nothing waits: a wait
-/// there would only let the clock driver move the clock for the instruction.
+/// there would only let the clock driver move the clock for the instruction. Nor does anything
+/// wait while an import's signing floor holds D28 back: it starts only once the file's TFCs above
+/// the decided chain have loaded, which no wait brings.
 async fn bft_await_start(internal_handle: &NodeHandle) {
     let Some(activation_height) = internal_handle.params.bootstrap.activation_height() else {
         return;
     };
     if bft_engine_running() {
+        return;
+    }
+    let next_height = zebra_state::new_network::bft::bft_chain().read().unwrap().blocks.len() as u64;
+    if zebra_state::new_network::bft::IMPORT_SIGNING_FLOOR.lock().unwrap().is_some_and(|floor| next_height <= u64::from(floor.0)) {
         return;
     }
     let tip = tokio::time::timeout(NODE_ANSWER_WAIT, internal_handle.call.state(StateRequest::Tip)).await;
