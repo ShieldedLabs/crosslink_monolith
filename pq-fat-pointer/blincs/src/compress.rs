@@ -31,7 +31,7 @@ fn permute(m: &[u32; 16]) -> [u32; 16] {
 }
 
 // Generate one routine per block length. Keep zero message words constant and
-// avoid a dynamic permutation in each round on the RV32 guest.
+// avoid a dynamic permutation in each round on the native verifier.
 #[inline(never)]
 pub(super) fn xof<const N: usize>(key: &[u32; 8], block: &[u32; N], counter: u64) -> [u32; 8] {
     const FLAGS: u32 = 0x1b; // KEYED_HASH | CHUNK_START | CHUNK_END | ROOT

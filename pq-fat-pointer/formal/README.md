@@ -9,7 +9,7 @@ machine. Validators can verify proofs without installing Lean.
 The script builds the proofs, regenerates the 277 predicate cases from
 `Vectors.lean`, compares them with `vectors.tsv`, and checks the
 five digit schedules from `WotsVectors.lean` against `wots.tsv`. It then runs
-the Rust agreement tests against the functions used by the guest. Run both
+the Rust agreement tests against the native reference functions. Run both
 Rust checks against the committed vectors without Lean using
 
 ```sh
@@ -68,7 +68,9 @@ optimized Rust verifier and the Epoch implementation.
 ## Scope
 
 These proofs model stake arithmetic and WOTS scheduling. The field
-bound belongs to the Clean model. The Rust guest uses integer arithmetic.
+bound belongs to the Clean model. The native Rust verifier uses integer arithmetic. The zkDSL guest uses
+bounded powers of the binary field generator and a nonnegative slack
+for the strict inequality.
 The tests provide differential evidence for the two implementations.
 The model takes authenticated child claims, a common vote and roster,
 the signer bitmap and BLINCS verification results as inputs. It leaves

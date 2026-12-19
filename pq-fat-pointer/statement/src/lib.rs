@@ -1,5 +1,5 @@
-//! Shared, deterministic Crosslink predicate. The guest authenticates every child journal
-//! before consuming it. The native implementation is also used for fast input validation.
+//! Native reference predicate. The journal model is for differential tests.
+//! Production of proofs and recursive verification live in the lean crate.
 #![forbid(unsafe_code)]
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -216,7 +216,7 @@ fn range(context: &Context, start: u16, width: u16) -> Check<usize> {
     Ok(usize::from(context.seats.saturating_sub(start).min(width)))
 }
 
-fn fold(mut nodes: Vec<Node>) -> Check<Node> {
+pub fn fold(mut nodes: Vec<Node>) -> Check<Node> {
     if !nodes.len().is_power_of_two() || nodes.len() > usize::from(MAX) {
         return Err("invalid fan-in");
     }
@@ -240,7 +240,7 @@ fn fold(mut nodes: Vec<Node>) -> Check<Node> {
     Ok(nodes.pop().unwrap())
 }
 
-fn leaf(context: &Context, start: u16, width: u16, rows: &[Seat]) -> Check<Node> {
+pub fn leaf(context: &Context, start: u16, width: u16, rows: &[Seat]) -> Check<Node> {
     if range(context, start, width)? != rows.len() {
         return Err("missing or extra seats");
     }
@@ -284,7 +284,7 @@ fn leaf(context: &Context, start: u16, width: u16, rows: &[Seat]) -> Check<Node>
 }
 
 impl Request {
-    /// Only the guest's verify callback authenticates a child. A successful native
+    /// The caller supplies the child authentication oracle. A successful native
     /// evaluation by itself never constitutes a proof.
     pub fn evaluate(&self, mut authenticate: impl FnMut(&Journal) -> Check<()>) -> Check<Journal> {
         self.context.check()?;

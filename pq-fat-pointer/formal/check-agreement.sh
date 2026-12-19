@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Check the pinned Lean code, guard against stale vectors, then test the same
-# Rust predicates used by the prover guest. No proving toolchain is required.
+# Rust predicates used for prover preflight. No proving toolchain is required.
 set -euo pipefail
 cd "$(dirname "$0")"
 lake build
