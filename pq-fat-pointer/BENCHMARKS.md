@@ -18,26 +18,27 @@ work per vote.
 
 ## Single non-recursive proof for 1,024 BLINCS-128 signatures
 
-The [flat backend](engine/FLAT.md) proved the original 1,024 signatures
-on one precommit in **3.3214 s median proving time** and **3.36 s median process wall time**. All five fresh
-processes finished within 5 s under a Linux 8 GiB virtual address-space
-limit. The highest peak RSS was **4.93 GiB**. This is the same 16-vCPU
-i7-13700HX KVM host as the recursive run. The host has more physical RAM
-than the process limit. Five runs on one fixture do not bound worst-case
-latency across machines or votes.
+The [flat backend](engine/FLAT.md) at `89ad7712` proved the original 1,024
+signatures on one precommit in **3.4274 s median proving time** and
+**3.46 s median process wall time**. Four of five fresh processes finished
+within 5 s. The first took 5.40 s. All five used an 8 GiB Linux virtual
+address-space limit. Peak RSS reached **4.92 GiB**. This is the same
+16-vCPU i7-13700HX KVM host as the recursive run. The host has more
+physical RAM than the process limit. Five runs on one fixture do not
+bound worst-case latency across machines or votes.
 
 | Pass | Prove | Process wall | Separate verify | Peak RSS |
 |---:|---:|---:|---:|---:|
-| 1 | 4.7477 s | 4.78 s | 11.290 ms | 5,169,400 KiB |
-| 2 | 3.3853 s | 3.42 s | 12.478 ms | 5,153,116 KiB |
-| 3 | 3.2676 s | 3.31 s | 166.986 ms | 5,161,064 KiB |
-| 4 | 3.2753 s | 3.31 s | 10.319 ms | 5,158,244 KiB |
-| 5 | 3.3214 s | 3.36 s | 15.136 ms | 5,163,236 KiB |
+| 1 | 5.3643 s | 5.40 s | 11.266 ms | 5,148,988 KiB |
+| 2 | 3.4274 s | 3.46 s | 10.567 ms | 5,149,352 KiB |
+| 3 | 3.1650 s | 3.21 s | 10.344 ms | 5,152,852 KiB |
+| 4 | 3.5340 s | 3.59 s | 15.427 ms | 5,146,852 KiB |
+| 5 | 3.3461 s | 3.39 s | 10.931 ms | 5,154,712 KiB |
 
-[Raw runs](measurements/flat-1024-v2.txt) · [Saved proof](engine/tests/vectors/flat-1024.proof) · [Public statement](lean/tests/vectors/packed-1024.public)
+[Raw runs](measurements/flat-1024-streaming.txt) · [Saved proof](engine/tests/vectors/flat-1024.proof) · [Public statement](lean/tests/vectors/packed-1024.public)
 
-All five proofs were identical at **446,032 bytes**. Median standalone
-verification was **12.478 ms**. Prove time counts work from an in-memory
+All five proofs matched the saved **446,032 bytes**. Median standalone
+verification was **10.931 ms**. Prove time counts work from an in-memory
 batch through serialization of the proof, including witness preparation.
 Process wall time also includes startup, input I/O, an immediate self-check,
 writing the proof and exit. The separate verification timer runs after

@@ -1,0 +1,35 @@
+build=89ad77127c1e04a941bb22075b3ea4fa6dfe134f
+f80e855c744a30cc27fff8b0c5a4189ebd9b6b3f26a5f4cc999902555195812c  /tmp/pq-1024.batch
+24ca04a129f5a28413ed5443bb3a0b5e679410923c195c582d5b3081755a5303  /tmp/pq-1024.public
+address_limit_kib=8388608
+pass=1
+signatures=1024 calls=574464 words=113246208 bytes=446032 prep_s=0.5831 commit_s=1.7564 hash_s=2.1624 links_s=0.4047 open_s=0.4577 prove_s=5.3643 verify_ms=8.971
+cold_s=5.3832
+wall_s=5.40 peak_rss_kib=5148988
+verified bytes=446032 verify_ms=11.266
+cold_s=0.0114
+pass=2
+signatures=1024 calls=574464 words=113246208 bytes=446032 prep_s=0.2009 commit_s=0.9012 hash_s=1.3769 links_s=0.4513 open_s=0.4970 prove_s=3.4274 verify_ms=11.944
+cold_s=3.4475
+wall_s=3.46 peak_rss_kib=5149352
+verified bytes=446032 verify_ms=10.567
+cold_s=0.0107
+pass=3
+signatures=1024 calls=574464 words=113246208 bytes=446032 prep_s=0.2021 commit_s=0.9269 hash_s=1.1185 links_s=0.3463 open_s=0.5712 prove_s=3.1650 verify_ms=8.580
+cold_s=3.1834
+wall_s=3.21 peak_rss_kib=5152852
+verified bytes=446032 verify_ms=10.344
+cold_s=0.0105
+pass=4
+signatures=1024 calls=574464 words=113246208 bytes=446032 prep_s=0.2005 commit_s=0.9426 hash_s=1.4859 links_s=0.3106 open_s=0.5945 prove_s=3.5340 verify_ms=14.432
+cold_s=3.5568
+wall_s=3.59 peak_rss_kib=5146852
+verified bytes=446032 verify_ms=15.427
+cold_s=0.0156
+pass=5
+signatures=1024 calls=574464 words=113246208 bytes=446032 prep_s=0.2350 commit_s=0.9990 hash_s=1.1732 links_s=0.3894 open_s=0.5496 prove_s=3.3461 verify_ms=8.918
+cold_s=3.3662
+wall_s=3.39 peak_rss_kib=5154712
+verified bytes=446032 verify_ms=10.931
+cold_s=0.0110
+577c537dcdcbef6d9a7b8b119c258a41714a63d5bedf7d4733937f84df3865ff  flat.proof

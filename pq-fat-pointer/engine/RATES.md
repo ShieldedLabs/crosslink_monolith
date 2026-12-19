@@ -113,8 +113,7 @@ lookups. For 574,464 calls, the first dense buffer holds 2,244 rows of
 11,905 field elements at 24 bytes each, or about 611 MiB compared with
 153 MiB after ten rounds. The prover releases the packed planes before
 allocating those rows. It also avoids copying about 79 MiB of signature
-calls into a contiguous vector. These are buffer sizes. Full-size peak
-RSS and latency have not been remeasured for this change.
+calls into a contiguous vector. These are buffer sizes. See the subsequent [full-size runs](../BENCHMARKS.md) for measured peak RSS and latency.
 
 To reproduce, build both binaries in their respective engine directories
 using the same compiler and native CPU flags. Supply the reference build
