@@ -79,7 +79,7 @@ class FinalityTests(unittest.TestCase):
     def test_review_order(self):
         properties = verify.registry()
         ordered = [p["rule"]["id"] for p in verify.rule_order(properties)]
-        self.assertEqual(set(ordered), {"F1", "F2", "L1", "L2", "L3", "B1", "B2", "B3", "B4", "R1"})
+        self.assertEqual(set(ordered), {"F1", "F2", "L1", "L2", "L3", "B1", "B2", "B3", "B4", "R1", "L4", "C1", "C2", "C3", "C4"})
         for rule, entry in self.entries.items():
             for dep in entry["rule"]["depends_on"]:
                 self.assertLess(ordered.index(dep), ordered.index(rule))
@@ -90,8 +90,13 @@ class FinalityTests(unittest.TestCase):
     def test_bft_dependencies(self):
         derived = self.entries["B2"]["rule"]
         self.assertEqual(derived["kind"], "derived_invariant")
-        self.assertEqual(set(derived["depends_on"]), {"B1", "L3", "L1", "B4"})
+        self.assertEqual(set(derived["depends_on"]), {"B1", "L3", "L1", "B4", "C4"})
         self.assertIn("LinearDecisions", derived["assumes"])
+        self.assertEqual(set(self.entries["L4"]["rule"]["depends_on"]), {"C1", "C4", "L1"})
+        self.assertEqual(self.entries["C2"]["rule"]["depends_on"], ["L1"])
+        self.assertEqual(set(self.entries["C3"]["rule"]["depends_on"]), {"L1", "L3"})
+        for name in ("C1", "C2", "C3", "C4"):
+            self.assertNotIn("LinearDecisions", self.entries[name]["rule"]["assumes"])
         for name in ("B3", "L1"):
             self.assertIn("B4", self.entries[name]["rule"]["depends_on"])
         for name in ("B3", "B4", "L1"):

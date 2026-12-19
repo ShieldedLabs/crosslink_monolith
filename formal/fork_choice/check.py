@@ -94,6 +94,10 @@ def check(config):
     modules = {"L2": "FinStorage.tla", "L3": "Activation.tla", "Decision": "Decisions.tla",
                "B1": "Snapshots.tla"}
     participation = ("B3", "B4")
+    modules.update(dict.fromkeys(("C1", "C4"), "Ancestry.tla"))
+    modules["C2"] = "Holdings.tla"
+    modules["C3"] = "Agreement.tla"
+    modules["L4"] = "Batch.tla"
     modules["R1"] = "Reorg.tla"
     modules["B2"] = "PrefixStep.tla"
     modules.update(dict.fromkeys(participation, "Participation.tla"))
@@ -106,7 +110,8 @@ def check(config):
     )
     print(result.stdout)
     case = config.removeprefix(rule)
-    if case in ("Offer", "Citation", "Marker", "Sibling", "Beyond", "Evict", "Bond", "Aggregate", "SkipFetch",
+    if case in ("Latest", "Shallow", "CopyDecision", "Rank", "Taller", "ClearPointer", "Repeat",
+                "Null", "Regress", "Offer", "Citation", "Marker", "Sibling", "Beyond", "Evict", "Bond", "Aggregate", "SkipFetch",
                 "Premature", "StopWaiting", "LateSign", "LateSend", "Continue", "Task", "LostRecord", "Resume", "Thaw",
                 "HeightOnly", "SideChain", "TieSwitch", "FreezeBest", "FreezeFin",
                 "Early", "Async", "IgnoreError", "WrongHash", "Forget",
@@ -114,8 +119,8 @@ def check(config):
                 "OldSnapshot", "BestSibling", "Header", "StaleTip", "StaleWatch"):
         # TLC 2.19 exit 12 is an invariant violation. A parser error or a
         # different failing invariant must never count as a successful control.
-        # PrefixStep enumerates complete transitions as initial states.
-        suffix = " by the initial state:" if rule == "B2" else "."
+        # PrefixStep and Holdings enumerate complete transitions as initial states.
+        suffix = " by the initial state:" if rule in ("B2", "C2") else "."
         return result.returncode == 12 and f"Invariant {rule} is violated{suffix}" in result.stdout
     if result.returncode or "Model checking completed. No error has been found." not in result.stdout:
         return False
@@ -126,6 +131,36 @@ def check(config):
         for step in [("G", "X", "X"), ("G", "Y", "H"), ("H", "G", "H"), ("H", "B", "H")]:
             if step not in steps:
                 raise ValueError(f"Missing B2 induction step: {step}")
+    elif rule == "C2":
+        # One pair for every previous marker, citation, depth and B4 status.
+        cases = set()
+        for state in dump.split("State ")[1:]:
+            fields = dict(re.findall(r'^/\\ (\w+) = (.+)$', state, re.M))
+            cases.add(tuple(fields[k] for k in ("before", "cited", "sigma", "stopped")))
+        if len(cases) != 2 * 3 * 5 * 2:
+            raise ValueError("Missing C2 input combination")
+    elif rule == "C3":
+        # At (4,4) PoW agreement has failed. Earlier observations still have to pass.
+        pairs = set()
+        for state in dump.split("State ")[1:]:
+            steps = dict(re.findall(r'(left|right) = \[step \|-> (\d+)', state))
+            pairs.add((int(steps["left"]), int(steps["right"])))
+        if pairs != {(i, j) for i in range(5) for j in range(5)}:
+            raise ValueError("Missing C3 pair of node steps")
+    elif rule in ("C1", "C4"):
+        histories = set(re.findall(r'refs = (<<.*>>)', dump))
+        witnesses = (['<<"-", "G", "X", "X">>', '<<"-", "-", "B", "Y">>'] if rule == "C1"
+                     else ['<<"G", "G", "A", "X">>', '<<"G", "B", "Y">>'])
+        for refs in witnesses:
+            if refs not in histories:
+                raise ValueError(f"Missing {rule} history: {refs}")
+    elif rule == "L4":
+        runs = set(re.findall(r'citations = (.+)\n/\\ markers = (.+)\n/\\ sigma = (\d+)', dump))
+        for witness in [('<<"-", "-", "-", "-">>', '<<"A", "A", "A", "A", "A">>', "4"),
+                        ('<<"-", "B", "B", "E">>', '<<"G", "G", "B", "B", "D">>', "2"),
+                        ('<<"A", "A">>', '<<"B", "B", "B">>', "0")]:
+            if witness not in runs:
+                raise ValueError(f"Missing L4 witness: {witness}")
     elif rule == "R1":
         reached = {(s["phase"], s["cited"], s["fin"], s["offered"]) for s in string_states(dump)}
         for step in [("Before", "-", "G", "X"), ("Away", "-", "G", "-"),

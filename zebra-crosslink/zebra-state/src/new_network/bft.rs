@@ -1072,6 +1072,14 @@ pub fn names_parents_tfc_with_other_bytes(parent: &FatPointerToTFC, child: &FatP
     child.points_at_block_hash() == parent.points_at_block_hash() && child != parent
 }
 
+pub(crate) fn trace_pointer(pointer: &FatPointerToTFC) -> String {
+    if *pointer == FatPointerToTFC::null() {
+        "-".to_owned()
+    } else {
+        pointer.points_at_block_hash().to_string()
+    }
+}
+
 /// Whether a bc-block may carry `child_fat_pointer` given its parent's pointer, and whether it
 /// pays PoS issuance.
 ///
@@ -1655,6 +1663,23 @@ impl BftRules {
 
     /// `validate`, for a caller that already has the block's hash: hashing re-serializes it.
     fn validate_with_hash(&self, chain: &BftChain, read_state: &ReadState, new_block: &TFC, new_block_hash: TFCHash) -> (TMStatus, TMStatusReason) {
+        let result = self.check_tfc(chain, read_state, new_block, new_block_hash);
+        network_trace::ancestry::record(|| {
+            let verdict = match &result {
+                (TMStatus::Pass, _) => "Accept",
+                (_, reason) if reason.may_pass_later() => "Defer",
+                _ => "Reject",
+            };
+            let parent = trace_pointer(&new_block.previous_block_fat_ptr);
+            let snapshot = new_block.headers.first().map_or_else(
+                || "-".to_owned(), |h| Hash(h.prev_block.0).to_string(),
+            );
+            format!("Check {new_block_hash} {parent} {snapshot} {verdict}")
+        });
+        result
+    }
+
+    fn check_tfc(&self, chain: &BftChain, read_state: &ReadState, new_block: &TFC, new_block_hash: TFCHash) -> (TMStatus, TMStatusReason) {
         let fail = (TMStatus::Fail, TMStatusReason::None);
 
         // A block already decided at its height is valid there. Tenderlink asks this while it
@@ -2107,6 +2132,11 @@ fn apply_decision(
     chain.voting_rosters.push(voted);
     chain.hash_to_height.insert(block_hash, height);
     chain.blocks.push(block);
+    network_trace::ancestry::record(|| {
+        let held = chain.blocks.last().expect("just appended a TFC");
+        let parent = trace_pointer(&held.previous_block_fat_ptr);
+        format!("Decide {block_hash} {parent} {}", final_snapshot.hash)
+    });
 
     if !stakes.is_empty() {
         chain.roster = stakes;

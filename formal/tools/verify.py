@@ -26,6 +26,7 @@ ZEBRA = ROOT / "zebra-crosslink"
 REPORTS = ROOT / "formal/reports"
 FINALITY_RULES = {
     "FC-S008": "B1", "FC-S009": "B2", "FC-S010": "B3", "FC-S011": "B4", "FC-S012": "R1",
+    "FC-S013": "L4", "FC-S014": "C1", "FC-S015": "C4", "FC-S016": "C3", "FC-S017": "C2",
     "FC-S001": "F1", "FC-S002": "F2", "FC-S003": "L1", "FC-S004": "L2", "FC-S005": "L3",
 }
 FORK_RULES = {**FINALITY_RULES, "FC-S006": "Decision"}
@@ -50,7 +51,7 @@ def node_binary():
 
 
 def needs_cargo(tier, property_id):
-    if FORK_RULES.get(property_id) in ("L2", "L3", "Decision", "B1", "B2", "B3", "B4", "R1"):
+    if FORK_RULES.get(property_id) in ("C1", "C2", "C3", "C4", "L2", "L3", "L4", "Decision", "B1", "B2", "B3", "B4", "R1"):
         return tier in ("medium", "all")
     return property_id == "NET-S001" or tier != "fast"
 
@@ -459,6 +460,14 @@ def execute(tier, property_id="NET-S001"):
             run_storage_checks(directory, run, out, rows, tier)
         elif rule == "L3":
             run_activation_checks(directory, run, out, rows, tier)
+        elif rule in ("C2", "C3"):
+            run_agreement_checks(directory, run, out, rows, tier, rule)
+        elif rule in ("C1", "C4"):
+            run_ancestry_checks(directory, run, out, rows, tier, rule)
+        elif rule == "L4":
+            if tier in ("extensive", "all"):
+                run("Extensive", "Batch boundaries, inconsistent histories and marker mutations",
+                    PYTHON + ["-m", "unittest", "-v", "test_batch"], directory / "traces", require="OK")
         elif rule == "Decision":
             run_decision_checks(directory, run, out, rows, tier)
         elif rule in ("B2", "B3", "B4", "R1"):
@@ -471,14 +480,15 @@ def execute(tier, property_id="NET-S001"):
                           out / "recorder-mutations"])
         if rule == "L1":
             run_participation_checks(directory, run, out, rows, tier, rule)
-        if rule in ("F1", "F2", "L1") and tier in ("medium", "all"):
-            captures = run_writer_checks(directory, run, out, rows)
+        if rule in ("F1", "F2", "L1", "L4") and tier in ("medium", "all"):
+            captures = run_writer_checks(directory, run, out, rows, paired=rule == "L4")
             traces = directory / "traces"
             run("Medium", "Writer replay regressions",
                 PYTHON + ["-m", "unittest", "-v", "test_replay"], traces, require="OK")
             for path in captures:
+                extra = ["--bft", path.with_suffix(".bft")] if rule == "L4" else []
                 run("Medium", f"TLC {rule} writer replay · " + path.stem,
-                    PYTHON + [traces / "replay.py", path, "--rule", rule],
+                    PYTHON + [traces / "replay.py", path, "--rule", rule, *extra],
                     require="Model checking completed. No error has been found.")
     else:
         run_seed(prop, run, out, report, tier)
@@ -505,6 +515,11 @@ def run_fork_choice(prop, run, out):
         shutil.copyfile(directory / file, out / Path(file).name)
     labels = {
         "Baseline": {"L2": "Check L2 across crash boundaries",
+                     "C1": "Check TFC citations along one PoW chain",
+                     "C2": "Compare L1 updates with different held TFCs",
+                     "C3": "Check finality across all pairs of node steps",
+                     "C4": "Check PoW snapshots along one BFT chain",
+                     "L4": "Compare all contiguous batches with sequential L1",
                      "R1": "Check proposal and prefix bounds across both branch switches",
                      "B2": "Check preservation over all bounded prefix steps",
                      "B3": "Check retention and missing-block requests on competing chains",
@@ -520,6 +535,15 @@ def run_fork_choice(prop, run, out):
         "Switch": "Detect switching to the decided branch",
         "Finalize": "Detect copying the BFT snapshot into fin",
         "Clear": "Detect losing the local marker on a decision",
+        "Latest": "Detect using the newest TFC instead of the cited TFC",
+        "Shallow": "Detect a confirmation depth one block too short",
+        "CopyDecision": "Detect immediate finalization of conflicting snapshots",
+        "Rank": "Detect a switch to a sibling at equal height",
+        "Taller": "Detect a switch to a higher block on the other branch",
+        "ClearPointer": "Detect a null pointer after a citation",
+        "Repeat": "Detect a repeated snapshot after the genesis exception",
+        "Regress": "Expose divergence when a citation moves backward",
+        "Null": "Expose divergence when a non-null citation disappears",
         "Offer": "Detect proposing by height alone",
         "Citation": "Detect a citation beyond the fork",
         "Marker": "Detect fin advancing beyond the fork",
@@ -557,6 +581,57 @@ def run_fork_choice(prop, run, out):
     for file in group["configs"]:
         name = Path(file).stem
         run("Fast", labels[name.removeprefix(rule)], PYTHON + [directory / "check.py", name], cwd=out)
+
+
+def run_agreement_checks(directory, run, out, rows, tier, rule):
+    traces = directory / "traces"
+    if tier in ("extensive", "all"):
+        label, suite = (("Unmatched inputs, identical holdings and changed fin", "HoldingsTests")
+                        if rule == "C2" else
+                        ("Cross-time conflicts, failed PoW premise and capture pairing", "AgreementTests"))
+        run("Extensive", label, PYTHON + ["-m", "unittest", "-v", "test_agreement." + suite],
+            traces, require="OK")
+    if tier not in ("medium", "all"):
+        return
+    captures = []
+    for side in ("left", "right"):
+        path, ancestry = out / f"{side}.trace", out / f"{side}.ancestry"
+        scenario = "same_citation" if rule == "C2" else "conflicting_decision"
+        name = f"crosslink_{scenario}_{side}"
+        command = cargo("test", "-p", "zebrad", "--test", "crosslink", name, "--", "--exact", "--nocapture")
+        if not run("Medium", name, command, require="EXPECT_FINALIZED_TIP",
+                   extra={"BFT_FINALITY_TRACE": str(path), "ANCESTRY_TRACE": str(ancestry),
+                          "CROSSLINK_TEST_TIMINGS": "off"}):
+            return
+        captures.extend([path, ancestry, out / rows[-1]["log"]])
+    run("Medium", "Match sibling decisions and a shared citation" if rule == "C2" else
+        "Match both nodes to sibling decisions and shallow citations",
+        PYTHON + [traces / "agreement.py", rule, *captures])
+    run("Medium", f"TLC {rule} paired replay",
+        PYTHON + [traces / "replay.py", out / "left.trace", "--rule", rule, "--peer", out / "right.trace"],
+        require="Model checking completed. No error has been found.")
+
+
+def run_ancestry_checks(directory, run, out, rows, tier, rule):
+    traces = directory / "traces"
+    if tier in ("extensive", "all"):
+        run("Extensive", "Forked histories and malformed captures",
+            PYTHON + ["-m", "unittest", "-v", "test_ancestry.AncestryTests.test_incomplete",
+                      "test_ancestry.AncestryTests.test_" + rule.lower()], traces, require="OK")
+    if tier not in ("medium", "all"):
+        return
+    path = out / "ancestry.trace"
+    name = "crosslink_bidirectional_ancestry"
+    if run("Medium", name, cargo("test", "-p", "zebrad", "--test", "crosslink",
+                               name, "--", "--exact", "--nocapture"),
+           extra={"ANCESTRY_TRACE": str(path), "CROSSLINK_TEST_TIMINGS": "off"},
+           require="EXPECT_POS_CHAIN_LENGTH"):
+        log = out / rows[-1]["log"]
+        run("Medium", "Match gate verdicts and publications to the harness",
+            PYTHON + [traces / "ancestry.py", path, log])
+        run("Medium", f"TLC {rule} ancestry replay",
+            PYTHON + [traces / "replay.py", path, "--rule", rule],
+            require="Model checking completed. No error has been found.")
 
 
 def run_storage_checks(directory, run, out, rows, tier):
@@ -698,7 +773,7 @@ def run_snapshot_checks(directory, run, out, rows, tier):
                 require="Model checking completed. No error has been found.")
 
 
-def run_writer_checks(directory, run, out, rows):
+def run_writer_checks(directory, run, out, rows, paired=False):
     traces = directory / "traces"
     run("Medium", "Recorder contract",
         cargo("test", "-p", "network-trace", "--lib", "fork_trace"), require="1 passed")
@@ -706,15 +781,21 @@ def run_writer_checks(directory, run, out, rows):
     if not run("Medium", "Build Crosslink tests", binary + ["--no-run"]):
         return []
     captures = []
-    for case in ("1_candidate", "2_benign_reorg", "3_conflicting_fork_is_refused"):
+    cases = ["1_candidate", "2_benign_reorg", "3_conflicting_fork_is_refused"]
+    if paired:
+        cases.append("basic_finality")
+    for case in cases:
         path = out / (case + ".trace")
-        name = "crosslink_finality_diagram_" + case
+        series = case == "basic_finality"
+        name = "crosslink_test_basic_finality" if series else "crosslink_finality_diagram_" + case
+        env = {"FORK_TRACE": str(path), "CROSSLINK_TEST_TIMINGS": "off"}
+        if paired:
+            env["BFT_FINALITY_TRACE"] = str(path.with_suffix(".bft"))
         if run("Medium", name, binary + [name, "--", "--exact", "--nocapture"],
-               extra={"FORK_TRACE": str(path), "CROSSLINK_TEST_TIMINGS": "off"},
-               require="EXPECT_FINALIZED_TIP"):
+               extra=env, require="EXPECT_POW_BLOCK_FINALITY" if series else "EXPECT_FINALIZED_TIP"):
             log = out / rows[-1]["log"]
             run("Medium", "Trace contract · " + case,
-                PYTHON + [traces / "contract.py", path, log])
+                PYTHON + [traces / "contract.py", path, log] + (["--series"] if series else []))
             captures.append(path)
     return captures
 

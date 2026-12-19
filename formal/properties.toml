@@ -1,6 +1,9 @@
 # Reviewed specs and artifacts are repository-relative. Correspondence files are
 # relative to the property directory. Rule dependencies point to other ZIP rules.
 [assumption]
+ValidBatch = """
+Consecutive best-tip extensions use fixed sigma while BFT remains active. Extension and
+Linearity keep citations nondecreasing. Null pointers may occur only at the start."""
 LinearDecisions = "Decided TFCs agree and their snapshots form a single ancestry path. The genesis snapshot is the roster block for chain activation."
 BondHistory = "The capture starts at genesis and covers bond creation without withdrawals or retargeting."
 KnownConflict = "Each confirmed conflict has an observed PoW path. The database preserves a successfully written stop record."
@@ -814,7 +817,7 @@ unbounded paths. Replay starts comparing hashes when the first snapshot appears.
 [property.rule]
 id = "B2"
 kind = "derived_invariant"
-depends_on = ["B1", "L3", "L1", "B4"]
+depends_on = ["B1", "L3", "L1", "B4", "C4"]
 assumes = ["ValidPaths", "ValidCitation", "LinearDecisions"]
 
 [property.human_review]
@@ -1116,6 +1119,379 @@ inspect = ["Binary scenarios#crosslink_reorg_below_decided_snapshot", "BFT runne
 "Writer" = "zebra-crosslink/zebra-state/src/service/write.rs"
 "BFT runner" = "zebra-crosslink/zebra-state/src/new_network/bft.rs"
 "Binary scenarios" = "zebra-crosslink/zebrad/tests/crosslink.rs"
+
+[[property]]
+id = "FC-S013"
+title = "Batched local finality updates"
+category = "Safety"
+origin = "Trailing Finality draft ZIP"
+directory = "formal/fork_choice"
+requirement = """
+Rule L4. When consecutive blocks extend the same best chain, applying L1 only to the
+last block must produce the same fin as applying L1 to every block in order."""
+assumptions = []
+proof = """
+Extension and Linearity prevent the cited snapshot from moving backward. The block
+sigma steps behind the tip also moves forward. The earlier of these two blocks is
+therefore nondecreasing. L1 keeps the later of the initial fin and the last candidate.
+If every pointer is null, fin stays unchanged."""
+limitation = """
+Zebra updates fin on each best-tip change. Replay simulates the optional batched update.
+It compares final hashes only. It does not cover intermediate notifications, storage,
+crashes, or a batch spanning activation, a branch switch or a BFT stop."""
+
+[property.rule]
+id = "L4"
+kind = "derived_invariant"
+depends_on = ["L1", "C1", "C4"]
+assumes = ["ValidPaths", "ValidCitation", "Initialized", "CompletedUpdate", "ValidBatch"]
+
+[property.human_review]
+spec = "formal/consensus/spec/Finality.tla"
+statements = ["BatchEquivalent"]
+definitions = ["LocalFinality", "CanFollowBFT", "BlockingBlock", "BeyondLimit", "Candidate", "Contains"]
+
+[property.correspondence.model]
+title = "Sequential and batched updates"
+origin = "Trailing Finality draft ZIP · L4"
+model = "models/Batch.tla"
+configs = ["models/L4Baseline.cfg", "models/L4Null.cfg", "models/L4Regress.cfg"]
+
+[[property.correspondence.model.claims]]
+id = "FC-S013-C01"
+kind = "behaviour"
+invariant = "L4"
+claim = """
+Generate up to four extensions with sequential L1 and compare every contiguous batch.
+Relax Extension to allow a null pointer after a citation or a backward citation.
+Both must yield counterexamples even though each individual update follows L1."""
+inspect = ["Model checks#check"]
+
+[property.correspondence.writer]
+title = "Sequential Zebra updates"
+origin = "Existing code"
+model = "traces/TransitionReplay.tla"
+configs = ["traces/L4.cfg"]
+
+[[property.correspondence.writer.claims]]
+id = "FC-S013-C02"
+kind = "behaviour"
+invariant = "ObservedL4"
+claim = """
+Match the fork and BFT histories by admission order, selected path, citation, sigma
+and marker. Compare each eligible batch with the recorded fin at its last tip.
+Require a run of at least two active extensions in each fixture."""
+inspect = ["State writer#handle_commit", "State writer#crosslink_update_fin",
+           "State writer#trace_fork", "State writer#trace_finality", "Writer replay#transitions",
+           "BFT history#history", "Writer replay#batches", "Trace contract#contract"]
+
+[property.artifacts]
+"Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-finality.md"
+"Guide" = "formal/fork_choice/README.md"
+"Model checks" = "formal/fork_choice/check.py"
+"Writer replay" = "formal/fork_choice/traces/replay.py"
+"BFT history" = "formal/fork_choice/traces/participation.py"
+"Trace contract" = "formal/fork_choice/traces/contract.py"
+"Replay tests" = "formal/fork_choice/traces/test_batch.py"
+"Binary scenarios" = "zebra-crosslink/zebrad/tests/crosslink.rs"
+"State writer" = "zebra-crosslink/zebra-state/src/service/write.rs"
+
+[[property]]
+id = "FC-S014"
+title = "TFC citations on one proof-of-work chain"
+category = "Safety"
+origin = "Trailing Finality draft ZIP"
+directory = "formal/fork_choice"
+requirement = """
+Rule C1. All TFCs cited along one proof-of-work chain must lie on one BFT path.
+Each block may repeat its parent’s citation or name a descendant. A null pointer
+may occur only before the first citation."""
+assumptions = ["Capture starts at genesis in one node lifetime with all parent links available."]
+proof = """
+Extension orders each pair of adjacent citations by ancestry. Transitivity puts
+the full sequence on one path even if other TFCs exist at the same height."""
+limitation = """
+Zebra resolves both hashes on one locally held chain before comparing ranks. A
+sibling absent from the index is deferred. Only the model and synthetic replay
+exercise two locally known TFC branches. This checks safety, not eventual resolution."""
+
+[property.rule]
+id = "C1"
+kind = "derived_invariant"
+depends_on = []
+assumes = ["ValidPaths"]
+
+[property.human_review]
+spec = "formal/consensus/spec/Finality.tla"
+statements = ["CitationsOnOnePath"]
+definitions = ["Contains"]
+
+[property.correspondence.model]
+title = "Local checks and whole paths"
+origin = "Trailing Finality draft ZIP · C1"
+model = "models/Ancestry.tla"
+configs = ["models/C1Baseline.cfg", "models/C1Rank.cfg", "models/C1Taller.cfg", "models/C1ClearPointer.cfg"]
+
+[[property.correspondence.model.claims]]
+id = "FC-S014-C01"
+kind = "behaviour"
+invariant = "C1"
+claim = """
+Generate ordered citations with null prefixes, skips and repeats. Detect equality
+by rank, a higher target on another fork and a return to null."""
+inspect = ["Model checks#check"]
+
+[property.correspondence.writer]
+title = "Node validation and publication"
+origin = "Existing code"
+model = "traces/AncestryReplay.tla"
+configs = ["traces/C1.cfg"]
+
+[[property.correspondence.writer.claims]]
+id = "FC-S014-C02"
+kind = "behaviour"
+invariant = "ObservedC1"
+claim = """
+Follow committed PoW parents and reconstruct each cited TFC path from decision
+hashes. Check accepted gates and commits. Match the skip, repeat, two rejections
+and deferred sibling to the harness."""
+inspect = ["Sync#sync", "BFT#admit_fat_pointer", "BFT#apply_decision", "Writer#handle_commit",
+           "Recorder#record", "Replay#ancestry_rows", "Replay#contract",
+           "Scenario#crosslink_bidirectional_ancestry"]
+
+[property.artifacts]
+"Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-finality.md"
+"Guide" = "formal/fork_choice/README.md"
+"Model checks" = "formal/fork_choice/check.py"
+"Replay" = "formal/fork_choice/traces/ancestry.py"
+"Replay tests" = "formal/fork_choice/traces/test_ancestry.py"
+"Recorder" = "zebra-crosslink/network-trace/src/ancestry.rs"
+"Sync" = "zebra-crosslink/zebra-state/src/new_network.rs"
+"BFT" = "zebra-crosslink/zebra-state/src/new_network/bft.rs"
+"Writer" = "zebra-crosslink/zebra-state/src/service/write.rs"
+"Scenario" = "zebra-crosslink/zebrad/tests/crosslink.rs"
+
+[[property]]
+id = "FC-S015"
+title = "Proof-of-work snapshots on one BFT chain"
+category = "Safety"
+origin = "Trailing Finality draft ZIP"
+directory = "formal/fork_choice"
+requirement = """
+Rule C4. The snapshots of successive TFCs on one BFT chain must follow one
+proof-of-work path. Each snapshot must strictly descend from its predecessor,
+except that the first child of the genesis TFC may repeat the genesis snapshot."""
+assumptions = ["Capture starts at genesis in one node lifetime with all parent links available."]
+proof = """
+Linearity constrains each parent and child. Transitivity keeps all snapshots on
+one path. This argument applies to each BFT branch independently of Final Agreement."""
+limitation = """
+The comparison uses the parent of the first carried header. It does not constrain
+confirmation headers across certificates or prove certificate validity, agreement
+or the honest voting rule."""
+
+[property.rule]
+id = "C4"
+kind = "derived_invariant"
+depends_on = []
+assumes = ["ValidPaths"]
+
+[property.human_review]
+spec = "formal/consensus/spec/Finality.tla"
+statements = ["SnapshotsOnOnePath"]
+definitions = ["CitationsOnOnePath", "Contains"]
+
+[property.correspondence.model]
+title = "Local checks and whole paths"
+origin = "Trailing Finality draft ZIP · C4"
+model = "models/Ancestry.tla"
+configs = ["models/C4Baseline.cfg", "models/C4Taller.cfg", "models/C4Repeat.cfg"]
+
+[[property.correspondence.model.claims]]
+id = "FC-S015-C01"
+kind = "behaviour"
+invariant = "C4"
+claim = """
+Generate successive snapshots on either PoW branch. Detect accepting a taller
+block on another fork or repeating a snapshot after the genesis exception."""
+inspect = ["Model checks#check"]
+
+[property.correspondence.writer]
+title = "Node validation and publication"
+origin = "Existing code"
+model = "traces/AncestryReplay.tla"
+configs = ["traces/C4.cfg"]
+
+[[property.correspondence.writer.claims]]
+id = "FC-S015-C02"
+kind = "behaviour"
+invariant = "ObservedC4"
+claim = """
+Reconstruct snapshot paths from committed PoW parent hashes. Test both valid
+siblings before one is decided. Match rejection of a repeat, an earlier snapshot
+and a higher snapshot on another branch to the harness."""
+inspect = ["BFT#validate_with_hash", "BFT#check_tfc", "BFT#apply_decision", "Writer#handle_commit",
+           "Recorder#record", "Replay#ancestry_rows", "Replay#contract",
+           "Scenario#crosslink_bidirectional_ancestry"]
+
+[property.artifacts]
+"Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-finality.md"
+"Guide" = "formal/fork_choice/README.md"
+"Model checks" = "formal/fork_choice/check.py"
+"Replay" = "formal/fork_choice/traces/ancestry.py"
+"Replay tests" = "formal/fork_choice/traces/test_ancestry.py"
+"Recorder" = "zebra-crosslink/network-trace/src/ancestry.rs"
+"Sync" = "zebra-crosslink/zebra-state/src/new_network.rs"
+"BFT" = "zebra-crosslink/zebra-state/src/new_network/bft.rs"
+"Writer" = "zebra-crosslink/zebra-state/src/service/write.rs"
+"Scenario" = "zebra-crosslink/zebrad/tests/crosslink.rs"
+
+[[property]]
+id = "FC-S016"
+title = "Local finality under conflicting TFCs"
+category = "Safety"
+origin = "Trailing Finality draft ZIP"
+directory = "formal/fork_choice"
+requirement = """
+Rule C3. If honest nodes agree on their sigma-confirmed proof-of-work prefixes,
+their local finality markers must be comparable at any two observation times,
+even if the nodes hold conflicting TFCs. One marker may be ahead of the other."""
+assumptions = ["Both histories record honest node updates on one network with fixed sigma."]
+proof = """
+Start with a marker on a confirmed prefix. L1 advances only to a block on the
+confirmed prefix of that tip. Retaining a marker keeps its earlier witness.
+Prefix Agreement makes any two such prefixes comparable across nodes and times."""
+limitation = """
+The two isolated nodes receive supplied decisions. The check assumes PoW Prefix
+Agreement and leaves resolution of missing certificates to the admission rules."""
+
+[property.rule]
+id = "C3"
+kind = "derived_invariant"
+depends_on = ["L1", "L3"]
+assumes = ["ValidPaths", "ValidCitation", "CompletedUpdate"]
+
+[property.human_review]
+spec = "formal/consensus/spec/Finality.tla"
+statements = ["PowProtectsFinality"]
+definitions = ["PrefixAgreement", "Confirmed", "Comparable"]
+
+[property.correspondence.model]
+title = "Two nodes and conflicting snapshots"
+origin = "Trailing Finality draft ZIP · C3"
+model = "models/Agreement.tla"
+configs = ["models/C3Baseline.cfg", "models/C3Shallow.cfg", "models/C3CopyDecision.cfg"]
+
+[[property.correspondence.model.claims]]
+id = "FC-S016-C01"
+kind = "behaviour"
+invariant = "C3"
+claim = """
+Explore both arrival orders at every pair of node steps. Remember earlier views.
+Detect premature finality from copying a decision or requiring one too few confirmations."""
+inspect = ["Model checks#check"]
+
+[property.correspondence.writer]
+title = "Paired node histories"
+origin = "Existing code"
+model = "traces/AgreementReplay.tla"
+configs = ["traces/C3.cfg"]
+
+[[property.correspondence.writer.claims]]
+id = "FC-S016-C02"
+kind = "behaviour"
+invariant = "ObservedC3"
+claim = """
+Check the same genesis TFC, different children, competing snapshots and unequal
+markers. Reject a pair without PoW Prefix Agreement as unsuitable evidence.
+Compare the final paths from every pair of observations, including earlier updates."""
+inspect = ["Scenario#conflicting_decision_scene", "Writer#crosslink_update_fin",
+           "Writer#trace_finality", "BFT#apply_decision", "BFT history#history",
+           "Replay#witness", "Replay#contract", "Replay#agreement_rows"]
+
+[property.artifacts]
+"Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-finality.md"
+"Guide" = "formal/fork_choice/README.md"
+"Model checks" = "formal/fork_choice/check.py"
+"Replay" = "formal/fork_choice/traces/agreement.py"
+"Replay tests" = "formal/fork_choice/traces/test_agreement.py"
+"BFT history" = "formal/fork_choice/traces/participation.py"
+"Writer" = "zebra-crosslink/zebra-state/src/service/write.rs"
+"BFT" = "zebra-crosslink/zebra-state/src/new_network/bft.rs"
+"Scenario" = "zebra-crosslink/zebrad/tests/crosslink.rs"
+
+[[property]]
+id = "FC-S017"
+title = "Local finality with different TFC holdings"
+category = "Safety"
+origin = "Trailing Finality draft ZIP"
+directory = "formal/fork_choice"
+requirement = """
+Rule C2. Two nodes must compute the same fin given the same previous fin and tip,
+selected chain, cited snapshot or null pointer, sigma and BFT participation status,
+even if the nodes hold different TFCs on a fork."""
+assumptions = []
+proof = """
+Once B4 and citation resolution supply the inputs, L1 determines one result.
+The latest held TFC contributes no additional input to that calculation."""
+limitation = """
+This compares completed updates. Missing TFCs may affect admission, citation
+resolution or the B4 stop decision. The paired runs supply different children
+of one TFC, with the same PoW tip citing that parent."""
+
+[property.rule]
+id = "C2"
+kind = "derived_invariant"
+depends_on = ["L1"]
+assumes = ["ValidPaths", "ValidCitation", "Initialized", "CompletedUpdate"]
+
+[property.human_review]
+spec = "formal/consensus/spec/Finality.tla"
+statements = ["HoldingsIndependent"]
+definitions = ["SameFinalityInputs"]
+
+[property.correspondence.model]
+title = "Same L1 inputs with sibling TFCs"
+origin = "Trailing Finality draft ZIP · C2"
+model = "models/Holdings.tla"
+configs = ["models/C2Baseline.cfg", "models/C2Latest.cfg"]
+
+[[property.correspondence.model.claims]]
+id = "FC-S017-C01"
+kind = "behaviour"
+invariant = "C2"
+claim = """
+Vary the previous marker, citation, depth and stop status across paired updates.
+Detect a calculation that uses the newest held snapshot in place of the cited one."""
+inspect = ["Model checks#check"]
+
+[property.correspondence.writer]
+title = "One PoW tip and two different decisions"
+origin = "Existing code"
+model = "traces/HoldingsReplay.tla"
+configs = ["traces/C2.cfg"]
+
+[[property.correspondence.writer.claims]]
+id = "FC-S017-C02"
+kind = "behaviour"
+invariant = "ObservedC2"
+claim = """
+Match the final tip change in each capture to the common parent of two different
+decisions. Require equal inputs and different held snapshots before comparing fin."""
+inspect = ["Scenario#same_citation_scene", "Writer#crosslink_update_fin", "Writer#trace_finality",
+           "Local finality#cited_snapshot", "Local finality#chain_candidate",
+           "BFT history#history", "Replay#witness", "Replay#contract", "Replay#holdings_rows"]
+
+[property.artifacts]
+"Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-finality.md"
+"Guide" = "formal/fork_choice/README.md"
+"Model checks" = "formal/fork_choice/check.py"
+"Replay" = "formal/fork_choice/traces/agreement.py"
+"Replay tests" = "formal/fork_choice/traces/test_agreement.py"
+"BFT history" = "formal/fork_choice/traces/participation.py"
+"Local finality" = "zebra-crosslink/zebra-state/src/new_network/fin.rs"
+"Writer" = "zebra-crosslink/zebra-state/src/service/write.rs"
+"Scenario" = "zebra-crosslink/zebrad/tests/crosslink.rs"
 
 # Candidates await integration here. Origin describes the idea, not its proof status.
 

@@ -3,8 +3,8 @@ EXTENDS Naturals, Sequences
 
 \* # Fork choice and local finality
 \*
-\* These predicates judge observations of one node. Both the bounded models
-\* and Rust trace replays supply their own observations. No fixed tree,
+\* C2 compares updates and C3 compares histories across nodes.
+\* The models and replays supply their own observations. No fixed tree,
 \* confirmation depth, activation heights or fault policy belongs here.
 \*
 \* A chain is a nonempty sequence of distinct block hashes, oldest first.
@@ -101,6 +101,78 @@ LocalFinality(oldTip, chain, snapshot, sigma, before, after, bft) ==
     ELSE LET n == Candidate(chain, snapshot, sigma)
              extends == Contains(SubSeq(chain, 1, n), before)
          IN after = IF extends THEN chain[n] ELSE before
+
+\* ## C1. One proof-of-work chain cites one path of TFCs
+\*
+\* path runs from genesis to the last cited TFC. Compare identities, not
+\* heights. Null ("-") may precede a citation. Repeats and skips are legal.
+CitationsOnOnePath(cites, path) ==
+    \A i \in 1..Len(cites) :
+        cites[i] = "-" \/
+        \E k \in 1..Len(path) :
+            /\ path[k] = cites[i]
+            /\ \A j \in i..Len(cites) : Contains(SubSeq(path, k, Len(path)), cites[j])
+
+\* ## C2. Other TFCs cannot affect an L1 update with the same inputs
+\*
+\* Compare completed updates after selection, citation resolution and B4.
+\* cited is the snapshot the new tip names, or "-" for a null pointer.
+\* The latest decision is deliberately absent from the list of inputs.
+SameFinalityInputs(a, b) ==
+    /\ a.before = b.before
+    /\ a.oldTip = b.oldTip
+    /\ a.best = b.best
+    /\ a.cited = b.cited
+    /\ a.sigma = b.sigma
+    /\ a.stopped = b.stopped
+
+HoldingsIndependent(a, b) ==
+    SameFinalityInputs(a, b) => a.fin = b.fin
+
+\* ## C3. Finality safety under proof-of-work Prefix Agreement
+\*
+\* Each view records the entire best chain and the path ending at fin.
+\* An empty final path means fin is undefined. Compare any two observations,
+\* including different times on the same node. Equal heights are unnecessary.
+Comparable(a, b) ==
+    IF Len(a) <= Len(b) THEN a = SubSeq(b, 1, Len(a))
+    ELSE b = SubSeq(a, 1, Len(b))
+
+Confirmed(best, sigma) ==
+    IF Len(best) > sigma THEN SubSeq(best, 1, Len(best) - sigma)
+    ELSE SubSeq(best, 1, 1)
+
+PrefixAgreement(views, sigma) ==
+    \A a, b \in views : Comparable(Confirmed(a.best, sigma), Confirmed(b.best, sigma))
+
+PowProtectsFinality(views, sigma) ==
+    PrefixAgreement(views, sigma) =>
+        \A a, b \in views : Comparable(a.finalized, b.finalized)
+
+\* ## C4. One BFT chain names one path of proof-of-work snapshots
+\*
+\* snapshots starts with the genesis TFC. Only its immediate child may
+\* repeat a snapshot. The confirmation headers are outside this sequence.
+SnapshotsOnOnePath(snapshots, path) ==
+    /\ CitationsOnOnePath(snapshots, path)
+    /\ ~Contains(snapshots, "-")
+    /\ \A i \in 3..Len(snapshots) : snapshots[i] # snapshots[i-1]
+
+\* ## L4. Apply L1 just once for a batch of extensions
+\*
+\* Each citation belongs to one new tip, in order, at the end of chain.
+\* markers[1] is fin before the first extension. markers[j+1] is fin
+\* after the writer processes extension j. BFT stays active throughout.
+\* For every contiguous batch i..j, applying L1 only at j must give the
+\* same fin as processing each tip. A one-block batch checks L1 itself.
+BatchEquivalent(chain, citations, sigma, markers) ==
+    LET n == Len(citations)
+        base == Len(chain) - n
+        active == [prior |-> "-", path |-> <<>>, confirmed |-> <<>>, limit |-> 0]
+    IN /\ n >= 2 /\ base >= 1 /\ Len(markers) = n + 1
+       /\ \A i \in 1..n : \A j \in i..n :
+            LocalFinality(chain[base + i - 1], SubSeq(chain, 1, base + j),
+                          citations[j], sigma, markers[i], markers[j + 1], active)
 
 \* ## B2. Local finality is a prefix of BFT finality
 \*

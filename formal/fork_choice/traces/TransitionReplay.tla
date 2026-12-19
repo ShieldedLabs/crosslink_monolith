@@ -12,6 +12,10 @@ ObservedF2 ==
     LET r == Rows[row]
     IN BestChain(r.old, r.incoming, r.newWork > r.oldWork, r.before, r.limit, r.selected)
 
+ObservedL4 ==
+    LET r == Rows[row]
+    IN BatchEquivalent(r.chain, r.citations, r.sigma, r.markers)
+
 ObservedL1 ==
     LET r == Rows[row]
     IN LocalFinality(r.oldTip, r.chain, r.snapshot, r.sigma, r.before, r.after, r)

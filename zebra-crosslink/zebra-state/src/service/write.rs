@@ -529,6 +529,9 @@ impl WriteBlockWorkerTask {
     ) -> Result<(), ValidateContextError> {
         // Keep the input header only when tracing. A losing block can be pruned during commit.
         let trace_header = self.fork_trace.as_ref().map(|_| queued_child.block.header.clone());
+        let citation = network_trace::ancestry::enabled().then(||
+            crate::new_network::bft::trace_pointer(&queued_child.block.header.fat_pointer_to_tfc)
+        );
         let trace_block = self.finality_trace.as_ref().map(|_| queued_child.block.clone());
         let child_height = queued_child.height.0;
         let child_hash = queued_child.hash;
@@ -563,6 +566,10 @@ impl WriteBlockWorkerTask {
             }
 
             return result;
+        }
+
+        if let Some(cited) = citation {
+            network_trace::ancestry::record(|| format!("Commit {child_hash} {parent_hash} {cited}"));
         }
 
         // A hash commits only to the header, so an error stored under this one may be a copy's

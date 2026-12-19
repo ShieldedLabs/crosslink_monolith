@@ -13,6 +13,11 @@
 | FC-S010 · B3 | [RetainsDecision][spec] | Is the decided branch available with its bonds? |
 | FC-S011 · B4 | [StopsAtLimit][spec] | Did the node stop BFT and freeze fin at the right time? |
 | FC-S012 · R1 | [ReorgBound][spec] | Does the host refuse to propose on the divergent branch? |
+| FC-S013 · L4 | [BatchEquivalent][spec] | Does one L1 update give the same fin as all updates? |
+| FC-S014 · C1 | [CitationsOnOnePath][spec] | Does a PoW chain cite one path of TFCs in order? |
+| FC-S017 · C2 | [HoldingsIndependent][spec] | Do other TFCs affect fin with the same L1 inputs? |
+| FC-S016 · C3 | [PowProtectsFinality][spec] | Can conflicting TFCs break finality if PoW prefixes agree? |
+| FC-S015 · C4 | [SnapshotsOnOnePath][spec] | Do the snapshots of one BFT chain follow one PoW path? |
 
 ## Finalized prefix
 
@@ -44,6 +49,33 @@ never call the model's `SwitchTo` or `Advance` operators.
   for an advance. L1 replay starts with the first already-defined marker. The fork-choice
   trace assumes active BFT. The BFT history also checks the freeze when B4 applies.
   Hazard reporting, activation and persistence have separate review boundaries.
+
+## Batched local finality
+
+Zebra [updates fin][update] on each best-tip change. L4 permits a shortcut. For a run
+of extensions A, B, C, start from the marker before A and apply L1 only at C. The result
+must equal the marker Zebra recorded after C. [Replay](traces/replay.py) checks every
+contiguous batch, including A–B and B–C. Single steps also have to satisfy L1.
+
+The [bounded model](models/Batch.tla) explores up to four extensions and confirmation
+depths from zero to four. Extension and Linearity matter. Suppose fin starts at G
+and a citation advances it to A. If the next pointer could be null, sequential L1
+would retain A, while a single update at the end would leave fin at G. The ZIP
+excludes this sequence. A backward citation can cause the same discrepancy.
+
+Capture both traces in one node run from genesis. The adapter matches admitted blocks
+and checks the selected path, cited snapshot, confirmation depth and markers. It starts
+after initialization, splits at losing admissions and reorganizations, and ends at the
+first recorded BFT stop. At least two consecutive active extensions are required.
+The three fork-choice scenarios share an initial run. The basic finality scenario
+adds five consecutive advances after the first citation initializes the marker.
+
+```sh
+python3 -B formal/fork_choice/traces/replay.py "$FORK_TRACE" --rule L4 --bft "$BFT_FINALITY_TRACE"
+```
+
+The comparison covers the final hash. It does not test a batched Rust implementation,
+intermediate notifications or crash recovery.
 
 ## Durable local finality
 
@@ -213,6 +245,111 @@ missing publications and restarts.
 ```sh
 python3 -B formal/fork_choice/traces/replay.py "$BFT_SNAPSHOT_TRACE" --rule B1
 ```
+
+## Ancestry in both directions
+
+The [model](models/Ancestry.tla) generates one source chain by validating each adjacent
+pair of references. TLC checks the entire history against the path to the last target.
+Neither check assumes all nodes agree on the same BFT chain.
+
+| Source | Target | Repetition |
+| --- | --- | --- |
+| C1, PoW blocks | TFC hashes | A pointer can repeat. Only the initial prefix can be null. |
+| C4, TFCs | PoW snapshot hashes | Only the first child can repeat the genesis snapshot. |
+
+A higher target on a sibling branch fails both checks. C1 compares TFC identities even
+when two TFCs have the same snapshot. C4 compares snapshots, excluding the confirmation
+headers above them.
+
+The [node scenario](../../zebra-crosslink/zebrad/tests/crosslink.rs#L2325) validates two
+siblings, decides one and attempts to cite the other. Zebra resolves pointers against
+one append-only chain. Rank orders its members, but tells us nothing about an unknown
+sibling. The gate defers that citation. [Synthetic histories](traces/test_ancestry.py)
+exercise both branches as known targets and reject a switch between them.
+
+Set `ANCESTRY_TRACE` to a nonexistent file in a writable directory. Capture one fresh
+node lifetime from genesis with all validations and publications, without a restart.
+The [adapter](traces/ancestry.py) rebuilds the two trees from parent hashes. A positive
+verdict alone never inserts a block. Only a matching publication does so.
+
+```text
+Ancestry 1
+Gate   block parent parentCitation citation verdict
+Commit block parent citation
+Check  tfc parentTFC snapshot verdict
+Decide tfc parentTFC snapshot
+```
+
+A dash denotes absence. A question mark denotes an unavailable parent header at a deferred
+gate. The harness checks `Accept`, `Reject` and `Defer` against the submitted instructions.
+TLC checks successful validations and publications. An absent rejection cannot establish
+that the node saw an invalid candidate.
+
+```sh
+python3 -B formal/fork_choice/traces/replay.py "$ANCESTRY_TRACE" --rule C1
+python3 -B formal/fork_choice/traces/replay.py "$ANCESTRY_TRACE" --rule C4
+```
+
+## Local finality with different TFC holdings
+
+C2 compares two completed L1 updates. In the [paired test][holdings], each node holds
+a different child of the same TFC. The PoW tip at height 20 cites their parent.
+
+```text
+                         TFC A (snapshot 13)    left node
+                        /
+genesis -- parent (10)                         cited by both
+                        \
+                         TFC B (snapshot 14)    right node
+```
+
+Both nodes advance `fin` from block 4 to block 10. Using the latest held snapshot instead
+would give 13 on the left and 14 on the right. [The model](models/Holdings.tla) varies
+the starting marker, citation, confirmation depth and B4 status and checks this faulty policy.
+
+To compare two `BFT_FINALITY_TRACE` captures, end each at the tip change under review.
+
+```sh
+python3 -B formal/fork_choice/traces/replay.py left.trace --rule C2 --peer right.trace
+```
+
+[Replay](traces/HoldingsReplay.tla) requires the same previous `fin`, old tip, selected
+chain, resolved citation, confirmation depth and stop status, with different latest
+snapshots. The suite also uses `ANCESTRY_TRACE` and the harness logs to check the TFC
+identities and parent links. A deferred block supplies no completed update to compare.
+
+## Local finality under conflicting TFCs
+
+C3 asks whether honest nodes can finalize incompatible PoW blocks while their confirmed
+prefixes agree. In the [paired test](../../zebra-crosslink/zebrad/tests/crosslink.rs#L2265),
+each isolated node receives a different child of the genesis TFC. The confirmation headers
+in those TFCs do not enter either node's best chain.
+
+```text
+              A -- X        X cites the TFC for A
+             /
+... -- P -- F
+             \
+              B -- C -- Y   Y cites the TFC for C
+```
+
+At depth three, removing the last three blocks leaves the left chain ending at `P` and
+the right chain ending at `F`. Those are also the observed values of `fin`. They differ
+by one block, but `P` is the parent of `F`, so the nodes agree on everything both finalized.
+
+Capture `BFT_FINALITY_TRACE` separately for each node from the same genesis with the same
+confirmation depth. The suite also checks `ANCESTRY_TRACE` and the harness log to confirm
+the two decisions are siblings. To replay the finality traces alone, run
+
+```sh
+python3 -B formal/fork_choice/traces/replay.py left.trace --rule C3 --peer right.trace
+```
+
+[Replay](traces/AgreementReplay.tla) compares every pair of observations, even at different
+times on the same node. If the confirmed prefixes conflict, replay rejects the input because
+C3's premise failed. Otherwise it checks that one finalized path is a prefix of the other.
+This checks the safety implication only. Whether different TFC holdings change which blocks
+a node accepts or defers is a separate question.
 
 ## When the decided branch loses
 
@@ -453,16 +590,17 @@ instrumentation. The model faults above test the fork-choice and finality rules.
 [replay]: traces/WriterReplay.tla
 [contract]: traces/contract.py
 [mutations]: mutations.py
-[scenes]: ../../zebra-crosslink/zebrad/tests/crosslink.rs#L4635
-[decision-scene]: ../../zebra-crosslink/zebrad/tests/crosslink.rs#L2231
-[store]: ../../zebra-crosslink/zebra-state/src/new_network/bft.rs#L2776
-[snapshot-probe]: ../../zebra-crosslink/zebra-state/src/new_network/bft.rs#L1985
-[apply-decision]: ../../zebra-crosslink/zebra-state/src/new_network/bft.rs#L2059
-[dropped-replay]: ../../zebra-crosslink/zebra-state/src/new_network/bft.rs#L3219
+[holdings]: ../../zebra-crosslink/zebrad/tests/crosslink.rs#L2228
+[scenes]: ../../zebra-crosslink/zebrad/tests/crosslink.rs#L4849
+[decision-scene]: ../../zebra-crosslink/zebrad/tests/crosslink.rs#L2445
+[store]: ../../zebra-crosslink/zebra-state/src/new_network/bft.rs#L2841
+[snapshot-probe]: ../../zebra-crosslink/zebra-state/src/new_network/bft.rs#L2029
+[apply-decision]: ../../zebra-crosslink/zebra-state/src/new_network/bft.rs#L2103
+[dropped-replay]: ../../zebra-crosslink/zebra-state/src/new_network/bft.rs#L3209
 [b1]: ../../crosslink_book/src/zips/draft-shieldedlabs-crosslink-finality.md#bft-finality
 [participation-probe]: ../../zebra-crosslink/zebra-state/src/service/write.rs#L193
 [decision-state]: ../../zebra-crosslink/zebra-state/src/service/write.rs#L232
-[bootstrap-scene]: ../../zebra-crosslink/zebrad/tests/crosslink.rs#L5685
+[bootstrap-scene]: ../../zebra-crosslink/zebrad/tests/crosslink.rs#L5899
 [zip]: https://shieldedlabs.github.io/crosslink_book/zips/draft-shieldedlabs-crosslink-finality.html#best-chain
 [local-finality]: https://shieldedlabs.github.io/crosslink_book/zips/draft-shieldedlabs-crosslink-finality.html#local-finality
 [activation]: https://shieldedlabs.github.io/crosslink_book/zips/draft-shieldedlabs-crosslink-finality.html#activation-stages
@@ -479,4 +617,4 @@ instrumentation. The model faults above test the fork-choice and finality rules.
 [prune]: ../../zebra-crosslink/zebra-state/src/service/non_finalized_state.rs#L395
 [advance]: ../../zebra-crosslink/zebra-state/src/new_network/fin.rs#L54
 [publish]: ../../zebra-crosslink/zebra-state/src/service/write.rs#L643
-[tie]: ../../zebra-crosslink/zebrad/tests/crosslink.rs#L3562
+[tie]: ../../zebra-crosslink/zebrad/tests/crosslink.rs#L3776

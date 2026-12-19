@@ -172,6 +172,54 @@ def transitions(text, rule, activation=None):
     return rows
 
 
+def batches(text, bft):
+    """Collect maximal runs of selected extensions with an initialized, unfrozen marker."""
+    from participation import history
+    if not bft:
+        raise ValueError("L4 requires the matching BFT history")
+    steps = transitions(text, "L4")
+    events = history(bft)
+    commits = [r for r in events if r["commit"]]
+    blocks = [line.split()[3] for line in text.splitlines()[2:]]
+    if sum(r["boot"] for r in events) != 1 or blocks != [r["args"][0] for r in commits]:
+        raise ValueError("L4 needs matching admissions from one writer lifetime")
+    stop = next((r["sequence"] for r in events if r["stopped"] or r["record"] != "-"), None)
+    runs = []
+    run = None
+    for step in steps:
+        # ForkChoice observation 1 is genesis. BFT events have their own numbering.
+        r = commits[step["sequence"] - 2]
+        chain, cited = step["chain"], step["snapshot"]
+        if (chain != r["best"] or cited != r["cited"] or step["sigma"] != r["sigma"]
+                or step["before"] != r["before"] or step["after"] != r["fin"]
+                or step["oldTip"] != r["oldTip"]):
+            raise ValueError(f"writer histories disagree at observation {step['sequence']}")
+        if stop is not None and r["sequence"] >= stop:
+            break
+        if chain[-1] != r["args"][0] or r["args"][1] != step["oldTip"]:
+            run = None
+            continue
+        if run is None:
+            if step["before"] not in chain[:-1]:
+                raise ValueError("initial marker missing from the parent chain")
+            run = dict(sequence=step["sequence"], sigma=step["sigma"],
+                       citations=[], markers=[step["before"]])
+            runs.append(run)
+        if cited == chain[-1]:
+            raise ValueError("a tip cannot cite itself")
+        if run["citations"]:
+            prev = run["citations"][-1]
+            if prev != "-" and (cited == "-" or chain.index(cited) < chain.index(prev)):
+                raise ValueError("snapshot citations regress within a batch")
+        run["chain"] = chain
+        run["citations"].append(cited)
+        run["markers"].append(step["after"])
+    runs = [r for r in runs if len(r["citations"]) >= 2]
+    if not runs:
+        raise ValueError("no consecutive active extensions for L4")
+    return runs
+
+
 def decision_capture(text):
     """Check the mixed sequence before projecting its PoW admissions and decision rows."""
     if not text.startswith("ForkChoice 3\n") or not text.endswith("\n"):
@@ -280,7 +328,11 @@ def literal(value):
     return f'"{value}"'
 
 
-def replay(text, rule="F1", process_only=False, activation=None):
+def replay(text, rule="F1", process_only=False, activation=None, bft=None, peer=None):
+    if (peer is not None) != (rule in ("C2", "C3")):
+        raise ValueError("--peer is required for C2 and C3 only")
+    if bft is not None and rule != "L4":
+        raise ValueError("--bft applies only to L4")
     if process_only and rule != "L2":
         raise ValueError("--process-only applies only to L2")
     if activation is not None and rule != "L3":
@@ -290,6 +342,21 @@ def replay(text, rule="F1", process_only=False, activation=None):
         rows = participation_rows(text, rule)
         module = "TransitionReplay" if rule == "L1" else "ParticipationReplay"
         config = rule + ".cfg"
+    elif rule == "C2":
+        from agreement import holdings_rows
+        rows = holdings_rows(text, peer)
+        module, config = "HoldingsReplay", "C2.cfg"
+    elif rule == "C3":
+        from agreement import agreement_rows
+        rows = agreement_rows(text, peer)
+        module, config = "AgreementReplay", "C3.cfg"
+    elif rule in ("C1", "C4"):
+        from ancestry import ancestry_rows
+        rows = ancestry_rows(text, rule)
+        module, config = "AncestryReplay", rule + ".cfg"
+    elif rule == "L4":
+        rows = batches(text, bft)
+        module, config = "TransitionReplay", "L4.cfg"
     elif rule == "B1":
         rows = snapshot_rows(text)
         module, config = "SnapshotReplay", "B1.cfg"
@@ -330,7 +397,11 @@ def replay(text, rule="F1", process_only=False, activation=None):
             [shutil.which("tlc") or "tlc", "-workers", "1", "-config", config, "Replay.tla"],
             cwd=tmp, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=120,
         )
-    if result.returncode and f"Invariant Observed{rule} is violated" in result.stdout:
+    if rule == "C3" and result.returncode and "Assumption" in result.stdout:
+        print("PoW Prefix Agreement failed. This trace pair cannot establish C3.")
+    elif rule == "C2" and result.returncode and "Assumption" in result.stdout:
+        print("C2 requires matching L1 inputs and different held snapshots.")
+    elif rule not in ("C2", "C3") and result.returncode and f"Invariant Observed{rule} is violated" in result.stdout:
         matches = re.findall(r"row = (\d+)", result.stdout)
         if matches:
             record = rows[int(matches[-1]) - 1]
@@ -341,8 +412,10 @@ def replay(text, rule="F1", process_only=False, activation=None):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("trace", type=Path)
-    parser.add_argument("--rule", choices=("F1", "F2", "L1", "L2", "L3", "Decision", "B1", "B2", "B3", "B4", "R1"), default="F1")
+    parser.add_argument("--rule", choices=("F1", "F2", "L1", "L2", "L3", "L4", "Decision", "B1", "B2", "B3", "B4", "R1", "C1", "C2", "C3", "C4"), default="F1")
     source = parser.add_mutually_exclusive_group()
+    source.add_argument("--peer", type=Path, help="C2 or C3 second node's BFT_FINALITY_TRACE")
+    source.add_argument("--bft", type=Path, help="L4 BFT_FINALITY_TRACE from the same run")
     source.add_argument("--heights", nargs=2, type=int, metavar=("H1", "H2"),
                         help="L3 roster and activation heights for a FromChain network")
     source.add_argument("--activation-log", type=Path, help="L3 bootstrap scenario log")
@@ -354,7 +427,9 @@ if __name__ == "__main__":
         if args.activation_log:
             from contract import activation_contract
             args.heights = activation_contract(text, args.activation_log.read_text())
-        result = replay(text, args.rule, args.process_only, args.heights)
+        result = replay(text, args.rule, args.process_only, args.heights,
+                        args.bft.read_text() if args.bft else None,
+                        args.peer.read_text() if args.peer else None)
     except (ValueError, OSError, subprocess.TimeoutExpired) as error:
         parser.error(str(error))
     print(result.stdout)

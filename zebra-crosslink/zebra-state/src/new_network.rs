@@ -4313,15 +4313,8 @@ pub fn sync(
                 match cheap_result {
                     Err((phase, err)) => Err((phase, err, false)),
                     Ok(cheap) => {
-                        // Crosslink fat-pointer gate, mirroring the state service's version
-                        // (:CrosslinkGate in service.rs). Three-way:
-                        //   None        -> the parent's pointer or the referenced TFC is
-                        //                  not resolvable yet. Reversible, but per the agreed
-                        //                  policy we fail rather than defer: an internal retry
-                        //                  queue is unbounded in time, and the network layer
-                        //                  re-offers the block anyway.
-                        //   Some(false) -> permanently invalid.
-                        //   Some(true)  -> proceed.
+                        // Hold unresolved pointers for retry. Only a permanent rejection
+                        // drops the block and its descendants.
                         let child_fat_pointer = block_arc.header.fat_pointer_to_tfc.clone();
                         let parent_fat_pointer = read_state
                             .any_chain_block_header(parent_hash.into())
@@ -4343,20 +4336,18 @@ pub fn sync(
                             (None, format!("parent header {parent_hash} not found (child fp {})", fp_brief(&child_fat_pointer)))
                         };
 
-                        // @Todo: this rejects on the REVERSIBLE answer, which costs re-downloads.
-                        //
-                        // `None` means "not resolvable yet" and is explicitly documented as
-                        // reversible; `Some(false)` is permanent. We currently fail on both.
-                        // Measured on a fresh sync to height 62: 108 rejections across 20
-                        // distinct blocks -- ~5.4 network re-downloads per affected block --
-                        // while every other verification phase rejected nothing at all.
-                        //
-                        // The real fix is not to re-check the gate later, but for new_network to
-                        // sync the BFT chain itself. Then it knows when each fat pointer becomes
-                        // resolvable and can submit blocks in dependency order, so the gate never
-                        // sees an unresolvable pointer and this whole class of retry disappears
-                        // by construction. Accepting the redundant traffic until then: it costs
-                        // apparent sync speed but keeps this path simple.
+                        network_trace::ancestry::record(|| {
+                            let verdict = match &gate {
+                                None => "Defer",
+                                Some(crate::CrosslinkVerdict::Reject) => "Reject",
+                                Some(crate::CrosslinkVerdict::Accept { .. }) => "Accept",
+                            };
+                            let previous = parent_fat_pointer.as_ref()
+                                .map_or_else(|| "?".to_owned(), bft::trace_pointer);
+                            let cited = bft::trace_pointer(&child_fat_pointer);
+                            format!("Gate {hash} {parent_hash} {previous} {cited} {verdict}")
+                        });
+
                         match gate {
                             // Reversible: the TFC has not arrived. Hold the block and
                             // re-check next tick rather than dropping and re-downloading it.

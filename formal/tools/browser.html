@@ -70,7 +70,7 @@ var sub{font-style:normal}
 .focus{background:white;border-top:1px solid #dce6ea;font-size:.9rem}
 .focus a{font-weight:600}
 .focus p{flex-basis:100%;margin:0;overflow-wrap:anywhere}
-@container (max-width:620px){.node span{display:none}.map .node{min-height:44px;font-size:.75rem}.toolbar strong{width:100%}.diagram{gap:32px;padding:14px 6px}.level{gap:5px}}
+@container (max-width:620px){.node span{display:none}.map .node{min-width:max-content;flex-basis:auto;padding-inline:3px;min-height:44px;font-size:.75rem}.toolbar strong{width:100%}.diagram{gap:32px;padding:14px 6px}.level{gap:5px}}
 @media(max-width:760px){td,th{padding:5px}.grid,.checks,.files{font-size:.8rem}.grid th:first-child{width:40%}.grid .evidence{font-size:.76rem}}
 @media(max-width:760px){body{display:block}aside{height:37vh;padding:10px}main{height:63vh;padding:20px}aside strong,footer{display:none}nav{margin:2px 0}h1{font-size:1.5rem}}
 </style>
@@ -373,6 +373,11 @@ function matches(item) {
   const text = words.join(' ').toLowerCase();
   return query.value.trim().toLowerCase().split(/\s+/).every(word=>text.includes(word));
 }
+const byName = new Intl.Collator('en', {numeric:true, sensitivity:'base'});
+function compareProperties(a, b) {
+  if (!!a.rule !== !!b.rule) return a.rule ? -1 : 1;
+  return byName.compare(a.rule?.id ?? a.title, b.rule?.id ?? b.title);
+}
 function refresh() {
   graphResize?.disconnect();
   const groups = new Map();
@@ -384,9 +389,10 @@ function refresh() {
     if (!groups.has(group)) groups.set(group, []);
     groups.get(group).push(p);
   }
+  for (const items of groups.values()) items.sort(compareProperties);
   const previousScroll = nav.scrollTop;
   const overview = location.hash === '#rules';
-  const selected = overview ? null : visible.find(p=>p.id===location.hash.slice(1)) || exact || visible[0];
+  const selected = overview ? null : visible.find(p=>p.id===location.hash.slice(1)) || exact || groups.values().next().value?.[0];
   $('#count').textContent = visible.length+' of '+entries.length+' properties';
   nav.replaceChildren();
   for (const [name, items] of groups) {

@@ -2223,6 +2223,159 @@ fn crosslink_reject_pow_chain_fork_that_is_competing_against_a_shorter_finalized
     test_bytes(tf.write_to_bytes());
 }
 
+// C2. Give each node a different child of the same TFC. The new PoW tip
+// cites their common parent, so both nodes must finalize its snapshot.
+fn same_citation_scene(start: usize) {
+    let mut tf = TF::new(&HARNESS_PARAMETERS);
+    let (mut gen, miner, pow) = bonded_pow_chain_for(&mut tf, 15);
+    let (mut height, mut ptr) = (0, FatPointerToTFC::null());
+    let genesis = next_signed_pos(&mut height, &mut ptr, &pow[1..4]);
+    push_decided_pos(&mut tf, &genesis, 0);
+    gen.next_block(&miner);
+    tf.push_instr_load_pow(&point_tip_at_bft(&mut gen, &ptr), 0);
+    tf.push_instr_expect_finalized_tip(Some(&pow[0].hash()), 0);
+
+    let parent = next_signed_pos(&mut height, &mut ptr, &pow[7..10]);
+    push_decided_pos(&mut tf, &parent, 0);
+    let citation = ptr.clone();
+    let child = next_signed_pos(&mut height, &mut ptr, &pow[start..start + 3]);
+    push_decided_pos(&mut tf, &child, 0);
+    tf.push_instr_expect_finalized_tip(Some(&pow[0].hash()), 0);
+    gen.next_block(&miner);
+    tf.push_instr_load_pow(&point_tip_at_bft(&mut gen, &citation), 0);
+    tf.push_instr_expect_pow_tip(&gen.tip.hash(), 0);
+    tf.push_instr_expect_finalized_tip(Some(&pow[6].hash()), 0);
+    test_bytes(tf.write_to_bytes());
+}
+
+#[test]
+fn crosslink_same_citation_left() {
+    set_test_name(function_name!());
+    same_citation_scene(10);
+}
+
+#[test]
+fn crosslink_same_citation_right() {
+    set_test_name(function_name!());
+    same_citation_scene(11);
+}
+
+// C3. Both runs share the PoW prefix and genesis TFC. Supply different decisions at
+// BFT height one. Their confirmation headers never become the node's best chain.
+fn conflicting_decision_scene(branch: usize) {
+    use zebra_chain::parameters::testnet::ConfiguredActivationHeights;
+
+    let config = node_config_with_activation_heights(ConfiguredActivationHeights {
+        featurenet_upgrade_2: Some(FAT_POINTER_BINDING_UPGRADE),
+        featurenet_upgrade_5: Some(carrier_height()),
+        ..Default::default()
+    });
+    let network = test_network(&HARNESS_PARAMETERS, &config);
+    let mut tf = TF::new_with_node_config(&HARNESS_PARAMETERS, &config);
+    let miner = Address::decode(&network, "t27eWDgjFYJGVXmzrXeVjnb5J3uXDM9xH9v").unwrap();
+    let mut gen = bonded_start(&mut tf, network);
+    let mut common = vec![gen.tip.clone()];
+    for _ in 0..5 {
+        common.push(gen.next_block(&miner));
+        tf.push_instr_load_pow(&gen.tip, 0);
+    }
+    let (mut height, mut ptr) = (0, FatPointerToTFC::null());
+    let genesis = next_signed_pos_at_round(&mut height, &mut ptr, &common[1..4], 0);
+    push_decided_pos(&mut tf, &genesis, 0);
+    gen.next_block(&miner);
+    common.push(point_tip_at_bft(&mut gen, &ptr));
+    tf.push_instr_load_pow(&gen.tip, 0);
+    tf.push_instr_expect_finalized_tip(Some(&common[0].hash()), 0);
+
+    let reward = if branch == 1 { miner } else { diagram_fork_miner() };
+    for _ in 0..branch {
+        gen.next_block(&reward);
+        tf.push_instr_load_pow(&point_tip_at_bft(&mut gen, &ptr), 0);
+    }
+    let mut proof = gen.clone();
+    let sigma = HARNESS_PARAMETERS.bc_confirmation_depth_sigma as usize;
+    let headers: Vec<_> = (0..sigma).map(|_| proof.next_block(&reward)).collect();
+    let decision = next_signed_pos(&mut height, &mut ptr, &headers);
+    push_decided_pos(&mut tf, &decision, 0);
+    tf.push_instr_expect_finalized_tip(Some(&common[0].hash()), 0);
+
+    // The tip cites its parent. With sigma = 3, fin is one below the fork or at it.
+    gen.next_block(&reward);
+    tf.push_instr_load_pow(&point_tip_at_bft(&mut gen, &ptr), 0);
+    tf.push_instr_expect_pow_tip(&gen.tip.hash(), 0);
+    let confirmed = common.len() + branch - sigma;
+    tf.push_instr_expect_finalized_tip(Some(&common[confirmed].hash()), 0);
+    test_bytes(tf.write_to_bytes());
+}
+
+#[test]
+fn crosslink_conflicting_decision_left() {
+    set_test_name(function_name!());
+    conflicting_decision_scene(1);
+}
+
+#[test]
+fn crosslink_conflicting_decision_right() {
+    set_test_name(function_name!());
+    conflicting_decision_scene(2);
+}
+
+// C1 and C4. Exercise the two directions of ancestry on the same fork.
+#[test]
+fn crosslink_bidirectional_ancestry() {
+    set_test_name(function_name!());
+    let mut tf = TF::new(&HARNESS_PARAMETERS);
+    let (mut gen, miner, mut pow) = bonded_pow_chain_for(&mut tf, 9);
+    let mut alt = gen.clone();
+    for _ in 0..7 {
+        pow.push(gen.next_block(&miner));
+        tf.push_instr_load_pow(&gen.tip, 0);
+    }
+    let mut other = Vec::new();
+    for _ in 0..6 {
+        other.push(alt.next_block(&diagram_fork_miner()));
+        tf.push_instr_load_pow(&alt.tip, 0);
+    }
+
+    // Genesis and its first child share a snapshot. The next decision advances to pow[9].
+    let (mut height, mut ptr) = (0, FatPointerToTFC::null());
+    for _ in 0..2 {
+        let tfc = next_signed_pos(&mut height, &mut ptr, &pow[1..4]);
+        push_decided_pos(&mut tf, &tfc, 0);
+    }
+    let first = ptr.clone();
+    let tfc = next_signed_pos(&mut height, &mut ptr, &pow[10..13]);
+    push_decided_pos(&mut tf, &tfc, 0);
+    let second = ptr.clone();
+
+    // Reject the same snapshot, an earlier snapshot and a higher one on the other branch.
+    for window in [&pow[10..13], &pow[9..12], &other[2..5]] {
+        let invalid = next_signed_pos(&mut height.clone(), &mut ptr.clone(), window);
+        tf.push_instr_check_pos(&invalid, SHOULD_FAIL);
+    }
+    let sibling = next_signed_pos(&mut height.clone(), &mut ptr.clone(), &pow[12..15]);
+    tf.push_instr_check_pos(&sibling, 0);
+    let tfc = next_signed_pos(&mut height, &mut ptr, &pow[11..14]);
+    push_decided_pos(&mut tf, &tfc, 0);
+    tf.push_instr_expect_pos_chain_length(4, 0);
+
+    // Skip a TFC, then repeat the identical pointer. Both are valid.
+    for citation in [&first, &ptr, &ptr] {
+        gen.next_block(&miner);
+        tf.push_instr_load_pow(&point_tip_at_bft(&mut gen, citation), 0);
+    }
+    for (i, citation) in [&second, &FatPointerToTFC::null()].into_iter().enumerate() {
+        let mut bad = gen.clone();
+        let reward = zcash_transparent::address::TransparentAddress::PublicKeyHash([2 + i as u8; 20]);
+        bad.next_block(&Address::Transparent(reward));
+        tf.push_instr_load_pow(&point_tip_at_bft(&mut bad, citation), SHOULD_FAIL);
+    }
+    // This sibling is absent from the node's local index. The gate cannot resolve it.
+    gen.next_block(&miner);
+    tf.push_instr_load_pow(&point_tip_at_bft(&mut gen, &sibling.0.fat_ptr), SHOULD_DEFER);
+    test_bytes(tf.write_to_bytes());
+}
+
 // R1. Keep the same decision across both switches and ask the real proposal host each time.
 #[test]
 fn crosslink_reorg_below_decided_snapshot() {
