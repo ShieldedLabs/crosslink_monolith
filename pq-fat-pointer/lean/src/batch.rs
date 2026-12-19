@@ -169,14 +169,15 @@ pub fn signature_calls(
         active() && key.len() == 48 && signature.len() == 6656,
         "bad signature trace input"
     );
-    let mut hints = Hints::default();
+    let mut hints = Hints {
+        flat_calls: Some(Vec::with_capacity(CALLS)),
+        ..Default::default()
+    };
     let pk = tree::words::<12>(key);
     let root = blincs::verify_blincs(&mut hints, pk, tree::words::<8>(&identity), signature);
-    ensure!(
-        root == pk[8..] && hints.calls.len() == CALLS,
-        "invalid signature"
-    );
-    Ok(hints.calls.into_iter().map(calls::Call::words).collect())
+    let trace = hints.flat_calls.expect("initialized flat trace");
+    ensure!(root == pk[8..] && trace.len() == CALLS, "invalid signature");
+    Ok(trace)
 }
 
 /// Advice for the experimental single-commitment backend. The engine
@@ -226,6 +227,31 @@ pub fn roster_key(tag: &str) -> [u32; 8] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "guest selection requires a separate process"]
+    fn flat_calls_match_guest_lookups() -> Result<()> {
+        use_batch()?;
+        let batch: Batch = bincode::deserialize(include_bytes!("../tests/vectors/pair.batch"))?;
+        let identity = batch.context.vote.identity();
+        let mut checked = 0;
+        for seat in &batch.rows {
+            let Some(sig) = &seat.signature else { continue };
+            let pk = tree::words::<12>(&seat.key);
+            let mut guest = Hints::default();
+            let root = blincs::verify_blincs(&mut guest, pk, tree::words(&identity), sig);
+            assert_eq!(root, pk[8..]);
+            let expected: Vec<_> = guest.calls.into_iter().map(calls::Call::words).collect();
+            assert_eq!(expected.len(), CALLS);
+            assert_eq!(signature_calls(&seat.key, identity, sig)?, expected);
+            let mut bad = sig.clone();
+            bad[0] ^= 1;
+            assert!(signature_calls(&seat.key, identity, &bad).is_err());
+            checked += 1;
+        }
+        assert!(checked > 0);
+        Ok(())
+    }
 
     #[test]
     #[ignore = "guest selection requires a separate process"]

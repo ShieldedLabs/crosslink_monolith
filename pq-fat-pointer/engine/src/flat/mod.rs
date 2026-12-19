@@ -2,6 +2,9 @@
 //! guest proof parsing, child proofs or separate commitment per signer.
 mod links;
 mod packing;
+pub use native_blake3::engine::Workspace;
+#[doc(hidden)]
+pub use packing::wire_values;
 pub mod recursion;
 mod wiring;
 
@@ -86,6 +89,12 @@ impl Instance {
     }
     fn shape(&self) -> StackShape {
         stack_shape(self.active())
+    }
+    // Skip lane caching if the reduction has no field rows yet or
+    // retaining more than two rows per block would cost the saving.
+    fn lane_log(&self) -> Option<usize> {
+        let log = self.shape().mu - verifier::INITIAL_FOLDING_FACTOR - 6;
+        (log >= engine::MIN_FOLD_LOG && log + 1 >= self.block_log()).then_some(log)
     }
     fn parse<'a>(s: &Statement, proof: &'a [u8]) -> Result<(Self, &'a [u8])> {
         ensure!(proof.len() <= MAX_BYTES, "oversized flat certificate");
@@ -206,11 +215,95 @@ fn prove(batch: &Batch) -> Result<Vec<u8>> {
 }
 
 pub fn prove_at(batch: &Batch, rate: usize) -> Result<Vec<u8>> {
+    prove_with(batch, rate, None)
+}
+
+/// Prove and verify one independent batch. Supply the same workspace to
+/// reuse BLAKE3 storage across sequential jobs, or None for one-shot use.
+pub fn prove_with(
+    batch: &Batch,
+    rate: usize,
+    workspace: Option<&mut Workspace>,
+) -> Result<Vec<u8>> {
     check_rate(rate)?;
     crosslink_lean::use_batch()?;
     let start = Instant::now();
     let (s, proof, calls) = prepare(batch)?;
-    prove_calls(s, proof, calls, start, rate)
+    prove_calls(s, proof, calls, start, rate, workspace)
+}
+
+const PREFAULT: bool = cfg!(all(target_arch = "x86_64", target_os = "linux"));
+const ZEROED_BYTES: usize = if PREFAULT { 4 << 20 } else { 32 << 20 };
+
+// The grouped wiring sums start at zero.
+// For medium buffers, touch a word per 2 MiB region before workers fill
+// multiple strips at once. On larger buffers the extra pass stops paying
+// for itself. Correctness is independent of the OS page size.
+fn zeroed_words(words: usize) -> Vec<F64> {
+    if words < ZEROED_BYTES / size_of::<F64>() {
+        return vec![F64::ZERO; words];
+    }
+    // Rust can collect the transparent wrappers in the same allocation.
+    let mut data: Vec<_> = vec![0u64; words].into_iter().map(F64).collect();
+    if PREFAULT && words <= (256 << 20) / size_of::<F64>() {
+        data.par_chunks_mut((2 << 20) / size_of::<F64>())
+            .for_each(|region| region[0] = F64::ZERO);
+    }
+    data
+}
+
+// Each element is a complete group of eight rows of a single strip.
+// The stride is a multiple of 1024, including for the smallest instance.
+fn witness_stack(calls: &SignatureCalls, active: usize, stride: usize) -> Result<Vec<F64>> {
+    type Tile = [[F64; 64]; 8];
+    assert!(stride.is_multiple_of(8) && active <= stride);
+    let tiles = stride / 8;
+    let mut storage = primitives::uninit_vec::<Tile>(3 * tiles);
+    let bytes = storage.len() * size_of::<Tile>();
+    if PREFAULT && (ZEROED_BYTES..=(256 << 20)).contains(&bytes) {
+        storage
+            .par_chunks_mut((2 << 20) / size_of::<Tile>())
+            .for_each(|region| {
+                region[0].write([[F64::ZERO; 64]; 8]);
+            });
+    }
+    let (a, bc) = storage.split_at_mut(tiles);
+    let (b, c) = bc.split_at_mut(tiles);
+    a.par_iter_mut()
+        .zip_eq(b)
+        .zip_eq(c)
+        .enumerate()
+        .try_for_each(|(i, ((a, b), c))| -> Result<()> {
+            let first = 8 * i;
+            let n = active.saturating_sub(first).min(8);
+            let mut strips = if n == 0 {
+                [[[0; 64]; 8]; 3]
+            } else {
+                // Repeat the final input only inside the SIMD operation.
+                // Its unused lanes are cleared before committing.
+                let inputs = core::array::from_fn(|j| {
+                    let k = first + j.min(n - 1);
+                    &calls[k / CALLS][k % CALLS]
+                });
+                engine::try_strips(inputs).ok_or_else(|| anyhow::anyhow!("invalid compression"))?
+            };
+            if n != 8 {
+                for strip in &mut strips {
+                    strip[n..].fill([0; 64]);
+                }
+            }
+            let words = primitives::cast_slice::<_, Tile>(&strips);
+            a.write(words[0]);
+            b.write(words[1]);
+            c.write(words[2]);
+            Ok(())
+        })?;
+    // SAFETY: the three equal disjoint slices cover storage. Every successful
+    // iteration writes one complete Tile to each slice, including zero padding.
+    // An error or panic drops the MaybeUninit storage before this conversion.
+    Ok(unsafe { primitives::assume_init_vec(storage) }
+        .into_flattened()
+        .into_flattened())
 }
 
 fn prove_calls(
@@ -219,52 +312,58 @@ fn prove_calls(
     calls: SignatureCalls,
     start: Instant,
     rate: usize,
+    mut workspace: Option<&mut Workspace>,
 ) -> Result<Vec<u8>> {
     let (ctx, _) = Instance::parse(&s, &proof)?;
     ensure!(
         calls.len() == ctx.paths.len() && calls.iter().all(|sig| sig.len() == CALLS),
         "incorrect signature count"
     );
+    if let Some(buffer) = &mut workspace {
+        buffer.release_unless_fits(ctx.active());
+    }
     let shape = ctx.shape();
-    let mut stack = vec![F64::ZERO; shape.committed_len()];
     let stride = ctx.groups() << ctx.block_log();
-    let strips = primitives::cast_slice_mut::<_, [u64; 64]>(&mut stack);
-    let (a, bc) = strips.split_at_mut(stride);
-    let (b, c) = bc.split_at_mut(stride);
-    a.par_iter_mut()
-        .zip(b)
-        .zip(c)
-        .take(ctx.active())
-        .enumerate()
-        .try_for_each(|(i, ((a, b), c))| -> Result<()> {
-            let call = &calls[i / CALLS][i % CALLS];
-            let row =
-                engine::try_witness(call).ok_or_else(|| anyhow::anyhow!("invalid compression"))?;
-            a.copy_from_slice(&row[..64]);
-            b.copy_from_slice(&row[64..128]);
-            c.copy_from_slice(&row[128..192]);
-            Ok(())
-        })?;
+    let stack = witness_stack(&calls, ctx.active(), stride)?;
+    assert_eq!(stack.len(), shape.committed_len());
     drop(calls);
     let prepared = start.elapsed();
     let mut ps = ProverState::new(domain(rate).words(), ctx.seed.words());
-    let commitment = pcs::commit(&mut ps, &stack, shape, rate);
+    let (commitment, ood) = if ctx.lane_log().is_some() {
+        pcs::commit_with_lanes(&mut ps, &stack, shape, rate)
+    } else {
+        (pcs::commit(&mut ps, &stack, shape, rate), Vec::new())
+    };
     let committed = start.elapsed();
     let strips = primitives::cast_slice::<_, [u64; 64]>(&stack);
-    let (r, engine::BlockRows { blocks, folded }) =
-        engine::reduce_blocks_and_fold(strips, ctx.active(), ctx.block_log(), |msg| {
+    let row_log = ctx.lane_log().unwrap_or_else(|| ctx.block_log());
+    let mut local = Workspace::default();
+    let workspace = workspace.unwrap_or(&mut local);
+    let (r, reductions) =
+        workspace.reduce_strips_at(strips, ctx.active(), ctx.block_log(), row_log, |msg| {
             ps.add_scalars(msg);
             ps.sample()
         })?;
-    let opening =
-        super::gkr::prove_scaled(&mut ps, &r, &folded, active_weight(&r.point, ctx.active()));
-    let ring = packing::prove(&mut ps, &ctx, &opening, &blocks);
+    let opening = super::gkr::prove_scaled(
+        &mut ps,
+        &r,
+        &reductions.folded,
+        active_weight(&r.point, ctx.active()),
+    );
+    let (ring, lanes) = packing::prove(&mut ps, &ctx, &opening, &reductions);
+    drop(reductions);
     let hashed = start.elapsed();
     let rows = &strips[..stride];
-    let claim = links::prove(&mut ps, &ctx, rows);
-    let claims = packing::points(&mut ps, &ctx, rows, claim);
+    let point = links::prove(&mut ps, &ctx, rows, workspace.scratch_words());
+    drop(local);
+    let (claims, wires) = packing::points(&mut ps, &ctx, strips, &point);
+    let evaluations = lanes.map(|ring| {
+        let mut points = vec![wires; claims.len()];
+        points.push(ood);
+        pcs::LaneEvaluations { points, ring }
+    });
     let wired = start.elapsed();
-    pcs::open(&mut ps, commitment, stack, &claims, &ring);
+    pcs::open_with_lanes(&mut ps, commitment, stack, &claims, &ring, evaluations);
     proof.extend(ps.into_proof());
     let time = start.elapsed();
     let now = Instant::now();
@@ -296,6 +395,16 @@ struct Opening<'a, W> {
     basis: W,
 }
 
+// The ring-switch target has exponent zero. Give the block claims
+// consecutive powers starting at one, followed by the OOD claim.
+fn batch_claims(
+    a: verifier::E,
+    ring: verifier::E,
+    values: impl DoubleEndedIterator<Item = verifier::E>,
+) -> verifier::E {
+    ring + values.rev().fold(verifier::E::ZERO, |s, x| a * (s + x))
+}
+
 fn reduce<'a>(
     s: &Statement,
     proof: &'a [u8],
@@ -319,20 +428,13 @@ fn reduce<'a>(
     claims.push((z, ood));
     let (target, weight) = verifier::ring_switch(point, &slices, &mut t);
     let a = t.sample();
-    let combine = move |v: Vec<verifier::E>| {
-        v.into_iter()
-            .rev()
-            .fold(verifier::E::ZERO, |s, x| a * (s + x))
-    };
-    let target = target + combine(claims.iter().map(|c| c.1).collect());
+    let target = batch_claims(a, target, claims.iter().map(|c| c.1));
     let basis = move |x: &[verifier::E]| {
-        weight(x)
-            + combine(
-                claims
-                    .iter()
-                    .map(|(p, _)| verifier::eq_eval(p, x))
-                    .collect(),
-            )
+        batch_claims(
+            a,
+            weight(x),
+            claims.iter().map(|(p, _)| verifier::eq_eval(p, x)),
+        )
     };
     Ok(Opening {
         transcript: t,
@@ -377,6 +479,62 @@ mod tests {
     fn pair() -> Batch {
         crate::select_test_guest();
         bincode::deserialize(include_bytes!("../../../lean/tests/vectors/pair.batch")).unwrap()
+    }
+
+    #[test]
+    fn wiring_buffers_start_zeroed() {
+        for n in [1, 32, 48] {
+            let active = n * CALLS;
+            let words = stack_shape(active).committed_len();
+            let mut stack = zeroed_words(words);
+            assert_eq!(stack.len(), words);
+            let strips = primitives::cast_slice_mut::<_, [u64; 64]>(&mut stack);
+            let stride = strips.len() / 3;
+            for strip in strips.chunks_exact_mut(stride) {
+                assert!(strip.iter().all(|row| *row == [0; 64]));
+                strip[active - 1].fill(u64::MAX);
+                assert_eq!(strip[active], [0; 64]);
+            }
+        }
+    }
+
+    #[test]
+    fn witness_stack_matches_scalar_rows_for_every_padding_length() -> Result<()> {
+        let (_, _, calls) = prepare(&pair())?;
+        let calls: Vec<_> = calls.into_iter().cycle().take(8).collect();
+        // Each signer adds 561 rows, so the eight sizes cover every tail
+        // length, including groups that cross from one signer to another.
+        for count in 1..=8 {
+            let active = count * CALLS;
+            let stride = stack_shape(active).committed_len() / 192;
+            let stack = witness_stack(&calls, active, stride)?;
+            let strips = primitives::cast_slice::<_, [u64; 64]>(&stack);
+            assert_eq!(strips.len(), 3 * stride);
+            for (i, call) in calls.iter().flatten().take(active).enumerate() {
+                let row = engine::try_witness(call).unwrap();
+                for strip in 0..3 {
+                    assert_eq!(strips[strip * stride + i], row[64 * strip..][..64]);
+                }
+            }
+            for strip in strips.chunks_exact(stride) {
+                assert!(strip[active..].iter().all(|r| *r == [0; 64]));
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn invalid_compression_aborts_stack_construction() -> Result<()> {
+        let (_, _, mut calls) = prepare(&pair())?;
+        let active = calls.len() * CALLS;
+        let stride = stack_shape(active).committed_len() / 192;
+        for i in [0, 7, CALLS - 1, active - 1] {
+            calls[i / CALLS][i % CALLS][35] ^= 1;
+            assert!(witness_stack(&calls, active, stride).is_err());
+            calls[i / CALLS][i % CALLS][35] ^= 1;
+        }
+        witness_stack(&calls, active, stride)?;
+        Ok(())
     }
 
     #[test]
@@ -471,8 +629,8 @@ mod tests {
             let tmp = altered[i / CALLS][i % CALLS];
             altered[i / CALLS][i % CALLS] = altered[j / CALLS][j % CALLS];
             altered[j / CALLS][j % CALLS] = tmp;
-            let err =
-                prove_calls(s.clone(), prefix.clone(), altered, Instant::now(), 1).unwrap_err();
+            let err = prove_calls(s.clone(), prefix.clone(), altered, Instant::now(), 1, None)
+                .unwrap_err();
             assert!(err.to_string().contains("signature wiring failed"), "{err}");
         }
         Ok(())
@@ -493,10 +651,24 @@ mod tests {
 
     #[test]
     fn active_selector_matches_dense_evaluation() {
-        let p: Vec<_> = (0..10).map(|i| F::new(3 * i + 1, 9 * i, 7)).collect();
-        let eq = eq_table_serial(&p);
-        for n in [1, 2, 63, 64, 561, 1023, 1024] {
-            assert_eq!(active_weight(&p, n), eq[..n].iter().copied().sum());
+        // Include the empty point, every prefix up through 2,048 calls,
+        // and points on the Boolean cube where a coordinate is zero or one.
+        for log in 0..=11 {
+            for point in [
+                vec![F::ZERO; log],
+                vec![F::ONE; log],
+                (0..log as u64).map(|i| F::new(i % 2, 0, 0)).collect(),
+                (0..log as u64)
+                    .map(|i| F::new(3 * i + 1, 9 * i, 7))
+                    .collect(),
+            ] {
+                let mut sum = F::ZERO;
+                for (n, v) in eq_table_serial(&point).into_iter().enumerate() {
+                    assert_eq!(active_weight(&point, n), sum, "log={log}, n={n}");
+                    sum += v;
+                }
+                assert_eq!(active_weight(&point, 1 << log), sum);
+            }
         }
     }
 }

@@ -1,0 +1,127 @@
+build=e6ab2dd053169bd4cbc9fd7087a8caaf87839baa
+24ca04a129f5a28413ed5443bb3a0b5e679410923c195c582d5b3081755a5303  h10.public
+577c537dcdcbef6d9a7b8b119c258a41714a63d5bedf7d4733937f84df3865ff  h10.proof
+7887660753bcd204c1c7f5e44f878a217232a144aca9cd50e8c67947e78bad39  h11.public
+f28f5d89e7f75c469a6bb20df83963c02e10c39d3a25c6e43a36e1239bc32d29  h11.proof
+address_limit_kib=8388608
+pass=1
+program=32768 setup_ms=58.275
+cycles=320045 committed=9388032 vm_bytes=286664 vm_ms=361.087
+children=2 mu=27 prep_ms=19.818 prove_ms=381.507
+verified bytes=520922 verify_ms=23.403
+merge_with_check_ms=404.949
+cold_ms=463.652
+wall_s=0.47 peak_rss_kib=746764
+independent
+program=32768 setup_ms=62.971
+verified bytes=520922 verify_ms=23.454
+cold_ms=86.483
+pass=2
+program=32768 setup_ms=62.634
+cycles=320045 committed=9388032 vm_bytes=286664 vm_ms=352.064
+children=2 mu=27 prep_ms=16.936 prove_ms=369.648
+verified bytes=520922 verify_ms=20.565
+merge_with_check_ms=390.257
+cold_ms=453.367
+wall_s=0.46 peak_rss_kib=744692
+independent
+program=32768 setup_ms=64.146
+verified bytes=520922 verify_ms=23.280
+cold_ms=87.485
+pass=3
+program=32768 setup_ms=60.874
+cycles=320045 committed=9388032 vm_bytes=286664 vm_ms=340.311
+children=2 mu=27 prep_ms=18.793 prove_ms=359.588
+verified bytes=520922 verify_ms=22.050
+merge_with_check_ms=381.673
+cold_ms=443.008
+wall_s=0.44 peak_rss_kib=747152
+independent
+program=32768 setup_ms=59.233
+verified bytes=520922 verify_ms=19.751
+cold_ms=79.035
+pass=4
+program=32768 setup_ms=53.856
+cycles=320045 committed=9388032 vm_bytes=286664 vm_ms=352.236
+children=2 mu=27 prep_ms=14.581 prove_ms=367.307
+verified bytes=520922 verify_ms=22.205
+merge_with_check_ms=389.543
+cold_ms=443.894
+wall_s=0.45 peak_rss_kib=745808
+independent
+program=32768 setup_ms=72.865
+verified bytes=520922 verify_ms=27.494
+cold_ms=100.408
+pass=5
+program=32768 setup_ms=60.996
+cycles=320045 committed=9388032 vm_bytes=286664 vm_ms=353.289
+children=2 mu=27 prep_ms=19.168 prove_ms=373.114
+verified bytes=520922 verify_ms=22.302
+merge_with_check_ms=395.452
+cold_ms=456.907
+wall_s=0.46 peak_rss_kib=748180
+independent
+program=32768 setup_ms=59.092
+verified bytes=520922 verify_ms=19.442
+cold_ms=78.580
+pass=6
+program=32768 setup_ms=53.025
+cycles=320045 committed=9388032 vm_bytes=286664 vm_ms=343.620
+children=2 mu=27 prep_ms=14.874 prove_ms=359.086
+verified bytes=520922 verify_ms=22.735
+merge_with_check_ms=381.865
+cold_ms=435.352
+wall_s=0.44 peak_rss_kib=741248
+independent
+program=32768 setup_ms=63.516
+verified bytes=520922 verify_ms=24.307
+cold_ms=87.869
+pass=7
+program=32768 setup_ms=57.979
+cycles=320045 committed=9388032 vm_bytes=286664 vm_ms=349.062
+children=2 mu=27 prep_ms=17.050 prove_ms=366.565
+verified bytes=520922 verify_ms=19.323
+merge_with_check_ms=385.922
+cold_ms=444.342
+wall_s=0.45 peak_rss_kib=740296
+independent
+program=32768 setup_ms=57.347
+verified bytes=520922 verify_ms=21.006
+cold_ms=78.400
+pass=8
+program=32768 setup_ms=51.336
+cycles=320045 committed=9388032 vm_bytes=286664 vm_ms=338.570
+children=2 mu=27 prep_ms=17.600 prove_ms=356.617
+verified bytes=520922 verify_ms=23.340
+merge_with_check_ms=379.986
+cold_ms=431.766
+wall_s=0.44 peak_rss_kib=750732
+independent
+program=32768 setup_ms=62.579
+verified bytes=520922 verify_ms=27.643
+cold_ms=90.270
+pass=9
+program=32768 setup_ms=58.366
+cycles=320045 committed=9388032 vm_bytes=286664 vm_ms=342.621
+children=2 mu=27 prep_ms=19.846 prove_ms=362.963
+verified bytes=520922 verify_ms=20.356
+merge_with_check_ms=383.347
+cold_ms=442.147
+wall_s=0.44 peak_rss_kib=741400
+independent
+program=32768 setup_ms=58.269
+verified bytes=520922 verify_ms=22.159
+cold_ms=80.468
+pass=10
+program=32768 setup_ms=52.870
+cycles=320045 committed=9388032 vm_bytes=286664 vm_ms=341.962
+children=2 mu=27 prep_ms=14.891 prove_ms=357.379
+verified bytes=520922 verify_ms=21.666
+merge_with_check_ms=379.082
+cold_ms=432.411
+wall_s=0.43 peak_rss_kib=750812
+independent
+program=32768 setup_ms=91.583
+verified bytes=520922 verify_ms=25.012
+cold_ms=116.668
+5c464ee768e6e4b994ec1fe74ace7e5b844d10659be9d464c1bdf22a6980c414  parent.proof

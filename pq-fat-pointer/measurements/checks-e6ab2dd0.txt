@@ -1,0 +1,90 @@
+build=e6ab2dd053169bd4cbc9fd7087a8caaf87839baa
+leanVM=029b584a0d74aa62dd1868b7aabda2a5ed406f16
+Clean=f8b5502aa4d96a9c06a0e8ae1261e869ecc3fb6f
+Release binary SHA-256
+5d21b43ca08250564ed0d5df4a4a446703a44698a7ef1079e58037ce79915f52  target/release/crosslink-engine
+
+Development check (isolated copy of formal/)
+leap 4.35-0.10 (3ca30cd36e, Lean 4.35.0, artifact format c59a1479)
+$ leap --offline -j 5 lean Audit.lean
+info: Audit.lean:39:0: Checked axiom dependencies of 2236 declarations across 38 modules
+$ leap --offline lean --run CheckWireMatrix.lean
+error: unknown option `--run` (run `leap --help` for usage)
+The official command below uses stock lean --run for all executable comparisons.
+
+Official rebuild, axiom audit, kernel replay and Rust agreement (selected output)
+$ LEAN_NUM_THREADS=5 CARGO_NET_OFFLINE=true ./check-agreement.sh --replay-imports
+Lean (version 4.35.0, x86_64-unknown-linux-gnu, commit eb6cafb7290e8bd5f2937522d8d804f58f02bafc, Release)
+Build completed successfully (2022 jobs).
+Audited modules FatPointer Tree Wots Blake3 Recursion LinkSumcheck FlatRoster Wiring WhirRows Security Encoding LinkSecurity Terminal WireGuard Binding Folds PackedIO Assurance Unrank Buckets GroupedWiring Compression LinearWires HashRounds HashSelector HashLayers FieldWires HashBinding HashProtocol HashSoundness HashPacking HashLayout HashContinuation HashStack RingMap RingBatch HashOpening RingStack
+Checked axiom dependencies of 2236 declarations across 38 modules
+replaying Wots
+replaying Wiring
+replaying WireGuard
+replaying WhirRows
+replaying Unrank
+replaying Tree
+replaying Terminal
+replaying Security
+replaying RingStack
+replaying RingMap
+replaying RingBatch
+replaying Recursion
+replaying PackedIO
+replaying LinkSumcheck
+replaying LinkSecurity
+replaying LinearWires
+replaying HashStack
+replaying HashSoundness
+replaying HashSelector
+replaying HashRounds
+replaying HashProtocol
+replaying HashPacking
+replaying HashOpening
+replaying HashLayout
+replaying HashLayers
+replaying HashContinuation
+replaying HashBinding
+replaying GroupedWiring
+replaying Folds
+replaying FlatRoster
+replaying FieldWires
+replaying FatPointer
+replaying Encoding
+replaying Compression
+replaying Buckets
+replaying Blake3
+replaying Binding
+replaying Assurance
+replaying Audit with --fresh
+Checked 1,122 signature compressions and 16 corrupted rows against Lean
+Checked all 11,905 columns of the Rust BLAKE3 wire matrix against Lean
+test circuit::tests::clean_adder_agreement ... ok
+test tests::wots_schedule_agrees_with_lean ... ok
+test agrees_with_lean ... ok
+test flat::recursion::tests::unranking_agrees_with_lean ... ok
+test flat::recursion::tests::boundary_agrees_with_lean ... ok
+test flat::roster_agreement::flat_roster_agrees_with_lean ... ok
+test flat::tests::active_selector_matches_dense_evaluation ... ok
+test gkr::tests::both_layers_match_direct_wires_and_slices ... ok
+test flat::packing::packing_matches_virtual_and_physical_bit_slices ... ok
+test flat::packing::ring_switch_matches_direct_packed_words ... ok
+Exit status 0
+
+Release test summaries (selected output)
+engine, including ignored tests
+test result: ok. 24 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 14.27s
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.42s
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 40.80s
+native-blake3, native CPU flags then portable x86-64
+test result: ok. 23 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.43s
+test result: ok. 23 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.49s
+leanVM pcs then lean_vm_core libraries
+test result: ok. 31 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.21s
+test result: ok. 32 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 9.97s
+crosslink-lean library, with each ignored guest test in a separate process
+test result: ok. 5 passed; 0 failed; 4 ignored; 0 measured; 0 filtered out; finished in 4.03s
+test batch::tests::flat_calls_match_guest_lookups ... ok
+test batch::tests::batch_guest_constraints ... ok
+test native::tests::native_roundtrip ... ok
+test packed::tests::packed_guest_constraints ... ok

@@ -1,56 +1,81 @@
 # Measurements
 
-Unless specified otherwise, single runs on a Linux KVM guest exposing 16 vCPUs on an Intel Core
-i7-13700HX. Peak RSS was measured with GNU time. The host had more than
-8 GiB available. Proving times include witness generation, sequential
-child proofs and their verification after program initialization. Verify
-times are separate verifier runs with the program initialized. The release
-build uses the local CPU and leanVM log inverse rate 1.
+## Single non-recursive proof for 1,024 BLINCS-128 signatures
+
+**All 10 flat proofs finished within 5 seconds**, including process startup,
+self-verification, writing the proof and exit. Median wall time was **2.48 s**.
+The slowest was **3.30 s**. The two votes used the same deterministic test
+roster at different heights. All 1,024 members signed each precommit with
+the original BLAKE3-based scheme. Both batches passed native verification
+before the timed runs.
+
+| Workload | Fresh runs | Prove | Process wall | Separate verify | Proof bytes | Maximum prover RSS |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| [Height 10](measurements/flat-1024-h10-e6ab2dd0.txt) | 5 | 2.4545 s | 2.49 s | 14.278 ms | 446,032 | 4,530,752 KiB |
+| [Height 11](measurements/flat-1024-h11-e6ab2dd0.txt) | 5 | 2.4270 s | 2.46 s | 16.435 ms | 445,744 | 4,530,848 KiB |
+| Both heights, one proof per run | 10 | **2.4340 s** | **2.48 s** | **16.089 ms** | 445,744–446,032 | **4.32 GiB** |
+| [2-to-1 recursive merge](measurements/merge-2x1024-e6ab2dd0.txt) | 10 | **364.764 ms** | **445 ms** | **23.367 ms** | 520,922 | **733.2 MiB** |
+
+Times are medians of the individual runs. The pooled flat row includes all
+ten observations. GNU time reports wall time in hundredths of a second.
+The merge starts with both full proofs already available.
+
+The [flat prover](engine/FLAT.md) starts timing at the in-memory batch and
+stops after serializing the proof. Each run checks 574,464 BLAKE3 calls
+and the signature wiring. Median times for preparation, commitment,
+hash arithmetic, wiring and opening were 115, 740, 959, 105 and 515 ms
+respectively. The medians of individual stages need not add to the median
+total. The proof discloses 53,248 bytes of keys and stakes and 81,920 bytes
+of path metadata. The verifier reconstructs the roster commitment and
+wiring. Every height-10 proof matched the [saved certificate](engine/tests/vectors/flat-1024.proof)
+for the [public statement](lean/tests/vectors/packed-1024.public).
 
 ## Recursive merge of two complete fat pointers
 
-[Five measurements](measurements/merge-2x1024-v2.txt) of two distinct
-1,024-signature precommits gave a median 428.441 ms to prove the parent
-from existing flat proofs and 19.704 ms to verify the 520,922-byte
-certificate independently. The median process wall time was 0.50 s.
-See [merge](engine/MERGE.md) for the timing boundaries and the public
-work per vote.
+Each [merge](engine/MERGE.md) checks the two input proofs and proves their
+WHIR openings in one leanVM execution. It covers 2,048 signatures across
+two votes. Parent proving ranged from 356.617 to 381.507 ms. Process wall
+time ranged from 0.43 to 0.47 s, including guest setup and self-verification.
+The separate verifier received only the parent and both ordered public
+statements. Its median time including guest setup and input reads was
+86.984 ms. The certificate includes a public reduction for each vote.
+This is one level of recursion.
 
-## Single non-recursive proof for 1,024 BLINCS-128 signatures
+## How the full-size runs were measured
 
-The [flat backend](engine/FLAT.md) proved the original 1,024 signatures
-on one precommit in **3.3214 s median proving time** and **3.36 s median process wall time**. All five fresh
-processes finished within 5 s under a Linux 8 GiB virtual address-space
-limit. The highest peak RSS was **4.93 GiB**. This is the same 16-vCPU
-i7-13700HX KVM host as the recursive run. The host has more physical RAM
-than the process limit. Five runs on one fixture do not bound worst-case
-latency across machines or votes.
+The release build at `e6ab2dd0` used Rust 1.99.1, native CPU flags, the
+default thread count and WHIR profile 1. The Linux KVM guest exposed
+16 vCPUs on an Intel Core i7-13700HX. GNU time recorded peak resident
+memory. An 8 GiB virtual address-space limit applied to each prover and
+verifier. The host had more physical RAM. These runs on two fixtures
+do not establish a worst-case deadline on other votes or machines.
 
-| Pass | Prove | Process wall | Separate verify | Peak RSS |
-|---:|---:|---:|---:|---:|
-| 1 | 4.7477 s | 4.78 s | 11.290 ms | 5,169,400 KiB |
-| 2 | 3.3853 s | 3.42 s | 12.478 ms | 5,153,116 KiB |
-| 3 | 3.2676 s | 3.31 s | 166.986 ms | 5,161,064 KiB |
-| 4 | 3.2753 s | 3.31 s | 10.319 ms | 5,158,244 KiB |
-| 5 | 3.3214 s | 3.36 s | 15.136 ms | 5,163,236 KiB |
+Each sample used a fresh process, including the first run. Every prover
+checked its own output. A second process verified each proof using only
+public inputs and the certificate. The verification column measures
+that second process after input reads and any guest setup. Prover wall
+time includes startup, I/O and the self-check. It excludes signing, Rust
+compilation, network transport and the second verification. All repeats
+for a given input matched byte for byte. An independently built verifier
+from `a1b41742` also accepted all three distinct certificates. The current
+verifier rejected both flat proofs against the other height. It rejected
+the parent with reversed or repeated public statements. The raw logs
+retain input and output SHA-256 hashes with normalized filenames.
 
-[Raw runs](measurements/flat-1024-v2.txt) · [Saved proof](engine/tests/vectors/flat-1024.proof) · [Public statement](lean/tests/vectors/packed-1024.public)
+The [reproduction commands](engine/MERGE.md#reproduce-the-two-vote-benchmark)
+generate both signed inputs and run the same benchmarks. The
+[check log](measurements/checks-e6ab2dd0.txt) records the official Lean
+kernel replay and Rust agreement tests for this build. The
+[formal results](formal/SECURITY.md) establish specific properties of
+the models. End-to-end soundness of the deployed prover and verifier
+remains open.
 
-All five proofs were identical at **446,032 bytes**. Median standalone
-verification was **12.478 ms**. Prove time counts work from an in-memory
-batch through serialization of the proof, including witness preparation.
-Process wall time also includes startup, input I/O, an immediate self-check,
-writing the proof and exit. The separate verification timer runs after
-loading the inputs and includes prover-independent roster and quorum checks.
-Signing, fixture generation and network transport are excluded.
-
-The prover uses one specialized batch circuit without a VM execution
-trace or recursive merges. It commits 574,464 BLAKE3 calls and checks
-the signature wiring directly. The proof includes 53,248 bytes of keys
-and stakes and 81,920 bytes of path metadata. The verifier reconstructs
-the expected roster commitment and the wiring from that data. This gives
-the flat protocol different disclosure and verifier costs from the
-recursive VM proof below.
+The measurements below describe separate research backends. Unless
+specified otherwise, they used a single run on the same 16-vCPU VM,
+the local CPU flags and leanVM log inverse rate 1. Proving includes
+witness generation, sequential child proofs and their verification
+after program initialization. Verification runs separately with the
+program initialized.
 
 ## Recursive proof for 1,024 BLINCS-128 signatures with BLAKE3
 

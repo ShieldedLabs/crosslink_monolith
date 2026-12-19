@@ -182,3 +182,97 @@ pub fn verify_scaled(
     }
     Ok(opening(r, point, slices, mem, limbs))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use native_blake3::engine::FOLDED;
+    use verifier::Digest;
+
+    // Construct a single equality weight directly, low bit first.
+    fn basis(t: &[F], i: usize) -> F {
+        t.iter()
+            .enumerate()
+            .map(|(k, &x)| if i >> k & 1 == 0 { F::ONE + x } else { x })
+            .product()
+    }
+
+    fn layer(mut rows: Vec<Triple>, lanes: usize, log: usize, claim: F) -> (Vec<F>, Vec<Triple>) {
+        let seed = Digest([71; 32]);
+        let mut ps = ProverState::new(seed.words(), seed.words());
+        let input = rows.clone();
+        let t = prove_layer(&mut ps, &mut rows, lanes);
+        let proof = ps.into_proof();
+        let mut reader = Transcript::new(&proof, seed, seed, true);
+        let (point, target) = read_layer(&mut reader, log, claim).unwrap();
+        reader.finish().unwrap();
+        assert_eq!(point, t);
+        assert_eq!(rows.len(), lanes);
+        assert_eq!(target, rows.iter().map(|v| v.x * v.y + v.z).sum());
+        let mut direct = vec![Triple::default(); lanes];
+        for (i, group) in input.chunks_exact(lanes).enumerate() {
+            let weight = basis(&t, i);
+            for (out, u) in direct.iter_mut().zip(group) {
+                out.x += weight * u.x;
+                out.y += weight * u.y;
+                out.z += weight * u.z;
+            }
+        }
+        assert_eq!(rows, direct);
+        (t, rows)
+    }
+
+    #[test]
+    fn both_layers_match_direct_wires_and_slices() {
+        // Arbitrary extension-field coordinates, including partial IV
+        // selectors. No Boolean-row identities are assumed here.
+        let q: Vec<_> = (1..=FOLDED as u64)
+            .map(|i| F::new(i * i, i.rotate_left(37), i * 17 + 3))
+            .collect();
+        let memory: Vec<_> = (1..=4).map(|i| F::new(i, i + 9, i * i)).collect();
+        let mut limbs = [F::ZERO; 3];
+        for (i, &bit) in q[..1152].iter().enumerate() {
+            limbs[i / 64 % 2] += basis(&memory, i / 128) * F::new(1 << (i % 64), 0, 0) * bit;
+        }
+        assert_eq!(limbs, crate::reduction::limbs(&q, &memory));
+        let reduction = Reduction::new(F::new(11, 17, 19), vec![]);
+        for active in [F::ZERO, F::ONE, F::new(7, 8, 9)] {
+            let mut gates = vec![Triple::default(); 1 << GATE_LOG];
+            wires(&q, active, &mut gates[..TRIPLES]);
+            let mut claim = F::ZERO;
+            for (g, &w) in gates.iter_mut().zip(reduction.weights()) {
+                claim += w * (g.x * g.y + g.z);
+                g.x *= w;
+                g.z *= w;
+            }
+            let (t, last) = layer(gates, 1, GATE_LOG, claim);
+            let Triple { x, y, z } = last[0];
+            for b in [F::ZERO, F::ONE, F::new(23, 29, 31)] {
+                let (c, iv) = wiring(&reduction, &t, &memory, b);
+                assert!(c[FOLDED..].iter().all(|&a| a == F::ZERO));
+                let value = active * iv + x + b * (y + b * (z + b * (limbs[0] + b * limbs[1])));
+                assert_eq!(value, c.iter().zip(&q).map(|(&a, &v)| a * v).sum());
+                let words = c
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &x)| Triple {
+                        x,
+                        y: q.get(i).copied().unwrap_or_default(),
+                        z: F::ZERO,
+                    })
+                    .collect();
+                let (p, last) = layer(words, LANES, WORD_LOG, value);
+                let check = c
+                    .as_chunks::<LANES>()
+                    .0
+                    .iter()
+                    .enumerate()
+                    .map(|(i, row)| {
+                        basis(&p, i) * row.iter().zip(&last).map(|(&a, v)| a * v.y).sum::<F>()
+                    })
+                    .sum::<F>();
+                assert_eq!(check, last.iter().map(|v| v.x * v.y).sum());
+            }
+        }
+    }
+}

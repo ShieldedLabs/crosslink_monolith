@@ -4,7 +4,8 @@ Start with the [security results and open obligations](SECURITY.md).
 The flat and recursive engines have partial Lean proofs with explicit
 assumptions. The original gate and stake models below use Clean.
 
-Run the following from this directory with Elan and Cargo available.
+Run the following from this directory with Elan, Cargo and Python 3.11+
+available.
 The engine setup pins a separate leanVM checkout. Lake reads
 `lean-toolchain` and `lake-manifest.json` for the exact Lean and
 [Clean](https://github.com/Verified-zkEVM/clean) versions. The first build
@@ -17,15 +18,57 @@ machine. Validators can verify proofs without installing Lean.
 (cd ../engine && cargo test --locked --release -- --include-ignored --test-threads=1)
 ```
 
-For proof-only checks run `lake build && lake env lean Audit.lean`.
+## Development and official replay
+
+Use [Leap](https://github.com/zksecurity/leap) for rapid incremental
+checks during development. Leap `4.35-0.10` built the proof modules and
+ran the axiom audit with this project's pinned Lean 4.35.0 and Clean
+revision on x86-64 Linux. With pinned dependencies already available,
+the following commands build a changed library, then the whole project.
+Leap's first conversion of dependencies can take longer than a rebuild.
+
+```sh
+leap build --offline Compression
+leap build --offline
+leap --offline lean Audit.lean
+leap --offline lean CheckWireMatrix.lean
+```
+
+Leap 4.35-0.10's `lean` subcommand checks the source of a standalone
+executable. It rejects Lean's `--run` flag. The official check below uses
+stock `lean --run` for the actual comparisons. No Leap installation or
+cache is needed to reproduce them.
+
+After each development cycle, run `./check-agreement.sh`. It selects the
+official toolchain through Elan, copies sources and the manifest to an
+empty directory, and links only the dependency packages. It disables
+Lake's artifact cache, rebuilds every local proof library, audits the
+declarations, and explicitly names every library for kernel replay by
+`leanchecker`. The vector checks use the same fresh build. This command
+can run without Leap. It excludes existing local `.olean` files, Leap
+caches and inherited Lean search paths. By default it reuses the official
+artifacts for imported dependencies.
+
+Use `./check-agreement.sh --kernel-only` for the source rebuild, audit and
+local replay without the Rust agreement tests. Add `--replay-imports`
+to either command for an additional `leanchecker --fresh` pass over the
+audit module and all of its imported declarations, including dependencies,
+starting from an empty kernel environment. This can take several minutes.
+
 [Audit.lean](Audit.lean) checks axiom dependencies of definitions, opaque
 constants and theorems in all listed proof modules. It permits only
 `propext`, `Quot.sound` and `Classical.choice`. The count includes
 compiler-generated declarations. Register new proof modules in both
-`lakefile.toml` and the audit list.
+`lakefile.toml` and the audit list. [check-registry.py](check-registry.py)
+compares the Lean sources to the libraries, default build targets, audited
+names and fresh replay inputs. It excludes `.lake` and the explicitly
+listed executable scripts. A missing registration fails the check.
 
-The agreement script regenerates each set of inputs and compares it with
-the checked-in TSV before running the corresponding Rust tests.
+The agreement script regenerates the small input sets and compares them
+with the checked-in TSV files. It requires each of ten named Rust tests
+to run and pass, including the engine tests under the engine's Cargo
+configuration. The larger BLAKE3 check streams the witness and gate
+values directly from Rust to Lean.
 
 | File | Cases | Coverage |
 | --- | ---: | --- |
@@ -94,7 +137,7 @@ indices for every chain of the 32-byte reference vote. It reconstructs the
 public root with the four-step schedule and compares it with both the
 optimized Rust verifier and the Epoch implementation.
 
-## BLAKE3 additions
+## BLAKE3 compression
 
 [Blake3.lean](Blake3.lean) models one full adder over the two-element
 field in Clean. Its assertion checks the product used in the packed
@@ -108,6 +151,118 @@ against the linear wire forms used by sumcheck. It also checks the carry
 word produced by the native witness generator. The theorem concerns the
 Boolean rows before multilinear folding. It assumes the wiring and bit
 representation modeled by `Ripple`.
+
+[Compression.lean](Compression.lean) applies the adder specification to
+all 32 bits of a word. `gates_iff` proves the carry word is unique,
+including its final bit. `sum_word` identifies the sum reconstructed by
+XOR with wrapping addition. A program indexed by its number of additions
+uses each reconstructed sum as input to the remaining operations.
+The seven-round schedule specifies the column and diagonal mixing steps,
+rotations, message permutation and final XORs. For a given padded block,
+`wires_iff` says that the modeled packed equations hold with 336 supplied
+carry words exactly when the tape is the generated tape and the eight
+claimed words equal the word-level compression. `gate_count` gives 11,008
+bit constraints even when the supplied values are wrong.
+`loopPlan_eq` checks the nested pass and column indexing against the
+explicit eight G invocations. `rotate_xor_bit` checks the masked bit
+position used by the linear evaluator for every rotation.
+
+[LinearWires.lean](LinearWires.lean) proves `wires_xor` for the entire
+seven-round schedule. Taking the XOR of two input rows, including their
+supplied carries and claimed outputs, gives the pointwise XOR of the
+three linear forms of every gate. This is true even if a claim is false.
+`xor_initial` shows why the four IV words cancel when both rows are
+active. The nonlinear products are evaluated after taking differences.
+
+The [Rust example](../engine/examples/compression_vectors.rs) takes both
+signatures from the test batch and records the actual three-strip witness
+and all three linear forms at each gate. [CheckCompression.lean](CheckCompression.lean)
+compares each output, carry and wire against the model for all 1,122
+calls. It also checks eight rows with a changed output word and eight with
+a changed carry. For a standalone comparison in your normal Lake build, use
+
+```sh
+set -o pipefail
+lake build Compression
+(cd ../engine && cargo run --release --locked --example compression_vectors) |
+  lake env lean --run CheckCompression.lean
+```
+
+These theorems are relative to the stated word-level schedule. The live
+comparison checks selected executions of the optimized Rust code.
+Separate obligations include the schedule of calls made by BLINCS,
+padding and domain flags, and the commitment to the bits.
+
+## From compression gates to 64 slices
+
+[HashRounds.lean](HashRounds.lean) proves that valid compression rows
+and zero rows start at a zero claim and satisfy the factored BLAKE3
+sumcheck at every round. [HashSelector.lean](HashSelector.lean) relates
+the folded triples to the active-row selector and the folded input,
+output and carry bits. [HashLayers.lean](HashLayers.lean) proves
+`FatPointer.HashRounds.Layer.complete` for the two further GKR layers.
+The verifier checks the last claim using 64 field values, one per lane.
+This theorem assumes that the given linear forms evaluate to the
+specified triples on every row. It concerns honest field arithmetic.
+The proof does not cover the Rust reverse pass or WHIR authentication.
+
+[FieldWires.lean](FieldWires.lean) discharges the per-row linearity
+hypothesis for the word-level model. It decodes 36 input and output
+words and 336 carry words, with each word stored low bit first. XOR
+additivity gives a matrix over any field of characteristic two. The last
+column accounts for the IV on real calls. `FieldWires.complete` starts
+from valid active rows and all-zero padding.
+
+The [matrix test](../engine/examples/wire_matrix.rs) evaluates every
+witness basis bit and the IV selector with the Rust forward pass. It
+then evaluates the reverse pass for 64 gates at a time, using the 192
+independent bits of an extension-field element to compare the three
+components of every gate. [CheckWireMatrix.lean](CheckWireMatrix.lean)
+compares all 11,905 columns with the Lean schedule, with no digest or
+random sample. This is an exhaustive comparison of the binary
+coefficients for these implementations. It does not certify the
+compiler or prove Rust linearity on arbitrary inputs.
+
+[HashBinding.lean](HashBinding.lean) proves that a bad active compression
+gives a nonzero gate residual and bounds the two initial batching steps.
+[HashProtocol.lean](HashProtocol.lean) models adaptive messages with a
+tree whose next message can depend on the challenges already seen.
+[HashSoundness.lean](HashSoundness.lean) counts accepting paths through
+both message formats, the gate triple check and the joint memory claim.
+The theorem assumes exact access to the final slices. See the
+[interactive bound and its scope](SECURITY.md#interactive-blake3-compression-check).
+
+[HashPacking.lean](HashPacking.lean) checks the next sumcheck over
+the packed blocks, including the dot product with 64 fresh weights.
+[HashLayout.lean](HashLayout.lean) proves the equality between the
+virtual 256-word rows and the three stored 64-word strips. The
+remaining 70 virtual words are zero. The final point evaluates the
+stack in word, low call and high block order. The Rust test
+`packing_matches_virtual_and_physical_bit_slices` compares both sets
+of 64 values with direct evaluation of the raw stack at the two
+points. It uses reordered compression calls from a fixture to test
+the layout independently of signature wiring.
+
+## From the packed witness to one opening claim
+
+[HashContinuation.lean](HashContinuation.lean) composes adaptive
+checks by counting accepting prefixes and suffixes.
+[HashStack.lean](HashStack.lean) applies this to the compression and
+packing checks. [RingMap.lean](RingMap.lean) models the two rows of
+eight field challenges in leanVM's ring switch. It proves the optimized
+target and weight formulas, then bounds collisions for different
+slice vectors. [RingStack.lean](RingStack.lean) relates the target to
+the packed stack with the same address and bit conventions.
+
+[RingBatch.lean](RingBatch.lean) proves the verifier's reverse fold
+uses the intended powers on the target and basis. It includes the
+last scalar used to batch the other opening claims.
+[HashOpening.lean](HashOpening.lean) counts accepting paths through
+that scalar, assuming the final combined evaluation is correct. See
+the [assumptions and scope](SECURITY.md#through-the-combined-opening).
+The Rust test `ring_switch_matches_direct_packed_words` checks the
+generator, all 64 bit positions, direct weighted sums and every
+supported length of the side-claim vector.
 
 ## Flat and recursive protocols
 

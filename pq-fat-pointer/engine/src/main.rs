@@ -12,7 +12,7 @@ use native_blake3::engine::Trace;
 use pq_statement::{Batch, Statement};
 use primitives::field::F192 as F;
 use reduction::Engine;
-use std::{env, fs, time::Instant};
+use std::{env, fs, io::Write, time::Instant};
 
 fn memory(rows: &[native_blake3::Call], log: usize) -> Vec<Vec<F>> {
     let mut result = vec![F::ZERO; 1 << (log + 4)];
@@ -140,24 +140,33 @@ fn main() -> Result<()> {
     };
     let [method, mode, file, rest @ ..] = args else {
         bail!(
-            "use [--log-inv-rate N] flat|merge prove|verify ... or direct|gkr prove|verify|throughput ..."
+            "use [--log-inv-rate N] flat prove|prove-many|verify, merge prove|prove-many|verify or direct|gkr prove|verify|throughput ..."
         )
     };
     if method == "merge" {
         return flat::recursion::run(rate, mode, file, rest);
     }
     if method == "flat" {
-        let [path] = rest else {
-            bail!("use flat prove BATCH PROOF or flat verify PUBLIC PROOF")
-        };
         use_batch()?;
         let start = Instant::now();
-        match mode.as_str() {
-            "prove" => {
+        match (mode.as_str(), rest) {
+            ("prove", [path]) => {
                 let batch: Batch = bincode::deserialize(&fs::read(file)?)?;
                 fs::write(path, flat::prove_at(&batch, rate)?)?;
             }
-            "verify" => {
+            ("prove-many", _) => {
+                let (jobs, tail) = args[2..].as_chunks::<2>();
+                ensure!(tail.is_empty(), "expected one output path per batch");
+                // Reuse storage only. Each job starts a new transcript and
+                // verifies its proof before writing it.
+                let mut workspace = flat::Workspace::default();
+                for [input, output] in jobs {
+                    let batch: Batch = bincode::deserialize(&fs::read(input)?)?;
+                    let proof = flat::prove_with(&batch, rate, Some(&mut workspace))?;
+                    fs::File::create_new(output)?.write_all(&proof)?;
+                }
+            }
+            ("verify", [path]) => {
                 let st: Statement = bincode::deserialize(&fs::read(file)?)?;
                 let proof = fs::read(path)?;
                 let now = Instant::now();
@@ -168,7 +177,9 @@ fn main() -> Result<()> {
                     now.elapsed().as_secs_f64() * 1e3
                 );
             }
-            _ => bail!("expected prove or verify"),
+            _ => bail!(
+                "use flat prove BATCH PROOF, flat prove-many BATCH PROOF ... or flat verify PUBLIC PROOF"
+            ),
         }
         eprintln!("cold_s={:.4}", start.elapsed().as_secs_f64());
         return Ok(());

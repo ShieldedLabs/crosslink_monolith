@@ -1,4 +1,5 @@
 import Buckets
+import GroupedWiring
 import Unrank
 import Assurance
 import PackedIO
@@ -8,6 +9,23 @@ import Lean
 import Tree
 import Wots
 import Blake3
+import Compression
+import LinearWires
+import HashRounds
+import HashSelector
+import HashLayers
+import FieldWires
+import HashBinding
+import HashProtocol
+import HashSoundness
+import HashPacking
+import HashLayout
+import HashContinuation
+import HashStack
+import RingMap
+import RingBatch
+import HashOpening
+import RingStack
 import Security
 import Encoding
 import WhirRows
@@ -24,7 +42,9 @@ run_cmd do
     `FatPointer, `Tree, `Wots, `Blake3, `Recursion, `LinkSumcheck,
     `FlatRoster, `Wiring, `WhirRows, `Security, `Encoding, `LinkSecurity,
     `Terminal, `WireGuard, `Binding, `Folds, `PackedIO, `Assurance,
-    `Unrank, `Buckets]
+    `Unrank, `Buckets, `GroupedWiring, `Compression, `LinearWires, `HashRounds, `HashSelector,
+    `HashLayers, `FieldWires, `HashBinding, `HashProtocol, `HashSoundness, `HashPacking, `HashLayout,
+    `HashContinuation, `HashStack, `RingMap, `RingBatch, `HashOpening, `RingStack]
   let allowed := [``propext, ``Classical.choice, ``Quot.sound]
   let mut count : Nat := 0
   for mod in modules do
@@ -39,4 +59,5 @@ run_cmd do
         count := count + 1
       | _ => continue
     if before == count then throwError "No declarations checked in {mod}"
+  logInfo m!"Audited modules {String.intercalate " " (modules.map toString)}"
   logInfo m!"Checked axiom dependencies of {count} declarations across {modules.length} modules"

@@ -1,151 +1,143 @@
 //! Sumcheck for the dot product of the public wiring matrix and the
 //! packed I/O words. Only the final random point touches WHIR.
 use super::*;
-use primitives::field::{F64, F192Unreduced as Acc, mul4};
-use wiring::{CALLS, IO, Row};
+use primitives::field::{F192Unreduced as Acc, mul4};
+use wiring::{CALLS, GROUPS, GroupedRow, IO, Row};
 
-// Combine 18 columns in groups of four where the CPU supports it.
+const ZERO: GroupedRow = [[F::ZERO; GROUPS]; 2];
+
+#[derive(Clone, Copy)]
+enum Fold {
+    TakeHigh,
+    Add(F),
+}
+
+// a + t(a + b) = (1 + t)(a + q b). Carry the common factor in
+// the messages, squared because both the weights and values fold.
+// At t = 1 the exact result is b and no division is needed.
+fn normalize(t: F, scale: &mut F) -> Fold {
+    if t == F::ONE {
+        Fold::TakeHigh
+    } else {
+        let u = F::ONE + t;
+        *scale *= u.square();
+        Fold::Add(t * u.inv())
+    }
+}
+
 #[inline]
-fn combine(a: &mut Row, b: &Row, t: F) {
-    let (blocks, tail) = a.as_chunks_mut::<4>();
-    let (other, rest) = b.as_chunks::<4>();
+fn combine(a: &mut GroupedRow, b: Option<&GroupedRow>, fold: Fold) {
+    let Fold::Add(q) = fold else {
+        *a = b.copied().unwrap_or(ZERO);
+        return;
+    };
+    // Nothing to write for a zero-padded upper row.
+    let Some(b) = b else { return };
+    let (blocks, tail) = a.as_flattened_mut().as_chunks_mut::<4>();
+    let (other, rest) = b.as_flattened().as_chunks::<4>();
     for (lo, hi) in blocks.iter_mut().zip(other) {
-        let delta = mul4(std::array::from_fn(|j| lo[j] + hi[j]), [t; 4]);
+        let delta = mul4(*hi, [q; 4]);
         for (x, d) in lo.iter_mut().zip(delta) {
             *x += d;
         }
     }
     for (x, y) in tail.iter_mut().zip(rest) {
-        *x += t * (*x + *y);
+        *x += q * *y;
     }
 }
 
 #[inline]
-fn coeff(a: &Row, b: &Row, x: &Row, y: &Row) -> (F, F) {
-    // Addition in the binary field commutes with polynomial reduction.
-    // Reduce once per accumulated coefficient instead of once per word.
+fn coeff([w, x]: &GroupedRow, high: Option<&GroupedRow>) -> (F, F) {
     let mut s = Acc::ZERO;
-    let mut d = Acc::ZERO;
-    for j in 0..IO {
-        s ^= a[j].mul_unreduced(x[j]);
-        d ^= (a[j] + b[j]).mul_unreduced(x[j] + y[j]);
+    for j in 0..GROUPS {
+        s ^= w[j].mul_unreduced(x[j]);
     }
-    (s.reduce(), d.reduce())
+    let s = s.reduce();
+    let Some([v, y]) = high else {
+        // Both differences reduce to their low terms above the active rows.
+        return (s, s);
+    };
+    let mut d = Acc::ZERO;
+    for j in 0..GROUPS {
+        d ^= (w[j] + v[j]).mul_unreduced(x[j] + y[j]);
+    }
+    (s, d.reduce())
 }
+
 fn add((a, b): (F, F), (x, y): (F, F)) -> (F, F) {
     (a + x, b + y)
 }
-fn round(ps: &mut ProverState, (a, c): (F, F), point: &mut Vec<F>) -> F {
-    ps.add_scalars(&[a, c]);
+
+fn round(ps: &mut ProverState, (a, c): (F, F), scale: F, point: &mut Vec<F>) -> F {
+    ps.add_scalars(&[scale * a, scale * c]);
     let t = ps.sample();
     point.push(t);
     t
 }
 
-pub fn prove(ps: &mut ProverState, ctx: &Instance, rows: &[[u64; 64]]) -> pcs::StackClaim {
+pub(super) fn prove(
+    ps: &mut ProverState,
+    ctx: &Instance,
+    rows: &[[u64; 64]],
+    scratch: &mut [u64],
+) -> Vec<F> {
     let log = ctx.log();
-    let rand = eq_table_serial(&ps.sample_vec(log));
+    let rand = primitives::multilinear::eq_table(&ps.sample_vec(log));
     let columns: Row = ps.sample_vec(IO).try_into().unwrap();
-    let mut weights = vec![[F::ZERO; IO]; ctx.active()];
-    weights
-        .par_chunks_mut(CALLS)
-        .zip(&ctx.paths)
+    // Store only active rows. Each contains nine weights followed by
+    // nine values. The high half can be shorter on the first pass.
+    let words = ctx.active() * (size_of::<GroupedRow>() / size_of::<u64>());
+    let mut local;
+    let table: &mut [GroupedRow] = if let Some(buf) = scratch.get_mut(..words) {
+        primitives::cast_slice_mut(buf)
+    } else {
+        local = zeroed_words(words);
+        primitives::cast_slice_mut(&mut local)
+    };
+    table
+        .par_chunks_exact_mut(CALLS)
+        .zip_eq(&ctx.paths)
         .enumerate()
         .for_each(|(i, (part, p))| {
-            wiring::build(part, &rand[i * CALLS..], &columns, ctx.key, p);
+            let start = i * CALLS;
+            wiring::group(part, &rand[start..], &columns, ctx.key, p, &rows[start..]);
         });
-    let mut point = Vec::new();
+    drop(rand);
+    let mut point = Vec::with_capacity(log);
     let mut width = 1 << (log - 1);
-    let (lo, hi) = weights.split_at_mut(width);
-    // Padding contributes zero to both polynomials. After the high
-    // weights end, the two products coincide on every remaining row.
-    let first = lo
+    let (lo, hi) = table.split_at(width);
+    let mut sums = lo
         .par_iter()
         .enumerate()
         .with_min_len(64)
-        .map(|(i, a)| {
-            let mut s = Acc::ZERO;
-            for j in 0..IO {
-                s ^= a[j].mul_base_unreduced(F64(rows[i][j]));
-            }
-            let s = s.reduce();
-            let Some(b) = hi.get(i) else {
-                return (s, s);
-            };
-            let y = &rows[i + width];
-            let mut c = Acc::ZERO;
-            for j in 0..IO {
-                c ^= (a[j] + b[j]).mul_base_unreduced(F64(rows[i][j] ^ y[j]));
-            }
-            (s, c.reduce())
-        })
+        .map(|(i, a)| coeff(a, hi.get(i)))
         .reduce(|| (F::ZERO, F::ZERO), add);
-    let t = round(ps, first, &mut point);
-    let mut vals: Vec<Row> = lo
-        .par_iter_mut()
-        .enumerate()
-        .with_min_len(64)
-        .map(|(i, a)| {
-            combine(a, hi.get(i).unwrap_or(&[F::ZERO; IO]), t);
-            let y = rows.get(i + width).unwrap_or(&[0; 64]);
-            std::array::from_fn(|j| F::new(rows[i][j], 0, 0) + t.mul_base(F64(rows[i][j] ^ y[j])))
-        })
-        .collect();
+    let mut active = table.len();
+    let mut scale = F::ONE;
     while width > 1 {
-        let (a, b) = weights[..width].split_at_mut(width / 2);
-        let (x, y) = vals[..width].split_at_mut(width / 2);
-        width /= 2;
-        // Keep late rounds local. Small tasks cost more to distribute
-        // across worker queues than the remaining field operations.
-        let sums = (0..width)
-            .into_par_iter()
-            .with_min_len(64)
-            .map(|i| coeff(&a[i], &b[i], &x[i], &y[i]))
-            .reduce(|| (F::ZERO, F::ZERO), add);
-        let t = round(ps, sums, &mut point);
-        a.par_iter_mut()
-            .zip(x)
+        let t = round(ps, sums, scale, &mut point);
+        let fold = normalize(t, &mut scale);
+        let (lo, hi) = table[..active].split_at_mut(width);
+        let (a, b) = lo.split_at_mut(width / 2);
+        // Consume each pair for the next message as soon as both rows
+        // are folded. No later challenge enters this computation.
+        sums = a
+            .par_iter_mut()
+            .zip_eq(b)
             .enumerate()
-            .with_min_len(64)
-            .for_each(|(i, (w, v))| {
-                combine(w, &b[i], t);
-                combine(v, &y[i], t);
-            });
+            .with_min_len(32)
+            .map(|(i, (a, b))| {
+                combine(a, hi.get(i), fold);
+                combine(b, hi.get(i + width / 2), fold);
+                coeff(a, Some(b))
+            })
+            .reduce(|| (F::ZERO, F::ZERO), add);
+        active = width;
+        width /= 2;
     }
+    round(ps, sums, scale, &mut point);
     point.reverse();
-    // Pad the 18-word query to a 32-word subcube. Include the 14 real
-    // carry words there before sampling the final five coordinates.
-    let eq = eq_table_serial(&point);
-    let mut last = [F::ZERO; 32];
-    last[..IO].copy_from_slice(&vals[0]);
-    let tail = rows
-        .par_iter()
-        .zip(&eq)
-        .with_min_len(64)
-        .fold(
-            || [F::ZERO; 32 - IO],
-            |mut v, (r, &e)| {
-                for j in IO..32 {
-                    v[j - IO] += e.mul_base(F64(r[j]));
-                }
-                v
-            },
-        )
-        .reduce(
-            || [F::ZERO; 32 - IO],
-            |a, b| std::array::from_fn(|i| a[i] + b[i]),
-        );
-    last[IO..].copy_from_slice(&tail);
-    ps.add_scalars(&last);
-    let mut low = ps.sample_vec(5);
-    let value = dot(&eq_table_serial(&low), &last);
-    low.resize(8, F::ZERO);
-    low.extend(point);
-    pcs::StackClaim::Point {
-        offset: 0,
-        low_point: low,
-        value,
-    }
+    point
 }
 
 fn dot(a: &[F], b: &[F]) -> F {
@@ -176,4 +168,126 @@ pub fn verify(t: &mut Transcript<'_>, ctx: &Instance) -> Result<(Vec<F>, F)> {
     low.resize(8, F::ZERO);
     low.extend(point);
     Ok((low, value))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scaled_folds_include_zero_one_and_missing_rows() {
+        let row = |x| {
+            std::array::from_fn(|i| {
+                std::array::from_fn(|j| F::new(x + i as u64, j as u64 + 1, x + j as u64))
+            })
+        };
+        for challenge in [F::ZERO, F::ONE, F::new(7, 13, 3)] {
+            for high in [None, Some(row(17))] {
+                let mut low = row(2);
+                let mut expected = low;
+                let other = high.as_ref().unwrap_or(&ZERO);
+                for (a, b) in expected
+                    .as_flattened_mut()
+                    .iter_mut()
+                    .zip(other.as_flattened())
+                {
+                    *a += challenge * (*a + *b);
+                }
+                let mut scale = F::ONE;
+                combine(&mut low, high.as_ref(), normalize(challenge, &mut scale));
+                assert_eq!(scale * coeff(&low, None).0, coeff(&expected, None).0);
+                let multiplier = if challenge == F::ONE {
+                    F::ONE
+                } else {
+                    F::ONE + challenge
+                };
+                for (a, b) in low.as_flattened().iter().zip(expected.as_flattened()) {
+                    assert_eq!(multiplier * *a, *b);
+                }
+            }
+        }
+    }
+
+    // Deliberately keep all 18 columns, the entire padding region,
+    // and separate passes over both arrays. This also exercises values
+    // at unassigned inputs, which must participate in difference terms.
+    fn dense(ps: &mut ProverState, ctx: &Instance, rows: &[[u64; 64]]) -> Vec<F> {
+        let rand = eq_table_serial(&ps.sample_vec(ctx.log()));
+        let columns: Row = ps.sample_vec(IO).try_into().unwrap();
+        let mut w = vec![[F::ZERO; IO]; rand.len()];
+        let mut x = w.clone();
+        for (i, path) in ctx.paths.iter().enumerate() {
+            let start = i * CALLS;
+            wiring::build(
+                &mut w[start..][..CALLS],
+                &rand[start..],
+                &columns,
+                ctx.key,
+                path,
+            );
+        }
+        for (dst, row) in x.iter_mut().zip(rows) {
+            *dst = std::array::from_fn(|j| F::from(F64(row[j])));
+        }
+        let mut point = Vec::new();
+        let mut width = rand.len();
+        while width > 1 {
+            width /= 2;
+            let mut a = F::ZERO;
+            let mut c = F::ZERO;
+            for i in 0..width {
+                a += dot(&w[i], &x[i]);
+                for j in 0..IO {
+                    c += (w[i][j] + w[i + width][j]) * (x[i][j] + x[i + width][j]);
+                }
+            }
+            ps.add_scalars(&[a, c]);
+            let t = ps.sample();
+            point.push(t);
+            for table in [&mut w, &mut x] {
+                let (lo, hi) = table.split_at_mut(width);
+                for (a, &b) in lo.as_flattened_mut().iter_mut().zip(hi.as_flattened()) {
+                    *a += t * (*a + b);
+                }
+            }
+        }
+        point.reverse();
+        point
+    }
+
+    #[test]
+    fn grouped_rounds_match_every_dense_message() -> Result<()> {
+        crate::select_test_guest();
+        let batch: Batch =
+            bincode::deserialize(include_bytes!("../../../lean/tests/vectors/pair.batch"))?;
+        let (statement, prefix, _) = prepare(&batch)?;
+        let (mut ctx, _) = Instance::parse(&statement, &prefix)?;
+        let paths = ctx.paths.clone();
+        // Repeating two schedules exercises arbitrary partial halves and
+        // both allocation paths without proving any additional signatures.
+        for n in [1, 2, 3, 8, 11, 31, 152] {
+            ctx.paths = paths.iter().copied().cycle().take(n).collect();
+            let rows: Vec<[u64; 64]> = (0..ctx.active())
+                .map(|i| {
+                    std::array::from_fn(|j| {
+                        ((64 * i + j) as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15)
+                    })
+                })
+                .collect();
+            let init = || ProverState::new(domain(1).words(), ctx.seed.words());
+            let mut expected = init();
+            let point = dense(&mut expected, &ctx, &rows);
+            let transcript = expected.into_proof();
+            let words = ctx.active() * (size_of::<GroupedRow>() / size_of::<u64>());
+            let mut dirty = vec![u64::MAX; words + 1];
+            for scratch in [&mut [][..], &mut dirty[..]] {
+                let mut actual = init();
+                assert_eq!(prove(&mut actual, &ctx, &rows, scratch), point);
+                assert_eq!(actual.into_proof(), transcript);
+            }
+            assert_eq!(dirty[words], u64::MAX);
+        }
+        assert!(ctx.active() * size_of::<GroupedRow>() >= ZEROED_BYTES);
+        Ok(())
+    }
 }

@@ -3,7 +3,7 @@
 //! The sumcheck polynomial is eq(r,t) F(t), cubic in each variable. We
 //! factor out the current equality coordinate, so each message is quadratic.
 
-use crate::circuit::{TRIPLES, Triple, for_each_wire, wires};
+use crate::circuit::{TRIPLES, Triple, for_each_wire, for_each_wire_at, wires};
 use crate::{CARRY_BITS, USED_BITS, WORDS};
 use anyhow::{Result, ensure};
 use primitives::field::{F192 as F, F192Unreduced, powers};
@@ -66,7 +66,102 @@ impl Reduction {
 // A column of each triple holds one bit per call. The Boolean circuit runs
 // on 64 calls at a time and its largest intermediate stays packed.
 type Pair = [u64; 2];
-type Planes = Vec<Vec<Pair>>;
+
+struct PlaneSums {
+    first: [F; 32],
+    // Low, high and mixed products for the next interpolation. Round
+    // two reuses the first four slots after round one has consumed them.
+    products: [[F; 3]; 16],
+}
+
+// A field element has three u64 coefficients. On AVX2, keep the
+// entire bucket in one aligned 256-bit vector. The last lane mirrors
+// the third coefficient and never participates in the field arithmetic.
+#[derive(Clone, Copy, Default)]
+#[repr(C)]
+#[cfg_attr(all(target_arch = "x86_64", target_feature = "avx2"), repr(align(32)))]
+struct Bucket {
+    value: F,
+    #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
+    duplicate: u64,
+}
+
+impl Bucket {
+    #[inline(always)]
+    fn add(&mut self, weight: F) {
+        self.value += weight;
+        #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
+        {
+            self.duplicate ^= weight.c2;
+        }
+    }
+}
+
+// One five-bit key for each four calls. Bits 0 and 2 hold the two
+// adjacent-pair products. Bits 1, 3 and 4 are the low, high and mixed
+// products for the next round. The two rounds now share 16 KiB of
+// aligned buckets on AVX2.
+struct Histograms([[Bucket; 32]; 16]);
+
+impl Histograms {
+    fn new() -> Self {
+        Self([[Bucket::default(); 32]; 16])
+    }
+
+    #[inline(always)]
+    fn add(&mut self, x: u64, y: u64, w: F) {
+        let adjacent = (x ^ (x >> 1)) & (y ^ (y >> 1));
+        let x = x ^ (x >> 2);
+        let y = y ^ (y >> 2);
+        let diagonal = x & y;
+        let mix = (x ^ (x >> 1)) & (y ^ (y >> 1));
+        let packed = (adjacent & 0x5555_5555_5555_5555)
+            | ((diagonal & 0x1111_1111_1111_1111) << 1)
+            | ((diagonal & 0x2222_2222_2222_2222) << 2);
+        // Unpack alternate nibbles into bytes to make room for bit 4.
+        let low = (packed & 0x0f0f_0f0f_0f0f_0f0f) | ((mix & 0x0101_0101_0101_0101) << 4);
+        let high = ((packed >> 4) & 0x0f0f_0f0f_0f0f_0f0f) | (mix & 0x1010_1010_1010_1010);
+        for ((pair, a), b) in self
+            .0
+            .as_chunks_mut::<2>()
+            .0
+            .iter_mut()
+            .zip(low.to_le_bytes())
+            .zip(high.to_le_bytes())
+        {
+            pair[0][usize::from(a & 31)].add(w);
+            pair[1][usize::from(b & 31)].add(w);
+        }
+    }
+
+    fn finish(mut self) -> PlaneSums {
+        let mut first = [F::ZERO; 32];
+        let mut products = [[F::ZERO; 3]; 16];
+        for (i, bins) in self.0.iter_mut().enumerate() {
+            let mut bits = [F::ZERO; 5];
+            bit_sums(bins, &mut bits);
+            first[2 * i] = bits[0];
+            first[2 * i + 1] = bits[2];
+            products[i] = [bits[1], bits[3], bits[4]];
+        }
+        PlaneSums { first, products }
+    }
+}
+
+// Return the sum of weights with each key bit set. At every step the
+// upper half selects that bit, then adding it into the lower half
+// marginalizes the bit for the remaining sums.
+fn bit_sums(buckets: &mut [Bucket], out: &mut [F]) {
+    debug_assert_eq!(buckets.len(), 1 << out.len());
+    for (i, x) in out.iter_mut().enumerate().rev() {
+        let (lo, hi) = buckets[..(2 << i)].split_at_mut(1 << i);
+        *x = F::ZERO;
+        for (a, &w) in lo.iter_mut().zip(hi.iter()) {
+            *x += w.value;
+            a.add(w.value);
+        }
+    }
+}
 
 // Swap one row and column index bit per stage. After all six stages
 // column j holds bit j of each input word, in original lane order.
@@ -90,18 +185,38 @@ fn transpose(values: &mut [u64; 64]) {
     }
 }
 
+// Give each worker local storage for short traces. At full size both
+// representations share one contiguous allocation instead.
+fn row_slices<'a, T: Clone + Default + Send + Sync>(
+    storage: &'a mut [T],
+    local: &'a mut Vec<Vec<T>>,
+    rows: usize,
+    width: usize,
+) -> Vec<&'a mut [T]> {
+    if storage.is_empty() {
+        *local = (0..rows)
+            .into_par_iter()
+            .map(|_| vec![T::default(); width])
+            .collect();
+        local.iter_mut().map(Vec::as_mut_slice).collect()
+    } else {
+        storage[..rows * width].chunks_exact_mut(width).collect()
+    }
+}
+
 fn planes(
     read: impl Fn(usize, usize) -> u64 + Sync,
     active: usize,
-    call_log: usize,
     zero_pad: bool,
-) -> Planes {
-    let chunks = (active.div_ceil(64) + usize::from(!zero_pad)).min((1 << call_log) / 64);
-    (0..chunks)
+    weights: &[F],
+    storage: &mut [&mut [Pair]],
+) -> Vec<PlaneSums> {
+    storage
         .into_par_iter()
+        .enumerate()
         .map_init(
             || vec![0u64; USED_BITS],
-            |bits, index| {
+            |bits, (index, pairs)| {
                 for (word, dst) in bits.as_chunks_mut::<64>().0.iter_mut().enumerate() {
                     *dst = core::array::from_fn(|lane| read(index * 64 + lane, word));
                     transpose(dst);
@@ -112,14 +227,15 @@ fn planes(
                 } else {
                     u64::MAX
                 };
-                let mut pairs = Vec::with_capacity(CARRY_BITS);
+                let mut hist = Histograms::new();
                 for_each_wire(bits, mask, |i, g| {
                     debug_assert_eq!(g.x & g.y, g.z);
                     if i < CARRY_BITS {
-                        pairs.push([g.x, g.y]);
+                        pairs[i] = [g.x, g.y];
+                        hist.add(g.x, g.y, weights[i]);
                     }
                 });
-                pairs
+                hist.finish()
             },
         )
         .collect()
@@ -141,189 +257,256 @@ pub fn byte_tables(eq: &[F]) -> Vec<[F; 256]> {
         .collect()
 }
 
-// In round zero the products are bits. A single pass over 64 packed
-// calls gives 32 pair differences. Accumulate eight 4-bit histograms
-// instead of scanning the entire gate table 32 times.
-fn first_round(chunk: &[Pair], weights: &[F], output: &mut [F]) {
-    let mut buckets = [[F::ZERO; 16]; 8];
-    for (&[x, y], &w) in chunk.iter().zip(weights) {
-        let m = ((x ^ (x >> 1)) & (y ^ (y >> 1))) & 0x5555_5555_5555_5555;
-        let m = (m | (m >> 1)) & 0x3333_3333_3333_3333;
-        let m = (m | (m >> 2)) & 0x0f0f_0f0f_0f0f_0f0f;
-        for (t, b) in buckets.iter_mut().zip(m.to_le_bytes()) {
-            t[usize::from(b & 15)] += w;
+// A pair containing zero contributes nothing. Multiplication commutes,
+// leaving 15*16/2 = 120 unordered nonzero pairs. Store row h at
+// h*(h-1)/2 + 1 through h*(h+1)/2. Reserve index 0 for all zero products.
+const PRODUCT_KEY: [u8; 256] = {
+    let mut index = [0; 256];
+    let mut h = 1;
+    while h <= 15 {
+        let mut l = 1;
+        while l <= h {
+            let key = (h * (h - 1) / 2 + l) as u8;
+            index[16 * h + l] = key;
+            index[16 * l + h] = key;
+            l += 1;
         }
+        h += 1;
     }
-    for (dst, b) in output.as_chunks_mut::<4>().0.iter_mut().zip(&buckets) {
-        for (i, d) in dst.iter_mut().enumerate() {
-            *d = b
-                .iter()
-                .enumerate()
-                .filter(|(j, _)| j & (1 << i) != 0)
-                .map(|(_, w)| *w)
-                .sum();
-        }
-    }
-}
+    index
+};
 
-// In round one each side has two bits. Recover the cross term by
-// polarization. Three binary products per pair fit into each nibble.
-fn second_round(chunk: &[Pair], weights: &[F], t: F, output: &mut [F]) {
-    let mut buckets = [[F::ZERO; 64]; 8];
-    for (&[x, y], &w) in chunk.iter().zip(weights) {
-        let x = x ^ (x >> 2);
-        let y = y ^ (y >> 2);
-        let diagonal = (x & y) & 0x3333_3333_3333_3333;
-        let mix = ((x ^ (x >> 1)) & (y ^ (y >> 1))) & 0x1111_1111_1111_1111;
-        let m = diagonal | (mix << 2);
-        for (bucket, byte) in buckets.iter_mut().zip(m.to_le_bytes()) {
-            let key = (byte & 7) | ((byte >> 1) & 56);
-            bucket[key as usize] += w;
-        }
-    }
-    for (dst, bucket) in output.as_chunks_mut::<2>().0.iter_mut().zip(&buckets) {
-        let mut sums = [[F::ZERO; 8]; 2];
-        for (i, &v) in bucket.iter().enumerate() {
-            sums[0][i & 7] += v;
-            sums[1][i >> 3] += v;
-        }
-        for (v, s) in dst.iter_mut().zip(sums) {
-            let a = s[1] + s[3] + s[5] + s[7];
-            let b = s[2] + s[3] + s[6] + s[7];
-            let c = s[4] + s[5] + s[6] + s[7];
-            *v = a + t * (a + b + (F::ONE + t) * c);
-        }
-    }
-}
-
-// Two four-bit deltas fit in one byte. Group weights before field
-// multiplication. The same 256 products serve the entire round.
-fn nibble_products(prefix: &[F]) -> [F; 256] {
+fn nibble_products(prefix: &[F]) -> [F; 128] {
     let eval = &byte_tables(&eq_table_serial(&prefix[..2]))[0];
-    core::array::from_fn(|i| eval[i & 15] * eval[i >> 4])
+    let mut table = [F::ZERO; 128];
+    for h in 1..16 {
+        for l in 1..=h {
+            table[usize::from(PRODUCT_KEY[16 * h + l])] = eval[l] * eval[h];
+        }
+    }
+    table
 }
 
 #[inline]
-fn bucket_sum(buckets: &[F; 256], products: &[F; 256]) -> F {
+fn bucket_sum<const N: usize>(buckets: &[Bucket; N], products: &[F; N]) -> F {
     let mut sum = F192Unreduced::ZERO;
     for (&v, &p) in buckets.iter().zip(products) {
-        sum ^= v.mul_unreduced(p);
+        sum ^= v.value.mul_unreduced(p);
     }
     sum.reduce()
 }
 
-fn nibble_round(chunk: &[Pair], weights: &[F], products: &[F; 256], dst: &mut [F]) {
-    // Four tables per pass keep all writes within 24 KiB.
-    for (half, output) in dst.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-        let mut buckets = [[F::ZERO; 256]; 4];
-        for (&[x, y], &w) in chunk.iter().zip(weights) {
-            let a = (x ^ (x >> 4)) & 0x0f0f_0f0f_0f0f_0f0f;
-            let b = (y ^ (y << 4)) & 0xf0f0_f0f0_f0f0_f0f0;
-            let keys = ((a | b) >> (32 * half)) as u32;
-            for (bucket, key) in buckets.iter_mut().zip(keys.to_le_bytes()) {
-                bucket[key as usize] += w;
-            }
-        }
-        for (v, bucket) in output.iter_mut().zip(&buckets) {
-            *v = bucket_sum(bucket, products);
-        }
-    }
-}
-
-fn byte_round(chunk: &[Pair], weights: &[F], products: &[F; 256], shift: usize, t: F) -> F {
-    // Interpolate the two nibbles. In characteristic two the product
-    // equals lo + t*(lo + hi + (1+t)*mixed), where mixed multiplies
-    // the XORs of the two halves of each operand.
-    let mut buckets = [[F::ZERO; 256]; 3];
+// The first two keys multiply four-bit deltas for round two. In the
+// same 16 calls, the last three keys split the eight-bit deltas for
+// round three into two halves and their XOR. All use the same table.
+fn nibble_and_byte_sums(
+    chunk: &[Pair],
+    weights: &[F],
+    products: &[F; 128],
+    shift: usize,
+) -> [F; 5] {
+    let mut buckets = [[Bucket::default(); 128]; 5];
     for (&[x, y], &w) in chunk.iter().zip(weights) {
-        let a = ((x ^ (x >> 8)) >> shift) as u8;
-        let b = ((y ^ (y >> 8)) >> shift) as u8;
+        let x = x >> shift;
+        let y = y >> shift;
+        let keys = ((x ^ (x >> 4)) & 0x0f0f) | ((y ^ (y << 4)) & 0xf0f0);
+        let [p, q] = (keys as u16).to_le_bytes();
+        let a = (x ^ (x >> 8)) as u8;
+        let b = (y ^ (y >> 8)) as u8;
         let lo = (a & 15) | (b << 4);
         let hi = (a >> 4) | (b & 240);
-        buckets[0][lo as usize] += w;
-        buckets[1][hi as usize] += w;
-        buckets[2][(lo ^ hi) as usize] += w;
+        for (bucket, key) in buckets.iter_mut().zip([p, q, lo, hi, lo ^ hi]) {
+            bucket[usize::from(PRODUCT_KEY[usize::from(key)] & 127)].add(w);
+        }
     }
-    let [lo, hi, mixed] = buckets.each_ref().map(|b| bucket_sum(b, products));
-    lo + t * (lo + hi + (F::ONE + t) * mixed)
+    buckets.each_ref().map(|b| bucket_sum(b, products))
 }
 
-// Once the difference spans 16 or 32 calls, evaluate both factors
-// with two or four byte lookups. Process four independent gates at a
-// time so the field backend can vectorize both multiplications.
+// Only accumulate challenge-independent terms in advance. The next
+// challenge is sampled from the transcript after binding each message.
+fn early_curvature(
+    columns: &mut [PlaneSums],
+    storage: &[&[Pair]],
+    weights: &[F],
+    prefix: &[F],
+    pairs: usize,
+) -> Vec<F> {
+    let mut out = vec![F::ZERO; pairs];
+    let products = (prefix.len() == 2).then(|| nibble_products(prefix));
+    out.par_chunks_exact_mut(32 >> prefix.len())
+        .zip(columns)
+        .zip(storage)
+        .with_min_len(if prefix.len() == 2 { 1 } else { 8 })
+        .for_each(|((dst, column), chunk)| {
+            match prefix {
+                [] => dst.copy_from_slice(&column.first),
+                [_, _] => {
+                    let products = products.as_ref().unwrap();
+                    for (i, v) in dst.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+                        let [p, q, a, b, c] =
+                            nibble_and_byte_sums(chunk, weights, products, 16 * i);
+                        *v = [p, q];
+                        column.products[i] = [a, b, c];
+                    }
+                }
+                [t] | [_, _, t] => {
+                    // In characteristic two, the folded product is
+                    // lo + t*(lo + hi + (1+t)*mixed).
+                    for (v, &[lo, hi, mixed]) in dst.iter_mut().zip(&column.products) {
+                        *v = lo + *t * (lo + hi + (F::ONE + *t) * mixed);
+                    }
+                }
+                _ => unreachable!(),
+            }
+        });
+    out
+}
+
+// A 16- or 32-call difference fits in a single word. Multiply the
+// left factor by the gate weight, then group the result by each byte
+// of the right factor. This replaces a second multiplication per gate
+// with one dot product per byte position for the entire stripe.
 fn packed_products<const N: usize>(
     gates: &[Pair],
     weights: &[F],
     tables: &[[F; 256]; N],
     shift: usize,
 ) -> F {
-    let delta = |bits: u64| {
-        let x = ((bits ^ (bits >> (N * 8))) >> shift).to_le_bytes();
+    let difference = |bits: u64| ((bits ^ (bits >> (N * 8))) >> shift).to_le_bytes();
+    let left = |bits: u64| {
+        let x = difference(bits);
         let mut sum = F::ZERO;
         for i in 0..N {
-            sum += tables[i][x[i] as usize]
+            sum += tables[i][x[i] as usize];
         }
         sum
     };
-    let mut sums = [F192Unreduced::ZERO; 4];
+    let mut buckets = [[Bucket::default(); 256]; N];
+    let mut accumulate = |bits: u64, value: F| {
+        let y = difference(bits);
+        for i in 0..N {
+            buckets[i][y[i] as usize].add(value);
+        }
+    };
     let (g, gt) = gates.as_chunks::<4>();
     let (w, wt) = weights.as_chunks::<4>();
     for (gs, ws) in g.iter().zip(w) {
-        let xy = primitives::field::mul4(gs.map(|g| delta(g[0])), gs.map(|g| delta(g[1])));
-        for (d, v) in sums
-            .iter_mut()
-            .zip(primitives::field::mul_unreduced4(xy, *ws))
-        {
-            *d ^= v;
+        let weighted = primitives::field::mul4(gs.map(|p| left(p[0])), *ws);
+        for (gate, v) in gs.iter().zip(weighted) {
+            accumulate(gate[1], v);
         }
     }
-    for (g, &w) in gt.iter().zip(wt) {
-        sums[0] ^= (delta(g[0]) * delta(g[1])).mul_unreduced(w);
+    for (&[x, y], &weight) in gt.iter().zip(wt) {
+        accumulate(y, weight * left(x));
     }
-    sums.into_iter().map(|x| x.reduce()).sum()
+    buckets
+        .iter()
+        .zip(tables)
+        .map(|(b, t)| bucket_sum(b, t))
+        .sum()
+}
+
+// For 64 or more calls, evaluate both differences directly. The flat
+// prover only reaches one or two words per difference. Make those
+// counts visible to the optimizer and retain the general standalone path.
+#[inline(always)]
+fn wide_products(planes: &[&[Pair]], weights: &[F], start: usize, blocks: &[[[F; 256]; 8]]) -> F {
+    let mut acc = F192Unreduced::ZERO;
+    for (offset, &weight) in weights.iter().enumerate() {
+        let j = start + offset;
+        let mut x = F::ZERO;
+        let mut y = F::ZERO;
+        for (k, block) in blocks.iter().enumerate() {
+            let a = planes[k][j];
+            let b = planes[k + blocks.len()][j];
+            let dx = (a[0] ^ b[0]).to_le_bytes();
+            let dy = (a[1] ^ b[1]).to_le_bytes();
+            for i in 0..8 {
+                x += block[i][dx[i] as usize];
+                y += block[i][dy[i] as usize];
+            }
+        }
+        acc ^= (x * y).mul_unreduced(weight);
+    }
+    acc.reduce()
+}
+
+// For one or two words per difference, transpose a tile of 64 gates
+// into byte columns. BitFold evaluates all 64 left or right inputs
+// against the same equality weights. Keep four products in flight.
+fn folded_products<const BYTES: usize>(
+    planes: &[&[Pair]],
+    weights: &[F],
+    start: usize,
+    fold: &primitives::bit_fold::BitFold,
+) -> F {
+    use primitives::field::{mul_unreduced4, mul4};
+    let (tiles, remainder) = weights.as_chunks::<64>();
+    assert!(remainder.is_empty());
+    let mut acc = F192Unreduced::ZERO;
+    for (i, ws) in tiles.iter().enumerate() {
+        let first = start + 64 * i;
+        let mut xs = [[0u8; 64]; BYTES];
+        let mut ys = [[0u8; 64]; BYTES];
+        for k in 0..BYTES / 8 {
+            let lo = &planes[k][first..first + 64];
+            let hi = &planes[k + BYTES / 8][first..first + 64];
+            for j in 0..64 {
+                let x = (lo[j][0] ^ hi[j][0]).to_le_bytes();
+                let y = (lo[j][1] ^ hi[j][1]).to_le_bytes();
+                for b in 0..8 {
+                    xs[8 * k + b][j] = x[b];
+                    ys[8 * k + b][j] = y[b];
+                }
+            }
+        }
+        let mut left = [F::ZERO; 64];
+        let mut right = [F::ZERO; 64];
+        fold.fold_columns(&xs, &mut left);
+        fold.fold_columns(&ys, &mut right);
+        for ((l, r), w) in left
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(right.as_chunks::<4>().0)
+            .zip(ws.as_chunks::<4>().0)
+        {
+            for product in mul_unreduced4(mul4(*l, *r), *w) {
+                acc ^= product;
+            }
+        }
+    }
+    acc.reduce()
 }
 
 // F((1+t)a+t b) = F(a) + t(F(a)+F(b)) + t(1+t) D(a,b).
 // Only the quadratic part D needs fresh products. The linear z terms
 // have zero second difference, including the final output relations.
 fn curvature(p: &[&[Pair]], weights: &[F], prefix: &[F], pairs: usize, active: usize) -> Vec<F> {
-    if prefix.len() <= 1 {
-        let mut out = vec![F::ZERO; pairs];
-        out.par_chunks_exact_mut(32 >> prefix.len())
-            .zip(&p[..active.div_ceil(64).min(p.len())])
-            .for_each(|(dst, chunk)| match prefix {
-                [] => first_round(chunk, weights, dst),
-                [t] => second_round(chunk, weights, *t, dst),
-                _ => unreachable!(),
-            });
-        return out;
-    }
-    if prefix.len() == 2 || prefix.len() == 3 {
-        let products = nibble_products(prefix);
-        let mut out = vec![F::ZERO; pairs];
-        let used = active.div_ceil(64).min(p.len());
-        if prefix.len() == 2 {
-            out.par_chunks_exact_mut(8)
-                .zip(&p[..used])
-                .for_each(|(dst, chunk)| nibble_round(chunk, weights, &products, dst));
-        } else {
-            out.par_iter_mut()
-                .take(used * 4)
-                .enumerate()
-                .for_each(|(i, dst)| {
-                    *dst = byte_round(p[i / 4], weights, &products, 16 * (i % 4), prefix[2])
-                });
-        }
-        return out;
-    }
     let eq = eq_table_serial(prefix);
     let width = eq.len();
-    let tables = byte_tables(&eq);
+    let use_fold = cfg!(all(
+        target_arch = "x86_64",
+        target_feature = "avx2",
+        target_feature = "gfni"
+    )) && matches!(width, 64 | 128)
+        && weights.len().is_multiple_of(64);
+    let fold = use_fold.then(|| primitives::bit_fold::BitFold::new(&eq));
+    let tables = if use_fold {
+        Vec::new()
+    } else {
+        byte_tables(&eq)
+    };
 
     // Near the end of the sumcheck only one or two call pairs
     // remain. Parallelize across gates as well on these rounds.
     let stripes = (64usize / pairs).max(1);
     let chunk = weights.len().div_ceil(stripes);
+    let chunk = if use_fold {
+        chunk.next_multiple_of(64)
+    } else {
+        chunk
+    };
     let partial: Vec<F> = (0..pairs * stripes)
         .into_par_iter()
         .map(|part| {
@@ -334,40 +517,35 @@ fn curvature(p: &[&[Pair]], weights: &[F], prefix: &[F], pairs: usize, active: u
                 return F::ZERO;
             }
             let base = pos / 64;
-            let mut acc = F192Unreduced::ZERO;
-            let start = (part % stripes) * chunk;
+            let start = ((part % stripes) * chunk).min(weights.len());
             let end = (start + chunk).min(weights.len());
-            if width < 64 {
-                let g = &p[base][start..end];
-                let w = &weights[start..end];
-                return match width {
-                    16 => {
-                        packed_products::<2>(g, w, tables.as_slice().try_into().unwrap(), pos % 64)
-                    }
-                    32 => {
-                        packed_products::<4>(g, w, tables.as_slice().try_into().unwrap(), pos % 64)
-                    }
-                    _ => unreachable!(),
+            let w = &weights[start..end];
+            let blocks = tables.as_chunks::<8>().0;
+            let planes = &p[base..];
+            if let Some(fold) = &fold {
+                return if width == 64 {
+                    folded_products::<8>(planes, w, start, fold)
+                } else {
+                    folded_products::<16>(planes, w, start, fold)
                 };
             }
-            for (offset, &weight) in weights[start..end].iter().enumerate() {
-                let j = start + offset;
-                let mut x = F::ZERO;
-                let mut y = F::ZERO;
-                // Read each pair once for all eight byte lookups.
-                for (k, block) in tables.as_chunks::<8>().0.iter().enumerate() {
-                    let a = p[base + k][j];
-                    let b = p[base + k + width / 64][j];
-                    let dx = (a[0] ^ b[0]).to_le_bytes();
-                    let dy = (a[1] ^ b[1]).to_le_bytes();
-                    for i in 0..8 {
-                        x += block[i][dx[i] as usize];
-                        y += block[i][dy[i] as usize];
-                    }
-                }
-                acc ^= (x * y).mul_unreduced(weight);
+            match width {
+                16 => packed_products::<2>(
+                    &planes[0][start..end],
+                    w,
+                    tables.as_slice().try_into().unwrap(),
+                    pos % 64,
+                ),
+                32 => packed_products::<4>(
+                    &planes[0][start..end],
+                    w,
+                    tables.as_slice().try_into().unwrap(),
+                    pos % 64,
+                ),
+                64 => wide_products(planes, w, start, &blocks[..1]),
+                128 => wide_products(planes, w, start, &blocks[..2]),
+                _ => wide_products(planes, w, start, blocks),
             }
-            acc.reduce()
         })
         .collect();
     partial
@@ -383,126 +561,125 @@ pub fn prove(
     active: usize,
 ) -> Result<(Reduction, Vec<F>)> {
     let call_log = trace.len().ilog2() as usize;
-    Ok(prove_inner(challenge, |i, j| trace[i][j], active, call_log, None)?.0)
+    Ok(prove_inner(
+        challenge,
+        |i, j| trace[i][j],
+        active,
+        call_log,
+        None,
+        &mut [],
+    )?
+    .0)
 }
 
-// Sum several byte lookups per destination load and store.
-#[inline]
-fn fold_tables<const N: usize>(
-    read: &impl Fn(usize, usize) -> u64,
-    base: usize,
-    start: usize,
-    words: &mut [[F; 64]],
-    tables: &[[F; 256]; N],
-) {
-    for (word, dst) in words.iter_mut().enumerate() {
-        let mut folded = [[0u8; 64]; N];
-        for (k, bits) in folded.iter_mut().enumerate() {
-            let mut input = [0u8; 64];
-            for (lane, a) in input.as_chunks_mut::<8>().0.iter_mut().enumerate() {
-                *a = read(base + k * 8 + lane, start + word).to_le_bytes();
-            }
-            primitives::bits::bit_transpose_64bytes(&input, bits);
-        }
-        for (i, v) in dst.iter_mut().enumerate() {
-            for k in 0..N {
-                *v += tables[k][folded[k][i] as usize];
-            }
-        }
+pub(super) const DENSE_LOG: usize = 8;
+
+// Every packed plane casts to a whole number of extension-field elements.
+// Two planes suffice for one dense row including its active-row selector.
+const PLANE_BYTES: usize = CARRY_BITS * size_of::<Pair>();
+const _: () = assert!(align_of::<Pair>() >= align_of::<F>());
+const _: () = assert!(PLANE_BYTES.is_multiple_of(size_of::<F>()));
+const _: () = assert!(2 * PLANE_BYTES >= (USED_BITS + 1) * size_of::<F>());
+
+// Each column byte holds one witness bit from eight consecutive calls.
+// leanVM folds all 64 bits of a word against the same equality weights.
+fn dense_row_builder(
+    read: impl Fn(usize, usize) -> u64 + Sync,
+    active: usize,
+    eq: Vec<F>,
+) -> impl Fn(usize, &mut [F]) + Sync {
+    const CHUNKS: usize = (1 << DENSE_LOG) / 8;
+    assert_eq!(eq.len(), 1 << DENSE_LOG);
+    let fold = primitives::bit_fold::BitFold::new(&eq);
+    move |idx, out| {
+        let base = idx * eq.len();
+        let n = (active - base).min(eq.len());
+        out[..USED_BITS]
+            .par_chunks_exact_mut(64)
+            .enumerate()
+            .with_min_len(8)
+            .for_each(|(word, dst)| {
+                let mut cols = [[0u8; 64]; CHUNKS];
+                for (k, col) in cols[..n.div_ceil(8)].iter_mut().enumerate() {
+                    let mut input = [0u8; 64];
+                    for (lane, a) in input.as_chunks_mut::<8>().0.iter_mut().enumerate() {
+                        *a = read(base + 8 * k + lane, word).to_le_bytes();
+                    }
+                    primitives::bits::bit_transpose_64bytes(&input, col);
+                }
+                fold.fold_columns(&cols, dst.try_into().unwrap());
+            });
+        out[USED_BITS] = eq[..n].iter().copied().sum();
     }
 }
 
-// The first eight coordinates cover 256 calls. Switch representations
-// before the packed lookups outgrow the cache. This is independent of
-// the block size used for the final commitment opening.
-const DENSE_LOG: usize = 8;
-
-// Collapse each group of 2^point.len() zero-padded calls to a field row.
-fn dense_rows(
-    read: impl Fn(usize, usize) -> u64 + Sync,
-    active: usize,
-    point: &[F],
-) -> Vec<Vec<F>> {
-    let eq = eq_table_serial(point);
-    let tables = byte_tables(&eq);
-    (0..active.div_ceil(eq.len()))
-        .into_par_iter()
-        .map(|idx| {
-            let base = idx * eq.len();
-            let n = (active - base).min(eq.len());
-            let mut out = vec![F::ZERO; USED_BITS + 1];
-            // Divide the columns between workers even for a single block.
-            // Keep each tile of output hot while streaming over byte tables.
-            const TILE: usize = 8;
-            out[..USED_BITS]
-                .par_chunks_mut(TILE * 64)
-                .enumerate()
-                .for_each(|(tile, chunk)| {
-                    let words = chunk.as_chunks_mut::<64>().0;
-                    let tables = &tables[..n.div_ceil(8)];
-                    let (groups, tail) = tables.as_chunks::<4>();
-                    for (group, ts) in groups.iter().enumerate() {
-                        fold_tables(&read, base + group * 32, tile * TILE, words, ts);
-                    }
-                    for (j, table) in tail.iter().enumerate() {
-                        fold_tables(
-                            &read,
-                            base + groups.len() * 32 + j * 8,
-                            tile * TILE,
-                            words,
-                            std::array::from_ref(table),
-                        );
-                    }
-                });
-            out[USED_BITS] = eq[..n].iter().copied().sum();
-            out
-        })
-        .collect()
-}
-
-// The polar term uses only differences of linear forms. Apply the
-// circuit to each difference once and immediately consume its products.
-// Keep just one folded witness per block instead of rereading all planes.
-fn dense_curvature(rows: &[Vec<F>], weights: &[F], pairs: usize) -> Vec<F> {
-    let mut d = vec![F::ZERO; pairs];
-    rows.par_chunks(2).zip(d.par_iter_mut()).for_each_init(
-        || vec![F::ZERO; USED_BITS + 1],
-        |delta, (ab, value)| {
-            if let [a, b] = ab {
-                for ((v, &l), &r) in delta.iter_mut().zip(a).zip(b) {
-                    *v = l + r;
-                }
-            } else {
-                delta.copy_from_slice(&ab[0]);
-            }
-            let mut acc = F192Unreduced::ZERO;
-            for_each_wire(&delta[..USED_BITS], delta[USED_BITS], |i, g| {
-                if i < CARRY_BITS {
-                    acc ^= (g.x * g.y).mul_unreduced(weights[i]);
-                }
-            });
-            *value = acc.reduce();
-        },
-    );
-    d
-}
-
-fn fold_dense(rows: &mut Vec<Vec<F>>, t: F) {
-    rows.par_chunks_mut(2).for_each(|ab| {
-        if let [a, b] = ab {
+fn fold_pair(rows: &mut [&mut [F]], t: F) {
+    match rows {
+        [a, b] => {
             for (l, &r) in a.iter_mut().zip(b.iter()) {
                 *l += t * (*l + r);
             }
-        } else {
-            for v in &mut ab[0] {
+        }
+        [a] => {
+            for v in a.iter_mut() {
                 *v += t * *v;
             }
         }
-    });
-    for i in 0..rows.len().div_ceil(2) {
-        rows.swap(i, 2 * i);
+        _ => unreachable!("expected a row and its optional sibling"),
     }
-    rows.truncate(rows.len().div_ceil(2));
+}
+
+// Once the previous challenge is bound, fold two adjacent pairs and
+// immediately evaluate the circuit on the difference of their results.
+// The first step builds its own rows from packed words. Later steps
+// only use the rows retained by the previous step.
+fn dense_step(
+    rows: &mut Vec<&mut [F]>,
+    weights: &[F],
+    pairs: usize,
+    previous: Option<F>,
+    build: &(impl Fn(usize, &mut [F]) + Sync),
+) -> Vec<F> {
+    let stride = if previous.is_some() { 2 } else { 1 };
+    assert!(rows.len().div_ceil(2 * stride) <= pairs);
+    let mut d = vec![F::ZERO; pairs];
+    rows.par_chunks_mut(2 * stride)
+        .zip(d.par_iter_mut())
+        .enumerate()
+        .for_each(|(idx, (ab, value))| {
+            if let Some(t) = previous {
+                for pair in ab.chunks_mut(2) {
+                    fold_pair(pair, t);
+                }
+            } else {
+                for (j, row) in ab.iter_mut().enumerate() {
+                    build(2 * idx + j, row);
+                }
+            }
+            let mut acc = F192Unreduced::ZERO;
+            let consume = |i: usize, g: Triple| {
+                if i < CARRY_BITS {
+                    acc ^= (g.x * g.y).mul_unreduced(weights[i]);
+                }
+            };
+            let a = &*ab[0];
+            if let Some(b) = ab.get(stride) {
+                for_each_wire_at(|i| a[i] + b[i], a[USED_BITS] + b[USED_BITS], consume);
+            } else {
+                for_each_wire(&a[..USED_BITS], a[USED_BITS], consume);
+            }
+            *value = acc.reduce();
+        });
+    if previous.is_some() {
+        // Only the row references move. Each pair's low row now holds
+        // the witness needed by the block opening and the next step.
+        let n = rows.len().div_ceil(2);
+        for i in 0..n {
+            rows.swap(i, 2 * i);
+        }
+        rows.truncate(n);
+    }
+    d
 }
 
 /// With zero padding, the packed opening needs the evaluation at the
@@ -513,6 +690,61 @@ pub struct BlockRows {
     pub folded: Vec<F>,
 }
 
+// The selector factors into low weights shared by every tile and
+// one high weight per tile. Keep the low table within 24 KiB.
+fn coefficients(selector: &[F], values: &[F], d: &[F]) -> [F; 3] {
+    let (low, high) = selector.split_at(selector.len().min(10));
+    let low = eq_table_serial(low);
+    let high = eq_table_serial(high);
+    assert_eq!(low.len() * high.len(), d.len());
+    assert!(values.is_empty() || values.len() == 2 * d.len());
+    d.par_chunks_exact(low.len())
+        .zip_eq(high.par_iter())
+        .enumerate()
+        .map(|(i, (chunk, &weight))| {
+            let mut sums = [F192Unreduced::ZERO; 3];
+            if values.is_empty() {
+                // Every original Boolean row has zero residual, so
+                // the first round's polynomial is t(1+t) times d.
+                for (&w, &delta) in low.iter().zip(chunk) {
+                    sums[2] ^= w.mul_unreduced(delta);
+                }
+                let c = sums[2].reduce() * weight;
+                return [F::ZERO, c, c];
+            }
+            let pairs = values.as_chunks::<2>().0;
+            let start = i * low.len();
+            for ((&w, &delta), &[a, b]) in low.iter().zip(chunk).zip(&pairs[start..]) {
+                sums[0] ^= w.mul_unreduced(a);
+                sums[1] ^= w.mul_unreduced(a + b + delta);
+                sums[2] ^= w.mul_unreduced(delta);
+            }
+            sums.map(|s| s.reduce() * weight)
+        })
+        .reduce(
+            || [F::ZERO; 3],
+            |a, b| core::array::from_fn(|i| a[i] + b[i]),
+        )
+}
+
+// The round message is already bound before this call. Reuse the
+// curvature buffer for the next round's values.
+fn fold_values(values: &[F], d: &mut [F], t: F) {
+    let polar = t * (F::ONE + t);
+    if values.is_empty() {
+        d.par_iter_mut()
+            .with_min_len(1024)
+            .for_each(|v| *v *= polar);
+    } else {
+        d.par_iter_mut()
+            .zip_eq(values.par_chunks_exact(2))
+            .with_min_len(1024)
+            .for_each(|(v, pair)| {
+                *v = pair[0] + t * (pair[0] + pair[1]) + polar * *v;
+            });
+    }
+}
+
 type TranscriptResult = (Reduction, Vec<F>);
 type Reduced = (TranscriptResult, BlockRows);
 pub(super) fn prove_inner(
@@ -521,79 +753,109 @@ pub(super) fn prove_inner(
     active: usize,
     call_log: usize,
     block_log: Option<usize>,
+    storage: &mut [Pair],
 ) -> Result<Reduced> {
     let zero_pad = block_log.is_some();
 
-    let mut columns = planes(&read, active, call_log, zero_pad);
-    let zeros = vec![[0, 0]; CARRY_BITS];
-    let mut dense = Vec::new();
-    let mut blocks = Vec::new();
     let mut reduction = Reduction::new(
         challenge(&[]),
         (0..call_log).map(|_| challenge(&[])).collect(),
     );
-    // The witness builder checks all Boolean rows. Each starts at zero.
-    let mut values = vec![F::ZERO; 1 << call_log];
+    // Standalone traces repeat the final row. Store an extra plane of
+    // repetitions if space permits. Block traces share a zero plane.
+    let chunks = (active.div_ceil(64) + usize::from(!zero_pad)).min((1 << call_log) / 64);
+    debug_assert!(storage.is_empty() || storage.len() == chunks * CARRY_BITS);
+    // The Boolean witness rows all start with zero residual. The same
+    // transcript and folded residuals span both representations.
+    let mut values = Vec::new();
     let mut messages = Vec::with_capacity(3 * call_log);
-    for i in 0..call_log {
-        if zero_pad && i == DENSE_LOG {
-            columns.clear();
-            dense = dense_rows(&read, active, &reduction.point);
-        }
-        if block_log == Some(i) {
-            blocks = dense.clone();
-        }
-        let d = if dense.is_empty() {
-            let mut p: Vec<_> = columns.iter().map(Vec::as_slice).collect();
-            let pad = if zero_pad {
-                zeros.as_slice()
-            } else {
-                p[p.len() - 1]
-            };
-            p.resize((1 << call_log) / 64, pad);
-            curvature(
-                &p,
-                &reduction.weights[..CARRY_BITS],
-                &reduction.point,
-                values.len() / 2,
-                active + usize::from(zero_pad),
-            )
-        } else {
-            dense_curvature(&dense, &reduction.weights, values.len() / 2)
-        };
-        let tail = eq_table_serial(&reduction.selector[i + 1..]);
-        let mut coeff = [F::ZERO; 3];
-        for (j, &w) in tail.iter().enumerate() {
-            coeff[0] += w * values[2 * j];
-            coeff[1] += w * (values[2 * j] + values[2 * j + 1] + d[j]);
-            coeff[2] += w * d[j];
-        }
+    let mut advance = |r: &mut Reduction, mut d: Vec<F>| -> Result<F> {
+        let coeff = coefficients(&r.selector[r.point.len() + 1..], &values, &d);
         let t = challenge(&coeff);
-        if !dense.is_empty() {
-            fold_dense(&mut dense, t);
-        }
-        reduction.round(coeff, t)?;
+        r.round(coeff, t)?;
         messages.extend(coeff);
-        for (j, delta) in d.into_iter().enumerate() {
-            let a = values[2 * j];
-            let b = values[2 * j + 1];
-            values[j] = a + t * (a + b + (F::ONE + t) * delta);
+        if d.len() > 1 {
+            fold_values(&values, &mut d, t);
+            values = d;
         }
-        values.truncate(tail.len());
+        Ok(t)
+    };
+
+    // Finish every packed read before lending the same bytes to the
+    // dense rows. Only the last, repeated plane is needed for padding
+    // standalone traces. Block traces share a single zero plane.
+    {
+        let mut local = Vec::new();
+        let mut rows = row_slices(storage, &mut local, chunks, CARRY_BITS);
+        let mut columns = planes(
+            &read,
+            active,
+            zero_pad,
+            &reduction.weights[..CARRY_BITS],
+            &mut rows,
+        );
+        let mut packed: Vec<_> = rows.into_iter().map(|row| &*row).collect();
+        let zeros = vec![[0, 0]; CARRY_BITS];
+        let pad = if zero_pad {
+            zeros.as_slice()
+        } else {
+            packed[packed.len() - 1]
+        };
+        packed.resize((1 << call_log) / 64, pad);
+
+        let packed_rounds = if zero_pad { DENSE_LOG } else { call_log };
+        for i in 0..packed_rounds {
+            let pairs = 1 << (call_log - i - 1);
+            let weights = &reduction.weights[..CARRY_BITS];
+            let d = if i < 4 {
+                early_curvature(&mut columns, &packed, weights, &reduction.point, pairs)
+            } else {
+                curvature(
+                    &packed,
+                    weights,
+                    &reduction.point,
+                    pairs,
+                    active + usize::from(zero_pad),
+                )
+            };
+            advance(&mut reduction, d)?;
+        }
     }
+
     let mut rows = BlockRows::default();
     if let Some(log) = block_log {
-        // The last dense row is already the evaluation at reduction.point.
-        // Drop the selector coordinate, which the embedding computes separately.
-        let mut folded = dense.pop().expect("a nonempty trace has a final row");
-        folded.truncate(USED_BITS);
+        let mut local = Vec::new();
+        let mut dense = row_slices(
+            primitives::cast_slice_mut(storage),
+            &mut local,
+            active.div_ceil(1 << DENSE_LOG),
+            USED_BITS + 1,
+        );
+        // Overwrite every coordinate, including the partial row's IV selector.
+        let build = dense_row_builder(&read, active, eq_table_serial(&reduction.point));
+        let mut previous = None;
+        for i in DENSE_LOG..call_log {
+            let d = dense_step(
+                &mut dense,
+                &reduction.weights,
+                1 << (call_log - i - 1),
+                previous,
+                &build,
+            );
+            if log == i {
+                rows.blocks = dense.iter().map(|row| row[..USED_BITS].to_vec()).collect();
+            }
+            previous = Some(advance(&mut reduction, d)?);
+        }
+        // The final challenge has no following round to consume it.
+        if let Some(t) = previous {
+            fold_pair(&mut dense, t);
+        }
+        // The embedding computes the selector coordinate separately.
+        rows.folded = dense[0][..USED_BITS].to_vec();
         if log == call_log {
-            blocks.push(folded.clone());
+            rows.blocks.push(rows.folded.clone());
         }
-        for row in &mut blocks {
-            row.truncate(USED_BITS);
-        }
-        rows = BlockRows { blocks, folded };
     }
     Ok(((reduction, messages), rows))
 }
@@ -603,17 +865,74 @@ mod tests {
     use super::*;
 
     #[test]
-    fn tiled_rows_match_direct_evaluation() {
+    fn packed_planes_fit_dense_rows_for_all_block_traces() {
+        // The public block API accepts ceil(log2(active)) in 10..=20.
+        for active in 513usize..=1 << 20 {
+            let planes = active.div_ceil(64);
+            let rows = active.div_ceil(1 << DENSE_LOG);
+            assert!(planes >= 2 * rows, "active={active}");
+        }
+    }
+
+    #[test]
+    fn factored_round_matches_direct_polynomial() {
+        let mut seed = 0x2267_99aa_dd57_0739u64;
+        let mut random = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        let mut scalar = || F::new(random(), random(), random());
+        for log in [0, 1, 8, 9, 10, 11, 14] {
+            let n = 1 << log;
+            let selector: Vec<_> = (0..log).map(|_| scalar()).collect();
+            let eq = eq_table_serial(&selector);
+            let d: Vec<_> = (0..n).map(|_| scalar()).collect();
+            let t = scalar();
+            for first in [true, false] {
+                let values: Vec<_> = if first {
+                    Vec::new()
+                } else {
+                    (0..2 * n).map(|_| scalar()).collect()
+                };
+                let actual = coefficients(&selector, &values, &d);
+                let mut folded = d.clone();
+                fold_values(&values, &mut folded, t);
+                let mut expected = [F::ZERO; 3];
+                for j in 0..n {
+                    let (a, b) = if first {
+                        (F::ZERO, F::ZERO)
+                    } else {
+                        (values[2 * j], values[2 * j + 1])
+                    };
+                    expected[0] += eq[j] * a;
+                    expected[1] += eq[j] * (a + b + d[j]);
+                    expected[2] += eq[j] * d[j];
+                    assert_eq!(folded[j], a + t * (a + b + (F::ONE + t) * d[j]));
+                }
+                assert_eq!(actual, expected, "log={log}, first={first}");
+            }
+        }
+    }
+
+    #[test]
+    fn dense_rows_match_direct_evaluation() {
         let point: Vec<_> = (1..=10).map(|i| F::new(7 * i, i * i, 11 * i)).collect();
-        // A full block, then each possible number of leftover byte tables,
-        // and finally an odd number of blocks to exercise the zero sibling.
+        let weights = vec![F::ONE; CARRY_BITS];
+        // Exercise partial and complete bytes, full blocks, and the
+        // zero sibling in a tree with an odd number of blocks.
         let size = 1 << DENSE_LOG;
         for active in [
             size + 1,
+            size + 7,
+            size + 8,
             size + 9,
             size + 17,
             size + 32,
             size + 33,
+            2 * size - 1,
+            2 * size,
             2 * size + 1,
         ] {
             let read = |i: usize, j: usize| {
@@ -624,7 +943,17 @@ mod tests {
                 x.wrapping_mul(0x9e37_79b9_7f4a_7c15)
                     .rotate_left((i % 64) as u32)
             };
-            let mut rows = dense_rows(read, active, &point[..DENSE_LOG]);
+            let mut storage = vec![F::ONE; active.div_ceil(size) * (USED_BITS + 1)];
+            let mut local = Vec::new();
+            let mut rows = row_slices(
+                &mut storage,
+                &mut local,
+                active.div_ceil(size),
+                USED_BITS + 1,
+            );
+            let build = dense_row_builder(read, active, eq_table_serial(&point[..DENSE_LOG]));
+            let pairs = rows.len().div_ceil(2);
+            dense_step(&mut rows, &weights, pairs, None, &build);
             let mut depth = DENSE_LOG;
             loop {
                 let eq = eq_table_serial(&point[..depth]);
@@ -632,7 +961,7 @@ mod tests {
                     let base = block * eq.len();
                     let n = (active - base).min(eq.len());
                     assert_eq!(row[USED_BITS], eq[..n].iter().copied().sum::<F>());
-                    // Include tile boundaries, all three strips and the short final tile.
+                    // Include both strip boundaries and the final word.
                     for word in [0, 7, 8, 63, 64, 127, 128, USED_BITS / 64 - 1] {
                         for bit in [0, 1, 7, 8, 31, 63] {
                             let expected: F = (0..n)
@@ -650,15 +979,234 @@ mod tests {
                 if rows.len() == 1 {
                     break;
                 }
-                fold_dense(&mut rows, point[depth]);
+                let pairs = rows.len().div_ceil(4);
+                dense_step(&mut rows, &weights, pairs, Some(point[depth]), &build);
                 depth += 1;
             }
         }
     }
 
+    #[test]
+    fn dense_step_matches_separate_fold_and_gate_evaluation() {
+        let weights = powers(F::new(19, 73, 41), CARRY_BITS);
+        let zero = vec![F::ZERO; USED_BITS + 1];
+        let mut gates = vec![Triple::default(); TRIPLES];
+        for n in 1..=9 {
+            let original: Vec<Vec<F>> = (0..n)
+                .map(|row| {
+                    (0..=USED_BITS)
+                        .map(|j| {
+                            let x = (row * (USED_BITS + 1) + j + 1) as u64;
+                            F::new(x * x, x, x.rotate_left(39))
+                        })
+                        .collect()
+                })
+                .collect();
+            for previous in [None, Some(F::ZERO), Some(F::ONE), Some(F::new(1, 2, 3))] {
+                let expected = if let Some(t) = previous {
+                    original
+                        .chunks(2)
+                        .map(|pair| {
+                            let b = pair.get(1).unwrap_or(&zero);
+                            pair[0]
+                                .iter()
+                                .zip(b)
+                                .map(|(&l, &r)| l + t * (l + r))
+                                .collect::<Vec<_>>()
+                        })
+                        .collect::<Vec<_>>()
+                } else {
+                    original.clone()
+                };
+                let mut data = original.clone();
+                let mut rows: Vec<_> = data.iter_mut().map(Vec::as_mut_slice).collect();
+                let pairs = expected.len().div_ceil(2).next_power_of_two();
+                if previous.is_none() {
+                    for row in &mut rows {
+                        row.fill(F::ZERO);
+                    }
+                }
+                let actual = dense_step(&mut rows, &weights, pairs, previous, &|idx, row| {
+                    assert!(previous.is_none());
+                    row.copy_from_slice(&original[idx]);
+                });
+                assert_eq!(rows.len(), expected.len());
+                for (a, b) in rows.iter().zip(&expected) {
+                    assert_eq!(&**a, b);
+                }
+                for (i, &value) in actual.iter().enumerate() {
+                    let a = expected.get(2 * i).unwrap_or(&zero);
+                    let b = expected.get(2 * i + 1).unwrap_or(&zero);
+                    let delta: Vec<_> = a.iter().zip(b).map(|(&l, &r)| l + r).collect();
+                    wires(&delta[..USED_BITS], delta[USED_BITS], &mut gates);
+                    let direct: F = gates
+                        .iter()
+                        .zip(&weights)
+                        .map(|(g, &w)| w * g.x * g.y)
+                        .sum();
+                    assert_eq!(value, direct, "n={n}, pair={i}, previous={previous:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn histogram_bits_include_each_weight_exactly_once() {
+        for bits in [5, 6, 8] {
+            for key in 0..1 << bits {
+                let mut buckets = vec![Bucket::default(); 1 << bits];
+                let weight = F::new(0x1234, key as u64, u64::MAX);
+                buckets[key].add(weight);
+                let mut sums = vec![F::ONE; bits];
+                bit_sums(&mut buckets, &mut sums);
+                for (i, v) in sums.into_iter().enumerate() {
+                    let expected = if key & (1 << i) == 0 { F::ZERO } else { weight };
+                    assert_eq!(v, expected, "bits={bits} key={key} bit={i}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn five_bit_keys_cover_every_pair_in_every_position() {
+        // Each position sees all 256 pairs of four-bit patterns. Vary
+        // adjacent patterns too, to catch cross-nibble contamination.
+        for seed in 0..256u64 {
+            let key = |i: usize| (seed + 37 * i as u64) & 255;
+            let x = (0..16).fold(0, |a, i| a | ((key(i) & 15) << (4 * i)));
+            let y = (0..16).fold(0, |a, i| a | ((key(i) >> 4) << (4 * i)));
+            let w = F::new(0xdead_beef, seed, u64::MAX - seed);
+            let mut hist = Histograms::new();
+            hist.add(x, y, w);
+            let sums = hist.finish();
+            for i in 0..16 {
+                let a = key(i) & 15;
+                let b = key(i) >> 4;
+                let product = |mask: u64| {
+                    if (a & mask).count_ones() % 2 == 1 && (b & mask).count_ones() % 2 == 1 {
+                        w
+                    } else {
+                        F::ZERO
+                    }
+                };
+                assert_eq!(sums.first[2 * i], product(0b0011));
+                assert_eq!(sums.first[2 * i + 1], product(0b1100));
+                assert_eq!(
+                    sums.products[i],
+                    [product(0b0101), product(0b1010), product(0b1111)]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn compact_nibble_table_covers_both_orders_and_zero() {
+        let mut seen = [false; 128];
+        let point = [F::new(1, 31, 47), F::new(3, 91, 11)];
+        let weights = eq_table_serial(&point);
+        let table = nibble_products(&point);
+        let eval = |bits: usize| -> F {
+            (0..4)
+                .filter(|&i| bits & (1 << i) != 0)
+                .map(|i| weights[i])
+                .sum()
+        };
+        for a in 0..16 {
+            for b in 0..16 {
+                let key = usize::from(PRODUCT_KEY[a + 16 * b]);
+                assert_eq!(key, usize::from(PRODUCT_KEY[b + 16 * a]));
+                assert_eq!(key == 0, a == 0 || b == 0);
+                assert_eq!(table[key], eval(a) * eval(b));
+                seen[key] = true;
+            }
+        }
+        assert!(seen[..=120].iter().all(|v| *v));
+        assert!(!seen[121..].iter().any(|v| *v));
+    }
+
+    #[test]
+    fn weighted_bytes_cover_all_keys_and_scalar_tails() {
+        fn check<const N: usize>(shift: usize) {
+            // Each byte of the right input visits every bucket twice.
+            // Use unrelated tables to catch swapped positions or keys.
+            let tables: [[F; 256]; N] = core::array::from_fn(|i| {
+                core::array::from_fn(|j| {
+                    let a = (1 + 256 * i + j) as u64;
+                    F::new(a, a * a, a * a * a)
+                })
+            });
+            let mut gates = Vec::new();
+            let mut weights = Vec::new();
+            for i in 0..515u64 {
+                let x = i.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+                let y = (i & 255) * 0x0101_0101;
+                gates.push([x, (y & ((1 << (8 * N)) - 1)) << shift]);
+                weights.push(F::new(x, i, x.rotate_left(11)));
+            }
+            let eval = |bits: u64| {
+                let lo = bits >> shift;
+                let hi = lo >> (8 * N);
+                tables
+                    .iter()
+                    .enumerate()
+                    .map(|(i, table)| table[((lo ^ hi) >> (8 * i)) as u8 as usize])
+                    .sum::<F>()
+            };
+            for n in [0, 1, 2, 3, 4, 512, 513, 514, 515] {
+                let expected: F = gates[..n]
+                    .iter()
+                    .zip(&weights)
+                    .map(|(&[x, y], &w)| w * eval(x) * eval(y))
+                    .sum();
+                let actual = packed_products(&gates[..n], &weights[..n], &tables, shift);
+                assert_eq!(actual, expected, "bytes={N}, shift={shift}, gates={n}");
+            }
+        }
+        check::<2>(0);
+        check::<2>(32);
+        check::<4>(0);
+    }
+
     // Independent direct dot products on the original Boolean planes.
+    #[test]
+    fn gate_tiles_match_direct_lookup_for_both_widths() {
+        let mut seed = 0x779e_01c9_5aeb_1149u64;
+        let mut random = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        let data: Vec<Vec<Pair>> = (0..4)
+            .map(|_| (0..384).map(|_| [random(), random()]).collect())
+            .collect();
+        let mut scalar = || F::new(random(), random(), random());
+        let weights: Vec<_> = (0..320).map(|_| scalar()).collect();
+        let point: Vec<_> = (0..7).map(|_| scalar()).collect();
+        let zero = vec![[0; 2]; 384];
+        for depth in [6, 7] {
+            let eq = eq_table_serial(&point[..depth]);
+            let tables = byte_tables(&eq);
+            let fold = primitives::bit_fold::BitFold::new(&eq);
+            for active in 1..=eq.len() / 32 {
+                let mut planes: Vec<_> = data[..active].iter().map(Vec::as_slice).collect();
+                planes.resize(eq.len() / 32, &zero);
+                for (start, len) in [(0, 64), (13, 128), (64, 320)] {
+                    let w = &weights[..len];
+                    let expected = wide_products(&planes, w, start, tables.as_chunks::<8>().0);
+                    let actual = if depth == 6 {
+                        folded_products::<8>(&planes, w, start, &fold)
+                    } else {
+                        folded_products::<16>(&planes, w, start, &fold)
+                    };
+                    assert_eq!(actual, expected);
+                }
+            }
+        }
+    }
+
     // Exercise all offsets within each u64, including a partially filled
-    // chunk and striping across gates in the last 16/32-lane rounds.
+    // chunk, striped gate ranges, and differences spanning several words.
     #[test]
     fn packed_rounds_match_direct_products() {
         let mut seed = 0x1c2d_3e4f_5a6b_7890u64;
@@ -674,8 +1222,8 @@ mod tests {
             .collect();
         let mut scalar = || F::new(random(), random(), random());
         let weights: Vec<_> = (0..gates).map(|_| scalar()).collect();
-        let point: Vec<_> = (0..5).map(|_| scalar()).collect();
-        for active in [561usize, 1024] {
+        let point: Vec<_> = (0..9).map(|_| scalar()).collect();
+        for active in [1usize, 63, 64, 65, 255, 256, 257, 561, 1024] {
             let mut masked = data.clone();
             for (i, chunk) in masked.iter_mut().enumerate() {
                 let used = active.saturating_sub(i * 64).min(64);
@@ -686,25 +1234,43 @@ mod tests {
                 }
             }
             let planes: Vec<_> = masked.iter().map(Vec::as_slice).collect();
-            for depth in 0..=5 {
+            let mut packed: Vec<_> = masked
+                .iter()
+                .take(active.div_ceil(64))
+                .map(|chunk| {
+                    let mut hist = Histograms::new();
+                    for (&[x, y], &w) in chunk.iter().zip(&weights) {
+                        hist.add(x, y, w);
+                    }
+                    hist.finish()
+                })
+                .collect();
+            for depth in 0..=point.len() {
                 let prefix = &point[..depth];
                 let eq = eq_table_serial(prefix);
                 let width = eq.len();
                 let pairs = 512 / width;
-                let out = curvature(&planes, &weights, prefix, pairs, active + 1);
+                let out = if depth < 4 {
+                    early_curvature(&mut packed, &planes, &weights, prefix, pairs)
+                } else {
+                    curvature(&planes, &weights, prefix, pairs, active + 1)
+                };
                 for (i, &actual) in out.iter().enumerate() {
                     let offset = i * 2 * width;
-                    let eval = |bits: u64| -> F {
-                        let selected = |lane| (bits >> (offset % 64 + lane)) & 1u64 != 0;
+                    let eval = |gate: usize, wire: usize| -> F {
+                        let selected = |lane: usize| {
+                            let row = offset + lane;
+                            planes[row / 64][gate][wire] >> (row % 64) & 1
+                        };
                         eq.iter()
                             .enumerate()
                             .filter_map(|(j, &w)| (selected(j) != selected(j + width)).then_some(w))
                             .sum()
                     };
-                    let expected: F = planes[offset / 64]
+                    let expected: F = weights
                         .iter()
-                        .zip(&weights)
-                        .map(|(&[x, y], &w)| w * eval(x) * eval(y))
+                        .enumerate()
+                        .map(|(j, &w)| w * eval(j, 0) * eval(j, 1))
                         .sum();
                     assert_eq!(actual, expected, "active={active} depth={depth} pair={i}");
                 }

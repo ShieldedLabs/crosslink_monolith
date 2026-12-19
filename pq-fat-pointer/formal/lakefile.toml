@@ -4,7 +4,10 @@ defaultTargets = [
   "FatPointer", "Tree", "Wots", "Blake3", "Recursion", "LinkSumcheck",
   "FlatRoster", "Wiring", "WhirRows", "Security", "Encoding", "LinkSecurity",
   "Terminal", "WireGuard", "Binding", "Folds", "PackedIO", "Assurance",
-  "Unrank", "Buckets",
+  "Unrank", "Buckets", "GroupedWiring", "Compression", "LinearWires", "HashRounds",
+  "HashSelector", "HashLayers", "FieldWires", "HashBinding", "HashProtocol",
+  "HashSoundness", "HashPacking", "HashLayout", "HashContinuation", "HashStack", "RingMap",
+  "RingBatch", "HashOpening", "RingStack",
 ]
 
 [leanOptions]
@@ -27,6 +30,57 @@ name = "Wots"
 
 [[lean_lib]]
 name = "Blake3"
+
+[[lean_lib]]
+name = "Compression"
+
+[[lean_lib]]
+name = "LinearWires"
+
+[[lean_lib]]
+name = "HashRounds"
+
+[[lean_lib]]
+name = "HashSelector"
+
+[[lean_lib]]
+name = "HashLayers"
+
+[[lean_lib]]
+name = "FieldWires"
+
+[[lean_lib]]
+name = "HashBinding"
+
+[[lean_lib]]
+name = "HashProtocol"
+
+[[lean_lib]]
+name = "HashSoundness"
+
+[[lean_lib]]
+name = "HashPacking"
+
+[[lean_lib]]
+name = "HashLayout"
+
+[[lean_lib]]
+name = "HashContinuation"
+
+[[lean_lib]]
+name = "HashStack"
+
+[[lean_lib]]
+name = "RingMap"
+
+[[lean_lib]]
+name = "RingBatch"
+
+[[lean_lib]]
+name = "HashOpening"
+
+[[lean_lib]]
+name = "RingStack"
 
 [[lean_lib]]
 name = "Recursion"
@@ -75,3 +129,6 @@ name = "Unrank"
 
 [[lean_lib]]
 name = "Buckets"
+
+[[lean_lib]]
+name = "GroupedWiring"

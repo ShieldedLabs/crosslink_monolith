@@ -1,0 +1,69 @@
+diff --git a/crates/prover/lean_vm_core/src/witness.rs b/crates/prover/lean_vm_core/src/witness.rs
+--- a/crates/prover/lean_vm_core/src/witness.rs
++++ b/crates/prover/lean_vm_core/src/witness.rs
+@@ -33,6 +33,18 @@
+ /// small enough to spread one column across cores.
+ const FILL_CHUNK: usize = 1 << 16;
+
++/// Spread the initial 2 MiB page faults across workers before the VM
++/// writes stripes of the same pages from several threads. The fills
++/// still initialize the entire allocation, independent of OS page size.
++pub(crate) fn touch_pages<T: Copy + Send + Sync>(data: &mut [MaybeUninit<T>], zero: T) {
++    if cfg!(all(target_arch = "x86_64", target_os = "linux")) && size_of_val(data) >= 4 << 20 {
++        let stride = ((2 << 20) / size_of::<T>()).max(1);
++        parallel::chunks_mut(data, stride, |_, page| {
++            page[0].write(zero);
++        });
++    }
++}
++
+ /// The uninitialized stacked witness: [`StackShape::committed_len`] slots, the
+ /// placed columns rounded up to a whole lane rather than all the way to `2^mu`.
+ ///
+@@ -40,7 +52,9 @@
+ /// tail, which together cover the whole allocation, so it is written once each
+ /// column's fill has written its own window.
+ pub(crate) fn alloc_stack(shape: StackShape) -> Vec<MaybeUninit<F64>> {
+-    primitives::uninit_vec::<F64>(shape.committed_len())
++    let mut data = primitives::uninit_vec::<F64>(shape.committed_len());
++    touch_pages(&mut data, F64::ZERO);
++    data
+ }
+
+ /// Carve the stack into one mutable window per committed column, in column order,
+@@ -48,7 +62,7 @@
+ /// it is not in the stack, so its values need storage of their own.
+ ///
+ /// Writing each column into its final place is what lets the whole witness be
+-/// written once. Copying columns in afterwards would move the entire stack a
++/// filled in place. Copying columns in afterwards would move the entire stack a
+ /// second time for nothing, and allocating the stack zeroed
+ /// would memset all `2^m` slots only for the columns to overwrite them.
+ ///
+diff --git a/crates/prover/lean_vm_core/src/cpu/layout.rs b/crates/prover/lean_vm_core/src/cpu/layout.rs
+--- a/crates/prover/lean_vm_core/src/cpu/layout.rs
++++ b/crates/prover/lean_vm_core/src/cpu/layout.rs
+@@ -230,7 +230,7 @@
+     // and the verifier share it; it fixes each table's height `2^tau`, which lets every
+     // column be allocated at its final length in one pass.
+
+-    // The stacked witness is written exactly ONCE: allocate it, carve one window
++    // Fill the stacked witness in place: allocate it, carve one window
+     // per committed column, and have every fill write its column straight into
+     // place. Copying columns in afterwards would move the whole witness a second
+     // time for no gain: nothing folds the K-columns
+diff --git a/crates/prover/lean_vm_core/src/leaf.rs b/crates/prover/lean_vm_core/src/leaf.rs
+--- a/crates/prover/lean_vm_core/src/leaf.rs
++++ b/crates/prover/lean_vm_core/src/leaf.rs
+@@ -426,6 +426,11 @@
+             (0..height).step_by(rows).map(move |z| (g, z..z + rows))
+         })
+         .collect();
++    for level in [&mut values, &mut fours, &mut sixteens] {
++        for tree in level {
++            crate::witness::touch_pages(tree, F192::ZERO);
++        }
++    }
+     let ptrs = [&mut values, &mut fours, &mut sixteens]
+         .map(|level| level.each_mut().map(|v| parallel::SendPtr(v.as_mut_ptr())));
+     parallel::for_each(tasks.len(), |task| {
