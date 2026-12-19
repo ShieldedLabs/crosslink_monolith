@@ -60,14 +60,31 @@ pub fn wots(
         .into_iter()
         .rev()
         .fold(0u128, |n, w| (n << 32) | u128::from(w));
-    h.push("wbits", (0..128).map(|i| ((digest >> i) & 1) as u64));
+    if h.keccak {
+        let mut digits = Vec::with_capacity(18);
+        for (start, width) in [(0, 57usize), (57, 7), (64, 28), (92, 24), (116, 12)] {
+            let rank = (digest >> start) & ((1u128 << width) - 1);
+            for j in 0..width.div_ceil(8) {
+                digits.push(crate::cells::count(((rank >> (8 * j)) & 255u128) as usize));
+            }
+        }
+        h.cells("ranks", digits);
+    } else {
+        h.push("wbits", (0..128).map(|i| ((digest >> i) & 1) as u64));
+    }
     let ds = digits(digest);
-    h.push(
-        "wdigits",
-        ds.into_iter()
-            .flat_map(|d| (0..4).map(move |i| u64::from(i < d))),
-    );
-
+    if h.keccak {
+        h.cells(
+            "kdigits",
+            ds.map(|d| crate::cells::count(d as usize)).to_vec(),
+        );
+    } else {
+        h.push(
+            "wdigits",
+            ds.into_iter()
+                .flat_map(|d| (0..4).map(move |i| u64::from(i < d))),
+        );
+    }
     let mut nodes = [[0u32; 4]; 64];
     for (c, d) in ds.into_iter().enumerate() {
         let mut x: [u32; 4] = core::array::from_fn(|j| {

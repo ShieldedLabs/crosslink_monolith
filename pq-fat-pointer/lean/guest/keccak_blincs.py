@@ -10,36 +10,82 @@ def tables():
         pascal[24*p] = GEN
         for k in unroll(1, 24):
             pascal[24*p+k] = pascal[24*(p-1)+k-1] * pascal[24*(p-1)+k]
-    table = HeapBuf(1536)
+    table = HeapBuf(4416)
+    for j in unroll(0, 256):
+        table[GEN ** (4160+j)] = j
     for j in unroll(0, 1536):
-        table[GEN ** j] = pascal[j]
+        table[GEN ** (65 * (j // 24) + j % 24)] = pascal[j]
     return table
 
+# p[j] = g^(65 * available[j] + selected[j]). A digit d advances
+# position for buckets <= d and the selected count for d alone.
+# The radix exceeds 64, so the four final addresses pin all counts.
+# Only 58 Pascal lookups per layer. The same digit controls the chain.
 @inline
-def rank(table, ds: StackBuf(256), d: Const, count: Const):
-    pos = 1
-    used = 1
-    acc = 1
-    for i in unroll(0, 64):
-        if d == 0:
-            available = 1
-        else:
-            available = ds[4*i+d-1]
-        pick = available + ds[4*i+d]
-        used = used * (1 + 3 * pick)
-        assert log(used) < 24
-        term = table[(pos ** 24) * used]
-        acc = acc * (1 + pick * (1 + term))
-        pos = pos * (1 + 3 * available)
-    assert used == GEN ** count
-    return acc
+def step_digit(table, k0, k1, base, sig, nodes: StackBuf(85), c: Const, p0, p1, p2, p3, r0, r1, r2, r3, d: Const):
+    if const(d == 0):
+        r0 = r0 * table[p0 * GEN]
+        p0 = p0 * GEN ** 66
+    elif const(d // 1 != 0):
+        p0 = p0 * GEN ** 65
+    if const(d == 1):
+        r1 = r1 * table[p1 * GEN]
+        p1 = p1 * GEN ** 66
+    elif const(d // 2 != 0):
+        p1 = p1 * GEN ** 65
+    if const(d == 2):
+        r2 = r2 * table[p2 * GEN]
+        p2 = p2 * GEN ** 66
+    elif const(d // 3 != 0):
+        p2 = p2 * GEN ** 65
+    if const(d == 3):
+        r3 = r3 * table[p3 * GEN]
+        p3 = p3 * GEN ** 66
+    elif const(d // 4 != 0):
+        p3 = p3 * GEN ** 65
+    state = sig[GEN ** c]
+    for step in unroll(4-d, 4):
+        cv = StackBuf(2)
+        keccak_cells([k0, k1, base + const(c*4+step) + Y_TOWER * 16, state], cv)
+        state = cv[0]
+    nodes[c] = state
+    return p0, p1, p2, p3, r0, r1, r2, r3
 
+# Each rank has independent little-endian digits. Keep the second
+# rank split at bit 64 to reconstruct both limbs without overflow.
 @inline
-def power(bits: StackBuf(128), start: Const, width: Const):
-    acc = 1
-    for j in unroll(0, width):
-        acc = acc * acc * (1 + 3 * bits[start + width - 1 - j])
-    return acc
+def rank_bytes(raw, chunks: StackBuf(18), start: Const, n: Const, last: Const):
+    word = 0
+    power = 1
+    for j in unroll(0, n):
+        digit = chunks[start+n-1-j]
+        if const(j == 0):
+            if const(last == 2):
+                assert log(digit) < 2
+            elif const(last == 16):
+                assert log(digit) < 16
+            elif const(last == 128):
+                assert log(digit) < 128
+            else:
+                assert log(digit) < 256
+        else:
+            assert log(digit) < 256
+        power = power ** 256 * digit
+        word = word * 256 + raw[digit]
+    return word, power
+
+def unpack_ranks(raw, message):
+    chunks = StackBuf(18)
+    hint_witness(chunks, "ranks")
+    a, ra = rank_bytes(raw, chunks, 0, 8, 2)
+    b, rb = rank_bytes(raw, chunks, 8, 1, 128)
+    c, rc = rank_bytes(raw, chunks, 9, 4, 16)
+    d, rd = rank_bytes(raw, chunks, 13, 3, 256)
+    e, re = rank_bytes(raw, chunks, 16, 2, 16)
+    lo = a + b * GEN ** 57
+    hi = c + d * GEN ** 28 + e * GEN ** 52
+    assert message == lo + Y_TOWER * hi
+    return ra, rb * rc ** 128, rd, re
 
 @inline
 def bit_cell(bits: StackBuf(128)):
@@ -55,33 +101,30 @@ def bit_cell(bits: StackBuf(128)):
     return lo + Y_TOWER * hi
 
 def keccak_wots(table, k0, k1, message, base, quad, sig):
-    bits = StackBuf(128)
-    hint_witness(bits, "wbits")
-    assert bit_cell(bits) == message
-    ds = StackBuf(256)
-    hint_witness(ds, "wdigits")
-    for c in unroll(0, 64):
-        for j in unroll(0, 4):
-            b = ds[4*c+j]
-            assert b * b == b
-            if j != 0:
-                assert b * ds[4*c+j-1] == b
-    assert rank(table, ds, 0, 23) == power(bits, 0, 57)
-    assert rank(table, ds, 1, 14) == power(bits, 57, 35)
-    assert rank(table, ds, 2, 12) == power(bits, 92, 24)
-    assert rank(table, ds, 3, 9) == power(bits, 116, 12)
+    a, b, cc, e = unpack_ranks(table * GEN ** 4160, message)
+    ds = StackBuf(64)
+    hint_witness(ds, "kdigits")
     nodes = StackBuf(85)
     for c in unroll(0, 64):
-        state = StackBuf(5)
-        state[0] = sig[GEN ** c]
-        for step in unroll(0, 4):
-            if ds[4*c+3-step] == 1:
-                cv = StackBuf(2)
-                keccak_cells([k0, k1, base + const(c*4+step) + Y_TOWER * 16, state[step]], cv)
-                state[step+1] = cv[0]
-            else:
-                state[step+1] = state[step]
-        nodes[c] = state[4]
+        assert log(ds[c]) < 5
+    p0 = 1
+    p1 = 1
+    p2 = 1
+    p3 = 1
+    r0 = 1
+    r1 = 1
+    r2 = 1
+    r3 = 1
+    for c in unroll(0, 64):
+        p0, p1, p2, p3, r0, r1, r2, r3 = match(log(ds[c]), range(0, 5), lambda d: step_digit(table, k0, k1, base, sig, nodes, c, p0, p1, p2, p3, r0, r1, r2, r3, d))
+    assert p0 == GEN ** (65 * 64 + 23)
+    assert p1 == GEN ** (65 * 41 + 14)
+    assert p2 == GEN ** (65 * 27 + 12)
+    assert p3 == GEN ** (65 * 15 + 9)
+    assert r0 == a
+    assert r1 == b
+    assert r2 == cc
+    assert r3 == e
     for level in unroll(0, 3):
         for g in unroll(0, 16 // (4 ** level)):
             pos = const((256 - 256 // (4 ** level)) // 3 + 4*g)

@@ -93,3 +93,22 @@ The verifier binds the roster size and requires every signer bit set with
 all unused bits clear. As with the BLAKE3 prover, the verifier must obtain
 the trusted roster and vote independently. This benchmark variant is outside
 the Clean model.
+
+### Eight-worker Keccak run
+
+Use the same batch on all workers and a trusted, independently generated
+public statement on the merger. From the lean directory, distribute one
+iteration per machine or reproduce the test sequentially with Bash.
+
+```bash
+bin=target/release/crosslink-lean
+for i in {0..7}; do
+    "$bin" keccak worker /tmp/k.batch "$i" 8 "/tmp/child-$i"
+done
+"$bin" keccak merge /tmp/expected.public /tmp/root.proof /tmp/child-{0..7}
+"$bin" keccak verify /tmp/expected.public /tmp/root.proof
+```
+
+Each child file contains its roster subtree digest and proof. The merger
+checks their order against the expected roster before verifying and proving
+the children. It needs no validator signatures.

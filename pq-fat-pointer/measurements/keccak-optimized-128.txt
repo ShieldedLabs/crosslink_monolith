@@ -1,0 +1,11 @@
+kind=3 children=0 cycles=1535447 committed=51707904 bytes=341400 prove_s=1.8006 verify_ms=17.444
+kind=3 children=0 cycles=1535497 committed=51707904 bytes=340504 prove_s=1.7877 verify_ms=18.712
+kind=3 children=0 cycles=1535472 committed=51707904 bytes=340280 prove_s=1.7609 verify_ms=15.552
+kind=3 children=0 cycles=1535418 committed=51707904 bytes=341368 prove_s=1.7364 verify_ms=23.737
+kind=3 children=0 cycles=1535487 committed=51707904 bytes=341816 prove_s=1.7737 verify_ms=14.907
+kind=3 children=0 cycles=1535472 committed=51707904 bytes=340632 prove_s=1.6904 verify_ms=15.476
+kind=3 children=0 cycles=1535490 committed=51707904 bytes=340248 prove_s=1.7433 verify_ms=17.602
+kind=3 children=0 cycles=1535569 committed=51707904 bytes=340952 prove_s=1.8279 verify_ms=22.587
+kind=3 children=8 cycles=1889125 committed=64356352 bytes=363560 prove_s=2.0589 verify_ms=26.414
+votes=1024 leaf=128 fan=8 bytes=363560 elapsed_s=16.5272 cold_s=16.9118 verify_ms=16.159
+	Maximum resident set size (kbytes): 3659480

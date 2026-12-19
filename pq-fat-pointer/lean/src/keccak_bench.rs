@@ -48,7 +48,7 @@ fn leaf(h: &mut Hints, row: &Seat, identity: Hash) -> Result<()> {
     h.cells("pk", packed(&row.key));
     h.cells("sig", packed(sig));
     for (name, entries) in advice.streams {
-        if matches!(name.as_str(), "bbits" | "wbits" | "wdigits") {
+        if matches!(name.as_str(), "bbits" | "ranks" | "kdigits") {
             for entry in entries {
                 h.cells(&name, entry);
             }
@@ -120,6 +120,78 @@ pub fn benchmark(args: &[String]) -> Result<()> {
     init();
     let start = Instant::now();
     match args {
+        [mode, path, number, fan, out] if mode == "worker" => {
+            // The roster order fixes which contiguous range each worker proves.
+            let batch: Batch = bincode::deserialize(&fs::read(path)?)?;
+            let expected = batch.statement().map_err(anyhow::Error::msg)?;
+            let ctx = check(&expected)?;
+            let number: usize = number.parse()?;
+            let fan: usize = fan.parse()?;
+            ensure!(matches!(fan, 2 | 4 | 8 | 16) && number < fan && fan <= ctx.end);
+            let width = ctx.end / fan;
+            ensure!(width <= 256);
+            let rows = &batch.rows[width * number..width * (number + 1)];
+            let (child, proof) = build(ctx.identity, rows, width, fan, false)?;
+            let mut wire = child.digest.to_vec();
+            wire.extend(proof);
+            fs::write(out, &wire)?;
+            eprintln!(
+                "worker={number} votes={width} bytes={} elapsed_s={:.4} cold_s={:.4}",
+                wire.len(),
+                start.elapsed().as_secs_f64(),
+                cold.elapsed().as_secs_f64()
+            );
+        }
+        [mode, path, out, inputs @ ..] if mode == "merge" => {
+            // Only the public statement and ordered child files reach the parent.
+            let public: Statement = bincode::deserialize(&fs::read(path)?)?;
+            let claim = check(&public)?;
+            ensure!(matches!(inputs.len(), 2 | 4 | 8 | 16) && inputs.len() <= claim.end);
+            let width = claim.end / inputs.len();
+            let mut hints = Hints::default();
+            hints.cells("width", vec![cells::count(width)]);
+            let mut children = Vec::new();
+            let mut roots = Vec::new();
+            for file in inputs {
+                let wire = fs::read(file)?;
+                ensure!(
+                    (33..=32 + (1 << 20)).contains(&wire.len()),
+                    "bad child length"
+                );
+                let digest: Hash = wire[..32].try_into()?;
+                roots.push(digest);
+                hints.cells("root", hash_to_scalars(&digest).to_vec());
+                children.push((
+                    Claim {
+                        end: width,
+                        digest,
+                        ..claim
+                    },
+                    wire[32..].to_vec(),
+                ));
+            }
+            while roots.len() > 1 {
+                roots = roots
+                    .chunks_exact(2)
+                    .map(|p| keccak256::hash(p.as_flattened()))
+                    .collect();
+            }
+            ensure!(roots[0] == claim.digest, "child order or roster mismatch");
+            let proof = Job {
+                claim,
+                hints,
+                children,
+            }
+            .run(false)?;
+            fs::write(out, proof)?;
+            eprintln!(
+                "merged={} elapsed_s={:.4} cold_s={:.4}",
+                inputs.len(),
+                start.elapsed().as_secs_f64(),
+                cold.elapsed().as_secs_f64()
+            );
+        }
+
         [mode, path, out] if mode == "verify" => {
             let public: Statement = bincode::deserialize(&fs::read(path)?)?;
             let proof = fs::read(out)?;
@@ -138,7 +210,7 @@ pub fn benchmark(args: &[String]) -> Result<()> {
             let limit: usize = leaf_size.parse()?;
             let fan: usize = fan.parse()?;
             ensure!(count.is_power_of_two() && count <= 1024 && count <= batch.rows.len());
-            ensure!(limit.is_power_of_two() && limit <= 64 && matches!(fan, 2 | 4 | 8 | 16));
+            ensure!(limit.is_power_of_two() && limit <= 256 && matches!(fan, 2 | 4 | 8 | 16));
             ensure!(mode == "prove" || count <= limit);
             batch.rows.truncate(count);
             batch.context.seats = count as u16;
@@ -164,8 +236,78 @@ pub fn benchmark(args: &[String]) -> Result<()> {
             }
         }
         _ => anyhow::bail!(
-            "keccak prove|execute BATCH COUNT LEAF_SIZE FAN_IN OUTPUT_PREFIX | keccak verify PUBLIC PROOF"
+            "keccak prove|execute BATCH COUNT LEAF_SIZE FAN_IN OUTPUT_PREFIX | keccak verify PUBLIC PROOF | keccak worker BATCH INDEX FAN OUT | keccak merge PUBLIC OUT CHILD..."
         ),
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lean_vm_core::cpu::execute;
+
+    #[test]
+    fn guest_rejects_inconsistent_rank_digits_and_paths() {
+        let batch: Batch =
+            bincode::deserialize(include_bytes!("../tests/vectors/keccak-2.batch")).unwrap();
+        let mut h = Hints::default();
+        let id = batch.context.vote.identity();
+        leaf(&mut h, &batch.rows[0], id).unwrap();
+        h.cells("id", hash_to_scalars(&id).to_vec());
+        h.cells(
+            "expected",
+            hash_to_scalars(&root(&batch.rows[..1])).to_vec(),
+        );
+        let source = format!(
+            r#"from snark_lib import *
+Y_TOWER = {}
+INV_GEN = {}
+{}
+def main():
+    id = StackBuf(2)
+    expected = StackBuf(2)
+    hint_witness(id, "id")
+    hint_witness(expected, "expected")
+    a, b = verify_vote(tables(), id[0], id[1])
+    assert a == expected[0]
+    assert b == expected[1]
+    return
+"#,
+            crate::placeholders::placeholder_map(18)["Y_TOWER_PLACEHOLDER"],
+            crate::placeholders::placeholder_map(18)["INV_GEN_PLACEHOLDER"],
+            include_str!("../guest/keccak_blincs.py")
+        );
+        let program = isa::Program::from(zkdsl_compiler::compile(
+            &zkdsl_compiler::parse(&source).unwrap(),
+        ));
+        let run = |h: &Hints| execute(&program, &h.streams, [F192::ZERO; 2]);
+        assert!(run(&h).unwrap().unconstrained_reads.is_empty());
+        for (name, n, index) in [
+            ("ranks", 0, 7),
+            ("ranks", 1, 8),
+            ("ranks", 2, 12),
+            ("ranks", 2, 17),
+            ("sig", 0, 14),
+            ("sig", 0, 412),
+            ("kdigits", 1, 5),
+            ("bbits", 0, 176),
+        ] {
+            let stream = h.streams.iter().position(|(key, _)| key == name).unwrap();
+            let old = h.streams[stream].1[n][index];
+            h.streams[stream].1[n][index] = old + F192::ONE;
+            assert!(run(&h).is_err(), "{name} {n} {index}");
+            h.streams[stream].1[n][index] = old;
+        }
+        // A permutation preserves every digit count and must still reject.
+        let ds = &mut h
+            .streams
+            .iter_mut()
+            .find(|(n, _)| n == "kdigits")
+            .unwrap()
+            .1[0];
+        let j = ds.iter().position(|&d| d != ds[0]).unwrap();
+        ds.swap(0, j);
+        assert!(run(&h).is_err());
+    }
 }

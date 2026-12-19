@@ -80,3 +80,31 @@ BLINCS-style verification with an existing accelerated hash. A future
 native BLAKE3 prover could have a different cost per hash. The voting
 keys, signatures, roster commitment and benchmark proof are incompatible
 with the BLAKE3 path.
+
+## Optimized WOTS and separate workers
+
+The optimized guest uses one checked digit to control both the rank
+update and the WOTS chain. Each bucket tracks its position and count as
+one address with radix 65. Since each count is at most 64, the terminal
+address uniquely determines both values. Only selected digits access
+Pascal coefficients. Byte lookups reconstruct both limbs of each digest
+and the four independently bounded rank powers. Direct guest tests mutate
+ranks, swap digits while preserving counts and change signature paths.
+
+The 64-vote leaf went from 2,151,141 VM steps to 927,266 after the digit
+change and 774,353 after byte packing. This made larger leaves practical.
+The [optimized run](measurements/keccak-optimized-128.txt) proved the same
+1,024 votes in **16.53 s** warm (16.91 s cold), down from 46.69 s.
+Peak RSS was 3.49 GiB. Eight consecutive proofs each covered 128 votes,
+then one proof verified all eight. The 363,560-byte root verified in
+18.26 ms in a separate process. The saved proof uses this bytecode.
+Earlier logs above are historical. Reproduce the current schedule with
+`keccak prove /tmp/k.batch 1024 128 8 /tmp/k128`.
+
+[Separate worker runs](measurements/keccak-workers.txt) produced the same
+root bytes. The longest of eight jobs took 2.131 s warm, followed by
+2.187 s for the root, projecting 4.318 s on eight equal, initialized
+machines with zero transfer time. With process startup this rises to
+5.231 s. Each worker sends about 341 kB. All jobs were measured sequentially
+on one machine. The network and simultaneous eight-machine latency are
+unmeasured. This is a Keccak-only result.

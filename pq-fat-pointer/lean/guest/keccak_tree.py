@@ -2,8 +2,8 @@
 # and every signature is checked, so signed weight equals total weight.
 # The trusted public roster binds the order. Only powers of two are used.
 def reduce_roster(rows, size):
-    nodes = HeapBuf(256)
-    base = nodes * GEN ** 254
+    nodes = HeapBuf(1024)
+    base = nodes * GEN ** 1022
     for x in mul_range(1, size):
         dst = base / ((size * x) ** 2)
         dst[1] = rows[x*x]
@@ -31,7 +31,7 @@ def main():
     end = hint_witness("end")
     assert log(end) < 1025
     assert end != 1
-    child = HeapBuf(128)
+    child = HeapBuf(512)
     child_pi = HeapBuf(32)
     child_fresh = HeapBuf(16 * DEFER_SIZE)
     child_carried = HeapBuf(16 * DEFER_STMT_CELLS)
@@ -41,7 +41,7 @@ def main():
     assert log(width) < 1025
     if n == 1:
         assert width == 1
-        assert log(end) < 65
+        assert log(end) < 257
         table = tables()
         for x in mul_range(1, end):
             a, b = verify_vote(table, ident[0], ident[1])
