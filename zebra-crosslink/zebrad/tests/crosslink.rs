@@ -2387,6 +2387,10 @@ fn crosslink_dropping_bft_at_the_reorg_depth_records_it_and_keeps_pow_running() 
     tf.push_instr_load_pow(&gen.next_block(&miner_addr), 0);
     tf.push_instr_expect_bft_dropped(true, Some(&decided_snapshot), 0);
 
+    // A new process must recover the same reason for stopping BFT before doing more work.
+    tf.push_instr_restart(true);
+    tf.push_instr_expect_bft_dropped(true, Some(&decided_snapshot), 0);
+
     // Pending because BFT is dropped, with no block named: nothing on the dropped branch can arrive.
     tf.push_instr_check_pos(&next, SHOULD_DEFER);
     tf.push_instr_expect_rejection_reason("pending: BftDropped", 0);

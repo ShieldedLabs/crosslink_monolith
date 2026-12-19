@@ -72,7 +72,8 @@ impl ZebraDb {
             .bft_conflicting_certificates_cf()
             .with_batch_for_writing(&mut batch)
             .zs_insert(&BftConflictKey { height: height.0, other: other.0 }, &StoredFatPointer(fat_pointer.clone()));
-        self.db.write(batch)
+        // The competing certificate may never be seen again after a crash.
+        self.db.write_synced(batch)
     }
 
     /// Every conflicting certificate this node keeps, by height then block.
@@ -158,7 +159,8 @@ impl ZebraDb {
         let _ = self.bft_fat_pointer_by_height_cf()
             .with_batch_for_writing(&mut batch)
             .zs_insert(&height, &StoredFatPointer(fat_pointer.clone()));
-        self.db.write(batch)
+        // Persist the decision and certificate together before publishing the decided tip.
+        self.db.write_synced(batch)
     }
 
     /// The decided-chain block this node could not follow when it dropped BFT, or `None` on a
@@ -180,7 +182,8 @@ impl ZebraDb {
         let _ = self.crosslink_bft_dropped_cf()
             .with_batch_for_writing(&mut batch)
             .zs_insert(&FinKey, &FinMarker { height, hash });
-        self.db.write(batch)
+        // A restart must preserve the drop even if no later block write reaches disk.
+        self.db.write_synced(batch)
     }
 
     /// Counts row operations, not disk bytes, for tests with a single writer.

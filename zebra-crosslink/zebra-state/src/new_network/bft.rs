@@ -2217,16 +2217,16 @@ fn report_conflicting_quorum(height: BftHeight64, stored: TFCHash, certificate: 
         seen_as: how.to_string(),
         other_signers: certificate.signatures.iter().map(|signature| signature.pub_key).collect(),
     };
-    reported.push_back((conflict, certificate.clone()));
-    publish_conflicts(&reported);
-    *CONFLICTING_QUORUMS_LAST_REPORTED.lock().unwrap() = Some(std::time::Instant::now());
-    // The evidence outlives a restart. A write that fails loses only the evidence: the conflict
-    // is still reported, here and in the status.
+    // Sync the evidence before publishing the conflict. A storage failure must
+    // still leave the warning visible to the operator.
     if let (Some(db), Ok(db_height)) = (BFT_DB.read().unwrap().as_ref(), BftHeight::try_from(height)) {
         if let Err(err) = db.write_bft_conflicting_certificate(db_height, other, certificate) {
             tracing::error!("crosslink: could not store the certificate of the conflicting BFT quorum at height {height}: {err}");
         }
     }
+    reported.push_back((conflict, certificate.clone()));
+    publish_conflicts(&reported);
+    *CONFLICTING_QUORUMS_LAST_REPORTED.lock().unwrap() = Some(std::time::Instant::now());
     metrics::counter!("state.crosslink.bft_conflicting_quorums").increment(1);
     let seen = CONFLICTING_QUORUMS_SEEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
     RECENCY_STATUS.send_modify(|status| status.conflicting_quorums = seen);
