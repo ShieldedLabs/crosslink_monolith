@@ -372,10 +372,11 @@ fn run(dir: &Path, read_state: &ReadStateService, seats: usize) {
     };
 
     // A verification costs about as much as a step, so a tree's proof is verified when the tree has
-    // caught up with the chain or is two leaves past its last verification.
+    // caught up with the chain or is five leaves past its last verification, which keeps checking
+    // to about a fifth of the proving time.
     let check = |running: &mut Running, caught_up: bool| {
         let n = running.leaves.len();
-        if running.failed || n == running.verified || (!caught_up && n < running.verified + 2) {
+        if running.failed || n == running.verified || (!caught_up && n < running.verified + 5) {
             return;
         }
         let verifying = Instant::now();

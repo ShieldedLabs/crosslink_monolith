@@ -208,7 +208,7 @@ chain() {
 }
 
 run() {
-  T0=$(date +%s); DEADLINE=$(( T0 + CAP - 12 ))   # the rest is for teardown and the log scan
+  T0=$(date +%s); DEADLINE=$(( T0 + CAP - 10 ))   # the rest is for teardown and the log scan
   [ -f "$SNAP/READY" ] || { echo "no snapshot: run $0 chain until it prints READY"; exit 2; }
   PROVE=${PROVE:-1}   # PROVE=0: the same network without the prover, to time BFT alone.
   # IN_RUN=1: node 0 builds the parameters inside the run, in an empty folder of its own.
@@ -235,7 +235,7 @@ run() {
     done ) & SAMPLER=$!
   say "nodes up in $(( $(date +%s) - T0 )) s at tip $(tip 0)"
   # PoW never pauses once stake is placed (DILATED_REGTEST.md): a block every PACE seconds.
-  PACE=${PACE:-0.5}
+  PACE=${PACE:-1.5}   # Slower mining leaves node 0 more CPU for the prover's parameters.
   last=0; STALLS=""; for n in $NODES; do D[$n]=0; done
   # The leaves the last verification of <tree>'s running proof covered, 0 if it failed.
   verified_leaves() { grep -o "zkp prover: verified tree=$1 leaves=[0-9]* verified=true" "$RUN/node0.log" | tail -1 | grep -o 'leaves=[0-9]*' | cut -d= -f2 | grep . || echo 0; }
