@@ -654,3 +654,36 @@ wiring sumcheck, signature and stake checks, and verification.
 ./bench-sumcheck.py --reference "$REF" --passes 32 --resources /tmp/flat-{8,16,32,64}.batch
 ./bench-geometry.py --reuse-lanes --reference "$REF_GEOMETRY" --passes 8 --repetitions 3
 ```
+
+## Folding columns of 64 gates
+
+For rounds seven and eight, the prover can evaluate the input differences
+in parallel across 64 gates. The optimized path uses leanVM's `BitFold`
+on x86-64 with AVX2 and GFNI. The comparison uses the same commands and
+fixtures as the compact table experiment, with `c54dba58` as reference.
+
+| Signatures | Reference hash | Tiled hash | Reference prove | Tiled prove | Faster proofs |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 8 | 12.90 ms | 12.75 ms | 40.20 ms | 39.55 ms | 16/32 |
+| 16 | 24.55 ms | 22.80 ms | 73.10 ms | 70.40 ms | 22/32 |
+| 32 | 40.00 ms | 38.65 ms | 104.00 ms | 102.70 ms | 19/32 |
+| 64 | 68.55 ms | 67.85 ms | 191.40 ms | 189.05 ms | 18/32 |
+
+In the [paired small runs](../measurements/flat-gates-small.csv), the
+BLAKE3 reduction was faster in 84 of 128 pairs and tied in five. Proving
+was faster in 75 pairs and tied in one. All 256 proofs verified, with
+identical bytes for each fixture.
+
+| Synthetic operation | Reference median | Tiled median | Faster with tiles |
+| --- | ---: | ---: | ---: |
+| First reduction | 939.05 ms | 937.95 ms | 4/8 |
+| Later reductions | 949.42 ms | 916.18 ms | 11/16 |
+| First commit, reduction and opening | 2,060.43 ms | 2,102.26 ms | 3/8 |
+| Later commits, reductions and openings | 1,976.69 ms | 1,939.17 ms | 11/16 |
+
+The [574,464-call synthetic runs](../measurements/trace-gates.csv) show
+a benefit on later reductions. The median first job was slower, with
+little change in its reduction. Both builds had 4.25 GiB median peak
+RSS. All 48 WHIR proofs verified at 303,688 bytes and matched along
+with their reduction diagnostics. These timings exclude the application
+work and verification described above.

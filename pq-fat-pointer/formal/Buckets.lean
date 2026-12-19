@@ -243,6 +243,45 @@ theorem packed_products {n : ℕ} (u : Fin n → Fin 8 → K) (shift : ℕ)
   exact weighted_bytes w (fun i => directDelta u shift (x i))
     (fun j i => deltaByte shift (y i) j) (byteTable u) |>.trans (by simp only [byte_sum])
 
+/-- Each input consists of one or two 64-bit words per gate. Transpose
+the XOR differences into byte columns, at byte offset 8*k+b. -/
+abbrev Tile (n : ℕ) := Fin n → Fin 64 → BitVec 64
+
+def column {n : ℕ} (lo hi : Tile n) (j : Fin (n * 8)) (gate : Fin 64) : Fin 256 :=
+  let (k, b) := finProdFinEquiv.symm j
+  ((lo k gate ^^^ hi k gate).extractLsb' (8 * b.val) 8).toFin
+
+def directWords {n : ℕ} (u : Fin (n * 8) → Fin 8 → K) (lo hi : Tile n) (gate : Fin 64) : K :=
+  ∑ k, ∑ b, ∑ i : Fin 8,
+    if (lo k gate).getLsbD (8 * b.val + i.val) ^^ (hi k gate).getLsbD (8 * b.val + i.val)
+    then u (finProdFinEquiv (k, b)) i else 0
+
+/-- BitFold's contract is the weighted sum of the set bits in each
+column. This equation checks the layout at its call site. -/
+theorem gate_columns {n : ℕ} (u : Fin (n * 8) → Fin 8 → K) (lo hi : Tile n) (gate : Fin 64) :
+    (∑ j, byteTable u j (column lo hi j gate)) = directWords u lo hi gate := by
+  rw [← Equiv.sum_comp finProdFinEquiv, Fintype.sum_prod_type]
+  simp only [column, byteTable, directWords, Equiv.symm_apply_apply,
+    BitVec.ofFin_toFin, BitVec.getLsbD_extractLsb', BitVec.getLsbD_xor, Fin.isLt,
+    decide_true, Bool.true_and]
+
+/-- Groups of four products cover every gate in a 64-gate tile once. -/
+theorem gate_tile {n : ℕ} (u : Fin (n * 8) → Fin 8 → K) (w : Fin 64 → K)
+    (a b x y : Tile n) :
+    (∑ i : Fin 16, ∑ j : Fin 4,
+      let g := finProdFinEquiv (i, j)
+      ((∑ k, byteTable u k (column a b k g)) *
+       (∑ k, byteTable u k (column x y k g))) * w g) =
+    ∑ g, w g * (directWords u a b g * directWords u x y g) := by
+  let order : Fin 16 × Fin 4 ≃ Fin 64 := finProdFinEquiv
+  conv_rhs => rw [← Equiv.sum_comp order, Fintype.sum_prod_type]
+  simp only [gate_columns, order]
+  apply Finset.sum_congr rfl
+  intro i _
+  apply Finset.sum_congr rfl
+  intro j _
+  exact mul_comm _ _
+
 /-- The block API uses at least 513 active calls. The packed workspace
 holds enough bytes for every 256-call field row including its selector. -/
 theorem packed_capacity (active : ℕ) (h : 513 ≤ active) :

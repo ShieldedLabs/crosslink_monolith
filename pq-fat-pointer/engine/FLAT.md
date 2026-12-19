@@ -101,8 +101,12 @@ witness, challenges, commitment and proof.
    input. For each byte position in the right input, the prover groups
    those products by byte value, then takes a 256-entry table dot
    product. [Grouping by byte](../formal/Buckets.lean) gives the same
-   result as multiplying both inputs at every gate. The next two
-   rounds evaluate differences of 64 and 128 calls directly.
+   result as multiplying both inputs at every gate. For differences
+   of 64 and 128 calls, x86-64 builds with AVX2 and GFNI transpose
+   64 gates at a time into little-endian byte columns. Two `BitFold`
+   evaluations recover the left and right inputs. The prover combines
+   four products at a time. Other builds and incomplete tiles use
+   direct table lookups.
    The prover splits the selector after at most ten coordinates. Each
    worker sums a tile against the same low-coordinate weights, then
    multiplies the partial sums by the weight of that tile. This gives

@@ -431,18 +431,82 @@ fn wide_products(planes: &[&[Pair]], weights: &[F], start: usize, blocks: &[[[F;
     acc.reduce()
 }
 
+// For one or two words per difference, transpose a tile of 64 gates
+// into byte columns. BitFold evaluates all 64 left or right inputs
+// against the same equality weights. Keep four products in flight.
+fn folded_products<const BYTES: usize>(
+    planes: &[&[Pair]],
+    weights: &[F],
+    start: usize,
+    fold: &primitives::bit_fold::BitFold,
+) -> F {
+    use primitives::field::{mul_unreduced4, mul4};
+    let (tiles, remainder) = weights.as_chunks::<64>();
+    assert!(remainder.is_empty());
+    let mut acc = F192Unreduced::ZERO;
+    for (i, ws) in tiles.iter().enumerate() {
+        let first = start + 64 * i;
+        let mut xs = [[0u8; 64]; BYTES];
+        let mut ys = [[0u8; 64]; BYTES];
+        for k in 0..BYTES / 8 {
+            let lo = &planes[k][first..first + 64];
+            let hi = &planes[k + BYTES / 8][first..first + 64];
+            for j in 0..64 {
+                let x = (lo[j][0] ^ hi[j][0]).to_le_bytes();
+                let y = (lo[j][1] ^ hi[j][1]).to_le_bytes();
+                for b in 0..8 {
+                    xs[8 * k + b][j] = x[b];
+                    ys[8 * k + b][j] = y[b];
+                }
+            }
+        }
+        let mut left = [F::ZERO; 64];
+        let mut right = [F::ZERO; 64];
+        fold.fold_columns(&xs, &mut left);
+        fold.fold_columns(&ys, &mut right);
+        for ((l, r), w) in left
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(right.as_chunks::<4>().0)
+            .zip(ws.as_chunks::<4>().0)
+        {
+            for product in mul_unreduced4(mul4(*l, *r), *w) {
+                acc ^= product;
+            }
+        }
+    }
+    acc.reduce()
+}
+
 // F((1+t)a+t b) = F(a) + t(F(a)+F(b)) + t(1+t) D(a,b).
 // Only the quadratic part D needs fresh products. The linear z terms
 // have zero second difference, including the final output relations.
 fn curvature(p: &[&[Pair]], weights: &[F], prefix: &[F], pairs: usize, active: usize) -> Vec<F> {
     let eq = eq_table_serial(prefix);
     let width = eq.len();
-    let tables = byte_tables(&eq);
+    let use_fold = cfg!(all(
+        target_arch = "x86_64",
+        target_feature = "avx2",
+        target_feature = "gfni"
+    )) && matches!(width, 64 | 128)
+        && weights.len().is_multiple_of(64);
+    let fold = use_fold.then(|| primitives::bit_fold::BitFold::new(&eq));
+    let tables = if use_fold {
+        Vec::new()
+    } else {
+        byte_tables(&eq)
+    };
 
     // Near the end of the sumcheck only one or two call pairs
     // remain. Parallelize across gates as well on these rounds.
     let stripes = (64usize / pairs).max(1);
     let chunk = weights.len().div_ceil(stripes);
+    let chunk = if use_fold {
+        chunk.next_multiple_of(64)
+    } else {
+        chunk
+    };
     let partial: Vec<F> = (0..pairs * stripes)
         .into_par_iter()
         .map(|part| {
@@ -458,6 +522,13 @@ fn curvature(p: &[&[Pair]], weights: &[F], prefix: &[F], pairs: usize, active: u
             let w = &weights[start..end];
             let blocks = tables.as_chunks::<8>().0;
             let planes = &p[base..];
+            if let Some(fold) = &fold {
+                return if width == 64 {
+                    folded_products::<8>(planes, w, start, fold)
+                } else {
+                    folded_products::<16>(planes, w, start, fold)
+                };
+            }
             match width {
                 16 => packed_products::<2>(
                     &planes[0][start..end],
@@ -996,6 +1067,43 @@ mod tests {
     }
 
     // Independent direct dot products on the original Boolean planes.
+    #[test]
+    fn gate_tiles_match_direct_lookup_for_both_widths() {
+        let mut seed = 0x779e_01c9_5aeb_1149u64;
+        let mut random = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        let data: Vec<Vec<Pair>> = (0..4)
+            .map(|_| (0..384).map(|_| [random(), random()]).collect())
+            .collect();
+        let mut scalar = || F::new(random(), random(), random());
+        let weights: Vec<_> = (0..320).map(|_| scalar()).collect();
+        let point: Vec<_> = (0..7).map(|_| scalar()).collect();
+        let zero = vec![[0; 2]; 384];
+        for depth in [6, 7] {
+            let eq = eq_table_serial(&point[..depth]);
+            let tables = byte_tables(&eq);
+            let fold = primitives::bit_fold::BitFold::new(&eq);
+            for active in 1..=eq.len() / 32 {
+                let mut planes: Vec<_> = data[..active].iter().map(Vec::as_slice).collect();
+                planes.resize(eq.len() / 32, &zero);
+                for (start, len) in [(0, 64), (13, 128), (64, 320)] {
+                    let w = &weights[..len];
+                    let expected = wide_products(&planes, w, start, tables.as_chunks::<8>().0);
+                    let actual = if depth == 6 {
+                        folded_products::<8>(&planes, w, start, &fold)
+                    } else {
+                        folded_products::<16>(&planes, w, start, &fold)
+                    };
+                    assert_eq!(actual, expected);
+                }
+            }
+        }
+    }
+
     // Exercise all offsets within each u64, including a partially filled
     // chunk, striped gate ranges, and differences spanning several words.
     #[test]
