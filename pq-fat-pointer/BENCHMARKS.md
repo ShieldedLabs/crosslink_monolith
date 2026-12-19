@@ -7,7 +7,43 @@ child proofs and their verification after program initialization. Verify
 times are separate verifier runs with the program initialized. The release
 build uses the local CPU and leanVM log inverse rate 1.
 
-## 1,024 BLINCS-128 signatures with BLAKE3
+## Single non-recursive proof for 1,024 BLINCS-128 signatures
+
+The [flat backend](engine/FLAT.md) proved the original 1,024 signatures
+on one precommit in **3.52 s median process wall time**. All five fresh
+processes finished within 5 s under a Linux 8 GiB virtual address-space
+limit. The highest peak RSS was **4.93 GiB**. This is the same 16-vCPU
+i7-13700HX KVM host as the recursive run. The host has more physical RAM
+than the process limit. Five runs on one fixture do not bound worst-case
+latency across machines or votes.
+
+| Pass | Prove | Process wall | Separate verify | Peak RSS |
+|---:|---:|---:|---:|---:|
+| 1 | 4.1907 s | 4.24 s | 27.376 ms | 5,164,184 KiB |
+| 2 | 3.2408 s | 3.30 s | 32.833 ms | 5,168,760 KiB |
+| 3 | 3.5526 s | 3.60 s | 31.364 ms | 5,159,584 KiB |
+| 4 | 3.4611 s | 3.52 s | 29.149 ms | 5,163,964 KiB |
+| 5 | 3.3445 s | 3.39 s | 28.984 ms | 5,164,308 KiB |
+
+[Raw runs](measurements/flat-1024.txt) · [Saved proof](engine/tests/vectors/flat-1024.proof) · [Public statement](lean/tests/vectors/packed-1024.public)
+
+All five proofs were identical at **446,032 bytes**. Median standalone
+verification was **29.149 ms**. Prove time counts work from an in-memory
+batch through serialization of the proof, including witness preparation.
+Process wall time also includes startup, input I/O, an immediate self-check,
+writing the proof and exit. The separate verification timer runs after
+loading the inputs and includes prover-independent roster and quorum checks.
+Signing, fixture generation and network transport are excluded.
+
+The prover uses one specialized batch circuit without a VM execution
+trace or recursive merges. It commits 574,464 BLAKE3 calls and checks
+the signature wiring directly. The proof includes 53,248 bytes of keys
+and stakes and 81,920 bytes of path metadata. The verifier reconstructs
+the expected roster commitment and the wiring from that data. This gives
+the flat protocol different disclosure and verifier costs from the
+recursive VM proof below.
+
+## Recursive proof for 1,024 BLINCS-128 signatures with BLAKE3
 
 The batch prover took **189.3120 s warm** to produce one independently
 verified quorum proof, 6.08× faster than the earlier packed run on the

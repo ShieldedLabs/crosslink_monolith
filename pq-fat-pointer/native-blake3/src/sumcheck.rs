@@ -65,7 +65,8 @@ impl Reduction {
 
 // A column of each triple holds one bit per call. The Boolean circuit runs
 // on 64 calls at a time and its largest intermediate stays packed.
-type Planes = Vec<Vec<Triple<u64>>>;
+type Pair = [u64; 2];
+type Planes = Vec<Vec<Pair>>;
 
 // Swap one row and column index bit per stage. After all six stages
 // column j holds bit j of each input word, in original lane order.
@@ -89,22 +90,34 @@ fn transpose(values: &mut [u64; 64]) {
     }
 }
 
-fn planes(trace: &[[u64; WORDS]], active: usize) -> Planes {
-    // All complete chunks after the first full padding chunk are identical.
-    let chunks = (active.div_ceil(64) + 1).min(trace.len() / 64);
-    trace[..chunks * 64]
-        .par_chunks_exact(64)
-        .map(|rows| {
-            let mut bits = vec![0u64; USED_BITS];
-            for (word, dst) in bits.as_chunks_mut::<64>().0.iter_mut().enumerate() {
-                *dst = core::array::from_fn(|lane| rows[lane][word]);
-                transpose(dst);
-            }
-            let mut out = vec![Triple::default(); TRIPLES];
-            wires_u64(&bits, u64::MAX, &mut out);
-            debug_assert!(out.iter().all(|g| g.x & g.y == g.z));
-            out
-        })
+fn planes(
+    read: impl Fn(usize, usize) -> u64 + Sync,
+    active: usize,
+    call_log: usize,
+    zero_pad: bool,
+) -> Planes {
+    let chunks = (active.div_ceil(64) + usize::from(!zero_pad)).min((1 << call_log) / 64);
+    (0..chunks)
+        .into_par_iter()
+        .map_init(
+            || vec![Triple::default(); TRIPLES],
+            |out, index| {
+                let mut bits = vec![0u64; USED_BITS];
+                for (word, dst) in bits.as_chunks_mut::<64>().0.iter_mut().enumerate() {
+                    *dst = core::array::from_fn(|lane| read(index * 64 + lane, word));
+                    transpose(dst);
+                }
+
+                let mask = if zero_pad {
+                    ((1u128 << active.saturating_sub(index * 64).min(64)) - 1) as u64
+                } else {
+                    u64::MAX
+                };
+                wires_u64(&bits, mask, out);
+                debug_assert!(out.iter().all(|g| g.x & g.y == g.z));
+                out[..CARRY_BITS].iter().map(|g| [g.x, g.y]).collect()
+            },
+        )
         .collect()
 }
 
@@ -124,16 +137,76 @@ pub fn byte_tables(eq: &[F]) -> Vec<[F; 256]> {
         .collect()
 }
 
+// In round zero the products are bits. A single pass over 64 packed
+// calls gives 32 pair differences. Accumulate eight 4-bit histograms
+// instead of scanning the entire gate table 32 times.
+fn first_round(chunk: &[Pair], weights: &[F], output: &mut [F]) {
+    let mut buckets = [[F::ZERO; 16]; 8];
+    for (&[x, y], &w) in chunk.iter().zip(weights) {
+        let m = ((x ^ (x >> 1)) & (y ^ (y >> 1))) & 0x5555_5555_5555_5555;
+        let m = (m | (m >> 1)) & 0x3333_3333_3333_3333;
+        let m = (m | (m >> 2)) & 0x0f0f_0f0f_0f0f_0f0f;
+        for (t, b) in buckets.iter_mut().zip(m.to_le_bytes()) {
+            t[usize::from(b & 15)] += w;
+        }
+    }
+    for (dst, b) in output.as_chunks_mut::<4>().0.iter_mut().zip(&buckets) {
+        for (i, d) in dst.iter_mut().enumerate() {
+            *d = b
+                .iter()
+                .enumerate()
+                .filter(|(j, _)| j & (1 << i) != 0)
+                .map(|(_, w)| *w)
+                .sum();
+        }
+    }
+}
+
+// In round one each side has two bits. Recover the cross term by
+// polarization. Three binary products per pair fit into each nibble.
+fn second_round(chunk: &[Pair], weights: &[F], t: F, output: &mut [F]) {
+    let mut buckets = [[F::ZERO; 64]; 8];
+    for (&[x, y], &w) in chunk.iter().zip(weights) {
+        let x = x ^ (x >> 2);
+        let y = y ^ (y >> 2);
+        let diagonal = (x & y) & 0x3333_3333_3333_3333;
+        let mix = ((x ^ (x >> 1)) & (y ^ (y >> 1))) & 0x1111_1111_1111_1111;
+        let m = diagonal | (mix << 2);
+        for (bucket, byte) in buckets.iter_mut().zip(m.to_le_bytes()) {
+            let key = (byte & 7) | ((byte >> 1) & 56);
+            bucket[key as usize] += w;
+        }
+    }
+    for (dst, bucket) in output.as_chunks_mut::<2>().0.iter_mut().zip(&buckets) {
+        let mut sums = [[F::ZERO; 8]; 2];
+        for (i, &v) in bucket.iter().enumerate() {
+            sums[0][i & 7] += v;
+            sums[1][i >> 3] += v;
+        }
+        for (v, s) in dst.iter_mut().zip(sums) {
+            let a = s[1] + s[3] + s[5] + s[7];
+            let b = s[2] + s[3] + s[6] + s[7];
+            let c = s[4] + s[5] + s[6] + s[7];
+            *v = a + t * (a + b + (F::ONE + t) * c);
+        }
+    }
+}
+
 // F((1+t)a+t b) = F(a) + t(F(a)+F(b)) + t(1+t) D(a,b).
 // Only the quadratic part D needs fresh products. The linear z terms
 // have zero second difference, including the final output relations.
-fn curvature(
-    p: &[&[Triple<u64>]],
-    weights: &[F],
-    prefix: &[F],
-    pairs: usize,
-    active: usize,
-) -> Vec<F> {
+fn curvature(p: &[&[Pair]], weights: &[F], prefix: &[F], pairs: usize, active: usize) -> Vec<F> {
+    if prefix.len() <= 1 {
+        let mut out = vec![F::ZERO; pairs];
+        out.par_chunks_exact_mut(32 >> prefix.len())
+            .zip(&p[..active.div_ceil(64).min(p.len())])
+            .for_each(|(dst, chunk)| match prefix {
+                [] => first_round(chunk, weights, dst),
+                [t] => second_round(chunk, weights, *t, dst),
+                _ => unreachable!(),
+            });
+        return out;
+    }
     let eq = eq_table_serial(prefix);
     let width = eq.len();
     let tables = byte_tables(&eq);
@@ -152,14 +225,14 @@ fn curvature(
                 return F::ZERO;
             }
             let base = pos / 64;
-            if width <= 4 {
-                // Up to four calls per side: bucket identical bit patterns
+            if width == 4 {
+                // Four calls per side: bucket identical bit patterns
                 // before multiplying by the random field values.
                 let mut buckets = [F::ZERO; 256];
                 let mask = (1u64 << width) - 1;
                 let delta = |bits: u64| (((bits ^ (bits >> width)) >> (pos % 64)) & mask) as usize;
                 for (g, &w) in p[base].iter().zip(weights) {
-                    buckets[delta(g.x) | (delta(g.y) << width)] += w;
+                    buckets[delta(g[0]) | (delta(g[1]) << width)] += w;
                 }
                 let t = &tables[0];
                 return (0..1usize << (2 * width))
@@ -169,6 +242,26 @@ fn curvature(
 
             let mut acc = F192Unreduced::ZERO;
             let start = (part % stripes) * chunk;
+            if width == 8 && stripes == 1 {
+                let mut sums = [F192Unreduced::ZERO; 4];
+                let delta = |x: u64| tables[0][(((x ^ (x >> 8)) >> (pos % 64)) & 255) as usize];
+                for (gs, ws) in p[base]
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .zip(weights.as_chunks::<4>().0)
+                {
+                    let xy =
+                        primitives::field::mul4(gs.map(|g| delta(g[0])), gs.map(|g| delta(g[1])));
+                    for (d, v) in sums
+                        .iter_mut()
+                        .zip(primitives::field::mul_unreduced4(xy, *ws))
+                    {
+                        *d ^= v;
+                    }
+                }
+                return sums.into_iter().map(|x| x.reduce()).sum();
+            }
             for (offset, &weight) in weights[start..(start + chunk).min(weights.len())]
                 .iter()
                 .enumerate()
@@ -180,7 +273,7 @@ fn curvature(
                     // Both halves live in the same 64-lane word.
                     let g = p[base][j];
                     let delta = |bits: u64| ((bits ^ (bits >> width)) >> (pos % 64)).to_le_bytes();
-                    for ((table, a), b) in tables.iter().zip(delta(g.x)).zip(delta(g.y)) {
+                    for ((table, a), b) in tables.iter().zip(delta(g[0])).zip(delta(g[1])) {
                         x += table[a as usize];
                         y += table[b as usize];
                     }
@@ -189,8 +282,8 @@ fn curvature(
                     for (k, block) in tables.as_chunks::<8>().0.iter().enumerate() {
                         let a = p[base + k][j];
                         let b = p[base + k + width / 64][j];
-                        let dx = (a.x ^ b.x).to_le_bytes();
-                        let dy = (a.y ^ b.y).to_le_bytes();
+                        let dx = (a[0] ^ b[0]).to_le_bytes();
+                        let dy = (a[1] ^ b[1]).to_le_bytes();
                         for i in 0..8 {
                             x += block[i][dx[i] as usize];
                             y += block[i][dy[i] as usize];
@@ -210,31 +303,151 @@ fn curvature(
 
 /// All transcript formats bind the three coefficients before the next challenge.
 pub fn prove(
-    mut challenge: impl FnMut(&[F]) -> F,
+    challenge: impl FnMut(&[F]) -> F,
     trace: &[[u64; WORDS]],
     active: usize,
 ) -> Result<(Reduction, Vec<F>)> {
     let call_log = trace.len().ilog2() as usize;
-    let columns = planes(trace, active);
-    // Reference the same constant plane for each complete padding chunk.
-    let mut p: Vec<_> = columns.iter().map(Vec::as_slice).collect();
-    p.resize(trace.len() / 64, p[p.len() - 1]);
+    Ok(prove_inner(challenge, |i, j| trace[i][j], active, call_log, None)?.0)
+}
+
+// Collapse 1024 Boolean calls to one extension-field row. A row block of
+// eight calls gives the index of one subset sum per bit. Block by word so
+// the 256 subset sums and destination stay hot while consuming those calls.
+fn dense_rows(
+    read: impl Fn(usize, usize) -> u64 + Sync,
+    active: usize,
+    point: &[F],
+) -> Vec<Vec<F>> {
+    let eq = eq_table_serial(point);
+    let tables = byte_tables(&eq);
+    (0..active.div_ceil(eq.len()))
+        .into_par_iter()
+        .map(|idx| {
+            let base = idx * eq.len();
+            let n = (active - base).min(eq.len());
+            let mut out = vec![F::ZERO; USED_BITS + 1];
+            for (u, table) in tables[..n.div_ceil(8)].iter().enumerate() {
+                for (j, dst) in out[..USED_BITS]
+                    .as_chunks_mut::<64>()
+                    .0
+                    .iter_mut()
+                    .enumerate()
+                {
+                    let mut input = [0u8; 64];
+                    for (lane, a) in input.as_chunks_mut::<8>().0.iter_mut().enumerate() {
+                        *a = read(base + u * 8 + lane, j).to_le_bytes();
+                    }
+                    let mut transposed = [0u8; 64];
+                    primitives::bits::bit_transpose_64bytes(&input, &mut transposed);
+                    for (v, i) in dst.iter_mut().zip(transposed) {
+                        *v += table[i as usize];
+                    }
+                }
+            }
+            out[USED_BITS] = eq[..n].iter().copied().sum();
+            out
+        })
+        .collect()
+}
+
+// The polar term uses only differences of linear forms. After the first
+// ten coordinates, apply the circuit to each *difference* once per round.
+// Keep just one folded witness per block instead of rereading all planes.
+fn dense_curvature(rows: &[Vec<F>], weights: &[F], pairs: usize) -> Vec<F> {
+    let mut d = vec![F::ZERO; pairs];
+    rows.par_chunks(2).zip(d.par_iter_mut()).for_each_init(
+        || {
+            (
+                vec![F::ZERO; USED_BITS + 1],
+                vec![Triple::default(); TRIPLES],
+            )
+        },
+        |(delta, gates), (ab, value)| {
+            if let [a, b] = ab {
+                for ((v, &l), &r) in delta.iter_mut().zip(a).zip(b) {
+                    *v = l + r;
+                }
+            } else {
+                delta.copy_from_slice(&ab[0]);
+            }
+            wires(&delta[..USED_BITS], delta[USED_BITS], gates);
+            let mut acc = F192Unreduced::ZERO;
+            for (g, &w) in gates.iter().zip(&weights[..CARRY_BITS]) {
+                acc ^= (g.x * g.y).mul_unreduced(w);
+            }
+            *value = acc.reduce();
+        },
+    );
+    d
+}
+
+fn fold_dense(rows: &mut Vec<Vec<F>>, t: F) {
+    rows.par_chunks_mut(2).for_each(|ab| {
+        if let [a, b] = ab {
+            for (l, &r) in a.iter_mut().zip(b.iter()) {
+                *l += t * (*l + r);
+            }
+        } else {
+            for v in &mut ab[0] {
+                *v += t * *v;
+            }
+        }
+    });
+    for i in 0..rows.len().div_ceil(2) {
+        rows.swap(i, 2 * i);
+    }
+    rows.truncate(rows.len().div_ceil(2));
+}
+
+type TranscriptResult = (Reduction, Vec<F>);
+type Reduced = (TranscriptResult, Vec<Vec<F>>);
+pub(super) fn prove_inner(
+    mut challenge: impl FnMut(&[F]) -> F,
+    read: impl Fn(usize, usize) -> u64 + Sync,
+    active: usize,
+    call_log: usize,
+    block_log: Option<usize>,
+) -> Result<Reduced> {
+    let zero_pad = block_log.is_some();
+
+    let mut columns = planes(&read, active, call_log, zero_pad);
+    let zeros = vec![[0, 0]; CARRY_BITS];
+    let mut dense = Vec::new();
+    let mut blocks = Vec::new();
     let mut reduction = Reduction::new(
         challenge(&[]),
         (0..call_log).map(|_| challenge(&[])).collect(),
     );
     // The witness builder checks all Boolean rows. Each starts at zero.
-    let mut values = vec![F::ZERO; trace.len()];
+    let mut values = vec![F::ZERO; 1 << call_log];
     let mut messages = Vec::with_capacity(3 * call_log);
     for i in 0..call_log {
-        let d = curvature(
-            &p,
-            // The output equalities are linear and have zero curvature.
-            &reduction.weights[..CARRY_BITS],
-            &reduction.point,
-            values.len() / 2,
-            active,
-        );
+        if zero_pad && i == 10 {
+            columns.clear();
+            dense = dense_rows(&read, active, &reduction.point);
+        }
+        if block_log == Some(i) {
+            blocks = dense.clone();
+        }
+        let d = if dense.is_empty() {
+            let mut p: Vec<_> = columns.iter().map(Vec::as_slice).collect();
+            let pad = if zero_pad {
+                zeros.as_slice()
+            } else {
+                p[p.len() - 1]
+            };
+            p.resize((1 << call_log) / 64, pad);
+            curvature(
+                &p,
+                &reduction.weights[..CARRY_BITS],
+                &reduction.point,
+                values.len() / 2,
+                active + usize::from(zero_pad),
+            )
+        } else {
+            dense_curvature(&dense, &reduction.weights, values.len() / 2)
+        };
         let tail = eq_table_serial(&reduction.selector[i + 1..]);
         let mut coeff = [F::ZERO; 3];
         for (j, &w) in tail.iter().enumerate() {
@@ -243,6 +456,9 @@ pub fn prove(
             coeff[2] += w * d[j];
         }
         let t = challenge(&coeff);
+        if !dense.is_empty() {
+            fold_dense(&mut dense, t);
+        }
         reduction.round(coeff, t)?;
         messages.extend(coeff);
         for (j, delta) in d.into_iter().enumerate() {
@@ -252,5 +468,16 @@ pub fn prove(
         }
         values.truncate(tail.len());
     }
-    Ok((reduction, messages))
+    if zero_pad && dense.is_empty() {
+        dense = dense_rows(&read, active, &reduction.point);
+    }
+    if let Some(log) = block_log {
+        if log == call_log {
+            blocks = dense;
+        }
+        for row in &mut blocks {
+            row.truncate(USED_BITS);
+        }
+    }
+    Ok(((reduction, messages), blocks))
 }

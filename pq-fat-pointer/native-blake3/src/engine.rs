@@ -29,3 +29,28 @@ impl Trace {
         Ok((r, folded))
     }
 }
+
+/// The first 186 words hold all I/O and carry bits. Store three aligned
+/// 64-word strips per block. This leaves six unused words instead of 70.
+pub use super::circuit::try_witness;
+
+pub fn reduce_blocks(
+    strips: &[[u64; 64]],
+    active: usize,
+    block_log: usize,
+    challenge: impl FnMut(&[F]) -> F,
+) -> Result<(Reduction, Vec<Vec<F>>)> {
+    ensure!((1..=1 << 20).contains(&active), "bad call count");
+    let log = active.next_power_of_two().ilog2() as usize;
+    ensure!((10..=log).contains(&block_log), "invalid block log");
+    let stride = active.next_multiple_of(1 << block_log);
+    ensure!(strips.len() == 3 * stride, "invalid strip length");
+    let ((r, _), blocks) = sumcheck::prove_inner(
+        challenge,
+        |i, j| strips[i + (j / 64) * stride][j % 64],
+        active,
+        log,
+        Some(block_log),
+    )?;
+    Ok((r, blocks))
+}

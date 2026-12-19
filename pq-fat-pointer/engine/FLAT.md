@@ -1,0 +1,89 @@
+# One non-recursive BLINCS-128 quorum proof
+
+The `flat` backend takes up to 1,024 original BLAKE3 signatures on one
+vote. It produces one proof with one WHIR commitment and opening. The
+specialized circuit uses leanVM's binary fields, Fiat–Shamir transcript,
+ring switch, WHIR prover and verifier. It skips the general zkDSL CPU
+execution trace. The original VM and recursive guests remain separate.
+
+## Reproduce
+
+Run from `pq-fat-pointer/engine`. The example uses deterministic public
+test keys. Fixture generation and compilation are outside the timers.
+
+```sh
+./setup.sh
+cargo build --release --locked
+cargo test --release --locked
+target/release/crosslink-engine flat verify ../lean/tests/vectors/packed-1024.public tests/vectors/flat-1024.proof
+cargo run --release --manifest-path ../statement/Cargo.toml --example fixture -- 1024 /tmp/pq-1024.batch /tmp/pq-1024.public
+target/release/crosslink-engine flat prove /tmp/pq-1024.batch /tmp/result.proof
+target/release/crosslink-engine flat verify /tmp/pq-1024.public /tmp/result.proof
+./bench-flat.sh /tmp/pq-1024.batch /tmp/pq-1024.public 5
+```
+
+The benchmark script uses Bash, GNU time and an 8 GiB address-space limit
+on Linux. Each pass launches a fresh prover and a separate verifier and
+compares the result with the first proof. Use the upstream allocator
+configuration and the default Rayon thread count. For quick tests, use
+8 or 16 in the fixture command and separate file names.
+
+## What the verifier checks
+
+1. The caller supplies the expected vote, seat count, ordered roster
+   commitment and 1,024-bit signer bitmap. The [parser](src/flat/mod.rs)
+   consumes a fixed-length prefix derived from the count and bitmap.
+   Each seat contributes its 48-byte public key and little-endian u32
+   stake. The verifier reconstructs the BLAKE3 roster, rejects duplicate
+   keys, zero stake and out-of-range bits, and checks
+   `3 * signed > 2 * total` with u64 arithmetic. Each selected position
+   contributes exactly once, in roster order.
+2. The prefix then contains 80 bytes per selected seat, the 32-byte
+   message digest and three 16-byte WOTS messages. The protocol label
+   and Keccak digest of the serialized public statement followed by this
+   prefix seed the transcript. The verifier derives the path indices
+   and WOTS digits from the disclosed values. Each value is also
+   constrained to equal the corresponding BLAKE3 output.
+3. The prover commits one packed trace covering 561 calls per selected
+   seat, including vote binding. Each row contains 18 I/O words and 168
+   carry words of 64 bits. Three 64-word strips hold a row. Groups of
+   rows form aligned blocks within each strip. For 1,024 signers the
+   574,464 calls occupy nine blocks of 65,536 rows in each strip. The
+   prover commits 113,246,208 words. It takes the out-of-domain sample
+   immediately after the commitment.
+4. The [call sumcheck](../native-blake3/src/sumcheck.rs) checks the
+   carry and output equations. The IV uses the multilinear extension
+   of the active-row indicator so padding rows can be zero. For the
+   first two rounds, histograms combine the random gate weights for
+   many pairs at once. After ten rounds, the prover folds 1,024 calls
+   into one row of field elements and releases the bit planes. The
+   [GKR layers](src/gkr.rs) reduce the remaining gates to 64 slices.
+   A further [sumcheck](src/flat/packing.rs) maps the virtual row layout
+   onto the three committed strips.
+5. The [wiring equations](src/flat/wiring.rs) fix the vote binding, key,
+   counter, length, flags, padding, path order and root. A consumed
+   output must equal the corresponding input word. The signature nodes
+   themselves are witness values. A random row weighting and 18 column
+   weights combine the fixed and copied words. A [second sumcheck](src/flat/links.rs)
+   reduces this dot product to evaluations of the first strip. The
+   verifier reconstructs the weights independently in parallel from
+   the statement and prefix.
+6. The ring-switched hash claim, the wiring point claims and the
+   out-of-domain claim share one WHIR opening with log inverse rate 1.
+   Verification requires complete consumption of the transcript.
+
+## Tradeoffs and scope
+
+The proof discloses the roster and path metadata, 135,168 bytes at full
+participation. No external signature file is needed to verify it. The
+verifier's roster work and wiring calculation scale linearly with the
+seat and signer counts. The proof cannot currently be used as a child
+of the recursive guest. There is no zero-knowledge guarantee.
+
+This is an unaudited experimental composition. The existing Clean models
+cover selected constraints. They do not establish end-to-end correctness
+of this Rust proof system, including the new wiring, packing reduction
+and transcript. Tests cover a saved full proof, sparse participation,
+the strict quorum boundary, transcript changes and correctly computed
+hashes in the wrong positions. See the [measurements](../BENCHMARKS.md)
+for timing boundaries and memory usage.

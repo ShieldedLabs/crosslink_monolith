@@ -157,6 +157,26 @@ pub fn join_batch(
     packed::merge(batch, start, width, Some(dir), fan)
 }
 
+/// Trace a single selected vote without allocating an execution proof.
+pub fn signature_calls(
+    key: &[u8],
+    identity: [u8; 32],
+    signature: &[u8],
+) -> Result<Vec<native_blake3::Call>> {
+    ensure!(
+        active() && key.len() == 48 && signature.len() == 6656,
+        "bad signature trace input"
+    );
+    let mut hints = Hints::default();
+    let pk = tree::words::<12>(key);
+    let root = blincs::verify_blincs(&mut hints, pk, tree::words::<8>(&identity), signature);
+    ensure!(
+        root == pk[8..] && hints.calls.len() == CALLS,
+        "invalid signature"
+    );
+    Ok(hints.calls.into_iter().map(calls::Call::words).collect())
+}
+
 /// Advice for the experimental single-commitment backend. The engine
 /// generates the BLAKE3 reduction and the memory image from these calls.
 pub struct EngineAdvice {

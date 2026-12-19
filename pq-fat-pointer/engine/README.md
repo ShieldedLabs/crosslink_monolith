@@ -1,4 +1,10 @@
-# BLAKE3 in leanVM's execution proof
+# Native BLAKE3 proving
+
+For one non-recursive proof over up to 1,024 signatures, use
+[`flat`](FLAT.md). Its verifier checks roster and signer metadata
+and a specialized circuit directly with leanVM's proof machinery.
+
+## BLAKE3 in leanVM's execution proof
 
 This experimental backend puts the VM trace, Keccak and BLAKE3 under
 one commitment and one WHIR opening. It produces a single execution
@@ -15,7 +21,7 @@ roster. See [measurements](../BENCHMARKS.md).
 
 Run in this directory. The setup script fetches the exact
 [leanVM revision](https://github.com/leanEthereum/leanVM/tree/029b584a0d74aa62dd1868b7aabda2a5ed406f16)
-into the ignored `upstream/` directory and applies the [local patch](leanvm.patch).
+into the ignored `upstream/` directory and applies the [execution patch](leanvm.patch) and [verifier exports](flat.patch).
 Set `LEANVM_SOURCE` to a local Git checkout containing that commit for
 offline use. Cargo path overrides are scoped to this package. The existing
 recursive prover continues to use its pinned upstream revision.
@@ -131,7 +137,7 @@ unchanged VM memory, check each memory limb and a ring slice, and
 exercise tampering, sparse participation, padding and quorum boundaries.
 
 The [recursive batch prover](../lean) remains the implementation for
-larger trees. Its recursive verifier expects the original stack layout
+recursive trees. Its recursive verifier expects the original stack layout
 and one ring claim. To accept native leaves it needs the extended
 transcript, both ring terms, the memory selectors and the new wiring
 check, plus binding of each subtree's public index and stake totals.

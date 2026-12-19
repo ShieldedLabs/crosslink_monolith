@@ -19,7 +19,7 @@ const BINOMIAL: [[u64; 24]; 64] = {
     c
 };
 
-fn digits(mut digest: u128) -> [u8; 64] {
+pub fn digits(mut digest: u128) -> [u8; 64] {
     let mut out = [4; 64];
     let mut available = 64;
     for (d, (count, bits)) in [(23, 57), (14, 35), (12, 24), (9, 12)]

@@ -1,3 +1,6 @@
+#[global_allocator]
+static ALLOCATOR: allocator::Jemalloc = allocator::Jemalloc;
+mod flat;
 mod gkr;
 mod guest;
 mod reduction;
@@ -127,12 +130,41 @@ fn throughput(file: &str, method: &str, gkr: bool) -> Result<()> {
 fn main() -> Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
     let [method, mode, file, rest @ ..] = args.as_slice() else {
-        bail!("use direct|gkr prove BATCH PROOF, verify PUBLIC PROOF or throughput BATCH")
+        bail!(
+            "use flat|direct|gkr prove BATCH PROOF, verify PUBLIC PROOF or direct|gkr throughput BATCH"
+        )
     };
+    if method == "flat" {
+        let [path] = rest else {
+            bail!("use flat prove BATCH PROOF or flat verify PUBLIC PROOF")
+        };
+        use_batch()?;
+        let start = Instant::now();
+        match mode.as_str() {
+            "prove" => {
+                let batch: Batch = bincode::deserialize(&fs::read(file)?)?;
+                fs::write(path, flat::prove(&batch)?)?;
+            }
+            "verify" => {
+                let st: Statement = bincode::deserialize(&fs::read(file)?)?;
+                let proof = fs::read(path)?;
+                let now = Instant::now();
+                flat::verify(&st, &proof)?;
+                eprintln!(
+                    "verified bytes={} verify_ms={:.3}",
+                    proof.len(),
+                    now.elapsed().as_secs_f64() * 1e3
+                );
+            }
+            _ => bail!("expected prove or verify"),
+        }
+        eprintln!("cold_s={:.4}", start.elapsed().as_secs_f64());
+        return Ok(());
+    }
     let gkr = match method.as_str() {
         "gkr" => true,
         "direct" => false,
-        _ => bail!("choose direct or gkr"),
+        _ => bail!("choose flat, direct or gkr"),
     };
     use_batch()?;
     if mode == "throughput" && rest.is_empty() {
@@ -170,6 +202,12 @@ fn main() -> Result<()> {
 }
 
 #[cfg(test)]
+fn select_test_guest() {
+    static INIT: std::sync::Once = std::sync::Once::new();
+    INIT.call_once(|| use_batch().unwrap());
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use lean_vm_core::cpu::execute;
@@ -204,7 +242,7 @@ mod tests {
 
     #[test]
     fn proof_binds_statement_and_native_trace() -> Result<()> {
-        use_batch()?;
+        super::select_test_guest();
         BaseProver::init();
         let mut batch: Batch =
             bincode::deserialize(include_bytes!("../../lean/tests/vectors/pair.batch"))?;

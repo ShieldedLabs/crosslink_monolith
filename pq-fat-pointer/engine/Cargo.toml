@@ -9,6 +9,8 @@ crosslink-lean = { path = "../lean" }
 native-blake3 = { path = "../native-blake3" }
 pq-statement = { path = "../statement" }
 anyhow = "1"
+rayon = "1"
+allocator = { path = "upstream/crates/allocator" }
 bincode = "1.3"
 lean_vm_core = { path = "upstream/crates/prover/lean_vm_core" }
 primitives = { path = "upstream/crates/prover/primitives" }

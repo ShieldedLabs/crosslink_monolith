@@ -23,6 +23,21 @@ a larger batch from the project directory, run
 `cargo run --release --manifest-path statement/Cargo.toml --example fixture -- 1024 /tmp/v.batch /tmp/v.public`.
 The `check BATCH` command performs native validation alone.
 
+## Single non-recursive proof
+
+Use the [flat engine](engine/FLAT.md) for one proof of up to 1,024 original
+BLINCS-128 signatures on one vote. It uses leanVM's WHIR and transcript
+directly with a specialized BLAKE3 and signature circuit. The proof includes
+roster keys, stakes and path metadata. The saved [measurements](BENCHMARKS.md)
+cover five runs under an 8 GiB process limit. Verify the full certificate
+without generating any keys from this directory.
+
+```sh
+cd engine
+./setup.sh
+cargo run --locked --release -- flat verify ../lean/tests/vectors/packed-1024.public tests/vectors/flat-1024.proof
+```
+
 ## Native BLAKE3 experiment
 
 The [single-commitment engine](engine/README.md) moves BLAKE3 out of

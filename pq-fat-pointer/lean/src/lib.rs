@@ -13,6 +13,7 @@ mod placeholders;
 mod proof;
 mod tree;
 mod wots;
+pub use wots::digits as wots_digits;
 mod error {
     #[derive(Debug)]
     pub enum AggregateError {
@@ -186,6 +187,8 @@ pub use keccak_bench::benchmark;
 mod native;
 pub use native::native;
 mod batch;
-pub use batch::{EngineAdvice, engine_advice, engine_public, join_batch, roster_key, use_batch};
+pub use batch::{
+    EngineAdvice, engine_advice, engine_public, join_batch, roster_key, signature_calls, use_batch,
+};
 mod packed;
 pub use packed::use_packed;

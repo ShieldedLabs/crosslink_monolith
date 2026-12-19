@@ -13,7 +13,7 @@ const WORD_LOG: usize = 8;
 
 // Sum over all lanes of x*y + z. In characteristic two, q(0)+q(1)
 // fixes the linear coefficient once the quadratic coefficient is known.
-fn prove_layer(ps: &mut ProverState, rows: &mut Vec<Triple>, lanes: usize) -> Vec<F> {
+pub(super) fn prove_layer(ps: &mut ProverState, rows: &mut Vec<Triple>, lanes: usize) -> Vec<F> {
     let mut point = Vec::new();
     while rows.len() > lanes {
         let mut a = F::ZERO;
@@ -41,7 +41,7 @@ fn prove_layer(ps: &mut ProverState, rows: &mut Vec<Triple>, lanes: usize) -> Ve
     }
     point
 }
-fn read_layer(
+pub(super) fn read_layer(
     t: &mut Transcript<'_>,
     log: usize,
     mut claim: F,
@@ -108,8 +108,13 @@ fn opening(
 }
 
 pub fn prove(ps: &mut ProverState, r: &Reduction, folded: &[F]) -> BlakeOpening {
+    prove_scaled(ps, r, folded, F::ONE)
+}
+
+// In a zero-padded trace the IV is present only on active calls.
+pub fn prove_scaled(ps: &mut ProverState, r: &Reduction, folded: &[F], active: F) -> BlakeOpening {
     let mut triples = vec![Triple::default(); TRIPLES];
-    wires(folded, F::ONE, &mut triples);
+    wires(folded, active, &mut triples);
     for (g, &a) in triples.iter_mut().zip(r.weights()) {
         g.x *= a;
         g.z *= a;
@@ -137,6 +142,14 @@ pub fn prove(ps: &mut ProverState, r: &Reduction, folded: &[F]) -> BlakeOpening 
     opening(r, point, slices, mem, [low, high])
 }
 pub fn verify(t: &mut Transcript<'_>, r: &Reduction) -> Result<BlakeOpening, VerifierError> {
+    verify_scaled(t, r, F::ONE)
+}
+
+pub fn verify_scaled(
+    t: &mut Transcript<'_>,
+    r: &Reduction,
+    active: F,
+) -> Result<BlakeOpening, VerifierError> {
     let (gates, value) = read_layer(t, GATE_LOG, r.claim())?;
     let [x, y, z] = [t.next_scalar()?, t.next_scalar()?, t.next_scalar()?].map(from_scalar);
     if value != x * y + z {
@@ -146,7 +159,8 @@ pub fn verify(t: &mut Transcript<'_>, r: &Reduction) -> Result<BlakeOpening, Ver
     let limbs = [t.next_scalar()?, t.next_scalar()?].map(from_scalar);
     let beta = from_scalar(t.sample());
     let (linear, constant) = wiring(r, &gates, &mem, beta);
-    let claim = constant + x + beta * (y + beta * (z + beta * (limbs[0] + beta * limbs[1])));
+    let claim =
+        active * constant + x + beta * (y + beta * (z + beta * (limbs[0] + beta * limbs[1])));
     let (point, target) = read_layer(t, WORD_LOG, claim)?;
     let slices: Vec<_> = t
         .next_scalars(LANES)?
